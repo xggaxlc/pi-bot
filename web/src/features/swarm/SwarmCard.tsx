@@ -8,11 +8,11 @@ import { useI18n } from '../../lib/i18n';
 function statusBadgeClass(status: SwarmStatus): string {
   switch (status) {
     case 'active':
-      return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
+      return 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
     case 'paused':
-      return 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25';
+      return 'bg-amber-500/[0.12] text-amber-700 dark:text-amber-300 border-amber-500/25';
     case 'closing':
-      return 'bg-sky-500/12 text-sky-700 dark:text-sky-300 border-sky-500/25';
+      return 'bg-sky-500/[0.12] text-sky-700 dark:text-sky-300 border-sky-500/25';
     case 'completed':
       return 'bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
     case 'cancelled':
@@ -109,17 +109,21 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
             <div className="flex items-center gap-2 flex-wrap">
               {counts ? (
-                <>
-                  <span>{t('swarm.card.working', { count: counts.working })}</span>
-                  <span>·</span>
-                  <span>{t('swarm.card.waiting', { count: counts.waiting })}</span>
-                  {counts.stopped > 0 && (
-                    <>
-                      <span>·</span>
-                      <span>{t('swarm.card.stopped', { count: counts.stopped })}</span>
-                    </>
-                  )}
-                </>
+                status === 'completed' || status === 'cancelled' ? (
+                  <span>{t('swarm.card.memberTotal', { count: counts.total })}</span>
+                ) : (
+                  <>
+                    <span>{t('swarm.card.working', { count: counts.working })}</span>
+                    <span>·</span>
+                    <span>{t('swarm.card.waiting', { count: counts.waiting })}</span>
+                    {counts.stopped > 0 && (
+                      <>
+                        <span>·</span>
+                        <span>{t('swarm.card.stopped', { count: counts.stopped })}</span>
+                      </>
+                    )}
+                  </>
+                )
               ) : (
                 <span>{t('swarm.card.initializing')}</span>
               )}

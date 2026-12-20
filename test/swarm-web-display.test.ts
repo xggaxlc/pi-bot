@@ -1,0 +1,1271 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { h, importWeb, webRoot, webSrcRoot } from './helpers/web.js';
+import { renderElement, renderer } from './helpers/web-render.js';
+
+const i18n = await importWeb<{ setLocalePreference: (pref: string) => string }>('lib/i18n');
+const display = await importWeb<{
+  extractCloseSummary: (swarm: Record<string, unknown>, messages: Record<string, unknown>[]) => string;
+  parseAutoFallbackBody: (body: string) => { isAutoFallback: boolean; cleanBody: string };
+  parseCloseSystemMessage: (msg: Record<string, unknown>) => { outcome: string; summary: string } | null;
+  resolveMemberDisplayGroup: (member: Record<string, unknown>, status: string) => string;
+  memberStopReasonKey: (member: Record<string, unknown>, status: string) => string | null;
+  formatSwarmDuration: (ms: number) => string;
+  buildFlowSteps: (messages: Record<string, unknown>[]) => Record<string, unknown>[];
+  isOverviewSummaryRedundant: (summary: string, goal: string) => boolean;
+  isLongMessageBody: (body: string) => boolean;
+}>('features/swarm/swarmDisplay');
+
+const { SwarmProgressTab } = await importWeb<{
+  SwarmProgressTab: (props: { swarm: Record<string, unknown>; messages?: Record<string, unknown>[] }) => unknown;
+}>('features/swarm/SwarmProgressTab');
+
+i18n.setLocalePreference('zh-Hans');
+
+test('swarmDisplay helpers: close summary fallback, auto fallback cleanup, durations, and redundancy', () => {
+  assert.deepEqual(
+    display.parseAutoFallbackBody(
+      '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：\n\n双方数值一致。',
+    ),
+    { isAutoFallback: true, cleanBody: '双方数值一致。' },
+  );
+  assert.deepEqual(display.parseAutoFallbackBody('正常消息正文'), {
+    isAutoFallback: false,
+    cleanBody: '正常消息正文',
+  });
+  assert.deepEqual(
+    display.parseAutoFallbackBody(
+      '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：   ',
+    ),
+    { isAutoFallback: true, cleanBody: '' },
+  );
+
+  assert.deepEqual(
+    display.parseCloseSystemMessage({
+      author: 'system',
+      kind: 'system',
+      body: 'Swarm已收口完成：全部对齐。',
+    }),
+    { outcome: 'completed', summary: '全部对齐。' },
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'completed', overview: { summary: 'kickoff', closeSummary: 'stored final', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已收口完成：older' }],
+    ),
+    'stored final',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'completed', overview: { summary: 'kickoff', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已收口完成：来自系统消息的结论。' }],
+    ),
+    '来自系统消息的结论。',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'cancelled', overview: { summary: 'kickoff', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已取消：需求已变更。' }],
+    ),
+    '需求已变更。',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'completed', goal: 'Original goal', overview: { summary: 'Manual final summary', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已收口完成。' }],
+    ),
+    'Manual final summary',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'completed', goal: 'Original goal', overview: { summary: 'Original goal', groups: [], updatedAt: 1 } },
+      [{ author: 'system', kind: 'system', body: 'Swarm已收口完成。' }],
+    ),
+    '',
+  );
+  assert.equal(
+    display.extractCloseSummary(
+      { status: 'active', goal: 'Original goal', overview: { summary: 'Live summary', groups: [], updatedAt: 1 } },
+      [],
+    ),
+    '',
+  );
+
+  assert.equal(display.formatSwarmDuration(42_000), '42s');
+  assert.equal(display.formatSwarmDuration(80_000), '1m 20s');
+  assert.equal(display.formatSwarmDuration(3_720_000), '1h 2m');
+
+  assert.equal(
+    display.isOverviewSummaryRedundant(
+      '测试 Swarm ACP 协作能力：完成只读测量并核对',
+      '测试 Swarm ACP 协作能力：完成只读测量并核对',
+    ),
+    true,
+  );
+  assert.equal(display.isLongMessageBody('a\n'.repeat(11)), true);
+  assert.equal(display.isLongMessageBody('short'), false);
+  assert.equal(display.isLongMessageBody('a'.repeat(420)), false);
+  assert.equal(display.isLongMessageBody('a'.repeat(421)), true);
+  assert.equal(display.isLongMessageBody('🚀'.repeat(420)), false);
+  assert.equal(display.isLongMessageBody('🚀'.repeat(421)), true);
+});
+
+test('swarmDisplay helpers: member grouping and stop reason semantics', () => {
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'working', error: '' }, 'active'), 'working');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'stopped', error: 'timeout' }, 'active'), 'stopped');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'waiting', error: '' }, 'active'), 'waiting');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'killed', error: '' }, 'active'), 'killed');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'stopped', error: '' }, 'completed'), 'ended');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'waiting', error: '' }, 'completed'), 'ended');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'stopped', error: 'boom' }, 'completed'), 'failed_terminal');
+  assert.equal(display.resolveMemberDisplayGroup({ state: 'killed', error: '' }, 'completed'), 'killed_terminal');
+
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '本轮执行超时，已停止。' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Request timeout' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Turn timed out after 120s' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'time out waiting for reply' }, 'active'), 'timeout');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'Runtime out of memory' }, 'active'), 'error');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'mytimeout' }, 'active'), 'error');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: 'boom' }, 'active'), 'error');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '' }, 'paused'), 'paused');
+  assert.equal(display.memberStopReasonKey({ state: 'stopped', error: '' }, 'active'), 'aborted');
+  assert.equal(display.memberStopReasonKey({ state: 'waiting', error: '' }, 'active'), null);
+
+  const steps = display.buildFlowSteps([
+    {
+      swarmId: 'sw1',
+      seq: 1,
+      author: 'coordinator',
+      kind: 'brief',
+      mentions: ['agy'],
+      urgent: false,
+      body: '**start**',
+      createdAt: 1000,
+    },
+    {
+      swarmId: 'sw1',
+      seq: 2,
+      author: 'agy',
+      kind: 'update',
+      mentions: ['coordinator', 'cb'],
+      urgent: false,
+      body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：\n\n完成。',
+      createdAt: 2000,
+    },
+  ]);
+  assert.equal(steps[0]!.preview, 'start');
+  assert.deepEqual(steps[0]!.targets, ['agy']);
+  assert.equal(steps[1]!.isAutoFallback, true);
+  assert.equal(steps[1]!.preview, '完成。');
+  assert.deepEqual(steps[1]!.targets, ['cb']);
+});
+
+test('SwarmProgressTab renders conclusion card on completed swarm and omits 1/1 progress bar', () => {
+  const tree = renderElement(
+    h(SwarmProgressTab, {
+      swarm: {
+        id: 'sw1',
+        botId: 'b1',
+        coordinatorConversationId: 'c1',
+        title: 'Demo',
+        goal: 'Run read-only check across two ACP agents',
+        envId: 'local',
+        repoPath: '',
+        status: 'completed',
+        pauseReason: '',
+        maxMembers: 8,
+        maxConcurrent: 4,
+        maxBoardMessages: 240,
+        botMessageCount: 8,
+        maxAutoWakes: 80,
+        autoWakeCount: 6,
+        boardSeq: 10,
+        createdAt: 1000,
+        updatedAt: 81_000,
+        closedAt: 81_000,
+        overview: {
+          summary: 'Run read-only check across two ACP agents',
+          closeSummary: 'Both agents agreed: 573 test files.',
+          groups: [{ id: 'g1', title: 'Single group', status: 'done', members: ['codebuddy', 'agy'] }],
+          updatedAt: 81_000,
+        },
+        memberCounts: { total: 2, working: 0, waiting: 1, stopped: 1, killed: 0 },
+        members: [
+          {
+            swarmId: 'sw1',
+            name: 'codebuddy',
+            botId: 'b1',
+            conversationId: 'c2',
+            role: 'worker',
+            state: 'stopped',
+            workspaceMode: 'inherit',
+            workspacePath: '',
+            workspaceBranch: '',
+            baseCommit: '',
+            lastDeliveredSeq: 2,
+            lastReadSeq: 2,
+            wakeCount: 2,
+            error: '',
+            createdAt: 1000,
+            updatedAt: 81_000,
+          },
+        ],
+      },
+      messages: [
+        {
+          swarmId: 'sw1',
+          seq: 1,
+          author: 'coordinator',
+          kind: 'brief',
+          mentions: ['codebuddy'],
+          urgent: false,
+          body: 'Measure test files',
+          createdAt: 1000,
+        },
+      ],
+    }),
+  );
+
+  try {
+    const conclusion = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-overview-conclusion');
+    assert.ok(conclusion);
+    const text = tree.root
+      .findAll((node: any) => typeof node.children?.[0] === 'string')
+      .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+      .join(' ');
+    assert.match(text, /最终结论/);
+    assert.match(text, /573 test files/);
+    assert.equal(text.includes('1/1'), false);
+    assert.match(text, /耗时 1m 20s/);
+    assert.equal(text.includes('8/240'), false);
+  } finally {
+    tree.unmount();
+  }
+});
+
+test('SwarmBoardTab hides empty user filter, strips auto-fallback prefix, and toggles to flow view', async () => {
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+
+  const tree = renderElement(
+    h(SwarmBoardTab, {
+      swarm: {
+        id: 'sw1',
+        botId: 'b1',
+        coordinatorConversationId: 'c1',
+        title: 'Demo',
+        goal: 'Goal',
+        envId: 'local',
+        repoPath: '',
+        status: 'completed',
+        pauseReason: '',
+        maxMembers: 8,
+        maxConcurrent: 4,
+        maxBoardMessages: 240,
+        botMessageCount: 2,
+        maxAutoWakes: 80,
+        autoWakeCount: 2,
+        boardSeq: 3,
+        createdAt: 1000,
+        updatedAt: 81_000,
+        closedAt: 81_000,
+        memberCounts: { total: 1, working: 0, waiting: 1, stopped: 0, killed: 0 },
+        members: [
+          {
+            swarmId: 'sw1',
+            name: 'agy',
+            botId: 'b1',
+            conversationId: 'c2',
+            role: 'worker',
+            state: 'waiting',
+            workspaceMode: 'inherit',
+            workspacePath: '',
+            workspaceBranch: '',
+            baseCommit: '',
+            lastDeliveredSeq: 1,
+            lastReadSeq: 1,
+            wakeCount: 1,
+            error: '',
+            createdAt: 1000,
+            updatedAt: 2000,
+          },
+        ],
+      },
+      messages: [
+        {
+          swarmId: 'sw1',
+          seq: 1,
+          author: 'coordinator',
+          kind: 'brief',
+          mentions: ['agy'],
+          urgent: false,
+          body: 'Measure files',
+          createdAt: 1000,
+        },
+        {
+          swarmId: 'sw1',
+          seq: 2,
+          author: 'agy',
+          kind: 'update',
+          mentions: ['coordinator'],
+          urgent: false,
+          body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：\n\nDone measuring.',
+          createdAt: 2000,
+        },
+        {
+          swarmId: 'sw1',
+          seq: 3,
+          author: 'system',
+          kind: 'system',
+          mentions: [],
+          urgent: false,
+          body: 'Swarm已收口完成：573 tests verified.',
+          createdAt: 3000,
+        },
+      ],
+    }),
+  );
+
+  try {
+    const allText = () =>
+      tree.root
+        .findAll((node: any) => typeof node.children?.[0] === 'string')
+        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+        .join(' ');
+
+    const chatText = allText();
+    assert.match(chatText, /关键节点/);
+    assert.match(chatText, /自动汇总/);
+    assert.equal(chatText.includes('[自动代发]'), false);
+    assert.equal(chatText.includes('Done measuring.'), true);
+    assert.equal(
+      tree.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我').length,
+      0,
+    );
+
+    const flowBtn = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-board-view-flow');
+    renderer.act(() => {
+      flowBtn.props.onClick();
+    });
+    assert.ok(tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-board-flow'));
+    assert.match(allText(), /573 tests verified/);
+  } finally {
+    tree.unmount();
+  }
+});
+
+test('SwarmBoardTab: reply preview sanitizes auto-fallback, non-all filter resets on jump, highlights system/close, chips & flow empty state', async () => {
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+  const { SwarmBoardFlow } = await importWeb<{
+    SwarmBoardFlow: (props: Record<string, unknown>) => unknown;
+  }>('features/swarm/SwarmBoardFlow');
+
+  const swarm = {
+    id: 'sw-p2',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'P2 Demo',
+    goal: 'Verify reply & filter UX',
+    envId: 'local',
+    repoPath: '',
+    status: 'completed',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 3,
+    maxAutoWakes: 80,
+    autoWakeCount: 2,
+    boardSeq: 6,
+    createdAt: 1000,
+    updatedAt: 81_000,
+    closedAt: 81_000,
+    memberCounts: { total: 2, working: 0, waiting: 2, stopped: 0, killed: 0 },
+    members: [
+      {
+        swarmId: 'sw-p2',
+        name: 'agy',
+        botId: 'b1',
+        conversationId: 'c2',
+        role: 'worker',
+        state: 'waiting',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 1,
+        lastReadSeq: 1,
+        wakeCount: 1,
+        error: '',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+      {
+        swarmId: 'sw-p2',
+        name: 'silent-worker',
+        botId: 'b1',
+        conversationId: 'c3',
+        role: 'verifier',
+        state: 'waiting',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 0,
+        lastReadSeq: 0,
+        wakeCount: 0,
+        error: '',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ],
+  };
+
+  const longSysBody = '系统目标：' + '长'.repeat(160);
+  const longRegularBody = '正文'.repeat(230);
+  const messages = [
+    {
+      swarmId: 'sw-p2',
+      seq: 1,
+      author: 'system',
+      kind: 'system',
+      mentions: [],
+      urgent: false,
+      body: longSysBody,
+      createdAt: 1000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 2,
+      author: 'agy',
+      kind: 'update',
+      mentions: ['coordinator'],
+      urgent: false,
+      body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：\n\nClean summary line.',
+      createdAt: 2000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 3,
+      author: 'coordinator',
+      kind: 'verdict',
+      mentions: ['agy'],
+      urgent: false,
+      replyToSeq: 2,
+      body: 'Verified result.',
+      createdAt: 3000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 4,
+      author: 'agy',
+      kind: 'update',
+      mentions: ['coordinator'],
+      urgent: false,
+      body: '@coordinator [自动代发] 分身 agy 本轮结束未主动发帖，以下是最终回复摘要：   ',
+      createdAt: 3500,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 5,
+      author: 'coordinator',
+      kind: 'update',
+      mentions: [],
+      urgent: false,
+      replyToSeq: 4,
+      body: longRegularBody,
+      createdAt: 4000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 6,
+      author: 'coordinator',
+      kind: 'update',
+      mentions: [],
+      urgent: false,
+      replyToSeq: 99,
+      body: 'Missing reply target test.',
+      createdAt: 5000,
+    },
+    {
+      swarmId: 'sw-p2',
+      seq: 7,
+      author: 'system',
+      kind: 'system',
+      mentions: [],
+      urgent: false,
+      body: 'Swarm已收口完成：All done.',
+      createdAt: 6000,
+    },
+  ];
+
+  const tree = renderElement(h(SwarmBoardTab, { swarm, messages }));
+  try {
+    const allText = () =>
+      tree.root
+        .findAll((node: any) => typeof node.children?.[0] === 'string')
+        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
+        .join(' ');
+
+    // No raw auto-fallback marker anywhere (including reply previews and empty auto-fallback body).
+    assert.equal(allText().includes('[自动代发]'), false);
+    assert.match(allText(), /回复 agy：Clean summary line\./);
+    assert.match(allText(), /回复 agy：自动汇总/);
+
+    // Author chips include coordinator + unposted member; hide user when absent; carry aria-pressed.
+    const filterButtons = tree.root.findAll((node: any) => node.type === 'button' && node.props?.['aria-pressed'] !== undefined && !String(node.props?.['data-testid'] ?? '').startsWith('swarm-board-view-'));
+    const filterLabels = filterButtons.map((b: any) => allButtonText(b));
+    assert.deepEqual(filterLabels, ['全部', '关键节点', '协调者', 'agy', 'silent-worker']);
+    assert.equal(filterButtons[0]!.props['aria-pressed'], true);
+
+    // Long system message has title and expandable button with aria-expanded.
+    const sysNode = tree.root.find((node: any) => node.props?.['data-swarm-msg-seq'] === 1);
+    const sysBtn = sysNode.findByType('button');
+    assert.equal(sysBtn.props.title, longSysBody);
+    assert.equal(sysBtn.props['aria-expanded'], false);
+    renderer.act(() => {
+      sysBtn.props.onClick();
+    });
+    assert.match(allText(), new RegExp(longSysBody));
+    const sysExpandedBtn = tree.root.find((node: any) => node.props?.['data-swarm-msg-seq'] === 1).findByType('button');
+    assert.equal(sysExpandedBtn.props['aria-expanded'], true);
+    assert.equal(sysExpandedBtn.props.title, longSysBody);
+
+    // Long regular message is collapsed with data-collapsed="true" and aria-expanded toggle.
+    const msg5 = tree.root.find((node: any) => node.props?.['data-swarm-msg-seq'] === 5);
+    assert.equal(msg5.find((n: any) => n.props?.['data-collapsed'] === 'true') !== undefined, true);
+    const expandBtn = msg5.findAllByType('button').find((b: any) => allButtonText(b).includes('展开全文'));
+    assert.equal(expandBtn?.props['aria-expanded'], false);
+
+    // Clicking reply jump while filtered to "key" resets filterMode to "all" and highlights target seq=2.
+    const keyBtn = filterButtons.find((b: any) => allButtonText(b) === '关键节点')!;
+    renderer.act(() => {
+      keyBtn.props.onClick();
+    });
+    assert.equal(keyBtn.props['aria-pressed'], true);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-swarm-msg-seq'] === 2).length, 0);
+
+    const msg3 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 3);
+    const jumpTo2 = msg3.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    renderer.act(() => {
+      jumpTo2.props.onClick();
+    });
+    const refreshedFilterBtns = tree.root.findAll((node: any) => node.type === 'button' && node.props?.['aria-pressed'] !== undefined && !String(node.props?.['data-testid'] ?? '').startsWith('swarm-board-view-'));
+    assert.equal(refreshedFilterBtns[0]!.props['aria-pressed'], true);
+    const msg2Highlighted = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 2);
+    assert.match(String(msg2Highlighted.props.className), /ring-2/);
+
+    // Jump to system divider (seq=1) and close conclusion card (seq=7) apply highlight ring too.
+    const treeSysClose = renderElement(
+      h(SwarmBoardTab, {
+        swarm,
+        messages: [
+          ...messages,
+          { swarmId: 'sw-p2', seq: 8, author: 'coordinator', kind: 'update', mentions: [], urgent: false, replyToSeq: 1, body: 'Ref sys', createdAt: 7000 },
+          { swarmId: 'sw-p2', seq: 9, author: 'coordinator', kind: 'update', mentions: [], urgent: false, replyToSeq: 7, body: 'Ref close', createdAt: 8000 },
+        ],
+      }),
+    );
+    try {
+      const refSys = treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 8).find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+      renderer.act(() => { refSys.props.onClick(); });
+      assert.match(String(treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 1).props.className), /ring-2/);
+
+      const refClose = treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 9).find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+      renderer.act(() => { refClose.props.onClick(); });
+      assert.match(String(treeSysClose.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 7).props.className), /ring-2/);
+    } finally {
+      treeSysClose.unmount();
+    }
+
+    // Active filter chip does not vanish even if that author disappears from loaded messages; user chip shows when user posts.
+    const rawTreeUser = renderer.create(
+      h(SwarmBoardTab, {
+        swarm,
+        messages: [
+          ...messages,
+          { swarmId: 'sw-p2', seq: 10, author: 'user', kind: 'user_note', mentions: ['coordinator'], urgent: false, body: 'Hi team', createdAt: 9000 },
+        ],
+      }),
+    );
+    try {
+      const userFilterBtn = rawTreeUser.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我');
+      assert.equal(userFilterBtn.length, 1);
+      assert.equal(userFilterBtn[0]!.props['aria-pressed'], false);
+      renderer.act(() => {
+        userFilterBtn[0]!.props.onClick();
+      });
+      assert.equal(
+        rawTreeUser.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我')[0]!.props['aria-pressed'],
+        true,
+      );
+      renderer.act(() => {
+        rawTreeUser.update(h(SwarmBoardTab, { swarm, messages }));
+      });
+      const persistedUserChip = rawTreeUser.root.findAll((node: any) => node.type === 'button' && allButtonText(node) === '我');
+      assert.equal(persistedUserChip.length, 1);
+      assert.equal(persistedUserChip[0]!.props['aria-pressed'], true);
+    } finally {
+      renderer.act(() => rawTreeUser.unmount());
+    }
+
+    // Clicking unloaded replyToSeq=99 shows locate hint when hasOlder is false.
+    const msg6 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 6);
+    const jumpTo99 = msg6.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    renderer.act(() => {
+      jumpTo99.props.onClick();
+    });
+    const hint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
+    assert.match(allButtonText(hint), /#99/);
+
+    // Flow empty state distinguishes empty board vs empty filtered results.
+    const flowEmpty = renderElement(
+      h(SwarmBoardFlow, {
+        swarm,
+        steps: [],
+        hasAnyMessages: false,
+        authorLabel: (n: string) => n,
+        msgKindLabel: (k: string) => k,
+        onLocateInChat: () => {},
+      }),
+    );
+    const flowFiltered = renderElement(
+      h(SwarmBoardFlow, {
+        swarm,
+        steps: [],
+        hasAnyMessages: true,
+        authorLabel: (n: string) => n,
+        msgKindLabel: (k: string) => k,
+        onLocateInChat: () => {},
+      }),
+    );
+    try {
+      const textOf = (tr: any) =>
+        tr.root
+          .findAll((n: any) => typeof n.children?.[0] === 'string')
+          .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+          .join(' ');
+      assert.match(textOf(flowEmpty), /消息板暂无消息/);
+      assert.match(textOf(flowFiltered), /当前筛选下暂无消息/);
+    } finally {
+      flowEmpty.unmount();
+      flowFiltered.unmount();
+    }
+  } finally {
+    tree.unmount();
+  }
+});
+
+test('SwarmProgressTab manual close falls back to overview.summary without duplicating it; shows loaded-messages hint', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    fetchSwarmMessages: (swarmId: string) => Promise<void>;
+  }>('store/swarmStore');
+  const { SwarmMembersTab } = await importWeb<{
+    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[]; messages?: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmMembersTab');
+
+  swarmStore.resetSwarmStoreForTest();
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        messages: Array.from({ length: 200 }, (_, i) => ({
+          swarmId: 'sw-fallback',
+          seq: i + 10,
+          author: 'coordinator',
+          kind: 'update',
+          mentions: [],
+          urgent: false,
+          body: 'm',
+          createdAt: 1000 + i,
+        })),
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch;
+
+  try {
+    await swarmStore.fetchSwarmMessages('sw-fallback');
+    const swarm = {
+      id: 'sw-fallback',
+      botId: 'b1',
+      coordinatorConversationId: 'c1',
+      title: 'Fallback',
+      goal: 'Ship release',
+      envId: 'local',
+      repoPath: '',
+      status: 'completed',
+      pauseReason: '',
+      maxMembers: 8,
+      maxConcurrent: 4,
+      maxBoardMessages: 240,
+      botMessageCount: 1,
+      maxAutoWakes: 80,
+      autoWakeCount: 1,
+      boardSeq: 209,
+      createdAt: 1000,
+      updatedAt: 5000,
+      closedAt: 5000,
+      overview: {
+        summary: 'All checks passed before manual close.',
+        groups: [],
+        updatedAt: 4000,
+      },
+      memberCounts: { total: 1, working: 0, waiting: 1, stopped: 0, killed: 0 },
+      members: [
+        {
+          swarmId: 'sw-fallback',
+          name: 'very-long-worker-name',
+          botId: 'b1',
+          conversationId: 'c2',
+          role: 'worker',
+          state: 'waiting',
+          workspaceMode: 'inherit',
+          workspacePath: '',
+          workspaceBranch: '',
+          baseCommit: '',
+          lastDeliveredSeq: 1,
+          lastReadSeq: 1,
+          wakeCount: 1,
+          error: '',
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+    };
+
+    const progressTree = renderElement(
+      h(SwarmProgressTab, {
+        swarm,
+        messages: [
+          { swarmId: 'sw-fallback', seq: 1, author: 'coordinator', kind: 'verdict', mentions: [], urgent: false, body: 'done', createdAt: 2000 },
+          { swarmId: 'sw-fallback', seq: 2, author: 'system', kind: 'system', mentions: [], urgent: false, body: 'Swarm已收口完成。', createdAt: 5000 },
+        ],
+      }),
+    );
+    const membersTree = renderElement(
+      h(SwarmMembersTab, { swarm, availableModels: [], messages: [] }),
+    );
+    try {
+      const progressText = progressTree.root
+        .findAll((n: any) => typeof n.children?.[0] === 'string')
+        .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+        .join(' ');
+      assert.equal(progressText.split('All checks passed before manual close.').length - 1, 1);
+      assert.equal(progressText.includes('未填写收口结论'), false);
+      assert.ok(progressTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-progress-loaded-hint'));
+
+      assert.ok(membersTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-members-loaded-hint'));
+      const card = membersTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-member-card');
+      const nameSpan = card.findAllByType('span').find((s: any) => s.props.title === 'very-long-worker-name');
+      assert.match(String(nameSpan?.props.className), /flex-1/);
+    } finally {
+      progressTree.unmount();
+      membersTree.unmount();
+    }
+  } finally {
+    globalThis.fetch = prevFetch;
+    swarmStore.resetSwarmStoreForTest();
+  }
+});
+
+test('swarm web components use only valid Tailwind opacity modifiers and compile cleanly with tailwind.config.js', async () => {
+  const swarmDir = path.join(webSrcRoot, 'features', 'swarm');
+  const files = fs.readdirSync(swarmDir).filter((f) => /\.(ts|tsx)$/.test(f)).map((f) => path.join(swarmDir, f));
+  const validOpacities = new Set([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100]);
+  const opacityRe = /\b(?:bg|text|border|ring|divide|outline|from|via|to|fill|stroke|shadow|placeholder|decoration|accent|caret)(?:-[a-z0-9[\]()_:-]+)?\/(\d{1,3})\b/g;
+  const legacyVarRe = /[a-z-]+-\[[^[\]]*var\(--[^)]*\)\]\/\d/g;
+  const offenders: string[] = [];
+
+  for (const file of files) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, idx) => {
+      for (const m of line.matchAll(opacityRe)) {
+        if (!validOpacities.has(Number(m[1]))) {
+          offenders.push(`${path.relative(webRoot, file)}:${idx + 1} invalid opacity ${m[0]}`);
+        }
+      }
+      for (const m of line.matchAll(legacyVarRe)) {
+        offenders.push(`${path.relative(webRoot, file)}:${idx + 1} legacy var opacity ${m[0]}`);
+      }
+    });
+  }
+  assert.deepEqual(offenders, []);
+
+  const requireWeb = createRequire(path.join(webRoot, 'package.json'));
+  const postcss = requireWeb('postcss');
+  const tailwindcss = requireWeb('tailwindcss');
+  const configMod = await import(pathToFileURL(path.join(webRoot, 'tailwind.config.js')).href);
+  const baseConfig = configMod.default ?? configMod;
+  const result = await postcss([
+    tailwindcss({
+      ...baseConfig,
+      content: [path.join(swarmDir, '**/*.{ts,tsx}')],
+    }),
+  ]).process('@tailwind utilities;', { from: undefined });
+  const css = result.css as string;
+
+  for (const selectorFragment of [
+    'bg-emerald-500\\/\\[0\\.12\\]',
+    'bg-amber-500\\/\\[0\\.12\\]',
+    'bg-sky-500\\/\\[0\\.12\\]',
+    'bg-indigo-500\\/\\[0\\.12\\]',
+    'color-mix(in srgb,var(--accent-brand) 40%,transparent)',
+    'color-mix(in srgb,var(--accent-brand) 18%,transparent)',
+    'color-mix(in srgb,var(--bg-hover) 70%,transparent)',
+    'color-mix(in srgb,var(--bg-surface) 80%,transparent)',
+  ]) {
+    assert.ok(css.includes(selectorFragment), `Expected compiled Tailwind CSS to include: ${selectorFragment}`);
+  }
+});
+
+function allButtonText(node: any): string {
+  return node
+    .findAll((child: any) => typeof child.children?.[0] === 'string')
+    .flatMap((child: any) => child.children.filter((c: unknown) => typeof c === 'string'))
+    .join('');
+}
+
+test('SwarmProgressTab uses shared liveClock minute ticks for active swarms and cleans up on unmount', async () => {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const longTimers: { id: number; delay: number; fn: () => void }[] = [];
+  const clearedIds: number[] = [];
+  let nextId = 900_001;
+  let fakeNow = 1_700_000_020_000;
+
+  Date.now = () => fakeNow;
+  globalThis.setTimeout = ((fn: () => void, delay = 0, ...args: unknown[]) => {
+    if (delay >= 1000) {
+      const id = nextId++;
+      longTimers.push({ id, delay, fn: () => (fn as (...a: unknown[]) => void)(...args) });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: unknown) => {
+    if (typeof id === 'number' && id >= 900_001) {
+      clearedIds.push(id);
+      return;
+    }
+    realClearTimeout(id as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout;
+
+  const readText = (tree: any): string =>
+    tree.root
+      .findAll((n: any) => Array.isArray(n.children))
+      .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+      .join(' ');
+
+  const baseSwarm = {
+    id: 'sw-clock',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'Clock demo',
+    goal: 'Verify liveClock ticks',
+    envId: 'local',
+    repoPath: '',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 1,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 1,
+    createdAt: fakeNow - 20_000,
+    updatedAt: fakeNow - 20_000,
+    memberCounts: { total: 1, working: 1, waiting: 0, stopped: 0, killed: 0 },
+    members: [
+      {
+        swarmId: 'sw-clock',
+        name: 'worker-1',
+        botId: 'b1',
+        conversationId: 'c2',
+        role: 'worker',
+        state: 'working',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 1,
+        lastReadSeq: 1,
+        wakeCount: 1,
+        error: '',
+        createdAt: fakeNow - 20_000,
+        updatedAt: fakeNow - 20_000,
+      },
+    ],
+  };
+
+  let activeTree: any;
+  let terminalTree: any;
+  try {
+    await renderer.act(async () => {
+      activeTree = renderer.create(h(SwarmProgressTab, { swarm: { ...baseSwarm, status: 'active' } }));
+    });
+    assert.ok(readText(activeTree).includes('20s'), `expected initial 20s, got: ${readText(activeTree)}`);
+    assert.equal(longTimers.length, 1, 'active swarm should arm a single liveClock timer');
+    assert.equal(longTimers[0]!.delay, 40_050, 'should tick on the next minute boundary from createdAt (+50ms buffer)');
+
+    fakeNow += 40_050;
+    await renderer.act(async () => {
+      longTimers[0]!.fn();
+    });
+    assert.ok(readText(activeTree).includes('1m'), `expected updated 1m, got: ${readText(activeTree)}`);
+    assert.equal(longTimers.length, 2, 'liveClock should re-arm the next minute boundary after ticking');
+
+    const latestTimerId = longTimers[longTimers.length - 1]!.id;
+    await renderer.act(async () => {
+      activeTree.unmount();
+    });
+    activeTree = undefined;
+    assert.ok(clearedIds.includes(latestTimerId), 'unmount should unsubscribe and clear the liveClock timer');
+
+    const timersBeforeTerminal = longTimers.length;
+    await renderer.act(async () => {
+      terminalTree = renderer.create(
+        h(SwarmProgressTab, {
+          swarm: { ...baseSwarm, status: 'completed', closedAt: fakeNow },
+        }),
+      );
+    });
+    assert.equal(longTimers.length, timersBeforeTerminal, 'terminal swarm should not arm a liveClock timer');
+    await renderer.act(async () => {
+      terminalTree.unmount();
+    });
+    terminalTree = undefined;
+  } finally {
+    if (activeTree) await renderer.act(async () => activeTree.unmount());
+    if (terminalTree) await renderer.act(async () => terminalTree.unmount());
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test('SwarmProgressTab handles slightly future createdAt by falling back to current time for liveClock', async () => {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const longTimers: { id: number; delay: number; fn: () => void }[] = [];
+  const clearedIds: number[] = [];
+  let nextId = 910_001;
+  let fakeNow = 1_700_000_020_000;
+
+  Date.now = () => fakeNow;
+  globalThis.setTimeout = ((fn: () => void, delay = 0, ...args: unknown[]) => {
+    if (delay >= 1000) {
+      const id = nextId++;
+      longTimers.push({ id, delay, fn: () => (fn as (...a: unknown[]) => void)(...args) });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: unknown) => {
+    if (typeof id === 'number' && id >= 910_001) {
+      clearedIds.push(id);
+      return;
+    }
+    realClearTimeout(id as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout;
+
+  const readText = (tree: any): string =>
+    tree.root
+      .findAll((n: any) => Array.isArray(n.children))
+      .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+      .join(' ');
+
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(SwarmProgressTab, {
+          swarm: {
+            id: 'sw-skew',
+            botId: 'b1',
+            coordinatorConversationId: 'c1',
+            title: 'Skew demo',
+            goal: 'Verify skew fallback',
+            envId: 'local',
+            repoPath: '',
+            status: 'active',
+            pauseReason: '',
+            maxMembers: 8,
+            maxConcurrent: 4,
+            maxBoardMessages: 240,
+            botMessageCount: 1,
+            maxAutoWakes: 80,
+            autoWakeCount: 0,
+            boardSeq: 1,
+            createdAt: fakeNow + 2_000,
+            updatedAt: fakeNow + 2_000,
+            memberCounts: { total: 1, working: 1, waiting: 0, stopped: 0, killed: 0 },
+            members: [
+              {
+                swarmId: 'sw-skew',
+                name: 'worker-1',
+                botId: 'b1',
+                conversationId: 'c2',
+                role: 'worker',
+                state: 'working',
+                workspaceMode: 'inherit',
+                workspacePath: '',
+                workspaceBranch: '',
+                baseCommit: '',
+                lastDeliveredSeq: 1,
+                lastReadSeq: 1,
+                wakeCount: 1,
+                error: '',
+                createdAt: fakeNow + 2_000,
+                updatedAt: fakeNow + 2_000,
+              },
+            ],
+          },
+        }),
+      );
+    });
+    assert.ok(readText(tree).includes('0s'), `expected initial 0s, got: ${readText(tree)}`);
+    assert.equal(longTimers.length, 1, 'future createdAt should still arm a fallback liveClock timer');
+    assert.equal(longTimers[0]!.delay, 60_050);
+
+    fakeNow += 60_050;
+    await renderer.act(async () => {
+      longTimers[0]!.fn();
+    });
+    assert.ok(readText(tree).includes('58s'), `expected updated 58s, got: ${readText(tree)}`);
+    const latestTimerId = longTimers[longTimers.length - 1]!.id;
+    await renderer.act(async () => {
+      tree.unmount();
+    });
+    tree = undefined;
+    assert.ok(clearedIds.includes(latestTimerId));
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test('SwarmBoardTab CollapsibleMessageBody toggles inert attribute when collapsed and expanded', async () => {
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+
+  const collapsibleNodes: Array<{
+    attrs: Map<string, string>;
+    setCalls: Array<[string, string]>;
+    removeCalls: string[];
+  }> = [];
+
+  const createNodeMock = (element: any) => {
+    if (element?.type === 'div' && element.props?.['data-collapsed'] === 'true') {
+      const node = {
+        attrs: new Map<string, string>(),
+        setCalls: [] as Array<[string, string]>,
+        removeCalls: [] as string[],
+        setAttribute(name: string, value: string) {
+          node.attrs.set(name, value);
+          node.setCalls.push([name, value]);
+        },
+        removeAttribute(name: string) {
+          node.attrs.delete(name);
+          node.removeCalls.push(name);
+        },
+        hasAttribute(name: string) {
+          return node.attrs.has(name);
+        },
+        getAttribute(name: string) {
+          return node.attrs.get(name) ?? null;
+        },
+      };
+      collapsibleNodes.push(node);
+      return node;
+    }
+    return null;
+  };
+
+  const swarm = {
+    id: 'sw-inert',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'Inert demo',
+    goal: 'Verify collapsible inert',
+    envId: 'local',
+    repoPath: '',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 1,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 1,
+    createdAt: 1000,
+    updatedAt: 2000,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    members: [],
+  };
+  const longBody = Array.from({ length: 16 }, (_, i) => `Line ${i + 1}: long message body`).join('\n');
+  const messages = [
+    {
+      swarmId: 'sw-inert',
+      seq: 1,
+      author: 'coordinator',
+      kind: 'update',
+      mentions: [],
+      urgent: false,
+      body: longBody,
+      createdAt: 2000,
+    },
+  ];
+
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = (renderer as any).create(h(SwarmBoardTab, { swarm, messages }), { createNodeMock });
+    });
+    assert.equal(collapsibleNodes.length, 1, 'should capture the collapsed message body DOM ref');
+    const bodyNode = collapsibleNodes[0]!;
+    assert.equal(bodyNode.attrs.has('inert'), true, 'collapsed body should have inert attribute');
+    assert.equal(bodyNode.attrs.get('inert'), '');
+
+    const expandBtn = tree.root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] === false);
+    await renderer.act(async () => {
+      expandBtn.props.onClick();
+    });
+    assert.equal(bodyNode.attrs.has('inert'), false, 'expanded body should remove inert attribute');
+    assert.ok(bodyNode.removeCalls.includes('inert'));
+
+    const collapseBtn = tree.root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] === true);
+    await renderer.act(async () => {
+      collapseBtn.props.onClick();
+    });
+    assert.equal(bodyNode.attrs.has('inert'), true, 're-collapsed body should set inert attribute again');
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+  }
+});
+
+test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows loading hint, then continue-loading hint', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    fetchSwarmMessages: (swarmId: string) => Promise<void>;
+  }>('store/swarmStore');
+  const { SwarmBoardTab } = await importWeb<{
+    SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmBoardTab');
+
+  const textOfNode = (node: any): string =>
+    node
+      .findAll((n: any) => Array.isArray(n.children))
+      .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+      .join('')
+      .trim();
+
+  const makePage = (startSeq: number, count: number, extraLast?: Record<string, unknown>) =>
+    Array.from({ length: count }, (_, i) => {
+      const seq = startSeq + i;
+      return {
+        swarmId: 'sw-locate-older',
+        seq,
+        author: 'coordinator',
+        kind: 'update',
+        mentions: [],
+        urgent: false,
+        body: `msg ${seq}`,
+        createdAt: 1000 + seq,
+        ...(i === count - 1 ? extraLast : undefined),
+      };
+    });
+
+  const initialMessages = makePage(300, 200, { replyToSeq: 50 });
+  const olderMessages = makePage(100, 200);
+  const swarm = {
+    id: 'sw-locate-older',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'Locate older',
+    goal: 'Verify hasOlder locate flow',
+    envId: 'local',
+    repoPath: '',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 1,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 499,
+    createdAt: 1000,
+    updatedAt: 2000,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    members: [],
+  };
+
+  swarmStore.resetSwarmStoreForTest();
+  const prevFetch = globalThis.fetch;
+  let tree: any;
+
+  try {
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ messages: initialMessages }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await swarmStore.fetchSwarmMessages('sw-locate-older');
+
+    const requestedUrls: string[] = [];
+    let resolveOlder!: (res: Response) => void;
+    globalThis.fetch = (async (input: any) => {
+      requestedUrls.push(String(input));
+      return new Promise<Response>((resolve) => {
+        resolveOlder = resolve;
+      });
+    }) as typeof fetch;
+
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmBoardTab, { swarm, messages: initialMessages }));
+    });
+
+    const msg499 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 499);
+    const jumpTo50 = msg499.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    await renderer.act(async () => {
+      jumpTo50.props.onClick();
+    });
+
+    assert.equal(requestedUrls.length, 1, 'should automatically trigger loadOlderSwarmMessages');
+    assert.match(requestedUrls[0]!, /beforeSeq=300/);
+    const loadingHint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
+    assert.equal(textOfNode(loadingHint), '正在加载更早消息以定位 #50…');
+
+    await renderer.act(async () => {
+      resolveOlder(
+        new Response(JSON.stringify({ messages: olderMessages }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await Promise.resolve();
+      tree.update(h(SwarmBoardTab, { swarm, messages: [...olderMessages, ...initialMessages] }));
+    });
+
+    const needOlderHint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
+    assert.equal(textOfNode(needOlderHint), '消息 #50 尚未加载，请点击“加载更早消息”继续查找。');
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    globalThis.fetch = prevFetch;
+    swarmStore.resetSwarmStoreForTest();
+  }
+});

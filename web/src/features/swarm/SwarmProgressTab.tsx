@@ -1,8 +1,23 @@
-import React from 'react';
-import { AlertCircle, CheckCircle2, Circle, Loader2 } from 'lucide-react';
-import type { SwarmDetailView } from '../../types';
-import { setSwarmDrawerTab } from '../../store/swarmStore';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CheckCircle2, Circle, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
+import type { SwarmDetailView, SwarmMessageView } from '../../types';
+import { InlineMarkdown } from '../../components/InlineMarkdown';
+import { setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
+import {
+  extractCloseSummary,
+  formatShortClock,
+  formatSwarmDuration,
+  isKeyBoardMessage,
+  isOverviewSummaryRedundant,
+  isSwarmTerminal,
+  parseAutoFallbackBody,
+  parseCloseSystemMessage,
+  stripMarkdownPreview,
+} from './swarmDisplay';
+
+const EMPTY_MESSAGES: SwarmMessageView[] = [];
 
 function renderGroupStatusIcon(status: string) {
   switch (status) {
@@ -19,10 +34,28 @@ function renderGroupStatusIcon(status: string) {
 
 export const SwarmProgressTab: React.FC<{
   swarm: SwarmDetailView;
-}> = ({ swarm }) => {
+  messages?: SwarmMessageView[];
+}> = ({ swarm, messages = EMPTY_MESSAGES }) => {
   const { t } = useI18n();
+  const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
+  const terminal = isSwarmTerminal(swarm.status);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (terminal) return;
+    const now = Date.now();
+    setNowTick(now);
+    if (!Number.isFinite(swarm.createdAt) || swarm.createdAt <= 0) return;
+    // Fall back to `now` when createdAt is slightly ahead of client clock so elapsed still refreshes.
+    const start = swarm.createdAt <= now ? swarm.createdAt : now;
+    return subscribeElapsedMinuteTick(start, () => setNowTick(Date.now()));
+  }, [terminal, swarm.createdAt]);
   const overviewSummary = swarm.overview?.summary?.trim() ?? '';
   const overviewGroups = swarm.overview?.groups ?? [];
+  const closeSummary = useMemo(() => extractCloseSummary(swarm, messages), [swarm, messages]);
+  const showOverviewSummary =
+    Boolean(overviewSummary) &&
+    !isOverviewSummaryRedundant(overviewSummary, swarm.goal) &&
+    !(terminal && closeSummary && isOverviewSummaryRedundant(overviewSummary, closeSummary));
 
   const groupStatusLabel = (status: string): string => {
     switch (status) {
@@ -36,7 +69,66 @@ export const SwarmProgressTab: React.FC<{
     }
   };
 
-  if (!overviewSummary && overviewGroups.length === 0) {
+  const authorLabel = (name: string): string => {
+    if (name === 'coordinator') return t('swarm.board.coordinator');
+    if (name === 'user') return t('swarm.board.user');
+    return name;
+  };
+
+  const msgKindLabel = (kind: string): string => {
+    switch (kind) {
+      case 'brief':
+      case 'update':
+      case 'question':
+      case 'handoff':
+      case 'verdict':
+      case 'user_note':
+      case 'system':
+      case 'model_switch':
+        return t(`swarm.msgKind.${kind}`);
+      default:
+        return kind;
+    }
+  };
+
+  const errorMembersCount = swarm.members.filter(
+    (m) => m.state === 'stopped' && Boolean(m.error?.trim()),
+  ).length;
+  const durationMs =
+    swarm.closedAt && swarm.createdAt
+      ? Math.max(0, swarm.closedAt - swarm.createdAt)
+      : Math.max(0, Math.max(swarm.updatedAt, nowTick) - swarm.createdAt);
+  const durationText = formatSwarmDuration(durationMs);
+
+  const nearBotMsgLimit =
+    swarm.maxBoardMessages > 0 && swarm.botMessageCount / swarm.maxBoardMessages >= 0.75;
+  const nearWakeLimit =
+    swarm.maxAutoWakes > 0 && swarm.autoWakeCount / swarm.maxAutoWakes >= 0.75;
+
+  const recentHighlights = useMemo(() => {
+    const picked: SwarmMessageView[] = [];
+    for (let i = messages.length - 1; i >= 0 && picked.length < 3; i -= 1) {
+      const msg = messages[i]!;
+      if (parseCloseSystemMessage(msg)) continue;
+      if (isKeyBoardMessage(msg)) picked.push(msg);
+    }
+    return picked;
+  }, [messages]);
+
+  const totalCount = overviewGroups.length;
+  const doneCount = overviewGroups.filter((g) => g.status === 'done').length;
+  const inProgressCount = overviewGroups.filter((g) => g.status === 'in_progress').length;
+  const blockedCount = overviewGroups.filter((g) => g.status === 'blocked').length;
+  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
+  const hasAnyBodyContent =
+    terminal ||
+    showOverviewSummary ||
+    totalCount > 0 ||
+    recentHighlights.length > 0 ||
+    swarm.members.length > 0;
+
+  if (!hasAnyBodyContent) {
     return (
       <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3">
         <div className="flex flex-col items-center justify-center gap-2.5 py-10 text-center">
@@ -53,111 +145,279 @@ export const SwarmProgressTab: React.FC<{
     );
   }
 
-  const totalCount = overviewGroups.length;
-  const doneCount = overviewGroups.filter((g) => g.status === 'done').length;
-  const inProgressCount = overviewGroups.filter((g) => g.status === 'in_progress').length;
-  const blockedCount = overviewGroups.filter((g) => g.status === 'blocked').length;
-  const pct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
-
   return (
     <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-3">
-      {totalCount > 0 && (
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex items-center justify-between gap-2 text-[11.5px] min-w-0 flex-wrap">
-            <span className="font-medium text-[var(--text-primary)] tabular-nums">
-              {t('swarm.progress.completedCount', { done: doneCount, total: totalCount })}
+      {/* 1. Final conclusion (terminal) or live status summary */}
+      {terminal ? (
+        <section
+          data-testid="swarm-overview-conclusion"
+          className={`rounded-[var(--radius-md)] border px-3 py-2.5 space-y-1.5 ${
+            swarm.status === 'cancelled'
+              ? 'border-rose-500/25 bg-rose-500/[0.06]'
+              : 'border-emerald-500/30 bg-emerald-500/[0.06]'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 text-[11.5px] font-semibold">
+            {swarm.status === 'cancelled' ? (
+              <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            )}
+            <span className="text-[var(--text-primary)]">
+              {t(swarm.status === 'cancelled' ? 'swarm.progress.cancelledTitle' : 'swarm.progress.conclusionTitle')}
             </span>
-            <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-              {inProgressCount > 0 && (
-                <span className="text-sky-700 dark:text-sky-300 tabular-nums">
-                  {t('swarm.groupStatus.in_progress')} {inProgressCount}
-                </span>
-              )}
-              {blockedCount > 0 && (
-                <span className="text-rose-600 dark:text-rose-400 tabular-nums">
-                  {t('swarm.groupStatus.blocked')} {blockedCount}
-                </span>
-              )}
+          </div>
+          {closeSummary ? (
+            <div className="text-[12.5px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]">
+              <Suspense fallback={<div className="whitespace-pre-wrap">{closeSummary}</div>}>
+                <InlineMarkdown text={closeSummary} />
+              </Suspense>
             </div>
+          ) : (
+            <p className="text-[12px] text-[var(--text-muted)]">{t('swarm.progress.noCloseSummary')}</p>
+          )}
+        </section>
+      ) : (
+        <section
+          data-testid="swarm-overview-live"
+          className={`rounded-[var(--radius-md)] border px-3 py-2.5 flex items-start gap-2.5 ${
+            swarm.status === 'paused' || errorMembersCount > 0
+              ? 'border-amber-500/30 bg-amber-500/[0.05]'
+              : 'border-sky-500/25 bg-sky-500/[0.04]'
+          }`}
+        >
+          {swarm.status === 'paused' ? (
+            <PauseCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          ) : errorMembersCount > 0 ? (
+            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+          ) : (
+            <Radio className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+          )}
+          <div className="flex-1 min-w-0 space-y-1">
+            <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
+              {t('swarm.progress.liveTitle')}
+            </div>
+            <p className="text-[12.5px] text-[var(--text-primary)] leading-snug">
+              {swarm.status === 'paused'
+                ? t('swarm.progress.livePaused')
+                : swarm.status === 'closing'
+                  ? t('swarm.progress.liveClosing')
+                  : swarm.members.length === 0
+                    ? t('swarm.progress.liveEmpty')
+                    : (
+                      <>
+                        {t('swarm.progress.liveSummary', {
+                          working: swarm.memberCounts.working,
+                          waiting: swarm.memberCounts.waiting,
+                        })}
+                        {swarm.memberCounts.stopped > 0 && (
+                          <span className="text-amber-700 dark:text-amber-300">
+                            {t('swarm.progress.liveStoppedNote', { count: swarm.memberCounts.stopped })}
+                          </span>
+                        )}
+                      </>
+                    )}
+            </p>
+            {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0) && (
+              <button
+                type="button"
+                onClick={() => setSwarmDrawerTab('members')}
+                className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+              >
+                {t('swarm.progress.openMembers')}
+              </button>
+            )}
           </div>
-          <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
-            <div
-              className={`h-full rounded-full transition-all ${doneCount === totalCount ? 'bg-emerald-500' : 'bg-[var(--accent-brand)]'}`}
-              style={{ width: `${pct}%` }}
-            />
-          </div>
-        </div>
+        </section>
       )}
 
-      {overviewSummary && (
+      {/* 2. Human-readable metrics row */}
+      <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 px-0.5 text-[11.5px] text-[var(--text-muted)] tabular-nums">
+        {terminal ? (
+          <>
+            {durationText && <span>{t('swarm.progress.metricElapsed', { value: durationText })}</span>}
+            {durationText && <span>·</span>}
+            <span>{t('swarm.progress.metricMembers', { count: swarm.members.length })}</span>
+            <span>·</span>
+            <span>{t('swarm.progress.metricMessages', { count: swarm.boardSeq || messages.length })}</span>
+          </>
+        ) : (
+          <>
+            {durationText && <span>{t('swarm.progress.metricRunning', { value: durationText })}</span>}
+            {durationText && <span>·</span>}
+            <span>
+              {t('swarm.progress.metricMembersQuota', {
+                count: swarm.members.filter((m) => m.state !== 'killed').length,
+                max: swarm.maxMembers,
+              })}
+            </span>
+            <span>·</span>
+            <span className={nearBotMsgLimit || nearWakeLimit ? 'text-amber-700 dark:text-amber-300 font-medium' : undefined}>
+              {t('swarm.progress.metricBotMsgsQuota', {
+                count: swarm.botMessageCount,
+                max: swarm.maxBoardMessages,
+              })}
+            </span>
+          </>
+        )}
+      </div>
+
+      {/* 3. Coordinator overview summary (only when not duplicating goal) & stages */}
+      {showOverviewSummary && (
         <p className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--text-secondary)] leading-relaxed break-words">
           {overviewSummary}
         </p>
       )}
 
       {totalCount > 0 && (
-        <ul className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] min-w-0">
-          {overviewGroups.map((g) => {
-            const isDone = g.status === 'done';
-            const isInProgress = g.status === 'in_progress';
-            const isBlocked = g.status === 'blocked';
-            const showStatusBadge = isInProgress || isBlocked;
-            const note = g.note?.trim() ?? '';
-            const members = Array.isArray(g.members) ? g.members.filter(Boolean) : [];
-            const statusText = groupStatusLabel(g.status);
-
-            return (
-              <li key={g.id} className="flex items-start gap-2.5 px-3 py-2.5 min-w-0">
-                {renderGroupStatusIcon(g.status)}
-                <div className="flex-1 min-w-0 space-y-1">
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <span
-                      className={
-                        isDone
-                          ? 'text-[12.5px] leading-snug min-w-0 break-words line-through text-[var(--text-muted)]'
-                          : isInProgress || isBlocked
-                            ? 'text-[12.5px] leading-snug min-w-0 break-words font-medium text-[var(--text-primary)]'
-                            : 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
-                      }
-                    >
-                      {g.title}
+        <section className="space-y-2 min-w-0">
+          {totalCount >= 2 && (
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-center justify-between gap-2 text-[11.5px] min-w-0 flex-wrap">
+                <span className="font-medium text-[var(--text-primary)] tabular-nums">
+                  {t('swarm.progress.stagesTitle')} · {t('swarm.progress.completedCount', { done: doneCount, total: totalCount })}
+                </span>
+                <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                  {inProgressCount > 0 && (
+                    <span className="text-sky-700 dark:text-sky-300 tabular-nums">
+                      {t('swarm.groupStatus.in_progress')} {inProgressCount}
                     </span>
-                    {showStatusBadge ? (
-                      <span
-                        className={
-                          isBlocked
-                            ? 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-rose-500/10 text-rose-600 dark:text-rose-400 whitespace-nowrap shrink-0'
-                            : 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-sky-500/10 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0'
-                        }
-                      >
-                        {statusText}
-                      </span>
-                    ) : (
-                      <span className="sr-only">{statusText}</span>
-                    )}
-                  </div>
-                  {note && (
-                    <p className="text-[11.5px] text-[var(--text-muted)] leading-snug break-words">
-                      {note}
-                    </p>
                   )}
-                  {members.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-0.5 min-w-0">
-                      {members.map((name) => (
-                        <span
-                          key={name}
-                          className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] break-all"
-                        >
-                          @{name}
-                        </span>
-                      ))}
-                    </div>
+                  {blockedCount > 0 && (
+                    <span className="text-rose-600 dark:text-rose-400 tabular-nums">
+                      {t('swarm.groupStatus.blocked')} {blockedCount}
+                    </span>
                   )}
                 </div>
-              </li>
-            );
-          })}
-        </ul>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all ${doneCount === totalCount ? 'bg-emerald-500' : 'bg-[var(--accent-brand)]'}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          <ul className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] min-w-0">
+            {overviewGroups.map((g) => {
+              const isDone = g.status === 'done';
+              const isInProgress = g.status === 'in_progress';
+              const isBlocked = g.status === 'blocked';
+              const showStatusBadge = isInProgress || isBlocked;
+              const note = g.note?.trim() ?? '';
+              const members = Array.isArray(g.members) ? g.members.filter(Boolean) : [];
+              const statusText = groupStatusLabel(g.status);
+
+              return (
+                <li key={g.id} className="flex items-start gap-2.5 px-3 py-2.5 min-w-0">
+                  {renderGroupStatusIcon(g.status)}
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <span
+                        className={
+                          isDone
+                            ? 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
+                            : isInProgress || isBlocked
+                              ? 'text-[12.5px] leading-snug min-w-0 break-words font-medium text-[var(--text-primary)]'
+                              : 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
+                        }
+                      >
+                        {g.title}
+                      </span>
+                      {showStatusBadge ? (
+                        <span
+                          className={
+                            isBlocked
+                              ? 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-rose-500/10 text-rose-600 dark:text-rose-400 whitespace-nowrap shrink-0'
+                              : 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-sky-500/10 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0'
+                          }
+                        >
+                          {statusText}
+                        </span>
+                      ) : (
+                        <span className="sr-only">{statusText}</span>
+                      )}
+                    </div>
+                    {note && (
+                      <p className="text-[11.5px] text-[var(--text-muted)] leading-snug break-words">
+                        {note}
+                      </p>
+                    )}
+                    {members.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5 min-w-0">
+                        {members.map((name) => (
+                          <span
+                            key={name}
+                            className="px-1.5 py-0.5 rounded-full bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] break-all"
+                          >
+                            {name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
+      {/* 4. Recent key highlights */}
+      {recentHighlights.length > 0 && (
+        <section className="space-y-1.5 min-w-0">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span className="inline-flex items-baseline gap-1.5 min-w-0 flex-wrap">
+              <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+                {t('swarm.progress.recentTitle')}
+              </span>
+              {hasOlder && (
+                <span data-testid="swarm-progress-loaded-hint" className="text-[10.5px] text-[var(--text-muted)]">
+                  {t('swarm.progress.loadedMessagesHint')}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSwarmDrawerTab('board')}
+              className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+            >
+              {t('swarm.progress.viewAllMessages')}
+            </button>
+          </div>
+          <ul className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+            {recentHighlights.map((msg) => {
+              const parsed = parseAutoFallbackBody(msg.body);
+              return (
+                <li key={msg.seq}>
+                  <button
+                    type="button"
+                    onClick={() => setSwarmDrawerTab('board')}
+                    className="w-full text-left px-3 py-2 flex items-start gap-2 hover:bg-[color-mix(in_srgb,var(--bg-hover)_60%,transparent)] transition-colors cursor-pointer min-w-0"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] min-w-0">
+                        <span className="font-semibold text-[var(--text-primary)] truncate">
+                          {authorLabel(msg.author)}
+                        </span>
+                        <span className="px-1 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
+                          {msgKindLabel(msg.kind)}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
+                        {stripMarkdownPreview(parsed.cleanBody, 72) || (parsed.isAutoFallback ? t('swarm.board.autoSummary') : '')}
+                      </p>
+                    </div>
+                    <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0 pt-0.5">
+                      {formatShortClock(msg.createdAt)}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
     </div>
   );

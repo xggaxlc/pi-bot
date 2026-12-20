@@ -231,7 +231,7 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, no re
   assert.match(drawer, /setActionError/);
   assert.match(drawer, /detailError/);
   assert.match(drawer, /swarm\?\.boardSeq \?\? messages\.length/);
-  assert.match(drawer, /<SwarmProgressTab swarm=\{swarm\} \/>/);
+  assert.match(drawer, /<SwarmProgressTab swarm=\{swarm\} messages=\{messages\} \/>/);
   assert.match(drawer, /value: 'progress'/);
   assert.equal(drawer.includes('flex-nowrap overflow-x-auto sm:flex-wrap gap-1.5'), false);
   assert.equal(drawer.includes('overviewSummary'), false);
@@ -240,7 +240,7 @@ test('B3/B4/B6 source guards: errors surfaced, no fake active/80 defaults, no re
 
   const progress = readWebSource('features/swarm/SwarmProgressTab.tsx');
   assert.match(progress, /overscroll-contain/);
-  assert.match(progress, /line-through text-\[var\(--text-muted\)\]/);
+  assert.equal(progress.includes('line-through'), false);
   assert.match(progress, /g\.note\?\.trim\(\)/);
   assert.match(progress, /overviewSummary/);
   assert.match(progress, /swarm\.progress\.empty/);
@@ -605,9 +605,13 @@ test('SwarmMembersTab renders read-only model and thinking badges without a sele
   }
 });
 
-test('SwarmMembersTab renders compact grid with distinct state badges, summary counts, and expandable error', async () => {
+test('SwarmMembersTab groups by state (working first), collapses killed, shows stop reasons, and expands error', async () => {
   const { SwarmMembersTab } = await importWeb<{
-    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[] }) => unknown;
+    SwarmMembersTab: (props: {
+      swarm: Record<string, unknown>;
+      availableModels: Record<string, unknown>[];
+      messages?: Record<string, unknown>[];
+    }) => unknown;
   }>('features/swarm/SwarmMembersTab');
 
   const baseMember = {
@@ -643,41 +647,44 @@ test('SwarmMembersTab renders compact grid with distinct state badges, summary c
         ],
       },
       availableModels: [],
+      messages: [
+        { swarmId: 'sw1', seq: 1, author: 'w1', kind: 'update', mentions: [], urgent: false, body: 'hello', createdAt: 1700000000000 },
+        { swarmId: 'sw1', seq: 2, author: 'w1', kind: 'verdict', mentions: [], urgent: false, body: 'done', createdAt: 1700000060000 },
+      ],
     }),
   );
 
   try {
-    const grids = tree.root.findAllByType('ul');
-    assert.equal(grids.length, 1);
-    assert.match(String(grids[0]?.props.className), /grid-cols-1/);
-    assert.match(String(grids[0]?.props.className), /md:grid-cols-2/);
-
-    const summary = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-members-summary');
-    const summaryChips = summary.findAll((node: any) => typeof node.props?.['data-state'] === 'string');
+    const groups = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-group');
     assert.deepEqual(
-      summaryChips.map((chip: any) => chip.props['data-state']),
+      groups.map((g: any) => g.props['data-group']),
       ['working', 'stopped', 'waiting', 'killed'],
     );
-    const chipTexts = summaryChips.map((chip: any) =>
-      chip
-        .findAll((node: any) => typeof node.children?.[0] === 'string')
-        .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
-        .join(''),
+
+    // Killed group starts collapsed.
+    const initialCards = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-card');
+    assert.equal(initialCards.length, 4);
+    assert.deepEqual(
+      initialCards.map((card: any) => card.props['data-state']),
+      ['working', 'working', 'stopped', 'waiting'],
     );
-    assert.match(chipTexts[0]!, /2$/);
-    assert.match(chipTexts[1]!, /1$/);
-    assert.match(chipTexts[2]!, /1$/);
-    assert.match(chipTexts[3]!, /1$/);
+
+    // Expand killed group.
+    const killedToggle = groups[3]!.findByType('button');
+    assert.equal(killedToggle.props['aria-expanded'], false);
+    renderer.act(() => {
+      killedToggle.props.onClick();
+    });
+    assert.equal(killedToggle.props['aria-expanded'], true);
 
     const cards = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-card');
     assert.equal(cards.length, 5);
     assert.deepEqual(
       cards.map((card: any) => card.props['data-state']),
-      ['working', 'waiting', 'stopped', 'killed', 'working'],
+      ['working', 'working', 'stopped', 'waiting', 'killed'],
     );
 
     const stateBadges = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-state-badge');
-    assert.equal(stateBadges.length, 5);
     const badgeClassesByState = new Map<string, string>();
     for (const badge of stateBadges) {
       badgeClassesByState.set(badge.props['data-state'], String(badge.props.className));
@@ -693,7 +700,7 @@ test('SwarmMembersTab renders compact grid with distinct state badges, summary c
     const workingIcon = stateBadges[0]?.findByType('svg');
     assert.match(String(workingIcon?.props.className), /animate-spin/);
 
-    const killedCard = cards[3];
+    const killedCard = cards[4];
     assert.match(String(killedCard?.props.className), /border-dashed/);
     assert.equal(
       killedCard?.findAll((node: any) => node.type === 'span' && String(node.props?.className ?? '').includes('line-through')).length,
@@ -714,25 +721,72 @@ test('SwarmMembersTab renders compact grid with distinct state badges, summary c
     const errorBtn = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-member-error');
     assert.equal(errorBtn.props['aria-expanded'], false);
     assert.equal(errorBtn.props.title, fullError);
-    assert.match(
-      String(errorBtn.findAllByType('span')[0]?.props.className),
-      /truncate/,
-    );
+    assert.match(String(errorBtn.findAllByType('span')[0]?.props.className), /truncate/);
 
     renderer.act(() => {
       errorBtn.props.onClick();
     });
     assert.equal(errorBtn.props['aria-expanded'], true);
-    assert.match(
-      String(errorBtn.findAllByType('span')[0]?.props.className),
-      /break-words/,
-    );
+    assert.match(String(errorBtn.findAllByType('span')[0]?.props.className), /break-words/);
   } finally {
     tree.unmount();
   }
 });
 
-test('SwarmMembersTab tolerates unknown member states: fallback card meta, no crash, summary counts only known states', async () => {
+test('SwarmMembersTab aligns completed swarm members into ended / failed_terminal / killed_terminal', async () => {
+  const { SwarmMembersTab } = await importWeb<{
+    SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmMembersTab');
+
+  const baseMember = {
+    swarmId: 'sw1',
+    botId: 'b1',
+    conversationId: 'c1',
+    role: 'worker',
+    workspaceMode: 'inherit',
+    workspacePath: '',
+    workspaceBranch: '',
+    baseCommit: '',
+    lastDeliveredSeq: 2,
+    lastReadSeq: 2,
+    wakeCount: 2,
+    error: '',
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+
+  const tree = renderElement(
+    h(SwarmMembersTab, {
+      swarm: {
+        ...makeSwarm('sw1'),
+        status: 'completed',
+        members: [
+          { ...baseMember, name: 'codebuddy', state: 'stopped' },
+          { ...baseMember, name: 'agy', state: 'waiting' },
+          { ...baseMember, name: 'boom', state: 'stopped', error: 'timeout' },
+        ],
+      },
+      availableModels: [],
+    }),
+  );
+
+  try {
+    const groups = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-group');
+    assert.deepEqual(
+      groups.map((g: any) => g.props['data-group']),
+      ['failed_terminal', 'ended'],
+    );
+    const endedBadges = groups[1]!.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-state-badge');
+    assert.equal(endedBadges.length, 2);
+    for (const badge of endedBadges) {
+      assert.equal(String(badge.props.className).includes('amber-'), false);
+    }
+  } finally {
+    tree.unmount();
+  }
+});
+
+test('SwarmMembersTab tolerates unknown member states: fallback card meta, no crash, grouped in unknown section', async () => {
   const { SwarmMembersTab } = await importWeb<{
     SwarmMembersTab: (props: { swarm: Record<string, unknown>; availableModels: Record<string, unknown>[] }) => unknown;
   }>('features/swarm/SwarmMembersTab');
@@ -760,7 +814,6 @@ test('SwarmMembersTab tolerates unknown member states: fallback card meta, no cr
         ...makeSwarm('sw1'),
         members: [
           { ...baseMember, name: 'w1', state: 'working', role: 'worker' },
-          // 后端将来新增 / 字段错位的 state：不该让成员列表整块崩，也不该把汇总条加出 NaN。
           { ...baseMember, name: 'w2', state: 'paused', role: 'worker' },
           { ...baseMember, name: 'w3', state: 'waiting', role: 'verifier' },
         ],
@@ -770,18 +823,22 @@ test('SwarmMembersTab tolerates unknown member states: fallback card meta, no cr
   );
 
   try {
+    const groups = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-group');
+    assert.deepEqual(
+      groups.map((g: any) => g.props['data-group']),
+      ['working', 'waiting', 'unknown'],
+    );
     const cards = tree.root.findAll((node: any) => node.props?.['data-testid'] === 'swarm-member-card');
     assert.equal(cards.length, 3);
     assert.deepEqual(
       cards.map((card: any) => card.props['data-state']),
-      ['working', 'paused', 'waiting'],
+      ['working', 'waiting', 'paused'],
     );
 
-    const unknownBadge = cards[1].findAll(
+    const unknownBadge = cards[2]!.findAll(
       (node: any) => node.props?.['data-testid'] === 'swarm-member-state-badge',
     )[0];
     assert.equal(unknownBadge.props['data-state'], 'paused');
-    // 兜底图标仍在（不会因 meta 取空而抛 TypeError）。
     assert.equal(unknownBadge.findAllByType('svg').length, 1);
     assert.equal(
       unknownBadge
@@ -790,18 +847,6 @@ test('SwarmMembersTab tolerates unknown member states: fallback card meta, no cr
         .join(''),
       'paused',
     );
-
-    const summary = tree.root.find((node: any) => node.props?.['data-testid'] === 'swarm-members-summary');
-    const chips = summary.findAll((node: any) => typeof node.props?.['data-state'] === 'string');
-    assert.deepEqual(
-      chips.map((chip: any) => chip.props['data-state']),
-      ['working', 'waiting'],
-    );
-    const summaryText = summary
-      .findAll((node: any) => typeof node.children?.[0] === 'string')
-      .flatMap((node: any) => node.children.filter((c: unknown) => typeof c === 'string'))
-      .join('');
-    assert.equal(summaryText.includes('NaN'), false, `汇总条出现 NaN：${summaryText}`);
   } finally {
     tree.unmount();
   }
