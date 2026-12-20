@@ -4,6 +4,7 @@ import type {
   SwarmMessageKind,
   SwarmMessageView,
   SwarmStatus,
+  SwarmView,
 } from '../../types';
 
 export type MemberDisplayGroupKey =
@@ -67,6 +68,16 @@ const AVATAR_TONES = [
 
 export function isSwarmTerminal(status: SwarmStatus | undefined): boolean {
   return status === 'completed' || status === 'cancelled';
+}
+
+/** Resolve absolute card timestamp: active uses createdAt, terminal uses closedAt ?? updatedAt ?? createdAt. */
+export function resolveSwarmCardTimestamp(
+  swarm: Pick<SwarmView, 'status' | 'createdAt' | 'updatedAt' | 'closedAt'>,
+): number | undefined {
+  const ts = isSwarmTerminal(swarm.status)
+    ? swarm.closedAt || swarm.updatedAt || swarm.createdAt
+    : swarm.createdAt;
+  return Number.isFinite(ts) && ts > 0 ? ts : undefined;
 }
 
 export function isKnownSwarmMemberState(state: string): state is SwarmMemberView['state'] {

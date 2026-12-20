@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { AlertTriangle, Network, Pause, Play, ArrowUpRight } from 'lucide-react';
+import { AlertTriangle, Clock, Network, Pause, Play, ArrowUpRight } from 'lucide-react';
 import type { SwarmStatus, SwarmView, ThreadEntry } from '../../types';
 import { pauseSwarm, resumeSwarm, retrySwarmCoordinator } from '../../lib/api/swarms';
 import { fetchSwarmDetail, openSwarmDrawer, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { formatTime } from '../chat/handoff/handoffDescribe';
+import { resolveSwarmCardTimestamp } from './swarmDisplay';
 
 function statusBadgeClass(status: SwarmStatus): string {
   switch (status) {
@@ -58,6 +60,13 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const title = live?.title || anchor.title || t('swarm.title');
   const goal = live?.goal || anchor.goal;
   const counts = live?.memberCounts;
+  const fallbackTs = anchor.at || entry.ts;
+  const cardTimestamp = live
+    ? resolveSwarmCardTimestamp(live)
+    : Number.isFinite(fallbackTs) && fallbackTs > 0
+      ? fallbackTs
+      : undefined;
+  const timeLabel = formatTime(cardTimestamp);
 
   const togglePause = async () => {
     if (busy || !swarmId || !status) return;
@@ -126,6 +135,18 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
                 )
               ) : (
                 <span>{t('swarm.card.initializing')}</span>
+              )}
+              {timeLabel && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span
+                    data-testid="swarm-card-time"
+                    className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums"
+                  >
+                    <Clock className="w-3 h-3 shrink-0 opacity-70" aria-hidden="true" />
+                    <span>{timeLabel}</span>
+                  </span>
+                </>
               )}
             </div>
             <div className="flex items-center gap-2">

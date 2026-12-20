@@ -54,6 +54,8 @@ export const zhHansSwarm = {
   'swarm.card.waiting': '{count} 待命',
   'swarm.card.stopped': '{count} 已停止',
   'swarm.card.memberTotal': '{count} 名成员',
+  'swarm.card.autoWake': '唤醒 {count}/{max}',
+  'swarm.card.deadline': '截止 {time}',
   'swarm.card.initializing': '初始化中…',
   'swarm.card.error': 'Swarm 卡片渲染失败。',
   'swarm.wake.label': '板面同步（{count} 条，#{from}–#{to}）',
@@ -219,4 +221,5 @@ export const zhHansSwarm = {
   'swarm.section.activeBadge': '{count} 进行中',
   'swarm.section.empty': '当前没有进行中的 Swarm',
   'swarm.section.historyLabel': '查看历史 Swarm',
+  'swarm.section.viewDetail': '查看详情',
 } as const;
