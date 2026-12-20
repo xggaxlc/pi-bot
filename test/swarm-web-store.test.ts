@@ -863,3 +863,104 @@ test('G: SSE message frame before initial tail load is kept and tail merge dedup
   );
   assert.equal(swarmStore.getSwarmState().loadedInitialBySwarm.sw_sse_first, true);
 });
+
+test('swarmStore pagination: uses limit=50, preserves loaded cursor on refresh, updates counts on SSE events', async () => {
+  const urls: string[] = [];
+  const p1Items = [
+    { ...makeSwarm('sw_p1_act', 5000, 1), status: 'active' as const, createdAt: 5000 },
+    { ...makeSwarm('sw_p1_done', 4000, 1), status: 'completed' as const, createdAt: 4000 },
+  ];
+  const p2Items = [
+    { ...makeSwarm('sw_p2_done', 2000, 1), status: 'cancelled' as const, createdAt: 2000 },
+  ];
+  let step = 0;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    step += 1;
+    if (step === 1) {
+      return jsonResponse({
+        swarms: p1Items,
+        nextCursor: 'c-page-2',
+        counts: { total: 4, active: 1, archived: 3 },
+      });
+    }
+    if (step === 2) {
+      return jsonResponse({
+        swarms: p2Items,
+        nextCursor: 'c-page-3',
+        counts: { total: 4, active: 1, archived: 3 },
+      });
+    }
+    // Page 1 refresh after page 2 was already loaded: must keep cursor c-page-3.
+    return jsonResponse({
+      swarms: p1Items,
+      nextCursor: 'c-page-2',
+      counts: { total: 4, active: 1, archived: 3 },
+    });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  assert.match(urls[0]!, /limit=50/);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1, {
+    counts: { total: 4, active: 1, archived: 3 },
+    nextCursor: 'c-page-2',
+    hasMorePagesLoaded: false,
+    loadingMore: false,
+    loadMoreError: null,
+  });
+
+  // Old terminal swarm strictly older than loaded archived window must not inflate counts or leak in.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_ancient',
+    kind: 'updated',
+    swarm: { ...makeSwarm('sw_ancient', 1000, 1), status: 'completed', createdAt: 1000 },
+  });
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.counts.archived, 3);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_ancient'), false);
+
+  // Load page 2 -> appends after page 1 and advances cursor.
+  await swarmStore.loadMoreSwarmsForConversation('c1');
+  assert.match(urls[1]!, /cursor=c-page-2/);
+  assert.deepEqual(
+    swarmStore.getSwarmState().byConversation.c1?.map((s) => s.id),
+    ['sw_p1_act', 'sw_p1_done', 'sw_p2_done'],
+  );
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, 'c-page-3');
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.hasMorePagesLoaded, true);
+
+  // Background page 1 refresh keeps page 2 rows and preserves cursor c-page-3.
+  await swarmStore.fetchSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, 'c-page-3');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_p2_done'), true);
+
+  // Existing active swarm transitions to completed -> moves count from active to archived without doubling.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_p1_act',
+    kind: 'updated',
+    swarm: { ...p1Items[0]!, status: 'completed', updatedAt: 6000 },
+  });
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 4,
+    active: 0,
+    archived: 4,
+  });
+
+  // Brand-new active swarm arriving via SSE increments total and active once.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_new_act',
+    kind: 'updated',
+    swarm: { ...makeSwarm('sw_new_act', 7000, 1), status: 'active', createdAt: 7000 },
+  });
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 5,
+    active: 1,
+    archived: 4,
+  });
+});

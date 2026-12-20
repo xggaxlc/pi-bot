@@ -194,7 +194,7 @@ export function parseMentions(raw: unknown): string[] {
   }
 }
 
-function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
+export function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
   const overview = parseOverview(row.overview_json);
   const deadlineAt = typeof row.deadline_at === 'number' && Number.isFinite(row.deadline_at) ? row.deadline_at : undefined;
   const closedAt = typeof row.closed_at === 'number' && Number.isFinite(row.closed_at) ? row.closed_at : undefined;
@@ -459,32 +459,6 @@ export function listSwarmCoordinatorConversationIds(db: DatabaseSync, botId?: st
         "SELECT coordinator_work_conversation_id FROM swarms WHERE coordinator_work_conversation_id != ''",
       ).all() as { coordinator_work_conversation_id: string }[]);
   return rows.map((row) => row.coordinator_work_conversation_id).filter(Boolean);
-}
-
-export function listSwarmRows(
-  db: DatabaseSync,
-  filter: { conversationId?: string; botId?: string; status?: SwarmStatus[]; limit?: number } = {},
-): SwarmRow[] {
-  const clauses: string[] = [];
-  const params: Array<string | number> = [];
-  if (filter.conversationId) {
-    clauses.push('coordinator_conversation_id = ?');
-    params.push(filter.conversationId);
-  }
-  if (filter.botId) {
-    clauses.push('bot_id = ?');
-    params.push(filter.botId);
-  }
-  if (filter.status && filter.status.length > 0) {
-    clauses.push(`status IN (${filter.status.map(() => '?').join(', ')})`);
-    params.push(...filter.status);
-  }
-  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-  const limit = Math.max(1, Math.min(200, filter.limit ?? 50));
-  const rows = db
-    .prepare(`SELECT * FROM swarms ${where} ORDER BY created_at DESC LIMIT ?`)
-    .all(...params, limit) as Record<string, unknown>[];
-  return rows.map(mapSwarmRow);
 }
 
 export function updateSwarmStatusRow(

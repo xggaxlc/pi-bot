@@ -1,10 +1,18 @@
 import type { Hono } from 'hono';
 import type { SwarmStatus } from '../contracts/swarm.js';
+import type { WorkPageCursor } from '../db/query-types.js';
+import { decodeWorkCursor } from '../runtime/work-items-read.js';
 import type { Platform } from '../runtime/platform.js';
 import { SWARM_MAX_DEADLINE_MIN } from '../runtime/swarm/types.js';
 import { parseJsonBody } from './http.js';
 
 const VALID_SWARM_STATUSES = new Set<SwarmStatus>(['active', 'paused', 'closing', 'completed', 'cancelled']);
+
+function parseCursorParam(raw: string | undefined): { ok: true; value?: WorkPageCursor } | { ok: false } {
+  if (raw === undefined || raw === '') return { ok: true };
+  const decoded = decodeWorkCursor(raw);
+  return decoded ? { ok: true, value: decoded } : { ok: false };
+}
 
 export function registerSwarms(app: Hono, platform: Platform): void {
   app.post('/api/swarms', async (c) => {
@@ -61,17 +69,22 @@ export function registerSwarms(app: Hono, platform: Platform): void {
           .map((s) => s.trim() as SwarmStatus)
           .filter((s) => VALID_SWARM_STATUSES.has(s))
       : undefined;
+    const cursor = parseCursorParam(c.req.query('cursor'));
+    if (!cursor.ok) {
+      return c.json({ error: '非法的 cursor 参数', code: 'invalid_cursor' }, 400);
+    }
     const rawLimit = Number(c.req.query('limit'));
     const flooredLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 0;
     const limit = flooredLimit >= 1 ? Math.min(200, flooredLimit) : 50;
-    return c.json({
-      swarms: platform.swarms.listSwarms({
+    return c.json(
+      platform.swarms.listSwarmsPaged({
         ...(conversationId ? { conversationId } : {}),
         ...(botId ? { botId } : {}),
         ...(status && status.length > 0 ? { status } : {}),
+        ...(cursor.value ? { cursor: cursor.value } : {}),
         limit,
       }),
-    });
+    );
   });
 
   app.get('/api/swarms/:id', (c) => {

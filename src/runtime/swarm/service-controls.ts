@@ -1,16 +1,21 @@
-import type { SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
+import type { SwarmListResponse, SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
   cancelQueuedSwarmWakesForMember,
   extendSwarmDeadline,
+  getSwarmCoordinatorWakeSummary,
   getSwarmRow,
   hasQueuedWakeForMember,
   hasRunningWakeForMember,
   listSwarmMemberRows,
+  listSwarmRows,
+  listSwarmRowsPaged,
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
+  toSwarmView,
   updateSwarmMemberStateRow,
   updateSwarmStatusRow,
+  type SwarmListFilter,
 } from '../../db/swarms.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
@@ -483,4 +488,18 @@ export async function killMemberControl(
   }
   if (settleWakeAfterLock) await settleWakeAfterLock();
   return result;
+}
+
+export function listSwarmsView(ctx: SwarmControlContext, filter: SwarmListFilter = {}): SwarmView[] {
+  return listSwarmRows(ctx.deps.db.db, filter).map((row) =>
+    toSwarmView(row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
+  );
+}
+
+export function listSwarmsPagedView(ctx: SwarmControlContext, filter: SwarmListFilter = {}): SwarmListResponse {
+  const page = listSwarmRowsPaged(ctx.deps.db.db, filter);
+  const swarms = page.rows.map((row) =>
+    toSwarmView(row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
+  );
+  return { swarms, nextCursor: page.nextCursor, counts: page.counts };
 }
