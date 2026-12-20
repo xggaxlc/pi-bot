@@ -2553,7 +2553,9 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
     maxAutoWakes: 50,
     now: t,
   });
-  setSwarmCoordinatorWorkConversation(sql, 'sw_c3_kickoff', 'swc:sw_c3_kickoff', t);
+  const kickoffWorkConv1 = String(nextConversationId++);
+  const kickoffWorkConv2 = String(nextConversationId++);
+  setSwarmCoordinatorWorkConversation(sql, 'sw_c3_kickoff', kickoffWorkConv1, t);
   insertSwarmMemberRow(sql, {
     swarmId: 'sw_c3_kickoff',
     name: 'worker1',
@@ -2594,15 +2596,35 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
 
   const delivered: string[] = [];
   const storedEntries: unknown[] = [];
+  const threadDocs = new Map<string, { swarmKickoffDelivered?: boolean }>();
+  let failNextNative = false;
   const task = createSwarmTurnTask({
     db: botDb,
     harness: () => ({
+      async snapshot(_doc: unknown, convId: unknown) {
+        return threadDocs.get(String(convId)) ?? {};
+      },
+      async commit(fn: (tx: { doc: (d: unknown, cid: unknown) => Promise<Record<string, unknown>> }) => Promise<void>) {
+        await fn({
+          async doc(_doc: unknown, cid: unknown) {
+            const key = String(cid);
+            let current = threadDocs.get(key);
+            if (!current) {
+              current = {};
+              threadDocs.set(key, current);
+            }
+            return current as Record<string, unknown>;
+          },
+        });
+      },
       async conversation() {
         return {
           async submit(input: any) {
             delivered.push(String(input.content ?? ''));
             storedEntries.push({ id: storedEntries.length + 1, kind: input.entry?.kind ?? 'input' });
-            return { async wait() { return { status: 'answered', entry: storedEntries.length }; } };
+            const shouldFail = failNextNative;
+            failNextNative = false;
+            return { async wait() { return { status: shouldFail ? 'unanswered' : 'answered', entry: storedEntries.length }; } };
           },
           async entries() { return { items: [...storedEntries] }; },
         };
@@ -2653,8 +2675,12 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
   assert.doesNotMatch(delivered[1]!, /\[Swarm 初始上下文\]/);
   assert.match(delivered[1]!, /second update/);
 
-  // Rebuilt/empty swc conversation (entries empty even though coordinatorPrevDelivered > 0) receives kickoff again.
+  // Rebuilt/empty swc conversation (new AppThread doc even though coordinatorPrevDelivered > 0):
+  // T4 / A1: first wake writes entry then fails -> second wake MUST still receive kickoff; once it succeeds, third must not.
   storedEntries.length = 0;
+  // Simulate rebuilding a brand-new conversation (new numeric conversation id & empty AppThread doc).
+  sql.prepare('UPDATE swarms SET coordinator_work_conversation_id = ? WHERE id = ?').run(kickoffWorkConv2, 'sw_c3_kickoff');
+  failNextNative = true;
   const m3 = appendSwarmMessageTx(sql, {
     swarmId: 'sw_c3_kickoff',
     author: 'worker1',
@@ -2680,6 +2706,181 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
   assert.equal(delivered.length, 3);
   assert.match(delivered[2]!, /\[Swarm 初始上下文\]/);
   assert.match(delivered[2]!, /third update after rebuild/);
+  assert.equal(threadDocs.get(kickoffWorkConv2)?.swarmKickoffDelivered, undefined, 'failed kickoff must not set delivered marker');
+
+  // Next wake succeeds despite storedEntries being non-empty -> MUST still inject kickoff, then set marker.
+  const m4 = appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c3_kickoff',
+    author: 'worker1',
+    kind: 'update',
+    mentions: ['coordinator'],
+    body: 'fourth update retries kickoff',
+    now: t + 40,
+  }).message;
+  const w4 = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_c3_k4',
+    swarmId: 'sw_c3_kickoff',
+    memberName: 'coordinator',
+    fromSeq: m4.seq,
+    toSeq: m4.seq,
+    now: t + 41,
+  }).wake;
+  markSwarmWakeRunning(sql, w4.id, t + 41);
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_c3_kickoff', wakeId: w4.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 41 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(delivered.length, 4);
+  assert.match(delivered[3]!, /\[Swarm 初始上下文\]/);
+  assert.match(delivered[3]!, /fourth update retries kickoff/);
+  assert.equal(threadDocs.get(kickoffWorkConv2)?.swarmKickoffDelivered, true);
+
+  // Fifth wake after successful kickoff must NOT re-inject kickoff.
+  const m5 = appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c3_kickoff',
+    author: 'worker1',
+    kind: 'update',
+    mentions: ['coordinator'],
+    body: 'fifth update steady state',
+    now: t + 50,
+  }).message;
+  const w5 = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_c3_k5',
+    swarmId: 'sw_c3_kickoff',
+    memberName: 'coordinator',
+    fromSeq: m5.seq,
+    toSeq: m5.seq,
+    now: t + 51,
+  }).wake;
+  markSwarmWakeRunning(sql, w5.id, t + 51);
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_c3_kickoff', wakeId: w5.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 51 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(delivered.length, 5);
+  assert.doesNotMatch(delivered[4]!, /\[Swarm 初始上下文\]/);
+});
+
+test('PR946 review: A1 ACP kickoff failure-after-write retains kickoff until done, and A3 sanitizes ctrl chars and kickoff fields', async () => {
+  const { sanitizeSwarmInlineText } = await import('../src/contracts/swarm.js');
+  const { formatCoordinatorKickoffContext } = await import('../src/runtime/swarm/coordinator-kickoff.js');
+  const { appendSwarmMessageTx, enqueueOrCoalesceSwarmWakeTx, markSwarmWakeRunning, setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+
+  // A3: \v, \f, U+0085 stripped by sanitizeSwarmInlineText and kickoff fields sanitized.
+  assert.equal(sanitizeSwarmInlineText('a\vb\fc\u0085d\re\nf\u2028g\u2029h\0i'), 'a b c d e f g h i');
+  const t = 1_700_050_000_000;
+  insertSwarm(sql, {
+    id: 'sw_a3_kickoff',
+    botId: 'bot-a3',
+    coordinatorConversationId: 'dm-a3',
+    title: 'Bad\nTitle\v\f\u0085X',
+    goal: 'Goal1\nGoal2\u0085Goal3',
+    envId: 'local',
+    maxMembers: 4,
+    maxConcurrent: 2,
+    maxBoardMessages: 50,
+    maxAutoWakes: 20,
+    now: t,
+  });
+  const a3Row = getSwarmRow(sql, 'sw_a3_kickoff')!;
+  const kickoffText = formatCoordinatorKickoffContext(
+    {
+      ...a3Row,
+      overview: {
+        groups: [{ id: 'g1', title: 'Group\nInject\v\u0085', status: 'in_progress' }],
+        updatedAt: t,
+      },
+    },
+    [],
+  );
+  assert.ok(kickoffText.includes('Swarm：Bad Title X（sw_a3_kickoff）'));
+  assert.ok(kickoffText.includes('目标：Goal1 Goal2 Goal3'));
+  assert.ok(kickoffText.includes('- Group Inject [in_progress]'));
+
+  // A1 ACP path: app.swarm-wake is written before runAcpTurn; if runAcpTurn fails, next wake still gets kickoff.
+  const acpWorkConv = String(nextConversationId++);
+  setSwarmCoordinatorWorkConversation(sql, 'sw_a3_kickoff', acpWorkConv, t);
+  const acpDocs = new Map<string, { swarmKickoffDelivered?: boolean }>();
+  const acpEntries: unknown[] = [];
+  const acpPrompts: string[] = [];
+  let acpOutcome: 'failed' | 'completed' = 'failed';
+  const acpTask = createSwarmTurnTask({
+    db: botDb,
+    store: { getBot: (id: string) => (id === 'bot-a3' ? { id, acpAgentId: 'codex' } : undefined) } as any,
+    harness: () => ({
+      async snapshot(_doc: unknown, cid: unknown) {
+        return acpDocs.get(String(cid)) ?? {};
+      },
+      async commit(fn: (tx: { doc: (d: unknown, cid: unknown) => Promise<Record<string, unknown>> }) => Promise<void>) {
+        await fn({
+          async doc(_doc: unknown, cid: unknown) {
+            const key = String(cid);
+            let current = acpDocs.get(key);
+            if (!current) {
+              current = {};
+              acpDocs.set(key, current);
+            }
+            return current as Record<string, unknown>;
+          },
+        });
+      },
+      async conversation() {
+        return {
+          async submit(input: any) {
+            acpEntries.push(input.entry);
+            return {};
+          },
+          async entries() { return { items: [...acpEntries] }; },
+        };
+      },
+    }) as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    runAcpTurn: async (input) => {
+      acpPrompts.push(input.modelPrompt);
+      return acpOutcome === 'failed'
+        ? { status: 'failed', text: '', error: 'acp down' }
+        : { status: 'completed', text: 'ok' };
+    },
+    now: () => t + 10,
+  });
+
+  const am1 = appendSwarmMessageTx(sql, { swarmId: 'sw_a3_kickoff', author: 'worker1', kind: 'update', mentions: ['coordinator'], body: 'acp1', now: t + 1 }).message;
+  const aw1 = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_a3_acp1', swarmId: 'sw_a3_kickoff', memberName: 'coordinator', fromSeq: am1.seq, toSeq: am1.seq, now: t + 2 }).wake;
+  markSwarmWakeRunning(sql, aw1.id, t + 2);
+  await acpTask.definition.phases.run(
+    { input: { swarmId: 'sw_a3_kickoff', wakeId: aw1.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 2 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(acpEntries.length, 1, 'ACP wrote app.swarm-wake before failing');
+  assert.match(acpPrompts[0]!, /\[Swarm 初始上下文\]/);
+  assert.equal(acpDocs.get(acpWorkConv)?.swarmKickoffDelivered, undefined);
+
+  acpOutcome = 'completed';
+  const am2 = appendSwarmMessageTx(sql, { swarmId: 'sw_a3_kickoff', author: 'worker1', kind: 'update', mentions: ['coordinator'], body: 'acp2', now: t + 20 }).message;
+  const aw2 = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_a3_acp2', swarmId: 'sw_a3_kickoff', memberName: 'coordinator', fromSeq: am2.seq, toSeq: am2.seq, now: t + 21 }).wake;
+  markSwarmWakeRunning(sql, aw2.id, t + 21);
+  await acpTask.definition.phases.run(
+    { input: { swarmId: 'sw_a3_kickoff', wakeId: aw2.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 21 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.match(acpPrompts[1]!, /\[Swarm 初始上下文\]/, 'second ACP attempt must retry kickoff even though entries non-empty');
+  assert.equal(acpDocs.get(acpWorkConv)?.swarmKickoffDelivered, true);
+
+  const am3 = appendSwarmMessageTx(sql, { swarmId: 'sw_a3_kickoff', author: 'worker1', kind: 'update', mentions: ['coordinator'], body: 'acp3', now: t + 30 }).message;
+  const aw3 = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_a3_acp3', swarmId: 'sw_a3_kickoff', memberName: 'coordinator', fromSeq: am3.seq, toSeq: am3.seq, now: t + 31 }).wake;
+  markSwarmWakeRunning(sql, aw3.id, t + 31);
+  await acpTask.definition.phases.run(
+    { input: { swarmId: 'sw_a3_kickoff', wakeId: aw3.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 31 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.doesNotMatch(acpPrompts[2]!, /\[Swarm 初始上下文\]/);
 });
 
 test('Followup Commit 1: DAG non-cycling peers not blocked, cycle scoped to SCC, reverse pair deduped, workDir/title sanitized, pauseReasonText coordinator_paused', async () => {

@@ -1569,50 +1569,80 @@ test('SwarmBoardTab does not run stale locateRequest against the new swarm when 
   }
 });
 
-test('SwarmBoardTab waits silently when loadedInitial is false and messages is empty during pendingBoardLocate', async () => {
+test('SwarmBoardTab waits silently when loadedInitial is false during pendingBoardLocate, then locates once loaded', async () => {
   const { SwarmBoardTab } = await importWeb<{ SwarmBoardTab: any }>('features/swarm/SwarmBoardTab');
   const swarmStore = await importWeb<{
     resetSwarmStoreForTest: () => void;
     openSwarmBoardAtSeq: (swarmId: string, seq: number) => void;
+    fetchSwarmMessages: (swarmId: string) => Promise<void>;
+    getSwarmState: () => { pendingBoardLocate: { swarmId: string; seq: number } | null; loadedInitialBySwarm: Record<string, boolean> };
   }>('store/swarmStore');
   swarmStore.resetSwarmStoreForTest();
+  const prevFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  const loadedMessages = [
+    { swarmId: 'sw-loading', seq: 42, author: 'worker1', kind: 'update', mentions: ['coordinator'], urgent: false, body: 'target 42', createdAt: 1000 },
+  ];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    requestedUrls.push(String(input));
+    return new Response(JSON.stringify({ messages: loadedMessages, hasOlder: false }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
   let tree: any;
+  const swarm = {
+    id: 'sw-loading',
+    botId: 'bot-1',
+    coordinatorConversationId: 'dm-1',
+    title: 'Loading',
+    goal: 'wait for initial fetch',
+    envId: 'local',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 100,
+    botMessageCount: 0,
+    maxAutoWakes: 40,
+    autoWakeCount: 0,
+    boardSeq: 42,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+    members: [],
+    createdAt: 1,
+    updatedAt: 1,
+  };
   try {
     swarmStore.openSwarmBoardAtSeq('sw-loading', 42);
     await renderer.act(async () => {
-      tree = renderer.create(
-        h(SwarmBoardTab, {
-          swarm: {
-            id: 'sw-loading',
-            botId: 'bot-1',
-            coordinatorConversationId: 'dm-1',
-            title: 'Loading',
-            goal: 'wait for initial fetch',
-            envId: 'local',
-            status: 'active',
-            pauseReason: '',
-            maxMembers: 8,
-            maxConcurrent: 4,
-            maxBoardMessages: 100,
-            botMessageCount: 0,
-            maxAutoWakes: 40,
-            autoWakeCount: 0,
-            boardSeq: 0,
-            memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
-            members: [],
-            createdAt: 1,
-            updatedAt: 1,
-          },
-          messages: [],
-        }),
-      );
+      tree = renderer.create(h(SwarmBoardTab, { swarm, messages: [] }));
     });
     assert.equal(
       tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint').length,
       0,
     );
+    assert.deepEqual(
+      swarmStore.getSwarmState().pendingBoardLocate,
+      { swarmId: 'sw-loading', seq: 42 },
+      'pendingBoardLocate must stay queued while loadedInitial is false',
+    );
+    assert.equal(requestedUrls.length, 0, 'must not trigger loadOlder before initial load completes');
+
+    await renderer.act(async () => {
+      await swarmStore.fetchSwarmMessages('sw-loading');
+      tree.update(h(SwarmBoardTab, { swarm, messages: loadedMessages }));
+    });
+    assert.equal(swarmStore.getSwarmState().loadedInitialBySwarm['sw-loading'], true);
+    assert.equal(
+      swarmStore.getSwarmState().pendingBoardLocate,
+      null,
+      'pendingBoardLocate must be consumed once loadedInitial becomes true',
+    );
+    const msg42 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 42);
+    assert.equal(String(msg42.props.className).includes('ring-2'), true, 'target message should be highlighted after initial load');
   } finally {
     if (tree) await renderer.act(async () => tree.unmount());
+    globalThis.fetch = prevFetch;
     swarmStore.resetSwarmStoreForTest();
   }
 });

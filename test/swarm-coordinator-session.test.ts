@@ -1773,3 +1773,162 @@ test('Followup Commit 2: deliverSwarmDmNotice wakes native/ACP DM on swc close, 
   });
   assert.equal(acpReceipts.length, 1, 'idempotent ACP receipt must not enqueue twice');
 });
+
+test('PR946 review: T1 service.checkStalls wires escalateSwarmStallToDm, B4 close phase1 handles throws without stranding closing, A2/V3 sanitizes close/fail notices', async () => {
+  const { closeSwarmControl } = await import('../src/runtime/swarm/service-close.js');
+  const { notifyWakeFailure } = await import('../src/runtime/swarm/router-notices.js');
+  const { SwarmStallMonitor } = await import('../src/runtime/swarm/monitor.js');
+  const { setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+
+  // T1 wiring: SwarmService.checkStalls -> service.ts escalateStallToDm -> escalateSwarmStallToDm -> DM app.note.
+  let clock = Date.now();
+  const { bot: monBot, dm: monDm } = await createBotDm('StallWire');
+  const svc = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    harness: () => platform.harnessInstance,
+    threads: () => (platform as any).threads,
+    now: () => clock,
+    stallTimeoutMs: 1_000,
+    disableStallMonitor: true,
+  });
+  const createdMon = await platform.swarms.createSwarm({
+    botId: monBot.id,
+    conversationId: monDm,
+    title: 'WireStall\nTitle',
+    goal: 'verify service.ts escalateStallToDm wiring',
+    skipKickoff: true,
+  });
+  assert.equal(createdMon.ok, true, createdMon.ok ? '' : createdMon.message);
+  platform.db.db.prepare('UPDATE swarms SET created_at = ?, updated_at = ? WHERE id = ?').run(clock, clock, createdMon.swarm.id);
+  if (!createdMon.ok) throw new Error(createdMon.message);
+  setSwarmCoordinatorWorkConversation(platform.db.db, createdMon.swarm.id, `swc:${createdMon.swarm.id}`, clock);
+  clock += 1_500;
+  await svc.checkStalls(); // Tier 1 board reminder
+  clock += 1_500;
+  await svc.checkStalls(); // Tier 2 DM escalation via escalateSwarmStallToDm
+  const stalledNotes = (await notesOf(monDm)).filter((n) => n.swarmNotice?.event === 'stalled');
+  assert.equal(stalledNotes.length, 1);
+  assert.equal(stalledNotes[0]!.swarmNotice.swarmId, createdMon.swarm.id);
+  assert.equal(stalledNotes[0]!.swarmNotice.hasWorkSession, true);
+  assert.doesNotMatch(stalledNotes[0]!.text, /\n/);
+  // Simulate restart: a fresh SwarmService checkStalls must hit the same requestId and NOT write a duplicate stalled note.
+  const svc2 = new SwarmService({
+    db: platform.db,
+    store: platform.store,
+    events: platform.events,
+    harness: () => platform.harnessInstance,
+    threads: () => (platform as any).threads,
+    now: () => clock + 5_000,
+    stallTimeoutMs: 1_000,
+    disableStallMonitor: true,
+  });
+  clock += 5_000;
+  await svc2.checkStalls();
+  assert.equal((await notesOf(monDm)).filter((n) => n.swarmNotice?.event === 'stalled').length, 1, 'restart must not duplicate stalled DM note');
+  svc.stop();
+  svc2.stop();
+
+  // A2/V3: router-notices coordinator_failed uses safeTitle and sanitized summary.
+  const { dm: failDm, swarmId: failSwarmId } = await createSwarm('FailSanitize');
+  platform.db.db.prepare('UPDATE swarms SET title = ? WHERE id = ?').run('Fail\nTitle\v\u0085X', failSwarmId);
+  setSwarmCoordinatorWorkConversation(platform.db.db, failSwarmId, `swc:${failSwarmId}`, Date.now());
+  await notifyWakeFailure(
+    {
+      db: platform.db,
+      now: () => Date.now(),
+      publishEvent: () => {},
+      coordinatorDeliveredSeq: () => 0,
+      enqueueWake: () => {},
+      harness: () => platform.harnessInstance,
+    },
+    failSwarmId,
+    'coordinator',
+    'err\nline2\v\f\u0085end',
+    { dedicatedCoordinator: true },
+  );
+  const failNotes = (await notesOf(failDm)).filter((n) => n.swarmNotice?.event === 'coordinator_failed');
+  assert.equal(failNotes.length, 1);
+  assert.ok(failNotes[0]!.text.includes('Swarm「Fail Title X」'));
+  assert.doesNotMatch(failNotes[0]!.text, /[\r\n\v\f\u0085]/);
+  assert.doesNotMatch(failNotes[0]!.swarmNotice.summary, /[\r\n\v\f\u0085]/);
+
+  // A2/V3: service-close DM notice text uses safeTitle.
+  const { dm: closeDm, swarmId: closeSwarmId } = await createSwarm('CloseSanitize');
+  platform.db.db.prepare('UPDATE swarms SET title = ? WHERE id = ?').run('Close\nTitle\v\u0085Y', closeSwarmId);
+  const closed = await platform.swarms.closeSwarm({ swarmId: closeSwarmId, outcome: 'completed', summary: 'done' });
+  assert.equal(closed.ok, true);
+  const closeNotes = (await notesOf(closeDm)).filter((n) => n.swarmNotice?.event === 'closed');
+  assert.equal(closeNotes.length, 1);
+  assert.ok(closeNotes[0]!.text.includes('Swarm「Close Title Y」'));
+  assert.doesNotMatch(closeNotes[0]!.text, /[\r\n\v\f\u0085]/);
+
+  // B4a: releaseApprovals throwing in phase1 logs and still completes close (never stranded in closing).
+  const { swarmId: b4aId, botId: b4aBotId } = await createSwarm('B4ReleaseThrow');
+  insertSwarmMemberRow(platform.db.db, {
+    swarmId: b4aId,
+    name: 'm1',
+    botId: b4aBotId,
+    conversationId: `sw:${b4aId}:m1`,
+    role: 'worker',
+    now: Date.now(),
+  });
+  const b4aRes = await closeSwarmControl(
+    {
+      deps: {
+        db: platform.db,
+        store: platform.store,
+        events: platform.events,
+        harness: () => platform.harnessInstance,
+        threads: () => (platform as any).threads,
+        releaseApprovals: () => { throw new Error('approval release boom'); },
+      },
+      router: (platform.swarms as any).router,
+      monitor: new SwarmStallMonitor({ db: platform.db, notifyCoordinatorStall: async () => {} }),
+      now: () => Date.now(),
+    },
+    { swarmId: b4aId, outcome: 'completed', notifyDm: false },
+  );
+  assert.equal(b4aRes.ok, true);
+  assert.equal(getSwarmRow(platform.db.db, b4aId)?.status, 'completed');
+
+  // B4b: unexpected error in phase1 rolls back closing -> prevStatus (paused) and executes any collected runtime aborts.
+  const { swarmId: b4bId } = await createSwarm('B4Rollback');
+  await platform.swarms.pauseSwarm(b4bId, 'user_paused');
+  let executedAbortPlan = 0;
+  const fakeRouter = Object.create((platform.swarms as any).router);
+  fakeRouter.collectRunningWakeAbortsForMember = () => {
+    throw new Error('phase1 db boom');
+  };
+  fakeRouter.executeRuntimeAbortPlan = async () => {
+    executedAbortPlan += 1;
+  };
+  await assert.rejects(
+    () =>
+      closeSwarmControl(
+        {
+          deps: {
+            db: platform.db,
+            store: platform.store,
+            events: platform.events,
+            harness: () => platform.harnessInstance,
+            threads: () => (platform as any).threads,
+          },
+          router: fakeRouter,
+          monitor: new SwarmStallMonitor({ db: platform.db, notifyCoordinatorStall: async () => {} }),
+          now: () => Date.now(),
+        },
+        { swarmId: b4bId, outcome: 'cancelled', notifyDm: false },
+      ),
+    /phase1 db boom/,
+  );
+  const rolledBack = getSwarmRow(platform.db.db, b4bId);
+  assert.equal(rolledBack?.status, 'paused', 'phase1 failure must roll back closing to previous paused status');
+  assert.equal(rolledBack?.pauseReason, 'user_paused');
+  assert.equal(executedAbortPlan, 0);
+  // Subsequent real close succeeds immediately (not stuck in closing).
+  const retryClose = await platform.swarms.closeSwarm({ swarmId: b4bId, outcome: 'cancelled', notifyDm: false });
+  assert.equal(retryClose.ok, true);
+  assert.equal(getSwarmRow(platform.db.db, b4bId)?.status, 'cancelled');
+});

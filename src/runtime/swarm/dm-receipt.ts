@@ -1,10 +1,11 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
-import type { SwarmNoticeEntryData } from '../../contracts/swarm.js';
+import { sanitizeSwarmInlineText, type SwarmNoticeEntryData } from '../../contracts/swarm.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
+import { neutralizeProtocolTags } from '../../security/external-content.js';
 import type { SwarmServiceDeps } from './types.js';
 
 const log = createLogger('swarm');
@@ -115,28 +116,32 @@ export async function escalateSwarmStallToDm(params: {
   swarm: { id: string; botId: string; title: string; coordinatorConversationId: string; coordinatorWorkConversationId: string };
   summary: string;
   activityAt: number;
+  episodeKey?: string;
   at: number;
 }): Promise<void> {
-  const { deps, swarm, summary, activityAt, at } = params;
-  const title = swarm.title.trim() || swarm.id;
-  const safeTitle = title.replace(/[\r\n\0\u2028\u2029]+/g, ' ').trim().slice(0, 200) || swarm.id;
+  const { deps, swarm, summary, activityAt, episodeKey, at } = params;
+  const safeTitle = sanitizeSwarmInlineText(swarm.title, 200) || swarm.id;
+  const safeSummary = sanitizeSwarmInlineText(summary, 500);
+  const promptTitle = neutralizeProtocolTags(safeTitle);
+  const promptSummary = neutralizeProtocolTags(safeSummary);
+  const dedupeKey = episodeKey?.trim() || String(activityAt);
   await deliverSwarmDmNotice({
     deps,
     botId: swarm.botId,
     dmConversationId: swarm.coordinatorConversationId,
-    text: `Swarm「${safeTitle}」疑似停滞：${summary}`,
+    text: `Swarm「${safeTitle}」疑似停滞：${safeSummary}`,
     at,
-    requestId: `swarm:${swarm.id}:stall-escalated:${activityAt}`,
+    requestId: `swarm:${swarm.id}:stall-escalated:${dedupeKey}`,
     wakePrompt: [
       `<event kind="swarm_stalled" swarm="${swarm.id}">`,
-      `Swarm「${safeTitle}」长时间无真实进展，已升级提醒：${summary}`,
+      `Swarm「${promptTitle}」长时间无真实进展，已升级提醒：${promptSummary}`,
       '请向用户简要说明当前停滞原因，并提示可通过卡片/面板点击「重试唤醒」恢复协调者、处理待审批或暂停/取消。',
       '</event>',
     ].join('\n'),
     swarmNotice: {
       swarmId: swarm.id,
       event: 'stalled',
-      summary,
+      summary: safeSummary,
       hasWorkSession: Boolean(swarm.coordinatorWorkConversationId.trim()),
       at,
     },

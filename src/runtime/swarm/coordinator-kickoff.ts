@@ -16,8 +16,8 @@ export function formatCoordinatorKickoffContext(
 ): string {
   const lines = [
     `[Swarm 初始上下文]`,
-    `Swarm：${swarm.title}（${swarm.id}）`,
-    `目标：${swarm.goal}`,
+    `Swarm：${sanitizeSwarmInlineText(swarm.title, 200) || swarm.id}（${swarm.id}）`,
+    `目标：${sanitizeSwarmInlineText(swarm.goal, 2000)}`,
     `环境：${swarm.envId || 'local'}`,
   ];
   const workDir = swarm.workDir.trim();
@@ -41,7 +41,7 @@ export function formatCoordinatorKickoffContext(
       lines.push('工作组：');
       for (const g of swarm.overview.groups) {
         const groupMembers = g.members && g.members.length > 0 ? `（${g.members.join('、')}）` : '';
-        lines.push(`- ${g.title} [${g.status}]${groupMembers}`);
+        lines.push(`- ${sanitizeSwarmInlineText(g.title, 200) || g.id} [${g.status}]${groupMembers}`);
       }
     }
   }

@@ -48,6 +48,7 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
   const [summaryExpanded, setSummaryExpanded] = useState(false);
   const [closePickerOpen, setClosePickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [retriedKey, setRetriedKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
 
   if (!notice) return null;
@@ -106,15 +107,20 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
 
   const collapsible = notice.event === 'closed' && isLongSummary(detailText);
   const canInlinePauseControls = notice.event === 'paused' && live?.status === 'paused';
+  const retryKey = `${notice.swarmId}:${entry.id}`;
+  const retrySent = retriedKey === retryKey;
   const canRetryCoordinator =
-    (notice.event === 'coordinator_failed' || notice.event === 'stalled') && live?.status === 'active';
+    live?.status === 'active' &&
+    (notice.event === 'stalled' ||
+      (notice.event === 'coordinator_failed' && live.coordinatorStatus === 'failed'));
 
   const handleRetryCoordinator = async () => {
-    if (busy) return;
+    if (busy || retrySent) return;
     setBusy(true);
     setActionError('');
     try {
       await retrySwarmCoordinator(notice.swarmId);
+      setRetriedKey(retryKey);
       await fetchSwarmDetail(notice.swarmId);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -209,7 +215,7 @@ export const SwarmNoticeRow: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
                   <button
                     type="button"
                     data-testid="swarm-notice-retry-btn"
-                    disabled={busy}
+                    disabled={busy || retrySent}
                     onClick={() => void handleRetryCoordinator()}
                     className={primaryBtnClass}
                   >

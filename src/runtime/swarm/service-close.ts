@@ -12,6 +12,7 @@ import {
 } from '../../db/swarms.js';
 import type { WorkDecisionClosedReason } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
+import { neutralizeProtocolTags } from '../../security/external-content.js';
 import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from '../collab-service/report.js';
 import {
   tryWithSwarmMutationLock,
@@ -85,7 +86,10 @@ export async function closeSwarmControl(
       return { ok: false, message: 'Swarm正在收口中，请稍候。', swarm: ctx.router.viewOf(swarm.id) };
     }
     // 两阶段收口：先 CAS 到 closing，清理期间状态闸/路由/pump 立即拒绝新发帖、加成员与派发；
-    // 清理完成后再 CAS closing → 目标终态。残留 closing 由启动对账收口。
+    // 清理完成后再 CAS closing → 目标终态。phase1 抛错时回滚 closing 并清理已登记标记，避免卡死在 closing。
+    const prevStatus = swarm.status;
+    const prevPauseReason = swarm.pauseReason;
+    let weClaimedClosing = false;
     if (swarm.status !== 'closing') {
       const claimed = updateSwarmStatusRow(
         ctx.deps.db.db,
@@ -105,74 +109,107 @@ export async function closeSwarmControl(
         }
         return { ok: false, message: 'Swarm正在收口中，请稍候。', swarm: ctx.router.viewOf(swarm.id) };
       }
+      weClaimedClosing = true;
     }
-    cancelQueuedSwarmWakesForSwarm(ctx.deps.db.db, swarm.id, at);
-    const membersSnapshot = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
-    const workingNames = new Set(
-      membersSnapshot.filter((m) => m.state === 'working').map((m) => m.name),
-    );
-    for (const wake of listRunningSwarmWakes(ctx.deps.db.db, swarm.id)) {
-      workingNames.add(wake.memberName);
-    }
-    const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
-    const bgJobStops: Array<{ conversationId: string; reason: string }> = [];
-    runtimePlan = plan;
-    if (input.excludeMember !== 'coordinator') {
-      plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, 'coordinator', at));
-    }
-
-    for (const member of listSwarmMemberRows(ctx.deps.db.db, swarm.id)) {
-      if (input.excludeMember && member.name === input.excludeMember) continue;
-      plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, member.name, at));
-      ctx.deps.releaseApprovals?.(member.conversationId);
-      await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
-      bgJobStops.push({ conversationId: member.conversationId, reason: 'Swarm已结束' });
-      const abortConversation =
-        member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working');
-      plan.members.push({
-        conversationId: member.conversationId,
-        abortConversation,
-        ...(abortConversation
-          ? { restoreStopped: { swarmId: swarm.id, memberName: member.name, at, publish: false } }
-          : {}),
-      });
-      if (abortConversation) {
-        updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
+    let addedActiveClosing = false;
+    try {
+      cancelQueuedSwarmWakesForSwarm(ctx.deps.db.db, swarm.id, at);
+      const membersSnapshot = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
+      const workingNames = new Set(
+        membersSnapshot.filter((m) => m.state === 'working').map((m) => m.name),
+      );
+      for (const wake of listRunningSwarmWakes(ctx.deps.db.db, swarm.id)) {
+        workingNames.add(wake.memberName);
       }
-    }
-
-    const workConversationId = swarm.coordinatorWorkConversationId.trim();
-    if (workConversationId) {
-      ctx.deps.releaseApprovals?.(workConversationId);
-      await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
-      bgJobStops.push({ conversationId: workConversationId, reason: 'Swarm已结束' });
+      const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
+      const bgJobStops: Array<{ conversationId: string; reason: string }> = [];
+      runtimePlan = plan;
       if (input.excludeMember !== 'coordinator') {
-        plan.members.push({ conversationId: workConversationId, abortConversation: true });
+        plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, 'coordinator', at));
       }
-    }
 
-    ctx.monitor.clearSwarm(swarm.id);
-    let activeSet = activeClosingSwarms.get(ctx.deps.db.db);
-    if (!activeSet) {
-      activeSet = new Set<string>();
-      activeClosingSwarms.set(ctx.deps.db.db, activeSet);
+      for (const member of listSwarmMemberRows(ctx.deps.db.db, swarm.id)) {
+        if (input.excludeMember && member.name === input.excludeMember) continue;
+        plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, member.name, at));
+        try {
+          ctx.deps.releaseApprovals?.(member.conversationId);
+        } catch (error) {
+          log.warn(`releasing approvals for swarm member ${member.conversationId} during close failed`, error);
+        }
+        await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
+        bgJobStops.push({ conversationId: member.conversationId, reason: 'Swarm已结束' });
+        const abortConversation =
+          member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working');
+        plan.members.push({
+          conversationId: member.conversationId,
+          abortConversation,
+          ...(abortConversation
+            ? { restoreStopped: { swarmId: swarm.id, memberName: member.name, at, publish: false } }
+            : {}),
+        });
+        if (abortConversation) {
+          updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
+            state: 'stopped',
+            activeWakeId: '',
+            now: at,
+          });
+        }
+      }
+
+      const workConversationId = swarm.coordinatorWorkConversationId.trim();
+      if (workConversationId) {
+        try {
+          ctx.deps.releaseApprovals?.(workConversationId);
+        } catch (error) {
+          log.warn(`releasing approvals for swarm coordinator ${workConversationId} during close failed`, error);
+        }
+        await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
+        bgJobStops.push({ conversationId: workConversationId, reason: 'Swarm已结束' });
+        if (input.excludeMember !== 'coordinator') {
+          plan.members.push({ conversationId: workConversationId, abortConversation: true });
+        }
+      }
+
+      ctx.monitor.clearSwarm(swarm.id);
+      let activeSet = activeClosingSwarms.get(ctx.deps.db.db);
+      if (!activeSet) {
+        activeSet = new Set<string>();
+        activeClosingSwarms.set(ctx.deps.db.db, activeSet);
+      }
+      activeSet.add(swarm.id);
+      addedActiveClosing = true;
+      return {
+        ready: true as const,
+        swarmId: swarm.id,
+        botId: swarm.botId,
+        title: swarm.title,
+        coordinatorConversationId: swarm.coordinatorConversationId,
+        workConversationId,
+        outcome,
+        at,
+        bgJobStops,
+      };
+    } catch (error) {
+      if (addedActiveClosing) {
+        const activeSet = activeClosingSwarms.get(ctx.deps.db.db);
+        activeSet?.delete(swarm.id);
+        if (activeSet && activeSet.size === 0) activeClosingSwarms.delete(ctx.deps.db.db);
+      }
+      if (weClaimedClosing) {
+        try {
+          updateSwarmStatusRow(
+            ctx.deps.db.db,
+            swarm.id,
+            { status: prevStatus, pauseReason: prevPauseReason, now: ctx.now() },
+            { fromStatuses: ['closing'] },
+          );
+          ctx.router.publishEvent(swarm.id, 'updated');
+        } catch (rollbackError) {
+          log.warn(`rolling back closing state for swarm ${swarm.id} failed`, rollbackError);
+        }
+      }
+      throw error;
     }
-    activeSet.add(swarm.id);
-    return {
-      ready: true as const,
-      swarmId: swarm.id,
-      botId: swarm.botId,
-      title: swarm.title,
-      coordinatorConversationId: swarm.coordinatorConversationId,
-      workConversationId,
-      outcome,
-      at,
-      bgJobStops,
-    };
   };
   type Phase1Result =
     | { ready: false; result: { ok: boolean; message: string; swarm?: SwarmView } }
@@ -187,15 +224,23 @@ export async function closeSwarmControl(
         at: number;
         bgJobStops: Array<{ conversationId: string; reason: string }>;
       };
-  const phase1Locked = await (input.waitForLock
-    ? withSwarmMutationLock(ctx.deps.db.db, input.swarmId, async (): Promise<Phase1Result> => {
-        const res = await runLocked();
-        return res.ready === true ? res : { ready: false, result: res };
-      })
-    : tryWithSwarmMutationLock(ctx.deps.db.db, input.swarmId, async (): Promise<Phase1Result> => {
-        const res = await runLocked();
-        return res.ready === true ? res : { ready: false, result: res };
-      }));
+  let phase1Locked: Phase1Result | undefined;
+  try {
+    phase1Locked = await (input.waitForLock
+      ? withSwarmMutationLock(ctx.deps.db.db, input.swarmId, async (): Promise<Phase1Result> => {
+          const res = await runLocked();
+          return res.ready === true ? res : { ready: false, result: res };
+        })
+      : tryWithSwarmMutationLock(ctx.deps.db.db, input.swarmId, async (): Promise<Phase1Result> => {
+          const res = await runLocked();
+          return res.ready === true ? res : { ready: false, result: res };
+        }));
+  } catch (error) {
+    if (runtimePlan && (runtimePlan.runtimeTaskIds.length > 0 || runtimePlan.members.length > 0)) {
+      await ctx.router.executeRuntimeAbortPlan(runtimePlan);
+    }
+    throw error;
+  }
   if (phase1Locked === undefined) {
     return {
       ok: false,
@@ -314,9 +359,9 @@ export async function closeSwarmControl(
     const wakePrompt = shouldWakeDm
       ? [
           `<event kind="swarm_closed" swarm="${phase1Locked.swarmId}" outcome="${phase1Locked.outcome}">`,
-          `Swarm「${safeTitle}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}。`,
+          `Swarm「${neutralizeProtocolTags(safeTitle)}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}。`,
           clippedCloseSummary
-            ? `收口摘要：\n${clippedCloseSummary}`
+            ? `收口摘要：\n${neutralizeProtocolTags(clippedCloseSummary)}`
             : '（无额外收口摘要，可按需调用 swarm({ action: "status" }) 查看）',
           '请基于以上结论向用户做简洁清晰的中文汇报，并同步更新你当前对话的待办状态（如有）。',
           '</event>',
@@ -326,7 +371,7 @@ export async function closeSwarmControl(
       deps: ctx.deps,
       botId,
       dmConversationId,
-      text: `Swarm「${title}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}${summaryNote}（详情见 Swarm 面板 / 协调者会话记录）`,
+      text: `Swarm「${safeTitle}」已${phase1Locked.outcome === 'completed' ? '收口完成' : '取消'}${summaryNote}（详情见 Swarm 面板 / 协调者会话记录）`,
       at: phase1Locked.at,
       requestId: `swarm:${phase1Locked.swarmId}:closed-notice`,
       ...(wakePrompt ? { wakePrompt } : {}),

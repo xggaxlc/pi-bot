@@ -16,6 +16,7 @@ import {
   updateSwarmMemberStateRow,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
+import { AppThread } from '../../domain/docs.js';
 import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
 import { renderPrompt } from '../../prompts/render.js';
@@ -237,16 +238,30 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const formatted = formatBoardDelivery(swarmId, memberName, delivery, truncated);
-        let needsCoordinatorKickoff = dedicatedCoordinator && coordinatorPrevDelivered === 0;
-        if (dedicatedCoordinator && !needsCoordinatorKickoff) {
-          try {
-            const existingConv = await deps.harness().conversation(conversationIdOf(targetConversationId), bgCtx);
-            const page = existingConv
-              ? await existingConv.entries({ order: 'descending' }, 1, undefined, bgCtx)
-              : undefined;
-            if (page && page.items.length === 0) needsCoordinatorKickoff = true;
-          } catch {
-            // 读取历史失败时不阻断唤醒投递。
+        let needsCoordinatorKickoff = false;
+        if (dedicatedCoordinator) {
+          const harness = deps.harness();
+          if (typeof harness.snapshot === 'function') {
+            try {
+              const threadDoc = await harness.snapshot(AppThread, conversationIdOf(targetConversationId), bgCtx);
+              needsCoordinatorKickoff = coordinatorPrevDelivered === 0 || threadDoc?.swarmKickoffDelivered !== true;
+            } catch {
+              needsCoordinatorKickoff = true;
+            }
+          } else {
+            // Fallback for minimal mock harnesses without snapshot/commit.
+            needsCoordinatorKickoff = coordinatorPrevDelivered === 0;
+            if (!needsCoordinatorKickoff) {
+              try {
+                const existingConv = await harness.conversation(conversationIdOf(targetConversationId), bgCtx);
+                const page = existingConv
+                  ? await existingConv.entries({ order: 'descending' }, 1, undefined, bgCtx)
+                  : undefined;
+                if (page && page.items.length === 0) needsCoordinatorKickoff = true;
+              } catch {
+                // 读取历史失败时不阻断唤醒投递。
+              }
+            }
           }
         }
         const modelContent = needsCoordinatorKickoff
@@ -513,6 +528,17 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
 
         if (settledOk && isCoordinator && settledStatus === 'done') {
           resetCoordinatorFailureNotice(swarmId);
+          const harness = deps.harness();
+          if (dedicatedCoordinator && needsCoordinatorKickoff && typeof harness.commit === 'function') {
+            try {
+              await harness.commit(async (tx) => {
+                const doc = await tx.doc(AppThread, conversationIdOf(targetConversationId));
+                doc.swarmKickoffDelivered = true;
+              }, bgCtx);
+            } catch (markerError) {
+              log.warn(`marking swarm kickoff delivered for ${swarmId} failed`, markerError);
+            }
+          }
         }
         if (settledOk && settledStatus === 'failed') {
           await deps.callbacks.notifyWakeFailure?.(swarmId, memberName, settledError, { dedicatedCoordinator });

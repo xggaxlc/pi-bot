@@ -447,11 +447,11 @@ export function getSwarmCoordinatorWakeSummary(
   ).get(swarmId) as { hit?: number } | undefined;
   const latest = cachedPrepare(
     db,
-    `SELECT status, error FROM swarm_wakes
+    `SELECT id, status, error FROM swarm_wakes
      WHERE swarm_id = ? AND member_name = 'coordinator' AND status IN ('done', 'failed')
        AND request_id NOT LIKE '%:steer:%'
      ORDER BY created_at DESC, rowid DESC LIMIT 1`,
-  ).get(swarmId) as { status?: string; error?: string } | undefined;
+  ).get(swarmId) as { id?: string; status?: string; error?: string } | undefined;
   const countRow = cachedPrepare(
     db,
     `SELECT COUNT(*) AS cnt FROM swarm_wakes
@@ -466,6 +466,7 @@ export function getSwarmCoordinatorWakeSummary(
     lastError: latestFailed ? String(latest?.error ?? '') : '',
     wakeCount: Number(countRow?.cnt ?? 0),
     lastDeliveredSeq: getCoordinatorLastDeliveredSeq(db, swarmId),
+    ...(latestFailed && latest?.id ? { latestFailedWakeId: String(latest.id) } : {}),
   };
 }
 
