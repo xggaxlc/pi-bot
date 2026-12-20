@@ -1,5 +1,16 @@
 
 
+## v0.40.71 — 2026-12-21
+
+### 更新内容
+
+- Swarm 历史与卡片：工作台的 Swarm 历史区改用与其他分区一致的历史归档样式（「查看历史 Swarm（N 条）」），并支持真分页——首屏 50 条，底部「加载更多」继续取下一页；工作台的 Swarm 卡片（进行中主卡与历史卡）补齐信息：绝对时间（进行中显示开始时间、已结束显示结束时间）、目标或收口摘要、成员与自动唤醒预算、截止时间与「查看详情」入口；主对话里的 Swarm 卡片也补上时间。
+- 修复：Swarm 历史在后台刷新首页与「加载更多」重叠时归档计数重复；斜杠菜单选 `/new`、`/stop` 后取消确认不再清空已有正文，确认后只移除开头的斜杠命令词、保留后面的正文（`/schedule`、`/settings` 同样保留光标后的内容）。
+
+- feat(swarm): unify history archive UI and add cursor pagination (#950)
+- feat(swarm): enrich workbench and chat card details with timestamps (#951)
+- fix(web): prevent swarm pagination double-counting and preserve draft on slash cancel (#954)
+
 ## v0.40.70 — 2026-12-20
 
 ### 更新内容
