@@ -95,7 +95,6 @@ function seedSwarm(
       botId: 'bot-r',
       conversationId: memberCid,
       role: 'worker',
-      workspaceMode: 'inherit',
       now,
     });
     return memberCid;
@@ -1267,7 +1266,6 @@ test('direct parent-child exchanges are exempt from pairwise ping-pong limit whi
     title: 'Parent Child Pair',
     goal: 'exempt direct parent-child',
     envId: 'local',
-    repoPath: '',
     maxMembers: 8,
     maxConcurrent: 4,
     maxBoardMessages: 100,
@@ -1296,10 +1294,6 @@ test('direct parent-child exchanges are exempt from pairwise ping-pong limit whi
       forkedFrom: '',
       parentName,
       depth,
-      workspaceMode: 'inherit',
-      workspacePath: '',
-      workspaceBranch: '',
-      baseCommit: '',
       lastDeliveredSeq: 0,
       lastReadSeq: 0,
       now: fakeNow,
@@ -1361,7 +1355,6 @@ test('autoPostFallbackReply skips killed authors and tolerates killed/missing pa
     title: 'Orphan Fallback',
     goal: 'fallback with killed parent',
     envId: 'local',
-    repoPath: '',
     maxMembers: 10,
     maxConcurrent: 4,
     maxBoardMessages: 100,
@@ -1392,10 +1385,6 @@ test('autoPostFallbackReply skips killed authors and tolerates killed/missing pa
       forkedFrom: '',
       parentName,
       depth,
-      workspaceMode: 'inherit',
-      workspacePath: '',
-      workspaceBranch: '',
-      baseCommit: '',
       lastDeliveredSeq: 0,
       lastReadSeq: 0,
       now: fakeNow,
@@ -1929,7 +1918,6 @@ test('P1-F: swarm_post warns on unresolved mentions and empty wake targets while
     conversationId: String(nextConversationId++),
     role: 'worker',
     state: 'killed',
-    workspaceMode: 'inherit',
     now: fakeNow,
   });
   const bad = await router.postMessage({
@@ -2289,7 +2277,7 @@ test('Commit 1: ignoreProseMentions, coordinator wake updated events, steered tr
       },
       async abortTask() {},
     };
-    const makeControlCtx = (id: string) => {
+    const makeControlCtx = (_id: string) => {
       const bus = new EventBus();
       const router = new SwarmRouter(
         { db: botDb, events: bus, harness: () => noteHarness as any, now: () => clock },
@@ -2361,4 +2349,87 @@ test('Commit 1: ignoreProseMentions, coordinator wake updated events, steered tr
     assert.equal((await handleSwarmDecisionAnswerControl(uctx, 'sw_c1_user_pause', { optionId: 'close_swarm', at: clock })).ok, true);
     assert.equal(getSwarmRow(sql, 'sw_c1_user_pause')?.status, 'completed');
   }
+});
+
+test('Commit 2: tree-aware loop breaker enforces PARENT_CHILD_PING_PONG_LIMIT=10 and PEER_CYCLE_LIMIT=8 on 3-node cycles', async () => {
+  const { PARENT_CHILD_PING_PONG_LIMIT, PEER_CYCLE_LIMIT } = await import('../src/runtime/swarm/types.js');
+  const { SWARM_LOOP_BREAKER_PREFIX } = await import('../src/runtime/swarm/loop-breaker.js');
+  const t = 1_700_030_000_000;
+  const router = new SwarmRouter(
+    { db: botDb, events: new EventBus(), harness: () => makeHarnessFixture().harness, now: () => t },
+    async () => '1200',
+  );
+  const deferredRuntime: Array<() => Promise<void>> = [];
+
+  // 1) Direct parent-child capped at PARENT_CHILD_PING_PONG_LIMIT (10).
+  insertSwarm(sql, {
+    id: 'sw_c2_pc_cap',
+    botId: 'bot-r',
+    coordinatorConversationId: 'dm-c2-pc',
+    title: 'ParentChildCap',
+    goal: 'cap parent-child ping-pong',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 100,
+    maxAutoWakes: 50,
+    now: t,
+  });
+  insertSwarmMemberRow(sql, { swarmId: 'sw_c2_pc_cap', name: 'lead', botId: 'bot-r', conversationId: String(nextConversationId++), role: 'worker', depth: 1, now: t });
+  insertSwarmMemberRow(sql, { swarmId: 'sw_c2_pc_cap', name: 'sub', botId: 'bot-r', conversationId: String(nextConversationId++), role: 'worker', parentName: 'lead', depth: 2, now: t });
+  for (let i = 0; i < PARENT_CHILD_PING_PONG_LIMIT; i += 1) {
+    const author = i % 2 === 0 ? 'lead' : 'sub';
+    const target = i % 2 === 0 ? 'sub' : 'lead';
+    const res = await router.postMessage(
+      { swarmId: 'sw_c2_pc_cap', author, body: `@${target} step ${i}`, mentions: [target] },
+      { deferredRuntime },
+    );
+    assert.deepEqual(res.blockedPeerWakes ?? [], [], `exchange ${i + 1} within cap should pass`);
+  }
+  const pcBlocked = await router.postMessage(
+    { swarmId: 'sw_c2_pc_cap', author: 'lead', body: '@sub step over cap', mentions: ['sub'] },
+    { deferredRuntime },
+  );
+  assert.deepEqual(pcBlocked.blockedPeerWakes, ['sub']);
+  const pcSys = sql
+    .prepare("SELECT body FROM swarm_messages WHERE swarm_id = 'sw_c2_pc_cap' AND author = 'system' ORDER BY seq DESC LIMIT 1")
+    .get() as { body: string };
+  assert.ok(pcSys.body.startsWith(SWARM_LOOP_BREAKER_PREFIX));
+  assert.match(pcSys.body, /父子成员/);
+
+  // 2) 3-node cycle A -> B -> C -> A tripped by PEER_CYCLE_LIMIT (8), then reset by coordinator post.
+  seedSwarm('sw_c2_cycle', ['a', 'b', 'c'], { maxAutoWakes: 50, maxBoardMessages: 100 }, t);
+  const ring = [
+    ['a', 'b'],
+    ['b', 'c'],
+    ['c', 'a'],
+  ] as const;
+  for (let i = 0; i < PEER_CYCLE_LIMIT; i += 1) {
+    const [author, target] = ring[i % 3]!;
+    const res = await router.postMessage(
+      { swarmId: 'sw_c2_cycle', author, body: `@${target} hop ${i}`, mentions: [target] },
+      { deferredRuntime },
+    );
+    assert.deepEqual(res.blockedPeerWakes ?? [], [], `hop ${i + 1} within cycle limit should pass`);
+  }
+  const cycleBlocked = await router.postMessage(
+    { swarmId: 'sw_c2_cycle', author: 'c', body: '@a hop 9', mentions: ['a'] },
+    { deferredRuntime },
+  );
+  assert.deepEqual(cycleBlocked.blockedPeerWakes, ['a']);
+  const cycleSys = sql
+    .prepare("SELECT body FROM swarm_messages WHERE swarm_id = 'sw_c2_cycle' AND author = 'system' ORDER BY seq DESC LIMIT 1")
+    .get() as { body: string };
+  assert.ok(cycleSys.body.startsWith(SWARM_LOOP_BREAKER_PREFIX));
+  assert.match(cycleSys.body, /非父子互 @ 循环/);
+
+  // Coordinator intervention resets the sliding cycle window.
+  await router.postMessage(
+    { swarmId: 'sw_c2_cycle', author: 'coordinator', body: 'ok proceed once' },
+    { deferredRuntime },
+  );
+  const afterReset = await router.postMessage(
+    { swarmId: 'sw_c2_cycle', author: 'a', body: '@b fresh hop', mentions: ['b'] },
+    { deferredRuntime },
+  );
+  assert.deepEqual(afterReset.blockedPeerWakes ?? [], []);
 });

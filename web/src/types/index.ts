@@ -174,7 +174,6 @@ export type {
   SwarmView,
   SwarmWakeEntryData,
   SwarmWakeStatus,
-  SwarmWorkspaceMode,
   SyncCatalogResult,
   SystemChangelogResponse,
   SystemVersionInfo,

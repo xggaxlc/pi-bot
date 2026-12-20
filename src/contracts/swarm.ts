@@ -8,8 +8,6 @@ export type SwarmMemberRole = 'worker' | 'verifier';
 
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 
-export type SwarmWorkspaceMode = 'inherit' | 'worktree';
-
 export type SwarmMessageKind =
   | 'brief'
   | 'update'
@@ -65,10 +63,6 @@ export interface SwarmMemberView {
   parentName?: string;
   /** 成员层级：1 = 顶层 worker（协调者直属），2 = 二级 worker，以此类推。 */
   depth?: number;
-  workspaceMode: SwarmWorkspaceMode;
-  workspacePath: string;
-  workspaceBranch: string;
-  baseCommit: string;
   lastDeliveredSeq: number;
   lastReadSeq: number;
   activeWakeId?: string;
@@ -105,7 +99,6 @@ export interface SwarmView {
   title: string;
   goal: string;
   envId: string;
-  repoPath: string;
   status: SwarmStatus;
   pauseReason: string;
   maxMembers: number;

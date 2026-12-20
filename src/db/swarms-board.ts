@@ -140,6 +140,31 @@ export function hasMemberPostedSinceRow(
   return row?.hit === 1;
 }
 
+export const SWARM_LOOP_BREAKER_PREFIX = '[loop-guard]';
+
+export interface SwarmGuardMessageRow {
+  author: string;
+  mentions: string[];
+  body: string;
+}
+
+/** 读取最近 N 条板面消息（倒序）供互 @ 熔断与循环窗口检测复用。 */
+export function listRecentSwarmGuardRows(
+  db: DatabaseSync,
+  swarmId: string,
+  limit = 64,
+): SwarmGuardMessageRow[] {
+  const rows = cachedPrepare(
+    db,
+    'SELECT author, mentions_json, body FROM swarm_messages WHERE swarm_id = ? ORDER BY seq DESC LIMIT ?',
+  ).all(swarmId, limit) as { author: string; mentions_json: string; body: string }[];
+  return rows.map((row) => ({
+    author: row.author,
+    mentions: parseMentions(row.mentions_json),
+    body: row.body,
+  }));
+}
+
 /**
  * 统计两个非协调者分身之间在「最近一次协调者或用户发言之后」的连续互 @ 次数。
  * 遇到 `coordinator` / `user` 发言或非本对分身互发即截断；用于防两人死循环。
@@ -150,10 +175,7 @@ export function countRecentPairwiseExchanges(
   memberA: string,
   memberB: string,
 ): number {
-  const rows = cachedPrepare(
-    db,
-    'SELECT author, mentions_json, body FROM swarm_messages WHERE swarm_id = ? ORDER BY seq DESC LIMIT 64',
-  ).all(swarmId) as { author: string; mentions_json: string; body: string }[];
+  const rows = listRecentSwarmGuardRows(db, swarmId, 64);
   let count = 0;
   let broken = false;
   const escapedA = memberA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -167,7 +189,7 @@ export function countRecentPairwiseExchanges(
     if (author === 'coordinator' || author === 'user') break;
     if (author === 'system') {
       if (
-        row.body.includes('已连续互 @') &&
+        (row.body.includes(SWARM_LOOP_BREAKER_PREFIX) || row.body.includes('已连续互 @')) &&
         tokenARe.test(row.body) &&
         tokenBRe.test(row.body)
       ) {
@@ -176,7 +198,7 @@ export function countRecentPairwiseExchanges(
       continue;
     }
     if (broken) continue;
-    const mentions = parseMentions(row.mentions_json);
+    const mentions = row.mentions;
     const isAB = author === memberA && mentions.includes(memberB);
     const isBA = author === memberB && mentions.includes(memberA);
     if (isAB || isBA) {

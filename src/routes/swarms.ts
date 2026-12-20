@@ -78,13 +78,6 @@ export function registerSwarms(app: Hono, platform: Platform): void {
     return c.json(swarm);
   });
 
-  app.get('/api/swarms/:id/changes', async (c) => {
-    const id = c.req.param('id');
-    const data = await platform.swarms.getChanges(id);
-    if (!data) return c.json({ error: 'Swarm不存在' }, 404);
-    return c.json(data);
-  });
-
   app.get('/api/swarms/:id/messages', (c) => {
     const id = c.req.param('id');
     const swarm = platform.swarms.getSwarm(id);

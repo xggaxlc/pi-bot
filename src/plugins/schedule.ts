@@ -6,7 +6,13 @@ import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { renderPrompt } from '../prompts/render.js';
-import { SWARM_ROUTINE_REFUSAL, isRoutineWorkerSession, isSwarmMemberSession } from '../runtime/session-kind.js';
+import {
+  SWARM_COORDINATOR_ROUTINE_REFUSAL,
+  SWARM_ROUTINE_REFUSAL,
+  isRoutineWorkerSession,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+} from '../runtime/session-kind.js';
 
 function formatTs(ts: number | null | undefined, tz?: string): string {
   if (!ts) return '—';
@@ -129,6 +135,9 @@ async function refuseInRoutineWorker(
   const thread = await api.snapshot(AppThread, api.conversationId, ctx);
   if (thread?.kind === 'task' && isSwarmMemberSession(thread)) {
     return { output: [{ type: 'text' as const, text: SWARM_ROUTINE_REFUSAL }], isError: true };
+  }
+  if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) {
+    return { output: [{ type: 'text' as const, text: SWARM_COORDINATOR_ROUTINE_REFUSAL }], isError: true };
   }
   const inScheduledWorker = thread?.kind === 'task' && isRoutineWorkerSession(thread);
   if (!inScheduledWorker) return null;

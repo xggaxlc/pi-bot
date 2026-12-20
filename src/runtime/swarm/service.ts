@@ -24,7 +24,6 @@ import {
   updateSwarmMemberModelRow,
   updateSwarmOverviewRow,
 } from '../../db/swarms.js';
-import type { ApprovalRequest } from '../../contracts/work.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
 import { getEnvironment } from '../../domain/environments.js';
@@ -165,16 +164,6 @@ export class SwarmService {
     return res;
   }
 
-  async getChanges(swarmId: string): Promise<{ changes: []; approvals: ApprovalRequest[] } | undefined> {
-    const swarm = getSwarmRow(this.deps.db.db, swarmId);
-    if (!swarm) return undefined;
-    const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    const conversationIds = members.map((m) => m.conversationId);
-    if (swarm.coordinatorWorkConversationId) conversationIds.push(swarm.coordinatorWorkConversationId);
-    const approvals = this.deps.listPendingApprovals ? this.deps.listPendingApprovals(conversationIds) : [];
-    return { changes: [], approvals };
-  }
-
   getSwarm(swarmId: string): SwarmDetailView | undefined {
     const row = getSwarmRow(this.deps.db.db, swarmId);
     if (!row) return undefined;
@@ -293,7 +282,6 @@ export class SwarmService {
         title,
         goal,
         envId,
-        repoPath: '',
         maxMembers,
         maxConcurrent,
         maxBoardMessages,
@@ -553,10 +541,6 @@ export class SwarmService {
           forkedFrom: forkTarget,
           parentName,
           depth: post.childDepth,
-          workspaceMode: 'inherit',
-          workspacePath: '',
-          workspaceBranch: '',
-          baseCommit: '',
           lastDeliveredSeq: post.boardSeq,
           lastReadSeq: post.boardSeq,
           now: at,

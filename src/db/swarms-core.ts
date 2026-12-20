@@ -10,7 +10,6 @@ import type {
   SwarmStatus,
   SwarmView,
   SwarmWakeStatus,
-  SwarmWorkspaceMode,
 } from '../contracts/swarm.js';
 import { normalizeSwarmOverviewForStatus } from '../contracts/swarm.js';
 import { cachedPrepare } from '../util/db.js';
@@ -23,7 +22,6 @@ export interface SwarmRow {
   title: string;
   goal: string;
   envId: string;
-  repoPath: string;
   status: SwarmStatus;
   pauseReason: string;
   maxMembers: number;
@@ -207,7 +205,6 @@ function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
     title: String(row.title),
     goal: String(row.goal),
     envId: String(row.env_id ?? 'local'),
-    repoPath: String(row.repo_path ?? ''),
     status: String(row.status) as SwarmStatus,
     pauseReason: String(row.pause_reason ?? ''),
     maxMembers: Number(row.max_members ?? 48),
@@ -249,10 +246,6 @@ function mapMemberRow(row: Record<string, unknown>): SwarmMemberView {
     ...(forkedFrom ? { forkedFrom } : {}),
     parentName: String(row.parent_name ?? '').trim(),
     depth: Math.max(1, Number(row.depth ?? 1) || 1),
-    workspaceMode: String(row.workspace_mode ?? 'inherit') as SwarmWorkspaceMode,
-    workspacePath: String(row.workspace_path ?? ''),
-    workspaceBranch: String(row.workspace_branch ?? ''),
-    baseCommit: String(row.base_commit ?? ''),
     lastDeliveredSeq: Number(row.last_delivered_seq ?? 0),
     lastReadSeq: Number(row.last_read_seq ?? 0),
     ...(activeWakeId ? { activeWakeId } : {}),
@@ -350,7 +343,6 @@ export interface InsertSwarmInput {
   title: string;
   goal: string;
   envId?: string;
-  repoPath?: string;
   maxMembers?: number;
   maxConcurrent?: number;
   maxBoardMessages?: number;
@@ -377,7 +369,7 @@ export function insertSwarm(db: DatabaseSync, input: InsertSwarmInput): SwarmRow
     input.title,
     input.goal,
     input.envId ?? 'local',
-    input.repoPath ?? '',
+    '',
     input.maxMembers ?? 48,
     input.maxConcurrent ?? 8,
     input.maxBoardMessages ?? 400,
@@ -606,10 +598,6 @@ export interface InsertSwarmMemberInput {
   forkedFrom?: string;
   parentName?: string;
   depth?: number;
-  workspaceMode?: SwarmWorkspaceMode;
-  workspacePath?: string;
-  workspaceBranch?: string;
-  baseCommit?: string;
   lastDeliveredSeq?: number;
   lastReadSeq?: number;
   now: number;
@@ -639,10 +627,10 @@ export function insertSwarmMemberRow(db: DatabaseSync, input: InsertSwarmMemberI
     input.forkedFrom ?? '',
     input.parentName ?? '',
     Math.max(1, Math.floor(input.depth ?? 1)),
-    input.workspaceMode ?? 'inherit',
-    input.workspacePath ?? '',
-    input.workspaceBranch ?? '',
-    input.baseCommit ?? '',
+    'inherit',
+    '',
+    '',
+    '',
     input.lastDeliveredSeq ?? 0,
     input.lastReadSeq ?? 0,
     input.now,

@@ -161,15 +161,15 @@ test('GET /api/settings exposes all 8 swarm.* specs under group swarm', async ()
   assert.equal(body.values['swarm.idleTimeoutMin'], 30);
 });
 
-test('Swarm routes ignore legacy repoPath/workspace/force and return empty changes array', async () => {
+test('Swarm routes ignore legacy repoPath/workspace/force and omit removed worktree fields and /changes route', async () => {
   const createRes = await app.request('/api/swarms', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'shared workspace', repoPath: data }),
   });
   assert.equal(createRes.status, 201);
-  const created = (await createRes.json()) as { id: string; repoPath: string };
-  assert.equal(created.repoPath, '');
+  const created = (await createRes.json()) as Record<string, unknown> & { id: string };
+  assert.equal('repoPath' in created, false);
 
   const added = await platform.swarms.addMembers({
     swarmId: created.id,
@@ -178,19 +178,17 @@ test('Swarm routes ignore legacy repoPath/workspace/force and return empty chang
     ...({ workspace: 'worktree' } as Record<string, unknown>),
   });
   assert.equal(added.ok, true, added.message);
-  const member = added.members![0]!;
-  assert.equal(member.workspaceMode, 'inherit');
-  assert.equal(member.workspacePath, '');
-  assert.equal(member.workspaceBranch, '');
+  const member = added.members![0]! as unknown as Record<string, unknown> & { conversationId: string };
+  assert.equal('workspaceMode' in member, false);
+  assert.equal('workspacePath' in member, false);
+  assert.equal('workspaceBranch' in member, false);
+  assert.equal('baseCommit' in member, false);
 
   const memberWho = await platform.whoIs(member.conversationId);
   assert.equal(memberWho.thread?.cwd ?? '', '');
 
   const changesRes = await app.request(`/api/swarms/${created.id}/changes`);
-  assert.equal(changesRes.status, 200);
-  const changesBody = (await changesRes.json()) as { changes: unknown[]; approvals: unknown[] };
-  assert.deepEqual(changesBody.changes, []);
-  assert.ok(Array.isArray(changesBody.approvals));
+  assert.equal(changesRes.status, 404);
 
   const killRes = await app.request(`/api/swarms/${created.id}/members/coder/kill`, {
     method: 'POST',

@@ -4,7 +4,13 @@ import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
-import { SWARM_CANCEL_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
+import {
+  SWARM_CANCEL_REFUSAL,
+  SWARM_COORDINATOR_CANCEL_REFUSAL,
+  SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+} from '../runtime/session-kind.js';
 import { listBotSecrets } from '../domain/secrets.js';
 import type { PluginServices } from '../runtime/services.js';
 import { stopAllMessage } from '../runtime/work.js';
@@ -97,6 +103,9 @@ export function createBotCommPlugin(services: PluginServices) {
       const doc = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (doc?.kind === 'task' && isSwarmMemberSession(doc)) {
         return { output: [{ type: 'text' as const, text: SWARM_CANCEL_REFUSAL }], isError: true };
+      }
+      if (doc?.kind === 'task' && isSwarmCoordinatorSession(doc)) {
+        return { output: [{ type: 'text' as const, text: SWARM_COORDINATOR_CANCEL_REFUSAL }], isError: true };
       }
       const thread = await services.whoIs(conversationKey(api.conversationId));
       const result = await services.cancelTask({
@@ -221,6 +230,9 @@ export function createBotCommPlugin(services: PluginServices) {
       const doc = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (doc?.kind === 'task' && isSwarmMemberSession(doc)) {
         return { output: [{ type: 'text' as const, text: SWARM_CANCEL_REFUSAL }], isError: true };
+      }
+      if (doc?.kind === 'task' && isSwarmCoordinatorSession(doc)) {
+        return { output: [{ type: 'text' as const, text: SWARM_COORDINATOR_CANCEL_REFUSAL }], isError: true };
       }
       const thread = await services.whoIs(conversationKey(api.conversationId));
       const result = await services.cancelSubagent({
@@ -349,6 +361,9 @@ export function createBotCommPlugin(services: PluginServices) {
       const args = rawArgs as { to?: string; text?: string; mode?: string };
       const conversationId = conversationKey(api.conversationId);
       const thread = await services.whoIs(conversationId);
+      if (isSwarmCoordinatorSession(thread.thread)) {
+        return { output: [{ type: 'text' as const, text: SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL }], isError: true };
+      }
       const result = await services.sendBotMessage({
         fromBotId: thread.bot.id,
         toBotId: (args.to ?? '').trim(),

@@ -20,10 +20,12 @@ import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import {
   ASSIGNMENT_MESSAGE_TASK_REFUSAL,
   SUBAGENT_MESSAGE_TASK_REFUSAL,
+  SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL,
   SWARM_MESSAGE_TASK_REFUSAL,
   isAssignmentSession,
   isRoutineWorkerSession,
   isSubagentSession,
+  isSwarmCoordinatorSession,
   isSwarmMemberSession,
 } from '../session-kind.js';
 import { log, ctx, positiveNumberSetting, submissionStatusOf } from './shared.js';
@@ -59,6 +61,9 @@ export async function messageTask(this: WorkServiceInternal, input: {
     }
     if (isSwarmMemberSession(fromThread)) {
       return { ok: false, message: SWARM_MESSAGE_TASK_REFUSAL };
+    }
+    if (isSwarmCoordinatorSession(fromThread)) {
+      return { ok: false, message: SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL };
     }
   }
   const task = this.deps.db.getTask(input.taskId);

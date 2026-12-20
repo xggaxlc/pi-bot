@@ -40,7 +40,6 @@ function makeSwarmDetail(overrides: Record<string, unknown> = {}): any {
     goal: '交付 ACP 支持',
     status: 'running',
     envId: 'mac',
-    repoPath: '/home/user/demo-repo',
     maxMembers: 8,
     maxConcurrent: 3,
     maxBoardMessages: 100,
@@ -106,7 +105,6 @@ function makeSwarms(active: any = makeSwarmDetail()): StubHarness {
           title: '新 Swarm',
           goal: '目标',
           envId: 'local',
-          repoPath: '',
           createdAt: 1_000,
           deadlineAt: 1_000 + 180 * 60_000,
           maxMembers: 32,
@@ -288,8 +286,22 @@ test('2. allowedToolsForKind：dm 与 swarm_coordinator 拿全部 4 个 + report
     assert.equal(dm.has(name), true, `dm 应保留 ${name}`);
   }
   const coord = allowedToolsForKind('swarm_coordinator');
-  assert.deepEqual([...coord].sort(), [...dm].sort(), 'swarm_coordinator 工具集合应与 dm 一致（含 report_to_user）');
+  for (const name of SWARM_TOOL_NAMES) assert.equal(coord.has(name), true, `swarm_coordinator 应包含 ${name}`);
+  assert.equal(coord.has('report_to_user'), true, 'swarm_coordinator 应保留 report_to_user');
   for (const name of [
+    'assign_task',
+    'message_task',
+    'cancel_task',
+    'send_message',
+    'spawn_subagent',
+    'cancel_subagent',
+    'routine_create',
+    'routine_update',
+    'routine_pause',
+    'routine_resume',
+    'routine_delete',
+    'routine_run_now',
+    'routine_cancel_run',
     'routine_complete',
     'stop_all_work',
     'request_secret',
@@ -2322,7 +2334,6 @@ test('15. ACP bridge dispatch：成员 swarm add 伪造 fork coordinator/兄弟/
     title: 'Fork Guard ACP',
     goal: 'verify fork ACL',
     envId: 'local',
-    repoPath: '',
     maxMembers: 10,
     maxConcurrent: 4,
     maxBoardMessages: 100,
@@ -2346,10 +2357,6 @@ test('15. ACP bridge dispatch：成员 swarm add 伪造 fork coordinator/兄弟/
     forkedFrom: '',
     parentName: '',
     depth: 1,
-    workspaceMode: 'inherit',
-    workspacePath: '',
-    workspaceBranch: '',
-    baseCommit: '',
     lastDeliveredSeq: 0,
     lastReadSeq: 0,
     now,
@@ -2368,10 +2375,6 @@ test('15. ACP bridge dispatch：成员 swarm add 伪造 fork coordinator/兄弟/
     forkedFrom: '',
     parentName: '',
     depth: 1,
-    workspaceMode: 'inherit',
-    workspacePath: '',
-    workspaceBranch: '',
-    baseCommit: '',
     lastDeliveredSeq: 0,
     lastReadSeq: 0,
     now,
@@ -2390,10 +2393,6 @@ test('15. ACP bridge dispatch：成员 swarm add 伪造 fork coordinator/兄弟/
     forkedFrom: '',
     parentName: 'lead-a',
     depth: 2,
-    workspaceMode: 'inherit',
-    workspacePath: '',
-    workspaceBranch: '',
-    baseCommit: '',
     lastDeliveredSeq: 0,
     lastReadSeq: 0,
     now,
@@ -2478,6 +2477,24 @@ test('16. dispatch：swarm_coordinator 可用管理工具与消息板工具（cr
   assert.match(progressRes.text, /decision/);
 
   // 越界工具走协调者专用拒绝，不落入 ASSIGNMENT_* / routine_complete 例外文案正确保留。
+  const assignBlocked = await dispatch(services, coordCtx, 'assign_task', { to: 'bot-1', title: 't', spec: 's' });
+  assert.equal(assignBlocked.isError, true);
+  assert.match(assignBlocked.text, /Swarm 协调者工作会话里不能派任务/);
+  const spawnBlocked = await dispatch(services, coordCtx, 'spawn_subagent', { spec: 's' });
+  assert.equal(spawnBlocked.isError, true);
+  assert.match(spawnBlocked.text, /Swarm 协调者工作会话里不能开分身/);
+  const sendBlocked = await dispatch(services, coordCtx, 'send_message', { to: 'bot-2', text: 'hi' });
+  assert.equal(sendBlocked.isError, true);
+  assert.match(sendBlocked.text, /Swarm 协调者工作会话里不能给其他 Bot 发消息/);
+  const msgBlocked = await dispatch(services, coordCtx, 'message_task', { taskId: 't1', text: 'hi' });
+  assert.equal(msgBlocked.isError, true);
+  assert.match(msgBlocked.text, /Swarm 协调者工作会话里不能给其他任务补话/);
+  const cancelBlocked = await dispatch(services, coordCtx, 'cancel_task', { taskId: 't1' });
+  assert.equal(cancelBlocked.isError, true);
+  assert.match(cancelBlocked.text, /Swarm 协调者工作会话里不能取消外部任务或分身/);
+  const routineBlocked = await dispatch(services, coordCtx, 'routine_create', { title: 't', prompt: 'p' });
+  assert.equal(routineBlocked.isError, true);
+  assert.match(routineBlocked.text, /Swarm 协调者工作会话里不能新建、修改、触发或删除定时任务/);
   const unknownRes = await dispatch(services, coordCtx, 'request_secret', {});
   assert.equal(unknownRes.isError, true);
   assert.match(unknownRes.text, /协调者工作会话不支持调用工具 request_secret/);
