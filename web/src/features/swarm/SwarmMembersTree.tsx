@@ -12,7 +12,7 @@ import {
   Loader2,
   MessageSquare,
   Network,
-  Skull,
+  UserX,
   type LucideIcon,
 } from 'lucide-react';
 import type { AcpAgentStatus, ModelInfo, SwarmMemberView, SwarmStatus } from '../../types';
@@ -236,7 +236,7 @@ export const SwarmMembersTree: React.FC<{
                   title={t('swarm.members.kill')}
                   className="inline-flex items-center justify-center w-6 h-6 rounded-[var(--radius-sm)] border border-rose-500/25 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer disabled:opacity-50"
                 >
-                  <Skull className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <UserX className="w-3 h-3 shrink-0" aria-hidden="true" />
                 </button>
               )}
             </div>
