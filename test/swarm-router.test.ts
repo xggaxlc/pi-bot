@@ -2593,6 +2593,7 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
   markSwarmWakeRunning(sql, w1.id, t + 2);
 
   const delivered: string[] = [];
+  const storedEntries: unknown[] = [];
   const task = createSwarmTurnTask({
     db: botDb,
     harness: () => ({
@@ -2600,9 +2601,10 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
         return {
           async submit(input: any) {
             delivered.push(String(input.content ?? ''));
-            return { async wait() { return { status: 'answered', entry: 1 }; } };
+            storedEntries.push({ id: storedEntries.length + 1, kind: input.entry?.kind ?? 'input' });
+            return { async wait() { return { status: 'answered', entry: storedEntries.length }; } };
           },
-          async entries() { return { items: [] }; },
+          async entries() { return { items: [...storedEntries] }; },
         };
       },
     }) as any,
@@ -2624,7 +2626,7 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
   assert.match(delivered[0]!, /phase 1 ongoing/);
   assert.match(delivered[0]!, /Backend \[in_progress\]（worker1）/);
 
-  // Second wake must NOT prepend cold-start kickoff context again.
+  // Second wake on the populated conversation must NOT prepend cold-start kickoff context again.
   const m2 = appendSwarmMessageTx(sql, {
     swarmId: 'sw_c3_kickoff',
     author: 'worker1',
@@ -2650,4 +2652,128 @@ test('Commit 3: dedicated coordinator receives cold-start kickoff context once o
   assert.equal(delivered.length, 2);
   assert.doesNotMatch(delivered[1]!, /\[Swarm 初始上下文\]/);
   assert.match(delivered[1]!, /second update/);
+
+  // Rebuilt/empty swc conversation (entries empty even though coordinatorPrevDelivered > 0) receives kickoff again.
+  storedEntries.length = 0;
+  const m3 = appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c3_kickoff',
+    author: 'worker1',
+    kind: 'update',
+    mentions: ['coordinator'],
+    body: 'third update after rebuild',
+    now: t + 30,
+  }).message;
+  const w3 = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_c3_k3',
+    swarmId: 'sw_c3_kickoff',
+    memberName: 'coordinator',
+    fromSeq: m3.seq,
+    toSeq: m3.seq,
+    now: t + 31,
+  }).wake;
+  markSwarmWakeRunning(sql, w3.id, t + 31);
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_c3_kickoff', wakeId: w3.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 31 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(delivered.length, 3);
+  assert.match(delivered[2]!, /\[Swarm 初始上下文\]/);
+  assert.match(delivered[2]!, /third update after rebuild/);
+});
+
+test('Followup Commit 1: DAG non-cycling peers not blocked, cycle scoped to SCC, reverse pair deduped, workDir/title sanitized, pauseReasonText coordinator_paused', async () => {
+  const { sanitizeSwarmWorkDir } = await import('../src/contracts/swarm.js');
+  const { setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+  const { formatActiveDmSwarmNote } = await import('../src/runtime/swarm/coordinator-kickoff.js');
+  const { pauseReasonText } = await import('../src/runtime/swarm/router-notices.js');
+  const { PAIR_PING_PONG_LIMIT, PEER_CYCLE_LIMIT } = await import('../src/runtime/swarm/types.js');
+  const { SWARM_CYCLE_GUARD_MARKER, SWARM_PAIR_GUARD_MARKER } = await import('../src/runtime/swarm/loop-breaker.js');
+  const t = 1_700_060_000_000;
+  const deferredRuntime: Array<() => Promise<void>> = [];
+  const router = new SwarmRouter(
+    { db: botDb, events: new EventBus(), harness: () => makeHarnessFixture().harness, now: () => t },
+    async () => '1300',
+  );
+
+  // 1) 10 non-cycling workers sending to verifier must NOT trip PEER_CYCLE_LIMIT (8).
+  const dagMembers = [...Array.from({ length: 10 }, (_, i) => `w${i + 1}`), 'verifier'];
+  seedSwarm('sw_fu_dag', dagMembers, { maxAutoWakes: 80, maxBoardMessages: 100 }, t);
+  for (let i = 0; i < 10; i += 1) {
+    const author = `w${i + 1}`;
+    const res = await router.postMessage(
+      { swarmId: 'sw_fu_dag', author, body: `@verifier done ${i}`, mentions: ['verifier'] },
+      { deferredRuntime },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.blockedPeerWakes?.length ?? 0, 0, `${author} -> verifier must not be blocked in acyclic DAG`);
+  }
+
+  // 2) 3-node cycle A -> B -> C -> A trips only the cycle component; unrelated X -> Y stays allowed.
+  seedSwarm('sw_fu_scc', ['a', 'b', 'c', 'x', 'y'], { maxAutoWakes: 80, maxBoardMessages: 100 }, t);
+  const ring = [['a', 'b'], ['b', 'c'], ['c', 'a']] as const;
+  for (let i = 0; i < PEER_CYCLE_LIMIT; i += 1) {
+    const [author, target] = ring[i % 3]!;
+    await router.postMessage(
+      { swarmId: 'sw_fu_scc', author, body: `@${target} h${i}`, mentions: [target] },
+      { deferredRuntime },
+    );
+  }
+  const blockedCycle = await router.postMessage(
+    { swarmId: 'sw_fu_scc', author: 'c', body: '@a trip', mentions: ['a'] },
+    { deferredRuntime },
+  );
+  assert.deepEqual(blockedCycle.blockedPeerWakes, ['a']);
+  const cycleNotice = sql
+    .prepare("SELECT body FROM swarm_messages WHERE swarm_id = 'sw_fu_scc' AND author = 'system' ORDER BY seq DESC LIMIT 1")
+    .get() as { body: string };
+  assert.ok(cycleNotice.body.includes(SWARM_CYCLE_GUARD_MARKER));
+  assert.ok(cycleNotice.body.includes('(a,b,c)'));
+
+  const unrelated = await router.postMessage(
+    { swarmId: 'sw_fu_scc', author: 'x', body: '@y unrelated', mentions: ['y'] },
+    { deferredRuntime },
+  );
+  assert.equal(unrelated.blockedPeerWakes?.length ?? 0, 0, 'unrelated peers must not be blocked by (a,b,c) cycle');
+
+  // 3) Reverse-direction pair notice dedupes by unordered pair tag (p ↔ q).
+  seedSwarm('sw_fu_rev', ['p', 'q'], { maxAutoWakes: 40, maxBoardMessages: 60 }, t);
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT; i += 1) {
+    const author = i % 2 === 0 ? 'p' : 'q';
+    const target = i % 2 === 0 ? 'q' : 'p';
+    await router.postMessage(
+      { swarmId: 'sw_fu_rev', author, body: `@${target} ping ${i}`, mentions: [target] },
+      { deferredRuntime },
+    );
+  }
+  await router.postMessage({ swarmId: 'sw_fu_rev', author: 'p', body: '@q extra1', mentions: ['q'] }, { deferredRuntime });
+  await router.postMessage({ swarmId: 'sw_fu_rev', author: 'q', body: '@p extra2', mentions: ['p'] }, { deferredRuntime });
+  const pairNotices = sql
+    .prepare("SELECT body FROM swarm_messages WHERE swarm_id = 'sw_fu_rev' AND author = 'system' AND body LIKE ?")
+    .all(`%${SWARM_PAIR_GUARD_MARKER}%`) as { body: string }[];
+  assert.equal(pairNotices.length, 1, 'reverse-direction pair block must not post a duplicate notice');
+
+  // 4) pauseReasonText + Unicode line-separator sanitization on workDir read/write and DM note title.
+  assert.equal(pauseReasonText('coordinator_paused'), '协调者已暂停Swarm。');
+  assert.equal(sanitizeSwarmWorkDir('/tmp/a\u2028b\u2029c\nd\re\0f'), '/tmp/a b c d e f');
+  insertSwarm(sql, {
+    id: 'sw_fu_san',
+    botId: 'bot-r',
+    coordinatorConversationId: 'dm-fu-san',
+    title: 'Line1\u2028Line2\nLine3',
+    goal: 'g',
+    envId: 'local',
+    workDir: '/repo/dir\u2028evil\nline',
+    maxMembers: 4,
+    maxConcurrent: 2,
+    maxBoardMessages: 50,
+    maxAutoWakes: 20,
+    now: t,
+  });
+  setSwarmCoordinatorWorkConversation(sql, 'sw_fu_san', 'swc:sw_fu_san', t);
+  const loaded = getSwarmRow(sql, 'sw_fu_san')!;
+  assert.equal(loaded.workDir, '/repo/dir evil line');
+  const note = formatActiveDmSwarmNote(loaded, 'dm-fu-san');
+  assert.equal(note.split('\n').length, 2, 'DM anti-split-brain note must remain exactly 2 lines');
+  assert.doesNotMatch(note, /\u2028/);
 });

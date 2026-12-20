@@ -58,6 +58,11 @@ export function isSwarmCoordinatorSession(thread: { taskId?: string } | null | u
   return sessionTaskId(thread).startsWith(SWARM_COORDINATOR_TASK_PREFIX);
 }
 
+/** 任意 Swarm 后台执行会话（成员 `sw:` 或协调者工作会话 `swc:`）。 */
+export function isSwarmBackgroundSession(thread: { taskId?: string } | null | undefined): boolean {
+  return isSwarmMemberSession(thread) || isSwarmCoordinatorSession(thread);
+}
+
 /** 工单（任务）会话：有 taskId，但不是分身、不是定时执行会话、也不是 Swarm 成员会话。 */
 export function isAssignmentSession(thread: { taskId?: string } | null | undefined): boolean {
   const id = sessionTaskId(thread);
@@ -123,6 +128,13 @@ export const SWARM_ROUTINE_REFUSAL = `Swarm成员会话里不能新建、修改�
 export const SWARM_REPORT_TO_USER_REFUSAL = `Swarm 成员会话里不用 report_to_user。${SWARM_BOARD_HINT}`;
 export const SWARM_COORDINATOR_REPORT_TO_USER_REFUSAL =
   '协调者工作会话里 report_to_user 只用于 kind: "decision" 挂决定卡；进度和结果用 swarm_post 更新消息板，收尾用 swarm({action:"close"})，主动暂停用 swarm({action:"pause"})。';
+/**
+ * Swarm 协调者工作会话（`swc:`）禁用的工具集合。
+ * 消费方：
+ * - `SWARM_COORDINATOR_CAPABILITY_VIEW.omit`（能力清单裁剪）
+ * - `allowedToolsForKind('swarm_coordinator')`（ACP 平台桥白名单裁剪）
+ * - 原生插件与运行时守卫对 `swc:` 同样拒执行（各自按需引用对应的 refusal 文案）。
+ */
 export const SWARM_COORDINATOR_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
   'spawn_subagent',
   'cancel_subagent',
@@ -137,6 +149,17 @@ export const SWARM_COORDINATOR_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
   'routine_delete',
   'routine_run_now',
   'routine_cancel_run',
+  'platform',
+  'ext_inspect',
+  'ext_save',
+  'ext_test',
+  'ext_apply',
+  'ext_manage',
+  'acp_run',
+  'skill_promote',
+  'followup_set',
+  'followup_cancel',
+  'followup_list',
   'request_secret',
   'share_workspace',
   'stop_all_work',
@@ -153,7 +176,12 @@ export const SWARM_COORDINATOR_CANCEL_REFUSAL = `Swarm 协调者工作会话里�
 export const SWARM_COORDINATOR_ROUTINE_REFUSAL = `Swarm 协调者工作会话里不能新建、修改、触发或删除定时任务。${SWARM_COORDINATOR_TOOL_HINT}`;
 
 export const SWARM_FOLLOWUP_REFUSAL = `Swarm 成员会话不支持设置、取消或查看跟进提醒。${SWARM_BOARD_HINT}`;
+export const SWARM_COORDINATOR_FOLLOWUP_REFUSAL = `Swarm 协调者工作会话不支持设置、取消或查看跟进提醒。${SWARM_COORDINATOR_TOOL_HINT}`;
 export const SWARM_CANCEL_REFUSAL = `Swarm 成员会话里不能取消外部任务或分身。${SWARM_BOARD_HINT}`;
 export const SWARM_PLATFORM_REFUSAL = `Swarm 成员会话里不能调用平台管理接口。${SWARM_BOARD_HINT}`;
+export const SWARM_COORDINATOR_PLATFORM_REFUSAL = `Swarm 协调者工作会话里不能调用平台管理接口。${SWARM_COORDINATOR_TOOL_HINT}`;
 export const SWARM_EXT_REFUSAL = `Swarm 成员会话里不能检查或修改功能扩展。${SWARM_BOARD_HINT}`;
+export const SWARM_COORDINATOR_EXT_REFUSAL = `Swarm 协调者工作会话里不能检查或修改功能扩展。${SWARM_COORDINATOR_TOOL_HINT}`;
 export const SWARM_ACP_REFUSAL = `Swarm 成员会话里不能调用外部 ACP 智能体做黑盒委派。${SWARM_BOARD_HINT}`;
+export const SWARM_COORDINATOR_ACP_REFUSAL = `Swarm 协调者工作会话里不能调用 acp_run 做黑盒委派，请用 swarm({ action: "add", acpAgentId })。${SWARM_COORDINATOR_TOOL_HINT}`;
+export const SWARM_SKILL_PROMOTE_REFUSAL = `Swarm 成员或协调者工作会话里不能提升技能到实例共享目录（skill_promote）。请在用户主对话执行。`;

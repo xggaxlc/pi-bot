@@ -4,7 +4,12 @@ import type { ExtensionScope } from '../contracts/extensions.js';
 import { AppThread } from '../domain/docs.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
-import { SWARM_EXT_REFUSAL, isSwarmMemberSession } from '../runtime/session-kind.js';
+import {
+  SWARM_EXT_REFUSAL,
+  SWARM_COORDINATOR_EXT_REFUSAL,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+} from '../runtime/session-kind.js';
 
 function textOk(data: unknown, summary?: string): ToolExecutionResult<any> {
   const body = JSON.stringify(data, null, 2);
@@ -82,6 +87,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
     execute: async (rawArgs, api, ctx) => {
       const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
+      if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) return textError(SWARM_COORDINATOR_EXT_REFUSAL);
       try {
         const result = await getAuthoring().inspect({
           id: rawArgs.id,
@@ -114,6 +120,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
     execute: async (rawArgs, api, ctx) => {
       const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
+      if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) return textError(SWARM_COORDINATOR_EXT_REFUSAL);
       try {
         const result = await getAuthoring().saveDraft({
           id: rawArgs.id,
@@ -171,6 +178,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
     execute: async (rawArgs, api, ctx) => {
       const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
+      if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) return textError(SWARM_COORDINATOR_EXT_REFUSAL);
       try {
         const result = await getAuthoring().testDraft({
           id: rawArgs.id,
@@ -208,6 +216,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
     execute: async (rawArgs, api, ctx) => {
       const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
+      if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) return textError(SWARM_COORDINATOR_EXT_REFUSAL);
       try {
         const authoring = getAuthoring();
         if (rawArgs.rollbackTo) {
@@ -247,6 +256,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
     execute: async (rawArgs, api, ctx) => {
       const thread = typeof api?.snapshot === 'function' ? await api.snapshot(AppThread, api.conversationId, ctx) : undefined;
       if (thread?.kind === 'task' && isSwarmMemberSession(thread)) return textError(SWARM_EXT_REFUSAL);
+      if (thread?.kind === 'task' && isSwarmCoordinatorSession(thread)) return textError(SWARM_COORDINATOR_EXT_REFUSAL);
       try {
         const res = await getAuthoring().manage({
           id: rawArgs.id,

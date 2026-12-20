@@ -1,34 +1,43 @@
-import { normalizeSwarmOverviewForStatus, type SwarmMemberView, type SwarmView } from '../../contracts/swarm.js';
+import type { SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
   cancelQueuedSwarmWakesForMember,
-  cancelQueuedSwarmWakesForSwarm,
   extendSwarmDeadline,
   getSwarmRow,
-  listRunningSwarmWakes,
   listSwarmMemberRows,
-  listSwarmRows,
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
   updateSwarmMemberStateRow,
-  updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
-import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../../domain/types.js';
-import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from '../collab-service/report.js';
+import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
 import { collectDescendantNames } from './member-tree.js';
 import { extractAndValidateMentions, HAS_INLINE_MENTION_RE } from './mentions.js';
-import type { SwarmStallMonitor } from './monitor.js';
-import type { SwarmRouter, SwarmRuntimeAbortPlan } from './router.js';
+import {
+  runDeferredSwarmRuntime,
+  withDeferredSwarmRuntime,
+  withSwarmMutationLock,
+  type SwarmControlContext,
+} from './mutation-lock.js';
+import type { SwarmRuntimeAbortPlan } from './router.js';
 import { pauseReasonText, resetCoordinatorFailureNotice, writeSwarmUserNote } from './router-notices.js';
+import { closeSwarmControl, stopSwarmsForBotControl } from './service-close.js';
 import {
   MAX_BOARD_BODY_CHARS,
   SWARM_MAX_DEADLINE_MIN,
   type SwarmPostResult,
-  type SwarmServiceDeps,
 } from './types.js';
+
+export {
+  closeSwarmControl,
+  stopSwarmsForBotControl,
+  runDeferredSwarmRuntime,
+  withDeferredSwarmRuntime,
+  withSwarmMutationLock,
+  type SwarmControlContext,
+};
 
 const log = createLogger('swarm');
 
@@ -56,121 +65,6 @@ function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string):
 function finalizeSwarmResume(ctx: SwarmControlContext, swarmId: string): void {
   resetCoordinatorFailureNotice(swarmId);
   closeOpenSwarmDecisionCards(ctx, swarmId);
-}
-
-/** 终态后对仍 open 的协调者决定卡（`swcoord:`）与自动暂停卡（`swarm:`）广播关闭事件（不写库，投影按终态现算）。 */
-function broadcastTerminalSwarmDecisions(
-  ctx: SwarmControlContext,
-  swarmId: string,
-  outcome: 'completed' | 'cancelled',
-): void {
-  const closedReason: WorkDecisionClosedReason = outcome === 'completed' ? 'completed' : 'stopped';
-  const workIds = [`${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarmId}`, `swarm:${swarmId}`];
-  for (const workId of workIds) {
-    try {
-      for (const row of ctx.deps.db.listOpenWorkDecisions(workId)) {
-        ctx.deps.events.publish({
-          type: 'decision_resolved',
-          data: {
-            conversationId: row.parentConversationId,
-            workId: row.workId,
-            progressId: row.progressId,
-            closedReason,
-          },
-        });
-      }
-    } catch (error) {
-      log.warn(`broadcasting closed decision cards for ${workId} failed`, error);
-    }
-  }
-}
-
-const swarmMutationQueues = new WeakMap<object, Map<string, Promise<void>>>();
-
-/**
- * Per-swarm FIFO async mutex shared by addMembers, killMemberControl, pauseSwarmControl,
- * resumeSwarmControl, closeSwarmControl, and autoResume status updates.
- * Note: callers inside the callback must NOT re-enter this lock for the same swarmId.
- * Runtime aborts (conv.abort / abortActiveWork / abortAcpRun / abortTask), router.postMessage
- * pause handling, and router.pump MUST be deferred until after the callback returns: a member
- * tool executing swarm add/kill can be waiting on this same lock while conv.abort waits for
- * that task to finish, which would deadlock permanently if aborted while holding it.
- */
-async function runWithSwarmMutationLock<T>(
-  db: object,
-  swarmId: string,
-  fn: () => Promise<T>,
-  wait: boolean,
-): Promise<T | undefined> {
-  let queues = swarmMutationQueues.get(db);
-  if (!queues) {
-    queues = new Map();
-    swarmMutationQueues.set(db, queues);
-  }
-  const prev = queues.get(swarmId);
-  if (!wait && prev) return undefined;
-  const waitOn = prev ?? Promise.resolve();
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const tail = waitOn.then(() => gate);
-  queues.set(swarmId, tail);
-  await waitOn;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (queues.get(swarmId) === tail) {
-      queues.delete(swarmId);
-      if (queues.size === 0) swarmMutationQueues.delete(db);
-    }
-  }
-}
-
-export async function withSwarmMutationLock<T>(
-  db: object,
-  swarmId: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  return (await runWithSwarmMutationLock(db, swarmId, fn, true)) as T;
-}
-
-/** Non-blocking variant for closeSwarmControl: concurrent close returns busy instead of queueing forever. */
-export async function tryWithSwarmMutationLock<T>(
-  db: object,
-  swarmId: string,
-  fn: () => Promise<T>,
-): Promise<T | undefined> {
-  return await runWithSwarmMutationLock(db, swarmId, fn, false);
-}
-
-export async function runDeferredSwarmRuntime(deferred: ReadonlyArray<() => Promise<void>>): Promise<void> {
-  for (const task of deferred) {
-    try {
-      await task();
-    } catch (error) {
-      log.warn('deferred swarm runtime action failed', error);
-    }
-  }
-}
-
-export async function withDeferredSwarmRuntime<T>(
-  deferred: Array<() => Promise<void>>,
-  fn: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await fn();
-  } finally {
-    await runDeferredSwarmRuntime(deferred);
-  }
-}
-
-export interface SwarmControlContext {
-  readonly deps: SwarmServiceDeps;
-  readonly router: SwarmRouter;
-  readonly monitor: SwarmStallMonitor;
-  now(): number;
 }
 
 export async function postHumanSwarmMessage(
@@ -389,238 +283,6 @@ export async function resumeSwarmControl(
   return { ...result, swarm: ctx.router.viewOf(swarmId) };
 }
 
-export async function closeSwarmControl(
-  ctx: SwarmControlContext,
-  input: {
-    swarmId: string;
-    outcome?: 'completed' | 'cancelled';
-    summary?: string;
-    excludeMember?: string;
-    /** 删 Bot 等必须收口的路径使用：等待持锁的成员变更结束，而不是立即返回 busy。 */
-    waitForLock?: boolean;
-    /** 默认写用户主对话 `app.note` 收口通知；删 Bot 等批量收口传 false。 */
-    notifyDm?: boolean;
-  },
-): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
-  let runtimePlan: SwarmRuntimeAbortPlan | undefined;
-  const runLocked = async (): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> => {
-    const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
-    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return {
-        ok: false,
-        message: `Swarm此前已${swarm.status === 'completed' ? '完成' : '取消'}，无法重复收口或取消。`,
-        swarm: ctx.router.viewOf(swarm.id),
-      };
-    }
-    const outcome: 'completed' | 'cancelled' = input.outcome === 'cancelled' ? 'cancelled' : 'completed';
-    const at = ctx.now();
-    // 两阶段收口：先 CAS 到 closing，清理期间状态闸/路由/pump 立即拒绝新发帖、加成员与派发；
-    // 清理完成后再 CAS closing → 目标终态。残留 closing 由启动对账收口。
-    if (swarm.status !== 'closing') {
-      const claimed = updateSwarmStatusRow(
-        ctx.deps.db.db,
-        swarm.id,
-        { status: 'closing', pauseReason: '', now: at },
-        { fromStatuses: ['active', 'paused'] },
-      );
-      if (!claimed) {
-        const latest = getSwarmRow(ctx.deps.db.db, swarm.id);
-        if (!latest) return { ok: false, message: `Swarm ${swarm.id} 不存在。` };
-        if (latest.status === 'completed' || latest.status === 'cancelled') {
-          return {
-            ok: false,
-            message: `Swarm此前已${latest.status === 'completed' ? '完成' : '取消'}，无法重复收口或取消。`,
-            swarm: ctx.router.viewOf(swarm.id),
-          };
-        }
-        return { ok: false, message: 'Swarm正在收口中，请稍候。', swarm: ctx.router.viewOf(swarm.id) };
-      }
-    }
-    cancelQueuedSwarmWakesForSwarm(ctx.deps.db.db, swarm.id, at);
-    const membersSnapshot = listSwarmMemberRows(ctx.deps.db.db, swarm.id);
-    const workingNames = new Set(
-      membersSnapshot.filter((m) => m.state === 'working').map((m) => m.name),
-    );
-    for (const wake of listRunningSwarmWakes(ctx.deps.db.db, swarm.id)) {
-      workingNames.add(wake.memberName);
-    }
-    const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
-    runtimePlan = plan;
-    if (input.excludeMember !== 'coordinator') {
-      plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, 'coordinator', at));
-    }
-
-    for (const member of listSwarmMemberRows(ctx.deps.db.db, swarm.id)) {
-      if (input.excludeMember && member.name === input.excludeMember) continue;
-      plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, member.name, at));
-      ctx.deps.releaseApprovals?.(member.conversationId);
-      await ctx.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
-      await ctx.deps.stopBackgroundJobsForConversation?.(member.conversationId, 'Swarm已结束').catch((error) => {
-        log.warn(`stopping background jobs for swarm member ${member.conversationId} during close failed`, error);
-      });
-      const abortConversation =
-        member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working');
-      plan.members.push({
-        conversationId: member.conversationId,
-        abortConversation,
-        ...(abortConversation
-          ? { restoreStopped: { swarmId: swarm.id, memberName: member.name, at, publish: false } }
-          : {}),
-      });
-      if (abortConversation) {
-        updateSwarmMemberStateRow(ctx.deps.db.db, swarm.id, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
-      }
-    }
-
-    const workConversationId = swarm.coordinatorWorkConversationId.trim();
-    if (workConversationId) {
-      ctx.deps.releaseApprovals?.(workConversationId);
-      await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
-      await ctx.deps.stopBackgroundJobsForConversation?.(workConversationId, 'Swarm已结束').catch((error) => {
-        log.warn(`stopping background jobs for coordinator work session ${workConversationId} during close failed`, error);
-      });
-      if (input.excludeMember !== 'coordinator') {
-        plan.members.push({ conversationId: workConversationId, abortConversation: true });
-      }
-    }
-
-    ctx.monitor.clearSwarm(swarm.id);
-    // CAS 只允许非终态进入终态：即使绕过进程内锁（多进程/旧数据）也不能覆盖已落地的终态或写第二条收口消息。
-    const finalized = updateSwarmStatusRow(
-      ctx.deps.db.db,
-      swarm.id,
-      {
-        status: outcome,
-        pauseReason: '',
-        closedAt: at,
-        now: at,
-      },
-      { fromStatuses: ['closing'] },
-    );
-    if (!finalized) {
-      const latest = getSwarmRow(ctx.deps.db.db, swarm.id);
-      if (!latest) return { ok: false, message: `Swarm ${swarm.id} 不存在。` };
-      return {
-        ok: false,
-        message: `Swarm此前已${latest.status === 'completed' ? '完成' : '取消'}，无法重复收口或取消。`,
-        swarm: ctx.router.viewOf(swarm.id),
-      };
-    }
-    // 状态置为终态后 updateOverview 会拒绝后续写入；此时重读最新行，避免旧快照覆盖并发概览更新。
-    const latestSwarm = getSwarmRow(ctx.deps.db.db, swarm.id);
-    const summaryText = (input.summary ?? '').trim();
-    const summaryChars = Array.from(summaryText);
-    const clippedCloseSummary =
-      summaryChars.length > 1000 ? `${summaryChars.slice(0, 1000).join('')}…` : summaryText;
-    const normalizedOverview = normalizeSwarmOverviewForStatus(outcome, latestSwarm?.overview);
-    if ((normalizedOverview && normalizedOverview.groups.length > 0) || clippedCloseSummary) {
-      updateSwarmOverviewRow(
-        ctx.deps.db.db,
-        swarm.id,
-        {
-          ...(normalizedOverview ?? { groups: [], updatedAt: at }),
-          ...(clippedCloseSummary ? { closeSummary: clippedCloseSummary } : {}),
-          updatedAt: at,
-        },
-        at,
-      );
-    }
-    const { message } = appendSwarmMessageTx(ctx.deps.db.db, {
-      swarmId: swarm.id,
-      author: 'system',
-      kind: 'system',
-      mentions: [],
-      body: `Swarm已${outcome === 'completed' ? '收口完成' : '取消'}${summaryText ? `：${summaryText}` : '。'}`,
-      now: at,
-    });
-    ctx.router.publishEvent(swarm.id, 'message', { message });
-    ctx.router.publishEvent(swarm.id, 'updated');
-    resetCoordinatorFailureNotice(swarm.id);
-    broadcastTerminalSwarmDecisions(ctx, swarm.id, outcome);
-    if (input.notifyDm !== false) {
-      const title = latestSwarm?.title ?? swarm.title;
-      const summaryNote = clippedCloseSummary ? `：${clippedCloseSummary}` : '';
-      await writeSwarmUserNote(
-        ctx.deps,
-        latestSwarm?.coordinatorConversationId ?? swarm.coordinatorConversationId,
-        `Swarm「${title}」已${outcome === 'completed' ? '收口完成' : '取消'}${summaryNote}（详情见 Swarm 面板 / 协调者会话记录）`,
-        at,
-        {
-          swarmId: swarm.id,
-          event: 'closed',
-          outcome,
-          ...(clippedCloseSummary ? { summary: clippedCloseSummary } : {}),
-          hasWorkSession: Boolean(workConversationId || latestSwarm?.coordinatorWorkConversationId?.trim()),
-          at,
-        },
-      );
-    }
-    return { ok: true, message: `Swarm已${outcome === 'completed' ? '完成并收口' : '取消'}。`, swarm: ctx.router.viewOf(swarm.id) };
-  };
-  let locked: { ok: boolean; message: string; swarm?: SwarmView } | undefined;
-  try {
-    locked = input.waitForLock
-      ? await withSwarmMutationLock(ctx.deps.db.db, input.swarmId, runLocked)
-      : await tryWithSwarmMutationLock(ctx.deps.db.db, input.swarmId, runLocked);
-  } finally {
-    if (runtimePlan) await ctx.router.executeRuntimeAbortPlan(runtimePlan);
-  }
-  if (locked === undefined) {
-    return {
-      ok: false,
-      message: 'Swarm正在收口或成员变更中，无法重复收口或取消。',
-      swarm: ctx.router.viewOf(input.swarmId),
-    };
-  }
-  return locked;
-}
-
-export async function stopSwarmsForBotControl(
-  ctx: SwarmControlContext,
-  botId: string,
-  summary = 'Bot 已删除，Swarm 自动取消',
-): Promise<number> {
-  let closed = 0;
-  const attempted = new Set<string>();
-  while (true) {
-    const rows = listSwarmRows(ctx.deps.db.db, {
-      botId,
-      status: ['active', 'paused', 'closing'],
-      limit: 200,
-    });
-    if (rows.length === 0) break;
-    let progressed = false;
-    for (const row of rows) {
-      if (attempted.has(row.id)) continue;
-      attempted.add(row.id);
-      // 删 Bot 必须收口：等待持锁的 add/kill/pause 结束（而非 try-lock busy 直接放弃），只有成功才计数。
-      const res = await closeSwarmControl(ctx, {
-        swarmId: row.id,
-        outcome: 'cancelled',
-        summary,
-        waitForLock: true,
-        notifyDm: false,
-      });
-      if (res.ok) {
-        closed += 1;
-        progressed = true;
-        continue;
-      }
-      const latest = getSwarmRow(ctx.deps.db.db, row.id);
-      if (latest && (latest.status === 'completed' || latest.status === 'cancelled')) {
-        progressed = true;
-      }
-    }
-    if (!progressed || rows.length < 200) break;
-  }
-  return closed;
-}
-
 export async function handleSwarmDecisionAnswerControl(
   ctx: SwarmControlContext,
   swarmId: string,
@@ -707,7 +369,7 @@ export async function killMemberControl(
       for (const target of stopOrder) {
         cancelQueuedSwarmWakesForMember(ctx.deps.db.db, swarm.id, target.name, at);
       }
-      const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
+      const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [], backgroundJobStops: [] };
       runtimePlan = plan;
       const cascadedNames: string[] = [];
       let targetUpdated: SwarmMemberView = member;
@@ -720,7 +382,7 @@ export async function killMemberControl(
         plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, target.name, at));
         ctx.deps.releaseApprovals?.(target.conversationId);
         await ctx.deps.cancelFollowUpsForConversation?.(target.conversationId).catch(() => {});
-        await ctx.deps.stopBackgroundJobsForConversation?.(target.conversationId, targetReason || '成员已终止').catch(() => {});
+        plan.backgroundJobStops?.push({ conversationId: target.conversationId, reason: targetReason || '成员已终止' });
         plan.members.push({
           conversationId: target.conversationId,
           abortConversation: true,

@@ -532,8 +532,8 @@ export function createApprovals(deps: ApprovalsDeps) {
         backgroundApproval,
       });
 
-      if (adjusted.decision.decision === 'ask' && input.tool === 'skill_promote') {
-        const refused = precheckSkillPromote(bot.id, input.args);
+      if (input.tool === 'skill_promote' && (adjusted.decision.decision === 'ask' || sessionKind === 'swarm' || sessionKind === 'swarm_coordinator')) {
+        const refused = precheckSkillPromote(bot.id, input.args, sessionKind);
         if (refused) {
           this.db.audit({
             botId: bot.id,

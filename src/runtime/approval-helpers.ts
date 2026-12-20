@@ -8,6 +8,7 @@ import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
 import {
+  SWARM_SKILL_PROMOTE_REFUSAL,
   isAssignmentSession,
   isRoutineWorkerSession,
   isSubagentSession,
@@ -193,7 +194,14 @@ export function remoteApprovalScope(
  * when the call can only fail (bad name, missing private skill, symlink, duplicate without `overwrite`, …), so the
  * user is not prompted to approve a doomed call.
  */
-export function precheckSkillPromote(botId: string, args: Record<string, unknown>): string | undefined {
+export function precheckSkillPromote(
+  botId: string,
+  args: Record<string, unknown>,
+  sessionKind?: ApprovalSessionKind,
+): string | undefined {
+  if (sessionKind === 'swarm' || sessionKind === 'swarm_coordinator') {
+    return SWARM_SKILL_PROMOTE_REFUSAL;
+  }
   const checked = precheckPromote({
     botId,
     name: typeof args.name === 'string' ? args.name : '',

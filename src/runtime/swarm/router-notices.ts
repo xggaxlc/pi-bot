@@ -29,6 +29,8 @@ export function pauseReasonText(reason: string): string {
       return '已随「全部停止」暂停Swarm。';
     case 'topic_reset':
       return '主对话重置前已自动暂停Swarm。';
+    case 'coordinator_paused':
+      return '协调者已暂停Swarm。';
     case 'user_paused':
     case '':
       return 'Swarm已暂停。';

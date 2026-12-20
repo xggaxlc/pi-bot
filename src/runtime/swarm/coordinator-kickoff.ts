@@ -1,4 +1,4 @@
-import type { SwarmMemberView } from '../../contracts/swarm.js';
+import { sanitizeSwarmInlineText, type SwarmMemberView } from '../../contracts/swarm.js';
 import type { SwarmRow } from '../../db/swarms.js';
 
 /** 为成员初始 brief 附带 Swarm 的 workDir 锚点（仅当 workDir 非空且 brief 未提及目录时前置）。 */
@@ -54,8 +54,9 @@ export function formatActiveDmSwarmNote(swarm: SwarmRow | undefined, conversatio
   if (swarm.status !== 'active') return '';
   if (swarm.coordinatorConversationId !== conversationId) return '';
   if (!swarm.coordinatorWorkConversationId.trim()) return '';
+  const safeTitle = sanitizeSwarmInlineText(swarm.title, 200) || swarm.id;
   return [
-    `[Swarm 运行中] 当前主对话的 Swarm「${swarm.title}」（${swarm.id}）正由独立协调者工作会话驱动消息板循环。`,
+    `[Swarm 运行中] 当前主对话的 Swarm「${safeTitle}」（${swarm.id}）正由独立协调者工作会话驱动消息板循环。`,
     `请勿在主对话另起竞争性编排循环；若用户本条是中途指示，请用 swarm_post（@coordinator）转交，或仅做高层 pause / close。`,
   ].join('\n');
 }
