@@ -50,6 +50,8 @@ import {
   pauseSwarmControl,
   postHumanSwarmMessage,
   resumeSwarmControl,
+  stopSwarmsForBotControl,
+  withDeferredSwarmRuntime,
   withSwarmMutationLock,
   type SwarmControlContext,
 } from './service-controls.js';
@@ -350,7 +352,9 @@ export class SwarmService {
   async addMembers(
     input: AddSwarmMembersInput,
   ): Promise<{ ok: boolean; message: string; members?: SwarmMemberView[] }> {
-    return await withSwarmMutationLock(this.deps.db.db, input.swarmId, async () => {
+    const deferredRuntime: Array<() => Promise<void>> = [];
+    return await withDeferredSwarmRuntime(deferredRuntime, () =>
+      withSwarmMutationLock(this.deps.db.db, input.swarmId, async () => {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     if (swarm.status !== 'active') {
@@ -570,14 +574,17 @@ export class SwarmService {
       createdMembers.push(member);
       this.router.publishEvent(swarm.id, 'member', { member });
 
-      const postRes = await this.router.postMessage({
-        swarmId: swarm.id,
-        author: parentName || 'coordinator',
-        kind: 'brief',
-        mentions: [memberName],
-        body: `@${memberName} ${shardBrief}`,
-        skipAutoWakeBudget: true,
-      });
+      const postRes = await this.router.postMessage(
+        {
+          swarmId: swarm.id,
+          author: parentName || 'coordinator',
+          kind: 'brief',
+          mentions: [memberName],
+          body: `@${memberName} ${shardBrief}`,
+          skipAutoWakeBudget: true,
+        },
+        { deferredRuntime },
+      );
       if (!postRes.ok) {
         return {
           ok: false,
@@ -607,7 +614,8 @@ export class SwarmService {
       message: `已添加成员：${createdMembers.map((m) => m.name).join('、')}，并已发布初始 brief 唤醒执行。`,
       members: createdMembers,
     };
-    });
+      }),
+    );
   }
 
   async postMessage(input: SwarmPostInput): Promise<SwarmPostResult> {
@@ -627,7 +635,9 @@ export class SwarmService {
   async switchMemberModel(
     input: SwarmSwitchModelInput,
   ): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
-    return await withSwarmMutationLock(this.deps.db.db, input.swarmId, async () => {
+    const deferredRuntime: Array<() => Promise<void>> = [];
+    return await withDeferredSwarmRuntime(deferredRuntime, () =>
+      withSwarmMutationLock(this.deps.db.db, input.swarmId, async () => {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
     if (swarm.status === 'completed' || swarm.status === 'cancelled') {
@@ -667,17 +677,21 @@ export class SwarmService {
     this.router.publishEvent(swarm.id, 'member', { member: updated });
 
     const label = `${updated.modelProvider ? `${updated.modelProvider}/` : ''}${updated.modelId ?? 'default'}`;
-    await this.router.postMessage({
-      swarmId: swarm.id,
-      author: 'system',
-      kind: 'model_switch',
-      mentions: input.wake ? [member.name] : [],
-      body: `成员 ${member.name} 已切换模型为 ${label}${updated.thinkingLevel ? `（思考等级：${updated.thinkingLevel}）` : ''}。`,
-      chargeAutoWakeBudget: Boolean(input.wake),
-    });
+    await this.router.postMessage(
+      {
+        swarmId: swarm.id,
+        author: 'system',
+        kind: 'model_switch',
+        mentions: input.wake ? [member.name] : [],
+        body: `成员 ${member.name} 已切换模型为 ${label}${updated.thinkingLevel ? `（思考等级：${updated.thinkingLevel}）` : ''}。`,
+        chargeAutoWakeBudget: Boolean(input.wake),
+      },
+      { deferredRuntime },
+    );
 
     return { ok: true, message: `已将 ${member.name} 切换至 ${label}。`, member: updated };
-    });
+      }),
+    );
   }
 
   updateOverview(input: SwarmOverviewInput): { ok: boolean; message: string; swarm?: SwarmView } {
@@ -737,6 +751,7 @@ export class SwarmService {
     outcome?: 'completed' | 'cancelled';
     summary?: string;
     excludeMember?: string;
+    waitForLock?: boolean;
   }): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
     return await closeSwarmControl(this.controlCtx(), input);
   }
@@ -767,20 +782,6 @@ export class SwarmService {
 
   /** 删 Bot 时取消该 Bot 下所有未结束的 Swarm（中止协调者与成员唤醒/任务/后台作业）。 */
   async stopSwarmsForBot(botId: string, summary = 'Bot 已删除，Swarm 自动取消'): Promise<number> {
-    let closed = 0;
-    while (true) {
-      const rows = listSwarmRows(this.deps.db.db, {
-        botId,
-        status: ['active', 'paused', 'closing'],
-        limit: 200,
-      });
-      if (rows.length === 0) break;
-      for (const row of rows) {
-        await this.closeSwarm({ swarmId: row.id, outcome: 'cancelled', summary });
-        closed += 1;
-      }
-      if (rows.length < 200) break;
-    }
-    return closed;
+    return await stopSwarmsForBotControl(this.controlCtx(), botId, summary);
   }
 }

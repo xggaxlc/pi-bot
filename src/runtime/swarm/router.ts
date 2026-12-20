@@ -5,7 +5,6 @@ import type { SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } f
 import type { BotDb } from '../../db.js';
 import {
   appendSwarmMessageTx,
-  cancelQueuedSwarmWakesForSwarm,
   countRecentPairwiseExchanges,
   countRunningWorkerWakes,
   enqueueOrCoalesceSwarmWakeTx,
@@ -34,6 +33,14 @@ import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { extractAndValidateMentions, fallbackRecipientOf, isDirectParentChildExchange, neutralizeBoardBody } from './mentions.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
+import {
+  collectRunningSwarmWakeAborts,
+  executeSwarmRuntimeAbortPlan,
+  prepareSwarmAbortActiveWork,
+  type SwarmPostMessageOptions,
+  type SwarmRuntimeAbortPlan,
+} from './runtime-abort.js';
+export type { SwarmPostMessageOptions, SwarmRuntimeAbortPlan } from './runtime-abort.js';
 import { acpAgentIdOfMember } from './turn-task.js';
 import {
   ALL_WORKERS_IDLE_TEXT,
@@ -182,60 +189,41 @@ export class SwarmRouter {
     }
   }
 
+  async prepareAbortActiveWork(
+    swarmId: string,
+    at: number,
+    options?: { excludeMember?: string },
+  ): Promise<SwarmRuntimeAbortPlan> {
+    return await prepareSwarmAbortActiveWork(this.deps.db.db, swarmId, at, options, {
+      releaseApprovals: this.deps.releaseApprovals,
+      cancelFollowUpsForConversation: this.deps.cancelFollowUpsForConversation,
+      onMemberStopped: (member) => this.publishEvent(swarmId, 'member', { member }),
+    });
+  }
+
+  async executeRuntimeAbortPlan(plan: SwarmRuntimeAbortPlan): Promise<void> {
+    await executeSwarmRuntimeAbortPlan(plan, {
+      db: this.deps.db.db,
+      harness: () => this.deps.harness(),
+      abortAcpRun: (conversationId) => this.abortAcpRun(conversationId),
+      onMemberStopped: (swarmId, member) => this.publishEvent(swarmId, 'member', { member }),
+    });
+  }
+
+  collectRunningWakeAbortsForMember(swarmId: string, memberName: string, at: number): ReturnType<typeof collectRunningSwarmWakeAborts> {
+    return collectRunningSwarmWakeAborts(this.deps.db.db, swarmId, memberName, at);
+  }
+
   async abortActiveWork(swarmId: string, at: number, options?: { excludeMember?: string }): Promise<void> {
-    cancelQueuedSwarmWakesForSwarm(this.deps.db.db, swarmId, at);
-    const runningWakes = listRunningSwarmWakes(this.deps.db.db, swarmId);
-    const membersSnapshot = listSwarmMemberRows(this.deps.db.db, swarmId);
-    // 在 await abortTask 之前快照 working 成员，防止 turn-task 提前改态导致漏掉 conv.abort。
-    const workingNames = new Set(
-      membersSnapshot.filter((m) => m.state === 'working').map((m) => m.name),
-    );
-    for (const wake of runningWakes) {
-      workingNames.add(wake.memberName);
-    }
-    const harness = this.deps.harness();
-    const exclude = options?.excludeMember;
-
-    for (const wake of runningWakes) {
-      if (exclude && wake.memberName === exclude) continue;
-      const taskId = parseRuntimeTaskId(wake.runtimeTaskId);
-      if (taskId !== undefined) {
-        try {
-          await harness.abortTask(taskId, bgCtx);
-        } catch (error) {
-          log.warn(`aborting swarm wake task ${wake.runtimeTaskId} failed`, error);
-        }
-      }
-      settleSwarmWake(this.deps.db.db, wake.id, 'cancelled', at, '已中止');
-    }
-
-    for (const member of listSwarmMemberRows(this.deps.db.db, swarmId)) {
-      if (exclude && member.name === exclude) continue;
-      // 无条件清成员 ACP 队列（abortAcpIfActive O(1)），兜住状态短暂不一致残留的排队 wake；不碰协调者 DM。
-      await this.abortAcpRun(member.conversationId);
-      if (member.state !== 'killed' && (workingNames.has(member.name) || member.state === 'working')) {
-        try {
-          const conv = await harness.conversation(conversationIdOf(member.conversationId), bgCtx);
-          await conv?.abort(bgCtx);
-        } catch {
-          // best effort
-        }
-        const updated = updateSwarmMemberStateRow(this.deps.db.db, swarmId, member.name, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: at,
-        });
-        if (updated) this.publishEvent(swarmId, 'member', { member: updated });
-      }
-      this.deps.releaseApprovals?.(member.conversationId);
-      await this.deps.cancelFollowUpsForConversation?.(member.conversationId).catch(() => {});
-    }
+    const plan = await this.prepareAbortActiveWork(swarmId, at, options);
+    await this.executeRuntimeAbortPlan(plan);
   }
 
   async pauseWithDecisionCard(
     swarmId: string,
     reason: string,
     options?: { excludeMember?: string },
+    deferredRuntime?: Array<() => Promise<void>>,
   ): Promise<SwarmView | undefined> {
     const at = this.now();
     const swarm = getSwarmRow(this.deps.db.db, swarmId);
@@ -243,22 +231,33 @@ export class SwarmRouter {
     if (swarm.status === 'completed' || swarm.status === 'cancelled') return this.viewOf(swarmId);
 
     updateSwarmStatusRow(this.deps.db.db, swarmId, { status: 'paused', pauseReason: reason, now: at });
-    await this.abortActiveWork(swarmId, at, options);
-
-    const { message } = appendSwarmMessageTx(this.deps.db.db, {
-      swarmId,
-      author: 'system',
-      kind: 'system',
-      mentions: [],
-      body: pauseReasonText(reason),
-      now: at,
-    });
-    this.publishEvent(swarmId, 'message', { message });
+    const abortPlan = await this.prepareAbortActiveWork(swarmId, at, options);
+    const appendPauseMessage = () => {
+      const { message } = appendSwarmMessageTx(this.deps.db.db, {
+        swarmId,
+        author: 'system',
+        kind: 'system',
+        mentions: [],
+        body: pauseReasonText(reason),
+        now: at,
+      });
+      this.publishEvent(swarmId, 'message', { message });
+    };
+    if (deferredRuntime) {
+      appendPauseMessage();
+      deferredRuntime.push(async () => {
+        await this.executeRuntimeAbortPlan(abortPlan);
+        await this.writePauseDecisionCard(swarmId, swarm.coordinatorConversationId, reason, at);
+      });
+      return this.viewOf(swarmId);
+    }
+    await this.executeRuntimeAbortPlan(abortPlan);
+    appendPauseMessage();
     await this.writePauseDecisionCard(swarmId, swarm.coordinatorConversationId, reason, at);
     return this.viewOf(swarmId);
   }
 
-  async postMessage(input: SwarmPostInput): Promise<SwarmPostResult> {
+  async postMessage(input: SwarmPostInput, options?: SwarmPostMessageOptions): Promise<SwarmPostResult> {
     const at = this.now();
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
@@ -376,7 +375,7 @@ export class SwarmRouter {
     // 护栏 2：Bot 板面消息总数上限与截止时间（仅 Bot 发言计数）。
     if (!isHuman && !isSystem) {
       if (updatedSwarm.botMessageCount >= updatedSwarm.maxBoardMessages) {
-        await this.pauseWithDecisionCard(swarm.id, 'board_limit', { excludeMember });
+        await this.pauseWithDecisionCard(swarm.id, 'board_limit', { excludeMember }, options?.deferredRuntime);
         return {
           ok: true,
           message: `消息已发出（#${message.seq}），但已触达 Bot 消息上限（${updatedSwarm.maxBoardMessages}），Swarm已暂停等待用户拍板。`,
@@ -387,7 +386,7 @@ export class SwarmRouter {
         };
       }
       if (updatedSwarm.deadlineAt !== undefined && at >= updatedSwarm.deadlineAt) {
-        await this.pauseWithDecisionCard(swarm.id, 'deadline', { excludeMember });
+        await this.pauseWithDecisionCard(swarm.id, 'deadline', { excludeMember }, options?.deferredRuntime);
         return {
           ok: true,
           message: `消息已发出（#${message.seq}），但Swarm已到达截止时间，已暂停等待用户拍板。`,
@@ -452,7 +451,7 @@ export class SwarmRouter {
     }
 
     if (hitWakeLimit) {
-      await this.pauseWithDecisionCard(swarm.id, 'auto_wake_limit', { excludeMember });
+      await this.pauseWithDecisionCard(swarm.id, 'auto_wake_limit', { excludeMember }, options?.deferredRuntime);
       return {
         ok: true,
         message: `消息已发出（#${message.seq}），但连续自动唤醒次数已达上限（${lastAutoWakes}/${updatedSwarm.maxAutoWakes}），Swarm已暂停等待用户拍板。`,
@@ -465,7 +464,7 @@ export class SwarmRouter {
 
     if (updatedSwarm.status === 'active') {
       if (updatedSwarm.deadlineAt !== undefined && at >= updatedSwarm.deadlineAt) {
-        await this.pauseWithDecisionCard(swarm.id, 'deadline', { excludeMember });
+        await this.pauseWithDecisionCard(swarm.id, 'deadline', { excludeMember }, options?.deferredRuntime);
         return {
           ok: true,
           message: `消息已发出（#${message.seq}），但Swarm已到达截止时间，已暂停等待用户拍板。`,
@@ -475,9 +474,18 @@ export class SwarmRouter {
           ...(blockedPeerWakes.length > 0 ? { blockedPeerWakes } : {}),
         };
       }
-      void this.pump(swarm.id).catch((err) => {
-        log.warn(`swarm pump failed for ${swarm.id}`, err);
-      });
+      const startPump = () => {
+        void this.pump(swarm.id).catch((err) => {
+          log.warn(`swarm pump failed for ${swarm.id}`, err);
+        });
+      };
+      if (options?.deferredRuntime) {
+        options.deferredRuntime.push(async () => {
+          startPump();
+        });
+      } else {
+        startPump();
+      }
     }
 
     const suffix =
@@ -761,18 +769,14 @@ export class SwarmRouter {
   }
 
   async abortRuntimeTasksForMember(swarmId: string, memberName: string): Promise<void> {
-    const running = listRunningSwarmWakes(this.deps.db.db, swarmId).filter((w) => w.memberName === memberName);
+    const taskIds = this.collectRunningWakeAbortsForMember(swarmId, memberName, this.now());
     const harness = this.deps.harness();
-    for (const wake of running) {
-      const taskId = parseRuntimeTaskId(wake.runtimeTaskId);
-      if (taskId !== undefined) {
-        try {
-          await harness.abortTask(taskId, bgCtx);
-        } catch (error) {
-          log.warn(`aborting swarm wake task ${wake.runtimeTaskId} failed`, error);
-        }
+    for (const taskId of taskIds) {
+      try {
+        await harness.abortTask(taskId, bgCtx);
+      } catch (error) {
+        log.warn(`aborting swarm wake task ${taskId} failed`, error);
       }
-      settleSwarmWake(this.deps.db.db, wake.id, 'cancelled', this.now(), '已中止');
     }
   }
 

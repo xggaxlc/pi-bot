@@ -174,6 +174,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
       model: opt(str({ description: 'add 可选：原生模型 provider/modelId 或唯一模型 id。' })),
       thinkingLevel: opt(str({ description: 'add 可选：off / minimal / low / medium / high / xhigh / max。' })),
       acpAgentId: opt(str({ description: 'add 可选：外部 ACP 智能体 id（与 model / thinkingLevel 互斥）。' })),
+      fork: opt(str({ description: 'add 可选：仅可 fork 自己或自己子树内的存活成员（无权 fork coordinator、兄弟或已终止成员）。' })),
       n: opt(num({ description: 'add 可选：批量创建同质分身数量。' })),
       tasks: opt(arr(str(), { description: 'add 可选：按分片任务列表创建 <name>-1..k。' })),
       reason: opt(str({ description: 'kill 可选：终止原因。' })),
@@ -194,7 +195,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
     description: renderPrompt('tools/swarm_post'),
     parameters: obj({
       body: str({ description: '消息正文（最长 8192 字；长日志请落文件只贴路径和摘要）。' }),
-      mentions: opt(arr(str(), { description: '要唤醒的成员名列表（如 coordinator 或其他成员名，禁止 @all）。' })),
+      mentions: opt(arr(str(), { description: '要唤醒的成员名列表（成员向直属上级/顶层 coordinator 汇报，禁止 @all）。' })),
       kind: opt(str({ description: '消息类型：brief / update / question / handoff / verdict。' })),
       replyToSeq: opt(num({ description: '回复的消息板序号。' })),
       urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),

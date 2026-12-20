@@ -447,7 +447,12 @@ test('swarm-worker 原生插件：受限 add/kill 端到端，越权 kill 与伪
   const { createSwarmWorkerPlugin } = await import('../src/plugins/swarm.js');
   const workerTools = (createSwarmWorkerPlugin(services as never) as unknown as { tools: Tool[] }).tools;
   const scoped = workerTools.find((t) => t.name === 'swarm')!;
-  assert.equal(Object.hasOwn(scoped.parameters?.properties ?? {}, 'fork'), false);
+  const scopedProps = scoped.parameters?.properties ?? {};
+  assert.equal(Object.hasOwn(scopedProps, 'fork'), true);
+  assert.match(
+    String((scopedProps.fork as { description?: string } | undefined)?.description ?? ''),
+    /仅可 fork 自己或自己子树内的存活成员/,
+  );
   const callWorker = (conversationId: string, args: Record<string, unknown>) =>
     scoped.execute(args, apiFor(conversationId), ctx);
 
@@ -485,4 +490,44 @@ test('swarm-worker 原生插件：受限 add/kill 端到端，越权 kill 与伪
   assert.equal(Boolean(cascade.isError), false, textOf(cascade));
   assert.equal(platform.swarms.getSwarm(swId)!.members.find((m) => m.name === 'sub-2')?.state, 'killed');
   await platform.swarms.closeSwarm({ swarmId: swId, outcome: 'completed' });
+});
+
+test('stopSwarmsForBot waits for busy mutation lock and only counts closed swarms', async () => {
+  const { withSwarmMutationLock } = await import('../src/runtime/swarm/service-controls.js');
+  const { botId, dm } = await createBotDm('SwarmStopBusy');
+  const created = await platform.swarms.createSwarm({
+    botId,
+    conversationId: dm,
+    title: 'StopBusy',
+    goal: 'stop while lock busy',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  const swarmId = created.swarm.id;
+
+  let releaseLock!: () => void;
+  let lockEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    lockEntered = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    releaseLock = resolve;
+  });
+  const holding = withSwarmMutationLock(platform.db.db, swarmId, async () => {
+    lockEntered();
+    await gate;
+  });
+  await entered;
+  let stopSettled = false;
+  const stopPromise = platform.swarms.stopSwarmsForBot(botId).then((count) => {
+    stopSettled = true;
+    return count;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  assert.equal(stopSettled, false, 'stopSwarmsForBot must wait for the busy mutation lock instead of giving up');
+  releaseLock();
+  await holding;
+  assert.equal(await stopPromise, 1);
+  assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'cancelled');
 });

@@ -1461,6 +1461,158 @@ test('swarm concurrency: parallel addMembers respects maxChildrenPerMember and m
   }
 });
 
+test('P1: pause/kill/close release per-swarm lock before awaiting conversation.abort (no deadlock with pending member add)', async () => {
+  const { SwarmService } = await import('../src/runtime/swarm/service.js');
+  const { insertSwarmMemberRow } = await import('../src/db/swarms.js');
+  const realHarness = platform.harnessInstance;
+
+  const withTimeout = async <T>(promise: Promise<T>, label: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`${label} deadlocked`)), 1200);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  let seq = 0;
+  const setup = async (label: string): Promise<string> => {
+    const bot = platform.store.createBot({ name: `SwarmP1${label}${++seq}`, model: primaryModel });
+    const dm = String((await platform.ensureDmThread(bot.id)).id);
+    const created = await platform.swarms.createSwarm({
+      botId: bot.id,
+      conversationId: dm,
+      title: `P1 ${label}`,
+      goal: 'lock deadlock regression',
+      skipKickoff: true,
+    });
+    assert.equal(created.ok, true, created.ok ? '' : created.message);
+    if (!created.ok) throw new Error(created.message);
+    insertSwarmMemberRow(platform.db.db, {
+      swarmId: created.swarm.id,
+      name: 'dev',
+      botId: bot.id,
+      conversationId: String(900_000_000 + seq),
+      role: 'worker',
+      state: 'working',
+      workspaceMode: 'inherit',
+      now: Date.now(),
+    });
+    return created.swarm.id;
+  };
+
+  const makeService = (pendingRef: { current?: Promise<unknown> }, aborted: string[]) => {
+    const harness = new Proxy(realHarness, {
+      get(target, prop, receiver) {
+        if (prop === 'conversation') {
+          return async (cid: unknown) => {
+            // A real Conversation.abort waits for the conversation scope to become idle, including in-flight tool tasks.
+            // Simulate that wait on the pending member addMembers (which needs the same per-swarm mutation lock).
+            return {
+              abort: async () => {
+                aborted.push(String(cid));
+                if (pendingRef.current) await pendingRef.current;
+              },
+            };
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return new SwarmService({
+      db: platform.db,
+      store: platform.store,
+      events: platform.events,
+      models: platform.models,
+      harness: () => harness,
+      threads: () => platform.threadService,
+      isBotDm: (botId, cid) => platform.isBotDm(botId, cid),
+      disableStallMonitor: true,
+    });
+  };
+
+  // pauseSwarmControl must release the lock before conv.abort so a queued addMembers fails fast.
+  {
+    const swarmId = await setup('Pause');
+    const pendingRef: { current?: Promise<unknown> } = {};
+    const aborted: string[] = [];
+    const svc = makeService(pendingRef, aborted);
+    try {
+      const control = svc.pauseSwarm(swarmId, 'user_paused');
+      const pendingAdd = svc.addMembers({ swarmId, name: 'late', brief: 'must not be added after pause' });
+      pendingRef.current = pendingAdd;
+      const res = await withTimeout(control, 'pauseSwarmControl');
+      const addRes = await withTimeout(pendingAdd, 'pending add after pause');
+      assert.equal(res.ok, true);
+      assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'paused');
+      assert.equal(addRes.ok, false);
+      assert.match(addRes.message, /paused/);
+      assert.equal(platform.swarms.getSwarm(swarmId)?.members.some((m) => m.name === 'late'), false);
+      assert.ok(aborted.length >= 1, 'pauseSwarmControl should still call conv.abort after lock release');
+    } finally {
+      svc.stop();
+    }
+  }
+
+  // killMemberControl must mark killed + release lock before conv.abort so a queued child add sees the dead parent.
+  {
+    const swarmId = await setup('Kill');
+    const pendingRef: { current?: Promise<unknown> } = {};
+    const aborted: string[] = [];
+    const svc = makeService(pendingRef, aborted);
+    try {
+      const control = svc.killMember({ swarmId, name: 'dev', reason: 'stop' });
+      const pendingAdd = svc.addMembers({
+        swarmId,
+        parentName: 'dev',
+        name: 'late-child',
+        brief: 'must not become an orphan after kill',
+      });
+      pendingRef.current = pendingAdd;
+      const res = await withTimeout(control, 'killMemberControl');
+      const addRes = await withTimeout(pendingAdd, 'pending add after kill');
+      assert.equal(res.ok, true);
+      const members = platform.swarms.getSwarm(swarmId)!.members;
+      assert.equal(members.find((m) => m.name === 'dev')?.state, 'killed');
+      assert.equal(addRes.ok, false);
+      assert.match(addRes.message, /已被终止/);
+      assert.equal(members.some((m) => m.name === 'late-child'), false);
+      assert.ok(aborted.length >= 1, 'killMemberControl should still call conv.abort after lock release');
+    } finally {
+      svc.stop();
+    }
+  }
+
+  // closeSwarmControl must finalize terminal status + release lock before conv.abort so a queued add sees closed swarm.
+  {
+    const swarmId = await setup('Close');
+    const pendingRef: { current?: Promise<unknown> } = {};
+    const aborted: string[] = [];
+    const svc = makeService(pendingRef, aborted);
+    try {
+      const control = svc.closeSwarm({ swarmId, outcome: 'completed', summary: 'P1 close' });
+      const pendingAdd = svc.addMembers({ swarmId, name: 'late', brief: 'must not be added after close' });
+      pendingRef.current = pendingAdd;
+      const res = await withTimeout(control, 'closeSwarmControl');
+      const addRes = await withTimeout(pendingAdd, 'pending add after close');
+      assert.equal(res.ok, true);
+      assert.equal(platform.swarms.getSwarm(swarmId)?.status, 'completed');
+      assert.equal(addRes.ok, false);
+      assert.match(addRes.message, /completed/);
+      assert.equal(platform.swarms.getSwarm(swarmId)?.members.some((m) => m.name === 'late'), false);
+      assert.ok(aborted.length >= 1, 'closeSwarmControl should still call conv.abort after lock release');
+    } finally {
+      svc.stop();
+    }
+  }
+});
+
 test('swarm concurrency: killMember racing with child addMembers never leaves live orphans', async () => {
   const { SwarmService } = await import('../src/runtime/swarm/service.js');
   const bot = platform.store.createBot({ name: 'SwarmRaceKillBot', model: primaryModel });
@@ -1672,12 +1824,17 @@ test('swarm member fork restriction (native tool & service) and parentName promp
   const coordConv = await platform.harnessInstance.conversation(conversationIdOf(convId), ctx);
   await coordConv!.submit({ type: 'write', entry: { kind: 'app.note', data: { text: 'secret dm', at: Date.now() } } }, ctx);
 
-  // Worker swarm tool schema must not expose fork.
+  // Worker swarm tool schema exposes fork with the same restricted ACL as ACP/SKILL.
   const workerExt = createSwarmWorkerPlugin({ swarms: platform.swarms } as never) as unknown as {
     tools: Array<{ name: string; parameters?: { properties?: Record<string, unknown> } }>;
   };
   const workerSwarmTool = workerExt.tools.find((t) => t.name === 'swarm')!;
-  assert.equal(Object.hasOwn(workerSwarmTool.parameters?.properties ?? {}, 'fork'), false);
+  const workerProps = workerSwarmTool.parameters?.properties ?? {};
+  assert.equal(Object.hasOwn(workerProps, 'fork'), true);
+  assert.match(
+    String((workerProps.fork as { description?: string } | undefined)?.description ?? ''),
+    /仅可 fork 自己或自己子树内的存活成员/,
+  );
 
   const created = await platform.swarms.createSwarm({
     botId: bot.id,
