@@ -23,6 +23,8 @@ export interface SwarmState {
   messagesErrors: Record<string, string>;
   activeDrawerSwarmId: string | null;
   activeDrawerTab: SwarmDrawerTab;
+  coordinatorTranscriptSwarmId: string | null;
+  pendingBoardLocate: { swarmId: string; seq: number } | null;
 }
 
 const initialState: SwarmState = {
@@ -36,6 +38,8 @@ const initialState: SwarmState = {
   messagesErrors: {},
   activeDrawerSwarmId: null,
   activeDrawerTab: 'progress',
+  coordinatorTranscriptSwarmId: null,
+  pendingBoardLocate: null,
 };
 
 let state: SwarmState = initialState;
@@ -185,7 +189,44 @@ export function openSwarmDrawer(swarmId: string, tab: SwarmDrawerTab = 'progress
 }
 
 export function closeSwarmDrawer(): void {
-  setState((prev) => ({ ...prev, activeDrawerSwarmId: null }));
+  setState((prev) => ({
+    ...prev,
+    activeDrawerSwarmId: null,
+    coordinatorTranscriptSwarmId: null,
+    pendingBoardLocate: null,
+  }));
+}
+
+export function openCoordinatorTranscript(swarmId: string): void {
+  if (!swarmId) return;
+  setState((prev) => ({ ...prev, coordinatorTranscriptSwarmId: swarmId }));
+  void fetchSwarmDetail(swarmId);
+}
+
+export function closeCoordinatorTranscript(): void {
+  setState((prev) =>
+    prev.coordinatorTranscriptSwarmId === null ? prev : { ...prev, coordinatorTranscriptSwarmId: null },
+  );
+}
+
+export function openSwarmBoardAtSeq(swarmId: string, seq: number): void {
+  if (!swarmId) return;
+  const sameOpen = state.activeDrawerSwarmId === swarmId;
+  setState((prev) => ({
+    ...prev,
+    coordinatorTranscriptSwarmId: null,
+    activeDrawerSwarmId: swarmId,
+    activeDrawerTab: 'board',
+    pendingBoardLocate: Number.isFinite(seq) && seq > 0 ? { swarmId, seq } : null,
+  }));
+  if (sameOpen) {
+    void fetchSwarmDetail(swarmId);
+    void fetchSwarmMessages(swarmId);
+  }
+}
+
+export function clearPendingBoardLocate(): void {
+  setState((prev) => (prev.pendingBoardLocate === null ? prev : { ...prev, pendingBoardLocate: null }));
 }
 
 export function refreshActiveSwarmDrawer(): void {

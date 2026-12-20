@@ -1,8 +1,8 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, Circle, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Circle, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
 import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
-import { setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
+import { openCoordinatorTranscript, setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import {
@@ -96,6 +96,26 @@ export const SwarmProgressTab: React.FC<{
   const errorMembersCount = swarm.members.filter(
     (m) => m.state === 'stopped' && Boolean(m.error?.trim()),
   ).length;
+  const hasCoordinatorWorkSession = Boolean(swarm.coordinatorWorkConversationId?.trim());
+  const coordinatorStatus = swarm.coordinatorStatus;
+  const coordinatorFailed = coordinatorStatus === 'failed';
+  const coordinatorLastError = swarm.coordinatorLastError?.trim() ?? '';
+  const hasCoordWakes =
+    typeof swarm.coordinatorWakeCount === 'number' && Number.isFinite(swarm.coordinatorWakeCount);
+  const hasCoordDelivered =
+    typeof swarm.coordinatorLastDeliveredSeq === 'number' && Number.isFinite(swarm.coordinatorLastDeliveredSeq);
+  const coordinatorStatsText =
+    hasCoordWakes && hasCoordDelivered
+      ? t('swarm.coordinator.stats', {
+          wakes: swarm.coordinatorWakeCount!,
+          seq: swarm.coordinatorLastDeliveredSeq!,
+        })
+      : hasCoordWakes
+        ? t('swarm.coordinator.statsWakes', { wakes: swarm.coordinatorWakeCount! })
+        : hasCoordDelivered
+          ? t('swarm.coordinator.statsDelivered', { seq: swarm.coordinatorLastDeliveredSeq! })
+          : '';
+  const showCoordinatorSummary = hasCoordinatorWorkSession || Boolean(coordinatorStatus) || Boolean(coordinatorFailed && coordinatorLastError);
   const durationMs =
     swarm.closedAt && swarm.createdAt
       ? Math.max(0, swarm.closedAt - swarm.createdAt)
@@ -148,7 +168,8 @@ export const SwarmProgressTab: React.FC<{
     showOverviewSummary ||
     totalCount > 0 ||
     recentHighlights.length > 0 ||
-    swarm.members.length > 0;
+    swarm.members.length > 0 ||
+    showCoordinatorSummary;
 
   if (!hasAnyBodyContent) {
     return (
@@ -198,19 +219,51 @@ export const SwarmProgressTab: React.FC<{
           ) : (
             <p className="text-[12px] text-[var(--text-muted)]">{t('swarm.progress.noCloseSummary')}</p>
           )}
+          {showCoordinatorSummary && (
+            <div className="pt-1 flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-[var(--text-muted)]">
+              {coordinatorStatus && (
+                <span
+                  data-testid="swarm-progress-coordinator-status"
+                  className={
+                    coordinatorFailed
+                      ? 'inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300'
+                      : 'inline-flex items-center gap-1 text-[var(--text-secondary)]'
+                  }
+                >
+                  {coordinatorFailed && <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  <span>
+                    {coordinatorFailed && coordinatorLastError
+                      ? t('swarm.coordinator.lastError', { error: coordinatorLastError })
+                      : t(`swarm.coordinator.status.${coordinatorStatus}`)}
+                  </span>
+                </span>
+              )}
+              {coordinatorStatsText && <span className="tabular-nums">{coordinatorStatsText}</span>}
+              {hasCoordinatorWorkSession && (
+                <button
+                  type="button"
+                  data-testid="swarm-progress-coordinator-transcript"
+                  onClick={() => openCoordinatorTranscript(swarm.id)}
+                  className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+                >
+                  {t('swarm.coordinator.openTranscriptLink')}
+                </button>
+              )}
+            </div>
+          )}
         </section>
       ) : (
         <section
           data-testid="swarm-overview-live"
           className={`rounded-[var(--radius-md)] border px-3 py-2.5 flex items-start gap-2.5 ${
-            swarm.status === 'paused' || errorMembersCount > 0
+            swarm.status === 'paused' || errorMembersCount > 0 || coordinatorFailed
               ? 'border-amber-500/30 bg-amber-500/[0.05]'
               : 'border-sky-500/25 bg-sky-500/[0.04]'
           }`}
         >
           {swarm.status === 'paused' ? (
             <PauseCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-          ) : errorMembersCount > 0 ? (
+          ) : errorMembersCount > 0 || coordinatorFailed ? (
             <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
           ) : (
             <Radio className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
@@ -242,14 +295,59 @@ export const SwarmProgressTab: React.FC<{
                       </>
                     )}
             </p>
-            {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0) && (
-              <button
-                type="button"
-                onClick={() => setSwarmDrawerTab('members')}
-                className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
-              >
-                {t('swarm.progress.openMembers')}
-              </button>
+            {showCoordinatorSummary && (
+              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+                {coordinatorStatus && (
+                  <span
+                    data-testid="swarm-progress-coordinator-status"
+                    className={
+                      coordinatorFailed
+                        ? 'inline-flex items-start gap-1 font-medium text-amber-700 dark:text-amber-300 break-words [overflow-wrap:anywhere]'
+                        : 'inline-flex items-center gap-1.5 text-[var(--text-secondary)]'
+                    }
+                  >
+                    {coordinatorFailed ? (
+                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
+                    ) : (
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          coordinatorStatus === 'working' ? 'bg-sky-500 motion-safe:animate-pulse' : 'bg-[var(--text-muted)]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span>
+                      {coordinatorFailed && coordinatorLastError
+                        ? t('swarm.coordinator.lastError', { error: coordinatorLastError })
+                        : `${t('swarm.board.coordinator')} · ${t(`swarm.coordinator.status.${coordinatorStatus}`)}`}
+                    </span>
+                  </span>
+                )}
+                {coordinatorStatsText && <span className="tabular-nums">{coordinatorStatsText}</span>}
+              </div>
+            )}
+            {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0 || hasCoordinatorWorkSession) && (
+              <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
+                {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setSwarmDrawerTab('members')}
+                    className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
+                  >
+                    {t('swarm.progress.openMembers')}
+                  </button>
+                )}
+                {hasCoordinatorWorkSession && (
+                  <button
+                    type="button"
+                    data-testid="swarm-progress-coordinator-transcript"
+                    onClick={() => openCoordinatorTranscript(swarm.id)}
+                    className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+                  >
+                    {t('swarm.coordinator.openTranscriptLink')}
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </section>

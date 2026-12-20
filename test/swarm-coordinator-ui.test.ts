@@ -1,0 +1,800 @@
+import assert from 'node:assert/strict';
+import test, { afterEach } from 'node:test';
+import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
+import { installMinimalDom, renderElement, renderer } from './helpers/web-render.js';
+
+installSsrDialogPortal();
+
+const i18n = await importWeb<{ setLocalePreference: (pref: string) => string }>('lib/i18n');
+const { resetStore } = await importWeb<{ resetStore: () => void }>('store/state');
+const swarmStore = await importWeb<{
+  getSwarmState: () => Record<string, any>;
+  resetSwarmStoreForTest: () => void;
+  openSwarmDrawer: (swarmId: string, tab?: string) => void;
+  closeSwarmDrawer: () => void;
+  openCoordinatorTranscript: (swarmId: string) => void;
+  closeCoordinatorTranscript: () => void;
+  openSwarmBoardAtSeq: (swarmId: string, seq: number) => void;
+  clearPendingBoardLocate: () => void;
+  applySwarmEvent: (payload: Record<string, unknown>) => void;
+}>('store/swarmStore');
+const { collapsesIntoDispatchCard } = await importWeb<{
+  collapsesIntoDispatchCard: (entry: Record<string, unknown>, prev: Record<string, unknown> | undefined) => boolean;
+}>('lib/dispatchCollapse');
+const { buildWorkCardLayout } = await importWeb<{
+  buildWorkCardLayout: (entries: Record<string, unknown>[], tasks?: Record<string, unknown>[]) => {
+    cards: Array<{ taskId: string; items?: unknown[] }>;
+    hidden: Set<number>;
+  };
+}>('lib/workCard');
+const { formatTranscriptClock } = await importWeb<{
+  formatTranscriptClock: (ts: number, nowMs?: number) => string;
+}>('features/swarm/swarmDisplay');
+const { SwarmCoordinatorStrip } = await importWeb<{
+  SwarmCoordinatorStrip: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmCoordinatorStrip');
+const { SwarmMembersTab } = await importWeb<{
+  SwarmMembersTab: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmMembersTab');
+const { SwarmProgressTab } = await importWeb<{
+  SwarmProgressTab: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmProgressTab');
+const { SwarmCard } = await importWeb<{
+  SwarmCard: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmCard');
+const { SwarmNoticeRow } = await importWeb<{
+  SwarmNoticeRow: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmNoticeRow');
+const { SwarmBoardTab } = await importWeb<{
+  SwarmBoardTab: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmBoardTab');
+const { SwarmMemberTranscriptDialog } = await importWeb<{
+  SwarmMemberTranscriptDialog: (props: Record<string, unknown>) => unknown;
+}>('features/swarm/SwarmMemberTranscriptDialog');
+const { ChatEntryRow } = await importWeb<{
+  ChatEntryRow: (props: Record<string, unknown>) => unknown;
+}>('features/chat/ChatEntryRow');
+const { WorkProgressEntryRow } = await importWeb<{
+  WorkProgressEntryRow: (props: Record<string, unknown>) => unknown;
+}>('features/chat/entry/StructuredEntryRows');
+
+const originalFetch = globalThis.fetch;
+
+i18n.setLocalePreference('zh-Hans');
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  swarmStore.resetSwarmStoreForTest();
+  resetStore();
+  i18n.setLocalePreference('zh-Hans');
+});
+
+function makeSwarm(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'sw-coord',
+    botId: 'bot-1',
+    coordinatorConversationId: 'dm-1',
+    title: 'UI 评审',
+    goal: '完成 Phase 3',
+    envId: 'env-1',
+    repoPath: '/repo',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 6,
+    maxConcurrent: 3,
+    maxBoardMessages: 80,
+    botMessageCount: 4,
+    maxAutoWakes: 40,
+    autoWakeCount: 3,
+    boardSeq: 12,
+    memberCounts: { total: 1, working: 0, waiting: 1, stopped: 0, killed: 0 },
+    members: [
+      {
+        swarmId: 'sw-coord',
+        name: 'dev-1',
+        botId: 'bot-1',
+        conversationId: 'sw:sw-coord:dev-1',
+        role: 'worker',
+        state: 'waiting',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 10,
+        lastReadSeq: 10,
+        wakeCount: 2,
+        error: '',
+        createdAt: 1_700_000_000_000,
+        updatedAt: 1_700_000_010_000,
+      },
+    ],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_020_000,
+    ...overrides,
+  };
+}
+
+function nodeText(node: any): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(nodeText).join('');
+  if (node.children) return node.children.map(nodeText).join('');
+  return '';
+}
+
+function mockFetchSwarm(swarmData: Record<string, unknown>, onCall?: (url: string, init?: RequestInit) => void) {
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    onCall?.(url, init);
+    if (url.includes('/resume')) {
+      return new Response(JSON.stringify({ ok: true, message: 'resumed', swarm: { ...swarmData, status: 'active' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url.includes('/close')) {
+      return new Response(JSON.stringify({ ok: true, message: 'closed', swarm: { ...swarmData, status: 'completed' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify(swarmData), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+}
+
+test('dispatchCollapse and workCard exclude structured swarmNotice notes', () => {
+  const dispatchPrev = {
+    id: '1',
+    conversationId: 'dm-1',
+    kind: 'tool.result',
+    role: 'tool',
+    isDispatch: true,
+    text: '',
+    ts: 1000,
+    seq: 1,
+  };
+  const plainNote = {
+    id: '2',
+    conversationId: 'dm-1',
+    kind: 'app.note',
+    role: 'note',
+    text: '普通通知',
+    ts: 1001,
+    seq: 2,
+  };
+  const swarmNoticeNote = {
+    ...plainNote,
+    id: '3',
+    seq: 3,
+    taskId: 't-1',
+    swarmNotice: {
+      swarmId: 'sw-coord',
+      event: 'closed',
+      outcome: 'completed',
+      summary: 'done',
+      hasWorkSession: true,
+    },
+  };
+
+  assert.equal(collapsesIntoDispatchCard(plainNote, dispatchPrev), true);
+  assert.equal(collapsesIntoDispatchCard(swarmNoticeNote, dispatchPrev), false);
+  const layout = buildWorkCardLayout([
+    { ...dispatchPrev, taskId: 't-1' },
+    { ...plainNote, taskId: 't-1' },
+    swarmNoticeNote,
+  ]);
+  assert.equal(layout.hidden.has(1), true, 'plain note with taskId folds into its work card');
+  assert.equal(layout.hidden.has(2), false, 'swarmNotice note never folds into a work card');
+});
+
+test('formatTranscriptClock prints HH:mm:ss today and M/D HH:mm:ss cross-day', () => {
+  const now = new Date(2026, 11, 20, 14, 30, 0).getTime();
+  const sameDay = new Date(2026, 11, 20, 9, 5, 7).getTime();
+  const prevDay = new Date(2026, 11, 19, 23, 59, 58).getTime();
+
+  assert.equal(formatTranscriptClock(sameDay, now), '09:05:07');
+  assert.equal(formatTranscriptClock(prevDay, now), '12/19 23:59:58');
+  assert.equal(formatTranscriptClock(0, now), '');
+  assert.equal(formatTranscriptClock(Number.NaN, now), '');
+});
+
+test('SwarmCoordinatorStrip and SwarmMembersTab distinguish work session vs main chat and surface coordinator failures', async () => {
+  const fetched: string[] = [];
+  const workSwarm = makeSwarm({
+    coordinatorWorkConversationId: 'swc:sw-coord',
+    coordinatorStatus: 'failed',
+    coordinatorLastError: 'rate limit 429',
+    coordinatorWakeCount: 6,
+    coordinatorLastDeliveredSeq: 28,
+  });
+  mockFetchSwarm(workSwarm, (url) => fetched.push(url));
+
+  const html = await renderUi(h(SwarmMembersTab, { swarm: workSwarm, availableModels: [] }));
+  assert.ok(html.includes('协调者：独立工作会话'));
+  assert.ok(html.includes('不计入成员数'));
+  assert.ok(html.includes('协调者失败'));
+  assert.ok(html.includes('rate limit 429'));
+  assert.ok(html.includes('唤醒 6 · 已投递 #28'));
+  assert.ok(html.includes('aria-label="协调者会话记录"'));
+
+  // Clicking the transcript button opens coordinatorTranscriptSwarmId
+  const tree = renderElement(h(SwarmMembersTab, { swarm: workSwarm, availableModels: [] }));
+  try {
+    const btn = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-coordinator-transcript-btn');
+    renderer.act(() => {
+      btn.props.onClick();
+    });
+    assert.equal(swarmStore.getSwarmState().coordinatorTranscriptSwarmId, 'sw-coord');
+  } finally {
+    tree.unmount();
+  }
+
+  // Empty members still show the coordinator strip
+  const emptyHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({ members: [], coordinatorWorkConversationId: 'swc:sw-empty', coordinatorStatus: 'idle' }), availableModels: [] }));
+  assert.ok(emptyHtml.includes('data-testid="swarm-coordinator-strip"'));
+  assert.ok(emptyHtml.includes('尚未添加成员。'));
+
+  // Legacy swarm without work session shows main chat label and no transcript button
+  const legacyHtml = await renderUi(h(SwarmMembersTab, { swarm: makeSwarm({}), availableModels: [] }));
+  assert.ok(legacyHtml.includes('协调者：当前主对话'));
+  assert.equal(legacyHtml.includes('swarm-coordinator-transcript-btn'), false);
+  assert.equal(legacyHtml.includes('swarm-coordinator-status'), false);
+
+  // Tree root switches label and includes transcript button when work session exists
+  const hierSwarm = makeSwarm({
+    coordinatorWorkConversationId: 'swc:sw-coord',
+    coordinatorStatus: 'working',
+    members: [
+      { ...makeSwarm().members[0]!, name: 'lead', state: 'working' },
+      { ...makeSwarm().members[0]!, name: 'sub', parentName: 'lead', depth: 2, state: 'waiting' },
+    ],
+  });
+  const hierTree = renderElement(h(SwarmMembersTab, { swarm: hierSwarm, availableModels: [] }));
+  try {
+    const treeBtn = hierTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-members-view-tree');
+    renderer.act(() => {
+      treeBtn.props.onClick();
+    });
+    const rootNode = hierTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-coordinator-root');
+    assert.ok(nodeText(rootNode).includes('协调者 · 独立工作会话'));
+    assert.ok(rootNode.find((n: any) => n.props?.['data-testid'] === 'swarm-coordinator-transcript-btn'));
+  } finally {
+    hierTree.unmount();
+  }
+
+  // Strip standalone with undefined status does not fabricate a status pill
+  const noStatusStrip = await renderUi(
+    h(SwarmCoordinatorStrip, {
+      coordinator: { coordinatorWorkConversationId: 'swc:1' },
+      variant: 'strip',
+      onOpenTranscript: () => {},
+    }),
+  );
+  assert.equal(noStatusStrip.includes('swarm-coordinator-status'), false);
+  assert.ok(noStatusStrip.includes('swarm-coordinator-transcript-btn'));
+});
+
+test('SwarmProgressTab shows coordinator status, failure alert, and transcript link on live and terminal swarms', async () => {
+  const failedLive = makeSwarm({
+    members: [],
+    coordinatorWorkConversationId: 'swc:sw-coord',
+    coordinatorStatus: 'failed',
+    coordinatorLastError: 'timeout contacting model',
+    coordinatorWakeCount: 2,
+    coordinatorLastDeliveredSeq: 7,
+  });
+  const liveHtml = await renderUi(h(SwarmProgressTab, { swarm: failedLive, messages: [] }));
+  assert.ok(liveHtml.includes('data-testid="swarm-overview-live"'));
+  assert.ok(liveHtml.includes('border-amber-500/30'));
+  assert.ok(liveHtml.includes('timeout contacting model'));
+  assert.ok(liveHtml.includes('协调者记录 →'));
+  assert.ok(liveHtml.includes('唤醒 2 · 已投递 #7'));
+
+  const doneHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({
+        status: 'completed',
+        closedAt: 1_700_000_060_000,
+        overview: { closeSummary: '全部完成', groups: [], updatedAt: 1_700_000_060_000 },
+        coordinatorWorkConversationId: 'swc:sw-coord',
+        coordinatorStatus: 'idle',
+      }),
+      messages: [],
+    }),
+  );
+  assert.ok(doneHtml.includes('data-testid="swarm-overview-conclusion"'));
+  assert.ok(doneHtml.includes('协调者记录 →'));
+
+  const legacyHtml = await renderUi(h(SwarmProgressTab, { swarm: makeSwarm({}), messages: [] }));
+  assert.equal(legacyHtml.includes('swarm-progress-coordinator-transcript'), false);
+});
+
+test('SwarmCard surfaces coordinator failure badge and error text', async () => {
+  const swarm = makeSwarm({
+    coordinatorWorkConversationId: 'swc:sw-coord',
+    coordinatorStatus: 'failed',
+    coordinatorLastError: 'upstream 503',
+  });
+  swarmStore.applySwarmEvent({
+    botId: 'bot-1',
+    conversationId: 'dm-1',
+    swarmId: 'sw-coord',
+    kind: 'updated',
+    swarm,
+  });
+  const cardTree = renderElement(
+    h(SwarmCard, {
+      entry: {
+        id: '10',
+        conversationId: 'dm-1',
+        kind: 'app.swarm-card',
+        role: 'swarm-card',
+        text: '',
+        ts: 1_700_000_000_000,
+        seq: 10,
+        swarmCard: { swarmId: 'sw-coord', botId: 'bot-1', title: 'UI 评审', goal: '完成 Phase 3', at: 1_700_000_000_000 },
+      },
+    }),
+  );
+  try {
+    const errNode = cardTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-coordinator-error');
+    assert.ok(nodeText(errNode).includes('upstream 503'));
+  } finally {
+    cardTree.unmount();
+  }
+});
+
+test('SwarmNoticeRow handles paused, closed, coordinator_failed, and resume action; ChatEntryRow keeps plain notes', async () => {
+  const calls: Array<{ url: string; body?: string }> = [];
+  const pausedSwarm = makeSwarm({ status: 'paused', pauseReason: 'coordinator_paused', coordinatorWorkConversationId: 'swc:sw-coord' });
+  mockFetchSwarm(pausedSwarm, (url, init) => calls.push({ url, body: init?.body ? String(init.body) : undefined }));
+  swarmStore.applySwarmEvent({
+    botId: 'bot-1',
+    conversationId: 'dm-1',
+    swarmId: 'sw-coord',
+    kind: 'updated',
+    swarm: pausedSwarm,
+  });
+
+  // Paused notice renders reason + view + transcript + inline resume/close
+  const pausedEntry = {
+    id: '20',
+    conversationId: 'dm-1',
+    kind: 'app.note',
+    role: 'note',
+    text: 'fallback text',
+    ts: 1_700_000_000_000,
+    seq: 20,
+    swarmNotice: {
+      swarmId: 'sw-coord',
+      event: 'paused',
+      pauseReason: '请确认接口兼容策略',
+      hasWorkSession: true,
+      at: 1_700_000_000_000,
+    },
+  };
+  const pausedTree = renderElement(h(SwarmNoticeRow, { entry: pausedEntry }));
+  try {
+    const text = pausedTree.json();
+    assert.ok(text.includes('已由协调者暂停'));
+    assert.ok(text.includes('请确认接口兼容策略'));
+    assert.ok(pausedTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-open-btn'));
+    assert.ok(pausedTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-transcript-btn'));
+    assert.ok(pausedTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-close-btn'));
+
+    const resumeBtn = pausedTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-resume-btn');
+    await renderer.act(async () => {
+      resumeBtn.props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    const resumeCall = calls.find((c) => c.url.includes('/api/swarms/sw-coord/resume'));
+    assert.ok(resumeCall);
+    assert.deepEqual(JSON.parse(resumeCall!.body!), { resetBudget: false });
+  } finally {
+    pausedTree.unmount();
+  }
+
+  // Closed completed notice with long summary expands/collapses
+  const longSummary = '已完成全部改动。'.repeat(40);
+  const closedHtml = await renderUi(
+    h(SwarmNoticeRow, {
+      entry: {
+        ...pausedEntry,
+        id: '21',
+        swarmNotice: {
+          swarmId: 'sw-coord',
+          event: 'closed',
+          outcome: 'completed',
+          summary: longSummary,
+          hasWorkSession: true,
+        },
+      },
+    }),
+  );
+  assert.ok(closedHtml.includes('已完成'));
+  assert.ok(closedHtml.includes('展开摘要'));
+  assert.ok(closedHtml.includes('查看结论'));
+  assert.ok(closedHtml.includes('协调者记录'));
+
+  // Coordinator failed without work session shows only View Swarm
+  const failedNoWorkHtml = await renderUi(
+    h(SwarmNoticeRow, {
+      entry: {
+        ...pausedEntry,
+        id: '22',
+        swarmNotice: {
+          swarmId: 'sw-legacy',
+          event: 'coordinator_failed',
+          summary: 'model timeout',
+          hasWorkSession: false,
+        },
+      },
+    }),
+  );
+  assert.ok(failedNoWorkHtml.includes('协调者唤醒失败'));
+  assert.ok(failedNoWorkHtml.includes('model timeout'));
+  assert.equal(failedNoWorkHtml.includes('swarm-notice-transcript-btn'), false);
+
+  // ChatEntryRow does NOT collapse swarmNotice even when collapsedIntoPrev is true
+  const noticeRowHtml = await renderUi(
+    h(ChatEntryRow, {
+      entry: pausedEntry,
+      rowKey: 'note-20',
+      index: 1,
+      hidden: false,
+      collapsedIntoPrev: true,
+      showTurnHeader: false,
+      turnStreaming: false,
+      hideBubbleHeader: false,
+      thinkingFolded: false,
+      activeBot: { id: 'bot-1', name: 'Bot' },
+      allBots: [],
+      showThinking: false,
+      showTools: false,
+      workCardExpanded: false,
+      reportExpanded: false,
+      onToggleWorkCard: () => {},
+      onToggleReport: () => {},
+      onSelectBot: () => {},
+      onAnswerDecision: () => {},
+    }),
+  );
+  assert.ok(noticeRowHtml.includes('data-swarm-notice="paused"'));
+
+  // Plain app.note without swarmNotice still renders SystemNoteRow
+  const plainRowHtml = await renderUi(
+    h(ChatEntryRow, {
+      entry: {
+        id: '23',
+        conversationId: 'dm-1',
+        kind: 'app.note',
+        role: 'note',
+        text: '这是一条普通提示',
+        ts: 1_700_000_000_000,
+        seq: 23,
+      },
+      rowKey: 'note-23',
+      index: 2,
+      hidden: false,
+      collapsedIntoPrev: false,
+      showTurnHeader: false,
+      turnStreaming: false,
+      hideBubbleHeader: false,
+      thinkingFolded: false,
+      activeBot: { id: 'bot-1', name: 'Bot' },
+      allBots: [],
+      showThinking: false,
+      showTools: false,
+      workCardExpanded: false,
+      reportExpanded: false,
+      onToggleWorkCard: () => {},
+      onToggleReport: () => {},
+      onSelectBot: () => {},
+      onAnswerDecision: () => {},
+    }),
+  );
+  assert.ok(plainRowHtml.includes('data-thread-note=""'));
+  assert.ok(plainRowHtml.includes('这是一条普通提示'));
+});
+
+
+function installDialogStubs() {
+  const restoreDom = installMinimalDom();
+  const globals = globalThis as Record<string, any>;
+  const origGetComputedStyle = globals.getComputedStyle;
+  const origMutationObserver = globals.MutationObserver;
+  const origNodeFilter = globals.NodeFilter;
+  globals.getComputedStyle = () => ({
+    animationName: 'none',
+    paddingRight: '0px',
+    paddingLeft: '0px',
+    paddingTop: '0px',
+    paddingBottom: '0px',
+    overflow: 'visible',
+    overflowX: 'visible',
+    overflowY: 'visible',
+  });
+  globals.MutationObserver = class {
+    observe() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
+  globals.NodeFilter = { SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_SKIP: 3, FILTER_REJECT: 2 };
+  const origCE = globals.document.createElement;
+  globals.document.createElement = (...a: any[]) => ({
+    ...origCE(...a),
+    remove() {},
+    ownerDocument: globals.document,
+    children: [],
+    parentNode: globals.document.body,
+    contains: () => false,
+  });
+  globals.document.dispatchEvent = () => true;
+  globals.document.createTreeWalker = () => ({ nextNode: () => null });
+  globals.document.body.insertAdjacentElement = () => {};
+  globals.document.body.contains = () => true;
+  globals.document.body.ownerDocument = globals.document;
+  globals.document.body.children = [];
+  globals.document.head.ownerDocument = globals.document;
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+  const createNodeMock = () => ({
+    ownerDocument: globals.document,
+    parentNode: globals.document.body,
+    children: [],
+    style: {},
+    focus() {},
+    blur() {},
+    remove() {},
+    contains: () => false,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+    getClientRects: () => [],
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    scrollHeight: 0,
+    scrollTop: 0,
+    clientHeight: 0,
+  });
+  const restore = () => {
+    if (origGetComputedStyle === undefined) delete globals.getComputedStyle;
+    else globals.getComputedStyle = origGetComputedStyle;
+    if (origMutationObserver === undefined) delete globals.MutationObserver;
+    else globals.MutationObserver = origMutationObserver;
+    if (origNodeFilter === undefined) delete globals.NodeFilter;
+    else globals.NodeFilter = origNodeFilter;
+    restoreDom();
+  };
+  return { createNodeMock, restore };
+}
+
+test('SwarmMemberTranscriptDialog coordinator mode renders rule, session-only labels, wake preview, and jump action', async () => {
+  installSsrDialogPortal();
+  const { DialogShell } = await importWeb<{ DialogShell: any }>('ui/DialogShell');
+  const { createNodeMock, restore } = installDialogStubs();
+  const jumped: number[] = [];
+  const entries = [
+    {
+      id: '1',
+      conversationId: 'swc:sw-coord',
+      kind: 'app.swarm-wake',
+      role: 'swarm-wake',
+      text: 'preview',
+      ts: new Date(2026, 11, 19, 10, 0, 5).getTime(),
+      seq: 1,
+      swarmWake: {
+        swarmId: 'sw-coord',
+        fromSeq: 3,
+        toSeq: 5,
+        count: 3,
+        authors: ['dev-1', 'dev-2'],
+        preview: 'dev-1 completed API split',
+        at: new Date(2026, 11, 19, 10, 0, 5).getTime(),
+      },
+    },
+    {
+      id: '2',
+      conversationId: 'swc:sw-coord',
+      kind: 'app.chat',
+      role: 'user',
+      text: 'system prompt wake payload',
+      ts: new Date(2026, 11, 19, 10, 0, 6).getTime(),
+      seq: 2,
+    },
+    {
+      id: '3',
+      conversationId: 'swc:sw-coord',
+      kind: 'app.chat',
+      role: 'assistant',
+      text: '已通知 dev-1 继续。',
+      ts: new Date(2026, 11, 19, 10, 0, 8).getTime(),
+      seq: 3,
+    },
+  ];
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ entries, nextCursor: null }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+
+  let raw: any;
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      raw = (renderer.create as any)(
+        h(SwarmMemberTranscriptDialog, {
+          conversationId: 'swc:sw-coord',
+          variant: 'coordinator',
+          title: '协调者 · 会话记录',
+          wakeCount: 3,
+          lastDeliveredSeq: 5,
+          onJumpToBoardSeq: (seq: number) => jumped.push(seq),
+          onClose: () => {},
+        }),
+        { createNodeMock },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    tree = { root: raw.root, unmount: () => raw.unmount() };
+
+    const dialogEl = tree.root.find((n: any) => n.type === DialogShell);
+    const titleHtml = await renderUi(dialogEl.props.title);
+    const subheaderHtml = await renderUi(dialogEl.props.subheader);
+    assert.ok(titleHtml.includes('协调者 · 会话记录'));
+    assert.ok(titleHtml.includes('独立工作会话 · 唤醒 3 · 已投递 #5'));
+    assert.ok(subheaderHtml.includes('仅展示板面自动唤醒记录'));
+    assert.equal(subheaderHtml.includes('swarm-transcript-coordinator-status'), false);
+
+    const fullJson = JSON.stringify(raw.toJSON());
+    assert.ok(fullJson.includes('系统投递'));
+    assert.ok(fullJson.includes('协调者（仅本会话）'));
+    assert.ok(fullJson.includes('12/19 10:00:05'));
+
+    const wakeBtn = tree.root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] === false);
+    await renderer.act(async () => {
+      wakeBtn.props.onClick();
+    });
+    assert.ok(JSON.stringify(raw.toJSON()).includes('dev-1 completed API split'));
+    const jumpBtn = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-transcript-wake-jump');
+    await renderer.act(async () => {
+      jumpBtn.props.onClick();
+    });
+    assert.deepEqual(jumped, [5]);
+  } finally {
+    if (tree) await renderer.act(async () => { tree.unmount(); });
+    restore();
+  }
+});
+
+test('SwarmMemberTranscriptDialog member mode preserves 回复/输入/stats labels and state pill', async () => {
+  installSsrDialogPortal();
+  const { DialogShell } = await importWeb<{ DialogShell: any }>('ui/DialogShell');
+  const { createNodeMock, restore } = installDialogStubs();
+  const memberEntries = [
+    { id: '1', conversationId: 'sw:sw-coord:dev-1', kind: 'app.chat', role: 'user', text: 'do task', ts: Date.now(), seq: 1 },
+    { id: '2', conversationId: 'sw:sw-coord:dev-1', kind: 'app.chat', role: 'assistant', text: 'done task', ts: Date.now(), seq: 2 },
+  ];
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ entries: memberEntries, nextCursor: null }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    })) as typeof fetch;
+
+  let raw: any;
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      raw = (renderer.create as any)(
+        h(SwarmMemberTranscriptDialog, { member: makeSwarm().members[0], onClose: () => {} }),
+        { createNodeMock },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    tree = { root: raw.root, unmount: () => raw.unmount() };
+    const dialogEl = tree.root.find((n: any) => n.type === DialogShell);
+    const titleHtml = await renderUi(dialogEl.props.title);
+    const subheaderHtml = await renderUi(dialogEl.props.subheader);
+    assert.ok(titleHtml.includes('dev-1 · 会话记录'));
+    assert.ok(titleHtml.includes('唤醒 2 · 已读 #10'));
+    assert.ok(subheaderHtml.includes('待命'));
+    assert.equal(subheaderHtml.includes('swarm-transcript-rule'), false);
+
+    const fullJson = JSON.stringify(raw.toJSON());
+    assert.ok(fullJson.includes('输入'));
+    assert.ok(fullJson.includes('回复'));
+    assert.equal(fullJson.includes('协调者（仅本会话）'), false);
+  } finally {
+    if (tree) await renderer.act(async () => { tree.unmount(); });
+    restore();
+  }
+});
+
+test('SwarmBoardTab links coordinator author label only when work session exists; store helpers manage transcript and locate state', async () => {
+  const msg = {
+    swarmId: 'sw-coord',
+    seq: 1,
+    author: 'coordinator',
+    kind: 'brief',
+    mentions: ['dev-1'],
+    urgent: false,
+    body: '开工',
+    createdAt: 1_700_000_000_000,
+  };
+  const withWork = await renderUi(
+    h(SwarmBoardTab, { swarm: makeSwarm({ coordinatorWorkConversationId: 'swc:sw-coord' }), messages: [msg] }),
+  );
+  assert.ok(withWork.includes('data-testid="swarm-board-coordinator-link"'));
+
+  const withoutWork = await renderUi(h(SwarmBoardTab, { swarm: makeSwarm({}), messages: [msg] }));
+  assert.equal(withoutWork.includes('swarm-board-coordinator-link'), false);
+
+  mockFetchSwarm(makeSwarm({ coordinatorWorkConversationId: 'swc:sw-coord' }));
+  swarmStore.openCoordinatorTranscript('sw-coord');
+  assert.equal(swarmStore.getSwarmState().coordinatorTranscriptSwarmId, 'sw-coord');
+
+  swarmStore.openSwarmBoardAtSeq('sw-coord', 42);
+  const st = swarmStore.getSwarmState();
+  assert.equal(st.coordinatorTranscriptSwarmId, null);
+  assert.equal(st.activeDrawerSwarmId, 'sw-coord');
+  assert.equal(st.activeDrawerTab, 'board');
+  assert.deepEqual(st.pendingBoardLocate, { swarmId: 'sw-coord', seq: 42 });
+
+  swarmStore.closeSwarmDrawer();
+  assert.equal(swarmStore.getSwarmState().pendingBoardLocate, null);
+});
+
+test('WorkProgressEntryRow renders swcoord decision card without misleading task labels and passes swcoord workId', async () => {
+  let answeredWorkId = '';
+  const entry = {
+    id: 'dec-1',
+    conversationId: 'dm-1',
+    kind: 'app.work-progress',
+    role: 'work-progress',
+    progressKind: 'decision',
+    workId: 'swcoord:sw-coord',
+    text: '是否继续合并？',
+    options: [
+      { id: 'yes', label: '继续' },
+      { id: 'no', label: '暂停' },
+    ],
+    ts: 1_700_000_000_000,
+    seq: 99,
+  };
+  const html = await renderUi(
+    h(WorkProgressEntryRow, {
+      entry,
+      showTools: false,
+      onAnswerDecision: (w: string) => {
+        answeredWorkId = w;
+      },
+    }),
+  );
+  assert.ok(html.includes('是否继续合并？'));
+  assert.equal(html.includes('工单'), false);
+  assert.equal(html.includes('任务'), false);
+
+  const tree = renderElement(
+    h(WorkProgressEntryRow, {
+      entry,
+      showTools: false,
+      onAnswerDecision: (w: string) => {
+        answeredWorkId = w;
+      },
+    }),
+  );
+  try {
+    const yesBtn = tree.root.find((n: any) => n.type === 'button' && nodeText(n).includes('继续'));
+    yesBtn.props.onClick();
+    assert.equal(answeredWorkId, 'swcoord:sw-coord');
+  } finally {
+    tree.unmount();
+  }
+});
+
