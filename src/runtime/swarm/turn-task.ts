@@ -166,6 +166,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               now: now(),
             });
             if (next) deps.callbacks.publishEvent(swarmId, 'member', { member: next });
+          } else if (isCoordinator) {
+            deps.callbacks.publishEvent(swarmId, 'updated');
           }
           await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } }), ctx);
           return;
@@ -223,6 +225,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
             if (settledEmpty && advanceTo > 0 && advanceTo < wakeToSeq) {
               deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, advanceTo + 1, wakeToSeq, emptyAt);
             }
+          } else {
+            deps.callbacks.publishEvent(swarmId, 'updated');
           }
           await deps.callbacks.onWakeSettled(swarmId, memberName);
           await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: { status: 'empty' } } }), ctx);
@@ -232,6 +236,15 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         const formatted = formatBoardDelivery(swarmId, memberName, delivery, truncated);
         const fromSeq = delivery[0]!.seq;
         const toSeq = formatted.deliveredToSeq || delivery[delivery.length - 1]!.seq;
+        // 尾部若紧跟已 urgent steer 的消息，推进水位跳过这些消息，避免为全 steer 尾部再排空 continuation wake。
+        let watermarkToSeq = toSeq;
+        if (steeredSeqs.size > 0) {
+          for (const msg of rawDelivery) {
+            if (msg.seq <= toSeq) continue;
+            if (!steeredSeqs.has(msg.seq)) break;
+            watermarkToSeq = msg.seq;
+          }
+        }
         const wakeEntryData = {
           swarmId,
           fromSeq,
@@ -435,6 +448,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         if (ctx.abortSignal?.aborted) {
           // abort 时禁止零发帖兜底、推进水位、置 waiting 或触发 onWakeSettled，成员状态交由 abort hook 收尾。
           settleSwarmWake(deps.db.db, wakeId, 'cancelled', doneAt, '已中止');
+          if (isCoordinator) deps.callbacks.publishEvent(swarmId, 'updated');
           try {
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
           } catch {
@@ -448,12 +462,12 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           settledStatus,
           doneAt,
           settledError,
-          settledStatus === 'done' ? toSeq : undefined,
+          settledStatus === 'done' ? watermarkToSeq : undefined,
         );
         if (!isCoordinator) {
           // 仅在本轮成功送达（done）时推进水位；失败或取消保留原水位以便下次重投不丢消息。
           if (settledStatus === 'done') {
-            advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, toSeq, toSeq, doneAt);
+            advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, watermarkToSeq, watermarkToSeq, doneAt);
           }
           const fresh = getSwarmMemberRow(deps.db.db, swarmId, memberName);
           if (fresh && fresh.state !== 'killed') {
@@ -476,8 +490,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         if (settledOk && settledStatus === 'failed') {
           await deps.callbacks.notifyWakeFailure?.(swarmId, memberName, settledError, { dedicatedCoordinator });
         }
-        if (settledOk && settledStatus === 'done' && toSeq < wakeToSeq) {
-          deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, toSeq + 1, wakeToSeq, doneAt);
+        if (settledOk && settledStatus === 'done' && watermarkToSeq < wakeToSeq) {
+          deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, watermarkToSeq + 1, wakeToSeq, doneAt);
         }
 
         await deps.callbacks.onWakeSettled(swarmId, memberName);
@@ -501,6 +515,8 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           });
           if (updated) deps.callbacks.publishEvent(swarmId, 'member', { member: updated });
         }
+      } else {
+        deps.callbacks.publishEvent(swarmId, 'updated');
       }
       await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'aborted' } }), ctx);
     },

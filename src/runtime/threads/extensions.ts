@@ -11,6 +11,13 @@ import type { ThreadServiceInternal } from './internal.js';
 export const SWARM_WORKER_EXTENSION = 'swarm-worker';
 export const SWARM_COORDINATOR_EXTENSION = 'swarm-coordinator';
 
+function appendBeforeFitImages(extensions: Extension[], extra: Extension | undefined): Extension[] {
+  if (!extra) return extensions;
+  const fitIdx = extensions.findIndex((ext) => ext.name === FIT_IMAGES_EXTENSION);
+  if (fitIdx === -1) return [...extensions, extra];
+  return [...extensions.slice(0, fitIdx), extra, ...extensions.slice(fitIdx)];
+}
+
 /**
  * Plugins for this bot, resolved through global → bot, plus enabled user feature extensions.
  *
@@ -50,16 +57,13 @@ export function extensionsForThread(
     const withoutSwarm = extensions.filter((ext) => ext.name !== 'swarm');
     if (thread.kind !== 'task') return withoutSwarm;
     if (isRoutineWorkerSession(thread)) {
-      const routineWorker = this.extensions.get(ROUTINE_WORKER_EXTENSION);
-      return routineWorker ? [...withoutSwarm, routineWorker] : withoutSwarm;
+      return appendBeforeFitImages(withoutSwarm, this.extensions.get(ROUTINE_WORKER_EXTENSION));
     }
     if (isSwarmMemberSession(thread)) {
-      const swarmWorker = this.extensions.get(SWARM_WORKER_EXTENSION);
-      return swarmWorker ? [...withoutSwarm, swarmWorker] : withoutSwarm;
+      return appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_WORKER_EXTENSION));
     }
     if (isSwarmCoordinatorSession(thread)) {
-      const swarmCoordinator = this.extensions.get(SWARM_COORDINATOR_EXTENSION);
-      return swarmCoordinator ? [...withoutSwarm, swarmCoordinator] : withoutSwarm;
+      return appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_COORDINATOR_EXTENSION));
     }
     return withoutSwarm;
   }

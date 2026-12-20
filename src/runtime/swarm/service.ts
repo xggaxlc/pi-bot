@@ -3,6 +3,7 @@ import type {
   SwarmDetailView,
   SwarmMemberView,
   SwarmMessageView,
+  SwarmOverviewGroupStatus,
   SwarmStatus,
   SwarmView,
 } from '../../contracts/swarm.js';
@@ -39,10 +40,11 @@ import {
   resolveMemberModelAndThinking,
   resolveSwarmBudgets,
 } from './member-spawn.js';
+import { SwarmActivityTracker } from './activity.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
 import { writeSwarmCardAndKickoff } from './create-swarm-io.js';
-import { collectDescendantNames, inspectMemberInsertState } from './member-tree.js';
+import { inspectMemberInsertState, validateMemberForkSource } from './member-tree.js';
 import { SwarmRouter } from './router.js';
 import {
   closeSwarmControl,
@@ -75,12 +77,14 @@ import {
 
 const log = createLogger('swarm');
 const bgCtx: Context = BACKGROUND_CONTEXT;
+const GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progress', 'done', 'blocked']);
 
 export class SwarmService {
   readonly router: SwarmRouter;
   readonly turnTask: SwarmTurnTask;
   readonly monitor: SwarmStallMonitor;
   private readonly coordinatorWork: CoordinatorWorkSession;
+  private readonly activityTracker = new SwarmActivityTracker();
 
   constructor(private readonly deps: SwarmServiceDeps) {
     this.coordinatorWork = new CoordinatorWorkSession(deps);
@@ -117,7 +121,9 @@ export class SwarmService {
       threads: () => deps.threads(),
       callbacks: this.router.callbacks,
       runAcpTurn: deps.runAcpTurn,
-      subscribeActivity: deps.subscribeActivity,
+      subscribeActivity: deps.subscribeActivity
+        ? this.activityTracker.wrap(deps.subscribeActivity, () => this.now())
+        : undefined,
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });
@@ -125,6 +131,10 @@ export class SwarmService {
       db: deps.db,
       hasBot: (botId) => Boolean(deps.store.getBot(botId)),
       listPendingApprovals: deps.listPendingApprovals,
+      getLastLiveActivityAt: (conversationIds) => this.activityTracker.getLastActivityAt(conversationIds),
+      onDeadlineReached: async (swarmId) => {
+        await this.router.pauseWithDecisionCard(swarmId, 'deadline');
+      },
       notifyCoordinatorStall: (swarmId, body) => this.router.notifyCoordinatorStall(swarmId, body),
       now: deps.now,
       stallTimeoutMs: deps.stallTimeoutMs,
@@ -443,24 +453,7 @@ export class SwarmService {
     let forkSourceConversationId: string | undefined;
     const forkTarget = (input.fork ?? '').trim().toLowerCase();
     if (forkTarget) {
-      if (parentName) {
-        if (forkTarget === 'coordinator') {
-          return { ok: false, message: '成员无权 fork 主对话协调者（coordinator）的会话上下文。' };
-        }
-        const src = existingRows.find((m) => m.name === forkTarget);
-        if (!src) return { ok: false, message: `fork 来源「${forkTarget}」不存在。` };
-        if (src.state === 'killed') {
-          return { ok: false, message: `fork 来源「${forkTarget}」已被终止，不能继承其会话上下文。` };
-        }
-        const allowedForkSources = new Set([parentName, ...collectDescendantNames(existingRows, parentName)]);
-        if (!allowedForkSources.has(forkTarget)) {
-          return {
-            ok: false,
-            message: `无权 fork 成员「${forkTarget}」：成员仅允许 fork 自己或自己子树内的存活成员。`,
-          };
-        }
-        forkSourceConversationId = src.conversationId;
-      } else if (forkTarget === 'coordinator') {
+      if (forkTarget === 'coordinator' && !parentName) {
         let sourceConversationId = swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId;
         if (swarm.coordinatorWorkConversationId) {
           // 工作会话尚无条目（极端窗口）时回退主对话，避免 fork 一个空会话失败。
@@ -478,9 +471,9 @@ export class SwarmService {
         }
         forkSourceConversationId = sourceConversationId;
       } else {
-        const src = getSwarmMemberRow(this.deps.db.db, swarm.id, forkTarget);
-        if (!src) return { ok: false, message: `fork 来源「${forkTarget}」不存在。` };
-        forkSourceConversationId = src.conversationId;
+        const forkCheck = validateMemberForkSource(existingRows, parentName, forkTarget);
+        if (!forkCheck.ok) return { ok: false, message: forkCheck.message };
+        forkSourceConversationId = forkCheck.source.conversationId;
       }
     }
 
@@ -586,6 +579,7 @@ export class SwarmService {
           mentions: [memberName],
           body: `@${memberName} ${shardBrief}`,
           skipAutoWakeBudget: true,
+          ignoreProseMentions: true,
         },
         { deferredRuntime },
       );
@@ -707,8 +701,14 @@ export class SwarmService {
   updateOverview(input: SwarmOverviewInput): { ok: boolean; message: string; swarm?: SwarmView } {
     const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
     if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
-    if (swarm.status === 'completed' || swarm.status === 'cancelled') {
-      return { ok: false, message: 'Swarm已结束，无法更新概览。' };
+    if (swarm.status === 'closing') return { ok: false, message: 'Swarm正在收口中，无法更新概览。' };
+    if (swarm.status === 'completed' || swarm.status === 'cancelled') return { ok: false, message: 'Swarm已结束，无法更新概览。' };
+    if (Array.isArray(input.groups)) {
+      for (const g of input.groups.slice(0, 12)) {
+        if (!GROUP_STATUSES.has(g.status)) {
+          return { ok: false, message: `无效的分组状态「${String(g.status)}」：可选 pending / in_progress / done / blocked。` };
+        }
+      }
     }
     const at = this.now();
     const nextSummary = input.summary !== undefined ? Array.from(input.summary.trim()).slice(0, 1000).join('') : swarm.overview?.summary;
@@ -786,8 +786,8 @@ export class SwarmService {
   async stopSwarmsForConversation(conversationId: string, reason = 'stop_all'): Promise<number> {
     const swarm = getActiveSwarmByConversation(this.deps.db.db, conversationId);
     if (!swarm) return 0;
-    await this.pauseSwarm(swarm.id, reason);
-    return 1;
+    const res = await this.pauseSwarm(swarm.id, reason);
+    return res.ok && res.changed ? 1 : 0;
   }
 
   /** 删 Bot 时取消该 Bot 下所有未结束的 Swarm（中止协调者与成员唤醒/任务/后台作业）。 */

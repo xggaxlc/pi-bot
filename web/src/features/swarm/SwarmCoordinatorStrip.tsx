@@ -10,7 +10,9 @@ export type SwarmCoordinatorMeta = Pick<
   | 'coordinatorLastError'
   | 'coordinatorWakeCount'
   | 'coordinatorLastDeliveredSeq'
->;
+> & {
+  status?: SwarmView['status'];
+};
 
 function statusVisual(status: NonNullable<SwarmView['coordinatorStatus']>): {
   dotClass: string;
@@ -44,9 +46,11 @@ export const SwarmCoordinatorStrip: React.FC<{
 }> = ({ coordinator, variant, onOpenTranscript }) => {
   const { t } = useI18n();
   const hasWorkSession = Boolean(coordinator.coordinatorWorkConversationId?.trim());
-  const status = coordinator.coordinatorStatus;
+  const rawStatus = coordinator.coordinatorStatus;
+  const allowFailure = coordinator.status === undefined || coordinator.status === 'active';
+  const status = !allowFailure && rawStatus === 'failed' ? 'idle' : rawStatus;
   const isFailed = status === 'failed';
-  const lastError = coordinator.coordinatorLastError?.trim() ?? '';
+  const lastError = isFailed ? (coordinator.coordinatorLastError?.trim() ?? '') : '';
   const hasWakes = typeof coordinator.coordinatorWakeCount === 'number' && Number.isFinite(coordinator.coordinatorWakeCount);
   const hasDelivered =
     typeof coordinator.coordinatorLastDeliveredSeq === 'number' && Number.isFinite(coordinator.coordinatorLastDeliveredSeq);

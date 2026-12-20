@@ -169,6 +169,8 @@ export interface SwarmPostInput {
   skipAutoWakeBudget?: boolean;
   chargeAutoWakeBudget?: boolean;
   isAutoFallback?: boolean;
+  /** 仅路由 explicit mentions，忽略正文里的 @token（如 addMembers 发布初始 brief）。 */
+  ignoreProseMentions?: boolean;
 }
 
 export interface SwarmPostResult {

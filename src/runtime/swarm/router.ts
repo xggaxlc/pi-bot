@@ -267,6 +267,7 @@ export class SwarmRouter {
       explicitMentions: input.mentions,
       author: input.author,
       members,
+      ignoreProseMentions: input.ignoreProseMentions,
     });
     if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
 
@@ -472,7 +473,7 @@ export class SwarmRouter {
       blockedPeerWakes.length > 0
         ? `；因连续互 @ 上限已拦截对 ${blockedPeerWakes.join('、')} 的唤醒并通知 @coordinator`
         : '';
-    const unresolvedTokens = findUnresolvedMentionTokens({ body, author: input.author, members });
+    const unresolvedTokens = input.ignoreProseMentions ? [] : findUnresolvedMentionTokens({ body, author: input.author, members });
     let unresolvedHint = '';
     if (unresolvedTokens.length > 0) {
       const roster = ['coordinator', ...members.filter((m) => m.state !== 'killed').map((m) => m.name)]
@@ -691,6 +692,8 @@ export class SwarmRouter {
           now: this.now(),
         });
         if (updated) this.publishEvent(swarmId, 'member', { member: updated });
+      } else {
+        this.publishEvent(swarmId, 'updated');
       }
       return false;
     }

@@ -289,6 +289,26 @@ test('SwarmCoordinatorStrip and SwarmMembersTab distinguish work session vs main
   );
   assert.equal(noStatusStrip.includes('swarm-coordinator-status'), false);
   assert.ok(noStatusStrip.includes('swarm-coordinator-transcript-btn'));
+
+  // Non-active swarm masks stale coordinator failure state in SwarmCoordinatorStrip
+  for (const status of ['paused', 'closing', 'completed', 'cancelled'] as const) {
+    const maskedStrip = await renderUi(
+      h(SwarmCoordinatorStrip, {
+        coordinator: {
+          status,
+          coordinatorWorkConversationId: 'swc:1',
+          coordinatorStatus: 'failed',
+          coordinatorLastError: 'stale 429',
+        },
+        variant: 'strip',
+        onOpenTranscript: () => {},
+      }),
+    );
+    assert.equal(maskedStrip.includes('协调者失败'), false, `strip should hide failure when ${status}`);
+    assert.equal(maskedStrip.includes('swarm-coordinator-error'), false, `strip should hide error when ${status}`);
+    assert.equal(maskedStrip.includes('stale 429'), false, `strip should hide stale error text when ${status}`);
+    assert.ok(maskedStrip.includes('待命'), `strip should show idle when ${status}`);
+  }
 });
 
 test('SwarmProgressTab shows coordinator status, failure alert, and transcript link on live and terminal swarms', async () => {
@@ -324,6 +344,25 @@ test('SwarmProgressTab shows coordinator status, failure alert, and transcript l
 
   const legacyHtml = await renderUi(h(SwarmProgressTab, { swarm: makeSwarm({}), messages: [] }));
   assert.equal(legacyHtml.includes('swarm-progress-coordinator-transcript'), false);
+
+  // Non-active swarms suppress stale coordinator failure banner and error text
+  for (const status of ['paused', 'closing', 'completed', 'cancelled'] as const) {
+    const maskedHtml = await renderUi(
+      h(SwarmProgressTab, {
+        swarm: makeSwarm({
+          status,
+          closedAt: status === 'completed' || status === 'cancelled' ? 1_700_000_060_000 : undefined,
+          coordinatorWorkConversationId: 'swc:sw-coord',
+          coordinatorStatus: 'failed',
+          coordinatorLastError: 'stale timeout',
+        }),
+        messages: [],
+      }),
+    );
+    assert.equal(maskedHtml.includes('协调者失败'), false, `progress should hide failure when ${status}`);
+    assert.equal(maskedHtml.includes('stale timeout'), false, `progress should hide stale error when ${status}`);
+    assert.ok(maskedHtml.includes('待命'), `progress should show idle when ${status}`);
+  }
 });
 
 test('SwarmCard surfaces coordinator failure badge and error text', async () => {
@@ -358,6 +397,44 @@ test('SwarmCard surfaces coordinator failure badge and error text', async () => 
     assert.ok(nodeText(errNode).includes('upstream 503'));
   } finally {
     cardTree.unmount();
+  }
+
+  let ts = 1_700_000_030_000;
+  for (const status of ['paused', 'closing', 'completed', 'cancelled'] as const) {
+    ts += 1000;
+    swarmStore.applySwarmEvent({
+      botId: 'bot-1',
+      conversationId: 'dm-1',
+      swarmId: 'sw-coord',
+      kind: 'updated',
+      swarm: makeSwarm({
+        status,
+        updatedAt: ts,
+        coordinatorWorkConversationId: 'swc:sw-coord',
+        coordinatorStatus: 'failed',
+        coordinatorLastError: 'stale 503',
+      }),
+    });
+    const maskedTree = renderElement(
+      h(SwarmCard, {
+        entry: {
+          id: '10',
+          conversationId: 'dm-1',
+          kind: 'app.swarm-card',
+          role: 'swarm-card',
+          text: '',
+          ts: 1_700_000_000_000,
+          seq: 10,
+          swarmCard: { swarmId: 'sw-coord', botId: 'bot-1', title: 'UI 评审', goal: '完成 Phase 3', at: 1_700_000_000_000 },
+        },
+      }),
+    );
+    try {
+      const errNodes = maskedTree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-coordinator-error');
+      assert.equal(errNodes.length, 0, `card should hide coordinator error when ${status}`);
+    } finally {
+      maskedTree.unmount();
+    }
   }
 });
 
@@ -406,7 +483,7 @@ test('SwarmNoticeRow handles paused, closed, coordinator_failed, and resume acti
     });
     const resumeCall = calls.find((c) => c.url.includes('/api/swarms/sw-coord/resume'));
     assert.ok(resumeCall);
-    assert.deepEqual(JSON.parse(resumeCall!.body!), { resetBudget: false });
+    assert.deepEqual(JSON.parse(resumeCall!.body!), { resetBudget: true });
   } finally {
     pausedTree.unmount();
   }

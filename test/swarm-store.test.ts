@@ -656,4 +656,55 @@ test('P1-F: unresolved mention scanning skips code/URLs/self and explicit errors
   const allDenied = extractAndValidateMentions({ body: '@all hi', author: 'dev', members });
   assert.equal(allDenied.ok, false);
   if (!allDenied.ok) assert.match(allDenied.error, /引用 @all 请放在反引号内/);
+  const ignored = extractAndValidateMentions({
+    body: '@all @gone @ghost @dev hello',
+    explicitMentions: ['dev'],
+    author: 'coordinator',
+    members,
+    ignoreProseMentions: true,
+  });
+  assert.deepEqual(ignored, { ok: true, mentions: ['dev'] });
+});
+
+test('Commit 1: wake summary excludes queued/steer rows and toSwarmView masks non-active coordinator failures', async () => {
+  const {
+    enqueueOrCoalesceSwarmWakeTx,
+    getSwarmCoordinatorWakeSummary,
+    markSwarmWakeRunning,
+    recordSteeredSwarmMessage,
+    settleSwarmWake,
+  } = await import('../src/db/swarms.js');
+  const t = 1_700_010_000_000;
+  insertSwarm(sql, {
+    id: 'sw_sum_mask',
+    botId: 'bot-sm',
+    coordinatorConversationId: '99201',
+    title: 'SummaryMask',
+    goal: 'Check wakeCount and non-active masking',
+    now: t,
+  });
+  const w1 = enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_sm_1', swarmId: 'sw_sum_mask', memberName: 'coordinator', fromSeq: 1, toSeq: 1, now: t + 1 });
+  markSwarmWakeRunning(sql, w1.wake.id, t + 2);
+  settleSwarmWake(sql, w1.wake.id, 'failed', t + 3, 'boom 500');
+  // Queued row must not count as dispatched.
+  enqueueOrCoalesceSwarmWakeTx(sql, { id: 'wk_sm_q', swarmId: 'sw_sum_mask', memberName: 'coordinator', fromSeq: 2, toSeq: 2, now: t + 4 });
+  // Steer row must not count as dispatched.
+  recordSteeredSwarmMessage(sql, { id: 'wk_sm_steer', swarmId: 'sw_sum_mask', memberName: 'coordinator', seq: 3, now: t + 5 });
+
+  const summary = getSwarmCoordinatorWakeSummary(sql, 'sw_sum_mask');
+  assert.equal(summary.status, 'failed');
+  assert.equal(summary.lastError, 'boom 500');
+  assert.equal(summary.wakeCount, 1);
+  assert.equal(getSwarmRow(sql, 'sw_sum_mask')!.updatedAt, t + 3);
+
+  const activeView = toSwarmView(getSwarmRow(sql, 'sw_sum_mask')!, [], summary);
+  assert.equal(activeView.coordinatorStatus, 'failed');
+  assert.equal(activeView.coordinatorLastError, 'boom 500');
+
+  for (const status of ['paused', 'closing', 'completed', 'cancelled'] as const) {
+    updateSwarmStatusRow(sql, 'sw_sum_mask', { status, pauseReason: status === 'paused' ? 'user_paused' : '', now: t + 10 });
+    const maskedView = toSwarmView(getSwarmRow(sql, 'sw_sum_mask')!, [], summary);
+    assert.equal(maskedView.coordinatorStatus, 'idle', `${status} must mask coordinatorStatus to idle`);
+    assert.equal(maskedView.coordinatorLastError, undefined, `${status} must omit coordinatorLastError`);
+  }
 });

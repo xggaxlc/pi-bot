@@ -428,3 +428,44 @@ test('extensionsFor puts fit-images after user feature extensions', () => {
   const bare = make(new Map([['coding', codingExt]]), [{ id: 'coding', alwaysOn: true }], []);
   assert.deepEqual(bare.extensionsFor({ id: 'b1', name: 'B1', plugins: {} } as never).map((e) => e.name), ['coding']);
 });
+
+test('extensionsForThread keeps fit-images last for routine/swarm worker/coordinator sessions', async () => {
+  const { extensionsFor, extensionsForThread, SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } = await import(
+    '../src/runtime/threads/extensions.js'
+  );
+  const { ROUTINE_WORKER_EXTENSION } = await import('../src/runtime/routine-outcome.js');
+  const codingExt = defineExtension({ name: 'coding' });
+  const swarmExt = defineExtension({ name: 'swarm' });
+  const fitExt = defineExtension({ name: 'fit-images' });
+  const routineExt = defineExtension({ name: ROUTINE_WORKER_EXTENSION });
+  const swWorkerExt = defineExtension({ name: SWARM_WORKER_EXTENSION });
+  const swCoordExt = defineExtension({ name: SWARM_COORDINATOR_EXTENSION });
+  const host = {
+    extensions: new Map([
+      ['coding', codingExt],
+      ['swarm', swarmExt],
+      ['fit-images', fitExt],
+      [ROUTINE_WORKER_EXTENSION, routineExt],
+      [SWARM_WORKER_EXTENSION, swWorkerExt],
+      [SWARM_COORDINATOR_EXTENSION, swCoordExt],
+    ]),
+    known: [
+      { id: 'coding', alwaysOn: true },
+      { id: 'swarm', alwaysOn: true },
+    ],
+    userExtensions: undefined,
+    extensionsFor(this: unknown, bot: unknown) {
+      return extensionsFor.call(this as never, bot as never);
+    },
+  };
+  const bot = { id: 'b1', name: 'B1', plugins: {} } as never;
+  const cases: Array<{ taskId: string; expected: string[] }> = [
+    { taskId: 'sched:job1', expected: ['coding', ROUTINE_WORKER_EXTENSION, 'fit-images'] },
+    { taskId: 'sw:sw1:dev', expected: ['coding', SWARM_WORKER_EXTENSION, 'fit-images'] },
+    { taskId: 'swc:sw1', expected: ['coding', SWARM_COORDINATOR_EXTENSION, 'fit-images'] },
+  ];
+  for (const c of cases) {
+    const names = extensionsForThread.call(host as never, bot, { kind: 'task', taskId: c.taskId }).map((e) => e.name);
+    assert.deepEqual(names, c.expected, `${c.taskId} must place role extension before fit-images`);
+  }
+});

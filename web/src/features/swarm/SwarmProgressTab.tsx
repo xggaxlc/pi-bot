@@ -97,9 +97,13 @@ export const SwarmProgressTab: React.FC<{
     (m) => m.state === 'stopped' && Boolean(m.error?.trim()),
   ).length;
   const hasCoordinatorWorkSession = Boolean(swarm.coordinatorWorkConversationId?.trim());
-  const coordinatorStatus = swarm.coordinatorStatus;
+  const rawCoordinatorStatus = swarm.coordinatorStatus;
+  const coordinatorStatus =
+    swarm.status !== 'active' && rawCoordinatorStatus === 'failed'
+      ? 'idle'
+      : rawCoordinatorStatus;
   const coordinatorFailed = coordinatorStatus === 'failed';
-  const coordinatorLastError = swarm.coordinatorLastError?.trim() ?? '';
+  const coordinatorLastError = coordinatorFailed ? (swarm.coordinatorLastError?.trim() ?? '') : '';
   const hasCoordWakes =
     typeof swarm.coordinatorWakeCount === 'number' && Number.isFinite(swarm.coordinatorWakeCount);
   const hasCoordDelivered =
