@@ -140,7 +140,18 @@ export function hasMemberPostedSinceRow(
   return row?.hit === 1;
 }
 
-export const SWARM_LOOP_BREAKER_PREFIX = '[loop-guard]';
+export const SWARM_LOOP_BREAKER_PREFIX = '[loop-guard';
+export const SWARM_PAIR_GUARD_MARKER = '[loop-guard:pair]';
+export const SWARM_PARENT_CHILD_GUARD_MARKER = '[loop-guard:parent-child]';
+export const SWARM_CYCLE_GUARD_MARKER = '[loop-guard:cycle]';
+
+const LEGACY_PAIR_GUARD_RE = /^成员\s+([a-z0-9_-]+)\s+与\s+([a-z0-9_、-]+)\s+已连续互 @/i;
+
+/** 无序精确成员对标记（`MEMBER_NAME_RE` 不含括号/空格/箭头，零碰撞）。 */
+export function formatLoopGuardPairTag(memberA: string, memberB: string): string {
+  const [x, y] = [memberA.trim().toLowerCase(), memberB.trim().toLowerCase()].sort();
+  return `(${x} ↔ ${y})`;
+}
 
 export interface SwarmGuardMessageRow {
   author: string;
@@ -178,22 +189,30 @@ export function countRecentPairwiseExchanges(
   const rows = listRecentSwarmGuardRows(db, swarmId, 64);
   let count = 0;
   let broken = false;
+  const aLower = memberA.trim().toLowerCase();
+  const bLower = memberB.trim().toLowerCase();
+  const pairTag = formatLoopGuardPairTag(aLower, bLower);
   const escapedA = memberA.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const escapedB = memberB.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const mentionARe = new RegExp(`(?<![a-z0-9_-])@${escapedA}(?![a-z0-9_-])`, 'i');
   const mentionBRe = new RegExp(`(?<![a-z0-9_-])@${escapedB}(?![a-z0-9_-])`, 'i');
-  const tokenARe = new RegExp(`(?<![a-z0-9_-])${escapedA}(?![a-z0-9_-])`, 'i');
-  const tokenBRe = new RegExp(`(?<![a-z0-9_-])${escapedB}(?![a-z0-9_-])`, 'i');
   for (const row of rows) {
     const author = row.author;
     if (author === 'coordinator' || author === 'user') break;
     if (author === 'system') {
-      if (
-        (row.body.includes(SWARM_LOOP_BREAKER_PREFIX) || row.body.includes('已连续互 @')) &&
-        tokenARe.test(row.body) &&
-        tokenBRe.test(row.body)
-      ) {
-        return Math.max(count, 64);
+      if (row.body.includes(SWARM_PAIR_GUARD_MARKER) || row.body.includes(SWARM_PARENT_CHILD_GUARD_MARKER)) {
+        if (row.body.includes(pairTag)) return Math.max(count, 64);
+        continue;
+      }
+      if (row.body.includes(SWARM_CYCLE_GUARD_MARKER)) continue;
+      const legacyMatch = LEGACY_PAIR_GUARD_RE.exec(row.body);
+      if (legacyMatch) {
+        const legacyAuthor = legacyMatch[1]!.toLowerCase();
+        const legacyTargets = legacyMatch[2]!.split('、').map((s) => s.trim().toLowerCase());
+        const hitsPair =
+          (legacyAuthor === aLower && legacyTargets.includes(bLower)) ||
+          (legacyAuthor === bLower && legacyTargets.includes(aLower));
+        if (hitsPair) return Math.max(count, 64);
       }
       continue;
     }

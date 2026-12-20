@@ -133,6 +133,8 @@ export class SwarmService {
       listPendingApprovals: deps.listPendingApprovals,
       getLastLiveActivityAt: (conversationIds) => this.activityTracker.getLastActivityAt(conversationIds),
       onDeadlineReached: async (swarmId) => {
+        const fresh = getSwarmRow(deps.db.db, swarmId);
+        if (!fresh || fresh.status !== 'active' || fresh.deadlineAt === undefined || this.now() < fresh.deadlineAt) return;
         await this.router.pauseWithDecisionCard(swarmId, 'deadline');
       },
       notifyCoordinatorStall: (swarmId, body) => this.router.notifyCoordinatorStall(swarmId, body),

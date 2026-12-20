@@ -2434,6 +2434,101 @@ test('Commit 2: tree-aware loop breaker enforces PARENT_CHILD_PING_PONG_LIMIT=10
   assert.deepEqual(afterReset.blockedPeerWakes ?? [], []);
 });
 
+test('Commit 4: loop-guard scopes pair/parent-child/cycle markers, avoids cross-poisoning and numeric names, and dedupes cycle notices', async () => {
+  const {
+    appendSwarmMessageTx,
+    countRecentPairwiseExchanges,
+  } = await import('../src/db/swarms.js');
+  const { PAIR_PING_PONG_LIMIT, PEER_CYCLE_LIMIT } = await import('../src/runtime/swarm/types.js');
+  const {
+    SWARM_CYCLE_GUARD_MARKER,
+    SWARM_PAIR_GUARD_MARKER,
+  } = await import('../src/runtime/swarm/loop-breaker.js');
+  const t = 1_700_050_000_000;
+  const router = new SwarmRouter(
+    { db: botDb, events: new EventBus(), harness: () => makeHarnessFixture().harness, now: () => t },
+    async () => '1400',
+  );
+  const deferredRuntime: Array<() => Promise<void>> = [];
+
+  // P1-1 + P1-2: blocking (a, b) and (a, c) must not block unrelated (x, y), must not poison (b, c),
+  // and must not falsely poison numeric member name '4' from '4 次'.
+  seedSwarm('sw_c4_scope', ['a', 'b', 'c', 'x', 'y', '4'], { maxAutoWakes: 50, maxBoardMessages: 100 }, t);
+  for (let i = 0; i < PAIR_PING_PONG_LIMIT; i += 1) {
+    appendSwarmMessageTx(sql, {
+      swarmId: 'sw_c4_scope',
+      author: i % 2 === 0 ? 'a' : 'b',
+      kind: 'update',
+      mentions: [i % 2 === 0 ? 'b' : 'a'],
+      body: `ab-${i}`,
+      now: t + i,
+    });
+  }
+  const abBlocked = await router.postMessage(
+    { swarmId: 'sw_c4_scope', author: 'a', body: '@b stop', mentions: ['b'] },
+    { deferredRuntime },
+  );
+  assert.deepEqual(abBlocked.blockedPeerWakes, ['b']);
+  const xyAfterAb = await router.postMessage(
+    { swarmId: 'sw_c4_scope', author: 'x', body: '@y unrelated', mentions: ['y'] },
+    { deferredRuntime },
+  );
+  assert.deepEqual(xyAfterAb.blockedPeerWakes ?? [], [], 'pair guard on (a, b) must not black out (x, y)');
+
+  // Numeric member name '4' must never match '4 次' in the pair guard message.
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_c4_scope', '4', 'a'), 0);
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_c4_scope', '4', 'x'), 0);
+
+  // Dual blocked targets emit separate exact pair tags; (b, c) remains unpoisoned.
+  appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c4_scope',
+    author: 'system',
+    kind: 'system',
+    mentions: ['coordinator'],
+    body: `${SWARM_PAIR_GUARD_MARKER} (a ↔ c) 成员 a 与 c 已连续互 @ 4 次，已拦截本次自动唤醒。请 @coordinator 确认是否继续。`,
+    now: t + 20,
+  });
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_c4_scope', 'b', 'c'), 0, '(b, c) must not be cross-poisoned');
+  assert.ok(countRecentPairwiseExchanges(sql, 'sw_c4_scope', 'a', 'c') >= 64);
+  assert.ok(countRecentPairwiseExchanges(sql, 'sw_c4_scope', 'a', 'b') >= 64);
+
+  // Legacy notice only poisons its explicit (author, target) pairs — never (b, c) or '4'.
+  seedSwarm('sw_c4_legacy', ['a', 'b', 'c', '4'], {}, t);
+  appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c4_legacy',
+    author: 'system',
+    kind: 'system',
+    mentions: ['coordinator'],
+    body: '成员 a 与 b、c 已连续互 @ 4 次，已拦截本次自动唤醒。请 @coordinator 确认是否继续。',
+    now: t + 1,
+  });
+  assert.ok(countRecentPairwiseExchanges(sql, 'sw_c4_legacy', 'a', 'b') >= 64);
+  assert.ok(countRecentPairwiseExchanges(sql, 'sw_c4_legacy', 'a', 'c') >= 64);
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_c4_legacy', 'b', 'c'), 0);
+  assert.equal(countRecentPairwiseExchanges(sql, 'sw_c4_legacy', '4', 'a'), 0);
+
+  // P2-2: concurrent cycle blocks emit only one cycle-guard notice until coordinator/user posts.
+  seedSwarm('sw_c4_cyclededup', ['a', 'b', 'c'], { maxAutoWakes: 50, maxBoardMessages: 100 }, t);
+  const ring = [
+    ['a', 'b'],
+    ['b', 'c'],
+    ['c', 'a'],
+  ] as const;
+  for (let i = 0; i < PEER_CYCLE_LIMIT; i += 1) {
+    const [author, target] = ring[i % 3]!;
+    await router.postMessage(
+      { swarmId: 'sw_c4_cyclededup', author, body: `@${target} h${i}`, mentions: [target] },
+      { deferredRuntime },
+    );
+  }
+  await router.postMessage({ swarmId: 'sw_c4_cyclededup', author: 'c', body: '@a trip1', mentions: ['a'] }, { deferredRuntime });
+  await router.postMessage({ swarmId: 'sw_c4_cyclededup', author: 'a', body: '@b trip2', mentions: ['b'] }, { deferredRuntime });
+  const cycleNotices = (sql
+    .prepare("SELECT body FROM swarm_messages WHERE swarm_id = 'sw_c4_cyclededup' AND author = 'system'")
+    .all() as { body: string }[]).filter((r) => r.body.includes(SWARM_CYCLE_GUARD_MARKER));
+  assert.equal(cycleNotices.length, 1, 'multiple cycle blocks before coordinator reply must dedupe to 1 notice');
+});
+
 test('Commit 3: dedicated coordinator receives cold-start kickoff context once on first wake only', async () => {
   const {
     appendSwarmMessageTx,

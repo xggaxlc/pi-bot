@@ -2408,4 +2408,23 @@ test('Commit 3: workDir propagates into addMembers brief without duplication and
   // Paused / closed swarm clears the note.
   await platform.swarms.pauseSwarm(swId, 'user_paused');
   assert.equal(platform.swarms.activeDmAntiSplitBrainNote(dm), '');
+
+  // Commit 4 (P2-2): multiline/NUL/overlong workDir is sanitized and capped at 512 chars; extended deadline is not paused.
+  const { resolveSwarmEnvAndWorkDir } = await import('../src/runtime/swarm/create-swarm-io.js');
+  const sanitized = resolveSwarmEnvAndWorkDir({
+    envId: 'local',
+    explicitWorkDir: `/tmp/dir\nwith\r\0injected/${'x'.repeat(600)}`,
+    bot,
+    store: platform.store,
+  });
+  assert.equal(sanitized.ok, true);
+  if (sanitized.ok) {
+    assert.equal(/[\r\n\0]/.test(sanitized.workDir), false);
+    assert.equal(Array.from(sanitized.workDir).length, 512);
+  }
+  const { extendSwarmDeadline } = await import('../src/db/swarms.js');
+  await platform.swarms.resumeSwarm(swId);
+  extendSwarmDeadline(platform.db.db, swId, Date.now() + 60_000, Date.now());
+  await (platform.swarms.monitor as any).deps.onDeadlineReached(swId);
+  assert.equal(platform.swarms.getSwarm(swId)?.status, 'active', 're-check must skip pausing when deadline was extended');
 });

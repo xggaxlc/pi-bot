@@ -10,7 +10,7 @@ description: Swarm 多成员编排工作流：仅在用户主对话明确要求�
 - **单兵直做**：1–3 个文件、边界集中，几轮内能改完验证。
 - **私有分身（`spawn_subagent`）**：2–4 个独立子任务，不需要成员互相同步或共享消息板。
 - **Swarm**：规模更大的并行分片、多角度审查或开发 + 验证接力，需要成员在共享消息板上用 `@成员名` 协作沉淀结论。
-- **仅用户主对话可 `create`**：收到 `/skill:swarm <任务>` 或明确要求后调用 `swarm({ action: "create", goal })`（原生 Bot 先用 `tool_search` 载入 `swarm` / `swarm_post` / `swarm_read`；ACP Bot 直接可用）。若已有未结束 Swarm，直接沿用。不要自作主张创建。
+- **仅用户主对话可 `create`**：收到 `/skill:swarm <任务>` 或明确要求后调用 `swarm({ action: "create", goal, workDir? })`（原生 Bot 先用 `tool_search` 载入 `swarm` / `swarm_post` / `swarm_read`；ACP Bot 直接可用）。若已有未结束 Swarm，直接沿用。不要自作主张创建。
 - **协调者工作会话（`swc:<swarmId>`）**：后续板面循环在此运行，禁止 `create`、`spawn_subagent`、`cancel_subagent`、`assign_task`、`message_task`、`cancel_task`、`send_message`、定时写入工具、`request_secret`、`share_workspace`、`stop_all_work`；需要拆活一律用 `swarm({ action: "add" })`。`report_to_user` 仅允许 `kind: "decision"`。
 - **成员会话（`sw:`）**：可用 `swarm_post` / `swarm_read` / `swarm_status` 与受控 `swarm`（`status` / `models` / `add` 分裂下级 / `kill` 自己子树）；禁止全局 Swarm 控制与外部委派。
 
