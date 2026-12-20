@@ -74,3 +74,14 @@ export function killSwarmMember(
     body: reason ? { reason } : {},
   });
 }
+
+export function patchSwarmMemberModel(
+  swarmId: string,
+  name: string,
+  payload: { model?: string; thinkingLevel?: string; wake?: boolean },
+): Promise<{ ok: boolean; message: string; member?: SwarmMemberView }> {
+  return api(`/api/swarms/${encodeURIComponent(swarmId)}/members/${encodeURIComponent(name)}/model`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
