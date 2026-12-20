@@ -830,3 +830,226 @@ function allButtonText(node: any): string {
     .flatMap((child: any) => child.children.filter((c: unknown) => typeof c === 'string'))
     .join('');
 }
+
+test('SwarmProgressTab uses shared liveClock minute ticks for active swarms and cleans up on unmount', async () => {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const longTimers: { id: number; delay: number; fn: () => void }[] = [];
+  const clearedIds: number[] = [];
+  let nextId = 900_001;
+  let fakeNow = 1_700_000_020_000;
+
+  Date.now = () => fakeNow;
+  globalThis.setTimeout = ((fn: () => void, delay = 0, ...args: unknown[]) => {
+    if (delay >= 1000) {
+      const id = nextId++;
+      longTimers.push({ id, delay, fn: () => (fn as (...a: unknown[]) => void)(...args) });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: unknown) => {
+    if (typeof id === 'number' && id >= 900_001) {
+      clearedIds.push(id);
+      return;
+    }
+    realClearTimeout(id as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout;
+
+  const readText = (tree: any): string =>
+    tree.root
+      .findAll((n: any) => Array.isArray(n.children))
+      .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+      .join(' ');
+
+  const baseSwarm = {
+    id: 'sw-clock',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'Clock demo',
+    goal: 'Verify liveClock ticks',
+    envId: 'local',
+    repoPath: '',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 1,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 1,
+    createdAt: fakeNow - 20_000,
+    updatedAt: fakeNow - 20_000,
+    memberCounts: { total: 1, working: 1, waiting: 0, stopped: 0, killed: 0 },
+    members: [
+      {
+        swarmId: 'sw-clock',
+        name: 'worker-1',
+        botId: 'b1',
+        conversationId: 'c2',
+        role: 'worker',
+        state: 'working',
+        workspaceMode: 'inherit',
+        workspacePath: '',
+        workspaceBranch: '',
+        baseCommit: '',
+        lastDeliveredSeq: 1,
+        lastReadSeq: 1,
+        wakeCount: 1,
+        error: '',
+        createdAt: fakeNow - 20_000,
+        updatedAt: fakeNow - 20_000,
+      },
+    ],
+  };
+
+  let activeTree: any;
+  let terminalTree: any;
+  try {
+    await renderer.act(async () => {
+      activeTree = renderer.create(h(SwarmProgressTab, { swarm: { ...baseSwarm, status: 'active' } }));
+    });
+    assert.ok(readText(activeTree).includes('20s'), `expected initial 20s, got: ${readText(activeTree)}`);
+    assert.equal(longTimers.length, 1, 'active swarm should arm a single liveClock timer');
+    assert.equal(longTimers[0]!.delay, 40_050, 'should tick on the next minute boundary from createdAt (+50ms buffer)');
+
+    fakeNow += 40_050;
+    await renderer.act(async () => {
+      longTimers[0]!.fn();
+    });
+    assert.ok(readText(activeTree).includes('1m'), `expected updated 1m, got: ${readText(activeTree)}`);
+    assert.equal(longTimers.length, 2, 'liveClock should re-arm the next minute boundary after ticking');
+
+    const latestTimerId = longTimers[longTimers.length - 1]!.id;
+    await renderer.act(async () => {
+      activeTree.unmount();
+    });
+    activeTree = undefined;
+    assert.ok(clearedIds.includes(latestTimerId), 'unmount should unsubscribe and clear the liveClock timer');
+
+    const timersBeforeTerminal = longTimers.length;
+    await renderer.act(async () => {
+      terminalTree = renderer.create(
+        h(SwarmProgressTab, {
+          swarm: { ...baseSwarm, status: 'completed', closedAt: fakeNow },
+        }),
+      );
+    });
+    assert.equal(longTimers.length, timersBeforeTerminal, 'terminal swarm should not arm a liveClock timer');
+    await renderer.act(async () => {
+      terminalTree.unmount();
+    });
+    terminalTree = undefined;
+  } finally {
+    if (activeTree) await renderer.act(async () => activeTree.unmount());
+    if (terminalTree) await renderer.act(async () => terminalTree.unmount());
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});
+
+test('SwarmProgressTab handles slightly future createdAt by falling back to current time for liveClock', async () => {
+  const realNow = Date.now;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const longTimers: { id: number; delay: number; fn: () => void }[] = [];
+  const clearedIds: number[] = [];
+  let nextId = 910_001;
+  let fakeNow = 1_700_000_020_000;
+
+  Date.now = () => fakeNow;
+  globalThis.setTimeout = ((fn: () => void, delay = 0, ...args: unknown[]) => {
+    if (delay >= 1000) {
+      const id = nextId++;
+      longTimers.push({ id, delay, fn: () => (fn as (...a: unknown[]) => void)(...args) });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    }
+    return realSetTimeout(fn, delay, ...args);
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id: unknown) => {
+    if (typeof id === 'number' && id >= 910_001) {
+      clearedIds.push(id);
+      return;
+    }
+    realClearTimeout(id as ReturnType<typeof setTimeout>);
+  }) as typeof clearTimeout;
+
+  const readText = (tree: any): string =>
+    tree.root
+      .findAll((n: any) => Array.isArray(n.children))
+      .flatMap((n: any) => n.children.filter((c: unknown) => typeof c === 'string'))
+      .join(' ');
+
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(SwarmProgressTab, {
+          swarm: {
+            id: 'sw-skew',
+            botId: 'b1',
+            coordinatorConversationId: 'c1',
+            title: 'Skew demo',
+            goal: 'Verify skew fallback',
+            envId: 'local',
+            repoPath: '',
+            status: 'active',
+            pauseReason: '',
+            maxMembers: 8,
+            maxConcurrent: 4,
+            maxBoardMessages: 240,
+            botMessageCount: 1,
+            maxAutoWakes: 80,
+            autoWakeCount: 0,
+            boardSeq: 1,
+            createdAt: fakeNow + 2_000,
+            updatedAt: fakeNow + 2_000,
+            memberCounts: { total: 1, working: 1, waiting: 0, stopped: 0, killed: 0 },
+            members: [
+              {
+                swarmId: 'sw-skew',
+                name: 'worker-1',
+                botId: 'b1',
+                conversationId: 'c2',
+                role: 'worker',
+                state: 'working',
+                workspaceMode: 'inherit',
+                workspacePath: '',
+                workspaceBranch: '',
+                baseCommit: '',
+                lastDeliveredSeq: 1,
+                lastReadSeq: 1,
+                wakeCount: 1,
+                error: '',
+                createdAt: fakeNow + 2_000,
+                updatedAt: fakeNow + 2_000,
+              },
+            ],
+          },
+        }),
+      );
+    });
+    assert.ok(readText(tree).includes('0s'), `expected initial 0s, got: ${readText(tree)}`);
+    assert.equal(longTimers.length, 1, 'future createdAt should still arm a fallback liveClock timer');
+    assert.equal(longTimers[0]!.delay, 60_050);
+
+    fakeNow += 60_050;
+    await renderer.act(async () => {
+      longTimers[0]!.fn();
+    });
+    assert.ok(readText(tree).includes('58s'), `expected updated 58s, got: ${readText(tree)}`);
+    const latestTimerId = longTimers[longTimers.length - 1]!.id;
+    await renderer.act(async () => {
+      tree.unmount();
+    });
+    tree = undefined;
+    assert.ok(clearedIds.includes(latestTimerId));
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    Date.now = realNow;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
+});

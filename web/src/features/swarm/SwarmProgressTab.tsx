@@ -4,6 +4,7 @@ import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import {
   extractCloseSummary,
   formatShortClock,
@@ -40,10 +41,14 @@ export const SwarmProgressTab: React.FC<{
   const terminal = isSwarmTerminal(swarm.status);
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
-    if (terminal || typeof window === 'undefined') return;
-    const timer = window.setInterval(() => setNowTick(Date.now()), 15_000);
-    return () => window.clearInterval(timer);
-  }, [terminal]);
+    if (terminal) return;
+    const now = Date.now();
+    setNowTick(now);
+    if (!Number.isFinite(swarm.createdAt) || swarm.createdAt <= 0) return;
+    // Fall back to `now` when createdAt is slightly ahead of client clock so elapsed still refreshes.
+    const start = swarm.createdAt <= now ? swarm.createdAt : now;
+    return subscribeElapsedMinuteTick(start, () => setNowTick(Date.now()));
+  }, [terminal, swarm.createdAt]);
   const overviewSummary = swarm.overview?.summary?.trim() ?? '';
   const overviewGroups = swarm.overview?.groups ?? [];
   const closeSummary = useMemo(() => extractCloseSummary(swarm, messages), [swarm, messages]);
