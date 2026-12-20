@@ -408,6 +408,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     ),
     // Swarm 成员中止（暂停 / 收口 / 终止成员 / stop_all）：连队列里尚未开跑的旧唤醒一起清掉，避免中止后又跑残留 wake。
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId, { clearQueue: true }),
+    deliverAcpReceipt: (input) => conversations.deliverAcpReceipt(input),
     subscribe: host.subscribe,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),

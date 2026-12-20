@@ -204,6 +204,8 @@ export const zhHansSwarm = {
   'swarm.notice.closedCancelled': 'Swarm「{title}」已取消',
   'swarm.notice.closedDefault': 'Swarm「{title}」已收口',
   'swarm.notice.coordinatorFailed': 'Swarm「{title}」协调者唤醒失败',
+  'swarm.notice.stalled': 'Swarm「{title}」疑似停滞',
+  'swarm.action.retryCoordinator': '重试唤醒',
   'swarm.notice.viewConclusion': '查看结论',
   'swarm.notice.viewSwarm': '查看 Swarm',
   'swarm.notice.closeAction': '收口',

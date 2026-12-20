@@ -173,7 +173,7 @@ export const SwarmBoardTab: React.FC<{
       clearPendingBoardLocate();
       return;
     }
-    if (!loadedInitial && messages.length === 0) return;
+    if (!loadedInitial) return;
     handleLocateInChat(pendingBoardLocate.seq);
     clearPendingBoardLocate();
   }, [pendingBoardLocate, swarm.id, loadedInitial, handleLocateInChat]);

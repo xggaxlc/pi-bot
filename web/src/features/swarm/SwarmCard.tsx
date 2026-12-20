@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, Network, Pause, Play, ArrowUpRight } from 'lucide-react';
 import type { SwarmStatus, SwarmView, ThreadEntry } from '../../types';
-import { pauseSwarm, resumeSwarm } from '../../lib/api/swarms';
+import { pauseSwarm, resumeSwarm, retrySwarmCoordinator } from '../../lib/api/swarms';
 import { fetchSwarmDetail, openSwarmDrawer, useSwarmSelector } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 
@@ -146,14 +146,33 @@ export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {
           {live?.status === 'active' && live.coordinatorStatus === 'failed' && (
             <div
               data-testid="swarm-card-coordinator-error"
-              className="mt-1.5 flex items-start gap-1.5 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
             >
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-                {live.coordinatorLastError?.trim()
-                  ? t('swarm.coordinator.lastError', { error: live.coordinatorLastError.trim() })
-                  : t('swarm.coordinator.status.failed')}
-              </span>
+              <div className="flex items-start gap-1.5 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                  {live.coordinatorLastError?.trim()
+                    ? t('swarm.coordinator.lastError', { error: live.coordinatorLastError.trim() })
+                    : t('swarm.coordinator.status.failed')}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="swarm-card-retry-coordinator-btn"
+                disabled={busy}
+                onClick={() => {
+                  if (busy) return;
+                  setBusy(true);
+                  setActionError('');
+                  void retrySwarmCoordinator(live.id)
+                    .then(() => fetchSwarmDetail(live.id))
+                    .catch((err) => setActionError(err instanceof Error ? err.message : String(err)))
+                    .finally(() => setBusy(false));
+                }}
+                className="inline-flex items-center px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-[10.5px] font-medium whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {t('swarm.action.retryCoordinator')}
+              </button>
             </div>
           )}
 

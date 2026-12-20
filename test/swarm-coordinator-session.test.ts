@@ -1593,3 +1593,183 @@ test('P1-1: 5 newly blocked coordinator tool families + skill_promote refused in
     assert.equal((res.output[0] as any).text, SWARM_SKILL_PROMOTE_REFUSAL);
   }
 });
+
+test('Followup Commit 2: deliverSwarmDmNotice wakes native/ACP DM on swc close, falls back on submit error, and skips wake on manual UI close', async () => {
+  const { deliverSwarmDmNotice } = await import('../src/runtime/swarm/dm-receipt.js');
+  const { closeSwarmControl } = await import('../src/runtime/swarm/service-close.js');
+  const { SwarmRouter } = await import('../src/runtime/swarm/router.js');
+  const { SwarmStallMonitor } = await import('../src/runtime/swarm/monitor.js');
+  const { EventBus } = await import('../src/runtime/events.js');
+  const { setSwarmCoordinatorWorkConversation } = await import('../src/db/swarms.js');
+
+  const submitted: Array<Record<string, unknown>> = [];
+  const acpReceipts: Array<Record<string, unknown>> = [];
+  let failInput = false;
+  let existingSubmission = false;
+
+  const makeFakeHarness = () => ({
+    async conversation() {
+      return {
+        async submit(payload: Record<string, unknown>) {
+          if (payload.type === 'input' && failInput) throw new Error('no model configured');
+          submitted.push(payload);
+          return { id: submitted.length };
+        },
+      };
+    },
+    async commit(fn: any) {
+      return await fn({
+        submissionByRequest: async () => (existingSubmission ? { entry: 99 } : undefined),
+      });
+    },
+  });
+
+  // 1) Native close from swc: (excludeMember: 'coordinator') submits type: 'input' followUp wake.
+  const nativeBot = platform.store.createBot({ name: 'CloseReceiptNative', model });
+  const nativeDm = String((await platform.ensureDmThread(nativeBot.id)).id);
+  const c1 = await platform.swarms.createSwarm({
+    botId: nativeBot.id,
+    conversationId: nativeDm,
+    title: 'NativeReceipt',
+    goal: 'wake main bot',
+    skipKickoff: true,
+  });
+  assert.equal(c1.ok, true);
+  if (!c1.ok) return;
+  setSwarmCoordinatorWorkConversation(platform.db.db, c1.swarm.id, `swc:${c1.swarm.id}`, Date.now());
+  const depsNative = {
+    db: platform.db,
+    store: platform.store,
+    events: new EventBus(),
+    harness: () => makeFakeHarness() as any,
+    threads: () => platform.threadService,
+    deliverAcpReceipt: async (inp: any) => { acpReceipts.push(inp); },
+  };
+  const router1 = new SwarmRouter(
+    { db: platform.db, events: depsNative.events, harness: depsNative.harness },
+    async () => '1',
+  );
+  const mon1 = new SwarmStallMonitor({ db: platform.db, notifyCoordinatorStall: async () => {} });
+  await closeSwarmControl(
+    { deps: depsNative, router: router1, monitor: mon1, now: () => Date.now() },
+    { swarmId: c1.swarm.id, outcome: 'completed', summary: 'all done', excludeMember: 'coordinator' },
+  );
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]!.type, 'input');
+  assert.equal(submitted[0]!.whenBusy, 'followUp');
+  assert.match(String(submitted[0]!.content), /<event kind="swarm_closed"/);
+  assert.match(String(submitted[0]!.content), /all done/);
+  assert.equal(acpReceipts.length, 0);
+
+  // 2) Manual UI close (no excludeMember) and explicit wakeDm: false stay write-only (no DM wake).
+  submitted.length = 0;
+  const c2 = await platform.swarms.createSwarm({
+    botId: nativeBot.id,
+    conversationId: nativeDm,
+    title: 'ManualClose',
+    goal: 'no wake',
+    skipKickoff: true,
+  });
+  assert.equal(c2.ok, true);
+  if (!c2.ok) return;
+  setSwarmCoordinatorWorkConversation(platform.db.db, c2.swarm.id, `swc:${c2.swarm.id}`, Date.now());
+  await closeSwarmControl(
+    { deps: depsNative, router: router1, monitor: mon1, now: () => Date.now() },
+    { swarmId: c2.swarm.id, outcome: 'cancelled', summary: 'manual stop' },
+  );
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]!.type, 'write');
+
+  submitted.length = 0;
+  const c2b = await platform.swarms.createSwarm({
+    botId: nativeBot.id,
+    conversationId: nativeDm,
+    title: 'ExplicitNoWake',
+    goal: 'explicit wakeDm false',
+    skipKickoff: true,
+  });
+  assert.equal(c2b.ok, true);
+  if (!c2b.ok) return;
+  setSwarmCoordinatorWorkConversation(platform.db.db, c2b.swarm.id, `swc:${c2b.swarm.id}`, Date.now());
+  await closeSwarmControl(
+    { deps: depsNative, router: router1, monitor: mon1, now: () => Date.now() },
+    { swarmId: c2b.swarm.id, outcome: 'completed', summary: 'dm closed', excludeMember: 'coordinator', wakeDm: false },
+  );
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]!.type, 'write');
+
+  // 2c) runSwarmManagementTool keeps excludeMember='coordinator' for both DM and swc: self-close,
+  //     and forwards wakeDm=false from DM vs wakeDm=true from swc:.
+  const recordedCloseArgs: Array<Record<string, unknown>> = [];
+  const fakeSwarmsForTool = {
+    getActiveSwarm: () => ({ id: 'sw_tool_close', botId: nativeBot.id, title: 'ToolClose', status: 'active' }),
+    closeSwarm: async (inp: Record<string, unknown>) => {
+      recordedCloseArgs.push(inp);
+      return { ok: true, message: 'closed' };
+    },
+  } as any;
+  await runSwarmManagementTool(
+    fakeSwarmsForTool,
+    { botId: nativeBot.id, conversationId: nativeDm, fromCoordinatorSession: false },
+    { action: 'close', outcome: 'completed', summary: 'from dm' },
+  );
+  await runSwarmManagementTool(
+    fakeSwarmsForTool,
+    { botId: nativeBot.id, conversationId: `swc:sw_tool_close`, fromCoordinatorSession: true },
+    { action: 'close', outcome: 'completed', summary: 'from swc' },
+  );
+  assert.equal(recordedCloseArgs.length, 2);
+  assert.equal(recordedCloseArgs[0]!.excludeMember, 'coordinator');
+  assert.equal(recordedCloseArgs[0]!.wakeDm, false);
+  assert.equal(recordedCloseArgs[1]!.excludeMember, 'coordinator');
+  assert.equal(recordedCloseArgs[1]!.wakeDm, true);
+
+  // 3) Native submit('input') failure falls back cleanly to type: 'write'.
+  submitted.length = 0;
+  failInput = true;
+  await deliverSwarmDmNotice({
+    deps: depsNative,
+    botId: nativeBot.id,
+    dmConversationId: nativeDm,
+    text: 'fallback note',
+    at: Date.now(),
+    requestId: 'swarm:fb:closed-notice',
+    wakePrompt: 'wake me',
+    swarmNotice: { swarmId: 'sw_fb', event: 'closed', outcome: 'completed' },
+  });
+  failInput = false;
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]!.type, 'write');
+
+  // 4) ACP bot writes app.note once and triggers deliverAcpReceipt only when not already written.
+  submitted.length = 0;
+  const acpBot = platform.store.createBot({ name: 'CloseReceiptAcp', acpAgentId: 'codex' });
+  const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
+  await deliverSwarmDmNotice({
+    deps: depsNative,
+    botId: acpBot.id,
+    dmConversationId: acpDm,
+    text: 'acp closed',
+    at: Date.now(),
+    requestId: 'swarm:acp1:closed-notice',
+    wakePrompt: 'acp summary prompt',
+    swarmNotice: { swarmId: 'sw_acp1', event: 'closed', outcome: 'completed' },
+  });
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0]!.type, 'write');
+  assert.equal(acpReceipts.length, 1);
+  assert.equal(acpReceipts[0]!.modelPrompt, 'acp summary prompt');
+
+  existingSubmission = true;
+  await deliverSwarmDmNotice({
+    deps: depsNative,
+    botId: acpBot.id,
+    dmConversationId: acpDm,
+    text: 'acp closed dup',
+    at: Date.now(),
+    requestId: 'swarm:acp1:closed-notice',
+    wakePrompt: 'acp summary prompt',
+    swarmNotice: { swarmId: 'sw_acp1', event: 'closed', outcome: 'completed' },
+  });
+  assert.equal(acpReceipts.length, 1, 'idempotent ACP receipt must not enqueue twice');
+});

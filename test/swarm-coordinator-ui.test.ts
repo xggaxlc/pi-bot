@@ -1204,3 +1204,110 @@ test('ChatAreaModals reset dialog lets user choose pause vs cancel when Swarm is
     hTree.unmount();
   }
 });
+
+test('Followup Commit 2: stalled notice, coordinator_failed/stalled retry buttons, SwarmCard retry, and SwarmCoordinatorStrip retry', async () => {
+  const retryUrls: string[] = [];
+  const activeFailedSwarm = makeSwarm({
+    id: 'sw-retry-ui',
+    status: 'active',
+    coordinatorWorkConversationId: 'swc:sw-retry-ui',
+    coordinatorStatus: 'failed',
+    coordinatorLastError: 'model timeout',
+    coordinatorWakeCount: 3,
+    coordinatorLastDeliveredSeq: 12,
+  });
+  swarmStore.resetSwarmStoreForTest();
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/coordinator/retry') && init?.method === 'POST') {
+      retryUrls.push(url);
+      return new Response(JSON.stringify({ ok: true, message: 'ok', swarm: activeFailedSwarm }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify(activeFailedSwarm), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmDetail('sw-retry-ui');
+
+  // 1) SwarmNoticeRow stalled notice renders warning + Retry wake button when active.
+  const stalledTree = renderElement(
+    h(SwarmNoticeRow, {
+      entry: {
+        id: '91',
+        seq: 91,
+        role: 'note',
+        text: 'stalled fallback',
+        ts: Date.now(),
+        swarmNotice: {
+          swarmId: 'sw-retry-ui',
+          event: 'stalled',
+          summary: '已连续约 30 分钟无真实进展',
+          hasWorkSession: true,
+        },
+      },
+    }),
+  );
+  try {
+    assert.ok(stalledTree.json().includes('疑似停滞'));
+    assert.ok(stalledTree.json().includes('已连续约 30 分钟无真实进展'));
+    const retryBtn = stalledTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-notice-retry-btn');
+    await renderer.act(async () => {
+      retryBtn.props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    assert.ok(retryUrls.some((u) => u.includes('/api/swarms/sw-retry-ui/coordinator/retry')));
+  } finally {
+    stalledTree.unmount();
+  }
+
+  // 2) SwarmCard failed banner renders Retry wake button when active.
+  const cardTree = renderElement(
+    h(SwarmCard, {
+      entry: {
+        id: '92',
+        seq: 92,
+        role: 'swarm-card',
+        text: '',
+        ts: Date.now(),
+        swarmCard: { swarmId: 'sw-retry-ui', botId: 'bot-1', title: 'Retry', goal: 'retry', at: Date.now() },
+      },
+    }),
+  );
+  try {
+    const btn = cardTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-retry-coordinator-btn');
+    assert.ok(btn);
+    await renderer.act(async () => {
+      btn.props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    assert.equal(retryUrls.length >= 2, true);
+  } finally {
+    cardTree.unmount();
+  }
+
+  // 3) SwarmCoordinatorStrip renders Retry wake button only when active + failed + onRetry provided.
+  let stripRetried = 0;
+  const stripTree = renderElement(
+    h(SwarmCoordinatorStrip, {
+      coordinator: activeFailedSwarm,
+      variant: 'strip',
+      onOpenTranscript: () => {},
+      onRetry: () => {
+        stripRetried += 1;
+      },
+    }),
+  );
+  try {
+    const stripBtn = stripTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-coordinator-retry-btn');
+    renderer.act(() => stripBtn.props.onClick());
+    assert.equal(stripRetried, 1);
+  } finally {
+    stripTree.unmount();
+  }
+  swarmStore.resetSwarmStoreForTest();
+});

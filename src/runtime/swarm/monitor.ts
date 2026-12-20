@@ -1,6 +1,7 @@
 import type { BotDb } from '../../db.js';
 import {
   getLastSwarmMessageRow,
+  getSwarmCoordinatorWakeSummary,
   listRunningSwarmWakes,
   listSwarmMemberRows,
   listSwarmRows,
@@ -20,18 +21,28 @@ export interface SwarmStallMonitorDeps {
   readonly getLastLiveActivityAt?: (conversationIds: string[]) => number;
   readonly onDeadlineReached?: (swarmId: string) => Promise<void>;
   readonly notifyCoordinatorStall: (swarmId: string, body: string) => Promise<void>;
+  readonly escalateStallToDm?: (swarmId: string, summary: string, activityAt: number) => Promise<void>;
   readonly now?: () => number;
   readonly stallTimeoutMs?: number;
   readonly checkIntervalMs?: number;
 }
 
+interface StallEpisodeState {
+  activityAt: number;
+  tier: 1 | 2;
+  firstNotifiedAt: number;
+  lastNotifiedAt: number;
+}
+
 /**
- * P2 服务端轻量停滞巡检：仅在活跃 Swarm 长时间无板面进展且存在运行中成员 / 待审批卡 / 静默未收口时
- * 向协调者发一次系统提醒（按 (swarmId, lastActivityAt) 去重，不反复骚扰，暂停或结束后自动停止）。
+ * 服务端两级停滞巡检：
+ * - 一级（满 1 个阈值无进展）：仅在消息板发提醒并唤醒协调者（swc:）尝试自救；
+ * - 二级（再满 1 个阈值仍无真实进展，或协调者处于 failed 且满阈值未恢复）：升级通知主对话并唤醒主 Bot 提醒用户。
+ * 有任何真实进展或调用 `clearSwarm`（暂停/恢复/重试/收口）时自动重置。
  */
 export class SwarmStallMonitor {
   private timer: ReturnType<typeof setInterval> | undefined;
-  private readonly lastNotifiedActivity = new Map<string, number>();
+  private readonly stallState = new Map<string, StallEpisodeState>();
   private checking = false;
 
   constructor(private readonly deps: SwarmStallMonitorDeps) {}
@@ -60,7 +71,7 @@ export class SwarmStallMonitor {
   }
 
   clearSwarm(swarmId: string): void {
-    this.lastNotifiedActivity.delete(swarmId);
+    this.stallState.delete(swarmId);
   }
 
   async checkStalls(): Promise<string[]> {
@@ -74,19 +85,20 @@ export class SwarmStallMonitor {
         (swarm) => !this.deps.hasBot || this.deps.hasBot(swarm.botId),
       );
       const activeIds = new Set(activeSwarms.map((s) => s.id));
-      for (const id of this.lastNotifiedActivity.keys()) {
-        if (!activeIds.has(id)) this.lastNotifiedActivity.delete(id);
+      for (const id of this.stallState.keys()) {
+        if (!activeIds.has(id)) this.stallState.delete(id);
       }
 
       for (const swarm of activeSwarms) {
         if (swarm.deadlineAt !== undefined && at >= swarm.deadlineAt && this.deps.onDeadlineReached) {
-          this.lastNotifiedActivity.delete(swarm.id);
+          this.stallState.delete(swarm.id);
           await this.deps.onDeadlineReached(swarm.id);
           continue;
         }
         const members = listSwarmMemberRows(this.deps.db.db, swarm.id).filter((m) => m.state !== 'killed');
         const lastMsg = getLastSwarmMessageRow(this.deps.db.db, swarm.id);
-        if (lastMsg?.author === 'system' && lastMsg.body.startsWith('停滞巡检提醒：')) continue;
+        const lastMsgIsStallNotice =
+          lastMsg?.author === 'system' && lastMsg.body.startsWith('停滞巡检提醒：');
         const runningWakes = listRunningSwarmWakes(this.deps.db.db, swarm.id);
         const latestWakeStart = runningWakes.reduce(
           (max, w) => Math.max(max, w.startedAt ?? w.createdAt ?? 0),
@@ -99,27 +111,65 @@ export class SwarmStallMonitor {
           ? this.deps.getLastLiveActivityAt(trackedConversationIds)
           : 0;
         const lastActivityAt = Math.max(swarm.updatedAt, lastMsg?.createdAt ?? 0, latestWakeStart, liveActivityAt);
-        if (at - lastActivityAt < threshold) continue;
-        if (this.lastNotifiedActivity.get(swarm.id) === lastActivityAt) continue;
+        const realProgressActivityAt = lastMsgIsStallNotice
+          ? Math.max(latestWakeStart, liveActivityAt)
+          : lastActivityAt;
 
-        const workingMembers = members.filter((m) => m.state === 'working').map((m) => m.name);
-        const pendingApprovals = this.deps.listPendingApprovals
-          ? this.deps.listPendingApprovals(trackedConversationIds)
-          : [];
-        const mins = Math.max(1, Math.floor((at - lastActivityAt) / 60_000));
-        const details: string[] = [];
-        if (pendingApprovals.length > 0) {
-          details.push(`有 ${pendingApprovals.length} 条成员待审批请求尚未处理`);
+        const existing = this.stallState.get(swarm.id);
+        if (existing) {
+          // 自己发的一级停滞通知也会推进 lastMsg.createdAt / updatedAt：仅把非停滞消息或新唤醒/实时活动视为真实进展。
+          const madeRealProgress = lastMsgIsStallNotice
+            ? realProgressActivityAt > existing.lastNotifiedAt
+            : lastActivityAt > existing.activityAt;
+          if (madeRealProgress) {
+            this.stallState.delete(swarm.id);
+          } else {
+            if (existing.tier === 2) continue;
+            if (!this.deps.escalateStallToDm) continue;
+            if (at - existing.firstNotifiedAt < threshold) continue;
+            const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, existing.activityAt, true);
+            this.stallState.set(swarm.id, { ...existing, tier: 2, lastNotifiedAt: at });
+            await this.deps.escalateStallToDm(swarm.id, summary, existing.activityAt);
+            notified.push(swarm.id);
+            continue;
+          }
         }
-        if (members.length === 0) {
-          details.push('当前无存活成员但 Swarm 尚未收口');
-        } else if (workingMembers.length > 0) {
-          details.push(`成员仍在执行中：${workingMembers.join('、')}`);
-        } else {
-          details.push('当前无运行中成员但 Swarm 尚未收口');
+
+        const coordSummary = getSwarmCoordinatorWakeSummary(this.deps.db.db, swarm.id);
+        if (at - lastActivityAt < threshold) continue;
+
+        if (coordSummary.status === 'failed' && this.deps.escalateStallToDm) {
+          const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, true, coordSummary.lastError);
+          this.stallState.set(swarm.id, { activityAt: lastActivityAt, tier: 2, firstNotifiedAt: at, lastNotifiedAt: at });
+          await this.deps.escalateStallToDm(swarm.id, summary, lastActivityAt);
+          notified.push(swarm.id);
+          continue;
         }
-        const body = `停滞巡检提醒：该 Swarm 已连续约 ${mins} 分钟无新进展（${details.join('；')}）。请检查消息板、成员状态或审批列表，决定继续推进、暂停还是收口。`;
-        this.lastNotifiedActivity.set(swarm.id, lastActivityAt);
+
+        if (lastMsgIsStallNotice) {
+          // 进程重启后内存中无 tier 1 状态但板面末尾已是停滞提醒：补记 tier 1，再静默满阈值即升级到主对话。
+          this.stallState.set(swarm.id, {
+            activityAt: lastActivityAt,
+            tier: 1,
+            firstNotifiedAt: lastMsg!.createdAt,
+            lastNotifiedAt: Math.max(lastMsg!.createdAt, realProgressActivityAt),
+          });
+          if (this.deps.escalateStallToDm) {
+            const summary = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, true);
+            this.stallState.set(swarm.id, {
+              activityAt: lastActivityAt,
+              tier: 2,
+              firstNotifiedAt: lastMsg!.createdAt,
+              lastNotifiedAt: at,
+            });
+            await this.deps.escalateStallToDm(swarm.id, summary, lastActivityAt);
+            notified.push(swarm.id);
+          }
+          continue;
+        }
+
+        const body = this.buildStallSummary(swarm.id, members, trackedConversationIds, at, lastActivityAt, false);
+        this.stallState.set(swarm.id, { activityAt: lastActivityAt, tier: 1, firstNotifiedAt: at, lastNotifiedAt: at });
         await this.deps.notifyCoordinatorStall(swarm.id, body);
         notified.push(swarm.id);
       }
@@ -129,5 +179,39 @@ export class SwarmStallMonitor {
       this.checking = false;
     }
     return notified;
+  }
+
+  private buildStallSummary(
+    swarmId: string,
+    members: ReadonlyArray<{ name: string; state: string }>,
+    trackedConversationIds: string[],
+    at: number,
+    sinceAt: number,
+    escalated: boolean,
+    coordinatorError?: string,
+  ): string {
+    const workingMembers = members.filter((m) => m.state === 'working').map((m) => m.name);
+    const pendingApprovals = this.deps.listPendingApprovals
+      ? this.deps.listPendingApprovals(trackedConversationIds)
+      : [];
+    const mins = Math.max(1, Math.floor((at - sinceAt) / 60_000));
+    const details: string[] = [];
+    if (coordinatorError?.trim()) {
+      details.push(`协调者最近唤醒失败：${coordinatorError.trim()}`);
+    }
+    if (pendingApprovals.length > 0) {
+      details.push(`有 ${pendingApprovals.length} 条成员待审批请求尚未处理`);
+    }
+    if (members.length === 0) {
+      details.push('当前无存活成员但 Swarm 尚未收口');
+    } else if (workingMembers.length > 0) {
+      details.push(`成员仍在执行中：${workingMembers.join('、')}`);
+    } else {
+      details.push('当前无运行中成员但 Swarm 尚未收口');
+    }
+    if (escalated) {
+      return `Swarm 已连续约 ${mins} 分钟无真实进展且未恢复（${details.join('；')}）。可点击「重试唤醒」恢复协调者、处理审批或暂停/取消。`;
+    }
+    return `停滞巡检提醒：该 Swarm 已连续约 ${mins} 分钟无新进展（${details.join('；')}）。请检查消息板、成员状态或审批列表，决定继续推进、暂停还是收口。`;
   }
 }

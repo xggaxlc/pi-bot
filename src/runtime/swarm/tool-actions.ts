@@ -323,6 +323,7 @@ export async function runSwarmManagementTool(
       outcome: args.outcome === 'cancelled' ? 'cancelled' : 'completed',
       summary: typeof args.summary === 'string' ? args.summary : undefined,
       excludeMember: 'coordinator',
+      wakeDm: Boolean(actor.fromCoordinatorSession),
     });
     return res.ok ? { text: res.message } : errorResult(res.message);
   }

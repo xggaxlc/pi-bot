@@ -266,7 +266,7 @@ function parseSwarmNotice(raw: unknown): SwarmNoticeEntryData | undefined {
   const o = raw as Record<string, unknown>;
   const swarmId = typeof o.swarmId === 'string' ? o.swarmId.trim() : '';
   const event = o.event;
-  if (!swarmId || (event !== 'paused' && event !== 'closed' && event !== 'coordinator_failed')) return undefined;
+  if (!swarmId || (event !== 'paused' && event !== 'closed' && event !== 'coordinator_failed' && event !== 'stalled')) return undefined;
   const outcome = o.outcome === 'completed' || o.outcome === 'cancelled' ? o.outcome : undefined;
   const pauseReason = typeof o.pauseReason === 'string' && o.pauseReason.trim() ? o.pauseReason : undefined;
   const summary = typeof o.summary === 'string' && o.summary.trim() ? o.summary : undefined;

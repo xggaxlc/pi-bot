@@ -64,6 +64,12 @@ export function closeSwarm(
   return api(`/api/swarms/${encodeURIComponent(swarmId)}/close`, { method: 'POST', body: payload });
 }
 
+export function retrySwarmCoordinator(
+  swarmId: string,
+): Promise<{ ok: boolean; message: string; swarm?: SwarmView }> {
+  return api(`/api/swarms/${encodeURIComponent(swarmId)}/coordinator/retry`, { method: 'POST', body: {} });
+}
+
 export function killSwarmMember(
   swarmId: string,
   name: string,

@@ -27,7 +27,7 @@ import type {
   SwarmMessageView,
   ThinkingLevel,
 } from '../../types';
-import { killSwarmMember, patchSwarmMemberModel } from '../../lib/api/swarms';
+import { killSwarmMember, patchSwarmMemberModel, retrySwarmCoordinator } from '../../lib/api/swarms';
 import { formatAcpPlatformLabel } from '../../lib/acpLabel';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { fetchSwarmDetail, openCoordinatorTranscript, useSwarmSelector } from '../../store/swarmStore';
@@ -176,6 +176,7 @@ export const SwarmMembersTab: React.FC<{
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const hasOlder = useSwarmSelector((state) => state.hasOlderBySwarm[swarm.id] === true);
   const [busyMember, setBusyMember] = useState<string | null>(null);
+  const [retryingCoordinator, setRetryingCoordinator] = useState(false);
   const [error, setError] = useState('');
   const [viewingMemberName, setViewingMemberName] = useState<string | null>(null);
   const [expandedErrors, setExpandedErrors] = useState<Record<string, boolean>>({});
@@ -234,6 +235,20 @@ export const SwarmMembersTab: React.FC<{
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyMember(null);
+    }
+  };
+
+  const handleRetryCoordinator = async () => {
+    if (retryingCoordinator) return;
+    setRetryingCoordinator(true);
+    setError('');
+    try {
+      await retrySwarmCoordinator(swarm.id);
+      await fetchSwarmDetail(swarm.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetryingCoordinator(false);
     }
   };
 
@@ -546,6 +561,8 @@ export const SwarmMembersTab: React.FC<{
             coordinator={swarm}
             variant="strip"
             onOpenTranscript={() => openCoordinatorTranscript(swarm.id)}
+            onRetry={() => void handleRetryCoordinator()}
+            retrying={retryingCoordinator}
           />
           <p className="text-[12px] text-[var(--text-muted)] text-center py-8">{t('swarm.members.empty')}</p>
         </div>
@@ -607,6 +624,8 @@ export const SwarmMembersTab: React.FC<{
               onSelectModel={isSwarmMutable && availableModels.length > 0 ? handleSelectMemberModel : undefined}
               coordinator={swarm}
               onOpenCoordinatorTranscript={() => openCoordinatorTranscript(swarm.id)}
+              onRetryCoordinator={() => void handleRetryCoordinator()}
+              retryingCoordinator={retryingCoordinator}
             />
           ) : (
             <div className="space-y-3">
@@ -614,6 +633,8 @@ export const SwarmMembersTab: React.FC<{
                 coordinator={swarm}
                 variant="strip"
                 onOpenTranscript={() => openCoordinatorTranscript(swarm.id)}
+                onRetry={() => void handleRetryCoordinator()}
+                retrying={retryingCoordinator}
               />
               {groupedSections.map((section) => {
             const isKilledGroup = section.key === 'killed' || section.key === 'killed_terminal';

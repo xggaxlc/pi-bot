@@ -265,3 +265,162 @@ test('Commit 1: SwarmStallMonitor enforces deadlineAt, checks coordinator work a
     monitor.stop();
   });
 });
+
+test('Followup Commit 2: two-tier stall escalation posts Tier 1 board reminder, escalates Tier 2 to DM after another window, resets on real progress, and escalates failed coordinator', async () => {
+  await withTempDb(async (db) => {
+    let clock = 5_000_000;
+    const tier1: Array<{ swarmId: string; body: string }> = [];
+    const tier2: Array<{ swarmId: string; summary: string; activityAt: number }> = [];
+
+    insertSwarm(db.db, {
+      id: 'sw_two_tier',
+      botId: 'bot-a',
+      coordinatorConversationId: '50',
+      title: 'TwoTier',
+      goal: 'escalate stalled swarm',
+      now: clock,
+    });
+    insertSwarmMemberRow(db.db, {
+      swarmId: 'sw_two_tier',
+      name: 'dev',
+      botId: 'bot-a',
+      conversationId: '51',
+      role: 'worker',
+      state: 'working',
+      now: clock,
+    });
+
+    const monitor = new SwarmStallMonitor({
+      db,
+      now: () => clock,
+      stallTimeoutMs: 10_000,
+      notifyCoordinatorStall: async (swarmId, body) => {
+        tier1.push({ swarmId, body });
+        appendSwarmMessageTx(db.db, {
+          swarmId,
+          author: 'system',
+          kind: 'system',
+          mentions: ['coordinator'],
+          body,
+          now: clock,
+        });
+      },
+      escalateStallToDm: async (swarmId, summary, activityAt) => {
+        tier2.push({ swarmId, summary, activityAt });
+      },
+    });
+
+    // At +10s -> Tier 1 board reminder only.
+    clock += 10_000;
+    assert.deepEqual(await monitor.checkStalls(), ['sw_two_tier']);
+    assert.equal(tier1.length, 1);
+    assert.equal(tier2.length, 0);
+
+    // At +15s -> still inside second window, no duplicate.
+    clock += 5_000;
+    assert.deepEqual(await monitor.checkStalls(), []);
+    assert.equal(tier1.length, 1);
+    assert.equal(tier2.length, 0);
+
+    // At +20s -> another full threshold passed with only our own Tier 1 notice -> Tier 2 DM escalation.
+    clock += 5_000;
+    assert.deepEqual(await monitor.checkStalls(), ['sw_two_tier']);
+    assert.equal(tier2.length, 1);
+    assert.equal(tier2[0]!.swarmId, 'sw_two_tier');
+
+    // At +35s -> Tier 2 deduped (does not repeat).
+    clock += 15_000;
+    assert.deepEqual(await monitor.checkStalls(), []);
+    assert.equal(tier2.length, 1);
+
+    // Real board progress resets the stall state -> next stall starts back at Tier 1.
+    appendSwarmMessageTx(db.db, {
+      swarmId: 'sw_two_tier',
+      author: 'dev',
+      kind: 'update',
+      mentions: ['coordinator'],
+      body: 'recovered progress',
+      now: clock,
+    });
+    assert.deepEqual(await monitor.checkStalls(), []);
+    clock += 10_000;
+    assert.deepEqual(await monitor.checkStalls(), ['sw_two_tier']);
+    assert.equal(tier1.length, 2);
+    assert.equal(tier2.length, 1);
+
+    // Coordinator in failed state after threshold fast-escalates straight to Tier 2.
+    const { enqueueOrCoalesceSwarmWakeTx, markSwarmWakeRunning, settleSwarmWake } = await import('../src/db/swarms.js');
+    insertSwarm(db.db, {
+      id: 'sw_coord_fail_esc',
+      botId: 'bot-a',
+      coordinatorConversationId: '52',
+      title: 'CoordFailEsc',
+      goal: 'escalate failed coord',
+      now: clock,
+    });
+    enqueueOrCoalesceSwarmWakeTx(db.db, {
+      id: 'wk_cf_1',
+      swarmId: 'sw_coord_fail_esc',
+      memberName: 'coordinator',
+      fromSeq: 1,
+      toSeq: 1,
+      now: clock,
+    });
+    markSwarmWakeRunning(db.db, 'wk_cf_1', clock);
+    settleSwarmWake(db.db, 'wk_cf_1', 'failed', clock, 'boom 429');
+    clock += 10_000;
+    const escalatedNow = await monitor.checkStalls();
+    assert.deepEqual(escalatedNow.sort(), ['sw_coord_fail_esc', 'sw_two_tier']);
+    const failEsc = tier2.find((e) => e.swarmId === 'sw_coord_fail_esc');
+    assert.ok(failEsc);
+    assert.match(failEsc!.summary, /boom 429/);
+
+    // Transient liveActivityAt right after Tier 1 must NOT cause Tier 2 to repeat forever.
+    const transientTier2: string[] = [];
+    let transientLiveAt = 0;
+    const transientSwarmId = 'sw_transient_live';
+    insertSwarm(db.db, {
+      id: transientSwarmId,
+      botId: 'bot-a',
+      coordinatorConversationId: '53',
+      title: 'TransientLive',
+      goal: 'no repeat tier 2',
+      now: clock,
+    });
+    const transientMonitor = new SwarmStallMonitor({
+      db,
+      now: () => clock,
+      stallTimeoutMs: 10_000,
+      getLastLiveActivityAt: () => transientLiveAt,
+      notifyCoordinatorStall: async (swarmId, body) => {
+        if (swarmId !== transientSwarmId) return;
+        appendSwarmMessageTx(db.db, {
+          swarmId,
+          author: 'system',
+          kind: 'system',
+          mentions: ['coordinator'],
+          body,
+          now: clock,
+        });
+      },
+      escalateStallToDm: async (swarmId) => {
+        if (swarmId === transientSwarmId) transientTier2.push(swarmId);
+      },
+    });
+    clock += 10_000;
+    await transientMonitor.checkStalls();
+    assert.equal(transientTier2.length, 0);
+    // Simulate swc: waking briefly right after Tier 1 and exiting without posting to the board.
+    transientLiveAt = clock + 1_000;
+    clock += 11_000;
+    await transientMonitor.checkStalls();
+    assert.equal(transientTier2.length, 1);
+    clock += 15_000;
+    const repeated = await transientMonitor.checkStalls();
+    assert.equal(repeated.includes(transientSwarmId), false);
+    assert.equal(transientTier2.length, 1);
+    transientMonitor.stop();
+
+    monitor.stop();
+  });
+});

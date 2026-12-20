@@ -146,7 +146,7 @@ export interface SwarmWakeEntryData {
   at: number;
 }
 
-export type SwarmNoticeEvent = 'paused' | 'closed' | 'coordinator_failed';
+export type SwarmNoticeEvent = 'paused' | 'closed' | 'coordinator_failed' | 'stalled';
 
 /** `app.note` entry 的 `data.swarmNotice` 形状：主对话里的 Swarm 关键节点通知（收口/暂停/协调者失败）。 */
 export interface SwarmNoticeEntryData {
