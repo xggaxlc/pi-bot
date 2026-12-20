@@ -1,5 +1,13 @@
 import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
+import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { ConversationServiceInternal } from './internal.js';
+
+export function deliverAcpWorkAnswer(
+  this: ConversationServiceInternal,
+  input: Omit<AcpSystemInput, 'origin' | 'mode' | 'sessionKind'> & { sessionKind: AcpBridgeSessionKind },
+): void {
+  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system' });
+}
 
 export function deliverAcpBotMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
   this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'dm' });

@@ -18,6 +18,7 @@ import type {
 import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../../domain/types.js';
 import { AcpDirectChatRunner } from '../acp-direct-chat.js';
 import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
+import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { ConversationQueue } from '../conversation-queue.js';
 import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from '../conversation-queue.js';
 import type { ThreadDoc, TodosDoc } from '../../domain/docs.js';
@@ -68,6 +69,7 @@ import {
 } from './send.js';
 import {
   deliverAcpBotMessage as deliverAcpBotMessageImpl,
+  deliverAcpWorkAnswer as deliverAcpWorkAnswerImpl,
   deliverAcpReceipt as deliverAcpReceiptImpl,
   deliverAcpTaskMessage as deliverAcpTaskMessageImpl,
   deliverAcpSubagentMessage as deliverAcpSubagentMessageImpl,
@@ -335,6 +337,12 @@ export class ConversationService {
 
   deliverAcpBotMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
     return deliverAcpBotMessageImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  deliverAcpWorkAnswer(
+    input: Omit<AcpSystemInput, 'origin' | 'mode' | 'sessionKind'> & { sessionKind: AcpBridgeSessionKind },
+  ): void {
+    return deliverAcpWorkAnswerImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
   deliverAcpReceipt(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {

@@ -215,7 +215,23 @@ test('2. allowedToolsForKind：dm 与 swarm_coordinator 拿全部 4 个 + report
   }
   const coord = allowedToolsForKind('swarm_coordinator');
   assert.deepEqual([...coord].sort(), [...dm].sort(), 'swarm_coordinator 工具集合应与 dm 一致（含 report_to_user）');
-  assert.equal(coord.has('routine_complete'), false);
+  for (const name of [
+    'routine_complete',
+    'stop_all_work',
+    'request_secret',
+    'share_workspace',
+    'ext_inspect',
+    'ext_save',
+    'ext_test',
+    'ext_apply',
+    'ext_manage',
+    'followup_set',
+    'followup_cancel',
+    'followup_list',
+    'platform',
+  ]) {
+    assert.equal(coord.has(name), false, `swarm_coordinator 不应包含 ${name}`);
+  }
 
   const swarm = allowedToolsForKind('swarm');
   for (const name of [
