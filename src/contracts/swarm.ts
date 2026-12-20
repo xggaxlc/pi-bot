@@ -99,6 +99,8 @@ export interface SwarmView {
   title: string;
   goal: string;
   envId: string;
+  /** 可选的工作目录锚点（复用 `swarms.repo_path` 存储，空串时省略）。 */
+  workDir?: string;
   status: SwarmStatus;
   pauseReason: string;
   maxMembers: number;

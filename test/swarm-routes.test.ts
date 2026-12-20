@@ -485,3 +485,48 @@ test('POST /api/swarms forwards numeric maxDepth and maxChildrenPerMember and fa
   assert.equal(created2.maxDepth, 2);
   assert.equal(created2.maxChildrenPerMember, 6);
 });
+
+test('Commit 3: POST /api/swarms persists workDir and POST /api/threads/:id/reset honors swarmAction cancel vs pause default', async () => {
+  const model = { provider: 'pi-test', modelId: 'test-catalog-levels' };
+  const bot = platform.store.createBot({ name: 'SwarmCommit3RouteBot', model });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+
+  // Explicit workDir persists and surfaces in GET /api/swarms/:id (without reviving repoPath).
+  const createRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'ship workDir', workDir: '/tmp/custom-swarm-dir' }),
+  });
+  assert.equal(createRes.status, 201);
+  const created = (await createRes.json()) as Record<string, unknown> & { id: string; workDir?: string };
+  assert.equal(created.workDir, '/tmp/custom-swarm-dir');
+  assert.equal('repoPath' in created, false);
+
+  // Default reset (omitted swarmAction) pauses the Swarm.
+  const pauseReset = await app.request(`/api/threads/${dm}/reset`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(pauseReset.status, 200);
+  assert.equal(platform.swarms.getSwarm(created.id)?.status, 'paused');
+
+  // Reset with swarmAction: 'cancel' cancels the paused Swarm so a new Swarm can be created immediately.
+  const cancelReset = await app.request(`/api/threads/${dm}/reset`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ swarmAction: 'cancel' }),
+  });
+  assert.equal(cancelReset.status, 200);
+  assert.equal(platform.swarms.getSwarm(created.id)?.status, 'cancelled');
+
+  // Recreate immediately without 409 conflict; omitting workDir defaults to local bot cwd.
+  const nextRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'after cancel reset' }),
+  });
+  assert.equal(nextRes.status, 201);
+  const next = (await nextRes.json()) as { id: string; workDir?: string };
+  assert.equal(next.workDir, platform.store.resolveCwd(bot).trim());
+});

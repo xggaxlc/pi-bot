@@ -10,6 +10,7 @@ import {
   getSwarmWakeRow,
   hasMemberPostedSinceRow,
   listSteeredSwarmSeqs,
+  listSwarmMemberRows,
   listSwarmMessageRows,
   settleSwarmWake,
   updateSwarmMemberStateRow,
@@ -21,6 +22,7 @@ import { renderPrompt } from '../../prompts/render.js';
 import { errorMessage } from '../errors.js';
 import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind.js';
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
+import { formatCoordinatorKickoffContext } from './coordinator-kickoff.js';
 import { neutralizeSwarmBoardBody } from './mentions.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
 import { resetCoordinatorFailureNotice } from './router-notices.js';
@@ -184,8 +186,9 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         const wakeToSeq = wake.toSeq;
         // 每轮实时读设置（按 swarm.botId 解析全局 + 单 Bot 覆写），改设置后下一轮生效；成员与服务端协调者共用。
         const idleTimeoutMs = resolveSwarmIdleTimeoutMs(swarm.botId, deps.turnTimeoutMs);
+        const coordinatorPrevDelivered = isCoordinator ? getCoordinatorLastDeliveredSeq(deps.db.db, swarmId) : 0;
         const afterSeq = isCoordinator
-          ? Math.max(0, wake.fromSeq - 1, getCoordinatorLastDeliveredSeq(deps.db.db, swarmId))
+          ? Math.max(0, wake.fromSeq - 1, coordinatorPrevDelivered)
           : member!.lastDeliveredSeq;
         const rows = listSwarmMessageRows(deps.db.db, swarmId, {
           afterSeq,
@@ -234,6 +237,10 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         }
 
         const formatted = formatBoardDelivery(swarmId, memberName, delivery, truncated);
+        const modelContent =
+          dedicatedCoordinator && coordinatorPrevDelivered === 0
+            ? `${formatCoordinatorKickoffContext(swarm, listSwarmMemberRows(deps.db.db, swarmId))}\n\n${formatted.content}`
+            : formatted.content;
         const fromSeq = delivery[0]!.seq;
         const toSeq = formatted.deliveredToSeq || delivery[delivery.length - 1]!.seq;
         // 尾部若紧跟已 urgent steer 的消息，推进水位跳过这些消息，避免为全 steer 尾部再排空 continuation wake。
@@ -287,7 +294,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
                 conversationId: targetConversationId,
                 botId: swarm.botId,
                 acpAgentId,
-                modelPrompt: formatted.content,
+                modelPrompt: modelContent,
                 displayText: formatted.preview || 'Swarm 板面唤醒',
                 sessionKind: isCoordinator ? (dedicatedCoordinator ? 'swarm_coordinator' : 'dm') : 'swarm',
                 ...(isCoordinator
@@ -366,7 +373,7 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
               const submission = await conversation.submit(
                 {
                   type: 'input',
-                  content: formatted.content,
+                  content: modelContent,
                   whenBusy: wake.urgent ? 'steer' : 'followUp',
                   requestId: wake.requestId,
                   entry: {

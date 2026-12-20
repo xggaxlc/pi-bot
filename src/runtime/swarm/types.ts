@@ -133,6 +133,8 @@ export interface CreateSwarmInput {
   conversationId: string;
   goal: string;
   title?: string;
+  /** 可选的工作目录锚点（省略时在本地环境默认取所属 Bot 的工作目录）。 */
+  workDir?: string;
   maxMembers?: number;
   maxConcurrent?: number;
   maxBoardMessages?: number;

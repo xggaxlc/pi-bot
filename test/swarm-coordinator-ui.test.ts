@@ -1086,3 +1086,121 @@ test('pendingBoardLocate clears across swarms in both openSwarmDrawer and SwarmB
     boardTree.unmount();
   }
 });
+
+test('ChatAreaModals reset dialog lets user choose pause vs cancel when Swarm is active/paused, and useThreadActions sends swarmAction', async () => {
+  installSsrDialogPortal();
+  const { ChatAreaModals } = await importWeb<{
+    ChatAreaModals: (props: Record<string, unknown>) => unknown;
+  }>('features/chat/area/ChatAreaModals');
+  const { useThreadActions } = await importWeb<{
+    useThreadActions: (params: {
+      activeBotId: string | null;
+      conversationId: string | null;
+      loadTopics: () => Promise<void>;
+    }) => {
+      handleResetThread: (options?: { swarmAction?: 'pause' | 'cancel' }) => Promise<void>;
+    };
+  }>('app/useThreadActions');
+  const { createNodeMock, restore } = installDialogStubs();
+
+  const baseProps = {
+    activeBot: null,
+    allBots: [],
+    showThinking: false,
+    previewQueueItem: null,
+    onClosePreviewQueue: () => {},
+    previewBotMessage: null,
+    onClosePreviewBotMessage: () => {},
+    botById: () => undefined,
+    previewCompaction: null,
+    onClosePreviewCompaction: () => {},
+    scheduleModalOpen: false,
+    onScheduleModalOpenChange: () => {},
+    editingSchedule: null,
+    runsDialogSchedule: null,
+    runsDialogRunId: null,
+    onCloseRunsDialog: () => {},
+    confirmResetOpen: true,
+    resetHasActiveSwarm: true,
+    resetCanCancelSwarm: true,
+    resetSwarmAction: 'pause',
+    onResetSwarmActionChange: () => {},
+    onConfirmResetOpenChange: () => {},
+    resetError: '',
+    onClearResetError: () => {},
+    resetting: false,
+    onConfirmReset: async () => {},
+    stopAllOpen: false,
+    onStopAllOpenChange: () => {},
+    lightbox: null,
+    lightboxImages: [],
+    onLightboxIndexChange: () => {},
+    onSelectBot: () => {},
+  };
+
+  let pickedAction = '';
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = (renderer.create as any)(
+        h(ChatAreaModals, {
+          ...baseProps,
+          onResetSwarmActionChange: (action: string) => {
+            pickedAction = action;
+          },
+        }),
+        { createNodeMock },
+      );
+    });
+    const text = JSON.stringify(tree.toJSON());
+    assert.ok(text.includes('开启新话题时如何处理'));
+    const pauseRadio = tree.root.find((n: any) => n.props?.['data-testid'] === 'reset-swarm-action-pause');
+    const cancelRadio = tree.root.find((n: any) => n.props?.['data-testid'] === 'reset-swarm-action-cancel');
+    assert.equal(pauseRadio.props.checked, true);
+    assert.equal(cancelRadio.props.checked, false);
+    cancelRadio.props.onChange();
+    assert.equal(pickedAction, 'cancel');
+
+    // Closing-only swarm falls back to static warning without radio options.
+    await renderer.act(async () => {
+      tree.update(h(ChatAreaModals, { ...baseProps, resetCanCancelSwarm: false }));
+    });
+    assert.ok(JSON.stringify(tree.toJSON()).includes('开启新话题会先暂停该 Swarm'));
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'reset-swarm-action-cancel').length, 0);
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    restore();
+  }
+
+  // Verify useThreadActions forwards swarmAction only when provided.
+  const resetBodies: unknown[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/reset')) {
+      resetBodies.push(init?.body ? JSON.parse(String(init.body)) : undefined);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+
+  let handleReset!: (options?: { swarmAction?: 'pause' | 'cancel' }) => Promise<void>;
+  const Harness = () => {
+    handleReset = useThreadActions({
+      activeBotId: 'bot-1',
+      conversationId: 'dm-1',
+      loadTopics: async () => {},
+    }).handleResetThread;
+    return null;
+  };
+  const hTree = renderElement(h(Harness));
+  try {
+    await handleReset();
+    await handleReset({ swarmAction: 'cancel' });
+    assert.deepEqual(resetBodies, [{}, { swarmAction: 'cancel' }]);
+  } finally {
+    hTree.unmount();
+  }
+});

@@ -22,6 +22,7 @@ export interface SwarmRow {
   title: string;
   goal: string;
   envId: string;
+  workDir: string;
   status: SwarmStatus;
   pauseReason: string;
   maxMembers: number;
@@ -205,6 +206,7 @@ function mapSwarmRow(row: Record<string, unknown>): SwarmRow {
     title: String(row.title),
     goal: String(row.goal),
     envId: String(row.env_id ?? 'local'),
+    workDir: String(row.repo_path ?? '').trim(),
     status: String(row.status) as SwarmStatus,
     pauseReason: String(row.pause_reason ?? ''),
     maxMembers: Number(row.max_members ?? 48),
@@ -316,10 +318,11 @@ export function toSwarmView(
   coordinator?: SwarmCoordinatorWakeSummary,
 ): SwarmView {
   const overview = normalizeSwarmOverviewForStatus(row.status, row.overview);
-  const { coordinatorWorkConversationId, ...rest } = row;
+  const { coordinatorWorkConversationId, workDir, ...rest } = row;
   const isActive = row.status === 'active';
   return {
     ...rest,
+    ...(workDir ? { workDir } : {}),
     ...(overview ? { overview } : {}),
     ...(coordinatorWorkConversationId ? { coordinatorWorkConversationId } : {}),
     ...(coordinator
@@ -343,6 +346,7 @@ export interface InsertSwarmInput {
   title: string;
   goal: string;
   envId?: string;
+  workDir?: string;
   maxMembers?: number;
   maxConcurrent?: number;
   maxBoardMessages?: number;
@@ -369,7 +373,7 @@ export function insertSwarm(db: DatabaseSync, input: InsertSwarmInput): SwarmRow
     input.title,
     input.goal,
     input.envId ?? 'local',
-    '',
+    (input.workDir ?? '').trim(),
     input.maxMembers ?? 48,
     input.maxConcurrent ?? 8,
     input.maxBoardMessages ?? 400,

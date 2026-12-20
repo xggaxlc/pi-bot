@@ -30,6 +30,8 @@ import {
 
 type BoardViewMode = 'chat' | 'flow';
 
+export const MAX_LOCATE_AUTO_PAGES = 10;
+
 const HIGHLIGHT_RING_CLASS =
   'rounded-[var(--radius-xl)] ring-2 ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] p-1 -m-1';
 
@@ -89,7 +91,11 @@ export const SwarmBoardTab: React.FC<{
   const [viewMode, setViewMode] = useState<BoardViewMode>('chat');
   const [expandedSeqs, setExpandedSeqs] = useState<Record<number, boolean>>({});
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
-  const [locateRequest, setLocateRequest] = useState<{ seq: number; triedLoadOlder: boolean } | null>(null);
+  const [locateRequest, setLocateRequest] = useState<{
+    seq: number;
+    pagesLoaded: number;
+    lastMinSeq?: number;
+  } | null>(null);
   const [locateHint, setLocateHint] = useState('');
   const [draft, setDraft] = useState('');
   const [urgent, setUrgent] = useState(false);
@@ -136,7 +142,7 @@ export const SwarmBoardTab: React.FC<{
     setLocateHint('');
     setViewMode('chat');
     setFilterMode('all');
-    setLocateRequest({ seq, triedLoadOlder: false });
+    setLocateRequest({ seq, pagesLoaded: 0 });
   }, []);
 
   useEffect(() => {
@@ -159,10 +165,24 @@ export const SwarmBoardTab: React.FC<{
       highlightMessage(locateRequest.seq);
       return;
     }
-    if (hasOlder && !locateRequest.triedLoadOlder) {
+    if (hasOlder && locateRequest.pagesLoaded < MAX_LOCATE_AUTO_PAGES) {
       if (loadingOlder) return;
+      const currentMinSeq = messages[0]?.seq;
+      if (
+        locateRequest.pagesLoaded > 0 &&
+        (currentMinSeq === undefined ||
+          (locateRequest.lastMinSeq !== undefined && currentMinSeq >= locateRequest.lastMinSeq))
+      ) {
+        setLocateRequest(null);
+        setLocateHint(t('swarm.board.locateNeedOlder', { seq: locateRequest.seq }));
+        return;
+      }
       setLocateHint(t('swarm.board.locateLoadingOlder', { seq: locateRequest.seq }));
-      setLocateRequest({ ...locateRequest, triedLoadOlder: true });
+      setLocateRequest({
+        seq: locateRequest.seq,
+        pagesLoaded: locateRequest.pagesLoaded + 1,
+        lastMinSeq: currentMinSeq,
+      });
       void loadOlderSwarmMessages(swarm.id);
       return;
     }

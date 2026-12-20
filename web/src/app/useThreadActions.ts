@@ -370,12 +370,12 @@ export function useThreadActions(params: {
     setCompaction(saved.compaction);
   }, []);
 
-  const handleResetThread = useCallback(async () => {
+  const handleResetThread = useCallback(async (options?: { swarmAction?: 'pause' | 'cancel' }) => {
     if (!conversationId) return;
     const preResetWatermark = transcriptWatermark(store.get().threads.entries);
     await api(`/api/threads/${encodeURIComponent(conversationId)}/reset`, {
       method: 'POST',
-      body: {},
+      body: options?.swarmAction ? { swarmAction: options.swarmAction } : {},
     });
     if (store.get().threads.conversationId !== conversationId) return;
     // SSE 可能在 POST 返回前已经把新话题的 `pi.reset`（及后续条目）推过来：

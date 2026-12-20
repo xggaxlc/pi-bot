@@ -209,4 +209,5 @@ export const zhHansSwarm = {
   'swarm.notice.closeAction': '收口',
   'swarm.notice.expandSummary': '展开摘要',
   'swarm.notice.collapseSummary': '收起摘要',
+  'swarm.section.historyToggle': '历史 Swarm（{count}）',
 } as const;

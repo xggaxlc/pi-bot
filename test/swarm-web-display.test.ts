@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { h, importWeb, webRoot, webSrcRoot } from './helpers/web.js';
+import { h, importWeb, renderUi, webRoot, webSrcRoot } from './helpers/web.js';
 import { renderElement, renderer } from './helpers/web-render.js';
 
 const i18n = await importWeb<{ setLocalePreference: (pref: string) => string }>('lib/i18n');
@@ -1122,14 +1122,19 @@ test('SwarmBoardTab CollapsibleMessageBody toggles inert attribute when collapse
   }
 });
 
-test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows loading hint, then continue-loading hint', async () => {
+test('SwarmBoardTab locate jump with hasOlder=true auto-loads multiple pages up to MAX_LOCATE_AUTO_PAGES', async () => {
   const swarmStore = await importWeb<{
     resetSwarmStoreForTest: () => void;
     fetchSwarmMessages: (swarmId: string) => Promise<void>;
+    getSwarmState: () => Record<string, any>;
+    useSwarmSelector: <T>(selector: (s: Record<string, any>) => T) => T;
   }>('store/swarmStore');
-  const { SwarmBoardTab } = await importWeb<{
+  const { SwarmBoardTab, MAX_LOCATE_AUTO_PAGES } = await importWeb<{
     SwarmBoardTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+    MAX_LOCATE_AUTO_PAGES: number;
   }>('features/swarm/SwarmBoardTab');
+
+  assert.equal(MAX_LOCATE_AUTO_PAGES, 10);
 
   const textOfNode = (node: any): string =>
     node
@@ -1138,11 +1143,11 @@ test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows l
       .join('')
       .trim();
 
-  const makePage = (startSeq: number, count: number, extraLast?: Record<string, unknown>) =>
+  const makePage = (swarmId: string, startSeq: number, count: number, extraLast?: Record<string, unknown>) =>
     Array.from({ length: count }, (_, i) => {
       const seq = startSeq + i;
       return {
-        swarmId: 'sw-locate-older',
+        swarmId,
         seq,
         author: 'coordinator',
         kind: 'update',
@@ -1154,14 +1159,12 @@ test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows l
       };
     });
 
-  const initialMessages = makePage(300, 200, { replyToSeq: 50 });
-  const olderMessages = makePage(100, 200);
-  const swarm = {
-    id: 'sw-locate-older',
+  const makeActiveSwarm = (id: string, boardSeq: number) => ({
+    id,
     botId: 'b1',
     coordinatorConversationId: 'c1',
     title: 'Locate older',
-    goal: 'Verify hasOlder locate flow',
+    goal: 'Verify multi-page hasOlder locate flow',
     envId: 'local',
     status: 'active',
     pauseReason: '',
@@ -1171,12 +1174,19 @@ test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows l
     botMessageCount: 1,
     maxAutoWakes: 80,
     autoWakeCount: 0,
-    boardSeq: 499,
+    boardSeq,
     createdAt: 1000,
     updatedAt: 2000,
     memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
     members: [],
-  };
+  });
+
+  // Case 1: target #50 is found on the second auto-loaded page.
+  const swarmId1 = 'sw-locate-multi';
+  const initialMessages = makePage(swarmId1, 300, 200, { replyToSeq: 50 });
+  const page1 = makePage(swarmId1, 100, 200);
+  const page2 = makePage(swarmId1, 1, 99);
+  const swarm1 = makeActiveSwarm(swarmId1, 499);
 
   swarmStore.resetSwarmStoreForTest();
   const prevFetch = globalThis.fetch;
@@ -1188,19 +1198,19 @@ test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows l
         status: 200,
         headers: { 'content-type': 'application/json' },
       })) as typeof fetch;
-    await swarmStore.fetchSwarmMessages('sw-locate-older');
+    await swarmStore.fetchSwarmMessages(swarmId1);
 
     const requestedUrls: string[] = [];
-    let resolveOlder!: (res: Response) => void;
+    const resolvers: Array<(res: Response) => void> = [];
     globalThis.fetch = (async (input: any) => {
       requestedUrls.push(String(input));
       return new Promise<Response>((resolve) => {
-        resolveOlder = resolve;
+        resolvers.push(resolve);
       });
     }) as typeof fetch;
 
     await renderer.act(async () => {
-      tree = renderer.create(h(SwarmBoardTab, { swarm, messages: initialMessages }));
+      tree = renderer.create(h(SwarmBoardTab, { swarm: swarm1, messages: initialMessages }));
     });
 
     const msg499 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 499);
@@ -1209,22 +1219,94 @@ test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows l
       jumpTo50.props.onClick();
     });
 
-    assert.equal(requestedUrls.length, 1, 'should automatically trigger loadOlderSwarmMessages');
+    assert.equal(requestedUrls.length, 1);
     assert.match(requestedUrls[0]!, /beforeSeq=300/);
     const loadingHint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
     assert.equal(textOfNode(loadingHint), '正在加载更早消息以定位 #50…');
 
+    // Resolving page 1 (100..299) automatically triggers page 2 (beforeSeq=100).
     await renderer.act(async () => {
-      resolveOlder(
-        new Response(JSON.stringify({ messages: olderMessages }), {
+      resolvers[0]!(
+        new Response(JSON.stringify({ messages: page1 }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         }),
       );
       await Promise.resolve();
-      tree.update(h(SwarmBoardTab, { swarm, messages: [...olderMessages, ...initialMessages] }));
+      tree.update(h(SwarmBoardTab, { swarm: swarm1, messages: [...page1, ...initialMessages] }));
     });
 
+    assert.equal(requestedUrls.length, 2);
+    assert.match(requestedUrls[1]!, /beforeSeq=100/);
+
+    // Resolving page 2 (1..99) finds #50 and clears the hint.
+    await renderer.act(async () => {
+      resolvers[1]!(
+        new Response(JSON.stringify({ messages: page2 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await Promise.resolve();
+      tree.update(h(SwarmBoardTab, { swarm: swarm1, messages: [...page2, ...page1, ...initialMessages] }));
+    });
+
+    assert.equal(
+      tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint').length,
+      0,
+    );
+    assert.ok(tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 50));
+    await renderer.act(async () => tree.unmount());
+    tree = undefined;
+
+    // Case 2: stops after MAX_LOCATE_AUTO_PAGES pages and prompts manual load.
+    const swarmId2 = 'sw-locate-cap';
+    const swarm2 = makeActiveSwarm(swarmId2, 2399);
+    const capInitial = makePage(swarmId2, 2200, 200, { replyToSeq: 50 });
+    swarmStore.resetSwarmStoreForTest();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ messages: capInitial }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await swarmStore.fetchSwarmMessages(swarmId2);
+
+    const capUrls: string[] = [];
+    globalThis.fetch = (async (input: any) => {
+      const url = String(input);
+      capUrls.push(url);
+      const match = /beforeSeq=(\d+)/.exec(url);
+      const before = Number(match?.[1] ?? 0);
+      return new Response(JSON.stringify({ messages: makePage(swarmId2, before - 200, 200) }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const LiveCapBoard = () => {
+      const liveMessages = swarmStore.useSwarmSelector(
+        (s) => (s.messagesBySwarm[swarmId2] ?? []) as Record<string, unknown>[],
+      );
+      return h(SwarmBoardTab, { swarm: swarm2, messages: liveMessages });
+    };
+
+    await renderer.act(async () => {
+      tree = renderer.create(h(LiveCapBoard));
+    });
+
+    const msg2399 = tree.root.find((n: any) => n.props?.['data-swarm-msg-seq'] === 2399);
+    const jumpCap = msg2399.find((n: any) => n.props?.['data-testid'] === 'swarm-reply-jump');
+    await renderer.act(async () => {
+      jumpCap.props.onClick();
+    });
+
+    for (let step = 0; step < MAX_LOCATE_AUTO_PAGES + 4; step += 1) {
+      await renderer.act(async () => {
+        await new Promise((r) => setTimeout(r, 5));
+      });
+    }
+
+    assert.equal(capUrls.length, MAX_LOCATE_AUTO_PAGES);
     const needOlderHint = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-board-locate-hint');
     assert.equal(textOfNode(needOlderHint), '消息 #50 尚未加载，请点击“加载更早消息”继续查找。');
   } finally {
@@ -1232,4 +1314,152 @@ test('SwarmBoardTab locate jump with hasOlder=true loads older messages, shows l
     globalThis.fetch = prevFetch;
     swarmStore.resetSwarmStoreForTest();
   }
+});
+
+test('SwarmSection prefers active swarm as primary and expands historical swarms switcher', async () => {
+  const swarmStore = await importWeb<{
+    resetSwarmStoreForTest: () => void;
+    applySwarmEvent: (payload: Record<string, unknown>) => void;
+    getSwarmState: () => Record<string, any>;
+  }>('store/swarmStore');
+  const { SwarmSection } = await importWeb<{
+    SwarmSection: (props: { activeBot: unknown; conversationId?: string | null }) => unknown;
+  }>('features/swarm/SwarmSection');
+
+  const mk = (id: string, title: string, status: string, updatedAt: number) => ({
+    id,
+    botId: 'b1',
+    coordinatorConversationId: 'c-hist',
+    title,
+    goal: 'g',
+    envId: 'local',
+    status,
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 0,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 0,
+    createdAt: 1000,
+    updatedAt,
+    memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
+  });
+
+  swarmStore.resetSwarmStoreForTest();
+  let tree: any;
+  try {
+    swarmStore.applySwarmEvent({
+      botId: 'b1',
+      conversationId: 'c-hist',
+      swarmId: 'sw-single',
+      kind: 'updated',
+      swarm: mk('sw-single', 'Only Swarm', 'completed', 1000),
+    });
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmSection, { activeBot: null, conversationId: 'c-hist' }));
+    });
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle').length, 0);
+
+    swarmStore.applySwarmEvent({
+      botId: 'b1',
+      conversationId: 'c-hist',
+      swarmId: 'sw-active',
+      kind: 'updated',
+      swarm: mk('sw-active', 'Active Swarm', 'active', 2000),
+    });
+    swarmStore.applySwarmEvent({
+      botId: 'b1',
+      conversationId: 'c-hist',
+      swarmId: 'sw-old',
+      kind: 'updated',
+      swarm: mk('sw-old', 'Older Cancelled', 'cancelled', 500),
+    });
+    await renderer.act(async () => {
+      tree.update(h(SwarmSection, { activeBot: null, conversationId: 'c-hist' }));
+    });
+
+    const primary = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-primary');
+    assert.equal(primary.props['data-swarm-id'], 'sw-active');
+
+    const toggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
+    assert.equal(toggle.props['aria-expanded'], false);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-list').length, 0);
+
+    await renderer.act(async () => {
+      toggle.props.onClick();
+    });
+    const items = tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item');
+    assert.equal(items.length, 2);
+
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(mk('sw-single', 'Only Swarm', 'completed', 1000)), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    try {
+      await renderer.act(async () => {
+        items.find((i: any) => i.props['data-swarm-id'] === 'sw-single')!.props.onClick();
+      });
+      assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, 'sw-single');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
+  } finally {
+    if (tree) await renderer.act(async () => tree.unmount());
+    swarmStore.resetSwarmStoreForTest();
+  }
+});
+
+test('SwarmProgressTab shows subtle workDir chip with tooltip only when workDir is non-empty', async () => {
+  const { SwarmProgressTab } = await importWeb<{
+    SwarmProgressTab: (props: { swarm: Record<string, unknown>; messages: Record<string, unknown>[] }) => unknown;
+  }>('features/swarm/SwarmProgressTab');
+  const base = {
+    id: 'sw-wd',
+    botId: 'b1',
+    coordinatorConversationId: 'c1',
+    title: 'WD',
+    goal: 'Check workDir chip',
+    envId: 'local',
+    status: 'active',
+    pauseReason: '',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 240,
+    botMessageCount: 0,
+    maxAutoWakes: 80,
+    autoWakeCount: 0,
+    boardSeq: 0,
+    createdAt: 1000,
+    updatedAt: 2000,
+    memberCounts: { total: 1, working: 1, waiting: 0, stopped: 0, killed: 0 },
+    members: [
+      {
+        swarmId: 'sw-wd',
+        name: 'dev',
+        botId: 'b1',
+        conversationId: 'sw:sw-wd:dev',
+        role: 'worker',
+        state: 'working',
+        lastDeliveredSeq: 0,
+        lastReadSeq: 0,
+        wakeCount: 1,
+        error: '',
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ],
+  };
+
+  const withDirHtml = await renderUi(
+    h(SwarmProgressTab, { swarm: { ...base, workDir: '/Users/dev/my-very-long-workspace-repo' }, messages: [] }),
+  );
+  assert.ok(withDirHtml.includes('data-testid="swarm-progress-workdir"'));
+  assert.ok(withDirHtml.includes('title="/Users/dev/my-very-long-workspace-repo"'));
+
+  const withoutDirHtml = await renderUi(h(SwarmProgressTab, { swarm: { ...base, workDir: '' }, messages: [] }));
+  assert.equal(withoutDirHtml.includes('swarm-progress-workdir'), false);
 });

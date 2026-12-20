@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Circle, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Circle, Folder, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
 import type { SwarmDetailView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { openCoordinatorTranscript, setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
@@ -130,6 +130,7 @@ export const SwarmProgressTab: React.FC<{
     swarm.maxBoardMessages > 0 && swarm.botMessageCount / swarm.maxBoardMessages >= 0.75;
   const nearWakeLimit =
     swarm.maxAutoWakes > 0 && swarm.autoWakeCount / swarm.maxAutoWakes >= 0.75;
+  const workDir = swarm.workDir?.trim() ?? '';
   const botMsgsLeft = Math.max(0, swarm.maxBoardMessages - swarm.botMessageCount);
   const pauseReasonKey = resolvePauseReasonKey(swarm.pauseReason);
   const pauseReasonLabel =
@@ -398,6 +399,19 @@ export const SwarmProgressTab: React.FC<{
           </>
         )}
       </div>
+
+      {workDir && (
+        <div className="px-0.5 min-w-0">
+          <span
+            data-testid="swarm-progress-workdir"
+            title={workDir}
+            className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10.5px] text-[var(--text-secondary)] font-mono min-w-0"
+          >
+            <Folder className="w-3 h-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
+            <span className="truncate">{workDir}</span>
+          </span>
+        </div>
+      )}
 
       {/* 3. Coordinator overview summary (only when not duplicating goal) & stages */}
       {showOverviewSummary && (

@@ -209,4 +209,5 @@ export const enSwarm = {
   'swarm.notice.closeAction': 'Close',
   'swarm.notice.expandSummary': 'Expand summary',
   'swarm.notice.collapseSummary': 'Collapse summary',
+  'swarm.section.historyToggle': 'Past Swarms ({count})',
 } as const;

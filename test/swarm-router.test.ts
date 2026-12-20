@@ -2433,3 +2433,126 @@ test('Commit 2: tree-aware loop breaker enforces PARENT_CHILD_PING_PONG_LIMIT=10
   );
   assert.deepEqual(afterReset.blockedPeerWakes ?? [], []);
 });
+
+test('Commit 3: dedicated coordinator receives cold-start kickoff context once on first wake only', async () => {
+  const {
+    appendSwarmMessageTx,
+    enqueueOrCoalesceSwarmWakeTx,
+    markSwarmWakeRunning,
+    setSwarmCoordinatorWorkConversation,
+    updateSwarmOverviewRow,
+  } = await import('../src/db/swarms.js');
+  const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
+  const t = 1_700_040_000_000;
+  insertSwarm(sql, {
+    id: 'sw_c3_kickoff',
+    botId: 'bot-r',
+    coordinatorConversationId: 'dm-c3-k',
+    title: 'KickoffRoom',
+    goal: 'deliver cold-start context once',
+    envId: 'local',
+    workDir: '/tmp/kickoff-repo',
+    maxMembers: 8,
+    maxConcurrent: 4,
+    maxBoardMessages: 100,
+    maxAutoWakes: 50,
+    now: t,
+  });
+  setSwarmCoordinatorWorkConversation(sql, 'sw_c3_kickoff', 'swc:sw_c3_kickoff', t);
+  insertSwarmMemberRow(sql, {
+    swarmId: 'sw_c3_kickoff',
+    name: 'worker1',
+    botId: 'bot-r',
+    conversationId: String(nextConversationId++),
+    role: 'worker',
+    parentName: '',
+    depth: 1,
+    now: t,
+  });
+  updateSwarmOverviewRow(
+    sql,
+    'sw_c3_kickoff',
+    {
+      summary: 'phase 1 ongoing',
+      groups: [{ id: 'g1', title: 'Backend', status: 'in_progress', members: ['worker1'] }],
+      updatedAt: t,
+    },
+    t,
+  );
+  const m1 = appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c3_kickoff',
+    author: 'worker1',
+    kind: 'update',
+    mentions: ['coordinator'],
+    body: 'first update',
+    now: t + 1,
+  }).message;
+  const w1 = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_c3_k1',
+    swarmId: 'sw_c3_kickoff',
+    memberName: 'coordinator',
+    fromSeq: m1.seq,
+    toSeq: m1.seq,
+    now: t + 2,
+  }).wake;
+  markSwarmWakeRunning(sql, w1.id, t + 2);
+
+  const delivered: string[] = [];
+  const task = createSwarmTurnTask({
+    db: botDb,
+    harness: () => ({
+      async conversation() {
+        return {
+          async submit(input: any) {
+            delivered.push(String(input.content ?? ''));
+            return { async wait() { return { status: 'answered', entry: 1 }; } };
+          },
+          async entries() { return { items: [] }; },
+        };
+      },
+    }) as any,
+    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
+    callbacks: { onWakeSettled: async () => {}, autoPostFallbackReply: async () => {}, publishEvent: () => {} },
+    now: () => t + 10,
+  });
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_c3_kickoff', wakeId: w1.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 2 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(delivered.length, 1);
+  assert.match(delivered[0]!, /\[Swarm 初始上下文\]/);
+  assert.match(delivered[0]!, /KickoffRoom/);
+  assert.match(delivered[0]!, /deliver cold-start context once/);
+  assert.match(delivered[0]!, /工作目录：\/tmp\/kickoff-repo/);
+  assert.match(delivered[0]!, /worker1 \(worker\)/);
+  assert.match(delivered[0]!, /phase 1 ongoing/);
+  assert.match(delivered[0]!, /Backend \[in_progress\]（worker1）/);
+
+  // Second wake must NOT prepend cold-start kickoff context again.
+  const m2 = appendSwarmMessageTx(sql, {
+    swarmId: 'sw_c3_kickoff',
+    author: 'worker1',
+    kind: 'update',
+    mentions: ['coordinator'],
+    body: 'second update',
+    now: t + 20,
+  }).message;
+  const w2 = enqueueOrCoalesceSwarmWakeTx(sql, {
+    id: 'wk_c3_k2',
+    swarmId: 'sw_c3_kickoff',
+    memberName: 'coordinator',
+    fromSeq: m2.seq,
+    toSeq: m2.seq,
+    now: t + 21,
+  }).wake;
+  markSwarmWakeRunning(sql, w2.id, t + 21);
+  await task.definition.phases.run(
+    { input: { swarmId: 'sw_c3_kickoff', wakeId: w2.id, memberName: 'coordinator' }, state: { checkpoint: { phase: 'run', startedAt: t + 21 } } } as any,
+    { commit: async () => {}, setTimer: () => () => {} } as any,
+    { abortSignal: new AbortController().signal } as any,
+  );
+  assert.equal(delivered.length, 2);
+  assert.doesNotMatch(delivered[1]!, /\[Swarm 初始上下文\]/);
+  assert.match(delivered[1]!, /second update/);
+});

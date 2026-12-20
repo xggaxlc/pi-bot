@@ -94,6 +94,9 @@ export interface ChatAreaModalsProps {
   onRunScheduleNow?: (scheduleId: string) => Promise<void>;
   confirmResetOpen: boolean;
   resetHasActiveSwarm?: boolean;
+  resetCanCancelSwarm?: boolean;
+  resetSwarmAction?: 'pause' | 'cancel';
+  onResetSwarmActionChange?: (action: 'pause' | 'cancel') => void;
   onConfirmResetOpenChange: (open: boolean) => void;
   resetError: string;
   onClearResetError: () => void;
@@ -155,6 +158,9 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
   onRunScheduleNow,
   confirmResetOpen,
   resetHasActiveSwarm,
+  resetCanCancelSwarm = false,
+  resetSwarmAction = 'pause',
+  onResetSwarmActionChange,
   onConfirmResetOpenChange,
   resetError,
   onClearResetError,
@@ -372,7 +378,10 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
         open={confirmResetOpen}
         onOpenChange={(open) => {
           onConfirmResetOpenChange(open);
-          if (!open) onClearResetError();
+          if (!open) {
+            onClearResetError();
+            onResetSwarmActionChange?.('pause');
+          }
         }}
         title={t('chat.modals.resetTitle')}
         description={
@@ -382,9 +391,41 @@ export const ChatAreaModals: React.FC<ChatAreaModalsProps> = ({
             <span className="block text-[var(--text-secondary)]">{t('chat.modals.resetPoint2')}</span>
             <span className="block">{t('chat.modals.resetPoint3')}</span>
             {resetHasActiveSwarm && (
-              <span className="block mt-2 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-200">
-                {t('chat.modals.resetSwarmWarning')}
-              </span>
+              <div className="mt-2 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11.5px] text-amber-800 dark:text-amber-200 space-y-1.5">
+                <p>
+                  {t(resetCanCancelSwarm && onResetSwarmActionChange ? 'chat.modals.resetSwarmPrompt' : 'chat.modals.resetSwarmWarning')}
+                </p>
+                {resetCanCancelSwarm && onResetSwarmActionChange && (
+                  <div role="radiogroup" aria-label={t('chat.modals.resetSwarmPrompt')} className="space-y-1">
+                    <label className="flex items-start gap-2 cursor-pointer text-[var(--text-primary)]">
+                      <input
+                        type="radio"
+                        name="reset-swarm-action"
+                        value="pause"
+                        checked={resetSwarmAction === 'pause'}
+                        onChange={() => onResetSwarmActionChange('pause')}
+                        disabled={resetting}
+                        data-testid="reset-swarm-action-pause"
+                        className="mt-0.5 accent-[var(--accent-brand)]"
+                      />
+                      <span>{t('chat.modals.resetSwarmPauseOption')}</span>
+                    </label>
+                    <label className="flex items-start gap-2 cursor-pointer text-[var(--text-primary)]">
+                      <input
+                        type="radio"
+                        name="reset-swarm-action"
+                        value="cancel"
+                        checked={resetSwarmAction === 'cancel'}
+                        onChange={() => onResetSwarmActionChange('cancel')}
+                        disabled={resetting}
+                        data-testid="reset-swarm-action-cancel"
+                        className="mt-0.5 accent-[var(--accent-brand)]"
+                      />
+                      <span>{t('chat.modals.resetSwarmCancelOption')}</span>
+                    </label>
+                  </div>
+                )}
+              </div>
             )}
             {resetError && (
               <span role="alert" className="block mt-2 text-rose-600 dark:text-rose-400 break-words">
