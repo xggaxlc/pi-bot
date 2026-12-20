@@ -1316,20 +1316,20 @@ test('SwarmBoardTab locate jump with hasOlder=true auto-loads multiple pages up 
   }
 });
 
-test('SwarmSection prefers active swarm as primary and expands historical swarms switcher', async () => {
+test('SwarmSection uses collapsible InspectorSection, keeps terminal swarms in history, and isolates active states', async () => {
   const swarmStore = await importWeb<{
     resetSwarmStoreForTest: () => void;
     applySwarmEvent: (payload: Record<string, unknown>) => void;
     getSwarmState: () => Record<string, any>;
   }>('store/swarmStore');
   const { SwarmSection } = await importWeb<{
-    SwarmSection: (props: { activeBot: unknown; conversationId?: string | null }) => unknown;
+    SwarmSection: (props: { activeBot: { name: string } | null; conversationId?: string | null }) => unknown;
   }>('features/swarm/SwarmSection');
 
-  const mk = (id: string, title: string, status: string, updatedAt: number) => ({
+  const mk = (id: string, title: string, status: string, updatedAt: number, convId = 'c-hist') => ({
     id,
     botId: 'b1',
-    coordinatorConversationId: 'c-hist',
+    coordinatorConversationId: convId,
     title,
     goal: 'g',
     envId: 'local',
@@ -1347,9 +1347,41 @@ test('SwarmSection prefers active swarm as primary and expands historical swarms
     memberCounts: { total: 0, working: 0, waiting: 0, stopped: 0, killed: 0 },
   });
 
+  const storage = new Map<string, string>();
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, String(value));
+      },
+    },
+    matchMedia: () => ({ matches: true }),
+  };
+  i18n.setLocalePreference('zh-Hans');
+
+  const textOfNode = (node: any): string =>
+    node == null
+      ? ''
+      : typeof node === 'string' || typeof node === 'number'
+        ? String(node)
+        : (node.children ?? []).map((c: any) => textOfNode(c)).join('');
+
+  const getHeaderButton = (root: any) => {
+    const section = root.find((n: any) => n.props?.['data-inspector-section'] === 'swarm');
+    return section.find((n: any) => n.type === 'button' && typeof n.props?.['aria-expanded'] === 'boolean' && n.props?.['data-testid'] !== 'swarm-history-toggle');
+  };
+
   swarmStore.resetSwarmStoreForTest();
   let tree: any;
   try {
+    // 0. Empty conversation renders nothing
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-hist' }));
+    });
+    assert.equal(tree.toJSON(), null);
+
+    // 1. Single terminal (completed) swarm: no primary card, shows empty state, item goes to history
     swarmStore.applySwarmEvent({
       botId: 'b1',
       conversationId: 'c-hist',
@@ -1358,17 +1390,19 @@ test('SwarmSection prefers active swarm as primary and expands historical swarms
       swarm: mk('sw-single', 'Only Swarm', 'completed', 1000),
     });
     await renderer.act(async () => {
-      tree = renderer.create(h(SwarmSection, { activeBot: null, conversationId: 'c-hist' }));
+      tree.update(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-hist' }));
     });
-    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle').length, 0);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-section-primary').length, 0);
+    const emptyNode = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-empty');
+    assert.equal(textOfNode(emptyNode), '当前没有进行中的 Swarm');
+    const singleHeader = getHeaderButton(tree.root);
+    assert.equal(singleHeader.props['aria-expanded'], true);
+    assert.ok(textOfNode(singleHeader).includes('Alpha 参与的 Swarm 协作'));
+    assert.ok(textOfNode(singleHeader).includes('0 / 1'));
+    const singleToggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
+    assert.equal(textOfNode(singleToggle), '历史 Swarm（1）');
 
-    swarmStore.applySwarmEvent({
-      botId: 'b1',
-      conversationId: 'c-hist',
-      swarmId: 'sw-active',
-      kind: 'updated',
-      swarm: mk('sw-active', 'Active Swarm', 'active', 2000),
-    });
+    // 2. Multiple terminal swarms (completed + cancelled): all in history, none promoted to primary
     swarmStore.applySwarmEvent({
       botId: 'b1',
       conversationId: 'c-hist',
@@ -1379,20 +1413,26 @@ test('SwarmSection prefers active swarm as primary and expands historical swarms
     await renderer.act(async () => {
       tree.update(h(SwarmSection, { activeBot: null, conversationId: 'c-hist' }));
     });
-
-    const primary = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-primary');
-    assert.equal(primary.props['data-swarm-id'], 'sw-active');
-
-    const toggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
-    assert.equal(toggle.props['aria-expanded'], false);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-section-primary').length, 0);
+    const anonHeader = getHeaderButton(tree.root);
+    assert.ok(textOfNode(anonHeader).includes('多智能体 Swarm 协作'));
+    assert.ok(textOfNode(anonHeader).includes('0 / 2'));
+    const termToggle = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle');
+    assert.equal(termToggle.props['aria-expanded'], false);
+    assert.equal(textOfNode(termToggle), '历史 Swarm（2）');
     assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-list').length, 0);
 
     await renderer.act(async () => {
-      toggle.props.onClick();
+      termToggle.props.onClick();
     });
-    const items = tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item');
-    assert.equal(items.length, 2);
+    const termItems = tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item');
+    assert.equal(termItems.length, 2);
+    assert.deepEqual(
+      termItems.map((i: any) => i.props['data-swarm-id']).sort(),
+      ['sw-old', 'sw-single'],
+    );
 
+    // Clicking a history item opens the Swarm drawer
     const prevFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(JSON.stringify(mk('sw-single', 'Only Swarm', 'completed', 1000)), {
@@ -1401,14 +1441,109 @@ test('SwarmSection prefers active swarm as primary and expands historical swarms
       })) as typeof fetch;
     try {
       await renderer.act(async () => {
-        items.find((i: any) => i.props['data-swarm-id'] === 'sw-single')!.props.onClick();
+        termItems.find((i: any) => i.props['data-swarm-id'] === 'sw-single')!.props.onClick();
       });
       assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, 'sw-single');
     } finally {
       globalThis.fetch = prevFetch;
     }
+
+    // Collapse & expand InspectorSection header (persists to localStorage and switches subtitle to collapsedSummary)
+    await renderer.act(async () => {
+      getHeaderButton(tree.root).props.onClick();
+    });
+    const collapsedHeader = getHeaderButton(tree.root);
+    assert.equal(collapsedHeader.props['aria-expanded'], false);
+    assert.equal(storage.get('pi-inspector-section-v2-swarm'), 'false');
+    assert.ok(textOfNode(collapsedHeader).includes('空闲 · 2 条历史 Swarm'));
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle').length, 0);
+
+    await renderer.act(async () => {
+      getHeaderButton(tree.root).props.onClick();
+    });
+    assert.equal(getHeaderButton(tree.root).props['aria-expanded'], true);
+    assert.equal(storage.get('pi-inspector-section-v2-swarm'), 'true');
+
+    // 3. Active, paused, and closing swarms become primary without duplicating into history
+    for (const [id, title, status, label] of [
+      ['sw-live', 'Active Swarm', 'active', '进行中'],
+      ['sw-live', 'Paused Swarm', 'paused', '已暂停'],
+      ['sw-live', 'Closing Swarm', 'closing', '收口中'],
+    ] as const) {
+      swarmStore.applySwarmEvent({
+        botId: 'b1',
+        conversationId: 'c-hist',
+        swarmId: id,
+        kind: 'updated',
+        swarm: mk(id, title, status, status === 'active' ? 2000 : status === 'paused' ? 2100 : 2200),
+      });
+      await renderer.act(async () => {
+        tree.update(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-hist' }));
+      });
+      const primary = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-section-primary');
+      assert.equal(primary.props['data-swarm-id'], 'sw-live');
+      assert.ok(textOfNode(primary).includes(title));
+      assert.ok(textOfNode(primary).includes(label));
+      assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-section-empty').length, 0);
+
+      const liveItems = tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item');
+      assert.equal(liveItems.length, 2);
+      assert.equal(
+        liveItems.some((i: any) => i.props['data-swarm-id'] === 'sw-live'),
+        false,
+      );
+      assert.equal(
+        textOfNode(tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-history-toggle')),
+        '历史 Swarm（2）',
+      );
+      assert.ok(textOfNode(getHeaderButton(tree.root)).includes(status === 'active' ? '1 进行中' : label));
+
+      await renderer.act(async () => {
+        getHeaderButton(tree.root).props.onClick();
+      });
+      assert.ok(textOfNode(getHeaderButton(tree.root)).includes(`${label}：${title}`));
+      await renderer.act(async () => {
+        getHeaderButton(tree.root).props.onClick();
+      });
+    }
+
+    // 4. Synthetic multiple non-terminal swarms: none leak into history
+    swarmStore.applySwarmEvent({
+      botId: 'b1',
+      conversationId: 'c-hist',
+      swarmId: 'sw-second-active',
+      kind: 'updated',
+      swarm: mk('sw-second-active', 'Second Active', 'active', 2300),
+    });
+    await renderer.act(async () => {
+      tree.update(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-hist' }));
+    });
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-section-primary').length, 1);
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-section-active').length, 1);
+    const multiHistItems = tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-history-item');
+    assert.equal(multiHistItems.length, 2);
+    assert.ok(textOfNode(getHeaderButton(tree.root)).includes('2 进行中'));
+    await renderer.act(async () => {
+      getHeaderButton(tree.root).props.onClick();
+    });
+    assert.ok(textOfNode(getHeaderButton(tree.root)).includes('等 2 项'));
+
+    // 5. Remount honors persisted collapsed state from localStorage
+    await renderer.act(async () => {
+      tree.unmount();
+    });
+    storage.set('pi-inspector-section-v2-swarm', 'false');
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmSection, { activeBot: { name: 'Alpha' }, conversationId: 'c-hist' }));
+    });
+    assert.equal(getHeaderButton(tree.root).props['aria-expanded'], false);
   } finally {
     if (tree) await renderer.act(async () => tree.unmount());
+    if (prevWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+    }
     swarmStore.resetSwarmStoreForTest();
   }
 });
