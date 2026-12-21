@@ -357,3 +357,54 @@ test('security auditing: MCP 工具名命中 network 裁决（mcp_ 前缀修复�
   // 不是 MCP 的普通工具不能被误判成联网
   assert.equal(approvals.capabilityOf('read', { path: 'a.txt' }, '/tmp/local', '/tmp/uploads', []).capability, 'fs.read.inside');
 });
+
+test('security auditing: remote SSH path containment uses pure POSIX rules without local realpathOf', () => {
+  const approvals = createApprovals({
+    store: new DomainStore(),
+    db: new BotDb(),
+    events: new EventBus(),
+    whoIs: async () => ({
+      bot: { id: 'dev-bot', name: 'Dev' },
+    }),
+  });
+  const remote = { id: 'prod-box', cwd: '/nonexistent-remote-root/work' };
+
+  assert.equal(
+    approvals.capabilityOf('read', { path: 'a.txt' }, '/tmp/local', '/tmp/uploads', [], remote).capability,
+    'fs.read.inside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: '/etc/passwd' }, '/tmp/local', '/tmp/uploads', [], remote).capability,
+    'fs.read.outside',
+  );
+  assert.equal(
+    approvals.capabilityOf('write', { path: '../escape.txt' }, '/tmp/local', '/tmp/uploads', [], remote).capability,
+    'fs.write.outside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: '~/secret' }, '/tmp/local', '/tmp/uploads', [], remote).capability,
+    'fs.read.outside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: '~' }, '/tmp/local', '/tmp/uploads', [], remote).capability,
+    'fs.read.outside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: '..foo/ok.txt' }, '/tmp/local', '/tmp/uploads', [], remote).capability,
+    'fs.read.inside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: '/nonexistent-remote-root/work/sub/b.ts' }, '/tmp/local', '/tmp/uploads', [], remote)
+      .capability,
+    'fs.read.inside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: 'a.txt' }, '/tmp/local', '/tmp/uploads', [], { id: 'no-cwd' }).capability,
+    'fs.read.outside',
+  );
+  assert.equal(
+    approvals.capabilityOf('read', { path: 'a.txt' }, '/tmp/local', '/tmp/uploads', [], { id: 'rel-cwd', cwd: 'relative/dir' })
+      .capability,
+    'fs.read.outside',
+  );
+});

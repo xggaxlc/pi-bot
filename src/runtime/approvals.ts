@@ -6,7 +6,14 @@ import { LiveDoc, defineSignal, type Conversation, type Harness, type Submission
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
-import { expandToolPath, isInside, isolatedShellHome, normalizeToolPath, realpathOf } from '../domain/path-normalize.js';
+import {
+  expandToolPath,
+  isInside,
+  isPosixPathInside,
+  isolatedShellHome,
+  normalizeToolPath,
+  realpathOf,
+} from '../domain/path-normalize.js';
 import { CAPABILITIES, effectiveRules, isDangerousCommand, loadSecurityPolicy } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
@@ -585,13 +592,29 @@ export function createApprovals(deps: ApprovalsDeps) {
       const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
       if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-        const target = pathArg
-          ? remote === undefined
-            ? expandToolPath(scopeRoot, pathArg)
-            : path.resolve(scopeRoot, normalizeToolPath(pathArg))
-          : scopeRoot;
-        const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
-        const inUploads = FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
+        let target: string;
+        let inWorkspace: boolean;
+        let inUploads: boolean;
+        if (remote === undefined) {
+          target = pathArg ? expandToolPath(scopeRoot, pathArg) : scopeRoot;
+          inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
+          inUploads = FS_READ_TOOLS.has(tool) && isInside(uploads, target, realpathOf);
+        } else {
+          const normalizedArg = pathArg ? normalizeToolPath(pathArg) : undefined;
+          if (normalizedArg === '~' || normalizedArg?.startsWith('~/')) {
+            target = normalizedArg;
+            inWorkspace = false;
+          } else if (scopeRoot.startsWith('/')) {
+            target = normalizedArg
+              ? path.posix.resolve(scopeRoot, normalizedArg)
+              : path.posix.resolve(scopeRoot);
+            inWorkspace = isPosixPathInside(scopeRoot, target);
+          } else {
+            target = normalizedArg ?? scopeRoot;
+            inWorkspace = false;
+          }
+          inUploads = false;
+        }
         const inside = inWorkspace || inUploads;
         const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';
         return {
