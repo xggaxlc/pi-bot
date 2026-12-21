@@ -220,7 +220,8 @@ export async function runSwarmManagementTool(
       `环境：${swarm.envId || 'local'}`,
       ...(swarm.workDir ? [`工作目录：${swarm.workDir}`] : []),
       `预算：成员上限 ${swarm.maxMembers} · 并发上限 ${swarm.maxConcurrent} · 层级上限 ${swarm.maxDepth ?? 2} · 单成员下级上限 ${swarm.maxChildrenPerMember ?? 6} · Bot 消息上限 ${swarm.maxBoardMessages} · 连续自动唤醒上限 ${swarm.maxAutoWakes}${deadlineMin ? ` · 截止 ${deadlineMin} 分钟` : ''}`,
-      '已写入主对话 Swarm 锚点卡；请继续按 swarm 技能流程拆解任务、添加成员。需要协作编排规范时可 skill_read("swarm")。',
+      '已写入主对话 Swarm 锚点卡（尚未启动协调者工作会话，不会自动拆活）。',
+      '下一步：请立刻在当前回合拆解任务并调用 swarm({ action: "add", ... }) 添加首批成员（可一次并行多个 add，或用 tasks/n 批量分片；按需调用 overview），派完即回复用户并结束本轮，不要 sleep 或轮询 status 等待。协调者工作会话（swc:）会在首次收到 @coordinator 或全员待命唤醒时懒创建并接管后续板面循环。需要协作编排规范时可 skill_read("swarm")。',
     ];
     return { text: lines.join('\n') };
   }
