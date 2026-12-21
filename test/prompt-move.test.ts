@@ -93,6 +93,9 @@ test('kernel/peers、kernel/mcp 与 kernel/capabilities-deferred 结构契约', 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-prompt-move-'));
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
+const { saveEnvironments } = await import('../src/domain/environments.js');
+const { buildAcpPlatformSystemPrompt } = await import('../src/runtime/acp-platform-prompt.js');
+const { formatRemoteEnvironmentLines } = await import('../src/runtime/thread-instructions.js');
 const { renderRemoteEnvironmentsPrompt } = await import('../src/runtime/threads.js');
 const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 
@@ -110,7 +113,7 @@ test('远程环境段：机器行去重名与默认工作目录，desc 空白归
   assert.equal(text.includes('默认工作目录'), false);
 });
 
-test('远程环境段：长描述截断并清洗尖括号，超过 12 台降级为单行且不点名延迟工具 env_list', () => {
+test('远程环境段：长描述按码点截断并清洗尖括号（emoji 不切孤立代理），12 台不降级、13 台降级', () => {
   const longDesc = `  第一行<tag>\n${'甲'.repeat(80)}  `;
   const truncated = renderRemoteEnvironmentsPrompt({
     'box-1': { id: 'box-1', name: '开发主机', enabled: true, cwd: '/home/user', description: longDesc },
@@ -122,15 +125,87 @@ test('远程环境段：长描述截断并清洗尖括号，超过 12 台降级�
   assert.ok(machineLine.includes(`${'甲'.repeat(51)}…`), `应按 60 字截断：${machineLine}`);
   assert.equal(machineLine.includes('甲'.repeat(52)), false);
 
-  const many: Record<string, { id: string; name: string; enabled: boolean; cwd: string; description: string }> = {};
-  for (let i = 1; i <= 13; i += 1) {
-    many[`node-${i}`] = { id: `node-${i}`, name: `节点 ${i}`, enabled: true, cwd: '/root', description: `用途 ${i}` };
-  }
-  const compact = renderRemoteEnvironmentsPrompt(many as never);
+  // emoji 边界：59 个 ASCII + 🚀 = 60 个码点（61 个 UTF-16 码元）不应截断；再多 1 字须在 🚀 后完整截断
+  const loneSurrogateRe = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  const emojiAt60 = `${'a'.repeat(59)}🚀`;
+  const renderedAt60 = formatRemoteEnvironmentLines([
+    { id: 'em-60', name: 'em-60', host: 'h', user: 'u', enabled: true, cwd: '/root', description: emojiAt60 },
+  ] as never);
+  assert.equal(renderedAt60.includes('…'), false, `60 个码点不应被截断：${renderedAt60}`);
+  assert.ok(renderedAt60.includes(emojiAt60), `emojiAt60 应完整保留：${renderedAt60}`);
+  assert.equal(loneSurrogateRe.test(renderedAt60), false, '不得产生孤立代理字符');
+
+  const emojiAt61 = `${'a'.repeat(59)}🚀尾`;
+  const renderedAt61 = formatRemoteEnvironmentLines([
+    { id: 'em-61', name: 'em-61', host: 'h', user: 'u', enabled: true, cwd: '/root', description: emojiAt61 },
+  ] as never);
+  assert.ok(renderedAt61.includes(`${'a'.repeat(59)}🚀…`), `61 个码点应在 🚀 后完整截断：${renderedAt61}`);
+  assert.equal(renderedAt61.includes('尾'), false);
+  assert.equal(loneSurrogateRe.test(renderedAt61), false, '截断不得切出孤立代理字符');
+
+  const allEmoji61 = '🚀'.repeat(61);
+  const renderedAllEmoji = formatRemoteEnvironmentLines([
+    { id: 'em-all', name: 'em-all', host: 'h', user: 'u', enabled: true, cwd: '/root', description: allEmoji61 },
+  ] as never);
+  assert.ok(renderedAllEmoji.includes(`${'🚀'.repeat(60)}…`), `61 个 emoji 应保留 60 个加省略号`);
+  assert.equal(renderedAllEmoji.includes('🚀'.repeat(61)), false);
+  assert.equal(loneSurrogateRe.test(renderedAllEmoji), false);
+
+  const makeEnvs = (count: number) => {
+    const map: Record<string, { id: string; name: string; host: string; user: string; enabled: boolean; cwd: string; description: string }> = {};
+    for (let i = 1; i <= count; i += 1) {
+      map[`node-${i}`] = {
+        id: `node-${i}`,
+        name: `节点 ${i}`,
+        host: `node-${i}.example.test`,
+        user: 'ubuntu',
+        enabled: true,
+        cwd: '/root',
+        description: `用途 ${i}`,
+      };
+    }
+    return map;
+  };
+
+  // 12 台边界：不降级
+  const twelve = renderRemoteEnvironmentsPrompt(makeEnvs(12) as never);
+  assert.equal(twelve.includes('共 12 台'), false, '恰好 12 台时不应降级');
+  assert.ok(twelve.includes('- node-1 (节点 1): 用途 1'));
+  assert.ok(twelve.includes('- node-12 (节点 12): 用途 12'));
+
+  // 13 台边界：降级为单行且不点名延迟工具 env_list
+  const compact = renderRemoteEnvironmentsPrompt(makeEnvs(13) as never);
   assert.ok(compact.includes('共 13 台（仅列 ID，详情请先通过 tool_search 查询远程机器列表）：node-1、node-2'));
   assert.ok(compact.includes('node-13'));
   assert.equal(compact.includes('用途 1'), false);
   assert.equal(/\benv_list\b/.test(compact), false, '原生提示词降级行不得点名延迟工具 env_list');
+
+  // ACP 侧 compactHint 分支：12 台不降级、13 台使用 env_list 提示
+  const acpHint = '仅列 ID，详情请用 env_list 查询';
+  const acp12 = formatRemoteEnvironmentLines(Object.values(makeEnvs(12)) as never, { compactHint: acpHint });
+  assert.equal(acp12.includes('共 12 台'), false);
+  assert.ok(acp12.includes('- node-12 (节点 12): 用途 12'));
+
+  const acp13 = formatRemoteEnvironmentLines(Object.values(makeEnvs(13)) as never, { compactHint: acpHint });
+  assert.ok(acp13.includes(`共 13 台（${acpHint}）：node-1、node-2`));
+  assert.ok(acp13.includes('node-13'));
+  assert.equal(acp13.includes('用途 1'), false);
+  assert.equal(acp13.includes('tool_search'), false);
+
+  // buildAcpPlatformSystemPrompt 真实接线检查（13 台启用机器）
+  saveEnvironments(makeEnvs(13) as never);
+  try {
+    const acpPrompt = buildAcpPlatformSystemPrompt({
+      bot: { id: 'acp-test', name: 'ACP Test', model: 'm' } as never,
+      store: { readSoul: () => '', listBots: () => [] } as never,
+      sessionKind: 'dm',
+    });
+    assert.ok(acpPrompt.includes(`共 13 台（${acpHint}）：node-1、node-2`));
+    assert.ok(acpPrompt.includes('node-13'));
+    assert.equal(acpPrompt.includes('用途 1'), false);
+  } finally {
+    saveEnvironments({});
+  }
 });
 
 test('远程环境段：没有启用的机器时整段不渲染', () => {

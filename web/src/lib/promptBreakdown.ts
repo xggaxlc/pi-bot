@@ -58,10 +58,15 @@ function findMatchingCloseTag(text: string, tag: string, from: number): { start:
     if (closeIdx === -1) return null;
     const openIdx = text.indexOf(openToken, cursor);
     if (openIdx !== -1 && openIdx < closeIdx) {
+      const openEnd = openIdx + openToken.length;
       if (text[openIdx - 1] === '\n') {
-        depth += 1;
+        const nextNl = text.indexOf('\n', openEnd);
+        const sameLineClose = text.indexOf(closeToken, openEnd);
+        if (sameLineClose === -1 || (nextNl !== -1 && sameLineClose > nextNl)) {
+          depth += 1;
+        }
       }
-      cursor = openIdx + openToken.length;
+      cursor = openEnd;
       continue;
     }
     const validPrev = closeIdx === from || text[closeIdx - 1] === '\n';
@@ -158,8 +163,10 @@ function splitEnvironmentBlock(counts: Map<string, number>, raw: string, inner: 
  * Parse a rendered system prompt into section character counts sorted descending.
  * Unpacks `<instructions>` sub-sections (`capabilities`, `guidelines`, `peers`,
  * `remote-environments`, `environment`, `identity`, `thread-role`) so the largest
- * contributors are immediately visible. Returns an empty `items` array when no
- * top-level XML section tags are present.
+ * contributors are immediately visible. Unaccounted wrapper tags, inter-block newlines,
+ * and trimmed whitespace are assigned to `instructions` (or `other` when no
+ * `<instructions>` block is present) so `sum(items.chars) === totalChars`.
+ * Returns an empty `items` array when no top-level XML section tags are present.
  */
 export function parseSystemPromptBreakdown(systemPrompt: string): PromptBreakdown {
   const totalChars = systemPrompt.length;
@@ -172,6 +179,7 @@ export function parseSystemPromptBreakdown(systemPrompt: string): PromptBreakdow
   }
 
   const counts = new Map<string, number>();
+  let hasInstructionsBlock = false;
   for (const block of blocks) {
     if (block.kind === 'text') {
       const trimmedLen = block.raw.trim().length;
@@ -181,8 +189,10 @@ export function parseSystemPromptBreakdown(systemPrompt: string): PromptBreakdow
     const tag = block.tag ?? 'other';
     const inner = block.inner ?? '';
     if (tag === 'instructions') {
+      hasInstructionsBlock = true;
       const subBlocks = scanTagBlocks(inner);
       let usedKnownSubtag = false;
+      let extraInstructionChars = 0;
       for (const sub of subBlocks) {
         if (sub.kind === 'tag' && sub.tag && KNOWN_INSTRUCTION_SUBTAGS.has(sub.tag)) {
           usedKnownSubtag = true;
@@ -194,12 +204,12 @@ export function parseSystemPromptBreakdown(systemPrompt: string): PromptBreakdow
             addCount(counts, sub.tag, sub.raw.length);
           }
         } else {
-          const trimmedLen = sub.raw.trim().length;
-          addCount(counts, 'instructions', trimmedLen);
+          extraInstructionChars += sub.raw.trim().length;
         }
       }
-      if (!usedKnownSubtag) {
-        counts.delete('instructions');
+      if (usedKnownSubtag) {
+        addCount(counts, 'instructions', extraInstructionChars);
+      } else {
         addCount(counts, 'instructions', block.raw.length);
       }
       continue;
@@ -209,6 +219,13 @@ export function parseSystemPromptBreakdown(systemPrompt: string): PromptBreakdow
       continue;
     }
     addCount(counts, tag, block.raw.length);
+  }
+
+  let countedChars = 0;
+  for (const value of counts.values()) countedChars += value;
+  const residual = totalChars - countedChars;
+  if (residual > 0) {
+    addCount(counts, hasInstructionsBlock ? 'instructions' : 'other', residual);
   }
 
   const items: PromptBreakdownItem[] = [...counts.entries()]

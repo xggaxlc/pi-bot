@@ -466,3 +466,243 @@ test('系统提示词各段字符占比：正确拆解 instructions 子段、降
   });
   assert.equal(offMarkup.includes('system-prompt-breakdown'), false, '普通视图不得渲染占比条');
 });
+
+function extractSnapshotSystemPrompt(filePath: string): string {
+  const content = fs.readFileSync(filePath, 'utf8');
+  const sections: string[] = [];
+  const headerRe = /^=== system · [^\n]+===\n/gm;
+  const matches = [...content.matchAll(headerRe)];
+  for (const match of matches) {
+    const start = (match.index ?? 0) + match[0].length;
+    const nextHeaderIdx = content.indexOf('\n=== ', start);
+    const body = nextHeaderIdx === -1 ? content.slice(start) : content.slice(start, nextHeaderIdx);
+    sections.push(body.replace(/\n$/, ''));
+  }
+  assert.ok(sections.length > 0, `快照缺少 system 段：${filePath}`);
+  return sections.join('\n\n');
+}
+
+test('系统提示词占比：5 份真实快照严格守恒、固定 6 项折叠且明细对读屏/触屏可达', async () => {
+  const { parseSystemPromptBreakdown } = await importWeb<{
+    parseSystemPromptBreakdown: (text: string) => {
+      totalChars: number;
+      items: Array<{ key: string; chars: number; percent: number }>;
+    };
+  }>('lib/promptBreakdown');
+  const { buildDisplayBreakdown, formatBreakdownPercent } = await importWeb<{
+    buildDisplayBreakdown: (
+      items: readonly { key: string; chars: number; percent: number }[],
+      totalChars: number,
+      t: (key: string) => string,
+    ) => Array<{
+      key: string;
+      chars: number;
+      percent: number;
+      label: string;
+      tooltip: string;
+      collapsedDetails?: string;
+    }>;
+    formatBreakdownPercent: (percent: number) => string;
+  }>('features/inspector/PromptPreviewSection');
+  const { LOCALE_MESSAGES } = await importWeb<{
+    LOCALE_MESSAGES: Record<string, Record<string, string>>;
+  }>('lib/i18n');
+
+  const zhT = (key: string): string => LOCALE_MESSAGES['zh-Hans']?.[key] ?? key;
+
+  assert.equal(formatBreakdownPercent(0), '0%');
+  assert.equal(formatBreakdownPercent(0.49), '<1%');
+  assert.equal(formatBreakdownPercent(0.5), '1%');
+  assert.equal(formatBreakdownPercent(42.6), '43%');
+
+  const snapshotDir = path.join(process.cwd(), 'test', '__snapshots__', 'prompts');
+  const snapshotFiles = fs
+    .readdirSync(snapshotDir)
+    .filter((name) => name.endsWith('.txt'))
+    .sort();
+  assert.equal(snapshotFiles.length, 5, `预期 5 份快照，实际：${snapshotFiles.join(', ')}`);
+
+  let devDmSystem = '';
+  for (const fileName of snapshotFiles) {
+    const systemPrompt = extractSnapshotSystemPrompt(path.join(snapshotDir, fileName));
+    if (fileName === 'dev-dm.txt') devDmSystem = systemPrompt;
+    const parsed = parseSystemPromptBreakdown(systemPrompt);
+    assert.equal(parsed.totalChars, systemPrompt.length, `${fileName}: totalChars 不一致`);
+    const charSum = parsed.items.reduce((sum, item) => sum + item.chars, 0);
+    assert.equal(charSum, parsed.totalChars, `${fileName}: sum(items.chars) 必须严格等于 totalChars`);
+    const percentSum = parsed.items.reduce((sum, item) => sum + item.percent, 0);
+    assert.ok(Math.abs(percentSum - 100) < 1e-9, `${fileName}: 百分数合计应为 100，实际 ${percentSum}`);
+    assert.ok(parsed.items.length > 6, `${fileName}: 真实快照应包含超过 6 个分段以便验证折叠`);
+
+    const display = buildDisplayBreakdown(parsed.items, parsed.totalChars, zhT);
+    assert.equal(display.length, 6, `${fileName}: 超过 6 项时必须固定折叠为 6 项（前 5 + 其他）`);
+    assert.equal(display[5]?.key, 'other', `${fileName}: 第 6 项必须是 aggregated other`);
+    assert.equal(
+      display.reduce((sum, item) => sum + item.chars, 0),
+      parsed.totalChars,
+      `${fileName}: 折叠后字符总数仍须守恒`,
+    );
+    const other = display[5]!;
+    assert.ok(other.collapsedDetails && other.collapsedDetails.length > 0, `${fileName}: 其他项应带明细`);
+    assert.ok(
+      other.tooltip.includes(String(other.chars)) && other.tooltip.includes(other.collapsedDetails),
+      `${fileName}: tooltip 须含聚合字符数与明细：${other.tooltip}`,
+    );
+  }
+
+  // dev-dm 实测总长与渲染可达性（aria-label + 可聚焦按钮，不只靠 title）
+  assert.ok(devDmSystem.length > 0);
+  const devDmParsed = parseSystemPromptBreakdown(devDmSystem);
+  const devDmDisplay = buildDisplayBreakdown(devDmParsed.items, devDmParsed.totalChars, zhT);
+  const devDmOther = devDmDisplay[5]!;
+  const markup = await render({
+    developerMode: true,
+    preview: { conversationId: 'c-snap', text: 'hi', at: 1700000000000, seq: 1, systemPrompt: devDmSystem },
+  });
+  const escapedOtherTooltip = escapeHtml(devDmOther.tooltip);
+  assert.ok(
+    markup.includes(`data-ui="system-prompt-breakdown-other"`),
+    '聚合项须渲染为可交互按钮以便触屏与键盘访问',
+  );
+  assert.ok(
+    markup.includes(`aria-expanded="false"`),
+    '聚合明细按钮初始 aria-expanded 应为 false',
+  );
+  assert.ok(
+    markup.includes(`aria-label="${escapedOtherTooltip}"`),
+    '聚合明细必须写入 aria-label，供读屏器可达',
+  );
+  assert.ok(
+    markup.includes(`title="${escapedOtherTooltip}"`),
+    '聚合明细仍须保留 title 供桌面悬停',
+  );
+  const imgAria = markup.match(/role="img"[^>]*aria-label="([^"]*)"/)?.[1] ?? '';
+  assert.ok(
+    imgAria.includes(escapedOtherTooltip),
+    '占比条 role="img" 的 aria-label 应包含聚合明细',
+  );
+});
+
+test('buildDisplayBreakdown 折叠边界：<=6 全列，>6 无论 other 位置一律 5 + 其他 = 6，且 ACP 标签有 i18n', async () => {
+  const { buildDisplayBreakdown } = await importWeb<{
+    buildDisplayBreakdown: (
+      items: readonly { key: string; chars: number; percent: number }[],
+      totalChars: number,
+      t: (key: string) => string,
+    ) => Array<{ key: string; chars: number; percent: number; label: string; tooltip: string; collapsedDetails?: string }>;
+  }>('features/inspector/PromptPreviewSection');
+  const { LOCALE_MESSAGES } = await importWeb<{
+    LOCALE_MESSAGES: Record<string, Record<string, string>>;
+  }>('lib/i18n');
+
+  const mk = (entries: Array<[string, number]>) => {
+    const total = entries.reduce((sum, [, n]) => sum + n, 0);
+    return {
+      total,
+      items: entries.map(([key, chars]) => ({ key, chars, percent: (chars / total) * 100 })),
+    };
+  };
+  const zhT = (key: string): string => LOCALE_MESSAGES['zh-Hans']?.[key] ?? key;
+
+  // <= 5 与 === 6：全列不折叠
+  const five = mk([['a', 50], ['b', 40], ['c', 30], ['d', 20], ['e', 10]]);
+  assert.equal(buildDisplayBreakdown(five.items, five.total, zhT).length, 5);
+  assert.equal(buildDisplayBreakdown(five.items, five.total, zhT).some((item) => item.collapsedDetails), false);
+
+  const six = mk([['a', 60], ['b', 50], ['c', 40], ['d', 30], ['e', 20], ['f', 10]]);
+  const sixDisp = buildDisplayBreakdown(six.items, six.total, zhT);
+  assert.equal(sixDisp.length, 6);
+  assert.equal(sixDisp.some((item) => item.collapsedDetails), false);
+
+  // 7 项无 other：前 5 + 其他 = 6（且聚合占比 <0.5% 时格式化为 <1%）
+  const sevenNoOther = mk([['a', 700], ['b', 600], ['c', 500], ['d', 400], ['e', 300], ['f', 2], ['g', 1]]);
+  const sevenDisp = buildDisplayBreakdown(sevenNoOther.items, sevenNoOther.total, zhT);
+  assert.equal(sevenDisp.length, 6);
+  assert.equal(sevenDisp[5]?.key, 'other');
+  assert.equal(sevenDisp[5]?.chars, 3);
+  assert.ok(sevenDisp[5]?.tooltip.includes('<1%'), `聚合占比 3/2503 应格式化为 <1%，实际：${sevenDisp[5]?.tooltip}`);
+
+  // 7 项且 other 在前 5 内（索引 0 与索引 2）：仍严格返回 5 个非 other + 1 个聚合 other = 6
+  const sevenOtherFirst = mk([['other', 90], ['a', 60], ['b', 50], ['c', 40], ['d', 30], ['e', 20], ['f', 10]]);
+  const dispFirst = buildDisplayBreakdown(sevenOtherFirst.items, sevenOtherFirst.total, zhT);
+  assert.equal(dispFirst.length, 6);
+  assert.deepEqual(dispFirst.map((item) => item.key), ['a', 'b', 'c', 'd', 'e', 'other']);
+  assert.equal(dispFirst[5]?.chars, 100);
+  assert.equal(dispFirst.reduce((sum, item) => sum + item.chars, 0), sevenOtherFirst.total);
+
+  const sevenOtherMid = mk([['a', 90], ['b', 60], ['other', 50], ['c', 40], ['d', 30], ['e', 20], ['f', 10]]);
+  const dispMid = buildDisplayBreakdown(sevenOtherMid.items, sevenOtherMid.total, zhT);
+  assert.equal(dispMid.length, 6);
+  assert.deepEqual(dispMid.map((item) => item.key), ['a', 'b', 'c', 'd', 'e', 'other']);
+  assert.equal(dispMid[5]?.chars, 60);
+  assert.equal(dispMid.reduce((sum, item) => sum + item.chars, 0), sevenOtherMid.total);
+
+  // ACP 提示词 tag 三语标签
+  const acpTags = ['platform-identity', 'persona', 'platform-rules', 'swarm-coordinator', 'swarm-member'];
+  for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
+    const tLocale = (key: string): string => LOCALE_MESSAGES[locale]?.[key] ?? key;
+    const acpDisp = buildDisplayBreakdown(mk(acpTags.map((tag) => [tag, 100])).items, 500, tLocale);
+    for (const item of acpDisp) {
+      assert.notEqual(item.label, item.key, `${locale}: ${item.key} 应映射到本地化文案，不能回退原始 tag`);
+      assert.equal(item.label.startsWith('ws.prompt.'), false, `${locale}: ${item.key} 缺译文`);
+    }
+  }
+});
+
+test('parseSystemPromptBreakdown 边界：同 tag 嵌套、未闭合标签、未知子段、多 instructions 块与纯文本回退', async () => {
+  const { parseSystemPromptBreakdown } = await importWeb<{
+    parseSystemPromptBreakdown: (text: string) => {
+      totalChars: number;
+      items: Array<{ key: string; chars: number; percent: number }>;
+    };
+  }>('lib/promptBreakdown');
+
+  const assertConserved = (input: string) => {
+    const res = parseSystemPromptBreakdown(input);
+    assert.equal(res.totalChars, input.length);
+    assert.equal(res.items.reduce((sum, item) => sum + item.chars, 0), res.totalChars);
+    const pctSum = res.items.reduce((sum, item) => sum + item.percent, 0);
+    assert.ok(Math.abs(pctSum - 100) < 1e-9, `percent sum 应为 100，实际 ${pctSum}`);
+    return res;
+  };
+
+  // 空串与纯文本
+  assert.deepEqual(parseSystemPromptBreakdown(''), { totalChars: 0, items: [] });
+  assert.deepEqual(parseSystemPromptBreakdown('just plain text'), { totalChars: 15, items: [] });
+
+  // 仅有未闭合标签 -> 纯文本回退
+  const onlyUnclosed = '<soul>\nhello without close';
+  assert.deepEqual(parseSystemPromptBreakdown(onlyUnclosed), { totalChars: onlyUnclosed.length, items: [] });
+
+  // 同 tag 块级嵌套与行内同 tag 嵌套
+  const nestedBlock = '<soul>\n<soul>\ninner\n</soul>\nouter\n</soul>';
+  const nestedRes = assertConserved(nestedBlock);
+  assert.deepEqual(nestedRes.items.map((item) => [item.key, item.chars]), [['soul', nestedBlock.length]]);
+
+  const nestedInline = '<soul>\n<soul>inline</soul>\nouter\n</soul>';
+  const nestedInlineRes = assertConserved(nestedInline);
+  assert.deepEqual(nestedInlineRes.items.map((item) => [item.key, item.chars]), [['soul', nestedInline.length]]);
+
+  // 未闭合标签 + 合法标签（无 instructions 时残余归 other）
+  const unclosedPlusValid = '<broken>\nraw\n<soul>\nhi\n</soul>\n';
+  const unclosedRes = assertConserved(unclosedPlusValid);
+  const unclosedMap = Object.fromEntries(unclosedRes.items.map((item) => [item.key, item.chars]));
+  assert.equal(unclosedMap.soul, '<soul>\nhi\n</soul>'.length);
+  assert.equal(unclosedMap.other, unclosedPlusValid.length - unclosedMap.soul);
+
+  // <instructions> 内未知子段与多个 <instructions> 块（后者不得覆盖前者）
+  const withUnknown = [
+    '<instructions>',
+    '<identity>\nid\n</identity>',
+    '<custom-note>\nunknown-1\n</custom-note>',
+    '</instructions>',
+    '<instructions>',
+    '<another-custom>\nunknown-2\n</another-custom>',
+    '</instructions>',
+  ].join('\n');
+  const unknownRes = assertConserved(withUnknown);
+  const unknownMap = Object.fromEntries(unknownRes.items.map((item) => [item.key, item.chars]));
+  assert.equal(unknownMap.identity, '<identity>\nid\n</identity>'.length);
+  assert.equal(unknownMap.instructions, withUnknown.length - unknownMap.identity);
+  assert.equal(unknownMap.other, undefined);
+});

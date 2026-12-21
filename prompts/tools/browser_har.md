@@ -1,1 +1,1 @@
-〔只读〕把当前标签页最近的网络记录导出成 HAR 1.2 存到工作区 scratch/browser-har/ 并返回路径；1 小时后清理。
+〔只读〕导出本页近期记录为HAR 1.2存scratch/browser-har/（1小时清理）。敏感头默认[已隐藏]，URL/query仍明文（不含响应体）。
