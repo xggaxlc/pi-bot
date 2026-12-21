@@ -356,7 +356,7 @@ export function useDesktopConnection({
       if (event.data instanceof ArrayBuffer) {
         handleBinary(event.data);
       } else if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
-        void event.data.arrayBuffer().then(handleBinary);
+        void event.data.arrayBuffer().then(handleBinary).catch(() => undefined);
       }
     };
 

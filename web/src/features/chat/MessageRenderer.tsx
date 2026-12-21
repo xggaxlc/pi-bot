@@ -150,6 +150,7 @@ export function messageRendererPropsEqual(
     (prev.showThinking ?? true) === (next.showThinking ?? true) &&
     (prev.parseThink ?? true) === (next.parseThink ?? true) &&
     (prev.isStreaming ?? false) === (next.isStreaming ?? false) &&
+    Boolean(prev.onOpenImage) === Boolean(next.onOpenImage) &&
     botsSignature(prev.allBots) === botsSignature(next.allBots)
   );
 }
@@ -215,7 +216,7 @@ function MessageRendererImpl({
         patchEntryThinking(thinkingEntryId, text, thinkingConversationId);
       })
       .catch(() => {
-        if (!cancelled) setThinkingError(t('chat.md.thinkingFailed'));
+        if (!cancelled) setThinkingError(translate('chat.md.thinkingFailed'));
       })
       .finally(() => {
         if (!cancelled) setThinkingLoading(false);
@@ -561,33 +562,29 @@ function buildMarkdownComponents(
     // 文本节点如果匹配到已知 Bot（如 @VPS），渲染为小药丸
     text({ children }) {
       const str = String(children);
-      for (const bot of allBots) {
-        const pattern = new RegExp(`(@?${bot.name})`, 'gi');
-        if (pattern.test(str)) {
-          const parts = str.split(pattern);
-          return (
-            <>
-              {parts.map((part, i) => {
-                if (part.toLowerCase() === bot.name.toLowerCase() || part.toLowerCase() === `@${bot.name.toLowerCase()}`) {
-                  return (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => onSelectBot?.(bot.id)}
-                      className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
-                    >
-                      <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
-                      <span>{bot.name}</span>
-                    </button>
-                  );
-                }
-                return part;
-              })}
-            </>
-          );
-        }
+      const segments = splitBotMentions(str, allBots);
+      if (segments.length === 1 && segments[0]?.type === 'text') {
+        return <>{str}</>;
       }
-      return <>{str}</>;
+      return (
+        <>
+          {segments.map((seg, i) =>
+            seg.type === 'mention' ? (
+              <button
+                key={i}
+                type="button"
+                onClick={() => onSelectBot?.(seg.bot.id)}
+                className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
+              >
+                <BotAvatarIcon avatar={seg.bot.avatar} name={seg.bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+                <span>{seg.bot.name}</span>
+              </button>
+            ) : (
+              seg.text
+            ),
+          )}
+        </>
+      );
     },
     blockquote({ children }) {
       return (
@@ -676,6 +673,68 @@ function buildMarkdownComponents(
   };
 }
 
+export type BotMentionSegment =
+  | { type: 'text'; text: string }
+  | { type: 'mention'; bot: BotConfig; raw: string };
+
+const ASCII_WORD_RE = /[A-Za-z0-9_]/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Splits a text node into plain text and matched bot mentions using one escaped, length-sorted regex.
+ * ASCII word-boundary guards avoid false positives like `ai` inside `email` or `@bot` inside `foo@bot.com`,
+ * while still matching CJK-adjacent mentions (`问@助手`) and names containing regex metacharacters (`C++`).
+ */
+export function splitBotMentions(text: string, allBots: readonly BotConfig[]): BotMentionSegment[] {
+  if (!text || !allBots.length) return [{ type: 'text', text }];
+  const byName = new Map<string, BotConfig>();
+  const sorted = [...allBots]
+    .filter((bot) => bot.name.trim().length > 0)
+    .sort((a, b) => b.name.length - a.name.length);
+  const escapedNames: string[] = [];
+  for (const bot of sorted) {
+    const key = bot.name.toLowerCase();
+    if (byName.has(key)) continue;
+    byName.set(key, bot);
+    escapedNames.push(escapeRegExp(bot.name));
+  }
+  if (!escapedNames.length) return [{ type: 'text', text }];
+
+  const pattern = new RegExp(`@?(?:${escapedNames.join('|')})`, 'gi');
+  const segments: BotMentionSegment[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const raw = match[0];
+    const start = match.index;
+    const end = start + raw.length;
+    const firstChar = raw[0] ?? '';
+    const lastChar = raw[raw.length - 1] ?? '';
+    if ((firstChar === '@' || ASCII_WORD_RE.test(firstChar)) && start > 0 && ASCII_WORD_RE.test(text[start - 1]!)) {
+      continue;
+    }
+    if (ASCII_WORD_RE.test(lastChar) && end < text.length && ASCII_WORD_RE.test(text[end]!)) {
+      continue;
+    }
+    const lookup = raw.startsWith('@') ? raw.slice(1).toLowerCase() : raw.toLowerCase();
+    const bot = byName.get(lookup);
+    if (!bot) continue;
+    if (start > cursor) {
+      segments.push({ type: 'text', text: text.slice(cursor, start) });
+    }
+    segments.push({ type: 'mention', bot, raw });
+    cursor = end;
+  }
+  if (segments.length === 0) return [{ type: 'text', text }];
+  if (cursor < text.length) {
+    segments.push({ type: 'text', text: text.slice(cursor) });
+  }
+  return segments;
+}
+
 /**
  * Memo key for {@link buildMarkdownComponents}: the **content** of `allBots`, not its array identity.
  *
@@ -685,5 +744,5 @@ function buildMarkdownComponents(
  */
 export function botsSignature(allBots: readonly BotConfig[] | undefined): string {
   if (!allBots?.length) return '';
-  return allBots.map((bot) => `${bot.id}\u0000${bot.name}`).join('\u0001');
+  return allBots.map((bot) => `${bot.id}\u0000${bot.name}\u0000${bot.avatar ?? ''}`).join('\u0001');
 }

@@ -19,6 +19,7 @@ export interface DialogShellProps {
   bodyClassName?: string;
   footerClassName?: string;
   hideCloseButton?: boolean;
+  ariaLabel?: string;
 }
 
 export const DialogShell: React.FC<DialogShellProps> = ({
@@ -35,6 +36,7 @@ export const DialogShell: React.FC<DialogShellProps> = ({
   bodyClassName,
   footerClassName,
   hideCloseButton = false,
+  ariaLabel,
 }) => {
   const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
@@ -51,6 +53,8 @@ export const DialogShell: React.FC<DialogShellProps> = ({
         />
         <Dialog.Content
           forceMount
+          aria-label={title === undefined ? ariaLabel : undefined}
+          {...(description === undefined ? { 'aria-describedby': undefined } : {})}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2',
             'flex max-h-[88dvh] flex-col rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-lg outline-none',

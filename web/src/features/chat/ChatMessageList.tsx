@@ -87,6 +87,8 @@ export interface ChatMessageListProps {
   onExtCardUpdated?: (card: ExtCardView) => void;
 }
 
+const EMPTY_ENTRIES: readonly ThreadEntry[] = [];
+
 /**
  * 时间线（一个 DM 的聊天记录）。
  *
@@ -146,7 +148,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   /**
    * 决定卡应答状态（默认使用自身 hook，当挂在 `ChatArea` 下时共享同一份控制器以便与悬浮待选择条同步）。
    */
-  const fallbackDecisionAnswers = useDecisionAnswers(entries);
+  const fallbackDecisionAnswers = useDecisionAnswers(externalDecisionAnswers ? EMPTY_ENTRIES : entries);
   const activeDecisionAnswers = externalDecisionAnswers ?? fallbackDecisionAnswers;
   const answeringDecisions = activeDecisionAnswers.pending;
   const decisionPatches = activeDecisionAnswers.patches;
@@ -216,7 +218,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
         return next;
       });
     },
-    [stopGate],
+    [stopGate, t],
   );
 
   // 展开态的回调必须是稳定引用：行 memo 逐项比较 props，箭头函数会让每一行都重画（W-c 第三刀）。

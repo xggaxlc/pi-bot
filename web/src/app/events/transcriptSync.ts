@@ -143,7 +143,10 @@ export async function refreshTranscript(input: {
       return;
     }
     const seq = ++transcriptSeqRef.current;
-    const isCurrent = () => seq === transcriptSeqRef.current && store.get().session.activeBotId === botId;
+    const isCurrent = () =>
+      seq === transcriptSeqRef.current &&
+      store.get().session.activeBotId === botId &&
+      store.get().threads.conversationId === cid;
     const sync = beginBackgroundSync(cid);
     let syncFailed = false;
     try {
@@ -157,6 +160,7 @@ export async function refreshTranscript(input: {
       if (!isCurrent()) return;
       seedSeenEntries(detail.entries ?? []);
       actions.threads((threads) => {
+        if (threads.conversationId !== cid) return threads;
         const absorbed = applyTranscriptTopicWindow(threads, {
           entries: detail.entries ?? [],
           truncated: Boolean(detail.truncated),
