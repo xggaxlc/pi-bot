@@ -23,7 +23,7 @@ import { renderOAuthConsentPage, renderOAuthErrorPage } from '../runtime/externa
 import { ExternalMcpService, type ExternalMcpOptions } from '../runtime/external-mcp.js';
 import type { Platform } from '../runtime/platform.js';
 import { clientIpKey, isTrustedProxy } from './auth.js';
-import { parseJsonBody } from './http.js';
+import { BodyTooLargeError, parseJsonBody, readRequestTextWithLimit } from './http.js';
 import { normalizeOrigin } from './write-guard.js';
 
 const log = createLogger('external-mcp-route');
@@ -173,14 +173,19 @@ async function parseFormUrlEncoded(c: Context): Promise<FormParseResult> {
       description: 'Content-Type must be application/x-www-form-urlencoded',
     };
   }
-  const text = await c.req.text();
-  if (Buffer.byteLength(text, 'utf8') > MAX_FORM_BODY_BYTES) {
-    return {
-      ok: false,
-      status: 413,
-      error: 'invalid_request',
-      description: `Request body exceeds ${MAX_FORM_BODY_BYTES} bytes`,
-    };
+  let text: string;
+  try {
+    text = await readRequestTextWithLimit(c, MAX_FORM_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return {
+        ok: false,
+        status: 413,
+        error: 'invalid_request',
+        description: `Request body exceeds ${MAX_FORM_BODY_BYTES} bytes`,
+      };
+    }
+    throw err;
   }
   return { ok: true, form: new URLSearchParams(text) };
 }
@@ -319,12 +324,17 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
     }
     dcrRateLimiter.recordFailure(ipKey, nowMs);
 
-    const text = await c.req.text();
-    if (Buffer.byteLength(text, 'utf8') > MAX_DCR_BODY_BYTES) {
-      return c.json(
-        { error: 'invalid_client_metadata', error_description: `Request body exceeds ${MAX_DCR_BODY_BYTES} bytes` },
-        413,
-      );
+    let text: string;
+    try {
+      text = await readRequestTextWithLimit(c, MAX_DCR_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return c.json(
+          { error: 'invalid_client_metadata', error_description: `Request body exceeds ${MAX_DCR_BODY_BYTES} bytes` },
+          413,
+        );
+      }
+      throw err;
     }
     let raw: unknown;
     try {
@@ -650,9 +660,14 @@ export function registerExternalMcp(app: Hono, platform: Platform, options: Exte
       c.header('Retry-After', '1');
       return c.json({ error: 'Too Many Requests' }, 429);
     }
-    const text = await c.req.text();
-    if (Buffer.byteLength(text, 'utf8') > MAX_MCP_BODY_BYTES) {
-      return c.json({ error: 'Request body too large' }, 413);
+    let text: string;
+    try {
+      text = await readRequestTextWithLimit(c, MAX_MCP_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return c.json({ error: 'Request body too large' }, 413);
+      }
+      throw err;
     }
     const result = await service.handleText(text, origin, { clientId });
     if (result.body === undefined) {

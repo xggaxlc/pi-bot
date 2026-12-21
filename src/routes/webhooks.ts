@@ -4,7 +4,7 @@ import type { WebhookEventStatus } from '../contracts/webhooks.js';
 import { assertSafeBotId } from '../domain/secrets.js';
 import type { Platform } from '../runtime/platform.js';
 import { MAX_WEBHOOK_BODY_BYTES, WebhookInboxService, webhookInboxOf } from '../runtime/webhooks.js';
-import { parseJsonBody } from './http.js';
+import { BodyTooLargeError, parseJsonBody, readRequestBufferWithLimit } from './http.js';
 
 const createWebhookSchema = obj({
   name: opt(str()),
@@ -31,14 +31,18 @@ export function registerWebhooks(app: Hono, platform: Platform): void {
 
   // External webhook ingress: exempted from session auth & cross-origin guard; enforces per-endpoint token/HMAC auth.
   app.post('/api/webhooks/in/:endpointId', async (c) => {
-    const contentLength = Number(c.req.header('content-length') ?? '');
-    if (Number.isFinite(contentLength) && contentLength > MAX_WEBHOOK_BODY_BYTES) {
-      return c.json(
-        { error: `Webhook 请求体过大（上限 ${MAX_WEBHOOK_BODY_BYTES} 字节）`, code: 'payload_too_large' },
-        413,
-      );
+    let rawBuf: Buffer;
+    try {
+      rawBuf = await readRequestBufferWithLimit(c, MAX_WEBHOOK_BODY_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return c.json(
+          { error: `Webhook 请求体过大（上限 ${MAX_WEBHOOK_BODY_BYTES} 字节）`, code: 'payload_too_large' },
+          413,
+        );
+      }
+      throw err;
     }
-    const rawBuf = Buffer.from(await c.req.arrayBuffer());
     const result = inbox.ingestWebhook({
       endpointId: c.req.param('endpointId'),
       rawBody: rawBuf.toString('utf8'),

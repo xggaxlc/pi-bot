@@ -121,19 +121,30 @@ const BROWSER_PAIR_BODY_SCHEMA = obj(
   { open: true },
 );
 
-/** 扩展登录后要连的 WS 地址：以本次请求的协议与 Host 为准（https → wss）。 */
+function isValidHostHeader(host: string): boolean {
+  return Boolean(host) && !/[\s/\\@?#]/.test(host);
+}
+
+/** 扩展登录后要连的 WS 地址：以本次请求的协议与 Host 为准（https → wss），仅回环反代下采信 x-forwarded-host。 */
 function browserPairWsUrl(c: Context): string {
-  const forwardedHost = c.req.header('x-forwarded-host')?.split(',')[0]?.trim();
-  const host = forwardedHost || c.req.header('host')?.trim() || 'localhost';
+  const trustedProxy = isTrustedProxy(c);
+  const forwardedHost = trustedProxy ? c.req.header('x-forwarded-host')?.split(',')[0]?.trim() : undefined;
+  const headerHost = c.req.header('host')?.trim();
+  const host =
+    (forwardedHost && isValidHostHeader(forwardedHost) ? forwardedHost : undefined) ||
+    (headerHost && isValidHostHeader(headerHost) ? headerHost : undefined) ||
+    'localhost';
   return `${isSecureRequest(c) ? 'wss' : 'ws'}://${host}${BROWSER_EXT_WS_PATH}`;
 }
 
 export function isSecureRequest(c: Context): boolean {
-  const forwardedProto = c.req.header('x-forwarded-proto');
-  if (forwardedProto) {
-    const first = forwardedProto.split(',')[0]?.trim().toLowerCase();
-    if (first === 'https') return true;
-    if (first === 'http') return false;
+  if (isTrustedProxy(c)) {
+    const forwardedProto = c.req.header('x-forwarded-proto');
+    if (forwardedProto) {
+      const first = forwardedProto.split(',')[0]?.trim().toLowerCase();
+      if (first === 'https') return true;
+      if (first === 'http') return false;
+    }
   }
   try {
     return new URL(c.req.url).protocol === 'https:';

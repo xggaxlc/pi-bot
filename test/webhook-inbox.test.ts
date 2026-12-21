@@ -308,3 +308,38 @@ test('Webhook Inbox 批处理、202 非阻塞、D150 外部内容隔离与身份
     'startup recovery drains interrupted processing batch',
   );
 });
+
+test('Webhook ingress enforces streaming byte limit without Content-Length and cancels stream early', async () => {
+  const bot = platform.store.createBot({ name: 'WebhookStreamBot', model: fakeModel });
+  const inbox = webhookInboxOf(platform)!;
+  const { endpoint, secret } = inbox.createEndpoint({ botId: bot.id, name: 'Stream Hook', source: 'generic' });
+
+  let pulls = 0;
+  let cancelled = false;
+  const chunk = new Uint8Array(64 * 1024).fill(0x78);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      if (pulls <= 100) {
+        controller.enqueue(chunk);
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+
+  const res = await app.request(`http://localhost${endpoint.url}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-webhook-token': secret },
+    body: stream,
+    duplex: 'half',
+  } as RequestInit);
+  assert.equal(res.status, 413);
+  const body = (await res.json()) as { code: string };
+  assert.equal(body.code, 'payload_too_large');
+  assert.equal(cancelled, true, 'stream must be cancelled immediately when exceeding limit');
+  assert.ok(pulls < 20, `expected early abort well before 100 pulls, got ${pulls} (limit=${MAX_WEBHOOK_BODY_BYTES})`);
+});

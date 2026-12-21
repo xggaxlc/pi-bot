@@ -1145,6 +1145,46 @@ test('DCR 滥用边界与 OAuth P2：redirect_uris 上限/体大小/限流/淘�
       body: `grant_type=refresh_token&refresh_token=${'x'.repeat(65 * 1024)}`,
     });
     assert.equal(bigFormRes.status, 413);
+
+    // 8) 无 Content-Length 的流式超大请求也必须在超限后立刻 cancel 并回 413
+    const makeOversizedStream = (chunkBytes: number, maxChunks: number) => {
+      let pulls = 0;
+      let cancelled = false;
+      const chunk = new Uint8Array(chunkBytes).fill(0x78);
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulls += 1;
+          if (pulls <= maxChunks) controller.enqueue(chunk);
+          else controller.close();
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return { stream, getPulls: () => pulls, wasCancelled: () => cancelled };
+    };
+
+    const formStream = makeOversizedStream(16 * 1024, 50);
+    const streamFormRes = await h.app.request('http://localhost/oauth/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: formStream.stream,
+      duplex: 'half',
+    } as RequestInit);
+    assert.equal(streamFormRes.status, 413);
+    assert.equal(formStream.wasCancelled(), true);
+    assert.ok(formStream.getPulls() < 15, `expected early abort for /oauth/token, got ${formStream.getPulls()}`);
+
+    const dcrStream = makeOversizedStream(8 * 1024, 50);
+    const streamDcrRes = await h.app.request('http://localhost/register', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: dcrStream.stream,
+      duplex: 'half',
+    } as RequestInit);
+    assert.equal(streamDcrRes.status, 413);
+    assert.equal(dcrStream.wasCancelled(), true);
+    assert.ok(dcrStream.getPulls() < 15, `expected early abort for /register, got ${dcrStream.getPulls()}`);
   } finally {
     h.cleanup();
   }

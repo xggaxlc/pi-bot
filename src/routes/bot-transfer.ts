@@ -20,7 +20,11 @@ import { buildTransferBundle, transferExportFileName } from '../runtime/bot-tran
 import { BotTransferError, TransferSessions } from '../runtime/bot-transfer-import.js';
 import { createLogger } from '../log.js';
 import { createZip } from '../util/zip.js';
-import { parseJsonBody } from './http.js';
+import {
+  BodyTooLargeError,
+  parseJsonBody,
+  readStreamWithLimit as readStreamBounded,
+} from './http.js';
 
 const log = createLogger('bot-transfer');
 
@@ -36,25 +40,14 @@ const UPLOAD_FRAME_SLACK_BYTES = 64 * 1024;
  * 单独提出来是为了能测：真把 100 MiB 流过来再断言 413 既慢又吃内存，而这里的分支与阈值是同一个。
  */
 export async function readStreamWithLimit(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Buffer> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        throw new BotTransferError('zip_too_large', uploadTooLargeMessage(maxBytes), 413);
-      }
-      chunks.push(value);
+    return await readStreamBounded(stream, maxBytes);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      throw new BotTransferError('zip_too_large', uploadTooLargeMessage(maxBytes), 413);
     }
-  } finally {
-    // 超限 / 出错：把剩下的请求丢掉，不把整个包读完。
-    await reader.cancel().catch(() => undefined);
+    throw err;
   }
-  return Buffer.concat(chunks);
 }
 
 /**
