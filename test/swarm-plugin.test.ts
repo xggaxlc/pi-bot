@@ -112,6 +112,10 @@ test('create 在 DM 下按默认预算创建 Swarm，并让 active 生效', asyn
   assert.match(text, /已写入主对话 Swarm 锚点卡/);
   assert.match(text, /skill_read\("swarm"\)/);
   assert.doesNotMatch(text, /Kickoff 已触发/);
+  assert.match(text, /尚未启动协调者工作会话/);
+  assert.match(text, /立刻在当前回合.*action:\s*"add"/);
+  assert.match(text, /不要 sleep 或轮询 status/);
+  assert.match(text, /懒创建/);
 
   const conv = await platform.harnessInstance.conversation(conversationIdOf(dm), ctx);
   assert.ok(conv);
