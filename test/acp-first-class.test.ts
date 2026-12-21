@@ -588,18 +588,33 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
   assert.equal(acpBotRes.status, 200);
   const acpBot = platform.store.getBot(acpBotRes.data.id)!;
 
+  const peerRes = await apiJson('POST', '/api/bots', { name: 'ACP-对端校验' });
+  assert.equal(peerRes.status, 200);
+
   const renderedPrompt = buildAcpPlatformSystemPrompt({
     bot: acpBot,
     store: platform.store,
     memory: platform.memory,
     sessionKind: 'dm',
   });
+  assert.ok(renderedPrompt.includes('<peer-bots>'), 'ACP 主对话应包含 <peer-bots>');
   assert.ok(renderedPrompt.includes('<remote-environments>'));
-  assert.ok(renderedPrompt.includes('mock-prod（模拟部署机）: /srv/app'));
+  assert.ok(renderedPrompt.includes('- mock-prod (模拟部署机): Mock SSH host for ACP test'));
+  assert.equal(renderedPrompt.includes('/srv/app'), false);
   assert.equal(renderedPrompt.includes('mock-disabled'), false);
   assert.ok(renderedPrompt.includes('env_list'));
   assert.ok(renderedPrompt.includes('remote_bash'));
   assert.ok(renderedPrompt.includes('不要写成 `file://` 或相对路径的 Markdown 链接'));
+
+  for (const sessionKind of ['assignment', 'subagent', 'routine', 'swarm', 'swarm_coordinator'] as const) {
+    const nonDmPrompt = buildAcpPlatformSystemPrompt({
+      bot: acpBot,
+      store: platform.store,
+      memory: platform.memory,
+      sessionKind,
+    });
+    assert.equal(nonDmPrompt.includes('<peer-bots>'), false, `ACP ${sessionKind} 不应注入 <peer-bots>`);
+  }
 
   const { buildPlatformToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/platform.js');
   const acpRemoteBashDef = buildPlatformToolDefinitions().find((t) => t.name === 'remote_bash')!;

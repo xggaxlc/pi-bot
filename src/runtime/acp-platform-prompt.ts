@@ -5,6 +5,7 @@ import { externalSourceDisplayName } from '../contracts/external-mcp.js';
 import { parseSwarmCoordinatorTaskId, parseSwarmTaskId } from './session-kind.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
 import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
+import { formatRemoteEnvironmentLines } from './thread-instructions.js';
 
 export interface AcpPlatformPromptInput {
   bot: BotConfig;
@@ -57,25 +58,27 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     }
   }
 
-  const peers = store.listBots().filter((member) => member.id !== bot.id);
-  if (peers.length > 0) {
-    const peerLines = peers.map((peer) => {
-      const peerTitle = peer.title?.trim() ? `：${peer.title.trim()}` : '';
-      const acpTag = peer.acpAgentId ? ` [ACP:${peer.acpAgentId}]` : '';
-      return `- ${peer.id}（${peer.name}${peerTitle}）${acpTag}`;
-    });
-    sections.push(
-      `<peer-bots>\n以下是同平台可协作的其他 Bot（传话/派单请使用括号前的 Bot id）：\n${peerLines.join('\n')}\n</peer-bots>`,
-    );
+  if (sessionKind === 'dm') {
+    const peers = store.listBots().filter((member) => member.id !== bot.id);
+    if (peers.length > 0) {
+      const peerLines = peers.map((peer) => {
+        const peerTitle = peer.title?.trim() ? `：${peer.title.trim()}` : '';
+        const acpTag = peer.acpAgentId ? ` [ACP:${peer.acpAgentId}]` : '';
+        return `- ${peer.id}（${peer.name}${peerTitle}）${acpTag}`;
+      });
+      sections.push(
+        `<peer-bots>\n以下是同平台可协作的其他 Bot（传话/派单请使用括号前的 Bot id）：\n${peerLines.join('\n')}\n</peer-bots>`,
+      );
+    }
   }
 
   const remoteEnvs = Object.values(loadEnvironments()).filter((env) => env.enabled !== false);
   if (remoteEnvs.length > 0) {
-    const envLines = remoteEnvs.map(
-      (env) => `- ${env.id}（${env.name}）: ${env.cwd}${env.description ? ` — ${env.description.trim()}` : ''}`,
-    );
+    const envLines = formatRemoteEnvironmentLines(remoteEnvs, {
+      compactHint: '仅列 ID，详情请用 env_list 查询',
+    });
     sections.push(
-      `<remote-environments>\n以下是平台已登记的可用远程机器（执行远程命令请显式传 machine id）：\n${envLines.join('\n')}\n</remote-environments>`,
+      `<remote-environments>\n以下是平台已登记的可用远程机器（执行远程命令请显式传 machine id）：\n${envLines}\n</remote-environments>`,
     );
   }
 

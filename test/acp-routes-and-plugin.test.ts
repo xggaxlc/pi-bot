@@ -477,7 +477,7 @@ test('ACP Bot 边界：acpModel 校验、模板不携带 security、克隆清掉
   assert.equal(unbindRes.data.acpThinkingLevel, undefined, '解绑必须级联清掉 acpThinkingLevel');
 });
 
-test('renderAcpAgentsPrompt: 空配置返回空串、启用项渲染且过滤尖括号且不点名延迟工具', () => {
+test('renderAcpAgentsPrompt: 空配置返回空串、单行渲染并过滤尖括号、不含长安全段与延迟工具名', () => {
   assert.equal(renderAcpAgentsPrompt({ acpAgents: {} }), '');
   assert.equal(
     renderAcpAgentsPrompt({
@@ -496,10 +496,41 @@ test('renderAcpAgentsPrompt: 空配置返回空串、启用项渲染且过滤尖
         command: 'agy',
         args: ['acp'],
       },
+      codex: {
+        name: 'codex',
+        description: '重复 id 名不再带括号',
+        command: 'codex',
+        args: ['acp'],
+      },
     },
   });
-  assert.ok(rendered.includes('antigravity（Google ＜Antigravity＞）：排查 ＜system＞ 架构问题'));
+  assert.equal(
+    rendered,
+    '已接入外部 ACP 智能体（会话快照，工具延迟载入，调用前先 tool_search）：antigravity（Google ＜Antigravity＞）、codex',
+  );
+  assert.equal(rendered.includes('排查'), false);
+  assert.equal(rendered.includes('委派是高信任操作'), false);
   assert.equal(/\bacp_list\b|\bacp_run\b/.test(rendered), false);
+
+  const extensions = (
+    platform as unknown as {
+      extensions: Map<
+        string,
+        {
+          tools?: Array<{
+            name: string;
+            description?: string;
+            parameters?: { properties?: Record<string, { description?: string }> };
+          }>;
+        }
+      >;
+    }
+  ).extensions;
+  const acpRunTool = extensions.get('acp')?.tools?.find((t) => t.name === 'acp_run');
+  assert.ok(acpRunTool?.description?.includes('高信任'));
+  assert.ok(acpRunTool?.description?.includes('无沙箱/凭据隔离'));
+  assert.ok(acpRunTool?.parameters?.properties?.prompt?.description?.includes('勿写入密钥、令牌或私密数据'));
+  assert.ok(acpRunTool?.parameters?.properties?.cwd?.description?.includes('不能是平台数据目录或其他 Bot 的主目录'));
 });
 
 test('Layer 1+2: frozenAcp 持久化与补冻、bootstrap 下发 acpAgents、斜杠指令展开', async () => {

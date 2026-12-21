@@ -12,6 +12,7 @@ import {
   SWARM_COORDINATOR_CAPABILITY_VIEW,
   SWARM_MEMBER_CAPABILITY_VIEW,
   TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
+  type CapabilityView,
   renderCapabilityPrompt,
   rigidBehaviorGuidelines,
 } from './capabilities.js';
@@ -52,21 +53,55 @@ function platformLabel(): string {
   return map[process.platform] ?? process.platform;
 }
 
+/** 远程机器描述在系统提示词中的截断上限（字符）。 */
+export const REMOTE_ENV_DESCRIPTION_LIMIT = 60;
+
+/** 启用远程机器超过该数量时自动降级为单行仅列 ID，详情走工具查询。 */
+export const REMOTE_ENV_COMPACT_ABOVE = 12;
+
+function sanitizePromptInline(text: string): string {
+  return text.replace(/</g, '＜').replace(/>/g, '＞').trim();
+}
+
+/**
+ * Format enabled remote machine list lines for system prompts (shared by native and ACP prompts).
+ * Drops redundant names equal to `id` and default `cwd`, truncates long descriptions, and degrades
+ * to a single compact ID line above `REMOTE_ENV_COMPACT_ABOVE`.
+ */
+export function formatRemoteEnvironmentLines(
+  envList: readonly RemoteEnvironmentConfig[],
+  options?: { compactHint?: string },
+): string {
+  if (envList.length === 0) return '';
+  if (envList.length > REMOTE_ENV_COMPACT_ABOVE) {
+    const ids = envList.map((env) => env.id).join('、');
+    const hint = options?.compactHint ?? '仅列 ID，详情请先通过 tool_search 查询远程机器列表';
+    return `共 ${envList.length} 台（${hint}）：${ids}`;
+  }
+  return envList
+    .map((env) => {
+      const cleanName = sanitizePromptInline(env.name ?? '');
+      const namePart = cleanName && cleanName !== env.id ? ` (${cleanName})` : '';
+      const rawDesc = sanitizePromptInline((env.description ?? '').replace(/\s+/g, ' '));
+      const clippedDesc =
+        rawDesc.length > REMOTE_ENV_DESCRIPTION_LIMIT
+          ? `${rawDesc.slice(0, REMOTE_ENV_DESCRIPTION_LIMIT)}…`
+          : rawDesc;
+      const descPart = clippedDesc ? `: ${clippedDesc}` : '';
+      return renderPrompt('kernel/remote-machine', { env: { id: env.id, namePart, descPart } });
+    })
+    .join('\n');
+}
+
 /** Render the `<remote-environments>` prompt block for enabled remote machines, or `''` if none are enabled. */
 export function renderRemoteEnvironmentsPrompt(environments: Record<string, RemoteEnvironmentConfig>): string {
   const envList = Object.values(environments).filter((env) => env.enabled !== false);
   if (envList.length === 0) return '';
 
-  const machineLines = envList.map((env) => {
-    // `desc` 的尾部空格仍由这里决定：有描述就是「描述 + 空格」，没有就是空串（md 里紧接 `(默认工作目录:`）。
-    const desc = env.description?.trim() ? `${env.description.trim()} ` : '';
-    return renderPrompt('kernel/remote-machine', { env: { id: env.id, name: env.name, desc, cwd: env.cwd } });
-  });
-
   // 机器行由这里拼好再传入：渲染器不二次扫描，所以 env.lines 里的任何正文都是安全的。
   return renderPrompt('kernel/remote-environments', {
     host: { platform: platformLabel() },
-    env: { lines: machineLines.join('\n') },
+    env: { lines: formatRemoteEnvironmentLines(envList) },
   });
 }
 
@@ -82,24 +117,20 @@ export function renderMcpServersPrompt(config: McpConfigFile): string {
   return `${renderPrompt('kernel/mcp')}${names.join('、')}`;
 }
 
-function sanitizePromptInline(text: string): string {
-  return text.replace(/</g, '＜').replace(/>/g, '＞').trim();
-}
-
 /**
- * Render configured external ACP agents for the frozen system prompt (`''` when none are enabled).
+ * Render configured external ACP agents as a compact single line for the frozen system prompt
+ * (`''` when none are enabled). Security rules live in the deferred `acp_run` tool description.
  */
 export function renderAcpAgentsPrompt(config: AcpConfigFile): string {
   const entries = Object.entries(config.acpAgents ?? {}).filter(
     ([, cfg]) => Boolean(cfg && typeof cfg === 'object' && cfg.enabled !== false),
   );
   if (entries.length === 0) return '';
-  const lines = entries.map(([id, cfg]) => {
-    const displayName = sanitizePromptInline(cfg.name?.trim() || id);
-    const desc = cfg.description?.trim() ? sanitizePromptInline(cfg.description) : '';
-    return desc ? `- ${id}（${displayName}）：${desc}` : `- ${id}（${displayName}）`;
+  const items = entries.map(([id, cfg]) => {
+    const displayName = sanitizePromptInline(cfg.name?.trim() || '');
+    return displayName && displayName !== id ? `${id}（${displayName}）` : id;
   });
-  return `${renderPrompt('kernel/acp')}\n${lines.join('\n')}`;
+  return `${renderPrompt('kernel/acp')}${items.join('、')}`;
 }
 
 /**
@@ -131,6 +162,20 @@ function wrapXml(tag: string, parts: readonly string[]): string {
   return `<${tag}>\n${parts.join('\n')}\n</${tag}>`;
 }
 
+function shouldIncludePeers(
+  thread: ThreadInstructionContext,
+  extensions: readonly Extension[],
+  capabilityView: CapabilityView | undefined,
+): boolean {
+  if (thread.kind === 'task') return false;
+  const omitted = capabilityView?.omit;
+  return extensions.some((ext) =>
+    (ext.tools ?? []).some(
+      (tool) => (tool?.name === 'assign_task' || tool?.name === 'send_message') && !omitted?.has(tool.name),
+    ),
+  );
+}
+
 /**
  * Render the system instructions for a thread from its bot identity, frozen prompt facts, extensions, and cwd.
  */
@@ -144,16 +189,32 @@ export function buildThreadInstructions(params: {
   const { bot, thread, extensions, cwd, facts } = params;
   const blocks: string[] = [];
 
+  const routineSession = thread.kind === 'task' && isRoutineWorkerSession(thread);
+  const swarmMemberSession = thread.kind === 'task' && isSwarmMemberSession(thread);
+  const swarmCoordinatorSession = thread.kind === 'task' && isSwarmCoordinatorSession(thread);
+  const taskOrSubagentSession = thread.kind === 'task' && isTaskOrSubagentSession(thread);
+  const capabilityView = routineSession
+    ? ROUTINE_SESSION_CAPABILITY_VIEW
+    : swarmMemberSession
+      ? SWARM_MEMBER_CAPABILITY_VIEW
+      : swarmCoordinatorSession
+        ? SWARM_COORDINATOR_CAPABILITY_VIEW
+        : taskOrSubagentSession
+          ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
+          : thread.kind === 'dm'
+            ? DM_SESSION_CAPABILITY_VIEW
+            : undefined;
+
   const identityParts = [renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } })];
-  if (facts.peers) identityParts.push(facts.peers);
+  if (facts.peers && shouldIncludePeers(thread, extensions, capabilityView)) identityParts.push(facts.peers);
   blocks.push(wrapXml('identity', identityParts));
 
   const roleParts: string[] = [];
   if (thread.kind === 'task') {
     const threadVars = { thread: { taskId: thread.taskId ?? '?', title: thread.title, depth: thread.depth } };
-    if (isRoutineWorkerSession(thread)) {
+    if (routineSession) {
       roleParts.push(renderPrompt('thread/routine', threadVars));
-    } else if (isSwarmMemberSession(thread)) {
+    } else if (swarmMemberSession) {
       const parentName = thread.parentName?.trim().toLowerCase() ?? '';
       roleParts.push(
         renderPrompt('thread/swarm-member', {
@@ -165,7 +226,7 @@ export function buildThreadInstructions(params: {
           },
         }),
       );
-    } else if (isSwarmCoordinatorSession(thread)) {
+    } else if (swarmCoordinatorSession) {
       roleParts.push(renderPrompt('thread/swarm-coordinator', threadVars));
     } else if (isSubagentSession(thread)) {
       roleParts.push(renderPrompt('thread/subagent', threadVars));
@@ -177,24 +238,7 @@ export function buildThreadInstructions(params: {
   }
   if (roleParts.length > 0) blocks.push(wrapXml('thread-role', roleParts));
 
-  const routineSession = thread.kind === 'task' && isRoutineWorkerSession(thread);
-  const swarmMemberSession = thread.kind === 'task' && isSwarmMemberSession(thread);
-  const swarmCoordinatorSession = thread.kind === 'task' && isSwarmCoordinatorSession(thread);
-  const taskOrSubagentSession = thread.kind === 'task' && isTaskOrSubagentSession(thread);
-  const capabilityPrompt = renderCapabilityPrompt(
-    extensions,
-    routineSession
-      ? ROUTINE_SESSION_CAPABILITY_VIEW
-      : swarmMemberSession
-        ? SWARM_MEMBER_CAPABILITY_VIEW
-        : swarmCoordinatorSession
-          ? SWARM_COORDINATOR_CAPABILITY_VIEW
-          : taskOrSubagentSession
-            ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
-            : thread.kind === 'dm'
-              ? DM_SESSION_CAPABILITY_VIEW
-              : undefined,
-  );
+  const capabilityPrompt = renderCapabilityPrompt(extensions, capabilityView);
   const capabilityParts: string[] = [];
   if (capabilityPrompt) capabilityParts.push(capabilityPrompt);
   // Only shown when the tool is actually registered: a bot without `bot-comm` must not be told to use it.
