@@ -66,6 +66,7 @@ const convLoadMoreSeq = new Map<string, number>();
 const detailReqSeq = new Map<string, number>();
 const msgReqSeq = new Map<string, number>();
 const pendingPage1Inserts = new Map<string, { seq: number; ids: Set<string> }>();
+const pageCursorOldest = new Map<string, Pick<SwarmView, 'createdAt' | 'id'>>();
 
 function recordPendingPage1Insert(convId: string, swarmId: string): void {
   const entry = pendingPage1Inserts.get(convId);
@@ -97,6 +98,7 @@ export function resetSwarmStoreForTest(): void {
   detailReqSeq.clear();
   msgReqSeq.clear();
   pendingPage1Inserts.clear();
+  pageCursorOldest.clear();
 }
 
 function subscribe(listener: () => void): () => void {
@@ -124,6 +126,15 @@ function compareSwarmDesc(a: Pick<SwarmView, 'createdAt' | 'id'>, b: Pick<SwarmV
   if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
   if (a.id === b.id) return 0;
   return a.id < b.id ? 1 : -1;
+}
+
+function findOldestSwarm(rows: readonly SwarmView[], archivedOnly = false): Pick<SwarmView, 'createdAt' | 'id'> | undefined {
+  let oldest: SwarmView | undefined;
+  for (const row of rows) {
+    if (archivedOnly && isActiveSwarmStatus(row.status)) continue;
+    if (!oldest || compareSwarmDesc(row, oldest) > 0) oldest = row;
+  }
+  return oldest ? { createdAt: oldest.createdAt, id: oldest.id } : undefined;
 }
 
 function upsertSwarmWithPagination(
@@ -162,13 +173,7 @@ function upsertSwarmWithPagination(
 
   const nowActive = isActiveSwarmStatus(next.status);
   if (meta && !nowActive && meta.nextCursor !== null) {
-    let oldestArchived: SwarmView | undefined;
-    for (const row of list) {
-      if (isActiveSwarmStatus(row.status)) continue;
-      if (!oldestArchived || compareSwarmDesc(row, oldestArchived) > 0) {
-        oldestArchived = row;
-      }
-    }
+    const oldestArchived = pageCursorOldest.get(convId) ?? findOldestSwarm(list, true);
     if (oldestArchived && compareSwarmDesc(next, oldestArchived) > 0) {
       return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
     }
@@ -412,10 +417,7 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
         false,
       );
       const incomingIds = new Set(res.swarms.map((item) => item.id));
-      const page1Oldest =
-        res.nextCursor && res.swarms.length > 0
-          ? res.swarms.reduce((oldest, item) => (compareSwarmDesc(item, oldest) > 0 ? item : oldest))
-          : undefined;
+      const page1Oldest = res.nextCursor ? findOldestSwarm(res.swarms) : undefined;
       let activeDelta = overlapActiveDelta;
       let archivedDelta = overlapArchivedDelta;
       let totalDelta = 0;
@@ -435,17 +437,15 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
         }
       }
       const keepExtraPages = existingMeta?.hasMorePagesLoaded === true || existingMeta?.loadingMore === true;
-      // 尚未加载后续页时，早于首页末尾游标的已归档行不应留在首页前缀里：
-      // 否则它会把 upsertSwarmWithPagination 的 oldestArchived 边界拉得过旧，
-      // 导致后续打开另一张介于首页末尾与它之间的旧卡片被误判为新增。
+      if (!keepExtraPages) {
+        if (page1Oldest) pageCursorOldest.set(conversationId, page1Oldest);
+        else pageCursorOldest.delete(conversationId);
+      }
+      // 尚未加载后续页时，早于首页末尾游标的非 incoming 行（含旧 active/paused）统一丢弃，
+      // 与上方 delta 跳过规则一致，也避免旧 active 之后归档拉旧边界；details[id] 仍保留。
       const nextMerged =
         !keepExtraPages && page1Oldest
-          ? merged.filter(
-              (item) =>
-                incomingIds.has(item.id) ||
-                isActiveSwarmStatus(item.status) ||
-                compareSwarmDesc(item, page1Oldest) <= 0,
-            )
+          ? merged.filter((item) => incomingIds.has(item.id) || compareSwarmDesc(item, page1Oldest) <= 0)
           : merged;
       const counts = res.counts
         ? (() => {
@@ -514,6 +514,12 @@ export async function loadMoreSwarmsForConversation(conversationId: string): Pro
         res.swarms,
         true,
       );
+      if (res.nextCursor) {
+        const oldest = findOldestSwarm(res.swarms);
+        if (oldest) pageCursorOldest.set(conversationId, oldest);
+      } else {
+        pageCursorOldest.delete(conversationId);
+      }
       // loadMore 仅追加游标之后的旧归档页，其 res.counts 与本地在途 SSE / 并发首页刷新可能错位（既可能更旧，
       // 也可能已计入不在本页里的新增行）。保留 existingMeta.counts 并仅应用重叠行被更新时的状态转移，
       // 可确保无论是否并发首页刷新或 SSE 到达，都不会重复计数或让计数倒退。

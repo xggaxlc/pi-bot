@@ -245,16 +245,36 @@ test('#962 MessageRenderer：正文 @Bot 渲染为可点击标签，不误伤代
   ];
   const html = await renderUi(
     h(MessageRenderer, {
-      content: '请 @助手 检查，并让 @C++ 复核。',
+      content: [
+        '请 @助手 检查，并让 @C++ 复核。',
+        '',
+        '| 负责 |',
+        '| --- |',
+        '| @助手 |',
+        '',
+        '> 引用 @C++',
+        '',
+        '- 列表 @bot',
+        '- **加粗 _@助手_**',
+      ].join('\n'),
       allBots: bots,
       onSelectBot: () => {},
     }),
   );
 
   const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
-  assert.equal(buttons.length, 2, `应渲染 2 个 mention 按钮，实际：${html}`);
+  assert.equal(buttons.length, 6, `应渲染 6 个 mention 按钮，实际：${html}`);
   assert.match(buttons[0]!, />助手</);
   assert.match(buttons[1]!, />C\+\+</);
+  assert.match(buttons[2]!, />助手</);
+  assert.match(buttons[3]!, />C\+\+</);
+  assert.match(buttons[4]!, />bot</);
+  assert.match(buttons[5]!, />助手</);
+  assert.doesNotMatch(html, /data-bot-mention-id/, '内部标记属性不应泄漏到 DOM');
+  assert.match(html, /<td[^>]*>[\s\S]*?<button\b[^>]*>[\s\S]*?>助手<[\s\S]*?<\/button>[\s\S]*?<\/td>/);
+  assert.match(html, /<blockquote[^>]*>[\s\S]*?<button\b[^>]*>[\s\S]*?>C\+\+<[\s\S]*?<\/button>/);
+  assert.match(html, /<li[^>]*>[\s\S]*?<button\b[^>]*>[\s\S]*?>bot<[\s\S]*?<\/button>/);
+  assert.match(html, /<strong[^>]*>[\s\S]*?<em[^>]*><button\b[^>]*>[\s\S]*?>助手<[\s\S]*?<\/button><\/em><\/strong>/);
 
   const safeHtml = await renderUi(
     h(MessageRenderer, {
@@ -265,8 +285,10 @@ test('#962 MessageRenderer：正文 @Bot 渲染为可点击标签，不误伤代
         '@助手 @C++',
         '```',
         '',
-        '链接 [@助手](https://example.com/@助手) · 图片 ![@助手](https://example.com/pic.png)',
+        '链接 [@助手](https://example.com/@助手) · 引用链接 [@C++][ref] · 图片 ![@助手](https://example.com/pic.png)',
         '裸链接 https://example.com/@助手 与 https://example.com/@C++ · 邮箱 foo@bot.com',
+        '',
+        '[ref]: https://example.com/@助手 "@bot"',
       ].join('\n'),
       allBots: bots,
       onSelectBot: () => {},
@@ -275,13 +297,24 @@ test('#962 MessageRenderer：正文 @Bot 渲染为可点击标签，不误伤代
 
   const safeButtons = safeHtml.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
   const mentionButtons = safeButtons.filter((btn) => !btn.includes('aria-label="复制代码"'));
-  assert.equal(safeButtons.length, 1, `仅代码块复制按钮应存在，实际：${JSON.stringify(safeButtons)}`);
-  assert.deepEqual(mentionButtons, [], `代码/链接/图片 alt/URL 内不应生成 mention 按钮：${safeHtml}`);
+  assert.deepEqual(mentionButtons, [], `代码/链接/引用定义/图片 alt/URL 内不应生成 mention 按钮：${safeHtml}`);
+  assert.doesNotMatch(safeHtml, /data-bot-mention-id/);
   assert.match(safeHtml, /<code[^>]*>@助手<\/code>/);
   assert.match(safeHtml, /<code[^>]*>@C\+\+<\/code>/);
   assert.match(safeHtml, /<a\b[^>]*href="https:\/\/example\.com\/@(?:%E5%8A%A9%E6%89%8B|助手)"[^>]*>@助手<\/a>/);
+  assert.match(safeHtml, /<a\b[^>]*href="https:\/\/example\.com\/@(?:%E5%8A%A9%E6%89%8B|助手)"[^>]*>@C\+\+<\/a>/);
   assert.match(safeHtml, /<img\b[^>]*alt="@助手"/);
   assert.match(safeHtml, /<a\b[^>]*href="mailto:foo@bot\.com"[^>]*>foo@bot\.com<\/a>/);
+
+  const noMatchHtml = await renderUi(
+    h(MessageRenderer, {
+      content: '你好 @未知智能体，这里没有匹配项。',
+      allBots: bots,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.doesNotMatch(noMatchHtml, /<button\b/);
+  assert.doesNotMatch(noMatchHtml, /data-bot-mention-id/);
 });
 
 // ────────────────────────────────────── d. 定时汇报卡（S-a / 03-spec-scheduler §2.1）

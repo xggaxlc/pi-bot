@@ -22,13 +22,18 @@ interface MdastNodeLike {
   };
 }
 
-function splitMdastBotMentions(node: MdastNodeLike, allBots: readonly BotConfig[]): void {
+interface CompiledBotMentionMatcher {
+  byName: Map<string, BotConfig>;
+  pattern: RegExp;
+}
+
+function splitMdastBotMentions(node: MdastNodeLike, matcher: CompiledBotMentionMatcher): void {
   if (!Array.isArray(node.children) || MENTION_SKIP_NODE_TYPES.has(node.type)) return;
   let changed = false;
   const nextChildren: MdastNodeLike[] = [];
   for (const child of node.children) {
     if (child.type === 'text' && typeof child.value === 'string') {
-      const segments = splitBotMentions(child.value, allBots);
+      const segments = splitWithMatcher(child.value, matcher);
       if (segments.length === 1 && segments[0]?.type === 'text') {
         nextChildren.push(child);
         continue;
@@ -50,7 +55,7 @@ function splitMdastBotMentions(node: MdastNodeLike, allBots: readonly BotConfig[
       }
       continue;
     }
-    splitMdastBotMentions(child, allBots);
+    splitMdastBotMentions(child, matcher);
     nextChildren.push(child);
   }
   if (changed) {
@@ -64,8 +69,10 @@ function splitMdastBotMentions(node: MdastNodeLike, allBots: readonly BotConfig[
  * are already `link` nodes and skipped alongside code, images, and link labels.
  */
 export function createBotMentionRemarkPlugin(allBots: readonly BotConfig[]) {
+  const matcher = compileBotMentionMatcher(allBots);
   return () => (tree: MdastNodeLike) => {
-    splitMdastBotMentions(tree, allBots);
+    if (!matcher) return;
+    splitMdastBotMentions(tree, matcher);
   };
 }
 
@@ -79,13 +86,8 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Splits a text node into plain text and matched bot mentions using one escaped, length-sorted regex.
- * ASCII word-boundary guards avoid false positives like `ai` inside `email` or `@bot` inside `foo@bot.com`,
- * while still matching CJK-adjacent mentions (`问@助手`) and names containing regex metacharacters (`C++`).
- */
-export function splitBotMentions(text: string, allBots: readonly BotConfig[]): BotMentionSegment[] {
-  if (!text || !allBots.length) return [{ type: 'text', text }];
+function compileBotMentionMatcher(allBots: readonly BotConfig[]): CompiledBotMentionMatcher | null {
+  if (!allBots.length) return null;
   const byName = new Map<string, BotConfig>();
   const sorted = [...allBots]
     .filter((bot) => bot.name.trim().length > 0)
@@ -97,9 +99,17 @@ export function splitBotMentions(text: string, allBots: readonly BotConfig[]): B
     byName.set(key, bot);
     escapedNames.push(escapeRegExp(bot.name));
   }
-  if (!escapedNames.length) return [{ type: 'text', text }];
+  if (!escapedNames.length) return null;
+  return {
+    byName,
+    pattern: new RegExp(`@?(?:${escapedNames.join('|')})`, 'gi'),
+  };
+}
 
-  const pattern = new RegExp(`@?(?:${escapedNames.join('|')})`, 'gi');
+function splitWithMatcher(text: string, matcher: CompiledBotMentionMatcher): BotMentionSegment[] {
+  if (!text) return [{ type: 'text', text }];
+  const { byName, pattern } = matcher;
+  pattern.lastIndex = 0;
   const segments: BotMentionSegment[] = [];
   let cursor = 0;
   let match: RegExpExecArray | null;
@@ -129,4 +139,15 @@ export function splitBotMentions(text: string, allBots: readonly BotConfig[]): B
     segments.push({ type: 'text', text: text.slice(cursor) });
   }
   return segments;
+}
+
+/**
+ * Splits a text node into plain text and matched bot mentions using one escaped, length-sorted regex.
+ * ASCII word-boundary guards avoid false positives like `ai` inside `email` or `@bot` inside `foo@bot.com`,
+ * while still matching CJK-adjacent mentions (`问@助手`) and names containing regex metacharacters (`C++`).
+ */
+export function splitBotMentions(text: string, allBots: readonly BotConfig[]): BotMentionSegment[] {
+  if (!text) return [{ type: 'text', text }];
+  const matcher = compileBotMentionMatcher(allBots);
+  return matcher ? splitWithMatcher(text, matcher) : [{ type: 'text', text }];
 }
