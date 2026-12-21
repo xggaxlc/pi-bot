@@ -530,3 +530,87 @@ test('liveClock 分钟刻度与相对时间戳共享一个定时器；未来起�
     probe.restore();
   }
 });
+
+test('ProcessStepGroup aligns summary duration markup identically across single-tool, single-thinking, and multi-step branches', async () => {
+  const singleToolHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group: {
+        id: 'g-single-tool',
+        thinkingCount: 0,
+        toolCount: 1,
+        failedCount: 0,
+        toolLabels: ['执行本地命令'],
+        durationMs: 1_200,
+        items: [{ key: 't1', kind: 'tool', toolName: 'bash', text: 'ok', status: 'done', durationMs: 1_200 }],
+      },
+    }),
+  );
+  const singleThinkingHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group: {
+        id: 'g-single-thinking',
+        thinkingCount: 1,
+        toolCount: 0,
+        failedCount: 0,
+        toolLabels: [],
+        durationMs: 2_300,
+        items: [{ key: 'th1', kind: 'thinking', text: '分析中', status: 'done', durationMs: 2_300 }],
+      },
+    }),
+  );
+  const multiStepHtml = await renderUi(
+    h(ProcessStepGroup, {
+      group: {
+        id: 'g-multi',
+        thinkingCount: 1,
+        toolCount: 2,
+        failedCount: 0,
+        toolLabels: ['执行本地命令'],
+        durationMs: 584_000,
+        items: [
+          { key: 'th1', kind: 'thinking', text: '先看下', status: 'done', durationMs: 1_000 },
+          { key: 't1', kind: 'tool', toolName: 'bash', text: 'ok', status: 'done', durationMs: 2_000 },
+          { key: 't2', kind: 'tool', toolName: 'read', text: 'ok', status: 'done', durationMs: 581_000 },
+        ],
+      },
+    }),
+  );
+
+  const extractSpanClass = (html: string, textPattern: string, label: string): string => {
+    const match = html.match(new RegExp(`<span class="([^"]+)">${textPattern}<\\/span>`));
+    assert.ok(match, `expected duration span in ${label}`);
+    return match[1]!;
+  };
+
+  const toolClass = extractSpanClass(singleToolHtml, '1\\.2s', 'single-tool');
+  const thinkingClass = extractSpanClass(singleThinkingHtml, '· 2\\.3s', 'single-thinking');
+  const multiClass = extractSpanClass(multiStepHtml, '· 9m 44s', 'multi-step');
+
+  assert.equal(thinkingClass, toolClass, 'single-thinking duration class matches single-tool');
+  assert.equal(multiClass, toolClass, 'multi-step duration class matches single-tool');
+  for (const token of [
+    'inline-flex',
+    'items-center',
+    'text-[11.5px]',
+    'leading-none',
+    'tabular-nums',
+    'flex-shrink-0',
+    'text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)]',
+  ]) {
+    assert.ok(toolClass.split(/\s+/).includes(token), `missing ${token} in duration class: ${toolClass}`);
+  }
+  assert.equal(toolClass.includes('text-[10.5px]'), false, 'duration no longer uses smaller 10.5px font');
+
+  for (const [label, html] of [
+    ['single-tool', singleToolHtml],
+    ['single-thinking', singleThinkingHtml],
+    ['multi-step', multiStepHtml],
+  ] as const) {
+    assert.match(
+      html,
+      /<span class="inline-flex items-center gap-0\.5 text-\[11px\] leading-none text-\[var\(--text-muted\)\] flex-shrink-0 ml-0\.5"><svg[^>]*lucide-chevron-down/,
+      `chevron wrapper uses leading-none in ${label}`,
+    );
+    assert.match(html, /py-0.5 px-2/, `preserves compact summary row padding in ${label}`);
+  }
+});
