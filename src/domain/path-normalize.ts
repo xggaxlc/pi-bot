@@ -207,6 +207,19 @@ export function expandToolPath(cwd: string, rawPath: string): string {
   return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
 }
 
+/** Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath). */
+export function resolveRemoteFsScope(scopeRoot: string, rawPath?: string): { target: string; inWorkspace: boolean } {
+  const normalizedArg = rawPath ? normalizeToolPath(rawPath) : undefined;
+  if (normalizedArg === '~' || normalizedArg?.startsWith('~/')) {
+    return { target: normalizedArg, inWorkspace: false };
+  }
+  if (!scopeRoot.startsWith('/')) {
+    return { target: normalizedArg ?? scopeRoot, inWorkspace: false };
+  }
+  const target = normalizedArg ? path.posix.resolve(scopeRoot, normalizedArg) : path.posix.resolve(scopeRoot);
+  return { target, inWorkspace: isPosixPathInside(scopeRoot, target) };
+}
+
 /**
  * Strict `realpath` of a path that must already exist (`.native`, so 8.3 short names and case are normalised);
  * `undefined` when it does not. Different from `realpathOf`, which walks up to the nearest existing ancestor — callers

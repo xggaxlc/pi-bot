@@ -255,10 +255,10 @@ export function readZip(buffer: Buffer, options: ReadZipOptions = {}): Extracted
     const rawName = buffer.subarray(nameStart, nameEnd).toString('utf8');
     cursor = nextCursor;
 
-    // Reject Unix symlinks (host OS 3 = Unix, mode 0120000 = S_IFLNK)
+    // Reject Unix/Darwin symlinks (host OS 3 = Unix, 19 = OS X/Darwin; also reject spoofed hostOs 0 with S_IFLNK)
     const hostOs = versionMadeBy >>> 8;
     const unixMode = (externalAttrs >>> 16) & 0o170000;
-    if (hostOs === 3 && unixMode === 0o120000) {
+    if ((hostOs === 3 || hostOs === 19 || hostOs === 0) && unixMode === 0o120000) {
       throw new Error(`zip: 禁止符号链接条目：${rawName}`);
     }
 

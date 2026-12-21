@@ -17,9 +17,12 @@ import {
   listTrashedUploads,
   restoreTrashedUpload,
 } from '../domain/uploads-trash.js';
+import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
 import { invalidateUploadsIndex, isStoredUploadPresent } from '../media/uploads-gc.js';
 import { parseJsonBody } from './http.js';
+
+const log = createLogger('trash-route');
 
 const restoreUploadSchema = obj(
   {
@@ -100,8 +103,8 @@ export function registerTrash(app: Hono, platform: Platform): void {
         return c.json({ error: error.message, code: 'uploads.trash.fragment' }, 409);
       }
       if (error instanceof UploadsTrashRestoreConflictError) return c.json({ error: error.message }, 409);
-      const message = error instanceof Error ? error.message : String(error);
-      return c.json({ error: `恢复失败，回收站里的文件没有改动：${message}` }, 500);
+      log.error(`恢复附件失败 (${bucket}/${botId}/${storedName})`, error);
+      return c.json({ error: '恢复失败，回收站里的文件没有改动' }, 500);
     }
   });
 
@@ -121,8 +124,8 @@ export function registerTrash(app: Hono, platform: Platform): void {
     } catch (error) {
       if (error instanceof TrashEntryNotFoundError) return c.json({ error: error.message }, 404);
       if (error instanceof TrashRestoreConflictError) return c.json({ error: error.message }, 409);
-      const message = error instanceof Error ? error.message : String(error);
-      return c.json({ error: `恢复失败，回收站里的目录没有改动：${message}` }, 500);
+      log.error(`恢复 Bot 目录失败 (${dirname})`, error);
+      return c.json({ error: '恢复失败，回收站里的目录没有改动' }, 500);
     }
   });
 

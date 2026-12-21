@@ -287,8 +287,8 @@ export class MemoryDb {
         // The trigram tokenizer cannot match fewer than three characters; fall back to LIKE.
         rows = cachedPrepare(
           this.db,
-          'SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? AND updated_at >= ? LIMIT ?',
-        ).all(scope, owner, `%${query}%`, floor, limit) as { path: string; text: string }[];
+          "SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? ESCAPE '\\' AND updated_at >= ? LIMIT ?",
+        ).all(scope, owner, `%${escapeLikePattern(query)}%`, floor, limit) as { path: string; text: string }[];
       }
       if (rows.length === 0) rows = this.likeDocs(query, scope, owner, floor, limit);
       for (const row of rows) results.push({ ...row, scope });
@@ -307,7 +307,7 @@ export class MemoryDb {
       this.db,
       `SELECT path, text FROM memory_docs
          WHERE scope = ? AND owner = ? AND updated_at >= ?
-           AND text LIKE ? AND text LIKE ? AND text LIKE ?
+           AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\'
          LIMIT ?`,
     ).all(scope, owner, floor, first, second, third, limit) as { path: string; text: string }[];
   }
@@ -459,8 +459,8 @@ export class MemoryDb {
       } catch {
         rows = cachedPrepare(
           this.db,
-          'SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? AND ts >= ? LIMIT ?',
-        ).all(scope, `%${query}%`, floor, limit) as {
+          "SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? ESCAPE '\\' AND ts >= ? LIMIT ?",
+        ).all(scope, `%${escapeLikePattern(query)}%`, floor, limit) as {
           text: string;
           ts: number;
           conversation_id: string;
@@ -492,7 +492,7 @@ export class MemoryDb {
       this.db,
       `SELECT text, ts, conversation_id, entry_id FROM chunks
          WHERE bot_id = ? AND ts >= ?
-           AND text LIKE ? AND text LIKE ? AND text LIKE ?
+           AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\'
          LIMIT ?`,
     ).all(scope, floor, first, second, third, limit) as {
       text: string;
@@ -529,8 +529,9 @@ export class MemoryDb {
    */
   pruneChunks(keepPerConversation = CHUNKS_PER_CONVERSATION): { removed: number; conversations: number } {
     if (keepPerConversation < 1) return { removed: 0, conversations: 0 };
-    const victims = cachedPrepare(
-      this.db,
+    return this.inTransaction(() => {
+      const victims = cachedPrepare(
+        this.db,
         `SELECT id, text, conversation_id AS conversationId FROM (
            SELECT id, text, conversation_id,
                   ROW_NUMBER() OVER (
@@ -539,14 +540,11 @@ export class MemoryDb {
                   ) AS rank
            FROM chunks
          ) WHERE rank > ?`,
-      )
-      .all(keepPerConversation) as { id: number; text: string; conversationId: string }[];
-    if (victims.length === 0) return { removed: 0, conversations: 0 };
-
-    this.inTransaction(() => {
+      ).all(keepPerConversation) as { id: number; text: string; conversationId: string }[];
+      if (victims.length === 0) return { removed: 0, conversations: 0 };
       this.dropChunkRows(victims);
+      return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
     });
-    return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
   }
 
   /**
@@ -634,12 +632,16 @@ export class MemoryDb {
  * literal so nothing is assembled from user input, and three tokens already narrow a personal
  * memory well below the noise floor.
  */
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 function likeTokens(query: string): [string, string, string] {
   const tokens = query
     .trim()
     .split(/\s+/)
     .filter((token) => token.length > 0)
     .slice(0, 3);
-  const pattern = (token: string | undefined): string => (token ? `%${token}%` : '%');
+  const pattern = (token: string | undefined): string => (token ? `%${escapeLikePattern(token)}%` : '%');
   return [pattern(tokens[0]), pattern(tokens[1]), pattern(tokens[2])];
 }

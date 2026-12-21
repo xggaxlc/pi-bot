@@ -248,3 +248,49 @@ test('openDb leaves every SQLite connection on the measured hot-path PRAGMAs', a
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('searchChunks escapes SQLite LIKE wildcards (%, _, \\)', () => {
+  withDb((db) => {
+    db.indexChunksBatch([
+      chunk(1, 'cpu reached 100% today'),
+      chunk(2, 'buffer size 1000 bytes'),
+      chunk(3, 'flag foo_bar enabled'),
+      chunk(4, 'token fooxbar enabled'),
+      chunk(5, 'path a\\b saved'),
+      chunk(6, 'string ab saved'),
+    ]);
+
+    assert.deepEqual(
+      db.searchChunks('100%', ['bot-1'], 10).map((hit) => hit.entryId),
+      ['1'],
+    );
+    assert.deepEqual(
+      db.searchChunks('foo_bar', ['bot-1'], 10).map((hit) => hit.entryId),
+      ['3'],
+    );
+    assert.deepEqual(
+      db.searchChunks('a\\b', ['bot-1'], 10).map((hit) => hit.entryId),
+      ['5'],
+    );
+  });
+});
+
+test('pruneChunks keeps newest rows per conversation and removes matching FTS entries atomically', () => {
+  withDb((db) => {
+    db.indexChunksBatch([
+      chunk(1, 'alpha old'),
+      chunk(2, 'alpha middle'),
+      chunk(3, 'alpha latest'),
+      chunk(4, 'alpha newest'),
+    ]);
+    const pruned = db.pruneChunks(2);
+    assert.deepEqual(pruned, { removed: 2, conversations: 1 });
+    assert.deepEqual([...db.indexedEntries('1')].sort(), ['3', '4']);
+    assert.deepEqual(db.searchChunks('old', ['bot-1'], 10), []);
+    assert.deepEqual(
+      db.searchChunks('latest', ['bot-1'], 10).map((hit) => hit.entryId),
+      ['3'],
+    );
+  });
+});
+

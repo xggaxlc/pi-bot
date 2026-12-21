@@ -23,8 +23,11 @@ import {
 } from '../runtime/mcp-manager.js';
 import { globalMcpElicitationManager } from '../runtime/mcp-elicitation.js';
 import { McpOAuthHttpError, globalMcpOAuthFlow } from '../runtime/mcp-oauth.js';
+import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+
+const log = createLogger('mcp-route');
 
 const mcpOAuthSchema = obj(
   {
@@ -160,7 +163,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       if (error instanceof McpOAuthHttpError) {
         return c.json({ error: error.message }, error.statusCode as 400);
       }
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`MCP OAuth start failed for ${id}`, error);
+      return c.json({ error: '启动 MCP OAuth 授权失败，请稍后重试' }, 500);
     }
   });
 
@@ -188,7 +192,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       if (error instanceof McpOAuthHttpError) {
         return c.json({ error: error.message }, error.statusCode as 400);
       }
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`MCP OAuth complete failed for ${id}`, error);
+      return c.json({ error: '完成 MCP OAuth 授权失败，请稍后重试' }, 500);
     }
   });
 
@@ -210,7 +215,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       if (error instanceof McpOAuthHttpError) {
         return c.json({ error: error.message }, error.statusCode as 400);
       }
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`MCP OAuth logout failed for ${id}`, error);
+      return c.json({ error: '退出 MCP OAuth 授权失败，请稍后重试' }, 500);
     }
   });
 
@@ -253,7 +259,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       const status = await upsertMcpServer(id, nextInput as Parameters<typeof upsertMcpServer>[1]);
       return c.json(status);
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`Failed to save MCP server ${id}`, error);
+      return c.json({ error: '保存 MCP 服务失败，请稍后重试' }, 500);
     }
   });
 
@@ -269,7 +276,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       }
       return c.json(status);
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`Failed to toggle MCP server ${id}`, error);
+      return c.json({ error: '更新 MCP 服务状态失败，请稍后重试' }, 500);
     }
   });
 
@@ -284,7 +292,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       }
       return c.json({ ok: true, id });
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`Failed to remove MCP server ${id}`, error);
+      return c.json({ error: '删除 MCP 服务失败，请稍后重试' }, 500);
     }
   });
 
@@ -296,7 +305,8 @@ export function registerMcp(app: Hono, platform: Platform): void {
       const result = await testMcpServer(id);
       return c.json(result);
     } catch (error) {
-      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`Failed to test MCP server ${id}`, error);
+      return c.json({ ok: false, error: '测试 MCP 服务失败，请稍后重试' }, 500);
     }
   });
 

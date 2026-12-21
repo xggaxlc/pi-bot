@@ -101,3 +101,71 @@ export function installCrashHandlers(deps: CrashHooksDeps): CrashHandlers {
   process.on('uncaughtException', (error) => handlers.onUncaughtException(error));
   return handlers;
 }
+
+export interface GracefulShutdownDeps {
+  stop: () => Promise<void> | void;
+  exit?: (code: number) => void;
+  logger?: Logger;
+  timeoutMs?: number;
+  scheduleExit?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout> | void;
+  cancelExit?: (handle: ReturnType<typeof setTimeout> | void) => void;
+}
+
+export interface GracefulShutdown {
+  trigger(signal: string): Promise<void>;
+  isShuttingDown(): boolean;
+}
+
+/**
+ * Guarded SIGINT/SIGTERM shutdown controller: ignores duplicate signals, caps total drain time with a
+ * force-exit timer (exit 1), catches errors from `stop()` (exit 1), and exits 0 only on clean shutdown.
+ */
+export function createGracefulShutdown(deps: GracefulShutdownDeps): GracefulShutdown {
+  const log = deps.logger ?? createLogger('server');
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+  const timeoutMs = deps.timeoutMs ?? 15_000;
+  const scheduleExit =
+    deps.scheduleExit ??
+    ((fn: () => void, ms: number) => {
+      const timer = setTimeout(fn, ms);
+      timer.unref?.();
+      return timer;
+    });
+  const cancelExit =
+    deps.cancelExit ??
+    ((handle: ReturnType<typeof setTimeout> | void) => {
+      if (handle !== undefined) clearTimeout(handle);
+    });
+  let shuttingDown = false;
+  let exited = false;
+  const exitOnce = (code: number) => {
+    if (exited) return;
+    exited = true;
+    exit(code);
+  };
+
+  return {
+    isShuttingDown: () => shuttingDown,
+    async trigger(signal: string): Promise<void> {
+      if (shuttingDown) {
+        log.info(`received ${signal} while shutting down; ignoring duplicate signal`);
+        return;
+      }
+      shuttingDown = true;
+      log.info(`received ${signal}, shutting down`);
+      const timer = scheduleExit(() => {
+        log.error(`graceful shutdown timed out after ${timeoutMs}ms; forcing exit`);
+        exitOnce(1);
+      }, timeoutMs);
+      try {
+        await deps.stop();
+        cancelExit(timer);
+        exitOnce(0);
+      } catch (error) {
+        cancelExit(timer);
+        log.error('graceful shutdown failed; forcing exit', error);
+        exitOnce(1);
+      }
+    },
+  };
+}

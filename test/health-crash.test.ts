@@ -19,7 +19,7 @@ process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { createHealthRouter, getHealthStatus, HEALTH_DB_PROBE_TTL_MS } = await import('../src/health.js');
-const { createCrashHandlers, describeCrashKind } = await import('../src/runtime/crash.js');
+const { createCrashHandlers, createGracefulShutdown, describeCrashKind } = await import('../src/runtime/crash.js');
 const { BotDb, BOT_DB_SCHEMA_VERSION } = await import('../src/db.js');
 import { createEmptyLedger } from './helpers/workitems-ledger.js';
 const { migrationStatus, recordMigration, resetMigrationStatus } = await import(
@@ -277,3 +277,77 @@ test('getHealthStatus 不吃未注入的探针：不假装 ok:false', () => {
   assert.equal(status.backup.ok, null);
   assert.equal(status.tasks.inFlight, 0);
 });
+
+test('createGracefulShutdown: 正常 stop 以 0 退出并取消超时，重复信号被忽略', async () => {
+  let stopCalls = 0;
+  let cancelled = 0;
+  const exits: number[] = [];
+  const fakeTimer = { id: 1 } as unknown as ReturnType<typeof setTimeout>;
+  const shutdown = createGracefulShutdown({
+    stop: async () => {
+      stopCalls += 1;
+    },
+    exit: (code) => exits.push(code),
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    scheduleExit: () => fakeTimer,
+    cancelExit: (handle) => {
+      if (handle === fakeTimer) cancelled += 1;
+    },
+  });
+
+  await Promise.all([shutdown.trigger('SIGINT'), shutdown.trigger('SIGTERM')]);
+  assert.equal(shutdown.isShuttingDown(), true);
+  assert.equal(stopCalls, 1);
+  assert.equal(cancelled, 1);
+  assert.deepEqual(exits, [0]);
+});
+
+test('createGracefulShutdown: stop 抛错时取消超时并以 1 退出', async () => {
+  let cancelled = 0;
+  const exits: number[] = [];
+  const fakeTimer = { id: 2 } as unknown as ReturnType<typeof setTimeout>;
+  const shutdown = createGracefulShutdown({
+    stop: async () => {
+      throw new Error('drain failed');
+    },
+    exit: (code) => exits.push(code),
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    scheduleExit: () => fakeTimer,
+    cancelExit: (handle) => {
+      if (handle === fakeTimer) cancelled += 1;
+    },
+  });
+
+  await shutdown.trigger('SIGTERM');
+  assert.equal(cancelled, 1);
+  assert.deepEqual(exits, [1]);
+});
+
+test('createGracefulShutdown: 超时先触发 exit(1)，后续 stop 完成不再二次退出', async () => {
+  const exits: number[] = [];
+  let fireTimeout: (() => void) | undefined;
+  let resolveStop: (() => void) | undefined;
+  const shutdown = createGracefulShutdown({
+    stop: () =>
+      new Promise<void>((resolve) => {
+        resolveStop = resolve;
+      }),
+    exit: (code) => exits.push(code),
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+    timeoutMs: 1234,
+    scheduleExit: (fn) => {
+      fireTimeout = fn;
+      return { id: 3 } as unknown as ReturnType<typeof setTimeout>;
+    },
+    cancelExit: () => {},
+  });
+
+  const pending = shutdown.trigger('SIGTERM');
+  assert.ok(fireTimeout, 'scheduleExit should have been called');
+  fireTimeout();
+  assert.deepEqual(exits, [1]);
+  resolveStop?.();
+  await pending;
+  assert.deepEqual(exits, [1], 'exit must only be invoked once');
+});
+

@@ -16,8 +16,11 @@ import {
 import type { Platform } from '../../runtime/platform.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../../runtime/models.js';
 import { InvalidMessageReplyError, ThreadBotMismatchError } from '../../runtime/conversation-service.js';
+import { createLogger } from '../../log.js';
 import { parseJsonBody } from '../http.js';
 import { sendMessageSchema } from './schemas.js';
+
+const log = createLogger('thread-uploads');
 
 export function registerThreadUploads(app: Hono, platform: Platform): void {
   /** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */
@@ -197,7 +200,9 @@ export function registerThreadUploads(app: Hono, platform: Platform): void {
       if (error instanceof ThreadBotMismatchError) return c.json({ error: message, code: 'thread_bot_mismatch' }, 400);
       if (error instanceof NoModelConfiguredError) return c.json({ error: message, code: error.code }, 400);
       if (error instanceof SubscriptionUnavailableError) return c.json({ error: message, code: error.code }, 409);
-      return c.json({ error: message }, error instanceof AttachmentError ? 400 : 500);
+      if (error instanceof AttachmentError) return c.json({ error: message }, 400);
+      log.error(`发送消息失败 (bot=${botId})`, error);
+      return c.json({ error: '发送消息失败，请稍后重试' }, 500);
     }
   });
 }

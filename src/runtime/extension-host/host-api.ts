@@ -110,11 +110,10 @@ export async function handleHostRequest(this: ExtensionHostInternal, req: Incomi
     return;
   }
 
-  const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.hostPort}`);
-  const pathname = url.pathname;
-  const method = (req.method ?? 'GET').toUpperCase();
-
   try {
+    const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.hostPort}`);
+    const pathname = url.pathname;
+    const method = (req.method ?? 'GET').toUpperCase();
     // GET /host/state
     if (method === 'GET' && pathname === '/host/state') {
       const scopeType = url.searchParams.get('scopeType') as 'global' | 'bot' | 'conversation' | null;

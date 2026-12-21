@@ -202,3 +202,25 @@ test('builtin version: 平台内置版本读 manifest.json，状态接口带出�
   assert.equal(body.builtinVersion, MANIFEST_VERSION);
   assert.deepEqual(body.assets, []);
 });
+
+test('zip readers reject S_IFLNK symlink entries for hostOs 3 (Unix), 19 (Darwin), and 0 (spoofed DOS)', async () => {
+  const { createZip, readZip } = await import('../src/util/zip.js');
+  const { readBundleZip } = await import('../src/util/zip-read.js');
+  const baseZip = createZip([{ path: 'link.txt', data: Buffer.from('/etc/passwd', 'utf8') }]);
+
+  const patchSymlinkAttrs = (zip: Buffer, hostOs: number): Buffer => {
+    const copy = Buffer.from(zip);
+    const cdOffset = copy.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    assert.ok(cdOffset >= 0, 'central directory header missing');
+    copy.writeUInt16LE((hostOs << 8) | 20, cdOffset + 4);
+    copy.writeUInt32LE((0o120777 << 16) >>> 0, cdOffset + 38);
+    return copy;
+  };
+
+  for (const hostOs of [3, 19, 0]) {
+    const crafted = patchSymlinkAttrs(baseZip, hostOs);
+    assert.throws(() => readZip(crafted), /符号链接/, `readZip must reject hostOs=${hostOs} symlink`);
+    assert.throws(() => readBundleZip(crafted), /符号链接/, `readBundleZip must reject hostOs=${hostOs} symlink`);
+  }
+});
+
