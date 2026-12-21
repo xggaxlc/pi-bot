@@ -238,7 +238,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
           {breakdownItems.length >= 2 ? (
             <div
               data-ui="system-prompt-breakdown"
-              className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/40 px-2 py-1.5 space-y-1.5"
+              className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_40%,transparent)] px-2 py-1.5 space-y-1.5"
             >
               <div
                 role="img"
