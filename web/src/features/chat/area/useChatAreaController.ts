@@ -17,9 +17,24 @@ import { subagentAsTask } from '../handoff/handoffDescribe';
 import { openWork } from '../../../store/state';
 import { stoppableCount as countStoppableWork } from '../../../lib/stoppableCount';
 import { resolveNextTopicId } from '../../../lib/topicBoundary';
-import { useSwarmSelector } from '../../../store/swarmStore';
+import { isActiveSwarmStatus, useSwarmSelector, type SwarmState } from '../../../store/swarmStore';
 import type { TopicsPanelData } from '../../sidebar/TopicList';
 import { t as translate } from '../../../lib/i18n';
+
+export function hasActiveSwarmForResetState(s: SwarmState, conversationId?: string | null): boolean {
+  if (!conversationId) return false;
+  const list = s.byConversation[conversationId];
+  if (list?.some((sw) => isActiveSwarmStatus(sw.status))) return true;
+  return (s.paginationByConversation[conversationId]?.counts.active ?? 0) > 0;
+}
+
+export function canCancelSwarmForResetState(s: SwarmState, conversationId?: string | null): boolean {
+  if (!conversationId) return false;
+  const list = s.byConversation[conversationId];
+  if (list?.some((sw) => sw.status === 'active' || sw.status === 'paused')) return true;
+  const loadedActiveCount = list ? list.reduce((acc, sw) => acc + (isActiveSwarmStatus(sw.status) ? 1 : 0), 0) : 0;
+  return (s.paginationByConversation[conversationId]?.counts.active ?? 0) > loadedActiveCount;
+}
 
 export interface UseChatAreaControllerParams {
   activeBot: BotConfig | null;
@@ -81,16 +96,8 @@ export function useChatAreaController({
   const [resetSwarmAction, setResetSwarmAction] = useState<'pause' | 'cancel'>('pause');
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState('');
-  const hasActiveSwarmForReset = useSwarmSelector((s) => {
-    if (!conversationId) return false;
-    const list = s.byConversation[conversationId];
-    return Boolean(list?.some((sw) => sw.status === 'active' || sw.status === 'paused' || sw.status === 'closing'));
-  });
-  const canCancelSwarmForReset = useSwarmSelector((s) => {
-    if (!conversationId) return false;
-    const list = s.byConversation[conversationId];
-    return Boolean(list?.some((sw) => sw.status === 'active' || sw.status === 'paused'));
-  });
+  const hasActiveSwarmForReset = useSwarmSelector((s) => hasActiveSwarmForResetState(s, conversationId));
+  const canCancelSwarmForReset = useSwarmSelector((s) => canCancelSwarmForResetState(s, conversationId));
   const [stopAllOpen, setStopAllOpen] = useState(false);
   const [openTopic, setOpenTopic] = useState<Topic | null>(null);
   const pendingSlashNewTopicRef = useRef<(() => void) | null>(null);

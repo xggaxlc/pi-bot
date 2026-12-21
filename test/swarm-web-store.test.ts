@@ -1462,6 +1462,11 @@ test('#963: page-1 refresh preserves loaded rows when hasMorePagesLoaded or load
 
   await swarmStore.fetchSwarmsForConversation('c1');
   await swarmStore.fetchSwarmDetail('sw_55');
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 1,
+    archived: 54,
+  });
   const lmPromise = swarmStore.loadMoreSwarmsForConversation('c1');
   assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.loadingMore, true);
   assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.hasMorePagesLoaded, false);
@@ -1486,8 +1491,8 @@ test('#963: old active detail inserted before page-1 then archived via SSE does 
   const sw55Active = { ...all55[54]!, status: 'active' as const };
   const sw55Done = { ...all55[54]!, status: 'completed' as const, updatedAt: 70_000 };
 
-  // Subcase A: old active sw_55 arrives before initial page-1 returns, is dropped from page-1 prefix,
-  // then SSE archives sw_55, then sw_54 (strictly between page1Oldest and sw_55) opens -> no inflation.
+  // Subcase A: old active sw_55 arrives before initial page-1 returns, is retained in page-1 prefix,
+  // transitions active->archived via SSE cleanly, and pageCursorOldest still blocks sw_54 from inflating counts.
   const page1Deferred = deferred<Response>();
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
@@ -1507,8 +1512,8 @@ test('#963: old active detail inserted before page-1 then archived via SSE does 
     jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 1, archived: 54 } }),
   );
   await init;
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), false);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), true);
   assert.equal(swarmStore.getSwarmState().details.sw_55?.id, 'sw_55');
   assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
     total: 55,
@@ -1524,33 +1529,55 @@ test('#963: old active detail inserted before page-1 then archived via SSE does 
     swarm: sw55Done,
   });
   assert.equal(swarmStore.getSwarmState().details.sw_55?.status, 'completed');
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
-  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.counts.total, 55);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
 
   await swarmStore.fetchSwarmDetail('sw_54');
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_54'), false);
   assert.equal(swarmStore.getSwarmState().details.sw_54?.id, 'sw_54');
-  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.counts.total, 55);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
 
   await swarmStore.loadMoreSwarmsForConversation('c1');
   assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 55);
   assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, null);
-  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.counts.total, 55);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
 
-  // Subcase B: even if old active sw_55 is opened AFTER page-1 loaded and later archived,
-  // pageCursorOldest keeps sw_54 from slipping in and bumping counts again.
+  // Subcase B: old active sw_55 opened AFTER page-1 loaded must NOT inflate counts (stays 55/1/54),
+  // transitions cleanly to 55/0/55 on SSE archive, keeps sw_54 blocked, and stays 55/0/55 after loadMore.
   swarmStore.resetSwarmStoreForTest();
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.includes('/api/swarms/sw_55')) return jsonResponse({ ...sw55Active, members: [] });
     if (url.includes('/api/swarms/sw_54')) return jsonResponse({ ...sw54, members: [] });
+    if (url.includes('cursor=cursor-50')) {
+      return jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 55, active: 0, archived: 55 } });
+    }
     return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 1, archived: 54 } });
   }) as typeof fetch;
 
   await swarmStore.fetchSwarmsForConversation('c1');
   await swarmStore.fetchSwarmDetail('sw_55');
-  const afterSw55Total = swarmStore.getSwarmState().paginationByConversation.c1?.counts.total;
-  const afterSw55Len = swarmStore.getSwarmState().byConversation.c1?.length;
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), true);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 1,
+    archived: 54,
+  });
+
   swarmStore.applySwarmEvent({
     botId: 'b1',
     conversationId: 'c1',
@@ -1558,13 +1585,34 @@ test('#963: old active detail inserted before page-1 then archived via SSE does 
     kind: 'updated',
     swarm: sw55Done,
   });
+  assert.equal(swarmStore.getSwarmState().details.sw_55?.status, 'completed');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
   await swarmStore.fetchSwarmDetail('sw_54');
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, afterSw55Len);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
   assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_54'), false);
-  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.counts.total, afterSw55Total);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  await swarmStore.loadMoreSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 55);
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, null);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
 });
 
-test('#963: missing counts falls back to countLoadedSwarms(nextMerged) consistent with dropped old active rows', async () => {
+test('#963/#964: missing counts falls back to countLoadedSwarms(nextMerged) consistent with retained old active rows', async () => {
   const all55 = Array.from({ length: 55 }, (_, i) => {
     const idx = i + 1;
     return makeTerminalSwarm(`sw_${String(idx).padStart(2, '0')}`, (56 - idx) * 1000);
@@ -1584,10 +1632,11 @@ test('#963: missing counts falls back to countLoadedSwarms(nextMerged) consisten
   await swarmStore.fetchSwarmDetail('sw_55');
   page1A.resolve(jsonResponse({ swarms: page1, nextCursor: 'cursor-50' }));
   await initA;
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), true);
   assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
-    total: 50,
-    active: 0,
+    total: 51,
+    active: 1,
     archived: 50,
   });
 
@@ -1605,12 +1654,139 @@ test('#963: missing counts falls back to countLoadedSwarms(nextMerged) consisten
   await swarmStore.fetchSwarmDetail('sw_56');
   page1B.resolve(jsonResponse({ swarms: page1, nextCursor: 'cursor-50' }));
   await initB;
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
-  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), false);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 52);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), true);
   assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_56'), true);
   assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
-    total: 51,
-    active: 1,
+    total: 52,
+    active: 2,
     archived: 50,
+  });
+});
+
+test('#964 review P2: old active SSE/detail keeps counts accurate, handles refresh and archive, and reset selectors see unloaded active counts', async () => {
+  const { hasActiveSwarmForResetState, canCancelSwarmForResetState } = await importWeb<
+    typeof import('../web/src/features/chat/area/useChatAreaController.js')
+  >('features/chat/area/useChatAreaController');
+
+  const all55 = Array.from({ length: 55 }, (_, i) => {
+    const idx = i + 1;
+    return makeTerminalSwarm(`sw_${String(idx).padStart(2, '0')}`, (56 - idx) * 1000);
+  });
+  const page1 = all55.slice(0, 50);
+  const sw55Paused = { ...all55[54]!, status: 'paused' as const };
+  const sw55Closing = { ...all55[54]!, status: 'closing' as const, updatedAt: 65_000 };
+  const sw55Done = { ...all55[54]!, status: 'completed' as const, updatedAt: 70_000 };
+
+  let serverCounts = { total: 55, active: 1, archived: 54 };
+  const refreshDeferred = deferred<Response>();
+  let call = 0;
+  globalThis.fetch = (async () => {
+    call += 1;
+    if (call === 1) return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: serverCounts });
+    if (call === 2) return refreshDeferred.promise;
+    return jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: serverCounts });
+  }) as typeof fetch;
+
+  // Page 1 has only archived rows, yet server counts reports 1 active (unloaded on page 2).
+  await swarmStore.fetchSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.equal(hasActiveSwarmForResetState(swarmStore.getSwarmState(), 'c1'), true);
+  assert.equal(canCancelSwarmForResetState(swarmStore.getSwarmState(), 'c1'), true);
+  assert.equal(hasActiveSwarmForResetState(swarmStore.getSwarmState(), null), false);
+  assert.equal(canCancelSwarmForResetState(swarmStore.getSwarmState(), null), false);
+
+  // Old paused sw_55 arrives via SSE during an in-flight page-1 refresh -> inserted without +1 or pendingPage1Insert drift.
+  const refresh = swarmStore.fetchSwarmsForConversation('c1');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_55',
+    kind: 'updated',
+    swarm: sw55Paused,
+  });
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 1,
+    archived: 54,
+  });
+
+  refreshDeferred.resolve(jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: serverCounts }));
+  await refresh;
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 51);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), true);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 1,
+    archived: 54,
+  });
+  assert.equal(hasActiveSwarmForResetState(swarmStore.getSwarmState(), 'c1'), true);
+  assert.equal(canCancelSwarmForResetState(swarmStore.getSwarmState(), 'c1'), true);
+
+  // Closing-only swarm matching counts.active must keep canCancel=false; extra unloaded active enables cancel.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_55',
+    kind: 'updated',
+    swarm: sw55Closing,
+  });
+  assert.equal(hasActiveSwarmForResetState(swarmStore.getSwarmState(), 'c1'), true);
+  assert.equal(canCancelSwarmForResetState(swarmStore.getSwarmState(), 'c1'), false);
+  const stateWithExtraUnloaded = {
+    ...swarmStore.getSwarmState(),
+    paginationByConversation: {
+      c1: {
+        ...swarmStore.getSwarmState().paginationByConversation.c1!,
+        counts: { total: 55, active: 2, archived: 53 },
+      },
+    },
+  };
+  assert.equal(canCancelSwarmForResetState(stateWithExtraUnloaded, 'c1'), true);
+
+  // Archive via SSE transfers active->archived, then next page-1 refresh drops the now-archived old row.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_55',
+    kind: 'updated',
+    swarm: sw55Done,
+  });
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+  assert.equal(hasActiveSwarmForResetState(swarmStore.getSwarmState(), 'c1'), false);
+  assert.equal(canCancelSwarmForResetState(swarmStore.getSwarmState(), 'c1'), false);
+
+  serverCounts = { total: 55, active: 0, archived: 55 };
+  await swarmStore.fetchSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.some((s) => s.id === 'sw_55'), false);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  // When all pages are loaded (nextCursor=null), a new row absent from the list still increments counts.
+  swarmStore.resetSwarmStoreForTest();
+  const smallPage = all55.slice(0, 3);
+  globalThis.fetch = (async () =>
+    jsonResponse({ swarms: smallPage, nextCursor: null, counts: { total: 3, active: 0, archived: 3 } })) as typeof fetch;
+  await swarmStore.fetchSwarmsForConversation('c1');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_old_new',
+    kind: 'updated',
+    swarm: { ...makeSwarm('sw_old_new', 99_000, 1), createdAt: 100 },
+  });
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 4,
+    active: 1,
+    archived: 3,
   });
 });
