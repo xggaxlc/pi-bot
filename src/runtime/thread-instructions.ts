@@ -83,9 +83,10 @@ export function formatRemoteEnvironmentLines(
       const cleanName = sanitizePromptInline(env.name ?? '');
       const namePart = cleanName && cleanName !== env.id ? ` (${cleanName})` : '';
       const rawDesc = sanitizePromptInline((env.description ?? '').replace(/\s+/g, ' '));
+      const descChars = Array.from(rawDesc);
       const clippedDesc =
-        rawDesc.length > REMOTE_ENV_DESCRIPTION_LIMIT
-          ? `${rawDesc.slice(0, REMOTE_ENV_DESCRIPTION_LIMIT)}…`
+        descChars.length > REMOTE_ENV_DESCRIPTION_LIMIT
+          ? `${descChars.slice(0, REMOTE_ENV_DESCRIPTION_LIMIT).join('')}…`
           : rawDesc;
       const descPart = clippedDesc ? `: ${clippedDesc}` : '';
       return renderPrompt('kernel/remote-machine', { env: { id: env.id, namePart, descPart } });

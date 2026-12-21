@@ -19,6 +19,8 @@ const BREAKDOWN_SEGMENT_COLORS = [
   'bg-slate-400/70 dark:bg-slate-500/70',
 ] as const;
 
+const MAX_BREAKDOWN_ITEMS = 6;
+
 const SECTION_LABEL_KEYS: Record<string, MessageKey> = {
   soul: 'ws.prompt.sec.soul',
   'workspace-rules': 'ws.prompt.sec.workspaceRules',
@@ -28,6 +30,11 @@ const SECTION_LABEL_KEYS: Record<string, MessageKey> = {
   skills: 'ws.prompt.sec.skills',
   codemode: 'ws.prompt.sec.codemode',
   identity: 'ws.prompt.sec.identity',
+  'platform-identity': 'ws.prompt.sec.platformIdentity',
+  persona: 'ws.prompt.sec.persona',
+  'platform-rules': 'ws.prompt.sec.platformRules',
+  'swarm-coordinator': 'ws.prompt.sec.swarmCoordinator',
+  'swarm-member': 'ws.prompt.sec.swarmMember',
   peers: 'ws.prompt.sec.peers',
   'thread-role': 'ws.prompt.sec.threadRole',
   capabilities: 'ws.prompt.sec.capabilities',
@@ -38,13 +45,14 @@ const SECTION_LABEL_KEYS: Record<string, MessageKey> = {
   other: 'ws.prompt.sec.other',
 };
 
-interface DisplayBreakdownItem extends PromptBreakdownItem {
+export interface DisplayBreakdownItem extends PromptBreakdownItem {
   label: string;
   colorClass: string;
   tooltip: string;
+  collapsedDetails?: string;
 }
 
-function formatBreakdownPercent(percent: number): string {
+export function formatBreakdownPercent(percent: number): string {
   if (percent > 0 && percent < 0.5) return '<1%';
   return `${Math.round(percent)}%`;
 }
@@ -54,15 +62,17 @@ function sectionLabel(key: string, t: (k: MessageKey) => string): string {
   return msgKey ? t(msgKey) : key;
 }
 
-function buildDisplayBreakdown(
+/**
+ * Cap breakdown display to at most 6 items: list all items when <= 6, otherwise
+ * keep the top 5 non-`other` sections plus a single aggregated `other` bucket.
+ */
+export function buildDisplayBreakdown(
   items: readonly PromptBreakdownItem[],
   totalChars: number,
   t: (k: MessageKey) => string,
 ): DisplayBreakdownItem[] {
-  const top = items.slice(0, 6);
-  const overflow = items.slice(6);
-  if (overflow.length === 0) {
-    return top.map((item, idx) => {
+  if (items.length <= MAX_BREAKDOWN_ITEMS) {
+    return items.map((item, idx) => {
       const label = sectionLabel(item.key, t);
       return {
         ...item,
@@ -73,8 +83,10 @@ function buildDisplayBreakdown(
     });
   }
 
-  const existingOtherInTop = top.find((item) => item.key === 'other');
-  const kept = top.filter((item) => item.key !== 'other');
+  const keepCount = MAX_BREAKDOWN_ITEMS - 1;
+  const nonOther = items.filter((item) => item.key !== 'other');
+  const existingOther = items.find((item) => item.key === 'other');
+  const kept = nonOther.slice(0, keepCount);
   const display: DisplayBreakdownItem[] = kept.map((item, idx) => {
     const label = sectionLabel(item.key, t);
     return {
@@ -85,7 +97,9 @@ function buildDisplayBreakdown(
     };
   });
 
-  const collapsed = existingOtherInTop ? [existingOtherInTop, ...overflow] : overflow;
+  const collapsed = [...nonOther.slice(keepCount), ...(existingOther ? [existingOther] : [])].sort(
+    (a, b) => b.chars - a.chars || a.key.localeCompare(b.key),
+  );
   const otherChars = collapsed.reduce((sum, item) => sum + item.chars, 0);
   const otherPercent = totalChars > 0 ? (otherChars / totalChars) * 100 : 0;
   const otherLabel = t('ws.prompt.sec.other');
@@ -99,6 +113,7 @@ function buildDisplayBreakdown(
     label: otherLabel,
     colorClass: BREAKDOWN_SEGMENT_COLORS[BREAKDOWN_SEGMENT_COLORS.length - 1],
     tooltip: `${otherLabel}: ${otherChars} (${formatBreakdownPercent(otherPercent)}) — ${details}`,
+    collapsedDetails: details,
   });
   return display;
 }
@@ -158,6 +173,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
 }) => {
   const { t } = useI18n();
   const [copyFeedback, setCopyFeedback] = useState<{ target: 'turn' | 'system'; ok: boolean } | null>(null);
+  const [otherExpanded, setOtherExpanded] = useState(false);
 
   if (!developerMode) return null;
 
@@ -170,6 +186,11 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
     breakdown && breakdown.items.length >= 2
       ? buildDisplayBreakdown(breakdown.items, breakdown.totalChars, t)
       : [];
+  const collapsedOtherItem = breakdownItems.find((item) => Boolean(item.collapsedDetails));
+  const breakdownAria =
+    breakdownItems.length >= 2
+      ? `${t('ws.prompt.breakdownAria')}: ${breakdownItems.map((item) => item.tooltip).join('; ')}`
+      : t('ws.prompt.breakdownAria');
 
   /**
    * 复制整段提示词。以前 `navigator.clipboard` 不存在就直接 `return`、reject 也没人管 —— 用户看到的是
@@ -242,7 +263,7 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
             >
               <div
                 role="img"
-                aria-label={t('ws.prompt.breakdownAria')}
+                aria-label={breakdownAria}
                 className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-2)]"
               >
                 {breakdownItems.map((item) => (
@@ -255,16 +276,43 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
                 ))}
               </div>
               <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] leading-tight text-[var(--text-muted)]">
-                {breakdownItems.map((item) => (
-                  <span key={item.key} title={item.tooltip} className="inline-flex items-center gap-1 whitespace-nowrap">
-                    <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${item.colorClass}`} />
-                    <span className="text-[var(--text-secondary)]">{item.label}</span>
-                    <span className="font-mono">
-                      {formatCompactChars(item.chars)} · {formatBreakdownPercent(item.percent)}
+                {breakdownItems.map((item) =>
+                  item.collapsedDetails ? (
+                    <button
+                      key={item.key}
+                      type="button"
+                      data-ui="system-prompt-breakdown-other"
+                      aria-expanded={otherExpanded}
+                      aria-label={item.tooltip}
+                      title={item.tooltip}
+                      onClick={() => setOtherExpanded((prev) => !prev)}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded cursor-pointer hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] transition-colors"
+                    >
+                      <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${item.colorClass}`} />
+                      <span className="text-[var(--text-secondary)]">{item.label}</span>
+                      <span className="font-mono">
+                        {formatCompactChars(item.chars)} · {formatBreakdownPercent(item.percent)}
+                      </span>
+                    </button>
+                  ) : (
+                    <span key={item.key} title={item.tooltip} className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${item.colorClass}`} />
+                      <span className="text-[var(--text-secondary)]">{item.label}</span>
+                      <span className="font-mono">
+                        {formatCompactChars(item.chars)} · {formatBreakdownPercent(item.percent)}
+                      </span>
                     </span>
-                  </span>
-                ))}
+                  ),
+                )}
               </div>
+              {otherExpanded && collapsedOtherItem?.collapsedDetails ? (
+                <div
+                  data-ui="system-prompt-breakdown-details"
+                  className="text-[9.5px] leading-relaxed text-[var(--text-muted)] font-mono break-words"
+                >
+                  {collapsedOtherItem.tooltip}
+                </div>
+              ) : null}
             </div>
           ) : null}
           <pre
