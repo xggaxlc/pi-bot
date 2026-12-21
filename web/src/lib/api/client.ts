@@ -281,6 +281,9 @@ export async function answerWorkDecision(
       body = { error: text.trim() };
     }
   }
+  if (res.status === 401 && (body as { code?: unknown } | null)?.code === 'unauthorized') {
+    markAuthRequired();
+  }
   return { status: res.status, body };
 }
 

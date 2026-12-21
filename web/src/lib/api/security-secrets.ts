@@ -46,7 +46,7 @@ export async function submitSecretRequest(
     // ignore malformed or empty error payload
   }
   if (!res.ok) {
-    const err = withErrorCode(new Error(data?.error || `HTTP ${res.status}`), data) as Error & {
+    const err = withErrorCode(new Error(data?.error || `HTTP ${res.status}`), data, res.status) as Error & {
       status?: number;
       request?: SecretRequestView;
     };

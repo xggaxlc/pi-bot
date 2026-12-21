@@ -233,13 +233,17 @@ export interface HopResponse {
 
 export type HopRequest = (url: URL, context: { lookup: LookupFunction; headers: Record<string, string> }) => Promise<HopResponse>;
 
-function decodeBody(raw: Buffer, contentEncoding: string): string {
+export function decodeBody(raw: Buffer, contentEncoding: string, maxOutputBytes = MAX_BODY_BYTES): string {
   const encoding = contentEncoding.trim().toLowerCase();
+  const options = { maxOutputLength: maxOutputBytes };
   try {
-    if (encoding === 'gzip' || encoding === 'x-gzip') return zlib.gunzipSync(raw).toString('utf8');
-    if (encoding === 'deflate') return zlib.inflateSync(raw).toString('utf8');
-    if (encoding === 'br') return zlib.brotliDecompressSync(raw).toString('utf8');
-  } catch {
+    if (encoding === 'gzip' || encoding === 'x-gzip') return zlib.gunzipSync(raw, options).toString('utf8');
+    if (encoding === 'deflate') return zlib.inflateSync(raw, options).toString('utf8');
+    if (encoding === 'br') return zlib.brotliDecompressSync(raw, options).toString('utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ERR_BUFFER_TOO_LARGE') {
+      throw new Error(`响应解压后超过 ${Math.round(maxOutputBytes / 1024 / 1024)} MB，已中断`);
+    }
     // 解压失败也要有东西给模型看：按原字节解 utf8，总比「抓取失败」好。
     return raw.toString('utf8');
   }
@@ -264,11 +268,18 @@ export const httpHopRequest: HopRequest = (url, { lookup, headers }) =>
       });
       response.on('end', () => {
         if (overflow) return;
+        let body: string;
+        try {
+          body = decodeBody(Buffer.concat(chunks), String(response.headers['content-encoding'] ?? ''));
+        } catch (err) {
+          reject(err);
+          return;
+        }
         resolve({
           status: response.statusCode ?? 0,
           location: typeof response.headers.location === 'string' ? response.headers.location : undefined,
           contentType: String(response.headers['content-type'] ?? ''),
-          body: decodeBody(Buffer.concat(chunks), String(response.headers['content-encoding'] ?? '')),
+          body,
         });
       });
       response.on('error', reject);

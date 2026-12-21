@@ -501,7 +501,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     } finally {
       setCancellingQueueEdit(false);
     }
-  }, [cancellingQueueEdit, clearEditSession, onReinsertQueue]);
+  }, [cancellingQueueEdit, clearEditSession, onReinsertQueue, t]);
 
   const handleQueueEditIdleKeep = useCallback(() => {
     const session = activeEditSessionRef.current;
@@ -601,7 +601,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
         throw new Error(res.error || t('chat.area.extCommandFailed'));
       }
     },
-    [activeConversationId, availableModels.length],
+    [activeConversationId, availableModels.length, t],
   );
 
   const lastExtCommandSeqRef = useRef(0);
@@ -748,7 +748,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ) : transcriptView.kind === 'error' ? (
                   <TranscriptErrorState message={transcriptView.message} onRetry={retryTranscriptView} />
                 ) : (
-                  <>
+                  <ErrorBoundary key={`${activeBot?.id ?? 'chat'}:${activeConversationId ?? ''}`}>
                     <ChatMessageList
                       entries={entries}
                       activeBot={activeBot}
@@ -795,7 +795,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       hideHeader={liveTurnTail.hideHeader}
                       onSelectBot={onSelectBot}
                     />
-                  </>
+                  </ErrorBoundary>
                 )}
                 <div ref={scroll.messagesEndRef} data-messages-end="true" />
               </div>

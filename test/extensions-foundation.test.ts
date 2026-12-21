@@ -411,3 +411,23 @@ test('review regressions: expr hasOwn/null/leaf guards, configSchema prototype k
     db.close();
   }
 });
+
+test('extensions-expr rejects non-finite overflow in sub-expressions, round, and pct', () => {
+  const ctx = { x: 1e308 };
+  for (const expr of [
+    "'v=' + (x * 10)",
+    'x + x',
+    'round(x, 2)',
+    'pct(x)',
+  ]) {
+    const res = evalSafeExpr(expr, ctx);
+    assert.equal(res.ok, false, `expected overflow error for expr: ${expr}`);
+    assert.equal(res.value, undefined, `expected undefined value for expr: ${expr}`);
+  }
+  // Ternary and coalesce intentionally treat invalid sub-expressions as missing and fall back instead of leaking Infinity.
+  assert.deepEqual(evalSafeExpr("(x * 10) ? 'yes' : 'no'", ctx), { ok: true, value: 'no' });
+  assert.deepEqual(evalSafeExpr('coalesce(x * 10, 0)', ctx), { ok: true, value: 0 });
+  assert.equal(evalSafeExpr('round(1.236, 2)').value, 1.24);
+  assert.equal(evalSafeExpr('pct(0.256)').value, '26%');
+});
+

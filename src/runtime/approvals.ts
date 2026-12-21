@@ -6,7 +6,7 @@ import { LiveDoc, defineSignal, type Conversation, type Harness, type Submission
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { botUploadsDir } from '../config.js';
 import type { ApprovalRequest, BotDb } from '../db.js';
-import { expandToolPath, isInside, isolatedShellHome, normalizeToolPath, realpathOf } from '../domain/path-normalize.js';
+import { expandToolPath, isInside, isolatedShellHome, realpathOf, resolveRemoteFsScope } from '../domain/path-normalize.js';
 import { CAPABILITIES, effectiveRules, isDangerousCommand, loadSecurityPolicy } from '../domain/security.js';
 import type { Capability } from '../domain/security.js';
 import type { DomainStore } from '../domain/store.js';
@@ -585,12 +585,14 @@ export function createApprovals(deps: ApprovalsDeps) {
       const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;
 
       if (FS_READ_TOOLS.has(tool) || FS_WRITE_TOOLS.has(tool)) {
-        const target = pathArg
-          ? remote === undefined
-            ? expandToolPath(scopeRoot, pathArg)
-            : path.resolve(scopeRoot, normalizeToolPath(pathArg))
-          : scopeRoot;
-        const inWorkspace = scopeRoot !== '' && isInside(scopeRoot, target, realpathOf);
+        const scope =
+          remote === undefined
+            ? (() => {
+                const target = pathArg ? expandToolPath(scopeRoot, pathArg) : scopeRoot;
+                return { target, inWorkspace: scopeRoot !== '' && isInside(scopeRoot, target, realpathOf) };
+              })()
+            : resolveRemoteFsScope(scopeRoot, pathArg);
+        const { target, inWorkspace } = scope;
         const inUploads = FS_READ_TOOLS.has(tool) && remote === undefined && isInside(uploads, target, realpathOf);
         const inside = inWorkspace || inUploads;
         const prefix = FS_WRITE_TOOLS.has(tool) ? 'fs.write' : 'fs.read';

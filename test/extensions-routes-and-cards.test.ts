@@ -693,6 +693,37 @@ test('Extension routes: multipart .zip import (wrapped & root), zip-slip rejecti
       body: crossOriginForm,
     });
     assert.equal(crossOriginRes.status, 403);
+
+    // 7) Streamed multipart import without Content-Length exceeding MAX_IMPORT_REQUEST_BYTES cancels early with 413
+    let pulls = 0;
+    let cancelled = false;
+    const bigChunk = new Uint8Array(512 * 1024).fill(0x41);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls <= 40) controller.enqueue(bigChunk);
+        else controller.close();
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const oversizedRes = await app.request('http://localhost:3400/api/extensions/import', {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost:3400',
+        host: 'localhost:3400',
+        'content-type': 'multipart/form-data; boundary=----pibotbound',
+      },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+    assert.equal(oversizedRes.status, 413);
+    const oversizedBody = (await oversizedRes.json()) as { ok: boolean; code: string };
+    assert.equal(oversizedBody.ok, false);
+    assert.equal(oversizedBody.code, 'file_too_large');
+    assert.equal(cancelled, true);
+    assert.ok(pulls < 20, `expected early abort for /api/extensions/import, got ${pulls}`);
   } finally {
     await host.stop();
   }

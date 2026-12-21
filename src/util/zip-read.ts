@@ -168,14 +168,15 @@ export function readBundleZip(buffer: Buffer): BundleZipEntry[] {
     const rawName = buffer.subarray(nameStart, nameEnd).toString('utf8');
     cursor = nextCursor;
 
-    // Unix 符号链接：host OS 3 = Unix，高 16 位是 st_mode，0120000 = S_IFLNK。
+    // Unix/Darwin 符号链接：host OS 3 = Unix、19 = OS X/Darwin（同时拦截伪造 hostOs = 0 的 S_IFLNK）。
     const hostOs = versionMadeBy >>> 8;
-    if (hostOs === 3 && ((externalAttrs >>> 16) & 0o170000) === 0o120000) {
+    const unixMode = (externalAttrs >>> 16) & 0o170000;
+    if ((hostOs === 3 || hostOs === 19 || hostOs === 0) && unixMode === 0o120000) {
       throw new ZipReadError('bad_zip', `压缩包里有符号链接条目，拒绝：${rawName}`);
     }
     // 目录项：标准工具都会写（`zip -r` / Python zipfile / macOS 归档），名字以 `/` 结尾或外部属性是 S_IFDIR。
     // 它们不是文件：路径里的 `/` 会在写盘时隐式建目录，产出 0 字节 entry 反而会让 `ensureDir` 撞 EEXIST。
-    if (rawName.endsWith('/') || (hostOs === 3 && ((externalAttrs >>> 16) & 0o170000) === 0o040000)) continue;
+    if (rawName.endsWith('/') || ((hostOs === 3 || hostOs === 19) && unixMode === 0o040000)) continue;
 
     const entryPath = normalizePath(rawName);
     if (!entryPath) continue; // `./` 这种规范成空的条目：不是文件，也不是目录声明

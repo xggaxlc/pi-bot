@@ -6,7 +6,8 @@ import type {
   RemoteEnvironmentInput,
   SshConfigResponse,
 } from '../../types';
-import { api } from './client';
+import { api, withErrorCode } from './client';
+import { markAuthRequired } from '../auth';
 import { t } from '../i18n';
 
 export function listEnvironments(): Promise<RemoteEnvironment[]> {
@@ -37,9 +38,7 @@ export async function scanEnvironment(id: string): Promise<EnvironmentScanResult
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || t('lib.env.scanFailedHttp', { status: res.status })) as Error & { code?: string };
-    err.code = data.code;
-    throw err;
+    throw withErrorCode(new Error(data.error || t('lib.env.scanFailedHttp', { status: res.status })), data, res.status);
   }
   return data as EnvironmentScanResult;
 }
@@ -77,6 +76,9 @@ export async function probeEnvironment(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && data?.code === 'unauthorized') {
+      markAuthRequired();
+    }
     return {
       ok: false,
       error: data.error || t('lib.env.probeFailedHttp', { status: res.status }),

@@ -8,7 +8,7 @@ import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
 import type { ExtensionAuthoringService } from '../runtime/extension-authoring.js';
 import type { ExtensionHostService } from '../runtime/extension-host.js';
 import { createZip, readZip, type ZipEntry } from '../util/zip.js';
-import { parseJsonBody } from './http.js';
+import { BodyTooLargeError, parseJsonBody, readMultipartFormWithLimit } from './http.js';
 
 const MAX_IMPORT_ZIP_BYTES = 5 * 1024 * 1024;
 /** multipart 外壳（边界、`enable` 字段）留的余量：`content-length` 比压缩包本身大一点点是正常的。 */
@@ -145,22 +145,21 @@ export function registerExtensions(
     if (!authoring) {
       return c.json({ ok: false, error: '当前运行模式未启用扩展导入服务', code: 'unavailable' }, 501);
     }
-    // 先看声明的体积再读 body（#446 m9）：`formData()` 会把整个请求读进内存，等解析完再判 5 MB 已经付过代价了。
-    const declaredBytes = Number(c.req.header('content-length') ?? '');
-    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_IMPORT_REQUEST_BYTES) {
-      return c.json(
-        {
-          ok: false,
-          error: `上传体积超过上限（最大 ${Math.round(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB）`,
-          code: 'file_too_large',
-        },
-        413,
-      );
-    }
+    // 先看声明的体积再边读边数（#446 m9 + chunked 防护）：超过上限立即停流并回 413。
     let formData: FormData;
     try {
-      formData = await c.req.formData();
-    } catch {
+      formData = await readMultipartFormWithLimit(c, MAX_IMPORT_REQUEST_BYTES);
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return c.json(
+          {
+            ok: false,
+            error: `上传体积超过上限（最大 ${Math.round(MAX_IMPORT_ZIP_BYTES / (1024 * 1024))} MB）`,
+            code: 'file_too_large',
+          },
+          413,
+        );
+      }
       return c.json({ ok: false, error: '无效的 multipart 表单数据', code: 'invalid_multipart' }, 400);
     }
     const uploaded = formData.get('file');

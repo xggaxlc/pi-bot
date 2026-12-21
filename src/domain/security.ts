@@ -230,12 +230,15 @@ export interface ShellRiskAnalysis {
  * `"curl"`, and `$IFS` / `${IFS}` separators) so structural checks see the underlying command tokens.
  */
 export function normalizeShellForRisk(command: string): string {
-  return command
+  let normalized = command
     .replace(/\$\{?IFS\}?/g, ' ')
-    .replace(/\\(?=[A-Za-z0-9_./-])/g, '')
-    .replace(/(['"])([A-Za-z0-9_./-]+)\1/g, '$2')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/\\(?=[A-Za-z0-9_./-])/g, '');
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = normalized.replace(/(['"])([A-Za-z0-9_./-]*)\1/g, '$2');
+    if (next === normalized) break;
+    normalized = next;
+  }
+  return normalized.replace(/\s+/g, ' ').trim();
 }
 
 const SENSITIVE_SHELL_TARGETS =

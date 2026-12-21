@@ -163,3 +163,72 @@ export function reorderFailure(c: Context, error: unknown) {
   }
   return c.json({ error: message, code: 'bad_request' as const }, 400);
 }
+
+/** Raised when a streamed request body exceeds its configured byte limit. */
+export class BodyTooLargeError extends Error {
+  readonly limitBytes: number;
+
+  constructor(limitBytes: number) {
+    super(`Request body exceeds ${limitBytes} bytes`);
+    this.name = 'BodyTooLargeError';
+    this.limitBytes = limitBytes;
+  }
+}
+
+/**
+ * Read a Web `ReadableStream` while counting bytes, cancelling the remaining stream as soon as `maxBytes` is exceeded.
+ */
+export async function readStreamWithLimit(
+  stream: ReadableStream<Uint8Array>,
+  maxBytes: number,
+): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        throw new BodyTooLargeError(maxBytes);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Read a request body into a `Buffer` bounded by `maxBytes`, rejecting declared oversized `Content-Length` upfront
+ * and enforcing the same limit while streaming chunked requests.
+ */
+export async function readRequestBufferWithLimit(c: Context, maxBytes: number): Promise<Buffer> {
+  const declared = Number(c.req.header('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new BodyTooLargeError(maxBytes);
+  }
+  const body = c.req.raw.body;
+  if (!body) return Buffer.alloc(0);
+  return await readStreamWithLimit(body, maxBytes);
+}
+
+/** UTF-8 text wrapper around {@link readRequestBufferWithLimit}. */
+export async function readRequestTextWithLimit(c: Context, maxBytes: number): Promise<string> {
+  return (await readRequestBufferWithLimit(c, maxBytes)).toString('utf8');
+}
+
+/**
+ * Parse `multipart/form-data` only after reading raw bytes within `maxBytes`, so chunked uploads cannot buffer
+ * unbounded payloads before `formData()` checks size.
+ */
+export async function readMultipartFormWithLimit(c: Context, maxBytes: number): Promise<FormData> {
+  const buffer = await readRequestBufferWithLimit(c, maxBytes);
+  const headers = new Headers();
+  const contentType = c.req.header('content-type');
+  if (contentType) headers.set('content-type', contentType);
+  return await new Response(new Uint8Array(buffer), { headers }).formData();
+}

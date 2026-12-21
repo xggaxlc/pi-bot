@@ -1,7 +1,7 @@
 import type { McpElicitationAction, McpElicitationRequest } from '../../../src/contracts/mcp';
 import { removeMcpElicitation, upsertMcpElicitation } from './mcpElicitationStore';
 import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
-import { getAuthState } from '../lib/auth';
+import { getAuthState, probeAuthRequired } from '../lib/auth';
 import { attachNotificationClickHandler, dispatchNotification } from '../lib/notifications';
 import {
   SSE_CLOSED,
@@ -141,8 +141,29 @@ export function useAppEvents({
       armHeartbeatWatchdog(SSE_HEARTBEAT_STALE_MS);
     };
 
+    let authProbeInFlight = false;
+    const probeAuthOnSseError = () => {
+      if (live.disposed || authProbeInFlight || getAuthState().required) return;
+      authProbeInFlight = true;
+      void probeAuthRequired()
+        .then((required) => {
+          if (!required || live.disposed) return;
+          clearRetryTimer();
+          clearHeartbeatTimer();
+          if (live.currentEs) {
+            live.currentEs.close();
+            live.currentEs = null;
+          }
+          eventSourceRef.current = null;
+        })
+        .finally(() => {
+          authProbeInFlight = false;
+        });
+    };
+
     const scheduleClosedRetry = () => {
       if (live.disposed || retryTimer || !isPageVisible() || getAuthState().required) return;
+      probeAuthOnSseError();
       const delay = nextClosedRetryDelayMs(live.retryAttempt);
       live.retryAttempt += 1;
       retryTimer = setTimeout(() => {

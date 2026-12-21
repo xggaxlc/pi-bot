@@ -87,6 +87,16 @@ export function isPathInside(root: string, candidate: string): boolean {
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 }
 
+/**
+ * Pure POSIX containment check for remote SSH paths. Never uses local `path.resolve`, local case-folding,
+ * or local `realpathOf`: both arguments must already be POSIX absolute paths (starting with `/`).
+ */
+export function isPosixPathInside(root: string, candidate: string): boolean {
+  if (!root.startsWith('/') || !candidate.startsWith('/')) return false;
+  const rel = path.posix.relative(path.posix.resolve(root), path.posix.resolve(candidate));
+  return rel === '' || (!rel.startsWith('../') && rel !== '..' && !path.posix.isAbsolute(rel));
+}
+
 /** Resolves a path to its real form; `undefined` when no ancestor exists at all (a bogus drive). */
 export type PathResolver = (target: string) => string | undefined;
 
@@ -195,6 +205,19 @@ export function expandToolPath(cwd: string, rawPath: string): string {
     }
   }
   return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
+}
+
+/** Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath). */
+export function resolveRemoteFsScope(scopeRoot: string, rawPath?: string): { target: string; inWorkspace: boolean } {
+  const normalizedArg = rawPath ? normalizeToolPath(rawPath) : undefined;
+  if (normalizedArg === '~' || normalizedArg?.startsWith('~/')) {
+    return { target: normalizedArg, inWorkspace: false };
+  }
+  if (!scopeRoot.startsWith('/')) {
+    return { target: normalizedArg ?? scopeRoot, inWorkspace: false };
+  }
+  const target = normalizedArg ? path.posix.resolve(scopeRoot, normalizedArg) : path.posix.resolve(scopeRoot);
+  return { target, inWorkspace: isPosixPathInside(scopeRoot, target) };
 }
 
 /**

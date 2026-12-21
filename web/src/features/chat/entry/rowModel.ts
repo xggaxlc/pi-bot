@@ -599,7 +599,7 @@ export function resolveHandoffTarget(
 /** `allBots` 的内容指纹（与 `components/MessageRenderer` 的 `botsSignature` 同一口径）。 */
 export function botsContentKey(allBots: readonly BotConfig[] | undefined): string {
   if (!allBots?.length) return '';
-  return allBots.map((bot) => `${bot.id}\u0000${bot.name}`).join('\u0001');
+  return allBots.map((bot) => `${bot.id}\u0000${bot.name}\u0000${bot.avatar ?? ''}`).join('\u0001');
 }
 
 /**

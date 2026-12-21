@@ -64,7 +64,7 @@ import { resolveDefaultTimezone } from './domain/cron.js';
 import { assertPrompts } from './prompts/render.js';
 import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { WorkItemsBootError } from './runtime/work-items-boot.js';
-import { installCrashHandlers } from './runtime/crash.js';
+import { createGracefulShutdown, installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
 import { sweepTransferTmpOnStartup } from './runtime/bot-transfer-import.js';
 import { DesktopService } from './runtime/desktop/service.js';
@@ -85,7 +85,7 @@ app.onError((err, c) => {
     return c.json({ error: `Malformed JSON: ${err.message}`, code: 'bad_request' }, 400);
   }
   log.error('unhandled route error', err);
-  return c.json({ error: err.message || 'Internal Server Error', code: 'internal_error' }, 500);
+  return c.json({ error: '服务器内部错误，请稍后重试', code: 'internal_error' }, 500);
 });
 
 // Host 白名单（G-1a，D185）：同样在所有路由之前。DNS rebinding 的攻击页 `Origin` 与 `Host` 是同一个攻击者域名，
@@ -703,12 +703,13 @@ app.use('/*', serveStatic({ root: './public', precompressed: true }));
 assertPrompts();
 
 const port = DEFAULTS.port;
+let httpServer: ReturnType<typeof serve> | undefined;
 let desktopWs: DesktopWebSocketHandle | undefined;
 let browserExtWsClose: (() => Promise<void>) | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
-  const httpServer = serve({ fetch: app.fetch, port }, () => {
+  httpServer = serve({ fetch: app.fetch, port }, () => {
     log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
   });
   // Allow 500 MB streaming uploads over slower/remote links without Node's default 5-minute requestTimeout
@@ -746,33 +747,20 @@ if (!process.env.PI_BOT_NO_SERVE) {
 
 export { app, platform, maintenance, desktopService };
 
-const shutdown = async (signal: string) => {
-  log.info(`received ${signal}, shutting down`);
+const stopAll = async () => {
   maintenance.stop();
   staleWork.stop();
   alarmAudit.stop();
+  httpServer?.close();
   await desktopWs?.close();
   await browserExtWsClose?.();
+  (httpServer as { closeIdleConnections?: () => void } | undefined)?.closeIdleConnections?.();
   await desktopService.stop();
   await platform.stop();
-  process.exit(0);
 };
-process.on('SIGINT', () => void shutdown('SIGINT'));
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
+const gracefulShutdown = createGracefulShutdown({ stop: stopAll, logger: log });
+process.on('SIGINT', () => void gracefulShutdown.trigger('SIGINT'));
+process.on('SIGTERM', () => void gracefulShutdown.trigger('SIGTERM'));
 
 // ------------------------------------------------------------ crash visibility (G-6, D152)
-//
-// 实现和单元测试在 `runtime/crash.ts`：`unhandledRejection` 只记日志，进程留下；`uncaughtException` 记日志后
-// 尽力 `platform.stop()` 并以 **1** 退出（`Restart=on-failure` 只拉起非 0）。这里只负责接线。
-installCrashHandlers({
-  stop: async () => {
-    maintenance.stop();
-    staleWork.stop();
-    alarmAudit.stop();
-    await desktopWs?.close();
-    await browserExtWsClose?.();
-    await desktopService.stop();
-    await platform.stop();
-  },
-  logger: log,
-});
+installCrashHandlers({ stop: stopAll, logger: log });

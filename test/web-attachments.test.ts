@@ -48,10 +48,14 @@ const {
   MAX_PREVIEW_BYTES,
   formatJsonPreview,
   previewKindFor,
+  readPreviewTextWithLimit,
   wrapSvgDocument,
 } = await importWeb<typeof import('../web/src/features/chat/FilePreviewDialog.js')>(
   'features/chat/FilePreviewDialog',
 );
+const { IFRAME_SANDBOX_CSP, buildPreviewHtmlSrcdoc } = await importWeb<
+  typeof import('../web/src/lib/sandboxedIframe.js')
+>('lib/sandboxedIframe');
 
 function sizedFile(name: string, type: string, size: number): File {
   // 构造轻量 File 替身以覆盖大体积上限分支，避免在单测里真实分配 30MB+ 内存。
@@ -1307,3 +1311,97 @@ test('ImageLightbox：跨域图片不渲染下载钮，「原图」入口保留�
   );
   assert.match(unnamed, /\bdownload=""/, `无 name 时丢掉了 download 属性：${unnamed}`);
 });
+
+test('buildPreviewHtmlSrcdoc injects strict CSP, strips meta refresh, and omits window.piBot bridge', () => {
+  const withHead = buildPreviewHtmlSrcdoc(
+    '<!doctype html><html><head><title>Demo</title><meta HTTP-EQUIV="Refresh" content="0;url=https://evil.example"></head><body>Hi</body></html>',
+  );
+  assert.ok(withHead.includes(`content="${IFRAME_SANDBOX_CSP}"`), 'CSP meta should be injected into <head>');
+  assert.doesNotMatch(withHead, /http-equiv\s*=\s*["']?refresh/i, 'meta refresh must be stripped');
+  assert.equal(withHead.includes('window.piBot'), false, 'preview must not expose extension bridge');
+
+  const withHtmlOnly = buildPreviewHtmlSrcdoc(
+    "<html><body><META http-equiv='refresh' content='1'><p>Body</p></body></html>",
+  );
+  assert.ok(withHtmlOnly.includes(`content="${IFRAME_SANDBOX_CSP}"`));
+  assert.doesNotMatch(withHtmlOnly, /http-equiv\s*=\s*["']?refresh/i);
+  assert.equal(withHtmlOnly.includes('window.piBot'), false);
+
+  const fragment = buildPreviewHtmlSrcdoc('<meta http-equiv=refresh content="0;url=https://evil.example"><div>Hi</div>');
+  assert.ok(fragment.includes(`content="${IFRAME_SANDBOX_CSP}"`));
+  assert.doesNotMatch(fragment, /http-equiv\s*=\s*["']?refresh/i);
+  assert.equal(fragment.includes('window.piBot'), false);
+});
+
+test('FilePreviewDialog HTML preview renders sandboxed iframe with strict CSP srcDoc', async () => {
+  const html = await renderUi(
+    h(FilePreviewDialog, {
+      open: true,
+      onOpenChange: () => {},
+      attachment: { name: 'report.html', bytes: 120 },
+      initialContent: '<meta http-equiv="refresh" content="0;url=https://evil.example"><h1>Hello</h1>',
+    }),
+  );
+  assert.match(html, /sandbox="allow-scripts"/);
+  assert.match(html, /referrerPolicy="no-referrer"/i);
+  assert.ok(html.includes('Content-Security-Policy'), 'iframe srcDoc must include CSP meta tag');
+  assert.doesNotMatch(html, /http-equiv=&quot;refresh&quot;/i, 'meta refresh must be stripped from iframe srcDoc');
+});
+
+test('readPreviewTextWithLimit enforces streaming byte limit, content-length, UTF-8 split chunks, and text() fallback', async () => {
+  // 1) Declared Content-Length > maxBytes cancels body immediately
+  let declaredCancelled = false;
+  const declaredStream = new ReadableStream<Uint8Array>({
+    cancel() {
+      declaredCancelled = true;
+    },
+  });
+  const declaredRes = new Response(declaredStream, { headers: { 'content-length': '20' } });
+  await assert.rejects(() => readPreviewTextWithLimit(declaredRes, 10));
+  assert.equal(declaredCancelled, true);
+
+  // 2) Streaming chunks exceeding maxBytes cancel reader early without pulling further chunks
+  let pulled = 0;
+  let streamCancelled = false;
+  const encoder = new TextEncoder();
+  const oversizedStream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += 1;
+      controller.enqueue(encoder.encode('123456'));
+    },
+    cancel() {
+      streamCancelled = true;
+    },
+  });
+  const oversizedRes = new Response(oversizedStream);
+  await assert.rejects(() => readPreviewTextWithLimit(oversizedRes, 10));
+  assert.equal(streamCancelled, true);
+  assert.equal(pulled, 2, 'must stop pulling as soon as cumulative bytes exceed limit');
+
+  // 3) Multi-byte UTF-8 character split across chunks decodes intact
+  const fullBytes = encoder.encode('你好世界');
+  const splitStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(fullBytes.subarray(0, 4));
+      controller.enqueue(fullBytes.subarray(4));
+      controller.close();
+    },
+  });
+  assert.equal(await readPreviewTextWithLimit(new Response(splitStream), 100), '你好世界');
+
+  // 4) Fallback when res.body is null
+  const nullBodyOk = {
+    headers: new Headers(),
+    body: null,
+    text: async () => 'short',
+  } as unknown as Response;
+  assert.equal(await readPreviewTextWithLimit(nullBodyOk, 10), 'short');
+
+  const nullBodyBig = {
+    headers: new Headers(),
+    body: null,
+    text: async () => '0123456789abcdef',
+  } as unknown as Response;
+  await assert.rejects(() => readPreviewTextWithLimit(nullBodyBig, 10));
+});
+

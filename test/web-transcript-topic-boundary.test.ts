@@ -541,3 +541,71 @@ test('useAppEvents：catch-up 遇到空可见页继续向后翻页、超上限�
     'useAppEvents 仍要注册 snapshot 监听',
   );
 });
+
+test('refreshTranscript drops stale response when conversationId changes mid-flight', async () => {
+  const { refreshTranscript } = await importWeb<any>('app/events/transcriptSync');
+  const prevSession = webStore.get().session;
+  const prevThreads = webStore.get().threads;
+  const realFetch = globalThis.fetch;
+  let resolveFetch: ((res: Response) => void) | undefined;
+  globalThis.fetch = () =>
+    new Promise<Response>((resolve) => {
+      resolveFetch = resolve;
+    });
+  try {
+    storeActions.session((s: any) => ({ ...s, activeBotId: 'bot-a' }));
+    storeActions.threads(() => ({
+      ...prevThreads,
+      conversationId: 'conv-1',
+      entries: [entry({ id: 'orig-1', seq: 1, conversationId: 'conv-1', text: 'conv1' })],
+      truncated: false,
+      live: null,
+      entriesCursor: null,
+      topicSeq: 0,
+    }));
+    const seqRef = { current: 0 };
+    const pending = refreshTranscript({
+      loadConversation: async () => {},
+      transcriptSeqRef: seqRef,
+    });
+    assert.ok(resolveFetch, 'refreshTranscript should start fetching /api/threads/conv-1');
+
+    // Switch conversation under the same bot before the fetch resolves
+    const conv2Entry = entry({ id: 'conv2-1', seq: 10, conversationId: 'conv-2', text: 'conv2' });
+    storeActions.threads(() => ({
+      ...prevThreads,
+      conversationId: 'conv-2',
+      entries: [conv2Entry],
+      truncated: false,
+      live: null,
+      entriesCursor: null,
+      topicSeq: 0,
+    }));
+
+    resolveFetch(
+      new Response(
+        JSON.stringify({
+          entries: [entry({ id: 'stale-1', seq: 99, conversationId: 'conv-1', text: 'stale' })],
+          truncated: false,
+          live: null,
+          entriesCursor: null,
+          topicSeq: 0,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await pending;
+
+    assert.equal(webStore.get().threads.conversationId, 'conv-2');
+    assert.deepEqual(
+      webStore.get().threads.entries.map((e: { id: string }) => e.id),
+      ['conv2-1'],
+      'stale response for conv-1 must never overwrite conv-2 entries',
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+    storeActions.session(() => prevSession);
+    storeActions.threads(() => prevThreads);
+  }
+});
+

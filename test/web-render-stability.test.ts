@@ -5,9 +5,17 @@ import { importWeb, readWebSource } from './helpers/web.js';
 
 // Pure helpers only — this file asserts on source strings, not on rendered output: real rendering lives in
 // `test/web-render.test.ts` (W-c0, `react-dom/server`). 下面两条路径都走 `helpers/web`，与渲染测试同一个入口。
-const { botsSignature } = await importWeb<{ botsSignature: (bots?: { id: string; name: string }[]) => string }>(
-  'features/chat/MessageRenderer',
-);
+const { botsSignature, messageRendererPropsEqual, splitBotMentions } = await importWeb<{
+  botsSignature: (bots?: { id: string; name: string; avatar?: string }[]) => string;
+  messageRendererPropsEqual: (prev: any, next: any) => boolean;
+  splitBotMentions: (
+    text: string,
+    allBots: readonly { id: string; name: string; avatar?: string }[],
+  ) => Array<{ type: 'text'; text: string } | { type: 'mention'; bot: { id: string; name: string }; raw: string }>;
+}>('features/chat/MessageRenderer');
+const { botsContentKey } = await importWeb<{
+  botsContentKey: (bots?: { id: string; name: string; avatar?: string }[]) => string;
+}>('features/chat/entry/rowModel');
 const { modelKey, modelPathPrefix, modelLabel } = await importWeb<{
   modelKey: (model?: any) => string;
   modelPathPrefix: (model?: any) => string;
@@ -140,3 +148,60 @@ test('ModelSelector keys and matches on the (provider, id) pair, never on the ba
   assert.match(pickerPanel, /\{item\.label\}/, 'panel renders the formatted label');
   assert.match(state, /modelLabel\(currentModelObj\)/, 'the trigger shows the same label');
 });
+
+test('splitBotMentions escapes metacharacters, matches multiple bots, enforces length precedence and ASCII boundaries', () => {
+  const bots = [
+    { id: 'b-ai', name: 'ai' },
+    { id: 'b-bot', name: 'Bot' },
+    { id: 'b-bot-pro', name: 'Bot Pro' },
+    { id: 'b-cpp', name: 'C++' },
+    { id: 'b-bracket', name: 'Bot [1] (dev)' },
+    { id: 'b-zh', name: '助手' },
+  ];
+
+  // Metacharacters do not throw and match literally
+  const metaSegs = splitBotMentions('Ask @C++ and Bot [1] (dev) today', bots);
+  assert.deepEqual(
+    metaSegs.filter((s) => s.type === 'mention').map((s) => (s.type === 'mention' ? s.bot.id : '')),
+    ['b-cpp', 'b-bracket'],
+  );
+
+  // Longer name wins over prefix and multiple bots match in one string
+  const multiSegs = splitBotMentions('Ping @Bot Pro and Bot', bots);
+  assert.deepEqual(
+    multiSegs.filter((s) => s.type === 'mention').map((s) => (s.type === 'mention' ? s.bot.id : '')),
+    ['b-bot-pro', 'b-bot'],
+  );
+
+  // ASCII word boundaries block mid-word and email-domain false positives, while CJK-adjacent mentions match
+  assert.deepEqual(splitBotMentions('send email to foo@bot.com', bots), [
+    { type: 'text', text: 'send email to foo@bot.com' },
+  ]);
+  const zhSegs = splitBotMentions('问@助手怎么查', bots);
+  assert.deepEqual(
+    zhSegs.filter((s) => s.type === 'mention').map((s) => (s.type === 'mention' ? s.bot.id : '')),
+    ['b-zh'],
+  );
+});
+
+test('botsSignature/botsContentKey track avatar changes and messageRendererPropsEqual tracks onOpenImage presence', () => {
+  const v1 = [{ id: 'a', name: 'Alpha', avatar: '😀' }];
+  const v2 = [{ id: 'a', name: 'Alpha', avatar: '🤖' }];
+  assert.notEqual(botsSignature(v1), botsSignature(v2));
+  assert.notEqual(botsContentKey(v1), botsContentKey(v2));
+  assert.equal(botsSignature(v1), botsContentKey(v1));
+
+  const base = { content: 'hi', allBots: v1 };
+  assert.equal(messageRendererPropsEqual(base, { ...base }), true);
+  assert.equal(
+    messageRendererPropsEqual({ ...base, onOpenImage: () => {} }, { ...base, onOpenImage: () => {} }),
+    true,
+    'two defined callbacks keep memo hit (callback routed through ref)',
+  );
+  assert.equal(
+    messageRendererPropsEqual({ ...base, onOpenImage: undefined }, { ...base, onOpenImage: () => {} }),
+    false,
+    'toggling onOpenImage presence must re-render',
+  );
+});
+

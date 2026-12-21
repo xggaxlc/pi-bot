@@ -145,6 +145,22 @@ export async function logoutSession(fetchImpl: typeof fetch = fetch): Promise<vo
   markAuthRequired();
 }
 
+/** Probe `/api/auth/status` after transport errors (e.g. EventSource) so expired sessions lock instead of looping. */
+export async function probeAuthRequired(fetchImpl: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetchImpl('/api/auth/status', { cache: 'no-store' });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { enabled?: boolean; authenticated?: boolean };
+    if (data?.enabled === true && data?.authenticated === false) {
+      markAuthRequired();
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveSafeOAuthReturnPath(search: string): string | null {
   const raw = new URLSearchParams(search).get('next');
   if (!raw) return null;

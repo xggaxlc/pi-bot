@@ -116,15 +116,19 @@ test('登录、持久 Cookie（365 天 HttpOnly SameSite=Lax）、Bearer 头与�
     assert.equal(wrongRes.status, 401);
     assert.equal(((await wrongRes.json()) as { code: string }).code, 'invalid_password');
 
-    // 3. 正确密码 → 200 + 365 天持久 Cookie（HTTPS 反代下自动加 Secure）
-    const loginRes = await app.request('http://localhost/api/auth/login', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-forwarded-proto': 'https',
+    // 3. 正确密码 → 200 + 365 天持久 Cookie（仅可信回环 HTTPS 反代下自动加 Secure）
+    const loginRes = await app.request(
+      'http://localhost/api/auth/login',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({ password: 'test-only-password' }),
       },
-      body: JSON.stringify({ password: 'test-only-password' }),
-    });
+      { incoming: { socket: { remoteAddress: '127.0.0.1' } } } as never,
+    );
     assert.equal(loginRes.status, 200);
     assert.deepEqual(await loginRes.json(), { ok: true, enabled: true });
 
@@ -135,6 +139,27 @@ test('登录、持久 Cookie（365 天 HttpOnly SameSite=Lax）、Bearer 头与�
     assert.match(setCookie, new RegExp(`Max-Age=${AUTH_MAX_AGE_SEC}`));
     assert.match(setCookie, /Secure/);
     const token = extractSessionCookieValue(setCookie);
+
+    // 3b. 非回环直连与无 socket 请求伪造 x-forwarded-proto: https 不得加 Secure
+    const spoofedDirect = await app.request(
+      'http://localhost/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+        body: JSON.stringify({ password: 'test-only-password' }),
+      },
+      { incoming: { socket: { remoteAddress: '203.0.113.10' } } } as never,
+    );
+    assert.equal(spoofedDirect.status, 200);
+    assert.equal((spoofedDirect.headers.get('set-cookie') ?? '').includes('; Secure'), false);
+
+    const spoofedNoSocket = await app.request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-forwarded-proto': 'https' },
+      body: JSON.stringify({ password: 'test-only-password' }),
+    });
+    assert.equal(spoofedNoSocket.status, 200);
+    assert.equal((spoofedNoSocket.headers.get('set-cookie') ?? '').includes('; Secure'), false);
 
     // 4. 携带 Cookie 请求 /api/bootstrap 与 /api/auth/status 放行
     const bootRes = await app.request('http://localhost/api/bootstrap', {

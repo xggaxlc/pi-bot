@@ -6,7 +6,9 @@ import test, { after } from 'node:test';
  * 真实链路里 `lookup` 由 `net.connect` 调用，所以假 transport 也走同一个 lookup，能验证
  * 「解析结果就是连接目标，不存在第二次解析」这件事。
  */
-const { createGuardedLookup, guardedFetch, isBlockedHostname, isBlockedIp, ipLiteralOf } = await import('../src/security/net-guard.js');
+import zlib from 'node:zlib';
+
+const { createGuardedLookup, decodeBody, guardedFetch, isBlockedHostname, isBlockedIp, ipLiteralOf } = await import('../src/security/net-guard.js');
 type LookupAddress = { address: string; family: number };
 type HopResponse = { status: number; location?: string; contentType: string; body: string };
 
@@ -367,6 +369,55 @@ test('真实链路：node:http 的 lookup 选项把解析结果钉在连接上�
       assert.equal((viaEnv as { body: string }).body, `localhost:${port}`);
     } finally {
       delete process.env.PI_BOT_ALLOW_PRIVATE_FETCH;
+    }
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('decodeBody enforces maxOutputLength for gzip, deflate, and brotli without falling back on bombs', async () => {
+  const payload = Buffer.alloc(64 * 1024, 0x61);
+  const gzipBomb = zlib.gzipSync(payload);
+  const deflateBomb = zlib.deflateSync(payload);
+  const brotliBomb = zlib.brotliCompressSync(payload);
+
+  assert.throws(() => decodeBody(gzipBomb, 'gzip', 1024), /响应解压后超过/);
+  assert.throws(() => decodeBody(deflateBomb, 'deflate', 1024), /响应解压后超过/);
+  assert.throws(() => decodeBody(brotliBomb, 'br', 1024), /响应解压后超过/);
+
+  // Valid compressed payloads within limit decode normally.
+  assert.equal(decodeBody(zlib.gzipSync(Buffer.from('ok-gz')), 'gzip', 1024), 'ok-gz');
+  assert.equal(decodeBody(zlib.deflateSync(Buffer.from('ok-df')), 'deflate', 1024), 'ok-df');
+  assert.equal(decodeBody(zlib.brotliCompressSync(Buffer.from('ok-br')), 'br', 1024), 'ok-br');
+
+  // Non-bomb malformed gzip still falls back to raw utf8 text.
+  assert.equal(decodeBody(Buffer.from('not-really-gzip'), 'gzip', 1024), 'not-really-gzip');
+
+  // End-to-end via httpHopRequest / guardedFetch returns network error instead of raw bomb bytes.
+  const server = (await import('node:http')).default.createServer((request, response) => {
+    if (request.url === '/bomb') {
+      const big = zlib.gzipSync(Buffer.alloc(5 * 1024 * 1024, 0x41));
+      response.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'gzip' });
+      response.end(big);
+      return;
+    }
+    response.writeHead(404);
+    response.end('missing');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  const resolveToLoopback = (_h: string, _o: unknown, cb: (e: Error | null, a?: unknown) => void) => {
+    cb(null, [{ address: '127.0.0.1', family: 4 }]);
+  };
+  try {
+    const res = await guardedFetch(`http://bomb.test:${port}/bomb`, {
+      lookup: createGuardedLookup(resolveToLoopback, { allowPrivate: true }),
+      allowPrivate: true,
+    });
+    assert.equal(res.ok, false);
+    if (!res.ok) {
+      assert.equal(res.kind, 'network');
+      assert.match(res.message, /响应解压后超过/);
     }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

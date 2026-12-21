@@ -549,7 +549,8 @@ export function registerBots(app: Hono, platform: Platform): void {
     try {
       return c.json(await platform.previewStopAll(id, conversationId));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`previewStopAll failed for bot ${id}`, error);
+      return c.json({ error: '获取待停止任务失败，请稍后重试' }, 500);
     }
   });
 
@@ -570,7 +571,8 @@ export function registerBots(app: Hono, platform: Platform): void {
       );
     } catch (error) {
       // Everything before the first cancellation can be retried safely: the tree has not moved yet (§4).
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`stopAllWork failed for bot ${id}`, error);
+      return c.json({ error: '全部停止执行失败，请稍后重试' }, 500);
     }
   });
 

@@ -16,9 +16,12 @@ import {
   type ProviderModelInput,
   type ProviderProbeInput,
 } from '../domain/providers.js';
+import { createLogger } from '../log.js';
 import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
 import { refreshProviderCatalog } from '../domain/provider-refresh.js';
+
+const log = createLogger('providers-route');
 
 const saveProviderSchema = obj(
   {
@@ -73,7 +76,8 @@ export function registerProviders(app: Hono, platform: Platform): void {
       const result = await platform.models.syncRemoteCatalogs();
       return c.json({ ok: true, ...result });
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 502);
+      log.error('同步模型目录失败', error);
+      return c.json({ error: '同步模型目录失败，请稍后重试' }, 502);
     }
   });
 
@@ -114,7 +118,8 @@ export function registerProviders(app: Hono, platform: Platform): void {
       const summary = toProviderSummary(id, readModelsJson().providers?.[id] || {}, platform.models);
       return c.json(summary);
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`保存模型厂商 ${id} 失败`, error);
+      return c.json({ error: '保存模型厂商失败，请稍后重试' }, 500);
     }
   });
 
@@ -146,7 +151,8 @@ export function registerProviders(app: Hono, platform: Platform): void {
       await platform.reloadModels();
       return c.json({ ok: true, id });
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+      log.error(`删除模型厂商 ${id} 失败`, error);
+      return c.json({ error: '删除模型厂商失败，请稍后重试' }, 500);
     }
   });
 

@@ -38,7 +38,8 @@ test('Unhandled internal errors trigger app.onError and return standardized 500 
     assert.equal(res.status, 500);
     const body = (await res.json()) as { error: string; code: string };
     assert.equal(body.code, 'internal_error');
-    assert.equal(body.error, 'Simulated database corruption');
+    assert.equal(body.error, '服务器内部错误，请稍后重试');
+    assert.ok(!body.error.includes('Simulated database corruption'));
   } finally {
     platform.db.listAudit = origList;
   }

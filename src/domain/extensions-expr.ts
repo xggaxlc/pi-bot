@@ -488,11 +488,15 @@ function evalNode(node: ExprNode, scope: Record<string, unknown>, state: EvalSta
       if (a === undefined || b === undefined) return undefined;
       switch (node.op) {
         case '+':
-          return a + b;
         case '-':
-          return a - b;
-        case '*':
-          return a * b;
+        case '*': {
+          const result = node.op === '+' ? a + b : node.op === '-' ? a - b : a * b;
+          if (!Number.isFinite(result)) {
+            state.missingOrInvalid = true;
+            return undefined;
+          }
+          return result;
+        }
         case '/': {
           if (b === 0) {
             state.missingOrInvalid = true;
@@ -548,7 +552,13 @@ function evalCall(name: string, args: ExprNode[], scope: Record<string, unknown>
       if (n === undefined) return undefined;
       const d = values[1] === undefined ? 0 : Math.min(6, Math.max(0, Math.trunc(asFiniteNumber(values[1], state) ?? 0)));
       const factor = 10 ** d;
-      return Math.round(n * factor) / factor;
+      const scaled = n * factor;
+      const rounded = Math.round(scaled) / factor;
+      if (!Number.isFinite(scaled) || !Number.isFinite(rounded)) {
+        state.missingOrInvalid = true;
+        return undefined;
+      }
+      return rounded;
     }
     case 'floor': {
       const n = asFiniteNumber(values[0], state);
@@ -576,7 +586,12 @@ function evalCall(name: string, args: ExprNode[], scope: Record<string, unknown>
       const ratio = asFiniteNumber(values[0], state);
       if (ratio === undefined) return undefined;
       const d = values[1] === undefined ? 0 : Math.min(4, Math.max(0, Math.trunc(asFiniteNumber(values[1], state) ?? 0)));
-      return `${(ratio * 100).toFixed(d)}%`;
+      const scaled = ratio * 100;
+      if (!Number.isFinite(scaled)) {
+        state.missingOrInvalid = true;
+        return undefined;
+      }
+      return `${scaled.toFixed(d)}%`;
     }
     case 'fixed': {
       const n = asFiniteNumber(values[0], state);

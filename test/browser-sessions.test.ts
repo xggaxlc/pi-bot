@@ -22,11 +22,26 @@ function fixture() {
   registerAuth(app, options);
   app.get('/api/owner', (c) => c.json({ owner: browserSessionOwner(c) ?? null }));
   app.post('/api/sensitive', (c) => browserSessionOwner(c) ? c.json({ ok: true }) : c.json({ error: 'browser required' }, 403));
-  const request = (url: string, cookie?: string, body?: unknown, extra: Record<string, string> = {}) => app.request(`http://localhost${url}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { ...(cookie ? { cookie: `pibot_session=${cookie}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...extra },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
+  const request = (
+    url: string,
+    cookie?: string,
+    body?: unknown,
+    extra: Record<string, string> = {},
+    env?: unknown,
+  ) =>
+    app.request(
+      `http://localhost${url}`,
+      {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: {
+          ...(cookie ? { cookie: `pibot_session=${cookie}` } : {}),
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          ...extra,
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      env as never,
+    );
   const login = async () => {
     const res = await request('/api/auth/login', undefined, { password: 'test-password' });
     assert.equal(res.status, 200);
@@ -108,12 +123,26 @@ test('Origin and JSON guards protect login/logout before mutation, Cookie transp
     }
     assert.equal((await f.request('/api/owner', a)).status, 200, 'rejected logout must not revoke');
     for (const secure of [false, true]) {
-      const res = await f.request('/api/auth/login', undefined, { password: 'test-password' }, { 'x-forwarded-proto': secure ? 'https' : 'http' });
+      const res = await f.request(
+        '/api/auth/login',
+        undefined,
+        { password: 'test-password' },
+        { 'x-forwarded-proto': secure ? 'https' : 'http' },
+        { incoming: { socket: { remoteAddress: '127.0.0.1' } } },
+      );
       const cookie = res.headers.get('set-cookie')!;
       assert.match(cookie, /HttpOnly; SameSite=Lax/);
       assert.equal(cookie.includes('; Secure'), secure);
       assert.ok(!JSON.stringify(await res.json()).includes('secret'));
     }
+    const spoofed = await f.request(
+      '/api/auth/login',
+      undefined,
+      { password: 'test-password' },
+      { 'x-forwarded-proto': 'https' },
+      { incoming: { socket: { remoteAddress: '203.0.113.10' } } },
+    );
+    assert.equal(spoofed.headers.get('set-cookie')!.includes('; Secure'), false);
   } finally { f.close(); }
 });
 
