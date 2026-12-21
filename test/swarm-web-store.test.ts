@@ -1264,3 +1264,153 @@ test('#952: reversed completion order and SSE mutations during loadMore never dr
     archived: 55,
   });
 });
+
+test('#961: opening an old swarm card before initial page-1 returns does not inflate archived counts', async () => {
+  const all55 = Array.from({ length: 55 }, (_, i) => {
+    const idx = i + 1;
+    const id = `sw_${String(idx).padStart(2, '0')}`;
+    return makeTerminalSwarm(id, (56 - idx) * 1000);
+  });
+  const page1 = all55.slice(0, 50);
+  const page2 = all55.slice(50);
+  const sw54 = all55[53]!;
+  const sw55 = all55[54]!;
+  const sw56 = { ...makeSwarm('sw_56', 60_000, 1), status: 'active' as const, createdAt: 60_000 };
+
+  // Subcase A: old archived card detail arrives before initial page 1, then another old card (sw_54) opens, then loadMore.
+  const page1A = deferred<Response>();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw_55')) {
+      return jsonResponse({ ...sw55, members: [] });
+    }
+    if (url.includes('/api/swarms/sw_54')) {
+      return jsonResponse({ ...sw54, members: [] });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 55, active: 0, archived: 55 } });
+    }
+    return page1A.promise;
+  }) as typeof fetch;
+
+  const initA = swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.fetchSwarmDetail('sw_55');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 1);
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1, undefined);
+
+  page1A.resolve(jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } }));
+  await initA;
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.equal(swarmStore.getSwarmState().details.sw_55?.id, 'sw_55');
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, 'cursor-50');
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  // Opening another old card strictly older than page1's cursor must not poison oldestArchived or bump counts.
+  await swarmStore.fetchSwarmDetail('sw_54');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 50);
+  assert.equal(swarmStore.getSwarmState().details.sw_54?.id, 'sw_54');
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  await swarmStore.loadMoreSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 55);
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, null);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 55,
+    active: 0,
+    archived: 55,
+  });
+
+  // Subcase B: during initial page-1 fetch, old card detail (sw_55) AND genuinely new swarm detail (sw_56) both arrive -> +1 only.
+  swarmStore.resetSwarmStoreForTest();
+  const page1B = deferred<Response>();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw_55')) {
+      return jsonResponse({ ...sw55, members: [] });
+    }
+    if (url.includes('/api/swarms/sw_56')) {
+      return jsonResponse({ ...sw56, members: [] });
+    }
+    if (url.includes('cursor=cursor-50')) {
+      return jsonResponse({ swarms: page2, nextCursor: null, counts: { total: 55, active: 0, archived: 55 } });
+    }
+    return page1B.promise;
+  }) as typeof fetch;
+
+  const initB = swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.fetchSwarmDetail('sw_55');
+  await swarmStore.fetchSwarmDetail('sw_56');
+  page1B.resolve(jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } }));
+  await initB;
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+  await swarmStore.loadMoreSwarmsForConversation('c1');
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.length, 56);
+  assert.equal(swarmStore.getSwarmState().paginationByConversation.c1?.nextCursor, null);
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+
+  // Subcase C: SSE insert of brand-new sw_56 alongside old card detail sw_55 counts only sw_56.
+  swarmStore.resetSwarmStoreForTest();
+  const page1C = deferred<Response>();
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw_55')) {
+      return jsonResponse({ ...sw55, members: [] });
+    }
+    return page1C.promise;
+  }) as typeof fetch;
+
+  const initC = swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.fetchSwarmDetail('sw_55');
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw_56',
+    kind: 'updated',
+    swarm: sw56,
+  });
+  page1C.resolve(jsonResponse({ swarms: page1, nextCursor: 'cursor-50', counts: { total: 55, active: 0, archived: 55 } }));
+  await initC;
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 56,
+    active: 1,
+    archived: 55,
+  });
+
+  // Subcase D: when page 1 has nextCursor=null, a newly fetched detail absent from the snapshot still increments counts.
+  swarmStore.resetSwarmStoreForTest();
+  const page1D = deferred<Response>();
+  const smallPage = all55.slice(0, 3);
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw_56')) {
+      return jsonResponse({ ...sw56, members: [] });
+    }
+    return page1D.promise;
+  }) as typeof fetch;
+
+  const initD = swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.fetchSwarmDetail('sw_56');
+  page1D.resolve(jsonResponse({ swarms: smallPage, nextCursor: null, counts: { total: 3, active: 0, archived: 3 } }));
+  await initD;
+  assert.deepEqual(swarmStore.getSwarmState().paginationByConversation.c1?.counts, {
+    total: 4,
+    active: 1,
+    archived: 3,
+  });
+});

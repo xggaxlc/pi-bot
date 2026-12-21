@@ -243,6 +243,12 @@ function MessageRendererImpl({
     onOpenImageRef.current = onOpenImage;
   }, [onOpenImage]);
   const canOpenImage = Boolean(onOpenImage);
+  const effectiveRemarkPlugins = useMemo(
+    () => (botsKey ? [...remarkPlugins, createBotMentionRemarkPlugin(allBots)] : remarkPlugins),
+    // `allBots` is intentionally absent: `botsKey` is its content, and the array identity is unstable by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [remarkPlugins, botsKey],
+  );
   const components = useMemo(
     () =>
       buildMarkdownComponents(
@@ -389,7 +395,7 @@ function MessageRendererImpl({
       {mainContent ? (
         <div className="prose min-w-0 text-[var(--text-primary)] [overflow-wrap:anywhere]">
           <ReactMarkdown
-            remarkPlugins={remarkPlugins}
+            remarkPlugins={effectiveRemarkPlugins}
             components={components}
           >
             {mainContent}
@@ -524,7 +530,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
  * The markdown element map for {@link MessageRenderer} — built **once per bots signature**, never inline (C1/D122).
  *
  * `react-markdown` treats every entry of this map as an **element type**. An object literal in the render body makes
- * `code` (and `text`) a new function identity on every render, so React sees a different type for each code block and
+ * `code` (and `span`) a new function identity on every render, so React sees a different type for each code block and
  * unmounts + remounts it: `CodeBlock` re-mounts, `SyntaxHighlighter` re-tokenizes the whole snippet, one blank frame
  * per poll (1.5s in the task dialog), and the `copied` flag resets on the way. The map must therefore be identity
  * stable; content still flows through props.
@@ -537,6 +543,7 @@ function buildMarkdownComponents(
   onSelectBot?: (botId: string) => void,
   onOpenImage?: (url: string, alt?: string) => void,
 ): Components {
+  const botsById = new Map(allBots.map((bot) => [bot.id, bot]));
   return {
     // 代码块高亮与一键复制
     code({ inline, className, children, ...props }: any) {
@@ -559,31 +566,22 @@ function buildMarkdownComponents(
         </code>
       );
     },
-    // 文本节点如果匹配到已知 Bot（如 @VPS），渲染为小药丸
-    text({ children }) {
-      const str = String(children);
-      const segments = splitBotMentions(str, allBots);
-      if (segments.length === 1 && segments[0]?.type === 'text') {
-        return <>{str}</>;
-      }
+    // react-markdown v9 不会调用 components.text；Bot 提及由 createBotMentionRemarkPlugin
+    // 提前拆成带 `data-bot-mention-id` 的 span，再在此渲染为可点击的小药丸。
+    span({ node: _node, children, ...props }: any) {
+      const botId = props['data-bot-mention-id'];
+      if (typeof botId !== 'string') return <span {...props}>{children}</span>;
+      const bot = botsById.get(botId);
+      if (!bot) return <>{children}</>;
       return (
-        <>
-          {segments.map((seg, i) =>
-            seg.type === 'mention' ? (
-              <button
-                key={i}
-                type="button"
-                onClick={() => onSelectBot?.(seg.bot.id)}
-                className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
-              >
-                <BotAvatarIcon avatar={seg.bot.avatar} name={seg.bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
-                <span>{seg.bot.name}</span>
-              </button>
-            ) : (
-              seg.text
-            ),
-          )}
-        </>
+        <button
+          type="button"
+          onClick={() => onSelectBot?.(bot.id)}
+          className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
+        >
+          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+          <span>{bot.name}</span>
+        </button>
       );
     },
     blockquote({ children }) {
@@ -670,6 +668,75 @@ function buildMarkdownComponents(
     ol({ children }) {
       return <ol className="list-decimal pl-5 mb-2.5 last:mb-0 space-y-1">{children}</ol>;
     },
+  };
+}
+
+const MENTION_SKIP_NODE_TYPES = new Set([
+  'code',
+  'inlineCode',
+  'link',
+  'linkReference',
+  'image',
+  'imageReference',
+  'html',
+  'definition',
+  'botMention',
+]);
+
+interface MdastNodeLike {
+  type: string;
+  value?: string;
+  children?: MdastNodeLike[];
+  data?: {
+    hName?: string;
+    hProperties?: Record<string, string>;
+  };
+}
+
+function splitMdastBotMentions(node: MdastNodeLike, allBots: readonly BotConfig[]): void {
+  if (!Array.isArray(node.children) || MENTION_SKIP_NODE_TYPES.has(node.type)) return;
+  let changed = false;
+  const nextChildren: MdastNodeLike[] = [];
+  for (const child of node.children) {
+    if (child.type === 'text' && typeof child.value === 'string') {
+      const segments = splitBotMentions(child.value, allBots);
+      if (segments.length === 1 && segments[0]?.type === 'text') {
+        nextChildren.push(child);
+        continue;
+      }
+      changed = true;
+      for (const seg of segments) {
+        if (seg.type === 'mention') {
+          nextChildren.push({
+            type: 'botMention',
+            data: {
+              hName: 'span',
+              hProperties: { 'data-bot-mention-id': seg.bot.id },
+            },
+            children: [{ type: 'text', value: seg.raw }],
+          });
+        } else {
+          nextChildren.push({ type: 'text', value: seg.text });
+        }
+      }
+      continue;
+    }
+    splitMdastBotMentions(child, allBots);
+    nextChildren.push(child);
+  }
+  if (changed) {
+    node.children = nextChildren;
+  }
+}
+
+/**
+ * Remark plugin that splits plain-text bot mentions into synthetic span nodes so react-markdown v9
+ * can render clickable pills via `components.span`. Runs after `remarkGfm`, so autolinks and emails
+ * are already `link` nodes and skipped alongside code, images, and link labels.
+ */
+function createBotMentionRemarkPlugin(allBots: readonly BotConfig[]) {
+  return () => (tree: MdastNodeLike) => {
+    splitMdastBotMentions(tree, allBots);
   };
 }
 
