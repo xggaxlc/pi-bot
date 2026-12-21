@@ -748,7 +748,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 ) : transcriptView.kind === 'error' ? (
                   <TranscriptErrorState message={transcriptView.message} onRetry={retryTranscriptView} />
                 ) : (
-                  <ErrorBoundary key={activeBot?.id ?? 'chat'}>
+                  <ErrorBoundary key={`${activeBot?.id ?? 'chat'}:${activeConversationId ?? ''}`}>
                     <ChatMessageList
                       entries={entries}
                       activeBot={activeBot}

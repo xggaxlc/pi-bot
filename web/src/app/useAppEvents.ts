@@ -147,7 +147,7 @@ export function useAppEvents({
       authProbeInFlight = true;
       void probeAuthRequired()
         .then((required) => {
-          if (!required) return;
+          if (!required || live.disposed) return;
           clearRetryTimer();
           clearHeartbeatTimer();
           if (live.currentEs) {
