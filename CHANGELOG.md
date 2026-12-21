@@ -1,5 +1,15 @@
 
 
+## v0.40.73 — 2026-12-21
+
+### 更新内容
+
+- 系统提示词瘦身：精简延迟加载的浏览器工具摘要；ACP 智能体清单改为单行、只列 ID（有显示名时附在括号内）；任务会话等非协作会话不再注入同伴 Bot 列表；远程机器列表去掉重复名称与默认工作目录，描述过长自动截断，启用机器超过 12 台时降级为仅列 ID。
+- 开发者视图：系统提示词预览新增分段字符占比，按顶层分段与 instructions 子段统计字符数并降序展示，超过 6 项折叠为「其他」，悬停可看明细。
+
+- fix(web): align process summary duration vertically (#957)
+- feat(prompt): P0 system prompt slimming and P2 breakdown observability (#958)
+
 ## v0.40.72 — 2026-12-21
 
 ### 更新内容
