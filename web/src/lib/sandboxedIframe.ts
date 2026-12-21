@@ -15,6 +15,14 @@ export const IFRAME_SANDBOX_ATTR = 'allow-scripts allow-forms';
 export const IFRAME_SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
 
+/**
+ * Relaxed CSP for untrusted HTML attachment previews:
+ * - Allows external images, stylesheets, and fonts (https:/http:).
+ * - Still blocks external scripts, network fetch/XHR, form submissions, nested iframes, objects, and base-uri changes.
+ */
+export const PREVIEW_HTML_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https: http:; img-src data: blob: https: http:; font-src data: https: http:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';";
+
 export const SYNCED_THEME_CSS_VARS = [
   '--bg-canvas',
   '--bg-sidebar',
@@ -227,11 +235,13 @@ export function buildSandboxedSrcdoc(input: {
 }
 
 /**
- * Wraps untrusted HTML attachment previews in the same strict CSP and meta-refresh stripping used by
- * sandboxed extension widgets, without injecting the `window.piBot` bridge or extension styles.
+ * Wraps untrusted HTML attachment previews with `PREVIEW_HTML_CSP` (allowing external images,
+ * stylesheets, and fonts while still blocking external scripts, network fetch/XHR, form
+ * submissions, and nested iframes) and strips meta-refresh tags, without injecting the
+ * `window.piBot` bridge or extension styles.
  */
 export function buildPreviewHtmlSrcdoc(html: string): string {
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${IFRAME_SANDBOX_CSP}">`;
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_HTML_CSP}">`;
   const raw = html.replace(META_REFRESH_RE, '').trim();
 
   if (HEAD_PREFIX_RE.test(raw)) {
