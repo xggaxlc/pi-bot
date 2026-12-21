@@ -28,6 +28,11 @@ import { useI18n } from '../../../lib/i18n';
 
 const STEP_PAGE_INITIAL = 50;
 const STEP_PAGE_STEP = 100;
+// Align duration with the 11.5px summary label and tight line box so glyphs stay centered.
+// Avoid text-box cap/alphabetic here: CJK fallback fonts (e.g. PingFang SC) have taller sCapHeight
+// metrics that push Latin digits ~0.9px downward when trimmed.
+const GROUP_DURATION_CLASS =
+  'inline-flex items-center text-[11.5px] font-normal leading-none text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0';
 
 export interface ProcessStepGroupProps {
   group: ProcessGroupView;
@@ -215,7 +220,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
               </span>
             )}
             {groupDuration && (
-              <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
+              <span className={GROUP_DURATION_CLASS}>
                 {groupDuration}
               </span>
             )}
@@ -233,7 +238,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
             {singleItem.status === 'running' ? t('chat.md.thinkingInProgress') : t('chat.md.thinkingDone')}
           </span>
           {groupDuration && (
-            <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
+            <span className={GROUP_DURATION_CLASS}>
               · {groupDuration}
             </span>
           )}
@@ -253,7 +258,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
             )}
           </span>
           {groupDuration && (
-            <span className="text-[10.5px] font-normal text-[color-mix(in_srgb,var(--text-muted)_80%,transparent)] tabular-nums flex-shrink-0">
+            <span className={GROUP_DURATION_CLASS}>
               · {groupDuration}
             </span>
           )}
@@ -265,13 +270,13 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         </>
       )}
       {showInlineProcessingBadge && (
-        <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--accent-brand)] flex-shrink-0 ml-0.5">
+        <span className="inline-flex items-center gap-1 text-[10.5px] leading-none text-[var(--accent-brand)] flex-shrink-0 ml-0.5">
           <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
           <span>{t('chat.live.processing')}</span>
         </span>
       )}
       {singleHasExpandableBody && (
-        <span className="inline-flex items-center gap-0.5 text-[11px] text-[var(--text-muted)] flex-shrink-0 ml-0.5">
+        <span className="inline-flex items-center gap-0.5 text-[11px] leading-none text-[var(--text-muted)] flex-shrink-0 ml-0.5">
           <ChevronDown
             className={`w-3.5 h-3.5 transition-transform duration-150 ${open ? 'rotate-0' : '-rotate-90'}`}
           />
