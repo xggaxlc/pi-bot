@@ -53,7 +53,7 @@ const {
 } = await importWeb<typeof import('../web/src/features/chat/FilePreviewDialog.js')>(
   'features/chat/FilePreviewDialog',
 );
-const { IFRAME_SANDBOX_CSP, buildPreviewHtmlSrcdoc } = await importWeb<
+const { IFRAME_SANDBOX_CSP, PREVIEW_HTML_CSP, buildPreviewHtmlSrcdoc } = await importWeb<
   typeof import('../web/src/lib/sandboxedIframe.js')
 >('lib/sandboxedIframe');
 
@@ -1312,28 +1312,48 @@ test('ImageLightbox：跨域图片不渲染下载钮，「原图」入口保留�
   assert.match(unnamed, /\bdownload=""/, `无 name 时丢掉了 download 属性：${unnamed}`);
 });
 
-test('buildPreviewHtmlSrcdoc injects strict CSP, strips meta refresh, and omits window.piBot bridge', () => {
+test('buildPreviewHtmlSrcdoc injects relaxed preview CSP, strips meta refresh, and omits window.piBot bridge', () => {
+  assert.equal(
+    IFRAME_SANDBOX_CSP,
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none';",
+    'extension sandbox CSP must remain strict and unchanged',
+  );
+
+  // Relaxed preview CSP allows external images/styles/fonts while keeping scripts and network/frame sinks locked down.
+  assert.ok(PREVIEW_HTML_CSP.includes("img-src data: blob: https: http:;"), 'preview CSP should allow https/http images');
+  assert.ok(PREVIEW_HTML_CSP.includes("style-src 'unsafe-inline' https: http:;"), 'preview CSP should allow https/http styles');
+  assert.ok(PREVIEW_HTML_CSP.includes("font-src data: https: http:;"), 'preview CSP should allow https/http fonts');
+  assert.ok(PREVIEW_HTML_CSP.includes("script-src 'unsafe-inline';"), 'preview CSP must only allow inline scripts');
+  assert.doesNotMatch(PREVIEW_HTML_CSP, /script-src[^;]*https?:/i, 'preview CSP must not allow external scripts');
+  assert.ok(PREVIEW_HTML_CSP.includes("default-src 'none';"));
+  assert.ok(PREVIEW_HTML_CSP.includes("connect-src 'none';"));
+  assert.ok(PREVIEW_HTML_CSP.includes("form-action 'none';"));
+  assert.ok(PREVIEW_HTML_CSP.includes("frame-src 'none';"));
+  assert.ok(PREVIEW_HTML_CSP.includes("object-src 'none';"));
+  assert.ok(PREVIEW_HTML_CSP.includes("base-uri 'none';"));
+
   const withHead = buildPreviewHtmlSrcdoc(
     '<!doctype html><html><head><title>Demo</title><meta HTTP-EQUIV="Refresh" content="0;url=https://evil.example"></head><body>Hi</body></html>',
   );
-  assert.ok(withHead.includes(`content="${IFRAME_SANDBOX_CSP}"`), 'CSP meta should be injected into <head>');
+  assert.ok(withHead.includes(`content="${PREVIEW_HTML_CSP}"`), 'CSP meta should be injected into <head>');
+  assert.equal(withHead.includes(`content="${IFRAME_SANDBOX_CSP}"`), false, 'preview should not use strict extension CSP');
   assert.doesNotMatch(withHead, /http-equiv\s*=\s*["']?refresh/i, 'meta refresh must be stripped');
   assert.equal(withHead.includes('window.piBot'), false, 'preview must not expose extension bridge');
 
   const withHtmlOnly = buildPreviewHtmlSrcdoc(
     "<html><body><META http-equiv='refresh' content='1'><p>Body</p></body></html>",
   );
-  assert.ok(withHtmlOnly.includes(`content="${IFRAME_SANDBOX_CSP}"`));
+  assert.ok(withHtmlOnly.includes(`content="${PREVIEW_HTML_CSP}"`));
   assert.doesNotMatch(withHtmlOnly, /http-equiv\s*=\s*["']?refresh/i);
   assert.equal(withHtmlOnly.includes('window.piBot'), false);
 
   const fragment = buildPreviewHtmlSrcdoc('<meta http-equiv=refresh content="0;url=https://evil.example"><div>Hi</div>');
-  assert.ok(fragment.includes(`content="${IFRAME_SANDBOX_CSP}"`));
+  assert.ok(fragment.includes(`content="${PREVIEW_HTML_CSP}"`));
   assert.doesNotMatch(fragment, /http-equiv\s*=\s*["']?refresh/i);
   assert.equal(fragment.includes('window.piBot'), false);
 });
 
-test('FilePreviewDialog HTML preview renders sandboxed iframe with strict CSP srcDoc', async () => {
+test('FilePreviewDialog HTML preview renders sandboxed iframe with relaxed preview CSP srcDoc', async () => {
   const html = await renderUi(
     h(FilePreviewDialog, {
       open: true,
@@ -1344,7 +1364,8 @@ test('FilePreviewDialog HTML preview renders sandboxed iframe with strict CSP sr
   );
   assert.match(html, /sandbox="allow-scripts"/);
   assert.match(html, /referrerPolicy="no-referrer"/i);
-  assert.ok(html.includes('Content-Security-Policy'), 'iframe srcDoc must include CSP meta tag');
+  const decoded = html.replace(/&#x27;|&apos;/g, "'").replace(/&quot;/g, '"');
+  assert.ok(decoded.includes(`content="${PREVIEW_HTML_CSP}"`), 'iframe srcDoc must include relaxed preview CSP meta tag');
   assert.doesNotMatch(html, /http-equiv=&quot;refresh&quot;/i, 'meta refresh must be stripped from iframe srcDoc');
 });
 
