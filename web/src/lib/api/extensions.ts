@@ -176,6 +176,7 @@ export async function submitExtCardAction(
     const err = withErrorCode(
       new Error(data?.error || `HTTP ${res.status}`),
       data,
+      res.status,
     ) as Error & {
       status?: number;
       card?: ExtCardView;

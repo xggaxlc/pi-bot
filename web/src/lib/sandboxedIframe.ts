@@ -226,6 +226,23 @@ export function buildSandboxedSrcdoc(input: {
   return `<!DOCTYPE html><html data-theme="${input.theme}"><head><meta charset="utf-8">${bootstrap}</head><body>${raw}</body></html>`;
 }
 
+/**
+ * Wraps untrusted HTML attachment previews in the same strict CSP and meta-refresh stripping used by
+ * sandboxed extension widgets, without injecting the `window.piBot` bridge or extension styles.
+ */
+export function buildPreviewHtmlSrcdoc(html: string): string {
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${IFRAME_SANDBOX_CSP}">`;
+  const raw = html.replace(META_REFRESH_RE, '').trim();
+
+  if (HEAD_PREFIX_RE.test(raw)) {
+    return raw.replace(HEAD_PREFIX_RE, (match) => `${match}${cspMeta}`);
+  }
+  if (HTML_PREFIX_RE.test(raw)) {
+    return raw.replace(HTML_PREFIX_RE, (match) => `${match}<head><meta charset="utf-8">${cspMeta}</head>`);
+  }
+  return `<!DOCTYPE html><html><head><meta charset="utf-8">${cspMeta}</head><body>${raw}</body></html>`;
+}
+
 export type ParsedIframeMessage =
   | { type: 'pi-bot:ready' }
   | { type: 'pi-bot:resize'; height: number }

@@ -1,13 +1,15 @@
-import React, { Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Check, Code2, Copy, Download, Eye, Loader2 } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { SegmentedControl } from '../../ui/SegmentedControl';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { attachmentDownloadHref } from '../../lib/attachments';
+import { markAuthRequired } from '../../lib/auth';
 import { copyText } from '../../lib/clipboard';
+import { buildPreviewHtmlSrcdoc } from '../../lib/sandboxedIframe';
 import { MessageRenderer } from './MessageRenderer';
-import { type MessageKey, useI18n } from '../../lib/i18n';
+import { type MessageKey, t as translate, useI18n } from '../../lib/i18n';
 
 export type PreviewKind = 'html' | 'svg' | 'markdown' | 'video' | 'json' | 'text';
 
@@ -123,6 +125,50 @@ function utf8ByteLength(text: string): number {
   return text.length;
 }
 
+/** Streams a preview response as UTF-8 text and aborts early as soon as byte size exceeds `maxBytes`. */
+export async function readPreviewTextWithLimit(res: Response, maxBytes = MAX_PREVIEW_BYTES): Promise<string> {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      void res.body?.cancel();
+      throw new Error(translate('chat.preview.tooLarge', { size: formatAttachmentSize(declared) }));
+    }
+  }
+  if (res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let totalBytes = 0;
+    let text = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(translate('chat.preview.contentTooLarge'));
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+      return text;
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // reader may already be released or cancelled
+      }
+    }
+  }
+  const text = await res.text();
+  if (utf8ByteLength(text) > maxBytes) {
+    throw new Error(translate('chat.preview.contentTooLarge'));
+  }
+  return text;
+}
+
 type ViewTab = 'preview' | 'source';
 type LoadState =
   | { status: 'loading' }
@@ -145,15 +191,19 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   const [viewTab, setViewTab] = useState<ViewTab>('preview');
   const [loadState, setLoadState] = useState<LoadState>({ status: 'loading' });
   const [videoError, setVideoError] = useState(false);
+  const [htmlNavigatedAway, setHtmlNavigatedAway] = useState(false);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const copyTimerRef = useRef<number | null>(null);
+  const htmlLoadCountRef = useRef(0);
 
+  const hasAttachment = Boolean(attachment);
   const name = attachment?.name ?? '';
   const url = attachment?.url;
   const bytes = attachment?.bytes;
   const kind = attachment ? previewKindFor(name) : null;
   const isVideo = kind === 'video';
   const tooLarge = !isVideo && typeof bytes === 'number' && bytes > MAX_PREVIEW_BYTES;
+  const loadedContent = initialContent !== undefined ? initialContent : loadState.status === 'ready' ? loadState.content : null;
 
   useEffect(() => {
     return () => {
@@ -164,7 +214,17 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!open || !attachment) return;
+    htmlLoadCountRef.current = 0;
+    setHtmlNavigatedAway(false);
+  }, [open, url, viewTab, loadedContent]);
+
+  const previewHtmlSrcdoc = useMemo(
+    () => (loadedContent !== null && kind === 'html' ? buildPreviewHtmlSrcdoc(loadedContent) : ''),
+    [loadedContent, kind],
+  );
+
+  useEffect(() => {
+    if (!open || !hasAttachment) return;
     setViewTab('preview');
     setVideoError(false);
     setCopyState('idle');
@@ -180,26 +240,21 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
       try {
         const res = await fetch(url, { signal: controller.signal });
         if (!res.ok) {
-          throw new Error(t('chat.preview.httpError', { status: res.status }));
-        }
-        const contentLengthHeader = res.headers.get('content-length');
-        if (contentLengthHeader) {
-          const declared = Number(contentLengthHeader);
-          if (Number.isFinite(declared) && declared > MAX_PREVIEW_BYTES) {
-            void res.body?.cancel();
-            throw new Error(t('chat.preview.tooLarge', { size: formatAttachmentSize(declared) }));
+          if (res.status === 401) {
+            const body = await res.json().catch(() => null);
+            if ((body as { code?: unknown } | null)?.code === 'unauthorized') {
+              markAuthRequired();
+            }
           }
+          throw new Error(translate('chat.preview.httpError', { status: res.status }));
         }
-        const text = await res.text();
-        if (utf8ByteLength(text) > MAX_PREVIEW_BYTES) {
-          throw new Error(t('chat.preview.contentTooLarge'));
-        }
+        const text = await readPreviewTextWithLimit(res, MAX_PREVIEW_BYTES);
         if (!controller.signal.aborted) {
           setLoadState({ status: 'ready', content: text });
         }
       } catch (err) {
         if (controller.signal.aborted) return;
-        const message = err instanceof Error && err.message ? err.message : t('chat.preview.loadFailed');
+        const message = err instanceof Error && err.message ? err.message : translate('chat.preview.loadFailed');
         setLoadState({ status: 'error', message });
       }
     })();
@@ -207,7 +262,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
     return () => {
       controller.abort();
     };
-  }, [open, attachment, url, kind, isVideo, tooLarge, initialContent]);
+  }, [open, hasAttachment, url, kind, isVideo, tooLarge, initialContent]);
 
   if (!attachment) return null;
 
@@ -400,15 +455,29 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
         </div>
       )}
 
-      {effectiveState.status === 'ready' && kind === 'html' && viewTab === 'preview' && (
-        <iframe
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          srcDoc={effectiveState.content}
-          title={attachment.name}
-          className="w-full h-[65vh] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-white"
-        />
-      )}
+      {effectiveState.status === 'ready' && kind === 'html' && viewTab === 'preview' &&
+        (htmlNavigatedAway ? (
+          <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-6 py-8 text-center">
+            <AlertTriangle className="h-6 w-6 text-amber-500" />
+            <p className="max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
+              {t('ws.ext.iframeBlockedNav')}
+            </p>
+          </div>
+        ) : (
+          <iframe
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            srcDoc={previewHtmlSrcdoc}
+            title={attachment.name}
+            onLoad={() => {
+              htmlLoadCountRef.current += 1;
+              if (htmlLoadCountRef.current > 1) {
+                setHtmlNavigatedAway(true);
+              }
+            }}
+            className="w-full h-[65vh] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-white"
+          />
+        ))}
 
       {effectiveState.status === 'ready' && kind === 'svg' && viewTab === 'preview' && (
         <iframe
