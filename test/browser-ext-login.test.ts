@@ -360,24 +360,24 @@ test('browser-pair: honors x-forwarded-proto/host only from loopback proxy and r
   // Trusted loopback proxy with invalid x-forwarded-host falls back to Host
   const badHost = (await (
     await req(
-      { host: 'safe.local:3210', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.com/path' },
+      { host: 'safe.example.com:3210', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.com/path' },
       '127.0.0.1',
     )
   ).json()) as { wsUrl: string };
-  assert.equal(badHost.wsUrl, 'wss://safe.local:3210/api/ext/ws');
+  assert.equal(badHost.wsUrl, 'wss://safe.example.com:3210/api/ext/ws');
 
   // Non-loopback direct client cannot spoof forwarded proto/host
   const direct = (await (
     await req(
-      { host: 'real.local:3210', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example.com' },
+      { host: 'real.example.com:3210', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example.com' },
       '203.0.113.20',
     )
   ).json()) as { wsUrl: string };
-  assert.equal(direct.wsUrl, 'ws://real.local:3210/api/ext/ws');
+  assert.equal(direct.wsUrl, 'ws://real.example.com:3210/api/ext/ws');
 
   // Socketless request also ignores forwarded headers
   const socketless = (await (
-    await req({ host: 'real.local:3210', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example.com' })
+    await req({ host: 'real.example.com:3210', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example.com' })
   ).json()) as { wsUrl: string };
-  assert.equal(socketless.wsUrl, 'ws://real.local:3210/api/ext/ws');
+  assert.equal(socketless.wsUrl, 'ws://real.example.com:3210/api/ext/ws');
 });
