@@ -412,6 +412,10 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
         false,
       );
       const incomingIds = new Set(res.swarms.map((item) => item.id));
+      const page1Oldest =
+        res.nextCursor && res.swarms.length > 0
+          ? res.swarms.reduce((oldest, item) => (compareSwarmDesc(item, oldest) > 0 ? item : oldest))
+          : undefined;
       let activeDelta = overlapActiveDelta;
       let archivedDelta = overlapArchivedDelta;
       let totalDelta = 0;
@@ -421,25 +425,41 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
           if (incomingIds.has(id)) continue;
           const row = existingById.get(id);
           if (!row) continue;
+          // 服务端按 (createdAt DESC, id DESC) 分页且 counts 覆盖全量：
+          // 首页仍有下一页时，早于首页末尾游标的在途插入行（如首屏未到时点开旧聊天卡片拉取的详情）
+          // 只是落在后续页的既有记录，已被 res.counts 计入，不能当作新增再 +1。
+          if (page1Oldest && compareSwarmDesc(row, page1Oldest) > 0) continue;
           totalDelta += 1;
           if (isActiveSwarmStatus(row.status)) activeDelta += 1;
           else archivedDelta += 1;
         }
       }
+      const keepExtraPages = existingMeta?.hasMorePagesLoaded === true || existingMeta?.loadingMore === true;
+      // 尚未加载后续页时，早于首页末尾游标的已归档行不应留在首页前缀里：
+      // 否则它会把 upsertSwarmWithPagination 的 oldestArchived 边界拉得过旧，
+      // 导致后续打开另一张介于首页末尾与它之间的旧卡片被误判为新增。
+      const nextMerged =
+        !keepExtraPages && page1Oldest
+          ? merged.filter(
+              (item) =>
+                incomingIds.has(item.id) ||
+                isActiveSwarmStatus(item.status) ||
+                compareSwarmDesc(item, page1Oldest) <= 0,
+            )
+          : merged;
       const counts = res.counts
         ? (() => {
             const active = Math.max(0, res.counts.active + activeDelta);
             const archived = Math.max(0, res.counts.archived + archivedDelta);
             return { total: Math.max(active + archived, res.counts.total + totalDelta), active, archived };
           })()
-        : countLoadedSwarms(merged);
-      const keepExtraPages = existingMeta?.hasMorePagesLoaded === true || existingMeta?.loadingMore === true;
+        : countLoadedSwarms(nextMerged);
       const nextCursor = keepExtraPages ? existingMeta!.nextCursor : (res.nextCursor ?? null);
       return {
         ...prev,
         byConversation: {
           ...prev.byConversation,
-          [conversationId]: merged,
+          [conversationId]: nextMerged,
         },
         paginationByConversation: {
           ...prev.paginationByConversation,

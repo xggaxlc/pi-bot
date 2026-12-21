@@ -237,6 +237,53 @@ test('MessageRenderer：markdown 结构、代码块与高亮在无 DOM 环境渲
   assert.match(html, /class="token"/, 'Prism 高亮真的跑了（不是退化成纯文本）');
 });
 
+test('#962 MessageRenderer：正文 @Bot 渲染为可点击标签，不误伤代码、链接、图片 alt 与 URL', async () => {
+  const bots = [
+    { id: 'bot-zh', name: '助手' },
+    { id: 'bot-cpp', name: 'C++' },
+    { id: 'bot-en', name: 'bot' },
+  ];
+  const html = await renderUi(
+    h(MessageRenderer, {
+      content: '请 @助手 检查，并让 @C++ 复核。',
+      allBots: bots,
+      onSelectBot: () => {},
+    }),
+  );
+
+  const buttons = html.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  assert.equal(buttons.length, 2, `应渲染 2 个 mention 按钮，实际：${html}`);
+  assert.match(buttons[0]!, />助手</);
+  assert.match(buttons[1]!, />C\+\+</);
+
+  const safeHtml = await renderUi(
+    h(MessageRenderer, {
+      content: [
+        '行内 `@助手` 与 `@C++` 不转',
+        '',
+        '```text',
+        '@助手 @C++',
+        '```',
+        '',
+        '链接 [@助手](https://example.com/@助手) · 图片 ![@助手](https://example.com/pic.png)',
+        '裸链接 https://example.com/@助手 与 https://example.com/@C++ · 邮箱 foo@bot.com',
+      ].join('\n'),
+      allBots: bots,
+      onSelectBot: () => {},
+    }),
+  );
+
+  const safeButtons = safeHtml.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  const mentionButtons = safeButtons.filter((btn) => !btn.includes('aria-label="复制代码"'));
+  assert.equal(safeButtons.length, 1, `仅代码块复制按钮应存在，实际：${JSON.stringify(safeButtons)}`);
+  assert.deepEqual(mentionButtons, [], `代码/链接/图片 alt/URL 内不应生成 mention 按钮：${safeHtml}`);
+  assert.match(safeHtml, /<code[^>]*>@助手<\/code>/);
+  assert.match(safeHtml, /<code[^>]*>@C\+\+<\/code>/);
+  assert.match(safeHtml, /<a\b[^>]*href="https:\/\/example\.com\/@(?:%E5%8A%A9%E6%89%8B|助手)"[^>]*>@助手<\/a>/);
+  assert.match(safeHtml, /<img\b[^>]*alt="@助手"/);
+  assert.match(safeHtml, /<a\b[^>]*href="mailto:foo@bot\.com"[^>]*>foo@bot\.com<\/a>/);
+});
+
 // ────────────────────────────────────── d. 定时汇报卡（S-a / 03-spec-scheduler §2.1）
 
 /** 一条定时汇报（`app.scheduled-report`，字段同 `src/runtime/live-view.ts` 的投影）。 */

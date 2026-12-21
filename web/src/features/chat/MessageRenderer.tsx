@@ -16,6 +16,10 @@ import { useCopyFeedback } from './ToolInvocationPanel';
 import { copyText as writeClipboard } from '../../lib/clipboard';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 import { t as translate, useI18n } from '../../lib/i18n';
+import { createBotMentionRemarkPlugin } from './botMentions';
+
+export { splitBotMentions } from './botMentions';
+export type { BotMentionSegment } from './botMentions';
 
 export interface MessageRendererProps {
   content: string;
@@ -243,6 +247,12 @@ function MessageRendererImpl({
     onOpenImageRef.current = onOpenImage;
   }, [onOpenImage]);
   const canOpenImage = Boolean(onOpenImage);
+  const effectiveRemarkPlugins = useMemo(
+    () => (botsKey ? [...remarkPlugins, createBotMentionRemarkPlugin(allBots)] : remarkPlugins),
+    // `allBots` is intentionally absent: `botsKey` is its content, and the array identity is unstable by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [remarkPlugins, botsKey],
+  );
   const components = useMemo(
     () =>
       buildMarkdownComponents(
@@ -389,7 +399,7 @@ function MessageRendererImpl({
       {mainContent ? (
         <div className="prose min-w-0 text-[var(--text-primary)] [overflow-wrap:anywhere]">
           <ReactMarkdown
-            remarkPlugins={remarkPlugins}
+            remarkPlugins={effectiveRemarkPlugins}
             components={components}
           >
             {mainContent}
@@ -524,7 +534,7 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
  * The markdown element map for {@link MessageRenderer} — built **once per bots signature**, never inline (C1/D122).
  *
  * `react-markdown` treats every entry of this map as an **element type**. An object literal in the render body makes
- * `code` (and `text`) a new function identity on every render, so React sees a different type for each code block and
+ * `code` (and `span`) a new function identity on every render, so React sees a different type for each code block and
  * unmounts + remounts it: `CodeBlock` re-mounts, `SyntaxHighlighter` re-tokenizes the whole snippet, one blank frame
  * per poll (1.5s in the task dialog), and the `copied` flag resets on the way. The map must therefore be identity
  * stable; content still flows through props.
@@ -537,6 +547,7 @@ function buildMarkdownComponents(
   onSelectBot?: (botId: string) => void,
   onOpenImage?: (url: string, alt?: string) => void,
 ): Components {
+  const botsById = new Map(allBots.map((bot) => [bot.id, bot]));
   return {
     // 代码块高亮与一键复制
     code({ inline, className, children, ...props }: any) {
@@ -559,31 +570,22 @@ function buildMarkdownComponents(
         </code>
       );
     },
-    // 文本节点如果匹配到已知 Bot（如 @VPS），渲染为小药丸
-    text({ children }) {
-      const str = String(children);
-      const segments = splitBotMentions(str, allBots);
-      if (segments.length === 1 && segments[0]?.type === 'text') {
-        return <>{str}</>;
-      }
+    // react-markdown v9 不会调用 components.text；Bot 提及由 createBotMentionRemarkPlugin
+    // 提前拆成带 `data-bot-mention-id` 的 span，再在此渲染为可点击的小药丸。
+    span({ node: _node, children, ...props }: any) {
+      const botId = props['data-bot-mention-id'];
+      if (typeof botId !== 'string') return <span {...props}>{children}</span>;
+      const bot = botsById.get(botId);
+      if (!bot) return <>{children}</>;
       return (
-        <>
-          {segments.map((seg, i) =>
-            seg.type === 'mention' ? (
-              <button
-                key={i}
-                type="button"
-                onClick={() => onSelectBot?.(seg.bot.id)}
-                className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
-              >
-                <BotAvatarIcon avatar={seg.bot.avatar} name={seg.bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
-                <span>{seg.bot.name}</span>
-              </button>
-            ) : (
-              seg.text
-            ),
-          )}
-        </>
+        <button
+          type="button"
+          onClick={() => onSelectBot?.(bot.id)}
+          className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
+        >
+          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+          <span>{bot.name}</span>
+        </button>
       );
     },
     blockquote({ children }) {
@@ -671,68 +673,6 @@ function buildMarkdownComponents(
       return <ol className="list-decimal pl-5 mb-2.5 last:mb-0 space-y-1">{children}</ol>;
     },
   };
-}
-
-export type BotMentionSegment =
-  | { type: 'text'; text: string }
-  | { type: 'mention'; bot: BotConfig; raw: string };
-
-const ASCII_WORD_RE = /[A-Za-z0-9_]/;
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Splits a text node into plain text and matched bot mentions using one escaped, length-sorted regex.
- * ASCII word-boundary guards avoid false positives like `ai` inside `email` or `@bot` inside `foo@bot.com`,
- * while still matching CJK-adjacent mentions (`问@助手`) and names containing regex metacharacters (`C++`).
- */
-export function splitBotMentions(text: string, allBots: readonly BotConfig[]): BotMentionSegment[] {
-  if (!text || !allBots.length) return [{ type: 'text', text }];
-  const byName = new Map<string, BotConfig>();
-  const sorted = [...allBots]
-    .filter((bot) => bot.name.trim().length > 0)
-    .sort((a, b) => b.name.length - a.name.length);
-  const escapedNames: string[] = [];
-  for (const bot of sorted) {
-    const key = bot.name.toLowerCase();
-    if (byName.has(key)) continue;
-    byName.set(key, bot);
-    escapedNames.push(escapeRegExp(bot.name));
-  }
-  if (!escapedNames.length) return [{ type: 'text', text }];
-
-  const pattern = new RegExp(`@?(?:${escapedNames.join('|')})`, 'gi');
-  const segments: BotMentionSegment[] = [];
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    const raw = match[0];
-    const start = match.index;
-    const end = start + raw.length;
-    const firstChar = raw[0] ?? '';
-    const lastChar = raw[raw.length - 1] ?? '';
-    if ((firstChar === '@' || ASCII_WORD_RE.test(firstChar)) && start > 0 && ASCII_WORD_RE.test(text[start - 1]!)) {
-      continue;
-    }
-    if (ASCII_WORD_RE.test(lastChar) && end < text.length && ASCII_WORD_RE.test(text[end]!)) {
-      continue;
-    }
-    const lookup = raw.startsWith('@') ? raw.slice(1).toLowerCase() : raw.toLowerCase();
-    const bot = byName.get(lookup);
-    if (!bot) continue;
-    if (start > cursor) {
-      segments.push({ type: 'text', text: text.slice(cursor, start) });
-    }
-    segments.push({ type: 'mention', bot, raw });
-    cursor = end;
-  }
-  if (segments.length === 0) return [{ type: 'text', text }];
-  if (cursor < text.length) {
-    segments.push({ type: 'text', text: text.slice(cursor) });
-  }
-  return segments;
 }
 
 /**
