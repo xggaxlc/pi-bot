@@ -172,19 +172,20 @@ function upsertSwarmWithPagination(
   }
 
   const nowActive = isActiveSwarmStatus(next.status);
-  if (meta && !nowActive && meta.nextCursor !== null) {
-    const oldestArchived = pageCursorOldest.get(convId) ?? findOldestSwarm(list, true);
-    if (oldestArchived && compareSwarmDesc(next, oldestArchived) > 0) {
-      return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
-    }
+  const boundary =
+    meta && meta.nextCursor !== null ? (pageCursorOldest.get(convId) ?? findOldestSwarm(list, true)) : undefined;
+  const isBeyondCursor = Boolean(boundary && compareSwarmDesc(next, boundary) > 0);
+  if (isBeyondCursor && !nowActive) {
+    return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
   }
 
   const nextByConv = { ...prev.byConversation, [convId]: [next, ...list] };
-  if (!meta) {
+  // 早于游标边界的旧 active 行需插入列表以供 UI 与后续归档状态转移使用，但已被服务端 counts 计入。
+  if (!meta || isBeyondCursor) {
     return {
       byConversation: nextByConv,
       paginationByConversation: prev.paginationByConversation,
-      insertedId: next.id,
+      ...(meta ? {} : { insertedId: next.id }),
     };
   }
   const active = meta.counts.active + (nowActive ? 1 : 0);
@@ -441,11 +442,16 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
         if (page1Oldest) pageCursorOldest.set(conversationId, page1Oldest);
         else pageCursorOldest.delete(conversationId);
       }
-      // 尚未加载后续页时，早于首页末尾游标的非 incoming 行（含旧 active/paused）统一丢弃，
-      // 与上方 delta 跳过规则一致，也避免旧 active 之后归档拉旧边界；details[id] 仍保留。
+      // 尚未加载后续页时，早于首页末尾游标的已归档行丢弃（details[id] 仍保留）；
+      // 旧 active/paused/closing 行保留以便 UI 可见及后续 SSE 归档转移，游标边界由 pageCursorOldest 独立维护。
       const nextMerged =
         !keepExtraPages && page1Oldest
-          ? merged.filter((item) => incomingIds.has(item.id) || compareSwarmDesc(item, page1Oldest) <= 0)
+          ? merged.filter(
+              (item) =>
+                incomingIds.has(item.id) ||
+                isActiveSwarmStatus(item.status) ||
+                compareSwarmDesc(item, page1Oldest) <= 0,
+            )
           : merged;
       const counts = res.counts
         ? (() => {
