@@ -2,7 +2,106 @@ import React, { useState } from 'react';
 import { AlertTriangle, Check, ChevronRight, Copy } from 'lucide-react';
 import type { PromptPreviewView } from '../../types';
 import { copyText } from '../../lib/clipboard';
-import { t as translate, useI18n } from '../../lib/i18n';
+import { t as translate, useI18n, type MessageKey } from '../../lib/i18n';
+import {
+  formatCompactChars,
+  parseSystemPromptBreakdown,
+  type PromptBreakdownItem,
+} from '../../lib/promptBreakdown';
+
+const BREAKDOWN_SEGMENT_COLORS = [
+  'bg-indigo-400/80 dark:bg-indigo-400/70',
+  'bg-emerald-400/80 dark:bg-emerald-400/70',
+  'bg-amber-400/80 dark:bg-amber-400/70',
+  'bg-sky-400/80 dark:bg-sky-400/70',
+  'bg-violet-400/80 dark:bg-violet-400/70',
+  'bg-rose-400/80 dark:bg-rose-400/70',
+  'bg-slate-400/70 dark:bg-slate-500/70',
+] as const;
+
+const SECTION_LABEL_KEYS: Record<string, MessageKey> = {
+  soul: 'ws.prompt.sec.soul',
+  'workspace-rules': 'ws.prompt.sec.workspaceRules',
+  'memory-guide': 'ws.prompt.sec.memoryGuide',
+  'user-profile': 'ws.prompt.sec.userProfile',
+  'bot-memory': 'ws.prompt.sec.botMemory',
+  skills: 'ws.prompt.sec.skills',
+  codemode: 'ws.prompt.sec.codemode',
+  identity: 'ws.prompt.sec.identity',
+  peers: 'ws.prompt.sec.peers',
+  'thread-role': 'ws.prompt.sec.threadRole',
+  capabilities: 'ws.prompt.sec.capabilities',
+  'remote-environments': 'ws.prompt.sec.remoteEnvironments',
+  environment: 'ws.prompt.sec.environment',
+  guidelines: 'ws.prompt.sec.guidelines',
+  instructions: 'ws.prompt.sec.instructions',
+  other: 'ws.prompt.sec.other',
+};
+
+interface DisplayBreakdownItem extends PromptBreakdownItem {
+  label: string;
+  colorClass: string;
+  tooltip: string;
+}
+
+function formatBreakdownPercent(percent: number): string {
+  if (percent > 0 && percent < 0.5) return '<1%';
+  return `${Math.round(percent)}%`;
+}
+
+function sectionLabel(key: string, t: (k: MessageKey) => string): string {
+  const msgKey = SECTION_LABEL_KEYS[key];
+  return msgKey ? t(msgKey) : key;
+}
+
+function buildDisplayBreakdown(
+  items: readonly PromptBreakdownItem[],
+  totalChars: number,
+  t: (k: MessageKey) => string,
+): DisplayBreakdownItem[] {
+  const top = items.slice(0, 6);
+  const overflow = items.slice(6);
+  if (overflow.length === 0) {
+    return top.map((item, idx) => {
+      const label = sectionLabel(item.key, t);
+      return {
+        ...item,
+        label,
+        colorClass: BREAKDOWN_SEGMENT_COLORS[idx % BREAKDOWN_SEGMENT_COLORS.length],
+        tooltip: `${label}: ${item.chars} (${formatBreakdownPercent(item.percent)})`,
+      };
+    });
+  }
+
+  const existingOtherInTop = top.find((item) => item.key === 'other');
+  const kept = top.filter((item) => item.key !== 'other');
+  const display: DisplayBreakdownItem[] = kept.map((item, idx) => {
+    const label = sectionLabel(item.key, t);
+    return {
+      ...item,
+      label,
+      colorClass: BREAKDOWN_SEGMENT_COLORS[idx % BREAKDOWN_SEGMENT_COLORS.length],
+      tooltip: `${label}: ${item.chars} (${formatBreakdownPercent(item.percent)})`,
+    };
+  });
+
+  const collapsed = existingOtherInTop ? [existingOtherInTop, ...overflow] : overflow;
+  const otherChars = collapsed.reduce((sum, item) => sum + item.chars, 0);
+  const otherPercent = totalChars > 0 ? (otherChars / totalChars) * 100 : 0;
+  const otherLabel = t('ws.prompt.sec.other');
+  const details = collapsed
+    .map((item) => `${sectionLabel(item.key, t)} ${formatCompactChars(item.chars)}`)
+    .join(' · ');
+  display.push({
+    key: 'other',
+    chars: otherChars,
+    percent: otherPercent,
+    label: otherLabel,
+    colorClass: BREAKDOWN_SEGMENT_COLORS[BREAKDOWN_SEGMENT_COLORS.length - 1],
+    tooltip: `${otherLabel}: ${otherChars} (${formatBreakdownPercent(otherPercent)}) — ${details}`,
+  });
+  return display;
+}
 
 interface PromptPreviewSectionProps {
   /**
@@ -66,6 +165,11 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
   const systemPrompt = preview?.systemPrompt ?? '';
   const label = promptPreviewLabel(preview);
   const systemLabel = systemPromptPreviewLabel(preview);
+  const breakdown = systemPrompt ? parseSystemPromptBreakdown(systemPrompt) : null;
+  const breakdownItems =
+    breakdown && breakdown.items.length >= 2
+      ? buildDisplayBreakdown(breakdown.items, breakdown.totalChars, t)
+      : [];
 
   /**
    * 复制整段提示词。以前 `navigator.clipboard` 不存在就直接 `return`、reject 也没人管 —— 用户看到的是
@@ -131,6 +235,38 @@ export const PromptPreviewSection: React.FC<PromptPreviewSectionProps> = ({
               </button>
             </span>
           </summary>
+          {breakdownItems.length >= 2 ? (
+            <div
+              data-ui="system-prompt-breakdown"
+              className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/40 px-2 py-1.5 space-y-1.5"
+            >
+              <div
+                role="img"
+                aria-label={t('ws.prompt.breakdownAria')}
+                className="flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-2)]"
+              >
+                {breakdownItems.map((item) => (
+                  <div
+                    key={item.key}
+                    title={item.tooltip}
+                    className={`h-full ${item.colorClass}`}
+                    style={{ width: `${item.percent}%`, minWidth: item.chars > 0 ? '2px' : undefined }}
+                  />
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] leading-tight text-[var(--text-muted)]">
+                {breakdownItems.map((item) => (
+                  <span key={item.key} title={item.tooltip} className="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span className={`inline-block h-1.5 w-1.5 rounded-full shrink-0 ${item.colorClass}`} />
+                    <span className="text-[var(--text-secondary)]">{item.label}</span>
+                    <span className="font-mono">
+                      {formatCompactChars(item.chars)} · {formatBreakdownPercent(item.percent)}
+                    </span>
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
           <pre
             data-ui="system-prompt-text"
             className="max-h-64 overflow-auto whitespace-pre-wrap break-words border-t border-[var(--border-subtle)] p-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)] font-mono"

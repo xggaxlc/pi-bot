@@ -336,8 +336,8 @@ export function createAcpPlugin(services: PluginServices) {
     description: renderPrompt('tools/acp_run'),
     parameters: obj({
       agent: str({ description: '目标外部 ACP 智能体 ID（如 antigravity）' }),
-      prompt: str({ description: '委派给外部智能体的完整任务说明' }),
-      cwd: opt(str({ description: '工作目录绝对路径，可选；默认使用智能体配置目录或当前 Bot 工作区' })),
+      prompt: str({ description: '委派给外部智能体的完整任务说明（外部智能体以当前用户身份运行，不经过平台沙箱与凭据隔离，勿写入密钥、令牌或私密数据）' }),
+      cwd: opt(str({ description: '工作目录绝对路径，可选；默认使用智能体配置目录或当前 Bot 工作区（须真实存在，且不能是平台数据目录或其他 Bot 的主目录）' })),
       sessionId: opt(str({ description: '可选，传入上次返回的 sessionId 在同一外部会话中继续跟进' })),
       model: opt(str({ description: '可选，覆盖该智能体的默认模型 ID' })),
       thinkingLevel: opt(str({ description: '可选，覆盖思考等级' })),

@@ -429,3 +429,34 @@ test('browser.allowEval 关着时能力清单不列 browser_eval，打开后不�
     platform.saveGlobalSettings({ 'browser.allowEval': false });
   }
 });
+
+test('peers 清单只在有协作工具的主对话注入，非主对话或移除 bot-comm 后均省略', () => {
+  const bot = platform.store.createBot({ name: 'PeersCapBot' });
+  platform.store.createBot({ name: 'PeersOtherBot' });
+  const config = platform.store.getBot(bot.id)!;
+
+  const dm = String(
+    platform.threadService.agentChangeFor(config, { kind: 'dm', title: 'PeersCapBot', depth: 0 }).instructions,
+  );
+  assert.ok(dm.includes('其他 Bot：'), '有 bot-comm 的主对话应注入 peers');
+
+  for (const thread of [
+    { kind: 'task' as const, taskId: 'task-p1', title: '任务', depth: 1 },
+    { kind: 'task' as const, taskId: 'sap1', title: '分身', depth: 1 },
+    { kind: 'task' as const, taskId: 'sched:p1', title: '[定时] x', depth: 0 },
+    { kind: 'task' as const, taskId: 'sw:sw_1:dev', title: 'Swarm 成员', depth: 1 },
+    { kind: 'task' as const, taskId: 'swc:sw_1', title: 'Swarm 协调者', depth: 0 },
+  ]) {
+    const text = String(platform.threadService.agentChangeFor(config, thread).instructions);
+    assert.equal(text.includes('其他 Bot：'), false, `${thread.taskId} 不应注入 peers`);
+  }
+
+  const noCommBot = platform.store.saveBot({
+    ...config,
+    plugins: { remove: ['bot-comm'] },
+  });
+  const dmNoComm = String(
+    platform.threadService.agentChangeFor(noCommBot, { kind: 'dm', title: 'NoComm', depth: 0 }).instructions,
+  );
+  assert.equal(dmNoComm.includes('其他 Bot：'), false, '移除 bot-comm 后主对话不应注入 peers');
+});

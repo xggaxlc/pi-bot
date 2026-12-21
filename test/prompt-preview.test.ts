@@ -389,3 +389,80 @@ test('接线：开发者视图开关就是已有的 ui.showTools，普通视图�
   const panel = readWebSource('features/board/RightTaskPanel');
   assert.match(panel, /developerMode=\{developerMode\}/, 'RightTaskPanel 不许自己发明开关');
 });
+
+// ------------------------------------------------------------------ 5. 系统提示词各段字符占比（P2）
+test('系统提示词各段字符占比：正确拆解 instructions 子段、降序排列，纯文本回退且尊重开发者开关', async () => {
+  const { parseSystemPromptBreakdown, formatCompactChars } = await importWeb<{
+    parseSystemPromptBreakdown: (text: string) => {
+      totalChars: number;
+      items: Array<{ key: string; chars: number; percent: number }>;
+    };
+    formatCompactChars: (chars: number) => string;
+  }>('lib/promptBreakdown');
+
+  assert.equal(formatCompactChars(0), '0');
+  assert.equal(formatCompactChars(999), '999');
+  assert.equal(formatCompactChars(1000), '1.0k');
+  assert.equal(formatCompactChars(21433), '21.4k');
+
+  const plain = 'plain text without xml sections';
+  assert.deepEqual(parseSystemPromptBreakdown(plain), { totalChars: plain.length, items: [] });
+
+  const sampleSystem = [
+    '<soul>\n你是助手。\n</soul>',
+    `<skills>\n${'技能行说明文字\n'.repeat(80)}</skills>`,
+    '<bot-memory>\n记忆内容\n</bot-memory>',
+    '<codemode>\n脚本说明\n</codemode>',
+    '<instructions>',
+    '<identity>\n你是助手。\n其他 Bot：\n- bot-a（甲）\n- bot-b（乙）\n</identity>',
+    '<thread-role>\n这是主对话。\n</thread-role>',
+    '<capabilities>\n## 当前可用能力\n- bash\n</capabilities>',
+    '<environment>\n当前工作目录：/tmp\n<remote-environments>\n- box-1: 测试机\n</remote-environments>\n</environment>',
+    '<guidelines>\n遵守规则。\n</guidelines>',
+    '</instructions>',
+  ].join('\n');
+
+  const parsed = parseSystemPromptBreakdown(sampleSystem);
+  assert.equal(parsed.totalChars, sampleSystem.length);
+  const keys = parsed.items.map((item) => item.key);
+  for (const expectedKey of [
+    'skills',
+    'soul',
+    'bot-memory',
+    'codemode',
+    'identity',
+    'peers',
+    'thread-role',
+    'capabilities',
+    'remote-environments',
+    'environment',
+    'guidelines',
+  ]) {
+    assert.ok(keys.includes(expectedKey), `缺少段 ${expectedKey}，实际：${keys.join(', ')}`);
+  }
+  assert.equal(parsed.items[0]?.key, 'skills', '占比最大的 skills 应排在第一位');
+  for (let i = 1; i < parsed.items.length; i += 1) {
+    assert.ok(parsed.items[i - 1]!.chars >= parsed.items[i]!.chars, '结果必须按字符数降序排列');
+  }
+
+  const onMarkup = await render({
+    developerMode: true,
+    preview: { conversationId: 'c1', text: 'turn body', at: 1700000000000, seq: 3, systemPrompt: sampleSystem },
+  });
+  assert.ok(onMarkup.includes('data-ui="system-prompt-breakdown"'), '开发者视图应渲染占比条');
+  const summaryEnd = onMarkup.indexOf('</summary>');
+  const breakdownAt = onMarkup.indexOf('data-ui="system-prompt-breakdown"');
+  const preAt = onMarkup.indexOf('data-ui="system-prompt-text"');
+  assert.ok(summaryEnd > 0 && breakdownAt > summaryEnd && preAt > breakdownAt, '占比条应位于 summary 与 pre 之间');
+  assert.ok(onMarkup.includes(escapeHtml(sampleSystem)), 'system-prompt-text 仍须原样展示完整系统提示词');
+
+  const systemSummary =
+    onMarkup.match(/<details[^>]*data-ui="system-prompt-preview"[^>]*>[\s\S]*?<summary[^>]*>([\s\S]*?)<\/summary>/)?.[1] ?? '';
+  assert.equal((systemSummary.match(/<svg\b/g) ?? []).length, 2, 'summary 仍须只有 2 个 svg');
+
+  const offMarkup = await render({
+    developerMode: false,
+    preview: { conversationId: 'c1', text: 'turn body', at: 1700000000000, seq: 3, systemPrompt: sampleSystem },
+  });
+  assert.equal(offMarkup.includes('system-prompt-breakdown'), false, '普通视图不得渲染占比条');
+});
