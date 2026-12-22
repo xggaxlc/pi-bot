@@ -32,6 +32,7 @@ const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { failureCopy } = await import('../src/runtime/turn-limit.js');
 const { assignRequestId, subagentSpecRequestId, taskContinueRequestId } = await import('../src/runtime/work-ids.js');
+const { entryAssistantText, lastAssistantText, sessionAnswer } = await import('../src/runtime/session-probe.js');
 
 type WorkTaskDeps = import('../src/runtime/work-task.js').WorkTaskDeps;
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
@@ -132,6 +133,8 @@ interface Options {
   missing?: string[];
   /** 转录里的助手文本。 */
   answer?: string;
+  /** 显式注入会话 entries（倒序，匹配 conversation.entries({ order: 'descending' })）。 */
+  entries?: ReadonlyArray<Record<string, unknown>>;
   maxTurns?: number;
   deliveryThrows?: 'terminal' | 'cancel';
 }
@@ -173,7 +176,7 @@ function harness(options: Options = {}) {
 
   const conversationFor = (conversationId: string) => ({
     entries: async () => ({
-      items: [{ id: 1, model: [{ role: 'assistant', content: options.answer ?? '' }] }],
+      items: options.entries ?? [{ id: 1, model: [{ role: 'assistant', content: options.answer ?? '' }] }],
     }),
     abort: async () => {
       aborted.push(conversationId);
@@ -1253,4 +1256,396 @@ test('真实 Harness：ACP 分身 run 遇外部 cancel 不 fault 且收尾 cance
       db.close();
     }
   }
+});
+
+test('工单 run（ACP）：runAcpAssignment 返回 cancelled 且 ctx.abortSignal 未中止 → 进 report(cancelled)，不直接 return', async () => {
+  const h = harness({
+    input: assignmentInput(),
+    row: { status: 'running', session_conversation_id: ASSIGNMENT_CID, started_at: T0 },
+  });
+  h.deps.isAcpBot = () => true;
+  h.deps.runAcpAssignment = async () => ({ status: 'cancelled', text: '中途工单输出' });
+
+  await h.runPhase('run', runCheckpoint());
+
+  assert.deepEqual(h.commits, [
+    {
+      status: 'running',
+      checkpoint: {
+        phase: 'report',
+        workerConversationId: ASSIGNMENT_CID,
+        dmConversationId: DM_CID,
+        status: 'cancelled',
+        result: '',
+        error: '',
+        failureReason: '',
+      },
+    },
+  ]);
+  assert.deepEqual(h.slept, []);
+});
+
+test('工单 run（ACP）：ctx.abortSignal 已中止时仍直接 return，交由 abortPhase / harness close 收尾', async () => {
+  const h = harness({
+    input: assignmentInput(),
+    row: { status: 'running', session_conversation_id: ASSIGNMENT_CID, started_at: T0 },
+  });
+  h.deps.isAcpBot = () => true;
+  const controller = new AbortController();
+  h.deps.runAcpAssignment = async () => {
+    controller.abort();
+    return { status: 'cancelled', text: '中途工单输出' };
+  };
+  const abortedCtx = { ...ctx, abortSignal: controller.signal };
+  const runner = (h.task.definition.phases as Record<string, unknown>).run as (
+    subject: unknown,
+    runtime: unknown,
+    context: unknown,
+  ) => Promise<void>;
+  await runner(
+    { input: h.input, state: { phase: 'run', checkpoint: runCheckpoint() } },
+    {
+      taskId: 9001,
+      now: () => h.clock.now,
+      signal: controller.signal,
+      commit: async (change: (tx: unknown) => unknown) => {
+        const next = await change({ submissionByRequest: async () => undefined });
+        if (next !== undefined) h.commits.push(next as never);
+      },
+      sleepUntil: async (until: number, checkpoint: Record<string, unknown>) => {
+        h.slept.push({ until, checkpoint });
+      },
+      setTimer: () => () => undefined,
+      conversation: async () => ({
+        submit: async () => ({ id: 'w-1', wait: async () => ({ status: 'done' }), abort: async () => 'aborted' }),
+        abort: async () => undefined,
+      }),
+    },
+    abortedCtx,
+  );
+
+  assert.deepEqual(h.commits, []);
+  assert.deepEqual(h.slept, []);
+});
+
+test('工单 report（cancelled）：apply(running→cancelled) 且走 delivery.cancel，不发完成/失败回执', async () => {
+  const h = harness({
+    input: assignmentInput(),
+    row: { status: 'running', session_conversation_id: ASSIGNMENT_CID, started_at: T0 },
+  });
+
+  await h.runPhase('report', {
+    phase: 'report',
+    workerConversationId: ASSIGNMENT_CID,
+    dmConversationId: DM_CID,
+    status: 'cancelled',
+    result: '',
+    error: '',
+  });
+
+  assert.equal(h.row().status, 'cancelled');
+  assert.equal(h.row().result, '');
+  assert.deepEqual(h.events(), ['cancel']);
+  assert.deepEqual(h.delivered, [
+    {
+      port: 'cancel',
+      delivery: {
+        workId: ASSIGNMENT_ID,
+        kind: 'assignment',
+        botId: 'pi-bot-2',
+        title: '写个报表',
+        workerConversationId: ASSIGNMENT_CID,
+        dmConversationId: DM_CID,
+        status: 'cancelled',
+        result: '',
+        error: '',
+        fromBotId: 'pi-bot-pm',
+        originConversationId: 'dm-pm',
+      } satisfies WorkDelivery,
+    },
+  ]);
+  assert.deepEqual(h.commits, [
+    { status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } },
+  ]);
+});
+
+test('真实 Harness：ACP 工单 run 遇外部 cancel 不 fault 且收尾 cancelled；任务级 abort 仍走 abortPhase', async () => {
+  // 1) 外部 cancel（ctx.abortSignal 未中止，runAcpAssignment 返回 cancelled）
+  {
+    const db = freshDb();
+    seed(db, { id: ASSIGNMENT_ID, kind: 'assignment', title: '写个报表', status: 'queued' });
+    const delivered: Array<{ port: string; status: string; result: string }> = [];
+    const registry = createRegistry();
+    const storage = new MemoryStorage();
+    const durable = await Harness.open(
+      storage,
+      { models: () => ({}) as never, registry },
+      ctx,
+    );
+    try {
+      const parent = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+      const task = defineWorkTask({
+        now: () => T0,
+        apply: (change) => applyWorkStatus(db, change),
+        stampOpenColumns: () => undefined,
+        createWorker: async () => {
+          const worker = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+          return { conversationId: String(worker.id) };
+        },
+        ensureDm: async () => ({ conversationId: DM_CID }),
+        abortWorker: async () => undefined,
+        transcript: async () => [],
+        session: {
+          conversationBusy: async () => false,
+          conversationById: async (id) => (await durable.conversation(conversationIdOf(id), ctx)) ?? undefined,
+        },
+        isAcpBot: () => true,
+        runAcpAssignment: async () => ({ status: 'cancelled', text: '中途工单甲乙' }),
+        delivery: {
+          routine: async (d) => {
+            delivered.push({ port: 'routine', status: d.status, result: d.result });
+          },
+          terminal: async (d) => {
+            delivered.push({ port: 'terminal', status: d.status, result: d.result });
+          },
+          cancel: async (d) => {
+            delivered.push({ port: 'cancel', status: d.status, result: d.result });
+          },
+        },
+      });
+      registry.install({ name: 'test-work-assign-cancel', tasks: [task] } as never);
+      const taskId = await durable.commit(
+        async (tx) =>
+          await tx.createTask(
+            task,
+            { ...assignmentInput(), originConversationId: String(parent.id) } as never,
+            { ownership: { kind: 'conversation' }, conversationId: parent.id, background: true },
+          ),
+        ctx,
+      );
+      const settled = await durable.waitForTask(taskId, ctx);
+      assert.equal(settled.state.outcome.status, 'completed');
+      if (settled.state.outcome.status !== 'completed') throw new Error('unreachable');
+      assert.deepEqual(settled.state.outcome.result, { status: 'cancelled' });
+      assert.equal(rowOf(db, ASSIGNMENT_ID).status, 'cancelled');
+      assert.equal(rowOf(db, ASSIGNMENT_ID).result, '');
+      assert.deepEqual(delivered, [{ port: 'cancel', status: 'cancelled', result: '' }]);
+      assert.deepEqual(eventKeys(db), ['cancel']);
+    } finally {
+      await durable.close(ctx);
+      db.close();
+    }
+  }
+
+  // 2) 任务级 abort（abortTask → ctx.abortSignal 中止）仍走 abortPhase
+  {
+    const db = freshDb();
+    seed(db, { id: ASSIGNMENT_ID, kind: 'assignment', title: '写个报表', status: 'queued' });
+    const delivered: Array<{ port: string; status: string; result: string }> = [];
+    let abortWorkerCalls = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      markStarted = r;
+    });
+    const registry = createRegistry();
+    const storage = new MemoryStorage();
+    const durable = await Harness.open(
+      storage,
+      { models: () => ({}) as never, registry },
+      ctx,
+    );
+    try {
+      const parent = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+      const task = defineWorkTask({
+        now: () => T0,
+        apply: (change) => applyWorkStatus(db, change),
+        stampOpenColumns: () => undefined,
+        createWorker: async () => {
+          const worker = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+          return { conversationId: String(worker.id) };
+        },
+        ensureDm: async () => ({ conversationId: DM_CID }),
+        abortWorker: async () => {
+          abortWorkerCalls += 1;
+        },
+        transcript: async () => [],
+        session: {
+          conversationBusy: async () => false,
+          conversationById: async (id) => (await durable.conversation(conversationIdOf(id), ctx)) ?? undefined,
+        },
+        isAcpBot: () => true,
+        runAcpAssignment: async ({ signal }) => {
+          markStarted();
+          return await new Promise((resolve) => {
+            signal?.addEventListener(
+              'abort',
+              () => resolve({ status: 'cancelled', text: '被任务级中止' }),
+              { once: true },
+            );
+          });
+        },
+        delivery: {
+          routine: async (d) => {
+            delivered.push({ port: 'routine', status: d.status, result: d.result });
+          },
+          terminal: async (d) => {
+            delivered.push({ port: 'terminal', status: d.status, result: d.result });
+          },
+          cancel: async (d) => {
+            delivered.push({ port: 'cancel', status: d.status, result: d.result });
+          },
+        },
+      });
+      registry.install({ name: 'test-work-assign-abort', tasks: [task] } as never);
+      const taskId = await durable.commit(
+        async (tx) =>
+          await tx.createTask(
+            task,
+            { ...assignmentInput(), originConversationId: String(parent.id) } as never,
+            { ownership: { kind: 'conversation' }, conversationId: parent.id, background: true },
+          ),
+        ctx,
+      );
+      durable.resume();
+      await started;
+      await durable.abortTask(taskId, ctx);
+      const settled = await durable.waitForTask(taskId, ctx);
+      assert.equal(settled.state.outcome.status, 'aborted');
+      assert.equal(abortWorkerCalls, 1);
+      assert.equal(rowOf(db, ASSIGNMENT_ID).status, 'cancelled');
+      assert.equal(rowOf(db, ASSIGNMENT_ID).result, '');
+      assert.deepEqual(delivered, [{ port: 'cancel', status: 'cancelled', result: '' }]);
+      assert.deepEqual(eventKeys(db), ['cancel']);
+    } finally {
+      await durable.close(ctx);
+      db.close();
+    }
+  }
+});
+
+test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply；正常文本照常读取', async () => {
+  assert.equal(
+    lastAssistantText([
+      { role: 'assistant', content: [{ type: 'text', text: '半截' }], stopReason: 'aborted' },
+    ]),
+    '',
+  );
+  assert.equal(
+    lastAssistantText([
+      { role: 'assistant', content: [{ type: 'text', text: '已完成' }], stopReason: 'stop' },
+      { role: 'assistant', content: [{ type: 'text', text: '中止半截' }], stopReason: 'aborted' },
+    ]),
+    '已完成',
+  );
+  assert.equal(lastAssistantText([{ role: 'assistant', content: '无stopReason' }]), '无stopReason');
+  assert.equal(
+    lastAssistantText([{ role: 'assistant', content: [{ type: 'text', text: 'end_turn文本' }], stopReason: 'end_turn' }]),
+    'end_turn文本',
+  );
+  assert.equal(
+    lastAssistantText([{ role: 'assistant', content: [{ type: 'text', text: 'length文本' }], stopReason: 'length' }]),
+    'length文本',
+  );
+
+  assert.equal(
+    entryAssistantText({ kind: 'app.acp-reply', data: { text: '取消前尾段', stopReason: 'cancelled' } } as never),
+    '',
+  );
+  assert.equal(
+    entryAssistantText({ kind: 'app.acp-reply', data: { text: '正常完成', stopReason: 'end_turn' } } as never),
+    '正常完成',
+  );
+  assert.equal(
+    entryAssistantText({ kind: 'app.acp-reply', data: { text: '正常无stopReason' } } as never),
+    '正常无stopReason',
+  );
+
+  // 固定现状：若 ACP 回合在工具前 flush 过无 stopReason 的中间段，随后取消只给尾条打 stopReason:'cancelled'，
+  // 倒序扫描目前仍会跳过尾条后读到无 stopReason 的中间段（不改 transcript.ts 持久化格式，此处明确记录现状）。
+  const acpFlushedThenCancelled = await sessionAnswer(async () => ({
+    items: [
+      { id: 3, kind: 'app.acp-reply', data: { text: '取消前尾段', stopReason: 'cancelled' } },
+      { id: 2, kind: 'app.acp-tool', data: {} },
+      { id: 1, kind: 'app.acp-reply', data: { text: '工具前已落盘中间段' } },
+    ] as never,
+    next: undefined,
+  }));
+  assert.equal(acpFlushedThenCancelled, '工具前已落盘中间段');
+
+  const onlyAborted = await sessionAnswer(async () => ({
+    items: [
+      { id: 2, model: [{ role: 'assistant', content: [{ type: 'text', text: '半截' }], stopReason: 'aborted' }] },
+      { id: 1, model: [{ role: 'user', content: '查日志' }] },
+    ] as never,
+    next: undefined,
+  }));
+  assert.equal(onlyAborted, '');
+
+  const completedAfterOld = await sessionAnswer(async () => ({
+    items: [
+      { id: 3, model: [{ role: 'assistant', content: [{ type: 'text', text: '最后一段' }], stopReason: 'stop' }] },
+      { id: 2, model: [{ role: 'assistant', content: [{ type: 'text', text: '上一段' }], stopReason: 'stop' }] },
+    ] as never,
+    next: undefined,
+  }));
+  assert.equal(completedAfterOld, '最后一段');
+});
+
+test('分身 drain（原生）：abort/reset 后会话只有 stopReason:aborted 半截文本 → failed + 「分身没有产出文本」', async () => {
+  for (const reason of ['aborted', 'reset']) {
+    const h = harness({
+      input: subagentInput(),
+      busy: false,
+      settled: { status: 'unanswered', reason },
+      entries: [
+        { id: 2, model: [{ role: 'assistant', content: [{ type: 'text', text: '查到一半……' }], stopReason: 'aborted' }] },
+        { id: 1, model: [{ role: 'user', content: '查一下日志' }] },
+      ],
+    });
+    await h.runPhase('run', subagentRunCheckpoint());
+    assert.equal(h.slept.length, 1);
+    await h.runPhase('drain', h.slept[0].checkpoint);
+
+    const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+    assert.equal(checkpoint.phase, 'report', reason);
+    assert.equal(checkpoint.status, 'failed', reason);
+    assert.equal(checkpoint.result, '', reason);
+    assert.equal(checkpoint.error, '分身没有产出文本', reason);
+  }
+
+  // 正常完成仍照常读到最后一段文本
+  const ok = harness({
+    input: subagentInput(),
+    busy: false,
+    entries: [
+      { id: 3, model: [{ role: 'assistant', content: [{ type: 'text', text: '最终结论' }], stopReason: 'stop' }] },
+      { id: 2, model: [{ role: 'assistant', content: [{ type: 'text', text: '过程说明' }], stopReason: 'stop' }] },
+    ],
+  });
+  await ok.runPhase('drain', { phase: 'drain', sessionConversationId: SUBAGENT_CID, startedAt: T0 });
+  const okCheckpoint = ok.commits[0].checkpoint as Record<string, unknown>;
+  assert.equal(okCheckpoint.status, 'completed');
+  assert.equal(okCheckpoint.result, '最终结论');
+  assert.equal(okCheckpoint.error, '');
+});
+
+test('工单 drain（原生）：abort/reset 后会话只有 stopReason:aborted 半截文本 → failed + 「运行未产出结果」', async () => {
+  const h = harness({
+    input: assignmentInput(),
+    busy: false,
+    settled: { status: 'unanswered', reason: 'aborted' },
+    entries: [
+      { id: 2, model: [{ role: 'assistant', content: [{ type: 'text', text: '写到一半的报表' }], stopReason: 'aborted' }] },
+      { id: 1, model: [{ role: 'user', content: '把报表写出来' }] },
+    ],
+  });
+  await h.runPhase('run', runCheckpoint());
+  assert.equal(h.slept.length, 1);
+  await h.runPhase('drain', h.slept[0].checkpoint);
+
+  const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+  assert.equal(checkpoint.phase, 'report');
+  assert.equal(checkpoint.status, 'failed');
+  assert.equal(checkpoint.result, '');
+  assert.equal(checkpoint.error, '运行未产出结果');
 });

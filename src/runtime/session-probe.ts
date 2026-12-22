@@ -420,18 +420,22 @@ function endsInterval(record: EntryRecord, taskId: string, ownTaskId: EntryRecor
 /** 从一条 entry 读取助手正文，兼容原生 `pi.assistant` 与 `app.acp-reply`。 */
 export function entryAssistantText(record: EntryRecord): string {
   if (record.kind === 'app.acp-reply') {
-    const data = (record.data ?? {}) as { text?: unknown; error?: unknown };
+    const data = (record.data ?? {}) as { text?: unknown; error?: unknown; stopReason?: unknown };
     if (typeof data.error === 'string' && data.error.trim()) return '';
+    if (data.stopReason === 'cancelled') return '';
     return typeof data.text === 'string' ? data.text : '';
   }
   return lastAssistantText(record.model ?? []);
 }
 
 /** The last assistant text in a context, which is the worker's answer. */
-export function lastAssistantText(messages: readonly { role: string; content?: unknown }[]): string {
+export function lastAssistantText(
+  messages: readonly { role: string; content?: unknown; stopReason?: unknown }[],
+): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role !== 'assistant') continue;
+    if (message.stopReason === 'aborted') continue;
     const content = message.content;
     if (typeof content === 'string') return content;
     if (Array.isArray(content)) {

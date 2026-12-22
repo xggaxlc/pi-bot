@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
 
 // `src/config.ts` 在测试态下拒绝指向生产数据目录；本用例不落盘，只是让 import 有个干净的家。
@@ -9,6 +10,10 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-task-'));
 process.env.PI_BOT_DATA = data;
 
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+const { Harness, createRegistry } = await import('@earendil-works/pi-durable');
+const { MemoryStorage } = await import('@earendil-works/pi-durable/storage/memory');
+const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { ROUTINE_AWAIT_SLICE_MS, defineWorkTask, routineExecRequestId, timeoutTextOf } = await import(
   '../src/runtime/work-task.js'
 );
@@ -610,4 +615,285 @@ test('abort：取消回执抛错不挡 terminal（行已经取消，回执由巡
   await h.runPhase('abort', h.awaitCheckpoint());
 
   assert.equal(h.commits.at(-1)?.status, 'terminal');
+});
+
+// ------------------------------------------------------------------ ACP await 取消（#973 跟进）
+
+let routineDbSeq = 0;
+
+function freshRoutineDb(): DatabaseSync {
+  routineDbSeq += 1;
+  const db = new DatabaseSync(path.join(data, `routine-${routineDbSeq}.db`));
+  createWorkItemsSchema(db);
+  createWorkItemEventsSchema(db);
+  db.prepare(
+    'INSERT INTO work_items (id, kind, owner_bot_id, executor_bot_id, status, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(WORK_ID, 'routine_run', 'pi-bot-2', 'pi-bot-2', 'running', '早报', T0, T0);
+  return db;
+}
+
+function routineRowOf(db: DatabaseSync): Record<string, unknown> {
+  return db.prepare('SELECT * FROM work_items WHERE id = ?').get(WORK_ID) as unknown as Record<string, unknown>;
+}
+
+function routineEventKeys(db: DatabaseSync): string[] {
+  const rows = db.prepare('SELECT event_key FROM work_item_events ORDER BY id').all() as { event_key: unknown }[];
+  return rows.map((row) => String(row.event_key));
+}
+
+test('await（ACP）：runAcpRoutine 返回 cancelled 且 ctx.abortSignal 未中止 → 进 report(cancelled)，不直接 return', async () => {
+  const h = harness({ now: T0 });
+  h.deps.isAcpBot = () => true;
+  h.deps.runAcpRoutine = async () => ({ status: 'cancelled', text: '中途定时输出' });
+
+  await h.runPhase('await', h.awaitCheckpoint({ submitted: false }));
+
+  assert.deepEqual(h.commits, [
+    {
+      status: 'running',
+      checkpoint: {
+        phase: 'await',
+        workerConversationId: WORKER_CID,
+        startedAt: T0,
+        deadlineAt: T0 + TIMEOUT_MS,
+        submitted: true,
+      },
+    },
+    {
+      status: 'running',
+      checkpoint: {
+        phase: 'report',
+        workerConversationId: WORKER_CID,
+        status: 'cancelled',
+        result: '',
+        error: '',
+      },
+    },
+  ]);
+  assert.deepEqual(h.slept, []);
+});
+
+test('await（ACP）：ctx.abortSignal 已中止时仍直接 return，交由 abortPhase 收尾', async () => {
+  const h = harness({ now: T0 });
+  h.deps.isAcpBot = () => true;
+  const controller = new AbortController();
+  h.deps.runAcpRoutine = async () => {
+    controller.abort();
+    return { status: 'cancelled', text: '中途定时输出' };
+  };
+  const abortedCtx = { ...ctx, abortSignal: controller.signal };
+  const runner = (h.task.definition.phases as Record<string, unknown>).await as (
+    subject: unknown,
+    runtime: unknown,
+    context: unknown,
+  ) => Promise<void>;
+  await runner(
+    { input: baseInput, state: { phase: 'await', checkpoint: h.awaitCheckpoint({ submitted: false }) } },
+    h.runtime,
+    abortedCtx,
+  );
+
+  // 只允许提交前落盘 submitted:true，不允许进 report
+  assert.deepEqual(h.commits, [
+    {
+      status: 'running',
+      checkpoint: {
+        phase: 'await',
+        workerConversationId: WORKER_CID,
+        startedAt: T0,
+        deadlineAt: T0 + TIMEOUT_MS,
+        submitted: true,
+      },
+    },
+  ]);
+  assert.deepEqual(h.slept, []);
+});
+
+test('await（ACP）：submitted:true 重启重放仍按 failed（服务重启中断）收尾，不重跑 runAcpRoutine', async () => {
+  const h = harness({ now: T0 });
+  let calls = 0;
+  h.deps.isAcpBot = () => true;
+  h.deps.runAcpRoutine = async () => {
+    calls += 1;
+    return { status: 'completed', text: '不应执行' };
+  };
+
+  await h.runPhase('await', h.awaitCheckpoint({ submitted: true }));
+
+  assert.equal(calls, 0);
+  assert.deepEqual(h.commits, [
+    {
+      status: 'running',
+      checkpoint: {
+        phase: 'report',
+        workerConversationId: WORKER_CID,
+        status: 'failed',
+        result: '',
+        error: '定时任务执行因服务重启中断',
+      },
+    },
+  ]);
+});
+
+test('report（cancelled）：apply(running→cancelled) 且走 delivery.cancel，不走 delivery.routine', async () => {
+  const h = harness({ now: T0 });
+
+  await h.runPhase('report', {
+    phase: 'report',
+    workerConversationId: WORKER_CID,
+    status: 'cancelled',
+    result: '',
+    error: '',
+  });
+
+  assert.deepEqual(h.applied, [{ workId: WORK_ID, from: 'running', to: 'cancelled', now: T0 }]);
+  assert.equal(h.delivered.length, 1);
+  assert.equal(h.delivered[0].port, 'cancel');
+  assert.equal(h.delivered[0].delivery.status, 'cancelled');
+  assert.equal(h.delivered[0].delivery.result, '');
+  assert.deepEqual(h.commits, [
+    { status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } },
+  ]);
+});
+
+test('真实 Harness：ACP 定时任务 await 遇外部 cancel 不 fault 且收尾 cancelled；任务级 abort 仍走 abortPhase', async () => {
+  // 1) 外部 cancel（ctx.abortSignal 未中止，runAcpRoutine 返回 cancelled）
+  {
+    const db = freshRoutineDb();
+    const delivered: Array<{ port: string; status: string; result: string }> = [];
+    const registry = createRegistry();
+    const storage = new MemoryStorage();
+    const durable = await Harness.open(
+      storage,
+      { models: () => ({}) as never, registry },
+      ctx,
+    );
+    try {
+      const owner = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+      const task = defineWorkTask({
+        now: () => T0,
+        apply: (change) => applyWorkStatus(db, change),
+        stampOpenColumns: () => undefined,
+        createWorker: async () => {
+          const worker = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+          return { conversationId: String(worker.id) };
+        },
+        abortWorker: async () => undefined,
+        transcript: async () => [],
+        isAcpBot: () => true,
+        runAcpRoutine: async () => ({ status: 'cancelled', text: '中途定时输出' }),
+        delivery: {
+          routine: async (d) => {
+            delivered.push({ port: 'routine', status: d.status, result: d.result });
+          },
+          terminal: async (d) => {
+            delivered.push({ port: 'terminal', status: d.status, result: d.result });
+          },
+          cancel: async (d) => {
+            delivered.push({ port: 'cancel', status: d.status, result: d.result });
+          },
+        },
+      });
+      registry.install({ name: 'test-routine-cancel', tasks: [task] } as never);
+      const taskId = await durable.commit(
+        async (tx) =>
+          await tx.createTask(
+            task,
+            baseInput as never,
+            { ownership: { kind: 'conversation' }, conversationId: owner.id, background: true },
+          ),
+        ctx,
+      );
+      const settled = await durable.waitForTask(taskId, ctx);
+      assert.equal(settled.state.outcome.status, 'completed');
+      if (settled.state.outcome.status !== 'completed') throw new Error('unreachable');
+      assert.deepEqual(settled.state.outcome.result, { status: 'cancelled' });
+      assert.equal(routineRowOf(db).status, 'cancelled');
+      assert.equal(routineRowOf(db).result, '');
+      assert.deepEqual(delivered, [{ port: 'cancel', status: 'cancelled', result: '' }]);
+      assert.deepEqual(routineEventKeys(db), ['cancel']);
+    } finally {
+      await durable.close(ctx);
+      db.close();
+    }
+  }
+
+  // 2) 任务级 abort（abortTask → ctx.abortSignal 中止）仍走 abortPhase
+  {
+    const db = freshRoutineDb();
+    const delivered: Array<{ port: string; status: string; result: string }> = [];
+    let abortWorkerCalls = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      markStarted = r;
+    });
+    const registry = createRegistry();
+    const storage = new MemoryStorage();
+    const durable = await Harness.open(
+      storage,
+      { models: () => ({}) as never, registry },
+      ctx,
+    );
+    try {
+      const owner = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+      const task = defineWorkTask({
+        now: () => T0,
+        apply: (change) => applyWorkStatus(db, change),
+        stampOpenColumns: () => undefined,
+        createWorker: async () => {
+          const worker = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+          return { conversationId: String(worker.id) };
+        },
+        abortWorker: async () => {
+          abortWorkerCalls += 1;
+        },
+        transcript: async () => [],
+        isAcpBot: () => true,
+        runAcpRoutine: async ({ signal }) => {
+          markStarted();
+          return await new Promise((resolve) => {
+            signal?.addEventListener(
+              'abort',
+              () => resolve({ status: 'cancelled', text: '被任务级中止' }),
+              { once: true },
+            );
+          });
+        },
+        delivery: {
+          routine: async (d) => {
+            delivered.push({ port: 'routine', status: d.status, result: d.result });
+          },
+          terminal: async (d) => {
+            delivered.push({ port: 'terminal', status: d.status, result: d.result });
+          },
+          cancel: async (d) => {
+            delivered.push({ port: 'cancel', status: d.status, result: d.result });
+          },
+        },
+      });
+      registry.install({ name: 'test-routine-abort', tasks: [task] } as never);
+      const taskId = await durable.commit(
+        async (tx) =>
+          await tx.createTask(
+            task,
+            baseInput as never,
+            { ownership: { kind: 'conversation' }, conversationId: owner.id, background: true },
+          ),
+        ctx,
+      );
+      durable.resume();
+      await started;
+      await durable.abortTask(taskId, ctx);
+      const settled = await durable.waitForTask(taskId, ctx);
+      assert.equal(settled.state.outcome.status, 'aborted');
+      assert.equal(abortWorkerCalls, 1);
+      assert.equal(routineRowOf(db).status, 'cancelled');
+      assert.equal(routineRowOf(db).result, '');
+      assert.deepEqual(delivered, [{ port: 'cancel', status: 'cancelled', result: '' }]);
+      assert.deepEqual(routineEventKeys(db), ['cancel']);
+    } finally {
+      await durable.close(ctx);
+      db.close();
+    }
+  }
 });
