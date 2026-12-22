@@ -74,6 +74,9 @@ import {
   deliverAcpTaskMessage as deliverAcpTaskMessageImpl,
   deliverAcpSubagentMessage as deliverAcpSubagentMessageImpl,
   deliverAcpRoutineWake as deliverAcpRoutineWakeImpl,
+  deliverAcpSecretAnswer as deliverAcpSecretAnswerImpl,
+  deliverAcpWebhookBatch as deliverAcpWebhookBatchImpl,
+  deliverAcpFollowUpWake as deliverAcpFollowUpWakeImpl,
   runAcpWorkerTurn as runAcpWorkerTurnImpl,
   abortAcpIfActive as abortAcpIfActiveImpl,
   hasActiveAcpRun as hasActiveAcpRunImpl,
@@ -364,6 +367,20 @@ export class ConversationService {
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
     return deliverAcpRoutineWakeImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+    return deliverAcpSecretAnswerImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+    return deliverAcpWebhookBatchImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  deliverAcpFollowUpWake(
+    input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+  ): void {
+    return deliverAcpFollowUpWakeImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
   async runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {

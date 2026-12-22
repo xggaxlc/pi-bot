@@ -1,8 +1,13 @@
 import { randomBytes } from 'node:crypto';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { defineTask, type Conversation, type Harness, type Task, type TaskId } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
+import { AppThread } from '../domain/docs.js';
+import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
+import { sessionKindOfTaskId } from './acp/direct-chat/shared.js';
 import type { FollowUpEventPayload, FollowUpRecord, FollowUpStatus, FollowUpView } from '../contracts/followup.js';
 import { createLogger } from '../log.js';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr } from '../security/external-content.js';
@@ -51,6 +56,15 @@ export interface FollowUpServiceDeps {
   refreshBeforeDispatch: (conversationId: string) => Promise<void>;
   onChanged?: (payload: FollowUpEventPayload) => void;
   now?: () => number;
+  deliverAcpFollowUpWake?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    sessionKind: AcpBridgeSessionKind;
+    deferredEntry?: { kind: string; requestId?: string; data: JsonValue };
+  }) => void | Promise<void>;
 }
 
 function shortId(): string {
@@ -454,25 +468,57 @@ export class FollowUpService {
         },
       });
 
-      await conversation.submit(
-        {
-          type: 'input',
-          whenBusy: 'followUp',
-          requestId: followUpWakeRequestId(fresh.id),
-          content,
-          entry: {
-            kind: 'app.followup-wake',
-            data: {
-              followUpId: fresh.id,
-              reason: fresh.reason,
-              summary: `跟进提醒：${fresh.reason}`,
-              wake: true,
-              at: this.now(),
+      const requestId = followUpWakeRequestId(fresh.id);
+      const summary = `跟进提醒：${fresh.reason}`;
+      const entryData = {
+        followUpId: fresh.id,
+        reason: fresh.reason,
+        summary,
+        wake: true,
+        at: this.now(),
+      };
+      const bot = this.deps.store.getBot(fresh.botId);
+      if (bot?.acpAgentId?.trim() && this.deps.deliverAcpFollowUpWake) {
+        const existing =
+          typeof conversation.commit === 'function'
+            ? await conversation.commit(async (tx) => tx.submissionByRequest(conversation.id, requestId), bgCtx)
+            : undefined;
+        if (existing?.entry === undefined) {
+          const threadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(row.conversationId), bgCtx);
+          if (!threadDoc) {
+            throw new Error(`follow-up thread snapshot missing for ${row.conversationId}`);
+          }
+          const sessionKind =
+            threadDoc.kind === 'task' ? sessionKindOfTaskId(threadDoc.taskId ?? '') : 'dm';
+          await this.deps.deliverAcpFollowUpWake({
+            conversation,
+            conversationId: row.conversationId,
+            bot,
+            modelPrompt: content,
+            displayText: summary,
+            sessionKind,
+            deferredEntry: {
+              kind: 'app.followup-wake',
+              requestId,
+              data: entryData,
+            },
+          });
+        }
+      } else {
+        await conversation.submit(
+          {
+            type: 'input',
+            whenBusy: 'followUp',
+            requestId,
+            content,
+            entry: {
+              kind: 'app.followup-wake',
+              data: entryData,
             },
           },
-        },
-        bgCtx,
-      );
+          bgCtx,
+        );
+      }
 
       if (this.deps.db.markFollowUpFired(fresh.id, this.now())) {
         this.emitChanged(fresh.botId, fresh.conversationId);

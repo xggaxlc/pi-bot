@@ -18,6 +18,13 @@ const COMMON_TOOL_NAMES = new Set([
   'list_tasks',
   'routine_list',
   'routine_history',
+  'list_secrets',
+  'secret_bash',
+  'skill_list',
+  'skill_read',
+  'skill_save',
+  'platform_mcp_list',
+  'platform_mcp_call',
   ...BROWSER_EXT_DECLARED_TOOL_NAMES,
 ]);
 
@@ -35,6 +42,16 @@ const DM_ONLY_TOOL_NAMES = new Set([
   'routine_delete',
   'routine_run_now',
   'routine_cancel_run',
+  'request_secret',
+]);
+
+const FOLLOWUP_WRITE_TOOL_NAMES = new Set([
+  'followup_set',
+  'followup_cancel',
+]);
+
+const FOLLOWUP_READ_TOOL_NAMES = new Set([
+  'followup_list',
 ]);
 
 /** 任务 / 分身会话唯一的对外出口（D260）；主对话与协调者工作会话仅用于 kind: 'decision' 挂决定卡。 */
@@ -77,6 +94,9 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
   if (sessionKind === 'dm') {
     for (const name of DM_ONLY_TOOL_NAMES) allowed.add(name);
     for (const name of SWARM_DM_TOOL_NAMES) allowed.add(name);
+    for (const name of FOLLOWUP_WRITE_TOOL_NAMES) allowed.add(name);
+    for (const name of FOLLOWUP_READ_TOOL_NAMES) allowed.add(name);
+    allowed.add('skill_promote');
     // 主对话保留 `report_to_user` 供 `kind: 'decision'` 挂决定卡；非 decision 会在服务端拒绝。
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
   }
@@ -88,9 +108,16 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
   }
   if (sessionKind === 'assignment' || sessionKind === 'subagent') {
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
+    for (const name of FOLLOWUP_READ_TOOL_NAMES) allowed.add(name);
+    allowed.add('skill_promote');
+    if (sessionKind === 'assignment') {
+      for (const name of FOLLOWUP_WRITE_TOOL_NAMES) allowed.add(name);
+    }
   }
   if (sessionKind === 'routine') {
     for (const name of ROUTINE_ONLY_TOOL_NAMES) allowed.add(name);
+    for (const name of FOLLOWUP_READ_TOOL_NAMES) allowed.add(name);
+    allowed.add('skill_promote');
   }
   if (sessionKind === 'swarm') {
     for (const name of SWARM_MEMBER_TOOL_NAMES) allowed.add(name);

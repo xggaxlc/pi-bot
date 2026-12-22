@@ -1,4 +1,5 @@
 import type { RoutineCompletion } from '../routine-outcome.js';
+import type { McpClientManager } from '../mcp-manager/client.js';
 
 export interface AcpPlatformBridgeOptions {
   onRoutineComplete?: (conversationId: string, completion: RoutineCompletion) => void;
@@ -8,6 +9,10 @@ export interface AcpPlatformBridgeOptions {
   remoteSyncWaitMs?: number;
   /** `acp.json` 的自定义路径（测试 / `PI_ACP_CONFIG_PATH`）；与 `AcpDirectChatRunner` 用同一份配置。 */
   acpConfigPath?: string;
+  /** `mcp.json` 的自定义路径（测试 / `PI_MCP_CONFIG_PATH`）；代理平台外部 MCP 时使用。 */
+  mcpConfigPath?: string;
+  /** 外部 MCP 客户端管理器（测试注入；默认 `globalMcpManager`）。 */
+  mcpManager?: McpClientManager;
   /** 桥 token 有效期（测试用；默认 `BRIDGE_TOKEN_TTL_MS`，轮换点是它的一半）。 */
   tokenTtlMs?: number;
 }

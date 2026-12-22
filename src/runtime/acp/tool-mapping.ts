@@ -1,8 +1,19 @@
 import { BROWSER_EXT_DECLARED_TOOL_NAMES } from '../../plugins/browser-ext.js';
+import { BROWSER_WRITE_TOOLS } from '../browser-approval.js';
 import {
   isDeferExecuteToolWrapper,
   unwrapDeferExecuteToolInput,
 } from './deferred-tool.js';
+
+const EXTRA_ONE_SHOT_PLATFORM_TOOLS = new Set([
+  'secret_bash',
+  'skill_promote',
+  'platform_mcp_call',
+]);
+
+export function isOneShotApprovalPlatformTool(toolName: string): boolean {
+  return BROWSER_WRITE_TOOLS.has(toolName) || EXTRA_ONE_SHOT_PLATFORM_TOOLS.has(toolName);
+}
 
 const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'memory',
@@ -35,6 +46,18 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'swarm_read',
   'swarm_status',
   ...BROWSER_EXT_DECLARED_TOOL_NAMES,
+  'request_secret',
+  'list_secrets',
+  'secret_bash',
+  'skill_list',
+  'skill_read',
+  'skill_save',
+  'skill_promote',
+  'followup_set',
+  'followup_cancel',
+  'followup_list',
+  'platform_mcp_list',
+  'platform_mcp_call',
 ]);
 
 const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {

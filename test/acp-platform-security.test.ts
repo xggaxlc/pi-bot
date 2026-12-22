@@ -556,11 +556,8 @@ test('11. Swarm 成员会话调 followup / platform / ext 工具：用对应的 
   );
   assert.equal((await dispatchBridgeTool(deps, swarmCtx, 'cancel_task', { id: 't1' })).text, SWARM_CANCEL_REFUSAL);
 
-  // 其它会话种类不回归：仍是泛化拒绝文本，不会误用 Swarm 文案。
+  // 其它会话种类不回归：platform / ext_* 仍是泛化拒绝文本；subagent/routine 的 followup 写入用对应提示。
   const managedTools = [
-    'followup_set',
-    'followup_cancel',
-    'followup_list',
     'platform',
     'ext_inspect',
     'ext_save',
@@ -578,6 +575,18 @@ test('11. Swarm 成员会话调 followup / platform / ext 工具：用对应的 
       );
       assert.equal(res.isError, true, `${sessionKind}/${name} 应被拒`);
       assert.equal(res.text, `Error: 当前会话（${sessionKind}）不支持调用工具 ${name}`);
+    }
+  }
+  for (const sessionKind of ['subagent', 'routine'] as const) {
+    for (const name of ['followup_set', 'followup_cancel'] as const) {
+      const res = await dispatchBridgeTool(
+        deps,
+        { botId: bot.id, conversationId: 'cid-copy', sessionKind },
+        name,
+        {},
+      );
+      assert.equal(res.isError, true, `${sessionKind}/${name} 应被拒`);
+      assert.equal(res.text, '分身或定时任务会话不支持设置跟进提醒，请在主对话或任务会话中使用。');
     }
   }
 });

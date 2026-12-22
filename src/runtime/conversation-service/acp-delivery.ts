@@ -37,6 +37,26 @@ export function deliverAcpRoutineWake(this: ConversationServiceInternal, input: 
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
+export function deliverAcpSecretAnswer(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+}
+
+export function deliverAcpWebhookBatch(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+}
+
+export function deliverAcpFollowUpWake(
+  this: ConversationServiceInternal,
+  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+): void {
+  this.acpDirect.enqueueSystemInput({
+    ...input,
+    mode: 'followUp',
+    origin: 'system',
+    sessionKind: input.sessionKind ?? 'dm',
+  });
+}
+
 export async function runAcpWorkerTurn(this: ConversationServiceInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
   return await this.acpDirect.runWorkerTurn(input);
 }

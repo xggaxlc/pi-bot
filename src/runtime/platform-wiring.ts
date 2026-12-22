@@ -357,6 +357,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: host.harness,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
+    deliverAcpSecretAnswer: (input) => conversations.deliverAcpSecretAnswer(input),
   });
   const followUps = new FollowUpService({
     db: host.db,
@@ -366,6 +367,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
+    deliverAcpFollowUpWake: (input) => conversations.deliverAcpFollowUpWake(input),
   });
   const runSwarmAcpTurn = async (input: SwarmAcpTurnInput): Promise<SwarmAcpTurnOutcome> => {
     const bot = host.store.getBot(input.botId);
@@ -448,6 +450,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     ensureDmThread: host.ensureDmThread,
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
+    deliverAcpWebhookBatch: (input) => conversations.deliverAcpWebhookBatch(input),
   });
   collab = new CollabService({
     db: host.db,

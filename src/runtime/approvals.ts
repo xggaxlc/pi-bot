@@ -621,14 +621,17 @@ export function createApprovals(deps: ApprovalsDeps) {
         };
       }
 
-      if (NETWORK_TOOLS.has(tool) || tool.startsWith('mcp_') || tool.startsWith('pi.codemode.models.')) {
+      if (NETWORK_TOOLS.has(tool) || tool === 'platform_mcp_call' || tool.startsWith('mcp_') || tool.startsWith('pi.codemode.models.')) {
         const modelTarget =
           typeof args.model === 'string'
             ? args.model
             : args.model && typeof args.model === 'object'
               ? `${String((args.model as { provider?: unknown }).provider ?? '')}/${String((args.model as { modelId?: unknown }).modelId ?? '')}`
               : '';
-        const detail = modelTarget || String(args.url ?? args.query ?? '');
+        const detail =
+          tool === 'platform_mcp_call'
+            ? `${String(args.server ?? '?')}/${String(args.tool ?? '?')}`
+            : modelTarget || String(args.url ?? args.query ?? '');
         return { capability: 'network', reason: `${tool} ${detail}`.trim().slice(0, 160) };
       }
 
@@ -786,6 +789,6 @@ export async function decideApprovalForPlatform(
 
 const FS_READ_TOOLS = new Set(['read', 'list_dir', 'grep', 'glob']);
 const FS_WRITE_TOOLS = new Set(['write', 'edit']);
-const SHELL_TOOLS = new Set(['bash', 'powershell']);
+const SHELL_TOOLS = new Set(['bash', 'powershell', 'secret_bash']);
 const NETWORK_TOOLS = new Set(['web_fetch']);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);

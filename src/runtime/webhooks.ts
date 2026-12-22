@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Conversation } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
@@ -13,6 +14,7 @@ import type {
   WebhookEventView,
 } from '../contracts/webhooks.js';
 import type { DomainStore } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../security/external-content.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -44,6 +46,14 @@ export interface WebhookInboxDeps {
   refreshBeforeDispatch: (conversationId: string) => Promise<void>;
   now?: () => number;
   secretsFile?: string;
+  deliverAcpWebhookBatch?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    deferredEntry?: { kind: string; requestId?: string; data: JsonValue };
+  }) => void | Promise<void>;
 }
 
 export type WebhookIngestResult =
@@ -518,21 +528,45 @@ export class WebhookInboxService {
         ? `收到 Webhook 事件（${uniqueSources[0]}${events[0]?.eventType ? ` · ${sanitizeInlineLabel(events[0].eventType)}` : ''}）`
         : `收到 ${events.length} 条 Webhook 事件（${uniqueSources.join(', ')}）`;
 
+    const requestId = webhookBatchRequestId(batchId);
+    const entryData = {
+      batchId,
+      count: events.length,
+      sources: uniqueSources,
+      summary: displaySummary,
+      at: this.now(),
+    };
+    const bot = this.deps.store.getBot(botId);
+    if (bot?.acpAgentId?.trim() && this.deps.deliverAcpWebhookBatch) {
+      const existing =
+        typeof dm.commit === 'function'
+          ? await dm.commit(async (tx) => tx.submissionByRequest(dm.id, requestId), bgCtx)
+          : undefined;
+      if (existing?.entry !== undefined) return;
+      await this.deps.deliverAcpWebhookBatch({
+        conversation: dm,
+        conversationId: dmId,
+        bot,
+        modelPrompt: content,
+        displayText: displaySummary,
+        deferredEntry: {
+          kind: 'app.webhook-event',
+          requestId,
+          data: entryData,
+        },
+      });
+      return;
+    }
+
     await dm.submit(
       {
         type: 'input',
         whenBusy: 'followUp',
-        requestId: webhookBatchRequestId(batchId),
+        requestId,
         content,
         entry: {
           kind: 'app.webhook-event',
-          data: {
-            batchId,
-            count: events.length,
-            sources: uniqueSources,
-            summary: displaySummary,
-            at: this.now(),
-          },
+          data: entryData,
         },
       },
       bgCtx,

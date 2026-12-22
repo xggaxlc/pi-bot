@@ -16,6 +16,7 @@ import type {
   UserContent,
 } from '../../media/inbound-attachments.js';
 import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../../domain/types.js';
+import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
 import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from '../conversation-queue.js';
 import type { ThreadDoc, TodosDoc } from '../../domain/docs.js';
@@ -132,6 +133,7 @@ export interface ConversationServiceInternal {
         saved: SavedAttachment[];
         savedPaths: string[];
         attachments: ThreadAttachment[];
+        expandedText?: string;
       },
     reply?: MessageReply,
   ): Omit<AcpDirectSendInput, 'mode'>;
@@ -144,6 +146,7 @@ export interface ConversationServiceInternal {
     stagedUploads?: readonly string[],
     options?: {
       skipModelExpansion?: boolean;
+      skipAcpSlashExpansion?: boolean;
       existingAttachments?: readonly ExistingAttachmentRef[];
       clientSubmissionId?: string;
       extraPrefix?: string;
@@ -154,6 +157,7 @@ export interface ConversationServiceInternal {
       saved: SavedAttachment[];
       savedPaths: string[];
       attachments: ThreadAttachment[];
+      expandedText?: string;
     }>;
 
   abortWithQueueRecovery(
@@ -200,6 +204,14 @@ export interface ConversationServiceInternal {
   ): Promise<'steered' | 'queued' | 'interrupted'>;
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
+
+  deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
+
+  deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
+
+  deliverAcpFollowUpWake(
+    input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+  ): void;
 
   runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome>;
 

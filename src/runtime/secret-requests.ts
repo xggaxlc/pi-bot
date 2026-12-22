@@ -13,7 +13,7 @@ import {
 } from '../domain/secrets.js';
 import type { DomainStore } from '../domain/store.js';
 import { getEnvironment } from '../domain/environments.js';
-import type { ThreadKind } from '../domain/types.js';
+import type { BotConfig, ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { isLocalEnvId } from './conversation-env.js';
 import { isRoutineWorkerSession } from './session-kind.js';
@@ -31,6 +31,15 @@ export interface SecretRequestsDeps {
   /** D259：主对话卡片 hold 期间，凭据回执要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
+  /** ACP Bot 的凭据回执走 ACP 队列唤醒（带 deferredEntry，入队成功后再落转录，避免回滚污染幂等）。 */
+  deliverAcpSecretAnswer?(input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    deferredEntry?: { kind: string; requestId?: string; data: JsonValue };
+  }): void | Promise<void>;
 }
 
 function toView(row: SecretRequestRecord): SecretRequestView {
@@ -166,7 +175,8 @@ export class SecretRequests {
     if (row.status !== 'pending') {
       return { status: 409, body: { error: '该凭据请求已处理', request: toView(row) } };
     }
-    if (!this.deps.store.getBot(row.botId)) {
+    const bot = this.deps.store.getBot(row.botId);
+    if (!bot) {
       return { status: 404, body: { error: '对应的 Bot 不存在' } };
     }
 
@@ -227,26 +237,51 @@ export class SecretRequests {
       }
     }
 
+    const isAcpBot = Boolean(bot.acpAgentId?.trim());
     const noticeText = decline
       ? `用户已拒绝提供凭据 ${keyCheck.name}。请尊重用户决定，不要继续向用户索取该凭据。`
-      : `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可在该对话的 bash 中直接通过 $${keyCheck.name} 引用（跟随会话执行环境），原文不可查看）。`;
+      : isAcpBot
+        ? `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可通过平台工具 secret_bash 直接以 $${keyCheck.name} 引用，原文不可查看）。`
+        : `用户已安全提供凭据 ${keyCheck.name}（已保存至隔离凭据库，可在该对话的 bash 中直接通过 $${keyCheck.name} 引用（跟随会话执行环境），原文不可查看）。`;
 
-    const draft = {
-      type: 'input' as const,
-      requestId: `secret-req:${input.id}`,
-      whenBusy: 'followUp' as const,
-      content: noticeText,
-      entry: {
-        kind: 'app.secret-answer',
-        data: {
-          requestId: input.id,
-          keyName: keyCheck.name,
-          status: nextStatus,
-          at: now,
-        },
-      },
+    const requestId = `secret-req:${input.id}`;
+    const entryData = {
+      requestId: input.id,
+      keyName: keyCheck.name,
+      status: nextStatus,
+      at: now,
     };
     const deliver = async (): Promise<void> => {
+      if (isAcpBot && this.deps.deliverAcpSecretAnswer) {
+        const existing =
+          typeof conversation.commit === 'function'
+            ? await conversation.commit(async (tx) => tx.submissionByRequest(conversation.id, requestId), ctx)
+            : undefined;
+        if (existing?.entry !== undefined) return;
+        await this.deps.deliverAcpSecretAnswer({
+          conversation,
+          conversationId: row.conversationId,
+          bot,
+          modelPrompt: noticeText,
+          displayText: noticeText,
+          deferredEntry: {
+            kind: 'app.secret-answer',
+            requestId,
+            data: entryData,
+          },
+        });
+        return;
+      }
+      const draft = {
+        type: 'input' as const,
+        requestId,
+        whenBusy: 'followUp' as const,
+        content: noticeText,
+        entry: {
+          kind: 'app.secret-answer',
+          data: entryData,
+        },
+      };
       if (this.deps.submitPriorityInput) await this.deps.submitPriorityInput(conversation, draft);
       else await conversation.submit(draft, ctx);
     };

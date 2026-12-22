@@ -12,6 +12,7 @@ import {
   SWARM_CANCEL_REFUSAL,
   SWARM_COORDINATOR_ASSIGN_REFUSAL,
   SWARM_COORDINATOR_CANCEL_REFUSAL,
+  SWARM_COORDINATOR_FOLLOWUP_REFUSAL,
   SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL,
   SWARM_COORDINATOR_ROUTINE_REFUSAL,
   SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL,
@@ -23,6 +24,7 @@ import {
   SWARM_REPORT_TO_USER_REFUSAL,
   SWARM_ROUTINE_REFUSAL,
   SWARM_SEND_MESSAGE_REFUSAL,
+  SWARM_SKILL_PROMOTE_REFUSAL,
   SWARM_SPAWN_REFUSAL,
 } from '../../session-kind.js';
 import { allowedToolsForKind, ROUTINE_WRITE_TOOL_NAMES } from '../formatting.js';
@@ -33,9 +35,21 @@ import type {
   BridgeToolResult,
 } from '../types.js';
 import { isBrowserBridgeTool, runBrowserBridgeTool } from './browser.js';
+import { isFollowUpBridgeTool, runFollowUpBridgeTool } from './followups.js';
+import {
+  isPlatformMcpBridgeTool,
+  runPlatformMcpCallTool,
+  runPlatformMcpListTool,
+} from './mcp.js';
 import { runMemoryFilesTool, runMemorySearchTool, runMemoryTool } from './memory.js';
 import { runReportToUserTool, runSendFileTool, runSendMessageTool } from './messaging.js';
 import { RemoteBashHost, runEnvListTool, runListBotsTool } from './platform.js';
+import {
+  runListSecretsTool,
+  runRequestSecretTool,
+  runSecretBashTool,
+} from './secrets.js';
+import { isSkillBridgeTool, runSkillBridgeTool } from './skills.js';
 import {
   runRoutineCancelRunTool,
   runRoutineCompleteTool,
@@ -90,6 +104,16 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       isError: true,
     };
   }
+  if (toolName === 'skill_promote' && (sessionKind === 'swarm' || sessionKind === 'swarm_coordinator')) {
+    return { text: SWARM_SKILL_PROMOTE_REFUSAL, isError: true };
+  }
+  if (FOLLOWUP_TOOL_NAMES.has(toolName)) {
+    if (sessionKind === 'swarm') return { text: SWARM_FOLLOWUP_REFUSAL, isError: true };
+    if (sessionKind === 'swarm_coordinator') return { text: SWARM_COORDINATOR_FOLLOWUP_REFUSAL, isError: true };
+    if (sessionKind === 'subagent' || sessionKind === 'routine') {
+      return { text: '分身或定时任务会话不支持设置跟进提醒，请在主对话或任务会话中使用。', isError: true };
+    }
+  }
   if (sessionKind === 'swarm_coordinator') {
     if (toolName === 'assign_task') return { text: SWARM_COORDINATOR_ASSIGN_REFUSAL, isError: true };
     if (toolName === 'message_task') return { text: SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL, isError: true };
@@ -103,6 +127,18 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
     }
     return {
       text: `Error: 协调者工作会话不支持调用工具 ${toolName}。`,
+      isError: true,
+    };
+  }
+  if (toolName === 'request_secret') {
+    if (sessionKind === 'routine') {
+      return {
+        text: '定时任务的一次执行不支持等待交互式凭据输入，请在 Bot 设置的凭据库中提前配置该凭据。',
+        isError: true,
+      };
+    }
+    return {
+      text: '分身、子任务或后台执行会话不支持弹出凭据输入卡片，请在返回结果中说明缺少的环境变量名，或请用户在 Bot 设置的隔离凭据库中提前配置。',
       isError: true,
     };
   }
@@ -182,7 +218,6 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
     return { text: SWARM_BOARD_TOOL_REFUSAL, isError: true };
   }
   if (sessionKind === 'swarm') {
-    if (FOLLOWUP_TOOL_NAMES.has(toolName)) return { text: SWARM_FOLLOWUP_REFUSAL, isError: true };
     if (toolName === 'platform') return { text: SWARM_PLATFORM_REFUSAL, isError: true };
     if (EXT_MANAGEMENT_TOOL_NAMES.has(toolName)) return { text: SWARM_EXT_REFUSAL, isError: true };
   }
@@ -226,8 +261,25 @@ export async function dispatchBridgeTool(
   if (isBrowserBridgeTool(toolName)) {
     return await runBrowserBridgeTool(deps, context, bot, toolName, args);
   }
+  if (isSkillBridgeTool(toolName)) {
+    return await runSkillBridgeTool(deps, context, bot, toolName, args);
+  }
+  if (isFollowUpBridgeTool(toolName)) {
+    return await runFollowUpBridgeTool(services, context, toolName, args);
+  }
+  if (isPlatformMcpBridgeTool(toolName)) {
+    return toolName === 'platform_mcp_list'
+      ? await runPlatformMcpListTool(deps, args)
+      : await runPlatformMcpCallTool(deps, context, bot, args);
+  }
 
   switch (toolName) {
+    case 'request_secret':
+      return await runRequestSecretTool(services, bot, context.conversationId, args);
+    case 'list_secrets':
+      return runListSecretsTool(bot.id);
+    case 'secret_bash':
+      return await runSecretBashTool(deps, context, bot, args);
     case 'memory':
       return await runMemoryTool(services, bot, context.conversationId, args);
     case 'memory_files':
