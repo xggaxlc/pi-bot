@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { McpServerHttp, McpServerStdio } from '@agentclientprotocol/sdk/unstable';
+import { isBrowserEvalEnabled } from '../../domain/browser-capability.js';
 import { createLogger } from '../../log.js';
 import type { AcpTurnActivityControl } from '../acp-manager.js';
 import type { PluginServices } from '../services.js';
+import { OneShotApprovalStore } from './approval-ticket.js';
 import { allowedToolsForKind } from './formatting.js';
 import { readJsonBody, readRawJsonBody, safeEqualToken, writeJson } from './http.js';
 import { buildToolDefinitions } from './tool-definitions/index.js';
@@ -53,9 +55,10 @@ interface BridgeToken {
 
 export class AcpPlatformBridge {
   private readonly stdioScriptPath = fileURLToPath(new URL('../acp-mcp-stdio.mjs', import.meta.url));
-  private readonly allTools = buildToolDefinitions();
-  private readonly swarmMemberTools = buildToolDefinitions('swarm');
-  private readonly swarmCoordinatorTools = buildToolDefinitions('swarm_coordinator');
+  private readonly allTools = buildToolDefinitions('dm', { includeBrowserEval: true });
+  private readonly swarmMemberTools = buildToolDefinitions('swarm', { includeBrowserEval: true });
+  private readonly swarmCoordinatorTools = buildToolDefinitions('swarm_coordinator', { includeBrowserEval: true });
+  private readonly oneShotApprovals = new OneShotApprovalStore();
   private readonly sessionsByConversation = new Map<string, BridgeSession>();
   private readonly tokensByValue = new Map<string, BridgeToken>();
   /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
@@ -206,6 +209,7 @@ export class AcpPlatformBridge {
 
   private listToolsForContext(context: AcpBridgeSessionContext): McpToolDef[] {
     const allowed = allowedToolsForKind(context.sessionKind);
+    const allowEval = isBrowserEvalEnabled();
     const source =
       context.sessionKind === 'swarm'
         ? this.swarmMemberTools
@@ -213,7 +217,7 @@ export class AcpPlatformBridge {
           ? this.swarmCoordinatorTools
           : this.allTools;
     return source
-      .filter((tool) => allowed.has(tool.name))
+      .filter((tool) => allowed.has(tool.name) && (allowEval || tool.name !== 'browser_eval'))
       .map((tool) => ({
         ...tool,
         _meta: {
@@ -221,6 +225,11 @@ export class AcpPlatformBridge {
           'antigravity/alwaysLoad': true,
         },
       }));
+  }
+
+  /** 记录一次交互式审批通过的平台工具票据（仅用于避免同一调用重复弹审批卡）。 */
+  recordOneShotApproval(conversationId: string, tool: string, args: Record<string, unknown>): void {
+    this.oneShotApprovals.record(conversationId, tool, args);
   }
 
   /**
@@ -251,7 +260,10 @@ export class AcpPlatformBridge {
       signal.removeEventListener('abort', prev.listener);
       this.turnAbortListeners.delete(conversationId);
     }
-    if (this.turnAborts.get(conversationId) === signal) this.turnAborts.delete(conversationId);
+    if (this.turnAborts.get(conversationId) === signal) {
+      this.turnAborts.delete(conversationId);
+      this.oneShotApprovals.clearForConversation(conversationId);
+    }
   }
 
   /** Register idle-timeout controls for an active turn so bridge execution pauses the CLI idle clock. */
@@ -272,6 +284,7 @@ export class AcpPlatformBridge {
       this.turnAbortListeners.delete(conversationId);
     }
     this.turnAborts.delete(conversationId);
+    this.oneShotApprovals.clearForConversation(conversationId);
     this.remoteBash.cancelForConversation(conversationId);
     this.remoteBash.clearCompletedForConversation(conversationId);
     this.turnActivity.delete(conversationId);
@@ -288,6 +301,7 @@ export class AcpPlatformBridge {
     this.sessionsByConversation.clear();
     this.tokensByValue.clear();
     this.turnAborts.clear();
+    this.oneShotApprovals.clearAll();
     this.remoteBash.disposeAll();
     this.turnActivity.clear();
     this.startPromise = undefined;
@@ -547,11 +561,15 @@ export class AcpPlatformBridge {
         activity?.beginHold();
         try {
           const result = await this.executeTool(context, toolName, args);
+          const content =
+            Array.isArray(result.content) && result.content.length > 0
+              ? result.content
+              : [{ type: 'text', text: result.text }];
           return {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: result.text }],
+              content,
               isError: Boolean(result.isError),
             },
           };
@@ -584,6 +602,9 @@ export class AcpPlatformBridge {
         getServices: () => this.getServices(),
         options: this.options,
         remoteBash: this.remoteBash,
+        getTurnAbort: (conversationId) => this.turnAborts.get(conversationId),
+        consumeOneShotApproval: (conversationId, tool, toolArgs) =>
+          this.oneShotApprovals.consume(conversationId, tool, toolArgs),
       },
       context,
       toolName,

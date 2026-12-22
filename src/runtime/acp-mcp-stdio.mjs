@@ -107,9 +107,12 @@ async function handleLine(line) {
       const name = typeof params.name === 'string' ? params.name : '';
       const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {};
       const data = await callBridge('/tools/call', { name, arguments: args });
-      const text = typeof data.text === 'string' ? data.text : JSON.stringify(data);
+      const content =
+        Array.isArray(data.content) && data.content.length > 0
+          ? data.content
+          : [{ type: 'text', text: typeof data.text === 'string' ? data.text : JSON.stringify(data) }];
       sendResult(id, {
-        content: [{ type: 'text', text }],
+        content,
         isError: Boolean(data.isError),
       });
       return;

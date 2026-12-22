@@ -29,8 +29,13 @@ export interface McpToolDef {
   _meta?: Record<string, unknown>;
 }
 
+export type BridgeToolContentBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; data: string; mimeType: string };
+
 export interface BridgeToolResult {
   text: string;
+  content?: BridgeToolContentBlock[];
   isError?: boolean;
 }
 

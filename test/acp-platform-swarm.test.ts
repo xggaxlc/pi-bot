@@ -145,11 +145,13 @@ function dispatch(
   );
 }
 
-test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，schema 对齐原生插件', () => {
+test('1. buildToolDefinitions 在 Swarm 工具（固定顺序）之后追加浏览器扩展工具，schema 对齐原生插件', () => {
   const defs = buildToolDefinitions();
   const names = defs.map((d) => d.name);
-  assert.equal(names.length, 29);
-  assert.deepEqual(names.slice(-4), [...SWARM_TOOL_NAMES]);
+  assert.equal(names.length, 46);
+  assert.deepEqual(names.slice(25, 29), [...SWARM_TOOL_NAMES]);
+  assert.equal(names.slice(29).every((name) => name.startsWith('browser_')), true);
+  assert.equal(names.includes('browser_eval'), false);
   assert.equal(new Set(names).size, names.length, '工具名不能重复');
 
   const swarmDef = defs.find((d) => d.name === 'swarm')!;
@@ -191,7 +193,7 @@ test('1. buildToolDefinitions 末尾追加 4 个固定顺序的 Swarm 工具，s
 
   // 成员会话的 swarm 定义最小化：只暴露 status/models/add/kill 相关参数，不泄露主对话全局控制。
   const memberDefs = buildToolDefinitions('swarm');
-  assert.deepEqual(memberDefs.map((d) => d.name).slice(-4), [...SWARM_TOOL_NAMES]);
+  assert.deepEqual(memberDefs.map((d) => d.name).slice(25, 29), [...SWARM_TOOL_NAMES]);
   const memberSwarmDef = memberDefs.find((d) => d.name === 'swarm')!;
   const memberSchema = memberSwarmDef.inputSchema as { properties: Record<string, any>; required?: string[] };
   assert.deepEqual(memberSchema.required, ['action']);

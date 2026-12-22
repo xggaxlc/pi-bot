@@ -542,6 +542,28 @@ export function extractAcpUsageUpdateTokenUsage(update: {
   };
 }
 
+function formatImageBlockPlaceholder(mimeType: unknown): string {
+  const mime = typeof mimeType === 'string' && mimeType.trim() ? mimeType.trim() : '';
+  return `[图片${mime ? ` (${mime})` : ''}]`;
+}
+
+function extractContentBlocksSummary(blocks: unknown[]): string | undefined {
+  if (blocks.length === 0) return undefined;
+  const parts: string[] = [];
+  for (const item of blocks) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return undefined;
+    const rec = item as { type?: unknown; text?: unknown; mimeType?: unknown };
+    if (rec.type === 'text' && typeof rec.text === 'string') {
+      if (rec.text) parts.push(rec.text);
+    } else if (rec.type === 'image') {
+      parts.push(formatImageBlockPlaceholder(rec.mimeType));
+    } else {
+      return undefined;
+    }
+  }
+  return parts.length > 0 ? parts.join('\n') : undefined;
+}
+
 export function extractToolUpdateOutput(update: {
   rawOutput?: unknown;
   content?: unknown;
@@ -563,7 +585,7 @@ export function extractToolUpdateOutput(update: {
       const typed = item as {
         type?: unknown;
         path?: unknown;
-        content?: { type?: unknown; text?: unknown };
+        content?: { type?: unknown; text?: unknown; mimeType?: unknown };
       };
       if (
         typed.type === 'content' &&
@@ -572,6 +594,8 @@ export function extractToolUpdateOutput(update: {
         typed.content.text
       ) {
         parts.push(typed.content.text);
+      } else if (typed.type === 'content' && typed.content?.type === 'image') {
+        parts.push(formatImageBlockPlaceholder(typed.content.mimeType));
       } else if (typed.type === 'diff' && typeof typed.path === 'string' && typed.path) {
         parts.push(`修改文件: ${typed.path}`);
       }
@@ -581,20 +605,19 @@ export function extractToolUpdateOutput(update: {
   if (typeof update.rawOutput === 'string') return update.rawOutput;
   if (update.rawOutput !== undefined && update.rawOutput !== null) {
     if (Array.isArray(update.rawOutput)) {
-      const textItems = update.rawOutput.filter(
-        (item): item is { type: string; text: string } =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          (item as { type?: unknown }).type === 'text' &&
-          typeof (item as { text?: unknown }).text === 'string',
-      );
-      if (textItems.length > 0 && textItems.length === update.rawOutput.length) {
-        return textItems.map((item) => item.text).filter(Boolean).join('\n');
-      }
+      const summary = extractContentBlocksSummary(update.rawOutput);
+      if (summary !== undefined) return summary;
     } else if (typeof update.rawOutput === 'object') {
-      const rec = update.rawOutput as { type?: unknown; text?: unknown };
+      const rec = update.rawOutput as { type?: unknown; text?: unknown; mimeType?: unknown; content?: unknown };
       if (rec.type === 'text' && typeof rec.text === 'string') {
         return rec.text;
+      }
+      if (rec.type === 'image') {
+        return formatImageBlockPlaceholder(rec.mimeType);
+      }
+      if (Array.isArray(rec.content)) {
+        const summary = extractContentBlocksSummary(rec.content);
+        if (summary !== undefined) return summary;
       }
     }
     try {

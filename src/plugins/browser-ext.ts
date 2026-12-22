@@ -61,7 +61,10 @@ export const BROWSER_EXT_DECLARED_TOOL_NAMES: readonly string[] = [
   'browser_eval',
 ];
 
-export function createBrowserExtPlugin(services: PluginServices) {
+export function createBrowserExtPlugin(
+  services: PluginServices,
+  options?: { includeEval?: boolean },
+) {
   const snapshotTool = defineTool({
     name: 'browser_snapshot',
     deferred: true,
@@ -561,7 +564,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
       ...createBrowserExtNetworkTools(services),
       createBrowserExtEmulateTool(services),
       // 页面内执行脚本：开关关时不注册（注册表里就不存在这个工具）；开着时执行层还会再复检一次，拒残留调用。
-      ...(isBrowserEvalEnabled() ? [createBrowserExtEvalTool(services)] : []),
+      ...((options?.includeEval ?? isBrowserEvalEnabled()) ? [createBrowserExtEvalTool(services)] : []),
     ],
   });
 }

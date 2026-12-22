@@ -32,6 +32,7 @@ import type {
   AcpPlatformBridgeOptions,
   BridgeToolResult,
 } from '../types.js';
+import { isBrowserBridgeTool, runBrowserBridgeTool } from './browser.js';
 import { runMemoryFilesTool, runMemorySearchTool, runMemoryTool } from './memory.js';
 import { runReportToUserTool, runSendFileTool, runSendMessageTool } from './messaging.js';
 import { RemoteBashHost, runEnvListTool, runListBotsTool } from './platform.js';
@@ -195,6 +196,8 @@ export interface DispatchBridgeToolDeps {
   getServices: () => PluginServices | undefined;
   options: AcpPlatformBridgeOptions;
   remoteBash: RemoteBashHost;
+  getTurnAbort?: (conversationId: string) => AbortSignal | undefined;
+  consumeOneShotApproval?: (conversationId: string, tool: string, args: Record<string, unknown>) => boolean;
 }
 
 export async function dispatchBridgeTool(
@@ -215,6 +218,10 @@ export async function dispatchBridgeTool(
   const allowed = allowedToolsForKind(context.sessionKind);
   if (!allowed.has(toolName)) {
     return refuseDisallowedTool(context.sessionKind, toolName);
+  }
+
+  if (isBrowserBridgeTool(toolName)) {
+    return await runBrowserBridgeTool(deps, context, bot, toolName, args);
   }
 
   switch (toolName) {

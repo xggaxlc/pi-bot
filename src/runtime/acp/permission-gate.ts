@@ -56,6 +56,8 @@ export interface AcpPermissionGateInput {
    * Kept apart from `onBackgroundDeny`: a policy denial is not "nobody is watching", and logging it as such lies.
    */
   onPolicyDeny?: (displayTool: string) => void;
+  /** Called only after interactive user approval succeeds for a trusted platform MCP tool. */
+  onPlatformToolApproved?: (tool: string, args: Record<string, unknown>) => void;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -762,6 +764,7 @@ export function createAcpPermissionHandler(
       });
       if (outcome.kind === 'decided') {
         if (outcome.approval.status === 'allowed') {
+          if (info.trustedPlatformTool) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs);
           return selectAllowPermissionOutcome(options, Boolean(outcome.approval.remember));
         }
         return selectRejectPermissionOutcome(options);
@@ -779,6 +782,7 @@ export function createAcpPermissionHandler(
     });
     if (fallback === 'allowed') {
       const latest = input.services.db.getApproval(approval.id);
+      if (info.trustedPlatformTool) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs);
       return selectAllowPermissionOutcome(options, Boolean(latest?.remember));
     }
     input.services.releaseApprovals?.(input.conversationId);

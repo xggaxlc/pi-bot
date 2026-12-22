@@ -10,6 +10,19 @@ import type { BridgeToolResult } from '../types.js';
 
 const log = createLogger('acp-platform-bridge');
 
+export async function resolveAcpWorkspaceRoot(
+  services: PluginServices,
+  bot: BotConfig,
+  conversationId: string,
+  acpConfigPath?: string,
+): Promise<string> {
+  return (
+    (await threadSendFileRoot(services, conversationId)) ??
+    acpSendFileRoot(bot, acpConfigPath) ??
+    services.store.resolveCwd(bot)
+  );
+}
+
 export async function runSendFileTool(
   services: PluginServices,
   bot: BotConfig,
