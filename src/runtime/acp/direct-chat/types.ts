@@ -124,6 +124,8 @@ export interface ActiveDirectConversation {
   currentAbort?: AbortController;
   cancelRequested: boolean;
   clearQueueRequested?: boolean;
+  /** 单调递增的清队列代次：abort(clearQueue)/reset/abortAll/stopRun 时 +1，防止新一轮清零 clearQueueRequested 后迟到的旧 steer 把条目插回队列。 */
+  clearEpoch: number;
   /**
    * 最近一次会话活动的时刻（ms）：每条 item 开始执行、每次 ACP 流事件（text / thinking / usage / tool_call /
    * tool_call_update）都会刷新。调度看门狗据此把「墙钟超时」换成「空闲超时」：有活动就续期。

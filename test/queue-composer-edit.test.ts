@@ -947,3 +947,120 @@ test('PR946 review T4: reinsertQueueItem prepends active Swarm anti-split-brain 
     await waitForThread(dmKey, (d) => !d?.live?.running, 30_000);
   }
 });
+
+test('P2-6: ACP 会话编辑重放 /skill:foo 会重新展开，且不展开 /<acpAgentId>', async () => {
+  const { skillRootPaths } = await import('../src/domain/skills.js');
+  const { botId, cid } = await setupAcpBot('fake-q-skill-replay', 'ACP编辑重放技能');
+  const skillDir = path.join(skillRootPaths(botId).private, 'foo');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(skillDir, 'SKILL.md'),
+    [
+      '---',
+      'name: foo',
+      'description: demo replay skill',
+      '---',
+      'SKILL_FOO_EXPANDED_BODY',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const t1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'DELAY_MS:3500 ACP_SKILL_WAIT',
+  });
+  assert.equal(t1.status, 200);
+  await waitForThread(cid, (d) => Boolean(d?.live?.running));
+
+  const qSkill = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: '/skill:foo 初次输入',
+    mode: 'followUp',
+  });
+  assert.equal(qSkill.status, 200);
+  const qAcpSlash = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: '/fake-q-skill-replay 初次输入',
+    mode: 'followUp',
+  });
+  assert.equal(qAcpSlash.status, 200);
+  await waitForThread(cid, (d) => Array.isArray(d?.live?.queue) && d.live.queue.length === 2);
+
+  const beginSkill = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(cid)}/queue/${encodeURIComponent(qSkill.data.submissionId)}/begin-edit`,
+  );
+  assert.equal(beginSkill.status, 200);
+  assert.equal(beginSkill.data.ok, true);
+  assert.equal(beginSkill.data.item.text, '/skill:foo 初次输入');
+
+  const reinsertSkill = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(cid)}/queue/reinsert`,
+    {
+      text: '/skill:foo 重放一下',
+      mode: 'followUp',
+      anchor: beginSkill.data.item.anchor,
+      onlyIfBusy: true,
+    },
+  );
+  assert.equal(reinsertSkill.status, 200);
+  assert.equal(reinsertSkill.data.state, 'queued');
+
+  const beginAcpSlash = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(cid)}/queue/${encodeURIComponent(qAcpSlash.data.submissionId)}/begin-edit`,
+  );
+  assert.equal(beginAcpSlash.status, 200);
+  assert.equal(beginAcpSlash.data.ok, true);
+  assert.equal(beginAcpSlash.data.item.text, '/fake-q-skill-replay 初次输入');
+
+  const reinsertAcpSlash = await apiJson(
+    'POST',
+    `/api/threads/${encodeURIComponent(cid)}/queue/reinsert`,
+    {
+      text: '/fake-q-skill-replay 原样透传',
+      mode: 'followUp',
+      anchor: beginAcpSlash.data.item.anchor,
+      onlyIfBusy: true,
+    },
+  );
+  assert.equal(reinsertAcpSlash.status, 200);
+  assert.equal(reinsertAcpSlash.data.state, 'queued');
+
+  const settled = await waitForThread(
+    cid,
+    (d) =>
+      !d?.live?.running &&
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('原样透传')),
+    25_000,
+  );
+
+  const skillUser = settled.entries.find(
+    (e: any) => e.role === 'user' && e.slashCommand?.kind === 'skill' && e.slashCommand?.name === 'foo',
+  );
+  assert.ok(skillUser, '编辑重放 /skill:foo 后 user entry 必须保留 slashCommand(kind=skill)');
+  const skillReply = settled.entries.find(
+    (e: any) => e.role === 'assistant' && String(e.text).includes('SKILL_FOO_EXPANDED_BODY'),
+  );
+  assert.ok(skillReply, '编辑重放 /skill:foo 后发给 ACP 的 prompt 必须重新展开技能正文');
+
+  const acpSlashUser = settled.entries.find(
+    (e: any) => e.role === 'user' && String(e.text).includes('原样透传'),
+  );
+  assert.ok(acpSlashUser);
+  assert.equal(acpSlashUser.slashCommand, undefined, 'ACP 会话编辑重放不得展开已注册的 /<acpAgentId>');
+  const acpSlashReply = settled.entries.find(
+    (e: any) => e.role === 'assistant' && String(e.text).includes('原样透传'),
+  );
+  assert.ok(acpSlashReply, '编辑重放 /fake-q-skill-replay 后必须有对应回复');
+  assert.equal(
+    String(acpSlashReply.text).includes('委派给外部 ACP 智能体'),
+    false,
+    '发给 ACP 的 prompt 不得被展开成委派指令',
+  );
+  assert.equal(
+    String(acpSlashReply.text).includes('/fake-q-skill-replay 原样透传'),
+    true,
+    '发给 ACP 的 prompt 必须原样保留 /fake-q-skill-replay 原样透传',
+  );
+});

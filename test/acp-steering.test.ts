@@ -886,3 +886,317 @@ test('narrow window: late steer return after resetSession completes neither resu
     runner.dispose();
   }
 });
+
+test('P2-2: steerSession 成功后若 writeDeferredEntry 期间 run 结束，不再 emitNow running:true', async () => {
+  const liveRunning: boolean[] = [];
+  const threadDoc: Record<string, unknown> = {};
+  let turnStarted!: () => void;
+  const turnStartedP = new Promise<void>((r) => { turnStarted = r; });
+  let finishTurn!: () => void;
+  const turnGate = new Promise<void>((r) => { finishTurn = r; });
+  let submitEntered!: () => void;
+  const submitEnteredP = new Promise<void>((r) => { submitEntered = r; });
+  let releaseSubmit!: () => void;
+  const submitGate = new Promise<void>((r) => { releaseSubmit = r; });
+
+  const manager = {
+    runPrompt: async (options: { prompt: string; onSessionId?: (id: string) => void }) => {
+      options.onSessionId?.('sid-steer-write-race');
+      turnStarted();
+      await turnGate;
+      return { text: 'done:first', sessionId: 'sid-steer-write-race', stopReason: 'end_turn' };
+    },
+    steerSession: async () => true,
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-steer-race', name: 'SteerRace', acpAgentId: 'agent-steer-race' };
+  const cid = 'c-steer-write-race';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: (_cid, _botId, live) => {
+      liveRunning.push(live.running);
+    },
+  });
+
+  const conversation = {
+    submit: async (op: { entry?: { kind?: string; data?: { text?: string } } }) => {
+      if (op.entry?.data?.text === 'second') {
+        submitEntered();
+        await submitGate;
+      }
+      return {};
+    },
+  } as never;
+
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'first',
+      displayText: 'first',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await turnStartedP;
+
+    const msg2 = runner.sendMessage({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'second',
+      displayText: 'second',
+      displayEntry: { author: 'user', text: 'second' },
+      attachments: [],
+      mode: 'followUp',
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'race queue visible');
+    const msg2Id = runner.getLiveState(cid)!.queue![0]!.id;
+
+    const steerPromise = runner.steerQueueItem(cid, msg2Id);
+    await submitEnteredP;
+
+    // Run ends while writeDeferredEntry is still awaiting
+    finishTurn();
+    const turn1Outcome = await turn1;
+    assert.equal(turn1Outcome.status, 'completed');
+    assert.equal(runner.hasActiveRun(cid), false);
+    const idleIdx = liveRunning.lastIndexOf(false);
+    assert.ok(idleIdx >= 0, 'run exit must emit running:false');
+
+    releaseSubmit();
+    assert.equal(await steerPromise, true);
+    await msg2;
+    assert.ok(
+      !liveRunning.slice(idleIdx + 1).includes(true),
+      'run 结束后 writeDeferredEntry 完成不得再 emit running:true',
+    );
+  } finally {
+    finishTurn();
+    releaseSubmit();
+    runner.dispose();
+  }
+});
+
+test('P2-3: clearQueueRequested 在 drainLoop 下一轮开头清零，后续 steer 恢复正常', async () => {
+  const threadDoc: Record<string, unknown> = {};
+  const steeredPrompts: string[] = [];
+  let turn1Started!: () => void;
+  const turn1StartedP = new Promise<void>((r) => { turn1Started = r; });
+  let turn2Started!: () => void;
+  const turn2StartedP = new Promise<void>((r) => { turn2Started = r; });
+  let releaseTurn1!: () => void;
+  const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+  let releaseTurn2!: () => void;
+  const turn2Gate = new Promise<void>((r) => { releaseTurn2 = r; });
+
+  const manager = {
+    runPrompt: async (options: { prompt: string; onSessionId?: (id: string) => void }) => {
+      options.onSessionId?.('sid-clear-reset');
+      if (options.prompt === 'first') {
+        turn1Started();
+        await turn1Gate;
+        return { text: 'done:first', sessionId: 'sid-clear-reset', stopReason: 'end_turn' };
+      }
+      if (options.prompt === 'second') {
+        turn2Started();
+        await turn2Gate;
+        return { text: 'done:second', sessionId: 'sid-clear-reset', stopReason: 'end_turn' };
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sid-clear-reset', stopReason: 'end_turn' };
+    },
+    steerSession: async (input: { prompt: string }) => {
+      steeredPrompts.push(input.prompt);
+      return true;
+    },
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-clear-reset', name: 'ClearReset', acpAgentId: 'agent-clear-reset' };
+  const cid = 'c-clear-queue-reset';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: () => {},
+  });
+  const { conversation } = fakeConversation();
+
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'first',
+      displayText: 'first',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await turn1StartedP;
+
+    // Trigger clearQueueRequested on the active run, then enqueue a second item before turn1 exits.
+    const abortP = runner.abort(cid, { clearQueue: true });
+    const turn2 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'second',
+      displayText: 'second',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    releaseTurn1();
+    await abortP;
+    await turn1;
+    await turn2StartedP;
+
+    // Now on turn2 of the same run, enqueue a third item and verify steerQueueItem works again.
+    const msg3 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'third',
+      displayText: 'third',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'turn2 queue visible');
+    const msg3Id = runner.getLiveState(cid)!.queue![0]!.id;
+
+    const steered = await runner.steerQueueItem(cid, msg3Id);
+    assert.equal(steered, true, 'clearQueue 后同一 run 的下一轮 steer 必须恢复正常');
+    assert.deepEqual(steeredPrompts, ['third']);
+
+    releaseTurn2();
+    await msg3;
+    const turn2Outcome = await turn2;
+    assert.equal(turn2Outcome.status, 'completed');
+  } finally {
+    releaseTurn1();
+    releaseTurn2();
+    runner.dispose();
+  }
+});
+
+test('P2-3 race: abort(clearQueue:true) 后下一轮清零 clearQueueRequested，迟到返回 false 的旧 steer 仍须 cancelled 不复活', async () => {
+  const threadDoc: Record<string, unknown> = {};
+  const runPromptCalls: string[] = [];
+  let turn1Started!: () => void;
+  const turn1StartedP = new Promise<void>((r) => { turn1Started = r; });
+  let turn2Started!: () => void;
+  const turn2StartedP = new Promise<void>((r) => { turn2Started = r; });
+  let releaseTurn1!: () => void;
+  const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+  let releaseTurn2!: () => void;
+  const turn2Gate = new Promise<void>((r) => { releaseTurn2 = r; });
+  let steerStarted!: () => void;
+  const steerStartedP = new Promise<void>((r) => { steerStarted = r; });
+  let releaseStaleSteer!: () => void;
+  const staleSteerGate = new Promise<void>((r) => { releaseStaleSteer = r; });
+
+  const manager = {
+    runPrompt: async (options: { prompt: string; onSessionId?: (id: string) => void }) => {
+      runPromptCalls.push(options.prompt);
+      options.onSessionId?.('sid-clear-epoch');
+      if (options.prompt === 'first') {
+        turn1Started();
+        await turn1Gate;
+        return { text: 'done:first', sessionId: 'sid-clear-epoch', stopReason: 'end_turn' };
+      }
+      if (options.prompt === 'second') {
+        turn2Started();
+        await turn2Gate;
+        return { text: 'done:second', sessionId: 'sid-clear-epoch', stopReason: 'end_turn' };
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sid-clear-epoch', stopReason: 'end_turn' };
+    },
+    // Intentionally ignore signal so the old steer settles late after turn2 has already started.
+    steerSession: async () => {
+      steerStarted();
+      await staleSteerGate;
+      return false;
+    },
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-clear-epoch', name: 'ClearEpoch', acpAgentId: 'agent-clear-epoch' };
+  const cid = 'c-clear-epoch-race';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: () => {},
+  });
+  const { conversation } = fakeConversation();
+
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'first',
+      displayText: 'first',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await turn1StartedP;
+
+    const target = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'stale-steer',
+      displayText: 'stale-steer',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'stale target queued');
+    const targetId = runner.getLiveState(cid)!.queue![0]!.id;
+
+    // Start in-flight steer (removes target from queue before awaiting steerSession).
+    const steerPromise = runner.steerQueueItem(cid, targetId);
+    await steerStartedP;
+
+    // Abort with clearQueue:true, then enqueue turn2 before turn1 finishes so drainLoop resets clearQueueRequested.
+    const abortP = runner.abort(cid, { clearQueue: true });
+    const turn2 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'second',
+      displayText: 'second',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    releaseTurn1();
+    await abortP;
+    await turn1;
+    await turn2StartedP;
+
+    // Now turn2 is active (clearQueueRequested has been reset to false); release the stale steer returning false.
+    releaseStaleSteer();
+    assert.equal(await steerPromise, false, '迟到的旧 steer 必须返回 false');
+
+    const targetOutcome = await target;
+    assert.equal(targetOutcome.status, 'cancelled', 'clearQueue 期间的 in-flight steer 必须结算 cancelled');
+    const liveQueue = runner.getLiveState(cid)?.queue ?? [];
+    assert.equal(
+      liveQueue.some((entry) => entry.id === targetId || entry.text.includes('stale-steer')),
+      false,
+      '被 clearQueue 取消的旧 steer 不得重插回队列',
+    );
+
+    releaseTurn2();
+    const turn2Outcome = await turn2;
+    assert.equal(turn2Outcome.status, 'completed');
+    assert.deepEqual(runPromptCalls, ['first', 'second'], '被取消的旧 steer 不得执行');
+  } finally {
+    releaseTurn1();
+    releaseTurn2();
+    releaseStaleSteer();
+    runner.dispose();
+  }
+});

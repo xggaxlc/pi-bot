@@ -837,6 +837,18 @@ test('ACP: extractTaskTrace extracts app.acp-tool steps and unwraps wrapped memo
     }),
   ]);
   assert.equal(deferredWrite.botWroteOwnMemory, true);
+
+  // Cancelled/errored ACP memory write persisted with isError: true must not count as written
+  const failedWrite = extractTaskTrace([
+    mkAcpTool(13, {
+      callId: 'w4',
+      toolName: 'memory',
+      input: { action: 'add', scope: 'bot', content: 'aborted fact' },
+      output: '',
+      isError: true,
+    }),
+  ]);
+  assert.equal(failedWrite.botWroteOwnMemory, false);
 });
 
 test('ACP: work-order distillation reads app.acp-tool entries and skips when bot already wrote memory', async () => {

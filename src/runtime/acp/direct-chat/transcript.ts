@@ -156,12 +156,14 @@ export class AcpTurnTranscript {
     });
   }
 
-  private persistTool(tool: TrackedDirectTool, settledAt = Date.now()): boolean {
+  private persistTool(tool: TrackedDirectTool, settledAt = Date.now(), markIncomplete = false): boolean {
     if (this.persistedToolIds.has(tool.callId)) return false;
     this.seenToolIds.add(tool.callId);
     this.persistedToolIds.add(tool.callId);
     this.producedOutput = true;
     const durationMs = tool.durationMs ?? Math.max(0, settledAt - tool.startedAt);
+    // Only mark still-running tools as errors on cancel/error paths; on normal success some agents omit completed.
+    const isError = tool.isError === true || (markIncomplete && tool.status === 'running');
     this.enqueueWrite({
       kind: 'app.acp-tool',
       data: {
@@ -169,7 +171,7 @@ export class AcpTurnTranscript {
         toolName: tool.toolName,
         title: tool.title,
         output: tool.output ?? '',
-        ...(tool.isError ? { isError: true } : {}),
+        ...(isError ? { isError: true } : {}),
         durationMs,
         ...(tool.inputObj ? { input: tool.inputObj as JsonValue } : {}),
         at: settledAt,
@@ -178,11 +180,11 @@ export class AcpTurnTranscript {
     return true;
   }
 
-  private flushRemainingTools(settledAt = Date.now()): void {
+  private flushRemainingTools(settledAt = Date.now(), markIncomplete = false): void {
     const remaining = [...this.run.toolOrder];
     for (const callId of remaining) {
       const tool = this.run.toolsById.get(callId);
-      if (tool) this.persistTool(tool, settledAt);
+      if (tool) this.persistTool(tool, settledAt, markIncomplete);
     }
     this.run.toolOrder = [];
     this.run.toolsById.clear();
@@ -260,7 +262,7 @@ export class AcpTurnTranscript {
 
   async finalizeCancelled(input: FinalizeCancelledInput): Promise<DirectTurnResult | undefined> {
     const now = Date.now();
-    this.flushRemainingTools(now);
+    this.flushRemainingTools(now, true);
     const rawText = this.run.partial;
     const rawThinking = this.run.partialThinking;
     const hasPartialText = rawText.trim().length > 0;
@@ -299,7 +301,7 @@ export class AcpTurnTranscript {
 
   async finalizeError(message: string): Promise<DirectTurnResult> {
     const now = Date.now();
-    this.flushRemainingTools(now);
+    this.flushRemainingTools(now, true);
     this.run.partial = '';
     this.run.partialThinking = '';
     await this.flushPendingWrites();

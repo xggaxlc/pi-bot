@@ -223,6 +223,7 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
       input.stagedUploads ?? [],
       {
         skipModelExpansion: isAcpDirect,
+        skipAcpSlashExpansion: isAcpDirect,
         existingAttachments: input.existingAttachments,
         extraPrefix: activeSwarmNote,
       },

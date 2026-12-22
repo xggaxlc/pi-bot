@@ -95,7 +95,9 @@ export async function trySteerActiveTurn(
       log.warn(`writing steered ACP entry for ${conversationId} failed:`, error);
     }
     settleTurnItem(item, { ok: true, text: '' });
-    this.projector.emitNow(conversationId, run);
+    if (this.runs.get(conversationId) === run) {
+      this.projector.emitNow(conversationId, run);
+    }
     return true;
   }
 
@@ -111,13 +113,14 @@ export async function steerQueueItem(this: AcpDirectChatRunnerInternal, conversa
     ) {
       return false;
     }
+    const clearEpoch = run.clearEpoch;
     const idx = run.queue.findIndex((item) => item.id === submissionId);
     if (idx < 0) return false;
     const [target] = run.queue.splice(idx, 1);
     this.projector.emitNow(conversationId, run);
     const steered = await this.trySteerActiveTurn(conversationId, run, target!);
     if (steered) return true;
-    if (run.clearQueueRequested) {
+    if (run.clearQueueRequested || run.clearEpoch !== clearEpoch) {
       settleTurnItem(target!, { ok: false, text: '', cancelled: true });
       if (this.runs.get(conversationId) === run) {
         this.projector.emitNow(conversationId, run);
@@ -398,6 +401,7 @@ export function enqueueTurn(
       holdCount: 0,
       idleWatchdogWakers: new Set(),
       cancelRequested: false,
+      clearEpoch: 0,
       partial: '',
       partialThinking: '',
       toolOrder: [],

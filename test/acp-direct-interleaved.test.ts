@@ -13,6 +13,7 @@ const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/run
 const { AcpClientError } = await import('../src/runtime/acp-manager.js');
 const { countsAsUnread, formatThreadEntry, lastAcpReplyUsage } = await import('../src/runtime/live-view-entries.js');
 const { createIndexQueue } = await import('../src/runtime/live-view/index-queue.js');
+const { projectClientThreadEntry } = await import('../src/runtime/client-entry.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -210,6 +211,10 @@ test('interleaved turn: 文本段与工具按序串行落盘，末条携带元�
   assert.equal(viewEntries[0]?.role, 'assistant');
   assert.equal(viewEntries[0]?.telemetry, undefined);
   assert.equal(viewEntries[1]?.role, 'tool');
+  assert.equal(viewEntries[1]?.failed, undefined);
+  assert.equal(viewEntries[1]?.durationMs, tool!.data.durationMs);
+  assert.equal('isError' in (viewEntries[1] as object), false);
+  assert.equal(viewEntries[1]?.telemetry, undefined);
   assert.equal(viewEntries[2]?.role, 'assistant');
   assert.equal(viewEntries[2]?.telemetry?.toolCallCount, 1);
 
@@ -420,6 +425,7 @@ test('cancel 半途：保留已 flush 段、补写未终结工具、未落 parti
     );
     assert.equal(entries[0]?.data.text, '已输出');
     assert.equal(entries[1]?.data.callId, 'A');
+    assert.equal(entries[1]?.data.isError, true, '取消时仍处于 running 的工具必须落盘为失败');
     assert.equal(entries[2]?.data.text, '未完成');
     assert.equal(entries[2]?.data.stopReason, 'cancelled');
     assert.equal(entries[2]?.data.contextTokens, 300);
@@ -443,6 +449,7 @@ test('cancel 半途：保留已 flush 段、补写未终结工具、未落 parti
       entries.map((e) => e.kind),
       ['app.acp-reply', 'app.acp-tool', 'app.acp-reply'],
     );
+    assert.equal(entries[1]?.data.isError, true, '取消（仅 partial thinking）时未终结工具必须落盘为失败');
     assert.equal(entries[2]?.data.text, '');
     assert.equal(entries[2]?.data.thinking, '想一半');
     assert.equal(entries[2]?.data.stopReason, 'cancelled');
@@ -530,6 +537,7 @@ test('error / timeout 路径保留已 flush 段与未终结工具并写 error re
   );
   assert.equal(entries[0]?.data.text, '先做一半');
   assert.equal(entries[1]?.data.callId, 'A');
+  assert.equal(entries[1]?.data.isError, true, '报错/超时时仍处于 running 的工具必须落盘为失败');
   assert.equal(entries[2]?.data.error, 'manager timed out');
   runner.dispose();
 });
@@ -920,4 +928,72 @@ test('runPrompt resolve stopReason:cancelled（非抛错）仍走 finalizeCancel
     assert.equal(entries[entries.length - 1]?.data.stopReason, 'cancelled');
     runner.dispose();
   }
+});
+
+test('P1-1: formatThreadEntry 与 projectClientThreadEntry 将 app.acp-tool 的 failed 与 durationMs 投影在顶层', () => {
+  const errRecord = {
+    id: 1,
+    conversationId: 1,
+    kind: 'app.acp-tool',
+    data: {
+      callId: 't-err',
+      toolName: 'bash',
+      title: 'run test',
+      output: 'exit 1',
+      isError: true,
+      durationMs: 420,
+      at: 1000,
+    },
+    model: [],
+  } as never;
+  const errEntry = formatThreadEntry(errRecord, liveEntryDeps);
+  assert.ok(errEntry);
+  assert.equal(errEntry.role, 'tool');
+  assert.equal(errEntry.failed, true);
+  assert.equal(errEntry.durationMs, 420);
+  assert.equal('isError' in errEntry, false);
+  assert.equal(errEntry.telemetry, undefined);
+
+  const clientErr = projectClientThreadEntry(errEntry);
+  assert.equal(clientErr.failed, true);
+  assert.equal(clientErr.durationMs, 420);
+  assert.equal('isError' in clientErr, false);
+  assert.equal(clientErr.telemetry, undefined);
+
+  const okRecord = {
+    id: 2,
+    conversationId: 1,
+    kind: 'app.acp-tool',
+    data: {
+      callId: 't-ok',
+      toolName: 'read',
+      title: 'read file',
+      output: 'ok',
+      durationMs: 12,
+      at: 1001,
+    },
+    model: [],
+  } as never;
+  const okEntry = formatThreadEntry(okRecord, liveEntryDeps);
+  assert.ok(okEntry);
+  assert.equal(okEntry.failed, undefined);
+  assert.equal(okEntry.durationMs, 12);
+  assert.equal('isError' in okEntry, false);
+  assert.equal(okEntry.telemetry, undefined);
+});
+
+test('P2-4: 正常成功路径下未发 completed 的在途工具不被误标为失败', async () => {
+  const { conversation, entries } = fakeConversation();
+  const runner = makeRunner(async (options) => {
+    options.onUpdate?.({ type: 'tool_call', callId: 'no-complete', title: 'Read without terminal', status: 'in_progress' });
+    options.onUpdate?.({ type: 'text', text: '完成' });
+    return { sessionId: 's-no-complete', text: '完成', stopReason: 'end_turn' };
+  });
+  const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-success-no-complete'));
+  assert.equal(outcome.status, 'completed');
+  const toolEntry = entries.find((e) => e.kind === 'app.acp-tool');
+  assert.ok(toolEntry);
+  assert.equal(toolEntry.data.callId, 'no-complete');
+  assert.equal(toolEntry.data.isError, undefined, '成功路径不得把未发 completed 的工具误标为 isError');
+  runner.dispose();
 });

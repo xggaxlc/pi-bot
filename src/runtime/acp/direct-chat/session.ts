@@ -77,6 +77,7 @@ export async function abort(this: AcpDirectChatRunnerInternal, conversationId: s
     if (options?.clearQueue) {
       // Swarm 成员中止：队列里残留的唤醒（尚未开跑）同步摘掉并结算 cancelled，不再继续执行。
       run.clearQueueRequested = true;
+      run.clearEpoch += 1;
       dropQueuedItemsAsCancelled(run);
       this.projector.emitNow(conversationId, run);
     }
@@ -101,6 +102,7 @@ export async function resetSession(this: AcpDirectChatRunnerInternal, conversati
     const run = this.runs.get(conversationId);
     if (run) {
       run.clearQueueRequested = true;
+      run.clearEpoch += 1;
       dropQueuedItemsAsCancelled(run);
       await this.abort(conversationId);
       await run.loopPromise?.catch(() => {});
@@ -120,6 +122,7 @@ export async function abortAll(this: AcpDirectChatRunnerInternal): Promise<void>
       const run = this.runs.get(id);
       if (run) {
         run.clearQueueRequested = true;
+        run.clearEpoch += 1;
         dropQueuedItemsAsCancelled(run);
       }
     }
