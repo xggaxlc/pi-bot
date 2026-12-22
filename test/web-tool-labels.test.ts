@@ -42,6 +42,10 @@ const ALIASES = new Set([
   'acp_delete',
   'acp_move',
   'acp_switch_mode',
+  // 只经 ACP 平台 MCP 桥暴露、不在原生注册表里的工具（#977）。
+  'secret_bash',
+  'platform_mcp_list',
+  'platform_mcp_call',
 ]);
 
 function registeredTools(): string[] {
