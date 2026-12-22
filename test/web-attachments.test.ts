@@ -1458,6 +1458,96 @@ test('Fix 7: extractDroppedFiles merges missing files from dataTransfer.files wh
   assert.deepEqual(res2.files.map((f) => f.name), ['a.png', 'b.png', 'c.png']);
 });
 
+test('extractDroppedFiles deduplicates mixed directory+file image whose items and files views differ in lastModified', () => {
+  const folderEntry = new File([], 'folder');
+  const fromItems = new File(['same-bytes'], 'image.png', { type: 'image/png', lastModified: 100 });
+  const fromFiles = new File(['same-bytes'], 'image.png', { type: 'image/png', lastModified: 200 });
+  const extra = new File(['other-bytes!'], 'other.png', { type: 'image/png', lastModified: 300 });
+
+  const res = extractDroppedFiles({
+    items: [
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({ isDirectory: true, name: 'folder' }) },
+      { kind: 'file', getAsFile: () => fromItems, webkitGetAsEntry: () => ({ isDirectory: false, name: 'image.png' }) },
+    ],
+    files: [folderEntry, fromFiles, extra],
+  } as unknown as DataTransfer);
+
+  assert.deepEqual(res.directories, ['folder']);
+  assert.deepEqual(res.files, [fromItems, extra]);
+});
+
+test('extractDroppedFiles deduplicates mixed directory+file image whose items and files views differ in name and lastModified', () => {
+  const folderEntry = new File([], 'folder');
+  const fromItems = new File(['same-bytes'], 'image.png', { type: 'image/png', lastModified: 100 });
+  const fromFiles = new File(['same-bytes'], 'blob', { type: 'image/png', lastModified: 200 });
+  const extra = new File(['other-bytes!'], 'other.png', { type: 'image/png', lastModified: 300 });
+
+  const res = extractDroppedFiles({
+    items: [
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({ isDirectory: true, name: 'folder' }) },
+      { kind: 'file', getAsFile: () => fromItems, webkitGetAsEntry: () => ({ isDirectory: false, name: 'image.png' }) },
+    ],
+    files: [folderEntry, fromFiles, extra],
+  } as unknown as DataTransfer);
+
+  assert.deepEqual(res.directories, ['folder']);
+  assert.deepEqual(res.files, [fromItems, extra]);
+});
+
+test('extractDroppedFiles preserves extra same-key image entries in mixed directory+file drops', () => {
+  const folderEntry = new File([], 'folder');
+  const imgA1 = new File(['same'], 'image.png', { type: 'image/png', lastModified: 1 });
+  const imgA2 = new File(['same'], 'blob', { type: 'image/png', lastModified: 2 });
+  const imgA3 = new File(['same'], 'extra.png', { type: 'image/png', lastModified: 3 });
+
+  const singleExtra = extractDroppedFiles({
+    items: [
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({ isDirectory: true, name: 'folder' }) },
+      { kind: 'file', getAsFile: () => imgA1, webkitGetAsEntry: () => ({ isDirectory: false, name: 'image.png' }) },
+    ],
+    files: [folderEntry, imgA2, imgA3],
+  } as unknown as DataTransfer);
+  assert.deepEqual(singleExtra.directories, ['folder']);
+  assert.deepEqual(singleExtra.files, [imgA1, imgA3]);
+
+  const imgA1b = new File(['same'], 'second.png', { type: 'image/png', lastModified: 4 });
+  const imgA2b = new File(['same'], 'blob', { type: 'image/png', lastModified: 5 });
+  const imgA4 = new File(['same'], 'third.png', { type: 'image/png', lastModified: 6 });
+
+  const twoVsThree = extractDroppedFiles({
+    items: [
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({ isDirectory: true, name: 'folder' }) },
+      { kind: 'file', getAsFile: () => imgA1, webkitGetAsEntry: () => ({ isDirectory: false, name: 'image.png' }) },
+      { kind: 'file', getAsFile: () => imgA1b, webkitGetAsEntry: () => ({ isDirectory: false, name: 'second.png' }) },
+    ],
+    files: [folderEntry, imgA2, imgA2b, imgA4],
+  } as unknown as DataTransfer);
+  assert.deepEqual(twoVsThree.directories, ['folder']);
+  assert.deepEqual(twoVsThree.files, [imgA1, imgA1b, imgA4]);
+});
+
+test('extractDroppedFiles keeps non-image files with same size and type but different names, and ignores lastModified', () => {
+  const folderEntry = new File([], 'folder');
+  const txtA = new File(['1234'], 'a.txt', { type: 'text/plain', lastModified: 1 });
+  const txtADup = new File(['1234'], 'a.txt', { type: 'text/plain', lastModified: 999 });
+  const txtB = new File(['5678'], 'b.txt', { type: 'text/plain', lastModified: 2 });
+
+  const res = extractDroppedFiles({
+    items: [
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({ isDirectory: true, name: 'folder' }) },
+      { kind: 'file', getAsFile: () => txtA, webkitGetAsEntry: () => ({ isDirectory: false, name: 'a.txt' }) },
+    ],
+    files: [folderEntry, txtADup, txtB],
+  } as unknown as DataTransfer);
+
+  assert.deepEqual(res.directories, ['folder']);
+  assert.deepEqual(res.files, [txtA, txtB]);
+  assert.deepEqual(
+    res.files.map((f) => f.name),
+    ['a.txt', 'b.txt'],
+  );
+});
+
 test('Fix 7: prepareAttachments eagerly materializes dropped images before sequential shrinkImage runs', async () => {
   const pngBytes = new Uint8Array([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
