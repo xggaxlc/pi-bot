@@ -207,6 +207,7 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
     const stopRun = () => {
       // 清空队列里其余的消息并逐条结算 cancelled（并发等待的 worker 不会挂住），再中止当前回合。
       active.clearQueueRequested = true;
+      active.clearEpoch += 1;
       dropQueuedItemsAsCancelled(active);
       active.cancelRequested = true;
       active.currentAbort?.abort();

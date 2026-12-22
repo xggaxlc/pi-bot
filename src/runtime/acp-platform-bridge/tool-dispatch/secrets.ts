@@ -10,6 +10,7 @@ import {
 import type { BotConfig } from '../../../domain/types.js';
 import { isPlatformOnlyEnvKey } from '../../acp/process-pool.js';
 import { defaultLocalEnv } from '../../conversation-env.js';
+import { normalizeVncPassword } from '../../desktop/env.js';
 import { applyShellIsolation } from '../../shell-isolation.js';
 import type { PluginServices } from '../../services.js';
 import { awaitBridgeToolApproval, type BridgeApprovalDeps } from '../bridge-approval.js';
@@ -168,7 +169,10 @@ export async function runSecretBashTool(
   const cwd = await resolveAcpWorkspaceRoot(services, bot, context.conversationId, deps.options.acpConfigPath);
   const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
   const desktopPassword = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
-  const extraRedactions = [adminPassword, desktopPassword].filter((v): v is string => Boolean(v));
+  const effectiveDesktopPassword = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password;
+  const extraRedactions = [adminPassword, desktopPassword, effectiveDesktopPassword].filter(
+    (v): v is string => Boolean(v),
+  );
   const globalSecretValues =
     extraRedactions.length > 0
       ? [...collectAllSecretValuesForRedaction(), ...extraRedactions]

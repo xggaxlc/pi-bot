@@ -339,10 +339,12 @@ test('5. secret_bash：过滤平台私有 env（isPlatformOnlyEnvKey）且脱敏
   const saved = new Map<string, string | undefined>();
   for (const k of envKeys) saved.set(k, process.env[k]);
 
-  const vncPw = 'vncDesktopPwSecret99';
+  const rawVncPw = '  vncDesktopPwSecret99  ';
+  const vncPw = rawVncPw.trim();
+  const vncPw8 = vncPw.slice(0, 8);
   const customDataPath = '/tmp/secret-pi-bot-data-dir';
   process.env.PI_BOT_PASSWORD = 'adminPwSecretValue88';
-  process.env.PI_BOT_DESKTOP_PASSWORD = vncPw;
+  process.env.PI_BOT_DESKTOP_PASSWORD = rawVncPw;
   process.env.PI_BOT_DATA = customDataPath;
   process.env.PI_BOT_CUSTOM_TOKEN = 'internal-platform-tok-77';
   process.env.PI_MODELS_PATH = '/tmp/private-models.json';
@@ -381,19 +383,58 @@ test('5. secret_bash：过滤平台私有 env（isPlatformOnlyEnvKey）且脱敏
       );
     }
     assert.equal(envRes.text.includes(vncPw), false, 'VNC 密码不得出现在 env 输出中');
+    assert.equal(envRes.text.includes(vncPw8), false, '截断后的 8 位 VNC 密码不得出现在 env 输出中');
     assert.equal(envRes.text.includes(customDataPath), false, 'PI_BOT_DATA 路径不得出现在 env 输出中');
     assert.match(envRes.text, /^SAFE_USER_TEST_ENV=keep-ordinary-env$/m, '普通 env 应保留');
 
-    // Even if output prints the VNC password directly, redaction needles must scrub it.
-    const echoRes = await dispatchBridgeTool(
+    const vncPwB64 = Buffer.from(vncPw).toString('base64');
+    const vncPw8B64 = Buffer.from(vncPw8).toString('base64');
+
+    // Even if stdout prints the full or DES-truncated 8-char VNC password, redaction needles must scrub both.
+    const stdoutRes = await dispatchBridgeTool(
       deps,
       { botId: h.bot.id, conversationId: h.conv.id, sessionKind: 'dm' },
       'secret_bash',
-      { command: `node -e "console.log('VNC=' + Buffer.from('${Buffer.from(vncPw).toString('base64')}', 'base64').toString())"` },
+      {
+        command: `node -e "console.log('VNC_FULL=' + Buffer.from('${vncPwB64}', 'base64').toString()); console.log('VNC8=' + Buffer.from('${vncPw8B64}', 'base64').toString())"`,
+      },
     );
-    assert.equal(echoRes.isError, undefined, echoRes.text);
-    assert.equal(echoRes.text.includes(vncPw), false, '输出中的 PI_BOT_DESKTOP_PASSWORD 原文必须被脱敏');
-    assert.match(echoRes.text, /VNC=\[REDACTED\]/);
+    assert.equal(stdoutRes.isError, undefined, stdoutRes.text);
+    assert.equal(stdoutRes.text.includes(vncPw), false, 'stdout 中的 PI_BOT_DESKTOP_PASSWORD 原文必须被脱敏');
+    assert.equal(stdoutRes.text.includes(vncPw8), false, 'stdout 中的截断 8 位 VNC 密码必须被脱敏');
+    assert.match(stdoutRes.text, /VNC_FULL=\[REDACTED\]/);
+    assert.match(stdoutRes.text, /VNC8=\[REDACTED\]/);
+
+    // stderr must also scrub both the full and truncated 8-char VNC password.
+    const stderrRes = await dispatchBridgeTool(
+      deps,
+      { botId: h.bot.id, conversationId: h.conv.id, sessionKind: 'dm' },
+      'secret_bash',
+      {
+        command: `node -e "console.error('ERR_FULL=' + Buffer.from('${vncPwB64}', 'base64').toString()); console.error('ERR8=' + Buffer.from('${vncPw8B64}', 'base64').toString())"`,
+      },
+    );
+    assert.equal(stderrRes.isError, undefined, stderrRes.text);
+    assert.equal(stderrRes.text.includes(vncPw), false, 'stderr 中的 PI_BOT_DESKTOP_PASSWORD 原文必须被脱敏');
+    assert.equal(stderrRes.text.includes(vncPw8), false, 'stderr 中的截断 8 位 VNC 密码必须被脱敏');
+    assert.match(stderrRes.text, /ERR_FULL=\[REDACTED\]/);
+    assert.match(stderrRes.text, /ERR8=\[REDACTED\]/);
+
+    // Error exit path must also scrub both the full and truncated 8-char VNC password.
+    const errExitRes = await dispatchBridgeTool(
+      deps,
+      { botId: h.bot.id, conversationId: h.conv.id, sessionKind: 'dm' },
+      'secret_bash',
+      {
+        command: `node -e "console.error('FAIL_FULL=' + Buffer.from('${vncPwB64}', 'base64').toString()); console.error('FAIL8=' + Buffer.from('${vncPw8B64}', 'base64').toString()); process.exit(1)"`,
+      },
+    );
+    assert.equal(errExitRes.isError, true, errExitRes.text);
+    assert.equal(errExitRes.text.includes(vncPw), false, '报错路径中的 PI_BOT_DESKTOP_PASSWORD 原文必须被脱敏');
+    assert.equal(errExitRes.text.includes(vncPw8), false, '报错路径中的截断 8 位 VNC 密码必须被脱敏');
+    assert.match(errExitRes.text, /FAIL_FULL=\[REDACTED\]/);
+    assert.match(errExitRes.text, /FAIL8=\[REDACTED\]/);
+    assert.match(errExitRes.text, /Command exited with code 1/);
   } finally {
     for (const [k, v] of saved.entries()) {
       if (v === undefined) delete process.env[k];
