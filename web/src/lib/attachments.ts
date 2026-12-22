@@ -396,6 +396,38 @@ export interface DropExtractionResult {
   hasFileTransfer: boolean;
 }
 
+function attachmentFileKey(file: File): string {
+  return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
+}
+
+/** Merge pasted files from `clipboardData.items` and `clipboardData.files` without dropping items-only entries. */
+export function extractPastedFiles(data: MinimalDataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  const files: File[] = [];
+  const seenCounts = new Map<string, number>();
+  const items = data.items ? Array.from(data.items) : [];
+  for (const item of items) {
+    if (item.kind !== 'file') continue;
+    const file = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+    if (file) {
+      files.push(file);
+      const key = attachmentFileKey(file);
+      seenCounts.set(key, (seenCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const dtFiles = data.files ? Array.from(data.files) : [];
+  for (const file of dtFiles) {
+    const key = attachmentFileKey(file);
+    const seen = seenCounts.get(key) ?? 0;
+    if (seen > 0) {
+      seenCounts.set(key, seen - 1);
+      continue;
+    }
+    files.push(file);
+  }
+  return files;
+}
+
 export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | undefined): DropExtractionResult {
   const hasTransfer = hasFileDataTransfer(dataTransfer);
   if (!dataTransfer) return { files: [], directories: [], hasFileTransfer: false };
@@ -414,8 +446,35 @@ export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | u
       if (file) files.push(file);
     }
   }
-  if (files.length === 0 && directories.length === 0 && dataTransfer.files?.length) {
-    files.push(...Array.from(dataTransfer.files));
+  const dtFiles = dataTransfer.files ? Array.from(dataTransfer.files) : [];
+  if (directories.length === 0 && dtFiles.length > files.length) {
+    return { files: dtFiles, directories, hasFileTransfer: hasTransfer };
+  }
+  if (directories.length > 0 && dtFiles.length > files.length + directories.length) {
+    const fileKey = (f: File) => `${f.name}\u0000${f.size}\u0000${f.lastModified}`;
+    const seenFiles = new Map<string, number>();
+    for (const f of files) {
+      const key = fileKey(f);
+      seenFiles.set(key, (seenFiles.get(key) ?? 0) + 1);
+    }
+    const dirCounts = new Map<string, number>();
+    for (const dirName of directories) {
+      if (dirName) dirCounts.set(dirName, (dirCounts.get(dirName) ?? 0) + 1);
+    }
+    for (const candidate of dtFiles) {
+      const dirRemaining = dirCounts.get(candidate.name) ?? 0;
+      if (dirRemaining > 0 && (candidate.size === 0 || !candidate.type)) {
+        dirCounts.set(candidate.name, dirRemaining - 1);
+        continue;
+      }
+      const key = fileKey(candidate);
+      const seenRemaining = seenFiles.get(key) ?? 0;
+      if (seenRemaining > 0) {
+        seenFiles.set(key, seenRemaining - 1);
+        continue;
+      }
+      files.push(candidate);
+    }
   }
   return { files, directories, hasFileTransfer: hasTransfer };
 }

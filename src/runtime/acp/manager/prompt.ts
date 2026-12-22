@@ -24,10 +24,12 @@ import {
   extractAcpUsageUpdateTokenUsage,
   extractToolUpdateOutput,
   isAuthRequiredError,
+  isPerTurnPromptUsageInit,
   mapAuthMethods,
   parseConfigOptions,
   resolveThinkingValue,
   selectPermissionOutcome,
+  supportsSteering,
   type AcpTimeoutPartialProgress,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
@@ -301,7 +303,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         initialThinkingLevel: parsed.currentThinkingLevel,
         appliedModel: parsed.currentModel,
         appliedThinkingLevel: parsed.currentThinkingLevel,
-        supportsCloseSession,
+        supportsCloseSession, supportsSteering: supportsSteering(spawned.init),
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
@@ -696,6 +698,7 @@ export async function executePromptTurn(
       }
 
       input.onActivity?.();
+      entry.activeTurnInFlight = true;
       const response = await entry.connection.agent.request(
         AGENT_METHODS.session_prompt,
         {
@@ -713,16 +716,16 @@ export async function executePromptTurn(
         : aggregateAcpTurnTokenUsage(streamUsageByMessage.values());
       const tokenUsage = promptTokenUsage ?? streamTokenUsage;
       const tokenUsageSource: AcpTokenUsageSource | undefined = promptTokenUsage
-        ? 'prompt_response'
-        : streamTokenUsage
-          ? 'usage_update'
-          : undefined;
+        ? (isPerTurnPromptUsageInit(entry.init) ? 'prompt_response_turn' : 'prompt_response')
+        : streamTokenUsage ? 'usage_update' : undefined;
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
+      const resolvedThinking = entry.appliedThinkingLevel ?? requestedThinking;
       return {
         sessionId: entry.sessionId,
         text: textChunks.join(''),
         ...(thinking ? { thinking } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
         stopReason: response.stopReason,
         toolCalls,
         ...(lastUsage ? { usage: lastUsage } : {}),
@@ -730,66 +733,41 @@ export async function executePromptTurn(
         ...(tokenUsageSource ? { tokenUsageSource } : {}),
       };
     } catch (error) {
+      await this.pool.evictWarmSession(entry.key);
+      const partialOf = (reason: 'wall_clock' | 'idle' | 'cancelled' | 'auth_required' | 'runtime') => ({
+        sessionId: entry.sessionId,
+        reason,
+        resumable: Boolean(entry.init.agentCapabilities?.loadSession),
+        text: textChunks.join(''),
+        toolCalls: [...toolCalls],
+      });
       const timedOutReason = watchdog.reason();
       if (timedOutReason) {
-        await this.pool.evictWarmSession(entry.key);
         const message =
           timedOutReason === 'wall_clock'
             ? `ACP 智能体 "${input.agentId}" 单轮总耗时超过上限（${formatTimeoutDuration(maxWallClockMs ?? 0)}），已强制中止`
             : `ACP 智能体 "${input.agentId}" 连续 ${formatTimeoutDuration(effectiveIdleTimeoutMs ?? 0)}无响应，已超时中止`;
-        throw new AcpClientError('timeout', message, {
-          cause: error,
-          partial: {
-            sessionId: entry.sessionId,
-            reason: timedOutReason,
-            resumable: Boolean(entry.init.agentCapabilities?.loadSession),
-            text: textChunks.join(''),
-            toolCalls: [...toolCalls],
-          },
-        });
+        throw new AcpClientError('timeout', message, { cause: error, partial: partialOf(timedOutReason) });
       }
       if (input.signal?.aborted) {
-        await this.pool.evictWarmSession(entry.key);
         throw new AcpClientError('cancelled', `ACP 智能体 "${input.agentId}" 执行已取消`, {
           cause: error,
-          partial: {
-            sessionId: entry.sessionId,
-            reason: 'cancelled',
-            resumable: Boolean(entry.init.agentCapabilities?.loadSession),
-            text: textChunks.join(''),
-            toolCalls: [...toolCalls],
-          },
+          partial: partialOf('cancelled'),
         });
       }
       if (isAuthRequiredError(error)) {
-        await this.pool.evictWarmSession(entry.key);
         throw new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE, {
           cause: error,
-          partial: {
-            sessionId: entry.sessionId,
-            reason: 'auth_required',
-            resumable: Boolean(entry.init.agentCapabilities?.loadSession),
-            text: textChunks.join(''),
-            toolCalls: [...toolCalls],
-          },
+          partial: partialOf('auth_required'),
         });
       }
-      await this.pool.evictWarmSession(entry.key);
-      throw new AcpClientError('runtime', errorMessageOf(error), {
-        cause: error,
-        partial: {
-          sessionId: entry.sessionId,
-          reason: 'runtime',
-          resumable: Boolean(entry.init.agentCapabilities?.loadSession),
-          text: textChunks.join(''),
-          toolCalls: [...toolCalls],
-        },
-      });
+      throw new AcpClientError('runtime', errorMessageOf(error), { cause: error, partial: partialOf('runtime') });
     } finally {
       watchdog.dispose();
       unbindActivity?.();
       input.signal?.removeEventListener('abort', onExternalAbort);
       watchdog.signal.removeEventListener('abort', onTimeoutAbort);
+      entry.activeTurnInFlight = false;
       entry.activeListener = undefined;
       entry.activeActivity = undefined;
       entry.activePermissionHandler = undefined;

@@ -78,6 +78,7 @@ export interface AcpAgentStatus {
   authMethods: AcpAuthMethodView[];
   supportsLogout: boolean;
   supportsLoadSession: boolean;
+  supportsSteering?: boolean;
   supportsUsage?: boolean;
   models: AcpOptionChoiceView[];
   thinkingLevels: AcpOptionChoiceView[];

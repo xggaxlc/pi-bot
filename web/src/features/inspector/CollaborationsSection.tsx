@@ -62,6 +62,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
   const collabMeta = useSlice((state) => (activeBotId ? state.board.collaborationMetaByBotId[activeBotId] : undefined));
   const tasksError = useSlice((state) => state.board.tasksError);
   const storeModels = useSlice((state) => state.session.models);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
   const catalogModels = availableModels ?? storeModels;
   const fetchedBotIdsRef = useRef<Set<string>>(new Set());
 
@@ -193,7 +194,7 @@ export const CollaborationsSection: React.FC<CollaborationsSectionProps> = ({
     const fromIsExternal = isExternalMcpSourceId(task.fromBotId);
     const fromBot = fromIsExternal ? undefined : allBots.find((b) => b.id === task.fromBotId);
     const toBot = allBots.find((b) => b.id === task.toBotId);
-    const modelLabel = resolveWorkModelLabel(task.model, catalogModels);
+    const modelLabel = resolveWorkModelLabel(task.model, catalogModels, acpAgents);
     const contextView = formatWorkContext(
       task.contextTokens,
       resolveWorkContextWindow(task.model, task.contextWindow, catalogModels),

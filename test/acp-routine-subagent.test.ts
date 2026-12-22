@@ -97,7 +97,7 @@ async function createAcpBot(name: string, agentId: string): Promise<string> {
   return res.data.id as string;
 }
 
-test('1. ACP Bot spawn_subagent（零原生模型、D260 隔离、模型覆写拒绝、subagent-done 回执唤醒主对话）', async () => {
+test('1. ACP Bot spawn_subagent（记录 ACP 模型且不借用原生模型、D260 隔离、模型覆写拒绝、subagent-done 回执唤醒主对话）', async () => {
   await setupFakeAgent('fake-sub-1');
   const botId = await createAcpBot('ACP-分身主控', 'fake-sub-1');
   const dm = await platform.ensureDmThread(botId);
@@ -142,8 +142,17 @@ test('1. ACP Bot spawn_subagent（零原生模型、D260 隔离、模型覆写�
     return row && row.status === 'completed' ? row : false;
   }, 'subagent completed');
 
-  assert.equal(subRow.model, undefined, 'ACP 分身不应借用原生模型');
-  assert.equal(subRow.thinkingLevel, undefined);
+  assert.deepEqual(
+    subRow.model,
+    { provider: 'acp:fake-sub-1', modelId: 'gemini-4-neon' },
+    'ACP 分身应记录 acp:<agentId> 模型，不借用原生模型',
+  );
+  assert.ok(subRow.model?.provider.startsWith('acp:'), 'ACP 分身 provider 必须落在 acp: 命名空间');
+  assert.equal(
+    subRow.thinkingLevel,
+    undefined,
+    '未配置 acpThinkingLevel / defaultThinkingLevel 时不填 thinkingLevel',
+  );
   assert.ok(subRow.subagentConversationId);
   assert.match(subRow.result, /SUBAGENT_FINAL_RESULT_99/);
   assert.match(subRow.result, /私有分身执行会话/);

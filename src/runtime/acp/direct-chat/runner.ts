@@ -44,6 +44,7 @@ import {
   hasActiveRun as hasActiveRunImpl,
   hasQueueItem as hasQueueItemImpl,
   queuedUserMessageCount as queuedUserMessageCountImpl,
+  trySteerActiveTurn as trySteerActiveTurnImpl,
   steerQueueItem as steerQueueItemImpl,
   beginEditQueueItem as beginEditQueueItemImpl,
   reinsertEditedMessage as reinsertEditedMessageImpl,
@@ -56,6 +57,7 @@ import {
 import {
   sendMessage as sendMessageImpl,
   enqueueSystemInput as enqueueSystemInputImpl,
+  deliverSystemInput as deliverSystemInputImpl,
   runWorkerTurn as runWorkerTurnImpl,
   resolveTurnWaiters as resolveTurnWaitersImpl,
   drainLoop as drainLoopImpl,
@@ -132,9 +134,17 @@ export class AcpDirectChatRunner {
     return queuedUserMessageCountImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId);
   }
 
-  /** ACP v1 cannot inject prompts mid-turn; queued ACP messages cannot switch into steer mode. */
-  steerQueueItem(_conversationId: string, _submissionId: string): boolean {
-    return steerQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, _conversationId, _submissionId);
+  private async trySteerActiveTurn(
+    conversationId: string,
+    run: ActiveDirectConversation,
+    item: PendingDirectMessage,
+  ): Promise<boolean> {
+    return trySteerActiveTurnImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, run, item);
+  }
+
+  /** Inject queued item via `_session/steering` when supported and a turn is active; otherwise return `false`. */
+  async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
+    return steerQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId);
   }
 
   async beginEditQueueItem(conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
@@ -192,6 +202,12 @@ export class AcpDirectChatRunner {
 
   enqueueSystemInput(input: AcpSystemInput): { conversationId: string; submissionId: string } {
     return enqueueSystemInputImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+  }
+
+  async deliverSystemInput(
+    input: AcpSystemInput,
+  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' }> {
+    return deliverSystemInputImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
   }
 
   async runWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {

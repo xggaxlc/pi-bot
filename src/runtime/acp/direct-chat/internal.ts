@@ -54,7 +54,13 @@ export interface AcpDirectChatRunnerInternal {
 
   queuedUserMessageCount(conversationId: string): number;
 
-  steerQueueItem(_conversationId: string, _submissionId: string): boolean;
+  trySteerActiveTurn(
+    conversationId: string,
+    run: ActiveDirectConversation,
+    item: PendingDirectMessage,
+  ): Promise<boolean>;
+
+  steerQueueItem(conversationId: string, submissionId: string): Promise<boolean>;
 
   beginEditQueueItem(conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult>;
 
@@ -94,6 +100,10 @@ export interface AcpDirectChatRunnerInternal {
   ): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }>;
 
   enqueueSystemInput(input: AcpSystemInput): { conversationId: string; submissionId: string };
+
+  deliverSystemInput(
+    input: AcpSystemInput,
+  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' }>;
 
   runWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome>;
 

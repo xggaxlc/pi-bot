@@ -10,6 +10,8 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
+import { listAcpAgentsStatus } from './acp-manager.js';
+import { resolveAcpBotModelAndThinking } from './acp/protocol-options.js';
 import type { ModelManager } from './models.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
@@ -108,13 +110,14 @@ function resolveConfiguredSubagentModel(
 }
 
 /** 解析本轮分身记录到台账上的模型/思考等级，以及（若有覆写）传给执行会话的值。 */
-function resolveSubagentModelAndThinking(params: {
+export function resolveSubagentModelAndThinking(params: {
   models: ModelManager | undefined;
-  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string };
+  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string; acpModel?: string; acpThinkingLevel?: string };
   rawModel?: string;
   rawThinking?: string;
   inheritedModel?: ModelRef;
   inheritedThinking?: ThinkingLevel;
+  customAcpPath?: string;
 }):
   | {
       ok: true;
@@ -125,7 +128,7 @@ function resolveSubagentModelAndThinking(params: {
       sessionThinkingLevel?: ThinkingLevel;
     }
   | { ok: false; message: string } {
-  const { models, bot, rawModel, rawThinking, inheritedModel, inheritedThinking } = params;
+  const { models, bot, rawModel, rawThinking, inheritedModel, inheritedThinking, customAcpPath } = params;
   if (bot.acpAgentId?.trim()) {
     if ((rawModel ?? '').trim() || (rawThinking ?? '').trim()) {
       return {
@@ -134,7 +137,14 @@ function resolveSubagentModelAndThinking(params: {
           '外部 ACP 智能体的分身默认继承当前 Bot 的 ACP 模型与思考等级，暂不支持在 spawn_subagent 中覆写 model 或 thinkingLevel。',
       };
     }
-    return { ok: true };
+    const agentId = bot.acpAgentId.trim();
+    const acpStatus = listAcpAgentsStatus(customAcpPath).find((a) => a.id === agentId);
+    const resolved = resolveAcpBotModelAndThinking(bot, acpStatus);
+    return {
+      ok: true,
+      model: resolved.model,
+      ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
+    };
   }
   const thinkingParsed = parseRequestedThinkingLevel(rawThinking);
   if (!thinkingParsed.ok) return thinkingParsed;
@@ -316,7 +326,7 @@ export async function steerSubagentRun(input: {
     if (!input.acp.hasActiveRun(input.acp.conversationId)) {
       return idleRefusal();
     }
-    await input.acp.deliver({
+    const delivery = await input.acp.deliver({
       conversation: input.conversation,
       conversationId: input.acp.conversationId,
       bot: input.acp.bot,
@@ -327,13 +337,16 @@ export async function steerSubagentRun(input: {
       origin: isUser ? 'user' : 'bot',
       deferredEntry: { ...entry, requestId },
     });
-    const label = requestedMode === 'interrupt' ? 'interrupt' : 'followUp';
+    const steered = requestedMode === 'steer' && delivery === 'steered';
+    const label = requestedMode === 'interrupt' ? 'interrupt' : steered ? 'steer' : 'followUp';
     const when =
       requestedMode === 'interrupt'
         ? '已打断它当前这一轮，立即处理。'
-        : requestedMode === 'steer'
-          ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
-          : '它会在这一轮结束后被处理。';
+        : steered
+          ? '已实时注入当前执行轮，无需打断重来。'
+          : requestedMode === 'steer'
+            ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
+            : '它会在这一轮结束后被处理。';
     if (isUser) {
       return {
         ok: true,

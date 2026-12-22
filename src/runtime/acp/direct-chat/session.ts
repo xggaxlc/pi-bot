@@ -76,6 +76,7 @@ export async function abort(this: AcpDirectChatRunnerInternal, conversationId: s
     if (!run) return;
     if (options?.clearQueue) {
       // Swarm 成员中止：队列里残留的唤醒（尚未开跑）同步摘掉并结算 cancelled，不再继续执行。
+      run.clearQueueRequested = true;
       dropQueuedItemsAsCancelled(run);
       this.projector.emitNow(conversationId, run);
     }

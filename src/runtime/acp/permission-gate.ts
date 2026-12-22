@@ -21,6 +21,7 @@ import {
 } from './protocol-options.js';
 import {
   extractTrustedPlatformToolName,
+  hasSuspiciousMcpWrapperPayload,
   isCallMcpToolWrapper,
   isPlatformMcpServerName,
   mapAcpToolKindToRegisteredName,
@@ -172,6 +173,8 @@ function collectSecretsCheckCandidates(
 
 const MEMORY_FILES_COMMANDS = new Set(['view', 'create', 'str_replace', 'insert', 'delete', 'rename']);
 const VALID_EXTERNAL_MCP_SERVER_RE = /^[a-zA-Z0-9._-]+$/;
+const DIRECT_EXTERNAL_MCP_RE = /^mcp__([a-zA-Z0-9._-]+)__([a-zA-Z0-9._-]+)$/;
+const PLATFORM_SPOOF_SERVER_RE = /pibot[-_]platform/i;
 const NESTED_ARGS_KEYS = ['Arguments', 'arguments', 'args'] as const;
 const TOOL_KIND_SEVERITY: Readonly<Record<string, number>> = {
   execute: 4,
@@ -476,9 +479,25 @@ function mapAcpPermissionToolCall(
     ((inferredKind === 'execute' && (!rawKind || rawKind === 'other' || rawKind === 'execute')) ||
       (!rawName && !inferredKind && rawKind === 'execute'));
 
+  const directMcpName = rawName || titleHint || '';
+  const directMcpMatch = DIRECT_EXTERNAL_MCP_RE.exec(directMcpName);
+  const hasWrapperPayload = hasSuspiciousMcpWrapperPayload(rawInput);
+  const hasSpoofedTitle = Boolean(
+    title && (isCallMcpToolWrapper(undefined, title) || Boolean(extractTrustedPlatformToolName(title))),
+  );
+  const isCleanDirectExternalMcp =
+    !isTrustedOrWrapper &&
+    !unwrappedDeferred &&
+    !hasWrapperShellAnomaly &&
+    !hasNonPlatformShellSignal &&
+    !hasShellAnomaly &&
+    Boolean(directMcpMatch && !PLATFORM_SPOOF_SERVER_RE.test(directMcpMatch[1]!)) &&
+    !hasSpoofedTitle &&
+    !hasWrapperPayload;
+
   let evalTool = 'bash';
   let evalArgs: Record<string, unknown> = { command: evalCommand || safeFallbackCommand };
-  let forceAsk = true;
+  let forceAsk = !isCleanDirectExternalMcp;
   let displayTool = unwrappedMcp
     ? mapAcpToolKindToRegisteredName(undefined, rawName, titleHint, rawInput)
     : directPlatformTool ?? (rawName || kind || 'acp_tool');
@@ -504,6 +523,12 @@ function mapAcpPermissionToolCall(
     evalArgs = { command: evalCommand || (rawName ? rawName : 'acp-execute') };
     displayTool = 'bash';
     forceAsk = !isCleanNativeExecute;
+  } else if (isCleanDirectExternalMcp) {
+    // 非平台直连 MCP 工具（如 mcp__chrome-devtools__list_pages）：无包装/无 shell 信号/无仿冒时交由 evaluateCall 按策略裁决，
+    // 不再无条件 forceAsk 绕过 open / shell: allow。
+    evalTool = 'bash';
+    evalArgs = { command: directMcpName };
+    forceAsk = false;
   } else if (kind === 'fetch') {
     evalTool = 'web_fetch';
     evalArgs = { url: url || title };

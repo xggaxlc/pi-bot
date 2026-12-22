@@ -93,6 +93,8 @@ export interface WarmSessionEntry {
   appliedModel?: string;
   appliedThinkingLevel?: string;
   supportsCloseSession: boolean;
+  supportsSteering?: boolean;
+  activeTurnInFlight?: boolean;
   pendingSystemPromptFallback?: string;
   lastUsedAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;

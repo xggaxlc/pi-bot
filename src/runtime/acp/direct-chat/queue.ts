@@ -58,7 +58,84 @@ export function queuedUserMessageCount(this: AcpDirectChatRunnerInternal, conver
     );
   }
 
-export function steerQueueItem(this: AcpDirectChatRunnerInternal, _conversationId: string, _submissionId: string): boolean {
+export async function trySteerActiveTurn(
+    this: AcpDirectChatRunnerInternal,
+    conversationId: string,
+    run: ActiveDirectConversation,
+    item: PendingDirectMessage,
+  ): Promise<boolean> {
+    if (
+      !run.activeSessionId ||
+      !run.activeAgentId ||
+      run.cancelRequested ||
+      run.currentAbort?.signal.aborted
+    ) {
+      return false;
+    }
+    const turnAbort = run.currentAbort;
+    const steered = await this.manager.steerSession({
+      agentId: run.activeAgentId,
+      sessionId: run.activeSessionId,
+      sessionScope: conversationId,
+      prompt: item.modelPrompt,
+      ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
+      ...(turnAbort ? { signal: turnAbort.signal } : {}),
+    });
+    if (!steered) return false;
+    if (
+      run.cancelRequested ||
+      turnAbort?.signal.aborted ||
+      this.runs.get(conversationId) !== run
+    ) {
+      return false;
+    }
+    try {
+      await this.writeDeferredEntry(run, item);
+    } catch (error) {
+      log.warn(`writing steered ACP entry for ${conversationId} failed:`, error);
+    }
+    settleTurnItem(item, { ok: true, text: '' });
+    this.projector.emitNow(conversationId, run);
+    return true;
+  }
+
+export async function steerQueueItem(this: AcpDirectChatRunnerInternal, conversationId: string, submissionId: string): Promise<boolean> {
+    const run = this.runs.get(conversationId);
+    if (
+      !run ||
+      !run.activeSessionId ||
+      !run.activeAgentId ||
+      run.cancelRequested ||
+      run.currentAbort?.signal.aborted
+    ) {
+      return false;
+    }
+    const idx = run.queue.findIndex((item) => item.id === submissionId);
+    if (idx < 0) return false;
+    const [target] = run.queue.splice(idx, 1);
+    this.projector.emitNow(conversationId, run);
+    const steered = await this.trySteerActiveTurn(conversationId, run, target!);
+    if (steered) return true;
+    if (this.runs.get(conversationId) === run) {
+      const restoreAt = Math.min(idx, run.queue.length);
+      run.queue.splice(restoreAt, 0, target!);
+      this.projector.emitNow(conversationId, run);
+    } else if (run.clearQueueRequested) {
+      settleTurnItem(target!, { ok: false, text: '', cancelled: true });
+    } else {
+      const bot = this.deps.store.getBot(run.botId);
+      if (bot) {
+        this.enqueueTurn(
+          run.conversation,
+          conversationId,
+          bot,
+          target!,
+          'followUp',
+          run.sessionKind,
+          run.taskId,
+        );
+      }
+    }
     return false;
   }
 

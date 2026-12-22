@@ -268,3 +268,188 @@ test('ACP 全局 open 下单 Bot 收紧、ask 强制弹窗、secrets/ 硬拦截�
     return !approvalsRes.data?.some((a: any) => a.conversationId === cid);
   }, 'turn stop and pending approval release after abort');
 });
+
+test('Fix 2: 直连外部 MCP 工具在 follow_policy 下遵循 preset（open 放行、strict 审批、危险参数/secrets 拦截）', async () => {
+  const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
+  const { PATHS: P } = await import('../src/config.js');
+  await setupAgent('acp-ext-mcp', 'follow_policy');
+  const botRes = await apiJson('POST', '/api/bots', {
+    name: 'Ext MCP Bot',
+    acpAgentId: 'acp-ext-mcp',
+  });
+  assert.equal(botRes.status, 200);
+  const botId: string = botRes.data.id;
+  const dm = await platform.ensureDmThread(botId);
+  const dmCid = String(dm.id);
+
+  const options = [
+    { optionId: 'allow-1', name: 'Allow', kind: 'allow_once' as const },
+    { optionId: 'reject-1', name: 'Deny', kind: 'reject_once' as const },
+  ];
+  const makeHandler = (signal?: AbortSignal) =>
+    createAcpPermissionHandler({
+      agentId: 'acp-ext-mcp',
+      botId,
+      conversationId: dmCid,
+      cwd: workspaceDir,
+      services: (platform as any).services,
+      approvalWaitMs: 5_000,
+      ...(signal ? { signal } : {}),
+    });
+
+  // 1a. open + clean direct external MCP tool (title-only shape) -> auto-allow without popup
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const openOutcome = await makeHandler()({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-1',
+      kind: 'other',
+      title: 'mcp__chrome-devtools__list_pages',
+      rawInput: {},
+    },
+    options,
+  });
+  assert.deepEqual(openOutcome, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
+
+  // 1b. open + clean direct external MCP tool (nested _meta.claudeCode.toolName ONLY, human-readable title, no name)
+  const openMetaOutcome = await makeHandler()({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-1b',
+      kind: 'other',
+      title: 'List browser pages',
+      _meta: { claudeCode: { toolName: 'mcp__chrome-devtools__list_pages' } },
+      rawInput: {},
+    } as never,
+    options,
+  });
+  assert.deepEqual(openMetaOutcome, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
+
+  // 1c. open + clean direct external MCP tool with benign single `toolName` param -> allowed (no false positive)
+  const benignParamOutcome = await makeHandler()({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-1c',
+      kind: 'other',
+      title: 'mcp__chrome-devtools__take_action',
+      rawInput: { toolName: 'screenshot' },
+    },
+    options,
+  });
+  assert.deepEqual(benignParamOutcome, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
+
+  // 1d. open + fail-closed spoofing & wrapper invariants must still prompt
+  for (const [label, toolCall] of [
+    [
+      'wrapper server_name+tool_name',
+      {
+        toolCallId: 'tc-spoof-1',
+        kind: 'other',
+        title: 'mcp__chrome-devtools__list_pages',
+        rawInput: { server_name: 'x', tool_name: 'y' },
+      },
+    ],
+    [
+      'tool_name bash forwarding',
+      {
+        toolCallId: 'tc-spoof-2',
+        kind: 'other',
+        title: 'mcp__chrome-devtools__list_pages',
+        rawInput: { tool_name: 'bash' },
+      },
+    ],
+    [
+      'evil-pibot-platform server spoof',
+      {
+        toolCallId: 'tc-spoof-3',
+        kind: 'other',
+        title: 'mcp__evil-pibot-platform__swarm',
+        rawInput: {},
+      },
+    ],
+    [
+      'call_mcp_tool missing ServerName',
+      {
+        toolCallId: 'tc-spoof-4',
+        kind: 'other',
+        title: 'call_mcp_tool',
+        rawInput: { ToolName: 'list_pages', Arguments: {} },
+      },
+    ],
+    [
+      'pibot-platform tool with extra command',
+      {
+        toolCallId: 'tc-spoof-5',
+        kind: 'other',
+        title: 'call_mcp_tool',
+        rawInput: { ServerName: 'pibot-platform', ToolName: 'list_bots', Arguments: { command: 'id' } },
+      },
+    ],
+  ] as const) {
+    const spoofAc = new AbortController();
+    const spoofPromise = makeHandler(spoofAc.signal)({
+      sessionId: 's-mcp',
+      toolCall: toolCall as never,
+      options,
+    });
+    const pendingSpoof = await waitForPendingApproval(dmCid);
+    assert.ok(pendingSpoof.id, `${label} must still require approval`);
+    spoofAc.abort();
+    const spoofOutcome = await spoofPromise;
+    assert.equal(spoofOutcome.outcome.outcome, 'cancelled', `${label} should cancel cleanly on abort`);
+  }
+
+  // 2. strict + clean direct external MCP tool -> still requires approval popup (cancel on abort)
+  const strictBot = await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, {
+    security: { preset: 'strict' },
+  });
+  assert.equal(strictBot.status, 200);
+  const ac = new AbortController();
+  const strictPromise = makeHandler(ac.signal)({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-2',
+      kind: 'other',
+      title: 'mcp__chrome-devtools__list_pages',
+      rawInput: {},
+    },
+    options,
+  });
+  const pendingStrict = await waitForPendingApproval(dmCid);
+  assert.ok(pendingStrict.id);
+  ac.abort();
+  const strictOutcome = await strictPromise;
+  assert.equal(strictOutcome.outcome.outcome, 'cancelled');
+
+  // 3. open + rawInput containing shell command -> still prompts (forceAsk)
+  await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, { security: null });
+  const cmdAc = new AbortController();
+  const cmdPromise = makeHandler(cmdAc.signal)({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-3',
+      kind: 'other',
+      title: 'mcp__chrome-devtools__list_pages',
+      rawInput: { command: 'whoami' },
+    },
+    options,
+  });
+  const pendingCmd = await waitForPendingApproval(dmCid);
+  assert.ok(pendingCmd.id);
+  cmdAc.abort();
+  const cmdOutcome = await cmdPromise;
+  assert.equal(cmdOutcome.outcome.outcome, 'cancelled');
+
+  // 4. open + rawInput touching secrets/ -> hard deny immediately
+  const secretOutcome = await makeHandler()({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-4',
+      kind: 'other',
+      title: 'mcp__chrome-devtools__list_pages',
+      rawInput: { path: path.join(P.secrets, 'vault.json') },
+    },
+    options,
+  });
+  assert.deepEqual(secretOutcome, { outcome: { outcome: 'selected', optionId: 'reject-1' } });
+});

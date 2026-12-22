@@ -258,6 +258,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const activeReadMark = useSlice((state) => (activeBot?.id ? state.unread.marks[activeBot.id] : undefined));
   const activeBotUnreadCount = useSlice((state) => (activeBot?.id ? (state.unread.byBotId[activeBot.id] ?? 0) : 0));
   const extensions = useSlice((state) => state.session.extensions);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
+  const canSteerQueue = !activeBot?.acpAgentId || acpAgents.some((a) => a.id === activeBot.acpAgentId && a.supportsSteering === true);
 
   const markdownRuntime = useMarkdownRuntimeState();
   const scroll = useChatScrollFollow({
@@ -830,7 +832,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   expanded={ctrl.queueExpanded}
                   onExpandedChange={ctrl.setQueueExpanded}
                   allBots={allBots}
-                  onSteerQueue={activeBot?.acpAgentId ? undefined : onSteerQueue}
+                  onSteerQueue={canSteerQueue ? onSteerQueue : undefined}
                   onInterruptQueue={onInterruptQueue}
                   onCancelQueue={onCancelQueue}
                   onStartEditQueue={onBeginEditQueue ? handleStartEditQueue : undefined}

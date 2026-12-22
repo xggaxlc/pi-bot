@@ -55,6 +55,8 @@ const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   request_user_input: 'acp_ask',
   invoke_subagent: 'acp_subagent',
   delegate_subagent: 'acp_subagent',
+  task: 'acp_subagent',
+  agent: 'acp_subagent',
   // 常见读写与检索工具
   list_dir: 'list_dir',
   list_directory: 'list_dir',
@@ -211,6 +213,26 @@ export function unwrapMcpToolCallInput(
   };
 }
 
+/**
+ * Detect whether a direct external MCP call's `rawInput` looks like a disguised MCP wrapper payload
+ * (e.g. `call_mcp_tool` shape, platform server spoofing, or `bash` forwarding) without falsely
+ * flagging ordinary business parameters that happen to contain a single benign `toolName` key.
+ */
+export function hasSuspiciousMcpWrapperPayload(rawInput: Record<string, unknown> | undefined): boolean {
+  if (!rawInput) return false;
+  const toolVal = pickNonEmptyString(rawInput, ['ToolName', 'toolName', 'tool_name', 'tool']);
+  const serverVal = pickNonEmptyString(rawInput, ['ServerName', 'serverName', 'server_name', 'server']);
+  const rawArgs = rawInput.Arguments ?? rawInput.arguments ?? rawInput.args;
+  const hasArgsObj = Boolean(rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs));
+  if (serverVal && toolVal) return true;
+  if (toolVal && hasArgsObj) return true;
+  if (serverVal && /pibot[-_]platform/i.test(serverVal)) return true;
+  if (toolVal && (Boolean(extractTrustedPlatformToolName(toolVal)) || toolVal.toLowerCase() === 'bash')) {
+    return true;
+  }
+  return false;
+}
+
 function normalizeMcpSegment(value: string): string {
   return value.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
 }
@@ -292,6 +314,13 @@ function mapResolvedAcpToolKindToRegisteredName(
     case 'fetch':
       return 'web_fetch';
     case 'think':
+      if (
+        isPlainObject(rawInput) &&
+        typeof rawInput.subagent_type === 'string' &&
+        rawInput.subagent_type.trim()
+      ) {
+        return 'acp_subagent';
+      }
       return 'acp_plan';
     case 'switch_mode':
       return 'acp_switch_mode';

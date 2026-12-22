@@ -4,6 +4,7 @@ import {
   directoryDropError,
   getEmptyDropError,
   extractDroppedFiles,
+  extractPastedFiles,
   FILE_ACCEPT,
   hasFileDataTransfer,
   PASTE_FILE_CHARS,
@@ -323,15 +324,7 @@ export const Composer: React.FC<ComposerProps> = ({
   const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const data = event.clipboardData;
     if (!data) return;
-    const files: File[] = [];
-    for (const item of Array.from(data.items)) {
-      if (item.kind !== 'file') continue;
-      const file = item.getAsFile();
-      if (file) files.push(file);
-    }
-    if (files.length === 0) {
-      for (const file of Array.from(data.files)) files.push(file);
-    }
+    const files = extractPastedFiles(data);
     if (files.length > 0) {
       event.preventDefault();
       onFiles(files);

@@ -9,8 +9,10 @@ import {
   MAX_TOTAL_ATTACHMENTS_BYTES,
   attachmentError,
   classifyAttachmentWithReadCheck,
+  classifyFile,
   directoryDropError,
   emptyFileError,
+  isSyncRejectedAttachment,
   materializeReadableFile,
   probeFileReadable,
   totalAttachmentBytesError,
@@ -103,7 +105,38 @@ export async function prepareAttachments(
 
   let shrink = options.shrinkImage;
 
-  for (const original of files) {
+  // 并行预先把候选文件读入内存快照：macOS 拖拽来源的 File 句柄可能在首个图片 await 压缩期间失效，
+  // 提前并发读取可避免后续图片（含 8MB-20MB）或无扩展名文本在排队等待前一张压缩完时变成 NotReadableError。
+  const MAX_PREFETCH_TOTAL_BYTES = 64 * 1024 * 1024;
+  const remainingSlots = Math.max(0, maxAttachments - existingFiles.length);
+  const prefetchedMaterialized = new Map<number, Awaited<ReturnType<typeof materializeReadableFile>>>();
+  const prefetchTasks: Array<Promise<void>> = [];
+  let candidateSlots = 0;
+  let prefetchedBytes = 0;
+  for (let i = 0; i < files.length && candidateSlots < remainingSlots; i += 1) {
+    const f = files[i];
+    if (!f || isSyncRejectedAttachment(f)) continue;
+    const syncKind = classifyFile(f);
+    const limit = syncKind === 'image' ? Math.max(maxMaterializeBytes, MAX_IMAGE_INPUT_BYTES) : maxMaterializeBytes;
+    if (f.size <= limit && prefetchedBytes + f.size <= MAX_PREFETCH_TOTAL_BYTES) {
+      const idx = i;
+      prefetchedBytes += f.size;
+      prefetchTasks.push(
+        materializeReadableFile(f, limit).then((res) => {
+          prefetchedMaterialized.set(idx, res);
+        }),
+      );
+    }
+    candidateSlots += 1;
+  }
+  if (prefetchTasks.length > 0) {
+    await Promise.all(prefetchTasks);
+  }
+
+  for (let fileIdx = 0; fileIdx < files.length; fileIdx += 1) {
+    const original = files[fileIdx]!;
+    const prefetched = prefetchedMaterialized.get(fileIdx);
+    if (prefetched !== undefined) prefetchedMaterialized.delete(fileIdx);
     // 数量上限检查：若待发列表已满，后续文件直接拒绝
     if (totalCount >= maxAttachments) {
       notices.push(t('chat.attach.maxCount', { max: maxAttachments }));
@@ -115,8 +148,13 @@ export async function prepareAttachments(
       notices.push(emptyFileError(original?.name));
       continue;
     }
+    if (prefetched && !prefetched.ok) {
+      notices.push(prefetched.error);
+      continue;
+    }
+    const readableOriginal = prefetched?.ok ? prefetched.file : original;
 
-    const classified = await classifyAttachmentWithReadCheck(original);
+    const classified = await classifyAttachmentWithReadCheck(readableOriginal);
     if (classified.readError) {
       notices.push(classified.readError);
       continue;
@@ -128,7 +166,7 @@ export async function prepareAttachments(
       continue;
     }
 
-    let file = original;
+    let file = readableOriginal;
     let shrunk = false;
     let note: string | undefined;
     /** 这一项的小预览（见 `imageShrink` 的 `PREVIEW_EDGE`）：回填时用它换掉原图 Object URL。 */
@@ -140,7 +178,9 @@ export async function prepareAttachments(
         notices.push(t('chat.attach.imageTooLargeMb', { name: original.name, mb }));
         continue;
       }
-      if (original.size <= maxMaterializeBytes) {
+      if (prefetched?.ok) {
+        file = prefetched.file;
+      } else if (original.size <= maxMaterializeBytes) {
         const mat = await materializeReadableFile(original, maxMaterializeBytes);
         if (!mat.ok) {
           notices.push(mat.error);
@@ -189,6 +229,8 @@ export async function prepareAttachments(
       }
       if (classified.materialized) {
         file = classified.materialized;
+      } else if (prefetched?.ok) {
+        file = prefetched.file;
       } else {
         const mat = await materializeReadableFile(original, maxMaterializeBytes);
         if (!mat.ok) {

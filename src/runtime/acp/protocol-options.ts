@@ -23,6 +23,7 @@ import {
   AcpUsageGroupView,
   AcpUsageView,
 } from '../../contracts/acp.js';
+import { THINKING_LEVELS, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
 import { PIBOT_PLATFORM_MCP_SERVER_NAME } from '../acp-platform-bridge/types.js';
 import type { AcpTurnTokenUsage } from './manager/types.js';
@@ -429,7 +430,29 @@ export function extractAcpToolMetaName(meta: unknown): string | undefined {
       return val.trim();
     }
   }
+  const cc = asPlainObject(rec.claudeCode);
+  if (typeof cc?.toolName === 'string' && cc.toolName.trim()) {
+    return cc.toolName.trim();
+  }
   return undefined;
+}
+
+/** Resolve display model ref and valid thinking level for an ACP bot using probe status fallback. */
+export function resolveAcpBotModelAndThinking(
+  bot: { acpAgentId?: string; acpModel?: string; acpThinkingLevel?: string },
+  acpStatus?: { defaultModel?: string; initialModel?: string; defaultThinkingLevel?: string },
+): { model: ModelRef; thinkingLevel?: ThinkingLevel } {
+  const agentId = bot.acpAgentId?.trim() || 'default';
+  const modelId =
+    bot.acpModel?.trim() || acpStatus?.defaultModel?.trim() || acpStatus?.initialModel?.trim() || 'default';
+  const rawThinking = (bot.acpThinkingLevel?.trim() || acpStatus?.defaultThinkingLevel?.trim() || '').toLowerCase();
+  const thinkingLevel = (THINKING_LEVELS as readonly string[]).includes(rawThinking)
+    ? (rawThinking as ThinkingLevel)
+    : undefined;
+  return {
+    model: { provider: `acp:${agentId}`, modelId },
+    ...(thinkingLevel ? { thinkingLevel } : {}),
+  };
 }
 
 function nonNegTokenInt(value: unknown): number {
@@ -583,8 +606,23 @@ export function extractToolUpdateOutput(update: {
   return undefined;
 }
 
+export const ACP_STEERING_METHOD = '_session/steering';
+
 export function supportsHttpMcp(init: InitializeResponse): boolean {
   return Boolean(init.agentCapabilities?.mcpCapabilities?.http);
+}
+
+/** Detect pre-standard `_session/steering` support advertised by agents such as `claude-agent-acp` / `cc-remote`. */
+export function supportsSteering(init: InitializeResponse): boolean {
+  const rootMeta = asPlainObject(init._meta);
+  if (asPlainObject(rootMeta?.steering)?.supported === true) return true;
+  const capMeta = asPlainObject(init.agentCapabilities?._meta);
+  return asPlainObject(capMeta?.steering)?.supported === true;
+}
+
+/** `claude-agent-acp` / `cc-remote` report per-turn (not session-cumulative) usage in `PromptResponse.usage`. */
+export function isPerTurnPromptUsageInit(init: InitializeResponse): boolean {
+  return /claude-agent-acp/i.test(init.agentInfo?.name ?? '');
 }
 
 export function isAntigravityInit(init: InitializeResponse): boolean {

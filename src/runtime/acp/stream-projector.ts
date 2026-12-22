@@ -1,3 +1,4 @@
+import type { ModelRef, ThinkingLevel } from '../../domain/types.js';
 import type { LiveStateView, QueuedSubmission, ThreadAttachment } from '../../contracts/thread.js';
 import type { AcpPromptStreamEvent } from '../acp-manager.js';
 import { sanitizeLiveToolArgs } from '../live-view-entry-helpers.js';
@@ -54,6 +55,8 @@ export interface ProjectableDirectRun {
   toolsById: Map<string, TrackedDirectTool>;
   contextTokens?: number;
   contextWindow?: number;
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
   flushTimer?: ReturnType<typeof setTimeout>;
   /** 最近一次 ACP 流事件的时刻（ms）；空闲看门狗据此续期（见 `runWorkerTurn`）。 */
   lastActivityAt?: number;
@@ -165,6 +168,8 @@ export class AcpStreamProjector {
       tools,
       ...(contextTokens !== undefined ? { contextTokens } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
+      ...(run.model ? { model: run.model } : {}),
+      ...(run.thinkingLevel ? { thinkingLevel: run.thinkingLevel } : {}),
       ...(queue.length > 0 ? { queue } : {}),
       compactions: [],
       compactionFailure: null,

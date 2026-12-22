@@ -1,4 +1,4 @@
-import { BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
+import { AcpAgentStatus, BoardTask, BotConfig, ModelInfo, ModelRef, SubagentRun, ThinkingLevel } from '../../../types';
 import { formatTokens } from '../../../components/ContextRing';
 import { modelKey, modelLabel } from '../../../lib/modelIdentity';
 import { formatShortDateTime, type MessageKey, t as translate } from '../../../lib/i18n';
@@ -92,9 +92,19 @@ function matchCatalogModel(
   );
 }
 
-/** 从模型目录里解析执行模型的展示名，未命中目录时退回 `modelId`。 */
-export function resolveWorkModelLabel(model: ModelRef | undefined, availableModels: readonly ModelInfo[]): string {
+/** 从模型目录或 ACP 探测缓存里解析执行模型的展示名，未命中时退回 `modelId`。 */
+export function resolveWorkModelLabel(
+  model: ModelRef | undefined,
+  availableModels: readonly ModelInfo[],
+  acpAgents?: readonly AcpAgentStatus[],
+): string {
   if (!model) return '';
+  if (model.provider.startsWith('acp:') && acpAgents && acpAgents.length > 0) {
+    const agentId = model.provider.slice(4);
+    const agent = acpAgents.find((a) => a.id === agentId);
+    const choice = agent?.models.find((m) => m.id === model.modelId);
+    if (choice) return choice.name || choice.id;
+  }
   const matched = matchCatalogModel(model, availableModels);
   return matched ? modelLabel(matched) : model.modelId;
 }

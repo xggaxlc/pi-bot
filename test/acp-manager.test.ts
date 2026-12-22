@@ -288,6 +288,16 @@ test('AcpAuthFlow: terminal-login 授权码流程、无效码报错、agent 流�
     cfgPath,
   );
 
+  const waitForAttempt = async (attemptId: string, timeoutMs = 10_000) => {
+    const deadline = Date.now() + timeoutMs;
+    let view = flow.getAttempt('agy-fake', attemptId);
+    while (view?.status === 'pending' && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+      view = flow.getAttempt('agy-fake', attemptId);
+    }
+    return view;
+  };
+
   try {
     // 1. Terminal-login flow: extracts URL, submits valid code, transitions to authorized
     const started = await flow.startAuth('agy-fake', 'terminal-login', cfgPath);
@@ -298,11 +308,7 @@ test('AcpAuthFlow: terminal-login 授权码流程、无效码报错、agent 流�
     const submitted = flow.submitCode('agy-fake', started.attemptId, 'VALID-CODE-123');
     assert.equal(submitted.status, 'pending');
 
-    let finalView = flow.getAttempt('agy-fake', started.attemptId);
-    for (let i = 0; i < 40 && finalView?.status === 'pending'; i += 1) {
-      await new Promise((r) => setTimeout(r, 50));
-      finalView = flow.getAttempt('agy-fake', started.attemptId);
-    }
+    const finalView = await waitForAttempt(started.attemptId);
     assert.equal(finalView?.status, 'authorized');
     assert.equal(finalView?.agentStatus?.authenticated, true);
 
@@ -319,20 +325,12 @@ test('AcpAuthFlow: terminal-login 授权码流程、无效码报错、agent 流�
       AcpAuthHttpError,
     );
     flow.submitCode('agy-fake', badStart.attemptId, 'WRONG-CODE');
-    let badView = flow.getAttempt('agy-fake', badStart.attemptId);
-    for (let i = 0; i < 40 && badView?.status === 'pending'; i += 1) {
-      await new Promise((r) => setTimeout(r, 50));
-      badView = flow.getAttempt('agy-fake', badStart.attemptId);
-    }
+    const badView = await waitForAttempt(badStart.attemptId);
     assert.equal(badView?.status, 'error');
 
     // 4. Agent-driven auth flow succeeds
     const agentStart = await flow.startAuth('agy-fake', 'oauth-personal', cfgPath);
-    let agentView = flow.getAttempt('agy-fake', agentStart.attemptId);
-    for (let i = 0; i < 40 && agentView?.status === 'pending'; i += 1) {
-      await new Promise((r) => setTimeout(r, 50));
-      agentView = flow.getAttempt('agy-fake', agentStart.attemptId);
-    }
+    const agentView = await waitForAttempt(agentStart.attemptId);
     assert.equal(agentView?.status, 'authorized');
 
     // 5. Injected clock TTL expiry cleans up pending attempt

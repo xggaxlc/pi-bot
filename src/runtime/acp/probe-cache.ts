@@ -14,6 +14,7 @@ import { createLogger } from '../../log.js';
 import {
   mapAuthMethods,
   supportsAcpUsageCli,
+  supportsSteering,
   type ParsedConfigChoices,
 } from './protocol-options.js';
 
@@ -29,6 +30,7 @@ export interface ProbeSummary {
   supportsLogout: boolean;
   supportsLoadSession: boolean;
   supportsCloseSession: boolean;
+  supportsSteering?: boolean;
   initialModel?: string;
   models: AcpOptionChoiceView[];
   thinkingLevels: AcpOptionChoiceView[];
@@ -194,6 +196,7 @@ function sanitizePersistedEntry(raw: unknown): PersistedProbeSummary | undefined
     supportsLogout: Boolean(rec.supportsLogout),
     supportsLoadSession: Boolean(rec.supportsLoadSession),
     supportsCloseSession: Boolean(rec.supportsCloseSession),
+    ...(rec.supportsSteering === true ? { supportsSteering: true } : {}),
     ...(typeof rec.initialModel === 'string' && rec.initialModel
       ? { initialModel: rec.initialModel }
       : {}),
@@ -325,6 +328,7 @@ export function buildStatusView(
     authMethods: probe?.authMethods ?? [],
     supportsLogout: Boolean(probe?.supportsLogout),
     supportsLoadSession: Boolean(probe?.supportsLoadSession),
+    ...(probe?.supportsSteering === true ? { supportsSteering: true } : {}),
     supportsUsage: supportsAcpUsageCli(config, probe?.agentInfo),
     models: probe?.models ?? [],
     thinkingLevels: probe?.thinkingLevels ?? [],
@@ -411,6 +415,7 @@ export class AcpStatusCache {
       supportsLogout: Boolean(init.agentCapabilities?.auth?.logout) || Boolean(prev?.supportsLogout),
       supportsLoadSession,
       supportsCloseSession,
+      ...(supportsSteering(init) || prev?.supportsSteering === true ? { supportsSteering: true } : {}),
       ...(prev?.initialModel ?? parsed.currentModel
         ? { initialModel: prev?.initialModel ?? parsed.currentModel }
         : {}),

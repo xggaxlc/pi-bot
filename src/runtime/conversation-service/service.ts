@@ -354,12 +354,12 @@ export class ConversationService {
     return deliverAcpReceiptImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
-    return deliverAcpTaskMessageImpl.call(this as unknown as ConversationServiceInternal, input);
+  async deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): Promise<'steered' | 'queued' | 'interrupted'> {
+    return await deliverAcpTaskMessageImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
-    return deliverAcpSubagentMessageImpl.call(this as unknown as ConversationServiceInternal, input);
+  async deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): Promise<'steered' | 'queued' | 'interrupted'> {
+    return await deliverAcpSubagentMessageImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {

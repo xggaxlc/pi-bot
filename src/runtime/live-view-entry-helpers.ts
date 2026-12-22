@@ -19,6 +19,7 @@ import {
   type AssistantMessageLike,
   type DecodeTimingResolver,
 } from './stream-timing.js';
+import { MAX_DECODE_SPEED, MIN_DECODE_DURATION_MS } from './stream-usage.js';
 
 const LIVE_TOOL_ARG_MAX_CHARS = 4000;
 
@@ -595,5 +596,74 @@ export function formatToolResultEntry(
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(startedAt !== undefined ? { startedAt } : {}),
     ...(nestedCalls && nestedCalls.length > 0 ? { nestedCalls } : {}),
+  };
+}
+
+/** Extract telemetry fields from an `app.acp-reply` entry payload. */
+export function extractAcpReplyTelemetry(data: Record<string, unknown>): EntryTelemetry | undefined {
+  const durationMs =
+    typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
+      ? data.durationMs
+      : undefined;
+  const ttftMs =
+    typeof data.ttftMs === 'number' && Number.isFinite(data.ttftMs) && data.ttftMs >= 0
+      ? data.ttftMs
+      : undefined;
+  const toolCallCount =
+    typeof data.toolCallCount === 'number' && Number.isFinite(data.toolCallCount) && data.toolCallCount >= 0
+      ? data.toolCallCount
+      : undefined;
+  const rawUsage =
+    data.usage && typeof data.usage === 'object' && !Array.isArray(data.usage)
+      ? (data.usage as { input?: unknown; output?: unknown; cacheRead?: unknown; cacheWrite?: unknown })
+      : undefined;
+  const acpUsage = rawUsage
+    ? {
+        input: typeof rawUsage.input === 'number' && Number.isFinite(rawUsage.input) ? Math.max(0, rawUsage.input) : 0,
+        output: typeof rawUsage.output === 'number' && Number.isFinite(rawUsage.output) ? Math.max(0, rawUsage.output) : 0,
+        cacheRead: typeof rawUsage.cacheRead === 'number' && Number.isFinite(rawUsage.cacheRead) ? Math.max(0, rawUsage.cacheRead) : 0,
+        cacheWrite: typeof rawUsage.cacheWrite === 'number' && Number.isFinite(rawUsage.cacheWrite) ? Math.max(0, rawUsage.cacheWrite) : 0,
+      }
+    : undefined;
+  const inputTokens = acpUsage ? promptTokensOf(acpUsage) : 0;
+  const outputTokens = acpUsage ? effectiveOutputTokens(acpUsage) : 0;
+  const cacheReadTokens = acpUsage ? cacheReadTokensOf(acpUsage) : 0;
+  const cacheHitRatio = acpUsage ? cacheHitRatioOf(acpUsage) : undefined;
+  const decodeMs =
+    durationMs !== undefined && ttftMs !== undefined && durationMs > ttftMs
+      ? durationMs - ttftMs
+      : durationMs;
+  const rawTps =
+    outputTokens > 0 && decodeMs !== undefined && decodeMs >= MIN_DECODE_DURATION_MS
+      ? outputTokens / (decodeMs / 1000)
+      : undefined;
+  const tokensPerSecond =
+    rawTps !== undefined && Number.isFinite(rawTps) && rawTps > 0 && rawTps <= MAX_DECODE_SPEED
+      ? Math.round(rawTps * 10) / 10
+      : undefined;
+  const model = typeof data.model === 'string' && data.model.trim() ? data.model.trim() : undefined;
+  const provider =
+    typeof data.agentId === 'string' && data.agentId.trim() ? `acp:${data.agentId.trim()}` : undefined;
+  const hasTelemetry =
+    durationMs !== undefined ||
+    ttftMs !== undefined ||
+    toolCallCount !== undefined ||
+    inputTokens > 0 ||
+    outputTokens > 0 ||
+    cacheReadTokens > 0 ||
+    cacheHitRatio !== undefined ||
+    tokensPerSecond !== undefined;
+  if (!hasTelemetry) return undefined;
+  return {
+    ...(inputTokens > 0 ? { inputTokens } : {}),
+    ...(outputTokens > 0 ? { outputTokens } : {}),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheHitRatio !== undefined ? { cacheHitRatio } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(ttftMs !== undefined ? { ttftMs } : {}),
+    ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
+    ...(toolCallCount !== undefined ? { toolCallCount } : {}),
+    ...(model ? { model } : {}),
+    ...(provider ? { provider } : {}),
   };
 }

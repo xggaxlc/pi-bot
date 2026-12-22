@@ -26,7 +26,7 @@ const {
 } = await importWeb<{
   subagentAsTask: (run: any) => any;
   resolveSubagentModelLabel: (model: any, availableModels: any[]) => string;
-  resolveWorkModelLabel: (model: any, availableModels: any[]) => string;
+  resolveWorkModelLabel: (model: any, availableModels: any[], acpAgents?: any[]) => string;
   resolveWorkContextWindow: (model: any, explicitWindow: number | undefined, availableModels: any[]) => number | undefined;
   formatWorkContext: (contextTokens: number | undefined, contextWindow: number | undefined) => {
     label: string;
@@ -508,6 +508,68 @@ test('SubagentsSection：进行中卡片有具体 progress 时仍展示；meanin
   } finally {
     setSubagentRuns(BOT.id, []);
   }
+});
+
+test('Fix 3: resolveWorkModelLabel 解析 acp:<agentId> 模型显示名，formatThreadEntry 投影 app.acp-reply telemetry', async () => {
+  const acpAgents = [
+    {
+      id: 'cc-remote',
+      name: 'CC Remote',
+      models: [{ id: 'opus', name: 'Opus 5.6' }],
+    },
+  ];
+  assert.equal(
+    resolveWorkModelLabel({ provider: 'acp:cc-remote', modelId: 'opus' }, CATALOG, acpAgents),
+    'Opus 5.6',
+  );
+  assert.equal(
+    resolveWorkModelLabel({ provider: 'acp:cc-remote', modelId: 'opus' }, CATALOG),
+    'opus',
+  );
+
+  const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+  const formatted = formatThreadEntry(
+    {
+      id: 'e-acp-1',
+      kind: 'app.acp-reply',
+      data: {
+        text: 'hello',
+        agentId: 'cc-remote',
+        model: 'opus',
+        durationMs: 2500,
+        ttftMs: 500,
+        toolCallCount: 2,
+        usage: { input: 1000, output: 100, cacheRead: 3000, cacheWrite: 0 },
+      },
+      createdAt: T0,
+    } as never,
+    {
+      conversationId: 'conv-1',
+      attachmentsFor: () => undefined,
+      dispatchToolName: 'send_task',
+    },
+  );
+  assert.equal(formatted?.role, 'assistant');
+  assert.equal(formatted?.telemetry?.model, 'opus');
+  assert.equal(formatted?.telemetry?.provider, 'acp:cc-remote');
+  assert.equal(formatted?.telemetry?.inputTokens, 4000);
+  assert.equal(formatted?.telemetry?.outputTokens, 100);
+  assert.equal(formatted?.telemetry?.cacheReadTokens, 3000);
+  assert.equal(formatted?.telemetry?.cacheHitRatio, 0.75);
+  assert.equal(formatted?.telemetry?.tokensPerSecond, 50);
+  assert.equal(formatted?.telemetry?.durationMs, 2500);
+  assert.equal(formatted?.telemetry?.ttftMs, 500);
+  assert.equal(formatted?.telemetry?.toolCallCount, 2);
+});
+
+test('Fix 4 UI: BotHandoffDialog / ChatArea 仅在 supportsSteering === true 时启用 steer 按钮条件', async () => {
+  const { readWebSource } = await import('./helpers/web.js');
+  const chatAreaSrc = readWebSource('features/chat/ChatArea.tsx');
+  const dialogSrc = readWebSource('features/chat/BotHandoffDialog.tsx');
+  assert.match(chatAreaSrc, /a\.id === activeBot\.acpAgentId && a\.supportsSteering === true/);
+  assert.match(chatAreaSrc, /onSteerQueue=\{canSteerQueue \? onSteerQueue : undefined\}/);
+  assert.match(dialogSrc, /a\.id === executorBot\.acpAgentId && a\.supportsSteering === true/);
+  assert.match(dialogSrc, /onSteerQueue=\{canSteerQueue \? handleSteerQueue : undefined\}/);
 });
 
 
