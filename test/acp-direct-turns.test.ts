@@ -766,6 +766,7 @@ test('Fix 1: 首次对话在 turn 1 结算前被打断时，onSessionId 持久�
   let calls = 0;
 
   const manager = {
+    evictSession: async () => {},
     runPrompt: async (options: {
       sessionId?: string;
       onSessionId?: (id: string) => void;
@@ -810,6 +811,7 @@ test('Fix 1: 首次对话在 turn 1 结算前被打断时，onSessionId 持久�
     releaseTurn1();
     await abortP;
     const o1 = await p1;
+    assert.equal(calls, 1, '新会话首轮被打断后不应触发 fresh-session retry');
     assert.ok(o1.status === 'cancelled' || o1.status === 'failed');
     assert.equal(threadDoc.acpSessionId, 'sess-early-persist-1', 'turn 1 结算前应已持久化 sessionId');
 
@@ -817,6 +819,13 @@ test('Fix 1: 首次对话在 turn 1 结算前被打断时，onSessionId 持久�
     assert.equal(o2.status, 'completed');
     assert.equal(receivedSessionIds[0], undefined);
     assert.equal(receivedSessionIds[1], 'sess-early-persist-1', 'turn 2 应复用 turn 1 的 sessionId');
+
+    // Ordered concurrent onSessionId updates + resetSession clearing stored sessionId
+    await runner.persistSessionId('c-persist-sid', 'sid-ordered-1');
+    await runner.persistSessionId('c-persist-sid', 'sid-ordered-2');
+    assert.equal(threadDoc.acpSessionId, 'sid-ordered-2');
+    await runner.resetSession('c-persist-sid', bot as never);
+    assert.equal(threadDoc.acpSessionId, undefined);
   } finally {
     runner.dispose();
   }

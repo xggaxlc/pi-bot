@@ -75,7 +75,7 @@ export interface PendingDirectMessage {
   id: string;
   clientSubmissionId?: string;
   modelPrompt: string;
-  /** ACP v1 does not support mid-turn steer, so queued items are always followUp until executed. */
+  /** Queued items remain `'followUp'` while waiting; mid-turn steer is attempted via `_session/steering` before queueing. */
   mode: 'followUp';
   displayText: string;
   origin: 'user' | 'bot' | 'system';
@@ -123,6 +123,7 @@ export interface ActiveDirectConversation {
   roundSettlements: DirectTurnSettlement[];
   currentAbort?: AbortController;
   cancelRequested: boolean;
+  clearQueueRequested?: boolean;
   /**
    * 最近一次会话活动的时刻（ms）：每条 item 开始执行、每次 ACP 流事件（text / thinking / usage / tool_call /
    * tool_call_update）都会刷新。调度看门狗据此把「墙钟超时」换成「空闲超时」：有活动就续期。

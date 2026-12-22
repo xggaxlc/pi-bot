@@ -402,3 +402,85 @@ test('Fix 3: ACP 分身持久化 provider=acp:<agentId> 与 thinkingLevel', () =
   assert.deepEqual(acpRow.model, { provider: 'acp:cc-remote', modelId: 'opus' });
   assert.equal(acpRow.thinkingLevel, 'high');
 });
+
+test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配置、customAcpPath 探测缓存、拒绝覆写）', async () => {
+  const { resolveSubagentModelAndThinking } = await import('../src/runtime/work-subagent.js');
+  const { saveAcpConfig } = await import('../src/domain/acp-config.js');
+  const { persistProbeSummary, flushAcpProbeCache } = await import('../src/runtime/acp/probe-cache.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-subagent-model-'));
+  const customAcpPath = path.join(tmpDir, 'acp.json');
+  try {
+    saveAcpConfig(
+      {
+        acpAgents: {
+          'custom-cc': {
+            name: 'Custom CC',
+            command: process.execPath,
+            args: [],
+            cwd: tmpDir,
+            permissionMode: 'follow_policy',
+            enabled: true,
+            defaultThinkingLevel: 'high',
+          },
+        },
+      },
+      customAcpPath,
+    );
+    persistProbeSummary(customAcpPath, 'custom-cc', {
+      connected: true,
+      authenticated: 'ok',
+      needsAuth: false,
+      authMethods: [],
+      supportsLogout: false,
+      supportsLoadSession: true,
+      supportsCloseSession: true,
+      models: [{ id: 'opus', name: 'Opus 5.6' }],
+      initialModel: 'opus',
+      thinkingLevels: [{ id: 'high', name: 'High' }],
+      lastCheckedAt: Date.now(),
+    });
+    flushAcpProbeCache();
+
+    // 1) Explicit bot acpModel / acpThinkingLevel
+    const explicit = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b1', acpAgentId: 'custom-cc', acpModel: 'sonnet', acpThinkingLevel: 'medium' } as never,
+      customAcpPath,
+    });
+    assert.equal(explicit.ok, true);
+    if (explicit.ok) {
+      assert.deepEqual(explicit.model, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.equal(explicit.thinkingLevel, 'medium');
+    }
+
+    // 2) Inherit from probe cache under customAcpPath
+    const inherited = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b2', acpAgentId: 'custom-cc' } as never,
+      customAcpPath,
+    });
+    assert.equal(inherited.ok, true);
+    if (inherited.ok) {
+      assert.deepEqual(inherited.model, { provider: 'acp:custom-cc', modelId: 'opus' });
+      assert.equal(inherited.thinkingLevel, 'high');
+    }
+
+    // 3) Reject rawModel / rawThinking override on ACP bot
+    const deniedModel = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b3', acpAgentId: 'custom-cc' } as never,
+      rawModel: 'gpt-5',
+      customAcpPath,
+    });
+    assert.equal(deniedModel.ok, false);
+    const deniedThinking = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b4', acpAgentId: 'custom-cc' } as never,
+      rawThinking: 'high',
+      customAcpPath,
+    });
+    assert.equal(deniedThinking.ok, false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

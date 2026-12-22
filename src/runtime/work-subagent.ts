@@ -11,6 +11,7 @@ import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { listAcpAgentsStatus } from './acp-manager.js';
+import { resolveAcpBotModelAndThinking } from './acp/protocol-options.js';
 import type { ModelManager } from './models.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
@@ -109,13 +110,14 @@ function resolveConfiguredSubagentModel(
 }
 
 /** 解析本轮分身记录到台账上的模型/思考等级，以及（若有覆写）传给执行会话的值。 */
-function resolveSubagentModelAndThinking(params: {
+export function resolveSubagentModelAndThinking(params: {
   models: ModelManager | undefined;
-  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string };
+  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string; acpModel?: string; acpThinkingLevel?: string };
   rawModel?: string;
   rawThinking?: string;
   inheritedModel?: ModelRef;
   inheritedThinking?: ThinkingLevel;
+  customAcpPath?: string;
 }):
   | {
       ok: true;
@@ -126,7 +128,7 @@ function resolveSubagentModelAndThinking(params: {
       sessionThinkingLevel?: ThinkingLevel;
     }
   | { ok: false; message: string } {
-  const { models, bot, rawModel, rawThinking, inheritedModel, inheritedThinking } = params;
+  const { models, bot, rawModel, rawThinking, inheritedModel, inheritedThinking, customAcpPath } = params;
   if (bot.acpAgentId?.trim()) {
     if ((rawModel ?? '').trim() || (rawThinking ?? '').trim()) {
       return {
@@ -136,18 +138,12 @@ function resolveSubagentModelAndThinking(params: {
       };
     }
     const agentId = bot.acpAgentId.trim();
-    const acpStatus = listAcpAgentsStatus().find((a) => a.id === agentId);
-    const botAcp = bot as { acpModel?: string; acpThinkingLevel?: string };
-    const modelId =
-      botAcp.acpModel?.trim() || acpStatus?.defaultModel?.trim() || acpStatus?.initialModel?.trim() || 'default';
-    const rawAcpThinking = (botAcp.acpThinkingLevel?.trim() || acpStatus?.defaultThinkingLevel?.trim() || '').toLowerCase();
-    const thinkingLevel = (THINKING_LEVELS as readonly string[]).includes(rawAcpThinking)
-      ? (rawAcpThinking as ThinkingLevel)
-      : undefined;
+    const acpStatus = listAcpAgentsStatus(customAcpPath).find((a) => a.id === agentId);
+    const resolved = resolveAcpBotModelAndThinking(bot, acpStatus);
     return {
       ok: true,
-      model: { provider: `acp:${agentId}`, modelId },
-      ...(thinkingLevel ? { thinkingLevel } : {}),
+      model: resolved.model,
+      ...(resolved.thinkingLevel ? { thinkingLevel: resolved.thinkingLevel } : {}),
     };
   }
   const thinkingParsed = parseRequestedThinkingLevel(rawThinking);

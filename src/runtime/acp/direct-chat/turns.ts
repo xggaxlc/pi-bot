@@ -1,13 +1,12 @@
 import crypto from 'node:crypto';
 import type { JsonValue } from '@earendil-works/chord/json';
-import { THINKING_LEVELS, type ThinkingLevel } from '../../../domain/types.js';
 import { AppThread } from '../../../domain/docs.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import type { AcpBridgeSessionKind, AcpBridgeSessionServers } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
 import { createAcpPermissionHandler } from '../permission-gate.js';
-import { supportsHttpMcp } from '../protocol-options.js';
+import { resolveAcpBotModelAndThinking, supportsHttpMcp } from '../protocol-options.js';
 import {
   log,
   ctx,
@@ -611,12 +610,10 @@ export async function executeOneTurn(
       });
 
     let persistChain: Promise<void> = Promise.resolve();
-    const initialAcpModel = bot.acpModel?.trim() || undefined;
-    run.model = { provider: `acp:${agentId}`, modelId: initialAcpModel || 'default' };
-    const initialAcpThinking = (bot.acpThinkingLevel ?? '').trim().toLowerCase();
-    run.thinkingLevel = (THINKING_LEVELS as readonly string[]).includes(initialAcpThinking)
-      ? (initialAcpThinking as ThinkingLevel)
-      : undefined;
+    const acpStatus = this.manager.listStatuses?.(this.deps.customAcpPath).find((a) => a.id === agentId);
+    const initialAcp = resolveAcpBotModelAndThinking({ ...bot, acpAgentId: agentId }, acpStatus);
+    run.model = initialAcp.model;
+    run.thinkingLevel = initialAcp.thinkingLevel;
     const persistDiscoveredSessionId = (sid: string) => {
       if (!sid) return;
       run.activeAgentId = agentId;
@@ -762,7 +759,6 @@ export async function executeOneTurn(
       return await transcript.finalizeSuccess({
         result,
         model: reportedModel,
-        thinkingLevel: result.thinkingLevel ?? bot.acpThinkingLevel,
         ...(perTurnTokenUsage ? { tokenUsage: perTurnTokenUsage } : {}),
         durationMs,
         ttftMs,

@@ -10,7 +10,6 @@ import type { ActiveDirectConversation, DirectTurnResult } from './types.js';
 export interface FinalizeSuccessInput {
   result: AcpRunPromptResult;
   model?: string;
-  thinkingLevel?: string;
   tokenUsage?: AcpTurnTokenUsage;
   durationMs: number;
   ttftMs?: number;
@@ -190,7 +189,7 @@ export class AcpTurnTranscript {
   }
 
   async finalizeSuccess(input: FinalizeSuccessInput): Promise<DirectTurnResult> {
-    const { result, model, thinkingLevel, tokenUsage, durationMs, ttftMs, usage, settledAt } = input;
+    const { result, model, tokenUsage, durationMs, ttftMs, usage, settledAt } = input;
     this.flushRemainingTools(settledAt);
     await this.flushPendingWrites();
     if (this.firstWriteError) {
@@ -232,7 +231,6 @@ export class AcpTurnTranscript {
         agentId: this.agentId,
         sessionId: result.sessionId,
         ...(model ? { model } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
         ...(tokenUsage
           ? {
               usage: {

@@ -23,6 +23,7 @@ const {
   directoryDropError,
   emptyFileError,
   extractDroppedFiles,
+  extractPastedFiles,
   hasFileDataTransfer,
   isDirectDownloadable,
   isServerTranscodedImage,
@@ -1504,5 +1505,75 @@ test('Fix 7: prepareAttachments eagerly materializes dropped images before seque
     result.prepared.map((a) => a.file.name),
     ['img1.png', 'img2.png', 'img3.png'],
   );
+});
+
+test('Fix 7 review: extractPastedFiles merges items and files by fileKey without dropping items-only files', () => {
+  const f1 = new File(['1'], 'from-items-only.png', { type: 'image/png', lastModified: 1 });
+  const f2 = new File(['22'], 'shared.png', { type: 'image/png', lastModified: 2 });
+  const f3 = new File(['333'], 'from-files-only.png', { type: 'image/png', lastModified: 3 });
+
+  const clipboard = {
+    items: [
+      { kind: 'file', getAsFile: () => f1 },
+      { kind: 'file', getAsFile: () => f2 },
+    ],
+    files: [f2, f3],
+  } as unknown as DataTransfer;
+
+  const pasted = extractPastedFiles(clipboard);
+  assert.deepEqual(
+    pasted.map((f) => f.name),
+    ['from-items-only.png', 'shared.png', 'from-files-only.png'],
+  );
+});
+
+test('Fix 7 review: prepareAttachments skips sync-rejected files when counting slots and prefetches 9MB image + extensionless text', async () => {
+  const pngHeader = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  const oversized = sizedFile('huge.png', 'image/png', MAX_IMAGE_INPUT_BYTES + 1024);
+  const nineMbBytes = new Uint8Array(9 * 1024 * 1024);
+  nineMbBytes.set(pngHeader, 0);
+  let shrinkStarted = false;
+  const expiringFile = (file: File, expireAfterShrink: boolean): File => {
+    const origArrayBuffer = file.arrayBuffer.bind(file);
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => {
+        if (expireAfterShrink && shrinkStarted) {
+          throw new DOMException('NotReadableError', 'NotReadableError');
+        }
+        return await origArrayBuffer();
+      },
+    });
+    return file;
+  };
+
+  const firstImg = expiringFile(new File([pngHeader], 'first.png', { type: 'image/png' }), false);
+  const nineMbImg = expiringFile(new File([nineMbBytes], 'big-9mb.png', { type: 'image/png' }), true);
+  const dockerfile = expiringFile(new File(['FROM node:22\nCMD ["node"]\n'], 'Dockerfile', { type: '' }), true);
+
+  const result = await prepareAttachments([oversized, firstImg, nineMbImg, dockerfile], {
+    maxAttachments: 3,
+    shrinkImage: async (file) => {
+      shrinkStarted = true;
+      await new Promise((r) => setTimeout(r, 10));
+      return {
+        file: new File([pngHeader], file.name, { type: 'image/png' }),
+        name: file.name,
+        mime: 'image/png',
+        data: 'iVBORw0KGgo=',
+        previewUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        originalBytes: file.size,
+        sentBytes: pngHeader.byteLength,
+      };
+    },
+  });
+
+  assert.deepEqual(
+    result.prepared.map((a) => a.file.name),
+    ['first.png', 'big-9mb.png', 'Dockerfile'],
+  );
+  assert.equal(result.notices.length, 1, 'only the oversized image should emit a notice');
 });
 

@@ -562,4 +562,14 @@ test('Fix 3: resolveWorkModelLabel 解析 acp:<agentId> 模型显示名，format
   assert.equal(formatted?.telemetry?.toolCallCount, 2);
 });
 
+test('Fix 4 UI: BotHandoffDialog / ChatArea 仅在 supportsSteering === true 时启用 steer 按钮条件', async () => {
+  const { readWebSource } = await import('./helpers/web.js');
+  const chatAreaSrc = readWebSource('features/chat/ChatArea.tsx');
+  const dialogSrc = readWebSource('features/chat/BotHandoffDialog.tsx');
+  assert.match(chatAreaSrc, /a\.id === activeBot\.acpAgentId && a\.supportsSteering === true/);
+  assert.match(chatAreaSrc, /onSteerQueue=\{canSteerQueue \? onSteerQueue : undefined\}/);
+  assert.match(dialogSrc, /a\.id === executorBot\.acpAgentId && a\.supportsSteering === true/);
+  assert.match(dialogSrc, /onSteerQueue=\{canSteerQueue \? handleSteerQueue : undefined\}/);
+});
+
 

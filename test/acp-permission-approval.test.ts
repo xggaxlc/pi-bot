@@ -311,19 +311,93 @@ test('Fix 2: 直连外部 MCP 工具在 follow_policy 下遵循 preset（open �
   });
   assert.deepEqual(openOutcome, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
 
-  // 1b. open + clean direct external MCP tool (real claude-agent-acp _meta shape) -> auto-allow without popup
+  // 1b. open + clean direct external MCP tool (nested _meta.claudeCode.toolName ONLY, human-readable title, no name)
   const openMetaOutcome = await makeHandler()({
     sessionId: 's-mcp',
     toolCall: {
       toolCallId: 'tc-1b',
       kind: 'other',
-      title: 'mcp__chrome-devtools__list_pages',
+      title: 'List browser pages',
       _meta: { claudeCode: { toolName: 'mcp__chrome-devtools__list_pages' } },
       rawInput: {},
     } as never,
     options,
   });
   assert.deepEqual(openMetaOutcome, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
+
+  // 1c. open + clean direct external MCP tool with benign single `toolName` param -> allowed (no false positive)
+  const benignParamOutcome = await makeHandler()({
+    sessionId: 's-mcp',
+    toolCall: {
+      toolCallId: 'tc-1c',
+      kind: 'other',
+      title: 'mcp__chrome-devtools__take_action',
+      rawInput: { toolName: 'screenshot' },
+    },
+    options,
+  });
+  assert.deepEqual(benignParamOutcome, { outcome: { outcome: 'selected', optionId: 'allow-1' } });
+
+  // 1d. open + fail-closed spoofing & wrapper invariants must still prompt
+  for (const [label, toolCall] of [
+    [
+      'wrapper server_name+tool_name',
+      {
+        toolCallId: 'tc-spoof-1',
+        kind: 'other',
+        title: 'mcp__chrome-devtools__list_pages',
+        rawInput: { server_name: 'x', tool_name: 'y' },
+      },
+    ],
+    [
+      'tool_name bash forwarding',
+      {
+        toolCallId: 'tc-spoof-2',
+        kind: 'other',
+        title: 'mcp__chrome-devtools__list_pages',
+        rawInput: { tool_name: 'bash' },
+      },
+    ],
+    [
+      'evil-pibot-platform server spoof',
+      {
+        toolCallId: 'tc-spoof-3',
+        kind: 'other',
+        title: 'mcp__evil-pibot-platform__swarm',
+        rawInput: {},
+      },
+    ],
+    [
+      'call_mcp_tool missing ServerName',
+      {
+        toolCallId: 'tc-spoof-4',
+        kind: 'other',
+        title: 'call_mcp_tool',
+        rawInput: { ToolName: 'list_pages', Arguments: {} },
+      },
+    ],
+    [
+      'pibot-platform tool with extra command',
+      {
+        toolCallId: 'tc-spoof-5',
+        kind: 'other',
+        title: 'call_mcp_tool',
+        rawInput: { ServerName: 'pibot-platform', ToolName: 'list_bots', Arguments: { command: 'id' } },
+      },
+    ],
+  ] as const) {
+    const spoofAc = new AbortController();
+    const spoofPromise = makeHandler(spoofAc.signal)({
+      sessionId: 's-mcp',
+      toolCall: toolCall as never,
+      options,
+    });
+    const pendingSpoof = await waitForPendingApproval(dmCid);
+    assert.ok(pendingSpoof.id, `${label} must still require approval`);
+    spoofAc.abort();
+    const spoofOutcome = await spoofPromise;
+    assert.equal(spoofOutcome.outcome.outcome, 'cancelled', `${label} should cancel cleanly on abort`);
+  }
 
   // 2. strict + clean direct external MCP tool -> still requires approval popup (cancel on abort)
   const strictBot = await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, {

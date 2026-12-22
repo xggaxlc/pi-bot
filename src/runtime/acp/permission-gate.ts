@@ -21,6 +21,7 @@ import {
 } from './protocol-options.js';
 import {
   extractTrustedPlatformToolName,
+  hasSuspiciousMcpWrapperPayload,
   isCallMcpToolWrapper,
   isPlatformMcpServerName,
   mapAcpToolKindToRegisteredName,
@@ -480,13 +481,7 @@ function mapAcpPermissionToolCall(
 
   const directMcpName = rawName || titleHint || '';
   const directMcpMatch = DIRECT_EXTERNAL_MCP_RE.exec(directMcpName);
-  const hasWrapperPayload = Boolean(
-    rawInput &&
-      ('ServerName' in rawInput ||
-        'serverName' in rawInput ||
-        'ToolName' in rawInput ||
-        'toolName' in rawInput),
-  );
+  const hasWrapperPayload = hasSuspiciousMcpWrapperPayload(rawInput);
   const hasSpoofedTitle = Boolean(
     title && (isCallMcpToolWrapper(undefined, title) || Boolean(extractTrustedPlatformToolName(title))),
   );

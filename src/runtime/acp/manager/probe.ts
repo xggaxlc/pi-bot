@@ -340,6 +340,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
         return buildStatusView(id, config, summary);
       }
     } catch (error) {
+      const prev = this.statusCache.get(id);
       const summary: ProbeSummary = {
         connected: false,
         authenticated: 'unknown',
@@ -348,6 +349,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
         supportsLogout: false,
         supportsLoadSession: false,
         supportsCloseSession: false,
+        ...(prev?.supportsSteering ? { supportsSteering: true } : {}),
         models: [],
         thinkingLevels: [],
         error: errorMessageOf(error),

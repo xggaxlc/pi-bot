@@ -449,15 +449,29 @@ if (isLoginMode) {
       if (!supportsSteeringFlag) {
         throw RequestError.methodNotFound('_session/steering');
       }
-      const state = sessionStates.get(ctx.params?.sessionId);
-      if (!state || !state.inFlight) {
-        throw RequestError.invalidParams('promptRequired');
-      }
       const blocks = Array.isArray(ctx.params?.prompt) ? ctx.params.prompt : [];
       const text = blocks.map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n');
+      const steerDelayMatch = text.match(/STEER_DELAY_MS:(\d+)/);
+      if (steerDelayMatch) {
+        const delayMs = Number(steerDelayMatch[1]);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      const outcomeMatch = text.match(/STEER_OUTCOME:(promptRequired|failed|startedNewTurn)/);
+      if (outcomeMatch) {
+        const outcome = outcomeMatch[1];
+        return outcome === 'promptRequired'
+          ? { outcome: 'promptRequired', reason: 'noRunningTurn' }
+          : outcome === 'failed'
+            ? { outcome: 'failed', reason: 'testFailed' }
+            : { outcome: 'startedNewTurn' };
+      }
+      const state = sessionStates.get(ctx.params?.sessionId);
+      if (!state || !state.inFlight) {
+        return { outcome: 'promptRequired', reason: 'noRunningTurn' };
+      }
       if (!Array.isArray(state.steeredTexts)) state.steeredTexts = [];
       state.steeredTexts.push(text);
-      return { ok: true };
+      return { outcome: 'injected' };
     })
     .onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
       if (!isAuthenticated()) {
@@ -480,6 +494,16 @@ if (isLoginMode) {
         .map((block) => (block.type === 'text' ? block.text : ''))
         .join('\n');
       const imageBlocks = prompt.filter((block) => block.type === 'image');
+
+      if (promptText.includes('SIGNAL_READY')) {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'READY;' },
+          },
+        });
+      }
 
       const delayMatch = promptText.match(/DELAY_MS:(\d+)/);
       if (delayMatch) {
