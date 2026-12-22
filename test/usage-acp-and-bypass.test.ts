@@ -358,6 +358,11 @@ test('2. ACP 派单与无 usage 分支：token 照常入账，无 usage 仍计 c
   });
   assert.equal(workerRes.status, 200);
   const workerId = workerRes.data.id as string;
+  // #976 起 ACP Bot 也会在任务完成 / reset 时蒸馏记忆（会额外记一条旁路用量）；这里只测 ACP 回合用量。
+  platform.store.saveBot({
+    ...platform.store.getBot(workerId)!,
+    plugins: { config: { memory: { autoReview: 'off' } } },
+  });
 
   const callerDm = await platform.ensureDmThread(caller.id);
   const callerDmCid = String(callerDm.id);
@@ -518,6 +523,11 @@ test('5. ACP DM：同 session 某字段变小不记负且不降基线；/reset �
   });
   assert.equal(created.status, 200);
   const botId = created.data.id as string;
+  // #976 起 ACP Bot 也会在 reset 时蒸馏记忆（会额外记一条旁路用量）；这里只测 ACP 回合用量。
+  platform.store.saveBot({
+    ...platform.store.getBot(botId)!,
+    plugins: { config: { memory: { autoReview: 'off' } } },
+  });
   const dm = await platform.ensureDmThread(botId);
   const cid = String(dm.id);
 
