@@ -106,7 +106,7 @@ export interface AcpDirectChatRunnerInternal {
     item: PendingDirectMessage,
   ): Promise<void>;
 
-  recordCancelledNote(run: ActiveDirectConversation): Promise<DirectTurnResult>;
+  recordCancelledNote(run: ActiveDirectConversation, returnText?: string): Promise<DirectTurnResult>;
 
   executeOneTurn(
     conversationId: string,

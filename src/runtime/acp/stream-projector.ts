@@ -65,6 +65,28 @@ export interface AcpStreamProjectorDeps {
   isCurrentRun: (conversationId: string, run: ProjectableDirectRun) => boolean;
 }
 
+export type AcpToolStreamEvent = Extract<AcpPromptStreamEvent, { type: 'tool_call' | 'tool_call_update' }>;
+
+export interface AcpStreamProjectorHooks {
+  /** Return true to ignore events for a tool call that has already been persisted. */
+  shouldSkipToolEvent?: (callId: string) => boolean;
+  /** Called synchronously before applying a tool event so pending text/thinking can be flushed first. */
+  beforeToolEvent?: (conversationId: string, run: ProjectableDirectRun, ev: AcpToolStreamEvent) => void;
+  /** Called synchronously after updating a tracked tool; return true to remove it from live view tools. */
+  onToolUpdated?: (
+    conversationId: string,
+    run: ProjectableDirectRun,
+    tool: TrackedDirectTool,
+    ev: AcpToolStreamEvent,
+  ) => boolean;
+}
+
+function removeTrackedTool(run: ProjectableDirectRun, callId: string): void {
+  run.toolsById.delete(callId);
+  const idx = run.toolOrder.indexOf(callId);
+  if (idx >= 0) run.toolOrder.splice(idx, 1);
+}
+
 export class AcpStreamProjector {
   private readonly lastUsageByConversation = new Map<string, { used: number; size: number }>();
 
@@ -174,6 +196,7 @@ export class AcpStreamProjector {
     run: ProjectableDirectRun,
     ev: AcpPromptStreamEvent,
     onFirstChunk?: () => void,
+    hooks?: AcpStreamProjectorHooks,
   ): void {
     if (!this.deps.isCurrentRun(conversationId, run)) return;
     // 任何流事件（text / thinking / usage / tool_call / tool_call_update）都算活动：刷新空闲超时基准。
@@ -192,11 +215,15 @@ export class AcpStreamProjector {
       this.recordUsage(conversationId, ev.used, ev.size);
       this.scheduleEmit(conversationId, run);
     } else if (ev.type === 'tool_call') {
+      if (hooks?.shouldSkipToolEvent?.(ev.callId)) return;
       onFirstChunk?.();
+      hooks?.beforeToolEvent?.(conversationId, run, ev);
       const serialized = serializePreviewArgs(ev.rawInput, ev.title);
       const existing = run.toolsById.get(ev.callId);
       const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title, ev.rawInput);
       if (!existing) {
+        const now = Date.now();
+        const isTerminal = ev.status === 'completed' || ev.status === 'failed';
         run.toolOrder.push(ev.callId);
         run.toolsById.set(ev.callId, {
           callId: ev.callId,
@@ -204,7 +231,9 @@ export class AcpStreamProjector {
           ...(ev.name ? { rawName: ev.name } : {}),
           title: ev.title || ev.name || '外部步骤',
           status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
-          startedAt: Date.now(),
+          startedAt: now,
+          ...(isTerminal ? { durationMs: 0 } : {}),
+          ...(ev.status === 'failed' ? { isError: true } : {}),
           args: serialized.args,
           inputObj: serialized.inputObj,
         });
@@ -223,17 +252,28 @@ export class AcpStreamProjector {
             existing.toolName = refreshedName;
           }
         }
-        if (ev.status === 'completed') existing.status = 'done';
-        else if (ev.status === 'failed') {
+        if (ev.status === 'completed') {
+          existing.status = 'done';
+          existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
+        } else if (ev.status === 'failed') {
           existing.status = 'error';
           existing.isError = true;
+          existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
         }
+      }
+      const tracked = run.toolsById.get(ev.callId);
+      if (tracked && hooks?.onToolUpdated?.(conversationId, run, tracked, ev)) {
+        removeTrackedTool(run, ev.callId);
       }
       this.emitNow(conversationId, run);
     } else if (ev.type === 'tool_call_update') {
+      if (hooks?.shouldSkipToolEvent?.(ev.callId)) return;
+      hooks?.beforeToolEvent?.(conversationId, run, ev);
       const existing = run.toolsById.get(ev.callId);
       const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title, ev.rawInput);
       if (!existing) {
+        const now = Date.now();
+        const isTerminal = ev.status === 'completed' || ev.status === 'failed';
         run.toolOrder.push(ev.callId);
         const title = ev.title || ev.name || '外部步骤';
         const serialized = serializePreviewArgs(ev.rawInput, title);
@@ -243,9 +283,10 @@ export class AcpStreamProjector {
           ...(ev.name ? { rawName: ev.name } : {}),
           title,
           status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
-          startedAt: Date.now(),
+          startedAt: now,
+          ...(isTerminal ? { durationMs: 0 } : {}),
           output: ev.output,
-          isError: ev.isError,
+          ...(ev.isError || ev.status === 'failed' ? { isError: true } : {}),
           args: serialized.args,
           inputObj: serialized.inputObj ?? { title },
         });
@@ -276,6 +317,10 @@ export class AcpStreamProjector {
           existing.status = 'done';
           existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
         }
+      }
+      const tracked = run.toolsById.get(ev.callId);
+      if (tracked && hooks?.onToolUpdated?.(conversationId, run, tracked, ev)) {
+        removeTrackedTool(run, ev.callId);
       }
       this.emitNow(conversationId, run);
     }
