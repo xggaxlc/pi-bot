@@ -74,9 +74,15 @@ export function settleTurnItem(item: PendingDirectMessage, result: DirectTurnRes
 }
 
 /** 清空队列里的剩余消息并逐条结算为 cancelled（清队列的几个入口共用）。 */
-export function dropQueuedItemsAsCancelled(run: ActiveDirectConversation): PendingDirectMessage[] {
+export function dropQueuedItemsAsCancelled(
+  run: ActiveDirectConversation,
+  onDrop?: (item: PendingDirectMessage) => void,
+): PendingDirectMessage[] {
   const dropped = run.queue.splice(0, run.queue.length);
-  for (const item of dropped) settleTurnItem(item, { ok: false, text: '', cancelled: true });
+  for (const item of dropped) {
+    onDrop?.(item);
+    settleTurnItem(item, { ok: false, text: '', cancelled: true });
+  }
   return dropped;
 }
 

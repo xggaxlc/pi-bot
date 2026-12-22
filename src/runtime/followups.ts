@@ -95,6 +95,10 @@ export class FollowUpService {
     this.followUpTask = this.defineFollowUpTask();
   }
 
+  notifyChanged(botId: string, conversationId: string): void {
+    this.emitChanged(botId, conversationId);
+  }
+
   private emitChanged(botId: string, conversationId: string): void {
     if (this.stopping || !this.deps.onChanged) return;
     const followUps = this.deps.db
@@ -115,7 +119,7 @@ export class FollowUpService {
           this.deps.db.setFollowUpRuntimeTaskId(followUpId, String(runtime.taskId), { claimOnly: true });
 
           const row = this.deps.db.getFollowUp(followUpId);
-          if (!row || row.status !== 'pending') {
+          if (!row || row.status !== 'pending' || this.deps.db.hasAcpPendingWake('followup', row.id)) {
             await runtime.commit(() => ({ status: 'terminal', outcome: { status: 'completed', result: {} } }), ctx);
             return;
           }
@@ -140,7 +144,7 @@ export class FollowUpService {
       },
       abort: async (task, runtime, ctx) => {
         const row = this.deps.db.getFollowUp(task.input.followUpId);
-        if (row && row.status === 'pending' && row.runtimeTaskId === String(runtime.taskId)) {
+        if (row && row.status === 'pending' && row.runtimeTaskId === String(runtime.taskId) && !this.deps.db.hasAcpPendingWake('followup', row.id)) {
           if (this.deps.db.markFollowUpCancelled(row.id, this.now())) {
             this.emitChanged(row.botId, row.conversationId);
           }
@@ -253,6 +257,7 @@ export class FollowUpService {
       };
     }
     const changed = this.deps.db.markFollowUpCancelled(id, this.now());
+    this.deps.db.deleteAcpPendingWakeBySource('followup', id);
     if (existing.runtimeTaskId) {
       await this.abortTaskSafe(existing.runtimeTaskId, id);
     }
@@ -274,6 +279,7 @@ export class FollowUpService {
   async cancelForConversation(conversationId: string): Promise<number> {
     const cancelled = this.deps.db.cancelPendingFollowUpsForConversation(conversationId, this.now());
     for (const row of cancelled) {
+      this.deps.db.deleteAcpPendingWakeBySource('followup', row.id);
       if (row.runtimeTaskId) {
         await this.abortTaskSafe(row.runtimeTaskId, row.id);
       }
@@ -364,6 +370,12 @@ export class FollowUpService {
         if (this.deps.db.markFollowUpCancelled(row.id, this.now())) {
           this.emitChanged(row.botId, row.conversationId);
         }
+        for (const taskId of liveIds) await this.abortTaskSafe(taskId, row.id);
+        continue;
+      }
+
+      if (this.deps.db.hasAcpPendingWake('followup', row.id)) {
+        this.deps.db.setFollowUpRuntimeTaskId(row.id, null);
         for (const taskId of liveIds) await this.abortTaskSafe(taskId, row.id);
         continue;
       }
@@ -483,7 +495,9 @@ export class FollowUpService {
           typeof conversation.commit === 'function'
             ? await conversation.commit(async (tx) => tx.submissionByRequest(conversation.id, requestId), bgCtx)
             : undefined;
-        if (existing?.entry === undefined) {
+        if (existing?.entry !== undefined) {
+          this.deps.db.deleteAcpPendingWakeBySource('followup', fresh.id);
+        } else {
           const threadDoc = await this.deps.harness().snapshot(AppThread, conversationIdOf(row.conversationId), bgCtx);
           if (!threadDoc) {
             throw new Error(`follow-up thread snapshot missing for ${row.conversationId}`);
@@ -520,6 +534,7 @@ export class FollowUpService {
         );
       }
 
+      if (this.deps.db.hasAcpPendingWake('followup', fresh.id)) return;
       if (this.deps.db.markFollowUpFired(fresh.id, this.now())) {
         this.emitChanged(fresh.botId, fresh.conversationId);
       }

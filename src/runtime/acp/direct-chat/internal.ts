@@ -21,6 +21,8 @@ import type {
   AcpAbortOptions,
   AcpDirectChatRunnerDeps,
   AcpDirectSendInput,
+  AcpPendingWakeRef,
+  AcpPersistedWakeInput,
   AcpSystemInput,
   AcpWorkerTurnInput,
   AcpWorkerTurnOutcome,
@@ -59,6 +61,11 @@ export interface AcpDirectChatRunnerInternal {
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
   ): Promise<boolean>;
+
+  trySteerDirectInput(
+    conversationId: string,
+    item: PendingDirectMessage,
+  ): Promise<'steered' | 'cancelled' | 'fallback'>;
 
   steerQueueItem(conversationId: string, submissionId: string): Promise<boolean>;
 
@@ -101,9 +108,23 @@ export interface AcpDirectChatRunnerInternal {
 
   enqueueSystemInput(input: AcpSystemInput): { conversationId: string; submissionId: string };
 
+  completePersistedWake(ref: AcpPendingWakeRef, at?: number): void;
+
+  discardPersistedWake(item: PendingDirectMessage, reason: string, disposition?: 'cancel' | 'fail'): void;
+
+  recordPersistedWakeError(ref: AcpPendingWakeRef, error: unknown): void;
+
+  isPersistedWakeActionable(ref: AcpPendingWakeRef): boolean;
+
+  enqueuePersistedWake(
+    input: AcpPersistedWakeInput,
+  ): Promise<{ conversationId: string; submissionId: string; deduped?: boolean }>;
+
+  recoverPendingWakes(): Promise<{ recovered: number; deduped: number; settled: number; failed: number }>;
+
   deliverSystemInput(
     input: AcpSystemInput,
-  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' }>;
+  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' | 'cancelled' }>;
 
   runWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome>;
 

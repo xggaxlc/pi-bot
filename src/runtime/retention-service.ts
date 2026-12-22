@@ -109,6 +109,7 @@ export class RetentionService {
       this.deps.deleteWebhookSecretsForBot?.(botId);
     }
     this.deps.db.deleteWebhooksForBot(botId, options.createdBefore);
+    this.deps.db.deleteAcpPendingWakesForBot(botId, options.createdBefore);
     this.deps.db.deleteSwarmsForBot(botId, options.createdBefore);
     if (runtime.conversationIds.length > 0 || threads.rows > 0) {
       log.info(

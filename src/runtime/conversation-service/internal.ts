@@ -197,21 +197,25 @@ export interface ConversationServiceInternal {
 
   deliverAcpTaskMessage(
     input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-  ): Promise<'steered' | 'queued' | 'interrupted'>;
+  ): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'>;
 
   deliverAcpSubagentMessage(
     input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-  ): Promise<'steered' | 'queued' | 'interrupted'>;
+  ): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'>;
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
 
-  deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
+  deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void>;
 
-  deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
+  deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void>;
 
   deliverAcpFollowUpWake(
     input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
-  ): void;
+  ): Promise<void>;
+
+  recoverAcpPendingWakes(): Promise<{ recovered: number; deduped: number; settled: number; failed: number }>;
+
+  stopAcpForShutdown(): Promise<void>;
 
   runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome>;
 

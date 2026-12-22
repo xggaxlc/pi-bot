@@ -337,6 +337,15 @@ export async function steerSubagentRun(input: {
       origin: isUser ? 'user' : 'bot',
       deferredEntry: { ...entry, requestId },
     });
+    if (delivery === 'cancelled') {
+      return {
+        ok: false,
+        runId: input.runId,
+        message: isUser
+          ? `分身 #${input.runId} 的当前回合已重置或中止，这次追加已取消。`
+          : `分身 #${input.runId} 的当前回合已重置或中止，这次插话已取消。`,
+      };
+    }
     const steered = requestedMode === 'steer' && delivery === 'steered';
     const label = requestedMode === 'interrupt' ? 'interrupt' : steered ? 'steer' : 'followUp';
     const when =

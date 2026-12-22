@@ -483,7 +483,9 @@ export class WebhookInboxService {
 
       try {
         await this.deliverBatch(botId, batch.batchId, batch.events);
-        this.deps.db.markWebhookBatchProcessed(batch.batchId, this.now());
+        if (!this.deps.db.hasAcpPendingWake('webhook_batch', batch.batchId)) {
+          this.deps.db.markWebhookBatchProcessed(batch.batchId, this.now());
+        }
       } catch (error) {
         const message = errorMessage(error);
         log.warn(`delivering webhook batch ${batch.batchId} to bot ${botId} failed: ${message}`);
@@ -542,7 +544,10 @@ export class WebhookInboxService {
         typeof dm.commit === 'function'
           ? await dm.commit(async (tx) => tx.submissionByRequest(dm.id, requestId), bgCtx)
           : undefined;
-      if (existing?.entry !== undefined) return;
+      if (existing?.entry !== undefined) {
+        this.deps.db.deleteAcpPendingWakeBySource('webhook_batch', batchId);
+        return;
+      }
       await this.deps.deliverAcpWebhookBatch({
         conversation: dm,
         conversationId: dmId,

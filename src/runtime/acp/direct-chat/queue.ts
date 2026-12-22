@@ -68,6 +68,7 @@ export async function trySteerActiveTurn(
       !run.activeSessionId ||
       !run.activeAgentId ||
       run.cancelRequested ||
+      run.clearQueueRequested ||
       run.currentAbort?.signal.aborted
     ) {
       return false;
@@ -99,6 +100,27 @@ export async function trySteerActiveTurn(
       this.projector.emitNow(conversationId, run);
     }
     return true;
+  }
+
+export async function trySteerDirectInput(
+    this: AcpDirectChatRunnerInternal,
+    conversationId: string,
+    item: PendingDirectMessage,
+  ): Promise<'steered' | 'cancelled' | 'fallback'> {
+    const existing = this.runs.get(conversationId);
+    if (!existing) return 'fallback';
+    const clearEpoch = existing.clearEpoch;
+    if (await this.trySteerActiveTurn(conversationId, existing, item)) {
+      return 'steered';
+    }
+    if (existing.clearQueueRequested || existing.clearEpoch !== clearEpoch) {
+      settleTurnItem(item, { ok: false, text: '', cancelled: true });
+      if (this.runs.get(conversationId) === existing) {
+        this.projector.emitNow(conversationId, existing);
+      }
+      return 'cancelled';
+    }
+    return 'fallback';
   }
 
 export async function steerQueueItem(this: AcpDirectChatRunnerInternal, conversationId: string, submissionId: string): Promise<boolean> {
@@ -266,6 +288,7 @@ export function cancelQueueItem(this: AcpDirectChatRunnerInternal, conversationI
     const idx = run.queue.findIndex((item) => item.id === submissionId);
     if (idx < 0) return false;
     const [removed] = run.queue.splice(idx, 1);
+    this.discardPersistedWake(removed!, '排队唤醒已取消');
     settleTurnItem(removed!, { ok: false, text: '', cancelled: true });
     this.projector.emitNow(conversationId, run);
     return true;

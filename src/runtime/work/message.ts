@@ -148,7 +148,7 @@ export async function messageTask(this: WorkServiceInternal, input: {
             at: Date.now(),
           },
         };
-    let delivery: 'steered' | 'queued' | 'interrupted' | void = undefined;
+    let delivery: 'steered' | 'queued' | 'interrupted' | 'cancelled' | void = undefined;
     if (this.deps.deliverAcpTaskMessage) {
       delivery = await this.deps.deliverAcpTaskMessage({
         conversation,
@@ -161,6 +161,12 @@ export async function messageTask(this: WorkServiceInternal, input: {
         origin: isUser ? 'user' : 'bot',
         deferredEntry: { ...acpEntry, requestId: reqId },
       });
+      if (delivery === 'cancelled') {
+        return {
+          ok: false,
+          message: `任务 #${task.id} 的当前回合已重置或清空，这次插话已取消，未排队到新回合。`,
+        };
+      }
     } else {
       await conversation.submit(
         { type: 'write', requestId: reqId, entry: acpEntry },

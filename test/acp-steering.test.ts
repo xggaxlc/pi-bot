@@ -1200,3 +1200,299 @@ test('P2-3 race: abort(clearQueue:true) 后下一轮清零 clearQueueRequested�
     runner.dispose();
   }
 });
+
+test('#980: sendMessage(steer) 返回 false 期间发生 resetSession 时不得补发到新话题', async () => {
+  const threadDoc: Record<string, unknown> = {};
+  const runPromptCalls: string[] = [];
+  let turn1Started!: () => void;
+  const turn1StartedP = new Promise<void>((r) => { turn1Started = r; });
+  let releaseTurn1!: () => void;
+  const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+  let steerStarted!: () => void;
+  const steerStartedP = new Promise<void>((r) => { steerStarted = r; });
+  let releaseStaleSteer!: () => void;
+  const staleSteerGate = new Promise<void>((r) => { releaseStaleSteer = r; });
+
+  const manager = {
+    runPrompt: async (options: { prompt: string; onSessionId?: (id: string) => void }) => {
+      runPromptCalls.push(options.prompt);
+      options.onSessionId?.('sid-980-reset');
+      if (options.prompt === 'first') {
+        turn1Started();
+        await turn1Gate;
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sid-980-reset', stopReason: 'end_turn' };
+    },
+    steerSession: async () => {
+      steerStarted();
+      await staleSteerGate;
+      return false;
+    },
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-980-reset', name: 'SteerReset980', acpAgentId: 'agent-980-reset' };
+  const cid = 'c-980-reset';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: () => {},
+  });
+  const { conversation, entries } = fakeConversation();
+
+  try {
+    const turn1 = runner.sendMessage({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      displayEntry: { text: 'first' },
+      modelPrompt: 'first',
+      displayText: 'first',
+      mode: 'followUp',
+    });
+    await turn1;
+    await turn1StartedP;
+
+    const steerSend = runner.sendMessage({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      displayEntry: { text: 'stale-direct-steer' },
+      modelPrompt: 'stale-direct-steer',
+      displayText: 'stale-direct-steer',
+      mode: 'steer',
+    });
+    await steerStartedP;
+
+    const resetP = runner.resetSession(cid, bot as never);
+    releaseTurn1();
+    await resetP;
+    entries.push({ kind: 'pi.reset', data: {} });
+
+    releaseStaleSteer();
+    const sendRes = await steerSend;
+    assert.equal(sendRes.conversationId, cid);
+    assert.equal(sendRes.interruptedTasks, 0);
+    assert.ok(sendRes.submissionId.startsWith('acp-'));
+
+    // Give microtasks a chance to flush in case a bogus turn tried to start.
+    await new Promise((r) => setTimeout(r, 25));
+
+    assert.deepEqual(runPromptCalls, ['first'], 'reset 后迟到返回 false 的直接 steer 不得在新话题启动回合');
+    assert.equal(runner.hasActiveRun(cid), false, 'reset 后不应残留活动运行');
+    const resetIdx = entries.findIndex((entry) => entry.kind === 'pi.reset');
+    assert.ok(resetIdx >= 0);
+    assert.equal(entries.slice(resetIdx + 1).length, 0, 'pi.reset 后不得写入旧 steer 条目');
+  } finally {
+    releaseTurn1();
+    releaseStaleSteer();
+    runner.dispose();
+  }
+});
+
+test('#980: 普通 sendMessage(steer) 返回 false（无 reset）仍回退入队并执行', async () => {
+  const threadDoc: Record<string, unknown> = {};
+  const runPromptCalls: string[] = [];
+  let turn1Started!: () => void;
+  const turn1StartedP = new Promise<void>((r) => { turn1Started = r; });
+  let releaseTurn1!: () => void;
+  const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+  let steerStarted!: () => void;
+  const steerStartedP = new Promise<void>((r) => { steerStarted = r; });
+  let releaseSteer!: () => void;
+  const steerGate = new Promise<void>((r) => { releaseSteer = r; });
+
+  const manager = {
+    runPrompt: async (options: { prompt: string; onSessionId?: (id: string) => void }) => {
+      runPromptCalls.push(options.prompt);
+      options.onSessionId?.('sid-980-fallback');
+      if (options.prompt === 'first') {
+        turn1Started();
+        await turn1Gate;
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sid-980-fallback', stopReason: 'end_turn' };
+    },
+    steerSession: async () => {
+      steerStarted();
+      await steerGate;
+      return false;
+    },
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-980-fb', name: 'SteerFallback980', acpAgentId: 'agent-980-fb' };
+  const cid = 'c-980-fallback';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: () => {},
+  });
+  const { conversation, entries } = fakeConversation();
+
+  try {
+    await runner.sendMessage({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      displayEntry: { text: 'first' },
+      modelPrompt: 'first',
+      displayText: 'first',
+      mode: 'followUp',
+    });
+    await turn1StartedP;
+
+    const steerSend = runner.sendMessage({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      displayEntry: { text: 'fallback-steer' },
+      modelPrompt: 'fallback-steer',
+      displayText: 'fallback-steer',
+      mode: 'steer',
+    });
+    await steerStartedP;
+
+    releaseSteer();
+    await steerSend;
+    releaseTurn1();
+    await waitUntil(() => runPromptCalls.length === 2, 'fallback steer turn executes');
+
+    assert.deepEqual(runPromptCalls, ['first', 'fallback-steer']);
+    assert.ok(entries.some((e) => e.kind === 'app.chat' && e.data.text === 'fallback-steer'));
+  } finally {
+    releaseTurn1();
+    releaseSteer();
+    runner.dispose();
+  }
+});
+
+test('#980: abort(clearQueue:true) 期间在途 sendMessage(steer) 与 deliverSystemInput(steer) 都不落入队列且后者返回 cancelled', async () => {
+  const threadDoc: Record<string, unknown> = {};
+  const runPromptCalls: string[] = [];
+  let turn1Started!: () => void;
+  const turn1StartedP = new Promise<void>((r) => { turn1Started = r; });
+  let turn2Started!: () => void;
+  const turn2StartedP = new Promise<void>((r) => { turn2Started = r; });
+  let releaseTurn1!: () => void;
+  const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+  let releaseTurn2!: () => void;
+  const turn2Gate = new Promise<void>((r) => { releaseTurn2 = r; });
+  let steerCount = 0;
+  let bothSteersStarted!: () => void;
+  const bothSteersStartedP = new Promise<void>((r) => { bothSteersStarted = r; });
+  let releaseSteers!: () => void;
+  const steersGate = new Promise<void>((r) => { releaseSteers = r; });
+
+  const manager = {
+    runPrompt: async (options: { prompt: string; onSessionId?: (id: string) => void }) => {
+      runPromptCalls.push(options.prompt);
+      options.onSessionId?.('sid-980-clear');
+      if (options.prompt === 'first') {
+        turn1Started();
+        await turn1Gate;
+      } else if (options.prompt === 'second') {
+        turn2Started();
+        await turn2Gate;
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sid-980-clear', stopReason: 'end_turn' };
+    },
+    steerSession: async () => {
+      steerCount += 1;
+      if (steerCount === 2) bothSteersStarted();
+      await steersGate;
+      return false;
+    },
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-980-clear', name: 'SteerClear980', acpAgentId: 'agent-980-clear' };
+  const cid = 'c-980-clear';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: () => {},
+  });
+  const { conversation } = fakeConversation();
+
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'first',
+      displayText: 'first',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await turn1StartedP;
+
+    const directSteer = runner.sendMessage({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      displayEntry: { text: 'stale-direct' },
+      modelPrompt: 'stale-direct',
+      displayText: 'stale-direct',
+      mode: 'steer',
+    });
+    const sysSteer = runner.deliverSystemInput({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'stale-sys',
+      displayText: 'stale-sys',
+      mode: 'steer',
+      origin: 'bot',
+      sessionKind: 'assignment',
+    });
+    await bothSteersStartedP;
+
+    const abortP = runner.abort(cid, { clearQueue: true });
+    const turn2 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'second',
+      displayText: 'second',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    releaseTurn1();
+    await abortP;
+    await turn1;
+    await turn2StartedP;
+
+    // turn2 is active (clearQueueRequested reset to false), yet clearEpoch moved.
+    releaseSteers();
+    await directSteer;
+    const sysRes = await sysSteer;
+    assert.equal(sysRes.delivery, 'cancelled', 'clearQueue 后迟到的 deliverSystemInput(steer) 应返回 cancelled');
+    assert.equal((runner.getLiveState(cid)?.queue ?? []).length, 0, '被取消的 steer 不得入队');
+
+    releaseTurn2();
+    await turn2;
+    assert.deepEqual(runPromptCalls, ['first', 'second'], '不得执行任何被取消的 steer');
+
+    // 普通 deliverSystemInput(steer) 失败（无 reset/clearQueue）仍回退 queued
+    const normalSys = await runner.deliverSystemInput({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'normal-sys-fallback',
+      displayText: 'normal-sys-fallback',
+      mode: 'steer',
+      origin: 'bot',
+      sessionKind: 'assignment',
+    });
+    assert.equal(normalSys.delivery, 'queued', '普通 steer 不可用仍应回退 queued');
+    await waitUntil(() => runPromptCalls.includes('normal-sys-fallback'), 'normal system steer executes');
+  } finally {
+    releaseTurn1();
+    releaseTurn2();
+    releaseSteers();
+    runner.dispose();
+  }
+});
