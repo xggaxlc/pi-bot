@@ -24,6 +24,9 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-assignment-'));
 process.env.PI_BOT_DATA = data;
 
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+const { Harness, createRegistry } = await import('@earendil-works/pi-durable');
+const { MemoryStorage } = await import('@earendil-works/pi-durable/storage/memory');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { WORK_DRAIN_POLL_MS, defineWorkTask } = await import('../src/runtime/work-task.js');
 const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
@@ -990,4 +993,264 @@ test('continueId 的第二种语义不在这里：没有插话入口、没有 st
   assert.deepEqual(requestIds, [subagentSpecRequestId(SUBAGENT_ID)], '整轮只有 spec 一条提交');
   assert.equal(requestIds.some((id) => id.startsWith('subagent-steer:')), false, '插话是 spawnSubagent 的事');
   assert.equal(h.liveSubmissions.size, 1);
+});
+
+test('分身 run（ACP）：runAcpSubagent 返回 cancelled 且 ctx.abortSignal 未中止 → 进 report(cancelled)，不直接 return', async () => {
+  const h = harness({
+    input: subagentInput(),
+    row: { status: 'running', session_conversation_id: SUBAGENT_CID, started_at: T0 },
+  });
+  h.deps.isAcpBot = () => true;
+  h.deps.runAcpSubagent = async () => ({ status: 'cancelled', text: '中途进度拼起来' });
+
+  await h.runPhase('run', subagentRunCheckpoint());
+
+  assert.deepEqual(h.commits, [
+    {
+      status: 'running',
+      checkpoint: {
+        phase: 'report',
+        workerConversationId: SUBAGENT_CID,
+        status: 'cancelled',
+        result: '',
+        error: '',
+      },
+    },
+  ]);
+  assert.deepEqual(h.slept, []);
+});
+
+test('分身 run（ACP）：ctx.abortSignal 已中止时仍直接 return，交由 abortPhase / harness close 收尾', async () => {
+  const h = harness({
+    input: subagentInput(),
+    row: { status: 'running', session_conversation_id: SUBAGENT_CID, started_at: T0 },
+  });
+  h.deps.isAcpBot = () => true;
+  const controller = new AbortController();
+  h.deps.runAcpSubagent = async () => {
+    controller.abort();
+    return { status: 'cancelled', text: '中途进度' };
+  };
+  const abortedCtx = { ...ctx, abortSignal: controller.signal };
+  const runner = (h.task.definition.phases as Record<string, unknown>).run as (
+    subject: unknown,
+    runtime: unknown,
+    context: unknown,
+  ) => Promise<void>;
+  await runner(
+    { input: h.input, state: { phase: 'run', checkpoint: subagentRunCheckpoint() } },
+    {
+      taskId: 9001,
+      now: () => h.clock.now,
+      signal: controller.signal,
+      commit: async (change: (tx: unknown) => unknown) => {
+        const next = await change({ submissionByRequest: async () => undefined });
+        if (next !== undefined) h.commits.push(next as never);
+      },
+      sleepUntil: async (until: number, checkpoint: Record<string, unknown>) => {
+        h.slept.push({ until, checkpoint });
+      },
+      setTimer: () => () => undefined,
+      conversation: async () => ({
+        submit: async () => ({ id: 'w-1', wait: async () => ({ status: 'done' }), abort: async () => 'aborted' }),
+        abort: async () => undefined,
+      }),
+    },
+    abortedCtx,
+  );
+
+  assert.deepEqual(h.commits, []);
+  assert.deepEqual(h.slept, []);
+});
+
+test('分身 report（cancelled）：apply(running→cancelled) 且走 delivery.cancel，不发完成/失败回执', async () => {
+  const h = harness({
+    input: subagentInput(),
+    row: { status: 'running', session_conversation_id: SUBAGENT_CID, started_at: T0 },
+  });
+
+  await h.runPhase('report', {
+    phase: 'report',
+    workerConversationId: SUBAGENT_CID,
+    status: 'cancelled',
+    result: '',
+    error: '',
+  });
+
+  assert.equal(h.row().status, 'cancelled');
+  assert.equal(h.row().result, '');
+  assert.deepEqual(h.events(), ['cancel']);
+  assert.deepEqual(h.delivered, [
+    {
+      port: 'cancel',
+      delivery: {
+        workId: SUBAGENT_ID,
+        kind: 'subagent',
+        botId: 'pi-bot-2',
+        title: '查一下',
+        workerConversationId: SUBAGENT_CID,
+        status: 'cancelled',
+        result: '',
+        error: '',
+        parentConversationId: PARENT_CID,
+      } satisfies WorkDelivery,
+    },
+  ]);
+  assert.deepEqual(h.commits, [
+    { status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } },
+  ]);
+});
+
+test('真实 Harness：ACP 分身 run 遇外部 cancel 不 fault 且收尾 cancelled；任务级 abort 仍走 abortPhase', async () => {
+  // 1) 外部 cancel（ctx.abortSignal 未中止，runAcpSubagent 返回 cancelled）
+  {
+    const db = freshDb();
+    seed(db, { id: SUBAGENT_ID, kind: 'subagent', title: '查一下', status: 'queued' });
+    const delivered: Array<{ port: string; status: string; result: string }> = [];
+    let workerCid = '';
+    const registry = createRegistry();
+    const storage = new MemoryStorage();
+    const durable = await Harness.open(
+      storage,
+      { models: () => ({}) as never, registry },
+      ctx,
+    );
+    try {
+      const parent = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+      const task = defineWorkTask({
+        now: () => T0,
+        apply: (change) => applyWorkStatus(db, change),
+        stampOpenColumns: () => undefined,
+        createWorker: async () => {
+          const worker = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+          workerCid = String(worker.id);
+          return { conversationId: workerCid };
+        },
+        abortWorker: async () => undefined,
+        transcript: async () => [],
+        session: {
+          conversationBusy: async () => false,
+          conversationById: async (id) => (await durable.conversation(conversationIdOf(id), ctx)) ?? undefined,
+        },
+        isAcpBot: () => true,
+        runAcpSubagent: async () => ({ status: 'cancelled', text: '中途进度甲中途进度乙' }),
+        delivery: {
+          routine: async (d) => {
+            delivered.push({ port: 'routine', status: d.status, result: d.result });
+          },
+          terminal: async (d) => {
+            delivered.push({ port: 'terminal', status: d.status, result: d.result });
+          },
+          cancel: async (d) => {
+            delivered.push({ port: 'cancel', status: d.status, result: d.result });
+          },
+        },
+      });
+      registry.install({ name: 'test-work-cancel', tasks: [task] } as never);
+      const taskId = await durable.commit(
+        async (tx) =>
+          await tx.createTask(
+            task,
+            { ...subagentInput(), parentConversationId: String(parent.id) } as never,
+            { ownership: { kind: 'conversation' }, conversationId: parent.id, background: true },
+          ),
+        ctx,
+      );
+      const settled = await durable.waitForTask(taskId, ctx);
+      assert.equal(settled.state.outcome.status, 'completed');
+      if (settled.state.outcome.status !== 'completed') throw new Error('unreachable');
+      assert.deepEqual(settled.state.outcome.result, { status: 'cancelled' });
+      assert.equal(rowOf(db, SUBAGENT_ID).status, 'cancelled');
+      assert.equal(rowOf(db, SUBAGENT_ID).result, '');
+      assert.deepEqual(delivered, [{ port: 'cancel', status: 'cancelled', result: '' }]);
+      assert.deepEqual(eventKeys(db), ['cancel']);
+    } finally {
+      await durable.close(ctx);
+      db.close();
+    }
+  }
+
+  // 2) 任务级 abort（handle.abort → ctx.abortSignal 中止）仍走 abortPhase
+  {
+    const db = freshDb();
+    seed(db, { id: SUBAGENT_ID, kind: 'subagent', title: '查一下', status: 'queued' });
+    const delivered: Array<{ port: string; status: string; result: string }> = [];
+    let abortWorkerCalls = 0;
+    let markStarted!: () => void;
+    const started = new Promise<void>((r) => {
+      markStarted = r;
+    });
+    const registry = createRegistry();
+    const storage = new MemoryStorage();
+    const durable = await Harness.open(
+      storage,
+      { models: () => ({}) as never, registry },
+      ctx,
+    );
+    try {
+      const parent = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+      const task = defineWorkTask({
+        now: () => T0,
+        apply: (change) => applyWorkStatus(db, change),
+        stampOpenColumns: () => undefined,
+        createWorker: async () => {
+          const worker = await durable.createConversation({ ownership: { kind: 'ownerless' } }, ctx);
+          return { conversationId: String(worker.id) };
+        },
+        abortWorker: async () => {
+          abortWorkerCalls += 1;
+        },
+        transcript: async () => [],
+        session: {
+          conversationBusy: async () => false,
+          conversationById: async (id) => (await durable.conversation(conversationIdOf(id), ctx)) ?? undefined,
+        },
+        isAcpBot: () => true,
+        runAcpSubagent: async ({ signal }) => {
+          markStarted();
+          return await new Promise((resolve) => {
+            signal?.addEventListener(
+              'abort',
+              () => resolve({ status: 'cancelled', text: '被任务级中止' }),
+              { once: true },
+            );
+          });
+        },
+        delivery: {
+          routine: async (d) => {
+            delivered.push({ port: 'routine', status: d.status, result: d.result });
+          },
+          terminal: async (d) => {
+            delivered.push({ port: 'terminal', status: d.status, result: d.result });
+          },
+          cancel: async (d) => {
+            delivered.push({ port: 'cancel', status: d.status, result: d.result });
+          },
+        },
+      });
+      registry.install({ name: 'test-work-abort', tasks: [task] } as never);
+      const taskId = await durable.commit(
+        async (tx) =>
+          await tx.createTask(
+            task,
+            { ...subagentInput(), parentConversationId: String(parent.id) } as never,
+            { ownership: { kind: 'conversation' }, conversationId: parent.id, background: true },
+          ),
+        ctx,
+      );
+      durable.resume();
+      await started;
+      await durable.abortTask(taskId, ctx);
+      const settled = await durable.waitForTask(taskId, ctx);
+      assert.equal(settled.state.outcome.status, 'aborted');
+      assert.equal(abortWorkerCalls, 1);
+      assert.equal(rowOf(db, SUBAGENT_ID).status, 'cancelled');
+      assert.equal(rowOf(db, SUBAGENT_ID).result, '');
+      assert.deepEqual(delivered, [{ port: 'cancel', status: 'cancelled', result: '' }]);
+      assert.deepEqual(eventKeys(db), ['cancel']);
+    } finally {
+      await durable.close(ctx);
+      db.close();
+    }
+  }
 });

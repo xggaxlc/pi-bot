@@ -811,3 +811,113 @@ test('中间段写入失败不静默吞掉：success/cancelled 均暴露写失�
     runner.dispose();
   }
 });
+
+test('runPrompt resolve stopReason:cancelled（非抛错）仍走 finalizeCancelled，不误判 completed，并保留 #967 尾条语义', async () => {
+  // a) 多段已 flush + 工具终态 + 无尾部 partial + result.usage -> cancelled + 空正文 stopReason:cancelled 尾条
+  {
+    const { conversation, entries } = fakeConversation((entry) =>
+      entry.kind === 'app.acp-reply' ? 25 : 0,
+    );
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '先看仓库现状。' });
+      options.onUpdate?.({ type: 'tool_call', callId: 't1', title: 'Read', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 't1', status: 'completed', output: 'ok' });
+      options.onUpdate?.({ type: 'text', text: '服务端主体已写完。' });
+      options.onUpdate?.({ type: 'tool_call', callId: 't2', title: 'Edit', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 't2', status: 'completed', output: 'ok' });
+      return {
+        sessionId: 'sess-cancel-resolved',
+        text: '先看仓库现状。服务端主体已写完。',
+        stopReason: 'cancelled',
+        usage: { used: 512, size: 64000 },
+        toolCalls: ['Read', 'Edit'],
+      };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-resolved-cancel-empty-tail'));
+    assert.equal(outcome.status, 'cancelled');
+    assert.equal(outcome.text, '先看仓库现状。服务端主体已写完。');
+    assert.deepEqual(
+      entries.map((e) => e.kind),
+      ['app.acp-reply', 'app.acp-tool', 'app.acp-reply', 'app.acp-tool', 'app.acp-reply'],
+    );
+    const tail = entries[entries.length - 1]!;
+    assert.equal(tail.data.text, '');
+    assert.equal(tail.data.stopReason, 'cancelled');
+    assert.equal(tail.data.contextTokens, 512);
+    assert.equal(tail.data.contextWindow, 64000);
+    assert.deepEqual(lastAcpReplyUsage(asRecords(entries)), { used: 512, size: 64000 });
+    runner.dispose();
+  }
+
+  // b) 已 flush 段 + 未终结工具 + 尾部 partial 文本 -> 补写未终结工具 + partial 尾条
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '已输出' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Step', status: 'in_progress' });
+      options.onUpdate?.({ type: 'text', text: '未完成' });
+      return {
+        sessionId: 'sess-cancel-partial',
+        text: '已输出未完成',
+        stopReason: 'cancelled',
+        toolCalls: ['Step'],
+      };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-resolved-cancel-partial'));
+    assert.equal(outcome.status, 'cancelled');
+    assert.equal(outcome.text, '已输出未完成');
+    assert.deepEqual(entries.map((e) => e.kind), ['app.acp-reply', 'app.acp-tool', 'app.acp-reply']);
+    assert.equal(entries[2]?.data.text, '未完成');
+    assert.equal(entries[2]?.data.stopReason, 'cancelled');
+    runner.dispose();
+  }
+
+  // c) 零产出且无 usage -> 写 app.note 并返回 cancelled
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async () => ({
+      sessionId: 'sess-cancel-zero',
+      text: '',
+      stopReason: 'cancelled',
+      toolCalls: [],
+    }));
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-resolved-cancel-zero'));
+    assert.equal(outcome.status, 'cancelled');
+    assert.equal(outcome.text, '');
+    assert.deepEqual(entries.map((e) => e.kind), ['app.note']);
+    runner.dispose();
+  }
+
+  // d) 竞态：abort 已触发但 runPrompt 恰在同 tick resolve end_turn -> 仍按 cancelled 结算
+  {
+    const { conversation, entries } = fakeConversation();
+    let resolvePrompt!: (value: unknown) => void;
+    let entered!: () => void;
+    const started = new Promise<void>((r) => {
+      entered = r;
+    });
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '中断前输出' });
+      entered();
+      return await new Promise((resolve) => {
+        resolvePrompt = resolve;
+      });
+    });
+    const turnPromise = runner.runWorkerTurn(workerInput(conversation, 'c-resolved-after-abort'));
+    await started;
+    const abortPromise = runner.abort('c-resolved-after-abort');
+    resolvePrompt({
+      sessionId: 'sess-race-end-turn',
+      text: '中断前输出',
+      stopReason: 'end_turn',
+      toolCalls: [],
+    });
+    await abortPromise;
+    const outcome = await turnPromise;
+    assert.equal(outcome.status, 'cancelled');
+    assert.equal(outcome.text, '中断前输出');
+    assert.equal(entries[entries.length - 1]?.kind, 'app.acp-reply');
+    assert.equal(entries[entries.length - 1]?.data.stopReason, 'cancelled');
+    runner.dispose();
+  }
+});
