@@ -1,5 +1,30 @@
 
 
+## v0.40.76 — 2026-12-22
+
+### 更新内容
+
+- ACP 直连对话：文字和工具调用按发生顺序交错显示（不再把工具全堆在一起）；工具卡能正确显示失败状态和耗时（之前永远显示成功、耗时 0）。
+- 修复取消/中断：被取消的回合不再显示成「已完成」；任务、分身和定时任务取消后正确收尾、不再卡「运行中」，也不会把上一轮的文本当成本轮结果。
+- 修复 cc-remote 的多段工具调用、遥测与权限判定、steering 竞态和会话持久化；连续发消息打断/排队更稳，清空队列后 steer 不再失效，编辑重放 `/skill:` 会重新展开。
+- ACP Bot 新增平台能力：浏览器扩展工具（截图、点击、填表、上传等，写操作走审批）、凭据卡与 `secret_bash`、Skills 调用、Webhook/FollowUp 唤醒、外部 MCP 透传；`secret_bash` 不再把平台私有环境变量漏给外部智能体。
+- ACP Bot 接入记忆：提示词注入 `<memory-guide>`，会话重置/压缩时自动蒸馏记忆。
+- 聊天输入：@ 提及只认带 `@` 的 Bot 名；粘贴和拖拽多张图片不再丢图或重复上传。
+
+- feat(acp): interleave direct-chat text and tool entries in order (#966)
+- fix(acp): address #966 interleave review findings (#967)
+- fix(web): require leading @ for bot mentions (#968)
+- fix(acp,web): 修复 cc-remote 遥测/权限/steering/会话持久化与多图拖拽丢图 (#969)
+- fix(acp): guard in-flight steering against clearQueue and resetSession (#970)
+- fix(web): deduplicate pasted clipboard images across items and files (#971)
+- fix(web): reuse attachmentFileKey in extractDroppedFiles (#972)
+- fix(acp,work): treat resolved cancelled turns as cancelled for subagents (#973)
+- fix(work,session): 取消/中断不再卡 running 或被当成完成（#973 跟修） (#975)
+- feat(acp): 通过平台 MCP 桥开放浏览器扩展工具与审批门禁 (#974)
+- feat(acp): 补齐凭据卡/secret_bash、Skills、Webhook、FollowUp 与外部 MCP 透传 (#977)
+- feat(acp,memory): inject memory-guide and enable distillation for ACP bots (#976)
+- fix(acp): 修未发版批次复审 6 项（工具卡 failed/耗时、取消工具误记成功、secret_bash env、steer 守卫、clearQueue 清零、编辑重放展开） (#978)
+
 ## v0.40.75 — 2026-12-22
 
 ### 更新内容
