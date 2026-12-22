@@ -1,5 +1,16 @@
 
 
+## v0.40.75 — 2026-12-22
+
+### 更新内容
+
+- 聊天正文里的 `@Bot` 现在会显示为可点击的 Bot 标签，点一下切到对应 Bot（之前只是普通文字）；代码块、链接和图片里的 `@` 不会被误转。
+- Swarm 历史修复：首次加载首页时打开旧聊天卡片会让归档总数多算 1；首页范围外的旧「运行中」Swarm 完成后计数会漂移或被重复计入，重置确认和 Swarm 区块也可能看不到它。
+
+- fix(web): swarm archive count on early detail load + render @bot mentions (#961, #962) (#963)
+- fix(web): drop old active swarms on page-1 refresh and precompile bot mention matcher (#963) (#964)
+- fix(web): keep old active swarms without double counting (#964 review) (#965)
+
 ## v0.40.74 — 2026-12-21
 
 ### 更新内容
