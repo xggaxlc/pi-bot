@@ -149,7 +149,7 @@ test('ModelSelector keys and matches on the (provider, id) pair, never on the ba
   assert.match(state, /modelLabel\(currentModelObj\)/, 'the trigger shows the same label');
 });
 
-test('splitBotMentions escapes metacharacters, matches multiple bots, enforces length precedence and ASCII boundaries', () => {
+test('splitBotMentions requires half-width @, escapes metacharacters, enforces length precedence and ASCII boundaries', () => {
   const bots = [
     { id: 'b-ai', name: 'ai' },
     { id: 'b-bot', name: 'Bot' },
@@ -157,31 +157,31 @@ test('splitBotMentions escapes metacharacters, matches multiple bots, enforces l
     { id: 'b-cpp', name: 'C++' },
     { id: 'b-bracket', name: 'Bot [1] (dev)' },
     { id: 'b-zh', name: '助手' },
+    { id: 'b-zh-b', name: '助手B' },
+    { id: 'b-home', name: '家' },
+    { id: 'b-11', name: '11' },
   ];
 
-  // Metacharacters do not throw and match literally
-  const metaSegs = splitBotMentions('Ask @C++ and Bot [1] (dev) today', bots);
-  assert.deepEqual(
-    metaSegs.filter((s) => s.type === 'mention').map((s) => (s.type === 'mention' ? s.bot.id : '')),
-    ['b-cpp', 'b-bracket'],
-  );
+  const mentionIds = (text: string): string[] =>
+    splitBotMentions(text, bots)
+      .filter((s) => s.type === 'mention')
+      .map((s) => (s.type === 'mention' ? s.bot.id : ''));
 
-  // Longer name wins over prefix and multiple bots match in one string
-  const multiSegs = splitBotMentions('Ping @Bot Pro and Bot', bots);
-  assert.deepEqual(
-    multiSegs.filter((s) => s.type === 'mention').map((s) => (s.type === 'mention' ? s.bot.id : '')),
-    ['b-bot-pro', 'b-bot'],
-  );
+  // Metacharacters do not throw and match literally when prefixed with @
+  assert.deepEqual(mentionIds('Ask @C++ and @Bot [1] (dev) today'), ['b-cpp', 'b-bracket']);
 
-  // ASCII word boundaries block mid-word and email-domain false positives, while CJK-adjacent mentions match
-  assert.deepEqual(splitBotMentions('send email to foo@bot.com', bots), [
-    { type: 'text', text: 'send email to foo@bot.com' },
-  ]);
-  const zhSegs = splitBotMentions('问@助手怎么查', bots);
-  assert.deepEqual(
-    zhSegs.filter((s) => s.type === 'mention').map((s) => (s.type === 'mention' ? s.bot.id : '')),
-    ['b-zh'],
-  );
+  // Bare names (without leading half-width @) and full-width ＠ never match
+  assert.deepEqual(mentionIds('Ask @C++ and Bot [1] (dev) today'), ['b-cpp']);
+  for (const plain of ['已经交给助手B了', '同一商家', '11 个', '问＠助手怎么查', 'send email to foo@bot.com', 'check @botx and @110']) {
+    assert.deepEqual(splitBotMentions(plain, bots), [{ type: 'text', text: plain }], plain);
+  }
+
+  // Longer name wins over prefix, matching is case-insensitive, and bare trailing name does not match
+  assert.deepEqual(mentionIds('Ping @bot pro and @BOT and Bot'), ['b-bot-pro', 'b-bot']);
+
+  // CJK-adjacent and numeric @mentions match, and empty bot list short-circuits
+  assert.deepEqual(mentionIds('问@助手怎么查，顺便叫@家和@11'), ['b-zh', 'b-home', 'b-11']);
+  assert.deepEqual(splitBotMentions('问@助手怎么查', []), [{ type: 'text', text: '问@助手怎么查' }]);
 });
 
 test('botsSignature/botsContentKey track avatar changes and messageRendererPropsEqual tracks onOpenImage presence', () => {
