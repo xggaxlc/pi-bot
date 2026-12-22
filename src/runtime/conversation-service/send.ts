@@ -109,6 +109,7 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
         input.stagedUploads ?? [],
         {
           skipModelExpansion: isAcpDirect,
+          skipAcpSlashExpansion: isAcpDirect,
           existingAttachments: input.existingAttachments,
           clientSubmissionId,
           ...(activeSwarmNote ? { extraPrefix: activeSwarmNote } : {}),
@@ -168,6 +169,7 @@ export function buildAcpDirectSendInput(
     saved: SavedAttachment[];
     savedPaths: string[];
     attachments: ThreadAttachment[];
+    expandedText?: string;
   },
   reply?: MessageReply,
 ) {
@@ -198,7 +200,8 @@ export function buildAcpDirectSendInput(
       ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
       : '';
   const activeSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
-  const modelPrompt = `${activeSwarmNote ? `${activeSwarmNote}\n\n` : ''}${reply ? replyContext(reply) : ''}${text.trim()}${attachmentsNote}`;
+  const effectiveText = prepared.expandedText !== undefined ? prepared.expandedText : text.trim();
+  const modelPrompt = `${activeSwarmNote ? `${activeSwarmNote}\n\n` : ''}${reply ? replyContext(reply) : ''}${effectiveText}${attachmentsNote}`;
   return {
     conversation,
     conversationId,
@@ -222,6 +225,7 @@ export async function prepareUserInput(
   stagedUploads: readonly string[] = [],
   options: {
     skipModelExpansion?: boolean;
+    skipAcpSlashExpansion?: boolean;
     existingAttachments?: readonly ExistingAttachmentRef[];
     clientSubmissionId?: string;
     extraPrefix?: string;
@@ -232,6 +236,7 @@ export async function prepareUserInput(
   saved: SavedAttachment[];
   savedPaths: string[];
   attachments: ThreadAttachment[];
+  expandedText?: string;
 }> {
   const existingRefs = options.existingAttachments ?? [];
   if (existingRefs.length + files.length + stagedUploads.length > MAX_ATTACHMENTS) {
@@ -259,13 +264,15 @@ export async function prepareUserInput(
   const saved = [...savedExisting, ...savedDirect, ...savedStaged];
   let expandedText = text;
   let slashCommand: { kind: 'skill' | 'acp'; name: string; label?: string; raw: string } | undefined;
-  if (!options.skipModelExpansion) {
+  const expandSkill = !options.skipModelExpansion || options.skipAcpSlashExpansion === true;
+  if (expandSkill && parseSkillCommand(text)) {
+    const result = expandSkillCommandWithMeta(skillIndexCache.indexFor(botId), text);
+    expandedText = result.expanded;
+    slashCommand = result.slashCommand;
+  } else if (!options.skipModelExpansion) {
     // `/skill:<name> ...` 与 `/<acpAgentId> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入，
     // 同时写入结构化 `slashCommand` 供视图层剥离指令前缀并以徽章展示。
-    // 先判前缀再取索引：`indexFor` 会 readdir + 逐条目 stat（几毫秒同步扫盘），普通消息不该付这个钱。
-    const result = parseSkillCommand(text)
-      ? expandSkillCommandWithMeta(skillIndexCache.indexFor(botId), text)
-      : expandAcpSlashCommandWithMeta(text);
+    const result = expandAcpSlashCommandWithMeta(text);
     expandedText = result.expanded;
     slashCommand = result.slashCommand;
   }
@@ -295,5 +302,6 @@ export async function prepareUserInput(
     saved,
     savedPaths: saved.map((item) => item.path),
     attachments,
+    ...(slashCommand?.kind === 'skill' ? { expandedText } : {}),
   };
 }

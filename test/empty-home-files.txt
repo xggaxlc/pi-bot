@@ -13,6 +13,7 @@ test/acp-first-class.test.ts
 test/acp-permission-approval.test.ts
 test/acp-platform-browser.test.ts
 test/acp-platform-security.test.ts
+test/acp-platform-skills-mcp-events.test.ts
 test/acp-platform-swarm.test.ts
 test/acp-queue-actions.test.ts
 test/acp-remote-bash-async.test.ts

@@ -6,7 +6,6 @@ import { loadAcpConfig } from '../../domain/acp-config.js';
 import { expandToolPath } from '../../domain/path-normalize.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
-import { BROWSER_WRITE_TOOLS } from '../browser-approval.js';
 import type { PluginServices } from '../services.js';
 import {
   mergeShellFieldScans,
@@ -24,6 +23,7 @@ import {
   extractTrustedPlatformToolName,
   hasSuspiciousMcpWrapperPayload,
   isCallMcpToolWrapper,
+  isOneShotApprovalPlatformTool,
   isPlatformMcpServerName,
   mapAcpToolKindToRegisteredName,
   unwrapMcpToolCallInput,
@@ -243,7 +243,7 @@ function hasUnexpectedPlatformShellField(
   inner: ShellFieldScan | undefined,
   effectiveArgs: Record<string, unknown> | undefined,
 ): boolean {
-  if (platformTool === 'remote_bash') {
+  if (platformTool === 'remote_bash' || platformTool === 'secret_bash') {
     const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
     return outer.hasCmdKey || outer.suspicious || nestedInsideArgs;
   }
@@ -766,7 +766,7 @@ export function createAcpPermissionHandler(
       if (outcome.kind === 'decided') {
         if (outcome.approval.status === 'allowed') {
           if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
-          if (info.trustedPlatformTool && BROWSER_WRITE_TOOLS.has(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
+          if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
           return selectAllowPermissionOutcome(options, Boolean(outcome.approval.remember));
         }
         return selectRejectPermissionOutcome(options);
@@ -785,7 +785,7 @@ export function createAcpPermissionHandler(
     if (fallback === 'allowed') {
       if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
       const latest = input.services.db.getApproval(approval.id);
-      if (info.trustedPlatformTool && BROWSER_WRITE_TOOLS.has(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
+      if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
       return selectAllowPermissionOutcome(options, Boolean(latest?.remember));
     }
     input.services.releaseApprovals?.(input.conversationId);

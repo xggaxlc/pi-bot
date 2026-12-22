@@ -1,11 +1,13 @@
 import { loadEnvironments } from '../domain/environments.js';
+import { loadMcpConfig } from '../domain/mcp-config.js';
+import { renderSkillIndex } from '../domain/skills-index.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { externalSourceDisplayName } from '../contracts/external-mcp.js';
 import { parseSwarmCoordinatorTaskId, parseSwarmTaskId } from './session-kind.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
 import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
-import { formatRemoteEnvironmentLines } from './thread-instructions.js';
+import { formatRemoteEnvironmentLines, renderMcpServersPrompt } from './thread-instructions.js';
 
 export interface AcpPlatformPromptInput {
   bot: BotConfig;
@@ -82,12 +84,27 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     );
   }
 
+  const mcpServersText = renderMcpServersPrompt(loadMcpConfig()).trim();
+  if (mcpServersText) {
+    sections.push(
+      `<mcp-servers>\n${mcpServersText}\n外部 MCP 工具请先调用 \`platform_mcp_list\` 查看详情与参数 schema，再通过 \`platform_mcp_call\` 调用。\n</mcp-servers>`,
+    );
+  }
+
+  const skillIndex = renderSkillIndex(bot.id);
+  if (skillIndex.ok && skillIndex.index.text.trim()) {
+    sections.push(`<skills>\n${skillIndex.index.text.trim()}\n</skills>`);
+  }
+
   const commonRules = [
     '- 需要把生成或整理好的本地文件交付给用户时，请调用平台 MCP 工具 `send_file` 发送文件附件，不要只贴文件路径。',
     '- 当前网页端没有本地文件查看器：回复里提到代码文件、文档或行号时，请直接用行内代码（如 `src/app.ts`），不要写成 `file://` 或相对路径的 Markdown 链接。',
     '- 需要查阅或沉淀跨会话事实、用户偏好或主题笔记时，请使用 `memory`、`memory_files` 与 `memory_search`。',
     '- 需要查看或操作平台已登记的远程机器时，请调用平台 MCP 工具 `env_list` 查询机器列表，并用 `remote_bash`（显式传 `machine` 和 `command`）在对应远程机器上执行命令。',
     '- 需要查看或操作用户已连接的浏览器页面（快照、点击、填表、上传、截图、抓包等）时，请调用平台 MCP 的 `browser_*` 工具；若连接了多台浏览器，通过 `assetId` 指定浏览器名称（写操作按平台安全策略走审批）。',
+    '- 需要使用平台隔离凭据库中的密钥时，先用 `list_secrets` 查看变量名，通过 `secret_bash` 以 `$KEY_NAME` 引用执行（宿主机自动脱敏，明文不会暴露）；不要要求用户在聊天消息里发密钥。',
+    '- 需要使用或维护平台技能时，可调用 `skill_list`、`skill_read`、`skill_save`（以及非 Swarm 会话下的 `skill_promote`）。',
+    '- 需要调用平台已接入的外部 MCP 服务时，可调用 `platform_mcp_list` 查看服务/工具/schema，再用 `platform_mcp_call` 代理调用。',
     '- 向用户回复时直接用自然语言说明即可，不要向用户暴露内部工具名或格式约定。',
   ];
 
@@ -96,6 +113,8 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       '- 当前是你的主对话会话。需要与其他 Bot 简短同步或提问时调用 `send_message`；需要让对方异步独立完成一项有明确验收标准的任务并回收回执时调用 `assign_task`（也可用 `message_task`、`cancel_task`、`list_tasks`、`list_bots`）。',
       '- 需要自己并发或后台拆分执行子任务时，可调用 `spawn_subagent`（以及 `cancel_subagent`）；支持用 `continueId` 向运行中分身追加说明或续用已结束分身。',
       '- 需要管理定时任务时，可调用 `routine_list`、`routine_create`、`routine_update`、`routine_pause`、`routine_resume`、`routine_delete`、`routine_run_now`、`routine_cancel_run`、`routine_history`。',
+      '- 需要向用户安全索取 API Token / 密码等敏感凭据时，调用 `request_secret` 弹出加密凭据输入卡（用户提交后可在 `secret_bash` 中以 `$KEY_NAME` 使用）。',
+      '- 需要轻量延时自唤醒（如几分钟后回查状态）时，可调用 `followup_set`、`followup_cancel`、`followup_list`。',
       '- 可用 Swarm 管理工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：用户用 `/skill:swarm` 或显式要求时才建 Swarm；开启后可在主对话里管理成员、看状态并在共享消息板发言。',
     );
   } else if (sessionKind === 'swarm_coordinator') {
@@ -108,7 +127,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     commonRules.push(
       `- 当前是独立任务执行会话（任务 #${taskId || 'unknown'}${fromBotId ? `，由 ${externalSourceDisplayName(fromBotId)} 委派` : ''}）。`,
       '- 专注亲自完成本任务要求，不要再向外转发或给其他 Bot 派单/传话。',
-      '- 如遇里程碑进度、阻塞或需要向用户提问拍板，可调用 `report_to_user`；最终请给出清晰、完整的结果答复，系统会自动把结果汇总交回给派单方。',
+      '- 如遇里程碑进度、阻塞或需要向用户提问拍板，可调用 `report_to_user`；如需延时回查本任务状态，可用 `followup_set` / `followup_cancel` / `followup_list`；最终请给出清晰、完整的结果答复，系统会自动把结果汇总交回给派单方。',
     );
   } else if (sessionKind === 'subagent') {
     commonRules.push(
