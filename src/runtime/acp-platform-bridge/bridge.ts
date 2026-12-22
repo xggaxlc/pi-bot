@@ -6,7 +6,7 @@ import { isBrowserEvalEnabled } from '../../domain/browser-capability.js';
 import { createLogger } from '../../log.js';
 import type { AcpTurnActivityControl } from '../acp-manager.js';
 import type { PluginServices } from '../services.js';
-import { OneShotApprovalStore } from './approval-ticket.js';
+import { OneShotApprovalStore, type OneShotApprovalScope } from './approval-ticket.js';
 import { allowedToolsForKind } from './formatting.js';
 import { readJsonBody, readRawJsonBody, safeEqualToken, writeJson } from './http.js';
 import { buildToolDefinitions } from './tool-definitions/index.js';
@@ -63,6 +63,9 @@ export class AcpPlatformBridge {
   private readonly tokensByValue = new Map<string, BridgeToken>();
   /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
   private readonly turnAborts = new Map<string, AbortSignal>();
+  private readonly turnIds = new Map<string, string>();
+  /** 本轮以中止收尾时保留标记，拒掉 clearTurnAbort 之后才到达的迟到执行请求，直到新一轮未中止信号登记。 */
+  private readonly abortedTurns = new Set<string>();
   private readonly turnAbortListeners = new Map<string, { signal: AbortSignal; listener: () => void }>();
   /** 当前活跃轮次的空闲超时控制器：桥接调用或等待审批期间暂停外部 CLI 空闲倒计时。 */
   private readonly turnActivity = new Map<string, AcpTurnActivityControl>();
@@ -227,9 +230,12 @@ export class AcpPlatformBridge {
       }));
   }
 
-  /** 记录一次交互式审批通过的平台工具票据（仅用于避免同一调用重复弹审批卡）。 */
-  recordOneShotApproval(conversationId: string, tool: string, args: Record<string, unknown>): void {
-    this.oneShotApprovals.record(conversationId, tool, args);
+  /** 记录一次交互式审批通过的平台工具票据；未登记活跃轮次或已中止时拒绝留票据。 */
+  recordOneShotApproval(scope: OneShotApprovalScope, tool: string, args: Record<string, unknown>): boolean {
+    const signal = this.turnAborts.get(scope.conversationId);
+    if (!signal || signal.aborted || this.abortedTurns.has(scope.conversationId)) return false;
+    const turnId = this.turnIds.get(scope.conversationId);
+    return this.oneShotApprovals.record({ ...scope, ...(turnId ? { turnId } : {}) }, tool, args);
   }
 
   /**
@@ -242,13 +248,18 @@ export class AcpPlatformBridge {
       prev.signal.removeEventListener('abort', prev.listener);
       this.turnAbortListeners.delete(conversationId);
     }
+    this.oneShotApprovals.clearForConversation(conversationId);
     this.turnAborts.set(conversationId, signal);
+    this.turnIds.set(conversationId, crypto.randomUUID());
     const listener = () => {
+      this.abortedTurns.add(conversationId);
+      this.oneShotApprovals.clearForConversation(conversationId);
       this.remoteBash.cancelForConversation(conversationId);
     };
     if (signal.aborted) {
       listener();
     } else {
+      this.abortedTurns.delete(conversationId);
       signal.addEventListener('abort', listener, { once: true });
       this.turnAbortListeners.set(conversationId, { signal, listener });
     }
@@ -262,7 +273,9 @@ export class AcpPlatformBridge {
     }
     if (this.turnAborts.get(conversationId) === signal) {
       this.turnAborts.delete(conversationId);
+      this.turnIds.delete(conversationId);
       this.oneShotApprovals.clearForConversation(conversationId);
+      if (signal.aborted) this.abortedTurns.add(conversationId);
     }
   }
 
@@ -284,6 +297,8 @@ export class AcpPlatformBridge {
       this.turnAbortListeners.delete(conversationId);
     }
     this.turnAborts.delete(conversationId);
+    this.turnIds.delete(conversationId);
+    this.abortedTurns.delete(conversationId);
     this.oneShotApprovals.clearForConversation(conversationId);
     this.remoteBash.cancelForConversation(conversationId);
     this.remoteBash.clearCompletedForConversation(conversationId);
@@ -301,6 +316,8 @@ export class AcpPlatformBridge {
     this.sessionsByConversation.clear();
     this.tokensByValue.clear();
     this.turnAborts.clear();
+    this.turnIds.clear();
+    this.abortedTurns.clear();
     this.oneShotApprovals.clearAll();
     this.remoteBash.disposeAll();
     this.turnActivity.clear();
@@ -603,8 +620,12 @@ export class AcpPlatformBridge {
         options: this.options,
         remoteBash: this.remoteBash,
         getTurnAbort: (conversationId) => this.turnAborts.get(conversationId),
-        consumeOneShotApproval: (conversationId, tool, toolArgs) =>
-          this.oneShotApprovals.consume(conversationId, tool, toolArgs),
+        isTurnAborted: (conversationId) =>
+          this.abortedTurns.has(conversationId) || this.turnAborts.get(conversationId)?.aborted === true,
+        consumeOneShotApproval: (scope, tool, toolArgs) => {
+          const turnId = this.turnIds.get(scope.conversationId);
+          return this.oneShotApprovals.consume({ ...scope, ...(turnId ? { turnId } : {}) }, tool, toolArgs);
+        },
       },
       context,
       toolName,

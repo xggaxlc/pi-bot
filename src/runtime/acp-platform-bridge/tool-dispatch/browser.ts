@@ -1,3 +1,4 @@
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
@@ -6,10 +7,16 @@ import { isBrowserEvalEnabled } from '../../../domain/browser-capability.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import type { BotConfig } from '../../../domain/types.js';
 import { createLogger } from '../../../log.js';
-import { BROWSER_EXT_DECLARED_TOOL_NAMES, createBrowserExtPlugin } from '../../../plugins/browser-ext.js';
+import {
+  BROWSER_EXT_DECLARED_TOOL_NAMES,
+  MAX_SCREENSHOT_BASE64_CHARS,
+  createBrowserExtPlugin,
+} from '../../../plugins/browser-ext.js';
 import { isProtectedSecretsTarget } from '../../approval-helpers.js';
 import { BROWSER_WRITE_TOOLS } from '../../browser-approval.js';
+import { validateBrowserUploadFile } from '../../browser-ext-upload.js';
 import type { PluginServices } from '../../services.js';
+import type { OneShotApprovalScope } from '../approval-ticket.js';
 import { delayWithSignals } from '../formatting.js';
 import type {
   AcpBridgeSessionContext,
@@ -29,7 +36,8 @@ export interface BrowserBridgeDispatchDeps {
   getServices: () => PluginServices | undefined;
   options: AcpPlatformBridgeOptions;
   getTurnAbort?: (conversationId: string) => AbortSignal | undefined;
-  consumeOneShotApproval?: (conversationId: string, tool: string, args: Record<string, unknown>) => boolean;
+  isTurnAborted?: (conversationId: string) => boolean;
+  consumeOneShotApproval?: (scope: OneShotApprovalScope, tool: string, args: Record<string, unknown>) => boolean;
 }
 
 export function isBrowserBridgeTool(toolName: string): boolean {
@@ -43,6 +51,11 @@ function fsErrorCode(error: unknown): string {
   return 'unknown';
 }
 
+function normalizeEnvErrorCode(error: unknown): string {
+  const code = fsErrorCode(error);
+  return code === 'ENOENT' ? 'not_found' : code;
+}
+
 function createLocalWorkspaceEnv(root: string) {
   const resolvedRoot = path.resolve(root);
   return {
@@ -54,20 +67,55 @@ function createLocalWorkspaceEnv(root: string) {
       ok: true as const,
       value: path.join(...segments),
     }),
+    canonicalPath: async (target: string) => {
+      try {
+        return { ok: true as const, value: await fs.realpath(path.resolve(resolvedRoot, target || '.')) };
+      } catch (error) {
+        return { ok: false as const, error: { code: normalizeEnvErrorCode(error) } };
+      }
+    },
+    fileInfo: async (target: string) => {
+      const fullPath = path.resolve(resolvedRoot, target || '.');
+      try {
+        const stat = await fs.lstat(fullPath);
+        const kind = stat.isSymbolicLink()
+          ? ('symlink' as const)
+          : stat.isFile()
+            ? ('file' as const)
+            : stat.isDirectory()
+              ? ('directory' as const)
+              : ('other' as const);
+        return {
+          ok: true as const,
+          value: { name: path.basename(fullPath), path: fullPath, kind, size: stat.size, mtimeMs: stat.mtimeMs },
+        };
+      } catch (error) {
+        return { ok: false as const, error: { code: normalizeEnvErrorCode(error) } };
+      }
+    },
     createDir: async (dir: string, opts?: { recursive?: boolean }) => {
       try {
         await fs.mkdir(dir, { recursive: opts?.recursive !== false });
         return { ok: true as const, value: undefined };
       } catch (error) {
-        return { ok: false as const, error: { code: fsErrorCode(error) } };
+        return { ok: false as const, error: { code: normalizeEnvErrorCode(error) } };
       }
     },
     writeFile: async (file: string, content: string) => {
+      let fh: Awaited<ReturnType<typeof fs.open>> | undefined;
       try {
-        await fs.writeFile(file, content, 'utf8');
+        // O_NOFOLLOW 防止文件级别软链与 TOCTOU 替换逃逸。
+        fh = await fs.open(
+          file,
+          fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | fsConstants.O_NOFOLLOW,
+          0o600,
+        );
+        await fh.writeFile(content, 'utf8');
         return { ok: true as const, value: undefined };
       } catch (error) {
-        return { ok: false as const, error: { code: fsErrorCode(error) } };
+        return { ok: false as const, error: { code: normalizeEnvErrorCode(error) } };
+      } finally {
+        await fh?.close().catch(() => undefined);
       }
     },
     listDir: async (dir: string) => {
@@ -76,18 +124,24 @@ function createLocalWorkspaceEnv(root: string) {
         const entries = await Promise.all(
           names.map(async (name) => {
             const fullPath = path.join(dir, name);
-            const stat = await fs.stat(fullPath);
+            const stat = await fs.lstat(fullPath);
             return {
               name,
               path: fullPath,
-              kind: stat.isFile() ? ('file' as const) : stat.isDirectory() ? ('dir' as const) : ('other' as const),
+              kind: stat.isSymbolicLink()
+                ? ('symlink' as const)
+                : stat.isFile()
+                  ? ('file' as const)
+                  : stat.isDirectory()
+                    ? ('dir' as const)
+                    : ('other' as const),
               mtimeMs: stat.mtimeMs,
             };
           }),
         );
         return { ok: true as const, value: entries };
       } catch (error) {
-        return { ok: false as const, error: { code: fsErrorCode(error) } };
+        return { ok: false as const, error: { code: normalizeEnvErrorCode(error) } };
       }
     },
     remove: async (target: string, opts?: { force?: boolean }) => {
@@ -95,7 +149,7 @@ function createLocalWorkspaceEnv(root: string) {
         await fs.rm(target, { force: opts?.force === true });
         return { ok: true as const, value: undefined };
       } catch (error) {
-        return { ok: false as const, error: { code: fsErrorCode(error) } };
+        return { ok: false as const, error: { code: normalizeEnvErrorCode(error) } };
       }
     },
   };
@@ -105,6 +159,7 @@ function toBridgeToolResult(output: unknown, isError?: boolean): BridgeToolResul
   const blocks: BridgeToolContentBlock[] = [];
   const textParts: string[] = [];
   let hasImage = false;
+  let totalImageBase64Chars = 0;
   if (Array.isArray(output)) {
     for (const item of output) {
       if (!item || typeof item !== 'object') continue;
@@ -113,6 +168,14 @@ function toBridgeToolResult(output: unknown, isError?: boolean): BridgeToolResul
         blocks.push({ type: 'text', text: rec.text });
         textParts.push(rec.text);
       } else if (rec.type === 'image' && typeof rec.data === 'string' && typeof rec.mimeType === 'string') {
+        if (totalImageBase64Chars + rec.data.length > MAX_SCREENSHOT_BASE64_CHARS) {
+          const mb = ((rec.data.length * 3) / 4 / (1024 * 1024)).toFixed(2);
+          const fallback = `截图已降级为文字说明（桥接层拦截超限图片）：base64 约 ${mb} MB，超过上限 ${MAX_SCREENSHOT_BASE64_CHARS} 字符。建议调小视口/DPR 或改用 browser_snapshot / browser_read。`;
+          blocks.push({ type: 'text', text: fallback });
+          textParts.push(fallback);
+          continue;
+        }
+        totalImageBase64Chars += rec.data.length;
         blocks.push({ type: 'image', data: rec.data, mimeType: rec.mimeType });
         hasImage = true;
       }
@@ -197,7 +260,7 @@ async function validateBeforeApproval(
       return { error: { text: 'browser_upload 缺少 filePath：给出要上传的平台侧文件路径。', isError: true } };
     }
     const workspaceRoot = await resolveAcpWorkspaceRoot(services, bot, context.conversationId, acpConfigPath);
-    if (isProtectedSecretsTarget(workspaceRoot, filePath)) {
+    const denySecrets = () => {
       services.db?.audit?.({
         botId: context.botId,
         conversationId: context.conversationId,
@@ -208,6 +271,18 @@ async function validateBeforeApproval(
         detail: '策略禁止访问隔离凭据存储目录（secrets）。',
       });
       return { error: { text: '策略禁止访问隔离凭据存储目录（secrets）。', isError: true } };
+    };
+    if (isProtectedSecretsTarget(workspaceRoot, filePath)) return denySecrets();
+    try {
+      const realTarget = await fs.realpath(path.resolve(workspaceRoot, filePath));
+      if (isProtectedSecretsTarget(workspaceRoot, realTarget)) return denySecrets();
+    } catch {
+      // 不存在或悬空链接交由下方同源校验拒绝。
+    }
+    // 审批前复用 prepareBrowserUploadFile 的同源校验，避免对越界/缺失/目录/超 10MB 路径弹注定失败的审批卡。
+    const validated = await validateBrowserUploadFile({ workspaceRoot, filePath });
+    if ('error' in validated) {
+      return { error: { text: validated.error, isError: true } };
     }
     return { workspaceRoot };
   }
@@ -268,15 +343,27 @@ export async function runBrowserBridgeTool(
   );
   if (precheck.error) return precheck.error;
 
+  const isWriteTool = BROWSER_WRITE_TOOLS.has(toolName);
+  const isTurnAborted = () =>
+    deps.isTurnAborted?.(context.conversationId) === true ||
+    deps.getTurnAbort?.(context.conversationId)?.aborted === true;
+  const abortedResult: BridgeToolResult = {
+    text: '本轮已中止，等待审批的浏览器操作未执行。',
+    isError: true,
+  };
+
+  if (isWriteTool && isTurnAborted()) return abortedResult;
+
   let verdict: Awaited<ReturnType<PluginServices['evaluateCall']>> | undefined;
   let approvalSource: '审批后执行' | '策略放行' = '策略放行';
-  if (BROWSER_WRITE_TOOLS.has(toolName)) {
+  if (isWriteTool) {
     verdict = await services.evaluateCall({
       conversationId: context.conversationId,
       taskId: '',
       tool: toolName,
       args,
     });
+    if (isTurnAborted()) return abortedResult;
     if (verdict.decision === 'deny') {
       return {
         text: verdict.refused ?? `策略禁止该操作（${verdict.capability}）：${verdict.reason}`,
@@ -284,7 +371,17 @@ export async function runBrowserBridgeTool(
       };
     }
     if (verdict.decision === 'ask') {
-      const reused = deps.consumeOneShotApproval?.(context.conversationId, toolName, args) === true;
+      if (isTurnAborted()) return abortedResult;
+      const reused =
+        deps.consumeOneShotApproval?.(
+          {
+            conversationId: context.conversationId,
+            botId: context.botId,
+            agentId: context.agentId ?? '',
+          },
+          toolName,
+          args,
+        ) === true;
       if (reused) {
         approvalSource = '审批后执行';
       } else {
@@ -308,6 +405,10 @@ export async function runBrowserBridgeTool(
           };
         }
         if (deferred.status !== 'approved') {
+          if (isTurnAborted()) {
+            releaseConversationApprovals(services, context.conversationId);
+            return abortedResult;
+          }
           const waitMs = Math.max(10, deps.options.approvalWaitMs ?? ACP_APPROVAL_WAIT_MS);
           const signal = deps.getTurnAbort?.(context.conversationId);
           let decision: 'allowed' | 'denied' | 'aborted' | 'timeout';
@@ -331,8 +432,8 @@ export async function runBrowserBridgeTool(
               isError: true,
             };
           }
-          if (decision === 'aborted') {
-            return { text: '本轮已中止，等待审批的浏览器操作未执行。', isError: true };
+          if (decision === 'aborted' || isTurnAborted()) {
+            return abortedResult;
           }
           if (decision === 'timeout') {
             const minutes = Math.max(1, Math.round(waitMs / 60_000));
@@ -361,6 +462,8 @@ export async function runBrowserBridgeTool(
     ? (precheck.workspaceRoot ??
       (await resolveAcpWorkspaceRoot(services, bot, context.conversationId, deps.options.acpConfigPath)))
     : undefined;
+  // 执行写操作前再复检一次 abort（覆盖票据复用分支与审批后同 tick 中止）。
+  if (isWriteTool && isTurnAborted()) return abortedResult;
   const api = {
     conversationId: conversationIdOf(context.conversationId),
     ...(workspaceRoot ? { env: createLocalWorkspaceEnv(workspaceRoot) } : {}),

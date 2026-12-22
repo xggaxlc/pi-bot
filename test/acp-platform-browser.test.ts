@@ -33,9 +33,20 @@ const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
-const { BROWSER_EXT_DECLARED_TOOL_NAMES } = await import('../src/plugins/browser-ext.js');
+const {
+  BROWSER_EXT_DECLARED_TOOL_NAMES,
+  MAX_CONCURRENT_SCREENSHOTS_GLOBAL,
+  MAX_CONCURRENT_SCREENSHOTS_PER_CONV,
+  MAX_SCREENSHOT_BASE64_CHARS,
+  MAX_SCREENSHOT_EDGE,
+  createBrowserExtPlugin,
+} = await import('../src/plugins/browser-ext.js');
+const { validateEmulateArgs } = await import('../src/plugins/browser-ext-emulate.js');
+const { BROWSER_WRITE_TOOLS } = await import('../src/runtime/browser-approval.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
-const { OneShotApprovalStore } = await import('../src/runtime/acp-platform-bridge/approval-ticket.js');
+const { OneShotApprovalStore, canonicalToolArgsFingerprint } = await import(
+  '../src/runtime/acp-platform-bridge/approval-ticket.js'
+);
 const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
 const { extractToolUpdateOutput } = await import('../src/runtime/acp/protocol-options.js');
 const { extractTrustedPlatformToolName, mapAcpToolKindToRegisteredName } = await import(
@@ -529,6 +540,7 @@ test('5. 写操作审批：standard 批准/拒绝/中止/超时、strict 拒、o
       botId: bot.id,
       conversationId: cid,
       sessionKind: 'dm',
+      agentId: 'mock-acp',
     });
     const pendingAllow = mcpRequest(longServers.http, 'tools/call', {
       name: 'browser_click',
@@ -601,7 +613,9 @@ test('5. 写操作审批：standard 批准/拒绝/中止/超时、strict 拒、o
     assert.equal(await pendingApprovalOf(cid), undefined);
     assert.equal(recordedCommands.length, 0);
 
-    // 5f. open: 免弹卡直放
+    // 5f. open: 免弹卡直放（上一轮 5c 已中止收尾，模拟新一轮登记未中止信号）
+    const nextTurnAc = new AbortController();
+    longBridge.trackTurnAbort(cid, nextTurnAc.signal);
     saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
     const openResp = await mcpRequest(longServers.http, 'tools/call', {
       name: 'browser_click',
@@ -642,6 +656,8 @@ test('5. 写操作审批：standard 批准/拒绝/中止/超时、strict 拒、o
     // 5h. OneShot 防双弹窗 + 篡改参数/二次调用重弹 + auto_allow 不发票据
     saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
     const services = (platform as any).services;
+    const turnAc = new AbortController();
+    longBridge.trackTurnAbort(cid, turnAc.signal);
     const permHandler = createAcpPermissionHandler({
       services,
       botId: bot.id,
@@ -649,7 +665,13 @@ test('5. 写操作审批：standard 批准/拒绝/中止/超时、strict 拒、o
       conversationId: cid,
       cwd: workspaceDir,
       sessionKind: 'dm',
-      onPlatformToolApproved: (tool, args) => longBridge.recordOneShotApproval(cid, tool, args),
+      signal: turnAc.signal,
+      onPlatformToolApproved: (tool, args, meta) =>
+        longBridge.recordOneShotApproval(
+          { conversationId: cid, botId: bot.id, agentId: 'mock-acp', approvalId: meta?.approvalId },
+          tool,
+          args,
+        ),
     });
     const permOptions = [
       { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
@@ -691,7 +713,14 @@ test('5. 写操作审批：standard 批准/拒绝/中止/超时、strict 拒、o
     assert.equal(secondResp.result.isError, true);
 
     // 篡改参数：即使刚有 e3 票据，传 e4 仍必须弹卡
-    longBridge.recordOneShotApproval(cid, 'browser_click', { uid: 'e3', assetId: 'macOS · Chrome' });
+    assert.equal(
+      longBridge.recordOneShotApproval(
+        { conversationId: cid, botId: bot.id, agentId: 'mock-acp' },
+        'browser_click',
+        { uid: 'e3', assetId: 'macOS · Chrome' },
+      ),
+      true,
+    );
     const tamperedCall = mcpRequest(longServers.http, 'tools/call', {
       name: 'browser_click',
       arguments: { uid: 'e4', assetId: 'macOS · Chrome' },
@@ -699,17 +728,20 @@ test('5. 写操作审批：standard 批准/拒绝/中止/超时、strict 拒、o
     const tamperedCard = await waitFor(() => pendingApprovalOf(cid), 'tampered browser_click card');
     await decideApproval(tamperedCard.id, 'deny');
     assert.equal((await tamperedCall).result.isError, true);
+    longBridge.clearTurnAbort(cid, turnAc.signal);
+    longBridge.clearTurnAbort(cid, nextTurnAc.signal);
 
     // 注入时钟验证 OneShotApprovalStore 过期清理（不赌墙钟）
     let fakeNow = 1000;
     const store = new OneShotApprovalStore(() => fakeNow, 5000);
-    store.record('c1', 'browser_click', { a: 1, b: undefined, c: 2 });
+    const scope = { conversationId: 'c1', botId: 'b1', agentId: 'a1', turnId: 't1', approvalId: 'ap1' };
+    assert.equal(store.record(scope, 'browser_click', { a: 1, b: undefined, c: 2 }), true);
     fakeNow = 5999;
-    assert.equal(store.consume('c1', 'browser_click', { c: 2, a: 1 }), true);
-    assert.equal(store.consume('c1', 'browser_click', { a: 1, c: 2 }), false);
-    store.record('c1', 'browser_click', { uid: 'e1' });
+    assert.equal(store.consume({ conversationId: 'c1', botId: 'b1', agentId: 'a1', turnId: 't1' }, 'browser_click', { c: 2, a: 1 }), true);
+    assert.equal(store.consume({ conversationId: 'c1', botId: 'b1', agentId: 'a1', turnId: 't1' }, 'browser_click', { a: 1, c: 2 }), false);
+    assert.equal(store.record(scope, 'browser_click', { uid: 'e1' }), true);
     fakeNow = 10999;
-    assert.equal(store.consume('c1', 'browser_click', { uid: 'e1' }), false);
+    assert.equal(store.consume({ conversationId: 'c1', botId: 'b1', agentId: 'a1', turnId: 't1' }, 'browser_click', { uid: 'e1' }), false);
   } finally {
     saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
     await bridge.dispose();
@@ -821,4 +853,481 @@ test('7. tool-mapping 与 permission-gate：识别 pibot-platform 浏览器工�
     }),
     'mcp_playwright_browser_click',
   );
+});
+
+function makePngHeaderBase64(width: number, height: number): string {
+  const buf = Buffer.alloc(32);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  return buf.toString('base64');
+}
+
+test('8. P1-1 截图硬上限降级、并发有界与 browser_emulate 视口/DPR 收紧', async () => {
+  // 8a. 非整页超大 base64 降级为文字（不向下游传 image block）
+  const oversizeData = 'A'.repeat(MAX_SCREENSHOT_BASE64_CHARS + 128);
+  const oversizePlugin = createBrowserExtPlugin({
+    browserExtCall: async () => ({
+      ok: true as const,
+      result: { tabId: 1, data: oversizeData, mimeType: 'image/png', width: 2560, height: 1440 },
+    }),
+  } as any);
+  const screenshotTool = oversizePlugin.tools!.find((t) => t.name === 'browser_screenshot')!;
+  const oversizeRes = await screenshotTool.execute({}, { conversationId: conversationIdOf('8001') } as any, BACKGROUND_CONTEXT as any);
+  assert.equal(oversizeRes.isError, undefined);
+  assert.equal(oversizeRes.output.some((b: any) => b.type === 'image'), false);
+  const overText = oversizeRes.output.map((b: any) => b.text ?? '').join('\n');
+  assert.match(overText, /降级为文字说明/);
+  assert.match(overText, /browser_emulate/);
+  assert.equal((oversizeRes.details as any)?.dropped, true);
+  assert.equal((oversizeRes.details as any)?.reason, 'base64_limit');
+
+  // 8b. 非整页超边长（元数据 & 仅 PNG IHDR 头）均降级为文字
+  const dimPlugin = createBrowserExtPlugin({
+    browserExtCall: async () => ({
+      ok: true as const,
+      result: { tabId: 1, data: makePngHeaderBase64(MAX_SCREENSHOT_EDGE + 1, 800), mimeType: 'image/png' },
+    }),
+  } as any);
+  const dimTool = dimPlugin.tools!.find((t) => t.name === 'browser_screenshot')!;
+  const dimRes = await dimTool.execute({}, { conversationId: conversationIdOf('8002') } as any, BACKGROUND_CONTEXT as any);
+  assert.equal(dimRes.output.some((b: any) => b.type === 'image'), false);
+  assert.match(dimRes.output.map((b: any) => b.text ?? '').join('\n'), /单边上限/);
+  assert.equal((dimRes.details as any)?.reason, 'dimension_limit');
+
+  // 8c. stdio 出口兜底上限：stub bridge 返回超限 image block，stdio 必须替换成文字占位
+  const stubServer = http.createServer((_req, res) => {
+    const payload = JSON.stringify({
+      content: [
+        { type: 'text', text: 'raw screenshot' },
+        { type: 'image', data: oversizeData, mimeType: 'image/png' },
+      ],
+      isError: false,
+    });
+    res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) });
+    res.end(payload);
+  });
+  await new Promise<void>((resolve) => stubServer.listen(0, '127.0.0.1', () => resolve()));
+  const stubAddr = stubServer.address();
+  assert.ok(stubAddr && typeof stubAddr !== 'string');
+  const child = spawn(process.execPath, [stdioBridgePath], {
+    env: {
+      ...process.env,
+      PI_BOT_ACP_MCP_URL: `http://127.0.0.1:${stubAddr.port}`,
+      PI_BOT_ACP_MCP_TOKEN: 'stub-token',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  try {
+    const rl = readline.createInterface({ input: child.stdout });
+    const linePromise = new Promise<string>((resolve) => rl.once('line', resolve));
+    child.stdin.write(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'browser_screenshot', arguments: {} },
+      })}\n`,
+    );
+    const stdioResp = JSON.parse(await linePromise);
+    assert.equal(stdioResp.result.content.some((b: any) => b.type === 'image'), false);
+    assert.match(stdioResp.result.content.map((b: any) => b.text ?? '').join('\n'), /stdio/);
+    rl.close();
+  } finally {
+    child.kill();
+    await new Promise<void>((resolve) => stubServer.close(() => resolve()));
+  }
+
+  // 8d. 并发有界：同会话上限 1、全局上限 2，释放后恢复可用
+  assert.equal(MAX_CONCURRENT_SCREENSHOTS_PER_CONV, 1);
+  assert.equal(MAX_CONCURRENT_SCREENSHOTS_GLOBAL, 2);
+  let releaseAll!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseAll = resolve;
+  });
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const concurrentPlugin = createBrowserExtPlugin({
+    browserExtCall: async () => {
+      inFlight += 1;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await gate;
+      inFlight -= 1;
+      return { ok: true as const, result: { tabId: 1, data: TINY_PNG_BASE64, mimeType: 'image/png', width: 1, height: 1 } };
+    },
+  } as any);
+  const cTool = concurrentPlugin.tools!.find((t) => t.name === 'browser_screenshot')!;
+  const p1 = cTool.execute({}, { conversationId: conversationIdOf('9001') } as any, BACKGROUND_CONTEXT as any);
+  const pSameConv = await cTool.execute({}, { conversationId: conversationIdOf('9001') } as any, BACKGROUND_CONTEXT as any);
+  assert.equal(pSameConv.isError, true);
+  assert.match(pSameConv.output.map((b: any) => b.text ?? '').join(''), /并发上限/);
+  const p2 = cTool.execute({}, { conversationId: conversationIdOf('9002') } as any, BACKGROUND_CONTEXT as any);
+  const pOverGlobal = await cTool.execute({}, { conversationId: conversationIdOf('9003') } as any, BACKGROUND_CONTEXT as any);
+  assert.equal(pOverGlobal.isError, true);
+  assert.match(pOverGlobal.output.map((b: any) => b.text ?? '').join(''), /全局上限/);
+  releaseAll();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.isError, undefined);
+  assert.equal(r2.isError, undefined);
+  assert.equal(peakInFlight, 2);
+  const afterRelease = await cTool.execute({}, { conversationId: conversationIdOf('9001') } as any, BACKGROUND_CONTEXT as any);
+  assert.equal(afterRelease.isError, undefined);
+
+  // 8e. browser_emulate 视口/DPR 收紧（仍不在 BROWSER_WRITE_TOOLS）
+  assert.equal(BROWSER_WRITE_TOOLS.has('browser_emulate'), false);
+  assert.ok(validateEmulateArgs({ width: 4000, height: 4000 }));
+  assert.ok(validateEmulateArgs({ width: 2560, height: 1440, deviceScaleFactor: 2 }));
+  assert.ok(validateEmulateArgs({ device: 'desktop-1920', deviceScaleFactor: 3 }));
+  assert.equal(validateEmulateArgs({ device: 'iphone-14' }), null);
+  assert.equal(validateEmulateArgs({ width: 1920, height: 1080, deviceScaleFactor: 2 }), null);
+  assert.equal(validateEmulateArgs({ reset: true }), null);
+});
+
+test('9. P2-1 OneShot 票据绑定 bot/agent/turn/approval、__proto__ 指纹与开票范围收窄', async () => {
+  const store = new OneShotApprovalStore(() => 1000, 60_000);
+  const baseScope = { conversationId: 'c1', botId: 'b1', agentId: 'a1', turnId: 't1', approvalId: 'ap1' };
+
+  // 缺 botId / agentId 拒绝开票与消费
+  assert.equal(store.record({ conversationId: 'c1', botId: '', agentId: 'a1' }, 'browser_click', { uid: 'e1' }), false);
+  assert.equal(store.record({ conversationId: 'c1', botId: 'b1', agentId: '' }, 'browser_click', { uid: 'e1' }), false);
+
+  assert.equal(store.record(baseScope, 'browser_click', { uid: 'e1' }), true);
+  // 跨会话 / 跨工具 / bot 不匹配 / agent 不匹配 / turn 不匹配 / approvalId 不匹配均失败
+  assert.equal(store.consume({ ...baseScope, conversationId: 'c2' }, 'browser_click', { uid: 'e1' }), false);
+  assert.equal(store.consume(baseScope, 'browser_fill', { uid: 'e1' }), false);
+  assert.equal(store.consume({ ...baseScope, botId: 'b2' }, 'browser_click', { uid: 'e1' }), false);
+  assert.equal(store.consume({ ...baseScope, agentId: 'a2' }, 'browser_click', { uid: 'e1' }), false);
+  assert.equal(store.consume({ ...baseScope, turnId: 't2' }, 'browser_click', { uid: 'e1' }), false);
+  assert.equal(store.consume({ ...baseScope, approvalId: 'ap2' }, 'browser_click', { uid: 'e1' }), false);
+  // 精确匹配才消费成功
+  assert.equal(store.consume({ conversationId: 'c1', botId: 'b1', agentId: 'a1', turnId: 't1' }, 'browser_click', { uid: 'e1' }), true);
+
+  // __proto__ 参数指纹不可被忽略，且不污染 Object.prototype
+  const protoA = JSON.parse('{"__proto__":{"polluted":1},"uid":"e1"}') as Record<string, unknown>;
+  const protoB = JSON.parse('{"__proto__":{"polluted":2},"uid":"e1"}') as Record<string, unknown>;
+  const plain = { uid: 'e1' };
+  const fpA = canonicalToolArgsFingerprint('browser_click', protoA);
+  const fpB = canonicalToolArgsFingerprint('browser_click', protoB);
+  const fpPlain = canonicalToolArgsFingerprint('browser_click', plain);
+  assert.notEqual(fpA, fpPlain);
+  assert.notEqual(fpA, fpB);
+  assert.equal(({} as any).polluted, undefined);
+  assert.equal(store.record(baseScope, 'browser_click', protoA), true);
+  assert.equal(store.consume(baseScope, 'browser_click', plain), false);
+  assert.equal(store.consume(baseScope, 'browser_click', protoB), false);
+  assert.equal(store.consume(baseScope, 'browser_click', protoA), true);
+
+  // permission-gate 仅对浏览器写工具开票，不对 memory / remote_bash 开票
+  saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+  const bot = await createBot('浏览器-票据范围');
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+  const issued: Array<{ tool: string; approvalId?: string }> = [];
+  const permOptions = [
+    { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+    { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+  ];
+  // 构造强制弹卡场景（remote_bash / memory 用 force mode='ask' 会读取 acp.json，这里直接用 evaluateCall 返回 ask）
+  const baseServices = (platform as any).services;
+  const askHandler = createAcpPermissionHandler({
+    services: {
+      ...baseServices,
+      evaluateCall: async () => ({ decision: 'ask' as const, capability: 'shell' as const, reason: 'test ask' }),
+    },
+    botId: bot.id,
+    agentId: 'mock-acp',
+    conversationId: cid,
+    cwd: workspaceDir,
+    sessionKind: 'dm',
+    onPlatformToolApproved: (tool, _args, meta) => issued.push({ tool, approvalId: meta?.approvalId }),
+  });
+  for (const title of ['mcp__pibot-platform__memory', 'mcp__pibot-platform__remote_bash', 'mcp__pibot-platform__browser_click']) {
+    const pending = askHandler({
+      sessionId: 's-scope',
+      options: permOptions,
+      toolCall: { toolCallId: `tc-${title}`, kind: 'other', title, rawInput: { uid: 'e1' } } as any,
+    });
+    const card = await waitFor(() => pendingApprovalOf(cid), `card for ${title}`);
+    await decideApproval(card.id, 'allow');
+    await pending;
+  }
+  assert.deepEqual(
+    issued.map((row) => row.tool),
+    ['browser_click'],
+  );
+  assert.ok(issued[0]?.approvalId);
+});
+
+test('10. P2-2 取消与审批同 tick 竞态、clearTurnAbort 后迟到调用与未登记 trackTurnAbort 无残留', async () => {
+  saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+  const bot = await createBot('浏览器-取消竞态');
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+  const bridge = new AcpPlatformBridge(() => (platform as any).services, { approvalWaitMs: 5000 });
+  try {
+    const servers = await bridge.getOrCreateSessionServers({
+      botId: bot.id,
+      conversationId: cid,
+      sessionKind: 'dm',
+      agentId: 'mock-acp',
+    });
+
+    // 10a. 未登记 trackTurnAbort（模拟 getOrCreateSessionServers 抛错路径）不得留下票据
+    recordedCommands.length = 0;
+    assert.equal(
+      bridge.recordOneShotApproval({ conversationId: cid, botId: bot.id, agentId: 'mock-acp' }, 'browser_click', {
+        uid: 'e1',
+        assetId: 'macOS · Chrome',
+      }),
+      false,
+    );
+    const unregCall = mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_click',
+      arguments: { uid: 'e1', assetId: 'macOS · Chrome' },
+    });
+    const unregCard = await waitFor(() => pendingApprovalOf(cid), 'unregistered turn still asks');
+    await decideApproval(unregCard.id, 'deny');
+    assert.equal((await unregCall).result.isError, true);
+    assert.equal(recordedCommands.length, 0);
+
+    // 10b. permission-gate 允许与停止同 tick：不发票据且返回 cancelled
+    const ac1 = new AbortController();
+    bridge.trackTurnAbort(cid, ac1.signal);
+    let ticketIssuedOnAbort = false;
+    const baseServices = (platform as any).services;
+    let resolveWait!: (value: any) => void;
+    const raceHandler = createAcpPermissionHandler({
+      services: {
+        ...baseServices,
+        deferApproval: async () => ({
+          status: 'pending' as const,
+          approval: { id: 'race-ap-1', capability: 'extension.tool.write' },
+        }),
+        waitForApprovalDecision: () =>
+          new Promise((resolve) => {
+            resolveWait = resolve;
+          }),
+      },
+      botId: bot.id,
+      agentId: 'mock-acp',
+      conversationId: cid,
+      cwd: workspaceDir,
+      sessionKind: 'dm',
+      signal: ac1.signal,
+      onPlatformToolApproved: () => {
+        ticketIssuedOnAbort = true;
+      },
+    });
+    const racePromise = raceHandler({
+      sessionId: 's-race',
+      options: [
+        { optionId: 'allow', name: 'Allow', kind: 'allow_once' as const },
+        { optionId: 'reject', name: 'Reject', kind: 'reject_once' as const },
+      ],
+      toolCall: {
+        toolCallId: 'tc-race',
+        kind: 'other',
+        title: 'mcp__pibot-platform__browser_click',
+        rawInput: { uid: 'e1', assetId: 'macOS · Chrome' },
+      } as any,
+    });
+    await waitFor(() => Boolean(resolveWait), 'race wait registered');
+    ac1.abort();
+    resolveWait({ kind: 'decided', approval: { id: 'race-ap-1', status: 'allowed', remember: false } });
+    const raceOutcome = await racePromise;
+    assert.deepEqual(raceOutcome, { outcome: { outcome: 'cancelled' } });
+    assert.equal(ticketIssuedOnAbort, false);
+
+    // 10c. 桥侧：abort 后即使同 tick 发起调用（即便已有票据），也直接返回已中止，不弹卡、不执行
+    recordedCommands.length = 0;
+    const ac2 = new AbortController();
+    bridge.trackTurnAbort(cid, ac2.signal);
+    assert.equal(
+      bridge.recordOneShotApproval({ conversationId: cid, botId: bot.id, agentId: 'mock-acp' }, 'browser_click', {
+        uid: 'e9',
+        assetId: 'macOS · Chrome',
+      }),
+      true,
+    );
+    ac2.abort();
+    const abortedResp = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_click',
+      arguments: { uid: 'e9', assetId: 'macOS · Chrome' },
+    });
+    assert.equal(abortedResp.result.isError, true);
+    assert.match(abortedResp.result.content[0].text, /已中止/);
+    assert.equal(await pendingApprovalOf(cid), undefined);
+    assert.equal(recordedCommands.length, 0);
+
+    // 10d. finally 先执行 clearTurnAbort 后迟到调用：仍被拒，不弹卡、不执行；新一轮登记后恢复正常
+    bridge.clearTurnAbort(cid, ac2.signal);
+    const lateResp = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_click',
+      arguments: { uid: 'e9', assetId: 'macOS · Chrome' },
+    });
+    assert.equal(lateResp.result.isError, true);
+    assert.match(lateResp.result.content[0].text, /已中止/);
+    assert.equal(await pendingApprovalOf(cid), undefined);
+    assert.equal(recordedCommands.length, 0);
+
+    const ac3 = new AbortController();
+    bridge.trackTurnAbort(cid, ac3.signal);
+    const recoveredCall = mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_click',
+      arguments: { uid: 'e9', assetId: 'macOS · Chrome' },
+    });
+    const recoveredCard = await waitFor(() => pendingApprovalOf(cid), 'recovered turn approval card');
+    await decideApproval(recoveredCard.id, 'allow');
+    assert.equal((await recoveredCall).result.isError, false);
+    assert.equal(recordedCommands.length, 1);
+    bridge.clearTurnAbort(cid, ac3.signal);
+  } finally {
+    saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+    await bridge.dispose();
+  }
+});
+
+test('11. P2-3 extractToolUpdateOutput 兜底脱敏：字符串 / 未知块 / 双重包装及 SSE 投影均不含 base64', () => {
+  const longBlob = 'Q'.repeat(320);
+  const cases: Array<[string, unknown, string[]]> = [
+    ['string-raw-png', `前缀 ${TINY_PNG_BASE64} 后缀`, [TINY_PNG_BASE64]],
+    ['string-data-uri', `img=data:image/png;base64,${TINY_PNG_BASE64}`, [TINY_PNG_BASE64]],
+    ['string-long-blob', `blob:${longBlob}`, [longBlob]],
+    ['string-json-image', JSON.stringify({ type: 'image', data: 'ZmFrZS1pbWFnZS1ieXRlcw==', mimeType: 'image/png' }), ['ZmFrZS1pbWFnZS1ieXRlcw==']],
+    [
+      'unknown-block',
+      { type: 'custom_widget', mimeType: 'image/png', data: 'ZmFrZS1pbWFnZS1wYXlsb2Fk', raw: TINY_PNG_BASE64, blob: longBlob },
+      ['ZmFrZS1pbWFnZS1wYXlsb2Fk', TINY_PNG_BASE64, longBlob],
+    ],
+    [
+      'unknown-in-content-array',
+      { content: [{ type: 'text', text: 'ok' }, { type: 'mystery', payload: { data: 'B'.repeat(200) } }] },
+      ['B'.repeat(200)],
+    ],
+    [
+      'double-wrapped-object',
+      { content: { content: [{ type: 'image', data: TINY_PNG_BASE64, mimeType: 'image/png' }] } },
+      [TINY_PNG_BASE64],
+    ],
+    [
+      'double-wrapped-array',
+      { content: [{ type: 'content', content: [{ type: 'image', data: TINY_PNG_BASE64, mimeType: 'image/png' }] }] },
+      [TINY_PNG_BASE64],
+    ],
+    [
+      'double-wrapped-item',
+      { content: [{ type: 'content', content: { type: 'image', data: TINY_PNG_BASE64, mimeType: 'image/png' } }] },
+      [TINY_PNG_BASE64],
+    ],
+  ];
+
+  for (const [label, rawOutput, forbidden] of cases) {
+    const output = extractToolUpdateOutput({ rawOutput });
+    assert.ok(output, `${label} should yield output`);
+    for (const secret of forbidden) {
+      assert.equal(output.includes(secret), false, `${label} leaked base64: ${secret.slice(0, 24)}`);
+    }
+    // 模拟 SSE / 会话条目序列化
+    const sseFrame = JSON.stringify({
+      type: 'tool_call_update',
+      callId: `call-${label}`,
+      output,
+    });
+    for (const secret of forbidden) {
+      assert.equal(sseFrame.includes(secret), false, `${label} SSE frame leaked base64`);
+    }
+  }
+});
+
+test('12. P2-4 路径边界：../secrets、软链指向 secrets、scratch 软链逃逸与非法上传不弹卡', async () => {
+  saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+  const bot = await createBot('浏览器-路径边界');
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+  const botCwd = platform.store.resolveCwd(platform.store.getBot(bot.id)!);
+  fs.mkdirSync(botCwd, { recursive: true });
+  fs.mkdirSync(path.join(botCwd, 'subdir'), { recursive: true });
+  const bigFile = path.join(botCwd, 'too-big.bin');
+  const bigFd = fs.openSync(bigFile, 'w');
+  fs.ftruncateSync(bigFd, 10 * 1024 * 1024 + 1);
+  fs.closeSync(bigFd);
+
+  fs.mkdirSync(PATHS.secrets, { recursive: true, mode: 0o700 });
+  const secretFile = path.join(PATHS.secrets, 'p24-secret.txt');
+  fs.writeFileSync(secretFile, 'do-not-leak');
+  const secretSymlink = path.join(botCwd, 'link-secret.txt');
+  fs.rmSync(secretSymlink, { force: true });
+  fs.symlinkSync(secretFile, secretSymlink);
+
+  const relToSecrets = path.relative(botCwd, secretFile);
+  const outsideTargetDir = path.join(testDir, 'outside-har-target');
+  fs.mkdirSync(outsideTargetDir, { recursive: true });
+
+  const bridge = new AcpPlatformBridge(() => (platform as any).services, { approvalWaitMs: 5000 });
+  try {
+    const servers = await bridge.getOrCreateSessionServers({
+      botId: bot.id,
+      conversationId: cid,
+      sessionKind: 'dm',
+      agentId: 'mock-acp',
+    });
+
+    // 12a. 非法上传路径全部在审批前直接拒绝（standard 预设下 0 张审批卡）
+    const invalidUploads: Array<[string, RegExp]> = [
+      [relToSecrets, /secrets/],
+      ['link-secret.txt', /secrets/],
+      ['../../etc/passwd', /越界/],
+      ['does-not-exist.txt', /不存在/],
+      ['subdir', /目录/],
+      ['too-big.bin', /过大|10MB/],
+    ];
+    for (const [filePath, pattern] of invalidUploads) {
+      const resp = await mcpRequest(servers.http, 'tools/call', {
+        name: 'browser_upload',
+        arguments: { uid: 'f1', filePath, assetId: 'Linux · Chrome' },
+      });
+      assert.equal(resp.result.isError, true, `expected error for ${filePath}`);
+      assert.match(resp.result.content[0].text, pattern, `unexpected message for ${filePath}`);
+      assert.equal(await pendingApprovalOf(cid), undefined, `should not pop card for ${filePath}`);
+    }
+
+    // 12b. browser_har：scratch 软链逃逸（指向外部 / secrets）与悬空软链均拒绝写入
+    const scratchPath = path.join(botCwd, 'scratch');
+    fs.rmSync(scratchPath, { recursive: true, force: true });
+    fs.symlinkSync(outsideTargetDir, scratchPath);
+    const harEscaped = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_har',
+      arguments: { assetId: 'Linux · Chrome' },
+    });
+    assert.equal(harEscaped.result.isError, true);
+    assert.match(harEscaped.result.content[0].text, /符号链接逃逸|不在工作区内/);
+    assert.equal(fs.readdirSync(outsideTargetDir).length, 0);
+
+    fs.rmSync(scratchPath, { force: true });
+    fs.symlinkSync(path.join(testDir, 'nonexistent-dangling-target'), scratchPath);
+    const harDangling = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_har',
+      arguments: { assetId: 'Linux · Chrome' },
+    });
+    assert.equal(harDangling.result.isError, true);
+    assert.match(harDangling.result.content[0].text, /悬空符号链接/);
+
+    // 12c. scratch/browser-har 软链指向 secrets 同样拦截且不写入 secrets
+    fs.rmSync(scratchPath, { force: true });
+    fs.mkdirSync(scratchPath, { recursive: true });
+    fs.symlinkSync(PATHS.secrets, path.join(scratchPath, 'browser-har'));
+    const secretsBefore = fs.readdirSync(PATHS.secrets).sort();
+    const harSecretLink = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_har',
+      arguments: { assetId: 'Linux · Chrome' },
+    });
+    assert.equal(harSecretLink.result.isError, true);
+    assert.match(harSecretLink.result.content[0].text, /符号链接逃逸|不在工作区内/);
+    assert.deepEqual(fs.readdirSync(PATHS.secrets).sort(), secretsBefore);
+  } finally {
+    saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+    await bridge.dispose();
+  }
 });

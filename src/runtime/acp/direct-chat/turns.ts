@@ -558,11 +558,7 @@ export async function executeOneTurn(
     let bridgeServers: AcpBridgeSessionServers | undefined;
     if (this.bridge && services) {
       try {
-        bridgeServers = await this.bridge.getOrCreateSessionServers({
-          botId: bot.id,
-          conversationId,
-          sessionKind: session.sessionKind,
-        });
+        bridgeServers = await this.bridge.getOrCreateSessionServers({ botId: bot.id, conversationId, sessionKind: session.sessionKind, agentId });
         // 等审批的远程命令要跟着这一轮的中止一起收，不能等满 5 分钟。
         this.bridge.trackTurnAbort(conversationId, abortController.signal);
       } catch (err) {
@@ -580,7 +576,7 @@ export async function executeOneTurn(
           sessionKind: session.sessionKind,
           customAcpPath: this.deps.customAcpPath,
           signal: abortController.signal,
-          onPlatformToolApproved: (tool, args) => this.bridge?.recordOneShotApproval(conversationId, tool, args),
+          onPlatformToolApproved: (tool, args, meta) => this.bridge?.recordOneShotApproval({ conversationId, botId: bot.id, agentId, approvalId: meta?.approvalId }, tool, args),
         })
       : undefined;
     const permissionHandler = rawPermissionHandler

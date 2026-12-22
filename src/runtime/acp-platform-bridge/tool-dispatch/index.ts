@@ -192,12 +192,15 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
   };
 }
 
+import type { OneShotApprovalScope } from '../approval-ticket.js';
+
 export interface DispatchBridgeToolDeps {
   getServices: () => PluginServices | undefined;
   options: AcpPlatformBridgeOptions;
   remoteBash: RemoteBashHost;
   getTurnAbort?: (conversationId: string) => AbortSignal | undefined;
-  consumeOneShotApproval?: (conversationId: string, tool: string, args: Record<string, unknown>) => boolean;
+  isTurnAborted?: (conversationId: string) => boolean;
+  consumeOneShotApproval?: (scope: OneShotApprovalScope, tool: string, args: Record<string, unknown>) => boolean;
 }
 
 export async function dispatchBridgeTool(

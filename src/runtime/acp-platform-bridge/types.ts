@@ -20,6 +20,8 @@ export interface AcpBridgeSessionContext {
   botId: string;
   conversationId: string;
   sessionKind: AcpBridgeSessionKind;
+  /** 发起本次会话的 ACP agentId（绑定 OneShot 审批票据，防跨 agent 复用）。 */
+  agentId?: string;
 }
 
 export interface McpToolDef {

@@ -28,30 +28,56 @@ export const BROWSER_EMULATE_DEVICES: Readonly<
 };
 
 const SIDE_MIN = 200;
-const SIDE_MAX = 4000;
+/**
+ * 平台侧视口与渲染像素预算收紧（不改动扩展运行代码与 BROWSER_WRITE_TOOLS 口径）：
+ * 防止无审批的 browser_emulate 设为 4000×4000@3x（144 MP）后触发超大截图。
+ * 预设表（如 iphone-14: 390×844@3x ≈ 3 MP、desktop-1920@2x ≈ 8.29 MP）均落在预算内。
+ */
+const SIDE_MAX = 2560;
 const DPR_MIN = 1;
 const DPR_MAX = 3;
+const MAX_EMULATE_OUTPUT_SIDE = 4000;
+const MAX_EMULATE_RENDER_PIXELS = 8_500_000;
 
 /** 平台侧先挡一遍非法参数（省一次往返）：返回中文修法，`null` 表示通过。 */
-function validateEmulateArgs(args: Record<string, unknown>): string | null {
+export function validateEmulateArgs(args: Record<string, unknown>): string | null {
   const reset = args.reset === true;
-  const device = typeof args.device === 'string' ? args.device.trim() : '';
+  const device = typeof args.device === 'string' ? args.device.trim().toLowerCase() : '';
   if (reset) return null;
+  let effectiveWidth: number;
+  let effectiveHeight: number;
+  let effectiveDpr = 1;
   if (device) {
-    if (!Object.prototype.hasOwnProperty.call(BROWSER_EMULATE_DEVICES, device.toLowerCase())) {
+    if (!Object.prototype.hasOwnProperty.call(BROWSER_EMULATE_DEVICES, device)) {
       return `未知设备预设 ${device}：可选 ${Object.keys(BROWSER_EMULATE_DEVICES).join(' / ')}。`;
     }
+    const preset = BROWSER_EMULATE_DEVICES[device]!;
+    effectiveWidth = preset.width;
+    effectiveHeight = preset.height;
+    effectiveDpr = preset.deviceScaleFactor;
   } else {
     const okSide = (value: unknown) => typeof value === 'number' && Number.isInteger(value) && value >= SIDE_MIN && value <= SIDE_MAX;
     if (!okSide(args.width) || !okSide(args.height)) {
       return `不给 device 时必须给 width / height（${SIDE_MIN}–${SIDE_MAX} 的整数，单位 CSS px）。`;
     }
+    effectiveWidth = args.width as number;
+    effectiveHeight = args.height as number;
   }
   if (args.deviceScaleFactor != null) {
     const dpr = args.deviceScaleFactor;
     if (typeof dpr !== 'number' || !Number.isFinite(dpr) || dpr < DPR_MIN || dpr > DPR_MAX) {
       return `deviceScaleFactor 必须是 ${DPR_MIN}–${DPR_MAX} 之间的数。`;
     }
+    effectiveDpr = dpr;
+  }
+  const outputWidth = Math.round(effectiveWidth * effectiveDpr);
+  const outputHeight = Math.round(effectiveHeight * effectiveDpr);
+  if (
+    outputWidth > MAX_EMULATE_OUTPUT_SIDE ||
+    outputHeight > MAX_EMULATE_OUTPUT_SIDE ||
+    outputWidth * outputHeight > MAX_EMULATE_RENDER_PIXELS
+  ) {
+    return `模拟输出分辨率 ${outputWidth}×${outputHeight} px 超出平台安全上限（单边 ≤ ${MAX_EMULATE_OUTPUT_SIDE} px 且总像素 ≤ ${MAX_EMULATE_RENDER_PIXELS}），请调小 width/height 或把 deviceScaleFactor 降到 1–2。`;
   }
   const orientation = typeof args.orientation === 'string' ? args.orientation.trim().toLowerCase() : '';
   if (orientation && orientation !== 'portrait' && orientation !== 'landscape') {
@@ -152,7 +178,7 @@ export function createBrowserExtEmulateTool(services: PluginServices) {
       ),
       width: opt(num({ description: `可选。模拟视口宽度（CSS px，${SIDE_MIN}–${SIDE_MAX} 的整数）；给 device 时忽略。` })),
       height: opt(num({ description: `可选。模拟视口高度（CSS px，${SIDE_MIN}–${SIDE_MAX} 的整数）；给 device 时忽略。` })),
-      deviceScaleFactor: opt(num({ description: `可选。设备像素比 ${DPR_MIN}–${DPR_MAX}，默认 1（有 device 时用预设值）。` })),
+      deviceScaleFactor: opt(num({ description: `可选。设备像素比 ${DPR_MIN}–${DPR_MAX}，默认 1（有 device 时用预设值；输出像素受平台安全预算 ${MAX_EMULATE_OUTPUT_SIDE}px / ${MAX_EMULATE_RENDER_PIXELS} 像素限制）。` })),
       mobile: opt(bool({ description: '可选。true 时同时打开触摸模拟（有 device 时用预设值，默认 false）。' })),
       orientation: opt(str({ description: '可选。portrait / landscape（默认 portrait）；横屏只对 device 预设对调宽高。' })),
       userAgent: opt(
