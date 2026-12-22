@@ -643,7 +643,11 @@ test('Layer 3: ACP 直连对话 Bot 创建、流式事件、多轮复用、重�
   assert.equal(threadData.live.running, false);
   const userEntry = threadData.entries.find((e: any) => e.role === 'user');
   const toolEntry = threadData.entries.find((e: any) => e.role === 'tool');
-  const assistantEntry1 = threadData.entries.find((e: any) => e.role === 'assistant');
+  const assistantEntries1 = threadData.entries.filter((e: any) => e.role === 'assistant');
+  const thinkingEntry1 = assistantEntries1.find(
+    (e: any) => typeof e.thinkingChars === 'number' && e.thinkingChars > 0,
+  );
+  const replyEntry1 = assistantEntries1.find((e: any) => e.text.includes('turn=1'));
   assert.equal(userEntry?.text, 'hello THINK_AND_TOOL');
   assert.equal(toolEntry?.toolName, 'read');
   assert.ok(typeof toolEntry?.textChars === 'number' && toolEntry.textChars > 0);
@@ -653,15 +657,23 @@ test('Layer 3: ACP 直连对话 Bot 创建、流式事件、多轮复用、重�
   );
   assert.equal(toolContentRes.status, 200);
   assert.ok(String(toolContentRes.data?.text ?? '').includes('file contents ok'));
-  assert.ok(typeof assistantEntry1?.thinkingChars === 'number' && assistantEntry1.thinkingChars > 0);
+  assert.ok(thinkingEntry1);
+  assert.equal(thinkingEntry1.text, '');
+  assert.equal(thinkingEntry1.replyable, undefined);
+  assert.ok(typeof thinkingEntry1.thinkingChars === 'number' && thinkingEntry1.thinkingChars > 0);
   const thinkingRes = await apiJson(
     'GET',
-    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(assistantEntry1.id)}/thinking`,
+    `/api/threads/${encodeURIComponent(cid)}/entries/${encodeURIComponent(thinkingEntry1.id)}/thinking`,
   );
   assert.equal(thinkingRes.status, 200);
   assert.equal(thinkingRes.data?.thinking, 'Thinking carefully...');
-  assert.ok(assistantEntry1?.text.includes('turn=1'));
-  assert.equal(assistantEntry1?.replyable, true);
+  assert.ok(replyEntry1);
+  assert.ok(replyEntry1.text.includes('turn=1'));
+  assert.equal(replyEntry1.replyable, true);
+  assert.ok(
+    threadData.entries.indexOf(thinkingEntry1) < threadData.entries.indexOf(toolEntry) &&
+      threadData.entries.indexOf(toolEntry) < threadData.entries.indexOf(replyEntry1),
+  );
 
   const docAfter1 = await platform.harnessInstance.snapshot(
     AppThread,

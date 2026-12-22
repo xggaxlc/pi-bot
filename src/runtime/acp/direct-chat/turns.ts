@@ -25,6 +25,7 @@ import type {
   AcpWorkerTurnOutcome,
 } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
+import { AcpTurnTranscript } from './transcript.js';
 
 /**
  * runner 级空闲看门狗先于 manager 内部空闲看门狗触发的余量（ms）：manager 阈值设得比本轮空闲窗口大一点，
@@ -407,7 +408,11 @@ export async function writeDeferredEntry(
     );
   }
 
-export async function recordCancelledNote(this: AcpDirectChatRunnerInternal, run: ActiveDirectConversation): Promise<DirectTurnResult> {
+export async function recordCancelledNote(
+    this: AcpDirectChatRunnerInternal,
+    run: ActiveDirectConversation,
+    returnText = run.partial,
+  ): Promise<DirectTurnResult> {
     await run.conversation.submit(
       {
         type: 'write',
@@ -418,7 +423,7 @@ export async function recordCancelledNote(this: AcpDirectChatRunnerInternal, run
       },
       ctx,
     );
-    return { ok: false, text: run.partial, cancelled: true };
+    return { ok: false, text: returnText, cancelled: true };
   }
 
 export async function executeOneTurn(
@@ -502,6 +507,7 @@ export async function executeOneTurn(
       return { ok: false, text: '', error: message };
     }
 
+    const transcript = new AcpTurnTranscript(run, agentId);
     const startedAt = Date.now();
     let firstChunkAt: number | undefined;
     const markFirstChunk = () => {
@@ -623,7 +629,7 @@ export async function executeOneTurn(
         signal: abortController.signal,
         customPath: this.deps.customAcpPath,
         onUpdate: (ev) => {
-          this.projector.applyUpdate(conversationId, run, ev, markFirstChunk);
+          this.projector.applyUpdate(conversationId, run, ev, markFirstChunk, transcript.projectorHooks);
         },
       });
     };
@@ -635,6 +641,7 @@ export async function executeOneTurn(
       } catch (firstErr) {
         const canRetryFresh =
           Boolean(storedSessionId) &&
+          !transcript.hasProducedOutput() &&
           !run.partial &&
           !run.partialThinking &&
           run.toolOrder.length === 0 &&
@@ -667,37 +674,8 @@ export async function executeOneTurn(
       }
 
       const settledAt = Date.now();
-      for (const callId of run.toolOrder) {
-        const tool = run.toolsById.get(callId);
-        if (!tool) continue;
-        const durationMs = tool.durationMs ?? Math.max(0, settledAt - tool.startedAt);
-        await run.conversation.submit(
-          {
-            type: 'write',
-            entry: {
-              kind: 'app.acp-tool',
-              data: {
-                callId: tool.callId,
-                toolName: tool.toolName,
-                title: tool.title,
-                output: tool.output ?? '',
-                ...(tool.isError ? { isError: true } : {}),
-                durationMs,
-                ...(tool.inputObj ? { input: tool.inputObj as JsonValue } : {}),
-                at: settledAt,
-              },
-            },
-          },
-          ctx,
-        );
-      }
-
       const durationMs = Math.max(0, settledAt - startedAt);
       const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - startedAt) : undefined;
-      const finalText =
-        result.text ||
-        run.routineCompletion?.summary ||
-        (run.toolOrder.length > 0 ? '已完成外部操作。' : '');
       const usage =
         result.usage ??
         (run.contextTokens !== undefined && run.contextWindow !== undefined
@@ -706,33 +684,14 @@ export async function executeOneTurn(
       if (usage) {
         this.projector.recordUsage(conversationId, usage.used, usage.size);
       }
-      await run.conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.acp-reply',
-            data: {
-              text: finalText,
-              ...(result.thinking ? { thinking: result.thinking } : {}),
-              agentId,
-              sessionId: result.sessionId,
-              ...(bot.acpModel ? { model: bot.acpModel } : {}),
-              stopReason: result.stopReason,
-              durationMs,
-              ...(ttftMs !== undefined ? { ttftMs } : {}),
-              ...(run.toolOrder.length > 0 ? { toolCallCount: run.toolOrder.length } : {}),
-              ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
-              at: settledAt,
-            },
-          },
-        },
-        ctx,
-      );
-      return {
-        ok: true,
-        text: finalText,
-        ...(run.routineCompletion ? { routineCompletion: run.routineCompletion } : {}),
-      };
+      return await transcript.finalizeSuccess({
+        result,
+        model: bot.acpModel,
+        durationMs,
+        ttftMs,
+        usage,
+        settledAt,
+      });
     } catch (error) {
       const isCancelled =
         run.cancelRequested ||
@@ -744,47 +703,13 @@ export async function executeOneTurn(
           run.contextTokens !== undefined && run.contextWindow !== undefined
             ? { used: run.contextTokens, size: run.contextWindow }
             : undefined;
-        if (run.partial.trim()) {
-          await run.conversation.submit(
-            {
-              type: 'write',
-              entry: {
-                kind: 'app.acp-reply',
-                data: {
-                  text: run.partial,
-                  ...(run.partialThinking ? { thinking: run.partialThinking } : {}),
-                  agentId,
-                  stopReason: 'cancelled',
-                  durationMs: Math.max(0, Date.now() - startedAt),
-                  ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
-                  at: Date.now(),
-                },
-              },
-            },
-            ctx,
-          );
-          return { ok: false, text: run.partial, cancelled: true };
-        }
-        return await this.recordCancelledNote(run);
+        const cancelled = await transcript.finalizeCancelled({ startedAt, usage });
+        if (cancelled) return cancelled;
+        return await this.recordCancelledNote(run, transcript.fullText());
       }
 
       const message = error instanceof Error ? error.message : String(error);
-      await run.conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.acp-reply',
-            data: {
-              text: '',
-              error: message,
-              agentId,
-              at: Date.now(),
-            },
-          },
-        },
-        ctx,
-      );
-      return { ok: false, text: '', error: message };
+      return await transcript.finalizeError(message);
     } finally {
       this.bridge?.clearTurnAbort(conversationId, abortController.signal);
     }

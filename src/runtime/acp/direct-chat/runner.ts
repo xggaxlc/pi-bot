@@ -213,8 +213,15 @@ export class AcpDirectChatRunner {
     return writeDeferredEntryImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item);
   }
 
-  private async recordCancelledNote(run: ActiveDirectConversation): Promise<DirectTurnResult> {
-    return recordCancelledNoteImpl.call(this as unknown as AcpDirectChatRunnerInternal, run);
+  private async recordCancelledNote(
+    run: ActiveDirectConversation,
+    returnText?: string,
+  ): Promise<DirectTurnResult> {
+    return recordCancelledNoteImpl.call(
+      this as unknown as AcpDirectChatRunnerInternal,
+      run,
+      returnText,
+    );
   }
 
   private async executeOneTurn(
