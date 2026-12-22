@@ -462,10 +462,10 @@ export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | u
     return { files: dtFiles, directories, hasFileTransfer: hasTransfer };
   }
   if (directories.length > 0 && dtFiles.length > files.length + directories.length) {
-    const fileKey = (f: File) => `${f.name}\u0000${f.size}\u0000${f.lastModified}`;
+    // Reuse attachmentFileKey so items/files disagreements on lastModified (or image name) do not duplicate entries.
     const seenFiles = new Map<string, number>();
     for (const f of files) {
-      const key = fileKey(f);
+      const key = attachmentFileKey(f);
       seenFiles.set(key, (seenFiles.get(key) ?? 0) + 1);
     }
     const dirCounts = new Map<string, number>();
@@ -478,7 +478,7 @@ export function extractDroppedFiles(dataTransfer: MinimalDataTransfer | null | u
         dirCounts.set(candidate.name, dirRemaining - 1);
         continue;
       }
-      const key = fileKey(candidate);
+      const key = attachmentFileKey(candidate);
       const seenRemaining = seenFiles.get(key) ?? 0;
       if (seenRemaining > 0) {
         seenFiles.set(key, seenRemaining - 1);
