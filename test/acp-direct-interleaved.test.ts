@@ -11,7 +11,8 @@ process.env.PI_BOT_DATA = data;
 
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
 const { AcpClientError } = await import('../src/runtime/acp-manager.js');
-const { formatThreadEntry, lastAcpReplyUsage } = await import('../src/runtime/live-view-entries.js');
+const { countsAsUnread, formatThreadEntry, lastAcpReplyUsage } = await import('../src/runtime/live-view-entries.js');
+const { createIndexQueue } = await import('../src/runtime/live-view/index-queue.js');
 
 after(() => {
   fs.rmSync(data, { recursive: true, force: true });
@@ -20,7 +21,10 @@ after(() => {
 
 type Entry = { kind: string; data: Record<string, unknown> };
 
-function fakeConversation(delayFor?: (entry: Entry, index: number) => number) {
+function fakeConversation(
+  delayFor?: (entry: Entry, index: number) => number,
+  failFor?: (entry: Entry, index: number) => Error | undefined,
+) {
   const entries: Entry[] = [];
   let submitSeq = 0;
   return {
@@ -33,6 +37,8 @@ function fakeConversation(delayFor?: (entry: Entry, index: number) => number) {
           submitSeq += 1;
           const ms = delayFor ? delayFor(entry, idx) : 0;
           if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+          const err = failFor ? failFor(entry, idx) : undefined;
+          if (err) throw err;
           entries.push(entry);
         }
         return {};
@@ -268,7 +274,7 @@ test('thinking-only 段在工具前独立落盘，且忽略已落盘工具的迟
       output: 'ok-a',
     });
     options.onUpdate?.({ type: 'text', text: '结论' });
-    // 迟到的重复 tool_call_update 不得拆段、不得重加 live tool、不得重复写 app.acp-tool
+    // 协议前提（P2-4）：completed/failed 即输出终态，迟到重复 tool_call_update 不得拆段、重加 live tool 或覆盖已落盘输出
     options.onUpdate?.({
       type: 'tool_call_update',
       callId: 'A',
@@ -334,12 +340,41 @@ test('tool_call 直接带终态 failed 与无前置 tool_call 的终态 update�
   assert.equal(entries[2]?.data.text, 'step2');
   assert.equal(entries[3]?.data.callId, 'B');
   assert.equal(entries[3]?.data.output, 'done-b');
-  // 末条仅承载元数据：UI 不可见、不重复 step2，但 lastAcpReplyUsage 可读到用量
+  // 末条仅承载元数据：保留 telemetry 供 index-queue 落库与前端纯 footer 展示，不重复正文、不计未读
   assert.equal(entries[4]?.data.text, '');
   assert.equal(entries[4]?.data.toolCallCount, 2);
   assert.equal(entries[4]?.data.contextTokens, 500);
   assert.equal(entries[4]?.data.contextWindow, 100000);
-  assert.equal(formatThreadEntry((asRecords(entries) as never[])[4]!, liveEntryDeps), undefined);
+  const metaRecord = (asRecords(entries) as never[])[4]!;
+  const metaView = formatThreadEntry(metaRecord, liveEntryDeps);
+  assert.ok(metaView);
+  assert.equal(metaView.role, 'assistant');
+  assert.equal(metaView.text, '');
+  assert.equal(metaView.replyable, undefined);
+  assert.equal(metaView.telemetry?.toolCallCount, 2);
+  assert.equal(typeof metaView.telemetry?.durationMs, 'number');
+  assert.equal(typeof metaView.telemetry?.ttftMs, 'number');
+  assert.equal(countsAsUnread(metaView), false);
+
+  // index-queue 仍会记录 telemetry，且因正文为空不入检索索引
+  const recordedTelemetry: Array<Record<string, unknown>> = [];
+  const queue = createIndexQueue(
+    { recordEntryTelemetry: (row: Record<string, unknown>) => recordedTelemetry.push(row) } as never,
+    { toThreadEntry: (rec: never) => formatThreadEntry(rec, liveEntryDeps) } as never,
+  );
+  assert.equal(queue.indexEntry('c-direct-terminal', metaRecord), 'skipped');
+  assert.equal(recordedTelemetry.length, 1);
+  assert.equal(recordedTelemetry[0]?.toolCallCount, 2);
+  assert.equal(typeof recordedTelemetry[0]?.durationMs, 'number');
+
+  // 无 telemetry 的空 app.acp-reply 仍会被 formatThreadEntry 丢弃
+  assert.equal(
+    formatThreadEntry(
+      { id: 99, conversationId: 1, kind: 'app.acp-reply', data: { text: '' }, model: [] } as never,
+      liveEntryDeps,
+    ),
+    undefined,
+  );
   assert.deepEqual(lastAcpReplyUsage(asRecords(entries)), { used: 500, size: 100000 });
   runner.dispose();
 });
@@ -414,15 +449,21 @@ test('cancel 半途：保留已 flush 段、补写未终结工具、未落 parti
     runner.dispose();
   }
 
-  // 6c: empty remaining partial -> app.note placed after already-flushed entries
+  // 6c: 无尾部 partial 但已有 flush 输出与 usage -> 补写带 cancelled 与 usage 的元数据尾条，避免上下文环命中上一轮旧值
   {
     const { conversation, entries } = fakeConversation((entry) =>
       entry.kind === 'app.acp-reply' ? 25 : 0,
     );
+    // 预置上一轮的用量记录
+    entries.push({
+      kind: 'app.acp-reply',
+      data: { text: '上一轮', contextTokens: 100, contextWindow: 10000, at: 1 },
+    });
     const runner = makeRunner(async (options) => {
       options.onUpdate?.({ type: 'text', text: '已输出' });
       options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Step', status: 'in_progress' });
       options.onUpdate?.({ type: 'tool_call_update', callId: 'A', status: 'completed', output: 'ok' });
+      options.onUpdate?.({ type: 'usage', used: 420, size: 50000 });
       throw new AcpClientError('cancelled', 'cancelled');
     });
     const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-cancel-empty'));
@@ -430,8 +471,45 @@ test('cancel 半途：保留已 flush 段、补写未终结工具、未落 parti
     assert.equal(outcome.text, '已输出');
     assert.deepEqual(
       entries.map((e) => e.kind),
-      ['app.acp-reply', 'app.acp-tool', 'app.note'],
+      ['app.acp-reply', 'app.acp-reply', 'app.acp-tool', 'app.acp-reply'],
     );
+    const tail = entries[3]!;
+    assert.equal(tail.data.text, '');
+    assert.equal(tail.data.stopReason, 'cancelled');
+    assert.equal(tail.data.contextTokens, 420);
+    assert.equal(tail.data.contextWindow, 50000);
+    assert.deepEqual(lastAcpReplyUsage(asRecords(entries)), { used: 420, size: 50000 });
+    runner.dispose();
+  }
+
+  // 6d: 无文字/工具但已有 usage -> 仍补写 cancelled 元数据尾条
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'usage', used: 222, size: 40000 });
+      throw new AcpClientError('cancelled', 'cancelled');
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-cancel-usage-only'));
+    assert.equal(outcome.status, 'cancelled');
+    assert.equal(outcome.text, '');
+    assert.deepEqual(entries.map((e) => e.kind), ['app.acp-reply']);
+    assert.equal(entries[0]?.data.text, '');
+    assert.equal(entries[0]?.data.stopReason, 'cancelled');
+    assert.equal(entries[0]?.data.contextTokens, 222);
+    assert.equal(entries[0]?.data.contextWindow, 40000);
+    runner.dispose();
+  }
+
+  // 6e: 完全没有产出也没有 usage -> 仍只写 app.note
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async () => {
+      throw new AcpClientError('cancelled', 'cancelled');
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-cancel-zero'));
+    assert.equal(outcome.status, 'cancelled');
+    assert.equal(outcome.text, '');
+    assert.deepEqual(entries.map((e) => e.kind), ['app.note']);
     runner.dispose();
   }
 });
@@ -616,6 +694,120 @@ test('routineCompletion summary：与已 flush 末段相同时不重复写入，
     const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-routine-new'));
     assert.equal(outcome.status, 'completed');
     assert.equal(entries[2]?.data.text, '新摘要');
+    runner.dispose();
+  }
+});
+
+test('beforeToolEvent 仅在新 callId、无前置 tool_call 的 update 或终态边界 flush，in-progress 更新不切碎正文', async () => {
+  const { conversation, entries } = fakeConversation();
+  const runner = makeRunner(async (options) => {
+    options.onUpdate?.({ type: 'text', text: '准备执行' });
+    options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Run A', status: 'in_progress' });
+    options.onUpdate?.({ type: 'text', text: '第一句' });
+    // 同 callId 的 in_progress 更新 / 重复 tool_call 不得切碎正文
+    options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Run A updated', status: 'in_progress' });
+    options.onUpdate?.({ type: 'tool_call_update', callId: 'A', status: 'in_progress', output: 'chunk-1' });
+    options.onUpdate?.({ type: 'text', text: '第二句' });
+    options.onUpdate?.({ type: 'tool_call_update', callId: 'A', status: 'in_progress', output: 'chunk-2' });
+    options.onUpdate?.({ type: 'text', text: '第三句' });
+    // 进入终态前必须先 flush 累积的正文段
+    options.onUpdate?.({ type: 'tool_call_update', callId: 'A', status: 'completed', output: 'done-a' });
+    // 无前置 tool_call 的 update（新 callId）是实质性边界，也应先 flush
+    options.onUpdate?.({ type: 'text', text: '收尾前' });
+    options.onUpdate?.({ type: 'tool_call_update', callId: 'B', title: 'Late B', status: 'in_progress' });
+    options.onUpdate?.({ type: 'text', text: '完毕' });
+    return { text: '', sessionId: 's-boundary', stopReason: 'end_turn' };
+  });
+  const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-boundary'));
+  assert.equal(outcome.status, 'completed');
+  // P2-9: result.text 为空时应兜底返回已累积的全文
+  assert.equal(outcome.text, '准备执行第一句第二句第三句收尾前完毕');
+  assert.deepEqual(
+    entries.map((e) => `${e.kind}:${String(e.data.callId ?? e.data.text)}`),
+    [
+      'app.acp-reply:准备执行',
+      'app.acp-reply:第一句第二句第三句',
+      'app.acp-tool:A',
+      'app.acp-reply:收尾前',
+      'app.acp-tool:B',
+      'app.acp-reply:完毕',
+    ],
+  );
+  runner.dispose();
+});
+
+test('中间段写入失败不静默吞掉：success/cancelled 均暴露写失败，error 路径保留写失败信息', async () => {
+  // 1) 中间段 app.acp-reply 写入失败，runPrompt 正常返回 -> 走 error 路径并返回 failed
+  {
+    const { conversation, entries } = fakeConversation(undefined, (entry) =>
+      entry.kind === 'app.acp-reply' && entry.data.text === '段1' ? new Error('db write boom') : undefined,
+    );
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '段1' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Step A', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'A', status: 'completed', output: 'ok' });
+      options.onUpdate?.({ type: 'text', text: '段2' });
+      return { text: '段1段2', sessionId: 's-fail-mid', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-write-fail-mid'));
+    assert.equal(outcome.status, 'failed');
+    assert.match(outcome.error ?? '', /db write boom/);
+    const last = entries[entries.length - 1];
+    assert.equal(last?.kind, 'app.acp-reply');
+    assert.match(String(last?.data.error ?? ''), /db write boom/);
+    runner.dispose();
+  }
+
+  // 2) flushRemainingTools 写入失败，runPrompt 正常返回 -> 仍暴露写失败并返回 failed
+  {
+    const { conversation, entries } = fakeConversation(undefined, (entry) =>
+      entry.kind === 'app.acp-tool' && entry.data.callId === 'A' ? new Error('tool write boom') : undefined,
+    );
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Inflight', status: 'in_progress' });
+      return { text: '完成', sessionId: 's-fail-tool', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-write-fail-tool'));
+    assert.equal(outcome.status, 'failed');
+    assert.match(outcome.error ?? '', /tool write boom/);
+    assert.equal(entries[entries.length - 1]?.kind, 'app.acp-reply');
+    assert.match(String(entries[entries.length - 1]?.data.error ?? ''), /tool write boom/);
+    runner.dispose();
+  }
+
+  // 3) cancel 期间已有中间段写失败 -> 抛出写失败（返回 failed），且仍尝试落盘 cancelled 元数据尾条
+  {
+    const { conversation, entries } = fakeConversation(undefined, (entry) =>
+      entry.kind === 'app.acp-reply' && entry.data.text === '半段' ? new Error('cancel write boom') : undefined,
+    );
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '半段' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'A', status: 'in_progress' });
+      options.onUpdate?.({ type: 'usage', used: 333, size: 50000 });
+      throw new AcpClientError('cancelled', 'cancelled');
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-write-fail-cancel'));
+    assert.equal(outcome.status, 'failed');
+    assert.match(outcome.error ?? '', /cancel write boom/);
+    assert.ok(entries.some((e) => e.kind === 'app.acp-reply' && e.data.stopReason === 'cancelled' && e.data.contextTokens === 333));
+    runner.dispose();
+  }
+
+  // 4) runPrompt 自身失败且此前中间段写也失败 -> error 文案同时包含两条错误
+  {
+    const { conversation, entries } = fakeConversation(undefined, (entry) =>
+      entry.kind === 'app.acp-reply' && entry.data.text === '前置' ? new Error('disk full') : undefined,
+    );
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '前置' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'A', status: 'in_progress' });
+      throw new AcpClientError('runtime', 'agent died');
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-write-fail-both'));
+    assert.equal(outcome.status, 'failed');
+    assert.match(outcome.error ?? '', /agent died/);
+    assert.match(outcome.error ?? '', /disk full/);
+    assert.match(String(entries[entries.length - 1]?.data.error ?? ''), /disk full/);
     runner.dispose();
   }
 });

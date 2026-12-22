@@ -28,6 +28,19 @@ function isLongUserText(text: string): boolean {
   return false;
 }
 
+export function hasVisibleAssistantFooter(
+  entry: Pick<ThreadEntry, 'role' | 'error' | 'telemetry'>,
+  extensions: readonly ExtensionView[] | undefined,
+  botId: string | undefined,
+): boolean {
+  return (
+    entry.role === 'assistant' &&
+    !entry.error &&
+    Boolean(entry.telemetry) &&
+    evaluateMessageFooterBadges(extensions, botId, entry.telemetry).length > 0
+  );
+}
+
 export interface MessageBubbleRowProps {
   entry: ThreadEntry;
   displayTs: number;
@@ -68,6 +81,28 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     () => (!isUser && !isAssistantError ? evaluateMessageFooterBadges(extensions, activeBot?.id, entry.telemetry).length > 0 : false),
     [isUser, isAssistantError, extensions, activeBot?.id, entry.telemetry],
   );
+  const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
+  const isMetadataOnly =
+    !isUser && !isAssistantError && !displayText.trim() && !hasThinking && !hasAttachments;
+
+  if (isMetadataOnly) {
+    if (!hasFooterBadges) return null;
+    return (
+      <div
+        data-entry-id={entry.id}
+        data-telemetry-only="true"
+        className="ml-9 -mr-2 px-2 py-0.5"
+      >
+        <div className="max-w-[760px]">
+          <MessageFooterSlot
+            extensions={extensions}
+            botId={activeBot?.id}
+            telemetry={entry.telemetry}
+          />
+        </div>
+      </div>
+    );
+  }
 
   if (isUser) {
     const collapsible = Boolean(displayText && isLongUserText(displayText));

@@ -39,7 +39,7 @@ import {
   TaskCardEntryRow,
   WorkProgressEntryRow,
 } from './entry/StructuredEntryRows';
-import { MessageBubbleRow } from './entry/MessageBubbleRow';
+import { hasVisibleAssistantFooter, MessageBubbleRow } from './entry/MessageBubbleRow';
 import { useI18n } from '../../lib/i18n';
 
 export {
@@ -411,7 +411,10 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
     );
   }
 
-  if (!shouldRenderChatEntry(entry, { showThinking })) {
+  if (
+    !shouldRenderChatEntry(entry, { showThinking }) &&
+    !hasVisibleAssistantFooter(entry, extensions, activeBot?.id)
+  ) {
     return null;
   }
 
