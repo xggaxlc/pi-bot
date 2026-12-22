@@ -302,7 +302,15 @@ async function runSubagent(
       startedAt: checkpoint.startedAt,
       signal: ctx.abortSignal,
     });
-    if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+    if (ctx.abortSignal?.aborted) {
+      return;
+    }
+    if (outcome.status === 'cancelled') {
+      await toReport(
+        runtime,
+        ctx,
+        reportFromRun(checkpoint, { status: 'cancelled', result: '', error: '' }),
+      );
       return;
     }
     const status: WorkTerminalStatus =

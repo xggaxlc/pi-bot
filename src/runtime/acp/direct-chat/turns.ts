@@ -696,6 +696,12 @@ export async function executeOneTurn(
       });
     };
 
+    const finalizeTurnCancelled = async (usage?: { used: number; size: number }): Promise<DirectTurnResult> => {
+      const cancelled = await transcript.finalizeCancelled({ startedAt, usage });
+      if (cancelled) return cancelled;
+      return await this.recordCancelledNote(run, transcript.fullText());
+    };
+
     try {
       const hadStoredSession = Boolean(storedSessionId);
       let result;
@@ -752,6 +758,9 @@ export async function executeOneTurn(
       if (usage) {
         this.projector.recordUsage(conversationId, usage.used, usage.size);
       }
+      if (result.stopReason === 'cancelled' || run.cancelRequested || abortController.signal.aborted) {
+        return await finalizeTurnCancelled(usage);
+      }
       const perTurnTokenUsage =
         result.tokenUsage &&
         (result.tokenUsageSource === 'usage_update' || result.tokenUsageSource === 'prompt_response_turn')
@@ -777,9 +786,7 @@ export async function executeOneTurn(
           run.contextTokens !== undefined && run.contextWindow !== undefined
             ? { used: run.contextTokens, size: run.contextWindow }
             : undefined;
-        const cancelled = await transcript.finalizeCancelled({ startedAt, usage });
-        if (cancelled) return cancelled;
-        return await this.recordCancelledNote(run, transcript.fullText());
+        return await finalizeTurnCancelled(usage);
       }
 
       const message = error instanceof Error ? error.message : String(error);

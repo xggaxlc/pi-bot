@@ -194,7 +194,8 @@ export async function reportPhase(
   }
 
   const delivery = deliveryOf(input, cp.workerConversationId, cp);
-  if (workKindPolicy(input.kind).receipt === 'owner-dm') await deps.delivery.routine(delivery);
+  if (cp.status === 'cancelled') await deps.delivery.cancel(delivery);
+  else if (workKindPolicy(input.kind).receipt === 'owner-dm') await deps.delivery.routine(delivery);
   else await deps.delivery.terminal(delivery);
 
   await finish(runtime, ctx, cp.status);
