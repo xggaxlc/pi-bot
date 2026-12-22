@@ -83,7 +83,7 @@ async function drainAssignment(
   const session = await drainWaitOrTimeout(deps, input, checkpoint, runtime, ctx, now, TASK_TIMEOUT_TEXT);
   if (!session) return;
 
-  const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx);
+  const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx, checkpoint.afterEntryId);
   // 命名失败的优先级：`run` 随 checkpoint 带过来的 `copy`（`turn_limit` / `provider_error`）最优先，
   // 不被本轮会话里的供应商错误覆盖；没有 `copy` 才看本轮排空出来的那一次失败。
   const copy = failureCopy(checkpoint);
@@ -194,9 +194,17 @@ export async function reportPhase(
   }
 
   const delivery = deliveryOf(input, cp.workerConversationId, cp);
-  if (cp.status === 'cancelled') await deps.delivery.cancel(delivery);
-  else if (workKindPolicy(input.kind).receipt === 'owner-dm') await deps.delivery.routine(delivery);
-  else await deps.delivery.terminal(delivery);
+  if (cp.status === 'cancelled') {
+    try {
+      await deps.delivery.cancel(delivery);
+    } catch (error) {
+      log.warn(`work ${input.workId}: 取消回执没送出去`, error);
+    }
+  } else if (workKindPolicy(input.kind).receipt === 'owner-dm') {
+    await deps.delivery.routine(delivery);
+  } else {
+    await deps.delivery.terminal(delivery);
+  }
 
   await finish(runtime, ctx, cp.status);
 }

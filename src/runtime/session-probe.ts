@@ -219,15 +219,20 @@ export async function sessionBusy(
   }
 }
 
-/** Read the last non-empty assistant text from a conversation by ID. */
+/**
+ * Read the last non-empty assistant text from a conversation by ID.
+ *
+ * `after` 是本轮的下界（见 {@link sessionAnswer} 与 {@link readSessionTailEntryId}）。
+ */
 export async function readSessionAnswer(
   services: Pick<PluginServices, 'conversationById'>,
   conversationId: string,
   ctx: Context,
+  after?: EntryId,
 ): Promise<string> {
   const conversation = await services.conversationById(conversationId);
   if (!conversation) return '';
-  return sessionAnswer((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx));
+  return sessionAnswer((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx), after);
 }
 
 /**
@@ -283,12 +288,15 @@ export async function readSessionTailEntryId(
  * A work-order or subagent session contains only that item, so the last assistant text is the delivery — including
  * text written after a `message_task` steer. `read` is `undefined` when the session cannot be resolved.
  */
-export async function sessionAnswer(read: ReadEntries | undefined): Promise<string> {
+export async function sessionAnswer(read: ReadEntries | undefined, after?: EntryId): Promise<string> {
   if (!read) return '';
   let cursor: Cursor | undefined;
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const chunk = await read({ order: 'descending' }, cursor);
     for (const record of chunk.items) {
+      // 倒序：这条已经比本轮下界旧了，后面的只会更旧（与 sessionProviderError 同一边界口径）。
+      if (after !== undefined && record.id <= after) return '';
+      if (isAbortedOrCancelledEntry(record)) return '';
       const text = entryAssistantText(record);
       if (text.trim()) return text;
     }
@@ -356,8 +364,12 @@ export async function readFirstAssistantAnswer(
 ): Promise<string> {
   if (answerId !== undefined) {
     const exact = await readExact(answerId);
-    const exactText = exact[0] ? entryAssistantText(exact[0]) : '';
-    if (exactText.trim()) return exactText.trim();
+    const exactRecord = exact[0];
+    if (exactRecord) {
+      if (isAbortedOrCancelledEntry(exactRecord)) return '';
+      const exactText = entryAssistantText(exactRecord);
+      if (exactText.trim()) return exactText.trim();
+    }
   }
   const all = await readAscending(limit);
   for (const record of all) {
@@ -417,21 +429,40 @@ function endsInterval(record: EntryRecord, taskId: string, ownTaskId: EntryRecor
   return ownTaskId !== undefined && record.byTaskId !== undefined && record.byTaskId !== ownTaskId;
 }
 
+/** 该条目的最新助手结果是否已被中止 / 取消（遇到时直接返回空，不再向更旧条目回落）。 */
+function isAbortedOrCancelledEntry(record: EntryRecord): boolean {
+  if (record.kind === 'app.acp-reply') {
+    const data = (record.data ?? {}) as { stopReason?: unknown };
+    return data.stopReason === 'cancelled';
+  }
+  const messages = (record.model ?? []) as readonly { role?: string; stopReason?: unknown }[];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'assistant') continue;
+    return message.stopReason === 'aborted';
+  }
+  return false;
+}
+
 /** 从一条 entry 读取助手正文，兼容原生 `pi.assistant` 与 `app.acp-reply`。 */
 export function entryAssistantText(record: EntryRecord): string {
   if (record.kind === 'app.acp-reply') {
-    const data = (record.data ?? {}) as { text?: unknown; error?: unknown };
+    const data = (record.data ?? {}) as { text?: unknown; error?: unknown; stopReason?: unknown };
     if (typeof data.error === 'string' && data.error.trim()) return '';
+    if (data.stopReason === 'cancelled') return '';
     return typeof data.text === 'string' ? data.text : '';
   }
   return lastAssistantText(record.model ?? []);
 }
 
 /** The last assistant text in a context, which is the worker's answer. */
-export function lastAssistantText(messages: readonly { role: string; content?: unknown }[]): string {
+export function lastAssistantText(
+  messages: readonly { role: string; content?: unknown; stopReason?: unknown }[],
+): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
     if (message.role !== 'assistant') continue;
+    if (message.stopReason === 'aborted') return '';
     const content = message.content;
     if (typeof content === 'string') return content;
     if (Array.isArray(content)) {

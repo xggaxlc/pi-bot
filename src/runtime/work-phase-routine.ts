@@ -310,7 +310,16 @@ export async function awaitPhase(
       timeoutMs: clock.remainingMs,
       signal: ctx.abortSignal,
     });
-    if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+    if (ctx.abortSignal?.aborted) {
+      return;
+    }
+    if (outcome.status === 'cancelled') {
+      await toReport(runtime, ctx, {
+        workerConversationId: workerCid,
+        status: 'cancelled',
+        result: '',
+        error: '',
+      });
       return;
     }
     if (outcome.status === 'timeout') {

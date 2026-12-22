@@ -96,7 +96,7 @@ async function settleAssignmentRun(
     return;
   }
 
-  const result = await readSessionAnswer(session, conversationId, ctx);
+  const result = await readSessionAnswer(session, conversationId, ctx, after);
   const status: WorkTerminalStatus = waited.settled?.status === 'done' ? 'completed' : 'failed';
   const copy = status === 'failed' ? failureCopy({ ...carry, maxTurns }) : undefined;
   await toReport(
@@ -174,7 +174,15 @@ async function runAssignment(
         resume: input.resume,
         signal: ctx.abortSignal,
       });
-      if (ctx.abortSignal?.aborted || outcome.status === 'cancelled') {
+      if (ctx.abortSignal?.aborted) {
+        return;
+      }
+      if (outcome.status === 'cancelled') {
+        await toReport(
+          runtime,
+          ctx,
+          reportFromRun(checkpoint, { status: 'cancelled', result: '', error: '' }),
+        );
         return;
       }
       // 与分身分支（同上）同一个口径：`completed` 必须有正文。ACP 智能体跑完了却一个字没产出的，是 failed，

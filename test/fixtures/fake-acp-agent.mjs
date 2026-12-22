@@ -515,6 +515,10 @@ if (isLoginMode) {
         });
       }
 
+      if (promptText.includes('RETURN_CANCELLED')) {
+        return { stopReason: 'cancelled' };
+      }
+
       const delayMatch = promptText.match(/DELAY_MS:(\d+)/);
       if (delayMatch) {
         const delayMs = Number(delayMatch[1]);
