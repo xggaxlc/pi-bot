@@ -102,7 +102,7 @@ function compileBotMentionMatcher(allBots: readonly BotConfig[]): CompiledBotMen
   if (!escapedNames.length) return null;
   return {
     byName,
-    pattern: new RegExp(`@?(?:${escapedNames.join('|')})`, 'gi'),
+    pattern: new RegExp(`@(?:${escapedNames.join('|')})`, 'gi'),
   };
 }
 
@@ -117,16 +117,14 @@ function splitWithMatcher(text: string, matcher: CompiledBotMentionMatcher): Bot
     const raw = match[0];
     const start = match.index;
     const end = start + raw.length;
-    const firstChar = raw[0] ?? '';
     const lastChar = raw[raw.length - 1] ?? '';
-    if ((firstChar === '@' || ASCII_WORD_RE.test(firstChar)) && start > 0 && ASCII_WORD_RE.test(text[start - 1]!)) {
+    if (start > 0 && ASCII_WORD_RE.test(text[start - 1]!)) {
       continue;
     }
     if (ASCII_WORD_RE.test(lastChar) && end < text.length && ASCII_WORD_RE.test(text[end]!)) {
       continue;
     }
-    const lookup = raw.startsWith('@') ? raw.slice(1).toLowerCase() : raw.toLowerCase();
-    const bot = byName.get(lookup);
+    const bot = byName.get(raw.slice(1).toLowerCase());
     if (!bot) continue;
     if (start > cursor) {
       segments.push({ type: 'text', text: text.slice(cursor, start) });
@@ -142,9 +140,10 @@ function splitWithMatcher(text: string, matcher: CompiledBotMentionMatcher): Bot
 }
 
 /**
- * Splits a text node into plain text and matched bot mentions using one escaped, length-sorted regex.
- * ASCII word-boundary guards avoid false positives like `ai` inside `email` or `@bot` inside `foo@bot.com`,
- * while still matching CJK-adjacent mentions (`问@助手`) and names containing regex metacharacters (`C++`).
+ * Splits a text node into plain text and matched `@name` bot mentions using one escaped, length-sorted regex.
+ * Requires a leading half-width `@` (bare names and full-width `＠` do not match), keeps ASCII word-boundary
+ * guards to avoid false positives like `@bot` inside `foo@bot.com` or `@botx`, and still matches
+ * CJK-adjacent `@` mentions (`问@助手`) and names containing regex metacharacters (`@C++`).
  */
 export function splitBotMentions(text: string, allBots: readonly BotConfig[]): BotMentionSegment[] {
   if (!text) return [{ type: 'text', text }];

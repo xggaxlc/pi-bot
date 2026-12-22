@@ -251,7 +251,7 @@ test('时间线：派单横幅和工作卡照常渲染，过程组里只有普�
     }),
   );
   assert.equal(occurrences(html, 'data-process-group=""'), 2, '派单那一行把两次普通工具切成两组');
-  assert.match(html.replace(/<[^>]+>/g, ''), /已经交给助手B了/);
+  assert.match(html, /已经交给助手B了/);
 });
 
 test('LiveBubble：顺序轮里还没开始的调用显示「等待中」，不算已完成', async () => {

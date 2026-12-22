@@ -317,6 +317,37 @@ test('#962 MessageRenderer：正文 @Bot 渲染为可点击标签，不误伤代
   assert.doesNotMatch(noMatchHtml, /data-bot-mention-id/);
 });
 
+test('MessageRenderer：仅半角 @ 前缀触发 Bot 提及，裸名与全角 ＠ 不误伤', async () => {
+  const bots = [
+    { id: 'bot-8rfn', name: '家' },
+    { id: 'bot-11', name: '11' },
+    { id: 'bot-zh', name: '助手' },
+  ];
+  const bareHtml = await renderUi(
+    h(MessageRenderer, {
+      content: '同一商家共 11 个，已经交给助手了，＠家 和 @110 都不算。',
+      allBots: bots,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.doesNotMatch(bareHtml, /<button\b/, `裸名、全角 ＠ 或词内前缀不应生成 mention 按钮：${bareHtml}`);
+  assert.doesNotMatch(bareHtml, /data-bot-mention-id/);
+  assert.match(bareHtml, /同一商家共 11 个/);
+
+  const atHtml = await renderUi(
+    h(MessageRenderer, {
+      content: '@家 在吗？也叫一下 @11',
+      allBots: bots,
+      onSelectBot: () => {},
+    }),
+  );
+  const buttons = atHtml.match(/<button\b[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  assert.equal(buttons.length, 2, `应渲染 2 个 mention 按钮，实际：${atHtml}`);
+  assert.match(buttons[0]!, />家</);
+  assert.match(buttons[1]!, />11</);
+  assert.doesNotMatch(atHtml, /data-bot-mention-id/, '内部标记属性不应泄漏到 DOM');
+});
+
 // ────────────────────────────────────── d. 定时汇报卡（S-a / 03-spec-scheduler §2.1）
 
 /** 一条定时汇报（`app.scheduled-report`，字段同 `src/runtime/live-view.ts` 的投影）。 */
