@@ -23,6 +23,7 @@ import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
 } from './types.js';
+import type { AcpSteerSessionInput } from './steering.js';
 
 /**
  * Sibling-module view of AcpClientManager. Methods that moved out of the class
@@ -96,6 +97,10 @@ export interface AcpClientManagerInternal {
   closeAll(): Promise<void>;
 
   runPrompt(input: AcpRunPromptInput): Promise<AcpRunPromptResult>;
+
+  supportsSteering(agentId: string): boolean;
+
+  steerSession(input: AcpSteerSessionInput): Promise<boolean>;
 
   sessionCreateFailed(agentId: string, op: 'session/new' | 'session/load', error: unknown): Error;
 

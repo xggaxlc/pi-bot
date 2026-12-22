@@ -365,3 +365,40 @@ test('upsertSubagentRow 与 readSubagent：meta 写入且后续状态更新不�
   assert.equal(maxRow.thinkingLevel, 'max');
   assert.deepEqual(maxRow.model, { provider: 'pi-test', modelId: 'test-reasoning' });
 });
+
+test('Fix 3: ACP 分身持久化 provider=acp:<agentId> 与 thinkingLevel', () => {
+  const now = Date.now();
+  const acpRow = readSubagent({
+    id: 'sa_acp_model',
+    kind: 'subagent',
+    owner_bot_id: 'bot-acp',
+    executor_bot_id: 'bot-acp',
+    parent_work_id: null,
+    origin_conversation_id: 'dm-acp',
+    executor_dm_id: null,
+    session_conversation_id: null,
+    runtime_task_id: null,
+    status: 'completed',
+    continue_of: null,
+    round: 1,
+    title: 'ACP 分身',
+    spec: '',
+    progress: '',
+    result: '',
+    error: '',
+    turns: null,
+    cost: null,
+    priority: null,
+    pending_change_id: null,
+    schedule_id: null,
+    started_at: null,
+    deadline_at: null,
+    delivered_at: null,
+    created_at: now,
+    updated_at: now,
+    completed_at: now,
+    meta: JSON.stringify({ model: { provider: 'acp:cc-remote', modelId: 'opus' }, thinkingLevel: 'high' }),
+  });
+  assert.deepEqual(acpRow.model, { provider: 'acp:cc-remote', modelId: 'opus' });
+  assert.equal(acpRow.thinkingLevel, 'high');
+});

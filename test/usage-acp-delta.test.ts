@@ -642,3 +642,61 @@ test('8. 混合累计与单轮增量：usage_update 推进已有游标，下一�
     cumulative.close();
   }
 });
+
+test('Fix 5: prompt_response_turn 按单轮直接入账（轮次变小不清零、不写 acp_usage_cursor）', () => {
+  const db = new BotDb(':memory:');
+  try {
+    const botId = 'bot-cc-remote';
+    const agentId = 'cc-remote';
+    const model = 'opus';
+    const modelKey = `acp:${agentId}/${model}`;
+
+    recordAcpTurnUsage(
+      { db, now: () => FIXED_NOW },
+      {
+        botId,
+        conversationId: 'conv-pt',
+        agentId,
+        sessionId: 'sess-pt',
+        model,
+        tokenUsageSource: 'prompt_response_turn',
+        tokenUsage: {
+          inputTokens: 1000,
+          outputTokens: 200,
+          cachedReadTokens: 5000,
+          cachedWriteTokens: 0,
+          totalTokens: 6200,
+        },
+      },
+    );
+    recordAcpTurnUsage(
+      { db, now: () => FIXED_NOW + 1000 },
+      {
+        botId,
+        conversationId: 'conv-pt',
+        agentId,
+        sessionId: 'sess-pt',
+        model,
+        tokenUsageSource: 'prompt_response_turn',
+        tokenUsage: {
+          inputTokens: 300,
+          outputTokens: 150,
+          cachedReadTokens: 1000,
+          cachedWriteTokens: 0,
+          totalTokens: 1450,
+        },
+      },
+    );
+
+    assert.deepEqual(readDailyRow(db, botId, modelKey), {
+      input: 1300,
+      output: 350,
+      cache_read: 6000,
+      cache_write: 0,
+      calls: 2,
+    });
+    assert.equal(readAcpCursor(db, agentId, 'conv-pt', 'sess-pt'), undefined);
+  } finally {
+    db.close();
+  }
+});

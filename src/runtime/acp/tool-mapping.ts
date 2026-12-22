@@ -55,6 +55,8 @@ const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   request_user_input: 'acp_ask',
   invoke_subagent: 'acp_subagent',
   delegate_subagent: 'acp_subagent',
+  task: 'acp_subagent',
+  agent: 'acp_subagent',
   // 常见读写与检索工具
   list_dir: 'list_dir',
   list_directory: 'list_dir',
@@ -292,6 +294,13 @@ function mapResolvedAcpToolKindToRegisteredName(
     case 'fetch':
       return 'web_fetch';
     case 'think':
+      if (
+        isPlainObject(rawInput) &&
+        typeof rawInput.subagent_type === 'string' &&
+        rawInput.subagent_type.trim()
+      ) {
+        return 'acp_subagent';
+      }
       return 'acp_plan';
     case 'switch_mode':
       return 'acp_switch_mode';

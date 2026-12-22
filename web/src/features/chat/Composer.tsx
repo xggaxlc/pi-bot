@@ -329,8 +329,9 @@ export const Composer: React.FC<ComposerProps> = ({
       const file = item.getAsFile();
       if (file) files.push(file);
     }
-    if (files.length === 0) {
-      for (const file of Array.from(data.files)) files.push(file);
+    if (data.files && data.files.length > files.length) {
+      files.length = 0;
+      files.push(...Array.from(data.files));
     }
     if (files.length > 0) {
       event.preventDefault();

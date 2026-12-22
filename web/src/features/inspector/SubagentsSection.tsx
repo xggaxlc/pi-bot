@@ -124,6 +124,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
     readInspectorSectionOpen('subagents', defaultOpen),
   );
   const storeModels = useSlice((state) => state.session.models);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
   const catalogModels = availableModels ?? storeModels;
 
   const activeBotId = activeBot?.id ?? null;
@@ -264,7 +265,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
   };
 
   const renderSubagentCard = (task: HandoffTask, isArchive = false) => {
-    const modelLabel = resolveWorkModelLabel(task.model, catalogModels);
+    const modelLabel = resolveWorkModelLabel(task.model, catalogModels, acpAgents);
     const contextView = formatWorkContext(
       task.contextTokens,
       resolveWorkContextWindow(task.model, task.contextWindow, catalogModels),

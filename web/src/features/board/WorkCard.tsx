@@ -125,10 +125,11 @@ export const WorkCard: React.FC<WorkCardProps> = ({
 }) => {
   const { t } = useI18n();
   const storeModels = useSlice((state) => state.session.models);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
   const catalogModels = availableModels ?? storeModels;
   const subagent = card.direction === 'subagent';
   const runtimeMeta = task ?? subagentRun;
-  const modelLabel = resolveWorkModelLabel(runtimeMeta?.model, catalogModels);
+  const modelLabel = resolveWorkModelLabel(runtimeMeta?.model, catalogModels, acpAgents);
   const contextView = formatWorkContext(
     runtimeMeta?.contextTokens,
     resolveWorkContextWindow(runtimeMeta?.model, runtimeMeta?.contextWindow, catalogModels),

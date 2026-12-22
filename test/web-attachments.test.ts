@@ -1426,3 +1426,83 @@ test('readPreviewTextWithLimit enforces streaming byte limit, content-length, UT
   await assert.rejects(() => readPreviewTextWithLimit(nullBodyBig, 10));
 });
 
+test('Fix 7: extractDroppedFiles merges missing files from dataTransfer.files when items drops some entries', () => {
+  const f1 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'a.png', { type: 'image/png' });
+  const f2 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'b.png', { type: 'image/png' });
+  const f3 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], 'c.png', { type: 'image/png' });
+
+  // 1) items only yields 1 file while dataTransfer.files has all 3
+  const partialDt = {
+    items: [
+      { kind: 'file', getAsFile: () => f1, webkitGetAsEntry: () => ({ isDirectory: false, name: 'a.png' }) },
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => null },
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => null },
+    ],
+    files: [f1, f2, f3],
+  } as unknown as DataTransfer;
+  const res1 = extractDroppedFiles(partialDt);
+  assert.deepEqual(res1.files.map((f) => f.name), ['a.png', 'b.png', 'c.png']);
+  assert.deepEqual(res1.directories, []);
+
+  // 2) items has 1 directory + 1 file while dataTransfer.files has all 3 images
+  const mixedDt = {
+    items: [
+      { kind: 'file', getAsFile: () => null, webkitGetAsEntry: () => ({ isDirectory: true, name: 'folder' }) },
+      { kind: 'file', getAsFile: () => f1, webkitGetAsEntry: () => ({ isDirectory: false, name: 'a.png' }) },
+    ],
+    files: [f1, f2, f3],
+  } as unknown as DataTransfer;
+  const res2 = extractDroppedFiles(mixedDt);
+  assert.deepEqual(res2.directories, ['folder']);
+  assert.deepEqual(res2.files.map((f) => f.name), ['a.png', 'b.png', 'c.png']);
+});
+
+test('Fix 7: prepareAttachments eagerly materializes dropped images before sequential shrinkImage runs', async () => {
+  const pngBytes = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  ]);
+  let shrinkStarted = false;
+  const makeExpiringImage = (name: string, expireAfterShrinkStart: boolean): File => {
+    const file = new File([pngBytes], name, { type: 'image/png' });
+    const origArrayBuffer = file.arrayBuffer.bind(file);
+    Object.defineProperty(file, 'arrayBuffer', {
+      value: async () => {
+        if (expireAfterShrinkStart && shrinkStarted) {
+          throw new DOMException('NotReadableError: DataTransfer handle expired', 'NotReadableError');
+        }
+        return await origArrayBuffer();
+      },
+    });
+    return file;
+  };
+
+  const files = [
+    makeExpiringImage('img1.png', false),
+    makeExpiringImage('img2.png', true),
+    makeExpiringImage('img3.png', true),
+  ];
+
+  const result = await prepareAttachments(files, {
+    shrinkImage: async (file) => {
+      shrinkStarted = true;
+      await new Promise((r) => setTimeout(r, 10));
+      return {
+        file,
+        name: file.name,
+        mime: 'image/png',
+        data: 'iVBORw0KGgo=',
+        previewUrl: `data:image/png;base64,iVBORw0KGgo=`,
+        originalBytes: pngBytes.byteLength,
+        sentBytes: pngBytes.byteLength,
+      };
+    },
+  });
+
+  assert.equal(result.notices.length, 0, result.notices.join('; '));
+  assert.deepEqual(
+    result.prepared.map((a) => a.file.name),
+    ['img1.png', 'img2.png', 'img3.png'],
+  );
+});
+

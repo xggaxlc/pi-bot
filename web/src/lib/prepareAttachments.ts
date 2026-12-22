@@ -9,6 +9,7 @@ import {
   MAX_TOTAL_ATTACHMENTS_BYTES,
   attachmentError,
   classifyAttachmentWithReadCheck,
+  classifyFile,
   directoryDropError,
   emptyFileError,
   materializeReadableFile,
@@ -103,7 +104,34 @@ export async function prepareAttachments(
 
   let shrink = options.shrinkImage;
 
-  for (const original of files) {
+  // 并行预先把候选小文件读入内存快照：macOS 拖拽来源的 File 句柄可能在首个图片 await 压缩期间失效，
+  // 提前并发读取可避免第 2、3 张图片在排队等待前一张压缩完时变成 NotReadableError。
+  const remainingSlots = Math.max(0, maxAttachments - existingFiles.length);
+  const prefetchedMaterialized = new Map<number, Awaited<ReturnType<typeof materializeReadableFile>>>();
+  const prefetchTasks: Array<Promise<void>> = [];
+  let candidateSlots = 0;
+  for (let i = 0; i < files.length && candidateSlots < remainingSlots; i += 1) {
+    const f = files[i];
+    if (!f || f.size <= 0) continue;
+    const syncKind = classifyFile(f);
+    if (!syncKind) continue;
+    if (syncKind === 'image' && f.size > MAX_IMAGE_INPUT_BYTES) continue;
+    if (f.size <= maxMaterializeBytes) {
+      const idx = i;
+      prefetchTasks.push(
+        materializeReadableFile(f, maxMaterializeBytes).then((res) => {
+          prefetchedMaterialized.set(idx, res);
+        }),
+      );
+    }
+    candidateSlots += 1;
+  }
+  if (prefetchTasks.length > 0) {
+    await Promise.all(prefetchTasks);
+  }
+
+  for (let fileIdx = 0; fileIdx < files.length; fileIdx += 1) {
+    const original = files[fileIdx]!;
     // 数量上限检查：若待发列表已满，后续文件直接拒绝
     if (totalCount >= maxAttachments) {
       notices.push(t('chat.attach.maxCount', { max: maxAttachments }));
@@ -141,7 +169,7 @@ export async function prepareAttachments(
         continue;
       }
       if (original.size <= maxMaterializeBytes) {
-        const mat = await materializeReadableFile(original, maxMaterializeBytes);
+        const mat = prefetchedMaterialized.get(fileIdx) ?? (await materializeReadableFile(original, maxMaterializeBytes));
         if (!mat.ok) {
           notices.push(mat.error);
           continue;
@@ -190,7 +218,7 @@ export async function prepareAttachments(
       if (classified.materialized) {
         file = classified.materialized;
       } else {
-        const mat = await materializeReadableFile(original, maxMaterializeBytes);
+        const mat = prefetchedMaterialized.get(fileIdx) ?? (await materializeReadableFile(original, maxMaterializeBytes));
         if (!mat.ok) {
           notices.push(mat.error);
           continue;

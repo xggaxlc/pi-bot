@@ -17,12 +17,20 @@ export function deliverAcpReceipt(this: ConversationServiceInternal, input: Omit
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
-export function deliverAcpTaskMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
-  this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
+export async function deliverAcpTaskMessage(
+  this: ConversationServiceInternal,
+  input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
+): Promise<'steered' | 'queued' | 'interrupted'> {
+  const res = await this.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
+  return res.delivery;
 }
 
-export function deliverAcpSubagentMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): void {
-  this.acpDirect.enqueueSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
+export async function deliverAcpSubagentMessage(
+  this: ConversationServiceInternal,
+  input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
+): Promise<'steered' | 'queued' | 'interrupted'> {
+  const res = await this.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
+  return res.delivery;
 }
 
 export function deliverAcpRoutineWake(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {

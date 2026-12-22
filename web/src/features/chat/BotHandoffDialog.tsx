@@ -96,6 +96,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const { t } = useI18n();
   const { present, visible } = usePresence(open, 150);
   const storeModels = useSlice((state) => state.session.models);
+  const acpAgents = useSlice((state) => state.session.acpAgents);
   const catalogModels = availableModels ?? storeModels;
   const {
     entries,
@@ -186,7 +187,10 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     ? t('common.externalAccess')
     : delegatorBot?.name || t('chat.handoff.delegatorDefault');
   const executorDisplayBot = resolveExecutorDisplayBot(executorBot, executorName, subagent);
-  const workModelLabel = resolveWorkModelLabel(workModel, catalogModels);
+  const workModelLabel = resolveWorkModelLabel(workModel, catalogModels, acpAgents);
+  const canSteerQueue =
+    !executorBot?.acpAgentId ||
+    acpAgents.some((a) => a.id === executorBot.acpAgentId && a.supportsSteering === true);
   const resolvedContextWindow = resolveWorkContextWindow(workModel, workContextWindow, catalogModels);
   const workContext = formatWorkContext(workContextTokens, resolvedContextWindow);
 
@@ -450,7 +454,7 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
                 expanded={queueExpanded}
                 onExpandedChange={setQueueExpanded}
                 allBots={allBots}
-                onSteerQueue={executorBot?.acpAgentId ? undefined : handleSteerQueue}
+                onSteerQueue={canSteerQueue ? handleSteerQueue : undefined}
                 onInterruptQueue={handleInterruptQueue}
                 onCancelQueue={handleCancelQueue}
                 onPreviewFullText={onPreviewQueueItem}

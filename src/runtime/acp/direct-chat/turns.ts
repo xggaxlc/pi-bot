@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { JsonValue } from '@earendil-works/chord/json';
+import { THINKING_LEVELS, type ThinkingLevel } from '../../../domain/types.js';
 import { AppThread } from '../../../domain/docs.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import type { AcpBridgeSessionKind, AcpBridgeSessionServers } from '../../acp-platform-bridge.js';
@@ -90,6 +91,12 @@ export async function sendMessage(
       log.warn(`reading session kind of ${conversationId} failed; falling back to dm:`, error);
     }
 
+    if (input.mode === 'steer') {
+      const existing = this.runs.get(conversationId);
+      if (existing && (await this.trySteerActiveTurn(conversationId, existing, item))) {
+        return { conversationId, submissionId, interruptedTasks: 0 };
+      }
+    }
     this.enqueueTurn(conversation, conversationId, bot, item, input.mode, sessionKind, taskId);
     return { conversationId, submissionId, interruptedTasks: 0 };
   }
@@ -114,6 +121,42 @@ export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: Acp
       input.sessionKind ?? 'dm',
     );
     return { conversationId: input.conversationId, submissionId };
+  }
+
+export async function deliverSystemInput(
+    this: AcpDirectChatRunnerInternal,
+    input: AcpSystemInput,
+  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' }> {
+    const submissionId = `acp-${crypto.randomUUID()}`;
+    const item: PendingDirectMessage = {
+      id: submissionId,
+      modelPrompt: input.modelPrompt,
+      mode: 'followUp',
+      displayText: input.displayText,
+      origin: input.origin,
+      fromBotId: input.fromBotId,
+      ...(input.deferredEntry ? { deferredEntry: input.deferredEntry } : {}),
+    };
+    if (input.mode === 'steer') {
+      const existing = this.runs.get(input.conversationId);
+      if (existing && (await this.trySteerActiveTurn(input.conversationId, existing, item))) {
+        return { conversationId: input.conversationId, submissionId, delivery: 'steered' };
+      }
+    }
+    const hadActive = this.runs.has(input.conversationId);
+    this.enqueueTurn(
+      input.conversation,
+      input.conversationId,
+      input.bot,
+      item,
+      input.mode,
+      input.sessionKind ?? 'dm',
+    );
+    return {
+      conversationId: input.conversationId,
+      submissionId,
+      delivery: input.mode === 'interrupt' && hadActive ? 'interrupted' : 'queued',
+    };
   }
 
 export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
@@ -567,6 +610,26 @@ export async function executeOneTurn(
         ...(threadTitle ? { threadTitle } : {}),
       });
 
+    let persistChain: Promise<void> = Promise.resolve();
+    const initialAcpModel = bot.acpModel?.trim() || undefined;
+    run.model = { provider: `acp:${agentId}`, modelId: initialAcpModel || 'default' };
+    const initialAcpThinking = (bot.acpThinkingLevel ?? '').trim().toLowerCase();
+    run.thinkingLevel = (THINKING_LEVELS as readonly string[]).includes(initialAcpThinking)
+      ? (initialAcpThinking as ThinkingLevel)
+      : undefined;
+    const persistDiscoveredSessionId = (sid: string) => {
+      if (!sid) return;
+      run.activeAgentId = agentId;
+      run.activeSessionId = sid;
+      if (sid === storedSessionId) return;
+      storedSessionId = sid;
+      persistChain = persistChain
+        .then(() => this.persistSessionId(conversationId, sid))
+        .catch((err) => {
+          log.warn(`persisting discovered ACP sessionId for ${conversationId} failed:`, err);
+        });
+    };
+
     const runWithSession = async (sessionIdToUse?: string) => {
       touchRunActivity(run);
       return await this.manager.runPrompt({
@@ -575,6 +638,7 @@ export async function executeOneTurn(
         cwd,
         sessionId: sessionIdToUse,
         sessionScope: conversationId,
+        onSessionId: persistDiscoveredSessionId,
         model: bot.acpModel,
         thinkingLevel: bot.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
@@ -635,12 +699,15 @@ export async function executeOneTurn(
     };
 
     try {
+      const hadStoredSession = Boolean(storedSessionId);
       let result;
       try {
         result = await runWithSession(storedSessionId);
       } catch (firstErr) {
         const canRetryFresh =
-          Boolean(storedSessionId) &&
+          hadStoredSession &&
+          !run.cancelRequested &&
+          !abortController.signal.aborted &&
           !transcript.hasProducedOutput() &&
           !run.partial &&
           !run.partialThinking &&
@@ -648,14 +715,17 @@ export async function executeOneTurn(
           firstErr instanceof AcpClientError &&
           firstErr.code === 'runtime';
         if (!canRetryFresh) throw firstErr;
+        await persistChain;
         await this.persistSessionId(conversationId, undefined);
         storedSessionId = undefined;
+        run.activeSessionId = undefined;
         result = await runWithSession(undefined);
       }
 
-      if (result.sessionId && result.sessionId !== storedSessionId) {
-        await this.persistSessionId(conversationId, result.sessionId);
+      if (result.sessionId) {
+        persistDiscoveredSessionId(result.sessionId);
       }
+      await persistChain;
 
       const reportedModel = result.model ?? bot.acpModel;
       try {
@@ -684,9 +754,16 @@ export async function executeOneTurn(
       if (usage) {
         this.projector.recordUsage(conversationId, usage.used, usage.size);
       }
+      const perTurnTokenUsage =
+        result.tokenUsage &&
+        (result.tokenUsageSource === 'usage_update' || result.tokenUsageSource === 'prompt_response_turn')
+          ? result.tokenUsage
+          : undefined;
       return await transcript.finalizeSuccess({
         result,
-        model: bot.acpModel,
+        model: reportedModel,
+        thinkingLevel: result.thinkingLevel ?? bot.acpThinkingLevel,
+        ...(perTurnTokenUsage ? { tokenUsage: perTurnTokenUsage } : {}),
         durationMs,
         ttftMs,
         usage,
@@ -711,6 +788,9 @@ export async function executeOneTurn(
       const message = error instanceof Error ? error.message : String(error);
       return await transcript.finalizeError(message);
     } finally {
+      await persistChain;
+      run.activeSessionId = undefined;
+      run.activeAgentId = undefined;
       this.bridge?.clearTurnAbort(conversationId, abortController.signal);
     }
   }

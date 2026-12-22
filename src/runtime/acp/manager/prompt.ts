@@ -24,10 +24,12 @@ import {
   extractAcpUsageUpdateTokenUsage,
   extractToolUpdateOutput,
   isAuthRequiredError,
+  isPerTurnPromptUsageInit,
   mapAuthMethods,
   parseConfigOptions,
   resolveThinkingValue,
   selectPermissionOutcome,
+  supportsSteering,
   type AcpTimeoutPartialProgress,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
@@ -301,7 +303,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         initialThinkingLevel: parsed.currentThinkingLevel,
         appliedModel: parsed.currentModel,
         appliedThinkingLevel: parsed.currentThinkingLevel,
-        supportsCloseSession,
+        supportsCloseSession, supportsSteering: supportsSteering(spawned.init),
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
         lastUsedAt: this.now(),
         tail: Promise.resolve(),
@@ -695,7 +697,7 @@ export async function executePromptTurn(
         }
       }
 
-      input.onActivity?.();
+      input.onActivity?.(); entry.activeTurnInFlight = true;
       const response = await entry.connection.agent.request(
         AGENT_METHODS.session_prompt,
         {
@@ -713,16 +715,16 @@ export async function executePromptTurn(
         : aggregateAcpTurnTokenUsage(streamUsageByMessage.values());
       const tokenUsage = promptTokenUsage ?? streamTokenUsage;
       const tokenUsageSource: AcpTokenUsageSource | undefined = promptTokenUsage
-        ? 'prompt_response'
-        : streamTokenUsage
-          ? 'usage_update'
-          : undefined;
+        ? (isPerTurnPromptUsageInit(entry.init) ? 'prompt_response_turn' : 'prompt_response')
+        : streamTokenUsage ? 'usage_update' : undefined;
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
+      const resolvedThinking = entry.appliedThinkingLevel ?? requestedThinking;
       return {
         sessionId: entry.sessionId,
         text: textChunks.join(''),
         ...(thinking ? { thinking } : {}),
         ...(resolvedModel ? { model: resolvedModel } : {}),
+        ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
         stopReason: response.stopReason,
         toolCalls,
         ...(lastUsage ? { usage: lastUsage } : {}),
@@ -790,8 +792,6 @@ export async function executePromptTurn(
       unbindActivity?.();
       input.signal?.removeEventListener('abort', onExternalAbort);
       watchdog.signal.removeEventListener('abort', onTimeoutAbort);
-      entry.activeListener = undefined;
-      entry.activeActivity = undefined;
-      entry.activePermissionHandler = undefined;
+      entry.activeTurnInFlight = false; entry.activeListener = undefined; entry.activeActivity = undefined; entry.activePermissionHandler = undefined;
     }
   }

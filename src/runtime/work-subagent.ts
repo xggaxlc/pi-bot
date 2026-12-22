@@ -10,6 +10,7 @@ import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
 import { errorMessage } from './errors.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
+import { listAcpAgentsStatus } from './acp-manager.js';
 import type { ModelManager } from './models.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
@@ -134,7 +135,20 @@ function resolveSubagentModelAndThinking(params: {
           '外部 ACP 智能体的分身默认继承当前 Bot 的 ACP 模型与思考等级，暂不支持在 spawn_subagent 中覆写 model 或 thinkingLevel。',
       };
     }
-    return { ok: true };
+    const agentId = bot.acpAgentId.trim();
+    const acpStatus = listAcpAgentsStatus().find((a) => a.id === agentId);
+    const botAcp = bot as { acpModel?: string; acpThinkingLevel?: string };
+    const modelId =
+      botAcp.acpModel?.trim() || acpStatus?.defaultModel?.trim() || acpStatus?.initialModel?.trim() || 'default';
+    const rawAcpThinking = (botAcp.acpThinkingLevel?.trim() || acpStatus?.defaultThinkingLevel?.trim() || '').toLowerCase();
+    const thinkingLevel = (THINKING_LEVELS as readonly string[]).includes(rawAcpThinking)
+      ? (rawAcpThinking as ThinkingLevel)
+      : undefined;
+    return {
+      ok: true,
+      model: { provider: `acp:${agentId}`, modelId },
+      ...(thinkingLevel ? { thinkingLevel } : {}),
+    };
   }
   const thinkingParsed = parseRequestedThinkingLevel(rawThinking);
   if (!thinkingParsed.ok) return thinkingParsed;
@@ -316,7 +330,7 @@ export async function steerSubagentRun(input: {
     if (!input.acp.hasActiveRun(input.acp.conversationId)) {
       return idleRefusal();
     }
-    await input.acp.deliver({
+    const delivery = await input.acp.deliver({
       conversation: input.conversation,
       conversationId: input.acp.conversationId,
       bot: input.acp.bot,
@@ -327,13 +341,16 @@ export async function steerSubagentRun(input: {
       origin: isUser ? 'user' : 'bot',
       deferredEntry: { ...entry, requestId },
     });
-    const label = requestedMode === 'interrupt' ? 'interrupt' : 'followUp';
+    const steered = requestedMode === 'steer' && delivery === 'steered';
+    const label = requestedMode === 'interrupt' ? 'interrupt' : steered ? 'steer' : 'followUp';
     const when =
       requestedMode === 'interrupt'
         ? '已打断它当前这一轮，立即处理。'
-        : requestedMode === 'steer'
-          ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
-          : '它会在这一轮结束后被处理。';
+        : steered
+          ? '已实时注入当前执行轮，无需打断重来。'
+          : requestedMode === 'steer'
+            ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
+            : '它会在这一轮结束后被处理。';
     if (isUser) {
       return {
         ok: true,

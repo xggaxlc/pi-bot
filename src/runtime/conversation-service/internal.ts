@@ -193,11 +193,11 @@ export interface ConversationServiceInternal {
 
   deliverAcpTaskMessage(
     input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-  ): void;
+  ): Promise<'steered' | 'queued' | 'interrupted'>;
 
   deliverAcpSubagentMessage(
     input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-  ): void;
+  ): Promise<'steered' | 'queued' | 'interrupted'>;
 
   deliverAcpRoutineWake(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void;
 

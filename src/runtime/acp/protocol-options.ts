@@ -583,8 +583,23 @@ export function extractToolUpdateOutput(update: {
   return undefined;
 }
 
+export const ACP_STEERING_METHOD = '_session/steering';
+
 export function supportsHttpMcp(init: InitializeResponse): boolean {
   return Boolean(init.agentCapabilities?.mcpCapabilities?.http);
+}
+
+/** Detect pre-standard `_session/steering` support advertised by agents such as `claude-agent-acp` / `cc-remote`. */
+export function supportsSteering(init: InitializeResponse): boolean {
+  const rootMeta = asPlainObject(init._meta);
+  if (asPlainObject(rootMeta?.steering)?.supported === true) return true;
+  const capMeta = asPlainObject(init.agentCapabilities?._meta);
+  return asPlainObject(capMeta?.steering)?.supported === true;
+}
+
+/** `claude-agent-acp` / `cc-remote` report per-turn (not session-cumulative) usage in `PromptResponse.usage`. */
+export function isPerTurnPromptUsageInit(init: InitializeResponse): boolean {
+  return /claude-agent-acp/i.test(init.agentInfo?.name ?? '');
 }
 
 export function isAntigravityInit(init: InitializeResponse): boolean {

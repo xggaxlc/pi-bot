@@ -79,7 +79,7 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
 /**
  * 记录一次外部 ACP 轮次的用量：
  * - `prompt_response`（如 Antigravity）上报的是会话级累计值，按 `(agentId, conversationId, sessionId)` 做差量并持久化基线；
- * - `usage_update`（如 CodeBuddy）已在 `runPrompt` 内按 `messageId` 去重并汇总本轮增量，原样入账；
+ * - `prompt_response_turn`（如 `claude-agent-acp` / `cc-remote`）与 `usage_update`（如 CodeBuddy）上报的是单轮增量，原样入账；
  *   若同一会话已有累计基线（先报过 `prompt_response`），同一事务里把这轮增量加进基线，避免下一轮累计值重复入账。
  */
 export function recordAcpTurnUsage(
@@ -106,7 +106,7 @@ export function recordAcpTurnUsage(
     }
 
     const source = report.tokenUsageSource ?? 'prompt_response';
-    if (source === 'usage_update') {
+    if (source === 'usage_update' || source === 'prompt_response_turn') {
       const sessionId = report.sessionId?.trim() ?? '';
       recordDirectUsage({
         db: deps.db.db,

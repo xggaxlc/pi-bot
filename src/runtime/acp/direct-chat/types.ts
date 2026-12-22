@@ -9,7 +9,7 @@ import type {
   ThreadAttachment,
 } from '../../../contracts/thread.js';
 import type { DomainStore } from '../../../domain/store.js';
-import type { BotConfig } from '../../../domain/types.js';
+import type { BotConfig, ModelRef, ThinkingLevel } from '../../../domain/types.js';
 import type { MemoryStore } from '../../../memory/store.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type { RoutineCompletion } from '../../routine-outcome.js';
@@ -113,6 +113,9 @@ export interface ActiveDirectConversation {
   queue: PendingDirectMessage[];
   /** 当前正在执行的那一条（队列操作定位用）。 */
   currentItem?: PendingDirectMessage;
+  /** 当前活跃轮次关联的外部 ACP 智能体 id 与会话 id（供 `_session/steering` 与状态查询使用）。 */
+  activeAgentId?: string;
+  activeSessionId?: string;
   /**
    * 任务 / 分身 / 定时执行会话里「一轮」的等待方结算：旧行为是一轮等整条队列跑完、以最后一条的结果收尾
    * （插话 / 追加 / interrupt 都属于同一轮）；队列排空时由 drainLoop 结算。DM / Swarm 会话不设，每条消息各自结算。
@@ -135,6 +138,8 @@ export interface ActiveDirectConversation {
   toolsById: Map<string, TrackedDirectTool>;
   contextTokens?: number;
   contextWindow?: number;
+  model?: ModelRef;
+  thinkingLevel?: ThinkingLevel;
   routineCompletion?: RoutineCompletion;
   flushTimer?: ReturnType<typeof setTimeout>;
   loopPromise?: Promise<void>;

@@ -693,3 +693,17 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
     saveEnvironments({});
   }
 });
+
+test('Fix 6: Task / Agent 及带 subagent_type 的 think 工具映射为 acp_subagent', async () => {
+  const { mapAcpToolKindToRegisteredName } = await import('../src/runtime/acp/tool-mapping.js');
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'Task', 'Task'), 'acp_subagent');
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'Agent', 'Agent'), 'acp_subagent');
+  assert.equal(
+    mapAcpToolKindToRegisteredName('think', 'custom_tool', 'Run subagent', { subagent_type: 'Explore' }),
+    'acp_subagent',
+  );
+  // todo_write / TaskCreate / plain think 仍为 acp_plan
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'todo_write', 'TodoWrite'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'TaskCreate', 'TaskCreate'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('think', 'thinking', 'Thinking', {}), 'acp_plan');
+});

@@ -1,5 +1,5 @@
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { AcpRunPromptResult } from '../../acp-manager.js';
+import type { AcpRunPromptResult, AcpTurnTokenUsage } from '../../acp-manager.js';
 import type {
   AcpStreamProjectorHooks,
   TrackedDirectTool,
@@ -10,6 +10,8 @@ import type { ActiveDirectConversation, DirectTurnResult } from './types.js';
 export interface FinalizeSuccessInput {
   result: AcpRunPromptResult;
   model?: string;
+  thinkingLevel?: string;
+  tokenUsage?: AcpTurnTokenUsage;
   durationMs: number;
   ttftMs?: number;
   usage?: { used: number; size: number };
@@ -188,7 +190,7 @@ export class AcpTurnTranscript {
   }
 
   async finalizeSuccess(input: FinalizeSuccessInput): Promise<DirectTurnResult> {
-    const { result, model, durationMs, ttftMs, usage, settledAt } = input;
+    const { result, model, thinkingLevel, tokenUsage, durationMs, ttftMs, usage, settledAt } = input;
     this.flushRemainingTools(settledAt);
     await this.flushPendingWrites();
     if (this.firstWriteError) {
@@ -230,6 +232,17 @@ export class AcpTurnTranscript {
         agentId: this.agentId,
         sessionId: result.sessionId,
         ...(model ? { model } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        ...(tokenUsage
+          ? {
+              usage: {
+                input: tokenUsage.inputTokens,
+                output: tokenUsage.outputTokens,
+                cacheRead: tokenUsage.cachedReadTokens,
+                cacheWrite: tokenUsage.cachedWriteTokens,
+              },
+            }
+          : {}),
         stopReason: result.stopReason,
         durationMs,
         ...(ttftMs !== undefined ? { ttftMs } : {}),

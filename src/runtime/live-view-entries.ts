@@ -16,6 +16,7 @@ import {
   type UserSlashCommand,
 } from '../contracts/thread.js';
 import {
+  extractAcpReplyTelemetry,
   extractAssistantToolCalls,
   extractEntryTelemetry,
   formatExtCardEntry,
@@ -607,6 +608,10 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       text?: unknown;
       thinking?: unknown;
       error?: unknown;
+      agentId?: unknown;
+      model?: unknown;
+      thinkingLevel?: unknown;
+      usage?: unknown;
       durationMs?: unknown;
       ttftMs?: unknown;
       toolCallCount?: unknown;
@@ -622,26 +627,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
         error: errorMessage,
       };
     }
-    const durationMs =
-      typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
-        ? data.durationMs
-        : undefined;
-    const ttftMs =
-      typeof data.ttftMs === 'number' && Number.isFinite(data.ttftMs) && data.ttftMs >= 0
-        ? data.ttftMs
-        : undefined;
-    const toolCallCount =
-      typeof data.toolCallCount === 'number' && Number.isFinite(data.toolCallCount) && data.toolCallCount >= 0
-        ? data.toolCallCount
-        : undefined;
-    const telemetry: EntryTelemetry | undefined =
-      durationMs !== undefined || ttftMs !== undefined || toolCallCount !== undefined
-        ? {
-            ...(durationMs !== undefined ? { durationMs } : {}),
-            ...(ttftMs !== undefined ? { ttftMs } : {}),
-            ...(toolCallCount !== undefined ? { toolCallCount } : {}),
-          }
-        : undefined;
+    const telemetry = extractAcpReplyTelemetry(data as Record<string, unknown>);
     // Keep metadata-only trailing ACP replies so `index-queue` persists telemetry and the UI can show
     // footer badges alone; `shouldRenderChatEntry` still returns false to prevent blank bubbles (D220).
     if (!text.trim() && !thinking && !telemetry) return undefined;

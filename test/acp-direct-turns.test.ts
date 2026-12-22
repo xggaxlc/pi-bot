@@ -754,3 +754,213 @@ test('assignment 会话并发两个 worker：都等整轮排空并统一按 last
   assert.ok(w2SettledAt >= w1FinishedAt);
   runner.dispose();
 });
+
+test('Fix 1: 首次对话在 turn 1 结算前被打断时，onSessionId 持久化让 turn 2 复用同一个 sessionId', async () => {
+  const { conversation } = fakeConversation();
+  const threadDoc: Record<string, unknown> = {};
+  const receivedSessionIds: Array<string | undefined> = [];
+  let releaseTurn1!: () => void;
+  let turn1Started!: () => void;
+  const turn1StartedPromise = new Promise<void>((r) => { turn1Started = r; });
+  const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+  let calls = 0;
+
+  const manager = {
+    runPrompt: async (options: {
+      sessionId?: string;
+      onSessionId?: (id: string) => void;
+      signal?: AbortSignal;
+    }) => {
+      calls += 1;
+      receivedSessionIds.push(options.sessionId);
+      if (calls === 1) {
+        options.onSessionId?.('sess-early-persist-1');
+        turn1Started();
+        await turn1Gate;
+        if (options.signal?.aborted) {
+          throw new AcpClientError('runtime', 'cancelled');
+        }
+        return { text: 't1', sessionId: 'sess-early-persist-1', stopReason: 'end_turn' };
+      }
+      return { text: 't2', sessionId: options.sessionId ?? 'sess-new-2', stopReason: 'end_turn' };
+    },
+  } as never;
+
+  const bot = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' };
+  const store = {
+    getBot: (id: string) => (id === bot.id ? bot : undefined),
+    resolveCwd: () => workspace,
+    listBots: () => [bot],
+    readSoul: () => '',
+    readMemory: () => '',
+  } as never;
+  const harness = (() => ({
+    snapshot: async () => ({ ...threadDoc }),
+    commit: async (fn: (tx: { doc: () => Promise<Record<string, unknown>> }) => Promise<void>) => {
+      await fn({ doc: async () => threadDoc });
+    },
+  })) as never;
+
+  const runner = new AcpDirectChatRunner({ harness, store, manager, onLiveUpdate: () => {} });
+  try {
+    const p1 = runner.runWorkerTurn(workerInput(conversation, 'c-persist-sid', { modelPrompt: 'turn1', timeoutMs: 5000 }));
+    await turn1StartedPromise;
+    // 打断 turn 1（此时 turn 1 尚未 resolve，但 onSessionId 已触发）
+    const abortP = runner.abort('c-persist-sid');
+    releaseTurn1();
+    await abortP;
+    const o1 = await p1;
+    assert.ok(o1.status === 'cancelled' || o1.status === 'failed');
+    assert.equal(threadDoc.acpSessionId, 'sess-early-persist-1', 'turn 1 结算前应已持久化 sessionId');
+
+    const o2 = await runner.runWorkerTurn(workerInput(conversation, 'c-persist-sid', { modelPrompt: 'turn2', timeoutMs: 5000 }));
+    assert.equal(o2.status, 'completed');
+    assert.equal(receivedSessionIds[0], undefined);
+    assert.equal(receivedSessionIds[1], 'sess-early-persist-1', 'turn 2 应复用 turn 1 的 sessionId');
+  } finally {
+    runner.dispose();
+  }
+});
+
+test('Fix 4: sendMessage / deliverSystemInput / steerQueueItem 支持 steer 并回退 followUp', async () => {
+  const { conversation, entries } = fakeConversation();
+  const threadDoc: Record<string, unknown> = {};
+  let steerCalls: Array<{ agentId: string; sessionId: string; prompt: string }> = [];
+  let steerShouldSucceed = true;
+  let releaseTurn!: () => void;
+  let turnStarted!: () => void;
+  const turnStartedP = new Promise<void>((r) => { turnStarted = r; });
+  const turnGate = new Promise<void>((r) => { releaseTurn = r; });
+  const prompts: string[] = [];
+
+  const manager = {
+    runPrompt: async (options: {
+      prompt: string;
+      onSessionId?: (id: string) => void;
+    }) => {
+      prompts.push(options.prompt);
+      options.onSessionId?.('sess-steer-1');
+      if (prompts.length === 1) {
+        turnStarted();
+        await turnGate;
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sess-steer-1', stopReason: 'end_turn' };
+    },
+    steerSession: async (input: { agentId: string; sessionId: string; prompt: string }) => {
+      steerCalls.push(input);
+      return steerShouldSucceed;
+    },
+  } as never;
+
+  const bot = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' };
+  const store = {
+    getBot: (id: string) => (id === bot.id ? bot : undefined),
+    resolveCwd: () => workspace,
+    listBots: () => [bot],
+    readSoul: () => '',
+    readMemory: () => '',
+  } as never;
+  const harness = (() => ({
+    snapshot: async () => ({ ...threadDoc }),
+    commit: async (fn: (tx: { doc: () => Promise<Record<string, unknown>> }) => Promise<void>) => {
+      await fn({ doc: async () => threadDoc });
+    },
+  })) as never;
+
+  const runner = new AcpDirectChatRunner({ harness, store, manager, onLiveUpdate: () => {} });
+  try {
+    const p1 = runner.sendMessage({
+      conversation,
+      conversationId: 'c-steer-unit',
+      bot: bot as never,
+      displayEntry: { text: 'first' },
+      modelPrompt: 'first',
+      displayText: 'first',
+    });
+    await p1;
+    await turnStartedP;
+
+    // 1) deliverSystemInput(steer) 成功时立即写入 deferredEntry，不入队
+    const sysOk = await runner.deliverSystemInput({
+      conversation,
+      conversationId: 'c-steer-unit',
+      bot: bot as never,
+      modelPrompt: 'steer-sys-ok',
+      displayText: 'steer-sys-ok',
+      mode: 'steer',
+      origin: 'system',
+      deferredEntry: { kind: 'app.chat', data: { text: 'steer-sys-ok' } },
+    });
+    assert.equal(sysOk.delivery, 'steered');
+    assert.equal(steerCalls.length, 1);
+    assert.equal(steerCalls[0]?.prompt, 'steer-sys-ok');
+    assert.equal(runner.queuedUserMessageCount('c-steer-unit'), 0);
+    assert.ok(entries.some((e) => e.kind === 'app.chat' && e.data.text === 'steer-sys-ok'));
+
+    // 2) sendMessage(steer) 成功时也不留排队项
+    await runner.sendMessage({
+      conversation,
+      conversationId: 'c-steer-unit',
+      bot: bot as never,
+      displayEntry: { text: 'steer-user-ok' },
+      modelPrompt: 'steer-user-ok',
+      displayText: 'steer-user-ok',
+      mode: 'steer',
+    });
+    assert.equal(steerCalls.length, 2);
+    assert.equal(runner.queuedUserMessageCount('c-steer-unit'), 0);
+    assert.ok(entries.some((e) => e.kind === 'app.chat' && e.data.text === 'steer-user-ok'));
+
+    // 3) steerSession 返回 false 时回退排队；之后 steerQueueItem 成功时再从队列移出
+    steerShouldSucceed = false;
+    const sysFallback = await runner.deliverSystemInput({
+      conversation,
+      conversationId: 'c-steer-unit',
+      bot: bot as never,
+      modelPrompt: 'steer-fallback',
+      displayText: 'steer-fallback',
+      mode: 'steer',
+      origin: 'user',
+      deferredEntry: { kind: 'app.chat', data: { text: 'steer-fallback' } },
+    });
+    assert.equal(sysFallback.delivery, 'queued');
+    assert.equal(runner.hasQueueItem('c-steer-unit', sysFallback.submissionId), true);
+
+    steerShouldSucceed = false;
+    const retryFail = await runner.steerQueueItem('c-steer-unit', sysFallback.submissionId);
+    assert.equal(retryFail, false);
+    assert.equal(runner.hasQueueItem('c-steer-unit', sysFallback.submissionId), true);
+
+    steerShouldSucceed = true;
+    const retryOk = await runner.steerQueueItem('c-steer-unit', sysFallback.submissionId);
+    assert.equal(retryOk, true);
+    assert.equal(runner.hasQueueItem('c-steer-unit', sysFallback.submissionId), false);
+    assert.ok(entries.some((e) => e.kind === 'app.chat' && e.data.text === 'steer-fallback'));
+
+    // 4) 再塞一条回退项，让它作为下一轮正常执行
+    steerShouldSucceed = false;
+    const nextTurnItem = await runner.deliverSystemInput({
+      conversation,
+      conversationId: 'c-steer-unit',
+      bot: bot as never,
+      modelPrompt: 'queued-next',
+      displayText: 'queued-next',
+      mode: 'steer',
+      origin: 'user',
+      deferredEntry: { kind: 'app.chat', data: { text: 'queued-next' } },
+    });
+    assert.equal(nextTurnItem.delivery, 'queued');
+    releaseTurn();
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (!runner.hasActiveRun('c-steer-unit')) resolve();
+        else setTimeout(check, 20);
+      };
+      check();
+    });
+    assert.deepEqual(prompts, ['first', 'queued-next']);
+  } finally {
+    releaseTurn();
+    runner.dispose();
+  }
+});

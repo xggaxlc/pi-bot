@@ -69,3 +69,5 @@ export {
   logoutAcpAgent,
   closeAllAcpClients,
 } from './client.js';
+
+export type { AcpSteerSessionInput } from './steering.js';

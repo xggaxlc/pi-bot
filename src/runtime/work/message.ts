@@ -148,8 +148,9 @@ export async function messageTask(this: WorkServiceInternal, input: {
             at: Date.now(),
           },
         };
+    let delivery: 'steered' | 'queued' | 'interrupted' | void = undefined;
     if (this.deps.deliverAcpTaskMessage) {
-      await this.deps.deliverAcpTaskMessage({
+      delivery = await this.deps.deliverAcpTaskMessage({
         conversation,
         conversationId: execConversation,
         bot: executor,
@@ -166,13 +167,20 @@ export async function messageTask(this: WorkServiceInternal, input: {
         ctx,
       );
     }
-    const effectiveMode = mode === 'interrupt' ? 'interrupt' : 'followUp';
+    const effectiveMode =
+      mode === 'interrupt'
+        ? 'interrupt'
+        : mode === 'steer' && delivery === 'steered'
+          ? 'steer'
+          : 'followUp';
     const modeNote =
       mode === 'interrupt'
         ? '已打断它当前这一轮，立即处理。'
-        : mode === 'steer'
-          ? '外部 ACP 智能体不支持回合中干预，已改为排队，会在这一轮结束后被处理。'
-          : '';
+        : effectiveMode === 'steer'
+          ? '已直接注入当前回合（steer）。'
+          : mode === 'steer'
+            ? '当前外部 ACP 智能体不支持回合中干预或当前未在执行回合，已改为排队，会在这一轮结束后被处理。'
+            : '';
     return {
       ok: true,
       message: `已投递到任务 #${task.id} 的任务会话（${effectiveMode}）。${modeNote}`,

@@ -34,6 +34,7 @@ import {
   isAuthRequiredError,
   mapAuthMethods,
   parseConfigOptions,
+  supportsSteering,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
 import { runWithTimeout } from '../turn-watchdog.js';
@@ -156,6 +157,7 @@ export async function discoverAuthMethods(
         supportsLogout,
         supportsLoadSession: Boolean(spawned.init.agentCapabilities?.loadSession),
         supportsCloseSession: Boolean(spawned.init.agentCapabilities?.sessionCapabilities?.close),
+        ...(supportsSteering(spawned.init) ? { supportsSteering: true } : {}),
         models: prev?.models ?? [],
         thinkingLevels: prev?.thinkingLevels ?? [],
         lastCheckedAt: this.now(),
@@ -245,6 +247,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
       const supportsLogout = Boolean(init.agentCapabilities?.auth?.logout);
       const supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       const supportsCloseSession = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
+      const agentSupportsSteering = supportsSteering(init);
       const agentInfo: AcpAgentInfoView | undefined = init.agentInfo
         ? {
             name: init.agentInfo.name,
@@ -288,6 +291,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           supportsLogout,
           supportsLoadSession,
           supportsCloseSession,
+          ...(agentSupportsSteering ? { supportsSteering: true } : {}),
           ...(parsed.currentModel ? { initialModel: parsed.currentModel } : {}),
           models,
           thinkingLevels: parsed.thinkingLevels,
@@ -307,6 +311,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
             supportsLogout,
             supportsLoadSession,
             supportsCloseSession,
+            ...(agentSupportsSteering ? { supportsSteering: true } : {}),
             models: [],
             thinkingLevels: [],
             error: ACP_AUTH_REQUIRED_MESSAGE,
@@ -325,6 +330,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           supportsLogout,
           supportsLoadSession,
           supportsCloseSession,
+          ...(agentSupportsSteering ? { supportsSteering: true } : {}),
           models: [],
           thinkingLevels: [],
           error: errorMessageOf(sessionError),

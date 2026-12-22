@@ -60,6 +60,11 @@ import {
   learnSessionConfig as learnSessionConfigImpl,
   executePromptTurn as executePromptTurnImpl,
 } from './prompt.js';
+import {
+  supportsAgentSteering as supportsAgentSteeringImpl,
+  steerSession as steerSessionImpl,
+  type AcpSteerSessionInput,
+} from './steering.js';
 
 export class AcpClientManager {
   private readonly now: () => number;
@@ -187,6 +192,14 @@ export class AcpClientManager {
 
   async runPrompt(input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
     return runPromptImpl.call(this as unknown as AcpClientManagerInternal, input);
+  }
+
+  supportsSteering(agentId: string): boolean {
+    return supportsAgentSteeringImpl.call(this as unknown as AcpClientManagerInternal, agentId);
+  }
+
+  async steerSession(input: AcpSteerSessionInput): Promise<boolean> {
+    return steerSessionImpl.call(this as unknown as AcpClientManagerInternal, input);
   }
 
   /** Readable `session/new` / `session/load` failures: the raw AbortError told the user nothing. */
