@@ -72,6 +72,9 @@ export async function persistSessionId(this: AcpDirectChatRunnerInternal, conver
   }
 
 export async function abort(this: AcpDirectChatRunnerInternal, conversationId: string, options?: AcpAbortOptions): Promise<void> {
+    if (options?.clearQueue) {
+      this.discardPendingWakeRetriesForConversation(conversationId, '排队唤醒已取消');
+    }
     const run = this.runs.get(conversationId);
     if (!run) return;
     if (options?.clearQueue) {
@@ -100,6 +103,7 @@ export async function abort(this: AcpDirectChatRunnerInternal, conversationId: s
   }
 
 export async function resetSession(this: AcpDirectChatRunnerInternal, conversationId: string, bot: BotConfig): Promise<void> {
+    this.discardPendingWakeRetriesForConversation(conversationId, '会话已重置，排队唤醒已取消');
     const run = this.runs.get(conversationId);
     if (run) {
       run.clearQueueRequested = true;
@@ -119,6 +123,7 @@ export async function resetSession(this: AcpDirectChatRunnerInternal, conversati
   }
 
 export async function abortAll(this: AcpDirectChatRunnerInternal): Promise<void> {
+    this.clearWakeRetryTimersOnly();
     const ids = [...this.runs.keys()];
     for (const id of ids) {
       const run = this.runs.get(id);
@@ -136,6 +141,8 @@ export async function abortAll(this: AcpDirectChatRunnerInternal): Promise<void>
   }
 
 export function dispose(this: AcpDirectChatRunnerInternal): void {
+    this.disposed = true;
+    this.clearWakeRetryTimersOnly();
     this.unhookCleanup();
     void this.bridge?.dispose();
   }

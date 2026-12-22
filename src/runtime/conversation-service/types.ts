@@ -91,4 +91,6 @@ export interface ConversationServiceDeps {
   onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
   /** Called when persisted ACP wake settlement updates a follow-up row's status. */
   onFollowUpChanged?: (botId: string, conversationId: string) => void;
+  subscribe?: (conversationId: string) => () => void;
+  refreshBeforeDispatch?: (conversationId: string) => Promise<void>;
 }

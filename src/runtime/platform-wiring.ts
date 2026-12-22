@@ -325,6 +325,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
     onAcpTurnUsage: (report) => recordAcpTurnUsage({ db: host.db }, report),
     onFollowUpChanged: (botId, conversationId) => followUps?.notifyChanged(botId, conversationId),
+    subscribe: host.subscribe,
+    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     activeSwarmDmNote: (conversationId) => swarms?.activeDmAntiSplitBrainNote(conversationId) ?? '',
   });
   activityFeed = new ActivityFeed({

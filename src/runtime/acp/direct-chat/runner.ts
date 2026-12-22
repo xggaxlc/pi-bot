@@ -61,6 +61,10 @@ import {
   completePersistedWake as completePersistedWakeImpl,
   discardPersistedWake as discardPersistedWakeImpl,
   recordPersistedWakeError as recordPersistedWakeErrorImpl,
+  handlePersistedWakeWriteError as handlePersistedWakeWriteErrorImpl,
+  schedulePersistedWakeRetry as schedulePersistedWakeRetryImpl,
+  clearWakeRetryTimersOnly as clearWakeRetryTimersOnlyImpl,
+  discardPendingWakeRetriesForConversation as discardPendingWakeRetriesForConversationImpl,
   isPersistedWakeActionable as isPersistedWakeActionableImpl,
   enqueuePersistedWake as enqueuePersistedWakeImpl,
   recoverPendingWakes as recoverPendingWakesImpl,
@@ -82,6 +86,9 @@ export class AcpDirectChatRunner {
   private readonly bridge?: AcpPlatformBridge;
   private readonly runs = new Map<string, ActiveDirectConversation>();
   private readonly sessionIds = new Map<string, string>();
+  private readonly wakeRetryAttempts = new Map<string, number>();
+  private readonly wakeRetryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; ref: AcpPendingWakeRef }>();
+  private disposed = false;
   private readonly projector: AcpStreamProjector;
   private readonly unhookCleanup: () => void;
 
@@ -234,6 +241,22 @@ export class AcpDirectChatRunner {
     recordPersistedWakeErrorImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref, error);
   }
 
+  private handlePersistedWakeWriteError(run: ActiveDirectConversation, item: PendingDirectMessage, error: unknown, retryOnFailure: boolean): void {
+    handlePersistedWakeWriteErrorImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item, error, retryOnFailure);
+  }
+
+  private schedulePersistedWakeRetry(ref: AcpPendingWakeRef, error: unknown): void {
+    schedulePersistedWakeRetryImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref, error);
+  }
+
+  private clearWakeRetryTimersOnly(): void {
+    clearWakeRetryTimersOnlyImpl.call(this as unknown as AcpDirectChatRunnerInternal);
+  }
+
+  private discardPendingWakeRetriesForConversation(conversationId: string, reason: string): void {
+    discardPendingWakeRetriesForConversationImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, reason);
+  }
+
   private isPersistedWakeActionable(ref: AcpPendingWakeRef): boolean {
     return isPersistedWakeActionableImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref);
   }
@@ -269,8 +292,9 @@ export class AcpDirectChatRunner {
   private async writeDeferredEntry(
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
+    retryOnFailure?: boolean,
   ): Promise<void> {
-    return writeDeferredEntryImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item);
+    return writeDeferredEntryImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item, retryOnFailure);
   }
 
   private async recordCancelledNote(

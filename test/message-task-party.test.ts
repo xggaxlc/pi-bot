@@ -16,6 +16,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { isTaskParty } = await import('../src/runtime/work/task-party.js');
+const { messageTask } = await import('../src/runtime/work/message.js');
 
 const sender = platform.store.createBot({ name: '派单方' });
 const worker = platform.store.createBot({ name: '执行方' });
@@ -103,4 +104,49 @@ test('cancel_task 仍与 message_task 同一当事人语义', async () => {
   assert.equal(platform.db.getTask(id)!.status, 'queued');
   const allowed = await platform.cancelTask({ taskId: id, reason: '收回', fromBotId: sender.id });
   assert.equal(allowed.ok, true, allowed.message);
+});
+
+test('message_task: ACP deliverAcpTaskMessage 返回 cancelled 时返回 ok:false 且不写会话条目', async () => {
+  const acpWorker = platform.store.createBot({ name: 'ACP执行方', acpAgentId: 'fake-acp' });
+  const id = 't_party_acp_cancel';
+  const dmId = String((await platform.ensureDmThread(acpWorker.id)).id);
+  platform.db.upsertTask({
+    id,
+    title: 'ACP 取消分支',
+    spec: '',
+    priority: 'normal',
+    status: 'running',
+    fromBotId: sender.id,
+    fromConversationId: String((await platform.ensureDmThread(sender.id)).id),
+    toBotId: acpWorker.id,
+    conversationId: dmId,
+    taskConversationId: dmId,
+    runtimeTaskId: null,
+    depth: 1,
+    progress: '',
+    result: '',
+    error: '',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    completedAt: null,
+  } as Parameters<typeof platform.db.upsertTask>[0]);
+  let submitted = false;
+  const fakeWork = {
+    deps: {
+      db: platform.db,
+      store: platform.store,
+      harness: () => ({ conversation: async () => ({ submit: async () => { submitted = true; } }) }),
+      threads: { ensureAgentChange: async () => {} },
+      deliverAcpTaskMessage: async () => 'cancelled' as const,
+    },
+  };
+  const res = await messageTask.call(fakeWork as never, {
+    taskId: id,
+    text: '取消插话测试',
+    mode: 'steer',
+    fromBotId: sender.id,
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.message, /已取消，未排队到新回合/);
+  assert.equal(submitted, false);
 });

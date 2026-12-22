@@ -204,40 +204,8 @@ export class SecretRequests {
 
     const nextStatus = decline ? 'declined' : 'provided';
     const finish = async (): Promise<{ status: number; body: Record<string, unknown> }> => {
-    const claimed = this.deps.db.resolveSecretRequest(input.id, nextStatus, now);
-    if (claimed.kind === 'not_found') {
-      return { status: 404, body: { error: '凭据请求不存在' } };
-    }
-    if (claimed.kind === 'conflict') {
-      return { status: 409, body: { error: '该凭据请求已处理', request: toView(claimed.record) } };
-    }
-
-    let undoVault: (() => void) | undefined;
-    if (!decline) {
-      try {
-        const applied = setBotSecretWithUndo({
-          botId: row.botId,
-          name: keyCheck.name,
-          value: input.value!,
-          label: row.label,
-          now,
-        });
-        undoVault = applied.undo;
-      } catch (error) {
-        try {
-          this.deps.db.revertSecretRequestPending(input.id);
-        } catch (rollbackError) {
-          log.warn(`secret request ${input.id} rollback after vault error failed`, rollbackError);
-        }
-        if (error instanceof SecretValidationError) {
-          return { status: 400, body: { error: error.message } };
-        }
-        log.error(`failed to persist secret for request ${input.id}`, error);
-        return { status: 500, body: { error: '保存凭据失败' } };
-      }
-    }
-
     const isAcpBot = Boolean(bot.acpAgentId?.trim());
+    const useAcpWake = isAcpBot && Boolean(this.deps.deliverAcpSecretAnswer);
     const noticeText = decline
       ? `用户已拒绝提供凭据 ${keyCheck.name}。请尊重用户决定，不要继续向用户索取该凭据。`
       : isAcpBot
@@ -251,14 +219,95 @@ export class SecretRequests {
       status: nextStatus,
       at: now,
     };
+
+    let alreadyInTranscript = false;
+    if (useAcpWake && typeof conversation.commit === 'function') {
+      const existing = await conversation.commit(async (tx) => tx.submissionByRequest(conversation.id, requestId), ctx);
+      if (existing?.entry !== undefined) {
+        this.deps.db.deleteAcpPendingWakeBySource('secret_answer', input.id);
+        alreadyInTranscript = true;
+      }
+    }
+
+    const current = this.deps.db.getSecretRequest(input.id);
+    if (!current) {
+      return { status: 404, body: { error: '凭据请求不存在' } };
+    }
+    if (current.status !== 'pending') {
+      return { status: 409, body: { error: '该凭据请求已处理', request: toView(current) } };
+    }
+
+    // Write vault synchronously immediately before committing secret_requests + acp_pending_wakes in one
+    // SQLite transaction (no await between them): a crash after DB commit always has both secret and wake row.
+    let undoVault: (() => void) | undefined;
+    if (!decline) {
+      try {
+        const applied = setBotSecretWithUndo({
+          botId: row.botId,
+          name: keyCheck.name,
+          value: input.value!,
+          label: row.label,
+          now,
+        });
+        undoVault = applied.undo;
+      } catch (error) {
+        if (error instanceof SecretValidationError) {
+          return { status: 400, body: { error: error.message } };
+        }
+        log.error(`failed to persist secret for request ${input.id}`, error);
+        return { status: 500, body: { error: '保存凭据失败' } };
+      }
+    }
+
+    const pendingWake =
+      useAcpWake && !alreadyInTranscript
+        ? {
+            botId: row.botId,
+            conversationId: row.conversationId,
+            requestId,
+            sourceKind: 'secret_answer' as const,
+            sourceId: input.id,
+            sessionKind: 'dm' as const,
+            modelPrompt: noticeText,
+            displayText: noticeText,
+            entryKind: 'app.secret-answer',
+            entryDataJson: JSON.stringify(entryData),
+            createdAt: now,
+          }
+        : undefined;
+
+    let claimed: ReturnType<BotDb['resolveSecretRequest']>;
+    try {
+      claimed = this.deps.db.resolveSecretRequest(input.id, nextStatus, now, pendingWake);
+    } catch (error) {
+      if (undoVault) {
+        try {
+          undoVault();
+        } catch (vaultRollbackErr) {
+          log.warn(`secret request ${input.id} vault rollback after resolve error failed`, vaultRollbackErr);
+        }
+      }
+      log.error(`failed to resolve secret request ${input.id}`, error);
+      return { status: 500, body: { error: '保存凭据失败' } };
+    }
+    if (claimed.kind !== 'resolved') {
+      if (undoVault) {
+        try {
+          undoVault();
+        } catch (vaultRollbackErr) {
+          log.warn(`secret request ${input.id} vault rollback after conflict failed`, vaultRollbackErr);
+        }
+      }
+      if (claimed.kind === 'not_found') {
+        return { status: 404, body: { error: '凭据请求不存在' } };
+      }
+      return { status: 409, body: { error: '该凭据请求已处理', request: toView(claimed.record) } };
+    }
+
     const deliver = async (): Promise<void> => {
-      if (isAcpBot && this.deps.deliverAcpSecretAnswer) {
-        const existing =
-          typeof conversation.commit === 'function'
-            ? await conversation.commit(async (tx) => tx.submissionByRequest(conversation.id, requestId), ctx)
-            : undefined;
-        if (existing?.entry !== undefined) return;
-        await this.deps.deliverAcpSecretAnswer({
+      if (useAcpWake) {
+        if (alreadyInTranscript) return;
+        await this.deps.deliverAcpSecretAnswer!({
           conversation,
           conversationId: row.conversationId,
           bot,

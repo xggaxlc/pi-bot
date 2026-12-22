@@ -1276,8 +1276,9 @@ test('#980: sendMessage(steer) 返回 false 期间发生 resetSession 时不得�
     assert.equal(sendRes.interruptedTasks, 0);
     assert.ok(sendRes.submissionId.startsWith('acp-'));
 
-    // Give microtasks a chance to flush in case a bogus turn tried to start.
-    await new Promise((r) => setTimeout(r, 25));
+    // Flush event-loop turns deterministically in case a bogus turn tried to start.
+    await new Promise<void>((r) => setImmediate(r));
+    await new Promise<void>((r) => setImmediate(r));
 
     assert.deepEqual(runPromptCalls, ['first'], 'reset 后迟到返回 false 的直接 steer 不得在新话题启动回合');
     assert.equal(runner.hasActiveRun(cid), false, 'reset 后不应残留活动运行');

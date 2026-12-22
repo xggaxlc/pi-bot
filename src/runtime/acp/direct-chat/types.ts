@@ -50,6 +50,8 @@ export interface AcpPendingWakeHooks {
   failOrCancel(input: AcpPendingWakeRef & { reason: string; at: number; disposition: 'cancel' | 'fail' }): void;
   recordError(conversationId: string, requestId: string, error: string): void;
   isSourceStillActionable(record: AcpPendingWakeRecord): boolean;
+  subscribe?(conversationId: string): void;
+  refreshBeforeDispatch?(conversationId: string): Promise<void>;
 }
 
 export interface AcpSavedAttachment {
@@ -183,6 +185,7 @@ export interface AcpDirectChatRunnerDeps {
   onConversationContextTokens?: (conversationId: string, contextTokens: number) => void;
   onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
   pendingWakes?: AcpPendingWakeHooks;
+  pendingWakeRetry?: { maxRetries?: number; baseDelayMs?: number };
 }
 
 export interface AcpDirectSendInput {

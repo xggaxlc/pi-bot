@@ -206,7 +206,7 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       active.clearQueueRequested = true;
       active.clearEpoch += 1;
       active.discardPersistedOnExit = true;
-      dropQueuedItemsAsCancelled(active, (dropped) => this.discardPersistedWake(dropped, '回合中止，排队唤醒已取消'));
+      dropQueuedItemsAsCancelled(active, (dropped) => this.discardPersistedWake(dropped, '回合中止，排队唤醒已取消')); this.discardPendingWakeRetriesForConversation(input.conversationId, '回合中止，排队唤醒已取消');
       active.cancelRequested = true;
       active.currentAbort?.abort();
     };
@@ -436,6 +436,7 @@ export async function writeDeferredEntry(
     this: AcpDirectChatRunnerInternal,
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
+    retryOnFailure = true,
   ): Promise<void> {
     if (!item.deferredEntry) return;
     const raw = item.deferredEntry.data;
@@ -448,7 +449,7 @@ export async function writeDeferredEntry(
       await run.conversation.submit({ type: 'write', ...(item.deferredEntry.requestId ? { requestId: item.deferredEntry.requestId } : {}), entry: { kind: item.deferredEntry.kind, data } }, ctx);
       if (item.persistedWake) this.completePersistedWake(item.persistedWake);
     } catch (error) {
-      if (item.persistedWake) this.recordPersistedWakeError(item.persistedWake, error);
+      if (item.persistedWake) this.handlePersistedWakeWriteError(run, item, error, retryOnFailure);
       throw error;
     }
   }

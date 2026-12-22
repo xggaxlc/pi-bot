@@ -21,6 +21,8 @@ delete process.env.PI_BOT_PASSWORD;
 const { globalAcpManager } = await import('../src/runtime/acp-manager.js');
 const { Platform } = await import('../src/runtime/platform.js');
 const { registerThreadLifecycle } = await import('../src/routes/threads/lifecycle.js');
+const { registerThreadQueue } = await import('../src/routes/threads/queue.js');
+const { steerQueueItem: steerQueueItemImpl, trySteerActiveTurn: trySteerActiveTurnImpl } = await import('../src/runtime/acp/direct-chat/queue.js');
 const { resolveBotSecretsForExecution } = await import('../src/domain/secrets.js');
 const { webhookBatchRequestId, followUpWakeRequestId } = await import('../src/runtime/work-ids.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
@@ -48,6 +50,11 @@ function createLatch() {
   let release!: () => void;
   const promise = new Promise<void>((r) => { release = r; });
   return { promise, release };
+}
+
+async function flushEventLoop(): Promise<void> {
+  await new Promise<void>((r) => setImmediate(r));
+  await new Promise<void>((r) => setImmediate(r));
 }
 
 test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交付且不重复、clearQueue 不复活、无法恢复不误标', async () => {
@@ -211,7 +218,11 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
   const p3 = new Platform();
   await p3.start();
   try {
-    await new Promise((r) => setTimeout(r, 30));
+    const stats3 = await p3.conversations.recoverAcpPendingWakes();
+    assert.deepEqual(stats3, { recovered: 0, deduped: 0, settled: 0, failed: 0 });
+    await p3.webhooks.drainBotNow(botId);
+    await flushEventLoop();
+    assert.equal(p3.conversations.hasActiveAcpRun(dmId), false);
     assert.equal(prompts3.length, 0, '再次重启不得重复执行');
     assert.equal(p3.db.listAcpPendingWakes().length, 0);
 
@@ -397,7 +408,11 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
   const p5 = new Platform();
   await p5.start();
   try {
-    await new Promise((r) => setTimeout(r, 30));
+    const stats5 = await p5.conversations.recoverAcpPendingWakes();
+    assert.deepEqual(stats5, { recovered: 0, deduped: 0, settled: 0, failed: 0 });
+    await p5.webhooks.drainBotNow(botId);
+    await flushEventLoop();
+    assert.equal(p5.conversations.hasActiveAcpRun(dmId), false);
     assert.equal(p5Prompts.length, 0, 'clearQueue 取消的唤醒重启后不得复活');
   } finally {
     await p5.stop();
@@ -461,7 +476,7 @@ test('#980 HTTP reset route: POST /api/threads/:id/reset 期间在途直接 stee
     assert.equal(steerRes.conversationId, dmId);
     assert.equal(steerRes.interruptedTasks, 0);
 
-    await new Promise((r) => setTimeout(r, 25));
+    await flushEventLoop();
     assert.equal(prompts.length, 1, 'HTTP reset 后在途 steer 不得在新话题启动新回合');
     assert.equal(p.conversations.hasActiveAcpRun(dmId), false);
     const entries = await p.transcript(dmId, 200);
@@ -478,3 +493,206 @@ test('#980 HTTP reset route: POST /api/threads/:id/reset 期间在途直接 stee
     await p.stop();
   }
 });
+
+test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败丢弃 wake 不重复执行；steerQueueItem 取消分支保底清理', async () => {
+  const turn1Started = createLatch();
+  const turn1Gate = createLatch();
+  const prompts: string[] = [];
+  globalAcpManager.evictSession = async () => {};
+  globalAcpManager.steerSession = async () => true;
+  globalAcpManager.runPrompt = async (options) => {
+    prompts.push(options.prompt);
+    options.onSessionId?.('sid-p2-1');
+    if (options.prompt.includes('hold-p2-1')) {
+      turn1Started.release();
+      await turn1Gate.promise;
+    }
+    return { text: 'ok', sessionId: 'sid-p2-1', stopReason: 'end_turn' };
+  };
+
+  const p = new Platform();
+  await p.start();
+  const app = new Hono();
+  registerThreadQueue(app, p);
+  try {
+    const bot = p.store.createBot({ id: 'acp-p2-1', name: 'P2One', acpAgentId: 'fake-acp' });
+    const dm = await p.ensureDmThread(bot.id);
+    const dmId = String(dm.id);
+    await p.sendUserMessage({ botId: bot.id, threadId: dmId, text: 'hold-p2-1' });
+    await turn1Started.promise;
+
+    const { endpoint, secret } = p.webhooks.createEndpoint({ botId: bot.id, name: 'WH', source: 'github' });
+    const wh = p.webhooks.ingestWebhook({
+      endpointId: endpoint.id,
+      rawBody: JSON.stringify({ marker: 'wh-p2-1' }),
+      headers: { authorization: `Bearer ${secret}`, 'x-github-event': 'push', 'x-github-delivery': 'deliv-p2-1' },
+    });
+    assert.equal(wh.status, 202);
+    await p.webhooks.drainBotNow(bot.id);
+
+    const live = await p.liveState(dmId);
+    const wakeQueueId = live.queue?.[0]?.id;
+    assert.ok(wakeQueueId);
+
+    const steerRes = await app.request(`/api/threads/${dmId}/queue/${wakeQueueId}/steer`, { method: 'POST' });
+    assert.equal(steerRes.status, 200);
+    assert.deepEqual(await steerRes.json(), { ok: false });
+    assert.equal(p.db.listAcpPendingWakes().length, 1, '被拒的 system wake 应继续留在库与队列中');
+    assert.equal((await p.liveState(dmId)).queue?.length, 1);
+
+    turn1Gate.release();
+    await waitFor(() => p.db.listAcpPendingWakes().length === 0 && prompts.length === 2, 'webhook wake runs normally');
+    assert.equal(p.db.listWebhookEvents(bot.id).find((e) => e.id === wh.body.eventId)?.status, 'processed');
+  } finally {
+    turn1Gate.release();
+    await p.stop();
+  }
+
+  // Unit: trySteerActiveTurn writeDeferredEntry failure fails wake instead of leaving it for restart
+  const discarded: Array<{ reason: string; disposition?: string }> = [];
+  const steerStarted = createLatch();
+  const steerGate = createLatch();
+  const wakeRef = { conversationId: 'c-w', requestId: 'req-w', sourceKind: 'webhook_batch' as const, sourceId: 'wb-1', botId: 'b-1' };
+  const fakeItem = {
+    id: 'acp-sys-1', modelPrompt: 'p', mode: 'followUp' as const, displayText: 'p', origin: 'system' as const,
+    deferredEntry: { kind: 'app.webhook-event', requestId: 'req-w', data: {} },
+    persistedWake: wakeRef,
+  };
+  const fakeRun = {
+    botId: 'b-1', sessionKind: 'dm' as const, queue: [fakeItem], activeAgentId: 'a', activeSessionId: 's',
+    cancelRequested: false, clearQueueRequested: false, clearEpoch: 0, roundSettlements: [],
+    holdCount: 0, idleWatchdogWakers: new Set(), partial: '', partialThinking: '', toolOrder: [],
+    toolsById: new Map(), turnSettledResolvers: [],
+  };
+  const fakeRunner = {
+    runs: new Map([['c-w', fakeRun]]),
+    manager: { steerSession: async () => { steerStarted.release(); await steerGate.promise; return true; } },
+    projector: { emitNow: () => {} },
+    writeDeferredEntry: async () => { throw new Error('disk busy'); },
+    discardPersistedWake: (_item: unknown, reason: string, disposition?: string) => { discarded.push({ reason, disposition }); },
+  };
+  const steeredOk = await (async () => {
+    const pSteer = trySteerActiveTurnImpl.call(fakeRunner as never, 'c-w', fakeRun as never, fakeItem as never);
+    await steerStarted.promise;
+    steerGate.release();
+    return await pSteer;
+  })();
+  assert.equal(steeredOk, true);
+  assert.equal(discarded.length, 1);
+  assert.equal(discarded[0]?.disposition, 'fail');
+  assert.match(discarded[0]!.reason, /disk busy/);
+
+  // Unit: steerQueueItem cancel branch defense-in-depth calls discardPersistedWake even if entry guard bypassed
+  const cancelDiscarded: string[] = [];
+  const bypassItem = { ...fakeItem, origin: 'user' as const, persistedWake: undefined as unknown as typeof wakeRef };
+  const cancelRun = { ...fakeRun, queue: [bypassItem], clearEpoch: 0, clearQueueRequested: false };
+  const cancelRunner = {
+    runs: new Map([['c-w', cancelRun]]),
+    projector: { emitNow: () => {} },
+    trySteerActiveTurn: async () => { cancelRun.clearEpoch = 1; return false; },
+    discardPersistedWake: (_item: unknown, reason: string) => { cancelDiscarded.push(reason); },
+  };
+  const resCancel = await steerQueueItemImpl.call(cancelRunner as never, 'c-w', 'acp-sys-1');
+  assert.equal(resCancel, false);
+  assert.equal(cancelDiscarded.length, 1, '取消分支必须保底调用 discardPersistedWake');
+});
+
+test('P2-2: secret answer 与 resolve 同事务落 wake（模拟崩溃不丢回执）、existing 清理、失败原子回滚', async () => {
+  const SECRET_VAL = 'sk_atomic_p2_2_never_persist';
+  const p1 = new Platform();
+  await p1.start();
+  let botId = '';
+  let dmId = '';
+  let srCrashId = '';
+  let srDeclineId = '';
+  try {
+    const bot = p1.store.createBot({ id: 'acp-p2-2', name: 'P2Two', acpAgentId: 'fake-acp' });
+    botId = bot.id;
+    const dm = await p1.ensureDmThread(bot.id);
+    dmId = String(dm.id);
+
+    // 1. Crash window simulation: wake row already committed before deliverAcpSecretAnswer runs
+    const sr1 = await p1.secretRequests.requestSecret({
+      botId, conversationId: dmId, name: 'CRASH_KEY_P22', label: 'Crash', reason: 'test', envId: 'local',
+    });
+    assert.equal(sr1.ok, true);
+    srCrashId = sr1.id;
+    const origDeliver = p1.conversations.deliverAcpSecretAnswer.bind(p1.conversations);
+    let sawAtomicWake = false;
+    p1.conversations.deliverAcpSecretAnswer = async () => {
+      const wakes = p1.db.listAcpPendingWakes().filter((w) => w.sourceKind === 'secret_answer' && w.sourceId === srCrashId);
+      assert.equal(wakes.length, 1, 'resolve 后、deliver 执行前 wake 行必须已在库');
+      assert.equal(JSON.stringify(wakes).includes(SECRET_VAL), false, '不得落凭据明文');
+      assert.equal(p1.db.getSecretRequest(srCrashId)?.status, 'provided');
+      sawAtomicWake = true;
+    };
+    const sub1 = await p1.secretRequests.submitSecretRequest({ id: srCrashId, value: SECRET_VAL });
+    assert.equal(sub1.status, 200);
+    assert.equal(sawAtomicWake, true);
+
+    // 2. Existing transcript entry cleans stale wake row without calling deliverAcpSecretAnswer
+    const sr2 = await p1.secretRequests.requestSecret({
+      botId, conversationId: dmId, name: 'DUP_KEY_P22', label: 'Dup', reason: 'test', envId: 'local',
+    });
+    assert.equal(sr2.ok, true);
+    await dm.submit(
+      { type: 'write', requestId: `secret-req:${sr2.id}`, entry: { kind: 'app.secret-answer', data: { requestId: sr2.id, keyName: 'DUP_KEY_P22', status: 'provided', at: Date.now() } } },
+      BACKGROUND_CONTEXT,
+    );
+    p1.db.insertAcpPendingWake({
+      botId, conversationId: dmId, requestId: `secret-req:${sr2.id}`, sourceKind: 'secret_answer', sourceId: sr2.id,
+      sessionKind: 'dm', modelPrompt: 'stale', displayText: 'stale', entryKind: 'app.secret-answer', entryDataJson: '{}', createdAt: Date.now(),
+    });
+    let calledDeliverOnDup = false;
+    p1.conversations.deliverAcpSecretAnswer = async () => { calledDeliverOnDup = true; };
+    const sub2 = await p1.secretRequests.submitSecretRequest({ id: sr2.id, decline: true });
+    assert.equal(sub2.status, 200);
+    assert.equal(calledDeliverOnDup, false);
+    assert.equal(p1.db.hasAcpPendingWake('secret_answer', sr2.id), false, 'existing 分支必须清理陈旧 wake 行');
+
+    // 3. Deliver failure rolls back secret_requests + wake row + vault atomically
+    const sr3 = await p1.secretRequests.requestSecret({
+      botId, conversationId: dmId, name: 'ROLLBACK_KEY_P22', label: 'Rb', reason: 'test', envId: 'local',
+    });
+    assert.equal(sr3.ok, true);
+    p1.conversations.deliverAcpSecretAnswer = async () => { throw new Error('deliver failed'); };
+    const sub3 = await p1.secretRequests.submitSecretRequest({ id: sr3.id, value: 'sk_rb_value' });
+    assert.equal(sub3.status, 500);
+    assert.equal(p1.db.getSecretRequest(sr3.id)?.status, 'pending');
+    assert.equal(p1.db.hasAcpPendingWake('secret_answer', sr3.id), false, 'deliver 失败回滚必须删除 wake 行');
+    assert.equal(resolveBotSecretsForExecution(botId).env.ROLLBACK_KEY_P22, undefined);
+
+    // 4. Decline inserts wake atomically as well
+    const sr4 = await p1.secretRequests.requestSecret({
+      botId, conversationId: dmId, name: 'DEC_KEY_P22', label: 'Dec', reason: 'test', envId: 'local',
+    });
+    assert.equal(sr4.ok, true);
+    srDeclineId = sr4.id;
+    p1.conversations.deliverAcpSecretAnswer = async () => {};
+    const sub4 = await p1.secretRequests.submitSecretRequest({ id: srDeclineId, decline: true });
+    assert.equal(sub4.status, 200);
+    assert.equal(p1.db.hasAcpPendingWake('secret_answer', srDeclineId), true);
+    p1.conversations.deliverAcpSecretAnswer = origDeliver;
+  } finally {
+    await p1.stop();
+  }
+
+  // Restart recovers both crashed secret_answer wakes once with no plaintext
+  const recoveredPrompts: string[] = [];
+  globalAcpManager.runPrompt = async (options) => {
+    recoveredPrompts.push(options.prompt);
+    return { text: 'ok', sessionId: 'sid-p2-2', stopReason: 'end_turn' };
+  };
+  const p2 = new Platform();
+  await p2.start();
+  try {
+    await waitFor(() => p2.db.listAcpPendingWakes().length === 0 && recoveredPrompts.length === 2, 'recover secret wakes');
+    assert.match(recoveredPrompts[0]!, /CRASH_KEY_P22/);
+    assert.equal(recoveredPrompts[0]!.includes(SECRET_VAL), false);
+    assert.match(recoveredPrompts[1]!, /DEC_KEY_P22/);
+    assert.match(recoveredPrompts[1]!, /拒绝/);
+  } finally {
+    await p2.stop();
+  }
+});
+

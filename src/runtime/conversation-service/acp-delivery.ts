@@ -32,6 +32,8 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
     },
     isSourceStillActionable: (record) =>
       deps.db.isAcpPendingWakeSourceActionable(record.sourceKind, record.sourceId),
+    ...(deps.subscribe ? { subscribe: (conversationId: string) => { deps.subscribe?.(conversationId); } } : {}),
+    ...(deps.refreshBeforeDispatch ? { refreshBeforeDispatch: deps.refreshBeforeDispatch } : {}),
   };
 }
 

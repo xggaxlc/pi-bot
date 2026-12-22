@@ -39,6 +39,9 @@ export interface AcpDirectChatRunnerInternal {
   readonly bridge?: AcpPlatformBridge;
   readonly runs: Map<string, ActiveDirectConversation>;
   readonly sessionIds: Map<string, string>;
+  readonly wakeRetryAttempts: Map<string, number>;
+  readonly wakeRetryTimers: Map<string, { timer: ReturnType<typeof setTimeout>; ref: AcpPendingWakeRef }>;
+  disposed: boolean;
   readonly projector: AcpStreamProjector;
   readonly unhookCleanup: () => void;
 
@@ -114,6 +117,14 @@ export interface AcpDirectChatRunnerInternal {
 
   recordPersistedWakeError(ref: AcpPendingWakeRef, error: unknown): void;
 
+  handlePersistedWakeWriteError(run: ActiveDirectConversation, item: PendingDirectMessage, error: unknown, retryOnFailure: boolean): void;
+
+  schedulePersistedWakeRetry(ref: AcpPendingWakeRef, error: unknown): void;
+
+  clearWakeRetryTimersOnly(): void;
+
+  discardPendingWakeRetriesForConversation(conversationId: string, reason: string): void;
+
   isPersistedWakeActionable(ref: AcpPendingWakeRef): boolean;
 
   enqueuePersistedWake(
@@ -135,6 +146,7 @@ export interface AcpDirectChatRunnerInternal {
   writeDeferredEntry(
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
+    retryOnFailure?: boolean,
   ): Promise<void>;
 
   recordCancelledNote(run: ActiveDirectConversation, returnText?: string): Promise<DirectTurnResult>;

@@ -221,7 +221,7 @@ export class BotDb {
   insertSecretRequest(input: InsertSecretRequestInput): SecretRequestRecord { return secretRequestsRepo.insertSecretRequest(this.db, input); }
   getSecretRequest(id: string): SecretRequestRecord | undefined { return secretRequestsRepo.getSecretRequest(this.db, id); }
   hasPendingSecretRequestOnConversation(conversationId: string, after = -1): boolean { return secretRequestsRepo.hasPendingSecretRequestOnConversation(this.db, conversationId, after); }
-  resolveSecretRequest(id: string, status: 'provided' | 'declined', resolvedAt: number): ResolveSecretRequestResult { return secretRequestsRepo.resolveSecretRequest(this.db, id, status, resolvedAt); }
+  resolveSecretRequest(id: string, status: 'provided' | 'declined', resolvedAt: number, pendingWake?: InsertAcpPendingWakeInput): ResolveSecretRequestResult { return secretRequestsRepo.resolveSecretRequest(this.db, id, status, resolvedAt, pendingWake); }
   revertSecretRequestPending(id: string): void { secretRequestsRepo.revertSecretRequestPending(this.db, id); }
   deleteSecretRequestsForBot(botId: string, createdBefore?: number): number { return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId, createdBefore); }
 

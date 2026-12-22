@@ -19,6 +19,7 @@ import {
   type QueueImageFilterOptions,
 } from '../../conversation-queue.js';
 import { writeQueueEditDraft } from '../../queue-edit-draft.js';
+import { errorMessage } from '../../errors.js';
 import { replyContext } from '../../message-reply.js';
 import {
   log,
@@ -91,9 +92,16 @@ export async function trySteerActiveTurn(
       return false;
     }
     try {
-      await this.writeDeferredEntry(run, item);
+      await this.writeDeferredEntry(run, item, false);
     } catch (error) {
       log.warn(`writing steered ACP entry for ${conversationId} failed:`, error);
+      if (item.persistedWake) {
+        this.discardPersistedWake(
+          item,
+          `回合中注入成功但写入记录失败，避免重启重复执行：${errorMessage(error)}`,
+          'fail',
+        );
+      }
     }
     settleTurnItem(item, { ok: true, text: '' });
     if (this.runs.get(conversationId) === run) {
@@ -138,11 +146,14 @@ export async function steerQueueItem(this: AcpDirectChatRunnerInternal, conversa
     const clearEpoch = run.clearEpoch;
     const idx = run.queue.findIndex((item) => item.id === submissionId);
     if (idx < 0) return false;
+    const candidate = run.queue[idx]!;
+    if (candidate.origin === 'system' || candidate.persistedWake) return false;
     const [target] = run.queue.splice(idx, 1);
     this.projector.emitNow(conversationId, run);
     const steered = await this.trySteerActiveTurn(conversationId, run, target!);
     if (steered) return true;
     if (run.clearQueueRequested || run.clearEpoch !== clearEpoch) {
+      this.discardPersistedWake(target!, '排队唤醒已取消');
       settleTurnItem(target!, { ok: false, text: '', cancelled: true });
       if (this.runs.get(conversationId) === run) {
         this.projector.emitNow(conversationId, run);

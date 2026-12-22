@@ -189,8 +189,10 @@ export function isAcpPendingWakeSourceActionable(
     );
   }
   return (
-    cachedPrepare(db, 'SELECT 1 FROM secret_requests WHERE id = ? LIMIT 1').get(sourceId) !==
-    undefined
+    cachedPrepare(
+      db,
+      "SELECT 1 FROM secret_requests WHERE id = ? AND status IN ('provided', 'declined') LIMIT 1",
+    ).get(sourceId) !== undefined
   );
 }
 
