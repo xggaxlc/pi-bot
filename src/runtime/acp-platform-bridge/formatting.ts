@@ -1,5 +1,6 @@
 import { CAPACITY_REPLACE_ONLY_PCT } from '../../contracts/memory.js';
 import type { ScheduledDelivery, ScheduledTask, ScheduledTaskRun } from '../../domain/types.js';
+import { BROWSER_EXT_DECLARED_TOOL_NAMES } from '../../plugins/browser-ext.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { SWARM_COORDINATOR_BLOCKED_TOOLS } from '../session-kind.js';
 import type { AcpBridgeSessionKind } from './types.js';
@@ -17,6 +18,7 @@ const COMMON_TOOL_NAMES = new Set([
   'list_tasks',
   'routine_list',
   'routine_history',
+  ...BROWSER_EXT_DECLARED_TOOL_NAMES,
 ]);
 
 const DM_ONLY_TOOL_NAMES = new Set([

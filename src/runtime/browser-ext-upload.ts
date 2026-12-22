@@ -1,3 +1,4 @@
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -58,10 +59,22 @@ function oversizeError(filename: string, size: number): string {
 
 const NOT_FOUND = '（在当前工作区内找不到，先确认路径或用 write 工具创建）';
 
-export async function prepareBrowserUploadFile(input: {
+export interface ValidatedBrowserUpload {
+  root: string;
+  resolved: string;
+  realRoot: string;
+  realFile: string;
+  size: number;
+}
+
+/**
+ * 与 `prepareBrowserUploadFile` 同源的只读校验（不把文件字节读进内存），
+ * 供 ACP 桥在弹审批卡前直接拦截越界、不存在、目录、符号链接逃逸和超 10MB 文件。
+ */
+export async function validateBrowserUploadFile(input: {
   workspaceRoot: string;
   filePath: string;
-}): Promise<PreparedBrowserUpload | { error: string }> {
+}): Promise<ValidatedBrowserUpload | { error: string }> {
   const root = path.resolve(input.workspaceRoot);
   const resolved = path.resolve(root, input.filePath);
   if (resolved !== root && !resolved.startsWith(root + path.sep)) {
@@ -79,19 +92,36 @@ export async function prepareBrowserUploadFile(input: {
   if (stat.size > BROWSER_UPLOAD_MAX_BYTES) {
     return { error: oversizeError(path.basename(resolved), stat.size) };
   }
+  let realRoot: string;
+  let realFile: string;
   try {
-    const [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(resolved)]);
+    [realRoot, realFile] = await Promise.all([fs.realpath(root), fs.realpath(resolved)]);
     if (realFile !== realRoot && !realFile.startsWith(realRoot + path.sep)) {
       return { error: `路径越界：${input.filePath} 的真实路径在工作区外（符号链接指向外部），拒绝上传。` };
     }
   } catch {
     return { error: `文件不存在：${input.filePath}${NOT_FOUND}。` };
   }
-  const bytes = await fs.readFile(resolved);
-  if (bytes.length > BROWSER_UPLOAD_MAX_BYTES) {
-    return { error: oversizeError(path.basename(resolved), bytes.length) };
+  return { root, resolved, realRoot, realFile, size: stat.size };
+}
+
+export async function prepareBrowserUploadFile(input: {
+  workspaceRoot: string;
+  filePath: string;
+}): Promise<PreparedBrowserUpload | { error: string }> {
+  const validated = await validateBrowserUploadFile(input);
+  if ('error' in validated) return validated;
+  const fh = await fs.open(validated.realFile, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  let bytes: Buffer;
+  try {
+    bytes = await fh.readFile();
+  } finally {
+    await fh.close();
   }
-  const filename = path.basename(resolved);
+  if (bytes.length > BROWSER_UPLOAD_MAX_BYTES) {
+    return { error: oversizeError(path.basename(validated.resolved), bytes.length) };
+  }
+  const filename = path.basename(validated.resolved);
   return {
     fileData: {
       filename,

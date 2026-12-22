@@ -27,10 +27,7 @@ import type {
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 import { AcpTurnTranscript } from './transcript.js';
 
-/**
- * runner 级空闲看门狗先于 manager 内部空闲看门狗触发的余量（ms）：manager 阈值设得比本轮空闲窗口大一点，
- * 超时结算才走 runner 的 `timeout` 语义与统一文案；manager 仍是兜底（例如 runner 被挂住）。
- */
+/** runner 空闲看门狗比 manager 小一档余量，保证超时结算走 runner 语义；manager 仍作兜底。 */
 const IDLE_TIMEOUT_MANAGER_MARGIN_MS = 10_000;
 const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 30 * 60_000;
 
@@ -561,11 +558,7 @@ export async function executeOneTurn(
     let bridgeServers: AcpBridgeSessionServers | undefined;
     if (this.bridge && services) {
       try {
-        bridgeServers = await this.bridge.getOrCreateSessionServers({
-          botId: bot.id,
-          conversationId,
-          sessionKind: session.sessionKind,
-        });
+        bridgeServers = await this.bridge.getOrCreateSessionServers({ botId: bot.id, conversationId, sessionKind: session.sessionKind, agentId });
         // 等审批的远程命令要跟着这一轮的中止一起收，不能等满 5 分钟。
         this.bridge.trackTurnAbort(conversationId, abortController.signal);
       } catch (err) {
@@ -583,6 +576,7 @@ export async function executeOneTurn(
           sessionKind: session.sessionKind,
           customAcpPath: this.deps.customAcpPath,
           signal: abortController.signal,
+          onPlatformToolApproved: (tool, args, meta) => this.bridge?.recordOneShotApproval({ conversationId, botId: bot.id, agentId, approvalId: meta?.approvalId }, tool, args),
         })
       : undefined;
     const permissionHandler = rawPermissionHandler

@@ -1,3 +1,4 @@
+import { BROWSER_EXT_DECLARED_TOOL_NAMES } from '../../plugins/browser-ext.js';
 import {
   isDeferExecuteToolWrapper,
   unwrapDeferExecuteToolInput,
@@ -33,6 +34,7 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'swarm_post',
   'swarm_read',
   'swarm_status',
+  ...BROWSER_EXT_DECLARED_TOOL_NAMES,
 ]);
 
 const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {

@@ -542,6 +542,14 @@ export function extractAcpUsageUpdateTokenUsage(update: {
   };
 }
 
+import {
+  extractContentBlockSummary,
+  extractRawOutputSummary,
+  redactBase64InString,
+  sanitizeRawOutputValue,
+  sanitizeToolOutputString,
+} from './output-sanitize.js';
+
 export function extractToolUpdateOutput(update: {
   rawOutput?: unknown;
   content?: unknown;
@@ -560,47 +568,25 @@ export function extractToolUpdateOutput(update: {
   if (Array.isArray(update.content)) {
     for (const item of update.content) {
       if (!item || typeof item !== 'object') continue;
-      const typed = item as {
-        type?: unknown;
-        path?: unknown;
-        content?: { type?: unknown; text?: unknown };
-      };
-      if (
-        typed.type === 'content' &&
-        typed.content &&
-        typeof typed.content.text === 'string' &&
-        typed.content.text
-      ) {
-        parts.push(typed.content.text);
+      const typed = item as { type?: unknown; path?: unknown; content?: unknown };
+      if (typed.type === 'content') {
+        const summary = extractContentBlockSummary(typed);
+        if (summary) parts.push(summary);
       } else if (typed.type === 'diff' && typeof typed.path === 'string' && typed.path) {
         parts.push(`修改文件: ${typed.path}`);
       }
     }
   }
   if (parts.length > 0) return parts.join('\n');
-  if (typeof update.rawOutput === 'string') return update.rawOutput;
+  if (typeof update.rawOutput === 'string') return sanitizeToolOutputString(update.rawOutput);
   if (update.rawOutput !== undefined && update.rawOutput !== null) {
-    if (Array.isArray(update.rawOutput)) {
-      const textItems = update.rawOutput.filter(
-        (item): item is { type: string; text: string } =>
-          Boolean(item) &&
-          typeof item === 'object' &&
-          (item as { type?: unknown }).type === 'text' &&
-          typeof (item as { text?: unknown }).text === 'string',
-      );
-      if (textItems.length > 0 && textItems.length === update.rawOutput.length) {
-        return textItems.map((item) => item.text).filter(Boolean).join('\n');
-      }
-    } else if (typeof update.rawOutput === 'object') {
-      const rec = update.rawOutput as { type?: unknown; text?: unknown };
-      if (rec.type === 'text' && typeof rec.text === 'string') {
-        return rec.text;
-      }
-    }
+    const summary = extractRawOutputSummary(update.rawOutput);
+    if (summary !== undefined) return summary;
+    const sanitized = sanitizeRawOutputValue(update.rawOutput);
     try {
-      return JSON.stringify(update.rawOutput, null, 2);
+      return JSON.stringify(sanitized.value, null, 2);
     } catch {
-      return String(update.rawOutput);
+      return redactBase64InString(String(sanitized.value));
     }
   }
   return undefined;

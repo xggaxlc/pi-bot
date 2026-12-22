@@ -1,4 +1,5 @@
 import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
+import { buildBrowserToolDefinitions } from './browser.js';
 import { buildMemoryToolDefinitions } from './memory.js';
 import {
   reportToUserToolDefinition,
@@ -17,8 +18,11 @@ import {
   spawnSubagentToolDefinition,
 } from './tasks.js';
 
-/** 按既有固定顺序拼装全部 29 个平台工具定义（顺序影响模型视图，禁止随意重排）。 */
-export function buildToolDefinitions(sessionKind: AcpBridgeSessionKind = 'dm'): McpToolDef[] {
+/** 按既有固定顺序拼装全部平台工具定义（前 29 个顺序影响模型视图，禁止随意重排；末尾追加浏览器工具）。 */
+export function buildToolDefinitions(
+  sessionKind: AcpBridgeSessionKind = 'dm',
+  options?: { includeBrowserEval?: boolean },
+): McpToolDef[] {
   return [
     ...buildMemoryToolDefinitions(),
     sendFileToolDefinition(),
@@ -33,5 +37,6 @@ export function buildToolDefinitions(sessionKind: AcpBridgeSessionKind = 'dm'): 
     cancelSubagentToolDefinition(),
     ...buildRoutineToolDefinitions(),
     ...buildSwarmToolDefinitions(sessionKind),
+    ...buildBrowserToolDefinitions({ includeEval: options?.includeBrowserEval }),
   ];
 }

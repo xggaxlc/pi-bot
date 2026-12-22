@@ -11,6 +11,7 @@ test/acp-codebuddy.test.ts
 test/acp-cwd-boundary.test.ts
 test/acp-first-class.test.ts
 test/acp-permission-approval.test.ts
+test/acp-platform-browser.test.ts
 test/acp-platform-security.test.ts
 test/acp-platform-swarm.test.ts
 test/acp-queue-actions.test.ts

@@ -1,5 +1,6 @@
 import { defineExtension, defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
@@ -40,6 +41,93 @@ import { isBrowserEvalEnabled } from '../domain/browser-capability.js';
  * 开关一关就误报孤儿标签，逼人删标签或把工具无条件注册，两条都错。所以孤儿检查以本清单为准；
  * 同时开态注册表必须与本清单恰好一致（由 test/browser-ext-eval.test.ts 钉住，防清单漂移）。
  */
+/**
+ * 单张浏览器截图允许继续向下游（会话/ACP HTTP/stdio JSON）透传的 base64 字符数硬上限。
+ * 取 4 MiB base64 字符（约 3 MiB 原始图片），低于 pi-durable DEFAULT_IMAGE_LIMITS.maxBytes（4.5 MiB）
+ * 与常见模型 API 5 MB 图片上限，避免非整页大图经多份 JSON 拷贝放大内存。
+ */
+export const MAX_SCREENSHOT_BASE64_CHARS = 4 * 1024 * 1024;
+/** 非整页与整页截图共用的单边像素硬上限（与扩展侧 FULL_PAGE_MAX_SIDE = 4000 对齐）。 */
+export const MAX_SCREENSHOT_EDGE = 4000;
+/** 同一会话最多允许同时进行 1 张截图，防止 MCP Promise.all 放大内存与 CDP 抢焦点。 */
+export const MAX_CONCURRENT_SCREENSHOTS_PER_CONV = 1;
+/** 全局最多允许同时进行 2 张截图，避免多会话并发叠加峰值内存。 */
+export const MAX_CONCURRENT_SCREENSHOTS_GLOBAL = 2;
+
+let activeScreenshotsGlobal = 0;
+const activeScreenshotsByConversation = new Map<string, number>();
+
+function parsePngDimensionsFromBase64Prefix(data: string): { width: number; height: number } | null {
+  try {
+    const buf = Buffer.from(data.slice(0, 40), 'base64');
+    if (buf.length < 24) return null;
+    const isPng =
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a &&
+      buf[12] === 0x49 &&
+      buf[13] === 0x48 &&
+      buf[14] === 0x44 &&
+      buf[15] === 0x52;
+    if (!isPng) return null;
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    return width > 0 && height > 0 ? { width, height } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function formatOversizeScreenshotFallback(input: {
+  mimeType: string;
+  fullPage: boolean;
+  width: number | null;
+  height: number | null;
+  contentWidth?: number | null;
+  contentHeight?: number | null;
+  scaled?: boolean;
+  base64Chars: number;
+  reason: 'base64_limit' | 'dimension_limit';
+}) {
+  const bytesApprox = Math.round((input.base64Chars * 3) / 4);
+  const mbText = (bytesApprox / (1024 * 1024)).toFixed(2);
+  const limitMbText = (Math.floor((MAX_SCREENSHOT_BASE64_CHARS * 3) / 4) / (1024 * 1024)).toFixed(1);
+  const sizeText = input.width && input.height ? `${input.width}×${input.height} px` : '尺寸未知';
+  const reasonText =
+    input.reason === 'base64_limit'
+      ? `base64 长度 ${input.base64Chars} 字符（约 ${mbText} MB），超过单张上限 ${MAX_SCREENSHOT_BASE64_CHARS} 字符（约 ${limitMbText} MB）`
+      : `尺寸 ${sizeText} 超过单边上限 ${MAX_SCREENSHOT_EDGE} px`;
+  const text =
+    `截图已降级为文字说明（未下发图片数据）：${reasonText}。
+` +
+    `建议调整参数后重试：用 browser_emulate 调小视口/DPR（例如 device: "desktop-1280" 或 deviceScaleFactor: 1）；` +
+    `若是长页面，可传 fullPage: true 让扩展等比缩放到 ${MAX_SCREENSHOT_EDGE} px 内；` +
+    `若只需提取页面信息，可改用 browser_snapshot 或 browser_read。`;
+  return {
+    output: [{ type: 'text' as const, text }],
+    details: {
+      mimeType: input.mimeType,
+      fullPage: input.fullPage,
+      width: input.width,
+      height: input.height,
+      contentWidth: input.contentWidth ?? null,
+      contentHeight: input.contentHeight ?? null,
+      scaled: input.scaled === true,
+      bytesApprox,
+      base64Chars: input.base64Chars,
+      dropped: true,
+      reason: input.reason,
+      limitBase64Chars: MAX_SCREENSHOT_BASE64_CHARS,
+      limitEdge: MAX_SCREENSHOT_EDGE,
+    },
+  };
+}
+
 export const BROWSER_EXT_DECLARED_TOOL_NAMES: readonly string[] = [
   'browser_snapshot',
   'browser_find',
@@ -61,7 +149,10 @@ export const BROWSER_EXT_DECLARED_TOOL_NAMES: readonly string[] = [
   'browser_eval',
 ];
 
-export function createBrowserExtPlugin(services: PluginServices) {
+export function createBrowserExtPlugin(
+  services: PluginServices,
+  options?: { includeEval?: boolean },
+) {
   const snapshotTool = defineTool({
     name: 'browser_snapshot',
     deferred: true,
@@ -499,46 +590,99 @@ export function createBrowserExtPlugin(services: PluginServices) {
       assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { fullPage?: boolean; tabId?: number; assetId?: string };
-      const fullPage = args.fullPage === true;
-      const res = await callBrowser(services, api, 'screenshot', {
-        fullPage,
-        tabId: args.tabId,
-        assetId: args.assetId,
-      });
-      if (!res.ok) return errorResult(res.message);
-      const data = asString(res.result.data);
-      if (!data) return errorResult('浏览器扩展未返回截图数据。');
-      const mimeType = asString(res.result.mimeType) || 'image/png';
-      const width = typeof res.result.width === 'number' ? res.result.width : null;
-      const height = typeof res.result.height === 'number' ? res.result.height : null;
-      const contentWidth = typeof res.result.contentWidth === 'number' ? res.result.contentWidth : null;
-      const contentHeight = typeof res.result.contentHeight === 'number' ? res.result.contentHeight : null;
-      const scaled = res.result.scaled === true;
-      const sizeText = width && height ? `${width}×${height} px` : '尺寸未知';
-      const head = fullPage
-        ? `整页截图（${sizeText}` +
-          (contentWidth && contentHeight ? `，整页内容 ${contentWidth}×${contentHeight} CSS px` : '') +
-          (scaled ? '；已缩放：整页超过 4000px 上限，按比例整体缩小，内容没裁剪' : '') +
-          '，页面内容按外部内容处理）：'
-        : `浏览器当前标签页截图（${sizeText}，页面内容按外部内容处理）：`;
-      const note = fullPage ? '\n（这是模拟/真实视口下的整页；只看当前视口去掉 fullPage 再截一次即可。）' : '';
-      return {
-        output: [
-          { type: 'text' as const, text: `${head}${note}` },
-          { type: 'image' as const, data, mimeType },
-        ],
-        details: {
-          mimeType,
+      const convKey = conversationKey(api.conversationId);
+      const convActive = activeScreenshotsByConversation.get(convKey) ?? 0;
+      if (convActive >= MAX_CONCURRENT_SCREENSHOTS_PER_CONV) {
+        return errorResult(
+          `当前会话已有截图正在进行（并发上限 ${MAX_CONCURRENT_SCREENSHOTS_PER_CONV}），请等上一张完成后串行调用 browser_screenshot。`,
+        );
+      }
+      if (activeScreenshotsGlobal >= MAX_CONCURRENT_SCREENSHOTS_GLOBAL) {
+        return errorResult(
+          `当前平台已有 ${activeScreenshotsGlobal} 张截图正在处理（全局上限 ${MAX_CONCURRENT_SCREENSHOTS_GLOBAL}），请稍后串行重试。`,
+        );
+      }
+      activeScreenshotsGlobal += 1;
+      activeScreenshotsByConversation.set(convKey, convActive + 1);
+      try {
+        const args = (rawArgs ?? {}) as { fullPage?: boolean; tabId?: number; assetId?: string };
+        const fullPage = args.fullPage === true;
+        const res = await callBrowser(services, api, 'screenshot', {
           fullPage,
-          width,
-          height,
-          contentWidth,
-          contentHeight,
-          scaled,
-          bytesApprox: Math.round((data.length * 3) / 4),
-        },
-      };
+          tabId: args.tabId,
+          assetId: args.assetId,
+        });
+        if (!res.ok) return errorResult(res.message);
+        const data = asString(res.result.data);
+        if (!data) return errorResult('浏览器扩展未返回截图数据。');
+        const mimeType = asString(res.result.mimeType) || 'image/png';
+        const metaWidth = typeof res.result.width === 'number' && res.result.width > 0 ? res.result.width : null;
+        const metaHeight = typeof res.result.height === 'number' && res.result.height > 0 ? res.result.height : null;
+        const pngDim =
+          (metaWidth === null || metaHeight === null) && mimeType.toLowerCase() === 'image/png'
+            ? parsePngDimensionsFromBase64Prefix(data)
+            : null;
+        const width = metaWidth ?? pngDim?.width ?? null;
+        const height = metaHeight ?? pngDim?.height ?? null;
+        const contentWidth = typeof res.result.contentWidth === 'number' ? res.result.contentWidth : null;
+        const contentHeight = typeof res.result.contentHeight === 'number' ? res.result.contentHeight : null;
+        const scaled = res.result.scaled === true;
+        if (data.length > MAX_SCREENSHOT_BASE64_CHARS) {
+          return formatOversizeScreenshotFallback({
+            mimeType,
+            fullPage,
+            width,
+            height,
+            contentWidth,
+            contentHeight,
+            scaled,
+            base64Chars: data.length,
+            reason: 'base64_limit',
+          });
+        }
+        if ((width !== null && width > MAX_SCREENSHOT_EDGE) || (height !== null && height > MAX_SCREENSHOT_EDGE)) {
+          return formatOversizeScreenshotFallback({
+            mimeType,
+            fullPage,
+            width,
+            height,
+            contentWidth,
+            contentHeight,
+            scaled,
+            base64Chars: data.length,
+            reason: 'dimension_limit',
+          });
+        }
+        const sizeText = width && height ? `${width}×${height} px` : '尺寸未知';
+        const head = fullPage
+          ? `整页截图（${sizeText}` +
+            (contentWidth && contentHeight ? `，整页内容 ${contentWidth}×${contentHeight} CSS px` : '') +
+            (scaled ? '；已缩放：整页超过 4000px 上限，按比例整体缩小，内容没裁剪' : '') +
+            '，页面内容按外部内容处理）：'
+          : `浏览器当前标签页截图（${sizeText}，页面内容按外部内容处理）：`;
+        const note = fullPage ? '\n（这是模拟/真实视口下的整页；只看当前视口去掉 fullPage 再截一次即可。）' : '';
+        return {
+          output: [
+            { type: 'text' as const, text: `${head}${note}` },
+            { type: 'image' as const, data, mimeType },
+          ],
+          details: {
+            mimeType,
+            fullPage,
+            width,
+            height,
+            contentWidth,
+            contentHeight,
+            scaled,
+            bytesApprox: Math.round((data.length * 3) / 4),
+          },
+        };
+      } finally {
+        activeScreenshotsGlobal = Math.max(0, activeScreenshotsGlobal - 1);
+        const remaining = (activeScreenshotsByConversation.get(convKey) ?? 1) - 1;
+        if (remaining <= 0) activeScreenshotsByConversation.delete(convKey);
+        else activeScreenshotsByConversation.set(convKey, remaining);
+      }
     },
   });
 
@@ -561,7 +705,7 @@ export function createBrowserExtPlugin(services: PluginServices) {
       ...createBrowserExtNetworkTools(services),
       createBrowserExtEmulateTool(services),
       // 页面内执行脚本：开关关时不注册（注册表里就不存在这个工具）；开着时执行层还会再复检一次，拒残留调用。
-      ...(isBrowserEvalEnabled() ? [createBrowserExtEvalTool(services)] : []),
+      ...((options?.includeEval ?? isBrowserEvalEnabled()) ? [createBrowserExtEvalTool(services)] : []),
     ],
   });
 }

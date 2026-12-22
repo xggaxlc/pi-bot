@@ -191,7 +191,34 @@ async function cleanupExpiredHar(env: EnvApi, ctx: ToolCtx, dir: string, now: nu
   }
 }
 
-/** 把 HAR 写进工作区的临时目录（路径自查落在工作区内），返回给模型看的相对路径。 */
+async function ensureNotEscapingSymlink(
+  env: EnvApi,
+  ctx: ToolCtx,
+  realBase: string,
+  targetPath: string,
+  label: string,
+): Promise<{ ok: true; realPath?: string } | { ok: false; message: string }> {
+  if (typeof env.canonicalPath !== 'function') return { ok: true };
+  const realRes = await env.canonicalPath(targetPath, ctx);
+  if (realRes.ok) {
+    if (!isInsideDir(realBase, realRes.value)) {
+      return { ok: false, message: `${label}的真实路径不在工作区内（符号链接逃逸），已取消。` };
+    }
+    return { ok: true, realPath: realRes.value };
+  }
+  if (realRes.error.code !== 'not_found') {
+    return { ok: false, message: `无法校验${label}真实路径（${realRes.error.code}），HAR 未落盘。` };
+  }
+  if (typeof env.fileInfo === 'function') {
+    const infoRes = await env.fileInfo(targetPath, ctx);
+    if (infoRes.ok && infoRes.value.kind === 'symlink') {
+      return { ok: false, message: `${label}是悬空符号链接，拒绝写入，已取消。` };
+    }
+  }
+  return { ok: true };
+}
+
+/** 把 HAR 写进工作区的临时目录（含 realpath 包含校验与悬空软链拦截），返回给模型看的相对路径。 */
 async function writeHarToWorkspace(
   env: EnvApi,
   ctx: ToolCtx,
@@ -205,15 +232,48 @@ async function writeHarToWorkspace(
   if (dirRes.ok === false) return { ok: false, message: '无法定位工作区临时目录，HAR 未落盘。' };
   const dir = dirRes.value;
   if (!isInsideDir(root, dir)) return { ok: false, message: 'HAR 目录不在工作区内，已取消。' };
+
+  let realRoot: string | undefined;
+  if (typeof env.canonicalPath === 'function') {
+    const realRootRes = await env.canonicalPath(root, ctx);
+    if (realRootRes.ok === false) {
+      return { ok: false, message: `无法解析工作区真实路径（${realRootRes.error.code}），HAR 未落盘。` };
+    }
+    realRoot = realRootRes.value;
+    for (let i = 1; i <= HAR_DIR_SEGMENTS.length; i += 1) {
+      const segRes = await env.joinPath([root, ...HAR_DIR_SEGMENTS.slice(0, i)], ctx);
+      if (segRes.ok === false) return { ok: false, message: '无法定位工作区临时目录，HAR 未落盘。' };
+      const segCheck = await ensureNotEscapingSymlink(env, ctx, realRoot, segRes.value, 'HAR 目录');
+      if (!segCheck.ok) return segCheck;
+    }
+  }
+
   const created = await env.createDir(dir, { recursive: true }, ctx);
   if (created.ok === false && created.error.code !== 'not_supported') {
     return { ok: false, message: `无法创建 HAR 目录（${created.error.code}），HAR 未落盘。` };
   }
+
+  let realDir: string | undefined;
+  if (realRoot) {
+    const realDirRes = await env.canonicalPath(dir, ctx);
+    if (realDirRes.ok === false) {
+      return { ok: false, message: `无法校验 HAR 目录真实路径（${realDirRes.error.code}），HAR 未落盘。` };
+    }
+    if (!isInsideDir(realRoot, realDirRes.value)) {
+      return { ok: false, message: 'HAR 目录的真实路径不在工作区内（符号链接逃逸），已取消。' };
+    }
+    realDir = realDirRes.value;
+  }
+
   const name = `browser-har-${isoStamp(Date.now())}-tab${tabId}.har`;
   const fileRes = await env.joinPath([dir, name], ctx);
   if (fileRes.ok === false) return { ok: false, message: '无法定位 HAR 文件路径，HAR 未落盘。' };
   const file = fileRes.value;
   if (!isInsideDir(dir, file)) return { ok: false, message: 'HAR 路径越界，已取消。' };
+  if (realDir) {
+    const fileCheck = await ensureNotEscapingSymlink(env, ctx, realDir, file, 'HAR 文件');
+    if (!fileCheck.ok) return fileCheck;
+  }
   const written = await env.writeFile(file, harText, ctx);
   if (written.ok === false) return { ok: false, message: `HAR 写入失败（${written.error.code}）。` };
   await cleanupExpiredHar(env, ctx, dir, Date.now());

@@ -2,9 +2,11 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { McpServerHttp, McpServerStdio } from '@agentclientprotocol/sdk/unstable';
+import { isBrowserEvalEnabled } from '../../domain/browser-capability.js';
 import { createLogger } from '../../log.js';
 import type { AcpTurnActivityControl } from '../acp-manager.js';
 import type { PluginServices } from '../services.js';
+import { OneShotApprovalStore, type OneShotApprovalScope } from './approval-ticket.js';
 import { allowedToolsForKind } from './formatting.js';
 import { readJsonBody, readRawJsonBody, safeEqualToken, writeJson } from './http.js';
 import { buildToolDefinitions } from './tool-definitions/index.js';
@@ -53,13 +55,17 @@ interface BridgeToken {
 
 export class AcpPlatformBridge {
   private readonly stdioScriptPath = fileURLToPath(new URL('../acp-mcp-stdio.mjs', import.meta.url));
-  private readonly allTools = buildToolDefinitions();
-  private readonly swarmMemberTools = buildToolDefinitions('swarm');
-  private readonly swarmCoordinatorTools = buildToolDefinitions('swarm_coordinator');
+  private readonly allTools = buildToolDefinitions('dm', { includeBrowserEval: true });
+  private readonly swarmMemberTools = buildToolDefinitions('swarm', { includeBrowserEval: true });
+  private readonly swarmCoordinatorTools = buildToolDefinitions('swarm_coordinator', { includeBrowserEval: true });
+  private readonly oneShotApprovals = new OneShotApprovalStore();
   private readonly sessionsByConversation = new Map<string, BridgeSession>();
   private readonly tokensByValue = new Map<string, BridgeToken>();
   /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
   private readonly turnAborts = new Map<string, AbortSignal>();
+  private readonly turnIds = new Map<string, string>();
+  /** 本轮以中止收尾时保留标记，拒掉 clearTurnAbort 之后才到达的迟到执行请求，直到新一轮未中止信号登记。 */
+  private readonly abortedTurns = new Set<string>();
   private readonly turnAbortListeners = new Map<string, { signal: AbortSignal; listener: () => void }>();
   /** 当前活跃轮次的空闲超时控制器：桥接调用或等待审批期间暂停外部 CLI 空闲倒计时。 */
   private readonly turnActivity = new Map<string, AcpTurnActivityControl>();
@@ -206,6 +212,7 @@ export class AcpPlatformBridge {
 
   private listToolsForContext(context: AcpBridgeSessionContext): McpToolDef[] {
     const allowed = allowedToolsForKind(context.sessionKind);
+    const allowEval = isBrowserEvalEnabled();
     const source =
       context.sessionKind === 'swarm'
         ? this.swarmMemberTools
@@ -213,7 +220,7 @@ export class AcpPlatformBridge {
           ? this.swarmCoordinatorTools
           : this.allTools;
     return source
-      .filter((tool) => allowed.has(tool.name))
+      .filter((tool) => allowed.has(tool.name) && (allowEval || tool.name !== 'browser_eval'))
       .map((tool) => ({
         ...tool,
         _meta: {
@@ -221,6 +228,14 @@ export class AcpPlatformBridge {
           'antigravity/alwaysLoad': true,
         },
       }));
+  }
+
+  /** 记录一次交互式审批通过的平台工具票据；未登记活跃轮次或已中止时拒绝留票据。 */
+  recordOneShotApproval(scope: OneShotApprovalScope, tool: string, args: Record<string, unknown>): boolean {
+    const signal = this.turnAborts.get(scope.conversationId);
+    if (!signal || signal.aborted || this.abortedTurns.has(scope.conversationId)) return false;
+    const turnId = this.turnIds.get(scope.conversationId);
+    return this.oneShotApprovals.record({ ...scope, ...(turnId ? { turnId } : {}) }, tool, args);
   }
 
   /**
@@ -233,13 +248,18 @@ export class AcpPlatformBridge {
       prev.signal.removeEventListener('abort', prev.listener);
       this.turnAbortListeners.delete(conversationId);
     }
+    this.oneShotApprovals.clearForConversation(conversationId);
     this.turnAborts.set(conversationId, signal);
+    this.turnIds.set(conversationId, crypto.randomUUID());
     const listener = () => {
+      this.abortedTurns.add(conversationId);
+      this.oneShotApprovals.clearForConversation(conversationId);
       this.remoteBash.cancelForConversation(conversationId);
     };
     if (signal.aborted) {
       listener();
     } else {
+      this.abortedTurns.delete(conversationId);
       signal.addEventListener('abort', listener, { once: true });
       this.turnAbortListeners.set(conversationId, { signal, listener });
     }
@@ -251,7 +271,12 @@ export class AcpPlatformBridge {
       signal.removeEventListener('abort', prev.listener);
       this.turnAbortListeners.delete(conversationId);
     }
-    if (this.turnAborts.get(conversationId) === signal) this.turnAborts.delete(conversationId);
+    if (this.turnAborts.get(conversationId) === signal) {
+      this.turnAborts.delete(conversationId);
+      this.turnIds.delete(conversationId);
+      this.oneShotApprovals.clearForConversation(conversationId);
+      if (signal.aborted) this.abortedTurns.add(conversationId);
+    }
   }
 
   /** Register idle-timeout controls for an active turn so bridge execution pauses the CLI idle clock. */
@@ -272,6 +297,9 @@ export class AcpPlatformBridge {
       this.turnAbortListeners.delete(conversationId);
     }
     this.turnAborts.delete(conversationId);
+    this.turnIds.delete(conversationId);
+    this.abortedTurns.delete(conversationId);
+    this.oneShotApprovals.clearForConversation(conversationId);
     this.remoteBash.cancelForConversation(conversationId);
     this.remoteBash.clearCompletedForConversation(conversationId);
     this.turnActivity.delete(conversationId);
@@ -288,6 +316,9 @@ export class AcpPlatformBridge {
     this.sessionsByConversation.clear();
     this.tokensByValue.clear();
     this.turnAborts.clear();
+    this.turnIds.clear();
+    this.abortedTurns.clear();
+    this.oneShotApprovals.clearAll();
     this.remoteBash.disposeAll();
     this.turnActivity.clear();
     this.startPromise = undefined;
@@ -547,11 +578,15 @@ export class AcpPlatformBridge {
         activity?.beginHold();
         try {
           const result = await this.executeTool(context, toolName, args);
+          const content =
+            Array.isArray(result.content) && result.content.length > 0
+              ? result.content
+              : [{ type: 'text', text: result.text }];
           return {
             jsonrpc: '2.0',
             id,
             result: {
-              content: [{ type: 'text', text: result.text }],
+              content,
               isError: Boolean(result.isError),
             },
           };
@@ -584,6 +619,13 @@ export class AcpPlatformBridge {
         getServices: () => this.getServices(),
         options: this.options,
         remoteBash: this.remoteBash,
+        getTurnAbort: (conversationId) => this.turnAborts.get(conversationId),
+        isTurnAborted: (conversationId) =>
+          this.abortedTurns.has(conversationId) || this.turnAborts.get(conversationId)?.aborted === true,
+        consumeOneShotApproval: (scope, tool, toolArgs) => {
+          const turnId = this.turnIds.get(scope.conversationId);
+          return this.oneShotApprovals.consume({ ...scope, ...(turnId ? { turnId } : {}) }, tool, toolArgs);
+        },
       },
       context,
       toolName,

@@ -6,6 +6,7 @@ import { loadAcpConfig } from '../../domain/acp-config.js';
 import { expandToolPath } from '../../domain/path-normalize.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
+import { BROWSER_WRITE_TOOLS } from '../browser-approval.js';
 import type { PluginServices } from '../services.js';
 import {
   mergeShellFieldScans,
@@ -56,6 +57,8 @@ export interface AcpPermissionGateInput {
    * Kept apart from `onBackgroundDeny`: a policy denial is not "nobody is watching", and logging it as such lies.
    */
   onPolicyDeny?: (displayTool: string) => void;
+  /** Called only after interactive user approval succeeds for a trusted platform MCP tool. */
+  onPlatformToolApproved?: (tool: string, args: Record<string, unknown>, meta?: { approvalId?: string }) => void;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -762,6 +765,8 @@ export function createAcpPermissionHandler(
       });
       if (outcome.kind === 'decided') {
         if (outcome.approval.status === 'allowed') {
+          if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
+          if (info.trustedPlatformTool && BROWSER_WRITE_TOOLS.has(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
           return selectAllowPermissionOutcome(options, Boolean(outcome.approval.remember));
         }
         return selectRejectPermissionOutcome(options);
@@ -778,7 +783,9 @@ export function createAcpPermissionHandler(
       timeoutMs,
     });
     if (fallback === 'allowed') {
+      if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
       const latest = input.services.db.getApproval(approval.id);
+      if (info.trustedPlatformTool && BROWSER_WRITE_TOOLS.has(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
       return selectAllowPermissionOutcome(options, Boolean(latest?.remember));
     }
     input.services.releaseApprovals?.(input.conversationId);
