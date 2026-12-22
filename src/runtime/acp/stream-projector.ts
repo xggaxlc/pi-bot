@@ -68,9 +68,12 @@ export interface AcpStreamProjectorDeps {
 export type AcpToolStreamEvent = Extract<AcpPromptStreamEvent, { type: 'tool_call' | 'tool_call_update' }>;
 
 export interface AcpStreamProjectorHooks {
-  /** Return true to ignore events for a tool call that has already been persisted. */
+  /**
+   * Return true to ignore events for a tool call that has already been persisted.
+   * ACP protocol premise: `completed`/`failed` is terminal, so late updates for the same callId are ignored.
+   */
   shouldSkipToolEvent?: (callId: string) => boolean;
-  /** Called synchronously before applying a tool event so pending text/thinking can be flushed first. */
+  /** Called synchronously before applying a tool event; callers flush pending text/thinking at material boundaries. */
   beforeToolEvent?: (conversationId: string, run: ProjectableDirectRun, ev: AcpToolStreamEvent) => void;
   /** Called synchronously after updating a tracked tool; return true to remove it from live view tools. */
   onToolUpdated?: (
@@ -81,6 +84,8 @@ export interface AcpStreamProjectorHooks {
   ) => boolean;
 }
 
+// Accepted trade-off (P2-6): live removal happens synchronously while transcript persistence runs asynchronously
+// through `writeChain`, leaving a few-millisecond window before the committed entry appears in the view.
 function removeTrackedTool(run: ProjectableDirectRun, callId: string): void {
   run.toolsById.delete(callId);
   const idx = run.toolOrder.indexOf(callId);

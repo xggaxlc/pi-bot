@@ -622,7 +622,6 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
         error: errorMessage,
       };
     }
-    if (!text.trim() && !thinking) return undefined;
     const durationMs =
       typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
         ? data.durationMs
@@ -643,6 +642,9 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
             ...(toolCallCount !== undefined ? { toolCallCount } : {}),
           }
         : undefined;
+    // Keep metadata-only trailing ACP replies so `index-queue` persists telemetry and the UI can show
+    // footer badges alone; `shouldRenderChatEntry` still returns false to prevent blank bubbles (D220).
+    if (!text.trim() && !thinking && !telemetry) return undefined;
     return {
       ...base,
       role: 'assistant',

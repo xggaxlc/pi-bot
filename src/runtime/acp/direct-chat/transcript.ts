@@ -27,6 +27,7 @@ export interface FinalizeCancelledInput {
  */
 export class AcpTurnTranscript {
   private writeChain: Promise<void> = Promise.resolve();
+  private firstWriteError: { error: unknown } | undefined;
   private readonly seenToolIds = new Set<string>();
   private readonly persistedToolIds = new Set<string>();
   private flushedReplyCount = 0;
@@ -42,11 +43,17 @@ export class AcpTurnTranscript {
     private readonly agentId: string,
   ) {
     this.projectorHooks = {
+      // ACP protocol premise: `completed`/`failed` is the tool output terminal state; late updates are ignored.
       shouldSkipToolEvent: (callId) => this.persistedToolIds.has(callId),
-      beforeToolEvent: (_conversationId, _run, ev) => {
+      beforeToolEvent: (_conversationId, run, ev) => {
         this.seenToolIds.add(ev.callId);
         this.producedOutput = true;
-        this.flushTextSegment();
+        const isNewCall = !run.toolsById.has(ev.callId);
+        const isTerminal = ev.status === 'completed' || ev.status === 'failed';
+        // Only flush at material boundaries so in-progress updates do not split the same text segment.
+        if (isNewCall || isTerminal) {
+          this.flushTextSegment();
+        }
       },
       onToolUpdated: (_conversationId, _run, tool, ev) => {
         this.seenToolIds.add(tool.callId);
@@ -87,6 +94,9 @@ export class AcpTurnTranscript {
       try {
         await this.run.conversation.submit({ type: 'write', entry }, ctx);
       } catch (error) {
+        if (!this.firstWriteError) {
+          this.firstWriteError = { error };
+        }
         log.warn(`failed to persist ACP transcript entry (${entry.kind}):`, error);
       }
     });
@@ -132,6 +142,8 @@ export class AcpTurnTranscript {
       this.flushedText += rawText;
       this.lastFlushedText = rawText;
     }
+    // Accepted trade-off (P2-8): each non-empty flushed segment increments unread like native `pi.assistant`.
+    // Metadata-only trailing replies carry empty `text` and do not count as unread.
     this.enqueueWrite({
       kind: 'app.acp-reply',
       data: {
@@ -178,14 +190,20 @@ export class AcpTurnTranscript {
   async finalizeSuccess(input: FinalizeSuccessInput): Promise<DirectTurnResult> {
     const { result, model, durationMs, ttftMs, usage, settledAt } = input;
     this.flushRemainingTools(settledAt);
+    await this.flushPendingWrites();
+    if (this.firstWriteError) {
+      throw this.firstWriteError.error;
+    }
     const totalToolCount = this.totalToolCount();
+    const fallback = totalToolCount > 0 ? '已完成外部操作。' : '';
     const summary = this.run.routineCompletion?.summary;
     const hasPartialText = this.run.partial.trim().length > 0;
     const hasPartialThinking = this.run.partialThinking.trim().length > 0;
+    const accumulatedText = this.fullText();
     let entryText: string;
     let entryThinking: string;
     if (this.flushedReplyCount === 0) {
-      entryText = result.text || summary || (totalToolCount > 0 ? '已完成外部操作。' : '');
+      entryText = result.text || summary || fallback;
       entryThinking = result.thinking ?? '';
     } else {
       if (hasPartialText) {
@@ -194,8 +212,8 @@ export class AcpTurnTranscript {
         entryText = result.text;
       } else if (summary && summary.trim() !== this.lastFlushedText.trim()) {
         entryText = summary;
-      } else if (this.flushedTextCount === 0 && totalToolCount > 0) {
-        entryText = '已完成外部操作。';
+      } else if (this.flushedTextCount === 0 && fallback) {
+        entryText = fallback;
       } else {
         entryText = '';
       }
@@ -221,7 +239,7 @@ export class AcpTurnTranscript {
       },
     });
 
-    const fullText = result.text || summary || (totalToolCount > 0 ? '已完成外部操作。' : '');
+    const fullText = result.text || accumulatedText || summary || fallback;
     return {
       ok: true,
       text: fullText,
@@ -236,11 +254,18 @@ export class AcpTurnTranscript {
     const rawThinking = this.run.partialThinking;
     const hasPartialText = rawText.trim().length > 0;
     const hasPartialThinking = rawThinking.trim().length > 0;
+    const hasFlushedOrTool =
+      this.flushedReplyCount > 0 || this.seenToolIds.size > 0 || this.persistedToolIds.size > 0;
+    const shouldWriteCancelledMeta =
+      hasPartialText || hasPartialThinking || hasFlushedOrTool || Boolean(input.usage);
     const fullText = this.flushedText + rawText;
     this.run.partial = '';
     this.run.partialThinking = '';
-    if (!hasPartialText && !hasPartialThinking) {
+    if (!shouldWriteCancelledMeta) {
       await this.flushPendingWrites();
+      if (this.firstWriteError) {
+        throw this.firstWriteError.error;
+      }
       return undefined;
     }
     await this.writeFinal({
@@ -255,6 +280,9 @@ export class AcpTurnTranscript {
         at: now,
       },
     });
+    if (this.firstWriteError) {
+      throw this.firstWriteError.error;
+    }
     return { ok: false, text: fullText, cancelled: true };
   }
 
@@ -263,15 +291,25 @@ export class AcpTurnTranscript {
     this.flushRemainingTools(now);
     this.run.partial = '';
     this.run.partialThinking = '';
+    await this.flushPendingWrites();
+    const firstErrMsg = this.firstWriteError
+      ? this.firstWriteError.error instanceof Error
+        ? this.firstWriteError.error.message
+        : String(this.firstWriteError.error)
+      : undefined;
+    const errorMessage =
+      firstErrMsg && !message.includes(firstErrMsg)
+        ? `${message}（另有消息写入失败：${firstErrMsg}）`
+        : message;
     await this.writeFinal({
       kind: 'app.acp-reply',
       data: {
         text: '',
-        error: message,
+        error: errorMessage,
         agentId: this.agentId,
         at: now,
       },
     });
-    return { ok: false, text: '', error: message };
+    return { ok: false, text: '', error: errorMessage };
   }
 }

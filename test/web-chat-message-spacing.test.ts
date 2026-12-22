@@ -220,3 +220,58 @@ test('MessageBubbleRow hideHeader aligns hover box with content column, and Proc
   assert.match(pgHtml, /text-\[11\.5px\] text-\[var\(--text-muted\)\]/);
   assert.equal(pgHtml.includes('text-emerald-700'), false);
 });
+
+test('telemetry-only assistant entry renders footer badges alone without blank bubble/avatar, and renders nothing without badges', async () => {
+  const entries = [
+    entry({ role: 'user', text: '帮我查一下' }),
+    entry({ kind: 'app.acp-tool', role: 'tool', toolName: 'read', text: 'ok' }),
+    entry({
+      kind: 'app.acp-reply',
+      role: 'assistant',
+      text: '',
+      telemetry: { durationMs: 1200, ttftMs: 420, toolCallCount: 2 },
+    }),
+  ];
+
+  const withBadges = await renderUi(
+    h(ChatMessageList, {
+      entries,
+      activeBot: BOT,
+      allBots: [BOT],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      extensions: [perfMetricsExt],
+      onReply: () => {},
+      onSelectBot: () => {},
+    }),
+  );
+  assert.match(withBadges, /data-telemetry-only="true"/);
+  assert.match(withBadges, /data-ext-message-footer=""/);
+  assert.match(withBadges, /首字/);
+  assert.match(withBadges, /工具/);
+  assert.equal(withBadges.includes('msg-actions-float-bot'), false);
+  // 纯 footer 行不画额外头像与时间头
+  const telemetryChunk = withBadges.slice(withBadges.indexOf('data-telemetry-only="true"'));
+  assert.equal(telemetryChunk.includes('msg-row-hover'), false);
+  assert.equal(telemetryChunk.includes('BotAvatarIcon'), false);
+  assert.equal(telemetryChunk.includes(BOT.name), false);
+
+  const withoutBadges = await renderUi(
+    h(ChatMessageList, {
+      entries,
+      activeBot: BOT,
+      allBots: [BOT],
+      tasks: [],
+      liveState: null,
+      showThinking: true,
+      showTools: true,
+      extensions: [],
+      onReply: () => {},
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(withoutBadges.includes('data-telemetry-only="true"'), false);
+  assert.equal(withoutBadges.includes('data-ext-message-footer=""'), false);
+});
