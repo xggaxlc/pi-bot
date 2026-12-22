@@ -947,3 +947,68 @@ test('PR946 review T4: reinsertQueueItem prepends active Swarm anti-split-brain 
     await waitForThread(dmKey, (d) => !d?.live?.running, 30_000);
   }
 });
+
+test('P2-6: ACP 会话编辑重放 /skill:foo 会重新展开，且不展开 /<acpAgentId>', async () => {
+  const { skillRootPaths } = await import('../src/domain/skills.js');
+  const { botId, cid } = await setupAcpBot('fake-q-skill-replay', 'ACP编辑重放技能');
+  const skillDir = path.join(skillRootPaths(botId).private, 'foo');
+  fs.mkdirSync(skillDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(skillDir, 'SKILL.md'),
+    [
+      '---',
+      'name: foo',
+      'description: demo replay skill',
+      '---',
+      'SKILL_FOO_EXPANDED_BODY',
+      '',
+    ].join('\n'),
+    'utf8',
+  );
+
+  const t1 = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'DELAY_MS:1200 ACP_SKILL_WAIT',
+  });
+  assert.equal(t1.status, 200);
+  await waitForThread(cid, (d) => Boolean(d?.live?.running));
+
+  const reinsertSkill = await platform.reinsertQueueItem({
+    conversationId: cid,
+    text: '/skill:foo 重放一下',
+    mode: 'followUp',
+    onlyIfBusy: true,
+  });
+  assert.equal(reinsertSkill.state, 'queued');
+
+  const reinsertAcpSlash = await platform.reinsertQueueItem({
+    conversationId: cid,
+    text: '/codex 原样透传',
+    mode: 'followUp',
+    onlyIfBusy: true,
+  });
+  assert.equal(reinsertAcpSlash.state, 'queued');
+
+  const settled = await waitForThread(
+    cid,
+    (d) =>
+      !d?.live?.running &&
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('原样透传')),
+    20_000,
+  );
+
+  const skillUser = settled.entries.find(
+    (e: any) => e.role === 'user' && e.slashCommand?.kind === 'skill' && e.slashCommand?.name === 'foo',
+  );
+  assert.ok(skillUser, '编辑重放 /skill:foo 后 user entry 必须保留 slashCommand(kind=skill)');
+  const skillReply = settled.entries.find(
+    (e: any) => e.role === 'assistant' && String(e.text).includes('SKILL_FOO_EXPANDED_BODY'),
+  );
+  assert.ok(skillReply, '编辑重放 /skill:foo 后发给 ACP 的 prompt 必须重新展开技能正文');
+
+  const acpSlashUser = settled.entries.find(
+    (e: any) => e.role === 'user' && String(e.text).includes('原样透传'),
+  );
+  assert.ok(acpSlashUser);
+  assert.equal(acpSlashUser.slashCommand, undefined, 'ACP 会话编辑重放不得展开 /<acpAgentId>');
+});

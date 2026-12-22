@@ -323,6 +323,86 @@ test('3. secret_bash：隔离注入 + 原文/base64/URL/交错流 脱敏 + 不�
   }
 });
 
+test('5. secret_bash：过滤平台私有 env（isPlatformOnlyEnvKey）且脱敏 PI_BOT_DESKTOP_PASSWORD', async () => {
+  const h = makeHarness('acp-sec-env', { acpAgentId: 'claude-remote', securityPreset: 'open' });
+  const envKeys = [
+    'PI_BOT_PASSWORD',
+    'PI_BOT_DESKTOP_PASSWORD',
+    'PI_BOT_DATA',
+    'PI_BOT_CUSTOM_TOKEN',
+    'PI_MODELS_PATH',
+    'PI_ACP_CONFIG_PATH',
+    'PI_MCP_CONFIG_PATH',
+    'PI_BOT_ENV_TEST_KEEP',
+    'SAFE_USER_TEST_ENV',
+  ] as const;
+  const saved = new Map<string, string | undefined>();
+  for (const k of envKeys) saved.set(k, process.env[k]);
+
+  const vncPw = 'vncDesktopPwSecret99';
+  const customDataPath = '/tmp/secret-pi-bot-data-dir';
+  process.env.PI_BOT_PASSWORD = 'adminPwSecretValue88';
+  process.env.PI_BOT_DESKTOP_PASSWORD = vncPw;
+  process.env.PI_BOT_DATA = customDataPath;
+  process.env.PI_BOT_CUSTOM_TOKEN = 'internal-platform-tok-77';
+  process.env.PI_MODELS_PATH = '/tmp/private-models.json';
+  process.env.PI_ACP_CONFIG_PATH = '/tmp/private-acp.json';
+  process.env.PI_MCP_CONFIG_PATH = '/tmp/private-mcp.json';
+  process.env.PI_BOT_ENV_TEST_KEEP = 'should-not-leak';
+  process.env.SAFE_USER_TEST_ENV = 'keep-ordinary-env';
+
+  try {
+    const deps = {
+      getServices: () => h.services as never,
+      options: { approvalWaitMs: 200 },
+      remoteBash: {} as never,
+    };
+    const envRes = await dispatchBridgeTool(
+      deps,
+      { botId: h.bot.id, conversationId: h.conv.id, sessionKind: 'dm' },
+      'secret_bash',
+      { command: 'env' },
+    );
+    assert.equal(envRes.isError, undefined, envRes.text);
+    for (const privateKey of [
+      'PI_BOT_PASSWORD',
+      'PI_BOT_DESKTOP_PASSWORD',
+      'PI_BOT_DATA',
+      'PI_BOT_CUSTOM_TOKEN',
+      'PI_MODELS_PATH',
+      'PI_ACP_CONFIG_PATH',
+      'PI_MCP_CONFIG_PATH',
+      'PI_BOT_ENV_TEST_KEEP',
+    ]) {
+      assert.equal(
+        new RegExp(`^${privateKey}=`, 'm').test(envRes.text),
+        false,
+        `secret_bash env 不得泄露 ${privateKey}`,
+      );
+    }
+    assert.equal(envRes.text.includes(vncPw), false, 'VNC 密码不得出现在 env 输出中');
+    assert.equal(envRes.text.includes(customDataPath), false, 'PI_BOT_DATA 路径不得出现在 env 输出中');
+    assert.match(envRes.text, /^SAFE_USER_TEST_ENV=keep-ordinary-env$/m, '普通 env 应保留');
+
+    // Even if output prints the VNC password directly, redaction needles must scrub it.
+    const echoRes = await dispatchBridgeTool(
+      deps,
+      { botId: h.bot.id, conversationId: h.conv.id, sessionKind: 'dm' },
+      'secret_bash',
+      { command: `node -e "console.log('VNC=' + Buffer.from('${Buffer.from(vncPw).toString('base64')}', 'base64').toString())"` },
+    );
+    assert.equal(echoRes.isError, undefined, echoRes.text);
+    assert.equal(echoRes.text.includes(vncPw), false, '输出中的 PI_BOT_DESKTOP_PASSWORD 原文必须被脱敏');
+    assert.match(echoRes.text, /VNC=\[REDACTED\]/);
+  } finally {
+    for (const [k, v] of saved.entries()) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    h.db.close();
+  }
+});
+
 test('4. secret_bash：审批门禁 + OneShot 防双弹窗 + permission-gate 识别', async () => {
   assert.equal(extractTrustedPlatformToolName('mcp__pibot-platform__secret_bash'), 'secret_bash');
   assert.equal(isOneShotApprovalPlatformTool('secret_bash'), true);

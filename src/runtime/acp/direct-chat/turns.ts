@@ -355,6 +355,7 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         currentItem = nextItem;
         run.currentItem = nextItem;
         run.cancelRequested = false;
+        run.clearQueueRequested = false;
         run.lastActivityAt = Date.now();
         run.partial = '';
         run.partialThinking = '';

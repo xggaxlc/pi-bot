@@ -598,9 +598,9 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       toolName,
       text: output,
       ...(toolName === deps.dispatchToolName ? { isDispatch: true } : {}),
-      ...(data.isError === true ? { isError: true } : {}),
+      failed: data.isError === true ? true : undefined,
       ...(Object.keys(toolArgs).length > 0 ? { toolArgs } : {}),
-      ...(durationMs !== undefined ? { telemetry: { durationMs } } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
     };
   }
   if (record.kind === 'app.acp-reply') {

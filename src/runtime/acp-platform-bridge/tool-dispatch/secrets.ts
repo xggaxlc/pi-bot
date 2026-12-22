@@ -8,6 +8,7 @@ import {
   resolveBotSecretsForExecution,
 } from '../../../domain/secrets.js';
 import type { BotConfig } from '../../../domain/types.js';
+import { isPlatformOnlyEnvKey } from '../../acp/process-pool.js';
 import { defaultLocalEnv } from '../../conversation-env.js';
 import { applyShellIsolation } from '../../shell-isolation.js';
 import type { PluginServices } from '../../services.js';
@@ -23,9 +24,8 @@ const SECRET_BASH_MAX_BYTES = 16 * 1024;
 function cloneCleanProcessEnv(): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined) out[k] = v;
+    if (v !== undefined && !isPlatformOnlyEnvKey(k)) out[k] = v;
   }
-  delete out.PI_BOT_PASSWORD;
   return out;
 }
 
@@ -167,9 +167,12 @@ export async function runSecretBashTool(
 
   const cwd = await resolveAcpWorkspaceRoot(services, bot, context.conversationId, deps.options.acpConfigPath);
   const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
-  const globalSecretValues = adminPassword
-    ? [...collectAllSecretValuesForRedaction(), adminPassword]
-    : collectAllSecretValuesForRedaction();
+  const desktopPassword = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
+  const extraRedactions = [adminPassword, desktopPassword].filter((v): v is string => Boolean(v));
+  const globalSecretValues =
+    extraRedactions.length > 0
+      ? [...collectAllSecretValuesForRedaction(), ...extraRedactions]
+      : collectAllSecretValuesForRedaction();
   const botSecrets = resolveBotSecretsForExecution(bot.id);
   const needles = buildRedactionNeedles([...globalSecretValues, ...botSecrets.values]);
 
