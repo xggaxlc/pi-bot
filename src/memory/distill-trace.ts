@@ -154,6 +154,34 @@ function collectAssistantToolCalls(
   }
 }
 
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function unwrapAcpToolInput(raw: unknown): Record<string, unknown> {
+  const initial = asPlainRecord(raw);
+  if (!initial) return {};
+  let cur: Record<string, unknown> = initial;
+  // Unwrap DeferExecuteTool (`params`) and/or `call_mcp_tool` (`Arguments`/`arguments`/`args`), up to 2 hops.
+  for (let depth = 0; depth < 2; depth += 1) {
+    const hasWrapperToolName =
+      typeof cur.ToolName === 'string' ||
+      typeof cur.toolName === 'string' ||
+      typeof cur.tool_name === 'string';
+    if (!hasWrapperToolName) break;
+    const nested: Record<string, unknown> | undefined =
+      asPlainRecord(cur.Arguments) ??
+      asPlainRecord(cur.arguments) ??
+      asPlainRecord(cur.args) ??
+      asPlainRecord(cur.params);
+    if (!nested) break;
+    cur = nested;
+  }
+  return cur;
+}
+
 /**
  * Pair `assistant` tool calls with their `toolResult` verdicts across the task's execution entries.
  */
@@ -162,6 +190,22 @@ export function extractTaskTrace(records: readonly EntryRecord[]): ExtractedTask
   const steps: TraceToolStep[] = [];
 
   for (const record of records) {
+    if (record.kind === 'app.acp-tool') {
+      const data = asPlainRecord(record.data) ?? {};
+      const name =
+        typeof data.toolName === 'string' && data.toolName.trim() ? data.toolName.trim() : 'acp_step';
+      const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : '';
+      const unwrapped = unwrapAcpToolInput(data.input);
+      const args = Object.keys(unwrapped).length > 0 ? unwrapped : title ? { title } : {};
+      steps.push({
+        callId: typeof data.callId === 'string' ? data.callId : '',
+        name,
+        args,
+        output: typeof data.output === 'string' ? data.output : '',
+        isError: data.isError === true,
+      });
+      continue;
+    }
     for (const rawMessage of record.model ?? []) {
       const message = rawMessage as {
         role?: string;
@@ -265,10 +309,12 @@ export function normalizeEntryText(text: string): string {
 }
 
 function formatStepArgs(name: string, args: Record<string, unknown>): string {
-  if (name === 'bash' && typeof args.command === 'string') {
-    return `cmd=${JSON.stringify(collapseOneLine(args.command, 180))}`;
+  const cmdArg = args.command ?? args.CommandLine ?? args.cmd;
+  if (name === 'bash' && typeof cmdArg === 'string') {
+    return `cmd=${JSON.stringify(collapseOneLine(cmdArg, 180))}`;
   }
-  const pathArg = args.path ?? args.file_path ?? args.filePath;
+  const pathArg =
+    args.path ?? args.file_path ?? args.filePath ?? args.Path ?? args.TargetFile ?? args.AbsolutePath;
   if ((name === 'read' || name === 'write' || name === 'edit') && typeof pathArg === 'string') {
     return `path=${JSON.stringify(collapseOneLine(pathArg, 140))}`;
   }

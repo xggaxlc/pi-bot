@@ -64,8 +64,20 @@ export interface DmDistillInput {
 type DmWindowEntry = { role: 'user' | 'assistant'; text: string };
 
 /** One user/assistant turn of the window, as the model sees it. Tool noise and bookkeeping are dropped. */
-function dmEntryOf(record: EntryRecord): DmWindowEntry | undefined {
+export function dmEntryOf(record: EntryRecord): DmWindowEntry | undefined {
   if (record.kind === 'pi.compaction' || record.kind === 'pi.reset') return undefined;
+  if (record.kind === 'app.chat' && (!record.model || record.model.length === 0)) {
+    const data = (record.data ?? {}) as { author?: unknown; text?: unknown };
+    if (data.author !== 'user') return undefined;
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    return text ? { role: 'user', text } : undefined;
+  }
+  if (record.kind === 'app.acp-reply') {
+    const data = (record.data ?? {}) as { text?: unknown; error?: unknown };
+    if (typeof data.error === 'string' && data.error.trim()) return undefined;
+    const text = typeof data.text === 'string' ? data.text.trim() : '';
+    return text ? { role: 'assistant', text } : undefined;
+  }
   const message = record.model?.[0] as { role?: string; content?: unknown } | undefined;
   if (!message || (message.role !== 'user' && message.role !== 'assistant')) return undefined;
   const text = extractPlainText(message.content).trim();

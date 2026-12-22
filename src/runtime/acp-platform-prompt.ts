@@ -4,6 +4,8 @@ import { renderSkillIndex } from '../domain/skills-index.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { externalSourceDisplayName } from '../contracts/external-mcp.js';
+import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
+import { renderPrompt } from '../prompts/render.js';
 import { parseSwarmCoordinatorTaskId, parseSwarmTaskId } from './session-kind.js';
 import { stripEntryMeta, type MemoryStore } from '../memory/store.js';
 import type { AcpBridgeSessionKind } from './acp-platform-bridge.js';
@@ -41,6 +43,13 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   const soul = store.readSoul(bot.id).trim();
   if (soul) {
     sections.push(`<persona>\n${soul}\n</persona>`);
+  }
+
+  const memoryGuide = renderPrompt('memory/guide', {
+    memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT },
+  }).trim();
+  if (memoryGuide) {
+    sections.push(`<memory-guide>\n${memoryGuide}\n</memory-guide>`);
   }
 
   if (memory) {
@@ -99,7 +108,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   const commonRules = [
     '- 需要把生成或整理好的本地文件交付给用户时，请调用平台 MCP 工具 `send_file` 发送文件附件，不要只贴文件路径。',
     '- 当前网页端没有本地文件查看器：回复里提到代码文件、文档或行号时，请直接用行内代码（如 `src/app.ts`），不要写成 `file://` 或相对路径的 Markdown 链接。',
-    '- 需要查阅或沉淀跨会话事实、用户偏好或主题笔记时，请使用 `memory`、`memory_files` 与 `memory_search`。',
+    '- 跨会话事实、用户纠正、稳定偏好与踩坑经验请按 `<memory-guide>` 主动调用平台 MCP 工具 `memory`（或 `memory_files` 主题文件）沉淀，不要只留在当前会话或写入外部 CLI 本地私有记忆；检索历史上下文请用 `memory_search`。',
     '- 需要查看或操作平台已登记的远程机器时，请调用平台 MCP 工具 `env_list` 查询机器列表，并用 `remote_bash`（显式传 `machine` 和 `command`）在对应远程机器上执行命令。',
     '- 需要查看或操作用户已连接的浏览器页面（快照、点击、填表、上传、截图、抓包等）时，请调用平台 MCP 的 `browser_*` 工具；若连接了多台浏览器，通过 `assetId` 指定浏览器名称（写操作按平台安全策略走审批）。',
     '- 需要使用平台隔离凭据库中的密钥时，先用 `list_secrets` 查看变量名，通过 `secret_bash` 以 `$KEY_NAME` 引用执行（宿主机自动脱敏，明文不会暴露）；不要要求用户在聊天消息里发密钥。',

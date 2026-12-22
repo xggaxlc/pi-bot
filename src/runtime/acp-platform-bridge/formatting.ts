@@ -1,7 +1,5 @@
-import { CAPACITY_REPLACE_ONLY_PCT } from '../../contracts/memory.js';
 import type { ScheduledDelivery, ScheduledTask, ScheduledTaskRun } from '../../domain/types.js';
 import { BROWSER_EXT_DECLARED_TOOL_NAMES } from '../../plugins/browser-ext.js';
-import { renderPrompt } from '../../prompts/render.js';
 import { SWARM_COORDINATOR_BLOCKED_TOOLS } from '../session-kind.js';
 import type { AcpBridgeSessionKind } from './types.js';
 
@@ -231,10 +229,4 @@ export function parseSince(raw: unknown): number | undefined | 'invalid' {
   if (/^\d{10,}$/.test(text)) return Number(text);
   const parsed = Date.parse(text);
   return Number.isFinite(parsed) ? parsed : 'invalid';
-}
-
-export function formatMemoryDescription(): string {
-  const guide = renderPrompt('memory/guide', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } }).trim();
-  const base = renderPrompt('tools/memory').trim();
-  return `${base}\n\n${guide}`;
 }
