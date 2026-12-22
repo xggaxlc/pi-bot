@@ -208,8 +208,18 @@ export function listWebhookEvents(
 }
 
 export function listBotsWithPendingWebhooks(db: DatabaseSync): string[] {
-  const rows = cachedPrepare(db, "SELECT DISTINCT bot_id FROM webhook_events WHERE status IN ('processing', 'pending')")
-    .all() as Array<{ bot_id?: string }>;
+  const rows = cachedPrepare(
+    db,
+    `SELECT DISTINCT w.bot_id FROM webhook_events w
+     WHERE w.status = 'pending'
+        OR (
+          w.status = 'processing'
+          AND NOT EXISTS (
+            SELECT 1 FROM acp_pending_wakes p
+            WHERE p.source_kind = 'webhook_batch' AND p.source_id = w.batch_id
+          )
+        )`,
+  ).all() as Array<{ bot_id?: string }>;
   return rows.map((row) => String(row.bot_id ?? '')).filter(Boolean);
 }
 
@@ -226,8 +236,16 @@ export function claimWebhookBatch(
 ): { batchId: string; events: WebhookEventRecord[] } | undefined {
   db.exec('BEGIN IMMEDIATE');
   try {
-    const existingProcessing = cachedPrepare(db, "SELECT * FROM webhook_events WHERE bot_id = ? AND status = 'processing' ORDER BY created_at ASC, rowid ASC")
-      .all(botId) as Record<string, unknown>[];
+    const existingProcessing = cachedPrepare(
+      db,
+      `SELECT w.* FROM webhook_events w
+       WHERE w.bot_id = ? AND w.status = 'processing'
+         AND NOT EXISTS (
+           SELECT 1 FROM acp_pending_wakes p
+           WHERE p.source_kind = 'webhook_batch' AND p.source_id = w.batch_id
+         )
+       ORDER BY w.created_at ASC, w.rowid ASC`,
+    ).all(botId) as Record<string, unknown>[];
     if (existingProcessing.length > 0) {
       const batchId = String(existingProcessing[0]!.batch_id || newBatchId);
       const batchRows = existingProcessing.filter((row) => String(row.batch_id || newBatchId) === batchId);

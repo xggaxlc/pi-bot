@@ -167,6 +167,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     ),
   });
   let secretRequests!: SecretRequests;
+  let followUps!: FollowUpService;
   const live = createLiveView({
     store: host.store,
     models: host.models,
@@ -323,6 +324,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       syncWorkSessionMeta(conversationId, { contextTokens }),
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
     onAcpTurnUsage: (report) => recordAcpTurnUsage({ db: host.db }, report),
+    onFollowUpChanged: (botId, conversationId) => followUps?.notifyChanged(botId, conversationId),
+    subscribe: host.subscribe,
+    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     activeSwarmDmNote: (conversationId) => swarms?.activeDmAntiSplitBrainNote(conversationId) ?? '',
   });
   activityFeed = new ActivityFeed({
@@ -359,7 +363,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     submitPriorityInput: host.submitPriorityInput,
     deliverAcpSecretAnswer: (input) => conversations.deliverAcpSecretAnswer(input),
   });
-  const followUps = new FollowUpService({
+  followUps = new FollowUpService({
     db: host.db,
     store: host.store,
     harness: host.harness,

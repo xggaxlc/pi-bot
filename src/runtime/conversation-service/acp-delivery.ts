@@ -1,6 +1,41 @@
-import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
+import type { AcpPendingWakeHooks, AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
+import type { ConversationServiceDeps } from './types.js';
 import type { ConversationServiceInternal } from './internal.js';
+
+function readEntryString(data: unknown, key: string): string | undefined {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const val = (data as Record<string, unknown>)[key];
+  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
+
+export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPendingWakeHooks {
+  return {
+    persist: (input) => {
+      deps.db.insertAcpPendingWake(input);
+    },
+    listPending: () => deps.db.listAcpPendingWakes(),
+    complete: (input) => {
+      const changed = deps.db.completeAcpPendingWake(input);
+      if (changed && input.sourceKind === 'followup') {
+        deps.onFollowUpChanged?.(input.botId, input.conversationId);
+      }
+    },
+    failOrCancel: (input) => {
+      const changed = deps.db.settleCancelledOrFailedAcpPendingWake(input);
+      if (changed && input.sourceKind === 'followup') {
+        deps.onFollowUpChanged?.(input.botId, input.conversationId);
+      }
+    },
+    recordError: (conversationId, requestId, error) => {
+      deps.db.recordAcpPendingWakeError(conversationId, requestId, error);
+    },
+    isSourceStillActionable: (record) =>
+      deps.db.isAcpPendingWakeSourceActionable(record.sourceKind, record.sourceId),
+    ...(deps.subscribe ? { subscribe: (conversationId: string) => { deps.subscribe?.(conversationId); } } : {}),
+    ...(deps.refreshBeforeDispatch ? { refreshBeforeDispatch: deps.refreshBeforeDispatch } : {}),
+  };
+}
 
 export function deliverAcpWorkAnswer(
   this: ConversationServiceInternal,
@@ -20,7 +55,7 @@ export function deliverAcpReceipt(this: ConversationServiceInternal, input: Omit
 export async function deliverAcpTaskMessage(
   this: ConversationServiceInternal,
   input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-): Promise<'steered' | 'queued' | 'interrupted'> {
+): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
   const res = await this.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
   return res.delivery;
 }
@@ -28,7 +63,7 @@ export async function deliverAcpTaskMessage(
 export async function deliverAcpSubagentMessage(
   this: ConversationServiceInternal,
   input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-): Promise<'steered' | 'queued' | 'interrupted'> {
+): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
   const res = await this.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
   return res.delivery;
 }
@@ -37,24 +72,71 @@ export function deliverAcpRoutineWake(this: ConversationServiceInternal, input: 
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
-export function deliverAcpSecretAnswer(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+export async function deliverAcpSecretAnswer(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
+  const sourceId = readEntryString(input.deferredEntry?.data, 'requestId');
+  if (sourceId && input.deferredEntry?.requestId) {
+    await this.acpDirect.enqueuePersistedWake({
+      ...input,
+      mode: 'followUp',
+      origin: 'system',
+      sessionKind: 'dm',
+      sourceKind: 'secret_answer',
+      sourceId,
+    });
+    return;
+  }
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
-export function deliverAcpWebhookBatch(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+export async function deliverAcpWebhookBatch(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
+  const sourceId = readEntryString(input.deferredEntry?.data, 'batchId');
+  if (sourceId && input.deferredEntry?.requestId) {
+    await this.acpDirect.enqueuePersistedWake({
+      ...input,
+      mode: 'followUp',
+      origin: 'system',
+      sessionKind: 'dm',
+      sourceKind: 'webhook_batch',
+      sourceId,
+    });
+    return;
+  }
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
-export function deliverAcpFollowUpWake(
+export async function deliverAcpFollowUpWake(
   this: ConversationServiceInternal,
   input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
-): void {
+): Promise<void> {
+  const sourceId = readEntryString(input.deferredEntry?.data, 'followUpId');
+  if (sourceId && input.deferredEntry?.requestId) {
+    await this.acpDirect.enqueuePersistedWake({
+      ...input,
+      mode: 'followUp',
+      origin: 'system',
+      sessionKind: input.sessionKind ?? 'dm',
+      sourceKind: 'followup',
+      sourceId,
+    });
+    return;
+  }
   this.acpDirect.enqueueSystemInput({
     ...input,
     mode: 'followUp',
     origin: 'system',
     sessionKind: input.sessionKind ?? 'dm',
   });
+}
+
+export async function recoverAcpPendingWakes(
+  this: ConversationServiceInternal,
+): Promise<{ recovered: number; deduped: number; settled: number; failed: number }> {
+  return await this.acpDirect.recoverPendingWakes();
+}
+
+export async function stopAcpForShutdown(this: ConversationServiceInternal): Promise<void> {
+  await this.acpDirect.abortAll();
+  this.acpDirect.dispose();
 }
 
 export async function runAcpWorkerTurn(this: ConversationServiceInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {

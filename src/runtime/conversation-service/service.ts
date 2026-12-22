@@ -75,8 +75,11 @@ import {
   deliverAcpSubagentMessage as deliverAcpSubagentMessageImpl,
   deliverAcpRoutineWake as deliverAcpRoutineWakeImpl,
   deliverAcpSecretAnswer as deliverAcpSecretAnswerImpl,
+  createAcpPendingWakeHooks,
   deliverAcpWebhookBatch as deliverAcpWebhookBatchImpl,
   deliverAcpFollowUpWake as deliverAcpFollowUpWakeImpl,
+  recoverAcpPendingWakes as recoverAcpPendingWakesImpl,
+  stopAcpForShutdown as stopAcpForShutdownImpl,
   runAcpWorkerTurn as runAcpWorkerTurnImpl,
   abortAcpIfActive as abortAcpIfActiveImpl,
   hasActiveAcpRun as hasActiveAcpRunImpl,
@@ -150,6 +153,7 @@ export class ConversationService {
       services: deps.services,
       onConversationContextTokens: deps.onConversationContextTokens,
       onAcpTurnUsage: deps.onAcpTurnUsage,
+      pendingWakes: createAcpPendingWakeHooks(deps),
       onLiveUpdate: (cid, botId, live) => {
         this.deps.onLiveRunningChange?.(cid, botId, live.running, false);
         const sub = this.deps.subscriptions.get(cid);
@@ -357,11 +361,11 @@ export class ConversationService {
     return deliverAcpReceiptImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  async deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): Promise<'steered' | 'queued' | 'interrupted'> {
+  async deliverAcpTaskMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
     return await deliverAcpTaskMessageImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  async deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): Promise<'steered' | 'queued' | 'interrupted'> {
+  async deliverAcpSubagentMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' }): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
     return await deliverAcpSubagentMessageImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
@@ -369,18 +373,26 @@ export class ConversationService {
     return deliverAcpRoutineWakeImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
-    return deliverAcpSecretAnswerImpl.call(this as unknown as ConversationServiceInternal, input);
+  async deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
+    return await deliverAcpSecretAnswerImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
-    return deliverAcpWebhookBatchImpl.call(this as unknown as ConversationServiceInternal, input);
+  async deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
+    return await deliverAcpWebhookBatchImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  deliverAcpFollowUpWake(
+  async deliverAcpFollowUpWake(
     input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
-  ): void {
-    return deliverAcpFollowUpWakeImpl.call(this as unknown as ConversationServiceInternal, input);
+  ): Promise<void> {
+    return await deliverAcpFollowUpWakeImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  async recoverAcpPendingWakes(): Promise<{ recovered: number; deduped: number; settled: number; failed: number }> {
+    return await recoverAcpPendingWakesImpl.call(this as unknown as ConversationServiceInternal);
+  }
+
+  async stopAcpForShutdown(): Promise<void> {
+    await stopAcpForShutdownImpl.call(this as unknown as ConversationServiceInternal);
   }
 
   async runAcpWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {

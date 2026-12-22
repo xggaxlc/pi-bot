@@ -1,5 +1,5 @@
 {
-  "version": 20,
+  "version": 21,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -20,9 +20,137 @@
     "17": "4cb43d98a755adfc07f48799cb999ad9c8c8319d1828a5a03998cf1d7f0d3ce2",
     "18": "895c487e38324edcff996a118d32a8a14d33ca792b31be2889db4242cbb9e21f",
     "19": "ad447fb8be490f5a3a0fff473b6645d91aa884e815209574b86148916f2569a4",
-    "20": "b2e3cab6d517d04c54e9f758be82fca293abfbf75dfcf0ccbd4d7e3a6749aaf0"
+    "20": "b2e3cab6d517d04c54e9f758be82fca293abfbf75dfcf0ccbd4d7e3a6749aaf0",
+    "21": "d51a0783dd9e20f18034dd36ad0c5c7abe136d7eeabfff780867448e369ca362"
   },
   "shape": [
+    {
+      "name": "acp_pending_wakes",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "conversation_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "display_text",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "entry_data_json",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "entry_kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "id",
+          "type": "INTEGER",
+          "notnull": 0,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "last_error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "model_prompt",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "session_kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "source_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "source_kind",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_acp_pending_wakes_bot",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_acp_pending_wakes_order",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "created_at",
+            "id"
+          ],
+          "where": null
+        },
+        {
+          "name": "idx_acp_pending_wakes_source",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "source_kind",
+            "source_id"
+          ],
+          "where": null
+        }
+      ]
+    },
     {
       "name": "acp_usage_cursor",
       "columns": [

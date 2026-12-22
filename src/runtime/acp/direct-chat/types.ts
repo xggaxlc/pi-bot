@@ -29,8 +29,30 @@ export interface AcpTurnUsageReport {
   tokenUsageSource?: AcpTokenUsageSource;
   stopReason?: string;
 }
+import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from '../../../db/acp-pending-wakes.js';
 import type { PluginServices } from '../../services.js';
 import type { TrackedDirectTool } from '../stream-projector.js';
+
+export type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput };
+
+export interface AcpPendingWakeRef {
+  conversationId: string;
+  requestId: string;
+  sourceKind: AcpWakeSourceKind;
+  sourceId: string;
+  botId: string;
+}
+
+export interface AcpPendingWakeHooks {
+  persist(input: InsertAcpPendingWakeInput): void;
+  listPending(): AcpPendingWakeRecord[];
+  complete(input: AcpPendingWakeRef & { at: number }): void;
+  failOrCancel(input: AcpPendingWakeRef & { reason: string; at: number; disposition: 'cancel' | 'fail' }): void;
+  recordError(conversationId: string, requestId: string, error: string): void;
+  isSourceStillActionable(record: AcpPendingWakeRecord): boolean;
+  subscribe?(conversationId: string): void;
+  refreshBeforeDispatch?(conversationId: string): Promise<void>;
+}
 
 export interface AcpSavedAttachment {
   name: string;
@@ -81,6 +103,7 @@ export interface PendingDirectMessage {
   origin: 'user' | 'bot' | 'system';
   fromBotId?: string;
   deferredEntry?: AcpDeferredEntry;
+  persistedWake?: AcpPendingWakeRef;
   reply?: MessageReply;
   savedAttachments?: AcpSavedAttachment[];
   attachments?: ThreadAttachment[];
@@ -126,6 +149,8 @@ export interface ActiveDirectConversation {
   clearQueueRequested?: boolean;
   /** 单调递增的清队列代次：abort(clearQueue)/reset/abortAll/stopRun 时 +1，防止新一轮清零 clearQueueRequested 后迟到的旧 steer 把条目插回队列。 */
   clearEpoch: number;
+  /** 为 true 时 drainLoop 退出或写 entry 前会清掉待执行唤醒记录；abortAll 显式设为 false 以保留重启恢复。 */
+  discardPersistedOnExit?: boolean;
   /**
    * 最近一次会话活动的时刻（ms）：每条 item 开始执行、每次 ACP 流事件（text / thinking / usage / tool_call /
    * tool_call_update）都会刷新。调度看门狗据此把「墙钟超时」换成「空闲超时」：有活动就续期。
@@ -159,6 +184,8 @@ export interface AcpDirectChatRunnerDeps {
   onLiveUpdate: (conversationId: string, botId: string, live: LiveStateView) => void;
   onConversationContextTokens?: (conversationId: string, contextTokens: number) => void;
   onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
+  pendingWakes?: AcpPendingWakeHooks;
+  pendingWakeRetry?: { maxRetries?: number; baseDelayMs?: number };
 }
 
 export interface AcpDirectSendInput {
@@ -187,6 +214,11 @@ export interface AcpSystemInput {
   fromBotId?: string;
   sessionKind?: AcpBridgeSessionKind;
   deferredEntry?: AcpDeferredEntry;
+}
+
+export interface AcpPersistedWakeInput extends AcpSystemInput {
+  sourceKind: AcpWakeSourceKind;
+  sourceId: string;
 }
 
 export interface AcpWorkerTurnInput {

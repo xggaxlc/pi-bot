@@ -134,6 +134,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_MODELS_PATH = modelsPath;
 
 const { platform } = await import('../src/server.js');
+const { steerSubagentRun } = await import('../src/runtime/work-subagent.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { AppThread } = await import('../src/domain/docs.js');
 
@@ -851,3 +852,43 @@ test('platform.messageSubagent：所属工单已终态时拒绝追加指示', as
   assert.match(refused.message, /所属任务已经结束/);
 });
 
+
+test('steerSubagentRun: ACP deliver 返回 cancelled 时返回 ok:false（user 与 bot 两种口径）', async () => {
+  const alpha = bot('CANCEL-ALPHA');
+  const fakeConversation = { submit: async () => { throw new Error('should not submit'); } } as never;
+  const userRes = await steerSubagentRun({
+    runId: 'sa-cancel-user',
+    conversation: fakeConversation,
+    botId: alpha.id,
+    text: '用户追加被取消',
+    mode: 'steer',
+    source: 'user',
+    acp: {
+      conversationId: 'c-sa-cancel',
+      bot: alpha,
+      hasActiveRun: () => true,
+      deliver: async () => 'cancelled',
+    },
+  });
+  assert.equal(userRes.ok, false);
+  assert.equal(userRes.runId, 'sa-cancel-user');
+  assert.match(userRes.message, /这次追加已取消/);
+
+  const botRes = await steerSubagentRun({
+    runId: 'sa-cancel-bot',
+    conversation: fakeConversation,
+    botId: alpha.id,
+    text: 'Bot 插话被取消',
+    mode: 'steer',
+    source: 'bot',
+    acp: {
+      conversationId: 'c-sa-cancel',
+      bot: alpha,
+      hasActiveRun: () => true,
+      deliver: async () => 'cancelled',
+    },
+  });
+  assert.equal(botRes.ok, false);
+  assert.equal(botRes.runId, 'sa-cancel-bot');
+  assert.match(botRes.message, /这次插话已取消/);
+});

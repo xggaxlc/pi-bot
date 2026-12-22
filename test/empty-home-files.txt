@@ -10,6 +10,7 @@ test/acp-agy-compat.test.ts
 test/acp-codebuddy.test.ts
 test/acp-cwd-boundary.test.ts
 test/acp-first-class.test.ts
+test/acp-pending-wakes.test.ts
 test/acp-permission-approval.test.ts
 test/acp-platform-browser.test.ts
 test/acp-platform-security.test.ts

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../util/db.js';
 import type { SecretRequestRecord, SecretRequestStatus } from '../contracts/secrets.js';
+import { insertAcpPendingWake, type InsertAcpPendingWakeInput } from './acp-pending-wakes.js';
 
 export function toSecretRequest(row: Record<string, unknown>): SecretRequestRecord {
   const resolvedAt =
@@ -79,6 +80,7 @@ export function resolveSecretRequest(
   id: string,
   status: 'provided' | 'declined',
   resolvedAt: number,
+  pendingWake?: InsertAcpPendingWakeInput,
 ): ResolveSecretRequestResult {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -105,6 +107,9 @@ export function resolveSecretRequest(
       db.exec('ROLLBACK');
       return latest ? { kind: 'conflict', record: toSecretRequest(latest) } : { kind: 'not_found' };
     }
+    if (pendingWake) {
+      insertAcpPendingWake(db, pendingWake);
+    }
     db.exec('COMMIT');
     return {
       kind: 'resolved',
@@ -121,7 +126,19 @@ export function resolveSecretRequest(
 }
 
 export function revertSecretRequestPending(db: DatabaseSync, id: string): void {
-  cachedPrepare(db, "UPDATE secret_requests SET status = 'pending', resolved_at = NULL WHERE id = ?").run(id);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    cachedPrepare(db, "UPDATE secret_requests SET status = 'pending', resolved_at = NULL WHERE id = ?").run(id);
+    cachedPrepare(db, "DELETE FROM acp_pending_wakes WHERE source_kind = 'secret_answer' AND source_id = ?").run(id);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore rollback error
+    }
+    throw error;
+  }
 }
 
 export function deleteSecretRequestsForBot(db: DatabaseSync, botId: string, createdBefore?: number): number {

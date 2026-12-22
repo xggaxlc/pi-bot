@@ -120,6 +120,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   await p.collab.reconcileSubagentRuns();
   await p.scheduler.reconcileScheduledTasks();
   await p.followUps.reconcileFollowUps();
+  await p.conversations.recoverAcpPendingWakes();
   await p.swarms.reconcileOnBoot();
   await p.backgroundJobs.deliverBootInterruptions();
   await p.applyRetention();
@@ -161,6 +162,7 @@ export async function stopPlatform(platform: Platform): Promise<void> {
   await p.webhooks.stop();
   p.workRuntime.stopClocks();
   p.uploads.stop();
+  await p.conversations.stopAcpForShutdown();
   p.conversations.stopCommitObserver();
   for (const subscription of p.subscriptions.values()) subscription.stop();
   p.subscriptions.clear();

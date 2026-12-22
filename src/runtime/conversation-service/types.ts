@@ -89,4 +89,8 @@ export interface ConversationServiceDeps {
   ) => void;
   /** Called when an external ACP turn completes (DM, assignment, subagent, or routine). */
   onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
+  /** Called when persisted ACP wake settlement updates a follow-up row's status. */
+  onFollowUpChanged?: (botId: string, conversationId: string) => void;
+  subscribe?: (conversationId: string) => () => void;
+  refreshBeforeDispatch?: (conversationId: string) => Promise<void>;
 }

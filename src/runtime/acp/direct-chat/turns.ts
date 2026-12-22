@@ -75,8 +75,7 @@ export async function sendMessage(
       images: input.images,
     };
 
-    // P0：会话种类不能写死 `dm`——用户在工单 / 分身 / 定时执行会话里插一句话，那条路径以前会把 ACP 工具的
-    // DM 全集（派单、开分身、改定时任务）重新发给模型。按会话文档反查，读不到才退回 `dm`。
+    // 按会话文档反查会话种类，读不到才退回 `dm`。
     let sessionKind: AcpBridgeSessionKind = 'dm';
     let taskId: string | undefined;
     try {
@@ -88,10 +87,8 @@ export async function sendMessage(
     }
 
     if (input.mode === 'steer') {
-      const existing = this.runs.get(conversationId);
-      if (existing && (await this.trySteerActiveTurn(conversationId, existing, item))) {
-        return { conversationId, submissionId, interruptedTasks: 0 };
-      }
+      const outcome = await this.trySteerDirectInput(conversationId, item);
+      if (outcome !== 'fallback') return { conversationId, submissionId, interruptedTasks: 0 };
     }
     this.enqueueTurn(conversation, conversationId, bot, item, input.mode, sessionKind, taskId);
     return { conversationId, submissionId, interruptedTasks: 0 };
@@ -122,7 +119,7 @@ export function enqueueSystemInput(this: AcpDirectChatRunnerInternal, input: Acp
 export async function deliverSystemInput(
     this: AcpDirectChatRunnerInternal,
     input: AcpSystemInput,
-  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' }> {
+  ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' | 'cancelled' }> {
     const submissionId = `acp-${crypto.randomUUID()}`;
     const item: PendingDirectMessage = {
       id: submissionId,
@@ -134,9 +131,9 @@ export async function deliverSystemInput(
       ...(input.deferredEntry ? { deferredEntry: input.deferredEntry } : {}),
     };
     if (input.mode === 'steer') {
-      const existing = this.runs.get(input.conversationId);
-      if (existing && (await this.trySteerActiveTurn(input.conversationId, existing, item))) {
-        return { conversationId: input.conversationId, submissionId, delivery: 'steered' };
+      const outcome = await this.trySteerDirectInput(input.conversationId, item);
+      if (outcome !== 'fallback') {
+        return { conversationId: input.conversationId, submissionId, delivery: outcome };
       }
     }
     const hadActive = this.runs.has(input.conversationId);
@@ -208,7 +205,8 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       // 清空队列里其余的消息并逐条结算 cancelled（并发等待的 worker 不会挂住），再中止当前回合。
       active.clearQueueRequested = true;
       active.clearEpoch += 1;
-      dropQueuedItemsAsCancelled(active);
+      active.discardPersistedOnExit = true;
+      dropQueuedItemsAsCancelled(active, (dropped) => this.discardPersistedWake(dropped, '回合中止，排队唤醒已取消')); this.discardPendingWakeRetriesForConversation(input.conversationId, '回合中止，排队唤醒已取消');
       active.cancelRequested = true;
       active.currentAbort?.abort();
     };
@@ -357,6 +355,7 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         run.currentItem = nextItem;
         run.cancelRequested = false;
         run.clearQueueRequested = false;
+        run.discardPersistedOnExit = false;
         run.lastActivityAt = Date.now();
         run.partial = '';
         run.partialThinking = '';
@@ -369,11 +368,16 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
 
         let itemResult: DirectTurnResult;
         try {
-          await this.writeDeferredEntry(run, nextItem);
-          if (run.cancelRequested || abortController.signal.aborted) {
-            itemResult = await this.recordCancelledNote(run);
+          if (nextItem.persistedWake && !this.isPersistedWakeActionable(nextItem.persistedWake)) {
+            this.discardPersistedWake(nextItem, '来源记录已取消或结束');
+            itemResult = { ok: false, text: '', cancelled: true };
           } else {
-            itemResult = await this.executeOneTurn(conversationId, run, nextItem, abortController);
+            await this.writeDeferredEntry(run, nextItem);
+            if (run.cancelRequested || abortController.signal.aborted) {
+              itemResult = await this.recordCancelledNote(run);
+            } else {
+              itemResult = await this.executeOneTurn(conversationId, run, nextItem, abortController);
+            }
           }
         } catch (error) {
           log.warn(`ACP direct turn error for ${conversationId}:`, error);
@@ -412,8 +416,7 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         run.currentItem = undefined;
         run.currentAbort = undefined;
       }
-      // 循环结束时（reset / 中止 / 异常）队列里剩下的消息不会有人跑：逐条结算 cancelled，避免并发等待方挂住。
-      dropQueuedItemsAsCancelled(run);
+      dropQueuedItemsAsCancelled(run, run.discardPersistedOnExit ? (dropped) => this.discardPersistedWake(dropped, '排队唤醒已取消') : undefined);
       // 任务 / 分身 / 定时执行会话的一轮：整条队列跑完才结算（旧语义），以最后一条的结果收尾。
       if (run.roundSettlements.length > 0) {
         const settlements = run.roundSettlements.splice(0, run.roundSettlements.length);
@@ -433,6 +436,7 @@ export async function writeDeferredEntry(
     this: AcpDirectChatRunnerInternal,
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
+    retryOnFailure = true,
   ): Promise<void> {
     if (!item.deferredEntry) return;
     const raw = item.deferredEntry.data;
@@ -440,14 +444,14 @@ export async function writeDeferredEntry(
       raw && typeof raw === 'object' && !Array.isArray(raw)
         ? ({ ...(raw as Record<string, JsonValue>), at: Date.now() } as JsonValue)
         : raw;
-    await run.conversation.submit(
-      {
-        type: 'write',
-        ...(item.deferredEntry.requestId ? { requestId: item.deferredEntry.requestId } : {}),
-        entry: { kind: item.deferredEntry.kind, data },
-      },
-      ctx,
-    );
+    if (item.persistedWake && run.discardPersistedOnExit) { this.discardPersistedWake(item, '会话已重置，排队唤醒已取消'); return; }
+    try {
+      await run.conversation.submit({ type: 'write', ...(item.deferredEntry.requestId ? { requestId: item.deferredEntry.requestId } : {}), entry: { kind: item.deferredEntry.kind, data } }, ctx);
+      if (item.persistedWake) this.completePersistedWake(item.persistedWake);
+    } catch (error) {
+      if (item.persistedWake) this.handlePersistedWakeWriteError(run, item, error, retryOnFailure);
+      throw error;
+    }
   }
 
 export async function recordCancelledNote(
@@ -476,18 +480,14 @@ export async function executeOneTurn(
     abortController: AbortController,
   ): Promise<DirectTurnResult> {
     const storedBot = this.deps.store.getBot(run.botId);
-    // 每一轮都按会话文档重新定身份：入队时记下的那个只是缓存（重启 / 系统投递可能过时），它决定了
-    // 这一轮能看到哪些工具。必须赶在构造 bot 副本（dropOwnerAcpPrefs）之前刷新：否则缓存还是 dm、
-    // 线程已经是 sw: 的成员会继承 owner 的 acpModel/acpThinkingLevel。
+    // 每轮在 dropOwnerAcpPrefs 前按会话文档刷新身份，避免过期缓存错放工具或继承 owner 配置。
     const session = await sessionKindOfThread(this.deps.harness, conversationId).catch((error) => {
       log.warn(`reading session kind of ${conversationId} failed; using the queued one:`, error);
       return { sessionKind: run.sessionKind, ...(run.taskId ? { taskId: run.taskId } : {}) };
     });
     run.sessionKind = session.sessionKind;
     const turnTaskId = session.taskId ?? run.taskId;
-    // 这一轮可以带一个 acpAgentId 覆写（Swarm ACP 成员传进来的 bot 副本）：平台侧 botId/记忆/会话归属
-    // 仍用 store 里的 Bot，只有外部智能体用覆写值。ACP 成员的模型/思考档由外部智能体自己决定，
-    // 不继承 owner Bot 的 acpModel/acpThinkingLevel（Swarm 成员会话一律不带，同 agent 也不带）。
+    // 外部智能体可用覆写值（Swarm 成员）；平台侧仍归属原 Bot，且不继承 owner 的 acpModel/acpThinkingLevel。
     const overrideAgentId = item.agentIdOverride?.trim() || undefined;
     const dropOwnerAcpPrefs =
       session.sessionKind === 'swarm' || (overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId);

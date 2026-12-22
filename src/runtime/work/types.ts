@@ -63,7 +63,7 @@ export interface WorkDeps {
     fromBotId: string;
     origin?: 'user' | 'bot';
     deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
-  }) => Promise<'steered' | 'queued' | 'interrupted' | void> | void;
+  }) => Promise<'steered' | 'queued' | 'interrupted' | 'cancelled' | void> | void;
   abortAcpConversation?: (conversationId: string) => Promise<void>;
   stopBackgroundJobsForConversation?: (conversationId: string, reason?: string) => Promise<StopAllBackgroundJob[]>;
   hasActiveAcpRun?: (conversationId: string) => boolean;
@@ -77,5 +77,5 @@ export interface WorkDeps {
     fromBotId: string;
     origin?: 'user' | 'bot';
     deferredEntry?: { kind: string; data: JsonValue; requestId?: string };
-  }) => Promise<'steered' | 'queued' | 'interrupted' | void> | void;
+  }) => Promise<'steered' | 'queued' | 'interrupted' | 'cancelled' | void> | void;
 }

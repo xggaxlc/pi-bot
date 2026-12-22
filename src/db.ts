@@ -29,6 +29,8 @@ import type { InsertFollowUpInput } from './db/followups.js';
 import type { InsertWebhookEndpointInput, InsertWebhookEventInput, InsertWebhookEventResult } from './db/webhooks.js';
 import type { SecretRequestRecord } from './contracts/secrets.js';
 import type { InsertSecretRequestInput, ResolveSecretRequestResult } from './db/secret-requests.js';
+import * as acpPendingWakesRepo from './db/acp-pending-wakes.js';
+import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from './db/acp-pending-wakes.js';
 import { TERMINAL_APPROVALS, type ApprovalRequest, type ClaimApprovalResult } from './db/approvals.js';
 import { AUDIT_ROWS, type AuditEntry, type AuditInput, type SkillEventEntry, type SkillEventInput } from './db/audit.js';
 import type { AnswerWorkDecisionResult, ClosedByTextDecision, ClosedWorkDecision, InsertWorkDecisionInput, WorkDecisionAnswerInput } from './db/decisions.js';
@@ -219,7 +221,7 @@ export class BotDb {
   insertSecretRequest(input: InsertSecretRequestInput): SecretRequestRecord { return secretRequestsRepo.insertSecretRequest(this.db, input); }
   getSecretRequest(id: string): SecretRequestRecord | undefined { return secretRequestsRepo.getSecretRequest(this.db, id); }
   hasPendingSecretRequestOnConversation(conversationId: string, after = -1): boolean { return secretRequestsRepo.hasPendingSecretRequestOnConversation(this.db, conversationId, after); }
-  resolveSecretRequest(id: string, status: 'provided' | 'declined', resolvedAt: number): ResolveSecretRequestResult { return secretRequestsRepo.resolveSecretRequest(this.db, id, status, resolvedAt); }
+  resolveSecretRequest(id: string, status: 'provided' | 'declined', resolvedAt: number, pendingWake?: InsertAcpPendingWakeInput): ResolveSecretRequestResult { return secretRequestsRepo.resolveSecretRequest(this.db, id, status, resolvedAt, pendingWake); }
   revertSecretRequestPending(id: string): void { secretRequestsRepo.revertSecretRequestPending(this.db, id); }
   deleteSecretRequestsForBot(botId: string, createdBefore?: number): number { return secretRequestsRepo.deleteSecretRequestsForBot(this.db, botId, createdBefore); }
 
@@ -264,5 +266,14 @@ export class BotDb {
   markWebhookBatchFailed(batchId: string, error: string, processedAt: number): number { return webhooksRepo.markWebhookBatchFailed(this.db, batchId, error, processedAt); }
   markPendingWebhooksFailedForBot(botId: string, error: string, at: number): number { return webhooksRepo.markPendingWebhooksFailedForBot(this.db, botId, error, at); }
   deleteWebhooksForBot(botId: string, createdBefore?: number): number { return webhooksRepo.deleteWebhooksForBot(this.db, botId, createdBefore); }
+  insertAcpPendingWake(input: InsertAcpPendingWakeInput): boolean { return acpPendingWakesRepo.insertAcpPendingWake(this.db, input); }
+  listAcpPendingWakes(): AcpPendingWakeRecord[] { return acpPendingWakesRepo.listAcpPendingWakes(this.db); }
+  hasAcpPendingWake(sourceKind: AcpWakeSourceKind, sourceId: string): boolean { return acpPendingWakesRepo.hasAcpPendingWake(this.db, sourceKind, sourceId); }
+  deleteAcpPendingWakeBySource(sourceKind: AcpWakeSourceKind, sourceId: string): number { return acpPendingWakesRepo.deleteAcpPendingWakeBySource(this.db, sourceKind, sourceId); }
+  deleteAcpPendingWakesForBot(botId: string, createdBefore?: number): number { return acpPendingWakesRepo.deleteAcpPendingWakesForBot(this.db, botId, createdBefore); }
+  recordAcpPendingWakeError(conversationId: string, requestId: string, error: string): void { acpPendingWakesRepo.recordAcpPendingWakeError(this.db, conversationId, requestId, error); }
+  isAcpPendingWakeSourceActionable(sourceKind: AcpWakeSourceKind, sourceId: string): boolean { return acpPendingWakesRepo.isAcpPendingWakeSourceActionable(this.db, sourceKind, sourceId); }
+  completeAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; at: number }): boolean { return acpPendingWakesRepo.completeAcpPendingWake(this.db, input); }
+  settleCancelledOrFailedAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; reason: string; at: number; disposition: 'cancel' | 'fail' }): boolean { return acpPendingWakesRepo.settleCancelledOrFailedAcpPendingWake(this.db, input); }
   deleteSwarmsForBot(botId: string, createdBefore?: number): number { return swarmsRepo.deleteSwarmsForBot(this.db, botId, createdBefore); }
 }
