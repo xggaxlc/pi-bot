@@ -14,7 +14,7 @@ fs.mkdirSync(workspaceDir, { recursive: true });
 process.env.PI_BOT_DATA = dataDir;
 const customAcpPath = path.join(dataDir, 'acp.json');
 
-const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
+const { AcpClientError, AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
 
 const fixturePath = path.resolve(
@@ -431,5 +431,458 @@ test('E2E claude-agent-acp PromptResponse.usage sets tokenUsageSource to prompt_
     assert.equal(res.tokenUsage?.cachedReadTokens, 800);
   } finally {
     await manager.closeAll();
+  }
+});
+
+test('E2E steerQueueItem in-flight during abort(clearQueue:true) settles cancelled without re-queueing or executing', async () => {
+  const manager = new AcpClientManager();
+  manager.upsertAgent(
+    'steer-clear-abort',
+    {
+      name: 'Steer Clear Abort',
+      command: process.execPath,
+      args: [fixturePath, '--steering'],
+      cwd: workspaceDir,
+      permissionMode: 'auto_allow',
+    },
+    customAcpPath,
+  );
+  const bot = { id: 'bot-clear-abort', name: 'ClearAbortBot', acpAgentId: 'steer-clear-abort' };
+  const threadDoc: Record<string, unknown> = {};
+  const holdFile = path.join(testDir, 'hold-abort-clear');
+  const cid = 'c-steer-clear-abort';
+  let readySeen = false;
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    customAcpPath,
+    onLiveUpdate: (_cid, _botId, live) => {
+      if (live.partial?.includes('READY;')) readySeen = true;
+    },
+  });
+  const { conversation, entries } = fakeConversation();
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'SIGNAL_READY SLEEP_FOR_CANCEL',
+      displayText: 'sleep-clear-abort',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => readySeen && typeof threadDoc.acpSessionId === 'string', 'clear-abort turn1 ready');
+
+    const queuedTurn = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: `STEER_HOLD_FILE:${holdFile} clear-abort-payload`,
+      displayText: 'clear-abort-payload',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'queued item visible');
+    const queuedId = runner.getLiveState(cid)!.queue![0]!.id;
+
+    const steerPromise = runner.steerQueueItem(cid, queuedId);
+    await waitUntil(() => fs.existsSync(`${holdFile}.arrived`), 'steering request held in agent');
+
+    await runner.abort(cid, { clearQueue: true });
+    assert.equal(await steerPromise, false);
+    const turn1Outcome = await turn1;
+    assert.equal(turn1Outcome.status, 'cancelled');
+    assert.doesNotMatch(turn1Outcome.text, /steered=\[/, 'aborted turn must not record steered text');
+    const queuedOutcome = await queuedTurn;
+    assert.equal(queuedOutcome.status, 'cancelled');
+    await waitUntil(() => !runner.hasActiveRun(cid), 'clear-abort run exited');
+
+    fs.writeFileSync(`${holdFile}.release`, '1');
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(runner.hasActiveRun(cid), false);
+    const replies = entries
+      .filter((e) => e.kind === 'app.acp-reply')
+      .map((e) => String(e.data.text ?? ''));
+    assert.ok(!replies.some((t) => t.includes('clear-abort-payload')), 'cancelled steer item must not execute');
+    assert.ok(
+      !entries.some((e) => e.kind === 'app.chat' && String(e.data.text ?? '').includes('clear-abort-payload')),
+      'cancelled steer item must not write app.chat',
+    );
+  } finally {
+    fs.writeFileSync(`${holdFile}.release`, '1');
+    runner.dispose();
+    await manager.closeAll();
+  }
+});
+
+test('E2E steerQueueItem in-flight during resetSession settles cancelled without executing after reset', async () => {
+  const manager = new AcpClientManager();
+  manager.upsertAgent(
+    'steer-clear-reset',
+    {
+      name: 'Steer Clear Reset',
+      command: process.execPath,
+      args: [fixturePath, '--steering'],
+      cwd: workspaceDir,
+      permissionMode: 'auto_allow',
+    },
+    customAcpPath,
+  );
+  const bot = { id: 'bot-clear-reset', name: 'ClearResetBot', acpAgentId: 'steer-clear-reset' };
+  const threadDoc: Record<string, unknown> = {};
+  const holdFile = path.join(testDir, 'hold-reset');
+  const cid = 'c-steer-clear-reset';
+  let readySeen = false;
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    customAcpPath,
+    onLiveUpdate: (_cid, _botId, live) => {
+      if (live.partial?.includes('READY;')) readySeen = true;
+    },
+  });
+  const { conversation, entries } = fakeConversation();
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'SIGNAL_READY SLEEP_FOR_CANCEL',
+      displayText: 'sleep-reset',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => readySeen && typeof threadDoc.acpSessionId === 'string', 'reset turn1 ready');
+
+    const queuedTurn = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: `STEER_HOLD_FILE:${holdFile} reset-payload`,
+      displayText: 'reset-payload',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'reset queued item visible');
+    const queuedId = runner.getLiveState(cid)!.queue![0]!.id;
+
+    const steerPromise = runner.steerQueueItem(cid, queuedId);
+    await waitUntil(() => fs.existsSync(`${holdFile}.arrived`), 'reset steering request held in agent');
+
+    await runner.resetSession(cid, bot as never);
+    assert.equal(await steerPromise, false);
+    const turn1Outcome = await turn1;
+    assert.equal(turn1Outcome.status, 'cancelled');
+    assert.doesNotMatch(turn1Outcome.text, /steered=\[/, 'reset turn must not record steered text');
+    const queuedOutcome = await queuedTurn;
+    assert.equal(queuedOutcome.status, 'cancelled');
+    assert.equal(runner.hasActiveRun(cid), false);
+    assert.equal(threadDoc.acpSessionId, undefined);
+
+    fs.writeFileSync(`${holdFile}.release`, '1');
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(runner.hasActiveRun(cid), false);
+    const replies = entries
+      .filter((e) => e.kind === 'app.acp-reply')
+      .map((e) => String(e.data.text ?? ''));
+    assert.ok(!replies.some((t) => t.includes('reset-payload')), 'cancelled steer item must not execute after reset');
+    assert.ok(
+      !entries.some((e) => e.kind === 'app.chat' && String(e.data.text ?? '').includes('reset-payload')),
+      'cancelled steer item must not write app.chat after reset',
+    );
+  } finally {
+    fs.writeFileSync(`${holdFile}.release`, '1');
+    runner.dispose();
+    await manager.closeAll();
+  }
+});
+
+test('E2E regression: steerQueueItem failure without clearQueue restores item to queue and executes it', async () => {
+  const manager = new AcpClientManager();
+  manager.upsertAgent(
+    'steer-restore-ok',
+    {
+      name: 'Steer Restore OK',
+      command: process.execPath,
+      args: [fixturePath, '--steering'],
+      cwd: workspaceDir,
+      permissionMode: 'auto_allow',
+    },
+    customAcpPath,
+  );
+  const bot = { id: 'bot-restore-ok', name: 'RestoreBot', acpAgentId: 'steer-restore-ok' };
+  const threadDoc: Record<string, unknown> = {};
+  const holdFile = path.join(testDir, 'hold-restore');
+  const cid = 'c-steer-restore';
+  let readySeen = false;
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    customAcpPath,
+    onLiveUpdate: (_cid, _botId, live) => {
+      if (live.partial?.includes('READY;')) readySeen = true;
+    },
+  });
+  const { conversation } = fakeConversation();
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'SIGNAL_READY DELAY_MS:800 first-keep',
+      displayText: 'first-keep',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => readySeen && typeof threadDoc.acpSessionId === 'string', 'restore turn1 ready');
+
+    const queuedTurn = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: `STEER_HOLD_FILE:${holdFile} STEER_OUTCOME:promptRequired restore-payload`,
+      displayText: 'restore-payload',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'restore queued item visible');
+    const queuedId = runner.getLiveState(cid)!.queue![0]!.id;
+
+    const steerPromise = runner.steerQueueItem(cid, queuedId);
+    await waitUntil(() => fs.existsSync(`${holdFile}.arrived`), 'restore steering request held in agent');
+    assert.equal(runner.hasQueueItem(cid, queuedId), false, 'item spliced while steering is in-flight');
+
+    fs.writeFileSync(`${holdFile}.release`, '1');
+    assert.equal(await steerPromise, false);
+    assert.equal(runner.hasQueueItem(cid, queuedId), true, 'item restored to active queue on steer failure');
+
+    const turn1Outcome = await turn1;
+    assert.equal(turn1Outcome.status, 'completed');
+    assert.doesNotMatch(turn1Outcome.text, /steered=\[/);
+    const queuedOutcome = await queuedTurn;
+    assert.equal(queuedOutcome.status, 'completed');
+    assert.match(queuedOutcome.text, /restore-payload/);
+    await waitUntil(() => !runner.hasActiveRun(cid), 'restore queue drained');
+  } finally {
+    fs.writeFileSync(`${holdFile}.release`, '1');
+    runner.dispose();
+    await manager.closeAll();
+  }
+});
+
+test('narrow window: steerQueueItem checks clearQueueRequested before re-splicing while run is still active', async () => {
+  const cases = ['abort-clear', 'reset', 'stopRun-signal', 'abortAll'] as const;
+  for (const mode of cases) {
+    const prompts: string[] = [];
+    const threadDoc: Record<string, unknown> = {};
+    let turnStarted!: () => void;
+    const turnStartedP = new Promise<void>((r) => { turnStarted = r; });
+    let steerStarted!: () => void;
+    const steerStartedP = new Promise<void>((r) => { steerStarted = r; });
+    let releaseTurn1!: () => void;
+    const turn1Gate = new Promise<void>((r) => { releaseTurn1 = r; });
+    let sawTurn1Abort = false;
+
+    const manager = {
+      runPrompt: async (options: {
+        prompt: string;
+        signal?: AbortSignal;
+        onSessionId?: (id: string) => void;
+      }) => {
+        prompts.push(options.prompt);
+        options.onSessionId?.(`sid-${mode}`);
+        if (options.prompt === 'first') {
+          turnStarted();
+          return await new Promise((resolve, reject) => {
+            options.signal?.addEventListener('abort', () => {
+              sawTurn1Abort = true;
+              void turn1Gate.then(() => reject(new AcpClientError('cancelled', 'cancelled')));
+            }, { once: true });
+            void turn1Gate.then(() => {
+              if (!sawTurn1Abort) {
+                resolve({ text: 'done:first', sessionId: `sid-${mode}`, stopReason: 'end_turn' });
+              }
+            });
+          });
+        }
+        return { text: `done:${options.prompt}`, sessionId: `sid-${mode}`, stopReason: 'end_turn' };
+      },
+      steerSession: async (input: { signal?: AbortSignal }) => {
+        steerStarted();
+        return await new Promise<boolean>((resolve) => {
+          if (input.signal?.aborted) {
+            resolve(false);
+            return;
+          }
+          input.signal?.addEventListener('abort', () => resolve(false), { once: true });
+        });
+      },
+      evictSession: async () => {},
+    } as never;
+
+    const bot = { id: `bot-${mode}`, name: mode, acpAgentId: `agent-${mode}` };
+    const cid = `c-narrow-${mode}`;
+    const runner = new AcpDirectChatRunner({
+      harness: makeHarness(threadDoc),
+      store: makeStore(bot),
+      manager,
+      onLiveUpdate: () => {},
+    });
+    const { conversation } = fakeConversation();
+    const turn1Controller = new AbortController();
+    try {
+      const turn1 = runner.runWorkerTurn({
+        conversation,
+        conversationId: cid,
+        bot: bot as never,
+        modelPrompt: 'first',
+        displayText: 'first',
+        sessionKind: 'dm',
+        timeoutMs: 10_000,
+        ...(mode === 'stopRun-signal' ? { signal: turn1Controller.signal } : {}),
+      });
+      await turnStartedP;
+
+      const msg2 = runner.runWorkerTurn({
+        conversation,
+        conversationId: cid,
+        bot: bot as never,
+        modelPrompt: 'second',
+        displayText: 'second',
+        sessionKind: 'dm',
+        timeoutMs: 10_000,
+      });
+      await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), `${mode} queue visible`);
+      const msg2Id = runner.getLiveState(cid)!.queue![0]!.id;
+
+      const steerPromise = runner.steerQueueItem(cid, msg2Id);
+      await steerStartedP;
+
+      let triggerPromise: Promise<void> = Promise.resolve();
+      if (mode === 'abort-clear') {
+        triggerPromise = runner.abort(cid, { clearQueue: true });
+      } else if (mode === 'reset') {
+        triggerPromise = runner.resetSession(cid, bot as never);
+      } else if (mode === 'stopRun-signal') {
+        turn1Controller.abort();
+      } else {
+        triggerPromise = runner.abortAll();
+      }
+
+      assert.equal(await steerPromise, false, `${mode}: steer must return false`);
+      assert.equal(sawTurn1Abort, true, `${mode}: turn1 must be aborted`);
+      assert.equal(runner.hasActiveRun(cid), true, `${mode}: run must still be active during narrow window`);
+      assert.equal(runner.hasQueueItem(cid, msg2Id), false, `${mode}: item must not be spliced back into run.queue`);
+      const msg2Outcome = await msg2;
+      assert.equal(msg2Outcome.status, 'cancelled', `${mode}: item must settle cancelled while run is still active`);
+
+      releaseTurn1();
+      await triggerPromise;
+      const turn1Outcome = await turn1;
+      assert.equal(turn1Outcome.status, 'cancelled', `${mode}: turn1 must be cancelled`);
+      assert.deepEqual(prompts, ['first'], `${mode}: second must never execute`);
+      assert.equal(runner.hasActiveRun(cid), false, `${mode}: run must exit cleanly`);
+    } finally {
+      releaseTurn1();
+      runner.dispose();
+    }
+  }
+});
+
+test('narrow window: late steer return after resetSession completes neither resurrects run nor emits stale running:true', async () => {
+  const prompts: string[] = [];
+  const liveRunning: boolean[] = [];
+  const threadDoc: Record<string, unknown> = {};
+  let turnStarted!: () => void;
+  const turnStartedP = new Promise<void>((r) => { turnStarted = r; });
+  let steerStarted!: () => void;
+  const steerStartedP = new Promise<void>((r) => { steerStarted = r; });
+  let releaseSteer!: () => void;
+  const steerGate = new Promise<boolean>((r) => { releaseSteer = () => r(false); });
+
+  const manager = {
+    runPrompt: async (options: {
+      prompt: string;
+      signal?: AbortSignal;
+      onSessionId?: (id: string) => void;
+    }) => {
+      prompts.push(options.prompt);
+      options.onSessionId?.('sid-late-steer');
+      if (options.prompt === 'first') {
+        turnStarted();
+        return await new Promise((_resolve, reject) => {
+          options.signal?.addEventListener('abort', () => {
+            reject(new AcpClientError('cancelled', 'cancelled'));
+          }, { once: true });
+        });
+      }
+      return { text: `done:${options.prompt}`, sessionId: 'sid-late-steer', stopReason: 'end_turn' };
+    },
+    steerSession: async () => {
+      steerStarted();
+      return await steerGate;
+    },
+    evictSession: async () => {},
+  } as never;
+
+  const bot = { id: 'bot-late-steer', name: 'LateSteer', acpAgentId: 'agent-late-steer' };
+  const cid = 'c-narrow-late-steer';
+  const runner = new AcpDirectChatRunner({
+    harness: makeHarness(threadDoc),
+    store: makeStore(bot),
+    manager,
+    onLiveUpdate: (_cid, _botId, live) => {
+      liveRunning.push(live.running);
+    },
+  });
+  const { conversation } = fakeConversation();
+  try {
+    const turn1 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'first',
+      displayText: 'first',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await turnStartedP;
+
+    const msg2 = runner.runWorkerTurn({
+      conversation,
+      conversationId: cid,
+      bot: bot as never,
+      modelPrompt: 'second',
+      displayText: 'second',
+      sessionKind: 'dm',
+      timeoutMs: 10_000,
+    });
+    await waitUntil(() => Boolean(runner.getLiveState(cid)?.queue?.[0]?.id), 'late-steer queue visible');
+    const msg2Id = runner.getLiveState(cid)!.queue![0]!.id;
+
+    const steerPromise = runner.steerQueueItem(cid, msg2Id);
+    await steerStartedP;
+
+    await runner.resetSession(cid, bot as never);
+    assert.equal((await turn1).status, 'cancelled');
+    assert.equal(runner.hasActiveRun(cid), false);
+    const idleIdx = liveRunning.lastIndexOf(false);
+    assert.ok(idleIdx >= 0, 'must have emitted running:false when run exited');
+
+    releaseSteer();
+    assert.equal(await steerPromise, false);
+    assert.equal((await msg2).status, 'cancelled');
+    assert.equal(runner.hasActiveRun(cid), false, 'late steer return must not enqueue a new run');
+    assert.ok(
+      !liveRunning.slice(idleIdx + 1).includes(true),
+      'late steer return must not emit stale running:true after run exited',
+    );
+    assert.deepEqual(prompts, ['first']);
+  } finally {
+    releaseSteer();
+    runner.dispose();
   }
 });

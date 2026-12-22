@@ -100,6 +100,7 @@ export async function abort(this: AcpDirectChatRunnerInternal, conversationId: s
 export async function resetSession(this: AcpDirectChatRunnerInternal, conversationId: string, bot: BotConfig): Promise<void> {
     const run = this.runs.get(conversationId);
     if (run) {
+      run.clearQueueRequested = true;
       dropQueuedItemsAsCancelled(run);
       await this.abort(conversationId);
       await run.loopPromise?.catch(() => {});
@@ -118,6 +119,7 @@ export async function abortAll(this: AcpDirectChatRunnerInternal): Promise<void>
     for (const id of ids) {
       const run = this.runs.get(id);
       if (run) {
+        run.clearQueueRequested = true;
         dropQueuedItemsAsCancelled(run);
       }
     }

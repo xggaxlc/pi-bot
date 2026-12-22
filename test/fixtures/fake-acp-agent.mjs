@@ -451,6 +451,16 @@ if (isLoginMode) {
       }
       const blocks = Array.isArray(ctx.params?.prompt) ? ctx.params.prompt : [];
       const text = blocks.map((b) => (b && b.type === 'text' && typeof b.text === 'string' ? b.text : '')).join('\n');
+      const holdMatch = text.match(/STEER_HOLD_FILE:(\S+)/);
+      if (holdMatch) {
+        const holdFile = holdMatch[1];
+        fs.writeFileSync(`${holdFile}.arrived`, '1');
+        const releaseFile = `${holdFile}.release`;
+        const deadline = Date.now() + 10_000;
+        while (!fs.existsSync(releaseFile) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      }
       const steerDelayMatch = text.match(/STEER_DELAY_MS:(\d+)/);
       if (steerDelayMatch) {
         const delayMs = Number(steerDelayMatch[1]);

@@ -106,6 +106,7 @@ export async function steerQueueItem(this: AcpDirectChatRunnerInternal, conversa
       !run.activeSessionId ||
       !run.activeAgentId ||
       run.cancelRequested ||
+      run.clearQueueRequested ||
       run.currentAbort?.signal.aborted
     ) {
       return false;
@@ -116,12 +117,15 @@ export async function steerQueueItem(this: AcpDirectChatRunnerInternal, conversa
     this.projector.emitNow(conversationId, run);
     const steered = await this.trySteerActiveTurn(conversationId, run, target!);
     if (steered) return true;
-    if (this.runs.get(conversationId) === run) {
+    if (run.clearQueueRequested) {
+      settleTurnItem(target!, { ok: false, text: '', cancelled: true });
+      if (this.runs.get(conversationId) === run) {
+        this.projector.emitNow(conversationId, run);
+      }
+    } else if (this.runs.get(conversationId) === run) {
       const restoreAt = Math.min(idx, run.queue.length);
       run.queue.splice(restoreAt, 0, target!);
       this.projector.emitNow(conversationId, run);
-    } else if (run.clearQueueRequested) {
-      settleTurnItem(target!, { ok: false, text: '', cancelled: true });
     } else {
       const bot = this.deps.store.getBot(run.botId);
       if (bot) {
