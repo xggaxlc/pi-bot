@@ -660,3 +660,80 @@ test('5. ACP watch 计划检查相位：notify:false 静默不建主运行；not
   );
   assert.ok(dmThread.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('检测到ACP WATCH异常事件')));
 });
+
+test('6. ACP 定时任务返回 stopReason:cancelled → 真实交付链 settleWorkRun(countRun:false)、runCount 不增、DM 卡片 cancelled', async () => {
+  await setupFakeAgent('fake-sched-cancel');
+  const botId = await createAcpBot('ACP-取消专员', 'fake-sched-cancel');
+  const dm = await platform.ensureDmThread(botId);
+  const dmCid = String(dm.id);
+
+  const settleCalls: Array<Record<string, unknown>> = [];
+  const origSettleWorkRun = platform.scheduler.settleWorkRun.bind(platform.scheduler);
+  platform.scheduler.settleWorkRun = async (info) => {
+    settleCalls.push({ ...info });
+    return origSettleWorkRun(info);
+  };
+
+  try {
+    const created = await platform.createScheduledTask({
+      botId,
+      title: 'ACP 自取消定时任务',
+      prompt: 'SIGNAL_READY RETURN_CANCELLED',
+      kind: 'every',
+      every: '10m',
+      enabled: false,
+      deliver: 'card',
+    });
+    assert.equal(created.ok, true);
+    if (!created.ok) return;
+    const scheduleId = created.schedule.id;
+    const beforeCount = platform.db.getScheduledTask(scheduleId)!.runCount;
+
+    const triggered = await platform.triggerScheduledTaskNow(scheduleId, botId);
+    assert.equal(triggered.ok, true);
+    if (!triggered.ok) return;
+    const runId = triggered.run.id;
+
+    const run = await waitFor(() => {
+      const current = platform.db.getScheduledTaskRun(runId);
+      return current?.status === 'cancelled' ? current : false;
+    }, 'acp routine run cancelled');
+    assert.equal(run.result, '');
+
+    await waitFor(
+      () => platform.db.getScheduledTask(scheduleId)?.runningRunId === null,
+      'schedule slot released after cancel',
+    );
+
+    const afterSchedule = platform.db.getScheduledTask(scheduleId)!;
+    assert.equal(afterSchedule.runCount, beforeCount, '取消不得增加 runCount');
+    assert.equal(afterSchedule.lastStatus, 'cancelled');
+
+    const settle = settleCalls.find((c) => c.runId === runId);
+    assert.ok(settle, '必须经过真实 deliverRoutineWork 调到 settleWorkRun');
+    assert.equal(settle.status, 'cancelled');
+    assert.equal(settle.countRun, false);
+    assert.equal(settle.result, '');
+    assert.equal(settle.error, '');
+
+    const events = platform.db.db
+      .prepare('SELECT event_key FROM work_item_events WHERE work_id = ? ORDER BY id')
+      .all(runId) as { event_key: string }[];
+    assert.deepEqual(
+      events.map((row) => row.event_key),
+      ['cancel'],
+    );
+
+    const dmThread = await waitForThread(
+      dmCid,
+      (d) =>
+        Array.isArray(d?.entries) &&
+        d.entries.some((e: any) => e.role === 'scheduled-report' && e.runId === runId && e.status === 'cancelled'),
+    );
+    const card = dmThread.entries.find((e: any) => e.role === 'scheduled-report' && e.runId === runId);
+    assert.equal(card.status, 'cancelled');
+    assert.equal(dmThread.entries.some((e: any) => e.role === 'assistant'), false, 'deliver:card 不得唤醒主对话');
+  } finally {
+    platform.scheduler.settleWorkRun = origSettleWorkRun;
+  }
+});

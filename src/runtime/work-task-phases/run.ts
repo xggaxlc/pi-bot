@@ -96,7 +96,7 @@ async function settleAssignmentRun(
     return;
   }
 
-  const result = await readSessionAnswer(session, conversationId, ctx);
+  const result = await readSessionAnswer(session, conversationId, ctx, after);
   const status: WorkTerminalStatus = waited.settled?.status === 'done' ? 'completed' : 'failed';
   const copy = status === 'failed' ? failureCopy({ ...carry, maxTurns }) : undefined;
   await toReport(

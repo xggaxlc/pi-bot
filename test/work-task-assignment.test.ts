@@ -32,7 +32,7 @@ const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { failureCopy } = await import('../src/runtime/turn-limit.js');
 const { assignRequestId, subagentSpecRequestId, taskContinueRequestId } = await import('../src/runtime/work-ids.js');
-const { entryAssistantText, lastAssistantText, sessionAnswer } = await import('../src/runtime/session-probe.js');
+const { entryAssistantText, lastAssistantText, readFirstAssistantAnswer, sessionAnswer } = await import('../src/runtime/session-probe.js');
 
 type WorkTaskDeps = import('../src/runtime/work-task.js').WorkTaskDeps;
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
@@ -1523,7 +1523,7 @@ test('真实 Harness：ACP 工单 run 遇外部 cancel 不 fault 且收尾 cance
   }
 });
 
-test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply；正常文本照常读取', async () => {
+test('session-probe：最新助手结果是 aborted / cancelled 时直接返回空，不向更旧条目回落；支持 after 下界', async () => {
   assert.equal(
     lastAssistantText([
       { role: 'assistant', content: [{ type: 'text', text: '半截' }], stopReason: 'aborted' },
@@ -1535,7 +1535,18 @@ test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply
       { role: 'assistant', content: [{ type: 'text', text: '已完成' }], stopReason: 'stop' },
       { role: 'assistant', content: [{ type: 'text', text: '中止半截' }], stopReason: 'aborted' },
     ]),
-    '已完成',
+    '',
+  );
+  assert.equal(
+    lastAssistantText([
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '我先查一下' }, { type: 'toolCall', id: 'tc1', name: 'bash', arguments: {} }],
+        stopReason: 'toolUse',
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '中止半截' }], stopReason: 'aborted' },
+    ]),
+    '',
   );
   assert.equal(lastAssistantText([{ role: 'assistant', content: '无stopReason' }]), '无stopReason');
   assert.equal(
@@ -1560,8 +1571,8 @@ test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply
     '正常无stopReason',
   );
 
-  // 固定现状：若 ACP 回合在工具前 flush 过无 stopReason 的中间段，随后取消只给尾条打 stopReason:'cancelled'，
-  // 倒序扫描目前仍会跳过尾条后读到无 stopReason 的中间段（不改 transcript.ts 持久化格式，此处明确记录现状）。
+  // transcript.ts 仍不给工具前中间段写 stopReason；但只要最新尾条带 stopReason:'cancelled'，
+  // 倒序扫描立即返回空，不再回落到更旧的中间段（取消判定仍不得依赖 sessionAnswer）。
   const acpFlushedThenCancelled = await sessionAnswer(async () => ({
     items: [
       { id: 3, kind: 'app.acp-reply', data: { text: '取消前尾段', stopReason: 'cancelled' } },
@@ -1570,7 +1581,17 @@ test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply
     ] as never,
     next: undefined,
   }));
-  assert.equal(acpFlushedThenCancelled, '工具前已落盘中间段');
+  assert.equal(acpFlushedThenCancelled, '');
+
+  const abortedAfterCompleted = await sessionAnswer(async () => ({
+    items: [
+      { id: 3, model: [{ role: 'assistant', content: [{ type: 'text', text: '第2轮半截' }], stopReason: 'aborted' }] },
+      { id: 2, model: [{ role: 'user', content: '继续' }] },
+      { id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '第1轮结果' }], stopReason: 'stop' }] },
+    ] as never,
+    next: undefined,
+  }));
+  assert.equal(abortedAfterCompleted, '');
 
   const onlyAborted = await sessionAnswer(async () => ({
     items: [
@@ -1581,6 +1602,14 @@ test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply
   }));
   assert.equal(onlyAborted, '');
 
+  const roundEntries = [
+    { id: 2, model: [{ role: 'user', content: '续跑' }] },
+    { id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '第1轮结果' }], stopReason: 'stop' }] },
+  ] as never;
+  assert.equal(await sessionAnswer(async () => ({ items: roundEntries, next: undefined }), 1 as never), '');
+  assert.equal(await sessionAnswer(async () => ({ items: roundEntries, next: undefined }), 0 as never), '第1轮结果');
+  assert.equal(await sessionAnswer(async () => ({ items: roundEntries, next: undefined })), '第1轮结果');
+
   const completedAfterOld = await sessionAnswer(async () => ({
     items: [
       { id: 3, model: [{ role: 'assistant', content: [{ type: 'text', text: '最后一段' }], stopReason: 'stop' }] },
@@ -1589,6 +1618,40 @@ test('session-probe：跳过 aborted 原生消息与 cancelled 的 app.acp-reply
     next: undefined,
   }));
   assert.equal(completedAfterOld, '最后一段');
+
+  // readFirstAssistantAnswer：exact answer 是 aborted / cancelled 时立即返回空，不再退回 readAscending 从头扫。
+  let ascendingCalls = 0;
+  const readAsc = async () => {
+    ascendingCalls += 1;
+    return [{ id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '旧文本' }], stopReason: 'stop' }] }] as never;
+  };
+  assert.equal(
+    await readFirstAssistantAnswer(
+      async () => [{ id: 5, model: [{ role: 'assistant', content: [{ type: 'text', text: '半截' }], stopReason: 'aborted' }] }] as never,
+      readAsc,
+      5 as never,
+    ),
+    '',
+  );
+  assert.equal(
+    await readFirstAssistantAnswer(
+      async () => [{ id: 5, kind: 'app.acp-reply', data: { text: '取消前尾段', stopReason: 'cancelled' } }] as never,
+      readAsc,
+      5 as never,
+    ),
+    '',
+  );
+  assert.equal(ascendingCalls, 0);
+  assert.equal(
+    await readFirstAssistantAnswer(
+      async () => [{ id: 5, model: [{ role: 'assistant', content: [{ type: 'text', text: '  正常结果  ' }], stopReason: 'stop' }] }] as never,
+      readAsc,
+      5 as never,
+    ),
+    '正常结果',
+  );
+  assert.equal(await readFirstAssistantAnswer(async () => [], readAsc, undefined), '旧文本');
+  assert.equal(ascendingCalls, 1);
 });
 
 test('分身 drain（原生）：abort/reset 后会话只有 stopReason:aborted 半截文本 → failed + 「分身没有产出文本」', async () => {
@@ -1648,4 +1711,95 @@ test('工单 drain（原生）：abort/reset 后会话只有 stopReason:aborted 
   assert.equal(checkpoint.status, 'failed');
   assert.equal(checkpoint.result, '');
   assert.equal(checkpoint.error, '运行未产出结果');
+});
+
+test('工单续跑第 2 轮 abort/drain：不得回落到第 1 轮文本（aborted 终条与 afterEntryId 双保险）', async () => {
+  // 1) 第 2 轮中止写入 stopReason:aborted → drain 不得回落到第 1 轮文本
+  {
+    const entries: Array<Record<string, unknown>> = [
+      { id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '第1轮已完成' }], stopReason: 'stop' }] },
+    ];
+    const h = harness({
+      input: { ...assignmentInput(), resume: true, round: 1, sessionConversationId: ASSIGNMENT_CID },
+      busy: false,
+      settled: { status: 'unanswered', reason: 'aborted' },
+      entries,
+    });
+    await h.runPhase('run', runCheckpoint());
+    assert.equal(h.slept.length, 1);
+    assert.equal(h.slept[0].checkpoint.afterEntryId, 1);
+    entries.unshift(
+      { id: 3, model: [{ role: 'assistant', content: [{ type: 'text', text: '第2轮半截' }], stopReason: 'aborted' }] },
+      { id: 2, model: [{ role: 'user', content: '继续' }] },
+    );
+    await h.runPhase('drain', h.slept[0].checkpoint);
+
+    const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+    assert.equal(checkpoint.phase, 'report');
+    assert.equal(checkpoint.status, 'failed');
+    assert.equal(checkpoint.result, '');
+    assert.equal(checkpoint.error, '运行未产出结果');
+  }
+
+  // 2) 第 2 轮没有新的助手条目（如 abort/reset 后只留 user）→ afterEntryId 挡住第 1 轮文本
+  {
+    const entries: Array<Record<string, unknown>> = [
+      { id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '第1轮已完成' }], stopReason: 'stop' }] },
+    ];
+    const h = harness({
+      input: { ...assignmentInput(), resume: true, round: 1, sessionConversationId: ASSIGNMENT_CID },
+      busy: false,
+      settled: { status: 'unanswered', reason: 'aborted' },
+      entries,
+    });
+    await h.runPhase('run', runCheckpoint());
+    assert.equal(h.slept.length, 1);
+    assert.equal(h.slept[0].checkpoint.afterEntryId, 1);
+    entries.unshift({ id: 2, model: [{ role: 'user', content: '继续' }] });
+    await h.runPhase('drain', h.slept[0].checkpoint);
+
+    const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+    assert.equal(checkpoint.status, 'failed');
+    assert.equal(checkpoint.result, '');
+    assert.equal(checkpoint.error, '运行未产出结果');
+  }
+
+  // 3) 第 2 轮未进 drain 直接结算且无新助手条目 → settleAssignmentRun 传 after，不泄露第 1 轮文本
+  {
+    const h = harness({
+      input: { ...assignmentInput(), resume: true, round: 1, sessionConversationId: ASSIGNMENT_CID },
+      busy: false,
+      settled: { status: 'done' },
+      entries: [
+        { id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '第1轮已完成' }], stopReason: 'stop' }] },
+      ],
+    });
+    await h.runPhase('run', runCheckpoint());
+    const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+    assert.equal(checkpoint.result, '');
+  }
+
+  // 4) 第 2 轮产出了新的完成条目（id > afterEntryId）→ 照常读到第 2 轮结果
+  {
+    const entries: Array<Record<string, unknown>> = [
+      { id: 1, model: [{ role: 'assistant', content: [{ type: 'text', text: '第1轮已完成' }], stopReason: 'stop' }] },
+    ];
+    const h = harness({
+      input: { ...assignmentInput(), resume: true, round: 1, sessionConversationId: ASSIGNMENT_CID },
+      busy: false,
+      settled: { status: 'unanswered', reason: 'aborted' },
+      entries,
+    });
+    await h.runPhase('run', runCheckpoint());
+    entries.unshift(
+      { id: 3, model: [{ role: 'assistant', content: [{ type: 'text', text: '第2轮结果' }], stopReason: 'stop' }] },
+      { id: 2, model: [{ role: 'user', content: '继续' }] },
+    );
+    await h.runPhase('drain', h.slept[0].checkpoint);
+
+    const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+    assert.equal(checkpoint.status, 'completed');
+    assert.equal(checkpoint.result, '第2轮结果');
+    assert.equal(checkpoint.error, '');
+  }
 });

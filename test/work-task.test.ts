@@ -756,6 +756,23 @@ test('report（cancelled）：apply(running→cancelled) 且走 delivery.cancel�
   ]);
 });
 
+test('report（cancelled）：delivery.cancel 抛错仍会 finish，不让 durable 任务 fault', async () => {
+  const h = harness({ now: T0, deliveryThrows: 'cancel' });
+
+  await h.runPhase('report', {
+    phase: 'report',
+    workerConversationId: WORKER_CID,
+    status: 'cancelled',
+    result: '',
+    error: '',
+  });
+
+  assert.deepEqual(h.applied, [{ workId: WORK_ID, from: 'running', to: 'cancelled', now: T0 }]);
+  assert.deepEqual(h.commits, [
+    { status: 'terminal', outcome: { status: 'completed', result: { status: 'cancelled' } } },
+  ]);
+});
+
 test('真实 Harness：ACP 定时任务 await 遇外部 cancel 不 fault 且收尾 cancelled；任务级 abort 仍走 abortPhase', async () => {
   // 1) 外部 cancel（ctx.abortSignal 未中止，runAcpRoutine 返回 cancelled）
   {
