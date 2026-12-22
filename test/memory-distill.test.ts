@@ -207,6 +207,7 @@ const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const {
   MAX_DISTILLED_ENTRY_CHARS,
   distillStateKey,
+  extractTaskTrace,
   parseDistillDecision,
   validateAndApplyDistillDecision,
 } = await import('../src/memory/distill.js');
@@ -734,4 +735,311 @@ test('M-e: a dm window with no user message records the state and calls no model
   await sleep(150);
   assert.equal(dmDistillRequests.length, before, 'no user words, no distillation call');
   assert.equal(platform.memory.read('bot', dmBot).entries.length, 0, 'and the profile is untouched');
+});
+
+test('ACP: extractTaskTrace extracts app.acp-tool steps and unwraps wrapped memory writes', () => {
+  const mkAcpTool = (id: number, data: Record<string, unknown>) =>
+    ({ id, kind: 'app.acp-tool', data } as never);
+
+  const trace = extractTaskTrace([
+    mkAcpTool(1, {
+      callId: 'c1',
+      toolName: 'bash',
+      input: { CommandLine: 'npm test' },
+      output: 'FAIL test/foo.test.ts',
+      isError: true,
+    }),
+    mkAcpTool(2, {
+      callId: 'c2',
+      toolName: 'read',
+      input: { file_path: 'src/app.ts' },
+      output: 'export const x = 1;',
+    }),
+    mkAcpTool(3, {
+      callId: 'c3',
+      toolName: 'edit',
+      input: { TargetFile: 'src/app.ts' },
+      output: 'updated',
+    }),
+    mkAcpTool(4, {
+      callId: 'c4',
+      toolName: 'acp_step',
+      title: 'Check remote status',
+      output: 'ok',
+    }),
+    mkAcpTool(5, {
+      callId: 'c5',
+      toolName: 'memory',
+      input: { action: 'view', scope: 'bot' },
+      output: '(empty)',
+    }),
+    mkAcpTool(6, {
+      callId: 'c6',
+      toolName: 'memory',
+      input: { action: 'add', scope: 'bot', content: 'failed write' },
+      output: 'error',
+      isError: true,
+    }),
+  ]);
+
+  assert.equal(trace.botWroteOwnMemory, false);
+  assert.equal(trace.substantiveSteps.length, 4);
+  assert.deepEqual(
+    trace.substantiveSteps.map((s) => s.name),
+    ['bash', 'read', 'edit', 'acp_step'],
+  );
+  assert.equal(trace.substantiveSteps[0]!.isError, true);
+  assert.equal(trace.substantiveSteps[0]!.args.CommandLine, 'npm test');
+  assert.equal(trace.substantiveSteps[1]!.args.file_path, 'src/app.ts');
+  assert.equal(trace.substantiveSteps[2]!.args.TargetFile, 'src/app.ts');
+  assert.deepEqual(trace.substantiveSteps[3]!.args, { title: 'Check remote status' });
+
+  // Direct memory add
+  const directWrite = extractTaskTrace([
+    mkAcpTool(10, {
+      callId: 'w1',
+      toolName: 'memory',
+      input: { action: 'add', scope: 'bot', content: 'fact' },
+      output: 'ok',
+    }),
+  ]);
+  assert.equal(directWrite.botWroteOwnMemory, true);
+
+  // Wrapped call_mcp_tool memory replace
+  const wrappedWrite = extractTaskTrace([
+    mkAcpTool(11, {
+      callId: 'w2',
+      toolName: 'memory',
+      input: {
+        ServerName: 'pibot-platform',
+        ToolName: 'memory',
+        Arguments: { action: 'replace', scope: 'bot', oldText: 'a', content: 'b' },
+      },
+      output: 'ok',
+    }),
+  ]);
+  assert.equal(wrappedWrite.botWroteOwnMemory, true);
+
+  // 2-hop DeferExecuteTool -> call_mcp_tool memory remove
+  const deferredWrite = extractTaskTrace([
+    mkAcpTool(12, {
+      callId: 'w3',
+      toolName: 'memory',
+      input: {
+        ToolName: 'call_mcp_tool',
+        params: {
+          ServerName: 'pibot-platform',
+          ToolName: 'memory',
+          Arguments: { action: 'remove', scope: 'bot', oldText: 'a' },
+        },
+      },
+      output: 'ok',
+    }),
+  ]);
+  assert.equal(deferredWrite.botWroteOwnMemory, true);
+});
+
+test('ACP: work-order distillation reads app.acp-tool entries and skips when bot already wrote memory', async () => {
+  const acpBot = platform.store.createBot({ name: 'AcpDistillBot', acpAgentId: 'fake-acp-distill' });
+  const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
+  const beforeDistillCalls = distillRequests.length;
+
+  const owner = Number(
+    await platform.harnessInstance.commit(
+      async (tx) =>
+        tx.createTask(Hanging, { tag: 'acp-distill-owner' }, {
+          ownership: { kind: 'conversation' },
+          conversationId: conversationIdOf(acpDm),
+          background: true,
+        }),
+      ctx,
+    ),
+  );
+  liveOwners.push(owner);
+
+  // 1) Task with substantive app.acp-tool + app.acp-reply -> distilled and applied.
+  const workerConv1 = await platform.createTaskWorkerConversation({
+    botId: acpBot.id,
+    boardTaskId: 'tacp-distill-1',
+    title: 'ACP 构建排查',
+    depth: 1,
+    runtimeTaskId: owner as never,
+    fresh: true,
+  });
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversationIdOf(workerConv1.conversationId), {
+      kind: 'app.acp-tool',
+      data: {
+        callId: 'acp-c1',
+        toolName: 'bash',
+        title: 'Run build check',
+        input: { command: 'npm run check:web' },
+        output: 'build ok: web dist generated',
+        at: Date.now(),
+      },
+    } as never);
+    await tx.appendEntry(conversationIdOf(workerConv1.conversationId), {
+      kind: 'app.acp-reply',
+      data: {
+        text: 'ACP 排查完成：构建需要先执行 npm run check:web。',
+        agentId: 'fake-acp-distill',
+        at: Date.now(),
+      },
+    } as never);
+  }, ctx);
+
+  distillQueue.push(
+    JSON.stringify({
+      action: 'add',
+      content: 'ACP 构建排查结论：前端校验需执行 npm run check:web。',
+    }),
+  );
+
+  const now = Date.now();
+  platform.db.upsertTask({
+    id: 'tacp-distill-1',
+    title: 'ACP 构建排查',
+    spec: '运行前端校验',
+    priority: 'normal',
+    status: 'completed',
+    fromBotId: pm.id,
+    fromConversationId: pmDm,
+    toBotId: acpBot.id,
+    conversationId: acpDm,
+    taskConversationId: workerConv1.conversationId,
+    runtimeTaskId: String(owner),
+    depth: 1,
+    progress: '已完成',
+    result: '前端校验需执行 npm run check:web。',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: now,
+  });
+
+  await platform.scheduleTaskMemoryDistill('tacp-distill-1');
+  const state1 = JSON.parse(await waitForDistillState('tacp-distill-1')) as { status: string; action?: string };
+  assert.equal(state1.status, 'applied');
+  assert.equal(state1.action, 'add');
+  assert.equal(distillRequests.length, beforeDistillCalls + 1);
+  const reviewPrompt = textOfPayloadContent(distillRequests[beforeDistillCalls]!.messages?.[1]?.content);
+  assert.ok(reviewPrompt.includes('npm run check:web'), 'distill prompt should include formatted ACP bash step');
+  assert.equal(platform.memory.read('bot', acpBot).entries.length, 1);
+
+  // 2) Task where ACP bot already wrote memory(add) via wrapped call_mcp_tool -> skipped, 0 extra calls.
+  const workerConv2 = await platform.createTaskWorkerConversation({
+    botId: acpBot.id,
+    boardTaskId: 'tacp-distill-2',
+    title: 'ACP 自记经验',
+    depth: 1,
+    runtimeTaskId: owner as never,
+    fresh: true,
+  });
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversationIdOf(workerConv2.conversationId), {
+      kind: 'app.acp-tool',
+      data: {
+        callId: 'acp-c2',
+        toolName: 'bash',
+        input: { CommandLine: 'ls -la' },
+        output: 'ok',
+        at: Date.now(),
+      },
+    } as never);
+    await tx.appendEntry(conversationIdOf(workerConv2.conversationId), {
+      kind: 'app.acp-tool',
+      data: {
+        callId: 'acp-c3',
+        toolName: 'memory',
+        input: {
+          ServerName: 'pibot-platform',
+          ToolName: 'memory',
+          Arguments: { action: 'add', scope: 'bot', content: 'ACP 已自行记录' },
+        },
+        output: '已添加',
+        at: Date.now(),
+      },
+    } as never);
+  }, ctx);
+
+  platform.db.upsertTask({
+    id: 'tacp-distill-2',
+    title: 'ACP 自记经验',
+    spec: '自己沉淀经验',
+    priority: 'normal',
+    status: 'completed',
+    fromBotId: pm.id,
+    fromConversationId: pmDm,
+    toBotId: acpBot.id,
+    conversationId: acpDm,
+    taskConversationId: workerConv2.conversationId,
+    runtimeTaskId: String(owner),
+    depth: 1,
+    progress: '已完成',
+    result: '已自行写入记忆。',
+    error: '',
+    createdAt: now,
+    updatedAt: now,
+    completedAt: now,
+  });
+
+  await platform.scheduleTaskMemoryDistill('tacp-distill-2');
+  const state2 = JSON.parse(await waitForDistillState('tacp-distill-2')) as { status: string; reason?: string };
+  assert.equal(state2.status, 'skipped');
+  assert.equal(state2.reason, 'already_written_by_bot');
+  assert.equal(distillRequests.length, beforeDistillCalls + 1);
+});
+
+test('ACP: resetting an ACP dm distills app.chat and app.acp-reply (excluding error replies)', async () => {
+  const { journalFile } = await import('../src/memory/journal.js');
+  const acpDmBot = platform.store.createBot({ name: 'AcpDmDistillBot', acpAgentId: 'fake-acp-dm' });
+  const acpDm = String((await platform.ensureDmThread(acpDmBot.id)).id);
+
+  await platform.harnessInstance.commit(async (tx) => {
+    await tx.appendEntry(conversationIdOf(acpDm), {
+      kind: 'app.chat',
+      data: { author: 'user', text: '记住：ACP 汇报统一用项目符号。', at: Date.now() },
+    } as never);
+    await tx.appendEntry(conversationIdOf(acpDm), {
+      kind: 'app.acp-reply',
+      data: { text: '收到，后续统一使用项目符号。', agentId: 'fake-acp-dm', at: Date.now() },
+    } as never);
+    await tx.appendEntry(conversationIdOf(acpDm), {
+      kind: 'app.acp-reply',
+      data: { text: '不应出现的报错文本', error: 'timeout', agentId: 'fake-acp-dm', at: Date.now() },
+    } as never);
+  }, ctx);
+
+  const beforeCalls = dmDistillRequests.length;
+  dmDistillQueue.push(
+    JSON.stringify({
+      journal: '用户要求 ACP 汇报使用项目符号。',
+      profile: { action: 'add', content: 'ACP 汇报统一用项目符号。' },
+    }),
+  );
+
+  const journalPath = journalFile(acpDmBot.id);
+  await platform.resetThread(acpDm);
+  await waitFor('acp dm journal line', () => fs.existsSync(journalPath));
+  await waitFor('acp dm pinned entry', () => platform.memory.read('bot', acpDmBot).entries.length === 1);
+
+  assert.equal(dmDistillRequests.length, beforeCalls + 1);
+  const sentPrompt = textOfPayloadContent(dmDistillRequests[beforeCalls]!.messages?.[1]?.content);
+  assert.ok(sentPrompt.includes('记住：ACP 汇报统一用项目符号。'));
+  assert.ok(sentPrompt.includes('收到，后续统一使用项目符号。'));
+  assert.equal(sentPrompt.includes('不应出现的报错文本'), false, 'error app.acp-reply must be excluded');
+
+  const journalText = fs.readFileSync(journalPath, 'utf-8');
+  assert.match(journalText, /用户要求 ACP 汇报使用项目符号。 <!-- m:.* src:dm -->/);
+
+  const { entryMeta, splitEntries } = await import('../src/memory/store.js');
+  const [entry] = splitEntries(platform.memory.read('bot', acpDmBot).text);
+  assert.equal(entryMeta(entry!)?.pin, true);
+  assert.equal(entryMeta(entry!)?.src, 'dm');
+
+  // Reset again immediately with no new user messages -> no second review call.
+  await platform.resetThread(acpDm);
+  await sleep(150);
+  assert.equal(dmDistillRequests.length, beforeCalls + 1);
+  assert.equal(fs.readFileSync(journalPath, 'utf-8'), journalText);
 });

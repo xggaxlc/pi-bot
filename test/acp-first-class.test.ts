@@ -162,6 +162,8 @@ test('2. 系统提示词、长期记忆（剥离元数据）、同行清单注�
   );
   const reply1 = td1.entries.find((e: any) => e.role === 'assistant').text as string;
   assert.ok(reply1.includes('你是资深系统架构师。'));
+  assert.ok(reply1.includes('<memory-guide>'));
+  assert.ok(reply1.includes('该记：'));
   assert.ok(reply1.includes('用户偏好中文简洁回答'));
   assert.ok(reply1.includes('当前项目使用 TypeScript 与 Hono'));
   assert.ok(reply1.includes(peerNative.id));
@@ -605,6 +607,16 @@ test('7. ACP Bot 远程机器工具（env_list / remote_bash + prompt <remote-en
   assert.ok(renderedPrompt.includes('env_list'));
   assert.ok(renderedPrompt.includes('remote_bash'));
   assert.ok(renderedPrompt.includes('不要写成 `file://` 或相对路径的 Markdown 链接'));
+  assert.ok(renderedPrompt.includes('<memory-guide>'));
+  assert.equal((renderedPrompt.match(/^<memory-guide>$/gm) ?? []).length, 1, 'ACP prompt <memory-guide> 只有一层');
+  assert.equal((renderedPrompt.match(/^<\/memory-guide>$/gm) ?? []).length, 1, 'ACP prompt </memory-guide> 只有一层');
+  assert.ok(renderedPrompt.includes('外部 CLI 本地私有记忆'));
+
+  const { buildMemoryToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/memory.js');
+  const acpMemoryDef = buildMemoryToolDefinitions().find((t) => t.name === 'memory')!;
+  assert.ok(acpMemoryDef, 'ACP memory tool definition exists');
+  assert.ok(acpMemoryDef.description.includes('读写 Bot 长期记忆'));
+  assert.equal(acpMemoryDef.description.includes('沉淀纪律：'), false, 'MCP memory tool description 不应重复完整 memory-guide');
 
   for (const sessionKind of ['assignment', 'subagent', 'routine', 'swarm', 'swarm_coordinator'] as const) {
     const nonDmPrompt = buildAcpPlatformSystemPrompt({

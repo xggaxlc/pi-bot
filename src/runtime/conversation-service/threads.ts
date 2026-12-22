@@ -199,10 +199,9 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
   if (bot?.acpAgentId) {
     await this.acpDirect.resetSession(conversationId, bot);
     this.deps.live.clearConversationUsage(conversationId);
-  } else {
-    // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
-    await this.deps.enqueueDmDistill(conversationId, 'reset');
   }
+  // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
+  await this.deps.enqueueDmDistill(conversationId, 'reset');
   await this.deps.threads.refreshMemory(conversationId);
   const cid = conversationIdOf(conversationId);
   const conversation = await this.deps.harness().conversation(cid, ctx);

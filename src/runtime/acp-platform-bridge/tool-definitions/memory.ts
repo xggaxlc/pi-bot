@@ -1,12 +1,11 @@
 import { renderPrompt } from '../../../prompts/render.js';
-import { formatMemoryDescription } from '../formatting.js';
 import type { McpToolDef } from '../types.js';
 
 export function buildMemoryToolDefinitions(): McpToolDef[] {
   return [
     {
       name: 'memory',
-      description: formatMemoryDescription(),
+      description: renderPrompt('tools/memory').trim(),
       inputSchema: {
         type: 'object',
         properties: {
