@@ -397,10 +397,21 @@ export interface DropExtractionResult {
 }
 
 function attachmentFileKey(file: File): string {
-  return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
+  const type = mimeOf(file);
+  if (type.startsWith('image/')) {
+    return `image\u0000${type}\u0000${file.size}`;
+  }
+  return `file\u0000${file.name}\u0000${file.size}\u0000${type}`;
 }
 
-/** Merge pasted files from `clipboardData.items` and `clipboardData.files` without dropping items-only entries. */
+/**
+ * Merge pasted files from `clipboardData.items` and `clipboardData.files` without dropping items-only entries.
+ *
+ * In real browsers the two lists are views over the same clipboard data, yet `item.getAsFile()` and `files[i]`
+ * can disagree on `lastModified` (and generated image `name`, e.g. `image.png` vs `blob`), so deduplication
+ * never relies on `lastModified`: images match by `type + size`, while non-image files match by
+ * `name + size + type`. Per-key occurrence counts are preserved so extra entries present only in `files` remain.
+ */
 export function extractPastedFiles(data: MinimalDataTransfer | null | undefined): File[] {
   if (!data) return [];
   const files: File[] = [];

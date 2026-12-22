@@ -1527,6 +1527,77 @@ test('Fix 7 review: extractPastedFiles merges items and files by fileKey without
   );
 });
 
+test('extractPastedFiles deduplicates a single image whose items and files views differ in lastModified', () => {
+  const fromItems = new File(['same-bytes'], 'image.png', { type: 'image/png', lastModified: 100 });
+  const fromFiles = new File(['same-bytes'], 'image.png', { type: 'image/png', lastModified: 200 });
+
+  const clipboard = {
+    items: [{ kind: 'file', getAsFile: () => fromItems }],
+    files: [fromFiles],
+  } as unknown as DataTransfer;
+
+  const pasted = extractPastedFiles(clipboard);
+  assert.equal(pasted.length, 1);
+  assert.equal(pasted[0], fromItems);
+});
+
+test('extractPastedFiles deduplicates a single image whose items and files views differ in name and lastModified', () => {
+  const fromItems = new File(['same-bytes'], 'image.png', { type: 'image/png', lastModified: 100 });
+  const fromFiles = new File(['same-bytes'], 'blob', { type: 'image/png', lastModified: 200 });
+
+  const clipboard = {
+    items: [{ kind: 'file', getAsFile: () => fromItems }],
+    files: [fromFiles],
+  } as unknown as DataTransfer;
+
+  const pasted = extractPastedFiles(clipboard);
+  assert.equal(pasted.length, 1);
+  assert.equal(pasted[0], fromItems);
+});
+
+test('extractPastedFiles keeps multiple images with different sizes and extra same-key files entries', () => {
+  const imgA1 = new File(['a'], 'image.png', { type: 'image/png', lastModified: 1 });
+  const imgA2 = new File(['a'], 'blob', { type: 'image/png', lastModified: 2 });
+  const imgB1 = new File(['bb'], 'image.png', { type: 'image/png', lastModified: 3 });
+  const imgB2 = new File(['bb'], 'blob', { type: 'image/png', lastModified: 4 });
+
+  const twoDistinct = extractPastedFiles({
+    items: [
+      { kind: 'file', getAsFile: () => imgA1 },
+      { kind: 'file', getAsFile: () => imgB1 },
+    ],
+    files: [imgA2, imgB2],
+  } as unknown as DataTransfer);
+  assert.equal(twoDistinct.length, 2);
+  assert.deepEqual(
+    twoDistinct.map((f) => f.size),
+    [1, 2],
+  );
+
+  const imgA3 = new File(['a'], 'extra.png', { type: 'image/png', lastModified: 5 });
+  const withExtraCopy = extractPastedFiles({
+    items: [{ kind: 'file', getAsFile: () => imgA1 }],
+    files: [imgA2, imgA3],
+  } as unknown as DataTransfer);
+  assert.equal(withExtraCopy.length, 2);
+  assert.deepEqual(withExtraCopy, [imgA1, imgA3]);
+});
+
+test('extractPastedFiles keeps non-image files with same size and type but different names, and ignores lastModified', () => {
+  const txtA = new File(['1234'], 'a.txt', { type: 'text/plain', lastModified: 1 });
+  const txtB = new File(['5678'], 'b.txt', { type: 'text/plain', lastModified: 2 });
+  const txtADup = new File(['1234'], 'a.txt', { type: 'text/plain', lastModified: 999 });
+
+  const pasted = extractPastedFiles({
+    items: [{ kind: 'file', getAsFile: () => txtA }],
+    files: [txtADup, txtB],
+  } as unknown as DataTransfer);
+  assert.deepEqual(
+    pasted.map((f) => f.name),
+    ['a.txt', 'b.txt'],
+  );
+});
+
 test('Fix 7 review: prepareAttachments skips sync-rejected files when counting slots and prefetches 9MB image + extensionless text', async () => {
   const pngHeader = new Uint8Array([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
