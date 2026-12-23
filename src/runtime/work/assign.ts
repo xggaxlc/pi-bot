@@ -1,6 +1,6 @@
 import { DEFAULTS } from '../../config.js';
 import { externalMcpSourceIdForClient } from '../../contracts/external-mcp.js';
-import { resolveSettings } from '../../domain/settings.js';
+import { DEFAULT_BOT_CONCURRENCY, resolveSettings } from '../../domain/settings.js';
 import { THINKING_LEVELS, type BoardTask, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { errorMessage } from '../errors.js';
@@ -275,7 +275,7 @@ export async function assignTask(this: WorkServiceInternal, input: {
   }
 
   const running = this.deps.db.countRunning(target.id);
-  const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
+  const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   if (running >= limit) return concurrencyRefusal(target.id, running, limit);
 
   return await dispatchAssignment.call(this, {
@@ -329,7 +329,7 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
   }
 
   const running = this.deps.db.countRunning(target.id);
-  const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
+  const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   if (running >= limit) return concurrencyRefusal(target.id, running, limit);
 
   return await dispatchAssignment.call(this, {

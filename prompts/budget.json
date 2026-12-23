@@ -26,10 +26,11 @@
     "上调（feat/browser-extension-mvp，2026-12）：新增延迟工具组 browser_*（7 个，不进请求体，tools 段不变）；能力清单新增「浏览器操作」一类，五个场景 system 段 +8..+88 字符。按「实测 × 1.05 向上取整」重算：assistant-dm 19573 / dev-dm 19831 / subagent 18730 / work-order 19030 / routine 19552 → 20552 / 20823 / 19667 / 19982 / 20530。",
     "上调（fix/skill-invocation-rule，2026-12）：`prompts/kernel/skills-index.md` 新增 `/skill:<name>` 显式调用必须执行的常驻规则（+113 字符，五个场景的 skills 段同长增加；显式调用 `<skill>` 块内的英文短标签只进用户消息、不进 system）。PR 基线 `81d4a4c5` 相比上一条备注（`feat/browser-extension-mvp`）实测已分别达 20523 / 20781 / 19615 / 19915 / 20437（距旧上限只剩 29–93 字符，本次 +113 才触发超限，并非本次把总长抬高 +1063）。按「实测 × 1.05 向上取整」重算：assistant-dm 20636 / dev-dm 20894 / subagent 19728 / work-order 20028 / routine 20550 → 21668 / 21939 / 20715 / 21030 / 21578。",
     "调整（fix/skill-invocation-rule，2026-12）：`prompts/kernel/skills-index.md` 新增一行显式调用规则，101 技能只列名字 1921 → 2034 字符，按「只列名字 × 1.1 向上取整」重算 `sections.skills-index`：2114 → 2238。",
-    "下调（feat/prompt-p0-observability，2026-12）：P0 提示词瘦身（精简延迟浏览器工具摘要、将 ACP 高信任长规则移入 `acp_run` 描述并单行化、`task` 会话及无协作工具会话不注入 `peers`、远程机器行去重名与默认工作目录并支持截断与超 12 台降级）；按「实测 × 1.05 向上取整」向下棘轮收紧五个场景：assistant-dm 20573 / dev-dm 20831 / subagent 19414 / work-order 19708 / routine 20230 → 21602 / 21873 / 20385 / 20694 / 21242。"
+    "下调（feat/prompt-p0-observability，2026-12）：P0 提示词瘦身（精简延迟浏览器工具摘要、将 ACP 高信任长规则移入 `acp_run` 描述并单行化、`task` 会话及无协作工具会话不注入 `peers`、远程机器行去重名与默认工作目录并支持截断与超 12 台降级）；按「实测 × 1.05 向上取整」向下棘轮收紧五个场景：assistant-dm 20573 / dev-dm 20831 / subagent 19414 / work-order 19708 / routine 20230 → 21602 / 21873 / 20385 / 20694 / 21242。",
+    "调整（feat/concurrency-default-and-coding-skills，2026-12）：`prompts/kernel/skills-index.md` 首行补充匹配技能时先 `skill_read` 再按步骤做的轻引导，101 技能只列名字 2034 → 2047 字符，按「只列名字 × 1.1 向上取整」重算 `sections.skills-index`：2238 → 2252。"
   ],
   "sections": {
-    "skills-index": 2238
+    "skills-index": 2252
   },
   "scenarios": {
     "assistant-dm": 21602,

@@ -21,7 +21,7 @@ test('GET and PUT /api/bots/:id/settings for runtime.concurrency override and re
   const botA = platform.store.createBot({ name: 'BotA' });
   const botB = platform.store.createBot({ name: 'BotB' });
 
-  // 1. Initial GET: defaults is 2, no overrides, inherits default
+  // 1. Initial GET: defaults is 6, no overrides, inherits default
   const getInitial = await app.request(`/api/bots/${botA.id}/settings`);
   assert.equal(getInitial.status, 200);
   const initialBody = (await getInitial.json()) as {
@@ -30,8 +30,8 @@ test('GET and PUT /api/bots/:id/settings for runtime.concurrency override and re
     defaults?: Record<string, unknown>;
     sources: Record<string, string>;
   };
-  assert.equal(initialBody.values['runtime.concurrency'], 2);
-  assert.equal(initialBody.defaults?.['runtime.concurrency'], 2);
+  assert.equal(initialBody.values['runtime.concurrency'], 6);
+  assert.equal(initialBody.defaults?.['runtime.concurrency'], 6);
   assert.equal(initialBody.overrides['runtime.concurrency'], undefined);
   assert.equal(initialBody.sources['runtime.concurrency'], 'default');
 
@@ -51,7 +51,7 @@ test('GET and PUT /api/bots/:id/settings for runtime.concurrency override and re
   assert.equal(overrideBody.values['runtime.concurrency'], 5);
   assert.equal(overrideBody.overrides['runtime.concurrency'], 5);
   assert.equal(overrideBody.sources['runtime.concurrency'], 'bot');
-  assert.equal(overrideBody.defaults?.['runtime.concurrency'], 2);
+  assert.equal(overrideBody.defaults?.['runtime.concurrency'], 6);
 
   // Re-read botA via GET: persistent
   const getOverridden = await app.request(`/api/bots/${botA.id}/settings`);

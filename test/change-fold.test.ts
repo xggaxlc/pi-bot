@@ -259,21 +259,21 @@ test('the concurrency limit is a setting: global value, per-bot override, nothin
   const bots = ['limit-default', 'limit-raised', 'limit-overridden'].map((name) =>
     platform.store.createBot({ name, model: noModel }),
   );
-  // Two slots taken on each target: a row in `running` (or `queued`) is exactly what the guard counts.
+  // Six slots taken on each target: a row in `running` (or `queued`) is exactly what the guard counts.
   for (const bot of bots) {
-    for (let slot = 0; slot < 2; slot += 1) {
+    for (let slot = 0; slot < 6; slot += 1) {
       platform.db.upsertTask(boardRow(`tconc-${bot.id}-${slot}`, { toBotId: bot.id, status: 'running' }));
     }
   }
 
-  // Global default is 2: nobody accepts a third.
-  const refused = await platform.assignTask({ fromConversationId: bossDm, toBotId: bots[0]!.id, title: 'g2', spec: 's' });
+  // Global default is 6: nobody accepts a seventh.
+  const refused = await platform.assignTask({ fromConversationId: bossDm, toBotId: bots[0]!.id, title: 'g6', spec: 's' });
   assert.equal(refused.ok, false);
-  assert.match(refused.message, /并发上限 2/);
+  assert.match(refused.message, /并发上限 6/);
 
-  // Global set to 3: the same two slots are no longer the limit.
-  writeGlobalSettings({ 'runtime.concurrency': 3 });
-  const accepted = await platform.assignTask({ fromConversationId: bossDm, toBotId: bots[1]!.id, title: 'g3', spec: 's' });
+  // Global set to 7: the same six slots are no longer the limit.
+  writeGlobalSettings({ 'runtime.concurrency': 7 });
+  const accepted = await platform.assignTask({ fromConversationId: bossDm, toBotId: bots[1]!.id, title: 'g7', spec: 's' });
   assert.equal(accepted.ok, true, accepted.message);
 
   // One bot overrides it to 1 **through the API the UI uses**: it stops at one while the global value keeps applying
@@ -302,7 +302,7 @@ test('the concurrency limit is a setting: global value, per-bot override, nothin
     spec: 's',
   });
   assert.equal(overridden.ok, false);
-  assert.match(overridden.message, /并发上限 1/, 'the bot override wins over the global 3');
-  const unaffected = await platform.assignTask({ fromConversationId: bossDm, toBotId: bots[0]!.id, title: 'g3b', spec: 's' });
+  assert.match(overridden.message, /并发上限 1/, 'the bot override wins over the global 7');
+  const unaffected = await platform.assignTask({ fromConversationId: bossDm, toBotId: bots[0]!.id, title: 'g7b', spec: 's' });
   assert.equal(unaffected.ok, true, 'another bot still follows the global limit');
 });

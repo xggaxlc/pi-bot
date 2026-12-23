@@ -154,7 +154,7 @@ export const enSettingsCore = {
   'spec.runtime.taskTimeoutMin.label': 'Max Task Duration (min)',
   'spec.runtime.taskTimeoutMin.hint': 'Tasks exceeding this limit stop automatically (default 180 min).',
   'spec.runtime.concurrency.label': 'Concurrent Tasks per Bot',
-  'spec.runtime.concurrency.hint': 'Max concurrent tasks per Bot (default 2; adjustable per Bot).',
+  'spec.runtime.concurrency.hint': 'Max concurrent tasks per Bot (default 6; adjustable per Bot).',
   'spec.runtime.maxDepth.label': 'Max Bot Delegation Depth',
   'spec.runtime.maxDepth.hint': 'Max handoff hops between Bots to prevent endless delegation loops.',
   'spec.runtime.maxBotMessageStreak.label': 'Max Consecutive Bot Replies',

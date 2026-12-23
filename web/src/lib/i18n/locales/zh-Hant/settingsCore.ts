@@ -156,7 +156,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'spec.runtime.taskTimeoutMin.label': '單個任務最長執行時間',
   'spec.runtime.taskTimeoutMin.hint': '任務超過該時間後會自動停止，防止長時間卡死（預設 180 分鐘）。',
   'spec.runtime.concurrency.label': '單個 Bot 同時執行任務數',
-  'spec.runtime.concurrency.hint': '每個 Bot 最多同時處理的任務數量（全域預設 2，可在各 Bot 設定中單獨調整）。',
+  'spec.runtime.concurrency.hint': '每個 Bot 最多同時處理的任務數量（全域預設 6，可在各 Bot 設定中單獨調整）。',
   'spec.runtime.maxDepth.label': 'Bot 協作最大層級',
   'spec.runtime.maxDepth.hint': '限制 Bot 之間連續轉交任務的最大層數，防止無限巢狀委派。',
   'spec.runtime.maxBotMessageStreak.label': 'Bot 連續傳話最大次數',

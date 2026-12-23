@@ -25,6 +25,8 @@ export const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
   strict: '严格',
 };
 
+const DEFAULT_BOT_CONCURRENCY = 6;
+
 export type BotCodemodeChoice = 'inherit' | 'enable' | 'disable';
 
 export function readBotCodemodeChoice(plugins?: PluginOverride): BotCodemodeChoice {
@@ -119,7 +121,7 @@ export function useEditBotForm({
   /** 当前 Bot 的并发任务上限（输入框草稿：数字字符串，留空表示跟随全局）。 */
   const [concurrencyDraft, setConcurrencyDraft] = useState('');
   /** 全局并发上限（用于提示文本与 placeholder）。 */
-  const [globalConcurrency, setGlobalConcurrency] = useState(2);
+  const [globalConcurrency, setGlobalConcurrency] = useState(DEFAULT_BOT_CONCURRENCY);
   /** 全局思考过程展示设置（用于 placeholder 提示）。 */
   const [globalShowThinking, setGlobalShowThinking] = useState(true);
   /** 当前 Bot 的思考过程展示覆盖草稿：'inherit' | 'show' | 'hide'。 */
@@ -168,7 +170,7 @@ export function useEditBotForm({
       Boolean(snapshot.security?.preset || (snapshot.security?.rules && Object.keys(snapshot.security.rules).length > 0)),
     );
     setConcurrencyDraft('');
-    setGlobalConcurrency(2);
+    setGlobalConcurrency(DEFAULT_BOT_CONCURRENCY);
     setFallbackError('');
     // 列表里的值先垫上（读详情之前就别让用户看到一个假的空值），详情回来后再对一次。
     setFallbackDraft(snapshot.fallbackModel ?? '');
@@ -223,10 +225,10 @@ export function useEditBotForm({
       .then((settings) => {
         if (cancelled) return;
         const fallbackDefault = Number(
-          settings.schema?.find((s) => s.key === 'runtime.concurrency')?.default ?? 2,
+          settings.schema?.find((s) => s.key === 'runtime.concurrency')?.default ?? DEFAULT_BOT_CONCURRENCY,
         );
         const globalVal = Number(settings.defaults?.['runtime.concurrency'] ?? fallbackDefault);
-        setGlobalConcurrency(Number.isFinite(globalVal) ? globalVal : 2);
+        setGlobalConcurrency(Number.isFinite(globalVal) ? globalVal : DEFAULT_BOT_CONCURRENCY);
         const override = settings.overrides?.['runtime.concurrency'];
         if (override !== undefined && override !== null) {
           setConcurrencyDraft(String(override));

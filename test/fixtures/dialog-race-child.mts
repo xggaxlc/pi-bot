@@ -423,7 +423,7 @@ try {
       counters: [...counters],
     });
   } else if (scenario === 'bot-deleted-with-running-task') {
-    // Two tasks in flight at once: the deleted bot's orphan rows then hit `runtime.concurrency` (default 2).
+    // Two tasks in flight at once to verify orphan rows are cleaned up when their bot is deleted.
     // v2 runs the work order in its own session. Hold that session open so the row is genuinely running.
     decide = (key) => {
       if (key === 'assign-one' || key === 'assign-two') return { kind: 'hang' };

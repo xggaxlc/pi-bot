@@ -269,8 +269,8 @@ test('WorkService.continueTask：并发达上限时拒绝（不抢占、不提�
       noteActivity: () => undefined,
     });
 
-    // 默认 runtime.concurrency = 2；先放两张 dev 的 running 任务占满槽位。
-    for (const id of ['t-run-1', 't-run-2']) {
+    // 默认 runtime.concurrency = 6；先放六张 dev 的 running 任务占满槽位。
+    for (const id of ['t-run-1', 't-run-2', 't-run-3', 't-run-4', 't-run-5', 't-run-6']) {
       db.upsertTask({
         id,
         title: id,
@@ -319,7 +319,7 @@ test('WorkService.continueTask：并发达上限时拒绝（不抢占、不提�
     // 1) 并发满时拒绝，且不改行状态 / 不提交 continue。
     const blocked = await work.continueTask({ taskId: 't-capped' });
     assert.equal(blocked.ok, false);
-    assert.match(blocked.message, /并发上限 2/);
+    assert.match(blocked.message, /并发上限 6/);
     assert.equal(db.getTask('t-capped')?.status, 'failed');
     assert.equal(db.getTask('t-capped')?.resumeRound, 0);
     assert.equal(submitCalls, 0);

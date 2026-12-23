@@ -13,6 +13,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { defineTask } = await import('@earendil-works/pi-durable');
 const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+const { writeBotOverrides } = await import('../src/domain/settings.js');
 import type { BoardTask } from '../domain/types.js';
 
 const ctx = BACKGROUND_CONTEXT;
@@ -200,8 +201,8 @@ test('并发与配额保护: runtime.concurrency 严格拦截超额任务派发�
   const quotaBot = platform.store.createBot({
     name: 'QuotaGuardedBot',
     model: noModel,
-    overrides: { 'runtime.concurrency': 2 },
   });
+  writeBotOverrides(quotaBot.id, { 'runtime.concurrency': 2 });
   const quotaDm = String((await platform.ensureDmThread(quotaBot.id)).id);
 
   // 初始无任务运行
