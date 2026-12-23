@@ -114,6 +114,8 @@ export const zhHantChat = {
   'chat.composer.attachFile': "選擇檔案",
   'chat.composer.attachImage': "選擇圖片",
   'chat.composer.attachCamera': "拍照",
+  'chat.composer.attachReadPartial': "有 {count} 個檔案無法讀取，已略過。",
+  'chat.composer.attachReadAllFailed': "選取的檔案都無法讀取，未加入附件。",
   'chat.composer.noModelTitle': "尚無可用的模型",
   'chat.composer.noModelDesc': "請先在「設定 → 模型供應商」新增一個後再開始對話。",
   'chat.composer.goSettings': "前往設定",

@@ -114,6 +114,8 @@ export const enChat = {
   'chat.composer.attachFile': "Choose files",
   'chat.composer.attachImage': "Choose photos",
   'chat.composer.attachCamera': "Take photo",
+  'chat.composer.attachReadPartial': "{count} file(s) could not be read and were skipped.",
+  'chat.composer.attachReadAllFailed': "None of the selected files could be read. No attachments were added.",
   'chat.composer.noModelTitle': "No models configured yet",
   'chat.composer.noModelDesc': "Add one in Settings → Model Providers to start chatting.",
   'chat.composer.goSettings': "Open Settings",

@@ -50,6 +50,8 @@ interface ComposerProps {
   onFiles: (files: File[], directories?: string[]) => void;
   /** 拖拽动作未能得到可用文件时（例如空拖放或仅拖入文件夹）提示用户。 */
   onDropRejected?: (message: string) => void;
+  /** 系统文件选择器返回句柄后读取文件失败时提示用户。 */
+  onPickError?: (message: string) => void;
   /** 附件错误提示（上层状态，只读）。 */
   attachError?: string;
   /**
@@ -111,6 +113,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onSend,
   onFiles,
   onDropRejected,
+  onPickError,
   attachError,
   attachErrorAction,
   running = false,
@@ -433,7 +436,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
         <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)] mt-1 pl-1 gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <ComposerAttachMenu onFiles={onFiles} />
+            <ComposerAttachMenu onFiles={onFiles} onPickError={onPickError} />
             {modelSelector}
           </div>
 

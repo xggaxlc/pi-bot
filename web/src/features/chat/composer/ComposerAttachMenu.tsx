@@ -10,6 +10,8 @@ import { shouldUseMobileAttachMenu } from './inputPolicy';
 
 export interface ComposerAttachMenuProps {
   onFiles: (files: File[]) => void;
+  /** 系统文件选择器读取文件失败（部分或全部）时回调给上层展示提示。 */
+  onPickError?: (message: string) => void;
   /** Controlled open state for tests; uncontrolled when omitted. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -31,6 +33,7 @@ const MENU_ROW =
  */
 export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
   onFiles,
+  onPickError,
   open: controlledOpen,
   onOpenChange,
   forceMobileMenu,
@@ -107,6 +110,13 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
       host: typeof window !== 'undefined' ? (window as unknown as OpenFilePickerHost) : null,
       fallbackClick: () => fileInputRef.current?.click(),
       onFiles,
+    }).then(({ result, failedCount }) => {
+      if (failedCount <= 0) return;
+      onPickError?.(
+        result === 'empty'
+          ? t('chat.composer.attachReadAllFailed')
+          : t('chat.composer.attachReadPartial', { count: failedCount }),
+      );
     });
     setOpen(false);
   };
