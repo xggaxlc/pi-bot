@@ -86,10 +86,11 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
 
   const handleInputChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const selected = Array.from(event.target.files ?? []);
+    // 先快照再立刻清空 value，避免 onFiles 同步抛错时残留旧值导致下次选同一文件不触发 change。
+    event.target.value = '';
     if (selected.length > 0) {
       onFiles(selected);
     }
-    event.target.value = '';
   };
 
   const handleTriggerClick = () => {
@@ -128,6 +129,7 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
         type="file"
         multiple
         tabIndex={-1}
+        aria-hidden="true"
         className="sr-only"
         data-composer-file-input="file"
         onChange={handleInputChange}
@@ -138,6 +140,7 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
         multiple
         accept={IMAGE_ACCEPT}
         tabIndex={-1}
+        aria-hidden="true"
         className="sr-only"
         data-composer-file-input="image"
         onChange={handleInputChange}
@@ -148,6 +151,7 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
         accept={IMAGE_ACCEPT}
         capture="environment"
         tabIndex={-1}
+        aria-hidden="true"
         className="sr-only"
         data-composer-file-input="camera"
         onChange={handleInputChange}
