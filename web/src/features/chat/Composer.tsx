@@ -5,7 +5,6 @@ import {
   getEmptyDropError,
   extractDroppedFiles,
   extractPastedFiles,
-  FILE_ACCEPT,
   hasFileDataTransfer,
   PASTE_FILE_CHARS,
   pasteFileName,
@@ -17,16 +16,21 @@ import {
   renderCommandPrompt,
   type ResolvedExtensionCommand,
 } from '../../lib/extensionCommands';
-import { Plus, Upload } from 'lucide-react';
-import { Hint } from '../../components/Tooltip';
+import { Upload } from 'lucide-react';
 import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
+import { ComposerAttachMenu } from './composer/ComposerAttachMenu';
 import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
 import { useComposerPrefill, useComposerText, type ComposerHandle } from './composer/useComposerText';
 import { useComposerSlash, type SlashActionContext } from './composer/useComposerSlash';
 import { useI18n } from '../../lib/i18n';
 
-export { decideEnterKeyAction, getComposerActionState, isTouchDevice } from './composer/inputPolicy';
+export {
+  decideEnterKeyAction,
+  getComposerActionState,
+  isTouchDevice,
+  shouldUseMobileAttachMenu,
+} from './composer/inputPolicy';
 export type { ComposerActionState, EnterKeyAction, EnterKeyDecisionParams } from './composer/inputPolicy';
 export type { ComposerHandle } from './composer/useComposerText';
 
@@ -134,7 +138,6 @@ export const Composer: React.FC<ComposerProps> = ({
   const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
   const draggingOverlay = usePresence(dragging, 120);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const {
     text,
     setText,
@@ -430,28 +433,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
         <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)] mt-1 pl-1 gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept={FILE_ACCEPT}
-              tabIndex={-1}
-              className="sr-only"
-              onChange={(event) => {
-                onFiles(Array.from(event.target.files ?? []));
-                event.target.value = '';
-              }}
-            />
-            <Hint label={t('chat.composer.attachHint')}>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="w-7 h-7 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors flex-shrink-0 cursor-pointer"
-                aria-label={t('chat.composer.attachHint')}
-              >
-                <Plus className="w-4 h-4" />
-              </button>
-            </Hint>
+            <ComposerAttachMenu onFiles={onFiles} />
             {modelSelector}
           </div>
 

@@ -14,6 +14,22 @@ export function isTouchDevice(): boolean {
   );
 }
 
+const MOBILE_ATTACH_UA_RE = /Android|iPhone|iPad|iPod|HarmonyOS|OpenHarmony/i;
+
+/**
+ * 判断是否应为输入区 `+` 按钮展示移动端来源菜单（选择文件 / 选择图片 / 拍照）。
+ * 与 `isTouchDevice()` 不同，这里只看 `(pointer: coarse)` 或移动操作系统 UA，
+ * 避免把带触摸屏的桌面笔记本（`maxTouchPoints > 0` 且 `(pointer: fine)`）误切成两步菜单。
+ */
+export function shouldUseMobileAttachMenu(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+    return true;
+  }
+  const ua = typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
+  return MOBILE_ATTACH_UA_RE.test(ua);
+}
+
 export type ComposerActionState =
   | 'idle'
   | 'running-empty'
