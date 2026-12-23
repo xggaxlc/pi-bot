@@ -212,7 +212,9 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const pending = item.id.startsWith('temp-queue-');
   const isSteerMode = item.mode === 'steer';
   const origin = item.origin ?? 'user';
-  const readOnly = origin === 'system' || (origin === 'bot' && !allowBotQueueActions);
+  const textReadOnly = origin === 'system';
+  const allowFullActions = origin === 'user' || (origin === 'bot' && allowBotQueueActions);
+  const canCancel = allowFullActions || origin === 'system';
   const fromName =
     origin === 'bot'
       ? item.from
@@ -272,7 +274,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
         </span>
       )}
 
-      {origin === 'system' ? (
+      {textReadOnly ? (
         <div className="flex-1 min-w-0 px-1 py-0.5 text-xs text-[var(--text-primary)] leading-relaxed truncate">
           {item.text}
         </div>
@@ -312,35 +314,23 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
       )}
 
       <div className="flex items-center gap-1 shrink-0">
-        {readOnly ? (
-          isSteerMode ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0">
-              <Zap className="w-3 h-3 shrink-0" />
-              <span>{t('chat.queue.steering')}</span>
-            </span>
-          ) : origin === 'system' ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
-              <Clock className="w-3 h-3 shrink-0" />
-              <span>{t('chat.queue.queuedTag')}</span>
-            </span>
-          ) : null
-        ) : (
-          <>
-            {isSteerMode ? (
-              <span
-                title={t('chat.queue.steerHint')}
-                className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0"
-              >
-                <Zap className="w-3 h-3 shrink-0" />
-                <span>{t('chat.queue.steering')}</span>
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
-                <Clock className="w-3 h-3 shrink-0" />
-                <span>{t('chat.queue.queuedTag')}</span>
-              </span>
-            )}
+        {isSteerMode ? (
+          <span
+            title={allowFullActions ? t('chat.queue.steerHint') : undefined}
+            className="inline-flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25 rounded-full text-[11px] whitespace-nowrap shrink-0"
+          >
+            <Zap className="w-3 h-3 shrink-0" />
+            <span>{t('chat.queue.steering')}</span>
+          </span>
+        ) : canCancel ? (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-surface-2)] text-[var(--text-secondary)] rounded-full text-[11px] whitespace-nowrap shrink-0">
+            <Clock className="w-3 h-3 shrink-0" />
+            <span>{t('chat.queue.queuedTag')}</span>
+          </span>
+        ) : null}
 
+        {allowFullActions && (
+          <>
             {Boolean(onStartEdit || onSaveEdit) && (
               <Hint
                 label={
@@ -394,21 +384,21 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                 </button>
               </Hint>
             )}
-
-            {onCancelQueue && (
-              <Hint label={t('chat.queue.cancelTooltip')}>
-                <button
-                  type="button"
-                  disabled={pending || busyAction}
-                  onClick={() => void runRowAction(t('chat.queue.cancelAria'), onCancelQueue)}
-                  className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <X className="w-3 h-3 shrink-0" />
-                  <span className="sr-only">{t('chat.queue.cancelBtn')}</span>
-                </button>
-              </Hint>
-            )}
           </>
+        )}
+
+        {canCancel && onCancelQueue && (
+          <Hint label={t('chat.queue.cancelTooltip')}>
+            <button
+              type="button"
+              disabled={pending || busyAction}
+              onClick={() => void runRowAction(t('chat.queue.cancelAria'), onCancelQueue)}
+              className="inline-flex items-center px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-full disabled:opacity-40 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <X className="w-3 h-3 shrink-0" />
+              <span className="sr-only">{t('chat.queue.cancelBtn')}</span>
+            </button>
+          </Hint>
         )}
       </div>
     </div>
