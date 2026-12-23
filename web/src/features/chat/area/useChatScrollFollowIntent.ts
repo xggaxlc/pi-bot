@@ -3,7 +3,7 @@ import type { MutableRefObject, RefObject } from 'react';
 import { shouldFreezeAutoScroll } from '../../../lib/unreadAnchor';
 
 /** 用户上滚判定容差（px）：高 DPI 下 `scrollTop` 有亚像素误差，1–2px 的抖动不算「我要看历史」。 */
-const SCROLL_UP_EPSILON_PX = 2;
+export const SCROLL_UP_EPSILON_PX = 2;
 
 /** `overflow-y` 里真正参与纵向滚动的取值（`overlay` 是旧版 Chromium 的历史值）。 */
 const VERTICAL_SCROLL_OVERFLOW_VALUES = new Set(['auto', 'scroll', 'overlay']);
@@ -96,6 +96,9 @@ export function isWheelUpInsideContainer(event: WheelEvent, container: HTMLEleme
 
 export interface StickToBottomIfFollowingParams {
   followingRef: MutableRefObject<boolean>;
+  initialPositionedRef: MutableRefObject<boolean>;
+  awaitingSwitchLoadRef: MutableRefObject<boolean>;
+  transcriptLoadingRef: MutableRefObject<boolean>;
   scrollContainerRef: RefObject<HTMLDivElement>;
   visibleRef: MutableRefObject<boolean>;
   lastInteractionAtRef: MutableRefObject<number>;
@@ -121,6 +124,9 @@ export interface StickToBottomIfFollowingParams {
 export function useStickToBottomIfFollowing(params: StickToBottomIfFollowingParams): () => void {
   const {
     followingRef,
+    initialPositionedRef,
+    awaitingSwitchLoadRef,
+    transcriptLoadingRef,
     scrollContainerRef,
     visibleRef,
     lastInteractionAtRef,
@@ -136,6 +142,7 @@ export function useStickToBottomIfFollowing(params: StickToBottomIfFollowingPara
 
   const stickToBottomIfFollowing = useCallback(() => {
     if (!followingRef.current) return;
+    if (!initialPositionedRef.current || awaitingSwitchLoadRef.current || transcriptLoadingRef.current) return;
     if (
       shouldFreezeAutoScroll({
         visible: visibleRef.current,
@@ -157,9 +164,11 @@ export function useStickToBottomIfFollowing(params: StickToBottomIfFollowingPara
     }
     scrollToBottom();
   }, [
+    awaitingSwitchLoadRef,
     detachAutoFollow,
     followingRef,
     followThreshold,
+    initialPositionedRef,
     lastDistanceRef,
     lastInteractionAtRef,
     lastMaxUnreadSeqRef,
@@ -167,6 +176,7 @@ export function useStickToBottomIfFollowing(params: StickToBottomIfFollowingPara
     scrollContainerRef,
     scrollToBottom,
     scrollUpAnchorSeqRef,
+    transcriptLoadingRef,
     unreadAnchorSeqRef,
     visibleRef,
   ]);

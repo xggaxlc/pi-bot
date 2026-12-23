@@ -18,9 +18,11 @@ export type EarlierStatus = 'loading' | 'exhausted' | 'more' | null;
  * 或这一页已经把游标走完之后出现，短话题刚打开不会顶一条提示。
  * 当首屏因折叠/隐藏不足一屏而无滚动条但仍有 `entriesCursor` 时，提供 `'more'` 状态让用户可点击触发。
  */
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export function useLoadEarlierMessages(
   scrollContainerRef: RefObject<HTMLDivElement | null>,
-  options?: { onBeforeLoadEarlier?: () => void },
+  options?: { onBeforeLoadEarlier?: () => void; canAutoLoadEarlier?: () => boolean },
 ): {
   earlierStatus: EarlierStatus;
   onScrollMaybeLoad: () => void;
@@ -33,9 +35,20 @@ export function useLoadEarlierMessages(
   const [exhausted, setExhausted] = useState(false);
   const loadingRef = useRef(false);
   const requestSeqRef = useRef(0);
-  const preserveRef = useRef<{ height: number; top: number } | null>(null);
+  const preserveRef = useRef<{
+    height: number;
+    top: number;
+    conversationId: string;
+    topicSeq: number | null;
+  } | null>(null);
   const onBeforeLoadRef = useRef(options?.onBeforeLoadEarlier);
   onBeforeLoadRef.current = options?.onBeforeLoadEarlier;
+  const canAutoLoadEarlierRef = useRef(options?.canAutoLoadEarlier);
+  canAutoLoadEarlierRef.current = options?.canAutoLoadEarlier;
+
+  useIsomorphicLayoutEffect(() => {
+    preserveRef.current = null;
+  }, [conversationId, topicSeq]);
 
   useEffect(() => {
     requestSeqRef.current += 1;
@@ -46,15 +59,19 @@ export function useLoadEarlierMessages(
   }, [conversationId, topicSeq]);
 
   const entries = useSlice((state) => state.threads.entries);
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const pending = preserveRef.current;
     if (!pending) return;
+    if (pending.conversationId !== conversationId || pending.topicSeq !== topicSeq) {
+      preserveRef.current = null;
+      return;
+    }
     const container = scrollContainerRef.current;
     if (!container) return;
     preserveRef.current = null;
     const delta = container.scrollHeight - pending.height;
     if (delta !== 0) container.scrollTop = pending.top + delta;
-  }, [entries, scrollContainerRef]);
+  }, [entries, conversationId, topicSeq, scrollContainerRef]);
 
   const loadEarlier = useCallback(async () => {
     const threads = store.get().threads;
@@ -94,7 +111,7 @@ export function useLoadEarlierMessages(
       // 紧贴落盘前采样当前滚动高度与位置，避免在途 SSE 条目提前消费 preserveRef 或拉回旧 scrollTop。
       const container = scrollContainerRef.current;
       preserveRef.current = container
-        ? { height: container.scrollHeight, top: container.scrollTop }
+        ? { height: container.scrollHeight, top: container.scrollTop, conversationId: cid, topicSeq: next.topicSeq }
         : null;
       setEntries(next.entries);
       setEntriesCursor(next.entriesCursor);
@@ -114,10 +131,12 @@ export function useLoadEarlierMessages(
   }, [scrollContainerRef]);
 
   const onScrollMaybeLoad = useCallback(() => {
+    if (loadingRef.current) return;
+    if (canAutoLoadEarlierRef.current && !canAutoLoadEarlierRef.current()) return;
+    const threads = store.get().threads;
+    if (threads.transcript.loading || !threads.entriesCursor) return;
     const container = scrollContainerRef.current;
-    if (!container) return;
-    if (container.scrollTop > EARLIER_SCROLL_THRESHOLD) return;
-    if (!store.get().threads.entriesCursor) return;
+    if (!container || container.scrollTop > EARLIER_SCROLL_THRESHOLD) return;
     void loadEarlier();
   }, [loadEarlier, scrollContainerRef]);
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   RESUME_CATCHUP_GRACE_MS,
   USER_IDLE_TIMEOUT_MS,
@@ -25,10 +25,13 @@ import {
 import { subscribeStreamContentChanged } from '../../../lib/streamStick';
 import type { ThreadEntry } from '../../../types';
 import {
+  SCROLL_UP_EPSILON_PX,
   isWheelUpInsideContainer,
   useStickToBottomIfFollowing,
   watchStickOnResize,
 } from './useChatScrollFollowIntent';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export const FOLLOW_THRESHOLD = 60;
 
@@ -60,14 +63,8 @@ export function useChatScrollFollow(params: {
   activeBotUnreadCount?: number;
 }) {
   const {
-    entries,
-    activeBotId,
-    conversationId = null,
-    markdownReady,
-    transcriptLoading = false,
-    unreadHydrated = false,
-    activeReadMark,
-    activeBotUnreadCount = 0,
+    entries, activeBotId, conversationId = null, markdownReady,
+    transcriptLoading = false, unreadHydrated = false, activeReadMark, activeBotUnreadCount = 0,
   } = params;
 
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
@@ -110,13 +107,7 @@ export function useChatScrollFollow(params: {
   transcriptLoadingRef.current = transcriptLoading;
 
   const visibleRef = useRef(typeof document === 'undefined' ? true : document.visibilityState === 'visible');
-  const focusedRef = useRef(
-    typeof document === 'undefined'
-      ? true
-      : typeof document.hasFocus === 'function'
-        ? document.hasFocus()
-        : true,
-  );
+  const focusedRef = useRef(typeof document === 'undefined' ? true : typeof document.hasFocus === 'function' ? document.hasFocus() : true);
   const lastInteractionAtRef = useRef(Date.now());
   const lastPointerMoveAtRef = useRef(0);
   const idleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -275,6 +266,7 @@ export function useChatScrollFollow(params: {
         followingRef.current = false;
         setShowScrollToBottom(true);
         setActiveBotAutoReadAllowed(false);
+        lastPinnedTopRef.current = undefined;
         programmaticAnchorLockUntilRef.current = Date.now() + PROGRAMMATIC_ANCHOR_LOCK_MS;
         container.scrollTo({ top: plan.targetTop, behavior: 'auto' });
         lastDistanceRef.current = container.scrollHeight - container.scrollTop - container.clientHeight;
@@ -303,6 +295,7 @@ export function useChatScrollFollow(params: {
   const handleScroll = useCallback(() => {
     const container = scrollContainerRef.current;
     if (!container) return;
+    if (!initialPositionedRef.current || awaitingSwitchLoadRef.current || transcriptLoadingRef.current) return;
     const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
     const prevDistance = lastDistanceRef.current;
     lastDistanceRef.current = distance;
@@ -324,6 +317,9 @@ export function useChatScrollFollow(params: {
       setShowScrollToBottom(false);
       scrollUpAnchorSeqRef.current = null;
       awayAnchorSeqRef.current = null;
+      if (!wasFollowing || lastPinnedTopRef.current === undefined || container.scrollTop > lastPinnedTopRef.current) {
+        lastPinnedTopRef.current = container.scrollTop;
+      }
       if (!wasFollowing) {
         clearResumeGrace();
       }
@@ -334,6 +330,10 @@ export function useChatScrollFollow(params: {
       return;
     }
     if (distance > prevDistance) {
+      const pinnedTop = lastPinnedTopRef.current;
+      if (followingRef.current && pinnedTop !== undefined && container.scrollTop >= pinnedTop - SCROLL_UP_EPSILON_PX) {
+        return;
+      }
       // 已离开阈值且仍在继续远离底部：此时才脱离跟随并显示回到底部。
       userInteractedInBotRef.current = true;
       followingRef.current = false;
@@ -558,7 +558,7 @@ export function useChatScrollFollow(params: {
     };
   }, [armIdleTimer, armResumeGrace, clearResumeGrace, confirmReadIfAllowed, detachAutoFollow, positionToDividerOrBottom, setAnchor]);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const botId = activeBotId ?? null;
     const firstMount = lastBotIdRef.current === undefined;
     const botChanged = lastBotIdRef.current !== botId;
@@ -587,6 +587,8 @@ export function useChatScrollFollow(params: {
       userInteractedInBotRef.current = false;
       wasFollowingWhenHiddenRef.current = true;
       lastSelfConfirmedMarkRef.current = 0;
+      lastPinnedTopRef.current = undefined;
+      lastDistanceRef.current = Number.POSITIVE_INFINITY;
       clearResumeGrace();
       followingRef.current = true;
       setShowScrollToBottom(false);
@@ -614,6 +616,8 @@ export function useChatScrollFollow(params: {
     if (transcriptLoading) {
       awaitingSwitchLoadRef.current = false;
       initialPositionedRef.current = false;
+      lastPinnedTopRef.current = undefined;
+      lastDistanceRef.current = Number.POSITIVE_INFINITY;
       setActiveBotAutoReadAllowed(false);
       return;
     }
@@ -645,7 +649,15 @@ export function useChatScrollFollow(params: {
       if (positionToDividerOrBottom(true)) {
         return;
       }
-      setAnchor(null);
+      const waitingUnreadDelta =
+        unreadAnchorSeqRef.current !== null &&
+        (store.get().unread.rows[botId ?? '']?.latestSeq ?? 0) > unreadAnchorSeqRef.current &&
+        hasPendingUnreadDelta(botId, entries);
+      if (waitingUnreadDelta) {
+        pendingAnchorPositionRef.current = true;
+      } else {
+        setAnchor(null);
+      }
       scrollToBottom();
       confirmReadIfAllowed(false);
       return;
@@ -674,9 +686,13 @@ export function useChatScrollFollow(params: {
     }
 
     if (pendingAnchorPositionRef.current) {
-      pendingAnchorPositionRef.current = false;
-      if (positionToDividerOrBottom(true)) {
+      if (userInteractedInBotRef.current) {
+        pendingAnchorPositionRef.current = false;
+      } else if (positionToDividerOrBottom(true)) {
+        pendingAnchorPositionRef.current = false;
         return;
+      } else if (!hasPendingUnreadDelta(botId, entries)) {
+        pendingAnchorPositionRef.current = false;
       }
     }
 
@@ -767,18 +783,10 @@ export function useChatScrollFollow(params: {
 
   /** 跟手贴底的冻结窗口与上滚意图判定见 `useChatScrollFollowIntent`（T4 / #767）。 */
   const stickToBottomIfFollowing = useStickToBottomIfFollowing({
-    followingRef,
-    scrollContainerRef,
-    visibleRef,
-    lastInteractionAtRef,
-    lastDistanceRef,
-    lastPinnedTopRef,
-    scrollUpAnchorSeqRef,
-    unreadAnchorSeqRef,
-    lastMaxUnreadSeqRef,
-    followThreshold: FOLLOW_THRESHOLD,
-    detachAutoFollow,
-    scrollToBottom,
+    followingRef, initialPositionedRef, awaitingSwitchLoadRef, transcriptLoadingRef,
+    scrollContainerRef, visibleRef, lastInteractionAtRef, lastDistanceRef, lastPinnedTopRef,
+    scrollUpAnchorSeqRef, unreadAnchorSeqRef, lastMaxUnreadSeqRef, followThreshold: FOLLOW_THRESHOLD,
+    detachAutoFollow, scrollToBottom,
   });
 
   /**
@@ -803,15 +811,23 @@ export function useChatScrollFollow(params: {
     [entries, activeReadMark, activeBotUnreadCount],
   );
 
+  const hasPendingUnreadDelta = useCallback(
+    (botId: string | null, list: ThreadEntry[]) =>
+      isTranscriptBehindUnread(list, botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0, false),
+    [],
+  );
+
+  const canAutoLoadEarlier = useCallback(
+    () =>
+      initialPositionedRef.current &&
+      !awaitingSwitchLoadRef.current &&
+      !transcriptLoadingRef.current &&
+      Date.now() >= programmaticAnchorLockUntilRef.current,
+    [],
+  );
+
   return {
-    messagesEndRef,
-    scrollContainerRef,
-    showScrollToBottom,
-    unreadCount,
-    unreadAnchorSeq,
-    handleScroll,
-    handleScrollToBottomClick,
-    snapToBottomForSend,
-    detachAutoFollow,
+    messagesEndRef, scrollContainerRef, showScrollToBottom, unreadCount, unreadAnchorSeq,
+    handleScroll, handleScrollToBottomClick, snapToBottomForSend, detachAutoFollow, canAutoLoadEarlier,
   };
 }
