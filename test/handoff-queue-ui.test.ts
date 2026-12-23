@@ -13,6 +13,7 @@ import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
+import { installMinimalDom, renderer } from './helpers/web-render.js';
 
 installSsrDialogPortal();
 
@@ -143,6 +144,191 @@ test('QueuedMessageRow 在主聊天对 bot 消息保持只读，在执行控制�
   assert.match(handoffFollowUpRow, />干预</);
   assert.match(handoffFollowUpRow, />打断</);
   assert.match(handoffFollowUpRow, />取消</);
+});
+
+test('QueuedMessageRow 对 system 项开放撤回但保持文字与干预只读，bot 项主聊天仍只读，user 项不回归', async () => {
+  const collectText = (node: any): string => {
+    if (node === null || node === undefined || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(collectText).join('');
+    return collectText(node.children);
+  };
+
+  const mountRow = async (props: Record<string, unknown>) => {
+    (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    let tree: any;
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(
+          TooltipProvider,
+          null,
+          h(QueuedMessageRow, {
+            allBots: [boss, worker],
+            ...props,
+          }),
+        ),
+      );
+    });
+    return {
+      root: tree.root,
+      unmount: () => renderer.act(() => tree.unmount()),
+    };
+  };
+
+  const restoreDom = installMinimalDom();
+  try {
+    // 1) system 项（followUp）：文字只读，保留「排队中」，只渲染撤回按钮并可点击调用 onCancelQueue(id)
+    const sysCancelled: string[] = [];
+    const sysRow = await mountRow({
+      item: { id: 'sys-1', text: '过时的决定卡回答', mode: 'followUp' as const, origin: 'system' as const },
+      onStartEdit: async () => {},
+      onSaveEdit: async () => {},
+      onSteerQueue: async () => {},
+      onInterruptQueue: async () => {},
+      onPreviewFullText: () => {},
+      onCancelQueue: async (id: string) => {
+        sysCancelled.push(id);
+      },
+    });
+    try {
+      const sysText = collectText(sysRow.root);
+      assert.match(sysText, /排队中/);
+      assert.equal(sysText.includes('编辑'), false);
+      assert.equal(sysText.includes('干预'), false);
+      assert.equal(sysText.includes('打断'), false);
+      const sysButtons = sysRow.root.findAllByType('button');
+      assert.equal(sysButtons.length, 1, 'system 项只应渲染撤回按钮（无预览/编辑/干预/打断）');
+      assert.equal(collectText(sysButtons[0]).trim(), '取消');
+      assert.equal(sysButtons[0].props.disabled, false);
+      await renderer.act(async () => {
+        sysButtons[0].props.onClick();
+        await Promise.resolve();
+      });
+      assert.deepEqual(sysCancelled, ['sys-1']);
+    } finally {
+      sysRow.unmount();
+    }
+
+    // 2) system 项（onCancelQueue 缺省）：仍只读，不渲染任何按钮
+    const sysNoCancelRow = await mountRow({
+      item: { id: 'sys-2', text: '无撤回回调的系统消息', mode: 'followUp' as const, origin: 'system' as const },
+      onStartEdit: async () => {},
+      onSaveEdit: async () => {},
+      onSteerQueue: async () => {},
+      onInterruptQueue: async () => {},
+    });
+    try {
+      assert.match(collectText(sysNoCancelRow.root), /排队中/);
+      assert.equal(sysNoCancelRow.root.findAllByType('button').length, 0);
+    } finally {
+      sysNoCancelRow.unmount();
+    }
+
+    // 3) system 项（临时同步中 id）：撤回按钮存在但处于禁用态
+    const sysPendingRow = await mountRow({
+      item: { id: 'temp-queue-sys', text: '同步中的系统消息', mode: 'followUp' as const, origin: 'system' as const },
+      onCancelQueue: async () => {},
+    });
+    try {
+      const buttons = sysPendingRow.root.findAllByType('button');
+      assert.equal(buttons.length, 1);
+      assert.equal(buttons[0].props.disabled, true);
+    } finally {
+      sysPendingRow.unmount();
+    }
+
+    // 4) system 项（理论上的 steer 态）：保留「干预中」徽章（无 steerHint title），只允许撤回
+    const sysSteerCancelled: string[] = [];
+    const sysSteerRow = await mountRow({
+      item: { id: 'sys-steer-1', text: '异常 steer 系统消息', mode: 'steer' as const, origin: 'system' as const },
+      onSteerQueue: async () => {},
+      onInterruptQueue: async () => {},
+      onCancelQueue: async (id: string) => {
+        sysSteerCancelled.push(id);
+      },
+    });
+    try {
+      const text = collectText(sysSteerRow.root);
+      assert.match(text, /干预中/);
+      assert.equal(text.includes('打断'), false);
+      const badge = sysSteerRow.root.findAll((node: any) => node.type === 'span' && collectText(node).includes('干预中'))[0];
+      assert.equal(badge?.props?.title, undefined);
+      const buttons = sysSteerRow.root.findAllByType('button');
+      assert.equal(buttons.length, 1);
+      assert.equal(collectText(buttons[0]).trim(), '取消');
+      await renderer.act(async () => {
+        buttons[0].props.onClick();
+        await Promise.resolve();
+      });
+      assert.deepEqual(sysSteerCancelled, ['sys-steer-1']);
+    } finally {
+      sysSteerRow.unmount();
+    }
+
+    // 5) bot 项（主聊天，allowBotQueueActions 缺省）：仍只读，无任何动作按钮
+    for (const mode of ['steer', 'followUp'] as const) {
+      const botRow = await mountRow({
+        item: { id: `bot-${mode}`, text: 'Bot 消息', mode, origin: 'bot' as const, from: boss.id },
+        onStartEdit: async () => {},
+        onSaveEdit: async () => {},
+        onSteerQueue: async () => {},
+        onInterruptQueue: async () => {},
+        onCancelQueue: async () => {},
+      });
+      try {
+        const text = collectText(botRow.root);
+        if (mode === 'steer') {
+          assert.match(text, /干预中/);
+        } else {
+          const queuedBadges = botRow.root.findAll(
+            (node: any) => node.type === 'span' && collectText(node).trim() === '排队中',
+          );
+          assert.equal(queuedBadges.length, 0, '主聊天 bot followUp 只读时不渲染「排队中」状态徽标');
+        }
+        const actionButtons = botRow.root
+          .findAllByType('button')
+          .filter((btn: any) => btn.props['aria-label'] !== '查看完整内容');
+        assert.equal(actionButtons.length, 0, `主聊天 bot ${mode} 消息不应渲染任何动作按钮`);
+      } finally {
+        botRow.unmount();
+      }
+    }
+
+    // 6) user 项：行为不回归，全文预览与编辑/干预/打断/撤回按钮都在
+    const userCancelled: string[] = [];
+    const userRow = await mountRow({
+      item: { id: 'user-1', text: '用户排队消息', mode: 'followUp' as const, origin: 'user' as const },
+      onStartEdit: async () => {},
+      onSaveEdit: async () => {},
+      onSteerQueue: async () => {},
+      onInterruptQueue: async () => {},
+      onPreviewFullText: () => {},
+      onCancelQueue: async (id: string) => {
+        userCancelled.push(id);
+      },
+    });
+    try {
+      const text = collectText(userRow.root);
+      assert.match(text, /排队中/);
+      assert.match(text, /编辑/);
+      assert.match(text, /干预/);
+      assert.match(text, /打断/);
+      assert.match(text, /取消/);
+      const buttons = userRow.root.findAllByType('button');
+      const cancelBtn = buttons.find((btn: any) => collectText(btn).trim() === '取消');
+      assert.ok(cancelBtn, 'user 项应有取消按钮');
+      assert.ok(buttons.some((btn: any) => btn.props['aria-label'] === '查看完整内容'), 'user 项应保留查看完整内容入口');
+      await renderer.act(async () => {
+        cancelBtn.props.onClick();
+        await Promise.resolve();
+      });
+      assert.deepEqual(userCancelled, ['user-1']);
+    } finally {
+      userRow.unmount();
+    }
+  } finally {
+    restoreDom();
+  }
 });
 
 test('BotHandoffDialog 对派单任务与分身会话都能渲染队列区块', async () => {
