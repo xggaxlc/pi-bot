@@ -577,3 +577,471 @@ test('滚轮意图（#771）：普通盒子包着真正的滚动盒时按滚动�
     '普通盒子之后的滚动盒到顶且滚动链外传时仍应脱离',
   );
 });
+
+async function withScrollTestEnv<T>(
+  fn: (env: {
+    resizeCallbacks: Array<() => void>;
+    flushRaf: () => void;
+    makeContainer: (opts: {
+      scrollHeight: number;
+      clientHeight: number;
+      scrollTop?: number;
+      dividerOffsetTop?: number | null;
+    }) => {
+      container: any;
+      scrollToCalls: Array<{ top: number; behavior: string }>;
+      setDividerOffsetTop: (next: number | null) => void;
+    };
+  }) => Promise<T>,
+): Promise<T> {
+  const globals = globalThis as Record<string, unknown>;
+  const prevWindow = globals.window;
+  const prevDocument = globals.document;
+  const prevResizeObserver = globals.ResizeObserver;
+  const prevNode = globals.Node;
+  const prevElement = globals.Element;
+
+  const resizeCallbacks: Array<() => void> = [];
+  const rafQueue: Array<() => void> = [];
+
+  class FakeNode {}
+  class FakeElement extends FakeNode {}
+
+  globals.ResizeObserver = class {
+    constructor(cb: () => void) {
+      resizeCallbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  globals.Node = FakeNode;
+  globals.Element = FakeElement;
+  globals.window = {
+    requestAnimationFrame(cb: () => void) {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ overflowY: 'visible', overscrollBehaviorY: 'auto' }),
+  };
+  globals.document = {
+    visibilityState: 'visible',
+    hasFocus: () => true,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const flushRaf = () => {
+    while (rafQueue.length > 0) rafQueue.shift()!();
+  };
+
+  const makeContainer = (opts: {
+    scrollHeight: number;
+    clientHeight: number;
+    scrollTop?: number;
+    dividerOffsetTop?: number | null;
+  }) => {
+    let dividerTop = opts.dividerOffsetTop ?? null;
+    const scrollToCalls: Array<{ top: number; behavior: string }> = [];
+    const container: any = {
+      scrollHeight: opts.scrollHeight,
+      clientHeight: opts.clientHeight,
+      scrollTop: opts.scrollTop ?? 0,
+      firstElementChild: {},
+      scrollTo(call: { top: number; behavior: string }) {
+        scrollToCalls.push(call);
+        container.scrollTop = Math.max(0, Math.min(call.top, Math.max(0, container.scrollHeight - container.clientHeight)));
+      },
+      getBoundingClientRect: () => ({ top: 0 }),
+      querySelector: (selector: string) =>
+        selector === '[data-unread-divider="true"]' && dividerTop !== null
+          ? {
+              getBoundingClientRect: () => ({ top: dividerTop! - container.scrollTop }),
+            }
+          : null,
+      contains: () => false,
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    return {
+      container,
+      scrollToCalls,
+      setDividerOffsetTop(next: number | null) {
+        dividerTop = next;
+      },
+    };
+  };
+
+  try {
+    return await fn({ resizeCallbacks, flushRaf, makeContainer });
+  } finally {
+    globals.window = prevWindow;
+    globals.document = prevDocument;
+    globals.ResizeObserver = prevResizeObserver;
+    globals.Node = prevNode;
+    globals.Element = prevElement;
+  }
+}
+
+test('切 Bot 回归（真 hook）：高 Bot A 切到 Bot B 经 loading 骨架与 ResizeObserver/流式信号后仍贴底且不误脱离', async () => {
+  await withScrollTestEnv(async ({ resizeCallbacks, flushRaf, makeContainer }) => {
+    const { useChatScrollFollow } = await importWeb<any>('features/chat/area/useChatScrollFollow');
+    const { notifyStreamContentChanged } = await importWeb<any>('lib/streamStick');
+    const { container, scrollToCalls } = makeContainer({ scrollHeight: 15000, clientHeight: 500, scrollTop: 0 });
+    let latest: any;
+
+    function Host(props: any) {
+      const state = useChatScrollFollow({
+        markdownReady: true,
+        unreadHydrated: true,
+        activeBotUnreadCount: 0,
+        ...props,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    const botAEntries = [{ id: 'a1', seq: 100, kind: 'app.chat', role: 'assistant', text: 'long A', ts: 1 }];
+    const botBEntries = [{ id: 'b1', seq: 10, kind: 'app.chat', role: 'assistant', text: 'bot B', ts: 2 }];
+
+    let renderer: any;
+    await act(async () => {
+      renderer = create(h(Host, { activeBotId: 'bot-a', conversationId: 'conv-a', entries: botAEntries, transcriptLoading: false }));
+    });
+    try {
+      assert.equal(container.scrollTop, 14500, 'Bot A 首屏应贴底到 14500');
+      assert.equal(latest.showScrollToBottom, false);
+
+      // 切到 Bot B 并进入 loading：骨架屏把 scrollTop 钳回 0。
+      scrollToCalls.length = 0;
+      container.scrollHeight = 500;
+      container.scrollTop = 0;
+      await act(async () => {
+        renderer.update(h(Host, { activeBotId: 'bot-b', conversationId: null, entries: [], transcriptLoading: true }));
+      });
+      await act(async () => {
+        latest.handleScroll();
+        for (const cb of resizeCallbacks) cb();
+        flushRaf();
+        notifyStreamContentChanged();
+      });
+      assert.equal(latest.showScrollToBottom, false, 'loading 期间不得误脱离跟随');
+      assert.equal(latest.canAutoLoadEarlier(), false, 'loading 期间禁止自动拉取更早消息');
+
+      // Bot B 数据到达（总高 4000）：不得拿 Bot A 的 lastPinnedTopRef=14500 来判上滚。
+      container.scrollHeight = 4000;
+      container.scrollTop = 0;
+      await act(async () => {
+        renderer.update(h(Host, { activeBotId: 'bot-b', conversationId: 'conv-b', entries: botBEntries, transcriptLoading: false }));
+      });
+      assert.equal(container.scrollTop, 3500, 'Bot B 应瞬时贴底到 3500');
+      assert.equal(latest.showScrollToBottom, false, 'Bot B 不得因 Bot A 的旧 lastPinnedTopRef 误脱离');
+
+      // 随后 ResizeObserver / 流式信号再次到达仍保持贴底。
+      scrollToCalls.length = 0;
+      container.scrollHeight = 4200;
+      await act(async () => {
+        notifyStreamContentChanged();
+        for (const cb of resizeCallbacks) cb();
+        flushRaf();
+      });
+      assert.equal(container.scrollTop, 3700, 'Bot B 贴底后内容长高应继续跟手贴底');
+      assert.equal(latest.showScrollToBottom, false);
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+});
+
+test('切 Bot 回归（真 hook）：stale 首帧与 loading 过渡期屏蔽 handleScroll 和 canAutoLoadEarlier', async () => {
+  await withScrollTestEnv(async ({ makeContainer }) => {
+    const { useChatScrollFollow } = await importWeb<any>('features/chat/area/useChatScrollFollow');
+    const { container } = makeContainer({ scrollHeight: 4000, clientHeight: 500, scrollTop: 0 });
+    let latest: any;
+
+    function Host(props: any) {
+      const state = useChatScrollFollow({
+        markdownReady: true,
+        unreadHydrated: true,
+        activeBotUnreadCount: 0,
+        ...props,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    const botAEntries = [{ id: 'a1', seq: 10, kind: 'app.chat', role: 'assistant', text: 'A', ts: 1 }];
+    const botBEntries = [{ id: 'b1', seq: 20, kind: 'app.chat', role: 'assistant', text: 'B', ts: 2 }];
+
+    let renderer: any;
+    await act(async () => {
+      renderer = create(h(Host, { activeBotId: 'bot-a', conversationId: 'conv-a', entries: botAEntries, transcriptLoading: false }));
+    });
+    try {
+      assert.equal(container.scrollTop, 3500);
+      assert.equal(latest.canAutoLoadEarlier(), true);
+
+      // 切到 Bot B 的 stale 首帧（conversationId/entries 仍属 Bot A，scrollTop 被钳到 0）。
+      container.scrollTop = 0;
+      await act(async () => {
+        renderer.update(h(Host, { activeBotId: 'bot-b', conversationId: 'conv-a', entries: botAEntries, transcriptLoading: false }));
+      });
+      assert.equal(latest.canAutoLoadEarlier(), false, 'stale 切 Bot 首帧禁止自动拉更早');
+      await act(async () => {
+        latest.handleScroll();
+      });
+      assert.equal(latest.showScrollToBottom, false, 'stale 首帧 handleScroll 不得脱离跟随');
+
+      // Bot B 进入 loading 过渡期仍禁止自动拉更早且忽略瞬态滚动。
+      await act(async () => {
+        renderer.update(h(Host, { activeBotId: 'bot-b', conversationId: null, entries: [], transcriptLoading: true }));
+      });
+      assert.equal(latest.canAutoLoadEarlier(), false, 'transcriptLoading 期间禁止自动拉更早');
+      await act(async () => {
+        latest.handleScroll();
+      });
+      assert.equal(latest.showScrollToBottom, false, 'loading 期间 handleScroll 不得脱离跟随');
+
+      // Bot B 完成加载并定位后恢复可拉更早。
+      container.scrollHeight = 3000;
+      await act(async () => {
+        renderer.update(h(Host, { activeBotId: 'bot-b', conversationId: 'conv-b', entries: botBEntries, transcriptLoading: false }));
+      });
+      assert.equal(container.scrollTop, 2500);
+      assert.equal(latest.canAutoLoadEarlier(), true, 'Bot B 初始定位完成后应允许滚动加载更早');
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+});
+
+test('滚动回归（真 hook）：跟底时异步长高触发排队的 scroll 事件不脱离，用户真上滚才脱离', async () => {
+  await withScrollTestEnv(async ({ resizeCallbacks, flushRaf, makeContainer }) => {
+    const { useChatScrollFollow } = await importWeb<any>('features/chat/area/useChatScrollFollow');
+    const { container } = makeContainer({ scrollHeight: 5000, clientHeight: 500, scrollTop: 0 });
+    let latest: any;
+
+    function Host() {
+      const state = useChatScrollFollow({
+        entries: [{ id: 'e1', seq: 1, kind: 'app.chat', role: 'assistant', text: 'hi', ts: 1 }],
+        activeBotId: 'bot-a',
+        conversationId: 'conv-a',
+        markdownReady: true,
+        transcriptLoading: false,
+        unreadHydrated: true,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    let renderer: any;
+    await act(async () => {
+      renderer = create(h(Host));
+    });
+    try {
+      assert.equal(container.scrollTop, 4500);
+
+      // 异步图片/markdown 撑高容器 400px，scrollTop 仍停在 lastPinnedTopRef=4500，此时排队的 scroll 事件到达。
+      container.scrollHeight = 5400;
+      await act(async () => {
+        latest.handleScroll();
+      });
+      assert.equal(latest.showScrollToBottom, false, 'scrollTop 未减小时的内容长高不得误判为用户上滚');
+
+      await act(async () => {
+        for (const cb of resizeCallbacks) cb();
+        flushRaf();
+      });
+      assert.equal(container.scrollTop, 4900, 'ResizeObserver 应继续把视口推到新底部 4900');
+
+      // 用户真正往上滚 100px（4900 -> 4800）：立刻脱离。
+      container.scrollTop = 4800;
+      await act(async () => {
+        latest.handleScroll();
+      });
+      assert.equal(latest.showScrollToBottom, true, 'scrollTop 真正减小且离底超阈值时应脱离跟随');
+    } finally {
+      await act(async () => renderer.unmount());
+    }
+  });
+});
+
+test('未读分割线靠近顶部（真 hook）：锚定锁期间禁自动拉更早，手动回底会刷新 lastPinnedTopRef', async () => {
+  await withScrollTestEnv(async ({ resizeCallbacks, flushRaf, makeContainer }) => {
+    const { store, resetStore } = await importWeb<any>('store/state');
+    const { useChatScrollFollow } = await importWeb<any>('features/chat/area/useChatScrollFollow');
+    const { container } = makeContainer({ scrollHeight: 5000, clientHeight: 500, scrollTop: 0, dividerOffsetTop: 24 });
+    let latest: any;
+
+    resetStore({
+      ...store.get(),
+      unread: {
+        rows: { 'bot-b': { botId: 'bot-b', conversationId: 'conv-b', latestSeq: 20, recentSeqs: [20], readSeq: 10 } },
+        marks: { 'bot-b': 10 },
+        byBotId: { 'bot-b': 1 },
+      },
+    });
+
+    function Host() {
+      const state = useChatScrollFollow({
+        entries: [
+          { id: 'b10', seq: 10, kind: 'app.chat', role: 'assistant', text: 'old', ts: 1 },
+          { id: 'b20', seq: 20, kind: 'app.chat', role: 'assistant', text: 'new', ts: 2 },
+        ],
+        activeBotId: 'bot-b',
+        conversationId: 'conv-b',
+        markdownReady: true,
+        transcriptLoading: false,
+        unreadHydrated: true,
+        activeReadMark: 10,
+        activeBotUnreadCount: 1,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    let renderer: any;
+    try {
+      await act(async () => {
+        renderer = create(h(Host));
+      });
+      assert.equal(container.scrollTop, 8, '分割线在 24px 时应停靠到 24 - 16 = 8px');
+      assert.equal(latest.showScrollToBottom, true);
+      assert.equal(latest.canAutoLoadEarlier(), false, '程序化停靠锁窗口内不得误触发顶部自动加载更早');
+
+      // 用户手动滚到底部 4500（在 120ms 锚定锁窗口到期后，用注入时钟不靠真实 sleep）：
+      // 刷新 lastPinnedTopRef，之后内容增长继续贴底。
+      const origNow = Date.now;
+      Date.now = () => origNow() + 200;
+      try {
+        container.scrollTop = 4500;
+        await act(async () => {
+          latest.handleScroll();
+        });
+        assert.equal(latest.showScrollToBottom, false);
+        assert.equal(latest.canAutoLoadEarlier(), true);
+
+        container.scrollHeight = 5200;
+        await act(async () => {
+          for (const cb of resizeCallbacks) cb();
+          flushRaf();
+        });
+        assert.equal(container.scrollTop, 4700, '手动回底后内容长高应继续贴底到 4700');
+        assert.equal(latest.showScrollToBottom, false);
+      } finally {
+        Date.now = origNow;
+      }
+    } finally {
+      if (renderer) await act(async () => renderer.unmount());
+      resetStore();
+    }
+  });
+});
+
+test('缓存切 Bot 回归（真 hook）：本地缓存落后于服务端 latestSeq 时保留 unreadAnchorSeq，delta 到达后定位分割线', async () => {
+  await withScrollTestEnv(async ({ makeContainer }) => {
+    const { store, resetStore } = await importWeb<any>('store/state');
+    const { useChatScrollFollow } = await importWeb<any>('features/chat/area/useChatScrollFollow');
+    const { container, setDividerOffsetTop } = makeContainer({ scrollHeight: 2000, clientHeight: 500, scrollTop: 0, dividerOffsetTop: null });
+    let latest: any;
+
+    resetStore({
+      ...store.get(),
+      unread: {
+        rows: { 'bot-b': { botId: 'bot-b', conversationId: 'conv-b', latestSeq: 55, recentSeqs: [55], readSeq: 50 } },
+        marks: { 'bot-b': 50 },
+        byBotId: { 'bot-b': 1 },
+      },
+    });
+
+    function Host(props: any) {
+      const state = useChatScrollFollow({
+        markdownReady: true,
+        unreadHydrated: true,
+        activeReadMark: 50,
+        activeBotUnreadCount: 1,
+        ...props,
+      });
+      state.scrollContainerRef.current = container;
+      latest = state;
+      return h('div', null);
+    }
+
+    const cachedEntries = [{ id: 'b50', seq: 50, kind: 'app.chat', role: 'assistant', text: 'cached', ts: 1 }];
+    const syncedEntries = [
+      ...cachedEntries,
+      { id: 'b55', seq: 55, kind: 'app.chat', role: 'assistant', text: 'unread reply', ts: 2 },
+    ];
+
+    let renderer: any;
+    try {
+      await act(async () => {
+        renderer = create(h(Host, { activeBotId: 'bot-b', conversationId: 'conv-b', entries: cachedEntries, transcriptLoading: false }));
+      });
+      assert.equal(latest.unreadAnchorSeq, 50, '缓存窗口落后于服务端 latestSeq 时不得提前清空 unreadAnchorSeq');
+
+      // delta 到达且 DOM 渲染出分割线（dividerOffsetTop = 1000）
+      setDividerOffsetTop(1000);
+      await act(async () => {
+        renderer.update(h(Host, { activeBotId: 'bot-b', conversationId: 'conv-b', entries: syncedEntries, transcriptLoading: false }));
+      });
+      assert.equal(container.scrollTop, 984, 'delta 到达后应自动定位到未读分割线顶部（1000 - 16）');
+      assert.equal(latest.showScrollToBottom, true);
+    } finally {
+      if (renderer) await act(async () => renderer.unmount());
+      resetStore();
+    }
+  });
+});
+
+test('useLoadEarlierMessages 守卫：canAutoLoadEarlier 返回 false 时 scrollTop=0 也不触发自动加载更早', async () => {
+  const { store, resetStore } = await importWeb<any>('store/state');
+  const { useLoadEarlierMessages } = await importWeb<any>('features/chat/area/useLoadEarlierMessages');
+
+  resetStore({
+    ...store.get(),
+    threads: {
+      ...store.get().threads,
+      conversationId: 'conv-b',
+      entriesCursor: 'cursor-1',
+      topicSeq: 0,
+      entries: [{ id: 'b1', seq: 1, kind: 'app.chat', role: 'assistant', text: 'hi', ts: 1 }],
+    },
+  });
+
+  let beforeCalled = 0;
+  let latest: any;
+  const scrollRef = { current: { scrollTop: 0, scrollHeight: 1000 } as any };
+
+  function Host() {
+    latest = useLoadEarlierMessages(scrollRef, {
+      onBeforeLoadEarlier: () => {
+        beforeCalled += 1;
+      },
+      canAutoLoadEarlier: () => false,
+    });
+    return h('div', null);
+  }
+
+  let renderer: any;
+  try {
+    await act(async () => {
+      renderer = create(h(Host));
+    });
+    await act(async () => {
+      latest.onScrollMaybeLoad();
+    });
+    assert.equal(beforeCalled, 0, 'canAutoLoadEarlier 为 false 时绝不得触发自动加载更早');
+    assert.equal(latest.earlierStatus, 'more');
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    resetStore();
+  }
+});

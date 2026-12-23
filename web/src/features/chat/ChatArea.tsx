@@ -273,7 +273,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     activeBotUnreadCount,
   });
   const earlier = useLoadEarlierMessages(scroll.scrollContainerRef, {
-    onBeforeLoadEarlier: scroll.detachAutoFollow,
+    onBeforeLoadEarlier: scroll.detachAutoFollow, canAutoLoadEarlier: scroll.canAutoLoadEarlier,
   });
   const { handleScroll: handleScrollFollow } = scroll;
   const { onScrollMaybeLoad } = earlier;
@@ -742,7 +742,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             <div
               ref={scroll.scrollContainerRef}
               onScroll={handleChatScroll}
-              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden chat-scroll-pane px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
+              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden chat-scroll-pane [overflow-anchor:none] px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
             >
               <div className="chat-stream max-w-[780px] mx-auto w-full min-h-full">
                 {transcriptView.kind === 'loading' ? (
