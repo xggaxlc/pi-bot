@@ -25,7 +25,7 @@ const {
     } | null;
     fallbackClick: () => void;
     onFiles: (files: File[]) => void;
-  }) => Promise<'picker' | 'cancelled' | 'fallback' | 'empty'>;
+  }) => Promise<{ result: 'picker' | 'cancelled' | 'fallback' | 'empty'; failedCount: number }>;
 }>('features/chat/composer/attachPicker');
 const { ComposerAttachMenu } = await importWeb<{
   ComposerAttachMenu: any;
@@ -149,7 +149,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
 
     assert.equal(pickerCalledSync, true, 'showOpenFilePicker must be invoked synchronously within user gesture');
     assert.deepEqual(passedOptions, { multiple: true });
-    assert.equal(await promise, 'picker');
+    assert.deepEqual(await promise, { result: 'picker', failedCount: 0 });
     assert.equal(fallbackCalled, false);
     assert.deepEqual(delivered, [samplePdf]);
   }
@@ -179,7 +179,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
       },
     });
 
-    assert.equal(res, 'cancelled');
+    assert.deepEqual(res, { result: 'cancelled', failedCount: 0 });
     assert.equal(fallbackCalled, false);
     assert.equal(deliveredCount, 0);
     assert.equal(canUseSystemFilePicker(abortHost), true, 'AbortError must not disable system picker');
@@ -191,7 +191,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
       },
       onFiles: () => {},
     });
-    assert.equal(retryRes, 'cancelled');
+    assert.deepEqual(retryRes, { result: 'cancelled', failedCount: 0 });
     assert.equal(pickerCalls, 2, 'Subsequent call after AbortError must still try showOpenFilePicker');
     assert.equal(fallbackCalled, false);
   }
@@ -212,7 +212,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
       },
       onFiles: () => {},
     });
-    assert.equal(res, 'cancelled');
+    assert.deepEqual(res, { result: 'cancelled', failedCount: 0 });
     assert.equal(fallbackCalled, false);
     assert.equal(canUseSystemFilePicker(abortHost), true, 'Sync AbortError must not disable system picker');
   }
@@ -234,7 +234,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
       onFiles: () => {},
     });
     assert.equal(fallbackCalledSync, true, 'Sync non-AbortError fallback must run synchronously');
-    assert.equal(await promise, 'fallback');
+    assert.deepEqual(await promise, { result: 'fallback', failedCount: 0 });
     assert.equal(canUseSystemFilePicker(syncHost), true, 'Sync throw stays inside gesture and should not disable picker');
   }
 
@@ -258,7 +258,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
       },
       onFiles: () => {},
     });
-    assert.equal(firstRes, 'fallback', `Async ${errName} must return fallback`);
+    assert.deepEqual(firstRes, { result: 'fallback', failedCount: 0 }, `Async ${errName} must return fallback`);
     assert.equal(pickerCalls, 1);
     assert.equal(fallbackCalls, 1, `Async ${errName} should still attempt best-effort fallback`);
     assert.equal(canUseSystemFilePicker(host), false, `Async ${errName} must disable system picker for session`);
@@ -275,7 +275,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
     assert.equal(secondFallbackSync, true, `Second call after async ${errName} must fall back synchronously`);
     assert.equal(pickerCalls, 1, `Second call after async ${errName} must bypass showOpenFilePicker`);
     assert.equal(fallbackCalls, 2);
-    assert.equal(await secondPromise, 'fallback');
+    assert.deepEqual(await secondPromise, { result: 'fallback', failedCount: 0 });
   }
   __resetSystemPickerStateForTests();
 
@@ -296,7 +296,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
       onFiles: () => {},
     });
     assert.equal(fallbackCalledSync, true, 'Fallback click must execute synchronously');
-    assert.equal(await promise, 'fallback');
+    assert.deepEqual(await promise, { result: 'fallback', failedCount: 0 });
   }
 
   // 6. Partial getFile() failure still delivers readable files; all failed returns empty without fallback
@@ -318,7 +318,7 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
         delivered = files;
       },
     });
-    assert.equal(partialRes, 'picker');
+    assert.deepEqual(partialRes, { result: 'picker', failedCount: 1 });
     assert.equal(fallbackCalled, false);
     assert.deepEqual(delivered, [sampleTxt]);
 
@@ -335,9 +335,44 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
         emptyDelivered = true;
       },
     });
-    assert.equal(emptyRes, 'empty');
+    assert.deepEqual(emptyRes, { result: 'empty', failedCount: 1 });
     assert.equal(fallbackCalled, false);
     assert.equal(emptyDelivered, false);
+
+    // Fulfilled handle returning empty value counts as failure too
+    let nullDelivered = false;
+    const nullRes = await pickFilesViaSystemOrInput({
+      host: {
+        isSecureContext: true,
+        showOpenFilePicker: async () => [{ getFile: async () => null as unknown as File }],
+      },
+      fallbackClick: () => {
+        fallbackCalled = true;
+      },
+      onFiles: () => {
+        nullDelivered = true;
+      },
+    });
+    assert.deepEqual(nullRes, { result: 'empty', failedCount: 1 });
+    assert.equal(fallbackCalled, false);
+    assert.equal(nullDelivered, false);
+
+    // Empty handle list returns empty with failedCount=0
+    const zeroRes = await pickFilesViaSystemOrInput({
+      host: {
+        isSecureContext: true,
+        showOpenFilePicker: async () => [],
+      },
+      fallbackClick: () => {
+        fallbackCalled = true;
+      },
+      onFiles: () => {
+        nullDelivered = true;
+      },
+    });
+    assert.deepEqual(zeroRes, { result: 'empty', failedCount: 0 });
+    assert.equal(fallbackCalled, false);
+    assert.equal(nullDelivered, false);
   }
   } finally {
     __resetSystemPickerStateForTests();
@@ -404,7 +439,11 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
     getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }),
   });
 
-  const mountMenu = async (opts: { forceMobileMenu: boolean; onFiles?: (files: File[]) => void }) => {
+  const mountMenu = async (opts: {
+    forceMobileMenu: boolean;
+    onFiles?: (files: File[]) => void;
+    onPickError?: (message: string) => void;
+  }) => {
     const clickCounts: Record<string, number> = { file: 0, image: 0, camera: 0 };
     let tree: any;
     await act(async () => {
@@ -414,6 +453,7 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
           null,
           h(ComposerAttachMenu, {
             onFiles: opts.onFiles ?? (() => {}),
+            onPickError: opts.onPickError,
             forceMobileMenu: opts.forceMobileMenu,
           }),
         ),
@@ -445,6 +485,7 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
     // Mobile mode with showOpenFilePicker: opens menu, picks file via system picker, keeps 3 inputs mounted
     {
       const delivered: File[] = [];
+      const pickErrors: string[] = [];
       const docFile = new File(['hello'], 'doc.md', { type: 'text/markdown' });
       let pickerCalls = 0;
       win.isSecureContext = true;
@@ -457,6 +498,7 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
       const { tree, clickCounts } = await mountMenu({
         forceMobileMenu: true,
         onFiles: (files) => delivered.push(...files),
+        onPickError: (msg) => pickErrors.push(msg),
       });
       try {
         const trigger = tree.root.findByProps({ 'data-composer-attach-trigger': '' });
@@ -473,12 +515,94 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
         assert.equal(pickerCalls, 1);
         assert.deepEqual(clickCounts, { file: 0, image: 0, camera: 0 });
         assert.deepEqual(delivered, [docFile]);
+        assert.deepEqual(pickErrors, [], 'Successful pick must not invoke onPickError');
         const inputs = tree.root.findAllByProps({ type: 'file' });
         assert.equal(inputs.length, 3, 'All 3 file inputs must stay mounted');
         for (const input of inputs) {
           assert.equal(input.props['aria-hidden'], 'true', 'Hidden file input must be hidden from screen readers');
           assert.equal(input.props.tabIndex, -1, 'Hidden file input must stay out of tab order');
         }
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // Mobile mode with showOpenFilePicker: all getFile() failures notify onPickError without calling onFiles
+    {
+      const delivered: File[] = [];
+      const pickErrors: string[] = [];
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () =>
+        Promise.resolve([
+          { getFile: async () => { throw new Error('unreadable-1'); } },
+          { getFile: async () => { throw new Error('unreadable-2'); } },
+        ]);
+
+      const { tree, clickCounts } = await mountMenu({
+        forceMobileMenu: true,
+        onFiles: (files) => delivered.push(...files),
+        onPickError: (msg) => pickErrors.push(msg),
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.deepEqual(clickCounts, { file: 0, image: 0, camera: 0 });
+        assert.deepEqual(delivered, [], 'All-failed pick must not invoke onFiles');
+        assert.equal(pickErrors.length, 1, 'All-failed pick must invoke onPickError once');
+        assert.ok(pickErrors[0].includes('无法读取'), `Expected unreadable message, got: ${pickErrors[0]}`);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // Mobile mode with showOpenFilePicker: partial getFile() failure delivers readable file and reports count
+    {
+      const delivered: File[] = [];
+      const pickErrors: string[] = [];
+      const okFile = new File(['ok'], 'ok.txt', { type: 'text/plain' });
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () =>
+        Promise.resolve([
+          { getFile: async () => okFile },
+          { getFile: async () => { throw new Error('unreadable'); } },
+        ]);
+
+      const { tree, clickCounts } = await mountMenu({
+        forceMobileMenu: true,
+        onFiles: (files) => delivered.push(...files),
+        onPickError: (msg) => pickErrors.push(msg),
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.deepEqual(clickCounts, { file: 0, image: 0, camera: 0 });
+        assert.deepEqual(delivered, [okFile]);
+        assert.equal(pickErrors.length, 1, 'Partial failure must invoke onPickError once');
+        assert.ok(pickErrors[0].includes('1'), `Expected failed count 1 in message, got: ${pickErrors[0]}`);
+        assert.ok(pickErrors[0].includes('无法读取'), `Expected unreadable message, got: ${pickErrors[0]}`);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // Mobile mode with showOpenFilePicker: AbortError stays completely silent
+    {
+      const delivered: File[] = [];
+      const pickErrors: string[] = [];
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () => Promise.reject(new DOMException('Cancelled', 'AbortError'));
+
+      const { tree, clickCounts } = await mountMenu({
+        forceMobileMenu: true,
+        onFiles: (files) => delivered.push(...files),
+        onPickError: (msg) => pickErrors.push(msg),
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.deepEqual(clickCounts, { file: 0, image: 0, camera: 0 });
+        assert.deepEqual(delivered, []);
+        assert.deepEqual(pickErrors, [], 'AbortError must not invoke onPickError');
       } finally {
         await act(async () => tree.unmount());
       }
@@ -568,5 +692,8 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
 test('Composer.tsx wires ComposerAttachMenu and removes accept={FILE_ACCEPT}', () => {
   const composerSrc = readWebSource('features/chat/Composer.tsx');
   assert.ok(composerSrc.includes('<ComposerAttachMenu'), 'Composer must render ComposerAttachMenu');
+  assert.ok(composerSrc.includes('onPickError={onPickError}'), 'Composer must forward onPickError to ComposerAttachMenu');
   assert.ok(!composerSrc.includes('accept={FILE_ACCEPT}'), 'Composer must not hardcode accept={FILE_ACCEPT}');
+  const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
+  assert.ok(inputBarSrc.includes('onPickError={(message) => setAttachError(message)}'), 'ChatInputBar must wire onPickError to setAttachError');
 });

@@ -342,6 +342,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         onSend={handleSendText}
         onFiles={(files, directories) => void addFiles(files, directories)}
         onDropRejected={(message) => setAttachError(message)}
+        onPickError={(message) => setAttachError(message)}
         attachments={attachmentsNode}
         modelsAvailable={isAcpDirectBot ? true : availableModels.length > 0}
         onOpenProviders={onOpenProviders}

@@ -258,7 +258,7 @@ export function useEditBotForm({
       })
       .catch(() => {
         if (!cancelled) {
-          setGlobalConcurrency(2);
+          setGlobalConcurrency(DEFAULT_BOT_CONCURRENCY);
           setConcurrencyDraft('');
           setGlobalShowThinking(true);
           setShowThinkingDraft('inherit');

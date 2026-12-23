@@ -22,6 +22,11 @@ export interface OpenFilePickerHost {
 
 export type SystemFilePickResult = 'picker' | 'cancelled' | 'fallback' | 'empty';
 
+export interface SystemFilePickOutcome {
+  result: SystemFilePickResult;
+  failedCount: number;
+}
+
 /**
  * 本次会话内系统选择器不可用标记。
  * 异步 reject 时调用栈已脱离瞬时用户手势，浏览器多半会静默拦截 `fallbackClick()`；
@@ -65,41 +70,44 @@ export function pickFilesViaSystemOrInput(params: {
   host?: OpenFilePickerHost | null;
   fallbackClick: () => void;
   onFiles: (files: File[]) => void;
-}): Promise<SystemFilePickResult> {
+}): Promise<SystemFilePickOutcome> {
   const { host, fallbackClick, onFiles } = params;
   if (!canUseSystemFilePicker(host)) {
     fallbackClick();
-    return Promise.resolve('fallback');
+    return Promise.resolve({ result: 'fallback', failedCount: 0 });
   }
 
   let handlesPromise: Promise<FileSystemFileHandleLike[]>;
   try {
     handlesPromise = host!.showOpenFilePicker!({ multiple: true });
   } catch (err) {
-    if (isAbortError(err)) return Promise.resolve('cancelled');
+    if (isAbortError(err)) return Promise.resolve({ result: 'cancelled', failedCount: 0 });
     fallbackClick();
-    return Promise.resolve('fallback');
+    return Promise.resolve({ result: 'fallback', failedCount: 0 });
   }
 
   return handlesPromise.then(
     async (handles) => {
       const settled = await Promise.allSettled(handles.map((handle) => handle.getFile()));
       const files: File[] = [];
+      let failedCount = 0;
       for (const item of settled) {
         if (item.status === 'fulfilled' && item.value) {
           files.push(item.value);
+        } else {
+          failedCount += 1;
         }
       }
-      if (files.length === 0) return 'empty';
+      if (files.length === 0) return { result: 'empty', failedCount };
       onFiles(files);
-      return 'picker';
+      return { result: 'picker', failedCount };
     },
     (err: unknown) => {
-      if (isAbortError(err)) return 'cancelled';
+      if (isAbortError(err)) return { result: 'cancelled', failedCount: 0 };
       // 异步失败时已失去瞬时用户手势：先置标记让下次点击同步回退，再 best-effort 尝试打开。
       systemPickerUnavailable = true;
       fallbackClick();
-      return 'fallback';
+      return { result: 'fallback', failedCount: 0 };
     },
   );
 }
