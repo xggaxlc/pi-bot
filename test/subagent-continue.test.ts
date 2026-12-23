@@ -572,8 +572,9 @@ test('不是最新一轮就拒绝；插话不占名额，开新一轮占名额',
   release('quota-r2', 'QUOTA-R2-ANSWER 第二轮结论');
   await waitTerminal(r2.runId!);
 
-  // Two finished rounds are not "running", so no slot problem: prove the refusal with a manually filled quota.
-  for (const id of ['sa-quota-a', 'sa-quota-b']) {
+  // Six finished rounds are not "running", so no slot problem: prove the refusal with a manually filled quota.
+  const quotaIds = ['sa-quota-1', 'sa-quota-2', 'sa-quota-3', 'sa-quota-4', 'sa-quota-5', 'sa-quota-6'];
+  for (const id of quotaIds) {
     platform.db.upsertSubagent({
       id,
       botId: alpha.id,
@@ -595,9 +596,9 @@ test('不是最新一轮就拒绝；插话不占名额，开新一轮占名额',
   }
   const refused = await continueRun(alphaDm, r2.runId!, 'QUOTA-R4 应该被满员拒');
   assert.equal(refused.ok, false);
-  assert.match(refused.message, /已经有 2 个分身在跑（并发上限 2）/);
-  assert.equal(platform.db.getSubagent('sa-quota-a')!.status, 'running');
-  for (const id of ['sa-quota-a', 'sa-quota-b']) {
+  assert.match(refused.message, /已经有 6 个分身在跑（并发上限 6）/);
+  assert.equal(platform.db.getSubagent('sa-quota-1')!.status, 'running');
+  for (const id of quotaIds) {
     platform.db.upsertSubagent({ ...platform.db.getSubagent(id)!, status: 'cancelled', progress: '清理', updatedAt: Date.now(), completedAt: Date.now() });
   }
 });

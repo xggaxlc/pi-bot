@@ -799,7 +799,7 @@ test('assign_task 走现有工单体系：来源外部、无派单方卡/回执�
   const empty = await platform.assignExternalTask({ toBotId: target.id, title: ' ', spec: 's', clientId: 'direct-client' });
   assert.equal(empty.ok, false);
 
-  const blockerIds = ['t_blocker_external_test_a', 't_blocker_external_test_b'];
+  const blockerIds = Array.from({ length: 6 }, (_, i) => `t_blocker_external_test_${i + 1}`);
   const now = Date.now();
   const targetDmForBlocker = String((await platform.ensureDmThread(target.id)).id);
   for (const blockerId of blockerIds) {
@@ -1202,67 +1202,79 @@ test('限流：POST /mcp 按 clientId 令牌桶，超额 429，补充后恢复�
   assert.equal(service.allowRequest('y'), true);
 });
 
-test('wait_task 并发上限：每客户端 / 全局 / 单 batch 超额快速返回仍在运行，结束后释放名额', async () => {
-  const stub = stubPlatform();
-  const service = new ExternalMcpService(stub.platform, {
-    assignWaitMs: 400,
-    maxWaitersPerClient: 2,
-    maxWaitersGlobal: 3,
-    maxWaitersPerBatch: 4,
-  });
-  for (const id of ['w1', 'w2', 'w3', 'w4']) stub.setTask(runningTask(id, 'external:mcp:client-a'));
-  stub.setTask(runningTask('wb', 'external:mcp:client-b'));
-  stub.setTask(runningTask('wc', 'external:mcp:client-c'));
-  const wait = (client: string, taskId: string) => toolAs(service, client, 'wait_task', { taskId });
+/** waitForTask 的 timer/poll 均已 unref；纯内存 stub 无 HTTP server 句柄，Node 22 下需短时保活事件循环。 */
+async function withEventLoopRef<T>(run: () => Promise<T>): Promise<T> {
+  const keepAlive = setTimeout(() => {}, 5_000);
+  try {
+    return await run();
+  } finally {
+    clearTimeout(keepAlive);
+  }
+}
 
-  const a1 = wait('client-a', 'w1');
-  const a2 = wait('client-a', 'w2');
-  await sleep(30);
-  const started = Date.now();
-  const a3 = await wait('client-a', 'w3');
-  assert.equal(a3.isError, true);
-  assert.match(a3.content[0].text, /仍在运行/);
-  assert.match(a3.content[0].text, /稍后重试/);
-  assert.ok(Date.now() - started < 300, '超额应快速返回而不是空等');
+test('wait_task 并发上限：每客户端 / 全局 / 单 batch 超额快速返回仍在运行，结束后释放名额', () =>
+  withEventLoopRef(async () => {
+    const stub = stubPlatform();
+    const service = new ExternalMcpService(stub.platform, {
+      assignWaitMs: 400,
+      maxWaitersPerClient: 2,
+      maxWaitersGlobal: 3,
+      maxWaitersPerBatch: 4,
+    });
+    for (const id of ['w1', 'w2', 'w3', 'w4']) stub.setTask(runningTask(id, 'external:mcp:client-a'));
+    stub.setTask(runningTask('wb', 'external:mcp:client-b'));
+    stub.setTask(runningTask('wc', 'external:mcp:client-c'));
+    const wait = (client: string, taskId: string) => toolAs(service, client, 'wait_task', { taskId });
 
-  const b1 = wait('client-b', 'wb');
-  await sleep(30);
-  const c1 = await wait('client-c', 'wc');
-  assert.equal(c1.isError, true, '全局上限 3：第三个客户端被拒');
-  assert.match(c1.content[0].text, /仍在运行/);
+    const a1 = wait('client-a', 'w1');
+    const a2 = wait('client-a', 'w2');
+    await sleep(30);
+    const started = Date.now();
+    const a3 = await wait('client-a', 'w3');
+    assert.equal(a3.isError, true);
+    assert.match(a3.content[0].text, /仍在运行/);
+    assert.match(a3.content[0].text, /稍后重试/);
+    assert.ok(Date.now() - started < 300, '超额应快速返回而不是空等');
 
-  for (const r of await Promise.all([a1, a2, b1])) assert.match(r.content[0].text, /尚未完成/);
-  // 全部结束后名额释放
-  const again = await wait('client-c', 'wc');
-  assert.equal(again.isError, false);
-  assert.match(again.content[0].text, /尚未完成/);
+    const b1 = wait('client-b', 'wb');
+    await sleep(30);
+    const c1 = await wait('client-c', 'wc');
+    assert.equal(c1.isError, true, '全局上限 3：第三个客户端被拒');
+    assert.match(c1.content[0].text, /仍在运行/);
 
-  // 已终态任务不占等待名额
-  stub.setTask({ ...runningTask('wdone', 'external:mcp:client-a'), status: 'completed', result: 'ok' });
-  const done = await wait('client-a', 'wdone');
-  assert.equal(done.result ?? done.content[0].text, 'ok');
-});
+    for (const r of await Promise.all([a1, a2, b1])) assert.match(r.content[0].text, /尚未完成/);
+    // 全部结束后名额释放
+    const again = await wait('client-c', 'wc');
+    assert.equal(again.isError, false);
+    assert.match(again.content[0].text, /尚未完成/);
 
-test('wait_task：单个 JSON-RPC batch 内并发等待数受限', async () => {
-  const stub = stubPlatform();
-  const service = new ExternalMcpService(stub.platform, { assignWaitMs: 300, maxWaitersPerBatch: 2 });
-  for (const id of ['b1', 'b2', 'b3']) stub.setTask(runningTask(id, TEST_SOURCE));
-  const batch = ['b1', 'b2', 'b3'].map((taskId, i) => ({
-    jsonrpc: '2.0',
-    id: i + 1,
-    method: 'tools/call',
-    params: { name: 'wait_task', arguments: { taskId } },
+    // 已终态任务不占等待名额
+    stub.setTask({ ...runningTask('wdone', 'external:mcp:client-a'), status: 'completed', result: 'ok' });
+    const done = await wait('client-a', 'wdone');
+    assert.equal(done.result ?? done.content[0].text, 'ok');
   }));
-  const res = await service.handlePayload(batch, undefined, { clientId: TEST_CLIENT_ID });
-  const body = res.body as any[];
-  const busy = body.filter((entry) => entry.result.isError && /仍在运行/.test(entry.result.content[0].text));
-  const waited = body.filter((entry) => !entry.result.isError && /尚未完成/.test(entry.result.content[0].text));
-  assert.equal(busy.length, 1);
-  assert.equal(waited.length, 2);
-  // batch 结束后计数归零，下一批仍可等待
-  const next = await service.handlePayload(batch.slice(0, 2), undefined, { clientId: TEST_CLIENT_ID });
-  assert.ok((next.body as any[]).every((entry) => entry.result.isError === false));
-});
+
+test('wait_task：单个 JSON-RPC batch 内并发等待数受限', () =>
+  withEventLoopRef(async () => {
+    const stub = stubPlatform();
+    const service = new ExternalMcpService(stub.platform, { assignWaitMs: 300, maxWaitersPerBatch: 2 });
+    for (const id of ['b1', 'b2', 'b3']) stub.setTask(runningTask(id, TEST_SOURCE));
+    const batch = ['b1', 'b2', 'b3'].map((taskId, i) => ({
+      jsonrpc: '2.0',
+      id: i + 1,
+      method: 'tools/call',
+      params: { name: 'wait_task', arguments: { taskId } },
+    }));
+    const res = await service.handlePayload(batch, undefined, { clientId: TEST_CLIENT_ID });
+    const body = res.body as any[];
+    const busy = body.filter((entry) => entry.result.isError && /仍在运行/.test(entry.result.content[0].text));
+    const waited = body.filter((entry) => !entry.result.isError && /尚未完成/.test(entry.result.content[0].text));
+    assert.equal(busy.length, 1);
+    assert.equal(waited.length, 2);
+    // batch 结束后计数归零，下一批仍可等待
+    const next = await service.handlePayload(batch.slice(0, 2), undefined, { clientId: TEST_CLIENT_ID });
+    assert.ok((next.body as any[]).every((entry) => entry.result.isError === false));
+  }));
 
 test('tasks/update：明确返回不支持输入写回，提示改用 message_task', async () => {
   const stub = stubPlatform();

@@ -36,6 +36,7 @@ export type { SettingSource, SettingSpec, SettingValue, SettingsGroup };
 /** The registry. Add a spec here and the global file, the bot overrides and the UI all know it. */
 export const SWARM_IDLE_TIMEOUT_DEFAULT_MIN = 30;
 export const SWARM_MAX_IDLE_TIMEOUT_MIN = 1440;
+export const DEFAULT_BOT_CONCURRENCY = 6;
 
 export const SETTINGS: SettingSpec[] = [
   // Picked for a conversation with no model of its own; the chat window can still switch per session.
@@ -48,7 +49,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'ui.showTools', group: 'general', label: '展示工具调用', hint: '是否在聊天中显示工具执行的详细过程。关闭后界面更清爽，仅展示最终回复。', type: 'boolean', default: true, overridable: true },
   { key: 'runtime.maxTurns', group: 'limits', label: '单次回复工具调用上限', hint: '防止模型反复执行陷入死循环的安全上限；达到上限后会暂停并提示你确认是否继续。', type: 'int', default: 200, overridable: true, min: 1, max: 2000 },
   { key: 'runtime.taskTimeoutMin', group: 'limits', label: '单个任务最长运行时间', hint: '任务超过该时间后会自动停止，防止长时间卡死（默认 180 分钟）。', type: 'int', unit: 'min', default: 180, overridable: true, min: 1, max: 1440 },
-  { key: 'runtime.concurrency', group: 'limits', label: '单个 Bot 同时执行任务数', hint: '每个 Bot 最多同时处理的任务数量（全局默认 2，可在各 Bot 设置中单独调整）。', type: 'int', default: 2, overridable: true, min: 1, max: 16 },
+  { key: 'runtime.concurrency', group: 'limits', label: '单个 Bot 同时执行任务数', hint: '每个 Bot 最多同时处理的任务数量（全局默认 6，可在各 Bot 设置中单独调整）。', type: 'int', default: DEFAULT_BOT_CONCURRENCY, overridable: true, min: 1, max: 16 },
   { key: 'runtime.maxDepth', group: 'limits', label: 'Bot 协作最大层级', hint: '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。', type: 'int', default: 3, overridable: false, min: 1, max: 10 },
   { key: 'runtime.maxBotMessageStreak', group: 'limits', label: 'Bot 连续传话最大次数', hint: '同一对 Bot 在 10 分钟窗口内、无真实用户新消息介入时最多连续传话的次数，防止来回客套陷入死循环（默认 4 次）。', type: 'int', default: 4, overridable: false, min: 1, max: 50 },
   // Swarm 默认预算与上限；设为 overridable 便于单 Bot 按场景覆写。

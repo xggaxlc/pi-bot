@@ -4,7 +4,7 @@ import { ConversationBusy } from '@earendil-works/pi-durable';
 import type { Conversation, Submission } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../../config.js';
 import { isResumableFailureReason } from '../../contracts/work.js';
-import { resolveSettings } from '../../domain/settings.js';
+import { DEFAULT_BOT_CONCURRENCY, resolveSettings } from '../../domain/settings.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { buildUserChatEntry, buildUserModelText } from '../user-message-format.js';
 import { foldChange, type FoldedChange } from '../change-fold.js';
@@ -286,7 +286,7 @@ export async function continueTask(this: WorkServiceInternal, input: {
   }
   const settings = resolveSettings(task.toBotId).values;
   const runningCount = this.deps.db.countRunning(task.toBotId);
-  const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
+  const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   if (runningCount >= limit) {
     return {
       ok: false,

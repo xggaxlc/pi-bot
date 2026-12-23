@@ -155,27 +155,24 @@ test('orphan subagent rows release the quota, and a live one is kept', async () 
   assert.equal(platform.db.countRunningSubagents(alpha.id), 0);
 });
 
-test('three orphan subagents over the limit refuse spawn until reconcile', async () => {
+test('seven orphan subagents over the limit refuse spawn until reconcile', async () => {
   await stopRunningSubagents(alpha.id);
-  for (const [id, runtimeTaskId] of [
-    ['sa-dead-a', '771771771'],
-    ['sa-dead-b', '772772772'],
-    ['sa-dead-c', '773773773'],
-  ] as const) {
+  const deadRows = Array.from({ length: 7 }, (_, i) => [`sa-dead-${i + 1}`, `77${i + 1}77${i + 1}77${i + 1}`] as const);
+  for (const [id, runtimeTaskId] of deadRows) {
     platform.db.upsertSubagent(subagentRow(id, runtimeTaskId, alphaDm, alpha.id));
   }
-  assert.equal(platform.db.countRunningSubagents(alpha.id), 3);
+  assert.equal(platform.db.countRunningSubagents(alpha.id), 7);
   const refused = await platform.work.spawnSubagent({
     conversationId: alphaDm,
     spec: 'V2-QUOTA 应该被拒',
     title: '超限',
   });
   assert.equal(refused.ok, false);
-  assert.match(refused.message, /已经有 3 个分身在跑（并发上限 2）/);
+  assert.match(refused.message, /已经有 7 个分身在跑（并发上限 6）/);
 
   await platform.reconcileSubagentRuns();
   assert.equal(platform.db.countRunningSubagents(alpha.id), 0);
-  for (const id of ['sa-dead-a', 'sa-dead-b', 'sa-dead-c']) {
+  for (const [id] of deadRows) {
     assert.equal(platform.db.getSubagent(id)!.status, 'failed');
     assert.match(platform.db.getSubagent(id)!.error, /运行时侧已不存在/);
   }

@@ -156,7 +156,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'spec.runtime.taskTimeoutMin.label': '单个任务最长运行时间',
   'spec.runtime.taskTimeoutMin.hint': '任务超过该时间后会自动停止，防止长时间卡死（默认 180 分钟）。',
   'spec.runtime.concurrency.label': '单个 Bot 同时执行任务数',
-  'spec.runtime.concurrency.hint': '每个 Bot 最多同时处理的任务数量（全局默认 2，可在各 Bot 设置中单独调整）。',
+  'spec.runtime.concurrency.hint': '每个 Bot 最多同时处理的任务数量（全局默认 6，可在各 Bot 设置中单独调整）。',
   'spec.runtime.maxDepth.label': 'Bot 协作最大层级',
   'spec.runtime.maxDepth.hint': '限制 Bot 之间连续转交任务的最大层数，防止无限嵌套委派。',
   'spec.runtime.maxBotMessageStreak.label': 'Bot 连续传话最大次数',

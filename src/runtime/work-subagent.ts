@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationBusy, ConversationIdle } from '@earendil-works/pi-durable';
 import type { Conversation } from '@earendil-works/pi-durable';
 import { DEFAULTS } from '../config.js';
-import { resolveSettings } from '../domain/settings.js';
+import { DEFAULT_BOT_CONCURRENCY, resolveSettings } from '../domain/settings.js';
 import { type BotConfig, type ModelRef, type SubagentRun, type ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { renderPrompt } from '../prompts/render.js';
@@ -444,7 +444,7 @@ export async function spawnSubagentRun(
   }
 
   const settings = resolveSettings(bot.id).values;
-  const limit = configuredInt(settings, 'runtime.concurrency', 2, 1);
+  const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   const title = (input.title ?? '').trim() || spec.split('\n')[0]!.slice(0, 40);
   const done = (input.done ?? '').trim();
   const fullSpec = done ? `${spec}\n\n完成标准：${done}` : spec;

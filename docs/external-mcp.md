@@ -74,7 +74,7 @@ url = "https://<host>/mcp"
 
 创建：`{ "to": "<bot id>", "title": "...", "spec": "..." }`，`priority` 可选（`low` / `normal` / `high`）。
 只负责创建，立即返回回执（`taskId`、状态、目标 Bot、标题与下一步提示）。走现有工单体系：在目标 Bot 的独立工单会话里执行，
-并发上限（`runtime.concurrency`，默认 2）、超时（`runtime.taskTimeoutMin`，默认 180 分钟）、`depth=1` 照旧生效。
+并发上限（`runtime.concurrency`，默认 6）、超时（`runtime.taskTimeoutMin`，默认 180 分钟）、`depth=1` 照旧生效。
 目标 Bot 主对话显示 inbound 工单卡（完成时更新为完成卡），右侧任务面板可见；外部没有派单方会话，因此不产生派单方任务卡或回执。
 
 ### `get_task`
