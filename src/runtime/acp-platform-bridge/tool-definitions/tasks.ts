@@ -85,8 +85,14 @@ export function spawnSubagentToolDefinition(): McpToolDef {
           type: 'string',
           description: '仅运行中插话生效：interrupt 打断当前轮并立即处理（默认）；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。',
         },
-        model: { type: 'string', description: '可选（外部 ACP 分身默认继承当前 Bot，不支持覆写）。' },
-        thinkingLevel: { type: 'string', description: '可选（外部 ACP 分身默认继承当前 Bot，不支持覆写）。' },
+        model: {
+          type: 'string',
+          description: '可选：为分身指定当前外部 ACP 智能体支持的模型 id 或名称（不可跨智能体或原生模型）；省略则继承当前 Bot（续用时继承上一轮）。',
+        },
+        thinkingLevel: {
+          type: 'string',
+          description: '可选：为分身指定思考等级（off / minimal / low / medium / high / xhigh / max，按目标模型支持的档位对齐）；省略则继承当前 Bot（续用时继承上一轮）。',
+        },
       },
       required: ['spec'],
     },

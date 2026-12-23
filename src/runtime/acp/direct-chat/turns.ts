@@ -12,6 +12,7 @@ import {
   ctx,
   sessionKindOfThread,
   createTurnSettlement,
+  resolveTurnAcpModelAndThinking,
   settleTurnItem,
   dropQueuedItemsAsCancelled,
 } from './shared.js';
@@ -516,12 +517,13 @@ export async function executeOneTurn(
     }
 
     let cwd: string;
+    let threadDoc: { cwd?: string; parentName?: string; title?: string; model?: { provider?: string; modelId?: string }; thinkingLevel?: string } | undefined;
     let threadCwd: string | undefined;
     let threadParentName: string | undefined;
     let threadTitle: string | undefined;
     try {
       // 会话线程的 `cwd`（如 Swarm 成员的独立 worktree）优先于智能体配置 / Bot 工作区；边界校验与配置 cwd 同一套。
-      const threadDoc = await this.deps.harness()
+      threadDoc = await this.deps.harness()
         .snapshot(AppThread, conversationIdOf(conversationId), ctx)
         .catch(() => undefined);
       threadCwd = typeof threadDoc?.cwd === 'string' && threadDoc.cwd.trim() ? threadDoc.cwd.trim() : undefined;
@@ -592,23 +594,21 @@ export async function executeOneTurn(
         }
       : undefined;
 
+    const acpStatus = this.manager.listStatuses?.(this.deps.customAcpPath).find((a) => a.id === agentId);
+    const turnAcp = resolveTurnAcpModelAndThinking({ sessionKind: session.sessionKind, agentId, bot, threadDoc, acpStatus });
     const buildSystemPrompt = () =>
       buildAcpPlatformSystemPrompt({
-        bot,
-        store: this.deps.store,
-        memory: this.deps.memory,
-        sessionKind: session.sessionKind,
-        taskId: turnTaskId,
-        fromBotId: item.fromBotId,
-        // 线程带显式 cwd（Swarm worktree 成员）才声称独立 worktree；inherit 成员没有。
-        isWorktree: Boolean(threadCwd),
+        bot, store: this.deps.store, memory: this.deps.memory, sessionKind: session.sessionKind,
+        taskId: turnTaskId, fromBotId: item.fromBotId, isWorktree: Boolean(threadCwd),
         ...(threadParentName !== undefined ? { parentName: threadParentName } : {}),
         ...(threadTitle ? { threadTitle } : {}),
+        ...(session.sessionKind === 'dm' && acpStatus?.models?.length ? { acpModels: acpStatus.models } : {}),
       });
-
     let persistChain: Promise<void> = Promise.resolve();
-    const acpStatus = this.manager.listStatuses?.(this.deps.customAcpPath).find((a) => a.id === agentId);
-    const initialAcp = resolveAcpBotModelAndThinking({ ...bot, acpAgentId: agentId }, acpStatus);
+    const initialAcp = resolveAcpBotModelAndThinking(
+      { acpAgentId: agentId, acpModel: turnAcp.acpModel, acpThinkingLevel: turnAcp.acpThinkingLevel },
+      turnAcp.noThinkingSupported && acpStatus ? { ...acpStatus, defaultThinkingLevel: undefined } : acpStatus,
+    );
     run.model = initialAcp.model;
     run.thinkingLevel = initialAcp.thinkingLevel;
     const persistDiscoveredSessionId = (sid: string) => {
@@ -633,8 +633,8 @@ export async function executeOneTurn(
         sessionId: sessionIdToUse,
         sessionScope: conversationId,
         onSessionId: persistDiscoveredSessionId,
-        model: bot.acpModel,
-        thinkingLevel: bot.acpThinkingLevel,
+        model: turnAcp.acpModel,
+        thinkingLevel: turnAcp.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
         // 协调者 cancelOnTimeout:false 禁用 manager 空闲兜底；其余空闲模式加余量保证 runner 先判超时。
         ...(item.disableIdleWatchdog
@@ -727,7 +727,7 @@ export async function executeOneTurn(
       }
       await persistChain;
 
-      const reportedModel = result.model ?? bot.acpModel;
+      const reportedModel = result.model ?? turnAcp.acpModel;
       try {
         this.deps.onAcpTurnUsage?.({
           botId: bot.id,

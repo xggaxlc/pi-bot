@@ -121,7 +121,9 @@ test('1. ACP Bot spawn_subagent（记录 ACP 模型且不借用原生模型、D2
       !d.live?.running,
   );
   const badReply = tdBad.entries.find((e: any) => e.role === 'assistant').text as string;
-  assert.ok(badReply.includes('外部 ACP 智能体的分身默认继承'));
+  assert.ok(badReply.includes('不在外部智能体「fake-sub-1」的可用列表中'), badReply);
+  assert.ok(badReply.includes('gemini-4-neon'), badReply);
+  assert.ok(badReply.includes('gemini-4-hydrogen'), badReply);
   assert.equal(platform.db.listSubagents({ botId }).length, 0);
 
   // Spawn valid subagent that probes system prompt & MCP tool list (no recursive CALL_MCP echo in wakeup receipt)
@@ -736,4 +738,200 @@ test('6. ACP 定时任务返回 stopReason:cancelled → 真实交付链 settleW
   } finally {
     platform.scheduler.settleWorkRun = origSettleWorkRun;
   }
+});
+
+test('8. ACP 分身按次指定模型与思考等级（E2E：DM 暴露可选模型、按显示名切换、continueId 继承/换模/no-think 清档、非法与跨智能体拒绝）', async () => {
+  await setupFakeAgent('fake-sub-model');
+  const probeRes = await apiJson('POST', '/api/acp/fake-sub-model/test');
+  assert.equal(probeRes.status, 200, JSON.stringify(probeRes.data));
+
+  const botId = await createAcpBot('ACP-分身切模', 'fake-sub-model');
+  const patchParent = await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, {
+    acpModel: 'gemini-4-neon',
+    acpThinkingLevel: 'medium',
+  });
+  assert.equal(patchParent.status, 200, JSON.stringify(patchParent.data));
+
+  const dm = await platform.ensureDmThread(botId);
+  const dmCid = String(dm.id);
+
+  // 1) DM system prompt exposes available ACP models, and MCP rejects invalid thinkingLevel & cross-agent model
+  const probePromptArgs = JSON.stringify({
+    title: '无效思考等级',
+    spec: 'SHOULD_FAIL',
+    thinkingLevel: 'bogus',
+  });
+  const dmRes = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: `ECHO_SYSTEM_PROMPT\nCALL_MCP:spawn_subagent:${probePromptArgs}`,
+  });
+  assert.equal(dmRes.status, 200);
+  const dmTurn1 = await waitForThread(
+    dmCid,
+    (d) =>
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[spawn_subagent]')) &&
+      !d.live?.running,
+  );
+  const dmReply1 = dmTurn1.entries.find((e: any) => e.role === 'assistant').text as string;
+  assert.match(dmReply1, /gemini-4-neon/);
+  assert.match(dmReply1, /gemini-4-hydrogen/);
+  assert.match(dmReply1, /no-think-model/);
+  assert.match(dmReply1, /无效的思考等级/);
+  assert.equal(platform.db.listSubagents({ botId }).length, 0);
+
+  // Cross-agent model refusal via MCP
+  const crossArgs = JSON.stringify({
+    title: '跨智能体拒绝',
+    spec: 'SHOULD_FAIL',
+    model: 'acp:other-agent/gemini-4-neon',
+  });
+  const crossRes = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: `CALL_MCP:spawn_subagent:${crossArgs}`,
+  });
+  assert.equal(crossRes.status, 200);
+  const dmTurn2 = await waitForThread(
+    dmCid,
+    (d) =>
+      Array.isArray(d?.entries) &&
+      d.entries.filter((e: any) => e.role === 'assistant' && String(e.text).includes('MCP_RESULT[spawn_subagent]')).length >= 2 &&
+      !d.live?.running,
+  );
+  const crossReply = dmTurn2.entries.filter((e: any) => e.role === 'assistant').slice(-1)[0].text as string;
+  assert.match(crossReply, /不能跨智能体指定/);
+  assert.equal(platform.db.listSubagents({ botId }).length, 0);
+
+  // 2) Spawn subagent via MCP using display name 'Gemini 4 Hydrogen' and thinkingLevel 'low'
+  const spawnArgs = JSON.stringify({
+    title: 'Hydrogen低思考分身',
+    spec: 'HYDROGEN_ROUND_1',
+    model: 'Gemini 4 Hydrogen',
+    thinkingLevel: 'low',
+  });
+  const spawnRes = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: `CALL_MCP:spawn_subagent:${spawnArgs}`,
+  });
+  assert.equal(spawnRes.status, 200);
+
+  const run1 = await waitFor(() => {
+    const row = platform.db.listSubagents({ botId })[0];
+    return row && row.status === 'completed' ? row : false;
+  }, 'hydrogen round 1 completed');
+
+  assert.deepEqual(run1.model, { provider: 'acp:fake-sub-model', modelId: 'gemini-4-hydrogen' });
+  assert.equal(run1.thinkingLevel, 'low');
+  assert.match(run1.result, /model=gemini-4-hydrogen thinking=low/);
+  assert.ok(run1.subagentConversationId);
+
+  const { AppThread } = await import('../src/domain/docs.js');
+  const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+  const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+  const subCid = conversationIdOf(run1.subagentConversationId);
+  const t1 = await platform.harnessInstance.snapshot(AppThread, subCid, BACKGROUND_CONTEXT);
+  assert.deepEqual(t1?.model, { provider: 'acp:fake-sub-model', modelId: 'gemini-4-hydrogen' });
+  assert.equal(t1?.thinkingLevel, 'low');
+
+  // Parent Bot remains on gemini-4-neon / medium
+  const parentBot = platform.store.requireBot(botId);
+  assert.equal(parentBot.acpModel, 'gemini-4-neon');
+  assert.equal(parentBot.acpThinkingLevel, 'medium');
+
+  // Wait for round 1 wakeup to settle before mutating parent bot
+  await waitForThread(
+    dmCid,
+    (d) =>
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'bot-message' && e.notice === 'subagent-done' && String(e.text).includes('Hydrogen低思考分身')) &&
+      !d.live?.running,
+  );
+
+  // 3) continueId round 2 omitting model/thinkingLevel inherits round 1 even if parent Bot changed
+  const patchParent2 = await apiJson('PATCH', `/api/bots/${encodeURIComponent(botId)}`, {
+    acpModel: 'gemini-4-neon',
+    acpThinkingLevel: 'xhigh',
+  });
+  assert.equal(patchParent2.status, 200);
+
+  const work = (platform as any).work as {
+    spawnSubagent: (input: {
+      conversationId: string;
+      title?: string;
+      spec: string;
+      continueId?: string;
+      model?: string;
+      thinkingLevel?: string;
+    }) => Promise<{ ok: boolean; message: string; runId?: string }>;
+  };
+
+  const r2Start = await work.spawnSubagent({
+    conversationId: dmCid,
+    continueId: run1.id,
+    title: '继承第2轮',
+    spec: 'HYDROGEN_ROUND_2',
+  });
+  assert.equal(r2Start.ok, true, r2Start.message);
+  const run2 = await waitFor(() => {
+    const row = platform.db.getSubagent(r2Start.runId!);
+    return row && row.status === 'completed' ? row : false;
+  }, 'round 2 completed');
+  assert.deepEqual(run2.model, { provider: 'acp:fake-sub-model', modelId: 'gemini-4-hydrogen' });
+  assert.equal(run2.thinkingLevel, 'low');
+  assert.match(run2.result, /model=gemini-4-hydrogen thinking=low/);
+
+  // 4) continueId round 3 switches warm ACP session to gemini-4-neon / xhigh
+  const r3Start = await work.spawnSubagent({
+    conversationId: dmCid,
+    continueId: run2.id,
+    title: '切换Neon第3轮',
+    spec: 'NEON_ROUND_3',
+    model: 'gemini-4-neon',
+    thinkingLevel: 'xhigh',
+  });
+  assert.equal(r3Start.ok, true, r3Start.message);
+  const run3 = await waitFor(() => {
+    const row = platform.db.getSubagent(r3Start.runId!);
+    return row && row.status === 'completed' ? row : false;
+  }, 'round 3 completed');
+  assert.deepEqual(run3.model, { provider: 'acp:fake-sub-model', modelId: 'gemini-4-neon' });
+  assert.equal(run3.thinkingLevel, 'xhigh');
+  assert.match(run3.result, /model=gemini-4-neon thinking=xhigh/);
+
+  // 5) continueId round 4 switches to no-think-model and clears thinkingLevel on ledger and AppThread
+  const r4Start = await work.spawnSubagent({
+    conversationId: dmCid,
+    continueId: run3.id,
+    title: '切换NoThink第4轮',
+    spec: 'NOTHINK_ROUND_4',
+    model: 'no-think-model',
+  });
+  assert.equal(r4Start.ok, true, r4Start.message);
+  const run4 = await waitFor(() => {
+    const row = platform.db.getSubagent(r4Start.runId!);
+    return row && row.status === 'completed' ? row : false;
+  }, 'round 4 completed');
+  assert.deepEqual(run4.model, { provider: 'acp:fake-sub-model', modelId: 'no-think-model' });
+  assert.equal(run4.thinkingLevel, undefined);
+  assert.match(run4.result, /model=no-think-model/);
+  const t4 = await platform.harnessInstance.snapshot(AppThread, subCid, BACKGROUND_CONTEXT);
+  assert.deepEqual(t4?.model, { provider: 'acp:fake-sub-model', modelId: 'no-think-model' });
+  assert.equal(t4?.thinkingLevel, undefined);
+  const { AgentDoc } = await import('@earendil-works/pi-durable');
+  const a4 = await platform.harnessInstance.snapshot(AgentDoc, subCid, BACKGROUND_CONTEXT);
+  assert.equal(a4?.thinkingLevel, undefined);
+
+  // Also verify parent DM turn stayed on gemini-4-neon (subagent switch never leaks)
+  const dmCheckRes = await apiJson('POST', `/api/bots/${encodeURIComponent(botId)}/messages`, {
+    text: 'PARENT_MODEL_CHECK',
+  });
+  assert.equal(dmCheckRes.status, 200);
+  const dmAfter = await waitForThread(
+    dmCid,
+    (d) =>
+      Array.isArray(d?.entries) &&
+      d.entries.some((e: any) => e.role === 'assistant' && String(e.text).includes('PARENT_MODEL_CHECK')) &&
+      !d.live?.running,
+  );
+  const parentReply = dmAfter.entries
+    .filter((e: any) => e.role === 'assistant' && String(e.text).includes('PARENT_MODEL_CHECK'))
+    .slice(-1)[0].text as string;
+  assert.match(parentReply, /model=gemini-4-neon/);
 });

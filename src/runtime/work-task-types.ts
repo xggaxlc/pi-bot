@@ -62,6 +62,8 @@ export interface WorkTaskInput {
   model?: ModelRef;
   /** 分身指定思考等级（缺席继承 Bot 默认思考等级，按目标模型钳位）。 */
   thinkingLevel?: ThinkingLevel;
+  /** 分身续用切换到不支持思考等级的模型时，显式清除 `app.thread.thinkingLevel`。 */
+  clearThinkingLevel?: boolean;
 }
 
 /**
@@ -218,6 +220,7 @@ export interface WorkTaskDeps {
     conversationId: string;
     model?: ModelRef;
     thinkingLevel?: ThinkingLevel;
+    clearThinkingLevel?: boolean;
   }): Promise<void>;
   /** 工单 `open` 的执行方 dm：inbound 卡投在这里，checkpoint 也存它。 */
   ensureDm?(botId: string): Promise<{ conversationId: string }>;
