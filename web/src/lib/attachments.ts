@@ -550,7 +550,9 @@ export function pasteFileName(date = new Date()): string {
   return `paste-${date.getFullYear()}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}${p(date.getSeconds())}-${String(date.getMilliseconds()).padStart(3, '0')}.txt`;
 }
 
+// Kept for backward compatibility and tests; mobile file picking uses showOpenFilePicker + omitted accept fallback.
 export const FILE_ACCEPT = '*/*';
+export const IMAGE_ACCEPT = 'image/*';
 
 const UPLOAD_URL_RE = /^\/api\/bots\/[^/]+\/uploads\/[^/?#]+(?:[?#].*)?$/;
 
