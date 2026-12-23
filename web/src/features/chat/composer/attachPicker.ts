@@ -23,6 +23,20 @@ export interface OpenFilePickerHost {
 export type SystemFilePickResult = 'picker' | 'cancelled' | 'fallback' | 'empty';
 
 /**
+ * 本次会话内系统选择器不可用标记。
+ * 异步 reject 时调用栈已脱离瞬时用户手势，浏览器多半会静默拦截 `fallbackClick()`；
+ * 置此标记后下一次点击经 `canUseSystemFilePicker()` 直接走同步 fallback（仍在手势内），保证第二次点击一定可用。
+ */
+let systemPickerUnavailable = false;
+
+/**
+ * 仅供测试重置模块级不可用标记，避免用例间相互污染。
+ */
+export function __resetSystemPickerStateForTests(): void {
+  systemPickerUnavailable = false;
+}
+
+/**
  * 用户取消系统文件选择器时抛出 `AbortError`（含同步抛错与 Promise reject）。
  */
 export function isAbortError(err: unknown): boolean {
@@ -35,6 +49,7 @@ export function isAbortError(err: unknown): boolean {
  * 该接口直接拉起系统 `Files`（`ACTION_OPEN_DOCUMENT`），避开 `拍照 / 录像 / 照片和视频` chooser。
  */
 export function canUseSystemFilePicker(host?: OpenFilePickerHost | null): boolean {
+  if (systemPickerUnavailable) return false;
   return Boolean(
     host && typeof host.showOpenFilePicker === 'function' && host.isSecureContext !== false,
   );
@@ -81,6 +96,8 @@ export function pickFilesViaSystemOrInput(params: {
     },
     (err: unknown) => {
       if (isAbortError(err)) return 'cancelled';
+      // 异步失败时已失去瞬时用户手势：先置标记让下次点击同步回退，再 best-effort 尝试打开。
+      systemPickerUnavailable = true;
       fallbackClick();
       return 'fallback';
     },

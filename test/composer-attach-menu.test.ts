@@ -9,9 +9,15 @@ import { installMinimalDom } from './helpers/web-render.js';
 const { shouldUseMobileAttachMenu } = await importWeb<{
   shouldUseMobileAttachMenu: () => boolean;
 }>('features/chat/Composer');
-const { pickFilesViaSystemOrInput, isAbortError, canUseSystemFilePicker } = await importWeb<{
+const {
+  pickFilesViaSystemOrInput,
+  isAbortError,
+  canUseSystemFilePicker,
+  __resetSystemPickerStateForTests,
+} = await importWeb<{
   isAbortError: (err: unknown) => boolean;
   canUseSystemFilePicker: (host?: { showOpenFilePicker?: unknown; isSecureContext?: boolean } | null) => boolean;
+  __resetSystemPickerStateForTests: () => void;
   pickFilesViaSystemOrInput: (params: {
     host?: {
       showOpenFilePicker?: (opts?: { multiple?: boolean }) => Promise<Array<{ getFile: () => Promise<File> }>>;
@@ -112,8 +118,10 @@ test('shouldUseMobileAttachMenu: distinguishes mobile/coarse devices from deskto
 });
 
 test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handles cancel, fallback, and partial read errors', async () => {
+  __resetSystemPickerStateForTests();
   const samplePdf = new File(['%PDF-1.7'], 'spec.pdf', { type: 'application/pdf' });
   const sampleTxt = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+  try {
 
   // 1. Secure context with showOpenFilePicker -> synchronous call + delivers File[]
   {
@@ -146,18 +154,23 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
     assert.deepEqual(delivered, [samplePdf]);
   }
 
-  // 2. AbortError (async rejection) -> silent cancel, no fallback
+  // 2. AbortError (async rejection) -> silent cancel, no fallback, does not disable system picker
   {
     let fallbackCalled = false;
     let deliveredCount = 0;
+    let pickerCalls = 0;
     const abortErr = new DOMException('User cancelled', 'AbortError');
     assert.equal(isAbortError(abortErr), true);
+    const abortHost = {
+      isSecureContext: true,
+      showOpenFilePicker: () => {
+        pickerCalls += 1;
+        return Promise.reject(abortErr);
+      },
+    };
 
     const res = await pickFilesViaSystemOrInput({
-      host: {
-        isSecureContext: true,
-        showOpenFilePicker: () => Promise.reject(abortErr),
-      },
+      host: abortHost,
       fallbackClick: () => {
         fallbackCalled = true;
       },
@@ -169,18 +182,31 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
     assert.equal(res, 'cancelled');
     assert.equal(fallbackCalled, false);
     assert.equal(deliveredCount, 0);
+    assert.equal(canUseSystemFilePicker(abortHost), true, 'AbortError must not disable system picker');
+
+    const retryRes = await pickFilesViaSystemOrInput({
+      host: abortHost,
+      fallbackClick: () => {
+        fallbackCalled = true;
+      },
+      onFiles: () => {},
+    });
+    assert.equal(retryRes, 'cancelled');
+    assert.equal(pickerCalls, 2, 'Subsequent call after AbortError must still try showOpenFilePicker');
+    assert.equal(fallbackCalled, false);
   }
 
-  // 3. AbortError (sync throw) -> silent cancel, no fallback
+  // 3. AbortError (sync throw) -> silent cancel, no fallback, does not disable system picker
   {
     let fallbackCalled = false;
-    const res = await pickFilesViaSystemOrInput({
-      host: {
-        isSecureContext: true,
-        showOpenFilePicker: () => {
-          throw { name: 'AbortError' };
-        },
+    const abortHost = {
+      isSecureContext: true,
+      showOpenFilePicker: () => {
+        throw { name: 'AbortError' };
       },
+    };
+    const res = await pickFilesViaSystemOrInput({
+      host: abortHost,
       fallbackClick: () => {
         fallbackCalled = true;
       },
@@ -188,28 +214,70 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
     });
     assert.equal(res, 'cancelled');
     assert.equal(fallbackCalled, false);
+    assert.equal(canUseSystemFilePicker(abortHost), true, 'Sync AbortError must not disable system picker');
   }
 
-  // 4. Non-AbortError (sync and async) -> falls back to input.click()
-  for (const mode of ['sync', 'async'] as const) {
-    let fallbackCalled = false;
-    const res = await pickFilesViaSystemOrInput({
-      host: {
-        isSecureContext: true,
-        showOpenFilePicker: () => {
-          const err = new DOMException('Blocked', mode === 'sync' ? 'SecurityError' : 'NotSupportedError');
-          if (mode === 'sync') throw err;
-          return Promise.reject(err);
-        },
+  // 4a. Non-AbortError (sync throw) -> synchronous fallback, keeps system picker enabled
+  {
+    let fallbackCalledSync = false;
+    const syncHost = {
+      isSecureContext: true,
+      showOpenFilePicker: () => {
+        throw new DOMException('Blocked', 'SecurityError');
       },
+    };
+    const promise = pickFilesViaSystemOrInput({
+      host: syncHost,
       fallbackClick: () => {
-        fallbackCalled = true;
+        fallbackCalledSync = true;
       },
       onFiles: () => {},
     });
-    assert.equal(res, 'fallback', `Non-AbortError (${mode}) must fall back`);
-    assert.equal(fallbackCalled, true);
+    assert.equal(fallbackCalledSync, true, 'Sync non-AbortError fallback must run synchronously');
+    assert.equal(await promise, 'fallback');
+    assert.equal(canUseSystemFilePicker(syncHost), true, 'Sync throw stays inside gesture and should not disable picker');
   }
+
+  // 4b. Non-AbortError (async reject) -> best-effort fallback, disables system picker so next click falls back synchronously
+  for (const errName of ['SecurityError', 'NotAllowedError'] as const) {
+    __resetSystemPickerStateForTests();
+    let pickerCalls = 0;
+    let fallbackCalls = 0;
+    const host = {
+      isSecureContext: true,
+      showOpenFilePicker: () => {
+        pickerCalls += 1;
+        return Promise.reject(new DOMException('Blocked', errName));
+      },
+    };
+
+    const firstRes = await pickFilesViaSystemOrInput({
+      host,
+      fallbackClick: () => {
+        fallbackCalls += 1;
+      },
+      onFiles: () => {},
+    });
+    assert.equal(firstRes, 'fallback', `Async ${errName} must return fallback`);
+    assert.equal(pickerCalls, 1);
+    assert.equal(fallbackCalls, 1, `Async ${errName} should still attempt best-effort fallback`);
+    assert.equal(canUseSystemFilePicker(host), false, `Async ${errName} must disable system picker for session`);
+
+    let secondFallbackSync = false;
+    const secondPromise = pickFilesViaSystemOrInput({
+      host,
+      fallbackClick: () => {
+        fallbackCalls += 1;
+        secondFallbackSync = true;
+      },
+      onFiles: () => {},
+    });
+    assert.equal(secondFallbackSync, true, `Second call after async ${errName} must fall back synchronously`);
+    assert.equal(pickerCalls, 1, `Second call after async ${errName} must bypass showOpenFilePicker`);
+    assert.equal(fallbackCalls, 2);
+    assert.equal(await secondPromise, 'fallback');
+  }
+  __resetSystemPickerStateForTests();
 
   // 5. Missing API or insecure context (plain HTTP) -> synchronous fallback
   for (const host of [
@@ -271,6 +339,9 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
     assert.equal(fallbackCalled, false);
     assert.equal(emptyDelivered, false);
   }
+  } finally {
+    __resetSystemPickerStateForTests();
+  }
 });
 
 test('ComposerAttachMenu static render: closed keeps 3 inputs mounted (file omits accept); open shows localized menu', async () => {
@@ -311,6 +382,7 @@ test('ComposerAttachMenu static render: closed keeps 3 inputs mounted (file omit
 });
 
 test('ComposerAttachMenu interactions: desktop clicks file input directly; mobile menu routes file/image/camera correctly', async () => {
+  __resetSystemPickerStateForTests();
   const restoreDom = installMinimalDom();
   const globals = globalThis as unknown as Record<string, unknown>;
   const win = globals.window as Record<string, unknown>;
@@ -401,7 +473,12 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
         assert.equal(pickerCalls, 1);
         assert.deepEqual(clickCounts, { file: 0, image: 0, camera: 0 });
         assert.deepEqual(delivered, [docFile]);
-        assert.equal(tree.root.findAllByProps({ type: 'file' }).length, 3, 'All 3 file inputs must stay mounted');
+        const inputs = tree.root.findAllByProps({ type: 'file' });
+        assert.equal(inputs.length, 3, 'All 3 file inputs must stay mounted');
+        for (const input of inputs) {
+          assert.equal(input.props['aria-hidden'], 'true', 'Hidden file input must be hidden from screen readers');
+          assert.equal(input.props.tabIndex, -1, 'Hidden file input must stay out of tab order');
+        }
       } finally {
         await act(async () => tree.unmount());
       }
@@ -429,7 +506,61 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
         await act(async () => tree.unmount());
       }
     }
+
+    // handleInputChange: clears value before invoking onFiles so sync throw still allows re-selecting same file
+    {
+      const sameFile = new File(['same'], 'same.txt', { type: 'text/plain' });
+      const samePath = 'C:\\fakepath\\same.txt';
+      const observed: Array<{ files: File[]; valueDuringCallback: string }> = [];
+      let callCount = 0;
+
+      const { tree } = await mountMenu({
+        forceMobileMenu: true,
+        onFiles: (files) => {
+          callCount += 1;
+          observed.push({ files, valueDuringCallback: target.value });
+          if (callCount === 1) {
+            throw new Error('sync onFiles failure');
+          }
+        },
+      });
+
+      const target = {
+        value: '',
+        files: [] as unknown as FileList,
+      };
+      const fileInput = tree.root.findByProps({ 'data-composer-file-input': 'file' });
+      const selectSameFile = async () => {
+        if (target.value === samePath) {
+          // Browsers do not emit change when re-selecting the same path on an un-cleared input.
+          return false;
+        }
+        target.value = samePath;
+        target.files = [sameFile] as unknown as FileList;
+        await act(async () => {
+          fileInput.props.onChange({ target });
+        });
+        return true;
+      };
+
+      try {
+        await assert.rejects(() => selectSameFile(), /sync onFiles failure/);
+        assert.equal(target.value, '', 'input value must be cleared even when onFiles throws synchronously');
+        assert.equal(observed.length, 1);
+        assert.equal(observed[0].valueDuringCallback, '');
+        assert.deepEqual(observed[0].files, [sameFile]);
+
+        const reTriggered = await selectSameFile();
+        assert.equal(reTriggered, true, 'Re-selecting the same file after throw must trigger change again');
+        assert.equal(observed.length, 2);
+        assert.deepEqual(observed[1].files, [sameFile]);
+        assert.equal(target.value, '');
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
   } finally {
+    __resetSystemPickerStateForTests();
     restoreDom();
   }
 });
