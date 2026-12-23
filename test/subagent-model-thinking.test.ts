@@ -403,7 +403,7 @@ test('Fix 3: ACP 分身持久化 provider=acp:<agentId> 与 thinkingLevel', () =
   assert.equal(acpRow.thinkingLevel, 'high');
 });
 
-test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配置、customAcpPath 探测缓存、拒绝覆写）', async () => {
+test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配置、探测缓存、按次覆写、档位对齐、no-think 清档、续用继承与拒绝越界）', async () => {
   const { resolveSubagentModelAndThinking } = await import('../src/runtime/work-subagent.js');
   const { saveAcpConfig } = await import('../src/domain/acp-config.js');
   const { persistProbeSummary, flushAcpProbeCache } = await import('../src/runtime/acp/probe-cache.js');
@@ -422,6 +422,14 @@ test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配
             enabled: true,
             defaultThinkingLevel: 'high',
           },
+          'unprobed-cc': {
+            name: 'Unprobed CC',
+            command: process.execPath,
+            args: [],
+            cwd: tmpDir,
+            permissionMode: 'follow_policy',
+            enabled: true,
+          },
         },
       },
       customAcpPath,
@@ -434,14 +442,44 @@ test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配
       supportsLogout: false,
       supportsLoadSession: true,
       supportsCloseSession: true,
-      models: [{ id: 'opus', name: 'Opus 5.6' }],
+      models: [
+        {
+          id: 'opus',
+          name: 'Opus 5.6',
+          thinkingLevels: [
+            { id: 'low', name: 'Low' },
+            { id: 'medium', name: 'Medium' },
+            { id: 'high', name: 'High' },
+            { id: 'xhigh', name: 'Extra' },
+          ],
+        },
+        {
+          id: 'sonnet',
+          name: 'Sonnet 5.6',
+          thinkingLevels: [
+            { id: 'low', name: 'Low' },
+            { id: 'medium', name: 'Medium' },
+            { id: 'high', name: 'High' },
+          ],
+        },
+        {
+          id: 'no-think',
+          name: 'No Think',
+          thinkingLevels: [],
+        },
+      ],
       initialModel: 'opus',
-      thinkingLevels: [{ id: 'high', name: 'High' }],
+      thinkingLevels: [
+        { id: 'low', name: 'Low' },
+        { id: 'medium', name: 'Medium' },
+        { id: 'high', name: 'High' },
+        { id: 'xhigh', name: 'Extra' },
+      ],
       lastCheckedAt: Date.now(),
     });
     flushAcpProbeCache();
 
-    // 1) Explicit bot acpModel / acpThinkingLevel
+    // 1) Explicit bot acpModel / acpThinkingLevel (no override -> no session override)
     const explicit = resolveSubagentModelAndThinking({
       models: undefined,
       bot: { id: 'b1', acpAgentId: 'custom-cc', acpModel: 'sonnet', acpThinkingLevel: 'medium' } as never,
@@ -451,6 +489,8 @@ test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配
     if (explicit.ok) {
       assert.deepEqual(explicit.model, { provider: 'acp:custom-cc', modelId: 'sonnet' });
       assert.equal(explicit.thinkingLevel, 'medium');
+      assert.equal(explicit.sessionModel, undefined);
+      assert.equal(explicit.sessionThinkingLevel, undefined);
     }
 
     // 2) Inherit from probe cache under customAcpPath
@@ -465,22 +505,241 @@ test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配
       assert.equal(inherited.thinkingLevel, 'high');
     }
 
-    // 3) Reject rawModel / rawThinking override on ACP bot
+    // 3) Override by exact id
+    const byId = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b3', acpAgentId: 'custom-cc', acpModel: 'opus', acpThinkingLevel: 'xhigh' } as never,
+      rawModel: 'sonnet',
+      customAcpPath,
+    });
+    assert.equal(byId.ok, true);
+    if (byId.ok) {
+      assert.deepEqual(byId.model, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.deepEqual(byId.sessionModel, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      // xhigh is not advertised on sonnet -> aligned down to high
+      assert.equal(byId.thinkingLevel, 'high');
+      assert.equal(byId.sessionThinkingLevel, 'high');
+    }
+
+    // 4) Override by display name
+    const byName = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b4', acpAgentId: 'custom-cc', acpModel: 'opus' } as never,
+      rawModel: 'Sonnet 5.6',
+      rawThinking: 'low',
+      customAcpPath,
+    });
+    assert.equal(byName.ok, true);
+    if (byName.ok) {
+      assert.deepEqual(byName.model, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.deepEqual(byName.sessionModel, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.equal(byName.thinkingLevel, 'low');
+      assert.equal(byName.sessionThinkingLevel, 'low');
+    }
+
+    // 5) Override by acp:<sameAgent>/<modelId>
+    const byPrefixed = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b5', acpAgentId: 'custom-cc', acpModel: 'opus' } as never,
+      rawModel: 'acp:custom-cc/sonnet',
+      customAcpPath,
+    });
+    assert.equal(byPrefixed.ok, true);
+    if (byPrefixed.ok) {
+      assert.deepEqual(byPrefixed.model, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.deepEqual(byPrefixed.sessionModel, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+    }
+
+    // 6) Switch to model with thinkingLevels: [] clears thinkingLevel
+    const noThink = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b6', acpAgentId: 'custom-cc', acpModel: 'opus', acpThinkingLevel: 'high' } as never,
+      rawModel: 'no-think',
+      inheritedModel: { provider: 'acp:custom-cc', modelId: 'sonnet' },
+      inheritedThinking: 'medium',
+      customAcpPath,
+    });
+    assert.equal(noThink.ok, true);
+    if (noThink.ok) {
+      assert.deepEqual(noThink.model, { provider: 'acp:custom-cc', modelId: 'no-think' });
+      assert.deepEqual(noThink.sessionModel, { provider: 'acp:custom-cc', modelId: 'no-think' });
+      assert.equal(noThink.thinkingLevel, undefined);
+      assert.equal(noThink.sessionThinkingLevel, undefined);
+      assert.equal(noThink.clearSessionThinkingLevel, true);
+    }
+
+    // 7) continueId inheritance when omitted (even if parent bot switched)
+    const continued = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b7', acpAgentId: 'custom-cc', acpModel: 'opus', acpThinkingLevel: 'xhigh' } as never,
+      inheritedModel: { provider: 'acp:custom-cc', modelId: 'sonnet' },
+      inheritedThinking: 'low',
+      customAcpPath,
+    });
+    assert.equal(continued.ok, true);
+    if (continued.ok) {
+      assert.deepEqual(continued.model, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.deepEqual(continued.sessionModel, { provider: 'acp:custom-cc', modelId: 'sonnet' });
+      assert.equal(continued.thinkingLevel, 'low');
+      assert.equal(continued.sessionThinkingLevel, 'low');
+    }
+
+    // 8) Reject unknown model (lists available models)
     const deniedModel = resolveSubagentModelAndThinking({
       models: undefined,
-      bot: { id: 'b3', acpAgentId: 'custom-cc' } as never,
+      bot: { id: 'b8', acpAgentId: 'custom-cc' } as never,
       rawModel: 'gpt-5',
       customAcpPath,
     });
     assert.equal(deniedModel.ok, false);
+    if (!deniedModel.ok) {
+      assert.match(deniedModel.message, /不在外部智能体「custom-cc」的可用列表中/);
+      assert.match(deniedModel.message, /opus（Opus 5\.6）/);
+      assert.match(deniedModel.message, /sonnet（Sonnet 5\.6）/);
+    }
+
+    // 9) Reject cross-agent acp:<other>/<model>
+    const crossAgent = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b9', acpAgentId: 'custom-cc' } as never,
+      rawModel: 'acp:other/opus',
+      customAcpPath,
+    });
+    assert.equal(crossAgent.ok, false);
+    if (!crossAgent.ok) {
+      assert.match(crossAgent.message, /不能跨智能体指定/);
+    }
+
+    // 10) Reject invalid thinkingLevel
     const deniedThinking = resolveSubagentModelAndThinking({
       models: undefined,
-      bot: { id: 'b4', acpAgentId: 'custom-cc' } as never,
-      rawThinking: 'high',
+      bot: { id: 'b10', acpAgentId: 'custom-cc' } as never,
+      rawThinking: 'bogus',
       customAcpPath,
     });
     assert.equal(deniedThinking.ok, false);
+    if (!deniedThinking.ok) {
+      assert.match(deniedThinking.message, /无效的思考等级/);
+    }
+
+    // 11) Unprobed agent (models: []) passes through raw model including `/`, but rejects ACP:<other>/ and acp:/
+    const unprobed = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b11', acpAgentId: 'unprobed-cc' } as never,
+      rawModel: 'openkodo/deepseek-v3',
+      customAcpPath,
+    });
+    assert.equal(unprobed.ok, true);
+    if (unprobed.ok) {
+      assert.deepEqual(unprobed.model, { provider: 'acp:unprobed-cc', modelId: 'openkodo/deepseek-v3' });
+      assert.deepEqual(unprobed.sessionModel, { provider: 'acp:unprobed-cc', modelId: 'openkodo/deepseek-v3' });
+    }
+    const unprobedCrossUpper = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b11b', acpAgentId: 'unprobed-cc' } as never,
+      rawModel: 'ACP:other/opus',
+      customAcpPath,
+    });
+    assert.equal(unprobedCrossUpper.ok, false);
+    if (!unprobedCrossUpper.ok) {
+      assert.match(unprobedCrossUpper.message, /不能跨智能体指定/);
+    }
+    const unprobedEmptyAgent = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b11c', acpAgentId: 'unprobed-cc' } as never,
+      rawModel: 'acp:/opus',
+      customAcpPath,
+    });
+    assert.equal(unprobedEmptyAgent.ok, false);
+    if (!unprobedEmptyAgent.ok) {
+      assert.match(unprobedEmptyAgent.message, /缺少智能体 ID/);
+    }
+
+    // 12) Inheriting placeholder modelId 'default' falls back to parent bot's acpModel
+    const inheritedDefault = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b12', acpAgentId: 'custom-cc', acpModel: 'opus', acpThinkingLevel: 'high' } as never,
+      inheritedModel: { provider: 'acp:custom-cc', modelId: 'default' },
+      customAcpPath,
+    });
+    assert.equal(inheritedDefault.ok, true);
+    if (inheritedDefault.ok) {
+      assert.deepEqual(inheritedDefault.model, { provider: 'acp:custom-cc', modelId: 'opus' });
+      assert.equal(inheritedDefault.thinkingLevel, 'high');
+    }
+
+    // 13) Ambiguous duplicate display name is rejected
+    const { resolveAcpSubagentModel } = await import('../src/runtime/work-subagent-model.js');
+    const dupName = resolveAcpSubagentModel('custom-cc', 'Shared Name', [
+      { id: 'm1', name: 'Shared Name' },
+      { id: 'm2', name: 'shared name' },
+    ]);
+    assert.equal(dupName.ok, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('setThreadAgentOverrides({ clearThinkingLevel: true }) 同步清除 AppThread 与 AgentDoc 的 thinkingLevel，且后续仅改 model 不复活旧档', async () => {
+  const spawned = await platform.work.spawnSubagent({
+    conversationId: coderDm,
+    spec: 'clearThinkingLevel 测试',
+    title: '清档测试',
+    model: 'pi-test/test-reasoning',
+    thinkingLevel: 'high',
+  });
+  assert.equal(spawned.ok, true, spawned.message);
+  const runId = spawned.runId!;
+  const convId = await waitForSubagentSession(runId);
+  await cancelAndWait(runId);
+  const cid = conversationIdOf(convId);
+
+  await platform.threads.setThreadAgentOverrides(convId, { clearThinkingLevel: true });
+  const clearedThread = await platform.harnessInstance.snapshot(AppThread, cid, ctx);
+  const clearedAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, ctx);
+  assert.deepEqual(clearedThread?.model, { provider: 'pi-test', modelId: 'test-reasoning' });
+  assert.deepEqual(clearedAgent?.model, { provider: 'pi-test', modelId: 'test-reasoning' });
+  assert.equal(clearedThread?.thinkingLevel, undefined);
+  assert.equal(clearedAgent?.thinkingLevel, undefined);
+
+  await platform.threads.setThreadAgentOverrides(convId, { model: { provider: 'pi-test', modelId: 'test-catalog-levels' } });
+  const afterModelOnlyThread = await platform.harnessInstance.snapshot(AppThread, cid, ctx);
+  const afterModelOnlyAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, ctx);
+  assert.deepEqual(afterModelOnlyThread?.model, { provider: 'pi-test', modelId: 'test-catalog-levels' });
+  assert.equal(afterModelOnlyThread?.thinkingLevel, undefined);
+  assert.equal(afterModelOnlyAgent?.thinkingLevel, undefined);
+});
+
+test('resolveTurnAcpModelAndThinking：仅 subagent 读取线程覆写并识别 noThinkingSupported，其余会话保持 Bot 配置', async () => {
+  const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
+  const baseParams = {
+    agentId: 'fake-cc',
+    bot: { acpModel: 'opus', acpThinkingLevel: 'high' },
+    threadDoc: { model: { provider: 'acp:fake-cc', modelId: 'no-think' }, thinkingLevel: undefined },
+    acpStatus: {
+      models: [
+        { id: 'opus', thinkingLevels: ['low', 'high'] },
+        { id: 'no-think', thinkingLevels: [] },
+      ],
+    },
+  };
+  for (const kind of ['dm', 'assignment', 'routine', 'swarm', 'swarm_coordinator'] as const) {
+    assert.deepEqual(
+      resolveTurnAcpModelAndThinking({ ...baseParams, sessionKind: kind }),
+      { acpModel: 'opus', acpThinkingLevel: 'high', noThinkingSupported: false },
+      `sessionKind=${kind} must ignore thread overrides`,
+    );
+  }
+  assert.deepEqual(
+    resolveTurnAcpModelAndThinking({ ...baseParams, sessionKind: 'subagent' }),
+    { acpModel: 'no-think', acpThinkingLevel: undefined, noThinkingSupported: true },
+  );
+  assert.deepEqual(
+    resolveTurnAcpModelAndThinking({
+      ...baseParams,
+      sessionKind: 'subagent',
+      threadDoc: { model: { provider: 'acp:fake-cc', modelId: 'default' }, thinkingLevel: 'low' },
+    }),
+    { acpModel: 'opus', acpThinkingLevel: 'low', noThinkingSupported: false },
+  );
 });

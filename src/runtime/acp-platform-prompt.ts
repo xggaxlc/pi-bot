@@ -1,3 +1,4 @@
+import type { AcpOptionChoiceView } from '../contracts/acp.js';
 import { loadEnvironments } from '../domain/environments.js';
 import { loadMcpConfig } from '../domain/mcp-config.js';
 import { renderSkillIndex } from '../domain/skills-index.js';
@@ -29,6 +30,8 @@ export interface AcpPlatformPromptInput {
   parentName?: string;
   /** 会话标题（协调者工作会话用于带上可得的 Swarm 名称）。 */
   threadTitle?: string;
+  /** 当前 ACP 智能体探测到的可用模型列表（仅 `dm` 用于提示分身可选模型）。 */
+  acpModels?: readonly AcpOptionChoiceView[];
 }
 
 export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): string {
@@ -118,9 +121,16 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   ];
 
   if (sessionKind === 'dm') {
+    const acpModelsHint =
+      input.acpModels && input.acpModels.length > 0
+        ? `；当前 ACP 可选模型：${input.acpModels
+            .slice(0, 12)
+            .map((m) => (m.name && m.name !== m.id ? `${m.id}（${m.name}）` : m.id))
+            .join('、')}${input.acpModels.length > 12 ? ` 等共 ${input.acpModels.length} 个` : ''}`
+        : '';
     commonRules.push(
       '- 当前是你的主对话会话。需要与其他 Bot 简短同步或提问时调用 `send_message`；需要让对方异步独立完成一项有明确验收标准的任务并回收回执时调用 `assign_task`（也可用 `message_task`、`cancel_task`、`list_tasks`、`list_bots`）。',
-      '- 需要自己并发或后台拆分执行子任务时，可调用 `spawn_subagent`（以及 `cancel_subagent`）；支持用 `continueId` 向运行中分身追加说明或续用已结束分身。',
+      `- 需要自己并发或后台拆分执行子任务时，可调用 \`spawn_subagent\`（以及 \`cancel_subagent\`）；支持用 \`continueId\` 向运行中分身追加说明或续用已结束分身，也可通过 \`model\` / \`thinkingLevel\` 为分身单独指定当前外部 ACP 智能体支持的模型与思考等级${acpModelsHint}。`,
       '- 需要管理定时任务时，可调用 `routine_list`、`routine_create`、`routine_update`、`routine_pause`、`routine_resume`、`routine_delete`、`routine_run_now`、`routine_cancel_run`、`routine_history`。',
       '- 需要向用户安全索取 API Token / 密码等敏感凭据时，调用 `request_secret` 弹出加密凭据输入卡（用户提交后可在 `secret_bash` 中以 `$KEY_NAME` 使用）。',
       '- 需要轻量延时自唤醒（如几分钟后回查状态）时，可调用 `followup_set`、`followup_cancel`、`followup_list`。',

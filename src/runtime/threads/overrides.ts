@@ -18,24 +18,31 @@ import type { ThreadServiceInternal } from './internal.js';
 export async function setThreadAgentOverrides(
   this: ThreadServiceInternal,
   conversationId: string,
-  overrides: { model?: ModelRef; thinkingLevel?: ThinkingLevel },
+  overrides: { model?: ModelRef; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
 ): Promise<{ model?: ModelRef; thinkingLevel?: ThinkingLevel }> {
-    if (!overrides.model && overrides.thinkingLevel === undefined) return {};
+    if (!overrides.model && overrides.thinkingLevel === undefined && !overrides.clearThinkingLevel) return {};
     const cid = conversationIdOf(conversationId);
     const currentAgent = await this.harness.snapshot(AgentDoc, cid, this.background);
     const nextModel = overrides.model ? toThreadModelRef(overrides.model) : currentAgent?.model;
     // 没传档位时沿用会话当前档：换到一个档位更少的模型时它必须被重钳，否则 `pi.agent.thinkingLevel`
     // 写着这个模型根本不支持的档，界面上「实际用的档」又得靠第二套推算。
-    const requestedThinking = overrides.thinkingLevel ?? currentAgent?.thinkingLevel;
+    // 显式要求 `clearThinkingLevel` 且未传新档位时，删除 `app.thread.thinkingLevel`，不再沿用旧档。
+    const shouldClearThinking = Boolean(overrides.clearThinkingLevel && overrides.thinkingLevel === undefined);
+    const requestedThinking = shouldClearThinking ? undefined : (overrides.thinkingLevel ?? currentAgent?.thinkingLevel);
     const nextThinking =
       requestedThinking !== undefined ? this.clampThinkingLevel(nextModel, requestedThinking) : undefined;
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(AppThread, cid);
       if (overrides.model) doc.model = toThreadModelRef(overrides.model);
-      if (nextThinking !== undefined) doc.thinkingLevel = nextThinking;
+      if (shouldClearThinking) delete doc.thinkingLevel;
+      else if (nextThinking !== undefined) doc.thinkingLevel = nextThinking;
       await configure(tx, cid, {
         ...(overrides.model ? { model: toThreadModelRef(overrides.model) } : {}),
-        ...(nextThinking !== undefined ? { thinkingLevel: nextThinking } : {}),
+        ...(shouldClearThinking
+          ? { thinkingLevel: null }
+          : nextThinking !== undefined
+            ? { thinkingLevel: nextThinking }
+            : {}),
       });
     }, this.background);
     const written: { model?: ModelRef; thinkingLevel?: ThinkingLevel } = {};

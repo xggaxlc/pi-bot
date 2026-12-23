@@ -122,3 +122,41 @@ export function isDirectory(target: string): boolean {
 export function dataRoot(): string {
   return realpathOrResolved(PATHS.data);
 }
+
+/**
+ * 解析本轮 ACP 执行使用的模型与思考等级：
+ * - 仅 `subagent` 会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
+ * - 若目标模型探测到的 `thinkingLevels` 显式为空数组（不支持思考等级），不回退到 Bot 的 `acpThinkingLevel`。
+ */
+export function resolveTurnAcpModelAndThinking(params: {
+  sessionKind: AcpBridgeSessionKind;
+  agentId: string;
+  bot: { acpModel?: string; acpThinkingLevel?: string };
+  threadDoc?: { model?: { provider?: string; modelId?: string }; thinkingLevel?: string };
+  acpStatus?: { models?: ReadonlyArray<{ id: string; thinkingLevels?: ReadonlyArray<unknown> }> };
+}): { acpModel?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
+  const { sessionKind, agentId, bot, threadDoc, acpStatus } = params;
+  const threadModelId =
+    sessionKind === 'subagent' &&
+    threadDoc?.model?.provider === `acp:${agentId}` &&
+    typeof threadDoc.model.modelId === 'string' &&
+    threadDoc.model.modelId.trim() &&
+    threadDoc.model.modelId.trim() !== 'default'
+      ? threadDoc.model.modelId.trim()
+      : undefined;
+  const threadThinking =
+    sessionKind === 'subagent' && typeof threadDoc?.thinkingLevel === 'string' && threadDoc.thinkingLevel.trim()
+      ? threadDoc.thinkingLevel.trim()
+      : undefined;
+  const acpModel = sessionKind === 'subagent' ? (threadModelId ?? bot.acpModel) : bot.acpModel;
+  const targetModelMeta = acpModel ? acpStatus?.models?.find((m) => m.id === acpModel) : undefined;
+  const noThinkingSupported =
+    sessionKind === 'subagent' &&
+    Array.isArray(targetModelMeta?.thinkingLevels) &&
+    targetModelMeta.thinkingLevels.length === 0;
+  const acpThinkingLevel =
+    sessionKind === 'subagent'
+      ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
+      : bot.acpThinkingLevel;
+  return { acpModel, acpThinkingLevel, noThinkingSupported };
+}

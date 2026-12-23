@@ -574,8 +574,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     releaseApprovals: host.releaseApprovals,
     liveState: host.liveState,
     // `setThreadAgentOverrides` 现在回执实际写入的模型 / 档位（聊天窗口的切模用得上）；这条路径只要写进去，回执丢掉。
-    reconfigureWorker: async ({ conversationId, model, thinkingLevel }) => {
-      await host.threads().setThreadAgentOverrides(conversationId, { model, thinkingLevel });
+    reconfigureWorker: async ({ conversationId, model, thinkingLevel, clearThinkingLevel }) => {
+      await host.threads().setThreadAgentOverrides(conversationId, { model, thinkingLevel, clearThinkingLevel });
     },
     scheduleTaskMemoryDistill: host.scheduleTaskMemoryDistill,
     appendJournal: host.appendJournal,

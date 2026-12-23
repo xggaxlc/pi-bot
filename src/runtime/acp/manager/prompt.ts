@@ -502,9 +502,11 @@ export async function executePromptTurn(
       }
     }
 
-    const requestedThinking =
-      input.thinkingLevel?.trim() || config.defaultThinkingLevel?.trim() || entry.initialThinkingLevel;
-    if (requestedThinking && entry.thinkingConfigId) {
+    const supportsThinking = Boolean(entry.thinkingConfigId && entry.thinkingLevels.length > 0);
+    const requestedThinking = supportsThinking
+      ? input.thinkingLevel?.trim() || config.defaultThinkingLevel?.trim() || entry.initialThinkingLevel
+      : undefined;
+    if (requestedThinking && supportsThinking) {
       const effectiveThinking = resolveThinkingValue(requestedThinking, entry.thinkingLevels);
       if (!effectiveThinking) {
         log.warn(
@@ -719,7 +721,7 @@ export async function executePromptTurn(
         ? (isPerTurnPromptUsageInit(entry.init) ? 'prompt_response_turn' : 'prompt_response')
         : streamTokenUsage ? 'usage_update' : undefined;
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
-      const resolvedThinking = entry.appliedThinkingLevel ?? requestedThinking;
+      const resolvedThinking = entry.appliedThinkingLevel ?? (supportsThinking ? requestedThinking : undefined);
       return {
         sessionId: entry.sessionId,
         text: textChunks.join(''),

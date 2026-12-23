@@ -87,6 +87,7 @@ export interface WorkRuntimeDeps {
     conversationId: string;
     model?: import('../domain/types.js').ModelRef;
     thinkingLevel?: import('../domain/types.js').ThinkingLevel;
+    clearThinkingLevel?: boolean;
   }): Promise<void>;
   archiveThread(conversationId: string, archived: boolean): Promise<void>;
   releaseApprovals(conversationId: string): void;
