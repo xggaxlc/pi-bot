@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bot, Shield, SlidersHorizontal } from 'lucide-react';
+import { BookOpen, Bot, MessageSquare, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../../lib/api';
 import { t, type MessageKey } from '../../lib/i18n';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
@@ -54,7 +54,7 @@ export function buildBotCodemodePluginsPatch(
   return Object.keys(next).length > 0 ? next : null;
 }
 
-export type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security';
+export type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security' | 'feishu';
 
 export const EDIT_BOT_TABS: ReadonlyArray<{
   id: EditBotTab;
@@ -68,10 +68,33 @@ export const EDIT_BOT_TABS: ReadonlyArray<{
   { id: 'persona', label: '人设与记忆', shortLabel: '人设记忆', labelKey: 'dialogs.editBot.tab.persona', shortLabelKey: 'dialogs.editBot.tab.personaShort', icon: BookOpen },
   { id: 'runtime', label: '模型与运行', shortLabel: '模型运行', labelKey: 'dialogs.editBot.tab.runtime', shortLabelKey: 'dialogs.editBot.tab.runtimeShort', icon: SlidersHorizontal },
   { id: 'security', label: '安全与技能', shortLabel: '安全技能', labelKey: 'dialogs.editBot.tab.security', shortLabelKey: 'dialogs.editBot.tab.securityShort', icon: Shield },
+  { id: 'feishu', label: '飞书', shortLabel: '飞书', labelKey: 'dialogs.editBot.tab.feishu', shortLabelKey: 'dialogs.editBot.tab.feishuShort', icon: MessageSquare },
 ];
 
 export function getSecurityPresetLabel(preset: SecurityPreset): string {
   return t(`dialogs.editBot.securityPreset.${preset}` as MessageKey);
+}
+
+function serializeEditBotDraft(draft: {
+  name: string;
+  icon: string;
+  color: string;
+  soul: string;
+  securityPreset: "inherit" | SecurityPreset;
+  securityRules: Partial<Record<Capability, Decision>>;
+  fallbackDraft: string;
+  concurrencyDraft: string;
+  showThinkingDraft: "inherit" | "show" | "hide";
+  showToolsDraft: "inherit" | "show" | "hide";
+  codemodeDraft: BotCodemodeChoice;
+}): string {
+  const sortedRules = Object.keys(draft.securityRules)
+    .sort()
+    .reduce<Record<string, Decision | undefined>>((acc, key) => {
+      acc[key] = draft.securityRules[key as Capability];
+      return acc;
+    }, {});
+  return JSON.stringify({ ...draft, securityRules: sortedRules });
 }
 
 export interface BotEditorPayload extends BotConfig {
@@ -148,6 +171,7 @@ export function useEditBotForm({
   const [skillsReload, setSkillsReload] = useState(0);
   /** 当前生效的工作区绝对路径（后端 `resolveCwd`：永远是 Bot 自己的私有目录）。 */
   const [effectiveCwd, setEffectiveCwd] = useState('');
+  const [initialDraftJson, setInitialDraftJson] = useState<string | null>(null);
 
   /** 列表轮询会替换 bot 对象引用，用 ref 读取当前快照，避免打断正在编辑的草稿与页签。 */
   const botSnapshotRef = useRef(bot);
@@ -182,6 +206,20 @@ export function useEditBotForm({
     setCodemodeDraft(readBotCodemodeChoice(snapshot.plugins));
     setGlobalCodemodeEnabled(false);
     setEffectiveCwd('');
+    setInitialDraftJson(null);
+    const baseline = {
+      name: snapshot.name ?? "",
+      icon: snapshot.avatar?.icon || DEFAULT_BOT_ICON,
+      color: snapshot.avatar?.color || DEFAULT_BOT_COLOR,
+      soul: "",
+      securityPreset: (snapshot.security?.preset ?? "inherit") as "inherit" | SecurityPreset,
+      securityRules: (snapshot.security?.rules ?? {}) as Partial<Record<Capability, Decision>>,
+      fallbackDraft: snapshot.fallbackModel ?? "",
+      concurrencyDraft: "",
+      showThinkingDraft: "inherit" as "inherit" | "show" | "hide",
+      showToolsDraft: "inherit" as "inherit" | "show" | "hide",
+      codemodeDraft: readBotCodemodeChoice(snapshot.plugins),
+    };
 
     // 只读提示用：全局安全策略。用户需要看到「跟随全局」到底跟随的是什么。
     api<SecurityPayload>('/api/security')
@@ -222,6 +260,14 @@ export function useEditBotForm({
       setLoadedPlugins(detail.plugins);
       setCodemodeDraft(readBotCodemodeChoice(detail.plugins));
       setEffectiveCwd(detail.cwd ?? '');
+      baseline.name = detail.name ?? "";
+      baseline.icon = detail.avatar?.icon || DEFAULT_BOT_ICON;
+      baseline.color = detail.avatar?.color || DEFAULT_BOT_COLOR;
+      baseline.soul = detail.soul ?? "";
+      baseline.securityPreset = nextPreset;
+      baseline.securityRules = nextRules;
+      baseline.fallbackDraft = detail.fallbackModel ?? "";
+      baseline.codemodeDraft = readBotCodemodeChoice(detail.plugins);
     });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}/settings`)
@@ -255,31 +301,25 @@ export function useEditBotForm({
             : fallbackDefault,
         );
         const override = settings.overrides?.['runtime.concurrency'];
-        if (override !== undefined && override !== null) {
-          setConcurrencyDraft(String(override));
-        } else {
-          setConcurrencyDraft('');
-        }
+        const nextConcurrency = override !== undefined && override !== null ? String(override) : '';
+        setConcurrencyDraft(nextConcurrency);
+        baseline.concurrencyDraft = nextConcurrency;
 
         const fallbackThinking = settings.schema?.find((s) => s.key === 'ui.showThinking')?.default !== false;
         const globalThinking = (settings.defaults?.['ui.showThinking'] ?? fallbackThinking) !== false;
         setGlobalShowThinking(globalThinking);
         const thinkingOverride = settings.overrides?.['ui.showThinking'];
-        if (typeof thinkingOverride === 'boolean') {
-          setShowThinkingDraft(thinkingOverride ? 'show' : 'hide');
-        } else {
-          setShowThinkingDraft('inherit');
-        }
+        const nextThinking = typeof thinkingOverride === 'boolean' ? (thinkingOverride ? 'show' : 'hide') : 'inherit';
+        setShowThinkingDraft(nextThinking);
+        baseline.showThinkingDraft = nextThinking;
 
         const fallbackTools = settings.schema?.find((s) => s.key === 'ui.showTools')?.default === true;
         const globalTools = (settings.defaults?.['ui.showTools'] ?? fallbackTools) === true;
         setGlobalShowTools(globalTools);
         const toolsOverride = settings.overrides?.['ui.showTools'];
-        if (typeof toolsOverride === 'boolean') {
-          setShowToolsDraft(toolsOverride ? 'show' : 'hide');
-        } else {
-          setShowToolsDraft('inherit');
-        }
+        const nextTools = typeof toolsOverride === 'boolean' ? (toolsOverride ? 'show' : 'hide') : 'inherit';
+        setShowToolsDraft(nextTools);
+        baseline.showToolsDraft = nextTools;
       })
       .catch(() => {
         if (!cancelled) {
@@ -309,13 +349,18 @@ export function useEditBotForm({
         if (!cancelled) setGlobalCodemodeEnabled(false);
       });
 
-    Promise.all([loadDetail, loadBotSettings])
-      .catch((err: Error) => {
-        if (!cancelled) setError(err.message || t('settings.data.readFailed'));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    Promise.allSettled([loadDetail, loadBotSettings]).then((results) => {
+      if (cancelled) return;
+      const firstRejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      if (firstRejected) {
+        const err = firstRejected.reason as Error | undefined;
+        setError(err?.message || t('settings.data.readFailed'));
+      }
+      setInitialDraftJson(serializeEditBotDraft(baseline));
+      setLoading(false);
+    });
 
     return () => {
       cancelled = true;
@@ -470,8 +515,26 @@ export function useEditBotForm({
     }
   };
 
+  const isDirty =
+    !loading &&
+    initialDraftJson !== null &&
+    serializeEditBotDraft({
+      name,
+      icon,
+      color,
+      soul,
+      securityPreset,
+      securityRules,
+      fallbackDraft,
+      concurrencyDraft,
+      showThinkingDraft,
+      showToolsDraft,
+      codemodeDraft,
+    }) !== initialDraftJson;
+
   return {
     loading,
+    isDirty,
     saving,
     error,
     setError,

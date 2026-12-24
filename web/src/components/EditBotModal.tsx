@@ -9,6 +9,7 @@ import { BasicInfoTab } from '../features/bot-editor/BasicInfoTab';
 import { PersonaMemoryTab } from '../features/bot-editor/PersonaMemoryTab';
 import { RuntimeModelTab } from '../features/bot-editor/RuntimeModelTab';
 import { SecuritySkillsTab } from '../features/bot-editor/SecuritySkillsTab';
+import { FeishuTab } from '../features/feishu/FeishuTab';
 import {
   EDIT_BOT_TABS,
   type BotCodemodeChoice,
@@ -64,7 +65,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           <div
             role="tablist"
             aria-label={t('dialogs.editBot.tabsAria')}
-            className="grid grid-cols-4 gap-1 p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
+            className="flex items-center gap-0.5 sm:gap-1 p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]"
           >
             {EDIT_BOT_TABS.map((item, idx) => {
               const Icon = item.icon;
@@ -83,7 +84,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   tabIndex={selected ? 0 : -1}
                   onClick={() => form.setActiveTab(item.id)}
                   onKeyDown={(e) => form.handleTabKeyDown(e, idx)}
-                  className={`inline-flex items-center justify-center gap-1.5 min-h-8 sm:min-h-7 px-1.5 sm:px-2.5 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11.5px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
+                  className={`flex-auto inline-flex items-center justify-center gap-1 min-w-0 min-h-8 sm:min-h-7 px-1 sm:px-2 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
                     selected
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
@@ -104,36 +105,56 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         </div>
       }
       footer={
-        <div className="w-full space-y-2">
-          {form.error && (
-            <p role="alert" className="text-[11.5px] text-rose-600 dark:text-rose-400 leading-snug">
-              {form.error}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
+        form.activeTab === 'feishu' ? (
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            {form.isDirty ? (
+              <p role="status" className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
+                {t('dialogs.editBot.unsavedOtherTabs')}
+              </p>
+            ) : (
+              <span />
+            )}
             <Button
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               onClick={() => onOpenChange(false)}
             >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              type="submit"
-              form="edit-bot-form"
-              variant="primary"
-              size="sm"
-              loading={form.saving}
-              disabled={form.loading}
-            >
-              {form.saving ? t('common.saving') : t('common.save')}
+              {t('common.close')}
             </Button>
           </div>
-        </div>
+        ) : (
+          <div className="w-full space-y-2">
+            {form.error && (
+              <p role="alert" className="text-[11.5px] text-rose-600 dark:text-rose-400 leading-snug">
+                {form.error}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => onOpenChange(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                form="edit-bot-form"
+                variant="primary"
+                size="sm"
+                loading={form.saving}
+                disabled={form.loading}
+              >
+                {form.saving ? t('common.saving') : t('common.save')}
+              </Button>
+            </div>
+          </div>
+        )
       }
     >
-      <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} className="text-xs pb-2">
+      <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} hidden={form.activeTab === 'feishu'} className={form.activeTab === 'feishu' ? 'hidden' : 'text-xs pb-2'}>
         {form.loading ? (
           <p className="py-12 text-center text-[var(--text-muted)]">{t('dialogs.editBot.loading')}</p>
         ) : (
@@ -206,6 +227,12 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           </>
         )}
       </form>
+      <FeishuTab
+        key={bot?.id ?? 'none'}
+        active={form.activeTab === 'feishu'}
+        modalOpen={open}
+        botId={bot?.id ?? null}
+      />
     </DialogShell>
   );
 };
