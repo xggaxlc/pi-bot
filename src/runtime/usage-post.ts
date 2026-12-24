@@ -31,6 +31,13 @@ import { createLogger } from '../log.js';
 import { AppThread } from '../domain/docs.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { AcpTurnUsageReport } from './acp-direct-chat.js';
+import type { AcpTurnTokenUsage } from './acp/manager/types.js';
+import {
+  classifyAcpUsage,
+  enforceAcpUsageInvariants,
+  worseAcpUsageStatus,
+  type AcpUsageStatus,
+} from './acp/usage-normalize.js';
 import {
   recordAcpCumulativeUsage,
   recordDirectUsage,
@@ -76,11 +83,38 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
   return post;
 }
 
+/** `partial` / `unavailable` 的告警去重：同一 (agent, conversation, status) 只说一次，键数量封顶。 */
+const USAGE_STATUS_WARNED = new Set<string>();
+const USAGE_STATUS_WARN_MAX = 1_000;
+
+function warnUsageStatusOnce(
+  status: AcpUsageStatus,
+  report: AcpTurnUsageReport,
+  agentId: string,
+  detail: string,
+): void {
+  if (status === 'complete') return;
+  const conversationId = report.conversationId.trim();
+  const key = `${agentId}\u0000${conversationId}\u0000${status}`;
+  if (USAGE_STATUS_WARNED.has(key)) return;
+  if (USAGE_STATUS_WARNED.size >= USAGE_STATUS_WARN_MAX) USAGE_STATUS_WARNED.clear();
+  USAGE_STATUS_WARNED.add(key);
+  const sessionId = report.sessionId?.trim() ?? '';
+  log.warn(
+    `ACP usage ${status}: agent=${agentId} conversation=${conversationId}` +
+      `${sessionId ? ` session=${sessionId}` : ''} source=${report.tokenUsageSource ?? 'none'} ${detail}`,
+  );
+}
+
 /**
  * 记录一次外部 ACP 轮次的用量：
  * - `prompt_response`（如 Antigravity）上报的是会话级累计值，按 `(agentId, conversationId, sessionId)` 做差量并持久化基线；
  * - `prompt_response_turn`（如 `claude-agent-acp` / `cc-remote`）与 `usage_update`（如 CodeBuddy）上报的是单轮增量，原样入账；
  *   若同一会话已有累计基线（先报过 `prompt_response`），同一事务里把这轮增量加进基线，避免下一轮累计值重复入账。
+ *
+ * 三条来源在这里**第一次也是唯一一次**汇合，所以「不变量」和「三态」（`usage-normalize.ts`）在这一口守：
+ * 上游哪怕继续报不可能的数（负值、`total` 小于分项之和），入账的也是自洽的那份。
+ * `unavailable`（这一轮压根没有用量）不再静默 —— 至少 `warn` 一次，否则「这个 agent 的用量一直是 0」查不出来。
  */
 export function recordAcpTurnUsage(
   deps: { db: BotDb; now?: () => number },
@@ -91,8 +125,26 @@ export function recordAcpTurnUsage(
     if (!agentId) return;
     const modelName = report.model?.trim();
     const modelKey = modelName ? `acp:${agentId}/${modelName}` : `acp:${agentId}`;
-    const tu = report.tokenUsage;
     const nowArg = deps.now === undefined ? {} : { now: deps.now() };
+
+    const enforced = report.tokenUsage ? enforceAcpUsageInvariants(report.tokenUsage) : undefined;
+    const tu: AcpTurnTokenUsage | undefined = enforced?.usage;
+    const issues = [...(report.tokenUsageIssues ?? []), ...(enforced?.issues ?? [])];
+    // 上游已经算过状态（`usage-normalize.ts` 的提取处）就取两者中更保守的那个：落账口只加严，不放松。
+    const status: AcpUsageStatus =
+      report.tokenUsageStatus === undefined
+        ? classifyAcpUsage(tu, issues)
+        : worseAcpUsageStatus(report.tokenUsageStatus, classifyAcpUsage(tu, issues));
+    warnUsageStatusOnce(
+      status,
+      report,
+      agentId,
+      issues.length > 0
+        ? `issues=[${issues.join('; ')}]`
+        : status === 'unavailable'
+          ? 'no token usage reported'
+          : 'incomplete token fields',
+    );
 
     if (!tu) {
       recordDirectUsage({

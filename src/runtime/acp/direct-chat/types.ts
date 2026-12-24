@@ -14,6 +14,7 @@ import type { MemoryStore } from '../../../memory/store.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type { RoutineCompletion } from '../../routine-outcome.js';
 import type { AcpClientManager, AcpTokenUsageSource, AcpTurnTokenUsage } from '../../acp-manager.js';
+import type { AcpUsageStatus } from '../usage-normalize.js';
 
 export type { AcpTokenUsageSource };
 
@@ -27,6 +28,13 @@ export interface AcpTurnUsageReport {
   tokenUsage?: AcpTurnTokenUsage;
   /** Source of `tokenUsage`: `prompt_response` (session-cumulative) vs `usage_update` (per-turn aggregated). */
   tokenUsageSource?: AcpTokenUsageSource;
+  /**
+   * 这一轮用量的完整度（`usage-normalize.ts` 的三态）。缺省时落账口按 `tokenUsage` 自行判定，
+   * 所以旧调用点不传也不破。`unavailable` 会被 `usage-post.ts` 告警一次，别再静默。
+   */
+  tokenUsageStatus?: AcpUsageStatus;
+  /** 归一化时被修正过的原始值（`clamp:` / `raised:` 前缀），只用于排查，不入账。 */
+  tokenUsageIssues?: string[];
   stopReason?: string;
 }
 import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from '../../../db/acp-pending-wakes.js';
