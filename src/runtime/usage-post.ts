@@ -129,7 +129,7 @@ export function recordAcpTurnUsage(
 
     const enforced = report.tokenUsage ? enforceAcpUsageInvariants(report.tokenUsage) : undefined;
     const tu: AcpTurnTokenUsage | undefined = enforced?.usage;
-    const issues = [...(report.tokenUsageIssues ?? []), ...(enforced?.issues ?? [])];
+    const issues = enforced?.issues ?? [];
     // 上游已经算过状态（`usage-normalize.ts` 的提取处）就取两者中更保守的那个：落账口只加严，不放松。
     const status: AcpUsageStatus =
       report.tokenUsageStatus === undefined

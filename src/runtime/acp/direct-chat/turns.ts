@@ -7,6 +7,7 @@ import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
 import { createAcpPermissionHandler } from '../permission-gate.js';
 import { resolveAcpBotModelAndThinking, supportsHttpMcp } from '../protocol-options.js';
+import { classifyAcpUsage } from '../usage-normalize.js';
 import {
   log,
   ctx,
@@ -737,6 +738,9 @@ export async function executeOneTurn(
           ...(reportedModel ? { model: reportedModel } : {}),
           ...(result.tokenUsage ? { tokenUsage: result.tokenUsage } : {}),
           ...(result.tokenUsageSource ? { tokenUsageSource: result.tokenUsageSource } : {}),
+          // 三态在这里落定一次：落账口（usage-post）和排查日志用的是同一个判断，不再各算一套。
+          // 没有 tokenUsage 就是 unavailable —— 这一轮没拿到用量，不再静默当成「没花钱」。
+          tokenUsageStatus: classifyAcpUsage(result.tokenUsage),
           stopReason: result.stopReason,
         });
       } catch (usageError) {
