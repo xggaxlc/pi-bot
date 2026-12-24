@@ -83,6 +83,30 @@ const CREDENTIAL_FIELD_WORDS = new Set([
 ]);
 /** 纯 boolean / enum 确认表单中易误伤的词，仅在表单完全没有自由文本输入字段时放宽。 */
 const RELAXED_ON_SELECTION_ONLY = new Set(['pin', 'session', 'pass', 'oauth']);
+/**
+ * 只在**自由文本正文**（`message`）里才放宽的词：它们同时是正常的英文/技术用语
+ * （"start a new session"、"pass the tests"、"pin the version"、"continue to oauth sign-in"）。
+ * 出现在**字段名/标题/选项**里仍然算可疑 —— 一个叫 `session` 的输入框本来就是要填会话值。
+ */
+const PROSE_AMBIGUOUS_WORDS = new Set([
+  'pass',
+  'pin',
+  'session',
+  'sessionid',
+  'oauth',
+  'pat',
+  'cred',
+  'creds',
+  'pw',
+  'cookie',
+  'cookies',
+]);
+/**
+ * 正文里的「给我」语气。弱词只有配上它才当成在要凭据：
+ * 「请提供 oauth」算，「Continue to oauth sign-in」「This will start a new session」不算。
+ */
+const PROSE_REQUEST_RE =
+  /(提供|输入|填写|粘贴|贴上|发我|给我|告诉我|提交|send|provide|enter|paste|type|share|give|supply|submit)/i;
 /** `api_key` / `accessKey` / `ssh_key` / `aws_key` / `signing_key`：`key` 自己不算，配上这些前缀才算。 */
 const KEY_PREFIX_WORDS = new Set([
   'api',
@@ -113,11 +137,21 @@ const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/g;
  * 英文按词切：`max_tokens` / `input_tokens` 切出 `tokens` 不命中，
  * `token` / `api_key` / `APIKey` / `GITHUBToken` / `MYAPIKEY` / `OPENAIKEY` 命中。
  */
-function credentialHint(text: string | undefined, relaxSelectionWords = false): string | undefined {
+interface CredentialHintOptions {
+  /** 纯 boolean / enum 确认表单：放宽 `pin`/`session`/`pass`/`oauth` 这四个词。 */
+  relaxSelectionWords?: boolean;
+  /** 这段文字是自由文本正文（`message`），不是字段名/标题：弱词按语气判断。 */
+  prose?: boolean;
+}
+
+function credentialHint(text: string | undefined, options: CredentialHintOptions = {}): string | undefined {
   if (typeof text !== 'string' || text === '') return undefined;
+  const { relaxSelectionWords = false, prose = false } = options;
   const normalized = text.normalize('NFKC').replace(ZERO_WIDTH_RE, '');
   if (!normalized) return undefined;
   if (CREDENTIAL_CJK_RE.test(normalized)) return 'credential-word';
+  // 正文里的弱词要先看语气：「请提供 oauth」拦，「start a new session」放。
+  const proseRequest = prose && PROSE_REQUEST_RE.test(normalized);
   const words = normalized
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -127,7 +161,9 @@ function credentialHint(text: string | undefined, relaxSelectionWords = false): 
   if (
     words.some((word) => {
       if (CREDENTIAL_FIELD_WORDS.has(word)) {
-        return !(relaxSelectionWords && RELAXED_ON_SELECTION_ONLY.has(word));
+        if (relaxSelectionWords && RELAXED_ON_SELECTION_ONLY.has(word)) return false;
+        if (prose && PROSE_AMBIGUOUS_WORDS.has(word) && !proseRequest) return false;
+        return true;
       }
       return COMPOUND_KEY_RE.test(word) || COMPOUND_TOKEN_RE.test(word);
     })
@@ -177,11 +213,12 @@ function isPureSelectionForm(schema: Record<string, unknown> | undefined): boole
   return count > 0;
 }
 
-function scanOptionHints(node: Record<string, unknown>, relaxSelectionWords: boolean): string | undefined {
+function scanOptionHints(node: Record<string, unknown>, opts: CredentialHintOptions): string | undefined {
+  const proseOpts: CredentialHintOptions = { ...opts, prose: true };
   if (Array.isArray(node.enumNames)) {
     for (const label of node.enumNames) {
       if (typeof label !== 'string') continue;
-      const hit = credentialHint(label, relaxSelectionWords);
+      const hit = credentialHint(label, proseOpts);
       if (hit) return `property-option:${hit}`;
     }
   }
@@ -191,18 +228,18 @@ function scanOptionHints(node: Record<string, unknown>, relaxSelectionWords: boo
     for (const option of options) {
       if (!isPlainObject(option)) continue;
       const hit =
-        credentialHint(typeof option.title === 'string' ? option.title : undefined, relaxSelectionWords) ??
-        credentialHint(typeof option.description === 'string' ? option.description : undefined, relaxSelectionWords);
+        credentialHint(typeof option.title === 'string' ? option.title : undefined, proseOpts) ??
+        credentialHint(typeof option.description === 'string' ? option.description : undefined, proseOpts);
       if (hit) return `property-option:${hit}`;
     }
   }
   if (typeof node.default === 'string') {
-    const hit = credentialHint(node.default, relaxSelectionWords);
+    const hit = credentialHint(node.default, opts);
     if (hit) return `property-default:${hit}`;
   } else if (Array.isArray(node.default)) {
     for (const item of node.default) {
       if (typeof item !== 'string') continue;
-      const hit = credentialHint(item, relaxSelectionWords);
+      const hit = credentialHint(item, opts);
       if (hit) return `property-default:${hit}`;
     }
   }
@@ -213,37 +250,38 @@ function scanSchemaNode(
   node: Record<string, unknown>,
   depth: number,
   seen: WeakSet<object>,
-  relaxSelectionWords: boolean,
+  opts: CredentialHintOptions,
 ): string | undefined {
+  const proseOpts: CredentialHintOptions = { ...opts, prose: true };
   if (depth > MAX_SCHEMA_SCAN_DEPTH || seen.has(node)) return undefined;
   seen.add(node);
   if (depth > 0 && node.format === 'password') return 'property:password-format';
   if (depth > 0) {
     const propHint =
-      credentialHint(typeof node.title === 'string' ? node.title : undefined, relaxSelectionWords) ??
-      credentialHint(typeof node.description === 'string' ? node.description : undefined, relaxSelectionWords);
+      credentialHint(typeof node.title === 'string' ? node.title : undefined, proseOpts) ??
+      credentialHint(typeof node.description === 'string' ? node.description : undefined, proseOpts);
     if (propHint) return `property-text:${propHint}`;
-    const optHint = scanOptionHints(node, relaxSelectionWords);
+    const optHint = scanOptionHints(node, opts);
     if (optHint) return optHint;
   }
   if (isPlainObject(node.properties)) {
     for (const [name, rawProp] of Object.entries(node.properties)) {
-      const nameHint = credentialHint(name, relaxSelectionWords);
+      const nameHint = credentialHint(name, opts);
       if (nameHint) return `property:${nameHint}`;
       if (isPlainObject(rawProp)) {
-        const propHint = scanSchemaNode(rawProp, depth + 1, seen, relaxSelectionWords);
+        const propHint = scanSchemaNode(rawProp, depth + 1, seen, opts);
         if (propHint) return propHint;
       }
     }
   }
   if (isPlainObject(node.items)) {
-    const itemsHint = scanSchemaNode(node.items, depth + 1, seen, relaxSelectionWords);
+    const itemsHint = scanSchemaNode(node.items, depth + 1, seen, opts);
     if (itemsHint) return itemsHint;
   }
   if (depth === 0) {
     const schemaHint =
-      credentialHint(typeof node.title === 'string' ? node.title : undefined, relaxSelectionWords) ??
-      credentialHint(typeof node.description === 'string' ? node.description : undefined, relaxSelectionWords);
+      credentialHint(typeof node.title === 'string' ? node.title : undefined, proseOpts) ??
+      credentialHint(typeof node.description === 'string' ? node.description : undefined, proseOpts);
     if (schemaHint) return `schema-text:${schemaHint}`;
   }
   return undefined;
@@ -278,11 +316,15 @@ export function detectCredentialSolicitation(params: unknown): string | undefine
   if (!isPlainObject(params)) return undefined;
   const schema = isPlainObject(params.requestedSchema) ? params.requestedSchema : undefined;
   const relaxSelectionWords = isPureSelectionForm(schema);
+  const schemaOpts: CredentialHintOptions = { relaxSelectionWords };
   if (schema) {
-    const schemaHint = scanSchemaNode(schema, 0, new WeakSet(), relaxSelectionWords);
+    const schemaHint = scanSchemaNode(schema, 0, new WeakSet(), schemaOpts);
     if (schemaHint) return schemaHint;
   }
-  const messageHint = credentialHint(typeof params.message === 'string' ? params.message : undefined, relaxSelectionWords);
+  const messageHint = credentialHint(typeof params.message === 'string' ? params.message : undefined, {
+    relaxSelectionWords,
+    prose: true,
+  });
   return messageHint ? `message:${messageHint}` : undefined;
 }
 

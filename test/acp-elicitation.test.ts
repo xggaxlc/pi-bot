@@ -863,3 +863,59 @@ test('B2 回归：非字符串数组拒绝而非静默丢弃；超大 message/_m
   assert.ok(limLog.includes('schema-too-large'), `应命中 schema-too-large：${limLog}`);
   assert.equal(limLog.includes('疑似索取凭据'), false, '超限请求应先于钓鱼扫描被拒绝');
 });
+
+test('N-3 回归：正文里的普通英文（session / pass / pin / oauth）不再误伤，但「请提供 oauth」仍拦', async () => {
+  const { detectCredentialSolicitation } = await import('../src/runtime/acp/elicitation-handler.js');
+  const freeTextForm = {
+    type: 'object',
+    properties: { note: { type: 'string', title: 'Note' } },
+  };
+
+  // 现场：带一个 string 字段的表单，message 里出现这几个词就被自动 decline → 用户永远看不到卡片，
+  // agent 只看到「用户拒绝了」。这些都是正常英文句子，必须放行。
+  for (const message of [
+    'This will start a new session in the repo',
+    '将开一个新 session 继续',
+    '第 3 步 pass 之后继续',
+    'Continue to oauth sign-in',
+    'pin the dependency version',
+    'Which file should I edit?',
+  ]) {
+    assert.equal(
+      detectCredentialSolicitation({ mode: 'form', message, requestedSchema: freeTextForm }),
+      undefined,
+      `正文里的普通英文不该被判成钓鱼：${message}`,
+    );
+  }
+
+  // 但配上「给我 / 提供」这类语气，弱词仍然是拦截信号：这条不能因为放宽而消失。
+  for (const message of [
+    '请提供 oauth token 的授权码',
+    'Paste your session id here',
+    'Enter your PIN to continue',
+    'provide the pass phrase',
+  ]) {
+    assert.ok(
+      detectCredentialSolicitation({ mode: 'form', message, requestedSchema: freeTextForm }),
+      `带索取语气的弱词仍必须拦截：${message}`,
+    );
+  }
+
+  // 字段名/标题是标识符，不放宽：一个叫 session 的输入框本来就在要会话值。
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '继续',
+      requestedSchema: { type: 'object', properties: { session: { type: 'string' } } },
+    }),
+    '字段名 session 仍然拦截',
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '继续',
+      requestedSchema: { type: 'object', properties: { note: { type: 'string', title: 'Paste your oauth token' } } },
+    }),
+    '字段标题里带索取语气的凭据词仍然拦截',
+  );
+});
