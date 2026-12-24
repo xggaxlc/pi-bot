@@ -22,7 +22,7 @@ function parseRequestedThinkingLevel(
 }
 
 /** 从已配置的模型目录里解析分身指定的 `model`（支持 `provider/modelId` 或唯一裸 id）。 */
-function resolveConfiguredSubagentModel(
+export function resolveConfiguredSubagentModel(
   models: ModelManager | undefined,
   raw: string,
 ): { ok: true; model: ModelRef } | { ok: false; message: string } {

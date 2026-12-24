@@ -3,11 +3,18 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import type { Conversation, EntryId } from '@earendil-works/pi-durable';
 import { conversationIdOf, conversationKey } from '../../domain/conversation-id.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
+import { AppThread } from '../../domain/docs.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { resolveSettings } from '../../domain/settings.js';
 import { isLocalEnvId } from '../conversation-env.js';
 import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind.js';
+import { listAcpAgentsStatus } from '../acp-manager.js';
 import { effectiveThinkingLevel } from '../thread-instructions.js';
+import {
+  resolveAcpSubagentModel,
+  resolveConfiguredSubagentModel,
+  resolveSubagentModelAndThinking,
+} from '../work-subagent-model.js';
 import type { ThreadSummary } from '../threads.js';
 import {
   DEFAULT_DEADLINE_MIN,
@@ -98,38 +105,11 @@ export function resolveNativeModel(
   return { ok: false, message: `模型「${raw}」不在已配置的可用模型目录中。可用：${preview || '（无）'}。` };
 }
 
-/**
- * `addMembers` 的 `acpAgentId` 校验：trim 后非空才算 ACP 成员；与 `model` / `thinkingLevel` 互斥；
- * v1 不允许 `fork` + ACP（没有可继承的原生会话）；外部智能体只在本机跑，只支持本机环境（local）的 Swarm；
- * 智能体必须是 acp.json 里的**自有**键且启用（`toString` / `constructor` 之类原型链键不算）。
- * 合法时返回 ACP 成员标记（`acpAgentId?: string`，原生成员时为 undefined），调用方跳过原生模型解析。
- */
-export function resolveMemberAcpAgent(input: {
-  acpAgentId?: unknown;
-  envId?: string;
-  model?: string;
-  thinkingLevel?: string;
-  fork?: string;
-}): { ok: true; acpAgentId?: string } | { ok: false; message: string } {
-  const acpAgentId = typeof input.acpAgentId === 'string' ? input.acpAgentId.trim() : '';
-  if (!acpAgentId) return { ok: true };
-  const envId = (input.envId ?? '').trim();
-  // ACP 引擎（src/runtime/acp/**）没有 env 概念：外部智能体只会在本机运行，不能接入远程 Swarm。
-  if (!isLocalEnvId(envId)) {
-    return {
-      ok: false,
-      message:
-        `ACP 智能体成员只支持本机环境（local）的 Swarm：当前 Swarm 在远程环境「${envId}」上，外部智能体只会在本机运行。` +
-        '远程环境请改用原生模型成员（传 model 指定模型）。',
-    };
-  }
-  if ((input.model ?? '').trim() || (input.thinkingLevel ?? '').trim()) {
-    return { ok: false, message: 'acpAgentId 与 model / thinkingLevel 互斥：ACP 智能体成员的模型由外部智能体决定，不能同时指定。' };
-  }
-  if ((input.fork ?? '').trim()) {
-    return { ok: false, message: '暂不支持 fork ACP 智能体成员（acpAgentId 与 fork 互斥）。' };
-  }
-  const agents = loadAcpConfig().acpAgents ?? {};
+function validateEnabledAcpAgent(
+  acpAgentId: string,
+  customAcpPath?: string,
+): { ok: true; acpAgentId: string } | { ok: false; message: string } {
+  const agents = loadAcpConfig(customAcpPath).acpAgents ?? {};
   const available = Object.entries(agents)
     .filter(([, cfg]) => cfg.enabled !== false)
     .map(([id]) => id);
@@ -143,6 +123,73 @@ export function resolveMemberAcpAgent(input: {
     return { ok: false, message: `ACP 智能体「${acpAgentId}」已停用，请在「设置 → ACP 智能体」中启用后再添加。可用：${availableText}。` };
   }
   return { ok: true, acpAgentId };
+}
+
+/**
+ * `addMembers` 的 `acpAgentId` 解析与校验：
+ * - 显式传入 `acpAgentId`：要求本机环境（local）、不能与 `fork` 同传、必须是 acp.json 里的**自有**键且启用；可与 `model` / `thinkingLevel` 同传覆写。
+ * - 省略 `acpAgentId` 且所属 Bot 绑定了 ACP 引擎：
+ *   - 远程环境或带 `fork` 时保持原生成员语义（ACP 仅在本机跑且暂不支持 fork）。
+ *   - 未指定 `model` 时默认继承主 Bot 的 ACP 引擎（仅传 `thinkingLevel` 也继承）。
+ *   - 指定 `model` 时：`acp:...` 前缀走主 Bot ACP 引擎（跨引擎前缀由后续 `resolveAcpSubagentModel` 拦截）；
+ *     匹配原生模型目录时按显式原生模型走；否则若命中主 Bot ACP 可用模型则继承主 Bot ACP 引擎。
+ */
+export function resolveMemberAcpAgent(input: {
+  acpAgentId?: unknown;
+  botAcpAgentId?: string;
+  envId?: string;
+  model?: string;
+  thinkingLevel?: string;
+  fork?: string;
+  models?: SwarmServiceDeps['models'];
+  customAcpPath?: string;
+}): { ok: true; acpAgentId?: string } | { ok: false; message: string } {
+  const explicitAcpId = typeof input.acpAgentId === 'string' ? input.acpAgentId.trim() : '';
+  const envId = (input.envId ?? '').trim();
+  const fork = (input.fork ?? '').trim();
+  const rawModel = (input.model ?? '').trim();
+
+  if (explicitAcpId) {
+    // ACP 引擎（src/runtime/acp/**）没有 env 概念：外部智能体只会在本机运行，不能接入远程 Swarm。
+    if (!isLocalEnvId(envId)) {
+      return {
+        ok: false,
+        message:
+          `ACP 智能体成员只支持本机环境（local）的 Swarm：当前 Swarm 在远程环境「${envId}」上，外部智能体只会在本机运行。` +
+          '远程环境请改用原生模型成员（传 model 指定模型）。',
+      };
+    }
+    if (fork) {
+      return { ok: false, message: '暂不支持 fork ACP 智能体成员（acpAgentId 与 fork 互斥）。' };
+    }
+    return validateEnabledAcpAgent(explicitAcpId, input.customAcpPath);
+  }
+
+  const botAcpId = (input.botAcpAgentId ?? '').trim();
+  if (!botAcpId || !isLocalEnvId(envId) || fork) {
+    return { ok: true };
+  }
+  if (!rawModel || rawModel.toLowerCase().startsWith('acp:')) {
+    return validateEnabledAcpAgent(botAcpId, input.customAcpPath);
+  }
+
+  const nativeMatch = resolveConfiguredSubagentModel(input.models, rawModel);
+  if (nativeMatch.ok) {
+    return { ok: true };
+  }
+
+  const acpModels = listAcpAgentsStatus(input.customAcpPath).find((a) => a.id === botAcpId)?.models ?? [];
+  if (acpModels.length > 0) {
+    const acpMatch = resolveAcpSubagentModel(botAcpId, rawModel, acpModels);
+    if (acpMatch.ok) {
+      return validateEnabledAcpAgent(botAcpId, input.customAcpPath);
+    }
+    return {
+      ok: false,
+      message: `模型「${rawModel}」既不在原生模型目录中，也不在主 Bot ACP 智能体「${botAcpId}」的可用列表中。${acpMatch.message}`,
+    };
+  }
+  return { ok: true };
 }
 
 /**
@@ -161,9 +208,51 @@ export function resolveMemberModelAndThinking(
   rawModel?: string,
   rawThinking?: string,
   acpAgentId?: string,
-): { ok: true; model?: ModelRef; thinkingLevel?: ThinkingLevel } | { ok: false; message: string } {
-  // ACP 智能体成员：模型与思考等级由外部智能体决定，跳过原生模型解析（字段留空）。
-  if (acpAgentId?.trim()) return { ok: true };
+  options?: {
+    inheritedModel?: ModelRef;
+    inheritedThinking?: ThinkingLevel;
+    customAcpPath?: string;
+  },
+):
+  | {
+      ok: true;
+      model?: ModelRef;
+      thinkingLevel?: ThinkingLevel;
+      sessionModel?: ModelRef;
+      sessionThinkingLevel?: ThinkingLevel;
+      clearSessionThinkingLevel?: boolean;
+    }
+  | { ok: false; message: string } {
+  const targetAcpId = acpAgentId?.trim();
+  if (targetAcpId) {
+    // 同引擎继承主 Bot 的 acpModel/acpThinkingLevel；跨引擎（或宿主是原生 Bot）清空以免模型 ID 不匹配。
+    const sameEngine = targetAcpId === (bot.acpAgentId?.trim() ?? '');
+    const botForResolve = sameEngine
+      ? { ...bot, acpAgentId: targetAcpId }
+      : { ...bot, acpAgentId: targetAcpId, acpModel: undefined, acpThinkingLevel: undefined };
+    const resolved = resolveSubagentModelAndThinking({
+      models,
+      bot: botForResolve,
+      rawModel,
+      rawThinking,
+      inheritedModel: options?.inheritedModel,
+      inheritedThinking: options?.inheritedThinking,
+      customAcpPath: options?.customAcpPath,
+    });
+    if (!resolved.ok) return resolved;
+    const rowModel =
+      resolved.model && resolved.model.modelId && resolved.model.modelId !== 'default'
+        ? resolved.model
+        : undefined;
+    return {
+      ok: true,
+      ...(rowModel ? { model: rowModel } : {}),
+      ...(resolved.thinkingLevel !== undefined ? { thinkingLevel: resolved.thinkingLevel } : {}),
+      ...(resolved.sessionModel ? { sessionModel: resolved.sessionModel } : {}),
+      ...(resolved.sessionThinkingLevel !== undefined ? { sessionThinkingLevel: resolved.sessionThinkingLevel } : {}),
+      ...(resolved.clearSessionThinkingLevel ? { clearSessionThinkingLevel: true } : {}),
+    };
+  }
   const thinkingParsed = parseThinkingLevel(rawThinking);
   if (!thinkingParsed.ok) return thinkingParsed;
   const trimmedModel = (rawModel ?? '').trim();
@@ -186,6 +275,109 @@ export function resolveMemberModelAndThinking(
     ...(effectiveModel ? { model: effectiveModel } : {}),
     thinkingLevel,
   };
+}
+
+export function formatSwarmAvailableModels(
+  models: SwarmServiceDeps['models'],
+  bot: BotConfig,
+  customAcpPath?: string,
+): { ok: true; text: string } | { ok: false; message: string } {
+  const sections: string[] = [];
+  const botAcpId = bot.acpAgentId?.trim();
+  if (botAcpId) {
+    const acpStatus = listAcpAgentsStatus(customAcpPath).find((a) => a.id === botAcpId);
+    const acpModels = acpStatus?.models ?? [];
+    if (acpModels.length > 0) {
+      const acpLines = acpModels.map((m) => {
+        const levels = (m.thinkingLevels ?? []).map((l) => l.id).filter(Boolean);
+        const suffix = levels.length > 0 ? `（支持思考等级：${levels.join('/')}）` : m.thinkingLevels?.length === 0 ? '（不支持思考等级）' : '';
+        const display = m.name && m.name !== m.id ? `${m.id}（${m.name}）` : m.id;
+        return `- acp:${botAcpId}/${display}${suffix}`;
+      });
+      sections.push(`主 Bot ACP 模型（${botAcpId}，${acpModels.length} 个）：\n${acpLines.join('\n')}`);
+    } else {
+      sections.push(`主 Bot ACP 模型（${botAcpId}）：尚未探测到可用模型列表。`);
+    }
+  }
+  if (!models) {
+    if (sections.length > 0) return { ok: true, text: sections.join('\n\n') };
+    return { ok: false, message: '模型目录未就绪。' };
+  }
+  const catalog = models.list();
+  if (catalog.length === 0) {
+    sections.push('当前没有已配置的可用原生模型。');
+  } else {
+    const lines = catalog.map((m) => {
+      const levels = models.supportedThinkingLevels({ provider: m.provider, modelId: m.id });
+      return `- ${m.provider}/${m.id}（支持思考等级：${levels.join('/')}）`;
+    });
+    sections.push(`可用原生模型（${catalog.length} 个）：\n${lines.join('\n')}`);
+  }
+  return { ok: true, text: sections.join('\n\n') };
+}
+
+export async function resolveAndApplyMemberSwitchModel(params: {
+  deps: Pick<SwarmServiceDeps, 'models' | 'harness' | 'threads'>;
+  bot: BotConfig;
+  member: { conversationId: string; acpAgentId?: string };
+  model?: string;
+  thinkingLevel?: string;
+  customAcpPath?: string;
+}): Promise<
+  | {
+      ok: true;
+      memberAcpId: string;
+      modelProvider: string;
+      modelId: string;
+      thinkingLevel: string;
+      label: string;
+    }
+  | { ok: false; message: string }
+> {
+  const memberAcpId = params.member.acpAgentId?.trim() ?? '';
+  let inheritedModel: ModelRef | undefined;
+  let inheritedThinking: ThinkingLevel | undefined;
+  if (memberAcpId) {
+    // 以线程文档里的显式覆写为继承基准，避免把历史快照固化为永久覆写。
+    const threadDoc = await params.deps
+      .harness()
+      .snapshot(AppThread, conversationIdOf(params.member.conversationId), bgCtx)
+      .catch(() => undefined);
+    if (threadDoc?.model?.provider === `acp:${memberAcpId}` && threadDoc.model.modelId) {
+      inheritedModel = { provider: threadDoc.model.provider, modelId: threadDoc.model.modelId };
+    }
+    if (threadDoc?.thinkingLevel) {
+      inheritedThinking = threadDoc.thinkingLevel as ThinkingLevel;
+    }
+  }
+  const modelRes = resolveMemberModelAndThinking(
+    params.deps.models,
+    params.bot,
+    params.model,
+    params.thinkingLevel,
+    memberAcpId || undefined,
+    memberAcpId ? { inheritedModel, inheritedThinking, customAcpPath: params.customAcpPath } : undefined,
+  );
+  if (!modelRes.ok) return modelRes;
+  const written = await params.deps.threads().setThreadAgentOverrides(params.member.conversationId, {
+    model: memberAcpId ? modelRes.sessionModel : modelRes.model,
+    thinkingLevel: memberAcpId ? modelRes.sessionThinkingLevel : modelRes.thinkingLevel,
+    ...(memberAcpId && modelRes.clearSessionThinkingLevel ? { clearThinkingLevel: true } : {}),
+  });
+  const modelProvider = memberAcpId
+    ? (modelRes.model?.provider ?? '')
+    : (written.model?.provider ?? modelRes.model?.provider ?? '');
+  const modelId = memberAcpId
+    ? (modelRes.model?.modelId ?? '')
+    : (written.model?.modelId ?? modelRes.model?.modelId ?? '');
+  const thinkingLevel =
+    memberAcpId && modelRes.clearSessionThinkingLevel
+      ? ''
+      : (written.thinkingLevel ?? modelRes.thinkingLevel ?? '');
+  const label = memberAcpId
+    ? `ACP:${memberAcpId}${modelId ? `/${modelId}` : ''}`
+    : `${modelProvider ? `${modelProvider}/` : ''}${modelId || 'default'}`;
+  return { ok: true, memberAcpId, modelProvider, modelId, thinkingLevel, label };
 }
 
 export async function latestEntryIdOf(conversation: Conversation): Promise<EntryId | undefined> {

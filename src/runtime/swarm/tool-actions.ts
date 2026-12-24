@@ -45,7 +45,11 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
   } else {
     lines.push('成员花名册：');
     for (const m of detail.members) {
-      const model = m.acpAgentId ? `ACP:${m.acpAgentId}` : m.modelId ? `${m.modelProvider ? `${m.modelProvider}/` : ''}${m.modelId}` : '默认';
+      const model = m.acpAgentId
+        ? `ACP:${m.acpAgentId}${m.modelId ? `/${m.modelId}` : ''}`
+        : m.modelId
+          ? `${m.modelProvider ? `${m.modelProvider}/` : ''}${m.modelId}`
+          : '默认';
       const extra = [
         `L${m.depth ?? 1}`,
         m.parentName ? `父:${m.parentName}` : '',

@@ -162,7 +162,7 @@ export interface AddSwarmMembersInput {
   role?: SwarmMemberRole;
   model?: string;
   thinkingLevel?: string;
-  /** 外部 ACP 智能体 id（如 antigravity / codex / codebuddy）；与 model / thinkingLevel / fork 互斥。 */
+  /** 外部 ACP 智能体 id（如 antigravity / codex / codebuddy）；与 fork 互斥，可与 model / thinkingLevel 同传覆写；ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。 */
   acpAgentId?: string;
   fork?: string;
   /** 拉起该成员的父成员名（空串 = 协调者直属）。由服务端鉴权填充，不直接信任工具入参。 */

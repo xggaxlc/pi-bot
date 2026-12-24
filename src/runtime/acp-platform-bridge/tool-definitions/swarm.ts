@@ -35,7 +35,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             },
             acpAgentId: {
               type: 'string',
-              description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model/thinkingLevel/fork 互斥。',
+              description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写。ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。',
             },
             n: {
               type: 'number',
@@ -77,7 +77,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             fork: { type: 'string', description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' },
             acpAgentId: {
               type: 'string',
-              description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 model/thinkingLevel/fork 互斥。',
+              description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写。ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。',
             },
             n: {
               type: 'number',

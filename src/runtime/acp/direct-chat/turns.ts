@@ -490,10 +490,11 @@ export async function executeOneTurn(
     });
     run.sessionKind = session.sessionKind;
     const turnTaskId = session.taskId ?? run.taskId;
-    // 外部智能体可用覆写值（Swarm 成员）；平台侧仍归属原 Bot，且不继承 owner 的 acpModel/acpThinkingLevel。
+    // 外部智能体可用覆写值（Swarm 成员）；平台侧仍归属原 Bot。
+    // 同引擎 Swarm 成员继承主 Bot 的 acpModel/acpThinkingLevel；跨引擎（或原生成员宿主）仍清空以防模型 ID 不匹配。
     const overrideAgentId = item.agentIdOverride?.trim() || undefined;
     const dropOwnerAcpPrefs =
-      session.sessionKind === 'swarm' || (overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId);
+      overrideAgentId !== undefined && overrideAgentId !== storedBot?.acpAgentId?.trim();
     const bot =
       storedBot && dropOwnerAcpPrefs
         ? {

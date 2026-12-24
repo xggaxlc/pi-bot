@@ -267,12 +267,12 @@ test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkin
   assert.equal(member.status, 'completed');
   assert.deepEqual(seen[0], { agentId: 'agent-member', model: undefined, thinkingLevel: undefined });
 
-  // 同 agent 的 Swarm 成员会话同样不继承（模型由外部智能体自己决定）。
+  // 同引擎 Swarm 成员默认继承 owner 的 acpModel/acpThinkingLevel。
   const sameAgent = await swarmRunner.runWorkerTurn(
     workerInput(fakeConversation().conversation, 'c-acp-member-same', { bot: ownerBot, sessionKind: 'swarm' }),
   );
   assert.equal(sameAgent.status, 'completed');
-  assert.deepEqual(seen[1], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
+  assert.deepEqual(seen[1], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
 
   // DM 会话（同一 owner Bot 自己说话）保持现行为：仍用 owner 的 acpModel/acpThinkingLevel。
   const dm = await dmRunner.runWorkerTurn(
@@ -281,19 +281,33 @@ test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkin
   assert.equal(dm.status, 'completed');
   assert.deepEqual(seen[2], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
 
-  // 入队缓存是 dm、线程已经是 sw: → 仍按 swarm 处理，不继承 owner 的模型/思考档。
+  // 入队缓存是 dm、线程已经是 sw: → 仍按 swarm 处理；跨引擎仍清空 owner 配置，同引擎保留。
   const staleCache = await swarmRunner.runWorkerTurn(
-    workerInput(fakeConversation().conversation, 'c-acp-stale-cache', { bot: ownerBot, sessionKind: 'dm' }),
+    workerInput(fakeConversation().conversation, 'c-acp-stale-cache', { bot: memberBotCopy, sessionKind: 'dm' }),
   );
   assert.equal(staleCache.status, 'completed');
-  assert.deepEqual(seen[3], { agentId: 'agent-owner', model: undefined, thinkingLevel: undefined });
+  assert.deepEqual(seen[3], { agentId: 'agent-member', model: undefined, thinkingLevel: undefined });
+
+  // Swarm 成员线程上的显式模型/思考等级覆写优先于主 Bot 配置。
+  const overrideSwarmRunner = makeRunner(runPrompt, ownerBot, {
+    taskId: 'sw:sw_1:override',
+    model: { provider: 'acp:agent-owner', modelId: 'override-model' },
+    thinkingLevel: 'low',
+  });
+  const overridden = await overrideSwarmRunner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-member-override', { bot: ownerBot, sessionKind: 'swarm' }),
+  );
+  assert.equal(overridden.status, 'completed');
+  assert.deepEqual(seen[4], { agentId: 'agent-owner', model: 'override-model', thinkingLevel: 'low' });
+  overrideSwarmRunner.dispose();
+
   // swarm_coordinator 协调者工作会话继承 Bot 自身的 acpModel/acpThinkingLevel（不落入 dropOwnerAcpPrefs）。
   const coordRunner = makeRunner(runPrompt, ownerBot, { taskId: 'swc:sw_1', title: 'Swarm 协调者：Alpha' });
   const coord = await coordRunner.runWorkerTurn(
     workerInput(fakeConversation().conversation, 'c-acp-coord', { bot: ownerBot, sessionKind: 'swarm_coordinator' }),
   );
   assert.equal(coord.status, 'completed');
-  assert.deepEqual(seen[4], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
+  assert.deepEqual(seen[5], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
   coordRunner.dispose();
   swarmRunner.dispose();
   dmRunner.dispose();
