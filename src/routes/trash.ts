@@ -4,6 +4,7 @@ import type { Hono } from 'hono';
 import { obj, opt, unknown } from '@earendil-works/pi-schema';
 import {
   TrashEntryNotFoundError,
+  TrashPurgingError,
   TrashRestoreConflictError,
   TRASH_RETENTION_DAYS,
   listTrash,
@@ -118,11 +119,13 @@ export function registerTrash(app: Hono, platform: Platform): void {
       const entry = restoreFromTrash(dirname);
       // 搬回来的是磁盘上的 Bot：立即失效目录与配置缓存（粗粒度 mtime 文件系统上同秒内 rename 不一定推进 stamp），再广播给窗口。
       platform.store.invalidateBotsListing();
+      platform.store.invalidateTrashListing();
       platform.store.invalidateBotCache(entry.botId);
       platform.markGlobal('bots');
       return c.json({ ok: true, botId: entry.botId });
     } catch (error) {
       if (error instanceof TrashEntryNotFoundError) return c.json({ error: error.message }, 404);
+      if (error instanceof TrashPurgingError) return c.json({ error: error.message }, 409);
       if (error instanceof TrashRestoreConflictError) return c.json({ error: error.message }, 409);
       log.error(`恢复 Bot 目录失败 (${dirname})`, error);
       return c.json({ error: '恢复失败，回收站里的目录没有改动' }, 500);

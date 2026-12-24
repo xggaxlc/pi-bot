@@ -392,7 +392,16 @@ test('C 核心验收：同一个 id 重建 —— GET /api/bots/:id/thread 返�
   );
   assert.equal(removed.status, 200);
 
-  // 同一个 id 重建：这是 §10.2 里「历史复活」的那一步。
+  // 回收站里仍保留着该目录时，显式同 id 重建会被 409 拒绝；到期清除后再建才放行。
+  const blocked = await app.request('http://localhost/api/bots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: bot.id, name: 'Cascade Rebuild', soul: '# 新的\n' }),
+  });
+  assert.equal(blocked.status, 409);
+  pruneTrash({ dataDir: ROOT, now: () => Date.now() + (TRASH_RETENTION_DAYS + 2) * DAY });
+
+  // 到期清除后同一个 id 重建：验证 §10.2 里「历史复活」仍然不会发生。
   const recreated = await app.request('http://localhost/api/bots', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -442,6 +451,14 @@ test('C2 标记不被文档重写抹掉：reconcile 的 upsert 不会复活被�
     | { purgedAt?: number }
     | undefined;
   assert.ok(Number(row?.purgedAt ?? 0) > 0, 'upsert 把「已清」抹成了「没清」——同 id 重建就会复活');
+
+  const blocked = await app.request('http://localhost/api/bots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: bot.id, name: 'Cascade Upsert', soul: '# x\n' }),
+  });
+  assert.equal(blocked.status, 409);
+  pruneTrash({ dataDir: ROOT, now: () => Date.now() + (TRASH_RETENTION_DAYS + 2) * DAY });
 
   const recreated = await app.request('http://localhost/api/bots', {
     method: 'POST',

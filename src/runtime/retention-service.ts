@@ -12,7 +12,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
 import type { BotDb } from '../db.js';
-import type { TrashEntry } from '../domain/trash.js';
+import { claimTrashEntryForPurge, type TrashEntry } from '../domain/trash.js';
 import { createLogger } from '../log.js';
 import type { MemoryDb } from '../memory/db.js';
 import { backupDatabases } from '../cli/upgrade-guard.js';
@@ -154,7 +154,15 @@ export class RetentionService {
       failures: [],
     };
     for (const entry of entries) {
+      let releasePurge: (() => void) | undefined;
       try {
+        const claim = claimTrashEntryForPurge(entry.dirname);
+        if (claim.status === 'missing') continue;
+        if (claim.status === 'busy') {
+          result.blocked.push(entry.dirname);
+          continue;
+        }
+        releasePurge = claim.release;
         const purge = await this.purgeBotConversations(entry.botId, {
           at: Date.now(),
           createdBefore: entry.deletedAt,
@@ -171,6 +179,8 @@ export class RetentionService {
         result.failures.push(`${entry.dirname}: ${message}`);
         result.blocked.push(entry.dirname);
         log.warn(`回收站：${entry.dirname} 的库行清理失败，这一轮先不删目录`, error);
+      } finally {
+        releasePurge?.();
       }
     }
     return result;

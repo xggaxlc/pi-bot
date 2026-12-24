@@ -21,8 +21,16 @@ export const TRASH_DIRNAME = 'trash';
 /** How long a deleted bot stays recoverable. `MaintenanceService` enforces it (see `pruneTrash`). */
 export const TRASH_RETENTION_DAYS = 7;
 
+/** Sidecar marker written atomically before purging DB rows for a trash entry. */
+export const TRASH_PURGING_SUFFIX = '.purging';
+
 /** The separator between id and stamp in a trash directory name. */
 const TRASH_SEP = '--';
+
+const EMPTY_BOT_IDS: ReadonlySet<string> = new Set();
+
+/** In-process guard so two overlapping sweeps never purge the same trash entry concurrently. */
+const activePurges = new Set<string>();
 
 /** `<id>--<stamp>`, plus the optional `-<n>` suffix `moveBotToTrash` adds when the name is taken. */
 const TRASH_NAME_RE = new RegExp(
@@ -105,7 +113,11 @@ export function moveBotToTrash(
   // Two deletes of the same id in one millisecond is not a real scenario; a leftover from a crashed run is.
   // Pick the next free suffix instead of overwriting a directory that may still hold a recoverable bot.
   let dirname = `${botId}${TRASH_SEP}${stamp}`;
-  for (let suffix = 1; fs.existsSync(path.join(root, dirname)); suffix += 1) {
+  for (
+    let suffix = 1;
+    fs.existsSync(path.join(root, dirname)) || pathExistsStrict(trashPurgingMarkerPath(dirname, options));
+    suffix += 1
+  ) {
     if (suffix > 100) throw new Error(`回收站里已有太多同名条目：${botId}`);
     dirname = `${botId}${TRASH_SEP}${stamp}-${suffix}`;
   }
@@ -120,6 +132,151 @@ export function moveBotToTrash(
   return entry;
 }
 
+/** Raised when `trash/` exists (or cannot be stat'ed) and cannot be read; never leaks paths. */
+export class TrashReadError extends Error {
+  constructor(message = '无法读取回收站目录，请稍后重试或检查目录权限。', options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'TrashReadError';
+  }
+}
+
+/** Raised when restoring a trash entry whose permanent cleanup has already started. */
+export class TrashPurgingError extends Error {
+  constructor(readonly dirname: string) {
+    super('这个回收站条目正在清除中，无法恢复。');
+    this.name = 'TrashPurgingError';
+  }
+}
+
+export interface TrashBotIdSnapshot {
+  stamp: string | undefined;
+  ids: ReadonlySet<string>;
+}
+
+export type TrashPurgeClaim =
+  | { status: 'claimed'; release: () => void }
+  | { status: 'missing' }
+  | { status: 'busy' };
+
+function pathExistsStrict(target: string): boolean {
+  return fs.lstatSync(target, { throwIfNoEntry: false }) !== undefined;
+}
+
+export function trashPurgingMarkerPath(dirname: string, options: TrashOptions = {}): string {
+  return path.join(trashRoot(options), `${dirname}${TRASH_PURGING_SUFFIX}`);
+}
+
+function activePurgeKey(dirname: string, options: TrashOptions = {}): string {
+  return path.resolve(trashPurgingMarkerPath(dirname, options));
+}
+
+function isTrashEntryActivelyPurging(dirname: string, options: TrashOptions = {}): boolean {
+  return activePurges.has(activePurgeKey(dirname, options));
+}
+
+export function isTrashEntryPurging(dirname: string, options: TrashOptions = {}): boolean {
+  return isSafeTrashName(dirname) && pathExistsStrict(trashPurgingMarkerPath(dirname, options));
+}
+
+function isPurgingMarkerName(name: string): boolean {
+  return name.endsWith(TRASH_PURGING_SUFFIX) && parseTrashName(name.slice(0, -TRASH_PURGING_SUFFIX.length)) !== undefined;
+}
+
+function parseTrashedBotId(name: string): string | undefined {
+  if (name === 'uploads' || name === 'extensions') return undefined;
+  const base = name.endsWith(TRASH_PURGING_SUFFIX) ? name.slice(0, -TRASH_PURGING_SUFFIX.length) : name;
+  return parseTrashName(base)?.botId;
+}
+
+/**
+ * Read bot IDs reserved in `trash/` (including entries marked `.purging`), reusing `cached` when the
+ * directory stamp matches. Missing `trash/` (ENOENT) is empty; any other error throws `TrashReadError`.
+ */
+export function readTrashedBotIdsWithStamp(
+  options: TrashOptions = {},
+  cached?: TrashBotIdSnapshot,
+): TrashBotIdSnapshot {
+  const root = trashRoot(options);
+  let stat: fs.BigIntStats | undefined;
+  try {
+    stat = fs.statSync(root, { bigint: true, throwIfNoEntry: false });
+  } catch (error) {
+    throw new TrashReadError(undefined, { cause: error });
+  }
+  if (!stat) return { stamp: undefined, ids: EMPTY_BOT_IDS };
+  if (!stat.isDirectory()) {
+    throw new TrashReadError(undefined, { cause: new Error('trash root is not a directory') });
+  }
+  const stamp = `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+  if (cached && cached.stamp === stamp) return cached;
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { stamp: undefined, ids: EMPTY_BOT_IDS };
+    }
+    throw new TrashReadError(undefined, { cause: error });
+  }
+  const ids = new Set<string>();
+  for (const name of names) {
+    const botId = parseTrashedBotId(name);
+    if (botId) ids.add(botId);
+  }
+  return { stamp, ids };
+}
+
+export function readTrashedBotIds(options: TrashOptions = {}): Set<string> {
+  return new Set(readTrashedBotIdsWithStamp(options).ids);
+}
+
+/**
+ * Atomically claim a trash entry for DB/directory cleanup via a persistent `.purging` sidecar marker.
+ *
+ * The marker stays on disk after `release()` so crashes, deferred runs, and failures keep blocking restore
+ * (and keep reserving the bot ID) until `pruneTrash` removes the entry and marker together.
+ */
+export function claimTrashEntryForPurge(dirname: string, options: TrashOptions = {}): TrashPurgeClaim {
+  if (!isSafeTrashName(dirname)) return { status: 'missing' };
+  const source = path.join(trashRoot(options), dirname);
+  const marker = trashPurgingMarkerPath(dirname, options);
+  const key = activePurgeKey(dirname, options);
+  if (activePurges.has(key)) return { status: 'busy' };
+  if (!pathExistsStrict(source)) return { status: 'missing' };
+  let created = false;
+  try {
+    const fd = fs.openSync(marker, 'wx', 0o600);
+    try {
+      fs.writeFileSync(fd, `${Date.now()}\n`);
+      fs.fsyncSync(fd);
+    } catch (error) {
+      fs.closeSync(fd);
+      fs.rmSync(marker, { force: true });
+      throw error;
+    }
+    fs.closeSync(fd);
+    created = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    // Existing marker belongs to a previous crashed/deferred/failed purge (not active in this process).
+    if (!pathExistsStrict(source)) return { status: 'missing' };
+  }
+  if (created && !pathExistsStrict(source)) {
+    fs.rmSync(marker, { force: true });
+    return { status: 'missing' };
+  }
+  activePurges.add(key);
+  let released = false;
+  return {
+    status: 'claimed',
+    release: () => {
+      if (released) return;
+      released = true;
+      activePurges.delete(key);
+    },
+  };
+}
+
 /** Everything currently in `trash/`, newest first. Unparsable entries are skipped, not deleted. */
 export function listTrash(options: TrashOptions = {}): TrashEntry[] {
   const root = trashRoot(options);
@@ -131,6 +288,7 @@ export function listTrash(options: TrashOptions = {}): TrashEntry[] {
   }
   const entries: TrashEntry[] = [];
   for (const name of names) {
+    if (isPurgingMarkerName(name)) continue;
     const entry = parseTrashName(name);
     if (entry) entries.push(entry);
     else log.warn(`回收站里有一个无法解析的目录，忽略：${name}`);
@@ -153,17 +311,35 @@ export class TrashEntryNotFoundError extends Error {
   }
 }
 
-/** Move `trash/<dirname>` back to `bots/<id>`. Throws (never overwrites) when the id is taken. */
+/** Move `trash/<dirname>` back to `bots/<id>`. Throws (never overwrites) when the id is taken or purging. */
 export function restoreFromTrash(dirname: string, options: TrashOptions = {}): TrashEntry {
   if (!isSafeTrashName(dirname)) throw new TrashEntryNotFoundError(dirname);
   const entry = parseTrashName(dirname);
   if (!entry) throw new TrashEntryNotFoundError(dirname);
+  const marker = trashPurgingMarkerPath(dirname, options);
+  if (isTrashEntryActivelyPurging(dirname, options) || pathExistsStrict(marker)) {
+    throw new TrashPurgingError(dirname);
+  }
   const source = path.join(trashRoot(options), dirname);
-  if (!fs.existsSync(source)) throw new TrashEntryNotFoundError(dirname);
+  if (!pathExistsStrict(source)) throw new TrashEntryNotFoundError(dirname);
   const target = path.join(botsRoot(options), entry.botId);
-  if (fs.existsSync(target)) throw new TrashRestoreConflictError(entry.botId);
+  if (pathExistsStrict(target)) throw new TrashRestoreConflictError(entry.botId);
   ensureDir(botsRoot(options));
-  fs.renameSync(source, target);
+  try {
+    fs.renameSync(source, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new TrashEntryNotFoundError(dirname);
+    throw error;
+  }
+  // Cross-process guard: if a purge marker appeared between the check and rename, roll back and refuse.
+  if (isTrashEntryActivelyPurging(dirname, options) || pathExistsStrict(marker)) {
+    try {
+      fs.renameSync(target, source);
+    } catch (rollbackError) {
+      log.error(`回收站恢复回滚失败：${dirname}`, rollbackError);
+    }
+    throw new TrashPurgingError(dirname);
+  }
   log.info(`已从回收站恢复 Bot ${entry.botId}：${dirname}`);
   return entry;
 }
@@ -203,7 +379,7 @@ export function expiredTrashEntries(
   options: TrashOptions & { now?: () => number; retentionDays?: number } = {},
 ): TrashEntry[] {
   const cutoff = trashCutoff(options);
-  return listTrash(options).filter((entry) => isExpired(entry, cutoff));
+  return listTrash(options).filter((entry) => isExpired(entry, cutoff) || isTrashEntryPurging(entry.dirname, options));
 }
 
 export interface TrashPruneOptions extends TrashOptions {
@@ -217,12 +393,41 @@ export interface TrashPruneOptions extends TrashOptions {
   filter?: (entry: TrashEntry) => boolean;
 }
 
+function sweepOrphanPurgingMarkers(options: TrashOptions): void {
+  const root = trashRoot(options);
+  let names: string[];
+  try {
+    names = fs.readdirSync(root);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!isPurgingMarkerName(name)) continue;
+    const base = name.slice(0, -TRASH_PURGING_SUFFIX.length);
+    if (isTrashEntryActivelyPurging(base, options)) continue;
+    const source = path.join(root, base);
+    const marker = path.join(root, name);
+    try {
+      if (pathExistsStrict(source)) continue;
+      fs.rmSync(marker, { force: true });
+      log.info(`回收站：清理孤立的清理标记 ${name}`);
+    } catch (error) {
+      log.warn(`回收站：清理孤立的清理标记 ${name} 失败，下次再试`, error);
+    }
+  }
+}
+
 export function pruneTrash(options: TrashPruneOptions = {}): TrashPruneResult {
   const cutoff = trashCutoff(options);
   const retentionDays = options.retentionDays ?? TRASH_RETENTION_DAYS;
   const result: TrashPruneResult = { removed: [], kept: 0, removedBytes: 0 };
   for (const entry of listTrash(options)) {
-    if (!isExpired(entry, cutoff) || (options.filter !== undefined && !options.filter(entry))) {
+    const purging = isTrashEntryPurging(entry.dirname, options);
+    if ((!isExpired(entry, cutoff) && !purging) || (options.filter !== undefined && !options.filter(entry))) {
+      result.kept += 1;
+      continue;
+    }
+    if (isTrashEntryActivelyPurging(entry.dirname, options)) {
       result.kept += 1;
       continue;
     }
@@ -230,6 +435,7 @@ export function pruneTrash(options: TrashPruneOptions = {}): TrashPruneResult {
     try {
       const bytes = directoryBytes(dir);
       fs.rmSync(dir, { recursive: true, force: true });
+      if (purging) fs.rmSync(trashPurgingMarkerPath(entry.dirname, options), { force: true });
       result.removed.push(entry.dirname);
       result.removedBytes += bytes;
       log.info(
@@ -239,6 +445,7 @@ export function pruneTrash(options: TrashPruneOptions = {}): TrashPruneResult {
       log.warn(`回收站：删除 ${entry.dirname} 失败，下次再试`, error);
     }
   }
+  sweepOrphanPurgingMarkers(options);
   return result;
 }
 

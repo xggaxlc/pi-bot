@@ -14,6 +14,7 @@ export { uniqueId } from '../ids.js';
 export {
   BotDeletionConflictError,
   BotIdExistsError,
+  BotIdInTrashError,
   BotIdInvalidError,
   ReorderBotNotFoundError,
   ReorderGroupNotFoundError,
