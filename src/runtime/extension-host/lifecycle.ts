@@ -253,6 +253,8 @@ export async function updateExtensionState(
   });
 
   if (nextEnabled) {
+    // Channel daemons consume their protocol config on startup; do not leave a stale process running after edits.
+    if (record.manifest.channelAdapter && patch.config) await this.stopProcess(extId);
     record.crashCount = 0;
     record.error = undefined;
     if (record.status === 'disabled' || record.status === 'tripped') {

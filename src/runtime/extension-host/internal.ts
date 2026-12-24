@@ -54,7 +54,7 @@ export interface ExtensionHostInternal {
   readonly records: Map<string, LoadedExtensionRecord>;
   readonly processes: Map<string, RunningProcess>;
   readonly startingPromises: Map<string, Promise<RunningProcess>>;
-  readonly hostTokenToExtId: Map<string, string>;
+  readonly hostTokenToExtId: Map<string, { extId: string; channelAdapter: boolean }>;
   readonly inFlightCardActions: Set<string>;
   readonly warnedResidentParameters: Set<string>;
   readonly reminderExtension: Extension;
@@ -114,7 +114,7 @@ export interface ExtensionHostInternal {
   uninstallFromRegistry(extId: string, ext?: Extension): void;
   buildReminderExtension(): Extension;
   ensureHostServer(): Promise<void>;
-  authenticateHostRequest(req: IncomingMessage): string | undefined;
+  authenticateHostRequest(req: IncomingMessage): { extId: string; channelAdapter: boolean } | undefined;
   assertConversationAccess(
     extId: string,
     conversationId: string,

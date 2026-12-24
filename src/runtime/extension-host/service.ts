@@ -21,6 +21,7 @@ import {
 import { listBotSecrets, setBotSecretWithUndo } from '../../domain/secrets.js';
 import type { SecretMeta } from '../../contracts/secrets.js';
 import type { EventBus } from '../events.js';
+import { readChannelBinding, type ChannelBinding } from '../channels/protocol.js';
 import { neutralizeProtocolTags, neutralizeSkillTags } from '../../security/external-content.js';
 import {
   DEFAULT_CALL_TIMEOUT_MS,
@@ -89,7 +90,7 @@ export class ExtensionHostService {
   private readonly records = new Map<string, LoadedExtensionRecord>();
   private readonly processes = new Map<string, RunningProcess>();
   private readonly startingPromises = new Map<string, Promise<RunningProcess>>();
-  private readonly hostTokenToExtId = new Map<string, string>();
+  private readonly hostTokenToExtId = new Map<string, { extId: string; channelAdapter: boolean }>();
   private readonly inFlightCardActions = new Set<string>();
   /** 已经就「常驻工具参数总量」告警过的 Bot（每个进程只喊一次，别每轮刷日志）。 */
   private readonly warnedResidentParameters = new Set<string>();
@@ -111,6 +112,14 @@ export class ExtensionHostService {
     this.saveBotSecret = options.saveBotSecret ?? setBotSecretWithUndo;
     this.listBotSecrets = options.listBotSecrets ?? listBotSecrets;
     this.reminderExtension = this.buildReminderExtension();
+  }
+
+  channelBinding(extId: string, bindingId: string): ChannelBinding | undefined {
+    if (this.safeMode || this.stopping || !this.records.get(extId)?.manifest?.channelAdapter) return undefined;
+    const registered = this.db.getRegistry(extId);
+    const binding = readChannelBinding(registered?.config.channelBindings, bindingId);
+    if (!registered || !binding || !isExtensionEnabledForBot(registered.enabled, registered.scope, binding.botId)) return undefined;
+    return binding;
   }
 
   isSafeMode(): boolean {
@@ -445,7 +454,7 @@ return invokeCommandActionImpl.call(
   private ensureHostServer(): Promise<void> {
     return ensureHostServerImpl.call(this as unknown as ExtensionHostInternal);
   }
-  private authenticateHostRequest(req: IncomingMessage): string | undefined {
+  private authenticateHostRequest(req: IncomingMessage): { extId: string; channelAdapter: boolean } | undefined {
     return authenticateHostRequestImpl.call(this as unknown as ExtensionHostInternal, req);
   }
   private assertConversationAccess(

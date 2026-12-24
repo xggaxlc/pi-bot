@@ -1,0 +1,10 @@
+{
+  "id": "external-channel-file",
+  "name": "External Channel (local example)",
+  "description": "A local text protocol adapter for the External Channels Host API.",
+  "version": "0.1.0",
+  "runtime": "node",
+  "entry": "index.mjs",
+  "daemon": true,
+  "channelAdapter": true
+}

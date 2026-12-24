@@ -5,6 +5,7 @@ import type { SecretMeta } from '../../contracts/secrets.js';
 import type { setBotSecretWithUndo } from '../../domain/secrets.js';
 import type { BotConfig, ThreadKind } from '../../domain/types.js';
 import type { EventBus } from '../events.js';
+import type { Channels } from '../channels/service.js';
 
 export interface LoadedExtensionRecord {
   id: string;
@@ -58,6 +59,7 @@ export interface ExtensionHostOptions {
 }
 
 export interface ExtensionHostRuntimeBindings {
+  channels?: Channels;
   registry: Registry;
   harness: () => Harness | undefined;
   botIdOf: (conversationId: string) => string | undefined;

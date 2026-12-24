@@ -190,7 +190,7 @@ export async function startExtensionProcess(
     stopping: false,
   };
 
-  this.hostTokenToExtId.set(hostToken, extId);
+  this.hostTokenToExtId.set(hostToken, { extId, channelAdapter: record.manifest?.channelAdapter === true });
   this.processes.set(extId, proc);
 
   const capture = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
@@ -359,6 +359,7 @@ export async function stopProcess(this: ExtensionHostInternal, extId: string): P
   const existing = this.processes.get(extId);
   if (existing) {
     existing.stopping = true;
+    if (this.hostTokenToExtId.get(existing.hostToken)?.channelAdapter) this.hostTokenToExtId.delete(existing.hostToken);
   }
   const starting = this.startingPromises.get(extId);
   if (starting) {

@@ -229,6 +229,8 @@ export interface ExtensionManifest {
   entry?: string;
   /** Keep subprocess running continuously with backoff instead of on-demand idle reaping. */
   daemon?: boolean;
+  /** Opt into the External Channels Host API instead of the ordinary extension Host API. */
+  channelAdapter?: boolean;
   tools?: ExtensionToolManifest[];
   ui?: {
     messageFooter?: ExtensionFooterRule;

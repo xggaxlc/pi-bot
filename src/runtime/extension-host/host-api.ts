@@ -12,6 +12,7 @@ import { MAX_HOST_SECRET_LIST, MAX_REPLY_TEXT_LEN, log } from './constants.js';
 import { readJsonBody, sendJson, timingSafeEquals } from './host-ipc-server.js';
 import type { ExtensionHostInternal } from './internal.js';
 import { extractBlocksFromPanelState, isValidCardStatus } from './runtime-adapter.js';
+import { handleChannelRequest } from './channel-api.js';
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -45,7 +46,7 @@ export async function ensureHostServer(this: ExtensionHostInternal): Promise<voi
   return this.hostServerPromise;
 }
 
-export function authenticateHostRequest(this: ExtensionHostInternal, req: IncomingMessage): string | undefined {
+export function authenticateHostRequest(this: ExtensionHostInternal, req: IncomingMessage): { extId: string; channelAdapter: boolean } | undefined {
   const auth = req.headers.authorization;
   if (!auth || !auth.startsWith('Bearer ')) return undefined;
   const token = auth.slice('Bearer '.length);
@@ -104,16 +105,21 @@ export async function assertStateScopeAccess(
 }
 
 export async function handleHostRequest(this: ExtensionHostInternal, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const extId = this.authenticateHostRequest(req);
-  if (!extId) {
+  const auth = this.authenticateHostRequest(req);
+  if (!auth) {
     sendJson(res, 401, { error: 'Unauthorized' });
     return;
   }
 
+  const { extId, channelAdapter } = auth;
   try {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.hostPort}`);
     const pathname = url.pathname;
     const method = (req.method ?? 'GET').toUpperCase();
+    if (channelAdapter) {
+      await handleChannelRequest(this.bindings?.channels, extId, method, pathname, req, res);
+      return;
+    }
     // GET /host/state
     if (method === 'GET' && pathname === '/host/state') {
       const scopeType = url.searchParams.get('scopeType') as 'global' | 'bot' | 'conversation' | null;

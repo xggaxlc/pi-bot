@@ -21,6 +21,9 @@ import {
 import type { Platform } from './platform.js';
 import { bootWorkItems } from './work-items-boot.js';
 import { createLogger } from '../log.js';
+import path from 'node:path';
+import { channelAgent } from './channels/agent.js';
+import { Channels } from './channels/service.js';
 
 const log = createLogger('platform');
 const ctx = BACKGROUND_CONTEXT;
@@ -89,7 +92,19 @@ export async function startPlatform(platform: Platform): Promise<void> {
   });
   // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
   await p.threads.threads();
+  const channels: Channels = new Channels({
+    database: path.join(PATHS.data, 'channels.db'),
+    runtime: path.join(PATHS.data, 'channels-runtime.db'),
+    binding: (ext, id) => platform.extensionHost.channelBinding(ext, id),
+    getBot: (id) => platform.store.getBot(id),
+    agent: (bot, delegated, useBotSoul) => channelAgent(channels, bot, platform.models,
+      useBotSoul ? platform.store.readSoul(bot.id) : '', delegated),
+    models: () => platform.models.models,
+    assertModel: (model) => platform.models.assertSubscriptionAvailable(model ?? undefined),
+  });
+  p.channels = channels;
   await p.extensionHost.start({
+    channels,
     registry: p.registry,
     harness: () => p.harness,
     botIdOf: (conversationId: string) => p.threads.botIdOf(conversationId),
@@ -102,6 +117,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
         ctx,
       ),
   });
+  if (!platform.extensionHost.isSafeMode()) {
+    try { channels.start(); } catch { log.warn('External channel storage unavailable'); }
+  }
   p.conversations.startCommitObserver();
   // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
   await p.backgroundJobs.reconcileStaleOnBoot();
@@ -169,6 +187,7 @@ export async function stopPlatform(platform: Platform): Promise<void> {
   p.live.clearContextTokens();
   // Bounded 10s flush (`PI_BOT_INDEX_STOP_FLUSH_MS`): leftovers stay queued & un-watermarked for next boot.
   try { p.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
+  try { await p.channels?.stop(); } catch (error) { log.warn('external channels stop failed', error); }
   try { await p.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
   try { await p.harness?.close(ctx); await p.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
   p.db.close();

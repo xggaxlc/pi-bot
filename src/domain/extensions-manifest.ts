@@ -206,6 +206,14 @@ export function validateExtensionManifest(
     errors.push("daemon can only be true when runtime is 'node'");
   }
 
+  const channelAdapter = raw.channelAdapter === true;
+  if (raw.channelAdapter !== undefined && typeof raw.channelAdapter !== 'boolean') {
+    errors.push('channelAdapter must be a boolean');
+  }
+  if (channelAdapter && (runtime !== 'node' || !daemon || raw.tools !== undefined || raw.ui !== undefined || raw.commands !== undefined)) {
+    errors.push('channelAdapter requires a node daemon without tools, ui or commands');
+  }
+
   // Validate tools
   let tools: ExtensionToolManifest[] | undefined;
   if (raw.tools !== undefined) {
@@ -648,6 +656,7 @@ export function validateExtensionManifest(
       runtime: runtime as 'none' | 'node',
       ...(entry ? { entry } : {}),
       ...(daemon ? { daemon: true } : {}),
+      ...(channelAdapter ? { channelAdapter: true } : {}),
       ...(tools && tools.length > 0 ? { tools } : {}),
       ...(ui ? { ui } : {}),
       ...(configSchema && configSchema.length > 0 ? { configSchema } : {}),
