@@ -23,6 +23,7 @@ test/acp-routes-and-plugin.test.ts
 test/acp-routine-subagent.test.ts
 test/acp-run-background-e2e.test.ts
 test/acp-run-wallclock.test.ts
+test/approval-secrets-shell.test.ts
 test/approvals.test.ts
 test/assignment-reconcile.test.ts
 test/auth-password-change.test.ts

@@ -20,7 +20,11 @@ import {
   approvalSessionKindOf,
   enrichApproval,
   formatApprovalResumePrompt,
+  FS_READ_TOOLS,
+  FS_WRITE_TOOLS,
+  SHELL_TOOLS,
   isProtectedSecretsTarget,
+  protectedSecretsRefusal,
   remoteApprovalScope,
   resolveApprovalSource,
   precheckSkillPromote,
@@ -478,40 +482,22 @@ export function createApprovals(deps: ApprovalsDeps) {
       const threadCwd = typeof thread?.cwd === 'string' && thread.cwd.trim() ? thread.cwd.trim() : undefined;
       const remote = remoteApprovalScope(thread?.env, bot.defaultEnv, threadCwd);
 
-      // 隔离凭据目录（`${PI_BOT_DATA}/secrets`）对任何文件工具永远不可访问，包括全局 open 模式与后台会话。
-      if (
-        remote === undefined &&
-        (FS_READ_TOOLS.has(input.tool) ||
-          FS_WRITE_TOOLS.has(input.tool) ||
-          input.tool === 'send_file' ||
-          (input.tool === 'acp_run' && typeof input.args.cwd === 'string' && input.args.cwd.trim() !== ''))
-      ) {
-        const root = threadCwd ?? this.store.resolveCwd(bot);
-        const rawPath =
-          input.tool === 'acp_run'
-            ? String(input.args.cwd)
-            : typeof input.args.path === 'string'
-              ? input.args.path
-              : '.';
-        if (isProtectedSecretsTarget(root, rawPath)) {
-          const cap: Capability = FS_WRITE_TOOLS.has(input.tool)
-            ? 'fs.write.outside'
-            : input.tool === 'send_file'
-              ? 'bot.message'
-              : input.tool === 'acp_run'
-                ? 'acp.delegate'
-                : 'fs.read.outside';
-          const refused = '策略禁止访问隔离凭据存储目录（secrets）。';
+      // 隔离凭据目录（`${PI_BOT_DATA}/secrets` 与 `auth.password`）对文件工具**和 shell 命令**永远不可访问：
+      // 全局 open、后台会话 auto_allow 都不例外，而且是 deny 不是 ask（判定与消息见 `approval-helpers`）。
+      // shell 没有 `path` 参数，候选来自命令行扫描 —— 这条以前完全漏了（`bash: cat ~/.pi-bot/secrets/xxx`）。
+      if (remote === undefined) {
+        const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, threadCwd ?? this.store.resolveCwd(bot));
+        if (secretsRefusal) {
           this.db.audit({
             botId: bot.id,
             conversationId: input.conversationId,
             taskId: input.taskId,
             tool: input.tool,
-            capability: cap,
+            capability: secretsRefusal.capability,
             decision: 'deny',
-            detail: refused,
+            detail: secretsRefusal.refused,
           });
-          return { decision: 'deny', capability: cap, reason: refused, refused };
+          return { decision: 'deny', capability: secretsRefusal.capability, reason: secretsRefusal.refused, refused: secretsRefusal.refused };
         }
       }
 
@@ -787,8 +773,5 @@ export async function decideApprovalForPlatform(
   return { status: 200, approval };
 }
 
-const FS_READ_TOOLS = new Set(['read', 'list_dir', 'grep', 'glob']);
-const FS_WRITE_TOOLS = new Set(['write', 'edit']);
-const SHELL_TOOLS = new Set(['bash', 'powershell', 'secret_bash']);
 const NETWORK_TOOLS = new Set(['web_fetch']);
 const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);

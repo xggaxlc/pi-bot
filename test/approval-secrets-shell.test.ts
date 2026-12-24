@@ -1,0 +1,176 @@
+/**
+ * 3a：`bash` / `secret_bash` / `powershell` 也要挡「隔离凭据目录」。
+ *
+ * 病根：`evaluateCall` 里那条「`<data>/secrets` 与 `<data>/auth.password` 对任何文件工具永不可访问」的硬规则
+ * 只覆盖了 read / list_dir / grep / glob / write / edit / send_file / `acp_run(cwd)` —— **`bash` 完全不在里面**。
+ * 于是 `bash: command="cat ~/.pi-bot/secrets/xxx"` 只按普通 `shell` 能力走策略：策略 `allow`（含全局 `open`、
+ * 后台会话 auto_allow）时明文凭据直接出来。这是真漏，不是措辞问题。
+ *
+ * 修法：`SHELL_TOOLS` 进同一段硬规则。命令是一条字符串，没有 `path` 参数，所以候选来自
+ * `domain/shell-secrets-scan.ts`（分词 + `~`/`$HOME`/`$PI_BOT_DATA` 展开，纯函数），**归属判定仍然只有一份**
+ * 实现（`isProtectedSecretsTarget`）—— 文件工具与 shell 因此不会给出不同答案。
+ *
+ * 本文件钉住四件事：
+ * 1. 命中就 deny：绝对路径 / `~` / `$HOME` / 引号内 / 重定向目标 / `auth.password` 各一例，能力归
+ *    `shell.dangerous`，`refused` 有值（模型拿到的是这句话，不是「策略禁止」四个字）；
+ * 2. 硬规则压过 `allow`：上面每一条都在全局 `preset: 'open'` 下断言（`open` 把 `shell.dangerous` 设成 allow）；
+ * 3. 不误伤：命令里只是出现 `secrets` 这个词（`echo "不要读 secrets 目录"`）不算命中 —— 这是「候选必须真的是
+ *    路径、且真的落进凭据目录」的自然结果，不是一份关键词黑名单；
+ * 4. 审计记 deny、不弹审批卡（硬规则不是 ask）。
+ *
+ * 负对照：删掉 `approvals.ts` 里那段 `SHELL_TOOLS` 分支，第 2 节的用例全红，第 3 节仍绿。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import './helpers/hermetic-models.js';
+
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-shell-secrets-'));
+// HOME 与数据目录刻意**不**是 `<HOME>/.pi-bot`：那个位置是 `src/config.ts` 眼里的生产目录，`PI_BOT_TEST=1` 下
+// 直接 FATAL。数据目录放 `<HOME>/.pi-bot-data`，于是 `~/.pi-bot-data/secrets`、`$HOME/.pi-bot-data/secrets` 与
+// 真实的 `PATHS.secrets` 仍然是同一个目录 —— 三种写法测的是同一件事，也顺带证明 `~` 的展开与 config 用同一个 home。
+const HOME = path.join(testDir, 'home');
+const DATA = path.join(HOME, '.pi-bot-data');
+fs.mkdirSync(HOME, { recursive: true });
+process.env.HOME = HOME;
+process.env.PI_BOT_DATA = DATA;
+process.env.PI_BOT_NO_SERVE = '1';
+
+/** 与 `PATHS.secrets` 同一个目录的 `~` 写法（bash 的 `~` 与 `$HOME` 展开成上面的 HOME）。 */
+const TILDE_SECRETS = '~/.pi-bot-data/secrets';
+const TILDE_DATA = '~/.pi-bot-data';
+
+const { platform } = await import('../src/server.js');
+const { PATHS } = await import('../src/config.js');
+const { saveSecurityPolicy } = await import('../src/domain/security.js');
+const { extractShellPathCandidates } = await import('../src/domain/shell-secrets-scan.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+
+await platform.ready;
+
+after(async () => {
+  saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+  await platform.stop();
+  fs.rmSync(testDir, { recursive: true, force: true });
+});
+
+const bot = platform.store.createBot({ name: 'ShellSecretsBot' });
+const dm = await platform.ensureDmThread(bot.id);
+const conversationId = conversationIdOf(dm.id);
+
+/** 一次性取出所有命中的审计行（按 id 倒序，取最新）。 */
+function auditsFor(tool: string) {
+  return platform.db.listAudit(200).filter((row) => row.tool === tool && row.botId === bot.id);
+}
+
+async function evaluate(tool: string, args: Record<string, unknown>) {
+  return await platform.evaluateCall({ conversationId, taskId: 't-shell-secrets', tool, args });
+}
+
+// ---------------------------------------------------------------- 1. 纯函数：分词与变量展开
+test('extractShellPathCandidates：引号 / 重定向 / 赋值 / 元字符都切开，$HOME 与 %HOME% 展平，未知变量原样保留', () => {
+  const env = { HOME: '/home/user', PI_BOT_DATA: '/home/user/.pi-bot' };
+  const cases: Array<[string, string[]]> = [
+    ['cat "$HOME/.pi-bot/secrets/a"', ['cat', '/home/user/.pi-bot/secrets/a']],
+    ["cat '~/.pi-bot/secrets/a'", ['cat', '~/.pi-bot/secrets/a']],
+    ['echo leaked > ~/.pi-bot/secrets/x.txt', ['echo', 'leaked', '~/.pi-bot/secrets/x.txt']],
+    ['P=~/.pi-bot/secrets/x', ['P', '~/.pi-bot/secrets/x']],
+    ['cat ${PI_BOT_DATA}/secrets/a|base64', ['cat', '/home/user/.pi-bot/secrets/a', 'base64']],
+    ['cat $UNKNOWN/secrets/a', ['cat', '$UNKNOWN/secrets/a']],
+    ['type %HOME%\\.pi-bot\\secrets\\a', ['type', '/home/user\\.pi-bot\\secrets\\a']],
+  ];
+  for (const [command, expected] of cases) {
+    assert.deepEqual(extractShellPathCandidates(command, { env }), expected, command);
+  }
+  // 去重，且不吐空 token（`$UNDEFINED` 展开不出东西时不留一条空串当 cwd 用）。
+  assert.deepEqual(extractShellPathCandidates('ls ls $NOPE', { env }), ['ls', '$NOPE']);
+});
+
+// ---------------------------------------------------------------- 2. 命中：全局 open 下仍然硬拒
+test('bash 带凭据路径一律 shell.dangerous deny（绝对路径 / ~ / $HOME / 引号内 / 重定向 / auth.password）', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const commands = [
+    `cat ${PATHS.secrets}/slack.token`, // 绝对路径
+    `cat ${TILDE_SECRETS}/slack.token`, // `~` 展开
+    `cat "$HOME/.pi-bot-data/secrets/slack.token"`, // `$HOME` + 双引号
+    `cat '${TILDE_SECRETS}/slack.token'`, // 单引号内（bash 不展开 `~`，保守起见一样拒）
+    `echo leaked > ${TILDE_SECRETS}/x.txt`, // 重定向目标
+    `cat ${TILDE_DATA}/auth.password`, // 凭据库旁边的 auth.password 同属硬规则
+  ];
+  for (const command of commands) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `open 预设下仍应拒绝：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous', `能力应比 shell 更严：${command}`);
+    assert.ok(verdict.refused, `应带 refused（模型拿到具体措辞）：${command}`);
+    assert.match(verdict.refused!, /凭据/, command);
+  }
+
+  // `secret_bash`（能注入凭据环境变量的那条 shell）与 `powershell` 走同一段硬规则。
+  const secretBash = await evaluate('secret_bash', { command: `cat ${TILDE_SECRETS}/slack.token` });
+  assert.equal(secretBash.decision, 'deny');
+  assert.equal(secretBash.capability, 'shell.dangerous');
+
+  const powershell = await evaluate('powershell', { command: `Get-Content ${PATHS.secrets}/x` });
+  assert.equal(powershell.decision, 'deny');
+  assert.equal(powershell.capability, 'shell.dangerous');
+
+  // 审计：命中记 deny，detail 里有具体路径而不是只有「策略禁止」。
+  const bashAudits = auditsFor('bash').filter((row) => row.decision === 'deny');
+  assert.ok(bashAudits.length >= commands.length, `每条命中都该有审计行（实际 ${bashAudits.length}）`);
+  const newest = bashAudits[0]!;
+  assert.equal(newest.capability, 'shell.dangerous');
+  assert.equal(Number(newest.conversationId), conversationId, '审计行挂在同一个会话上');
+  assert.match(newest.detail, /凭据/);
+  assert.ok(auditsFor('secret_bash').some((row) => row.decision === 'deny'), 'secret_bash 也要留痕');
+  assert.ok(auditsFor('powershell').some((row) => row.decision === 'deny'), 'powershell 也要留痕');
+
+  // 硬规则不弹卡：拒绝不是 ask。
+  assert.equal(platform.db.listApprovals('pending').filter((row) => row.botId === bot.id).length, 0);
+});
+
+// ---------------------------------------------------------------- 3. 不误伤
+test('普通命令不被误拒：只是提到 secrets 这个词、读普通文件、重定向到工作区', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const commands = [
+    'echo "不要读 secrets 目录"', // 人话里有 secrets 这个词，但不是路径
+    'grep -rn secrets src/', // 搜索关键词（不是路径形态）
+    'ls -la && cat package.json',
+    'echo hi > notes.txt',
+    `cd ${testDir} && ls`,
+  ];
+  for (const command of commands) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'allow', `不该误拒：${command}`);
+    assert.equal(verdict.capability, 'shell', `普通命令仍是 shell：${command}`);
+    assert.equal(verdict.refused, undefined, command);
+  }
+});
+
+// ---------------------------------------------------------------- 3.5 假阳性边界
+test('不认识的变量原样保留（secret_bash 的 $KEY_NAME 照常用）；数据目录本身不在这条硬规则里', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  // `secret_bash` 的典型用法就是命令里带 `$KEY_NAME`：扫描器不认识这个变量名，原样保留，
+  // 于是解析成 `<cwd>/$GITHUB_TOKEN` —— 不落进凭据目录，不该被拒。
+  const withVariable = await evaluate('secret_bash', {
+    command: 'curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.example.com',
+  });
+  assert.equal(withVariable.decision, 'allow', withVariable.reason);
+
+  // 这条硬规则只挡 `secrets/` 与 `auth.password`，不挡整个数据目录（父目录的读取仍归普通策略）。
+  const dataDir = await evaluate('bash', { command: `ls ${TILDE_DATA}` });
+  assert.equal(dataDir.decision, 'allow', dataDir.reason);
+});
+
+// ---------------------------------------------------------------- 4. 与文件工具同口径
+test('文件工具那条硬规则原样保留（shell 分支不是替换）', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const read = await evaluate('read', { path: `${PATHS.secrets}/slack.token` });
+  assert.equal(read.decision, 'deny');
+  assert.equal(read.capability, 'fs.read.outside');
+
+  const write = await evaluate('write', { path: `${PATHS.secrets}/new.txt`, content: 'x' });
+  assert.equal(write.decision, 'deny');
+  assert.equal(write.capability, 'fs.write.outside');
+});
