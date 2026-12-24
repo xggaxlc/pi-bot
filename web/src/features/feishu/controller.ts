@@ -6,17 +6,17 @@ import {
   CLEAR_ERRORS,
   CLEAR_POLL,
   CLEAR_REGISTER,
-  DEFAULT_REGISTER_EXPIRY_GRACE_MS,
-  DEFAULT_REGISTER_MAX_WAIT_MS,
   defaultFeishuApi,
   emptySnapshot,
   errorStatusOf,
   formatCountdownMs,
   isAbortError,
+  resolveControllerOptions,
   shouldPollState,
   type FeishuApiClient,
   type FeishuConfirmKind,
   type FeishuControllerOptions,
+  type FeishuControllerSettings,
   type FeishuPhase,
   type FeishuRegisterOutcome,
   type FeishuSnapshot,
@@ -41,17 +41,7 @@ export class FeishuController {
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
   private readonly doc?: VisibilityDoc;
-  private readonly opts: {
-    registerPollMs: number;
-    waitingPollMs: number;
-    tickMs: number;
-    registerExpiryGraceMs: number;
-    registerMaxWaitMs: number;
-    loadFailedError: () => string;
-    actionFailedError: () => string;
-    pollFailedError: () => string;
-    stateChangedError: () => string;
-  };
+  private readonly opts: FeishuControllerSettings;
   private snapshot: FeishuSnapshot = emptySnapshot(null, false, false);
   private listeners = new Set<() => void>();
   private botEpoch = 0;
@@ -66,33 +56,14 @@ export class FeishuController {
   private visibilityBound = false;
 
   constructor(options: FeishuControllerOptions = {}) {
-    this.api = options.api ?? defaultFeishuApi;
-    this.now = options.now ?? (() => Date.now());
-    this.monotonicNow =
-      options.monotonicNow ??
-      (options.now
-        ? options.now
-        : typeof performance !== 'undefined' && typeof performance.now === 'function'
-          ? () => performance.now()
-          : () => Date.now());
-    this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
-    this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
-    this.doc =
-      options.doc ??
-      (typeof document !== 'undefined' && typeof document.addEventListener === 'function'
-        ? document
-        : undefined);
-    this.opts = {
-      registerPollMs: options.registerPollMs ?? 2000,
-      waitingPollMs: options.waitingPollMs ?? 2500,
-      tickMs: options.tickMs ?? 1000,
-      registerExpiryGraceMs: options.registerExpiryGraceMs ?? DEFAULT_REGISTER_EXPIRY_GRACE_MS,
-      registerMaxWaitMs: options.registerMaxWaitMs ?? DEFAULT_REGISTER_MAX_WAIT_MS,
-      loadFailedError: options.loadFailedError ?? (() => 'Failed to load Feishu status. Please try again.'),
-      actionFailedError: options.actionFailedError ?? (() => 'Operation failed. Please try again.'),
-      pollFailedError: options.pollFailedError ?? (() => 'Auto-refresh failed. Please try again.'),
-      stateChangedError: options.stateChangedError ?? (() => 'State has changed. Please try again.'),
-    };
+    const { api, now, monotonicNow, setTimer, clearTimer, doc, ...opts } = resolveControllerOptions(options);
+    this.api = api;
+    this.now = now;
+    this.monotonicNow = monotonicNow;
+    this.setTimer = setTimer;
+    this.clearTimer = clearTimer;
+    this.doc = doc;
+    this.opts = opts;
   }
 
   subscribe = (listener: () => void): (() => void) => {

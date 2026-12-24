@@ -51,7 +51,6 @@ export interface FeishuApiClient {
   unbind: (botId: string) => Promise<{ ok: true }>;
 }
 
-
 export type VisibilityDoc = {
   readonly visibilityState?: string;
   addEventListener: (type: string, fn: () => void) => void;
@@ -133,5 +132,50 @@ export function emptySnapshot(botId: string | null, modalOpen: boolean, tabActiv
     cancelling: false,
     busyAction: null,
     ...CLEAR_ERRORS,
+  };
+}
+
+/** Poll intervals and error texts, with the defaults filled in. */
+export interface FeishuControllerSettings {
+  registerPollMs: number;
+  waitingPollMs: number;
+  tickMs: number;
+  registerExpiryGraceMs: number;
+  registerMaxWaitMs: number;
+  loadFailedError: () => string;
+  actionFailedError: () => string;
+  pollFailedError: () => string;
+  stateChangedError: () => string;
+}
+
+type FeishuControllerEnv = Required<
+  Pick<FeishuControllerOptions, 'api' | 'now' | 'monotonicNow' | 'setTimer' | 'clearTimer'>
+> & { doc?: VisibilityDoc };
+
+export function resolveControllerOptions(options: FeishuControllerOptions): FeishuControllerEnv & FeishuControllerSettings {
+  return {
+    api: options.api ?? defaultFeishuApi,
+    now: options.now ?? (() => Date.now()),
+    monotonicNow:
+      options.monotonicNow ??
+      (options.now
+        ? options.now
+        : typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? () => performance.now()
+          : () => Date.now()),
+    setTimer: options.setTimer ?? ((fn, ms) => setTimeout(fn, ms)),
+    clearTimer: options.clearTimer ?? ((handle) => clearTimeout(handle)),
+    doc:
+      options.doc ??
+      (typeof document !== 'undefined' && typeof document.addEventListener === 'function' ? document : undefined),
+    registerPollMs: options.registerPollMs ?? 2000,
+    waitingPollMs: options.waitingPollMs ?? 2500,
+    tickMs: options.tickMs ?? 1000,
+    registerExpiryGraceMs: options.registerExpiryGraceMs ?? DEFAULT_REGISTER_EXPIRY_GRACE_MS,
+    registerMaxWaitMs: options.registerMaxWaitMs ?? DEFAULT_REGISTER_MAX_WAIT_MS,
+    loadFailedError: options.loadFailedError ?? (() => 'Failed to load Feishu status. Please try again.'),
+    actionFailedError: options.actionFailedError ?? (() => 'Operation failed. Please try again.'),
+    pollFailedError: options.pollFailedError ?? (() => 'Auto-refresh failed. Please try again.'),
+    stateChangedError: options.stateChangedError ?? (() => 'State has changed. Please try again.'),
   };
 }
