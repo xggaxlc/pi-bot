@@ -227,9 +227,14 @@ export function resolveSubagentModelAndThinking(params: {
       effectiveThinking = rawCandidateThinking;
     }
 
+    // 主 Bot 可能重选了同一个 id、但名字已不同的模型：只比 id 会让续用的分身跟着换。
+    const inheritedDiffersFromBot =
+      inheritedModelId !== undefined &&
+      (inheritedModelId !== base.model.modelId ||
+        (effectiveModelName !== undefined && effectiveModelName !== pinnedAcpModelName(bot)));
     const sessionModel =
       effectiveModelId !== 'default' &&
-      (explicitModelId !== undefined || (inheritedModelId !== undefined && inheritedModelId !== base.model.modelId))
+      (explicitModelId !== undefined || inheritedDiffersFromBot)
         ? effectiveModel
         : undefined;
     const sessionThinkingLevel =

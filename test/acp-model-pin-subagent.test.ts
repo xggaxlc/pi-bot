@@ -238,6 +238,28 @@ test('主 Bot 改了模型后，续用的旧分身仍用它原来的模型', asy
   await waitReceiptSettled(dmCid, 'pin-owner-r2');
 });
 
+test('主 Bot 重选了同 id、名字不同的模型后，续用的旧分身仍用它原来的模型', async () => {
+  await probeWith(LIST_A);
+  const botId = createAcpBot('PinSameId', { agentId: AGENT, id: 'opus', name: 'Opus 5.6' });
+  const dmCid = String((await platform.ensureDmThread(botId)).id);
+  const run1 = await spawnSubagentAndWait(dmCid, { title: 'pin-same-id-r1', spec: 'SAME_ID_ROUND_ONE' });
+  await waitReceiptSettled(dmCid, 'pin-same-id-r1');
+
+  await probeWith(LIST_B);
+  platform.store.saveBot({
+    ...platform.store.requireBot(botId),
+    acpModelPin: { agentId: AGENT, id: 'opus', name: 'Opus 5.5' },
+  });
+  const run2 = await spawnSubagentAndWait(dmCid, {
+    title: 'pin-same-id-r2',
+    spec: 'SAME_ID_ROUND_TWO',
+    continueId: run1.id,
+  });
+  assert.equal(run2.modelName, 'Opus 5.6');
+  assert.match(run2.result, /model=claude-opus-5-6\b/);
+  await waitReceiptSettled(dmCid, 'pin-same-id-r2');
+});
+
 test('显式指定的模型与主 Bot 同 id 但名字不同：跑显式指定的那个', async () => {
   await probeWith(LIST_B);
   const botId = createAcpBot('PinExplicit', { agentId: AGENT, id: 'opus', name: 'Opus 5.6' });
