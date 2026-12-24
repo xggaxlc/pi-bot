@@ -1,0 +1,286 @@
+/**
+ * ACP 用量归一化：把各家外部 CLI 上报的 token 字段收敛成**一个带不变量**的出口，并给出三态。
+ *
+ * ## 为什么需要这一层
+ *
+ * ACP 没有规定 `usage` 的形状，于是各家用各自的字段语义：
+ *
+ * - **OpenAI / CodeBuddy 口径**：`prompt_tokens` 是**含缓存**的 prompt 总量，`prompt_cache_hit_tokens`
+ *   是其中命中缓存的那一段，`prompt_cache_miss_tokens` 是没命中的那一段；
+ * - **Anthropic / Claude 口径**：`input_tokens` 是**不含缓存**的那一段，缓存读 / 写分别单列；
+ * - **Gemini 口径**：`thoughtTokens` 算不算进 `outputTokens` 各家不同，`totalTokens` 有的报、有的不报。
+ *
+ * 原先两处提取代码（`protocol-options.ts` 的 `usage_update` 路径、`manager/prompt.ts` 的 `PromptResponse`
+ * 路径）各自换算过一次，等于两套口径。这里只留一套：`protocol-options.ts` 已切过来；
+ * `manager/prompt.ts` 里的 `extractAcpPromptTokenUsage` 还没切（那个文件同时在别人手里改），
+ * 切的时候传 `{ foldThoughtIntoOutput: true }` 即可，`usage-post.ts` 落账口的不变量对它同样生效。
+ *
+ * ## 记账的分解方式（决定了「不变量」到底守什么）
+ *
+ * `usage_daily` 的四列是**互不重叠**的：`input` 是**未命中缓存**的 prompt 段，
+ * 即 `prompt 总量 = input + cacheRead + cacheWrite`（`stream-usage.ts: promptTokensOf` 就是按这个相加的）。
+ * 所以「cacheRead + cacheWrite <= inputTokens」在这个账本里**恒不成立也不该成立**：CodeBuddy 一次真实上报
+ * 是 `prompt_tokens=25891 / hit=25664 / miss=227`，把缓存段 clamp 进 `input` 会把 25664 抹成 227。
+ *
+ * 真正的「不可能」是**缓存段比整个 prompt 还大**，所以子集关系按上报的 prompt 总量守：
+ *
+ * 1. 每个字段都是**非负整数**（`NaN` / 负数 / 小数一律挡掉）；
+ * 2. `cachedReadTokens + cachedWriteTokens <= prompt_tokens`（只在有上报 prompt 总量时可判），超出则 clamp；
+ * 3. `inputTokens = prompt_tokens − cachedReadTokens − cachedWriteTokens`（不重复扣，也不为负）；
+ * 4. `totalTokens >= inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens`，不满足时以保守下界覆盖；
+ * 5. `thoughtTokens` 不重复计入：只有显式要求（`foldThoughtIntoOutput`）且「分项之和 + thought」仍放得进
+ *    上报总量时才折进 `outputTokens`。
+ *
+ * 违反 2、字段被挡、被抬到保守下界，都会在 `issues` 里留一行：`clamp:` 前缀 = 原始值不可能（真的修过），
+ * `raised:` 前缀 = 只是按保守下界补齐（口径打架）。原始值写在行内，排查时不用再猜。
+ *
+ * ## 三态（一次 ACP 轮次）
+ *
+ * - `complete`：拿到完整明细 —— 有 input 侧信号、有 output 侧信号，且没有 `clamp:` 修复；
+ * - `partial`：有 token 证据但不完整（只有 total、只有缓存、缺 input 或 output），或 `clamp:` 生效过；
+ * - `unavailable`：完全没有用量信息（这一轮的 `PromptResponse` 没带 usage，也没有 `usage_update`）。
+ *
+ * `unavailable` 不等于「这一轮没花钱」，只等于「我们没拿到」。所以它在 `usage-post.ts` 里会被 `log.warn`
+ * 一次（按 agent + conversation 去重），否则「为什么这个 agent 的用量一直是 0」永远查不出来。
+ */
+import type { AcpTurnTokenUsage } from './manager/types.js';
+
+/** 一次 ACP 轮次的用量状态。见文件头「三态」。 */
+export type AcpUsageStatus = 'complete' | 'partial' | 'unavailable';
+
+const STATUS_SEVERITY: Record<AcpUsageStatus, number> = { unavailable: 0, partial: 1, complete: 2 };
+
+/** 取两者中**更保守**的那个状态（`unavailable` 最弱，`complete` 最强）。 */
+export function worseAcpUsageStatus(a: AcpUsageStatus, b: AcpUsageStatus): AcpUsageStatus {
+  return STATUS_SEVERITY[a] <= STATUS_SEVERITY[b] ? a : b;
+}
+
+export interface AcpUsageNormalizeOptions {
+  /**
+   * `thoughtTokens` 是否折进 `outputTokens`（`outputTokens` 已含推理时就别再折，否则重复计一次）。
+   *
+   * 默认 **false**：`usage_update` 路径一直单列 `thoughtTokens`，折进去会改动已经入账的历史口径。
+   * `PromptResponse` 路径的语义是「`thoughtTokens` 没算在 `outputTokens` 里时折进去」，那边切过来要显式传 `true`。
+   */
+  foldThoughtIntoOutput?: boolean;
+}
+
+export interface AcpUsageInvariantResult {
+  usage: AcpTurnTokenUsage;
+  /** 修复记录，一行一条（`clamp:` / `raised:` 前缀）。空数组 = 原始值自洽。 */
+  issues: string[];
+}
+
+export interface AcpUsageNormalizeResult {
+  /** `unavailable` 时是 `undefined`（不返回一条全 0 的假记录：那会让「没拿到」看起来像「没花钱」）。 */
+  usage?: AcpTurnTokenUsage;
+  status: AcpUsageStatus;
+  issues: string[];
+}
+
+/** 任一字段出现就说明「这一轮报过用量」，用于区分 `unavailable`。 */
+const TOKEN_FIELD_KEYS = [
+  'prompt_tokens',
+  'completion_tokens',
+  'total_tokens',
+  'inputTokens',
+  'outputTokens',
+  'cachedReadTokens',
+  'cachedInputTokens',
+  'cachedWriteTokens',
+  'cacheWriteInputTokens',
+  'cache_read_input_tokens',
+  'cache_creation_input_tokens',
+  'prompt_cache_hit_tokens',
+  'prompt_cache_miss_tokens',
+  'prompt_cache_write_tokens',
+  'thoughtTokens',
+  'reasoningOutputTokens',
+  'completion_thinking_tokens',
+  'totalTokens',
+] as const;
+
+function nonNegInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+/** 非负且有限就返回（含 0）；用于「这个字段到底报没报」。 */
+function reportedNonNeg(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+/** 第一个正数：同义字段的别名（`cachedReadTokens` / `cachedInputTokens` …）按顺序取。 */
+function firstPositive(...values: unknown[]): number {
+  for (const value of values) {
+    const parsed = nonNegInt(value);
+    if (parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * 收口一个字段：非负整数原样返回，其余（负数 / `NaN` / `Infinity` / 小数 / 非数字）记一行 `clamp:` 并归 0。
+ */
+function sanitizeField(field: string, value: unknown, issues: string[]): number {
+  const isCleanInt = typeof value === 'number' && Number.isFinite(value) && value >= 0 && Math.round(value) === value;
+  if (isCleanInt) return value;
+  const next = nonNegInt(value);
+  issues.push(`clamp:${field} raw=${String(value)} -> ${next}`);
+  return next;
+}
+
+/**
+ * 三态判定（**只看已归一化的用量 + 修复记录**，`normalizeAcpTokenUsage` 与 `usage-post.ts` 共用这一份）。
+ *
+ * - 有 `clamp:` 修复 → `partial`（原始值不可能，我们只能给一个保守值）；
+ * - input 侧信号与 output 侧信号都在 → `complete`；
+ * - 只剩零碎字段（只有 total、只有缓存、只有 output） → `partial`;
+ * - 一项都没有 → `unavailable`。
+ */
+export function classifyAcpUsage(
+  usage: AcpTurnTokenUsage | undefined,
+  issues: readonly string[] = [],
+): AcpUsageStatus {
+  if (!usage) return 'unavailable';
+  const inputTokens = nonNegInt(usage.inputTokens);
+  const outputTokens = nonNegInt(usage.outputTokens);
+  const cachedReadTokens = nonNegInt(usage.cachedReadTokens);
+  const cachedWriteTokens = nonNegInt(usage.cachedWriteTokens);
+  const thoughtTokens = nonNegInt(usage.thoughtTokens);
+  const totalTokens = nonNegInt(usage.totalTokens);
+  const hasInputSignal = inputTokens + cachedReadTokens + cachedWriteTokens > 0;
+  const hasOutputSignal = outputTokens + thoughtTokens > 0;
+  if (inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens + totalTokens === 0) {
+    return 'partial';
+  }
+  if (issues.some((issue) => issue.startsWith('clamp:'))) return 'partial';
+  return hasInputSignal && hasOutputSignal ? 'complete' : 'partial';
+}
+
+/**
+ * 对**已经算好的**一轮用量再守一次不变量（`usage-post.ts` 的落账口用）。
+ *
+ * 为什么落账口还要守一遍：三条来源（`prompt_response` / `prompt_response_turn` / `usage_update`）
+ * 只在落账口**共同**经过，`manager/prompt.ts` 的 `PromptResponse` 换算暂时也还没切到本文件。
+ * 这里能守的是与来源无关的那几条：非负整数、`totalTokens >= 四项之和`、`thoughtTokens` 非负。
+ * 缓存子集关系要拿上报的 prompt 总量才判得了，只能在 {@link normalizeAcpTokenUsage} 的提取处守。
+ */
+export function enforceAcpUsageInvariants(usage: AcpTurnTokenUsage): AcpUsageInvariantResult {
+  const issues: string[] = [];
+  const inputTokens = sanitizeField('inputTokens', usage.inputTokens, issues);
+  const outputTokens = sanitizeField('outputTokens', usage.outputTokens, issues);
+  const cachedReadTokens = sanitizeField('cachedReadTokens', usage.cachedReadTokens, issues);
+  const cachedWriteTokens = sanitizeField('cachedWriteTokens', usage.cachedWriteTokens, issues);
+  const thoughtTokens =
+    usage.thoughtTokens === undefined ? undefined : sanitizeField('thoughtTokens', usage.thoughtTokens, issues);
+  const reportedTotal = sanitizeField('totalTokens', usage.totalTokens, issues);
+  const lowerBound = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens;
+  // 没上报 total（0）时「抬到下界」只是合成一个，不算口径打架；报了却小于分项之和才是。
+  if (reportedTotal > 0 && reportedTotal < lowerBound) {
+    issues.push(`raised:total reported=${reportedTotal} lowerBound=${lowerBound}`);
+  }
+  return {
+    usage: {
+      inputTokens,
+      outputTokens,
+      cachedReadTokens,
+      cachedWriteTokens,
+      ...(thoughtTokens !== undefined && thoughtTokens > 0 ? { thoughtTokens } : {}),
+      totalTokens: Math.max(reportedTotal, lowerBound),
+    },
+    issues,
+  };
+}
+
+/**
+ * 把一份原始 usage（`usage_update._meta.usage`、`PromptResponse.usage`、`_meta.quota.token_count`）
+ * 归一化。`undefined` / 空对象 / 一个 token 字段都没有 → `status: 'unavailable'`、`usage` 为 `undefined`。
+ */
+export function normalizeAcpTokenUsage(
+  raw: unknown,
+  options: AcpUsageNormalizeOptions = {},
+): AcpUsageNormalizeResult {
+  const record = plainObject(raw);
+  const reported = record
+    ? TOKEN_FIELD_KEYS.some((key) => reportedNonNeg(record[key]) !== undefined)
+    : false;
+  if (!record || !reported) return { status: 'unavailable', issues: [] };
+
+  const issues: string[] = [];
+  const promptDetails = plainObject(record.prompt_tokens_details);
+  const completionDetails = plainObject(record.completion_tokens_details);
+
+  let cachedReadTokens = firstPositive(
+    record.cache_read_input_tokens,
+    record.prompt_cache_hit_tokens,
+    promptDetails?.cached_tokens,
+    record.cachedReadTokens,
+    record.cachedInputTokens,
+  );
+  let cachedWriteTokens = firstPositive(
+    record.cache_creation_input_tokens,
+    record.prompt_cache_write_tokens,
+    record.cachedWriteTokens,
+    record.cacheWriteInputTokens,
+  );
+
+  const hasPromptTotal = reportedNonNeg(record.prompt_tokens) !== undefined;
+  const promptTotal = nonNegInt(record.prompt_tokens);
+  if (hasPromptTotal && cachedReadTokens + cachedWriteTokens > promptTotal) {
+    // 缓存段不可能比整个 prompt 还大。写侧让位（先截到 prompt 总量），读侧占剩下的。
+    const rawRead = cachedReadTokens;
+    const rawWrite = cachedWriteTokens;
+    cachedWriteTokens = Math.min(cachedWriteTokens, promptTotal);
+    cachedReadTokens = Math.min(cachedReadTokens, promptTotal - cachedWriteTokens);
+    issues.push(
+      `clamp:cache_exceeds_prompt read=${rawRead} write=${rawWrite} prompt=${promptTotal}` +
+        ` -> read=${cachedReadTokens} write=${cachedWriteTokens}`,
+    );
+  }
+
+  const missTokens = reportedNonNeg(record.prompt_cache_miss_tokens);
+  const inputTokens = hasPromptTotal
+    ? missTokens !== undefined && missTokens + cachedReadTokens === promptTotal
+      ? missTokens
+      : Math.max(0, promptTotal - cachedReadTokens - cachedWriteTokens)
+    : nonNegInt(record.inputTokens);
+
+  const rawOutputTokens = nonNegInt(record.completion_tokens ?? record.outputTokens);
+  const thoughtTokens = firstPositive(
+    record.completion_thinking_tokens,
+    completionDetails?.reasoning_tokens,
+    record.thoughtTokens,
+    record.reasoningOutputTokens,
+  );
+  const reportedTotal = nonNegInt(record.total_tokens ?? record.totalTokens);
+  const promptTokens = inputTokens + cachedReadTokens + cachedWriteTokens;
+  // `thoughtTokens` 算不算进 output 各家不同：只有显式要求、且「分项之和 + thought」仍放得进上报总量时才折进去，
+  // 否则单列 —— 两种口径都不会重复计一次。
+  const thoughtFoldsIntoOutput =
+    options.foldThoughtIntoOutput === true &&
+    thoughtTokens > 0 &&
+    reportedTotal > 0 &&
+    promptTokens + rawOutputTokens + thoughtTokens <= reportedTotal;
+  const outputTokens = thoughtFoldsIntoOutput ? rawOutputTokens + thoughtTokens : rawOutputTokens;
+  const lowerBound = promptTokens + outputTokens;
+  if (reportedTotal > 0 && reportedTotal < lowerBound) {
+    issues.push(`raised:total reported=${reportedTotal} lowerBound=${lowerBound}`);
+  }
+
+  const usage: AcpTurnTokenUsage = {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    ...(thoughtTokens > 0 ? { thoughtTokens } : {}),
+    totalTokens: Math.max(reportedTotal, lowerBound),
+  };
+
+  return { usage, status: classifyAcpUsage(usage, issues), issues };
+}

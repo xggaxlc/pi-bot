@@ -27,6 +27,7 @@ import { THINKING_LEVELS, type ModelRef, type ThinkingLevel } from '../../domain
 import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
 import { PIBOT_PLATFORM_MCP_SERVER_NAME } from '../acp-platform-bridge/types.js';
 import type { AcpTurnTokenUsage } from './manager/types.js';
+import { normalizeAcpTokenUsage, type AcpUsageStatus } from './usage-normalize.js';
 
 /** `fetch` used to be here: a URL fetch is an outbound request, not a read, so `read_only` must not allow it. */
 const READ_ONLY_TOOL_KINDS = new Set(['read', 'search', 'think']);
@@ -455,10 +456,6 @@ export function resolveAcpBotModelAndThinking(
   };
 }
 
-function nonNegTokenInt(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-}
-
 function asPlainObject(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -468,62 +465,18 @@ function asPlainObject(value: unknown): Record<string, unknown> | undefined {
 /**
  * 从 ACP `usage_update` 的 `_meta.usage` 提取本轮 LLM 调用的 token 用量（如 CodeBuddy Code CLI 不在
  * `PromptResponse` 上返回 `usage`，而是每次模型响应通过 `usage_update._meta.usage` 逐次上报）。
+ *
+ * 字段换算与不变量统一在 `usage-normalize.ts`（`normalizeAcpTokenUsage`）；这里只负责定位
+ * `_meta.usage` 和 CodeBuddy 的消息 id。三态（complete / partial / unavailable）里只有
+ * `partial` 及以上会返回，因为「一个 token 字段都没报」的 update 压根不算一次用量上报。
  */
 export function extractAcpUsageUpdateTokenUsage(update: {
   _meta?: unknown;
-}): { messageId?: string; usage: AcpTurnTokenUsage } | undefined {
+}): { messageId?: string; usage: AcpTurnTokenUsage; status: AcpUsageStatus; issues: string[] } | undefined {
   const meta = asPlainObject(update._meta);
   if (!meta) return undefined;
-  const raw = asPlainObject(meta.usage);
-  if (!raw) return undefined;
-
-  const hasTokenField = [
-    'prompt_tokens',
-    'completion_tokens',
-    'total_tokens',
-    'inputTokens',
-    'outputTokens',
-  ].some((key) => typeof raw[key] === 'number' && Number.isFinite(raw[key]));
-  if (!hasTokenField) return undefined;
-
-  const promptDetails = asPlainObject(raw.prompt_tokens_details);
-  const completionDetails = asPlainObject(raw.completion_tokens_details);
-
-  const cachedRead =
-    nonNegTokenInt(raw.cache_read_input_tokens) ||
-    nonNegTokenInt(raw.prompt_cache_hit_tokens) ||
-    nonNegTokenInt(promptDetails?.cached_tokens) ||
-    nonNegTokenInt(raw.cachedReadTokens ?? raw.cachedInputTokens);
-  const cachedWrite =
-    nonNegTokenInt(raw.cache_creation_input_tokens) ||
-    nonNegTokenInt(raw.prompt_cache_write_tokens) ||
-    nonNegTokenInt(raw.cachedWriteTokens ?? raw.cacheWriteInputTokens);
-
-  const rawPrompt = nonNegTokenInt(raw.prompt_tokens ?? raw.inputTokens);
-  const rawMiss =
-    typeof raw.prompt_cache_miss_tokens === 'number' &&
-    Number.isFinite(raw.prompt_cache_miss_tokens) &&
-    raw.prompt_cache_miss_tokens >= 0
-      ? Math.round(raw.prompt_cache_miss_tokens)
-      : undefined;
-
-  const inputTokens =
-    rawMiss !== undefined && rawMiss + cachedRead === rawPrompt
-      ? rawMiss
-      : raw.prompt_tokens !== undefined
-        ? Math.max(0, rawPrompt - cachedRead - cachedWrite)
-        : nonNegTokenInt(raw.inputTokens);
-
-  const outputTokens = nonNegTokenInt(raw.completion_tokens ?? raw.outputTokens);
-  const thought =
-    nonNegTokenInt(raw.completion_thinking_tokens) ||
-    nonNegTokenInt(completionDetails?.reasoning_tokens) ||
-    nonNegTokenInt(raw.thoughtTokens ?? raw.reasoningOutputTokens);
-  const reportedTotal = nonNegTokenInt(raw.total_tokens ?? raw.totalTokens);
-  const totalTokens = Math.max(
-    reportedTotal,
-    inputTokens + outputTokens + cachedRead + cachedWrite,
-  );
+  const normalized = normalizeAcpTokenUsage(meta.usage);
+  if (!normalized.usage || normalized.status === 'unavailable') return undefined;
 
   const rawMessageId = meta['codebuddy.ai/messageId'];
   const messageId =
@@ -531,14 +484,9 @@ export function extractAcpUsageUpdateTokenUsage(update: {
 
   return {
     ...(messageId ? { messageId } : {}),
-    usage: {
-      inputTokens,
-      outputTokens,
-      cachedReadTokens: cachedRead,
-      cachedWriteTokens: cachedWrite,
-      ...(thought > 0 ? { thoughtTokens: thought } : {}),
-      totalTokens,
-    },
+    usage: normalized.usage,
+    status: normalized.status,
+    issues: normalized.issues,
   };
 }
 

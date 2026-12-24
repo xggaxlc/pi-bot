@@ -229,6 +229,9 @@ test('extractAcpUsageUpdateTokenUsage 解析 CodeBuddy usage_update._meta.usage'
       thoughtTokens: 39,
       totalTokens: 25959,
     },
+    // A7：提取层带出三态与修复账（判断「这个 agent 的用量为什么是 0」要看它）
+    status: 'complete',
+    issues: [],
   });
   assert.equal(extractAcpUsageUpdateTokenUsage({ _meta: {} }), undefined);
 });
