@@ -12,6 +12,7 @@ import { zhHansSettingsIntegrations } from './settingsIntegrations';
 import { zhHansSettingsTransfer } from './settingsTransfer';
 import { zhHansSettingsProviders } from './settingsProviders';
 import { zhHansSwarm } from './swarm';
+import { zhHansFeishu } from './feishu';
 
 export const zhHansMessages: Record<MessageKey, string> = {
   ...zhHansCommon,
@@ -27,4 +28,5 @@ export const zhHansMessages: Record<MessageKey, string> = {
   ...zhHansSettingsTransfer,
   ...zhHansSettingsProviders,
   ...zhHansSwarm,
+  ...zhHansFeishu,
 };
