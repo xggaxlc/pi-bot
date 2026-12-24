@@ -10,6 +10,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { InitializeResponse, McpServer } from '@agentclientprotocol/sdk/unstable';
+import type { Cursor } from '@earendil-works/pi-durable';
 import type { AuditInput } from '../../../db/audit.js';
 import { effectiveRules, loadSecurityPolicy } from '../../../domain/security.js';
 import type { SecurityOverride } from '../../../contracts/settings.js';
@@ -23,9 +24,12 @@ import { supportsHttpMcp } from '../protocol-options.js';
 import { ctx, log } from './shared.js';
 import type { ActiveDirectConversation } from './types.js';
 
-/** 同一会话里同一份「外部 MCP 没接上」清单只提示一次，别每轮刷屏。 */
+/** 同一会话里最近一次外部 MCP 提示原文；空串表示之后已恢复，没有记录表示进程重启后还没看过。 */
 const droppedNoticeByConversation = new Map<string, string>();
 const MAX_DROPPED_NOTICES = 500;
+const NOTICE_HISTORY_PAGE_SIZE = 200;
+const NOTICE_HISTORY_MAX_PAGES = 5;
+type ExternalMcpNoticeKind = 'network-blocked' | 'dropped';
 
 interface RecordedExternalMcpFingerprint {
   supportsHttp: boolean;
@@ -153,11 +157,65 @@ export async function evictIfExternalMcpDrifted(
   return true;
 }
 
-function droppedSignature(dropped: readonly DroppedExternalMcpServer[]): string {
-  return dropped
-    .map((d) => `${d.name}:${d.reason}`)
-    .sort()
-    .join(',');
+function noticeKindOf(text: string): ExternalMcpNoticeKind | undefined {
+  if (text.startsWith('当前安全策略禁止外部 MCP 原生下发')) return 'network-blocked';
+  if (text.includes('个外部 MCP 服务未接入本次会话：')) return 'dropped';
+  return undefined;
+}
+
+/** Look back through recent transcript pages for the newest same-kind notice (survives process restarts). */
+async function findRecentNoticeText(
+  run: ActiveDirectConversation,
+  kind: ExternalMcpNoticeKind,
+): Promise<string | undefined> {
+  let cursor: Cursor | undefined;
+  for (let page = 0; page < NOTICE_HISTORY_MAX_PAGES; page += 1) {
+    const chunk = await run.conversation.entries(
+      { order: 'descending' },
+      NOTICE_HISTORY_PAGE_SIZE,
+      cursor,
+      ctx,
+    );
+    for (const record of chunk.items) {
+      if (record.kind !== 'app.note') continue;
+      const data = (record.data ?? {}) as { text?: unknown };
+      const text = typeof data.text === 'string' ? data.text : '';
+      if (noticeKindOf(text) === kind) return text;
+    }
+    if (!chunk.next) return undefined;
+    cursor = chunk.next;
+  }
+  return undefined;
+}
+
+async function emitExternalMcpNotice(
+  run: ActiveDirectConversation,
+  conversationId: string,
+  kind: ExternalMcpNoticeKind,
+  text: string,
+): Promise<void> {
+  const stored = droppedNoticeByConversation.get(conversationId);
+  if (stored === text) return;
+  if (stored === undefined) {
+    try {
+      const previous = await findRecentNoticeText(run, kind);
+      if (previous === text) {
+        setBounded(droppedNoticeByConversation, conversationId, text);
+        return;
+      }
+    } catch (error) {
+      log.warn(`reading recent external MCP notices for ${conversationId} failed:`, error);
+    }
+  }
+  try {
+    await run.conversation.submit(
+      { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
+      ctx,
+    );
+    setBounded(droppedNoticeByConversation, conversationId, text);
+  } catch (error) {
+    log.warn(`writing external MCP notice for ${conversationId} failed:`, error);
+  }
 }
 
 /**
@@ -175,44 +233,29 @@ async function noteExternalMcpNotice(
 ): Promise<void> {
   if (input.networkBlocked) {
     if ((input.networkBlockedCount ?? 0) === 0) {
-      droppedNoticeByConversation.delete(conversationId);
+      setBounded(droppedNoticeByConversation, conversationId, '');
       return;
     }
-    const signature = 'network-blocked';
-    if (droppedNoticeByConversation.get(conversationId) === signature) return;
-    setBounded(droppedNoticeByConversation, conversationId, signature);
     const text =
       `当前安全策略禁止外部 MCP 原生下发（network 非 allow），已退回平台代理（共 ${input.networkBlockedCount} 个服务）。` +
       '这些服务仍可通过 platform_mcp_list / platform_mcp_call 使用。';
-    try {
-      await run.conversation.submit(
-        { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
-        ctx,
-      );
-    } catch (error) {
-      log.warn(`writing network-blocked external MCP notice for ${conversationId} failed:`, error);
-    }
+    await emitExternalMcpNotice(run, conversationId, 'network-blocked', text);
     return;
   }
 
   if (input.dropped.length === 0) {
-    droppedNoticeByConversation.delete(conversationId);
+    setBounded(droppedNoticeByConversation, conversationId, '');
     return;
   }
-  const signature = droppedSignature(input.dropped);
-  if (droppedNoticeByConversation.get(conversationId) === signature) return;
-  setBounded(droppedNoticeByConversation, conversationId, signature);
+  const sortedDropped = [...input.dropped].sort((a, b) => {
+    if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+    if (a.reason !== b.reason) return a.reason < b.reason ? -1 : 1;
+    return 0;
+  });
   const text =
-    `${input.dropped.length} 个外部 MCP 服务未接入本次会话：${formatDroppedExternalMcpServers(input.dropped)}。` +
+    `${sortedDropped.length} 个外部 MCP 服务未接入本次会话：${formatDroppedExternalMcpServers(sortedDropped)}。` +
     '这些服务仍可通过 platform_mcp_list / platform_mcp_call 使用。';
-  try {
-    await run.conversation.submit(
-      { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
-      ctx,
-    );
-  } catch (error) {
-    log.warn(`writing dropped external MCP notice for ${conversationId} failed:`, error);
-  }
+  await emitExternalMcpNotice(run, conversationId, 'dropped', text);
 }
 
 /** 返回 `resolveMcpServers` 回调：`[...外部服务器（按名字排序）, 桥接服务器]`。 */
