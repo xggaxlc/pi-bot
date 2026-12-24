@@ -41,7 +41,7 @@ import type { ThreadService } from './threads.js';
 const log = createLogger('uploads');
 const ctx: Context = BACKGROUND_CONTEXT;
 
-/** `send_file` 的单轮配额扫描：新到旧翻页，遇到本轮开头的用户输入就停（见 `currentRoundUsage`）。 */
+/** `send_file` 的单轮配额扫描：新到旧翻页，遇到本轮开头的输入就停（原生看 model 用户消息，ACP 看输入类 kind；见 `roundUsage`）。 */
 const SEND_FILE_ROUND_SCAN_PAGE = 100;
 const SEND_FILE_ROUND_SCAN_PAGES = 5;
 
@@ -523,8 +523,9 @@ export class UploadsService {
 
   /**
    * How much this round has already delivered: walk newest → oldest until the entry that started the round (a
-   * model-facing user message) and count the `app.bot-file` entries in between. Paging is capped, so a long
-   * conversation without a single user message cannot make this scan unbounded.
+   * model-facing user message, or in an ACP direct chat an input entry carrying no model — see `roundUsage`)
+   * and count the `app.bot-file` entries in between. Paging is capped, so a long conversation without a single
+   * input cannot make this scan unbounded.
    */
   private async currentRoundUsage(conversation: Conversation): Promise<RoundUsage> {
     const usage: RoundUsage = { count: 0, bytes: 0 };
