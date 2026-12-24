@@ -103,6 +103,7 @@ test/external-content.test.ts
 test/external-mcp-oauth.test.ts
 test/external-mcp.test.ts
 test/fallback-model.test.ts
+test/feishu-routes.test.ts
 test/fit-images.test.ts
 test/followup-timer.test.ts
 test/git-executable.test.ts

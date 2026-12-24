@@ -47,6 +47,8 @@ export interface RetentionDeps {
   deleteWebhookSecretsForBot?(botId: string): void;
   /** Feishu binding, candidates and messages of a deleted bot. */
   deleteFeishuForBot?(botId: string): void;
+  /** The same, for a bot whose time in the trash is over; the implementation leaves a bot that exists again alone. */
+  deleteFeishuForExpiredBot?(botId: string): void;
   deleteBackgroundJobsForBot?(botId: string, createdBefore?: number): Promise<number>;
   pruneBackgroundJobs?(): number;
   /** Finished Feishu messages after 30 days, and expired bind candidates. */
@@ -169,6 +171,7 @@ export class RetentionService {
           result.failures.push(`${entry.dirname}: ${purge.runtime.deferred.length} 个会话还有轮次在跑`);
           continue;
         }
+        this.deps.deleteFeishuForExpiredBot?.(entry.botId);
         result.purged += 1;
       } catch (error) {
         result.ok = false;

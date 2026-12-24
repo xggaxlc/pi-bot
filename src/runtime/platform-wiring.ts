@@ -47,6 +47,8 @@ import {
   type UsagePost,
 } from './usage-post.js';
 import { WebhookInboxService } from './webhooks.js';
+import { FeishuLink } from './feishu/link.js';
+import { FeishuRegistrations } from './feishu/registration.js';
 import { FeishuService, isFeishuRequestId } from './feishu/service.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
@@ -143,6 +145,8 @@ export interface PlatformCollaborators {
   readonly browserExt: BrowserExtRelay;
   readonly webhooks: WebhookInboxService;
   readonly feishu: FeishuService;
+  readonly feishuLink: FeishuLink;
+  readonly feishuRegistrations: FeishuRegistrations;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
   readonly scheduler: SchedulerService;
@@ -481,6 +485,12 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     isRecovering: (conversationId) => conversations.isRecovering(conversationId),
     resetThread: (conversationId) => host.resetThread(conversationId),
   });
+  const feishuLink = new FeishuLink({ db: host.db.db, store: host.store, service: feishu });
+  const feishuRegistrations = new FeishuRegistrations({
+    db: host.db.db,
+    link: feishuLink,
+    botExists: (botId) => host.store.getBot(botId) !== undefined,
+  });
   collab = new CollabService({
     db: host.db,
     store: host.store,
@@ -689,7 +699,11 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
-    deleteFeishuForBot: (botId) => feishu.forgetBot(botId),
+    deleteFeishuForBot: (botId) => feishuLink.forgetBot(botId),
+    // A bot of the same id that was restored or created again owns the binding now.
+    deleteFeishuForExpiredBot: (botId) => {
+      if (!host.store.getBot(botId)) feishuLink.forgetBot(botId);
+    },
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     pruneFeishu: () => feishu.prune(),
@@ -716,6 +730,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     browserExt,
     webhooks,
     feishu,
+    feishuLink,
+    feishuRegistrations,
     collab,
     memoryService,
     scheduler,

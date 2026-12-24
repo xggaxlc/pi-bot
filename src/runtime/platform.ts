@@ -77,6 +77,8 @@ import type { ThreadService } from './threads.js';
 import type { UploadsRetentionResult, UploadsService } from './uploads-service.js';
 import type { UsagePost } from './usage-post.js';
 import type { WebhookInboxService } from './webhooks.js';
+import type { FeishuLink } from './feishu/link.js';
+import type { FeishuRegistrations } from './feishu/registration.js';
 import type { FeishuService } from './feishu/service.js';
 import type { WorkService } from './work.js';
 import type { WorkDecisions } from './work-decisions.js';
@@ -129,6 +131,8 @@ export class Platform {
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
   readonly feishu: FeishuService;
+  readonly feishuLink: FeishuLink;
+  readonly feishuRegistrations: FeishuRegistrations;
   readonly followUps: FollowUpService;
   readonly swarms: SwarmService;
   readonly backgroundJobs: BackgroundJobService;
@@ -269,6 +273,8 @@ export class Platform {
     this.browserExt = c.browserExt;
     this.webhooks = c.webhooks;
     this.feishu = c.feishu;
+    this.feishuLink = c.feishuLink;
+    this.feishuRegistrations = c.feishuRegistrations;
     this.collab = c.collab;
     this.memoryService = c.memoryService;
     this.scheduler = c.scheduler;
@@ -293,6 +299,8 @@ export class Platform {
   // -------------------------------------------------------------- global events & settings
   markGlobal(what: GlobalChange): void {
     this.globalRevision += 1;
+    // A bot in the trash keeps its Feishu binding but must not stay connected; a restored one connects again.
+    if (what === 'bots') this.feishuLink?.reconcile();
     this.events.publish({ type: 'global', data: { what, revision: this.globalRevision } });
   }
   saveGlobalSettings(values: Record<string, unknown>): void { writeGlobalSettings(values); refreshBrowserExtToolsIfStale({ extensions: this.extensions, registry: this.registry, services: this.services }); this.markGlobal('settings'); }

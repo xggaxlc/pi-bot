@@ -225,6 +225,14 @@ export function suspendFeishuBinding(db: DatabaseSync, botId: string, chatId: st
   );
 }
 
+/** The bot is back in the bound group (the caller checked it): same owner, group and epoch as before. */
+export function resumeFeishuBinding(db: DatabaseSync, botId: string, now: number): void {
+  cachedPrepare(
+    db,
+    "UPDATE feishu_bindings SET status = 'active', last_error = '', updated_at = ? WHERE bot_id = ? AND status = 'suspended'",
+  ).run(now, botId);
+}
+
 /** The owner renamed themselves in Feishu: display only, the role keeps following the open_id. */
 export function updateFeishuOwnerName(db: DatabaseSync, botId: string, ownerOpenId: string, name: string): void {
   cachedPrepare(
