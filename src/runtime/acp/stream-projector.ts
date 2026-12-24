@@ -224,6 +224,10 @@ export class AcpStreamProjector {
       run.contextWindow = ev.size;
       this.recordUsage(conversationId, ev.used, ev.size);
       this.scheduleEmit(conversationId, run);
+    } else if (ev.type === 'notice') {
+      // 未知/未消费的 session/update 变体：只用于排障留痕（日志 + 事件），不进 live view、不渲染。
+      // 这里显式吃掉：新事件类型永远不会意外落到下面的 tool_call 分支上。
+      return;
     } else if (ev.type === 'tool_call') {
       if (hooks?.shouldSkipToolEvent?.(ev.callId)) return;
       onFirstChunk?.();

@@ -33,6 +33,7 @@ import {
   type AcpTimeoutPartialProgress,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
+import { redactBase64InString, sanitizeRawOutputValue } from '../output-sanitize.js';
 import {
   createTurnTimeoutWatchdog,
   formatTimeoutDuration,
@@ -48,6 +49,143 @@ import type {
   AcpTokenUsageSource,
   AcpTurnTokenUsage,
 } from './types.js';
+
+/**
+ * `session/update` 变体里本层会消费的那几个；其余一律走 `noteUnconsumedUpdate` 留痕（A3）。
+ * 这份清单镜像 SDK 的 `SessionUpdate` 联合（`@agentclientprotocol/sdk` v1 unstable bindings）：
+ * 在清单里 = 「v1 已知但本产品还没渲染」，不在 = 「完全未知，可能是协议漂移」。协议升级时在这里补新类型。
+ */
+const KNOWN_SESSION_UPDATE_VARIANTS = new Set([
+  'user_message_chunk',
+  'agent_message_chunk',
+  'agent_thought_chunk',
+  'tool_call',
+  'tool_call_update',
+  'plan',
+  'plan_update',
+  'plan_removed',
+  'available_commands_update',
+  'current_mode_update',
+  'config_option_update',
+  'session_info_update',
+  'usage_update',
+  'notice',
+  'compaction_update',
+  'compaction_summary_chunk',
+  'prompt_suggestions_update',
+  'cursor_update',
+  'subagent_update',
+  'session_message',
+  'session_message_chunk',
+]);
+
+const UNCONSUMED_SUMMARY_MAX_CHARS = 400;
+
+/** 等一个可能在途的动作（cancel 入队/发出）完成：超时返回 false，绝不死等。 */
+export async function waitForOrTimeout(pending: Promise<void>, timeoutMs: number): Promise<boolean> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([pending.then(() => true), timedOut]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** 按变体统计的未消费更新（一个轮次一份）。 */
+export type UnconsumedUpdateTally = Map<string, { kind: 'known' | 'unknown'; count: number }>;
+
+/** 本层不消费的 `session/update` 变体分类：在 v1 清单里 = known，不在 = unknown（可能是协议漂移）。 */
+export function classifySessionUpdateVariant(variant: string): 'known' | 'unknown' {
+  return KNOWN_SESSION_UPDATE_VARIANTS.has(variant) ? 'known' : 'unknown';
+}
+
+/** 未消费变体的摘要：先递归脱敏（图片 data / base64 折叠），再截断，避免把整段原始负载写进日志。 */
+export function summarizeUnconsumedUpdate(update: unknown): string {
+  let text: string;
+  try {
+    const sanitized = sanitizeRawOutputValue(update);
+    text = JSON.stringify(sanitized.value) ?? String(sanitized.value);
+  } catch {
+    text = String(update);
+  }
+  const redacted = redactBase64InString(text);
+  return redacted.length > UNCONSUMED_SUMMARY_MAX_CHARS
+    ? `${redacted.slice(0, UNCONSUMED_SUMMARY_MAX_CHARS)}…(共 ${redacted.length} 字符)`
+    : redacted;
+}
+
+/**
+ * A14：cancel 只发一次，且必须等 `session/prompt` 真正入队后才发（abort 早于入队时 cancel 会被 agent 忽略）。
+ * `trigger` 同步去重、内部异步等待——abort 路径永远不 await 它，所以卡不住；
+ * `settled()` 给“驱逐进程前先把 cancel 发出去”用。
+ */
+export interface CancelDispatcher {
+  trigger: () => void;
+  /** 等已在途的 cancel 发完；从未触发则立即完成。 */
+  settled: () => Promise<void>;
+}
+
+export function createCancelDispatcher(opts: {
+  waitForPromptDispatch: () => Promise<boolean>;
+  onLateDispatch: () => void;
+  notify: () => Promise<unknown>;
+}): CancelDispatcher {
+  /** abort 信号 + watchdog 超时双触发时只发一次 cancel。 */
+  let inFlight: Promise<void> | undefined;
+  return {
+    trigger: () => {
+      if (inFlight) return;
+      inFlight = (async () => {
+        const dispatched = await opts.waitForPromptDispatch();
+        if (!dispatched) opts.onLateDispatch();
+        try {
+          await opts.notify();
+        } catch {
+          // ignore cancel notify errors
+        }
+      })();
+    },
+    settled: () => inFlight ?? Promise.resolve(),
+  };
+}
+
+/**
+ * A3：记一笔未消费的 `session/update` 变体。每种变体只详打一次日志、只投递一次 notice，其余只计数。
+ * 返回 true = 本轮第一次见到该变体（测试靠它断言去重）。
+ */
+export function noteUnconsumedSessionUpdate(
+  tally: UnconsumedUpdateTally,
+  agentId: string,
+  update: unknown,
+  emit: (notice: { type: 'notice'; variant: string; kind: 'known' | 'unknown'; summary: string }) => void,
+): boolean {
+  const rawVariant = (update as { sessionUpdate?: unknown } | null | undefined)?.sessionUpdate;
+  const variant = typeof rawVariant === 'string' && rawVariant ? rawVariant : '(missing sessionUpdate)';
+  const seen = tally.get(variant);
+  if (seen) {
+    seen.count += 1;
+    return false;
+  }
+  const kind = classifySessionUpdateVariant(variant);
+  tally.set(variant, { kind, count: 1 });
+  const summary = summarizeUnconsumedUpdate(update);
+  if (kind === 'known') {
+    log.info(
+      `ACP agent "${agentId}" sent an unconsumed session/update variant "${variant}" (known v1 type, not rendered yet): ${summary}`,
+    );
+  } else {
+    log.warn(
+      `ACP agent "${agentId}" sent an unknown session/update variant "${variant}" (not in the v1 session/update list): ${summary}`,
+    );
+  }
+  emit({ type: 'notice', variant, kind, summary });
+  return true;
+}
 
 function nonNegInt(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
@@ -550,6 +688,11 @@ export async function executePromptTurn(
     let lastUsage: { used: number; size: number } | undefined;
     const streamUsageByMessage = new Map<string, AcpTurnTokenUsage>();
     let streamUsageSeq = 0;
+    /**
+     * A3：本层不消费的 `session/update` 变体。每种变体只详打一次日志 / 只投递一次 notice，其余只计数：
+     * 未知变体不再静默丢弃，又不会把一轮长流刷成日志垃圾。
+     */
+    const unconsumedUpdates: UnconsumedUpdateTally = new Map();
 
     const { effectiveIdleTimeoutMs, maxWallClockMs } = resolveTurnWatchdogBounds({
       promptIdleTimeoutMs: this.promptIdleTimeoutMs, inputIdleTimeoutMs: input.idleTimeoutMs, timeoutSec,
@@ -655,28 +798,45 @@ export async function executePromptTurn(
           entry.appliedThinkingLevel = parsed.currentThinkingLevel;
         }
         this.statusCache.syncFromSession(entry.agentId, entry.init, parsed, undefined, undefined, entry.customPath);
-      }
-    };
-
-    const cancelHandler = async () => {
-      try {
-        await entry.connection.agent.notify(AGENT_METHODS.session_cancel, {
-          sessionId: entry.sessionId,
+      } else {
+        // A3：收口——所有未处理变体（plan / current_mode_update / available_commands_update / 未来新增）
+        // 以前在这里静默丢弃，出问题时什么都查不到。现在按变体去重留痕 + 投递 notice。
+        noteUnconsumedSessionUpdate(unconsumedUpdates, entry.agentId, update, (notice) => {
+          input.onUpdate?.(notice);
         });
-      } catch {
-        // ignore cancel notify errors
       }
     };
 
-    const onExternalAbort = () => {
-      void cancelHandler();
-    };
-    const onTimeoutAbort = () => {
-      void cancelHandler();
-    };
+    // A14：`session/cancel` 必须在 `session/prompt` 真正入队后才发。SDK 的写队列是 FIFO，所以「`agent.request()`
+    // 已返回」就足以保证 prompt 先于 cancel 写到 agent；abort 早于该时刻时 cancel 会被 agent 忽略，于是
+    // 「停止」看起来没生效、轮次继续跑。abort 路径不 await 这里，所以永远卡不住。
+    const CANCEL_DISPATCH_WAIT_MS = 5_000;
+    /** 驱逐前给在途 cancel 的落地时间上限：卡在关连接前面但不拖慢错误返回。 */
+    const CANCEL_SETTLE_WAIT_MS = 1_000;
+    let markPromptDispatched!: () => void;
+    const promptDispatched = new Promise<void>((resolve) => {
+      markPromptDispatched = resolve;
+    });
+    const cancelDispatcher = createCancelDispatcher({
+      waitForPromptDispatch: () => waitForOrTimeout(promptDispatched, CANCEL_DISPATCH_WAIT_MS),
+      onLateDispatch: () => {
+        log.warn(
+          `ACP agent "${entry.agentId}" cancel sent before session/prompt was dispatched (waited ${CANCEL_DISPATCH_WAIT_MS}ms)`,
+        );
+      },
+      notify: () =>
+        entry.connection.agent.notify(AGENT_METHODS.session_cancel, {
+          sessionId: entry.sessionId,
+        }),
+    });
+    const onAbort = (): void => cancelDispatcher.trigger();
 
-    input.signal?.addEventListener('abort', onExternalAbort, { once: true });
-    watchdog.signal.addEventListener('abort', onTimeoutAbort, { once: true });
+    input.signal?.addEventListener('abort', onAbort, { once: true });
+    watchdog.signal.addEventListener('abort', onAbort, { once: true });
+    // 信号在注册前就已经 abort（例如排在同会话上一轮后面时被停止）：`addEventListener` 不会再触发，
+    // 这里补一次，否则整个轮次一条 cancel 都不会发。
+    if (input.signal?.aborted) onAbort();
+    if (watchdog.signal.aborted) onAbort();
 
     const combinedSignal = input.signal
       ? AbortSignal.any([input.signal, watchdog.signal])
@@ -701,7 +861,7 @@ export async function executePromptTurn(
 
       input.onActivity?.();
       entry.activeTurnInFlight = true;
-      const response = await entry.connection.agent.request(
+      const promptPromise = entry.connection.agent.request(
         AGENT_METHODS.session_prompt,
         {
           sessionId: entry.sessionId,
@@ -709,6 +869,9 @@ export async function executePromptTurn(
         },
         { cancellationSignal: combinedSignal, stopWaitingOnCancel: true },
       );
+      // 请求已进入 SDK 写队列（FIFO）：此后发出的 session/cancel 一定排在它后面。
+      markPromptDispatched();
+      const response = await promptPromise;
 
       this.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
@@ -735,6 +898,9 @@ export async function executePromptTurn(
         ...(tokenUsageSource ? { tokenUsageSource } : {}),
       };
     } catch (error) {
+      // A14：先让在途的 cancel 真正写到 agent，再驱逐（关连接/杀进程）。否则 abort 刚触发就关连接，
+      // `session/cancel` 还没出写队列就被丢掉，agent 会继续把这一轮跑完——“停止”看上去没生效。
+      await waitForOrTimeout(cancelDispatcher.settled(), CANCEL_SETTLE_WAIT_MS);
       await this.pool.evictWarmSession(entry.key);
       const partialOf = (reason: 'wall_clock' | 'idle' | 'cancelled' | 'auth_required' | 'runtime') => ({
         sessionId: entry.sessionId,
@@ -767,8 +933,10 @@ export async function executePromptTurn(
     } finally {
       watchdog.dispose();
       unbindActivity?.();
-      input.signal?.removeEventListener('abort', onExternalAbort);
-      watchdog.signal.removeEventListener('abort', onTimeoutAbort);
+      // 轮次已经收尾：放行任何还在等 prompt 入队的 cancel，不让它们等兜底超时。
+      markPromptDispatched();
+      input.signal?.removeEventListener('abort', onAbort);
+      watchdog.signal.removeEventListener('abort', onAbort);
       entry.activeTurnInFlight = false;
       entry.activeListener = undefined;
       entry.activeActivity = undefined;
