@@ -1,6 +1,6 @@
 /**
  * 库行的保留与清理：删 Bot 的会话级联（R-17 / D204）、回收站过期清库、终态工单 / 分身的回收站（P-e / D176），
- * 以及每次启动跑一遍的 `applyRetention()`（D43）。
+ * 以及每次启动跑一遍的 `applyRetention()`（D43：audit / approvals 等，回忆索引 chunks 不再裁剪）。
  *
  * 从 `platform.ts` 原样搬出（方法体一行不改，接收者从 `this.*` 换成 `this.deps.*`）。`Platform` 上的同名公开
  * 方法是一行转发，`MaintenanceService` / 路由 / 测试的入口不变。uploads 那一份保留在 `uploads-service.ts`，
@@ -287,16 +287,16 @@ export class RetentionService {
   }
 
   /**
-   * Retention (D43). Three tables grow without bound and none of them is a source of truth: `memory.db`'s
-   * `chunks` (a derived search index — rebuildable from the transcript), `bot.db`'s `audit` (a log) and its
-   * answered `approvals` (history). Trim them once per start.
+   * Retention (D43). `bot.db`'s `audit` (a log) and its answered `approvals` (history) grow without bound and
+   * are not the source of anything; trim them once per start. `memory.db`'s `chunks` recall index is **not**
+   * pruned here: every conversation's full history stays searchable (the old per-conversation 2000-chunk cap
+   * was removed, and `reindexThreads` backfills what it had trimmed).
    *
    * Each step is isolated: a failing prune only warns and never aborts the start, and one bad table does not
    * skip the others. `runtime.db` is deliberately absent — it belongs to the harness, which has no GC contract.
    */
   async applyRetention(): Promise<{
     ok: boolean;
-    chunks: number;
     audit: number;
     approvals: number;
     /** P-e：这一轮搬进回收站的工单 / 分身行数（`retention-trash.ts`）。 */
@@ -309,7 +309,6 @@ export class RetentionService {
   }> {
     const result = {
       ok: true,
-      chunks: 0,
       audit: 0,
       approvals: 0,
       workItemsTrashed: 0,
@@ -327,12 +326,6 @@ export class RetentionService {
         log.warn(`retention: pruning ${label} failed`, error);
       }
     };
-    let conversations = 0;
-    step('chunks', () => {
-      const pruned = this.deps.memoryDb.pruneChunks();
-      result.chunks = pruned.removed;
-      conversations = pruned.conversations;
-    });
     step('audit', () => {
       result.audit = this.deps.db.pruneAudit();
     });
@@ -363,10 +356,10 @@ export class RetentionService {
       result.ok = false;
       result.failures.push(...uploads.failures);
     }
-    if (result.chunks || result.audit || result.approvals || scheduleRuns || bgJobs) {
+    if (result.audit || result.approvals || scheduleRuns || bgJobs) {
       log.info(
-        `retention: pruned ${result.chunks} chunk(s) across ${conversations} conversation(s), ` +
-          `${result.audit} audit row(s), ${result.approvals} approval(s), ${scheduleRuns} scheduled run(s), ${bgJobs} background job(s)`,
+        `retention: pruned ${result.audit} audit row(s), ${result.approvals} approval(s), ` +
+          `${scheduleRuns} scheduled run(s), ${bgJobs} background job(s)`,
       );
     }
     return result;

@@ -66,7 +66,9 @@ export interface ConversationServiceInternal {
         recallSeedHead(conversationId: string): number | undefined;
         setRecallSeedHead(conversationId: string, entryId: number): void;
       },
-  ): Promise<'scanned' | 'skipped'>;
+  ): Promise<'scanned' | 'skipped' | 'more'>;
+
+  oldestEntryId(conversationId: string): Promise<number | undefined>;
 
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
 

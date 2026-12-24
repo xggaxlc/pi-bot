@@ -110,6 +110,10 @@ const REINDEX_SKIP_YIELD_COUNT = 16;
 const REINDEX_SKIP_BUDGET_MS = 15;
 const REINDEX_QUEUE_DRAIN_TIMEOUT_MS = 5_000;
 const REINDEX_QUEUE_DRAIN_POLL_MS = 20;
+/** How long a catch-up conversation waits for `memoryIndexQueue` to empty before deferring to the next boot. */
+const REINDEX_QUEUE_EMPTY_TIMEOUT_MS = 30_000;
+/** Per-thread `'more'` rounds per boot: each round either queues up to the budget or advances the watermark. */
+const REINDEX_MAX_CATCHUP_ROUNDS_PER_THREAD = 1_000;
 
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
@@ -452,6 +456,71 @@ export class Platform {
     }
   }
 
+  /**
+   * One-time backfill for history the retired per-conversation 2000-chunk cap (and the old newest-page-only first
+   * seed) left out of the recall index. A conversation whose chunks start **after** its oldest entry (or that has a
+   * watermark but no chunks at all) gets its watermark dropped so the seeding loop re-reads it from the oldest
+   * page; conversations whose index already starts at the first entry keep their watermark and are not rescanned.
+   * Gated once per database by `recallBackfillDone()`, resumable (an interrupted pass only repeats the checks, an
+   * interrupted seed resumes from the per-page watermark) and never fatal.
+   */
+  private async resetPrunedRecallWatermarks(
+    threads: readonly { conversationId: string }[],
+  ): Promise<{ ok: boolean; reset: number } | undefined> {
+    let reset = 0;
+    let failed = false;
+    let checkedSinceYield = 0;
+    let sliceStart = performance.now();
+    for (let i = 0; i < threads.length; i += 1) {
+      if (this.stopping) return undefined;
+      const conversationId = threads[i]!.conversationId;
+      try {
+        if (this.memoryDb.recallSeedHead(conversationId) !== undefined) {
+          const oldest = await this.conversations.oldestEntryId(conversationId);
+          if (oldest !== undefined) {
+            const indexed = this.memoryDb.minIndexedEntryId(conversationId);
+            if (indexed === undefined || indexed > oldest) {
+              this.memoryDb.resetRecallSeedHead(conversationId);
+              reset += 1;
+            }
+          }
+        }
+      } catch (error) {
+        failed = true;
+        log.warn(`recall backfill check failed for ${conversationId}`, error);
+      }
+      checkedSinceYield += 1;
+      if (checkedSinceYield >= REINDEX_SKIP_YIELD_COUNT || performance.now() - sliceStart >= REINDEX_SKIP_BUDGET_MS) {
+        if (!(await this.waitForReindexSlot(0))) return undefined;
+        checkedSinceYield = 0;
+        sliceStart = performance.now();
+      }
+    }
+    return { ok: !failed, reset };
+  }
+
+  /** Wait until `memoryIndexQueue` is empty; `false` when stopping or the timeout bites. */
+  private async waitForIndexQueueEmpty(): Promise<boolean> {
+    const started = Date.now();
+    while (
+      !this.stopping &&
+      this.live.indexQueueStats().pending > 0 &&
+      Date.now() - started < REINDEX_QUEUE_EMPTY_TIMEOUT_MS
+    ) {
+      if (!(await this.waitForReindexSlot(REINDEX_QUEUE_DRAIN_POLL_MS))) return false;
+    }
+    if (this.stopping) return false;
+    const pending = this.live.indexQueueStats().pending;
+    if (pending > 0) {
+      log.warn(
+        `recall backfill paused: index queue still holds ${pending} chunk(s) after ${REINDEX_QUEUE_EMPTY_TIMEOUT_MS}ms; ` +
+          'remaining history resumes from its watermark on the next boot',
+      );
+      return false;
+    }
+    return true;
+  }
+
   private async reindexThreads(): Promise<void> {
     try {
       this.conversations.startCommitObserver();
@@ -461,12 +530,31 @@ export class Platform {
       }
       // Yield via macrotask before scanning threads so httpServer.listen() and /health are never starved.
       if (!(await this.waitForReindexSlot(REINDEX_INITIAL_DELAY_MS))) return;
+      if (!this.memoryDb.recallBackfillDone()) {
+        const backfill = await this.resetPrunedRecallWatermarks(threads);
+        if (backfill === undefined) return;
+        if (backfill.reset > 0) {
+          log.info(`recall backfill: reset watermark for ${backfill.reset} conversation(s) to re-index full history`);
+        }
+        if (backfill.ok) this.memoryDb.markRecallBackfillDone();
+      }
       let scanned = 0;
       let skipped = 0;
       let skippedSinceYield = 0;
       let sliceStart = performance.now();
       for (let i = 0; i < threads.length && !this.stopping; i += 1) {
-        const outcome = await this.conversations.seedThreadIndex(threads[i]!.conversationId, this.memoryDb);
+        const conversationId = threads[i]!.conversationId;
+        let outcome = await this.conversations.seedThreadIndex(conversationId, this.memoryDb);
+        // A backlog longer than one call resumes from the watermark: drain the queue to empty (un-flushed
+        // entries must not be re-queued) and yield before calling again. The round cap only guards against a
+        // pathological loop; anything left over resumes from the watermark on the next boot.
+        for (let round = 0; outcome === 'more' && !this.stopping; round += 1) {
+          if (round >= REINDEX_MAX_CATCHUP_ROUNDS_PER_THREAD) break;
+          if (!(await this.waitForIndexQueueEmpty())) return;
+          if (!(await this.waitForReindexSlot(0))) return;
+          outcome = await this.conversations.seedThreadIndex(conversationId, this.memoryDb);
+        }
+        if (this.stopping) return;
         if (outcome === 'scanned') scanned += 1;
         else skipped += 1;
         if (i + 1 >= threads.length) break;
