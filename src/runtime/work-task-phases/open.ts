@@ -1,4 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
+import type { EntryId } from '@earendil-works/pi-durable';
+import { readSessionTailEntryId } from '../session-probe.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { workKindPolicy } from '../work-kind.js';
 import {
@@ -134,6 +136,7 @@ async function commitSubagentRunning(
   workId: string,
   sessionConversationId: string,
   startedAt: number,
+  afterEntryId?: EntryId,
 ): Promise<void> {
   requireRunning(
     deps.apply({
@@ -149,6 +152,7 @@ async function commitSubagentRunning(
   );
   deps.ensureSubagentRunning?.(workId, runtime.taskId, sessionConversationId);
   const checkpoint: RunCheckpoint = { phase: 'run', sessionConversationId, startedAt };
+  if (afterEntryId !== undefined) checkpoint.afterEntryId = afterEntryId;
   await runtime.commit(() => ({ status: 'running' as const, checkpoint }), ctx);
 }
 
@@ -179,7 +183,8 @@ async function openSubagent(
         ...(input.clearThinkingLevel ? { clearThinkingLevel: true } : {}),
       });
     }
-    await commitSubagentRunning(deps, runtime, ctx, workId, reused, now());
+    const afterEntryId = await readSessionTailEntryId(sessionProbeOf(deps).conversationById, reused, ctx);
+    await commitSubagentRunning(deps, runtime, ctx, workId, reused, now(), afterEntryId);
     return;
   }
 

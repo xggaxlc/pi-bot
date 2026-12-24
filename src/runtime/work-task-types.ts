@@ -106,6 +106,10 @@ export type WorkTaskCheckpoint =
       dmConversationId?: string;
       startedAt: number;
       afterEntryId?: EntryId;
+      /** 本轮是否已因空收尾（无正文且无工具调用）自动续过一次（持久化在 checkpoint，重启不重复续）。 */
+      emptyAutoContinued?: boolean;
+      /** 自动续跑轮提交前的最后一条 entry，用于隔开续跑前后的答复判定。 */
+      emptyContinueAfterEntryId?: EntryId;
     } & WorkSettleCarry)
   | ({
       phase: 'drain';
@@ -113,6 +117,8 @@ export type WorkTaskCheckpoint =
       dmConversationId?: string;
       startedAt: number;
       afterEntryId?: EntryId;
+      emptyAutoContinued?: boolean;
+      emptyContinueAfterEntryId?: EntryId;
     } & WorkSettleCarry)
   | ({
       phase: 'report';
@@ -121,6 +127,8 @@ export type WorkTaskCheckpoint =
       status: WorkTerminalStatus;
       result: string;
       error: string;
+      /** 空收尾失败时另附的本轮进度文本（非最终结论；`result` 保持空串）。 */
+      progressText?: string;
       /** D220：定时运行调过 `routine_complete` 才有（`result` 已经是它的 `summary`）。 */
       notify?: boolean;
     } & WorkSettleCarry);
@@ -148,6 +156,8 @@ export interface WorkDelivery {
   status: WorkTerminalStatus;
   result: string;
   error: string;
+  /** 空收尾失败时另附的本轮进度文本（非最终结论；`result` 保持空串）。 */
+  progressText?: string;
   /** D220：定时运行的 `routine_complete.notify`。没调收尾工具 / 别的 kind 缺席。 */
   notify?: boolean;
   /** 工单：回执的收件人（派单方）与它的会话。 */
