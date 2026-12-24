@@ -40,7 +40,15 @@ export type MemoryOp =
   | { action: 'add'; content: string }
   | { action: 'replace'; oldText: string; content: string }
   | { action: 'remove'; oldText: string }
-  | { action: 'view' };
+  | { action: 'view' }
+  /** 看最近的写入账本（`memory_events`）：谁写的、什么时候、改了哪一条。只读，不改文件。 */
+  | { action: 'history'; limit?: number }
+  /**
+   * 撤销账本里的**一条**变更。`undo` 自己也会被记成一条新事件（`op: 'undo'`），所以可重复审计；
+   * 只能撤 `isUndoableMemoryOp` 允许的 op（写入类），`search` 这类只读审计行故意不可撤销。
+   * 作用域不看调用方传的 `scope`，看被撤销那条事件自己的 scope/owner —— 撤销的对象是既成事实。
+   */
+  | { action: 'undo'; eventId: number };
 
 export interface MemoryActor {
   botId: string;

@@ -1,0 +1,38 @@
+import type { MemoryActor, MemoryEvent, MemoryOp, MemoryResult, MemoryScope } from '../contracts/memory.js';
+import type { BotConfig } from '../domain/types.js';
+import { renderMemoryHistory } from './events-render.js';
+
+/**
+ * `apply` 的两个「不写条目」分支：`history`（只看账本）与 `undo`（撤销一条既有变更）。
+ *
+ * 单开一个文件是因为 `store.ts` 卡在 800 行棘轮上：账本渲染、撤销早拒各自独立（`events-render.ts` /
+ * `undo-guard.ts`），这里只剩调度。
+ *
+ * 为什么不在这里自己发「记忆变了」的通知：`withWriteNotice` 只在**真的动过记忆文件**时才发布
+ * （`markLanded` 由 `writeMemoryFile` / `removeMemoryFile` 记账）。`history` 一个字节都不改，自然不发；
+ * `undo` 走的是 `store.undo` 自己那层（它按**被撤销事件**的 scope/owner 包），且在 `store.undo` 里已经拒绝
+ * 了跨作用域调用，所以外层这层 scope 与内层一致，不会多发一条。
+ */
+export interface MemoryLedgerStore {
+  read(scope: MemoryScope, bot: BotConfig): MemoryResult['view'];
+  history(scope: MemoryScope, bot: BotConfig, limit?: number): MemoryEvent[];
+  undo(eventId: number, actor: MemoryActor, expectScope?: MemoryScope): { ok: boolean; message: string };
+}
+
+/** `op` 只收 `history` / `undo`：其它分支是真正的写入，留在 `store.applyInner`。 */
+export function applyLedgerOp(
+  store: MemoryLedgerStore,
+  op: Extract<MemoryOp, { action: 'history' } | { action: 'undo' }>,
+  scope: MemoryScope,
+  bot: BotConfig,
+  actor: MemoryActor,
+): MemoryResult {
+  if (op.action === 'history') {
+    // 默认 30 条（`history` 自己的默认）；显式传 `limit` 时按调用方的数走。
+    const events = op.limit === undefined ? store.history(scope, bot) : store.history(scope, bot, op.limit);
+    return { ok: true, message: renderMemoryHistory(events), view: store.read(scope, bot) };
+  }
+  // 带上调用方的 scope：撤销别的作用域要先按那个作用域过审批（见 `store.undo`）。
+  const undone = store.undo(op.eventId, actor, scope);
+  return { ok: undone.ok, message: undone.message, view: store.read(scope, bot) };
+}

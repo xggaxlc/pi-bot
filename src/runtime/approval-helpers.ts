@@ -1,9 +1,12 @@
+import os from 'node:os';
 import path from 'node:path';
 import { PATHS } from '../config.js';
 import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
 import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/path-normalize.js';
+import type { Capability } from '../domain/security.js';
+import { extractShellPathCandidates } from '../domain/shell-secrets-scan.js';
 import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
@@ -232,6 +235,76 @@ export function formatApprovalResumePrompt(batch: ApprovalRequest[]): string {
  * 判定统一走 `domain/path-normalize.ts`（`realpathSync.native` 展开 8.3 短名 + 大小写归一 + `path.relative`），
  * 所以长名、短名、大写、正斜杠、长路径前缀指向的同一个文件收敛到同一个答案。导出供测试直接验证（审查 T2）。
  */
+/** 进「隔离凭据目录」硬规则的文件读 / 写 / shell 工具集合。`remote` 会话不按本机判，先在调用方筛掉。 */
+export const FS_READ_TOOLS: ReadonlySet<string> = new Set(['read', 'list_dir', 'grep', 'glob']);
+export const FS_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit']);
+export const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'powershell', 'secret_bash']);
+
+/** 命中凭据目录之后要返回的 deny（能力 + 模型看到的那句话）。 */
+export interface SecretsRefusal {
+  capability: Capability;
+  refused: string;
+}
+
+/**
+ * 一条硬规则、两份候选源：文件工具看 `path` 参数，shell 工具看命令行。命中就返回 deny 的形状。
+ *
+ * 为什么 shell 也要算进来：`bash` 一直在硬规则之外 —— 策略 `allow`（含全局 `open`、后台 `auto_allow`）时
+ * `bash: command="cat ~/.pi-bot/secrets/xxx"` 直接读到明文。它不是「文件工具」但能读文件。
+ * 为什么仍然只用一个归属实现：候选五花八门，但「这个路径是不是凭据目录」必须只有一个答案，
+ * 否则 `read` 拒、`bash` 放行这种漂移迟早重演。
+ */
+export function protectedSecretsRefusal(
+  tool: string,
+  args: Record<string, unknown>,
+  root: string,
+): SecretsRefusal | undefined {
+  if (SHELL_TOOLS.has(tool)) {
+    const hit = findProtectedSecretsInCommand(root, typeof args.command === 'string' ? args.command : '');
+    if (!hit) return undefined;
+    return {
+      capability: 'shell.dangerous',
+      refused: `策略禁止在 shell 命令里访问隔离凭据存储目录（secrets）：${hit.slice(0, 160)}`,
+    };
+  }
+  const covered =
+    FS_READ_TOOLS.has(tool) ||
+    FS_WRITE_TOOLS.has(tool) ||
+    tool === 'send_file' ||
+    (tool === 'acp_run' && typeof args.cwd === 'string' && args.cwd.trim() !== '');
+  if (!covered) return undefined;
+  const rawPath = tool === 'acp_run' ? String(args.cwd) : typeof args.path === 'string' ? args.path : '.';
+  if (!isProtectedSecretsTarget(root, rawPath)) return undefined;
+  const capability: Capability = FS_WRITE_TOOLS.has(tool)
+    ? 'fs.write.outside'
+    : tool === 'send_file'
+      ? 'bot.message'
+      : tool === 'acp_run'
+        ? 'acp.delegate'
+        : 'fs.read.outside';
+  return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+}
+
+/**
+ * shell 命令行的同一个硬规则：扫出命令里的路径候选，谁落进凭据目录就返回谁（`undefined` = 没命中）。
+ *
+ * 分词与变量展开在 `domain/shell-secrets-scan.ts`（可单测的纯函数），归属判定复用上面的
+ * `isProtectedSecretsTarget` —— 所以「路径是不是 secrets」永远只有一个答案，文件工具与 shell 不会漂移。
+ *
+ * 变量表只给「与位置有关」的那几个：`HOME`（bash 的 `$HOME` 与 `~` 是同一个目录）、`PI_BOT_DATA`（凭据目录的
+ * 父目录）、`USERPROFILE`（Windows 的 `%USERPROFILE%`）。其余变量留给「挡不住的形态」清单。
+ */
+export function findProtectedSecretsInCommand(cwd: string, command: string): string | undefined {
+  if (!command) return undefined;
+  const candidates = extractShellPathCandidates(command, {
+    env: { HOME: os.homedir(), USERPROFILE: os.homedir(), PI_BOT_DATA: PATHS.data },
+  });
+  for (const candidate of candidates) {
+    if (isProtectedSecretsTarget(cwd, candidate)) return candidate;
+  }
+  return undefined;
+}
+
 export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
   const secretsRoot = path.resolve(PATHS.secrets);
   const resolvedSecrets = resolveCanonicalPath(secretsRoot);

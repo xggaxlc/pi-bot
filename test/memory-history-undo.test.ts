@@ -1,0 +1,261 @@
+/**
+ * 3b：`memory` 工具补 `history` / `undo`（账本早就有了，只是没开放给模型）。
+ *
+ * 病根：`MemoryStore` 从 M-g 起就有 `history()` / `undo()`（账本是 `memory_events` 表，UI 的「记忆」弹窗一直在用），
+ * 但 `memory` 工具只暴露 view / add / replace / remove —— 模型写错一条既看不见账本，也撤不回来，只能再写一条
+ * 去盖掉。ACP 侧的桥接工具（`runMemoryTool`）是同一份语义的第二份实现，两边必须一致，否则原生 Bot 与外部
+ * agent 的能力不一样（本文件把两条路径都钉住）。
+ *
+ * 钉住的四件事：
+ * 1. `history` 一行一条（eventId / 时间 / op / 来源 / 摘要），不 dump JSON，长条目截断；
+ * 2. `undo` 真的回滚（add 后内容消失、remove 后恢复），且自己记成一条新事件；
+ * 3. 三种错误都给人话：eventId 不存在 / op 不可撤销（search）/ 已经被撤销过；
+ * 4. 作用域不越界：默认 `bot` 的调用撤不掉 `user` 作用域的记录（那要先按 user 过审批）。
+ *
+ * 负对照：把 `store.apply` 里 `history | undo` 那行调度删掉，第 1–3 组全红。
+ */
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import './helpers/hermetic-models.js';
+
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-memory-ledger-'));
+process.env.PI_BOT_DATA = data;
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { platform } = await import('../src/server.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+const { runMemoryTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/memory.js');
+const { renderMemoryHistory } = await import('../src/memory/events-render.js');
+const { undoRefusal } = await import('../src/memory/undo-guard.js');
+type MemoryOp = import('../src/contracts/memory.js').MemoryOp;
+type MemoryEvent = import('../src/contracts/memory.js').MemoryEvent;
+
+after(async () => {
+  await platform.stop();
+  fs.rmSync(data, { recursive: true, force: true });
+});
+
+type ToolResult = { output: { text: string }[]; isError?: boolean };
+interface Tool {
+  name: string;
+  parameters: { properties: Record<string, { description?: string }> };
+  execute: (args: unknown, api: unknown, context: unknown) => Promise<ToolResult>;
+}
+
+function memoryTool(): Tool {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: Tool[] }> }).extensions;
+  const found = (extensions.get('memory')?.tools ?? []).find((tool) => tool.name === 'memory');
+  assert.ok(found, 'memory 工具在 memory 扩展里');
+  return found;
+}
+
+const bot = platform.store.createBot({ name: 'LedgerBot' });
+const conversation = await platform.ensureDmThread(bot.id);
+const conversationId = conversationIdOf(conversation.id);
+const api = { conversationId: conversation.id, snapshot: async () => ({ botId: bot.id }) };
+const botConfig = () => platform.store.getBot(bot.id)!;
+const call = (args: Record<string, unknown>) => memoryTool().execute(args, api, BACKGROUND_CONTEXT);
+const text = (result: ToolResult) => result.output[0]!.text;
+const human = () => platform.memory.read('bot', botConfig()).text;
+
+/** 账本里最新一条满足条件的记录（测试要拿到 eventId）。 */
+function latestEvent(predicate: (event: MemoryEvent) => boolean): MemoryEvent {
+  const found = platform.memory.history('bot', botConfig(), 50).find(predicate);
+  assert.ok(found, '账本里应有这条记录');
+  return found;
+}
+
+// ---------------------------------------------------------------- 1. history 渲染
+test('history 一行一条：eventId / 时间 / op / 来源 / 摘要，不 dump JSON，长条目截断', async () => {
+  const long = `长条目${'很长'.repeat(120)}`;
+  await call({ action: 'add', content: long });
+  const result = await call({ action: 'history' });
+  assert.ok(!result.isError, text(result));
+  const body = text(result);
+  const event = latestEvent((row) => row.op === 'add');
+  const line = body.split('\n').find((row) => row.startsWith(`#${event.id} `));
+  assert.ok(line, `history 里应有 #${event.id} 这一行：\n${body}`);
+  assert.match(line!, /^#\d+ \d{4}-\d{2}-\d{2} \d{2}:\d{2} \[tool\] add · \+ 长条目/, line!);
+  assert.match(line!, /…/, '长条目只留头部，截断处是 …');
+  assert.doesNotMatch(body, /\{"id":/, '不要 dump 原始 JSON');
+  // history 只回账本：每行都必须是账本行，不能跟着贴整篇记忆（那是 `view` 的事）。
+  for (const row of body.split('\n')) assert.match(row, /^#\d+ \d{4}-\d{2}-\d{2} \d{2}:\d{2} \[/, `非账本行：${row}`);
+  // 新的在前
+  const ids = body
+    .split('\n')
+    .map((row) => /^#(\d+) /.exec(row))
+    .filter((match): match is RegExpExecArray => match !== null)
+    .map((match) => Number(match[1]));
+  assert.deepEqual([...ids].sort((a, b) => b - a), ids, '账本按 eventId 倒序');
+
+  // limit 生效（显式给 1 就只有一行）
+  const only1 = await call({ action: 'history', limit: 1 });
+  assert.equal(text(only1).split('\n').filter((row) => row.startsWith('#')).length, 1);
+});
+
+// ---------------------------------------------------------------- 2. undo 真的回滚
+test('undo：add 之后再 undo，内容消失；remove 之后再 undo，内容回来', async () => {
+  await call({ action: 'add', content: '会被撤销的一条' });
+  assert.match(human(), /会被撤销的一条/);
+  const addEvent = latestEvent((row) => row.op === 'add' && row.after.includes('会被撤销的一条'));
+  const undoneAdd = await call({ action: 'undo', eventId: addEvent.id });
+  assert.ok(!undoneAdd.isError, text(undoneAdd));
+  assert.doesNotMatch(human(), /会被撤销的一条/, 'undo 之后这条应该消失');
+  // 撤销本身记成一条新事件（可审计），且 history 里能看到
+  const undoEvent = latestEvent((row) => row.op === 'undo');
+  assert.match(text(await call({ action: 'history' })), new RegExp(`#${undoEvent.id} .*\\[tool\\] undo`));
+
+  // remove → undo 恢复
+  await call({ action: 'add', content: '会被删除再恢复的一条' });
+  const removed = await call({ action: 'remove', oldText: '会被删除再恢复的一条' });
+  assert.ok(!removed.isError, text(removed));
+  assert.doesNotMatch(human(), /会被删除再恢复的一条/);
+  const removeEvent = latestEvent((row) => row.op === 'remove');
+  const undoneRemove = await call({ action: 'undo', eventId: removeEvent.id });
+  assert.ok(!undoneRemove.isError, text(undoneRemove));
+  assert.match(human(), /会被删除再恢复的一条/, 'undo remove 应把条目带回来');
+});
+
+// ---------------------------------------------------------------- 3. 三种错误都说人话
+test('undo 的三种错误：不存在 / 不可撤销（search）/ 已经撤销过', async () => {
+  const missing = await call({ action: 'undo', eventId: 999999 });
+  assert.equal(missing.isError, true);
+  assert.match(text(missing), /没有找到 #999999 这条变更记录/);
+  assert.match(text(missing), /history/);
+
+  // `search` 是只读审计行（before/after 故意为空），撤它会清空它指向的文件
+  await platform.searchMemory({ conversationId: conversation.id, query: '随便搜点', scope: 'memory', limit: 3, via: 'tool' });
+  const searchEvent = latestEvent((row) => row.op === 'search');
+  const notUndoable = await call({ action: 'undo', eventId: searchEvent.id });
+  assert.equal(notUndoable.isError, true);
+  assert.match(text(notUndoable), new RegExp(`#${searchEvent.id} 是 search 记录，不能撤销`));
+
+  await call({ action: 'add', content: '撤销两次的那条' });
+  const addEvent = latestEvent((row) => row.op === 'add' && row.after.includes('撤销两次的那条'));
+  assert.ok(!(await call({ action: 'undo', eventId: addEvent.id })).isError);
+  const twice = await call({ action: 'undo', eventId: addEvent.id });
+  assert.equal(twice.isError, true);
+  assert.match(text(twice), new RegExp(`#${addEvent.id} 已经撤销过了`));
+
+  // 缺 eventId 时直接说清楚要什么，不猜一条来撤
+  const noId = await call({ action: 'undo' });
+  assert.equal(noId.isError, true);
+  assert.match(text(noId), /undo 需要 eventId/);
+});
+
+// ---------------------------------------------------------------- 4. 作用域不越界
+test('默认 bot 作用域的 undo 撤不掉 user 作用域的记录（那要先按 user 过审批）', async () => {
+  const userEvent = platform.memory.apply('user', { action: 'add', content: '全局共享的一条' }, botConfig(), {
+    botId: bot.id,
+    conversationId: null,
+    source: 'ui',
+  });
+  assert.ok(userEvent.ok, userEvent.message);
+  const event = platform.memory.history('user', botConfig(), 5).find((row) => row.op === 'add');
+  assert.ok(event);
+  const wrongScope = await call({ action: 'undo', eventId: event.id });
+  assert.equal(wrongScope.isError, true);
+  assert.match(text(wrongScope), /属于 user 作用域/);
+  assert.match(platform.memory.read('user', botConfig()).text, /全局共享的一条/, '越界撤销不能生效');
+
+  const rightScope = await call({ action: 'undo', eventId: event.id, scope: 'user' });
+  assert.ok(!rightScope.isError, text(rightScope));
+  assert.doesNotMatch(platform.memory.read('user', botConfig()).text, /全局共享的一条/);
+});
+
+test('user 作用域的 history 是只读：不走 memory.write.user 审批', async () => {
+  const verdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-memory-history',
+    tool: 'memory',
+    args: { action: 'history', scope: 'user' },
+  });
+  assert.equal(verdict.capability, 'none');
+  assert.equal(verdict.decision, 'allow');
+  // 同作用域的 undo 仍是写：能力归 memory.write.user
+  const undoVerdict = await platform.evaluateCall({
+    conversationId,
+    taskId: 't-memory-undo',
+    tool: 'memory',
+    args: { action: 'undo', eventId: 1, scope: 'user' },
+  });
+  assert.equal(undoVerdict.capability, 'memory.write.user');
+});
+
+// ---------------------------------------------------------------- 5. ACP 桥接对齐
+test('ACP 侧 runMemoryTool 与原生工具同语义：history 同格式、undo 同样能回滚、错误同样是中文', async () => {
+  const services = {
+    memory: platform.memory,
+    lastUserMessage: async () => '',
+  } as unknown as import('../src/runtime/services.js').PluginServices;
+
+  await call({ action: 'add', content: '桥接要能看见的一条' });
+  const bridged = await runMemoryTool(services, botConfig(), conversation.id, { action: 'history' });
+  assert.ok(!bridged.isError, bridged.text);
+  const addEvent = latestEvent((row) => row.op === 'add' && row.after.includes('桥接要能看见的一条'));
+  assert.match(bridged.text, new RegExp(`#${addEvent.id} .*\\[tool\\] add · \\+ 桥接要能看见的一条`));
+
+  const undone = await runMemoryTool(services, botConfig(), conversation.id, { action: 'undo', eventId: addEvent.id });
+  assert.ok(!undone.isError, undone.text);
+  assert.doesNotMatch(human(), /桥接要能看见的一条/);
+
+  const missing = await runMemoryTool(services, botConfig(), conversation.id, { action: 'undo', eventId: 888888 });
+  assert.equal(missing.isError, true);
+  assert.match(missing.text, /没有找到 #888888/);
+
+  const noId = await runMemoryTool(services, botConfig(), conversation.id, { action: 'undo' });
+  assert.equal(noId.isError, true);
+  assert.match(noId.text, /undo 需要 eventId/);
+});
+
+// ---------------------------------------------------------------- 6. 类型穷尽
+test('MemoryOp 的每个分支都被调度（新增分支不处理会编译不过）', async () => {
+  // 编译期检查：给 `MemoryOp['action']` 加分支而这里不补，`never` 那一行会报错。
+  const actionName = (action: MemoryOp['action']): string => {
+    switch (action) {
+      case 'view':
+      case 'add':
+      case 'replace':
+      case 'remove':
+      case 'history':
+      case 'undo':
+        return action;
+      default: {
+        const never: never = action;
+        return never;
+      }
+    }
+  };
+  const ops: MemoryOp[] = [
+    { action: 'view' },
+    { action: 'add', content: '类型穷尽用的一条' },
+    { action: 'replace', oldText: '类型穷尽用的一条', content: '类型穷尽用的另一条' },
+    { action: 'remove', oldText: '类型穷尽用的另一条' },
+    { action: 'history', limit: 3 },
+    { action: 'undo', eventId: 1 },
+  ];
+  assert.deepEqual(ops.map((op) => actionName(op.action)), ['view', 'add', 'replace', 'remove', 'history', 'undo']);
+  // 运行期：每个分支都能被 apply 接住（不抛异常、返回结果对象）
+  for (const op of ops.slice(0, 4)) {
+    const result = platform.memory.apply('bot', op, botConfig(), { botId: bot.id, conversationId: null, source: 'tool' });
+    assert.equal(typeof result.ok, 'boolean', op.action);
+  }
+});
+
+test('renderMemoryHistory / undoRefusal 是纯函数：空账本、search 行、已撤销都能单独验证', () => {
+  assert.equal(renderMemoryHistory([]), '（没有写入记录）');
+  const base = { scope: 'bot' as const, owner: 'b1', actor: 'b1', source: 'tool', conversationId: null };
+  const searchRow: MemoryEvent = { id: 3, ts: Date.now(), op: 'search', before: '', after: '', ...base };
+  assert.match(renderMemoryHistory([searchRow]), /检索记录（只读，不可撤销）/);
+
+  const original: MemoryEvent = { id: 1, ts: 1, op: 'add', before: '', after: '内容', ...base };
+  const undoRow: MemoryEvent = { id: 2, ts: 2, op: 'undo', before: '内容', after: '', ...base };
+  assert.equal(undoRefusal(original, [original]), undefined, '没有撤销记录时允许');
+  assert.match(undoRefusal(original, [undoRow, original])!, /已经撤销过了/);
+  // 「更早的」undo 不算（id 更小）
+  assert.equal(undoRefusal({ ...original, id: 10 }, [undoRow, original]), undefined);
+});
