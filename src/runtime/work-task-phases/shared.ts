@@ -4,8 +4,9 @@ import type {
   SettledSubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { createLogger } from '../../log.js';
-import { readSessionProviderError } from '../session-probe.js';
+import { readSessionProgressText, readSessionProviderError, readSessionTailEntryId } from '../session-probe.js';
 import {
+  EMPTY_FINAL_ERROR,
   MODEL_ERROR_REASON,
   PROVIDER_ERROR_REASON,
   TURN_LIMIT_REASON,
@@ -13,6 +14,8 @@ import {
   parseTurnLimitTurns,
 } from '../turn-limit.js';
 import {
+  timeoutMsOf,
+  toReport,
   type ReportCheckpoint,
   type RunCheckpoint,
 } from '../work-phase-common.js';
@@ -48,6 +51,8 @@ export const WORK_DRAIN_POLL_MS = 2_000;
 export const TASK_FAILED_NO_RESULT = '运行未产出结果';
 export const TASK_TIMEOUT_TEXT = '任务执行超时';
 export const SUBAGENT_TIMEOUT_TEXT = '分身执行超时';
+export const EMPTY_FINAL_CONTINUE_PROMPT = '上一轮没有给出结果，请继续；已完成就写出结论。';
+export { EMPTY_FINAL_ERROR };
 
 /** 行上的 inbound 卡（display-only）：requestId 与 `assignment.ts` 逐字一致，重放不插第二条。 */
 export function taskCardOpenRequestId(workId: string): string {
@@ -67,7 +72,7 @@ export function carryInto(target: WorkSettleCarry, source: WorkSettleCarry): voi
  */
 export function reportFromRun(
   checkpoint: RunCheckpoint,
-  report: { status: WorkTerminalStatus; result: string; error: string },
+  report: { status: WorkTerminalStatus; result: string; error: string; progressText?: string },
   carry: WorkSettleCarry = {},
 ): ReportCheckpoint {
   const target: ReportCheckpoint = {
@@ -76,10 +81,78 @@ export function reportFromRun(
     result: report.result,
     error: report.error,
   };
+  if (report.progressText) target.progressText = report.progressText;
   if (checkpoint.dmConversationId !== undefined) target.dmConversationId = checkpoint.dmConversationId;
   carryInto(target, checkpoint);
   carryInto(target, carry);
   return target;
+}
+
+/**
+ * 检测到空收尾（最后一条 assistant 既无正文也无工具调用，且非取消/超时/报错）时，
+ * 持久化 `emptyAutoContinued: true` 并切回 `run` 只续一次。返回 `true` 表示已提交状态转移。
+ */
+export async function commitEmptyFinalContinue(
+  session: WorkSessionProbe,
+  checkpoint: RunCheckpoint,
+  runtime: WorkRuntime,
+  ctx: Context,
+  input: WorkTaskInput,
+  now: () => number,
+  timeoutError: string,
+  roundAfter?: EntryId,
+  carry: WorkSettleCarry = {},
+): Promise<boolean> {
+  if (checkpoint.emptyAutoContinued) return false;
+  if (now() - checkpoint.startedAt >= timeoutMsOf(input.timeoutMin)) {
+    await toReport(
+      runtime,
+      ctx,
+      reportFromRun(checkpoint, { status: 'timeout', result: '', error: timeoutError }, carry),
+    );
+    return true;
+  }
+  const continueAfter = await readSessionTailEntryId(session.conversationById, checkpoint.sessionConversationId, ctx);
+  const nextCheckpoint: RunCheckpoint = {
+    ...checkpoint,
+    phase: 'run',
+    emptyAutoContinued: true,
+  };
+  carryInto(nextCheckpoint, carry);
+  if (roundAfter !== undefined && nextCheckpoint.afterEntryId === undefined) {
+    nextCheckpoint.afterEntryId = roundAfter;
+  }
+  if (continueAfter !== undefined) {
+    nextCheckpoint.emptyContinueAfterEntryId = continueAfter;
+  }
+  await runtime.commit(() => ({ status: 'running' as const, checkpoint: nextCheckpoint }), ctx);
+  return true;
+}
+
+/** 自动续一次后仍为空收尾：标 `failed` + `EMPTY_FINAL_ERROR`，`result` 留空，进度文本另附。 */
+export async function reportEmptyFinalFailed(
+  session: WorkSessionProbe,
+  checkpoint: RunCheckpoint,
+  runtime: WorkRuntime,
+  ctx: Context,
+  roundAfter?: EntryId,
+  carry: WorkSettleCarry = {},
+): Promise<void> {
+  const progressText = await readSessionProgressText(session, checkpoint.sessionConversationId, ctx, roundAfter);
+  await toReport(
+    runtime,
+    ctx,
+    reportFromRun(
+      checkpoint,
+      {
+        status: 'failed',
+        result: '',
+        error: EMPTY_FINAL_ERROR,
+        ...(progressText ? { progressText } : {}),
+      },
+      carry,
+    ),
+  );
 }
 
 /** 工单 / 分身相位的读口。没注入就是接线 bug：不静默当成「会话不忙 / 答案为空」。 */
@@ -176,6 +249,7 @@ export function deliveryOf(input: WorkTaskInput, workerConversationId: string, c
     result: checkpoint.result,
     error: checkpoint.error,
   };
+  if (checkpoint.progressText) delivery.progressText = checkpoint.progressText;
   if (checkpoint.notify !== undefined) delivery.notify = checkpoint.notify;
   if (input.scheduleId !== undefined) delivery.scheduleId = input.scheduleId;
   if (input.runId !== undefined) delivery.runId = input.runId;

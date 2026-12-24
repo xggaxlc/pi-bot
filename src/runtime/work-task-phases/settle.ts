@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import {
   readSessionAnswer,
   readSessionProviderError,
+  readSessionTailState,
   sessionBusy,
 } from '../session-probe.js';
 import { PROVIDER_ERROR_REASON, failureCopy } from '../turn-limit.js';
@@ -28,6 +29,8 @@ import {
   TASK_FAILED_NO_RESULT,
   TASK_TIMEOUT_TEXT,
   SUBAGENT_TIMEOUT_TEXT,
+  commitEmptyFinalContinue,
+  reportEmptyFinalFailed,
   reportFromRun,
   sessionProbeOf,
   stopSession,
@@ -83,7 +86,8 @@ async function drainAssignment(
   const session = await drainWaitOrTimeout(deps, input, checkpoint, runtime, ctx, now, TASK_TIMEOUT_TEXT);
   if (!session) return;
 
-  const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx, checkpoint.afterEntryId);
+  const answerAfter = checkpoint.emptyContinueAfterEntryId ?? checkpoint.afterEntryId;
+  const tail = await readSessionTailState(session, checkpoint.sessionConversationId, ctx, answerAfter);
   // 命名失败的优先级：`run` 随 checkpoint 带过来的 `copy`（`turn_limit` / `provider_error`）最优先，
   // 不被本轮会话里的供应商错误覆盖；没有 `copy` 才看本轮排空出来的那一次失败。
   const copy = failureCopy(checkpoint);
@@ -95,12 +99,37 @@ async function drainAssignment(
         session.conversationById,
         checkpoint.sessionConversationId,
         ctx,
-        checkpoint.afterEntryId,
+        answerAfter,
       );
   const failure: WorkSettleCarry = providerError
     ? { failureReason: PROVIDER_ERROR_REASON, errorText: providerError }
     : {};
   const named = copy ?? failureCopy(failure);
+  if (!named && tail.kind === 'empty') {
+    if (
+      await commitEmptyFinalContinue(
+        session,
+        checkpoint,
+        runtime,
+        ctx,
+        input,
+        now,
+        TASK_TIMEOUT_TEXT,
+        checkpoint.afterEntryId,
+        failure,
+      )
+    ) {
+      return;
+    }
+    await reportEmptyFinalFailed(session, checkpoint, runtime, ctx, checkpoint.afterEntryId, failure);
+    return;
+  }
+  const result =
+    tail.kind === 'text'
+      ? tail.text
+      : tail.kind === 'error'
+        ? await readSessionAnswer(session, checkpoint.sessionConversationId, ctx, answerAfter)
+        : '';
   // 供应商错误时即使有文本也保持 `failed`（与未打断的 `run` 同一口径）；无错误、无结果仍是 `unknown`。
   const status: WorkTerminalStatus = named ? 'failed' : result.trim() ? 'completed' : 'failed';
   await toReport(
@@ -131,12 +160,38 @@ async function drainSubagent(
   const session = await drainWaitOrTimeout(deps, input, checkpoint, runtime, ctx, now, SUBAGENT_TIMEOUT_TEXT);
   if (!session) return;
 
-  const result = await readSessionAnswer(session, checkpoint.sessionConversationId, ctx);
+  const answerAfter = checkpoint.emptyContinueAfterEntryId ?? checkpoint.afterEntryId;
+  const tail = await readSessionTailState(session, checkpoint.sessionConversationId, ctx, answerAfter);
   const providerError = await readSessionProviderError(
     session.conversationById,
     checkpoint.sessionConversationId,
     ctx,
+    answerAfter,
   );
+  if (!providerError && tail.kind === 'empty') {
+    if (
+      await commitEmptyFinalContinue(
+        session,
+        checkpoint,
+        runtime,
+        ctx,
+        input,
+        now,
+        SUBAGENT_TIMEOUT_TEXT,
+        checkpoint.afterEntryId,
+      )
+    ) {
+      return;
+    }
+    await reportEmptyFinalFailed(session, checkpoint, runtime, ctx, checkpoint.afterEntryId);
+    return;
+  }
+  const result =
+    tail.kind === 'text'
+      ? tail.text
+      : tail.kind === 'error'
+        ? await readSessionAnswer(session, checkpoint.sessionConversationId, ctx, answerAfter)
+        : '';
   const status: WorkTerminalStatus = providerError || !result.trim() ? 'failed' : 'completed';
   await toReport(
     runtime,
