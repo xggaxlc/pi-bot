@@ -18,6 +18,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
+const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge/bridge.js');
 const { importWeb } = await import('./helpers/web.js');
 
 const { buildWorkCardLayout } = await importWeb<{
@@ -238,4 +239,20 @@ test('原生 Bot 的 assign_task 工具结果仍从 details.taskId 带出任务�
   assert.equal(entry.taskId, 't-native');
   assert.equal(entry.isDispatch, true);
   assert.equal(entry.failed, false);
+});
+
+test('派单结果对不上或有歧义时不猜 taskId', () => {
+  const bridge = new AcpPlatformBridge(() => undefined) as any;
+  const args = { to: 'dev', title: '同名任务', spec: 'x' };
+  bridge.recordDispatchOutcome('c1', args, 't-1', '任务 #t-1 已派出');
+  bridge.recordDispatchOutcome('c1', args, 't-2', '任务 #t-2 已派出');
+
+  assert.equal(bridge.consumeDispatchTaskId('c1', 'assign_task', '改写过的输出'), undefined);
+  assert.equal(bridge.consumeDispatchTaskId('c1', 'assign_task', '改写过的输出', args), undefined, '入参相同的两条分不清');
+  assert.equal(bridge.consumeDispatchTaskId('c1', 'assign_task', '', { ...args, to: 'other' }), undefined);
+  assert.equal(bridge.consumeDispatchTaskId('c2', 'assign_task', '任务 #t-1 已派出', args), undefined, '不跨会话');
+
+  assert.equal(bridge.consumeDispatchTaskId('c1', 'assign_task', '任务 #t-2 已派出', args), 't-2', '输出精确匹配优先');
+  assert.equal(bridge.consumeDispatchTaskId('c1', 'assign_task', '', args), 't-1', '只剩一条时可按入参匹配');
+  assert.equal(bridge.consumeDispatchTaskId('c1', 'assign_task', '任务 #t-1 已派出', args), undefined, '每条只用一次');
 });

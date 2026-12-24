@@ -687,8 +687,8 @@ export class AcpPlatformBridge {
    * Match a finalized ACP tool call to the structured task id returned by the bridge's `assign_task` execution.
    *
    * The ACP MCP request carries no ACP `tool_call_id`, so correlation happens at persistence time: exact output
-   * first (the task message embeds the unique id), then structured arguments, then FIFO for same-shaped calls.
-   * Returns `undefined` for non-dispatch tools or when no successful dispatch result is pending.
+   * first (the task message embeds the unique id), then structured arguments when exactly one result has them.
+   * Returns `undefined` for non-dispatch tools and whenever the match is missing or ambiguous.
    */
   consumeDispatchTaskId(
     conversationId: string,
@@ -717,17 +717,21 @@ export class AcpPlatformBridge {
       }
     }
     if (index < 0 && input) {
-      index = outcomes.findIndex((item) => {
+      const sameArgs = outcomes.flatMap((item, idx) => {
         const keys = Object.keys(item.args);
-        if (keys.length === 0) return false;
-        return keys.every(
-          (key) =>
-            Object.prototype.hasOwnProperty.call(input, key) &&
-            canonicalJson(item.args[key]) === canonicalJson(input[key]),
-        );
+        const matches =
+          keys.length > 0 &&
+          keys.every(
+            (key) =>
+              Object.prototype.hasOwnProperty.call(input, key) &&
+              canonicalJson(item.args[key]) === canonicalJson(input[key]),
+          );
+        return matches ? [idx] : [];
       });
+      if (sameArgs.length === 1) index = sameArgs[0]!;
     }
-    if (index < 0) index = 0;
+    // Never guess: a wrong id would file this call under another task, while a missing one only hides the row.
+    if (index < 0) return undefined;
     const [found] = outcomes.splice(index, 1);
     if (outcomes.length > 0) this.dispatchOutcomes.set(conversationId, outcomes);
     else this.dispatchOutcomes.delete(conversationId);
