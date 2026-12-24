@@ -464,6 +464,36 @@ try {
     // A restart's reconciliation is the documented repair for stuck rows; it must agree that there is nothing left.
     const reconciled = await platform.reconcileBoardTasks();
     const afterReconcile = [rowOf(firstTask), rowOf(secondTask)];
+    // Trash reserves the id: while the deleted bot is still in `trash/`, re-creating the same id is refused.
+    const { BotIdInTrashError } = await import('../../src/domain/store/errors.js');
+    const recreateWhileTrashed = await Promise.resolve()
+      .then(() =>
+        platform.store.createBot({
+          name: 'B again',
+          id: deletedBotId,
+          model: { provider: 'scripted', modelId: 'scripted-1' },
+        }),
+      )
+      .then(
+        (bot) => ({ ok: true, name: '', message: `created ${bot.id}`, isTrashError: false }),
+        (error: unknown) => ({
+          ok: false,
+          name: error instanceof Error ? error.name : String(error),
+          message: error instanceof Error ? error.message : String(error),
+          isTrashError: error instanceof BotIdInTrashError,
+        }),
+      );
+    // Expire the trashed copy (the real sweep: purge its DB rows, then delete the directory) — the id is free again.
+    const { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } = await import('../../src/domain/trash.js');
+    const retentionNow = Date.now() + (TRASH_RETENTION_DAYS + 1) * 24 * 60 * 60 * 1000;
+    const expired = expiredTrashEntries({ dataDir: data, now: () => retentionNow });
+    const retention = await platform.applyTrashRetention(expired);
+    const blocked = new Set<string>(retention.blocked);
+    const pruned = pruneTrash({
+      dataDir: data,
+      now: () => retentionNow,
+      filter: (entry) => !blocked.has(entry.dirname),
+    });
     // Quota: re-create the same id and dispatch — no manual cancel in between.
     const recreated = platform.store.createBot({
       name: 'B again',
@@ -503,6 +533,15 @@ try {
       reconciled,
       afterReconcile,
       recreatedId: recreated.id,
+      recreateWhileTrashed,
+      expiredTrashDirnames: expired.map((entry) => entry.dirname),
+      retention: {
+        ok: retention.ok,
+        purged: retention.purged,
+        blocked: retention.blocked,
+        failures: retention.failures,
+      },
+      trashPruned: pruned.removed,
       redispatch,
       cancels,
       runningAfterCancel,
