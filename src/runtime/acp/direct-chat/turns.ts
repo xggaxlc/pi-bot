@@ -6,7 +6,8 @@ import type { AcpBridgeSessionKind, AcpBridgeSessionServers } from '../../acp-pl
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
 import { createAcpPermissionHandler } from '../permission-gate.js';
-import { resolveAcpBotModelAndThinking, supportsHttpMcp } from '../protocol-options.js';
+import { createTurnMcpServerResolver } from './mcp-servers.js';
+import { resolveAcpBotModelAndThinking } from '../protocol-options.js';
 import { classifyAcpUsage } from '../usage-normalize.js';
 import {
   log,
@@ -625,6 +626,8 @@ export async function executeOneTurn(
         });
     };
 
+    // 外部 MCP 服务器（mcp.json）+ 平台桥接，按 agent 是否支持 http 逐条过滤（不是整条降级）。
+    const resolveTurnMcpServers = createTurnMcpServerResolver(run, conversationId, bridgeServers);
     const runWithSession = async (sessionIdToUse?: string) => {
       touchRunActivity(run);
       return await this.manager.runPrompt({
@@ -644,9 +647,7 @@ export async function executeOneTurn(
             ? { idleTimeoutMs: item.idleTimeoutMs + IDLE_TIMEOUT_MANAGER_MARGIN_MS }
             : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
-        ...(bridgeServers
-          ? { resolveMcpServers: (init) => [supportsHttpMcp(init) ? bridgeServers.http : bridgeServers.stdio] }
-          : {}),
+        resolveMcpServers: resolveTurnMcpServers,
         ...(permissionHandler ? { onPermissionRequest: permissionHandler } : {}),
         sessionKind: session.sessionKind,
         bindActivity: (control) => {
