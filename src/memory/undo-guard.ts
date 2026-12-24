@@ -259,7 +259,9 @@ export function runUndo(
   if (isTopicWrite || isTopicDelete) {
     const topicFile = host.fileFor(event);
     const existed = fs.existsSync(topicFile);
-    const shouldRemove = isTopicWrite && event.before === '';
+    // 只有「写入前确实没有这个文件」才删：`before === ''` 也可能是在覆盖一个已存在的空主题（#1003），
+    // 那一次撤销要恢复成空文件并保留索引。旧账本没记 `beforeExisted`（null）→ 按原语义处理。
+    const shouldRemove = isTopicWrite && event.before === '' && event.beforeExisted !== true;
 
     if (!shouldRemove) {
       if (event.before.length > limits.topicFile) {

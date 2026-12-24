@@ -458,9 +458,11 @@ test('Slice C1 回归：memory_events 精确 target/undoes_event_id 列与历史
     const cols = (migrated.db.prepare('PRAGMA table_info(memory_events)').all() as { name: string }[]).map((c) => c.name);
     assert.ok(cols.includes('target'));
     assert.ok(cols.includes('undoes_event_id'));
+    assert.ok(cols.includes('before_existed'));
     const legacyEvent = migrated.events('bot', 'legacy', 5)[0]!;
     assert.equal(legacyEvent.target, null);
     assert.equal(legacyEvent.undoesEventId, null);
+    assert.equal(legacyEvent.beforeExisted, null);
     migrated.close();
 
     // 二次打开保持幂等
@@ -527,6 +529,53 @@ test('Slice C1 回归：空文件 topic-delete 撤销时恢复空文件而非删
   assert.equal(undone.ok, true, undone.message);
   assert.ok(platform.memory.listTopicFiles('bot', b).includes('empty-note.md'), '空文件被撤销删除后应重新存在');
   assert.equal(platform.memory.readTopic('bot', 'empty-note', b), '');
+});
+
+test('回归 #1003：覆盖已存在的空主题后撤销，恢复空文件并保留索引', () => {
+  const b = platform.store.createBot({ name: 'LedgerEmptyOverwriteBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.writeTopic('bot', 'blank', '', b, actor).ok);
+  assert.ok(platform.memory.listTopicFiles('bot', b).includes('blank.md'));
+  assert.match(platform.memory.read('bot', b).text, /blank\.md/, '空主题也会进主记忆索引');
+
+  // 第二次写入覆盖的是一个「已经存在但正文为空」的主题：撤销该恢复成空文件，而不是当成首次创建删掉。
+  assert.ok(platform.memory.writeTopic('bot', 'blank', 'new', b, actor).ok);
+  const writeEv = platform.memory.history('bot', b, 10).find((row) => row.op === 'topic:blank.md')!;
+  assert.equal(writeEv.before, '', '覆盖前正文是空串');
+  assert.equal(writeEv.beforeExisted, true, '账本记下写之前文件已存在');
+
+  const undone = platform.memory.undo(writeEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(undone.ok, true, undone.message);
+  assert.ok(platform.memory.listTopicFiles('bot', b).includes('blank.md'), '空主题文件要保留');
+  assert.equal(platform.memory.readTopic('bot', 'blank', b), '', '正文恢复为写入前的空');
+  assert.match(platform.memory.read('bot', b).text, /blank\.md/, '主记忆里的索引项要保留');
+});
+
+test('回归 #1003：撤销空主题的首次创建仍然删除文件与索引', () => {
+  const b = platform.store.createBot({ name: 'LedgerEmptyCreateBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.writeTopic('bot', 'fresh-blank', '', b, actor).ok);
+  const createEv = platform.memory.history('bot', b, 10).find((row) => row.op === 'topic:fresh-blank.md')!;
+  assert.equal(createEv.beforeExisted, false, '首次创建：写之前文件不存在');
+
+  const undone = platform.memory.undo(createEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(undone.ok, true, undone.message);
+  assert.equal(platform.memory.listTopicFiles('bot', b).includes('fresh-blank.md'), false, '首次创建撤销后文件消失');
+  assert.doesNotMatch(platform.memory.read('bot', b).text, /fresh-blank\.md/, '索引项一并消失');
+});
+
+test('回归 #1003：旧账本没记 beforeExisted 时撤销空主题仍按原语义删文件', () => {
+  const b = platform.store.createBot({ name: 'LedgerLegacyBeforeExistedBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.writeTopic('bot', 'legacy-blank', 'new', b, actor).ok);
+  const writeEv = platform.memory.history('bot', b, 10).find((row) => row.op === 'topic:legacy-blank.md')!;
+  // 模拟 v0.40.80 及以前的账本行：before_existed 这一列没有值。
+  platform.memoryDb.db.prepare('UPDATE memory_events SET before_existed = NULL WHERE id = ?').run(writeEv.id);
+  assert.equal(platform.memoryDb.event(writeEv.id)!.beforeExisted, null);
+
+  const undone = platform.memory.undo(writeEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(undone.ok, true, undone.message);
+  assert.equal(platform.memory.listTopicFiles('bot', b).includes('legacy-blank.md'), false, '旧账本按原语义删除');
 });
 
 test('Slice C1 回归：undo 时 DB 抛错回滚磁盘文件且不发通知', () => {
