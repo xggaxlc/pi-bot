@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 
 // `src/config.ts` reads the data dir when it is first imported, so both knobs come first.
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-uploads-settings-'));
@@ -11,6 +12,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { SETTINGS, getSpec, resolveBotMaxAttachmentBytes, resolveSettings } = await import('../src/domain/settings.js');
 
 after(async () => {
@@ -194,4 +196,61 @@ test('uploads.botMaxFileMb 实时作用于 sendFile 上限，并支持直接投�
   assert.equal(botFile!.attachments?.[0]?.kind, 'video');
   assert.equal(botFile!.attachments?.[0]?.name, 'clip.mp4');
   assert.equal(botFile!.attachments?.[0]?.bytes, videoPayload.length);
+});
+
+test('send_file 轮次配额：ACP 直连会话（无 model 条目）遇到新输入重新计数', async () => {
+  const bot = platform.store.createBot({ name: 'AcpRoundBot' });
+  const conversation = await platform.ensureDmThread(bot.id);
+  const conversationId = String(conversation.id);
+  const cwd = platform.store.resolveCwd(bot);
+  fs.mkdirSync(cwd, { recursive: true });
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  fs.writeFileSync(path.join(cwd, 'one.png'), png);
+
+  const ctx = BACKGROUND_CONTEXT;
+  const conv = await platform.harnessInstance.conversation(conversationIdOf(conversationId), ctx);
+  assert.ok(conv, 'the DM conversation exists');
+
+  // 这一轮已经投了 7 个文件，中间夹着 ACP 自己的产出（都没有 `model`）：它们不是边界。
+  for (let i = 0; i < 7; i += 1) {
+    await conv!.submit(
+      {
+        type: 'write',
+        entry: {
+          kind: 'app.bot-file',
+          data: {
+            attachments: [
+              { name: `old-${i}.png`, kind: 'image', url: `/api/bots/${bot.id}/uploads/old${i}.png`, bytes: 1 },
+            ],
+            at: Date.now(),
+          },
+        },
+      },
+      ctx,
+    );
+  }
+  for (const entry of [
+    { kind: 'app.acp-reply', data: { text: '已发 7 个', at: Date.now() } },
+    { kind: 'app.acp-tool', data: { toolName: 'send_file', at: Date.now() } },
+    { kind: 'app.work-progress', data: { workId: 'w1', kind: 'progress', text: '进展', at: Date.now() } },
+  ]) {
+    await conv!.submit({ type: 'write', entry }, ctx);
+  }
+
+  const eighth = await platform.sendFile({ botId: bot.id, conversationId, rawPath: 'one.png', caption: '' });
+  assert.equal(eighth.ok, true, `第 8 个应该放行：${eighth.message}`);
+  const ninth = await platform.sendFile({ botId: bot.id, conversationId, rawPath: 'one.png', caption: '' });
+  assert.equal(ninth.ok, false);
+  assert.equal(ninth.code, 'round_limit');
+
+  // ACP 的新一轮用户输入（无 `model` 的 app.chat）截断扫描：上一轮的 8 个不再算进来。
+  await conv!.submit(
+    { type: 'write', entry: { kind: 'app.chat', data: { author: 'user', text: '新一轮', at: Date.now() } } },
+    ctx,
+  );
+  const nextRound = await platform.sendFile({ botId: bot.id, conversationId, rawPath: 'one.png', caption: '' });
+  assert.equal(nextRound.ok, true, `新一轮应该从 0 开始计数：${nextRound.message}`);
 });

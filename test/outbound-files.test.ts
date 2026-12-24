@@ -560,6 +560,44 @@ test('the round scan stops at the user input that started the round', () => {
   assert.equal(unbounded.stopped, false);
 });
 
+test('the round scan stops at ACP input entries that carry no model', () => {
+  const file = { kind: 'app.bot-file', data: { attachments: [{ name: 'a.png', kind: 'image', url: '/u/a', bytes: 100 }] } };
+  const reply = { kind: 'app.acp-reply', data: { text: '已发。' } };
+  const tool = { kind: 'app.acp-tool', data: { toolName: 'send_file' } };
+  const progress = { kind: 'app.work-progress', data: { workId: 'w1', kind: 'progress', text: '进展' } };
+
+  // ACP direct chats write display-only entries with no `model` at all: the input kind is the round boundary.
+  for (const boundary of [
+    { kind: 'app.chat', data: { author: 'user', text: '再发两个文件' } },
+    { kind: 'app.chat', data: { author: 'system', text: '定时任务输入' } },
+    { kind: 'app.bot-message', data: { from: 'claude', to: 'dev-codebuddy', text: '回执' } },
+    { kind: 'app.followup-wake', data: { followUpId: 'fu_1', reason: '补发文件' } },
+    { kind: 'app.scheduled-report', data: { scheduleId: 'st_1', status: 'completed' } },
+    { kind: 'app.task-card', data: { taskId: 'tmy1', status: 'running' } },
+    { kind: 'app.note', data: { text: '已取消', level: 'warn' } },
+  ]) {
+    // newest → oldest: two deliveries this round, then the input that started it, then an older delivery.
+    const usage = roundUsage([file, reply, tool, progress, file, boundary, file]);
+    assert.equal(usage.count, 2, `only the deliveries after the ${boundary.kind} boundary count`);
+    assert.equal(usage.bytes, 200);
+    assert.equal(usage.stopped, true, `${boundary.kind} must stop the scan`);
+  }
+
+  // The bot's own output inside its round never stops the scan: without an input boundary, paging continues.
+  const ownOutput = roundUsage([file, reply, tool, progress, file, { kind: 'app.bot-file-removed', data: {} }]);
+  assert.equal(ownOutput.count, 2);
+  assert.equal(ownOutput.bytes, 200);
+  assert.equal(ownOutput.stopped, false);
+
+  // A full previous round (8 files) followed by a new ACP user message starts the new round at zero.
+  const previousRound = Array.from({ length: MAX_ROUND_FILES }, () => file);
+  assert.equal(roundUsage(previousRound).count, MAX_ROUND_FILES, 'the previous round alone is still full');
+  const newRound = roundUsage([{ kind: 'app.chat', data: { author: 'user', text: '新一轮' } }, ...previousRound]);
+  assert.equal(newRound.count, 0);
+  assert.equal(newRound.bytes, 0);
+  assert.equal(newRound.stopped, true);
+});
+
 test('an archived conversation is refused before the filesystem is touched', () => {
   const dir = workdir();
   writeFile(dir, 'ok.txt', 'fine');
