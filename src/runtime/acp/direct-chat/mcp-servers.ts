@@ -1,19 +1,18 @@
 /**
  * ACP 会话的 `mcpServers` 组装器（`session/new` 与 `session/load` 时调用）+ 热会话配置漂移检测。
  *
- * 为什么单独一个文件：`turns.ts` 已经贴着单文件 800 行棘轮，这一块逻辑（配置读取、逐条过滤、
- * 把「没接上」写进会话、以及热会话外部 MCP 指纹比对与驱逐）放在这里才放得下，也不打扰主链路的可读性。
+ * 为什么单独一个文件：`turns.ts` 有单文件 800 行棘轮，这一块逻辑（策略判定、配置读取、逐条过滤、
+ * 把「没接上 / 被策略拦下」写进会话、热会话外部 MCP 指纹比对与驱逐、绑定审计）放在这里更清晰。
  *
  * 单次建会话里 `resolveMcpServers` 可能被调两次（`session/load` 失败后重试 `session/new`），
- * 所以结果按「agent 支不支持 http」缓存一次：一份 mcp.json 在同一次建会话内只读一遍。
- * 跨轮热会话复用时则由 {@link evictIfExternalMcpDrifted} 比对已解析外部清单的 SHA-256 指纹，
- * 配置或 `${VAR}` 凭据变更即驱逐旧热会话，避免旧凭据/清单长期漂移。
- *
- * 缓存的是**组装结果**，每次返回的是浅拷贝：manager 侧将来若在这份清单上原地 `push` / `filter`
- * （目前没有，但这属于调用方的自由），同一会话的下一轮也不会拿到被改过的数组。
+ * 所以结果按 `(supportsHttp, networkAllowed)` 缓存；命中缓存时仍重新写入待绑定指纹，防止重试漏绑。
+ * 缓存返回深拷贝（`structuredClone`），避免调用方改动 `args` / `env` / `headers` 污染缓存。
  */
 import { createHash } from 'node:crypto';
 import type { InitializeResponse, McpServer } from '@agentclientprotocol/sdk/unstable';
+import type { AuditInput } from '../../../db/audit.js';
+import { effectiveRules, loadSecurityPolicy } from '../../../domain/security.js';
+import type { SecurityOverride } from '../../../contracts/settings.js';
 import type { DroppedExternalMcpServer } from '../external-mcp-servers.js';
 import {
   buildAcpSessionMcpServers,
@@ -30,11 +29,25 @@ const MAX_DROPPED_NOTICES = 500;
 
 interface RecordedExternalMcpFingerprint {
   supportsHttp: boolean;
+  networkAllowed: boolean;
   digest: string;
   configPath?: string;
+  /** 仅存外部 MCP 名称（不含凭据、URL、header），用于会话绑定时写审计。 */
+  externalServerNames: string[];
 }
 
-/** 仅保存 SHA-256 摘要（绝不留凭据明文）：用于热会话复用前检测外部 MCP 清单/凭据是否漂移。 */
+export interface ExternalMcpBindAudit {
+  botId: string;
+  taskId?: string;
+  audit: (entry: AuditInput) => void;
+}
+
+interface CachedTurnMcpResolution {
+  servers: McpServer[];
+  fingerprint: RecordedExternalMcpFingerprint;
+}
+
+/** 仅保存 SHA-256 摘要（绝不留凭据明文）：用于热会话复用前检测外部 MCP 清单/凭据/策略是否漂移。 */
 const pendingFingerprintByScope = new Map<string, RecordedExternalMcpFingerprint>();
 const sessionFingerprintByKey = new Map<string, RecordedExternalMcpFingerprint>();
 
@@ -46,8 +59,18 @@ function setBounded<T>(map: Map<string, T>, key: string, value: T): void {
   map.set(key, value);
 }
 
-function hashServers(servers: readonly McpServer[]): string {
-  return createHash('sha256').update(JSON.stringify(servers)).digest('hex');
+function cloneMcpServers(servers: readonly McpServer[]): McpServer[] {
+  return structuredClone([...servers]);
+}
+
+function hashExternalState(servers: readonly McpServer[], networkAllowed: boolean): string {
+  return createHash('sha256')
+    .update(JSON.stringify({ networkAllowed, servers }))
+    .digest('hex');
+}
+
+function isNetworkAllowedForBot(botSecurity?: SecurityOverride): boolean {
+  return effectiveRules(loadSecurityPolicy(), botSecurity).rules.network === 'allow';
 }
 
 function scopeKey(conversationId: string, agentId: string): string {
@@ -58,41 +81,75 @@ function sessionKey(conversationId: string, agentId: string, sessionId: string):
   return `${conversationId}\u0000${agentId}\u0000${sessionId}`;
 }
 
-/** 把本次建会话观测到的外部 MCP 指纹绑定到具体的 `(conversationId, agentId, sessionId)`。 */
-export function bindExternalMcpFingerprint(conversationId: string, agentId: string, sessionId: string): void {
+/**
+ * 把本次建会话观测到的外部 MCP 指纹绑定到具体的 `(conversationId, agentId, sessionId)`；
+ * 若处于 `network=allow` 且下发了外部 MCP，则写一条仅含服务名的 `db.audit`。
+ */
+export function bindExternalMcpFingerprint(
+  conversationId: string,
+  agentId: string,
+  sessionId: string,
+  auditCtx?: ExternalMcpBindAudit,
+): void {
   if (!sessionId) return;
   const sKey = scopeKey(conversationId, agentId);
   const pending = pendingFingerprintByScope.get(sKey);
   if (!pending) return;
   pendingFingerprintByScope.delete(sKey);
-  setBounded(sessionFingerprintByKey, sessionKey(conversationId, agentId, sessionId), pending);
+  const key = sessionKey(conversationId, agentId, sessionId);
+  const prev = sessionFingerprintByKey.get(key);
+  setBounded(sessionFingerprintByKey, key, pending);
+  if (
+    auditCtx &&
+    pending.networkAllowed &&
+    pending.externalServerNames.length > 0 &&
+    (!prev || prev.digest !== pending.digest || prev.networkAllowed !== pending.networkAllowed)
+  ) {
+    try {
+      auditCtx.audit({
+        botId: auditCtx.botId,
+        conversationId,
+        taskId: auditCtx.taskId ?? '',
+        tool: `acp:${agentId}`,
+        capability: 'network',
+        decision: 'allow',
+        detail: `外部 MCP 原生下发给 ACP 智能体（network=allow）：${pending.externalServerNames.join(', ')}`,
+      });
+    } catch (error) {
+      log.warn(`recording external MCP audit for ${conversationId} failed:`, error);
+    }
+  }
 }
 
 /**
- * 在复用热会话之前比对外部 MCP 清单（含已解析 `${VAR}`）的 SHA-256 摘要；
- * 仅在有变更时驱逐旧热会话，下一行 `runPrompt` 会用新配置重新建/载入会话。
+ * 在复用热会话之前比对 `network` 策略与外部 MCP 清单（含已解析 `${VAR}`）的 SHA-256 摘要；
+ * 仅在有变更且驱逐成功后删除旧指纹，避免驱逐失败丢记录或 `mcp.json` 临时损坏时误驱逐。
  */
 export async function evictIfExternalMcpDrifted(
   manager: { evictSession?: (agentId: string, sessionId: string, sessionScope?: string) => Promise<void> },
   conversationId: string,
   agentId: string,
   sessionId?: string,
+  botSecurity?: SecurityOverride,
 ): Promise<boolean> {
   if (!sessionId || typeof manager.evictSession !== 'function') return false;
   const key = sessionKey(conversationId, agentId, sessionId);
   const recorded = sessionFingerprintByKey.get(key);
   if (!recorded) return false;
+  const networkAllowed = isNetworkAllowedForBot(botSecurity);
   const current = resolveExternalMcpServers({
     supportsHttp: recorded.supportsHttp,
+    networkAllowed,
     ...(recorded.configPath ? { configPath: recorded.configPath } : {}),
   });
-  const currentDigest = hashServers(current.servers);
+  if (current.configUnreadable && networkAllowed === recorded.networkAllowed) return false;
+  const currentDigest = hashExternalState(current.servers, networkAllowed);
   if (currentDigest === recorded.digest) return false;
   log.info(
-    `外部 MCP 配置或凭据已变更，驱逐热会话以刷新下发：conversation=${conversationId} agent=${agentId} session=${sessionId}`,
+    `外部 MCP 配置、凭据或 network 策略已变更，驱逐热会话以刷新下发：conversation=${conversationId} agent=${agentId} session=${sessionId}`,
   );
-  sessionFingerprintByKey.delete(key);
   await manager.evictSession(agentId, sessionId, conversationId);
+  sessionFingerprintByKey.delete(key);
   return true;
 }
 
@@ -104,23 +161,49 @@ function droppedSignature(dropped: readonly DroppedExternalMcpServer[]): string 
 }
 
 /**
- * 把「哪些外部 MCP 没接上、为什么」写进会话（`app.note`，与「已停止外部 ACP 智能体执行」同一种行）。
- *
- * 只在日志里说是不够的：用户会奇怪「配了 MCP 怎么没工具」。日志那一句在 `external-mcp-servers`
- * 模块里（`log.warn`），这里负责让同一个事实在会话里也可见，同一份清单同一会话只写一条。
+ * 把「外部 MCP 未原生下发 / 被策略退回代理」写进会话（`app.note`）。
+ * 同一份状态在同一会话只写一次；恢复正常（无 drop 且未阻断）时清空记录，确保再次出现时能重新提示。
  */
-async function noteDroppedExternalMcpServers(
+async function noteExternalMcpNotice(
   run: ActiveDirectConversation,
   conversationId: string,
-  dropped: readonly DroppedExternalMcpServer[],
+  input: {
+    dropped: readonly DroppedExternalMcpServer[];
+    networkBlocked?: boolean;
+    networkBlockedCount?: number;
+  },
 ): Promise<void> {
-  if (dropped.length === 0) return;
-  const signature = droppedSignature(dropped);
+  if (input.networkBlocked) {
+    if ((input.networkBlockedCount ?? 0) === 0) {
+      droppedNoticeByConversation.delete(conversationId);
+      return;
+    }
+    const signature = 'network-blocked';
+    if (droppedNoticeByConversation.get(conversationId) === signature) return;
+    setBounded(droppedNoticeByConversation, conversationId, signature);
+    const text =
+      `当前安全策略禁止外部 MCP 原生下发（network 非 allow），已退回平台代理（共 ${input.networkBlockedCount} 个服务）。` +
+      '这些服务仍可通过 platform_mcp_list / platform_mcp_call 使用。';
+    try {
+      await run.conversation.submit(
+        { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
+        ctx,
+      );
+    } catch (error) {
+      log.warn(`writing network-blocked external MCP notice for ${conversationId} failed:`, error);
+    }
+    return;
+  }
+
+  if (input.dropped.length === 0) {
+    droppedNoticeByConversation.delete(conversationId);
+    return;
+  }
+  const signature = droppedSignature(input.dropped);
   if (droppedNoticeByConversation.get(conversationId) === signature) return;
-  if (droppedNoticeByConversation.size >= MAX_DROPPED_NOTICES) droppedNoticeByConversation.clear();
-  droppedNoticeByConversation.set(conversationId, signature);
+  setBounded(droppedNoticeByConversation, conversationId, signature);
   const text =
-    `${dropped.length} 个外部 MCP 服务未接入本次会话：${formatDroppedExternalMcpServers(dropped)}。` +
+    `${input.dropped.length} 个外部 MCP 服务未接入本次会话：${formatDroppedExternalMcpServers(input.dropped)}。` +
     '这些服务仍可通过 platform_mcp_list / platform_mcp_call 使用。';
   try {
     await run.conversation.submit(
@@ -132,7 +215,6 @@ async function noteDroppedExternalMcpServers(
   }
 }
 
-
 /** 返回 `resolveMcpServers` 回调：`[...外部服务器（按名字排序）, 桥接服务器]`。 */
 export function createTurnMcpServerResolver(
   run: ActiveDirectConversation,
@@ -140,28 +222,44 @@ export function createTurnMcpServerResolver(
   bridge?: { stdio: McpServer; http: McpServer },
   configPath?: string,
   agentId?: string,
+  options?: { botSecurity?: SecurityOverride },
 ): (init: InitializeResponse) => Promise<McpServer[]> {
-  const cache = new Map<boolean, McpServer[]>();
+  const cache = new Map<string, CachedTurnMcpResolution>();
   return async (init: InitializeResponse) => {
     const supportsHttp = supportsHttpMcp(init);
-    const cached = cache.get(supportsHttp);
-    if (cached) return [...cached];
+    const networkAllowed = isNetworkAllowedForBot(options?.botSecurity);
+    const cacheKey = `${supportsHttp}:${networkAllowed}`;
+    const cached = cache.get(cacheKey);
+    if (cached) {
+      if (agentId) {
+        setBounded(pendingFingerprintByScope, scopeKey(conversationId, agentId), {
+          ...cached.fingerprint,
+          externalServerNames: [...cached.fingerprint.externalServerNames],
+        });
+      }
+      return cloneMcpServers(cached.servers);
+    }
     const composed = buildAcpSessionMcpServers({
       supportsHttp,
+      networkAllowed,
       ...(bridge ? { bridge } : {}),
       ...(configPath ? { configPath } : {}),
     });
+    const fingerprint: RecordedExternalMcpFingerprint = {
+      supportsHttp,
+      networkAllowed,
+      digest: hashExternalState(composed.externalServers, networkAllowed),
+      ...(configPath ? { configPath } : {}),
+      externalServerNames: composed.externalServers.map((s) => s.name),
+    };
     if (agentId) {
-      // 仅对外部服务器算指纹（不含桥接动态端口/令牌），避免桥接变化误驱逐热会话。
-      const externalOnly = bridge ? composed.servers.slice(0, -1) : composed.servers;
       setBounded(pendingFingerprintByScope, scopeKey(conversationId, agentId), {
-        supportsHttp,
-        digest: hashServers(externalOnly),
-        ...(configPath ? { configPath } : {}),
+        ...fingerprint,
+        externalServerNames: [...fingerprint.externalServerNames],
       });
     }
-    cache.set(supportsHttp, composed.servers);
-    await noteDroppedExternalMcpServers(run, conversationId, composed.dropped);
-    return [...composed.servers];
+    cache.set(cacheKey, { servers: cloneMcpServers(composed.servers), fingerprint });
+    await noteExternalMcpNotice(run, conversationId, composed);
+    return cloneMcpServers(composed.servers);
   };
 }

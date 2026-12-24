@@ -19,13 +19,8 @@ import {
   dropQueuedItemsAsCancelled,
 } from './shared.js';
 import type {
-  PendingDirectMessage,
-  ActiveDirectConversation,
-  DirectTurnResult,
-  AcpDirectSendInput,
-  AcpSystemInput,
-  AcpWorkerTurnInput,
-  AcpWorkerTurnOutcome,
+  PendingDirectMessage, ActiveDirectConversation, DirectTurnResult,
+  AcpDirectSendInput, AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome,
 } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 import { AcpTurnTranscript } from './transcript.js';
@@ -55,6 +50,18 @@ function endRunHold(run: ActiveDirectConversation): void {
     run.lastActivityAt = Date.now();
     notifyIdleWatchdogs(run);
   }
+}
+
+function fallbackUsage(run: ActiveDirectConversation): { used: number; size: number } | undefined {
+  return run.contextTokens !== undefined && run.contextWindow !== undefined
+    ? { used: run.contextTokens, size: run.contextWindow }
+    : undefined;
+}
+
+async function writeAcpReplyError(run: ActiveDirectConversation, error: string, agentId?: string): Promise<DirectTurnResult> {
+  const data = { text: '', error, ...(agentId ? { agentId } : {}), at: Date.now() };
+  await run.conversation.submit({ type: 'write', entry: { kind: 'app.acp-reply', data } }, ctx);
+  return { ok: false, text: '', error };
 }
 
 export async function sendMessage(
@@ -209,7 +216,8 @@ export async function runWorkerTurn(this: AcpDirectChatRunnerInternal, input: Ac
       active.clearQueueRequested = true;
       active.clearEpoch += 1;
       active.discardPersistedOnExit = true;
-      dropQueuedItemsAsCancelled(active, (dropped) => this.discardPersistedWake(dropped, '回合中止，排队唤醒已取消')); this.discardPendingWakeRetriesForConversation(input.conversationId, '回合中止，排队唤醒已取消');
+      dropQueuedItemsAsCancelled(active, (dropped) => this.discardPersistedWake(dropped, '回合中止，排队唤醒已取消'));
+      this.discardPendingWakeRetriesForConversation(input.conversationId, '回合中止，排队唤醒已取消');
       active.cancelRequested = true;
       active.currentAbort?.abort();
     };
@@ -463,13 +471,7 @@ export async function recordCancelledNote(
     returnText = run.partial,
   ): Promise<DirectTurnResult> {
     await run.conversation.submit(
-      {
-        type: 'write',
-        entry: {
-          kind: 'app.note',
-          data: { text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() },
-        },
-      },
+      { type: 'write', entry: { kind: 'app.note', data: { text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() } } },
       ctx,
     );
     return { ok: false, text: returnText, cancelled: true };
@@ -506,17 +508,7 @@ export async function executeOneTurn(
         : storedBot;
     const agentId = bot?.acpAgentId?.trim();
     if (!bot || !agentId) {
-      await run.conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.acp-reply',
-            data: { text: '', error: '该智能体未绑定有效的外部 ACP 智能体', at: Date.now() },
-          },
-        },
-        ctx,
-      );
-      return { ok: false, text: '', error: '该智能体未绑定有效的外部 ACP 智能体' };
+      return await writeAcpReplyError(run, '该智能体未绑定有效的外部 ACP 智能体');
     }
 
     let cwd: string;
@@ -535,23 +527,7 @@ export async function executeOneTurn(
       threadTitle = typeof threadDoc?.title === 'string' && threadDoc.title.trim() ? threadDoc.title.trim() : undefined;
       cwd = this.resolveWorkingDir(bot, agentId, threadCwd);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      await run.conversation.submit(
-        {
-          type: 'write',
-          entry: {
-            kind: 'app.acp-reply',
-            data: {
-              text: '',
-              error: message,
-              agentId,
-              at: Date.now(),
-            },
-          },
-        },
-        ctx,
-      );
-      return { ok: false, text: '', error: message };
+      return await writeAcpReplyError(run, err instanceof Error ? err.message : String(err), agentId);
     }
 
     const transcript = new AcpTurnTranscript(run, agentId);
@@ -618,7 +594,12 @@ export async function executeOneTurn(
       if (!sid) return;
       run.activeAgentId = agentId;
       run.activeSessionId = sid;
-      bindExternalMcpFingerprint(conversationId, agentId, sid);
+      bindExternalMcpFingerprint(
+        conversationId,
+        agentId,
+        sid,
+        services ? { botId: bot.id, taskId: turnTaskId ?? '', audit: (entry) => services.db.audit(entry) } : undefined,
+      );
       if (sid === storedSessionId) return;
       storedSessionId = sid;
       persistChain = persistChain
@@ -628,10 +609,12 @@ export async function executeOneTurn(
         });
     };
 
-    const resolveTurnMcpServers = createTurnMcpServerResolver(run, conversationId, bridgeServers, undefined, agentId);
+    const resolveTurnMcpServers = createTurnMcpServerResolver(
+      run, conversationId, bridgeServers, undefined, agentId, { botSecurity: bot.security },
+    );
     const runWithSession = async (sessionIdToUse?: string) => {
       touchRunActivity(run);
-      await evictIfExternalMcpDrifted(this.manager, conversationId, agentId, sessionIdToUse);
+      await evictIfExternalMcpDrifted(this.manager, conversationId, agentId, sessionIdToUse, bot.security);
       return await this.manager.runPrompt({
         agentId,
         prompt: item.modelPrompt,
@@ -750,11 +733,7 @@ export async function executeOneTurn(
       const settledAt = Date.now();
       const durationMs = Math.max(0, settledAt - startedAt);
       const ttftMs = firstChunkAt !== undefined ? Math.max(0, firstChunkAt - startedAt) : undefined;
-      const usage =
-        result.usage ??
-        (run.contextTokens !== undefined && run.contextWindow !== undefined
-          ? { used: run.contextTokens, size: run.contextWindow }
-          : undefined);
+      const usage = result.usage ?? fallbackUsage(run);
       if (usage) {
         this.projector.recordUsage(conversationId, usage.used, usage.size);
       }
@@ -767,13 +746,8 @@ export async function executeOneTurn(
           ? result.tokenUsage
           : undefined;
       return await transcript.finalizeSuccess({
-        result,
-        model: reportedModel,
-        ...(perTurnTokenUsage ? { tokenUsage: perTurnTokenUsage } : {}),
-        durationMs,
-        ttftMs,
-        usage,
-        settledAt,
+        result, model: reportedModel, ...(perTurnTokenUsage ? { tokenUsage: perTurnTokenUsage } : {}),
+        durationMs, ttftMs, usage, settledAt,
       });
     } catch (error) {
       const isCancelled =
@@ -782,10 +756,7 @@ export async function executeOneTurn(
         (error instanceof AcpClientError && error.code === 'cancelled');
 
       if (isCancelled) {
-        const usage =
-          run.contextTokens !== undefined && run.contextWindow !== undefined
-            ? { used: run.contextTokens, size: run.contextWindow }
-            : undefined;
+        const usage = fallbackUsage(run);
         return await finalizeTurnCancelled(usage);
       }
 

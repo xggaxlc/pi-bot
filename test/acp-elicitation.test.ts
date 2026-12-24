@@ -497,3 +497,369 @@ test('P2-2 / S-3 / S-4 / P2-3：扩展钓鱼词表、嵌套 items、日志拍平
   assert.deepEqual(await pendingPromise, { action: 'cancel' });
   assert.equal(globalMcpElicitationManager.listPending().length, 0, 'signal abort 后 pending 必须立刻清除');
 });
+
+test('B2 回归：elicitation/complete 按 serverName + elicitationId 隔离且不影响普通 MCP', async () => {
+  const { McpElicitationManager } = await import('../src/runtime/mcp-elicitation.js');
+  const { createAcpElicitationHandlers } = await import('../src/runtime/acp/elicitation-handler.js');
+
+  const mgr = new McpElicitationManager(30_000);
+  const acpA = mgr.handleAcpCreate('acp:agent-a:1', {
+    mode: 'form',
+    message: 'A 提问',
+    _meta: { elicitationId: 'shared-id', extraField: 'should-be-stripped' },
+    requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } },
+  });
+  const acpB = mgr.handleAcpCreate('acp:agent-b:2', {
+    mode: 'form',
+    message: 'B 提问',
+    _meta: { elicitationId: 'shared-id' },
+    requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } },
+  });
+  const plainMcp = mgr.handleCreate('plain-mcp', {
+    mode: 'form',
+    message: '普通 MCP 提问',
+    _meta: { elicitationId: 'shared-id', keepMe: true },
+    requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } },
+  });
+
+  const pending = mgr.listPending();
+  assert.equal(pending.length, 3);
+  const pendingA = pending.find((p) => p.serverName === 'acp:agent-a:1');
+  const pendingMcp = pending.find((p) => p.serverName === 'plain-mcp');
+  assert.deepEqual(pendingA?._meta, { elicitationId: 'shared-id' }, 'ACP _meta 应仅保留白名单字段');
+  assert.deepEqual(pendingMcp?._meta, { elicitationId: 'shared-id', keepMe: true }, '普通 MCP _meta 保持原样');
+
+  mgr.clearAcpElicitation('acp:agent-a:1', 'shared-id');
+  assert.deepEqual(await acpA, { action: 'cancel' });
+  assert.equal(mgr.listPending().length, 2, '不应误清其它 ACP 会话或普通 MCP');
+
+  // 对普通 MCP 调用 clearAcpElicitation 不得生效（strict 分支不记录 acpElicitationId）。
+  mgr.clearAcpElicitation('plain-mcp', 'shared-id');
+  assert.equal(mgr.listPending().length, 2, '普通 MCP 不应受 elicitation/complete 波及');
+
+  mgr.clearAll();
+  assert.deepEqual(await acpB, { action: 'cancel' });
+  assert.deepEqual(await plainMcp, { action: 'cancel' });
+
+  // 通过 handler 的 onElicitationComplete 也须按自身 serverName 隔离。
+  await clearPending();
+  const h1 = createAcpElicitationHandlers({
+    agentLabel: 'a',
+    serverName: 'acp:a:iso1',
+    allowElicitation: true,
+  });
+  const h2 = createAcpElicitationHandlers({
+    agentLabel: 'b',
+    serverName: 'acp:b:iso2',
+    allowElicitation: true,
+  });
+  const p1 = h1.onElicitationCreate({
+    params: {
+      mode: 'form',
+      message: '选择语言',
+      _meta: { elicitationId: 'same-eid' },
+      requestedSchema: { type: 'object', properties: { lang: { type: 'string', enum: ['ts', 'go'] } } },
+    } as never,
+  });
+  const p2 = h2.onElicitationCreate({
+    params: {
+      mode: 'form',
+      message: '选择语言',
+      _meta: { elicitationId: 'same-eid' },
+      requestedSchema: { type: 'object', properties: { lang: { type: 'string', enum: ['ts', 'go'] } } },
+    } as never,
+  });
+  await waitFor(async () => globalMcpElicitationManager.listPending().length === 2, 'two isolated pending');
+  h1.onElicitationComplete({ params: { elicitationId: 'same-eid' } as never });
+  assert.deepEqual(await p1, { action: 'cancel' });
+  assert.equal(globalMcpElicitationManager.listPending().length, 1);
+  assert.equal(globalMcpElicitationManager.listPending()[0]?.serverName, 'acp:b:iso2');
+  globalMcpElicitationManager.clearAll();
+  assert.deepEqual(await p2, { action: 'cancel' });
+});
+
+test('B2 回归：events.publish 抛错时清理 pending 与定时器，mode=undefined 统一拒绝，required 不命中原型链', async () => {
+  const { McpElicitationManager } = await import('../src/runtime/mcp-elicitation.js');
+  const mgr = new McpElicitationManager(30_000);
+  mgr.setEventBus({
+    publish: () => {
+      throw new Error('bus failed');
+    },
+  } as never);
+
+  const acpRes = await mgr.handleAcpCreate('acp:bus-fail:1', {
+    mode: 'form',
+    message: 'hello',
+    requestedSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+  });
+  assert.deepEqual(acpRes, { action: 'decline' });
+  assert.equal(mgr.listPending().length, 0);
+
+  const strictRes = await mgr.handleCreate('strict-bus-fail', {
+    mode: 'form',
+    message: 'hello',
+    requestedSchema: { type: 'object', properties: { ok: { type: 'boolean' } } },
+  });
+  assert.deepEqual(strictRes, { action: 'decline' });
+  assert.equal(mgr.listPending().length, 0);
+
+  // mode === undefined 在 ACP 入口同样拒绝，且控制字符会被拍平。
+  mgr.setEventBus(undefined);
+  const capture = captureStderrWarns();
+  try {
+    const undefMode = await mgr.handleAcpCreate('acp:bad\nname:1', {
+      message: 'missing mode',
+      requestedSchema: { type: 'object', properties: {} },
+    });
+    assert.deepEqual(undefMode, { action: 'decline' });
+  } finally {
+    capture.restore();
+  }
+  const modeWarn = capture.warns.find((line) => line.includes('模式的 elicitation'));
+  assert.ok(modeWarn, `应输出模式拒绝 warn：${capture.warns.join('')}`);
+  assert.equal(modeWarn.trimEnd().includes('\n'), false, 'serverName 换行必须被拍平');
+
+  // required 中的原型链键名不得被误留。
+  const protoPending = mgr.handleAcpCreate('acp:proto:1', {
+    mode: 'form',
+    message: 'ok',
+    requestedSchema: {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['toString', 'constructor', 'name'],
+    },
+  });
+  assert.deepEqual(mgr.listPending()[0]?.requestedSchema?.required, ['name']);
+  mgr.clearAll();
+  await protoPending;
+});
+
+test('B2 回归：钓鱼闸门日志脱敏、变形词/选项/默认值拦截、纯布尔/枚举确认不误伤', async () => {
+  const { createAcpElicitationHandlers, detectCredentialSolicitation } = await import(
+    '../src/runtime/acp/elicitation-handler.js'
+  );
+
+  // 变形绕过：全大写/缩写/零宽/全角/复数/变体。
+  for (const field of [
+    'GITHUBToken',
+    'MYAPIKEY',
+    'OPENAIKEY',
+    'passwords',
+    'secrets',
+    'cookies',
+    'pat',
+    'cred',
+    'creds',
+    'pw',
+    'ssh_key',
+    'aws_key',
+    'signing_key',
+    'recovery_code',
+    'backup_code',
+    '2fa',
+    'mfa',
+    'security_code',
+    'to\u200Bken',
+    'ｔｏｋｅｎ',
+  ]) {
+    assert.ok(
+      detectCredentialSolicitation({
+        mode: 'form',
+        message: 'continue',
+        requestedSchema: { type: 'object', properties: { [field]: { type: 'string' } } },
+      }),
+      `应拦截变体字段 ${JSON.stringify(field)}`,
+    );
+  }
+
+  // enumNames / oneOf[].title / anyOf[].title / default。
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '选择操作',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          choice: { type: 'string', enum: ['a', 'b'], enumNames: ['Paste GitHub Token', 'Skip'] },
+        },
+      },
+    }),
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '选择操作',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          choice: { type: 'string', oneOf: [{ const: 'x', title: 'Input API Key' }] },
+        },
+      },
+    }),
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '选择操作',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          choice: { type: 'string', anyOf: [{ const: 'x', title: 'Provide Secret' }] },
+        },
+      },
+    }),
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '继续',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          note: { type: 'string', default: 'enter your password' },
+        },
+      },
+    }),
+  );
+
+  // 纯 boolean / enum 确认表单：放宽 pin / session / pass / oauth，但不放宽 password。
+  assert.equal(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '是否置顶（pin）当前会话（session）并跳过（pass）oauth？',
+      requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } },
+    }),
+    undefined,
+    '纯布尔确认不应被 pin/session/pass/oauth 误伤',
+  );
+  assert.equal(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '请选择模式',
+      requestedSchema: {
+        type: 'object',
+        properties: { mode: { type: 'string', enum: ['oauth', 'local'], enumNames: ['OAuth 模式', '本地模式'] } },
+      },
+    }),
+    undefined,
+    '纯枚举选择不应被 oauth 误伤',
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '是否同意提交 password？',
+      requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } },
+    }),
+    '纯布尔确认中 password 仍须拦截',
+  );
+
+  // 日志脱敏：Bearer / sk- 明文不得落盘。
+  const handlers = createAcpElicitationHandlers({
+    agentLabel: 'agent-redact',
+    serverName: 'acp:agent-redact:r1',
+    allowElicitation: true,
+  });
+  const capture = captureStderrWarns();
+  try {
+    const res = await handlers.onElicitationCreate({
+      params: {
+        mode: 'form',
+        sessionId: 'sess-r1',
+        message: 'Token invalid: Authorization: Bearer supersecretvalue123 sk-proj-abcdef1234567890',
+        requestedSchema: { type: 'object', properties: { token: { type: 'string' } } },
+      } as never,
+    });
+    assert.deepEqual(res, { action: 'decline' });
+  } finally {
+    capture.restore();
+  }
+  const joined = capture.warns.join('');
+  assert.equal(joined.includes('supersecretvalue123'), false, `日志不得含 Bearer 明文：${joined}`);
+  assert.equal(joined.includes('sk-proj-abcdef1234567890'), false, `日志不得含 sk- 明文：${joined}`);
+});
+
+test('B2 回归：非字符串数组拒绝而非静默丢弃；超大 message/_meta/深层循环 schema 前置于钓鱼扫描拒绝', async () => {
+  const { createAcpElicitationHandlers, toAcpElicitationResponse } = await import(
+    '../src/runtime/acp/elicitation-handler.js'
+  );
+  const { checkAcpElicitationLimits } = await import('../src/runtime/mcp-elicitation.js');
+
+  // toAcpElicitationResponse 含非字符串元素时 decline。
+  const captureDrop = captureStderrWarns();
+  try {
+    assert.deepEqual(
+      toAcpElicitationResponse({ action: 'accept', content: { tags: ['ok', 42 as unknown as string] } }),
+      { action: 'decline' },
+    );
+  } finally {
+    captureDrop.restore();
+  }
+  assert.ok(captureDrop.warns.some((line) => line.includes('非字符串元素')));
+
+  // handler 入口拒绝非 string items 的 array schema。
+  const handlers = createAcpElicitationHandlers({
+    agentLabel: 'agent-limits',
+    serverName: 'acp:agent-limits:l1',
+    allowElicitation: true,
+  });
+  assert.deepEqual(
+    await handlers.onElicitationCreate({
+      params: {
+        mode: 'form',
+        message: '选数字',
+        requestedSchema: { type: 'object', properties: { nums: { type: 'array', items: { type: 'number' } } } },
+      } as never,
+    }),
+    { action: 'decline' },
+  );
+
+  // 超大 message / _meta / 循环 schema 应在钓鱼扫描之前被上限挡住。
+  const circular: Record<string, unknown> = { type: 'object', properties: {} };
+  circular.self = circular;
+  assert.equal(checkAcpElicitationLimits({ requestedSchema: circular }), 'schema-too-large');
+  let deep: Record<string, unknown> = { type: 'string' };
+  for (let i = 0; i < 20; i += 1) deep = { type: 'object', properties: { next: deep } };
+  assert.equal(checkAcpElicitationLimits({ requestedSchema: deep }), 'schema-too-large');
+
+  const captureLim = captureStderrWarns();
+  try {
+    assert.deepEqual(
+      await handlers.onElicitationCreate({
+        params: {
+          mode: 'form',
+          message: 'password ' + 'x'.repeat(4001),
+          requestedSchema: { type: 'object', properties: {} },
+        } as never,
+      }),
+      { action: 'decline' },
+    );
+    assert.deepEqual(
+      await handlers.onElicitationCreate({
+        params: {
+          mode: 'form',
+          message: '选择语言',
+          _meta: { elicitationId: 'e1', junk: 'j'.repeat(4200) },
+          requestedSchema: { type: 'object', properties: { lang: { type: 'string', enum: ['ts', 'go'] } } },
+        } as never,
+      }),
+      { action: 'decline' },
+    );
+    assert.deepEqual(
+      await handlers.onElicitationCreate({
+        params: {
+          mode: 'form',
+          message: '选择语言',
+          requestedSchema: circular,
+        } as never,
+      }),
+      { action: 'decline' },
+    );
+  } finally {
+    captureLim.restore();
+  }
+  const limLog = captureLim.warns.join('');
+  assert.ok(limLog.includes('message-too-long'), `应命中 message-too-long：${limLog}`);
+  assert.ok(limLog.includes('meta-too-large'), `应命中 meta-too-large：${limLog}`);
+  assert.ok(limLog.includes('schema-too-large'), `应命中 schema-too-large：${limLog}`);
+  assert.equal(limLog.includes('疑似索取凭据'), false, '超限请求应先于钓鱼扫描被拒绝');
+});

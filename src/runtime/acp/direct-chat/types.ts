@@ -15,6 +15,9 @@ import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type { RoutineCompletion } from '../../routine-outcome.js';
 import type { AcpClientManager, AcpTokenUsageSource, AcpTurnTokenUsage } from '../../acp-manager.js';
 import type { AcpUsageStatus } from '../usage-normalize.js';
+import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from '../../../db/acp-pending-wakes.js';
+import type { PluginServices } from '../../services.js';
+import type { TrackedDirectTool } from '../stream-projector.js';
 
 export type { AcpTokenUsageSource };
 
@@ -38,9 +41,6 @@ export interface AcpTurnUsageReport {
   tokenUsageIssues?: string[];
   stopReason?: string;
 }
-import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from '../../../db/acp-pending-wakes.js';
-import type { PluginServices } from '../../services.js';
-import type { TrackedDirectTool } from '../stream-projector.js';
 
 export type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput };
 
