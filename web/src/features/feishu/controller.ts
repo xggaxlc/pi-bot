@@ -1,139 +1,43 @@
 import type {
-  FeishuBindingView,
   FeishuRegisterStart,
-  FeishuRegisterStatus,
   FeishuState,
 } from '../../types';
-import * as feishuApi from '../../lib/api/feishu';
+import {
+  CLEAR_ERRORS,
+  CLEAR_POLL,
+  CLEAR_REGISTER,
+  DEFAULT_REGISTER_EXPIRY_GRACE_MS,
+  DEFAULT_REGISTER_MAX_WAIT_MS,
+  defaultFeishuApi,
+  emptySnapshot,
+  errorStatusOf,
+  formatCountdownMs,
+  isAbortError,
+  shouldPollState,
+  type FeishuApiClient,
+  type FeishuConfirmKind,
+  type FeishuControllerOptions,
+  type FeishuPhase,
+  type FeishuRegisterOutcome,
+  type FeishuSnapshot,
+  type VisibilityDoc,
+} from './controllerModel';
 
-export type FeishuPhase =
-  | 'idle'
-  | 'loading'
-  | 'load_error'
-  | 'unbound'
-  | 'registering'
-  | 'register_failed'
-  | 'binding';
-
-export type FeishuRegisterOutcome = 'expired' | 'denied' | 'error';
-export type FeishuConfirmKind = 'rebind_group' | 'rebind_owner' | 'unbind';
-
-export interface FeishuSnapshot {
-  botId: string | null;
-  modalOpen: boolean;
-  tabActive: boolean;
-  phase: FeishuPhase;
-  binding: FeishuBindingView | null;
-  registerSession: FeishuRegisterStart | null;
-  registerOutcome: FeishuRegisterOutcome | null;
-  remainingMs: number;
-  starting: boolean;
-  cancelling: boolean;
-  busyAction: string | null;
-  error: string;
-  pollError: string;
-  pollStopped: boolean;
-}
-
-export interface FeishuApiClient {
-  getState: (botId: string, options?: { signal?: AbortSignal }) => Promise<FeishuState>;
-  startRegister: (botId: string, options?: { signal?: AbortSignal }) => Promise<FeishuRegisterStart>;
-  getRegisterStatus: (
-    botId: string,
-    sessionId: string,
-    options?: { signal?: AbortSignal },
-  ) => Promise<FeishuRegisterStatus>;
-  cancelRegister: (botId: string, sessionId: string) => Promise<{ ok: true }>;
-  confirmCandidate: (botId: string, messageId: string) => Promise<FeishuState>;
-  rejectCandidate: (botId: string, messageId: string) => Promise<FeishuState>;
-  rebind: (botId: string, changeOwner: boolean) => Promise<FeishuState>;
-  enable: (botId: string) => Promise<FeishuState>;
-  unbind: (botId: string) => Promise<{ ok: true }>;
-}
-
-type VisibilityDoc = {
-  readonly visibilityState?: string;
-  addEventListener: (type: string, fn: () => void) => void;
-  removeEventListener: (type: string, fn: () => void) => void;
+export {
+  defaultFeishuApi,
+  formatCountdownMs,
+  type FeishuApiClient,
+  type FeishuConfirmKind,
+  type FeishuControllerOptions,
+  type FeishuPhase,
+  type FeishuRegisterOutcome,
+  type FeishuSnapshot,
 };
-
-export interface FeishuControllerOptions {
-  api?: FeishuApiClient;
-  now?: () => number;
-  setTimer?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
-  clearTimer?: (handle: ReturnType<typeof setTimeout>) => void;
-  doc?: VisibilityDoc;
-  registerPollMs?: number;
-  waitingPollMs?: number;
-  tickMs?: number;
-  registerExpiryGraceMs?: number;
-  loadFailedError?: () => string;
-  actionFailedError?: () => string;
-  pollFailedError?: () => string;
-}
-
-export const defaultFeishuApi: FeishuApiClient = {
-  getState: feishuApi.getFeishuState,
-  startRegister: feishuApi.startFeishuRegister,
-  getRegisterStatus: feishuApi.getFeishuRegisterStatus,
-  cancelRegister: feishuApi.cancelFeishuRegister,
-  confirmCandidate: feishuApi.confirmFeishuCandidate,
-  rejectCandidate: feishuApi.rejectFeishuCandidate,
-  rebind: feishuApi.rebindFeishu,
-  enable: feishuApi.enableFeishu,
-  unbind: feishuApi.unbindFeishu,
-};
-
-const CLEAR_REGISTER = {
-  registerSession: null,
-  registerOutcome: null,
-  remainingMs: 0,
-} as const;
-const CLEAR_POLL = { pollError: '', pollStopped: false } as const;
-const CLEAR_ERRORS = { error: '', ...CLEAR_POLL } as const;
-const DEFAULT_REGISTER_EXPIRY_GRACE_MS = 60_000;
-
-export function formatCountdownMs(ms: number): string {
-  const total = Math.max(0, Math.ceil(ms / 1000));
-  const minutes = String(Math.floor(total / 60)).padStart(2, '0');
-  const seconds = String(total % 60).padStart(2, '0');
-  return `${minutes}:${seconds}`;
-}
-
-function shouldPollState(binding: FeishuBindingView | null): boolean {
-  return binding !== null && (binding.status === 'waiting_group' || binding.connection === 'connecting');
-}
-
-function isAbortError(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && 'name' in err && (err as { name?: unknown }).name === 'AbortError';
-}
-
-function errorStatusOf(err: unknown): number | undefined {
-  if (typeof err !== 'object' || err === null || !('status' in err)) {
-    return undefined;
-  }
-  const status = (err as { status?: unknown }).status;
-  return typeof status === 'number' ? status : undefined;
-}
-
-function emptySnapshot(botId: string | null, modalOpen: boolean, tabActive: boolean): FeishuSnapshot {
-  return {
-    botId,
-    modalOpen,
-    tabActive,
-    phase: 'idle',
-    binding: null,
-    ...CLEAR_REGISTER,
-    starting: false,
-    cancelling: false,
-    busyAction: null,
-    ...CLEAR_ERRORS,
-  };
-}
 
 export class FeishuController {
   private readonly api: FeishuApiClient;
   private readonly now: () => number;
+  private readonly monotonicNow: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>;
   private readonly clearTimer: (handle: ReturnType<typeof setTimeout>) => void;
   private readonly doc?: VisibilityDoc;
@@ -142,9 +46,11 @@ export class FeishuController {
     waitingPollMs: number;
     tickMs: number;
     registerExpiryGraceMs: number;
+    registerMaxWaitMs: number;
     loadFailedError: () => string;
     actionFailedError: () => string;
     pollFailedError: () => string;
+    stateChangedError: () => string;
   };
   private snapshot: FeishuSnapshot = emptySnapshot(null, false, false);
   private listeners = new Set<() => void>();
@@ -155,12 +61,20 @@ export class FeishuController {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
   private registerDeadlineMs: number | null = null;
+  private registerMaxWait: { sessionId: string; deadlineMonoMs: number } | null = null;
   private cancelledSessionIds = new Set<string>();
   private visibilityBound = false;
 
   constructor(options: FeishuControllerOptions = {}) {
     this.api = options.api ?? defaultFeishuApi;
     this.now = options.now ?? (() => Date.now());
+    this.monotonicNow =
+      options.monotonicNow ??
+      (options.now
+        ? options.now
+        : typeof performance !== 'undefined' && typeof performance.now === 'function'
+          ? () => performance.now()
+          : () => Date.now());
     this.setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
     this.doc =
@@ -173,9 +87,11 @@ export class FeishuController {
       waitingPollMs: options.waitingPollMs ?? 2500,
       tickMs: options.tickMs ?? 1000,
       registerExpiryGraceMs: options.registerExpiryGraceMs ?? DEFAULT_REGISTER_EXPIRY_GRACE_MS,
+      registerMaxWaitMs: options.registerMaxWaitMs ?? DEFAULT_REGISTER_MAX_WAIT_MS,
       loadFailedError: options.loadFailedError ?? (() => 'Failed to load Feishu status. Please try again.'),
       actionFailedError: options.actionFailedError ?? (() => 'Operation failed. Please try again.'),
       pollFailedError: options.pollFailedError ?? (() => 'Auto-refresh failed. Please try again.'),
+      stateChangedError: options.stateChangedError ?? (() => 'State has changed. Please try again.'),
     };
   }
 
@@ -209,6 +125,26 @@ export class FeishuController {
 
   private isCurrentPoll = (botId: string, botEpoch: number, pollEpoch: number): boolean =>
     this.isCurrentBot(botId, botEpoch) && this.snapshot.tabActive && this.pollEpoch === pollEpoch;
+
+  private clearRegisterDeadlines(): void {
+    this.registerDeadlineMs = null;
+    this.registerMaxWait = null;
+  }
+
+  private isRegisterMaxWaitExpired(sessionId: string): boolean {
+    return (
+      this.registerMaxWait !== null &&
+      this.registerMaxWait.sessionId === sessionId &&
+      this.monotonicNow() >= this.registerMaxWait.deadlineMonoMs
+    );
+  }
+
+  private hasActiveSessionOrBinding(): boolean {
+    return (
+      (this.snapshot.phase === 'registering' && this.snapshot.registerSession !== null) ||
+      (this.snapshot.phase === 'binding' && this.snapshot.binding !== null)
+    );
+  }
 
   private abortLoad(): void {
     this.loadAbort?.abort();
@@ -259,7 +195,7 @@ export class FeishuController {
     this.botEpoch += 1;
     this.stopPolling();
     this.abortLoad();
-    this.registerDeadlineMs = null;
+    this.clearRegisterDeadlines();
     this.cancelledSessionIds.clear();
     this.setVisibilityBound(false);
     this.snapshot = emptySnapshot(botId, modalOpen, tabActive);
@@ -355,6 +291,12 @@ export class FeishuController {
     const startedAt = this.now();
     const remaining = Math.max(0, session.expiresAt - startedAt);
     this.registerDeadlineMs = Math.max(session.expiresAt, startedAt) + this.opts.registerExpiryGraceMs;
+    if (!this.registerMaxWait || this.registerMaxWait.sessionId !== session.sessionId) {
+      this.registerMaxWait = {
+        sessionId: session.sessionId,
+        deadlineMonoMs: this.monotonicNow() + this.opts.registerMaxWaitMs,
+      };
+    }
     this.patch({
       starting: false,
       phase: 'registering',
@@ -376,7 +318,7 @@ export class FeishuController {
     this.stopPolling();
     this.abortLoad();
     if (state.binding) {
-      this.registerDeadlineMs = null;
+      this.clearRegisterDeadlines();
       this.patch({
         phase: 'binding',
         binding: state.binding,
@@ -398,7 +340,7 @@ export class FeishuController {
       this.enterRegistering(incoming);
       return;
     }
-    this.registerDeadlineMs = null;
+    this.clearRegisterDeadlines();
     this.patch({
       phase: 'unbound',
       binding: null,
@@ -412,6 +354,7 @@ export class FeishuController {
     botEpoch: number,
     sessionId: string,
     outcome: FeishuRegisterOutcome,
+    allowSameSession = false,
   ): Promise<void> {
     if (!this.isCurrentBot(botId, botEpoch)) {
       return;
@@ -433,7 +376,19 @@ export class FeishuController {
         this.applyState(state);
         return;
       }
-      this.registerDeadlineMs = null;
+      const sameSession = state.registerSession;
+      if (
+        allowSameSession &&
+        sameSession &&
+        sameSession.sessionId === sessionId &&
+        !this.cancelledSessionIds.has(sessionId) &&
+        !this.snapshot.cancelling &&
+        !this.isRegisterMaxWaitExpired(sessionId)
+      ) {
+        this.enterRegistering(sameSession);
+        return;
+      }
+      this.clearRegisterDeadlines();
       this.patch({
         phase: 'register_failed',
         binding: null,
@@ -446,7 +401,7 @@ export class FeishuController {
         return;
       }
       this.loadAbort = null;
-      this.registerDeadlineMs = null;
+      this.clearRegisterDeadlines();
       this.patch({
         phase: 'load_error',
         ...CLEAR_REGISTER,
@@ -520,8 +475,11 @@ export class FeishuController {
         }
         this.pollAbort = null;
         if (res.status === 'pending') {
-          if (this.registerDeadlineMs !== null && this.now() >= this.registerDeadlineMs) {
-            await this.reconcileRegisterFailure(botId, botEpoch, registerSession.sessionId, 'expired');
+          if (
+            this.isRegisterMaxWaitExpired(registerSession.sessionId) ||
+            (this.registerDeadlineMs !== null && this.now() >= this.registerDeadlineMs)
+          ) {
+            await this.reconcileRegisterFailure(botId, botEpoch, registerSession.sessionId, 'expired', true);
             return;
           }
           this.patch({
@@ -531,14 +489,14 @@ export class FeishuController {
           this.schedulePoll(this.opts.registerPollMs);
         } else if (res.status === 'success') {
           this.stopPolling();
-          this.registerDeadlineMs = null;
+          this.clearRegisterDeadlines();
           this.patch({ ...CLEAR_REGISTER, ...CLEAR_POLL });
           await this.loadState();
         } else if (res.status === 'expired' || res.status === 'error') {
           await this.reconcileRegisterFailure(botId, botEpoch, registerSession.sessionId, res.status);
         } else {
           this.stopPolling();
-          this.registerDeadlineMs = null;
+          this.clearRegisterDeadlines();
           this.patch({
             phase: 'register_failed',
             ...CLEAR_REGISTER,
@@ -621,10 +579,24 @@ export class FeishuController {
       if (!this.isCurrentBot(botId, epoch) || isAbortError(err)) {
         return;
       }
-      this.registerDeadlineMs = null;
+      if (this.hasActiveSessionOrBinding()) {
+        if (this.snapshot.starting) {
+          this.patch({ starting: false });
+        }
+        return;
+      }
+      this.clearRegisterDeadlines();
       if (errorStatusOf(err) === 409) {
         this.patch({ starting: false, ...CLEAR_REGISTER, ...CLEAR_POLL });
         await this.loadState();
+        if (
+          this.isCurrentBot(botId, epoch) &&
+          this.snapshot.phase === 'unbound' &&
+          !this.snapshot.binding &&
+          !this.snapshot.registerSession
+        ) {
+          this.patch({ error: this.opts.stateChangedError() });
+        }
         return;
       }
       this.patch({
@@ -644,7 +616,7 @@ export class FeishuController {
     const epoch = this.botEpoch;
     this.stopPolling();
     this.abortLoad();
-    this.registerDeadlineMs = null;
+    this.clearRegisterDeadlines();
     if (!botId || !session) {
       this.patch({ phase: 'unbound', ...CLEAR_REGISTER, cancelling: false, ...CLEAR_POLL });
       return;
@@ -751,7 +723,7 @@ export class FeishuController {
       () => {
         this.stopPolling();
         this.abortLoad();
-        this.registerDeadlineMs = null;
+        this.clearRegisterDeadlines();
         this.patch({ phase: 'unbound', binding: null, ...CLEAR_REGISTER, ...CLEAR_POLL });
       },
       true,

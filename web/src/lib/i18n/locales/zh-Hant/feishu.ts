@@ -5,6 +5,7 @@ export const zhHantFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.loading': '正在讀取飛書狀態…',
   'feishu.loadFailed': '讀取飛書狀態失敗，請稍後重試。',
   'feishu.actionFailed': '操作失敗，請稍後重試。',
+  'feishu.stateChanged': '狀態已變化，請重試。',
   'feishu.retry': '重試',
   'feishu.immediateEffect': '本頁操作會立即生效。',
 
@@ -13,6 +14,7 @@ export const zhHantFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.unbound.connect': '接入飛書',
   'feishu.unbound.connecting': '正在產生 QR 碼…',
 
+  'feishu.register.connecting': '正在接入…',
   'feishu.register.title': '請用飛書掃碼授權',
   'feishu.register.desc': '打開手機飛書掃描下方 QR 碼；在手機上也可直接點擊授權連結。',
   'feishu.register.qrAria': '飛書授權 QR 碼',

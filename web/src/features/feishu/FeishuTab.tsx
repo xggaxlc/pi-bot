@@ -88,6 +88,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
       loadFailedError: () => t('feishu.loadFailed'),
       actionFailedError: () => t('feishu.actionFailed'),
       pollFailedError: () => t('feishu.waiting.pollError'),
+      stateChangedError: () => t('feishu.stateChanged'),
     });
   }
   const controller = externalController ?? ownedControllerRef.current!;
@@ -179,7 +180,10 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
   const isBlocked = binding !== null && binding.connection === 'blocked_other_instance';
   const isSuspendedOnly = binding !== null && binding.status === 'suspended' && !isBlocked;
   const isSuspendedOrBlocked = isBlocked || isSuspendedOnly;
-  const safeRegisterUrl = resolveSafeFeishuUrl(snapshot.registerSession?.url ?? '');
+  const rawRegisterUrl = snapshot.registerSession?.url ?? '';
+  const isReusingCredentials =
+    snapshot.phase === 'registering' && snapshot.registerSession !== null && rawRegisterUrl === '';
+  const safeRegisterUrl = isReusingCredentials ? '' : resolveSafeFeishuUrl(rawRegisterUrl);
 
   const pollErrorRow = snapshot.pollError ? (
     <div role="alert" className="flex flex-wrap items-center gap-2 text-[10.5px] text-rose-600 dark:text-rose-400">
@@ -302,55 +306,70 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
 
       {snapshot.phase === 'registering' && snapshot.registerSession && (
         <Surface variant="inset" className="p-4 space-y-3">
-          <div className="space-y-1">
-            <h3
-              ref={registerHeadingRef}
-              tabIndex={-1}
-              className="font-medium text-[var(--text-primary)] outline-none"
-            >
-              {t('feishu.register.title')}
-            </h3>
-            <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
-              {t('feishu.register.desc')}
-            </p>
-          </div>
-
-          <div className="flex flex-col items-center gap-3 py-1">
-            {safeRegisterUrl ? (
-              <>
-                <FeishuQrCode key={snapshot.registerSession.sessionId} value={safeRegisterUrl} />
-                <a
-                  href={safeRegisterUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  referrerPolicy="no-referrer"
-                  className="inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent-brand)] hover:bg-[var(--bg-hover)] transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t('feishu.register.openLink')}</span>
-                </a>
-              </>
-            ) : (
-              <p
-                role="alert"
-                className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
+          {isReusingCredentials ? (
+            <div className="flex flex-col items-center gap-3 py-4">
+              <h3
+                ref={registerHeadingRef}
+                tabIndex={-1}
+                className="font-medium text-[var(--text-primary)] outline-none"
               >
-                {t('feishu.register.invalidUrl')}
-              </p>
-            )}
-            <p
-              className={
-                snapshot.remainingMs > 0
-                  ? 'text-[11px] font-mono text-[var(--text-muted)]'
-                  : 'text-[11px] text-[var(--text-muted)]'
-              }
-            >
-              {snapshot.remainingMs > 0
-                ? t('feishu.register.countdown', { time: formatCountdownMs(snapshot.remainingMs) })
-                : t('feishu.register.confirming')}
-            </p>
-            {pollErrorRow}
-          </div>
+                {t('feishu.register.connecting')}
+              </h3>
+              {pollErrorRow}
+            </div>
+          ) : (
+            <>
+              <div className="space-y-1">
+                <h3
+                  ref={registerHeadingRef}
+                  tabIndex={-1}
+                  className="font-medium text-[var(--text-primary)] outline-none"
+                >
+                  {t('feishu.register.title')}
+                </h3>
+                <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                  {t('feishu.register.desc')}
+                </p>
+              </div>
+
+              <div className="flex flex-col items-center gap-3 py-1">
+                {safeRegisterUrl ? (
+                  <>
+                    <FeishuQrCode key={snapshot.registerSession.sessionId} value={safeRegisterUrl} />
+                    <a
+                      href={safeRegisterUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      referrerPolicy="no-referrer"
+                      className="inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent-brand)] hover:bg-[var(--bg-hover)] transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{t('feishu.register.openLink')}</span>
+                    </a>
+                  </>
+                ) : (
+                  <p
+                    role="alert"
+                    className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-700 dark:text-rose-300"
+                  >
+                    {t('feishu.register.invalidUrl')}
+                  </p>
+                )}
+                <p
+                  className={
+                    snapshot.remainingMs > 0
+                      ? 'text-[11px] font-mono text-[var(--text-muted)]'
+                      : 'text-[11px] text-[var(--text-muted)]'
+                  }
+                >
+                  {snapshot.remainingMs > 0
+                    ? t('feishu.register.countdown', { time: formatCountdownMs(snapshot.remainingMs) })
+                    : t('feishu.register.confirming')}
+                </p>
+                {pollErrorRow}
+              </div>
+            </>
+          )}
 
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button

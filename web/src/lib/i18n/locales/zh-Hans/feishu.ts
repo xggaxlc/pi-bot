@@ -5,6 +5,7 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.loading': '正在读取飞书状态…',
   'feishu.loadFailed': '读取飞书状态失败，请稍后重试。',
   'feishu.actionFailed': '操作失败，请稍后重试。',
+  'feishu.stateChanged': '状态已变化，请重试。',
   'feishu.retry': '重试',
   'feishu.immediateEffect': '本页操作会立即生效。',
 
@@ -13,6 +14,7 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.unbound.connect': '接入飞书',
   'feishu.unbound.connecting': '正在生成二维码…',
 
+  'feishu.register.connecting': '正在接入…',
   'feishu.register.title': '请用飞书扫码授权',
   'feishu.register.desc': '打开手机飞书扫描下方二维码；在手机上也可直接点击授权链接。',
   'feishu.register.qrAria': '飞书授权二维码',

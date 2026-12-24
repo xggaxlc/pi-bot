@@ -3,6 +3,7 @@ export const enFeishu = {
   'feishu.loading': 'Loading Feishu status…',
   'feishu.loadFailed': 'Failed to load Feishu status. Please try again.',
   'feishu.actionFailed': 'Operation failed. Please try again.',
+  'feishu.stateChanged': 'State has changed. Please try again.',
   'feishu.retry': 'Retry',
   'feishu.immediateEffect': 'Changes in this tab take effect immediately.',
 
@@ -11,6 +12,7 @@ export const enFeishu = {
   'feishu.unbound.connect': 'Connect Feishu',
   'feishu.unbound.connecting': 'Preparing QR code…',
 
+  'feishu.register.connecting': 'Connecting…',
   'feishu.register.title': 'Scan with Feishu to authorize',
   'feishu.register.desc': 'Scan the QR code below using the Feishu mobile app. On a phone, you can open the authorization link directly.',
   'feishu.register.qrAria': 'Feishu authorization QR code',

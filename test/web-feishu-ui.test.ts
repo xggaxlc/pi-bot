@@ -152,6 +152,7 @@ function makeController(sched: ReturnType<typeof createFakeScheduler>, extra: Re
     loadFailedError: () => i18n.t('feishu.loadFailed'),
     actionFailedError: () => i18n.t('feishu.actionFailed'),
     pollFailedError: () => i18n.t('feishu.waiting.pollError'),
+    stateChangedError: () => i18n.t('feishu.stateChanged'),
     ...extra,
   });
 }
@@ -2270,6 +2271,404 @@ test('FeishuTab clicking Connect Feishu hitting 409 clears pending focus target 
           await flushUi();
           assert.equal(controller.getSnapshot().phase, 'registering');
           assert.equal(headingFocused, 0, '409 must clear pending register focus target');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+          controller.dispose();
+        }
+      });
+    },
+  );
+});
+
+test('empty registerSession.url reuses retained credentials (POST and GET): shows Connecting across locales, no QR/link/countdown/invalidUrl, keeps polling', async () => {
+  const sched = createFakeScheduler(100_000);
+  let startCount = 0;
+  let regStatus: { status: 'pending' | 'success' } = { status: 'pending' };
+  let stateBody: FeishuState = { binding: null };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-reuse/feishu' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/bots/bot-reuse/feishu/register' && call.method === 'POST') {
+        startCount += 1;
+        return jsonRes({ sessionId: `sid-reuse-${startCount}`, url: '', expiresAt: sched.now() + 60_000 });
+      }
+      if (call.url.startsWith('/api/bots/bot-reuse/feishu/register/') && call.method === 'GET') {
+        return jsonRes(regStatus);
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const controller = makeController(sched, { registerPollMs: 2000, tickMs: 1000 });
+      controller.sync({ botId: 'bot-reuse', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      const assertReuseUi = async (locale: 'zh-Hans' | 'zh-Hant' | 'en', expected: string) => {
+        i18n.setLocalePreference(locale);
+        const html = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-reuse', controller }));
+        assert.ok(html.includes(expected), `expected ${expected} in ${locale}`);
+        assert.equal(html.includes('target="_blank"'), false, `no auth link in ${locale}`);
+        assert.equal(html.includes('Generating QR code'), false);
+        assert.equal(html.includes('正在生成二维码'), false);
+        assert.equal(html.includes('正在產生 QR 碼'), false);
+        assert.equal(html.includes('飞书授权二维码'), false);
+        assert.equal(html.includes('飛書授權 QR 碼'), false);
+        assert.equal(html.includes('Feishu authorization QR code'), false);
+        assert.equal(html.includes('授权链接格式无效'), false);
+        assert.equal(html.includes('授權連結格式無效'), false);
+        assert.equal(html.includes('invalid authorization URL'), false);
+        assert.equal(html.includes('剩余有效时间'), false);
+        assert.equal(html.includes('剩餘有效時間'), false);
+        assert.equal(html.includes('Expires in'), false);
+        assert.equal(html.includes('正在确认'), false);
+        assert.equal(html.includes('正在確認'), false);
+        assert.equal(html.includes('Confirming'), false);
+      };
+
+      // POST /register returning empty url.
+      await controller.startRegister();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      await assertReuseUi('zh-Hans', '正在接入…');
+      await assertReuseUi('zh-Hant', '正在接入…');
+      await assertReuseUi('en', 'Connecting…');
+
+      const pollsBefore = calls.filter((c) => c.url.endsWith('/register/sid-reuse-1')).length;
+      await sched.advanceBy(2000);
+      assert.equal(calls.filter((c) => c.url.endsWith('/register/sid-reuse-1')).length, pollsBefore + 1);
+      regStatus = { status: 'success' };
+      stateBody = { binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] } };
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'binding');
+
+      // GET state returning registerSession with empty url.
+      regStatus = { status: 'pending' };
+      stateBody = {
+        binding: null,
+        registerSession: { sessionId: 'sid-reuse-get', url: '', expiresAt: sched.now() + 60_000 },
+      };
+      await controller.loadState();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      await assertReuseUi('zh-Hans', '正在接入…');
+      await assertReuseUi('zh-Hant', '正在接入…');
+      await assertReuseUi('en', 'Connecting…');
+      await sched.advanceBy(2000);
+      assert.equal(calls.filter((c) => c.url.endsWith('/register/sid-reuse-get')).length, 1);
+
+      // Non-empty unsafe URL (including whitespace-only) is still rejected.
+      i18n.setLocalePreference('zh-Hans');
+      for (const badUrl of ['http://open.feishu.cn/r', 'javascript:alert(1)', 'https://user:pass@open.feishu.cn/r', '   ']) {
+        stateBody = {
+          binding: null,
+          registerSession: { sessionId: `sid-bad-${badUrl.length}`, url: badUrl, expiresAt: sched.now() + 60_000 },
+        };
+        await controller.loadState();
+        const badHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-reuse', controller }));
+        assert.equal(badHtml.includes('正在接入…'), false, `bad URL must not render reuse state: ${JSON.stringify(badUrl)}`);
+        assert.equal(badHtml.includes('target="_blank"'), false, `bad URL must not render link: ${JSON.stringify(badUrl)}`);
+        assert.ok(badHtml.includes('授权链接格式无效'), `bad URL must render invalidUrl: ${JSON.stringify(badUrl)}`);
+      }
+
+      controller.dispose();
+    },
+  );
+});
+
+test('late startRegister failure does not overwrite restored registerSession or binding', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let hungStart = deferred<Response>();
+  let stateBody: FeishuState = { binding: null };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-late/feishu' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/bots/bot-late/feishu/register' && call.method === 'POST') return hungStart.promise;
+      if (call.url.includes('/register/') && call.method === 'GET') return jsonRes({ status: 'pending' });
+      return jsonRes({ ok: true });
+    },
+    async () => {
+      const controller = makeController(sched, { registerPollMs: 2000, registerExpiryGraceMs: 20_000 });
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 2a. POST loses response; tab switch restores session; late POST failure keeps QR and deadline.
+      const startPromise = controller.startRegister();
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: false });
+      stateBody = {
+        binding: null,
+        registerSession: { sessionId: 'sid-restored', url: 'https://open.feishu.cn/restored', expiresAt: sched.now() + 10_000 },
+      };
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-restored');
+
+      hungStart.reject(new Error('network timeout'));
+      await startPromise;
+      assert.equal(controller.getSnapshot().phase, 'registering', 'late failure must not overwrite restored session');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-restored');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+      assert.equal(controller.getSnapshot().starting, false);
+      const html = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-late', controller }));
+      assert.ok(html.includes('href="https://open.feishu.cn/restored"'));
+      assert.equal(html.includes('授权出错'), false);
+      assert.equal(html.includes('重新扫码'), false);
+
+      // Restored session deadline must remain intact and expire when server drops session.
+      stateBody = { binding: null };
+      await sched.advanceBy(32_000);
+      assert.equal(controller.getSnapshot().phase, 'register_failed');
+      assert.equal(controller.getSnapshot().registerOutcome, 'expired');
+
+      // 2b. Late 409 error also must not wipe an already restored session.
+      hungStart = deferred<Response>();
+      stateBody = { binding: null };
+      await controller.loadState();
+      const start409 = controller.startRegister();
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: false });
+      stateBody = {
+        binding: null,
+        registerSession: { sessionId: 'sid-restored-2', url: 'https://open.feishu.cn/restored-2', expiresAt: sched.now() + 60_000 },
+      };
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      hungStart.resolve(jsonRes({ error: 'conflict' }, 409));
+      await start409;
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-restored-2');
+
+      // 2c. Late network error when binding was already restored keeps binding and clears starting.
+      hungStart = deferred<Response>();
+      stateBody = { binding: null };
+      await controller.loadState();
+      const startBound = controller.startRegister();
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: false });
+      stateBody = {
+        binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] },
+      };
+      controller.sync({ botId: 'bot-late', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      hungStart.reject(new Error('late failure'));
+      await startBound;
+      assert.equal(controller.getSnapshot().phase, 'binding');
+      assert.equal(controller.getSnapshot().starting, false);
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+
+      controller.dispose();
+    },
+  );
+});
+
+test('fast wall clock keeps waiting while same registerSession is active and stops at 15-minute monotonic cap', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let wallOffsetMs = 11 * 60_000;
+  const wallNow = () => sched.now() + wallOffsetMs;
+  let stateBody: FeishuState = { binding: null };
+  let statusBody: { status: 'pending' | 'success' | 'expired' } = { status: 'pending' };
+  let sessionSeq = 0;
+  let currentSession = { sessionId: 'sid-skew-1', url: 'https://open.feishu.cn/skew/1', expiresAt: 0 };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-skew/feishu' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/bots/bot-skew/feishu/register' && call.method === 'POST') {
+        sessionSeq += 1;
+        currentSession = {
+          sessionId: `sid-skew-${sessionSeq}`,
+          url: `https://open.feishu.cn/skew/${sessionSeq}`,
+          // Server sets expiresAt = realNow + 5m, while client wall clock is 11m fast.
+          expiresAt: sched.now() + 5 * 60_000,
+        };
+        stateBody = { binding: null, registerSession: currentSession };
+        return jsonRes(currentSession);
+      }
+      if (call.url.startsWith('/api/bots/bot-skew/feishu/register/') && call.method === 'GET') {
+        return jsonRes(statusBody);
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const controller = new FeishuController({
+        now: wallNow,
+        monotonicNow: sched.now,
+        setTimer: sched.setTimer,
+        clearTimer: sched.clearTimer,
+        registerPollMs: 2000,
+        tickMs: 1000,
+        loadFailedError: () => i18n.t('feishu.loadFailed'),
+        actionFailedError: () => i18n.t('feishu.actionFailed'),
+        pollFailedError: () => i18n.t('feishu.waiting.pollError'),
+        stateChangedError: () => i18n.t('feishu.stateChanged'),
+      });
+      controller.sync({ botId: 'bot-skew', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 3a. Clock 11m fast: past 60s grace, server still reports same registerSession -> keep waiting.
+      await controller.startRegister();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().remainingMs, 0);
+      await sched.advanceBy(65_000);
+      assert.equal(controller.getSnapshot().phase, 'registering', 'must not expire while same session is still active');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+
+      // Jumping wall clock forward +30m while monotonic elapsed is only ~2m still keeps waiting.
+      wallOffsetMs += 30 * 60_000;
+      await sched.advanceBy(60_000);
+      assert.equal(controller.getSnapshot().phase, 'registering', 'wall clock jump must not trigger 15m monotonic cap');
+
+      // At 14m monotonic elapsed, still waiting.
+      await sched.advanceBy(12 * 60_000 - 5_000);
+      assert.equal(controller.getSnapshot().phase, 'registering', 'should still wait before 15m monotonic cap');
+
+      // At 15m+ monotonic elapsed, stops polling and marks expired even if server still echoes same session.
+      await sched.advanceBy(62_000);
+      assert.equal(controller.getSnapshot().phase, 'register_failed', 'must stop at 15m monotonic cap');
+      assert.equal(controller.getSnapshot().registerOutcome, 'expired');
+      assert.equal(sched.pendingCount(), 0);
+      const callsAfterCap = calls.filter((c) => c.url.includes('/register/sid-skew-1')).length;
+      await sched.advanceBy(60_000);
+      assert.equal(calls.filter((c) => c.url.includes('/register/sid-skew-1')).length, callsAfterCap, 'must not poll after cap');
+
+      // 3b. Server-authoritative status=expired still fails immediately even if GET echoes same session.
+      stateBody = { binding: null };
+      await controller.loadState();
+      statusBody = { status: 'pending' };
+      await controller.startRegister();
+      statusBody = { status: 'expired' };
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'register_failed', 'server expired must still fail even if state echoes session');
+      assert.equal(controller.getSnapshot().registerOutcome, 'expired');
+
+      controller.dispose();
+    },
+  );
+});
+
+test('startRegister 409 followed by binding:null and no registerSession shows state changed error across locales', async () => {
+  const sched = createFakeScheduler(100_000);
+  let stateBody: FeishuState = { binding: null };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-409-empty/feishu' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/bots/bot-409-empty/feishu/register' && call.method === 'POST') {
+        return jsonRes({ error: 'conflict' }, 409);
+      }
+      return jsonRes({ status: 'pending' });
+    },
+    async () => {
+      const controller = makeController(sched);
+      controller.sync({ botId: 'bot-409-empty', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      for (const [locale, expected] of [
+        ['zh-Hans', '状态已变化，请重试'],
+        ['zh-Hant', '狀態已變化，請重試'],
+        ['en', 'State has changed. Please try again.'],
+      ] as const) {
+        i18n.setLocalePreference(locale);
+        stateBody = { binding: null };
+        await controller.startRegister();
+        assert.equal(controller.getSnapshot().phase, 'unbound');
+        assert.equal(controller.getSnapshot().binding, null);
+        assert.equal(controller.getSnapshot().registerSession, null);
+        assert.equal(controller.getSnapshot().registerOutcome, null);
+        assert.ok(controller.getSnapshot().error.includes(expected), `expected ${expected} in ${locale}`);
+        const html = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-409-empty', controller }));
+        assert.ok(html.includes(expected), `expected rendered ${expected} in ${locale}`);
+        assert.ok(html.includes('role="alert"'));
+      }
+
+      // 409 followed by an active registerSession restores it with no error.
+      i18n.setLocalePreference('zh-Hans');
+      stateBody = {
+        binding: null,
+        registerSession: { sessionId: 'sid-409-rs', url: 'https://open.feishu.cn/409-rs', expiresAt: sched.now() + 60_000 },
+      };
+      await controller.startRegister();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().error, '');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-409-rs');
+
+      controller.dispose();
+    },
+  );
+});
+
+test('clicking load-error and poll-error Retry buttons invokes loadState and retryPoll', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let stateAttempt = 0;
+  let mode: 'load_fail' | 'unbound' | 'waiting' | 'poll_fail' = 'load_fail';
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-retry-btn/feishu' && call.method === 'GET') {
+        stateAttempt += 1;
+        if (mode === 'load_fail') return jsonRes({ error: 'boom' }, 500);
+        if (mode === 'poll_fail') return jsonRes({ error: 'gone' }, 404);
+        if (mode === 'waiting') {
+          return jsonRes({ binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] } } satisfies FeishuState);
+        }
+        return jsonRes({ binding: null } satisfies FeishuState);
+      }
+      return jsonRes({ ok: true });
+    },
+    async () => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        const controller = makeController(sched, { waitingPollMs: 2000 });
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-retry-btn', controller }));
+        });
+        try {
+          await flushUi();
+
+          // 5a. Real click on load-error Retry button reloads state.
+          assert.equal(controller.getSnapshot().phase, 'load_error');
+          const attemptsBeforeLoadRetry = stateAttempt;
+          mode = 'unbound';
+          const loadRetryBtn = findButtonsByText(tree.root, '重试')[0];
+          assert.ok(loadRetryBtn, 'load_error must render Retry button');
+          await renderer.act(async () => {
+            loadRetryBtn.props.onClick();
+          });
+          await flushUi();
+          assert.equal(stateAttempt, attemptsBeforeLoadRetry + 1, 'load Retry click must send GET');
+          assert.equal(controller.getSnapshot().phase, 'unbound');
+          assert.equal(controller.getSnapshot().error, '');
+
+          // 5b. Real click on poll-error Retry button resumes polling and clears error.
+          mode = 'waiting';
+          await renderer.act(async () => {
+            await controller.loadState();
+          });
+          await flushUi();
+          assert.equal(controller.getSnapshot().phase, 'binding');
+
+          mode = 'poll_fail';
+          await renderer.act(async () => {
+            await sched.advanceBy(2000);
+          });
+          await flushUi();
+          assert.equal(controller.getSnapshot().pollStopped, true);
+
+          const attemptsBeforePollRetry = stateAttempt;
+          mode = 'waiting';
+          const pollRetryBtn = findButtonsByText(tree.root, '重试')[0];
+          assert.ok(pollRetryBtn, 'pollStopped must render Retry button');
+          await renderer.act(async () => {
+            pollRetryBtn.props.onClick();
+          });
+          await renderer.act(async () => {
+            await sched.advanceBy(0);
+          });
+          await flushUi();
+          assert.equal(stateAttempt, attemptsBeforePollRetry + 1, 'poll Retry click must send GET');
+          assert.equal(controller.getSnapshot().pollStopped, false);
+          assert.equal(controller.getSnapshot().pollError, '');
         } finally {
           await renderer.act(async () => { tree.unmount(); });
           controller.dispose();
