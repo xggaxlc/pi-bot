@@ -1790,3 +1790,491 @@ test('Item 9 & confirm assertions: suspended highlights Change group; rebind own
     },
   );
 });
+
+
+test('loadState restores registerSession when binding is null (https guard, clock skew) and ignores it when binding exists', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let stateBody: FeishuState = {
+    binding: null,
+    registerSession: {
+      sessionId: 'sid-restore',
+      url: 'https://open.feishu.cn/restore',
+      expiresAt: sched.now() + 60_000,
+    },
+  };
+  let regStatus: { status: 'pending' | 'success' } = { status: 'pending' };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-rs/feishu' && call.method === 'GET') {
+        return jsonRes(stateBody);
+      }
+      if (call.url === '/api/bots/bot-rs/feishu/register/sid-restore' && call.method === 'GET') {
+        return jsonRes(regStatus);
+      }
+      if (call.url.includes('/register/') && call.method === 'GET') {
+        return jsonRes({ status: 'pending' });
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const controller = makeController(sched, { registerPollMs: 2000, waitingPollMs: 2500, tickMs: 1000 });
+      controller.sync({ botId: 'bot-rs', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 1a. Restores QR, safe https link, countdown, and polling identically to startRegister.
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-restore');
+      assert.equal(controller.getSnapshot().remainingMs, 60_000);
+      const restoredHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-rs', controller }));
+      assert.ok(restoredHtml.includes('请用飞书扫码授权'));
+      assert.ok(restoredHtml.includes('href="https://open.feishu.cn/restore"'));
+      assert.ok(restoredHtml.includes('01:00'));
+
+      await sched.advanceBy(1000);
+      assert.equal(controller.getSnapshot().remainingMs, 59_000);
+      assert.equal(calls.filter((c) => c.url.endsWith('/register/sid-restore')).length, 0);
+
+      await sched.advanceBy(1000);
+      assert.equal(calls.filter((c) => c.url.endsWith('/register/sid-restore')).length, 1);
+
+      regStatus = { status: 'success' };
+      stateBody = {
+        binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] },
+        registerSession: { sessionId: 'sid-ignored', url: 'https://open.feishu.cn/ignored', expiresAt: sched.now() + 60_000 },
+      };
+      await sched.advanceBy(2000);
+      // 1c. When binding is present, registerSession is ignored.
+      assert.equal(controller.getSnapshot().phase, 'binding');
+      assert.equal(controller.getSnapshot().registerSession, null);
+      assert.equal(controller.getSnapshot().binding?.status, 'waiting_group');
+      assert.equal(calls.filter((c) => c.url.endsWith('/register/sid-ignored')).length, 0);
+      const boundHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-rs', controller }));
+      assert.ok(boundHtml.includes('等待绑定群'));
+      assert.equal(boundHtml.includes('请用飞书扫码授权'), false);
+
+      // 1b. Restored unsafe URLs reuse existing https guard.
+      for (const badUrl of ['http://open.feishu.cn/r', 'javascript:alert(1)', 'https://user:pass@open.feishu.cn/r']) {
+        stateBody = {
+          binding: null,
+          registerSession: { sessionId: `sid-bad-${badUrl.length}`, url: badUrl, expiresAt: sched.now() + 60_000 },
+        };
+        await controller.loadState();
+        assert.equal(controller.getSnapshot().phase, 'registering');
+        const badHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-rs', controller }));
+        assert.equal(badHtml.includes('target="_blank"'), false, `unsafe restored URL rendered link: ${badUrl}`);
+        assert.ok(badHtml.includes('授权链接格式无效'), `missing invalid URL notice for ${badUrl}`);
+      }
+
+      // 1d. Clock skew (expiresAt already in past) shows confirming copy and still polls.
+      regStatus = { status: 'pending' };
+      stateBody = {
+        binding: null,
+        registerSession: { sessionId: 'sid-restore', url: 'https://open.feishu.cn/restore', expiresAt: sched.now() - 30_000 },
+      };
+      await controller.loadState();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().remainingMs, 0);
+      const skewHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-rs', controller }));
+      assert.ok(skewHtml.includes('正在确认…'));
+      assert.equal(skewHtml.includes('00:00'), false);
+      const pollsBeforeSkew = calls.filter((c) => c.url.endsWith('/register/sid-restore')).length;
+      await sched.advanceBy(2000);
+      assert.equal(calls.filter((c) => c.url.endsWith('/register/sid-restore')).length, pollsBeforeSkew + 1);
+
+      controller.dispose();
+    },
+  );
+});
+
+test('no duplicate polling across tab switch, visibility change, and modal close/reopen', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  const doc = createFakeVisibilityDoc('visible');
+  const pendingGets: Array<{ def: ReturnType<typeof deferred<Response>>; signal?: AbortSignal | null }> = [];
+  const pendingRegPolls: Array<{ def: ReturnType<typeof deferred<Response>>; signal?: AbortSignal | null }> = [];
+  let deferGet = false;
+  let deferPoll = false;
+  let regStatusBody: { status: 'pending' | 'error' } = { status: 'pending' };
+  const activeSession = () => ({
+    sessionId: 'sid-dup',
+    url: 'https://open.feishu.cn/dup',
+    expiresAt: sched.now() + 120_000,
+  });
+
+  await withMockFetch(
+    (call, init) => {
+      if (call.url === '/api/bots/bot-dup/feishu' && call.method === 'GET') {
+        if (deferGet) {
+          const def = deferred<Response>();
+          pendingGets.push({ def, signal: init?.signal });
+          return def.promise;
+        }
+        return jsonRes({ binding: null, registerSession: activeSession() } satisfies FeishuState);
+      }
+      if (call.url === '/api/bots/bot-dup/feishu/register/sid-dup' && call.method === 'GET') {
+        if (deferPoll) {
+          const def = deferred<Response>();
+          pendingRegPolls.push({ def, signal: init?.signal });
+          return def.promise;
+        }
+        return jsonRes(regStatusBody);
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const regPolls = () => calls.filter((c) => c.url.endsWith('/register/sid-dup')).length;
+      const controller = makeController(sched, { doc, registerPollMs: 2000, tickMs: 1000 });
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(doc.listenerCount(), 1);
+
+      // 2a. Repeated tab switches leave exactly one poll stream.
+      const beforeTab = regPolls();
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: false });
+      assert.equal(sched.pendingCount(), 0);
+      assert.equal(doc.listenerCount(), 0);
+      await sched.advanceBy(10_000);
+      assert.equal(regPolls(), beforeTab);
+
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: true });
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: true });
+      assert.equal(doc.listenerCount(), 1);
+      await sched.advanceBy(0);
+      assert.equal(regPolls(), beforeTab + 1, 'tab return fires exactly one immediate poll');
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), beforeTab + 2, 'only one poll fires per interval after tab return');
+
+      // 2a (reconcile in flight): switching tab away/back during reconcileRegisterFailure must not resume polling.
+      deferGet = true;
+      regStatusBody = { status: 'error' };
+      const beforeReconcile = regPolls();
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), beforeReconcile + 1);
+      const reconcileGet = pendingGets.shift()!;
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: true });
+      await sched.advanceBy(4000);
+      assert.equal(regPolls(), beforeReconcile + 1, 'must not resume register polling while reconcile GET is in flight');
+      reconcileGet.def.resolve(jsonRes({ binding: null }));
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'register_failed');
+      deferGet = false;
+      regStatusBody = { status: 'pending' };
+
+      // 2b. Visibility hidden -> visible and spurious duplicate visible while polling.
+      await controller.loadState();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      const beforeDupVisible = regPolls();
+      deferPoll = true;
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), beforeDupVisible + 1);
+      const inFlightPoll = pendingRegPolls.shift()!;
+      doc.setState('visible');
+      await sched.advanceBy(0);
+      assert.equal(regPolls(), beforeDupVisible + 1, 'spurious visible event must not start duplicate in-flight poll');
+
+      doc.setState('hidden');
+      assert.equal(inFlightPoll.signal?.aborted, true);
+      assert.equal(sched.pendingCount(), 0);
+      await sched.advanceBy(10_000);
+      assert.equal(regPolls(), beforeDupVisible + 1);
+      deferPoll = false;
+      doc.setState('visible');
+      await sched.advanceBy(0);
+      assert.equal(regPolls(), beforeDupVisible + 2, 'foreground return fires one poll');
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), beforeDupVisible + 3, 'exactly one poll per interval after foreground return');
+
+      // 2c. Close and reopen modal with late pre-close GET and poll leaves exactly one poll.
+      deferPoll = true;
+      const beforeClosePoll = regPolls();
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), beforeClosePoll + 1);
+      const oldPoll = pendingRegPolls.shift()!;
+      deferGet = true;
+      const oldLoadPromise = controller.loadState();
+      const oldGet = pendingGets.shift()!;
+
+      controller.sync({ botId: 'bot-dup', modalOpen: false, tabActive: false });
+      assert.equal(sched.pendingCount(), 0);
+      assert.equal(doc.listenerCount(), 0);
+      assert.equal(oldPoll.signal?.aborted, true);
+      assert.equal(oldGet.signal?.aborted, true);
+
+      deferGet = false;
+      deferPoll = false;
+      controller.sync({ botId: 'bot-dup', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      assert.equal(doc.listenerCount(), 1);
+      assert.equal(controller.getSnapshot().phase, 'registering');
+
+      // Late pre-close responses must be discarded.
+      oldPoll.def.resolve(jsonRes({ status: 'denied' }));
+      oldGet.def.resolve(jsonRes({ binding: null }));
+      await oldLoadPromise;
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+
+      const afterReopen = regPolls();
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), afterReopen + 1, 'reopening modal must leave exactly one poll per interval');
+      await sched.advanceBy(2000);
+      assert.equal(regPolls(), afterReopen + 2, 'second interval after reopen must still fire only one poll');
+
+      controller.dispose();
+      assert.equal(doc.listenerCount(), 0);
+    },
+  );
+});
+
+test('cancelRegister ignores late old state, blocks polling while cancelling, and surfaces 500 failure', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  const doc = createFakeVisibilityDoc('visible');
+  let deferGet = false;
+  let deferDelete = false;
+  const deferredGets: Array<{ def: ReturnType<typeof deferred<Response>>; signal?: AbortSignal | null }> = [];
+  const deferredDeletes: Array<ReturnType<typeof deferred<Response>>> = [];
+  let deleteStatus = 200;
+  let stateBody: FeishuState = { binding: null };
+
+  await withMockFetch(
+    (call, init) => {
+      if (call.url === '/api/bots/bot-can/feishu' && call.method === 'GET') {
+        if (deferGet) {
+          const def = deferred<Response>();
+          deferredGets.push({ def, signal: init?.signal });
+          return def.promise;
+        }
+        return jsonRes(stateBody);
+      }
+      if (call.url === '/api/bots/bot-can/feishu/register' && call.method === 'POST') {
+        return jsonRes({ sessionId: 'sid-c1', url: 'https://open.feishu.cn/c1', expiresAt: sched.now() + 60_000 });
+      }
+      if (call.method === 'DELETE' && call.url === '/api/bots/bot-can/feishu/register/sid-c1') {
+        if (deferDelete) {
+          const def = deferred<Response>();
+          deferredDeletes.push(def);
+          return def.promise;
+        }
+        return jsonRes(deleteStatus === 200 ? { ok: true } : { error: 'boom' }, deleteStatus);
+      }
+      return jsonRes({ status: 'pending' });
+    },
+    async (calls) => {
+      const regPolls = () => calls.filter((c) => c.method === 'GET' && c.url.includes('/register/')).length;
+      const controller = makeController(sched, { doc, registerPollMs: 2000, tickMs: 1000 });
+      controller.sync({ botId: 'bot-can', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 3a. Pre-cancel in-flight GET is aborted, tab/visibility during DELETE cannot poll, stale GET with sid-c1 cannot restore QR.
+      await controller.startRegister();
+      const staleSession = { sessionId: 'sid-c1', url: 'https://open.feishu.cn/c1', expiresAt: sched.now() + 60_000 };
+      stateBody = { binding: null, registerSession: staleSession };
+      deferGet = true;
+      const preCancelLoad = controller.loadState();
+      const preCancelGet = deferredGets.shift()!;
+
+      deferGet = false;
+      deferDelete = true;
+      const cancelPromise = controller.cancelRegister();
+      assert.equal(preCancelGet.signal?.aborted, true, 'cancelRegister must abort in-flight GET');
+
+      const pollsAtCancel = regPolls();
+      controller.sync({ botId: 'bot-can', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-can', modalOpen: true, tabActive: true });
+      doc.setState('hidden');
+      doc.setState('visible');
+      await sched.advanceBy(4000);
+      assert.equal(regPolls(), pollsAtCancel, 'must not resume polling while DELETE is in flight');
+
+      deferredDeletes.shift()!.resolve(jsonRes({ ok: true }));
+      await cancelPromise;
+      preCancelGet.def.resolve(jsonRes({ binding: null, registerSession: staleSession }));
+      await preCancelLoad;
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'unbound', 'stale sid-c1 after cancel must not restore QR');
+      assert.equal(controller.getSnapshot().registerSession, null);
+      assert.equal(sched.pendingCount(), 0);
+      assert.equal(regPolls(), pollsAtCancel);
+
+      // Tab switch back with server still returning stale sid-c1 keeps unbound.
+      controller.sync({ botId: 'bot-can', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-can', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'unbound');
+      assert.equal(sched.pendingCount(), 0);
+
+      // 3b. DELETE 404/409 with stale sid-c1 stays unbound with no error.
+      deferDelete = false;
+      for (const status of [404, 409]) {
+        deleteStatus = status;
+        stateBody = { binding: null };
+        await controller.startRegister();
+        stateBody = { binding: null, registerSession: staleSession };
+        await controller.cancelRegister();
+        assert.equal(controller.getSnapshot().phase, 'unbound', `DELETE ${status} with stale sid-c1 must stay unbound`);
+        assert.equal(controller.getSnapshot().error, '', `DELETE ${status} must not surface error`);
+      }
+
+      // 3c. A different registerSession (sid-c2) after cancel is still restored.
+      stateBody = {
+        binding: null,
+        registerSession: { sessionId: 'sid-c2', url: 'https://open.feishu.cn/c2', expiresAt: sched.now() + 60_000 },
+      };
+      await controller.loadState();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-c2');
+
+      // 3d. DELETE 500 when server still has sid-c1 restores QR and displays actionFailed error.
+      stateBody = { binding: null };
+      await controller.loadState();
+      await controller.startRegister();
+      deleteStatus = 500;
+      stateBody = { binding: null, registerSession: staleSession };
+      await controller.cancelRegister();
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().registerSession?.sessionId, 'sid-c1');
+      assert.equal(controller.getSnapshot().error, '操作失败，请稍后重试。');
+
+      controller.dispose();
+    },
+  );
+});
+
+test('startRegister 409 reloads binding page or shows load_error + Retry without scan failed copy', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let startStatus = 409;
+  let stateStatus = 200;
+  const activeState: FeishuState = {
+    binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '研发群', connection: 'connected', candidates: [] },
+  };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-409/feishu' && call.method === 'GET') {
+        return stateStatus === 200 ? jsonRes(activeState) : jsonRes({ error: 'down' }, stateStatus);
+      }
+      if (call.url === '/api/bots/bot-409/feishu/register' && call.method === 'POST') {
+        return jsonRes({ error: 'already bound' }, startStatus);
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const controller = makeController(sched);
+      const getCalls = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/bots/bot-409/feishu').length;
+
+      // 4a. 409 followed by GET success enters binding page (not register_failed).
+      controller.sync({ botId: 'bot-409', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      controller.patch({ phase: 'unbound', binding: null });
+      const getsBefore409 = getCalls();
+      await controller.startRegister();
+      assert.equal(getCalls(), getsBefore409 + 1);
+      assert.equal(controller.getSnapshot().phase, 'binding');
+      assert.equal(controller.getSnapshot().binding?.chatName, '研发群');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+      const boundHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-409', controller }));
+      assert.ok(boundHtml.includes('已绑定飞书'));
+      assert.equal(boundHtml.includes('授权出错'), false);
+      assert.equal(boundHtml.includes('重新扫码'), false);
+
+      // 4b. 409 followed by GET failure shows load_error + Retry, never scan failed copy.
+      controller.patch({ phase: 'unbound', binding: null });
+      stateStatus = 500;
+      await controller.startRegister();
+      assert.equal(controller.getSnapshot().phase, 'load_error');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+      const errHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-409', controller }));
+      assert.ok(errHtml.includes('读取飞书状态失败，请稍后重试。'));
+      assert.ok(errHtml.includes('重试'));
+      assert.equal(errHtml.includes('授权出错'), false);
+      assert.equal(errHtml.includes('重新扫码'), false);
+
+      // Clicking retry (loadState) recovers into binding page.
+      stateStatus = 200;
+      await controller.loadState();
+      assert.equal(controller.getSnapshot().phase, 'binding');
+
+      // 4c. Non-409 error still enters register_failed.
+      controller.patch({ phase: 'unbound', binding: null });
+      startStatus = 500;
+      await controller.startRegister();
+      assert.equal(controller.getSnapshot().phase, 'register_failed');
+      assert.equal(controller.getSnapshot().registerOutcome, 'error');
+
+      controller.dispose();
+    },
+  );
+});
+
+test('FeishuTab clicking Connect Feishu hitting 409 clears pending focus target and never steals focus on later restore', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let stateBody: FeishuState = { binding: null };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-f409/feishu' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/bots/bot-f409/feishu/register' && call.method === 'POST') {
+        return jsonRes({ error: 'already bound' }, 409);
+      }
+      return jsonRes({ status: 'pending' });
+    },
+    async () => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        const controller = makeController(sched);
+        let headingFocused = 0;
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(
+            h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-f409', controller }),
+            {
+              createNodeMock: (el: any) => ({
+                isConnected: true,
+                focus: () => { if (el.type === 'h3') headingFocused += 1; },
+              }),
+            },
+          );
+        });
+        try {
+          await flushUi();
+          stateBody = {
+            binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] },
+          };
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '接入飞书')[0].props.onClick();
+          });
+          await flushUi();
+          assert.equal(controller.getSnapshot().phase, 'binding');
+          assert.equal(headingFocused, 0);
+
+          // Later closing & reopening onto a restored registerSession must not steal focus.
+          stateBody = {
+            binding: null,
+            registerSession: { sessionId: 'sid-later', url: 'https://open.feishu.cn/later', expiresAt: sched.now() + 60_000 },
+          };
+          await renderer.act(async () => {
+            tree.update(h(FeishuTab, { active: false, modalOpen: false, botId: 'bot-f409', controller }));
+          });
+          await flushUi();
+          await renderer.act(async () => {
+            tree.update(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-f409', controller }));
+          });
+          await flushUi();
+          assert.equal(controller.getSnapshot().phase, 'registering');
+          assert.equal(headingFocused, 0, '409 must clear pending register focus target');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+          controller.dispose();
+        }
+      });
+    },
+  );
+});

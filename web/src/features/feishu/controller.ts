@@ -155,6 +155,7 @@ export class FeishuController {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
   private registerDeadlineMs: number | null = null;
+  private cancelledSessionIds = new Set<string>();
   private visibilityBound = false;
 
   constructor(options: FeishuControllerOptions = {}) {
@@ -236,6 +237,9 @@ export class FeishuController {
       this.stopPolling();
       return;
     }
+    if (this.pollTimer !== null || this.pollAbort !== null) {
+      return;
+    }
     this.resumePolling(0);
   };
 
@@ -256,6 +260,7 @@ export class FeishuController {
     this.stopPolling();
     this.abortLoad();
     this.registerDeadlineMs = null;
+    this.cancelledSessionIds.clear();
     this.setVisibilityBound(false);
     this.snapshot = emptySnapshot(botId, modalOpen, tabActive);
     for (const listener of this.listeners) {
@@ -264,8 +269,8 @@ export class FeishuController {
   }
 
   private resumePolling(delayMs: number): void {
-    const { phase, registerSession, binding, pollStopped } = this.snapshot;
-    if (!this.isVisible()) {
+    const { phase, registerSession, binding, pollStopped, cancelling } = this.snapshot;
+    if (!this.isVisible() || cancelling || this.loadAbort !== null) {
       return;
     }
     if (phase === 'registering' && registerSession && !pollStopped) {
@@ -300,6 +305,9 @@ export class FeishuController {
       return;
     }
     this.setVisibilityBound(true);
+    if (this.snapshot.cancelling) {
+      return;
+    }
     if (this.snapshot.phase === 'registering' && this.snapshot.registerSession) {
       this.resumePolling(0);
     } else {
@@ -343,19 +351,60 @@ export class FeishuController {
     }
   }
 
+  private enterRegistering(session: FeishuRegisterStart): void {
+    const startedAt = this.now();
+    const remaining = Math.max(0, session.expiresAt - startedAt);
+    this.registerDeadlineMs = Math.max(session.expiresAt, startedAt) + this.opts.registerExpiryGraceMs;
+    this.patch({
+      starting: false,
+      phase: 'registering',
+      binding: null,
+      registerSession: session,
+      registerOutcome: null,
+      remainingMs: remaining,
+      ...CLEAR_POLL,
+    });
+    if (this.snapshot.modalOpen && this.snapshot.tabActive && this.isVisible()) {
+      if (remaining > 0) {
+        this.startCountdown();
+      }
+      this.schedulePoll(this.opts.registerPollMs);
+    }
+  }
+
   private applyState(state: FeishuState): void {
     this.stopPolling();
     this.abortLoad();
+    if (state.binding) {
+      this.registerDeadlineMs = null;
+      this.patch({
+        phase: 'binding',
+        binding: state.binding,
+        ...CLEAR_REGISTER,
+        ...CLEAR_POLL,
+      });
+      if (shouldPollState(state.binding) && this.snapshot.modalOpen && this.snapshot.tabActive && this.isVisible()) {
+        this.schedulePoll(this.opts.waitingPollMs);
+      }
+      return;
+    }
+    const incoming = state.registerSession;
+    const suppressed =
+      incoming !== undefined &&
+      incoming !== null &&
+      (this.cancelledSessionIds.has(incoming.sessionId) ||
+        (this.snapshot.cancelling && this.snapshot.registerSession?.sessionId === incoming.sessionId));
+    if (incoming && !suppressed) {
+      this.enterRegistering(incoming);
+      return;
+    }
     this.registerDeadlineMs = null;
     this.patch({
-      phase: state.binding ? 'binding' : 'unbound',
-      binding: state.binding,
+      phase: 'unbound',
+      binding: null,
       ...CLEAR_REGISTER,
       ...CLEAR_POLL,
     });
-    if (shouldPollState(state.binding) && this.snapshot.modalOpen && this.snapshot.tabActive && this.isVisible()) {
-      this.schedulePoll(this.opts.waitingPollMs);
-    }
   }
 
   private async reconcileRegisterFailure(
@@ -566,27 +615,18 @@ export class FeishuController {
         return;
       }
       this.abortLoad();
-      const startedAt = this.now();
-      const remaining = Math.max(0, session.expiresAt - startedAt);
-      this.registerDeadlineMs = Math.max(session.expiresAt, startedAt) + this.opts.registerExpiryGraceMs;
-      this.patch({
-        starting: false,
-        phase: 'registering',
-        registerSession: session,
-        registerOutcome: null,
-        remainingMs: remaining,
-      });
-      if (this.snapshot.tabActive && this.isVisible()) {
-        if (remaining > 0) {
-          this.startCountdown();
-        }
-        this.schedulePoll(this.opts.registerPollMs);
-      }
+      this.cancelledSessionIds.delete(session.sessionId);
+      this.enterRegistering(session);
     } catch (err) {
       if (!this.isCurrentBot(botId, epoch) || isAbortError(err)) {
         return;
       }
       this.registerDeadlineMs = null;
+      if (errorStatusOf(err) === 409) {
+        this.patch({ starting: false, ...CLEAR_REGISTER, ...CLEAR_POLL });
+        await this.loadState();
+        return;
+      }
       this.patch({
         starting: false,
         phase: 'register_failed',
@@ -597,9 +637,13 @@ export class FeishuController {
   }
 
   async cancelRegister(): Promise<void> {
+    if (this.snapshot.cancelling) {
+      return;
+    }
     const { botId, registerSession: session } = this.snapshot;
     const epoch = this.botEpoch;
     this.stopPolling();
+    this.abortLoad();
     this.registerDeadlineMs = null;
     if (!botId || !session) {
       this.patch({ phase: 'unbound', ...CLEAR_REGISTER, cancelling: false, ...CLEAR_POLL });
@@ -617,6 +661,9 @@ export class FeishuController {
     if (!this.isCurrentBot(botId, epoch)) {
       return;
     }
+    if (!cancelFailed || cancelStatus === 404 || cancelStatus === 409) {
+      this.cancelledSessionIds.add(session.sessionId);
+    }
     this.patch({ cancelling: false, ...CLEAR_REGISTER, ...CLEAR_POLL });
     await this.loadState();
     if (
@@ -625,7 +672,7 @@ export class FeishuController {
       !this.snapshot.binding &&
       cancelStatus !== 404 &&
       cancelStatus !== 409 &&
-      this.snapshot.phase === 'unbound'
+      (this.snapshot.phase === 'unbound' || this.snapshot.phase === 'registering')
     ) {
       this.patch({ error: this.opts.actionFailedError() });
     }

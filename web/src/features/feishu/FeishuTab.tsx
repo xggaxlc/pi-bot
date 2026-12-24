@@ -133,6 +133,8 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
     if (snapshot.phase === 'registering' || snapshot.phase === 'register_failed') {
       moveFocusToRegisterRef.current = false;
       registerHeadingRef.current?.focus();
+    } else if (snapshot.phase === 'binding' || snapshot.phase === 'load_error') {
+      moveFocusToRegisterRef.current = false;
     }
   }, [snapshot.phase]);
 
