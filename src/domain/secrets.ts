@@ -447,6 +447,23 @@ export function collectAllSecretValuesForRedaction(): string[] {
       // ignore unreadable/corrupt file during defensive redaction scan
     }
   }
+  // Feishu app secrets (`_feishu/<botId>.json`, same vault format). The app id is not a secret.
+  const feishuDir = path.join(PATHS.secrets, '_feishu');
+  if (fs.existsSync(feishuDir)) {
+    try {
+      for (const entry of fs.readdirSync(feishuDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+        try {
+          const appSecret = readVaultFile(path.join(feishuDir, entry.name), 'feishu').secrets.APP_SECRET?.value;
+          if (appSecret) values.push(appSecret);
+        } catch {
+          // ignore unreadable/corrupt file
+        }
+      }
+    } catch {
+      // ignore directory scan error
+    }
+  }
   const oauthDir = path.join(PATHS.secrets, '_mcp-oauth');
   if (fs.existsSync(oauthDir)) {
     try {

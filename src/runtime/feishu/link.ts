@@ -64,7 +64,7 @@ export const FEISHU_LINK_TEXT = {
 };
 
 /** The SDK silently never connects an app id of any other shape. */
-export const FEISHU_APP_ID_RE = /^cli_[0-9a-f]{16}$/;
+export const FEISHU_APP_ID_RE = /^cli_[0-9a-fA-F]{16}$/;
 /** How long the note about an unused app stays on the page. */
 const NOTE_TTL_MS = 30 * 60_000;
 const RETRY_MS: readonly number[] = [5_000, 30_000, 120_000];
@@ -119,6 +119,9 @@ export class FeishuLink {
   private readonly chains = new Map<string, Promise<void>>();
   private readonly notes = new Map<string, number>();
   private readonly unbinding = new Set<string>();
+  private readonly enabling = new Set<string>();
+  private readonly grants = new Map<string, number>();
+  private readonly revokeListeners: Array<(botId: string) => void> = [];
   private started = false;
   private stopped = false;
 
@@ -156,8 +159,11 @@ export class FeishuLink {
   /** For the transport calls, which only carry the app id. Nothing is sent for a bot that may not be connected. */
   private credentials(appId: string): FeishuCredentials | undefined {
     const binding = listFeishuBindings(this.deps.db).find((b) => b.appId === appId);
-    const wanted = binding ? this.wanted(binding.botId) : undefined;
-    return wanted?.on ? { appId: wanted.secret.appId, appSecret: wanted.secret.appSecret } : undefined;
+    if (!binding) return undefined;
+    const wanted = this.wanted(binding.botId);
+    if (wanted.on) return { appId: wanted.secret.appId, appSecret: wanted.secret.appSecret };
+    const secret = this.enabling.has(binding.botId) ? readFeishuSecret(binding.botId) : undefined;
+    return secret?.appId === appId ? { appId, appSecret: secret.appSecret } : undefined;
   }
 
   // ---------------------------------------------------------------- connections
@@ -224,6 +230,7 @@ export class FeishuLink {
       // The connection reconnects by itself once started; this is only for a start that failed outright.
       log.warn('feishu connection could not be started; will retry', errorMessage(error));
       slot.state = 'disconnected';
+      slot.problem = error instanceof FeishuRequestError ? error.message : FEISHU_LINK_TEXT.retrying;
       const wait = this.retryMs[Math.min(slot.attempts, this.retryMs.length - 1)] ?? 0;
       slot.attempts += 1;
       slot.retry = setTimeout(() => void this.sync(botId), wait);
@@ -303,44 +310,58 @@ export class FeishuLink {
   }
 
   /**
-   * "Enable here": records this host and data directory, and when the binding was suspended because the bot left
-   * its group, checks that the group is readable again before resuming.
+   * "Enable here". Everything is checked first: only then is this host and data directory recorded, and a binding
+   * that was suspended because the bot left its group resumed.
    */
   async enable(botId: string): Promise<void> {
     const binding = getFeishuBinding(this.deps.db, botId);
     if (!binding) throw new FeishuRequestError(404, FEISHU_LINK_TEXT.notBound);
     const secret = readFeishuSecret(botId);
     if (!secret || secret.appId !== binding.appId) throw new FeishuRequestError(409, FEISHU_LINK_TEXT.noCredentials);
-    if (!this.isHere(secret.enabledOn)) writeFeishuSecret(botId, { ...secret, enabledOn: this.here }, this.now());
+    if (!FEISHU_APP_ID_RE.test(secret.appId)) throw new FeishuRequestError(409, FEISHU_LINK_TEXT.badAppId);
     if (binding.status === 'suspended') {
       const platform = await this.platform();
-      const chat = await feishuChatRefusal(() => platform.chatInfo(binding.appId, binding.chatId));
+      // The group is read with this app's credentials although it may not be enabled here yet.
+      this.enabling.add(botId);
+      let chat: Awaited<ReturnType<typeof feishuChatRefusal>>;
+      try {
+        chat = await feishuChatRefusal(() => platform.chatInfo(binding.appId, binding.chatId));
+      } finally {
+        this.enabling.delete(botId);
+      }
       if (chat.refusal) {
         throw new FeishuRequestError(409, chat.refusal === 'external_group' ? FEISHU_REFUSAL_TEXT.external_group : FEISHU_LINK_TEXT.groupNotBack);
       }
-      // Replies that were waiting go out on the message service's next tick.
-      resumeFeishuBinding(this.deps.db, botId, this.now());
     }
+    if (!this.isHere(secret.enabledOn)) writeFeishuSecret(botId, { ...secret, enabledOn: this.here }, this.now());
+    // Replies that were waiting go out on the message service's next tick.
+    if (binding.status === 'suspended') resumeFeishuBinding(this.deps.db, botId, this.now());
     await this.sync(botId);
   }
 
-  /** Close the connection, drop what is unfinished, delete the rows and the credentials. */
+  /**
+   * Close the connection, delete the credentials, then drop what is unfinished and delete the rows. The
+   * credentials go first: a process killed half-way leaves a binding without credentials, which says so and can
+   * be unbound again, and never credentials without a binding, which the next scan would silently reuse.
+   */
   async unbind(botId: string): Promise<void> {
     this.unbinding.add(botId);
     try {
+      this.revoke(botId);
       await this.sync(botId);
-      await this.deps.service.unbind(botId);
       deleteFeishuSecret(botId);
+      await this.deps.service.unbind(botId);
       this.notes.delete(botId);
     } finally {
       this.unbinding.delete(botId);
     }
   }
 
-  /** The bot is gone for good (purged, not merely in the trash). */
+  /** The bot is gone for good (purged, or its time in the trash is over). */
   forgetBot(botId: string): void {
-    this.deps.service.forgetBot(botId);
+    this.revoke(botId);
     deleteFeishuSecret(botId);
+    this.deps.service.forgetBot(botId);
     this.notes.delete(botId);
     void this.sync(botId);
   }
@@ -348,23 +369,52 @@ export class FeishuLink {
   // ---------------------------------------------------------------- apps created by a scan
 
   /**
+   * What a scan needs to write for this bot: the value it took when it started. Unbinding or forgetting the bot
+   * changes it, so a scan that was under way then can neither bring the binding back nor leave credentials behind.
+   * A scan started afterwards takes the new value.
+   */
+  grant(botId: string): number {
+    return this.grants.get(botId) ?? 0;
+  }
+
+  /** An unbind is under way: no scan may start until the data is gone. */
+  busy(botId: string): boolean {
+    return this.unbinding.has(botId);
+  }
+
+  /** Called with the bot id whenever its scans lose their right to write. */
+  onRevoke(listener: (botId: string) => void): void {
+    this.revokeListeners.push(listener);
+  }
+
+  private revoke(botId: string): void {
+    this.grants.set(botId, this.grant(botId) + 1);
+    for (const listener of this.revokeListeners) listener(botId);
+  }
+
+  private mayWrite(botId: string, grant: number): boolean {
+    return grant === this.grant(botId) && !this.unbinding.has(botId) && this.deps.store.getBot(botId) !== undefined;
+  }
+
+  /**
    * The scan finished and the bot was identified: credentials first, then the row. When the row cannot be written
    * the file stays as credentials without a binding, which the next attempt picks up.
    */
-  adopt(botId: string, app: FeishuRegistration, botOpenId: string): void {
-    if (!this.deps.store.getBot(botId)) throw new Error('feishu bot is gone');
+  adopt(botId: string, app: FeishuRegistration, botOpenId: string, grant: number): void {
+    if (!this.mayWrite(botId, grant)) throw new Error('feishu setup was overtaken by an unbind');
     this.noteIfReplacing(botId, app.appId);
-    writeFeishuSecret(botId, { appId: app.appId, appSecret: app.appSecret, ...(app.ownerOpenId ? { ownerOpenId: app.ownerOpenId } : {}), enabledOn: this.here }, this.now());
+    writeFeishuSecret(botId, { appId: app.appId, appSecret: app.appSecret, enabledOn: this.here }, this.now());
     insertFeishuBinding(this.deps.db, { botId, appId: app.appId, botOpenId, expectedOwnerOpenId: app.ownerOpenId ?? '', now: this.now() });
     this.deps.service.noteBindingAdded(botId);
   }
 
   /**
-   * An app exists but its setup did not finish (Feishu unreachable, cancelled or superseded after the user had
-   * confirmed). Its credentials are kept for the next attempt; when they cannot be, the page says so.
+   * An app exists but its setup did not finish (Feishu unreachable, the scan cancelled or expired after the user
+   * had confirmed). Its credentials are kept for the next attempt, with the person who scanned, because no later
+   * step can ask Feishu for that again. When they cannot be kept, the page says so. After an unbind nothing is kept.
    */
-  keep(botId: string, app: FeishuRegistration): void {
-    if (!this.deps.store.getBot(botId)) return;
+  keep(botId: string, app: FeishuRegistration, grant: number): void {
+    if (!this.mayWrite(botId, grant)) return;
     if (getFeishuBinding(this.deps.db, botId)) {
       this.notes.set(botId, this.now());
       return;
@@ -378,9 +428,11 @@ export class FeishuLink {
     }
   }
 
-  /** Credentials of an app whose setup did not finish, if any. */
+  /** The app of a setup that did not finish, if any, with the person who scanned it. */
   kept(botId: string): FeishuRegistration | undefined {
-    return getFeishuBinding(this.deps.db, botId) ? undefined : readFeishuSecret(botId);
+    if (getFeishuBinding(this.deps.db, botId)) return undefined;
+    const secret = readFeishuSecret(botId);
+    return secret && { appId: secret.appId, appSecret: secret.appSecret, ...(secret.ownerOpenId ? { ownerOpenId: secret.ownerOpenId } : {}) };
   }
 
   private noteIfReplacing(botId: string, appId: string): void {

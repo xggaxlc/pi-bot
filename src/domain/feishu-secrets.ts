@@ -20,7 +20,7 @@ export interface FeishuEnabledOn {
 export interface FeishuSecret {
   appId: string;
   appSecret: string;
-  /** The person who scanned, when Feishu returned it. */
+  /** The person who scanned, when Feishu returned it. Only in the file of a setup that did not finish; a binding has it in its row. */
   ownerOpenId?: string;
   enabledOn?: FeishuEnabledOn;
 }

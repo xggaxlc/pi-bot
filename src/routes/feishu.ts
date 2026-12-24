@@ -121,7 +121,6 @@ export function registerFeishu(app: Hono, platform: Platform): void {
 
   app.delete('/api/bots/:id/feishu', (c) =>
     guarded(c, async (botId) => {
-      registrations.cancelForBot(botId);
       await link.unbind(botId);
       return c.json({ ok: true });
     }),

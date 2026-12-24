@@ -700,6 +700,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
     deleteFeishuForBot: (botId) => feishuLink.forgetBot(botId),
+    // A bot of the same id that was restored or created again owns the binding now.
+    deleteFeishuForExpiredBot: (botId) => {
+      if (!host.store.getBot(botId)) feishuLink.forgetBot(botId);
+    },
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     clearExtensionConversation: host.clearExtensionConversation,
