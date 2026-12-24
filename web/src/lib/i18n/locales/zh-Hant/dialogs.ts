@@ -162,6 +162,7 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.botEditor.acpMode.auto': '目前設為「自動允許」，外部智能體呼叫工具時不會觸發平台彈窗。',
   'dialogs.botEditor.acpMode.readonly': '目前設為「僅唯讀」，所有寫入檔案與執行命令都會被直接拒絕。',
   'dialogs.botEditor.acpMode.deny': '目前設為「全部拒絕」，外部智能體無法執行工具呼叫。',
+  'dialogs.botEditor.acpMode.workspaceEdits': '目前設為「僅工作區編輯」，工作目錄內的檔案編輯會直接放行，其它操作仍依平台安全策略處理。',
   'dialogs.botEditor.secPolicyTitle': '安全策略',
   'dialogs.botEditor.secInherit': '跟隨全域',
   'dialogs.botEditor.secInheritDesc': '不單獨覆寫預設，依平台全域安全基準執行。',

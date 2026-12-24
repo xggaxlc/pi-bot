@@ -32,6 +32,7 @@ const VALID_PERMISSION_MODES: ReadonlySet<AcpPermissionMode> = new Set([
   'auto_allow',
   'read_only',
   'deny_all',
+  'workspace_edits',
 ]);
 
 /** Env keys that must not be overridden by agent/terminal auth descriptors per ACP security guidelines. */
@@ -167,7 +168,7 @@ export function normalizeAcpAgentInput(
   if (input.permissionMode !== undefined) {
     if (!VALID_PERMISSION_MODES.has(input.permissionMode)) {
       throw new AcpConfigValidationError(
-        '权限策略必须是 follow_policy、ask、auto_allow、read_only 或 deny_all',
+        '权限策略必须是 follow_policy、ask、auto_allow、read_only、deny_all 或 workspace_edits',
       );
     }
     permissionMode = input.permissionMode;

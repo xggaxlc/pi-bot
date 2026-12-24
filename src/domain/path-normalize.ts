@@ -158,6 +158,140 @@ export function resolveCanonicalPath(target: string, depth = 0): string {
 }
 
 /**
+ * Outcome of [`resolveCanonicalPathChecked`]: either a canonical path, or the reason the caller must not trust one.
+ */
+export type CanonicalPathCheck = { ok: true; path: string } | { ok: false; reason: string };
+
+function errorCodeOf(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && code ? code : 'UNKNOWN';
+}
+
+/**
+ * Codes that mean "this segment does not and cannot exist", as opposed to "we were not allowed to look".
+ *
+ * `ENAMETOOLONG` belongs here: no filesystem accepts a several-KB segment, so nothing will ever be created there
+ * either — and a tool call that puts a code snippet in a path-shaped field (`src`, `source`) must not turn a
+ * harmless extra field into a denial. Everything else (`EACCES`, `EPERM`, `ELOOP`, `ENOTDIR`, `EIO`) stays
+ * undecidable.
+ */
+function isMissingSegmentCode(code: string): boolean {
+  return code === 'ENOENT' || code === 'ENAMETOOLONG';
+}
+
+/**
+ * `resolveCanonicalPath`, but **refuses to guess** — the answer a fail-closed caller needs.
+ *
+ * `resolveCanonicalPath` never fails: when a segment cannot be `lstat`ed it treats everything from there on as
+ * "will be created" and anchors on the nearest existing ancestor. That is right for `isProtectedSecretsTarget`
+ * (over-reporting is harmless there) and wrong for a decision that *grants* something, where "EACCES on this
+ * directory" must not read as "this file is somewhere else".
+ *
+ * Three outcomes matter, and only the first is a canonical path:
+ *
+ * - **exists / will be created** (`ok`): every segment up to the first missing one resolved; a missing tail is
+ *   appended to the canonical path of that deepest existing ancestor — so a new file is judged by *where it will be
+ *   created*, which is what the caller is about to do.
+ * - **dangling symlink** (`ok`): resolved through `readlink` so the path it will be created at is the link target,
+ *   not the link. A write through `<cwd>/link` where `link -> /elsewhere/x` must not count as "inside cwd".
+ * - **undecidable** (`!ok`): `EACCES` / `EPERM` / `ELOOP` / `ENOTDIR` on any segment, a root that does not exist
+ *   (bogus drive), a `readlink` failure, or more than 16 link hops. Callers must fail closed on this.
+ *
+ * `..` is applied **after** the segments before it are resolved (kernel order), unlike `path.resolve`. With
+ * `link -> /outside/dir`, `<cwd>/link/../x` is `/outside/x` and not `<cwd>/x`; collapsing lexically first would
+ * judge it inside the workspace.
+ */
+export function resolveCanonicalPathChecked(target: string, depth = 0): CanonicalPathCheck {
+  if (depth > 16) return { ok: false, reason: 'ELOOP' };
+  const cleaned = stripLongPathPrefix(target);
+  // Relative input has no directory context to walk segment by segment; callers hand in absolute paths. `..` is
+  // **not** collapsed here (unlike `path.resolve`): it is applied below, after the segments in front of it resolved.
+  const absolute = path.isAbsolute(cleaned) ? cleaned : path.resolve(cleaned);
+  const parsed = path.parse(absolute);
+  try {
+    fs.lstatSync(parsed.root);
+  } catch (error) {
+    return { ok: false, reason: errorCodeOf(error) };
+  }
+  // Backslashes are separators on Windows only; on POSIX they are ordinary filename characters.
+  const separator = process.platform === 'win32' ? /[\\/]+/ : /\//;
+  const parts = absolute.slice(parsed.root.length).split(separator).filter(Boolean);
+  let cur = parsed.root;
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i]!;
+    if (part === '.') continue;
+    if (part === '..') {
+      // Kernel order: walk out of the directory the segments before it actually pointed at.
+      cur = path.dirname(cur);
+      continue;
+    }
+    const next = path.join(cur, part);
+    let stat: fs.Stats;
+    try {
+      stat = fs.lstatSync(next);
+    } catch (error) {
+      const code = errorCodeOf(error);
+      // Only "this segment does not exist yet" is decidable: it will be created under `cur`, which does exist.
+      // Below `cur` nothing exists, so the remaining segments contain no links and `..` is safe to collapse.
+      if (!isMissingSegmentCode(code)) return { ok: false, reason: code };
+      return { ok: true, path: path.resolve(cur, ...parts.slice(i)) };
+    }
+    if (stat.isSymbolicLink()) {
+      try {
+        cur = fs.realpathSync.native(next);
+      } catch (error) {
+        const code = errorCodeOf(error);
+        // A dangling link is still decidable: where it points is where a write through it lands.
+        if (!isMissingSegmentCode(code)) return { ok: false, reason: code };
+        let linkDest: string;
+        try {
+          linkDest = fs.readlinkSync(next);
+        } catch (readError) {
+          return { ok: false, reason: errorCodeOf(readError) };
+        }
+        const rebased = path.resolve(path.dirname(next), linkDest, ...parts.slice(i + 1));
+        return resolveCanonicalPathChecked(rebased, depth + 1);
+      }
+    } else {
+      cur = next;
+    }
+  }
+  // Every segment exists and every link was resolved; `.native` restores the real case on case-insensitive volumes.
+  const real = realpathIfExists(cur);
+  return real ? { ok: true, path: real } : { ok: false, reason: 'ENOENT' };
+}
+
+/**
+ * Canonical path of a path **as an external tool spelled it** (`~`, `file://`, relative to `cwd`), resolved the way
+ * the kernel would: `..` walks out of whatever the segments in front of it really pointed at.
+ *
+ * `expandToolPath` + `path.resolve` cannot be used for this: they collapse `..` lexically, so
+ * `<cwd>/link/../x` with `link -> /outside/dir` would be judged `<cwd>/x` while the kernel opens `/outside/x`.
+ * Only `workspace_edits` automates on the answer, which is exactly the case where that difference matters.
+ */
+export function resolveCanonicalToolPath(cwd: string, rawPath: string): CanonicalPathCheck {
+  const normalized = normalizeToolPath(rawPath);
+  if (normalized === '~') return resolveCanonicalPathChecked(os.homedir());
+  if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
+    const home = resolveCanonicalPathChecked(os.homedir());
+    if (!home.ok) return home;
+    const rest = normalized.slice(2);
+    return rest ? resolveCanonicalPathChecked(`${home.path}${path.sep}${rest}`) : home;
+  }
+  if (normalized.startsWith('file://')) {
+    try {
+      return resolveCanonicalPathChecked(fileURLToPath(normalized));
+    } catch {
+      // malformed file URI: fall through and treat it as a plain path, like `expandToolPath` does
+    }
+  }
+  if (path.isAbsolute(normalized)) return resolveCanonicalPathChecked(normalized);
+  const base = resolveCanonicalPathChecked(cwd);
+  if (!base.ok) return base;
+  return resolveCanonicalPathChecked(`${base.path}${path.sep}${normalized}`);
+}
+
+/**
  * Containment after `realpath`: `..` and symlinks cannot escape the root. A target that does not exist yet resolves
  * through its nearest existing ancestor. `realpath` is a parameter because remote environments hand in their own
  * resolver (identity when the path was already canonicalised on that machine).

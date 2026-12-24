@@ -299,6 +299,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             <option value="ask">{t('acp.edit.permAsk')}</option>
             <option value="auto_allow">{t('acp.edit.permAuto')}</option>
             <option value="read_only">{t('acp.edit.permRead')}</option>
+            <option value="workspace_edits">{t('acp.edit.permWorkspaceEdits')}</option>
             <option value="deny_all">{t('acp.edit.permDeny')}</option>
           </select>
           {permissionMode === 'follow_policy' && (
@@ -313,6 +314,9 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">
               {t('acp.edit.permAutoDesc1')}<strong className="font-semibold">{t('acp.edit.permAutoDescUser')}</strong>{t('acp.edit.permAutoDesc2')}
             </p>
+          )}
+          {permissionMode === 'workspace_edits' && (
+            <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">{t('acp.edit.permWorkspaceDesc')}</p>
           )}
         </div>
       </div>

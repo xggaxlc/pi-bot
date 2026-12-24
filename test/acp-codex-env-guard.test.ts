@@ -209,7 +209,7 @@ test('agy 等非 Codex 命令完全不动：非法 config.env 也原样透传', 
 });
 
 test('平台映射永远不产出 agent（Guardian）档', () => {
-  for (const mode of ['read_only', 'deny_all', 'follow_policy', 'ask', 'auto_allow'] as const) {
+  for (const mode of ['read_only', 'deny_all', 'follow_policy', 'ask', 'auto_allow', 'workspace_edits'] as const) {
     assert.notEqual(resolveCodexInitialAgentMode(mode), 'agent', mode);
   }
 });

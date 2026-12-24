@@ -268,6 +268,8 @@ export function selectPermissionOutcome(
   }
 
   // `deny_all`, and interactive modes (`ask` / `follow_policy`) without an attached interactive handler fail closed.
+  // `workspace_edits` needs the agent cwd plus a realpath check before it may allow anything, so this stateless
+  // fallback (no active permission handler) must reject as well.
   return selectRejectPermissionOutcome(options);
 }
 

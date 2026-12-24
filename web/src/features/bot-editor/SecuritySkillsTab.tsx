@@ -35,6 +35,7 @@ const ACP_MODE_HINTS: Record<AcpPermissionMode, MessageKey> = {
   auto_allow: 'dialogs.botEditor.acpMode.auto',
   read_only: 'dialogs.botEditor.acpMode.readonly',
   deny_all: 'dialogs.botEditor.acpMode.deny',
+  workspace_edits: 'dialogs.botEditor.acpMode.workspaceEdits',
 };
 
 export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({

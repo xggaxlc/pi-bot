@@ -48,6 +48,7 @@ const PERMISSION_LABEL_KEY: Record<AcpPermissionMode, MessageKey> = {
   auto_allow: 'acp.perm.auto_allow',
   read_only: 'acp.perm.read_only',
   deny_all: 'acp.perm.deny_all',
+  workspace_edits: 'acp.perm.workspace_edits',
 };
 
 const AcpCardUsageButton: React.FC<{ agentId: string }> = ({ agentId }) => {
