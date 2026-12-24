@@ -1,7 +1,4 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import {
   AGENT_METHODS,
@@ -19,9 +16,7 @@ import type {
   AcpAgentConfig,
   AcpOptionChoiceView,
   AcpPermissionMode,
-  AcpUsageView,
 } from '../../contracts/acp.js';
-import { ACP_AUTH_REQUIRED_MESSAGE } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
 import { applyBundledAcpEnvDefaults, resolveAcpSpawnSpec } from './bundled-command.js';
 // 路径归属判据只有一份（`delete-lockers/paths.ts`，只依赖 `node:path`）：Windows 的大小写/分隔符细节两边
@@ -29,17 +24,22 @@ import { applyBundledAcpEnvDefaults, resolveAcpSpawnSpec } from './bundled-comma
 import { isPathInside } from '../delete-lockers/paths.js';
 import {
   AcpClientError,
-  buildUsageCommandArgs,
   errorMessageOf,
-  isAuthLikeText,
   isAuthRequiredError,
-  parseAcpUsageJson,
   selectPermissionOutcome,
-  tryParseUsageObject,
 } from './protocol-options.js';
 import { createTimeoutControl, runWithTimeout } from './turn-watchdog.js';
 import { createProtocolTap, createStderrCapture } from './protocol-log.js';
-import { sanitizeStderrTail } from './output-sanitize.js';
+import {
+  acpElicitationKey,
+  cancelAcpElicitations,
+  createAcpElicitationHandlers,
+  ACP_ELICITATION_CREATE,
+  ACP_ELICITATION_COMPLETE,
+} from './elicitation-handler.js';
+import { resolveWorkingDir } from './usage-cli.js';
+
+export { resolveWorkingDir, runUsageCliCommand } from './usage-cli.js';
 
 const log = createLogger('acp-manager');
 
@@ -48,8 +48,6 @@ export const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
 export const DEFAULT_MAX_WARM_SESSIONS = 8;
 /** 待确认退出的进程超过这个数就提醒一次：只提示，不丢弃（丢了就等于从占用者列表里抹掉一个还活着的进程）。 */
 const MAX_PENDING_TRACKED = 64;
-const MAX_STDERR_BYTES = 4096;
-const MAX_USAGE_STDOUT_BYTES = 256 * 1024;
 
 /** 平台私有 env 一律不下发给 ACP CLI：`PI_BOT_*`（数据目录、扩展信任边界）与 `PI_MODELS_PATH` / `PI_*_CONFIG_PATH`；provider key 保留，CLI 要自己登录。 */
 export function isPlatformOnlyEnvKey(key: string): boolean {
@@ -104,6 +102,7 @@ export interface WarmSessionEntry {
   activeListener?: (notification: SessionNotification) => void;
   activeActivity?: () => void;
   activePermissionHandler?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
+  elicitationServerName?: string;
   permissionMode: AcpPermissionMode;
 }
 
@@ -112,6 +111,8 @@ export interface SpawnedConnection {
   connection: ClientConnection;
   init: InitializeResponse;
   stderrTail: () => string;
+  /** 本进程在 globalMcpElicitationManager 里的 pending key，关闭/驱逐时精确 cancel。 */
+  elicitationServerName: string;
   close: () => Promise<void>;
 }
 
@@ -275,36 +276,6 @@ export async function terminateProcess(
   return await waitForExit(child, killWaitMs);
 }
 
-/**
- * ACP 子进程的工作目录：配了就必须存在且是目录，绝不静默回落 `process.cwd()`（那会把服务自己的仓库交给外部 CLI）；
- * 完全没配才用中立 scratch 目录（`session/new` 要一个，探测 agent 也不能没目录）。
- */
-export function resolveWorkingDir(preferred?: string): string {
-  const wanted = preferred?.trim();
-  if (!wanted) {
-    const fallback = path.join(os.tmpdir(), 'pi-bot-acp');
-    try {
-      fs.mkdirSync(fallback, { recursive: true });
-    } catch {
-      return os.tmpdir();
-    }
-    return fallback;
-  }
-  if (!path.isAbsolute(wanted)) {
-    throw new AcpClientError('runtime', `ACP 工作目录必须是绝对路径：${wanted}`);
-  }
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(wanted);
-  } catch {
-    throw new AcpClientError('runtime', `ACP 工作目录不存在：${wanted}`);
-  }
-  if (!stat.isDirectory()) {
-    throw new AcpClientError('runtime', `ACP 工作目录不是目录：${wanted}`);
-  }
-  return wanted;
-}
-
 export async function spawnAndInitializeProcess(
   config: AcpAgentConfig,
   options: {
@@ -314,6 +285,12 @@ export async function spawnAndInitializeProcess(
     onCustomNotification?: (method: string, params: unknown) => void;
     onPermissionRequest?: (sessionId: string) => void;
     handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
+    /** pending key 里用的 agentId（比 config.name 稳定、可读）。 */
+    elicitationAgentId?: string;
+    /** 只有交互主对话（dm）才弹窗提问；后台/无人值守会话一律自动 decline。 */
+    allowElicitation?: boolean;
+    /** 仅用于无人值守自动拒绝的 warn 日志。 */
+    sessionKind?: string;
     signal?: AbortSignal;
     timeoutMs?: number;
     clientVersion: string;
@@ -321,6 +298,14 @@ export async function spawnAndInitializeProcess(
 ): Promise<SpawnedConnection> {
   const cwd = resolveWorkingDir(options.cwd ?? config.cwd);
   const permissionMode = options.permissionMode ?? config.permissionMode ?? 'follow_policy';
+  const agentLabel = config.name || config.command;
+  const elicitationServerName = acpElicitationKey(options.elicitationAgentId ?? agentLabel);
+  const elicitationHandlers = createAcpElicitationHandlers({
+    agentLabel,
+    serverName: elicitationServerName,
+    allowElicitation: options.allowElicitation === true,
+    sessionKind: options.sessionKind,
+  });
   const spec = resolveAcpSpawnSpec(config.command, config.args ?? [], permissionMode);
   const child = spawn(spec.command, spec.args, {
     cwd,
@@ -362,9 +347,11 @@ export async function spawnAndInitializeProcess(
         ctx.params.options ?? [],
       );
     })
+    .onRequest(ACP_ELICITATION_CREATE, elicitationHandlers.onElicitationCreate)
     .onNotification(CLIENT_METHODS.session_update, (ctx) => {
       options.onUpdate?.(ctx.params);
     })
+    .onNotification(ACP_ELICITATION_COMPLETE, elicitationHandlers.onElicitationComplete)
     .onNotification('*', (ctx) => {
       options.onCustomNotification?.(ctx.method, ctx.params);
     });
@@ -378,6 +365,7 @@ export async function spawnAndInitializeProcess(
   const connection = app.connect(stream);
 
   const close = async () => {
+    cancelAcpElicitations(elicitationServerName);
     try {
       connection.close();
     } catch {
@@ -399,7 +387,7 @@ export async function spawnAndInitializeProcess(
         AGENT_METHODS.initialize,
         {
           protocolVersion: PROTOCOL_VERSION,
-          clientCapabilities: { auth: { terminal: true } },
+          clientCapabilities: { auth: { terminal: true }, elicitation: { form: {} } },
           clientInfo: { name: 'pi-bot', version: options.clientVersion },
         },
         combinedSignal ? { cancellationSignal: combinedSignal, stopWaitingOnCancel: true } : undefined,
@@ -411,6 +399,7 @@ export async function spawnAndInitializeProcess(
       connection,
       init,
       stderrTail: () => stderr.read(),
+      elicitationServerName,
       close,
     };
   } catch (error) {
@@ -425,122 +414,6 @@ export async function spawnAndInitializeProcess(
   }
 }
 
-export async function runUsageCliCommand(
-  id: string,
-  config: AcpAgentConfig,
-  probeTimeoutMs: number,
-  now: () => number,
-): Promise<AcpUsageView> {
-  const cwd = resolveWorkingDir(config.cwd);
-  const usageArgs = buildUsageCommandArgs(config.args ?? []);
-  const env = { ...process.env, ...config.env };
-
-  return await new Promise<AcpUsageView>((resolve, reject) => {
-    let child: ReturnType<typeof spawn>;
-    try {
-      child = spawn(config.command, usageArgs, {
-        cwd,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        shell: false,
-        windowsHide: true,
-      });
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT') {
-        reject(new AcpClientError('runtime', `找不到命令 "${config.command}"，请确认已安装并在 PATH 中`, { cause: err }));
-      } else {
-        reject(new AcpClientError('runtime', errorMessageOf(err), { cause: err }));
-      }
-      return;
-    }
-
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-
-    const killChild = () => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      const forceTimer = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) {
-          try { child.kill('SIGKILL'); } catch { /* ignore */ }
-        }
-      }, 800);
-      forceTimer.unref?.();
-    };
-
-    const timeoutTimer = setTimeout(() => {
-      if (settled) return;
-      timedOut = true;
-      killChild();
-      settled = true;
-      reject(new AcpClientError('timeout', `查询 ACP 订阅额度超时 (${Math.round(probeTimeoutMs / 1000)}s)`));
-    }, probeTimeoutMs);
-    timeoutTimer.unref?.();
-
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      if (stdout.length < MAX_USAGE_STDOUT_BYTES) stdout = (stdout + String(chunk)).slice(0, MAX_USAGE_STDOUT_BYTES);
-    });
-
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      if (stderr.length < MAX_STDERR_BYTES) stderr = (stderr + String(chunk)).slice(-MAX_STDERR_BYTES);
-    });
-
-    child.once('error', (err: NodeJS.ErrnoException) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutTimer);
-      if (err.code === 'ENOENT') {
-        reject(new AcpClientError('runtime', `找不到命令 "${config.command}"，请确认已安装并在 PATH 中`, { cause: err }));
-      } else {
-        reject(new AcpClientError('runtime', errorMessageOf(err), { cause: err }));
-      }
-    });
-
-    child.once('close', (code) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutTimer);
-      if (timedOut) return;
-
-      // 认「要不要重新登录」看原始 stderr（脱敏后 `/login` 这类关键词会跟着链接一起消失），进错误消息的必须脱敏。
-      const rawErr = stderr.trim();
-      const trimmedErr = sanitizeStderrTail(stderr);
-      if (code !== 0) {
-        // Even with non-zero exit code, check if stdout still carries structured error/auth info
-        const parsedObj = tryParseUsageObject(stdout);
-        if (parsedObj && parsedObj.status === 'SUCCESS') {
-          try {
-            resolve(parseAcpUsageJson(id, stdout, now()));
-            return;
-          } catch {
-            // fall through to error handling below
-          }
-        }
-        if (isAuthLikeText(`${rawErr}\n${stdout}`)) {
-          reject(new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE));
-          return;
-        }
-        reject(
-          new AcpClientError(
-            'runtime',
-            trimmedErr || `查询额度命令退出码 ${code ?? 'unknown'}`,
-          ),
-        );
-        return;
-      }
-
-      try {
-        resolve(parseAcpUsageJson(id, stdout, now()));
-      } catch (err) {
-        reject(err);
-      }
-    });
-  });
-}
-
 /** `WarmSessionPool` 的可注入项：只给测试（换掉真正的 `terminateProcess` 才能验「没确认退出」那条分支）。 */
 export interface WarmSessionPoolOptions {
   /**
@@ -548,6 +421,8 @@ export interface WarmSessionPoolOptions {
    * `process.kill(-pid)` 发信号，注入进来才能验「没确认退出」那条分支。
    */
   terminate?: (child: AcpChildProcess) => Promise<boolean>;
+  /** 进程关闭/驱逐时取消该进程挂着的 elicitation，默认 `cancelAcpElicitations`。 */
+  clearElicitations?: (serverName: string) => void;
 }
 
 export class WarmSessionPool {
@@ -566,6 +441,7 @@ export class WarmSessionPool {
   private pendingOverflowWarned = false;
 
   private readonly terminate: (child: AcpChildProcess) => Promise<boolean>;
+  private readonly clearElicitations: (serverName: string) => void;
 
   constructor(
     private readonly idleTtlMs: number,
@@ -574,6 +450,7 @@ export class WarmSessionPool {
     options: WarmSessionPoolOptions = {},
   ) {
     this.terminate = options.terminate ?? ((child) => terminateProcess(child));
+    this.clearElicitations = options.clearElicitations ?? cancelAcpElicitations;
   }
 
   warmKey(agentId: string, sessionId: string, sessionScope?: string): string {
@@ -601,6 +478,11 @@ export class WarmSessionPool {
     this.prunePending();
     const entry = this.sessions.get(key);
     const others = [...(this.pendingExits.get(key)?.values() ?? [])].filter((pending) => pending !== entry);
+    // 关进程前先把本进程挂着的 ACP elicitation 全部 cancel，避免 UI 上留下永远没人回答的卡。
+    if (entry?.elicitationServerName) this.clearElicitations(entry.elicitationServerName);
+    for (const pending of others) {
+      if (pending.elicitationServerName) this.clearElicitations(pending.elicitationServerName);
+    }
     const work: Promise<void>[] = [];
     if (entry) {
       this.sessions.delete(key);

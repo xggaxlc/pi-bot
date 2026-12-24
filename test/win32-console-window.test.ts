@@ -30,7 +30,7 @@ const SITES: ReadonlyArray<readonly [string, string]> = [
   ['src/routes/host-guard.ts', "execFileSync('hostname', [flag], {"],
   ['src/runtime/acp-auth.ts', 'spawn(spec.command, spec.args, {'],
   ['src/runtime/acp/process-pool.ts', 'spawn(spec.command, spec.args, {'],
-  ['src/runtime/acp/process-pool.ts', 'spawn(config.command, usageArgs, {'],
+  ['src/runtime/acp/usage-cli.ts', 'spawn(config.command, usageArgs, {'],
   ['src/runtime/extension-authoring/fs-ops.ts', 'spawn(cmd, args, {'],
   ['src/cli/update-runner.ts', 'child_process.spawn(cmd, args, {'],
 ];

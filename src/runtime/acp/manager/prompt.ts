@@ -328,6 +328,9 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         }
         return undefined;
       },
+      elicitationAgentId: input.agentId,
+      allowElicitation: input.sessionKind === 'dm',
+      sessionKind: input.sessionKind,
     }).catch((error: unknown) => {
       // A caller abort during `initialize` is wrapped as `runtime` by the process pool; it is a cancel, not a fault.
       if (input.signal?.aborted) {
@@ -433,6 +436,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         child: spawned.child,
         connection: spawned.connection,
         init: spawned.init,
+        elicitationServerName: spawned.elicitationServerName,
         modelConfigId: parsed.modelConfigId,
         thinkingConfigId: parsed.thinkingConfigId,
         models: parsed.models,

@@ -54,6 +54,9 @@ export interface AcpClientManagerInternal {
       onUpdate?: (notification: SessionNotification) => void;
       onPermissionRequest?: (sessionId: string) => void;
       handlePermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse | undefined>;
+      elicitationAgentId?: string;
+      allowElicitation?: boolean;
+      sessionKind?: string;
       signal?: AbortSignal;
       timeoutMs?: number;
     },

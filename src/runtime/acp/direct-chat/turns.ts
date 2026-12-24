@@ -645,13 +645,10 @@ export async function executeOneTurn(
             : {}),
         ...(!sessionIdToUse ? { systemPromptAppend: buildSystemPrompt() } : {}),
         ...(bridgeServers
-          ? {
-              resolveMcpServers: (init) => [
-                supportsHttpMcp(init) ? bridgeServers.http : bridgeServers.stdio,
-              ],
-            }
+          ? { resolveMcpServers: (init) => [supportsHttpMcp(init) ? bridgeServers.http : bridgeServers.stdio] }
           : {}),
         ...(permissionHandler ? { onPermissionRequest: permissionHandler } : {}),
+        sessionKind: session.sessionKind,
         bindActivity: (control) => {
           let localHolds = 0;
           const wrapped = {

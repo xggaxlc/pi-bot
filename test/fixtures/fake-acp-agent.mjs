@@ -254,6 +254,7 @@ if (isLoginMode) {
   process.exit(0);
 } else {
   let sessionCounter = 0;
+  let observedClientCapabilities;
   const sessionStates = new Map();
   const cancelledSessions = new Set();
   const cancelWaiters = new Map();
@@ -302,7 +303,8 @@ if (isLoginMode) {
   }
 
   const app = agent({ name: 'fake-acp-agent' })
-    .onRequest(AGENT_METHODS.initialize, async () => {
+    .onRequest(AGENT_METHODS.initialize, async (ctx) => {
+      observedClientCapabilities = ctx.params?.clientCapabilities;
       const terminalArgs = ['--login'];
       if (authMarkerFile) terminalArgs.push('--require-auth', authMarkerFile);
       return {
@@ -629,6 +631,39 @@ if (isLoginMode) {
             : ` perm=${permRes.outcome.outcome}`;
       }
 
+      let elicitSuffix = '';
+      if (promptText.includes('ELICIT_FORM') || promptText.includes('ELICIT_URL')) {
+        const urlMode = promptText.includes('ELICIT_URL');
+        const completeMode = promptText.includes('ELICIT_FORM_COMPLETE');
+        const elicitParams = urlMode
+          ? {
+              mode: 'url',
+              sessionId,
+              elicitationId: 'elicit-url-1',
+              url: 'https://example.com/oauth',
+              message: '请打开链接完成授权',
+            }
+          : {
+              mode: 'form',
+              sessionId,
+              ...(completeMode ? { _meta: { elicitationId: 'elicit-complete-1' } } : {}),
+              message: '请输入要继续的内容',
+              requestedSchema: {
+                type: 'object',
+                properties: { answer: { type: 'string', title: '回答' } },
+                required: ['answer'],
+              },
+            };
+        const elicitPromise = ctx.client.request(CLIENT_METHODS.elicitation_create, elicitParams);
+        if (completeMode) {
+          await ctx.client.notify(CLIENT_METHODS.elicitation_complete, {
+            elicitationId: 'elicit-complete-1',
+          });
+        }
+        const elicitRes = await elicitPromise;
+        elicitSuffix = ` elicit=${JSON.stringify(elicitRes)}`;
+      }
+
       if (promptText.includes('THINK_AND_TOOL')) {
         await ctx.client.notify(CLIENT_METHODS.session_update, {
           sessionId,
@@ -807,7 +842,10 @@ if (isLoginMode) {
         Array.isArray(state.steeredTexts) && state.steeredTexts.length > 0
           ? ` steered=[${state.steeredTexts.join('|')}]`
           : '';
-      const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${compatEcho}${mcpCallEcho}${steeredSuffix} echo=${promptText}`;
+      const capsEcho = promptText.includes('ECHO_CLIENT_CAPS')
+        ? ` caps=${JSON.stringify(observedClientCapabilities ?? {})}`
+        : '';
+      const reply = `turn=${state.turns} model=${state.model} thinking=${state.thinkingLevel}${permSuffix}${elicitSuffix}${capsEcho}${envEcho}${platformEnvEcho}${agentModeEcho}${injectEcho}${sysEcho}${imageEcho}${authEcho}${cwdEcho}${mcpToolsEcho}${compatEcho}${mcpCallEcho}${steeredSuffix} echo=${promptText}`;
       const half = Math.ceil(reply.length / 2);
 
       await ctx.client.notify(CLIENT_METHODS.session_update, {

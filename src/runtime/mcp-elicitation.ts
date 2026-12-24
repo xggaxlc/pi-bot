@@ -11,6 +11,9 @@ import type {
   McpElicitationValue,
 } from '../contracts/mcp.js';
 import type { EventBus } from './events.js';
+import { createLogger } from '../log.js';
+
+const log = createLogger('mcp-elicitation');
 
 export const MCP_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000;
 export const MAX_PENDING_ELICITATIONS_PER_SERVER = 20;
@@ -20,6 +23,8 @@ interface PendingElicitation {
   resolve: (result: McpElicitationResult) => void;
   timer: ReturnType<typeof setTimeout>;
   cleanupAbort?: () => void;
+  /** ACP 侧 `elicitation/complete` 用这个 id 认领并清掉对应 pending。 */
+  acpElicitationId?: string;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -289,6 +294,37 @@ export class McpElicitationManager {
       );
     }
 
+    return this.createPending(serverName, raw, signal, true);
+  }
+
+  /**
+   * ACP `elicitation/create`（form 模式）入口：复用 `mcp_elicitation` 事件与 `decide` 通道，
+   * 但不像 MCP server 那样抛 `McpError`——不支持的形态或超限一律体面 decline，避免 agent 侧整次工具调用失败。
+   */
+  async handleAcpCreate(
+    serverName: string,
+    params: unknown,
+    signal?: AbortSignal,
+  ): Promise<McpElicitationResult> {
+    if (signal?.aborted) {
+      return { action: 'cancel' };
+    }
+
+    const raw = isPlainObject(params) ? params : {};
+    if (raw.mode !== undefined && raw.mode !== 'form') {
+      log.warn(`ACP agent "${serverName}" 请求了 ${String(raw.mode)} 模式的 elicitation，本平台未支持，已自动拒绝`);
+      return { action: 'decline' };
+    }
+
+    return this.createPending(serverName, raw, signal, false);
+  }
+
+  private createPending(
+    serverName: string,
+    raw: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    strict: boolean,
+  ): Promise<McpElicitationResult> {
     let serverPendingCount = 0;
     for (const item of this.pending.values()) {
       if (item.request.serverName === serverName) {
@@ -296,14 +332,24 @@ export class McpElicitationManager {
       }
     }
     if (serverPendingCount >= MAX_PENDING_ELICITATIONS_PER_SERVER) {
-      throw new McpError(-32600,
-        `Too many pending elicitation requests for server "${serverName}"`,
-      );
+      if (strict) {
+        throw new McpError(-32600,
+          `Too many pending elicitation requests for server "${serverName}"`,
+        );
+      }
+      log.warn(`ACP agent "${serverName}" 的待回答 elicitation 已达上限 ${MAX_PENDING_ELICITATIONS_PER_SERVER}，已自动拒绝`);
+      return Promise.resolve({ action: 'decline' });
     }
 
     const message = typeof raw.message === 'string' ? raw.message : '';
     const requestedSchema = normalizeRequestedSchema(raw.requestedSchema);
     const meta = isPlainObject(raw._meta) ? raw._meta : undefined;
+    const acpElicitationId =
+      typeof raw.elicitationId === 'string'
+        ? raw.elicitationId
+        : typeof meta?.elicitationId === 'string'
+          ? meta.elicitationId
+          : undefined;
     const now = this.now();
     const id = randomUUID();
 
@@ -353,6 +399,7 @@ export class McpElicitationManager {
         resolve: finish,
         timer,
         cleanupAbort,
+        acpElicitationId,
       });
 
       this.events?.publish({
@@ -399,6 +446,16 @@ export class McpElicitationManager {
   clearAll(): void {
     for (const entry of this.pending.values()) {
       entry.resolve({ action: 'cancel' });
+    }
+  }
+
+  /** ACP `elicitation/complete`：对应 pending 视为已完成，立刻清掉，不挂到超时。 */
+  clearAcpElicitation(elicitationId: string | undefined): void {
+    if (!elicitationId) return;
+    for (const entry of this.pending.values()) {
+      if (entry.acpElicitationId === elicitationId) {
+        entry.resolve({ action: 'cancel' });
+      }
     }
   }
 }

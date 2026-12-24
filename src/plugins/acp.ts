@@ -211,6 +211,7 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
           signal,
           onSessionId,
           onPermissionRequest: permissionHandler,
+          sessionKind,
           onProgress: (chunk) => onOutput(chunk),
         });
         if (result.sessionId) onSessionId(result.sessionId);
@@ -461,6 +462,7 @@ export function createAcpPlugin(services: PluginServices) {
         });
       }
 
+      const sessionKind = approvalSessionKindOf(thread);
       // Built only on the synchronous path: a background run creates its own handler inside the job.
       const permissionHandler = createAcpPermissionHandler({
         services,
@@ -468,7 +470,7 @@ export function createAcpPlugin(services: PluginServices) {
         agentId,
         conversationId: convId,
         cwd: targetCwd,
-        sessionKind: approvalSessionKindOf(thread),
+        sessionKind,
         signal: ctx.abortSignal,
         onPolicyDeny: (displayTool) => api.output(`[权限] 安全策略拒绝：${displayTool}\n`),
       });
@@ -487,6 +489,7 @@ export function createAcpPlugin(services: PluginServices) {
           maxWallClockSec,
           signal: ctx.abortSignal,
           onPermissionRequest: permissionHandler,
+          sessionKind,
           onProgress: (chunk) => {
             api.output(chunk);
           },

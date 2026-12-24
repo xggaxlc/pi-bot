@@ -5,6 +5,7 @@ import type {
   RequestPermissionResponse,
   StopReason,
 } from '@agentclientprotocol/sdk/unstable';
+import type { AcpBridgeSessionKind } from '../../acp-platform-bridge/types.js';
 import type { AcpPromptStreamEvent } from '../protocol-options.js';
 import type { AcpTurnActivityControl } from '../turn-watchdog.js';
 
@@ -55,6 +56,8 @@ export interface AcpRunPromptInput {
   /** Fired on session ready, prompt dispatch, permission request, and any session notification (including non-stream events). */
   onActivity?: () => void;
   onPermissionRequest?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
+  /** 会话种类：只有 dm 主对话允许向用户弹 ACP elicitation 表单，其余一律自动 decline。 */
+  sessionKind?: AcpBridgeSessionKind;
   bindActivity?: (control: AcpTurnActivityControl) => (() => void) | void;
   signal?: AbortSignal;
   customPath?: string;
