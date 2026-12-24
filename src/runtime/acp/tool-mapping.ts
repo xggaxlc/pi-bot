@@ -10,6 +10,7 @@ const EXTRA_ONE_SHOT_PLATFORM_TOOLS = new Set([
   'skill_promote',
   'platform_mcp_call',
   'platform',
+  'feishu_send',
 ]);
 
 export function isOneShotApprovalPlatformTool(toolName: string): boolean {

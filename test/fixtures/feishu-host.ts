@@ -199,6 +199,12 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     }),
   candidates: async (a) => feishu.candidates(a.botId),
   confirm: async (a) => await feishu.confirmCandidate(a.botId, a.messageId),
+  /** The access was narrowed. `from` gives a stored message another sender first, who is not let in. */
+  accessChanged: async (a) => {
+    if (a.from) db.prepare('UPDATE feishu_messages SET sender_open_id = ? WHERE message_id = ?').run(a.from, `om_${a.id}`);
+    await feishu.accessChanged(a.botId);
+    return true;
+  },
   rebind: async (a) => await feishu.rebind(a.botId, Boolean(a.changeOwner)),
   unbind: async (a) => {
     await feishu.unbind(a.botId);

@@ -491,6 +491,21 @@ test('send: post single md node, reply vs create, classifies rejections without 
     assert.equal(b1.uuid, 'u_1');
     assert.deepEqual(JSON.parse(String(b1.content)), { zh_cn: { content: [[{ tag: 'md', text: `# Hi ${BODY_CANARY}` }]] } });
 
+    assert.deepEqual(
+      await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, replyTo: 'om_src', uuid: 'u_img', content: { kind: 'image', imageKey: 'img_up' } }),
+      { messageId: 'om_out' },
+    );
+    const image = fake.requests.at(-1)!.body as Record<string, unknown>;
+    assert.equal(image.msg_type, 'image');
+    assert.deepEqual(JSON.parse(String(image.content)), { image_key: 'img_up' });
+    behavior = (_req, res) => sendJson(res, 200, { code: 0 });
+    assert.deepEqual(
+      await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_noid', content: { kind: 'markdown', markdown: 'x' } }),
+      { messageId: '' },
+      'sent, but Feishu gave no id',
+    );
+    behavior = (_req, res) => sendJson(res, 200, { code: 0, data: { message_id: 'om_out' } });
+
     await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_2', content: { kind: 'markdown', markdown: 'plain' } });
     const r2 = fake.requests.at(-1)!;
     assert.equal(r2.url, '/open-apis/im/v1/messages?receive_id_type=chat_id');

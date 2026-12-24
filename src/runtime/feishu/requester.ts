@@ -10,7 +10,8 @@ export interface FeishuRequesterDeps {
 
 /**
  * Whose Feishu message caused the turn that is asking for approval, for display on the card only. `null` whenever
- * that is not certain. `callId` is the native tool call; approvals raised through ACP have none.
+ * that is not certain. `callId` is the native tool call, or the agent's own tool call id for an ACP permission
+ * request; approvals raised by platform tools over the ACP bridge have none.
  */
 export async function requesterOf(
   _deps: FeishuRequesterDeps,

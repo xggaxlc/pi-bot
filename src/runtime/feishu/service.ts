@@ -118,6 +118,7 @@ export class FeishuService {
     this.hooks = {
       db: deps.db,
       store: deps.store,
+      limits: this.limits,
       now: () => this.now(),
       transport: () => this.transport,
       stopping: () => this.stopping,
@@ -125,7 +126,6 @@ export class FeishuService {
     };
     this.delivery = new FeishuDelivery({
       ...this.hooks,
-      limits: this.limits,
       onGroupLost: (botId, chatId, reason) => void this.onGroupLost(botId, chatId, reason),
     });
   }
@@ -325,7 +325,8 @@ export class FeishuService {
   private async dropIfDisallowed(row: FeishuMessageRecord): Promise<boolean> {
     const binding = this.bindingFor(row);
     if (!binding || isAllowed(this.deps.db, binding, row.senderOpenId)) return false;
-    if (row.status === 'submitted' && !(await this.withdrawUnstarted(row))) return false;
+    // `received` with an engine: a submission failed, but may have been written all the same.
+    if (row.engine !== '' && !(await this.withdrawUnstarted(row))) return false;
     return updateFeishuMessage(this.deps.db, row, { status: row.status, gen: row.gen }, { status: 'dropped' });
   }
 
@@ -525,7 +526,8 @@ export class FeishuService {
     } finally {
       this.submitting.delete(key);
     }
-    if (handedOver) await this.dropIfDisallowed(row);
+    // Not a failed submission, which would be repeated: the delivery lane looks again.
+    if (handedOver) await this.dropIfDisallowed(row).catch((error) => log.warn('feishu could not withdraw a message', errorMessage(error)));
   }
 
   // ---------------------------------------------------------------- system withdrawal (the receipt ports)

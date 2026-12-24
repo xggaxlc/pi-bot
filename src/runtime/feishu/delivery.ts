@@ -5,7 +5,6 @@ import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
 import type { FeishuGroupLost } from './binding.js';
 import type { FeishuHookContext } from './hooks.js';
-import type { FeishuLimits } from './limits.js';
 import { rememberSent } from './quote.js';
 import { feishuUuid, renderFeishuReply } from './reply.js';
 import { within } from './retry.js';
@@ -14,7 +13,6 @@ import { FeishuSendRejected, type FeishuTransport } from './transport.js';
 const log = createLogger('feishu');
 
 export interface FeishuDeliveryDeps extends FeishuHookContext {
-  limits: FeishuLimits;
   onGroupLost: (botId: string, chatId: string, reason: FeishuGroupLost) => void;
 }
 

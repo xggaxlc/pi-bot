@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { FeishuBindingRecord, FeishuMessageRecord } from '../../db/feishu.js';
 import type { DomainStore } from '../../domain/store.js';
+import type { FeishuLimits } from './limits.js';
 import type { FeishuTransport } from './transport.js';
 
 /**
@@ -10,6 +11,8 @@ import type { FeishuTransport } from './transport.js';
 export interface FeishuHookContext {
   readonly db: DatabaseSync;
   readonly store: Pick<DomainStore, 'getBot'>;
+  /** Read at the time of use: tests change them. */
+  readonly limits: FeishuLimits;
   now(): number;
   /** `undefined` while no adapter is attached yet, e.g. right after a start. */
   transport(): FeishuTransport | undefined;
