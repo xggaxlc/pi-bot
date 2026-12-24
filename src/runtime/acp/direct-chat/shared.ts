@@ -146,7 +146,10 @@ export function resolveTurnAcpModelAndThinking(params: {
       ? threadDoc.thinkingLevel.trim()
       : undefined;
   const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;
-  const acpModelName = pinnedAcpModelName({ acpAgentId: agentId, acpModel, acpModelPin: bot.acpModelPin });
+  // 会话单独指定的模型不归 Bot 的绑定管：id 恰好相同时，指的也是当前列表里的那个模型。
+  const acpModelName = threadModelId
+    ? undefined
+    : pinnedAcpModelName({ acpAgentId: agentId, acpModel, acpModelPin: bot.acpModelPin });
   const targetModelId = acpModel && matchAcpModel(acpStatus?.models ?? [], acpModel, acpModelName)?.id;
   const targetModelMeta = targetModelId ? acpStatus?.models?.find((m) => m.id === targetModelId) : undefined;
   const noThinkingSupported =

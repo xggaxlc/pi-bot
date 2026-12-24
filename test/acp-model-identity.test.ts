@@ -108,8 +108,8 @@ test('真实协议往返：上游列表在会话之间切换时始终用所选�
 });
 
 test('分身会话：思考等级是否支持，看按名字找回的那个模型', () => {
-  const resolved = resolveTurnAcpModelAndThinking({
-    sessionKind: 'subagent',
+  const params = {
+    sessionKind: 'subagent' as const,
     agentId: 'cc',
     bot: { acpModel: 'opus', acpModelPin: { agentId: 'cc', id: 'opus', name: 'Opus 5.6' }, acpThinkingLevel: 'high' },
     acpStatus: {
@@ -118,9 +118,20 @@ test('分身会话：思考等级是否支持，看按名字找回的那个模�
         { id: 'claude-opus-5-6', name: 'Opus 5.6', thinkingLevels: [{ id: 'high' }] },
       ],
     },
-  });
+  };
+  const resolved = resolveTurnAcpModelAndThinking(params);
+  assert.equal(resolved.acpModelName, 'Opus 5.6');
   assert.equal(resolved.noThinkingSupported, false);
   assert.equal(resolved.acpThinkingLevel, 'high');
+
+  // 分身明确指定了 id 相同的 Opus 5.5：不能套用 Bot 绑定的名字换成 5.6。
+  const explicit = resolveTurnAcpModelAndThinking({
+    ...params,
+    threadDoc: { model: { provider: 'acp:cc', modelId: 'opus' } },
+  });
+  assert.equal(explicit.acpModel, 'opus');
+  assert.equal(explicit.acpModelName, undefined);
+  assert.equal(explicit.noThinkingSupported, true);
 });
 
 test('回落判断以切换后的列表为准：id 被规范成别名不误报，别名改指别的模型不漏报', () => {
@@ -134,6 +145,9 @@ test('回落判断以切换后的列表为准：id 被规范成别名不误报�
   const aliasNoName = pick(LIST_B, 'claude-opus-5-6');
   aliasNoName.entry.models = LIST_A;
   assert.equal(aliasNoName.selection.fallbackFrom('opus'), undefined);
+  const renamed = pick(LIST_A, 'opus');
+  renamed.entry.models = LIST_B;
+  assert.equal(renamed.selection.fallbackFrom('opus'), undefined, '只按 id 选时，id 用上了就不算回落');
   const drifted = pick(LIST_A, 'opus', 'Opus 5.6');
   drifted.entry.models = LIST_B;
   assert.deepEqual(drifted.selection.fallbackFrom('opus'), { requested: 'Opus 5.6', actual: 'Opus 5.5' });

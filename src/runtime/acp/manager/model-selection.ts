@@ -35,6 +35,7 @@ export function selectSessionModel(
   return {
     targetModel,
     fallbackFrom: (appliedModel) => {
+      if (!requestedName && appliedModel && appliedModel === match?.id) return undefined;
       const nameIn = (models: SessionModels['models'], id: string | undefined) => models.find((option) => option.id === id)?.name;
       // 切换模型后智能体可能换一份列表，也可能把完整 id 规范成同名别名：以切换后的列表为准，按名字比。
       const actual = nameIn(entry.models, appliedModel) ?? nameIn(before, appliedModel) ?? appliedModel;
