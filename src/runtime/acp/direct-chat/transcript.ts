@@ -36,6 +36,8 @@ export class AcpTurnTranscript {
   private flushedText = '';
   private lastFlushedText = '';
   private producedOutput = false;
+  /** Last settled non-plan tool outcome: a failed final tool without any reply must not look completed. */
+  private lastFailedTool: { title: string; output: string } | undefined;
 
   readonly projectorHooks: AcpStreamProjectorHooks;
 
@@ -166,6 +168,11 @@ export class AcpTurnTranscript {
     // Only mark still-running tools as errors on cancel/error paths; on normal success some agents omit completed.
     const isError = tool.isError === true || (markIncomplete && tool.status === 'running');
     const taskId = !isError ? this.resolveDispatchTaskId?.(tool) : undefined;
+    if (tool.toolName !== 'acp_plan') {
+      this.lastFailedTool = isError
+        ? { title: tool.title || tool.toolName || '外部步骤', output: tool.output ?? '' }
+        : undefined;
+    }
     this.enqueueWrite({
       kind: 'app.acp-tool',
       data: {
@@ -205,6 +212,18 @@ export class AcpTurnTranscript {
     const summary = this.run.routineCompletion?.summary;
     const hasPartialText = this.run.partial.trim().length > 0;
     const hasPartialThinking = this.run.partialThinking.trim().length > 0;
+    if (
+      this.lastFailedTool &&
+      !summary?.trim() &&
+      !result.text?.trim() &&
+      !hasPartialText &&
+      this.flushedTextCount === 0
+    ) {
+      const { title, output } = this.lastFailedTool;
+      return this.finalizeError(
+        `智能体在「${title}」失败后直接结束，没有给出结果：${output.slice(0, 200)}`,
+      );
+    }
     const accumulatedText = this.fullText();
     let entryText: string;
     let entryThinking: string;
