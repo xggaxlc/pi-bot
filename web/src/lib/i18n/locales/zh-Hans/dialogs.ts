@@ -111,6 +111,7 @@ export const zhHansDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.editBot.nameRequired': '名称不能为空',
   'dialogs.editBot.concurrencyInvalid': '并发任务上限必须是 1 到 16 之间的整数，或留空跟随全局',
   'dialogs.editBot.saveFailed': '保存失败',
+  'dialogs.botEditor.settingsLoadFailed': '读取 Bot 设置失败：未改动的并发与展示设置会保持原样，只保存你改动的项。',
   'dialogs.editBot.securityPreset.open': '开放 - 免审批',
   'dialogs.editBot.securityPreset.standard': '标准',
   'dialogs.editBot.securityPreset.strict': '严格',
