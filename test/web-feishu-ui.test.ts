@@ -1158,3 +1158,635 @@ test('clicking Connect Feishu moves focus to registering heading', async () => {
     },
   );
 });
+
+
+test('Item 1: register poll 400/404/expired/error checks state first and never treats load error as unbound', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let startCount = 0;
+  let statusQueue: Response[] = [];
+  let stateHandler: () => Response = () => jsonRes({ binding: null });
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-r1/feishu' && call.method === 'GET') return stateHandler();
+      if (call.url === '/api/bots/bot-r1/feishu/register' && call.method === 'POST') {
+        startCount += 1;
+        return jsonRes({
+          sessionId: `sid-r1-${startCount}`,
+          url: `https://open.feishu.cn/r1/${startCount}`,
+          expiresAt: sched.now() + 60_000,
+        });
+      }
+      if (call.url.startsWith('/api/bots/bot-r1/feishu/register/') && call.method === 'GET') {
+        return statusQueue.shift() ?? jsonRes({ status: 'pending' });
+      }
+      return jsonRes({ ok: true });
+    },
+    async () => {
+      const controller = makeController(sched, { registerPollMs: 2000 });
+      controller.sync({ botId: 'bot-r1', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 1a. 404 after server restart when binding was already written -> enters binding, NOT expired.
+      statusQueue = [jsonRes({ error: 'missing' }, 404)];
+      stateHandler = () => jsonRes({
+        binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] },
+      });
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'binding', '404 with existing binding must enter binding');
+      assert.equal(controller.getSnapshot().binding?.status, 'waiting_group');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+
+      // 1b. 400 when binding already exists -> enters binding.
+      stateHandler = () => jsonRes({ binding: null });
+      await controller.loadState();
+      statusQueue = [jsonRes({ error: 'bad' }, 400)];
+      stateHandler = () => jsonRes({
+        binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '研发群', connection: 'connected', candidates: [] },
+      });
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'binding', '400 with existing binding must enter binding');
+      assert.equal(controller.getSnapshot().binding?.status, 'active');
+
+      // 1c. server status=expired when binding already exists -> enters binding.
+      stateHandler = () => jsonRes({ binding: null });
+      await controller.loadState();
+      statusQueue = [jsonRes({ status: 'expired' })];
+      stateHandler = () => jsonRes({
+        binding: { status: 'waiting_group', ownerKnown: false, connection: 'connected', candidates: [] },
+      });
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'binding', 'expired with existing binding must enter binding');
+
+      // 1d. server status=error when binding is truly null -> register_failed(error).
+      stateHandler = () => jsonRes({ binding: null });
+      await controller.loadState();
+      statusQueue = [jsonRes({ status: 'error' })];
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'register_failed');
+      assert.equal(controller.getSnapshot().registerOutcome, 'error');
+
+      // 1e. 404 followed by network failure on state read -> load_error (NOT register_failed / unbound).
+      await controller.loadState();
+      statusQueue = [jsonRes({ error: 'gone' }, 404)];
+      stateHandler = () => { throw new Error('network down'); };
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'load_error', 'network drop after 404 must not pretend unbound/expired');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+
+      // 1f. server status=expired followed by 502 on state read -> load_error.
+      stateHandler = () => jsonRes({ binding: null });
+      await controller.loadState();
+      statusQueue = [jsonRes({ status: 'expired' })];
+      stateHandler = () => jsonRes({ error: 'bad gateway' }, 502);
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'load_error', '502 after expired must not pretend unbound/expired');
+      assert.equal(controller.getSnapshot().registerOutcome, null);
+
+      controller.dispose();
+    },
+  );
+});
+
+test('Item 2: polling only clears pollError; action error persists across polls including unbind confirm dialog', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let unbindStatus = 500;
+  let stateShouldFail = false;
+  const waitingState: FeishuState = {
+    binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] },
+  };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-r2/feishu' && call.method === 'GET') {
+        if (stateShouldFail) return jsonRes({ error: 'temp' }, 503);
+        return jsonRes(waitingState);
+      }
+      if (call.url === '/api/bots/bot-r2/feishu' && call.method === 'DELETE') {
+        return jsonRes({ error: 'internal unbind trace' }, unbindStatus);
+      }
+      if (call.url === '/api/bots/bot-r2/feishu/register' && call.method === 'POST') {
+        return jsonRes({ sessionId: 'sid-r2', url: 'https://open.feishu.cn/r2', expiresAt: sched.now() + 60_000 });
+      }
+      if (call.url === '/api/bots/bot-r2/feishu/register/sid-r2' && call.method === 'GET') {
+        return jsonRes({ status: 'pending' });
+      }
+      return jsonRes({ ok: true });
+    },
+    async () => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        const controller = makeController(sched, { waitingPollMs: 2000, registerPollMs: 2000 });
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-r2', controller }));
+        });
+        try {
+          await flushUi();
+          // Open unbind confirm dialog and fail once.
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '解绑')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
+          });
+          await flushUi();
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '确认解绑')[0].props.onClick();
+          });
+          await flushUi();
+          assert.ok(nodeText(tree.toJSON()).includes('操作失败，请稍后重试。'));
+
+          // Poll fails (sets pollError), then recovers -> pollError clears, action error MUST remain!
+          stateShouldFail = true;
+          await renderer.act(async () => { await sched.advanceBy(2000); });
+          assert.equal(controller.getSnapshot().pollError, '自动刷新失败，请稍后重试。');
+          stateShouldFail = false;
+          await renderer.act(async () => { await sched.advanceBy(2000); });
+          assert.equal(controller.getSnapshot().pollError, '', 'pollError should clear on successful poll');
+          assert.equal(controller.getSnapshot().error, '操作失败，请稍后重试。', 'action error must survive successful poll');
+          assert.ok(nodeText(tree.toJSON()).includes('操作失败，请稍后重试。'), 'unbind dialog must keep showing error');
+
+          // Retrying unbind clears error on success.
+          unbindStatus = 200;
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '确认解绑')[0].props.onClick();
+          });
+          await flushUi();
+          assert.equal(controller.getSnapshot().phase, 'unbound');
+          assert.equal(controller.getSnapshot().error, '');
+
+          // Registering pending poll also must not clear error field.
+          await renderer.act(async () => { await controller.startRegister(); });
+          controller.patch({ error: '操作失败，请稍后重试。', pollError: '自动刷新失败，请稍后重试。' });
+          await renderer.act(async () => { await sched.advanceBy(2000); });
+          assert.equal(controller.getSnapshot().pollError, '', 'pending poll clears pollError');
+          assert.equal(controller.getSnapshot().error, '操作失败，请稍后重试。', 'pending poll must not clear error');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+          controller.dispose();
+        }
+      });
+    },
+  );
+});
+
+test('Item 3: retryPoll on active+connected binding calls loadState(true) and sends GET request', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  let failGet = false;
+  const activeState: FeishuState = {
+    binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] },
+  };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-r3/feishu' && call.method === 'GET') {
+        if (failGet) return jsonRes({ error: 'down' }, 500);
+        return jsonRes(activeState);
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const controller = makeController(sched, { waitingPollMs: 2000 });
+      controller.sync({ botId: 'bot-r3', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().binding?.connection, 'connected');
+
+      // Tab away and back while GET fails -> silent load fails with pollStopped=true.
+      failGet = true;
+      controller.sync({ botId: 'bot-r3', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-r3', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().pollStopped, true);
+      assert.equal(controller.getSnapshot().pollError, '自动刷新失败，请稍后重试。');
+
+      // Retry while still failing -> must actually issue GET and keep error.
+      const getsBeforeRetry = calls.filter((c) => c.method === 'GET').length;
+      controller.retryPoll();
+      await sched.flushMicrotasks();
+      assert.equal(calls.filter((c) => c.method === 'GET').length, getsBeforeRetry + 1, 'retryPoll must send GET for active+connected');
+      assert.equal(controller.getSnapshot().pollStopped, true);
+      assert.equal(controller.getSnapshot().pollError, '自动刷新失败，请稍后重试。');
+
+      // Retry after recovery -> sends GET and clears error.
+      failGet = false;
+      controller.retryPoll();
+      await sched.flushMicrotasks();
+      assert.equal(calls.filter((c) => c.method === 'GET').length, getsBeforeRetry + 2);
+      assert.equal(controller.getSnapshot().pollStopped, false);
+      assert.equal(controller.getSnapshot().pollError, '');
+      controller.dispose();
+    },
+  );
+});
+
+test('Item 4: startRegister, applyState, and unbind success abort in-flight tab-switch loadState', async () => {
+  const sched = createFakeScheduler(100_000);
+  const startDef = deferred<Response>();
+  const confirmDef = deferred<Response>();
+  const unbindDef = deferred<Response>();
+  const lateLoads: Array<{ def: ReturnType<typeof deferred<Response>>; signal?: AbortSignal | null }> = [];
+  let getMode: 'initial' | 'defer' = 'initial';
+
+  await withMockFetch(
+    (call, init) => {
+      if (call.url === '/api/bots/bot-r4/feishu' && call.method === 'GET') {
+        if (getMode === 'initial') return jsonRes({ binding: null });
+        const def = deferred<Response>();
+        lateLoads.push({ def, signal: init?.signal });
+        return def.promise;
+      }
+      if (call.url === '/api/bots/bot-r4/feishu/register' && call.method === 'POST') return startDef.promise;
+      if (call.url === '/api/bots/bot-r4/feishu/candidates/m1/confirm' && call.method === 'POST') return confirmDef.promise;
+      if (call.url === '/api/bots/bot-r4/feishu' && call.method === 'DELETE') return unbindDef.promise;
+      return jsonRes({ status: 'pending' });
+    },
+    async () => {
+      const controller = makeController(sched, { registerPollMs: 2000, waitingPollMs: 2000 });
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 4a. startRegister resolves while tab-switch loadState is in flight.
+      getMode = 'defer';
+      const startPromise = controller.startRegister();
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: true });
+      const loadAfterStart = lateLoads[0];
+      assert.ok(loadAfterStart);
+
+      startDef.resolve(jsonRes({ sessionId: 'sid-r4', url: 'https://open.feishu.cn/r4', expiresAt: sched.now() + 60_000 }));
+      await startPromise;
+      assert.equal(loadAfterStart.signal?.aborted, true, 'startRegister session must abort loadAbort');
+      loadAfterStart.def.resolve(jsonRes({ binding: null }));
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'registering', 'late loadState must not wipe QR session');
+
+      // 4b. applyState (confirmCandidate) resolves while tab-switch loadState is in flight.
+      getMode = 'initial';
+      const waitingState: FeishuState = {
+        binding: {
+          status: 'waiting_group',
+          ownerKnown: true,
+          connection: 'connected',
+          candidates: [{ messageId: 'm1', senderName: '杜伟', senderIdTail: '1234', chatName: '群', preview: 'hi', createdAt: sched.now() }],
+        },
+      };
+      // Seed waiting_group state directly via mock response.
+      controller.patch({ phase: 'binding', binding: waitingState.binding, registerSession: null, remainingMs: 0 });
+      getMode = 'defer';
+      const confirmPromise = controller.confirmCandidate('m1');
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: true });
+      const loadAfterConfirm = lateLoads[1];
+      assert.ok(loadAfterConfirm);
+
+      confirmDef.resolve(jsonRes({
+        binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] },
+      }));
+      await confirmPromise;
+      assert.equal(loadAfterConfirm.signal?.aborted, true, 'applyState must abort loadAbort');
+      loadAfterConfirm.def.resolve(jsonRes(waitingState));
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().binding?.status, 'active', 'late loadState must not revert active binding');
+
+      // 4c. unbind resolves while tab-switch loadState is in flight.
+      const unbindPromise = controller.unbind();
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: false });
+      controller.sync({ botId: 'bot-r4', modalOpen: true, tabActive: true });
+      const loadAfterUnbind = lateLoads[2];
+      assert.ok(loadAfterUnbind);
+
+      unbindDef.resolve(jsonRes({ ok: true }));
+      await unbindPromise;
+      assert.equal(loadAfterUnbind.signal?.aborted, true, 'unbind success must abort loadAbort');
+      loadAfterUnbind.def.resolve(jsonRes({
+        binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] },
+      }));
+      await sched.flushMicrotasks();
+      assert.equal(controller.getSnapshot().phase, 'unbound', 'late loadState must not restore bound state after unbind');
+      assert.equal(controller.getSnapshot().binding, null);
+      controller.dispose();
+    },
+  );
+});
+
+test('Item 5: register poll stops with retry on 403 and checks state after expiry grace deadline while pending', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(100_000);
+  const doc = createFakeVisibilityDoc('visible');
+  let startCount = 0;
+  let statusQueue: Response[] = [];
+  let stateBody: FeishuState = { binding: null };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-r5/feishu' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/bots/bot-r5/feishu/register' && call.method === 'POST') {
+        startCount += 1;
+        return jsonRes({
+          sessionId: `sid-r5-${startCount}`,
+          url: `https://open.feishu.cn/r5/${startCount}`,
+          expiresAt: sched.now() + 10_000,
+        });
+      }
+      if (call.url.startsWith('/api/bots/bot-r5/feishu/register/') && call.method === 'GET') {
+        return statusQueue.shift() ?? jsonRes({ status: 'pending' });
+      }
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      const controller = makeController(sched, {
+        doc,
+        registerPollMs: 2000,
+        tickMs: 1000,
+        registerExpiryGraceMs: 20_000,
+      });
+      controller.sync({ botId: 'bot-r5', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+
+      // 5a. 403 stops polling, keeps Retry button, does not auto-resume on visibility return.
+      statusQueue = [jsonRes({ error: 'forbidden' }, 403), jsonRes({ status: 'success' })];
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'registering');
+      assert.equal(controller.getSnapshot().pollStopped, true);
+      assert.equal(sched.pendingCount(), 0, '403 must stop polling and countdown');
+      const html403 = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-r5', controller }));
+      assert.ok(html403.includes('重试'), '403 must expose Retry button');
+
+      const regCallsAt403 = calls.filter((c) => c.url.includes('/register/sid-r5-1')).length;
+      doc.setState('hidden');
+      doc.setState('visible');
+      await sched.advanceBy(0);
+      assert.equal(calls.filter((c) => c.url.includes('/register/sid-r5-1')).length, regCallsAt403, 'must not auto-poll after 403 stop');
+
+      stateBody = { binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] } };
+      controller.retryPoll();
+      await sched.advanceBy(0);
+      assert.equal(controller.getSnapshot().phase, 'binding', 'retryPoll after 403 recovers');
+
+      // 5b. Stuck pending past expiresAt + grace -> stops and reads state (binding found).
+      stateBody = { binding: null };
+      await controller.loadState();
+      statusQueue = [];
+      await controller.startRegister();
+      await sched.advanceBy(10_000);
+      assert.equal(controller.getSnapshot().phase, 'registering', 'still registering at expiresAt while pending');
+      assert.equal(controller.getSnapshot().remainingMs, 0);
+
+      stateBody = { binding: { status: 'active', ownerKnown: true, ownerName: '杜伟', chatName: '群', connection: 'connected', candidates: [] } };
+      await sched.advanceBy(22_000);
+      assert.equal(controller.getSnapshot().phase, 'binding', 'grace deadline must check state and enter binding if bound');
+      assert.equal(sched.pendingCount(), 0);
+
+      // 5c. Stuck pending past grace when binding is null -> register_failed(expired).
+      stateBody = { binding: null };
+      await controller.loadState();
+      statusQueue = [];
+      await controller.startRegister();
+      await sched.advanceBy(32_000);
+      assert.equal(controller.getSnapshot().phase, 'register_failed', 'grace deadline with no binding expires');
+      assert.equal(controller.getSnapshot().registerOutcome, 'expired');
+      assert.equal(sched.pendingCount(), 0);
+      controller.dispose();
+    },
+  );
+});
+
+test('Item 6 & isDirty: clean load is not dirty; detail failure before delayed settings keeps error without false dirty hint', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const bot = {
+    id: 'bot-dirty',
+    name: 'CleanBot',
+    title: '',
+    avatar: { icon: 'robot', color: 'emerald', shape: 'squircle' },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  let failDetail = false;
+  let settingsDef: ReturnType<typeof deferred<Response>> | null = null;
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-dirty') {
+        if (failDetail) return jsonRes({ error: 'detail read boom' }, 500);
+        return jsonRes({ ...bot, soul: 'hello', memory: { text: '', used: 0, limit: 4000 } });
+      }
+      if (call.url === '/api/bots/bot-dirty/settings') {
+        if (settingsDef) return settingsDef.promise;
+        return jsonRes({ schema: [], defaults: {}, overrides: {} });
+      }
+      if (call.url === '/api/security') return jsonRes({ policy: { preset: 'standard' } });
+      if (call.url === '/api/settings') return jsonRes({ values: {} });
+      if (call.url === '/api/plugins') return jsonRes({});
+      if (call.url === '/api/skills/bot-dirty') return jsonRes({ counts: { private: 0, shared: 0, indexVisible: 0 }, roots: { private: '/tmp/skills', shared: '/tmp/shared' }, private: [], shared: [] });
+      if (call.url === '/api/bots/bot-dirty/feishu') return jsonRes({ binding: null });
+      return jsonRes({ ok: true });
+    },
+    async () => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+
+        // 6a. Normal load with no edits -> isDirty MUST be false (catches always-true isDirty).
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(h(EditBotModal, { open: true, onOpenChange: () => {}, bot, onSaved: async () => {} }));
+        });
+        try {
+          await flushUi();
+          await renderer.act(async () => {
+            tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-feishu').props.onClick();
+          });
+          await flushUi();
+          assert.equal(nodeText(tree.toJSON()).includes('其他页签有未保存的修改。'), false, 'untouched form must not report dirty');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+        }
+
+        // 6b. Detail rejects first, settings resolves later with non-default overrides -> error shown, NOT dirty!
+        failDetail = true;
+        settingsDef = deferred<Response>();
+        await renderer.act(async () => {
+          tree = renderer.create(h(EditBotModal, { open: true, onOpenChange: () => {}, bot, onSaved: async () => {} }));
+        });
+        try {
+          await flushUi();
+          settingsDef.resolve(jsonRes({
+            schema: [],
+            defaults: {},
+            overrides: { 'runtime.concurrency': 4, 'ui.showThinking': false, 'ui.showTools': true },
+          }));
+          await flushUi();
+          assert.ok(nodeText(tree.toJSON()).includes('detail read boom'), 'detail error must be preserved');
+
+          await renderer.act(async () => {
+            tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-feishu').props.onClick();
+          });
+          await flushUi();
+          assert.equal(nodeText(tree.toJSON()).includes('其他页签有未保存的修改。'), false, 'delayed settings after detail error must not trigger false isDirty');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+        }
+      });
+    },
+  );
+});
+
+test('Item 7: countdown reaching zero displays Confirming copy instead of 00:00 across locales', async () => {
+  const sched = createFakeScheduler(100_000);
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-r7/feishu') return jsonRes({ binding: null });
+      if (call.url === '/api/bots/bot-r7/feishu/register') {
+        return jsonRes({ sessionId: 'sid-r7', url: 'https://open.feishu.cn/r7', expiresAt: sched.now() + 2000 });
+      }
+      return jsonRes({ status: 'pending' });
+    },
+    async () => {
+      const controller = makeController(sched, { registerPollMs: 5000, tickMs: 1000 });
+      controller.sync({ botId: 'bot-r7', modalOpen: true, tabActive: true });
+      await sched.flushMicrotasks();
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().remainingMs, 0);
+
+      for (const [locale, expected] of [
+        ['zh-Hans', '正在确认…'],
+        ['zh-Hant', '正在確認…'],
+        ['en', 'Confirming…'],
+      ] as const) {
+        i18n.setLocalePreference(locale);
+        const html = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-r7', controller }));
+        assert.ok(html.includes(expected), `missing ${expected} for ${locale}`);
+        assert.equal(html.includes('00:00'), false, `must not stick on 00:00 for ${locale}`);
+      }
+
+      i18n.setLocalePreference('zh-Hans');
+      controller.dispose();
+    },
+  );
+});
+
+test('Item 9 & confirm assertions: suspended highlights Change group; rebind owner copy/payload; active unbind requires confirm', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const sched = createFakeScheduler(1_700_000_000_000);
+  const activeBase: FeishuBindingView = {
+    status: 'active',
+    ownerKnown: true,
+    ownerName: '杜伟',
+    chatName: '测试群',
+    connection: 'connected',
+    candidates: [],
+  };
+  let state: FeishuState = {
+    binding: { ...activeBase, status: 'suspended', connection: 'disconnected', lastError: '机器人已被移出群聊' },
+  };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-r9/feishu' && call.method === 'GET') return jsonRes(state);
+      if (call.url === '/api/bots/bot-r9/feishu/rebind' && call.method === 'POST') {
+        const body = call.body as { changeOwner: boolean };
+        return jsonRes({ binding: { status: 'waiting_group', ownerKnown: !body.changeOwner, connection: 'connected', candidates: [] } });
+      }
+      if (call.url === '/api/bots/bot-r9/feishu' && call.method === 'DELETE') return jsonRes({ ok: true });
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        const controller = makeController(sched);
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-r9', controller }));
+        });
+        try {
+          await flushUi();
+
+          // Suspended (removed from group): Change group is primary, Enable here is demoted.
+          const isPrimaryBtn = (btn: any) => String(btn.props.className ?? '').includes('var(--accent-brand-fill');
+          const rebindButtons = findButtonsByText(tree.root, '换群');
+          const enableButtons = findButtonsByText(tree.root, '在这里启用');
+          assert.equal(rebindButtons.length, 1, 'Change group button must appear exactly once');
+          assert.equal(isPrimaryBtn(rebindButtons[0]), true, 'suspended Change group must be primary');
+          assert.equal(enableButtons.length, 1);
+          assert.equal(isPrimaryBtn(enableButtons[0]), false, 'suspended Enable here must not be primary');
+
+          // blocked_other_instance keeps Enable here as primary and Change group as outline.
+          state = { binding: { ...activeBase, status: 'active', connection: 'blocked_other_instance', lastError: '已在另一处运行' } };
+          await renderer.act(async () => { await controller.loadState(); });
+          await flushUi();
+          assert.equal(isPrimaryBtn(findButtonsByText(tree.root, '在这里启用')[0]), true, 'blocked Enable here must be primary');
+          assert.equal(isPrimaryBtn(findButtonsByText(tree.root, '换群')[0]), false, 'blocked Change group must not be primary');
+
+          // Rebind group sends changeOwner: false.
+          state = { binding: activeBase };
+          await renderer.act(async () => { await controller.loadState(); });
+          await flushUi();
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '换群')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
+          });
+          await flushUi();
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '确认换群')[0].props.onClick();
+          });
+          await flushUi();
+          const rebindCalls = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/bots/bot-r9/feishu/rebind');
+          assert.deepEqual(rebindCalls()[0]?.body, { changeOwner: false }, 'rebind group must send changeOwner: false');
+
+          // Rebind owner mentions 开启新话题 and sends changeOwner: true.
+          state = { binding: activeBase };
+          await renderer.act(async () => { await controller.loadState(); });
+          await flushUi();
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '换主人')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
+          });
+          await flushUi();
+          assert.ok(nodeText(tree.toJSON()).includes('开启新话题'), 'rebind owner dialog must mention 开启新话题');
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '确认换主人')[0].props.onClick();
+          });
+          await flushUi();
+          assert.deepEqual(rebindCalls()[1]?.body, { changeOwner: true }, 'rebind owner must send changeOwner: true');
+
+          // Active unbind requires confirmation before DELETE.
+          state = { binding: activeBase };
+          await renderer.act(async () => { await controller.loadState(); });
+          await flushUi();
+          const deletes = () => calls.filter((c) => c.method === 'DELETE' && c.url === '/api/bots/bot-r9/feishu');
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '解绑')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
+          });
+          await flushUi();
+          assert.equal(deletes().length, 0, 'clicking Unbind must not DELETE before confirmation');
+          assert.ok(nodeText(tree.toJSON()).includes('确认解绑飞书'));
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '取消')[0].props.onClick();
+          });
+          await flushUi();
+          assert.equal(deletes().length, 0, 'cancelling Unbind must not DELETE');
+
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '解绑')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
+          });
+          await flushUi();
+          assert.equal(deletes().length, 0);
+          await renderer.act(async () => {
+            findButtonsByText(tree.root, '确认解绑')[0].props.onClick();
+          });
+          await flushUi();
+          assert.equal(deletes().length, 1, 'confirming Unbind must send DELETE');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+          controller.dispose();
+        }
+      });
+    },
+  );
+});

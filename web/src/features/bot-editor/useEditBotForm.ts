@@ -349,16 +349,18 @@ export function useEditBotForm({
         if (!cancelled) setGlobalCodemodeEnabled(false);
       });
 
-    Promise.all([loadDetail, loadBotSettings])
-      .catch((err: Error) => {
-        if (!cancelled) setError(err.message || t('settings.data.readFailed'));
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setInitialDraftJson(serializeEditBotDraft(baseline));
-          setLoading(false);
-        }
-      });
+    Promise.allSettled([loadDetail, loadBotSettings]).then((results) => {
+      if (cancelled) return;
+      const firstRejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      if (firstRejected) {
+        const err = firstRejected.reason as Error | undefined;
+        setError(err?.message || t('settings.data.readFailed'));
+      }
+      setInitialDraftJson(serializeEditBotDraft(baseline));
+      setLoading(false);
+    });
 
     return () => {
       cancelled = true;

@@ -21,6 +21,7 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.register.openLink': '打开授权链接',
   'feishu.register.invalidUrl': '授权链接格式无效，请重新扫码。',
   'feishu.register.countdown': '剩余有效时间 {time}',
+  'feishu.register.confirming': '正在确认…',
   'feishu.register.cancel': '取消',
   'feishu.register.cancelling': '正在取消…',
   'feishu.register.rescan': '重新扫码',

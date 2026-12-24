@@ -55,6 +55,19 @@ const CONNECTION_BADGES: Record<
   },
 };
 
+function ConnectionBadge({ connection }: { connection: FeishuBindingView['connection'] }) {
+  const { t } = useI18n();
+  const badge = CONNECTION_BADGES[connection];
+  return (
+    <span
+      className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${badge.pill}`}
+    >
+      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${badge.dot}`} />
+      <span>{t(badge.labelKey)}</span>
+    </span>
+  );
+}
+
 function resolveSafeFeishuUrl(raw: string): string {
   const safe = resolveSafeHttpUrl(raw, { allowCredentials: false });
   return safe && /^https:\/\//i.test(safe) ? safe : '';
@@ -161,10 +174,9 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
   };
 
   const binding = snapshot.binding;
-  const isSuspendedOrBlocked =
-    binding !== null &&
-    (binding.status === 'suspended' || binding.connection === 'blocked_other_instance');
-  const connBadge = binding ? CONNECTION_BADGES[binding.connection] : null;
+  const isBlocked = binding !== null && binding.connection === 'blocked_other_instance';
+  const isSuspendedOnly = binding !== null && binding.status === 'suspended' && !isBlocked;
+  const isSuspendedOrBlocked = isBlocked || isSuspendedOnly;
   const safeRegisterUrl = resolveSafeFeishuUrl(snapshot.registerSession?.url ?? '');
 
   const pollErrorRow = snapshot.pollError ? (
@@ -324,8 +336,16 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 {t('feishu.register.invalidUrl')}
               </p>
             )}
-            <p className="text-[11px] font-mono text-[var(--text-muted)]">
-              {t('feishu.register.countdown', { time: formatCountdownMs(snapshot.remainingMs) })}
+            <p
+              className={
+                snapshot.remainingMs > 0
+                  ? 'text-[11px] font-mono text-[var(--text-muted)]'
+                  : 'text-[11px] text-[var(--text-muted)]'
+              }
+            >
+              {snapshot.remainingMs > 0
+                ? t('feishu.register.countdown', { time: formatCountdownMs(snapshot.remainingMs) })
+                : t('feishu.register.confirming')}
             </p>
             {pollErrorRow}
           </div>
@@ -397,7 +417,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button
                   type="button"
-                  variant="primary"
+                  variant={isSuspendedOnly ? 'outline' : 'primary'}
                   size="sm"
                   loading={snapshot.busyAction === 'enable'}
                   disabled={snapshot.busyAction !== null}
@@ -405,6 +425,17 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 >
                   {snapshot.busyAction === 'enable' ? t('feishu.enabling') : t('feishu.enableHere')}
                 </Button>
+                {isSuspendedOnly && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    disabled={snapshot.busyAction !== null}
+                    onClick={(e) => openConfirm('rebind_group', e.currentTarget)}
+                  >
+                    {t('feishu.actions.rebindGroup')}
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -423,14 +454,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                     {t('feishu.waiting.pollingHint')}
                   </p>
                 </div>
-                {connBadge && (
-                  <span
-                    className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${connBadge.pill}`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${connBadge.dot}`} />
-                    <span>{t(connBadge.labelKey)}</span>
-                  </span>
-                )}
+                <ConnectionBadge connection={binding.connection} />
               </div>
 
               {binding.lastError && !isSuspendedOrBlocked && (
@@ -472,14 +496,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 <h3 className="font-medium text-[var(--text-primary)]">
                   {binding.status === 'suspended' ? t('feishu.binding.summary') : t('feishu.active.title')}
                 </h3>
-                {connBadge && (
-                  <span
-                    className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${connBadge.pill}`}
-                  >
-                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${connBadge.dot}`} />
-                    <span>{t(connBadge.labelKey)}</span>
-                  </span>
-                )}
+                <ConnectionBadge connection={binding.connection} />
               </div>
 
               <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-[11px]">
@@ -509,7 +526,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
               {pollErrorRow}
 
               <div className="flex flex-wrap items-center justify-end gap-2">
-                {(binding.status === 'active' || binding.status === 'suspended') && (
+                {(binding.status === 'active' || (binding.status === 'suspended' && isBlocked)) && (
                   <Button
                     type="button"
                     variant="outline"

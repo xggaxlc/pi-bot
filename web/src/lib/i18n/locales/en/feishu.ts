@@ -19,6 +19,7 @@ export const enFeishu = {
   'feishu.register.openLink': 'Open authorization link',
   'feishu.register.invalidUrl': 'Received an invalid authorization URL. Please scan again.',
   'feishu.register.countdown': 'Expires in {time}',
+  'feishu.register.confirming': 'Confirming…',
   'feishu.register.cancel': 'Cancel',
   'feishu.register.cancelling': 'Cancelling…',
   'feishu.register.rescan': 'Scan again',
