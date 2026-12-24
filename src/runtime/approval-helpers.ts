@@ -4,10 +4,18 @@ import { PATHS } from '../config.js';
 import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
-import { expandToolPath, isPathInside, resolveCanonicalPath, resolveCanonicalPathChecked } from '../domain/path-normalize.js';
+import {
+  POSIX_BACKSLASH_ESCAPE,
+  expandToolPath,
+  isPathInside,
+  isVolumeCaseInsensitive,
+  relativePathKey,
+  resolveCanonicalPath,
+  resolveCanonicalPathChecked,
+} from '../domain/path-normalize.js';
 import type { Capability } from '../domain/security.js';
 import {
-  expandShellBraces,
+  expandShellBracesWithStatus,
   extractShellPathCandidates,
   hasGlobMeta,
   matchGlobComponent,
@@ -40,6 +48,40 @@ export function approvalSessionKindOf(thread?: { taskId?: string } | null): Appr
   if (isSubagentSession(thread)) return 'subagent';
   if (isAssignmentSession(thread)) return 'assignment';
   return 'dm';
+}
+
+/**
+ * Shared auto-allow decision for `deferApproval`: returns the audit detail string when a non-`forcePrompt`
+ * call may bypass creating an approval card, or `undefined` when it must fall through to grants/prompting.
+ * Reuses {@link applyBackgroundApprovalPolicy} so `swarm` / `swarm_coordinator` match `evaluateCall`.
+ */
+export function resolveDeferredAutoAllowDetail(input: {
+  forcePrompt?: boolean;
+  effectivePreset: string;
+  rule: 'allow' | 'ask' | 'deny' | undefined;
+  alwaysAllowed: boolean;
+  sessionKind: ApprovalSessionKind;
+  backgroundApproval: BackgroundApprovalPolicy;
+  reason: string;
+}): string | undefined {
+  if (input.forcePrompt) return undefined;
+  if (input.effectivePreset === 'open' && input.rule !== 'ask' && input.rule !== 'deny') {
+    return `全局 open 预设免审放行：${input.reason}`;
+  }
+  if (input.alwaysAllowed && input.rule === 'allow') {
+    return `已记住始终允许免审放行：${input.reason}`;
+  }
+  if (input.rule !== 'deny') {
+    const bg = applyBackgroundApprovalPolicy({
+      decision: { decision: 'ask', capability: '', reason: input.reason },
+      sessionKind: input.sessionKind,
+      backgroundApproval: input.backgroundApproval,
+    });
+    if (bg.autoAllowed) {
+      return `后台会话边界内自动放行（${approvalSessionKindLabel(input.sessionKind)}）：${input.reason}`;
+    }
+  }
+  return undefined;
 }
 
 export function approvalSessionKindLabel(kind: ApprovalSessionKind): string {
@@ -236,7 +278,7 @@ export function formatApprovalResumePrompt(batch: ApprovalRequest[]): string {
 }
 
 /**
- * 「这个路径是不是凭据目录」的硬规则：`<data>/secrets/` 与 `<data>/auth.<token>` 永不可读写。
+ * 「这个路径是不是凭据目录」的硬规则：`<data>/secrets/` 与 `<data>/auth.password` 永不可读写。
  * 判定统一走 `domain/path-normalize.ts`（`realpathSync.native` 展开 8.3 短名 + 大小写归一 + `path.relative`），
  * 所以长名、短名、大写、正斜杠、长路径前缀指向的同一个文件收敛到同一个答案。导出供测试直接验证（审查 T2）。
  */
@@ -322,8 +364,25 @@ function shellCandidateHitsProtectedSecrets(cwd: string, candidate: string): boo
   return false;
 }
 
+function collapseBracesToWildcard(token: string): string {
+  let out = token;
+  for (let i = 0; i < 8; i += 1) {
+    const next = out.replace(/\{[^{}]*\}/g, '*');
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
 function shellSpellings(candidate: string): string[] {
-  const spellings = new Set<string>(expandShellBraces(candidate));
+  const braceResult = expandShellBracesWithStatus(candidate);
+  const spellings = new Set<string>(braceResult.variants);
+  for (const suspicious of braceResult.overflowSuspicious) {
+    spellings.add(suspicious);
+  }
+  if (braceResult.multiGroupOverflow) {
+    spellings.add(collapseBracesToWildcard(candidate));
+  }
   spellings.add(candidate);
   // `~user/rest`：`expandToolPath` 只认 `~` 与 `~/`，于是 `cat ~someone/.pi-bot/secrets/x` 会被解析成
   // `<cwd>/~someone/...` 而漏判 —— 同一个目录换个箭头就绕过去了。保守地再按「当它是当前用户的家目录」判一遍：
@@ -337,11 +396,45 @@ function shellSpellings(candidate: string): string[] {
   // 先拍快照：循环里还会往里加去转义的变体，直接迭代 Set 会连新加的也走一遍。
   const present = Array.from(spellings);
   for (const variant of present) {
-    if (process.platform !== 'win32' && variant.includes('\\')) {
+    if (POSIX_BACKSLASH_ESCAPE && variant.includes('\\')) {
       spellings.add(variant.replace(/\\(.)/gs, '$1'));
     }
   }
   return [...spellings];
+}
+
+/** O(P×R) segment-level glob matcher supporting `**` as 0 or more directory segments. */
+function matchGlobSegments(
+  pattern: readonly string[],
+  relParts: readonly string[],
+  caseInsensitive: boolean,
+  allowDescendant: boolean,
+): boolean {
+  const pLen = pattern.length;
+  const rLen = relParts.length;
+  const dp: boolean[][] = Array.from({ length: pLen + 1 }, () => Array<boolean>(rLen + 1).fill(false));
+  dp[0]![0] = true;
+  for (let p = 0; p < pLen; p += 1) {
+    const pat = pattern[p]!;
+    if (pat === '**') {
+      for (let r = 0; r <= rLen; r += 1) {
+        dp[p + 1]![r] = Boolean(dp[p]![r] || (r > 0 && dp[p + 1]![r - 1]));
+      }
+      continue;
+    }
+    for (let r = 1; r <= rLen; r += 1) {
+      if (dp[p]![r - 1] && matchGlobComponent(pat, relParts[r - 1]!, caseInsensitive)) {
+        dp[p + 1]![r] = true;
+      }
+    }
+  }
+  if (allowDescendant) {
+    for (let p = 1; p <= pLen; p += 1) {
+      if (dp[p]![rLen]) return true;
+    }
+    return false;
+  }
+  return Boolean(dp[pLen]![rLen]);
 }
 
 /**
@@ -349,7 +442,7 @@ function shellSpellings(candidate: string): string[] {
  * `<data>/secrets/x`，所以单靠 `isProtectedSecretsTarget` 判不出来。
  *
  * 做法：取通配符之前那段（一定是个确定目录，`resolveCanonicalPath` 先把软链解掉），再把「从它到凭据路径的相对
- * 路径」逐段与通配符比对。逐段匹配、`*` 不跨 `/`，所以只看“能不能落到这个已知目标上”，不去穷举目录。
+ * 路径」逐段与通配符比对（支持 `**` 零或多段匹配）。
  */
 function globCouldReachProtectedSecrets(cwd: string, token: string): boolean {
   const absolute = expandToolPath(cwd, token);
@@ -359,19 +452,24 @@ function globCouldReachProtectedSecrets(cwd: string, token: string): boolean {
   if (firstGlob < 0) return false;
   const prefix = resolveCanonicalPath(path.resolve(parsed.root, ...parts.slice(0, firstGlob)));
   const pattern = parts.slice(firstGlob);
-  for (const target of [path.resolve(PATHS.secrets), path.resolve(PATHS.data, 'auth.password')]) {
-    const rel = path.relative(prefix, resolveCanonicalPath(target));
+  const compareOpts = { foldCaseOnUnknown: true };
+  const fold = isVolumeCaseInsensitive(prefix, compareOpts);
+  const targets: Array<[string, boolean]> = [
+    [path.resolve(PATHS.secrets), true],
+    [path.resolve(PATHS.data, 'auth.password'), false],
+  ];
+  for (const [target, isDir] of targets) {
+    const rel = relativePathKey(prefix, resolveCanonicalPath(target), compareOpts);
     if (rel === '') return true;
     if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
-    const relParts = rel.split(path.sep);
-    // 通配符必须至少覆盖到「凭据路径的每一段」；后面再多几段就是凭据目录里面的东西，同样是命中。
-    if (pattern.length < relParts.length) continue;
-    if (relParts.every((name, index) => matchGlobComponent(pattern[index]!, name))) return true;
+    const relParts = rel.split(path.sep).filter(Boolean);
+    if (matchGlobSegments(pattern, relParts, fold, isDir)) return true;
   }
   return false;
 }
 
 export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
+  const compareOpts = { foldCaseOnUnknown: true };
   const secretsRoot = path.resolve(PATHS.secrets);
   const resolvedSecrets = resolveCanonicalPath(secretsRoot);
   const authPasswordFile = path.resolve(PATHS.data, 'auth.password');
@@ -379,13 +477,13 @@ export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean 
   const candidates = [rawPath, rawPath.trim()];
   for (const candidate of candidates) {
     const target = expandToolPath(cwd, candidate);
-    if (isPathInside(secretsRoot, target) || isPathInside(authPasswordFile, target)) {
+    if (isPathInside(secretsRoot, target, compareOpts) || isPathInside(authPasswordFile, target, compareOpts)) {
       return true;
     }
     const resolvedTarget = resolveCanonicalPath(target);
     if (
-      isPathInside(resolvedSecrets, resolvedTarget) ||
-      isPathInside(resolvedAuthPassword, resolvedTarget)
+      isPathInside(resolvedSecrets, resolvedTarget, compareOpts) ||
+      isPathInside(resolvedAuthPassword, resolvedTarget, compareOpts)
     ) {
       return true;
     }
@@ -395,7 +493,8 @@ export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean 
     const checkedTarget = resolveCanonicalPathChecked(target);
     if (
       checkedTarget.ok &&
-      (isPathInside(resolvedSecrets, checkedTarget.path) || isPathInside(resolvedAuthPassword, checkedTarget.path))
+      (isPathInside(resolvedSecrets, checkedTarget.path, compareOpts) ||
+        isPathInside(resolvedAuthPassword, checkedTarget.path, compareOpts))
     ) {
       return true;
     }

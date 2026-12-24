@@ -37,7 +37,19 @@ const UNC_INNER_PREFIX = `UNC${BS}`;
  * the codebase. On darwin, {@link isPathInside} / {@link samePath} probe each volume once and cache by `dev` so a
  * case-sensitive APFS/HFS+ volume is never case-folded.
  */
-export const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+export const IS_WINDOWS_PATHS = process.platform === 'win32';
+export const POSIX_BACKSLASH_ESCAPE = !IS_WINDOWS_PATHS;
+export const NORMALIZE_UNICODE_NFC = process.platform === 'darwin';
+export const CASE_INSENSITIVE_FS = IS_WINDOWS_PATHS || process.platform === 'darwin';
+
+export interface PathCompareOptions {
+  /**
+   * When darwin volume probing cannot confirm case-sensitivity (e.g. EACCES, cross-dev, or no ASCII entries),
+   * fold case conservatively for deny/protection checks instead of leaving it unfolded.
+   * Confirmed case-sensitive volumes still return `false` from cache/probe.
+   */
+  foldCaseOnUnknown?: boolean;
+}
 
 const volumeCaseInsensitiveCache = new Map<bigint, boolean>();
 
@@ -111,9 +123,10 @@ function probeDirCaseInsensitive(dir: string, stat: fs.BigIntStats): boolean | u
  * always false; on `darwin` probes the actual volume by `dev` (cached) and returns `false` (do not fold) when
  * case-insensitivity cannot be confirmed — so a case-sensitive APFS volume never conflates `/ws/Data` and `/ws/data`.
  */
-export function isVolumeCaseInsensitive(targetPath: string): boolean {
-  if (process.platform === 'win32') return true;
+export function isVolumeCaseInsensitive(targetPath: string, options: PathCompareOptions = {}): boolean {
+  if (IS_WINDOWS_PATHS) return true;
   if (process.platform !== 'darwin') return false;
+  const unknownDefault = options.foldCaseOnUnknown ?? false;
   let current = path.resolve(stripLongPathPrefix(targetPath));
   let targetDev: bigint | undefined;
   for (let depth = 0; depth < 64; depth += 1) {
@@ -123,10 +136,10 @@ export function isVolumeCaseInsensitive(targetPath: string): boolean {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
       if (code !== 'ENOENT' && code !== 'ENAMETOOLONG' && code !== 'ENOTDIR') {
-        return false;
+        return unknownDefault;
       }
       const parent = path.dirname(current);
-      if (parent === current) return false;
+      if (parent === current) return unknownDefault;
       current = parent;
       continue;
     }
@@ -135,7 +148,7 @@ export function isVolumeCaseInsensitive(targetPath: string): boolean {
       const cached = volumeCaseInsensitiveCache.get(targetDev);
       if (cached !== undefined) return cached;
     } else if (stat.dev !== targetDev) {
-      return false;
+      return unknownDefault;
     }
     if (stat.isDirectory()) {
       const probed = probeDirCaseInsensitive(current, stat);
@@ -145,15 +158,20 @@ export function isVolumeCaseInsensitive(targetPath: string): boolean {
       }
     }
     const parent = path.dirname(current);
-    if (parent === current) return false;
+    if (parent === current) return unknownDefault;
     current = parent;
   }
-  return false;
+  return unknownDefault;
+}
+
+/** Normalize one path or path segment for comparison (Unicode NFC on darwin, optional lowercase folding). */
+export function normalizePathSegmentKey(segment: string, caseInsensitive: boolean): string {
+  const unicode = NORMALIZE_UNICODE_NFC ? segment.normalize('NFC') : segment;
+  return caseInsensitive ? unicode.toLowerCase() : unicode;
 }
 
 function pathKeyWithCase(input: string, caseInsensitive: boolean): string {
-  const stripped = stripLongPathPrefix(input);
-  return caseInsensitive ? stripped.toLowerCase() : stripped;
+  return normalizePathSegmentKey(stripLongPathPrefix(input), caseInsensitive);
 }
 
 /**
@@ -187,16 +205,25 @@ export function stripLongPathPrefix(input: string): string {
  * also what `path.relative` needs to behave deterministically (Node's own `win32.relative` compares case-sensitively).
  */
 export function pathKey(input: string): string {
-  const stripped = stripLongPathPrefix(input);
-  return CASE_INSENSITIVE_FS ? stripped.toLowerCase() : stripped;
+  return pathKeyWithCase(input, CASE_INSENSITIVE_FS);
 }
 
-/** Whether two *already absolute* paths name the same file (case per hosting volume). */
-export function samePath(a: string, b: string): boolean {
+/** Whether two *already absolute* paths name the same file (case per hosting volume, NFC on darwin). */
+export function samePath(a: string, b: string, options: PathCompareOptions = {}): boolean {
   const resolvedA = path.resolve(a);
   const resolvedB = path.resolve(b);
-  const fold = isVolumeCaseInsensitive(resolvedA) && isVolumeCaseInsensitive(resolvedB);
+  const fold = options.foldCaseOnUnknown
+    ? isVolumeCaseInsensitive(resolvedA, options) || isVolumeCaseInsensitive(resolvedB, options)
+    : isVolumeCaseInsensitive(resolvedA) && isVolumeCaseInsensitive(resolvedB);
   return pathKeyWithCase(resolvedA, fold) === pathKeyWithCase(resolvedB, fold);
+}
+
+/** `path.relative` with volume-appropriate case folding and darwin Unicode NFC applied before comparison. */
+export function relativePathKey(root: string, candidate: string, options: PathCompareOptions = {}): string {
+  const resolvedRoot = path.resolve(root);
+  const resolvedCandidate = path.resolve(candidate);
+  const fold = isVolumeCaseInsensitive(resolvedRoot, options);
+  return path.relative(pathKeyWithCase(resolvedRoot, fold), pathKeyWithCase(resolvedCandidate, fold));
 }
 
 /**
@@ -206,11 +233,8 @@ export function samePath(a: string, b: string): boolean {
  * `path.relative` yields `''` for the root, `..`-prefixed (or absolute, on a different drive) for anything outside.
  * `..foo` — a sibling literally named `..foo` — is not an escape, hence the `..${sep}` test instead of `startsWith('..')`.
  */
-export function isPathInside(root: string, candidate: string): boolean {
-  const resolvedRoot = path.resolve(root);
-  const resolvedCandidate = path.resolve(candidate);
-  const fold = isVolumeCaseInsensitive(resolvedRoot);
-  const rel = path.relative(pathKeyWithCase(resolvedRoot, fold), pathKeyWithCase(resolvedCandidate, fold));
+export function isPathInside(root: string, candidate: string, options: PathCompareOptions = {}): boolean {
+  const rel = relativePathKey(root, candidate, options);
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 }
 
@@ -425,7 +449,7 @@ export function resolveCanonicalToolPath(cwd: string, rawPath: string): Canonica
     const rest = normalized.slice(2);
     return rest ? resolveCanonicalPathChecked(`${home.path}${path.sep}${rest}`) : home;
   }
-  if (normalized.startsWith('file://')) {
+  if (/^file:\/\//i.test(normalized)) {
     try {
       return resolveCanonicalPathChecked(fileURLToPath(normalized));
     } catch {
@@ -478,7 +502,7 @@ export function expandToolPath(cwd: string, rawPath: string): string {
     normalized = os.homedir();
   } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
     normalized = path.join(os.homedir(), normalized.slice(2));
-  } else if (normalized.startsWith('file://')) {
+  } else if (/^file:\/\//i.test(normalized)) {
     try {
       normalized = fileURLToPath(normalized);
     } catch {

@@ -27,6 +27,7 @@ import {
   protectedSecretsRefusal,
   remoteApprovalScope,
   resolveApprovalSource,
+  resolveDeferredAutoAllowDetail,
   precheckSkillPromote,
   type Decision,
   type RemoteApprovalScope,
@@ -141,21 +142,18 @@ export function createApprovals(deps: ApprovalsDeps) {
       const backgroundApproval = policy.backgroundApproval ?? 'auto_allow';
       const cap = input.capability as Capability;
 
-      if (!input.forcePrompt) {
-        if (effectivePreset === 'open' && rules[cap] !== 'ask' && rules[cap] !== 'deny') {
-          return { status: 'approved' };
-        }
-        const rememberKey = `${bot.id}:${input.capability}`;
-        if (this.alwaysAllow.has(rememberKey) && rules[cap] === 'allow') {
-          return { status: 'approved' };
-        }
-        if (
-          (sessionKind === 'subagent' || sessionKind === 'assignment') &&
-          backgroundApproval === 'auto_allow' &&
-          rules[cap] !== 'deny'
-        ) {
-          return { status: 'approved' };
-        }
+      const autoAllowDetail = resolveDeferredAutoAllowDetail({
+        forcePrompt: input.forcePrompt,
+        effectivePreset,
+        rule: rules[cap],
+        alwaysAllowed: this.alwaysAllow.has(`${bot.id}:${input.capability}`),
+        sessionKind,
+        backgroundApproval,
+        reason: input.reason,
+      });
+      if (autoAllowDetail) {
+        this.db.audit({ botId: bot.id, conversationId: input.conversationId, taskId: input.taskId, tool: input.tool, capability: input.capability, decision: 'allow', detail: autoAllowDetail });
+        return { status: 'approved' };
       }
 
       const grant = this.db.consumeApprovalGrant({
@@ -485,8 +483,10 @@ export function createApprovals(deps: ApprovalsDeps) {
       // 隔离凭据目录（`${PI_BOT_DATA}/secrets` 与 `auth.password`）对文件工具**和 shell 命令**永远不可访问：
       // 全局 open、后台会话 auto_allow 都不例外，而且是 deny 不是 ask（判定与消息见 `approval-helpers`）。
       // shell 没有 `path` 参数，候选来自命令行扫描 —— 这条以前完全漏了（`bash: cat ~/.pi-bot/secrets/xxx`）。
-      if (remote === undefined) {
-        const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, threadCwd ?? this.store.resolveCwd(bot));
+      let hostCwd: string | undefined;
+      const getHostCwd = () => (hostCwd ??= this.store.resolveCwd(bot));
+      if (remote === undefined || input.tool === 'secret_bash') {
+        const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, input.tool === 'secret_bash' ? getHostCwd() : (threadCwd ?? getHostCwd()));
         if (secretsRefusal) {
           this.db.audit({
             botId: bot.id,
@@ -502,9 +502,9 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
 
       const { rules, dangerousPatterns } = effectiveRules(policy, bot.security);
-      const root = threadCwd ?? this.store.resolveCwd(bot);
+      const root = threadCwd ?? getHostCwd();
 
-      const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns, remote);
+      const { capability, reason } = this.capabilityOf(input.tool, input.args, root, botUploadsDir(bot.id), dangerousPatterns, remote, hostCwd);
       if (!capability) return { decision: 'allow', capability: 'none', reason: '' };
 
       const baseDecision: Decision = {
@@ -565,6 +565,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       uploads: string,
       dangerousPatterns: string[],
       remote?: RemoteApprovalScope,
+      hostRoot?: string,
     ): { capability: Capability | undefined; reason: string } {
       const pathArg = typeof args.path === 'string' ? args.path : undefined;
       const scopeRoot = remote === undefined ? root : remote.cwd ?? '';
@@ -590,9 +591,10 @@ export function createApprovals(deps: ApprovalsDeps) {
 
       if (SHELL_TOOLS.has(tool) || tool === 'remote_bash') {
         const command = typeof args.command === 'string' ? args.command : '';
-        const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : scopeTag;
-        const homeIsWorkspace = remote === undefined && isolatedShellHome(scopeRoot) !== undefined;
-        if (isDangerousCommand(command, dangerousPatterns, { flagOutsideWorkspace: remote === undefined, homeIsWorkspace })) {
+        const isHostShell = remote === undefined || tool === 'secret_bash';
+        const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : tool === 'secret_bash' ? '' : scopeTag;
+        const homeIsWorkspace = isHostShell && isolatedShellHome(tool === 'secret_bash' ? (hostRoot ?? root) : scopeRoot) !== undefined;
+        if (isDangerousCommand(command, dangerousPatterns, { flagOutsideWorkspace: isHostShell, homeIsWorkspace })) {
           return { capability: 'shell.dangerous', reason: `${tag}危险命令：${command.slice(0, 160)}` };
         }
         return { capability: 'shell', reason: `${tag}执行命令：${command.slice(0, 160)}` };
@@ -630,7 +632,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
 
       if ((tool === 'memory' || tool === 'memory_files') && (args.scope ?? 'bot') === 'user') {
-        const action = String(args.action ?? 'view');
+        const action = String(args.action ?? 'view').trim().toLowerCase();
         // `history` 只读账本；`undo` 会改文件，仍按写处理。
         if (action === 'view' || action === 'list' || action === 'read' || action === 'history') return { capability: undefined, reason: '' };
         return { capability: 'memory.write.user', reason: '写入全局 USER.md' };

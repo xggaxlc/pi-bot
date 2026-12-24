@@ -14,7 +14,7 @@ export interface SecretsGuard {
  *
  * The tail is appended, never dropped. Falling back to the nearest existing *ancestor* is right for "where will this
  * be created", but wrong for a protected target: it turns a protected file that usually does not exist (the
- * `auth.<…>` file sitting next to the data directory) into its parent directory, and a protected root that wide hides
+ * `auth.password` file sitting next to the data directory) into its parent directory, and a protected root that wide hides
  * every workspace below it — `list_dir` answered `(empty)` and `grep`/`glob` answered `permission_denied` for the
  * whole production layout, where every Bot workspace lives under the data directory.
  */
@@ -40,7 +40,7 @@ export async function createSecretsGuard(envId: string): Promise<SecretsGuard> {
    * Two protected targets, deliberately with two different comparison rules (both spelled out in `path-normalize.ts`):
    *
    * - the secrets directory is protected *as a tree* — every credential file below it is secret, existing or not;
-   * - the `auth.<…>` file is protected *as a single file* — equality only, in whatever spelling the caller used (8.3
+   * - the `auth.password` file is protected *as a single file* — equality only, in whatever spelling the caller used (8.3
    *   short name, case, forward slashes, extended-length prefix). Containment on that path is what widened the guard
    *   to `PATHS.data`, because the file itself normally does not exist.
    */
