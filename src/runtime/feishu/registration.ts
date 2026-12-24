@@ -99,6 +99,13 @@ export class FeishuRegistrations {
     return { status: session.status, ...(message ? { message } : {}) };
   }
 
+  /** The scan still running for this bot, as `start` returned it, so a reopened page can pick it up. */
+  pending(botId: string): FeishuRegisterStart | undefined {
+    this.sweep();
+    const session = [...this.sessions.values()].find((s) => s.botId === botId && s.phase !== 'done' && s.url !== '');
+    return session ? { sessionId: session.id, url: session.url, expiresAt: session.expiresAt } : undefined;
+  }
+
   /** An explicit cancel. A session that already succeeded stays as it is: the binding is not rolled back. */
   cancel(botId: string, sessionId: string): boolean {
     const session = this.sessions.get(sessionId);

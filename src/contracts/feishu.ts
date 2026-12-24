@@ -16,6 +16,10 @@ export interface FeishuBindingView {
   candidates: FeishuCandidate[];
 }
 /** GET 状态；未接入时 binding 为 null。 */
-export interface FeishuState { binding: FeishuBindingView | null }
+export interface FeishuState {
+  binding: FeishuBindingView | null;
+  /** 进行中的扫码会话；没有或已结束时省略。 */
+  registerSession?: FeishuRegisterStart;
+}
 export interface FeishuRegisterStart { sessionId: string; url: string; expiresAt: number }
 export interface FeishuRegisterStatus { status: 'pending' | 'success' | 'expired' | 'denied' | 'error'; message?: string }

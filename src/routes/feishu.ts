@@ -29,6 +29,13 @@ export function registerFeishu(app: Hono, platform: Platform): void {
   const link = platform.feishuLink;
   const registrations = platform.feishuRegistrations;
 
+  /** While nothing is bound, a scan that is still running is part of the state: a reopened page picks it up. */
+  const stateOf = (botId: string): FeishuState => {
+    const state = link.state(botId);
+    const registerSession = state.binding ? undefined : registrations.pending(botId);
+    return registerSession ? { ...state, registerSession } : state;
+  };
+
   /** The bot id, or the response that refuses it. A bot in the trash does not exist here. */
   const botOf = (c: Context): string | Response => {
     const botId = c.req.param('id') ?? '';
@@ -53,7 +60,7 @@ export function registerFeishu(app: Hono, platform: Platform): void {
     }
   };
 
-  app.get('/api/bots/:id/feishu', (c) => guarded(c, (botId) => c.json<FeishuState>(link.state(botId))));
+  app.get('/api/bots/:id/feishu', (c) => guarded(c, (botId) => c.json<FeishuState>(stateOf(botId))));
 
   app.post('/api/bots/:id/feishu/register', (c) =>
     guarded(c, async (botId) => c.json<FeishuRegisterStart>(await registrations.start(botId))),
@@ -83,7 +90,7 @@ export function registerFeishu(app: Hono, platform: Platform): void {
         log.warn('feishu candidate could not be confirmed', errorMessage(error));
         throw new FeishuRequestError(503, TEXT.notConnected);
       }
-      if (result === 'bound') return c.json<FeishuState>(link.state(botId));
+      if (result === 'bound') return c.json<FeishuState>(stateOf(botId));
       if (result === 'external_group' || result === 'chat_unreadable') throw new FeishuRequestError(409, FEISHU_REFUSAL_TEXT[result]);
       if (result === 'lost') throw new FeishuRequestError(409, TEXT.alreadyBound);
       throw new FeishuRequestError(404, TEXT.candidateGone);
@@ -93,7 +100,7 @@ export function registerFeishu(app: Hono, platform: Platform): void {
   app.delete('/api/bots/:id/feishu/candidates/:messageId', (c) =>
     guarded(c, (botId) => {
       platform.feishu.rejectCandidate(botId, c.req.param('messageId') ?? '');
-      return c.json<FeishuState>(link.state(botId));
+      return c.json<FeishuState>(stateOf(botId));
     }),
   );
 
@@ -101,14 +108,14 @@ export function registerFeishu(app: Hono, platform: Platform): void {
     guarded(c, async (botId) => {
       const body = await parseJsonBody(c, rebindSchema, { fallback: {} });
       if (!(await platform.feishu.rebind(botId, body.changeOwner === true))) throw new FeishuRequestError(404, FEISHU_LINK_TEXT.notBound);
-      return c.json<FeishuState>(link.state(botId));
+      return c.json<FeishuState>(stateOf(botId));
     }),
   );
 
   app.post('/api/bots/:id/feishu/enable', (c) =>
     guarded(c, async (botId) => {
       await link.enable(botId);
-      return c.json<FeishuState>(link.state(botId));
+      return c.json<FeishuState>(stateOf(botId));
     }),
   );
 

@@ -24,6 +24,13 @@ export class FeishuRegisterError extends Error {
   }
 }
 
+export interface FeishuConnectionProblem {
+  /** True when the SDK has given up and will not reconnect by itself. */
+  terminal: boolean;
+  /** Numeric Feishu error code, when known. */
+  code?: number;
+}
+
 export interface FeishuConnectionEvents {
   /**
    * Awaited before the event is acknowledged. When it throws, the event must not be acknowledged, so that Feishu
@@ -31,7 +38,7 @@ export interface FeishuConnectionEvents {
    */
   onMessage(message: FeishuInboundMessage): Promise<void>;
   onGroupLost(chatId: string, reason: FeishuGroupLost): Promise<void>;
-  onState(state: 'connecting' | 'connected' | 'disconnected'): void;
+  onState(state: 'connecting' | 'connected' | 'disconnected', problem?: FeishuConnectionProblem): void;
 }
 
 export interface FeishuConnection {

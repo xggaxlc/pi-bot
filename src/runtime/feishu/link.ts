@@ -57,6 +57,8 @@ export const FEISHU_LINK_TEXT = {
   noCredentials: '这台机器上没有这个飞书应用的凭据（可能是从备份恢复的）。请解绑后重新扫码接入。',
   otherInstance: '这份数据是从别处复制来的。确认原来那边已停用后，再点“在这里启用”。',
   groupNotBack: '机器人现在读不到原来绑定的群。请先把它拉回那个群再试，或者换一个群。',
+  retrying: '暂时连不上飞书，正在重试。',
+  gaveUp: '飞书断开了连接，而且不会自己恢复。平台会每隔几分钟重新连接一次；如果一直连不上，请到飞书开发者后台确认这个应用还在、没有被停用。',
   badAppId: '这个飞书应用的编号格式不对，连不上飞书。请解绑后重新扫码接入。',
   spareApp: '之前有一次扫码也建好了一个飞书应用，但这里没有用上。多出来的那个应用可以在飞书开发者后台删掉。',
 };
@@ -66,6 +68,8 @@ export const FEISHU_APP_ID_RE = /^cli_[0-9a-f]{16}$/;
 /** How long the note about an unused app stays on the page. */
 const NOTE_TTL_MS = 30 * 60_000;
 const RETRY_MS: readonly number[] = [5_000, 30_000, 120_000];
+/** The SDK gave up on a connection: build a new one, slowly. */
+const REBUILD_MS: readonly number[] = [60_000, 120_000, 300_000, 600_000];
 
 export type FeishuPlatformLoader = (deps: FeishuPlatformDeps) => Promise<FeishuPlatform>;
 
@@ -80,6 +84,8 @@ export interface FeishuLinkDeps {
   now?: () => number;
   /** Waits between attempts when a connection could not even be started. */
   retryMs?: readonly number[];
+  /** Waits before a connection the SDK gave up on is built again. */
+  rebuildMs?: readonly number[];
 }
 
 type Connection = FeishuBindingView['connection'];
@@ -87,6 +93,11 @@ interface Slot {
   appId: string;
   state: Connection;
   attempts: number;
+  /** How often the SDK gave up since the last time it was connected. */
+  terminals: number;
+  /** Shown to the user while the connection is not healthy. */
+  problem?: string;
+  rebuild?: boolean;
   conn?: FeishuConnection;
   retry?: ReturnType<typeof setTimeout>;
 }
@@ -102,6 +113,7 @@ export class FeishuLink {
   private readonly now: () => number;
   private readonly loader?: FeishuPlatformLoader;
   private readonly retryMs: readonly number[];
+  private readonly rebuildMs: readonly number[];
   private loaded?: Promise<FeishuPlatform>;
   private readonly slots = new Map<string, Slot>();
   private readonly chains = new Map<string, Promise<void>>();
@@ -115,6 +127,7 @@ export class FeishuLink {
     this.now = deps.now ?? Date.now;
     this.loader = deps.loadPlatform ?? defaultLoader();
     this.retryMs = deps.retryMs ?? RETRY_MS;
+    this.rebuildMs = deps.rebuildMs ?? REBUILD_MS;
   }
 
   // ---------------------------------------------------------------- adapter
@@ -196,10 +209,11 @@ export class FeishuLink {
   private async apply(botId: string): Promise<void> {
     const wanted = this.wanted(botId);
     const current = this.slots.get(botId);
-    if (wanted.on && current?.conn && current.appId === wanted.secret.appId) return;
+    if (wanted.on && current?.conn && !current.rebuild && current.appId === wanted.secret.appId) return;
+    // The old connection is closed before a new one is made: one app never has two.
     if (current) await this.close(botId, current);
     if (!wanted.on) return;
-    const slot: Slot = { appId: wanted.secret.appId, state: 'connecting', attempts: current?.attempts ?? 0 };
+    const slot: Slot = { appId: wanted.secret.appId, state: 'connecting', attempts: current?.attempts ?? 0, terminals: current?.terminals ?? 0 };
     this.slots.set(botId, slot);
     try {
       const platform = await this.platform();
@@ -239,8 +253,29 @@ export class FeishuLink {
       onGroupLost: async (chatId, reason) => {
         if (live()) this.deps.service.onGroupLost(botId, chatId, reason);
       },
-      onState: (state) => {
-        if (live()) slot.state = state;
+      onState: (state, problem) => {
+        if (!live()) return;
+        slot.state = state;
+        if (state === 'connected') {
+          if (slot.retry) clearTimeout(slot.retry);
+          slot.retry = undefined;
+          slot.terminals = 0;
+          slot.problem = undefined;
+          return;
+        }
+        if (!problem) return;
+        slot.problem = problem.terminal ? FEISHU_LINK_TEXT.gaveUp : FEISHU_LINK_TEXT.retrying;
+        // Not terminal: the SDK is reconnecting by itself. Terminal: nothing will happen unless it is built again,
+        // from a timer and never from inside this callback.
+        if (!problem.terminal || slot.retry) return;
+        const wait = this.rebuildMs[Math.min(slot.terminals, this.rebuildMs.length - 1)] ?? 0;
+        slot.terminals += 1;
+        slot.retry = setTimeout(() => {
+          slot.retry = undefined;
+          slot.rebuild = true;
+          void this.sync(botId);
+        }, wait);
+        slot.retry.unref?.();
       },
     };
   }
@@ -251,8 +286,9 @@ export class FeishuLink {
     const binding = getFeishuBinding(this.deps.db, botId);
     if (!binding) return { binding: null };
     const wanted = this.wanted(botId);
-    const connection = wanted.on ? (this.slots.get(botId)?.state ?? 'disconnected') : wanted.connection;
-    const lastError = binding.lastError || (wanted.on ? '' : (wanted.reason ?? '')) || this.noteOf(botId) || '';
+    const slot = this.slots.get(botId);
+    const connection = wanted.on ? (slot?.state ?? 'disconnected') : wanted.connection;
+    const lastError = binding.lastError || (wanted.on ? (slot?.problem ?? '') : (wanted.reason ?? '')) || this.noteOf(botId) || '';
     return {
       binding: {
         status: binding.status,

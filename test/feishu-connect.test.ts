@@ -21,7 +21,6 @@ const { readFeishuSecret, writeFeishuSecret } = await import('../src/domain/feis
 const { FEISHU_LINK_TEXT, FeishuLink, FeishuRequestError } = await import('../src/runtime/feishu/link.js');
 const { FEISHU_REGISTER_TEXT, FeishuRegistrations } = await import('../src/runtime/feishu/registration.js');
 const { FeishuService } = await import('../src/runtime/feishu/service.js');
-type Link = InstanceType<typeof FeishuLink>;
 
 const HERE = { hostname: 'host-a', dataDir: data };
 const secretFile = (botId: string) => path.join(data, 'secrets', '_feishu', `${botId}.json`);

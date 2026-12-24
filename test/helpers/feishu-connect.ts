@@ -104,7 +104,7 @@ export function fakeFeishu(now: () => number = Date.now) {
       events.onState('connected');
       return {
         close: async () => {
-          await Promise.allSettled([...running]);
+          await Promise.allSettled(new Set(running));
           connection.closed = true;
         },
       };
