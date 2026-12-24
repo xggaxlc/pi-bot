@@ -82,4 +82,11 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.confirm.unbind.title': '确认解绑飞书',
   'feishu.confirm.unbind.desc': '未完成的消息会作废，当前 Bot 将停止在绑定群内接收和回复消息。之后可重新扫码接入。',
   'feishu.confirm.unbind.confirm': '确认解绑',
+
+  'feishu.access.label': '群成员都能 @ 机器人',
+  'feishu.access.enabledNote': '敏感操作靠 Bot 按提示词把关，不是硬拦截。',
+  'feishu.access.confirm.title': '确认开启群成员 @ 机器人',
+  'feishu.access.confirm.desc': '群里任何人都能使唤这个 Bot。它能读到的文件和资料可能被发到群里，保存的账号凭据也可能被人诱导读出来。请只在信任全部成员的群里开启。',
+  'feishu.access.confirm.confirm': '确认开启',
+  'feishu.access.saveFailed': '保存失败，请稍后重试。',
 };
