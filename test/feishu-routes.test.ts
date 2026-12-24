@@ -108,6 +108,9 @@ test('scan, candidates, rebind, unbind through the routes', async () => {
   const sid: string = start.json.sessionId;
   assert.deepEqual((await call('POST', `/api/bots/${a}/feishu/register`)).json, start.json);
   assert.deepEqual((await call('GET', `/api/bots/${a}/feishu/register/${sid}`)).json, { status: 'pending' });
+  // A reopened page finds the running scan in the state; another bot does not see it.
+  assert.deepEqual((await call('GET', `/api/bots/${a}/feishu`)).json, { binding: null, registerSession: start.json });
+  assert.deepEqual((await call('GET', `/api/bots/${b}/feishu`)).json, { binding: null });
 
   // The session id belongs to its bot.
   assert.equal((await call('GET', `/api/bots/${b}/feishu/register/${sid}`)).status, 404);
@@ -194,6 +197,18 @@ test('trash: deleting disconnects and keeps the binding, restoring reconnects, p
   await until(() => fake.open().length === 0, 'disconnected after purge');
   assert.equal(getFeishuBinding(db, botId), undefined);
   assert.equal(fs.existsSync(secretFile(botId)), false);
+});
+
+test('a cancelled scan is no longer part of the state, and its link is never logged or stored', async () => {
+  const botId = newBot('Cancel');
+  const start = await call('POST', `/api/bots/${botId}/feishu/register`);
+  assert.deepEqual((await call('GET', `/api/bots/${botId}/feishu`)).json.registerSession, start.json);
+  assert.deepEqual((await call('DELETE', `/api/bots/${botId}/feishu/register/${start.json.sessionId}`)).json, { ok: true });
+  assert.deepEqual((await call('GET', `/api/bots/${botId}/feishu`)).json, { binding: null });
+  assert.equal((await call('GET', `/api/bots/${botId}/feishu/register/${start.json.sessionId}`)).json.status, 'error');
+  assert.ok(!printed.includes('feishu.test/scan'), 'the scan link was logged');
+  const dump = db.prepare("SELECT group_concat(sql, ' ') AS s FROM sqlite_master").get() as { s: string };
+  assert.ok(!/url/i.test(dump.s.split('feishu_').slice(1).join(' ')), 'a feishu table has a url column');
 });
 
 test('no response and no log line carries a secret, an app id or a full open_id', () => {

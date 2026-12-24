@@ -44,7 +44,7 @@ function world(options: { limits?: Record<string, unknown> } = {}) {
       deliverAcpFeishuMessage: never, hasActiveAcpRun: never, isRecovering: never, resetThread: never,
     });
     const link = new FeishuLink({
-      db, store, service, now, here: over.here ?? HERE, retryMs: [5],
+      db, store, service, now, here: over.here ?? HERE, retryMs: [5], rebuildMs: [30],
       ...(over.load === null ? {} : { loadPlatform: over.load ?? fake.load }),
     });
     const registrations = new FeishuRegistrations({
@@ -84,6 +84,7 @@ test('scan: success writes credentials, binding and connection, also when nobody
   const started = await w.registrations.start(botId);
   assert.match(started.url, /^https:\/\/feishu\.test\//);
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'pending' });
+  assert.deepEqual(w.registrations.pending(botId), started);
   assert.equal(getFeishuBinding(w.db, botId), undefined);
   const app = w.fake.scans[0]!.confirm();
   // The page was closed: nothing asks for the status, the platform finishes on its own.
@@ -95,6 +96,7 @@ test('scan: success writes credentials, binding and connection, also when nobody
   assert.equal(mode(path.dirname(secretFile(botId))), 0o700);
   assert.deepEqual(fs.readdirSync(path.dirname(secretFile(botId))).filter((f) => f.endsWith('.tmp')), []);
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'success' });
+  assert.equal(w.registrations.pending(botId), undefined);
   const state = w.link.state(botId);
   assert.deepEqual(state, { binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] } });
   assert.equal(w.fake.open()[0]!.appId, app.appId);
@@ -119,6 +121,7 @@ for (const [kind, status, text] of [
     w.fake.scans[0]!.fail(kind);
     await until(() => w.registrations.status(botId, started.sessionId)?.status !== 'pending', 'ended');
     assert.deepEqual(w.registrations.status(botId, started.sessionId), { status, message: text });
+    assert.equal(w.registrations.pending(botId), undefined);
     plainChinese(text);
     assert.equal(getFeishuBinding(w.db, botId), undefined);
     assert.equal(fs.existsSync(secretFile(botId)), false);
@@ -140,7 +143,9 @@ test('scan: no link (network down) refuses the start; the injected clock expires
   const started = await w.registrations.start(botId);
   w.clock.at = started.expiresAt + 29_000;
   assert.equal(w.registrations.status(botId, started.sessionId)?.status, 'pending');
+  assert.deepEqual(w.registrations.pending(botId), started);
   w.clock.at = started.expiresAt + 31_000;
+  assert.equal(w.registrations.pending(botId), undefined);
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'expired', message: FEISHU_REGISTER_TEXT.expired });
   assert.equal(w.fake.scans[1]!.signal.aborted, true);
   // Finished sessions are forgotten after a while.
@@ -183,6 +188,7 @@ test('scan: cancel stops it; an app confirmed at that very moment is kept and re
   assert.equal(w.registrations.cancel(botId, started.sessionId), true);
   assert.equal(w.fake.scans[0]!.signal.aborted, true);
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'error', message: FEISHU_REGISTER_TEXT.cancelled });
+  assert.equal(w.registrations.pending(botId), undefined);
   const app = w.fake.scans[0]!.confirm();
   await until(() => readFeishuSecret(botId) !== undefined, 'credentials kept');
   assert.equal(getFeishuBinding(w.db, botId), undefined);
@@ -418,6 +424,35 @@ test('connection: a start that fails is retried; an app id the SDK would ignore 
   assert.deepEqual([w.link.state(bad).binding?.connection, w.link.state(bad).binding?.lastError], ['disconnected', FEISHU_LINK_TEXT.badAppId]);
   plainChinese(FEISHU_LINK_TEXT.badAppId);
   assert.equal(w.fake.open().length, 1);
+});
+
+test('connection: a passing problem is only reported; when the SDK gives up, the connection is built again', async () => {
+  const w = world();
+  const botId = w.bot();
+  const { app } = await connected(w, botId);
+  const first = w.fake.open()[0]!;
+  // The SDK is reconnecting by itself: say so, do nothing.
+  first.events.onState('disconnected', { terminal: false, code: 1000040343 });
+  assert.deepEqual([w.link.state(botId).binding?.connection, w.link.state(botId).binding?.lastError], ['disconnected', FEISHU_LINK_TEXT.retrying]);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.deepEqual(w.fake.connections.length, 1);
+  first.events.onState('connected');
+  assert.deepEqual([w.link.state(botId).binding?.connection, w.link.state(botId).binding?.lastError], ['connected', undefined]);
+
+  // The SDK gave up: readable message, then the old connection is closed and a new one made, never two at once.
+  first.events.onState('disconnected', { terminal: true, code: 1000040350 });
+  first.events.onState('disconnected', { terminal: true });
+  assert.equal(w.link.state(botId).binding?.lastError, FEISHU_LINK_TEXT.gaveUp);
+  plainChinese(FEISHU_LINK_TEXT.gaveUp);
+  plainChinese(FEISHU_LINK_TEXT.retrying);
+  assert.equal(w.fake.connections.length, 1);
+  await until(() => w.fake.connections.length === 2, 'rebuilt');
+  assert.equal(first.closed, true);
+  assert.deepEqual(w.fake.open().map((c) => c.appId), [app.appId]);
+  assert.deepEqual([w.link.state(botId).binding?.connection, w.link.state(botId).binding?.lastError], ['connected', undefined]);
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(w.fake.connections.length, 2);
+  await w.link.stop();
 });
 
 test('unbind and purge: connection closed, rows and credentials gone', async () => {
