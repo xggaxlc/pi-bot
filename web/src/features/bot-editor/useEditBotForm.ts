@@ -54,6 +54,34 @@ export function buildBotCodemodePluginsPatch(
   return Object.keys(next).length > 0 ? next : null;
 }
 
+export interface BotSettingsDraft {
+  concurrency: number | null;
+  showThinking: 'inherit' | 'show' | 'hide';
+  showTools: 'inherit' | 'show' | 'hide';
+}
+
+/**
+ * 表单里来自 `GET /api/bots/:id/settings` 的三项覆盖的提交体（#1002）。
+ *
+ * - `loaded = true`：设置成功读到了，按表单现值提交；`null` 表示用户主动选「继承」（清掉已有覆盖）。
+ * - `loaded = false`：读失败后表单里的值只是兜底默认，不能当成用户选择「继承」。只提交用户明确改过的项，
+ *   其余键不发；调用方在没有键时应跳过整个设置 PUT —— 空对象会被后端当成「清空全部覆盖」。
+ */
+export function buildBotSettingsOverrides(loaded: boolean, draft: BotSettingsDraft): Record<string, unknown> {
+  if (loaded) {
+    return {
+      'runtime.concurrency': draft.concurrency,
+      'ui.showThinking': draft.showThinking === 'inherit' ? null : draft.showThinking === 'show',
+      'ui.showTools': draft.showTools === 'inherit' ? null : draft.showTools === 'show',
+    };
+  }
+  const overrides: Record<string, unknown> = {};
+  if (draft.concurrency !== null) overrides['runtime.concurrency'] = draft.concurrency;
+  if (draft.showThinking !== 'inherit') overrides['ui.showThinking'] = draft.showThinking === 'show';
+  if (draft.showTools !== 'inherit') overrides['ui.showTools'] = draft.showTools === 'show';
+  return overrides;
+}
+
 export type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security';
 
 export const EDIT_BOT_TABS: ReadonlyArray<{
@@ -98,6 +126,10 @@ export function useEditBotForm({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  /** Bot 设置（`GET /api/bots/:id/settings`）是否成功读取；读失败时表单里的回填只是兜底默认（#1002）。 */
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  /** 设置读取失败提示：失败时在运行设置区展示，仍允许只保存名称等其它字段。 */
+  const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
   const [activeTab, setActiveTab] = useState<EditBotTab>('basic');
   const tabRefs = useRef<Partial<Record<EditBotTab, HTMLButtonElement | null>>>({});
   const [name, setName] = useState('');
@@ -160,6 +192,8 @@ export function useEditBotForm({
     let cancelled = false;
     setLoading(true);
     setError('');
+    setSettingsLoaded(false);
+    setSettingsLoadFailed(false);
     setActiveTab('basic');
     setName(snapshot.name ?? '');
     setIcon(snapshot.avatar?.icon || DEFAULT_BOT_ICON);
@@ -280,9 +314,12 @@ export function useEditBotForm({
         } else {
           setShowToolsDraft('inherit');
         }
+        setSettingsLoaded(true);
       })
       .catch(() => {
         if (!cancelled) {
+          setSettingsLoaded(false);
+          setSettingsLoadFailed(true);
           setGlobalConcurrency(DEFAULT_BOT_CONCURRENCY);
           setConcurrencyDraft('');
           setGlobalShowThinking(true);
@@ -405,6 +442,14 @@ export function useEditBotForm({
       return;
     }
 
+    const settingsOverrides = buildBotSettingsOverrides(settingsLoaded, {
+      concurrency: concurrencyValue,
+      showThinking: showThinkingDraft,
+      showTools: showToolsDraft,
+    });
+    // 空对象会被后端当成「清空全部覆盖」：没有要写的键时传 null 跳过设置 PUT（#1002）。
+    const settingsPayload = Object.keys(settingsOverrides).length > 0 ? { overrides: settingsOverrides } : null;
+
     setSaving(true);
     setError('');
     setFallbackError('');
@@ -435,19 +480,7 @@ export function useEditBotForm({
                 }),
             plugins: buildBotCodemodePluginsPatch(loadedPlugins, codemodeDraft),
           },
-          settings: {
-            overrides: {
-              'runtime.concurrency': concurrencyValue,
-              'ui.showThinking':
-                showThinkingDraft === 'inherit'
-                  ? null
-                  : showThinkingDraft === 'show',
-              'ui.showTools':
-                showToolsDraft === 'inherit'
-                  ? null
-                  : showToolsDraft === 'show',
-            },
-          },
+          settings: settingsPayload,
           fallbackDraft,
           loadedFallback,
         },
@@ -475,6 +508,8 @@ export function useEditBotForm({
     saving,
     error,
     setError,
+    settingsLoaded,
+    settingsLoadFailed,
     activeTab,
     setActiveTab,
     tabRefs,
