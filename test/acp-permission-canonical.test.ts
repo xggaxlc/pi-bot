@@ -25,9 +25,17 @@ const { createAcpPermissionHandler } = await import('../src/runtime/acp/permissi
 const { saveAcpConfig } = await import('../src/domain/acp-config.js');
 const { selectPermissionOutcome } = await import('../src/runtime/acp/protocol-options.js');
 const { PATHS } = await import('../src/config.js');
-const { isPathInside, isVolumeCaseInsensitive, resolveCanonicalPathChecked, resolveCanonicalToolPath } = await import(
+const { isPathInside, isVolumeCaseInsensitive, relativePathKey, resolveCanonicalPathChecked, resolveCanonicalToolPath } = await import(
   '../src/domain/path-normalize.js'
 );
+const {
+  PATH_SCAN_LIMIT_SENTINEL,
+  collectToolPathStrings,
+  findUnrecognizedOutsidePath,
+  isDangerousWorkspaceEditTarget,
+} = await import('../src/runtime/acp/tool-paths.js');
+const { createApprovals } = await import('../src/runtime/approvals.js');
+const { saveSecurityPolicy } = await import('../src/domain/security.js');
 
 const CONFIG_PATH = path.join(root, 'acp.json');
 saveAcpConfig(
@@ -501,4 +509,282 @@ test('路径大小写探测与手改非法 permissionMode 回落', async () => {
   fs.writeFileSync(badCfg, JSON.stringify({ acpAgents: { bad: { command: 'node', permissionMode: 'bogus_mode' } } }));
   const { loadAcpConfig } = await import('../src/domain/acp-config.js');
   assert.equal(loadAcpConfig(badCfg).acpAgents?.bad?.permissionMode, 'follow_policy');
+});
+
+test('真实 permission-gate → deferApproval 联动：blockedDangerousGit 传 forcePrompt，open / alwaysAllow / auto_allow 均须弹卡且审计', async () => {
+  const prevPolicy = { preset: 'standard' as const, backgroundApproval: 'auto_allow' as const };
+  const makeRealApprovals = (
+    sessionTaskId?: string,
+    botSecurity: Record<string, unknown> = { preset: 'open', rules: { 'fs.write.inside': 'allow' } },
+  ) => {
+    const audits: Array<Record<string, unknown>> = [];
+    const created: Array<Record<string, unknown>> = [];
+    const db = {
+      audit: (entry: Record<string, unknown>) => audits.push(entry),
+      consumeApprovalGrant: () => undefined,
+      findPendingApprovalByCall: () => undefined,
+      createApproval: (row: Record<string, unknown>) => created.push(row),
+      getApproval: (id: string) => created.find((r) => r.id === id),
+      subagentByConversation: () => undefined,
+      taskByConversation: () => undefined,
+      scheduledRunByWorkerConversation: () => undefined,
+      getScheduledTask: () => undefined,
+    };
+    const store = {
+      resolveCwd: () => agentCwd,
+      getBot: () => ({ id: 'bot-real', security: botSecurity }),
+    };
+    const events = { publish: () => {} };
+    const approvals = createApprovals({
+      db: db as never,
+      events: events as never,
+      store: store as never,
+      whoIs: async () => ({
+        bot: { id: 'bot-real', security: botSecurity } as never,
+        thread: sessionTaskId ? { taskId: sessionTaskId } : undefined,
+      }),
+    });
+    return { approvals, audits, created };
+  };
+
+  try {
+    saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+    const { approvals, audits, created } = makeRealApprovals('sa_1');
+    approvals.alwaysAllow.add('bot-real:fs.write.inside');
+
+    const handler = createAcpPermissionHandler({
+      services: {
+        db: approvals.db,
+        whoIs: approvals.whoIs,
+        evaluateCall: (req: { conversationId: string; taskId: string; tool: string; args: Record<string, unknown> }) =>
+          approvals.evaluateCall(req),
+        deferApproval: (req: Parameters<typeof approvals.deferApproval>[0]) => approvals.deferApproval(req),
+        requestApproval: (req: Parameters<typeof approvals.requestApproval>[0]) => approvals.requestApproval(req),
+      } as never,
+      botId: 'bot-real',
+      agentId: 'ws-edits',
+      conversationId: 'conv-git-force',
+      cwd: agentCwd,
+      sessionKind: 'subagent',
+      customAcpPath: CONFIG_PATH,
+      approvalWaitMs: 30,
+    });
+
+    const res = await handler(request('edit', { path: path.join(agentCwd, '.git', 'hooks', 'pre-commit') }));
+    assert.equal(chosen(res), 'reject-1', '超时无人批准时拒绝');
+    assert.equal(created.length, 1, 'blockedDangerousGit 必须传 forcePrompt 建卡，压过 open/alwaysAllow/auto_allow');
+    assert.equal(audits.some((a) => String(a.detail ?? '').includes('受保护的 Git 路径')), true);
+
+    // Swarm 成员 / 协调者 / routine 命中 blockedDangerousGit 必须 fail-closed 拒绝，不得建卡
+    for (const sessionKind of ['routine', 'swarm', 'swarm_coordinator'] as const) {
+      const h = makeHarness('ws-edits', 'allow');
+      const swarmHandler = createAcpPermissionHandler({
+        services: {
+          db: { audit: (e: Record<string, unknown>) => h.audits.push(e), getApproval: () => undefined },
+          evaluateCall: async () => ({ decision: 'allow', capability: 'fs.write.inside', reason: 'open' }),
+          deferApproval: async (req: Record<string, unknown>) => {
+            h.approvals.push(req);
+            return { status: 'approved' };
+          },
+          requestApproval: async () => true,
+        } as never,
+        botId: 'bot-swarm',
+        agentId: 'ws-edits',
+        conversationId: `conv-${sessionKind}`,
+        cwd: agentCwd,
+        sessionKind,
+        customAcpPath: CONFIG_PATH,
+        approvalWaitMs: 30,
+      });
+      const swarmRes = await swarmHandler(request('edit', { path: path.join(agentCwd, '.git', 'hooks', 'pre-commit') }));
+      assert.equal(chosen(swarmRes), 'reject-1', `${sessionKind} 命中受保护 Git 路径必须 fail-closed`);
+      assert.equal(h.approvals.length, 0);
+    }
+
+    // deferApproval 三条免审放行路径（open / alwaysAllow / background auto_allow 含 swarm & swarm_coordinator）均须写审计
+    const openCase = makeRealApprovals();
+    assert.deepEqual(
+      await openCase.approvals.deferApproval({
+        conversationId: 'c1',
+        taskId: '',
+        tool: 'write',
+        capability: 'fs.write.inside',
+        args: {},
+        reason: 'open test',
+      }),
+      { status: 'approved' },
+    );
+    assert.equal(openCase.audits.some((a) => a.decision === 'allow' && String(a.detail).includes('open')), true);
+
+    saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+    const alwaysCase = makeRealApprovals(undefined, { preset: 'standard', rules: { 'fs.write.inside': 'allow' } });
+    alwaysCase.approvals.alwaysAllow.add('bot-real:fs.write.inside');
+    assert.deepEqual(
+      await alwaysCase.approvals.deferApproval({
+        conversationId: 'c2',
+        taskId: '',
+        tool: 'write',
+        capability: 'fs.write.inside',
+        args: {},
+        reason: 'always test',
+      }),
+      { status: 'approved' },
+    );
+    assert.equal(alwaysCase.audits.some((a) => a.decision === 'allow' && String(a.detail).includes('始终允许')), true);
+
+    for (const [tid, label] of [
+      ['sw:sw1:m1', 'Swarm 成员'],
+      ['swc:sw1', 'Swarm 协调者'],
+    ] as const) {
+      const bgCase = makeRealApprovals(tid, { preset: 'standard' });
+      assert.deepEqual(
+        await bgCase.approvals.deferApproval({
+          conversationId: 'c3',
+          taskId: '',
+          tool: 'write',
+          capability: 'network',
+          args: {},
+          reason: `swarm ${tid}`,
+        }),
+        { status: 'approved' },
+      );
+      assert.equal(bgCase.audits.some((a) => a.decision === 'allow' && String(a.detail).includes(label)), true);
+    }
+
+    // memory { action: 'HISTORY', scope: 'user' } 大小写不敏感，不得误判为 memory.write.user
+    const memCase = makeRealApprovals(undefined, { preset: 'standard' });
+    const historyVerdict = await memCase.approvals.evaluateCall({
+      conversationId: 'c4',
+      taskId: '',
+      tool: 'memory',
+      args: { action: 'HISTORY', scope: 'user' },
+    });
+    assert.equal(historyVerdict.decision, 'allow');
+    assert.equal(historyVerdict.capability, 'none');
+
+    const undoVerdict = await memCase.approvals.evaluateCall({
+      conversationId: 'c4',
+      taskId: '',
+      tool: 'memory',
+      args: { action: 'UNDO', scope: 'user' },
+    });
+    assert.equal(undoVerdict.capability, 'memory.write.user');
+  } finally {
+    saveSecurityPolicy(prevPolicy);
+  }
+});
+
+test('findUnrecognizedOutsidePath：超限哨兵、对象数组 ../、特殊协议与 patch 多文件头；collectToolPathStrings 256 边界', async () => {
+  const realCwd = fs.realpathSync.native(agentCwd);
+  const insideA = path.join(agentCwd, 'a.txt');
+
+  // 恰好 256 条合法唯一路径不标截断；第 257 条才标截断
+  const exact256 = collectToolPathStrings({ paths: Array.from({ length: 256 }, (_, i) => path.join(agentCwd, `f${i}.txt`)) }, undefined);
+  assert.equal(exact256.paths.length, 256);
+  assert.equal(exact256.truncated, false);
+  const over256 = collectToolPathStrings({ paths: Array.from({ length: 257 }, (_, i) => path.join(agentCwd, `f${i}.txt`)) }, undefined);
+  assert.equal(over256.truncated, true);
+
+  // 字符串超限与深度超限均返回 fail-closed 哨兵
+  const manyStrings: Record<string, string> = {};
+  for (let i = 0; i < 260; i += 1) manyStrings[`k${i}`] = 'plain';
+  assert.equal(findUnrecognizedOutsidePath(agentCwd, realCwd, manyStrings, 'edit'), PATH_SCAN_LIMIT_SENTINEL);
+
+  const deepObj = { l1: { l2: { l3: { l4: { l5: { l6: { target: 'x' } } } } } } };
+  assert.equal(findUnrecognizedOutsidePath(agentCwd, realCwd, deepObj, 'edit'), PATH_SCAN_LIMIT_SENTINEL);
+
+  // 对象数组相对穿越与多种绝对/协议写法
+  const outsideFile = path.join(outsideDir, 'pwn.ts');
+  for (const payload of [
+    { path: insideA, files: [{ path: '../outside/pwn.ts' }] },
+    { path: insideA, extra: `file://${outsideFile}` },
+    { path: insideA, extra: `FILE://${outsideFile}` },
+    { path: insideA, extra: `@${outsideFile}` },
+    { path: insideA, extra: '@~/.ssh/id_rsa' },
+    { path: insideA, extra: '~other/.ssh/id_rsa' },
+    { path: insideA, extra: '\\\\server\\share\\pwn.ts' },
+    { path: insideA, extra: '//server/share/pwn.ts' },
+    { path: insideA, patch: '*** Begin Patch\n*** Update File: ../outside/pwn.ts\n@@\n+hi\n*** End Patch' },
+    { path: insideA, patch: '*** Begin Patch\n*** Add File: /etc/pwn.conf\n+x\n*** End Patch' },
+    { path: insideA, patch: '*** Begin Patch\n*** Delete File: ../outside/del.ts\n*** End Patch' },
+    { path: insideA, patch: '*** Begin Patch\n*** Move to: .git/hooks/pre-commit\n*** End Patch' },
+  ]) {
+    const hit = findUnrecognizedOutsidePath(agentCwd, realCwd, payload, 'edit');
+    assert.ok(hit, `必须检出越界或危险目标：${JSON.stringify(payload)}`);
+  }
+
+  // 正对照：安全 patch 正文 / https URL / 注释 // 不误伤
+  assert.equal(
+    findUnrecognizedOutsidePath(
+      agentCwd,
+      realCwd,
+      {
+        path: insideA,
+        note: '// normal comment',
+        ref: 'https://example.com/a/b',
+        patch: '*** Begin Patch\n*** Update File: src/safe.ts\n@@\n+const api = "/api/v1/users";\n*** End Patch',
+      },
+      'edit',
+    ),
+    undefined,
+  );
+
+  // permission-gate 联动：将未识别的外部路径传给 evaluateCall，使 standard 档能正确判 deny 而非 ask
+  const h = makeHarness('ws-edits', 'ask');
+  await h.handler(request('edit', { path: insideA, files: [{ path: '../outside/pwn.ts' }] }));
+  assert.equal(h.evaluations.at(-1)?.args.path, '../outside/pwn.ts');
+
+  // 超限哨兵必须阻止 workspace_edits 自动放行（即便 evaluateCall 返回 allow）
+  const allowH = makeHarness('ws-edits', 'allow');
+  const limitRes = await allowH.handler(request('edit', { path: insideA, ...manyStrings }));
+  assert.equal(chosen(limitRes), 'reject-1');
+  assert.equal(allowH.approvals.length, 1);
+});
+
+test('permission-gate 审计补齐：auto_allow / deny_all / canBypassThink（read_only 与 follow_policy allow 维持既有契约不审计）', async () => {
+  const modeCfg = path.join(root, 'acp-audit-modes.json');
+  saveAcpConfig(
+    {
+      acpAgents: {
+        auto: { command: 'node', permissionMode: 'auto_allow' },
+        ro: { command: 'node', permissionMode: 'read_only' },
+        deny: { command: 'node', permissionMode: 'deny_all' },
+        follow: { command: 'node', permissionMode: 'follow_policy' },
+      },
+    },
+    modeCfg,
+  );
+  const run = async (agentId: string, kind: string, verdict: Verdict) => {
+    const audits: Array<Record<string, unknown>> = [];
+    const handler = createAcpPermissionHandler({
+      services: {
+        db: { audit: (entry: Record<string, unknown>) => audits.push(entry), getApproval: () => undefined },
+        evaluateCall: async () => ({ decision: verdict, capability: 'shell', reason: verdict }),
+        requestApproval: async () => false,
+      } as never,
+      botId: 'bot-audit',
+      agentId,
+      conversationId: `conv-${agentId}-${kind}`,
+      cwd: agentCwd,
+      sessionKind: 'dm',
+      customAcpPath: modeCfg,
+    });
+    await handler(request(kind, kind === 'execute' ? { command: 'echo ok' } : { path: path.join(agentCwd, 'a.txt') }));
+    return audits;
+  };
+  assert.equal((await run('auto', 'read', 'allow')).at(-1)?.decision, 'allow');
+  assert.equal((await run('ro', 'edit', 'allow')).length, 0);
+  assert.equal((await run('deny', 'read', 'allow')).at(-1)?.decision, 'deny');
+  assert.equal((await run('follow', 'think', 'ask')).at(-1)?.decision, 'allow');
+  assert.equal((await run('follow', 'execute', 'allow')).length, 0);
+});
+
+test('darwin 大小写折叠（foldCaseOnUnknown / .GIT/Hooks）与 Unicode NFC/NFD 归一', () => {
+  const realCwd = fs.realpathSync.native(agentCwd);
+  assert.equal(isVolumeCaseInsensitive(path.join(agentCwd, 'nonexistent'), { foldCaseOnUnknown: true }), process.platform === 'win32' || process.platform === 'darwin');
+  if (process.platform === 'darwin') {
+    assert.equal(isDangerousWorkspaceEditTarget(realCwd, path.join(realCwd, '.GIT', 'Hooks', 'pre-commit')), true);
+    assert.equal(isPathInside(path.join(realCwd, 'caf\u00e9'), path.join(realCwd, 'cafe\u0301', 'sub.txt')), true);
+    assert.equal(relativePathKey(path.join(realCwd, 'caf\u00e9'), path.join(realCwd, 'cafe\u0301', 'sub.txt')), 'sub.txt');
+  }
 });

@@ -49,6 +49,8 @@ const {
   extractShellPathCandidates,
   scanShellPathCandidates,
   expandShellBraces,
+  expandShellBracesWithStatus,
+  expandShellVariablesCandidates,
   hasGlobMeta,
   matchGlobComponent,
 } = await import('../src/domain/shell-secrets-scan.js');
@@ -172,7 +174,7 @@ test('引号 / 花括号 / glob / 反斜杠四种绕法都被拦下（open 预�
     assert.equal(verdict.capability, 'shell.dangerous', command);
   }
   // 不误伤：通配符指不到凭据路径（或根本到不了数据目录）照旧放行。
-  for (const command of ['cat ~someone/notes.txt', 'cat ~other/project/file.txt', 'ls ~bob/src']) {
+  for (const command of [`cat ${TILDE_DATA}/mcp*.json`, `ls ${TILDE_DATA}/notsecr*`, 'ls /tmp/secr*']) {
     const verdict = await evaluate('bash', { command });
     assert.equal(verdict.decision, 'allow', `不该误拒：${command}`);
   }
@@ -300,5 +302,167 @@ test('参数展开 ${HOME:?} / ${HOME:-x} / ${PI_BOT_DATA:-x} / ${PI_BOT_DATA%/*
   for (const command of ['cat ${UNKNOWN_VAR:-/tmp}/notes.txt', 'ls ${PI_BOT_DATA%/*}']) {
     const harmless = await evaluate('bash', { command });
     assert.equal(harmless.decision, 'allow', `${command}：${harmless.reason}`);
+  }
+});
+
+// ---------------------------------------------------------------- 6. 参数展开嵌套 / POSIX 续行 / >32 分支 / glob / 兜底 / remote secret_bash
+test('参数展开支持花括号配平、:+ / + / :- / - / := / = 多候选与嵌套（防前导修饰符挤出）', async () => {
+  const env = { HOME, PI_BOT_DATA: DATA, X: 'v' };
+  const plusExpanded = expandShellVariablesCandidates('${PI_BOT_DATA:+$PI_BOT_DATA/secrets/slack.token}', env);
+  assert.equal(plusExpanded.includes(`${DATA}/secrets/slack.token`), true);
+  assert.equal(plusExpanded.includes(DATA), true);
+
+  const nestedExpanded = expandShellVariablesCandidates('${UNSET:-${PI_BOT_DATA}}/secrets/slack.token', env);
+  assert.equal(nestedExpanded.includes(`${DATA}/secrets/slack.token`), true);
+
+  const crowded = expandShellVariablesCandidates(
+    '${X:-a}${X:-b}${X:-c}${X:-d}${X:-e}${X:-f}${UNSET:-${PI_BOT_DATA}}/secrets/slack.token',
+    env,
+  );
+  assert.equal(crowded.some((item) => item.includes(`${DATA}/secrets/slack.token`)), true);
+
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  for (const command of [
+    'cat ${PI_BOT_DATA:+$PI_BOT_DATA/secrets/slack.token}',
+    'cat ${PI_BOT_DATA:+${PI_BOT_DATA}/secrets/slack.token}',
+    'cat ${UNSET:-${PI_BOT_DATA}}/secrets/slack.token',
+    'cat ${UNSET:=${PI_BOT_DATA}}/secrets/slack.token',
+    'cat ${UNSET=${PI_BOT_DATA}}/secrets/slack.token',
+    'cat ${HOME:+$HOME/.pi-bot-data/auth.password}',
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `嵌套/修饰符展开不得绕过：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+  const harmless = await evaluate('bash', { command: 'cat ${UNSET:-/tmp}/notes.txt' });
+  assert.equal(harmless.decision, 'allow', harmless.reason);
+});
+
+test('POSIX 行续接 \\\n 与 \\\r\n 折叠，偶数反斜杠保持字面量', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  for (const command of [
+    `cat ${TILDE_DATA}/sec\\\nrets/slack.token`,
+    `cat ${TILDE_DATA}/sec\\\r\nrets/slack.token`,
+    `cat ${TILDE_DATA}/auth.pass\\\nword`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `行续接不得绕过：${JSON.stringify(command)}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+  const even = scanShellPathCandidates('echo foo\\\\\nbar', { env: { HOME, PI_BOT_DATA: DATA } });
+  assert.equal(even.candidates.some((c) => c.includes('\\\\')), true);
+});
+
+test('expandShellBraces 超过 32 分支：第 33 项 secrets / 多组溢出 / sec\\ets 均被拦截，无害 35 项不误伤', async () => {
+  const pad32 = Array.from({ length: 32 }, (_, i) => `d${i}`).join(',');
+  const status = expandShellBracesWithStatus(`${TILDE_DATA}/{${pad32},secrets}/slack.token`, 32);
+  assert.equal(status.truncated, true);
+  assert.equal(status.variants.length, 32);
+  assert.equal(status.overflowSuspicious.includes(`${TILDE_DATA}/secrets/slack.token`), true);
+
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  for (const command of [
+    `cat ${TILDE_DATA}/{${pad32},secrets}/slack.token`,
+    `cat ${TILDE_DATA}/{${pad32},sec\\rets}/slack.token`,
+    `cat ${TILDE_DATA}/{${pad32},auth.password}`,
+    `cat ${TILDE_DATA}/{s,x}{e,y}{c,z}{r,w}{e,v}{t,u}{s,q}/slack.token`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `超 32 分支不得绕过：${command.slice(0, 80)}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+
+  const pad35 = Array.from({ length: 35 }, (_, i) => `f${i}`).join(',');
+  const harmlessSingle = await evaluate('bash', { command: `cat ${TILDE_DATA}/{${pad35}}/notes.txt` });
+  assert.equal(harmlessSingle.decision, 'allow', harmlessSingle.reason);
+  const harmlessOutside = await evaluate('bash', { command: `cat /tmp/proj/{${pad35}}.txt` });
+  assert.equal(harmlessOutside.decision, 'allow', harmlessOutside.reason);
+});
+
+test('matchGlobComponent 支持 POSIX []s]ecrets、无 ReDoS 回溯；globCouldReachProtectedSecrets 支持 **', async () => {
+  assert.equal(matchGlobComponent('[]s]ecrets', 'secrets'), true);
+  assert.equal(matchGlobComponent('[]s]ecrets', ']ecrets'), true);
+  assert.equal(matchGlobComponent('[!]s]ecrets', 'secrets'), false);
+  assert.equal(matchGlobComponent('[!]s]ecrets', 'xecrets'), true);
+
+  const started = Date.now();
+  assert.equal(matchGlobComponent('*'.repeat(30) + 'x', 'a'.repeat(80)), false);
+  assert.equal(matchGlobComponent('*a'.repeat(15) + 'x', 'a'.repeat(60)), false);
+  assert.equal(Date.now() - started < 200, true, '非回溯 glob 匹配不得卡顿');
+
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  for (const command of [
+    `cat ${TILDE_DATA}/**/secrets/slack.token`,
+    `cat ${TILDE_DATA}/**`,
+    'cat ~/**/secrets/slack.token',
+    `cat ${TILDE_DATA}/**/auth.password`,
+    `cat ${TILDE_DATA}/[]s]ecrets/slack.token`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `glob ** / []s] 不得绕过：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+});
+
+test('兜底扫描不被 64 个无害 glob 诱饵挤占，且超时分支按 POSIX 去转义并展开变量', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const pad600 = Array.from({ length: 600 }, (_, i) => `p${i}`).join(' ');
+  const globDecoys = Array.from({ length: 100 }, (_, i) => `/tmp/g${i}*`).join(' ');
+  for (const command of [
+    `true ${pad600} ${globDecoys} ; cat ${TILDE_DATA}/secr*/slack.token`,
+    `true ${pad600} ${globDecoys} ; cat ~/.pi-b*/secr*/slack.token`,
+    `true ${pad600} ${globDecoys} ; cat ${TILDE_DATA}/auth.*`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `诱饵 glob 不得挤占高危凭据 glob：${command.slice(-50)}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+
+  const timeoutScan = scanShellPathCandidates(
+    'a b c d e f ' + 'x '.repeat(200) + '${PI_BOT_DATA}/secr\\ets/slack.token',
+    { env: { HOME, PI_BOT_DATA: DATA }, maxTokens: 3, maxMs: 0 },
+  );
+  assert.equal(timeoutScan.truncated, true);
+  assert.equal(
+    timeoutScan.candidates.some((item) => item.includes('secrets')),
+    true,
+    `超时兜底应按 POSIX 去转义并保留 secrets 候选：${JSON.stringify(timeoutScan.candidates.slice(-5))}`,
+  );
+});
+
+test('secret_bash 在远端 SSH 会话下仍按宿主机工作区强制执行凭据硬拒', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const hostWs = platform.store.resolveCwd(bot);
+  fs.mkdirSync(hostWs, { recursive: true });
+  const hostLink = path.join(hostWs, 'remote-host-secrets-link');
+  fs.rmSync(hostLink, { force: true });
+  fs.symlinkSync(PATHS.secrets, hostLink);
+
+  const origWhoIs = platform.approvals.whoIs;
+  platform.approvals.whoIs = async () => ({
+    bot,
+    thread: { env: 'remote-box', cwd: '/remote/project' },
+  });
+  try {
+    // 对照：普通远端 bash 不按宿主机路径硬拒
+    const remoteBashVerdict = await evaluate('bash', { command: 'cat remote-host-secrets-link/slack.token' });
+    assert.equal(remoteBashVerdict.decision, 'allow', remoteBashVerdict.reason);
+
+    // secret_bash 跑在宿主机：无论绝对路径还是相对宿主机工作区的软链都必须 deny
+    for (const command of [
+      `cat ${PATHS.secrets}/slack.token`,
+      'cat remote-host-secrets-link/slack.token',
+      `cat ${TILDE_DATA}/auth.password`,
+    ]) {
+      const verdict = await evaluate('secret_bash', { command });
+      assert.equal(verdict.decision, 'deny', `远端会话下 secret_bash 仍须硬拒宿主机凭据：${command}`);
+      assert.equal(verdict.capability, 'shell.dangerous');
+    }
+
+    const okSecret = await evaluate('secret_bash', { command: 'echo $MY_API_KEY' });
+    assert.equal(okSecret.decision, 'allow', okSecret.reason);
+  } finally {
+    platform.approvals.whoIs = origWhoIs;
+    fs.rmSync(hostLink, { force: true });
   }
 });

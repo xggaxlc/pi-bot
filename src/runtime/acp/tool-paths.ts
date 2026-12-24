@@ -9,10 +9,14 @@
 import os from 'node:os';
 import path from 'node:path';
 import { PATHS } from '../../config.js';
+import { fileURLToPath } from 'node:url';
 import {
+  IS_WINDOWS_PATHS,
   expandToolPath,
   isPathInside,
   isVolumeCaseInsensitive,
+  normalizePathSegmentKey,
+  relativePathKey,
   resolveCanonicalPath,
   resolveCanonicalPathChecked,
   resolveCanonicalToolPath,
@@ -120,6 +124,9 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 /** Bound on the declared-path list: a tool that sends thousands of paths must not make this walk unbounded. */
 const PATH_SCAN_MAX_STRINGS = 256;
 
+/** Fail-closed sentinel returned by {@link findUnrecognizedOutsidePath} when scanning hits depth or string limits. */
+export const PATH_SCAN_LIMIT_SENTINEL = '<path-scan-limit-exceeded>';
+
 export interface CollectedToolPaths {
   paths: string[];
   /** The list hit {@link PATH_SCAN_MAX_STRINGS}: callers must not treat the set as complete. */
@@ -138,6 +145,7 @@ export function collectToolPathStrings(
 ): CollectedToolPaths {
   const seen = new Set<string>();
   const out: string[] = [];
+  let truncated = false;
   const push = (raw: unknown) => {
     if (typeof raw !== 'string') return;
     const trimmed = raw.trim();
@@ -146,7 +154,10 @@ export function collectToolPathStrings(
     // 所以 trim 只用来丢弃空值，判归属时**原样拼写与去空白拼写都要看**（两个都在 cwd 内才算在 cwd 内）。
     for (const spelling of trimmed === raw ? [trimmed] : [raw, trimmed]) {
       if (seen.has(spelling)) continue;
-      if (out.length >= PATH_SCAN_MAX_STRINGS) return;
+      if (out.length >= PATH_SCAN_MAX_STRINGS) {
+        truncated = true;
+        return;
+      }
       seen.add(spelling);
       out.push(spelling);
     }
@@ -175,7 +186,7 @@ export function collectToolPathStrings(
   if (Array.isArray(locations)) {
     for (const loc of locations) push(loc?.path);
   }
-  return { paths: out, truncated: out.length >= PATH_SCAN_MAX_STRINGS };
+  return { paths: out, truncated };
 }
 
 /** The same paths, resolved against `cwd` for display / evaluation (`~`, `file://`, relative). */
@@ -333,13 +344,13 @@ export function isBroadWorkspaceRoot(canonicalCwd: string): boolean {
  * (`.git/hooks/**`, `.git/config` / `.git/config.*`, `.git/info/**`, `.gitmodules`, or a `.git` file redirect).
  */
 export function isDangerousWorkspaceEditTarget(canonicalCwd: string, canonicalTarget: string): boolean {
-  const fold = isVolumeCaseInsensitive(canonicalCwd);
-  const norm = (seg: string) => (fold ? seg.toLowerCase() : seg);
-  const rel = path.relative(canonicalCwd, canonicalTarget);
+  const compareOpts = { foldCaseOnUnknown: true };
+  const fold = isVolumeCaseInsensitive(canonicalCwd, compareOpts);
+  const rel = relativePathKey(canonicalCwd, canonicalTarget, compareOpts);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
-  const relParts = rel.split(path.sep).filter(Boolean).map(norm);
+  const relParts = rel.split(path.sep).filter(Boolean);
   if (relParts.some((seg) => seg === '.gitmodules')) return true;
-  const cwdBase = norm(path.basename(canonicalCwd));
+  const cwdBase = normalizePathSegmentKey(path.basename(canonicalCwd), fold);
   const checkFromGit = (next: string | undefined): boolean =>
     next === undefined ||
     next === 'hooks' ||
@@ -353,19 +364,44 @@ export function isDangerousWorkspaceEditTarget(canonicalCwd: string, canonicalTa
   return false;
 }
 
+const UNC_PATH_RE = /^(\\\\|\/\/)[^\\/\s]+[\\/][^\\/\s]+/;
+const TILDE_USER_RE = /^~[^\\/\s]+[\\/]/;
+const RELATIVE_TRAVERSAL_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+const PATCH_HEADER_RE = /^\*\*\*\s+(?:Update File|Add File|Delete File|Move to):\s*(.*)$/gm;
+
+function stripLeadingAt(trimmed: string): string {
+  return trimmed.startsWith('@') ? trimmed.slice(1) : trimmed;
+}
+
 function looksLikeAbsoluteOrHomePath(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed || trimmed.includes('\0') || /[\r\n]/.test(trimmed) || trimmed.length > SECRETS_SCAN_MAX_CHARS) {
     return false;
   }
-  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return true;
-  if (/^[A-Za-z]:[\\/]/.test(trimmed)) return true;
-  return /^\/(?![/*])/.test(trimmed);
+  const candidate = stripLeadingAt(trimmed);
+  if (candidate === '~' || candidate.startsWith('~/') || candidate.startsWith('~\\')) return true;
+  if (TILDE_USER_RE.test(candidate)) return true;
+  if (/^file:\/\//i.test(candidate)) return true;
+  if (/^[A-Za-z]:[\\/]/.test(candidate)) return true;
+  if (UNC_PATH_RE.test(candidate)) return true;
+  if (candidate === '..' || RELATIVE_TRAVERSAL_RE.test(candidate)) return true;
+  return /^\/(?![/*])/.test(candidate);
+}
+
+function extractPatchHeaderPaths(patch: string): string[] {
+  const out: string[] = [];
+  for (const match of patch.matchAll(PATCH_HEADER_RE)) {
+    const rawTarget = (match[1] ?? '').replace(/\r$/, '');
+    if (rawTarget.trim()) out.push(rawTarget);
+  }
+  return out;
 }
 
 /**
- * Detects an absolute / `~` / drive path tucked under a key that `collectToolPathStrings` did not scan (or deeper
- * than its `Arguments`/`arguments`/`args` chain) that resolves outside `canonicalCwd` or cannot be canonicalised.
+ * Detects an absolute / `~` / `~user/` / `@/` / `file://` / drive / UNC / relative `../` path tucked under a key
+ * that `collectToolPathStrings` did not scan (or inside object arrays or `patch` headers) that resolves outside
+ * `canonicalCwd`, hits a dangerous Git target, or cannot be canonicalised.
+ * Returns {@link PATH_SCAN_LIMIT_SENTINEL} (fail-closed) when depth or string count limits are exceeded.
  */
 export function findUnrecognizedOutsidePath(
   cwd: string,
@@ -389,10 +425,19 @@ export function findUnrecognizedOutsidePath(
   const visited = new Set<object>();
   let checkedCount = 0;
 
-  const checkString = (raw: string): string | undefined => {
-    if (!looksLikeAbsoluteOrHomePath(raw)) return undefined;
+  const checkResolvedPath = (raw: string): string | undefined => {
     const trimmed = raw.trim();
-    if (process.platform !== 'win32' && /^[A-Za-z]:[\\/]/.test(trimmed)) return raw;
+    const candidate = stripLeadingAt(trimmed);
+    if (!IS_WINDOWS_PATHS && /^[A-Za-z]:[\\/]/.test(candidate)) return raw;
+    if (UNC_PATH_RE.test(candidate)) return raw;
+    if (TILDE_USER_RE.test(candidate)) return raw;
+    if (/^file:\/\//i.test(candidate)) {
+      try {
+        fileURLToPath(candidate);
+      } catch {
+        return raw;
+      }
+    }
     const spellings = trimmed === raw ? [trimmed] : [raw, trimmed];
     for (const spelling of spellings) {
       const checked = resolveCanonicalToolPath(cwd, spelling);
@@ -403,11 +448,16 @@ export function findUnrecognizedOutsidePath(
     return undefined;
   };
 
+  const checkString = (raw: string): string | undefined => {
+    if (!looksLikeAbsoluteOrHomePath(raw)) return undefined;
+    return checkResolvedPath(raw);
+  };
+
   const walk = (value: unknown, depth: number): string | undefined => {
-    if (checkedCount >= SECRETS_SCAN_MAX_STRINGS || depth > PATH_SCAN_MAX_DEPTH || value == null) {
-      return undefined;
-    }
+    if (value == null) return undefined;
+    if (depth > PATH_SCAN_MAX_DEPTH) return PATH_SCAN_LIMIT_SENTINEL;
     if (typeof value === 'string') {
+      if (checkedCount >= SECRETS_SCAN_MAX_STRINGS) return PATH_SCAN_LIMIT_SENTINEL;
       checkedCount += 1;
       return checkString(value);
     }
@@ -417,7 +467,6 @@ export function findUnrecognizedOutsidePath(
       for (const item of value) {
         const hit = walk(item, depth + 1);
         if (hit) return hit;
-        if (checkedCount >= SECRETS_SCAN_MAX_STRINGS) break;
       }
       return undefined;
     }
@@ -425,6 +474,15 @@ export function findUnrecognizedOutsidePath(
     const isScanned = scannedRecords.has(rec);
     for (const [key, val] of Object.entries(rec)) {
       if (isScanned && PATH_SCAN_KEY_SET.has(key) && typeof val === 'string') continue;
+      if (key === 'patch' && typeof val === 'string') {
+        for (const patchPath of extractPatchHeaderPaths(val)) {
+          if (checkedCount >= SECRETS_SCAN_MAX_STRINGS) return PATH_SCAN_LIMIT_SENTINEL;
+          checkedCount += 1;
+          const hit = checkResolvedPath(patchPath);
+          if (hit) return hit;
+        }
+        if (skipContentKeys) continue;
+      }
       if (skipContentKeys && NON_PATH_CONTENT_KEYS.has(key)) continue;
       if (isScanned && PATH_SCAN_ARRAY_KEY_SET.has(key) && Array.isArray(val)) {
         for (const item of val) {
@@ -436,7 +494,6 @@ export function findUnrecognizedOutsidePath(
       }
       const hit = walk(val, depth + 1);
       if (hit) return hit;
-      if (checkedCount >= SECRETS_SCAN_MAX_STRINGS) break;
     }
     return undefined;
   };
