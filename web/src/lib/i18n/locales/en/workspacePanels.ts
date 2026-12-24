@@ -177,7 +177,6 @@ export const enWorkspacePanels = {
   'ws.schedSec.deleteDesc': "Delete \"{title}\" ({summary})? Auto-runs will stop; past chat notices remain.",
   'ws.schedSec.confirmDelete': "Delete",
   'ws.subagent.failed': "Interrupted or failed",
-  'ws.subagent.completed': "Completed",
   'ws.subagent.queued': "Queued…",
   'ws.subagent.viewTrace': "View execution",
   'ws.subagent.runningSummary': "Running: {title}{more}",

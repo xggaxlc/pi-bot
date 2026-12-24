@@ -131,7 +131,7 @@ function renderArchivedSubagents(runs: any[]): { text: string; cleanup: () => vo
   try {
     const toggle = tree.root
       .findAll((node: any) => node.type === 'button')
-      .find((node: any) => textOf(node.props.children).includes('查看历史子 Agent'));
+      .find((node: any) => textOf(node.props.children).includes('查看历史分身'));
     assert.ok(toggle, '归档开关应渲染');
     renderer.act(() => toggle.props.onClick());
     return { text: tree.json(), cleanup };
@@ -240,13 +240,14 @@ test('HandoffQueuedCard / SubagentsSection / CollaborationsSection：queued 兜�
   assert.match(collaborations, /排队等待协同执行…/);
 });
 
-test('SubagentsSection：归档 completed / failed 的兜底文案不变', () => {
+test('SubagentsSection：归档卡片不再重复状态（右上角徽标已有，兜底行不再画）', () => {
   const { text, cleanup } = renderArchivedSubagents([
     subagentRun({ id: 'sa-done', status: 'completed', progress: '', completedAt: T0 + 1_000 }),
     subagentRun({ id: 'sa-failed', status: 'failed', progress: '', error: '', completedAt: T0 + 1_000 }),
   ]);
   try {
-    assert.ok((text.match(/已完成/g) ?? []).length >= 2, 'completed 卡片保留「已完成」兜底行');
+    // 用户口径：同一个状态不显示两次。右上角徽标算一次，下面那行兜底「已完成」删掉。
+    assert.equal((text.match(/已完成/g) ?? []).length, 1, 'completed 卡片只在徽标里说一次「已完成」');
     assert.match(text, /执行中断或失败/);
   } finally {
     cleanup();

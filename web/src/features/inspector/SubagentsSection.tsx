@@ -174,13 +174,13 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
 
   const subagentTasks = useMemo(() => runs.map(subagentAsTask), [runs]);
 
-  // 1. 进行中的子 Agent（排队中 或 执行中）
+  // 1. 进行中的分身（排队中 或 执行中）
   const activeTasks = useMemo(
     () => subagentTasks.filter((t) => t.status === 'running' || t.status === 'queued'),
     [subagentTasks],
   );
 
-  // 2. 归档的子 Agent（已完成、已失败、已取消、超时）
+  // 2. 归档的分身（已完成、已失败、已取消、超时）
   const archivedTasks = useMemo(
     () => subagentTasks.filter((t) => t.status !== 'running' && t.status !== 'queued'),
     [subagentTasks],
@@ -220,13 +220,13 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
       );
     }
 
-    // 已完成：轻量完成摘要行
+    // 已完成：右上角徽标已经是「已完成」，这里只在有真实进展摘要时补一行，避免同一个状态说两遍
     if (task.status === 'completed') {
-      const completedMsg = progress || t('ws.subagent.completed');
+      if (!progress) return null;
       return (
         <div className="pt-0.5 text-[11px] leading-snug text-emerald-700 dark:text-emerald-300 line-clamp-2 font-mono flex items-start gap-1.5">
           <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-          <span className="min-w-0 flex-1 break-words">{completedMsg}</span>
+          <span className="min-w-0 flex-1 break-words">{progress}</span>
         </div>
       );
     }
@@ -406,7 +406,7 @@ export const SubagentsSection: React.FC<SubagentsSectionProps> = ({
             </div>
           </div>
         )}
-        {/* 活跃中的子 Agent 列表 */}
+        {/* 活跃中的分身列表 */}
         {activeTasks.length > 0 ? (
           <div className="space-y-2">
             {activeTasks.map((task) => renderSubagentCard(task, false))}

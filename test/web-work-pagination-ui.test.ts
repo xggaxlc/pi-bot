@@ -268,7 +268,7 @@ test('SubagentsSection 与 CollaborationsSection 显示数据库真实总数（�
       onSelectTask: () => {},
     }),
   );
-  assert.ok(saOpen.includes('查看历史子 Agent'));
+  assert.ok(saOpen.includes('查看历史分身'));
   assert.ok(saOpen.includes('(243 条)'));
 
   const coOpen = await renderUi(
@@ -286,7 +286,7 @@ test('SubagentsSection 与 CollaborationsSection 显示数据库真实总数（�
   // 历史分页控件：剩余条数 / 加载中 / 错误重试 / 已显示全部
   const moreHtml = await renderUi(
     h(WorkHistoryArchive, {
-      label: '查看历史子 Agent',
+      label: '查看历史分身',
       items: saItems,
       archivedCount: 243,
       open: true,
@@ -341,7 +341,7 @@ test('SubagentsSection 与 CollaborationsSection 显示数据库真实总数（�
   const allItems = Array.from({ length: 120 }, (_, i) => mkSubagent(`sa_all_${i}`, 'completed', 2000 - i));
   const doneHtml = await renderUi(
     h(WorkHistoryArchive, {
-      label: '查看历史子 Agent',
+      label: '查看历史分身',
       items: allItems,
       archivedCount: 120,
       open: true,

@@ -119,7 +119,7 @@ export interface ChatEntryRowProps {
   onSelectBot: (botId: string) => void;
   onSelectTask?: (task: BoardTask) => void;
   onOpenHandoff?: (entry: ThreadEntry, targetBot?: BotConfig) => void;
-  /** 分身卡片的详情：按 runId 取真实 subagent run（与检查器「历史子 Agent」同一数据源）。 */
+  /** 分身卡片的详情：按 runId 取真实 subagent run（与检查器「历史分身」同一数据源）。 */
   onOpenSubagent?: (runId: string, entry: ThreadEntry) => void;
   onOpenRunsDialog?: (scheduleId: string, runId?: string | null) => void;
   onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
@@ -608,7 +608,7 @@ export function botsContentKey(allBots: readonly BotConfig[] | undefined): strin
  *
  * 分身卡**不能**走交接弹窗（`onOpenHandoff`）：那条路读的是 entry 上的 spec / result 字段，而分身回执的
  * entry 只有正文、没有这两列——弹窗于是显示成「等待执行启动 / 兜底结论 / 耗时 0 秒」。真实的 run 由
- * `GET /api/subagents/:id` 给，`onOpenSubagent` 用它，与检查器里的「历史子 Agent」同一份数据。
+ * `GET /api/subagents/:id` 给，`onOpenSubagent` 用它，与检查器里的「历史分身」同一份数据。
  */
 export function openWorkDetail(params: {
   card: WorkCardView;
