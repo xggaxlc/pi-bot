@@ -60,6 +60,8 @@ export interface WorkTaskInput {
   reusedConversationId?: string;
   /** 分身指定模型（缺席继承 Bot 默认模型）。 */
   model?: ModelRef;
+  /** ACP 模型选定时的显示名（与 `model` 一起写入会话覆写）。 */
+  modelName?: string;
   /** 分身指定思考等级（缺席继承 Bot 默认思考等级，按目标模型钳位）。 */
   thinkingLevel?: ThinkingLevel;
   /** 分身续用切换到不支持思考等级的模型时，显式清除 `app.thread.thinkingLevel`。 */
@@ -213,12 +215,14 @@ export interface WorkTaskDeps {
     title: string;
     runtimeTaskId: TaskId<WorkTaskResult>;
     model?: ModelRef;
+    modelName?: string;
     thinkingLevel?: ThinkingLevel;
   }): Promise<{ conversationId: string }>;
   /** 分身 `continueId` 续用已有会话且指定了模型 / 思考等级时，同步写回 `app.thread` 与 `pi.agent`。 */
   reconfigureWorker?(input: {
     conversationId: string;
     model?: ModelRef;
+    modelName?: string;
     thinkingLevel?: ThinkingLevel;
     clearThinkingLevel?: boolean;
   }): Promise<void>;

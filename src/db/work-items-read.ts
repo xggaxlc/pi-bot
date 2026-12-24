@@ -266,7 +266,7 @@ function resolvedDepth(row: WorkItemRow): number {
  * （第一轮），**不**把历史行抬成 2。
  */
 export function readSubagent(row: WorkItemRow): SubagentRun {
-  const { model, thinkingLevel, contextTokens, contextWindow } = workRuntimeMetaOf(row.meta);
+  const { model, modelName, thinkingLevel, contextTokens, contextWindow } = workRuntimeMetaOf(row.meta);
   return {
     id: textOf(row.id),
     botId: textOf(row.owner_bot_id),
@@ -284,6 +284,7 @@ export function readSubagent(row: WorkItemRow): SubagentRun {
     turns: optionalInt(row.turns) ?? undefined,
     cost: typeof row.cost === 'number' && Number.isFinite(row.cost) ? row.cost : undefined,
     ...(model ? { model } : {}),
+    ...(modelName ? { modelName } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -369,6 +370,7 @@ const VALID_THINKING_LEVELS = {
 
 export interface WorkRuntimeMeta {
   model?: ModelRef;
+  modelName?: string;
   thinkingLevel?: ThinkingLevel;
   contextTokens?: number;
   contextWindow?: number;
@@ -386,6 +388,9 @@ export function workRuntimeMetaOf(meta: unknown): WorkRuntimeMeta {
       model = { provider, modelId };
     }
   }
+  const rawModelName = obj.modelName;
+  const modelName =
+    typeof rawModelName === 'string' && rawModelName.trim() ? rawModelName.trim() : undefined;
   const rawThinking = obj.thinkingLevel;
   const thinkingLevel =
     typeof rawThinking === 'string' && Object.hasOwn(VALID_THINKING_LEVELS, rawThinking)
@@ -403,6 +408,7 @@ export function workRuntimeMetaOf(meta: unknown): WorkRuntimeMeta {
       : undefined;
   return {
     ...(model ? { model } : {}),
+    ...(modelName ? { modelName } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
     ...(contextTokens !== undefined ? { contextTokens } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),

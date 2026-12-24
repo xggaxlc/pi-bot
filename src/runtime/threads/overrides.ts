@@ -18,7 +18,7 @@ import type { ThreadServiceInternal } from './internal.js';
 export async function setThreadAgentOverrides(
   this: ThreadServiceInternal,
   conversationId: string,
-  overrides: { model?: ModelRef; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
+  overrides: { model?: ModelRef; modelName?: string; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
 ): Promise<{ model?: ModelRef; thinkingLevel?: ThinkingLevel }> {
     if (!overrides.model && overrides.thinkingLevel === undefined && !overrides.clearThinkingLevel) return {};
     const cid = conversationIdOf(conversationId);
@@ -33,7 +33,12 @@ export async function setThreadAgentOverrides(
       requestedThinking !== undefined ? this.clampThinkingLevel(nextModel, requestedThinking) : undefined;
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(AppThread, cid);
-      if (overrides.model) doc.model = toThreadModelRef(overrides.model);
+      if (overrides.model) {
+        doc.model = toThreadModelRef(overrides.model);
+        const modelName = overrides.modelName?.trim();
+        if (modelName) doc.modelName = modelName;
+        else delete doc.modelName;
+      }
       if (shouldClearThinking) delete doc.thinkingLevel;
       else if (nextThinking !== undefined) doc.thinkingLevel = nextThinking;
       await configure(tx, cid, {
