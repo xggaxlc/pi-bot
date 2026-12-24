@@ -6,9 +6,9 @@ import type { MemoryEvent, MemoryScope } from './store.js';
 
 const log = createLogger('memory-db');
 
-/** Retention (D43): a conversation keeps this many of its newest chunks; older ones are derived data. */
-export const CHUNKS_PER_CONVERSATION = 2000;
 const RECALL_SEED_HEAD_PREFIX = 'recall_seed_head:';
+/** One-time marker: pruned-history watermarks were reset so `reindexThreads` rescans full history. */
+const RECALL_BACKFILL_KEY = 'recall_full_history_backfill:v1';
 
 /** One row of the recall index. `ts` is the **indexing** time, not the entry's own timestamp. */
 export interface IndexChunkInput {
@@ -525,44 +525,10 @@ export class MemoryDb {
   }
 
   /**
-   * Retention (D43): keep only the newest `keepPerConversation` chunks **of each conversation**.
-   *
-   * Ordered by `entry_id`, never by `ts`: `ts` is the *indexing* time, so reindexing an old conversation would
-   * stamp it as new and time-based trimming would delete entries that are actually recent. `entry_id` is the
-   * durable entry id as text (numeric), so the cast orders it numerically rather than lexically ('9' < '10').
-   *
-   * `chunks_fts` is external-content with **no triggers** (writes are manual — see `indexChunk`), so every row
-   * removed from `chunks` has to be deleted from the index too. Forget that and the index keeps a rowid the
-   * content table no longer has: a search then **matches a chunk that does not exist**.
-   *
-   * `INSERT INTO chunks_fts(chunks_fts) VALUES('integrity-check')` does **not** catch that — measured against a
-   * deliberately dirty index (main table 0 rows, one phantom `match()` hit) it still reports ok. So a self-test
-   * has to assert `match()` returns 0 for the deleted text; the integrity check cannot stand in for it.
-   */
-  pruneChunks(keepPerConversation = CHUNKS_PER_CONVERSATION): { removed: number; conversations: number } {
-    if (keepPerConversation < 1) return { removed: 0, conversations: 0 };
-    return this.inTransaction(() => {
-      const victims = cachedPrepare(
-        this.db,
-        `SELECT id, text, conversation_id AS conversationId FROM (
-           SELECT id, text, conversation_id,
-                  ROW_NUMBER() OVER (
-                    PARTITION BY conversation_id
-                    ORDER BY CAST(entry_id AS INTEGER) DESC, entry_id DESC
-                  ) AS rank
-           FROM chunks
-         ) WHERE rank > ?`,
-      ).all(keepPerConversation) as { id: number; text: string; conversationId: string }[];
-      if (victims.length === 0) return { removed: 0, conversations: 0 };
-      this.dropChunkRows(victims);
-      return { removed: victims.length, conversations: new Set(victims.map((row) => row.conversationId)).size };
-    });
-  }
-
-  /**
    * The one place chunks are removed. `chunks_fts` is external-content without triggers, so a delete that forgets
-   * the index row leaves a phantom hit behind (see `pruneChunks`). Every caller goes through here — adding a
-   * "delete one conversation" path later cannot forget the index or the `recall_seed_head` watermark.
+   * the index row leaves a phantom hit behind (a search then matches a chunk that does not exist — `integrity-check`
+   * does not catch it). Every caller goes through here — adding a "delete one conversation" path later cannot
+   * forget the index or the `recall_seed_head` watermark.
    */
   private dropChunkRows(rows: readonly { id: number; text: string }[]): void {
     if (rows.length === 0) return;
@@ -588,22 +554,6 @@ export class MemoryDb {
     cachedPrepare(this.db, 'DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
   }
 
-  /**
-   * How many of this bot's conversations sit at the retention cap (D43): their older chunks were pruned, so a
-   * miss there may be a **window** miss rather than "nothing was ever said" (D47). Approximate by design — a
-   * conversation that reached the cap without ever being pruned counts too; the hint it triggers is a caveat,
-   * not a claim.
-   */
-  conversationsAtChunkLimit(botId: string, keep = CHUNKS_PER_CONVERSATION): number {
-    const row = cachedPrepare(
-      this.db,
-        `SELECT COUNT(*) AS n FROM (
-           SELECT conversation_id FROM chunks WHERE bot_id = ? GROUP BY conversation_id HAVING COUNT(*) >= ?
-         )`,
-    ).get(botId, keep) as { n: number } | undefined;
-    return Number(row?.n ?? 0);
-  }
-
   forgetConversation(conversationId: string): void {
     this.inTransaction(() => {
       this.dropConversationChunks(conversationId);
@@ -622,6 +572,30 @@ export class MemoryDb {
   setRecallSeedHead(conversationId: string, entryId: number): void {
     if (!Number.isSafeInteger(entryId) || entryId < 0) return;
     this.setState(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`, String(entryId));
+  }
+
+  /** Drop the watermark so the next `seedThreadIndex` rescans the conversation from its oldest entry. */
+  resetRecallSeedHead(conversationId: string): void {
+    cachedPrepare(this.db, 'DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
+  }
+
+  /** Oldest entry id present in `chunks` for a conversation, or `undefined` when it has no chunks. */
+  minIndexedEntryId(conversationId: string): number | undefined {
+    const row = cachedPrepare(
+      this.db,
+      'SELECT MIN(CAST(entry_id AS INTEGER)) AS oldest FROM chunks WHERE conversation_id = ?',
+    ).get(conversationId) as { oldest: number | null } | undefined;
+    const oldest = row?.oldest;
+    return typeof oldest === 'number' && Number.isSafeInteger(oldest) ? oldest : undefined;
+  }
+
+  /** Whether the one-time full-history backfill pass has completed on this database. */
+  recallBackfillDone(): boolean {
+    return this.state(RECALL_BACKFILL_KEY) === 'done';
+  }
+
+  markRecallBackfillDone(): void {
+    this.setState(RECALL_BACKFILL_KEY, 'done');
   }
 
   state(key: string): string | undefined {
