@@ -173,16 +173,38 @@ export function resolveSubagentModelAndThinking(params: {
     const effectiveModelId = explicitModelId ?? inheritedModelId ?? base.model.modelId;
     const effectiveModel: ModelRef = { provider: expectedProvider, modelId: effectiveModelId };
 
-    const rawCandidateThinking = thinkingParsed.value ?? inheritedThinking ?? base.thinkingLevel;
+    const explicitThinking = thinkingParsed.value;
+    const rawCandidateThinking = explicitThinking ?? inheritedThinking ?? base.thinkingLevel;
     const selectedModelEntry = availableModels.find((m) => m.id === effectiveModelId);
     let effectiveThinking: ThinkingLevel | undefined;
     if (selectedModelEntry?.thinkingLevels !== undefined) {
-      effectiveThinking =
-        selectedModelEntry.thinkingLevels.length === 0
-          ? undefined
-          : alignAcpThinkingLevel(rawCandidateThinking, selectedModelEntry.thinkingLevels);
+      if (selectedModelEntry.thinkingLevels.length === 0) {
+        if (explicitThinking !== undefined) {
+          return {
+            ok: false,
+            message: `ACP 模型「${effectiveModelId}」不支持思考等级（该模型不支持思考等级），请省略 thinkingLevel。`,
+          };
+        }
+        effectiveThinking = undefined;
+      } else {
+        effectiveThinking = alignAcpThinkingLevel(rawCandidateThinking, selectedModelEntry.thinkingLevels);
+        if (explicitThinking !== undefined && effectiveThinking === undefined) {
+          const supported = selectedModelEntry.thinkingLevels.map((l) => l.id).filter(Boolean).join(' / ');
+          return {
+            ok: false,
+            message: `ACP 模型「${effectiveModelId}」不支持思考等级「${explicitThinking}」${supported ? `（支持：${supported}）` : ''}。`,
+          };
+        }
+      }
     } else if ((acpStatus?.thinkingLevels ?? []).length > 0 && rawCandidateThinking) {
       effectiveThinking = alignAcpThinkingLevel(rawCandidateThinking, acpStatus!.thinkingLevels);
+      if (explicitThinking !== undefined && effectiveThinking === undefined) {
+        const supported = acpStatus!.thinkingLevels.map((l) => l.id).filter(Boolean).join(' / ');
+        return {
+          ok: false,
+          message: `外部智能体「${agentId}」不支持思考等级「${explicitThinking}」${supported ? `（支持：${supported}）` : ''}。`,
+        };
+      }
     } else {
       effectiveThinking = rawCandidateThinking;
     }
@@ -194,14 +216,15 @@ export function resolveSubagentModelAndThinking(params: {
         : undefined;
     const sessionThinkingLevel =
       effectiveThinking !== undefined &&
-      (thinkingParsed.value !== undefined ||
+      (explicitThinking !== undefined ||
         explicitModelId !== undefined ||
         (inheritedThinking !== undefined && inheritedThinking !== base.thinkingLevel))
         ? effectiveThinking
         : undefined;
     const clearSessionThinkingLevel =
       effectiveThinking === undefined &&
-      (inheritedThinking !== undefined || (explicitModelId !== undefined && base.thinkingLevel !== undefined))
+      (inheritedThinking !== undefined ||
+        ((explicitModelId !== undefined || inheritedModelId !== undefined) && base.thinkingLevel !== undefined))
         ? true
         : undefined;
 

@@ -1,5 +1,11 @@
 import { renderPrompt } from '../../../prompts/render.js';
 import {
+  SWARM_ACP_AGENT_ID_DESC_MANAGER,
+  SWARM_ACP_AGENT_ID_DESC_MEMBER,
+  SWARM_MODEL_DESC_MANAGER,
+  SWARM_MODEL_DESC_MEMBER,
+} from '../../swarm/member-spawn.js';
+import {
   SWARM_ACTION_DESCRIPTION_COORDINATOR,
   SWARM_ACTION_DESCRIPTION_DM,
 } from '../../swarm/tool-actions.js';
@@ -24,7 +30,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             name: { type: 'string', description: '成员名（add/kill 使用）：小写字母/数字/-/_，1–24 位。' },
             brief: { type: 'string', description: 'add 必填：下级成员初始任务书，自包含并自动发到消息板 @成员。' },
             role: { type: 'string', description: 'add 可选：worker（默认）或 verifier。' },
-            model: { type: 'string', description: 'add 可选：模型引用 provider/modelId 或唯一模型 id。' },
+            model: { type: 'string', description: SWARM_MODEL_DESC_MEMBER },
             thinkingLevel: {
               type: 'string',
               description: 'add 可选：off / minimal / low / medium / high / xhigh / max。',
@@ -35,7 +41,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             },
             acpAgentId: {
               type: 'string',
-              description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写。ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。',
+              description: SWARM_ACP_AGENT_ID_DESC_MEMBER,
             },
             n: {
               type: 'number',
@@ -69,7 +75,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             name: { type: 'string', description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' },
             brief: { type: 'string', description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' },
             role: { type: 'string', description: 'add 可选：worker（默认）或 verifier。' },
-            model: { type: 'string', description: 'add/model 可选：模型引用 provider/modelId 或唯一模型 id。' },
+            model: { type: 'string', description: SWARM_MODEL_DESC_MANAGER },
             thinkingLevel: {
               type: 'string',
               description: 'add/model 可选：off / minimal / low / medium / high / xhigh / max。',
@@ -77,7 +83,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             fork: { type: 'string', description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' },
             acpAgentId: {
               type: 'string',
-              description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写。ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。',
+              description: SWARM_ACP_AGENT_ID_DESC_MANAGER,
             },
             n: {
               type: 'number',

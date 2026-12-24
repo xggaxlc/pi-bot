@@ -85,24 +85,23 @@ export function parseThinkingLevel(
   return { ok: true, value: trimmed as ThinkingLevel };
 }
 
+export const SWARM_MODEL_DESC_MANAGER =
+  'add/model 可选：原生模型 provider/modelId 或唯一模型 id，或 ACP 模型 acp:<agentId>/<modelId>（ACP 成员 model 仅限同引擎内切换）。';
+
+export const SWARM_MODEL_DESC_MEMBER =
+  'add 可选：原生模型 provider/modelId 或唯一模型 id，或 ACP 模型 acp:<agentId>/<modelId>（省略 acpAgentId 且未探测时请显式传 acpAgentId 或 acp:<agentId>/<modelId>）。';
+
+export const SWARM_ACP_AGENT_ID_DESC_MANAGER =
+  'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写。ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。';
+
+export const SWARM_ACP_AGENT_ID_DESC_MEMBER =
+  'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写（仅限自己子树内派发，ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎）。';
+
 export function resolveNativeModel(
   models: SwarmServiceDeps['models'],
   raw: string,
 ): { ok: true; model: ModelRef } | { ok: false; message: string } {
-  if (!models) return { ok: false, message: `模型目录未就绪，无法指定模型「${raw}」。` };
-  const catalog = models.list();
-  const exact = catalog.find((m) => `${m.provider}/${m.id}` === raw);
-  if (exact) return { ok: true, model: { provider: exact.provider, modelId: exact.id } };
-  const byId = catalog.filter((m) => m.id === raw);
-  if (byId.length === 1) return { ok: true, model: { provider: byId[0]!.provider, modelId: byId[0]!.id } };
-  if (byId.length > 1) {
-    return {
-      ok: false,
-      message: `模型「${raw}」在多个提供商下都存在（${byId.map((m) => `${m.provider}/${m.id}`).join('、')}），请改用 provider/modelId。`,
-    };
-  }
-  const preview = catalog.slice(0, 6).map((m) => `${m.provider}/${m.id}`).join('、');
-  return { ok: false, message: `模型「${raw}」不在已配置的可用模型目录中。可用：${preview || '（无）'}。` };
+  return resolveConfiguredSubagentModel(models, raw);
 }
 
 function validateEnabledAcpAgent(
@@ -189,7 +188,12 @@ export function resolveMemberAcpAgent(input: {
       message: `模型「${rawModel}」既不在原生模型目录中，也不在主 Bot ACP 智能体「${botAcpId}」的可用列表中。${acpMatch.message}`,
     };
   }
-  return { ok: true };
+  return {
+    ok: false,
+    message:
+      `模型「${rawModel}」不在原生模型目录中，且主 Bot 的 ACP 智能体「${botAcpId}」尚未探测到可用模型列表；` +
+      `请先探测该智能体可用模型，或显式传 acpAgentId="${botAcpId}" / model="acp:${botAcpId}/${rawModel}"。`,
+  };
 }
 
 /**
@@ -338,15 +342,39 @@ export async function resolveAndApplyMemberSwitchModel(params: {
   let inheritedModel: ModelRef | undefined;
   let inheritedThinking: ThinkingLevel | undefined;
   if (memberAcpId) {
-    // 以线程文档里的显式覆写为继承基准，避免把历史快照固化为永久覆写。
-    const threadDoc = await params.deps
-      .harness()
-      .snapshot(AppThread, conversationIdOf(params.member.conversationId), bgCtx)
-      .catch(() => undefined);
+    const validAgent = validateEnabledAcpAgent(memberAcpId, params.customAcpPath);
+    if (!validAgent.ok) return validAgent;
+
+    const trimmedModel = (params.model ?? '').trim();
+    if (trimmedModel && !trimmedModel.toLowerCase().startsWith('acp:')) {
+      const acpModels = listAcpAgentsStatus(params.customAcpPath).find((a) => a.id === memberAcpId)?.models ?? [];
+      if (acpModels.length === 0) {
+        const nativeMatch = resolveConfiguredSubagentModel(params.deps.models, trimmedModel);
+        if (nativeMatch.ok) {
+          return {
+            ok: false,
+            message:
+              `ACP 成员「${memberAcpId}」不支持跨引擎切换到原生模型「${trimmedModel}」；` +
+              `如确实是该智能体的模型名，请先探测可用模型列表，或显式传 acp:${memberAcpId}/${trimmedModel}。`,
+          };
+        }
+      }
+    }
+
+    // 以线程文档里的显式覆写为继承基准，避免把历史快照固化为永久覆写；读取失败直接报错，防 swarm_members 与 app.thread 脑裂。
+    let threadDoc: { model?: { provider?: string; modelId?: string }; thinkingLevel?: string } | undefined;
+    try {
+      threadDoc = await params.deps
+        .harness()
+        .snapshot(AppThread, conversationIdOf(params.member.conversationId), bgCtx);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return { ok: false, message: `读取成员会话状态失败，已中止模型切换以避免状态不一致：${detail}` };
+    }
     if (threadDoc?.model?.provider === `acp:${memberAcpId}` && threadDoc.model.modelId) {
       inheritedModel = { provider: threadDoc.model.provider, modelId: threadDoc.model.modelId };
     }
-    if (threadDoc?.thinkingLevel) {
+    if (threadDoc?.thinkingLevel && (!threadDoc.model?.provider || threadDoc.model.provider === `acp:${memberAcpId}`)) {
       inheritedThinking = threadDoc.thinkingLevel as ThinkingLevel;
     }
   }

@@ -88,7 +88,9 @@ export class MemoryDb {
         after TEXT NOT NULL DEFAULT '',
         actor TEXT NOT NULL DEFAULT '',
         source TEXT NOT NULL DEFAULT '',
-        conversation_id TEXT
+        conversation_id TEXT,
+        target TEXT,
+        undoes_event_id INTEGER
       );
       CREATE INDEX IF NOT EXISTS memory_events_owner ON memory_events(scope, owner);
 
@@ -131,6 +133,19 @@ export class MemoryDb {
       }
     } catch (error) {
       log.warn('drop team_id failed', error);
+    }
+    try {
+      const eventColumns = this.db.prepare('PRAGMA table_info(memory_events)').all() as { name: string }[];
+      if (!eventColumns.some((column) => column.name === 'target')) {
+        this.db.exec('ALTER TABLE memory_events ADD COLUMN target TEXT');
+        log.info('added memory_events.target');
+      }
+      if (!eventColumns.some((column) => column.name === 'undoes_event_id')) {
+        this.db.exec('ALTER TABLE memory_events ADD COLUMN undoes_event_id INTEGER');
+        log.info('added memory_events.undoes_event_id');
+      }
+    } catch (error) {
+      log.warn('migrate memory_events columns failed', error);
     }
   }
 
@@ -316,7 +331,7 @@ export class MemoryDb {
   recordEvent(event: Omit<MemoryEvent, 'id' | 'ts'>): void {
     cachedPrepare(
       this.db,
-      'INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id, target, undoes_event_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
       .run(
         Date.now(),
@@ -328,6 +343,8 @@ export class MemoryDb {
         event.actor,
         event.source,
         event.conversationId ?? null,
+        event.target ?? null,
+        event.undoesEventId ?? null,
       );
   }
 
@@ -336,37 +353,32 @@ export class MemoryDb {
       this.db,
       'SELECT * FROM memory_events WHERE scope = ? AND owner = ? ORDER BY id DESC LIMIT ?',
     ).all(scope, owner, limit) as Record<string, unknown>[];
-    return rows.map((row) => ({
-      id: Number(row.id),
-      ts: Number(row.ts),
-      scope: String(row.scope) as MemoryScope,
-      owner: String(row.owner),
-      op: String(row.op),
-      before: String(row.before),
-      after: String(row.after),
-      actor: String(row.actor),
-      source: String(row.source),
-      conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-    }));
+    return rows.map(rowToMemoryEvent);
+  }
+
+  /** Recent mutation/undo events only (excludes read-only `search` audit rows so undo guards cannot be flushed). */
+  writeEvents(scope: MemoryScope, owner: string, limit = 500): MemoryEvent[] {
+    const rows = cachedPrepare(
+      this.db,
+      "SELECT * FROM memory_events WHERE scope = ? AND owner = ? AND op != 'search' ORDER BY id DESC LIMIT ?",
+    ).all(scope, owner, limit) as Record<string, unknown>[];
+    return rows.map(rowToMemoryEvent);
+  }
+
+  /** All mutation/undo events starting from `minId` (inclusive), ordered oldest-first for ledger replay. */
+  writeEventsSince(scope: MemoryScope, owner: string, minId: number): MemoryEvent[] {
+    const rows = cachedPrepare(
+      this.db,
+      "SELECT * FROM memory_events WHERE scope = ? AND owner = ? AND op != 'search' AND id >= ? ORDER BY id ASC",
+    ).all(scope, owner, minId) as Record<string, unknown>[];
+    return rows.map(rowToMemoryEvent);
   }
 
   event(id: number): MemoryEvent | undefined {
     const row = cachedPrepare(this.db, 'SELECT * FROM memory_events WHERE id = ?').get(id) as
       | Record<string, unknown>
       | undefined;
-    if (!row) return undefined;
-    return {
-      id: Number(row.id),
-      ts: Number(row.ts),
-      scope: String(row.scope) as MemoryScope,
-      owner: String(row.owner),
-      op: String(row.op),
-      before: String(row.before),
-      after: String(row.after),
-      actor: String(row.actor),
-      source: String(row.source),
-      conversationId: row.conversation_id === null ? null : String(row.conversation_id),
-    };
+    return row ? rowToMemoryEvent(row) : undefined;
   }
 
   // ----------------------------------------------------------- recall index
@@ -634,6 +646,23 @@ export class MemoryDb {
  */
 function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, '\\$&');
+}
+
+function rowToMemoryEvent(row: Record<string, unknown>): MemoryEvent {
+  return {
+    id: Number(row.id),
+    ts: Number(row.ts),
+    scope: String(row.scope) as MemoryScope,
+    owner: String(row.owner),
+    op: String(row.op),
+    before: String(row.before),
+    after: String(row.after),
+    actor: String(row.actor),
+    source: String(row.source),
+    conversationId: row.conversation_id === null ? null : String(row.conversation_id),
+    target: row.target === null || row.target === undefined ? null : String(row.target),
+    undoesEventId: row.undoes_event_id === null || row.undoes_event_id === undefined ? null : Number(row.undoes_event_id),
+  };
 }
 
 function likeTokens(query: string): [string, string, string] {

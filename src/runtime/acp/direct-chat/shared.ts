@@ -13,6 +13,7 @@ import type {
 } from './types.js';
 import { AppThread } from '../../../domain/docs.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
+import { isPathInside, resolveCanonicalPath } from '../../../domain/path-normalize.js';
 import {
   isAssignmentSession,
   isRoutineWorkerSession,
@@ -87,20 +88,11 @@ export function dropQueuedItemsAsCancelled(
 }
 
 export function realpathOrResolved(target: string): string {
-  const resolved = path.resolve(target);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
+  return resolveCanonicalPath(target);
 }
 
 export function isEqualOrChild(candidate: string, root: string): boolean {
-  const caseInsensitive = process.platform === 'darwin' || process.platform === 'win32';
-  const a = caseInsensitive ? candidate.toLowerCase() : candidate;
-  const b = caseInsensitive ? root.toLowerCase() : root;
-  const withSep = b.endsWith(path.sep) ? b : `${b}${path.sep}`;
-  return a === b || a.startsWith(withSep);
+  return isPathInside(root, candidate);
 }
 
 export function isProtectedSecretsCwd(targetCwd: string): boolean {
@@ -146,7 +138,10 @@ export function resolveTurnAcpModelAndThinking(params: {
       ? threadDoc.model.modelId.trim()
       : undefined;
   const threadThinking =
-    useThreadOverride && typeof threadDoc?.thinkingLevel === 'string' && threadDoc.thinkingLevel.trim()
+    useThreadOverride &&
+    (!threadDoc?.model?.provider || threadDoc.model.provider === `acp:${agentId}`) &&
+    typeof threadDoc?.thinkingLevel === 'string' &&
+    threadDoc.thinkingLevel.trim()
       ? threadDoc.thinkingLevel.trim()
       : undefined;
   const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;

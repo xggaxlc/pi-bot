@@ -1,5 +1,12 @@
 import { ENTRY_META_SOURCE } from '../contracts/memory.js';
 import type { MemoryEvent } from '../contracts/memory.js';
+import { redactSecretsInText, sliceRedactedHead } from '../runtime/acp/output-sanitize.js';
+
+const PEM_PRIVATE_KEY_HEADER_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/g;
+
+function redactPreview(text: string): string {
+  return redactSecretsInText(text).replace(PEM_PRIVATE_KEY_HEADER_RE, '[已脱敏]');
+}
 
 /**
  * 写入账本（`memory_events`）的一行一条渲染。给 `memory` 工具的 `action="history"` 用，也给 ACP 桥接的同名工具用。
@@ -45,10 +52,8 @@ function summarizeEvent(event: MemoryEvent): string {
   if (event.op === 'search') return '检索记录（只读，不可撤销）';
   const before = contentLines(event.before);
   const after = contentLines(event.after);
-  const beforeSet = new Set(before);
-  const afterSet = new Set(after);
-  const added = after.filter((line) => !beforeSet.has(line));
-  const removed = before.filter((line) => !afterSet.has(line));
+  const added = multisetDiff(after, before);
+  const removed = multisetDiff(before, after);
   if (added.length > 0) return `+ ${head(added[0]!)}${more(added.length)}`;
   if (removed.length > 0) return `− ${head(removed[0]!)}${more(removed.length)}`;
   return event.before === event.after ? '（内容未变）' : '（只调整了顺序或空白）';
@@ -63,8 +68,21 @@ function contentLines(text: string): string[] {
     .filter((line) => line !== '' && line !== ENTRY_SEPARATOR_LINE);
 }
 
+function multisetDiff(target: readonly string[], baseline: readonly string[]): string[] {
+  const counts = new Map<string, number>();
+  for (const line of baseline) counts.set(line, (counts.get(line) ?? 0) + 1);
+  const diff: string[] = [];
+  for (const line of target) {
+    const remaining = counts.get(line) ?? 0;
+    if (remaining > 0) counts.set(line, remaining - 1);
+    else diff.push(line);
+  }
+  return diff;
+}
+
 function head(line: string): string {
-  return line.length > SUMMARY_HEAD_CHARS ? `${line.slice(0, SUMMARY_HEAD_CHARS)}…` : line;
+  const safe = redactPreview(line);
+  return safe.length > SUMMARY_HEAD_CHARS ? `${sliceRedactedHead(safe, SUMMARY_HEAD_CHARS)}…` : safe;
 }
 
 function more(count: number): string {
