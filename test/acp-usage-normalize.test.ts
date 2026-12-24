@@ -846,3 +846,77 @@ next();
   assert.equal(view.groups[0]?.buckets[0]?.name, '剩余额度说明');
   assert.equal(JSON.stringify(view).includes('\uFFFD'), false);
 });
+
+test('21. #1004：Anthropic 蛇形 input_tokens / output_tokens 入账（usage_update 与 _meta.quota 两条路径）', () => {
+  // 复现 #1004：usage_update 只报蛇形字段时，input / output 之前都被丢成 0，只剩缓存数。
+  const snake = { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 40, cache_creation_input_tokens: 10 };
+  const normalized = normalizeAcpTokenUsage(snake);
+  assert.equal(normalized.status, 'complete');
+  assert.deepEqual(normalized.issues, []);
+  assert.ok(normalized.usage);
+  assert.deepEqual(normalized.usage, {
+    inputTokens: 100,
+    outputTokens: 20,
+    cachedReadTokens: 40,
+    cachedWriteTokens: 10,
+    totalTokens: 170,
+  });
+  assertInvariants(normalized.usage);
+
+  // usage_update 路径
+  const extracted = extractAcpUsageUpdateTokenUsage({ _meta: { usage: snake } });
+  assert.ok(extracted);
+  assert.equal(extracted.status, 'complete');
+  assert.deepEqual(extracted.usage, normalized.usage);
+
+  // _meta.quota.token_count 路径（走同一个归一化出口）
+  const quota = normalizeAcpPromptTokenUsage({ _meta: { quota: { token_count: snake } } });
+  assert.equal(quota.status, 'complete');
+  assert.deepEqual(quota.usage, normalized.usage);
+
+  // 没有缓存字段时也要认得出 input_tokens / output_tokens（之前整轮 unavailable）
+  const noCache = normalizeAcpTokenUsage({ input_tokens: 100, output_tokens: 20 });
+  assert.equal(noCache.status, 'complete');
+  assert.equal(noCache.usage?.inputTokens, 100);
+  assert.equal(noCache.usage?.outputTokens, 20);
+
+  // 驼峰与蛇形同时出现：同义字段只取先出现的那个，绝不重复相加
+  const both = normalizeAcpTokenUsage({ inputTokens: 100, outputTokens: 20, input_tokens: 100, output_tokens: 20 });
+  assert.equal(both.usage?.inputTokens, 100);
+  assert.equal(both.usage?.outputTokens, 20);
+  assert.equal(both.usage?.totalTokens, 120);
+  const camelFirst = normalizeAcpTokenUsage({ inputTokens: 7, input_tokens: 100, outputTokens: 3, output_tokens: 9 });
+  assert.equal(camelFirst.usage?.inputTokens, 7);
+  assert.equal(camelFirst.usage?.outputTokens, 3);
+
+  // 落账：issue 实测表的口径 —— input 100 / output 20 / cache_read 40 / cache_write 10，calls 1
+  const db = new BotDb(path.join(root, 'snake-case-usage.db'));
+  try {
+    const { stderr } = captureStderr(() => {
+      recordAcpTurnUsage(
+        { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+        {
+          botId: 'bot-snake',
+          conversationId: 'conv-snake',
+          agentId: 'codebuddy',
+          sessionId: 'sess-snake',
+          model: 'snake-model',
+          tokenUsageSource: 'usage_update',
+          tokenUsage: extracted.usage,
+          tokenUsageStatus: extracted.status,
+          tokenUsageIssues: extracted.issues,
+        },
+      );
+    });
+    assert.doesNotMatch(stderr, /ACP usage (partial|unavailable)/);
+    assert.deepEqual(readDailyRow(db, 'bot-snake', 'acp:codebuddy/snake-model'), {
+      input: 100,
+      output: 20,
+      cache_read: 40,
+      cache_write: 10,
+      calls: 1,
+    });
+  } finally {
+    db.close();
+  }
+});
