@@ -3,8 +3,11 @@
  *
  * 从 `manager/prompt.ts` 原样搬出，只为守住单文件 800 行棘轮；行为逐字未变。
  */
-import { log } from './manager/shared.js';
+import { createLogger } from '../../log.js';
 import { redactBase64InString, sanitizeRawOutputValue } from './output-sanitize.js';
+
+/** 与 `manager/shared.ts` 同一个 logger scope；这里直接取，避免 `acp/` 反向依赖它的子目录 `acp/manager/`。 */
+const log = createLogger('acp-manager');
 
 /**
  * `session/update` 变体里本层会消费的那几个；其余一律走 `noteUnconsumedUpdate` 留痕（A3）。
