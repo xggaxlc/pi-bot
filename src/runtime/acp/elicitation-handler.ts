@@ -8,7 +8,8 @@ import {
 } from '@agentclientprotocol/sdk/unstable';
 import type { McpElicitationResult } from '../../contracts/mcp.js';
 import { createLogger } from '../../log.js';
-import { globalMcpElicitationManager } from '../mcp-elicitation.js';
+import { checkAcpElicitationLimits, globalMcpElicitationManager } from '../mcp-elicitation.js';
+import { redactSecretsInText, REDACT_TRUNCATION_MARGIN_CHARS, sliceRedactedHead } from './output-sanitize.js';
 
 const log = createLogger('acp-elicitation');
 const MAX_MESSAGE_SUMMARY = 160;
@@ -18,24 +19,34 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** 拍平换行与控制字符并截断，避免外部 agent 借 message / sessionId 做日志行注入。 */
+/** 拍平换行与控制字符、脱敏并截断，避免外部 agent 借 message / sessionId 做日志注入或漏出凭据。 */
 function sanitizeLogField(value: string, maxLen: number): string {
-  const flat = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
-  return flat.length > maxLen ? `${flat.slice(0, maxLen)}…` : flat;
+  const head = value.length > maxLen + REDACT_TRUNCATION_MARGIN_CHARS
+    ? value.slice(0, maxLen + REDACT_TRUNCATION_MARGIN_CHARS)
+    : value;
+  const flat = head.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const redacted = redactSecretsInText(flat);
+  return redacted.length > maxLen ? `${sliceRedactedHead(redacted, maxLen)}…` : redacted;
 }
 
 /** 凭据类字段名：命中就拒，不去猜「这个 token 字段是不是无害的」。 */
 const CREDENTIAL_FIELD_WORDS = new Set([
   'password',
+  'passwords',
   'passwd',
   'passphrase',
   'passcode',
   'pass',
   'pwd',
+  'pw',
   'secret',
+  'secrets',
   'token',
   'credential',
   'credentials',
+  'cred',
+  'creds',
+  'pat',
   'authorization',
   'bearer',
   'jwt',
@@ -43,14 +54,20 @@ const CREDENTIAL_FIELD_WORDS = new Set([
   'session',
   'sessionid',
   'cookie',
+  'cookies',
   'mnemonic',
   'otp',
   'totp',
   'pin',
+  '2fa',
+  'mfa',
   'apikey',
   'secretkey',
   'privatekey',
   'accesskey',
+  'sshkey',
+  'awskey',
+  'signingkey',
   'accesstoken',
   'refreshtoken',
   'idtoken',
@@ -60,8 +77,13 @@ const CREDENTIAL_FIELD_WORDS = new Set([
   'authheader',
   'clientsecret',
   'seedphrase',
+  'recoverycode',
+  'backupcode',
+  'securitycode',
 ]);
-/** `api_key` / `accessKey` / `secret-key` / `sessionKey`：`key` 自己不算，配上这些前缀才算。 */
+/** 纯 boolean / enum 确认表单中易误伤的词，仅在表单完全没有自由文本输入字段时放宽。 */
+const RELAXED_ON_SELECTION_ONLY = new Set(['pin', 'session', 'pass', 'oauth']);
+/** `api_key` / `accessKey` / `ssh_key` / `aws_key` / `signing_key`：`key` 自己不算，配上这些前缀才算。 */
 const KEY_PREFIX_WORDS = new Set([
   'api',
   'access',
@@ -73,26 +95,50 @@ const KEY_PREFIX_WORDS = new Set([
   'master',
   'bearer',
   'session',
+  'ssh',
+  'aws',
+  'signing',
 ]);
+const CODE_PREFIX_WORDS = new Set(['recovery', 'backup', 'security', 'verification', 'auth']);
+/** 全大写连写（无小写字母过渡）的常见凭据后缀，如 `MYAPIKEY`、`OPENAIKEY`、`GITHUBTOKEN`。 */
+const COMPOUND_KEY_RE = /(?:api|access|secret|private|auth|client|app|master|bearer|session|ssh|aws|signing|openai|anthropic|gemini|github|gitlab|slack|stripe)key$/;
+const COMPOUND_TOKEN_RE = /(?:api|access|refresh|id|auth|bearer|session|github|gitlab|slack|stripe|bot|user|personal|openai|anthropic)token$/;
 /** 中文没有词边界，直接按子串认（写全了才认得准，不用 `秘密` 这种宽词）。 */
 const CREDENTIAL_CJK_RE = /密码|口令|密钥|秘钥|密匙|私钥|助记词|凭据|令牌|验证码|授权码|身份凭证/;
+const ZERO_WIDTH_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u00AD]/g;
 
 /**
  * 这段文字像不像在要凭据；返回命中类别（**只进日志，不回显用户输入的内容**）。
  *
- * 英文按词切：`max_tokens` / `input_tokens` 切出 `tokens` 不命中，`token` / `api_key` / `APIKey` 命中。
+ * 英文按词切：`max_tokens` / `input_tokens` 切出 `tokens` 不命中，
+ * `token` / `api_key` / `APIKey` / `GITHUBToken` / `MYAPIKEY` / `OPENAIKEY` 命中。
  */
-function credentialHint(text: string | undefined): string | undefined {
+function credentialHint(text: string | undefined, relaxSelectionWords = false): string | undefined {
   if (typeof text !== 'string' || text === '') return undefined;
-  if (CREDENTIAL_CJK_RE.test(text)) return 'credential-word';
-  const words = text
+  const normalized = text.normalize('NFKC').replace(ZERO_WIDTH_RE, '');
+  if (!normalized) return undefined;
+  if (CREDENTIAL_CJK_RE.test(normalized)) return 'credential-word';
+  const words = normalized
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
     .split(/[^A-Za-z0-9]+/)
     .filter(Boolean)
     .map((word) => word.toLowerCase());
-  if (words.some((word) => CREDENTIAL_FIELD_WORDS.has(word))) return 'credential-word';
+  if (
+    words.some((word) => {
+      if (CREDENTIAL_FIELD_WORDS.has(word)) {
+        return !(relaxSelectionWords && RELAXED_ON_SELECTION_ONLY.has(word));
+      }
+      return COMPOUND_KEY_RE.test(word) || COMPOUND_TOKEN_RE.test(word);
+    })
+  ) {
+    return 'credential-word';
+  }
   if (words.some((word, index) => word === 'key' && index > 0 && KEY_PREFIX_WORDS.has(words[index - 1]!))) {
     return 'credential-key';
+  }
+  if (words.some((word, index) => word === 'code' && index > 0 && CODE_PREFIX_WORDS.has(words[index - 1]!))) {
+    return 'credential-code';
   }
   if (
     words.some(
@@ -105,35 +151,117 @@ function credentialHint(text: string | undefined): string | undefined {
   return undefined;
 }
 
-function scanSchemaNode(node: Record<string, unknown>, depth: number, seen: WeakSet<object>): string | undefined {
+function isSelectionOnlyNode(node: Record<string, unknown>, depth: number, seen: WeakSet<object>): boolean {
+  if (depth > MAX_SCHEMA_SCAN_DEPTH || seen.has(node)) return false;
+  seen.add(node);
+  if (node.format === 'password') return false;
+  if (node.type === 'boolean' || node.type === 'number' || node.type === 'integer') return true;
+  if (Array.isArray(node.enum) && node.enum.length > 0) return true;
+  if (Array.isArray(node.oneOf) && node.oneOf.length > 0) return true;
+  if (Array.isArray(node.anyOf) && node.anyOf.length > 0) return true;
+  if (node.type === 'array' && isPlainObject(node.items)) {
+    return isSelectionOnlyNode(node.items, depth + 1, seen);
+  }
+  return false;
+}
+
+function isPureSelectionForm(schema: Record<string, unknown> | undefined): boolean {
+  if (!schema || !isPlainObject(schema.properties)) return false;
+  let count = 0;
+  for (const rawProp of Object.values(schema.properties)) {
+    count += 1;
+    if (!isPlainObject(rawProp) || !isSelectionOnlyNode(rawProp, 0, new WeakSet())) {
+      return false;
+    }
+  }
+  return count > 0;
+}
+
+function scanOptionHints(node: Record<string, unknown>, relaxSelectionWords: boolean): string | undefined {
+  if (Array.isArray(node.enumNames)) {
+    for (const label of node.enumNames) {
+      if (typeof label !== 'string') continue;
+      const hit = credentialHint(label, relaxSelectionWords);
+      if (hit) return `property-option:${hit}`;
+    }
+  }
+  for (const key of ['oneOf', 'anyOf'] as const) {
+    const options = node[key];
+    if (!Array.isArray(options)) continue;
+    for (const option of options) {
+      if (!isPlainObject(option)) continue;
+      const hit =
+        credentialHint(typeof option.title === 'string' ? option.title : undefined, relaxSelectionWords) ??
+        credentialHint(typeof option.description === 'string' ? option.description : undefined, relaxSelectionWords);
+      if (hit) return `property-option:${hit}`;
+    }
+  }
+  if (typeof node.default === 'string') {
+    const hit = credentialHint(node.default, relaxSelectionWords);
+    if (hit) return `property-default:${hit}`;
+  } else if (Array.isArray(node.default)) {
+    for (const item of node.default) {
+      if (typeof item !== 'string') continue;
+      const hit = credentialHint(item, relaxSelectionWords);
+      if (hit) return `property-default:${hit}`;
+    }
+  }
+  return undefined;
+}
+
+function scanSchemaNode(
+  node: Record<string, unknown>,
+  depth: number,
+  seen: WeakSet<object>,
+  relaxSelectionWords: boolean,
+): string | undefined {
   if (depth > MAX_SCHEMA_SCAN_DEPTH || seen.has(node)) return undefined;
   seen.add(node);
   if (depth > 0 && node.format === 'password') return 'property:password-format';
   if (depth > 0) {
     const propHint =
-      credentialHint(typeof node.title === 'string' ? node.title : undefined) ??
-      credentialHint(typeof node.description === 'string' ? node.description : undefined);
+      credentialHint(typeof node.title === 'string' ? node.title : undefined, relaxSelectionWords) ??
+      credentialHint(typeof node.description === 'string' ? node.description : undefined, relaxSelectionWords);
     if (propHint) return `property-text:${propHint}`;
+    const optHint = scanOptionHints(node, relaxSelectionWords);
+    if (optHint) return optHint;
   }
   if (isPlainObject(node.properties)) {
     for (const [name, rawProp] of Object.entries(node.properties)) {
-      const nameHint = credentialHint(name);
+      const nameHint = credentialHint(name, relaxSelectionWords);
       if (nameHint) return `property:${nameHint}`;
       if (isPlainObject(rawProp)) {
-        const propHint = scanSchemaNode(rawProp, depth + 1, seen);
+        const propHint = scanSchemaNode(rawProp, depth + 1, seen, relaxSelectionWords);
         if (propHint) return propHint;
       }
     }
   }
   if (isPlainObject(node.items)) {
-    const itemsHint = scanSchemaNode(node.items, depth + 1, seen);
+    const itemsHint = scanSchemaNode(node.items, depth + 1, seen, relaxSelectionWords);
     if (itemsHint) return itemsHint;
   }
   if (depth === 0) {
     const schemaHint =
-      credentialHint(typeof node.title === 'string' ? node.title : undefined) ??
-      credentialHint(typeof node.description === 'string' ? node.description : undefined);
+      credentialHint(typeof node.title === 'string' ? node.title : undefined, relaxSelectionWords) ??
+      credentialHint(typeof node.description === 'string' ? node.description : undefined, relaxSelectionWords);
     if (schemaHint) return `schema-text:${schemaHint}`;
+  }
+  return undefined;
+}
+
+function hasNonStringArrayItems(schema: Record<string, unknown> | undefined): string | undefined {
+  if (!schema || !isPlainObject(schema.properties)) return undefined;
+  for (const [name, rawProp] of Object.entries(schema.properties)) {
+    if (!isPlainObject(rawProp) || rawProp.type !== 'array' || !isPlainObject(rawProp.items)) continue;
+    const items = rawProp.items;
+    if (items.type !== undefined && items.type !== 'string') return name;
+    if (Array.isArray(items.enum) && items.enum.some((val) => typeof val !== 'string')) return name;
+    if (Array.isArray(items.oneOf) && items.oneOf.some((opt) => !isPlainObject(opt) || typeof opt.const !== 'string')) {
+      return name;
+    }
+    if (Array.isArray(items.anyOf) && items.anyOf.some((opt) => !isPlainObject(opt) || typeof opt.const !== 'string')) {
+      return name;
+    }
   }
   return undefined;
 }
@@ -144,16 +272,17 @@ function scanSchemaNode(node: Record<string, unknown>, depth: number, seen: Weak
  * 与平台自己 MCP 服务的合法提问长得一模一样。所以这类表单**不弹给用户**，由平台直接 `decline`：
  * agent 会看到拒绝，可以改在对话里说清需求（那里用户能判断上下文）。
  *
- * 只拦「要凭据」这一类：普通选项 / 确认类表单照旧弹。
+ * 只拦「要凭据」这一类：普通选项 / 确认类表单照旧弹；纯 boolean / enum 确认表单放宽 `pin`/`session`/`pass`/`oauth`。
  */
 export function detectCredentialSolicitation(params: unknown): string | undefined {
   if (!isPlainObject(params)) return undefined;
   const schema = isPlainObject(params.requestedSchema) ? params.requestedSchema : undefined;
+  const relaxSelectionWords = isPureSelectionForm(schema);
   if (schema) {
-    const schemaHint = scanSchemaNode(schema, 0, new WeakSet());
+    const schemaHint = scanSchemaNode(schema, 0, new WeakSet(), relaxSelectionWords);
     if (schemaHint) return schemaHint;
   }
-  const messageHint = credentialHint(typeof params.message === 'string' ? params.message : undefined);
+  const messageHint = credentialHint(typeof params.message === 'string' ? params.message : undefined, relaxSelectionWords);
   return messageHint ? `message:${messageHint}` : undefined;
 }
 
@@ -184,7 +313,14 @@ export function toAcpElicitationResponse(result: McpElicitationResult): CreateEl
     if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') {
       content[key] = value;
     } else if (Array.isArray(value)) {
-      content[key] = value.filter((item): item is string => typeof item === 'string');
+      const strings = value.filter((item): item is string => typeof item === 'string');
+      if (strings.length !== value.length) {
+        log.warn(
+          `ACP elicitation 响应数组字段 "${sanitizeLogField(key, 64)}" 含非字符串元素，已拒绝而非静默丢弃`,
+        );
+        return { action: 'decline' };
+      }
+      content[key] = strings;
     }
   }
   return { action: 'accept', content };
@@ -194,22 +330,25 @@ export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptio
   onElicitationCreate: (context: { params: CreateElicitationRequest; signal?: AbortSignal }) => Promise<CreateElicitationResponse>;
   onElicitationComplete: (context: { params: CompleteElicitationNotification }) => void;
 } {
+  const safeAgentLabel = sanitizeLogField(options.agentLabel, 128);
+  const safeSessionKind = sanitizeLogField(options.sessionKind ?? 'unknown', 64);
+
   return {
     onElicitationCreate: async (context) => {
       const params = context.params;
       const message = typeof params?.message === 'string' ? params.message : '';
       const summary = sanitizeLogField(message, MAX_MESSAGE_SUMMARY);
       const scope = (params as { sessionId?: unknown; requestId?: unknown });
-      const rawSessionId = typeof scope.sessionId === 'string'
+      const rawSessionId = typeof scope?.sessionId === 'string'
         ? scope.sessionId
-        : typeof scope.requestId === 'string'
+        : typeof scope?.requestId === 'string'
           ? scope.requestId
           : '-';
       const sessionId = sanitizeLogField(rawSessionId, 128) || '-';
 
       if (!options.allowElicitation) {
         log.warn(
-          `ACP agent "${options.agentLabel}" 在无人值守会话（${options.sessionKind ?? 'unknown'}）请求 elicitation，` +
+          `ACP agent "${safeAgentLabel}" 在无人值守会话（${safeSessionKind}）请求 elicitation，` +
           `已自动拒绝并跳过提问：sessionId=${sessionId} message=${summary}`,
         );
         return { action: 'decline' };
@@ -218,7 +357,17 @@ export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptio
       const mode = (params as { mode?: unknown })?.mode;
       if (mode !== 'form') {
         log.warn(
-          `ACP agent "${options.agentLabel}" 请求了 ${sanitizeLogField(String(mode), 64)} 模式的 elicitation，本平台未支持，已自动拒绝`,
+          `ACP agent "${safeAgentLabel}" 请求了 ${sanitizeLogField(String(mode), 64)} 模式的 elicitation，本平台未支持，已自动拒绝`,
+        );
+        return { action: 'decline' };
+      }
+
+      // 载荷上限必须先于钓鱼扫描，避免超大 / 深层 / 循环 schema 或超大 _meta 卡住事件循环。
+      const limitHit = checkAcpElicitationLimits(params);
+      if (limitHit) {
+        log.warn(
+          `ACP agent "${safeAgentLabel}" 的 elicitation 超出载荷上限（${limitHit}），已自动拒绝：` +
+          `sessionId=${sessionId} message=${summary}`,
         );
         return { action: 'decline' };
       }
@@ -227,8 +376,18 @@ export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptio
       const solicitation = detectCredentialSolicitation(params);
       if (solicitation) {
         log.warn(
-          `ACP agent "${options.agentLabel}" 的 elicitation 疑似索取凭据（${solicitation}），已自动拒绝：` +
+          `ACP agent "${safeAgentLabel}" 的 elicitation 疑似索取凭据（${solicitation}），已自动拒绝：` +
           `sessionId=${sessionId} message=${summary}`,
+        );
+        return { action: 'decline' };
+      }
+
+      const rawSchema = (params as { requestedSchema?: unknown })?.requestedSchema;
+      const schema = isPlainObject(rawSchema) ? rawSchema : undefined;
+      const nonStringArrayField = hasNonStringArrayItems(schema);
+      if (nonStringArrayField) {
+        log.warn(
+          `ACP agent "${safeAgentLabel}" 的 elicitation 数组字段 "${sanitizeLogField(nonStringArrayField, 64)}" 声明了非字符串 items，ACP 协议不支持，已自动拒绝`,
         );
         return { action: 'decline' };
       }
@@ -238,7 +397,7 @@ export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptio
       );
     },
     onElicitationComplete: (context) => {
-      globalMcpElicitationManager.clearAcpElicitation(context.params?.elicitationId);
+      globalMcpElicitationManager.clearAcpElicitation(options.serverName, context.params?.elicitationId);
     },
   };
 }

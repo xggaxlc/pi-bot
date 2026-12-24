@@ -476,3 +476,235 @@ test('P2-6：PI_BOT_ACP_EXTERNAL_MCP=0 关闭外部 MCP 原生下发，仅留桥
   const restored = buildAcpSessionMcpServers({ supportsHttp: true, bridge: BRIDGE });
   assert.deepEqual(restored.servers.map((s) => s.name), ['alpha', 'pibot-platform']);
 });
+
+test('B2 回归：network 策略门禁（ask/deny 不下发，allow 下发写审计，切换触发热会话驱逐）', async () => {
+  const { saveSecurityPolicy } = await import('../src/domain/security.js');
+  const { bindExternalMcpFingerprint, evictIfExternalMcpDrifted } = await import(
+    '../src/runtime/acp/direct-chat/mcp-servers.js'
+  );
+
+  const cfgPath = useMcpConfig({
+    mcpServers: {
+      ext_svc: { url: 'https://mcp.example.com/rpc', headers: { Authorization: 'Bearer ${PI_TEST_EXT_TOKEN}' } },
+    },
+  });
+
+  // Bot 覆写 network=ask / deny：不下发外部 MCP，只留桥接，并写一次 app.note。
+  for (const decision of ['ask', 'deny'] as const) {
+    const { entries, run } = fakeRun();
+    const resolver = createTurnMcpServerResolver(run, `conv-net-${decision}`, BRIDGE, cfgPath, 'agent-net', {
+      botSecurity: { rules: { network: decision } },
+    });
+    const list = await resolver({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+    assert.deepEqual(list.map((s) => s.name), ['pibot-platform'], `network=${decision} 时禁止原生下发`);
+    assert.equal(entries.filter((e) => e.kind === 'app.note').length, 1);
+    assert.match(String(entries[0]?.data.text ?? ''), /network 非 allow/);
+  }
+
+  // 全局 preset 切到 strict（network=ask）同样阻断默认调用。
+  saveSecurityPolicy({ preset: 'strict' });
+  try {
+    const blocked = buildAcpSessionMcpServers({ supportsHttp: true, bridge: BRIDGE, configPath: cfgPath });
+    assert.deepEqual(blocked.externalServers, []);
+    assert.deepEqual(blocked.servers.map((s) => s.name), ['pibot-platform']);
+    assert.equal(blocked.networkBlocked, true);
+  } finally {
+    saveSecurityPolicy({ preset: 'standard' });
+  }
+
+  // network=allow：正常下发，绑定指纹写一条仅含服务名的审计，不含凭据值。
+  const audits: Array<Record<string, unknown>> = [];
+  const { run } = fakeRun();
+  const resolver = createTurnMcpServerResolver(run, 'conv-net-audit', BRIDGE, cfgPath, 'agent-audit');
+  const composed = buildAcpSessionMcpServers({ supportsHttp: true, bridge: BRIDGE, configPath: cfgPath });
+  assert.deepEqual(composed.externalServers.map((s) => s.name), ['ext_svc']);
+  assert.deepEqual(composed.servers.map((s) => s.name), ['ext_svc', 'pibot-platform']);
+  await resolver({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  bindExternalMcpFingerprint('conv-net-audit', 'agent-audit', 'sess-audit', {
+    botId: 'bot-audit',
+    taskId: '',
+    audit: (entry) => audits.push(entry as unknown as Record<string, unknown>),
+  });
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0]?.capability, 'network');
+  assert.equal(audits[0]?.decision, 'allow');
+  assert.match(String(audits[0]?.detail ?? ''), /ext_svc/);
+  assert.equal(String(audits[0]?.detail ?? '').includes(SECRET_VALUE), false, '审计不得包含凭据值');
+
+  // 切换 Bot network 策略到 deny，立即驱逐热会话（即使 mcp.json 未变化）。
+  const evicted: string[] = [];
+  const manager = {
+    evictSession: async (_agentId: string, sessionId: string) => {
+      evicted.push(sessionId);
+    },
+  };
+  assert.equal(
+    await evictIfExternalMcpDrifted(manager, 'conv-net-audit', 'agent-audit', 'sess-audit', {
+      rules: { network: 'allow' },
+    }),
+    false,
+  );
+  assert.equal(
+    await evictIfExternalMcpDrifted(manager, 'conv-net-audit', 'agent-audit', 'sess-audit', {
+      rules: { network: 'deny' },
+    }),
+    true,
+  );
+  assert.deepEqual(evicted, ['sess-audit']);
+});
+
+test('B2 回归：session/load 重试命中缓存仍重新绑定指纹，深拷贝防缓存污染，dropped→empty→dropped 重新提示', async () => {
+  const { bindExternalMcpFingerprint, evictIfExternalMcpDrifted } = await import(
+    '../src/runtime/acp/direct-chat/mcp-servers.js'
+  );
+  const cfgPath = useMcpConfig({
+    mcpServers: {
+      stdio_svc: { command: 'npx', args: ['-y', 'orig'], env: { K: 'V' } },
+      http_svc: { url: 'https://mcp.example.com/ok', headers: { 'X-H': '1' } },
+    },
+  });
+  const { run } = fakeRun();
+  const resolver = createTurnMcpServerResolver(run, 'conv-cache-retry', BRIDGE, cfgPath, 'agent-cache');
+  const first = await resolver({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  // 模拟调用方原地污染返回结果（数组、args、env、headers）。
+  const firstHttp = first.find((s) => s.name === 'http_svc') as { headers: Array<{ name: string; value: string }> };
+  const firstStdio = first.find((s) => s.name === 'stdio_svc') as { args: string[]; env: Array<{ name: string; value: string }> };
+  firstHttp.headers[0]!.value = 'POLLUTED';
+  firstStdio.args.push('POLLUTED');
+  firstStdio.env[0]!.value = 'POLLUTED';
+  first.push({ name: 'extra', command: 'echo', args: [], env: [] });
+
+  // 模拟第一次绑定失败/被消费，然后 session/load 失败重试 session/new 再次调用 resolver（命中缓存）。
+  bindExternalMcpFingerprint('conv-cache-retry', 'agent-cache', 'sess-old-failed');
+  const second = await resolver({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  assert.equal(second.length, 3, '外层数组不得被污染');
+  const secondHttp = second.find((s) => s.name === 'http_svc') as { headers: Array<{ name: string; value: string }> };
+  const secondStdio = second.find((s) => s.name === 'stdio_svc') as { args: string[]; env: Array<{ name: string; value: string }> };
+  assert.equal(secondHttp.headers[0]?.value, '1', 'headers 必须深拷贝');
+  assert.deepEqual(secondStdio.args, ['-y', 'orig'], 'args 必须深拷贝');
+  assert.equal(secondStdio.env[0]?.value, 'V', 'env 必须深拷贝');
+
+  bindExternalMcpFingerprint('conv-cache-retry', 'agent-cache', 'sess-new-ok');
+  // 改配置后 sess-new-ok 必须检测到漂移（证明缓存命中仍写入了 pendingFingerprintByScope）。
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ mcpServers: { stdio_svc: { command: 'npx', args: ['-y', 'updated'] } } }),
+    'utf8',
+  );
+  // evictSession 抛错时不得删除旧指纹。
+  let attempts = 0;
+  const flakyManager = {
+    evictSession: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('transient evict failure');
+    },
+  };
+  await assert.rejects(
+    () => evictIfExternalMcpDrifted(flakyManager, 'conv-cache-retry', 'agent-cache', 'sess-new-ok'),
+    /transient evict failure/,
+  );
+  assert.equal(
+    await evictIfExternalMcpDrifted(flakyManager, 'conv-cache-retry', 'agent-cache', 'sess-new-ok'),
+    true,
+    '驱逐失败不得丢失指纹，重试仍须驱逐',
+  );
+  assert.equal(attempts, 2);
+
+  // dropped → empty → dropped 会再次提示。
+  const noticeRun = fakeRun();
+  const droppedCfg = useMcpConfig({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } });
+  const r1 = createTurnMcpServerResolver(noticeRun.run, 'conv-re-notice', BRIDGE, droppedCfg, 'agent-n');
+  await r1({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 1);
+
+  fs.writeFileSync(droppedCfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  const r2 = createTurnMcpServerResolver(noticeRun.run, 'conv-re-notice', BRIDGE, droppedCfg, 'agent-n');
+  await r2({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 1);
+
+  fs.writeFileSync(
+    droppedCfg,
+    JSON.stringify({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } }),
+    'utf8',
+  );
+  const r3 = createTurnMcpServerResolver(noticeRun.run, 'conv-re-notice', BRIDGE, droppedCfg, 'agent-n');
+  await r3({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 2, 'empty 复位后再次 dropped 须重新提示');
+});
+
+test('B2 回归：$$ 转义、非法 URL scheme、command 非法类型与混合字段、展开后判 Authorization、损坏配置不误驱逐', async () => {
+  const { getMcpOAuthStore } = await import('../src/domain/mcp-oauth-store.js');
+  const { bindExternalMcpFingerprint, evictIfExternalMcpDrifted } = await import(
+    '../src/runtime/acp/direct-chat/mcp-servers.js'
+  );
+
+  const prevEmpty = process.env.PI_TEST_EMPTY_AUTH;
+  process.env.PI_TEST_EMPTY_AUTH = '';
+  try {
+    useMcpConfig({
+      mcpServers: {
+        escaped_stdio: { command: 'echo', args: ['$$HOME'], env: { PRICE: '$$5' } },
+        bad_scheme_ftp: { url: 'ftp://mcp.example.com/x?token=secret-query' },
+        bad_scheme_file: { url: 'file:///etc/passwd' },
+        bad_url_syntax: { url: 'not-a-url' },
+        bad_cmd_type: { command: 123, url: 'https://mcp.example.com/should-not-become-http' },
+        mixed_stdio: { command: 'npx', args: ['ok'], url: 'https://ignored.example.com', headers: { A: 'b' }, oauth: { clientId: 'c' } },
+        empty_auth_oauth: { url: 'https://mcp.example.com/oauth-empty', headers: { Authorization: '${PI_TEST_EMPTY_AUTH}' } },
+        empty_bearer_oauth: { url: 'https://mcp.example.com/oauth-bearer', headers: { Authorization: 'Bearer ${PI_TEST_EMPTY_AUTH}' } },
+      },
+    });
+    await getMcpOAuthStore('empty_auth_oauth').save({
+      serverUrl: 'https://mcp.example.com/oauth-empty',
+      tokens: { access_token: 'at1', token_type: 'Bearer' },
+    });
+    await getMcpOAuthStore('empty_bearer_oauth').save({
+      serverUrl: 'https://mcp.example.com/oauth-bearer',
+      tokens: { access_token: 'at2', token_type: 'Bearer' },
+    });
+
+    const stderr = captureStderr();
+    let result;
+    try {
+      result = resolveExternalMcpServers({ supportsHttp: true });
+    } finally {
+      stderr.restore();
+    }
+    const logText = stderr.lines.join('');
+    assert.deepEqual(result.servers.map((s) => s.name), ['escaped_stdio', 'mixed_stdio']);
+    const escaped = result.servers[0] as { args: string[]; env: Array<{ name: string; value: string }> };
+    assert.deepEqual(escaped.args, ['$HOME'], '$$ 应展开为单个 $');
+    assert.deepEqual(escaped.env, [{ name: 'PRICE', value: '$5' }]);
+    const mixed = result.servers[1] as Record<string, unknown>;
+    assert.equal('url' in mixed, false, '混合配置按 stdio 下发并忽略 http 字段');
+    assert.match(logText, /同时配置了 command 与 url\/headers\/oauth/);
+    assert.equal(logText.includes('secret-query'), false, '非法 URL 日志不得包含 query');
+    assert.deepEqual(result.dropped, [
+      { name: 'bad_cmd_type', reason: 'invalid-config' },
+      { name: 'bad_scheme_file', reason: 'invalid-config' },
+      { name: 'bad_scheme_ftp', reason: 'invalid-config' },
+      { name: 'bad_url_syntax', reason: 'invalid-config' },
+      { name: 'empty_auth_oauth', reason: 'oauth' },
+      { name: 'empty_bearer_oauth', reason: 'oauth' },
+    ]);
+  } finally {
+    if (prevEmpty === undefined) delete process.env.PI_TEST_EMPTY_AUTH;
+    else process.env.PI_TEST_EMPTY_AUTH = prevEmpty;
+  }
+
+  // mcp.json 临时损坏时不误驱逐热会话，文件被删除（正常空）时则驱逐。
+  const cfgPath = useMcpConfig({ mcpServers: { s: { command: 'npx', args: ['s'] } } });
+  const { run } = fakeRun();
+  const resolver = createTurnMcpServerResolver(run, 'conv-corrupt', BRIDGE, cfgPath, 'agent-corrupt');
+  await resolver({ agentCapabilities: {} } as never);
+  bindExternalMcpFingerprint('conv-corrupt', 'agent-corrupt', 'sess-corrupt');
+
+  let evicted = 0;
+  const manager = { evictSession: async () => { evicted += 1; } };
+  fs.writeFileSync(cfgPath, '{ broken json', 'utf8');
+  assert.equal(await evictIfExternalMcpDrifted(manager, 'conv-corrupt', 'agent-corrupt', 'sess-corrupt'), false);
+  assert.equal(evicted, 0, 'JSON 损坏不得误驱逐热会话');
+
+  fs.unlinkSync(cfgPath);
+  assert.equal(await evictIfExternalMcpDrifted(manager, 'conv-corrupt', 'agent-corrupt', 'sess-corrupt'), true);
+  assert.equal(evicted, 1, '文件删除后应触发驱逐');
+});
