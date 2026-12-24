@@ -77,28 +77,49 @@ const list = (entries: any[], extra: Record<string, unknown> = {}): any =>
 
 // ─────────────────────────────────────────── a. 工具卡（派单 / 通用工具调用）
 
-test('工具卡：派单（assign_task）渲染成协作横幅，并解析出目标 Bot 名（老数据，没有 taskId）', async () => {
-  const html = await renderUi(
-    list([
-      entry({
-        kind: 'pi.tool-result',
-        role: 'tool',
-        toolName: 'assign_task',
-        // 服务端算好的「这是派单」（W-w）：前端不再比对工具名。老 transcript 也一样能拿到 ——
-        // `toThreadEntry` 读记录时现算，与写入时间无关。
-        isDispatch: true,
-        text: '[任务 #t1 已派给 AI对话采集] 干活',
-        to: 'bot-b',
-        failed: false,
-      }),
-    ]),
-  );
+test('工具卡：没有 taskId 的成功派单（assign_task）不画匿名横幅；开发者视图按普通工具记录显示', async () => {
+  const legacy = entry({
+    kind: 'pi.tool-result',
+    role: 'tool',
+    toolName: 'assign_task',
+    // 服务端算好的「这是派单」（W-w）：前端不再比对工具名。老 transcript 也一样能拿到 ——
+    // `toThreadEntry` 读记录时现算，与写入时间无关。
+    isDispatch: true,
+    text: '[任务 #t1 已派给 AI对话采集] 干活',
+    to: 'bot-b',
+    failed: false,
+  });
 
-  // 派单的结果是一行横幅（`BotHandoffBanner`）：只有**没有 `taskId` 的老数据**还是这个形态；
-  // 新数据（`entry.taskId` 有值）在 W-h0 之后是一张工作卡，见 `test/web-render-workcard.test.ts`。
-  assert.match(html, /animate-in fade-in/, '派单走横幅');
-  assert.match(html, /已发消息给/);
-  assert.match(html, /AI对话采集/, '目标 Bot 名从 entry.to 解析出来（不回退成“未知智能体”）');
+  const hidden = await renderUi(list([legacy], { showTools: false }));
+  assert.equal(hidden.includes('已发消息给'), false, '普通视图不再画协作横幅');
+  assert.equal(hidden.includes('协作任务'), false, '没有目标 Bot 时也不再画匿名按钮');
+  assert.equal(hidden.includes('派发任务'), false, '普通视图不显示工具记录');
+
+  const developer = await renderUi(list([legacy], { showTools: true }));
+  assert.match(developer, /派发任务/, '开发者视图按普通工具记录显示，信息不丢');
+  assert.equal(developer.includes('已发消息给'), false);
+  assert.equal(developer.includes('协作任务'), false);
+});
+
+test('工具卡：失败的派单（assign_task）始终显示错误卡', async () => {
+  const html = await renderUi(
+    list(
+      [
+        entry({
+          kind: 'pi.tool-result',
+          role: 'tool',
+          toolName: 'assign_task',
+          isDispatch: true,
+          text: '未知 Bot「bot-missing」，可用：bot-b',
+          failed: true,
+        }),
+      ],
+      { showTools: false },
+    ),
+  );
+  assert.match(html, /派发任务/);
+  assert.match(html, /失败/);
+  assert.equal(html.includes('协作任务'), false);
 });
 
 test('工具卡：通用工具调用渲染成工具名 + 状态的卡片，正文默认折叠', async () => {

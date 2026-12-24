@@ -223,32 +223,32 @@ test('分身（sa 开头的 id）：结果通知 + 进展 → 一张卡，显示
 // ─────────────────────────────────────── d. 老数据（没有 taskId）仍走旧渲染器
 
 test('没有 taskId 的老数据不被聚合，仍按旧方式渲染（C7-14）', async () => {
-  const html = await renderUi(
-    list(
-      [
-        entry({
-          kind: 'pi.tool-result',
-          role: 'tool',
-          toolName: 'assign_task',
-          isDispatch: true,
-          to: PEER.id,
-          text: '[任务 #t9 已派给 AI对话采集] 干活',
-          failed: false,
-        }),
-        entry({ kind: 'app.chat', role: 'user', text: '[任务 #t9] 老报告\n正文第一段' }),
-        entry({ kind: 'app.note', role: 'note', text: '老的系统通知正文' }),
-      ],
-      { tasks: [{ id: 't9', title: '老报告', status: 'completed', fromBotId: BOT.id, toBotId: PEER.id }] },
-    ),
-  );
+  const entries = [
+    entry({
+      kind: 'pi.tool-result',
+      role: 'tool',
+      toolName: 'assign_task',
+      isDispatch: true,
+      to: PEER.id,
+      text: '[任务 #t9 已派给 AI对话采集] 干活',
+      failed: false,
+    }),
+    entry({ kind: 'app.chat', role: 'user', text: '[任务 #t9] 老报告\n正文第一段' }),
+    entry({ kind: 'app.note', role: 'note', text: '老的系统通知正文' }),
+  ];
+  const tasks = [{ id: 't9', title: '老报告', status: 'completed', fromBotId: BOT.id, toBotId: PEER.id }];
+  const html = await renderUi(list(entries, { tasks }));
 
   assert.equal(countCards(html), 0, '老数据不聚合');
-  assert.match(html, /已发消息给/, '派单横幅还在');
-  assert.match(html, /AI对话采集/);
+  assert.equal(html.includes('已发消息给'), false, '历史派单不再画匿名协作横幅');
+  assert.equal(html.includes('协作任务'), false);
   assert.match(html, /\[任务 #t9\] 老报告/, '报告块标题还在');
   assert.equal(html.includes('正文第一段'), false, '报告块仍默认折叠（点开才渲染）');
   assert.match(html, /老的系统通知正文/, '没有 taskId 的 app.note 作为系统便签显示正文');
-  assert.equal(html.includes('协作任务'), false, '系统便签不伪装成「协作任务」横幅');
+
+  const developer = await renderUi(list(entries, { tasks, showTools: true }));
+  assert.match(developer, /派发任务/, '开发者视图仍把历史派单当普通工具记录展示');
+  assert.equal(developer.includes('已发消息给'), false);
 });
 
 test('用户自己说的话不会被卡片吞掉（`message_task` 的追加要求也带 taskId）', async () => {

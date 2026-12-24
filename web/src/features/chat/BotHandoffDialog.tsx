@@ -30,10 +30,12 @@ import { HandoffDelegatorMessage } from './handoff/HandoffDelegatorMessage';
 import { HandoffOutcomeCards, HandoffQueuedCard } from './handoff/HandoffOutcomeCards';
 import { HandoffInstructionBar } from './handoff/HandoffInstructionBar';
 import { LiveBubble } from './LiveBubble';
+import { MessageRenderer } from './MessageRenderer';
 import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
 import { useAttachmentLightbox } from './useAttachmentLightbox';
+import { DialogShell } from '../../ui/DialogShell';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { useI18n } from '../../lib/i18n';
 import { isExternalMcpSourceId } from '../../lib/externalSource';
@@ -177,6 +179,34 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
 
   if (!present) return null;
   if (!task || !current) return null;
+
+  if (task.id === 'handoff') {
+    const recordBody = (task.spec ?? '').trim();
+    return (
+      <DialogShell
+        open={open}
+        onOpenChange={onOpenChange}
+        title={task.title || t('chat.controller.workRecord')}
+        maxWidthClassName="max-w-[680px]"
+        contentClassName="w-[94vw]"
+      >
+        <div data-handoff-record-fallback="" className="min-w-0 select-text">
+          {recordBody ? (
+            <div className="text-[13px] leading-relaxed text-[var(--text-primary)] min-w-0 break-words">
+              <MessageRenderer
+                content={recordBody}
+                allBots={allBots}
+                showThinking={false}
+                onSelectBot={onOpenBot}
+              />
+            </div>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('chat.handoff.recordMissing')}</p>
+          )}
+        </div>
+      </DialogShell>
+    );
+  }
 
   const { executorBot, executorName } = resolveExecutor(current, fromBot, toBot, allBots);
   const delegatorIsExternal = isExternalMcpSourceId(current.fromBotId);

@@ -259,6 +259,8 @@ export function useChatAreaController({
     const fromBotId = entry.from ?? '';
     const toBotId = entry.to ?? targetBot?.id ?? '';
     const isRecord = (fromBotId === '' && toBotId === '') || fromBotId === toBotId;
+    // 找不到真实任务记录：用固定的 `handoff` 占位只携带正文，由弹窗按“记录回退”渲染，
+    // 不显示任务状态 / 耗时 / 结论这些编造信息。`status` 仅用于让占位任务不再触发轮询。
     openWork({
       id: 'handoff',
       title: entry.title ?? (isRecord ? translate('chat.controller.workRecord') : translate('chat.controller.collabHandoff')),
@@ -272,11 +274,11 @@ export function useChatAreaController({
       conversationId: null,
       runtimeTaskId: null,
       depth: 1,
-      progress: translate('chat.handoff.statusCompleted'),
+      progress: '',
       error: '',
       createdAt: entry.ts,
       updatedAt: entry.ts,
-      completedAt: entry.ts,
+      completedAt: null,
     });
   }, [findTaskForEntry]);
 

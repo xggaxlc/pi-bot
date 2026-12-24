@@ -9,6 +9,7 @@ test/about-changelog.test.ts
 test/acp-agy-compat.test.ts
 test/acp-codebuddy.test.ts
 test/acp-cwd-boundary.test.ts
+test/acp-dispatch-card.test.ts
 test/acp-elicitation.test.ts
 test/acp-first-class.test.ts
 test/acp-model-pin-subagent.test.ts

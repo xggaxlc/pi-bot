@@ -29,7 +29,30 @@ export {
 
 const log = createLogger('acp-platform-bridge');
 const MAX_BRIDGE_SESSIONS = 512;
+const MAX_DISPATCH_OUTCOMES_PER_CONVERSATION = 64;
+const MAX_DISPATCH_OUTCOME_CONVERSATIONS = 512;
+const DISPATCH_OUTCOME_TTL_MS = 5 * 60 * 1000;
 const LOOPBACK_ORIGIN_RE = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i;
+
+interface DispatchOutcomeRecord {
+  taskId: string;
+  text: string;
+  args: Record<string, unknown>;
+  at: number;
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`)
+      .join(',')}}`;
+  }
+  if (value === undefined) return 'undefined';
+  return JSON.stringify(value) ?? String(value);
+}
 
 export interface AcpBridgeSessionServers {
   stdio: McpServerStdio;
@@ -61,6 +84,8 @@ export class AcpPlatformBridge {
   private readonly oneShotApprovals = new OneShotApprovalStore();
   private readonly sessionsByConversation = new Map<string, BridgeSession>();
   private readonly tokensByValue = new Map<string, BridgeToken>();
+  /** Successful dispatch results keyed by conversation; the transcript writer consumes them by args/output. */
+  private readonly dispatchOutcomes = new Map<string, DispatchOutcomeRecord[]>();
   /** 正在进行的那一轮的中止信号：等审批时跟着一起收（否则用户点了停止，卡片还挂着等到超时）。 */
   private readonly turnAborts = new Map<string, AbortSignal>();
   private readonly turnIds = new Map<string, string>();
@@ -303,6 +328,7 @@ export class AcpPlatformBridge {
     this.remoteBash.cancelForConversation(conversationId);
     this.remoteBash.clearCompletedForConversation(conversationId);
     this.turnActivity.delete(conversationId);
+    this.dispatchOutcomes.delete(conversationId);
     if (!existing) return;
     this.sessionsByConversation.delete(conversationId);
     this.tokensByValue.delete(existing.token);
@@ -321,6 +347,7 @@ export class AcpPlatformBridge {
     this.oneShotApprovals.clearAll();
     this.remoteBash.disposeAll();
     this.turnActivity.clear();
+    this.dispatchOutcomes.clear();
     this.startPromise = undefined;
     const server = this.server;
     this.server = undefined;
@@ -614,7 +641,7 @@ export class AcpPlatformBridge {
     toolName: string,
     args: Record<string, unknown>,
   ): Promise<BridgeToolResult> {
-    return await dispatchBridgeTool(
+    const result = await dispatchBridgeTool(
       {
         getServices: () => this.getServices(),
         options: this.options,
@@ -631,5 +658,83 @@ export class AcpPlatformBridge {
       toolName,
       args,
     );
+    if (toolName === 'assign_task' && !result.isError && result.taskId) {
+      this.recordDispatchOutcome(context.conversationId, args, result.taskId, result.text);
+    }
+    return result;
+  }
+
+  private recordDispatchOutcome(
+    conversationId: string,
+    args: Record<string, unknown>,
+    taskId: string,
+    text: string,
+  ): void {
+    let outcomes = this.dispatchOutcomes.get(conversationId);
+    if (!outcomes) {
+      if (this.dispatchOutcomes.size >= MAX_DISPATCH_OUTCOME_CONVERSATIONS) {
+        const oldest = this.dispatchOutcomes.keys().next().value;
+        if (oldest !== undefined) this.dispatchOutcomes.delete(oldest);
+      }
+      outcomes = [];
+      this.dispatchOutcomes.set(conversationId, outcomes);
+    }
+    outcomes.push({ taskId, text, args: { ...args }, at: Date.now() });
+    while (outcomes.length > MAX_DISPATCH_OUTCOMES_PER_CONVERSATION) outcomes.shift();
+  }
+
+  /**
+   * Match a finalized ACP tool call to the structured task id returned by the bridge's `assign_task` execution.
+   *
+   * The ACP MCP request carries no ACP `tool_call_id`, so correlation happens at persistence time: exact output
+   * first (the task message embeds the unique id), then structured arguments when exactly one result has them.
+   * Returns `undefined` for non-dispatch tools and whenever the match is missing or ambiguous.
+   */
+  consumeDispatchTaskId(
+    conversationId: string,
+    toolName: string,
+    output?: string,
+    input?: Record<string, unknown>,
+  ): string | undefined {
+    if (toolName !== 'assign_task') return undefined;
+    const stored = this.dispatchOutcomes.get(conversationId);
+    if (!stored || stored.length === 0) return undefined;
+    const now = Date.now();
+    const outcomes = stored.filter((item) => now - item.at <= DISPATCH_OUTCOME_TTL_MS);
+    if (outcomes.length === 0) {
+      this.dispatchOutcomes.delete(conversationId);
+      return undefined;
+    }
+    const trimmedOutput = (output ?? '').trim();
+    let index = -1;
+    if (trimmedOutput) {
+      index = outcomes.findIndex((item) => item.text.trim() === trimmedOutput);
+      if (index < 0) {
+        const contained = outcomes
+          .map((item, idx) => ({ item, idx }))
+          .filter(({ item }) => item.text.trim().length > 0 && trimmedOutput.includes(item.text.trim()));
+        if (contained.length === 1) index = contained[0]!.idx;
+      }
+    }
+    if (index < 0 && input) {
+      const sameArgs = outcomes.flatMap((item, idx) => {
+        const keys = Object.keys(item.args);
+        const matches =
+          keys.length > 0 &&
+          keys.every(
+            (key) =>
+              Object.prototype.hasOwnProperty.call(input, key) &&
+              canonicalJson(item.args[key]) === canonicalJson(input[key]),
+          );
+        return matches ? [idx] : [];
+      });
+      if (sameArgs.length === 1) index = sameArgs[0]!;
+    }
+    // Never guess: a wrong id would file this call under another task, while a missing one only hides the row.
+    if (index < 0) return undefined;
+    const [found] = outcomes.splice(index, 1);
+    if (outcomes.length > 0) this.dispatchOutcomes.set(conversationId, outcomes);
+    else this.dispatchOutcomes.delete(conversationId);
+    return found?.taskId;
   }
 }

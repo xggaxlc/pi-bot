@@ -42,6 +42,7 @@ export class AcpTurnTranscript {
   constructor(
     private readonly run: ActiveDirectConversation,
     private readonly agentId: string,
+    private readonly resolveDispatchTaskId?: (tool: TrackedDirectTool) => string | undefined,
   ) {
     this.projectorHooks = {
       // ACP protocol premise: `completed`/`failed` is the tool output terminal state; late updates are ignored.
@@ -164,6 +165,7 @@ export class AcpTurnTranscript {
     const durationMs = tool.durationMs ?? Math.max(0, settledAt - tool.startedAt);
     // Only mark still-running tools as errors on cancel/error paths; on normal success some agents omit completed.
     const isError = tool.isError === true || (markIncomplete && tool.status === 'running');
+    const taskId = !isError ? this.resolveDispatchTaskId?.(tool) : undefined;
     this.enqueueWrite({
       kind: 'app.acp-tool',
       data: {
@@ -172,6 +174,7 @@ export class AcpTurnTranscript {
         title: tool.title,
         output: tool.output ?? '',
         ...(isError ? { isError: true } : {}),
+        ...(taskId ? { taskId } : {}),
         durationMs,
         ...(tool.inputObj ? { input: tool.inputObj as JsonValue } : {}),
         at: settledAt,

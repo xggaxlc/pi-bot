@@ -799,7 +799,8 @@ if (isLoginMode) {
       let mcpCallEcho = '';
       if (state.mcp) {
         const callMatches = [...promptText.matchAll(/CALL_MCP:([a-zA-Z0-9_-]+):(\{[^\n]*\})/g)];
-        for (const m of callMatches) {
+        for (let i = 0; i < callMatches.length; i += 1) {
+          const m = callMatches[i];
           const toolName = m[1];
           let args = {};
           try {
@@ -807,7 +808,7 @@ if (isLoginMode) {
           } catch {
             args = {};
           }
-          const tcId = `mcp-${state.turns}-${toolName}`;
+          const tcId = `mcp-${state.turns}-${toolName}-${i}`;
           await ctx.client.notify(CLIENT_METHODS.session_update, {
             sessionId,
             update: {
@@ -835,6 +836,53 @@ if (isLoginMode) {
             },
           });
           mcpCallEcho += ` MCP_RESULT[${toolName}]=${JSON.stringify(res.result ?? res.error)}`;
+        }
+
+        const parallelMatches = [...promptText.matchAll(/CALL_MCP_PARALLEL:([a-zA-Z0-9_-]+):(\{[^\n]*\})/g)];
+        if (parallelMatches.length > 0) {
+          const calls = parallelMatches.map((m, i) => {
+            let args = {};
+            try {
+              args = JSON.parse(m[2]);
+            } catch {
+              args = {};
+            }
+            return { toolName: m[1], args, tcId: `par-${state.turns}-${i}` };
+          });
+          for (const call of calls) {
+            await ctx.client.notify(CLIENT_METHODS.session_update, {
+              sessionId,
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId: call.tcId,
+                title: call.toolName,
+                name: `pibot-platform/${call.toolName}`,
+                kind: 'other',
+                status: 'in_progress',
+                rawInput: call.args,
+              },
+            });
+          }
+          const results = await Promise.all(
+            calls.map(async (call) => {
+              const res = await state.mcp.request('tools/call', { name: call.toolName, arguments: call.args });
+              const textOut = res.result?.content?.[0]?.text ?? JSON.stringify(res.error ?? res);
+              await ctx.client.notify(CLIENT_METHODS.session_update, {
+                sessionId,
+                update: {
+                  sessionUpdate: 'tool_call_update',
+                  toolCallId: call.tcId,
+                  title: call.toolName,
+                  name: `pibot-platform/${call.toolName}`,
+                  kind: 'other',
+                  status: res.result?.isError ? 'failed' : 'completed',
+                  rawOutput: textOut,
+                },
+              });
+              return ` MCP_RESULT[${call.toolName}]=${JSON.stringify(res.result ?? res.error)}`;
+            }),
+          );
+          mcpCallEcho += results.join('');
         }
       }
 

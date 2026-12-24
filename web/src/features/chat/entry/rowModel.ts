@@ -542,7 +542,7 @@ export function userCopyText(entry: Pick<ThreadEntry, 'text' | 'slashCommand'>):
  *
  * 这条弹窗自己还有两条差异，与主窗口的渲染形态有关，必须保留：
  * - `divider`（压缩摘要线）在历史里没有对应行；
- * - 关掉工具时历史不画任何工具行（主窗口至少还留派单横幅，历史没有横幅）。
+ * - 关掉工具时历史不画任何工具行（主窗口至少还留工作卡 / 失败派单错误卡，历史没有）。
  * 其余结构化行（note / task-card / bot-message / scheduled-report / 卡片）都是一行摘要，按原样保留。
  *
  * 统一的副作用有一个，是**有意**留下的：只有空白的 user 正文（`'   '`）在主窗口本来就会画一个空白气泡
@@ -581,19 +581,6 @@ export function formatEntryTimestamp(ts: number, nowMs: number = Date.now()): st
 export function findBot(allBots: readonly BotConfig[], id?: string): BotConfig | undefined {
   if (!id) return undefined;
   return allBots.find((bot) => bot.id === id);
-}
-
-/** 派单横幅指向谁：看板行优先，其次结构化字段 `to` / `from`。 */
-export function resolveHandoffTarget(
-  entry: ThreadEntry,
-  task: BoardTask | undefined,
-  allBots: readonly BotConfig[],
-): BotConfig | undefined {
-  for (const id of [task?.toBotId, entry.to, entry.from]) {
-    const bot = findBot(allBots, id);
-    if (bot) return bot;
-  }
-  return undefined;
 }
 
 /** `allBots` 的内容指纹（与 `components/MessageRenderer` 的 `botsSignature` 同一口径）。 */
