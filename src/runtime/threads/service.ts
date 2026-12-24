@@ -424,7 +424,7 @@ export class ThreadService {
 
   async setThreadAgentOverrides(
     conversationId: string,
-    overrides: { model?: ModelRef; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
+    overrides: { model?: ModelRef; modelName?: string; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
   ): Promise<{ model?: ModelRef; thinkingLevel?: ThinkingLevel }> {
     return setThreadAgentOverridesImpl.call(this as unknown as ThreadServiceInternal, conversationId, overrides);
   }

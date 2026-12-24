@@ -214,6 +214,7 @@ export function resolveMemberModelAndThinking(
   acpAgentId?: string,
   options?: {
     inheritedModel?: ModelRef;
+    inheritedModelName?: string;
     inheritedThinking?: ThinkingLevel;
     customAcpPath?: string;
   },
@@ -221,8 +222,10 @@ export function resolveMemberModelAndThinking(
   | {
       ok: true;
       model?: ModelRef;
+      modelName?: string;
       thinkingLevel?: ThinkingLevel;
       sessionModel?: ModelRef;
+      sessionModelName?: string;
       sessionThinkingLevel?: ThinkingLevel;
       clearSessionThinkingLevel?: boolean;
     }
@@ -240,6 +243,7 @@ export function resolveMemberModelAndThinking(
       rawModel,
       rawThinking,
       inheritedModel: options?.inheritedModel,
+      inheritedModelName: options?.inheritedModelName,
       inheritedThinking: options?.inheritedThinking,
       customAcpPath: options?.customAcpPath,
     });
@@ -251,8 +255,10 @@ export function resolveMemberModelAndThinking(
     return {
       ok: true,
       ...(rowModel ? { model: rowModel } : {}),
+      ...(rowModel && resolved.modelName ? { modelName: resolved.modelName } : {}),
       ...(resolved.thinkingLevel !== undefined ? { thinkingLevel: resolved.thinkingLevel } : {}),
       ...(resolved.sessionModel ? { sessionModel: resolved.sessionModel } : {}),
+      ...(resolved.sessionModel && resolved.sessionModelName ? { sessionModelName: resolved.sessionModelName } : {}),
       ...(resolved.sessionThinkingLevel !== undefined ? { sessionThinkingLevel: resolved.sessionThinkingLevel } : {}),
       ...(resolved.clearSessionThinkingLevel ? { clearSessionThinkingLevel: true } : {}),
     };
@@ -340,6 +346,7 @@ export async function resolveAndApplyMemberSwitchModel(params: {
 > {
   const memberAcpId = params.member.acpAgentId?.trim() ?? '';
   let inheritedModel: ModelRef | undefined;
+  let inheritedModelName: string | undefined;
   let inheritedThinking: ThinkingLevel | undefined;
   if (memberAcpId) {
     const validAgent = validateEnabledAcpAgent(memberAcpId, params.customAcpPath);
@@ -362,7 +369,7 @@ export async function resolveAndApplyMemberSwitchModel(params: {
     }
 
     // 以线程文档里的显式覆写为继承基准，避免把历史快照固化为永久覆写；读取失败直接报错，防 swarm_members 与 app.thread 脑裂。
-    let threadDoc: { model?: { provider?: string; modelId?: string }; thinkingLevel?: string } | undefined;
+    let threadDoc: { model?: { provider?: string; modelId?: string }; modelName?: string; thinkingLevel?: string } | undefined;
     try {
       threadDoc = await params.deps
         .harness()
@@ -373,6 +380,8 @@ export async function resolveAndApplyMemberSwitchModel(params: {
     }
     if (threadDoc?.model?.provider === `acp:${memberAcpId}` && threadDoc.model.modelId) {
       inheritedModel = { provider: threadDoc.model.provider, modelId: threadDoc.model.modelId };
+      inheritedModelName =
+        typeof threadDoc.modelName === 'string' && threadDoc.modelName.trim() ? threadDoc.modelName.trim() : undefined;
     }
     if (threadDoc?.thinkingLevel && (!threadDoc.model?.provider || threadDoc.model.provider === `acp:${memberAcpId}`)) {
       inheritedThinking = threadDoc.thinkingLevel as ThinkingLevel;
@@ -384,11 +393,14 @@ export async function resolveAndApplyMemberSwitchModel(params: {
     params.model,
     params.thinkingLevel,
     memberAcpId || undefined,
-    memberAcpId ? { inheritedModel, inheritedThinking, customAcpPath: params.customAcpPath } : undefined,
+    memberAcpId
+      ? { inheritedModel, inheritedModelName, inheritedThinking, customAcpPath: params.customAcpPath }
+      : undefined,
   );
   if (!modelRes.ok) return modelRes;
   const written = await params.deps.threads().setThreadAgentOverrides(params.member.conversationId, {
     model: memberAcpId ? modelRes.sessionModel : modelRes.model,
+    ...(memberAcpId && modelRes.sessionModelName ? { modelName: modelRes.sessionModelName } : {}),
     thinkingLevel: memberAcpId ? modelRes.sessionThinkingLevel : modelRes.thinkingLevel,
     ...(memberAcpId && modelRes.clearSessionThinkingLevel ? { clearThinkingLevel: true } : {}),
   });
@@ -420,6 +432,7 @@ export async function openMemberConversation(params: {
   memberName: string;
   title: string;
   model?: ModelRef;
+  modelName?: string;
   thinkingLevel?: ThinkingLevel;
   env?: string;
   depth?: number;
@@ -449,6 +462,7 @@ export async function openMemberConversation(params: {
             depth: params.depth ?? 1,
             ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
             model: params.model,
+            modelName: params.modelName,
             thinkingLevel: params.thinkingLevel,
             ...(params.env ? { env: params.env } : {}),
           });
@@ -472,6 +486,7 @@ export async function openMemberConversation(params: {
           depth: params.depth ?? 1,
           ...(params.parentName !== undefined ? { parentName: params.parentName } : {}),
           model: params.model,
+          modelName: params.modelName,
           thinkingLevel: params.thinkingLevel,
           ...(params.env ? { env: params.env } : {}),
         });

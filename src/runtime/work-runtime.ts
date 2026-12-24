@@ -81,11 +81,13 @@ export interface WorkRuntimeDeps {
     depth: number;
     runtimeTaskId: TaskId;
     model?: import('../domain/types.js').ModelRef;
+    modelName?: string;
     thinkingLevel?: import('../domain/types.js').ThinkingLevel;
   }): Promise<{ conversationId: string; created: boolean }>;
   reconfigureWorker?(input: {
     conversationId: string;
     model?: import('../domain/types.js').ModelRef;
+    modelName?: string;
     thinkingLevel?: import('../domain/types.js').ThinkingLevel;
     clearThinkingLevel?: boolean;
   }): Promise<void>;
@@ -277,7 +279,7 @@ export class WorkRuntime {
         return outcome;
       },
       stampOpenColumns: (columns) => stampOpenColumns(this.deps.db.db, columns),
-      createWorker: async ({ botId, workId, kind, title, runtimeTaskId, model, thinkingLevel }) => {
+      createWorker: async ({ botId, workId, kind, title, runtimeTaskId, model, modelName, thinkingLevel }) => {
         // 工单的 depth 从行上读（`assignment.ts` 的 `boardTask?.depth ?? 1`）；定时运行 / 分身的行不在
         // `getTask` 的 kind 里，拿不到就是 1（与 `subagent.ts` 的 `depth: 1`、`sched:` 的 `depth: 1` 同值）。
         // 定时运行沿用旧形状：`taskId` 是 `sched:<scheduleId>`（`app.work` 的 routine `open` 已把标题渲染成
@@ -303,6 +305,7 @@ export class WorkRuntime {
           depth: this.deps.db.getTask(workId)?.depth ?? 1,
           runtimeTaskId,
           model,
+          modelName,
           thinkingLevel,
         });
         return { conversationId: created.conversationId };

@@ -96,6 +96,6 @@ export interface ThreadServiceInternal {
   freezeSkillIndex(tx: Tx, conversationId: ConversationId, botId: string): Promise<void>;
   setThreadAgentOverrides(
     conversationId: string,
-    overrides: { model?: ModelRef; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
+    overrides: { model?: ModelRef; modelName?: string; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
   ): Promise<{ model?: ModelRef; thinkingLevel?: ThinkingLevel }>;
 }

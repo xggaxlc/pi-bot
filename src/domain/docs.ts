@@ -67,6 +67,11 @@ export type ThreadDoc = {
    */
   model?: ThreadModelRef;
   /**
+   * Optional display name recorded with an ACP model override (so the selected model can be found again when the
+   * agent's id list shifts). Version 1 stays version 1 for existing docs (`undefined` = match by id only).
+   */
+  modelName?: string;
+  /**
    * Optional per-thread thinking level override (e.g. a subagent started with `spawn_subagent({ thinkingLevel })`).
    * Version 1 stays version 1 for existing docs (`undefined` = inherit the bot's own thinking level).
    */

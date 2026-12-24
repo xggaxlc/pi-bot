@@ -197,6 +197,7 @@ export function setWorkItemProgress(db: DatabaseSync, workId: string, progress: 
 
 export interface WorkRuntimeMetaPatch {
   model?: ModelRef;
+  modelName?: string;
   thinkingLevel?: ThinkingLevel;
   contextTokens?: number;
   contextWindow?: number;
@@ -215,11 +216,12 @@ function validModelRef(model: ModelRef | undefined): ModelRef | undefined {
   return undefined;
 }
 
-/** 工作项行的 `meta` JSON：只在创建时记录 `model` / `thinkingLevel` / `contextTokens` / `contextWindow`；缺席留 `{}`。 */
+/** 工作项行的 `meta` JSON：只在创建时记录 `model` / `modelName` / `thinkingLevel` / `contextTokens` / `contextWindow`；缺席留 `{}`。 */
 function workRuntimeMetaJson(item: WorkRuntimeMetaPatch): string {
   const payload: Record<string, unknown> = {};
   const model = validModelRef(item.model);
   if (model) payload.model = model;
+  if (typeof item.modelName === 'string' && item.modelName.trim()) payload.modelName = item.modelName.trim();
   if (item.thinkingLevel) payload.thinkingLevel = item.thinkingLevel;
   if (typeof item.contextTokens === 'number' && Number.isFinite(item.contextTokens) && item.contextTokens >= 0) {
     payload.contextTokens = Math.round(item.contextTokens);
