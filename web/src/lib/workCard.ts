@@ -1,7 +1,7 @@
 /**
  * 一项工作一张卡（W-h0，07-web §3 Phase 0 / §3.0 第 2 条、07-web-ux §3.1）。
  *
- * 现在一条工单在时间线上会拆成好几行：派单工具卡（`BotHandoffBanner`）、`app.task-card`、
+ * 现在一条工单在时间线上会拆成好几行：派单工具卡、`app.task-card`、
  * `app.bot-message` 回执、`[任务 #…]` 报告块，各有各的样式和入口。这个模块把它们按**结构化字段
  * `entry.taskId`** 聚合成一张卡（`components/WorkCard.tsx`）：
  *

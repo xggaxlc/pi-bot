@@ -44,6 +44,8 @@ export interface BridgeToolResult {
   text: string;
   content?: BridgeToolContentBlock[];
   isError?: boolean;
+  /** Structured task id created by a successful hand-off; consumed by the transcript writer, not sent to MCP clients. */
+  taskId?: string;
 }
 
 export type HostedRemoteJobPhase = 'waiting_approval' | 'running' | 'completed' | 'cancelled';

@@ -12,7 +12,6 @@ import React from 'react';
 import { processGroupEqual } from '../../lib/processGroup';
 import { isDispatchFailure, isDispatchToolEntry } from '../../lib/dispatchCollapse';
 import { isLegacyTaskReport } from '../../lib/legacyTaskRef';
-import { BotHandoffBanner } from './BotHandoffBanner';
 import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
@@ -26,7 +25,6 @@ import { SwarmWakeRow } from '../swarm/SwarmWakeRow';
 import {
   botsContentKey,
   formatEntryTimestamp,
-  resolveHandoffTarget,
   shouldRenderChatEntry,
   type ChatEntryRowProps,
 } from './entry/rowModel';
@@ -342,39 +340,29 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   }
 
   const isDispatchTool = isDispatchToolEntry(entry);
-  if (isDispatchTool) {
+  if (isDispatchTool && isDispatchFailure(entry, task)) {
     if (collapsedIntoPrev) return null;
-    if (isDispatchFailure(entry, task)) {
-      return (
-        <div className="pl-10 flex justify-start">
-          <ToolExecutionCard
-            toolName={entry.toolName}
-            text={entry.text}
-            textChars={entry.textChars}
-            toolArgs={entry.toolArgs}
-            toolArgsPreview={entry.toolArgsPreview}
-            toolArgsChars={entry.toolArgsChars}
-            toolArgsTruncated={entry.toolArgsTruncated}
-            durationMs={entry.durationMs}
-            entryId={entry.id}
-            conversationId={entry.conversationId}
-            status="error"
-          />
-        </div>
-      );
-    }
-    const targetBot = resolveHandoffTarget(entry, task, allBots);
     return (
-      <div className="my-2">
-        <BotHandoffBanner
-          targetBot={targetBot || undefined}
-          onClick={() => onOpenHandoff?.(entry, targetBot || undefined)}
+      <div className="pl-10 flex justify-start">
+        <ToolExecutionCard
+          toolName={entry.toolName}
+          text={entry.text}
+          textChars={entry.textChars}
+          toolArgs={entry.toolArgs}
+          toolArgsPreview={entry.toolArgsPreview}
+          toolArgsChars={entry.toolArgsChars}
+          toolArgsTruncated={entry.toolArgsTruncated}
+          durationMs={entry.durationMs}
+          entryId={entry.id}
+          conversationId={entry.conversationId}
+          status="error"
         />
       </div>
     );
   }
 
   if (entry.role === 'tool') {
+    // 没有 taskId 的历史成功派单不能并入工作卡：普通视图不再画匿名横幅，开发者视图按普通工具记录展示。
     if (!showTools) return null;
     return (
       <div className="pl-10 flex justify-start">

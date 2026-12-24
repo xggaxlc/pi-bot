@@ -573,6 +573,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       title?: unknown;
       output?: unknown;
       isError?: unknown;
+      taskId?: unknown;
       durationMs?: unknown;
       input?: unknown;
     };
@@ -592,6 +593,8 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       typeof data.durationMs === 'number' && Number.isFinite(data.durationMs) && data.durationMs >= 0
         ? data.durationMs
         : undefined;
+    const taskId =
+      typeof data.taskId === 'string' && data.taskId.trim() ? data.taskId.trim() : undefined;
     return {
       ...base,
       role: 'tool',
@@ -599,6 +602,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       text: output,
       ...(toolName === deps.dispatchToolName ? { isDispatch: true } : {}),
       failed: data.isError === true ? true : undefined,
+      taskId,
       ...(Object.keys(toolArgs).length > 0 ? { toolArgs } : {}),
       ...(durationMs !== undefined ? { durationMs } : {}),
     };

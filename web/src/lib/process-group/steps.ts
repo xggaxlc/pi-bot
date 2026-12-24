@@ -50,7 +50,14 @@ function isInvisibleEntry(
   options: { showThinking: boolean; showTools: boolean },
 ): boolean {
   if (entry.role === 'process-summary') return !isStandaloneProcessEntry(entry, options);
-  if (entry.role === 'tool') return !isDispatchToolEntry(entry) && !options.showTools;
+  if (entry.role === 'tool') {
+    if (isDispatchToolEntry(entry)) {
+      // 失败派单始终画错误卡；带 taskId 的派单由工作卡接管；仅历史无 taskId 的成功派单跟随 showTools。
+      if (entry.failed === true || entry.taskId) return false;
+      return !options.showTools;
+    }
+    return !options.showTools;
+  }
   if (entry.role !== 'assistant') return false;
   if (entry.error) return false;
   if (entry.attachments && entry.attachments.length > 0) return false;

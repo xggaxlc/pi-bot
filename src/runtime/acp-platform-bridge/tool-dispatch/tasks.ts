@@ -44,7 +44,11 @@ export async function runAssignTaskTool(
     priority: args.priority === 'low' || args.priority === 'high' ? args.priority : 'normal',
     fromTool: true,
   });
-  return { text: result.message, isError: !result.ok };
+  return {
+    text: result.message,
+    isError: !result.ok,
+    ...(result.ok && result.task?.id ? { taskId: result.task.id } : {}),
+  };
 }
 
 export async function runMessageTaskTool(

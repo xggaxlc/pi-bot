@@ -531,7 +531,9 @@ export async function executeOneTurn(
       return await writeAcpReplyError(run, err instanceof Error ? err.message : String(err), agentId);
     }
 
-    const transcript = new AcpTurnTranscript(run, agentId);
+    const transcript = new AcpTurnTranscript(run, agentId, (tool) =>
+      this.bridge?.consumeDispatchTaskId(conversationId, tool.toolName, tool.output, tool.inputObj),
+    );
     const startedAt = Date.now();
     let firstChunkAt: number | undefined;
     const markFirstChunk = () => {
