@@ -38,6 +38,8 @@ import {
   tryParseUsageObject,
 } from './protocol-options.js';
 import { createTimeoutControl, runWithTimeout } from './turn-watchdog.js';
+import { createProtocolTap, createStderrCapture } from './protocol-log.js';
+import { sanitizeStderrTail } from './output-sanitize.js';
 
 const log = createLogger('acp-manager');
 
@@ -119,13 +121,9 @@ function createSpawnErrorMessage(command: string, error: unknown, stderr: string
     return `找不到命令 "${command}"，请确认对应 CLI 已安装并位于 PATH 中（或填写绝对路径）`;
   }
   const base = errorMessageOf(error);
+  // `stderr` 已截尾 + 脱敏（`createStderrCapture`）：外部 CLI 会把 `Bearer …`、登录链接写进 stderr，而这条消息会进会话条目与日志。
   const tail = stderr.trim();
   return tail && !base.includes(tail) ? `${base} (${tail.slice(-300)})` : base;
-}
-
-function appendBounded(current: string, chunk: string, maxLen: number): string {
-  const next = current + chunk;
-  return next.length > maxLen ? next.slice(-maxLen) : next;
 }
 
 /**
@@ -335,21 +333,17 @@ export async function spawnAndInitializeProcess(
     detached: process.platform !== 'win32',
   }) as AcpChildProcess;
 
-  let stderrBuf = '';
-  child.stderr.on('data', (chunk: Buffer | string) => {
-    stderrBuf = appendBounded(stderrBuf, chunk.toString(), MAX_STDERR_BYTES);
-  });
+  const stderr = createStderrCapture();
+  child.stderr.on('data', (chunk: Buffer | string) => stderr.push(chunk));
   child.stdin.on('error', () => {
     // Ignore EPIPE when child exits mid-write
   });
   const spawnExitPromise = new Promise<never>((_resolve, reject) => {
     child.once('error', (err) => reject(err));
     child.once('exit', (code, signal) => {
-      reject(
-        new Error(
-          `ACP 进程已提前退出（code=${code ?? 'null'}, signal=${signal ?? 'null'}）${stderrBuf.trim() ? `: ${stderrBuf.trim().slice(-300)}` : ''}`,
-        ),
-      );
+      const tail = stderr.read();
+      const suffix = tail ? `: ${tail.slice(-300)}` : '';
+      reject(new Error(`ACP 进程已提前退出（code=${code ?? 'null'}, signal=${signal ?? 'null'}）${suffix}`));
     });
   });
   // Prevent unhandled rejection if exit happens after init succeeds
@@ -375,9 +369,11 @@ export async function spawnAndInitializeProcess(
       options.onCustomNotification?.(ctx.method, ctx.params);
     });
 
+  // 协议帧日志（默认全关，关着时原样透传同一个流，零解析）。
+  const tap = createProtocolTap({ label: config.name || config.command });
   const stream = ndJsonStream(
-    Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,
-    Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>,
+    tap.output(Writable.toWeb(child.stdin) as WritableStream<Uint8Array>),
+    tap.input(Readable.toWeb(child.stdout) as ReadableStream<Uint8Array>),
   );
   const connection = app.connect(stream);
 
@@ -414,14 +410,14 @@ export async function spawnAndInitializeProcess(
       child,
       connection,
       init,
-      stderrTail: () => stderrBuf,
+      stderrTail: () => stderr.read(),
       close,
     };
   } catch (error) {
     await close();
     throw new AcpClientError(
       isAuthRequiredError(error) ? 'auth_required' : 'runtime',
-      createSpawnErrorMessage(config.command, error, stderrBuf),
+      createSpawnErrorMessage(config.command, error, stderr.read()),
       { cause: error },
     );
   } finally {
@@ -509,7 +505,9 @@ export async function runUsageCliCommand(
       clearTimeout(timeoutTimer);
       if (timedOut) return;
 
-      const trimmedErr = stderr.trim();
+      // 认「要不要重新登录」看原始 stderr（脱敏后 `/login` 这类关键词会跟着链接一起消失），进错误消息的必须脱敏。
+      const rawErr = stderr.trim();
+      const trimmedErr = sanitizeStderrTail(stderr);
       if (code !== 0) {
         // Even with non-zero exit code, check if stdout still carries structured error/auth info
         const parsedObj = tryParseUsageObject(stdout);
@@ -521,7 +519,7 @@ export async function runUsageCliCommand(
             // fall through to error handling below
           }
         }
-        if (isAuthLikeText(`${trimmedErr}\n${stdout}`)) {
+        if (isAuthLikeText(`${rawErr}\n${stdout}`)) {
           reject(new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE));
           return;
         }

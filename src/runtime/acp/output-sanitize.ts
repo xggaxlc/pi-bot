@@ -1,6 +1,10 @@
 /**
  * ACP 工具输出脱敏：防止 `extractToolUpdateOutput` 摘要与兜底 JSON.stringify 把图片 base64
  * 原文写进会话条目或 SSE 流。覆盖数组/对象/双重包装 content、未知块、data 字段与字符串形态。
+ *
+ * 第二类脱敏（A6）是**纯文本**的密钥脱敏：`redactSecretsInText` / `sanitizeStderrTail`。它面向 stderr 尾部、
+ * 协议帧日志这类「不是 JSON、只是别人吐出来的字符串」——外部 CLI 会把 `Authorization: Bearer …`、登录链接、
+ * `?token=…` 原样写进 stderr，而这些字符串以前直接进错误消息与日志文件。
  */
 
 const IMAGE_DATA_URI_RE = /data:(image\/[a-zA-Z0-9.+-]+);base64,[A-Za-z0-9+/=_\r\n-]{24,}/gi;
@@ -148,6 +152,86 @@ export function extractRawOutputSummary(raw: unknown, depth = 0): string | undef
   if (Array.isArray(rec.content)) return extractContentBlocksSummary(rec.content, depth + 1);
   if (rec.content && typeof rec.content === 'object') return extractRawOutputSummary(rec.content, depth + 1);
   return undefined;
+}
+
+/** `redactSecretsInText` 的占位符：日志里要一眼看出「这里原本有个密钥」，而不是以为文档被啃了一块。 */
+export const REDACTED = '[已脱敏]';
+/** 授权/登录链接整段折叠成一个标记 + 原 host（host 通常无害，保留它才好定位是哪个平台）。 */
+export const REDACTED_AUTH_URL = '[已脱敏授权链接]';
+/** stderr 保留尾部的上限：够看到错误的最后一段，又不至于把整份 verbose 日志塞进错误消息。 */
+export const MAX_STDERR_TAIL_CHARS = 8192;
+
+/** `Bearer <token>`：`Authorization` 头被整行打印时的最常见形态。 */
+const BEARER_RE = /(\bBearer\s+)([A-Za-z0-9\-._~+/]{8,}=*)/gi;
+/** 各家的密钥前缀：认得出前缀就能只脱敏那一段，不误伤同一行的其它内容。 */
+const SECRET_TOKEN_RES: readonly RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{8,}/g,
+  /\b(?:gh[pousr]_[A-Za-z0-9]{16,})/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{8,}/g,
+  /\b(?:AKIA|ASIA)[0-9A-Z]{12,}/g,
+  // JWT：header.payload.signature 三段 base64url，第一段几乎永远是 `eyJ`。
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+];
+/**
+ * 凭据头：值只吃到空白/引号为止 —— 后面同一行的人话（`rejected`、路径）要留着才好定位。认证方案（`Bearer` /
+ * `Basic`）保留：它决定了「重启后要不要重新登录」，比裸占位符有用。开头/结尾的引号留在原处，`raw` 档里那些
+ * JSON 帧折完还是看得懂的结构。
+ */
+const AUTH_HEADER_RE =
+  /(^|[\s,;{([])((?:proxy-)?authorization|x-api-key|x-auth-token|api-key)(\s*[:=]\s*)("?)(?:(bearer|basic|token)\s+)?[^\s,;\r\n"]*/gi;
+/** Cookie 头是一串 `a=1; b=2`，只脱一个等于没脱：整段吃到行尾。 */
+const COOKIE_HEADER_RE = /(^|[\s,;{([])((?:set-cookie|cookie)\s*[:=]\s*)[^\r\n"]*/gi;
+/** `key=value` 形态：只吃掉紧跟的一个 token，避免把整行人话涂掉。 */
+const KV_SECRET_RE =
+  /(^|[\s,;{([])((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd)\s*[:=]\s*)(\S{4,})/gi;
+/** URL 查询串里的凭据参数（`?token=…` / `&access_token=…`）。 */
+const URL_SECRET_PARAM_RE =
+  /([?&](?:access_token|refresh_token|id_token|token|api_key|apikey|key|secret|client_secret|password|passwd|signature|sig|x-amz-signature|x-amz-credential|code)=)([^&#\s"'<>]+)/gi;
+/** 登录 / 授权 / 设备码链接：路径或查询串一整条都不进日志。 */
+const AUTH_URL_RE =
+  /https?:\/\/[^\s"'<>()\]]*(?:oauth|authorize|authorization|device[-_]?code|\/login|\/signin|\/auth\b|\/sso)[^\s"'<>()\]]*/gi;
+
+function redactAuthUrl(match: string): string {
+  try {
+    const url = new URL(match);
+    return `${url.protocol}//${url.host}${REDACTED_AUTH_URL}`;
+  } catch {
+    return REDACTED_AUTH_URL;
+  }
+}
+
+/**
+ * 通用纯文本脱敏：Bearer / 各家前缀密钥 / JWT / Authorization·Cookie 头 / URL 里的凭据参数 / 登录链接 /
+ * 超长 base64 与 data: URI。**幂等**（已脱敏的文本再过一遍不变），所以 stderr 尾部与协议帧可以重复过。
+ *
+ * 故意不覆盖的形态（宁可留一点噪声，也不要为了万无一失把人话涂光）：裸随机串（没有已知前缀的 32 位 hex）、
+ * 私钥正文（PEM 是分行的，脱敏后反而更难判断是谁的 key）、以及不带 `=` 的 `?token` 之外的散文式提及。
+ */
+export function redactSecretsInText(input: string): string {
+  if (!input) return input;
+  let out = input.replace(BEARER_RE, (_m, prefix: string) => `${prefix}${REDACTED}`);
+  // 链接先折叠：整段 URL 都被替换掉，后面就不会再对着它的查询串各脱一半。
+  out = out.replace(AUTH_URL_RE, (match) => redactAuthUrl(match));
+  for (const re of SECRET_TOKEN_RES) out = out.replace(re, REDACTED);
+  out = out.replace(
+    AUTH_HEADER_RE,
+    (_m, prefix: string, key: string, sep: string, quote: string, scheme?: string) =>
+      `${prefix}${key}${sep}${quote}${scheme ? `${scheme} ` : ''}${REDACTED}`,
+  );
+  out = out.replace(COOKIE_HEADER_RE, (_m, prefix: string, key: string) => `${prefix}${key}${REDACTED}`);
+  out = out.replace(KV_SECRET_RE, (_m, prefix: string, key: string) => `${prefix}${key}${REDACTED}`);
+  out = out.replace(URL_SECRET_PARAM_RE, (_m, prefix: string) => `${prefix}${REDACTED}`);
+  return redactBase64InString(out);
+}
+
+/**
+ * stderr 尾部：截到最后 {@link MAX_STDERR_TAIL_CHARS} 个字符再脱敏，给错误消息与日志用。
+ * 先截后脱敏：反过来的话一个 10MB 的日志要全量跑正则。
+ */
+export function sanitizeStderrTail(text: string, maxChars: number = MAX_STDERR_TAIL_CHARS): string {
+  const limit = Math.max(1, Math.floor(maxChars));
+  const tail = text.length > limit ? text.slice(-limit) : text;
+  return redactSecretsInText(tail).trim();
 }
 
 export function sanitizeToolOutputString(raw: string): string {
