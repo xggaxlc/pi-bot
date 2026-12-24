@@ -1,0 +1,71 @@
+# 信任模型：我们不是沙箱
+
+> **结论先说：Pi-Bot 不是沙箱。** 它跑在**你自己的用户身份**下，文件、命令、网络都用你的权限。
+> 它做的所有检查都是**减少事故**（误删、误发、无人值守时替你点了「允许」），**不是**「挡住有恶意的代码」。
+> 要真正的隔离，得靠操作系统层（容器 / 独立用户 / 虚拟机），平台里没有这一层。
+
+## 1. 我们在保护什么
+
+| 保护 | 做什么 | 在哪 |
+| --- | --- | --- |
+| 防误操作 | 默认档 `standard` 下：写工作区外 **deny**、读工作区外 **ask**、危险 shell 命令 **ask** | `src/domain/security.ts` 的 `SECURITY_PRESETS` 与 `analyzeShellRisk` |
+| 防凭据被文件工具读出 | 隔离凭据目录 `${PI_BOT_DATA}/secrets`（0700）与 `auth.password` 是**硬规则**：在算 capability 之前直接拒，`open` 档和后台会话也不豁免 | `src/runtime/approvals.ts` 的 `evaluateCall` 开头；`src/plugins/coding/secrets-guard.ts` |
+| 防无人值守时被自动点「允许」 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档 | `src/runtime/approval-helpers.ts` 的 `applyBackgroundApprovalPolicy` |
+| 防外部智能体乱动文件 | ACP 发起的权限请求先算路径归属（realpath 规范化），**算不清就拒** | `src/runtime/acp/permission-gate.ts`（`unknown` → deny） |
+| 事后能查 | 每次自动放行 / 拒绝都落一条审计 | `db.audit`（`evaluateCall` 各分支） |
+
+## 2. 我们不防什么
+
+| 形态 | 为什么挡不住 | 依据 |
+| --- | --- | --- |
+| 随意构造的 shell 命令（`base64`、变量拼接、`$(...)`） | 判断是**正则启发式 + 少量去混淆**，不是 shell 解析器：变量在运行时才展开，别名和程序自己解析的路径静态看不见；命令替换只在结果后面跟了分隔符时才命中 | `src/domain/security.ts` 在 `OUTSIDE_WORKSPACE_SHELL` 上方原话：「This is a **stop-and-ask filter, not a gate**」；`buildsPathFromSubstitution` |
+| 被 prompt 注入后主动作恶的 agent | 没有任何一层判断「意图」。策略一旦是 `allow`（`open` 档几乎全是），调用就执行；网页、记忆、同伴消息都能影响它下一步做什么。输入侧只做隔离标记，输出侧只做脱敏 | `src/security/external-content.ts` 的 `wrapExternal`；`src/runtime/acp/output-sanitize.ts` |
+| 同机的其它进程、本机其它登录用户 | 没有沙箱、不降权。唯一的缓解（把 shell 的 `HOME` 指到工作区）**只在 Windows 上有效、且默认关闭**，它自己就写明不是沙箱 | `src/runtime/shell-isolation.ts` 文件头：「This is a **mitigation, not a sandbox**… Real isolation needs an OS-level sandbox」；开关判据 `shellIsolationEnabled`（`win32` + `PI_BOT_SHELL_ISOLATION=1`） |
+| 已经拿到的凭据本身 | `bash` 是**主动**把 Bot 的凭据注入命令环境的（这是它的功能）；脱敏只覆盖已知形态，任意变换（rot13、切片重排、只打印前 8 位）都能过 | `src/plugins/shell.ts` 的 `resolveBotSecretsForExecution`；`redactSecretsInText` 注释里列出的「故意不覆盖」：无已知前缀的裸随机串、PEM 私钥正文、散文式提及 |
+| 网络出口 | `network` 只是一个策略标签（`standard` 默认 `allow`），没有出口过滤或域名白名单；`shell: allow` 下 `curl` 直接跑。SSRF 防护只作用于平台自己发起的抓取 | `src/domain/security.ts` 的预设表；`src/security/net-guard.ts` |
+| 远端机器上的文件 | 非本机会话里 secrets 守卫直接返回「什么都不挡」，审批里的 secrets 硬规则也带「本地会话」前置 | `src/plugins/coding/secrets-guard.ts` 的 `envId !== 'node:local'` 分支；`evaluateCall` 里 `remote === undefined` |
+| 你自己点错 | 审批卡就是人工判断；点了「允许」之后没有第二道闸 | —— |
+
+## 3. 真正的边界在哪
+
+**跑在谁的身份下**：启动进程的那个用户，不 setuid、不降权，也没有 namespace / 容器。
+
+**能读到什么**：这个用户能读的一切，只有两个例外 ——（a）`${PI_BOT_DATA}/secrets/**`，（b）`${PI_BOT_DATA}/auth.password`。
+而且这两条例外只对**本地会话**、且只对带文件路径的工具生效（`read`/`list_dir`/`grep`/`glob`/`write`/`edit`/`send_file`/`acp_run`
+的 cwd）。
+`bash` 不在这条规则里 —— 它本来就在拿这些凭据。默认还不许写工作区外（`standard` 档 `fs.write.outside: deny`）。
+
+**审批卡是谁在点**：你，在网页上。审批单落在 `bot.db`，也可以被 defer 到平台统一处理。
+后台会话的三态（全局设置里的 `backgroundApproval`，默认 `auto_allow`）：
+
+| 值 | 主对话 | 任务 / 分身 / Swarm | 定时任务 |
+| --- | --- | --- | --- |
+| `auto_allow`（默认） | 照常问你 | **需要审批的一律自动放行**，并写一条审计 | 恒拒（无人值守，无法等人工审批） |
+| `ask` | 照常问你 | 照常弹卡等人点；没人看就停在那一步 | 恒拒 |
+| `deny` | 照常问你 | 一律拒 | 恒拒 |
+
+三态**只改写「ask」那一档**：策略里显式 `allow` / `deny` 的判定在任何会话里都一样。默认值见 `DEFAULT_SECURITY`（`src/domain/security.ts`）。
+
+## 4. 给使用者的三条建议
+
+1. **别把生产凭据放进 Bot 的 secrets。** 放进去就意味着「它的每条命令都能用」，而输出脱敏不保证认得出所有形态。
+   临时给一次、给只读的、给能随时吊销的。
+2. **定时任务和分身按「已经在自动放行」来评估。** 默认 `auto_allow` 下，一个分身要读工作区外的文件不会停下来问你，
+   只会留下一条审计。不能接受就把后台策略改成 `ask` / `deny`。
+3. **跨机器时看清「会话绑在哪台」。** `bash` 会把凭据注入到**会话绑定的那台机器**的进程环境（本机或它选中的远程机）；
+   `remote_bash` 去**别的**机器时不会带上它们。但远端那台机器上这个账号能做什么，就是它的边界 —— 它不继承本机的任何限制。
+
+## 5. 给开发者的红线
+
+新增一个「自动放行」档、或新增一条走文件/命令的路径之前，必须能回答这四个问题：
+
+1. **路径判定走 `src/domain/path-normalize.ts` 了吗？** realpath 规范化 + 大小写折叠 + `path.relative` 包含，
+   三样缺一不可；别处不许按 `process.platform` 分支路径语义（文件头写明了为什么）。
+2. **失败是 fail closed 吗？** 「算不出归属」必须是 deny（`tool-paths.ts` 的 `unknown`）；
+   「读不到会话元数据」必须是不注入凭据（`shell.ts` 的 `matchesRuntimeEnv`）。
+3. **有审计吗？** 自动放行必须写一条 `db.audit`，否则事后无法回答「谁在什么时候放过了什么」。
+4. **能被 `open` 档或后台会话绕开吗？** 会的话，就得写成**不可豁免的硬规则** —— 像 secrets 目录那样，
+   放在算 capability 之前，且不受 `backgroundApproval` 影响。
+
+判定顺序本身就是规矩（`evaluateCall`）：**硬规则 → capability → 预设/覆盖 → 后台三态 → 审计**。
+新入口接进这条链，不要绕开它另判一遍。
