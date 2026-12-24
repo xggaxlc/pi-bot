@@ -18,13 +18,13 @@
   // 多框架快照聚合（纯函数）：各框架元素规格合并成一份；主框架 uid 为 eN、子框架为 f{frameId}eN；
   // 默认**不按个数截断**（uid 必须覆盖整页，后面靠字符预算裁剪列表）；只有显式传 maxElements 才截断。
   // 行内保留 locatorPath 供 background 存 uid 映射（background 下发前删掉）。
-  function mergeFrameSnapshots(frameResults, maxElements) {
+  function mergeFrameSnapshots(frameResults, maxElements, startCounter) {
     const cap =
       typeof maxElements === 'number' && maxElements > 0 ? Math.floor(maxElements) : Number.POSITIVE_INFINITY;
     const list = Array.isArray(frameResults) ? frameResults : [];
     const elements = [];
     const frames = [];
-    let counter = 0;
+    let counter = typeof startCounter === 'number' && startCounter > 0 ? Math.floor(startCounter) : 0;
     let truncated = false;
     let totalElements = 0;
     for (const fr of list) {
@@ -262,6 +262,12 @@
       inViewport: r.inViewport === true,
       testId: String(r.testId || ''),
       nearby: nearbyRowText(r.rowText || r.nearby),
+      ...(r.via === 'text-fallback'
+        ? {
+            via: 'text-fallback',
+            ...(typeof r.fallbackMatch === 'string' && r.fallbackMatch ? { fallbackMatch: r.fallbackMatch } : {}),
+          }
+        : {}),
     };
   }
 

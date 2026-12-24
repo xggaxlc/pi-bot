@@ -161,8 +161,12 @@ export function formatFindResult(result: Record<string, unknown>): ToolExecution
         : '';
     const nearby = oneLine(asString(row.nearby), 40);
     const nearbyNote = nearby && nearby !== name ? ` 附近=「${nearby}」` : '';
-    return `- ${uid} ${role}${name ? `「${oneLine(name, 80)}」` : ''}${extra}${row.disabled === true ? '（已禁用）' : ''}${ordinal}${nearbyNote}`;
+    const fallbackMatch = asString(row.fallbackMatch);
+    const fallbackNote =
+      asString(row.via) === 'text-fallback' ? (fallbackMatch ? ` [文本兜底·${fallbackMatch}]` : ' [文本兜底]') : '';
+    return `- ${uid} ${role}${name ? `「${oneLine(name, 80)}」` : ''}${extra}${row.disabled === true ? '（已禁用）' : ''}${ordinal}${nearbyNote}${fallbackNote}`;
   };
+  const isFallback = result.fallback === true || matches.some((m) => asString(m.via) === 'text-fallback');
   const lines: string[] = [];
   if (matches.length === 0) {
     lines.push(`没有找到匹配元素（已扫描 ${scanned} 个可交互元素）。`);
@@ -172,6 +176,12 @@ export function formatFindResult(result: Record<string, unknown>): ToolExecution
     } else {
       lines.push('也没有相近候选，可先用 browser_snapshot 看页面结构，或换一个关键词。');
     }
+  } else if (isFallback) {
+    lines.push(
+      `常规可交互元素（已扫描 ${scanned} 个）里未命中，以下 ${totalMatched} 个结果是按可见文字兜底找到的（无语义标记${result.limited === true ? `；本次列出前 ${matches.length} 个` : ''}）：`,
+      ...matches.map(matchLine),
+      '可直接用上面的 uid 调 browser_click（点前请确认目标正确）；若仍点不准，可用 browser_screenshot 确认位置后传视口坐标 x/y 调 browser_click。',
+    );
   } else {
     lines.push(
       `找到 ${totalMatched} 个匹配元素${result.limited === true ? `（本次列出前 ${matches.length} 个）` : ''}，已扫描 ${scanned} 个：`,
@@ -191,6 +201,7 @@ export function formatFindResult(result: Record<string, unknown>): ToolExecution
       totalMatched,
       returned: matches.length,
       uids: matches.map((m) => asString(m.uid)),
+      ...(isFallback ? { fallback: true } : {}),
     },
   };
 }

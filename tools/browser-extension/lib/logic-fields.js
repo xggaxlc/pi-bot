@@ -200,6 +200,12 @@
       base.accept = String(raw.accept || '').slice(0, 120);
       if (raw.fileHidden === true) base.fileHidden = true;
     }
+    if (raw.via === 'text-fallback') {
+      base.via = 'text-fallback';
+      if (typeof raw.fallbackMatch === 'string' && raw.fallbackMatch) {
+        base.fallbackMatch = raw.fallbackMatch;
+      }
+    }
     return base;
   }
 

@@ -113,9 +113,104 @@ async function cmdSnapshot(params) {
   };
 }
 
+function parseClickCoords(params) {
+  const hasX = params && params.x !== undefined && params.x !== null;
+  const hasY = params && params.y !== undefined && params.y !== null;
+  if (!hasX && !hasY) return { provided: false, valid: false, x: NaN, y: NaN };
+  if (
+    hasX &&
+    hasY &&
+    typeof params.x === 'number' &&
+    Number.isFinite(params.x) &&
+    typeof params.y === 'number' &&
+    Number.isFinite(params.y)
+  ) {
+    return { provided: true, valid: true, x: params.x, y: params.y };
+  }
+  return { provided: true, valid: false, x: NaN, y: NaN };
+}
+
+async function clickAtPoint(tab, x, y) {
+  if (!tab.active) {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+    } catch {
+      // ignore
+    }
+  }
+  const before = await runInPage(tab.id, pibextSummaryPage, null, 0);
+  const probe = await runInPage(tab.id, pibextProbePointPage, { x, y }, 0);
+  if (!probe) throw extError('script_failed', '坐标点击探测失败：页面未返回结果。');
+  if (probe.outOfViewport) {
+    const vw = probe.viewport ? probe.viewport.width : '?';
+    const vh = probe.viewport ? probe.viewport.height : '?';
+    throw extError(
+      'out_of_viewport',
+      `坐标 (${x}, ${y}) 超出当前视口（${vw}×${vh} CSS 像素）：请传视口范围内的坐标，或先滚动页面后再点。`,
+    );
+  }
+  const label = `${x}, ${y}`;
+  if (probe.fileChooserTrigger) {
+    return L.buildFileChooserBlockedResult({ uid: `(${label})`, hit: probe.fileChooserTrigger, urlBefore: before.url });
+  }
+  if (probe.covered === true) {
+    throw extError('covered', describeCoveredError(label, { ...probe, atPoint: true }));
+  }
+  await moveCursorFx(tab.id, 0, { x, y, viewport: probe.viewport });
+  const armedFrames = await armFileChooserGuardForTab(tab.id, 0, tab.url || '');
+  let disarmRes = null;
+  try {
+    await dispatchClick(tab.id, x, y);
+    await sleepCancellable(45);
+  } catch (err) {
+    await runInPage(tab.id, pibextCursorCleanupPage, { mode: 'all' }, 0).catch(() => {});
+    throw err;
+  } finally {
+    disarmRes = await disarmFileChooserGuardForTab(tab.id, armedFrames);
+  }
+  if (disarmRes && disarmRes.intercepted) {
+    await runInPage(tab.id, pibextCursorCleanupPage, { mode: 'all' }, 0).catch(() => {});
+    return L.buildFileChooserBlockedResult({ uid: `(${label})`, hit: disarmRes.hit, urlBefore: before.url });
+  }
+  await highlightFx(tab.id, 0, { x, y, viewport: probe.viewport });
+  const after = await waitForChange(tab.id, before, undefined, 0);
+  const urlChanged = after.url !== before.url;
+  const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
+  return {
+    uid: '',
+    x,
+    y,
+    hit: probe.hit || '',
+    reanchored: false,
+    reanchoredBy: '',
+    scrolledIntoView: false,
+    changed: {
+      urlBefore: before.url,
+      urlAfter: after.url,
+      urlChanged,
+      textChanged,
+    },
+    newTextSnippet: textChanged ? String(after.snippet || '').slice(0, 300) : '',
+    errorClass: urlChanged ? L.classifyBrowserError({ navigated: true }).errorClass : '',
+  };
+}
+
 async function cmdClick(params) {
+  const uid = typeof params.uid === 'string' ? params.uid.trim() : '';
+  const coords = parseClickCoords(params);
+  if (uid && coords.provided) {
+    throw extError('bad_coords', 'browser_click 的 uid 和 x/y 只能二选一：有 uid 就只传 uid，按坐标点就只传 x 和 y。');
+  }
+  if (coords.provided && !coords.valid) {
+    throw extError('bad_coords', '按坐标点击需要同时提供有限数字 x 和 y（视口 CSS 像素）。');
+  }
+  if (!uid && !coords.provided) {
+    throw extError('missing_uid', 'uid 必填：先取快照拿到元素 uid 再操作（也可传视口坐标 x 和 y）。');
+  }
   const tab = await resolveTargetTab(params);
-  const uid = params.uid;
+  if (!uid && coords.valid) {
+    return clickAtPoint(tab, coords.x, coords.y);
+  }
   let locator = await resolveLocator(tab, uid);
   const before = await runInPage(tab.id, pibextSummaryPage, null, locator.frameId);
   const at = await locateWithReanchor(tab, uid, locator);
@@ -245,31 +340,33 @@ async function cmdFill(params) {
   }
   const text = typeof params.text === 'string' ? params.text : '';
   const expectedLength = Array.from(text).length;
-  await insertText(tab.id, text);
+  const focusedType = String(focused.type || '').toLowerCase();
+  const isInputOrTextarea = focused.tag === 'input' || focused.tag === 'textarea';
+  // number/email/date/time/color 等不支持 setSelectionRange 的输入类型（以及日期/时间控件）：
+  // 走直接赋值 + input/change 替换路径，避免 insertText 插在光标处变成追加（contenteditable 无 .value，不走此路）。
+  const preferDirectSet =
+    isInputOrTextarea &&
+    (focused.selectionSupported === false ||
+      focusedType === 'number' ||
+      focusedType === 'email' ||
+      focusedType === 'color' ||
+      !!L.FILL_VALUE_FORMATS[focusedType]);
+  if (preferDirectSet) {
+    await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
+  } else {
+    await insertText(tab.id, text);
+  }
   await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
-  // 回读比对：`Input.insertText` 本身不会因为「格式不对」或「超长」失败（后者会被 maxlength 静默截断），
+  // 回读比对：`Input.insertText` 与直接赋值都不会因为「格式不对」或「超长」抛错（后者会被静默截断/置空），
   // 只有把页面上的实际值读回来，才知道这次到底填进去了多少——不然「已填写 N 字符」就是假成功。
-  let after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-  let readback = fillReadbackOf(after);
-  let verdict = L.compareFillValue({
+  const after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
+  const readback = fillReadbackOf(after);
+  const verdict = L.compareFillValue({
     expected: text,
     actual: readback,
     preview: fillPreviewOf(after),
     type: focused.type || '',
   });
-  // 日期/时间类控件不吃 Input.insertText（它只往可编辑文本里插字，日期单元格不会变）：
-  // 读回不一致时改用直接赋值再读一次；仍然不一致就如实报 fill_mismatch。
-  if (!verdict.ok && L.FILL_VALUE_FORMATS[String(focused.type || '').toLowerCase()]) {
-    await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
-    after = await runInPage(tab.id, pibextLocatePage, locator, locator.frameId);
-    readback = fillReadbackOf(after);
-    verdict = L.compareFillValue({
-      expected: text,
-      actual: readback,
-      preview: fillPreviewOf(after),
-      type: focused.type || '',
-    });
-  }
   const valueLength =
     after && typeof after.valueLength === 'number' ? after.valueLength : Array.from(readback).length;
   const elementName = after && typeof after.name === 'string' ? after.name : '';
@@ -346,8 +443,43 @@ async function cmdFind(params) {
   const rows = scopeLocator
     ? state.rows.filter((row) => row.frameId === scopeLocator.frameId && row.inScope !== false)
     : state.rows;
-  const result = L.matchFindRows(rows, criteria, params.limit);
+  let result = L.matchFindRows(rows, criteria, params.limit);
   const suggestions = result.totalMatched === 0 ? L.suggestFindRows(state.rows, criteria, 3) : [];
+  let fallback = false;
+  let generation = state.plan.generation;
+  const hasOnlyText =
+    !!criteria.text.trim() &&
+    !criteria.role.trim() &&
+    !criteria.label.trim() &&
+    !criteria.placeholder.trim() &&
+    !criteria.testid.trim();
+  // 常规可交互元素零命中且仅按 text 查找时，退回可见文本扫描（捕捉 Vue div + cursor:pointer 等无语义标记可点元素）。
+  if (result.totalMatched === 0 && hasOnlyText) {
+    const fbCollected = await collectTextFallback(tab, criteria.text, scopeLocator);
+    const existingKeys = new Set(state.merged.elements.map((el) => `${el.frameId}::${el.locatorPath}`));
+    const dedupedFrames = fbCollected.frames.map((fr) => ({
+      ...fr,
+      elements: fr.elements.filter((spec) => {
+        const key = `${fr.frameId}::${L.locatorCssPathForElement(spec)}`;
+        if (existingKeys.has(key)) return false;
+        existingKeys.add(key);
+        return true;
+      }),
+    }));
+    const fbMerged = L.mergeFrameSnapshots(dedupedFrames, 50, state.merged.elements.length);
+    if (fbMerged.elements.length > 0) {
+      // 走同一条 persistUidMap 落表路径：常规元素 + 兜底元素一起写入 uid 表，保证返回的 uid 真能 click。
+      const combined = state.merged.elements.concat(fbMerged.elements);
+      const persisted = await persistUidMap(tab.id, tab.url || '', combined);
+      generation = persisted.plan.generation;
+      const fbRows = L.markDuplicateNames(persisted.rows).slice(state.merged.elements.length);
+      const fbResult = L.matchFindRows(fbRows, { text: criteria.text }, params.limit);
+      if (fbResult.totalMatched > 0) {
+        result = fbResult;
+        fallback = true;
+      }
+    }
+  }
   return {
     url: tab.url || '',
     matches: result.matches,
@@ -355,8 +487,42 @@ async function cmdFind(params) {
     limited: result.limited,
     scanned: rows.length,
     suggestions,
-    generation: state.plan.generation,
+    generation,
+    ...(fallback ? { fallback: true } : {}),
   };
+}
+
+async function collectTextFallback(tab, text, scopeLocator) {
+  const framesList = await listTabFrames(tab.id, tab.url || '');
+  const targets = scopeLocator
+    ? framesList.filter((fr) => fr.frameId === scopeLocator.frameId)
+    : framesList.slice(0, 12);
+  const frameResults = [];
+  for (const fr of targets) {
+    throwIfCancelled(currentTask);
+    const frameOpts = {
+      text,
+      maxElements: 50,
+      ...(scopeLocator ? { scopeCssPath: scopeLocator.cssPath } : {}),
+    };
+    let res = null;
+    try {
+      res = await runInPage(tab.id, pibextFindTextFallbackPage, frameOpts, fr.frameId);
+    } catch {
+      res = null;
+    }
+    if (res && Array.isArray(res.elements)) {
+      frameResults.push({
+        frameId: fr.frameId,
+        url: fr.url || '',
+        reachable: true,
+        elements: res.elements,
+        totalElements: res.totalElements,
+        truncated: res.truncated === true,
+      });
+    }
+  }
+  return { frames: frameResults };
 }
 
 async function cmdSelect(params) {
@@ -955,8 +1121,9 @@ async function locateWithReanchor(tab, uid, locator, probe) {
 function describeCoveredError(uid, loc) {
   const name = loc && loc.name ? `「${String(loc.name).slice(0, 40)}」` : ` ${uid}`;
   const by = loc && loc.coveredBy ? loc.coveredBy : '其他元素';
+  const subject = loc && loc.atPoint ? `坐标 (${uid})` : `元素${name}的中心点`;
   return (
-    `元素${name}的中心点被 ${by} 挡住，点下去只会点到它上面。` +
+    `${subject}被 ${by} 挡住，点下去只会点到它上面。` +
     '先关掉浮层/弹窗，或把元素滚到可见位置再试；也可以先用 browser_read 看看挡着的是什么。'
   );
 }
