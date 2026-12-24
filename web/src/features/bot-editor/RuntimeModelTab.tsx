@@ -15,6 +15,8 @@ interface RuntimeModelTabProps {
   onFallbackChange: (next: string) => void;
   concurrencyDraft: string;
   onConcurrencyChange: (next: string) => void;
+  /** `GET /api/bots/:id/settings` 读取失败（#1002）：展示提示，未改动项保存时不提交。 */
+  settingsLoadFailed: boolean;
   globalConcurrency: number;
   globalShowThinking: boolean;
   showThinkingDraft: 'inherit' | 'show' | 'hide';
@@ -36,6 +38,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
   onFallbackChange,
   concurrencyDraft,
   onConcurrencyChange,
+  settingsLoadFailed,
   globalConcurrency,
   globalShowThinking,
   showThinkingDraft,
@@ -89,6 +92,11 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
     )}
 
     <div className="border-t border-[var(--border-subtle)] pt-3.5 space-y-3.5">
+      {settingsLoadFailed && (
+        <p role="status" className="text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
+          {t('dialogs.botEditor.settingsLoadFailed')}
+        </p>
+      )}
       <div>
         <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
           <label htmlFor="edit-bot-concurrency" className="font-medium text-[var(--text-primary)]">

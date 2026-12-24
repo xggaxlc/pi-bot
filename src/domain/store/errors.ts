@@ -9,10 +9,19 @@ export class BotIdInvalidError extends Error {
   }
 }
 
+export const TRASH_ID_OCCUPIED_MESSAGE = '这个 ID 的 Bot 还在回收站里，请先恢复它，或等它到期清除后再用。';
+
 export class BotIdExistsError extends Error {
-  constructor(readonly botId: string) {
-    super(`Bot ID「${botId}」已被占用`);
+  constructor(readonly botId: string, message = `Bot ID「${botId}」已被占用`) {
+    super(message);
     this.name = 'BotIdExistsError';
+  }
+}
+
+export class BotIdInTrashError extends BotIdExistsError {
+  constructor(botId: string) {
+    super(botId, TRASH_ID_OCCUPIED_MESSAGE);
+    this.name = 'BotIdInTrashError';
   }
 }
 
@@ -68,11 +77,18 @@ export function assertBotNotLocked(bot: BotConfig): void {
 
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
-export function assertBotIdAvailable(id: string, taken: Set<string>): void {
-  if (!BOT_ID_RE.test(id)) {
+export function isValidBotId(id: string): boolean {
+  return BOT_ID_RE.test(id);
+}
+
+export function assertBotIdAvailable(id: string, taken: Set<string>, trashed: ReadonlySet<string>): void {
+  if (!isValidBotId(id)) {
     throw new BotIdInvalidError(id);
   }
   if (taken.has(id) || fs.existsSync(botDir(id))) {
     throw new BotIdExistsError(id);
+  }
+  if (trashed.has(id)) {
+    throw new BotIdInTrashError(id);
   }
 }

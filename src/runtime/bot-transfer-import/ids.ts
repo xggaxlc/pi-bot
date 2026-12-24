@@ -4,6 +4,7 @@ import { BOT_TRANSFER_BOT_ID_RE } from '../../contracts/bot-transfer.js';
 import type { BotTransferBotMeta } from '../../contracts/bot-transfer.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
 import type { DomainStore } from '../../domain/store.js';
+import { TrashReadError, readTrashedBotIds } from '../../domain/trash.js';
 import { BotTransferError } from './errors.js';
 
 // ------------------------------------------------------------------ 目标 id / 分组 / 工作目录
@@ -39,10 +40,27 @@ export function allocateTargetId(
   sourceId: string,
   taken: Set<string> = new Set(),
 ): string {
+  let trashed: ReadonlySet<string>;
+  try {
+    trashed =
+      typeof (store as Partial<DomainStore>).readTrashedBotIds === 'function'
+        ? store.readTrashedBotIds()
+        : readTrashedBotIds();
+  } catch (error) {
+    if (error instanceof TrashReadError) {
+      throw new BotTransferError('import_failed', error.message, 503);
+    }
+    throw error;
+  }
   const base = baseTargetId(sourceId);
   let candidate = base;
   for (let n = 2; n <= 1000; n += 1) {
-    if (!taken.has(candidate) && !store.getBot(candidate) && !fs.existsSync(botDir(candidate))) {
+    if (
+      !taken.has(candidate) &&
+      !trashed.has(candidate) &&
+      !store.getBot(candidate) &&
+      !fs.existsSync(botDir(candidate))
+    ) {
       taken.add(candidate);
       return candidate;
     }

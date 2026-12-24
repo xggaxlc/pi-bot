@@ -63,8 +63,11 @@ export function fallbackModelPatch(draft: string, loaded?: string | null): { fal
 export interface BotSaveInput {
   /** 弹窗里其它字段的 PATCH 体（名称 / 头像 / SOUL / 记忆 / 审批）。 */
   bot: Record<string, unknown>;
-  /** `PUT /api/bots/:id/settings` 的体（并发上限、展示偏好）。 */
-  settings: Record<string, unknown>;
+  /**
+   * `PUT /api/bots/:id/settings` 的体（并发上限、展示偏好）。
+   * 传 `null` 表示本次不写设置：设置没读到 / 没有要改的项时跳过该请求（空对象会被后端当成清空全部覆盖，#1002）。
+   */
+  settings: Record<string, unknown> | null;
   /** 「备用模型」输入框里的原文。 */
   fallbackDraft: string;
   /** 打开弹窗时读到的值：区分「从来没配」与「要清掉」。 */
@@ -84,7 +87,8 @@ export type BotSaveResult =
   | { ok: false; reason: 'fallback' | 'save' | 'readback'; error: string };
 
 /**
- * 保存弹窗：先校验（不合法**一个请求都不发**），再 PATCH + 存设置，最后 GET 回读确认字段还在。
+ * 保存弹窗：先校验（不合法**一个请求都不发**），再 PATCH + 存设置（`settings` 为 `null` 时跳过设置 PUT），
+ * 最后 GET 回读确认字段还在。
  *
  * 回读这条是给段 1 那个坑（`BOT_FIELDS` 漏加、`getBot()` 漏解析 → 存得进、读不回）在 UI 侧兜底：
  * 服务端把它丢掉时用户当场看到一句人话，而不是关掉弹窗、下次再打开发现「我配的备用模型没了」。
@@ -97,8 +101,13 @@ export async function saveBotFromEditor(deps: BotSaveDeps, input: BotSaveInput):
   const fallback = fallbackModelPatch(input.fallbackDraft, input.loadedFallback);
   const intended = typeof fallback.fallbackModel === 'string' ? fallback.fallbackModel : undefined;
 
+  const writes: Array<Promise<unknown>> = [deps.patchBot({ ...input.bot, ...fallback })];
+  if (input.settings !== null && Object.keys(input.settings).length > 0) {
+    writes.push(deps.saveSettings(input.settings));
+  }
+
   try {
-    await Promise.all([deps.patchBot({ ...input.bot, ...fallback }), deps.saveSettings(input.settings)]);
+    await Promise.all(writes);
   } catch (error) {
     return { ok: false, reason: 'save', error: error instanceof Error ? error.message : t('dialogs.fallback.errSave') };
   }

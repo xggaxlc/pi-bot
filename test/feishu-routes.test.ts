@@ -26,7 +26,7 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 const { app, platform, maintenance } = await import('../src/server.js');
-const { listTrash } = await import('../src/domain/trash.js');
+const { listTrash, pruneTrash } = await import('../src/domain/trash.js');
 const { buildBotExport } = await import('../src/runtime/bot-export.js');
 const { buildTransferBundle } = await import('../src/runtime/bot-transfer-export.js');
 const { getFeishuBinding } = await import('../src/db/feishu.js');
@@ -238,8 +238,11 @@ test('trash expiry removes the Feishu data, but not that of a bot of the same id
   assert.equal((await retention.applyTrashRetention(expired)).purged, 1);
   assert.equal(getFeishuBinding(db, gone), undefined);
   assert.equal(fs.existsSync(secretFile(gone)), false);
-  // A bot created later under this id starts from nothing.
-  platform.store.createBot({ id: gone, name: 'Expired again', model: { provider: 'fake', modelId: 'fake-1' } } as never);
+  // The id is free once the trash entry itself is gone; a bot created then starts from nothing.
+  const create = () => platform.store.createBot({ id: gone, name: 'Expired again', model: { provider: 'fake', modelId: 'fake-1' } } as never);
+  assert.throws(create, /回收站/);
+  pruneTrash({ now: () => Date.now() + 365 * 24 * 60 * 60_000, filter: (e) => e.botId === gone });
+  create();
   assert.deepEqual((await call('GET', `/api/bots/${gone}/feishu`)).json, { binding: null });
 
   const back = newBot('Back');
@@ -249,7 +252,7 @@ test('trash expiry removes the Feishu data, but not that of a bot of the same id
   assert.equal((await call('POST', `/api/trash/${entry.dirname}/restore`)).status, 200);
   await until(() => fake.open().some((c) => c.appId === 'cli_00000000000000c2'), 'reconnected');
   // The old trash entry runs out although the bot is in use again: its data stays.
-  assert.equal((await retention.applyTrashRetention([{ ...entry, deletedAt: Date.now() + 1000 }])).purged, 1);
+  assert.equal((await retention.applyTrashRetention([{ ...entry, deletedAt: Date.now() + 1000 }])).purged, 0);
   assert.equal(getFeishuBinding(db, back)?.appId, 'cli_00000000000000c2');
   assert.equal(fs.existsSync(secretFile(back)), true);
   assert.equal((await call('GET', `/api/bots/${back}/feishu`)).json.binding.connection, 'connected');

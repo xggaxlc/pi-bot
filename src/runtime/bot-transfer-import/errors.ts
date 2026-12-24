@@ -5,7 +5,7 @@ export class BotTransferError extends Error {
   constructor(
     readonly code: BotTransferErrorCode,
     message: string,
-    readonly status: 400 | 409 | 413 | 500 = 400,
+    readonly status: 400 | 409 | 413 | 500 | 503 = 400,
   ) {
     super(message);
     this.name = 'BotTransferError';

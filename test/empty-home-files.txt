@@ -255,6 +255,8 @@ test/topics-paging.test.ts
 test/topics.test.ts
 test/transcript-anchor.test.ts
 test/transcript-compaction.test.ts
+test/trash-id-and-race.test.ts
+test/trash-legacy-same-id.test.ts
 test/trash.test.ts
 test/turn-limit.test.ts
 test/unread-activity.test.ts

@@ -115,6 +115,22 @@ test('R6 Bot 删除时任务在跑：行当场收敛为失败，配额不被孤�
   );
   assert.equal(r.runningAfter, 0);
 
+  // Trash reserves the id: re-creating the same id while the deleted bot is still in `trash/` must be refused.
+  assert.equal(r.recreateWhileTrashed.ok, false, '回收站里同 id 时不能直接重建');
+  assert.equal(r.recreateWhileTrashed.isTrashError, true, '拒绝必须是 BotIdInTrashError');
+  assert.equal(r.recreateWhileTrashed.name, 'BotIdInTrashError');
+  assert.match(String(r.recreateWhileTrashed.message), /回收站/);
+
+  // Once the trashed copy expires (DB rows purged, directory deleted), the id is free again.
+  assert.equal((r.expiredTrashDirnames as string[]).length, 1, '过期扫描应看到这条回收站条目');
+  assert.equal(r.retention.ok, true, `到期清理的库行一步失败：${JSON.stringify(r.retention)}`);
+  assert.deepEqual(r.retention.blocked, [], '过期清理的库行一步不应被卡住');
+  assert.ok(
+    (r.trashPruned as string[]).includes((r.expiredTrashDirnames as string[])[0]),
+    '过期后回收站目录应被清掉',
+  );
+  assert.equal(r.recreatedId, deletedBotId, '回收站清掉后同 id 可以重新创建');
+
   // The quota is clean for a bot re-created under the same id: dispatch goes through with no manual cancel.
   assert.equal(r.redispatch.ok, true, `重建同 id 后必须能派活，实际：${String(r.redispatch.message)}`);
   assert.equal(typeof r.redispatch.taskId, 'string');

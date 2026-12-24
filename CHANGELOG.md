@@ -1,5 +1,63 @@
 
 
+## v0.40.80 — 2026-12-25
+
+### 更新内容
+
+- 新增：ACP Bot 可以用平台管理工具管理 Bot 和群组（新建、改配置、分组等，照平台权限策略走）。
+- 新增：Swarm 的 ACP 成员默认继承主 Bot 的 ACP 引擎，并支持按成员指定/切换模型与思考等级。
+- 新增：外部 MCP 服务器经 ACP 原生下发给外部智能体（HTTP 优先、失败降级）；外部智能体发起的 elicitation 提问接入平台提问通道。
+- 新增：记忆工具 `memory` 增加 history / undo 两个动作，可以查看修改历史并撤销。
+- 改进：历史会话检索不再只留每个会话最近 2000 段——取消裁剪并一次性补回此前被裁掉的历史（首次启动时后台回填，不挡启动）。
+- 改进：ACP 权限判定统一按真实路径规范化、算不清即拒绝，并新增 workspace_edits 权限档；shell 命令里的凭据目录路径同样硬拒。
+- 改进：ACP 用量统一成 complete / partial / unavailable 三态；协议帧日志分级、stderr 脱敏；未消费的 session/update 变体留痕。
+- 改进：浏览器扩展的点击定位（无标记可点元素的文本兜底、坐标点击、分组失败降级、number 填值替换）。
+- 修复：ACP Bot 选好的模型会自己变（含续用分身与 Swarm 成员）；ACP Bot 派任务后多出一个空的协作任务按钮（每个派活只出一张卡）。
+- 修复：ACP Bot 发送文件的单轮次数限制按轮正确计算（轮内展示类条目不再误重置配额）。
+- 修复：回收站里的 Bot id 视为仍被占用（同 id 新建会被拒、自动生成会避开）；到期清理与恢复互斥；旧版本遗留的同 id 状态不再误删较新 Bot 的数据。
+- 修复：读不到附件时给出提示不再静默；Bot 编辑器设置读取失败时并发默认值兜底；切 Bot 时附件菜单不再留着旧草稿。
+
+- fix(web): getFile 读取失败给出提示 + Bot 编辑器并发默认兜底（#988 #989） (#990)
+- feat(acp): 协议帧日志分级 + stderr 脱敏
+- feat(acp): 用量归一化统一入口 + complete/partial/unavailable 三态（A7）
+- feat(acp): 权限判定统一 realpath 规范化、算不清即拒绝，并新增 workspace_edits 档
+- feat(acp): 轮次结果带出用量三态，落账口与告警共用同一次判定（A7）
+- feat(acp): 未消费 session/update 变体留痕 + cancel 等 prompt 入队（A3+A14）
+- feat(acp): 接住外部 agent 的 elicitation/create 并复用 MCP 提问通道
+- docs: 新增 primitives.md（新功能先归到已有原语，附 AGENTS.md 指针）
+- refactor(acp): 拆分 prompt.ts 满足 800 行棘轮（无行为变更）
+- docs: 新增 trust-model.md（不是沙箱：防什么、不防什么，附 AGENTS.md 指针）
+- refactor(acp): unconsumed-update 直接取 logger，避免 acp/ 反向依赖 acp/manager/
+- test(acp): acp-elicitation 的测试登记进空 HOME 清单
+- fix(security): shell 命令里的凭据目录路径同样硬拒（ACP 第二批 3a）
+- feat(memory): memory 工具补 history / undo 两个动作（ACP 第二批 3b）
+- fix(browser-ext): 文本兜底定位无标记可点元素 + 坐标点击 + 分组失败降级 + number 填值替换
+- feat(acp): 外部 MCP 服务器经 session/new 原生下发（http 优先，失败降级）
+- fix(acp): 独立 review 第一批改造并就地修复
+- feat(swarm,acp): default ACP bots to inherit engine and allow per-member model/thinking overrides
+- fix: resolve 7 P1 and P2 findings from v0.40.79..bc7bbe14 review
+- fix(acp): harden external MCP dispatch policy and elicitation guards
+- fix(ext,web): resolve Slice C2 review findings (v0.3.0)
+- fix(acp): resolve wave 1 runtime review findings (Slice B1)
+- fix(memory,swarm,acp): address Slice C1 review findings
+- fix(security): harden path normalization, shell secrets scan, and permission gates
+- fix(web): forward draftKey to ComposerAttachMenu to drop stale picks on bot switch
+- fix(prompts): restore 'Bot ' in memory tool description for acp-first-class contract
+- fix(web): 检查器统一叫「分身」，归档卡片不再重复显示同一个状态
+- fix(acp): delete/move 的散文字段不再当路径；子模块 .git/modules hooks 也拦住
+- fix(acp): elicitation 正文里的普通英文不再被误判成凭据索取
+- docs(trust-model): 去掉 workspace_edits 那一格重复的「策略 deny 仍优先」
+- feat(acp): bridge the platform tool for bot and group management
+- test: register acp-platform-admin in the empty-HOME manifest
+- fix(acp): keep the selected model when the agent model list shifts (#993)
+- fix(acp): keep subagent and swarm models when the agent model list shifts (#994)
+- feat(memory): remove the 2000-chunk recall cap and backfill pruned history (#995)
+- fix(acp): show one card per dispatched task (#996)
+- fix(acp): reset the send_file round quota at ACP input entries (#997)
+- fix(send_file): stop display-only entries from resetting the round quota (#999)
+- fix(trash): keep trashed bot ids reserved and never purge a newer bot's data (#1000)
+- fix(acp): canonicalise HOME before comparing in isBroadWorkspaceRoot (#1001)
+
 ## v0.40.79 — 2026-12-24
 
 ### 更新内容

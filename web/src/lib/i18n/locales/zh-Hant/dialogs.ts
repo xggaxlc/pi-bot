@@ -114,6 +114,7 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.editBot.nameRequired': '名稱不能為空',
   'dialogs.editBot.concurrencyInvalid': '並行任務上限必須是 1 到 16 之間的整數，或留空跟隨全域',
   'dialogs.editBot.saveFailed': '儲存失敗',
+  'dialogs.botEditor.settingsLoadFailed': '讀取 Bot 設定失敗：未改動的並行與顯示設定會維持原樣，只儲存你改動的項目。',
   'dialogs.editBot.securityPreset.open': '開放 - 免審批',
   'dialogs.editBot.securityPreset.standard': '標準',
   'dialogs.editBot.securityPreset.strict': '嚴格',

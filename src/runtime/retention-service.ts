@@ -6,13 +6,19 @@
  * 方法是一行转发，`MaintenanceService` / 路由 / 测试的入口不变。uploads 那一份保留在 `uploads-service.ts`，
  * 这里经 `deps.applyUploadsRetention` 调它。
  */
+import fs from 'node:fs';
 import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
 import type { BotDb } from '../db.js';
-import type { TrashEntry } from '../domain/trash.js';
+import {
+  claimTrashEntryForPurge,
+  hasNewerTrashEntry,
+  isSafeBotId,
+  type TrashEntry,
+} from '../domain/trash.js';
 import { createLogger } from '../log.js';
 import type { MemoryDb } from '../memory/db.js';
 import { backupDatabases } from '../cli/upgrade-guard.js';
@@ -33,6 +39,17 @@ import type { UploadsRetentionResult } from './uploads-service.js';
 // 日志仍记在 `platform` 名下：搬家不改任何一行日志的来源。
 const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
+
+function hasLiveBotDir(botId: string): boolean {
+  if (!isSafeBotId(botId)) return true;
+  return fs.lstatSync(path.join(PATHS.bots, botId), { throwIfNoEntry: false }) !== undefined;
+}
+
+function shouldSkipTrashPurge(entry: TrashEntry): boolean {
+  // Check trash before bots/ and re-check trash after (synchronously, with no await in between)
+  // so neither restore (trash -> live) nor delete (live -> trash) can slip through the window.
+  return hasNewerTrashEntry(entry) || hasLiveBotDir(entry.botId) || hasNewerTrashEntry(entry);
+}
 
 export interface RetentionDeps {
   readonly db: BotDb;
@@ -140,10 +157,10 @@ export class RetentionService {
   /**
    * R-17 段 2（D204）：回收站过期清理时把库行一并处理（D195 第 4 条「过期随 `MaintenanceService` 清库」）。
    *
-   * **按 `created_at < 条目的删除时间` 收**，不按「这个 id 现在有没有 Bot」。理由两个方向都对：
-   * 同 id 重建出来的新 Bot，它的行都晚于删除时间，跟着旧条目一起清就会把**活 Bot 的对话**删掉；反过来，
-   * 早于删除时间的行只可能属于被删的那一个，所以「这个 id 重建过」也不用整只跳过——跳过就等于把这批行
-   * 永远留成孤儿（§10.1 的按 Bot 聚合污染就是这么来的）。
+   * 升级前允许同 ID 在回收站里时重建，新实例会复用创建时间早于旧删除时间的 DM 会话（`openDmThread`）等行，
+   * 因此单靠 `created_at < entry.deletedAt` **无法**判断归属。清理前若同 ID 仍存在存活 Bot 或更新的回收站条目，
+   * 就跳过库行清理、不把该条目记入 `blocked`（让旧目录照常清除，不卡住回收站）；等最后一个同 ID 条目到期且没有
+   * 存活 Bot 时，再用 `createdBefore: entry.deletedAt` 把保留的数据一并清掉。读回收站 / `bots/` 失败时按失败封闭处理。
    *
    * 一条失败不影响其他条目；有会话还带着未终态的轮次时，那一条进 `blocked`，调用方（`MaintenanceService`）
    * 会把它的目录留着当重试的令牌。
@@ -161,7 +178,24 @@ export class RetentionService {
       failures: [],
     };
     for (const entry of entries) {
+      let releasePurge: (() => void) | undefined;
       try {
+        if (shouldSkipTrashPurge(entry)) {
+          log.info(`回收站：${entry.dirname} 仍存在同 ID 的存活 Bot 或更新的回收站条目，跳过库行清理，仅移除旧目录`);
+          continue;
+        }
+        const claim = claimTrashEntryForPurge(entry.dirname);
+        if (claim.status === 'missing') continue;
+        if (claim.status === 'busy') {
+          result.blocked.push(entry.dirname);
+          continue;
+        }
+        releasePurge = claim.release;
+        // Re-check after acquiring `.purging` in case a newer entry or live bot appeared in between.
+        if (shouldSkipTrashPurge(entry)) {
+          log.info(`回收站：${entry.dirname} 仍存在同 ID 的存活 Bot 或更新的回收站条目，跳过库行清理，仅移除旧目录`);
+          continue;
+        }
         const purge = await this.purgeBotConversations(entry.botId, {
           at: Date.now(),
           createdBefore: entry.deletedAt,
@@ -179,6 +213,8 @@ export class RetentionService {
         result.failures.push(`${entry.dirname}: ${message}`);
         result.blocked.push(entry.dirname);
         log.warn(`回收站：${entry.dirname} 的库行清理失败，这一轮先不删目录`, error);
+      } finally {
+        releasePurge?.();
       }
     }
     return result;

@@ -22,6 +22,7 @@ fs.writeFileSync(process.env.PI_MODELS_PATH, JSON.stringify({ providers: {} }));
 const { app, platform } = await import('../src/server.js');
 const { MaintenanceService } = await import('../src/runtime/maintenance.js');
 const { countPurgedThreadIndexRows } = await import('../src/db/thread-index.js');
+const { BotIdInTrashError } = await import('../src/domain/store.js');
 const {
   TRASH_RETENTION_DAYS,
   TrashEntryNotFoundError,
@@ -154,13 +155,19 @@ test('DELETE /api/bots/:id 后目录进回收站，恢复接口能把它搬回�
   );
   assert.equal(fs.readFileSync(path.join(botPath, 'SOUL.md'), 'utf8'), '# 我是被删的\n');
 
-  // 再删一次，然后在同 id 上新建一个 Bot：恢复必须 409，且不覆盖新的。
+  // 再删一次：回收站里还有它时，直接按同 id 新建会被拒；若磁盘上已有同 id 目录，恢复必须 409 且不覆盖。
   await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, { method: 'DELETE' });
   const second = (await (await app.request('http://localhost/api/trash')).json()) as {
     entries: Array<{ dirname: string; botId: string }>;
   };
   const secondEntry = second.entries.find((item) => item.botId === bot.id)!;
-  platform.store.createBot({ id: bot.id, name: 'Same Id Again', soul: '# 新的\n' });
+  assert.throws(
+    () => platform.store.createBot({ id: bot.id, name: 'Same Id Again', soul: '# 新的\n' }),
+    BotIdInTrashError,
+  );
+  fs.mkdirSync(botPath, { recursive: true });
+  fs.writeFileSync(path.join(botPath, 'SOUL.md'), '# 新的\n');
+  platform.store.invalidateBotsListing();
 
   const conflict = await app.request(
     `http://localhost/api/trash/${encodeURIComponent(secondEntry.dirname)}/restore`,
