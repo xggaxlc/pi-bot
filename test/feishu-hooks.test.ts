@@ -21,6 +21,7 @@ const { nativeContent, savedImagePath } = await import('../src/runtime/feishu/im
 const { fromNormalized } = await import('../src/runtime/feishu/inbound.js');
 const { createLarkPlatformWith } = await import('../src/runtime/feishu/lark-platform.js');
 const { FEISHU_SEND_TEXT } = await import('../src/runtime/feishu/outbox.js');
+const { FeishuSendRejected } = await import('../src/runtime/feishu/transport.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
 const { allowedToolsForKind } = await import('../src/runtime/acp-platform-bridge/formatting.js');
 const { protectedSecretsRefusal } = await import('../src/runtime/approval-helpers.js');
@@ -178,7 +179,10 @@ test('downloaded images go to the native model inline; one that is gone is only 
 test('the SDK adapter says plainly what is not implemented yet', async () => {
   const lark = createLarkPlatformWith({ credentials: () => undefined });
   await assert.rejects(lark.downloadImage({ appId: 'a', messageId: 'm', fileKey: 'f', maxBytes: 1 }), /not implemented yet/);
-  await assert.rejects(lark.uploadImage({ appId: 'a', data: Buffer.alloc(1) }), /not implemented yet/);
+  await assert.rejects(
+    lark.uploadImage({ appId: 'a', data: Buffer.alloc(1) }),
+    (err: unknown) => err instanceof FeishuSendRejected && err.kind === 'permanent' && /feishu credentials unavailable/.test(err.message),
+  );
 });
 
 test('approvals keep who asked; older tables gain the column, odd values are ignored', () => {
@@ -225,14 +229,18 @@ test('the approval card asks whose message it was, and is made even when that fa
 
 test('feishu_send: hidden while closed and without an active binding; only the main conversation and routines get it', async (t) => {
   t.after(() => {
-    feishuSendRelease.open = false;
+    feishuSendRelease.open = true;
   });
   const bot = newBot('Send');
   const names = (thread: object) => p.threads.extensionsForThread(bot, thread).map((e: { name: string }) => e.name) as string[];
   const dm = { kind: 'dm' };
   const routine = { kind: 'task', taskId: 'sched:s1:r1' };
   bind(live, bot.id, 'oc_send');
-  assert.equal(feishuSendRelease.open, false, 'task E opens it');
+  assert.equal(feishuSendRelease.open, true);
+  assert.equal(names(dm).includes('feishu-send'), true);
+  assert.equal(names(routine).includes('feishu-send'), true);
+
+  feishuSendRelease.open = false;
   assert.equal(names(dm).includes('feishu-send'), false);
 
   feishuSendRelease.open = true;
@@ -253,7 +261,10 @@ test('feishu_send: hidden while closed and without an active binding; only the m
   assert.deepEqual([names(dm).includes('feishu-send'), listed()], [false, false]);
 });
 
-test('feishu_send: a call that comes anyway is refused with the reason', async () => {
+test('feishu_send: a call that comes anyway is refused with the reason', async (t) => {
+  t.after(() => {
+    feishuSendRelease.open = true;
+  });
   const bot = newBot('Refuse');
   const conversationId = String((await p.ensureDmThread(bot.id)).id);
   const send = (over: object = {}) => p.services.feishuSend({ botId: bot.id, conversationId, session: 'dm', requestId: 'r', text: '日报', ...over });
@@ -261,12 +272,16 @@ test('feishu_send: a call that comes anyway is refused with the reason', async (
   bind(live, bot.id, 'oc_refuse');
   assert.equal((await send({ session: 'other' })).message, FEISHU_SEND_TEXT.session);
   assert.equal((await send({ text: ' ' })).message, FEISHU_SEND_TEXT.empty);
-  assert.equal((await send()).message, FEISHU_SEND_TEXT.notOpen);
-
   const { dispatchBridgeTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/index.js');
   const viaAcp = (sessionKind: string) =>
     dispatchBridgeTool({ getServices: () => p.services, options: {}, remoteBash: {} } as never, { botId: bot.id, conversationId, sessionKind } as never, 'feishu_send', { text: '日报' });
-  assert.deepEqual(await viaAcp('dm'), { text: FEISHU_SEND_TEXT.notOpen, isError: true });
+  feishuSendRelease.open = false;
+  try {
+    assert.equal((await send()).message, FEISHU_SEND_TEXT.notOpen);
+    assert.deepEqual(await viaAcp('dm'), { text: FEISHU_SEND_TEXT.notOpen, isError: true });
+  } finally {
+    feishuSendRelease.open = true;
+  }
   assert.deepEqual(await viaAcp('subagent'), { text: FEISHU_SEND_TEXT.session, isError: true });
   F.suspendFeishuBinding(live, bot.id, 'oc_refuse', 'x', 2);
   assert.equal((await send()).message, FEISHU_SEND_TEXT.suspended);
