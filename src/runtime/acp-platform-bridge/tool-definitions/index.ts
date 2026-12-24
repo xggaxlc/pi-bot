@@ -8,6 +8,7 @@ import {
   sendFileToolDefinition,
   sendMessageToolDefinition,
 } from './messaging.js';
+import { buildPlatformAdminToolDefinitions } from './platform-admin.js';
 import { buildPlatformToolDefinitions } from './platform.js';
 import { buildRoutineToolDefinitions } from './routines.js';
 import { buildSecretsToolDefinitions } from './secrets.js';
@@ -46,5 +47,6 @@ export function buildToolDefinitions(
     ...buildSkillsToolDefinitions(),
     ...buildFollowUpToolDefinitions(),
     ...buildPlatformMcpToolDefinitions(),
+    ...buildPlatformAdminToolDefinitions(),
   ];
 }

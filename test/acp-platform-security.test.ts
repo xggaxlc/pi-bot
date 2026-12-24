@@ -556,9 +556,8 @@ test('11. Swarm 成员会话调 followup / platform / ext 工具：用对应的 
   );
   assert.equal((await dispatchBridgeTool(deps, swarmCtx, 'cancel_task', { id: 't1' })).text, SWARM_CANCEL_REFUSAL);
 
-  // 其它会话种类不回归：platform / ext_* 仍是泛化拒绝文本；subagent/routine 的 followup 写入用对应提示。
+  // 其它会话种类不回归：ext_* 仍是泛化拒绝文本（platform 已开放，见 acp-platform-admin.test.ts）；subagent/routine 的 followup 写入用对应提示。
   const managedTools = [
-    'platform',
     'ext_inspect',
     'ext_save',
     'ext_test',

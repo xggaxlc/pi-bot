@@ -132,6 +132,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       '- 当前是你的主对话会话。需要与其他 Bot 简短同步或提问时调用 `send_message`；需要让对方异步独立完成一项有明确验收标准的任务并回收回执时调用 `assign_task`（也可用 `message_task`、`cancel_task`、`list_tasks`、`list_bots`）。',
       `- 需要自己并发或后台拆分执行子任务时，可调用 \`spawn_subagent\`（以及 \`cancel_subagent\`）；支持用 \`continueId\` 向运行中分身追加说明或续用已结束分身，也可通过 \`model\` / \`thinkingLevel\` 为分身单独指定当前外部 ACP 智能体支持的模型与思考等级${acpModelsHint}。`,
       '- 需要管理定时任务时，可调用 `routine_list`、`routine_create`、`routine_update`、`routine_pause`、`routine_resume`、`routine_delete`、`routine_run_now`、`routine_cancel_run`、`routine_history`。',
+      '- 需要查看、新建、修改或克隆 Bot，或查看、新建、修改分组时，调用 `platform`（写操作按平台安全策略走审批）；删除 Bot 或分组请让用户在界面中操作。',
       '- 需要向用户安全索取 API Token / 密码等敏感凭据时，调用 `request_secret` 弹出加密凭据输入卡（用户提交后可在 `secret_bash` 中以 `$KEY_NAME` 使用）。',
       '- 需要轻量延时自唤醒（如几分钟后回查状态）时，可调用 `followup_set`、`followup_cancel`、`followup_list`。',
       '- 可用 Swarm 管理工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：用户用 `/skill:swarm` 或显式要求时才建 Swarm；开启后可在主对话里管理成员、看状态并在共享消息板发言。',

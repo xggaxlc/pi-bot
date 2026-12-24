@@ -14,6 +14,7 @@ import {
   SWARM_COORDINATOR_CANCEL_REFUSAL,
   SWARM_COORDINATOR_FOLLOWUP_REFUSAL,
   SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL,
+  SWARM_COORDINATOR_PLATFORM_REFUSAL,
   SWARM_COORDINATOR_ROUTINE_REFUSAL,
   SWARM_COORDINATOR_SEND_MESSAGE_REFUSAL,
   SWARM_COORDINATOR_SPAWN_REFUSAL,
@@ -43,6 +44,7 @@ import {
 } from './mcp.js';
 import { runMemoryFilesTool, runMemorySearchTool, runMemoryTool } from './memory.js';
 import { runReportToUserTool, runSendFileTool, runSendMessageTool } from './messaging.js';
+import { runPlatformAdminBridgeTool } from './platform-admin.js';
 import { RemoteBashHost, runEnvListTool, runListBotsTool } from './platform.js';
 import {
   runListSecretsTool,
@@ -125,6 +127,7 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
     if (ROUTINE_WRITE_TOOL_NAMES.has(toolName)) {
       return { text: SWARM_COORDINATOR_ROUTINE_REFUSAL, isError: true };
     }
+    if (toolName === 'platform') return { text: SWARM_COORDINATOR_PLATFORM_REFUSAL, isError: true };
     return {
       text: `Error: 协调者工作会话不支持调用工具 ${toolName}。`,
       isError: true,
@@ -294,6 +297,8 @@ export async function dispatchBridgeTool(
       return await deps.remoteBash.runTool(services, context, args);
     case 'list_bots':
       return runListBotsTool(services, bot.id);
+    case 'platform':
+      return await runPlatformAdminBridgeTool(deps, services, context, args);
     case 'list_tasks':
       return runListTasksTool(services, bot.id, args);
     case 'send_message':
