@@ -397,6 +397,23 @@ test('ACP Bot 边界：acpModel 校验、模板不携带 security、克隆清掉
   const badPatch = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, { acpModel: 'nope-again' });
   assert.equal(badPatch.status, 400);
 
+  // 选模型时由服务端记下显示名；客户端传来的绑定不作数；清空模型时一并清掉
+  const pinned = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, {
+    acpModel: validModel,
+    acpModelPin: { agentId: 'model-agent', id: validModel, name: 'forged' },
+  });
+  assert.deepEqual(pinned.data.acpModelPin, {
+    agentId: 'model-agent',
+    id: validModel,
+    name: probe.data.status.models[0].name,
+  });
+  const forged = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, {
+    acpModelPin: { agentId: 'model-agent', id: validModel, name: 'forged' },
+  });
+  assert.deepEqual(forged.data.acpModelPin, pinned.data.acpModelPin);
+  const cleared = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, { acpModel: '' });
+  assert.equal(cleared.data.acpModelPin, undefined);
+
   // 克隆不继承个人授权绑定（同一份 Antigravity entitlement 不应被两只 Bot 同时驱动）
   const clone = await apiJson('POST', `/api/bots/${okModel.data.id}/clone`, { name: 'ACP 克隆副本' });
   assert.equal(clone.status, 200);

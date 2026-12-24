@@ -1,5 +1,6 @@
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
 import { loadAcpConfig } from '../../domain/acp-config.js';
+import { buildAcpModelPin } from '../../contracts/acp-model-identity.js';
 import { validateAcpModel } from '../../domain/acp-model.js';
 import type { BotConfig, ModelRef, PluginOverride, ThinkingLevel } from '../../domain/types.js';
 import { listAcpAgentsStatus } from '../../runtime/acp-manager.js';
@@ -337,8 +338,13 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
   // `acpModel` 必须指向该智能体探测到的模型之一。改模型但没改绑定时，用**当前已有**的 acpAgentId 校验；
   // 解绑（acpAgentId=''）已经级联清空，不需要再校验。
   if (next.acpModel) {
-    const acpModelError = validateAcpModel(next.acpAgentId, next.acpModel, listAcpAgentsStatus());
+    const statuses = listAcpAgentsStatus();
+    const acpModelError = validateAcpModel(next.acpAgentId, next.acpModel, statuses);
     if (acpModelError) return toolError(`更新 Bot 失败：${acpModelError}`);
+    if (f.presentKeys.has('acpModel')) {
+      const models = statuses.find((item) => item.id === next.acpAgentId)?.models;
+      next.acpModelPin = buildAcpModelPin(next.acpAgentId, next.acpModel, models);
+    }
   }
 
   if (updatedFieldKeys.length === 0) {

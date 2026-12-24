@@ -3,6 +3,7 @@
 import type { Hono } from 'hono';
 import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadAcpConfig } from '../domain/acp-config.js';
+import { buildAcpModelPin } from '../contracts/acp-model-identity.js';
 import { validateAcpModel } from '../domain/acp-model.js';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { normalizeBotSecurityPatch } from '../domain/security.js';
@@ -257,6 +258,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     delete patch.id;
     delete patch.createdAt;
     delete patch.updatedAt;
+    delete patch.acpModelPin;
     if ('name' in patch) {
       const name = typeof patch.name === 'string' ? patch.name.trim() : '';
       if (!name) return c.json({ error: '名称不能为空' }, 400);
@@ -298,8 +300,13 @@ export function registerBots(app: Hono, platform: Platform): void {
     }
     const nextAcpAgentId = 'acpAgentId' in patch ? patch.acpAgentId : existing.acpAgentId;
     const nextAcpModel = 'acpModel' in patch ? patch.acpModel : existing.acpModel;
-    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel, listAcpAgentsStatus());
+    const acpStatuses = listAcpAgentsStatus();
+    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel, acpStatuses);
     if (acpModelError) return c.json({ error: acpModelError }, 400);
+    if ('acpModel' in patch) {
+      const models = acpStatuses.find((item) => item.id === nextAcpAgentId)?.models;
+      patch.acpModelPin = buildAcpModelPin(nextAcpAgentId, nextAcpModel, models);
+    }
     let targetPinned = existing.pinned;
     let targetPinnedOrder = existing.pinnedOrder;
     if ('pinned' in patch) {

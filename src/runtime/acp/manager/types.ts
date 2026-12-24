@@ -25,6 +25,12 @@ export interface AcpClientManagerOptions {
   clientVersion?: string;
 }
 
+/** 所选模型没用上时的显示名对照。 */
+export interface AcpModelFallback {
+  requested: string;
+  actual: string;
+}
+
 export interface AcpRunPromptInput {
   agentId: string;
   prompt: string;
@@ -34,6 +40,10 @@ export interface AcpRunPromptInput {
   /** Called the moment the session id is known (warm hit / session/load / session/new), before the turn ends. */
   onSessionId?: (sessionId: string) => void;
   model?: string;
+  /** `model` 被选中时的显示名；id 改指别的模型或消失时按名字找回。 */
+  modelName?: string;
+  /** 每轮选定模型后调用一次；`undefined` 表示用上了所选模型。 */
+  onModelResolved?: (fallback: AcpModelFallback | undefined) => void;
   thinkingLevel?: string;
   timeoutSec?: number;
   maxWallClockSec?: number;

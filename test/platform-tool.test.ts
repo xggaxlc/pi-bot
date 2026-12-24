@@ -673,6 +673,7 @@ test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显�
   });
   assert.ok(!changeModel.isError, changeModel.output[0]?.text);
   assert.equal(platform.store.getBot(createdId)!.acpModel, 'helper-deep');
+  assert.equal(platform.store.getBot(createdId)!.acpModelPin?.id, 'helper-deep');
 
   // 4b. 用当前 acpAgentId 校验不合法的新模型：拒绝
   const badPatchModel = await (tool.execute as any)({

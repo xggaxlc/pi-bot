@@ -56,6 +56,7 @@ import {
   worseAcpUsageStatus,
   type AcpUsageStatus,
 } from '../usage-normalize.js';
+import { selectSessionModel } from './model-selection.js';
 import { log } from './shared.js';
 import type { AcpClientManagerInternal } from './internal.js';
 import type {
@@ -392,21 +393,10 @@ export async function executePromptTurn(
     }
 
     const requestedModel = input.model?.trim() || config.defaultModel?.trim();
-    let targetModel = requestedModel || entry.initialModel;
-    if (
-      requestedModel &&
-      entry.models.length > 0 &&
-      !entry.models.some((option) => option.id === requestedModel)
-    ) {
-      // A stale value (model renamed or removed upstream) used to abort the whole turn. Fall back to the session's
-      // initial model and keep going; the caller still sees which model answered in the reply metadata.
-      log.warn(
-        `ACP agent "${entry.agentId}" has no model "${requestedModel}" (known: ${entry.models
-          .map((option) => option.id)
-          .join(', ')}); falling back to "${entry.initialModel ?? 'session default'}"`,
-      );
-      targetModel = entry.initialModel;
-    }
+    const selection = selectSessionModel(entry, requestedModel, (id) =>
+      (input.model?.trim() ? input.modelName : undefined) ??
+      this.statusCache.get(entry.agentId)?.models.find((option) => option.id === id)?.name);
+    const targetModel = selection.targetModel;
     if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel && !input.signal?.aborted) {
       try {
         const modelRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
@@ -439,6 +429,8 @@ export async function executePromptTurn(
         );
       }
     }
+
+    if (!input.signal?.aborted) input.onModelResolved?.(selection.fallbackFrom(entry.appliedModel ?? entry.initialModel));
 
     const supportsThinking = Boolean(entry.thinkingConfigId && entry.thinkingLevels.length > 0);
     const requestedThinking = supportsThinking

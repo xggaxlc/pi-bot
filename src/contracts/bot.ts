@@ -1,3 +1,4 @@
+import type { AcpModelPin } from './acp-model-identity.js';
 import type { SecurityOverride } from './settings.js';
 
 export type BotShape = 'squircle' | 'hexagon' | 'circle' | 'cloud' | 'triangle' | 'star';
@@ -60,6 +61,8 @@ export interface BotConfig {
   acpAgentId?: string;
   /** 外部 ACP 直连时的默认模型覆写。 */
   acpModel?: string;
+  /** 选中 `acpModel` 时的显示名，由服务端维护；见 `acp-model-identity.ts`。 */
+  acpModelPin?: AcpModelPin;
   /** 外部 ACP 直连时的思考等级覆写。 */
   acpThinkingLevel?: string;
   /**

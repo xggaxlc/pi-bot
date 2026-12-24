@@ -7,6 +7,7 @@ import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
 import { createAcpPermissionHandler } from '../permission-gate.js';
 import { bindExternalMcpFingerprint, createTurnMcpServerResolver, evictIfExternalMcpDrifted } from './mcp-servers.js';
+import { backfillAcpModelPin, writeModelFallbackNote } from './model-identity.js';
 import { resolveAcpBotModelAndThinking } from '../protocol-options.js';
 import { classifyAcpUsage } from '../usage-normalize.js';
 import {
@@ -575,6 +576,7 @@ export async function executeOneTurn(
 
     const acpStatus = this.manager.listStatuses?.(this.deps.customAcpPath).find((a) => a.id === agentId);
     const turnAcp = resolveTurnAcpModelAndThinking({ sessionKind: session.sessionKind, agentId, bot, threadDoc, acpStatus });
+    backfillAcpModelPin(this.deps.store, bot.id, agentId, acpStatus?.models);
     const buildSystemPrompt = () =>
       buildAcpPlatformSystemPrompt({
         bot, store: this.deps.store, memory: this.deps.memory, sessionKind: session.sessionKind,
@@ -623,6 +625,8 @@ export async function executeOneTurn(
         sessionScope: conversationId,
         onSessionId: persistDiscoveredSessionId,
         model: turnAcp.acpModel,
+        ...(turnAcp.acpModelName ? { modelName: turnAcp.acpModelName } : {}),
+        onModelResolved: (fallback) => void writeModelFallbackNote(conversationId, run, fallback),
         thinkingLevel: turnAcp.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
         // 协调者 cancelOnTimeout:false 禁用 manager 空闲兜底；其余空闲模式加余量保证 runner 先判超时。

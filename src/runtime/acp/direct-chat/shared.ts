@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../../../config.js';
 import { createLogger } from '../../../log.js';
+import { pinnedAcpModelName, type AcpModelPin } from '../../../contracts/acp-model-identity.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type {
   ActiveDirectConversation,
@@ -123,10 +124,10 @@ export function dataRoot(): string {
 export function resolveTurnAcpModelAndThinking(params: {
   sessionKind: AcpBridgeSessionKind;
   agentId: string;
-  bot: { acpModel?: string; acpThinkingLevel?: string };
+  bot: { acpModel?: string; acpModelPin?: AcpModelPin; acpThinkingLevel?: string };
   threadDoc?: { model?: { provider?: string; modelId?: string }; thinkingLevel?: string };
-  acpStatus?: { models?: ReadonlyArray<{ id: string; thinkingLevels?: ReadonlyArray<unknown> }> };
-}): { acpModel?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
+  acpStatus?: { models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }> };
+}): { acpModel?: string; acpModelName?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
   const { sessionKind, agentId, bot, threadDoc, acpStatus } = params;
   const useThreadOverride = sessionKind === 'subagent' || sessionKind === 'swarm';
   const threadModelId =
@@ -154,5 +155,7 @@ export function resolveTurnAcpModelAndThinking(params: {
     useThreadOverride
       ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
       : bot.acpThinkingLevel;
-  return { acpModel, acpThinkingLevel, noThinkingSupported };
+  const acpModelName =
+    pinnedAcpModelName({ acpAgentId: agentId, acpModel, acpModelPin: bot.acpModelPin }) ?? targetModelMeta?.name;
+  return { acpModel, ...(acpModelName ? { acpModelName } : {}), acpThinkingLevel, noThinkingSupported };
 }
