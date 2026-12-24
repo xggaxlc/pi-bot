@@ -26,6 +26,7 @@ import {
 import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
+import { accessView } from './access.js';
 import { FEISHU_REFUSAL_TEXT, feishuChatRefusal } from './binding.js';
 import type {
   FeishuConnection,
@@ -309,7 +310,7 @@ export class FeishuLink {
     const wanted = this.wanted(botId);
     const slot = this.slots.get(botId);
     const connection = wanted.on ? (slot?.state ?? 'disconnected') : wanted.connection;
-    const lastError = binding.lastError || (wanted.on ? (slot?.problem ?? '') : (wanted.reason ?? '')) || this.noteOf(botId) || '';
+    const lastError = binding.lastError || (wanted.on ? (slot?.problem ?? '') : (wanted.reason ?? '')) || this.noteOf(botId) || Object.values(binding.warnings).join('\n');
     return {
       binding: {
         status: binding.status,
@@ -319,6 +320,7 @@ export class FeishuLink {
         connection,
         ...(lastError ? { lastError } : {}),
         candidates: this.deps.service.candidates(botId),
+        ...(binding.status !== 'waiting_group' ? { access: accessView(this.deps.db, binding) } : {}),
       },
     };
   }

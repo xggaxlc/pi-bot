@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import type { Conversation } from '@earendil-works/pi-durable';
 import { activateFeishuBinding, deleteFeishuBot, insertFeishuBinding } from '../../src/db/feishu.js';
 import { FEISHU_LIMITS, FeishuService } from '../../src/runtime/feishu/service.js';
-import { FeishuSendRejected, type FeishuOutgoing, type FeishuTransport } from '../../src/runtime/feishu/transport.js';
+import { FeishuScopeMissing, FeishuSendRejected, type FeishuOutgoing, type FeishuTransport } from '../../src/runtime/feishu/transport.js';
 
 // Recovery can be held back so a test can act between platform boot and Feishu recovery.
 let releaseBoot: (() => void) | undefined;
@@ -35,6 +35,12 @@ const chats = new Map<string, unknown>(Object.entries(JSON.parse(process.env.CHA
 let slowName = Boolean(process.env.SLOW_NAMES);
 /** Calls that ask Feishu for names or groups. */
 let lookups = 0;
+/** The people `members` returns, set by the `members` command; by default everybody with a name. */
+let group: { members: Array<{ openId: string; name: string }>; truncated: boolean } | 'error' | undefined;
+/** What `downloadImage` finds, by image key: base64, `scope` (permission missing) or `error`. Set by `image`. */
+const images = new Map<string, string>();
+/** Every `downloadImage` call and the size of every `uploadImage` call, in order. */
+const imageCalls = { downloads: [] as string[], uploads: [] as number[] };
 
 const transport: FeishuTransport = {
   async chatInfo(_appId, chatId) {
@@ -54,11 +60,32 @@ const transport: FeishuTransport = {
   },
   async send(message: FeishuOutgoing) {
     if (process.env.CRASH_BEFORE_SEND) process.kill(process.pid, 'SIGKILL');
-    const res = await fetch(process.env.FAKE_FEISHU!, { method: 'POST', body: JSON.stringify(message) }); // a dropped socket throws: unknown result
+    const { content, ...rest } = message;
+    const wire = { ...rest, ...(content.kind === 'image' ? { imageKey: content.imageKey } : { markdown: content.markdown }) };
+    const res = await fetch(process.env.FAKE_FEISHU!, { method: 'POST', body: JSON.stringify(wire) }); // a dropped socket throws: unknown result
     if (res.status >= 500) throw new Error(`http ${res.status}`);
-    const { code } = (await res.json()) as { code: number };
+    const { code, messageId = '' } = (await res.json()) as { code: number; messageId?: string };
     if (code !== 0) throw new FeishuSendRejected(code === 1 ? 'retry' : code === 3 ? 'withdrawn' : 'permanent', `code ${code}`);
     if (process.env.CRASH_AFTER_SEND) process.kill(process.pid, 'SIGKILL');
+    return { messageId };
+  },
+  async members() {
+    lookups += 1;
+    if (group === 'error') throw new Error('members api failed');
+    return group ?? { members: [...names].map(([openId, name]) => ({ openId, name })), truncated: false };
+  },
+  async downloadImage({ fileKey, maxBytes }) {
+    imageCalls.downloads.push(fileKey);
+    const found = images.get(fileKey) ?? 'error';
+    if (found === 'scope') throw new FeishuScopeMissing('im:message:readonly');
+    if (found === 'error') throw new Error('image api failed');
+    const data = Buffer.from(found, 'base64');
+    if (data.length > maxBytes) throw new Error('image too large');
+    return data;
+  },
+  async uploadImage({ data }) {
+    imageCalls.uploads.push(data.length);
+    return `img_up_${imageCalls.uploads.length}`;
   },
 };
 feishu.attachTransport(transport);
@@ -188,6 +215,15 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     chats.set(a.chatId, a.info);
     return true;
   },
+  members: async (a) => {
+    group = a.group;
+    return true;
+  },
+  image: async (a) => {
+    images.set(a.key, a.data);
+    return true;
+  },
+  imageCalls: async () => imageCalls,
   gate: async () => {
     atGate = 0;
     gate = new Promise<void>((resolve) => {

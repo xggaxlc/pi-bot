@@ -16,13 +16,13 @@ export function createLarkSend(core: LarkCore): Pick<FeishuPlatform, 'send'> {
   const { resolveSendClient } = core;
 
   return {
-    async send(message: FeishuOutgoing): Promise<void> {
-      const content = JSON.stringify({
-        zh_cn: {
-          content: [[{ tag: 'md', text: message.markdown }]],
-        },
-      });
-      const sendOnce = async (attempt: number): Promise<void> => {
+    async send(message: FeishuOutgoing): Promise<{ messageId: string }> {
+      const { content: part } = message;
+      const [msgType, content] =
+        part.kind === 'image'
+          ? ['image', JSON.stringify({ image_key: part.imageKey })]
+          : ['post', JSON.stringify({ zh_cn: { content: [[{ tag: 'md', text: part.markdown }]] } })];
+      const sendOnce = async (attempt: number): Promise<{ messageId: string }> => {
         const cached = await resolveSendClient(message.appId);
         let token: string;
         try {
@@ -43,7 +43,7 @@ export function createLarkSend(core: LarkCore): Pick<FeishuPlatform, 'send'> {
                 {
                   path: { message_id: message.replyTo },
                   data: {
-                    msg_type: 'post',
+                    msg_type: msgType,
                     content,
                     reply_in_thread: false,
                     uuid: message.uuid,
@@ -56,7 +56,7 @@ export function createLarkSend(core: LarkCore): Pick<FeishuPlatform, 'send'> {
                   params: { receive_id_type: 'chat_id' },
                   data: {
                     receive_id: message.chatId,
-                    msg_type: 'post',
+                    msg_type: msgType,
                     content,
                     uuid: message.uuid,
                   },
@@ -77,7 +77,10 @@ export function createLarkSend(core: LarkCore): Pick<FeishuPlatform, 'send'> {
         if (!isRecord(res)) throw new Error('feishu send outcome unknown');
         const code = numericCode(res.code);
         if (code === undefined) throw new Error('feishu send outcome unknown');
-        if (code === 0) return;
+        if (code === 0) {
+          const id = isRecord(res.data) ? res.data.message_id : undefined;
+          return { messageId: typeof id === 'string' ? id : '' };
+        }
         if (TOKEN_INVALID_FEISHU_CODES.has(code)) {
           if (attempt === 0) {
             cached.cache.values.clear();
@@ -87,7 +90,7 @@ export function createLarkSend(core: LarkCore): Pick<FeishuPlatform, 'send'> {
         }
         throw classifySendResponseCode(code);
       };
-      await sendOnce(0);
+      return await sendOnce(0);
     },
   };
   };

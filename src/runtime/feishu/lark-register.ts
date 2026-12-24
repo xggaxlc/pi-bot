@@ -9,6 +9,8 @@ const REGISTER_TENANT_SCOPES = [
   'im:message:send_as_bot',
   'im:chat:readonly',
   'im:chat.members:read',
+  'im:message:readonly',
+  'im:resource:upload',
 ] as const;
 
 const REGISTER_TENANT_EVENTS = [

@@ -285,6 +285,13 @@ export class FeishuController {
     }
   }
 
+  /** A state returned to somebody else (`accessController.ts`). Ignored when another bot is shown by now. */
+  acceptState(botId: string, state: FeishuState): void {
+    if (this.snapshot.modalOpen && this.snapshot.botId === botId) {
+      this.applyState(state);
+    }
+  }
+
   private applyState(state: FeishuState): void {
     this.stopPolling();
     this.abortLoad();

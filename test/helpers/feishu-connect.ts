@@ -4,8 +4,8 @@
  */
 import type { FeishuConnectionEvents, FeishuCredentials, FeishuPlatform, FeishuPlatformDeps, FeishuRegistration } from '../../src/runtime/feishu/platform.js';
 import { FeishuRegisterError } from '../../src/runtime/feishu/platform.js';
-import { FeishuSendRejected } from '../../src/runtime/feishu/transport.js';
-import type { FeishuChatInfo, FeishuInboundMessage } from '../../src/runtime/feishu/transport.js';
+import { FeishuScopeMissing, FeishuSendRejected } from '../../src/runtime/feishu/transport.js';
+import type { FeishuChatInfo, FeishuInboundMessage, FeishuMember } from '../../src/runtime/feishu/transport.js';
 
 export const SECRET = 'S3CRET-never-shown-0123456789';
 let apps = 0;
@@ -53,6 +53,12 @@ export function fakeFeishu(now: () => number = Date.now) {
     recheckCredentials: false,
     nameGate: undefined as Promise<void> | undefined,
     sent: [] as string[],
+    group: { members: [{ openId: 'ou_owner_abcd1234', name: '甲' }] as FeishuMember[], truncated: false },
+    membersFail: false,
+    membersGate: undefined as Promise<void> | undefined,
+    /** By image key; `scope`: the app lacks the permission. */
+    images: new Map<string, Buffer | 'scope'>(),
+    uploads: [] as Buffer[],
     open: () => fake.connections.filter((c) => !c.closed),
     load: async (deps: FeishuPlatformDeps): Promise<FeishuPlatform> => {
       fake.loads += 1;
@@ -136,7 +142,23 @@ export function fakeFeishu(now: () => number = Date.now) {
     },
     send: async (message) => {
       if (!deps.credentials(message.appId)) throw new FeishuSendRejected('permanent', 'fake: no credentials for this app');
-      fake.sent.push(message.markdown);
+      fake.sent.push(message.content.kind === 'markdown' ? message.content.markdown : `[image ${message.content.imageKey}]`);
+      return { messageId: `om_out_${fake.sent.length}` };
+    },
+    members: async () => {
+      await fake.membersGate;
+      if (fake.membersFail) throw new Error('fake members api failure');
+      return fake.group;
+    },
+    downloadImage: async ({ fileKey, maxBytes }) => {
+      const found = fake.images.get(fileKey);
+      if (found === 'scope') throw new FeishuScopeMissing('im:message:readonly');
+      if (!found || found.length > maxBytes) throw new Error('fake image api failure');
+      return found;
+    },
+    uploadImage: async ({ data }) => {
+      fake.uploads.push(data);
+      return `img_up_${fake.uploads.length}`;
     },
   });
   return fake;

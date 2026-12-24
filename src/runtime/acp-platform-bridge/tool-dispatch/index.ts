@@ -1,3 +1,5 @@
+import { FEISHU_SEND_TOOL } from '../../../domain/feishu-send.js';
+import { FEISHU_SEND_TEXT } from '../../feishu/outbox.js';
 import type { PluginServices } from '../../services.js';
 import {
   ASSIGNMENT_ASSIGN_REFUSAL,
@@ -36,6 +38,7 @@ import type {
   BridgeToolResult,
 } from '../types.js';
 import { isBrowserBridgeTool, runBrowserBridgeTool } from './browser.js';
+import { runFeishuSendTool } from './feishu.js';
 import { isFollowUpBridgeTool, runFollowUpBridgeTool } from './followups.js';
 import {
   isPlatformMcpBridgeTool,
@@ -106,6 +109,7 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       isError: true,
     };
   }
+  if (toolName === FEISHU_SEND_TOOL) return { text: FEISHU_SEND_TEXT.session, isError: true };
   if (toolName === 'skill_promote' && (sessionKind === 'swarm' || sessionKind === 'swarm_coordinator')) {
     return { text: SWARM_SKILL_PROMOTE_REFUSAL, isError: true };
   }
@@ -291,6 +295,8 @@ export async function dispatchBridgeTool(
       return await runMemorySearchTool(services, context.conversationId, args);
     case 'send_file':
       return await runSendFileTool(services, bot, context.conversationId, args, deps.options.acpConfigPath);
+    case FEISHU_SEND_TOOL:
+      return await runFeishuSendTool(deps, services, context, bot, args);
     case 'env_list':
       return runEnvListTool();
     case 'remote_bash':

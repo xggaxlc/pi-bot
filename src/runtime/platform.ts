@@ -343,6 +343,7 @@ export class Platform {
       swarms: this.swarms,
       backgroundJobs: this.backgroundJobs,
       browserExt: this.browserExt,
+      feishuSend: (input) => this.feishu.sendToGroup(input),
       deferApproval: (input) => this.approvals.deferApproval(input),
       waitForApprovalDecision: (approvalId, opts) => this.approvals.waitForDecision(approvalId, opts),
       releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),

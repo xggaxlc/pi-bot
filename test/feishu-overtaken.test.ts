@@ -129,7 +129,7 @@ test('two enables at once: one that ends does not take the group read away from 
   await d.link.stop();
 });
 
-const message = (appId: string) => ({ appId, chatId: 'oc_home', uuid: 'u1', markdown: '不该发出去' });
+const message = (appId: string) => ({ appId, chatId: 'oc_home', uuid: 'u1', content: { kind: 'markdown' as const, markdown: '不该发出去' } });
 
 test('enable: the credentials serve the group read only, nothing can be sent with them', async () => {
   const c = await suspendedCopy();
@@ -144,7 +144,7 @@ test('enable: the credentials serve the group read only, nothing can be sent wit
   enable.answer(GOOD);
   assert.equal(await said(enable.outcome), undefined);
   // Enabled now: sending works.
-  await transport.send({ ...message(c.app.appId), markdown: '可以发' });
+  await transport.send({ ...message(c.app.appId), content: { kind: 'markdown', markdown: '可以发' } });
   assert.deepEqual(c.w.fake.sent, ['可以发']);
   await c.link.stop();
 });

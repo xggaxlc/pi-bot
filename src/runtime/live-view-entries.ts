@@ -525,8 +525,9 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return { ...base, role: 'note', text: summary };
   }
   if (record.kind === 'app.feishu-message') {
-    const data = (record.data ?? {}) as { sender?: unknown; text?: unknown };
-    return { ...base, role: 'note', text: `飞书 · ${String(data.sender ?? '')}：${String(data.text ?? '')}` };
+    const data = (record.data ?? {}) as { sender?: unknown; text?: unknown; attachments?: unknown };
+    const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
+    return { ...base, role: 'note', text: `飞书 · ${String(data.sender ?? '')}：${String(data.text ?? '')}`, ...(attachments ? { attachments } : {}) };
   }
   if (record.kind === 'app.webhook-event') {
     const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };

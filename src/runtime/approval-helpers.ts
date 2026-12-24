@@ -318,13 +318,14 @@ export function protectedSecretsRefusal(
     FS_READ_TOOLS.has(tool) ||
     FS_WRITE_TOOLS.has(tool) ||
     tool === 'send_file' ||
+    (tool === 'feishu_send' && typeof args.image === 'string' && args.image.trim() !== '') ||
     (tool === 'acp_run' && typeof args.cwd === 'string' && args.cwd.trim() !== '');
   if (!covered) return undefined;
-  const rawPath = tool === 'acp_run' ? String(args.cwd) : typeof args.path === 'string' ? args.path : '.';
+  const rawPath = tool === 'acp_run' ? String(args.cwd) : tool === 'feishu_send' ? String(args.image) : typeof args.path === 'string' ? args.path : '.';
   if (!isProtectedSecretsTarget(root, rawPath)) return undefined;
   const capability: Capability = FS_WRITE_TOOLS.has(tool)
     ? 'fs.write.outside'
-    : tool === 'send_file'
+    : tool === 'send_file' || tool === 'feishu_send'
       ? 'bot.message'
       : tool === 'acp_run'
         ? 'acp.delegate'

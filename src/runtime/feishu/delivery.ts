@@ -1,25 +1,20 @@
 /** Sending: the parts of a finished reply, and the one notice a waiting message may get. */
-import type { DatabaseSync } from 'node:sqlite';
-import { getFeishuMessage, updateFeishuMessage, type FeishuBindingRecord, type FeishuMessageRecord } from '../../db/feishu.js';
+import { getFeishuMessage, updateFeishuMessage, type FeishuMessageRecord } from '../../db/feishu.js';
 import { feishuDisplayName } from '../../domain/feishu-prompt.js';
 import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
 import type { FeishuGroupLost } from './binding.js';
+import type { FeishuHookContext } from './hooks.js';
 import type { FeishuLimits } from './limits.js';
+import { rememberSent } from './quote.js';
 import { feishuUuid, renderFeishuReply } from './reply.js';
 import { within } from './retry.js';
 import { FeishuSendRejected, type FeishuTransport } from './transport.js';
 
 const log = createLogger('feishu');
 
-export interface FeishuDeliveryDeps {
-  db: DatabaseSync;
+export interface FeishuDeliveryDeps extends FeishuHookContext {
   limits: FeishuLimits;
-  now: () => number;
-  transport: () => FeishuTransport | undefined;
-  stopping: () => boolean;
-  /** The binding a row may still be answered under; `undefined` once it was rebound or suspended. */
-  bindingFor: (row: FeishuMessageRecord) => FeishuBindingRecord | undefined;
   onGroupLost: (botId: string, chatId: string, reason: FeishuGroupLost) => void;
 }
 
@@ -33,8 +28,21 @@ export class FeishuDelivery {
     if (!binding || !transport) return;
     if (!updateFeishuMessage(this.deps.db, row, { status: row.status, gen: row.gen }, { noticeAt: this.deps.now() })) return;
     const uuid = feishuUuid(row.botId, row.messageId, 'w');
-    await within(transport.send({ appId: binding.appId, chatId: row.chatId, replyTo: row.messageId, uuid, markdown: text }), this.deps.limits.sendMs)
+    const content = { kind: 'markdown' as const, markdown: text };
+    await within(transport.send({ appId: binding.appId, chatId: row.chatId, replyTo: row.messageId, uuid, content }), this.deps.limits.sendMs)
+      .then(({ messageId }) => this.remember(row, messageId, text))
       .catch((error) => log.warn('feishu notice not sent', errorMessage(error)));
+  }
+
+  /** Only for quotes later on: a failure here must never look like a failed send, which would be repeated. */
+  private remember(row: FeishuMessageRecord, messageId: string, text: string): void {
+    const binding = this.deps.bindingFor(row);
+    if (!binding || !messageId) return;
+    try {
+      rememberSent(this.deps, binding, { messageId, text });
+    } catch (error) {
+      log.warn('feishu reply could not be remembered for quotes', errorMessage(error));
+    }
   }
 
   /** Parts of one reply go out back to back. Returns the row as it is afterwards. */
@@ -77,13 +85,14 @@ export class FeishuDelivery {
       ? `回复 ${feishuDisplayName(row.senderName, '群成员')} 的消息（原消息已撤回）：\n${parts[index]}`
       : parts[index]!;
     try {
-      await within(transport.send({
+      const { messageId } = await within(transport.send({
         appId: binding.appId,
         chatId: row.chatId,
         ...(asNew ? {} : { replyTo: row.messageId }),
         uuid: feishuUuid(row.botId, row.messageId, `${index}${asNew ? ':n' : ''}`),
-        markdown,
+        content: { kind: 'markdown', markdown },
       }), this.deps.limits.sendMs);
+      this.remember(row, messageId, markdown);
       if (index + 1 < parts.length) {
         updateFeishuMessage(db, row, { status: 'sending' }, {
           status: 'ready', partsSent: index + 1, attempts: 0, ambiguous: false, firstSentAt: 0, nextAttemptAt: 0,

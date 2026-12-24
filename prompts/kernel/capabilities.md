@@ -38,6 +38,7 @@
 ## 沟通与投递
 - send_message：发送普通即时消息给同伴
 - send_file：向当前会话投递一个文件（图片/视频可预览，其它可下载）
+- feishu_send：主动往绑定的飞书群发一条消息或图片（回答群消息直接回复，不用它）
 - report_to_user：向用户推送进度简报或发起交互选项卡
 - share_workspace：在聊天里发一张工作区卡片，只展示路径与备注：用户可一键在 VS Code 中打开或复制路径
 - request_secret：向用户发起凭据输入卡片，安全收集密码或 API Key

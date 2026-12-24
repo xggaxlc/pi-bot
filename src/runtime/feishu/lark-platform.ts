@@ -9,9 +9,11 @@
  */
 import { createLarkConnect } from './lark-connect.js';
 import { createLarkCore, type LarkPlatformOptions } from './lark-core.js';
+import { createLarkDownload } from './lark-download.js';
 import { createLarkMembers } from './lark-members.js';
 import { createLarkRegister } from './lark-register.js';
 import { createLarkSend } from './lark-send.js';
+import { createLarkUpload } from './lark-upload.js';
 import type { FeishuPlatform, FeishuPlatformDeps } from './platform.js';
 
 export type { LarkPlatformOptions } from './lark-core.js';
@@ -27,6 +29,8 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
     ...createLarkConnect(core),
     ...createLarkMembers(core),
     ...createLarkSend(core),
+    ...createLarkDownload(core),
+    ...createLarkUpload(core),
   };
 }
 

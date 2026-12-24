@@ -2,7 +2,7 @@
 import type { LarkCore } from './lark-core.js';
 import { isRecord } from './lark-errors.js';
 import type { FeishuCredentials, FeishuPlatform } from './platform.js';
-import type { FeishuChatInfo } from './transport.js';
+import type { FeishuChatInfo, FeishuMember } from './transport.js';
 
 const DEFAULT_MEMBER_PAGE_SIZE = 100;
 const DEFAULT_MEMBER_MAX_PAGES = 10;
@@ -19,7 +19,7 @@ interface MemberCacheEntry {
   failedUntil?: number;
 }
 
-export function createLarkMembers(core: LarkCore): Pick<FeishuPlatform, 'chatInfo' | 'memberName'> {
+export function createLarkMembers(core: LarkCore): Pick<FeishuPlatform, 'chatInfo' | 'memberName' | 'members'> {
   const { deps, options, now, requireCredentials, dropClient, getCachedClient } = core;
   const memberCacheTtlMs = options.memberCacheTtlMs ?? DEFAULT_MEMBER_CACHE_TTL_MS;
   const memberRefreshCooldownMs = options.memberRefreshCooldownMs ?? DEFAULT_MEMBER_REFRESH_COOLDOWN_MS;
@@ -119,6 +119,10 @@ export function createLarkMembers(core: LarkCore): Pick<FeishuPlatform, 'chatInf
       if (typeof data.external === 'boolean') info.external = data.external;
       if (typeof data.chat_status === 'string' && data.chat_status.length > 0) info.chatStatus = data.chat_status;
       return info;
+    },
+
+    async members(): Promise<{ members: FeishuMember[]; truncated: boolean }> {
+      throw new Error('feishu member list is not implemented yet');
     },
 
     async memberName(appId: string, chatId: string, openId: string): Promise<string> {

@@ -60,6 +60,7 @@ const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'platform_mcp_list',
   'platform_mcp_call',
   'platform',
+  'feishu_send',
 ]);
 
 const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {

@@ -72,7 +72,7 @@ export const release = () => {
 };
 
 /** Every call the platform made to the fake Feishu. Tests assert on calls, never on a de-duplicated view. */
-export type Post = { appId: string; chatId: string; replyTo?: string; uuid: string; markdown: string };
+export type Post = { appId: string; chatId: string; replyTo?: string; uuid: string; markdown: string; imageKey?: string };
 export const feishu = { raw: [] as Post[], script: [] as Array<'ok' | 'drop' | 'busy' | 'refuse' | 'withdrawn' | 'hang'> };
 const feishuServer = http.createServer((req, res) => {
   let body = '';
@@ -85,7 +85,7 @@ const feishuServer = http.createServer((req, res) => {
       res.destroy();
       return;
     }
-    res.end(JSON.stringify({ code: step === 'busy' ? 1 : step === 'refuse' ? 2 : step === 'withdrawn' ? 3 : 0 }));
+    res.end(JSON.stringify({ code: step === 'busy' ? 1 : step === 'refuse' ? 2 : step === 'withdrawn' ? 3 : 0, messageId: `om_out_${feishu.raw.length}` }));
   });
 });
 await new Promise<void>((r) => provider.listen(0, '127.0.0.1', r));
