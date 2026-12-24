@@ -710,7 +710,7 @@ test('setThreadAgentOverrides({ clearThinkingLevel: true }) 同步清除 AppThre
   assert.equal(afterModelOnlyAgent?.thinkingLevel, undefined);
 });
 
-test('resolveTurnAcpModelAndThinking：仅 subagent 读取线程覆写并识别 noThinkingSupported，其余会话保持 Bot 配置', async () => {
+test('resolveTurnAcpModelAndThinking：仅 subagent 与 swarm 读取线程覆写并识别 noThinkingSupported，其余会话保持 Bot 配置', async () => {
   const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
   const baseParams = {
     agentId: 'fake-cc',
@@ -723,17 +723,20 @@ test('resolveTurnAcpModelAndThinking：仅 subagent 读取线程覆写并识别 
       ],
     },
   };
-  for (const kind of ['dm', 'assignment', 'routine', 'swarm', 'swarm_coordinator'] as const) {
+  for (const kind of ['dm', 'assignment', 'routine', 'swarm_coordinator'] as const) {
     assert.deepEqual(
       resolveTurnAcpModelAndThinking({ ...baseParams, sessionKind: kind }),
       { acpModel: 'opus', acpThinkingLevel: 'high', noThinkingSupported: false },
       `sessionKind=${kind} must ignore thread overrides`,
     );
   }
-  assert.deepEqual(
-    resolveTurnAcpModelAndThinking({ ...baseParams, sessionKind: 'subagent' }),
-    { acpModel: 'no-think', acpThinkingLevel: undefined, noThinkingSupported: true },
-  );
+  for (const kind of ['subagent', 'swarm'] as const) {
+    assert.deepEqual(
+      resolveTurnAcpModelAndThinking({ ...baseParams, sessionKind: kind }),
+      { acpModel: 'no-think', acpThinkingLevel: undefined, noThinkingSupported: true },
+      `sessionKind=${kind} must apply thread overrides and clear thinking when unsupported`,
+    );
+  }
   assert.deepEqual(
     resolveTurnAcpModelAndThinking({
       ...baseParams,

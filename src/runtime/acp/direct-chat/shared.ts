@@ -125,7 +125,7 @@ export function dataRoot(): string {
 
 /**
  * 解析本轮 ACP 执行使用的模型与思考等级：
- * - 仅 `subagent` 会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
+ * - `subagent` 与 `swarm` 成员会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
  * - 若目标模型探测到的 `thinkingLevels` 显式为空数组（不支持思考等级），不回退到 Bot 的 `acpThinkingLevel`。
  */
 export function resolveTurnAcpModelAndThinking(params: {
@@ -136,8 +136,9 @@ export function resolveTurnAcpModelAndThinking(params: {
   acpStatus?: { models?: ReadonlyArray<{ id: string; thinkingLevels?: ReadonlyArray<unknown> }> };
 }): { acpModel?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
   const { sessionKind, agentId, bot, threadDoc, acpStatus } = params;
+  const useThreadOverride = sessionKind === 'subagent' || sessionKind === 'swarm';
   const threadModelId =
-    sessionKind === 'subagent' &&
+    useThreadOverride &&
     threadDoc?.model?.provider === `acp:${agentId}` &&
     typeof threadDoc.model.modelId === 'string' &&
     threadDoc.model.modelId.trim() &&
@@ -145,17 +146,17 @@ export function resolveTurnAcpModelAndThinking(params: {
       ? threadDoc.model.modelId.trim()
       : undefined;
   const threadThinking =
-    sessionKind === 'subagent' && typeof threadDoc?.thinkingLevel === 'string' && threadDoc.thinkingLevel.trim()
+    useThreadOverride && typeof threadDoc?.thinkingLevel === 'string' && threadDoc.thinkingLevel.trim()
       ? threadDoc.thinkingLevel.trim()
       : undefined;
-  const acpModel = sessionKind === 'subagent' ? (threadModelId ?? bot.acpModel) : bot.acpModel;
+  const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;
   const targetModelMeta = acpModel ? acpStatus?.models?.find((m) => m.id === acpModel) : undefined;
   const noThinkingSupported =
-    sessionKind === 'subagent' &&
+    useThreadOverride &&
     Array.isArray(targetModelMeta?.thinkingLevels) &&
     targetModelMeta.thinkingLevels.length === 0;
   const acpThinkingLevel =
-    sessionKind === 'subagent'
+    useThreadOverride
       ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
       : bot.acpThinkingLevel;
   return { acpModel, acpThinkingLevel, noThinkingSupported };

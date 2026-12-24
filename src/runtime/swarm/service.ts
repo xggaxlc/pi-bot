@@ -34,10 +34,12 @@ import { createLogger } from '../../log.js';
 import {
   acpCoordinatorKickoffError,
   clampPositiveInt,
+  formatSwarmAvailableModels,
   newSwarmId,
   openMemberConversation,
   resolveMemberAcpAgent,
   resolveMemberModelAndThinking,
+  resolveAndApplyMemberSwitchModel,
   resolveSwarmBudgets,
 } from './member-spawn.js';
 import { SwarmActivityTracker } from './activity.js';
@@ -230,15 +232,7 @@ export class SwarmService {
   listAvailableModels(botId: string): { ok: true; text: string } | { ok: false; message: string } {
     const bot = this.deps.store.getBot(botId);
     if (!bot) return { ok: false, message: `未知 Bot「${botId}」。` };
-    if (!this.deps.models) return { ok: false, message: '模型目录未就绪。' };
-    const catalog = this.deps.models.list();
-    if (catalog.length === 0) return { ok: true, text: '当前没有已配置的可用模型。' };
-    const lines = catalog.map((m) => {
-      const levels = this.deps.models!.supportedThinkingLevels({ provider: m.provider, modelId: m.id });
-      const label = `${m.provider}/${m.id}`;
-      return `- ${label}（支持思考等级：${levels.join('/')}）`;
-    });
-    return { ok: true, text: `可用原生模型（${catalog.length} 个）：\n${lines.join('\n')}` };
+    return formatSwarmAvailableModels(this.deps.models, bot);
   }
 
   async createSwarm(
@@ -435,10 +429,12 @@ export class SwarmService {
 
     const acpRes = resolveMemberAcpAgent({
       acpAgentId: input.acpAgentId,
+      botAcpAgentId: bot.acpAgentId,
       envId: swarm.envId,
       model: input.model,
       thinkingLevel: input.thinkingLevel,
       fork: input.fork,
+      models: this.deps.models,
     });
     if (!acpRes.ok) return { ok: false, message: acpRes.message };
     const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel, acpRes.acpAgentId);
@@ -520,8 +516,8 @@ export class SwarmService {
           swarmId: swarm.id,
           memberName,
           title: `${memberName}（${role === 'verifier' ? '审查验证' : '执行分身'}）`,
-          model: modelRes.model,
-          thinkingLevel: modelRes.thinkingLevel,
+          model: acpRes.acpAgentId ? modelRes.sessionModel : modelRes.model,
+          thinkingLevel: acpRes.acpAgentId ? modelRes.sessionThinkingLevel : modelRes.thinkingLevel,
           env: memberEnv,
           depth: pre.childDepth,
           parentName,
@@ -642,9 +638,6 @@ export class SwarmService {
     }
     const member = getSwarmMemberRow(this.deps.db.db, swarm.id, input.name);
     if (!member) return { ok: false, message: `成员「${input.name}」不存在。` };
-    if (member.acpAgentId) {
-      return { ok: false, message: `成员「${member.name}」是 ACP 智能体成员（${member.acpAgentId}），模型由外部智能体决定，不能切换。` };
-    }
     if (member.state === 'working') {
       return { ok: false, message: `成员「${member.name}」正在执行中，请等它进入 waiting/stopped 再切换模型。` };
     }
@@ -654,23 +647,24 @@ export class SwarmService {
     const bot = this.deps.store.getBot(swarm.botId);
     if (!bot) return { ok: false, message: '所属 Bot 不存在。' };
 
-    const modelRes = resolveMemberModelAndThinking(this.deps.models, bot, input.model, input.thinkingLevel);
-    if (!modelRes.ok) return { ok: false, message: modelRes.message };
-
-    const written = await this.deps.threads().setThreadAgentOverrides(member.conversationId, {
-      model: modelRes.model,
-      thinkingLevel: modelRes.thinkingLevel,
+    const applied = await resolveAndApplyMemberSwitchModel({
+      deps: this.deps,
+      bot,
+      member,
+      model: input.model,
+      thinkingLevel: input.thinkingLevel,
     });
+    if (!applied.ok) return { ok: false, message: applied.message };
+
     const at = this.now();
     const updated = updateSwarmMemberModelRow(this.deps.db.db, swarm.id, member.name, {
-      modelProvider: written.model?.provider ?? modelRes.model?.provider ?? '',
-      modelId: written.model?.modelId ?? modelRes.model?.modelId ?? '',
-      thinkingLevel: written.thinkingLevel ?? modelRes.thinkingLevel ?? '',
+      modelProvider: applied.modelProvider,
+      modelId: applied.modelId,
+      thinkingLevel: applied.thinkingLevel,
       now: at,
     })!;
     this.router.publishEvent(swarm.id, 'member', { member: updated });
-
-    const label = `${updated.modelProvider ? `${updated.modelProvider}/` : ''}${updated.modelId ?? 'default'}`;
+    const { label } = applied;
     await this.router.postMessage(
       {
         swarmId: swarm.id,

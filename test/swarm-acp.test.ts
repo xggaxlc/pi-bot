@@ -34,6 +34,8 @@ saveAcpConfig({
 });
 
 after(async () => {
+  const { closeAllAcpClients } = await import('../src/runtime/acp/manager/index.js');
+  await closeAllAcpClients();
   await platform.stop();
   fs.rmSync(data, { recursive: true, force: true });
 });
@@ -54,22 +56,27 @@ async function newSwarm(name: string, envId?: string): Promise<{ botId: string; 
 
 type ToolResult = { output: Array<{ type: string; text: string }>; isError?: boolean };
 type Tool = { name: string; execute: (args: Record<string, unknown>, api: unknown, context: unknown) => Promise<ToolResult> };
+
+async function waitMemberIdle(swarmId: string, name: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    const member = platform.swarms.getSwarm(swarmId)?.members.find((m) => m.name === name);
+    if (member && member.state !== 'working') return;
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  throw new Error(`member ${name} stayed working in ${swarmId}`);
+}
+
 const services = (platform as unknown as { services: Record<string, unknown> }).services;
 
-test('addMembers(acpAgentId): 互斥 / fork / 未知 / 停用 校验', async () => {
+test('addMembers(acpAgentId): fork / 未知 / 停用 / 跨智能体前缀 校验', async () => {
   const { swarmId } = await newSwarm('AcpAddValidation');
 
-  const withModel = await platform.swarms.addMembers({
-    swarmId, name: 'a1', brief: 'b', acpAgentId: 'fake-acp-agent', model: 'test-catalog-levels',
+  const crossPrefix = await platform.swarms.addMembers({
+    swarmId, name: 'a0', brief: 'b', acpAgentId: 'fake-acp-agent', model: 'acp:other-agent/foo',
   });
-  assert.equal(withModel.ok, false);
-  assert.match(withModel.message, /互斥/);
-
-  const withThinking = await platform.swarms.addMembers({
-    swarmId, name: 'a2', brief: 'b', acpAgentId: 'fake-acp-agent', thinkingLevel: 'high',
-  });
-  assert.equal(withThinking.ok, false);
-  assert.match(withThinking.message, /互斥/);
+  assert.equal(crossPrefix.ok, false);
+  assert.match(crossPrefix.message, /不能跨智能体/);
 
   const withFork = await platform.swarms.addMembers({
     swarmId, name: 'a3', brief: 'b', acpAgentId: 'fake-acp-agent', fork: 'coordinator',
@@ -196,21 +203,62 @@ test('addMembers(acpAgentId): 合法添加落空模型字段、保存 acpAgentId
   assert.ok(nativeMember.modelId, '原生成员仍应解析模型');
 });
 
-test('switchMemberModel 对 ACP 成员明确拒绝', async () => {
+test('addMembers 与 switchMemberModel 支持 ACP 成员指定与切换模型/思考等级（未探测放行，跨前缀拒绝）', async () => {
   const { swarmId } = await newSwarm('AcpSwitchModel');
   const added = await platform.swarms.addMembers({
-    swarmId, name: 'acp-w', brief: 'do acp work', acpAgentId: 'fake-acp-agent',
+    swarmId,
+    name: 'acp-w',
+    brief: 'do acp work',
+    acpAgentId: 'fake-acp-agent',
+    model: 'gemini-4-neon',
+    thinkingLevel: 'xhigh',
   });
   assert.equal(added.ok, true, added.message);
-  const res = await platform.swarms.switchMemberModel({
-    swarmId, name: 'acp-w', model: 'test-catalog-levels', thinkingLevel: 'high', wake: true,
+  const initial = added.members![0]!;
+  assert.equal(initial.acpAgentId, 'fake-acp-agent');
+  assert.equal(initial.modelProvider, 'acp:fake-acp-agent');
+  assert.equal(initial.modelId, 'gemini-4-neon');
+  assert.equal(initial.thinkingLevel, 'xhigh');
+
+  const initialThread = await platform.harnessInstance.snapshot(
+    AppThread,
+    (await import('../src/domain/conversation-id.js')).conversationIdOf(initial.conversationId),
+    ctx,
+  );
+  assert.deepEqual(initialThread!.model, { provider: 'acp:fake-acp-agent', modelId: 'gemini-4-neon' });
+  assert.equal(initialThread!.thinkingLevel, 'xhigh');
+
+  await waitMemberIdle(swarmId, 'acp-w');
+  const crossSwitch = await platform.swarms.switchMemberModel({
+    swarmId, name: 'acp-w', model: 'acp:other-agent/foo',
   });
-  assert.equal(res.ok, false);
-  assert.match(res.message, /ACP 智能体/);
-  assert.match(res.message, /不能切换/);
+  assert.equal(crossSwitch.ok, false);
+  assert.match(crossSwitch.message, /不能跨智能体/);
+
+  const res = await platform.swarms.switchMemberModel({
+    swarmId, name: 'acp-w', model: 'gemini-4-hydrogen', thinkingLevel: 'low', wake: false,
+  });
+  assert.equal(res.ok, true, res.message);
   const after = platform.swarms.getSwarm(swarmId)!.members.find((m) => m.name === 'acp-w')!;
   assert.equal(after.acpAgentId, 'fake-acp-agent');
-  assert.equal(after.modelId, undefined);
+  assert.equal(after.modelProvider, 'acp:fake-acp-agent');
+  assert.equal(after.modelId, 'gemini-4-hydrogen');
+  assert.equal(after.thinkingLevel, 'low');
+
+  const switchedThread = await platform.harnessInstance.snapshot(
+    AppThread,
+    (await import('../src/domain/conversation-id.js')).conversationIdOf(after.conversationId),
+    ctx,
+  );
+  assert.deepEqual(switchedThread!.model, { provider: 'acp:fake-acp-agent', modelId: 'gemini-4-hydrogen' });
+  assert.equal(switchedThread!.thinkingLevel, 'low');
+
+  const statusText = await runSwarmStatusTool(platform.swarms, {
+    botId: after.botId,
+    conversationId: platform.swarms.getSwarm(swarmId)!.coordinatorConversationId,
+  });
+  assert.match(statusText.text, /ACP:fake-acp-agent\/gemini-4-hydrogen/);
+  assert.match(statusText.text, /思考:low/);
 });
 
 test('swarm 管理工具 add 透传 acpAgentId（tool-actions 委托）', async () => {
@@ -307,4 +355,163 @@ test('共享工具动作按会话上下文分派：DM=coordinator，成员=成�
   const killedPost = await runSwarmPostTool(platform.swarms as never, memberActor, { body: 'still here' });
   assert.equal(killedPost.isError, true);
   assert.match(killedPost.text, /已被终止/);
+});
+
+test('ACP Bot 开 Swarm：默认继承主 Bot ACP 引擎与模型/思考等级，显式原生 model 走原生，跨引擎清空，探测后校验并清理不支持思考的档位', async () => {
+  const { probeAcpAgent } = await import('../src/runtime/acp/manager/index.js');
+  const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+  saveAcpConfig({
+    acpAgents: {
+      'fake-acp-agent': { name: 'Fake ACP', command: process.execPath, args: [fixturePath] },
+      'other-acp-agent': { name: 'Other ACP', command: process.execPath, args: [fixturePath] },
+      'disabled-acp': { name: 'Disabled ACP', command: process.execPath, args: [fixturePath], enabled: false },
+    },
+  });
+  const probed = await probeAcpAgent('fake-acp-agent');
+  assert.ok((probed.models ?? []).length >= 3, 'fake-acp-agent probe should populate model catalog');
+
+  const acpBot = platform.store.createBot({
+    name: 'AcpInheritOwner',
+    model,
+    acpAgentId: 'fake-acp-agent',
+    acpModel: 'gemini-4-neon',
+    acpThinkingLevel: 'xhigh',
+  });
+  const acpDm = String((await platform.ensureDmThread(acpBot.id)).id);
+  const created = await platform.swarms.createSwarm({
+    botId: acpBot.id,
+    conversationId: acpDm,
+    goal: 'acp inherit test',
+    skipKickoff: true,
+  });
+  assert.equal(created.ok, true, created.ok ? '' : created.message);
+  if (!created.ok) return;
+  const swarmId = created.swarm.id;
+
+  // models 动作同时列出主 Bot ACP 可用模型与原生模型。
+  const modelsRes = platform.swarms.listAvailableModels(acpBot.id);
+  assert.equal(modelsRes.ok, true);
+  if (modelsRes.ok) {
+    assert.match(modelsRes.text, /acp:fake-acp-agent\/gemini-4-neon/);
+    assert.match(modelsRes.text, /acp:fake-acp-agent\/no-think-model（No Think Model）（不支持思考等级）/);
+    assert.match(modelsRes.text, /可用原生模型/);
+  }
+
+  // 1) 省略 acpAgentId 与 model：默认继承主 Bot 的 ACP 引擎；线程不写覆写以随主 Bot 动态变化。
+  const inheritedRes = await platform.swarms.addMembers({
+    swarmId,
+    name: 'inh-1',
+    brief: 'inherit everything',
+  });
+  assert.equal(inheritedRes.ok, true, inheritedRes.message);
+  const inh = inheritedRes.members![0]!;
+  assert.equal(inh.acpAgentId, 'fake-acp-agent');
+  assert.equal(inh.modelProvider, 'acp:fake-acp-agent');
+  assert.equal(inh.modelId, 'gemini-4-neon');
+  assert.equal(inh.thinkingLevel, 'xhigh');
+  const inhThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(inh.conversationId), ctx);
+  assert.equal(inhThread!.model, undefined, '未覆写时应留空以继承主 Bot 最新配置');
+  assert.equal(inhThread!.thinkingLevel, undefined);
+
+  // 2) 省略 acpAgentId 但显式传原生目录模型：保持原生成员。
+  const nativeRes = await platform.swarms.addMembers({
+    swarmId,
+    name: 'nat-1',
+    brief: 'explicit native',
+    model: 'pi-test/test-catalog-levels',
+  });
+  assert.equal(nativeRes.ok, true, nativeRes.message);
+  const nat = nativeRes.members![0]!;
+  assert.equal(nat.acpAgentId, undefined);
+  assert.equal(nat.modelProvider, 'pi-test');
+  assert.equal(nat.modelId, 'test-catalog-levels');
+
+  // 3) 省略 acpAgentId 且传入命中 ACP 目录的模型名：继承主 Bot ACP 引擎并写入线程覆写。
+  const acpModelOnlyRes = await platform.swarms.addMembers({
+    swarmId,
+    name: 'acp-m1',
+    brief: 'explicit acp model',
+    model: 'gemini-4-hydrogen',
+  });
+  assert.equal(acpModelOnlyRes.ok, true, acpModelOnlyRes.message);
+  const acpM1 = acpModelOnlyRes.members![0]!;
+  assert.equal(acpM1.acpAgentId, 'fake-acp-agent');
+  assert.equal(acpM1.modelId, 'gemini-4-hydrogen');
+  const acpM1Thread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(acpM1.conversationId), ctx);
+  assert.deepEqual(acpM1Thread!.model, { provider: 'acp:fake-acp-agent', modelId: 'gemini-4-hydrogen' });
+
+  // 4) 未知模型既不在原生目录也不在主 Bot ACP 列表：明确拒绝。
+  const badModelRes = await platform.swarms.addMembers({
+    swarmId,
+    name: 'bad-m1',
+    brief: 'bad',
+    model: 'nonexistent-model-xyz',
+  });
+  assert.equal(badModelRes.ok, false);
+  assert.match(badModelRes.message, /既不在原生模型目录中，也不在主 Bot ACP 智能体/);
+
+  // 5) 跨引擎成员：不继承主 Bot 的 gemini-4-neon / xhigh。
+  const crossRes = await platform.swarms.addMembers({
+    swarmId,
+    name: 'cross-1',
+    brief: 'cross engine',
+    acpAgentId: 'other-acp-agent',
+  });
+  assert.equal(crossRes.ok, true, crossRes.message);
+  const cross = crossRes.members![0]!;
+  assert.equal(cross.acpAgentId, 'other-acp-agent');
+  assert.equal(cross.modelId, undefined);
+  assert.equal(cross.thinkingLevel, undefined);
+
+  // 6) 切换至不支持思考等级的模型时，清空 app.thread.thinkingLevel 与成员行 thinkingLevel。
+  await waitMemberIdle(swarmId, 'acp-m1');
+  const toNoThink = await platform.swarms.switchMemberModel({
+    swarmId,
+    name: 'acp-m1',
+    model: 'no-think-model',
+  });
+  assert.equal(toNoThink.ok, true, toNoThink.message);
+  assert.equal(toNoThink.member!.modelId, 'no-think-model');
+  assert.equal(toNoThink.member!.thinkingLevel, undefined);
+  const noThinkThread = await platform.harnessInstance.snapshot(AppThread, conversationIdOf(acpM1.conversationId), ctx);
+  assert.deepEqual(noThinkThread!.model, { provider: 'acp:fake-acp-agent', modelId: 'no-think-model' });
+  assert.equal(noThinkThread!.thinkingLevel, undefined);
+
+  // 7) 远程环境上的 ACP Bot 省略 acpAgentId：保持原生成员，不阻塞远端 Swarm。
+  saveEnvironments({
+    'mock-swarm-remote': {
+      id: 'mock-swarm-remote',
+      name: '模拟远端',
+      description: 'Mock SSH host',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'tester',
+      cwd: '/srv/app',
+      enabled: true,
+    },
+  });
+  const remoteAcpBot = platform.store.createBot({
+    name: 'AcpRemoteOwner',
+    model,
+    acpAgentId: 'fake-acp-agent',
+    defaultEnv: 'mock-swarm-remote',
+  });
+  const remoteDm = String((await platform.ensureDmThread(remoteAcpBot.id)).id);
+  const remoteCreated = await platform.swarms.createSwarm({
+    botId: remoteAcpBot.id,
+    conversationId: remoteDm,
+    goal: 'remote acp owner fallback native',
+    skipKickoff: true,
+  });
+  assert.equal(remoteCreated.ok, true, remoteCreated.ok ? '' : remoteCreated.message);
+  if (remoteCreated.ok) {
+    const remoteMemberRes = await platform.swarms.addMembers({
+      swarmId: remoteCreated.swarm.id,
+      name: 'rem-nat',
+      brief: 'remote native',
+    });
+    assert.equal(remoteMemberRes.ok, true, remoteMemberRes.message);
+    assert.equal(remoteMemberRes.members![0]!.acpAgentId, undefined);
+    assert.ok(remoteMemberRes.members![0]!.modelId);
+  }
 });
