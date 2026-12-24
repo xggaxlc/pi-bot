@@ -41,7 +41,12 @@ export async function applyThread(
     doc.frozenAcp = facts.acp ?? '';
     doc.frozenExtensions = facts.extensions ?? '';
     doc.frozenAt = Date.now();
-    if (init.model) doc.model = toThreadModelRef(init.model);
+    if (init.model) {
+      doc.model = toThreadModelRef(init.model);
+      const modelName = init.modelName?.trim();
+      if (modelName) doc.modelName = modelName;
+      else delete doc.modelName;
+    }
     if (init.thinkingLevel) doc.thinkingLevel = init.thinkingLevel;
     doc.env = init.env?.trim() ?? '';
     doc.cwd = init.cwd?.trim() ?? '';

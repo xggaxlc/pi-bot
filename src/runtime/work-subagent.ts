@@ -82,9 +82,11 @@ async function startSubagentRun(
     round: number;
     reusedConversationId?: string | null;
     model?: ModelRef;
+    modelName?: string;
     thinkingLevel?: ThinkingLevel;
     contextWindow?: number;
     sessionModel?: ModelRef;
+    sessionModelName?: string;
     sessionThinkingLevel?: ThinkingLevel;
     clearSessionThinkingLevel?: boolean;
   },
@@ -105,6 +107,7 @@ async function startSubagentRun(
     result: '',
     error: '',
     ...(input.model ? { model: input.model } : {}),
+    ...(input.modelName ? { modelName: input.modelName } : {}),
     ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
     ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
     createdAt: now,
@@ -124,6 +127,7 @@ async function startSubagentRun(
     timeoutMin: input.timeoutMin,
     ...(input.reusedConversationId ? { reusedConversationId: input.reusedConversationId } : {}),
     ...(input.sessionModel ? { model: input.sessionModel } : {}),
+    ...(input.sessionModel && input.sessionModelName ? { modelName: input.sessionModelName } : {}),
     ...(input.sessionThinkingLevel ? { thinkingLevel: input.sessionThinkingLevel } : {}),
     ...(input.clearSessionThinkingLevel ? { clearThinkingLevel: true } : {}),
   };
@@ -470,9 +474,11 @@ export async function spawnSubagentRun(
       continueOf: null,
       round: 1,
       model: resolved.model,
+      modelName: resolved.modelName,
       thinkingLevel: resolved.thinkingLevel,
       contextWindow: resolved.contextWindow,
       sessionModel: resolved.sessionModel,
+      sessionModelName: resolved.sessionModelName,
       sessionThinkingLevel: resolved.sessionThinkingLevel,
       clearSessionThinkingLevel: resolved.clearSessionThinkingLevel,
     });
@@ -558,6 +564,7 @@ export async function spawnSubagentRun(
     rawModel: input.model,
     rawThinking: input.thinkingLevel,
     inheritedModel: prev.model,
+    inheritedModelName: prev.modelName,
     inheritedThinking: prev.thinkingLevel,
   });
   if (!resolved.ok) return resolved;
@@ -576,9 +583,11 @@ export async function spawnSubagentRun(
     round: prev.round + 1,
     reusedConversationId: prev.subagentConversationId,
     model: resolved.model,
+    modelName: resolved.modelName,
     thinkingLevel: resolved.thinkingLevel,
     contextWindow: resolved.contextWindow,
     sessionModel: resolved.sessionModel,
+    sessionModelName: resolved.sessionModelName,
     sessionThinkingLevel: resolved.sessionThinkingLevel,
     clearSessionThinkingLevel: resolved.clearSessionThinkingLevel,
   });

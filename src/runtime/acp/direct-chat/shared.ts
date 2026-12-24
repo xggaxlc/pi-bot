@@ -125,7 +125,7 @@ export function resolveTurnAcpModelAndThinking(params: {
   sessionKind: AcpBridgeSessionKind;
   agentId: string;
   bot: { acpModel?: string; acpModelPin?: AcpModelPin; acpThinkingLevel?: string };
-  threadDoc?: { model?: { provider?: string; modelId?: string }; thinkingLevel?: string };
+  threadDoc?: { model?: { provider?: string; modelId?: string }; modelName?: string; thinkingLevel?: string };
   acpStatus?: { models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }> };
 }): { acpModel?: string; acpModelName?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
   const { sessionKind, agentId, bot, threadDoc, acpStatus } = params;
@@ -145,10 +145,14 @@ export function resolveTurnAcpModelAndThinking(params: {
     threadDoc.thinkingLevel.trim()
       ? threadDoc.thinkingLevel.trim()
       : undefined;
+  const threadModelName =
+    threadModelId && typeof threadDoc?.modelName === 'string' && threadDoc.modelName.trim()
+      ? threadDoc.modelName.trim()
+      : undefined;
   const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;
-  // 会话单独指定的模型不归 Bot 的绑定管：id 恰好相同时，指的也是当前列表里的那个模型。
+  // 会话单独指定的模型不归 Bot 的绑定管：用覆写时记下的名字（旧文档没有则只按 id）。
   const acpModelName = threadModelId
-    ? undefined
+    ? threadModelName
     : pinnedAcpModelName({ acpAgentId: agentId, acpModel, acpModelPin: bot.acpModelPin });
   const targetModelId = acpModel && matchAcpModel(acpStatus?.models ?? [], acpModel, acpModelName)?.id;
   const targetModelMeta = targetModelId ? acpStatus?.models?.find((m) => m.id === targetModelId) : undefined;

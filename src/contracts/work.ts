@@ -158,6 +158,8 @@ export interface SubagentRun {
   cost?: number;
   /** Resolved model ref used by this subagent run, when recorded. */
   model?: ModelRef;
+  /** Display name of the selected ACP model, when recorded (used to find it again if ids drift). */
+  modelName?: string;
   /** Clamped thinking level used by this subagent run, when recorded. */
   thinkingLevel?: ThinkingLevel;
   /** Prompt tokens of the last model response in this subagent session ≈ context in use. */
