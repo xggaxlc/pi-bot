@@ -49,6 +49,8 @@ export interface RetentionDeps {
   deleteFeishuForBot?(botId: string): void;
   deleteBackgroundJobsForBot?(botId: string, createdBefore?: number): Promise<number>;
   pruneBackgroundJobs?(): number;
+  /** Finished Feishu messages after 30 days, and expired bind candidates. */
+  pruneFeishu?(): number;
   clearExtensionConversation?(conversationId: string): void;
   purgeExtensionBot?(botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }): void;
 }
@@ -350,6 +352,10 @@ export class RetentionService {
     step('backgroundJobs', () => {
       bgJobs = this.deps.pruneBackgroundJobs?.() ?? 0;
     });
+    let feishuRows = 0;
+    step('feishu', () => {
+      feishuRows = this.deps.pruneFeishu?.() ?? 0;
+    });
     // P-e（D176）：工单 / 分身的回收站。异步（要先问 harness 哪些行还活着），所以不走上面的同步 `step`；
     // 它自己内部逐步隔离（备份失败不删、harness 读不到不搬），返回的失败并进同一份 `failures`。
     const workItems = await this.applyWorkItemRetention();
@@ -366,10 +372,10 @@ export class RetentionService {
       result.ok = false;
       result.failures.push(...uploads.failures);
     }
-    if (result.chunks || result.audit || result.approvals || scheduleRuns || bgJobs) {
+    if (result.chunks || result.audit || result.approvals || scheduleRuns || bgJobs || feishuRows) {
       log.info(
         `retention: pruned ${result.chunks} chunk(s) across ${conversations} conversation(s), ` +
-          `${result.audit} audit row(s), ${result.approvals} approval(s), ${scheduleRuns} scheduled run(s), ${bgJobs} background job(s)`,
+          `${result.audit} audit row(s), ${result.approvals} approval(s), ${scheduleRuns} scheduled run(s), ${bgJobs} background job(s), ${feishuRows} feishu row(s)`,
       );
     }
     return result;

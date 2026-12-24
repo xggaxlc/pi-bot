@@ -11,8 +11,8 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation, Harness, SubmissionRecord } from '@earendil-works/pi-durable';
 import type { DatabaseSync } from 'node:sqlite';
 import { hasAcpPendingWake } from '../../db/acp-pending-wakes.js';
-import { hasPendingApprovalsForConversation } from '../../db/approvals.js';
 import {
+  clearFeishuTopicPending,
   deleteFeishuBot,
   deleteFeishuCandidate,
   feishuSourceId,
@@ -22,8 +22,10 @@ import {
   listFeishuBindings,
   listFeishuBotsWithOpenMessages,
   listFeishuMessages,
+  pruneFeishu,
   resetFeishuSendingOnBoot,
   setFeishuWithdrawn,
+  splitFeishuSourceId,
   startFeishuRebind,
   suspendFeishuBinding,
   updateFeishuMessage,
@@ -37,6 +39,7 @@ import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
 import {
   bindAsOwner,
+  CANDIDATE_TTL_MS,
   candidateViews,
   confirmCandidate,
   FEISHU_GROUP_LOST_TEXT,
@@ -45,9 +48,8 @@ import {
   type FeishuBindResult,
   type FeishuCandidateView,
   type FeishuGroupLost,
-  type FeishuIgnoreReason,
 } from './binding.js';
-import { readAcpTurn, readNativeOutcome, type FeishuSettled } from './outcome.js';
+import { parkedOnApprovalSince, readAcpTurn, readNativeOutcome, type FeishuSettled } from './outcome.js';
 import { FEISHU_APPROVAL_NOTICE, FEISHU_QUEUED_NOTICE, feishuUuid, renderFeishuReply } from './reply.js';
 import { FeishuSendRejected, type FeishuInboundMessage, type FeishuTransport } from './transport.js';
 
@@ -65,6 +67,13 @@ export const FEISHU_LIMITS = {
   intakeRetryMs: 2_000,
   partChars: 4_000,
   maxParts: 5,
+  /** Names are decoration: a slow lookup must not hold up the messages. */
+  memberNameMs: 5_000,
+  /** Longer than the adapter's own 15 s HTTP timeout, so this only ends a call that hangs; the result is unknown. */
+  sendMs: 20_000,
+  /** Shutdown does not wait longer than this for a hanging call; the next start recovers its row. */
+  stopMs: 5_000,
+  retentionMs: 30 * 24 * 60 * 60_000,
   /** Backoff, notices, expiry and stale marks; turn ends kick the lanes directly. */
   tickMs: 5_000,
 };
@@ -99,15 +108,7 @@ export interface FeishuServiceDeps {
 
 /** `feishu:<bot>:<message>`, plus `:rN` after the platform withdrew and resubmitted it. */
 export function feishuRequestId(row: Pick<FeishuMessageRecord, 'botId' | 'messageId' | 'gen'>): string {
-  return `${REQUEST_PREFIX}${row.botId}:${row.messageId}${row.gen > 0 ? `:r${row.gen}` : ''}`;
-}
-
-/** Message ids never contain `:`, bot ids might: split at the last one. */
-function parseRequestId(requestId: string): { botId: string; messageId: string } | undefined {
-  if (!requestId.startsWith(REQUEST_PREFIX)) return undefined;
-  const body = requestId.slice(REQUEST_PREFIX.length).replace(/:r\d+$/, '');
-  const at = body.lastIndexOf(':');
-  return at > 0 ? { botId: body.slice(0, at), messageId: body.slice(at + 1) } : undefined;
+  return `${REQUEST_PREFIX}${feishuSourceId(row.botId, row.messageId)}${row.gen > 0 ? `:r${row.gen}` : ''}`;
 }
 
 export function isFeishuRequestId(requestId: string): boolean {
@@ -116,19 +117,33 @@ export function isFeishuRequestId(requestId: string): boolean {
 
 type Preset = 'bound' | 'empty' | 'unsupported';
 
+/** Rejects when `work` takes longer than `ms`; the work itself is not cancelled. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class FeishuService {
   readonly limits: FeishuLimits;
   private readonly now: () => number;
   private transport?: FeishuTransport;
-  private readonly lanes = new Map<string, { running?: Promise<void>; dirty: boolean }>();
+  /** Only lanes that are running right now. */
+  private readonly lanes = new Map<string, { running: Promise<void>; dirty: boolean }>();
   private readonly submitting = new Set<string>();
   private readonly intakeRetryAt = new Map<string, number>();
   private readonly boundBots = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private stopping = false;
-  /** Ignored mentions by reason. Another group only ever counts here. */
-  readonly ignored = new Map<FeishuIgnoreReason, number>();
 
   constructor(private readonly deps: FeishuServiceDeps) {
     this.limits = { ...FEISHU_LIMITS, ...deps.limits };
@@ -144,6 +159,17 @@ export class FeishuService {
   // ---------------------------------------------------------------- lifecycle
 
   /**
+   * Before the harness resumes: what a crash left of an earlier owner or group is dropped, and its queued native
+   * inputs are withdrawn, before anything can run them. Without any binding this reads one table and returns.
+   */
+  async dropStaleOnBoot(): Promise<void> {
+    const bindings = listFeishuBindings(this.deps.db);
+    if (bindings.length === 0) return;
+    resetFeishuSendingOnBoot(this.deps.db);
+    for (const b of bindings) await this.dropStale(b.botId).catch((error) => log.warn('feishu boot cleanup failed', errorMessage(error)));
+  }
+
+  /**
    * Before the HTTP listener opens, after ACP wakes were recovered. Without any binding this reads one table and
    * returns: no timer, nothing else.
    */
@@ -151,7 +177,6 @@ export class FeishuService {
     this.started = true;
     for (const b of listFeishuBindings(this.deps.db)) this.boundBots.add(b.botId);
     if (this.boundBots.size === 0) return;
-    resetFeishuSendingOnBoot(this.deps.db);
     for (const botId of this.boundBots) {
       for (const row of listFeishuMessages(this.deps.db, botId, ['submitted'])) await this.recoverSubmitted(row);
     }
@@ -163,7 +188,13 @@ export class FeishuService {
     this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = undefined;
-    await Promise.all([...this.lanes.values()].map((lane) => lane.running));
+    await within(Promise.all([...this.lanes.values()].map((lane) => lane.running)), this.limits.stopMs).catch(() =>
+      log.warn('feishu stopped while a call was still open; its message is recovered on the next start'));
+  }
+
+  /** Retention, once per start. */
+  prune(): number {
+    return pruneFeishu(this.deps.db, { messages: this.now() - this.limits.retentionMs, candidates: this.now() - CANDIDATE_TTL_MS });
   }
 
   /** A binding row was created (scan finished). */
@@ -192,22 +223,13 @@ export class FeishuService {
     const binding = getFeishuBinding(this.deps.db, botId);
     if (!binding) return 'no_binding';
     const verdict = judgeFeishuMessage(binding, msg);
-    if (verdict.kind === 'ignore') {
-      this.ignored.set(verdict.reason, (this.ignored.get(verdict.reason) ?? 0) + 1);
-      return verdict.reason;
-    }
+    if (verdict.kind === 'ignore') return verdict.reason;
     // An accepted message is stored before anything is awaited, so concurrent events keep their arrival order;
     // its sender's name is looked up by the intake lane.
+    const memberName = () => this.memberName(binding.appId, msg.chatId, msg.senderOpenId);
     const chatInfo = () => this.requireTransport().chatInfo(binding.appId, msg.chatId);
     if (verdict.kind === 'candidate') {
-      const name = await this.memberName(binding.appId, msg.chatId, msg.senderOpenId);
-      return await recordCandidate(this.deps.db, botId, msg, name, this.now, chatInfo);
-    }
-    if (verdict.kind === 'bind') {
-      const name = await this.memberName(binding.appId, msg.chatId, msg.senderOpenId);
-      const res = await bindAsOwner(this.deps.db, botId, msg, name, this.now, chatInfo);
-      if (res.kind !== 'bound') return res.kind === 'refused' ? res.refusal : res.kind;
-      await this.afterBound(botId, res);
+      return await recordCandidate(this.deps.db, botId, msg, this.now, memberName, chatInfo);
     }
     // The binding @ with words in it is simply the first message; a bare @ gets a confirmation.
     const preset: Preset | undefined = msg.text
@@ -218,8 +240,14 @@ export class FeishuService {
           ? 'bound'
           : 'empty';
     const body = msg.text && msg.attachments > 0 ? `${msg.text}\n（另附图片或文件 ${msg.attachments} 个，暂时看不到）` : msg.text;
-    const fresh = this.ingest(botId, { messageId: msg.messageId, chatId: msg.chatId, senderOpenId: msg.senderOpenId, body, preset });
-    if (verdict.kind === 'bind') return 'bound';
+    const first = { messageId: msg.messageId, senderOpenId: msg.senderOpenId, body, preset };
+    if (verdict.kind === 'bind') {
+      const res = await bindAsOwner(this.deps.db, botId, msg, await memberName(), this.now, chatInfo, first);
+      if (res.kind === 'bound') this.kick(botId);
+      return res.kind === 'refused' ? res.refusal : res.kind;
+    }
+    const fresh = insertFeishuMessage(this.deps.db, { ...first, botId, chatId: msg.chatId, epoch: binding.epoch, now: this.now() });
+    this.kick(botId);
     return fresh ? 'accepted' : 'duplicate';
   }
 
@@ -227,22 +255,15 @@ export class FeishuService {
     return candidateViews(this.deps.db, botId, this.now());
   }
 
-  /**
-   * Web: the logged-in user picked a candidate ("this is me" / "make owner"). The group gets a short confirmation
-   * on that message; its words are not run, because the pick may come a while later.
-   */
+  /** Web: the logged-in user picked a candidate ("this is me" / "make owner"). */
   async confirmCandidate(botId: string, messageId: string): Promise<FeishuBindResult['kind'] | 'external_group' | 'chat_unreadable'> {
     const binding = getFeishuBinding(this.deps.db, botId);
     if (!binding) return 'gone';
     const res = await confirmCandidate(this.deps.db, botId, messageId, this.now, (chatId) =>
       this.requireTransport().chatInfo(binding.appId, chatId),
     );
-    if (res.kind === 'refused') return res.refusal;
-    if (res.kind !== 'bound' || !res.candidate) return res.kind;
-    await this.afterBound(botId, res);
-    const c = res.candidate;
-    this.ingest(botId, { messageId, chatId: c.chatId, senderOpenId: c.senderOpenId, body: '', preset: 'bound' });
-    return 'bound';
+    if (res.kind === 'bound') this.kick(botId);
+    return res.kind === 'refused' ? res.refusal : res.kind;
   }
 
   rejectCandidate(botId: string, messageId: string): boolean {
@@ -251,72 +272,94 @@ export class FeishuService {
 
   /**
    * The bot was removed from the bound group, or the group was disbanded (1c calls this from the two chat events).
-   * Another group never suspends anything. Replies still waiting are dropped when their turn comes; the web can
-   * rebind to a new group from here without a new app.
+   * Another group never suspends anything. Queued messages are withdrawn; a turn that is already running finishes,
+   * but nothing more is sent to the group. The web can rebind to a new group from here without a new app.
    */
   onGroupLost(botId: string, chatId: string, reason: FeishuGroupLost): boolean {
     const suspended = suspendFeishuBinding(this.deps.db, botId, chatId, FEISHU_GROUP_LOST_TEXT[reason], this.now());
-    if (suspended) this.kick(botId);
+    if (suspended) void this.dropStaleOrLater(botId);
     return suspended;
   }
 
   /**
-   * Web: change group, or change owner; allowed from `active` and from `suspended`. Nothing accepted under the old
-   * binding runs or is sent afterwards.
+   * Web: change group, or change owner; from `active` and from `suspended`. Nothing accepted under the old binding
+   * runs or is sent afterwards. While already waiting this changes nothing. `false` = the bot has no binding.
    */
   async rebind(botId: string, changeOwner: boolean): Promise<boolean> {
-    if (!startFeishuRebind(this.deps.db, botId, changeOwner, this.now())) return false;
-    await this.dropUnfinished(botId);
-    return true;
+    if (startFeishuRebind(this.deps.db, botId, changeOwner, this.now())) await this.dropStaleOrLater(botId);
+    return getFeishuBinding(this.deps.db, botId) !== undefined;
   }
 
-  /** Web: unbind. The caller (1c) closes the connection and deletes the app secret. */
+  /**
+   * Web: unbind. The caller (1c) closes the connection and deletes the app secret. The binding is taken out of
+   * service first, so nothing is submitted or sent while the queue is withdrawn; when that fails, it can be retried.
+   */
   async unbind(botId: string): Promise<void> {
-    await this.dropUnfinished(botId);
-    deleteFeishuBot(this.deps.db, botId);
-    this.boundBots.delete(botId);
+    const binding = getFeishuBinding(this.deps.db, botId);
+    if (binding) suspendFeishuBinding(this.deps.db, botId, binding.chatId, '', this.now());
+    await this.dropStale(botId);
+    this.forgetBot(botId);
   }
 
   /** The bot is being deleted: its conversations go anyway, so only the rows. */
   forgetBot(botId: string): void {
     deleteFeishuBot(this.deps.db, botId);
     this.boundBots.delete(botId);
+    this.intakeRetryAt.delete(botId);
+    if (this.boundBots.size > 0 || !this.timer) return;
+    clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  // ---------------------------------------------------------------- work of an earlier owner or group
+
+  /** Replies go only to the group, owner and epoch the message was accepted under. */
+  private bindingFor(row: FeishuMessageRecord) {
+    const b = getFeishuBinding(this.deps.db, row.botId);
+    return b && b.status === 'active' && b.epoch === row.epoch && b.chatId === row.chatId ? b : undefined;
+  }
+
+  /** Every unfinished row the current binding does not cover: all of them while it is waiting or suspended. */
+  private async dropStale(botId: string): Promise<void> {
+    const stale = listFeishuMessages(this.deps.db, botId, ['received', 'submitted', 'ready']).filter((row) => !this.bindingFor(row));
+    for (const row of stale) await this.drop(row);
+  }
+
+  /** The rows stay open until this succeeded, and the delivery lane tries again. */
+  private async dropStaleOrLater(botId: string): Promise<void> {
+    await this.dropStale(botId).catch((error) => {
+      log.warn('feishu could not withdraw every queued message; retrying', errorMessage(error));
+      this.kick(botId);
+    });
+  }
+
+  /**
+   * Withdrawn first, marked afterwards: a crash in between leaves an open row, which the next start drops again. An
+   * ACP wake stops being actionable with the binding. A running turn finishes, but its reply is not sent.
+   */
+  private async drop(row: FeishuMessageRecord): Promise<void> {
+    if (row.status === 'submitted' && row.engine === 'native') {
+      const { rec } = await this.submission(row);
+      if (rec?.status === 'queued') await this.deps.harness().abortSubmission(rec.id, ctx);
+    }
+    updateFeishuMessage(this.deps.db, row, { status: row.status }, { status: 'dropped' });
   }
 
   /**
    * A new owner means a new topic: the history holds messages labelled `role="主人"` for somebody who no longer is,
-   * and approvals they gave. A prompt line declaring them void would be advisory; a fresh context is not.
+   * and approvals they gave. A prompt line declaring them void would be advisory; a fresh context is not. The mark
+   * was written together with the owner; until it is cleared here, nothing of the new owner runs.
    */
-  private async afterBound(botId: string, res: Extract<FeishuBindResult, { kind: 'bound' }>): Promise<void> {
-    await this.dropUnfinished(botId, res.epoch);
-    const owner = getFeishuBinding(this.deps.db, botId)?.ownerOpenId ?? '';
-    if (res.previousOwner && res.previousOwner !== owner) {
-      const dm = await this.deps.ensureDmThread(botId);
-      await this.deps.resetThread(String(dm.id));
-    }
-  }
-
-  /** Rows of other epochs (all, while waiting) never run and are never sent. Queued native inputs are withdrawn. */
-  private async dropUnfinished(botId: string, keepEpoch?: number): Promise<void> {
-    for (const row of listFeishuMessages(this.deps.db, botId, ['received', 'submitted', 'ready'])) {
-      if (row.epoch === keepEpoch) continue;
-      if (!updateFeishuMessage(this.deps.db, row, { status: row.status }, { status: 'dropped' })) continue;
-      // An ACP wake stops being actionable with the status; a running turn finishes, but its reply is not sent.
-      if (row.status !== 'submitted' || row.engine !== 'native') continue;
-      const { rec } = await this.submission(row);
-      if (rec?.status === 'queued') await this.deps.harness().abortSubmission(rec.id, ctx);
-    }
+  private async openPendingTopic(botId: string): Promise<void> {
+    const binding = getFeishuBinding(this.deps.db, botId);
+    if (!binding?.topicPending || binding.status !== 'active') return;
+    await this.dropStale(botId);
+    const dm = await this.deps.ensureDmThread(botId);
+    await this.deps.resetThread(String(dm.id));
+    clearFeishuTopicPending(this.deps.db, botId, binding.epoch);
   }
 
   // ---------------------------------------------------------------- inbound
-
-  /** `false` = Feishu delivered this message before (it re-pushes until acked). */
-  private ingest(botId: string, msg: { messageId: string; chatId: string; senderOpenId: string; body: string; preset?: Preset }): boolean {
-    const epoch = getFeishuBinding(this.deps.db, botId)?.epoch ?? 0;
-    const fresh = insertFeishuMessage(this.deps.db, { botId, ...msg, epoch, now: this.now() });
-    this.kick(botId);
-    return fresh;
-  }
 
   private kick(botId: string): void {
     this.lane(`in:${botId}`, () => this.intake(botId));
@@ -325,24 +368,21 @@ export class FeishuService {
 
   private lane(key: string, pass: () => Promise<void>): void {
     if (this.stopping) return;
-    let lane = this.lanes.get(key);
-    if (!lane) {
-      lane = { dirty: false };
-      this.lanes.set(key, lane);
-    }
-    if (lane.running) {
-      lane.dirty = true;
+    const running = this.lanes.get(key);
+    if (running) {
+      running.dirty = true;
       return;
     }
-    const current = lane;
-    current.running = (async () => {
+    const lane = { running: Promise.resolve(), dirty: false };
+    this.lanes.set(key, lane);
+    lane.running = (async () => {
       do {
-        current.dirty = false;
+        lane.dirty = false;
         await pass().catch((error) => {
           if (!this.stopping) log.warn(`lane ${key} failed`, errorMessage(error));
         });
-      } while (current.dirty && !this.stopping);
-      current.running = undefined;
+      } while (lane.dirty && !this.stopping);
+      this.lanes.delete(key);
     })();
   }
 
@@ -351,12 +391,26 @@ export class FeishuService {
    * submission goes back to `received` and is retried with the same request id; later messages wait behind it.
    */
   private async intake(botId: string): Promise<void> {
+    const later = (what: string, error: unknown) => {
+      if (this.boundBots.has(botId)) this.intakeRetryAt.set(botId, this.now() + this.limits.intakeRetryMs);
+      log.warn(what, errorMessage(error));
+    };
     for (;;) {
       if (this.stopping || this.now() < (this.intakeRetryAt.get(botId) ?? 0)) return;
+      try {
+        await this.openPendingTopic(botId);
+      } catch (error) {
+        return later('feishu could not open the new topic for a new owner; retrying before anything runs', error);
+      }
       const row = listFeishuMessages(this.deps.db, botId, ['received'])[0];
       if (!row) return;
-      const binding = getFeishuBinding(this.deps.db, botId);
-      const name = binding ? await this.memberName(binding.appId, row.chatId, row.senderOpenId) : '';
+      const binding = this.bindingFor(row);
+      if (!binding) {
+        await this.drop(row);
+        continue;
+      }
+      if (binding.topicPending) continue;
+      const name = await this.memberName(binding.appId, row.chatId, row.senderOpenId);
       if (name) updateFeishuOwnerName(this.deps.db, botId, row.senderOpenId, name);
       if (this.stopping) return;
       const bot = this.deps.store.getBot(botId);
@@ -373,21 +427,33 @@ export class FeishuService {
         await this.submit(fresh);
       } catch (error) {
         updateFeishuMessage(this.deps.db, fresh, { status: 'submitted', gen: fresh.gen }, { status: 'received' });
-        this.intakeRetryAt.set(botId, this.now() + this.limits.intakeRetryMs);
-        log.warn('feishu submit failed; retrying with the same request id', errorMessage(error));
-        return;
+        return later('feishu submit failed; retrying with the same request id', error);
       }
     }
   }
 
-  /** Idempotent: the request id comes from bot, message and generation, so a repeat finds the first submission. */
+  /** The binding this row may still run under; read after every wait, right before the row is handed over. */
+  private runnable(row: FeishuMessageRecord) {
+    const now = getFeishuMessage(this.deps.db, row.botId, row.messageId);
+    const binding = this.bindingFor(row);
+    return now?.status === 'submitted' && now.gen === row.gen && binding && !binding.topicPending ? binding : undefined;
+  }
+
+  /**
+   * Idempotent: the request id comes from bot, message and generation, so a repeat finds the first submission. Does
+   * nothing for a row that was dropped or replaced meanwhile.
+   */
   private async submit(row: FeishuMessageRecord): Promise<void> {
     const key = feishuRequestId(row);
     this.submitting.add(key);
     try {
-      const binding = getFeishuBinding(this.deps.db, row.botId);
+      const dm = await this.deps.ensureDmThread(row.botId);
+      const dmId = String(dm.id);
+      this.deps.subscribe(dmId);
+      await this.deps.refreshBeforeDispatch(dmId);
+      const binding = this.runnable(row);
       const bot = this.deps.store.getBot(row.botId);
-      if (!binding || !bot) throw new Error('feishu binding or bot is gone');
+      if (!binding || !bot) return;
       const { role, sender, content } = renderFeishuMessage({
         senderOpenId: row.senderOpenId,
         ownerOpenId: binding.ownerOpenId,
@@ -396,10 +462,6 @@ export class FeishuService {
         text: row.body,
       });
       const data = { messageId: row.messageId, sender, role, text: row.body, at: this.now() };
-      const dm = await this.deps.ensureDmThread(row.botId);
-      const dmId = String(dm.id);
-      this.deps.subscribe(dmId);
-      await this.deps.refreshBeforeDispatch(dmId);
       if (row.engine === 'acp') {
         await this.deps.deliverAcpFeishuMessage({
           sourceId: feishuSourceId(row.botId, row.messageId),
@@ -412,6 +474,8 @@ export class FeishuService {
         });
       } else {
         await dm.submit({ type: 'input', whenBusy: 'followUp', requestId: key, content, entry: { kind: ENTRY_KIND, data } }, ctx);
+        // Rebound while the submission was being written: its queue entry may have been missed by the clean-up.
+        if (!this.bindingFor(row)) await this.drop(row);
       }
     } finally {
       this.submitting.delete(key);
@@ -437,8 +501,9 @@ export class FeishuService {
   }
 
   private byRequest(requestId: string): FeishuMessageRecord | undefined {
-    const key = parseRequestId(requestId);
-    return key ? getFeishuMessage(this.deps.db, key.botId, key.messageId) : undefined;
+    if (!isFeishuRequestId(requestId)) return undefined;
+    const key = splitFeishuSourceId(requestId.slice(REQUEST_PREFIX.length).replace(/:r\d+$/, ''));
+    return key ? getFeishuMessage(this.deps.db, ...key) : undefined;
   }
 
   private setWithdrawn(requestId: string, at: number): void {
@@ -447,7 +512,7 @@ export class FeishuService {
   }
 
   private async nextGeneration(row: FeishuMessageRecord): Promise<void> {
-    if (!updateFeishuMessage(this.deps.db, row, { status: 'submitted', gen: row.gen }, { gen: row.gen + 1, withdrawnAt: 0 })) return;
+    if (!this.runnable(row) || !updateFeishuMessage(this.deps.db, row, { status: 'submitted', gen: row.gen }, { gen: row.gen + 1, withdrawnAt: 0 })) return;
     const fresh = getFeishuMessage(this.deps.db, row.botId, row.messageId);
     if (fresh) await this.submit(fresh);
   }
@@ -479,14 +544,16 @@ export class FeishuService {
     const { dm, rec } = await this.submission(row);
     const acp = row.engine === 'acp';
     if (acp ? rec?.entry === undefined : rec === undefined || rec.status === 'queued') return await this.whileQueued(row, rec, dm);
-    await this.approvalNotice(row, dm);
     if (!rec) return undefined;
     if (acp) {
       const settled = await readAcpTurn(dm, rec.entry!, feishuRequestId(row));
       if (settled) return settled;
-      return this.deps.hasActiveAcpRun(String(dm.id)) ? undefined : { outcome: 'interrupted', text: '' };
+      if (!this.deps.hasActiveAcpRun(String(dm.id))) return { outcome: 'interrupted', text: '' };
+      await this.approvalNotice(row, dm, rec);
+      return undefined;
     }
     const settled = await readNativeOutcome(dm, rec);
+    if (!settled) await this.approvalNotice(row, dm, rec);
     if (settled !== 'withdrawn') return settled;
     // Only a system mark allows another try; without one a person cancelled it.
     const fresh = getFeishuMessage(this.deps.db, row.botId, row.messageId);
@@ -500,11 +567,11 @@ export class FeishuService {
     return row.withdrawnAt > 0 && this.now() - row.withdrawnAt > this.limits.withdrawGraceMs && !this.deps.isRecovering(String(dm.id));
   }
 
-  /** The running message itself is parked on an approval card. */
-  private async approvalNotice(row: FeishuMessageRecord, dm: Conversation): Promise<void> {
-    if (row.noticeAt !== 0 || this.now() - row.submittedAt <= this.limits.noticeMs) return;
-    if (!hasPendingApprovalsForConversation(this.deps.db, String(dm.id))) return;
-    await this.notice(row, FEISHU_APPROVAL_NOTICE);
+  /** The running message itself has been parked on an approval card of its own for a while. */
+  private async approvalNotice(row: FeishuMessageRecord, dm: Conversation, rec: SubmissionRecord): Promise<void> {
+    if (row.noticeAt !== 0 || rec.entry === undefined || this.now() - row.submittedAt <= this.limits.noticeMs) return;
+    const since = await parkedOnApprovalSince(this.deps.db, dm, rec.entry, row.engine === 'acp' ? 'acp' : 'native');
+    if (since !== undefined && this.now() - since > this.limits.noticeMs) await this.notice(row, FEISHU_APPROVAL_NOTICE);
   }
 
   /** At most one notice per message, one attempt: a lost notice is not worth a retry. */
@@ -512,8 +579,8 @@ export class FeishuService {
     const binding = this.bindingFor(row);
     if (!binding || !this.transport) return;
     if (!updateFeishuMessage(this.deps.db, row, { status: 'submitted', gen: row.gen }, { noticeAt: this.now() })) return;
-    await this.transport
-      .send({ appId: binding.appId, chatId: row.chatId, replyTo: row.messageId, uuid: feishuUuid(row.botId, row.messageId, 'w'), markdown: text })
+    const uuid = feishuUuid(row.botId, row.messageId, 'w');
+    await within(this.transport.send({ appId: binding.appId, chatId: row.chatId, replyTo: row.messageId, uuid, markdown: text }), this.limits.sendMs)
       .catch((error) => log.warn('feishu notice not sent', errorMessage(error)));
   }
 
@@ -543,18 +610,16 @@ export class FeishuService {
 
   // ---------------------------------------------------------------- outbound
 
-  /** Replies go only to the group, owner and epoch the message was accepted under. */
-  private bindingFor(row: FeishuMessageRecord) {
-    const b = getFeishuBinding(this.deps.db, row.botId);
-    return b && b.status === 'active' && b.epoch === row.epoch && b.chatId === row.chatId ? b : undefined;
-  }
-
   private async deliver(botId: string): Promise<void> {
     let earlierOpen = false;
     for (const listed of listFeishuMessages(this.deps.db, botId, ['submitted', 'ready'])) {
       if (this.stopping) return;
       let row = getFeishuMessage(this.deps.db, botId, listed.messageId);
       if (!row) continue;
+      if (!this.bindingFor(row)) {
+        await this.drop(row);
+        continue;
+      }
       if (row.status === 'submitted') {
         const settled = await this.outcomeOf(row);
         if (settled) {
@@ -604,13 +669,13 @@ export class FeishuService {
       ? `回复 ${feishuDisplayName(row.senderName, '群成员')} 的消息（原消息已撤回）：\n${parts[index]}`
       : parts[index]!;
     try {
-      await transport.send({
+      await within(transport.send({
         appId: binding.appId,
         chatId: row.chatId,
         ...(asNew ? {} : { replyTo: row.messageId }),
         uuid: feishuUuid(row.botId, row.messageId, `${index}${asNew ? ':n' : ''}`),
         markdown,
-      });
+      }), this.limits.sendMs);
       if (index + 1 < parts.length) {
         updateFeishuMessage(db, row, { status: 'sending' }, {
           status: 'ready', partsSent: index + 1, attempts: 0, ambiguous: false, firstSentAt: 0, nextAttemptAt: 0,
@@ -632,10 +697,17 @@ export class FeishuService {
       const wait = this.limits.backoffMs[row.attempts - 1];
       if ((rejected && rejected.kind !== 'retry') || wait === undefined) {
         updateFeishuMessage(db, row, { status: 'sending' }, { status: ambiguous ? 'unknown' : 'failed', error: message });
+        if (rejected && rejected.kind !== 'retry') await this.checkGroupStillThere(row, binding.appId, transport);
         return;
       }
       updateFeishuMessage(db, row, { status: 'sending' }, { status: 'ready', ambiguous, nextAttemptAt: this.now() + wait, error: message });
     }
+  }
+
+  /** Feishu refused for good: ask once whether the group was disbanded, in case that event was missed. */
+  private async checkGroupStillThere(row: FeishuMessageRecord, appId: string, transport: FeishuTransport): Promise<void> {
+    const chat = await within(transport.chatInfo(appId, row.chatId), this.limits.sendMs).catch(() => undefined);
+    if (chat?.chatStatus?.startsWith('dissolved') && this.bindingFor(row)) this.onGroupLost(row.botId, row.chatId, 'chat_disbanded');
   }
 
   // ---------------------------------------------------------------- helpers
@@ -647,6 +719,6 @@ export class FeishuService {
 
   private async memberName(appId: string, chatId: string, openId: string): Promise<string> {
     if (!this.transport) return '';
-    return await this.transport.memberName(appId, chatId, openId).catch(() => '');
+    return await within(this.transport.memberName(appId, chatId, openId), this.limits.memberNameMs).catch(() => '');
   }
 }

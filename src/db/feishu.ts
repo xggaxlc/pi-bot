@@ -4,7 +4,8 @@ import { cachedPrepare } from '../util/db.js';
 /**
  * Feishu group access, step 1.
  * - `feishu_bindings`: one app per bot. `epoch` grows on every (re)binding, so work accepted under an old owner or
- *   group is recognisable and never sent there.
+ *   group is recognisable and never sent there. `topic_pending` is set together with a new owner and cleared once
+ *   the main conversation has its new topic; until then nothing of the new owner runs.
  * - `feishu_bind_candidates`: @-mentions seen while waiting for a group from somebody who is not the expected
  *   owner. They never reach the bot; the logged-in web user may pick one ("this is me" / "make owner").
  * - `feishu_messages`: one row per accepted message, keyed by (bot, message) because one message can mention two
@@ -21,6 +22,8 @@ export function createFeishuSchema(db: DatabaseSync): void {
       epoch                  INTEGER NOT NULL DEFAULT 0,
       owner_open_id          TEXT NOT NULL DEFAULT '',
       owner_name             TEXT NOT NULL DEFAULT '',
+      previous_owner_open_id TEXT NOT NULL DEFAULT '',
+      topic_pending          INTEGER NOT NULL DEFAULT 0,
       chat_id                TEXT NOT NULL DEFAULT '',
       chat_name              TEXT NOT NULL DEFAULT '',
       last_error             TEXT NOT NULL DEFAULT '',
@@ -64,6 +67,7 @@ export function createFeishuSchema(db: DatabaseSync): void {
       first_sent_at   INTEGER NOT NULL DEFAULT 0,
       next_attempt_at INTEGER NOT NULL DEFAULT 0,
       error           TEXT NOT NULL DEFAULT '',
+      created_at      INTEGER NOT NULL,
       UNIQUE (bot_id, message_id)
     );
     CREATE INDEX IF NOT EXISTS idx_feishu_messages_open ON feishu_messages(bot_id, status, seq);
@@ -83,6 +87,7 @@ export interface FeishuBindingRecord {
   epoch: number;
   ownerOpenId: string;
   ownerName: string;
+  topicPending: boolean;
   chatId: string;
   chatName: string;
   lastError: string;
@@ -103,6 +108,7 @@ function toBinding(row: Record<string, unknown>): FeishuBindingRecord {
     epoch: Number(row.epoch ?? 0),
     ownerOpenId: String(row.owner_open_id ?? ''),
     ownerName: String(row.owner_name ?? ''),
+    topicPending: Number(row.topic_pending ?? 0) === 1,
     chatId: String(row.chat_id ?? ''),
     chatName: String(row.chat_name ?? ''),
     lastError: String(row.last_error ?? ''),
@@ -131,11 +137,15 @@ export function insertFeishuBinding(
   ).run(input.botId, input.appId, input.botOpenId, input.expectedOwnerOpenId, input.now);
 }
 
-export type FeishuActivateResult = { kind: 'bound'; epoch: number; previousOwner: string } | { kind: 'lost' };
+export type FeishuActivateResult = { kind: 'bound'; epoch: number } | { kind: 'lost' };
+
+/** The message that bound the group: its words, or a fixed reply when `preset` is set. */
+export type FeishuFirstMessage = Pick<FeishuMessageInput, 'messageId' | 'senderOpenId' | 'body' | 'preset'>;
 
 /**
- * The single UPDATE that makes a binding active. `WHERE status = 'waiting_group' AND epoch = ?` makes the first
- * qualifying group win when the owner mentions the bot in several groups at once.
+ * Makes a binding active, in one transaction with the message that caused it. `WHERE status = 'waiting_group'`
+ * makes the first qualifying group win when the owner mentions the bot in several groups at once. A different owner
+ * than the last one marks the new topic as pending in the same UPDATE, so a crash cannot separate the two.
  */
 export function activateFeishuBinding(
   db: DatabaseSync,
@@ -143,22 +153,35 @@ export function activateFeishuBinding(
   owner: { openId: string; name: string },
   chat: { id: string; name: string },
   now: number,
+  first?: FeishuFirstMessage,
 ): FeishuActivateResult {
-  const before = cachedPrepare(
-    db,
-    "SELECT owner_open_id, epoch FROM feishu_bindings WHERE bot_id = ? AND status = 'waiting_group'",
-  ).get(botId);
-  if (!before) return { kind: 'lost' };
-  const epoch = Number(before.epoch);
-  const res = cachedPrepare(
-    db,
-    `UPDATE feishu_bindings SET status = 'active', epoch = epoch + 1, owner_open_id = ?, owner_name = ?,
-       expected_owner_open_id = ?, chat_id = ?, chat_name = ?, last_error = '', updated_at = ?
-     WHERE bot_id = ? AND status = 'waiting_group' AND epoch = ?`,
-  ).run(owner.openId, owner.name, owner.openId, chat.id, chat.name, now, botId, epoch);
-  if (Number(res.changes) !== 1) return { kind: 'lost' };
-  cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ?').run(botId);
-  return { kind: 'bound', epoch: epoch + 1, previousOwner: String(before.owner_open_id) };
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = cachedPrepare(
+      db,
+      `UPDATE feishu_bindings SET status = 'active', epoch = epoch + 1,
+         topic_pending = CASE
+           WHEN owner_open_id NOT IN ('', ?1) OR (owner_open_id = '' AND previous_owner_open_id NOT IN ('', ?1)) THEN 1
+           ELSE topic_pending END,
+         owner_open_id = ?1, owner_name = ?2, previous_owner_open_id = '', expected_owner_open_id = ?1,
+         chat_id = ?3, chat_name = ?4, last_error = '', updated_at = ?5
+       WHERE bot_id = ?6 AND status = 'waiting_group' RETURNING epoch`,
+    ).get(owner.openId, owner.name, chat.id, chat.name, now, botId);
+    if (row) {
+      cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ?').run(botId);
+      if (first) insertFeishuMessage(db, { ...first, botId, chatId: chat.id, epoch: Number(row.epoch), now });
+    }
+    db.exec('COMMIT');
+    return row ? { kind: 'bound', epoch: Number(row.epoch) } : { kind: 'lost' };
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+/** The new topic of this binding is open. A binding made since then keeps its own mark. */
+export function clearFeishuTopicPending(db: DatabaseSync, botId: string, epoch: number): void {
+  cachedPrepare(db, 'UPDATE feishu_bindings SET topic_pending = 0 WHERE bot_id = ? AND epoch = ?').run(botId, epoch);
 }
 
 /** Why the expected owner's @ did not bind (shown on the web); the binding keeps waiting. */
@@ -169,15 +192,22 @@ export function setFeishuWaitingError(db: DatabaseSync, botId: string, error: st
   ).run(error.slice(0, 300), now, botId);
 }
 
-/** Back to waiting. The current owner stays the expected one unless the owner is being changed. */
+/**
+ * Back to waiting, from `active` or `suspended` only: while already waiting, the expected owner (from the scan or an
+ * earlier rebind) stays. The current owner is expected again unless the owner is being changed; then they are kept
+ * only as the previous owner, to tell later whether somebody else took over.
+ */
 export function startFeishuRebind(db: DatabaseSync, botId: string, changeOwner: boolean, now: number): boolean {
   return (
     Number(
       cachedPrepare(
         db,
         `UPDATE feishu_bindings SET status = 'waiting_group',
-           expected_owner_open_id = CASE WHEN ? THEN '' ELSE owner_open_id END, last_error = '', updated_at = ?
-         WHERE bot_id = ?`,
+           expected_owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END,
+           previous_owner_open_id = CASE WHEN ?1 THEN owner_open_id ELSE previous_owner_open_id END,
+           owner_name = CASE WHEN ?1 THEN '' ELSE owner_name END,
+           owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END, last_error = '', updated_at = ?2
+         WHERE bot_id = ?3 AND status IN ('active', 'suspended')`,
       ).run(changeOwner ? 1 : 0, now, botId).changes,
     ) === 1
   );
@@ -238,20 +268,36 @@ function toCandidate(row: Record<string, unknown>): FeishuCandidateRecord {
   };
 }
 
-/** Expired candidates go first, so the cap counts live ones only. Returns how many remain. */
-export function pruneFeishuCandidates(db: DatabaseSync, botId: string, createdAfter: number): number {
-  cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ? AND created_at <= ?').run(botId, createdAfter);
-  return Number(cachedPrepare(db, 'SELECT count(*) AS n FROM feishu_bind_candidates WHERE bot_id = ?').get(botId)?.n ?? 0);
-}
-
-export function insertFeishuCandidate(db: DatabaseSync, c: FeishuCandidateRecord): boolean {
-  const res = cachedPrepare(
+/**
+ * One candidate per sender, the newest, and at most `max` in all: the oldest goes first, so nobody can fill the list.
+ * `false` = this message is already listed.
+ */
+export function putFeishuCandidate(db: DatabaseSync, c: FeishuCandidateRecord, max: number): boolean {
+  if (cachedPrepare(db, 'SELECT 1 FROM feishu_bind_candidates WHERE bot_id = ? AND message_id = ?').get(c.botId, c.messageId)) return false;
+  cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ? AND sender_open_id = ?').run(c.botId, c.senderOpenId);
+  cachedPrepare(
     db,
-    `INSERT OR IGNORE INTO feishu_bind_candidates
+    `DELETE FROM feishu_bind_candidates WHERE bot_id = ?1 AND rowid NOT IN
+       (SELECT rowid FROM feishu_bind_candidates WHERE bot_id = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2)`,
+  ).run(c.botId, max - 1);
+  cachedPrepare(
+    db,
+    `INSERT INTO feishu_bind_candidates
        (bot_id, message_id, chat_id, chat_name, refusal, sender_open_id, sender_name, preview, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(c.botId, c.messageId, c.chatId, c.chatName, c.refusal, c.senderOpenId, c.senderName, c.preview, c.createdAt);
-  return Number(res.changes) === 1;
+  return true;
+}
+
+/** Names and the group check arrive after the candidate is listed. It may be gone by then. */
+export function describeFeishuCandidate(
+  db: DatabaseSync,
+  c: Pick<FeishuCandidateRecord, 'botId' | 'messageId' | 'senderName' | 'chatName' | 'refusal'>,
+): void {
+  cachedPrepare(
+    db,
+    'UPDATE feishu_bind_candidates SET sender_name = ?, chat_name = ?, refusal = ? WHERE bot_id = ? AND message_id = ?',
+  ).run(c.senderName, c.chatName, c.refusal, c.botId, c.messageId);
 }
 
 export function listFeishuCandidates(db: DatabaseSync, botId: string, createdAfter: number): FeishuCandidateRecord[] {
@@ -312,6 +358,18 @@ export interface FeishuMessageRecord {
   firstSentAt: number;
   nextAttemptAt: number;
   error: string;
+  createdAt: number;
+}
+
+export interface FeishuMessageInput {
+  botId: string;
+  messageId: string;
+  chatId: string;
+  epoch: number;
+  senderOpenId: string;
+  body: string;
+  preset?: string;
+  now: number;
 }
 
 const MESSAGE_STATUSES: readonly string[] = ['received', 'submitted', 'ready', 'sending', 'sent', 'failed', 'unknown', 'dropped'];
@@ -344,6 +402,7 @@ function toMessage(row: Record<string, unknown>): FeishuMessageRecord {
     firstSentAt: Number(row.first_sent_at ?? 0),
     nextAttemptAt: Number(row.next_attempt_at ?? 0),
     error: String(row.error ?? ''),
+    createdAt: Number(row.created_at),
   };
 }
 
@@ -351,20 +410,16 @@ function toMessage(row: Record<string, unknown>): FeishuMessageRecord {
  * Durable before Feishu is acknowledged. `preset` rows (bare @, image only, binding confirmation) never reach the
  * bot: they are `ready` with a fixed outcome right away. `false` = Feishu delivered this message before.
  */
-export function insertFeishuMessage(
-  db: DatabaseSync,
-  input: { botId: string; messageId: string; chatId: string; epoch: number; senderOpenId: string; body: string; preset?: string; now: number },
-): boolean {
-  const res = input.preset
-    ? cachedPrepare(
-      db,
-      `INSERT OR IGNORE INTO feishu_messages (bot_id, message_id, chat_id, epoch, sender_open_id, body, status, outcome, ready_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'ready', ?, ?)`,
-    ).run(input.botId, input.messageId, input.chatId, input.epoch, input.senderOpenId, input.body, input.preset, input.now)
-    : cachedPrepare(
-      db,
-      'INSERT OR IGNORE INTO feishu_messages (bot_id, message_id, chat_id, epoch, sender_open_id, body) VALUES (?, ?, ?, ?, ?, ?)',
-    ).run(input.botId, input.messageId, input.chatId, input.epoch, input.senderOpenId, input.body);
+export function insertFeishuMessage(db: DatabaseSync, input: FeishuMessageInput): boolean {
+  const res = cachedPrepare(
+    db,
+    `INSERT OR IGNORE INTO feishu_messages
+       (bot_id, message_id, chat_id, epoch, sender_open_id, body, created_at, status, outcome, ready_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    input.botId, input.messageId, input.chatId, input.epoch, input.senderOpenId, input.body, input.now,
+    input.preset ? 'ready' : 'received', input.preset ?? '', input.preset ? input.now : 0,
+  );
   return Number(res.changes) === 1;
 }
 
@@ -384,11 +439,12 @@ export function listFeishuMessages(
   ).all(botId, JSON.stringify(statuses)).map(toMessage);
 }
 
-/** Bots that still have something to submit, settle or send. */
+/** Bots that still have something to submit, settle or send, or a new topic to open. */
 export function listFeishuBotsWithOpenMessages(db: DatabaseSync): string[] {
   return cachedPrepare(
     db,
-    "SELECT DISTINCT bot_id FROM feishu_messages WHERE status IN ('received', 'submitted', 'ready', 'sending')",
+    `SELECT bot_id FROM feishu_messages WHERE status IN ('received', 'submitted', 'ready', 'sending')
+     UNION SELECT bot_id FROM feishu_bindings WHERE topic_pending = 1 AND status = 'active'`,
   ).all().map((row) => String(row.bot_id));
 }
 
@@ -467,37 +523,65 @@ export function resetFeishuSendingOnBoot(db: DatabaseSync): void {
   db.exec("UPDATE feishu_messages SET status = 'ready', ambiguous = 1, next_attempt_at = 0 WHERE status = 'sending'");
 }
 
+/** Finished messages and stale candidates of all bots. Unfinished messages stay, however old. Returns how many went. */
+export function pruneFeishu(db: DatabaseSync, before: { messages: number; candidates: number }): number {
+  const messages = cachedPrepare(
+    db,
+    "DELETE FROM feishu_messages WHERE created_at < ? AND status IN ('sent', 'failed', 'unknown', 'dropped')",
+  ).run(before.messages);
+  const candidates = cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE created_at <= ?').run(before.candidates);
+  return Number(messages.changes) + Number(candidates.changes);
+}
+
 // ------------------------------------------------------------------ ACP wake source
 
-/** `acp_pending_wakes.source_id` of a Feishu message: the bot is part of the key. */
+/** `<bot>:<message>`: `acp_pending_wakes.source_id`, and the middle of the request id. */
 export function feishuSourceId(botId: string, messageId: string): string {
   return `${botId}:${messageId}`;
 }
 
-function splitSourceId(sourceId: string): [string, string] | undefined {
-  const at = sourceId.indexOf(':');
+/** Feishu message ids never contain `:`, bot ids might: split at the last one. */
+export function splitFeishuSourceId(sourceId: string): [botId: string, messageId: string] | undefined {
+  const at = sourceId.lastIndexOf(':');
   return at > 0 ? [sourceId.slice(0, at), sourceId.slice(at + 1)] : undefined;
 }
 
-/** A persisted ACP wake stays actionable only while its message is still `submitted`; dropped or expired ones are not run. */
+/**
+ * A persisted ACP wake stays actionable only while its message is still `submitted` under the current binding: a
+ * wake accepted for an earlier owner or group is not run, not even right after a crash in the middle of a rebind.
+ */
 export function isFeishuSourceSubmitted(db: DatabaseSync, sourceId: string): boolean {
-  const key = splitSourceId(sourceId);
+  const key = splitFeishuSourceId(sourceId);
   if (!key) return false;
   return (
-    cachedPrepare(db, "SELECT 1 FROM feishu_messages WHERE bot_id = ? AND message_id = ? AND status = 'submitted' LIMIT 1")
-      .get(...key) !== undefined
+    cachedPrepare(
+      db,
+      `SELECT 1 FROM feishu_messages m JOIN feishu_bindings b ON b.bot_id = m.bot_id
+       WHERE m.bot_id = ? AND m.message_id = ? AND m.status = 'submitted' AND m.engine = 'acp'
+         AND b.status = 'active' AND b.epoch = m.epoch AND b.chat_id = m.chat_id LIMIT 1`,
+    ).get(...key) !== undefined
   );
+}
+
+/** The bot left ACP while this message was queued there: back to intake, which submits it to the native engine. */
+export function releaseFeishuSource(db: DatabaseSync, sourceId: string): void {
+  const key = splitFeishuSourceId(sourceId);
+  if (!key) return;
+  cachedPrepare(
+    db,
+    "UPDATE feishu_messages SET status = 'received' WHERE bot_id = ? AND message_id = ? AND status = 'submitted' AND engine = 'acp'",
+  ).run(...key);
 }
 
 /** The ACP wake was cancelled (clear queue, new topic) or could not be delivered. */
 export function settleFeishuSource(db: DatabaseSync, sourceId: string, outcome: 'cancelled' | 'error', at: number): boolean {
-  const key = splitSourceId(sourceId);
+  const key = splitFeishuSourceId(sourceId);
   if (!key) return false;
   return (
     Number(
       cachedPrepare(
         db,
-        "UPDATE feishu_messages SET status = 'ready', outcome = ?, ready_at = ? WHERE bot_id = ? AND message_id = ? AND status = 'submitted'",
+        "UPDATE feishu_messages SET status = 'ready', outcome = ?, ready_at = ? WHERE bot_id = ? AND message_id = ? AND status = 'submitted' AND engine = 'acp'",
       ).run(outcome, at, ...key).changes,
     ) > 0
   );

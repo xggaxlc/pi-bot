@@ -692,6 +692,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     deleteFeishuForBot: (botId) => feishu.forgetBot(botId),
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
+    pruneFeishu: () => feishu.prune(),
     clearExtensionConversation: host.clearExtensionConversation,
     purgeExtensionBot: host.purgeExtensionBot,
   });

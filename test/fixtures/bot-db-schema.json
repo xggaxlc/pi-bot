@@ -22,7 +22,7 @@
     "19": "ad447fb8be490f5a3a0fff473b6645d91aa884e815209574b86148916f2569a4",
     "20": "b2e3cab6d517d04c54e9f758be82fca293abfbf75dfcf0ccbd4d7e3a6749aaf0",
     "21": "d51a0783dd9e20f18034dd36ad0c5c7abe136d7eeabfff780867448e369ca362",
-    "22": "f64a55e570ab142a22eac2272b7361193e423eee2985afbc444f10bd03e13d78"
+    "22": "374c045ccf31073eb5279674f200fd4f5283e71fbfc35a938f20ce89f5d2262d"
   },
   "shape": [
     {
@@ -975,8 +975,22 @@
           "pk": 0
         },
         {
+          "name": "previous_owner_open_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
           "name": "status",
           "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "topic_pending",
+          "type": "INTEGER",
           "notnull": 1,
           "dflt": null,
           "pk": 0
@@ -1032,6 +1046,13 @@
         {
           "name": "chat_id",
           "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
           "notnull": 1,
           "dflt": null,
           "pk": 0

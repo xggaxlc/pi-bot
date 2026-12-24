@@ -1,6 +1,8 @@
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import type { Conversation, EntryId, SubmissionRecord } from '@earendil-works/pi-durable';
 import { entryAssistantText } from '../session-probe.js';
+import type { DatabaseSync } from 'node:sqlite';
+import { listApprovals } from '../../db/approvals.js';
 import type { FeishuOutcome } from './reply.js';
 
 export interface FeishuSettled {
@@ -56,4 +58,36 @@ export async function readAcpTurn(dm: Conversation, inputEntry: EntryId, request
     cursor = page.next;
   } while (cursor);
   return undefined;
+}
+
+/**
+ * When the running turn of this input parked on an approval, `undefined` when it did not. An approval left over from
+ * an earlier turn is not this message's: native matches the tool call ids written after the input, ACP (whose calls
+ * are not in the transcript yet) the time the turn began. A call that cannot be matched, such as one made inside a
+ * code script, counts as "did not".
+ */
+export async function parkedOnApprovalSince(
+  db: DatabaseSync,
+  dm: Conversation,
+  inputEntry: EntryId,
+  engine: 'native' | 'acp',
+): Promise<number | undefined> {
+  const pending = listApprovals(db, 'pending').filter((a) => a.conversationId === String(dm.id));
+  if (pending.length === 0) return undefined;
+  if (engine === 'acp') {
+    const input = await dm.entries({ minEntryId: inputEntry, maxEntryId: inputEntry }, 1, undefined, ctx);
+    const began = Number((input.items[0]?.data as { at?: unknown } | undefined)?.at ?? Number.POSITIVE_INFINITY);
+    return pending.find((a) => a.createdAt >= began)?.createdAt;
+  }
+  const calls = new Set<string>();
+  let cursor: Parameters<Conversation['entries']>[2];
+  do {
+    const page = await dm.entries({ minEntryId: inputEntry, order: 'ascending' }, 100, cursor, ctx);
+    for (const message of page.items.flatMap((entry) => entry.model ?? [])) {
+      if (message.role !== 'assistant') continue;
+      for (const part of message.content) if (part.type === 'toolCall') calls.add(part.id);
+    }
+    cursor = page.next;
+  } while (cursor);
+  return pending.find((a) => a.callId !== null && a.callId !== undefined && calls.has(a.callId))?.createdAt;
 }

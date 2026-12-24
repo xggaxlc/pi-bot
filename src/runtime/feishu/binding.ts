@@ -9,13 +9,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import {
   activateFeishuBinding,
+  describeFeishuCandidate,
   getFeishuCandidate,
-  insertFeishuCandidate,
   listFeishuCandidates,
-  pruneFeishuCandidates,
+  putFeishuCandidate,
   setFeishuWaitingError,
   type FeishuBindingRecord,
-  type FeishuCandidateRecord,
+  type FeishuFirstMessage,
 } from '../../db/feishu.js';
 import type { FeishuChatInfo, FeishuInboundMessage } from './transport.js';
 
@@ -23,7 +23,7 @@ export const CANDIDATE_TTL_MS = 30 * 60_000;
 export const CANDIDATE_MAX = 10;
 const PREVIEW_CHARS = 20;
 
-export type FeishuIgnoreReason = 'not_group' | 'not_user' | 'not_mentioned' | 'other_chat' | 'not_allowed' | 'suspended';
+export type FeishuIgnoreReason = 'no_id' | 'not_group' | 'not_user' | 'not_mentioned' | 'other_chat' | 'not_allowed' | 'suspended';
 export type FeishuVerdict = { kind: 'accept' } | { kind: 'bind' } | { kind: 'candidate' } | { kind: 'ignore'; reason: FeishuIgnoreReason };
 /** Same codes as the web contract (`FeishuCandidate.refusal`), also stored in the candidate's `refusal` column. */
 export type FeishuRefusal = 'external_group' | 'chat_unreadable';
@@ -45,6 +45,7 @@ export const FEISHU_GROUP_LOST_TEXT: Record<FeishuGroupLost, string> = {
 
 /** Pure decision on ids delivered by Feishu. Step 1: once bound, only the owner gets through. */
 export function judgeFeishuMessage(b: FeishuBindingRecord, msg: FeishuInboundMessage): FeishuVerdict {
+  if (!msg.messageId || !msg.chatId) return { kind: 'ignore', reason: 'no_id' };
   if (msg.chatType !== 'group') return { kind: 'ignore', reason: 'not_group' };
   if (msg.senderType !== 'user' || !msg.senderOpenId) return { kind: 'ignore', reason: 'not_user' };
   if (!b.botOpenId || !msg.mentionedBot) return { kind: 'ignore', reason: 'not_mentioned' };
@@ -74,7 +75,7 @@ export async function feishuChatRefusal(
 }
 
 export type FeishuBindResult =
-  | { kind: 'bound'; epoch: number; previousOwner: string }
+  | { kind: 'bound'; epoch: number }
   | { kind: 'refused'; refusal: FeishuRefusal }
   | { kind: 'lost' }
   | { kind: 'gone' };
@@ -87,38 +88,48 @@ export async function bindAsOwner(
   name: string,
   now: () => number,
   chatInfo: () => Promise<FeishuChatInfo>,
+  first?: FeishuFirstMessage,
 ): Promise<FeishuBindResult> {
   const chat = await feishuChatRefusal(chatInfo);
   if (chat.refusal) {
     setFeishuWaitingError(db, botId, FEISHU_REFUSAL_TEXT[chat.refusal], now());
     return { kind: 'refused', refusal: chat.refusal };
   }
-  return activateFeishuBinding(db, botId, { openId: msg.senderOpenId, name }, { id: msg.chatId, name: chat.name }, now());
+  return activateFeishuBinding(db, botId, { openId: msg.senderOpenId, name }, { id: msg.chatId, name: chat.name }, now(), first);
 }
 
-/** Somebody else mentioned the bot while waiting: remembered for the web only, bounded in number and age. */
+/**
+ * Somebody else mentioned the bot while waiting: remembered for the web only, one per person, bounded in number and
+ * age. Listed before Feishu is asked anything; the names follow. A repeat in the same group reuses what is known, so
+ * one person cannot cause a stream of lookups either.
+ */
 export async function recordCandidate(
   db: DatabaseSync,
   botId: string,
   msg: FeishuInboundMessage,
-  name: string,
   now: () => number,
+  memberName: () => Promise<string>,
   chatInfo: () => Promise<FeishuChatInfo>,
-): Promise<'recorded' | 'duplicate' | 'full'> {
-  if (pruneFeishuCandidates(db, botId, now() - CANDIDATE_TTL_MS) >= CANDIDATE_MAX) return 'full';
-  const chat = await feishuChatRefusal(chatInfo);
-  const recorded = insertFeishuCandidate(db, {
+): Promise<'recorded' | 'duplicate'> {
+  const known = listFeishuCandidates(db, botId, now() - CANDIDATE_TTL_MS).find(
+    (c) => c.senderOpenId === msg.senderOpenId && c.chatId === msg.chatId && c.refusal === '' && c.senderName !== '' && c.chatName !== '',
+  );
+  const listed = putFeishuCandidate(db, {
     botId,
     messageId: msg.messageId,
     chatId: msg.chatId,
-    chatName: chat.name,
-    refusal: chat.refusal ?? '',
+    chatName: known?.chatName ?? '',
+    refusal: '',
     senderOpenId: msg.senderOpenId,
-    senderName: name,
+    senderName: known?.senderName ?? '',
     preview: Array.from(msg.text.replace(/\s+/g, ' ').trim()).slice(0, PREVIEW_CHARS).join(''),
     createdAt: now(),
-  });
-  return recorded ? 'recorded' : 'duplicate';
+  }, CANDIDATE_MAX);
+  if (!listed) return 'duplicate';
+  if (known) return 'recorded';
+  const [senderName, chat] = await Promise.all([memberName(), feishuChatRefusal(chatInfo)]);
+  describeFeishuCandidate(db, { botId, messageId: msg.messageId, senderName, chatName: chat.name, refusal: chat.refusal ?? '' });
+  return 'recorded';
 }
 
 /**
@@ -147,24 +158,27 @@ export function candidateViews(db: DatabaseSync, botId: string, now: number): Fe
   }));
 }
 
-/** The logged-in web user picked a candidate. The group is checked again: it may have changed since. */
+/**
+ * The logged-in web user picked a candidate. The group is checked again: it may have changed since. The group gets a
+ * short confirmation on that message; its words are not run, because the pick may come a while later.
+ */
 export async function confirmCandidate(
   db: DatabaseSync,
   botId: string,
   messageId: string,
   now: () => number,
   chatInfo: (chatId: string) => Promise<FeishuChatInfo>,
-): Promise<FeishuBindResult & { candidate?: FeishuCandidateRecord }> {
+): Promise<FeishuBindResult> {
   const c = getFeishuCandidate(db, botId, messageId, now() - CANDIDATE_TTL_MS);
   if (!c) return { kind: 'gone' };
   const chat = await feishuChatRefusal(() => chatInfo(c.chatId));
   if (chat.refusal) return { kind: 'refused', refusal: chat.refusal };
-  const res = activateFeishuBinding(
+  return activateFeishuBinding(
     db,
     botId,
     { openId: c.senderOpenId, name: c.senderName },
     { id: c.chatId, name: chat.name || c.chatName },
     now(),
+    { messageId, senderOpenId: c.senderOpenId, body: '', preset: 'bound' },
   );
-  return { ...res, candidate: c };
 }

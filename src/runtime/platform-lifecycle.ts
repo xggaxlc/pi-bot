@@ -105,6 +105,8 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.conversations.startCommitObserver();
   // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
   await p.backgroundJobs.reconcileStaleOnBoot();
+  // Queued group messages of a replaced or lost binding are withdrawn before the harness could run them.
+  await p.feishu.dropStaleOnBoot();
   p.harness.resume();
   await runBootRepairs({
     threads: p.threads,
