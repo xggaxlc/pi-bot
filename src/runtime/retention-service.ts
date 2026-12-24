@@ -45,6 +45,8 @@ export interface RetentionDeps {
   unsubscribe(conversationId: string): void;
   applyUploadsRetention(options: { purge?: boolean }): Promise<UploadsRetentionResult>;
   deleteWebhookSecretsForBot?(botId: string): void;
+  /** Feishu binding, candidates and messages of a deleted bot. */
+  deleteFeishuForBot?(botId: string): void;
   deleteBackgroundJobsForBot?(botId: string, createdBefore?: number): Promise<number>;
   pruneBackgroundJobs?(): number;
   clearExtensionConversation?(conversationId: string): void;
@@ -107,6 +109,7 @@ export class RetentionService {
     await this.deps.deleteBackgroundJobsForBot?.(botId, options.createdBefore);
     if (options.createdBefore === undefined) {
       this.deps.deleteWebhookSecretsForBot?.(botId);
+      this.deps.deleteFeishuForBot?.(botId);
     }
     this.deps.db.deleteWebhooksForBot(botId, options.createdBefore);
     this.deps.db.deleteAcpPendingWakesForBot(botId, options.createdBefore);

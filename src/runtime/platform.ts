@@ -77,6 +77,7 @@ import type { ThreadService } from './threads.js';
 import type { UploadsRetentionResult, UploadsService } from './uploads-service.js';
 import type { UsagePost } from './usage-post.js';
 import type { WebhookInboxService } from './webhooks.js';
+import type { FeishuService } from './feishu/service.js';
 import type { WorkService } from './work.js';
 import type { WorkDecisions } from './work-decisions.js';
 import type { WorkRuntime } from './work-runtime.js';
@@ -123,6 +124,7 @@ export class Platform {
   readonly scheduler: SchedulerService;
   readonly approvals: ApprovalsController;
   readonly webhooks: WebhookInboxService;
+  readonly feishu: FeishuService;
   readonly followUps: FollowUpService;
   readonly swarms: SwarmService;
   readonly backgroundJobs: BackgroundJobService;
@@ -208,6 +210,7 @@ export class Platform {
       decisionOf: (progressId) => this.decisionOf(progressId),
       entryOf: (conversation, entryId) => this.entryOf(conversation, entryId),
       ensureDmThread: (botId) => this.ensureDmThread(botId),
+      resetThread: (conversationId) => this.resetThread(conversationId),
       enqueueDmDistill: (conversationId, reason) => this.enqueueDmDistill(conversationId, reason),
       releaseApprovals: (conversationId) => this.releaseApprovals(conversationId),
       handleLiveRunningChange: (conversationId, botId, running, waitingForUser) =>
@@ -261,6 +264,7 @@ export class Platform {
     this.backgroundJobs = c.backgroundJobs;
     this.browserExt = c.browserExt;
     this.webhooks = c.webhooks;
+    this.feishu = c.feishu;
     this.collab = c.collab;
     this.memoryService = c.memoryService;
     this.scheduler = c.scheduler;

@@ -1,0 +1,156 @@
+/**
+ * Binding without codes, and who may reach the bot.
+ *
+ * The open_id returned by the scan is the expected owner; the expected owner's first qualifying @ binds that group.
+ * Anybody else's @ while waiting never binds and never reaches the bot: it is kept as a short-lived candidate the
+ * logged-in web user can confirm ("this is me" / "make owner"). That covers a scan without open_id, an id that
+ * differs between scan and group, and changing the owner.
+ */
+import type { DatabaseSync } from 'node:sqlite';
+import {
+  activateFeishuBinding,
+  getFeishuCandidate,
+  insertFeishuCandidate,
+  listFeishuCandidates,
+  pruneFeishuCandidates,
+  setFeishuWaitingError,
+  type FeishuBindingRecord,
+  type FeishuCandidateRecord,
+} from '../../db/feishu.js';
+import type { FeishuChatInfo, FeishuInboundMessage } from './transport.js';
+
+export const CANDIDATE_TTL_MS = 30 * 60_000;
+export const CANDIDATE_MAX = 10;
+const PREVIEW_CHARS = 20;
+
+export type FeishuIgnoreReason = 'not_group' | 'not_user' | 'not_mentioned' | 'other_chat' | 'not_allowed' | 'suspended';
+export type FeishuVerdict = { kind: 'accept' } | { kind: 'bind' } | { kind: 'candidate' } | { kind: 'ignore'; reason: FeishuIgnoreReason };
+/** Same codes as the web contract (`FeishuCandidate.refusal`), also stored in `last_error` and `refusal`. */
+export type FeishuRefusal = 'external_group' | 'chat_unreadable';
+const isRefusal = (raw: string): raw is FeishuRefusal => raw === 'external_group' || raw === 'chat_unreadable';
+
+/** Pure decision on ids delivered by Feishu. Step 1: once bound, only the owner gets through. */
+export function judgeFeishuMessage(b: FeishuBindingRecord, msg: FeishuInboundMessage): FeishuVerdict {
+  if (msg.chatType !== 'group') return { kind: 'ignore', reason: 'not_group' };
+  if (msg.senderType !== 'user' || !msg.senderOpenId) return { kind: 'ignore', reason: 'not_user' };
+  if (!b.botOpenId || !msg.mentionedBot) return { kind: 'ignore', reason: 'not_mentioned' };
+  if (b.status === 'waiting_group') {
+    return b.expectedOwnerOpenId !== '' && msg.senderOpenId === b.expectedOwnerOpenId ? { kind: 'bind' } : { kind: 'candidate' };
+  }
+  // Another group is only ever ignored: anybody can add a bot to a group, so it must not affect this binding.
+  if (msg.chatId !== b.chatId) return { kind: 'ignore', reason: 'other_chat' };
+  if (b.status !== 'active') return { kind: 'ignore', reason: 'suspended' };
+  return msg.senderOpenId === b.ownerOpenId ? { kind: 'accept' } : { kind: 'ignore', reason: 'not_allowed' };
+}
+
+/** Fail closed: only an explicit `external: false` on a group whose status is missing or `normal` may be bound. */
+export async function feishuChatRefusal(
+  chatInfo: () => Promise<FeishuChatInfo>,
+): Promise<{ refusal?: FeishuRefusal; name: string }> {
+  let info: FeishuChatInfo;
+  try {
+    info = await chatInfo();
+  } catch {
+    return { refusal: 'chat_unreadable', name: '' };
+  }
+  const name = info.name ?? '';
+  if (info.external === true) return { refusal: 'external_group', name };
+  if (info.external !== false || (info.chatStatus !== undefined && info.chatStatus !== 'normal')) return { refusal: 'chat_unreadable', name };
+  return { name };
+}
+
+export type FeishuBindResult =
+  | { kind: 'bound'; epoch: number; previousOwner: string }
+  | { kind: 'refused'; refusal: FeishuRefusal }
+  | { kind: 'lost' }
+  | { kind: 'gone' };
+
+/** The expected owner mentioned the bot in a group while waiting. A refused group leaves the binding waiting. */
+export async function bindAsOwner(
+  db: DatabaseSync,
+  botId: string,
+  msg: FeishuInboundMessage,
+  name: string,
+  now: () => number,
+  chatInfo: () => Promise<FeishuChatInfo>,
+): Promise<FeishuBindResult> {
+  const chat = await feishuChatRefusal(chatInfo);
+  if (chat.refusal) {
+    setFeishuWaitingError(db, botId, chat.refusal, now());
+    return { kind: 'refused', refusal: chat.refusal };
+  }
+  return activateFeishuBinding(db, botId, { openId: msg.senderOpenId, name }, { id: msg.chatId, name: chat.name }, now());
+}
+
+/** Somebody else mentioned the bot while waiting: remembered for the web only, bounded in number and age. */
+export async function recordCandidate(
+  db: DatabaseSync,
+  botId: string,
+  msg: FeishuInboundMessage,
+  name: string,
+  now: () => number,
+  chatInfo: () => Promise<FeishuChatInfo>,
+): Promise<'recorded' | 'duplicate' | 'full'> {
+  if (pruneFeishuCandidates(db, botId, now() - CANDIDATE_TTL_MS) >= CANDIDATE_MAX) return 'full';
+  const chat = await feishuChatRefusal(chatInfo);
+  const recorded = insertFeishuCandidate(db, {
+    botId,
+    messageId: msg.messageId,
+    chatId: msg.chatId,
+    chatName: chat.name,
+    refusal: chat.refusal ?? '',
+    senderOpenId: msg.senderOpenId,
+    senderName: name,
+    preview: Array.from(msg.text.replace(/\s+/g, ' ').trim()).slice(0, PREVIEW_CHARS).join(''),
+    createdAt: now(),
+  });
+  return recorded ? 'recorded' : 'duplicate';
+}
+
+/**
+ * What the web shows (same shape as the web contract's `FeishuCandidate`). Two people with one nickname are told
+ * apart by group, time, the words typed and the id tail.
+ */
+export interface FeishuCandidateView {
+  messageId: string;
+  senderName: string;
+  senderIdTail: string;
+  chatName: string;
+  preview: string;
+  createdAt: number;
+  refusal?: FeishuRefusal;
+}
+
+export function candidateViews(db: DatabaseSync, botId: string, now: number): FeishuCandidateView[] {
+  return listFeishuCandidates(db, botId, now - CANDIDATE_TTL_MS).map((c) => ({
+    messageId: c.messageId,
+    senderName: c.senderName,
+    senderIdTail: c.senderOpenId.slice(-4),
+    chatName: c.chatName,
+    preview: c.preview,
+    createdAt: c.createdAt,
+    ...(isRefusal(c.refusal) ? { refusal: c.refusal } : {}),
+  }));
+}
+
+/** The logged-in web user picked a candidate. The group is checked again: it may have changed since. */
+export async function confirmCandidate(
+  db: DatabaseSync,
+  botId: string,
+  messageId: string,
+  now: () => number,
+  chatInfo: (chatId: string) => Promise<FeishuChatInfo>,
+): Promise<FeishuBindResult & { candidate?: FeishuCandidateRecord }> {
+  const c = getFeishuCandidate(db, botId, messageId, now() - CANDIDATE_TTL_MS);
+  if (!c) return { kind: 'gone' };
+  const chat = await feishuChatRefusal(() => chatInfo(c.chatId));
+  if (chat.refusal) return { kind: 'refused', refusal: chat.refusal };
+  const res = activateFeishuBinding(
+    db,
+    botId,
+    { openId: c.senderOpenId, name: c.senderName },
+    { id: c.chatId, name: chat.name || c.chatName },
+    now(),
+  );
+  return { ...res, candidate: c };
+}

@@ -47,6 +47,7 @@ import {
   type UsagePost,
 } from './usage-post.js';
 import { WebhookInboxService } from './webhooks.js';
+import { FeishuService, isFeishuRequestId } from './feishu/service.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
 import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
@@ -76,6 +77,8 @@ export interface PlatformWiringHost {
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   entryOf(conversation: Conversation, entryId: string): Promise<EntryRecord | undefined>;
   ensureDmThread(botId: string): Promise<Conversation>;
+  /** `Platform.resetThread`: a new topic, with swarms stopped first. */
+  resetThread(conversationId: string): Promise<void>;
   ensureHome(botId: string): string;
   enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
   releaseApprovals(conversationId: string): void;
@@ -138,6 +141,7 @@ export interface PlatformCollaborators {
   readonly backgroundJobs: BackgroundJobService;
   readonly browserExt: BrowserExtRelay;
   readonly webhooks: WebhookInboxService;
+  readonly feishu: FeishuService;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
   readonly scheduler: SchedulerService;
@@ -189,6 +193,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   let activityFeed!: ActivityFeed;
   // 先声明后构造（P2）：下面的 `work` 闭包里就用到它，声明留在构造点之前不会造成 TDZ（构造期同步回调也不会炸）。
   let conversations!: ConversationService;
+  let feishu!: FeishuService;
   let backgroundJobs!: BackgroundJobService;
   const toRunningStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
     id: job.id,
@@ -314,11 +319,18 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     releaseApprovals: host.releaseApprovals,
     queuedHandoffs: (conversationId) => collab.queuedHandoffs(conversationId),
     markInterruptedHandoffs: (pending) => collab.markInterruptedHandoffs(pending),
-    recoverWithdrawnReceipt: (requestId) => workRuntime.recoverWithdrawnReceipt(requestId),
-    markWithdrawnReceipt: (requestId) => workRuntime.markWithdrawnReceipt(requestId),
-    clearWithdrawnReceipt: (requestId) => workRuntime.clearWithdrawnReceipt(requestId),
+    // Feishu messages use the same three ports as work receipts, routed by request id prefix.
+    recoverWithdrawnReceipt: (requestId) =>
+      isFeishuRequestId(requestId) ? feishu.recoverWithdrawn(requestId) : workRuntime.recoverWithdrawnReceipt(requestId),
+    markWithdrawnReceipt: (requestId) =>
+      isFeishuRequestId(requestId) ? feishu.markWithdrawn(requestId) : workRuntime.markWithdrawnReceipt(requestId),
+    clearWithdrawnReceipt: (requestId) =>
+      isFeishuRequestId(requestId) ? feishu.clearWithdrawn(requestId) : workRuntime.clearWithdrawnReceipt(requestId),
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
-    onLiveRunningChange: host.handleLiveRunningChange,
+    onLiveRunningChange: (conversationId, botId, running, waitingForUser) => {
+      host.handleLiveRunningChange(conversationId, botId, running, waitingForUser);
+      if (!running) feishu.onRunEnded(botId);
+    },
     onConversationReset: host.onConversationReset,
     onConversationContextTokens: (conversationId, contextTokens) =>
       syncWorkSessionMeta(conversationId, { contextTokens }),
@@ -455,6 +467,18 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     deliverAcpWebhookBatch: (input) => conversations.deliverAcpWebhookBatch(input),
+  });
+  feishu = new FeishuService({
+    db: host.db.db,
+    store: host.store,
+    harness: host.harness,
+    ensureDmThread: host.ensureDmThread,
+    subscribe: host.subscribe,
+    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
+    deliverAcpFeishuMessage: (input) => conversations.deliverAcpFeishuMessage(input),
+    hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
+    isRecovering: (conversationId) => conversations.isRecovering(conversationId),
+    resetThread: (conversationId) => host.resetThread(conversationId),
   });
   collab = new CollabService({
     db: host.db,
@@ -664,6 +688,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
+    deleteFeishuForBot: (botId) => feishu.forgetBot(botId),
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     clearExtensionConversation: host.clearExtensionConversation,
@@ -688,6 +713,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     backgroundJobs,
     browserExt,
     webhooks,
+    feishu,
     collab,
     memoryService,
     scheduler,
