@@ -128,6 +128,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.webhooks.start();
   // After ACP wakes were recovered and before HTTP listens; reads one table and returns when nothing is bound.
   await p.feishu.start();
+  p.feishuLink.start();
   // 升级首启的最后一道保险：这里抛出去就是「不 listen、`/health` 挂」。对账内部已逐行兜住，
   // 外面再包一层，保证任何异常都只是日志 + 下次启动重试，绝不影响启动。
   try {
@@ -162,6 +163,8 @@ export async function stopPlatform(platform: Platform): Promise<void> {
   p.followUps.stop();
   p.swarms.stop();
   await p.webhooks.stop();
+  p.feishuRegistrations.stop();
+  await p.feishuLink.stop();
   await p.feishu.stop();
   p.workRuntime.stopClocks();
   p.uploads.stop();
