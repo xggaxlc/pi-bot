@@ -262,6 +262,13 @@ export interface ApprovalSource {
   title?: string;
 }
 
+/** Whose message caused the turn that asks for approval. Display only; never part of a decision. */
+export interface ApprovalRequester {
+  source: 'feishu';
+  name: string;
+  role: 'owner' | 'member';
+}
+
 export interface ApprovalRequest {
   id: string;
   botId: string;
@@ -280,6 +287,8 @@ export interface ApprovalRequest {
   decidedBy?: string | null;
   resolvedAt?: number | null;
   consumedAt?: number | null;
+  /** Missing when it was the web, or when it is not certain. */
+  requestedBy?: ApprovalRequester | null;
 }
 
 /** Default page size for paged collaboration tasks and subagent runs in the inspector workbench. */

@@ -1,3 +1,4 @@
+import type { FeishuFirstMessage } from '../../db/feishu.js';
 import type { FeishuInboundMessage } from './transport.js';
 
 /**
@@ -12,6 +13,8 @@ export interface NormalizedLike {
   rawContentType: string;
   resources: ReadonlyArray<{ type: string; fileKey: string }>;
   mentionedBot: boolean;
+  /** The raw event's `parent_id`. */
+  replyToMessageId?: string;
 }
 
 /** The raw event's sender. `normalize()` falls back to user_id when open_id is missing; the binding needs open_id. */
@@ -38,6 +41,7 @@ export function fromNormalized(raw: RawSenderLike, msg: NormalizedLike): FeishuI
     senderType: raw.sender.sender_type ?? '',
     senderOpenId: raw.sender.sender_id?.open_id ?? '',
     mentionedBot: msg.mentionedBot,
+    ...(msg.replyToMessageId ? { parentId: msg.replyToMessageId } : {}),
   };
   if (!READABLE_TYPES.has(msg.rawContentType)) return { ...base, text: '', attachments: 0, unsupported: true };
   let text = msg.content;
@@ -53,5 +57,29 @@ export function fromNormalized(raw: RawSenderLike, msg: NormalizedLike): FeishuI
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return { ...base, text, attachments: msg.resources.length, unsupported: false };
+  const imageKeys = msg.resources.filter((r) => r.type === 'image').map((r) => r.fileKey);
+  return { ...base, text, attachments: msg.resources.length, ...(imageKeys.length > 0 ? { imageKeys } : {}), unsupported: false };
+}
+
+/** Rows with a preset never reach the bot; they are answered with a fixed sentence (`reply.ts`). */
+export type FeishuPreset = 'bound' | 'empty' | 'unsupported';
+
+/** What is stored of an accepted message. `binding`: it is the one that bound the group. */
+export function intakeOf(msg: FeishuInboundMessage, binding: boolean): FeishuFirstMessage {
+  // The binding @ with words in it is simply the first message; a bare @ gets a confirmation.
+  const preset: FeishuPreset | undefined = msg.text
+    ? undefined
+    : msg.unsupported || msg.attachments > 0
+      ? 'unsupported'
+      : binding
+        ? 'bound'
+        : 'empty';
+  return {
+    messageId: msg.messageId,
+    senderOpenId: msg.senderOpenId,
+    body: msg.text && msg.attachments > 0 ? `${msg.text}\n（另附图片或文件 ${msg.attachments} 个，暂时看不到）` : msg.text,
+    preset,
+    imageKeys: msg.imageKeys,
+    parentId: msg.parentId,
+  };
 }

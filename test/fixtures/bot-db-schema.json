@@ -22,7 +22,7 @@
     "19": "ad447fb8be490f5a3a0fff473b6645d91aa884e815209574b86148916f2569a4",
     "20": "b2e3cab6d517d04c54e9f758be82fca293abfbf75dfcf0ccbd4d7e3a6749aaf0",
     "21": "d51a0783dd9e20f18034dd36ad0c5c7abe136d7eeabfff780867448e369ca362",
-    "22": "374c045ccf31073eb5279674f200fd4f5283e71fbfc35a938f20ce89f5d2262d"
+    "22": "0abdf1192e28d753416131e6c5a3ea5548a770474db72fe17b1063b0d8ae35e5"
   },
   "shape": [
     {
@@ -312,6 +312,13 @@
           "name": "remember",
           "type": "INTEGER",
           "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "requested_by",
+          "type": "TEXT",
+          "notnull": 0,
           "dflt": null,
           "pk": 0
         },
@@ -905,6 +912,13 @@
       "name": "feishu_bindings",
       "columns": [
         {
+          "name": "access_mode",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
           "name": "app_id",
           "type": "TEXT",
           "notnull": 1,
@@ -1001,6 +1015,47 @@
           "notnull": 1,
           "dflt": null,
           "pk": 0
+        },
+        {
+          "name": "warnings",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
+    },
+    {
+      "name": "feishu_members",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "name",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "open_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
         }
       ],
       "indexes": []
@@ -1093,6 +1148,13 @@
           "pk": 0
         },
         {
+          "name": "image_keys",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
           "name": "message_id",
           "type": "TEXT",
           "notnull": 1,
@@ -1121,6 +1183,13 @@
           "pk": 0
         },
         {
+          "name": "parent_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
           "name": "parts_sent",
           "type": "INTEGER",
           "notnull": 1,
@@ -1136,6 +1205,13 @@
         },
         {
           "name": "reply_text",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "saved_images",
           "type": "TEXT",
           "notnull": 1,
           "dflt": null,
@@ -1197,6 +1273,141 @@
           "where": null
         }
       ]
+    },
+    {
+      "name": "feishu_outbox",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "chat_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "epoch",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "error",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "image_name",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "parts_sent",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "request_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
+        },
+        {
+          "name": "status",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "text",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": [
+        {
+          "name": "idx_feishu_outbox_recent",
+          "unique": 0,
+          "partial": 0,
+          "columns": [
+            "bot_id",
+            "created_at"
+          ],
+          "where": null
+        }
+      ]
+    },
+    {
+      "name": "feishu_sent",
+      "columns": [
+        {
+          "name": "bot_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 1
+        },
+        {
+          "name": "chat_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "created_at",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "epoch",
+          "type": "INTEGER",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        },
+        {
+          "name": "message_id",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 2
+        },
+        {
+          "name": "text",
+          "type": "TEXT",
+          "notnull": 1,
+          "dflt": null,
+          "pk": 0
+        }
+      ],
+      "indexes": []
     },
     {
       "name": "follow_ups",

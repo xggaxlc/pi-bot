@@ -80,7 +80,10 @@ test('register: uses createOnly, preset=false, required scopes/events, maps url 
     assert.deepEqual(decodeAddonsParam(parsed.searchParams.get('addons') ?? ''), {
       preset: false,
       scopes: {
-        tenant: ['im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:chat:readonly', 'im:chat.members:read'],
+        tenant: [
+          'im:message.group_at_msg:readonly', 'im:message:send_as_bot', 'im:chat:readonly', 'im:chat.members:read',
+          'im:message:readonly', 'im:resource:upload',
+        ],
       },
       events: {
         items: { tenant: ['im.message.receive_v1', 'im.chat.member.bot.deleted_v1', 'im.chat.disbanded_v1'] },
@@ -356,7 +359,7 @@ test('connect: configures WSClient timeouts/silent logger, avoids LarkChannel, a
       senderOpenId: OPEN_ID_CANARY,
       mentionedBot: true,
       text: '**标题**\n 看下 @Bob',
-      attachments: 2,
+      attachments: 2, imageKeys: ['img_1'],
       unsupported: false,
     });
     assert.equal(byId.get('om_post_unlisted')?.mentionedBot, false);
@@ -478,7 +481,7 @@ test('send: post single md node, reply vs create, classifies rejections without 
   try {
     const platform = createLarkPlatformWith({ credentials: credsLookup }, { apiDomain: fake.baseUrl, httpTimeoutMs: 120 });
 
-    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, replyTo: 'om_src', uuid: 'u_1', markdown: `# Hi ${BODY_CANARY}` });
+    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, replyTo: 'om_src', uuid: 'u_1', content: { kind: 'markdown', markdown: `# Hi ${BODY_CANARY}` } });
     const r1 = fake.requests.at(-1)!;
     assert.equal(r1.method, 'POST');
     assert.equal(r1.url, '/open-apis/im/v1/messages/om_src/reply');
@@ -488,7 +491,22 @@ test('send: post single md node, reply vs create, classifies rejections without 
     assert.equal(b1.uuid, 'u_1');
     assert.deepEqual(JSON.parse(String(b1.content)), { zh_cn: { content: [[{ tag: 'md', text: `# Hi ${BODY_CANARY}` }]] } });
 
-    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_2', markdown: 'plain' });
+    assert.deepEqual(
+      await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, replyTo: 'om_src', uuid: 'u_img', content: { kind: 'image', imageKey: 'img_up' } }),
+      { messageId: 'om_out' },
+    );
+    const image = fake.requests.at(-1)!.body as Record<string, unknown>;
+    assert.equal(image.msg_type, 'image');
+    assert.deepEqual(JSON.parse(String(image.content)), { image_key: 'img_up' });
+    behavior = (_req, res) => sendJson(res, 200, { code: 0 });
+    assert.deepEqual(
+      await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_noid', content: { kind: 'markdown', markdown: 'x' } }),
+      { messageId: '' },
+      'sent, but Feishu gave no id',
+    );
+    behavior = (_req, res) => sendJson(res, 200, { code: 0, data: { message_id: 'om_out' } });
+
+    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_2', content: { kind: 'markdown', markdown: 'plain' } });
     const r2 = fake.requests.at(-1)!;
     assert.equal(r2.url, '/open-apis/im/v1/messages?receive_id_type=chat_id');
     const b2 = r2.body as Record<string, unknown>;
@@ -520,7 +538,7 @@ test('send: post single md node, reply vs create, classifies rejections without 
         sendJson(res, c.status, c.body);
       };
       await assert.rejects(
-        () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, replyTo: 'om_src', uuid: `u_${c.name}`, markdown: BODY_CANARY }),
+        () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, replyTo: 'om_src', uuid: `u_${c.name}`, content: { kind: 'markdown', markdown: BODY_CANARY } }),
         (err) => {
           assert.ok(err instanceof FeishuSendRejected && err.kind === c.kind, c.name);
           assertNoCanaries(err, c.name);
@@ -538,7 +556,7 @@ test('send: post single md node, reply vs create, classifies rejections without 
       const before = fake.requests.length;
       behavior = fn;
       await assert.rejects(
-        () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: `u_${name}`, markdown: BODY_CANARY }),
+        () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: `u_${name}`, content: { kind: 'markdown', markdown: BODY_CANARY } }),
         (err) => {
           assert.equal(err instanceof FeishuSendRejected, false, `${name} must not be FeishuSendRejected`);
           assert.ok(err instanceof Error);
@@ -571,7 +589,7 @@ test('connect.close waits for in-flight handler and suppresses post-close dispat
   try {
     const platform = createLarkPlatformWith({ credentials: () => undefined }, { apiDomain: fake.baseUrl });
     assert.equal(await platform.memberName(APP_ID, CHAT_ID_CANARY, OPEN_ID_CANARY), '');
-    await assert.rejects(() => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_nocred', markdown: BODY_CANARY }), (err) => {
+    await assert.rejects(() => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_nocred', content: { kind: 'markdown', markdown: BODY_CANARY } }), (err) => {
       assert.ok(err instanceof FeishuSendRejected && err.kind === 'permanent');
       assertNoCanaries(err, 'send missing creds');
       return true;

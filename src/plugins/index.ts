@@ -9,6 +9,7 @@ import {
 } from '@earendil-works/pi-durable';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { createToolSearchExtension } from '@earendil-works/pi-durable/tool-search';
+import { createFeishuSendPlugin } from './feishu-send.js';
 import { createFitImagesExtension } from '@earendil-works/pi-durable/images/fit';
 import type { PluginMeta } from '../domain/plugins.js';
 import type { PluginServices } from '../runtime/services.js';
@@ -343,6 +344,8 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createSwarmWorkerPlugin(services));
   // 不在 `PLUGIN_META`：只挂到 `swc:` Swarm 协调者独立工作会话上（常驻 swarm 三件套）。
   add(createSwarmCoordinatorPlugin(services));
+  // Not in `PLUGIN_META`: only on the main conversation and routines of a bot bound to a Feishu group.
+  add(createFeishuSendPlugin(services));
 
   return extensions;
 }

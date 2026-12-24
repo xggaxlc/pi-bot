@@ -240,9 +240,13 @@ export type {
 export type { EditorOpenTarget } from '../../../src/contracts/editor.js';
 
 export type {
+  FeishuAccessMode,
+  FeishuAccessUpdate,
+  FeishuAccessView,
   FeishuBindingStatus,
   FeishuBindingView,
   FeishuCandidate,
+  FeishuMemberList,
   FeishuRegisterStart,
   FeishuRegisterStatus,
   FeishuState,

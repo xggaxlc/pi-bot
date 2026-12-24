@@ -1,82 +1,36 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { FeishuAccessMode } from '../contracts/feishu.js';
 import { cachedPrepare } from '../util/db.js';
 
-/**
- * Feishu group access, step 1.
- * - `feishu_bindings`: one app per bot. `epoch` grows on every (re)binding, so work accepted under an old owner or
- *   group is recognisable and never sent there. `topic_pending` is set together with a new owner and cleared once
- *   the main conversation has its new topic; until then nothing of the new owner runs.
- * - `feishu_bind_candidates`: @-mentions seen while waiting for a group from somebody who is not the expected
- *   owner. They never reach the bot; the logged-in web user may pick one ("this is me" / "make owner").
- * - `feishu_messages`: one row per accepted message, keyed by (bot, message) because one message can mention two
- *   bots of the same group. The reply is tracked on the same row.
- */
-export function createFeishuSchema(db: DatabaseSync): void {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS feishu_bindings (
-      bot_id                 TEXT PRIMARY KEY,
-      app_id                 TEXT NOT NULL UNIQUE,
-      bot_open_id            TEXT NOT NULL DEFAULT '',
-      expected_owner_open_id TEXT NOT NULL DEFAULT '',
-      status                 TEXT NOT NULL CHECK (status IN ('waiting_group','active','suspended')),
-      epoch                  INTEGER NOT NULL DEFAULT 0,
-      owner_open_id          TEXT NOT NULL DEFAULT '',
-      owner_name             TEXT NOT NULL DEFAULT '',
-      previous_owner_open_id TEXT NOT NULL DEFAULT '',
-      topic_pending          INTEGER NOT NULL DEFAULT 0,
-      chat_id                TEXT NOT NULL DEFAULT '',
-      chat_name              TEXT NOT NULL DEFAULT '',
-      last_error             TEXT NOT NULL DEFAULT '',
-      updated_at             INTEGER NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS feishu_bind_candidates (
-      bot_id         TEXT NOT NULL,
-      message_id     TEXT NOT NULL,
-      chat_id        TEXT NOT NULL,
-      chat_name      TEXT NOT NULL DEFAULT '',
-      refusal        TEXT NOT NULL DEFAULT '',
-      sender_open_id TEXT NOT NULL,
-      sender_name    TEXT NOT NULL DEFAULT '',
-      preview        TEXT NOT NULL DEFAULT '',
-      created_at     INTEGER NOT NULL,
-      PRIMARY KEY (bot_id, message_id)
-    );
-    CREATE TABLE IF NOT EXISTS feishu_messages (
-      seq             INTEGER PRIMARY KEY AUTOINCREMENT,
-      bot_id          TEXT NOT NULL,
-      message_id      TEXT NOT NULL,
-      chat_id         TEXT NOT NULL,
-      epoch           INTEGER NOT NULL,
-      sender_open_id  TEXT NOT NULL,
-      sender_name     TEXT NOT NULL DEFAULT '',
-      body            TEXT NOT NULL,
-      status          TEXT NOT NULL DEFAULT 'received'
-        CHECK (status IN ('received','submitted','ready','sending','sent','failed','unknown','dropped')),
-      engine          TEXT NOT NULL DEFAULT '' CHECK (engine IN ('','native','acp')),
-      gen             INTEGER NOT NULL DEFAULT 0,
-      withdrawn_at    INTEGER NOT NULL DEFAULT 0,
-      submitted_at    INTEGER NOT NULL DEFAULT 0,
-      notice_at       INTEGER NOT NULL DEFAULT 0,
-      outcome         TEXT NOT NULL DEFAULT '',
-      reply_text      TEXT NOT NULL DEFAULT '',
-      ready_at        INTEGER NOT NULL DEFAULT 0,
-      parts_sent      INTEGER NOT NULL DEFAULT 0,
-      as_new_message  INTEGER NOT NULL DEFAULT 0,
-      attempts        INTEGER NOT NULL DEFAULT 0,
-      ambiguous       INTEGER NOT NULL DEFAULT 0,
-      first_sent_at   INTEGER NOT NULL DEFAULT 0,
-      next_attempt_at INTEGER NOT NULL DEFAULT 0,
-      error           TEXT NOT NULL DEFAULT '',
-      created_at      INTEGER NOT NULL,
-      UNIQUE (bot_id, message_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_feishu_messages_open ON feishu_messages(bot_id, status, seq);
-  `);
+export { createFeishuSchema } from './feishu-schema.js';
+
+function parseJson(raw: unknown): unknown {
+  try {
+    return JSON.parse(String(raw ?? ''));
+  } catch {
+    return undefined;
+  }
+}
+
+function inTransaction<T>(db: DatabaseSync, run: () => T): T {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = run();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
 
 // ------------------------------------------------------------------ bindings
 
 export type FeishuBindingStatus = 'waiting_group' | 'active' | 'suspended';
+
+/** A feature that can fail on its own while messages keep flowing: the group check, images, sending. */
+export type FeishuWarningSource = 'group' | 'images' | 'send';
+const WARNING_SOURCES: readonly FeishuWarningSource[] = ['group', 'images', 'send'];
 
 export interface FeishuBindingRecord {
   botId: string;
@@ -91,11 +45,18 @@ export interface FeishuBindingRecord {
   chatId: string;
   chatName: string;
   lastError: string;
+  accessMode: FeishuAccessMode;
+  warnings: Partial<Record<FeishuWarningSource, string>>;
   updatedAt: number;
 }
 
 function toBindingStatus(raw: unknown): FeishuBindingStatus {
   return raw === 'active' || raw === 'suspended' ? raw : 'waiting_group';
+}
+
+function toWarnings(raw: unknown): FeishuBindingRecord['warnings'] {
+  const all = parseJson(raw) as Record<string, unknown> | undefined;
+  return Object.fromEntries(WARNING_SOURCES.flatMap((source) => (typeof all?.[source] === 'string' ? [[source, all[source]]] : [])));
 }
 
 function toBinding(row: Record<string, unknown>): FeishuBindingRecord {
@@ -112,6 +73,9 @@ function toBinding(row: Record<string, unknown>): FeishuBindingRecord {
     chatId: String(row.chat_id ?? ''),
     chatName: String(row.chat_name ?? ''),
     lastError: String(row.last_error ?? ''),
+    // Anything unknown is read as the narrowest choice.
+    accessMode: row.access_mode === 'members' || row.access_mode === 'everyone' ? row.access_mode : 'owner',
+    warnings: toWarnings(row.warnings),
     updatedAt: Number(row.updated_at ?? 0),
   };
 }
@@ -140,12 +104,13 @@ export function insertFeishuBinding(
 export type FeishuActivateResult = { kind: 'bound'; epoch: number } | { kind: 'lost' };
 
 /** The message that bound the group: its words, or a fixed reply when `preset` is set. */
-export type FeishuFirstMessage = Pick<FeishuMessageInput, 'messageId' | 'senderOpenId' | 'body' | 'preset'>;
+export type FeishuFirstMessage = Pick<FeishuMessageInput, 'messageId' | 'senderOpenId' | 'body' | 'preset' | 'imageKeys' | 'parentId'>;
 
 /**
  * Makes a binding active, in one transaction with the message that caused it. `WHERE status = 'waiting_group'`
  * makes the first qualifying group win when the owner mentions the bot in several groups at once. A different owner
- * than the last one marks the new topic as pending in the same UPDATE, so a crash cannot separate the two.
+ * than the last one marks the new topic as pending in the same UPDATE, so a crash cannot separate the two. Every new
+ * binding starts with only the owner let in.
  */
 export function activateFeishuBinding(
   db: DatabaseSync,
@@ -155,8 +120,7 @@ export function activateFeishuBinding(
   now: number,
   first?: FeishuFirstMessage,
 ): FeishuActivateResult {
-  db.exec('BEGIN IMMEDIATE');
-  try {
+  return inTransaction(db, () => {
     const row = cachedPrepare(
       db,
       `UPDATE feishu_bindings SET status = 'active', epoch = epoch + 1,
@@ -164,19 +128,33 @@ export function activateFeishuBinding(
            WHEN owner_open_id NOT IN ('', ?1) OR (owner_open_id = '' AND previous_owner_open_id NOT IN ('', ?1)) THEN 1
            ELSE topic_pending END,
          owner_open_id = ?1, owner_name = ?2, previous_owner_open_id = '', expected_owner_open_id = ?1,
-         chat_id = ?3, chat_name = ?4, last_error = '', updated_at = ?5
+         chat_id = ?3, chat_name = ?4, last_error = '', access_mode = 'owner', warnings = '{}', updated_at = ?5
        WHERE bot_id = ?6 AND status = 'waiting_group' RETURNING epoch`,
     ).get(owner.openId, owner.name, chat.id, chat.name, now, botId);
     if (row) {
       cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ?').run(botId);
+      cachedPrepare(db, 'DELETE FROM feishu_members WHERE bot_id = ?').run(botId);
       if (first) insertFeishuMessage(db, { ...first, botId, chatId: chat.id, epoch: Number(row.epoch), now });
     }
-    db.exec('COMMIT');
     return row ? { kind: 'bound', epoch: Number(row.epoch) } : { kind: 'lost' };
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+  });
+}
+
+/**
+ * A problem of one feature, in words for the user; `''` takes it back. Written only while the binding is still the
+ * one the problem was seen under.
+ */
+export function setFeishuWarning(
+  db: DatabaseSync,
+  binding: Pick<FeishuBindingRecord, 'botId' | 'appId' | 'epoch'>,
+  source: FeishuWarningSource,
+  text: string,
+): void {
+  cachedPrepare(
+    db,
+    `UPDATE feishu_bindings SET warnings = CASE WHEN ?2 = '' THEN json_remove(warnings, ?1) ELSE json_set(warnings, ?1, ?2) END
+     WHERE bot_id = ?3 AND app_id = ?4 AND epoch = ?5`,
+  ).run(`$.${source}`, text.slice(0, 300), binding.botId, binding.appId, binding.epoch);
 }
 
 /** The new topic of this binding is open. A binding made since then keeps its own mark; only `error` is taken back. */
@@ -207,22 +185,26 @@ export function setFeishuWaitingError(db: DatabaseSync, botId: string, error: st
 /**
  * Back to waiting, from `active` or `suspended` only: while already waiting, the expected owner (from the scan or an
  * earlier rebind) stays. The current owner is expected again unless the owner is being changed; then they are kept
- * only as the previous owner, to tell later whether somebody else took over.
+ * only as the previous owner, to tell later whether somebody else took over. The members let in are forgotten.
  */
 export function startFeishuRebind(db: DatabaseSync, botId: string, changeOwner: boolean, now: number): boolean {
-  return (
-    Number(
-      cachedPrepare(
-        db,
-        `UPDATE feishu_bindings SET status = 'waiting_group',
+  return inTransaction(db, () => {
+    const changed =
+      Number(
+        cachedPrepare(
+          db,
+          `UPDATE feishu_bindings SET status = 'waiting_group',
            expected_owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END,
            previous_owner_open_id = CASE WHEN ?1 THEN owner_open_id ELSE previous_owner_open_id END,
            owner_name = CASE WHEN ?1 THEN '' ELSE owner_name END,
-           owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END, last_error = '', updated_at = ?2
+           owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END, last_error = '',
+           access_mode = 'owner', warnings = '{}', updated_at = ?2
          WHERE bot_id = ?3 AND status IN ('active', 'suspended')`,
-      ).run(changeOwner ? 1 : 0, now, botId).changes,
-    ) === 1
-  );
+        ).run(changeOwner ? 1 : 0, now, botId).changes,
+      ) === 1;
+    if (changed) cachedPrepare(db, 'DELETE FROM feishu_members WHERE bot_id = ?').run(botId);
+    return changed;
+  });
 }
 
 /** Only losing the bound group suspends the binding; another group never changes it. */
@@ -257,6 +239,9 @@ export function updateFeishuOwnerName(db: DatabaseSync, botId: string, ownerOpen
 export function deleteFeishuBot(db: DatabaseSync, botId: string): void {
   cachedPrepare(db, 'DELETE FROM feishu_messages WHERE bot_id = ?').run(botId);
   cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ?').run(botId);
+  cachedPrepare(db, 'DELETE FROM feishu_members WHERE bot_id = ?').run(botId);
+  cachedPrepare(db, 'DELETE FROM feishu_outbox WHERE bot_id = ?').run(botId);
+  cachedPrepare(db, 'DELETE FROM feishu_sent WHERE bot_id = ?').run(botId);
   cachedPrepare(db, 'DELETE FROM feishu_bindings WHERE bot_id = ?').run(botId);
 }
 
@@ -353,6 +338,16 @@ export function deleteFeishuCandidate(db: DatabaseSync, botId: string, messageId
 export type FeishuMessageStatus = 'received' | 'submitted' | 'ready' | 'sending' | 'sent' | 'failed' | 'unknown' | 'dropped';
 export type FeishuEngine = '' | 'native' | 'acp';
 
+/** One downloaded image. Without `storedName` it was given up, and the bot is told that it is missing. */
+export interface FeishuSavedImage {
+  key: string;
+  /** File name in the bot's upload directory. */
+  storedName?: string;
+  name?: string;
+  mime?: string;
+  bytes?: number;
+}
+
 export interface FeishuMessageRecord {
   seq: number;
   botId: string;
@@ -378,6 +373,10 @@ export interface FeishuMessageRecord {
   firstSentAt: number;
   nextAttemptAt: number;
   error: string;
+  imageKeys: string[];
+  savedImages: FeishuSavedImage[];
+  /** The message this one quotes; `''` when none. */
+  parentId: string;
   createdAt: number;
 }
 
@@ -389,10 +388,19 @@ export interface FeishuMessageInput {
   senderOpenId: string;
   body: string;
   preset?: string;
+  imageKeys?: readonly string[];
+  parentId?: string;
   now: number;
 }
 
 const MESSAGE_STATUSES: readonly string[] = ['received', 'submitted', 'ready', 'sending', 'sent', 'failed', 'unknown', 'dropped'];
+
+const listOf = <T>(raw: unknown, is: (item: unknown) => item is T): T[] => {
+  const list = parseJson(raw);
+  return Array.isArray(list) ? list.filter(is) : [];
+};
+const isKey = (item: unknown): item is string => typeof item === 'string';
+const isSavedImage = (item: unknown): item is FeishuSavedImage => typeof (item as { key?: unknown } | null)?.key === 'string';
 
 function toMessage(row: Record<string, unknown>): FeishuMessageRecord {
   const status = String(row.status);
@@ -422,6 +430,9 @@ function toMessage(row: Record<string, unknown>): FeishuMessageRecord {
     firstSentAt: Number(row.first_sent_at ?? 0),
     nextAttemptAt: Number(row.next_attempt_at ?? 0),
     error: String(row.error ?? ''),
+    imageKeys: listOf(row.image_keys, isKey),
+    savedImages: listOf(row.saved_images, isSavedImage),
+    parentId: String(row.parent_id ?? ''),
     createdAt: Number(row.created_at),
   };
 }
@@ -434,11 +445,12 @@ export function insertFeishuMessage(db: DatabaseSync, input: FeishuMessageInput)
   const res = cachedPrepare(
     db,
     `INSERT OR IGNORE INTO feishu_messages
-       (bot_id, message_id, chat_id, epoch, sender_open_id, body, created_at, status, outcome, ready_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (bot_id, message_id, chat_id, epoch, sender_open_id, body, created_at, status, outcome, ready_at, image_keys, parent_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     input.botId, input.messageId, input.chatId, input.epoch, input.senderOpenId, input.body, input.now,
     input.preset ? 'ready' : 'received', input.preset ?? '', input.preset ? input.now : 0,
+    JSON.stringify(input.imageKeys ?? []), input.parentId ?? '',
   );
   return Number(res.changes) === 1;
 }
@@ -486,6 +498,7 @@ type MessagePatch = Partial<{
   firstSentAt: number;
   nextAttemptAt: number;
   error: string;
+  savedImages: readonly FeishuSavedImage[];
 }>;
 
 const PATCH_COLUMNS: Record<keyof MessagePatch, string> = {
@@ -506,6 +519,7 @@ const PATCH_COLUMNS: Record<keyof MessagePatch, string> = {
   firstSentAt: 'first_sent_at',
   nextAttemptAt: 'next_attempt_at',
   error: 'error',
+  savedImages: 'saved_images',
 };
 
 /**
@@ -523,7 +537,8 @@ export function updateFeishuMessage(
   for (const [name, value] of Object.entries(patch) as Array<[keyof MessagePatch, MessagePatch[keyof MessagePatch]]>) {
     if (value === undefined) continue;
     sets.push(`${PATCH_COLUMNS[name]} = ?`);
-    values.push(typeof value === 'boolean' ? (value ? 1 : 0) : name === 'error' ? String(value).slice(0, 300) : value);
+    if (typeof value === 'object') values.push(JSON.stringify(value));
+    else values.push(typeof value === 'boolean' ? (value ? 1 : 0) : name === 'error' ? String(value).slice(0, 300) : value);
   }
   if (sets.length === 0) return false;
   const gen = where.gen === undefined ? '' : ' AND gen = ?';
@@ -538,19 +553,25 @@ export function setFeishuWithdrawn(db: DatabaseSync, botId: string, messageId: s
     .run(at, botId, messageId, gen);
 }
 
-/** A send that was in flight when the process died has an unknown result: retry it with the same uuid. */
+/**
+ * A send that was in flight when the process died has an unknown result. A reply is retried with the same uuid; a
+ * message of the bot's own is not, because nobody is left to retry it within Feishu's de-duplication window.
+ */
 export function resetFeishuSendingOnBoot(db: DatabaseSync): void {
   db.exec("UPDATE feishu_messages SET status = 'ready', ambiguous = 1, next_attempt_at = 0 WHERE status = 'sending'");
+  db.exec("UPDATE feishu_outbox SET status = 'unknown' WHERE status = 'sending'");
 }
 
-/** Finished messages and stale candidates of all bots. Unfinished messages stay, however old. Returns how many went. */
+/** Finished messages (in and out), remembered replies and stale candidates of all bots. Unfinished messages stay, however old. Returns how many went. */
 export function pruneFeishu(db: DatabaseSync, before: { messages: number; candidates: number }): number {
   const messages = cachedPrepare(
     db,
     "DELETE FROM feishu_messages WHERE created_at < ? AND status IN ('sent', 'failed', 'unknown', 'dropped')",
   ).run(before.messages);
+  const outbox = cachedPrepare(db, "DELETE FROM feishu_outbox WHERE created_at < ? AND status <> 'sending'").run(before.messages);
+  const sent = cachedPrepare(db, 'DELETE FROM feishu_sent WHERE created_at < ?').run(before.messages);
   const candidates = cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE created_at <= ?').run(before.candidates);
-  return Number(messages.changes) + Number(candidates.changes);
+  return [messages, outbox, sent, candidates].reduce((sum, res) => sum + Number(res.changes), 0);
 }
 
 // ------------------------------------------------------------------ ACP wake source

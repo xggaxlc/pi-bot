@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import type { ApprovalRequest } from '../contracts/work.js';
+import type { ApprovalRequest, ApprovalRequester } from '../contracts/work.js';
 import { cachedPrepare } from '../util/db.js';
 
 export type { ApprovalRequest };
@@ -30,6 +30,18 @@ export function hashApprovalArgs(args: Record<string, unknown>): string {
   return createHash('sha256').update(canonicalizeJson(args)).digest('hex');
 }
 
+/** `undefined` for older rows and for anything that is not exactly what `createApproval` writes. */
+function toRequester(raw: unknown): ApprovalRequester | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const { source, name, role } = JSON.parse(raw) as Partial<ApprovalRequester>;
+    if (source !== 'feishu' || typeof name !== 'string' || (role !== 'owner' && role !== 'member')) return undefined;
+    return { source, name, role };
+  } catch {
+    return undefined;
+  }
+}
+
 export function toApproval(row: Record<string, unknown>): ApprovalRequest {
   let args: Record<string, unknown> = {};
   try {
@@ -37,6 +49,7 @@ export function toApproval(row: Record<string, unknown>): ApprovalRequest {
   } catch {
     args = {};
   }
+  const requestedBy = toRequester(row.requested_by);
   return {
     id: String(row.id),
     botId: String(row.bot_id),
@@ -54,6 +67,7 @@ export function toApproval(row: Record<string, unknown>): ApprovalRequest {
     decidedBy: row.decided_by === null || row.decided_by === undefined ? null : String(row.decided_by),
     resolvedAt: row.resolved_at === null || row.resolved_at === undefined ? null : Number(row.resolved_at),
     consumedAt: row.consumed_at === null || row.consumed_at === undefined ? null : Number(row.consumed_at),
+    ...(requestedBy ? { requestedBy } : {}),
   };
 }
 
@@ -61,8 +75,8 @@ export function createApproval(db: DatabaseSync, approval: ApprovalRequest): App
   const argsHash = hashApprovalArgs(approval.args);
   cachedPrepare(db, `INSERT INTO approvals (
        id, bot_id, conversation_id, task_id, call_id, tool, capability, args, args_hash, reason,
-       status, remember, created_at, decided_at, decided_by, resolved_at, consumed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+       status, remember, created_at, decided_at, decided_by, resolved_at, consumed_at, requested_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     approval.id,
     approval.botId,
@@ -80,6 +94,7 @@ export function createApproval(db: DatabaseSync, approval: ApprovalRequest): App
     approval.decidedBy ?? null,
     approval.resolvedAt ?? null,
     approval.consumedAt ?? null,
+    approval.requestedBy ? JSON.stringify(approval.requestedBy) : null,
   );
   return approval;
 }

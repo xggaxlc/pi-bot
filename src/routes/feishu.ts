@@ -11,6 +11,7 @@ import { errorMessage } from '../runtime/errors.js';
 import { FEISHU_REFUSAL_TEXT } from '../runtime/feishu/binding.js';
 import { FEISHU_LINK_TEXT, FeishuRequestError } from '../runtime/feishu/link.js';
 import type { Platform } from '../runtime/platform.js';
+import { registerFeishuAccess } from './feishu-access.js';
 import { parseJsonBody } from './http.js';
 
 const log = createLogger('feishu-routes');
@@ -60,6 +61,8 @@ export function registerFeishu(app: Hono, platform: Platform): void {
       return c.json({ error: TEXT.failed }, 500);
     }
   };
+
+  registerFeishuAccess(app, platform, { guarded, stateOf });
 
   app.get('/api/bots/:id/feishu', (c) => guarded(c, (botId) => c.json<FeishuState>(stateOf(botId))));
 

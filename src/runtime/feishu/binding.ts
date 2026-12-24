@@ -46,8 +46,12 @@ export const FEISHU_GROUP_LOST_TEXT: Record<FeishuGroupLost, string> = {
 
 export const FEISHU_TOPIC_OVERDUE_TEXT = '新主人的话题还没开好，消息会先排着，正在重试。';
 
-/** Pure decision on ids delivered by Feishu. Step 1: once bound, only the owner gets through. */
-export function judgeFeishuMessage(b: FeishuBindingRecord, msg: FeishuInboundMessage): FeishuVerdict {
+/** Pure decision on ids delivered by Feishu. Once bound, only whom `allowed` names gets through. */
+export function judgeFeishuMessage(
+  b: FeishuBindingRecord,
+  msg: FeishuInboundMessage,
+  allowed: (openId: string) => boolean = (openId) => openId === b.ownerOpenId,
+): FeishuVerdict {
   if (!msg.messageId || !msg.chatId) return { kind: 'ignore', reason: 'no_id' };
   if (msg.chatType !== 'group') return { kind: 'ignore', reason: 'not_group' };
   if (msg.senderType !== 'user' || !msg.senderOpenId) return { kind: 'ignore', reason: 'not_user' };
@@ -58,7 +62,7 @@ export function judgeFeishuMessage(b: FeishuBindingRecord, msg: FeishuInboundMes
   // Another group is only ever ignored: anybody can add a bot to a group, so it must not affect this binding.
   if (msg.chatId !== b.chatId) return { kind: 'ignore', reason: 'other_chat' };
   if (b.status !== 'active') return { kind: 'ignore', reason: 'suspended' };
-  return msg.senderOpenId === b.ownerOpenId ? { kind: 'accept' } : { kind: 'ignore', reason: 'not_allowed' };
+  return allowed(msg.senderOpenId) ? { kind: 'accept' } : { kind: 'ignore', reason: 'not_allowed' };
 }
 
 /** Fail closed: only an explicit `external: false` on a group whose status is missing or `normal` may be bound. */

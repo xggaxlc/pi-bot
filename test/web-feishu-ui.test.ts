@@ -518,6 +518,28 @@ test('registering clock skew & last-second success & tab/visibility return after
   );
 });
 
+test('acceptState shows a state saved elsewhere, but not for another bot or a closed modal', async () => {
+  const state = (ownerName: string): FeishuState => ({
+    binding: { status: 'active', ownerKnown: true, ownerName, chatName: '群', connection: 'connected', candidates: [] },
+  });
+  await withMockFetch(
+    () => jsonRes(state('原来')),
+    async () => {
+      const controller = new FeishuController({ scheduler: createFakeScheduler() });
+      controller.sync({ botId: 'bot-a', modalOpen: true, tabActive: true });
+      await controller.loadState();
+      controller.acceptState('bot-a', state('保存后'));
+      assert.equal(controller.getSnapshot().binding?.ownerName, '保存后');
+      controller.acceptState('bot-b', state('别的'));
+      assert.equal(controller.getSnapshot().binding?.ownerName, '保存后');
+      controller.sync({ botId: 'bot-a', modalOpen: false, tabActive: true });
+      controller.acceptState('bot-a', state('关闭后'));
+      assert.notEqual(controller.getSnapshot().binding?.ownerName, '关闭后');
+      controller.dispose();
+    },
+  );
+});
+
 test('cancelRegister re-reads state when server just succeeded; closing modal never sends DELETE', async () => {
   i18n.setLocalePreference('zh-Hans');
   const sched = createFakeScheduler(100_000);

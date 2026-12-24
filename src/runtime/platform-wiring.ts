@@ -49,6 +49,7 @@ import {
 import { WebhookInboxService } from './webhooks.js';
 import { FeishuLink } from './feishu/link.js';
 import { FeishuRegistrations } from './feishu/registration.js';
+import { requesterOf } from './feishu/requester.js';
 import { FeishuService, isFeishuRequestId } from './feishu/service.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
@@ -169,6 +170,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     extensionToolRisk: host.extensionToolRisk,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
+    requesterOf: (call) =>
+      requesterOf({ db: host.db.db, harness: host.harness, hasActiveAcpRun: (id) => conversations.hasActiveAcpRun(id) }, call),
   });
   const riskClassifier = new RiskClassifier({
     autoClassifier: createModelRiskClassifier(host.models, host.store, (report) =>

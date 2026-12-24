@@ -48,6 +48,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/get_task',
   'tools/send_message',
   'tools/send_file',
+  'tools/feishu_send',
   'tools/report_to_user',
   'tools/share_workspace',
   'tools/request_secret',

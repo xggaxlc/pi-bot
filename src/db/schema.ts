@@ -48,7 +48,7 @@ const log = createLogger('db');
  * - 19: add `swarms.max_depth` / `swarms.max_children_per_member` and `swarm_members.parent_name` / `swarm_members.depth` for configurable worker hierarchy.
  * - 20: add `swarms.coordinator_work_conversation_id` (coordinator independent work conversation) and its index.
  * - 21: add `acp_pending_wakes` table for durable ACP webhook, follow-up, and secret-answer wake recovery (#979).
- * - 22: add `feishu_bindings`, `feishu_bind_candidates` and `feishu_messages`.
+ * - 22: add the `feishu_*` tables (`feishu-schema.ts`) and `approvals.requested_by`.
  */
 export const BOT_DB_SCHEMA_VERSION = 22;
 
@@ -175,6 +175,7 @@ function migrateDeferredApprovals(db: DatabaseSync): void {
     ['resolved_at', 'INTEGER'],
     ['consumed_at', 'INTEGER'],
     ['notified_at', 'INTEGER'],
+    ['requested_by', 'TEXT'],
   ];
   for (const [column, definition] of additions) {
     if (!approvalColumns.has(column)) {
@@ -208,7 +209,8 @@ export function migrateBotDb(db: DatabaseSync): void {
       decided_by TEXT,
       resolved_at INTEGER,
       consumed_at INTEGER,
-      notified_at INTEGER
+      notified_at INTEGER,
+      requested_by TEXT
     );
     CREATE INDEX IF NOT EXISTS approvals_status ON approvals(status);
 

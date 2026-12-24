@@ -115,7 +115,7 @@ test('send: token fetch failures are classified as not-sent without hitting mess
       const msgBefore = fake.requests.length;
       const tokBefore = fake.tokenRequests.length;
       await assert.rejects(
-        () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: `u_${c.name}`, markdown: BODY_CANARY }),
+        () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: `u_${c.name}`, content: { kind: 'markdown', markdown: BODY_CANARY } }),
         (err) => {
           assert.ok(err instanceof FeishuSendRejected && err.kind === c.kind, `${c.name}: got ${String(err)}`);
           assertNoCanaries(err, c.name);
@@ -129,7 +129,7 @@ test('send: token fetch failures are classified as not-sent without hitting mess
     // Missing credentials -> permanent.
     const noCredPlatform = createLarkPlatformWith({ credentials: () => undefined }, { apiDomain: fake.baseUrl });
     await assert.rejects(
-      () => noCredPlatform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_nocred', markdown: BODY_CANARY }),
+      () => noCredPlatform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_nocred', content: { kind: 'markdown', markdown: BODY_CANARY } }),
       (err) => {
         assert.ok(err instanceof FeishuSendRejected && err.kind === 'permanent', `missing creds got ${String(err)}`);
         assertNoCanaries(err, 'missing creds');
@@ -143,7 +143,7 @@ test('send: token fetch failures are classified as not-sent without hitting mess
       { loadSdk: async () => { throw new Error(`import fail ${SECRET_CANARY}`); } },
     );
     await assert.rejects(
-      () => badSdkPlatform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_badsdk', markdown: BODY_CANARY }),
+      () => badSdkPlatform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_badsdk', content: { kind: 'markdown', markdown: BODY_CANARY } }),
       (err) => {
         assert.ok(err instanceof FeishuSendRejected && err.kind === 'retry', `sdk load fail got ${String(err)}`);
         assertNoCanaries(err, 'sdk load fail');
@@ -155,7 +155,7 @@ test('send: token fetch failures are classified as not-sent without hitting mess
     const shortTtlPlatform = createLarkPlatformWith({ credentials: credsLookup }, { apiDomain: fake.baseUrl });
     const tokBeforeShort = fake.tokenRequests.length;
     fake.setTokenHandler((_req, res) => sendJson(res, 200, { code: 0, tenant_access_token: TOKEN_CANARY, expire: 60 }));
-    await shortTtlPlatform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_short_ttl', markdown: 'ok' });
+    await shortTtlPlatform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_short_ttl', content: { kind: 'markdown', markdown: 'ok' } });
     assert.equal(fake.tokenRequests.length - tokBeforeShort, 1, 'short TTL must not trigger hidden token refetch');
     assert.equal(fake.requests.at(-1)?.headers.authorization, `Bearer ${TOKEN_CANARY}`);
 
@@ -189,7 +189,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
       if (attempt === 1) return sendJson(res, 200, { code: 99991663, msg: `${TOKEN_CANARY} ${SECRET_CANARY}` });
       sendJson(res, 200, { code: 0, data: { message_id: 'om_ok' } });
     };
-    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_ok', markdown: 'hi' });
+    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_ok', content: { kind: 'markdown', markdown: 'hi' } });
     assert.equal(fake.tokenRequests.length, 2);
     assert.equal(fake.requests.length, 2);
     assert.equal(fake.requests[0]!.headers.authorization, 'Bearer t-seq-1');
@@ -202,7 +202,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
     const msgBefore2 = fake.requests.length;
     msgHandler = (_req, res) => sendJson(res, 401, { code: 99991663, msg: `${TOKEN_CANARY} ${SECRET_CANARY}` });
     await assert.rejects(
-      () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_fail', markdown: 'hi' }),
+      () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_fail', content: { kind: 'markdown', markdown: 'hi' } }),
       (err) => {
         assert.ok(err instanceof FeishuSendRejected && err.kind === 'retry', `repeat 99991663 got ${String(err)}`);
         assertNoCanaries(err, 'repeat 99991663');
@@ -218,7 +218,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
     msgHandler = (_req, res) => sendJson(res, 200, { code: 99991663, msg: 'stale' });
     fake.setTokenHandler((_req, res) => sendJson(res, 503, { code: 2200, msg: SECRET_CANARY }));
     await assert.rejects(
-      () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_tok503', markdown: 'hi' }),
+      () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_tok503', content: { kind: 'markdown', markdown: 'hi' } }),
       (err) => {
         assert.ok(err instanceof FeishuSendRejected && err.kind === 'retry');
         assertNoCanaries(err, '99991663 tok 503');
@@ -233,12 +233,12 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
     });
     // Seed token t-seq-4 so 99991663 fires before refresh returns 10014.
     msgHandler = (_req, res) => sendJson(res, 200, { code: 0, data: { message_id: 'om_seed' } });
-    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_seed', markdown: 'hi' });
+    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_seed', content: { kind: 'markdown', markdown: 'hi' } });
     const msgBefore2c = fake.requests.length;
     msgHandler = (_req, res) => sendJson(res, 200, { code: 99991663, msg: 'stale' });
     fake.setTokenHandler((_req, res) => sendJson(res, 200, { code: 10014, msg: SECRET_CANARY }));
     await assert.rejects(
-      () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_tok10014', markdown: 'hi' }),
+      () => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991663_tok10014', content: { kind: 'markdown', markdown: 'hi' } }),
       (err) => {
         assert.ok(err instanceof FeishuSendRejected && err.kind === 'permanent');
         assertNoCanaries(err, '99991663 tok 10014');
@@ -259,7 +259,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
       if (attempt3 === 1) return sendJson(res, 200, { code: 99991665, msg: 'invalid tenant code' });
       sendJson(res, 200, { code: 0, data: { message_id: 'om_ok_3' } });
     };
-    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991665_ok', markdown: 'hi' });
+    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_99991665_ok', content: { kind: 'markdown', markdown: 'hi' } });
     assert.equal(fake.tokenRequests.length - tokBefore3, 2);
     assert.equal(fake.requests.at(-1)!.headers.authorization, 'Bearer t-seq-6');
 
@@ -267,7 +267,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
     const tokBeforeRot = fake.tokenRequests.length;
     currentSecret = 'sec_rotated_new';
     msgHandler = (_req, res) => sendJson(res, 200, { code: 0, data: { message_id: 'om_rot' } });
-    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_rot', markdown: 'hi' });
+    await platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_rot', content: { kind: 'markdown', markdown: 'hi' } });
     assert.equal(fake.tokenRequests.length - tokBeforeRot, 1, 'secret rotation must fetch a fresh token');
     assert.equal((fake.tokenRequests.at(-1)!.body as Record<string, unknown>).app_secret, 'sec_rotated_new');
     assert.equal(fake.requests.at(-1)!.headers.authorization, 'Bearer t-seq-7');
@@ -278,7 +278,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
       { credentials: (id) => (id === APP_ID ? { appId: APP_ID, appSecret: currentSecret } : undefined) },
       { apiDomain: fake.baseUrl },
     );
-    await platform2.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_inst2', markdown: 'hi' });
+    await platform2.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_inst2', content: { kind: 'markdown', markdown: 'hi' } });
     assert.equal(fake.tokenRequests.length - tokBeforeInst2, 1, 'separate instance must not reuse SDK internalCache');
     assert.equal(fake.requests.at(-1)!.headers.authorization, 'Bearer t-seq-8');
 

@@ -104,6 +104,8 @@ export interface ApprovalsDeps {
   /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
+  /** Whose message caused the call, for display only. */
+  requesterOf?(call: { conversationId: string; callId?: string }): Promise<ApprovalRequest['requestedBy']>;
 }
 
 /**
@@ -176,6 +178,8 @@ export function createApprovals(deps: ApprovalsDeps) {
         return { status: 'approved' };
       }
 
+      // Awaited before the look-up below, so that nothing comes between it and the new card.
+      const requestedBy = await deps.requesterOf?.(input).catch(() => null);
       if (input.callId) {
         const existing = this.db.findPendingApprovalByCall(input.conversationId, input.callId);
         if (existing) {
@@ -198,6 +202,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         status: 'pending',
         remember: false,
         ...(source.kind !== 'dm' ? { source } : {}),
+        ...(requestedBy ? { requestedBy } : {}),
         createdAt: Date.now(),
       };
       this.db.createApproval(approval);
@@ -627,7 +632,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         const target =
           tool === 'send_file'
             ? path.basename(String(args.path ?? '')) || '?'
-            : String(args.to ?? args.taskId ?? '');
+            : tool === 'feishu_send' ? '绑定的飞书群' : String(args.to ?? args.taskId ?? '');
         return { capability: 'bot.message', reason: `${tool} → ${target}` };
       }
 
@@ -781,4 +786,4 @@ export async function decideApprovalForPlatform(
 }
 
 const NETWORK_TOOLS = new Set(['web_fetch']);
-const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);
+const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file', 'feishu_send']);
