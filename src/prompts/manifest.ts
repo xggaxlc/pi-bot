@@ -27,6 +27,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/workspace-share',
   'memory/guide',
   'thread/dm',
+  'thread/feishu-group',
   // 提交 3：有变量、且在快照里的段（§1.1 的 #3 / #8 / #10 / #11 / #12 / #13 / #18 / #20 / #21）
   'kernel/cwd',
   'kernel/identity',
@@ -169,6 +170,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'events/bg-acp-job-done',
   // 外部 Webhook 收件箱批量投递提示
   'events/webhook-inbox',
+  'events/feishu-message',
   // 功能扩展自建与管理延迟工具
   'tools/ext_inspect',
   'tools/ext_save',

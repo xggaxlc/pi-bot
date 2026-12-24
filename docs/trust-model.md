@@ -14,6 +14,8 @@
 | 防外部智能体乱动文件 | ACP 发起的权限请求先算路径归属（realpath 规范化），**算不清就拒**；可选的 `workspace_edits` 自动放行档有硬限制：仅限原生 `edit`/`delete`/`move`（映射后 `evalTool === 'write'` 且无 `forceAsk`）、禁止平台工具/MCP 包装/解包 deferred 工具及任何 shell 信号、全部目标 realpath 后须落在 `cwd` 内、且 `cwd` 不得为根目录/家目录/数据目录及其祖先（`isBroadWorkspaceRoot`），且排除受保护 Git 路径（`.git/hooks/**`、`.git/config`/`config.*`、`.git/info/**`、`.gitmodules` 及 `.git` 文件本身），策略 `deny` 仍优先并写审计；命中受保护 Git 路径强制走审批/无人值守拒绝，其余一律退回 `follow_policy` | `src/runtime/acp/permission-gate.ts`（`unknown` → deny）；`src/runtime/acp/tool-paths.ts` |
 | 外部智能体管理 Bot / 分组 | ACP 会话经平台桥接使用 `platform` 工具：读动作直接可用；`bots.create/update/clone`、`groups.create/update` 走同一条 `platform.write` 策略、审批与后台三态（ACP 智能体自身的 `permissionMode: auto_allow` 不能跳过）；`bots.delete` / `groups.delete` 是**硬拒绝**，`open` 档和已批准的审批都不豁免；Swarm 成员与协调者会话整个工具不可用。调用者身份只取自会话绑定的 Bot，`security` 不是可写字段 | `src/runtime/acp-platform-bridge/tool-dispatch/platform-admin.ts`；白名单在 `tool-definitions/platform-admin.ts` |
 | 事后能查 | 每次自动放行 / 拒绝都落一条审计 | `db.audit`（`evaluateCall` 各分支） |
+| 飞书群里谁能使唤 Bot | 只有**已绑定的那一个群**里、@ 了本机器人、发送者是真人的消息才进来；第 1 步只认主人（按飞书 `open_id` 判定，昵称不算）。绑定只能由扫码返回的预期主人在群里 @ 一次完成，或由已登录网页的人从候选里确认；外部群、读不到群信息一律不绑；别的群一律忽略且不影响绑定。换群、换主人、被移出群或解绑后，旧绑定下排队的消息不再执行，已在执行的那一轮不再往群里发；换了主人会先开新话题，开好之前不执行新主人的消息 | `src/runtime/feishu/binding.ts` 的 `judgeFeishuMessage` / `feishuChatRefusal` |
+| 飞书群消息的身份标注 | 每条群消息包成 `<event kind="feishu_message" sender="昵称" role="…">`，`role` 只有「主人」「成员」两种，只由 `open_id` 得出；正文里所有标签开头都被打断，伪造不了 `<event>`、`<platform-update>` 等边界；昵称去掉引号、尖括号、控制字符并截短 | `src/domain/feishu-prompt.ts` |
 | 出站外部 MCP 原生下发边界 | 仅当 `effectiveRules(policy, bot.security).rules.network === 'allow'`（`standard` / `open` 默认）且未设 `PI_BOT_ACP_EXTERNAL_MCP=0` 时，才向外部 ACP 智能体原生下发非 OAuth 外部 MCP，并在会话绑定指纹时落一条仅含服务名的审计（不含凭据/URL secret）；`network` 为 `ask` / `deny`（如 `strict` 或 Bot 覆写）时禁止原生下发，仅保留平台桥接走 `platform_mcp_call` 代理（受 `network` 审批、`backgroundApproval`、审计与 `wrapLlmBlocks` 管控）。OAuth 服务一律不下发 | `src/runtime/acp/external-mcp-servers.ts`、`src/runtime/acp/direct-chat/mcp-servers.ts` |
 
 ## 2. 我们不防什么
@@ -28,6 +30,7 @@
 | 原生下发的外部 MCP 调用 | `network === 'allow'` 下，平台把 `mcp.json` 中 `${VAR}` 解析后的真值传给第三方 ACP CLI，且原生工具调用不经过 `wrapLlmBlocks` 包裹和逐次审批；需要代理审批/包裹时请将 `network` 设为 `ask` / `deny`（或设 `PI_BOT_ACP_EXTERNAL_MCP=0`） | `src/runtime/acp/external-mcp-servers.ts`；`docs/external-mcp.md` §5 |
 | 远端机器上的文件 | 非本机会话里 secrets 守卫直接返回「什么都不挡」，审批里的 secrets 硬规则也带「本地会话」前置 | `src/plugins/coding/secrets-guard.ts` 的 `envId !== 'node:local'` 分支；`evaluateCall` 里 `remote === undefined` |
 | 你自己点错 | 审批卡就是人工判断；点了「允许」之后没有第二道闸 | —— |
+| 飞书群成员诱导 Bot 做敏感操作 | 主人权限最高、成员要做敏感操作须先请主人在群里确认，这些**只写在系统提示词里，靠 Bot 自己把关，不是硬拦截**：平台不按发言人限制工具或能力。模型照样可能被说服。Bot 的回复发到群里，群里每个人都看得到它写出的内容 | `prompts/thread/feishu-group.md`、`prompts/events/feishu-message.md` |
 
 ## 3. 真正的边界在哪
 
@@ -48,6 +51,8 @@
 | `auto_allow`（默认） | 照常问你 | **需要审批的一律自动放行**，并写一条审计 | 恒拒（无人值守，无法等人工审批） |
 | `ask` | 照常问你 | 照常弹卡等人点；没人看就停在那一步 | 恒拒 |
 | `deny` | 照常问你 | 一律拒 | 恒拒 |
+
+飞书群消息进的是 Bot 的**主对话**，所以按「主对话」那一列：需要审批时照常在网页上问你，群里只收到一句「这条要等主人在网页上审批后才能继续」，在群里回复不算审批。平台原有的策略、审批和三态对飞书消息**一律不变**，没有为飞书另开审批通道。
 
 三态**只改写「ask」那一档**：策略里显式 `allow` / `deny` 的判定在任何会话里都一样。默认值见 `DEFAULT_SECURITY`（`src/domain/security.ts`）。
 

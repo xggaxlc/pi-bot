@@ -2,6 +2,7 @@ import { defineExtension, section } from '@earendil-works/pi-durable';
 import type { PromptSection } from '@earendil-works/pi-durable';
 import { agentsPromptCache } from '../domain/agents-md.js';
 import { AppThread } from '../domain/docs.js';
+import { feishuGroupPrompt } from '../domain/feishu-prompt.js';
 import type { PluginServices } from '../runtime/services.js';
 
 /**
@@ -29,8 +30,15 @@ export function createIdentityPlugin(services: PluginServices) {
     return agentsPromptCache.promptFor(root)?.text;
   });
 
+  /** Main conversation only, and only while a Feishu group is bound. */
+  const feishuGroup = section('feishu-group', async (input, ctx) => {
+    const thread = await input.read.snapshot(AppThread, input.conversationId, ctx);
+    if (!thread?.botId || thread.kind !== 'dm') return undefined;
+    return feishuGroupPrompt(services.db.db, thread.botId) || undefined;
+  });
+
   return defineExtension({
     name: 'identity',
-    sections: [soul, workspaceRules],
+    sections: [soul, workspaceRules, feishuGroup],
   });
 }

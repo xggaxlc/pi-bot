@@ -7,6 +7,7 @@ import { createUsageSchema } from './usage-ledger.js';
 import { createSwarmsSchema } from './swarms.js';
 import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
 import { createAcpPendingWakesSchema } from './acp-pending-wakes.js';
+import { createFeishuSchema } from './feishu.js';
 
 const log = createLogger('db');
 
@@ -47,8 +48,9 @@ const log = createLogger('db');
  * - 19: add `swarms.max_depth` / `swarms.max_children_per_member` and `swarm_members.parent_name` / `swarm_members.depth` for configurable worker hierarchy.
  * - 20: add `swarms.coordinator_work_conversation_id` (coordinator independent work conversation) and its index.
  * - 21: add `acp_pending_wakes` table for durable ACP webhook, follow-up, and secret-answer wake recovery (#979).
+ * - 22: add `feishu_bindings`, `feishu_bind_candidates` and `feishu_messages`.
  */
-export const BOT_DB_SCHEMA_VERSION = 21;
+export const BOT_DB_SCHEMA_VERSION = 22;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -434,6 +436,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   migrateSwarmMembers(db);
   migrateSwarmCoordinatorConversation(db);
   createAcpPendingWakesSchema(db);
+  createFeishuSchema(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
   db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
 }
