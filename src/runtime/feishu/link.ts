@@ -35,7 +35,7 @@ import type {
   FeishuPlatformDeps,
   FeishuRegistration,
 } from './platform.js';
-import type { FeishuService } from './service.js';
+import { within, type FeishuService } from './service.js';
 
 const log = createLogger('feishu-link');
 
@@ -60,6 +60,9 @@ export const FEISHU_LINK_TEXT = {
   retrying: '暂时连不上飞书，正在重试。',
   gaveUp: '飞书断开了连接，而且不会自己恢复。平台会每隔几分钟重新连接一次；如果一直连不上，请到飞书开发者后台确认这个应用还在、没有被停用。',
   badAppId: '这个飞书应用的编号格式不对，连不上飞书。请解绑后重新扫码接入。',
+  unbinding: '正在解绑这个 Bot 的飞书应用，请稍后再试。',
+  groupTimeout: '暂时读不到群，请稍后再试。',
+  changed: '启用期间这个 Bot 的飞书绑定有了变化，这次启用没有生效。请刷新页面，按最新状态再操作。',
   spareApp: '之前有一次扫码也建好了一个飞书应用，但这里没有用上。多出来的那个应用可以在飞书开发者后台删掉。',
 };
 
@@ -70,6 +73,8 @@ const NOTE_TTL_MS = 30 * 60_000;
 const RETRY_MS: readonly number[] = [5_000, 30_000, 120_000];
 /** The SDK gave up on a connection: build a new one, slowly. */
 const REBUILD_MS: readonly number[] = [60_000, 120_000, 300_000, 600_000];
+/** How long "enable here" waits for the group to be read. */
+const GROUP_READ_MS = 10_000;
 
 export type FeishuPlatformLoader = (deps: FeishuPlatformDeps) => Promise<FeishuPlatform>;
 
@@ -86,6 +91,7 @@ export interface FeishuLinkDeps {
   retryMs?: readonly number[];
   /** Waits before a connection the SDK gave up on is built again. */
   rebuildMs?: readonly number[];
+  groupReadMs?: number;
 }
 
 type Connection = FeishuBindingView['connection'];
@@ -114,12 +120,12 @@ export class FeishuLink {
   private readonly loader?: FeishuPlatformLoader;
   private readonly retryMs: readonly number[];
   private readonly rebuildMs: readonly number[];
+  private readonly groupReadMs: number;
   private loaded?: Promise<FeishuPlatform>;
   private readonly slots = new Map<string, Slot>();
   private readonly chains = new Map<string, Promise<void>>();
   private readonly notes = new Map<string, number>();
   private readonly unbinding = new Set<string>();
-  private readonly enabling = new Set<string>();
   private readonly grants = new Map<string, number>();
   private readonly revokeListeners: Array<(botId: string) => void> = [];
   private started = false;
@@ -131,6 +137,7 @@ export class FeishuLink {
     this.loader = deps.loadPlatform ?? defaultLoader();
     this.retryMs = deps.retryMs ?? RETRY_MS;
     this.rebuildMs = deps.rebuildMs ?? REBUILD_MS;
+    this.groupReadMs = deps.groupReadMs ?? GROUP_READ_MS;
   }
 
   // ---------------------------------------------------------------- adapter
@@ -142,8 +149,7 @@ export class FeishuLink {
 
   /** Loads the adapter on first use and hands it to the message service as its transport. */
   async platform(): Promise<FeishuPlatform> {
-    if (!this.loader) throw new FeishuRequestError(503, FEISHU_LINK_TEXT.testMode);
-    this.loaded ??= this.loader({ credentials: (appId) => this.credentials(appId) }).then((platform) => {
+    this.loaded ??= this.load((appId) => this.credentials(appId)).then((platform) => {
       this.deps.service.attachTransport(platform);
       return platform;
     });
@@ -151,6 +157,15 @@ export class FeishuLink {
       return await this.loaded;
     } catch (error) {
       this.loaded = undefined;
+      throw error;
+    }
+  }
+
+  private async load(credentials: FeishuPlatformDeps['credentials']): Promise<FeishuPlatform> {
+    if (!this.loader) throw new FeishuRequestError(503, FEISHU_LINK_TEXT.testMode);
+    try {
+      return await this.loader({ credentials });
+    } catch (error) {
       log.warn('feishu adapter could not be loaded', errorMessage(error));
       throw new FeishuRequestError(502, FEISHU_LINK_TEXT.adapterFailed);
     }
@@ -161,9 +176,7 @@ export class FeishuLink {
     const binding = listFeishuBindings(this.deps.db).find((b) => b.appId === appId);
     if (!binding) return undefined;
     const wanted = this.wanted(binding.botId);
-    if (wanted.on) return { appId: wanted.secret.appId, appSecret: wanted.secret.appSecret };
-    const secret = this.enabling.has(binding.botId) ? readFeishuSecret(binding.botId) : undefined;
-    return secret?.appId === appId ? { appId, appSecret: secret.appSecret } : undefined;
+    return wanted.on ? { appId: wanted.secret.appId, appSecret: wanted.secret.appSecret } : undefined;
   }
 
   // ---------------------------------------------------------------- connections
@@ -311,32 +324,49 @@ export class FeishuLink {
 
   /**
    * "Enable here". Everything is checked first: only then is this host and data directory recorded, and a binding
-   * that was suspended because the bot left its group resumed.
+   * that was suspended because the bot left its group resumed. Reading the group takes a while, so afterwards the
+   * bot must still have the same app and binding; otherwise nothing is written.
    */
   async enable(botId: string): Promise<void> {
+    if (this.unbinding.has(botId)) throw new FeishuRequestError(409, FEISHU_LINK_TEXT.unbinding);
+    const grant = this.grant(botId);
     const binding = getFeishuBinding(this.deps.db, botId);
     if (!binding) throw new FeishuRequestError(404, FEISHU_LINK_TEXT.notBound);
-    const secret = readFeishuSecret(botId);
+    let secret = readFeishuSecret(botId);
     if (!secret || secret.appId !== binding.appId) throw new FeishuRequestError(409, FEISHU_LINK_TEXT.noCredentials);
     if (!FEISHU_APP_ID_RE.test(secret.appId)) throw new FeishuRequestError(409, FEISHU_LINK_TEXT.badAppId);
     if (binding.status === 'suspended') {
-      const platform = await this.platform();
-      // The group is read with this app's credentials although it may not be enabled here yet.
-      this.enabling.add(botId);
-      let chat: Awaited<ReturnType<typeof feishuChatRefusal>>;
-      try {
-        chat = await feishuChatRefusal(() => platform.chatInfo(binding.appId, binding.chatId));
-      } finally {
-        this.enabling.delete(botId);
-      }
-      if (chat.refusal) {
-        throw new FeishuRequestError(409, chat.refusal === 'external_group' ? FEISHU_REFUSAL_TEXT.external_group : FEISHU_LINK_TEXT.groupNotBack);
-      }
+      const refused = await this.groupRefusal(secret, binding.chatId);
+      const now = getFeishuBinding(this.deps.db, botId);
+      secret = readFeishuSecret(botId);
+      // `active` with the same epoch: another "enable" of the same binding was faster, which is just as good.
+      const same = now?.appId === binding.appId && now.epoch === binding.epoch && now.status !== 'waiting_group';
+      if (!this.mayWrite(botId, grant) || !same || secret?.appId !== binding.appId) throw new FeishuRequestError(409, FEISHU_LINK_TEXT.changed);
+      if (refused) throw refused;
     }
     if (!this.isHere(secret.enabledOn)) writeFeishuSecret(botId, { ...secret, enabledOn: this.here }, this.now());
     // Questions that were waiting when the group was lost stay dropped; new ones are answered again.
     if (binding.status === 'suspended') resumeFeishuBinding(this.deps.db, botId, this.now());
     await this.sync(botId);
+  }
+
+  /**
+   * Reads the group of an app that may not be enabled here yet. It goes through an adapter of its own that nobody
+   * else holds, so these credentials cannot be used for sending, and it loses them when the read is over.
+   */
+  private async groupRefusal(secret: FeishuSecret, chatId: string): Promise<FeishuRequestError | undefined> {
+    let reading = true;
+    const { appId, appSecret } = secret;
+    try {
+      const reader = await this.load((id) => (reading && id === appId ? { appId, appSecret } : undefined));
+      // `feishuChatRefusal` never rejects: a rejection is the time limit.
+      const chat = await within(feishuChatRefusal(() => reader.chatInfo(appId, chatId)), this.groupReadMs).catch(() => undefined);
+      if (!chat) return new FeishuRequestError(503, FEISHU_LINK_TEXT.groupTimeout);
+      if (!chat.refusal) return undefined;
+      return new FeishuRequestError(409, chat.refusal === 'external_group' ? FEISHU_REFUSAL_TEXT.external_group : FEISHU_LINK_TEXT.groupNotBack);
+    } finally {
+      reading = false;
+    }
   }
 
   /**

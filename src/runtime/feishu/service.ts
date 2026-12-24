@@ -44,6 +44,7 @@ import {
   confirmCandidate,
   FEISHU_GROUP_LOST_TEXT,
   judgeFeishuMessage,
+  sameFeishuBinding,
   recordCandidate,
   type FeishuBindResult,
   type FeishuCandidateView,
@@ -118,7 +119,7 @@ export function isFeishuRequestId(requestId: string): boolean {
 type Preset = 'bound' | 'empty' | 'unsupported';
 
 /** Rejects when `work` takes longer than `ms`; the work itself is not cancelled. */
-async function within<T>(work: Promise<T>, ms: number): Promise<T> {
+export async function within<T>(work: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -242,7 +243,10 @@ export class FeishuService {
     const body = msg.text && msg.attachments > 0 ? `${msg.text}\n（另附图片或文件 ${msg.attachments} 个，暂时看不到）` : msg.text;
     const first = { messageId: msg.messageId, senderOpenId: msg.senderOpenId, body, preset };
     if (verdict.kind === 'bind') {
-      const res = await bindAsOwner(this.deps.db, botId, msg, await memberName(), this.now, chatInfo, first);
+      const same = sameFeishuBinding(this.deps.db, botId);
+      const name = await memberName();
+      if (!same()) return 'lost';
+      const res = await bindAsOwner(this.deps.db, botId, msg, name, this.now, chatInfo, first);
       if (res.kind === 'bound') this.kick(botId);
       return res.kind === 'refused' ? res.refusal : res.kind;
     }

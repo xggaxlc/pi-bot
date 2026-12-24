@@ -15,13 +15,13 @@ import type { FeishuRegisterStart, FeishuRegisterStatus } from '../../contracts/
 import { getFeishuBinding } from '../../db/feishu.js';
 import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
-import { FEISHU_APP_ID_RE, FeishuRequestError, type FeishuLink } from './link.js';
+import { FEISHU_APP_ID_RE, FEISHU_LINK_TEXT, FeishuRequestError, type FeishuLink } from './link.js';
 import { FeishuRegisterError, type FeishuPlatform, type FeishuRegistration } from './platform.js';
 
 const log = createLogger('feishu-register');
 
 export const FEISHU_REGISTER_TEXT = {
-  unbinding: '正在解绑这个 Bot 的飞书应用，请稍后再试。',
+  unbinding: FEISHU_LINK_TEXT.unbinding,
   alreadyBound: '这个 Bot 已经接入飞书。要换一个应用，请先解绑。',
   tooMany: '同时进行的扫码太多了，请稍后再试。',
   noUrl: '没有拿到飞书的扫码链接，请检查网络后再试。',

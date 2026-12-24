@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import {
   activateFeishuBinding,
   describeFeishuCandidate,
+  getFeishuBinding,
   getFeishuCandidate,
   listFeishuCandidates,
   putFeishuCandidate,
@@ -80,6 +81,18 @@ export type FeishuBindResult =
   | { kind: 'lost' }
   | { kind: 'gone' };
 
+/**
+ * Taken before asking Feishu something and called afterwards, right before writing: whether the bot still has the
+ * very binding the question was about. It may have been unbound meanwhile, or unbound and scanned into a new app.
+ */
+export function sameFeishuBinding(db: DatabaseSync, botId: string): () => boolean {
+  const before = getFeishuBinding(db, botId);
+  return () => {
+    const now = getFeishuBinding(db, botId);
+    return before !== undefined && now?.appId === before.appId && now.epoch === before.epoch;
+  };
+}
+
 /** The expected owner mentioned the bot in a group while waiting. A refused group leaves the binding waiting. */
 export async function bindAsOwner(
   db: DatabaseSync,
@@ -90,7 +103,9 @@ export async function bindAsOwner(
   chatInfo: () => Promise<FeishuChatInfo>,
   first?: FeishuFirstMessage,
 ): Promise<FeishuBindResult> {
+  const same = sameFeishuBinding(db, botId);
   const chat = await feishuChatRefusal(chatInfo);
+  if (!same()) return { kind: 'lost' };
   if (chat.refusal) {
     setFeishuWaitingError(db, botId, FEISHU_REFUSAL_TEXT[chat.refusal], now());
     return { kind: 'refused', refusal: chat.refusal };
@@ -127,8 +142,9 @@ export async function recordCandidate(
   }, CANDIDATE_MAX);
   if (!listed) return 'duplicate';
   if (known) return 'recorded';
+  const same = sameFeishuBinding(db, botId);
   const [senderName, chat] = await Promise.all([memberName(), feishuChatRefusal(chatInfo)]);
-  describeFeishuCandidate(db, { botId, messageId: msg.messageId, senderName, chatName: chat.name, refusal: chat.refusal ?? '' });
+  if (same()) describeFeishuCandidate(db, { botId, messageId: msg.messageId, senderName, chatName: chat.name, refusal: chat.refusal ?? '' });
   return 'recorded';
 }
 
@@ -171,7 +187,9 @@ export async function confirmCandidate(
 ): Promise<FeishuBindResult> {
   const c = getFeishuCandidate(db, botId, messageId, now() - CANDIDATE_TTL_MS);
   if (!c) return { kind: 'gone' };
+  const same = sameFeishuBinding(db, botId);
   const chat = await feishuChatRefusal(() => chatInfo(c.chatId));
+  if (!same()) return { kind: 'gone' };
   if (chat.refusal) return { kind: 'refused', refusal: chat.refusal };
   return activateFeishuBinding(
     db,
