@@ -35,7 +35,8 @@ import type {
   FeishuPlatformDeps,
   FeishuRegistration,
 } from './platform.js';
-import { within, type FeishuService } from './service.js';
+import { within } from './retry.js';
+import type { FeishuService } from './service.js';
 
 const log = createLogger('feishu-link');
 

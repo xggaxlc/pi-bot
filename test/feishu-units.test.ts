@@ -4,11 +4,11 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   createFeishuSchema, feishuSourceId, getFeishuBinding, insertFeishuBinding, insertFeishuMessage, isFeishuSourceSubmitted,
-  activateFeishuBinding, clearFeishuTopicPending, pruneFeishu, releaseFeishuSource, settleFeishuSource, splitFeishuSourceId, startFeishuRebind, suspendFeishuBinding, updateFeishuMessage, getFeishuMessage,
+  activateFeishuBinding, clearFeishuTopicPending, pruneFeishu, releaseFeishuSource, setFeishuTopicError, settleFeishuSource, splitFeishuSourceId, startFeishuRebind, suspendFeishuBinding, updateFeishuMessage, getFeishuMessage,
 } from '../src/db/feishu.js';
 import { feishuDisplayName, feishuGroupPrompt, neutralizeFeishuBody, renderFeishuMessage } from '../src/domain/feishu-prompt.js';
 import {
-  CANDIDATE_MAX, CANDIDATE_TTL_MS, FEISHU_GROUP_LOST_TEXT, FEISHU_REFUSAL_TEXT, bindAsOwner, candidateViews, confirmCandidate, judgeFeishuMessage, recordCandidate,
+  CANDIDATE_MAX, CANDIDATE_TTL_MS, FEISHU_GROUP_LOST_TEXT, FEISHU_REFUSAL_TEXT, FEISHU_TOPIC_OVERDUE_TEXT, bindAsOwner, candidateViews, confirmCandidate, judgeFeishuMessage, recordCandidate,
 } from '../src/runtime/feishu/binding.js';
 import { fromNormalized, type NormalizedLike } from '../src/runtime/feishu/inbound.js';
 import { FEISHU_WORDS, feishuUuid, renderFeishuReply, splitFeishuMarkdown } from '../src/runtime/feishu/reply.js';
@@ -129,7 +129,7 @@ test('rebinding starts on the web: same owner is expected again, a new owner has
   assert.equal(suspendFeishuBinding(w2.db, BOT, 'oc_other', 'bot_removed', 0), false, 'another group never changes the binding');
   assert.equal(suspendFeishuBinding(w2.db, BOT, 'oc_a', FEISHU_GROUP_LOST_TEXT.bot_removed, 0), true);
   assert.equal(await mention(w2, msg({ senderOpenId: 'ou_owner' })), 'suspended');
-  for (const text of [...Object.values(FEISHU_GROUP_LOST_TEXT), ...Object.values(FEISHU_REFUSAL_TEXT)]) {
+  for (const text of [...Object.values(FEISHU_GROUP_LOST_TEXT), ...Object.values(FEISHU_REFUSAL_TEXT), FEISHU_TOPIC_OVERDUE_TEXT]) {
     assert.doesNotMatch(text, /[A-Za-z_]|\d/, 'plain Chinese for the user');
   }
   // A suspended binding is rebound to a new group without a new app.
@@ -198,10 +198,17 @@ test('a different owner marks the new topic in the same step; the same owner in 
   assert.equal(bind('ou_b'), true, 'a new owner');
   startFeishuRebind(w.db, BOT, false, 0);
   assert.equal(bind('ou_b'), true, 'still owed until it was opened');
-  clearFeishuTopicPending(w.db, BOT, w.binding().epoch - 1);
+  clearFeishuTopicPending(w.db, BOT, w.binding().epoch - 1, '');
   assert.equal(w.binding().topicPending, true, 'an earlier binding cannot clear it');
-  clearFeishuTopicPending(w.db, BOT, w.binding().epoch);
-  assert.equal(w.binding().topicPending, false);
+  setFeishuTopicError(w.db, BOT, '话题');
+  assert.equal(w.binding().lastError, '话题');
+  w.db.exec("UPDATE feishu_bindings SET last_error = '别的'");
+  setFeishuTopicError(w.db, BOT, '话题');
+  assert.equal(w.binding().lastError, '别的', 'never hides another problem');
+  clearFeishuTopicPending(w.db, BOT, w.binding().epoch, '话题');
+  assert.deepEqual([w.binding().topicPending, w.binding().lastError], [false, '别的'], 'nor clears it');
+  setFeishuTopicError(w.db, BOT, '话题');
+  assert.equal(w.binding().lastError, '别的');
   startFeishuRebind(w.db, BOT, false, 0);
   assert.equal(bind('ou_c'), true, 'picked on the web although the old owner was expected');
 });

@@ -44,6 +44,8 @@ export const FEISHU_GROUP_LOST_TEXT: Record<FeishuGroupLost, string> = {
   chat_disbanded: '绑定的群已解散。可以在这里换一个群。',
 };
 
+export const FEISHU_TOPIC_OVERDUE_TEXT = '新主人的话题还没开好，消息会先排着，正在重试。';
+
 /** Pure decision on ids delivered by Feishu. Step 1: once bound, only the owner gets through. */
 export function judgeFeishuMessage(b: FeishuBindingRecord, msg: FeishuInboundMessage): FeishuVerdict {
   if (!msg.messageId || !msg.chatId) return { kind: 'ignore', reason: 'no_id' };
