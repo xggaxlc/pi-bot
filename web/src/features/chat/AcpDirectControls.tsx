@@ -47,7 +47,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const initialModel = linkedAcpAgent?.initialModel?.trim() ?? '';
   const pinnedName = pinnedAcpModelName(activeBot);
   // 智能体的模型 id 会改指别的模型：先按选中时的名字对，和服务端执行用同一条规则。
-  const matched = pinnedName ? matchAcpModel(models, currentModel, pinnedName) : undefined;
+  const matched = matchAcpModel(models, currentModel, pinnedName);
   const unavailable = Boolean(pinnedName) && models.length > 0 && !matched?.exact;
   // 「账号默认模型」实际会落到 defaultModel、其次 initialModel（与 resolveAcpBotModelAndThinking 同源）；
   // 展开这一行的思考档位时不能用当前显式模型来算（#1005）。
@@ -64,9 +64,9 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const isInitialLoading = probing && !hasAnyOptions;
 
   const availableModels = useMemo(() => {
-    if (!currentModel || pinnedName || models.some((m) => m.id === currentModel)) return models;
+    if (!currentModel || pinnedName || matched || models.some((m) => m.id === currentModel)) return models;
     return [{ id: currentModel, name: currentModel }, ...models];
-  }, [models, currentModel, pinnedName]);
+  }, [models, currentModel, pinnedName, matched]);
 
   const thinkingLevelsFor = (
     modelId: string,

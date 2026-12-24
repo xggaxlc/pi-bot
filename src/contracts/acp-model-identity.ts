@@ -12,6 +12,31 @@ export interface AcpModelPin {
 
 type ModelChoice = { id: string; name?: string };
 
+const INFERRED_CLAUDE_MODEL_RE = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-(\d{8}))?$/;
+
+/**
+ * Derive a display name like `Opus 5.6` from an old canonical id (`claude-<series>-<major>[-<minor>][-<date>]`).
+ * Other shapes are never guessed.
+ */
+export function inferAcpModelName(id: string): string | undefined {
+  const match = INFERRED_CLAUDE_MODEL_RE.exec(id.trim());
+  if (!match) return undefined;
+  const [, series, major, minor] = match;
+  const family = series!.charAt(0).toUpperCase() + series!.slice(1);
+  return minor ? `${family} ${major}.${minor}` : `${family} ${major}`;
+}
+
+/** Id is absent from the list: infer a name and accept only a single same-named list entry. */
+function findInferredModel(
+  models: readonly ModelChoice[],
+  id: string,
+): { id: string; name: string } | undefined {
+  const inferred = inferAcpModelName(id);
+  if (!inferred) return undefined;
+  const matches = models.filter((model) => model.name && sameAcpModelName(model.name, inferred));
+  return matches.length === 1 ? { id: matches[0]!.id, name: inferred } : undefined;
+}
+
 const normalizeName = (name: string): string => name.trim().replace(/\s+/g, ' ').toLowerCase();
 
 export const sameAcpModelName = (a: string, b: string): boolean => normalizeName(a) === normalizeName(b);
@@ -32,8 +57,10 @@ export function buildAcpModelPin(
   modelId: string | undefined,
   models: readonly ModelChoice[] | undefined,
 ): AcpModelPin | undefined {
-  const name = modelId ? models?.find((model) => model.id === modelId)?.name?.trim() : undefined;
-  return agentId && modelId && name ? { agentId, id: modelId, name } : undefined;
+  if (!agentId || !modelId || !models) return undefined;
+  const byId = models.find((model) => model.id === modelId);
+  const name = byId ? byId.name?.trim() : findInferredModel(models, modelId)?.name;
+  return name ? { agentId, id: modelId, name } : undefined;
 }
 
 /**
@@ -46,7 +73,11 @@ export function matchAcpModel(
   name: string | undefined,
 ): { id: string; exact: boolean } | undefined {
   const byId = models.find((model) => model.id === id);
-  if (!name) return byId && { id, exact: true };
+  if (!name) {
+    if (byId) return { id, exact: true };
+    const inferred = findInferredModel(models, id);
+    return inferred ? { id: inferred.id, exact: true } : undefined;
+  }
   if (byId?.name && sameAcpModelName(byId.name, name)) return { id, exact: true };
   const byName = models.find((model) => model.name && sameAcpModelName(model.name, name));
   if (byName) return { id: byName.id, exact: true };
