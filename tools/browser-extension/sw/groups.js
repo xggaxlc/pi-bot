@@ -40,7 +40,10 @@ async function setWorkTabRecord(scope, tabId, groupId, rawLabel) {
       const map = await readWorkTabsMap();
       map[scope] = { tabId, groupId };
       if (rawLabel != null) map[scope].label = L.sanitizeGroupLabel(rawLabel);
-      await chrome.storage.session.set({ [SESSION_WORK_TABS_KEY]: map, [SESSION_GROUP_KEY]: groupId });
+      const patch = { [SESSION_WORK_TABS_KEY]: map };
+      // 分组降级时 groupId 为 null：别把其他分组对话依赖的 legacy groupId 覆写成 null。
+      if (typeof groupId === 'number') patch[SESSION_GROUP_KEY] = groupId;
+      await chrome.storage.session.set(patch);
     });
   } catch {
     // ignore：session 不可用时后续命令会报无工作页，navigate 仍可重建
@@ -145,6 +148,18 @@ async function scopeKeyOwningGroup(groupId) {
   return null;
 }
 
+// 兜底归属（无分组降级）：窗口不支持标签分组时 groupId 为 null（tab.groupId === -1），
+// 仅按 groupId 判归属会让别的对话把该页误判成「用户自己的页」并抢走。
+// 这里回查 workTabs 的 scope→tabId 记录，保证降级后不同对话仍不共享/互抢工作页。
+async function scopeKeyOwningTabId(tabId) {
+  if (typeof tabId !== 'number') return null;
+  const workTabs = await readWorkTabsMap();
+  for (const [key, rec] of Object.entries(workTabs)) {
+    if (rec && rec.tabId === tabId) return key;
+  }
+  return null;
+}
+
 // 快照里列出的标签页：只列本对话作用域组内的页（别的对话的组一律不列，快照不暴露别人的页）。
 async function listScopeTabs(scope, fallbackTab) {
   const groupId = await getScopeGroupId(scope);
@@ -197,13 +212,25 @@ async function ensureTabInWorkGroup(tab, scope, rawLabel) {
     }
   }
   if (!placed) {
-    groupId = await chrome.tabs.group({ createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
+    try {
+      groupId = await chrome.tabs.group({ createProperties: { windowId: tab.windowId }, tabIds: [tab.id] });
+      placed = true;
+    } catch (e) {
+      // 无痕窗口 / 特殊窗口类型等 Chrome 不支持标签分组：降级为不分组但照常绑定 scope→tabId。
+      groupId = null;
+      console.warn(
+        '[pi-bot] tab grouping unavailable, falling back to ungrouped binding:',
+        e && e.message ? String(e.message) : String(e),
+      );
+    }
   }
   await setScopeGroup(scopeKey, groupId);
-  try {
-    await chrome.tabGroups.update(groupId, { title, color: L.groupColorForLabel(title), collapsed: false });
-  } catch {
-    // ignore
+  if (groupId != null) {
+    try {
+      await chrome.tabGroups.update(groupId, { title, color: L.groupColorForLabel(title), collapsed: false });
+    } catch {
+      // ignore
+    }
   }
   return groupId;
 }
@@ -226,8 +253,9 @@ async function resolveTargetTab(params) {
   if (explicitTab) {
     tab = await chrome.tabs.get(params.tabId);
     if (workTab && tab.id === workTab.id) return tab;
-    // 归属只按作用域记录算：别的对话记着的组分绝不能当成「本对话的页」。
+    // 归属只按作用域记录算：先查 groupId，再查无分组降级下的 scope→tabId 记录。
     tabGroupOwner = await scopeKeyOwningGroup(tab.groupId);
+    if (tabGroupOwner == null) tabGroupOwner = await scopeKeyOwningTabId(tab.id);
   }
   const inScopeGroup = !!(tab && scopeGroupId != null && tab.groupId === scopeGroupId);
   const inOtherScopeGroup = !!(tab && tabGroupOwner != null && tabGroupOwner !== scope);
@@ -251,7 +279,8 @@ async function resolveTargetTab(params) {
     // 本对话还没有工作页且没点名 tabId：接管当前活动页，但绝不抢别的对话已经在用的工作页。
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!active) throw extError('no_active_tab', '找不到当前活动标签页，无法自动接管。');
-    const owner = await scopeKeyOwningGroup(active.groupId);
+    let owner = await scopeKeyOwningGroup(active.groupId);
+    if (owner == null) owner = await scopeKeyOwningTabId(active.id);
     if (owner != null && owner !== scope) {
       throw extError(
         'tab_not_in_scope',

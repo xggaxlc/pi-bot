@@ -419,16 +419,23 @@ function pibextFocusPage(locator) {
   if (!el) return { found: false };
   const type = el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
   const isPassword = el.tagName === 'INPUT' && type === 'password';
+  let selectionSupported = true;
   if (!isPassword) {
     el.focus();
-    try {
-      if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      try {
         el.setSelectionRange(0, String(el.value || '').length);
-      } else if (el.isContentEditable) {
-        document.execCommand('selectAll', false, null);
+      } catch {
+        // number/email/date 等输入类型不支持 setSelectionRange（抛 InvalidStateError），
+        // 标记出来让 cmdFill 改走直接赋值替换，避免 insertText 插在光标处变成追加。
+        selectionSupported = false;
       }
-    } catch {
-      // 有的元素不支持选区，聚焦成功就算填入前置完成
+    } else if (el.isContentEditable) {
+      try {
+        document.execCommand('selectAll', false, null);
+      } catch {
+        // contenteditable 没有 .value，保持原有 insertText 路径。
+      }
     }
   }
   const formField =
@@ -444,7 +451,15 @@ function pibextFocusPage(locator) {
     type === 'image' ||
     type === 'range';
   const isValueSettable = !isPassword && formField && !badType && el.disabled !== true && el.readOnly !== true;
-  return { found: true, tag: el.tagName.toLowerCase(), type, isPassword, isValueSettable, fieldMeta: fieldMetaOf(el) };
+  return {
+    found: true,
+    tag: el.tagName.toLowerCase(),
+    type,
+    isPassword,
+    isValueSettable,
+    selectionSupported,
+    fieldMeta: fieldMetaOf(el),
+  };
 }
 
 function pibextReadPage(arg) {
@@ -1093,4 +1108,457 @@ function pibextEmulateProbePage() {
 
 // oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
 // 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
-void [pibextLocatePage, pibextScrollIntoViewPage, pibextSetValuePage, pibextFocusPage, pibextReadPage, pibextScrollPage, pibextSummaryPage, pibextSelectInfoPage, pibextApplySelectPage, pibextDropdownOptionsPage, pibextTriggerValuePage, pibextNavProbePage, pibextWaitLoadPage, pibextWaitNetIdlePage, pibextWaitDomSettledPage, pibextWaitElementPage, pibextEmulateProbePage];
+// 可见文本兜底扫描（browser_find 在常规可交互元素零命中且仅按 text 查找时才跑）：
+// 找最深层的可见匹配节点，往上找最近的可点击祖先（cursor:pointer / role / onclick，限制祖先文本长度防大容器误命中）；
+// 找不到则退回命中节点自身。返回与 collector 同构的 spec，带 via:'text-fallback'。
+function pibextFindTextFallbackPage(opts) {
+  function norm(v) {
+    return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+  function segments(el) {
+    const segs = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 32) {
+      const tag = String(cur.tagName || '').toLowerCase();
+      let nth = 1;
+      if (cur.parentElement && cur.parentElement.children) {
+        const sibs = Array.prototype.filter.call(cur.parentElement.children, (n) => n.tagName === cur.tagName);
+        nth = sibs.indexOf(cur) + 1;
+      }
+      segs.unshift({ tag, id: cur.id || '', nth });
+      if (cur.id) break;
+      if (tag === 'body') break;
+      cur = cur.parentElement;
+      depth += 1;
+    }
+    return segs;
+  }
+  function segsToCss(segs) {
+    const parts = [];
+    for (let i = 0; i < (segs || []).length; i += 1) {
+      const seg = segs[i];
+      const tag = String(seg.tag || '').toLowerCase();
+      if (!tag) continue;
+      if (seg.id) parts.push(tag + '#' + String(seg.id).replace(/[^a-zA-Z0-9_-]/g, (c) => '\\' + c));
+      else if (typeof seg.nth === 'number' && seg.nth > 1) parts.push(tag + ':nth-of-type(' + seg.nth + ')');
+      else parts.push(tag);
+    }
+    return parts.join(' > ');
+  }
+  function resolvePierced(cssPath) {
+    const parts = String(cssPath || '').split(' >>> ');
+    let root = document;
+    let el = null;
+    for (let i = 0; i < parts.length; i += 1) {
+      el = root.querySelector(parts[i]);
+      if (!el) return null;
+      if (i < parts.length - 1) {
+        root = el.shadowRoot;
+        if (!root) return null;
+      }
+    }
+    return el;
+  }
+  function isInsideScope(el, scopeEl) {
+    if (!scopeEl) return true;
+    let cur = el;
+    for (let depth = 0; cur && depth < 64; depth += 1) {
+      if (cur === scopeEl) return true;
+      const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = cur.parentElement || (root && root.host) || null;
+    }
+    return false;
+  }
+  function safeStyle(el) {
+    try {
+      return typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+    } catch {
+      return null;
+    }
+  }
+  function isHidden(el) {
+    let rect = null;
+    try {
+      rect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    } catch {
+      rect = null;
+    }
+    const cs = safeStyle(el);
+    return (
+      !rect ||
+      (rect.width === 0 && rect.height === 0) ||
+      (!!cs &&
+        (cs.display === 'none' ||
+          cs.visibility === 'hidden' ||
+          cs.visibility === 'collapse' ||
+          Number(cs.opacity) === 0))
+    );
+  }
+  function rawTextOf(el) {
+    const tag = String(el.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return '';
+    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+  function windowAround(raw, needle) {
+    if (raw.length <= 200) return raw;
+    const idx = raw.toLowerCase().indexOf(needle);
+    if (idx < 0 || idx + needle.length <= 200) return raw.slice(0, 200);
+    const start = Math.max(0, Math.min(raw.length - 200, idx - Math.floor((200 - needle.length) / 2)));
+    return raw.slice(start, start + 200);
+  }
+  function nearestRowText(el, ownText) {
+    const own = String(ownText || '').replace(/\s+/g, ' ').trim();
+    let node = el.parentElement;
+    for (let depth = 0; node && depth < 8; depth += 1) {
+      const text = rawTextOf(node);
+      if (text && text !== own) return text.slice(0, 200);
+      node = node.parentElement;
+    }
+    return '';
+  }
+  function clickReason(el) {
+    const cs = safeStyle(el);
+    if (cs && cs.cursor === 'pointer') return 'cursor:pointer';
+    if (el.getAttribute && el.getAttribute('role')) return 'role';
+    if (
+      (el.hasAttribute && el.hasAttribute('onclick')) ||
+      (el.getAttribute && el.getAttribute('onclick')) ||
+      typeof el.onclick === 'function'
+    ) {
+      return 'onclick';
+    }
+    return '';
+  }
+
+  const needle = norm(opts && opts.text);
+  const scopeRequested = !!(opts && typeof opts.scopeCssPath === 'string' && opts.scopeCssPath);
+  const scopeEl = scopeRequested ? resolvePierced(opts.scopeCssPath) : null;
+  if (scopeRequested && !scopeEl) {
+    return { elements: [], totalElements: 0, truncated: false, scopeFound: false };
+  }
+  if (!needle) return { elements: [], totalElements: 0, truncated: false, scopeFound: true };
+
+  const maxElements = opts && typeof opts.maxElements === 'number' && opts.maxElements > 0 ? Math.min(50, Math.floor(opts.maxElements)) : 50;
+  const SOFT_MS = 1500;
+  const startedAt = Date.now();
+  const SKIP_TAGS = { script: 1, style: 1, noscript: 1, template: 1, head: 1, meta: 1, link: 1, title: 1 };
+  const all = [];
+  function walk(root, prefix) {
+    const nodes = root.querySelectorAll('*');
+    for (let i = 0; i < nodes.length; i += 1) {
+      const el = nodes[i];
+      all.push({ el, prefix });
+      if (el.shadowRoot) walk(el.shadowRoot, prefix.concat([segsToCss(segments(el))]));
+    }
+  }
+  walk(document, []);
+
+  const maxAncestorText = Math.max(120, needle.length * 6);
+  const seenTargets = new Set();
+  const candidates = [];
+  let budgetHit = false;
+  for (let i = 0; i < all.length; i += 1) {
+    if ((i & 31) === 0 && Date.now() - startedAt >= SOFT_MS) {
+      budgetHit = true;
+      break;
+    }
+    const entry = all[i];
+    const el = entry.el;
+    if (!el || el.nodeType !== 1) continue;
+    const tag = String(el.tagName || '').toLowerCase();
+    if (SKIP_TAGS[tag] || tag === 'html' || tag === 'body') continue;
+    if (scopeEl && !isInsideScope(el, scopeEl)) continue;
+    const raw = rawTextOf(el);
+    const normalized = norm(raw);
+    if (!normalized || !normalized.includes(needle)) continue;
+    if (isHidden(el)) continue;
+    // 只取最深层的可见匹配节点：若某个可见子节点也含 needle，跳过外层，避免把整块布局祖先当命中。
+    let hasMatchingChild = false;
+    const kids = el.children || [];
+    for (let k = 0; k < kids.length; k += 1) {
+      const child = kids[k];
+      if (!child || child.nodeType !== 1) continue;
+      const cTag = String(child.tagName || '').toLowerCase();
+      if (SKIP_TAGS[cTag]) continue;
+      const cNorm = norm(rawTextOf(child));
+      if (!cNorm || !cNorm.includes(needle)) continue;
+      if (!isHidden(child)) {
+        hasMatchingChild = true;
+        break;
+      }
+    }
+    if (hasMatchingChild) continue;
+
+    // 从最深命中往上找最近的可点击祖先（限制深度 6、跳过 body/html、限制祖先文本长度防大容器误命中）。
+    let target = el;
+    let hitReason = 'self';
+    let cur = el;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 6; depth += 1) {
+      const curTag = String(cur.tagName || '').toLowerCase();
+      if (curTag === 'html' || curTag === 'body') break;
+      if (scopeEl && cur !== scopeEl && !isInsideScope(cur, scopeEl)) break;
+      if (depth > 0) {
+        const curNorm = norm(rawTextOf(cur));
+        if (curNorm.length > maxAncestorText) break;
+      }
+      const reason = clickReason(cur);
+      if (reason) {
+        target = cur;
+        hitReason = reason;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    if (seenTargets.has(target)) continue;
+    seenTargets.add(target);
+
+    const targetRaw = rawTextOf(target);
+    const targetNorm = norm(targetRaw);
+    const targetTag = String(target.tagName || '').toLowerCase();
+    const targetRect = typeof target.getBoundingClientRect === 'function' ? target.getBoundingClientRect() : null;
+    const inViewport = !!(
+      targetRect &&
+      targetRect.bottom > 0 &&
+      targetRect.right > 0 &&
+      targetRect.top < window.innerHeight &&
+      targetRect.left < window.innerWidth
+    );
+    const elSegs = segments(target);
+    const exactRank = targetNorm === needle || normalized === needle ? 0 : 1;
+    const clickableRank = hitReason === 'self' ? 1 : 0;
+    candidates.push({
+      sortKey: [exactRank, clickableRank, targetNorm.length, i],
+      spec: {
+        tag: targetTag,
+        type: '',
+        role: (target.getAttribute && target.getAttribute('role')) || '',
+        ariaLabel: (target.getAttribute && target.getAttribute('aria-label')) || '',
+        labelText: '',
+        text: windowAround(targetRaw, needle),
+        rowText: nearestRowText(target, targetRaw),
+        placeholder: (target.getAttribute && target.getAttribute('placeholder')) || '',
+        nameAttr: (target.getAttribute && target.getAttribute('name')) || '',
+        domId: target.id || '',
+        autocomplete: '',
+        testId: (target.getAttribute && (target.getAttribute('data-testid') || target.getAttribute('data-test-id'))) || '',
+        value: '',
+        disabled: target.disabled === true || (target.getAttribute && target.getAttribute('aria-disabled') === 'true'),
+        readOnly: target.readOnly === true,
+        contentEditable: target.isContentEditable === true,
+        accept: '',
+        fileHidden: false,
+        inViewport,
+        inScope: true,
+        segments: elSegs,
+        locatorPath: entry.prefix.concat([segsToCss(elSegs)]).join(' >>> '),
+        via: 'text-fallback',
+        fallbackMatch: hitReason,
+      },
+    });
+  }
+
+  candidates.sort((a, b) => {
+    for (let i = 0; i < 4; i += 1) {
+      if (a.sortKey[i] !== b.sortKey[i]) return a.sortKey[i] - b.sortKey[i];
+    }
+    return 0;
+  });
+  const total = candidates.length;
+  const out = candidates.slice(0, maxElements).map((c) => c.spec);
+  return { elements: out, totalElements: total, truncated: budgetHit || total > out.length, scopeFound: true };
+}
+
+// 坐标点击探测（browser_click 传 x/y 时用）：校验坐标在视口内，识别文件选择口与明显的遮罩层遮挡。
+function pibextProbePointPage(arg) {
+  function deepElementFromPoint(px, py) {
+    let root = document;
+    let hit = null;
+    for (let d = 0; d < 8 && root && typeof root.elementFromPoint === 'function'; d += 1) {
+      const cand = root.elementFromPoint(px, py);
+      if (!cand || cand === hit) break;
+      hit = cand;
+      if (!cand.shadowRoot) break;
+      root = cand.shadowRoot;
+    }
+    return hit;
+  }
+  function describeNode(node) {
+    if (!node || node.nodeType !== 1) return '';
+    const tag = String(node.tagName || '').toLowerCase();
+    const id = node.id ? '#' + String(node.id).slice(0, 40) : '';
+    let cls = '';
+    const raw = node.getAttribute ? String(node.getAttribute('class') || '') : '';
+    if (raw) cls = '.' + raw.trim().split(/\s+/).slice(0, 2).join('.');
+    const label =
+      (node.getAttribute && (node.getAttribute('aria-label') || node.getAttribute('title'))) ||
+      (node.innerText || node.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    return '<' + tag + id + cls + '>' + (label ? '「' + label + '」' : '');
+  }
+  function detectFileTrigger(node) {
+    let cur = node;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth < 16) {
+      const t = String(cur.tagName || '').toLowerCase();
+      if (t === 'input' && String(cur.getAttribute('type') || 'text').toLowerCase() === 'file') {
+        return {
+          blocked: true,
+          trigger: cur === node ? 'file_input' : 'file_input_descendant',
+          accept: cur.getAttribute('accept') || '',
+          inputId: cur.id || '',
+          disabled: cur.disabled === true,
+        };
+      }
+      if (
+        t === 'button' ||
+        t === 'select' ||
+        t === 'textarea' ||
+        t === 'summary' ||
+        (t === 'a' && cur.hasAttribute && cur.hasAttribute('href')) ||
+        (t === 'input' && String(cur.getAttribute('type') || 'text').toLowerCase() !== 'file')
+      ) {
+        break;
+      }
+      if (t === 'label') {
+        let ctrl = null;
+        try {
+          ctrl = cur.control || null;
+        } catch {
+          ctrl = null;
+        }
+        if (!ctrl && cur.htmlFor) {
+          try {
+            const root = typeof cur.getRootNode === 'function' ? cur.getRootNode() : document;
+            if (root && typeof root.getElementById === 'function') ctrl = root.getElementById(cur.htmlFor);
+          } catch {
+            ctrl = null;
+          }
+        }
+        if (!ctrl && cur.getAttribute && !cur.getAttribute('for')) {
+          try {
+            ctrl = cur.querySelector('input[type="file"]');
+          } catch {
+            ctrl = null;
+          }
+        }
+        if (ctrl && ctrl.nodeType === 1 && String(ctrl.tagName || '').toLowerCase() === 'input') {
+          const ct = String(ctrl.getAttribute('type') || 'text').toLowerCase();
+          if (ct === 'file') {
+            return {
+              blocked: true,
+              trigger: 'label_for_file',
+              accept: ctrl.getAttribute('accept') || '',
+              inputId: ctrl.id || '',
+              disabled: ctrl.disabled === true,
+            };
+          }
+        }
+      }
+      const root = !cur.parentElement && typeof cur.getRootNode === 'function' ? cur.getRootNode() : null;
+      cur = cur.parentElement || (root && root.host) || null;
+      depth += 1;
+    }
+    return null;
+  }
+  function safeStyle(node) {
+    try {
+      return typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
+    } catch {
+      return null;
+    }
+  }
+  function looksLikeOverlayBlocker(hit, px, py, vw, vh) {
+    if (!hit || hit.nodeType !== 1) return false;
+    const tag = String(hit.tagName || '').toLowerCase();
+    if (
+      tag === 'html' ||
+      tag === 'body' ||
+      tag === 'button' ||
+      tag === 'a' ||
+      tag === 'input' ||
+      tag === 'select' ||
+      tag === 'textarea' ||
+      tag === 'label' ||
+      tag === 'summary' ||
+      tag === 'canvas' ||
+      tag === 'video' ||
+      tag === 'svg'
+    ) {
+      return false;
+    }
+    const role = String((hit.getAttribute && hit.getAttribute('role')) || '').toLowerCase();
+    if (
+      role === 'button' ||
+      role === 'link' ||
+      role === 'textbox' ||
+      role === 'combobox' ||
+      role === 'checkbox' ||
+      role === 'radio' ||
+      role === 'tab' ||
+      role === 'menuitem'
+    ) {
+      return false;
+    }
+    const ownText = String(hit.innerText || hit.textContent || '').replace(/\s+/g, ' ').trim();
+    const idAndClass = (hit.id || '') + ' ' + ((hit.getAttribute && hit.getAttribute('class')) || '');
+    const namedOverlay = /(?:^|[\s_-])(overlay|backdrop|mask|dimmer|curtain|modal-wrap|dialog-mask|blocker)(?:$|[\s_-])/i.test(idAndClass);
+    const cs = safeStyle(hit);
+    const pos = cs ? String(cs.position || '') : '';
+    const isFixedOrAbs = pos === 'fixed' || pos === 'absolute';
+    const r = typeof hit.getBoundingClientRect === 'function' ? hit.getBoundingClientRect() : null;
+    const coversMost = !!(r && vw > 0 && vh > 0 && r.width >= vw * 0.7 && r.height >= vh * 0.7);
+    let hasUnrelatedBehind = false;
+    if (typeof document.elementsFromPoint === 'function') {
+      try {
+        const stack = document.elementsFromPoint(px, py) || [];
+        for (let i = 0; i < stack.length; i += 1) {
+          const under = stack[i];
+          if (!under || under === hit || under.nodeType !== 1) continue;
+          const uTag = String(under.tagName || '').toLowerCase();
+          if (uTag === 'html' || uTag === 'body') continue;
+          const contains =
+            (typeof hit.contains === 'function' && hit.contains(under)) ||
+            (typeof under.contains === 'function' && under.contains(hit));
+          if (!contains) {
+            hasUnrelatedBehind = true;
+            break;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (namedOverlay && !ownText && (isFixedOrAbs || hasUnrelatedBehind)) return true;
+    if (namedOverlay && hasUnrelatedBehind && coversMost) return true;
+    if (isFixedOrAbs && coversMost && !ownText && hasUnrelatedBehind) return true;
+    return false;
+  }
+
+  const x = arg && typeof arg.x === 'number' ? arg.x : NaN;
+  const y = arg && typeof arg.y === 'number' ? arg.y : NaN;
+  const vw = Number(window.innerWidth) || 0;
+  const vh = Number(window.innerHeight) || 0;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || (vw > 0 && x >= vw) || (vh > 0 && y >= vh)) {
+    return { ok: false, outOfViewport: true, viewport: { width: vw, height: vh } };
+  }
+  let hit = null;
+  try {
+    hit = deepElementFromPoint(x, y);
+  } catch {
+    hit = null;
+  }
+  const covered = looksLikeOverlayBlocker(hit, x, y, vw, vh);
+  return {
+    ok: true,
+    outOfViewport: false,
+    x,
+    y,
+    viewport: { width: vw, height: vh },
+    hit: hit ? describeNode(hit) : '',
+    covered,
+    coveredBy: covered ? describeNode(hit) : '',
+    fileChooserTrigger: hit ? detectFileTrigger(hit) : null,
+  };
+}
+
+void [pibextLocatePage, pibextScrollIntoViewPage, pibextSetValuePage, pibextFocusPage, pibextReadPage, pibextScrollPage, pibextSummaryPage, pibextSelectInfoPage, pibextApplySelectPage, pibextDropdownOptionsPage, pibextTriggerValuePage, pibextNavProbePage, pibextWaitLoadPage, pibextWaitNetIdlePage, pibextWaitDomSettledPage, pibextWaitElementPage, pibextEmulateProbePage, pibextFindTextFallbackPage, pibextProbePointPage];

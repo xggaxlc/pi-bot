@@ -255,14 +255,36 @@ export function createBrowserExtPlugin(
     deferred: true,
     description: renderPrompt('tools/browser_click'),
     parameters: obj({
-      uid: str({ description: '快照返回的元素 uid（仅当次快照内有效）。' }),
+      uid: opt(str({ description: '快照或 browser_find 返回的元素 uid（仅当次快照内有效）；与 x/y 二选一。' })),
+      x: opt(num({ description: '可选。视口 X 坐标（CSS 像素），需与 y 同传、用于兜底点击无 uid 的位置。' })),
+      y: opt(num({ description: '可选。视口 Y 坐标（CSS 像素），需与 x 同传、用于兜底点击无 uid 的位置。' })),
       tabId: tabIdParam,
       assetId: assetIdParam,
     }),
     execute: async (rawArgs, api) => {
-      const args = (rawArgs ?? {}) as { uid?: string; tabId?: number; assetId?: string };
-      if (!args.uid) return errorResult('browser_click 缺少 uid：先取快照拿到元素 uid 再点。');
-      const res = await callBrowser(services, api, 'click', { uid: args.uid, tabId: args.tabId, assetId: args.assetId });
+      const args = (rawArgs ?? {}) as { uid?: string; x?: number; y?: number; tabId?: number; assetId?: string };
+      const uid = typeof args.uid === 'string' ? args.uid.trim() : '';
+      const hasX = args.x !== undefined && args.x !== null;
+      const hasY = args.y !== undefined && args.y !== null;
+      const hasCoords = hasX || hasY;
+      if (uid && hasCoords) {
+        return errorResult('browser_click 的 uid 和 x/y 只能二选一：有 uid 就只传 uid，按坐标点就只传 x 和 y。');
+      }
+      if (
+        hasCoords &&
+        !(hasX && hasY && typeof args.x === 'number' && Number.isFinite(args.x) && typeof args.y === 'number' && Number.isFinite(args.y))
+      ) {
+        return errorResult('browser_click 按坐标点击需要同时提供有限数字 x 和 y（视口 CSS 像素）。');
+      }
+      if (!uid && !hasCoords) {
+        return errorResult('browser_click 缺少 uid：先取快照拿到元素 uid 再点（也可传视口坐标 x 和 y）。');
+      }
+      const clickCoords = !uid && hasCoords ? { x: args.x as number, y: args.y as number } : null;
+      const targetLabel = uid || `坐标 (${clickCoords!.x}, ${clickCoords!.y})`;
+      const payload = uid
+        ? { uid, tabId: args.tabId, assetId: args.assetId }
+        : { x: clickCoords!.x, y: clickCoords!.y, tabId: args.tabId, assetId: args.assetId };
+      const res = await callBrowser(services, api, 'click', payload);
       if (!res.ok) return errorResult(res.message);
       if (res.result.blocked === true && asString(res.result.blockedReason) === 'file_chooser') {
         const msg =
@@ -282,11 +304,11 @@ export function createBrowserExtPlugin(
           output: [
             {
               type: 'text' as const,
-              text: `未触发点击 ${args.uid}：${msg}${meta ? `（${meta}）` : ''}`,
+              text: `未触发点击 ${targetLabel}：${msg}${meta ? `（${meta}）` : ''}`,
             },
           ],
           details: {
-            uid: args.uid,
+            ...(uid ? { uid } : { x: clickCoords!.x, y: clickCoords!.y }),
             clicked: false,
             blocked: true,
             blockedReason: 'file_chooser',
@@ -297,7 +319,7 @@ export function createBrowserExtPlugin(
           },
         };
       }
-      return formatChangeSummary(`已点击 ${args.uid}`, res.result);
+      return formatChangeSummary(uid ? `已点击 ${uid}` : `已点击${targetLabel}`, res.result);
     },
   });
 

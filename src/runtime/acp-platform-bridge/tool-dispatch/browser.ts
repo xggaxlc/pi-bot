@@ -225,8 +225,31 @@ async function validateBeforeApproval(
     }
   }
   if (toolName === 'browser_click') {
-    if (typeof args.uid !== 'string' || !args.uid.trim()) {
-      return { error: { text: 'browser_click 缺少 uid：先取快照拿到元素 uid 再点。', isError: true } };
+    const uid = typeof args.uid === 'string' ? args.uid.trim() : '';
+    const hasX = args.x !== undefined && args.x !== null;
+    const hasY = args.y !== undefined && args.y !== null;
+    const hasCoords = hasX || hasY;
+    if (uid && hasCoords) {
+      return {
+        error: {
+          text: 'browser_click 的 uid 和 x/y 只能二选一：有 uid 就只传 uid，按坐标点就只传 x 和 y。',
+          isError: true,
+        },
+      };
+    }
+    if (
+      hasCoords &&
+      !(hasX && hasY && typeof args.x === 'number' && Number.isFinite(args.x) && typeof args.y === 'number' && Number.isFinite(args.y))
+    ) {
+      return {
+        error: {
+          text: 'browser_click 按坐标点击需要同时提供有限数字 x 和 y（视口 CSS 像素）。',
+          isError: true,
+        },
+      };
+    }
+    if (!uid && !hasCoords) {
+      return { error: { text: 'browser_click 缺少 uid：先取快照拿到元素 uid 再点（也可传视口坐标 x 和 y）。', isError: true } };
     }
   }
   if (toolName === 'browser_fill') {

@@ -1204,6 +1204,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
   const codes = [...new Set([...swAll.matchAll(/extError\(\s*'([a-z_]+)'/g)].map((m) => m[1]))].sort();
   assert.deepEqual(codes, [
     'bad_condition',
+    'bad_coords',
     'bad_emulate',
     'bad_eval',
     'bad_file_data',
@@ -1241,6 +1242,7 @@ test('constants alignment r9: storage keys + snapshot markers single-sourced, SW
     'option_disabled',
     'option_not_found',
     'option_out_of_range',
+    'out_of_viewport',
     'queued_timeout',
     'screenshot_failed',
     'script_failed',
