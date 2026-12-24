@@ -235,7 +235,7 @@ test('runWorkerTurn: bot 副本上的 acpAgentId 决定本轮外部智能体（s
   runner.dispose();
 });
 
-test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkingLevel', async () => {
+test('runWorkerTurn: Swarm ACP 成员同引擎继承 owner Bot 的 acpModel/acpThinkingLevel，跨引擎清空', async () => {
   const ownerBot = {
     id: 'bot-a',
     name: 'A',
@@ -308,6 +308,39 @@ test('runWorkerTurn: Swarm ACP 成员不继承 owner Bot 的 acpModel/acpThinkin
   );
   assert.equal(coord.status, 'completed');
   assert.deepEqual(seen[5], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
+  // 跨引擎切换后残留的旧 threadDoc.thinkingLevel 不得串台（仅 provider 缺省或等于 acp:<agentId> 时生效）。
+  const crossStaleRunner = makeRunner(runPrompt, ownerBot, {
+    taskId: 'sw:sw_1:cross-stale',
+    model: { provider: 'acp:other-agent', modelId: 'other-model' },
+    thinkingLevel: 'xhigh',
+  });
+  const crossStale = await crossStaleRunner.runWorkerTurn(
+    workerInput(fakeConversation().conversation, 'c-acp-cross-stale', { bot: ownerBot, sessionKind: 'swarm' }),
+  );
+  assert.equal(crossStale.status, 'completed');
+  assert.deepEqual(seen[6], { agentId: 'agent-owner', model: 'owner-model', thinkingLevel: 'high' });
+
+  const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
+  assert.deepEqual(
+    resolveTurnAcpModelAndThinking({
+      sessionKind: 'swarm',
+      agentId: 'agent-owner',
+      bot: { acpModel: 'owner-model', acpThinkingLevel: 'high' },
+      threadDoc: { model: { provider: 'acp:other-agent', modelId: 'other-model' }, thinkingLevel: 'xhigh' },
+    }),
+    { acpModel: 'owner-model', acpThinkingLevel: 'high', noThinkingSupported: false },
+  );
+  assert.deepEqual(
+    resolveTurnAcpModelAndThinking({
+      sessionKind: 'swarm',
+      agentId: 'agent-owner',
+      bot: { acpModel: 'owner-model', acpThinkingLevel: 'high' },
+      threadDoc: { thinkingLevel: 'low' },
+    }),
+    { acpModel: 'owner-model', acpThinkingLevel: 'low', noThinkingSupported: false },
+  );
+
+  crossStaleRunner.dispose();
   coordRunner.dispose();
   swarmRunner.dispose();
   dmRunner.dispose();

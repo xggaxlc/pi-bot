@@ -380,3 +380,278 @@ test('undo 集成：同内容主题文件互不误拦，且 add X -> remove X ->
   assert.equal(platform.memory.undo(e1.id, actor, { scope: 'bot', owner: guardBot.id }).ok, true);
   assert.doesNotMatch(platform.memory.read('bot', guardBot).text, /往返条目 X/);
 });
+
+test('Slice C1 回归：>500 条 search 行不冲刷写入/撤销双守卫', () => {
+  const b = platform.store.createBot({ name: 'LedgerSearchFloodBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '基线条目' }, b, actor).ok);
+  const add1 = platform.memory.history('bot', b, 10).find((row) => row.op === 'add')!;
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '后续条目' }, b, actor).ok);
+  const add2 = platform.memory.history('bot', b, 10).find((row) => row.op === 'add' && row.id !== add1.id)!;
+  assert.ok(platform.memory.undo(add2.id, actor, { scope: 'bot', owner: b.id }).ok);
+
+  // 灌入 505 条只读 search 行（远超 UNDO_LEDGER_SCAN=500）
+  for (let i = 0; i < 505; i += 1) {
+    platform.memoryDb.recordEvent({
+      scope: 'bot',
+      owner: b.id,
+      op: 'search',
+      before: '',
+      after: '',
+      actor: b.id,
+      source: 'tool',
+      conversationId: null,
+    });
+  }
+
+  // add2 已经撤过，search 洪水不得冲掉它的撤销记录
+  const repeat = platform.memory.undo(add2.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(repeat.ok, false);
+  assert.match(repeat.message, /已经撤销过了/);
+
+  // 再写一条与 add1 正文不冲突的新条目并删掉再加回相同正文，测试 staleUndoRefusal 双守卫也不被 search 冲掉
+  assert.ok(platform.memory.apply('bot', { action: 'remove', oldText: '基线条目' }, b, actor).ok);
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '基线条目' }, b, actor).ok);
+  for (let i = 0; i < 505; i += 1) {
+    platform.memoryDb.recordEvent({
+      scope: 'bot',
+      owner: b.id,
+      op: 'search',
+      before: '',
+      after: '',
+      actor: b.id,
+      source: 'tool',
+      conversationId: null,
+    });
+  }
+  const stale = platform.memory.undo(add1.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(stale.ok, false);
+  assert.match(stale.message, /之后记忆又改过/);
+});
+
+test('Slice C1 回归：memory_events 精确 target/undoes_event_id 列与历史 DB 幂等迁移', async () => {
+  const { MemoryDb } = await import('../src/memory/db.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const legacyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-mem-legacy-'));
+  const legacyFile = path.join(legacyDir, 'memory.db');
+  try {
+    const raw = new DatabaseSync(legacyFile);
+    raw.exec(`
+      CREATE TABLE memory_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts INTEGER NOT NULL,
+        scope TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        op TEXT NOT NULL,
+        before TEXT NOT NULL DEFAULT '',
+        after TEXT NOT NULL DEFAULT '',
+        actor TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT '',
+        conversation_id TEXT
+      );
+      INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id)
+      VALUES (1, 'bot', 'legacy', 'add', '', 'old', 'legacy', 'tool', NULL);
+    `);
+    raw.close();
+
+    const migrated = new MemoryDb(legacyFile);
+    const cols = (migrated.db.prepare('PRAGMA table_info(memory_events)').all() as { name: string }[]).map((c) => c.name);
+    assert.ok(cols.includes('target'));
+    assert.ok(cols.includes('undoes_event_id'));
+    const legacyEvent = migrated.events('bot', 'legacy', 5)[0]!;
+    assert.equal(legacyEvent.target, null);
+    assert.equal(legacyEvent.undoesEventId, null);
+    migrated.close();
+
+    // 二次打开保持幂等
+    const reopened = new MemoryDb(legacyFile);
+    reopened.close();
+  } finally {
+    fs.rmSync(legacyDir, { recursive: true, force: true });
+  }
+
+  // 跨目标同内容：精确 target / undoes_event_id 保证先撤较早一条 A 时不误伤较晚一条 B
+  const b = platform.store.createBot({ name: 'LedgerExactColsBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  const body = '# 相同内容\n同一段正文\n';
+  assert.ok(platform.memory.writeTopic('bot', 'exact-a', body, b, actor).ok);
+  assert.ok(platform.memory.writeTopic('bot', 'exact-b', body, b, actor).ok);
+  const events = platform.memory.history('bot', b, 10);
+  const evA = events.find((row) => row.op === 'topic:exact-a.md')!;
+  const evB = events.find((row) => row.op === 'topic:exact-b.md')!;
+  assert.equal(evA.target, 'topic:exact-a.md');
+  assert.equal(evB.target, 'topic:exact-b.md');
+  assert.equal(evA.undoesEventId, null);
+
+  assert.ok(platform.memory.undo(evA.id, actor, { scope: 'bot', owner: b.id }).ok);
+  const undoEv = platform.memory.history('bot', b, 5).find((row) => row.op === 'undo')!;
+  assert.equal(undoEv.target, 'topic:exact-a.md');
+  assert.equal(undoEv.undoesEventId, evA.id);
+
+  // exact-b 仍可正常撤销；exact-a 重复撤销被精准拒绝
+  const repeatA = platform.memory.undo(evA.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(repeatA.ok, false);
+  assert.match(repeatA.message, /已经撤销过了/);
+  const undoB = platform.memory.undo(evB.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(undoB.ok, true, undoB.message);
+});
+
+test('Slice C1 回归：L1 add 后写主题再撤 L1 add 成功且保留主题索引', () => {
+  const b = platform.store.createBot({ name: 'LedgerTopicsIndexBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '将被撤销的 L1 条目' }, b, actor).ok);
+  const addEv = platform.memory.history('bot', b, 10).find((row) => row.op === 'add')!;
+
+  // 写入主题会更新 MEMORY.md 末尾 <!-- topics --> 索引段
+  assert.ok(platform.memory.writeTopic('bot', 'index-keep', '# 保留主题\n正文', b, actor).ok);
+  assert.match(platform.memory.read('bot', b).text, /<!-- topics -->/);
+
+  const undone = platform.memory.undo(addEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(undone.ok, true, undone.message);
+  const afterText = platform.memory.read('bot', b).text;
+  assert.doesNotMatch(afterText, /将被撤销的 L1 条目/);
+  assert.match(afterText, /<!-- topics -->/);
+  assert.match(afterText, /index-keep\.md/);
+});
+
+test('Slice C1 回归：空文件 topic-delete 撤销时恢复空文件而非删除', () => {
+  const b = platform.store.createBot({ name: 'LedgerEmptyTopicBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.writeTopic('bot', 'empty-note', '', b, actor).ok);
+  assert.ok(platform.memory.listTopicFiles('bot', b).includes('empty-note.md'));
+  assert.ok(platform.memory.deleteTopic('bot', 'empty-note', b, actor).ok);
+  assert.equal(platform.memory.listTopicFiles('bot', b).includes('empty-note.md'), false);
+
+  const delEv = platform.memory.history('bot', b, 10).find((row) => row.op === 'topic-delete:empty-note.md')!;
+  const undone = platform.memory.undo(delEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(undone.ok, true, undone.message);
+  assert.ok(platform.memory.listTopicFiles('bot', b).includes('empty-note.md'), '空文件被撤销删除后应重新存在');
+  assert.equal(platform.memory.readTopic('bot', 'empty-note', b), '');
+});
+
+test('Slice C1 回归：undo 时 DB 抛错回滚磁盘文件且不发通知', () => {
+  const b = platform.store.createBot({ name: 'LedgerRollbackBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '保留内容' }, b, actor).ok);
+  const l1Ev = platform.memory.history('bot', b, 10).find((row) => row.op === 'add')!;
+
+  assert.ok(platform.memory.writeTopic('bot', 'rb-topic', '# 旧主题\nv1', b, actor).ok);
+  assert.ok(platform.memory.writeTopic('bot', 'rb-topic', '# 新主题\nv2', b, actor).ok);
+  const topicEv = platform.memory.history('bot', b, 10).find((row) => row.op === 'topic:rb-topic.md')!;
+  const l1BeforeUndo = platform.memory.read('bot', b).text;
+  const topicBeforeUndo = platform.memory.readTopic('bot', 'rb-topic', b);
+
+  const origRecordEvent = platform.memoryDb.recordEvent.bind(platform.memoryDb);
+  const origUpsertDoc = platform.memoryDb.upsertMemoryDoc.bind(platform.memoryDb);
+  let notices = 0;
+  const origListener = (platform.memory as unknown as { writeListener: ((n: unknown) => void) | null }).writeListener;
+  platform.memory.setWriteListener(() => { notices += 1; });
+  try {
+    platform.memoryDb.recordEvent = () => { throw new Error('simulated recordEvent failure'); };
+    assert.throws(
+      () => platform.memory.undo(l1Ev.id, actor, { scope: 'bot', owner: b.id }),
+      /simulated recordEvent failure/,
+    );
+    assert.equal(platform.memory.read('bot', b).text, l1BeforeUndo, 'L1 磁盘文件必须回滚');
+    assert.equal(notices, 0, '抛错时不得发布写通知');
+
+    platform.memoryDb.recordEvent = origRecordEvent;
+    platform.memoryDb.upsertMemoryDoc = () => { throw new Error('simulated upsertMemoryDoc failure'); };
+    assert.throws(
+      () => platform.memory.undo(topicEv.id, actor, { scope: 'bot', owner: b.id }),
+      /simulated upsertMemoryDoc failure/,
+    );
+    assert.equal(platform.memory.readTopic('bot', 'rb-topic', b), topicBeforeUndo, '主题磁盘文件必须回滚');
+    assert.equal(notices, 0, '抛错时不得发布写通知');
+  } finally {
+    platform.memoryDb.recordEvent = origRecordEvent;
+    platform.memoryDb.upsertMemoryDoc = origUpsertDoc;
+    platform.memory.setWriteListener(origListener);
+  }
+});
+
+test('Slice C1 回归：undo 复核容量上限与敏感串，拒绝恢复超限或含密钥的旧快照', () => {
+  const b = platform.store.createBot({ name: 'LedgerValidateBeforeBot' });
+  const actor = { botId: b.id, conversationId: null, source: 'tool' as const };
+  const secretValue = ['sk', 'proj', 'AbCdEf1234567890XyZ'].join('-');
+  const file = platform.memory.fileFor('bot', b);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, '干净当前内容', 'utf8');
+  platform.memoryDb.recordEvent({
+    scope: 'bot',
+    owner: b.id,
+    op: 'edit',
+    before: `包含密钥 ${secretValue}`,
+    after: '干净当前内容',
+    actor: b.id,
+    source: 'ui',
+    conversationId: null,
+    target: 'l1',
+  });
+  const secretEv = platform.memory.history('bot', b, 5).find((row) => row.op === 'edit')!;
+  const refusedSecret = platform.memory.undo(secretEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(refusedSecret.ok, false);
+  assert.match(refusedSecret.message, /拒绝撤销.*看起来包含/);
+  assert.equal(platform.memory.read('bot', b).text, '干净当前内容');
+
+  // 超容量旧快照拒撤（当前 limit=4500）
+  const huge = '长'.repeat(5000);
+  platform.memoryDb.recordEvent({
+    scope: 'bot',
+    owner: b.id,
+    op: 'edit',
+    before: huge,
+    after: '干净当前内容',
+    actor: b.id,
+    source: 'ui',
+    conversationId: null,
+    target: 'l1',
+  });
+  const hugeEv = platform.memory.history('bot', b, 5)[0]!;
+  const refusedHuge = platform.memory.undo(hugeEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(refusedHuge.ok, false);
+  assert.match(refusedHuge.message, /超过上限/);
+
+  // 主题文件超限拒撤
+  assert.ok(platform.memory.writeTopic('bot', 'huge-topic', '短正文', b, actor).ok);
+  platform.memoryDb.recordEvent({
+    scope: 'bot',
+    owner: b.id,
+    op: 'topic:huge-topic.md',
+    before: '题'.repeat(9000),
+    after: '短正文',
+    actor: b.id,
+    source: 'tool',
+    conversationId: null,
+    target: 'topic:huge-topic.md',
+  });
+  const hugeTopicEv = platform.memory.history('bot', b, 5)[0]!;
+  const refusedTopic = platform.memory.undo(hugeTopicEv.id, actor, { scope: 'bot', owner: b.id });
+  assert.equal(refusedTopic.ok, false);
+  assert.match(refusedTopic.message, /超过主题文件上限/);
+});
+
+test('Slice C1 回归：renderMemoryHistory 脱敏敏感串并按多重集比对重复行，桥接工具输出 frozenNote', async () => {
+  const secretValue = ['sk', 'proj', 'AbCdEf1234567890XyZ'].join('-');
+  const pem = '-----BEGIN RSA PRIVATE KEY-----';
+  const base = { scope: 'bot' as const, owner: 'b1', actor: 'b1', source: 'tool', conversationId: null };
+  const rendered = renderMemoryHistory([
+    { id: 1, ts: Date.now(), op: 'add', before: '', after: `key=${secretValue}`, ...base },
+    { id: 2, ts: Date.now(), op: 'add', before: '', after: pem, ...base },
+    { id: 3, ts: Date.now(), op: 'add', before: '重复行', after: '重复行\n§\n重复行', ...base },
+  ]);
+  assert.doesNotMatch(rendered, new RegExp(secretValue));
+  assert.match(rendered, /\[已脱敏\]/);
+  assert.doesNotMatch(rendered, /BEGIN RSA PRIVATE KEY/);
+  assert.match(rendered, /#3 .*\+ 重复行/);
+  assert.doesNotMatch(rendered, /只调整了顺序或空白/);
+
+  const services = {
+    memory: platform.memory,
+    memoryConfig: () => ({ injection: 'frozen' }),
+    lastUserMessage: async () => '',
+  } as unknown as import('../src/runtime/services.js').PluginServices;
+  const bridgedAdd = await runMemoryTool(services, botConfig(), conversation.id, { action: 'add', content: '桥接冻结提示' });
+  assert.ok(!bridgedAdd.isError, bridgedAdd.text);
+  assert.match(bridgedAdd.text, /本会话提示词要到下次重置或压缩才更新/);
+});

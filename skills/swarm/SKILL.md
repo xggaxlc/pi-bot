@@ -28,7 +28,7 @@ description: Swarm 多成员编排工作流：仅在用户主对话明确要求�
 - **默认继承**：用户未指定模型或思考等级时，`add` 必须省略 `model` 与 `thinkingLevel`。指定前先调用 `swarm({ action: "models" })` 核对可用原生模型与（ACP Bot 的）ACP 模型及支持思考等级；成员 `waiting`/`stopped` 时可用 `model` 动作切换。
 - **ACP 协调者**：继承主 Bot 自身的 `acpModel` / `acpThinkingLevel`。
 - **ACP 成员**：
-  - ACP Bot 在本机（`local`）环境调用 `add` 且省略 `acpAgentId`、未显式指定原生 `model`（且无 `fork`）时，**默认继承主 Bot 的 ACP 引擎**（同引擎默认继承主 Bot 的 `acpModel` / `acpThinkingLevel`）。要显式派原生成员，传原生目录里的 `model`（`provider/modelId` 或唯一原生 id）；同名模型存在歧义时原生优先，需要目标 ACP 模型可传 `acpAgentId` 或 `acp:<agentId>/<modelId>`。
+  - ACP Bot 在本机（`local`）环境调用 `add` 且省略 `acpAgentId`、未显式指定原生 `model`（且无 `fork`）时，**默认继承主 Bot 的 ACP 引擎**（同引擎默认继承主 Bot 的 `acpModel` / `acpThinkingLevel`）。要显式派原生成员，传原生目录里的 `model`（`provider/modelId` 或唯一原生 id）；同名模型存在歧义时原生优先，需要目标 ACP 模型可传 `acpAgentId` 或 `acp:<agentId>/<modelId>`。未探测到可用模型列表前，省略 `acpAgentId` 只传裸 ACP 模型名会报引导错，需先探测或显式传 `acpAgentId` / `acp:<agentId>/<modelId>`。ACP Bot 带 `fork` 派发成员时会回落为原生成员。
   - 通过 `acpAgentId` 指定外部智能体（以设置中启用的为准；原生协调者可先 `acp_list`），仅在本机 `local` 环境运行，与 `fork` 互斥；跨引擎成员不继承主 Bot 的 `acpModel` / `acpThinkingLevel`。
   - ACP 成员支持在 `add` 时同传 `model` / `thinkingLevel` 覆写，也支持在 `waiting`/`stopped` 时用 `swarm({ action: "model" })` 切换。ACP 成员若未配置独立 `cwd` 则回落到 Bot 工作区。
 

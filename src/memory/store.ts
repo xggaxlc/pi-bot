@@ -3,7 +3,15 @@ import path from 'node:path';
 import { PATHS, botMemoryDir } from '../config.js';
 import { readText, writeTextAtomic } from '../util/files.js';
 import { applyLedgerOp } from './ledger.js';
-import { decideUndo, runUndo, type UndoExpectation, type UndoHost } from './undo-guard.js';
+import {
+  decideUndo,
+  extractTopicsFromText,
+  runUndo,
+  stripTopicsSection,
+  writeTargetKey,
+  type UndoExpectation,
+  type UndoHost,
+} from './undo-guard.js';
 import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
@@ -69,6 +77,10 @@ const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [
   { name: 'bearer token', pattern: /\bBearer\s+[A-Za-z0-9._-]{20,}/ },
   { name: 'assigned secret', pattern: /\b(api[_-]?key|secret|password|token)\s*[:=]\s*\S{8,}/i },
 ];
+
+function findSecretName(text: string): string | undefined {
+  return SECRET_PATTERNS.find(({ pattern }) => pattern.test(text))?.name;
+}
 
 
 /**
@@ -257,10 +269,8 @@ export class MemoryStore {
     const current = this.read(scope, bot);
     const content = 'content' in op ? op.content : '';
     if (content) {
-      const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(content));
-      if (secret) {
-        return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。密钥不要写进记忆。`, view: current };
-      }
+      const secret = findSecretName(content);
+      if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret}。密钥不要写进记忆。`, view: current };
     }
 
     // Work on the raw entries: they carry the metadata comment (M-c), which must survive every write.
@@ -344,8 +354,8 @@ export class MemoryStore {
     if (nextUsed > current.limit) {
       return { ok: false, message: `超过上限：${nextUsed}/${current.limit}`, view: current };
     }
-    const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
-    if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。`, view: current };
+    const secret = findSecretName(text);
+    if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret}。`, view: current };
     this.persist(scope, bot, current.text, nextText, 'edit', actor, `记忆 edit：整篇保存（${splitEntries(nextText).length} 条）`);
     this.syncTopicIndexByOwner(scope, this.ownerFor(scope, bot));
     return { ok: true, message: '已保存。', view: this.read(scope, bot) };
@@ -393,6 +403,7 @@ export class MemoryStore {
       actor: actor.botId,
       source: actor.source,
       conversationId: actor.conversationId ?? null,
+      target: 'l1',
     });
     this.providerImpl?.onMemoryWrite?.({ scope, owner, before, after, actor }, owner);
     // M-d: the journal line rides on a *successful* L1 write — never on a rejected one, never a second time for an
@@ -427,26 +438,21 @@ export class MemoryStore {
    * 撤销一条账本事件（`memory` 工具的 `action="undo"`、ACP 桥接、`POST /api/memory/undo` 都走这里）。
    * 判定与落盘在 `undo-guard.ts`：`store.ts` 卡在 800 行棘轮上，而「能不能撤」「怎么撤」本来就是同一件事的两半。
    */
-  undo(eventId: number, actor: MemoryActor, expect?: UndoExpectation): { ok: boolean; message: string } {
-    const decision = decideUndo(this.undoHost(), eventId, expect);
+  undo(eventId: number, actor: MemoryActor, expect?: UndoExpectation, bot?: BotConfig): { ok: boolean; message: string } {
+    const host = this.undoHost(bot);
+    const decision = decideUndo(host, eventId, expect);
     if (!('event' in decision)) return { ok: false, message: decision.message };
     const { event } = decision;
     // 拿到审计行的 scope/owner 之后**立刻**进 withWriteNotice：判定不许有副作用，通知也不许漏（#643 守卫）。
-    return this.withWriteNotice(event.scope, event.owner, () => runUndo(this.undoHost(), eventId, event, actor));
+    return this.withWriteNotice(event.scope, event.owner, () => runUndo(host, eventId, event, actor));
   }
 
-  /**
-   * 撤销落盘要用到的 store 能力。执行体在 `undo-guard.ts`：`store.ts` 卡在 800 行棘轮上（与 `ledger.ts` /
-   * `events-render.ts` 同样的理由），而「撤销怎么落盘」本来就和「撤销能不能做」是一件事的两半。
-   *
-   * 每个口子都直接转给 store 现有的私有实现：写记忆文件仍然只有 `writeMemoryFile` / `removeMemoryFile` 两个入口
-   * （`withWriteNotice` 的账也仍然记在它们身上），这里不新增第三条写路径。
-   */
-  private undoHost(): UndoHost {
+  /** 撤销落盘要用到的 store 能力（执行体在 `undo-guard.ts`）；写文件仍只走 `writeMemoryFile` / `removeMemoryFile`。 */
+  private undoHost(bot?: BotConfig): UndoHost {
     return {
       event: (id) => this.db.event(id),
-      events: (scope, owner, limit) => this.db.events(scope, owner, limit),
-      withWriteNotice: (scope, owner, fn) => this.withWriteNotice(scope, owner, fn),
+      events: (scope, owner, limit) => this.db.writeEvents(scope, owner, limit),
+      eventsSince: (scope, owner, minId) => this.db.writeEventsSince(scope, owner, minId),
       fileFor: (event) => this.undoTargetFile(event),
       read: (file) => readText(file),
       write: (file, text) => this.writeMemoryFile(file, text),
@@ -464,9 +470,15 @@ export class MemoryStore {
           actor: actor.botId,
           source: actor.source,
           conversationId: actor.conversationId ?? null,
+          target: writeTargetKey(event) ?? null,
+          undoesEventId: event.id,
         });
       },
       syncTopicIndex: (scope, owner) => this.syncTopicIndexByOwner(scope, owner),
+      limitsFor: (event) => this.limitsFor(bot ?? ({ id: event.scope === 'bot' ? event.owner : '' } as BotConfig)),
+      topicCount: (scope, owner) => this.listTopicFilesByDir(path.join(path.dirname(this.scopeFile(scope, owner)), 'topics')).length,
+      findSecret: findSecretName,
+      bodyLength,
     };
   }
 
@@ -521,10 +533,8 @@ export class MemoryStore {
     bot: BotConfig,
     actor: MemoryActor,
   ): { ok: boolean; message: string } {
-    const secret = SECRET_PATTERNS.find(({ pattern }) => pattern.test(text));
-    if (secret) {
-      return { ok: false, message: `拒绝写入：内容看起来包含 ${secret.name}。密钥不要写进记忆。` };
-    }
+    const secret = findSecretName(text);
+    if (secret) return { ok: false, message: `拒绝写入：内容看起来包含 ${secret}。密钥不要写进记忆。` };
     const limits = this.limitsFor(bot);
     if (text.length > limits.topicFile) {
       return {
@@ -551,6 +561,7 @@ export class MemoryStore {
       actor: actor.botId,
       source: actor.source,
       conversationId: actor.conversationId ?? null,
+      target: `topic:${target}`,
     });
     this.syncTopicIndexByOwner(scope, owner);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
@@ -582,6 +593,7 @@ export class MemoryStore {
       actor: actor.botId,
       source: actor.source,
       conversationId: actor.conversationId ?? null,
+      target: `topic:${target}`,
     });
     this.syncTopicIndexByOwner(scope, owner);
     return { ok: true, message: `已删除 ${target}` };
@@ -736,17 +748,13 @@ function matchEntries(entries: readonly string[], oldText: string): string[] {
 }
 
 export function splitEntries(text: string): string[] {
-  return text
-    .replace(/\n*<!-- topics -->[\s\S]*$/, '')
+  return stripTopicsSection(text)
     .split(/\n§\n/)
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
 }
 
-export function extractTopicsSection(text: string): string {
-  const index = text.indexOf(TOPICS_MARKER);
-  return index >= 0 ? text.slice(index).trim() : '';
-}
+export const extractTopicsSection = extractTopicsFromText;
 
 function composeText(entries: string[], topics: string): string {
   const body = entries.join(ENTRY_SEPARATOR);
@@ -759,7 +767,7 @@ function composeText(entries: string[], topics: string): string {
  * Adding a comment therefore never moves a bot closer to its ceiling, and `(used/limit)` stays comparable.
  */
 export function bodyLength(text: string): number {
-  return stripEntryMeta(text.replace(/\n*<!-- topics -->[\s\S]*$/, '')).length;
+  return stripEntryMeta(stripTopicsSection(text)).length;
 }
 
 export function renderUsage(view: MemoryView): string {

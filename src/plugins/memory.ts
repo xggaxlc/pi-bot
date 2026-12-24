@@ -2,6 +2,7 @@ import { CompactionTask, defineExtension, defineTool, hook, section } from '@ear
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
+import { formatFrozenMemoryNote, parseBoundedCount, parseUndoEventId } from '../memory/ledger.js';
 import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -57,7 +58,7 @@ export function createMemoryPlugin(services: PluginServices) {
       else if (action === 'history') op = { action: 'history', limit: parseBoundedCount(args.limit, 1, 100) };
       else if (action === 'undo') {
         // eventId 是唯一的入参，缺了就不能猜一条来撤 —— 猜错等于替模型删掉别人的记忆。
-        const eventId = typeof args.eventId === 'number' && Number.isFinite(args.eventId) ? Math.trunc(args.eventId) : 0;
+        const eventId = parseUndoEventId(args.eventId);
         if (eventId <= 0) {
           return { output: [{ type: 'text' as const, text: 'Error: undo 需要 eventId（来自 action="history" 输出里的 #号）' }], isError: true };
         }
@@ -76,10 +77,7 @@ export function createMemoryPlugin(services: PluginServices) {
       });
       // A frozen snapshot only changes at the next freeze (reset / compaction / dispatch). Saying so is the difference
       // between the model trusting its own write and re-reading memory to “check it stuck” (M-e).
-      const frozenNote =
-        result.ok && action !== 'view' && action !== 'history' && services.memoryConfig(bot).injection === 'frozen'
-          ? '\n\n本会话提示词要到下次重置或压缩才更新。'
-          : '';
+      const frozenNote = formatFrozenMemoryNote(result.ok, action, services, bot);
       // `history` 只回账本：账本本来就是「一条一行」，再贴一遍整篇记忆（`renderUsage`）纯属噪声。
       const usage = action === 'history' ? '' : `\n\n${renderUsage(result.view)}`;
       return {
@@ -283,14 +281,6 @@ export function createMemoryPlugin(services: PluginServices) {
     sections: [section('memory-guide', () => renderPrompt('memory/guide', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } })), userProfile, botMemorySection],
     hooks: [snapshotAfterCompaction],
   });
-}
-
-/** `limit` 这类计数参数：非数字 / 越界就回到默认（宁可给默认宽度，也不要因为模型写 `"10"` 就整次报错）。 */
-function parseBoundedCount(raw: unknown, min: number, max: number): number | undefined {
-  if (raw === undefined || raw === null || raw === '') return undefined;
-  const value = Number(raw);
-  if (!Number.isFinite(value)) return undefined;
-  return Math.min(Math.max(Math.trunc(value), min), max);
 }
 
 /** `since` accepts an ISO date/date-time or an epoch-millisecond number; `undefined` means "no floor". */
