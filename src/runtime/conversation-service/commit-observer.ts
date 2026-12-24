@@ -1,16 +1,24 @@
-import type { LiveState } from '@earendil-works/pi-durable';
+import type { Cursor, LiveState } from '@earendil-works/pi-durable';
 import { THINKING_LEVELS } from '../../domain/types.js';
 import type { ModelRef, ThinkingLevel } from '../../domain/types.js';
 import type { TodosDoc } from '../../domain/docs.js';
 import { isUnknownConversation } from '../delete-cascade.js';
 import { conversationIdOf, conversationKey, entryIdOf } from '../../domain/conversation-id.js';
-import { countsAsUnread, lastEntryUsage, parkedOnSleepingTool, promptTokensOf } from '../live-view.js';
+import { countsAsUnread, INDEX_QUEUE_BACKPRESSURE, lastEntryUsage, parkedOnSleepingTool, promptTokensOf } from '../live-view.js';
 import { noteCompactionPlaced } from '../deferred-tool-clear.js';
 import { log, ctx } from './shared.js';
 import type { ConversationServiceInternal } from './internal.js';
 
-/** One boot-seed page: the first seed reads the newest page, later seeds page up from the watermark. */
+/** One boot-seed page: seeding always pages **ascending** from the oldest un-scanned entry, full history in scope. */
 const SEED_PAGE_SIZE = 200;
+/**
+ * How many un-flushed chunks one `seedThreadIndex` call may queue before returning `'more'`: the caller must drain
+ * `memoryIndexQueue` (same threshold `reindexThreads` keeps the queue under) and call again from the watermark.
+ */
+const SEED_QUEUE_BUDGET = INDEX_QUEUE_BACKPRESSURE;
+/** A call also hands back control after this many pages or ms, so a catch-up pass never starves the event loop. */
+const SEED_MAX_PAGES_PER_CALL = 20;
+const SEED_CALL_BUDGET_MS = 15;
 
 /**
  * P-b: Global persistent commit observer attached once at boot (detached on stop).
@@ -139,9 +147,13 @@ export function stopCommitObserver(this: ConversationServiceInternal): void {
 }
 
 /**
- * One-shot recall index seeding for a single conversation (used at boot by `reindexThreads()`).
- * Reads only entries newer than the persisted `recallSeedHead` watermark (or the newest page on first seed)
- * without opening a persistent `conversation.watch()` handle.
+ * Recall index seeding for a single conversation (used at boot by `reindexThreads()`): pages **ascending** from the
+ * persisted `recallSeedHead` watermark, or from the oldest entry when there is none yet — the whole history is in
+ * scope, never just the newest page. Never opens a persistent `conversation.watch()` handle.
+ *
+ * Returns `'skipped'` when there is nothing new, `'scanned'` when the conversation is caught up, and `'more'` when
+ * a long backlog was only partially covered (new chunks queued or the per-call page budget reached): the caller
+ * must wait for `memoryIndexQueue` to empty, yield, and call again — the next call resumes from the watermark.
  */
 export async function seedThreadIndex(
   this: ConversationServiceInternal,
@@ -151,49 +163,93 @@ export async function seedThreadIndex(
     recallSeedHead(conversationId: string): number | undefined;
     setRecallSeedHead(conversationId: string, entryId: number): void;
   },
-): Promise<'scanned' | 'skipped'> {
+): Promise<'scanned' | 'skipped' | 'more'> {
   try {
     const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return 'skipped';
     const seedHead = memoryDb.recallSeedHead(conversationId);
-    // First seed: the newest page is what recall should start with, older history is out of scope on purpose.
-    // After that: page **ascending** from the watermark. A descending page only ever sees the newest entries
-    // above the head, so a backlog larger than one page would advance the head over entries that were never
-    // even looked at — the P3 hole (`queued === 0` on the newest page used to skip everything older in between).
-    const page =
-      seedHead !== undefined
-        ? await conversation.entries(
-            { order: 'ascending', minEntryId: entryIdOf(String(seedHead + 1)) },
-            SEED_PAGE_SIZE,
-            undefined,
-            ctx,
-          )
-        : await conversation.entries({ order: 'descending' }, SEED_PAGE_SIZE, undefined, ctx);
-    if (page.items.length === 0) {
-      if (seedHead === undefined) memoryDb.setRecallSeedHead(conversationId, 0);
-      return seedHead !== undefined ? 'skipped' : 'scanned';
-    }
-    const alreadyIndexed = memoryDb.indexedEntries(conversationId);
+    // Both first seed and incremental catch-up walk **ascending** from the oldest un-scanned entry. A descending
+    // page only ever sees the newest entries, so a backlog larger than one page would advance the head over
+    // entries never looked at — the P3 hole — and the old "newest page only" first seed left everything older
+    // out of the index for good (`reindexThreads` resets watermarks for conversations that lost history).
+    const minEntryId = entryIdOf(String((seedHead ?? 0) + 1));
+    const startedAt = performance.now();
+    let cursor: Cursor | undefined;
+    let scannedAny = false;
+    let pages = 0;
+    // Newest entry id up to which every entry is already in `chunks` or unindexable ('skipped'): only this far may
+    // the watermark move. A single `'queued'` entry blocks it until `memoryIndexQueue` flushes, so a crash before
+    // the flush never skips chunks on the next boot (P2-2).
+    let safeHead: number | undefined;
+    let blocked = false;
     let queued = 0;
-    let newestId = Number.NEGATIVE_INFINITY;
-    for (const record of page.items) {
-      const id = Number(record.id);
-      if (Number.isSafeInteger(id) && id > newestId) newestId = id;
-      if (alreadyIndexed.has(String(record.id))) continue;
-      if (this.indexEntry(conversationId, record) === 'queued') queued += 1;
+    let alreadyIndexed: ReadonlySet<string> | undefined;
+    for (;;) {
+      const page = await conversation.entries({ order: 'ascending', minEntryId }, SEED_PAGE_SIZE, cursor, ctx);
+      if (page.items.length === 0) {
+        if (!scannedAny) {
+          if (seedHead === undefined) memoryDb.setRecallSeedHead(conversationId, 0);
+          return seedHead === undefined ? 'scanned' : 'skipped';
+        }
+        break;
+      }
+      scannedAny = true;
+      pages += 1;
+      alreadyIndexed ??= memoryDb.indexedEntries(conversationId);
+      for (const record of page.items) {
+        const id = Number(record.id);
+        const validId = Number.isSafeInteger(id) && id >= 0;
+        if (validId && alreadyIndexed.has(String(record.id))) {
+          if (!blocked) safeHead = id;
+          continue;
+        }
+        if (this.indexEntry(conversationId, record) === 'queued') {
+          queued += 1;
+          blocked = true;
+          continue;
+        }
+        // `'skipped'` entries (blank / card) can never produce a chunk, so they must not hold the watermark back.
+        if (!blocked && validId) safeHead = id;
+      }
+      if (!blocked && safeHead !== undefined) memoryDb.setRecallSeedHead(conversationId, safeHead);
+      if (!page.next) {
+        // Caught up to the newest entry. If this call queued chunks, the watermark could not move past them yet:
+        // ask for one more round after the queue drains so the watermark catches up to the newest entry too.
+        return blocked ? 'more' : 'scanned';
+      }
+      const overBudget =
+        this.deps.live.indexQueueStats().pending >= SEED_QUEUE_BUDGET && queued > 0;
+      if (overBudget || pages >= SEED_MAX_PAGES_PER_CALL || performance.now() - startedAt >= SEED_CALL_BUDGET_MS) {
+        return 'more';
+      }
+      cursor = page.next;
     }
-    // Advance the watermark only when every indexable entry up to the newest one in this page is already
-    // persisted in `chunks`, so a crash before `memoryIndexQueue` flushes never causes missing recall chunks on
-    // the next boot. `'skipped'` entries (blank / card) can never produce a chunk, so they must not hold it back
-    // — that is exactly why `indexEntry` reports them as `'skipped'` instead of a bare `false` (P2-2).
-    if (queued === 0 && Number.isSafeInteger(newestId) && newestId >= 0) {
-      memoryDb.setRecallSeedHead(conversationId, newestId);
-    }
-    return 'scanned';
+    return scannedAny ? 'scanned' : 'skipped';
   } catch (error) {
     if (!isUnknownConversation(error)) {
       log.warn(`seeding recall index failed for ${conversationId}`, error);
     }
     return 'skipped';
+  }
+}
+
+/**
+ * Oldest entry id of a conversation (one-entry ascending page). Used by the one-time recall backfill check to tell
+ * whether a conversation's chunks start at its first entry or only cover a recent suffix. An unknown conversation
+ * is `undefined`; any other failure propagates so the caller can retry the pass on the next boot.
+ */
+export async function oldestEntryId(
+  this: ConversationServiceInternal,
+  conversationId: string,
+): Promise<number | undefined> {
+  try {
+    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    if (!conversation) return undefined;
+    const page = await conversation.entries({ order: 'ascending' }, 1, undefined, ctx);
+    const id = Number(page.items[0]?.id);
+    return Number.isSafeInteger(id) && id >= 0 ? id : undefined;
+  } catch (error) {
+    if (isUnknownConversation(error)) return undefined;
+    throw error;
   }
 }

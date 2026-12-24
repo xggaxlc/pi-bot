@@ -48,6 +48,7 @@ import {
   startCommitObserver as startCommitObserverImpl,
   stopCommitObserver as stopCommitObserverImpl,
   seedThreadIndex as seedThreadIndexImpl,
+  oldestEntryId as oldestEntryIdImpl,
 } from './commit-observer.js';
 import {
   whoIs as whoIsImpl,
@@ -185,8 +186,16 @@ export class ConversationService {
       recallSeedHead(conversationId: string): number | undefined;
       setRecallSeedHead(conversationId: string, entryId: number): void;
     },
-  ): Promise<'scanned' | 'skipped'> {
+  ): Promise<'scanned' | 'skipped' | 'more'> {
     return seedThreadIndexImpl.call(this as unknown as ConversationServiceInternal, conversationId, memoryDb);
+  }
+
+  /**
+   * Oldest entry id of a conversation (one-entry ascending page), for the one-time full-history backfill check.
+   * `undefined` for an unknown conversation; other read failures propagate so the pass can retry next boot.
+   */
+  async oldestEntryId(conversationId: string): Promise<number | undefined> {
+    return oldestEntryIdImpl.call(this as unknown as ConversationServiceInternal, conversationId);
   }
 
   async whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {

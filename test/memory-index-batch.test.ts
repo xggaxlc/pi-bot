@@ -275,22 +275,22 @@ test('searchChunks escapes SQLite LIKE wildcards (%, _, \\)', () => {
   });
 });
 
-test('pruneChunks keeps newest rows per conversation and removes matching FTS entries atomically', () => {
+test('recall backfill helpers: oldest indexed entry id, watermark reset, one-time marker', () => {
   withDb((db) => {
-    db.indexChunksBatch([
-      chunk(1, 'alpha old'),
-      chunk(2, 'alpha middle'),
-      chunk(3, 'alpha latest'),
-      chunk(4, 'alpha newest'),
-    ]);
-    const pruned = db.pruneChunks(2);
-    assert.deepEqual(pruned, { removed: 2, conversations: 1 });
-    assert.deepEqual([...db.indexedEntries('1')].sort(), ['3', '4']);
-    assert.deepEqual(db.searchChunks('old', ['bot-1'], 10), []);
-    assert.deepEqual(
-      db.searchChunks('latest', ['bot-1'], 10).map((hit) => hit.entryId),
-      ['3'],
-    );
+    // Entry ids 9 and 10: numeric MIN(CAST(entry_id AS INTEGER)) is 9, lexical MIN would be '10'.
+    db.indexChunksBatch([chunk(9, 'alpha nine'), chunk(10, 'alpha ten')]);
+    assert.equal(db.minIndexedEntryId('1'), 9, 'oldest indexed entry id is numeric, not lexical');
+    assert.equal(db.minIndexedEntryId('missing'), undefined, 'a conversation with no chunks has no oldest id');
+
+    db.setRecallSeedHead('1', 10);
+    assert.equal(db.recallSeedHead('1'), 10);
+    db.resetRecallSeedHead('1');
+    assert.equal(db.recallSeedHead('1'), undefined, 'reset drops the watermark so the seed rescans from entry 1');
+    assert.deepEqual([...db.indexedEntries('1')].sort(), ['10', '9'], 'chunks are not touched by a watermark reset');
+
+    assert.equal(db.recallBackfillDone(), false);
+    db.markRecallBackfillDone();
+    assert.equal(db.recallBackfillDone(), true, 'the one-time marker persists in index_state');
   });
 });
 

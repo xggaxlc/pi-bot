@@ -27,7 +27,7 @@ import type { ThreadDoc } from '../domain/docs.js';
 import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
 import type { ThreadEntry } from '../runtime/live-view.js';
 import type { ThreadSummary } from '../runtime/threads.js';
-import { CHUNKS_PER_CONVERSATION, MemoryDb } from './db.js';
+import { MemoryDb } from './db.js';
 import { createMemoryDistillTask, distillStateKey } from './distill.js';
 import { journalDayOfPath, journalHitLine, journalWithinWindow } from './journal.js';
 import { MemoryStore, type MemoryScope } from './store.js';
@@ -152,17 +152,6 @@ export class MemoryService {
 
     if (parts.length > 0) return parts.join('\n\n');
 
-    // Nothing found: say so *and* say when the window is a possible reason (D47). Retention keeps the newest
-    // 2000 chunks per conversation (D43), so an old decision really can be unsearchable — without this line the
-    // bot cannot tell "we never talked about it" from "it fell out of the index".
-    const atLimit = this.deps.memoryDb.conversationsAtChunkLimit(bot.id);
-    if (atLimit > 0) {
-      return (
-        `没有找到与「${query}」相关的记忆。\n` +
-        `（注意：这个 Bot 有 ${atLimit} 个会话的历史已到检索窗口上限——每会话只保留最近 ${CHUNKS_PER_CONVERSATION} 条，` +
-        `更早的内容搜不到；需要时用 session_read 读原始记录。）`
-      );
-    }
     return `没有找到与「${query}」相关的记忆。`;
   }
 

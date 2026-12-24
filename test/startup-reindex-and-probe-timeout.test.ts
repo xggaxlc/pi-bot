@@ -179,8 +179,11 @@ test('incremental recall_seed_head watermark skips unchanged threads, keeps shor
       return origIndexedEntries(cid);
     };
 
-    // 1. First seed queues entries 1 and 2; watermark is NOT stamped before chunks flush.
-    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
+    // 1. First seed starts from the **oldest** page (ascending) and queues entries 1 and 2; the watermark is NOT
+    //    stamped before chunks flush, and a call that queued chunks asks for one more round after the drain.
+    assert.equal(await service.seedThreadIndex('42', memDb), 'more');
+    assert.equal(entryCalls.at(-1)?.order, 'ascending', 'first seed pages from the oldest entry, not the newest');
+    assert.equal(entryCalls.at(-1)?.minEntryId, 1);
     assert.equal(memDb.recallSeedHead('42'), undefined);
     assert.equal(indexedEntriesLookups, 1);
 
@@ -205,7 +208,7 @@ test('incremental recall_seed_head watermark skips unchanged threads, keeps shor
       model: [{ role: 'user', content: '好' }],
       data: { text: '好' },
     });
-    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
+    assert.equal(await service.seedThreadIndex('42', memDb), 'more');
     assert.equal(memDb.recallSeedHead('42'), 2, 'a queued short message must hold the watermark back');
     assert.equal(live.indexQueueStats().pending, 1);
     live.flushIndexNow();
@@ -240,7 +243,7 @@ test('incremental recall_seed_head watermark skips unchanged threads, keeps shor
       model: [{ role: 'user', content: 'fifth searchable line' }],
       data: { text: 'fifth searchable line' },
     });
-    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
+    assert.equal(await service.seedThreadIndex('42', memDb), 'more');
     assert.equal(memDb.recallSeedHead('42'), 4);
     live.flushIndexNow();
     assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
@@ -659,7 +662,7 @@ test('flushIndexNow honours its deadline, leaves the rest queued and never advan
     // Watermark 0 already exists, so this seeds **ascending** from entry 1 (see the P3 note in
     // `seedThreadIndex`): a full 200-entry page must never push the head over entries it never looked at.
     memDb.setRecallSeedHead('99', 0);
-    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(await service.seedThreadIndex('99', memDb), 'more');
     assert.equal(live.indexQueueStats().pending, 200);
     assert.equal(memDb.recallSeedHead('99'), 0, 'a pending queue must not be watermarked');
 
@@ -673,7 +676,7 @@ test('flushIndexNow honours its deadline, leaves the rest queued and never advan
     assert.equal(memDb.recallSeedHead('99'), 0);
 
     // "Restart": the next boot re-reads from the watermark and finishes the job.
-    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(await service.seedThreadIndex('99', memDb), 'more');
     const full = live.flushIndexNow();
     assert.equal(full.timedOut, false);
     assert.equal(full.pending, 0);
@@ -681,7 +684,7 @@ test('flushIndexNow honours its deadline, leaves the rest queued and never advan
     assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
     assert.equal(memDb.recallSeedHead('99'), 200, 'the first page is fully stored, so the head moves to its newest id');
     // Page two (201..400) is queued but not yet written: the head must stay at 200 until it lands.
-    assert.equal(await service.seedThreadIndex('99', memDb), 'scanned');
+    assert.equal(await service.seedThreadIndex('99', memDb), 'more');
     assert.equal(memDb.recallSeedHead('99'), 200, 'a full second page must not be skipped over');
     assert.equal(live.indexQueueStats().pending, 200);
     live.flushIndexNow();

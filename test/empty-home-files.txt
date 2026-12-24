@@ -126,6 +126,7 @@ test/memory-closing-audit.test.ts
 test/memory-distill.test.ts
 test/memory-entry-meta.test.ts
 test/memory-events.test.ts
+test/memory-full-history-backfill.test.ts
 test/memory-history-undo.test.ts
 test/memory-index-batch.test.ts
 test/memory-journal-route.test.ts

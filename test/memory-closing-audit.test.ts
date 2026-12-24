@@ -125,30 +125,28 @@ test('the audit row says whether the tool or the UI asked', async () => {
   assert.match(rows[1].source, /via=http/);
 });
 
-test('an empty search says so when the retention window may be the reason', async () => {
+test('an empty search says so plainly: there is no retention-window caveat to point at any more', async () => {
   const conversation = await platform.ensureDmThread(bot.id);
   const conversationId = String(conversation.id);
-  // Fill past the retention window, then prune exactly like `applyRetention` does at startup (D43).
-  for (let entryId = 1; entryId <= 2500; entryId += 1) {
-    platform.memoryDb.indexChunk({
+  // More chunks than the retired 2000-chunk cap used to allow: the oldest rows must stay searchable and a miss
+  // must not be explained away with a window that no longer exists.
+  platform.memoryDb.indexChunksBatch(
+    Array.from({ length: 2100 }, (_, index) => ({
       conversationId,
-      entryId: String(entryId),
+      entryId: String(index + 1),
       botId: bot.id,
       kind: 'user',
       ts: Date.now(),
-      text: entryId <= 500 ? `PRUNEDMARKER ${entryId}` : `KEEPMARKER ${entryId}`,
-    });
-  }
-  assert.ok(platform.memoryDb.conversationsAtChunkLimit(bot.id) > 0, 'the conversation sits at the cap');
-  platform.memoryDb.pruneChunks();
+      text: index === 0 ? 'KEEPMARKER first entry' : `filler ${index + 1}`,
+    })),
+  );
 
-  const pruned = await platform.searchMemory({ conversationId, query: 'PRUNEDMARKER', scope: 'conversations', via: 'tool' });
-  assert.match(pruned, /没有找到/, 'the old text is gone from the index');
-  assert.match(pruned, /检索窗口上限/, 'and the bot is told why it might be missing');
+  const miss = await platform.searchMemory({ conversationId, query: 'NOMATCHNEEDLE', scope: 'conversations', via: 'tool' });
+  assert.equal(miss, '没有找到与「NOMATCHNEEDLE」相关的记忆。', 'a plain miss, with no retention-window hint');
+  assert.doesNotMatch(miss, /检索窗口上限/);
 
-  const kept = await platform.searchMemory({ conversationId, query: 'KEEPMARKER', scope: 'conversations', via: 'tool' });
-  assert.match(kept, /历史会话/, 'kept rows are still searchable');
-  assert.doesNotMatch(kept, /检索窗口上限/, 'a search that found something says nothing about the window');
+  const hit = await platform.searchMemory({ conversationId, query: 'KEEPMARKER', scope: 'conversations', via: 'tool' });
+  assert.match(hit, /历史会话/, 'the oldest rows are still searchable');
 });
 
 test('a whole-file save (edit) can be undone again', () => {
