@@ -360,6 +360,17 @@ function pibextSetValuePage(arg) {
     return { found: false, error: String(e) };
   }
   if (!el) return { found: false };
+  const preTag = String(el.tagName || '').toLowerCase();
+  const preType = preTag === 'input' ? String((el.getAttribute && el.getAttribute('type')) || el.type || 'text').toLowerCase() : '';
+  if (preType === 'password') {
+    return { found: true, applied: false, blocked: true, reason: 'sensitive', error: 'sensitive password field' };
+  }
+  if (el.disabled === true || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) {
+    return { found: true, applied: false, blocked: true, reason: 'disabled', error: 'element is disabled' };
+  }
+  if (el.readOnly === true || (el.hasAttribute && el.hasAttribute('readonly'))) {
+    return { found: true, applied: false, blocked: true, reason: 'readonly', error: 'element is read-only' };
+  }
   const wanted = String(arg && arg.value != null ? arg.value : '');
   const before = String(el.value == null ? '' : el.value);
   try {
@@ -1164,13 +1175,22 @@ function pibextFindTextFallbackPage(opts) {
     }
     return segs;
   }
+  function escapeCssIdent(id) {
+    const s = String(id);
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(s);
+    const escaped = s.replace(/[^a-zA-Z0-9_-]/g, (c) => '\\' + c);
+    if (/^\d/.test(escaped)) return '\\3' + escaped[0] + ' ' + escaped.slice(1);
+    if (escaped === '-') return '\\-';
+    if (/^-\d/.test(escaped)) return '-\\3' + escaped[1] + ' ' + escaped.slice(2);
+    return escaped;
+  }
   function segsToCss(segs) {
     const parts = [];
     for (let i = 0; i < (segs || []).length; i += 1) {
       const seg = segs[i];
       const tag = String(seg.tag || '').toLowerCase();
       if (!tag) continue;
-      if (seg.id) parts.push(tag + '#' + String(seg.id).replace(/[^a-zA-Z0-9_-]/g, (c) => '\\' + c));
+      if (seg.id) parts.push(tag + '#' + escapeCssIdent(seg.id));
       else if (typeof seg.nth === 'number' && seg.nth > 1) parts.push(tag + ':nth-of-type(' + seg.nth + ')');
       else parts.push(tag);
     }
@@ -1262,7 +1282,8 @@ function pibextFindTextFallbackPage(opts) {
   function rawTextOf(el) {
     const tag = String(el.tagName || '').toLowerCase();
     if (tag === 'input' || tag === 'textarea') return '';
-    return String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const txt = el.innerText !== undefined ? el.innerText : el.textContent;
+    return String(txt || '').replace(/\s+/g, ' ').trim();
   }
   function windowAround(raw, needle) {
     if (raw.length <= 200) return raw;
@@ -1337,12 +1358,20 @@ function pibextFindTextFallbackPage(opts) {
   const startedAt = Date.now();
   const SKIP_TAGS = { script: 1, style: 1, noscript: 1, template: 1, head: 1, meta: 1, link: 1, title: 1 };
   const all = [];
+  let budgetHit = false;
   function walk(root, prefix) {
     const nodes = root.querySelectorAll('*');
     for (let i = 0; i < nodes.length; i += 1) {
+      if ((all.length & 31) === 0 && Date.now() - startedAt >= SOFT_MS) {
+        budgetHit = true;
+        return;
+      }
       const el = nodes[i];
       all.push({ el, prefix });
-      if (el.shadowRoot) walk(el.shadowRoot, prefix.concat([segsToCss(segments(el))]));
+      if (el.shadowRoot) {
+        walk(el.shadowRoot, prefix.concat([segsToCss(segments(el))]));
+        if (budgetHit) return;
+      }
     }
   }
   walk(document, []);
@@ -1350,7 +1379,6 @@ function pibextFindTextFallbackPage(opts) {
   const maxAncestorText = Math.max(120, needle.length * 6);
   const seenTargets = new Set();
   const candidates = [];
-  let budgetHit = false;
   for (let i = 0; i < all.length; i += 1) {
     if ((i & 31) === 0 && Date.now() - startedAt >= SOFT_MS) {
       budgetHit = true;
@@ -1575,7 +1603,8 @@ function pibextProbePointPage(arg) {
       tag === 'summary' ||
       tag === 'canvas' ||
       tag === 'video' ||
-      tag === 'svg'
+      tag === 'svg' ||
+      tag === 'iframe'
     ) {
       return false;
     }
@@ -1631,7 +1660,7 @@ function pibextProbePointPage(arg) {
   const y = arg && typeof arg.y === 'number' ? arg.y : NaN;
   const vw = Number(window.innerWidth) || 0;
   const vh = Number(window.innerHeight) || 0;
-  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || (vw > 0 && x >= vw) || (vh > 0 && y >= vh)) {
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || vw <= 0 || vh <= 0 || x >= vw || y >= vh) {
     return { ok: false, outOfViewport: true, viewport: { width: vw, height: vh } };
   }
   let hit = null;
@@ -1648,6 +1677,7 @@ function pibextProbePointPage(arg) {
     y,
     viewport: { width: vw, height: vh },
     hit: hit ? describeNode(hit) : '',
+    hitIsIframe: !!(hit && String(hit.tagName || '').toLowerCase() === 'iframe'),
     covered,
     coveredBy: covered ? describeNode(hit) : '',
     fileChooserTrigger: hit ? detectFileTrigger(hit) : null,

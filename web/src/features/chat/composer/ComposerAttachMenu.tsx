@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Camera, FileText, Image as ImageIcon, Plus } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { IMAGE_ACCEPT } from '../../../lib/attachments';
@@ -15,6 +15,8 @@ export interface ComposerAttachMenuProps {
   /** Controlled open state for tests; uncontrolled when omitted. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  /** Active conversation/draft key; changing it invalidates in-flight picker callbacks and releases `pickingRef`. */
+  draftKey?: string;
   /** Override mobile menu detection for tests; defaults to `shouldUseMobileAttachMenu()`. */
   forceMobileMenu?: boolean;
 }
@@ -36,6 +38,7 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
   onPickError,
   open: controlledOpen,
   onOpenChange,
+  draftKey,
   forceMobileMenu,
 }) => {
   const { t } = useI18n();
@@ -48,6 +51,24 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const pickingRef = useRef(false);
+  const pickGenRef = useRef(0);
+  const prevDraftKeyRef = useRef(draftKey);
+
+  // Switch bot/draft: invalidate any in-flight showOpenFilePicker promise and unlock picking immediately.
+  useLayoutEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) return;
+    prevDraftKeyRef.current = draftKey;
+    pickGenRef.current += 1;
+    pickingRef.current = false;
+  }, [draftKey]);
+
+  useEffect(
+    () => () => {
+      pickGenRef.current += 1;
+      pickingRef.current = false;
+    },
+    [],
+  );
 
   const useMobileMenu = forceMobileMenu ?? shouldUseMobileAttachMenu();
 
@@ -105,28 +126,52 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
     setOpen(!open);
   };
 
+  const formatPartialReadError = (count: number) =>
+    count === 1
+      ? t('chat.composer.attachReadPartialOne')
+      : t('chat.composer.attachReadPartial', { count });
+
   const handlePickFile = () => {
     if (pickingRef.current) return;
     pickingRef.current = true;
+    const pickGen = pickGenRef.current;
+    const isStale = () => pickGenRef.current !== pickGen;
+    const capturedOnFiles = onFiles;
+    const capturedOnPickError = onPickError;
     // 先同步唤起系统选择器或 fallback input.click() 以保住瞬时用户手势，再收起浮层。
     void pickFilesViaSystemOrInput({
       host: typeof window !== 'undefined' ? (window as unknown as OpenFilePickerHost) : null,
-      fallbackClick: () => fileInputRef.current?.click(),
-      onFiles,
+      fallbackClick: () => {
+        if (isStale()) return;
+        fileInputRef.current?.click();
+      },
+      onFiles: (files) => {
+        if (isStale()) return;
+        capturedOnFiles(files);
+      },
     })
-      .then(({ result, failedCount }) => {
+      .then(({ result, failedCount, deliveryError }) => {
+        if (isStale()) return;
+        if (deliveryError !== undefined) {
+          const deliverMsg = t('chat.composer.attachDeliverFailed');
+          capturedOnPickError?.(
+            failedCount > 0 ? `${formatPartialReadError(failedCount)} ${deliverMsg}` : deliverMsg,
+          );
+          return;
+        }
         if (failedCount <= 0) return;
-        onPickError?.(
+        capturedOnPickError?.(
           result === 'empty'
             ? t('chat.composer.attachReadAllFailed')
-            : t('chat.composer.attachReadPartial', { count: failedCount }),
+            : formatPartialReadError(failedCount),
         );
       })
       .catch(() => {
-        onPickError?.(t('chat.composer.attachReadAllFailed'));
+        if (isStale()) return;
+        capturedOnPickError?.(t('chat.composer.attachReadAllFailed'));
       })
       .finally(() => {
-        pickingRef.current = false;
+        if (pickGenRef.current === pickGen) pickingRef.current = false;
       });
     setOpen(false);
   };

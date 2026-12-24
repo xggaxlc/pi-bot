@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { DEFAULT_BOT_CONCURRENCY as BACKEND_DEFAULT_CONCURRENCY, SETTINGS } from '../src/domain/settings.js';
-import { h, importWeb, webRoot } from './helpers/web.js';
+import { h, importWeb, readWebSource, webRoot } from './helpers/web.js';
 import { installMinimalDom } from './helpers/web-render.js';
 
 const {
@@ -162,6 +162,27 @@ test('useEditBotForm: ignores empty/non-numeric/zero global concurrency and acce
         overrides: {},
       });
     }
+    if (url === '/api/bots/bot-over/settings') {
+      return jsonResponse({
+        schema: [{ key: 'runtime.concurrency', default: 20 }],
+        defaults: { 'runtime.concurrency': 17 },
+        overrides: {},
+      });
+    }
+    if (url === '/api/bots/bot-neg/settings') {
+      return jsonResponse({
+        schema: [{ key: 'runtime.concurrency', default: 6 }],
+        defaults: { 'runtime.concurrency': -2 },
+        overrides: {},
+      });
+    }
+    if (url === '/api/bots/bot-dec/settings') {
+      return jsonResponse({
+        schema: [{ key: 'runtime.concurrency', default: 6 }],
+        defaults: { 'runtime.concurrency': 3.5 },
+        overrides: {},
+      });
+    }
     if (url === '/api/bots/bot-submit/settings' && method === 'GET') {
       return jsonResponse({
         schema: [{ key: 'runtime.concurrency', default: 6 }],
@@ -176,7 +197,7 @@ test('useEditBotForm: ignores empty/non-numeric/zero global concurrency and acce
     if (url === '/api/bots/bot-submit' && method === 'PATCH') {
       return jsonResponse({ ok: true });
     }
-    if (url === '/api/bots/bot-empty' || url === '/api/bots/bot-zero' || url === '/api/bots/bot-submit') {
+    if (['bot-empty', 'bot-zero', 'bot-over', 'bot-neg', 'bot-dec', 'bot-submit'].some((id) => url === `/api/bots/${id}`)) {
       const id = url.split('/').pop()!;
       return jsonResponse({ id, name: id, soul: '', memory: { text: '', used: 0, limit: 4000 } });
     }
@@ -222,6 +243,24 @@ test('useEditBotForm: ignores empty/non-numeric/zero global concurrency and acce
     assert.equal(latest!.globalConcurrency, 6, 'zero global default must fall back to 6');
 
     await act(async () => {
+      tree.update(h(Harness, { bot: { id: 'bot-over', name: 'Over Bot' } }));
+    });
+    await waitLoaded();
+    assert.equal(latest!.globalConcurrency, 6, 'global default >16 and schema default >16 must fall back to 6');
+
+    await act(async () => {
+      tree.update(h(Harness, { bot: { id: 'bot-neg', name: 'Neg Bot' } }));
+    });
+    await waitLoaded();
+    assert.equal(latest!.globalConcurrency, 6, 'negative global default must fall back to 6');
+
+    await act(async () => {
+      tree.update(h(Harness, { bot: { id: 'bot-dec', name: 'Dec Bot' } }));
+    });
+    await waitLoaded();
+    assert.equal(latest!.globalConcurrency, 6, 'decimal global default must fall back to 6');
+
+    await act(async () => {
       tree.update(h(Harness, { bot: { id: 'bot-submit', name: 'Submit Bot' } }));
     });
     await waitLoaded();
@@ -254,4 +293,19 @@ test('useEditBotForm: ignores empty/non-numeric/zero global concurrency and acce
     globalThis.fetch = origFetch;
     restoreDom();
   }
+});
+
+test('R2 P2-8 + P3-15: i18n permWorkspaceDesc safety semantics and workspace_edits naming parity', () => {
+  const enSettings = readWebSource('lib/i18n/locales/en/settingsIntegrations.ts');
+  const zhHansSettings = readWebSource('lib/i18n/locales/zh-Hans/settingsIntegrations.ts');
+  const zhHantSettings = readWebSource('lib/i18n/locales/zh-Hant/settingsIntegrations.ts');
+  const enDialogs = readWebSource('lib/i18n/locales/en/dialogs.ts');
+
+  assert.ok(enSettings.includes('write/edit/delete/move'));
+  assert.ok(enSettings.includes('Other calls follow the platform policy'));
+  assert.ok(enSettings.includes('targets whose ownership cannot be resolved are always denied'));
+  assert.ok(enSettings.includes("'acp.edit.permWorkspaceEdits': 'Workspace edits (workspace_edits)'"));
+  assert.ok(zhHansSettings.includes("'acp.edit.permWorkspaceEdits': '仅工作区编辑（workspace_edits）'"));
+  assert.ok(zhHantSettings.includes("'acp.edit.permWorkspaceEdits': '僅工作區編輯（workspace_edits）'"));
+  assert.ok(enDialogs.includes('"Workspace edits"'));
 });

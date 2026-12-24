@@ -4,6 +4,8 @@
 // withStorageWrite 按 key 排队，否则并发保存会丢绑定（#824）。
 // 依赖（调用时）：state（键常量、写队列）、logic（scopeKeyForConversation/标签清洗/颜色哈希）。
 
+const UNGROUPED_TAKEOVER_WARNING = '当前窗口不支持分组，已无分组接管活动页，关闭前请确认。';
+
 function scopeOf(params) {
   return L.scopeKeyForConversation(params && params.scope);
 }
@@ -34,12 +36,13 @@ async function getWorkTabRecord(scope) {
 
 // 写路径统一走 withStorageWrite(同 key 排队)：映射是「读整张 → 改一项 → 整体写回」，
 // 不排队时两个对话并发保存会互相覆盖（#824）。
-async function setWorkTabRecord(scope, tabId, groupId, rawLabel) {
+async function setWorkTabRecord(scope, tabId, groupId, rawLabel, extra) {
   try {
     await withStorageWrite(SESSION_WORK_TABS_KEY, async () => {
       const map = await readWorkTabsMap();
       map[scope] = { tabId, groupId };
       if (rawLabel != null) map[scope].label = L.sanitizeGroupLabel(rawLabel);
+      if (extra && extra.takeoverUngrouped === true) map[scope].takeoverUngrouped = true;
       const patch = { [SESSION_WORK_TABS_KEY]: map };
       // 分组降级时 groupId 为 null：别把其他分组对话依赖的 legacy groupId 覆写成 null。
       if (typeof groupId === 'number') patch[SESSION_GROUP_KEY] = groupId;
@@ -81,6 +84,10 @@ async function getValidWorkTab(scope) {
     return null;
   }
   if (rec.groupId != null && tab.groupId !== rec.groupId) {
+    await clearWorkTabRecord(scope, rec.tabId);
+    return null;
+  }
+  if (rec.groupId == null && typeof tab.groupId === 'number' && tab.groupId >= 0) {
     await clearWorkTabRecord(scope, rec.tabId);
     return null;
   }
@@ -164,6 +171,12 @@ async function scopeKeyOwningTabId(tabId) {
 
 // 快照里列出的标签页：只列本对话作用域组内的页（别的对话的组一律不列，快照不暴露别人的页）。
 async function listScopeTabs(scope, fallbackTab) {
+  if (fallbackTab) {
+    const rec = await getWorkTabRecord(scope).catch(() => null);
+    const isUngroupedTab = typeof fallbackTab.groupId === 'number' && fallbackTab.groupId < 0;
+    const isFallbackBound = !!(rec && rec.groupId == null && (fallbackTab.id == null || rec.tabId === fallbackTab.id));
+    if (isUngroupedTab || isFallbackBound) return [fallbackTab];
+  }
   const groupId = await getScopeGroupId(scope);
   let tabs = [];
   if (groupId != null) {
@@ -244,9 +257,10 @@ async function ensureTabInWorkGroup(tab, scope, rawLabel) {
 }
 
 // 把标签页绑进本对话作用域：归组 + 记录 scope→tabId（自动接管复用同一套逻辑）。
-async function bindTabToScope(tab, scope, rawLabel) {
+async function bindTabToScope(tab, scope, rawLabel, extra) {
   const groupId = await ensureTabInWorkGroup(tab, scope, rawLabel);
-  await setWorkTabRecord(scope, tab.id, groupId, rawLabel);
+  const recordExtra = extra && extra.fromTakeoverActive && groupId == null ? { takeoverUngrouped: true } : undefined;
+  await setWorkTabRecord(scope, tab.id, groupId, rawLabel, recordExtra);
   return { tab, groupId };
 }
 
@@ -295,7 +309,11 @@ async function resolveTargetTab(params) {
         '当前活动标签页属于其他对话的浏览器标签分组，本对话还没有工作页：用 browser_navigate 打开自己的页（会自动新建并归组），不要占用别的对话的页。',
       );
     }
-    return (await bindTabToScope(active, scope, params.botLabel)).tab;
+    const bound = await bindTabToScope(active, scope, params.botLabel, { fromTakeoverActive: true });
+    if (bound.groupId == null) {
+      return { ...bound.tab, ungroupedTakeover: true, takeoverWarning: UNGROUPED_TAKEOVER_WARNING };
+    }
+    return bound.tab;
   }
   if (inOtherScopeGroup) {
     throw extError(
@@ -314,4 +332,4 @@ async function resolveTargetTab(params) {
 
 // oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
 // 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
-void [listScopeTabs, resolveTargetTab];
+void [UNGROUPED_TAKEOVER_WARNING, listScopeTabs, resolveTargetTab];
