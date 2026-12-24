@@ -32,6 +32,26 @@ export function feishuUuid(botId: string, messageId: string, part: string): stri
   return createHash('sha256').update(`${botId}:${messageId}:${part}`).digest('hex').slice(0, 40);
 }
 
+/** An open code fence: how it closes, and the line that reopens it. */
+interface Fence {
+  marker: string;
+  reopen: string;
+}
+
+/**
+ * The fence state after `line`. A fence opens with three or more backticks or tildes and any info string (which has
+ * no backtick after a backtick fence); it closes only with a bare run of the same character, at least as long.
+ */
+function fenceAfter(line: string, open: Fence | undefined): Fence | undefined {
+  const m = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!m) return open;
+  const marker = m[1]!;
+  const info = m[2]!.trim();
+  if (open) return info === '' && marker.startsWith(open.marker) ? undefined : open;
+  if (marker.startsWith('`') && info.includes('`')) return undefined;
+  return { marker, reopen: `${marker}${(info.split(/\s/)[0] ?? '').slice(0, 20)}` };
+}
+
 /**
  * Split markdown into at most `maxParts` parts of at most `partChars` characters, preferring line breaks. A cut
  * inside a code fence closes the fence and reopens it in the next part, so every part renders on its own.
@@ -40,25 +60,25 @@ export function splitFeishuMarkdown(text: string, partChars: number, maxParts: n
   const parts: string[] = [];
   let buf: string[] = [];
   let len = 0;
-  let fence: string | undefined;
+  let fence: Fence | undefined;
   /** The part holds nothing but a reopened fence: flushing again would never make progress. */
   let onlyReopen = false;
-  // Room for a fence closed at the cut.
-  const room = Math.max(1, partChars - 4);
   const append = (chars: readonly string[]) => {
     if (buf.length > 0) len += 1;
     buf.push(chars.join(''));
     len += chars.length;
   };
   const flush = () => {
-    if (buf.join('').trim()) parts.push(fence !== undefined ? `${buf.join('\n')}\n\`\`\`` : buf.join('\n'));
+    if (buf.join('').trim()) parts.push(fence ? `${buf.join('\n')}\n${fence.marker}` : buf.join('\n'));
     buf = [];
     len = 0;
-    if (fence !== undefined) append(Array.from(`\`\`\`${fence}`));
+    if (fence) append(Array.from(fence.reopen));
     onlyReopen = fence !== undefined;
   };
   for (const line of text.split('\n')) {
     if (parts.length > maxParts) break;
+    // Room for a fence closed at the cut.
+    const room = Math.max(1, partChars - 1 - (fence?.marker.length ?? 3));
     let rest = Array.from(line);
     for (;;) {
       const sep = buf.length > 0 ? 1 : 0;
@@ -67,7 +87,7 @@ export function splitFeishuMarkdown(text: string, partChars: number, maxParts: n
         onlyReopen = false;
         break;
       }
-      const fresh = fence !== undefined ? fence.length + 4 : 0;
+      const fresh = fence ? fence.reopen.length + 1 : 0;
       if (buf.length > 0 && !onlyReopen && (rest.length <= room - fresh || len + sep >= room)) {
         flush();
         continue;
@@ -79,8 +99,7 @@ export function splitFeishuMarkdown(text: string, partChars: number, maxParts: n
       flush();
       if (rest.length === 0 || parts.length > maxParts) break;
     }
-    const marker = /^\s*```(\S*)\s*$/.exec(line);
-    if (marker) fence = fence === undefined ? marker[1] ?? '' : undefined;
+    fence = fenceAfter(line, fence);
   }
   if (buf.join('').trim()) parts.push(buf.join('\n'));
   const trimmed = parts.map((part) => part.trim()).filter(Boolean);
@@ -90,9 +109,25 @@ export function splitFeishuMarkdown(text: string, partChars: number, maxParts: n
   return kept;
 }
 
+/** Replaces the first `@主人` that is not inside a code fence or an inline code span. */
+function mentionOwner(part: string, mention: string): string {
+  let fence: Fence | undefined;
+  let done = false;
+  return part.split('\n').map((line) => {
+    const inside = fence !== undefined;
+    fence = fenceAfter(line, fence);
+    if (done || inside || fence) return line;
+    return line.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|@主人/g, (match) => {
+      if (done || match !== '@主人') return match;
+      done = true;
+      return mention;
+    });
+  }).join('\n');
+}
+
 /**
  * The parts of one reply. Model text may not mention anybody (`<at` is broken up, so `user_id="all"` cannot be
- * forged); the one exception is the first `@主人`, which the platform turns into a real mention of the owner.
+ * forged); the one exception is the first `@主人` outside code, which the platform turns into a real mention.
  */
 export function renderFeishuReply(
   input: { outcome: string; replyText: string },
@@ -105,11 +140,13 @@ export function renderFeishuReply(
   const safe = input.replyText.replace(/<(\/?)\s*at\b/gi, '＜$1at');
   const parts = splitFeishuMarkdown(safe, limits.partChars, limits.maxParts);
   if (parts.length === 0) return [FEISHU_WORDS.error];
+  if (!owner.openId) return parts;
+  const mention = `<at user_id="${owner.openId}">${owner.name.replace(/[<>&"]/g, '') || '主人'}</at>`;
   let mentioned = false;
   return parts.map((part) => {
-    if (mentioned || !owner.openId || !part.includes('@主人')) return part;
-    mentioned = true;
-    const name = owner.name.replace(/[<>&"]/g, '') || '主人';
-    return part.replace('@主人', () => `<at user_id="${owner.openId}">${name}</at>`);
+    if (mentioned) return part;
+    const out = mentionOwner(part, mention);
+    mentioned = out !== part;
+    return out;
   });
 }
