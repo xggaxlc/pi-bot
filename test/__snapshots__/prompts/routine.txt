@@ -150,7 +150,7 @@
 </guidelines>
 </instructions>
 
-=== tools（26 个，紧凑 JSON 14258 字符；下面是格式化后的同一份）===
+=== tools（26 个，紧凑 JSON 14263 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -179,7 +179,7 @@
     "type": "function",
     "function": {
       "name": "memory",
-      "description": "读写长期记忆（L1）：view/add/replace/remove，history 看账本，undo 按号撤最新写入；仅记长期事实，超 80% 先合并。",
+      "description": "读写 Bot 长期记忆（L1）：view/add/replace/remove，history 看账本，undo 按号撤最新写入；仅记长期事实，超 80% 先合并。",
       "parameters": {
         "type": "object",
         "properties": {
