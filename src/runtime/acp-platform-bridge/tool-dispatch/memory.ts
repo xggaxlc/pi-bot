@@ -24,8 +24,16 @@ export async function runMemoryTool(
   else if (action === 'add') op = { action: 'add', content };
   else if (action === 'replace') op = { action: 'replace', oldText, content };
   else if (action === 'remove') op = { action: 'remove', oldText };
-  else {
-    return { text: `Error: 未知 action ${action}（view | add | replace | remove）`, isError: true };
+  else if (action === 'history') op = { action: 'history', limit: boundedCount(args.limit, 1, 100) };
+  else if (action === 'undo') {
+    // 与原生 `memory` 工具同一套语义：eventId 必填，不猜。
+    const eventId = typeof args.eventId === 'number' && Number.isFinite(args.eventId) ? Math.trunc(args.eventId) : 0;
+    if (eventId <= 0) {
+      return { text: 'Error: undo 需要 eventId（来自 action="history" 输出里的 #号）', isError: true };
+    }
+    op = { action: 'undo', eventId };
+  } else {
+    return { text: `Error: 未知 action ${action}（view | add | replace | remove | history | undo）`, isError: true };
   }
 
   const result = services.memory.apply(scope, op, bot, {
@@ -37,10 +45,20 @@ export async function runMemoryTool(
         ? await services.lastUserMessage(conversationId)
         : undefined,
   });
+  // 与原生工具一致：`history` 只回账本（它自己就是一行一条），不再贴整篇记忆。
+  const usage = action === 'history' ? '' : `\n\n${renderUsage(result.view)}`;
   return {
-    text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}`,
+    text: `${result.ok ? '' : '✗ '}${result.message}${usage}`,
     isError: !result.ok,
   };
+}
+
+/** `limit` 这类计数参数：非数字 / 越界就回到默认（见原生 `memory` 工具的同名处理）。 */
+function boundedCount(raw: unknown, min: number, max: number): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return undefined;
+  return Math.min(Math.max(Math.trunc(value), min), max);
 }
 
 export function runMemoryFilesTool(

@@ -9,10 +9,12 @@ export function buildMemoryToolDefinitions(): McpToolDef[] {
       inputSchema: {
         type: 'object',
         properties: {
-          action: { type: 'string', description: 'view 列条目；add 新增；replace 替换；remove 删除。' },
+          action: { type: 'string', description: 'view 列条目；add 新增；replace 替换；remove 删除；history 看写入账本；undo 撤销一条。' },
           scope: { type: 'string', description: 'user 全部 Bot 共享，bot 只自己可见；默认 bot。' },
           content: { type: 'string', description: '要写进去的事实，一条一个，短而具体。' },
           oldText: { type: 'string', description: 'replace / remove 用来定位旧条目的片段，必须在条目里唯一。' },
+          limit: { type: 'number', description: 'history 看最近几条账本，默认 30。' },
+          eventId: { type: 'number', description: 'undo 要撤销的账本编号，来自 history 的 #号。' },
         },
         required: ['action'],
       },

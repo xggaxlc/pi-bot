@@ -1,1 +1,1 @@
-读写 Bot 长期记忆（L1）：view 列条目，add/replace/remove 改一条；仅记跨会话仍成立的事实，80% 后先合并（replace）再新增。
+读写 Bot 长期记忆（L1）：view 列条目，add/replace/remove 改一条，history 看账本，undo 撤销；超 80% 先合并再新增。

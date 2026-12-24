@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS, botMemoryDir } from '../config.js';
 import { readText, writeTextAtomic } from '../util/files.js';
+import { applyLedgerOp } from './ledger.js';
+import { undoRefusal } from './undo-guard.js';
 import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
@@ -51,6 +53,8 @@ export function isUndoableMemoryOp(op: string): boolean {
 }
 
 const ENTRY_SEPARATOR = '\n§\n';
+/** 判「这条撤销过没有」时往回看多少条账本（`undo` 只可能出现在被撤销事件之后）。 */
+const UNDO_LEDGER_SCAN = 500;
 const TOPICS_MARKER = '<!-- topics -->';
 
 /** Anything with a `<!-- m:… -->` comment stripped: what the model reads and what counts against the limit. */
@@ -255,6 +259,9 @@ export class MemoryStore {
   }
 
   private applyInner(scope: MemoryScope, op: MemoryOp, bot: BotConfig, actor: MemoryActor): MemoryResult {
+    // `history` / `undo` 不是「写一条记忆」：前者一个字节都不改（`withWriteNotice` 只在真写过文件时才发通知，
+    // 所以它自然不发），后者只撤本作用域的记录（换了作用域直接报错，见 `store.undo`）。调度细节在 `ledger.ts`。
+    if (op.action === 'history' || op.action === 'undo') return applyLedgerOp(this, op, scope, bot, actor);
     if (op.action === 'view') {
       const view = this.read(scope, bot);
       return { ok: true, message: renderUsage(view), view };
@@ -430,14 +437,20 @@ export class MemoryStore {
   }
 
   /** Restore the value a change replaced. The undo itself is recorded as a new event. */
-  undo(eventId: number, actor: MemoryActor): { ok: boolean; message: string } {
+  undo(eventId: number, actor: MemoryActor, expectScope?: MemoryScope): { ok: boolean; message: string } {
     const event = this.db.event(eventId);
-    if (!event) return { ok: false, message: `没有变更 ${eventId}` };
+    // 撤销别的作用域要先按那个作用域过审批（`memory.write.user`）：审批按调用方传的 scope 判。UI 路由不传。
+    if (expectScope !== undefined && event !== undefined && event.scope !== expectScope) {
+      return { ok: false, message: `#${eventId} 属于 ${event.scope} 作用域，请显式传 scope="${event.scope}" 再撤销` };
+    }
+    if (!event) return { ok: false, message: `没有找到 #${eventId} 这条变更记录（用 action="history" 看最近的 eventId）` };
     // Only a write can be undone. A read (`op: 'search'`, D46) carries empty before/after by design, so
     // restoring it would blank the file it points at.
     if (!isUndoableMemoryOp(event.op)) {
-      return { ok: false, message: `#${eventId} 是 ${event.op}，不是可撤销的变更` };
+      return { ok: false, message: `#${eventId} 是 ${event.op} 记录，不能撤销（只有写入类可撤销：add / replace / remove / edit / 主题文件）` };
     }
+    const refusal = undoRefusal(event, this.db.events(event.scope, event.owner, UNDO_LEDGER_SCAN));
+    if (refusal) return { ok: false, message: refusal };
     return this.withWriteNotice(event.scope, event.owner, () => this.undoInner(eventId, event, actor));
   }
 

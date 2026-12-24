@@ -631,7 +631,8 @@ export function createApprovals(deps: ApprovalsDeps) {
 
       if ((tool === 'memory' || tool === 'memory_files') && (args.scope ?? 'bot') === 'user') {
         const action = String(args.action ?? 'view');
-        if (action === 'view' || action === 'list' || action === 'read') return { capability: undefined, reason: '' };
+        // `history` 只读账本；`undo` 会改文件，仍按写处理。
+        if (action === 'view' || action === 'list' || action === 'read' || action === 'history') return { capability: undefined, reason: '' };
         return { capability: 'memory.write.user', reason: '写入全局 USER.md' };
       }
 

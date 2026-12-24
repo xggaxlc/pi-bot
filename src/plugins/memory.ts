@@ -1,5 +1,5 @@
 import { CompactionTask, defineExtension, defineTool, hook, section } from '@earendil-works/pi-durable';
-import { obj, opt, str } from '@earendil-works/pi-schema';
+import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
@@ -30,13 +30,15 @@ export function createMemoryPlugin(services: PluginServices) {
     name: 'memory',
     description: renderPrompt('tools/memory'),
     parameters: obj({
-      action: str({ description: 'view 列条目；add 新增；replace 替换；remove 删除。' }),
+      action: str({ description: 'view 列条目；add 新增；replace 替换；remove 删除；history 看写入账本；undo 撤销一条。' }),
       scope: opt(str({ description: 'user 全部 Bot 共享，bot 只自己可见；默认 bot。' })),
       content: opt(str({ description: '要写进去的事实，一条一个，短而具体。' })),
       oldText: opt(str({ description: 'replace / remove 用来定位旧条目的片段，必须在条目里唯一。' })),
+      limit: opt(num({ description: 'history 看最近几条账本，默认 30。' })),
+      eventId: opt(num({ description: 'undo 要撤销的账本编号，来自 history 的 #号。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
-      const args = rawArgs as { action?: string; scope?: string; content?: string; oldText?: string };
+      const args = rawArgs as { action?: string; scope?: string; content?: string; oldText?: string; limit?: number; eventId?: number };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
@@ -52,7 +54,15 @@ export function createMemoryPlugin(services: PluginServices) {
       else if (action === 'add') op = { action: 'add', content: args.content ?? '' };
       else if (action === 'replace') op = { action: 'replace', oldText, content: args.content ?? '' };
       else if (action === 'remove') op = { action: 'remove', oldText };
-      else return { output: [{ type: 'text' as const, text: `Error: 未知 action ${action}（view | add | replace | remove）` }], isError: true };
+      else if (action === 'history') op = { action: 'history', limit: parseBoundedCount(args.limit, 1, 100) };
+      else if (action === 'undo') {
+        // eventId 是唯一的入参，缺了就不能猜一条来撤 —— 猜错等于替模型删掉别人的记忆。
+        const eventId = typeof args.eventId === 'number' && Number.isFinite(args.eventId) ? Math.trunc(args.eventId) : 0;
+        if (eventId <= 0) {
+          return { output: [{ type: 'text' as const, text: 'Error: undo 需要 eventId（来自 action="history" 输出里的 #号）' }], isError: true };
+        }
+        op = { action: 'undo', eventId };
+      } else return { output: [{ type: 'text' as const, text: `Error: 未知 action ${action}（view | add | replace | remove | history | undo）` }], isError: true };
 
       const result = services.memory.apply(scope, op, bot, {
         botId: bot.id,
@@ -67,11 +77,13 @@ export function createMemoryPlugin(services: PluginServices) {
       // A frozen snapshot only changes at the next freeze (reset / compaction / dispatch). Saying so is the difference
       // between the model trusting its own write and re-reading memory to “check it stuck” (M-e).
       const frozenNote =
-        result.ok && action !== 'view' && services.memoryConfig(bot).injection === 'frozen'
+        result.ok && action !== 'view' && action !== 'history' && services.memoryConfig(bot).injection === 'frozen'
           ? '\n\n本会话提示词要到下次重置或压缩才更新。'
           : '';
+      // `history` 只回账本：账本本来就是「一条一行」，再贴一遍整篇记忆（`renderUsage`）纯属噪声。
+      const usage = action === 'history' ? '' : `\n\n${renderUsage(result.view)}`;
       return {
-        output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}\n\n${renderUsage(result.view)}${frozenNote}` }],
+        output: [{ type: 'text' as const, text: `${result.ok ? '' : '✗ '}${result.message}${usage}${frozenNote}` }],
         isError: !result.ok,
         details: { scope, used: result.view.used, limit: result.view.limit },
       };
@@ -271,6 +283,14 @@ export function createMemoryPlugin(services: PluginServices) {
     sections: [section('memory-guide', () => renderPrompt('memory/guide', { memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT } })), userProfile, botMemorySection],
     hooks: [snapshotAfterCompaction],
   });
+}
+
+/** `limit` 这类计数参数：非数字 / 越界就回到默认（宁可给默认宽度，也不要因为模型写 `"10"` 就整次报错）。 */
+function parseBoundedCount(raw: unknown, min: number, max: number): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value)) return undefined;
+  return Math.min(Math.max(Math.trunc(value), min), max);
 }
 
 /** `since` accepts an ISO date/date-time or an epoch-millisecond number; `undefined` means "no floor". */

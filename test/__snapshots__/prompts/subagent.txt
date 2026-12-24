@@ -122,7 +122,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13648 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13812 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -151,13 +151,13 @@
     "type": "function",
     "function": {
       "name": "memory",
-      "description": "读写 Bot 长期记忆（L1）：view 列条目，add/replace/remove 改一条；仅记跨会话仍成立的事实，80% 后先合并（replace）再新增。",
+      "description": "读写 Bot 长期记忆（L1）：view 列条目，add/replace/remove 改一条，history 看账本，undo 撤销；超 80% 先合并再新增。",
       "parameters": {
         "type": "object",
         "properties": {
           "action": {
             "type": "string",
-            "description": "view 列条目；add 新增；replace 替换；remove 删除。"
+            "description": "view 列条目；add 新增；replace 替换；remove 删除；history 看写入账本；undo 撤销一条。"
           },
           "scope": {
             "type": "string",
@@ -170,6 +170,14 @@
           "oldText": {
             "type": "string",
             "description": "replace / remove 用来定位旧条目的片段，必须在条目里唯一。"
+          },
+          "limit": {
+            "type": "number",
+            "description": "history 看最近几条账本，默认 30。"
+          },
+          "eventId": {
+            "type": "number",
+            "description": "undo 要撤销的账本编号，来自 history 的 #号。"
           }
         },
         "required": [

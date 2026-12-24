@@ -49,7 +49,7 @@ const REMOVED: Record<string, string[]> = {
   memory_files: ['old_str', 'new_str', 'oldStr', 'newStr', 'insert_line', 'new_path', 'file_text'],
 };
 const KEPT: Record<string, string[]> = {
-  memory: ['action', 'scope', 'content', 'oldText'],
+  memory: ['action', 'scope', 'content', 'oldText', 'limit', 'eventId'],
   memory_files: ['command', 'scope', 'path', 'oldText', 'newText', 'insertLine', 'newPath', 'fileText'],
 };
 
