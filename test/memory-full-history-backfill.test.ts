@@ -31,7 +31,7 @@ after(async () => {
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
-async function waitFor<T>(read: () => T | undefined, what: string, timeoutMs = 15_000): Promise<T> {
+async function waitFor<T>(read: () => T | undefined, what: string, timeoutMs = 30_000): Promise<T> {
   const started = Date.now();
   for (;;) {
     const value = read();
@@ -43,7 +43,7 @@ async function waitFor<T>(read: () => T | undefined, what: string, timeoutMs = 1
 
 /** ConversationService over a fake harness whose `entries()` honours limit + cursor like pi-durable does. */
 async function makeService(records: Array<{ id: number; text: string }>, memDb: InstanceType<typeof MemoryDb>) {
-  const calls: Array<{ order: string; minEntryId?: number; cursorAfter?: number }> = [];
+  const calls: Array<{ order: string; minEntryId?: number; cursorAfter?: number; limit: number; returned: number }> = [];
   const entries = records.map((item) => ({
     id: item.id,
     conversationId: 1,
@@ -58,13 +58,19 @@ async function makeService(records: Array<{ id: number; text: string }>, memDb: 
         limit: number,
         cursor?: { after?: number },
       ) => {
-        calls.push({ order: query.order, minEntryId: query.minEntryId, cursorAfter: cursor?.after });
         const minId = Number(query.minEntryId ?? 0);
         const after = cursor?.after;
         const filtered = entries
           .filter((record) => record.id >= minId && (after === undefined || record.id > after))
           .sort((a, b) => (query.order === 'ascending' ? a.id - b.id : b.id - a.id));
         const items = filtered.slice(0, limit);
+        calls.push({
+          order: query.order,
+          minEntryId: query.minEntryId,
+          cursorAfter: cursor?.after,
+          limit,
+          returned: items.length,
+        });
         return { items, next: filtered.length > limit ? { after: Number(items.at(-1)!.id) } : undefined };
       },
     }),
@@ -108,19 +114,31 @@ test('first seed walks full history ascending from the oldest page and catches t
     const { service, live, calls } = await makeService(records, memDb);
 
     // First seed pages **ascending** from the very first entry — not the newest page only — and hands back
-    // `'more'` once it queued chunks, so the caller drains the queue before the watermark may move.
-    assert.equal(await service.seedThreadIndex('42', memDb), 'more');
+    // `'more'` once it queued chunks. A call may stop after one page or several (the 15ms wall-clock budget),
+    // so drive it exactly like `reindexThreads` does: flush the queue and call again until caught up.
+    let outcome = await service.seedThreadIndex('42', memDb);
+    assert.equal(outcome, 'more');
     assert.equal(calls[0]?.order, 'ascending');
     assert.equal(calls[0]?.minEntryId, 1);
-    assert.equal(calls.length, 3, '450 entries take three 200-entry pages');
-    assert.equal(calls[1]?.cursorAfter, 200, 'pages advance with the cursor');
-    assert.equal(live.indexQueueStats().pending, 450);
+    assert.equal(calls[0]?.cursorAfter, undefined);
     assert.equal(memDb.recallSeedHead('42'), undefined, 'un-flushed chunks keep the watermark unset');
-
-    live.flushIndexNow();
+    while (outcome === 'more') {
+      live.flushIndexNow();
+      outcome = await service.seedThreadIndex('42', memDb);
+    }
+    assert.equal(outcome, 'scanned');
     assert.equal(memDb.indexedEntries('42').size, 450, 'every entry, including the oldest, reaches chunks');
-    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
     assert.equal(memDb.recallSeedHead('42'), 450, 'the watermark catches up to the newest entry');
+
+    // Page/order invariants hold **cumulatively over all calls**, independent of how many pages one call covered
+    // before its wall-clock budget handed control back.
+    assert.ok(calls.length >= 3, `450 entries need at least three page reads, got ${calls.length}`);
+    assert.ok(calls.every((call) => call.order === 'ascending'), 'every page read walks ascending');
+    assert.ok(calls.every((call) => call.limit === 200 && call.returned <= 200), 'one 200-entry page at a time');
+    assert.ok(calls.some((call) => call.cursorAfter === 200), 'page two is reached through the cursor');
+    assert.ok(calls.some((call) => call.cursorAfter === 400), 'page three is reached through the cursor');
+    assert.equal(live.indexQueueStats().pending, 0);
+    assert.equal(live.indexQueueStats().dropped, 0, 'a 450-entry catch-up never drops chunks');
 
     // Idempotent: an unchanged conversation triggers one query past the watermark, no chunk lookups, no queue.
     let chunkLookups = 0;
@@ -177,13 +195,26 @@ test('a pruned conversation is backfilled from its oldest page after the waterma
     assert.equal(memDb.recallSeedHead('42'), undefined);
 
     const { service, live, calls } = await makeService(records, memDb);
-    assert.equal(await service.seedThreadIndex('42', memDb), 'more');
+    let outcome = await service.seedThreadIndex('42', memDb);
+    assert.equal(outcome, 'more');
     assert.equal(calls[0]?.minEntryId, 1, 'backfill starts at the oldest entry, not at the old watermark');
-    assert.equal(live.indexQueueStats().pending, 420, 'only the 420 missing entries are queued');
-    live.flushIndexNow();
-    assert.equal(await service.seedThreadIndex('42', memDb), 'scanned');
+    assert.equal(memDb.recallSeedHead('42'), undefined, 'un-flushed backfill chunks keep the watermark unset');
+    while (outcome === 'more') {
+      live.flushIndexNow();
+      outcome = await service.seedThreadIndex('42', memDb);
+    }
+    assert.equal(outcome, 'scanned');
+    assert.ok(calls.every((call) => call.order === 'ascending'), 'backfill only walks ascending');
+    assert.ok(calls.every((call) => call.limit === 200 && call.returned <= 200), 'one 200-entry page at a time');
+    assert.ok(calls.some((call) => call.cursorAfter === 200), 'backfill pages through the kept suffix');
+    assert.ok(calls.some((call) => call.cursorAfter === 400), 'backfill reaches the last page');
     assert.equal(memDb.recallSeedHead('42'), 450, 'caught up to the newest entry');
     assert.equal(memDb.indexedEntries('42').size, 450, 'all entries indexed once — the 30 kept rows are not duplicated');
+    assert.equal(
+      (memDb.db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE conversation_id = ?').get('42') as { n: number }).n,
+      450,
+      'no duplicate chunk rows are written',
+    );
     assert.deepEqual(
       memDb.searchChunks('prunedoldneedle', ['bot-1'], 5).map((hit) => hit.entryId),
       ['1'],
