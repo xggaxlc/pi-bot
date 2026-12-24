@@ -109,7 +109,9 @@ export function fakeFeishu(now: () => number = Date.now) {
         },
       };
     },
-    chatInfo: async (_appId, chatId) => {
+    chatInfo: async (appId, chatId) => {
+      // Like the adapter: no call without the credentials the platform hands out for this app.
+      if (!fake.deps?.credentials(appId)) throw new Error('fake: no credentials for this app');
       const info = fake.chats.get(chatId) ?? { external: false, chatStatus: 'normal', name: `群${chatId}` };
       if (info === 'error') throw new Error('fake chat api failure');
       return info;

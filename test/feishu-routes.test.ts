@@ -25,7 +25,10 @@ for (const stream of [process.stdout, process.stderr]) {
   }) as typeof stream.write;
 }
 
-const { app, platform } = await import('../src/server.js');
+const { app, platform, maintenance } = await import('../src/server.js');
+const { listTrash } = await import('../src/domain/trash.js');
+const { buildBotExport } = await import('../src/runtime/bot-export.js');
+const { buildTransferBundle } = await import('../src/runtime/bot-transfer-export.js');
 const { getFeishuBinding } = await import('../src/db/feishu.js');
 const { readFeishuSecret } = await import('../src/domain/feishu-secrets.js');
 const { FEISHU_LINK_TEXT } = await import('../src/runtime/feishu/link.js');
@@ -209,6 +212,74 @@ test('a cancelled scan is no longer part of the state, and its link is never log
   assert.ok(!printed.includes('feishu.test/scan'), 'the scan link was logged');
   const dump = db.prepare("SELECT group_concat(sql, ' ') AS s FROM sqlite_master").get() as { s: string };
   assert.ok(!/url/i.test(dump.s.split('feishu_').slice(1).join(' ')), 'a feishu table has a url column');
+});
+
+const retention = (platform as unknown as { retention: { applyTrashRetention(entries: unknown[]): Promise<{ purged: number }> } }).retention;
+const bind = async (botId: string, appId: string) => {
+  await call('POST', `/api/bots/${botId}/feishu/register`);
+  fake.scans.at(-1)!.confirm({ appId, appSecret: `${SECRET}-${appId}`, ownerOpenId: 'ou_owner_abcd1234' });
+  await until(() => getFeishuBinding(db, botId)?.appId === appId && fake.open().some((c) => c.appId === appId), 'bound and connected');
+};
+
+test('trash expiry removes the Feishu data, but not that of a bot of the same id that exists again', async () => {
+  const gone = newBot('Expired');
+  await bind(gone, 'cli_00000000000000c1');
+  assert.equal((await call('DELETE', `/api/bots/${gone}`)).status, 200);
+  await until(() => !fake.open().some((c) => c.appId === 'cli_00000000000000c1'), 'disconnected');
+  assert.equal(fs.existsSync(secretFile(gone)), true);
+  const expired = listTrash().filter((e) => e.botId === gone).map((e) => ({ ...e, deletedAt: Date.now() + 1000 }));
+  assert.equal(expired.length, 1);
+  assert.equal((await retention.applyTrashRetention(expired)).purged, 1);
+  assert.equal(getFeishuBinding(db, gone), undefined);
+  assert.equal(fs.existsSync(secretFile(gone)), false);
+  // A bot created later under this id starts from nothing.
+  platform.store.createBot({ id: gone, name: 'Expired again', model: { provider: 'fake', modelId: 'fake-1' } } as never);
+  assert.deepEqual((await call('GET', `/api/bots/${gone}/feishu`)).json, { binding: null });
+
+  const back = newBot('Back');
+  await bind(back, 'cli_00000000000000c2');
+  assert.equal((await call('DELETE', `/api/bots/${back}`)).status, 200);
+  const entry = listTrash().find((e) => e.botId === back)!;
+  assert.equal((await call('POST', `/api/trash/${entry.dirname}/restore`)).status, 200);
+  await until(() => fake.open().some((c) => c.appId === 'cli_00000000000000c2'), 'reconnected');
+  // The old trash entry runs out although the bot is in use again: its data stays.
+  assert.equal((await retention.applyTrashRetention([{ ...entry, deletedAt: Date.now() + 1000 }])).purged, 1);
+  assert.equal(getFeishuBinding(db, back)?.appId, 'cli_00000000000000c2');
+  assert.equal(fs.existsSync(secretFile(back)), true);
+  assert.equal((await call('GET', `/api/bots/${back}/feishu`)).json.binding.connection, 'connected');
+});
+
+test('exports and the daily backup carry no app secret', async () => {
+  const botId = newBot('Exported');
+  await bind(botId, 'cli_00000000000000d1');
+  const secret = `${SECRET}-cli_00000000000000d1`;
+  assert.ok(fs.readFileSync(secretFile(botId), 'utf8').includes(secret));
+  const bot = platform.store.getBot(botId)!;
+  const exported = await buildBotExport({ bot, db, harness: platform.harnessInstance });
+  const bundle = await buildTransferBundle({ bots: [bot], db, harness: platform.harnessInstance });
+  for (const file of [...exported.files, ...bundle.files]) {
+    assert.ok(!Buffer.from(file.data).includes(SECRET), `${file.path} carries the app secret`);
+  }
+  assert.equal((await call('GET', `/api/bots/${botId}/export`)).status, 200);
+  await maintenance.runOnce({ force: true });
+  // Everything under the data directory except `secrets/` itself: databases, their backups, the bots archive.
+  const offenders: string[] = [];
+  let scanned = 0;
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const file = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (file !== path.join(data, 'secrets')) walk(file);
+      } else if (entry.isFile()) {
+        scanned += 1;
+        if (fs.readFileSync(file).includes(SECRET)) offenders.push(path.relative(data, file));
+      }
+    }
+  };
+  walk(data);
+  assert.deepEqual(offenders, []);
+  assert.ok(scanned > 3);
+  assert.ok(fs.readdirSync(data, { recursive: true }).some((name) => /bots-.*\.tar$/.test(String(name))), 'no bots archive was written');
 });
 
 test('no response and no log line carries a secret, an app id or a full open_id', () => {

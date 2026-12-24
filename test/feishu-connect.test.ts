@@ -18,6 +18,7 @@ after(() => fs.rmSync(data, { recursive: true, force: true }));
 
 const { createFeishuSchema, getFeishuBinding, insertFeishuBinding, listFeishuCandidates } = await import('../src/db/feishu.js');
 const { readFeishuSecret, writeFeishuSecret } = await import('../src/domain/feishu-secrets.js');
+const { collectAllSecretValuesForRedaction } = await import('../src/domain/secrets.js');
 const { FEISHU_LINK_TEXT, FeishuLink, FeishuRequestError } = await import('../src/runtime/feishu/link.js');
 const { FEISHU_REGISTER_TEXT, FeishuRegistrations } = await import('../src/runtime/feishu/registration.js');
 const { FeishuService } = await import('../src/runtime/feishu/service.js');
@@ -38,13 +39,13 @@ function world(options: { limits?: Record<string, unknown> } = {}) {
   const alive = new Set<string>();
   const store = { getBot: (id: string) => (alive.has(id) ? ({ id } as never) : undefined) };
   const fake = fakeFeishu(now);
-  const boot = (over: { here?: typeof HERE; load?: FakeFeishu['load'] | null } = {}) => {
+  const boot = (over: { here?: typeof HERE; load?: FakeFeishu['load'] | null; retryMs?: number[] } = {}) => {
     const service = new FeishuService({
       db, store, now, harness: never, ensureDmThread: never, subscribe: never, refreshBeforeDispatch: never,
       deliverAcpFeishuMessage: never, hasActiveAcpRun: never, isRecovering: never, resetThread: never,
     });
     const link = new FeishuLink({
-      db, store, service, now, here: over.here ?? HERE, retryMs: [5], rebuildMs: [30],
+      db, store, service, now, here: over.here ?? HERE, retryMs: over.retryMs ?? [5], rebuildMs: [30],
       ...(over.load === null ? {} : { loadPlatform: over.load ?? fake.load }),
     });
     const registrations = new FeishuRegistrations({
@@ -91,7 +92,8 @@ test('scan: success writes credentials, binding and connection, also when nobody
   await until(() => w.fake.open().length === 1, 'connection');
   const binding = getFeishuBinding(w.db, botId)!;
   assert.deepEqual([binding.appId, binding.botOpenId, binding.expectedOwnerOpenId, binding.status], [app.appId, 'ou_bot_0000', app.ownerOpenId, 'waiting_group']);
-  assert.deepEqual(readFeishuSecret(botId), { ...app, enabledOn: HERE });
+  // The person who scanned is in the binding row now; the file holds the credentials and where they are enabled.
+  assert.deepEqual(readFeishuSecret(botId), { appId: app.appId, appSecret: app.appSecret, enabledOn: HERE });
   assert.equal(mode(secretFile(botId)), 0o600);
   assert.equal(mode(path.dirname(secretFile(botId))), 0o700);
   assert.deepEqual(fs.readdirSync(path.dirname(secretFile(botId))).filter((f) => f.endsWith('.tmp')), []);
@@ -579,4 +581,221 @@ test('secrets: never in what the web gets or in a refusal', async () => {
   const { started, app } = await connected(w, botId);
   const seen = JSON.stringify([started, w.registrations.status(botId, started.sessionId), w.link.state(botId), await refusal(() => w.registrations.start(botId))]);
   assert.ok(!seen.includes(SECRET) && !seen.includes(app.appId) && !seen.includes(app.ownerOpenId!), seen);
+});
+
+// ---------------------------------------------------------------- review round: unbind, purge and a scan at the same time
+
+/** A scan whose user has confirmed and which is now identifying the bot; `release()` lets it go on. */
+async function finishing(w: ReturnType<typeof world>, botId: string) {
+  let release!: () => void;
+  w.fake.botInfoGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const calls = w.fake.botInfoCalls.length;
+  const started = await w.registrations.start(botId);
+  const app = w.fake.scans.at(-1)!.confirm();
+  await until(() => w.fake.botInfoCalls.length === calls + 1, 'identifying');
+  return {
+    started,
+    app,
+    release: async () => {
+      release();
+      w.fake.botInfoGate = undefined;
+      await until(() => w.registrations.status(botId, started.sessionId)?.status !== 'pending', 'scan ended');
+      await new Promise((r) => setTimeout(r, 20));
+    },
+  };
+}
+const nothingLeft = (w: ReturnType<typeof world>, botId: string) => {
+  assert.equal(getFeishuBinding(w.db, botId), undefined, 'a binding is left');
+  assert.equal(fs.existsSync(secretFile(botId)), false, 'credentials are left');
+  assert.equal(w.fake.open().length, 0, 'a connection is left');
+};
+
+test('unbind while a scan is finishing: nothing is kept, and a new scan right after is a real one', async () => {
+  const w = world();
+  const botId = w.bot();
+  const scan = await finishing(w, botId);
+  await w.link.unbind(botId);
+  await scan.release();
+  nothingLeft(w, botId);
+  assert.equal(w.registrations.status(botId, scan.started.sessionId)?.status, 'error');
+  // Not reused without a scan, and not held back either.
+  const again = await w.registrations.start(botId);
+  assert.match(again.url, /^https:/);
+  assert.equal(w.fake.scans.length, 2);
+  const app = w.fake.scans[1]!.confirm();
+  await until(() => w.fake.open().length === 1, 'connected');
+  assert.equal(getFeishuBinding(w.db, botId)?.appId, app.appId);
+  await w.link.stop();
+});
+
+test('purge while a scan is finishing: binding, credentials and connection are not rebuilt', async () => {
+  const w = world();
+  const botId = w.bot();
+  const scan = await finishing(w, botId);
+  // As in the real purge, the bot still exists when its data is deleted.
+  w.link.forgetBot(botId);
+  await scan.release();
+  nothingLeft(w, botId);
+});
+
+test('unbind: a scan that completes while the unbind is waiting writes nothing, and none can start meanwhile', async () => {
+  const w = world();
+  const botId = w.bot();
+  const scan = await finishing(w, botId);
+  let reached = false;
+  let letGo!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    letGo = resolve;
+  });
+  const unbind = w.service.unbind.bind(w.service);
+  w.service.unbind = async (id: string) => {
+    await unbind(id);
+    reached = true;
+    await waiting;
+  };
+  const unbinding = w.link.unbind(botId);
+  await until(() => reached, 'unbind is waiting');
+  await scan.release();
+  const refused = await refusal(() => w.registrations.start(botId));
+  assert.deepEqual([refused.status, refused.message], [409, FEISHU_REGISTER_TEXT.unbinding]);
+  plainChinese(FEISHU_REGISTER_TEXT.unbinding);
+  letGo();
+  await unbinding;
+  nothingLeft(w, botId);
+});
+
+for (const killed of ['before the rows are deleted', 'after the rows are deleted'] as const) {
+  test(`unbind killed ${killed}: after the restart the app is never reused without a scan`, async () => {
+    const w = world();
+    const botId = w.bot();
+    await connected(w, botId);
+    const unbind = w.service.unbind.bind(w.service);
+    w.service.unbind = async (id: string) => {
+      if (killed === 'after the rows are deleted') await unbind(id);
+      throw new Error('killed');
+    };
+    await assert.rejects(w.link.unbind(botId), /killed/);
+    await w.link.stop();
+
+    const next = w.boot();
+    next.link.start();
+    await next.link.sync(botId);
+    assert.equal(w.fake.open().length, 0);
+    if (getFeishuBinding(w.db, botId)) {
+      // Half-way: the page says the credentials are missing; unbinding again finishes the job.
+      assert.equal(next.link.state(botId).binding?.lastError, FEISHU_LINK_TEXT.noCredentials);
+      assert.equal((await refusal(() => next.registrations.start(botId))).status, 409);
+      await next.link.unbind(botId);
+    }
+    assert.equal(fs.existsSync(secretFile(botId)), false);
+    const scans = w.fake.scans.length;
+    const again = await next.registrations.start(botId);
+    assert.equal(w.fake.scans.length, scans + 1);
+    assert.match(again.url, /^https:/);
+  });
+}
+
+test('shutdown is not kept waiting by the retries after a scan', async () => {
+  const w = world({ limits: { finishRetryMs: [3_000, 3_000] } });
+  const botId = w.bot();
+  w.fake.botInfoFailures = 5;
+  await w.registrations.start(botId);
+  const app = w.fake.scans[0]!.confirm();
+  await until(() => w.fake.botInfoCalls.length === 1, 'first attempt failed');
+  const before = Date.now();
+  w.registrations.stop();
+  // The app exists, so its credentials are kept for the next start: at once, not after the wait.
+  await until(() => readFeishuSecret(botId) !== undefined, 'kept at once', 500);
+  assert.ok(Date.now() - before < 500);
+  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.fake.botInfoCalls.length, 1);
+});
+
+test('connection: an upper-case app id is valid', async () => {
+  const w = world();
+  const botId = w.bot();
+  await connected(w, botId, { appId: 'cli_0123456789ABCDEF', appSecret: `${SECRET}-upper` });
+  assert.equal(w.fake.open()[0]!.appId, 'cli_0123456789ABCDEF');
+  await w.link.stop();
+});
+
+test('connection: a start that fails says why, and the message goes once connected', async () => {
+  const w = world();
+  const botId = w.bot();
+  const { app } = await connected(w, botId);
+  await w.link.stop();
+
+  // Feishu cannot be reached.
+  w.fake.connectFailures = 1;
+  const slow = w.boot({ retryMs: [200] });
+  slow.link.start();
+  // Not `sync()`: that would be a second attempt. Only the one from `start()` has failed here.
+  await until(() => w.fake.connectFailures === 0, 'first attempt failed');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual([slow.link.state(botId).binding?.connection, slow.link.state(botId).binding?.lastError], ['disconnected', FEISHU_LINK_TEXT.retrying]);
+  await until(() => slow.link.state(botId).binding?.connection === 'connected', 'retried');
+  assert.equal(slow.link.state(botId).binding?.lastError, undefined);
+  await slow.link.stop();
+
+  // The adapter itself cannot be loaded.
+  let broken = true;
+  let tried = 0;
+  const flaky = w.boot({
+    retryMs: [200],
+    load: async (deps) => {
+      tried += 1;
+      if (broken) throw new Error('Cannot find module lark-platform.js');
+      return await w.fake.load(deps);
+    },
+  });
+  flaky.link.start();
+  await until(() => tried === 1, 'first load failed');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual([flaky.link.state(botId).binding?.connection, flaky.link.state(botId).binding?.lastError], ['disconnected', FEISHU_LINK_TEXT.adapterFailed]);
+  plainChinese(FEISHU_LINK_TEXT.adapterFailed);
+  broken = false;
+  await until(() => flaky.link.state(botId).binding?.connection === 'connected', 'loaded');
+  assert.equal(flaky.link.state(botId).binding?.lastError, undefined);
+  assert.equal(w.fake.open()[0]!.appId, app.appId);
+  await flaky.link.stop();
+});
+
+test('enable: nothing is recorded until every check passed', async () => {
+  const w = world();
+  const botId = w.bot();
+  const { app } = await connected(w, botId);
+  await w.fake.open()[0]!.deliver({ messageId: 'om_bind2', senderOpenId: app.ownerOpenId!, chatId: 'oc_home' });
+  await w.fake.open()[0]!.events.onGroupLost('oc_home', 'bot_removed');
+  await w.link.stop();
+  await w.service.stop();
+
+  // The data directory was copied, and the bot is not back in its group.
+  const copy = w.boot({ here: { hostname: 'host-c', dataDir: data } });
+  copy.link.start();
+  await copy.link.sync(botId);
+  w.fake.chats.set('oc_home', 'error');
+  assert.equal((await refusal(() => copy.link.enable(botId))).message, FEISHU_LINK_TEXT.groupNotBack);
+  assert.deepEqual(readFeishuSecret(botId)?.enabledOn, HERE);
+  assert.deepEqual([copy.link.state(botId).binding?.status, copy.link.state(botId).binding?.connection], ['suspended', 'blocked_other_instance']);
+  assert.equal(w.fake.open().length, 0);
+  // Back in the group: the check reads it with this app's credentials although it is not enabled here yet.
+  w.fake.chats.delete('oc_home');
+  assert.equal(w.fake.deps!.credentials(app.appId), undefined);
+  await copy.link.enable(botId);
+  assert.deepEqual(readFeishuSecret(botId)?.enabledOn, { hostname: 'host-c', dataDir: data });
+  assert.deepEqual([copy.link.state(botId).binding?.status, copy.link.state(botId).binding?.connection], ['active', 'connected']);
+  await copy.link.stop();
+});
+
+test('redaction: the app secret is among the values masked in tool output, the app id is not', async () => {
+  const w = world();
+  const botId = w.bot();
+  const { app } = await connected(w, botId);
+  const values = collectAllSecretValuesForRedaction();
+  assert.ok(values.includes(app.appSecret));
+  assert.ok(!values.includes(app.appId));
+  assert.ok(!values.includes(HERE.hostname) && !values.includes(HERE.dataDir));
+  await w.link.stop();
 });
