@@ -45,7 +45,9 @@ export async function deliverSwarmDmNotice(input: DeliverSwarmDmNoticeInput): Pr
     const level = swarmNotice.event === 'closed' && swarmNotice.outcome === 'completed' ? 'info' : 'warn';
     const entry = {
       kind: 'app.note' as const,
-      data: { text, level, at, swarmNotice } as unknown as JsonValue,
+      // 带 `wakePrompt` 的这条 note 就是新一轮的输入：ACP 会话没有 `model`，`roundUsage`（send_file 单轮配额）
+      // 靠 `wake: true` 认出轮次边界；不叫醒的纯展示 note 不标它，免得把一轮中间截断。
+      data: { text, level, at, swarmNotice, ...(wakePrompt ? { wake: true } : {}) } as unknown as JsonValue,
     };
     const writeOnly = async () => {
       await conversation.submit(

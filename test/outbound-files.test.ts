@@ -565,26 +565,61 @@ test('the round scan stops at ACP input entries that carry no model', () => {
   const reply = { kind: 'app.acp-reply', data: { text: '已发。' } };
   const tool = { kind: 'app.acp-tool', data: { toolName: 'send_file' } };
   const progress = { kind: 'app.work-progress', data: { workId: 'w1', kind: 'progress', text: '进展' } };
+  const botId = 'dev-codebuddy';
 
-  // ACP direct chats write display-only entries with no `model` at all: the input kind is the round boundary.
+  // ACP direct chats write display-only entries with no `model` at all: input kinds that are always inputs stop
+  // the scan, and wake entries are recognised by `wake: true` (their own kind is shared with display cards).
   for (const boundary of [
     { kind: 'app.chat', data: { author: 'user', text: '再发两个文件' } },
     { kind: 'app.chat', data: { author: 'system', text: '定时任务输入' } },
-    { kind: 'app.bot-message', data: { from: 'claude', to: 'dev-codebuddy', text: '回执' } },
-    { kind: 'app.followup-wake', data: { followUpId: 'fu_1', reason: '补发文件' } },
-    { kind: 'app.scheduled-report', data: { scheduleId: 'st_1', status: 'completed' } },
-    { kind: 'app.task-card', data: { taskId: 'tmy1', status: 'running' } },
-    { kind: 'app.note', data: { text: '已取消', level: 'warn' } },
+    { kind: 'app.bot-message', data: { from: 'claude', to: botId, text: '回执', direction: 'request' } },
+    { kind: 'app.followup-wake', data: { followUpId: 'fu_1', reason: '补发文件', wake: true } },
+    { kind: 'app.scheduled-report', data: { wake: true, scheduleId: 'st_1', runId: 'sr_1' } },
+    { kind: 'app.note', data: { text: 'Swarm 已结束', level: 'info', wake: true } },
+    { kind: 'app.work-answer', data: { decisionId: 'd_1' } },
   ]) {
     // newest → oldest: two deliveries this round, then the input that started it, then an older delivery.
-    const usage = roundUsage([file, reply, tool, progress, file, boundary, file]);
+    const usage = roundUsage([file, reply, tool, progress, file, boundary, file], { botId });
     assert.equal(usage.count, 2, `only the deliveries after the ${boundary.kind} boundary count`);
     assert.equal(usage.bytes, 200);
     assert.equal(usage.stopped, true, `${boundary.kind} must stop the scan`);
   }
 
+  // Display-only writes reuse some input kinds and carry no `model` either; they land in the middle of a round
+  // and must NOT cut the scan — otherwise a warning note, a report card, a task card or the sender's own copy
+  // resets the text and byte quota inside the same round.
+  for (const displayOnly of [
+    { kind: 'app.note', data: { text: '任务已取消', level: 'warn' } },
+    { kind: 'app.note', data: { text: '所选模型当前不可用，已改用备用模型', level: 'warn' } },
+    { kind: 'app.task-card', data: { taskId: 't1', status: 'queued', direction: 'outbound' } },
+    { kind: 'app.scheduled-report', data: { scheduleId: 'st_1', runId: 'sr_1', status: 'completed' } },
+    { kind: 'app.bot-message', data: { from: botId, to: 'claude', text: '已交给对方', direction: 'request' } },
+  ]) {
+    const usage = roundUsage([file, reply, tool, progress, file, displayOnly, file], { botId });
+    assert.equal(usage.count, 3, `${displayOnly.kind} display entry must not cut the round`);
+    assert.equal(usage.bytes, 300);
+    assert.equal(usage.stopped, false, `${displayOnly.kind} display entry is not a boundary`);
+  }
+
+  // Native write-only entries (no model) never stopped the scan before #997 and still must not: only a model user
+  // message starts a native round (a task card that carries one still does).
+  const nativeNote = { kind: 'app.note', data: { text: '已切换到备用模型', level: 'warn' } };
+  const nativeCard = { kind: 'app.task-card', data: { taskId: 't1', direction: 'outbound' } };
+  const nativeUserCard = { kind: 'app.task-card', model: [{ role: 'user' }], data: { taskId: 't1', direction: 'inbound' } };
+  const native = roundUsage([file, nativeNote, nativeCard, file, nativeUserCard, file]);
+  assert.equal(native.count, 2, 'native display writes do not stop the scan; a model user message does');
+  assert.equal(native.bytes, 200);
+  assert.equal(native.stopped, true);
+
+  // The sender's own copy is filtered by botId; without an id the kind rule still applies, and with another
+  // bot's id the same entry is an incoming message and stops the scan.
+  const ownCopy = { kind: 'app.bot-message', data: { from: botId, to: 'claude', text: '已发', direction: 'request' } };
+  assert.equal(roundUsage([file, ownCopy, file]).stopped, true, 'no botId keeps the kind-only behaviour');
+  assert.equal(roundUsage([file, ownCopy, file], { botId: 'claude' }).stopped, true, 'incoming message is a boundary');
+  assert.equal(roundUsage([file, ownCopy, file], { botId }).stopped, false, "the sender's own copy is not");
+
   // The bot's own output inside its round never stops the scan: without an input boundary, paging continues.
-  const ownOutput = roundUsage([file, reply, tool, progress, file, { kind: 'app.bot-file-removed', data: {} }]);
+  const ownOutput = roundUsage([file, reply, tool, progress, file, { kind: 'app.bot-file-removed', data: {} }], { botId });
   assert.equal(ownOutput.count, 2);
   assert.equal(ownOutput.bytes, 200);
   assert.equal(ownOutput.stopped, false);
@@ -592,7 +627,7 @@ test('the round scan stops at ACP input entries that carry no model', () => {
   // A full previous round (8 files) followed by a new ACP user message starts the new round at zero.
   const previousRound = Array.from({ length: MAX_ROUND_FILES }, () => file);
   assert.equal(roundUsage(previousRound).count, MAX_ROUND_FILES, 'the previous round alone is still full');
-  const newRound = roundUsage([{ kind: 'app.chat', data: { author: 'user', text: '新一轮' } }, ...previousRound]);
+  const newRound = roundUsage([{ kind: 'app.chat', data: { author: 'user', text: '新一轮' } }, ...previousRound], { botId });
   assert.equal(newRound.count, 0);
   assert.equal(newRound.bytes, 0);
   assert.equal(newRound.stopped, true);
