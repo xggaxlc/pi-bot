@@ -513,7 +513,7 @@ export async function executeOneTurn(
     }
 
     let cwd: string;
-    let threadDoc: { cwd?: string; parentName?: string; title?: string; model?: { provider?: string; modelId?: string }; thinkingLevel?: string } | undefined;
+    let threadDoc: { cwd?: string; parentName?: string; title?: string; model?: { provider?: string; modelId?: string }; modelName?: string; thinkingLevel?: string } | undefined;
     let threadCwd: string | undefined;
     let threadParentName: string | undefined;
     let threadTitle: string | undefined;

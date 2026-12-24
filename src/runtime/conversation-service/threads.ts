@@ -74,6 +74,7 @@ export async function createTaskWorkerConversation(this: ConversationServiceInte
   /** Open a new conversation even though this task already owns one (`fresh: true`, D54). */
   fresh?: boolean;
   model?: ModelRef;
+  modelName?: string;
   thinkingLevel?: ThinkingLevel;
 }): Promise<{ conversationId: string; created: boolean }> {
   if (!(await this.deps.harness().getTask(input.runtimeTaskId, ctx))) {
@@ -103,6 +104,7 @@ export async function createTaskWorkerConversation(this: ConversationServiceInte
           taskId: input.boardTaskId,
           depth: input.depth,
           model: input.model,
+          modelName: input.modelName,
           thinkingLevel: input.thinkingLevel,
         });
       },

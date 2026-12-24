@@ -174,6 +174,7 @@ async function openSubagent(
       await deps.reconfigureWorker?.({
         conversationId: reused,
         model: input.model,
+        ...(input.modelName ? { modelName: input.modelName } : {}),
         thinkingLevel: input.thinkingLevel,
         ...(input.clearThinkingLevel ? { clearThinkingLevel: true } : {}),
       });
@@ -189,6 +190,7 @@ async function openSubagent(
     title: input.title,
     runtimeTaskId: runtime.taskId,
     ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.modelName ? { modelName: input.modelName } : {}),
     ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
   });
   await commitSubagentRunning(deps, runtime, ctx, workId, created.conversationId, now());

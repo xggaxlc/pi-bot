@@ -135,20 +135,23 @@ export function resolveSubagentModelAndThinking(params: {
   rawModel?: string;
   rawThinking?: string;
   inheritedModel?: ModelRef;
+  inheritedModelName?: string;
   inheritedThinking?: ThinkingLevel;
   customAcpPath?: string;
 }):
   | {
       ok: true;
       model?: ModelRef;
+      modelName?: string;
       thinkingLevel?: ThinkingLevel;
       contextWindow?: number;
       sessionModel?: ModelRef;
+      sessionModelName?: string;
       sessionThinkingLevel?: ThinkingLevel;
       clearSessionThinkingLevel?: boolean;
     }
   | { ok: false; message: string } {
-  const { models, bot, rawModel, rawThinking, inheritedModel, inheritedThinking, customAcpPath } = params;
+  const { models, bot, rawModel, rawThinking, inheritedModel, inheritedModelName, inheritedThinking, customAcpPath } = params;
   const thinkingParsed = parseRequestedThinkingLevel(rawThinking);
   if (!thinkingParsed.ok) return thinkingParsed;
 
@@ -160,10 +163,13 @@ export function resolveSubagentModelAndThinking(params: {
     const availableModels = acpStatus?.models ?? [];
 
     let explicitModelId: string | undefined;
+    let explicitModelName: string | undefined;
     if (trimmedModel) {
       const resolvedModel = resolveAcpSubagentModel(agentId, trimmedModel, availableModels);
       if (!resolvedModel.ok) return resolvedModel;
       explicitModelId = resolvedModel.modelId;
+      explicitModelName =
+        availableModels.find((model) => model.id === explicitModelId)?.name?.trim() || undefined;
     }
 
     const base = resolveAcpBotModelAndThinking(bot, acpStatus);
@@ -173,12 +179,20 @@ export function resolveSubagentModelAndThinking(params: {
       rawInheritedModelId && rawInheritedModelId !== 'default' ? rawInheritedModelId : undefined;
     const effectiveModelId = explicitModelId ?? inheritedModelId ?? base.model.modelId;
     const effectiveModel: ModelRef = { provider: expectedProvider, modelId: effectiveModelId };
+    // 名字是选中时记下的身份：显式选的看当时的列表，续用看旧记录，继承主 Bot 才看它当前有效的绑定；
+    // 旧记录没有名字时保持只按 id，不借用主 Bot 的绑定去猜。
+    const effectiveModelName = explicitModelId
+      ? explicitModelName
+      : inheritedModelId
+        ? inheritedModelName?.trim() || undefined
+        : effectiveModelId === bot.acpModel
+          ? pinnedAcpModelName(bot)
+          : undefined;
 
     const explicitThinking = thinkingParsed.value;
     const rawCandidateThinking = explicitThinking ?? inheritedThinking ?? base.thinkingLevel;
-    // 沿用 Bot 的模型时，按执行时会找回的那个模型判断思考等级。
-    const pinnedName = !explicitModelId && effectiveModelId === bot.acpModel ? pinnedAcpModelName(bot) : undefined;
-    const matchedModelId = matchAcpModel(availableModels, effectiveModelId, pinnedName)?.id;
+    // 按执行时会找回的那个模型判断思考等级。
+    const matchedModelId = matchAcpModel(availableModels, effectiveModelId, effectiveModelName)?.id;
     const selectedModelEntry = availableModels.find((m) => m.id === matchedModelId);
     let effectiveThinking: ThinkingLevel | undefined;
     if (selectedModelEntry?.thinkingLevels !== undefined) {
@@ -213,9 +227,14 @@ export function resolveSubagentModelAndThinking(params: {
       effectiveThinking = rawCandidateThinking;
     }
 
+    // 主 Bot 可能重选了同一个 id、但名字已不同的模型：只比 id 会让续用的分身跟着换。
+    const inheritedDiffersFromBot =
+      inheritedModelId !== undefined &&
+      (inheritedModelId !== base.model.modelId ||
+        (effectiveModelName !== undefined && effectiveModelName !== pinnedAcpModelName(bot)));
     const sessionModel =
       effectiveModelId !== 'default' &&
-      (explicitModelId !== undefined || (inheritedModelId !== undefined && inheritedModelId !== base.model.modelId))
+      (explicitModelId !== undefined || inheritedDiffersFromBot)
         ? effectiveModel
         : undefined;
     const sessionThinkingLevel =
@@ -235,8 +254,10 @@ export function resolveSubagentModelAndThinking(params: {
     return {
       ok: true,
       model: effectiveModel,
+      ...(effectiveModelName ? { modelName: effectiveModelName } : {}),
       ...(effectiveThinking ? { thinkingLevel: effectiveThinking } : {}),
       ...(sessionModel ? { sessionModel } : {}),
+      ...(sessionModel && effectiveModelName ? { sessionModelName: effectiveModelName } : {}),
       ...(sessionThinkingLevel ? { sessionThinkingLevel } : {}),
       ...(clearSessionThinkingLevel ? { clearSessionThinkingLevel: true } : {}),
     };
