@@ -2,8 +2,9 @@ import type {
   RequestPermissionRequest,
   RequestPermissionResponse,
 } from '@agentclientprotocol/sdk/unstable';
+import type { AcpPermissionMode } from '../../contracts/acp.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
-import { expandToolPath } from '../../domain/path-normalize.js';
+import { createLogger } from '../../log.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { isProtectedSecretsTarget } from '../approval-helpers.js';
 import type { PluginServices } from '../services.js';
@@ -29,9 +30,39 @@ import {
   unwrapMcpToolCallInput,
   type UnwrappedMcpToolCall,
 } from './tool-mapping.js';
+import {
+  collectSecretsCheckCandidates,
+  collectToolPathStrings,
+  extractPaths,
+  EDIT_TOOL_KINDS,
+  resolveToolPathOwnership,
+  WRITE_LIKE_TOOL_KINDS,
+  type ToolPathOwnership,
+} from './tool-paths.js';
 
 const DEFAULT_APPROVAL_WAIT_MS = 5 * 60 * 1000;
 const FALLBACK_POLL_MS = 250;
+
+const log = createLogger('acp-permission-gate');
+
+/** How deep `command` / `cmd` keys are looked for in nested argument objects (same bound as the secrets scan). */
+const SHELL_SCAN_MAX_DEPTH = 5;
+
+/**
+ * `workspace_edits`: auto-allow only a *native* file-edit call whose every target canonicalises inside the cwd.
+ * Platform tools / MCP wrappers / shell-signal calls never qualify — their `kind` and path args are self-reported.
+ */
+function isAutoAllowedWorkspaceEdit(
+  info: PermissionToolInfo,
+  mapped: MappedToolCall,
+  ownership: Extract<ToolPathOwnership, { status: 'resolved' }>,
+): boolean {
+  if (!EDIT_TOOL_KINDS.has(info.effectiveKind)) return false;
+  if (info.isTrustedOrWrapper || info.unwrappedMcp || info.unwrappedDeferred) return false;
+  if (info.unexpectedPlatformShell || info.hasNonPlatformShellSignal || info.hasWrapperShellAnomaly) return false;
+  if (mapped.evalTool !== 'write' || mapped.forceAsk) return false;
+  return ownership.paths.length > 0 && ownership.insideCwd;
+}
 
 export interface AcpPermissionGateInput {
   services: PluginServices;
@@ -76,104 +107,6 @@ function pickString(rec: Record<string, unknown> | undefined, keys: readonly str
   return '';
 }
 
-const PATH_SCAN_KEYS = [
-  'path',
-  'file_path',
-  'filePath',
-  'target',
-  'file',
-  'destination',
-  'src',
-  'source',
-  'cwd',
-  'uri',
-  'AbsolutePath',
-  'TargetFile',
-  'DirectoryPath',
-  'SearchPath',
-  'Cwd',
-] as const;
-
-const SECRETS_SCAN_MAX_DEPTH = 5;
-const SECRETS_SCAN_MAX_STRINGS = 256;
-const SECRETS_SCAN_MAX_CHARS = 4096;
-
-function extractPaths(
-  cwd: string,
-  rawInput: Record<string, unknown> | undefined,
-  locations: Array<{ path?: string | null }> | null | undefined,
-): string[] {
-  const out: string[] = [];
-  const push = (raw: unknown) => {
-    if (typeof raw !== 'string') return;
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-    out.push(expandToolPath(cwd, trimmed));
-  };
-  const scanRecord = (rec: Record<string, unknown> | undefined) => {
-    if (!rec) return;
-    for (const key of PATH_SCAN_KEYS) {
-      push(rec[key]);
-    }
-    if (Array.isArray(rec.paths)) {
-      for (const item of rec.paths) push(item);
-    }
-  };
-  if (rawInput) {
-    scanRecord(rawInput);
-    const nestedArgs = asRecord(rawInput.Arguments ?? rawInput.arguments ?? rawInput.args);
-    if (nestedArgs) {
-      scanRecord(nestedArgs);
-    }
-  }
-  if (Array.isArray(locations)) {
-    for (const loc of locations) push(loc?.path);
-  }
-  return out;
-}
-
-function collectSecretsCheckCandidates(
-  rawInput: unknown,
-  locations: Array<{ path?: string | null }> | null | undefined,
-): string[] {
-  const out: string[] = [];
-  const seen = new Set<object>();
-  const pushStr = (raw: unknown) => {
-    if (out.length >= SECRETS_SCAN_MAX_STRINGS || typeof raw !== 'string') return;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.includes('\0') || trimmed.length > SECRETS_SCAN_MAX_CHARS) return;
-    out.push(trimmed);
-  };
-  const walk = (value: unknown, depth: number) => {
-    if (out.length >= SECRETS_SCAN_MAX_STRINGS || depth > SECRETS_SCAN_MAX_DEPTH || value == null) {
-      return;
-    }
-    if (typeof value === 'string') {
-      pushStr(value);
-      return;
-    }
-    if (typeof value !== 'object') return;
-    if (seen.has(value)) return;
-    seen.add(value);
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        walk(item, depth + 1);
-        if (out.length >= SECRETS_SCAN_MAX_STRINGS) break;
-      }
-      return;
-    }
-    for (const v of Object.values(value as Record<string, unknown>)) {
-      walk(v, depth + 1);
-      if (out.length >= SECRETS_SCAN_MAX_STRINGS) break;
-    }
-  };
-  walk(rawInput, 0);
-  if (Array.isArray(locations)) {
-    for (const loc of locations) pushStr(loc?.path);
-  }
-  return out;
-}
-
 const MEMORY_FILES_COMMANDS = new Set(['view', 'create', 'str_replace', 'insert', 'delete', 'rename']);
 const VALID_EXTERNAL_MCP_SERVER_RE = /^[a-zA-Z0-9._-]+$/;
 const DIRECT_EXTERNAL_MCP_RE = /^mcp__([a-zA-Z0-9._-]+)__([a-zA-Z0-9._-]+)$/;
@@ -200,7 +133,7 @@ function scanShellFields(root: Record<string, unknown> | undefined): ShellFieldS
   let hasNonStringShellValue = false;
 
   const visit = (rec: Record<string, unknown>, depth: number) => {
-    if (depth > SECRETS_SCAN_MAX_DEPTH || seen.has(rec)) return;
+    if (depth > SHELL_SCAN_MAX_DEPTH || seen.has(rec)) return;
     seen.add(rec);
     for (const key of ['command', 'cmd'] as const) {
       if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
@@ -646,10 +579,47 @@ export function createAcpPermissionHandler(
     const options = params.options ?? [];
 
     const info = resolvePermissionToolInfo(params.toolCall);
+    const toolCallId =
+      typeof params.toolCall?.toolCallId === 'string' && params.toolCall.toolCallId.trim()
+        ? params.toolCall.toolCallId.trim()
+        : undefined;
+    // 目标路径的归属（cwd 内/外、是否命中 secrets、是否越界）一律按 realpath 规范化后的结果判断：
+    // 软链接绕一圈、悬空链接、大小写/短名差异都不会再骗过下面的规则。
+    const declaredPaths = collectToolPathStrings(info.rawInput, params.toolCall?.locations);
+    const ownership = resolveToolPathOwnership(input.cwd, declaredPaths.paths, {
+      truncated: declaredPaths.truncated,
+    });
+    let mappedCache: MappedToolCall | undefined;
+    const getMapped = (): MappedToolCall =>
+      (mappedCache ??= mapAcpPermissionToolCall(input.agentId, input.cwd, params, info));
+
+    // 算不清就不批：realpath 被 EACCES/ELOOP 挡住、路径中段不是目录、连根都不存在……都算「无法确定归属」，
+    // 一律拒绝并留一条 warn，先于按模式放行（auto_allow 也不例外）。
+    if (ownership.status === 'unknown') {
+      const capability = WRITE_LIKE_TOOL_KINDS.has(info.effectiveKind) ? 'fs.write.outside' : 'fs.read.outside';
+      log.warn(`ACP 工具目标路径无法判定归属（${ownership.reason}），已拒绝：${ownership.raw}`, {
+        agentId: input.agentId,
+        toolCallId,
+        path: ownership.raw,
+        reason: ownership.reason,
+      });
+      input.services.db.audit({
+        botId: input.botId,
+        conversationId: input.conversationId,
+        taskId: '',
+        tool: `acp:${input.agentId}`,
+        capability,
+        decision: 'deny',
+        detail: `路径归属无法判定（${ownership.reason}），已拒绝外部 ACP 智能体访问 ${ownership.raw}。`,
+      });
+      input.onPolicyDeny?.(getMapped().displayTool);
+      return selectRejectPermissionOutcome(options);
+    }
 
     // 隔离凭据目录是不可豁免的硬规则：先于按模式放行，auto_allow / read_only / deny_all 也一律拒绝并审计。
+    // 结构化路径用规范化结果判定；rawInput 里的其它字符串只是「看着像 secrets 路径」的兜底扫描，保持 best-effort。
     const candidatePaths = new Set([
-      ...extractPaths(input.cwd, info.rawInput, params.toolCall?.locations),
+      ...ownership.paths,
       ...collectSecretsCheckCandidates(params.toolCall?.rawInput, params.toolCall?.locations),
     ]);
     for (const candidate of candidatePaths) {
@@ -663,7 +633,7 @@ export function createAcpPermissionHandler(
           decision: 'deny',
           detail: '策略禁止外部 ACP 智能体访问隔离凭据存储目录（secrets）。',
         });
-        input.onPolicyDeny?.(mapAcpPermissionToolCall(input.agentId, input.cwd, params, info).displayTool);
+        input.onPolicyDeny?.(getMapped().displayTool);
         return selectRejectPermissionOutcome(options);
       }
     }
@@ -672,11 +642,13 @@ export function createAcpPermissionHandler(
       return selectPermissionOutcome(mode, info.effectiveKind, options);
     }
 
-    if (mode === 'follow_policy' && info.canBypassThink) {
+    // `workspace_edits` 的其余部分就是 follow_policy：该问的照样弹审批卡，显式 deny 仍然优先。
+    const policyMode: AcpPermissionMode = mode === 'workspace_edits' ? 'follow_policy' : mode;
+    if (policyMode === 'follow_policy' && info.canBypassThink) {
       return selectAllowPermissionOutcome(options, false);
     }
 
-    const mapped = mapAcpPermissionToolCall(input.agentId, input.cwd, params, info);
+    const mapped = getMapped();
     const verdict = await input.services.evaluateCall({
       conversationId: input.conversationId,
       taskId: '',
@@ -684,11 +656,26 @@ export function createAcpPermissionHandler(
       args: mapped.evalArgs,
     });
 
+    // 策略 deny 永远优先：workspace_edits 只是把「本来要问你」的 cwd 内编辑直接放行，不覆盖显式拒绝。
     if (verdict.decision === 'deny') {
       input.onPolicyDeny?.(mapped.displayTool);
       return selectRejectPermissionOutcome(options);
     }
-    if (mode === 'follow_policy' && verdict.decision === 'allow' && !mapped.forceAsk) {
+    // `workspace_edits`：只对「原生编辑类工具 + 目标规范化后确实都在 agent cwd 内」自动放行；
+    // 其它情况（非编辑工具、越界、平台工具/MCP 包装、带 shell 信号……）继续走 follow_policy。
+    if (mode === 'workspace_edits' && isAutoAllowedWorkspaceEdit(info, mapped, ownership)) {
+      input.services.db.audit({
+        botId: input.botId,
+        conversationId: input.conversationId,
+        taskId: '',
+        tool: mapped.displayTool,
+        capability: verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
+        decision: 'allow',
+        detail: `权限模式 workspace_edits：编辑目标经规范化后在工作目录内，自动放行（${ownership.paths.join(', ')}）。`,
+      });
+      return selectAllowPermissionOutcome(options, false);
+    }
+    if (policyMode === 'follow_policy' && verdict.decision === 'allow' && !mapped.forceAsk) {
       return selectAllowPermissionOutcome(options, false);
     }
     // 注意：与 routine 不同，Swarm 成员/协调者工作会话在 follow_policy 下复用 backgroundApproval 策略（默认 auto_allow），

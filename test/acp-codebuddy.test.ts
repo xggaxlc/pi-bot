@@ -59,6 +59,7 @@ const ALL_ACP_PERMISSION_MODES = [
   'follow_policy',
   'ask',
   'auto_allow',
+  'workspace_edits',
 ] as const satisfies readonly AcpPermissionMode[];
 
 const EXPECTED_CODEBUDDY_MODE: Record<AcpPermissionMode, CodeBuddyPlatformPermissionMode> = {
@@ -67,6 +68,7 @@ const EXPECTED_CODEBUDDY_MODE: Record<AcpPermissionMode, CodeBuddyPlatformPermis
   follow_policy: 'default',
   ask: 'default',
   auto_allow: 'bypassPermissions',
+  workspace_edits: 'default',
 };
 
 test('AcpPermissionMode 到 CodeBuddy --permission-mode 映射穷尽且与契约同步', () => {

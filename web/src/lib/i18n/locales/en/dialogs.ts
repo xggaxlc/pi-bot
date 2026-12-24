@@ -159,6 +159,7 @@ export const enDialogs = {
   'dialogs.botEditor.acpMode.auto': 'Set to "Auto Allow": external agent tool calls will not prompt.',
   'dialogs.botEditor.acpMode.readonly': 'Set to "Read-Only": all file writes and shell commands are denied.',
   'dialogs.botEditor.acpMode.deny': 'Set to "Deny All": external agent cannot run tool calls.',
+  'dialogs.botEditor.acpMode.workspaceEdits': 'Set to "Workspace Edits": file edits inside the working dir are auto-approved, everything else follows the platform policy.',
   'dialogs.botEditor.secPolicyTitle': 'Security Policy',
   'dialogs.botEditor.secInherit': 'Follow Global',
   'dialogs.botEditor.secInheritDesc': 'Use platform global security baseline without per-Bot override.',

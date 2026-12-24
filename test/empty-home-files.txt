@@ -12,6 +12,7 @@ test/acp-cwd-boundary.test.ts
 test/acp-first-class.test.ts
 test/acp-pending-wakes.test.ts
 test/acp-permission-approval.test.ts
+test/acp-permission-canonical.test.ts
 test/acp-platform-browser.test.ts
 test/acp-platform-security.test.ts
 test/acp-platform-skills-mcp-events.test.ts

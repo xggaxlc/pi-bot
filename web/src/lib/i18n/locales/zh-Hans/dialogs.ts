@@ -162,6 +162,7 @@ export const zhHansDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.botEditor.acpMode.auto': '当前设为「自动允许」，外部智能体调用工具时不会触发平台弹窗。',
   'dialogs.botEditor.acpMode.readonly': '当前设为「仅只读」，所有写入文件与执行命令都会被直接拒绝。',
   'dialogs.botEditor.acpMode.deny': '当前设为「全部拒绝」，外部智能体无法执行工具调用。',
+  'dialogs.botEditor.acpMode.workspaceEdits': '当前设为「仅工作区编辑」，工作目录内的文件编辑会直接放行，其它操作仍按平台安全策略处理。',
   'dialogs.botEditor.secPolicyTitle': '安全策略',
   'dialogs.botEditor.secInherit': '跟随全局',
   'dialogs.botEditor.secInheritDesc': '不单独覆盖预设，按平台全局安全基准执行。',

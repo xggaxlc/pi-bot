@@ -65,6 +65,8 @@ export function resolveCodeBuddyPermissionMode(
       return 'plan';
     case 'follow_policy':
     case 'ask':
+    // 工作区编辑档的判定在平台侧（要 realpath 后才知是否越界），CLI 自己不能代批，按 follow_policy 让每次调用都上来。
+    case 'workspace_edits':
       return 'default';
     case 'auto_allow':
       return 'bypassPermissions';
@@ -223,6 +225,8 @@ export function resolveCodexInitialAgentMode(
     // 越界写和联网仍由 codex 自己拦一道。
     case 'follow_policy':
     case 'ask':
+    // 沙箱只允许在工作区内写入，与 workspace_edits 的语义一致；越界写仍由 codex 自己拦一道。
+    case 'workspace_edits':
       return 'workspace-write';
     // 平台全放行，沙箱也全放；保持原行为。
     case 'auto_allow':

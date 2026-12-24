@@ -100,6 +100,7 @@ const ALL_ACP_PERMISSION_MODES = [
   'follow_policy',
   'ask',
   'auto_allow',
+  'workspace_edits',
 ] as const satisfies readonly AcpPermissionMode[];
 
 // 编译期穷尽表：AcpPermissionMode 新增取值而这里没补时，类型检查会报缺少键。
@@ -109,6 +110,7 @@ const EXPECTED_CODEX_MODE: Record<AcpPermissionMode, CodexInitialAgentMode> = {
   follow_policy: 'workspace-write',
   ask: 'workspace-write',
   auto_allow: 'agent-full-access',
+  workspace_edits: 'workspace-write',
 };
 
 test('AcpPermissionMode 契约里的每个取值都已列进本用例（新增档位会缺项报错）', () => {
@@ -120,13 +122,14 @@ test('AcpPermissionMode 契约里的每个取值都已列进本用例（新增�
   );
 });
 
-test('resolveCodexInitialAgentMode 覆盖 AcpPermissionMode 全部 5 档并逐档映射', () => {
-  assert.equal(ALL_ACP_PERMISSION_MODES.length, 5, '新增 AcpPermissionMode 时必须同步本用例');
+test('resolveCodexInitialAgentMode 覆盖 AcpPermissionMode 全部 6 档并逐档映射', () => {
+  assert.equal(ALL_ACP_PERMISSION_MODES.length, 6, '新增 AcpPermissionMode 时必须同步本用例');
   assert.equal(resolveCodexInitialAgentMode('read_only'), 'read-only');
   assert.equal(resolveCodexInitialAgentMode('deny_all'), 'read-only');
   assert.equal(resolveCodexInitialAgentMode('follow_policy'), 'workspace-write');
   assert.equal(resolveCodexInitialAgentMode('ask'), 'workspace-write');
   assert.equal(resolveCodexInitialAgentMode('auto_allow'), 'agent-full-access');
+  assert.equal(resolveCodexInitialAgentMode('workspace_edits'), 'workspace-write');
 
   for (const mode of ALL_ACP_PERMISSION_MODES) {
     assert.equal(
