@@ -13,6 +13,12 @@ export interface MemoryEvent {
   conversationId: string | null;
   target?: string | null;
   undoesEventId?: number | null;
+  /**
+   * 主题写入（`topic:*`）时，写之前那个主题文件**是否已经存在**。撤销要靠它区分「首次创建」与
+   * 「覆盖一个已存在的空主题」—— 两者的 `before` 都是空串，但只有前者该把文件删掉。
+   * `null` / 缺省 = 旧账本没记这个字段（撤销按原语义走）。
+   */
+  beforeExisted?: boolean | null;
 }
 
 /**

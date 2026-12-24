@@ -549,6 +549,7 @@ export class MemoryStore {
     }
     const owner = this.ownerFor(scope, bot);
     const file = path.join(this.topicsDir(scope, bot), target);
+    const beforeExisted = fs.existsSync(file);
     const before = readText(file);
     this.writeMemoryFile(file, text);
     this.db.upsertMemoryDoc({ scope, owner, path: file, text });
@@ -562,6 +563,7 @@ export class MemoryStore {
       source: actor.source,
       conversationId: actor.conversationId ?? null,
       target: `topic:${target}`,
+      beforeExisted,
     });
     this.syncTopicIndexByOwner(scope, owner);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
