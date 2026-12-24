@@ -127,7 +127,7 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'acp.edit.permAutoDesc1': '自動允許 = 外部智能體的所有工具呼叫（寫檔、執行命令、連網）均直接放行，並以',
   'acp.edit.permAutoDescUser': '目前使用者身分',
   'acp.edit.permAutoDesc2': '在本機執行，不經過平台沙箱。僅在完全信任此 CLI 時使用。',
-  'acp.edit.permWorkspaceDesc': '只有編輯類工具（寫檔、刪除、移動）的目標經符號連結解析後確實在智能體工作目錄內時才自動放行；其它呼叫仍依平台安全策略處理，解析不出歸屬時一律拒絕。',
+  'acp.edit.permWorkspaceDesc': '只有編輯類工具（寫檔、刪除、移動）的目標經符號連結解析後確實在智能體工作目錄內時才自動放行；寬工作目錄（`/`、家目錄或資料目錄的上層目錄）不自動放行，仍依平台安全策略詢問；其它呼叫依平台策略處理，解析不出歸屬時一律拒絕。',
   'acp.edit.modelLabel': '預設模型（選填）',
   'acp.edit.thinkingLabel': '預設思考等級（選填）',
   'acp.edit.accountDefault': '留空使用帳號預設',

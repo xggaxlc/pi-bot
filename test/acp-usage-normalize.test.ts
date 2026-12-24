@@ -447,3 +447,156 @@ test('10. complete：正常明细不告警，四列原样入账', () => {
     db.close();
   }
 });
+
+test('12. P2-1：miss + cachedWrite + cachedRead 同时上报不双计', () => {
+  const overlap = normalizeAcpTokenUsage({
+    prompt_tokens: 100,
+    prompt_cache_hit_tokens: 60,
+    prompt_cache_miss_tokens: 40,
+    prompt_cache_write_tokens: 40,
+    completion_tokens: 10,
+    total_tokens: 150,
+  });
+  assert.ok(overlap.usage);
+  assertInvariants(overlap.usage);
+  assert.equal(overlap.usage.inputTokens, 0, 'miss 与 write 重叠时不得双计');
+  assert.equal(overlap.usage.cachedReadTokens, 60);
+  assert.equal(overlap.usage.cachedWriteTokens, 40);
+  assert.ok(
+    overlap.usage.inputTokens + overlap.usage.cachedReadTokens + overlap.usage.cachedWriteTokens <= 100,
+    'prompt 分项之和不得超过上报 prompt_tokens',
+  );
+
+  const disjoint = normalizeAcpTokenUsage({
+    prompt_tokens: 100,
+    prompt_cache_hit_tokens: 50,
+    prompt_cache_write_tokens: 20,
+    prompt_cache_miss_tokens: 30,
+    completion_tokens: 10,
+    total_tokens: 110,
+  });
+  assert.ok(disjoint.usage);
+  assertInvariants(disjoint.usage);
+  assert.equal(disjoint.usage.inputTokens, 30);
+  assert.equal(disjoint.status, 'complete');
+});
+
+test('13. P2-8：嵌套 prompt_tokens_details / completion_tokens_details 非法值留 clamp 账并判 partial', () => {
+  const negCached = normalizeAcpTokenUsage({
+    prompt_tokens: 100,
+    prompt_tokens_details: { cached_tokens: -50 },
+    completion_tokens: 10,
+  });
+  assert.equal(negCached.status, 'partial');
+  assert.ok(
+    negCached.issues.some((i) => i.startsWith('clamp:prompt_tokens_details.cached_tokens raw=-50')),
+    `应记录嵌套 cached_tokens 负值：${negCached.issues.join('; ')}`,
+  );
+
+  const hugeCached = normalizeAcpTokenUsage({
+    prompt_tokens: 100,
+    prompt_tokens_details: { cached_tokens: 5_000_000_000_000 },
+    completion_tokens: 10,
+  });
+  assert.equal(hugeCached.status, 'partial');
+  assert.ok(hugeCached.issues.some((i) => i.startsWith('clamp:prompt_tokens_details.cached_tokens')));
+
+  const negReasoning = normalizeAcpTokenUsage({
+    prompt_tokens: 100,
+    completion_tokens: 10,
+    completion_tokens_details: { reasoning_tokens: -3 },
+  });
+  assert.equal(negReasoning.status, 'partial');
+  assert.ok(negReasoning.issues.some((i) => i.startsWith('clamp:completion_tokens_details.reasoning_tokens raw=-3')));
+
+  const onlyNestedInvalid = normalizeAcpTokenUsage({
+    prompt_tokens_details: { cached_tokens: -1 },
+  });
+  assert.equal(onlyNestedInvalid.status, 'partial', '只有嵌套非法字段也不算 unavailable');
+  assert.ok(onlyNestedInvalid.usage);
+});
+
+test('14. P2-9：未折叠 thoughtTokens 纳入 lowerBound 并标 partial/unfolded，不误伤已含/已折口径', () => {
+  const unfolded = normalizeAcpTokenUsage({
+    inputTokens: 100,
+    outputTokens: 200,
+    thoughtTokens: 50,
+    totalTokens: 350,
+  });
+  assert.equal(unfolded.usage?.outputTokens, 200);
+  assert.equal(unfolded.usage?.thoughtTokens, 50);
+  assert.equal(unfolded.status, 'partial');
+  assert.ok(unfolded.issues.includes('unfolded:thoughtTokens=50'), unfolded.issues.join('; '));
+
+  const zeroOutput = normalizeAcpTokenUsage({
+    inputTokens: 100,
+    outputTokens: 0,
+    thoughtTokens: 50,
+  });
+  assert.equal(zeroOutput.usage?.totalTokens, 150, 'lowerBound 须计入未折叠 thoughtTokens');
+  assert.equal(zeroOutput.status, 'partial');
+  assert.ok(zeroOutput.issues.includes('unfolded:thoughtTokens=50'));
+
+  const folded = normalizeAcpTokenUsage(
+    { inputTokens: 100, outputTokens: 200, thoughtTokens: 50, totalTokens: 350 },
+    { foldThoughtIntoOutput: true },
+  );
+  assert.equal(folded.usage?.outputTokens, 250);
+  assert.equal(folded.status, 'complete');
+  assert.deepEqual(folded.issues, []);
+
+  // 落账口：未折叠 reasoning 不得静默标 complete。
+  const db = new BotDb(path.join(root, 'unfolded-thought.db'));
+  try {
+    const { stderr } = captureStderr(() => {
+      recordAcpTurnUsage(
+        { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+        {
+          botId: 'bot-unfolded',
+          conversationId: 'conv-unfolded',
+          agentId: 'gemini-test',
+          sessionId: 'sess-unfolded',
+          tokenUsageSource: 'usage_update',
+          tokenUsage: { inputTokens: 100, outputTokens: 200, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 50, totalTokens: 350 },
+        },
+      );
+    });
+    assert.match(stderr, /ACP usage partial:.*unfolded:thoughtTokens=50/);
+  } finally {
+    db.close();
+  }
+});
+
+test('15. P1-5：usage_update 的 clamp/partial 留痕透传到 recordAcpTurnUsage，绝不被洗成 complete', () => {
+  const extracted = extractAcpUsageUpdateTokenUsage({
+    _meta: { usage: { prompt_tokens: 100, prompt_cache_hit_tokens: 500, completion_tokens: 4 } },
+  });
+  assert.ok(extracted);
+  assert.equal(extracted.status, 'partial');
+  assert.ok(extracted.issues.some((i) => i.startsWith('clamp:cache_exceeds_prompt')));
+
+  const db = new BotDb(path.join(root, 'upstream-issues.db'));
+  try {
+    const { stderr } = captureStderr(() => {
+      recordAcpTurnUsage(
+        { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+        {
+          botId: 'bot-p1-5',
+          conversationId: 'conv-p1-5',
+          agentId: 'codebuddy',
+          sessionId: 'sess-p1-5',
+          model: 'hy4std',
+          tokenUsageSource: 'usage_update',
+          tokenUsage: extracted.usage,
+          // 即使调用方误传 complete，只要携带 clamp: issues 也必须收紧回 partial 并打印明细。
+          tokenUsageStatus: 'complete',
+          tokenUsageIssues: extracted.issues,
+        },
+      );
+    });
+    assert.match(stderr, /ACP usage partial: agent=codebuddy conversation=conv-p1-5/);
+    assert.match(stderr, /clamp:cache_exceeds_prompt/);
+  } finally {
+    db.close();
+  }
+});

@@ -35,6 +35,7 @@ after(() => {
 });
 
 const {
+  DEFAULT_MAX_PROTOCOL_LINE_CHARS,
   createLineSplitter,
   createProtocolTap,
   createStderrCapture,
@@ -50,6 +51,7 @@ const {
   sanitizeStderrTail,
   sanitizeToolOutputString,
 } = await import('../src/runtime/acp/output-sanitize.js');
+const { buildNewSessionRequest } = await import('../src/runtime/acp/protocol-options.js');
 
 /**
  * 抓 `src/log.ts` 的一次 write = 一行（`[时间] LEVEL scope: message`）。不是日志的行必须**透传**给原 write：
@@ -225,6 +227,28 @@ test('decoded 档：响应帧只有 id/type，报错帧带 error 摘要而不是
   assert.equal(errorLine.includes('\n'), false);
 });
 
+test('summarizeMessage：method/sessionId/keys/error.code/update 中的换行与超长内容都会被归一截断', () => {
+  const longKey = 'k'.repeat(80);
+  const summary = summarizeMessage({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'x\n[2026-12-24T00:00:00.000Z] INFO acp-manager: forged',
+    params: {
+      sessionId: 'sess\r\nforged-session-' + 's'.repeat(80),
+      ['key\nforged']: 1,
+      [longKey]: 2,
+      update: { sessionUpdate: 'plan\nforged-' + 'u'.repeat(80) },
+    },
+    error: { code: 'E\nFORGED-' + 'c'.repeat(40), message: 'err\nline2' },
+  });
+  assert.equal(summary.includes('\n'), false, `摘要不许含换行: ${JSON.stringify(summary)}`);
+  assert.equal(summary.includes('\r'), false, `摘要不许含回车: ${JSON.stringify(summary)}`);
+  assert.ok(!summary.includes(longKey), '超长 key 应截断');
+  assert.ok(!summary.includes('s'.repeat(80)), '超长 sessionId 应截断');
+  assert.ok(!summary.includes('u'.repeat(80)), '超长 update 应截断');
+  assert.ok(!summary.includes('c'.repeat(40)), '超长 error.code 应截断');
+});
+
 test('decode_failed 档：打截断原文 + 错误信息（超长行进这一档是预期行为）', async () => {
   const settings = resolveProtocolLogSettings({ PI_BOT_ACP_PROTOCOL_LOG: 'decode_failed' });
   const tap = createProtocolTap({ settings });
@@ -282,18 +306,34 @@ test('E2E：真的开满四档跑一轮 ACP，协议照常工作、日志里没�
     const { result, lines } = await captureLogs(async () =>
       manager.runPrompt({
         agentId: 'logged',
-        prompt: `hello LOGGED_TURN Authorization: Bearer ${FAKE.bearer}`,
+        prompt:
+          `hello LOGGED_TURN Authorization: Bearer ${FAKE.bearer} ` +
+          `OPENAI_API_KEY=${FAKE.stderrToken} Cookie: ${FAKE.cookie} ` +
+          `https://api.example.com/v1?access_token=${FAKE.urlToken}`,
         cwd: workspaceDir,
         customPath: cfgPath,
       }),
     );
     assert.equal(result.stopReason, 'end_turn', '开了协议日志也必须跑完这一轮');
     assert.match(result.text, /LOGGED_TURN/, '提示词要原样到达 agent 并回显');
-    assert.equal(
-      lines.some((line) => line.includes(FAKE.bearer)),
-      false,
-      `协议日志里出现了明文 token：\n${lines.filter((line) => line.includes(FAKE.bearer)).join('\n')}`,
-    );
+    // 出站帧包含完整提示词：所有凭据形态都不得明文落盘；
+    // 进站帧里 fake-acp-agent 会按固定宽度切片回显，可能把 `OPENAI_API_KEY` 切在 `PI_KEY` 处，因此逐帧验证完整出现的凭据（Bearer/Cookie/URL 参数在单帧里，且 out 帧全部脱敏）。
+    const outLines = lines.filter((line) => line.includes('Logged out raw:'));
+    assert.ok(outLines.length > 0, '应有出站 raw 日志');
+    for (const secret of [FAKE.bearer, FAKE.stderrToken, FAKE.cookie, FAKE.urlToken]) {
+      assert.equal(
+        outLines.some((line) => line.includes(secret)),
+        false,
+        `出站协议日志里出现了明文凭据：\n${outLines.filter((line) => line.includes(secret)).join('\n')}`,
+      );
+    }
+    for (const secret of [FAKE.bearer, FAKE.cookie, FAKE.urlToken]) {
+      assert.equal(
+        lines.some((line) => line.includes(secret)),
+        false,
+        `协议日志里出现了明文凭据：\n${lines.filter((line) => line.includes(secret)).join('\n')}`,
+      );
+    }
     assert.ok(
       lines.some((line) => line.includes('Bearer [已脱敏]')),
       `凭据应该被打码成占位符，而不是整段消失（否则看不出这里原本有认证头）`,
@@ -396,6 +436,122 @@ test('redactSecretsInText：JSON 里被引号包住的 key（env / header 形态
   assert.equal(redactSecretsInText(out), out, '重复过一遍必须不变（幂等）');
 });
 
+test('redactSecretsInText：真实 buildNewSessionRequest 的 MCP env/headers/args 形态全部脱敏且幂等', () => {
+  const opaque = FAKE.stderrToken;
+  const built = buildNewSessionRequest(
+    '/tmp/workspace',
+    [
+      {
+        name: 'stdio-mcp',
+        command: 'npx',
+        args: ['srv', '--token', opaque, `--api-key=${opaque}`, '--password', opaque, '--auth', '--verbose'],
+        env: [
+          { name: 'MY_OPAQUE_TOKEN', value: opaque },
+          { name: 'ClientSecret', value: opaque },
+          { name: 'DB_PWD', value: opaque },
+          { name: 'NODE_ENV', value: 'production' },
+        ],
+      },
+      {
+        type: 'http',
+        name: 'http-mcp',
+        url: 'https://mcp.example.com/mcp',
+        headers: [
+          { name: 'x-api-key', value: opaque },
+          { name: 'Authorization', value: `Bearer ${FAKE.bearer}` },
+          { name: 'X-Session-Cookie', value: opaque },
+          { name: 'Accept', value: 'application/json' },
+        ],
+      },
+    ],
+    { protocolVersion: 1, agentCapabilities: {} },
+  );
+  const frame = JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: built.params });
+  const out = redactSecretsInText(frame);
+  assert.equal(out.includes(opaque), false, `真实 session/new 帧漏了不透明凭据: ${out}`);
+  assert.equal(out.includes(FAKE.bearer), false, `真实 session/new 帧漏了 Bearer: ${out}`);
+  assert.ok(out.includes('"production"'), '非敏感 env 值应保留');
+  assert.ok(out.includes('"application/json"'), '非敏感 header 值应保留');
+  assert.ok(out.includes('"--verbose"'), '非敏感后续 flag 不应被误吞');
+  assert.ok(out.includes('Bearer [已脱敏]'), 'Authorization 应保留 Bearer 方案');
+  assert.equal(redactSecretsInText(out), out, '重复脱敏必须幂等');
+
+  const reversed = JSON.stringify({ value: opaque, name: 'JWT_TOKEN' });
+  const reversedOut = redactSecretsInText(reversed);
+  assert.equal(reversedOut.includes(opaque), false, `value 在前的形态漏脱敏: ${reversedOut}`);
+  assert.equal(redactSecretsInText(reversedOut), reversedOut, 'reversed 应幂等');
+
+  const truncated = `{"name":"MY_SECRET","value":"${opaque.slice(0, 12)}`;
+  assert.equal(redactSecretsInText(truncated).includes(opaque.slice(0, 12)), false, '截断末尾值也应脱敏');
+
+  const cli = `cmd --token ${opaque} --api-key=${opaque} --password "${opaque}" --port 8080`;
+  const cliOut = redactSecretsInText(cli);
+  assert.equal(cliOut.includes(opaque), false, `CLI 参数形态漏脱敏: ${cliOut}`);
+  assert.ok(cliOut.includes('--port 8080'), '普通 CLI 参数应保留');
+  assert.equal(redactSecretsInText(cliOut), cliOut, 'CLI 脱敏应幂等');
+});
+
+test('协议帧日志截断边界：Bearer 跨越 maxLineChars 仍先脱敏再截断，不留明文片段', async () => {
+  const settings = resolveProtocolLogSettings({ PI_BOT_ACP_PROTOCOL_LOG: 'raw' });
+  const tap = createProtocolTap({ settings, label: 'edge' });
+  const marker = 'Bearer ' + FAKE.bearer;
+  // 前面留空格确保 `\bBearer` 边界成立，且让 "Bearer " + 4 个字符刚好落在 DEFAULT_MAX_PROTOCOL_LINE_CHARS 之前。
+  const padLen = DEFAULT_MAX_PROTOCOL_LINE_CHARS - 'Bearer '.length - 4 - 1;
+  const line = 'a'.repeat(padLen) + ' ' + marker + 'tail';
+  const { lines } = await captureLogs(async () => {
+    const piped = tap.input(new Blob([bytes(`${line}\n`)]).stream());
+    await new Response(piped).text();
+  });
+  assert.equal(lines.length, 1, lines.join('\n'));
+  const fragment = FAKE.bearer.slice(0, 4);
+  assert.equal(lines[0].includes(`Bearer ${fragment}`), false, `截断边界漏了 Bearer 片段: ${lines[0].slice(-80)}`);
+  assert.ok(lines[0].includes('…[truncated]'), '超长行仍应标注 truncated');
+});
+
+test('协议日志异常隔离：stdout 抛错不打断流，writable close/abort 都会 flush 并释放锁', async () => {
+  const settings = resolveProtocolLogSettings({ PI_BOT_ACP_PROTOCOL_LOG: 'raw,decoded' });
+  const tap = createProtocolTap({ settings, label: 'fault' });
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  let threw = false;
+  (process.stdout as unknown as { write: (chunk: unknown) => boolean }).write = (chunk: unknown) => {
+    const text = String(chunk);
+    if (text.includes('fault in raw:') || text.includes('fault out raw:')) {
+      threw = true;
+      throw new Error('broken pipe');
+    }
+    return originalWrite(chunk);
+  };
+  try {
+    const frame = '{"jsonrpc":"2.0","id":1,"method":"ping"}\n';
+    const piped = tap.input(new Blob([bytes(frame)]).stream());
+    assert.equal(await new Response(piped).text(), frame, '日志抛错不能破坏入站流');
+    assert.equal(threw, true, '应实际触发了 stdout 抛错');
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+
+  // close 释放锁且不吞掉下游写入
+  const closedWritten: string[] = [];
+  const closeTarget = new WritableStream<Uint8Array>({
+    write: (chunk) => void closedWritten.push(new TextDecoder().decode(chunk)),
+  });
+  const w1 = tap.output(closeTarget).getWriter();
+  await w1.write(bytes('{"half":'));
+  await w1.close();
+  assert.equal(closedWritten.join(''), '{"half":');
+  assert.equal(closeTarget.locked, false, 'close 后应释放底层 writer 锁');
+
+  // abort 也必须 flush 并释放锁
+  const { lines: abortLines } = await captureLogs(async () => {
+    const abortTarget = new WritableStream<Uint8Array>();
+    const w2 = tap.output(abortTarget).getWriter();
+    await w2.write(bytes('{"jsonrpc":"2.0","id":9,"method":"aborted-half"}'));
+    await w2.abort(new Error('boom'));
+    assert.equal(abortTarget.locked, false, 'abort 后应释放底层 writer 锁');
+  });
+  assert.ok(abortLines.some((line) => line.includes('aborted-half')), `abort 时应 flush 半行: ${abortLines.join('\n')}`);
+});
+
 test('redactSecretsInText：data URI 与超长 base64 也折叠（复用原有行为）', () => {
   const png = `data:image/png;base64,${'A'.repeat(400)}`;
   const out = redactSecretsInText(`payload ${png} end`);
@@ -421,6 +577,24 @@ test('sanitizeStderrTail：只留尾部（先截后脱敏），尾部里的密�
   assert.equal(tail.includes(FAKE.stderrToken), false, `stderr 尾部漏了密钥: ${tail}`);
   assert.match(tail, /Fatal: Authorization: Bearer \[已脱敏\] rejected/, '尾部保留可读的错误上下文');
   assert.equal(sanitizeStderrTail(text, 20).length <= 20, true);
+});
+
+test('sanitizeStderrTail：Bearer 与 sk- 落在 -limit 切点两侧时仍完整脱敏，不漏明文片段', () => {
+  const bearerFrag = 'Bearer ' + FAKE.bearer;
+  // 让切点正好切在 "Bearer " 中间，只剩 "arer " + token
+  const bearerText = 'z'.repeat(100) + ' ' + bearerFrag + ' end';
+  const bearerLimit = bearerFrag.length + 4 - 3;
+  const bearerTail = sanitizeStderrTail(bearerText, bearerLimit);
+  assert.ok(bearerTail.length <= bearerLimit);
+  assert.equal(bearerTail.includes(FAKE.bearer), false, `切点切断 Bearer 导致漏脱敏: ${bearerTail}`);
+  assert.equal(bearerTail.includes(FAKE.bearer.slice(0, 8)), false, `切点漏出 Bearer 片段: ${bearerTail}`);
+
+  // 让切点正好切掉 "sk-" 前缀，只剩 kkk...
+  const skText = 'z'.repeat(100) + ' ' + FAKE.sk + ' end';
+  const skLimit = FAKE.sk.length + 4 - 3;
+  const skTail = sanitizeStderrTail(skText, skLimit);
+  assert.ok(skTail.length <= skLimit);
+  assert.equal(skTail.includes('k'.repeat(8)), false, `切点切断 sk- 导致漏脱敏: ${skTail}`);
 });
 
 test('createStderrCapture：多字节字符被 chunk 边界切断也不出替换字符', () => {

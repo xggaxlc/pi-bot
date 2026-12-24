@@ -51,7 +51,13 @@ export function createCancelDispatcher(opts: {
         } catch {
           dispatched = false;
         }
-        if (!dispatched) opts.onLateDispatch();
+        if (!dispatched) {
+          try {
+            opts.onLateDispatch();
+          } catch {
+            // 契约是「trigger 永不抛出」：回调故障不能阻断 cancel，也不能让 settled() 变 rejected。
+          }
+        }
         try {
           await opts.notify();
         } catch {
@@ -59,6 +65,6 @@ export function createCancelDispatcher(opts: {
         }
       })();
     },
-    settled: () => inFlight ?? Promise.resolve(),
+    settled: () => (inFlight ? inFlight.catch(() => {}) : Promise.resolve()),
   };
 }

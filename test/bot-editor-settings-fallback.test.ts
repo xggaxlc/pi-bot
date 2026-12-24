@@ -3,10 +3,19 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
 
+import { DEFAULT_BOT_CONCURRENCY as BACKEND_DEFAULT_CONCURRENCY, SETTINGS } from '../src/domain/settings.js';
 import { h, importWeb, webRoot } from './helpers/web.js';
 import { installMinimalDom } from './helpers/web-render.js';
 
-const { useEditBotForm } = await importWeb<{
+const {
+  useEditBotForm,
+  DEFAULT_BOT_CONCURRENCY,
+  BOT_CONCURRENCY_MIN,
+  BOT_CONCURRENCY_MAX,
+} = await importWeb<{
+  DEFAULT_BOT_CONCURRENCY: number;
+  BOT_CONCURRENCY_MIN: number;
+  BOT_CONCURRENCY_MAX: number;
   useEditBotForm: (options: {
     bot: { id: string; name: string } | null;
     open: boolean;
@@ -14,8 +23,11 @@ const { useEditBotForm } = await importWeb<{
     onSaved: () => Promise<void>;
   }) => {
     loading: boolean;
+    error: string;
     globalConcurrency: number;
     concurrencyDraft: string;
+    setConcurrencyDraft: (next: string) => void;
+    handleSubmit: (event: { preventDefault: () => void }) => Promise<void>;
     globalShowThinking: boolean;
     globalShowTools: boolean;
   };
@@ -108,6 +120,133 @@ test('useEditBotForm: settings GET 503 falls back globalConcurrency to DEFAULT_B
     assert.equal(latest!.concurrencyDraft, '');
     assert.equal(latest!.globalShowThinking, true);
     assert.equal(latest!.globalShowTools, false);
+  } finally {
+    if (tree) {
+      await act(async () => tree.unmount());
+    }
+    globalThis.fetch = origFetch;
+    restoreDom();
+  }
+});
+
+test('useEditBotForm: concurrency constants match backend settings spec', () => {
+  const spec = SETTINGS.find((s) => s.key === 'runtime.concurrency');
+  assert.ok(spec, 'runtime.concurrency spec must exist in src/domain/settings.ts');
+  assert.equal(DEFAULT_BOT_CONCURRENCY, BACKEND_DEFAULT_CONCURRENCY);
+  assert.equal(DEFAULT_BOT_CONCURRENCY, spec.default);
+  assert.equal(BOT_CONCURRENCY_MIN, spec.min);
+  assert.equal(BOT_CONCURRENCY_MAX, spec.max);
+});
+
+test('useEditBotForm: ignores empty/non-numeric/zero global concurrency and accepts 1..16 on submit', async () => {
+  const restoreDom = installMinimalDom();
+  const globals = globalThis as unknown as Record<string, unknown>;
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+  const origFetch = globalThis.fetch;
+  const submittedOverrides: Array<Record<string, unknown>> = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? 'GET';
+    if (url === '/api/bots/bot-empty/settings') {
+      return jsonResponse({
+        schema: [{ key: 'runtime.concurrency', default: '' }],
+        defaults: { 'runtime.concurrency': '' },
+        overrides: {},
+      });
+    }
+    if (url === '/api/bots/bot-zero/settings') {
+      return jsonResponse({
+        schema: [{ key: 'runtime.concurrency', default: 6 }],
+        defaults: { 'runtime.concurrency': 0 },
+        overrides: {},
+      });
+    }
+    if (url === '/api/bots/bot-submit/settings' && method === 'GET') {
+      return jsonResponse({
+        schema: [{ key: 'runtime.concurrency', default: 6 }],
+        defaults: { 'runtime.concurrency': 6 },
+        overrides: { 'runtime.concurrency': 12 },
+      });
+    }
+    if (url === '/api/bots/bot-submit/settings' && method === 'PUT') {
+      submittedOverrides.push(JSON.parse(String(init?.body ?? '{}')));
+      return jsonResponse({ ok: true });
+    }
+    if (url === '/api/bots/bot-submit' && method === 'PATCH') {
+      return jsonResponse({ ok: true });
+    }
+    if (url === '/api/bots/bot-empty' || url === '/api/bots/bot-zero' || url === '/api/bots/bot-submit') {
+      const id = url.split('/').pop()!;
+      return jsonResponse({ id, name: id, soul: '', memory: { text: '', used: 0, limit: 4000 } });
+    }
+    if (url === '/api/security') return jsonResponse({ policy: { preset: 'standard' } });
+    if (url === '/api/settings') return jsonResponse({ values: {} });
+    if (url === '/api/plugins') return jsonResponse({});
+    if (url.startsWith('/api/skills/')) return jsonResponse({ private: [], shared: [] });
+    throw new Error(`Unexpected fetch URL in test: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let latest: ReturnType<typeof useEditBotForm> | null = null;
+  function Harness({ bot }: { bot: { id: string; name: string } }) {
+    latest = useEditBotForm({
+      bot,
+      open: true,
+      onOpenChange: () => {},
+      onSaved: async () => {},
+    });
+    return null;
+  }
+
+  let tree: any;
+  const waitLoaded = async () => {
+    for (let i = 0; i < 20; i += 1) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      if (latest && !latest.loading) return;
+    }
+  };
+
+  try {
+    await act(async () => {
+      tree = create(h(Harness, { bot: { id: 'bot-empty', name: 'Empty Bot' } }));
+    });
+    await waitLoaded();
+    assert.equal(latest!.globalConcurrency, 6, 'empty string default must not coerce to 0');
+
+    await act(async () => {
+      tree.update(h(Harness, { bot: { id: 'bot-zero', name: 'Zero Bot' } }));
+    });
+    await waitLoaded();
+    assert.equal(latest!.globalConcurrency, 6, 'zero global default must fall back to 6');
+
+    await act(async () => {
+      tree.update(h(Harness, { bot: { id: 'bot-submit', name: 'Submit Bot' } }));
+    });
+    await waitLoaded();
+    assert.equal(latest!.concurrencyDraft, '12');
+
+    // 17 is rejected without sending PUT
+    await act(async () => {
+      latest!.setConcurrencyDraft('17');
+    });
+    await act(async () => {
+      await latest!.handleSubmit({ preventDefault() {} });
+    });
+    assert.match(latest!.error, /16/);
+    assert.equal(submittedOverrides.length, 0);
+
+    // 16 is accepted and sent to backend
+    await act(async () => {
+      latest!.setConcurrencyDraft('16');
+    });
+    await act(async () => {
+      await latest!.handleSubmit({ preventDefault() {} });
+    });
+    assert.equal(latest!.error, '');
+    assert.equal(submittedOverrides.length, 1);
+    assert.equal((submittedOverrides[0].overrides as Record<string, unknown>)['runtime.concurrency'], 16);
   } finally {
     if (tree) {
       await act(async () => tree.unmount());

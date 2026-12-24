@@ -12,6 +12,7 @@ import {
 import type { ProbeSummary } from '../probe-cache.js';
 import {
   resolveWorkingDir,
+  type spawnAndInitializeProcess,
   type SpawnedConnection,
   type WarmSessionEntry,
 } from '../process-pool.js';
@@ -41,11 +42,19 @@ import {
   runWithTimeout,
 } from '../turn-watchdog.js';
 import { createCancelDispatcher, waitForOrTimeout } from '../cancel-dispatch.js';
+import { redactSecretsInText } from '../output-sanitize.js';
 import { aggregateAcpTurnTokenUsage, extractAcpPromptTokenUsage } from '../prompt-token-usage.js';
 import {
+  noteIgnoredChunkContent,
   noteUnconsumedSessionUpdate,
   type UnconsumedUpdateTally,
 } from '../unconsumed-update.js';
+import {
+  classifyAcpUsage,
+  enforceAcpUsageInvariants,
+  worseAcpUsageStatus,
+  type AcpUsageStatus,
+} from '../usage-normalize.js';
 import { log } from './shared.js';
 import type { AcpClientManagerInternal } from './internal.js';
 import type {
@@ -84,7 +93,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     }
 
     let entryRef: WarmSessionEntry | undefined;
-    const spawned = await this.spawnAndInitialize(config, {
+    const spawnOptions: Omit<Parameters<typeof spawnAndInitializeProcess>[1], 'clientVersion'> = {
       cwd,
       signal: input.signal,
       timeoutMs: this.probeTimeoutMs,
@@ -112,7 +121,12 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
       elicitationAgentId: input.agentId,
       allowElicitation: input.sessionKind === 'dm',
       sessionKind: input.sessionKind,
-    }).catch((error: unknown) => {
+      resolveElicitationPolicy: () => ({
+        allowElicitation: entryRef ? entryRef.activeAllowElicitation === true : input.sessionKind === 'dm',
+        sessionKind: entryRef?.activeSessionKind ?? input.sessionKind,
+      }),
+    };
+    const spawned = await this.spawnAndInitialize(config, spawnOptions).catch((error: unknown) => {
       // A caller abort during `initialize` is wrapped as `runtime` by the process pool; it is a cancel, not a fault.
       if (input.signal?.aborted) {
         throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
@@ -292,7 +306,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         });
       }
       if (error instanceof AcpClientError) throw error;
-      throw new AcpClientError('runtime', errorMessageOf(error), {
+      throw new AcpClientError('runtime', redactSecretsInText(errorMessageOf(error)), {
         cause: error,
         ...(knownSessionId
           ? {
@@ -313,7 +327,7 @@ export function sessionCreateFailed(this: AcpClientManagerInternal, agentId: str
     const label = op === 'session/load' ? '恢复会话' : '创建会话';
     if (error instanceof AcpClientError) return error;
     const name = (error as { name?: unknown } | null)?.name;
-    const message = errorMessageOf(error);
+    const message = redactSecretsInText(errorMessageOf(error));
     const aborted =
       name === 'AbortError' ||
       name === 'TimeoutError' ||
@@ -392,13 +406,13 @@ export async function executePromptTurn(
       );
       targetModel = entry.initialModel;
     }
-    if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel) {
+    if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel && !input.signal?.aborted) {
       try {
         const modelRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
           entry.connection.agent.request(
             AGENT_METHODS.session_set_config_option,
             { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: targetModel },
-            { cancellationSignal: signal, stopWaitingOnCancel: true },
+            { cancellationSignal: input.signal ? AbortSignal.any([signal, input.signal]) : signal, stopWaitingOnCancel: true },
           ),
         );
         if (Array.isArray(modelRes?.configOptions)) {
@@ -414,9 +428,9 @@ export async function executePromptTurn(
           entry.appliedModel = targetModel;
         }
       } catch (error) {
-        // One rejected `session/set_config_option` must not evict the session: the prompt still runs on the session's
-        // current model, which is what the user gets anyway if the model no longer exists.
-        log.warn(
+        if (input.signal?.aborted) {
+          // Aborted while applying config: proceed straight to the cancel-ordered prompt path.
+        } else log.warn(
           `ACP agent "${entry.agentId}" rejected model "${targetModel}" (keeping "${
             entry.appliedModel ?? entry.initialModel ?? 'session default'
           }"):`,
@@ -435,7 +449,7 @@ export async function executePromptTurn(
         log.warn(
           `ACP agent "${entry.agentId}" model "${entry.appliedModel ?? 'default'}" has no compatible thinking level for "${requestedThinking}", skipping`,
         );
-      } else if (effectiveThinking !== entry.appliedThinkingLevel) {
+      } else if (effectiveThinking !== entry.appliedThinkingLevel && !input.signal?.aborted) {
         if (effectiveThinking !== requestedThinking) {
           log.warn(
             `ACP agent "${entry.agentId}" downgraded thinking level "${requestedThinking}" -> "${effectiveThinking}" for model "${entry.appliedModel ?? 'default'}"`,
@@ -446,7 +460,7 @@ export async function executePromptTurn(
             entry.connection.agent.request(
               AGENT_METHODS.session_set_config_option,
               { sessionId: entry.sessionId, configId: entry.thinkingConfigId!, value: effectiveThinking },
-              { cancellationSignal: signal, stopWaitingOnCancel: true },
+              { cancellationSignal: input.signal ? AbortSignal.any([signal, input.signal]) : signal, stopWaitingOnCancel: true },
             ),
           );
           if (Array.isArray(thinkRes?.configOptions)) {
@@ -458,10 +472,12 @@ export async function executePromptTurn(
             entry.appliedThinkingLevel = effectiveThinking;
           }
         } catch (err) {
-          log.warn(
-            `ACP agent "${entry.agentId}" rejected thinking level "${effectiveThinking}" (keeping session default):`,
-            err,
-          );
+          if (!input.signal?.aborted) {
+            log.warn(
+              `ACP agent "${entry.agentId}" rejected thinking level "${effectiveThinking}" (keeping session default):`,
+              err,
+            );
+          }
         }
       }
     }
@@ -471,7 +487,10 @@ export async function executePromptTurn(
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
     let lastUsage: { used: number; size: number } | undefined;
-    const streamUsageByMessage = new Map<string, AcpTurnTokenUsage>();
+    const streamUsageByMessage = new Map<
+      string,
+      { usage: AcpTurnTokenUsage; status: AcpUsageStatus; issues: string[] }
+    >();
     let streamUsageSeq = 0;
     /**
      * A3：本层不消费的 `session/update` 变体。每种变体只详打一次日志 / 只投递一次 notice，其余只计数：
@@ -487,6 +506,8 @@ export async function executePromptTurn(
     const unbindActivity = input.bindActivity?.(watchdog);
 
     entry.permissionMode = config.permissionMode ?? 'follow_policy';
+    entry.activeAllowElicitation = input.sessionKind === 'dm';
+    entry.activeSessionKind = input.sessionKind;
     entry.activeActivity = () => {
       watchdog.touch();
       input.onActivity?.();
@@ -506,13 +527,21 @@ export async function executePromptTurn(
       watchdog.touch();
       input.onActivity?.();
       const update = notification.update;
-      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') {
-        textChunks.push(update.content.text);
-        input.onProgress?.(update.content.text);
-        input.onUpdate?.({ type: 'text', text: update.content.text });
-      } else if (update.sessionUpdate === 'agent_thought_chunk' && update.content.type === 'text') {
-        thinkingChunks.push(update.content.text);
-        input.onUpdate?.({ type: 'thinking', text: update.content.text });
+      if (update.sessionUpdate === 'agent_message_chunk') {
+        if (update.content.type === 'text') {
+          textChunks.push(update.content.text);
+          input.onProgress?.(update.content.text);
+          input.onUpdate?.({ type: 'text', text: update.content.text });
+        } else {
+          noteIgnoredChunkContent(unconsumedUpdates, entry.agentId, 'agent_message_chunk', update.content.type);
+        }
+      } else if (update.sessionUpdate === 'agent_thought_chunk') {
+        if (update.content.type === 'text') {
+          thinkingChunks.push(update.content.text);
+          input.onUpdate?.({ type: 'thinking', text: update.content.text });
+        } else {
+          noteIgnoredChunkContent(unconsumedUpdates, entry.agentId, 'agent_thought_chunk', update.content.type);
+        }
       } else if (update.sessionUpdate === 'tool_call') {
         const label = update.title || update.toolCallId;
         if (!seenToolIds.has(update.toolCallId)) {
@@ -570,7 +599,11 @@ export async function executePromptTurn(
         const streamedUsage = extractAcpUsageUpdateTokenUsage(update as { _meta?: unknown });
         if (streamedUsage) {
           const key = streamedUsage.messageId ?? `#${++streamUsageSeq}`;
-          streamUsageByMessage.set(key, streamedUsage.usage);
+          streamUsageByMessage.set(key, {
+            usage: streamedUsage.usage,
+            status: streamedUsage.status,
+            issues: streamedUsage.issues,
+          });
         }
       } else if (update.sessionUpdate === 'config_option_update') {
         const parsed = parseConfigOptions(update.configOptions);
@@ -606,7 +639,7 @@ export async function executePromptTurn(
       waitForPromptDispatch: () => waitForOrTimeout(promptDispatched, CANCEL_DISPATCH_WAIT_MS),
       onLateDispatch: () => {
         log.warn(
-          `ACP agent "${entry.agentId}" cancel sent before session/prompt was dispatched (waited ${CANCEL_DISPATCH_WAIT_MS}ms)`,
+          `ACP agent "${entry.agentId}" cancel sent before session/prompt was dispatched (limit ${CANCEL_DISPATCH_WAIT_MS}ms)`,
         );
       },
       notify: () =>
@@ -660,14 +693,29 @@ export async function executePromptTurn(
 
       this.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
-      const promptTokenUsage = extractAcpPromptTokenUsage(response);
-      const streamTokenUsage = promptTokenUsage
+      const rawPromptUsage = extractAcpPromptTokenUsage(response);
+      const checkedPrompt = rawPromptUsage ? enforceAcpUsageInvariants(rawPromptUsage) : undefined;
+      const streamEntries = checkedPrompt ? [] : [...streamUsageByMessage.values()];
+      const streamTokenUsage = checkedPrompt
         ? undefined
-        : aggregateAcpTurnTokenUsage(streamUsageByMessage.values());
-      const tokenUsage = promptTokenUsage ?? streamTokenUsage;
-      const tokenUsageSource: AcpTokenUsageSource | undefined = promptTokenUsage
+        : aggregateAcpTurnTokenUsage(streamEntries.map((item) => item.usage));
+      const tokenUsage = checkedPrompt?.usage ?? streamTokenUsage;
+      const tokenUsageSource: AcpTokenUsageSource | undefined = checkedPrompt
         ? (isPerTurnPromptUsageInit(entry.init) ? 'prompt_response_turn' : 'prompt_response')
         : streamTokenUsage ? 'usage_update' : undefined;
+      const tokenUsageIssues = checkedPrompt
+        ? checkedPrompt.issues
+        : streamTokenUsage
+          ? [...new Set(streamEntries.flatMap((item) => item.issues))]
+          : undefined;
+      const tokenUsageStatus: AcpUsageStatus | undefined = checkedPrompt
+        ? classifyAcpUsage(checkedPrompt.usage, checkedPrompt.issues)
+        : streamTokenUsage
+          ? worseAcpUsageStatus(
+              streamEntries.reduce<AcpUsageStatus>((acc, item) => worseAcpUsageStatus(acc, item.status), 'complete'),
+              classifyAcpUsage(streamTokenUsage, tokenUsageIssues),
+            )
+          : undefined;
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
       const resolvedThinking = entry.appliedThinkingLevel ?? (supportsThinking ? requestedThinking : undefined);
       return {
@@ -681,6 +729,8 @@ export async function executePromptTurn(
         ...(lastUsage ? { usage: lastUsage } : {}),
         ...(tokenUsage ? { tokenUsage } : {}),
         ...(tokenUsageSource ? { tokenUsageSource } : {}),
+        ...(tokenUsageStatus ? { tokenUsageStatus } : {}),
+        ...(tokenUsageIssues && tokenUsageIssues.length > 0 ? { tokenUsageIssues } : {}),
       };
     } catch (error) {
       // A14：先让在途的 cancel 真正写到 agent，再驱逐（关连接/杀进程）。否则 abort 刚触发就关连接，
@@ -714,7 +764,7 @@ export async function executePromptTurn(
           partial: partialOf('auth_required'),
         });
       }
-      throw new AcpClientError('runtime', errorMessageOf(error), { cause: error, partial: partialOf('runtime') });
+      throw new AcpClientError('runtime', redactSecretsInText(errorMessageOf(error)), { cause: error, partial: partialOf('runtime') });
     } finally {
       watchdog.dispose();
       unbindActivity?.();
@@ -726,5 +776,7 @@ export async function executePromptTurn(
       entry.activeListener = undefined;
       entry.activeActivity = undefined;
       entry.activePermissionHandler = undefined;
+      entry.activeAllowElicitation = undefined;
+      entry.activeSessionKind = undefined;
     }
   }

@@ -6,7 +6,7 @@ import type { AcpPermissionMode } from '../../contracts/acp.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
-import { isProtectedSecretsTarget } from '../approval-helpers.js';
+// secrets 硬规则统一走 ./tool-paths.js -> ../approval-helpers.js
 import type { PluginServices } from '../services.js';
 import {
   mergeShellFieldScans,
@@ -33,9 +33,14 @@ import {
 import {
   collectSecretsCheckCandidates,
   collectToolPathStrings,
+  evaluateWorkspaceEditGuard,
   extractPaths,
   EDIT_TOOL_KINDS,
+  findProtectedSecretsHit,
+  findUnrecognizedOutsidePath,
+  hasUnexpectedPlatformShellField,
   resolveToolPathOwnership,
+  scanShellFields,
   WRITE_LIKE_TOOL_KINDS,
   type ToolPathOwnership,
 } from './tool-paths.js';
@@ -45,25 +50,34 @@ const FALLBACK_POLL_MS = 250;
 
 const log = createLogger('acp-permission-gate');
 
-/** How deep `command` / `cmd` keys are looked for in nested argument objects (same bound as the secrets scan). */
-const SHELL_SCAN_MAX_DEPTH = 5;
-
-/**
- * `workspace_edits`: auto-allow only a *native* file-edit call whose every target canonicalises inside the cwd, and
- * only when that cwd is a real workspace (not `/`, the home directory or an ancestor of the data directory —
- * `cwdIsNarrow`, see `isBroadWorkspaceRoot`). Platform tools / MCP wrappers / shell-signal calls never qualify — their
- * `kind` and path args are self-reported.
- */
-function isAutoAllowedWorkspaceEdit(
-  info: PermissionToolInfo,
-  mapped: MappedToolCall,
-  ownership: Extract<ToolPathOwnership, { status: 'resolved' }>,
-): boolean {
+function isNativeEditCall(info: PermissionToolInfo): boolean {
   if (!EDIT_TOOL_KINDS.has(info.effectiveKind)) return false;
   if (info.isTrustedOrWrapper || info.unwrappedMcp || info.unwrappedDeferred) return false;
-  if (info.unexpectedPlatformShell || info.hasNonPlatformShellSignal || info.hasWrapperShellAnomaly) return false;
-  if (mapped.evalTool !== 'write' || mapped.forceAsk) return false;
-  return ownership.paths.length > 0 && ownership.insideCwd && ownership.cwdIsNarrow;
+  return !(info.unexpectedPlatformShell || info.hasNonPlatformShellSignal || info.hasWrapperShellAnomaly);
+}
+
+function collectShellCommands(info: PermissionToolInfo): string[] {
+  const cmds = [...info.outerShell.commands, ...(info.innerShell?.commands ?? [])];
+  if (cmds.length === 0 && !info.rawName && info.effectiveKind === 'execute' && info.title) {
+    cmds.push(info.title);
+  }
+  return cmds;
+}
+
+async function resolveSecretsCheckRoots(input: AcpPermissionGateInput): Promise<string[]> {
+  const roots = [input.cwd];
+  if (typeof input.services.whoIs === 'function') {
+    try {
+      const who = await input.services.whoIs(input.conversationId);
+      const threadCwd = (who?.thread as { cwd?: unknown } | undefined)?.cwd;
+      if (typeof threadCwd === 'string' && threadCwd.trim() && !roots.includes(threadCwd.trim())) {
+        roots.push(threadCwd.trim());
+      }
+    } catch {
+      // keep input.cwd when whoIs is unavailable in tests or fails transiently
+    }
+  }
+  return roots;
 }
 
 export interface AcpPermissionGateInput {
@@ -109,11 +123,9 @@ function pickString(rec: Record<string, unknown> | undefined, keys: readonly str
   return '';
 }
 
-const MEMORY_FILES_COMMANDS = new Set(['view', 'create', 'str_replace', 'insert', 'delete', 'rename']);
 const VALID_EXTERNAL_MCP_SERVER_RE = /^[a-zA-Z0-9._-]+$/;
 const DIRECT_EXTERNAL_MCP_RE = /^mcp__([a-zA-Z0-9._-]+)__([a-zA-Z0-9._-]+)$/;
 const PLATFORM_SPOOF_SERVER_RE = /pibot[-_]platform/i;
-const NESTED_ARGS_KEYS = ['Arguments', 'arguments', 'args'] as const;
 const TOOL_KIND_SEVERITY: Readonly<Record<string, number>> = {
   execute: 4,
   edit: 3,
@@ -125,85 +137,6 @@ const TOOL_KIND_SEVERITY: Readonly<Record<string, number>> = {
   think: 0,
   switch_mode: 0,
 };
-
-function scanShellFields(root: Record<string, unknown> | undefined): ShellFieldScan {
-  const commands: string[] = [];
-  const seen = new Set<object>();
-  let hasCommandKey = false;
-  let hasCmdKey = false;
-  let hasNestedShellKey = false;
-  let hasNonStringShellValue = false;
-
-  const visit = (rec: Record<string, unknown>, depth: number) => {
-    if (depth > SHELL_SCAN_MAX_DEPTH || seen.has(rec)) return;
-    seen.add(rec);
-    for (const key of ['command', 'cmd'] as const) {
-      if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
-      const val = rec[key];
-      if (val === undefined || val === null) continue;
-      if (key === 'command') hasCommandKey = true;
-      else hasCmdKey = true;
-      if (depth > 0) hasNestedShellKey = true;
-      if (typeof val === 'string') {
-        const trimmed = val.trim();
-        if (trimmed) commands.push(trimmed);
-        else hasNonStringShellValue = true;
-      } else {
-        hasNonStringShellValue = true;
-      }
-    }
-    for (const nestedKey of NESTED_ARGS_KEYS) {
-      const nested = asRecord(rec[nestedKey]);
-      if (nested) visit(nested, depth + 1);
-    }
-  };
-
-  if (root) visit(root, 0);
-  const distinct = new Set(commands);
-  const command = commands.length > 0 ? commands[commands.length - 1]! : '';
-  return {
-    command,
-    commands,
-    hasCommandKey,
-    hasCmdKey,
-    hasNestedShellKey,
-    hasNonStringShellValue,
-    suspicious: distinct.size > 1 || hasNonStringShellValue,
-  };
-}
-
-function hasUnexpectedPlatformShellField(
-  platformTool: string,
-  outer: ShellFieldScan,
-  inner: ShellFieldScan | undefined,
-  effectiveArgs: Record<string, unknown> | undefined,
-): boolean {
-  if (platformTool === 'remote_bash' || platformTool === 'secret_bash') {
-    const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
-    return outer.hasCmdKey || outer.suspicious || nestedInsideArgs;
-  }
-  if (platformTool === 'memory_files') {
-    const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
-    if (
-      outer.hasCmdKey ||
-      outer.suspicious ||
-      nestedInsideArgs ||
-      outer.commands.some((cmd) => !MEMORY_FILES_COMMANDS.has(cmd.toLowerCase()))
-    ) {
-      return true;
-    }
-    if (effectiveArgs && Object.prototype.hasOwnProperty.call(effectiveArgs, 'command')) {
-      const cmdVal = effectiveArgs.command;
-      if (cmdVal !== undefined && cmdVal !== null) {
-        if (typeof cmdVal !== 'string' || !MEMORY_FILES_COMMANDS.has(cmdVal.trim().toLowerCase())) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-  return outer.hasCommandKey || outer.hasCmdKey || outer.hasNonStringShellValue;
-}
 
 function isSpoofableNonBuiltinName(rawName: string): boolean {
   if (!rawName) return false;
@@ -375,6 +308,7 @@ function mapAcpPermissionToolCall(
   cwd: string,
   params: RequestPermissionRequest,
   info: PermissionToolInfo = resolvePermissionToolInfo(params.toolCall),
+  ownership?: ToolPathOwnership,
 ): MappedToolCall {
   const toolCall = params.toolCall;
   const {
@@ -399,6 +333,7 @@ function mapAcpPermissionToolCall(
   const effectiveArgRec = unwrappedMcp?.arguments ?? rawInput;
   const paths = extractPaths(cwd, rawInput, toolCall?.locations);
   const primaryPath = paths[0];
+  const outsidePath = ownership?.status === 'resolved' ? ownership.firstOutsidePath : undefined;
   const realShellCommand = innerShell?.command || outerShell.command;
   // rawName 非空时 title 绝不能成为 evalArgs.command；即使 rawName 为空，title 回退也仅作策略识别，必须 forceAsk。
   const titleFallbackCommand = !realShellCommand && !rawName && kind === 'execute' ? title : '';
@@ -474,13 +409,18 @@ function mapAcpPermissionToolCall(
     forceAsk = false;
   } else if (kind === 'read' || kind === 'search') {
     evalTool = 'read';
-    evalArgs = { path: primaryPath ?? cwd };
+    evalArgs = { path: outsidePath ?? primaryPath ?? cwd };
     displayTool = kind === 'search' ? 'grep' : 'read';
     forceAsk = false;
   } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
     evalTool = 'write';
-    evalArgs = { path: primaryPath ?? cwd };
-    forceAsk = false;
+    evalArgs = { path: outsidePath ?? primaryPath ?? cwd };
+    forceAsk = Boolean(
+      isNativeEditCall(info) &&
+        ownership?.status === 'resolved' &&
+        ownership.canonicalCwd &&
+        findUnrecognizedOutsidePath(cwd, ownership.canonicalCwd, rawInput, kind),
+    );
     if (kind === 'edit') {
       displayTool = rawName.toLowerCase() === 'write' ? 'write' : 'edit';
     } else {
@@ -593,7 +533,7 @@ export function createAcpPermissionHandler(
     });
     let mappedCache: MappedToolCall | undefined;
     const getMapped = (): MappedToolCall =>
-      (mappedCache ??= mapAcpPermissionToolCall(input.agentId, input.cwd, params, info));
+      (mappedCache ??= mapAcpPermissionToolCall(input.agentId, input.cwd, params, info, ownership));
 
     // 算不清就不批：realpath 被 EACCES/ELOOP 挡住、路径中段不是目录、连根都不存在……都算「无法确定归属」，
     // 一律拒绝并留一条 warn，先于按模式放行（auto_allow 也不例外）。
@@ -619,21 +559,24 @@ export function createAcpPermissionHandler(
     }
 
     // 隔离凭据目录是不可豁免的硬规则：先于按模式放行，auto_allow / read_only / deny_all 也一律拒绝并审计。
-    // 结构化路径用规范化结果判定；rawInput 里的其它字符串只是「看着像 secrets 路径」的兜底扫描，保持 best-effort。
+    // 同时扫结构化/兜底路径和 shell 命令文本，并以 input.cwd + 会话 threadCwd 为基准（命中任一即拒）。
     const candidatePaths = new Set([
       ...ownership.paths,
       ...collectSecretsCheckCandidates(params.toolCall?.rawInput, params.toolCall?.locations),
     ]);
-    for (const candidate of candidatePaths) {
-      if (isProtectedSecretsTarget(input.cwd, candidate)) {
+    const shellCommands = collectShellCommands(info);
+    if (candidatePaths.size > 0 || shellCommands.length > 0) {
+      const secretsRoots = await resolveSecretsCheckRoots(input);
+      const secretsHit = findProtectedSecretsHit(secretsRoots, candidatePaths, shellCommands);
+      if (secretsHit) {
         input.services.db.audit({
           botId: input.botId,
           conversationId: input.conversationId,
           taskId: '',
           tool: `acp:${input.agentId}`,
-          capability: 'fs.read.outside',
+          capability: secretsHit.capability,
           decision: 'deny',
-          detail: '策略禁止外部 ACP 智能体访问隔离凭据存储目录（secrets）。',
+          detail: secretsHit.detail,
         });
         input.onPolicyDeny?.(getMapped().displayTool);
         return selectRejectPermissionOutcome(options);
@@ -663,21 +606,42 @@ export function createAcpPermissionHandler(
       input.onPolicyDeny?.(mapped.displayTool);
       return selectRejectPermissionOutcome(options);
     }
-    // `workspace_edits`：只对「原生编辑类工具 + 目标规范化后确实都在 agent cwd 内」自动放行；
-    // 其它情况（非编辑工具、越界、平台工具/MCP 包装、带 shell 信号……）继续走 follow_policy。
-    if (mode === 'workspace_edits' && isAutoAllowedWorkspaceEdit(info, mapped, ownership)) {
-      input.services.db.audit({
-        botId: input.botId,
-        conversationId: input.conversationId,
-        taskId: '',
-        tool: mapped.displayTool,
-        capability: verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
-        decision: 'allow',
-        detail: `权限模式 workspace_edits：编辑目标经规范化后在工作目录内，自动放行（${ownership.paths.join(', ')}）。`,
+    // `workspace_edits`：只对「原生编辑类工具 + 目标都在窄 cwd 内 + 非受保护 Git 路径 + 无未识别越界路径」自动放行。
+    let blockedDangerousGit = false;
+    if (mode === 'workspace_edits' && mapped.evalTool === 'write' && !mapped.forceAsk) {
+      const guard = evaluateWorkspaceEditGuard({
+        cwd: input.cwd,
+        effectiveKind: info.effectiveKind,
+        rawInput: info.rawInput,
+        ownership,
+        isNativeEdit: isNativeEditCall(info),
       });
-      return selectAllowPermissionOutcome(options, false);
+      if (guard.allowed) {
+        input.services.db.audit({
+          botId: input.botId,
+          conversationId: input.conversationId,
+          taskId: '',
+          tool: mapped.displayTool,
+          capability: verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
+          decision: 'allow',
+          detail: `权限模式 workspace_edits：编辑目标经规范化后在工作目录内，自动放行（${ownership.paths.join(', ')}）。`,
+        });
+        return selectAllowPermissionOutcome(options, false);
+      }
+      if (guard.reason === 'dangerous_git') {
+        blockedDangerousGit = true;
+        input.services.db.audit({
+          botId: input.botId,
+          conversationId: input.conversationId,
+          taskId: '',
+          tool: mapped.displayTool,
+          capability: verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
+          decision: 'ask',
+          detail: `权限模式 workspace_edits：编辑目标命中受保护的 Git 路径（${guard.target ?? ''}），不自动放行，已退回审批。`,
+        });
+      }
     }
-    if (policyMode === 'follow_policy' && verdict.decision === 'allow' && !mapped.forceAsk) {
+    if (policyMode === 'follow_policy' && verdict.decision === 'allow' && !mapped.forceAsk && !blockedDangerousGit) {
       return selectAllowPermissionOutcome(options, false);
     }
     // 注意：与 routine 不同，Swarm 成员/协调者工作会话在 follow_policy 下复用 backgroundApproval 策略（默认 auto_allow），

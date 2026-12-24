@@ -57,6 +57,7 @@ export interface AcpClientManagerInternal {
       elicitationAgentId?: string;
       allowElicitation?: boolean;
       sessionKind?: string;
+      resolveElicitationPolicy?: () => { allowElicitation: boolean; sessionKind?: string };
       signal?: AbortSignal;
       timeoutMs?: number;
     },

@@ -79,7 +79,9 @@
    `effectiveRules(policy, override)` —— 全局 preset + Bot 覆盖。要加一种安全档就加在这里，不要另起一个 `security2.yaml`。
 2. **ACP 用量曾经两处各算一次。** `src/runtime/acp/usage-normalize.ts` 文件头自己写着：「原先两处提取代码
    （`protocol-options.ts` 的 `usage_update` 路径、`manager/prompt.ts` 的 `PromptResponse` 路径）各自换算过一次，
-   等于两套口径。这里只留一套」。同一个数字有两条换算路径就会有两个口径 —— 和「同一件事有两套通道」是同一个病。
+   等于两套口径。这里只留一套」（注：`protocol-options.ts` 已切过来，`manager/prompt.ts` 的
+   `extractAcpPromptTokenUsage` 目前仍走旧模块 `src/runtime/acp/prompt-token-usage.ts`，尚未切换）。
+   同一个数字有两条换算路径就会有两个口径 —— 和「同一件事有两套通道」是同一个病。
 
 判定方式（本文用的就是这个）：`grep -rn "第二套\|另一套\|两套\|另起" src/ DESIGN.md`，命中的注释基本是同一个教训的
 直接记录；再对照 `CHANGELOG.md` 里对应版本的条目，确认当时发生过什么。找不到具体事件就不要编。

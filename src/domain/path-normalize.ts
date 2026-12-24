@@ -32,8 +32,129 @@ const BS = String.fromCharCode(92);
 const LONG_PATH_PREFIX = `${BS}${BS}?${BS}`;
 const UNC_INNER_PREFIX = `UNC${BS}`;
 
-/** Case-insensitive filesystem semantics. This is the only platform branch for path comparison in the codebase. */
+/**
+ * Platform default for case-insensitive filesystem semantics. This is the only platform branch for path comparison in
+ * the codebase. On darwin, {@link isPathInside} / {@link samePath} probe each volume once and cache by `dev` so a
+ * case-sensitive APFS/HFS+ volume is never case-folded.
+ */
 export const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin';
+
+const volumeCaseInsensitiveCache = new Map<bigint, boolean>();
+
+function flipAsciiCase(name: string): string | undefined {
+  let flipped = false;
+  let out = '';
+  for (let i = 0; i < name.length; i += 1) {
+    const ch = name[i]!;
+    if (ch >= 'a' && ch <= 'z') {
+      out += ch.toUpperCase();
+      flipped = true;
+    } else if (ch >= 'A' && ch <= 'Z') {
+      out += ch.toLowerCase();
+      flipped = true;
+    } else {
+      out += ch;
+    }
+  }
+  return flipped ? out : undefined;
+}
+
+function probeEntryCaseInsensitive(parentDir: string, entryName: string, entryStat: fs.BigIntStats): boolean | undefined {
+  const flipped = flipAsciiCase(entryName);
+  if (!flipped) return undefined;
+  try {
+    const alt = fs.lstatSync(path.join(parentDir, flipped), { bigint: true });
+    return alt.dev === entryStat.dev && alt.ino === entryStat.ino;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === 'ENOENT' ? false : undefined;
+  }
+}
+
+function probeDirCaseInsensitive(dir: string, stat: fs.BigIntStats): boolean | undefined {
+  const parent = path.dirname(dir);
+  if (parent !== dir) {
+    try {
+      const parentStat = fs.lstatSync(parent, { bigint: true });
+      if (parentStat.dev === stat.dev) {
+        const res = probeEntryCaseInsensitive(parent, path.basename(dir), stat);
+        if (res !== undefined) return res;
+      }
+    } catch {
+      // fall through to inspecting children on the same volume
+    }
+  }
+  try {
+    const entries = fs.readdirSync(dir);
+    let inspected = 0;
+    for (const entry of entries) {
+      if (inspected >= 64) break;
+      if (!/[A-Za-z]/.test(entry)) continue;
+      inspected += 1;
+      try {
+        const entryStat = fs.lstatSync(path.join(dir, entry), { bigint: true });
+        if (entryStat.dev !== stat.dev) continue;
+        const res = probeEntryCaseInsensitive(dir, entry, entryStat);
+        if (res !== undefined) return res;
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Whether the volume holding `targetPath` is case-insensitive. On `win32` always true; on `linux` / other POSIX
+ * always false; on `darwin` probes the actual volume by `dev` (cached) and returns `false` (do not fold) when
+ * case-insensitivity cannot be confirmed — so a case-sensitive APFS volume never conflates `/ws/Data` and `/ws/data`.
+ */
+export function isVolumeCaseInsensitive(targetPath: string): boolean {
+  if (process.platform === 'win32') return true;
+  if (process.platform !== 'darwin') return false;
+  let current = path.resolve(stripLongPathPrefix(targetPath));
+  let targetDev: bigint | undefined;
+  for (let depth = 0; depth < 64; depth += 1) {
+    let stat: fs.BigIntStats;
+    try {
+      stat = fs.lstatSync(current, { bigint: true });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENAMETOOLONG' && code !== 'ENOTDIR') {
+        return false;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return false;
+      current = parent;
+      continue;
+    }
+    if (targetDev === undefined) {
+      targetDev = stat.dev;
+      const cached = volumeCaseInsensitiveCache.get(targetDev);
+      if (cached !== undefined) return cached;
+    } else if (stat.dev !== targetDev) {
+      return false;
+    }
+    if (stat.isDirectory()) {
+      const probed = probeDirCaseInsensitive(current, stat);
+      if (probed !== undefined) {
+        volumeCaseInsensitiveCache.set(targetDev, probed);
+        return probed;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+  return false;
+}
+
+function pathKeyWithCase(input: string, caseInsensitive: boolean): string {
+  const stripped = stripLongPathPrefix(input);
+  return caseInsensitive ? stripped.toLowerCase() : stripped;
+}
 
 /**
  * Whether `write` may look for an existing case-only variant of its target and warn about it (P3).
@@ -70,9 +191,12 @@ export function pathKey(input: string): string {
   return CASE_INSENSITIVE_FS ? stripped.toLowerCase() : stripped;
 }
 
-/** Whether two *already absolute* paths name the same file (case per filesystem). */
+/** Whether two *already absolute* paths name the same file (case per hosting volume). */
 export function samePath(a: string, b: string): boolean {
-  return pathKey(path.resolve(a)) === pathKey(path.resolve(b));
+  const resolvedA = path.resolve(a);
+  const resolvedB = path.resolve(b);
+  const fold = isVolumeCaseInsensitive(resolvedA) && isVolumeCaseInsensitive(resolvedB);
+  return pathKeyWithCase(resolvedA, fold) === pathKeyWithCase(resolvedB, fold);
 }
 
 /**
@@ -83,7 +207,10 @@ export function samePath(a: string, b: string): boolean {
  * `..foo` — a sibling literally named `..foo` — is not an escape, hence the `..${sep}` test instead of `startsWith('..')`.
  */
 export function isPathInside(root: string, candidate: string): boolean {
-  const rel = path.relative(pathKey(path.resolve(root)), pathKey(path.resolve(candidate)));
+  const resolvedRoot = path.resolve(root);
+  const resolvedCandidate = path.resolve(candidate);
+  const fold = isVolumeCaseInsensitive(resolvedRoot);
+  const rel = path.relative(pathKeyWithCase(resolvedRoot, fold), pathKeyWithCase(resolvedCandidate, fold));
   return rel === '' || (!rel.startsWith(`..${path.sep}`) && rel !== '..' && !path.isAbsolute(rel));
 }
 

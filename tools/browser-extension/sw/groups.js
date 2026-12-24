@@ -155,7 +155,9 @@ async function scopeKeyOwningTabId(tabId) {
   if (typeof tabId !== 'number') return null;
   const workTabs = await readWorkTabsMap();
   for (const [key, rec] of Object.entries(workTabs)) {
-    if (rec && rec.tabId === tabId) return key;
+    // 只认无分组降级绑定（groupId == null）：有真实分组 id 的记录由 scopeKeyOwningGroup 判定，
+    // 否则用户把标签页拖出分组后，过期记录会阻断其他对话接管自由页。
+    if (rec && rec.groupId == null && rec.tabId === tabId) return key;
   }
   return null;
 }
@@ -199,10 +201,13 @@ async function ensureTabInWorkGroup(tab, scope, rawLabel) {
     const rec = await getWorkTabRecord(scopeKey).catch(() => null);
     if (rec && typeof rec.groupId === 'number') groupId = rec.groupId;
   }
+  const previousGroupId = groupId;
+  let existingGroupAlive = false;
   let placed = false;
   if (groupId != null) {
     try {
       const g = await chrome.tabGroups.get(groupId);
+      existingGroupAlive = !!g;
       if (g && g.windowId === tab.windowId) {
         await chrome.tabs.group({ tabIds: [tab.id], groupId });
         placed = true;
@@ -224,7 +229,10 @@ async function ensureTabInWorkGroup(tab, scope, rawLabel) {
       );
     }
   }
-  await setScopeGroup(scopeKey, groupId);
+  // 降级时不得用 null 覆盖既有且仍然存活的分组绑定，否则原分组标签页会失去归属。
+  if (groupId != null || !(previousGroupId != null && existingGroupAlive)) {
+    await setScopeGroup(scopeKey, groupId);
+  }
   if (groupId != null) {
     try {
       await chrome.tabGroups.update(groupId, { title, color: L.groupColorForLabel(title), collapsed: false });

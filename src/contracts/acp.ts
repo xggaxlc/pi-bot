@@ -6,7 +6,7 @@
  * - `auto_allow`：全部直接放行（secrets 目录除外）。
  * - `read_only`：只放行 read/search/think，其余拒绝。
  * - `deny_all`：全部拒绝。
- * - `workspace_edits`：只对编辑类工具（edit/write/delete/move）且目标经 realpath 规范化后确实落在智能体 cwd
+ * - `workspace_edits`：只对编辑类工具（edit/delete/move）且目标经 realpath 规范化后确实落在智能体 cwd
  *   之内时自动放行；其它情况退回 `follow_policy`，算不清归属（EACCES/ELOOP…）时拒绝。
  */
 export type AcpPermissionMode =

@@ -25,7 +25,10 @@ export const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
   strict: '严格',
 };
 
-const DEFAULT_BOT_CONCURRENCY = 6;
+// Mirrors `src/domain/settings.ts` (`DEFAULT_BOT_CONCURRENCY` / `runtime.concurrency` bounds); kept in sync by test/bot-editor-settings-fallback.test.ts.
+export const DEFAULT_BOT_CONCURRENCY = 6;
+export const BOT_CONCURRENCY_MIN = 1;
+export const BOT_CONCURRENCY_MAX = 16;
 
 export type BotCodemodeChoice = 'inherit' | 'enable' | 'disable';
 
@@ -224,11 +227,27 @@ export function useEditBotForm({
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}/settings`)
       .then((settings) => {
         if (cancelled) return;
-        const fallbackDefault = Number(
-          settings.schema?.find((s) => s.key === 'runtime.concurrency')?.default ?? DEFAULT_BOT_CONCURRENCY,
+        const rawDefault = settings.schema?.find((s) => s.key === 'runtime.concurrency')?.default;
+        const parsedDefault =
+          typeof rawDefault === 'number'
+            ? rawDefault
+            : typeof rawDefault === 'string' && rawDefault.trim() !== ''
+              ? Number(rawDefault)
+              : NaN;
+        const fallbackDefault =
+          Number.isInteger(parsedDefault) && parsedDefault >= BOT_CONCURRENCY_MIN
+            ? parsedDefault
+            : DEFAULT_BOT_CONCURRENCY;
+        const rawGlobal = settings.defaults?.['runtime.concurrency'];
+        const globalVal =
+          typeof rawGlobal === 'number'
+            ? rawGlobal
+            : typeof rawGlobal === 'string' && rawGlobal.trim() !== ''
+              ? Number(rawGlobal)
+              : NaN;
+        setGlobalConcurrency(
+          Number.isInteger(globalVal) && globalVal >= BOT_CONCURRENCY_MIN ? globalVal : fallbackDefault,
         );
-        const globalVal = Number(settings.defaults?.['runtime.concurrency'] ?? fallbackDefault);
-        setGlobalConcurrency(Number.isFinite(globalVal) ? globalVal : DEFAULT_BOT_CONCURRENCY);
         const override = settings.overrides?.['runtime.concurrency'];
         if (override !== undefined && override !== null) {
           setConcurrencyDraft(String(override));
@@ -365,7 +384,7 @@ export function useEditBotForm({
     let concurrencyValue: number | null = null;
     if (concurrencyTrimmed !== '') {
       const parsed = Number(concurrencyTrimmed);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10) {
+      if (!Number.isInteger(parsed) || parsed < BOT_CONCURRENCY_MIN || parsed > BOT_CONCURRENCY_MAX) {
         setActiveTab('runtime');
         setError(t('dialogs.editBot.concurrencyInvalid'));
         return;

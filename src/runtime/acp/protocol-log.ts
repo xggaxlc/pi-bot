@@ -21,8 +21,9 @@
  * PI_BOT_ACP_PROTOCOL_LOG_DIR=in                # 只看出站/进站的其中一个方向（默认 in,out）
  * ```
  *
- * 所有输出（含 stderr 保尾）都过 `redactSecretsInText`：协议帧里重发的 token、登录链接、`Bearer` / `x-api-key`
- * 这类**认得出形态**的凭据（含 JSON 里被引号包住的 key）不会原样落进日志文件。
+ * 所有输出（含 stderr 保尾）都过 `redactSecretsInText`：协议帧里重发的 token、登录链接、`Bearer` / `x-api-key`、
+ * ACP MCP `env`/`headers` 的 `{name,value}` 数组形态以及 `--<敏感参数>`（含 JSON 字符串数组形态）等**认得出形态**的凭据
+ * 不会原样落进日志文件。
  *
  * **`raw` 是原文，不是摘要**：它会带会话正文、提示词、工具入参（按单行上限截断）。脱敏只覆盖认得出的密钥
  * 形态 —— 用户贴进对话的内容、文件正文、任意环境变量值照样会进日志。看时序优先用 `decoded`，`raw` 只在
@@ -32,8 +33,10 @@ import { StringDecoder } from 'node:string_decoder';
 import { createLogger } from '../../log.js';
 import {
   MAX_STDERR_TAIL_CHARS,
+  REDACT_TRUNCATION_MARGIN_CHARS,
   redactSecretsInText,
   sanitizeStderrTail,
+  sliceRedactedHead,
 } from './output-sanitize.js';
 
 const log = createLogger('acp-protocol');
@@ -102,11 +105,11 @@ export function protocolLogEnabled(settings: ProtocolLogSettings): boolean {
 }
 
 /**
- * 增量切行：跨 chunk 的半行留在 `pending` 里，凑齐 `\n` 才回调一次；单行超过 `maxLineChars` 后**只记截断标志、
+ * 增量切行器：`push` 吃字节，`flush` 把结尾没有换行的半行也交出去（进程被杀时最后一帧就是这种）。
+ * 跨 chunk 的半行留在 `pending` 里，凑齐 `\n` 才回调一次；单行超过 `maxLineChars` 后**只记截断标志、
  * 不再追加**（否则一个 32MB 的帧等于把日志写爆，拼接本身也 O(n²)）。UTF-8 多字节字符被切断时由
  * `TextDecoder({ stream: true })` 自己接上，不产出替换字符。
  */
-/** 切行器：`push` 吃字节，`flush` 把结尾没有换行的半行也交出去（进程被杀时最后一帧就是这种）。 */
 export interface LineSplitter {
   (chunk: Uint8Array): void;
   flush(): void;
@@ -173,46 +176,55 @@ function pickSessionId(value: unknown): string | undefined {
 
 function shortText(value: unknown, max = 120): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const flat = value.replace(/\s+/g, ' ').trim();
+  const flat = value.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
   if (flat === '') return undefined;
   return flat.length > max ? `${flat.slice(0, max)}…` : flat;
 }
 
 function summarizeError(error: unknown): string {
-  if (!isRecord(error)) return shortText(error, 80) ?? typeof error;
-  const code = typeof error.code === 'number' || typeof error.code === 'string' ? String(error.code) : undefined;
+  if (!isRecord(error)) return shortText(typeof error === 'string' ? error : String(error), 80) ?? typeof error;
+  const code =
+    typeof error.code === 'number' || typeof error.code === 'string'
+      ? shortText(String(error.code), 32)
+      : undefined;
   const message = shortText(error.message, 120);
   return [code ? `code=${code}` : '', message ? `message=${message}` : ''].filter(Boolean).join(' ') || 'unknown';
 }
 
 /**
  * 一帧的摘要：只报**有身份意义的字段**，不 dump 正文。`session/update` 的 `params.update` 可能是整段回答或
- * 图片，落日志等于把会话内容复制一份到日志文件里。
+ * 图片，落日志等于把会话内容复制一份到日志文件里。所有外部字符串统一做空白/控制字符归一与截断，防日志行注入。
  */
 export function summarizeMessage(message: unknown): string {
   if (!isRecord(message)) return `type=${Array.isArray(message) ? 'array' : typeof message}`;
-  const method = typeof message.method === 'string' ? message.method : undefined;
+  const hasMethod = typeof message.method === 'string';
   const parts: string[] = [];
-  const kind = method !== undefined
+  const kind = hasMethod
     ? (message.id !== undefined && message.id !== null ? 'request' : 'notification')
     : (message.error !== undefined ? 'error-response' : 'response');
   parts.push(`type=${kind}`);
-  if (method !== undefined) parts.push(`method=${method}`);
+  if (hasMethod) parts.push(`method=${shortText(message.method, 64) ?? '?'}`);
   if (message.id !== undefined && message.id !== null) {
     parts.push(`id=${typeof message.id === 'number' ? String(message.id) : shortText(message.id, 48) ?? '?'}`);
   }
   // 会话 id 在三种帧里的位置不同：request/notification 在 params，response 在 result。
-  const sessionId = pickSessionId(message.params) ?? pickSessionId(message.result) ?? pickSessionId(message);
+  const sessionId = shortText(
+    pickSessionId(message.params) ?? pickSessionId(message.result) ?? pickSessionId(message),
+    64,
+  );
   if (sessionId) parts.push(`session=${sessionId}`);
   if (message.error !== undefined) parts.push(`error=${summarizeError(message.error)}`);
   const keysOf = (value: unknown): string[] => (isRecord(value) ? Object.keys(value) : []);
   const keys = keysOf(message.params).length > 0 ? keysOf(message.params) : keysOf(message.result);
-  if (keys.length > 0) parts.push(`keys={${keys.slice(0, 12).join(',')}${keys.length > 12 ? ',…' : ''}}`);
-  if (isRecord(message.params) && isRecord(message.params.update)) {
-    const update = message.params.update;
-    if (typeof update.sessionUpdate === 'string') parts.push(`update=${update.sessionUpdate}`);
+  if (keys.length > 0) {
+    const safeKeys = keys.slice(0, 12).map((key) => shortText(key, 40) ?? '?');
+    parts.push(`keys={${safeKeys.join(',')}${keys.length > 12 ? ',…' : ''}}`);
   }
-  return parts.join(' ');
+  if (isRecord(message.params) && isRecord(message.params.update)) {
+    const variant = shortText(message.params.update.sessionUpdate, 64);
+    if (variant) parts.push(`update=${variant}`);
+  }
+  return parts.join(' ').replace(/[\u0000-\u001f\u007f\r\n]+/g, ' ');
 }
 
 function logFrame(
@@ -220,21 +232,48 @@ function logFrame(
   levels: ReadonlySet<ProtocolLogLevel>,
   line: string,
   truncated: boolean,
+  maxLineChars: number,
   label?: string,
 ): void {
-  const prefix = `${label ? `${label} ` : ''}${dir}`;
-  const mark = truncated ? TRUNCATED_MARK : '';
-  // 原文只在真要打的时候才脱敏：`decode_failed` 与 `raw` 共用同一份，全关时根本走不到这里。
-  const safe = levels.has('raw') || levels.has('decode_failed') ? redactSecretsInText(line) : '';
-  if (levels.has('raw')) log.info(`${prefix} raw: ${safe}${mark}`);
-  if (!levels.has('decoded') && !levels.has('decode_failed')) return;
   try {
-    const parsed: unknown = JSON.parse(line);
-    if (levels.has('decoded')) log.info(`${prefix} decoded: ${redactSecretsInText(summarizeMessage(parsed))}`);
-  } catch (error) {
-    if (!levels.has('decode_failed')) return;
-    const message = error instanceof Error ? error.message : String(error);
-    log.warn(`${prefix} decode_failed: ${safe}${mark} :: ${redactSecretsInText(message)}`);
+    const prefix = `${label ? `${label} ` : ''}${dir}`;
+    const wasTruncated = truncated || line.length > maxLineChars;
+    const mark = wasTruncated ? TRUNCATED_MARK : '';
+    // 先在带余量的行上脱敏，再按 maxLineChars 截尾，避免把边界处的密钥前缀/尾部截断而漏脱敏。
+    const safe =
+      levels.has('raw') || levels.has('decode_failed')
+        ? (wasTruncated
+            ? sliceRedactedHead(redactSecretsInText(line), maxLineChars)
+            : redactSecretsInText(line))
+        : '';
+    if (levels.has('raw')) log.info(`${prefix} raw: ${safe}${mark}`);
+    if (!levels.has('decoded') && !levels.has('decode_failed')) return;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (levels.has('decoded')) log.info(`${prefix} decoded: ${redactSecretsInText(summarizeMessage(parsed))}`);
+    } catch (error) {
+      if (!levels.has('decode_failed')) return;
+      const message = error instanceof Error ? error.message : String(error);
+      log.warn(`${prefix} decode_failed: ${safe}${mark} :: ${redactSecretsInText(message)}`);
+    }
+  } catch {
+    // 可观测性故障绝不能打挂 ACP 协议流。
+  }
+}
+
+function safeFlushSplitter(splitter: LineSplitter): void {
+  try {
+    splitter.flush();
+  } catch {
+    // 可观测性故障绝不能打挂 ACP 协议流。
+  }
+}
+
+function safeReleaseLock(writer: WritableStreamDefaultWriter<Uint8Array> | undefined): void {
+  try {
+    writer?.releaseLock?.();
+  } catch {
+    // ignore
   }
 }
 
@@ -242,11 +281,15 @@ function logFrame(
 function tappedTransform(splitter: LineSplitter): TransformStream<Uint8Array, Uint8Array> {
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
-      splitter(chunk);
+      try {
+        splitter(chunk);
+      } catch {
+        // 可观测性故障绝不能打挂 ACP 协议流。
+      }
       controller.enqueue(chunk);
     },
     flush() {
-      splitter.flush();
+      safeFlushSplitter(splitter);
     },
   });
 }
@@ -262,15 +305,28 @@ function tappedWritable(
       writer = target.getWriter();
     },
     async write(chunk) {
-      splitter(chunk);
+      try {
+        splitter(chunk);
+      } catch {
+        // 可观测性故障绝不能打挂 ACP 协议流。
+      }
       await writer?.write(chunk);
     },
     async close() {
-      splitter.flush();
-      await writer?.close();
+      safeFlushSplitter(splitter);
+      try {
+        await writer?.close();
+      } finally {
+        safeReleaseLock(writer);
+      }
     },
     async abort(reason) {
-      await writer?.abort(reason);
+      safeFlushSplitter(splitter);
+      try {
+        await writer?.abort(reason);
+      } finally {
+        safeReleaseLock(writer);
+      }
     },
   });
 }
@@ -299,7 +355,10 @@ export function createProtocolTap(options: ProtocolTapOptions = {}): ProtocolTap
   const makeTap = (dir: ProtocolDirection): LineSplitter | undefined => {
     const levels = settings[dir];
     if (levels.size === 0) return undefined;
-    return createLineSplitter((line, truncated) => logFrame(dir, levels, line, truncated, label), settings.maxLineChars);
+    return createLineSplitter(
+      (line, truncated) => logFrame(dir, levels, line, truncated, settings.maxLineChars, label),
+      settings.maxLineChars + REDACT_TRUNCATION_MARGIN_CHARS,
+    );
   };
   const inTap = makeTap('in');
   const outTap = makeTap('out');
@@ -320,6 +379,7 @@ export interface StderrCapture {
 
 export function createStderrCapture(maxChars: number = MAX_STDERR_TAIL_CHARS): StderrCapture {
   const limit = Math.max(1, Math.floor(maxChars));
+  const bufferLimit = limit + REDACT_TRUNCATION_MARGIN_CHARS;
   // stderr 的 chunk 边界会切在多字节字符中间，直接 `toString('utf8')` 会产出替换字符。
   const decoder = new StringDecoder('utf8');
   let buffer = '';
@@ -328,10 +388,10 @@ export function createStderrCapture(maxChars: number = MAX_STDERR_TAIL_CHARS): S
       const text = typeof chunk === 'string' ? chunk : decoder.write(Buffer.from(chunk));
       if (text === '') return;
       const next = buffer + text;
-      buffer = next.length > limit ? next.slice(-limit) : next;
+      buffer = next.length > bufferLimit ? next.slice(-bufferLimit) : next;
     },
     read(): string {
-      return buffer.trim() === '' ? '' : sanitizeStderrTail(buffer);
+      return buffer.trim() === '' ? '' : sanitizeStderrTail(buffer, limit);
     },
   };
 }

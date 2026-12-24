@@ -367,14 +367,39 @@ function pibextSetValuePage(arg) {
   } catch {
     // 聚焦失败不影响赋值
   }
+  const tag = String(el.tagName || '').toLowerCase();
+  const view = (el.ownerDocument && el.ownerDocument.defaultView) || (typeof window !== 'undefined' ? window : null);
+  const ctor =
+    tag === 'textarea'
+      ? (view && view.HTMLTextAreaElement) || (typeof HTMLTextAreaElement !== 'undefined' ? HTMLTextAreaElement : null)
+      : tag === 'input'
+        ? (view && view.HTMLInputElement) || (typeof HTMLInputElement !== 'undefined' ? HTMLInputElement : null)
+        : null;
+  // 优先走原生原型 setter：绕过 React 16+ 在实例上覆写的 value wrapper，保留 _valueTracker 旧值→新值差异。
+  const canUseNative = !!(ctor && ctor.prototype && el instanceof ctor);
+  const desc = canUseNative ? Object.getOwnPropertyDescriptor(ctor.prototype, 'value') : null;
+  const nativeSetter = desc && typeof desc.set === 'function' ? desc.set : null;
   try {
-    el.value = wanted;
+    if (nativeSetter) nativeSetter.call(el, wanted);
+    else el.value = wanted;
   } catch (e) {
     return { found: true, applied: false, before, value: String(el.value == null ? '' : el.value), error: String(e) };
   }
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  el.dispatchEvent(new Event('change', { bubbles: true }));
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
   const afterValue = String(el.value == null ? '' : el.value);
+  const v = el.validity;
+  const validity =
+    v && typeof v === 'object'
+      ? {
+          valid: v.valid !== false,
+          rangeOverflow: v.rangeOverflow === true,
+          rangeUnderflow: v.rangeUnderflow === true,
+          stepMismatch: v.stepMismatch === true,
+          badInput: v.badInput === true,
+        }
+      : null;
+  const validationMessage = typeof el.validationMessage === 'string' ? el.validationMessage : '';
   return {
     found: true,
     applied: afterValue === wanted,
@@ -382,6 +407,11 @@ function pibextSetValuePage(arg) {
     // 与 pibextLocatePage 同一口径：value 是预览，valueFull 才是完整值。
     value: afterValue.slice(0, 200),
     valueFull: afterValue,
+    ...(validity ? { validity } : {}),
+    ...(validationMessage ? { validationMessage } : {}),
+    ...(el.hasAttribute && el.hasAttribute('min') ? { min: el.getAttribute('min') } : {}),
+    ...(el.hasAttribute && el.hasAttribute('max') ? { max: el.getAttribute('max') } : {}),
+    ...(el.hasAttribute && el.hasAttribute('step') ? { step: el.getAttribute('step') } : {}),
   };
 }
 
@@ -1177,6 +1207,19 @@ function pibextFindTextFallbackPage(opts) {
       return null;
     }
   }
+  function isZeroOpacity(cs) {
+    return !!cs && cs.opacity !== '' && cs.opacity != null && Number(cs.opacity) === 0;
+  }
+  function isClippedHidden(cs) {
+    if (!cs) return false;
+    const clip = typeof cs.clip === 'string' ? cs.clip : '';
+    const clipPath = typeof cs.clipPath === 'string' ? cs.clipPath.trim().toLowerCase() : '';
+    return (
+      /^rect\(\s*0(?:px)?\s*,\s*0(?:px)?\s*,\s*0(?:px)?\s*,\s*0(?:px)?\s*\)$/i.test(clip.trim()) ||
+      clipPath === 'inset(50%)' ||
+      clipPath === 'inset(100%)'
+    );
+  }
   function isHidden(el) {
     let rect = null;
     try {
@@ -1184,16 +1227,37 @@ function pibextFindTextFallbackPage(opts) {
     } catch {
       rect = null;
     }
-    const cs = safeStyle(el);
-    return (
-      !rect ||
-      (rect.width === 0 && rect.height === 0) ||
-      (!!cs &&
-        (cs.display === 'none' ||
-          cs.visibility === 'hidden' ||
-          cs.visibility === 'collapse' ||
-          Number(cs.opacity) === 0))
-    );
+    // 过滤 0×0 与 1px sr-only 等极小裁剪元素。
+    if (!rect || (rect.width < 4 && rect.height < 4)) return true;
+    const selfCs = safeStyle(el);
+    if (
+      selfCs &&
+      (selfCs.display === 'none' ||
+        selfCs.visibility === 'hidden' ||
+        selfCs.visibility === 'collapse' ||
+        isZeroOpacity(selfCs) ||
+        selfCs.pointerEvents === 'none' ||
+        isClippedHidden(selfCs))
+    ) {
+      return true;
+    }
+    const hasOwnPointerEvents = !!(selfCs && typeof selfCs.pointerEvents === 'string' && selfCs.pointerEvents);
+    let anc = el.parentElement;
+    for (let d = 0; anc && anc.nodeType === 1 && d < 16; d += 1) {
+      const acs = safeStyle(anc);
+      if (
+        acs &&
+        (acs.display === 'none' ||
+          isZeroOpacity(acs) ||
+          isClippedHidden(acs) ||
+          (!hasOwnPointerEvents && acs.pointerEvents === 'none'))
+      ) {
+        return true;
+      }
+      const root = typeof anc.getRootNode === 'function' ? anc.getRootNode() : null;
+      anc = anc.parentElement || (root && root.host && root.host !== anc ? root.host : null);
+    }
+    return false;
   }
   function rawTextOf(el) {
     const tag = String(el.tagName || '').toLowerCase();
@@ -1217,10 +1281,39 @@ function pibextFindTextFallbackPage(opts) {
     }
     return '';
   }
+  const INTERACTIVE_ROLES = {
+    button: 1,
+    link: 1,
+    menuitem: 1,
+    menuitemcheckbox: 1,
+    menuitemradio: 1,
+    option: 1,
+    tab: 1,
+    switch: 1,
+    checkbox: 1,
+    radio: 1,
+    combobox: 1,
+    listbox: 1,
+    treeitem: 1,
+  };
+  const NATURAL_CLICK_TAGS = {
+    button: 1,
+    a: 1,
+    input: 1,
+    select: 1,
+    textarea: 1,
+    summary: 1,
+    label: 1,
+  };
   function clickReason(el) {
+    const tag = String(el.tagName || '').toLowerCase();
+    if (NATURAL_CLICK_TAGS[tag] && (tag !== 'a' || (el.hasAttribute && el.hasAttribute('href')))) {
+      return 'tag:' + tag;
+    }
+    const role = el.getAttribute ? String(el.getAttribute('role') || '').trim().toLowerCase() : '';
+    if (role && INTERACTIVE_ROLES[role]) return 'role:' + role;
     const cs = safeStyle(el);
     if (cs && cs.cursor === 'pointer') return 'cursor:pointer';
-    if (el.getAttribute && el.getAttribute('role')) return 'role';
     if (
       (el.hasAttribute && el.hasAttribute('onclick')) ||
       (el.getAttribute && el.getAttribute('onclick')) ||

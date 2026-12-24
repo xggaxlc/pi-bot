@@ -17,6 +17,9 @@ const log = createLogger('mcp-elicitation');
 
 export const MCP_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000;
 export const MAX_PENDING_ELICITATIONS_PER_SERVER = 20;
+const MAX_ACP_ELICITATION_MESSAGE_CHARS = 4_000;
+const MAX_ACP_ELICITATION_PROPERTIES = 64;
+const MAX_ACP_ELICITATION_SCHEMA_BYTES = 32_768;
 
 interface PendingElicitation {
   request: McpElicitationRequest;
@@ -348,6 +351,36 @@ export class McpElicitationManager {
     }
 
     const message = typeof raw.message === 'string' ? raw.message : '';
+    if (!strict) {
+      if (message.length > MAX_ACP_ELICITATION_MESSAGE_CHARS) {
+        log.warn(
+          `ACP agent "${serverName}" 的 elicitation message 超过上限 ${MAX_ACP_ELICITATION_MESSAGE_CHARS} 字符（实际 ${message.length}），已自动拒绝`,
+        );
+        return Promise.resolve({ action: 'decline' });
+      }
+      if (isPlainObject(raw.requestedSchema)) {
+        const rawProps = isPlainObject(raw.requestedSchema.properties) ? raw.requestedSchema.properties : undefined;
+        const propCount = rawProps ? Object.keys(rawProps).length : 0;
+        if (propCount > MAX_ACP_ELICITATION_PROPERTIES) {
+          log.warn(
+            `ACP agent "${serverName}" 的 elicitation schema 属性数超过上限 ${MAX_ACP_ELICITATION_PROPERTIES}（实际 ${propCount}），已自动拒绝`,
+          );
+          return Promise.resolve({ action: 'decline' });
+        }
+        let schemaBytes = -1;
+        try {
+          schemaBytes = Buffer.byteLength(JSON.stringify(raw.requestedSchema) ?? '', 'utf8');
+        } catch {
+          schemaBytes = -1;
+        }
+        if (schemaBytes < 0 || schemaBytes > MAX_ACP_ELICITATION_SCHEMA_BYTES) {
+          log.warn(
+            `ACP agent "${serverName}" 的 elicitation schema 超过上限 ${MAX_ACP_ELICITATION_SCHEMA_BYTES} 字节，已自动拒绝`,
+          );
+          return Promise.resolve({ action: 'decline' });
+        }
+      }
+    }
     const requestedSchema = normalizeRequestedSchema(raw.requestedSchema);
     const meta = isPlainObject(raw._meta) ? raw._meta : undefined;
     const acpElicitationId =

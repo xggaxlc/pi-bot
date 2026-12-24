@@ -12,21 +12,53 @@ import { PATHS } from '../../config.js';
 import {
   expandToolPath,
   isPathInside,
+  isVolumeCaseInsensitive,
   resolveCanonicalPath,
   resolveCanonicalPathChecked,
   resolveCanonicalToolPath,
   samePath,
 } from '../../domain/path-normalize.js';
+import { findProtectedSecretsInCommand, isProtectedSecretsTarget } from '../approval-helpers.js';
+import type { ShellFieldScan } from './deferred-tool.js';
 
 const PATH_SCAN_KEYS = [
   'path',
   'file_path',
   'filePath',
   'target',
+  'target_file',
+  'targetFile',
+  'targetPath',
+  'target_path',
   'file',
   'destination',
+  'destinationPath',
+  'destination_path',
+  'dest',
+  'destPath',
+  'dest_path',
+  'dst',
+  'dstPath',
+  'dst_path',
   'src',
+  'srcPath',
+  'src_path',
   'source',
+  'sourcePath',
+  'source_path',
+  'oldPath',
+  'old_path',
+  'newPath',
+  'new_path',
+  'from',
+  'fromPath',
+  'from_path',
+  'to',
+  'toPath',
+  'to_path',
+  'output',
+  'outputPath',
+  'output_path',
   'cwd',
   'uri',
   'AbsolutePath',
@@ -35,6 +67,40 @@ const PATH_SCAN_KEYS = [
   'SearchPath',
   'Cwd',
 ] as const;
+
+const PATH_SCAN_KEY_SET: ReadonlySet<string> = new Set(PATH_SCAN_KEYS);
+const PATH_SCAN_ARRAY_KEYS = ['paths', 'files'] as const;
+const PATH_SCAN_ARRAY_KEY_SET: ReadonlySet<string> = new Set(PATH_SCAN_ARRAY_KEYS);
+const NESTED_ARGS_KEYS = ['Arguments', 'arguments', 'args'] as const;
+const PATH_SCAN_MAX_DEPTH = 5;
+const SHELL_SCAN_MAX_DEPTH = 5;
+const MEMORY_FILES_COMMANDS = new Set(['view', 'create', 'str_replace', 'insert', 'delete', 'rename']);
+
+/** Content/text payload fields on native `edit` calls that routinely carry strings like `/api/v1/users` or `// comment`. */
+const NON_PATH_CONTENT_KEYS: ReadonlySet<string> = new Set([
+  'content',
+  'contents',
+  'text',
+  'body',
+  'new_string',
+  'old_string',
+  'newString',
+  'oldString',
+  'newText',
+  'oldText',
+  'new_str',
+  'old_str',
+  'replacement',
+  'replace',
+  'diff',
+  'patch',
+  'code',
+  'description',
+  'reason',
+  'message',
+  'title',
+  'summary',
+]);
 
 const SECRETS_SCAN_MAX_DEPTH = 5;
 const SECRETS_SCAN_MAX_STRINGS = 256;
@@ -85,21 +151,26 @@ export function collectToolPathStrings(
       out.push(spelling);
     }
   };
-  const scanRecord = (rec: Record<string, unknown> | undefined) => {
-    if (!rec) return;
+  const visited = new Set<object>();
+  const scanRecord = (rec: Record<string, unknown>, depth: number) => {
+    if (depth > PATH_SCAN_MAX_DEPTH || visited.has(rec)) return;
+    visited.add(rec);
     for (const key of PATH_SCAN_KEYS) {
       push(rec[key]);
     }
-    if (Array.isArray(rec.paths)) {
-      for (const item of rec.paths) push(item);
+    for (const arrayKey of PATH_SCAN_ARRAY_KEYS) {
+      const list = rec[arrayKey];
+      if (Array.isArray(list)) {
+        for (const item of list) push(item);
+      }
+    }
+    for (const nestedKey of NESTED_ARGS_KEYS) {
+      const nested = asRecord(rec[nestedKey]);
+      if (nested) scanRecord(nested, depth + 1);
     }
   };
   if (rawInput) {
-    scanRecord(rawInput);
-    const nestedArgs = asRecord(rawInput.Arguments ?? rawInput.arguments ?? rawInput.args);
-    if (nestedArgs) {
-      scanRecord(nestedArgs);
-    }
+    scanRecord(rawInput, 0);
   }
   if (Array.isArray(locations)) {
     for (const loc of locations) push(loc?.path);
@@ -180,6 +251,9 @@ export type ToolPathOwnership =
        * **grants** something must require this together with `insideCwd`; a caller that only refuses can ignore it.
        */
       cwdIsNarrow: boolean;
+      canonicalCwd?: string;
+      /** First canonical path outside `canonicalCwd`, when `insideCwd` is false and `canonicalCwd` is known. */
+      firstOutsidePath?: string;
     }
   | { status: 'unknown'; raw: string; reason: string };
 
@@ -214,12 +288,24 @@ export function resolveToolPathOwnership(
   const canonicalCwd = resolveCanonicalPathChecked(cwd);
   if (!canonicalCwd.ok) return { status: 'unknown', raw: cwd, reason: canonicalCwd.reason };
   const cwdIsNarrow = !isBroadWorkspaceRoot(canonicalCwd.path);
-  if (options.truncated) return { status: 'resolved', paths: canonical, insideCwd: false, cwdIsNarrow };
+  const firstOutsidePath = canonical.find((target) => !isPathInside(canonicalCwd.path, target));
+  if (options.truncated) {
+    return {
+      status: 'resolved',
+      paths: canonical,
+      insideCwd: false,
+      cwdIsNarrow,
+      canonicalCwd: canonicalCwd.path,
+      ...(firstOutsidePath ? { firstOutsidePath } : {}),
+    };
+  }
   return {
     status: 'resolved',
     paths: canonical,
-    insideCwd: canonical.every((target) => isPathInside(canonicalCwd.path, target)),
+    insideCwd: firstOutsidePath === undefined,
     cwdIsNarrow,
+    canonicalCwd: canonicalCwd.path,
+    ...(firstOutsidePath ? { firstOutsidePath } : {}),
   };
 }
 
@@ -240,4 +326,277 @@ export function isBroadWorkspaceRoot(canonicalCwd: string): boolean {
   if (path.parse(canonicalCwd).root === canonicalCwd) return true;
   if (samePath(canonicalCwd, os.homedir())) return true;
   return isPathInside(canonicalCwd, resolveCanonicalPath(PATHS.data));
+}
+
+/**
+ * Whether a canonical edit target hits a Git control path that can execute code on the next git operation
+ * (`.git/hooks/**`, `.git/config` / `.git/config.*`, `.git/info/**`, `.gitmodules`, or a `.git` file redirect).
+ */
+export function isDangerousWorkspaceEditTarget(canonicalCwd: string, canonicalTarget: string): boolean {
+  const fold = isVolumeCaseInsensitive(canonicalCwd);
+  const norm = (seg: string) => (fold ? seg.toLowerCase() : seg);
+  const rel = path.relative(canonicalCwd, canonicalTarget);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
+  const relParts = rel.split(path.sep).filter(Boolean).map(norm);
+  if (relParts.some((seg) => seg === '.gitmodules')) return true;
+  const cwdBase = norm(path.basename(canonicalCwd));
+  const checkFromGit = (next: string | undefined): boolean =>
+    next === undefined ||
+    next === 'hooks' ||
+    next === 'info' ||
+    next === 'config' ||
+    next.startsWith('config.');
+  if (cwdBase === '.git' && checkFromGit(relParts[0])) return true;
+  for (let i = 0; i < relParts.length; i += 1) {
+    if (relParts[i] === '.git' && checkFromGit(relParts[i + 1])) return true;
+  }
+  return false;
+}
+
+function looksLikeAbsoluteOrHomePath(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes('\0') || /[\r\n]/.test(trimmed) || trimmed.length > SECRETS_SCAN_MAX_CHARS) {
+    return false;
+  }
+  if (trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')) return true;
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) return true;
+  return /^\/(?![/*])/.test(trimmed);
+}
+
+/**
+ * Detects an absolute / `~` / drive path tucked under a key that `collectToolPathStrings` did not scan (or deeper
+ * than its `Arguments`/`arguments`/`args` chain) that resolves outside `canonicalCwd` or cannot be canonicalised.
+ */
+export function findUnrecognizedOutsidePath(
+  cwd: string,
+  canonicalCwd: string,
+  rawInput: Record<string, unknown> | undefined,
+  effectiveKind: string,
+): string | undefined {
+  if (!rawInput) return undefined;
+  const scannedRecords = new Set<object>();
+  const markScanned = (rec: Record<string, unknown>, depth: number) => {
+    if (depth > PATH_SCAN_MAX_DEPTH || scannedRecords.has(rec)) return;
+    scannedRecords.add(rec);
+    for (const nestedKey of NESTED_ARGS_KEYS) {
+      const nested = asRecord(rec[nestedKey]);
+      if (nested) markScanned(nested, depth + 1);
+    }
+  };
+  markScanned(rawInput, 0);
+
+  const skipContentKeys = effectiveKind === 'edit';
+  const visited = new Set<object>();
+  let checkedCount = 0;
+
+  const checkString = (raw: string): string | undefined => {
+    if (!looksLikeAbsoluteOrHomePath(raw)) return undefined;
+    const trimmed = raw.trim();
+    if (process.platform !== 'win32' && /^[A-Za-z]:[\\/]/.test(trimmed)) return raw;
+    const spellings = trimmed === raw ? [trimmed] : [raw, trimmed];
+    for (const spelling of spellings) {
+      const checked = resolveCanonicalToolPath(cwd, spelling);
+      if (!checked.ok) return raw;
+      if (!isPathInside(canonicalCwd, checked.path)) return raw;
+      if (isDangerousWorkspaceEditTarget(canonicalCwd, checked.path)) return raw;
+    }
+    return undefined;
+  };
+
+  const walk = (value: unknown, depth: number): string | undefined => {
+    if (checkedCount >= SECRETS_SCAN_MAX_STRINGS || depth > PATH_SCAN_MAX_DEPTH || value == null) {
+      return undefined;
+    }
+    if (typeof value === 'string') {
+      checkedCount += 1;
+      return checkString(value);
+    }
+    if (typeof value !== 'object' || visited.has(value)) return undefined;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const hit = walk(item, depth + 1);
+        if (hit) return hit;
+        if (checkedCount >= SECRETS_SCAN_MAX_STRINGS) break;
+      }
+      return undefined;
+    }
+    const rec = value as Record<string, unknown>;
+    const isScanned = scannedRecords.has(rec);
+    for (const [key, val] of Object.entries(rec)) {
+      if (isScanned && PATH_SCAN_KEY_SET.has(key) && typeof val === 'string') continue;
+      if (skipContentKeys && NON_PATH_CONTENT_KEYS.has(key)) continue;
+      if (isScanned && PATH_SCAN_ARRAY_KEY_SET.has(key) && Array.isArray(val)) {
+        for (const item of val) {
+          if (typeof item === 'string') continue;
+          const hit = walk(item, depth + 1);
+          if (hit) return hit;
+        }
+        continue;
+      }
+      const hit = walk(val, depth + 1);
+      if (hit) return hit;
+      if (checkedCount >= SECRETS_SCAN_MAX_STRINGS) break;
+    }
+    return undefined;
+  };
+
+  return walk(rawInput, 0);
+}
+
+export type WorkspaceEditGuardResult =
+  | { allowed: true }
+  | {
+      allowed: false;
+      reason: 'not_eligible' | 'not_inside' | 'move_needs_two_paths' | 'dangerous_git' | 'unrecognized_outside_path';
+      target?: string;
+    };
+
+export function evaluateWorkspaceEditGuard(input: {
+  cwd: string;
+  effectiveKind: string;
+  rawInput: Record<string, unknown> | undefined;
+  ownership: Extract<ToolPathOwnership, { status: 'resolved' }>;
+  isNativeEdit: boolean;
+}): WorkspaceEditGuardResult {
+  if (!input.isNativeEdit || !EDIT_TOOL_KINDS.has(input.effectiveKind)) {
+    return { allowed: false, reason: 'not_eligible' };
+  }
+  const { ownership } = input;
+  if (ownership.paths.length === 0 || !ownership.insideCwd || !ownership.cwdIsNarrow || !ownership.canonicalCwd) {
+    return { allowed: false, reason: 'not_inside' };
+  }
+  if (input.effectiveKind === 'move' && ownership.paths.length < 2) {
+    return { allowed: false, reason: 'move_needs_two_paths' };
+  }
+  const dangerous = ownership.paths.find((target) => isDangerousWorkspaceEditTarget(ownership.canonicalCwd!, target));
+  if (dangerous) {
+    return { allowed: false, reason: 'dangerous_git', target: dangerous };
+  }
+  const unrecognized = findUnrecognizedOutsidePath(
+    input.cwd,
+    ownership.canonicalCwd,
+    input.rawInput,
+    input.effectiveKind,
+  );
+  if (unrecognized) {
+    return { allowed: false, reason: 'unrecognized_outside_path', target: unrecognized };
+  }
+  return { allowed: true };
+}
+
+export function scanShellFields(root: Record<string, unknown> | undefined): ShellFieldScan {
+  const commands: string[] = [];
+  const seen = new Set<object>();
+  let hasCommandKey = false;
+  let hasCmdKey = false;
+  let hasNestedShellKey = false;
+  let hasNonStringShellValue = false;
+
+  const visit = (rec: Record<string, unknown>, depth: number) => {
+    if (depth > SHELL_SCAN_MAX_DEPTH || seen.has(rec)) return;
+    seen.add(rec);
+    for (const key of ['command', 'cmd'] as const) {
+      if (!Object.prototype.hasOwnProperty.call(rec, key)) continue;
+      const val = rec[key];
+      if (val === undefined || val === null) continue;
+      if (key === 'command') hasCommandKey = true;
+      else hasCmdKey = true;
+      if (depth > 0) hasNestedShellKey = true;
+      if (typeof val === 'string') {
+        const trimmed = val.trim();
+        if (trimmed) commands.push(trimmed);
+        else hasNonStringShellValue = true;
+      } else {
+        hasNonStringShellValue = true;
+      }
+    }
+    for (const nestedKey of NESTED_ARGS_KEYS) {
+      const nested = asRecord(rec[nestedKey]);
+      if (nested) visit(nested, depth + 1);
+    }
+  };
+
+  if (root) visit(root, 0);
+  const distinct = new Set(commands);
+  const command = commands.length > 0 ? commands[commands.length - 1]! : '';
+  return {
+    command,
+    commands,
+    hasCommandKey,
+    hasCmdKey,
+    hasNestedShellKey,
+    hasNonStringShellValue,
+    suspicious: distinct.size > 1 || hasNonStringShellValue,
+  };
+}
+
+export function hasUnexpectedPlatformShellField(
+  platformTool: string,
+  outer: ShellFieldScan,
+  inner: ShellFieldScan | undefined,
+  effectiveArgs: Record<string, unknown> | undefined,
+): boolean {
+  if (platformTool === 'remote_bash' || platformTool === 'secret_bash') {
+    const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
+    return outer.hasCmdKey || outer.suspicious || nestedInsideArgs;
+  }
+  if (platformTool === 'memory_files') {
+    const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
+    if (
+      outer.hasCmdKey ||
+      outer.suspicious ||
+      nestedInsideArgs ||
+      outer.commands.some((cmd) => !MEMORY_FILES_COMMANDS.has(cmd.toLowerCase()))
+    ) {
+      return true;
+    }
+    if (effectiveArgs && Object.prototype.hasOwnProperty.call(effectiveArgs, 'command')) {
+      const cmdVal = effectiveArgs.command;
+      if (cmdVal !== undefined && cmdVal !== null) {
+        if (typeof cmdVal !== 'string' || !MEMORY_FILES_COMMANDS.has(cmdVal.trim().toLowerCase())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  return outer.hasCommandKey || outer.hasCmdKey || outer.hasNonStringShellValue;
+}
+
+export type ProtectedSecretsHit =
+  | { capability: 'fs.read.outside'; detail: string }
+  | { capability: 'shell.dangerous'; detail: string };
+
+/**
+ * Shared secrets-directory hard check for ACP permission gates: runs `isProtectedSecretsTarget` on structured /
+ * best-effort string candidates AND `findProtectedSecretsInCommand` on shell command strings across every root
+ * (`input.cwd` plus `threadCwd` when available).
+ */
+export function findProtectedSecretsHit(
+  roots: readonly string[],
+  candidatePaths: Iterable<string>,
+  shellCommands: readonly string[],
+): ProtectedSecretsHit | undefined {
+  const candidates = [...candidatePaths];
+  for (const root of roots) {
+    for (const candidate of candidates) {
+      if (isProtectedSecretsTarget(root, candidate)) {
+        return {
+          capability: 'fs.read.outside',
+          detail: '策略禁止外部 ACP 智能体访问隔离凭据存储目录（secrets）。',
+        };
+      }
+    }
+    for (const cmd of shellCommands) {
+      const hit = findProtectedSecretsInCommand(root, cmd);
+      if (hit) {
+        return {
+          capability: 'shell.dangerous',
+          detail: `策略禁止外部 ACP 智能体通过 shell 命令访问隔离凭据存储目录（secrets）：${hit.slice(0, 160)}`,
+        };
+      }
+    }
+  }
+  return undefined;
 }

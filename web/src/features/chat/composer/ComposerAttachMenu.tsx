@@ -47,6 +47,7 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const pickingRef = useRef(false);
 
   const useMobileMenu = forceMobileMenu ?? shouldUseMobileAttachMenu();
 
@@ -105,19 +106,28 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
   };
 
   const handlePickFile = () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
     // 先同步唤起系统选择器或 fallback input.click() 以保住瞬时用户手势，再收起浮层。
     void pickFilesViaSystemOrInput({
       host: typeof window !== 'undefined' ? (window as unknown as OpenFilePickerHost) : null,
       fallbackClick: () => fileInputRef.current?.click(),
       onFiles,
-    }).then(({ result, failedCount }) => {
-      if (failedCount <= 0) return;
-      onPickError?.(
-        result === 'empty'
-          ? t('chat.composer.attachReadAllFailed')
-          : t('chat.composer.attachReadPartial', { count: failedCount }),
-      );
-    });
+    })
+      .then(({ result, failedCount }) => {
+        if (failedCount <= 0) return;
+        onPickError?.(
+          result === 'empty'
+            ? t('chat.composer.attachReadAllFailed')
+            : t('chat.composer.attachReadPartial', { count: failedCount }),
+        );
+      })
+      .catch(() => {
+        onPickError?.(t('chat.composer.attachReadAllFailed'));
+      })
+      .finally(() => {
+        pickingRef.current = false;
+      });
     setOpen(false);
   };
 

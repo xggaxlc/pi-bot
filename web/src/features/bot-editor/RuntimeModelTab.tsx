@@ -4,7 +4,7 @@ import { useI18n } from '../../lib/i18n';
 import { FallbackModelField } from '../../components/FallbackModelField';
 import type { BotConfig } from '../../types';
 import { Surface } from '../../ui/Surface';
-import type { BotCodemodeChoice } from './useEditBotForm';
+import { BOT_CONCURRENCY_MAX, BOT_CONCURRENCY_MIN, type BotCodemodeChoice } from './useEditBotForm';
 
 interface RuntimeModelTabProps {
   active: boolean;
@@ -109,8 +109,8 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
             id="edit-bot-concurrency"
             name="concurrency"
             type="number"
-            min={1}
-            max={10}
+            min={BOT_CONCURRENCY_MIN}
+            max={BOT_CONCURRENCY_MAX}
             step={1}
             value={concurrencyDraft}
             onChange={(e) => onConcurrencyChange(e.target.value)}

@@ -173,31 +173,70 @@ async function removeUidMapRecord(tabId) {
 // 后写者把先写者的世代号覆盖回去（两份快照的 uid 变成同一代，stale 检测随即失效），
 // 而且后写者的 uids/anchors 整份覆盖先写者，等于前一次快照的 uid 全部丢失。
 // 页面采集本身慢且不共享状态，留在队列外面。
+async function persistUidMapUnlocked(tabId, pageUrl, elements) {
+  const previous = await readUidMapRecord(tabId);
+  const counter = await readUidGenerationCounter(tabId);
+  const plan = L.planSnapshotGeneration(previous, elements, counter);
+  const rows = L.applyUidGeneration(elements, plan.generation);
+  const uids = {};
+  const anchors = {};
+  for (const el of rows) {
+    uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
+    // 重锚锚点：uid 失效时按 role + 可访问名 + DOM 路径在当前页面重新找（见 resolveLocator）。
+    anchors[el.uid] = L.snapshotAnchorForRow(el);
+  }
+  const saved = await setUidMapRecordUnlocked(tabId, {
+    uids,
+    anchors,
+    url: pageUrl || '',
+    savedAt: Date.now(),
+    generation: plan.generation,
+    fingerprints: plan.fingerprints,
+  });
+  // 计数器只在前进时写：同代复取（reused）不产生多余写；记录先落盘、计数器后写，
+  // 中途失败时 base = max(计数器, 旧记录世代) 仍能兜住单调性。
+  if (saved && plan.generation > counter) await setUidGenerationCounterUnlocked(tabId, plan.generation);
+  return { rows, plan, saved };
+}
+
 async function persistUidMap(tabId, pageUrl, elements) {
+  return withStorageWrite(uidmapKey(tabId), () => persistUidMapUnlocked(tabId, pageUrl, elements));
+}
+
+// 文本兜底追加 uid 时尽量保留现有快照世代与指纹，避免把先前快照返回的 uid 提前顶成 stale_generation。
+// 若期间已无同代记录（被导航清空或并发换代），再回退到完整 persistUidMapUnlocked。
+async function appendFallbackUidMap(tabId, pageUrl, baseGeneration, combinedElements, fallbackOffset) {
   return withStorageWrite(uidmapKey(tabId), async () => {
     const previous = await readUidMapRecord(tabId);
-    const counter = await readUidGenerationCounter(tabId);
-    const plan = L.planSnapshotGeneration(previous, elements, counter);
-    const rows = L.applyUidGeneration(elements, plan.generation);
-    const uids = {};
-    const anchors = {};
-    for (const el of rows) {
-      uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
-      // 重锚锚点：uid 失效时按 role + 可访问名 + DOM 路径在当前页面重新找（见 resolveLocator）。
-      anchors[el.uid] = L.snapshotAnchorForRow(el);
+    if (
+      previous &&
+      previous.generation === baseGeneration &&
+      previous.uids &&
+      previous.anchors &&
+      previous.fingerprints && typeof previous.fingerprints === 'object'
+    ) {
+      const rows = L.applyUidGeneration(combinedElements, baseGeneration);
+      const uids = { ...previous.uids };
+      const anchors = { ...previous.anchors };
+      for (const el of rows.slice(fallbackOffset)) {
+        uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
+        anchors[el.uid] = L.snapshotAnchorForRow(el);
+      }
+      const saved = await setUidMapRecordUnlocked(tabId, {
+        uids,
+        anchors,
+        url: previous.url || pageUrl || '',
+        savedAt: Date.now(),
+        generation: previous.generation,
+        fingerprints: previous.fingerprints,
+      });
+      return {
+        rows,
+        plan: { generation: previous.generation, reused: true, fingerprints: previous.fingerprints },
+        saved,
+      };
     }
-    const saved = await setUidMapRecordUnlocked(tabId, {
-      uids,
-      anchors,
-      url: pageUrl || '',
-      savedAt: Date.now(),
-      generation: plan.generation,
-      fingerprints: plan.fingerprints,
-    });
-    // 计数器只在前进时写：同代复取（reused）不产生多余写；记录先落盘、计数器后写，
-    // 中途失败时 base = max(计数器, 旧记录世代) 仍能兜住单调性。
-    if (saved && plan.generation > counter) await setUidGenerationCounterUnlocked(tabId, plan.generation);
-    return { rows, plan, saved };
+    return persistUidMapUnlocked(tabId, pageUrl, combinedElements);
   });
 }
 

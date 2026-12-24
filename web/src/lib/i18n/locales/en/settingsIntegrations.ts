@@ -125,7 +125,7 @@ export const enSettingsIntegrations = {
   'acp.edit.permAutoDesc1': 'Auto-allow runs every external tool call (writes, shell, network) as the ',
   'acp.edit.permAutoDescUser': 'current OS user',
   'acp.edit.permAutoDesc2': ' outside the sandbox. Use only for fully trusted CLIs.',
-  'acp.edit.permWorkspaceDesc': 'Auto-approves edit/delete/move calls only when the target, after resolving symlinks, really is inside the agent working dir; everything else keeps following the platform policy.',
+  'acp.edit.permWorkspaceDesc': 'Auto-approves edit/delete/move calls only when the target, after resolving symlinks, really is inside the agent working dir; broad working dirs (`/`, home, or an ancestor of the data dir) are not auto-approved and keep following the platform policy.',
   'acp.edit.modelLabel': 'Default model (optional)',
   'acp.edit.thinkingLabel': 'Default thinking level (optional)',
   'acp.edit.accountDefault': 'Use account default',

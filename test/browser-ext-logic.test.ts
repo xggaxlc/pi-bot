@@ -518,6 +518,10 @@ test('logic: close target classification only accepts the scope’s own pi-bot g
   assert.equal(L.classifyCloseTarget({ tabGroupId: 8, scopeGroupId: 7 }), 'other_group');
   assert.equal(L.classifyCloseTarget({ tabGroupId: 7, scopeGroupId: null }), 'no_scope_group');
   assert.equal(L.classifyCloseTarget({ tabGroupId: 7, scopeGroupId: 7 }), 'in_scope_group');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: -1, scopeGroupId: null, boundUngrouped: true }), 'in_scope_ungrouped');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: -1, scopeGroupId: 7, boundUngrouped: true }), 'in_scope_ungrouped');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: -1, scopeGroupId: null, boundUngrouped: false }), 'user_tab');
+  assert.equal(L.classifyCloseTarget({ tabGroupId: 8, scopeGroupId: 7, boundUngrouped: true }), 'other_group');
   assert.equal(L.classifyCloseTarget({}), 'user_tab');
 });
 
@@ -544,6 +548,10 @@ test('logic: close decision is idempotent for gone tabs and rejects out-of-scope
   );
   assert.equal(
     L.decideCloseAction({ tabExists: true, explicitTab: true, hasWorkTab: true, target: 'in_scope_group' }),
+    'close',
+  );
+  assert.equal(
+    L.decideCloseAction({ tabExists: true, explicitTab: false, hasWorkTab: true, target: 'in_scope_ungrouped' }),
     'close',
   );
 });

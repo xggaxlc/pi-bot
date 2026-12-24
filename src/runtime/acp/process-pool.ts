@@ -29,6 +29,7 @@ import {
   selectPermissionOutcome,
 } from './protocol-options.js';
 import { createTimeoutControl, runWithTimeout } from './turn-watchdog.js';
+import { redactSecretsInText } from './output-sanitize.js';
 import { createProtocolTap, createStderrCapture } from './protocol-log.js';
 import {
   acpElicitationKey,
@@ -102,6 +103,8 @@ export interface WarmSessionEntry {
   activeListener?: (notification: SessionNotification) => void;
   activeActivity?: () => void;
   activePermissionHandler?: (params: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
+  activeAllowElicitation?: boolean;
+  activeSessionKind?: string;
   elicitationServerName?: string;
   permissionMode: AcpPermissionMode;
 }
@@ -121,7 +124,7 @@ function createSpawnErrorMessage(command: string, error: unknown, stderr: string
   if (errObj?.code === 'ENOENT') {
     return `找不到命令 "${command}"，请确认对应 CLI 已安装并位于 PATH 中（或填写绝对路径）`;
   }
-  const base = errorMessageOf(error);
+  const base = redactSecretsInText(errorMessageOf(error));
   // `stderr` 已截尾 + 脱敏（`createStderrCapture`）：外部 CLI 会把 `Bearer …`、登录链接写进 stderr，而这条消息会进会话条目与日志。
   const tail = stderr.trim();
   return tail && !base.includes(tail) ? `${base} (${tail.slice(-300)})` : base;
@@ -291,6 +294,8 @@ export async function spawnAndInitializeProcess(
     allowElicitation?: boolean;
     /** 仅用于无人值守自动拒绝的 warn 日志。 */
     sessionKind?: string;
+    /** 按当前轮次动态读取 elicitation 策略（热进程跨 sessionKind 复用时不沿用 spawn 时的旧值）。 */
+    resolveElicitationPolicy?: () => { allowElicitation: boolean; sessionKind?: string };
     signal?: AbortSignal;
     timeoutMs?: number;
     clientVersion: string;
@@ -303,7 +308,8 @@ export async function spawnAndInitializeProcess(
   const elicitationHandlers = createAcpElicitationHandlers({
     agentLabel,
     serverName: elicitationServerName,
-    allowElicitation: options.allowElicitation === true,
+    // 提供动态策略时由下方请求包装按轮次拦截，避免 spawn 时的旧策略把后续 dm 轮次锁死为 decline。
+    allowElicitation: options.resolveElicitationPolicy ? true : options.allowElicitation === true,
     sessionKind: options.sessionKind,
   });
   const spec = resolveAcpSpawnSpec(config.command, config.args ?? [], permissionMode);
@@ -347,7 +353,27 @@ export async function spawnAndInitializeProcess(
         ctx.params.options ?? [],
       );
     })
-    .onRequest(ACP_ELICITATION_CREATE, elicitationHandlers.onElicitationCreate)
+    .onRequest(ACP_ELICITATION_CREATE, async (ctx) => {
+      if (options.resolveElicitationPolicy) {
+        const policy = options.resolveElicitationPolicy();
+        if (!policy.allowElicitation) {
+          const scope = ctx.params as { sessionId?: unknown; requestId?: unknown; message?: unknown };
+          const sid = typeof scope?.sessionId === 'string'
+            ? scope.sessionId
+            : typeof scope?.requestId === 'string'
+              ? scope.requestId
+              : '-';
+          const msg = typeof scope?.message === 'string' ? scope.message : '';
+          const summary = redactSecretsInText(msg).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim().slice(0, 160);
+          log.warn(
+            `ACP agent "${agentLabel}" 在无人值守会话（${(policy.sessionKind ?? 'unknown').replace(/[\u0000-\u001f\u007f\s]+/g, ' ')}）请求 elicitation，` +
+            `已自动拒绝并跳过提问：sessionId=${sid.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').slice(0, 64)} message=${summary}`,
+          );
+          return { action: 'decline' as const };
+        }
+      }
+      return await elicitationHandlers.onElicitationCreate(ctx);
+    })
     .onNotification(CLIENT_METHODS.session_update, (ctx) => {
       options.onUpdate?.(ctx.params);
     })

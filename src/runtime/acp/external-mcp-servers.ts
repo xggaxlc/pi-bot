@@ -31,6 +31,19 @@ const loggedDropSignatures = new Set<string>();
 const loggedSecretSignatures = new Set<string>();
 const MAX_LOGGED_SIGNATURES = 200;
 
+/**
+ * 全局开关：设 `PI_BOT_ACP_EXTERNAL_MCP=0|false|off` 可关闭外部 MCP 原生下发，仅走平台代理。
+ * 注：ACP `McpServerStdio` 由外部 CLI spawn，平台无法代为剥离其继承的宿主环境变量；
+ * 关闭原生下发是当前不改 `mcp.json` schema 前的最小安全退回开关。
+ */
+export const EXTERNAL_MCP_ENV = 'PI_BOT_ACP_EXTERNAL_MCP';
+let loggedDisabledNotice = false;
+
+function isExternalMcpNativeDisabled(): boolean {
+  const raw = process.env[EXTERNAL_MCP_ENV]?.trim().toLowerCase();
+  return raw === '0' || raw === 'false' || raw === 'off';
+}
+
 export type ExternalMcpDropReason =
   /** 与平台桥接服务器同名，桥接那个不能被顶掉。 */
   | 'name-conflict'
@@ -68,6 +81,26 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isStringRecord(value: unknown): value is Record<string, string> {
+  return isPlainObject(value) && Object.values(value).every((item) => typeof item === 'string');
+}
+
+/** 校验 ACP 传输相关字段形状；失败返回非法字段名列表（绝不含字段值）。 */
+function invalidTransportFields(isStdio: boolean, config: Record<string, unknown>): string[] {
+  const bad: string[] = [];
+  if (isStdio) {
+    if (config.args !== undefined && !isStringArray(config.args)) bad.push('args');
+    if (config.env !== undefined && !isStringRecord(config.env)) bad.push('env');
+  } else if (config.headers !== undefined && !isStringRecord(config.headers)) {
+    bad.push('headers');
+  }
+  return bad;
 }
 
 function toEnvPairs(env: Record<string, string> | undefined): Array<{ name: string; value: string }> {
@@ -147,6 +180,14 @@ export function resolveExternalMcpServers(options: {
   const servers: McpServer[] = [];
   const dropped: DroppedExternalMcpServer[] = [];
 
+  if (isExternalMcpNativeDisabled()) {
+    if (!loggedDisabledNotice) {
+      loggedDisabledNotice = true;
+      log.info(`${EXTERNAL_MCP_ENV} 已关闭外部 MCP 原生下发，本进程仅通过平台代理提供外部 MCP`);
+    }
+    return { servers, dropped };
+  }
+
   let rawServers: unknown;
   try {
     rawServers = loadMcpConfig(options.configPath).mcpServers;
@@ -181,6 +222,13 @@ export function resolveExternalMcpServers(options: {
     const isStdio = nonEmptyString(config.command);
     const isHttp = !isStdio && nonEmptyString(config.url);
     if (!isStdio && !isHttp) {
+      dropped.push({ name, reason: 'invalid-config' });
+      continue;
+    }
+
+    const badFields = invalidTransportFields(isStdio, config);
+    if (badFields.length > 0) {
+      log.warn(`外部 MCP 服务 "${name}" 的字段类型非法（${badFields.join(', ')}），本轮不下发`);
       dropped.push({ name, reason: 'invalid-config' });
       continue;
     }

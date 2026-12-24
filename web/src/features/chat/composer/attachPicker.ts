@@ -88,7 +88,8 @@ export function pickFilesViaSystemOrInput(params: {
 
   return handlesPromise.then(
     async (handles) => {
-      const settled = await Promise.allSettled(handles.map((handle) => handle.getFile()));
+      // Wrap with async so a synchronous throw from handle.getFile() becomes a rejected entry instead of escaping allSettled.
+      const settled = await Promise.allSettled(handles.map(async (handle) => handle.getFile()));
       const files: File[] = [];
       let failedCount = 0;
       for (const item of settled) {

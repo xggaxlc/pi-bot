@@ -90,6 +90,16 @@ function parseAcpConfig(filePath: string): AcpConfigFile {
     if (!rawAgents || typeof rawAgents !== 'object' || Array.isArray(rawAgents)) {
       return { ...(parsed as Record<string, unknown>), acpAgents: {} };
     }
+    for (const [id, agent] of Object.entries(rawAgents as Record<string, unknown>)) {
+      if (!agent || typeof agent !== 'object' || Array.isArray(agent)) continue;
+      const rec = agent as Record<string, unknown>;
+      if (rec.permissionMode !== undefined && !VALID_PERMISSION_MODES.has(rec.permissionMode as AcpPermissionMode)) {
+        log.warn(
+          `invalid permissionMode ${JSON.stringify(rec.permissionMode)} for acp agent "${id}" in ${filePath}; falling back to follow_policy`,
+        );
+        rec.permissionMode = 'follow_policy';
+      }
+    }
     return parsed as AcpConfigFile;
   } catch (error) {
     log.warn(`reading acp.json from ${filePath} failed:`, error);

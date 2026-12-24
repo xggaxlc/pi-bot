@@ -22,6 +22,8 @@ const { waitForOrTimeout, createCancelDispatcher } = await import(
 const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
 const mockScript = path.join(testDir, 'mock-cancel-order-acp.mjs');
 const orderLog = path.join(testDir, 'order.log');
+const gateReadyFile = path.join(testDir, 'gate.ready');
+const gateReleaseFile = path.join(testDir, 'gate.release');
 
 fs.writeFileSync(
   mockScript,
@@ -31,6 +33,8 @@ import { Readable, Writable } from 'node:stream';
 import { AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION, agent, ndJsonStream } from ${JSON.stringify(sdkUrl)};
 
 const LOG = ${JSON.stringify(orderLog)};
+const GATE_READY = ${JSON.stringify(gateReadyFile)};
+const GATE_RELEASE = ${JSON.stringify(gateReleaseFile)};
 const log = (line) => fs.appendFileSync(LOG, line + '\\n');
 
 // 让 agent 在收到 prompt 后「很慢」才回：模拟 cancel 必须等 prompt 入队的真实场景。
@@ -39,15 +43,39 @@ const app = agent({ name: 'mock-cancel-order-acp' })
     protocolVersion: PROTOCOL_VERSION,
     agentCapabilities: {},
   }))
-  .onRequest(AGENT_METHODS.session_new, async () => ({ sessionId: 'sess-cancel', configOptions: [] }))
+  .onRequest(AGENT_METHODS.session_new, async () => ({
+    sessionId: 'sess-cancel',
+    configOptions: [
+      {
+        id: 'model',
+        category: 'model',
+        name: 'Model',
+        type: 'select',
+        currentValue: 'model-a',
+        options: [
+          { value: 'model-a', name: 'Model A' },
+          { value: 'model-b', name: 'Model B' },
+        ],
+      },
+    ],
+  }))
+  .onRequest(AGENT_METHODS.session_set_config_option, async () => {
+    log('set_config_option');
+    return { configOptions: [] };
+  })
   .onNotification(AGENT_METHODS.session_cancel, async () => {
     log('cancel');
   })
   .onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
     const text = ctx.params.prompt.map((b) => (b.type === 'text' ? b.text : '')).join('');
     log('prompt');
-    // 短轮次用来占住会话队列；长轮次一直挂着等 cancel。
-    if (text.includes('HOLD_LONG')) {
+    if (text.includes('HOLD_GATE')) {
+      fs.writeFileSync(GATE_READY, '1');
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !fs.existsSync(GATE_RELEASE)) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    } else if (text.includes('HOLD_LONG')) {
       const deadline = Date.now() + 4000;
       while (Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
     } else {
@@ -195,44 +223,73 @@ test('createCancelDispatcher：notify 抛错不冒泡（abort 路径不能因 ca
   await delay(50);
 });
 
-test('runPrompt：排队中被 abort 的轮次，cancel 不会抢在它的 session/prompt 之前', async () => {
-  fs.rmSync(orderLog, { force: true });
+test('createCancelDispatcher：onLateDispatch 抛错也不阻断 notify，且 settled() 正常 resolve', async () => {
+  const events: string[] = [];
+  const dispatcher = createCancelDispatcher({
+    waitForPromptDispatch: async () => false,
+    onLateDispatch: () => {
+      events.push('late-throw');
+      throw new Error('onLateDispatch boom');
+    },
+    notify: async () => {
+      events.push('notify');
+    },
+  });
+  dispatcher.trigger();
+  await dispatcher.settled();
+  assert.deepEqual(events, ['late-throw', 'notify']);
+});
 
-  // 第一轮占住会话（同会话串行）：短轮次，正常结束。
+test('runPrompt：真正排在活跃轮次后被 abort，cancel 排在第二轮 prompt 之后且不发多余 set_config_option', async () => {
+  fs.rmSync(orderLog, { force: true });
+  fs.rmSync(gateReadyFile, { force: true });
+  fs.rmSync(gateReleaseFile, { force: true });
+
+  // 第一轮仍在执行（由 gateReleaseFile 控制结束），拿到 sessionId 后再把第二轮真正排到后面。
   let sessionId = '';
-  await manager.runPrompt({
+  const firstTurn = manager.runPrompt({
     agentId: 'cancel-order-agent',
-    prompt: 'HOLD_SHORT warm-up',
+    prompt: 'HOLD_GATE active turn',
     cwd: workspaceDir,
     customPath: cfgPath,
     onSessionId: (sid) => {
       sessionId = sid;
     },
   });
+  await waitUntil(() => sessionId !== '' && fs.existsSync(gateReadyFile));
 
-  // 第二轮排在第一轮后面时就被 abort：进 executePromptTurn 时 signal 已 abort。
-  // 修复前 cancel 会在 prompt 之前（甚至根本不）发出，agent 于是忽略它继续跑。
+  // 第二轮带着不同 model 真正排在第一轮后面（entry.tail），且在第一轮结束前被 abort。
   const controller = new AbortController();
-  const holding = manager.runPrompt({
+  const secondTurn = manager.runPrompt({
     agentId: 'cancel-order-agent',
     prompt: 'HOLD_LONG queued turn',
     cwd: workspaceDir,
     customPath: cfgPath,
     sessionId,
+    model: 'model-b',
     signal: controller.signal,
   });
-  holding.catch(() => {});
+  secondTurn.catch(() => {});
+  await delay(40);
   controller.abort();
+  await delay(40);
+  assert.deepEqual(readOrder(), ['prompt'], '第一轮还在跑时，第二轮的 cancel 不得提前发出');
 
-  await assert.rejects(() => holding, (err: unknown) => err instanceof AcpClientError);
+  // 放行第一轮：第一轮正常结束，第二轮进入 executePromptTurn 时已 abort。
+  fs.writeFileSync(gateReleaseFile, '1');
+  const firstRes = await firstTurn;
+  assert.equal(firstRes.stopReason, 'end_turn');
+
+  await assert.rejects(
+    () => secondTurn,
+    (err: unknown) => err instanceof AcpClientError && err.code === 'cancelled',
+  );
   await waitUntil(() => readOrder().includes('cancel'));
+  await delay(50);
 
   const order = readOrder();
-  const lastPrompt = order.lastIndexOf('prompt');
-  const cancelIdx = order.indexOf('cancel');
-  assert.ok(lastPrompt >= 0, `应收到 session/prompt，实际 ${JSON.stringify(order)}`);
-  assert.ok(cancelIdx > lastPrompt, `cancel 必须排在 prompt 之后，实际 ${JSON.stringify(order)}`);
-  assert.equal(order.filter((x) => x === 'cancel').length, 1, `cancel 只应发一次，实际 ${JSON.stringify(order)}`);
+  assert.equal(order.includes('set_config_option'), false, `已 abort 的排队轮次不得再发 set_config_option: ${JSON.stringify(order)}`);
+  assert.deepEqual(order, ['prompt', 'prompt', 'cancel'], `实际顺序 ${JSON.stringify(order)}`);
 });
 
 test('runPrompt：轮次进行中 abort，cancel 只发一次且在 prompt 之后', async () => {

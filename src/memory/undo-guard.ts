@@ -10,8 +10,93 @@ export function isUndoableMemoryOp(op: string): boolean {
   return UNDOABLE_OPS.has(op) || op.startsWith('topic:') || op.startsWith('topic-delete:');
 }
 
-/** 判「这条撤销过没有」时往回看多少条账本（`undo` 只可能出现在被撤销事件之后）。 */
+/** 判「这条撤销过没有」与「之后同目标还有没有生效变更」时往回看多少条账本。 */
 const UNDO_LEDGER_SCAN = 500;
+
+/** 与 `MemoryStore.undoTargetFile` 同口径：把 L3 主题写入与删除归到同一个目标键。 */
+const TOPIC_OP_RE = /^topic(?:-delete)?:(.*)$/;
+
+function writeTargetKey(op: string): string | undefined {
+  const topic = TOPIC_OP_RE.exec(op);
+  if (topic) return `topic:${topic[1]!}`;
+  if (UNDOABLE_OPS.has(op)) return 'l1';
+  return undefined;
+}
+
+/**
+ * 按 `id` 正序配对账本里的写入事件与 `undo` 行：
+ * - `memory_events` 没有 `target` / `parent_id` 列，`op: 'undo'` 只记录反向 `(before, after)`；
+ * - 正常写入规则下 `undo` 只会撤销某个目标上的最新一条未撤销写入，因此优先匹配各目标栈顶里
+ *   `id` 最大且 `(before, after)` 反向相等的记录，找不到再退回栈内更早的匹配项（兼容历史非 LIFO 账本）；
+ * - 返回 `undoneBy`（已被撤销的事件 id → 对应的 `undo` 行）与 `latestActiveByTarget`（各目标当前
+ *   最新一条未撤销的写入）。
+ *
+ * 已知边界：若同一 scope/owner 下两个目标写了完全相同的内容、且用户实际撤的是**更早**的那一条，
+ * 由于账本行本身不含目标名，这里会把 `undo` 归给较新的那条；更早目标在磁盘上的内容已变，仍会被
+ * `staleUndoRefusal` 安全拦截。
+ */
+function analyzeUndoLedger(
+  event: MemoryEvent,
+  ledger: readonly MemoryEvent[],
+): { undoneBy: Map<number, MemoryEvent>; latestActiveByTarget: Map<string, MemoryEvent> } {
+  const byId = new Map<number, MemoryEvent>();
+  for (const row of ledger) byId.set(row.id, row);
+  if (!byId.has(event.id)) byId.set(event.id, event);
+  const ordered = [...byId.values()].sort((a, b) => a.id - b.id);
+
+  const stacks = new Map<string, MemoryEvent[]>();
+  const undoneBy = new Map<number, MemoryEvent>();
+
+  for (const row of ordered) {
+    const target = writeTargetKey(row.op);
+    if (target) {
+      let stack = stacks.get(target);
+      if (!stack) {
+        stack = [];
+        stacks.set(target, stack);
+      }
+      stack.push(row);
+      continue;
+    }
+    if (row.op !== 'undo') continue;
+
+    let matchTarget: string | undefined;
+    let matchIndex = -1;
+    let matchId = -1;
+    for (const [t, stack] of stacks) {
+      if (stack.length === 0) continue;
+      const top = stack[stack.length - 1]!;
+      if (top.before === row.after && top.after === row.before && top.id > matchId) {
+        matchTarget = t;
+        matchIndex = stack.length - 1;
+        matchId = top.id;
+      }
+    }
+    if (matchTarget === undefined) {
+      for (const [t, stack] of stacks) {
+        for (let i = stack.length - 1; i >= 0; i -= 1) {
+          const item = stack[i]!;
+          if (item.before === row.after && item.after === row.before && item.id > matchId) {
+            matchTarget = t;
+            matchIndex = i;
+            matchId = item.id;
+            break;
+          }
+        }
+      }
+    }
+    if (matchTarget !== undefined && matchIndex >= 0) {
+      const [matched] = stacks.get(matchTarget)!.splice(matchIndex, 1);
+      undoneBy.set(matched!.id, row);
+    }
+  }
+
+  const latestActiveByTarget = new Map<string, MemoryEvent>();
+  for (const [t, stack] of stacks) {
+    if (stack.length > 0) latestActiveByTarget.set(t, stack[stack.length - 1]!);
+  }
+  return { undoneBy, latestActiveByTarget };
+}
 
 /**
  * 工具侧撤销时声明「我撤的是我自己的记忆」。`owner` 与 `MemoryStore.ownerFor()` 同口径（`bot` 作用域是 bot id，
@@ -30,34 +115,48 @@ export interface UndoExpectation {
  * 账本里 `undo` 事件的 before / after 正好是被撤销事件的 after / before，所以「有没有更晚的 undo 把它倒回去过」
  * 是可判定的。
  *
- * 已知取舍：这里认的是**内容对**而不是「父子指针」（账本没有这一列，加列要做迁移，与本项的成本不成比例）。
- * 极少数情况下两条内容完全相同的变更会互相认错 —— 那种情况下无论是拦下还是放行，结果都是同一份内容，
- * 所以按「宁可不撤」处理。
+ * 通过 {@link analyzeUndoLedger} 按目标栈配对 `undo` 行，避免同 scope/owner 下两个内容相同的主题文件
+ * （如 `topic:a.md` 与 `topic:b.md`）在先撤后一条时互相误拦。
  */
 export function undoRefusal(event: MemoryEvent, ledger: readonly MemoryEvent[]): string | undefined {
-  const earlier = ledger.find(
-    (row) => row.id > event.id && row.op === 'undo' && row.before === event.after && row.after === event.before,
-  );
+  const { undoneBy } = analyzeUndoLedger(event, ledger);
+  const earlier = undoneBy.get(event.id);
   if (earlier) return `#${event.id} 已经撤销过了（撤销记录 #${earlier.id}），不需要再撤一次`;
   return undefined;
 }
 
 /**
- * 撤销的安全前提：这条记录之后，**同一个文件**没有再落过写入。
+ * 撤销的安全前提：这条记录之后，**同一个文件**既没有外部改动（正文等于 `event.after`），也没有更晚的
+ * 生效写入事件（修复 `add X -> remove X -> add X` 后正文恰好又等于 `E1.after` 仍允许撤 `E1`、导致审计链
+ * 错位的问题）。
  *
  * `memory_events` 的 before / after 是整篇快照，撤销就是把 before 原样写回去 —— 于是撤一条旧记录会连带
- * 抹掉它之后的每一条。账本开放给模型（`action="history"`）之后，模型一眼能看见几十条旧记录，这个坑就从
- * 「UI 手滑一次」变成「模型常犯」，所以只允许撤**最后一次**写入：想撤更早的，按时间倒着撤（撤掉最新的那条
- * 之后，上一条就重新是「最新」）；或者用 view 看现状，再用 replace / remove 精确改。
- *
- * 判据是文件内容而不是账本里的先后：内容对得上说明之后确实没改过；文件被人在外面编辑过也算「改过」。
+ * 抹掉它之后的每一条。想撤更早的，按时间倒着撤（撤掉最新的那条之后，上一条就重新是「最新」）；或者用 view
+ * 看现状，再用 replace / remove 精确改。
  */
-export function staleUndoRefusal(event: MemoryEvent, currentText: string): string | undefined {
-  if (currentText === event.after) return undefined;
-  return (
-    `#${event.id} 之后记忆又改过，撤销会把那些更新的内容一起抹掉，所以只允许撤销最后一次写入。` +
-    '请先用 action="view" 看现状，再用 replace / remove 精确修改；确实要回到旧版本，就从最新的一条往前撤。'
-  );
+export function staleUndoRefusal(
+  event: MemoryEvent,
+  currentText: string,
+  ledger: readonly MemoryEvent[] = [],
+): string | undefined {
+  if (currentText !== event.after) {
+    return (
+      `#${event.id} 之后记忆又改过，撤销会把那些更新的内容一起抹掉，所以只允许撤销最后一次写入。` +
+      '请先用 action="view" 看现状，再用 replace / remove 精确修改；确实要回到旧版本，就从最新的一条往前撤。'
+    );
+  }
+  const target = writeTargetKey(event.op);
+  if (target) {
+    const { latestActiveByTarget } = analyzeUndoLedger(event, ledger);
+    const latest = latestActiveByTarget.get(target);
+    if (latest && latest.id > event.id) {
+      return (
+        `#${event.id} 之后记忆又改过（存在更晚的写入 #${latest.id}），撤销会把那些更新的内容一起抹掉，所以只允许撤销最后一次写入。` +
+        '请先用 action="view" 看现状，再用 replace / remove 精确修改；确实要回到旧版本，就从最新的一条往前撤。'
+      );
+    }
+  }
+  return undefined;
 }
 
 /** 撤销落盘要用的 store 能力（实现见 `MemoryStore.undoHost`）：写文件与记账仍然只有 store 那条路。 */
@@ -147,9 +246,10 @@ export function decideUndo(host: UndoHost, eventId: number, expect?: UndoExpecta
   if (!isUndoableMemoryOp(event.op)) {
     return { message: `#${eventId} 是 ${event.op} 记录，不能撤销（只有写入类可撤销：add / replace / remove / edit / 主题文件）` };
   }
-  const refusal = undoRefusal(event, host.events(event.scope, event.owner, UNDO_LEDGER_SCAN));
+  const ledger = host.events(event.scope, event.owner, UNDO_LEDGER_SCAN);
+  const refusal = undoRefusal(event, ledger);
   if (refusal) return { message: refusal };
-  const stale = staleUndoRefusal(event, host.read(host.fileFor(event)));
+  const stale = staleUndoRefusal(event, host.read(host.fileFor(event)), ledger);
   if (stale) return { message: stale };
   return { event };
 }

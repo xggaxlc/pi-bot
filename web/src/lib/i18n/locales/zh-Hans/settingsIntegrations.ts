@@ -127,7 +127,7 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'acp.edit.permAutoDesc1': '自动允许 = 外部智能体的每次工具调用（包括写文件、执行命令、联网）都直接放行，它以',
   'acp.edit.permAutoDescUser': '当前用户身份',
   'acp.edit.permAutoDesc2': '在本机运行，不经过平台沙箱。只在完全信任这个 CLI 时使用。',
-  'acp.edit.permWorkspaceDesc': '只有编辑类工具（写文件、删除、移动）的目标经符号链接解析后确实落在智能体工作目录内时才自动放行；其它调用仍按平台安全策略处理，解析不出归属时一律拒绝。',
+  'acp.edit.permWorkspaceDesc': '只有编辑类工具（写文件、删除、移动）的目标经符号链接解析后确实落在智能体工作目录内时才自动放行；宽工作目录（`/`、家目录或数据目录的上级目录）不自动放行，仍按平台安全策略询问；其它调用按平台策略处理，解析不出归属时一律拒绝。',
   'acp.edit.modelLabel': '默认模型（可选）',
   'acp.edit.thinkingLabel': '默认思考等级（可选）',
   'acp.edit.accountDefault': '留空用账号默认',

@@ -352,7 +352,27 @@ async function cmdFill(params) {
       focusedType === 'color' ||
       !!L.FILL_VALUE_FORMATS[focusedType]);
   if (preferDirectSet) {
-    await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
+    const setRes = await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
+    if (!setRes || setRes.found === false) {
+      throw extError('stale_uid', `元素 ${uid} 在填写时已从页面消失（可能已变更），请重新取快照。`);
+    }
+    if (setRes.applied === false && setRes.error) {
+      throw extError('fill_mismatch', `元素 ${uid} 填写失败：${setRes.error}`);
+    }
+    if (focusedType === 'number' && setRes.validity && setRes.validity.valid === false) {
+      const reasons = [];
+      if (setRes.validity.badInput) reasons.push('非有效数字');
+      if (setRes.validity.rangeOverflow) reasons.push(`超过最大值${setRes.max != null ? ` ${setRes.max}` : ''}`);
+      if (setRes.validity.rangeUnderflow) reasons.push(`低于最小值${setRes.min != null ? ` ${setRes.min}` : ''}`);
+      if (setRes.validity.stepMismatch) reasons.push(`不符合步长${setRes.step != null ? ` ${setRes.step}` : ''}`);
+      if (reasons.length > 0) {
+        const msgHint = setRes.validationMessage ? `（${setRes.validationMessage}）` : '';
+        throw extError(
+          'fill_mismatch',
+          `元素 ${uid} 数值校验未通过：${reasons.join('、')}${msgHint}。当前页面值：${JSON.stringify(setRes.value ?? '')}。请按控件约束重新填写。`,
+        );
+      }
+    }
   } else {
     await insertText(tab.id, text);
   }
@@ -446,6 +466,8 @@ async function cmdFind(params) {
   let result = L.matchFindRows(rows, criteria, params.limit);
   const suggestions = result.totalMatched === 0 ? L.suggestFindRows(state.rows, criteria, 3) : [];
   let fallback = false;
+  let fallbackTruncated = false;
+  let fallbackTotalElements = 0;
   let generation = state.plan.generation;
   const hasOnlyText =
     !!criteria.text.trim() &&
@@ -467,16 +489,24 @@ async function cmdFind(params) {
       }),
     }));
     const fbMerged = L.mergeFrameSnapshots(dedupedFrames, 50, state.merged.elements.length);
+    if (fbMerged.truncated === true) fallbackTruncated = true;
     if (fbMerged.elements.length > 0) {
-      // 走同一条 persistUidMap 落表路径：常规元素 + 兜底元素一起写入 uid 表，保证返回的 uid 真能 click。
+      // 在同代 uid 表内追加兜底元素（不推进 generation、不改常规快照指纹），保证先前 uid 仍可操作。
       const combined = state.merged.elements.concat(fbMerged.elements);
-      const persisted = await persistUidMap(tab.id, tab.url || '', combined);
+      const persisted = await appendFallbackUidMap(
+        tab.id,
+        tab.url || '',
+        state.plan.generation,
+        combined,
+        state.merged.elements.length,
+      );
       generation = persisted.plan.generation;
       const fbRows = L.markDuplicateNames(persisted.rows).slice(state.merged.elements.length);
       const fbResult = L.matchFindRows(fbRows, { text: criteria.text }, params.limit);
       if (fbResult.totalMatched > 0) {
         result = fbResult;
         fallback = true;
+        fallbackTotalElements = fbMerged.totalElements;
       }
     }
   }
@@ -489,6 +519,8 @@ async function cmdFind(params) {
     suggestions,
     generation,
     ...(fallback ? { fallback: true } : {}),
+    ...(fallbackTruncated ? { fallbackTruncated: true } : {}),
+    ...(fallback && fallbackTotalElements > result.totalMatched ? { fallbackTotalElements } : {}),
   };
 }
 
@@ -934,12 +966,33 @@ async function cmdScreenshot(params) {
     await detachDebugger(tab.id);
   }
   if (!data) throw extError('screenshot_failed', '截图没有返回数据。');
+  const vp =
+    typeof runInPage === 'function'
+      ? await runInPage(
+          tab.id,
+          () => ({
+            width: typeof window.innerWidth === 'number' && window.innerWidth > 0 ? window.innerWidth : null,
+            height: typeof window.innerHeight === 'number' && window.innerHeight > 0 ? window.innerHeight : null,
+            devicePixelRatio:
+              typeof window.devicePixelRatio === 'number' &&
+              Number.isFinite(window.devicePixelRatio) &&
+              window.devicePixelRatio > 0
+                ? window.devicePixelRatio
+                : null,
+          }),
+          null,
+          0,
+        ).catch(() => null)
+      : null;
   return {
     data,
     mimeType: 'image/png',
     fullPage,
     width: png ? png.width : null,
     height: png ? png.height : null,
+    viewportWidth: vp && typeof vp.width === 'number' ? vp.width : null,
+    viewportHeight: vp && typeof vp.height === 'number' ? vp.height : null,
+    devicePixelRatio: vp && typeof vp.devicePixelRatio === 'number' ? vp.devicePixelRatio : null,
     contentWidth: plan ? plan.width : null,
     contentHeight: plan ? plan.height : null,
     clipScale: plan ? plan.clip.scale : 1,
@@ -979,8 +1032,9 @@ async function cmdClose(params) {
   let tab = await readTab();
   if (!tab) return alreadyClosed();
 
+  const boundUngrouped = !!(rec && rec.groupId == null && rec.tabId === targetTabId);
   const scopeGroupId = await getScopeGroupId(scope);
-  const target = L.classifyCloseTarget({ tabGroupId: tab.groupId, scopeGroupId });
+  const target = L.classifyCloseTarget({ tabGroupId: tab.groupId, scopeGroupId, boundUngrouped });
   const action = L.decideCloseAction({
     explicitTab: hasExplicitTab,
     hasWorkTab: boundTabId != null,
@@ -994,11 +1048,11 @@ async function cmdClose(params) {
     throw extError('tab_not_in_scope', closeRejectMessage(target, targetTabId, released));
   }
 
-  // 关闭前再取一次，缩小「用户刚好把标签页拖出分组」的竞态窗口。
+  // 关闭前再取一次，缩小「用户刚好把标签页拖出分组或移入他组」的竞态窗口。
   tab = await readTab();
   if (!tab) return alreadyClosed();
-  const confirmTarget = L.classifyCloseTarget({ tabGroupId: tab.groupId, scopeGroupId });
-  if (confirmTarget !== 'in_scope_group') {
+  const confirmTarget = L.classifyCloseTarget({ tabGroupId: tab.groupId, scopeGroupId, boundUngrouped });
+  if (confirmTarget !== 'in_scope_group' && confirmTarget !== 'in_scope_ungrouped') {
     const released = boundTabId === targetTabId;
     if (released) await clearWorkTabRecord(scope, targetTabId);
     throw extError('tab_not_in_scope', closeRejectMessage(confirmTarget, targetTabId, released));

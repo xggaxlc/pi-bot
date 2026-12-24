@@ -8,6 +8,7 @@ import type {
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge/types.js';
 import type { AcpPromptStreamEvent } from '../protocol-options.js';
 import type { AcpTurnActivityControl } from '../turn-watchdog.js';
+import type { AcpUsageStatus } from '../usage-normalize.js';
 
 export interface AcpClientManagerOptions {
   now?: () => number;
@@ -90,4 +91,6 @@ export interface AcpRunPromptResult {
   usage?: { used: number; size: number };
   tokenUsage?: AcpTurnTokenUsage;
   tokenUsageSource?: AcpTokenUsageSource;
+  tokenUsageStatus?: AcpUsageStatus;
+  tokenUsageIssues?: string[];
 }

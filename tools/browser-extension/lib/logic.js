@@ -107,24 +107,25 @@
     return hasScope ? 'takeover_active' : 'reject';
   }
 
-  // 关闭目标分类（纯函数）：只认本对话自己的 pi-bot 分组。
-  // 'user_tab'（不在任何标签组）/ 'no_scope_group'（本对话还没建组）/ 'other_group'（别的对话分组）/ 'in_scope_group'。
+  // 关闭目标分类（纯函数）：只认本对话自己的 pi-bot 分组或本对话无分组降级绑定的工作页。
+  // 'user_tab'（不在任何标签组且非本对话降级工作页）/ 'no_scope_group'（本对话还没建组）/
+  // 'other_group'（别的对话分组）/ 'in_scope_group' / 'in_scope_ungrouped'。
   function classifyCloseTarget(input) {
     const s = input && typeof input === 'object' ? input : {};
     const tabGroupId = typeof s.tabGroupId === 'number' ? s.tabGroupId : -1;
     const scopeGroupId = typeof s.scopeGroupId === 'number' ? s.scopeGroupId : null;
-    if (tabGroupId < 0) return 'user_tab';
+    if (tabGroupId < 0) return s.boundUngrouped === true ? 'in_scope_ungrouped' : 'user_tab';
     if (scopeGroupId == null) return 'no_scope_group';
     return tabGroupId === scopeGroupId ? 'in_scope_group' : 'other_group';
   }
 
   // 关闭动作决策（纯函数）：目标已不存在按幂等成功；没有绑定且没点名 tabId 时无事可做；
-  // 只有分组归属校验通过才真正关闭，其余一律拒绝（不关闭、不动别的分组）。
+  // 只有本对话分组页或本对话无分组降级工作页才真正关闭，其余一律拒绝（不关闭、不动别的分组）。
   function decideCloseAction(input) {
     const s = input && typeof input === 'object' ? input : {};
     if (s.tabExists === false) return 'already_closed';
     if (s.explicitTab !== true && s.hasWorkTab !== true) return 'no_work_tab';
-    return s.target === 'in_scope_group' ? 'close' : 'reject';
+    return s.target === 'in_scope_group' || s.target === 'in_scope_ungrouped' ? 'close' : 'reject';
   }
 
   // 关闭后是否解除 scope→tabId 绑定：关掉的正是该 scope 绑定的工作页才解绑。

@@ -34,16 +34,29 @@ import { CASE_INSENSITIVE_FS } from './path-normalize.js';
  * 引号**不再**是分隔符：`"$HOME"/.pi-bot/secrets/x` 以前会被切成 `$HOME` 与 `/.pi-bot/secrets/x` 两段，
  * 两段都不在凭据目录里，整条命令直接绕过硬规则；现在引号只在 token 内部被去掉。
  */
-const TOKEN_SPLIT = /[\s|;&()<>=]+/;
+/** 与原 `TOKEN_SPLIT`（`[\s|;&()<>=]+`）互补：流式取非分隔符片段，避免超长命令一次性 `split` 分配大数组。 */
+const NON_DELIM_SOURCE = /[^\s|;&()<>=]+/.source;
 
-/** `$NAME` / `${NAME}`。未知变量原样保留（展开成 `''` 会把「拼不出来的路径」变成一条合法相对路径）。 */
-const DOLLAR_VAR = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+/**
+ * `$NAME` / `${NAME}` / `${NAME:?}` / `${NAME:-x}` / `${NAME%/*}` 等参数展开。
+ * 命中变量表即用变量值替代（`${HOME%/*}` 用 HOME 替代只会偏保守，不会放过）；未知变量原样保留。
+ */
+const DOLLAR_VAR = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:[^}]*)?\}|([A-Za-z_][A-Za-z0-9_]*))/g;
 
 /** Windows 的 `%NAME%`。POSIX 上 `%` 只是普通字符，展开不到东西就原样留下。 */
 const PERCENT_VAR = /%([A-Za-z_][A-Za-z0-9_]*)%/g;
 
-/** 单条命令最多扫多少个去重后的 token（防一条巨大的命令行把一次工具调用拖慢）。 */
-const DEFAULT_MAX_TOKENS = 64;
+/** 单条命令常规去重 token 上限（超出后不静默丢弃，转入保守兜底扫描并置 `truncated: true`）。 */
+const DEFAULT_MAX_TOKENS = 512;
+/** 单条命令常规扫描字符预算（超出后转入保守兜底扫描并置 `truncated: true`）。 */
+const DEFAULT_MAX_CHARS = 32_768;
+/** 单条命令常规扫描时间预算（毫秒；超出后转入保守兜底扫描并置 `truncated: true`）。 */
+const DEFAULT_MAX_MS = 25;
+/** 兜底扫描最多额外保留的高危 / 低优先级候选数；高危溢出且含凭据形态时注入规范化凭据哨兵。 */
+const DEFAULT_MAX_FALLBACK_CANDIDATES = 256;
+const DEFAULT_MAX_LOW_PRIORITY_FALLBACK = 64;
+/** 兜底扫描的时间上限（毫秒），防止极端超大输入阻塞事件循环。 */
+const FALLBACK_MAX_MS = 200;
 
 export interface ShellPathCandidateOptions {
   /**
@@ -54,6 +67,16 @@ export interface ShellPathCandidateOptions {
   env?: Record<string, string | undefined>;
   /** 见 {@link DEFAULT_MAX_TOKENS}。 */
   maxTokens?: number;
+  /** 见 {@link DEFAULT_MAX_CHARS}。 */
+  maxChars?: number;
+  /** 见 {@link DEFAULT_MAX_MS}。 */
+  maxMs?: number;
+}
+
+export interface ShellPathScanResult {
+  candidates: string[];
+  /** 是否触发了 token / 字符 / 时间预算截断（触发时已对剩余命令文本做了保守兜底扫描）。 */
+  truncated: boolean;
 }
 
 /** 展开 `$NAME` / `${NAME}` / `%NAME%`；变量表里没有的名字原样保留。 */
@@ -68,26 +91,155 @@ export function expandShellVariables(text: string, env: Record<string, string | 
   });
 }
 
+function normalizeForFallback(text: string): string {
+  return text.replace(/\\+/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+function deriveFallbackNeedles(env: Record<string, string | undefined> | undefined): {
+  rawDataDir: string;
+  normDataDir: string;
+  dataRelHome: string;
+} {
+  const rawDataDir = env?.PI_BOT_DATA?.trim() ?? '';
+  const normDataDirRaw = rawDataDir ? normalizeForFallback(rawDataDir) : '';
+  const normDataDir = normDataDirRaw.length > 1 ? normDataDirRaw : '';
+  const rawHome = env?.HOME?.trim() || env?.USERPROFILE?.trim() || '';
+  const normHome = rawHome ? normalizeForFallback(rawHome) : '';
+  let dataRelHome = '';
+  if (normDataDir && normHome && normDataDir.startsWith(`${normHome}/`)) {
+    const rel = normDataDir.slice(normHome.length + 1);
+    if (rel.length > 1) dataRelHome = rel;
+  }
+  return { rawDataDir, normDataDir, dataRelHome };
+}
+
+function normalizeTokenFast(piece: string, env: Record<string, string | undefined> | undefined): string {
+  // 引号只是引用，不是路径的一部分：`cat "$HOME/x"` 与 `cat $HOME/x` 是同一个文件。
+  const unquoted = piece.includes('"') || piece.includes("'") ? piece.replace(/["']/g, '') : piece;
+  const expanded = unquoted.includes('$') || unquoted.includes('%') ? expandShellVariables(unquoted, env) : unquoted;
+  return expanded.trim();
+}
+
+function collectSuspiciousTailCandidates(
+  command: string,
+  tailStart: number,
+  env: Record<string, string | undefined> | undefined,
+  candidates: Set<string>,
+): void {
+  const { rawDataDir, normDataDir, dataRelHome } = deriveFallbackNeedles(env);
+  const sentinel = rawDataDir ? `${rawDataDir.replace(/[\\/]+$/, '')}/secrets` : 'secrets';
+  const priority = new Set<string>();
+  const lowPriority = new Set<string>();
+  const tokenRe = new RegExp(NON_DELIM_SOURCE, 'g');
+  tokenRe.lastIndex = tailStart;
+  const deadline = Date.now() + FALLBACK_MAX_MS;
+  let inspected = 0;
+  let priorityOverflow = false;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(command)) !== null) {
+    inspected += 1;
+    if (inspected % 128 === 0 && Date.now() >= deadline) {
+      const restNorm = command.slice(match.index).replace(/["']/g, '').replace(/\\+/g, '/').toLowerCase();
+      if (
+        restNorm.includes('secrets') ||
+        restNorm.includes('auth.password') ||
+        (normDataDir !== '' && restNorm.includes(normDataDir)) ||
+        (dataRelHome !== '' && restNorm.includes(dataRelHome))
+      ) {
+        priority.add(sentinel);
+      }
+      break;
+    }
+    const token = normalizeTokenFast(match[0], env);
+    if (token === '' || candidates.has(token) || priority.has(token) || lowPriority.has(token)) continue;
+    const unescaped =
+      process.platform !== 'win32' && token.includes('\\') ? token.replace(/\\(.)/gs, '$1') : token;
+    const norm = unescaped.replace(/\\+/g, '/').toLowerCase();
+    const isHigh =
+      norm.includes('secrets') ||
+      norm.includes('auth.password') ||
+      (normDataDir !== '' && norm.includes(normDataDir)) ||
+      (dataRelHome !== '' && norm.includes(dataRelHome));
+    if (isHigh) {
+      if (priority.size < DEFAULT_MAX_FALLBACK_CANDIDATES) {
+        priority.add(token);
+      } else {
+        priorityOverflow = true;
+      }
+      continue;
+    }
+    if (lowPriority.size >= DEFAULT_MAX_LOW_PRIORITY_FALLBACK) continue;
+    const isGlobLike =
+      hasGlobMeta(unescaped) &&
+      (/[\\/~$%]/.test(unescaped) ||
+        matchGlobComponent(unescaped, 'secrets') ||
+        matchGlobComponent(unescaped, 'auth.password'));
+    const isBracePath =
+      unescaped.includes('{') && unescaped.includes(',') && /[\\/~$%]/.test(unescaped);
+    if (isGlobLike || isBracePath) {
+      lowPriority.add(token);
+    }
+  }
+
+  for (const item of priority) candidates.add(item);
+  if (priorityOverflow) candidates.add(sentinel);
+  for (const item of lowPriority) candidates.add(item);
+}
+
 /**
- * 命令行 → 去重后的路径候选。顺序保持出现顺序，便于报错时点到「是哪个 token 撞上了凭据目录」。
+ * 命令行 → 去重后的路径候选与截断标志。
  *
- * 不过滤「不像路径」的 token：过滤规则越聪明，漏掉的形态越多。把每个 token 都交给归属判定，
- * 既简单又保守 —— 代价只是多几次 `path.resolve`（每个 token 一次，最多 {@link DEFAULT_MAX_TOKENS} 次）。
+ * 超出 token / 字符 / 时间预算时不会静默丢弃尾部：置 `truncated: true`，并对剩余命令文本做一次
+ * 线性 O(1) 内存的保守兜底扫描，把匹配 secrets / auth.password / 数据目录 / 路径 glob·花括号形态的
+ * token（以及高危溢出时的规范化凭据哨兵）一并并入 `candidates`。
  */
-export function extractShellPathCandidates(command: string, options: ShellPathCandidateOptions = {}): string[] {
-  const max = options.maxTokens ?? DEFAULT_MAX_TOKENS;
+export function scanShellPathCandidates(command: string, options: ShellPathCandidateOptions = {}): ShellPathScanResult {
+  const maxTokens = Math.max(0, options.maxTokens ?? DEFAULT_MAX_TOKENS);
+  const maxChars = Math.max(0, options.maxChars ?? DEFAULT_MAX_CHARS);
+  const maxMs = Math.max(0, options.maxMs ?? DEFAULT_MAX_MS);
   const candidates = new Set<string>();
-  for (const piece of command.split(TOKEN_SPLIT)) {
-    if (piece === '') continue;
-    // 引号只是引用，不是路径的一部分：`cat "$HOME/x"` 与 `cat $HOME/x` 是同一个文件。
-    const unquoted = piece.replace(/["']/g, '');
-    const token = expandShellVariables(unquoted, options.env).trim();
+  const tokenRe = new RegExp(NON_DELIM_SOURCE, 'g');
+  const deadline = Date.now() + maxMs;
+  let scannedChars = 0;
+  let tokenCount = 0;
+  let truncated = false;
+  let tailStart = command.length;
+  let match: RegExpExecArray | null;
+
+  while ((match = tokenRe.exec(command)) !== null) {
+    const piece = match[0];
+    scannedChars += piece.length;
+    tokenCount += 1;
+    if (
+      candidates.size >= maxTokens ||
+      scannedChars > maxChars ||
+      (tokenCount % 32 === 0 && Date.now() >= deadline)
+    ) {
+      truncated = true;
+      tailStart = match.index;
+      break;
+    }
+    const token = normalizeTokenFast(piece, options.env);
     // 空 token（`$UNDEFINED` 展开成空串之后可能是它）没法判归属，也不该被当成 cwd。
     if (token === '') continue;
     candidates.add(token);
-    if (candidates.size >= max) break;
   }
-  return [...candidates];
+
+  if (truncated) {
+    collectSuspiciousTailCandidates(command, tailStart, options.env, candidates);
+  }
+  return { candidates: [...candidates], truncated };
+}
+
+/**
+ * 命令行 → 去重后的路径候选（兼容既有调用方；截断兜底见 {@link scanShellPathCandidates}）。
+ *
+ * 不过滤「不像路径」的 token：过滤规则越聪明，漏掉的形态越多。把每个 token 都交给归属判定，
+ * 既简单又保守 —— 超出预算后会对剩余部分做保守兜底扫描，避免前缀填充绕过硬拒。
+ */
+export function extractShellPathCandidates(command: string, options: ShellPathCandidateOptions = {}): string[] {
+  return scanShellPathCandidates(command, options).candidates;
 }
 
 /** 一个 token 里有没有 shell 的分量通配符（`*` / `?` / `[`）。 */

@@ -31,7 +31,7 @@ const { platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { runMemoryTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/memory.js');
 const { renderMemoryHistory } = await import('../src/memory/events-render.js');
-const { undoRefusal } = await import('../src/memory/undo-guard.js');
+const { staleUndoRefusal, undoRefusal } = await import('../src/memory/undo-guard.js');
 type MemoryOp = import('../src/contracts/memory.js').MemoryOp;
 type MemoryEvent = import('../src/contracts/memory.js').MemoryEvent;
 
@@ -302,4 +302,81 @@ test('renderMemoryHistory / undoRefusal 是纯函数：空账本、search 行、
   assert.match(undoRefusal(original, [undoRow, original])!, /已经撤销过了/);
   // 「更早的」undo 不算（id 更小）
   assert.equal(undoRefusal({ ...original, id: 10 }, [undoRow, original]), undefined);
+
+  // 同内容的不同主题文件：先撤 b.md 不得误拦 a.md（含 topic-delete）
+  const topicA: MemoryEvent = { id: 21, ts: 21, op: 'topic:a.md', before: '', after: 'X', ...base };
+  const topicB: MemoryEvent = { id: 22, ts: 22, op: 'topic:b.md', before: '', after: 'X', ...base };
+  const undoB: MemoryEvent = { id: 23, ts: 23, op: 'undo', before: 'X', after: '', ...base };
+  assert.equal(undoRefusal(topicA, [undoB, topicB, topicA]), undefined, '撤销 b.md 不应误拦同内容的 a.md');
+  assert.match(undoRefusal(topicB, [undoB, topicB, topicA])!, /已经撤销过了/);
+
+  const delA: MemoryEvent = { id: 24, ts: 24, op: 'topic-delete:a.md', before: 'X', after: '', ...base };
+  const delB: MemoryEvent = { id: 25, ts: 25, op: 'topic-delete:b.md', before: 'X', after: '', ...base };
+  const undoDelB: MemoryEvent = { id: 26, ts: 26, op: 'undo', before: '', after: 'X', ...base };
+  assert.equal(
+    undoRefusal(delA, [undoDelB, delB, delA, undoB, topicB, topicA]),
+    undefined,
+    '撤销删除 b.md 不应误拦同内容的删除 a.md',
+  );
+  assert.match(undoRefusal(delB, [undoDelB, delB, delA, undoB, topicB, topicA])!, /已经撤销过了/);
+
+  // staleUndoRefusal：add X -> remove X -> add X 后正文虽等于 E1.after，仍必须拦截 E1（避免审计链错位）
+  const e1: MemoryEvent = { id: 31, ts: 31, op: 'add', before: '', after: 'X', ...base };
+  const e2: MemoryEvent = { id: 32, ts: 32, op: 'remove', before: 'X', after: '', ...base };
+  const e3: MemoryEvent = { id: 33, ts: 33, op: 'add', before: '', after: 'X', ...base };
+  const e4: MemoryEvent = { id: 34, ts: 34, op: 'undo', before: 'X', after: '', ...base };
+  const e5: MemoryEvent = { id: 35, ts: 35, op: 'undo', before: '', after: 'X', ...base };
+  assert.match(staleUndoRefusal(e1, 'X', [e3, e2, e1])!, /之后记忆又改过/, '存在更晚生效写入 E3 时必须拦住 E1');
+  assert.equal(staleUndoRefusal(e3, 'X', [e3, e2, e1]), undefined, '最新生效写入 E3 允许撤销');
+  assert.equal(staleUndoRefusal(e2, '', [e4, e3, e2, e1]), undefined, '撤掉 E3 后 E2 成为最新生效写入');
+  assert.equal(staleUndoRefusal(e1, 'X', [e5, e4, e3, e2, e1]), undefined, '依次撤掉 E3/E2 后 E1 才可撤');
+});
+
+test('undo 集成：同内容主题文件互不误拦，且 add X -> remove X -> add X 禁止直撤 E1', () => {
+  const guardBot = platform.store.createBot({ name: 'LedgerGuardBot' });
+  const actor = { botId: guardBot.id, conversationId: null, source: 'tool' as const };
+  const body = '# 同文主题\n内容完全一致\n';
+
+  assert.ok(platform.memory.writeTopic('bot', 'same-a', body, guardBot, actor).ok);
+  assert.ok(platform.memory.writeTopic('bot', 'same-b', body, guardBot, actor).ok);
+  const eventsAfterWrite = platform.memory.history('bot', guardBot, 10);
+  const writeA = eventsAfterWrite.find((row) => row.op === 'topic:same-a.md')!;
+  const writeB = eventsAfterWrite.find((row) => row.op === 'topic:same-b.md')!;
+  assert.ok(platform.memory.undo(writeB.id, actor, { scope: 'bot', owner: guardBot.id }).ok);
+  const repeatB = platform.memory.undo(writeB.id, actor, { scope: 'bot', owner: guardBot.id });
+  assert.equal(repeatB.ok, false);
+  assert.match(repeatB.message, /已经撤销过了/);
+  const undoA = platform.memory.undo(writeA.id, actor, { scope: 'bot', owner: guardBot.id });
+  assert.equal(undoA.ok, true, undoA.message);
+
+  // topic-delete 同理
+  assert.ok(platform.memory.writeTopic('bot', 'del-a', body, guardBot, actor).ok);
+  assert.ok(platform.memory.writeTopic('bot', 'del-b', body, guardBot, actor).ok);
+  assert.ok(platform.memory.deleteTopic('bot', 'del-a', guardBot, actor).ok);
+  assert.ok(platform.memory.deleteTopic('bot', 'del-b', guardBot, actor).ok);
+  const eventsAfterDel = platform.memory.history('bot', guardBot, 20);
+  const delA = eventsAfterDel.find((row) => row.op === 'topic-delete:del-a.md')!;
+  const delB = eventsAfterDel.find((row) => row.op === 'topic-delete:del-b.md')!;
+  assert.ok(platform.memory.undo(delB.id, actor, { scope: 'bot', owner: guardBot.id }).ok);
+  const undoDelA = platform.memory.undo(delA.id, actor, { scope: 'bot', owner: guardBot.id });
+  assert.equal(undoDelA.ok, true, undoDelA.message);
+  assert.deepEqual(platform.memory.listTopicFiles('bot', guardBot).sort(), ['del-a.md', 'del-b.md']);
+
+  // add X -> remove X -> add X：直撤最早 E1 必须拒，按 E3 -> E2 -> E1 倒撤全部成功
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '往返条目 X' }, guardBot, actor).ok);
+  assert.ok(platform.memory.apply('bot', { action: 'remove', oldText: '往返条目 X' }, guardBot, actor).ok);
+  assert.ok(platform.memory.apply('bot', { action: 'add', content: '往返条目 X' }, guardBot, actor).ok);
+  const l1Events = platform.memory.history('bot', guardBot, 20).filter((row) => ['add', 'remove'].includes(row.op));
+  const [e3, e2, e1] = l1Events;
+  assert.ok(e1 && e2 && e3);
+  assert.equal(e1.after, e3.after, '前提：E1 与 E3 落盘后的正文完全一致');
+  const refusedE1 = platform.memory.undo(e1.id, actor, { scope: 'bot', owner: guardBot.id });
+  assert.equal(refusedE1.ok, false);
+  assert.match(refusedE1.message, /之后记忆又改过/);
+  assert.match(platform.memory.read('bot', guardBot).text, /往返条目 X/);
+
+  assert.equal(platform.memory.undo(e3.id, actor, { scope: 'bot', owner: guardBot.id }).ok, true);
+  assert.equal(platform.memory.undo(e2.id, actor, { scope: 'bot', owner: guardBot.id }).ok, true);
+  assert.equal(platform.memory.undo(e1.id, actor, { scope: 'bot', owner: guardBot.id }).ok, true);
+  assert.doesNotMatch(platform.memory.read('bot', guardBot).text, /往返条目 X/);
 });

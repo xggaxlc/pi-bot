@@ -29,11 +29,13 @@ export interface AcpTurnUsageReport {
   /** Source of `tokenUsage`: `prompt_response` (session-cumulative) vs `usage_update` (per-turn aggregated). */
   tokenUsageSource?: AcpTokenUsageSource;
   /**
-   * 这一轮用量的完整度（`usage-normalize.ts` 的三态）。由 `turns.ts` 按 `tokenUsage` 判定后带出；
-   * 缺省时落账口自己再判一次，所以旧调用点不传也不破。
+   * 这一轮用量的完整度（`usage-normalize.ts` 的三态）。由 `turns.ts` 优先沿用上游 `result.tokenUsageStatus`
+   * （缺失时按 `tokenUsage` + `tokenUsageIssues` 回退）；缺省时落账口自己再判一次。
    * `unavailable` / `partial` 会被 `usage-post.ts` 告警一次（按 agent + conversation 去重），不再静默。
    */
   tokenUsageStatus?: AcpUsageStatus;
+  /** 上游提取/归一化留下的修复记录（`clamp:` / `raised:` / `unfolded:` 前缀），透传给落账口合并判定。 */
+  tokenUsageIssues?: string[];
   stopReason?: string;
 }
 import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from '../../../db/acp-pending-wakes.js';

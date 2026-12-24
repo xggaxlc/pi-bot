@@ -373,6 +373,55 @@ test('pickFilesViaSystemOrInput: invokes showOpenFilePicker synchronously, handl
     assert.deepEqual(zeroRes, { result: 'empty', failedCount: 0 });
     assert.equal(fallbackCalled, false);
     assert.equal(nullDelivered, false);
+
+    // Synchronous throw from handle.getFile() is captured by Promise.allSettled instead of escaping
+    const okSyncFile = new File(['ok'], 'ok.txt', { type: 'text/plain' });
+    const deliveredSync: File[] = [];
+    const syncAllFail = await pickFilesViaSystemOrInput({
+      host: {
+        isSecureContext: true,
+        showOpenFilePicker: async () => [
+          {
+            getFile: () => {
+              throw new Error('sync throw 1');
+            },
+          },
+          {
+            getFile: () => {
+              throw new Error('sync throw 2');
+            },
+          },
+        ],
+      },
+      fallbackClick: () => {
+        fallbackCalled = true;
+      },
+      onFiles: (files) => deliveredSync.push(...files),
+    });
+    assert.deepEqual(syncAllFail, { result: 'empty', failedCount: 2 });
+    assert.deepEqual(deliveredSync, []);
+    assert.equal(fallbackCalled, false);
+
+    const syncPartial = await pickFilesViaSystemOrInput({
+      host: {
+        isSecureContext: true,
+        showOpenFilePicker: async () => [
+          { getFile: async () => okSyncFile },
+          {
+            getFile: () => {
+              throw new Error('sync throw partial');
+            },
+          },
+        ],
+      },
+      fallbackClick: () => {
+        fallbackCalled = true;
+      },
+      onFiles: (files) => deliveredSync.push(...files),
+    });
+    assert.deepEqual(syncPartial, { result: 'picker', failedCount: 1 });
+    assert.deepEqual(deliveredSync, [okSyncFile]);
+    assert.equal(fallbackCalled, false);
   }
   } finally {
     __resetSystemPickerStateForTests();
@@ -580,6 +629,85 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
         assert.equal(pickErrors.length, 1, 'Partial failure must invoke onPickError once');
         assert.ok(pickErrors[0].includes('1'), `Expected failed count 1 in message, got: ${pickErrors[0]}`);
         assert.ok(pickErrors[0].includes('无法读取'), `Expected unreadable message, got: ${pickErrors[0]}`);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // Mobile mode with showOpenFilePicker: sync getFile() throw notifies onPickError without unhandled rejection
+    {
+      const pickErrors: string[] = [];
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () =>
+        Promise.resolve([
+          {
+            getFile: () => {
+              throw new Error('sync boom');
+            },
+          },
+        ]);
+
+      const { tree } = await mountMenu({
+        forceMobileMenu: true,
+        onPickError: (msg) => pickErrors.push(msg),
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.equal(pickErrors.length, 1);
+        assert.ok(pickErrors[0].includes('无法读取'), `Expected unreadable message, got: ${pickErrors[0]}`);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // Mobile mode with showOpenFilePicker: pickingRef blocks duplicate clicks while pending, and .catch handles delivery errors
+    {
+      const pickErrors: string[] = [];
+      let resolvePicker!: (handles: Array<{ getFile: () => Promise<File> }>) => void;
+      let pickerCalls = 0;
+      let shouldThrowOnFiles = true;
+      const sampleFile = new File(['hello'], 'hello.txt', { type: 'text/plain' });
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () => {
+        pickerCalls += 1;
+        return new Promise((resolve) => {
+          resolvePicker = resolve;
+        });
+      };
+
+      const { tree } = await mountMenu({
+        forceMobileMenu: true,
+        onFiles: () => {
+          if (shouldThrowOnFiles) throw new Error('deliver boom');
+        },
+        onPickError: (msg) => pickErrors.push(msg),
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        const fileItem = tree.root.findByProps({ 'data-composer-attach-item': 'file' });
+        await act(async () => {
+          fileItem.props.onClick();
+          fileItem.props.onClick();
+        });
+        assert.equal(pickerCalls, 1, 'pickingRef must suppress concurrent duplicate clicks');
+
+        await act(async () => {
+          resolvePicker([{ getFile: async () => sampleFile }]);
+          await Promise.resolve();
+        });
+        assert.equal(pickErrors.length, 1, '.catch must report delivery failure via onPickError');
+        assert.ok(pickErrors[0].includes('无法读取'), `Expected unreadable message, got: ${pickErrors[0]}`);
+
+        // After settling, pickingRef must reset so a subsequent pick succeeds.
+        shouldThrowOnFiles = false;
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => {
+          tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick();
+          resolvePicker([{ getFile: async () => sampleFile }]);
+          await Promise.resolve();
+        });
+        assert.equal(pickerCalls, 2, 'pickingRef must reset after settlement');
       } finally {
         await act(async () => tree.unmount());
       }

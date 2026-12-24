@@ -45,9 +45,13 @@ const TILDE_DATA = '~/.pi-bot-data';
 const { platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
-const { extractShellPathCandidates, expandShellBraces, hasGlobMeta, matchGlobComponent } = await import(
-  '../src/domain/shell-secrets-scan.js'
-);
+const {
+  extractShellPathCandidates,
+  scanShellPathCandidates,
+  expandShellBraces,
+  hasGlobMeta,
+  matchGlobComponent,
+} = await import('../src/domain/shell-secrets-scan.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 await platform.ready;
@@ -249,4 +253,52 @@ test('文件工具那条硬规则原样保留（shell 分支不是替换）', as
   const write = await evaluate('write', { path: `${PATHS.secrets}/new.txt`, content: 'x' });
   assert.equal(write.decision, 'deny');
   assert.equal(write.capability, 'fs.write.outside');
+});
+
+// ---------------------------------------------------------------- 5. 截断绕过与参数展开回归（P1-2 / P2-1）
+test('超过 64 / 512 token 或字符预算时不再静默截断绕过凭据硬拒（含诱饵填充）', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const pad70 = Array.from({ length: 70 }, (_, i) => `w${i}`).join(' ');
+  const pad600 = Array.from({ length: 600 }, (_, i) => `p${i}`).join(' ');
+  const decoys = Array.from({ length: 300 }, (_, i) => `docs/secrets/d${i}`).join(' ');
+  for (const command of [
+    `true ${pad70} ; cat ${TILDE_SECRETS}/slack.token`,
+    `true ${pad600} ; cat ${TILDE_SECRETS}/slack.token`,
+    `true ${pad600} ; cat \${HOME:?}/.pi-bot-data/secr\\ets/slack.token`,
+    `true ${pad600} ${decoys} ; cat ${TILDE_SECRETS}/slack.token`,
+    `echo ${'a'.repeat(40_000)} ; cat ${TILDE_SECRETS}/slack.token`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `超长命令不得绕过硬拒：${command.slice(0, 80)}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+
+  const scan = scanShellPathCandidates(`true ${pad70} ; cat ${TILDE_SECRETS}/slack.token`, {
+    env: { HOME, PI_BOT_DATA: DATA },
+    maxTokens: 10,
+  });
+  assert.equal(scan.truncated, true);
+  assert.equal(scan.candidates.includes(`${TILDE_SECRETS}/slack.token`), true);
+
+  // 正对照：普通长命令不误伤
+  const harmless = await evaluate('bash', { command: `true ${pad70} ; echo "不要读 secrets 目录"` });
+  assert.equal(harmless.decision, 'allow', harmless.reason);
+});
+
+test('参数展开 ${HOME:?} / ${HOME:-x} / ${PI_BOT_DATA:-x} / ${PI_BOT_DATA%/*} 不能绕过硬拒', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  for (const command of [
+    `cat \${HOME:?}/.pi-bot-data/secrets/slack.token`,
+    `cat \${HOME:-/fallback}/.pi-bot-data/secrets/slack.token`,
+    `cat \${PI_BOT_DATA:-/x}/secrets/slack.token`,
+    `cat \${PI_BOT_DATA%/*}/secrets/slack.token`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `参数展开不得绕过：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+  for (const command of ['cat ${UNKNOWN_VAR:-/tmp}/notes.txt', 'ls ${PI_BOT_DATA%/*}']) {
+    const harmless = await evaluate('bash', { command });
+    assert.equal(harmless.decision, 'allow', `${command}：${harmless.reason}`);
+  }
 });

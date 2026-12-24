@@ -18,6 +18,31 @@ const MAX_STDERR_BYTES = 4096;
 const MAX_USAGE_STDOUT_BYTES = 256 * 1024;
 
 /**
+ * Kill the entire POSIX process group (child spawned with `detached: true`) so wrapper
+ * subprocesses (`agy`/`npx`, etc.) do not linger after quota command timeout.
+ * Falls back to direct `child.kill` on win32 or if the group already exited.
+ */
+function killUsageChildGroup(
+  child: { pid?: number; kill(signal?: NodeJS.Signals | number): boolean },
+  signal: NodeJS.Signals,
+): void {
+  const pid = child.pid;
+  if (pid && process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Group already gone or child is not a process group leader; fall back below.
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // ignore
+  }
+}
+
+/**
  * ACP 子进程的工作目录：配了就必须存在且是目录，绝不静默回落 `process.cwd()`（那会把服务自己的仓库交给外部 CLI）；
  * 完全没配才用中立 scratch 目录（`session/new` 要一个，探测 agent 也不能没目录）。
  */
@@ -66,6 +91,7 @@ export async function runUsageCliCommand(
         stdio: ['ignore', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,
+        detached: process.platform !== 'win32',
       });
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
@@ -84,10 +110,10 @@ export async function runUsageCliCommand(
 
     const killChild = () => {
       if (child.exitCode !== null || child.signalCode !== null) return;
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      killUsageChildGroup(child, 'SIGTERM');
       const forceTimer = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
-          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          killUsageChildGroup(child, 'SIGKILL');
         }
       }, 800);
       forceTimer.unref?.();

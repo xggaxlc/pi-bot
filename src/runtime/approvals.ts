@@ -706,6 +706,8 @@ export function createApprovals(deps: ApprovalsDeps) {
         const url = typeof args.url === 'string' ? args.url : '';
         const fileBase = typeof args.filePath === 'string' ? args.filePath.split(/[\\/]/).pop() || '' : '';
         const tabId = typeof args.tabId === 'number' ? String(args.tabId) : '';
+        const hasCoords =
+          typeof args.x === 'number' && Number.isFinite(args.x) && typeof args.y === 'number' && Number.isFinite(args.y);
         const detail =
           tool === 'browser_act'
             ? summarizeBrowserActSteps(args.steps)
@@ -719,7 +721,9 @@ export function createApprovals(deps: ApprovalsDeps) {
                     : '本对话工作标签页'
                   : uid
                     ? `元素 ${uid}`
-                    : '';
+                    : tool === 'browser_click' && hasCoords
+                      ? `坐标 (${args.x}, ${args.y})`
+                      : '';
         return {
           capability: 'extension.tool.write',
           reason: `浏览器写操作：${tool}${detail ? `（${detail}）` : ''}`,

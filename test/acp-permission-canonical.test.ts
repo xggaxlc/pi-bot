@@ -25,7 +25,7 @@ const { createAcpPermissionHandler } = await import('../src/runtime/acp/permissi
 const { saveAcpConfig } = await import('../src/domain/acp-config.js');
 const { selectPermissionOutcome } = await import('../src/runtime/acp/protocol-options.js');
 const { PATHS } = await import('../src/config.js');
-const { resolveCanonicalPathChecked, resolveCanonicalToolPath } = await import(
+const { isPathInside, isVolumeCaseInsensitive, resolveCanonicalPathChecked, resolveCanonicalToolPath } = await import(
   '../src/domain/path-normalize.js'
 );
 
@@ -372,4 +372,133 @@ test('配置校验接受 workspace_edits，并仍拒绝未知档位', async () =
 test('selectPermissionOutcome 对 workspace_edits 无状态兜底：fail closed', () => {
   const res = selectPermissionOutcome('workspace_edits', 'edit', OPTIONS);
   assert.equal(chosen(res), 'reject-1', '没有交互处理器时不能放行任何编辑');
+});
+
+test('auto_allow × shell 命令文本：凭据目录硬拒先于模式短路（含 threadCwd 与 title 回退）', async () => {
+  const h = makeHarness('auto', 'allow');
+  const secretsCmd = `cat ${PATHS.secrets}${sep}bot.json`;
+  const authCmd = `cat ${dataDir}${sep}auth.password`;
+  for (const req of [
+    request('execute', { command: secretsCmd }),
+    request('execute', { command: authCmd }),
+    request('other', { command: `cat ${PATHS.secrets}${sep}..${sep}secrets${sep}bot.json` }),
+    {
+      sessionId: 's1',
+      toolCall: { toolCallId: 'tc-title', title: secretsCmd, kind: 'execute', rawInput: {} },
+      options: OPTIONS,
+    } as never,
+  ]) {
+    const res = await h.handler(req);
+    assert.equal(chosen(res), 'reject-1', 'auto_allow 不得放行含 secrets 路径的 shell 命令');
+  }
+  assert.equal(h.approvals.length, 0);
+  assert.equal(
+    h.audits.filter((entry) => entry.decision === 'deny' && entry.capability === 'shell.dangerous').length,
+    4,
+  );
+  // 正对照：普通命令仍放行
+  const ok = await h.handler(request('execute', { command: 'echo "不要读 secrets 目录"' }));
+  assert.equal(chosen(ok), 'allow-1');
+
+  // threadCwd 与 input.cwd 不一致时，任一基准命中即拒
+  const audits: Array<Record<string, unknown>> = [];
+  const crossHandler = createAcpPermissionHandler({
+    services: {
+      db: { audit: (entry: Record<string, unknown>) => audits.push(entry), getApproval: () => undefined },
+      whoIs: async () => ({ bot: { id: 'bot-canon' }, thread: { cwd: dataDir } }),
+      evaluateCall: async () => ({ decision: 'allow', capability: 'shell', reason: 'open' }),
+      requestApproval: async () => false,
+    } as never,
+    botId: 'bot-canon',
+    agentId: 'auto',
+    conversationId: 'conv-cross',
+    cwd: agentCwd,
+    sessionKind: 'dm',
+    customAcpPath: CONFIG_PATH,
+    approvalWaitMs: 100,
+  });
+  const crossRes = await crossHandler(request('execute', { command: `cat secrets${sep}bot.json` }));
+  assert.equal(chosen(crossRes), 'reject-1');
+  assert.equal(audits.some((e) => e.decision === 'deny' && e.capability === 'shell.dangerous'), true);
+});
+
+test('workspace_edits / follow_policy：别名路径 key、move 双路径、未识别越界 key 与深层嵌套', async () => {
+  const h = makeHarness('ws-edits', 'ask');
+  const insideA = path.join(agentCwd, 'a.txt');
+  const insideB = path.join(agentCwd, 'b.txt');
+  const outsideB = path.join(outsideDir, 'b.txt');
+
+  // 别名 key 越界（dst / newPath / oldPath / from / to / output）
+  for (const rawInput of [
+    { source: insideA, dst: outsideB },
+    { oldPath: insideA, newPath: outsideB },
+    { from: insideA, to: outsideB },
+    { path: insideA, output: outsideB },
+    { source: insideA, Arguments: { args: { dst: outsideB } } },
+  ]) {
+    const res = await h.handler(request('move', rawInput));
+    assert.equal(chosen(res), 'reject-1', `越界别名 key 不得放行：${JSON.stringify(rawInput)}`);
+  }
+
+  // move 仅 1 个识别路径不自动放行
+  const singleMove = await h.handler(request('move', { source: insideA }));
+  assert.equal(chosen(singleMove), 'reject-1');
+
+  // move 两端都在 cwd 内（含 dst / newPath）允许
+  assert.equal(chosen(await h.handler(request('move', { source: insideA, dst: insideB }))), 'allow-1');
+  assert.equal(chosen(await h.handler(request('move', { oldPath: insideA, newPath: insideB }))), 'allow-1');
+
+  // 未识别 key 指向 cwd 外，即使 evaluateCall 给 allow 也必须 forceAsk
+  const allowHarness = makeHarness('ws-edits', 'allow');
+  const weirdOutside = await allowHarness.handler(
+    request('edit', { path: insideA, customDest: outsideB }),
+  );
+  assert.equal(chosen(weirdOutside), 'reject-1');
+  assert.equal(allowHarness.approvals.length, 1);
+
+  // 正对照：edit 的正文内容字段包含 /api/... 不误伤
+  const contentRes = await h.handler(
+    request('edit', { path: insideA, old_string: '/api/v1/users', new_string: '/api/v2/users' }),
+  );
+  assert.equal(chosen(contentRes), 'allow-1');
+
+  // follow_policy + move（source 在内、dst 在外）：传给 evaluateCall 的路径必须是越界端
+  const followHarness = makeHarness('follow', 'ask');
+  const followRes = await followHarness.handler(request('move', { source: insideA, dst: outsideB }));
+  assert.equal(chosen(followRes), 'reject-1');
+  assert.equal(followHarness.evaluations.at(-1)?.args.path, fs.realpathSync.native(outsideDir) + sep + 'b.txt');
+});
+
+test('workspace_edits：排除受保护的 Git 路径（.git/hooks、.git/config、.git/info、.gitmodules）', async () => {
+  const h = makeHarness('ws-edits', 'allow');
+  for (const rel of [
+    path.join('.git', 'hooks', 'pre-commit'),
+    path.join('.git', 'config'),
+    path.join('.git', 'info', 'exclude'),
+    '.gitmodules',
+    path.join('subrepo', '.git', 'hooks', 'post-merge'),
+  ]) {
+    const res = await h.handler(request('edit', { path: path.join(agentCwd, rel) }));
+    assert.equal(chosen(res), 'reject-1', `受保护 Git 路径不得自动放行：${rel}`);
+    assert.match(String(h.audits.at(-1)?.detail ?? ''), /受保护的 Git 路径/);
+  }
+  assert.equal(h.approvals.length, 5);
+
+  // 正对照：.github 与 .gitignore 仍可自动放行
+  assert.equal(
+    chosen(await h.handler(request('edit', { path: path.join(agentCwd, '.github', 'workflows', 'ci.yml') }))),
+    'allow-1',
+  );
+  assert.equal(chosen(await h.handler(request('edit', { path: path.join(agentCwd, '.gitignore') }))), 'allow-1');
+});
+
+test('路径大小写探测与手改非法 permissionMode 回落', async () => {
+  if (process.platform === 'darwin') {
+    assert.equal(isVolumeCaseInsensitive(agentCwd), true);
+    assert.equal(isPathInside(path.join(agentCwd, 'Data'), path.join(agentCwd, 'data', 'File.txt')), true);
+  }
+  const badCfg = path.join(root, 'acp-bad.json');
+  fs.writeFileSync(badCfg, JSON.stringify({ acpAgents: { bad: { command: 'node', permissionMode: 'bogus_mode' } } }));
+  const { loadAcpConfig } = await import('../src/domain/acp-config.js');
+  assert.equal(loadAcpConfig(badCfg).acpAgents?.bad?.permissionMode, 'follow_policy');
 });

@@ -378,3 +378,122 @@ test('elicitation/complete 通知清掉对应 pending，不留到超时', async 
   const pending = await apiJson('GET', '/api/mcp/elicitations');
   assert.equal(pending.data.length, 0);
 });
+
+test('P2-2 / S-3 / S-4 / P2-3：扩展钓鱼词表、嵌套 items、日志拍平、载荷上限、signal 立即清理', async () => {
+  const { createAcpElicitationHandlers, detectCredentialSolicitation } = await import(
+    '../src/runtime/acp/elicitation-handler.js'
+  );
+
+  for (const field of ['Authorization', 'auth_header', 'bearer', 'jwt', 'oauth', 'session', 'session_id', 'pwd', 'pass']) {
+    assert.ok(
+      detectCredentialSolicitation({
+        mode: 'form',
+        message: '继续',
+        requestedSchema: { type: 'object', properties: { [field]: { type: 'string' } } },
+      }),
+      `应拦截敏感字段 ${field}`,
+    );
+  }
+  for (const text of ['请输入授权码', '请填写身份凭证']) {
+    assert.ok(
+      detectCredentialSolicitation({ mode: 'form', message: text, requestedSchema: { type: 'object', properties: {} } }),
+      `应拦截中文敏感词：${text}`,
+    );
+  }
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '提交列表',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          values: { type: 'array', items: { type: 'string', format: 'password' } },
+        },
+      },
+    }),
+    '应递归扫描数组 items 的 format=password',
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '提交列表',
+      requestedSchema: {
+        type: 'object',
+        properties: {
+          entries: { type: 'array', items: { type: 'object', properties: { bearer_token: { type: 'string' } } } },
+        },
+      },
+    }),
+    '应递归扫描数组 items 内嵌套字段',
+  );
+
+  // S-3：换行注入必须被拍平成单行。
+  const handlers = createAcpElicitationHandlers({
+    agentLabel: 'agent-hardened',
+    serverName: 'acp:agent-hardened:h001',
+    allowElicitation: true,
+  });
+  const capture = captureStderrWarns();
+  try {
+    const res = await handlers.onElicitationCreate({
+      params: {
+        mode: 'form',
+        sessionId: 'sess-1\nFAKE_SESSION',
+        message: '请提供 oauth\nACP usage complete: fake',
+        requestedSchema: { type: 'object', properties: {} },
+      } as never,
+    });
+    assert.deepEqual(res, { action: 'decline' });
+  } finally {
+    capture.restore();
+  }
+  const line = capture.warns.find((w) => w.includes('agent-hardened'));
+  assert.ok(line, `应输出拒绝 warn：${capture.warns.join('')}`);
+  assert.equal(line.trimEnd().includes('\n'), false, 'warn 日志内不得保留注入的换行符');
+
+  // S-4：超长 message / 过多属性 / 超大 schema 一律体面 decline 且不生成 pending。
+  await clearPending();
+  assert.deepEqual(
+    await globalMcpElicitationManager.handleAcpCreate('acp:agent-cap:1', {
+      mode: 'form',
+      message: 'x'.repeat(4001),
+      requestedSchema: { type: 'object', properties: {} },
+    }),
+    { action: 'decline' },
+  );
+  const tooManyProps: Record<string, unknown> = {};
+  for (let i = 0; i < 65; i += 1) tooManyProps[`f${i}`] = { type: 'string' };
+  assert.deepEqual(
+    await globalMcpElicitationManager.handleAcpCreate('acp:agent-cap:1', {
+      mode: 'form',
+      message: 'ok',
+      requestedSchema: { type: 'object', properties: tooManyProps },
+    }),
+    { action: 'decline' },
+  );
+  assert.deepEqual(
+    await globalMcpElicitationManager.handleAcpCreate('acp:agent-cap:1', {
+      mode: 'form',
+      message: 'ok',
+      requestedSchema: { type: 'object', description: 'd'.repeat(33_000), properties: {} },
+    }),
+    { action: 'decline' },
+  );
+  assert.equal(globalMcpElicitationManager.listPending().length, 0);
+
+  // P2-3：传入 context.signal，abort 后立刻清理 pending。
+  const ac = new AbortController();
+  const pendingPromise = handlers.onElicitationCreate({
+    params: {
+      mode: 'form',
+      sessionId: 'sess-abort',
+      message: '请选择语言',
+      requestedSchema: { type: 'object', properties: { language: { type: 'string', enum: ['ts', 'go'] } } },
+    } as never,
+    signal: ac.signal,
+  });
+  await waitFor(async () => globalMcpElicitationManager.listPending().length === 1, 'pending for signal abort test');
+  ac.abort();
+  assert.deepEqual(await pendingPromise, { action: 'cancel' });
+  assert.equal(globalMcpElicitationManager.listPending().length, 0, 'signal abort 后 pending 必须立刻清除');
+});

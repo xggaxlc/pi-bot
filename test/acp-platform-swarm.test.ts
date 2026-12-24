@@ -2313,7 +2313,8 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
     toolCall: { toolCallId: 'tc-def-write', kind: 'other', name: 'DeferExecuteTool', rawInput: { toolName: 'Write', params: { file_path: '/tmp/out.ts' } } } as any,
   });
   assert.equal(evaluated.at(-1)?.tool, 'write');
-  assert.equal(evaluated.at(-1)?.args.path, '/tmp/out.ts');
+  const expectedOutPath = path.join(fs.realpathSync('/tmp'), 'out.ts');
+  assert.equal(evaluated.at(-1)?.args.path, expectedOutPath);
   assert.equal(deferred.length, beforeWrite);
   assert.deepEqual(writeRes, { outcome: { outcome: 'selected', optionId: 'allow' } });
 

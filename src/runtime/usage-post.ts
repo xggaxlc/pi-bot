@@ -129,7 +129,8 @@ export function recordAcpTurnUsage(
 
     const enforced = report.tokenUsage ? enforceAcpUsageInvariants(report.tokenUsage) : undefined;
     const tu: AcpTurnTokenUsage | undefined = enforced?.usage;
-    const issues = enforced?.issues ?? [];
+    // 合并上游归一化留痕（clamp: / raised: / unfolded:）与落账口本地检查，防止上游 clamp 在落账口被洗成 complete。
+    const issues = [...new Set([...(report.tokenUsageIssues ?? []), ...(enforced?.issues ?? [])])];
     // 上游已经算过状态（`usage-normalize.ts` 的提取处）就取两者中更保守的那个：落账口只加严，不放松。
     const status: AcpUsageStatus =
       report.tokenUsageStatus === undefined
@@ -165,6 +166,8 @@ export function recordAcpTurnUsage(
         botId: report.botId,
         model: modelKey,
         input: tu.inputTokens,
+        // 不在落账口擅自把未折叠的 thoughtTokens 折入 output（避免改动 usage_update 历史口径或误双计）；
+        // 明确未折叠时由 usage-normalize 标 unfolded: 并以 partial 告警暴露。
         output: tu.outputTokens,
         cacheRead: tu.cachedReadTokens,
         cacheWrite: tu.cachedWriteTokens,
@@ -208,6 +211,7 @@ export function recordAcpTurnUsage(
       conversationId: report.conversationId.trim(),
       sessionId,
       input: tu.inputTokens,
+      // 同上：未折叠 thoughtTokens 通过 unfolded: + partial 暴露，不在此处静默改动四列语义。
       output: tu.outputTokens,
       cacheRead: tu.cachedReadTokens,
       cacheWrite: tu.cachedWriteTokens,

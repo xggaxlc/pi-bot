@@ -133,29 +133,46 @@ function reportedNonNeg(value: unknown): number | undefined {
  * → `partial`，同一件事实、两个答案，排查的人会往错方向查）。统一成：报过但值不可能 → `partial` + `clamp:` 账。
  */
 function hasReportedTokenField(record: Record<string, unknown>): boolean {
-  return TOKEN_FIELD_KEYS.some((key) => typeof record[key] === 'number');
+  if (TOKEN_FIELD_KEYS.some((key) => typeof record[key] === 'number')) return true;
+  const promptDetails = plainObject(record.prompt_tokens_details);
+  const completionDetails = plainObject(record.completion_tokens_details);
+  return (
+    typeof promptDetails?.cached_tokens === 'number' ||
+    typeof completionDetails?.reasoning_tokens === 'number'
+  );
+}
+
+function noteImplausibleValue(field: string, value: unknown, issues: string[]): void {
+  if (value === undefined || value === null) return;
+  const clean =
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= MAX_PLAUSIBLE_TOKEN_COUNT &&
+    Math.round(value) === value;
+  if (clean) return;
+  issues.push(`clamp:${field} raw=${String(value)} -> ${nonNegInt(value)}`);
 }
 
 /**
- * 扫一遍「这一份上报里出现过」的 token 字段，把**不可能是真值**的留一行 `clamp:` 账。
+ * 扫一遍「这一份上报里出现过」的 token 字段（含嵌套 details 别名），把**不可能是真值**的留一行 `clamp:` 账。
  *
  * 为什么单独扫一遍：算数那一段只认「能用的」值，报负数的 `prompt_tokens`、`Infinity` 的别名、
- * 超过上限的 `total_tokens` 都会被静默跳过或取整 —— 没有这一遍，账本里就看不出源在乱报。
+ * 超过上限的 `total_tokens` 以及嵌套 `*_details` 里的非法值都会被静默跳过或取整 —— 没有这一遍，账本里就看不出源在乱报。
  * 干净的字段（含 0）不产生任何记账。
  */
 function noteImplausibleFields(record: Record<string, unknown>, issues: string[]): void {
   for (const key of TOKEN_FIELD_KEYS) {
     if (!(key in record)) continue;
-    const value = record[key];
-    if (value === undefined || value === null) continue;
-    const clean =
-      typeof value === 'number' &&
-      Number.isFinite(value) &&
-      value >= 0 &&
-      value <= MAX_PLAUSIBLE_TOKEN_COUNT &&
-      Math.round(value) === value;
-    if (clean) continue;
-    issues.push(`clamp:${key} raw=${String(value)} -> ${nonNegInt(value)}`);
+    noteImplausibleValue(key, record[key], issues);
+  }
+  const promptDetails = plainObject(record.prompt_tokens_details);
+  if (promptDetails && 'cached_tokens' in promptDetails) {
+    noteImplausibleValue('prompt_tokens_details.cached_tokens', promptDetails.cached_tokens, issues);
+  }
+  const completionDetails = plainObject(record.completion_tokens_details);
+  if (completionDetails && 'reasoning_tokens' in completionDetails) {
+    noteImplausibleValue('completion_tokens_details.reasoning_tokens', completionDetails.reasoning_tokens, issues);
   }
 }
 
@@ -214,8 +231,25 @@ export function classifyAcpUsage(
   if (inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens + totalTokens === 0) {
     return 'partial';
   }
-  if (issues.some((issue) => issue.startsWith('clamp:'))) return 'partial';
+  if (issues.some((issue) => issue.startsWith('clamp:') || issue.startsWith('unfolded:'))) return 'partial';
   return hasInputSignal && hasOutputSignal ? 'complete' : 'partial';
+}
+
+/**
+ * 判断 `thoughtTokens` 是否**明确未折入 `outputTokens`**：
+ * - `outputTokens === 0 && thoughtTokens > 0`（输出为 0 时推理不可能含在输出里）；
+ * - 上报了 `total` 且 `input + output + cacheRead + cacheWrite + thought <= total`（总量单列了推理）。
+ * CodeBuddy（`output` 已含推理）与已折过的 Gemini 响应都不满足，避免双计或误报。
+ */
+function isUnfoldedThought(
+  baseSum: number,
+  outputTokens: number,
+  thoughtTokens: number,
+  reportedTotal: number,
+): boolean {
+  if (thoughtTokens <= 0) return false;
+  if (outputTokens === 0) return true;
+  return reportedTotal > 0 && baseSum + thoughtTokens <= reportedTotal;
 }
 
 /**
@@ -235,7 +269,12 @@ export function enforceAcpUsageInvariants(usage: AcpTurnTokenUsage): AcpUsageInv
   const thoughtTokens =
     usage.thoughtTokens === undefined ? undefined : sanitizeField('thoughtTokens', usage.thoughtTokens, issues);
   const reportedTotal = sanitizeField('totalTokens', usage.totalTokens, issues);
-  const lowerBound = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens;
+  const baseSum = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens;
+  const unfoldedThought = isUnfoldedThought(baseSum, outputTokens, thoughtTokens ?? 0, reportedTotal);
+  if (unfoldedThought) {
+    issues.push(`unfolded:thoughtTokens=${thoughtTokens}`);
+  }
+  const lowerBound = baseSum + (unfoldedThought ? thoughtTokens! : 0);
   // 没上报 total（0）时「抬到下界」只是合成一个，不算口径打架；报了却小于分项之和才是。
   if (reportedTotal > 0 && reportedTotal < lowerBound) {
     issues.push(`raised:total reported=${reportedTotal} lowerBound=${lowerBound}`);
@@ -300,7 +339,7 @@ export function normalizeAcpTokenUsage(
 
   const missTokens = reportedNonNeg(record.prompt_cache_miss_tokens);
   const inputTokens = hasPromptTotal
-    ? missTokens !== undefined && missTokens + cachedReadTokens === promptTotal
+    ? missTokens !== undefined && missTokens + cachedReadTokens + cachedWriteTokens === promptTotal
       ? missTokens
       : Math.max(0, promptTotal - cachedReadTokens - cachedWriteTokens)
     : nonNegInt(record.inputTokens);
@@ -322,7 +361,13 @@ export function normalizeAcpTokenUsage(
     reportedTotal > 0 &&
     promptTokens + rawOutputTokens + thoughtTokens <= reportedTotal;
   const outputTokens = thoughtFoldsIntoOutput ? rawOutputTokens + thoughtTokens : rawOutputTokens;
-  const lowerBound = promptTokens + outputTokens;
+  const baseSum = promptTokens + outputTokens;
+  const unfoldedThought =
+    !thoughtFoldsIntoOutput && isUnfoldedThought(baseSum, outputTokens, thoughtTokens, reportedTotal);
+  if (unfoldedThought) {
+    issues.push(`unfolded:thoughtTokens=${thoughtTokens}`);
+  }
+  const lowerBound = baseSum + (unfoldedThought ? thoughtTokens : 0);
   if (reportedTotal > 0 && reportedTotal < lowerBound) {
     issues.push(`raised:total reported=${reportedTotal} lowerBound=${lowerBound}`);
   }

@@ -113,6 +113,7 @@ export async function spawnAndInitialize(
       elicitationAgentId?: string;
       allowElicitation?: boolean;
       sessionKind?: string;
+      resolveElicitationPolicy?: () => { allowElicitation: boolean; sessionKind?: string };
       signal?: AbortSignal;
       timeoutMs?: number;
     } = {},

@@ -12,9 +12,16 @@ import { globalMcpElicitationManager } from '../mcp-elicitation.js';
 
 const log = createLogger('acp-elicitation');
 const MAX_MESSAGE_SUMMARY = 160;
+const MAX_SCHEMA_SCAN_DEPTH = 8;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** 拍平换行与控制字符并截断，避免外部 agent 借 message / sessionId 做日志行注入。 */
+function sanitizeLogField(value: string, maxLen: number): string {
+  const flat = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  return flat.length > maxLen ? `${flat.slice(0, maxLen)}…` : flat;
 }
 
 /** 凭据类字段名：命中就拒，不去猜「这个 token 字段是不是无害的」。 */
@@ -23,10 +30,18 @@ const CREDENTIAL_FIELD_WORDS = new Set([
   'passwd',
   'passphrase',
   'passcode',
+  'pass',
+  'pwd',
   'secret',
   'token',
   'credential',
   'credentials',
+  'authorization',
+  'bearer',
+  'jwt',
+  'oauth',
+  'session',
+  'sessionid',
   'cookie',
   'mnemonic',
   'otp',
@@ -36,12 +51,31 @@ const CREDENTIAL_FIELD_WORDS = new Set([
   'secretkey',
   'privatekey',
   'accesskey',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'authtoken',
+  'bearertoken',
+  'authcode',
+  'authheader',
+  'clientsecret',
   'seedphrase',
 ]);
-/** `api_key` / `accessKey` / `secret-key`：`key` 自己不算（也可以是普通选项名），配上这些前缀才算。 */
-const KEY_PREFIX_WORDS = new Set(['api', 'access', 'secret', 'private', 'auth', 'client', 'app', 'master']);
+/** `api_key` / `accessKey` / `secret-key` / `sessionKey`：`key` 自己不算，配上这些前缀才算。 */
+const KEY_PREFIX_WORDS = new Set([
+  'api',
+  'access',
+  'secret',
+  'private',
+  'auth',
+  'client',
+  'app',
+  'master',
+  'bearer',
+  'session',
+]);
 /** 中文没有词边界，直接按子串认（写全了才认得准，不用 `秘密` 这种宽词）。 */
-const CREDENTIAL_CJK_RE = /密码|口令|密钥|秘钥|密匙|私钥|助记词|凭据|令牌|验证码/;
+const CREDENTIAL_CJK_RE = /密码|口令|密钥|秘钥|密匙|私钥|助记词|凭据|令牌|验证码|授权码|身份凭证/;
 
 /**
  * 这段文字像不像在要凭据；返回命中类别（**只进日志，不回显用户输入的内容**）。
@@ -60,6 +94,47 @@ function credentialHint(text: string | undefined): string | undefined {
   if (words.some((word, index) => word === 'key' && index > 0 && KEY_PREFIX_WORDS.has(words[index - 1]!))) {
     return 'credential-key';
   }
+  if (
+    words.some(
+      (word, index) =>
+        word === 'header' && index > 0 && (words[index - 1] === 'auth' || words[index - 1] === 'authorization'),
+    )
+  ) {
+    return 'credential-header';
+  }
+  return undefined;
+}
+
+function scanSchemaNode(node: Record<string, unknown>, depth: number, seen: WeakSet<object>): string | undefined {
+  if (depth > MAX_SCHEMA_SCAN_DEPTH || seen.has(node)) return undefined;
+  seen.add(node);
+  if (depth > 0 && node.format === 'password') return 'property:password-format';
+  if (depth > 0) {
+    const propHint =
+      credentialHint(typeof node.title === 'string' ? node.title : undefined) ??
+      credentialHint(typeof node.description === 'string' ? node.description : undefined);
+    if (propHint) return `property-text:${propHint}`;
+  }
+  if (isPlainObject(node.properties)) {
+    for (const [name, rawProp] of Object.entries(node.properties)) {
+      const nameHint = credentialHint(name);
+      if (nameHint) return `property:${nameHint}`;
+      if (isPlainObject(rawProp)) {
+        const propHint = scanSchemaNode(rawProp, depth + 1, seen);
+        if (propHint) return propHint;
+      }
+    }
+  }
+  if (isPlainObject(node.items)) {
+    const itemsHint = scanSchemaNode(node.items, depth + 1, seen);
+    if (itemsHint) return itemsHint;
+  }
+  if (depth === 0) {
+    const schemaHint =
+      credentialHint(typeof node.title === 'string' ? node.title : undefined) ??
+      credentialHint(typeof node.description === 'string' ? node.description : undefined);
+    if (schemaHint) return `schema-text:${schemaHint}`;
+  }
   return undefined;
 }
 
@@ -74,21 +149,10 @@ function credentialHint(text: string | undefined): string | undefined {
 export function detectCredentialSolicitation(params: unknown): string | undefined {
   if (!isPlainObject(params)) return undefined;
   const schema = isPlainObject(params.requestedSchema) ? params.requestedSchema : undefined;
-  const properties = isPlainObject(schema?.properties) ? schema.properties : {};
-  for (const [name, rawProp] of Object.entries(properties)) {
-    const nameHint = credentialHint(name);
-    if (nameHint) return `property:${nameHint}`;
-    const prop = isPlainObject(rawProp) ? rawProp : {};
-    if (prop.format === 'password') return 'property:password-format';
-    const propHint =
-      credentialHint(typeof prop.title === 'string' ? prop.title : undefined) ??
-      credentialHint(typeof prop.description === 'string' ? prop.description : undefined);
-    if (propHint) return `property-text:${propHint}`;
+  if (schema) {
+    const schemaHint = scanSchemaNode(schema, 0, new WeakSet());
+    if (schemaHint) return schemaHint;
   }
-  const schemaHint =
-    credentialHint(typeof schema?.title === 'string' ? schema.title : undefined) ??
-    credentialHint(typeof schema?.description === 'string' ? schema.description : undefined);
-  if (schemaHint) return `schema-text:${schemaHint}`;
   const messageHint = credentialHint(typeof params.message === 'string' ? params.message : undefined);
   return messageHint ? `message:${messageHint}` : undefined;
 }
@@ -127,20 +191,21 @@ export function toAcpElicitationResponse(result: McpElicitationResult): CreateEl
 }
 
 export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptions): {
-  onElicitationCreate: (context: { params: CreateElicitationRequest }) => Promise<CreateElicitationResponse>;
+  onElicitationCreate: (context: { params: CreateElicitationRequest; signal?: AbortSignal }) => Promise<CreateElicitationResponse>;
   onElicitationComplete: (context: { params: CompleteElicitationNotification }) => void;
 } {
   return {
     onElicitationCreate: async (context) => {
       const params = context.params;
       const message = typeof params?.message === 'string' ? params.message : '';
-      const summary = message.length > MAX_MESSAGE_SUMMARY ? `${message.slice(0, MAX_MESSAGE_SUMMARY)}…` : message;
+      const summary = sanitizeLogField(message, MAX_MESSAGE_SUMMARY);
       const scope = (params as { sessionId?: unknown; requestId?: unknown });
-      const sessionId = typeof scope.sessionId === 'string'
+      const rawSessionId = typeof scope.sessionId === 'string'
         ? scope.sessionId
         : typeof scope.requestId === 'string'
           ? scope.requestId
           : '-';
+      const sessionId = sanitizeLogField(rawSessionId, 128) || '-';
 
       if (!options.allowElicitation) {
         log.warn(
@@ -153,7 +218,7 @@ export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptio
       const mode = (params as { mode?: unknown })?.mode;
       if (mode !== 'form') {
         log.warn(
-          `ACP agent "${options.agentLabel}" 请求了 ${String(mode)} 模式的 elicitation，本平台未支持，已自动拒绝`,
+          `ACP agent "${options.agentLabel}" 请求了 ${sanitizeLogField(String(mode), 64)} 模式的 elicitation，本平台未支持，已自动拒绝`,
         );
         return { action: 'decline' };
       }
@@ -169,7 +234,7 @@ export function createAcpElicitationHandlers(options: AcpElicitationHandlerOptio
       }
 
       return toAcpElicitationResponse(
-        await globalMcpElicitationManager.handleAcpCreate(options.serverName, params),
+        await globalMcpElicitationManager.handleAcpCreate(options.serverName, params, context.signal),
       );
     },
     onElicitationComplete: (context) => {

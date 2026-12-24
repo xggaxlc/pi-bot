@@ -387,3 +387,92 @@ test('OAuth：平台本地已有授权状态的 http 服务器同样不下发（
   assert.deepEqual(result.servers.map((s) => s.name), ['with_header'], '有静态 Authorization 头的不算 OAuth 类');
   assert.deepEqual(result.dropped, [{ name: 'oauth_done', reason: 'oauth' }]);
 });
+
+test('P2-4：畸形 args / env / headers 逐条剔除为 invalid-config，不拖垮同批正常服务器', () => {
+  useMcpConfig({
+    mcpServers: {
+      bad_args_type: { command: 'npx', args: 'oops' },
+      bad_args_item: { command: 'npx', args: ['-y', 123] },
+      bad_env_array: { command: 'npx', env: ['FOO=bar'] },
+      bad_env_val: { command: 'npx', env: { FOO: 42 } },
+      bad_headers_array: { url: 'https://mcp.example.com/1', headers: ['Authorization: x'] },
+      bad_headers_val: { url: 'https://mcp.example.com/2', headers: { Authorization: 99 } },
+      good_stdio: { command: 'npx', args: ['-y', 'good'], env: { K: 'V' } },
+      good_http: { url: 'https://mcp.example.com/ok', headers: { 'X-Test': 'ok' } },
+    },
+  });
+
+  const result = resolveExternalMcpServers({ supportsHttp: true });
+  assert.deepEqual(result.servers.map((s) => s.name), ['good_http', 'good_stdio']);
+  assert.deepEqual(
+    result.dropped,
+    [
+      { name: 'bad_args_item', reason: 'invalid-config' },
+      { name: 'bad_args_type', reason: 'invalid-config' },
+      { name: 'bad_env_array', reason: 'invalid-config' },
+      { name: 'bad_env_val', reason: 'invalid-config' },
+      { name: 'bad_headers_array', reason: 'invalid-config' },
+      { name: 'bad_headers_val', reason: 'invalid-config' },
+    ],
+  );
+});
+
+test('P2-5：热会话外部 MCP 配置或凭据变更后触发驱逐，未变更不驱逐', async () => {
+  const { bindExternalMcpFingerprint, evictIfExternalMcpDrifted } = await import(
+    '../src/runtime/acp/direct-chat/mcp-servers.js'
+  );
+  const cfgPath = useMcpConfig({
+    mcpServers: {
+      svc: { url: 'https://mcp.example.com/rpc', headers: { 'X-Token': '${PI_TEST_EXT_TOKEN}' } },
+    },
+  });
+  const { run } = fakeRun();
+  const resolver = createTurnMcpServerResolver(run, 'conv-drift', BRIDGE, cfgPath, 'agent-drift');
+  await resolver({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
+  bindExternalMcpFingerprint('conv-drift', 'agent-drift', 'sess-drift');
+
+  const evicted: Array<[string, string, string | undefined]> = [];
+  const manager = {
+    evictSession: async (agentId: string, sessionId: string, scope?: string) => {
+      evicted.push([agentId, sessionId, scope]);
+    },
+  };
+
+  assert.equal(await evictIfExternalMcpDrifted(manager, 'conv-drift', 'agent-drift', 'sess-drift'), false);
+  assert.equal(evicted.length, 0);
+
+  const prev = process.env.PI_TEST_EXT_TOKEN;
+  process.env.PI_TEST_EXT_TOKEN = 'sk-rotated-value-9999';
+  try {
+    const capture = captureStderr();
+    try {
+      assert.equal(await evictIfExternalMcpDrifted(manager, 'conv-drift', 'agent-drift', 'sess-drift'), true);
+    } finally {
+      capture.restore();
+    }
+    assert.deepEqual(evicted, [['agent-drift', 'sess-drift', 'conv-drift']]);
+    assert.equal(capture.lines.join('').includes('sk-rotated-value-9999'), false, '驱逐日志不得包含新凭据值');
+    // 驱逐后再次检测无残留记录，不重复驱逐。
+    assert.equal(await evictIfExternalMcpDrifted(manager, 'conv-drift', 'agent-drift', 'sess-drift'), false);
+  } finally {
+    process.env.PI_TEST_EXT_TOKEN = prev;
+  }
+});
+
+test('P2-6：PI_BOT_ACP_EXTERNAL_MCP=0 关闭外部 MCP 原生下发，仅留桥接', () => {
+  useMcpConfig({
+    mcpServers: {
+      alpha: { command: 'npx', args: ['alpha'] },
+    },
+  });
+  process.env.PI_BOT_ACP_EXTERNAL_MCP = '0';
+  try {
+    const res = buildAcpSessionMcpServers({ supportsHttp: true, bridge: BRIDGE });
+    assert.deepEqual(res.servers.map((s) => s.name), ['pibot-platform']);
+    assert.deepEqual(res.dropped, []);
+  } finally {
+    delete process.env.PI_BOT_ACP_EXTERNAL_MCP;
+  }
+  const restored = buildAcpSessionMcpServers({ supportsHttp: true, bridge: BRIDGE });
+  assert.deepEqual(restored.servers.map((s) => s.name), ['alpha', 'pibot-platform']);
+});

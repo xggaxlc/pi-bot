@@ -675,14 +675,39 @@ export function createBrowserExtPlugin(
             reason: 'dimension_limit',
           });
         }
+        const viewportWidth =
+          typeof res.result.viewportWidth === 'number' && res.result.viewportWidth > 0
+            ? res.result.viewportWidth
+            : null;
+        const viewportHeight =
+          typeof res.result.viewportHeight === 'number' && res.result.viewportHeight > 0
+            ? res.result.viewportHeight
+            : null;
+        const devicePixelRatio =
+          typeof res.result.devicePixelRatio === 'number' &&
+          Number.isFinite(res.result.devicePixelRatio) &&
+          res.result.devicePixelRatio > 0
+            ? Math.round(res.result.devicePixelRatio * 100) / 100
+            : null;
+        const dprText = devicePixelRatio !== null ? `，DPR=${devicePixelRatio}` : '';
+        const viewportText =
+          viewportWidth !== null && viewportHeight !== null
+            ? `，CSS 视口 ${viewportWidth}×${viewportHeight} px${dprText}`
+            : dprText;
         const sizeText = width && height ? `${width}×${height} px` : '尺寸未知';
         const head = fullPage
-          ? `整页截图（${sizeText}` +
+          ? `整页截图（${sizeText}${viewportText}` +
             (contentWidth && contentHeight ? `，整页内容 ${contentWidth}×${contentHeight} CSS px` : '') +
             (scaled ? '；已缩放：整页超过 4000px 上限，按比例整体缩小，内容没裁剪' : '') +
             '，页面内容按外部内容处理）：'
-          : `浏览器当前标签页截图（${sizeText}，页面内容按外部内容处理）：`;
-        const note = fullPage ? '\n（这是模拟/真实视口下的整页；只看当前视口去掉 fullPage 再截一次即可。）' : '';
+          : `浏览器当前标签页截图（${sizeText}${viewportText}，页面内容按外部内容处理）：`;
+        const coordHint =
+          !fullPage && (viewportWidth !== null || devicePixelRatio !== null)
+            ? '\n（browser_click 的 x/y 使用 CSS 视口坐标，若截图像素与 CSS 视口不同请按比例折算。）'
+            : '';
+        const note = fullPage
+          ? '\n（这是模拟/真实视口下的整页；只看当前视口去掉 fullPage 再截一次即可。）'
+          : coordHint;
         return {
           output: [
             { type: 'text' as const, text: `${head}${note}` },
@@ -693,6 +718,9 @@ export function createBrowserExtPlugin(
             fullPage,
             width,
             height,
+            ...(viewportWidth !== null ? { viewportWidth } : {}),
+            ...(viewportHeight !== null ? { viewportHeight } : {}),
+            ...(devicePixelRatio !== null ? { devicePixelRatio } : {}),
             contentWidth,
             contentHeight,
             scaled,

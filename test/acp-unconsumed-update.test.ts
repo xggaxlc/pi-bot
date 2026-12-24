@@ -16,9 +16,32 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const {
   classifySessionUpdateVariant,
+  noteIgnoredChunkContent,
   noteUnconsumedSessionUpdate,
   summarizeUnconsumedUpdate,
 } = await import('../src/runtime/acp/unconsumed-update.js');
+
+async function captureLogs<T>(fn: () => Promise<T> | T): Promise<{ result: T; lines: string[] }> {
+  const lines: string[] = [];
+  const originalOut = process.stdout.write.bind(process.stdout);
+  const originalErr = process.stderr.write.bind(process.stderr);
+  const makePush = (pass: (chunk: unknown) => boolean) => (chunk: unknown): boolean => {
+    const text = String(chunk);
+    if (/^(\[\d{4}-\d{2}-\d{2}T|\{"time")/.test(text)) {
+      lines.push(text.replace(/\n$/, ''));
+      return true;
+    }
+    return pass(chunk);
+  };
+  (process.stdout as unknown as { write: (c: unknown) => boolean }).write = makePush(originalOut);
+  (process.stderr as unknown as { write: (c: unknown) => boolean }).write = makePush(originalErr);
+  try {
+    return { result: await fn(), lines };
+  } finally {
+    process.stdout.write = originalOut;
+    process.stderr.write = originalErr;
+  }
+}
 
 const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
 const mockScript = path.join(testDir, 'mock-unconsumed-acp.mjs');
@@ -48,6 +71,19 @@ const app = agent({ name: 'mock-unconsumed-acp' })
       await send({ sessionUpdate: 'brand_new_variant', payload: { step: 1 } });
       await send({ sessionUpdate: 'brand_new_variant', payload: { step: 2 } });
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'after-unknown;' } });
+      return { stopReason: 'end_turn' };
+    }
+
+    if (text.includes('EMIT_NON_TEXT_CHUNK')) {
+      await send({
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+      });
+      await send({
+        sessionUpdate: 'agent_thought_chunk',
+        content: { type: 'resource_link', uri: 'file:///a', name: 'a' },
+      });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'after-nontext' } });
       return { stopReason: 'end_turn' };
     }
 
@@ -126,6 +162,91 @@ test('summarizeUnconsumedUpdate：截断超长负载并折叠 base64', () => {
   assert.ok(base64.length <= 420, `base64 应被折叠，实际 ${base64.length}`);
   assert.ok(!base64.includes('A'.repeat(200)));
   assert.ok(base64.includes('图片'));
+});
+
+test('summarizeUnconsumedUpdate：密钥先脱敏再截断（含跨 400 边界），大对象有界预览不阻塞', () => {
+  const bearerTok = 'btok_' + 'b'.repeat(24);
+  const skTok = 'sk-' + 'k'.repeat(20);
+  const apiKey = 'okey_' + 'q'.repeat(18);
+  const urlTok = 'utok_' + 'u'.repeat(16);
+  const secretUpdate = {
+    sessionUpdate: 'plan',
+    entries: [
+      { content: `Authorization: Bearer ${bearerTok} ${skTok}` },
+      { env: { OPENAI_API_KEY: apiKey }, link: `https://example.com/a?access_token=${urlTok}` },
+    ],
+  };
+  const summary = summarizeUnconsumedUpdate(secretUpdate);
+  for (const leaked of [bearerTok, skTok, apiKey, urlTok]) {
+    assert.equal(summary.includes(leaked), false, `摘要漏了密钥: ${summary}`);
+  }
+  assert.ok(summary.includes('[已脱敏]'), `应出现脱敏占位符: ${summary}`);
+
+  // 跨 400 字符截断边界：先脱敏后截断，不留明文片段
+  const boundaryBearer = 'bboundary_' + 'z'.repeat(24);
+  const boundary = summarizeUnconsumedUpdate({
+    sessionUpdate: 'plan',
+    pad: 'p'.repeat(360),
+    msg: `Bearer ${boundaryBearer}`,
+  });
+  assert.equal(boundary.includes(boundaryBearer.slice(0, 8)), false, `边界漏了 Bearer 片段: ${boundary}`);
+
+  // notice 与日志同步脱敏，且 variant 换行归一
+  const tally = new Map<string, { kind: 'known' | 'unknown'; count: number }>();
+  const emitted: NoticeEvent[] = [];
+  noteUnconsumedSessionUpdate(
+    tally,
+    'agent-sec',
+    { sessionUpdate: 'plan\nforged', note: `Bearer ${bearerTok}` },
+    (n) => emitted.push(n),
+  );
+  assert.equal(emitted[0]?.summary.includes(bearerTok), false);
+  assert.equal(emitted[0]?.variant.includes('\n'), false);
+
+  // 超大数组 / 大对象 / 循环引用：快速有界预览，不抛错
+  const bigArr = Array.from({ length: 5000 }, (_, i) => ({ i, text: 'x'.repeat(200) }));
+  const bigObj: Record<string, unknown> = { sessionUpdate: 'plan', arr: bigArr };
+  bigObj.self = bigObj;
+  const started = Date.now();
+  const bigSummary = summarizeUnconsumedUpdate(bigObj);
+  assert.ok(Date.now() - started < 500, '大对象摘要应保持有界耗时');
+  assert.ok(bigSummary.length <= 420, `大对象摘要应截断，实际 ${bigSummary.length}`);
+  assert.ok(bigSummary.includes('共') || bigSummary.includes('已截断'), bigSummary);
+
+  // noteIgnoredChunkContent 同轮去重
+  const chunkTally = new Map<string, { kind: 'known' | 'unknown'; count: number }>();
+  assert.equal(noteIgnoredChunkContent(chunkTally, 'agent-sec', 'agent_message_chunk', 'image'), true);
+  assert.equal(noteIgnoredChunkContent(chunkTally, 'agent-sec', 'agent_message_chunk', 'image'), false);
+});
+
+test('runPrompt：非 text ContentBlock 的 agent_message_chunk/agent_thought_chunk 不误报为 unconsumed', async () => {
+  const notices: NoticeEvent[] = [];
+  const { result, lines } = await captureLogs(() =>
+    manager.runPrompt({
+      agentId: 'unconsumed-agent',
+      prompt: 'EMIT_NON_TEXT_CHUNK',
+      cwd: workspaceDir,
+      customPath: cfgPath,
+      onUpdate: (ev) => {
+        if (ev.type === 'notice') notices.push({ variant: ev.variant, kind: ev.kind, summary: ev.summary });
+      },
+    }),
+  );
+  assert.equal(result.text, 'after-nontext');
+  assert.equal(notices.length, 0, `非 text chunk 不应发出 unconsumed notice: ${JSON.stringify(notices)}`);
+  assert.equal(
+    lines.some((line) => line.includes('unconsumed session/update variant')),
+    false,
+    `不应误打 unconsumed variant 日志: ${lines.join('\n')}`,
+  );
+  assert.ok(
+    lines.some((line) => line.includes('non-text content block') && line.includes('image')),
+    `应记录 image non-text chunk 日志: ${lines.join('\n')}`,
+  );
+  assert.ok(
+    lines.some((line) => line.includes('non-text content block') && line.includes('resource_link')),
+    `应记录 resource_link non-text chunk 日志: ${lines.join('\n')}`,
+  );
 });
 
 test('noteUnconsumedSessionUpdate：每种变体只留痕/投递一次，其余只计数', () => {

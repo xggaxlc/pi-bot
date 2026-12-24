@@ -215,6 +215,9 @@ function createDomSandbox(opts: {
       opacity: el.style.opacity ?? '1',
       cursor: el.style.cursor ?? 'auto',
       position: el.style.position ?? 'static',
+      ...(el.style.pointerEvents !== undefined ? { pointerEvents: el.style.pointerEvents } : {}),
+      ...(el.style.clip !== undefined ? { clip: el.style.clip } : {}),
+      ...(el.style.clipPath !== undefined ? { clipPath: el.style.clipPath } : {}),
     }),
   };
   dom.globalThis = dom;
@@ -668,7 +671,7 @@ test('2: grouping unsupported degrades to ungrouped binding, reuses tab, and kee
 // ------------------------------------------------------------------ Issue 3: number / non-selectable input fill
 
 function makeInputHarness(inputType: string, initialValue: string, opts: { throwSelect?: boolean; accept?: (v: string) => boolean } = {}) {
-  const events: Array<{ type: string; bubbles: boolean }> = [];
+  const events: Array<{ type: string; bubbles: boolean; composed: boolean }> = [];
   let storedValue = initialValue;
   let insertTextCalls = 0;
 
@@ -690,8 +693,8 @@ function makeInputHarness(inputType: string, initialValue: string, opts: { throw
     setSelectionRange: () => {
       if (opts.throwSelect) throw Object.assign(new Error('Failed to execute setSelectionRange'), { name: 'InvalidStateError' });
     },
-    dispatchEvent: (ev: { type: string; bubbles?: boolean }) => {
-      events.push({ type: ev.type, bubbles: ev.bubbles === true });
+    dispatchEvent: (ev: { type: string; bubbles?: boolean; composed?: boolean }) => {
+      events.push({ type: ev.type, bubbles: ev.bubbles === true, composed: ev.composed === true });
       return true;
     },
     getRootNode: () => dom.document,
@@ -715,9 +718,11 @@ function makeInputHarness(inputType: string, initialValue: string, opts: { throw
     Event: class {
       type: string;
       bubbles: boolean;
-      constructor(type: string, init?: { bubbles?: boolean }) {
+      composed: boolean;
+      constructor(type: string, init?: { bubbles?: boolean; composed?: boolean }) {
         this.type = type;
         this.bubbles = init?.bubbles === true;
+        this.composed = init?.composed === true;
       }
     },
     console,
@@ -773,8 +778,8 @@ test('3: type=number replaces 100 with 250 (not 100250) and dispatches bubbling 
   assert.equal(res.valueLength, 3);
   assert.equal(h.getInsertTextCalls(), 0, 'number 不应走 insertText 追加路径');
   assert.deepEqual(h.events, [
-    { type: 'input', bubbles: true },
-    { type: 'change', bubbles: true },
+    { type: 'input', bubbles: true, composed: true },
+    { type: 'change', bubbles: true, composed: true },
   ]);
 
   const bad = makeInputHarness('number', '100', {
@@ -794,8 +799,8 @@ test('3: setSelectionRange-unsupported email replaces value; badType inputs rema
   assert.equal(email.getValue(), 'new@example.com');
   assert.equal(email.getInsertTextCalls(), 0);
   assert.deepEqual(email.events, [
-    { type: 'input', bubbles: true },
-    { type: 'change', bubbles: true },
+    { type: 'input', bubbles: true, composed: true },
+    { type: 'change', bubbles: true, composed: true },
   ]);
 
   for (const badType of ['file', 'range', 'checkbox', 'radio', 'hidden', 'button', 'submit', 'reset', 'image']) {
@@ -806,4 +811,490 @@ test('3: setSelectionRange-unsupported email replaces value; badType inputs rema
       `type=${badType} 必须保持不可填`,
     );
   }
+});
+
+// ------------------------------------------------------------------ Review fixes: P1-6, P1-7, P2-1, P2-2, P2-4..P2-8, approval coords
+
+test('P1-6: pibextSetValuePage uses native prototype setter so React _valueTracker fires onChange, and sets composed:true', () => {
+  const reactChanges: string[] = [];
+  const events: Array<{ type: string; bubbles: boolean; composed: boolean }> = [];
+  let internalValue = '100';
+  let trackerValue = '100';
+  let nativeSetterCalls = 0;
+  let instanceSetterCalls = 0;
+
+  class FakeHTMLInputElement {}
+  Object.defineProperty(FakeHTMLInputElement.prototype, 'value', {
+    configurable: true,
+    get() {
+      return internalValue;
+    },
+    set(v: string) {
+      nativeSetterCalls += 1;
+      internalValue = String(v);
+    },
+  });
+
+  const el = Object.create(FakeHTMLInputElement.prototype) as Record<string, unknown>;
+  Object.assign(el, {
+    nodeType: 1,
+    tagName: 'INPUT',
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    focus: () => {},
+    dispatchEvent: (ev: { type: string; bubbles?: boolean; composed?: boolean }) => {
+      events.push({ type: ev.type, bubbles: ev.bubbles === true, composed: ev.composed === true });
+      if (ev.type === 'input' && trackerValue !== internalValue) {
+        trackerValue = internalValue;
+        reactChanges.push(internalValue);
+      }
+      return true;
+    },
+  });
+  // React 16+ 在实例上覆写 value setter 同步更新 _valueTracker。
+  Object.defineProperty(el, 'value', {
+    configurable: true,
+    get: () => internalValue,
+    set: (v: string) => {
+      instanceSetterCalls += 1;
+      internalValue = String(v);
+      trackerValue = internalValue;
+    },
+  });
+
+  const win: Record<string, unknown> = { HTMLInputElement: FakeHTMLInputElement };
+  const doc = { querySelector: () => el, defaultView: win };
+  el.ownerDocument = doc;
+  const dom: Record<string, unknown> = {
+    document: doc,
+    window: win,
+    HTMLInputElement: FakeHTMLInputElement,
+    Event: class {
+      type: string;
+      bubbles: boolean;
+      composed: boolean;
+      constructor(type: string, init?: { bubbles?: boolean; composed?: boolean }) {
+        this.type = type;
+        this.bubbles = init?.bubbles === true;
+        this.composed = init?.composed === true;
+      }
+    },
+  };
+  vm.runInNewContext(probeSource, dom);
+  const res = (dom.pibextSetValuePage as (a: unknown) => Record<string, unknown>)({ cssPath: '#qty', value: '250' });
+  assert.equal(res.found, true);
+  assert.equal(res.applied, true);
+  assert.equal(internalValue, '250');
+  assert.equal(nativeSetterCalls, 1, '必须调用原型 setter 绕过 React 实例 wrapper');
+  assert.equal(instanceSetterCalls, 0, '不得直接调 el.value 触发 React _valueTracker 同步');
+  assert.deepEqual(reactChanges, ['250'], 'React 应检测到旧值 100 → 新值 250 并触发 onChange');
+  assert.deepEqual(events, [
+    { type: 'input', bubbles: true, composed: true },
+    { type: 'change', bubbles: true, composed: true },
+  ]);
+});
+
+test('P2-7: cmdFill rejects invalid number validity (min/max/step/badInput) and vanished setValue target', async () => {
+  const makeValidityHarness = (opts: {
+    validity?: Record<string, boolean>;
+    validationMessage?: string;
+    attrs?: Record<string, string>;
+    setReturn?: Record<string, unknown> | null;
+  }) => {
+    let storedValue = '100';
+    const attrs: Record<string, string> = { type: 'number', ...opts.attrs };
+    const el: Record<string, unknown> = {
+      tagName: 'INPUT',
+      nodeType: 1,
+      id: 'field',
+      disabled: false,
+      readOnly: false,
+      parentElement: null,
+      shadowRoot: null,
+      labels: [],
+      validationMessage: opts.validationMessage ?? '',
+      ...(opts.validity ? { validity: opts.validity } : {}),
+      getAttribute: (name: string) => (name in attrs ? attrs[name] : null),
+      hasAttribute: (name: string) => name in attrs,
+      scrollIntoView: () => {},
+      getBoundingClientRect: () => makeRect(10, 10, 160, 32),
+      contains: (n: unknown) => n === el,
+      focus: () => {},
+      setSelectionRange: () => {
+        throw Object.assign(new Error('InvalidStateError'), { name: 'InvalidStateError' });
+      },
+      dispatchEvent: () => true,
+    };
+    Object.defineProperty(el, 'value', {
+      get: () => storedValue,
+      set: (v: string) => {
+        storedValue = String(v);
+      },
+    });
+    const dom: Record<string, unknown> = {
+      document: { querySelector: () => el, elementFromPoint: () => el, getElementById: () => null },
+      window: { innerWidth: 1000, innerHeight: 800, frameElement: null },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }),
+      Event: class {
+        type: string;
+        constructor(type: string) {
+          this.type = type;
+        }
+      },
+      console,
+    };
+    (dom.window as Record<string, unknown>).top = dom.window;
+    (dom.window as Record<string, unknown>).parent = dom.window;
+    el.getRootNode = () => dom.document;
+    dom.globalThis = dom;
+    vm.runInNewContext(probeSource, dom);
+
+    const sandbox: Record<string, unknown> = { console, chrome: {} };
+    sandbox.extError = (code: string, message: string) => Object.assign(new Error(message), { extCode: code });
+    sandbox.resolveTargetTab = async () => ({ id: 1, url: 'https://a.test/form', active: true });
+    sandbox.getLocator = async () => ({ cssPath: '#field', frameId: 0 });
+    sandbox.locateWithReanchor = async (_tab: unknown, _uid: unknown, locator: unknown) => ({
+      locator,
+      loc: (dom.pibextLocatePage as (l: unknown) => unknown)(locator),
+      re: null,
+    });
+    sandbox.runInPage = async (_tabId: number, func: (arg: unknown) => unknown, arg: unknown) => {
+      if (opts.setReturn !== undefined && func === dom.pibextSetValuePage) return opts.setReturn;
+      return func(arg);
+    };
+    for (const name of ['pibextLocatePage', 'pibextFocusPage', 'pibextScrollIntoViewPage', 'pibextSetValuePage']) {
+      sandbox[name] = dom[name];
+    }
+    sandbox.moveCursorFx = async () => {};
+    sandbox.highlightFx = async () => {};
+    sandbox.insertText = async () => {};
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(
+      `${logicSources}\n;const L = globalThis.BrowserExtLogic;\n;${commandsSource}\n;globalThis.__fill = { cmdFill };`,
+      sandbox,
+    );
+    return (sandbox.__fill as { cmdFill: (p: Record<string, unknown>) => Promise<Record<string, unknown>> }).cmdFill;
+  };
+
+  const overflow = makeValidityHarness({
+    attrs: { min: '0', max: '100', step: '5' },
+    validity: { valid: false, rangeOverflow: true, rangeUnderflow: false, stepMismatch: false, badInput: false },
+    validationMessage: 'Value must be less than or equal to 100.',
+  });
+  await assert.rejects(
+    () => overflow({ uid: 'e1g1', text: '250' }),
+    (err: Error & { extCode?: string }) => {
+      assert.equal(err.extCode, 'fill_mismatch');
+      assert.match(err.message, /超过最大值 100/);
+      return true;
+    },
+  );
+
+  const badStep = makeValidityHarness({
+    attrs: { min: '0', max: '100', step: '5' },
+    validity: { valid: false, rangeOverflow: false, rangeUnderflow: false, stepMismatch: true, badInput: false },
+  });
+  await assert.rejects(
+    () => badStep({ uid: 'e1g1', text: '12' }),
+    (err: Error & { extCode?: string }) => {
+      assert.equal(err.extCode, 'fill_mismatch');
+      assert.match(err.message, /不符合步长 5/);
+      return true;
+    },
+  );
+
+  const vanished = makeValidityHarness({ setReturn: { found: false } });
+  await assert.rejects(
+    () => vanished({ uid: 'e1g1', text: '50' }),
+    (err: Error & { extCode?: string }) => err.extCode === 'stale_uid',
+  );
+
+  const setFailed = makeValidityHarness({ setReturn: { found: true, applied: false, error: 'boom' } });
+  await assert.rejects(
+    () => setFailed({ uid: 'e1g1', text: '50' }),
+    (err: Error & { extCode?: string }) => err.extCode === 'fill_mismatch',
+  );
+});
+
+test('P1-7 + P2-5 + P2-6: ungrouped close succeeds, rejects user/other tabs, stale group record frees dragged tab, fallback keeps alive group', async () => {
+  const stored = new Map<string, unknown>();
+  const tabs = new Map([
+    [10, { id: 10, groupId: -1, windowId: 2, url: 'https://incog.test/', title: 'Incog', active: true }],
+    [11, { id: 11, groupId: -1, windowId: 2, url: 'https://user.test/', title: 'User', active: false }],
+    [20, { id: 20, groupId: -1, windowId: 1, url: 'https://dragged.test/', title: 'Dragged', active: false }],
+    [30, { id: 30, groupId: 9, windowId: 1, url: 'https://other.test/', title: 'OtherGroup', active: false }],
+  ]);
+  const removed: number[] = [];
+  const aliveGroups = new Map([
+    [7, { id: 7, windowId: 1 }],
+    [9, { id: 9, windowId: 1 }],
+  ]);
+
+  stored.set('pibot:scopeGroups', { 'conv-A': 7, 'conv-C': 9 });
+  stored.set('pibot:workTabs', { 'conv-A': { tabId: 20, groupId: 7 }, 'conv-C': { tabId: 30, groupId: 9 } });
+
+  const chrome = {
+    storage: {
+      session: {
+        get: async (key: string | string[]) => {
+          const out: Record<string, unknown> = {};
+          for (const k of Array.isArray(key) ? key : [key]) {
+            if (stored.has(k)) out[k] = structuredClone(stored.get(k));
+          }
+          return out;
+        },
+        set: async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) stored.set(k, structuredClone(v));
+        },
+        remove: async (key: string | string[]) => {
+          for (const k of Array.isArray(key) ? key : [key]) stored.delete(k);
+        },
+      },
+    },
+    tabs: {
+      get: async (id: number) => {
+        const t = tabs.get(id);
+        if (!t) throw new Error(`No tab with id: ${id}`);
+        return { ...t };
+      },
+      query: async (q: Record<string, unknown>) => {
+        if (q.active === true) return [{ ...tabs.get(10)! }];
+        if (typeof q.groupId === 'number') return [...tabs.values()].filter((t) => t.groupId === q.groupId);
+        return [...tabs.values()];
+      },
+      group: async () => {
+        throw new Error('Grouping is not supported by tabs in this window.');
+      },
+      remove: async (id: number) => {
+        removed.push(id);
+        tabs.delete(id);
+      },
+    },
+    tabGroups: {
+      get: async (id: number) => {
+        const g = aliveGroups.get(id);
+        if (!g) throw new Error('No group');
+        return { ...g };
+      },
+      update: async () => {
+        throw new Error('Should not update null group');
+      },
+    },
+  };
+
+  const sandbox: Record<string, unknown> = { console: { warn: () => {} }, chrome, currentTask: null };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicSources}\n;${stateSource}\n;${groupsSource}\n;${runtimeSource}\n;${commandsSource}\n;globalThis.__api = { resolveTargetTab, cmdClose, readWorkTabsMap, readScopeGroupsMap, scopeKeyOwningGroup, scopeKeyOwningTabId };`,
+    sandbox,
+  );
+  const api = sandbox.__api as {
+    resolveTargetTab: (p: Record<string, unknown>) => Promise<{ id: number }>;
+    cmdClose: (p: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    readWorkTabsMap: () => Promise<Record<string, { tabId: number; groupId: number | null }>>;
+    readScopeGroupsMap: () => Promise<Record<string, number | null>>;
+    scopeKeyOwningGroup: (g: number) => Promise<string | null>;
+    scopeKeyOwningTabId: (t: number) => Promise<string | null>;
+  };
+
+  // P2-5: conv-A 的旧记录带真实 groupId=7，但 tab 20 已被拖出分组（groupId=-1）→ conv-B 仍可接管自由页 20。
+  assert.equal(await api.scopeKeyOwningTabId(20), null);
+  const taken = await api.resolveTargetTab({ scope: 'conv-B', tabId: 20, botLabel: 'B' });
+  assert.equal(taken.id, 20);
+
+  // P2-6: conv-A 在不支持分组的窗口 2 降级绑定 tab 10 时，不得抹掉仍存活的分组 7。
+  const incog = await api.resolveTargetTab({ scope: 'conv-A', tabId: 10, botLabel: 'A' });
+  assert.equal(incog.id, 10);
+  assert.equal((await api.readWorkTabsMap())['conv-A'].tabId, 10);
+  assert.equal((await api.readWorkTabsMap())['conv-A'].groupId, null);
+  assert.equal((await api.readScopeGroupsMap())['conv-A'], 7, '存活的旧分组映射必须保留');
+  assert.equal(await api.scopeKeyOwningGroup(7), 'conv-A');
+
+  // P1-7: 拒绝关闭真实用户页 11、他对话无分组页 20、他对话分组页 30，且不误清 conv-A 绑定。
+  for (const badId of [11, 20, 30]) {
+    await assert.rejects(
+      () => api.cmdClose({ scope: 'conv-A', tabId: badId }),
+      (err: Error & { extCode?: string }) => err.extCode === 'tab_not_in_scope',
+    );
+  }
+  assert.equal((await api.readWorkTabsMap())['conv-A'].tabId, 10, '拒绝他页不得误清自身绑定');
+  assert.deepEqual(removed, []);
+
+  // P1-7: 关闭 conv-A 自己的无分组降级工作页（即使 scopeGroups 里还保留了旧存活分组 7）成功并解绑。
+  const closed = await api.cmdClose({ scope: 'conv-A' });
+  assert.equal(closed.closed, true);
+  assert.equal(closed.tabId, 10);
+  assert.equal(closed.unbound, true);
+  assert.deepEqual(removed, [10]);
+  assert.equal((await api.readWorkTabsMap())['conv-A'], undefined);
+});
+
+test('P2-1 + P2-2: text fallback restricts ancestor roles, prefers natural button, and hides opacity:0 / sr-only / pointer-events:none / clipped', () => {
+  const body = new FakeNode('body');
+
+  const rowWithSpan = new FakeNode('div', { id: 'plain-row', attrs: { role: 'row' }, rect: makeRect(10, 10, 300, 40) });
+  const rowText = new FakeNode('span', { id: 'row-label', text: '目标项A', rect: makeRect(20, 15, 80, 20) });
+  rowWithSpan.append(rowText);
+
+  const dialogWrap = new FakeNode('div', { id: 'dlg', attrs: { role: 'dialog' }, rect: makeRect(10, 60, 300, 40) });
+  const dlgBtn = new FakeNode('button', { id: 'dlg-btn', rect: makeRect(20, 65, 80, 24) });
+  const dlgSpan = new FakeNode('span', { text: '目标项B', rect: makeRect(24, 68, 60, 18) });
+  dlgBtn.append(dlgSpan);
+  dialogWrap.append(dlgBtn);
+
+  const roleBtnWrap = new FakeNode('div', { id: 'role-btn', attrs: { role: 'button' }, rect: makeRect(10, 110, 120, 32) });
+  const roleBtnSpan = new FakeNode('span', { text: '目标项C', rect: makeRect(14, 114, 80, 20) });
+  roleBtnWrap.append(roleBtnSpan);
+
+  const hiddenOpacityParent = new FakeNode('div', { style: { opacity: '0' }, rect: makeRect(10, 160, 200, 30) });
+  hiddenOpacityParent.append(new FakeNode('div', { id: 'hid-op', style: { cursor: 'pointer' }, text: '目标项D', rect: makeRect(10, 160, 120, 24) }));
+
+  const srOnly = new FakeNode('span', { id: 'hid-sr', text: '目标项E', rect: makeRect(0, 0, 1, 1) });
+  const peNone = new FakeNode('div', { id: 'hid-pe', style: { pointerEvents: 'none', cursor: 'pointer' }, text: '目标项F', rect: makeRect(10, 200, 120, 24) });
+  const clipped = new FakeNode('div', { id: 'hid-clip', style: { clip: 'rect(0px, 0px, 0px, 0px)' }, text: '目标项G', rect: makeRect(10, 230, 120, 24) });
+  const peParent = new FakeNode('div', { style: { pointerEvents: 'none' }, rect: makeRect(10, 260, 120, 24) });
+  peParent.append(new FakeNode('span', { id: 'hid-pe-child', text: '目标项H', rect: makeRect(10, 260, 100, 20) }));
+
+  body.append(rowWithSpan, dialogWrap, roleBtnWrap, hiddenOpacityParent, srOnly, peNone, clipped, peParent);
+  const dom = createDomSandbox({ body });
+  const fb = dom.pibextFindTextFallbackPage as (o: unknown) => { elements: Array<Record<string, unknown>> };
+  const res = fb({ text: '目标项', maxElements: 50 });
+
+  const byId = new Map(res.elements.map((e) => [String(e.domId), e]));
+  assert.ok(byId.has('row-label'), '容器 role=row 不得被当作可点击祖先吞掉子元素');
+  assert.equal(byId.get('row-label')?.fallbackMatch, 'self');
+  assert.equal(byId.has('plain-row'), false);
+
+  assert.ok(byId.has('dlg-btn'), '应停在自然 <button> 上而不是 role=dialog 容器');
+  assert.equal(byId.get('dlg-btn')?.fallbackMatch, 'tag:button');
+  assert.equal(byId.has('dlg'), false);
+
+  assert.ok(byId.has('role-btn'), '可交互 role=button 应命中并标注 role:button');
+  assert.equal(byId.get('role-btn')?.fallbackMatch, 'role:button');
+
+  for (const hiddenId of ['hid-op', 'hid-sr', 'hid-pe', 'hid-clip', 'hid-pe-child']) {
+    assert.equal(byId.has(hiddenId), false, `隐藏节点 ${hiddenId} 不得被兜底返回`);
+  }
+});
+
+test('P2-4: cmdFind propagates fallbackTruncated and fallbackTotalElements, and formatFindResult reports truncation', async () => {
+  const body = new FakeNode('body');
+  for (let i = 0; i < 60; i += 1) {
+    body.append(
+      new FakeNode('div', {
+        id: `item-${i}`,
+        style: { cursor: 'pointer' },
+        text: `条目-${i}`,
+        rect: makeRect(10, i * 20, 120, 18),
+      }),
+    );
+  }
+  const dom = createDomSandbox({ body });
+  const h = createFindClickHarness(dom);
+  const found = await h.api.cmdFind({ text: '条目-' });
+  assert.equal(found.fallback, true);
+  assert.equal(found.totalMatched, 50);
+  assert.equal(found.fallbackTruncated, true);
+  assert.equal(found.fallbackTotalElements, 60);
+
+  const formatted = formatFindResult(found);
+  const txt = textOf(formatted);
+  assert.match(txt, /共约 60 个候选/);
+  assert.match(txt, /兜底扫描已达上限或超时截断/);
+  assert.equal((formatted.details as { fallbackTruncated?: boolean }).fallbackTruncated, true);
+  assert.equal((formatted.details as { fallbackTotalElements?: number }).fallbackTotalElements, 60);
+
+  const emptyTrunc = formatFindResult({
+    url: 'https://example.test/',
+    matches: [],
+    totalMatched: 0,
+    scanned: 0,
+    suggestions: [],
+    fallbackTruncated: true,
+  });
+  assert.match(textOf(emptyTrunc), /文本兜底扫描已达上限或超时截断/);
+});
+
+test('P2-8: browser_screenshot reports CSS viewport and DPR with coordinate conversion hint', async () => {
+  const services = {
+    browserExtCall: async () => ({
+      ok: true as const,
+      assetId: 'a1',
+      label: 'Chrome',
+      result: {
+        data: 'AAAA',
+        mimeType: 'image/png',
+        fullPage: false,
+        width: 1600,
+        height: 1000,
+        viewportWidth: 800,
+        viewportHeight: 500,
+        devicePixelRatio: 2,
+      },
+    }),
+    evaluateCall: async () => ({ decision: 'allow' as const, reason: 'allow' }),
+    db: { audit: () => {} },
+  } as unknown as PluginServices;
+
+  const plugin = createBrowserExtPlugin(services);
+  const shot = plugin.tools!.find((t) => t.name === 'browser_screenshot')!;
+  const res = await shot.execute({}, { conversationId: 'conv-shot' } as never, {} as never);
+  const txt = textOf(res);
+  assert.match(txt, /1600×1000 px/);
+  assert.match(txt, /CSS 视口 800×500 px/);
+  assert.match(txt, /DPR=2/);
+  assert.match(txt, /CSS 视口坐标/);
+  const details = res.details as { viewportWidth?: number; viewportHeight?: number; devicePixelRatio?: number };
+  assert.equal(details.viewportWidth, 800);
+  assert.equal(details.viewportHeight, 500);
+  assert.equal(details.devicePixelRatio, 2);
+});
+
+test('P2/Suggestion: browser_click coordinate approval reason includes (x, y)', async () => {
+  const { createApprovals } = await import('../src/runtime/approvals.js');
+  const approvals = createApprovals({
+    db: {},
+    events: { publish: () => {} },
+    store: {},
+    whoIs: async () => {
+      throw new Error('capabilityOf 不应调用 whoIs');
+    },
+  } as never);
+  const cap = approvals.capabilityOf('browser_click', { x: 120, y: 80 }, process.cwd(), process.cwd(), []);
+  assert.equal(cap.capability, 'extension.tool.write');
+  assert.match(cap.reason, /坐标 \(120, 80\)/);
+});
+
+test('P2-3: 文本兜底 find 追加 uid 不推进 generation，先前快照 uid 仍保持有效', async () => {
+  const body = new FakeNode('body');
+  const submit = new FakeNode('button', { id: 'submit', text: '提交', rect: makeRect(20, 200, 80, 32) });
+  const step = new FakeNode('div', {
+    id: 'step-price',
+    attrs: { class: 'step-item' },
+    style: { cursor: 'pointer' },
+    text: '高级展开',
+    rect: makeRect(240, 40, 120, 40),
+  });
+  body.append(submit, step);
+
+  const dom = createDomSandbox({ body, elementAt: (_x, y) => (y >= 200 ? submit : step) });
+  const h = createFindClickHarness(dom);
+
+  const initial = await h.api.cmdFind({ text: '提交' });
+  const firstGen = initial.generation;
+  const origUid = (initial.matches as Array<{ uid: string }>)[0]!.uid;
+
+  const found = await h.api.cmdFind({ text: '高级展开' });
+  assert.equal(found.fallback, true);
+  assert.equal(found.generation, firstGen, '兜底 find 不应推进快照 generation');
+
+  const fbUid = (found.matches as Array<{ uid: string }>)[0]!.uid;
+  assert.notEqual(fbUid, origUid);
+  const clickOrig = await h.api.cmdClick({ uid: origUid });
+  assert.equal(clickOrig.uid, origUid, '原先快照 uid 在兜底 find 后仍应有效且可点击');
+  const clickFb = await h.api.cmdClick({ uid: fbUid });
+  assert.equal(clickFb.uid, fbUid, '兜底 find 返回的新 uid 应可点击');
+  assert.equal(h.mouseEvents.length, 4);
 });

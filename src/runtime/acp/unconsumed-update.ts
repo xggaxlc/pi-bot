@@ -6,15 +6,20 @@
  * 判定与投递仍在 `manager/prompt.ts` 的 listener 里，这里只负责「按变体去重 + 留痕 + 摘要」。
  */
 import { createLogger } from '../../log.js';
-import { redactBase64InString, sanitizeRawOutputValue } from './output-sanitize.js';
+import {
+  REDACT_TRUNCATION_MARGIN_CHARS,
+  formatImageBlockPlaceholder,
+  redactSecretsInText,
+  sliceRedactedHead,
+} from './output-sanitize.js';
 
 /** 与 `manager/shared.ts` 同一个 logger scope；这里直接取，避免 `acp/` 反向依赖它的子目录 `acp/manager/`。 */
 const log = createLogger('acp-manager');
 
 /**
  * SDK `SessionUpdate` 联合的**完整**镜像（`@agentclientprotocol/sdk` v1 **unstable** bindings，21 种）。
- * 这**不是**「本层不消费的清单」：已消费的 agent_message_chunk / tool_call / usage_update 也在里面，
- * 只是永远走不到 `noteUnconsumedSessionUpdate`。集合只用来定日志级别：
+ * 这**不是**「本层不消费的清单」：已消费的 agent_message_chunk / agent_thought_chunk / tool_call / usage_update 也在里面；
+ * 其中前两者的非 text `ContentBlock` 在 `manager/prompt.ts` 里单独走 `noteIgnoredChunkContent`，不误报为未消费变体。集合只用来定日志级别：
  * 在清单里 = 「v1 已知但本产品还没渲染」（info），不在 = 「不在 v1 联合里」（warn）。
  *
  * 诚实边界：SDK 的 zod 联合在进站校验时就把不在清单里的变体拒了（-32602，见
@@ -46,6 +51,123 @@ const KNOWN_SESSION_UPDATE_VARIANTS = new Set([
 ]);
 
 const UNCONSUMED_SUMMARY_MAX_CHARS = 400;
+const PREVIEW_REDACT_WINDOW = UNCONSUMED_SUMMARY_MAX_CHARS + REDACT_TRUNCATION_MARGIN_CHARS;
+const MAX_PREVIEW_DEPTH = 16;
+const MAX_PREVIEW_NODES = 120;
+const DATA_FIELD_KEYS = new Set(['data', 'dataBase64', 'imageBase64', 'base64']);
+const PURE_BASE64_HEAD_RE = /^[A-Za-z0-9+/=\r\n_-]+$/;
+
+interface PreviewState {
+  nodes: number;
+  out: string;
+  truncated: boolean;
+  seen: WeakSet<object>;
+}
+
+function cleanLogToken(raw: string, max = 120): string {
+  const flat = redactSecretsInText(raw).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+  return flat.length > max ? sliceRedactedHead(flat, max) : flat;
+}
+
+function appendPreview(state: PreviewState, piece: string): void {
+  if (state.out.length >= PREVIEW_REDACT_WINDOW) {
+    state.truncated = true;
+    return;
+  }
+  const room = PREVIEW_REDACT_WINDOW - state.out.length;
+  if (piece.length <= room) {
+    state.out += piece;
+    return;
+  }
+  state.out += piece.slice(0, room);
+  state.truncated = true;
+}
+
+function writeBoundedPreview(value: unknown, state: PreviewState, depth: number, key?: string): void {
+  if (state.out.length >= PREVIEW_REDACT_WINDOW) {
+    state.truncated = true;
+    return;
+  }
+  if (typeof value === 'string') {
+    if (key && DATA_FIELD_KEYS.has(key) && value.length >= 128 && PURE_BASE64_HEAD_RE.test(value.slice(0, 256))) {
+      appendPreview(state, JSON.stringify(`[已省略 base64 数据 (${value.length} 字符)]`));
+      return;
+    }
+    const slice = value.length > PREVIEW_REDACT_WINDOW ? value.slice(0, PREVIEW_REDACT_WINDOW) : value;
+    if (slice.length < value.length) state.truncated = true;
+    appendPreview(state, JSON.stringify(slice));
+    return;
+  }
+  if (value === null || typeof value === 'boolean') {
+    appendPreview(state, String(value));
+    return;
+  }
+  if (typeof value === 'number') {
+    appendPreview(state, Number.isFinite(value) ? String(value) : 'null');
+    return;
+  }
+  if (value === undefined) {
+    appendPreview(state, 'null');
+    return;
+  }
+  if (typeof value !== 'object') {
+    appendPreview(state, JSON.stringify(String(value)));
+    return;
+  }
+  if (depth > MAX_PREVIEW_DEPTH) {
+    appendPreview(state, JSON.stringify('[内容层级过深，已省略]'));
+    return;
+  }
+  if (state.nodes >= MAX_PREVIEW_NODES) {
+    state.truncated = true;
+    appendPreview(state, JSON.stringify('[已省略]'));
+    return;
+  }
+  if (state.seen.has(value)) {
+    appendPreview(state, JSON.stringify('[循环引用]'));
+    return;
+  }
+  state.nodes += 1;
+  state.seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      appendPreview(state, '[');
+      for (let i = 0; i < value.length; i += 1) {
+        if (state.out.length >= PREVIEW_REDACT_WINDOW || state.nodes >= MAX_PREVIEW_NODES) {
+          state.truncated = true;
+          break;
+        }
+        if (i > 0) appendPreview(state, ',');
+        writeBoundedPreview(value[i], state, depth + 1);
+      }
+      appendPreview(state, ']');
+      return;
+    }
+    const rec = value as Record<string, unknown>;
+    if (rec.type === 'image') {
+      appendPreview(state, JSON.stringify(formatImageBlockPlaceholder(rec.mimeType)));
+      return;
+    }
+    appendPreview(state, '{');
+    let first = true;
+    for (const k in rec) {
+      if (!Object.prototype.hasOwnProperty.call(rec, k)) continue;
+      const v = rec[k];
+      if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+      if (state.out.length >= PREVIEW_REDACT_WINDOW || state.nodes >= MAX_PREVIEW_NODES) {
+        state.truncated = true;
+        break;
+      }
+      if (!first) appendPreview(state, ',');
+      first = false;
+      appendPreview(state, `${JSON.stringify(k)}:`);
+      writeBoundedPreview(v, state, depth + 1, k);
+    }
+    appendPreview(state, '}');
+  } finally {
+    state.seen.delete(value);
+  }
+}
 
 /** 按变体统计的未消费更新（一个轮次一份）。 */
 export type UnconsumedUpdateTally = Map<string, { kind: 'known' | 'unknown'; count: number }>;
@@ -55,19 +177,43 @@ export function classifySessionUpdateVariant(variant: string): 'known' | 'unknow
   return KNOWN_SESSION_UPDATE_VARIANTS.has(variant) ? 'known' : 'unknown';
 }
 
-/** 未消费变体的摘要：先递归脱敏（图片 data / base64 折叠），再截断，避免把整段原始负载写进日志。 */
+/** 未消费变体的摘要：先有界预览（避免大对象深拷贝/全量 stringify 阻塞事件循环），再脱敏（密钥 + base64），最后截断。 */
 export function summarizeUnconsumedUpdate(update: unknown): string {
-  let text: string;
+  const state: PreviewState = { nodes: 0, out: '', truncated: false, seen: new WeakSet() };
   try {
-    const sanitized = sanitizeRawOutputValue(update);
-    text = JSON.stringify(sanitized.value) ?? String(sanitized.value);
+    writeBoundedPreview(update, state, 0);
   } catch {
-    text = String(update);
+    state.out = String(update);
   }
-  const redacted = redactBase64InString(text);
-  return redacted.length > UNCONSUMED_SUMMARY_MAX_CHARS
-    ? `${redacted.slice(0, UNCONSUMED_SUMMARY_MAX_CHARS)}…(共 ${redacted.length} 字符)`
-    : redacted;
+  const redacted = redactSecretsInText(state.out).replace(/[\u0000-\u001f\u007f\r\n]+/g, ' ');
+  if (redacted.length > UNCONSUMED_SUMMARY_MAX_CHARS) {
+    return `${sliceRedactedHead(redacted, UNCONSUMED_SUMMARY_MAX_CHARS)}…(共 ${redacted.length} 字符)`;
+  }
+  return state.truncated ? `${redacted}…(已截断)` : redacted;
+}
+
+/**
+ * 已消费变体（`agent_message_chunk` / `agent_thought_chunk`）收到非 text `ContentBlock` 时的去重留痕：
+ * 避免落入 `noteUnconsumedSessionUpdate` 误报为「未消费变体」。
+ */
+export function noteIgnoredChunkContent(
+  tally: UnconsumedUpdateTally,
+  agentId: string,
+  variant: 'agent_message_chunk' | 'agent_thought_chunk',
+  contentType: unknown,
+): boolean {
+  const safeType = cleanLogToken(typeof contentType === 'string' && contentType ? contentType : String(contentType), 64);
+  const key = `chunk:${variant}:${safeType}`;
+  const seen = tally.get(key);
+  if (seen) {
+    seen.count += 1;
+    return false;
+  }
+  tally.set(key, { kind: 'known', count: 1 });
+  log.info(
+    `ACP agent "${cleanLogToken(agentId, 64)}" sent non-text content block "${safeType}" in "${variant}" (not rendered)`,
+  );
+  return true;
 }
 
 /**
@@ -81,7 +227,10 @@ export function noteUnconsumedSessionUpdate(
   emit: (notice: { type: 'notice'; variant: string; kind: 'known' | 'unknown'; summary: string }) => void,
 ): boolean {
   const rawVariant = (update as { sessionUpdate?: unknown } | null | undefined)?.sessionUpdate;
-  const variant = typeof rawVariant === 'string' && rawVariant ? rawVariant : '(missing sessionUpdate)';
+  const variant =
+    typeof rawVariant === 'string' && rawVariant
+      ? cleanLogToken(rawVariant, 120) || '(missing sessionUpdate)'
+      : '(missing sessionUpdate)';
   const seen = tally.get(variant);
   if (seen) {
     seen.count += 1;
@@ -90,13 +239,14 @@ export function noteUnconsumedSessionUpdate(
   const kind = classifySessionUpdateVariant(variant);
   tally.set(variant, { kind, count: 1 });
   const summary = summarizeUnconsumedUpdate(update);
+  const safeAgent = cleanLogToken(agentId, 64);
   if (kind === 'known') {
     log.info(
-      `ACP agent "${agentId}" sent an unconsumed session/update variant "${variant}" (known v1 type, not rendered yet): ${summary}`,
+      `ACP agent "${safeAgent}" sent an unconsumed session/update variant "${variant}" (known v1 type, not rendered yet): ${summary}`,
     );
   } else {
     log.warn(
-      `ACP agent "${agentId}" sent an unknown session/update variant "${variant}" (not in the v1 session/update list): ${summary}`,
+      `ACP agent "${safeAgent}" sent an unknown session/update variant "${variant}" (not in the v1 session/update list): ${summary}`,
     );
   }
   emit({ type: 'notice', variant, kind, summary });
