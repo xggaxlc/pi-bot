@@ -258,6 +258,151 @@ test('AcpDirectControls: Bot 未指定模型时按 defaultModel、其次 initial
   }
 });
 
+test('AcpDirectControls: 未切换时展开账号默认模型行按 defaultModel 给档位，选择后按默认模型提交（#1005）', async () => {
+  const restoreDom = installMinimalDom();
+  const updates: Array<{ botId: string; patch: any }> = [];
+  let tree: any;
+  try {
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(AcpDirectControls, {
+          activeBot: {
+            id: 'bot-explicit-neon',
+            name: 'Explicit Neon',
+            acpAgentId: 'codex',
+            acpModel: 'gemini-4-neon',
+            acpThinkingLevel: 'xhigh',
+          },
+          linkedAcpAgent: DEFAULT_MODEL_AGENT,
+          onUpdateBot: async (botId: string, patch: any) => {
+            updates.push({ botId, patch });
+          },
+        }),
+      );
+    });
+
+    const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+    await renderer.act(async () => {
+      trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+
+    // 打开时默认展开的是当前显式模型 gemini-4-neon（支持 Xhigh）。
+    const initialPanelText = textOf(tree.root.findByProps({ 'data-dropdown-content': '1' }));
+    assert.ok(initialPanelText.includes('Xhigh'), '当前显式模型 Neon 应展示 Xhigh');
+
+    // 不点模型名，直接点「账号默认模型」行的展开箭头（默认行始终是第一项）。
+    const expandButtons = tree.root.findAll(
+      (node: any) => node.type === 'button' && node.props?.title === '展开思考深度',
+    );
+    assert.ok(expandButtons.length >= 1, '账号默认模型行应有展开按钮');
+    await renderer.act(async () => {
+      expandButtons[0].props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+
+    const chipButtons = tree.root
+      .findByProps({ 'data-dropdown-content': '1' })
+      .findAll((node: any) => node.type === 'button' && !node.props?.title?.includes('思考深度') && textOf(node) !== '完成')
+      .map((node: any) => textOf(node));
+    assert.deepEqual(
+      chipButtons,
+      ['默认思考', 'Low', 'Medium', 'High'],
+      '账号默认模型行应按 defaultModel（Hydrogen）给档位，不能带入当前显式模型 Neon 的 Xhigh',
+    );
+
+    const highBtn = tree.root
+      .findByProps({ 'data-dropdown-content': '1' })
+      .findAll((node: any) => node.type === 'button' && textOf(node) === 'High')[0];
+    assert.ok(highBtn);
+    await renderer.act(async () => {
+      highBtn.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+    assert.deepEqual(updates.at(-1), {
+      botId: 'bot-explicit-neon',
+      patch: { acpThinkingLevel: 'high', acpModel: '' },
+    });
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+  }
+});
+
+test('AcpDirectControls: 账号默认模型行档位与当前显式模型无关（no-think / initialModel）（#1005）', async () => {
+  const restoreDom = installMinimalDom();
+  const cases = [
+    {
+      name: '当前显式模型不支持思考时默认行仍可按 defaultModel 展开档位',
+      activeBot: {
+        id: 'bot-explicit-nothink',
+        name: 'Explicit NoThink',
+        acpAgentId: 'codex',
+        acpModel: 'no-think-model',
+      },
+      agent: DEFAULT_MODEL_AGENT,
+      expected: ['默认思考', 'Low', 'Medium', 'High'],
+    },
+    {
+      name: '没有 defaultModel 时默认行按 initialModel 给档位',
+      activeBot: {
+        id: 'bot-explicit-hydrogen',
+        name: 'Explicit Hydrogen',
+        acpAgentId: 'codex',
+        acpModel: 'gemini-4-hydrogen',
+        acpThinkingLevel: 'high',
+      },
+      agent: { ...DEFAULT_MODEL_AGENT, defaultModel: undefined },
+      expected: ['默认思考', 'Low', 'Medium', 'High', 'Xhigh'],
+    },
+  ];
+
+  try {
+    for (const item of cases) {
+      let tree: any;
+      try {
+        await renderer.act(async () => {
+          tree = renderer.create(
+            h(AcpDirectControls, {
+              activeBot: item.activeBot,
+              linkedAcpAgent: item.agent,
+              onUpdateBot: async () => {},
+            }),
+          );
+        });
+
+        const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+        await renderer.act(async () => {
+          trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+        });
+
+        const expandButtons = tree.root.findAll(
+          (node: any) => node.type === 'button' && node.props?.title === '展开思考深度',
+        );
+        assert.ok(expandButtons.length >= 1, `${item.name}：账号默认模型行应有展开按钮`);
+        await renderer.act(async () => {
+          expandButtons[0].props.onClick({ preventDefault() {}, stopPropagation() {} });
+        });
+
+        const chipButtons = tree.root
+          .findByProps({ 'data-dropdown-content': '1' })
+          .findAll((node: any) => node.type === 'button' && !node.props?.title?.includes('思考深度') && textOf(node) !== '完成')
+          .map((node: any) => textOf(node));
+        assert.deepEqual(chipButtons, item.expected, item.name);
+      } finally {
+        if (tree) {
+          await renderer.act(async () => {
+            tree.unmount();
+          });
+        }
+      }
+    }
+  } finally {
+    restoreDom();
+  }
+});
+
 test('AcpDirectControls: 每个 Codex 模型独立展示自己的思考深度，切到不支持 Max 的模型时提示并显示回落档位', async () => {
   const restoreDom = installMinimalDom();
   const updates: Array<{ botId: string; patch: any }> = [];

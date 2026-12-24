@@ -175,6 +175,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               }}
               concurrencyDraft={form.concurrencyDraft}
               onConcurrencyChange={form.setConcurrencyDraft}
+              settingsLoadFailed={form.settingsLoadFailed}
               globalConcurrency={form.globalConcurrency}
               globalShowThinking={form.globalShowThinking}
               showThinkingDraft={form.showThinkingDraft}
