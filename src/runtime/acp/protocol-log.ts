@@ -35,6 +35,7 @@ import {
   MAX_STDERR_TAIL_CHARS,
   REDACT_TRUNCATION_MARGIN_CHARS,
   redactSecretsInText,
+  sanitizeLogControlChars,
   sanitizeStderrTail,
   sliceRedactedHead,
 } from './output-sanitize.js';
@@ -48,6 +49,8 @@ export const PROTOCOL_LOG_ENV = 'PI_BOT_ACP_PROTOCOL_LOG';
 export const PROTOCOL_LOG_DIR_ENV = 'PI_BOT_ACP_PROTOCOL_LOG_DIR';
 /** 单行上限：正常 ACP 帧都在几 KB 内，超出几乎必然是正文/附件被塞进了 params。 */
 export const DEFAULT_MAX_PROTOCOL_LINE_CHARS = 4096;
+/** 仅开 `decoded` 档时的单行解析上限：避免合法大 JSON 帧被 4KB 截断后静默丢失摘要。 */
+export const MAX_PROTOCOL_DECODE_LINE_CHARS = 256 * 1024;
 
 const LEVELS: readonly ProtocolLogLevel[] = ['raw', 'decoded', 'decode_failed'];
 const DIRECTIONS: readonly ProtocolDirection[] = ['in', 'out'];
@@ -176,9 +179,11 @@ function pickSessionId(value: unknown): string | undefined {
 
 function shortText(value: unknown, max = 120): string | undefined {
   if (typeof value !== 'string') return undefined;
-  const flat = value.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+  // 先清洗控制字符并脱敏，再按保护占位符的边界截断，避免 120 字符切点漏出密钥明文前缀。
+  const redacted = redactSecretsInText(sanitizeLogControlChars(value));
+  const flat = redacted.replace(/\s+/g, ' ').trim();
   if (flat === '') return undefined;
-  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+  return flat.length > max ? `${sliceRedactedHead(flat, max)}…` : flat;
 }
 
 function summarizeError(error: unknown): string {
@@ -239,22 +244,25 @@ function logFrame(
     const prefix = `${label ? `${label} ` : ''}${dir}`;
     const wasTruncated = truncated || line.length > maxLineChars;
     const mark = wasTruncated ? TRUNCATED_MARK : '';
-    // 先在带余量的行上脱敏，再按 maxLineChars 截尾，避免把边界处的密钥前缀/尾部截断而漏脱敏。
+    // 先脱敏并清洗 ANSI/OSC/控制字符（防伪造日志行），再按 maxLineChars 截尾（保护占位符不被切半）。
     const safe =
       levels.has('raw') || levels.has('decode_failed')
-        ? (wasTruncated
-            ? sliceRedactedHead(redactSecretsInText(line), maxLineChars)
-            : redactSecretsInText(line))
+        ? (() => {
+            const redacted = sanitizeLogControlChars(redactSecretsInText(line));
+            return wasTruncated ? sliceRedactedHead(redacted, maxLineChars) : redacted;
+          })()
         : '';
     if (levels.has('raw')) log.info(`${prefix} raw: ${safe}${mark}`);
     if (!levels.has('decoded') && !levels.has('decode_failed')) return;
     try {
       const parsed: unknown = JSON.parse(line);
-      if (levels.has('decoded')) log.info(`${prefix} decoded: ${redactSecretsInText(summarizeMessage(parsed))}`);
+      if (levels.has('decoded')) {
+        log.info(`${prefix} decoded: ${sanitizeLogControlChars(redactSecretsInText(summarizeMessage(parsed)))}`);
+      }
     } catch (error) {
       if (!levels.has('decode_failed')) return;
       const message = error instanceof Error ? error.message : String(error);
-      log.warn(`${prefix} decode_failed: ${safe}${mark} :: ${redactSecretsInText(message)}`);
+      log.warn(`${prefix} decode_failed: ${safe}${mark} :: ${sanitizeLogControlChars(redactSecretsInText(message))}`);
     }
   } catch {
     // 可观测性故障绝不能打挂 ACP 协议流。
@@ -310,7 +318,13 @@ function tappedWritable(
       } catch {
         // 可观测性故障绝不能打挂 ACP 协议流。
       }
-      await writer?.write(chunk);
+      try {
+        await writer?.write(chunk);
+      } catch (error) {
+        safeReleaseLock(writer);
+        writer = undefined;
+        throw error;
+      }
     },
     async close() {
       safeFlushSplitter(splitter);
@@ -318,6 +332,7 @@ function tappedWritable(
         await writer?.close();
       } finally {
         safeReleaseLock(writer);
+        writer = undefined;
       }
     },
     async abort(reason) {
@@ -326,6 +341,7 @@ function tappedWritable(
         await writer?.abort(reason);
       } finally {
         safeReleaseLock(writer);
+        writer = undefined;
       }
     },
   });
@@ -351,13 +367,18 @@ export interface ProtocolTapOptions {
  */
 export function createProtocolTap(options: ProtocolTapOptions = {}): ProtocolTap {
   const settings = options.settings ?? resolveProtocolLogSettings();
-  const label = options.label?.trim() || undefined;
+  const rawLabel = options.label?.trim();
+  const label = rawLabel ? sanitizeLogControlChars(rawLabel) : undefined;
   const makeTap = (dir: ProtocolDirection): LineSplitter | undefined => {
     const levels = settings[dir];
     if (levels.size === 0) return undefined;
+    const onlyDecoded = levels.has('decoded') && !levels.has('raw') && !levels.has('decode_failed');
+    const splitterLimit = onlyDecoded
+      ? Math.max(settings.maxLineChars, MAX_PROTOCOL_DECODE_LINE_CHARS)
+      : settings.maxLineChars + REDACT_TRUNCATION_MARGIN_CHARS;
     return createLineSplitter(
       (line, truncated) => logFrame(dir, levels, line, truncated, settings.maxLineChars, label),
-      settings.maxLineChars + REDACT_TRUNCATION_MARGIN_CHARS,
+      splitterLimit,
     );
   };
   const inTap = makeTap('in');
@@ -380,18 +401,36 @@ export interface StderrCapture {
 export function createStderrCapture(maxChars: number = MAX_STDERR_TAIL_CHARS): StderrCapture {
   const limit = Math.max(1, Math.floor(maxChars));
   const bufferLimit = limit + REDACT_TRUNCATION_MARGIN_CHARS;
-  // stderr 的 chunk 边界会切在多字节字符中间，直接 `toString('utf8')` 会产出替换字符。
-  const decoder = new StringDecoder('utf8');
-  let buffer = '';
+  const maxTailBytes = bufferLimit * 4;
+  // 保存有界原始字节尾并在 read() 时独立解码，避免跨 chunk UTF-8 切坏或提前 end() 破坏后续 push()。
+  let rawTail = Buffer.alloc(0);
+  let droppedPrefix = false;
   return {
     push(chunk: string | Uint8Array): void {
-      const text = typeof chunk === 'string' ? chunk : decoder.write(Buffer.from(chunk));
-      if (text === '') return;
-      const next = buffer + text;
-      buffer = next.length > bufferLimit ? next.slice(-bufferLimit) : next;
+      const incoming = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk);
+      if (incoming.length === 0) return;
+      const combined = rawTail.length === 0 ? incoming : Buffer.concat([rawTail, incoming]);
+      if (combined.length > maxTailBytes) {
+        droppedPrefix = true;
+        let start = combined.length - maxTailBytes;
+        // 丢掉被切在头部的 UTF-8 续字节（10xxxxxx），保证起点是完整字符边界。
+        let skipped = 0;
+        while (start < combined.length && skipped < 3 && (combined[start]! & 0xc0) === 0x80) {
+          start += 1;
+          skipped += 1;
+        }
+        rawTail = Buffer.from(combined.subarray(start));
+      } else {
+        rawTail = combined;
+      }
     },
     read(): string {
-      return buffer.trim() === '' ? '' : sanitizeStderrTail(buffer, limit);
+      if (rawTail.length === 0) return '';
+      const text = new StringDecoder('utf8').write(rawTail);
+      if (text.trim() === '') return '';
+      const prefixTruncated = droppedPrefix || text.length > bufferLimit;
+      const tailWindow = text.length > bufferLimit ? text.slice(-bufferLimit) : text;
+      return sanitizeStderrTail(tailWindow, limit, { truncatedPrefix: prefixTruncated });
     },
   };
 }

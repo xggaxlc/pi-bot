@@ -4,6 +4,13 @@
 // 敏感字段跳过的统一后果说明：跳过不是「完成了」，提交时这个字段会是空的。
 const SENSITIVE_SKIPPED_CONSEQUENCE = '提交时该字段会为空，需要用户手工输入。';
 
+function takeoverWarningFields(tab) {
+  if (tab && tab.ungroupedTakeover === true && tab.takeoverWarning) {
+    return { ungroupedTakeover: true, warning: tab.takeoverWarning };
+  }
+  return {};
+}
+
 // ------------------------------------------------------------------ commands
 
 async function collectPageSnapshot(tab, opts) {
@@ -110,6 +117,7 @@ async function cmdSnapshot(params) {
     revision,
     frames: merged.frames,
     consoleErrors,
+    ...takeoverWarningFields(tab),
   };
 }
 
@@ -131,13 +139,6 @@ function parseClickCoords(params) {
 }
 
 async function clickAtPoint(tab, x, y) {
-  if (!tab.active) {
-    try {
-      await chrome.tabs.update(tab.id, { active: true });
-    } catch {
-      // ignore
-    }
-  }
   const before = await runInPage(tab.id, pibextSummaryPage, null, 0);
   const probe = await runInPage(tab.id, pibextProbePointPage, { x, y }, 0);
   if (!probe) throw extError('script_failed', '坐标点击探测失败：页面未返回结果。');
@@ -155,6 +156,13 @@ async function clickAtPoint(tab, x, y) {
   }
   if (probe.covered === true) {
     throw extError('covered', describeCoveredError(label, { ...probe, atPoint: true }));
+  }
+  if (!tab.active) {
+    try {
+      await chrome.tabs.update(tab.id, { active: true });
+    } catch {
+      // ignore
+    }
   }
   await moveCursorFx(tab.id, 0, { x, y, viewport: probe.viewport });
   const armedFrames = await armFileChooserGuardForTab(tab.id, 0, tab.url || '');
@@ -176,11 +184,14 @@ async function clickAtPoint(tab, x, y) {
   const after = await waitForChange(tab.id, before, undefined, 0);
   const urlChanged = after.url !== before.url;
   const textChanged = after.snippet !== before.snippet || after.textLength !== before.textLength;
+  const hitStr = probe.hit || '';
+  const hitIframe = probe.hitIsIframe === true || /^<?iframe(?:[#.\s>]|$)/i.test(hitStr);
   return {
     uid: '',
     x,
     y,
-    hit: probe.hit || '',
+    hit: hitStr,
+    ...(hitIframe ? { hitIframe: true, note: '命中了 <iframe>（未探测内部遮挡或文件选择口）。' } : {}),
     reanchored: false,
     reanchoredBy: '',
     scrolledIntoView: false,
@@ -192,6 +203,7 @@ async function clickAtPoint(tab, x, y) {
     },
     newTextSnippet: textChanged ? String(after.snippet || '').slice(0, 300) : '',
     errorClass: urlChanged ? L.classifyBrowserError({ navigated: true }).errorClass : '',
+    ...takeoverWarningFields(tab),
   };
 }
 
@@ -275,6 +287,7 @@ async function cmdClick(params) {
     },
     newTextSnippet: textChanged ? String(after.snippet || '').slice(0, 300) : '',
     errorClass: urlChanged ? L.classifyBrowserError({ navigated: true }).errorClass : '',
+    ...takeoverWarningFields(tab),
   };
 }
 
@@ -355,6 +368,19 @@ async function cmdFill(params) {
     const setRes = await runInPage(tab.id, pibextSetValuePage, { ...locator, value: text }, locator.frameId);
     if (!setRes || setRes.found === false) {
       throw extError('stale_uid', `元素 ${uid} 在填写时已从页面消失（可能已变更），请重新取快照。`);
+    }
+    if (setRes.blocked === true) {
+      if (setRes.reason === 'sensitive') {
+        return {
+          uid,
+          skipped: true,
+          skippedSensitive: 1,
+          name: '',
+          valueLength: 0,
+          message: `目标是敏感字段（密码/验证码/银行卡/证件号等），已跳过 1 个敏感字段：未填写、未回显；${SENSITIVE_SKIPPED_CONSEQUENCE}`,
+        };
+      }
+      throw extError('not_settable', `元素 ${uid} 不可填写（${setRes.error || setRes.reason}）。`);
     }
     if (setRes.applied === false && setRes.error) {
       throw extError('fill_mismatch', `元素 ${uid} 填写失败：${setRes.error}`);
@@ -479,34 +505,47 @@ async function cmdFind(params) {
   if (result.totalMatched === 0 && hasOnlyText) {
     const fbCollected = await collectTextFallback(tab, criteria.text, scopeLocator);
     const existingKeys = new Set(state.merged.elements.map((el) => `${el.frameId}::${el.locatorPath}`));
-    const dedupedFrames = fbCollected.frames.map((fr) => ({
-      ...fr,
-      elements: fr.elements.filter((spec) => {
+    const dedupedFrames = fbCollected.frames.map((fr) => {
+      let removed = 0;
+      const elements = fr.elements.filter((spec) => {
         const key = `${fr.frameId}::${L.locatorCssPathForElement(spec)}`;
-        if (existingKeys.has(key)) return false;
+        if (existingKeys.has(key)) {
+          removed += 1;
+          return false;
+        }
         existingKeys.add(key);
         return true;
-      }),
-    }));
+      });
+      const baseTotal = typeof fr.totalElements === 'number' ? fr.totalElements : fr.elements.length;
+      return {
+        ...fr,
+        elements,
+        totalElements: Math.max(elements.length, baseTotal - removed),
+      };
+    });
     const fbMerged = L.mergeFrameSnapshots(dedupedFrames, 50, state.merged.elements.length);
     if (fbMerged.truncated === true) fallbackTruncated = true;
     if (fbMerged.elements.length > 0) {
-      // 在同代 uid 表内追加兜底元素（不推进 generation、不改常规快照指纹），保证先前 uid 仍可操作。
-      const combined = state.merged.elements.concat(fbMerged.elements);
-      const persisted = await appendFallbackUidMap(
-        tab.id,
-        tab.url || '',
-        state.plan.generation,
-        combined,
-        state.merged.elements.length,
-      );
-      generation = persisted.plan.generation;
-      const fbRows = L.markDuplicateNames(persisted.rows).slice(state.merged.elements.length);
-      const fbResult = L.matchFindRows(fbRows, { text: criteria.text }, params.limit);
-      if (fbResult.totalMatched > 0) {
-        result = fbResult;
-        fallback = true;
-        fallbackTotalElements = fbMerged.totalElements;
+      // 先预匹配，确认真的有命中再落盘兜底 uid，避免 0 命中写入多余映射。
+      const fbPreview = L.matchFindRows(L.markDuplicateNames(fbMerged.elements), { text: criteria.text }, params.limit);
+      if (fbPreview.totalMatched > 0) {
+        // 在同代 uid 表内追加兜底元素（不推进 generation、不改常规快照指纹），保证先前 uid 仍可操作。
+        const combined = state.merged.elements.concat(fbMerged.elements);
+        const persisted = await appendFallbackUidMap(
+          tab.id,
+          tab.url || '',
+          state.plan.generation,
+          combined,
+          state.merged.elements.length,
+        );
+        generation = persisted.plan.generation;
+        const fbRows = L.markDuplicateNames(persisted.rows).slice(state.merged.elements.length);
+        const fbResult = L.matchFindRows(fbRows, { text: criteria.text }, params.limit);
+        if (fbResult.totalMatched > 0) {
+          result = fbResult;
+          fallback = true;
+          fallbackTotalElements = fbMerged.totalElements;
+        }
       }
     }
   }
@@ -521,6 +560,7 @@ async function cmdFind(params) {
     ...(fallback ? { fallback: true } : {}),
     ...(fallbackTruncated ? { fallbackTruncated: true } : {}),
     ...(fallback && fallbackTotalElements > result.totalMatched ? { fallbackTotalElements } : {}),
+    ...takeoverWarningFields(tab),
   };
 }
 
@@ -745,7 +785,7 @@ async function cmdRead(params) {
     throw extError('sensitive_refused', '目标是敏感字段（密码/验证码/银行卡/证件号等），内容不读出。');
   }
   const clipped = L.truncateText(typeof res.text === 'string' ? res.text : '', 20000);
-  return { text: clipped.text, truncated: clipped.truncated, url: tab.url || '' };
+  return { text: clipped.text, truncated: clipped.truncated, url: tab.url || '', ...takeoverWarningFields(tab) };
 }
 
 async function cmdScroll(params) {
@@ -885,7 +925,7 @@ async function cmdNavigate(params) {
       created: true,
       scope,
       tabId: tab.id,
-      groupId,
+      groupId: typeof groupId === 'number' && groupId >= 0 ? groupId : null,
       urlBefore: '',
       urlAfter: afterTab && afterTab.url ? afterTab.url : url,
       ...navReadyFields(ready),
@@ -917,7 +957,7 @@ async function cmdNavigate(params) {
     created: false,
     scope,
     tabId: tab.id,
-    groupId: tab.groupId,
+    groupId: typeof tab.groupId === 'number' && tab.groupId >= 0 ? tab.groupId : null,
     urlBefore: before,
     urlAfter: afterTab && afterTab.url ? afterTab.url : url,
     uidInvalidation: invalidated ? 'ok' : 'failed',
@@ -1066,7 +1106,17 @@ async function cmdClose(params) {
   }
   const unbound = L.shouldUnbindAfterClose({ closedTabId: targetTabId, boundTabId });
   if (unbound) await clearWorkTabRecord(scope, targetTabId);
-  return { closed: true, tabId: targetTabId, scope, unbound };
+  const takeoverWarning =
+    boundUngrouped && rec && rec.takeoverUngrouped === true
+      ? {
+          ungroupedTakeover: true,
+          warning:
+            typeof UNGROUPED_TAKEOVER_WARNING === 'string'
+              ? UNGROUPED_TAKEOVER_WARNING
+              : '当前窗口不支持分组，已无分组接管活动页，关闭前请确认。',
+        }
+      : {};
+  return { closed: true, tabId: targetTabId, scope, unbound, ...takeoverWarning };
 }
 
 // ------------------------------------------------------------------ 引用失效重锚

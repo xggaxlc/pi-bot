@@ -235,7 +235,9 @@ export function useEditBotForm({
               ? Number(rawDefault)
               : NaN;
         const fallbackDefault =
-          Number.isInteger(parsedDefault) && parsedDefault >= BOT_CONCURRENCY_MIN
+          Number.isInteger(parsedDefault) &&
+          parsedDefault >= BOT_CONCURRENCY_MIN &&
+          parsedDefault <= BOT_CONCURRENCY_MAX
             ? parsedDefault
             : DEFAULT_BOT_CONCURRENCY;
         const rawGlobal = settings.defaults?.['runtime.concurrency'];
@@ -246,7 +248,11 @@ export function useEditBotForm({
               ? Number(rawGlobal)
               : NaN;
         setGlobalConcurrency(
-          Number.isInteger(globalVal) && globalVal >= BOT_CONCURRENCY_MIN ? globalVal : fallbackDefault,
+          Number.isInteger(globalVal) &&
+            globalVal >= BOT_CONCURRENCY_MIN &&
+            globalVal <= BOT_CONCURRENCY_MAX
+            ? globalVal
+            : fallbackDefault,
         );
         const override = settings.overrides?.['runtime.concurrency'];
         if (override !== undefined && override !== null) {

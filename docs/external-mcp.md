@@ -2,6 +2,7 @@
 
 Pi-Bot 提供一个标准 MCP 服务端入口 `POST /mcp`，供 Claude Code、Codex 等外部 MCP 客户端接入。
 外部接入不是 Bot：不绑定任何 Bot、不需要名字，来源固定显示为「外部接入」。
+（注：§1–§4 说明入站 `POST /mcp` 服务；向外部 ACP 智能体出站原生下发 `mcp.json` 的安全边界见 §5。）
 
 ## 1. 授权方式（OAuth 2.1）
 
@@ -113,3 +114,12 @@ url = "https://<host>/mcp"
   `failed` 带 `error`，进行中为 `working`，取消为 `cancelled`。`tasks/cancel` 返回空 ack；
   `tasks/update` 暂不支持输入写回，返回 JSON-RPC 错误 `-32601` 并提示改用 `message_task` 追加任务说明。
   未声明能力的客户端不会收到 task 形状。
+
+## 5. 出站：外部 MCP 原生下发边界
+
+平台在创建或载入外部 ACP 会话（`session/new` / `session/load`）时，会按 `effectiveRules(policy, bot.security).rules.network` 决定是否把 `mcp.json` 中配置的外部 MCP 原生下发给第三方 CLI：
+
+- **`network === 'allow'`（`standard` / `open` 默认）**：允许原生下发非 OAuth 外部 MCP。平台会将 `${VAR}` 与 `$$` 解析成真值写入会话参数交给第三方 CLI；**原生调用不经过 `wrapLlmBlocks` 包裹和逐次审批**。每次会话绑定外部 MCP 指纹时，会写入一条 `db.audit`（`capability: "network"`、`decision: "allow"`），仅记录下发的服务名列表，不包含凭据值或 URL secret。
+- **`network === 'ask'` 或 `'deny'`（如 `strict` 预设或 Bot 覆写）**：禁止原生下发外部 MCP，仅保留平台桥接 MCP，让外部 CLI 经 `platform_mcp_call` 代理执行，完整受 `network` 审批、`backgroundApproval`、审计与 `wrapLlmBlocks` 管控；有已启用外部服务时会在会话内写入一条提示。
+- **始终不原生下发的情况**：OAuth 类 HTTP 服务（配置了 `oauth` 或平台本地存在未失效的 OAuth 授权状态，且展开 `${VAR}` 后无可用静态 `Authorization` 头）、非 `http:`/`https:` 协议的 URL、字段非法或配置了 `PI_BOT_ACP_EXTERNAL_MCP=0|false|off`。
+- **热会话漂移检测**：`network` 策略、外部 MCP 清单或解析后的凭据摘要变化时自动驱逐旧热会话（仅在 `evictSession` 成功后删除旧指纹）；`mcp.json` 临时损坏或读盘失败时跳过误驱逐。

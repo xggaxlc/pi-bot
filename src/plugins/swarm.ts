@@ -6,6 +6,12 @@ import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { isSwarmCoordinatorSession, isSwarmMemberSession, parseSwarmTaskId } from '../runtime/session-kind.js';
 import {
+  SWARM_ACP_AGENT_ID_DESC_MANAGER,
+  SWARM_ACP_AGENT_ID_DESC_MEMBER,
+  SWARM_MODEL_DESC_MANAGER,
+  SWARM_MODEL_DESC_MEMBER,
+} from '../runtime/swarm/member-spawn.js';
+import {
   SWARM_ACTION_DESCRIPTION_COORDINATOR,
   SWARM_ACTION_DESCRIPTION_DM,
   formatSwarmStatusText,
@@ -102,9 +108,9 @@ export function createSwarmPlugin(services: PluginServices, options: SwarmPlugin
       name: opt(str({ description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' })),
       brief: opt(str({ description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' })),
       role: opt(str({ description: 'add 可选：worker（默认）或 verifier。' })),
-      model: opt(str({ description: 'add/model 可选：模型引用 provider/modelId 或唯一模型 id。' })),
+      model: opt(str({ description: SWARM_MODEL_DESC_MANAGER })),
       thinkingLevel: opt(str({ description: 'add/model 可选：off / minimal / low / medium / high / xhigh / max。' })),
-      acpAgentId: opt(str({ description: 'add 可选：外部 ACP 智能体 id，如 antigravity/codex/codebuddy；与 fork 互斥，可与 model/thinkingLevel 同传覆写。ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎。' })),
+      acpAgentId: opt(str({ description: SWARM_ACP_AGENT_ID_DESC_MANAGER })),
       fork: opt(str({ description: 'add 可选：coordinator 或已有成员名，继承其会话上下文。' })),
       n: opt(num({ description: 'add 可选：批量创建同质分身数量（n>1 时生成 <name>-1..n；n=1 时直接用 <name>）。' })),
       tasks: opt(arr(str(), { description: 'add 可选：按分片任务列表创建 <name>-1..k。' })),
@@ -249,9 +255,9 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
       name: opt(str({ description: '成员名（add / kill 使用）：小写字母/数字/-/_，1–24 位。' })),
       role: opt(str({ description: 'add 可选：worker（默认）或 verifier。' })),
       brief: opt(str({ description: 'add 必填：下级成员初始任务书，自包含并自动 @下级成员。' })),
-      model: opt(str({ description: 'add 可选：原生模型 provider/modelId 或唯一模型 id。' })),
+      model: opt(str({ description: SWARM_MODEL_DESC_MEMBER })),
       thinkingLevel: opt(str({ description: 'add 可选：off / minimal / low / medium / high / xhigh / max。' })),
-      acpAgentId: opt(str({ description: 'add 可选：外部 ACP 智能体 id（与 fork 互斥，可与 model / thinkingLevel 同传覆写；ACP Bot 省略且未指定原生 model 时默认继承主 Bot 的 ACP 引擎）。' })),
+      acpAgentId: opt(str({ description: SWARM_ACP_AGENT_ID_DESC_MEMBER })),
       fork: opt(str({ description: 'add 可选：仅可 fork 自己或自己子树内的存活成员（无权 fork coordinator、兄弟或已终止成员）。' })),
       n: opt(num({ description: 'add 可选：批量创建同质分身数量。' })),
       tasks: opt(arr(str(), { description: 'add 可选：按分片任务列表创建 <name>-1..k。' })),

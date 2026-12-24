@@ -515,3 +515,187 @@ test('ACP Bot 开 Swarm：默认继承主 Bot ACP 引擎与模型/思考等级�
     assert.ok(remoteMemberRes.members![0]!.modelId);
   }
 });
+
+test('Slice C1 回归：未探测 ACP Bot 省略 acpAgentId 传裸模型报引导错；显式不支持思考等级被拒；switchMemberModel 拦截停用/原生模型/snapshot 异常', async () => {
+  const { resolveAndApplyMemberSwitchModel, SWARM_MODEL_DESC_MANAGER, SWARM_MODEL_DESC_MEMBER } =
+    await import('../src/runtime/swarm/member-spawn.js');
+  const { buildSwarmToolDefinitions } = await import('../src/runtime/acp-platform-bridge/tool-definitions/swarm.js');
+  const { probeAcpAgent } = await import('../src/runtime/acp/manager/index.js');
+  const { conversationIdOf } = await import('../src/domain/conversation-id.js');
+
+  // 1) 注册一个从未探测过的 ACP 智能体（other-acp-agent 已在上一用例运行过并写入探测缓存）
+  saveAcpConfig({
+    acpAgents: {
+      'fake-acp-agent': { name: 'Fake ACP', command: process.execPath, args: [fixturePath] },
+      'other-acp-agent': { name: 'Other ACP', command: process.execPath, args: [fixturePath] },
+      'never-probed-acp': { name: 'Never Probed ACP', command: process.execPath, args: [fixturePath] },
+      'disabled-acp': { name: 'Disabled ACP', command: process.execPath, args: [fixturePath], enabled: false },
+    },
+  });
+  const unprobedBot = platform.store.createBot({ name: 'UnprobedAcpOwner', model, acpAgentId: 'never-probed-acp' });
+  const unprobedDm = String((await platform.ensureDmThread(unprobedBot.id)).id);
+  const unprobedCreated = await platform.swarms.createSwarm({
+    botId: unprobedBot.id,
+    conversationId: unprobedDm,
+    goal: 'unprobed bare model',
+    skipKickoff: true,
+  });
+  assert.equal(unprobedCreated.ok, true, unprobedCreated.ok ? '' : unprobedCreated.message);
+  if (!unprobedCreated.ok) return;
+  const bareRes = await platform.swarms.addMembers({
+    swarmId: unprobedCreated.swarm.id,
+    name: 'bare-m',
+    brief: 'should error cleanly',
+    model: 'some-unprobed-acp-model',
+  });
+  assert.equal(bareRes.ok, false);
+  assert.match(bareRes.message, /尚未探测/);
+  assert.match(bareRes.message, /acpAgentId="never-probed-acp"/);
+  assert.match(bareRes.message, /acp:never-probed-acp\/some-unprobed-acp-model/);
+
+  // 2) 未探测 ACP 成员 switchMemberModel 遇原生 provider/modelId -> 明确拒绝跨引擎
+  // （addMembers 会立即启动 fake-acp-agent 并写探测缓存，所以这里用另一个尚未启动过的 agent 直接测切换路径）
+  saveAcpConfig({
+    acpAgents: {
+      'fake-acp-agent': { name: 'Fake ACP', command: process.execPath, args: [fixturePath] },
+      'other-acp-agent': { name: 'Other ACP', command: process.execPath, args: [fixturePath] },
+      'never-probed-acp': { name: 'Never Probed ACP', command: process.execPath, args: [fixturePath] },
+      'never-probed-switch': { name: 'Never Probed Switch', command: process.execPath, args: [fixturePath] },
+      'disabled-acp': { name: 'Disabled ACP', command: process.execPath, args: [fixturePath], enabled: false },
+    },
+  });
+  const unprobedMemberAdd = await platform.swarms.addMembers({
+    swarmId: unprobedCreated.swarm.id,
+    name: 'unp-w',
+    brief: 'unprobed acp member',
+    acpAgentId: 'never-probed-acp',
+  });
+  assert.equal(unprobedMemberAdd.ok, true, unprobedMemberAdd.message);
+  await waitMemberIdle(unprobedCreated.swarm.id, 'unp-w');
+  const nativeSwitch = await resolveAndApplyMemberSwitchModel({
+    deps: {
+      models: platform.models,
+      harness: () => platform.harnessInstance,
+      threads: () => (platform as unknown as { threads: unknown }).threads as never,
+    },
+    bot: unprobedBot,
+    member: { conversationId: String(conversationIdOf(unprobedMemberAdd.members![0]!.conversationId)), acpAgentId: 'never-probed-switch' },
+    model: 'pi-test/test-catalog-levels',
+  });
+  assert.equal(nativeSwitch.ok, false);
+  if (!nativeSwitch.ok) assert.match(nativeSwitch.message, /不支持跨引擎切换到原生模型/);
+
+  // 3) 已探测 fake-acp-agent：显式传不支持/无法对齐的 thinkingLevel -> 明确拒绝
+  await probeAcpAgent('fake-acp-agent');
+  const noThinkExplicit = await platform.swarms.addMembers({
+    swarmId: unprobedCreated.swarm.id,
+    name: 'nt-bad',
+    brief: 'explicit thinking on no-think model',
+    acpAgentId: 'fake-acp-agent',
+    model: 'no-think-model',
+    thinkingLevel: 'low',
+  });
+  assert.equal(noThinkExplicit.ok, false);
+  assert.match(noThinkExplicit.message, /不支持思考等级/);
+
+  // 显式传入无法对齐的 thinkingLevel 被拒；继承的同值自动降级/清除不阻塞。
+  const { resolveSubagentModelAndThinking } = await import('../src/runtime/work-subagent-model.js');
+  const { persistProbeSummary, flushAcpProbeCache } = await import('../src/runtime/acp/probe-cache.js');
+  const probeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-swarm-probe-'));
+  const customAcpPath = path.join(probeTmp, 'acp.json');
+  try {
+    saveAcpConfig({ acpAgents: { 'high-only-acp': { name: 'High Only', command: process.execPath, args: [], enabled: true } } }, customAcpPath);
+    persistProbeSummary(customAcpPath, 'high-only-acp', {
+      connected: true,
+      authenticated: 'ok',
+      needsAuth: false,
+      authMethods: [],
+      supportsLogout: false,
+      supportsLoadSession: true,
+      supportsCloseSession: true,
+      models: [{ id: 'high-only', name: 'High Only Model', thinkingLevels: [{ id: 'high', name: 'High' }] }],
+      initialModel: 'high-only',
+      thinkingLevels: [{ id: 'high', name: 'High' }],
+      lastCheckedAt: Date.now(),
+    });
+    flushAcpProbeCache();
+    const unalignedExplicit = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b-ua', acpAgentId: 'high-only-acp', acpModel: 'high-only' } as never,
+      rawThinking: 'off',
+      customAcpPath,
+    });
+    assert.equal(unalignedExplicit.ok, false);
+    if (!unalignedExplicit.ok) {
+      assert.match(unalignedExplicit.message, /不支持思考等级「off」/);
+      assert.match(unalignedExplicit.message, /支持：high/);
+    }
+    const unalignedInherited = resolveSubagentModelAndThinking({
+      models: undefined,
+      bot: { id: 'b-ua-inh', acpAgentId: 'high-only-acp', acpModel: 'high-only' } as never,
+      inheritedThinking: 'off',
+      customAcpPath,
+    });
+    assert.equal(unalignedInherited.ok, true);
+    if (unalignedInherited.ok) assert.equal(unalignedInherited.thinkingLevel, undefined);
+  } finally {
+    fs.rmSync(probeTmp, { recursive: true, force: true });
+  }
+
+  // 4) switchMemberModel 在 member.acpAgentId 被停用后拒绝切换
+  saveAcpConfig({
+    acpAgents: {
+      'fake-acp-agent': { name: 'Fake ACP', command: process.execPath, args: [fixturePath] },
+      'other-acp-agent': { name: 'Other ACP', command: process.execPath, args: [fixturePath] },
+      'never-probed-acp': { name: 'Never Probed ACP', command: process.execPath, args: [fixturePath], enabled: false },
+      'disabled-acp': { name: 'Disabled ACP', command: process.execPath, args: [fixturePath], enabled: false },
+    },
+  });
+  const disabledSwitch = await platform.swarms.switchMemberModel({
+    swarmId: unprobedCreated.swarm.id,
+    name: 'unp-w',
+    model: 'gemini-4-neon',
+  });
+  assert.equal(disabledSwitch.ok, false);
+  assert.match(disabledSwitch.message, /已停用/);
+
+  // 恢复 other-acp-agent 启用状态以免影响后续
+  saveAcpConfig({
+    acpAgents: {
+      'fake-acp-agent': { name: 'Fake ACP', command: process.execPath, args: [fixturePath] },
+      'other-acp-agent': { name: 'Other ACP', command: process.execPath, args: [fixturePath] },
+      'disabled-acp': { name: 'Disabled ACP', command: process.execPath, args: [fixturePath], enabled: false },
+    },
+  });
+
+  // 5) resolveAndApplyMemberSwitchModel 不吞 harness().snapshot 异常，防止脑裂
+  let overrideCalled = false;
+  const snapFail = await resolveAndApplyMemberSwitchModel({
+    deps: {
+      models: platform.models,
+      harness: () => ({
+        snapshot: async () => { throw new Error('disk io boom'); },
+      }) as never,
+      threads: () => ({
+        setThreadAgentOverrides: async () => {
+          overrideCalled = true;
+          return {};
+        },
+      }) as never,
+    },
+    bot: unprobedBot,
+    member: { conversationId: String(conversationIdOf(unprobedMemberAdd.members![0]!.conversationId)), acpAgentId: 'fake-acp-agent' },
+    model: 'gemini-4-hydrogen',
+  });
+  assert.equal(snapFail.ok, false);
+  if (!snapFail.ok) assert.match(snapFail.message, /读取成员会话状态失败.*disk io boom/);
+  assert.equal(overrideCalled, false, 'snapshot 失败时不得继续写线程覆写');
+
+  // 6) Swarm 工具描述常量与 ACP 桥接定义对齐
+  const dmDef = buildSwarmToolDefinitions('dm').find((d) => d.name === 'swarm')!;
+  const memberDef = buildSwarmToolDefinitions('swarm').find((d) => d.name === 'swarm')!;
+  assert.equal((dmDef.inputSchema as { properties: { model: { description: string } } }).properties.model.description, SWARM_MODEL_DESC_MANAGER);
+  assert.equal((memberDef.inputSchema as { properties: { model: { description: string } } }).properties.model.description, SWARM_MODEL_DESC_MEMBER);
+  assert.match(SWARM_MODEL_DESC_MANAGER, /acp:<agentId>\/<modelId>/);
+  assert.match(SWARM_MODEL_DESC_MANAGER, /同引擎内切换/);
+});

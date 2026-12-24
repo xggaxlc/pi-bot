@@ -13,6 +13,7 @@
 | 防无人值守时被自动点「允许」 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档 | `src/runtime/approval-helpers.ts` 的 `applyBackgroundApprovalPolicy` |
 | 防外部智能体乱动文件 | ACP 发起的权限请求先算路径归属（realpath 规范化），**算不清就拒**；可选的 `workspace_edits` 自动放行档有硬限制：仅限原生 `edit`/`delete`/`move`（映射后 `evalTool === 'write'` 且无 `forceAsk`）、禁止平台工具/MCP 包装/解包 deferred 工具及任何 shell 信号、全部目标 realpath 后须落在 `cwd` 内、且 `cwd` 不得为根目录/家目录/数据目录及其祖先（`isBroadWorkspaceRoot`），策略 `deny` 仍优先并写审计，且排除受保护 Git 路径（`.git/hooks/**`、`.git/config`/`config.*`、`.git/info/**`、`.gitmodules` 及 `.git` 文件本身），策略 `deny` 仍优先并写审计；命中受保护 Git 路径强制走审批/无人值守拒绝，其余一律退回 `follow_policy` | `src/runtime/acp/permission-gate.ts`（`unknown` → deny）；`src/runtime/acp/tool-paths.ts` |
 | 事后能查 | 每次自动放行 / 拒绝都落一条审计 | `db.audit`（`evaluateCall` 各分支） |
+| 出站外部 MCP 原生下发边界 | 仅当 `effectiveRules(policy, bot.security).rules.network === 'allow'`（`standard` / `open` 默认）且未设 `PI_BOT_ACP_EXTERNAL_MCP=0` 时，才向外部 ACP 智能体原生下发非 OAuth 外部 MCP，并在会话绑定指纹时落一条仅含服务名的审计（不含凭据/URL secret）；`network` 为 `ask` / `deny`（如 `strict` 或 Bot 覆写）时禁止原生下发，仅保留平台桥接走 `platform_mcp_call` 代理（受 `network` 审批、`backgroundApproval`、审计与 `wrapLlmBlocks` 管控）。OAuth 服务一律不下发 | `src/runtime/acp/external-mcp-servers.ts`、`src/runtime/acp/direct-chat/mcp-servers.ts` |
 
 ## 2. 我们不防什么
 
@@ -23,6 +24,7 @@
 | 同机的其它进程、本机其它登录用户 | 没有沙箱、不降权。唯一的缓解（把 shell 的 `HOME` 指到工作区）**只在 Windows 上有效、且默认关闭**，它自己就写明不是沙箱 | `src/runtime/shell-isolation.ts` 文件头：「This is a **mitigation, not a sandbox**… Real isolation needs an OS-level sandbox」；开关判据 `shellIsolationEnabled`（`win32` + `PI_BOT_SHELL_ISOLATION=1`） |
 | 已经拿到的凭据本身 | `bash` 是**主动**把 Bot 的凭据注入命令环境的（这是它的功能）；脱敏只覆盖已知形态，任意变换（rot13、切片重排、只打印前 8 位）都能过 | `src/plugins/shell.ts` 的 `resolveBotSecretsForExecution`；`redactSecretsInText` 注释里列出的「故意不覆盖」：无已知前缀的裸随机串、PEM 私钥正文、散文式提及；命令行的凭据路径扫描同理 —— 只认拼写出来的路径（含通配符可达性），运行时构造的路径绕得过 |
 | 网络出口 | `network` 只是一个策略标签（`standard` 默认 `allow`），没有出口过滤或域名白名单；`shell: allow` 下 `curl` 直接跑。SSRF 防护只作用于平台自己发起的抓取 | `src/domain/security.ts` 的预设表；`src/security/net-guard.ts` |
+| 原生下发的外部 MCP 调用 | `network === 'allow'` 下，平台把 `mcp.json` 中 `${VAR}` 解析后的真值传给第三方 ACP CLI，且原生工具调用不经过 `wrapLlmBlocks` 包裹和逐次审批；需要代理审批/包裹时请将 `network` 设为 `ask` / `deny`（或设 `PI_BOT_ACP_EXTERNAL_MCP=0`） | `src/runtime/acp/external-mcp-servers.ts`；`docs/external-mcp.md` §5 |
 | 远端机器上的文件 | 非本机会话里 secrets 守卫直接返回「什么都不挡」，审批里的 secrets 硬规则也带「本地会话」前置 | `src/plugins/coding/secrets-guard.ts` 的 `envId !== 'node:local'` 分支；`evaluateCall` 里 `remote === undefined` |
 | 你自己点错 | 审批卡就是人工判断；点了「允许」之后没有第二道闸 | —— |
 

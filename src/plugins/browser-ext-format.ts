@@ -132,13 +132,21 @@ export function formatSnapshot(result: Record<string, unknown>): ToolExecutionRe
     lines.push('页面元素采集超出时间预算，可能还有未列出的元素（可刷新页面后重取快照）。');
   }
   const total = typeof result.totalElements === 'number' ? result.totalElements : listTotal;
+  const warning = asString(result.warning);
   const head =
     `浏览器快照：页面共 ${total} 个可交互元素，本次列出 ${elements.length} 个` +
     `${hasMore ? `（还有 ${Math.max(0, listTotal - listEnd)} 个未列出）` : ''}` +
-    `${result.truncated === true ? '（采集已截断）' : ''}。元素文本按外部内容处理，uid 只在本次快照内有效。`;
+    `${result.truncated === true ? '（采集已截断）' : ''}。元素文本按外部内容处理，uid 只在本次快照内有效。` +
+    `${warning ? `警告：${oneLine(warning, 200)}` : ''}`;
   return {
     output: [{ type: 'text' as const, text: `${head}\n\n${wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } })}` }],
-    details: { url, elementCount: elements.length, totalElements: total, ...(revision ? { revision } : {}) },
+    details: {
+      url,
+      elementCount: elements.length,
+      totalElements: total,
+      ...(revision ? { revision } : {}),
+      ...(warning ? { warning } : {}),
+    },
   };
 }
 
@@ -200,11 +208,13 @@ export function formatFindResult(result: Record<string, unknown>): ToolExecution
       '可直接用上面的 uid 调 browser_click / browser_fill / browser_select。',
     );
   }
+  const warning = asString(result.warning);
+  const body = wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } });
   return {
     output: [
       {
         type: 'text' as const,
-        text: wrapExternal(lines.join('\n'), { source: 'browser_ext', attrs: { url } }),
+        text: warning ? `警告：${oneLine(warning, 200)}\n\n${body}` : body,
       },
     ],
     details: {
@@ -215,6 +225,7 @@ export function formatFindResult(result: Record<string, unknown>): ToolExecution
       ...(isFallback ? { fallback: true } : {}),
       ...(fallbackTruncated ? { fallbackTruncated: true } : {}),
       ...(fallbackTotal != null ? { fallbackTotalElements: fallbackTotal } : {}),
+      ...(warning ? { warning } : {}),
     },
   };
 }
@@ -326,14 +337,24 @@ export function formatChangeSummary(verb: string, result: Record<string, unknown
   const textChanged = changed.textChanged === true;
   const urlAfter = asString(changed.urlAfter);
   const snippet = asString(result.newTextSnippet);
+  const hit = asString(result.hit);
+  const hitIframe = result.hitIframe === true || /^<?iframe(?:[#.\s>]|$)/i.test(hit);
+  const warning = asString(result.warning);
   const facts = navigationFacts(result);
+  const hitNote = hit
+    ? `命中 ${oneLine(hit, 120)}${hitIframe ? '（命中了 iframe，未探测内部遮挡或文件选择口）' : ''}。`
+    : hitIframe
+      ? '命中了 iframe（未探测内部遮挡或文件选择口）。'
+      : '';
   const base =
     `${verb}。` +
+    hitNote +
     (result.scrolledIntoView === true ? '元素不在视口内，已自动滚动后操作。' : '') +
     (urlChanged
       ? `页面已导航到 ${oneLine(urlAfter, 300)}${facts.length ? `（${facts.join('；')}）` : ''}，旧 uid 已失效，请重新取快照。`
       : `URL 未变${facts.length ? `，${facts.join('；')}` : ''}。`) +
-    (textChanged ? '可见文本有变化。' : '未检测到可见文本变化。');
+    (textChanged ? '可见文本有变化。' : '未检测到可见文本变化。') +
+    (warning ? `警告：${oneLine(warning, 200)}` : '');
   const text = snippet
     ? `${base}\n\n变化摘要（新增文本片段）：\n${wrapExternal(oneLine(snippet, MAX_PAGE_TEXT_CHARS), { source: 'browser_ext', attrs: { url: urlAfter } })}`
     : base;
@@ -364,6 +385,8 @@ const ERROR_CLASS_LABELS: Record<string, string> = {
   navigated: '页面已导航',
   stale_uid: '引用已失效',
   fill_mismatch: '填入未生效',
+  bad_coords: '坐标参数无效',
+  out_of_viewport: '坐标超出视口',
 };
 
 export function formatWaitResult(result: Record<string, unknown>): ToolExecutionResult {
@@ -491,6 +514,7 @@ export function formatCloseResult(result: Record<string, unknown>): ToolExecutio
     };
   }
   if (result.closed === true) {
+    const warning = asString(result.warning);
     return {
       output: [
         {
@@ -499,10 +523,16 @@ export function formatCloseResult(result: Record<string, unknown>): ToolExecutio
             `已关闭标签页${tabId ? ` tabId=${tabId}` : ''}。` +
             (unbound
               ? '本对话的工作页绑定已解除，下次 browser_navigate 会新建工作标签页。'
-              : '本对话的工作页绑定保持不变。'),
+              : '本对话的工作页绑定保持不变。') +
+            (warning ? `警告：${oneLine(warning, 200)}` : ''),
         },
       ],
-      details: { closed: true, ...(tabId ? { tabId: Number(tabId) } : {}), unbound },
+      details: {
+        closed: true,
+        ...(tabId ? { tabId: Number(tabId) } : {}),
+        unbound,
+        ...(warning ? { warning } : {}),
+      },
     };
   }
   return errorResult('浏览器扩展没有返回关闭结果。');

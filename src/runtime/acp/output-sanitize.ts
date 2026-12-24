@@ -165,6 +165,13 @@ export const REDACT_TRUNCATION_MARGIN_CHARS = 256;
 
 /** `Bearer <token>`：`Authorization` 头被整行打印时的最常见形态。 */
 const BEARER_RE = /(\bBearer\s+)([A-Za-z0-9\-._~+/]{8,}=*)/gi;
+/**
+ * 独立 `Basic <token>`：仅在值含数字/符号/词内大小写跳变或长度 >= 20 时脱敏，
+ * 避免误伤 "Basic authentication" / "Basic Configuration" 这类普通英文说明；
+ * 带 `Authorization:` 头的短密码仍由 `AUTH_HEADER_RE` 兜住。
+ */
+const BASIC_RE =
+  /(\b[Bb][Aa][Ss][Ii][Cc]\s+)((?=[A-Za-z0-9\-._~+/=]*(?:[0-9+/=._-]|[a-z][A-Z])|[A-Za-z]{20,})[A-Za-z0-9\-._~+/]{8,}=*)/g;
 /** 各家的密钥前缀：认得出前缀就能只脱敏那一段，不误伤同一行的其它内容。 */
 const SECRET_TOKEN_RES: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{8,}/g,
@@ -174,11 +181,17 @@ const SECRET_TOKEN_RES: readonly RegExp[] = [
   // JWT：header.payload.signature 三段 base64url，第一段几乎永远是 `eyJ`。
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
-/**
- * 下面三条 key/value 规则（头部 / Cookie / 通用 key）共用的前缀字符类：空白、JSON/代码的括号，以及**引号**。
- * 引号必须算进去 —— 协议帧是 JSON，`{"x-api-key":"…"}` 这种形态最常见，只认「空白后面的裸 key」
- * 等于把 JSON 化的头部整条放过。
- */
+/** URL userinfo (`scheme://user:pass@host`)：整体折叠掉 user:pass，防止 API key 写在用户名位泄露。 */
+const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s@:"'<>\\]+):([^/\s@"'<>\\]*)@/gi;
+/** ANSI/OSC/C0/C1 控制字符清洗（防终端转义干扰正则或伪造日志行）。 */
+const OSC_ESCAPE_RE = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c|$)/g;
+const CSI_ESCAPE_RE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
+const SINGLE_ESCAPE_RE = /\u001b[@-Z\\-_]|\u001b/g;
+const CONTROL_CHARS_ALL_RE = /[\u0000-\u001f\u007f-\u009f]+/g;
+const CONTROL_CHARS_KEEP_LF_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]+/g;
+/** stderr 前缀被截断后残留的超长 JWT / token 片段（仅在明确发生前缀截断时启用）。 */
+const TRUNCATED_PREFIX_JWT_OR_TOKEN_RE =
+  /^(?:[A-Za-z0-9_-]*\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)?|[A-Za-z0-9_-]{24,})/;
 /**
  * 凭据头：值只吃到空白/引号为止 —— 后面同一行的人话（`rejected`、路径）要留着才好定位。认证方案（`Bearer` /
  * `Basic`）保留：它决定了「重启后要不要重新登录」，比裸占位符有用。开头/结尾的引号留在原处，`raw` 档里那些
@@ -193,33 +206,51 @@ const COOKIE_HEADER_RE = /(^|[\s,;{(["'])((?:set-cookie|cookie)"?\s*[:=]\s*"?)[^
  *
  * key 名放宽到「带前缀/后缀的写法」（`OPENAI_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`x-access-token`）。
  * 注：ACP `session/new` 下发的 MCP `env` / `headers` 在协议上是 `[{ "name": ..., "value": ... }]` 数组形态，
- * 由下面的 `JSON_NAME_VALUE_RE` / `JSON_VALUE_NAME_RE` 处理；`args` 里的 `--<flag>` 由 CLI 参数规则处理。
- * 前缀段有上界（`{0,3}`）避免嵌套量词在长行上回溯；值遇到引号就停，JSON 帧折完仍是能看懂的结构；
- * `max_tokens` / `input_tokens` 这类用量字段不会被误伤（`token` 后面跟着 `s` 就交不出 `[:=]`）。
+ * 由递归 JSON 脱敏与 `JSON_NAME_VALUE_RE` / `JSON_VALUE_NAME_RE` 处理；`args` 里的 `--<flag>` 由 CLI 参数规则处理。
  */
 const KV_SECRET_RE =
   /(^|[\s,;{(["'])((?:[A-Za-z0-9]{1,24}[_-]){0,3}(?:api[_-]?key|apikey|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|secret|token|password|passwd|credentials?))("?\s*[:=]\s*"?)([^\s,;"']{4,})/gi;
+/** JSON 键直命中敏感名（较 `SENSITIVE_NAME_RE` 更收敛，避免误伤 `sessionId` / `authMethods` / `publicKey`）。 */
+const SENSITIVE_JSON_KEY_RE =
+  /^(?:[a-z0-9]{1,24}[ _-]){0,3}(?:api[ _-]?key|apikey|access[ _-]?key|access[ _-]?token|refresh[ _-]?token|id[ _-]?token|auth[ _-]?token|client[ _-]?secret|private[ _-]?key|session[ _-]?cookie|x[ _-]?api[ _-]?key|x[ _-]?auth[ _-]?token|(?:proxy[ _-]+)?authorization|(?:set[ _-]+)?cookie|secret|token|password|passwd|pwd|credentials?)$/i;
+/** 未解析为整段 JSON 时的兜底：覆盖含空格、转义引号与短密码值的 JSON 键值对。 */
+const UNESCAPED_JSON_SECRET_RE =
+  /(^|[\s,{])"([^"\\]{1,64})"(\s*:\s*)"((?:\\.|[^"\\])*)("|$)/g;
+/** 文本中被转义的 JSON 键值对：`\"x-api-key\":\"a b\\\"c\"`。 */
+const ESCAPED_JSON_SECRET_RE =
+  /\\"([^"\\]{1,64})\\"(\s*:\s*)\\"((?:\\\\\\"|\\\\|[^"\\])*)(\\"|$)/g;
 /** ACP env/headers 数组形态与 CLI 参数名共用的敏感名判定（忽略大小写，按驼峰与分隔符切词）。 */
 const SENSITIVE_NAME_RE =
   /(?:^|[^a-z0-9])(?:api[-_]?key|apikey|access[-_]?key|accesskey|private[-_]?key|privatekey|client[-_]?secret|clientsecret|auth[-_]?token|authtoken|access[-_]?token|accesstoken|refresh[-_]?token|refreshtoken|id[-_]?token|idtoken|session[-_]?id|sessionid|authorization|cookie|credential|credentials|password|passwd|pwd|secret|token|bearer|jwt|session|auth|key)(?:$|[^a-z0-9])/i;
-/** ACP `{ "name": "<k>", "value": "<v>" }`（覆盖截断行末尾无闭合引号的场景）。 */
+/** ACP `{ "name": "<k>", ..., "value": "<v>" }`（覆盖截断行与最多 3 个中间字段的场景；合法 JSON 由递归脱敏覆盖任意键序）。 */
 const JSON_NAME_VALUE_RE =
-  /("name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"value"\s*:\s*")((?:[^"\\]|\\.)*)("|$)/gi;
+  /("name"\s*:\s*"((?:[^"\\]|\\.)*)"(?:\s*,\s*(?!"value"\s*:)"[^"\\]{0,40}"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[^,}\r\n]{1,64})){0,3}\s*,\s*"value"\s*:\s*")((?:[^"\\]|\\.)*)("|$)/gi;
 const JSON_VALUE_NAME_RE =
-  /("value"\s*:\s*")((?:[^"\\]|\\.)*)("\s*,\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)")/gi;
+  /("value"\s*:\s*")((?:[^"\\]|\\.)*)("(?:\s*,\s*(?!"name"\s*:)"[^"\\]{0,40}"\s*:\s*(?:"(?:[^"\\]|\\.)*"|[^,}\r\n]{1,64})){0,3}\s*,\s*"name"\s*:\s*"((?:[^"\\]|\\.)*)")/gi;
 /** JSON 字符串数组形态的 CLI 敏感参数：`["--token","<val>"]`。 */
 const JSON_CLI_SECRET_ARG_RE =
   /("--([A-Za-z0-9][A-Za-z0-9._-]{0,63})"\s*,\s*")((?:[^"\\]|\\.)+)("|$)/g;
 /** 命令行或 JSON 字符串里的 CLI 敏感参数：`--token <val>` / `--api-key=<val>`。 */
 const CLI_SECRET_FLAG_RE =
   /(^|[\s"'(\[,{])(--([A-Za-z0-9][A-Za-z0-9._-]{0,63}))(=|\s+)(?:(\[已脱敏\])|"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"',;)\]}]+))/g;
+const CLI_FLAG_EQ_RE = /^(--([A-Za-z0-9][A-Za-z0-9._-]{0,63}))=(.+)$/s;
+const CLI_FLAG_NAME_RE = /^--([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
+const REDACTION_MARKERS: readonly string[] = [REDACTED, REDACTED_AUTH_URL];
+
+function expandCamelCase(rawName: string): string {
+  return rawName
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+}
 
 function isSensitiveSecretName(rawName: string): boolean {
   if (!rawName) return false;
-  const expanded = rawName
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
-  return SENSITIVE_NAME_RE.test(expanded);
+  return SENSITIVE_NAME_RE.test(expandCamelCase(rawName));
+}
+
+function isSensitiveJsonKey(rawKey: string): boolean {
+  if (!rawKey) return false;
+  return SENSITIVE_JSON_KEY_RE.test(expandCamelCase(rawKey));
 }
 
 function redactPairValue(rawValue: string): string {
@@ -245,18 +276,115 @@ function redactAuthUrl(match: string): string {
 }
 
 /**
- * 通用纯文本脱敏：Bearer / 各家前缀密钥 / JWT / Authorization·Cookie 头 / URL 里的凭据参数 / 登录链接 /
- * 超长 base64 与 data: URI。**幂等**（已脱敏的文本再过一遍不变），所以 stderr 尾部与协议帧可以重复过。
- *
- * 故意不覆盖的形态（宁可留一点噪声，也不要为了万无一失把人话涂光）：裸随机串（没有已知前缀的 32 位 hex）、
- * 私钥正文（PEM 是分行的，脱敏后反而更难判断是谁的 key）、以及不带 `=` 的 `?token` 之外的散文式提及。
+ * 清洗 ANSI/OSC 转义及裸 `\r` / C0 / C1 控制字符（防转义拆分密钥或伪造日志行）。
+ * 默认将全部换行与控制字符压成空格；`preserveNewlines: true` 用于 stderr 多行错误尾部。
  */
-export function redactSecretsInText(input: string): string {
+export function sanitizeLogControlChars(
+  input: string,
+  opts?: { preserveNewlines?: boolean },
+): string {
+  if (!input) return input;
+  let out = input
+    .replace(OSC_ESCAPE_RE, ' ')
+    .replace(CSI_ESCAPE_RE, '')
+    .replace(SINGLE_ESCAPE_RE, '');
+  if (opts?.preserveNewlines) {
+    out = out.replace(/\r\n/g, '\n').replace(/\r/g, ' ').replace(CONTROL_CHARS_KEEP_LF_RE, ' ');
+  } else {
+    out = out.replace(CONTROL_CHARS_ALL_RE, ' ');
+  }
+  return out;
+}
+
+function sanitizeJsonSecretsValue(
+  value: unknown,
+  depth: number,
+  seen: WeakSet<object>,
+): { value: unknown; changed: boolean } {
+  if (typeof value === 'string') {
+    const next = depth <= MAX_SANITIZE_DEPTH ? redactSecretsInTextInternal(value, depth + 1) : redactSecretsInTextPlain(value);
+    return { value: next, changed: next !== value };
+  }
+  if (value === null || value === undefined || typeof value !== 'object') {
+    return { value, changed: false };
+  }
+  if (depth > MAX_SANITIZE_DEPTH || seen.has(value)) {
+    return { value, changed: false };
+  }
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      let changed = false;
+      const out = new Array<unknown>(value.length);
+      for (let i = 0; i < value.length; i += 1) {
+        const cur = value[i];
+        if (typeof cur === 'string') {
+          const eqMatch = CLI_FLAG_EQ_RE.exec(cur);
+          if (eqMatch && isSensitiveSecretName(eqMatch[2]) && eqMatch[3] !== REDACTED) {
+            out[i] = `${eqMatch[1]}=${REDACTED}`;
+            changed = true;
+            continue;
+          }
+          const flagMatch = CLI_FLAG_NAME_RE.exec(cur);
+          if (flagMatch && isSensitiveSecretName(flagMatch[1]) && i + 1 < value.length) {
+            const nextItem = value[i + 1];
+            if (typeof nextItem === 'string' && nextItem !== '' && nextItem !== REDACTED && !CLI_FLAG_NAME_RE.test(nextItem)) {
+              out[i] = cur;
+              out[i + 1] = REDACTED;
+              changed = true;
+              i += 1;
+              continue;
+            }
+          }
+        }
+        const res = sanitizeJsonSecretsValue(cur, depth + 1, seen);
+        out[i] = res.value;
+        if (res.changed) changed = true;
+      }
+      return { value: out, changed };
+    }
+    const rec = value as Record<string, unknown>;
+    const redactNameValuePair =
+      typeof rec.name === 'string' && isSensitiveSecretName(rec.name) && typeof rec.value === 'string';
+    let changed = false;
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(rec)) {
+      let nextVal: unknown = v;
+      if (typeof v === 'string' && ((redactNameValuePair && k === 'value') || isSensitiveJsonKey(k))) {
+        nextVal = redactPairValue(v);
+        if (nextVal !== v) changed = true;
+      } else {
+        const res = sanitizeJsonSecretsValue(v, depth + 1, seen);
+        nextVal = res.value;
+        if (res.changed) changed = true;
+      }
+      Object.defineProperty(out, k, {
+        value: nextVal,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return { value: out, changed };
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function redactSecretsInTextPlain(input: string): string {
   if (!input) return input;
   let out = input.replace(BEARER_RE, (_m, prefix: string) => `${prefix}${REDACTED}`);
+  out = out.replace(BASIC_RE, (_m, prefix: string) => `${prefix}${REDACTED}`);
   // 链接先折叠：整段 URL 都被替换掉，后面就不会再对着它的查询串各脱一半。
   out = out.replace(AUTH_URL_RE, (match) => redactAuthUrl(match));
+  out = out.replace(URL_USERINFO_RE, (_m, scheme: string) => `${scheme}${REDACTED}@`);
   for (const re of SECRET_TOKEN_RES) out = out.replace(re, REDACTED);
+  out = out.replace(ESCAPED_JSON_SECRET_RE, (m, key: string, sep: string, value: string, close: string) =>
+    isSensitiveJsonKey(key) ? `\\"${key}\\"${sep}\\"${redactPairValue(value)}${close}` : m,
+  );
+  out = out.replace(UNESCAPED_JSON_SECRET_RE, (m, lead: string, key: string, sep: string, value: string, close: string) =>
+    isSensitiveJsonKey(key) ? `${lead}"${key}"${sep}"${redactPairValue(value)}${close}` : m,
+  );
   out = out.replace(
     AUTH_HEADER_RE,
     (_m, prefix: string, key: string, sep: string, quote: string, scheme?: string) =>
@@ -293,37 +421,82 @@ export function redactSecretsInText(input: string): string {
   return redactBase64InString(out);
 }
 
-/** 脱敏后按头部截断：避免切点落在 `[已脱敏]` 中间。 */
+function redactSecretsInTextInternal(input: string, depth: number): string {
+  if (!input) return input;
+  const trimmed = input.trim();
+  if (depth <= MAX_SANITIZE_DEPTH && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object') {
+        const res = sanitizeJsonSecretsValue(parsed, depth + 1, new WeakSet());
+        if (!res.changed) return input;
+        const serialized = JSON.stringify(res.value);
+        const startWs = input.slice(0, input.length - input.trimStart().length);
+        const endWs = input.slice(input.trimEnd().length);
+        return `${startWs}${serialized}${endWs}`;
+      }
+    } catch {
+      // 不是合法 JSON（例如截断行），回落到纯文本正则。
+    }
+  }
+  return redactSecretsInTextPlain(input);
+}
+
+/**
+ * 通用纯文本脱敏：Bearer / Basic / 各家前缀密钥 / JWT / Authorization·Cookie 头 / URL userinfo 与凭据参数 /
+ * 登录链接 / JSON（含转义引号、非紧邻 `{name, ..., value}`、短密码与含空格值）/ 超长 base64 与 data: URI。
+ * 整段合法 JSON 优先走键值递归脱敏再序列化，确保合法 JSON 与幂等性；失败再走文本正则兜底。
+ */
+export function redactSecretsInText(input: string): string {
+  return redactSecretsInTextInternal(input, 0);
+}
+
+/** 脱敏后按头部截断：避免切点落在 `[已脱敏]` 或 `[已脱敏授权链接]` 中间。 */
 export function sliceRedactedHead(text: string, maxChars: number): string {
   const limit = Math.max(1, Math.floor(maxChars));
   if (text.length <= limit) return text;
   let end = limit;
-  const markStart = text.lastIndexOf(REDACTED, end - 1);
-  if (markStart !== -1 && markStart + REDACTED.length > end) end = markStart;
+  for (const marker of REDACTION_MARKERS) {
+    const markStart = text.lastIndexOf(marker, end - 1);
+    if (markStart !== -1 && markStart + marker.length > end) {
+      end = Math.min(end, markStart);
+    }
+  }
   return text.slice(0, end);
 }
 
-/** 脱敏后按尾部截断：避免切点落在 `[已脱敏]` 中间。 */
+/** 脱敏后按尾部截断：避免切点落在 `[已脱敏]` 或 `[已脱敏授权链接]` 中间。 */
 export function sliceRedactedTail(text: string, maxChars: number): string {
   const limit = Math.max(1, Math.floor(maxChars));
   if (text.length <= limit) return text;
   let start = text.length - limit;
-  const markStart = text.lastIndexOf(REDACTED, start);
-  if (markStart !== -1 && markStart < start && markStart + REDACTED.length > start) {
-    start = markStart + REDACTED.length;
+  for (const marker of REDACTION_MARKERS) {
+    const markStart = text.lastIndexOf(marker, start);
+    if (markStart !== -1 && markStart < start && markStart + marker.length > start) {
+      start = markStart + marker.length;
+    }
   }
   return text.slice(start);
 }
 
 /**
- * stderr 尾部：先取 `maxChars + REDACT_TRUNCATION_MARGIN_CHARS` 窗口脱敏，再按尾部截到 `maxChars`。
- * 这样既不会对 10MB 日志全量跑正则，也不会把边界上的 `Bearer ` / `sk-` 前缀切掉导致明文漏脱敏。
+ * stderr 尾部：先取 `maxChars + REDACT_TRUNCATION_MARGIN_CHARS` 窗口、清洗 ANSI/OSC/控制字符、
+ * 若发生前缀截断则遮蔽头部残留 JWT/token 片段，再脱敏并按尾部截到 `maxChars`。
  */
-export function sanitizeStderrTail(text: string, maxChars: number = MAX_STDERR_TAIL_CHARS): string {
+export function sanitizeStderrTail(
+  text: string,
+  maxChars: number = MAX_STDERR_TAIL_CHARS,
+  opts?: { truncatedPrefix?: boolean },
+): string {
   const limit = Math.max(1, Math.floor(maxChars));
   const windowLimit = limit + REDACT_TRUNCATION_MARGIN_CHARS;
+  const prefixTruncated = opts?.truncatedPrefix === true || text.length > windowLimit;
   const tailWindow = text.length > windowLimit ? text.slice(-windowLimit) : text;
-  const redacted = redactSecretsInText(tailWindow).trim();
+  let cleaned = sanitizeLogControlChars(tailWindow, { preserveNewlines: true });
+  if (prefixTruncated) {
+    cleaned = cleaned.replace(TRUNCATED_PREFIX_JWT_OR_TOKEN_RE, REDACTED);
+  }
+  const redacted = redactSecretsInText(cleaned).trim();
   return sliceRedactedTail(redacted, limit).trim();
 }
 

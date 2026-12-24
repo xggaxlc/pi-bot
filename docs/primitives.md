@@ -77,10 +77,10 @@
 1. **安全策略曾经是两套。** `CHANGELOG.md` v0.40.41：「全局和单个 Bot 的安全设置统一成一套预设：以前全局策略和 Bot
    策略是两套互斥的东西，全局『开放』会绝对压过 Bot 自己的规则。」现在只有一套入口：`src/domain/security.ts` 的
    `effectiveRules(policy, override)` —— 全局 preset + Bot 覆盖。要加一种安全档就加在这里，不要另起一个 `security2.yaml`。
-2. **ACP 用量曾经两处各算一次。** `src/runtime/acp/usage-normalize.ts` 文件头自己写着：「原先两处提取代码
+2. **ACP 用量曾经两处各算一次。** `src/runtime/acp/usage-normalize.ts` 文件头记录了这段历史：「原先两处提取代码
    （`protocol-options.ts` 的 `usage_update` 路径、`manager/prompt.ts` 的 `PromptResponse` 路径）各自换算过一次，
-   等于两套口径。这里只留一套」（注：`protocol-options.ts` 已切过来，`manager/prompt.ts` 的
-   `extractAcpPromptTokenUsage` 目前仍走旧模块 `src/runtime/acp/prompt-token-usage.ts`，尚未切换）。
+   等于两套口径。这里只留一套」（现已收敛为单一口径：`protocol-options.ts` 默认不折叠推理 token，`manager/prompt.ts`
+   经 `src/runtime/acp/prompt-token-usage.ts` 委托 `normalizeAcpTokenUsage(..., { foldThoughtIntoOutput: true })`）。
    同一个数字有两条换算路径就会有两个口径 —— 和「同一件事有两套通道」是同一个病。
 
 判定方式（本文用的就是这个）：`grep -rn "第二套\|另一套\|两套\|另起" src/ DESIGN.md`，命中的注释基本是同一个教训的

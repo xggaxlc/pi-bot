@@ -1,72 +1,53 @@
 /**
- * `session/prompt` 响应的 token 用量换算（纯函数，不碰 manager 状态）。
+ * `session/prompt` 响应的 token 用量提取与聚合（纯函数，不碰 manager 状态）。
  *
- * 从 `manager/prompt.ts` 原样搬出，只为守住单文件 800 行棘轮；行为逐字未变。
- * 注：`usage-normalize.ts` 是同一族逻辑的落账口，这里的换算暂未合并过去（那一份同时在别处改动）。
+ * 换算、不变量与三态统一委托给 `usage-normalize.ts`（`normalizeAcpTokenUsage`），
+ * 不再维护第二套 `nonNegInt` / 别名读取口径。
  */
 import type { AcpTurnTokenUsage } from './manager/types.js';
+import {
+  isAcpThoughtFolded,
+  markAcpThoughtFolded,
+  normalizeAcpTokenUsage,
+  type AcpUsageNormalizeResult,
+} from './usage-normalize.js';
 
-function nonNegInt(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function extractRawPromptUsage(response: { usage?: unknown; _meta?: unknown }): Record<string, unknown> | undefined {
-  if (response.usage && typeof response.usage === 'object') {
-    return response.usage as Record<string, unknown>;
+  if (isPlainRecord(response.usage)) {
+    return response.usage;
   }
   const meta = response._meta;
-  if (meta && typeof meta === 'object') {
-    const quota = (meta as { quota?: unknown }).quota;
-    if (quota && typeof quota === 'object') {
-      const tokenCount = (quota as { token_count?: unknown }).token_count;
-      if (tokenCount && typeof tokenCount === 'object') {
-        return tokenCount as Record<string, unknown>;
-      }
-    }
+  if (isPlainRecord(meta) && isPlainRecord(meta.quota) && isPlainRecord(meta.quota.token_count)) {
+    return meta.quota.token_count;
   }
   return undefined;
 }
 
-export function extractAcpPromptTokenUsage(response: { usage?: unknown; _meta?: unknown }): AcpTurnTokenUsage | undefined {
+/** 归一化 `PromptResponse.usage` / `_meta.quota.token_count`（完整保留三态与 issues）。 */
+export function normalizeAcpPromptTokenUsage(
+  response: { usage?: unknown; _meta?: unknown },
+): AcpUsageNormalizeResult {
   const raw = extractRawPromptUsage(response);
-  if (!raw) return undefined;
-  const hasAnyTokenField = [
-    'inputTokens',
-    'outputTokens',
-    'cachedReadTokens',
-    'cachedInputTokens',
-    'cachedWriteTokens',
-    'cacheWriteInputTokens',
-    'thoughtTokens',
-    'reasoningOutputTokens',
-    'totalTokens',
-  ].some((key) => typeof raw[key] === 'number' && Number.isFinite(raw[key]));
-  if (!hasAnyTokenField) return undefined;
-  const input = nonNegInt(raw.inputTokens);
-  const rawOutput = nonNegInt(raw.outputTokens);
-  const cachedRead = nonNegInt(raw.cachedReadTokens ?? raw.cachedInputTokens);
-  const cachedWrite = nonNegInt(raw.cachedWriteTokens ?? raw.cacheWriteInputTokens);
-  const thought = nonNegInt(raw.thoughtTokens ?? raw.reasoningOutputTokens);
-  const reportedTotal = nonNegInt(raw.totalTokens);
-  const output =
-    thought > 0 && reportedTotal > 0 && input + cachedRead + cachedWrite + rawOutput + thought <= reportedTotal
-      ? rawOutput + thought
-      : rawOutput;
-  const totalTokens = Math.max(reportedTotal, input + output + cachedRead + cachedWrite);
-  return {
-    inputTokens: input,
-    outputTokens: output,
-    cachedReadTokens: cachedRead,
-    cachedWriteTokens: cachedWrite,
-    ...(thought > 0 ? { thoughtTokens: thought } : {}),
-    totalTokens,
-  };
+  if (!raw) return { status: 'unavailable', issues: [] };
+  return normalizeAcpTokenUsage(raw, { foldThoughtIntoOutput: true });
+}
+
+/** 兼容导出：仅返回归一化后的 `AcpTurnTokenUsage`（委托给 {@link normalizeAcpPromptTokenUsage}）。 */
+export function extractAcpPromptTokenUsage(
+  response: { usage?: unknown; _meta?: unknown },
+): AcpTurnTokenUsage | undefined {
+  return normalizeAcpPromptTokenUsage(response).usage;
 }
 
 export function aggregateAcpTurnTokenUsage(
   items: Iterable<AcpTurnTokenUsage>,
 ): AcpTurnTokenUsage | undefined {
   let count = 0;
+  let allThoughtFolded = true;
   let inputTokens = 0;
   let outputTokens = 0;
   let cachedReadTokens = 0;
@@ -79,11 +60,15 @@ export function aggregateAcpTurnTokenUsage(
     outputTokens += item.outputTokens;
     cachedReadTokens += item.cachedReadTokens;
     cachedWriteTokens += item.cachedWriteTokens;
-    thoughtTokens += item.thoughtTokens ?? 0;
+    const itemThought = item.thoughtTokens ?? 0;
+    thoughtTokens += itemThought;
+    if (itemThought > 0 && !isAcpThoughtFolded(item)) {
+      allThoughtFolded = false;
+    }
     totalTokens += item.totalTokens;
   }
   if (count === 0) return undefined;
-  return {
+  const aggregated: AcpTurnTokenUsage = {
     inputTokens,
     outputTokens,
     cachedReadTokens,
@@ -91,4 +76,8 @@ export function aggregateAcpTurnTokenUsage(
     ...(thoughtTokens > 0 ? { thoughtTokens } : {}),
     totalTokens,
   };
+  if (thoughtTokens > 0 && allThoughtFolded && outputTokens >= thoughtTokens) {
+    markAcpThoughtFolded(aggregated);
+  }
+  return aggregated;
 }

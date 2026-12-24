@@ -39,6 +39,7 @@ import {
   findProtectedSecretsHit,
   findUnrecognizedOutsidePath,
   hasUnexpectedPlatformShellField,
+  PATH_SCAN_LIMIT_SENTINEL,
   resolveToolPathOwnership,
   scanShellFields,
   WRITE_LIKE_TOOL_KINDS,
@@ -413,14 +414,15 @@ function mapAcpPermissionToolCall(
     displayTool = kind === 'search' ? 'grep' : 'read';
     forceAsk = false;
   } else if (kind === 'edit' || kind === 'delete' || kind === 'move') {
+    const unrecognizedOutside =
+      isNativeEditCall(info) && ownership?.status === 'resolved' && ownership.canonicalCwd
+        ? findUnrecognizedOutsidePath(cwd, ownership.canonicalCwd, rawInput, kind)
+        : undefined;
+    const evalOutside =
+      unrecognizedOutside && unrecognizedOutside !== PATH_SCAN_LIMIT_SENTINEL ? unrecognizedOutside : undefined;
     evalTool = 'write';
-    evalArgs = { path: outsidePath ?? primaryPath ?? cwd };
-    forceAsk = Boolean(
-      isNativeEditCall(info) &&
-        ownership?.status === 'resolved' &&
-        ownership.canonicalCwd &&
-        findUnrecognizedOutsidePath(cwd, ownership.canonicalCwd, rawInput, kind),
-    );
+    evalArgs = { path: outsidePath ?? evalOutside ?? primaryPath ?? cwd };
+    forceAsk = Boolean(unrecognizedOutside);
     if (kind === 'edit') {
       displayTool = rawName.toLowerCase() === 'write' ? 'write' : 'edit';
     } else {
@@ -519,6 +521,9 @@ export function createAcpPermissionHandler(
     const config = loadAcpConfig(input.customAcpPath).acpAgents?.[input.agentId];
     const mode = config?.permissionMode ?? 'follow_policy';
     const options = params.options ?? [];
+    const auditGate = (tool: string, capability: string, decision: 'allow' | 'ask' | 'deny', detail: string) => {
+      input.services.db.audit({ botId: input.botId, conversationId: input.conversationId, taskId: '', tool, capability, decision, detail });
+    };
 
     const info = resolvePermissionToolInfo(params.toolCall);
     const toolCallId =
@@ -545,15 +550,7 @@ export function createAcpPermissionHandler(
         path: ownership.raw,
         reason: ownership.reason,
       });
-      input.services.db.audit({
-        botId: input.botId,
-        conversationId: input.conversationId,
-        taskId: '',
-        tool: `acp:${input.agentId}`,
-        capability,
-        decision: 'deny',
-        detail: `路径归属无法判定（${ownership.reason}），已拒绝外部 ACP 智能体访问 ${ownership.raw}。`,
-      });
+      auditGate(`acp:${input.agentId}`, capability, 'deny', `路径归属无法判定（${ownership.reason}），已拒绝外部 ACP 智能体访问 ${ownership.raw}。`);
       input.onPolicyDeny?.(getMapped().displayTool);
       return selectRejectPermissionOutcome(options);
     }
@@ -569,27 +566,32 @@ export function createAcpPermissionHandler(
       const secretsRoots = await resolveSecretsCheckRoots(input);
       const secretsHit = findProtectedSecretsHit(secretsRoots, candidatePaths, shellCommands);
       if (secretsHit) {
-        input.services.db.audit({
-          botId: input.botId,
-          conversationId: input.conversationId,
-          taskId: '',
-          tool: `acp:${input.agentId}`,
-          capability: secretsHit.capability,
-          decision: 'deny',
-          detail: secretsHit.detail,
-        });
+        auditGate(`acp:${input.agentId}`, secretsHit.capability, 'deny', secretsHit.detail);
         input.onPolicyDeny?.(getMapped().displayTool);
         return selectRejectPermissionOutcome(options);
       }
     }
 
     if (mode === 'auto_allow' || mode === 'read_only' || mode === 'deny_all') {
-      return selectPermissionOutcome(mode, info.effectiveKind, options);
+      const outcome = selectPermissionOutcome(mode, info.effectiveKind, options);
+      // 保留 read_only 既有测试契约（test/acp-codebuddy.test.ts 断言 audited.length === 0 / 2），仅补 auto_allow / deny_all 审计。
+      if (mode !== 'read_only') {
+        const selectedId = outcome.outcome.outcome === 'selected' ? outcome.outcome.optionId : undefined;
+        const allowed = Boolean(selectedId && options.some((opt) => opt.optionId === selectedId && String(opt.kind).startsWith('allow')));
+        auditGate(
+          getMapped().displayTool,
+          allowed ? 'none' : 'acp.permission',
+          allowed ? 'allow' : 'deny',
+          `权限模式 ${mode} ${allowed ? '自动放行' : '拒绝'}（kind=${info.effectiveKind || 'unknown'}）。`,
+        );
+      }
+      return outcome;
     }
 
     // `workspace_edits` 的其余部分就是 follow_policy：该问的照样弹审批卡，显式 deny 仍然优先。
     const policyMode: AcpPermissionMode = mode === 'workspace_edits' ? 'follow_policy' : mode;
     if (policyMode === 'follow_policy' && info.canBypassThink) {
+      auditGate(getMapped().displayTool, 'none', 'allow', `权限模式 ${mode}：非执行类 think 调用自动放行。`);
       return selectAllowPermissionOutcome(options, false);
     }
 
@@ -617,66 +619,48 @@ export function createAcpPermissionHandler(
         isNativeEdit: isNativeEditCall(info),
       });
       if (guard.allowed) {
-        input.services.db.audit({
-          botId: input.botId,
-          conversationId: input.conversationId,
-          taskId: '',
-          tool: mapped.displayTool,
-          capability: verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
-          decision: 'allow',
-          detail: `权限模式 workspace_edits：编辑目标经规范化后在工作目录内，自动放行（${ownership.paths.join(', ')}）。`,
-        });
+        auditGate(
+          mapped.displayTool,
+          verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
+          'allow',
+          `权限模式 workspace_edits：编辑目标经规范化后在工作目录内，自动放行（${ownership.paths.join(', ')}）。`,
+        );
         return selectAllowPermissionOutcome(options, false);
       }
       if (guard.reason === 'dangerous_git') {
         blockedDangerousGit = true;
-        input.services.db.audit({
-          botId: input.botId,
-          conversationId: input.conversationId,
-          taskId: '',
-          tool: mapped.displayTool,
-          capability: verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
-          decision: 'ask',
-          detail: `权限模式 workspace_edits：编辑目标命中受保护的 Git 路径（${guard.target ?? ''}），不自动放行，已退回审批。`,
-        });
+        auditGate(
+          mapped.displayTool,
+          verdict.capability === 'none' ? 'fs.write.inside' : verdict.capability,
+          'ask',
+          `权限模式 workspace_edits：编辑目标命中受保护的 Git 路径（${guard.target ?? ''}），不自动放行，已退回审批。`,
+        );
       }
+    } else if (mode === 'workspace_edits' && mapped.evalTool === 'write' && mapped.forceAsk) {
+      auditGate(mapped.displayTool, verdict.capability === 'none' ? 'fs.write.outside' : verdict.capability, 'ask', '权限模式 workspace_edits：检测到未识别越界路径或路径扫描超限，已退回审批。');
     }
     if (policyMode === 'follow_policy' && verdict.decision === 'allow' && !mapped.forceAsk && !blockedDangerousGit) {
       return selectAllowPermissionOutcome(options, false);
     }
     // 注意：与 routine 不同，Swarm 成员/协调者工作会话在 follow_policy 下复用 backgroundApproval 策略（默认 auto_allow），
-    // backgroundApproval='ask' 仍会 defer 审批卡；仅当智能体自身权限模式显式为 ask 时在此 fail-closed。
+    // backgroundApproval='ask' 仍会 defer 审批卡；仅当智能体自身权限模式显式为 ask 或命中受保护 Git 路径时在此 fail-closed。
     if (
-      mode === 'ask' &&
+      (mode === 'ask' || blockedDangerousGit) &&
       (input.sessionKind === 'routine' || input.sessionKind === 'swarm' || input.sessionKind === 'swarm_coordinator')
     ) {
-      input.services.db.audit({
-        botId: input.botId,
-        conversationId: input.conversationId,
-        taskId: '',
-        tool: mapped.displayTool,
-        capability: verdict.capability,
-        decision: 'deny',
-        detail:
-          input.sessionKind === 'routine'
-            ? '定时任务无人值守，无法等待 ACP 权限审批。'
-            : input.sessionKind === 'swarm_coordinator'
-              ? 'Swarm 协调者会话权限模式为 ask，无法等待 ACP 权限审批。'
-              : 'Swarm 成员会话权限模式为 ask，无法等待 ACP 权限审批。',
-      });
+      const detail = blockedDangerousGit
+        ? '权限模式 workspace_edits 命中受保护的 Git 路径，无人值守或 Swarm 会话无法等待 ACP 权限审批。'
+        : input.sessionKind === 'routine'
+          ? '定时任务无人值守，无法等待 ACP 权限审批。'
+          : input.sessionKind === 'swarm_coordinator'
+            ? 'Swarm 协调者会话权限模式为 ask，无法等待 ACP 权限审批。'
+            : 'Swarm 成员会话权限模式为 ask，无法等待 ACP 权限审批。';
+      auditGate(mapped.displayTool, verdict.capability, 'deny', detail);
       return selectRejectPermissionOutcome(options);
     }
     if (input.background) {
       // 后台执行时没人看得到审批卡：不建 approval、不等待，直接拒绝并留审计，fail-closed。
-      input.services.db.audit({
-        botId: input.botId,
-        conversationId: input.conversationId,
-        taskId: '',
-        tool: mapped.displayTool,
-        capability: verdict.capability,
-        decision: 'deny',
-        detail: `后台执行无人值守，已拒绝外部智能体操作 ${mapped.displayTool}。`,
-      });
+      auditGate(mapped.displayTool, verdict.capability, 'deny', `后台执行无人值守，已拒绝外部智能体操作 ${mapped.displayTool}。`);
       input.onBackgroundDeny?.(mapped.displayTool);
       return selectRejectPermissionOutcome(options);
     }
@@ -693,7 +677,7 @@ export function createAcpPermissionHandler(
       capability: verdict.capability === 'none' ? 'shell' : verdict.capability,
       args: mapped.displayArgs,
       reason: mapped.displayReason,
-      forcePrompt: mode === 'ask' || Boolean(mapped.forceAsk),
+      forcePrompt: mode === 'ask' || Boolean(mapped.forceAsk) || blockedDangerousGit,
     };
 
     const deferred = input.services.deferApproval
