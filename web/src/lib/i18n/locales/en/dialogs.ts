@@ -107,6 +107,7 @@ export const enDialogs = {
   'dialogs.editBot.tab.securityShort': 'Security',
   'dialogs.editBot.tab.feishu': 'Feishu',
   'dialogs.editBot.tab.feishuShort': 'Feishu',
+  'dialogs.editBot.unsavedOtherTabs': 'Other tabs have unsaved changes.',
   'dialogs.editBot.nameRequired': 'Name cannot be empty',
   'dialogs.editBot.concurrencyInvalid': 'Concurrency limit must be an integer between 1 and 16, or leave blank to follow global',
   'dialogs.editBot.saveFailed': 'Save failed',

@@ -3,8 +3,8 @@ import type { enFeishu } from '../en/feishu';
 export const zhHantFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.singleInstanceWarning': '同一個飛書應用不要在多處啟用，否則訊息會遺失。',
   'feishu.loading': '正在讀取飛書狀態…',
-  'feishu.loadFailed': '讀取飛書狀態失敗',
-  'feishu.actionFailed': '操作失敗',
+  'feishu.loadFailed': '讀取飛書狀態失敗，請稍後重試。',
+  'feishu.actionFailed': '操作失敗，請稍後重試。',
   'feishu.retry': '重試',
   'feishu.immediateEffect': '本頁操作會立即生效。',
 
@@ -30,12 +30,11 @@ export const zhHantFeishu: Record<keyof typeof enFeishu, string> = {
 
   'feishu.waiting.title': '等待綁定群組',
   'feishu.waiting.ownerKnownHint': '把機器人拉進群組，然後在群組裡 @ 它一次。',
-  'feishu.waiting.ownerUnknownHint': '請讓新主人在群組裡 @ 機器人一次，然後在下方候選中點擊「設為主人」。',
+  'feishu.waiting.ownerUnknownHint': '請主人在群組裡 @ 機器人一次，然後在下面確認。',
   'feishu.waiting.pollingHint': '正在自動檢查新的 @ 訊息…',
-  'feishu.waiting.pollError': '重新整理失敗：{error}',
+  'feishu.waiting.pollError': '自動重新整理失敗，請稍後重試。',
   'feishu.waiting.empty': '尚未收到 @ 機器人的訊息。',
   'feishu.waiting.candidatesTitle': '待確認訊息（{count}）',
-  'feishu.waiting.candidate.sender': '暱稱',
   'feishu.waiting.candidate.chat': '群名',
   'feishu.waiting.candidate.time': '時間',
   'feishu.waiting.candidate.preview': '訊息開頭',
@@ -45,23 +44,23 @@ export const zhHantFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.waiting.candidate.emptyPreview': '（無文字預覽）',
   'feishu.waiting.candidate.confirmMe': '是我',
   'feishu.waiting.candidate.setOwner': '設為主人',
-  'feishu.waiting.candidate.notMe': '不是我',
+  'feishu.waiting.candidate.ignore': '忽略',
   'feishu.waiting.refusal.external_group': '這是外部群組，不能綁定。',
   'feishu.waiting.refusal.chat_unreadable': '讀不到群組資訊，請確認機器人仍在群組內且權限正常。',
 
   'feishu.active.title': '已綁定飛書',
+  'feishu.binding.summary': '目前綁定',
   'feishu.active.owner': '主人',
   'feishu.active.ownerUnknown': '未確認',
   'feishu.active.chat': '綁定群組',
   'feishu.active.chatUnknown': '未綁定',
-  'feishu.active.connection': '連線狀態',
   'feishu.conn.connecting': '連線中',
   'feishu.conn.connected': '已連線',
   'feishu.conn.disconnected': '未連線',
-  'feishu.conn.blocked_other_instance': '已在其他執行個體啟用',
+  'feishu.conn.blocked_other_instance': '已在另一處啟用',
 
   'feishu.suspended.title': '飛書綁定已停用',
-  'feishu.blocked.title': '目前執行個體未啟用此飛書應用',
+  'feishu.blocked.title': '這台機器尚未啟用此飛書應用',
   'feishu.enableHere': '在這裡啟用',
   'feishu.enabling': '正在啟用…',
 
@@ -74,10 +73,10 @@ export const zhHantFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.confirm.rebindGroup.confirm': '確認換群組',
 
   'feishu.confirm.rebindOwner.title': '確認換主人',
-  'feishu.confirm.rebindOwner.desc': '目前綁定下未完成的訊息會作廢，並且還會開啟新話題（舊對話上下文不會帶入）。之後需新主人在群組裡 @ 機器人，並在本頁點「設為主人」。',
+  'feishu.confirm.rebindOwner.desc': '目前綁定下未完成的訊息會作廢，同時會開啟新話題，避免攜帶舊對話上下文。之後請新主人在群組裡 @ 機器人一次，並在這裡點擊「設為主人」。',
   'feishu.confirm.rebindOwner.confirm': '確認換主人',
 
-  'feishu.confirm.unbind.title': '確認解綁',
-  'feishu.confirm.unbind.desc': '未完成的訊息會作廢，機器人將停止接收和回覆該群組訊息。之後可重新掃碼接入。',
+  'feishu.confirm.unbind.title': '確認解綁飛書',
+  'feishu.confirm.unbind.desc': '未完成的訊息會作廢，目前 Bot 將停止在綁定群組內接收和回覆訊息。之後可重新掃碼接入。',
   'feishu.confirm.unbind.confirm': '確認解綁',
 };

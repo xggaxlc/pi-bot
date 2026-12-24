@@ -114,7 +114,7 @@ export const FeishuCandidateList: React.FC<FeishuCandidateListProps> = ({
                   disabled={anyBusy}
                   onClick={() => onReject(candidate.messageId)}
                 >
-                  {t('feishu.waiting.candidate.notMe')}
+                  {t('feishu.waiting.candidate.ignore')}
                 </Button>
                 <Button
                   type="button"

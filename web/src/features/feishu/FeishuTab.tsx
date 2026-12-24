@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type { FeishuBindingView } from '../../types';
 import { useI18n, type MessageKey } from '../../lib/i18n';
+import { resolveSafeHttpUrl } from '../../lib/safeUrl';
 import { Button } from '../../ui/Button';
 import { Surface } from '../../ui/Surface';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
@@ -16,7 +17,6 @@ import { FeishuQrCode } from './FeishuQrCode';
 import {
   FeishuController,
   formatCountdownMs,
-  isSafeFeishuUrl,
   type FeishuApiClient,
   type FeishuConfirmKind,
 } from './controller';
@@ -55,6 +55,11 @@ const CONNECTION_BADGES: Record<
   },
 };
 
+function resolveSafeFeishuUrl(raw: string): string {
+  const safe = resolveSafeHttpUrl(raw, { allowCredentials: false });
+  return safe && /^https:\/\//i.test(safe) ? safe : '';
+}
+
 export const FeishuTab: React.FC<FeishuTabProps> = ({
   active,
   modalOpen,
@@ -67,7 +72,9 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
   if (!externalController && !ownedControllerRef.current) {
     ownedControllerRef.current = new FeishuController({
       api,
-      fallbackError: () => t('feishu.actionFailed'),
+      loadFailedError: () => t('feishu.loadFailed'),
+      actionFailedError: () => t('feishu.actionFailed'),
+      pollFailedError: () => t('feishu.waiting.pollError'),
     });
   }
   const controller = externalController ?? ownedControllerRef.current!;
@@ -79,18 +86,42 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
   );
 
   const [confirmKind, setConfirmKind] = useState<FeishuConfirmKind | null>(null);
-  const [confirmError, setConfirmError] = useState('');
+  const confirmTriggerRef = useRef<HTMLElement | null>(null);
+  const prevConfirmKindRef = useRef<FeishuConfirmKind | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const registerHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const moveFocusToRegisterRef = useRef(false);
 
   useEffect(() => {
     controller.sync({ botId, modalOpen, tabActive: active });
   }, [controller, botId, modalOpen, active]);
 
   useEffect(() => {
-    if (!modalOpen || !botId) {
+    if (!modalOpen) {
       setConfirmKind(null);
-      setConfirmError('');
     }
-  }, [modalOpen, botId]);
+  }, [modalOpen]);
+
+  useEffect(() => {
+    if (prevConfirmKindRef.current !== null && confirmKind === null) {
+      const trigger = confirmTriggerRef.current;
+      confirmTriggerRef.current = null;
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      } else {
+        panelRef.current?.focus();
+      }
+    }
+    prevConfirmKindRef.current = confirmKind;
+  }, [confirmKind]);
+
+  useEffect(() => {
+    if (!moveFocusToRegisterRef.current) return;
+    if (snapshot.phase === 'registering' || snapshot.phase === 'register_failed') {
+      moveFocusToRegisterRef.current = false;
+      registerHeadingRef.current?.focus();
+    }
+  }, [snapshot.phase]);
 
   useEffect(() => {
     return () => {
@@ -101,33 +132,32 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
     };
   }, []);
 
-  const openConfirm = (kind: FeishuConfirmKind) => {
-    setConfirmError('');
+  const openConfirm = (kind: FeishuConfirmKind, trigger: HTMLElement | null) => {
+    confirmTriggerRef.current = trigger;
+    controller.clearError();
     setConfirmKind(kind);
   };
 
   const handleConfirmOpenChange = (open: boolean) => {
     if (!open) {
       setConfirmKind(null);
-      setConfirmError('');
     }
   };
 
   const handleConfirmAction = async () => {
     if (!confirmKind) return;
-    setConfirmError('');
-    try {
-      if (confirmKind === 'rebind_group') {
-        await controller.rebind(false);
-      } else if (confirmKind === 'rebind_owner') {
-        await controller.rebind(true);
-      } else {
-        await controller.unbind();
-      }
-    } catch (err) {
-      setConfirmError(err instanceof Error && err.message.trim() ? err.message : t('feishu.actionFailed'));
-      throw err;
+    if (confirmKind === 'rebind_group') {
+      await controller.rebind(false);
+    } else if (confirmKind === 'rebind_owner') {
+      await controller.rebind(true);
+    } else {
+      await controller.unbind();
     }
+  };
+
+  const handleStartRegister = () => {
+    moveFocusToRegisterRef.current = true;
+    void controller.startRegister();
   };
 
   const binding = snapshot.binding;
@@ -135,8 +165,24 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
     binding !== null &&
     (binding.status === 'suspended' || binding.connection === 'blocked_other_instance');
   const connBadge = binding ? CONNECTION_BADGES[binding.connection] : null;
-  const registerUrl = snapshot.registerSession?.url ?? '';
-  const safeRegisterUrl = registerUrl && isSafeFeishuUrl(registerUrl) ? registerUrl : '';
+  const safeRegisterUrl = resolveSafeFeishuUrl(snapshot.registerSession?.url ?? '');
+
+  const pollErrorRow = snapshot.pollError ? (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-[10.5px] text-rose-600 dark:text-rose-400">
+      <span>{snapshot.pollError}</span>
+      {snapshot.pollStopped && (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          onClick={() => controller.retryPoll()}
+        >
+          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+          {t('feishu.retry')}
+        </Button>
+      )}
+    </div>
+  ) : null;
 
   const confirmMeta = confirmKind
     ? confirmKind === 'rebind_group'
@@ -166,11 +212,13 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
 
   return (
     <div
+      ref={panelRef}
+      tabIndex={-1}
       role="tabpanel"
       id="edit-bot-panel-feishu"
       aria-labelledby="edit-bot-tab-feishu"
       hidden={!active}
-      className={active ? 'space-y-3 text-xs pb-2' : 'hidden'}
+      className={active ? 'space-y-3 text-xs pb-2 outline-none' : 'hidden'}
     >
       <div
         role="note"
@@ -180,7 +228,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
         <span>{t('feishu.singleInstanceWarning')}</span>
       </div>
 
-      {snapshot.error && snapshot.phase !== 'load_error' && (
+      {snapshot.error && snapshot.phase !== 'load_error' && confirmKind === null && (
         <p
           role="alert"
           className="rounded-[var(--radius-md)] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[11px] leading-snug text-rose-700 dark:text-rose-300"
@@ -196,7 +244,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
       {snapshot.phase === 'load_error' && (
         <Surface variant="inset" className="p-4 text-center space-y-2.5">
           <p role="alert" className="text-[11.5px] text-rose-600 dark:text-rose-400">
-            {snapshot.error || t('feishu.loadFailed')}
+            {t('feishu.loadFailed')}
           </p>
           <Button
             type="button"
@@ -223,13 +271,13 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
               </p>
             </div>
           </div>
-          <div className="flex justify-start sm:justify-end">
+          <div className="flex justify-end">
             <Button
               type="button"
               variant="primary"
               size="sm"
               loading={snapshot.starting}
-              onClick={() => void controller.startRegister()}
+              onClick={handleStartRegister}
             >
               <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
               {snapshot.starting ? t('feishu.unbound.connecting') : t('feishu.unbound.connect')}
@@ -241,7 +289,13 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
       {snapshot.phase === 'registering' && snapshot.registerSession && (
         <Surface variant="inset" className="p-4 space-y-3">
           <div className="space-y-1">
-            <h3 className="font-medium text-[var(--text-primary)]">{t('feishu.register.title')}</h3>
+            <h3
+              ref={registerHeadingRef}
+              tabIndex={-1}
+              className="font-medium text-[var(--text-primary)] outline-none"
+            >
+              {t('feishu.register.title')}
+            </h3>
             <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {t('feishu.register.desc')}
             </p>
@@ -255,6 +309,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                   href={safeRegisterUrl}
                   target="_blank"
                   rel="noopener noreferrer"
+                  referrerPolicy="no-referrer"
                   className="inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent-brand)] hover:bg-[var(--bg-hover)] transition-colors"
                 >
                   <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -269,9 +324,10 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 {t('feishu.register.invalidUrl')}
               </p>
             )}
-            <p className="text-[11px] font-mono text-[var(--text-muted)]" aria-live="polite">
+            <p className="text-[11px] font-mono text-[var(--text-muted)]">
               {t('feishu.register.countdown', { time: formatCountdownMs(snapshot.remainingMs) })}
             </p>
+            {pollErrorRow}
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -291,18 +347,18 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
       {snapshot.phase === 'register_failed' && (
         <Surface variant="inset" className="p-4 space-y-3">
           <div className="space-y-1">
-            <h3 className="font-medium text-rose-600 dark:text-rose-400">
+            <h3
+              ref={registerHeadingRef}
+              tabIndex={-1}
+              role="alert"
+              className="font-medium text-rose-600 dark:text-rose-400 outline-none"
+            >
               {snapshot.registerOutcome === 'expired'
                 ? t('feishu.register.failed.expired')
                 : snapshot.registerOutcome === 'denied'
                   ? t('feishu.register.failed.denied')
                   : t('feishu.register.failed.error')}
             </h3>
-            {snapshot.registerMessage && (
-              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)] break-words">
-                {snapshot.registerMessage}
-              </p>
-            )}
           </div>
           <div className="flex justify-end">
             <Button
@@ -310,7 +366,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
               variant="primary"
               size="sm"
               loading={snapshot.starting}
-              onClick={() => void controller.startRegister()}
+              onClick={handleStartRegister}
             >
               <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
               {t('feishu.register.rescan')}
@@ -386,14 +442,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 </p>
               )}
 
-              {snapshot.pollError && (
-                <p
-                  role="alert"
-                  className="text-[10.5px] text-rose-600 dark:text-rose-400 break-words"
-                >
-                  {t('feishu.waiting.pollError', { error: snapshot.pollError })}
-                </p>
-              )}
+              {pollErrorRow}
 
               <FeishuCandidateList
                 candidates={binding.candidates}
@@ -409,7 +458,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                   variant="outline"
                   size="xs"
                   disabled={snapshot.busyAction !== null}
-                  onClick={() => openConfirm('unbind')}
+                  onClick={(e) => openConfirm('unbind', e.currentTarget)}
                 >
                   {t('feishu.actions.unbind')}
                 </Button>
@@ -421,7 +470,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
             <Surface variant="inset" className="p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-medium text-[var(--text-primary)]">
-                  {binding.status === 'suspended' ? t('feishu.suspended.title') : t('feishu.active.title')}
+                  {binding.status === 'suspended' ? t('feishu.binding.summary') : t('feishu.active.title')}
                 </h3>
                 {connBadge && (
                   <span
@@ -446,12 +495,6 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                     {binding.chatName || t('feishu.active.chatUnknown')}
                   </dd>
                 </div>
-                <div className="space-y-0.5 min-w-0 sm:col-span-2">
-                  <dt className="text-[var(--text-muted)]">{t('feishu.active.connection')}</dt>
-                  <dd className="text-[var(--text-primary)]">
-                    {connBadge ? t(connBadge.labelKey) : binding.connection}
-                  </dd>
-                </div>
               </dl>
 
               {binding.lastError && !isSuspendedOrBlocked && (
@@ -463,35 +506,37 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 </p>
               )}
 
+              {pollErrorRow}
+
               <div className="flex flex-wrap items-center justify-end gap-2">
+                {(binding.status === 'active' || binding.status === 'suspended') && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={snapshot.busyAction !== null}
+                    onClick={(e) => openConfirm('rebind_group', e.currentTarget)}
+                  >
+                    {t('feishu.actions.rebindGroup')}
+                  </Button>
+                )}
                 {binding.status === 'active' && (
-                  <>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={snapshot.busyAction !== null}
-                      onClick={() => openConfirm('rebind_group')}
-                    >
-                      {t('feishu.actions.rebindGroup')}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={snapshot.busyAction !== null}
-                      onClick={() => openConfirm('rebind_owner')}
-                    >
-                      {t('feishu.actions.rebindOwner')}
-                    </Button>
-                  </>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={snapshot.busyAction !== null}
+                    onClick={(e) => openConfirm('rebind_owner', e.currentTarget)}
+                  >
+                    {t('feishu.actions.rebindOwner')}
+                  </Button>
                 )}
                 <Button
                   type="button"
                   variant="danger"
                   size="sm"
                   disabled={snapshot.busyAction !== null}
-                  onClick={() => openConfirm('unbind')}
+                  onClick={(e) => openConfirm('unbind', e.currentTarget)}
                 >
                   {t('feishu.actions.unbind')}
                 </Button>
@@ -511,9 +556,9 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
           description={
             <div className="space-y-2">
               <p>{confirmMeta.desc}</p>
-              {confirmError && (
+              {snapshot.error && (
                 <p role="alert" className="text-[11px] text-rose-600 dark:text-rose-400 break-words">
-                  {confirmError}
+                  {snapshot.error}
                 </p>
               )}
             </div>

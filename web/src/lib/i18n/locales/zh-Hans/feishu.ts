@@ -3,8 +3,8 @@ import type { enFeishu } from '../en/feishu';
 export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.singleInstanceWarning': '同一个飞书应用不要在多处启用，否则消息会丢。',
   'feishu.loading': '正在读取飞书状态…',
-  'feishu.loadFailed': '读取飞书状态失败',
-  'feishu.actionFailed': '操作失败',
+  'feishu.loadFailed': '读取飞书状态失败，请稍后重试。',
+  'feishu.actionFailed': '操作失败，请稍后重试。',
   'feishu.retry': '重试',
   'feishu.immediateEffect': '本页操作会立即生效。',
 
@@ -30,12 +30,11 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
 
   'feishu.waiting.title': '等待绑定群',
   'feishu.waiting.ownerKnownHint': '把机器人拉进群，然后在群里 @ 它一次。',
-  'feishu.waiting.ownerUnknownHint': '请让新主人在群里 @ 机器人一次，然后在下方候选里点击「设为主人」。',
+  'feishu.waiting.ownerUnknownHint': '请主人在群里 @ 机器人一次，然后在下面确认。',
   'feishu.waiting.pollingHint': '正在自动检查新的 @ 消息…',
-  'feishu.waiting.pollError': '刷新失败：{error}',
+  'feishu.waiting.pollError': '自动刷新失败，请稍后重试。',
   'feishu.waiting.empty': '暂未收到 @ 机器人的消息。',
   'feishu.waiting.candidatesTitle': '待确认消息（{count}）',
-  'feishu.waiting.candidate.sender': '昵称',
   'feishu.waiting.candidate.chat': '群名',
   'feishu.waiting.candidate.time': '时间',
   'feishu.waiting.candidate.preview': '消息开头',
@@ -45,23 +44,23 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.waiting.candidate.emptyPreview': '（无文字预览）',
   'feishu.waiting.candidate.confirmMe': '是我',
   'feishu.waiting.candidate.setOwner': '设为主人',
-  'feishu.waiting.candidate.notMe': '不是我',
+  'feishu.waiting.candidate.ignore': '忽略',
   'feishu.waiting.refusal.external_group': '这是外部群，不能绑定。',
   'feishu.waiting.refusal.chat_unreadable': '读不到群信息，请确认机器人仍在群内且权限正常。',
 
   'feishu.active.title': '已绑定飞书',
+  'feishu.binding.summary': '当前绑定',
   'feishu.active.owner': '主人',
   'feishu.active.ownerUnknown': '未确认',
   'feishu.active.chat': '绑定群',
   'feishu.active.chatUnknown': '未绑定',
-  'feishu.active.connection': '连接状态',
   'feishu.conn.connecting': '连接中',
   'feishu.conn.connected': '已连接',
   'feishu.conn.disconnected': '未连接',
-  'feishu.conn.blocked_other_instance': '已在其他实例启用',
+  'feishu.conn.blocked_other_instance': '已在另一处启用',
 
   'feishu.suspended.title': '飞书绑定已停用',
-  'feishu.blocked.title': '当前实例未启用此飞书应用',
+  'feishu.blocked.title': '这台机器尚未启用此飞书应用',
   'feishu.enableHere': '在这里启用',
   'feishu.enabling': '正在启用…',
 
@@ -74,10 +73,10 @@ export const zhHansFeishu: Record<keyof typeof enFeishu, string> = {
   'feishu.confirm.rebindGroup.confirm': '确认换群',
 
   'feishu.confirm.rebindOwner.title': '确认换主人',
-  'feishu.confirm.rebindOwner.desc': '当前绑定下未完成的消息会作废，并且还会开启新话题（旧对话上下文不会带入）。之后需新主人在群里 @ 机器人，并在本页点「设为主人」。',
+  'feishu.confirm.rebindOwner.desc': '当前绑定下未完成的消息会作废，同时会开启新话题，避免携带旧对话上下文。之后请新主人在群里 @ 机器人一次，并在这里点击「设为主人」。',
   'feishu.confirm.rebindOwner.confirm': '确认换主人',
 
-  'feishu.confirm.unbind.title': '确认解绑',
-  'feishu.confirm.unbind.desc': '未完成的消息会作废，机器人将停止接收和回复该群消息。之后可重新扫码接入。',
+  'feishu.confirm.unbind.title': '确认解绑飞书',
+  'feishu.confirm.unbind.desc': '未完成的消息会作废，当前 Bot 将停止在绑定群内接收和回复消息。之后可重新扫码接入。',
   'feishu.confirm.unbind.confirm': '确认解绑',
 };
