@@ -1059,6 +1059,7 @@ test('Composer.tsx wires ComposerAttachMenu and removes accept={FILE_ACCEPT}', (
   const composerSrc = readWebSource('features/chat/Composer.tsx');
   assert.ok(composerSrc.includes('<ComposerAttachMenu'), 'Composer must render ComposerAttachMenu');
   assert.ok(composerSrc.includes('onPickError={onPickError}'), 'Composer must forward onPickError to ComposerAttachMenu');
+  assert.ok(composerSrc.includes('draftKey={draftKey}'), 'Composer must forward draftKey to ComposerAttachMenu');
   assert.ok(!composerSrc.includes('accept={FILE_ACCEPT}'), 'Composer must not hardcode accept={FILE_ACCEPT}');
   const inputBarSrc = readWebSource('features/chat/ChatInputBar.tsx');
   assert.ok(inputBarSrc.includes('onPickError={(message) => setAttachError(message)}'), 'ChatInputBar must wire onPickError to setAttachError');
