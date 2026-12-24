@@ -617,3 +617,211 @@ test('createStderrCapture：环形保尾 + 读出即脱敏 + 没输出时为空'
   assert.equal(tail.includes(FAKE.stderrToken), false, `stderr 尾部漏了密钥: ${tail}`);
   assert.ok(tail.includes(REDACTED), `应留下可见的脱敏占位: ${tail}`);
 });
+
+// ------------------------------------------------------------------ 6. Slice B1 回归
+
+const {
+  MAX_PROTOCOL_DECODE_LINE_CHARS,
+} = await import('../src/runtime/acp/protocol-log.js');
+const {
+  REDACTED_AUTH_URL,
+  sanitizeLogControlChars,
+  sliceRedactedHead,
+  sliceRedactedTail,
+} = await import('../src/runtime/acp/output-sanitize.js');
+
+test('Slice B1: Basic / URL userinfo / 转义引号 / 短密码 / 含空格值 / 非紧邻 {name,value} 且合法 JSON 严格可 parse', () => {
+  // 1. 独立 Basic <token> 脱敏，不误伤普通英文 "Basic authentication"
+  const basicCred = 'Basic ' + Buffer.from('alice:supersecret').toString('base64');
+  const basicOut = redactSecretsInText(`${basicCred} | Basic authentication failed`);
+  assert.equal(basicOut.includes(Buffer.from('alice:supersecret').toString('base64')), false, basicOut);
+  assert.ok(basicOut.includes('Basic [已脱敏]'), basicOut);
+  assert.ok(basicOut.includes('Basic authentication failed'), basicOut);
+  assert.equal(redactSecretsInText('Authorization: Basic pw'), 'Authorization: Basic [已脱敏]');
+  assert.equal(redactSecretsInText(basicOut), basicOut, 'Basic 脱敏幂等');
+
+  // 2. URL userinfo 脱敏（含空密码与授权链接）
+  const userInfoOut = redactSecretsInText(
+    'connect https://alice:s3cr3t@api.example.com/v1 and https://tokonly:@api.example.com/v2',
+  );
+  assert.equal(userInfoOut.includes('s3cr3t'), false, userInfoOut);
+  assert.equal(userInfoOut.includes('alice:'), false, userInfoOut);
+  assert.equal(userInfoOut.includes('tokonly'), false, userInfoOut);
+  assert.match(userInfoOut, /https:\/\/\[已脱敏\]@api\.example\.com\/v1/);
+  assert.match(userInfoOut, /https:\/\/\[已脱敏\]@api\.example\.com\/v2/);
+  const authWithUser = redactSecretsInText('open https://bob:pw99@auth.example.com/oauth/authorize?code=abc');
+  assert.equal(authWithUser.includes('pw99'), false, authWithUser);
+  assert.equal(authWithUser.includes('bob'), false, authWithUser);
+  assert.equal(authWithUser, `open https://auth.example.com${REDACTED_AUTH_URL}`);
+  assert.equal(redactSecretsInText(userInfoOut), userInfoOut, 'URL userinfo 脱敏幂等');
+
+  // 3. 合法 JSON 递归脱敏：严格 JSON.parse 合法、免疫键序/中间字段/空格/转义引号/短密码、保留非敏感字段
+  const complexFrame = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 42,
+    method: 'session/new',
+    params: {
+      sessionId: 'sess-keep-me',
+      authMethods: ['oauth'],
+      input_tokens: 123,
+      headers: {
+        'x-api-key': 'a b"c',
+        OPENAI_API_KEY: 'pw',
+        authorization: `Bearer ${FAKE.bearer}`,
+      },
+      mcpServers: [
+        {
+          name: 'srv',
+          args: ['run', '--token', FAKE.stderrToken, `--password=short`, '--auth', '--verbose'],
+          env: [
+            { name: 'MY_SECRET_KEY', type: 'env', value: 'has space "quote"' },
+            { value: 'rev-secret', extra: 1, name: 'API_TOKEN' },
+            { name: 'NODE_ENV', value: 'production' },
+          ],
+        },
+      ],
+      nested: JSON.stringify({ 'x-api-key': 'inner "pw"' }),
+    },
+  });
+  const redactedJson = redactSecretsInText(complexFrame);
+  const parsed = JSON.parse(redactedJson) as {
+    params: {
+      sessionId: string;
+      authMethods: string[];
+      input_tokens: number;
+      headers: Record<string, string>;
+      mcpServers: Array<{ args: string[]; env: Array<Record<string, unknown>> }>;
+      nested: string;
+    };
+  };
+  assert.equal(parsed.params.sessionId, 'sess-keep-me');
+  assert.deepEqual(parsed.params.authMethods, ['oauth']);
+  assert.equal(parsed.params.input_tokens, 123);
+  assert.equal(parsed.params.headers['x-api-key'], REDACTED);
+  assert.equal(parsed.params.headers.OPENAI_API_KEY, REDACTED);
+  assert.equal(parsed.params.headers.authorization, `Bearer ${REDACTED}`);
+  assert.deepEqual(parsed.params.mcpServers[0].args, ['run', '--token', REDACTED, `--password=${REDACTED}`, '--auth', '--verbose']);
+  assert.equal(parsed.params.mcpServers[0].env[0].value, REDACTED);
+  assert.equal(parsed.params.mcpServers[0].env[1].value, REDACTED);
+  assert.equal(parsed.params.mcpServers[0].env[2].value, 'production');
+  assert.deepEqual(JSON.parse(parsed.params.nested), { 'x-api-key': REDACTED });
+  assert.equal(redactSecretsInText(redactedJson), redactedJson, '复杂 JSON 脱敏幂等');
+
+  // 4. 不可 parse 的文本 / 截断行：转义引号与非紧邻 {name, ..., value} 同样脱敏
+  const escapedLine = 'log: {\\"x-api-key\\":\\"a b\\\\\\"c\\",\\"OPENAI_API_KEY\\":\\"pw\\"}';
+  const escapedOut = redactSecretsInText(escapedLine);
+  assert.equal(escapedOut.includes('a b'), false, escapedOut);
+  assert.equal(escapedOut.includes('pw'), false, escapedOut);
+  assert.equal(redactSecretsInText(escapedOut), escapedOut, '转义 JSON 脱敏幂等');
+
+  const truncNonAdj = '{"name":"OPENAI_API_KEY","type":"env","value":"my-trunc-secret';
+  const truncOut = redactSecretsInText(truncNonAdj);
+  assert.equal(truncOut.includes('my-trunc-secret'), false, truncOut);
+  assert.ok(truncOut.includes(REDACTED), truncOut);
+});
+
+test('Slice B1: decoded 120 字符边界先脱敏再截断，且 head/tail 保护 REDACTED_AUTH_URL', () => {
+  const cases = [
+    `${'a'.repeat(110)} Bearer ${FAKE.bearer}`,
+    `${'b'.repeat(115)} ${FAKE.sk}`,
+    `${'c'.repeat(108)} password=topsecretvalue123`,
+    `${'d'.repeat(92)} https://example.com/oauth/authorize?code=supersecretcode`,
+  ];
+  for (const message of cases) {
+    const summary = summarizeMessage({ jsonrpc: '2.0', id: 1, error: { code: -1, message } });
+    for (const secret of [FAKE.bearer.slice(0, 6), FAKE.sk.slice(3, 10), 'topsecret', 'supersecret']) {
+      assert.equal(summary.includes(secret), false, `decoded 截断边界漏了明文前缀: ${summary}`);
+    }
+    assert.equal(summary.includes('[已脱') && !summary.includes(REDACTED) && !summary.includes(REDACTED_AUTH_URL), false, summary);
+  }
+
+  // 直接验证 sliceRedactedHead / sliceRedactedTail 保护 REDACTED_AUTH_URL
+  const authStr = `prefix ${REDACTED_AUTH_URL} suffix`;
+  const headCut = sliceRedactedHead(authStr, `prefix ${REDACTED_AUTH_URL}`.length - 3);
+  assert.equal(headCut, 'prefix ');
+  const tailCut = sliceRedactedTail(authStr, `${REDACTED_AUTH_URL} suffix`.length - 3);
+  assert.equal(tailCut, ' suffix');
+});
+
+test('Slice B1: ANSI/OSC/C0/C1 清洗 + stderr 前缀切断后的超长 JWT 片段保护', async () => {
+  const dirty = `ok\u001b]0;forged title\u0007\u001b[31mBearer ${FAKE.bearer}\u001b[0m\rforged\u0085end`;
+  const tail = sanitizeStderrTail(dirty);
+  assert.equal(tail.includes('\u001b'), false, JSON.stringify(tail));
+  assert.equal(tail.includes('\r'), false, JSON.stringify(tail));
+  assert.equal(tail.includes('\u0085'), false, JSON.stringify(tail));
+  assert.equal(tail.includes(FAKE.bearer), false, tail);
+  assert.ok(tail.includes(`Bearer ${REDACTED}`), tail);
+
+  // ANSI 拆开 sk- 前缀时也应先洗再脱
+  const splitSk = `err \u001b[1msk-\u001b[0m${'k'.repeat(20)} end`;
+  const splitTail = sanitizeStderrTail(splitSk);
+  assert.equal(splitTail.includes('k'.repeat(8)), false, splitTail);
+  assert.ok(splitTail.includes(REDACTED), splitTail);
+
+  // raw / decode_failed 同样清洗控制字符
+  assert.equal(sanitizeLogControlChars('a\u001b[32mb\rc\nd\u009b31m'), 'ab c d');
+  const settings = resolveProtocolLogSettings({ PI_BOT_ACP_PROTOCOL_LOG: 'raw,decode_failed' });
+  const tap = createProtocolTap({ settings, label: 'ctl\r\nagent' });
+  const { lines } = await captureLogs(async () => {
+    const piped = tap.input(new Blob([bytes('\u001b[31mbad\r\u0085frame\n')]).stream());
+    await new Response(piped).text();
+  });
+  for (const line of lines) {
+    assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(line), false, `日志行残留控制字符: ${JSON.stringify(line)}`);
+  }
+
+  // 超长 JWT 在 stderr 头部被截掉 eyJ 后残留 payload.signature，仍不得泄漏
+  const hugeJwt = `eyJ${'A'.repeat(120)}.${'B'.repeat(220)}.${'C'.repeat(180)}`;
+  const jwtTail = sanitizeStderrTail(`${hugeJwt} trailing-error`, 60);
+  assert.equal(jwtTail.includes('C'.repeat(20)), false, `残留 JWT 签名泄露: ${jwtTail}`);
+  assert.equal(jwtTail.includes('B'.repeat(20)), false, `残留 JWT payload 泄露: ${jwtTail}`);
+  assert.ok(jwtTail.includes('trailing-error'), jwtTail);
+
+  const jwtCapture = createStderrCapture(60);
+  jwtCapture.push(`${hugeJwt} cap-end`);
+  const capTail = jwtCapture.read();
+  assert.equal(capTail.includes('C'.repeat(20)), false, `createStderrCapture 残留 JWT 签名泄露: ${capTail}`);
+  assert.ok(capTail.includes('cap-end'), capTail);
+});
+
+test('Slice B1: createStderrCapture.read() 不破坏半个 UTF-8 后续 push；writable 异常释放锁；decoded-only 放宽大帧', async () => {
+  // 1. 中途 read() 不丢后续 UTF-8 字节
+  const capture = createStderrCapture(256);
+  const raw = bytes('中文错误');
+  capture.push(raw.subarray(0, 4)); // 「中」(3) + 「文」的第 1 字节
+  const mid = capture.read();
+  assert.equal(mid, '中', `中途读取应只返回完整字符且无 U+FFFD: ${JSON.stringify(mid)}`);
+  capture.push(raw.subarray(4));
+  assert.equal(capture.read(), '中文错误');
+
+  // 2. tappedWritable.write() 抛错时释放底层锁
+  const settings = resolveProtocolLogSettings({ PI_BOT_ACP_PROTOCOL_LOG: 'out:raw' });
+  const tap = createProtocolTap({ settings });
+  const failingTarget = new WritableStream<Uint8Array>({
+    write() {
+      throw new Error('sink failed');
+    },
+  });
+  const writer = tap.output(failingTarget).getWriter();
+  await assert.rejects(() => writer.write(bytes('{"id":1}\n')), /sink failed/);
+  assert.equal(failingTarget.locked, false, 'write 抛错后应释放底层 writer 锁');
+
+  // 3. 仅开 decoded 时，合法 > 4KB 大 JSON 帧不会因 4352 硬切丢失摘要
+  const decodedOnly = createProtocolTap({
+    settings: resolveProtocolLogSettings({ PI_BOT_ACP_PROTOCOL_LOG: 'decoded' }),
+    label: 'big',
+  });
+  const bigFrame = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 99,
+    method: 'session/new',
+    params: { sessionId: 'sess-big', padding: 'p'.repeat(12_000) },
+  });
+  assert.ok(bigFrame.length > DEFAULT_MAX_PROTOCOL_LINE_CHARS && bigFrame.length < MAX_PROTOCOL_DECODE_LINE_CHARS);
+  const { lines } = await captureLogs(async () => {
+    const piped = decodedOnly.input(new Blob([bytes(`${bigFrame}\n`)]).stream());
+    await new Response(piped).text();
+  });
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /big in decoded: type=request method=session\/new id=99 session=sess-big/);
+});

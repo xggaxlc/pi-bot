@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,10 +13,11 @@ import {
   parseAcpUsageJson,
   tryParseUsageObject,
 } from './protocol-options.js';
-import { sanitizeStderrTail } from './output-sanitize.js';
+import { createStderrCapture } from './protocol-log.js';
 
 const MAX_STDERR_BYTES = 4096;
 const MAX_USAGE_STDOUT_BYTES = 256 * 1024;
+const AUTH_MATCH_OVERLAP_CHARS = 64;
 
 /**
  * Kill the entire POSIX process group (child spawned with `detached: true`) so wrapper
@@ -103,15 +105,40 @@ export async function runUsageCliCommand(
       return;
     }
 
+    const stdoutDecoder = new StringDecoder('utf8');
+    const rawAuthDecoder = new StringDecoder('utf8');
+    const stderrCapture = createStderrCapture(MAX_STDERR_BYTES);
     let stdout = '';
-    let stderr = '';
+    let rawAuthWindow = '';
+    let sawAuthLike = false;
     let settled = false;
-    let timedOut = false;
+    let forceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const clearTimers = () => {
+      clearTimeout(timeoutTimer);
+      if (forceTimer) {
+        clearTimeout(forceTimer);
+        forceTimer = undefined;
+      }
+    };
+
+    const noteRawAuthText = (text: string) => {
+      if (!text || sawAuthLike) return;
+      const combined = rawAuthWindow + text;
+      if (isAuthLikeText(combined)) {
+        sawAuthLike = true;
+        rawAuthWindow = '';
+        return;
+      }
+      rawAuthWindow = combined.length > AUTH_MATCH_OVERLAP_CHARS ? combined.slice(-AUTH_MATCH_OVERLAP_CHARS) : combined;
+    };
 
     const killChild = () => {
       if (child.exitCode !== null || child.signalCode !== null) return;
       killUsageChildGroup(child, 'SIGTERM');
-      const forceTimer = setTimeout(() => {
+      if (forceTimer) clearTimeout(forceTimer);
+      forceTimer = setTimeout(() => {
+        forceTimer = undefined;
         if (child.exitCode === null && child.signalCode === null) {
           killUsageChildGroup(child, 'SIGKILL');
         }
@@ -121,7 +148,6 @@ export async function runUsageCliCommand(
 
     const timeoutTimer = setTimeout(() => {
       if (settled) return;
-      timedOut = true;
       killChild();
       settled = true;
       reject(new AcpClientError('timeout', `查询 ACP 订阅额度超时 (${Math.round(probeTimeoutMs / 1000)}s)`));
@@ -129,17 +155,21 @@ export async function runUsageCliCommand(
     timeoutTimer.unref?.();
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
-      if (stdout.length < MAX_USAGE_STDOUT_BYTES) stdout = (stdout + String(chunk)).slice(0, MAX_USAGE_STDOUT_BYTES);
+      if (stdout.length >= MAX_USAGE_STDOUT_BYTES) return;
+      const text = typeof chunk === 'string' ? chunk : stdoutDecoder.write(chunk);
+      if (text) stdout = (stdout + text).slice(0, MAX_USAGE_STDOUT_BYTES);
     });
 
     child.stderr?.on('data', (chunk: Buffer | string) => {
-      if (stderr.length < MAX_STDERR_BYTES) stderr = (stderr + String(chunk)).slice(-MAX_STDERR_BYTES);
+      stderrCapture.push(chunk);
+      const text = typeof chunk === 'string' ? chunk : rawAuthDecoder.write(chunk);
+      noteRawAuthText(text);
     });
 
     child.once('error', (err: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutTimer);
+      clearTimers();
       if (err.code === 'ENOENT') {
         reject(new AcpClientError('runtime', `找不到命令 "${config.command}"，请确认已安装并在 PATH 中`, { cause: err }));
       } else {
@@ -150,12 +180,16 @@ export async function runUsageCliCommand(
     child.once('close', (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timeoutTimer);
-      if (timedOut) return;
+      clearTimers();
 
-      // 认「要不要重新登录」看原始 stderr（脱敏后 `/login` 这类关键词会跟着链接一起消失），进错误消息的必须脱敏。
-      const rawErr = stderr.trim();
-      const trimmedErr = sanitizeStderrTail(stderr);
+      if (stdout.length < MAX_USAGE_STDOUT_BYTES) {
+        const stdoutRest = stdoutDecoder.end();
+        if (stdoutRest) stdout = (stdout + stdoutRest).slice(0, MAX_USAGE_STDOUT_BYTES);
+      }
+      noteRawAuthText(rawAuthDecoder.end());
+
+      // 认「要不要重新登录」看原始 stderr 的滚动窗口（脱敏后 `/login` 会跟着链接消失），进错误消息的必须脱敏保尾。
+      const trimmedErr = stderrCapture.read();
       if (code !== 0) {
         // Even with non-zero exit code, check if stdout still carries structured error/auth info
         const parsedObj = tryParseUsageObject(stdout);
@@ -167,7 +201,7 @@ export async function runUsageCliCommand(
             // fall through to error handling below
           }
         }
-        if (isAuthLikeText(`${rawErr}\n${stdout}`)) {
+        if (sawAuthLike || isAuthLikeText(stdout)) {
           reject(new AcpClientError('auth_required', ACP_AUTH_REQUIRED_MESSAGE));
           return;
         }

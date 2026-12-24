@@ -600,3 +600,249 @@ test('15. P1-5：usage_update 的 clamp/partial 留痕透传到 recordAcpTurnUsa
     db.close();
   }
 });
+
+/* ------------------------------------------------------ Slice B1 回归 */
+
+const { aggregateAcpTurnTokenUsage, extractAcpPromptTokenUsage, normalizeAcpPromptTokenUsage } = await import(
+  '../src/runtime/acp/prompt-token-usage.js'
+);
+const { runUsageCliCommand } = await import('../src/runtime/acp/usage-cli.js');
+
+test('16. Slice B1: PromptResponse 收敛单一口径（保留三态/issues，非法值不再静默归 0）', () => {
+  const invalid = normalizeAcpPromptTokenUsage({ usage: { inputTokens: -5, outputTokens: 10 } });
+  assert.equal(invalid.status, 'partial');
+  assert.ok(invalid.usage);
+  assert.equal(invalid.usage.inputTokens, 0);
+  assert.equal(invalid.usage.outputTokens, 10);
+  assert.ok(invalid.issues.some((i) => i.startsWith('clamp:inputTokens raw=-5')));
+
+  const cacheOverflow = normalizeAcpPromptTokenUsage({
+    usage: { prompt_tokens: 100, cache_read_input_tokens: 120, completion_tokens: 10 },
+  });
+  assert.equal(cacheOverflow.status, 'partial');
+  assert.equal(cacheOverflow.usage?.cachedReadTokens, 100);
+  assert.equal(cacheOverflow.usage?.inputTokens, 0);
+  assert.ok(cacheOverflow.issues.some((i) => i.startsWith('clamp:cache_exceeds_prompt')));
+
+  const metaQuota = extractAcpPromptTokenUsage({
+    _meta: { quota: { token_count: { inputTokens: 10, outputTokens: 20, thoughtTokens: 5, totalTokens: 35 } } },
+  });
+  assert.deepEqual(metaQuota, {
+    inputTokens: 10,
+    outputTokens: 25,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    thoughtTokens: 5,
+    totalTokens: 35,
+  });
+
+  assert.equal(normalizeAcpPromptTokenUsage({ usage: {} }).status, UNAVAILABLE);
+  assert.equal(normalizeAcpPromptTokenUsage({ usage: { note: 'nope' } }).status, UNAVAILABLE);
+  assert.equal(extractAcpPromptTokenUsage({ usage: [] }), undefined);
+});
+
+test('17. Slice B1: 已折叠 thoughtTokens 即使 total 有余量也不再误报 unfolded:', () => {
+  const folded = normalizeAcpTokenUsage(
+    { inputTokens: 100, outputTokens: 200, thoughtTokens: 50, totalTokens: 400 },
+    { foldThoughtIntoOutput: true },
+  );
+  assert.ok(folded.usage);
+  assert.equal(folded.usage.outputTokens, 250);
+  assert.equal(folded.usage.thoughtTokens, 50);
+  assert.equal(folded.status, 'complete');
+  assert.deepEqual(folded.issues, []);
+
+  const once = enforceAcpUsageInvariants(folded.usage);
+  assert.deepEqual(once.issues, [], '已折叠对象过 enforceAcpUsageInvariants 不应误报 unfolded:');
+  const twice = enforceAcpUsageInvariants(once.usage);
+  assert.deepEqual(twice.issues, [], '重复过 enforceAcpUsageInvariants 应保持幂等');
+
+  const db = new BotDb(path.join(root, 'folded-headroom.db'));
+  try {
+    const { stderr } = captureStderr(() => {
+      recordAcpTurnUsage(
+        { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+        {
+          botId: 'bot-folded-ok',
+          conversationId: 'conv-folded-ok',
+          agentId: 'gemini-folded',
+          sessionId: 'sess-folded-ok',
+          tokenUsageSource: 'prompt_response',
+          tokenUsage: folded.usage,
+          tokenUsageStatus: folded.status,
+          tokenUsageIssues: folded.issues,
+        },
+      );
+    });
+    assert.doesNotMatch(stderr, /ACP usage partial/);
+  } finally {
+    db.close();
+  }
+});
+
+test('18. Slice B1: 字符串数字统一判 partial+clamp、reportedNonNeg 夹上限、别名回退与 Object.create(null)', () => {
+  const strOnly = normalizeAcpTokenUsage({ inputTokens: '100', outputTokens: '20' });
+  assert.equal(strOnly.status, 'partial');
+  assert.ok(strOnly.usage);
+  assert.ok(strOnly.issues.some((i) => i.startsWith('clamp:inputTokens raw=100')));
+  assert.ok(strOnly.issues.some((i) => i.startsWith('clamp:outputTokens raw=20')));
+
+  const strNested = normalizeAcpTokenUsage({ prompt_tokens_details: { cached_tokens: '5' } });
+  assert.equal(strNested.status, 'partial');
+  assert.ok(strNested.issues.some((i) => i.startsWith('clamp:prompt_tokens_details.cached_tokens raw=5')));
+
+  const hugeMiss = normalizeAcpTokenUsage({
+    prompt_tokens: 5_000_000_000_000,
+    prompt_cache_miss_tokens: 5_000_000_000_000,
+    completion_tokens: 5,
+  });
+  assert.equal(hugeMiss.usage?.inputTokens, MAX_PLAUSIBLE_TOKEN_COUNT);
+  assert.equal(hugeMiss.status, 'partial');
+
+  // 别名回退：0/非法时回退到正数别名；显式 0 且无正数别名时仍为 0
+  const fallbackOut = normalizeAcpTokenUsage({ inputTokens: 10, completion_tokens: 0, outputTokens: 50, total_tokens: 0, totalTokens: 60 });
+  assert.equal(fallbackOut.usage?.outputTokens, 50);
+  assert.equal(fallbackOut.usage?.totalTokens, 60);
+  assert.equal(fallbackOut.status, 'complete');
+
+  const explicitZero = normalizeAcpTokenUsage({ inputTokens: 10, completion_tokens: 0, total_tokens: 10 });
+  assert.equal(explicitZero.usage?.outputTokens, 0);
+  assert.equal(explicitZero.usage?.totalTokens, 10);
+
+  // Object.create(null) 不抛 TypeError
+  const nullProto = Object.create(null) as Record<string, unknown>;
+  const withNullProto = normalizeAcpTokenUsage({ inputTokens: nullProto, outputTokens: 10 });
+  assert.equal(withNullProto.status, 'partial');
+  assert.ok(withNullProto.issues.some((i) => i.includes('[unstringifiable]')));
+  const enforcedNullProto = enforceAcpUsageInvariants({
+    inputTokens: nullProto as unknown as number,
+    outputTokens: 10,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    totalTokens: 10,
+  });
+  assert.ok(enforcedNullProto.issues.some((i) => i.includes('[unstringifiable]')));
+
+  // 多条 usage_update 聚合超上限须被 enforceAcpUsageInvariants 夹住
+  const summed = aggregateAcpTurnTokenUsage([
+    { inputTokens: 700_000_000, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 700_000_010 },
+    { inputTokens: 700_000_000, outputTokens: 10, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 700_000_010 },
+  ]);
+  assert.ok(summed);
+  const clampedSum = enforceAcpUsageInvariants(summed);
+  assert.equal(clampedSum.usage.inputTokens, MAX_PLAUSIBLE_TOKEN_COUNT);
+  assert.equal(classifyAcpUsage(clampedSum.usage, clampedSum.issues), 'partial');
+});
+
+test('19. Slice B1: usage-post 日志控制字符清洗与满额 FIFO 淘汰一半（不集体刷屏）', () => {
+  const db = new BotDb(path.join(root, 'fifo-warn.db'));
+  try {
+    const { stderr } = captureStderr(() => {
+      recordAcpTurnUsage(
+        { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+        {
+          botId: 'bot-ctl',
+          conversationId: 'conv\r\nforged',
+          agentId: 'agent\nctl',
+          sessionId: 'sess\rctl',
+          tokenUsageStatus: UNAVAILABLE,
+        },
+      );
+    });
+    const line = stderr.split('\n').find((l) => l.includes('ACP usage unavailable')) ?? '';
+    assert.ok(line.includes('agent=agent ctl'), line);
+    assert.ok(line.includes('conversation=conv forged'), line);
+    assert.ok(line.includes('session=sess ctl'), line);
+    assert.equal(stderr.includes('\nforged'), false, stderr);
+
+    // 填满 1000 条去重键后触发 FIFO 淘汰最旧一半，最近一条仍去重不刷屏
+    captureStderr(() => {
+      for (let i = 0; i < 1005; i += 1) {
+        recordAcpTurnUsage(
+          { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+          {
+            botId: 'bot-fifo',
+            conversationId: `conv-fifo-${i}`,
+            agentId: 'agent-fifo',
+            tokenUsageStatus: UNAVAILABLE,
+          },
+        );
+      }
+    });
+    const recentAgain = captureStderr(() => {
+      recordAcpTurnUsage(
+        { db, now: () => Date.UTC(2026, 11, 10, 1, 0, 0) },
+        {
+          botId: 'bot-fifo',
+          conversationId: 'conv-fifo-1004',
+          agentId: 'agent-fifo',
+          tokenUsageStatus: UNAVAILABLE,
+        },
+      );
+    });
+    assert.equal(recentAgain.stderr.includes('conv-fifo-1004'), false, '最近条目不应在 FIFO 淘汰后集体重新刷屏');
+  } finally {
+    db.close();
+  }
+});
+
+test('20. Slice B1: usage-cli stderr 保尾脱敏 (>4KB) 与 stdout 跨 chunk UTF-8 不产 U+FFFD', async () => {
+  const errScript = path.join(root, 'usage-err.mjs');
+  fs.writeFileSync(
+    errScript,
+    `process.stderr.write('VERY_START_HEAD_ONLY ' + 'NOISE_ '.repeat(800) + 'TAIL_MARKER Bearer ' + 'x'.repeat(24) + '\\n'); process.exit(1);\n`,
+    'utf8',
+  );
+  await assert.rejects(
+    () =>
+      runUsageCliCommand(
+        'test-err',
+        { name: 'Test Err', command: process.execPath, args: [errScript], cwd: root },
+        5000,
+        () => 1_700_000_000_000,
+      ),
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      assert.ok(msg.includes('TAIL_MARKER'), `应保留 >4KB 后的 stderr 尾部: ${msg}`);
+      assert.equal(msg.includes('VERY_START_HEAD_ONLY'), false, `不应保留被截掉的头部: ${msg}`);
+      assert.ok(msg.length <= 4096, `stderr 尾部不应超 4096: ${msg.length}`);
+      assert.equal(msg.includes('x'.repeat(16)), false, `stderr 尾部密钥未脱敏: ${msg}`);
+      assert.ok(msg.includes('[已脱敏]'), msg);
+      return true;
+    },
+  );
+
+  const utf8Script = path.join(root, 'usage-utf8.mjs');
+  fs.writeFileSync(
+    utf8Script,
+    `
+const payload = JSON.stringify({
+  status: 'SUCCESS',
+  command: {
+    data: {
+      groups: [{ name: '中文配额分组', buckets: [{ id: 'b1', name: '剩余额度说明', remaining_fraction: 0.75 }] }],
+    },
+  },
+});
+const buf = Buffer.from(payload, 'utf8');
+let i = 0;
+function next() {
+  if (i >= buf.length) return;
+  process.stdout.write(buf.subarray(i, i + 1));
+  i += 1;
+  setImmediate(next);
+}
+next();
+`,
+    'utf8',
+  );
+  const view = await runUsageCliCommand(
+    'test-utf8',
+    { name: 'Test UTF-8', command: process.execPath, args: [utf8Script], cwd: root },
+    5000,
+    () => 1_700_000_000_000,
+  );
+  assert.equal(view.groups[0]?.name, '中文配额分组');
+  assert.equal(view.groups[0]?.buckets[0]?.name, '剩余额度说明');
+  assert.equal(JSON.stringify(view).includes('\uFFFD'), false);
+});

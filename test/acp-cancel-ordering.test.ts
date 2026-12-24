@@ -317,3 +317,64 @@ test('runPrompt：轮次进行中 abort，cancel 只发一次且在 prompt 之�
   const order = readOrder();
   assert.deepEqual(order, ['prompt', 'cancel'], `实际顺序 ${JSON.stringify(order)}`);
 });
+
+test('Slice B1: agent.request 同步抛错时不白等 1s、不补发 cancel，且仍驱逐会话', async () => {
+  const events: string[] = [];
+  let evictedKey = '';
+  const fakeEntry = {
+    key: 'sync-throw-key',
+    agentId: 'cancel-order-agent',
+    sessionId: 'sess-sync-throw',
+    cwd: workspaceDir,
+    init: { protocolVersion: 1, agentCapabilities: {} },
+    models: [],
+    thinkingLevels: [],
+    pendingSystemPromptFallback: 'SYS_KEEP',
+    supportsCloseSession: false,
+    lastUsedAt: Date.now(),
+    tail: Promise.resolve(),
+    permissionMode: 'follow_policy',
+    connection: {
+      agent: {
+        request: () => {
+          events.push('request-sync-throw');
+          throw new Error('connection closed');
+        },
+        notify: async () => {
+          events.push('cancel-sent');
+        },
+      },
+    },
+  };
+  const fakeManager = {
+    probeTimeoutMs: 5000,
+    promptIdleTimeoutMs: 5000,
+    maxTurnWallClockMs: 5000,
+    pool: {
+      evictWarmSession: async (key: string) => {
+        evictedKey = key;
+      },
+      armIdleTimer: () => {},
+    },
+    statusCache: { syncFromSession: () => {} },
+  };
+  const controller = new AbortController();
+  controller.abort();
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      (manager as unknown as { executePromptTurn: (...args: unknown[]) => Promise<unknown> }).executePromptTurn.call(
+        fakeManager,
+        fakeEntry,
+        { name: 'Cancel Order Agent', command: process.execPath, args: [], cwd: workspaceDir },
+        { agentId: 'cancel-order-agent', prompt: 'hi', cwd: workspaceDir, signal: controller.signal },
+        30,
+      ),
+    (err: unknown) => err instanceof AcpClientError && err.code === 'cancelled',
+  );
+  const elapsedMs = Date.now() - started;
+  assert.ok(elapsedMs < 500, `同步抛错不应白等 1s CANCEL_SETTLE_WAIT_MS，实际 ${elapsedMs}ms`);
+  assert.deepEqual(events, ['request-sync-throw'], '同步抛错后绝不能补发 session/cancel');
+  assert.equal(evictedKey, 'sync-throw-key');
+  assert.equal(fakeEntry.pendingSystemPromptFallback, 'SYS_KEEP', '已 abort 轮次不得错误消费 pendingSystemPromptFallback');
+});

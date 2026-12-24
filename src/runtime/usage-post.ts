@@ -87,6 +87,10 @@ export function createUsagePost(deps: UsagePostDeps): UsagePost {
 const USAGE_STATUS_WARNED = new Set<string>();
 const USAGE_STATUS_WARN_MAX = 1_000;
 
+function cleanLogField(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+}
+
 function warnUsageStatusOnce(
   status: AcpUsageStatus,
   report: AcpTurnUsageReport,
@@ -97,12 +101,24 @@ function warnUsageStatusOnce(
   const conversationId = report.conversationId.trim();
   const key = `${agentId}\u0000${conversationId}\u0000${status}`;
   if (USAGE_STATUS_WARNED.has(key)) return;
-  if (USAGE_STATUS_WARNED.size >= USAGE_STATUS_WARN_MAX) USAGE_STATUS_WARNED.clear();
+  if (USAGE_STATUS_WARNED.size >= USAGE_STATUS_WARN_MAX) {
+    // FIFO 淘汰最旧一半，避免满额清空导致所有活跃会话同时刷屏。
+    const dropCount = Math.floor(USAGE_STATUS_WARN_MAX / 2);
+    let dropped = 0;
+    for (const oldKey of USAGE_STATUS_WARNED) {
+      USAGE_STATUS_WARNED.delete(oldKey);
+      dropped += 1;
+      if (dropped >= dropCount) break;
+    }
+  }
   USAGE_STATUS_WARNED.add(key);
   const sessionId = report.sessionId?.trim() ?? '';
+  const safeAgent = cleanLogField(agentId);
+  const safeConversation = cleanLogField(conversationId);
+  const safeSession = cleanLogField(sessionId);
   log.warn(
-    `ACP usage ${status}: agent=${agentId} conversation=${conversationId}` +
-      `${sessionId ? ` session=${sessionId}` : ''} source=${report.tokenUsageSource ?? 'none'} ${detail}`,
+    `ACP usage ${status}: agent=${safeAgent} conversation=${safeConversation}` +
+      `${safeSession ? ` session=${safeSession}` : ''} source=${report.tokenUsageSource ?? 'none'} ${detail}`,
   );
 }
 
@@ -191,7 +207,7 @@ export function recordAcpTurnUsage(
     const sessionId = report.sessionId?.trim() ?? '';
     if (!sessionId) {
       log.warn(
-        `ACP prompt_response usage missing sessionId; recording calls only: conversation=${report.conversationId} agent=${agentId}`,
+        `ACP prompt_response usage missing sessionId; recording calls only: conversation=${cleanLogField(report.conversationId)} agent=${cleanLogField(agentId)}`,
       );
       recordDirectUsage({
         db: deps.db.db,
@@ -219,7 +235,7 @@ export function recordAcpTurnUsage(
       ...nowArg,
     });
   } catch (error) {
-    log.warn(`posting ACP usage for conversation ${report.conversationId} failed`, error);
+    log.warn(`posting ACP usage for conversation ${cleanLogField(report.conversationId)} failed`, error);
   }
 }
 
