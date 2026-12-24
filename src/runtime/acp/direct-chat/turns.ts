@@ -26,6 +26,7 @@ import type {
 } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 import { AcpTurnTranscript } from './transcript.js';
+import { feishuPromptSync } from './feishu-prompt-sync.js';
 
 /** runner 空闲看门狗比 manager 小一档余量，保证超时结算走 runner 语义；manager 仍作兜底。 */
 const IDLE_TIMEOUT_MANAGER_MARGIN_MS = 10_000;
@@ -514,7 +515,7 @@ export async function executeOneTurn(
     }
 
     let cwd: string;
-    let threadDoc: { cwd?: string; parentName?: string; title?: string; model?: { provider?: string; modelId?: string }; thinkingLevel?: string } | undefined;
+    let threadDoc: { cwd?: string; parentName?: string; title?: string; model?: { provider?: string; modelId?: string }; thinkingLevel?: string; acpFeishuPrompt?: string } | undefined;
     let threadCwd: string | undefined;
     let threadParentName: string | undefined;
     let threadTitle: string | undefined;
@@ -578,12 +579,14 @@ export async function executeOneTurn(
     const acpStatus = this.manager.listStatuses?.(this.deps.customAcpPath).find((a) => a.id === agentId);
     const acpModelPin = backfillAcpModelPin(this.deps.store, bot.id, agentId, acpStatus?.models);
     const turnAcp = resolveTurnAcpModelAndThinking({ sessionKind: session.sessionKind, agentId, bot: { ...bot, acpModelPin }, threadDoc, acpStatus });
+    const feishu = session.sessionKind === 'dm' ? feishuPromptSync(this, conversationId, bot.id, threadDoc?.acpFeishuPrompt ?? '') : undefined;
     const buildSystemPrompt = () =>
       buildAcpPlatformSystemPrompt({
         bot, store: this.deps.store, memory: this.deps.memory, sessionKind: session.sessionKind,
         taskId: turnTaskId, fromBotId: item.fromBotId, isWorktree: Boolean(threadCwd),
         ...(threadParentName !== undefined ? { parentName: threadParentName } : {}),
         ...(threadTitle ? { threadTitle } : {}),
+        ...(feishu ? { feishuPrompt: feishu.text } : {}),
         ...(session.sessionKind === 'dm' && acpStatus?.models?.length ? { acpModels: acpStatus.models } : {}),
       });
     let persistChain: Promise<void> = Promise.resolve();
@@ -620,7 +623,7 @@ export async function executeOneTurn(
       await evictIfExternalMcpDrifted(this.manager, conversationId, agentId, sessionIdToUse, bot.security);
       return await this.manager.runPrompt({
         agentId,
-        prompt: item.modelPrompt,
+        prompt: sessionIdToUse && feishu ? feishu.prefix + item.modelPrompt : item.modelPrompt,
         cwd,
         sessionId: sessionIdToUse,
         sessionScope: conversationId,
@@ -715,6 +718,7 @@ export async function executeOneTurn(
         persistDiscoveredSessionId(result.sessionId);
       }
       await persistChain;
+      await feishu?.delivered();
 
       const reportedModel = result.model ?? turnAcp.acpModel;
       try {
