@@ -1,3 +1,4 @@
+import { releaseFeishuSource } from '../../db/feishu.js';
 import type { AcpPendingWakeHooks, AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { ConversationServiceDeps } from './types.js';
@@ -10,6 +11,11 @@ function readEntryString(data: unknown, key: string): string | undefined {
 }
 
 export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPendingWakeHooks {
+  /** A Feishu message still queued here after its bot left ACP goes to the native engine instead of failing. */
+  const releaseIfNative = (input: { sourceKind: string; sourceId: string; botId: string }): void => {
+    const bot = input.sourceKind === 'feishu' ? deps.store.getBot(input.botId) : undefined;
+    if (bot && !bot.acpAgentId?.trim()) releaseFeishuSource(deps.db.db, input.sourceId);
+  };
   return {
     persist: (input) => {
       deps.db.insertAcpPendingWake(input);
@@ -22,6 +28,7 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
       }
     },
     failOrCancel: (input) => {
+      if (input.disposition === 'fail') releaseIfNative(input);
       const changed = deps.db.settleCancelledOrFailedAcpPendingWake(input);
       if (changed && input.sourceKind === 'followup') {
         deps.onFollowUpChanged?.(input.botId, input.conversationId);
@@ -30,8 +37,10 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
     recordError: (conversationId, requestId, error) => {
       deps.db.recordAcpPendingWakeError(conversationId, requestId, error);
     },
-    isSourceStillActionable: (record) =>
-      deps.db.isAcpPendingWakeSourceActionable(record.sourceKind, record.sourceId),
+    isSourceStillActionable: (record) => {
+      releaseIfNative(record);
+      return deps.db.isAcpPendingWakeSourceActionable(record.sourceKind, record.sourceId);
+    },
     ...(deps.subscribe ? { subscribe: (conversationId: string) => { deps.subscribe?.(conversationId); } } : {}),
     ...(deps.refreshBeforeDispatch ? { refreshBeforeDispatch: deps.refreshBeforeDispatch } : {}),
   };
