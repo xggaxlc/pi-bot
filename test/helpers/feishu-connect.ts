@@ -4,6 +4,7 @@
  */
 import type { FeishuConnectionEvents, FeishuCredentials, FeishuPlatform, FeishuPlatformDeps, FeishuRegistration } from '../../src/runtime/feishu/platform.js';
 import { FeishuRegisterError } from '../../src/runtime/feishu/platform.js';
+import { FeishuSendRejected } from '../../src/runtime/feishu/transport.js';
 import type { FeishuChatInfo, FeishuInboundMessage } from '../../src/runtime/feishu/transport.js';
 
 export const SECRET = 'S3CRET-never-shown-0123456789';
@@ -45,15 +46,21 @@ export function fakeFeishu(now: () => number = Date.now) {
     connections: [] as FakeConnection[],
     connectFailures: 0,
     chats: new Map<string, FeishuChatInfo | 'error'>(),
+    /** While set, reads of a group wait in `heldChats` until the test answers them one by one. */
+    holdChats: false,
+    heldChats: [] as Array<(info: FeishuChatInfo | 'error') => void>,
+    /** A held read asks for the credentials again when answered, as the adapter does after a refreshed token. */
+    recheckCredentials: false,
+    nameGate: undefined as Promise<void> | undefined,
     sent: [] as string[],
     open: () => fake.connections.filter((c) => !c.closed),
     load: async (deps: FeishuPlatformDeps): Promise<FeishuPlatform> => {
       fake.loads += 1;
       fake.deps = deps;
-      return platform;
+      return makePlatform(deps);
     },
   };
-  const platform: FeishuPlatform = {
+  const makePlatform = (deps: FeishuPlatformDeps): FeishuPlatform => ({
     register: ({ signal, onUrl }) =>
       new Promise<FeishuRegistration>((resolve, reject) => {
         fake.scans.push({
@@ -111,16 +118,27 @@ export function fakeFeishu(now: () => number = Date.now) {
     },
     chatInfo: async (appId, chatId) => {
       // Like the adapter: no call without the credentials the platform hands out for this app.
-      if (!fake.deps?.credentials(appId)) throw new Error('fake: no credentials for this app');
-      const info = fake.chats.get(chatId) ?? { external: false, chatStatus: 'normal', name: `群${chatId}` };
+      const mayCall = () => {
+        if (!deps.credentials(appId)) throw new Error('fake: no credentials for this app');
+      };
+      mayCall();
+      let info = fake.chats.get(chatId) ?? { external: false, chatStatus: 'normal', name: `群${chatId}` };
+      if (fake.holdChats) {
+        info = await new Promise<FeishuChatInfo | 'error'>((resolve) => fake.heldChats.push(resolve));
+        if (fake.recheckCredentials) mayCall();
+      }
       if (info === 'error') throw new Error('fake chat api failure');
       return info;
     },
-    memberName: async () => '甲',
+    memberName: async () => {
+      await fake.nameGate;
+      return '甲';
+    },
     send: async (message) => {
+      if (!deps.credentials(message.appId)) throw new FeishuSendRejected('permanent', 'fake: no credentials for this app');
       fake.sent.push(message.markdown);
     },
-  };
+  });
   return fake;
 }
 export type FakeFeishu = ReturnType<typeof fakeFeishu>;
