@@ -12,6 +12,7 @@ export interface ThreadInit {
   taskId?: string;
   depth?: number;
   model?: ModelRef;
+  modelName?: string;
   thinkingLevel?: ThinkingLevel;
   env?: string;
   cwd?: string;

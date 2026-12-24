@@ -517,6 +517,7 @@ export class SwarmService {
           memberName,
           title: `${memberName}（${role === 'verifier' ? '审查验证' : '执行分身'}）`,
           model: acpRes.acpAgentId ? modelRes.sessionModel : modelRes.model,
+          modelName: acpRes.acpAgentId ? modelRes.sessionModelName : undefined,
           thinkingLevel: acpRes.acpAgentId ? modelRes.sessionThinkingLevel : modelRes.thinkingLevel,
           env: memberEnv,
           depth: pre.childDepth,
