@@ -73,13 +73,14 @@ export const release = () => {
 
 /** Every call the platform made to the fake Feishu. Tests assert on calls, never on a de-duplicated view. */
 export type Post = { appId: string; chatId: string; replyTo?: string; uuid: string; markdown: string };
-export const feishu = { raw: [] as Post[], script: [] as Array<'ok' | 'drop' | 'busy' | 'refuse' | 'withdrawn'> };
+export const feishu = { raw: [] as Post[], script: [] as Array<'ok' | 'drop' | 'busy' | 'refuse' | 'withdrawn' | 'hang'> };
 const feishuServer = http.createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
   req.on('end', () => {
     feishu.raw.push(JSON.parse(body) as Post);
     const step = feishu.script.shift();
+    if (step === 'hang') return; // accepted, never answered
     if (step === 'drop') {
       res.destroy();
       return;

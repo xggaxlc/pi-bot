@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   createFeishuSchema, feishuSourceId, getFeishuBinding, insertFeishuBinding, insertFeishuMessage, isFeishuSourceSubmitted,
-  settleFeishuSource, startFeishuRebind, suspendFeishuBinding, updateFeishuMessage, getFeishuMessage,
+  activateFeishuBinding, clearFeishuTopicPending, pruneFeishu, releaseFeishuSource, settleFeishuSource, splitFeishuSourceId, startFeishuRebind, suspendFeishuBinding, updateFeishuMessage, getFeishuMessage,
 } from '../src/db/feishu.js';
 import { feishuDisplayName, feishuGroupPrompt, neutralizeFeishuBody, renderFeishuMessage } from '../src/domain/feishu-prompt.js';
 import {
@@ -38,7 +38,7 @@ async function mention(w: W, m: FeishuInboundMessage, name = '某人', chatInfo 
     const res = await bindAsOwner(w.db, BOT, m, name, w.now, chatInfo);
     return res.kind === 'refused' ? res.refusal : res.kind;
   }
-  if (v.kind === 'candidate') return await recordCandidate(w.db, BOT, m, name, w.now, chatInfo);
+  if (v.kind === 'candidate') return await recordCandidate(w.db, BOT, m, w.now, async () => name, chatInfo);
   return v.kind === 'accept' ? 'accept' : v.reason;
 }
 
@@ -101,10 +101,9 @@ test('no open_id from the scan, or a different one: listed for the web, never bo
   }
 });
 
-test('candidates expire, are capped, and one in an external group cannot be confirmed', async () => {
+test('candidates expire, and one in an external group cannot be confirmed', async () => {
   const w = fresh();
-  for (let i = 0; i < CANDIDATE_MAX; i += 1) assert.equal(await mention(w, msg({ messageId: `om_c${i}` })), 'recorded');
-  assert.equal(await mention(w, msg()), 'full');
+  assert.equal(await mention(w, msg({ messageId: 'om_c0' })), 'recorded');
   w.tick(CANDIDATE_TTL_MS + 1);
   assert.deepEqual(candidateViews(w.db, BOT, w.now()), []);
   assert.equal((await confirmCandidate(w.db, BOT, 'om_c0', w.now, async () => ({ external: false }))).kind, 'gone', 'expired');
@@ -140,6 +139,90 @@ test('rebinding starts on the web: same owner is expected again, a new owner has
   assert.deepEqual([w2.binding().status, w2.binding().chatId, w2.binding().appId, w2.binding().epoch], ['active', 'oc_next', 'cli_1', 2]);
 });
 
+test('candidates: one per person, the newest; a full list drops the oldest; decided before Feishu is asked', async () => {
+  const w = fresh('');
+  let asked = 0;
+  const say = (over: Partial<FeishuInboundMessage>) => {
+    const m = msg(over);
+    return recordCandidate(w.db, BOT, m, w.now, async () => `名${(asked += 1)}`, normal(m.chatId));
+  };
+  for (let i = 0; i < CANDIDATE_MAX * 3; i += 1) {
+    w.tick(1);
+    assert.equal(await say({ senderOpenId: 'ou_flood', messageId: `om_f${i}`, text: `第${i}次` }), 'recorded');
+  }
+  assert.deepEqual(candidateViews(w.db, BOT, w.now()).map((c) => c.preview), [`第${CANDIDATE_MAX * 3 - 1}次`], 'one person, one line');
+  assert.equal(asked, 1, 'repeats in one group cause no further lookups');
+  assert.equal(await say({ senderOpenId: 'ou_flood', messageId: `om_f${CANDIDATE_MAX * 3 - 1}` }), 'duplicate');
+  for (let i = 0; i < CANDIDATE_MAX; i += 1) {
+    w.tick(1);
+    assert.equal(await say({ senderOpenId: `ou_${i}`, messageId: `om_p${i}` }), 'recorded');
+  }
+  const listed = candidateViews(w.db, BOT, w.now()).map((c) => c.messageId);
+  assert.equal(listed.length, CANDIDATE_MAX);
+  assert.ok(listed.includes('om_p0') && !listed.some((id) => id.startsWith('om_f')), 'the oldest went, the owner still fits');
+  // Listed while the lookups are still open; a binding made meanwhile is not undone by their answer.
+  let answer: (name: string) => void = () => {};
+  const slow = recordCandidate(w.db, BOT, msg({ senderOpenId: 'ou_slow', messageId: 'om_slow' }), w.now, () => new Promise((r) => { answer = r; }), normal());
+  assert.ok(candidateViews(w.db, BOT, w.now()).some((c) => c.messageId === 'om_slow'));
+  assert.equal(activateFeishuBinding(w.db, BOT, { openId: 'ou_1', name: '' }, { id: 'oc_a', name: '' }, 1).kind, 'bound');
+  answer('迟到');
+  await slow;
+  assert.deepEqual(candidateViews(w.db, BOT, w.now()), []);
+});
+
+test('rebinding only starts from a bound or suspended state, and waiting never loses who is expected', async () => {
+  const w = fresh('ou_scan');
+  for (const change of [false, true]) {
+    assert.equal(startFeishuRebind(w.db, BOT, change, 0), false);
+    assert.equal(w.binding().expectedOwnerOpenId, 'ou_scan', 'the owner known from the scan stays expected');
+  }
+  await mention(w, msg({ senderOpenId: 'ou_scan' }), '甲');
+  assert.equal(startFeishuRebind(w.db, BOT, true, 0), true);
+  assert.deepEqual([w.binding().ownerOpenId, w.binding().ownerName, w.binding().expectedOwnerOpenId], ['', '', '']);
+  assert.equal(startFeishuRebind(w.db, BOT, false, 0), false);
+  assert.equal(w.binding().expectedOwnerOpenId, '', 'a second click does not bring the old owner back');
+});
+
+test('a different owner marks the new topic in the same step; the same owner in another group does not', async () => {
+  const w = fresh();
+  const bind = (openId: string) => {
+    assert.equal(activateFeishuBinding(w.db, BOT, { openId, name: '' }, { id: 'oc_a', name: '' }, 0).kind, 'bound');
+    return w.binding().topicPending;
+  };
+  assert.equal(bind('ou_a'), false, 'first owner');
+  startFeishuRebind(w.db, BOT, false, 0);
+  assert.equal(bind('ou_a'), false, 'same owner, another group');
+  startFeishuRebind(w.db, BOT, true, 0);
+  assert.equal(bind('ou_a'), false, 'the old owner picked again');
+  startFeishuRebind(w.db, BOT, true, 0);
+  assert.equal(bind('ou_b'), true, 'a new owner');
+  startFeishuRebind(w.db, BOT, false, 0);
+  assert.equal(bind('ou_b'), true, 'still owed until it was opened');
+  clearFeishuTopicPending(w.db, BOT, w.binding().epoch - 1);
+  assert.equal(w.binding().topicPending, true, 'an earlier binding cannot clear it');
+  clearFeishuTopicPending(w.db, BOT, w.binding().epoch);
+  assert.equal(w.binding().topicPending, false);
+  startFeishuRebind(w.db, BOT, false, 0);
+  assert.equal(bind('ou_c'), true, 'picked on the web although the old owner was expected');
+});
+
+test('retention: finished messages go after 30 days, unfinished ones never; stale candidates go too', async () => {
+  const w = fresh('');
+  const statuses = ['received', 'submitted', 'ready', 'sending', 'sent', 'failed', 'unknown', 'dropped'] as const;
+  for (const status of statuses) {
+    for (const now of [1, 100]) {
+      const messageId = `om_${status}_${now}`;
+      insertFeishuMessage(w.db, { botId: BOT, messageId, chatId: 'oc_a', epoch: 1, senderOpenId: 'ou_a', body: '', now });
+      if (status !== 'received') updateFeishuMessage(w.db, { botId: BOT, messageId }, { status: 'received' }, { status });
+    }
+  }
+  await mention(w, msg({ messageId: 'om_old' }));
+  assert.equal(pruneFeishu(w.db, { messages: 50, candidates: w.now() }), 5);
+  const left = (w.db.prepare('SELECT message_id FROM feishu_messages ORDER BY seq').all() as Array<{ message_id: string }>).map((r) => r.message_id);
+  assert.deepEqual(left, statuses.flatMap((s) => (['sent', 'failed', 'unknown', 'dropped'].includes(s) ? [`om_${s}_100`] : [`om_${s}_1`, `om_${s}_100`])));
+  assert.deepEqual(candidateViews(w.db, BOT, 0), []);
+});
+
 test('admission: only ids count', () => {
   const w = fresh();
   const active = { ...w.binding(), status: 'active' as const, chatId: 'oc_a', ownerOpenId: 'ou_owner' };
@@ -148,6 +231,10 @@ test('admission: only ids count', () => {
     return r.kind === 'ignore' ? r.reason : r.kind;
   };
   assert.equal(v({}), 'accept');
+  assert.equal(v({ messageId: '' }), 'no_id');
+  assert.equal(v({ chatId: '' }), 'no_id');
+  assert.equal(judgeFeishuMessage({ ...active, chatId: '' }, msg({ senderOpenId: 'ou_owner', chatId: '' })).kind, 'ignore');
+  assert.equal(judgeFeishuMessage(w.binding(), msg({ senderOpenId: 'ou_owner', chatId: '' })).kind, 'ignore', 'nor does it bind');
   assert.equal(v({ chatType: 'p2p' }), 'not_group');
   assert.equal(v({ senderType: 'app' }), 'not_user');
   assert.equal(v({ senderOpenId: '' }), 'not_user');
@@ -167,14 +254,26 @@ test('message rows, request ids and ACP source ids are per bot', () => {
   assert.equal(feishuRequestId({ botId: 'b1', messageId: 'om_1', gen: 2 }), 'feishu:b1:om_1:r2');
   assert.equal(isFeishuRequestId('feishu:b1:om_1'), true);
   assert.equal(isFeishuRequestId('work:1'), false);
+  for (const bot of ['b1', 'team:b1']) assert.deepEqual(splitFeishuSourceId(feishuSourceId(bot, 'om_1')), [bot, 'om_1']);
+  assert.equal(activateFeishuBinding(w.db, 'b1', { openId: 'ou_owner', name: '' }, { id: 'oc_a', name: '' }, 0).kind, 'bound');
   const row = getFeishuMessage(w.db, 'b1', 'om_1')!;
   assert.equal(updateFeishuMessage(w.db, row, { status: 'received' }, { status: 'submitted', engine: 'acp' }), true);
   assert.equal(updateFeishuMessage(w.db, row, { status: 'received' }, { status: 'submitted' }), false, 'compare and set');
   assert.equal(isFeishuSourceSubmitted(w.db, feishuSourceId('b1', 'om_1')), true);
   assert.equal(isFeishuSourceSubmitted(w.db, feishuSourceId('b2', 'om_1')), false);
+  assert.equal(updateFeishuMessage(w.db, row, { status: 'submitted', gen: 0 }, { gen: 1 }), true, 'compare and set on the generation');
+  assert.equal(updateFeishuMessage(w.db, row, { status: 'submitted', gen: 0 }, { gen: 2 }), false, 'a pass that read the old generation loses');
+  assert.equal(getFeishuMessage(w.db, 'b1', 'om_1')!.gen, 1);
+  suspendFeishuBinding(w.db, 'b1', 'oc_a', '', 0);
+  assert.equal(isFeishuSourceSubmitted(w.db, feishuSourceId('b1', 'om_1')), false, 'not run while its binding is out of service');
+  w.db.exec("UPDATE feishu_bindings SET status = 'active'");
   assert.equal(settleFeishuSource(w.db, feishuSourceId('b1', 'om_1'), 'cancelled', 5), true);
   assert.deepEqual([getFeishuMessage(w.db, 'b1', 'om_1')!.status, getFeishuMessage(w.db, 'b1', 'om_1')!.outcome], ['ready', 'cancelled']);
   assert.equal(isFeishuSourceSubmitted(w.db, feishuSourceId('b1', 'om_1')), false, 'a settled wake is no longer run');
+  updateFeishuMessage(w.db, row, { status: 'ready' }, { status: 'submitted', engine: 'native' });
+  releaseFeishuSource(w.db, feishuSourceId('b1', 'om_1'));
+  assert.equal(settleFeishuSource(w.db, feishuSourceId('b1', 'om_1'), 'error', 5), false, 'a native submission is none of the ACP queue');
+  assert.equal(getFeishuMessage(w.db, 'b1', 'om_1')!.status, 'submitted');
 });
 
 const normalized = (over: Partial<NormalizedLike>): NormalizedLike => ({
@@ -252,6 +351,37 @@ test('replies: markdown kept, nobody mentioned but the first @主人, long text 
   assert.ok(code[1]!.startsWith('```ts'));
   assert.equal(splitFeishuMarkdown('x'.repeat(50), 10, 20).join(''), 'x'.repeat(50), 'a long line is hard cut without loss');
   assert.deepEqual(splitFeishuMarkdown('', 10, 5), []);
+});
+
+test('code fences: any info string opens, only a bare fence closes, tildes and longer fences work', () => {
+  const body = Array.from({ length: 8 }, (_, i) => `line ${i} of code`);
+  const cut = (open: string, close: string, inside: string[] = []) => splitFeishuMarkdown([open, ...inside, ...body, close, '完'].join('\n'), 60, 9);
+  for (const [open, close, reopen, inside] of [
+    ['```ts title="a b"', '```', '```ts', []],
+    ['~~~python', '~~~', '~~~python', ['```']],
+    ['````md', '````', '````md', ['```js', '```']],
+    ['```', '```', '```', ['```js']],
+  ] as Array<[string, string, string, string[]]>) {
+    const parts = cut(open, close, inside);
+    assert.ok(parts.length > 2, open);
+    for (const part of parts.slice(1, -1)) {
+      assert.ok(part.startsWith(`${reopen}\n`), `${open}: ${JSON.stringify(part)}`);
+      assert.ok(part.endsWith(`\n${close}`), `${open}: ${JSON.stringify(part)}`);
+    }
+    assert.ok(parts[0]!.endsWith(`\n${close}`), JSON.stringify(parts[0]));
+    assert.ok(parts.at(-1)!.endsWith('完'), 'the fence is closed at the end');
+    assert.ok(parts.every((part) => Array.from(part).length <= 60), JSON.stringify(parts));
+  }
+});
+
+test('@主人 inside code is left alone; the first one outside it is the mention', () => {
+  const r = (text: string, partChars = 4000) => renderFeishuReply({ outcome: 'answer', replyText: text }, { openId: 'ou_o', name: '甲' }, { partChars, maxParts: 9 });
+  const at = '<at user_id="ou_o">甲</at>';
+  assert.deepEqual(r('```sh title=x\n@主人\n```\n~~~\n@主人\n~~~\n写 `@主人` 和 ``a`@主人`` 再叫 @主人，@主人'), [
+    `\`\`\`sh title=x\n@主人\n\`\`\`\n~~~\n@主人\n~~~\n写 \`@主人\` 和 \`\`a\`@主人\`\` 再叫 ${at}，@主人`,
+  ]);
+  assert.deepEqual(r('`@主人`'), ['`@主人`']);
+  assert.equal(r(['```', ...Array.from({ length: 6 }, () => '@主人 in code'), '```', '@主人'].join('\n'), 40).join('\n').split(at).length, 2, 'across parts');
 });
 
 test('uuid: stable per bot, message and part, short enough for Feishu', () => {

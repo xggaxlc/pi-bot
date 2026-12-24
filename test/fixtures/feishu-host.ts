@@ -33,14 +33,19 @@ Object.assign(feishu.limits, { tickMs: 25 });
 const names = new Map<string, string>(JSON.parse(process.env.NAMES ?? '[["ou_owner","甲"]]'));
 const chats = new Map<string, unknown>(Object.entries(JSON.parse(process.env.CHATS ?? '{}')));
 let slowName = Boolean(process.env.SLOW_NAMES);
+/** Calls that ask Feishu for names or groups. */
+let lookups = 0;
 
 const transport: FeishuTransport = {
   async chatInfo(_appId, chatId) {
+    lookups += 1;
     const info = chats.get(chatId) ?? { external: false, chatStatus: 'normal', name: `群${chatId}` };
     if (info === 'error') throw new Error('chat api failed');
     return info as { external?: boolean; chatStatus?: string; name?: string };
   },
   async memberName(_appId, _chatId, openId) {
+    lookups += 1;
+    if (process.env.HANG_NAMES) return await new Promise<string>(() => {});
     if (slowName && openId === 'ou_owner') {
       slowName = false;
       await new Promise((r) => setTimeout(r, 400));
@@ -88,6 +93,29 @@ conversations.deliverAcpFeishuMessage = async (input: unknown) => {
     throw new Error('injected submit failure');
   }
   return await deliverAcp(input);
+};
+// A new owner needs a new topic: die right before it, or fail once.
+let failReset = process.env.FAIL_RESET === '1';
+const resetThread = p.resetThread.bind(p);
+p.resetThread = async (...args: unknown[]) => {
+  if (process.env.CRASH_ON_RESET) process.kill(process.pid, 'SIGKILL');
+  if (failReset) {
+    failReset = false;
+    throw new Error('injected reset failure');
+  }
+  return await resetThread(...args);
+};
+// Die when a queued input is about to be withdrawn.
+if (process.env.CRASH_ON_ABORT) p.harness.abortSubmission = () => process.kill(process.pid, 'SIGKILL');
+// `gate` holds every submission at its last wait before the engine gets it, until `ungate`.
+let gate: Promise<void> | undefined;
+let openGate = () => {};
+let atGate = 0;
+const refresh = p.collab.refreshBeforeDispatch.bind(p.collab);
+p.collab.refreshBeforeDispatch = async (conversationId: string) => {
+  await refresh(conversationId);
+  atGate += 1;
+  await gate;
 };
 if (process.env.CRASH_ON_WITHDRAW) {
   const mark = feishu.markWithdrawn.bind(feishu);
@@ -148,6 +176,40 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     deleteFeishuBot(db, a.botId);
     return true;
   },
+  /** Only the first step of a rebind, as if the process died right after it. */
+  waitingOnly: async (a) => db.prepare("UPDATE feishu_bindings SET status = 'waiting_group' WHERE bot_id = ?").run(a.botId).changes,
+  groupLost: async (a) => feishu.onGroupLost(a.botId, a.chatId ?? 'oc_1', a.reason ?? 'bot_removed'),
+  chat: async (a) => {
+    chats.set(a.chatId, a.info);
+    return true;
+  },
+  gate: async () => {
+    atGate = 0;
+    gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    return true;
+  },
+  atGate: async () => atGate,
+  ungate: async () => {
+    openGate();
+    gate = undefined;
+    return true;
+  },
+  lookups: async () => lookups,
+  /** What the service still holds in memory. */
+  held: async () => {
+    const s = feishu as any;
+    return { lanes: [...s.lanes.keys()], retry: s.intakeRetryAt.size, bots: s.boundBots.size, timer: s.timer !== undefined };
+  },
+  age: async (a) => db.prepare('UPDATE feishu_messages SET created_at = created_at - ? WHERE message_id = ?').run(a.days * 86_400_000, `om_${a.id}`).changes,
+  shiftSubmitted: async (a) => db.prepare('UPDATE feishu_messages SET submitted_at = submitted_at - ? WHERE message_id = ?').run(a.ms, `om_${a.id}`).changes,
+  /** An undecided approval left in the main conversation by something else. */
+  strayApproval: async (a) => {
+    await p.approvals.deferApproval({ botId: a.botId, conversationId: await dmId(a.botId), taskId: 't0', callId: 'call-stray', tool: 'bash', capability: 'shell', args: { command: 'x' }, reason: 'stray' });
+    return true;
+  },
+  retention: async () => (await platform.applyRetention()).ok,
   rename: async (a) => {
     names.set(a.openId, a.name);
     return true;
