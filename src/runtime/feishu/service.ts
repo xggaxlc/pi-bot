@@ -24,6 +24,7 @@ import {
   listFeishuMessages,
   pruneFeishu,
   resetFeishuSendingOnBoot,
+  setFeishuTopicError,
   setFeishuWithdrawn,
   splitFeishuSourceId,
   startFeishuRebind,
@@ -43,6 +44,7 @@ import {
   candidateViews,
   confirmCandidate,
   FEISHU_GROUP_LOST_TEXT,
+  FEISHU_TOPIC_OVERDUE_TEXT,
   judgeFeishuMessage,
   recordCandidate,
   type FeishuBindResult,
@@ -51,6 +53,7 @@ import {
 } from './binding.js';
 import { parkedOnApprovalSince, readAcpTurn, readNativeOutcome, type FeishuSettled } from './outcome.js';
 import { FEISHU_APPROVAL_NOTICE, FEISHU_QUEUED_NOTICE, feishuUuid, renderFeishuReply } from './reply.js';
+import { FeishuIntakeRetry, within } from './retry.js';
 import { FeishuSendRejected, type FeishuInboundMessage, type FeishuTransport } from './transport.js';
 
 const log = createLogger('feishu');
@@ -64,7 +67,10 @@ export const FEISHU_LIMITS = {
   noticeMs: 2 * 60_000,
   queueMaxMs: 2 * 60 * 60_000,
   withdrawGraceMs: 30_000,
-  intakeRetryMs: 2_000,
+  /** The same failure of the intake lane (new topic, submission) is tried again more and more slowly. */
+  intakeBackoffMs: [2_000, 4_000, 8_000, 16_000, 32_000, 60_000] as readonly number[],
+  /** A new topic that is not open after this long is shown on the web. */
+  topicOverdueMs: 30_000,
   partChars: 4_000,
   maxParts: 5,
   /** Names are decoration: a slow lookup must not hold up the messages. */
@@ -117,21 +123,6 @@ export function isFeishuRequestId(requestId: string): boolean {
 
 type Preset = 'bound' | 'empty' | 'unsupported';
 
-/** Rejects when `work` takes longer than `ms`; the work itself is not cancelled. */
-async function within<T>(work: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export class FeishuService {
   readonly limits: FeishuLimits;
   private readonly now: () => number;
@@ -139,7 +130,7 @@ export class FeishuService {
   /** Only lanes that are running right now. */
   private readonly lanes = new Map<string, { running: Promise<void>; dirty: boolean }>();
   private readonly submitting = new Set<string>();
-  private readonly intakeRetryAt = new Map<string, number>();
+  private readonly retry = new FeishuIntakeRetry(() => this.limits.intakeBackoffMs);
   private readonly boundBots = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
@@ -166,7 +157,7 @@ export class FeishuService {
     const bindings = listFeishuBindings(this.deps.db);
     if (bindings.length === 0) return;
     resetFeishuSendingOnBoot(this.deps.db);
-    for (const b of bindings) await this.dropStale(b.botId).catch((error) => log.warn('feishu boot cleanup failed', errorMessage(error)));
+    for (const b of bindings.filter((x) => this.botExists(x.botId))) await this.dropStale(b.botId).catch((error) => log.warn('feishu boot cleanup failed', errorMessage(error)));
   }
 
   /**
@@ -178,6 +169,7 @@ export class FeishuService {
     for (const b of listFeishuBindings(this.deps.db)) this.boundBots.add(b.botId);
     if (this.boundBots.size === 0) return;
     for (const botId of this.boundBots) {
+      if (!this.botExists(botId)) continue;
       for (const row of listFeishuMessages(this.deps.db, botId, ['submitted'])) await this.recoverSubmitted(row);
     }
     this.arm();
@@ -305,7 +297,7 @@ export class FeishuService {
   forgetBot(botId: string): void {
     deleteFeishuBot(this.deps.db, botId);
     this.boundBots.delete(botId);
-    this.intakeRetryAt.delete(botId);
+    this.retry.clear(botId);
     if (this.boundBots.size > 0 || !this.timer) return;
     clearInterval(this.timer);
     this.timer = undefined;
@@ -327,6 +319,7 @@ export class FeishuService {
 
   /** The rows stay open until this succeeded, and the delivery lane tries again. */
   private async dropStaleOrLater(botId: string): Promise<void> {
+    this.retry.clear(botId);
     await this.dropStale(botId).catch((error) => {
       log.warn('feishu could not withdraw every queued message; retrying', errorMessage(error));
       this.kick(botId);
@@ -353,20 +346,31 @@ export class FeishuService {
   private async openPendingTopic(botId: string): Promise<void> {
     const binding = getFeishuBinding(this.deps.db, botId);
     if (!binding?.topicPending || binding.status !== 'active') return;
+    this.retry.opening(botId, this.now());
     await this.dropStale(botId);
     const dm = await this.deps.ensureDmThread(botId);
     await this.deps.resetThread(String(dm.id));
-    clearFeishuTopicPending(this.deps.db, botId, binding.epoch);
+    clearFeishuTopicPending(this.deps.db, botId, binding.epoch, FEISHU_TOPIC_OVERDUE_TEXT);
+    this.retry.clear(botId);
   }
 
   // ---------------------------------------------------------------- inbound
 
-  private kick(botId: string): void {
-    this.lane(`in:${botId}`, () => this.intake(botId));
-    this.lane(`out:${botId}`, () => this.deliver(botId));
+  /** A bot in the trash keeps its binding and its rows, and nothing touches them until it is restored or purged. */
+  private botExists(botId: string): boolean {
+    return this.deps.store.getBot(botId) !== undefined;
   }
 
-  private lane(key: string, pass: () => Promise<void>): void {
+  private kick(botId: string): void {
+    if (!this.botExists(botId)) {
+      this.retry.clear(botId);
+      return;
+    }
+    this.lane(`in:${botId}`, botId, () => this.intake(botId));
+    this.lane(`out:${botId}`, botId, () => this.deliver(botId));
+  }
+
+  private lane(key: string, botId: string, pass: () => Promise<void>): void {
     if (this.stopping) return;
     const running = this.lanes.get(key);
     if (running) {
@@ -379,7 +383,7 @@ export class FeishuService {
       do {
         lane.dirty = false;
         await pass().catch((error) => {
-          if (!this.stopping) log.warn(`lane ${key} failed`, errorMessage(error));
+          if (!this.stopping && this.botExists(botId)) log.warn(`lane ${key} failed`, errorMessage(error));
         });
       } while (lane.dirty && !this.stopping);
       this.lanes.delete(key);
@@ -392,11 +396,12 @@ export class FeishuService {
    */
   private async intake(botId: string): Promise<void> {
     const later = (what: string, error: unknown) => {
-      if (this.boundBots.has(botId)) this.intakeRetryAt.set(botId, this.now() + this.limits.intakeRetryMs);
-      log.warn(what, errorMessage(error));
+      if (!this.boundBots.has(botId) || !this.botExists(botId)) return;
+      const message = errorMessage(error);
+      if (this.retry.failed(botId, this.now(), message)) log.warn(what, message);
     };
     for (;;) {
-      if (this.stopping || this.now() < (this.intakeRetryAt.get(botId) ?? 0)) return;
+      if (this.stopping || !this.botExists(botId) || this.retry.waiting(botId, this.now())) return;
       try {
         await this.openPendingTopic(botId);
       } catch (error) {
@@ -410,14 +415,11 @@ export class FeishuService {
         continue;
       }
       if (binding.topicPending) continue;
+      if (this.expireReceived(row)) continue;
       const name = await this.memberName(binding.appId, row.chatId, row.senderOpenId);
       if (name) updateFeishuOwnerName(this.deps.db, botId, row.senderOpenId, name);
-      if (this.stopping) return;
       const bot = this.deps.store.getBot(botId);
-      if (!bot) {
-        updateFeishuMessage(this.deps.db, row, { status: 'received' }, { status: 'dropped' });
-        continue;
-      }
+      if (this.stopping || !bot) return;
       // The engine is fixed here: switching the bot between native and ACP later does not change how this row is read.
       const engine = bot.acpAgentId?.trim() ? 'acp' : 'native';
       if (!updateFeishuMessage(this.deps.db, row, { status: 'received' }, { status: 'submitted', submittedAt: this.now(), engine, senderName: name })) continue;
@@ -425,6 +427,7 @@ export class FeishuService {
       if (!fresh) continue;
       try {
         await this.submit(fresh);
+        this.retry.clear(botId);
       } catch (error) {
         updateFeishuMessage(this.deps.db, fresh, { status: 'submitted', gen: fresh.gen }, { status: 'received' });
         return later('feishu submit failed; retrying with the same request id', error);
@@ -578,7 +581,7 @@ export class FeishuService {
   private async notice(row: FeishuMessageRecord, text: string): Promise<void> {
     const binding = this.bindingFor(row);
     if (!binding || !this.transport) return;
-    if (!updateFeishuMessage(this.deps.db, row, { status: 'submitted', gen: row.gen }, { noticeAt: this.now() })) return;
+    if (!updateFeishuMessage(this.deps.db, row, { status: row.status, gen: row.gen }, { noticeAt: this.now() })) return;
     const uuid = feishuUuid(row.botId, row.messageId, 'w');
     await within(this.transport.send({ appId: binding.appId, chatId: row.chatId, replyTo: row.messageId, uuid, markdown: text }), this.limits.sendMs)
       .catch((error) => log.warn('feishu notice not sent', errorMessage(error)));
@@ -597,28 +600,59 @@ export class FeishuService {
       await this.submit(row);
       return undefined;
     }
-    const waited = this.now() - row.submittedAt;
-    if (waited > this.limits.queueMaxMs) {
+    if (this.waited(row) > this.limits.queueMaxMs) {
       // ACP: leaving `submitted` makes the persisted wake non-actionable, so it is dropped instead of run.
       if (acp) return { outcome: 'expired', text: '' };
       if (rec && (await this.deps.harness().abortSubmission(rec.id, ctx)) === 'aborted') return { outcome: 'expired', text: '' };
       return undefined;
     }
-    if (waited > this.limits.noticeMs && row.noticeAt === 0) await this.notice(row, FEISHU_QUEUED_NOTICE);
+    await this.queuedNotice(row);
     return undefined;
+  }
+
+  /** Counted from the arrival, whether the wait is before or after the submission. */
+  private waited(row: FeishuMessageRecord): number {
+    return this.now() - row.createdAt;
+  }
+
+  private async queuedNotice(row: FeishuMessageRecord): Promise<void> {
+    if (row.noticeAt === 0 && this.waited(row) > this.limits.noticeMs) await this.notice(row, FEISHU_QUEUED_NOTICE);
+  }
+
+  /** Not submitted in time (no new topic, failing submissions, bot in the trash): it is answered, never run. */
+  private expireReceived(row: FeishuMessageRecord): boolean {
+    if (this.waited(row) <= this.limits.queueMaxMs) return false;
+    return updateFeishuMessage(this.deps.db, row, { status: 'received' }, { status: 'ready', outcome: 'expired', readyAt: this.now() });
+  }
+
+  /** The new owner's messages are waiting for a topic that does not open: say so on the web. */
+  private noteTopicOverdue(botId: string): void {
+    const since = this.retry.openingSince(botId);
+    if (since === undefined || this.now() - since < this.limits.topicOverdueMs) return;
+    setFeishuTopicError(this.deps.db, botId, FEISHU_TOPIC_OVERDUE_TEXT);
   }
 
   // ---------------------------------------------------------------- outbound
 
   private async deliver(botId: string): Promise<void> {
+    this.noteTopicOverdue(botId);
     let earlierOpen = false;
-    for (const listed of listFeishuMessages(this.deps.db, botId, ['submitted', 'ready'])) {
-      if (this.stopping) return;
+    for (const listed of listFeishuMessages(this.deps.db, botId, ['received', 'submitted', 'ready'])) {
+      if (this.stopping || !this.botExists(botId)) return;
       let row = getFeishuMessage(this.deps.db, botId, listed.messageId);
       if (!row) continue;
       if (!this.bindingFor(row)) {
         await this.drop(row);
         continue;
+      }
+      if (row.status === 'received') {
+        // The intake lane submits it; here it is only told about the wait, or given up.
+        if (!this.expireReceived(row)) {
+          await this.queuedNotice(row);
+          continue;
+        }
+        row = getFeishuMessage(this.deps.db, botId, row.messageId);
+        if (!row) continue;
       }
       if (row.status === 'submitted') {
         const settled = await this.outcomeOf(row);

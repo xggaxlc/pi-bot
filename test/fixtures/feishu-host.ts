@@ -94,11 +94,16 @@ conversations.deliverAcpFeishuMessage = async (input: unknown) => {
   }
   return await deliverAcp(input);
 };
-// A new owner needs a new topic: die right before it, or fail once.
+// A new owner needs a new topic: die right before it, fail once, or fail / hang until told otherwise (`resets`).
+let resetMode: 'ok' | 'fail' | 'hang' = 'ok';
+let resets = 0;
 let failReset = process.env.FAIL_RESET === '1';
 const resetThread = p.resetThread.bind(p);
 p.resetThread = async (...args: unknown[]) => {
   if (process.env.CRASH_ON_RESET) process.kill(process.pid, 'SIGKILL');
+  resets += 1;
+  if (resetMode === 'fail') throw new Error('injected reset failure');
+  if (resetMode === 'hang') await new Promise<void>(() => {});
   if (failReset) {
     failReset = false;
     throw new Error('injected reset failure');
@@ -196,11 +201,16 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     gate = undefined;
     return true;
   },
+  /** Switches how opening a new topic behaves; returns how often it was tried. */
+  resets: async (a) => {
+    if (a.mode) resetMode = a.mode;
+    return resets;
+  },
   lookups: async () => lookups,
   /** What the service still holds in memory. */
   held: async () => {
     const s = feishu as any;
-    return { lanes: [...s.lanes.keys()], retry: s.intakeRetryAt.size, bots: s.boundBots.size, timer: s.timer !== undefined };
+    return { lanes: [...s.lanes.keys()], retry: s.retry.size, bots: s.boundBots.size, timer: s.timer !== undefined };
   },
   age: async (a) => db.prepare('UPDATE feishu_messages SET created_at = created_at - ? WHERE message_id = ?').run(a.days * 86_400_000, `om_${a.id}`).changes,
   shiftSubmitted: async (a) => db.prepare('UPDATE feishu_messages SET submitted_at = submitted_at - ? WHERE message_id = ?').run(a.ms, `om_${a.id}`).changes,

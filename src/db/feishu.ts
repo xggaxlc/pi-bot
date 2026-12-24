@@ -179,9 +179,21 @@ export function activateFeishuBinding(
   }
 }
 
-/** The new topic of this binding is open. A binding made since then keeps its own mark. */
-export function clearFeishuTopicPending(db: DatabaseSync, botId: string, epoch: number): void {
-  cachedPrepare(db, 'UPDATE feishu_bindings SET topic_pending = 0 WHERE bot_id = ? AND epoch = ?').run(botId, epoch);
+/** The new topic of this binding is open. A binding made since then keeps its own mark; only `error` is taken back. */
+export function clearFeishuTopicPending(db: DatabaseSync, botId: string, epoch: number, error: string): void {
+  cachedPrepare(
+    db,
+    `UPDATE feishu_bindings SET topic_pending = 0, last_error = CASE WHEN last_error = ? THEN '' ELSE last_error END
+     WHERE bot_id = ? AND epoch = ?`,
+  ).run(error, botId, epoch);
+}
+
+/** Shown on the web while the new topic does not open; never hides another problem. */
+export function setFeishuTopicError(db: DatabaseSync, botId: string, error: string): void {
+  cachedPrepare(
+    db,
+    "UPDATE feishu_bindings SET last_error = ? WHERE bot_id = ? AND status = 'active' AND topic_pending = 1 AND last_error = ''",
+  ).run(error, botId);
 }
 
 /** Why the expected owner's @ did not bind (shown on the web); the binding keeps waiting. */
