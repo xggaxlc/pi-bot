@@ -188,10 +188,18 @@ export interface RecordedRequest {
 
 export type HttpHandler = (req: http.IncomingMessage, res: http.ServerResponse, body: unknown) => void | Promise<void>;
 
-export async function startFakeFeishu(handler: HttpHandler) {
+export interface FakeFeishuOptions {
+  onTokenRequest?: HttpHandler;
+}
+
+export async function startFakeFeishu(handler: HttpHandler, fakeOptions: FakeFeishuOptions = {}) {
   const requests: RecordedRequest[] = [];
+  const tokenRequests: RecordedRequest[] = [];
   const sockets: WebSocket[] = [];
   const acks: Array<{ messageId: string; code: number }> = [];
+  let tokenHandler: HttpHandler =
+    fakeOptions.onTokenRequest ??
+    ((_req, res) => sendJson(res, 200, { code: 0, tenant_access_token: TOKEN_CANARY, expire: 7200 }));
 
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -204,11 +212,13 @@ export async function startFakeFeishu(handler: HttpHandler) {
       } catch {
         // leave raw string
       }
+      const recorded: RecordedRequest = { method: req.method ?? '', url: req.url ?? '', headers: req.headers, body: parsed };
       if (req.url === '/open-apis/auth/v3/tenant_access_token/internal') {
-        sendJson(res, 200, { code: 0, tenant_access_token: TOKEN_CANARY, expire: 7200 });
+        tokenRequests.push(recorded);
+        void Promise.resolve(tokenHandler(req, res, parsed));
         return;
       }
-      requests.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers, body: parsed });
+      requests.push(recorded);
       void Promise.resolve(handler(req, res, parsed));
     });
   });
@@ -246,6 +256,8 @@ export async function startFakeFeishu(handler: HttpHandler) {
     baseUrl,
     wsUrl,
     requests,
+    tokenRequests,
+    setTokenHandler: (next: HttpHandler) => { tokenHandler = next; },
     sockets,
     acks,
     sendEvent: (ws: WebSocket, messageId: string, eventBody: unknown) => {
@@ -267,6 +279,7 @@ export async function startFakeFeishu(handler: HttpHandler) {
     close: async () => {
       for (const ws of sockets) ws.terminate();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

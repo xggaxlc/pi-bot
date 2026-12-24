@@ -572,7 +572,7 @@ test('connect.close waits for in-flight handler and suppresses post-close dispat
     const platform = createLarkPlatformWith({ credentials: () => undefined }, { apiDomain: fake.baseUrl });
     assert.equal(await platform.memberName(APP_ID, CHAT_ID_CANARY, OPEN_ID_CANARY), '');
     await assert.rejects(() => platform.send({ appId: APP_ID, chatId: CHAT_ID_CANARY, uuid: 'u_nocred', markdown: BODY_CANARY }), (err) => {
-      assert.equal(err instanceof FeishuSendRejected, false);
+      assert.ok(err instanceof FeishuSendRejected && err.kind === 'permanent');
       assertNoCanaries(err, 'send missing creds');
       return true;
     });

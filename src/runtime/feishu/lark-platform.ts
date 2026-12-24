@@ -10,9 +10,26 @@ import type * as LarkSdk from '@larksuiteoapi/node-sdk';
 import type { FeishuGroupLost } from './binding.js';
 import { fromNormalized } from './inbound.js';
 import {
+  APP_ID_PATTERN,
+  SILENT_LOGGER,
+  TOKEN_INVALID_FEISHU_CODES,
+  classifySendError,
+  classifySendResponseCode,
+  classifyTokenError,
+  extractConnectionErrorCode,
+  isRecord,
+  mapRegisterError,
+  numericCode,
+  rejectionMessage,
+  sameProblem,
+  withDefaultTimeout,
+  withWsEndpointNormalization,
+} from './lark-errors.js';
+import {
   FeishuRegisterError,
   type FeishuConnection,
   type FeishuConnectionEvents,
+  type FeishuConnectionProblem,
   type FeishuCredentials,
   type FeishuPlatform,
   type FeishuPlatformDeps,
@@ -36,34 +53,19 @@ const REGISTER_TENANT_EVENTS = [
 ] as const;
 
 const DEFAULT_REGISTER_EXPIRE_SEC = 600;
+const DEFAULT_REGISTER_BEGIN_TIMEOUT_MS = 15_000;
 const DEFAULT_HTTP_TIMEOUT_MS = 15_000;
 const DEFAULT_PING_TIMEOUT_SEC = 15;
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
+const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_MEMBER_PAGE_SIZE = 100;
 const DEFAULT_MEMBER_MAX_PAGES = 10;
 const DEFAULT_MEMBER_CACHE_TTL_MS = 2 * 60_000;
+const DEFAULT_MEMBER_REFRESH_COOLDOWN_MS = 15_000;
+const DEFAULT_MEMBER_NEGATIVE_CACHE_TTL_MS = 30_000;
+const DEFAULT_MEMBER_FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_MEMBER_CACHE_MAX_CHATS = 64;
-
-const WITHDRAWN_CODE = 230011;
-/**
- * Feishu error codes that explicitly indicate throttling or transient server failure:
- * - 1: system busy (SDK ErrorCode.system_busy)
- * - 2200: server internal error
- * - 11232: IM create-message trigger rate limit
- * - 230020: message API frequency limit (HTTP 400)
- * - 99991400: open platform request frequency limit
- * - 1000040343: internal error (SDK ErrorCode.internal_error)
- */
-const RETRYABLE_FEISHU_CODES = new Set([1, 2200, 11232, 230020, 99991400, 1000040343]);
-
-/** Drops every log line: the SDK logs WS ticket URLs, full event payloads, tokens and axios errors. */
-const SILENT_LOGGER: LarkSdk.Logger = {
-  error: () => {},
-  warn: () => {},
-  info: () => {},
-  debug: () => {},
-  trace: () => {},
-};
 
 export interface LarkPlatformOptions {
   loadSdk?: () => Promise<LarkSdkModule>;
@@ -74,9 +76,15 @@ export interface LarkPlatformOptions {
   registerLarkDomain?: string;
   httpInstance?: LarkSdk.HttpInstance;
   httpTimeoutMs?: number;
+  registerBeginTimeoutMs?: number;
   pingTimeoutSec?: number;
   handshakeTimeoutMs?: number;
+  connectTimeoutMs?: number;
+  closeTimeoutMs?: number;
   memberCacheTtlMs?: number;
+  memberRefreshCooldownMs?: number;
+  memberNegativeCacheTtlMs?: number;
+  memberFetchTimeoutMs?: number;
   memberMaxPages?: number;
   memberCacheMaxChats?: number;
   now?: () => number;
@@ -84,84 +92,34 @@ export interface LarkPlatformOptions {
 
 interface CachedClient {
   appSecret: string;
+  sdk: LarkSdkModule;
+  cache: LarkSdk.DefaultCache;
   client: LarkSdk.Client;
+  /** Shares `cache` and `httpInstance` with `client`, with `disableTokenCache: true` so `send()` owns token fetches. */
+  sendClient: LarkSdk.Client;
 }
 
 interface MemberCacheEntry {
   expiresAt: number;
-  names: Map<string, string>;
+  names?: Map<string, string>;
+  lastFetchedAt: number;
+  failedUntil?: number;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
-
-const numericCode = (value: unknown): number | undefined =>
-  typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-
-/** Wraps an `HttpInstance` without mutating it, adding a default request timeout so hung sockets cannot wedge sends. */
-function withDefaultTimeout(base: LarkSdk.HttpInstance, timeoutMs: number): LarkSdk.HttpInstance {
-  const apply = <D>(opts?: LarkSdk.HttpRequestOptions<D>): LarkSdk.HttpRequestOptions<D> => ({
-    ...opts,
-    timeout: opts?.timeout ?? timeoutMs,
-  });
-  return {
-    request: (opts) => base.request(apply(opts)),
-    get: (url, opts) => base.get(url, apply(opts)),
-    delete: (url, opts) => base.delete(url, apply(opts)),
-    head: (url, opts) => base.head(url, apply(opts)),
-    options: (url, opts) => base.options(url, apply(opts)),
-    post: (url, data, opts) => base.post(url, data, apply(opts)),
-    put: (url, data, opts) => base.put(url, data, apply(opts)),
-    patch: (url, data, opts) => base.patch(url, data, apply(opts)),
-  };
-}
-
-function mapRegisterError(err: unknown, aborted: boolean): FeishuRegisterError {
-  if (err instanceof FeishuRegisterError) return err;
-  if (aborted) return new FeishuRegisterError('aborted');
-  const code = isRecord(err) && typeof err.code === 'string' ? err.code : '';
-  if (code === 'abort') return new FeishuRegisterError('aborted');
-  if (code === 'expired_token') return new FeishuRegisterError('expired');
-  if (code === 'access_denied') return new FeishuRegisterError('denied');
-  return new FeishuRegisterError('failed');
-}
-
-function rejectionMessage(kind: FeishuSendRejected['kind'], status?: number, code?: number): string {
-  if (code !== undefined) return `feishu send rejected (${kind}, code ${code})`;
-  if (status !== undefined) return `feishu send rejected (${kind}, http ${status})`;
-  return `feishu send rejected (${kind})`;
-}
-
-/**
- * Classifies a non-zero Feishu business code or HTTP error response into `FeishuSendRejected`.
- * Returns `undefined` when no explicit Feishu response was received (network drop, timeout, malformed reply),
- * so the caller throws an ordinary error instead of misreporting an unknown outcome as rejected.
- */
-function classifySendRejection(status?: number, code?: number): FeishuSendRejected | undefined {
-  if (code === WITHDRAWN_CODE) {
-    return new FeishuSendRejected('withdrawn', rejectionMessage('withdrawn', status, code));
+async function waitForInFlight(pending: Iterable<Promise<void>>, timeoutMs: number): Promise<void> {
+  const snapshot = Array.from(pending);
+  if (snapshot.length === 0 || timeoutMs <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.allSettled(snapshot).then(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  if (status === 429 || (status !== undefined && status >= 500 && status <= 599)) {
-    return new FeishuSendRejected('retry', rejectionMessage('retry', status, code));
-  }
-  if (code !== undefined && RETRYABLE_FEISHU_CODES.has(code)) {
-    return new FeishuSendRejected('retry', rejectionMessage('retry', status, code));
-  }
-  if (code !== undefined || (status !== undefined && status >= 400 && status <= 499)) {
-    return new FeishuSendRejected('permanent', rejectionMessage('permanent', status, code));
-  }
-  return undefined;
-}
-
-function classifySendError(err: unknown): Error {
-  if (err instanceof FeishuSendRejected) return err;
-  if (isRecord(err) && isRecord(err.response)) {
-    const status = numericCode(err.response.status);
-    const rawCode = isRecord(err.response.data) ? numericCode(err.response.data.code) : undefined;
-    const code = rawCode !== undefined && rawCode !== 0 ? rawCode : undefined;
-    const rejected = classifySendRejection(status, code);
-    if (rejected) return rejected;
-  }
-  return new Error('feishu send outcome unknown');
 }
 
 /**
@@ -171,9 +129,15 @@ function classifySendError(err: unknown): Error {
 export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPlatformOptions = {}): FeishuPlatform {
   const now = options.now ?? (() => Date.now());
   const httpTimeoutMs = options.httpTimeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
+  const registerBeginTimeoutMs = options.registerBeginTimeoutMs ?? DEFAULT_REGISTER_BEGIN_TIMEOUT_MS;
   const pingTimeoutSec = options.pingTimeoutSec ?? DEFAULT_PING_TIMEOUT_SEC;
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
+  const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  const closeTimeoutMs = options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
   const memberCacheTtlMs = options.memberCacheTtlMs ?? DEFAULT_MEMBER_CACHE_TTL_MS;
+  const memberRefreshCooldownMs = options.memberRefreshCooldownMs ?? DEFAULT_MEMBER_REFRESH_COOLDOWN_MS;
+  const memberNegativeCacheTtlMs = options.memberNegativeCacheTtlMs ?? DEFAULT_MEMBER_NEGATIVE_CACHE_TTL_MS;
+  const memberFetchTimeoutMs = options.memberFetchTimeoutMs ?? DEFAULT_MEMBER_FETCH_TIMEOUT_MS;
   const memberMaxPages = options.memberMaxPages ?? DEFAULT_MEMBER_MAX_PAGES;
   const memberCacheMaxChats = options.memberCacheMaxChats ?? DEFAULT_MEMBER_CACHE_MAX_CHATS;
   const loader = options.loadSdk ?? (() => import('@larksuiteoapi/node-sdk'));
@@ -208,33 +172,88 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
     }
   };
 
-  const makeClient = (sdk: LarkSdkModule, creds: FeishuCredentials): LarkSdk.Client => {
-    const httpInstance = withDefaultTimeout((options.httpInstance ?? sdk.defaultHttpInstance) as unknown as LarkSdk.HttpInstance, httpTimeoutMs);
-    return new sdk.Client({
+  const dropClient = (appId: string): void => {
+    const existing = clients.get(appId);
+    if (existing) {
+      existing.cache.values.clear();
+      clients.delete(appId);
+    }
+    clearMemberCacheForApp(appId);
+  };
+
+  const makeClient = (
+    sdk: LarkSdkModule,
+    creds: FeishuCredentials,
+    cache: LarkSdk.DefaultCache,
+    httpInstance: LarkSdk.HttpInstance,
+    disableTokenCache: boolean,
+  ): LarkSdk.Client =>
+    new sdk.Client({
       appId: creds.appId,
       appSecret: creds.appSecret,
       domain: options.apiDomain ?? sdk.Domain.Feishu,
       httpInstance,
+      cache,
+      disableTokenCache,
       logger: SILENT_LOGGER,
       // Use error (1), not fatal (0): SDK constructors evaluate `params.loggerLevel || LoggerLevel.info`.
       loggerLevel: sdk.LoggerLevel.error,
     });
+
+  const buildCachedClient = (sdk: LarkSdkModule, creds: FeishuCredentials): CachedClient => {
+    const cache = new sdk.DefaultCache();
+    const httpInstance = withDefaultTimeout(
+      (options.httpInstance ?? sdk.defaultHttpInstance) as unknown as LarkSdk.HttpInstance,
+      httpTimeoutMs,
+    );
+    return {
+      appSecret: creds.appSecret,
+      sdk,
+      cache,
+      client: makeClient(sdk, creds, cache, httpInstance, false),
+      sendClient: makeClient(sdk, creds, cache, httpInstance, true),
+    };
   };
 
-  const getClient = async (appId: string): Promise<LarkSdk.Client> => {
+  const getCachedClient = async (appId: string): Promise<CachedClient> => {
     const creds = requireCredentials(appId);
-    const cached = clients.get(creds.appId);
-    if (cached && cached.appSecret === creds.appSecret) return cached.client;
-    if (cached) clearMemberCacheForApp(creds.appId);
+    const existing = clients.get(creds.appId);
+    if (existing && existing.appSecret === creds.appSecret) return existing;
+    if (existing) dropClient(creds.appId);
     const sdk = await loadSdk();
-    const client = makeClient(sdk, creds);
-    clients.set(creds.appId, { appSecret: creds.appSecret, client });
-    return client;
+    const afterLoad = clients.get(creds.appId);
+    if (afterLoad && afterLoad.appSecret === creds.appSecret) return afterLoad;
+    const entry = buildCachedClient(sdk, creds);
+    clients.set(creds.appId, entry);
+    return entry;
   };
 
-  const setMemberCache = (key: string, names: Map<string, string>): void => {
+  const resolveSendClient = async (appId: string): Promise<CachedClient> => {
+    let creds: FeishuCredentials;
+    try {
+      creds = requireCredentials(appId);
+    } catch {
+      throw new FeishuSendRejected('permanent', 'feishu credentials unavailable');
+    }
+    const existing = clients.get(creds.appId);
+    if (existing && existing.appSecret === creds.appSecret) return existing;
+    if (existing) dropClient(creds.appId);
+    let sdk: LarkSdkModule;
+    try {
+      sdk = await loadSdk();
+    } catch {
+      throw new FeishuSendRejected('retry', 'feishu sdk unavailable');
+    }
+    const afterLoad = clients.get(creds.appId);
+    if (afterLoad && afterLoad.appSecret === creds.appSecret) return afterLoad;
+    const entry = buildCachedClient(sdk, creds);
+    clients.set(creds.appId, entry);
+    return entry;
+  };
+
+  const writeMemberCache = (key: string, entry: MemberCacheEntry): void => {
     memberCache.delete(key);
-    memberCache.set(key, { expiresAt: now() + memberCacheTtlMs, names });
+    memberCache.set(key, entry);
     while (memberCache.size > memberCacheMaxChats) {
       const oldest = memberCache.keys().next().value;
       if (oldest === undefined) break;
@@ -243,75 +262,148 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
   };
 
   const fetchChatMembers = async (appId: string, chatId: string): Promise<Map<string, string> | undefined> => {
-    try {
-      const client = await getClient(appId);
-      const names = new Map<string, string>();
-      const seenTokens = new Set<string>();
-      let pageToken: string | undefined;
-      for (let page = 0; page < memberMaxPages; page += 1) {
-        const res = await client.im.chatMembers.get({
-          path: { chat_id: chatId },
-          params: {
-            member_id_type: 'open_id',
-            page_size: DEFAULT_MEMBER_PAGE_SIZE,
-            ...(pageToken ? { page_token: pageToken } : {}),
-          },
-        });
-        if (!res || res.code !== 0) return undefined;
-        for (const item of res.data?.items ?? []) {
-          if (typeof item.member_id === 'string' && item.member_id && typeof item.name === 'string') {
-            names.set(item.member_id, item.name);
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const runFetch = async (): Promise<Map<string, string> | undefined> => {
+      try {
+        const { client } = await getCachedClient(appId);
+        if (timedOut) return undefined;
+        const names = new Map<string, string>();
+        const seenTokens = new Set<string>();
+        let pageToken: string | undefined;
+        for (let page = 0; page < memberMaxPages; page += 1) {
+          if (timedOut) return undefined;
+          const res = await client.im.chatMembers.get({
+            path: { chat_id: chatId },
+            params: {
+              member_id_type: 'open_id',
+              page_size: DEFAULT_MEMBER_PAGE_SIZE,
+              ...(pageToken ? { page_token: pageToken } : {}),
+            },
+          });
+          if (timedOut) return undefined;
+          if (!res || res.code !== 0) return undefined;
+          for (const item of res.data?.items ?? []) {
+            if (typeof item.member_id === 'string' && item.member_id && typeof item.name === 'string') {
+              names.set(item.member_id, item.name);
+            }
           }
+          const next = typeof res.data?.page_token === 'string' ? res.data.page_token : '';
+          if (!res.data?.has_more || !next || seenTokens.has(next)) break;
+          seenTokens.add(next);
+          pageToken = next;
         }
-        const next = typeof res.data?.page_token === 'string' ? res.data.page_token : '';
-        if (!res.data?.has_more || !next || seenTokens.has(next)) break;
-        seenTokens.add(next);
-        pageToken = next;
+        return names;
+      } catch {
+        return undefined;
       }
-      return names;
-    } catch {
-      return undefined;
+    };
+    try {
+      return await Promise.race([
+        runFetch(),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            resolve(undefined);
+          }, memberFetchTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   };
 
   return {
-    async register(regOptions): Promise<FeishuRegistration> {
-      if (regOptions.signal.aborted) throw new FeishuRegisterError('aborted');
-      try {
-        const sdk = await loadSdk();
-        if (regOptions.signal.aborted) throw new FeishuRegisterError('aborted');
-        const res = await sdk.registerApp({
-          createOnly: true,
-          addons: {
-            preset: false,
-            scopes: { tenant: [...REGISTER_TENANT_SCOPES] },
-            events: { items: { tenant: [...REGISTER_TENANT_EVENTS] } },
-          },
-          signal: regOptions.signal,
-          ...(options.registerDomain ? { domain: options.registerDomain } : {}),
-          ...(options.registerLarkDomain ? { larkDomain: options.registerLarkDomain } : {}),
-          onQRCodeReady: (info) => {
-            if (regOptions.signal.aborted) return;
-            const expireSec =
-              typeof info.expireIn === 'number' && Number.isFinite(info.expireIn) && info.expireIn > 0
-                ? info.expireIn
-                : DEFAULT_REGISTER_EXPIRE_SEC;
-            regOptions.onUrl({ url: info.url, expiresAt: now() + expireSec * 1000 });
-          },
-        });
-        if (!res?.client_id || !res?.client_secret) {
-          throw new FeishuRegisterError('failed');
-        }
-        const ownerOpenId =
-          typeof res.user_info?.open_id === 'string' && res.user_info.open_id ? res.user_info.open_id : undefined;
-        return {
-          appId: res.client_id,
-          appSecret: res.client_secret,
-          ...(ownerOpenId ? { ownerOpenId } : {}),
-        };
-      } catch (err) {
-        throw mapRegisterError(err, regOptions.signal.aborted);
+    register(regOptions): Promise<FeishuRegistration> {
+      if (regOptions.signal.aborted) {
+        return Promise.reject(new FeishuRegisterError('aborted'));
       }
+      return new Promise<FeishuRegistration>((resolve, reject) => {
+        const innerAc = new AbortController();
+        let done = false;
+        let beginSettled = false;
+        let beginTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const clearBeginTimer = (): void => {
+          if (beginTimer !== undefined) {
+            clearTimeout(beginTimer);
+            beginTimer = undefined;
+          }
+        };
+
+        const cleanup = (): void => {
+          clearBeginTimer();
+          regOptions.signal.removeEventListener('abort', onAbort);
+        };
+
+        const finishResolve = (value: FeishuRegistration): void => {
+          if (done) return;
+          done = true;
+          beginSettled = true;
+          cleanup();
+          resolve(value);
+        };
+
+        const finishReject = (err: FeishuRegisterError): void => {
+          if (done) return;
+          done = true;
+          beginSettled = true;
+          cleanup();
+          reject(err);
+        };
+
+        const onAbort = (): void => {
+          innerAc.abort();
+          finishReject(new FeishuRegisterError('aborted'));
+        };
+
+        regOptions.signal.addEventListener('abort', onAbort, { once: true });
+        beginTimer = setTimeout(() => {
+          if (beginSettled || done) return;
+          innerAc.abort();
+          finishReject(new FeishuRegisterError('failed'));
+        }, registerBeginTimeoutMs);
+
+        void (async () => {
+          const sdk = await loadSdk();
+          if (done || regOptions.signal.aborted || innerAc.signal.aborted) {
+            throw new FeishuRegisterError(regOptions.signal.aborted ? 'aborted' : 'failed');
+          }
+          const res = await sdk.registerApp({
+            createOnly: true,
+            addons: {
+              preset: false,
+              scopes: { tenant: [...REGISTER_TENANT_SCOPES] },
+              events: { items: { tenant: [...REGISTER_TENANT_EVENTS] } },
+            },
+            signal: innerAc.signal,
+            ...(options.registerDomain ? { domain: options.registerDomain } : {}),
+            ...(options.registerLarkDomain ? { larkDomain: options.registerLarkDomain } : {}),
+            onQRCodeReady: (info) => {
+              if (beginSettled || done || regOptions.signal.aborted || innerAc.signal.aborted) return;
+              beginSettled = true;
+              clearBeginTimer();
+              const expireSec =
+                typeof info.expireIn === 'number' && Number.isFinite(info.expireIn) && info.expireIn > 0
+                  ? info.expireIn
+                  : DEFAULT_REGISTER_EXPIRE_SEC;
+              regOptions.onUrl({ url: info.url, expiresAt: now() + expireSec * 1000 });
+            },
+          });
+          if (!res?.client_id || !res?.client_secret) {
+            throw new FeishuRegisterError('failed');
+          }
+          const ownerOpenId =
+            typeof res.user_info?.open_id === 'string' && res.user_info.open_id ? res.user_info.open_id : undefined;
+          return {
+            appId: res.client_id,
+            appSecret: res.client_secret,
+            ...(ownerOpenId ? { ownerOpenId } : {}),
+          };
+        })().then(finishResolve, (err) => {
+          finishReject(mapRegisterError(err, regOptions.signal.aborted));
+        });
+      });
     },
 
     async botInfo(credentials: FeishuCredentials): Promise<{ openId: string; name: string }> {
@@ -321,7 +413,11 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
       let res: unknown;
       try {
         const sdk = await loadSdk();
-        const client = makeClient(sdk, credentials);
+        const httpInstance = withDefaultTimeout(
+          (options.httpInstance ?? sdk.defaultHttpInstance) as unknown as LarkSdk.HttpInstance,
+          httpTimeoutMs,
+        );
+        const client = makeClient(sdk, credentials, new sdk.DefaultCache(), httpInstance, false);
         res = await client.request({ method: 'GET', url: '/open-apis/bot/v3/info' });
       } catch {
         throw new Error('feishu bot info request failed');
@@ -343,17 +439,41 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
       if (!credentials?.appId || !credentials.appSecret) {
         throw new Error('feishu credentials unavailable');
       }
+      if (!APP_ID_PATTERN.test(credentials.appId)) {
+        throw new Error('feishu app id invalid');
+      }
       const sdk = await loadSdk();
       let closed = false;
+      let everConnected = false;
+      let errored = false;
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
       let closePromise: Promise<void> | undefined;
       let lastState: 'connecting' | 'connected' | 'disconnected' | undefined;
+      let lastProblem: FeishuConnectionProblem | undefined;
       const inFlight = new Set<Promise<void>>();
 
-      const emitState = (state: 'connecting' | 'connected' | 'disconnected', force = false): void => {
-        if ((closed && !force) || lastState === state) return;
+      const clearConnectTimer = (): void => {
+        if (connectTimer !== undefined) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
+      };
+
+      const emitState = (
+        state: 'connecting' | 'connected' | 'disconnected',
+        problem?: FeishuConnectionProblem,
+        force = false,
+      ): void => {
+        if (closed && !force) return;
+        if (lastState === state && sameProblem(lastProblem, problem)) return;
         lastState = state;
+        lastProblem = problem ? { ...problem } : undefined;
         try {
-          events.onState(state);
+          if (problem) {
+            events.onState(state, { ...problem });
+          } else {
+            events.onState(state);
+          }
         } catch {
           // Listener errors must never destabilize the WS state machine or leak details.
         }
@@ -425,7 +545,9 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
         'im.chat.disbanded_v1': (raw) => handleGroupLost(raw, 'chat_disbanded'),
       });
 
-      const httpInstance = withDefaultTimeout((options.httpInstance ?? sdk.defaultHttpInstance) as unknown as LarkSdk.HttpInstance, httpTimeoutMs);
+      const httpInstance = withWsEndpointNormalization(
+        withDefaultTimeout((options.httpInstance ?? sdk.defaultHttpInstance) as unknown as LarkSdk.HttpInstance, httpTimeoutMs),
+      );
       const wsClient = new sdk.WSClient({
         appId: credentials.appId,
         appSecret: credentials.appSecret,
@@ -436,16 +558,36 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
         autoReconnect: true,
         handshakeTimeoutMs,
         wsConfig: { pingTimeout: pingTimeoutSec },
-        onReady: () => emitState('connected'),
+        onReady: () => {
+          everConnected = true;
+          clearConnectTimer();
+          emitState('connected');
+        },
         onReconnecting: () => emitState('disconnected'),
-        onReconnected: () => emitState('connected'),
-        onError: () => emitState('disconnected'),
+        onReconnected: () => {
+          everConnected = true;
+          clearConnectTimer();
+          emitState('connected');
+        },
+        onError: (err) => {
+          errored = true;
+          clearConnectTimer();
+          const code = extractConnectionErrorCode(err);
+          emitState('disconnected', { terminal: true, ...(code !== undefined ? { code } : {}) });
+        },
       });
 
       emitState('connecting');
+      connectTimer = setTimeout(() => {
+        connectTimer = undefined;
+        if (closed || everConnected || errored) return;
+        emitState('disconnected', { terminal: false });
+      }, connectTimeoutMs);
+
       try {
         await wsClient.start({ eventDispatcher: dispatcher });
       } catch {
+        clearConnectTimer();
         emitState('disconnected');
         throw new Error('feishu connection failed to start');
       }
@@ -454,6 +596,7 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
         close(): Promise<void> {
           if (closePromise) return closePromise;
           closed = true;
+          clearConnectTimer();
           closePromise = (async () => {
             dispatcher.unregister(
               'im.message.receive_v1',
@@ -465,8 +608,10 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
             } catch {
               // Best-effort teardown; close must stay idempotent.
             }
-            emitState('disconnected', true);
-            await Promise.allSettled(inFlight);
+            if (lastState !== 'disconnected') {
+              emitState('disconnected', undefined, true);
+            }
+            await waitForInFlight(inFlight, closeTimeoutMs);
           })();
           return closePromise;
         },
@@ -474,7 +619,7 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
     },
 
     async chatInfo(appId: string, chatId: string): Promise<FeishuChatInfo> {
-      const client = await getClient(appId);
+      const { client } = await getCachedClient(appId);
       let res: unknown;
       try {
         res = await client.im.chat.get({ path: { chat_id: chatId } });
@@ -502,22 +647,42 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
       }
       const existingClient = clients.get(creds.appId);
       if (existingClient && existingClient.appSecret !== creds.appSecret) {
-        clearMemberCacheForApp(creds.appId);
-        clients.delete(creds.appId);
+        dropClient(creds.appId);
       }
       const key = `${creds.appId}\0${chatId}`;
+      const currentTime = now();
       const cached = memberCache.get(key);
-      if (cached && cached.expiresAt > now()) {
+      if (cached?.names && cached.expiresAt > currentTime && cached.names.has(openId)) {
         return cached.names.get(openId) ?? '';
       }
-      if (cached) memberCache.delete(key);
+      if (cached?.failedUntil !== undefined && cached.failedUntil > currentTime) {
+        return '';
+      }
+      if (cached?.names && cached.expiresAt > currentTime && currentTime - cached.lastFetchedAt < memberRefreshCooldownMs) {
+        return '';
+      }
+      if (cached && cached.expiresAt <= currentTime && (cached.failedUntil === undefined || cached.failedUntil <= currentTime)) {
+        memberCache.delete(key);
+      }
       const flightKey = `${creds.appId}\0${creds.appSecret}\0${chatId}`;
       let pending = memberInFlight.get(flightKey);
       if (!pending) {
         pending = fetchChatMembers(creds.appId, chatId)
           .then((names) => {
-            if (names && deps.credentials(creds.appId)?.appSecret === creds.appSecret) {
-              setMemberCache(key, names);
+            if (deps.credentials(creds.appId)?.appSecret === creds.appSecret) {
+              const doneAt = now();
+              if (names) {
+                writeMemberCache(key, { expiresAt: doneAt + memberCacheTtlMs, names, lastFetchedAt: doneAt });
+              } else {
+                const prev = memberCache.get(key);
+                const keepNames = prev?.names && prev.expiresAt > doneAt ? prev.names : undefined;
+                writeMemberCache(key, {
+                  expiresAt: keepNames && prev ? prev.expiresAt : doneAt + memberNegativeCacheTtlMs,
+                  ...(keepNames ? { names: keepNames } : {}),
+                  lastFetchedAt: doneAt,
+                  failedUntil: doneAt + memberNegativeCacheTtlMs,
+                });
+              }
             }
             return names;
           })
@@ -531,41 +696,77 @@ export function createLarkPlatformWith(deps: FeishuPlatformDeps, options: LarkPl
     },
 
     async send(message: FeishuOutgoing): Promise<void> {
-      const client = await getClient(message.appId);
       const content = JSON.stringify({
         zh_cn: {
           content: [[{ tag: 'md', text: message.markdown }]],
         },
       });
-      let res: unknown;
-      try {
-        res = message.replyTo
-          ? await client.im.message.reply({
-              path: { message_id: message.replyTo },
-              data: {
-                msg_type: 'post',
-                content,
-                reply_in_thread: false,
-                uuid: message.uuid,
-              },
-            })
-          : await client.im.message.create({
-              params: { receive_id_type: 'chat_id' },
-              data: {
-                receive_id: message.chatId,
-                msg_type: 'post',
-                content,
-                uuid: message.uuid,
-              },
-            });
-      } catch (err) {
-        throw classifySendError(err);
-      }
-      if (!isRecord(res)) throw new Error('feishu send outcome unknown');
-      const code = numericCode(res.code);
-      if (code === undefined) throw new Error('feishu send outcome unknown');
-      if (code === 0) return;
-      throw classifySendRejection(undefined, code) ?? new FeishuSendRejected('permanent', rejectionMessage('permanent', undefined, code));
+      const sendOnce = async (attempt: number): Promise<void> => {
+        const cached = await resolveSendClient(message.appId);
+        let token: string;
+        try {
+          const fetched: unknown = await cached.sendClient.tokenManager.getTenantAccessToken();
+          if (typeof fetched !== 'string' || !fetched) {
+            throw new FeishuSendRejected('retry', 'feishu token fetch failed (retry)');
+          }
+          token = fetched;
+        } catch (err) {
+          if (err instanceof FeishuSendRejected) throw err;
+          throw classifyTokenError(err);
+        }
+        const reqOpts = cached.sdk.withTenantToken(token);
+        let res: unknown;
+        try {
+          res = message.replyTo
+            ? await cached.sendClient.im.message.reply(
+                {
+                  path: { message_id: message.replyTo },
+                  data: {
+                    msg_type: 'post',
+                    content,
+                    reply_in_thread: false,
+                    uuid: message.uuid,
+                  },
+                },
+                reqOpts,
+              )
+            : await cached.sendClient.im.message.create(
+                {
+                  params: { receive_id_type: 'chat_id' },
+                  data: {
+                    receive_id: message.chatId,
+                    msg_type: 'post',
+                    content,
+                    uuid: message.uuid,
+                  },
+                },
+                reqOpts,
+              );
+        } catch (err) {
+          const { error, code, status } = classifySendError(err);
+          if (code !== undefined && TOKEN_INVALID_FEISHU_CODES.has(code)) {
+            if (attempt === 0) {
+              cached.cache.values.clear();
+              return sendOnce(1);
+            }
+            throw new FeishuSendRejected('retry', rejectionMessage('retry', status, code));
+          }
+          throw error;
+        }
+        if (!isRecord(res)) throw new Error('feishu send outcome unknown');
+        const code = numericCode(res.code);
+        if (code === undefined) throw new Error('feishu send outcome unknown');
+        if (code === 0) return;
+        if (TOKEN_INVALID_FEISHU_CODES.has(code)) {
+          if (attempt === 0) {
+            cached.cache.values.clear();
+            return sendOnce(1);
+          }
+          throw new FeishuSendRejected('retry', rejectionMessage('retry', undefined, code));
+        }
+        throw classifySendResponseCode(code);
+      };
+      await sendOnce(0);
     },
   };
 }
