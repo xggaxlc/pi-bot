@@ -35,6 +35,7 @@ import { FollowUpPanel } from './area/FollowUpPanel';
 import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { useBotHandoff } from './handoff/useBotHandoff';
 import { useAttachmentLightbox } from './useAttachmentLightbox';
+import { DialogShell } from '../../ui/DialogShell';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { useI18n } from '../../lib/i18n';
 import { isExternalMcpSourceId } from '../../lib/externalSource';
@@ -182,51 +183,28 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   if (task.id === 'handoff') {
     const recordBody = (task.spec ?? '').trim();
     return (
-      <Dialog.Root open={visible} onOpenChange={onOpenChange}>
-        <Dialog.Portal forceMount>
-          <Dialog.Overlay
-            forceMount
-            className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
-          />
-          <Dialog.Content
-            forceMount
-            aria-describedby={undefined}
-            className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] max-w-[680px] max-h-[80vh] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg z-50 flex flex-col overflow-hidden border border-[var(--border-subtle)] outline-none data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
-          >
-            <div className="px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-              <Dialog.Title className="font-bold text-sm text-[var(--text-primary)] truncate">
-                {task.title || t('chat.controller.workRecord')}
-              </Dialog.Title>
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  className="w-8 h-8 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0 cursor-pointer"
-                  aria-label={t('chat.handoff.closeConsole')}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </Dialog.Close>
+      <DialogShell
+        open={open}
+        onOpenChange={onOpenChange}
+        title={task.title || t('chat.controller.workRecord')}
+        maxWidthClassName="max-w-[680px]"
+        contentClassName="w-[94vw]"
+      >
+        <div data-handoff-record-fallback="" className="min-w-0 select-text">
+          {recordBody ? (
+            <div className="text-[13px] leading-relaxed text-[var(--text-primary)] min-w-0 break-words">
+              <MessageRenderer
+                content={recordBody}
+                allBots={allBots}
+                showThinking={false}
+                onSelectBot={onOpenBot}
+              />
             </div>
-            <div
-              data-handoff-record-fallback=""
-              className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 min-w-0 select-text"
-            >
-              {recordBody ? (
-                <div className="text-[13px] leading-relaxed text-[var(--text-primary)] min-w-0 break-words">
-                  <MessageRenderer
-                    content={recordBody}
-                    allBots={allBots}
-                    showThinking={false}
-                    onSelectBot={onOpenBot}
-                  />
-                </div>
-              ) : (
-                <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('chat.handoff.recordMissing')}</p>
-              )}
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+          ) : (
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('chat.handoff.recordMissing')}</p>
+          )}
+        </div>
+      </DialogShell>
     );
   }
 
