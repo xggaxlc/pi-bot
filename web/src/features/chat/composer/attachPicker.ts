@@ -25,6 +25,8 @@ export type SystemFilePickResult = 'picker' | 'cancelled' | 'fallback' | 'empty'
 export interface SystemFilePickOutcome {
   result: SystemFilePickResult;
   failedCount: number;
+  /** Synchronous exception thrown by `onFiles`; kept separate from `getFile()` read failures. */
+  deliveryError?: unknown;
 }
 
 /**
@@ -100,7 +102,11 @@ export function pickFilesViaSystemOrInput(params: {
         }
       }
       if (files.length === 0) return { result: 'empty', failedCount };
-      onFiles(files);
+      try {
+        onFiles(files);
+      } catch (deliveryError) {
+        return { result: 'picker', failedCount, deliveryError };
+      }
       return { result: 'picker', failedCount };
     },
     (err: unknown) => {

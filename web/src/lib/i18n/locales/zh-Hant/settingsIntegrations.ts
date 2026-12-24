@@ -119,7 +119,7 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'acp.edit.permAsk': '每次詢問（ask）',
   'acp.edit.permAuto': '自動允許（auto_allow）',
   'acp.edit.permRead': '僅允許唯讀操作（read_only）',
-  'acp.edit.permWorkspaceEdits': '僅工作區內編輯（workspace_edits）',
+  'acp.edit.permWorkspaceEdits': '僅工作區編輯（workspace_edits）',
   'acp.edit.permDeny': '全部拒絕（deny_all）',
   'acp.edit.permFollowDesc1': '由全域與 Bot 的安全策略共同決定放行、拒絕或彈出審批確認卡；分身與跨 Bot 任務依「背景工作階段審批策略」處理，',
   'acp.edit.permFollowDesc2': ' 始終受保護。',

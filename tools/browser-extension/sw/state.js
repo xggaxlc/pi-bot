@@ -173,6 +173,19 @@ async function removeUidMapRecord(tabId) {
 // 后写者把先写者的世代号覆盖回去（两份快照的 uid 变成同一代，stale 检测随即失效），
 // 而且后写者的 uids/anchors 整份覆盖先写者，等于前一次快照的 uid 全部丢失。
 // 页面采集本身慢且不共享状态，留在队列外面。
+function maxUidNumericIndex(uidsMap) {
+  let max = 0;
+  if (!uidsMap || typeof uidsMap !== 'object') return max;
+  for (const key of Object.keys(uidsMap)) {
+    const m = /e(\d+)(?:g\d+)?$/.exec(key);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n > max) max = n;
+    }
+  }
+  return max;
+}
+
 async function persistUidMapUnlocked(tabId, pageUrl, elements) {
   const previous = await readUidMapRecord(tabId);
   const counter = await readUidGenerationCounter(tabId);
@@ -185,6 +198,31 @@ async function persistUidMapUnlocked(tabId, pageUrl, elements) {
     // 重锚锚点：uid 失效时按 role + 可访问名 + DOM 路径在当前页面重新找（见 resolveLocator）。
     anchors[el.uid] = L.snapshotAnchorForRow(el);
   }
+  let fallbackUids = null;
+  let fallbackAnchors = null;
+  let nextFallbackIndex = null;
+  // 同代复取时保留已分配的兜底 UID，避免连续兜底 find 或兜底后取快照覆写/劫持既有 UID。
+  if (plan.reused && previous && previous.fallbackUids && typeof previous.fallbackUids === 'object') {
+    fallbackUids = {};
+    fallbackAnchors = {};
+    const prevFbAnchors = previous.fallbackAnchors && typeof previous.fallbackAnchors === 'object' ? previous.fallbackAnchors : {};
+    for (const [uid, loc] of Object.entries(previous.fallbackUids)) {
+      if (!loc || uids[uid]) continue;
+      uids[uid] = loc;
+      fallbackUids[uid] = loc;
+      if (prevFbAnchors[uid]) {
+        anchors[uid] = prevFbAnchors[uid];
+        fallbackAnchors[uid] = prevFbAnchors[uid];
+      }
+    }
+    if (Object.keys(fallbackUids).length > 0) {
+      const prevNext = Number.isInteger(previous.nextFallbackIndex) ? previous.nextFallbackIndex : 0;
+      nextFallbackIndex = Math.max(prevNext, maxUidNumericIndex(uids) + 1);
+    } else {
+      fallbackUids = null;
+      fallbackAnchors = null;
+    }
+  }
   const saved = await setUidMapRecordUnlocked(tabId, {
     uids,
     anchors,
@@ -192,6 +230,7 @@ async function persistUidMapUnlocked(tabId, pageUrl, elements) {
     savedAt: Date.now(),
     generation: plan.generation,
     fingerprints: plan.fingerprints,
+    ...(fallbackUids ? { fallbackUids, fallbackAnchors, nextFallbackIndex } : {}),
   });
   // 计数器只在前进时写：同代复取（reused）不产生多余写；记录先落盘、计数器后写，
   // 中途失败时 base = max(计数器, 旧记录世代) 仍能兜住单调性。
@@ -203,7 +242,8 @@ async function persistUidMap(tabId, pageUrl, elements) {
   return withStorageWrite(uidmapKey(tabId), () => persistUidMapUnlocked(tabId, pageUrl, elements));
 }
 
-// 文本兜底追加 uid 时尽量保留现有快照世代与指纹，避免把先前快照返回的 uid 提前顶成 stale_generation。
+// 文本兜底追加 uid 时尽量保留现有快照世代、指纹与同代已有兜底 uid：
+// 同元素（frameId::locatorPath）复用既有兜底 uid，新元素按单调递增序号分配，不重用、不覆写。
 // 若期间已无同代记录（被导航清空或并发换代），再回退到完整 persistUidMapUnlocked。
 async function appendFallbackUidMap(tabId, pageUrl, baseGeneration, combinedElements, fallbackOffset) {
   return withStorageWrite(uidmapKey(tabId), async () => {
@@ -213,25 +253,58 @@ async function appendFallbackUidMap(tabId, pageUrl, baseGeneration, combinedElem
       previous.generation === baseGeneration &&
       previous.uids &&
       previous.anchors &&
-      previous.fingerprints && typeof previous.fingerprints === 'object'
+      previous.fingerprints &&
+      typeof previous.fingerprints === 'object'
     ) {
-      const rows = L.applyUidGeneration(combinedElements, baseGeneration);
+      const list = Array.isArray(combinedElements) ? combinedElements : [];
+      const offset = typeof fallbackOffset === 'number' && fallbackOffset > 0 ? Math.floor(fallbackOffset) : 0;
+      const regularRows = L.applyUidGeneration(list.slice(0, offset), baseGeneration);
+      const rawFb = list.slice(offset);
       const uids = { ...previous.uids };
       const anchors = { ...previous.anchors };
-      for (const el of rows.slice(fallbackOffset)) {
-        uids[el.uid] = { cssPath: el.locatorPath, frameId: el.frameId };
-        anchors[el.uid] = L.snapshotAnchorForRow(el);
+      const fallbackUids =
+        previous.fallbackUids && typeof previous.fallbackUids === 'object' ? { ...previous.fallbackUids } : {};
+      const fallbackAnchors =
+        previous.fallbackAnchors && typeof previous.fallbackAnchors === 'object' ? { ...previous.fallbackAnchors } : {};
+      const existingByKey = new Map();
+      for (const [uid, loc] of Object.entries(fallbackUids)) {
+        if (loc && typeof loc === 'object') existingByKey.set(`${loc.frameId}::${loc.cssPath}`, uid);
+      }
+      const prevNext = Number.isInteger(previous.nextFallbackIndex) ? previous.nextFallbackIndex : 0;
+      let nextIndex = Math.max(prevNext, maxUidNumericIndex(uids) + 1, offset + 1);
+      const fbRows = [];
+      for (const raw of rawFb) {
+        const key = `${raw.frameId}::${raw.locatorPath}`;
+        const existingUid = existingByKey.get(key);
+        let assignedUid;
+        if (existingUid) {
+          assignedUid = existingUid;
+        } else {
+          const baseUid = raw.frameId === 0 ? `e${nextIndex}` : `f${raw.frameId}e${nextIndex}`;
+          nextIndex += 1;
+          assignedUid = `${baseUid}g${baseGeneration}`;
+          existingByKey.set(key, assignedUid);
+          uids[assignedUid] = { cssPath: raw.locatorPath, frameId: raw.frameId };
+          fallbackUids[assignedUid] = uids[assignedUid];
+        }
+        const row = { ...raw, uid: assignedUid };
+        if (!anchors[assignedUid]) anchors[assignedUid] = L.snapshotAnchorForRow(row);
+        if (!fallbackAnchors[assignedUid]) fallbackAnchors[assignedUid] = anchors[assignedUid];
+        fbRows.push(row);
       }
       const saved = await setUidMapRecordUnlocked(tabId, {
         uids,
         anchors,
+        fallbackUids,
+        fallbackAnchors,
+        nextFallbackIndex: nextIndex,
         url: previous.url || pageUrl || '',
         savedAt: Date.now(),
         generation: previous.generation,
         fingerprints: previous.fingerprints,
       });
       return {
-        rows,
+        rows: regularRows.concat(fbRows),
         plan: { generation: previous.generation, reused: true, fingerprints: previous.fingerprints },
         saved,
       };

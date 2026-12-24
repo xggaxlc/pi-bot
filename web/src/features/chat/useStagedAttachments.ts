@@ -278,7 +278,9 @@ export function useStagedAttachments(params: {
 
       if (isCurrent()) {
         setRetryableFiles(retryable.map((item) => item.file));
-        if (errorMessage) setAttachError(errorMessage);
+        if (errorMessage) {
+          setAttachError((prev) => (prev && prev !== errorMessage ? `${prev} ${errorMessage}` : errorMessage));
+        }
       }
 
       const applied = applyPreparedAttachments(bucketsRef.current, botId, staged.entries, prepared);
@@ -295,7 +297,8 @@ export function useStagedAttachments(params: {
       if (isCurrent()) {
         setPendingFiles(applied.items);
         setRetryableFiles(EMPTY_FILES);
-        setAttachError(sendErrorMessage(error));
+        const message = sendErrorMessage(error);
+        setAttachError((prev) => (prev && prev !== message ? `${prev} ${message}` : message));
       }
     }
   }, [activeBotId, startStageUpload]);

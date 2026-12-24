@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { createBrowserExtPlugin } from '../src/plugins/browser-ext.js';
-import { formatFindResult } from '../src/plugins/browser-ext-format.js';
+import {
+  formatActResult,
+  formatChangeSummary,
+  formatCloseResult,
+  formatFindResult,
+  formatSnapshot,
+} from '../src/plugins/browser-ext-format.js';
 import { runBrowserBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/browser.js';
 import type { PluginServices } from '../src/runtime/services.js';
 
@@ -257,6 +263,8 @@ function createFindClickHarness(dom: Record<string, unknown>) {
     currentTask: null,
     extError: (code: string, message: string) => Object.assign(new Error(message), { extCode: code }),
     resolveTargetTab: async () => ({ id: 1, url: 'https://vue.example.test/steps', active: true }),
+    scopeOf: (p: Record<string, unknown>) => (p && typeof p.scope === 'string' && p.scope ? p.scope : 'default'),
+    listScopeTabs: async (_s: string, t: Record<string, unknown>) => [t],
     throwIfCancelled: () => {},
     sleepCancellable: async () => {},
     moveCursorFx: async () => {},
@@ -282,7 +290,7 @@ function createFindClickHarness(dom: Record<string, unknown>) {
 ;${stateSource}
 ;${runtimeSource}
 ;${commandsSource}
-;globalThis.__api = { cmdFind, cmdClick };`,
+;globalThis.__api = { cmdFind, cmdClick, cmdSnapshot };`,
     sandbox,
     { filename: 'browser-ext-fixes-harness' },
   );
@@ -308,6 +316,7 @@ function createFindClickHarness(dom: Record<string, unknown>) {
     api: sandbox.__api as {
       cmdFind: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
       cmdClick: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+      cmdSnapshot: (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
     },
     stored,
     mouseEvents,
@@ -1297,4 +1306,374 @@ test('P2-3: 文本兜底 find 追加 uid 不推进 generation，先前快照 uid
   const clickFb = await h.api.cmdClick({ uid: fbUid });
   assert.equal(clickFb.uid, fbUid, '兜底 find 返回的新 uid 应可点击');
   assert.equal(h.mouseEvents.length, 4);
+});
+
+test('R2 P1-1: 连续两次兜底 browser_find 与兜底后 browser_snapshot 不覆写/劫持同代 UID', async () => {
+  const body = new FakeNode('body');
+  const submit = new FakeNode('button', { id: 'submit', text: '提交', rect: makeRect(20, 200, 80, 32) });
+  const stepA = new FakeNode('div', {
+    id: 'step-a',
+    style: { cursor: 'pointer' },
+    text: '高级展开',
+    rect: makeRect(240, 40, 120, 40),
+  });
+  const stepB = new FakeNode('div', {
+    id: 'step-b',
+    style: { cursor: 'pointer' },
+    text: '次级操作',
+    rect: makeRect(240, 120, 120, 40),
+  });
+  body.append(submit, stepA, stepB);
+
+  const dom = createDomSandbox({
+    body,
+    elementAt: (_x, y) => (y >= 180 ? submit : y >= 100 ? stepB : stepA),
+  });
+  const h = createFindClickHarness(dom);
+
+  const initial = await h.api.cmdFind({ text: '提交' });
+  const gen = initial.generation;
+  const origUid = (initial.matches as Array<{ uid: string }>)[0]!.uid;
+
+  const fb1 = await h.api.cmdFind({ text: '高级展开' });
+  assert.equal(fb1.fallback, true);
+  assert.equal(fb1.generation, gen);
+  const fbUid1 = (fb1.matches as Array<{ uid: string }>)[0]!.uid;
+  assert.match(fbUid1, /^e\d+g\d+$/);
+  assert.notEqual(fbUid1, origUid);
+
+  const fb2 = await h.api.cmdFind({ text: '次级操作' });
+  assert.equal(fb2.fallback, true);
+  assert.equal(fb2.generation, gen);
+  const fbUid2 = (fb2.matches as Array<{ uid: string }>)[0]!.uid;
+  assert.match(fbUid2, /^e\d+g\d+$/);
+  assert.notEqual(fbUid2, fbUid1, '第二次兜底不得覆写第一次兜底 UID');
+  assert.notEqual(fbUid2, origUid);
+
+  // 重复查同一兜底元素应复用既有兜底 UID
+  const fb1Again = await h.api.cmdFind({ text: '高级展开' });
+  assert.equal((fb1Again.matches as Array<{ uid: string }>)[0]!.uid, fbUid1);
+
+  // 兜底后常规 snapshot：世代不变、列表仅含常规元素，但先前两个兜底 UID 仍指向原元素
+  const snap = await h.api.cmdSnapshot({});
+  assert.equal(snap.generation, gen);
+  const snapUids = Array.from(snap.elements as Array<{ uid: string }>, (e) => e.uid);
+  assert.deepEqual(snapUids, [origUid]);
+
+  await h.api.cmdClick({ uid: fbUid1 });
+  await h.api.cmdClick({ uid: fbUid2 });
+  await h.api.cmdClick({ uid: origUid });
+  assert.equal(h.mouseEvents.length, 6);
+  // 校验点击坐标确实落在各自元素中心：stepA(y=60), stepB(y=140), submit(y=216)
+  assert.equal(h.mouseEvents[0]!.y, 60);
+  assert.equal(h.mouseEvents[2]!.y, 140);
+  assert.equal(h.mouseEvents[4]!.y, 216);
+});
+
+test('R2 P3-12: cmdFind 去重后同步更新 fallbackTotalElements 且 0 命中不落盘兜底 UID', async () => {
+  const body = new FakeNode('body');
+  const submit = new FakeNode('button', { id: 'submit', text: '提交', rect: makeRect(20, 200, 80, 32) });
+  body.append(submit);
+  const dom = createDomSandbox({ body });
+  // 模拟兜底扫描返回 1 个重复常规元素 + 2 个不匹配关键词的无关元素
+  dom.pibextFindTextFallbackPage = () => ({
+    elements: [
+      { tag: 'button', domId: 'submit', text: '提交', segments: [{ tag: 'button', id: 'submit' }], locatorPath: 'button#submit', via: 'text-fallback' },
+      { tag: 'div', domId: 'noise-1', text: '无关文本', segments: [{ tag: 'div', id: 'noise-1' }], locatorPath: 'div#noise-1', via: 'text-fallback' },
+    ],
+    totalElements: 2,
+    truncated: false,
+  });
+  const h = createFindClickHarness(dom);
+  const res = await h.api.cmdFind({ text: '不存在关键词' });
+  assert.equal(res.totalMatched, 0);
+  assert.equal(res.fallback, undefined);
+  const uidRec = h.stored.get('pibot:uidmap:1') as { uids: Record<string, unknown>; fallbackUids?: Record<string, unknown> };
+  assert.deepEqual(Object.keys(uidRec.uids), ['e1g1'], '0 命中时不得写入多余兜底 UID');
+  assert.equal(uidRec.fallbackUids, undefined);
+
+  // 模拟去重 1 条 + 命中 1 条 + 截断总计 5 条 -> fallbackTotalElements 应从 5 扣减为 4
+  const dom2 = createDomSandbox({ body });
+  dom2.pibextFindTextFallbackPage = () => ({
+    elements: [
+      { tag: 'button', domId: 'submit', text: '提交', segments: [{ tag: 'button', id: 'submit' }], locatorPath: 'button#submit', via: 'text-fallback' },
+      { tag: 'div', domId: 'hit-1', text: '目标项', segments: [{ tag: 'div', id: 'hit-1' }], locatorPath: 'div#hit-1', via: 'text-fallback' },
+    ],
+    totalElements: 5,
+    truncated: true,
+  });
+  const h2 = createFindClickHarness(dom2);
+  const res2 = await h2.api.cmdFind({ text: '目标项' });
+  assert.equal(res2.fallback, true);
+  assert.equal(res2.totalMatched, 1);
+  assert.equal(res2.fallbackTotalElements, 4, '去重 1 个重复项后应从 totalElements 扣减 1');
+});
+
+test('R2 P1-2 + P2-9: 无分组降级页拖入分组解绑、listScopeTabs 不列旧存活组、takeover_active 降级带警告', async () => {
+  const stored = new Map<string, unknown>();
+  const tabs = new Map<number, { id: number; windowId: number; groupId: number; active: boolean; url: string; title: string }>([
+    [10, { id: 10, windowId: 2, groupId: -1, active: true, url: 'https://incog.test/', title: 'Incog' }],
+    [30, { id: 30, windowId: 1, groupId: 7, active: false, url: 'https://group7.test/', title: 'Group7' }],
+  ]);
+  const aliveGroups = new Map<number, { id: number; windowId: number }>([[7, { id: 7, windowId: 1 }]]);
+  stored.set('pibot:scopeGroups', { 'conv-A': 7 });
+
+  const chrome = {
+    storage: {
+      session: {
+        get: async (key: string | string[]) => {
+          const out: Record<string, unknown> = {};
+          for (const k of Array.isArray(key) ? key : [key]) {
+            if (stored.has(k)) out[k] = structuredClone(stored.get(k));
+          }
+          return out;
+        },
+        set: async (obj: Record<string, unknown>) => {
+          for (const [k, v] of Object.entries(obj)) stored.set(k, structuredClone(v));
+        },
+        remove: async (key: string | string[]) => {
+          for (const k of Array.isArray(key) ? key : [key]) stored.delete(k);
+        },
+      },
+    },
+    tabs: {
+      get: async (id: number) => {
+        const t = tabs.get(id);
+        if (!t) throw new Error(`No tab with id: ${id}`);
+        return { ...t };
+      },
+      query: async (q: Record<string, unknown>) => {
+        if (q.active === true) return [{ ...tabs.get(10)! }];
+        if (typeof q.groupId === 'number') return [...tabs.values()].filter((t) => t.groupId === q.groupId);
+        return [...tabs.values()];
+      },
+      group: async () => {
+        throw new Error('Grouping is not supported by tabs in this window.');
+      },
+      remove: async (id: number) => {
+        tabs.delete(id);
+      },
+    },
+    tabGroups: {
+      get: async (id: number) => {
+        const g = aliveGroups.get(id);
+        if (!g) throw new Error('No group');
+        return { ...g };
+      },
+      update: async () => {},
+    },
+  };
+  const sandbox: Record<string, unknown> = { console: { warn: () => {} }, chrome, currentTask: null };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(
+    `${logicSources}\n;${stateSource}\n;${groupsSource}\n;${runtimeSource}\n;${commandsSource}\n;globalThis.__api = { resolveTargetTab, getValidWorkTab, listScopeTabs, cmdClose, readWorkTabsMap };`,
+    sandbox,
+  );
+  const api = sandbox.__api as {
+    resolveTargetTab: (p: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    getValidWorkTab: (s: string) => Promise<Record<string, unknown> | null>;
+    listScopeTabs: (s: string, f?: Record<string, unknown>) => Promise<Array<{ id: number }>>;
+    cmdClose: (p: Record<string, unknown>) => Promise<Record<string, unknown>>;
+    readWorkTabsMap: () => Promise<Record<string, { tabId: number; groupId: number | null; takeoverUngrouped?: boolean }>>;
+  };
+
+  // takeover_active 降级绑定：带警告字段
+  const taken = await api.resolveTargetTab({ scope: 'conv-A', botLabel: 'A' });
+  assert.equal(taken.id, 10);
+  assert.equal(taken.ungroupedTakeover, true);
+  assert.match(String(taken.takeoverWarning || ''), /当前窗口不支持分组，已无分组接管活动页，关闭前请确认/);
+
+  // listScopeTabs 不得拿旧存活组 7 去列出 tab 30
+  const scopedTabs = await api.listScopeTabs('conv-A', { id: 10, groupId: -1 });
+  assert.deepEqual(Array.from(scopedTabs, (t) => t.id), [10]);
+
+  // cmdClose 降级接管页回执带警告
+  const closed = await api.cmdClose({ scope: 'conv-A' });
+  assert.equal(closed.closed, true);
+  assert.equal(closed.ungroupedTakeover, true);
+  assert.match(String(closed.warning || ''), /关闭前请确认/);
+  assert.match(textOf(formatCloseResult(closed)), /关闭前请确认/);
+
+  // 重新建立无分组降级绑定，模拟用户把 tab 10 拖入分组 9 → getValidWorkTab 解绑并返回 null
+  tabs.set(10, { id: 10, windowId: 2, groupId: 9, active: true, url: 'https://incog.test/', title: 'Incog' });
+  stored.set('pibot:workTabs', { 'conv-A': { tabId: 10, groupId: null } });
+  const afterDrag = await api.getValidWorkTab('conv-A');
+  assert.equal(afterDrag, null, '无分组降级页被拖入分组后必须解绑');
+  assert.equal((await api.readWorkTabsMap())['conv-A'], undefined);
+});
+
+test('R2 P2-3 + P2-4 + P3-11: 0x0 视口拒点且不抢焦点；fixed iframe 不误判遮挡且回显 hit/iframe；ERROR_CLASS_LABELS 注册新错误码', async () => {
+  const body = new FakeNode('body');
+  const iframe = new FakeNode('iframe', {
+    id: 'pay',
+    style: { position: 'fixed' },
+    rect: makeRect(0, 0, 1000, 800),
+  });
+  const under = new FakeNode('div', { id: 'bg', text: '底层', rect: makeRect(0, 0, 1000, 800) });
+  body.append(under, iframe);
+
+  // 0x0 视口拒点且不激活后台标签页
+  let tabActivated = 0;
+  const zeroDom = createDomSandbox({ body, viewport: { width: 0, height: 0 }, elementAt: () => iframe });
+  const zeroH = createFindClickHarness(zeroDom);
+  const zeroChrome = (zeroH as unknown as { api: unknown });
+  assert.ok(zeroChrome);
+  {
+    const sandbox: Record<string, unknown> = {
+      console,
+      chrome: {
+        storage: { session: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+        tabs: { update: async () => { tabActivated += 1; return {}; } },
+      },
+      currentTask: null,
+      extError: (code: string, message: string) => Object.assign(new Error(message), { extCode: code }),
+      resolveTargetTab: async () => ({ id: 1, url: 'https://a.test/', active: false }),
+      throwIfCancelled: () => {},
+      sleepCancellable: async () => {},
+      moveCursorFx: async () => {},
+      highlightFx: async () => {},
+      armFileChooserGuardForTab: async () => [],
+      disarmFileChooserGuardForTab: async () => ({ intercepted: false }),
+      pibextProbePointPage: zeroDom.pibextProbePointPage,
+      pibextSummaryPage: () => ({ url: 'https://a.test/', snippet: '', textLength: 0 }),
+      pibextCursorCleanupPage: () => null,
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(`${logicSources}\n;${stateSource}\n;${runtimeSource}\n;${commandsSource}\n;globalThis.__api = { cmdClick };`, sandbox);
+    sandbox.runInPage = async (_t: number, fn: (a: unknown) => unknown, arg: unknown) => fn(arg);
+    await assert.rejects(
+      () => (sandbox.__api as { cmdClick: (p: Record<string, unknown>) => Promise<unknown> }).cmdClick({ x: 0, y: 0 }),
+      (err: Error & { extCode?: string }) => err.extCode === 'out_of_viewport',
+    );
+    assert.equal(tabActivated, 0, '越界检查失败前不得激活后台标签页');
+  }
+
+  // fixed 全屏 iframe 不误判为遮挡物，且回执标注命中 iframe
+  const dom = createDomSandbox({
+    body,
+    viewport: { width: 1000, height: 800 },
+    elementAt: () => iframe,
+    elementsAt: () => [iframe, under, body],
+  });
+  const h = createFindClickHarness(dom);
+  const clicked = await h.api.cmdClick({ x: 100, y: 100 });
+  assert.equal(clicked.hit, '<iframe#pay>');
+  assert.equal(clicked.hitIframe, true);
+  const clickTxt = textOf(formatChangeSummary('已点击坐标 (100, 100)', clicked));
+  assert.match(clickTxt, /iframe#pay/);
+  assert.match(clickTxt, /未探测内部遮挡或文件选择口/);
+
+  // ERROR_CLASS_LABELS 注册 bad_coords / out_of_viewport
+  const badCoordsTxt = textOf(
+    formatActResult({ planned: 1, completed: 0, failed: { index: 1, action: 'click', errorClass: 'bad_coords' }, steps: [{ index: 1, action: 'click', ok: false, errorClass: 'bad_coords' }] }),
+  );
+  assert.match(badCoordsTxt, /坐标参数无效/);
+  const oovTxt = textOf(
+    formatActResult({ planned: 1, completed: 0, failed: { index: 1, action: 'click', errorClass: 'out_of_viewport' }, steps: [{ index: 1, action: 'click', ok: false, errorClass: 'out_of_viewport' }] }),
+  );
+  assert.match(oovTxt, /坐标超出视口/);
+
+  // formatSnapshot / formatFindResult 回显 warning
+  assert.match(textOf(formatSnapshot({ url: 'https://a.test/', elements: [], warning: '无分组接管警告' })), /警告：无分组接管警告/);
+  assert.match(textOf(formatFindResult({ url: 'https://a.test/', matches: [], totalMatched: 0, warning: '无分组接管警告' })), /警告：无分组接管警告/);
+});
+
+test('R2 P2-5 + P3-13: 数字开头 ID 转义、隐藏文本不误命中、walk 时间盒生效、setValue 二次校验', () => {
+  const body = new FakeNode('body');
+  const digitNode = new FakeNode('div', {
+    id: '123item',
+    style: { cursor: 'pointer' },
+    text: '数字ID按钮',
+    rect: makeRect(10, 10, 100, 32),
+  });
+  // 模拟 display:none 子元素：真实浏览器 innerText 为空串而 textContent 含隐藏文本
+  const hiddenOnly = new FakeNode('div', {
+    id: 'hidden-parent',
+    style: { cursor: 'pointer' },
+    rect: makeRect(10, 60, 100, 32),
+  });
+  Object.defineProperty(hiddenOnly, 'innerText', { get: () => '' });
+  Object.defineProperty(hiddenOnly, 'textContent', { get: () => '秘密隐藏文字' });
+  body.append(digitNode, hiddenOnly);
+
+  const dom = createDomSandbox({ body });
+  const findFn = dom.pibextFindTextFallbackPage as (opts: { text: string }) => {
+    elements: Array<{ locatorPath: string }>;
+    truncated: boolean;
+  };
+  const digitRes = findFn({ text: '数字ID按钮' });
+  assert.equal(digitRes.elements.length, 1);
+  assert.equal(digitRes.elements[0]!.locatorPath, 'div#\\31 23item');
+
+  const hiddenRes = findFn({ text: '秘密隐藏文字' });
+  assert.equal(hiddenRes.elements.length, 0, 'innerText 为空串时不得回退 textContent 误命中隐藏文本');
+
+  // walk 阶段时间盒预算生效
+  const bigBody = new FakeNode('body');
+  for (let i = 0; i < 80; i += 1) {
+    bigBody.append(new FakeNode('div', { id: `n-${i}`, style: { cursor: 'pointer' }, text: `项-${i}`, rect: makeRect(0, i * 10, 80, 10) }));
+  }
+  const bigDom = createDomSandbox({ body: bigBody });
+  let clock = 1000;
+  const origDate = Date;
+  bigDom.Date = { now: () => { const v = clock; clock += 1000; return v; } };
+  const bigRes = (bigDom.pibextFindTextFallbackPage as (opts: { text: string }) => { truncated: boolean })({ text: '项-79' });
+  assert.equal(bigRes.truncated, true, 'walk 超出 SOFT_MS 预算必须返回 truncated=true');
+  assert.ok(origDate);
+
+  // pibextSetValuePage TOCTOU 二次校验：password / disabled / readOnly
+  const pwd = new FakeNode('input', { id: 'pwd', attrs: { type: 'password' } }) as FakeNode & { value: string };
+  pwd.value = 'secret';
+  const dis = new FakeNode('input', { id: 'dis', attrs: { type: 'text' } }) as FakeNode & { value: string };
+  dis.value = 'a';
+  dis.disabled = true;
+  const ro = new FakeNode('input', { id: 'ro', attrs: { type: 'text' } }) as FakeNode & { value: string };
+  ro.value = 'b';
+  ro.readOnly = true;
+  const formBody = new FakeNode('body');
+  formBody.append(pwd, dis, ro);
+  const formDom = createDomSandbox({ body: formBody });
+  const setVal = formDom.pibextSetValuePage as (arg: { cssPath: string; value: string }) => Record<string, unknown>;
+  assert.equal(setVal({ cssPath: 'input#pwd', value: 'hack' }).reason, 'sensitive');
+  assert.equal(pwd.value, 'secret');
+  assert.equal(setVal({ cssPath: 'input#dis', value: 'hack' }).reason, 'disabled');
+  assert.equal(dis.value, 'a');
+  assert.equal(setVal({ cssPath: 'input#ro', value: 'hack' }).reason, 'readonly');
+  assert.equal(ro.value, 'b');
+});
+
+test('R2 P3-12: cmdNavigate 无分组时统一返回 groupId: null 而非 -1', async () => {
+  const sandbox: Record<string, unknown> = {
+    console,
+    chrome: {
+      storage: { session: { get: async () => ({}), set: async () => {}, remove: async () => {} } },
+      tabs: {
+        create: async () => ({ id: 42, groupId: -1, url: 'about:blank' }),
+        update: async () => ({ id: 42, groupId: -1, url: 'https://example.test/' }),
+        get: async () => ({ id: 42, groupId: -1, url: 'https://example.test/' }),
+      },
+    },
+    currentTask: null,
+    scopeOf: () => 'conv-1',
+    extError: (code: string, message: string) => Object.assign(new Error(message), { extCode: code }),
+    getValidWorkTab: async () => null,
+    ensureTabInWorkGroup: async () => -1,
+    setWorkTabRecord: async () => {},
+    invalidateUidMapForNavigation: async () => true,
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(`${logicSources}\n;${stateSource}\n;${runtimeSource}\n;${commandsSource}\n;globalThis.__api = { cmdNavigate };`, sandbox);
+  sandbox.watchTabCommit = () => ({ off: () => {}, committed: () => true });
+  sandbox.waitForNavReady = async () => ({ ready: true, waitedMs: 10, blankPage: false, emptyPage: false });
+  sandbox.navReadyFields = () => ({ waitedMs: 10, blankPage: false, emptyPage: false });
+
+  const created = await (sandbox.__api as { cmdNavigate: (p: Record<string, unknown>) => Promise<Record<string, unknown>> }).cmdNavigate({ url: 'https://example.test/' });
+  assert.equal(created.groupId, null);
+
+  sandbox.getValidWorkTab = async () => ({ id: 42, groupId: -1, url: 'https://example.test/' });
+  const reused = await (sandbox.__api as { cmdNavigate: (p: Record<string, unknown>) => Promise<Record<string, unknown>> }).cmdNavigate({ url: 'https://example.test/2' });
+  assert.equal(reused.groupId, null);
 });

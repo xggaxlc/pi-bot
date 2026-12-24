@@ -119,7 +119,7 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'acp.edit.permAsk': '每次询问（ask）',
   'acp.edit.permAuto': '自动允许（auto_allow）',
   'acp.edit.permRead': '仅允许只读操作（read_only）',
-  'acp.edit.permWorkspaceEdits': '仅工作区内编辑（workspace_edits）',
+  'acp.edit.permWorkspaceEdits': '仅工作区编辑（workspace_edits）',
   'acp.edit.permDeny': '全部拒绝（deny_all）',
   'acp.edit.permFollowDesc1': '由全局与 Bot 自己的安全策略共同决定是否直接放行、拒绝或弹出审批确认卡；分身与跨 Bot 任务按「后台会话审批策略」处理，',
   'acp.edit.permFollowDesc2': ' 始终受到保护。',

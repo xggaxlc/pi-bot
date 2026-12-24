@@ -25,7 +25,7 @@ const {
     } | null;
     fallbackClick: () => void;
     onFiles: (files: File[]) => void;
-  }) => Promise<{ result: 'picker' | 'cancelled' | 'fallback' | 'empty'; failedCount: number }>;
+  }) => Promise<{ result: 'picker' | 'cancelled' | 'fallback' | 'empty'; failedCount: number; deliveryError?: unknown }>;
 }>('features/chat/composer/attachPicker');
 const { ComposerAttachMenu } = await importWeb<{
   ComposerAttachMenu: any;
@@ -696,8 +696,9 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
           resolvePicker([{ getFile: async () => sampleFile }]);
           await Promise.resolve();
         });
-        assert.equal(pickErrors.length, 1, '.catch must report delivery failure via onPickError');
-        assert.ok(pickErrors[0].includes('无法读取'), `Expected unreadable message, got: ${pickErrors[0]}`);
+        assert.equal(pickErrors.length, 1, 'delivery failure must report via onPickError');
+        assert.ok(pickErrors[0].includes('未能添加'), `Expected delivery failure message, got: ${pickErrors[0]}`);
+        assert.ok(!pickErrors[0].includes('无法读取'), `Must not misreport onFiles throw as unreadable: ${pickErrors[0]}`);
 
         // After settling, pickingRef must reset so a subsequent pick succeeds.
         shouldThrowOnFiles = false;
@@ -811,6 +812,243 @@ test('ComposerAttachMenu interactions: desktop clicks file input directly; mobil
         await act(async () => tree.unmount());
       }
     }
+  } finally {
+    __resetSystemPickerStateForTests();
+    restoreDom();
+  }
+});
+
+test('R2 P2-6 + P2-7: deliveryError separation, partial+prepare error merge, and draftKey switch drops late callbacks', async () => {
+  const restoreDom = installMinimalDom();
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const win = globals.window as Record<string, unknown>;
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+  const { useStagedAttachments } = await importWeb<{
+    useStagedAttachments: (params: {
+      activeBotId: string | undefined;
+      composerHandleRef: { current: null };
+    }) => {
+      attachError: string;
+      setAttachError: (next: string | ((prev: string) => string)) => void;
+      addFiles: (list: File[], directories?: string[]) => Promise<void>;
+    };
+  }>('features/chat/useStagedAttachments');
+
+  const mountLocal = async (opts: {
+    forceMobileMenu: boolean;
+    draftKey?: string;
+    onFiles?: (files: File[]) => void;
+    onPickError?: (message: string) => void;
+  }) => {
+    let tree: any;
+    await act(async () => {
+      tree = create(
+        h(
+          TooltipProvider,
+          null,
+          h(ComposerAttachMenu, {
+            onFiles: opts.onFiles ?? (() => {}),
+            onPickError: opts.onPickError,
+            draftKey: opts.draftKey,
+            forceMobileMenu: opts.forceMobileMenu,
+          }),
+        ),
+        {
+          createNodeMock: () => ({
+            style: {},
+            click() {},
+            focus() {},
+            blur() {},
+            contains: () => false,
+            addEventListener() {},
+            removeEventListener() {},
+            getAttribute: () => null,
+            setAttribute() {},
+            removeAttribute() {},
+            getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+          }),
+        },
+      );
+    });
+    return { tree };
+  };
+
+  try {
+    // 1. pickFilesViaSystemOrInput separates onFiles throw from getFile() read failures
+    {
+      const ok = new File(['ok'], 'ok.txt', { type: 'text/plain' });
+      const boom = new Error('onFiles boom');
+      const res = await pickFilesViaSystemOrInput({
+        host: {
+          isSecureContext: true,
+          showOpenFilePicker: async () => [
+            { getFile: async () => ok },
+            { getFile: async () => { throw new Error('unreadable'); } },
+          ],
+        },
+        fallbackClick: () => {},
+        onFiles: () => { throw boom; },
+      });
+      assert.equal(res.result, 'picker');
+      assert.equal(res.failedCount, 1);
+      assert.equal(res.deliveryError, boom);
+    }
+
+    // 2. ComposerAttachMenu reports both partial read error and delivery error when both happen
+    {
+      const ok = new File(['ok'], 'ok.txt', { type: 'text/plain' });
+      const pickErrors: string[] = [];
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () =>
+        Promise.resolve([
+          { getFile: async () => ok },
+          { getFile: async () => { throw new Error('unreadable'); } },
+        ]);
+      const { tree } = await mountLocal({
+        forceMobileMenu: true,
+        draftKey: 'bot-a',
+        onFiles: () => { throw new Error('deliver fail'); },
+        onPickError: (msg) => pickErrors.push(msg),
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.equal(pickErrors.length, 1);
+        assert.ok(pickErrors[0].includes('1 个文件无法读取'), pickErrors[0]);
+        assert.ok(pickErrors[0].includes('未能添加'), pickErrors[0]);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // 3. Switching draftKey while picker is open discards stale callbacks and unlocks pickingRef
+    {
+      const pendingResolvers: Array<(handles: Array<{ getFile: () => Promise<File> }>) => void> = [];
+      const deliveredA: File[] = [];
+      const deliveredB: File[] = [];
+      const errorsA: string[] = [];
+      const errorsB: string[] = [];
+      const fileA = new File(['a'], 'a.txt', { type: 'text/plain' });
+      const fileB = new File(['b'], 'b.txt', { type: 'text/plain' });
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () =>
+        new Promise((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+
+      const makeElement = (draftKey: string, onFiles: (f: File[]) => void, onPickError: (m: string) => void) =>
+        h(
+          TooltipProvider,
+          null,
+          h(ComposerAttachMenu, { forceMobileMenu: true, draftKey, onFiles, onPickError }),
+        );
+
+      let tree: any;
+      await act(async () => {
+        tree = create(makeElement('bot-a', (f) => deliveredA.push(...f), (m) => errorsA.push(m)));
+      });
+      try {
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.equal(pendingResolvers.length, 1);
+
+        // Switch to bot-b while bot-a picker is still open
+        await act(async () => {
+          tree.update(makeElement('bot-b', (f) => deliveredB.push(...f), (m) => errorsB.push(m)));
+        });
+        // Bot B can open picker immediately without being blocked by Bot A's pending pickingRef
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+        await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+        assert.equal(pendingResolvers.length, 2);
+
+        // Bot A's late callback resolves with 1 ok + 1 unreadable -> completely discarded
+        await act(async () => {
+          pendingResolvers[0]([
+            { getFile: async () => fileA },
+            { getFile: async () => { throw new Error('late boom'); } },
+          ]);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        assert.deepEqual(deliveredA, []);
+        assert.deepEqual(deliveredB, []);
+        assert.deepEqual(errorsA, []);
+        assert.deepEqual(errorsB, []);
+
+        // Bot B's callback still delivers cleanly
+        await act(async () => {
+          pendingResolvers[1]([{ getFile: async () => fileB }]);
+          await Promise.resolve();
+          await Promise.resolve();
+        });
+        assert.deepEqual(deliveredB, [fileB]);
+        assert.deepEqual(errorsB, []);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // 4. Unmounting while picker is open discards late callbacks
+    {
+      let resolveLate!: (handles: Array<{ getFile: () => Promise<File> }>) => void;
+      const delivered: File[] = [];
+      const errors: string[] = [];
+      win.isSecureContext = true;
+      win.showOpenFilePicker = () => new Promise((resolve) => { resolveLate = resolve; });
+      const { tree } = await mountLocal({
+        forceMobileMenu: true,
+        draftKey: 'bot-u',
+        onFiles: (f) => delivered.push(...f),
+        onPickError: (m) => errors.push(m),
+      });
+      await act(async () => tree.root.findByProps({ 'data-composer-attach-trigger': '' }).props.onClick());
+      await act(async () => tree.root.findByProps({ 'data-composer-attach-item': 'file' }).props.onClick());
+      await act(async () => tree.unmount());
+      await act(async () => {
+        resolveLate([
+          { getFile: async () => new File(['u'], 'u.txt', { type: 'text/plain' }) },
+          { getFile: async () => { throw new Error('late err'); } },
+        ]);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      assert.deepEqual(delivered, []);
+      assert.deepEqual(errors, []);
+    }
+
+    // 5. useStagedAttachments preserves partial read error when prepareAttachments also reports an error
+    {
+      let latest: ReturnType<typeof useStagedAttachments> | null = null;
+      const ref = { current: null };
+      function Harness() {
+        latest = useStagedAttachments({ activeBotId: 'bot-merge', composerHandleRef: ref });
+        return null;
+      }
+      let tree: any;
+      await act(async () => {
+        tree = create(h(Harness));
+      });
+      try {
+        let addPromise!: Promise<void>;
+        await act(async () => {
+          // Pass directory name so prepareAttachments returns an errorMessage asynchronously
+          addPromise = latest!.addFiles([], ['some-folder']);
+          // Simulate ComposerAttachMenu microtask reporting partial getFile() failure before prepareAttachments resolves
+          latest!.setAttachError('有 1 个文件无法读取，已跳过。');
+          await addPromise;
+        });
+        assert.ok(latest!.attachError.includes('有 1 个文件无法读取，已跳过。'), `Partial error lost: ${latest!.attachError}`);
+        assert.ok(latest!.attachError.includes('some-folder') || latest!.attachError.length > '有 1 个文件无法读取，已跳过。'.length, `Prepare error missing: ${latest!.attachError}`);
+      } finally {
+        await act(async () => tree.unmount());
+      }
+    }
+
+    // 6. English i18n singular/plural attachReadPartial check
+    const enChat = readWebSource('lib/i18n/locales/en/chat.ts');
+    assert.ok(enChat.includes("'chat.composer.attachReadPartialOne': \"1 file could not be read and was skipped.\""));
+    assert.ok(enChat.includes("'chat.composer.attachReadPartial': \"{count} files could not be read and were skipped.\""));
+    assert.ok(!enChat.includes('file(s)'));
   } finally {
     __resetSystemPickerStateForTests();
     restoreDom();
