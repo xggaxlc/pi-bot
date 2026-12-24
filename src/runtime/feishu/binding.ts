@@ -25,9 +25,23 @@ const PREVIEW_CHARS = 20;
 
 export type FeishuIgnoreReason = 'not_group' | 'not_user' | 'not_mentioned' | 'other_chat' | 'not_allowed' | 'suspended';
 export type FeishuVerdict = { kind: 'accept' } | { kind: 'bind' } | { kind: 'candidate' } | { kind: 'ignore'; reason: FeishuIgnoreReason };
-/** Same codes as the web contract (`FeishuCandidate.refusal`), also stored in `last_error` and `refusal`. */
+/** Same codes as the web contract (`FeishuCandidate.refusal`), also stored in the candidate's `refusal` column. */
 export type FeishuRefusal = 'external_group' | 'chat_unreadable';
 const isRefusal = (raw: string): raw is FeishuRefusal => raw === 'external_group' || raw === 'chat_unreadable';
+
+/**
+ * `last_error` is shown to the user as is: plain Chinese, no codes, no English, no ids. The candidate list keeps the
+ * refusal codes (the web contract maps them itself).
+ */
+export const FEISHU_REFUSAL_TEXT: Record<FeishuRefusal, string> = {
+  external_group: '这是外部群（有公司以外的成员），不能绑定。请换一个只有本公司成员的群，再 @ 机器人一次。',
+  chat_unreadable: '读不到这个群的信息，暂时不能绑定。请确认机器人还在群里，过一会儿再 @ 它一次。',
+};
+export type FeishuGroupLost = 'bot_removed' | 'chat_disbanded';
+export const FEISHU_GROUP_LOST_TEXT: Record<FeishuGroupLost, string> = {
+  bot_removed: '机器人已被移出绑定的群，群里的消息收不到了。可以在这里换一个群。',
+  chat_disbanded: '绑定的群已解散。可以在这里换一个群。',
+};
 
 /** Pure decision on ids delivered by Feishu. Step 1: once bound, only the owner gets through. */
 export function judgeFeishuMessage(b: FeishuBindingRecord, msg: FeishuInboundMessage): FeishuVerdict {
@@ -76,7 +90,7 @@ export async function bindAsOwner(
 ): Promise<FeishuBindResult> {
   const chat = await feishuChatRefusal(chatInfo);
   if (chat.refusal) {
-    setFeishuWaitingError(db, botId, chat.refusal, now());
+    setFeishuWaitingError(db, botId, FEISHU_REFUSAL_TEXT[chat.refusal], now());
     return { kind: 'refused', refusal: chat.refusal };
   }
   return activateFeishuBinding(db, botId, { openId: msg.senderOpenId, name }, { id: msg.chatId, name: chat.name }, now());

@@ -80,7 +80,7 @@ for (const kind of kinds) {
     await h.call('waiting', { botId: b, expected: 'ou_owner' });
     assert.equal(await event(h, b, 'y0', 'oc_1', 'ou_m', '抢先 MSG-y0'), 'recorded');
     assert.equal(await event(h, b, 'y1', 'oc_ext', 'ou_owner', 'MSG-y1'), 'external_group');
-    assert.match((await h.call('binding', { botId: b })).last_error, /^external_group$/);
+    assert.match((await h.call('binding', { botId: b })).last_error, /^这是外部群/);
     assert.equal(await event(h, b, 'y2', 'oc_1', 'ou_owner', '帮我看看 MSG-y2'), 'bound');
     assert.equal(await event(h, b, 'y3', 'oc_2', 'ou_owner', 'MSG-y3'), 'other_chat');
     assert.equal(await event(h, b, 'y4', 'oc_1', 'ou_m', 'MSG-y4'), 'not_allowed');

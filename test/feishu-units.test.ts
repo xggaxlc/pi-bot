@@ -8,7 +8,7 @@ import {
 } from '../src/db/feishu.js';
 import { feishuDisplayName, feishuGroupPrompt, neutralizeFeishuBody, renderFeishuMessage } from '../src/domain/feishu-prompt.js';
 import {
-  CANDIDATE_MAX, CANDIDATE_TTL_MS, bindAsOwner, candidateViews, confirmCandidate, judgeFeishuMessage, recordCandidate,
+  CANDIDATE_MAX, CANDIDATE_TTL_MS, FEISHU_GROUP_LOST_TEXT, FEISHU_REFUSAL_TEXT, bindAsOwner, candidateViews, confirmCandidate, judgeFeishuMessage, recordCandidate,
 } from '../src/runtime/feishu/binding.js';
 import { fromNormalized, type NormalizedLike } from '../src/runtime/feishu/inbound.js';
 import { FEISHU_WORDS, feishuUuid, renderFeishuReply, splitFeishuMarkdown } from '../src/runtime/feishu/reply.js';
@@ -80,7 +80,8 @@ test('external or unreadable groups refuse binding, say why, and the binding kee
     };
     assert.equal(await mention(w, msg({ senderOpenId: 'ou_owner' }), '甲', chatInfo), want);
     assert.equal(w.binding().status, 'waiting_group');
-    assert.equal(w.binding().lastError, want);
+    assert.equal(w.binding().lastError, FEISHU_REFUSAL_TEXT[want as keyof typeof FEISHU_REFUSAL_TEXT]);
+    assert.doesNotMatch(w.binding().lastError, /[A-Za-z_]|\d/, 'plain Chinese for the user');
     assert.equal(await mention(w, msg({ senderOpenId: 'ou_owner', chatId: 'oc_ok' })), 'bound', 'a normal group still binds afterwards');
   }
 });
@@ -127,8 +128,16 @@ test('rebinding starts on the web: same owner is expected again, a new owner has
   const w2 = fresh();
   await mention(w2, msg({ senderOpenId: 'ou_owner' }), '甲');
   assert.equal(suspendFeishuBinding(w2.db, BOT, 'oc_other', 'bot_removed', 0), false, 'another group never changes the binding');
-  assert.equal(suspendFeishuBinding(w2.db, BOT, 'oc_a', 'bot_removed', 0), true);
+  assert.equal(suspendFeishuBinding(w2.db, BOT, 'oc_a', FEISHU_GROUP_LOST_TEXT.bot_removed, 0), true);
   assert.equal(await mention(w2, msg({ senderOpenId: 'ou_owner' })), 'suspended');
+  for (const text of [...Object.values(FEISHU_GROUP_LOST_TEXT), ...Object.values(FEISHU_REFUSAL_TEXT)]) {
+    assert.doesNotMatch(text, /[A-Za-z_]|\d/, 'plain Chinese for the user');
+  }
+  // A suspended binding is rebound to a new group without a new app.
+  assert.equal(startFeishuRebind(w2.db, BOT, false, 0), true);
+  assert.deepEqual([w2.binding().status, w2.binding().expectedOwnerOpenId, w2.binding().lastError], ['waiting_group', 'ou_owner', '']);
+  assert.equal(await mention(w2, msg({ senderOpenId: 'ou_owner', chatId: 'oc_next' }), '甲'), 'bound');
+  assert.deepEqual([w2.binding().status, w2.binding().chatId, w2.binding().appId, w2.binding().epoch], ['active', 'oc_next', 'cli_1', 2]);
 });
 
 test('admission: only ids count', () => {

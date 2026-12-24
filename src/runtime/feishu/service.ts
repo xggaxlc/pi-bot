@@ -25,6 +25,7 @@ import {
   resetFeishuSendingOnBoot,
   setFeishuWithdrawn,
   startFeishuRebind,
+  suspendFeishuBinding,
   updateFeishuMessage,
   updateFeishuOwnerName,
   type FeishuMessageRecord,
@@ -38,10 +39,12 @@ import {
   bindAsOwner,
   candidateViews,
   confirmCandidate,
+  FEISHU_GROUP_LOST_TEXT,
   judgeFeishuMessage,
   recordCandidate,
   type FeishuBindResult,
   type FeishuCandidateView,
+  type FeishuGroupLost,
   type FeishuIgnoreReason,
 } from './binding.js';
 import { readAcpTurn, readNativeOutcome, type FeishuSettled } from './outcome.js';
@@ -246,7 +249,21 @@ export class FeishuService {
     return deleteFeishuCandidate(this.deps.db, botId, messageId);
   }
 
-  /** Web: change group, or change owner. Nothing accepted under the old binding runs or is sent afterwards. */
+  /**
+   * The bot was removed from the bound group, or the group was disbanded (1c calls this from the two chat events).
+   * Another group never suspends anything. Replies still waiting are dropped when their turn comes; the web can
+   * rebind to a new group from here without a new app.
+   */
+  onGroupLost(botId: string, chatId: string, reason: FeishuGroupLost): boolean {
+    const suspended = suspendFeishuBinding(this.deps.db, botId, chatId, FEISHU_GROUP_LOST_TEXT[reason], this.now());
+    if (suspended) this.kick(botId);
+    return suspended;
+  }
+
+  /**
+   * Web: change group, or change owner; allowed from `active` and from `suspended`. Nothing accepted under the old
+   * binding runs or is sent afterwards.
+   */
   async rebind(botId: string, changeOwner: boolean): Promise<boolean> {
     if (!startFeishuRebind(this.deps.db, botId, changeOwner, this.now())) return false;
     await this.dropUnfinished(botId);
