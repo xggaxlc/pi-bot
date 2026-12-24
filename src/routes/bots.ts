@@ -8,6 +8,7 @@ import { validateAcpModel } from '../domain/acp-model.js';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { normalizeBotSecurityPatch } from '../domain/security.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
+import { TrashReadError } from '../domain/trash.js';
 import type { BotConfig } from '../domain/types.js';
 import type { Platform } from '../runtime/platform.js';
 import { botDir } from '../config.js';
@@ -241,6 +242,9 @@ export function registerBots(app: Hono, platform: Platform): void {
       }
       if (error instanceof BotIdInvalidError) {
         return c.json({ error: error.message }, 400);
+      }
+      if (error instanceof TrashReadError) {
+        return c.json({ error: error.message }, 503);
       }
       if (body.template) return templateFailure(c, error);
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
@@ -602,6 +606,9 @@ export function registerBots(app: Hono, platform: Platform): void {
         }),
       );
     } catch (error) {
+      if (error instanceof TrashReadError) {
+        return c.json({ error: error.message }, 503);
+      }
       return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
     }
   });

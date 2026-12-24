@@ -116,8 +116,10 @@ export interface BotConversationQuery {
   /**
    * 只收 `created_at < before` 的行（回收站过期清理用）。
    *
-   * 为什么过期清理要这个上界：清理是按 **Bot id** 做的，而这个 id 可能已经被**重新建出来的**同 id Bot
-   * 用着。`created_at` 早于删除时间（= 回收站目录名里的 stamp）的行只可能属于被删的那一个。
+   * 注意：单靠 `created_at < deletedAt` **不能**保证归属隔离——升级前允许同 ID 在回收站时重建，
+   * 新实例会复用创建时间早于旧删除时间的 DM 会话（并往里继续写消息），也可能共用旧的 webhook 等行。
+   * 调用方（`RetentionService.applyTrashRetention`）必须在同 ID 不存在存活 Bot 且没有更新的回收站条目时
+   * 才允许执行清理；这里保留上界只用于普通单条目 / 末条目过期时的常规边界。
    */
   createdBefore?: number;
 }

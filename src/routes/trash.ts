@@ -4,6 +4,7 @@ import type { Hono } from 'hono';
 import { obj, opt, unknown } from '@earendil-works/pi-schema';
 import {
   TrashEntryNotFoundError,
+  TrashPurgingError,
   TrashRestoreConflictError,
   TRASH_RETENTION_DAYS,
   listTrash,
@@ -123,6 +124,7 @@ export function registerTrash(app: Hono, platform: Platform): void {
       return c.json({ ok: true, botId: entry.botId });
     } catch (error) {
       if (error instanceof TrashEntryNotFoundError) return c.json({ error: error.message }, 404);
+      if (error instanceof TrashPurgingError) return c.json({ error: error.message }, 409);
       if (error instanceof TrashRestoreConflictError) return c.json({ error: error.message }, 409);
       log.error(`恢复 Bot 目录失败 (${dirname})`, error);
       return c.json({ error: '恢复失败，回收站里的目录没有改动' }, 500);

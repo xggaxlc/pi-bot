@@ -22,7 +22,8 @@ import { migrateLegacyApprovalMode } from '../migrate-approval-mode.js';
 import { invalidateBotOverridesCache } from '../settings.js';
 import { DEFAULT_SECURITY } from '../security.js';
 import { deleteBotSecrets } from '../secrets.js';
-import { moveBotToTrash } from '../trash.js';
+import { createLogger } from '../../log.js';
+import { moveBotToTrash, readTrashedBotIds } from '../trash.js';
 import { normalizeBotConfig, prepareSaveBotConfig, serializeBotConfig } from '../bot-schema.js';
 import type {
   BotConfig,
@@ -95,12 +96,17 @@ export class DomainStore {
   }
 
   private allocateBotId(explicitId: string | undefined, baseSlug: string): string {
-    const taken = new Set(this.readBotIds());
+    const live = new Set(this.readBotIds());
     if (explicitId !== undefined) {
-      assertBotIdAvailable(explicitId, taken);
+      assertBotIdAvailable(explicitId, live, this.readTrashedBotIds());
       return explicitId;
     }
+    const taken = new Set([...live, ...this.readTrashedBotIds()]);
     return uniqueId(baseSlug, taken);
+  }
+
+  readTrashedBotIds(): ReadonlySet<string> {
+    return readTrashedBotIds();
   }
 
   // ------------------------------------------------------------------ bots
@@ -439,8 +445,7 @@ export class DomainStore {
     options: { name: string; copyMemory?: boolean; copySkills?: boolean; inheritSecurity?: boolean },
   ): BotConfig {
     const source = this.requireBot(sourceId);
-    const taken = new Set(this.readBotIds());
-    const id = uniqueId(slug(options.name), taken);
+    const id = this.allocateBotId(undefined, slug(options.name));
     const stripPrivilege = options.inheritSecurity === false;
     const baseSource: BotConfig = stripPrivilege
       ? {
@@ -701,6 +706,17 @@ export class DomainStore {
       fs.writeFileSync(PATHS.plugins, `${JSON.stringify(DEFAULT_PLUGINS, null, 2)}\n`, 'utf-8');
     }
     if (this.readBotIds().length > 0) return;
+    let trashed: ReadonlySet<string>;
+    try {
+      trashed = this.readTrashedBotIds();
+    } catch (error) {
+      log.warn('启动初始化：无法读取回收站目录，跳过默认 Bot 创建以免误占已删除的 ID', error);
+      return;
+    }
+    if (trashed.has('pi-bot')) {
+      log.info('启动初始化：默认 Bot「pi-bot」仍在回收站中，跳过自动重建');
+      return;
+    }
 
     // First run: a single default bot ("Pi Bot", id "pi-bot") with normal platform capabilities.
     // Workspaces and further bots are opt-in.
@@ -711,6 +727,8 @@ export class DomainStore {
     }
   }
 }
+
+const log = createLogger('domain-store');
 
 /** `bots/` sub-directories, in `readdirSync` order. Missing or unreadable directory = no bots. */
 function readBotIdEntries(): string[] {
