@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import { botDir } from '../../config.js';
-import { readTrashedBotIds } from '../trash.js';
 import type { BotConfig } from '../types.js';
 
 export class BotIdInvalidError extends Error {
@@ -82,15 +81,14 @@ export function isValidBotId(id: string): boolean {
   return BOT_ID_RE.test(id);
 }
 
-export function assertBotIdAvailable(id: string, taken: Set<string>, trashed?: ReadonlySet<string>): void {
+export function assertBotIdAvailable(id: string, taken: Set<string>, trashed: ReadonlySet<string>): void {
   if (!isValidBotId(id)) {
     throw new BotIdInvalidError(id);
   }
   if (taken.has(id) || fs.existsSync(botDir(id))) {
     throw new BotIdExistsError(id);
   }
-  const trashIds = trashed ?? readTrashedBotIds();
-  if (trashIds.has(id)) {
+  if (trashed.has(id)) {
     throw new BotIdInTrashError(id);
   }
 }

@@ -27,14 +27,12 @@ export const TRASH_PURGING_SUFFIX = '.purging';
 /** The separator between id and stamp in a trash directory name. */
 const TRASH_SEP = '--';
 
-const EMPTY_BOT_IDS: ReadonlySet<string> = new Set();
-
 /** In-process guard so two overlapping sweeps never purge the same trash entry concurrently. */
 const activePurges = new Set<string>();
 
 /** `<id>--<stamp>`, plus the optional `-<n>` suffix `moveBotToTrash` adds when the name is taken. */
 const TRASH_NAME_RE = new RegExp(
-  `^(.+?)${TRASH_SEP}(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z)(?:-\\d+)?$`,
+  `^(.+?)${TRASH_SEP}(\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z)(?:-(\\d+))?$`,
 );
 
 export interface TrashEntry {
@@ -148,11 +146,6 @@ export class TrashPurgingError extends Error {
   }
 }
 
-export interface TrashBotIdSnapshot {
-  stamp: string | undefined;
-  ids: ReadonlySet<string>;
-}
-
 export type TrashPurgeClaim =
   | { status: 'claimed'; release: () => void }
   | { status: 'missing' }
@@ -189,13 +182,10 @@ function parseTrashedBotId(name: string): string | undefined {
 }
 
 /**
- * Read bot IDs reserved in `trash/` (including entries marked `.purging`), reusing `cached` when the
- * directory stamp matches. Missing `trash/` (ENOENT) is empty; any other error throws `TrashReadError`.
+ * Read raw entry names in `trash/` strictly: ENOENT returns `undefined`, while any other
+ * stat/readdir failure throws `TrashReadError` so callers fail closed.
  */
-export function readTrashedBotIdsWithStamp(
-  options: TrashOptions = {},
-  cached?: TrashBotIdSnapshot,
-): TrashBotIdSnapshot {
+function readTrashNamesStrict(options: TrashOptions = {}): string[] | undefined {
   const root = trashRoot(options);
   let stat: fs.BigIntStats | undefined;
   try {
@@ -203,31 +193,62 @@ export function readTrashedBotIdsWithStamp(
   } catch (error) {
     throw new TrashReadError(undefined, { cause: error });
   }
-  if (!stat) return { stamp: undefined, ids: EMPTY_BOT_IDS };
+  if (!stat) return undefined;
   if (!stat.isDirectory()) {
     throw new TrashReadError(undefined, { cause: new Error('trash root is not a directory') });
   }
-  const stamp = `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
-  if (cached && cached.stamp === stamp) return cached;
-  let names: string[];
   try {
-    names = fs.readdirSync(root);
+    return fs.readdirSync(root);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { stamp: undefined, ids: EMPTY_BOT_IDS };
-    }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new TrashReadError(undefined, { cause: error });
   }
+}
+
+function trashEntrySuffix(dirname: string): number {
+  const match = TRASH_NAME_RE.exec(dirname);
+  return match?.[3] ? Number(match[3]) : 0;
+}
+
+function compareTrashRecency(a: TrashEntry, b: TrashEntry): number {
+  return (
+    a.deletedAt - b.deletedAt ||
+    trashEntrySuffix(a.dirname) - trashEntrySuffix(b.dirname) ||
+    a.dirname.localeCompare(b.dirname)
+  );
+}
+
+/**
+ * Read bot IDs reserved in `trash/` (including entries marked `.purging`).
+ * Missing `trash/` (ENOENT) is empty; any other error throws `TrashReadError`.
+ */
+export function readTrashedBotIds(options: TrashOptions = {}): Set<string> {
+  const names = readTrashNamesStrict(options);
+  if (!names) return new Set();
   const ids = new Set<string>();
   for (const name of names) {
     const botId = parseTrashedBotId(name);
     if (botId) ids.add(botId);
   }
-  return { stamp, ids };
+  return ids;
 }
 
-export function readTrashedBotIds(options: TrashOptions = {}): Set<string> {
-  return new Set(readTrashedBotIdsWithStamp(options).ids);
+/**
+ * Strictly check whether `trash/` contains another entry for the same `botId` deleted later than `entry`
+ * (same-millisecond collisions break ties by numeric `-<n>` suffix, then dirname).
+ * Non-ENOENT read errors throw `TrashReadError` so callers fail closed instead of deleting data.
+ */
+export function hasNewerTrashEntry(entry: TrashEntry, options: TrashOptions = {}): boolean {
+  const names = readTrashNamesStrict(options);
+  if (!names) return false;
+  for (const name of names) {
+    if (name === 'uploads' || name === 'extensions' || name === entry.dirname) continue;
+    if (isPurgingMarkerName(name)) continue;
+    const other = parseTrashName(name);
+    if (!other || other.botId !== entry.botId) continue;
+    if (compareTrashRecency(other, entry) > 0) return true;
+  }
+  return false;
 }
 
 /**

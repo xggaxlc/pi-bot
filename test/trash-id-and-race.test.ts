@@ -311,7 +311,6 @@ test('问题1：启动时 pi-bot 在回收站中不会崩溃也不会重建覆�
     const prevMode = fs.statSync(rootTrash).mode & 0o777;
     try {
       fs.chmodSync(rootTrash, 0o000);
-      platform.store.invalidateTrashListing();
 
       const resExplicit = await app.request('http://localhost/api/bots', {
         method: 'POST',
@@ -359,7 +358,6 @@ test('问题1：启动时 pi-bot 在回收站中不会崩溃也不会重建覆�
       assert.equal(bodyImp.error.includes(ROOT), false);
     } finally {
       fs.chmodSync(rootTrash, prevMode);
-      platform.store.invalidateTrashListing();
     }
   }
 });
