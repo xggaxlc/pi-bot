@@ -338,6 +338,7 @@ export class DomainStore {
     thinkingLevel?: ThinkingLevel;
     acpAgentId?: string;
     acpModel?: string;
+    acpModelPin?: BotConfig['acpModelPin'];
     acpThinkingLevel?: string;
     group?: string | null;
     plugins?: PluginOverride;
@@ -356,6 +357,7 @@ export class DomainStore {
       thinkingLevel: input.thinkingLevel,
       acpAgentId: input.acpAgentId,
       acpModel: input.acpModel,
+      acpModelPin: input.acpModelPin,
       acpThinkingLevel: input.acpThinkingLevel,
       group: input.group ?? null,
       plugins: input.plugins,
@@ -389,6 +391,7 @@ export class DomainStore {
       thinkingLevel?: ThinkingLevel;
       acpAgentId?: string;
       acpModel?: string;
+      acpModelPin?: BotConfig['acpModelPin'];
       acpThinkingLevel?: string;
       plugins?: PluginOverride;
       defaultEnv?: string;
@@ -412,6 +415,7 @@ export class DomainStore {
       thinkingLevel: options.thinkingLevel ?? template.thinkingLevel,
       acpAgentId: options.acpAgentId,
       acpModel: options.acpModel,
+      acpModelPin: options.acpModelPin,
       acpThinkingLevel: options.acpThinkingLevel,
       group: options.group ?? null,
       plugins: options.plugins ?? template.plugins,

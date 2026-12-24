@@ -10,9 +10,11 @@ export interface AcpModelPin {
   name: string;
 }
 
-type ModelChoice = { id: string; name: string };
+type ModelChoice = { id: string; name?: string };
 
 const normalizeName = (name: string): string => name.trim().replace(/\s+/g, ' ').toLowerCase();
+
+export const sameAcpModelName = (a: string, b: string): boolean => normalizeName(a) === normalizeName(b);
 
 /** 绑定仍属于当前 `acpAgentId` + `acpModel` 时返回选中时的名字，否则视为没有。 */
 export function pinnedAcpModelName(bot: {
@@ -30,7 +32,7 @@ export function buildAcpModelPin(
   modelId: string | undefined,
   models: readonly ModelChoice[] | undefined,
 ): AcpModelPin | undefined {
-  const name = modelId ? models?.find((model) => model.id === modelId)?.name.trim() : undefined;
+  const name = modelId ? models?.find((model) => model.id === modelId)?.name?.trim() : undefined;
   return agentId && modelId && name ? { agentId, id: modelId, name } : undefined;
 }
 
@@ -45,9 +47,8 @@ export function matchAcpModel(
 ): { id: string; exact: boolean } | undefined {
   const byId = models.find((model) => model.id === id);
   if (!name) return byId && { id, exact: true };
-  const wanted = normalizeName(name);
-  if (byId && normalizeName(byId.name) === wanted) return { id, exact: true };
-  const byName = models.find((model) => normalizeName(model.name) === wanted);
+  if (byId?.name && sameAcpModelName(byId.name, name)) return { id, exact: true };
+  const byName = models.find((model) => model.name && sameAcpModelName(model.name, name));
   if (byName) return { id: byName.id, exact: true };
   return byId && { id, exact: false };
 }

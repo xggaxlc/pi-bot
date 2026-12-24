@@ -15,6 +15,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { buildAcpModelPin, matchAcpModel, pinnedAcpModelName } = await import('../src/contracts/acp-model-identity.js');
 const { normalizeBotConfig, serializeBotConfig } = await import('../src/domain/bot-schema.js');
 const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
+const { selectSessionModel } = await import('../src/runtime/acp/manager/model-selection.js');
+const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
 
 after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -89,8 +91,14 @@ test('真实协议往返：上游列表在会话之间切换时始终用所选�
       model: 'opus',
       fallback: { requested: 'Opus 5.6', actual: 'Opus 5.5' },
     });
-    // 调用方没给名字（acp_run、智能体默认模型）：用缓存里记过的名字找回。
-    assert.deepEqual(await run(LIST_A, 'claude-opus-5-6'), { model: 'opus', fallback: undefined });
+    // 调用方没给名字（acp_run、智能体默认模型）：只按 id，不借用别的会话里的名字。
+    assert.deepEqual(await run(LIST_B, 'opus'), { model: 'opus', fallback: undefined });
+    setList(LIST_A);
+    const warm = { agentId: 'cc', prompt: 'hi', cwd: workspace, customPath, model: 'opus' };
+    const first = await manager.runPrompt(warm);
+    await run(LIST_B, 'opus');
+    const again = await manager.runPrompt({ ...warm, sessionId: first.sessionId });
+    assert.match(again.text, / model=opus\b/, '热会话不能因为别的会话刷新了名字而换模型');
     const gone = await run(LIST_NONE, 'never-seen');
     assert.equal(gone.model, 'gemini-4-neon');
     assert.deepEqual(gone.fallback, { requested: 'never-seen', actual: 'gemini-4-neon' });
@@ -99,10 +107,46 @@ test('真实协议往返：上游列表在会话之间切换时始终用所选�
   }
 });
 
+test('分身会话：思考等级是否支持，看按名字找回的那个模型', () => {
+  const resolved = resolveTurnAcpModelAndThinking({
+    sessionKind: 'subagent',
+    agentId: 'cc',
+    bot: { acpModel: 'opus', acpModelPin: { agentId: 'cc', id: 'opus', name: 'Opus 5.6' }, acpThinkingLevel: 'high' },
+    acpStatus: {
+      models: [
+        { id: 'opus', name: 'Opus 5.5', thinkingLevels: [] },
+        { id: 'claude-opus-5-6', name: 'Opus 5.6', thinkingLevels: [{ id: 'high' }] },
+      ],
+    },
+  });
+  assert.equal(resolved.noThinkingSupported, false);
+  assert.equal(resolved.acpThinkingLevel, 'high');
+});
+
+test('回落判断以切换后的列表为准：id 被规范成别名不误报，别名改指别的模型不漏报', () => {
+  const pick = (models: typeof LIST_A, id: string, name?: string) => {
+    const entry = { agentId: 'cc', models, initialModel: 'default' };
+    return { entry, selection: selectSessionModel(entry as never, id, name) };
+  };
+  const alias = pick(LIST_B, 'claude-opus-5-6', 'Opus 5.6');
+  alias.entry.models = LIST_A;
+  assert.equal(alias.selection.fallbackFrom('opus'), undefined);
+  const aliasNoName = pick(LIST_B, 'claude-opus-5-6');
+  aliasNoName.entry.models = LIST_A;
+  assert.equal(aliasNoName.selection.fallbackFrom('opus'), undefined);
+  const drifted = pick(LIST_A, 'opus', 'Opus 5.6');
+  drifted.entry.models = LIST_B;
+  assert.deepEqual(drifted.selection.fallbackFrom('opus'), { requested: 'Opus 5.6', actual: 'Opus 5.5' });
+  const hidden = pick(LIST_B, 'claude-opus-5-6', 'Opus 5.6');
+  hidden.entry.models = LIST_NONE;
+  assert.equal(hidden.selection.fallbackFrom('claude-opus-5-6'), undefined, '新列表不再列出当前模型时沿用切换前的名字');
+});
+
 test('主对话：旧 Bot 首轮自动补名字；回落提示写进对话、同一情况不重复、恢复后可再次提示', async () => {
   let bot: Record<string, any> = { id: 'b', name: 'B', acpAgentId: 'cc', acpModel: 'claude-opus-5-6' };
   let saves = 0;
   let fallback: unknown;
+  let failNote = false;
   const seen: Array<string | undefined> = [];
   const entries: Array<{ kind: string; data: Record<string, unknown> }> = [];
   const runner = new AcpDirectChatRunner({
@@ -124,7 +168,11 @@ test('主对话：旧 Bot 首轮自动补名字；回落提示写进对话、同
   });
   const turn = async () => {
     const outcome = await runner.runWorkerTurn({
-      conversation: { submit: async (op: any) => { if (op.entry) entries.push(op.entry); return {}; } },
+      conversation: { submit: async (op: any) => {
+        if (failNote && op.entry?.kind === 'app.note') throw new Error('disk full');
+        if (op.entry) entries.push(op.entry);
+        return {};
+      } },
       conversationId: 'c-model', bot, modelPrompt: 'x', displayText: 'x', fromBotId: 'z', sessionKind: 'task', timeoutMs: 10_000,
     } as never);
     assert.equal(outcome.status, 'completed');
@@ -142,8 +190,12 @@ test('主对话：旧 Bot 首轮自动补名字；回落提示写进对话、同
     fallback = undefined;
     await turn();
     fallback = { requested: 'Opus 5.6', actual: 'Opus 5.5' };
+    failNote = true;
     await turn();
-    assert.equal(notes().length, 2);
+    assert.equal(notes().length, 1, '提示写入失败不影响本轮');
+    failNote = false;
+    await turn();
+    assert.equal(notes().length, 2, '写入失败后下一轮补上');
     assert.equal(saves, 1, '只补一次，不每轮写盘');
     assert.ok(seen.every((name) => name === 'Opus 5.6'));
   } finally {

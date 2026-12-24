@@ -189,8 +189,10 @@ export function registerBots(app: Hono, platform: Platform): void {
       return c.json({ error: `ACP 智能体 "${acpAgentId}" 不存在` }, 400);
     }
     const acpModel = typeof body.acpModel === 'string' && body.acpModel.trim() ? body.acpModel.trim() : undefined;
-    const acpModelError = validateAcpModel(acpAgentId, acpModel, listAcpAgentsStatus());
+    const acpStatuses = listAcpAgentsStatus();
+    const acpModelError = validateAcpModel(acpAgentId, acpModel, acpStatuses);
     if (acpModelError) return c.json({ error: acpModelError }, 400);
+    const acpModelPin = buildAcpModelPin(acpAgentId, acpModel, acpStatuses.find((item) => item.id === acpAgentId)?.models);
     const acpThinkingLevel =
       typeof body.acpThinkingLevel === 'string' && body.acpThinkingLevel.trim()
         ? body.acpThinkingLevel.trim()
@@ -214,6 +216,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             thinkingLevel: body.thinkingLevel ?? undefined,
             acpAgentId,
             acpModel,
+            acpModelPin,
             acpThinkingLevel,
             group: body.group ?? null,
           })
@@ -227,6 +230,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             thinkingLevel: body.thinkingLevel ?? undefined,
             acpAgentId,
             acpModel,
+            acpModelPin,
             acpThinkingLevel,
             group: body.group ?? null,
           });
@@ -301,11 +305,14 @@ export function registerBots(app: Hono, platform: Platform): void {
     const nextAcpAgentId = 'acpAgentId' in patch ? patch.acpAgentId : existing.acpAgentId;
     const nextAcpModel = 'acpModel' in patch ? patch.acpModel : existing.acpModel;
     const acpStatuses = listAcpAgentsStatus();
-    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel, acpStatuses);
+    // 已选的模型可能暂时不在列表里：没换模型就不校验，否则改标题、思考等级也会失败。
+    const acpChoiceChanged = nextAcpAgentId !== existing.acpAgentId || nextAcpModel !== existing.acpModel;
+    const acpModelError = acpChoiceChanged ? validateAcpModel(nextAcpAgentId, nextAcpModel, acpStatuses) : undefined;
     if (acpModelError) return c.json({ error: acpModelError }, 400);
     if ('acpModel' in patch) {
       const models = acpStatuses.find((item) => item.id === nextAcpAgentId)?.models;
-      patch.acpModelPin = buildAcpModelPin(nextAcpAgentId, nextAcpModel, models);
+      patch.acpModelPin =
+        buildAcpModelPin(nextAcpAgentId, nextAcpModel, models) ?? (acpChoiceChanged ? undefined : existing.acpModelPin);
     }
     let targetPinned = existing.pinned;
     let targetPinnedOrder = existing.pinnedOrder;

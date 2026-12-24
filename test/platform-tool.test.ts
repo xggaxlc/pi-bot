@@ -634,6 +634,7 @@ test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显�
   const created = platform.store.getBot(createdId)!;
   assert.equal(created.acpAgentId, 'helper-agent');
   assert.equal(created.acpModel, 'helper-fast');
+  assert.equal(created.acpModelPin?.id, 'helper-fast', '创建时就记下名字');
   assert.equal(created.acpThinkingLevel, 'high');
   assert.equal(created.model, undefined, 'ACP Bot 不该带平台模型');
 
@@ -683,6 +684,12 @@ test('platform tool: ACP 直连字段（创建 / 校验 / 更新 / 解绑 / 显�
   });
   assert.equal(badPatchModel.isError, true);
   assert.equal(platform.store.getBot(createdId)!.acpModel, 'helper-deep', '失败不得半写入');
+
+  // 4c. 已选模型暂时不在列表里：改别的字段不受影响
+  platform.store.saveBot({ ...platform.store.getBot(createdId)!, acpModel: 'vanished' });
+  const keepVanished = await (tool.execute as any)({ action: 'bots.update', id: createdId, title: '换个标题' });
+  assert.ok(!keepVanished.isError, keepVanished.output[0]?.text);
+  await (tool.execute as any)({ action: 'bots.update', id: createdId, acpModel: 'helper-deep' });
 
   // 6. bots.get 输出包含 ACP 绑定三项
   const getRes = await (tool.execute as any)({ action: 'bots.get', id: createdId });

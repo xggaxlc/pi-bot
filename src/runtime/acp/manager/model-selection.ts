@@ -1,4 +1,4 @@
-import { matchAcpModel } from '../../../contracts/acp-model-identity.js';
+import { matchAcpModel, sameAcpModelName } from '../../../contracts/acp-model-identity.js';
 import type { WarmSessionEntry } from '../process-pool.js';
 import { log } from './shared.js';
 import type { AcpModelFallback } from './types.js';
@@ -17,12 +17,12 @@ export interface SessionModelSelection {
 export function selectSessionModel(
   entry: SessionModels,
   requestedModel: string | undefined,
-  nameOf: (id: string) => string | undefined,
+  requestedName: string | undefined,
 ): SessionModelSelection {
   if (!requestedModel || entry.models.length === 0) {
     return { targetModel: requestedModel || entry.initialModel, fallbackFrom: () => undefined };
   }
-  const requestedName = nameOf(requestedModel);
+  const before = entry.models;
   const match = matchAcpModel(entry.models, requestedModel, requestedName);
   const targetModel = match?.id ?? entry.initialModel;
   if (!match?.exact) {
@@ -35,11 +35,12 @@ export function selectSessionModel(
   return {
     targetModel,
     fallbackFrom: (appliedModel) => {
-      const nameById = (id: string | undefined) => entry.models.find((option) => option.id === id)?.name ?? id;
-      const actual = nameById(appliedModel);
-      // 智能体可能把完整 id 规范成同名别名后回报，按名字比才不会误报。
-      if (match?.exact && actual === nameById(match.id)) return undefined;
-      return { requested: requestedName ?? requestedModel, actual: actual ?? '会话默认模型' };
+      const nameIn = (models: SessionModels['models'], id: string | undefined) => models.find((option) => option.id === id)?.name;
+      // 切换模型后智能体可能换一份列表，也可能把完整 id 规范成同名别名：以切换后的列表为准，按名字比。
+      const actual = nameIn(entry.models, appliedModel) ?? nameIn(before, appliedModel) ?? appliedModel;
+      const wanted = requestedName ?? nameIn(before, match?.id) ?? requestedModel;
+      if (actual && sameAcpModelName(actual, wanted)) return undefined;
+      return { requested: wanted, actual: actual ?? '会话默认模型' };
     },
   };
 }

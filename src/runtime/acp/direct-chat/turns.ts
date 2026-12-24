@@ -575,8 +575,8 @@ export async function executeOneTurn(
       : undefined;
 
     const acpStatus = this.manager.listStatuses?.(this.deps.customAcpPath).find((a) => a.id === agentId);
-    const turnAcp = resolveTurnAcpModelAndThinking({ sessionKind: session.sessionKind, agentId, bot, threadDoc, acpStatus });
-    backfillAcpModelPin(this.deps.store, bot.id, agentId, acpStatus?.models);
+    const acpModelPin = backfillAcpModelPin(this.deps.store, bot.id, agentId, acpStatus?.models);
+    const turnAcp = resolveTurnAcpModelAndThinking({ sessionKind: session.sessionKind, agentId, bot: { ...bot, acpModelPin }, threadDoc, acpStatus });
     const buildSystemPrompt = () =>
       buildAcpPlatformSystemPrompt({
         bot, store: this.deps.store, memory: this.deps.memory, sessionKind: session.sessionKind,

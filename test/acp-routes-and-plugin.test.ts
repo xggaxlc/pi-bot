@@ -397,6 +397,19 @@ test('ACP Bot 边界：acpModel 校验、模板不携带 security、克隆清掉
   const badPatch = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, { acpModel: 'nope-again' });
   assert.equal(badPatch.status, 400);
 
+  assert.deepEqual(
+    okModel.data.acpModelPin,
+    { agentId: 'model-agent', id: validModel, name: probe.data.status.models[0].name },
+    '创建时就记下名字',
+  );
+  // 已选模型暂时不在列表里：改别的字段不受影响
+  const vanished = { agentId: 'model-agent', id: 'vanished', name: 'Vanished' };
+  platform.store.saveBot({ ...platform.store.getBot(okModel.data.id)!, acpModel: 'vanished', acpModelPin: vanished });
+  const thinkingOnly = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, { acpThinkingLevel: 'high' });
+  assert.equal(thinkingOnly.status, 200);
+  const sameModel = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, { acpModel: 'vanished' });
+  assert.deepEqual(sameModel.data.acpModelPin, vanished);
+
   // 选模型时由服务端记下显示名；客户端传来的绑定不作数；清空模型时一并清掉
   const pinned = await apiJson('PATCH', `/api/bots/${okModel.data.id}`, {
     acpModel: validModel,

@@ -393,9 +393,8 @@ export async function executePromptTurn(
     }
 
     const requestedModel = input.model?.trim() || config.defaultModel?.trim();
-    const selection = selectSessionModel(entry, requestedModel, (id) =>
-      (input.model?.trim() ? input.modelName : undefined) ??
-      this.statusCache.get(entry.agentId)?.models.find((option) => option.id === id)?.name);
+    // 名字只认调用方给的：缓存里的名字来自别的会话，拿来匹配会把热会话切到另一个模型。
+    const selection = selectSessionModel(entry, requestedModel, input.model?.trim() ? input.modelName : undefined);
     const targetModel = selection.targetModel;
     if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel && !input.signal?.aborted) {
       try {

@@ -186,9 +186,12 @@ export async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContex
   // 老调用方/模板会照常带上它；静默置空能让「切到 ACP 直连」一次调用完成。
   const resolvedModel = acpAgentId ? undefined : model;
 
+  let acpModelPin: BotConfig['acpModelPin'];
   if (acpModel) {
-    const acpModelError = validateAcpModel(acpAgentId, acpModel, listAcpAgentsStatus());
+    const statuses = listAcpAgentsStatus();
+    const acpModelError = validateAcpModel(acpAgentId, acpModel, statuses);
     if (acpModelError) return toolError(`创建 Bot 失败：${acpModelError}`);
+    acpModelPin = buildAcpModelPin(acpAgentId, acpModel, statuses.find((item) => item.id === acpAgentId)?.models);
   }
 
   const template = args.template?.trim() || undefined;
@@ -208,6 +211,7 @@ export async function handleBotsCreate(args: PlatformToolArgs, ctx: ActionContex
       thinkingLevel,
       acpAgentId,
       acpModel,
+      acpModelPin,
       acpThinkingLevel,
       plugins,
       defaultEnv,
@@ -335,15 +339,18 @@ export async function handleBotsUpdate(args: PlatformToolArgs, ctx: ActionContex
   // 解绑会先推 acpModel / acpThinkingLevel；同一次调用又显式传了它们时不要重复记审计字段。
   const updatedFieldKeys = [...new Set(patchKeys)];
 
-  // `acpModel` 必须指向该智能体探测到的模型之一。改模型但没改绑定时，用**当前已有**的 acpAgentId 校验；
+  // 新选的 `acpModel` 必须指向该智能体探测到的模型之一；没换模型就不校验（已选的可能暂时不在列表里）。
+  // 改模型但没改绑定时，用**当前已有**的 acpAgentId 校验；
   // 解绑（acpAgentId=''）已经级联清空，不需要再校验。
   if (next.acpModel) {
     const statuses = listAcpAgentsStatus();
-    const acpModelError = validateAcpModel(next.acpAgentId, next.acpModel, statuses);
+    const choiceChanged = next.acpAgentId !== existing.acpAgentId || next.acpModel !== existing.acpModel;
+    const acpModelError = choiceChanged ? validateAcpModel(next.acpAgentId, next.acpModel, statuses) : undefined;
     if (acpModelError) return toolError(`更新 Bot 失败：${acpModelError}`);
     if (f.presentKeys.has('acpModel')) {
       const models = statuses.find((item) => item.id === next.acpAgentId)?.models;
-      next.acpModelPin = buildAcpModelPin(next.acpAgentId, next.acpModel, models);
+      next.acpModelPin =
+        buildAcpModelPin(next.acpAgentId, next.acpModel, models) ?? (choiceChanged ? undefined : existing.acpModelPin);
     }
   }
 

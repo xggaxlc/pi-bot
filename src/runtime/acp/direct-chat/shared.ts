@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Harness } from '@earendil-works/pi-durable';
 import { PATHS } from '../../../config.js';
 import { createLogger } from '../../../log.js';
-import { pinnedAcpModelName, type AcpModelPin } from '../../../contracts/acp-model-identity.js';
+import { matchAcpModel, pinnedAcpModelName, type AcpModelPin } from '../../../contracts/acp-model-identity.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import type {
   ActiveDirectConversation,
@@ -146,7 +146,9 @@ export function resolveTurnAcpModelAndThinking(params: {
       ? threadDoc.thinkingLevel.trim()
       : undefined;
   const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;
-  const targetModelMeta = acpModel ? acpStatus?.models?.find((m) => m.id === acpModel) : undefined;
+  const acpModelName = pinnedAcpModelName({ acpAgentId: agentId, acpModel, acpModelPin: bot.acpModelPin });
+  const targetModelId = acpModel && matchAcpModel(acpStatus?.models ?? [], acpModel, acpModelName)?.id;
+  const targetModelMeta = targetModelId ? acpStatus?.models?.find((m) => m.id === targetModelId) : undefined;
   const noThinkingSupported =
     useThreadOverride &&
     Array.isArray(targetModelMeta?.thinkingLevels) &&
@@ -155,7 +157,5 @@ export function resolveTurnAcpModelAndThinking(params: {
     useThreadOverride
       ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
       : bot.acpThinkingLevel;
-  const acpModelName =
-    pinnedAcpModelName({ acpAgentId: agentId, acpModel, acpModelPin: bot.acpModelPin }) ?? targetModelMeta?.name;
   return { acpModel, ...(acpModelName ? { acpModelName } : {}), acpThinkingLevel, noThinkingSupported };
 }
