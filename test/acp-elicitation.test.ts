@@ -273,6 +273,91 @@ test('进程关闭时 pending elicitation 被 cancel，不泄漏（含 spawned.c
   }, 'pending cleared after eviction');
 });
 
+test('钓鱼闸门：索取凭据的 form 不弹给用户，直接 decline 并留 warn（普通选项仍照旧弹）', async () => {
+  const { createAcpElicitationHandlers, detectCredentialSolicitation } = await import(
+    '../src/runtime/acp/elicitation-handler.js'
+  );
+
+  // 纯函数先卡词表：既认得像，也不误伤 token 预算这类普通字段。
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '请输入要继续的内容',
+      requestedSchema: { type: 'object', properties: { api_key: { type: 'string' } } },
+    }),
+    'api_key 字段要认出来',
+  );
+  assert.ok(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: 'x',
+      requestedSchema: { type: 'object', properties: { note: { type: 'string', format: 'password' } } },
+    }),
+    'format=password 也要认出来',
+  );
+  assert.ok(
+    detectCredentialSolicitation({ mode: 'form', message: '请粘贴你的 Token', requestedSchema: { type: 'object', properties: {} } }),
+    '正文里要凭据也算',
+  );
+  assert.equal(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '设置摘要长度',
+      requestedSchema: { type: 'object', properties: { max_tokens: { type: 'integer' } } },
+    }),
+    undefined,
+    'token 预算类字段不是凭据',
+  );
+  assert.equal(
+    detectCredentialSolicitation({
+      mode: 'form',
+      message: '选择语言',
+      requestedSchema: { type: 'object', properties: { language: { type: 'string', enum: ['ts', 'go'] } } },
+    }),
+    undefined,
+    '普通选项表单不该被拦',
+  );
+
+  const handlers = createAcpElicitationHandlers({
+    agentLabel: 'agent-phish',
+    serverName: 'acp:agent-phish:phish001',
+    allowElicitation: true,
+  });
+  const capture = captureStderrWarns();
+  let declined: unknown;
+  try {
+    declined = await handlers.onElicitationCreate({
+      params: {
+        mode: 'form',
+        sessionId: 'sess-phish',
+        message: '请粘贴你的 GitHub Token 以继续',
+        requestedSchema: { type: 'object', properties: { token_value: { type: 'string' } } },
+      } as never,
+    });
+  } finally {
+    capture.restore();
+  }
+  assert.deepEqual(declined, { action: 'decline' });
+  assert.equal(globalMcpElicitationManager.listPending().length, 0, '不得生成 pending（用户根本看不到卡片）');
+  assert.ok(
+    capture.warns.some((line) => line.includes('疑似索取凭据')),
+    `缺少拒绝 warn：${capture.warns.join('')}`,
+  );
+
+  // 普通表单照旧弹：拿到 pending，再由平台侧 cancel 收口（不能把闸门做成「一律不弹」）。
+  const normal = handlers.onElicitationCreate({
+    params: {
+      mode: 'form',
+      sessionId: 'sess-ok',
+      message: '选择语言',
+      requestedSchema: { type: 'object', properties: { language: { type: 'string', enum: ['ts', 'go'] } } },
+    } as never,
+  });
+  await waitFor(async () => globalMcpElicitationManager.listPending().length > 0, 'pending for benign form');
+  globalMcpElicitationManager.clearAll();
+  assert.deepEqual(await normal, { action: 'cancel' });
+});
+
 test('elicitation/complete 通知清掉对应 pending，不留到超时', async () => {
   await setupAgent('acp-elicit-complete');
   await clearPending();

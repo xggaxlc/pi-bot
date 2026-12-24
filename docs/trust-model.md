@@ -9,7 +9,7 @@
 | 保护 | 做什么 | 在哪 |
 | --- | --- | --- |
 | 防误操作 | 默认档 `standard` 下：写工作区外 **deny**、读工作区外 **ask**、危险 shell 命令 **ask** | `src/domain/security.ts` 的 `SECURITY_PRESETS` 与 `analyzeShellRisk` |
-| 防凭据被文件工具读出 | 隔离凭据目录 `${PI_BOT_DATA}/secrets`（0700）与 `auth.password` 是**硬规则**：在算 capability 之前直接拒，`open` 档和后台会话也不豁免 | `src/runtime/approvals.ts` 的 `evaluateCall` 开头；`src/plugins/coding/secrets-guard.ts` |
+| 防凭据被读出 | 隔离凭据目录 `${PI_BOT_DATA}/secrets`（0700）与 `auth.password` 是**硬规则**：在算 capability 之前直接拒，`open` 档和后台会话也不豁免。文件工具看 `path` 参数；shell 看命令行里扫出来的路径候选（引号/花括号展开、通配符只判「能不能落到凭据路径」，归属判定与文件工具同一套） | `src/runtime/approval-helpers.ts` 的 `protectedSecretsRefusal`（`evaluateCall` 开头调用）；`src/domain/shell-secrets-scan.ts`；`src/plugins/coding/secrets-guard.ts` |
 | 防无人值守时被自动点「允许」 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档 | `src/runtime/approval-helpers.ts` 的 `applyBackgroundApprovalPolicy` |
 | 防外部智能体乱动文件 | ACP 发起的权限请求先算路径归属（realpath 规范化），**算不清就拒** | `src/runtime/acp/permission-gate.ts`（`unknown` → deny） |
 | 事后能查 | 每次自动放行 / 拒绝都落一条审计 | `db.audit`（`evaluateCall` 各分支） |
@@ -21,7 +21,7 @@
 | 随意构造的 shell 命令（`base64`、变量拼接、`$(...)`） | 判断是**正则启发式 + 少量去混淆**，不是 shell 解析器：变量在运行时才展开，别名和程序自己解析的路径静态看不见；命令替换只在结果后面跟了分隔符时才命中 | `src/domain/security.ts` 在 `OUTSIDE_WORKSPACE_SHELL` 上方原话：「This is a **stop-and-ask filter, not a gate**」；`buildsPathFromSubstitution` |
 | 被 prompt 注入后主动作恶的 agent | 没有任何一层判断「意图」。策略一旦是 `allow`（`open` 档几乎全是），调用就执行；网页、记忆、同伴消息都能影响它下一步做什么。输入侧只做隔离标记，输出侧只做脱敏 | `src/security/external-content.ts` 的 `wrapExternal`；`src/runtime/acp/output-sanitize.ts` |
 | 同机的其它进程、本机其它登录用户 | 没有沙箱、不降权。唯一的缓解（把 shell 的 `HOME` 指到工作区）**只在 Windows 上有效、且默认关闭**，它自己就写明不是沙箱 | `src/runtime/shell-isolation.ts` 文件头：「This is a **mitigation, not a sandbox**… Real isolation needs an OS-level sandbox」；开关判据 `shellIsolationEnabled`（`win32` + `PI_BOT_SHELL_ISOLATION=1`） |
-| 已经拿到的凭据本身 | `bash` 是**主动**把 Bot 的凭据注入命令环境的（这是它的功能）；脱敏只覆盖已知形态，任意变换（rot13、切片重排、只打印前 8 位）都能过 | `src/plugins/shell.ts` 的 `resolveBotSecretsForExecution`；`redactSecretsInText` 注释里列出的「故意不覆盖」：无已知前缀的裸随机串、PEM 私钥正文、散文式提及 |
+| 已经拿到的凭据本身 | `bash` 是**主动**把 Bot 的凭据注入命令环境的（这是它的功能）；脱敏只覆盖已知形态，任意变换（rot13、切片重排、只打印前 8 位）都能过 | `src/plugins/shell.ts` 的 `resolveBotSecretsForExecution`；`redactSecretsInText` 注释里列出的「故意不覆盖」：无已知前缀的裸随机串、PEM 私钥正文、散文式提及；命令行的凭据路径扫描同理 —— 只认拼写出来的路径（含通配符可达性），运行时构造的路径绕得过 |
 | 网络出口 | `network` 只是一个策略标签（`standard` 默认 `allow`），没有出口过滤或域名白名单；`shell: allow` 下 `curl` 直接跑。SSRF 防护只作用于平台自己发起的抓取 | `src/domain/security.ts` 的预设表；`src/security/net-guard.ts` |
 | 远端机器上的文件 | 非本机会话里 secrets 守卫直接返回「什么都不挡」，审批里的 secrets 硬规则也带「本地会话」前置 | `src/plugins/coding/secrets-guard.ts` 的 `envId !== 'node:local'` 分支；`evaluateCall` 里 `remote === undefined` |
 | 你自己点错 | 审批卡就是人工判断；点了「允许」之后没有第二道闸 | —— |
@@ -33,7 +33,9 @@
 **能读到什么**：这个用户能读的一切，只有两个例外 ——（a）`${PI_BOT_DATA}/secrets/**`，（b）`${PI_BOT_DATA}/auth.password`。
 而且这两条例外只对**本地会话**、且只对带文件路径的工具生效（`read`/`list_dir`/`grep`/`glob`/`write`/`edit`/`send_file`/`acp_run`
 的 cwd）。
-`bash` 不在这条规则里 —— 它本来就在拿这些凭据。默认还不许写工作区外（`standard` 档 `fs.write.outside: deny`）。
+`bash` 拿的是**注入进环境的**凭据（那是它的功能），所以「bash 能不能读到凭据」不靠上面这条路径规则；
+不过命令里**字面写出**的凭据目录路径会被扫出来硬拒（`domain/shell-secrets-scan.ts`：变量拼接、`$(...)`、
+程序自己读文件都能绕过，见 §2）。默认还不许写工作区外（`standard` 档 `fs.write.outside: deny`）。
 
 **审批卡是谁在点**：你，在网页上。审批单落在 `bot.db`，也可以被 defer 到平台统一处理。
 后台会话的三态（全局设置里的 `backgroundApproval`，默认 `auto_allow`）：

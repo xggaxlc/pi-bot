@@ -23,7 +23,13 @@ interface PendingElicitation {
   resolve: (result: McpElicitationResult) => void;
   timer: ReturnType<typeof setTimeout>;
   cleanupAbort?: () => void;
-  /** ACP 侧 `elicitation/complete` 用这个 id 认领并清掉对应 pending。 */
+  /**
+   * ACP 侧 `elicitation/complete` 用这个 id 认领并清掉对应 pending。
+   *
+   * ACP schema 里只有 **url 模式**带 `elicitationId`（form 模式没有，见 SDK 的 `CreateElicitationRequest`），
+   * 而 url 模式在 `elicitation-handler.ts` 里已经被拒，所以这条只能靠 agent 自己写在 `_meta.elicitationId`
+   * 里才会生效（测试 fixture `fake-acp-agent.mjs` 就是这么发的）。没有就当没有，不影响表单流程。
+   */
   acpElicitationId?: string;
 }
 
@@ -449,7 +455,12 @@ export class McpElicitationManager {
     }
   }
 
-  /** ACP `elicitation/complete`：对应 pending 视为已完成，立刻清掉，不挂到超时。 */
+  /**
+   * ACP `elicitation/complete`：对应 pending 视为已完成，立刻清掉，不挂到超时。
+   *
+   * 注意 `elicitation/complete` 的语义是「agent 那边这个 elicitation 已经结束了」（比如它自己超时/
+   * 或者在别处完成），所以这里回它一个 `cancel` 而不是继续等用户。
+   */
   clearAcpElicitation(elicitationId: string | undefined): void {
     if (!elicitationId) return;
     for (const entry of this.pending.values()) {

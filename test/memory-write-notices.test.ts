@@ -136,8 +136,14 @@ const WRITE_ENTRIES: {
   },
   {
     name: 'undo / L1 条目的撤销',
+    prepare: () => {
+      // 先造一条**最新的**写入再撤它：撤销只允许撤最后一次写入（撤更早的记录会把之后写的条目一起抹掉，
+      // 见 `undo-guard.ts` 的 `staleUndoRefusal`）。prepare 自己的写入不计入这一行的期望条数。
+      const added = platform.memory.apply('bot', { action: 'add', content: '清单守卫：待撤销的 L1 条目' }, bot, actor);
+      assert.equal(added.ok, true, added.message);
+    },
     run: () => {
-      const event = platform.memory.history('bot', bot, 50).find((row) => row.op === 'add');
+      const event = platform.memory.history('bot', bot, 5).find((row) => row.op === 'add');
       assert.ok(event, 'L1 写入有审计行');
       const result = platform.memory.undo(event.id, uiActor);
       assert.equal(result.ok, true, result.message);

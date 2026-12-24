@@ -3,7 +3,7 @@ import path from 'node:path';
 import { PATHS, botMemoryDir } from '../config.js';
 import { readText, writeTextAtomic } from '../util/files.js';
 import { applyLedgerOp } from './ledger.js';
-import { undoRefusal } from './undo-guard.js';
+import { decideUndo, runUndo, type UndoExpectation, type UndoHost } from './undo-guard.js';
 import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
@@ -41,20 +41,7 @@ export {
   type MemoryWriteNotice,
 };
 
-/**
- * Ops that carry a before/after pair and may be undone. `edit` is the whole-file save (`replaceAll`, what
- * `PUT /memory` and the UI write); `topic:*` / `topic-delete:*` mutate L3 topic files; `search` is an audit row
- * (D46) with empty before/after, so undoing it would blank the file it points at (D47 keeps it out).
- */
-const UNDOABLE_OPS = new Set(['add', 'replace', 'remove', 'edit']);
-
-export function isUndoableMemoryOp(op: string): boolean {
-  return UNDOABLE_OPS.has(op) || op.startsWith('topic:') || op.startsWith('topic-delete:');
-}
-
 const ENTRY_SEPARATOR = '\n§\n';
-/** 判「这条撤销过没有」时往回看多少条账本（`undo` 只可能出现在被撤销事件之后）。 */
-const UNDO_LEDGER_SCAN = 500;
 const TOPICS_MARKER = '<!-- topics -->';
 
 /** Anything with a `<!-- m:… -->` comment stripped: what the model reads and what counts against the limit. */
@@ -436,68 +423,59 @@ export class MemoryStore {
     return this.db.events(scope, this.ownerFor(scope, bot), limit);
   }
 
-  /** Restore the value a change replaced. The undo itself is recorded as a new event. */
-  undo(eventId: number, actor: MemoryActor, expectScope?: MemoryScope): { ok: boolean; message: string } {
-    const event = this.db.event(eventId);
-    // 撤销别的作用域要先按那个作用域过审批（`memory.write.user`）：审批按调用方传的 scope 判。UI 路由不传。
-    if (expectScope !== undefined && event !== undefined && event.scope !== expectScope) {
-      return { ok: false, message: `#${eventId} 属于 ${event.scope} 作用域，请显式传 scope="${event.scope}" 再撤销` };
-    }
-    if (!event) return { ok: false, message: `没有找到 #${eventId} 这条变更记录（用 action="history" 看最近的 eventId）` };
-    // Only a write can be undone. A read (`op: 'search'`, D46) carries empty before/after by design, so
-    // restoring it would blank the file it points at.
-    if (!isUndoableMemoryOp(event.op)) {
-      return { ok: false, message: `#${eventId} 是 ${event.op} 记录，不能撤销（只有写入类可撤销：add / replace / remove / edit / 主题文件）` };
-    }
-    const refusal = undoRefusal(event, this.db.events(event.scope, event.owner, UNDO_LEDGER_SCAN));
-    if (refusal) return { ok: false, message: refusal };
-    return this.withWriteNotice(event.scope, event.owner, () => this.undoInner(eventId, event, actor));
+  /**
+   * 撤销一条账本事件（`memory` 工具的 `action="undo"`、ACP 桥接、`POST /api/memory/undo` 都走这里）。
+   * 判定与落盘在 `undo-guard.ts`：`store.ts` 卡在 800 行棘轮上，而「能不能撤」「怎么撤」本来就是同一件事的两半。
+   */
+  undo(eventId: number, actor: MemoryActor, expect?: UndoExpectation): { ok: boolean; message: string } {
+    const decision = decideUndo(this.undoHost(), eventId, expect);
+    if (!('event' in decision)) return { ok: false, message: decision.message };
+    const { event } = decision;
+    // 拿到审计行的 scope/owner 之后**立刻**进 withWriteNotice：判定不许有副作用，通知也不许漏（#643 守卫）。
+    return this.withWriteNotice(event.scope, event.owner, () => runUndo(this.undoHost(), eventId, event, actor));
   }
 
-  private undoInner(eventId: number, event: MemoryEvent, actor: MemoryActor): { ok: boolean; message: string } {
-    if (event.op.startsWith('topic:') || event.op.startsWith('topic-delete:')) {
-      const target = safeTopicName(event.op.replace(/^topic(?:-delete)?:/, ''));
-      const topicDir = path.join(path.dirname(this.scopeFile(event.scope, event.owner)), 'topics');
-      const topicFile = path.join(topicDir, target);
-      if (event.before === '') {
-        if (fs.existsSync(topicFile)) this.removeMemoryFile(topicFile);
-        // 撤销已经成功了：文件被人先删掉也照样发一条（重构前就是如此，重取一次是幂等的）。
-        else this.markLanded();
-        this.db.deleteMemoryDoc({ scope: event.scope, owner: event.owner, path: topicFile });
-      } else {
-        this.writeMemoryFile(topicFile, event.before);
-        this.db.upsertMemoryDoc({ scope: event.scope, owner: event.owner, path: topicFile, text: event.before });
-      }
-      this.db.recordEvent({
-        scope: event.scope,
-        owner: event.owner,
-        op: 'undo',
-        before: event.after,
-        after: event.before,
-        actor: actor.botId,
-        source: actor.source,
-        conversationId: actor.conversationId ?? null,
-      });
-      this.syncTopicIndexByOwner(event.scope, event.owner);
-      return { ok: true, message: `已撤销变更 #${eventId}` };
-    }
+  /**
+   * 撤销落盘要用到的 store 能力。执行体在 `undo-guard.ts`：`store.ts` 卡在 800 行棘轮上（与 `ledger.ts` /
+   * `events-render.ts` 同样的理由），而「撤销怎么落盘」本来就和「撤销能不能做」是一件事的两半。
+   *
+   * 每个口子都直接转给 store 现有的私有实现：写记忆文件仍然只有 `writeMemoryFile` / `removeMemoryFile` 两个入口
+   * （`withWriteNotice` 的账也仍然记在它们身上），这里不新增第三条写路径。
+   */
+  private undoHost(): UndoHost {
+    return {
+      event: (id) => this.db.event(id),
+      events: (scope, owner, limit) => this.db.events(scope, owner, limit),
+      withWriteNotice: (scope, owner, fn) => this.withWriteNotice(scope, owner, fn),
+      fileFor: (event) => this.undoTargetFile(event),
+      read: (file) => readText(file),
+      write: (file, text) => this.writeMemoryFile(file, text),
+      remove: (file) => this.removeMemoryFile(file),
+      markLanded: () => this.markLanded(),
+      upsertDoc: (input) => this.db.upsertMemoryDoc(input),
+      deleteDoc: (input) => this.db.deleteMemoryDoc(input),
+      recordUndo: (event, actor) => {
+        this.db.recordEvent({
+          scope: event.scope,
+          owner: event.owner,
+          op: 'undo',
+          before: event.after,
+          after: event.before,
+          actor: actor.botId,
+          source: actor.source,
+          conversationId: actor.conversationId ?? null,
+        });
+      },
+      syncTopicIndex: (scope, owner) => this.syncTopicIndexByOwner(scope, owner),
+    };
+  }
 
-    const file = this.scopeFile(event.scope, event.owner);
-    if (event.before.length > 0 && !fs.existsSync(file)) return { ok: false, message: '目标文件不存在' };
-    this.writeMemoryFile(file, event.before);
-    this.db.upsertMemoryDoc({ scope: event.scope, owner: event.owner, path: file, text: event.before });
-    this.db.recordEvent({
-      scope: event.scope,
-      owner: event.owner,
-      op: 'undo',
-      before: event.after,
-      after: event.before,
-      actor: actor.botId,
-      source: actor.source,
-      conversationId: actor.conversationId ?? null,
-    });
-    this.syncTopicIndexByOwner(event.scope, event.owner);
-    return { ok: true, message: `已撤销变更 #${eventId}` };
+  /** 撤销会落到哪个文件：L1 主文件，或 `topic:*` / `topic-delete:*` 指向的主题文件（与 `undoHost.fileFor` 同口径）。 */
+  private undoTargetFile(event: MemoryEvent): string {
+    const topic = /^topic(?:-delete)?:(.*)$/.exec(event.op);
+    if (!topic) return this.scopeFile(event.scope, event.owner);
+    const topicDir = path.join(path.dirname(this.scopeFile(event.scope, event.owner)), 'topics');
+    return path.join(topicDir, safeTopicName(topic[1]!));
   }
 
   private scopeFile(scope: MemoryScope, owner: string): string {

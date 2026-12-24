@@ -1,7 +1,9 @@
 /**
  * A3：`session/update` 未消费变体的留痕（纯逻辑，不碰 manager 状态）。
  *
- * 从 `manager/prompt.ts` 原样搬出，只为守住单文件 800 行棘轮；行为逐字未变。
+ * **新增能力，不是从 `manager/prompt.ts` 搬出来的代码**：以前 listener 的 `if / else if` 链没有 `else`，
+ * plan / current_mode_update / available_commands_update 这些变体被静默丢弃，出了怪问题什么都查不到。
+ * 判定与投递仍在 `manager/prompt.ts` 的 listener 里，这里只负责「按变体去重 + 留痕 + 摘要」。
  */
 import { createLogger } from '../../log.js';
 import { redactBase64InString, sanitizeRawOutputValue } from './output-sanitize.js';
@@ -10,9 +12,14 @@ import { redactBase64InString, sanitizeRawOutputValue } from './output-sanitize.
 const log = createLogger('acp-manager');
 
 /**
- * `session/update` 变体里本层会消费的那几个；其余一律走 `noteUnconsumedUpdate` 留痕（A3）。
- * 这份清单镜像 SDK 的 `SessionUpdate` 联合（`@agentclientprotocol/sdk` v1 unstable bindings）：
- * 在清单里 = 「v1 已知但本产品还没渲染」，不在 = 「完全未知，可能是协议漂移」。协议升级时在这里补新类型。
+ * SDK `SessionUpdate` 联合的**完整**镜像（`@agentclientprotocol/sdk` v1 **unstable** bindings，21 种）。
+ * 这**不是**「本层不消费的清单」：已消费的 agent_message_chunk / tool_call / usage_update 也在里面，
+ * 只是永远走不到 `noteUnconsumedSessionUpdate`。集合只用来定日志级别：
+ * 在清单里 = 「v1 已知但本产品还没渲染」（info），不在 = 「不在 v1 联合里」（warn）。
+ *
+ * 诚实边界：SDK 的 zod 联合在进站校验时就把不在清单里的变体拒了（-32602，见
+ * `test/acp-unconsumed-update.test.ts` 最后一例），所以 unknown 分支现实中只在「SDK 升级后这里没跟上」
+ * 时才会亮 —— 它守的是**本清单与 SDK 的漂移**，不是「完全未知的新变体」。协议升级时在这里补新类型。
  */
 const KNOWN_SESSION_UPDATE_VARIANTS = new Set([
   'user_message_chunk',

@@ -6,6 +6,9 @@
  *
  * 一次会话里 `resolveMcpServers` 可能被调两次（`session/load` 失败后重试 `session/new`），
  * 所以结果按「agent 支不支持 http」缓存一次：一份 mcp.json 一轮只读一遍。
+ *
+ * 缓存的是**组装结果**，每次返回的是浅拷贝：manager 侧将来若在这份清单上原地 `push` / `filter`
+ * （目前没有，但这属于调用方的自由），同一会话的下一轮也不会拿到被改过的数组。
  */
 import type { InitializeResponse, McpServer } from '@agentclientprotocol/sdk/unstable';
 import type { DroppedExternalMcpServer } from '../external-mcp-servers.js';
@@ -69,7 +72,7 @@ export function createTurnMcpServerResolver(
   return async (init: InitializeResponse) => {
     const supportsHttp = supportsHttpMcp(init);
     const cached = cache.get(supportsHttp);
-    if (cached) return cached;
+    if (cached) return [...cached];
     const composed = buildAcpSessionMcpServers({
       supportsHttp,
       ...(bridge ? { bridge } : {}),
@@ -77,6 +80,6 @@ export function createTurnMcpServerResolver(
     });
     cache.set(supportsHttp, composed.servers);
     await noteDroppedExternalMcpServers(run, conversationId, composed.dropped);
-    return composed.servers;
+    return [...composed.servers];
   };
 }

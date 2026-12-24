@@ -18,6 +18,7 @@ process.env.PI_BOT_DATA = path.join(root, 'data');
 const { BotDb } = await import('../src/db.js');
 const { recordAcpTurnUsage } = await import('../src/runtime/usage-post.js');
 const {
+  MAX_PLAUSIBLE_TOKEN_COUNT,
   classifyAcpUsage,
   enforceAcpUsageInvariants,
   normalizeAcpTokenUsage,
@@ -259,6 +260,55 @@ test('7. extractAcpUsageUpdateTokenUsage 带出三态与修复账，不再只有
 
   assert.equal(extractAcpUsageUpdateTokenUsage({ _meta: {} }), undefined);
   assert.equal(extractAcpUsageUpdateTokenUsage({ _meta: { usage: {} } }), undefined);
+});
+
+/* -------------------------------------------------- 超大值与静默丢弃 */
+
+test('11. 超大值按上限夹住；被算术静默丢掉的非法字段也留 clamp 账', () => {
+  // 单位错（字节当 token）或纯垃圾只可能是这种量级：夹到上限而不是归零，并且标成 partial。
+  const huge = normalizeAcpTokenUsage({ prompt_tokens: 5_000_000_000_000, completion_tokens: 10 });
+  assert.ok(huge.usage);
+  assertInvariants(huge.usage);
+  assert.equal(huge.usage.inputTokens, MAX_PLAUSIBLE_TOKEN_COUNT, '超大 prompt 总量必须被夹住');
+  assert.equal(huge.status, 'partial', '夹过的账不可能是 complete');
+  assert.ok(
+    huge.issues.some((issue) => issue.startsWith('clamp:prompt_tokens')),
+    `超大值必须留账：${huge.issues.join('; ')}`,
+  );
+
+  // 负数 prompt 总量：input 只能归 0（算术上被静默吃掉），但「源报了负数」这件事必须留账。
+  const negativeTotal = normalizeAcpTokenUsage({ prompt_tokens: -100, completion_tokens: 20 });
+  assert.ok(negativeTotal.usage);
+  assert.equal(negativeTotal.usage.inputTokens, 0, '负数 prompt 总量不得变成 input');
+  assert.equal(negativeTotal.usage.outputTokens, 20);
+  assert.equal(negativeTotal.status, 'partial');
+  assert.ok(
+    negativeTotal.issues.some((issue) => issue.startsWith('clamp:prompt_tokens raw=-100')),
+    `负数 prompt 总量必须留账：${negativeTotal.issues.join('; ')}`,
+  );
+
+  // 落账口同样夹：`extractAcpPromptTokenUsage` 那条路还没切 normalize，只能靠它兜。
+  const enforced = enforceAcpUsageInvariants({
+    inputTokens: 4_000_000_000_000,
+    outputTokens: 10,
+    cachedReadTokens: 0,
+    cachedWriteTokens: 0,
+    totalTokens: 4_000_000_000_000,
+  });
+  assertInvariants(enforced.usage);
+  assert.equal(enforced.usage.inputTokens, MAX_PLAUSIBLE_TOKEN_COUNT);
+  assert.ok(enforced.issues.some((issue) => issue.startsWith('clamp:inputTokens')));
+
+  // 只有非法字段也算「报过」：不能判成 unavailable，否则同一个事实在两个入口上两套结论。
+  const onlyInvalid = normalizeAcpTokenUsage({ prompt_tokens: -5 });
+  assert.equal(onlyInvalid.status, 'partial', '报过非法值 ≠ 没报');
+  assert.ok(onlyInvalid.usage, 'unavailable 才不返回 usage');
+  assert.equal(onlyInvalid.usage?.totalTokens, 0);
+  assert.ok(
+    onlyInvalid.issues.some((issue) => issue.startsWith('clamp:prompt_tokens raw=-5')),
+    `只有非法字段时也要留账：${onlyInvalid.issues.join('; ')}`,
+  );
+  assert.equal(normalizeAcpTokenUsage({ note: 'nope' }).status, UNAVAILABLE, '压根没有 token 字段才算没报');
 });
 
 /* ------------------------------------------------------ 落账口（usage-post） */

@@ -166,6 +166,23 @@ test('createCancelDispatcher：入队超时也要发 cancel，且留痕 late', a
   assert.deepEqual(events, ['late', 'notify']);
 });
 
+test('createCancelDispatcher：等待入队时抛错也不冒泡（abort 路径不能把进程带崩）', async () => {
+  const events: string[] = [];
+  const dispatcher = createCancelDispatcher({
+    waitForPromptDispatch: async () => {
+      throw new Error('boom');
+    },
+    onLateDispatch: () => events.push('late'),
+    notify: async () => {
+      events.push('notify');
+    },
+  });
+  dispatcher.trigger();
+  await waitUntil(() => events.includes('notify'));
+  // 等不到入队 = 等同于 late：留痕后仍然把 cancel 尽力发出去。
+  assert.deepEqual(events, ['late', 'notify']);
+});
+
 test('createCancelDispatcher：notify 抛错不冒泡（abort 路径不能因 cancel 失败而崩）', async () => {
   const dispatcher = createCancelDispatcher({
     waitForPromptDispatch: async () => true,

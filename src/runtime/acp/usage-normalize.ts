@@ -24,7 +24,8 @@
  *
  * 真正的「不可能」是**缓存段比整个 prompt 还大**，所以子集关系按上报的 prompt 总量守：
  *
- * 1. 每个字段都是**非负整数**（`NaN` / 负数 / 小数一律挡掉）；
+ * 1. 每个字段都是**非负整数**，且不超过 {@link MAX_PLAUSIBLE_TOKEN_COUNT}（`NaN` / 负数 / 小数 / 单位错导致
+ *    的超大号一律挡掉或夹住）；
  * 2. `cachedReadTokens + cachedWriteTokens <= prompt_tokens`（只在有上报 prompt 总量时可判），超出则 clamp；
  * 3. `inputTokens = prompt_tokens − cachedReadTokens − cachedWriteTokens`（不重复扣，也不为负）；
  * 4. `totalTokens >= inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens`，不满足时以保守下界覆盖；
@@ -34,10 +35,15 @@
  * 违反 2、字段被挡、被抬到保守下界，都会在 `issues` 里留一行：`clamp:` 前缀 = 原始值不可能（真的修过），
  * `raised:` 前缀 = 只是按保守下界补齐（口径打架）。原始值写在行内，排查时不用再猜。
  *
+ * 「被挡」包含**算术上会被静默丢弃**的那些字段（例：`prompt_tokens` 报了负数时 `input` 直接按 0 算），
+ * 所以 {@link normalizeAcpTokenUsage} 会先把「出现过但不可能是真值」的键扫一遍留账（`clamp:`），再算数 ——
+ * 否则「源报了负数」这件事在账本里一点痕迹都没有。
+ *
  * ## 三态（一次 ACP 轮次）
  *
  * - `complete`：拿到完整明细 —— 有 input 侧信号、有 output 侧信号，且没有 `clamp:` 修复；
  * - `partial`：有 token 证据但不完整（只有 total、只有缓存、缺 input 或 output），或 `clamp:` 生效过；
+ *   源报了**不可能的值**（负数 / `NaN` / 超大号）也只算 `partial`：报过但不可信，不等于没拿到；
  * - `unavailable`：完全没有用量信息（这一轮的 `PromptResponse` 没带 usage，也没有 `usage_update`）。
  *
  * `unavailable` 不等于「这一轮没花钱」，只等于「我们没拿到」。所以它在 `usage-post.ts` 里会被 `log.warn`
@@ -100,13 +106,57 @@ const TOKEN_FIELD_KEYS = [
   'totalTokens',
 ] as const;
 
+/**
+ * 单个字段的可信上限。一轮 ACP 交互里最大的真实值也就百万级（1M 上下文的整段 prompt 量级），
+ * 十亿 = 一千倍，超过它只可能是单位错（字节当 token、微单位当个）或纯垃圾。
+ *
+ * 夹到上限而不是归零：至少保住「发生过一大笔」这个事实，同时 `clamp:` 会把它标成 `partial`，
+ * 让下游知道这条账不可信（见文件头「三态」）。
+ */
+export const MAX_PLAUSIBLE_TOKEN_COUNT = 1_000_000_000;
+
 function nonNegInt(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_PLAUSIBLE_TOKEN_COUNT, Math.round(value));
 }
 
 /** 非负且有限就返回（含 0）；用于「这个字段到底报没报」。 */
 function reportedNonNeg(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+}
+
+/**
+ * 这一份上报里有没有 token 字段**出现过**（只要是数字就算，含 `NaN` / 负数 / 超大值）。
+ *
+ * 判据必须是「出现过」而不是「值合法」：源报了 `prompt_tokens: -5` 时，两个入口不能给出两套结论
+ * （{@link normalizeAcpTokenUsage} 当「没报」→ `unavailable`，{@link enforceAcpUsageInvariants} 却能留 `clamp:`
+ * → `partial`，同一件事实、两个答案，排查的人会往错方向查）。统一成：报过但值不可能 → `partial` + `clamp:` 账。
+ */
+function hasReportedTokenField(record: Record<string, unknown>): boolean {
+  return TOKEN_FIELD_KEYS.some((key) => typeof record[key] === 'number');
+}
+
+/**
+ * 扫一遍「这一份上报里出现过」的 token 字段，把**不可能是真值**的留一行 `clamp:` 账。
+ *
+ * 为什么单独扫一遍：算数那一段只认「能用的」值，报负数的 `prompt_tokens`、`Infinity` 的别名、
+ * 超过上限的 `total_tokens` 都会被静默跳过或取整 —— 没有这一遍，账本里就看不出源在乱报。
+ * 干净的字段（含 0）不产生任何记账。
+ */
+function noteImplausibleFields(record: Record<string, unknown>, issues: string[]): void {
+  for (const key of TOKEN_FIELD_KEYS) {
+    if (!(key in record)) continue;
+    const value = record[key];
+    if (value === undefined || value === null) continue;
+    const clean =
+      typeof value === 'number' &&
+      Number.isFinite(value) &&
+      value >= 0 &&
+      value <= MAX_PLAUSIBLE_TOKEN_COUNT &&
+      Math.round(value) === value;
+    if (clean) continue;
+    issues.push(`clamp:${key} raw=${String(value)} -> ${nonNegInt(value)}`);
+  }
 }
 
 /** 第一个正数：同义字段的别名（`cachedReadTokens` / `cachedInputTokens` …）按顺序取。 */
@@ -128,7 +178,12 @@ function plainObject(value: unknown): Record<string, unknown> | undefined {
  * 收口一个字段：非负整数原样返回，其余（负数 / `NaN` / `Infinity` / 小数 / 非数字）记一行 `clamp:` 并归 0。
  */
 function sanitizeField(field: string, value: unknown, issues: string[]): number {
-  const isCleanInt = typeof value === 'number' && Number.isFinite(value) && value >= 0 && Math.round(value) === value;
+  const isCleanInt =
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= MAX_PLAUSIBLE_TOKEN_COUNT &&
+    Math.round(value) === value;
   if (isCleanInt) return value;
   const next = nonNegInt(value);
   issues.push(`clamp:${field} raw=${String(value)} -> ${next}`);
@@ -207,12 +262,11 @@ export function normalizeAcpTokenUsage(
   options: AcpUsageNormalizeOptions = {},
 ): AcpUsageNormalizeResult {
   const record = plainObject(raw);
-  const reported = record
-    ? TOKEN_FIELD_KEYS.some((key) => reportedNonNeg(record[key]) !== undefined)
-    : false;
-  if (!record || !reported) return { status: 'unavailable', issues: [] };
+  if (!record || !hasReportedTokenField(record)) return { status: 'unavailable', issues: [] };
 
   const issues: string[] = [];
+  // 先留账再算数：源报了非法值时，算数那一步会把它静默吃掉，账要先记上。
+  noteImplausibleFields(record, issues);
   const promptDetails = plainObject(record.prompt_tokens_details);
   const completionDetails = plainObject(record.completion_tokens_details);
 

@@ -173,17 +173,29 @@ const SECRET_TOKEN_RES: readonly RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 /**
+ * 下面三条 key/value 规则（头部 / Cookie / 通用 key）共用的前缀字符类：空白、JSON/代码的括号，以及**引号**。
+ * 引号必须算进去 —— 协议帧是 JSON，`{"x-api-key":"…"}` 这种形态最常见，只认「空白后面的裸 key」
+ * 等于把 JSON 化的头部整条放过。
+ */
+/**
  * 凭据头：值只吃到空白/引号为止 —— 后面同一行的人话（`rejected`、路径）要留着才好定位。认证方案（`Bearer` /
  * `Basic`）保留：它决定了「重启后要不要重新登录」，比裸占位符有用。开头/结尾的引号留在原处，`raw` 档里那些
  * JSON 帧折完还是看得懂的结构。
  */
 const AUTH_HEADER_RE =
-  /(^|[\s,;{([])((?:proxy-)?authorization|x-api-key|x-auth-token|api-key)(\s*[:=]\s*)("?)(?:(bearer|basic|token)\s+)?[^\s,;\r\n"]*/gi;
+  /(^|[\s,;{(["'])((?:proxy-)?authorization|x-api-key|x-auth-token|api-key)("?\s*[:=]\s*"?)("?)(?:(bearer|basic|token)\s+)?[^\s,;\r\n"]*/gi;
 /** Cookie 头是一串 `a=1; b=2`，只脱一个等于没脱：整段吃到行尾。 */
-const COOKIE_HEADER_RE = /(^|[\s,;{([])((?:set-cookie|cookie)\s*[:=]\s*)[^\r\n"]*/gi;
-/** `key=value` 形态：只吃掉紧跟的一个 token，避免把整行人话涂掉。 */
+const COOKIE_HEADER_RE = /(^|[\s,;{(["'])((?:set-cookie|cookie)"?\s*[:=]\s*"?)[^\r\n"]*/gi;
+/**
+ * `key=value` 形态：只吃掉紧跟的一个 token，避免把整行人话涂掉。
+ *
+ * key 名放宽到「带前缀/后缀的写法」（`OPENAI_API_KEY`、`ANTHROPIC_AUTH_TOKEN`、`x-access-token`）：
+ * `session/new` 下发的 MCP `env` / `headers` 就是这种 key，值又往往是各家 provider 的不透明 key。
+ * 前缀段有上界（`{0,3}`）避免嵌套量词在长行上回溯；值遇到引号就停，JSON 帧折完仍是能看懂的结构；
+ * `max_tokens` / `input_tokens` 这类用量字段不会被误伤（`token` 后面跟着 `s` 就交不出 `[:=]`）。
+ */
 const KV_SECRET_RE =
-  /(^|[\s,;{([])((?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|token|secret|password|passwd)\s*[:=]\s*)(\S{4,})/gi;
+  /(^|[\s,;{(["'])((?:[A-Za-z0-9]{1,24}[_-]){0,3}(?:api[_-]?key|apikey|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|client[_-]?secret|secret|token|password|passwd|credentials?))("?\s*[:=]\s*"?)([^\s,;"']{4,})/gi;
 /** URL 查询串里的凭据参数（`?token=…` / `&access_token=…`）。 */
 const URL_SECRET_PARAM_RE =
   /([?&](?:access_token|refresh_token|id_token|token|api_key|apikey|key|secret|client_secret|password|passwd|signature|sig|x-amz-signature|x-amz-credential|code)=)([^&#\s"'<>]+)/gi;
@@ -219,7 +231,11 @@ export function redactSecretsInText(input: string): string {
       `${prefix}${key}${sep}${quote}${scheme ? `${scheme} ` : ''}${REDACTED}`,
   );
   out = out.replace(COOKIE_HEADER_RE, (_m, prefix: string, key: string) => `${prefix}${key}${REDACTED}`);
-  out = out.replace(KV_SECRET_RE, (_m, prefix: string, key: string) => `${prefix}${key}${REDACTED}`);
+  // 分隔符（`=` / JSON 的 `":"`）原样保留：日志折完还看得出字段名与值的边界。
+  out = out.replace(
+    KV_SECRET_RE,
+    (_m, prefix: string, key: string, sep: string) => `${prefix}${key}${sep}${REDACTED}`,
+  );
   out = out.replace(URL_SECRET_PARAM_RE, (_m, prefix: string) => `${prefix}${REDACTED}`);
   return redactBase64InString(out);
 }

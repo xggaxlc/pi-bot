@@ -45,7 +45,9 @@ const TILDE_DATA = '~/.pi-bot-data';
 const { platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
 const { saveSecurityPolicy } = await import('../src/domain/security.js');
-const { extractShellPathCandidates } = await import('../src/domain/shell-secrets-scan.js');
+const { extractShellPathCandidates, expandShellBraces, hasGlobMeta, matchGlobComponent } = await import(
+  '../src/domain/shell-secrets-scan.js'
+);
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
 await platform.ready;
@@ -80,12 +82,33 @@ test('extractShellPathCandidates：引号 / 重定向 / 赋值 / 元字符都切
     ['cat ${PI_BOT_DATA}/secrets/a|base64', ['cat', '/home/user/.pi-bot/secrets/a', 'base64']],
     ['cat $UNKNOWN/secrets/a', ['cat', '$UNKNOWN/secrets/a']],
     ['type %HOME%\\.pi-bot\\secrets\\a', ['type', '/home/user\\.pi-bot\\secrets\\a']],
+    // 引号只包住变量时，以前会被切成 `$HOME` + `/.pi-bot/secrets/a`，两段都不在凭据目录里。
+    ['cat "$HOME"/.pi-bot/secrets/a', ['cat', '/home/user/.pi-bot/secrets/a']],
   ];
   for (const [command, expected] of cases) {
     assert.deepEqual(extractShellPathCandidates(command, { env }), expected, command);
   }
   // 去重，且不吐空 token（`$UNDEFINED` 展开不出东西时不留一条空串当 cwd 用）。
   assert.deepEqual(extractShellPathCandidates('ls ls $NOPE', { env }), ['ls', '$NOPE']);
+});
+
+test('花括号与 glob 的纯函数：展开有界、逐段匹配不跨 `/`', () => {
+  assert.deepEqual(expandShellBraces('/d/{secrets,x}/a'), ['/d/secrets/a', '/d/x/a']);
+  assert.deepEqual(expandShellBraces('/d/{a,b}{c,d}'), ['/d/ac', '/d/ad', '/d/bc', '/d/bd'].sort());
+  assert.deepEqual(expandShellBraces('/d/{single}/a'), ['/d/{single}/a'], '无逗号的花括号在 bash 里是字面量');
+  assert.equal(expandShellBraces('{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}', 5).length, 5, '分支数必须封顶');
+
+  assert.equal(matchGlobComponent('secr*', 'secrets'), true);
+  assert.equal(matchGlobComponent('*', 'secrets'), true);
+  assert.equal(matchGlobComponent('?ecrets', 'secrets'), true);
+  assert.equal(matchGlobComponent('[s]ecrets', 'secrets'), true);
+  assert.equal(matchGlobComponent('[!x]ecrets', 'secrets'), true);
+  assert.equal(matchGlobComponent('secr*.md', 'secrets'), false);
+  assert.equal(matchGlobComponent('s*', 'auth.password'), false);
+  assert.equal(matchGlobComponent('a[b', 'a[b'), true, '未闭合的 [ 当普通字符');
+  assert.equal(matchGlobComponent('*', 'a/b'), false, '`*` 不跨 `/`');
+  assert.equal(hasGlobMeta('/a/b*'), true);
+  assert.equal(hasGlobMeta('/a/b'), false);
 });
 
 // ---------------------------------------------------------------- 2. 命中：全局 open 下仍然硬拒
@@ -128,6 +151,59 @@ test('bash 带凭据路径一律 shell.dangerous deny（绝对路径 / ~ / $HOME
 
   // 硬规则不弹卡：拒绝不是 ask。
   assert.equal(platform.db.listApprovals('pending').filter((row) => row.botId === bot.id).length, 0);
+});
+
+// ---------------------------------------------------------------- 2.5 shell 把 token 重新解释的四种写法
+test('引号 / 花括号 / glob / 反斜杠四种绕法都被拦下（open 预设）', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const commands = [
+    `cat "$HOME"/.pi-bot-data/secrets/slack.token`, // 引号只包住变量，以前会被切成两段
+    `cat ${TILDE_DATA}/{secrets,x}/slack.token`, // 花括号展开
+    `cat ${TILDE_DATA}/secr*/slack.token`, // glob：词法上不在 secrets 里，展开后是
+    `cat ${TILDE_DATA}/secr\\ets/slack.token`, // bash 引号外 `\e` 就是 `e`：`secr\ets` = `secrets`
+  ];
+  for (const command of commands) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `必须拒绝：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous', command);
+  }
+  // 不误伤：通配符指不到凭据路径（或根本到不了数据目录）照旧放行。
+  for (const command of ['cat ~someone/notes.txt', 'cat ~other/project/file.txt', 'ls ~bob/src']) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'allow', `不该误拒：${command}`);
+  }
+});
+
+// ---------------------------------------------------------------- 2.55 `~user/` 形态
+test('`~user/` 不能绕过：`~` 只认当前家目录，换个箭头就是同一个凭据目录', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  for (const command of [
+    `cat ~someone/.pi-bot-data/secrets/slack.token`,
+    `cat ~root/.pi-bot-data/auth.password`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `必须拒绝：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous', command);
+  }
+  // 不误伤：`~user/` 指向普通文件时，展开成当前家目录下的同样路径，不在凭据目录里。
+  for (const command of ['cat ~someone/notes.txt', 'cat ~other/project/file.txt', 'ls ~bob/src']) {
+    const harmless = await evaluate('bash', { command });
+    assert.equal(harmless.decision, 'allow', `${command}：${harmless.reason}`);
+  }
+});
+
+// ---------------------------------------------------------------- 2.6 缺失段 + 软链进凭据目录
+test('缺失段 + 软链进凭据目录：词法折叠骗不过归属判定', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const ws = platform.store.resolveCwd(bot);
+  fs.mkdirSync(ws, { recursive: true });
+  const link = path.join(ws, 'to-secrets');
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(PATHS.secrets, link);
+  // `<ws>/missing/../to-secrets/x.json`：`resolveCanonicalPath` 会把 `..` 先词法折掉，于是解不到软链目标上。
+  const verdict = await evaluate('read', { path: path.join(ws, 'missing', '..', 'to-secrets', 'x.json') });
+  assert.equal(verdict.decision, 'deny');
+  assert.match(String(verdict.refused ?? ''), /secrets/);
 });
 
 // ---------------------------------------------------------------- 3. 不误伤

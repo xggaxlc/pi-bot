@@ -49,8 +49,10 @@ const log = createLogger('acp-permission-gate');
 const SHELL_SCAN_MAX_DEPTH = 5;
 
 /**
- * `workspace_edits`: auto-allow only a *native* file-edit call whose every target canonicalises inside the cwd.
- * Platform tools / MCP wrappers / shell-signal calls never qualify — their `kind` and path args are self-reported.
+ * `workspace_edits`: auto-allow only a *native* file-edit call whose every target canonicalises inside the cwd, and
+ * only when that cwd is a real workspace (not `/`, the home directory or an ancestor of the data directory —
+ * `cwdIsNarrow`, see `isBroadWorkspaceRoot`). Platform tools / MCP wrappers / shell-signal calls never qualify — their
+ * `kind` and path args are self-reported.
  */
 function isAutoAllowedWorkspaceEdit(
   info: PermissionToolInfo,
@@ -61,7 +63,7 @@ function isAutoAllowedWorkspaceEdit(
   if (info.isTrustedOrWrapper || info.unwrappedMcp || info.unwrappedDeferred) return false;
   if (info.unexpectedPlatformShell || info.hasNonPlatformShellSignal || info.hasWrapperShellAnomaly) return false;
   if (mapped.evalTool !== 'write' || mapped.forceAsk) return false;
-  return ownership.paths.length > 0 && ownership.insideCwd;
+  return ownership.paths.length > 0 && ownership.insideCwd && ownership.cwdIsNarrow;
 }
 
 export interface AcpPermissionGateInput {

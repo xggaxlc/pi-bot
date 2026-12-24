@@ -21,8 +21,12 @@
  * PI_BOT_ACP_PROTOCOL_LOG_DIR=in                # 只看出站/进站的其中一个方向（默认 in,out）
  * ```
  *
- * 所有输出（含 stderr 保尾）都过 `redactSecretsInText`：协议帧里重发的 token、登录链接、`Bearer` 头不能原样
- * 落进日志文件。
+ * 所有输出（含 stderr 保尾）都过 `redactSecretsInText`：协议帧里重发的 token、登录链接、`Bearer` / `x-api-key`
+ * 这类**认得出形态**的凭据（含 JSON 里被引号包住的 key）不会原样落进日志文件。
+ *
+ * **`raw` 是原文，不是摘要**：它会带会话正文、提示词、工具入参（按单行上限截断）。脱敏只覆盖认得出的密钥
+ * 形态 —— 用户贴进对话的内容、文件正文、任意环境变量值照样会进日志。看时序优先用 `decoded`，`raw` 只在
+ * 真要逐字节对帧时短时打开。
  */
 import { StringDecoder } from 'node:string_decoder';
 import { createLogger } from '../../log.js';

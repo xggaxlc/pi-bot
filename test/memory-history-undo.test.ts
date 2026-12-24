@@ -10,7 +10,8 @@
  * 1. `history` 一行一条（eventId / 时间 / op / 来源 / 摘要），不 dump JSON，长条目截断；
  * 2. `undo` 真的回滚（add 后内容消失、remove 后恢复），且自己记成一条新事件；
  * 3. 三种错误都给人话：eventId 不存在 / op 不可撤销（search）/ 已经被撤销过；
- * 4. 作用域不越界：默认 `bot` 的调用撤不掉 `user` 作用域的记录（那要先按 user 过审批）。
+ * 4. 作用域不越界：默认 `bot` 的调用撤不掉 `user` 作用域的记录（那要先按 user 过审批）；
+ * 5. 撤销只撤最后一次写入（整篇快照回滚会连带抹掉更新的条目），且不得跨 Bot 撤别人的记录。
  *
  * 负对照：把 `store.apply` 里 `history | undo` 那行调度删掉，第 1–3 组全红。
  */
@@ -92,9 +93,14 @@ test('history 一行一条：eventId / 时间 / op / 来源 / 摘要，不 dump 
     .map((match) => Number(match[1]));
   assert.deepEqual([...ids].sort((a, b) => b - a), ids, '账本按 eventId 倒序');
 
-  // limit 生效（显式给 1 就只有一行）
+  // limit 生效（显式给 1 就只有一行）；越界/非法值收敛到 [1, 100]，不因为模型写 0 或 -3 就报错或全量 dump
   const only1 = await call({ action: 'history', limit: 1 });
   assert.equal(text(only1).split('\n').filter((row) => row.startsWith('#')).length, 1);
+  for (const bogus of [0, -3, Number.NaN]) {
+    const clamped = await call({ action: 'history', limit: bogus });
+    assert.ok(!clamped.isError, text(clamped));
+    assert.equal(text(clamped).split('\n').filter((row) => row.startsWith('#')).length, 1, `limit=${bogus} 收到 1 条`);
+  }
 });
 
 // ---------------------------------------------------------------- 2. undo 真的回滚
@@ -186,7 +192,45 @@ test('user 作用域的 history 是只读：不走 memory.write.user 审批', as
   assert.equal(undoVerdict.capability, 'memory.write.user');
 });
 
-// ---------------------------------------------------------------- 5. ACP 桥接对齐
+// ------------------------------------------------- 5. 撤销的两道早拒（review 补）
+test('undo 只撤最后一次写入：撤旧记录会连带抹掉之后写的条目，所以早拒', async () => {
+  await call({ action: 'add', content: '底稿一条' });
+  const firstAdd = latestEvent((row) => row.op === 'add' && row.after.includes('底稿一条'));
+  await call({ action: 'add', content: '后来的那条' });
+  const refused = await call({ action: 'undo', eventId: firstAdd.id });
+  assert.equal(refused.isError, true);
+  assert.match(text(refused), /之后记忆又改过/);
+  assert.match(human(), /底稿一条/, '早拒时一个字节都不许动');
+  assert.match(human(), /后来的那条/, '更新的条目不能被连带抹掉');
+
+  // 按时间倒着撤才允许：先撤最新那条，它之前那条就重新是「最新」
+  const secondAdd = latestEvent((row) => row.op === 'add' && row.after.includes('后来的那条'));
+  const undoneSecond = await call({ action: 'undo', eventId: secondAdd.id });
+  assert.ok(!undoneSecond.isError, text(undoneSecond));
+  const undoneFirst = await call({ action: 'undo', eventId: firstAdd.id });
+  assert.ok(!undoneFirst.isError, text(undoneFirst));
+  assert.doesNotMatch(human(), /底稿一条/);
+});
+
+test('undo 撤不掉别的 Bot 的账本记录：eventId 全局自增，必须核归属', async () => {
+  const other = platform.store.createBot({ name: 'OtherLedgerBot' });
+  const seeded = platform.memory.apply('bot', { action: 'add', content: '别的 Bot 的一条' }, other, {
+    botId: other.id,
+    conversationId: null,
+    source: 'tool',
+  });
+  assert.ok(seeded.ok, seeded.message);
+  const event = platform.memory
+    .history('bot', other, 5)
+    .find((row) => row.op === 'add' && row.after.includes('别的 Bot 的一条'));
+  assert.ok(event, '另一个 Bot 的账本里有这条');
+  const refused = await call({ action: 'undo', eventId: event.id });
+  assert.equal(refused.isError, true);
+  assert.match(text(refused), /不是当前 Bot 的记忆记录/);
+  assert.match(platform.memory.read('bot', other).text, /别的 Bot 的一条/, '越权撤销不能生效');
+});
+
+// ---------------------------------------------------------------- 6. ACP 桥接对齐
 test('ACP 侧 runMemoryTool 与原生工具同语义：history 同格式、undo 同样能回滚、错误同样是中文', async () => {
   const services = {
     memory: platform.memory,

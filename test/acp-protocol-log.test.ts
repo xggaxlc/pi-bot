@@ -277,11 +277,27 @@ test('E2E：真的开满四档跑一轮 ACP，协议照常工作、日志里没�
       { name: 'Logged', command: process.execPath, args: [fixturePath], cwd: workspaceDir },
       cfgPath,
     );
+    // 提示词里带一个假凭据：agent 会原样回显，于是它同时出现在出站帧与进站帧里 ——
+    // 标题说的「日志里没有明文密钥」就靠这条断言真的验一次（而不是只测「没崩」）。
     const { result, lines } = await captureLogs(async () =>
-      manager.runPrompt({ agentId: 'logged', prompt: 'hello LOGGED_TURN', cwd: workspaceDir, customPath: cfgPath }),
+      manager.runPrompt({
+        agentId: 'logged',
+        prompt: `hello LOGGED_TURN Authorization: Bearer ${FAKE.bearer}`,
+        cwd: workspaceDir,
+        customPath: cfgPath,
+      }),
     );
     assert.equal(result.stopReason, 'end_turn', '开了协议日志也必须跑完这一轮');
     assert.match(result.text, /LOGGED_TURN/, '提示词要原样到达 agent 并回显');
+    assert.equal(
+      lines.some((line) => line.includes(FAKE.bearer)),
+      false,
+      `协议日志里出现了明文 token：\n${lines.filter((line) => line.includes(FAKE.bearer)).join('\n')}`,
+    );
+    assert.ok(
+      lines.some((line) => line.includes('Bearer [已脱敏]')),
+      `凭据应该被打码成占位符，而不是整段消失（否则看不出这里原本有认证头）`,
+    );
 
     const frames = lines.filter((line) => line.includes('acp-protocol:'));
     const show = () => frames.slice(0, 8).join('\n');
@@ -355,6 +371,29 @@ test('redactSecretsInText：JSON 帧里的凭据头也认得（raw 档最常见�
   const out = redactSecretsInText(frame);
   assert.equal(out.includes(FAKE.bearer), false, out);
   assert.match(out, /"authorization":"Bearer \[已脱敏\]"/, '折完还得是合法 JSON，端口号的引号不能被吃掉');
+});
+
+test('redactSecretsInText：JSON 里被引号包住的 key（env / header 形态）也认得', () => {
+  // 协议帧是 JSON：`{"x-api-key": …}` / `{"OPENAI_API_KEY": …}` 是最常见的形态，而 key 前缀字符类原来只认
+  // 空白和括号，被一个双引号挡住 —— 整条凭据原样进日志。这条用例守的就是这个绕过。
+  // 值全部引用 FAKE 构造串（纯变量引用；夹具里没有看起来像真 key 的字面量）。
+  // 这里喂的是**原始 JSON 行**，与 protocol-log 的 `raw` 档走同一条路径。
+  const opaque = FAKE.stderrToken;
+  const frame =
+    `{"jsonrpc":"2.0","method":"session/new","params":{"mcpServers":[{"name":"x","env":` +
+    `{"OPENAI_API_KEY":"${opaque}","ANTHROPIC_AUTH_TOKEN":"${opaque}"}}],` +
+    `"headers":{"x-api-key":"${opaque}"},"cookie":"${opaque}"}}`;
+  const out = redactSecretsInText(frame);
+  assert.equal(out.includes(opaque), false, `引号包住的 key 漏了: ${out}`);
+  assert.ok((out.match(/已脱敏/g) ?? []).length >= 4, `四处 key/头都该有占位符: ${out}`);
+  assert.ok(out.startsWith('{"jsonrpc":"2.0"'), `折完还是 JSON 形状: ${out}`);
+
+  // 用量字段不能被误伤（`token` 后面跟着 `s` 就交不出 `[:=]`）。
+  const usage = 'input_tokens=1200 total_tokens=3400 max_tokens=8192';
+  assert.equal(redactSecretsInText(usage), usage, `不该动用量字段: ${redactSecretsInText(usage)}`);
+
+  // 新规则同样要幂等（stderr 尾部与协议帧会重复过）。
+  assert.equal(redactSecretsInText(out), out, '重复过一遍必须不变（幂等）');
 });
 
 test('redactSecretsInText：data URI 与超长 base64 也折叠（复用原有行为）', () => {

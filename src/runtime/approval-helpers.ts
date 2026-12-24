@@ -4,9 +4,14 @@ import { PATHS } from '../config.js';
 import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
 import { getEnvironment } from '../domain/environments.js';
-import { expandToolPath, isPathInside, resolveCanonicalPath } from '../domain/path-normalize.js';
+import { expandToolPath, isPathInside, resolveCanonicalPath, resolveCanonicalPathChecked } from '../domain/path-normalize.js';
 import type { Capability } from '../domain/security.js';
-import { extractShellPathCandidates } from '../domain/shell-secrets-scan.js';
+import {
+  expandShellBraces,
+  extractShellPathCandidates,
+  hasGlobMeta,
+  matchGlobComponent,
+} from '../domain/shell-secrets-scan.js';
 import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
@@ -300,9 +305,70 @@ export function findProtectedSecretsInCommand(cwd: string, command: string): str
     env: { HOME: os.homedir(), USERPROFILE: os.homedir(), PI_BOT_DATA: PATHS.data },
   });
   for (const candidate of candidates) {
-    if (isProtectedSecretsTarget(cwd, candidate)) return candidate;
+    if (shellCandidateHitsProtectedSecrets(cwd, candidate)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * 一个 token 的「shell 会怎么读它」：原样写法、花括号展开后的每个分支、以及（POSIX）反斜杠去掉之后的拼写
+ * （bash 引号外 `\x` 就是 `x`；Windows 上 `\` 是分隔符，不能去）。任一种拼写命中就命中。
+ */
+function shellCandidateHitsProtectedSecrets(cwd: string, candidate: string): boolean {
+  for (const variant of shellSpellings(candidate)) {
+    if (isProtectedSecretsTarget(cwd, variant)) return true;
+    if (hasGlobMeta(variant) && globCouldReachProtectedSecrets(cwd, variant)) return true;
+  }
+  return false;
+}
+
+function shellSpellings(candidate: string): string[] {
+  const spellings = new Set<string>(expandShellBraces(candidate));
+  spellings.add(candidate);
+  // `~user/rest`：`expandToolPath` 只认 `~` 与 `~/`，于是 `cat ~someone/.pi-bot/secrets/x` 会被解析成
+  // `<cwd>/~someone/...` 而漏判 —— 同一个目录换个箭头就绕过去了。保守地再按「当它是当前用户的家目录」判一遍：
+  // 只可能多拒（`~otheruser/.pi-bot/secrets/x` 本来也在凭据目录里），不会放过。
+  for (const variant of Array.from(spellings)) {
+    if (/^~[^/\\][^/\\]*[/\\]/.test(variant)) {
+      const withoutUser = variant.replace(/^~[^/\\]+/, '~');
+      spellings.add(withoutUser);
+    }
+  }
+  // 先拍快照：循环里还会往里加去转义的变体，直接迭代 Set 会连新加的也走一遍。
+  const present = Array.from(spellings);
+  for (const variant of present) {
+    if (process.platform !== 'win32' && variant.includes('\\')) {
+      spellings.add(variant.replace(/\\(.)/gs, '$1'));
+    }
+  }
+  return [...spellings];
+}
+
+/**
+ * 一条带通配符的 token 能不能展开到凭据目录里：`<data>/secr*` + `/x` 词法上落在 `<data>` 下，展开后却是
+ * `<data>/secrets/x`，所以单靠 `isProtectedSecretsTarget` 判不出来。
+ *
+ * 做法：取通配符之前那段（一定是个确定目录，`resolveCanonicalPath` 先把软链解掉），再把「从它到凭据路径的相对
+ * 路径」逐段与通配符比对。逐段匹配、`*` 不跨 `/`，所以只看“能不能落到这个已知目标上”，不去穷举目录。
+ */
+function globCouldReachProtectedSecrets(cwd: string, token: string): boolean {
+  const absolute = expandToolPath(cwd, token);
+  const parsed = path.parse(absolute);
+  const parts = absolute.slice(parsed.root.length).split(path.sep).filter(Boolean);
+  const firstGlob = parts.findIndex((part) => hasGlobMeta(part));
+  if (firstGlob < 0) return false;
+  const prefix = resolveCanonicalPath(path.resolve(parsed.root, ...parts.slice(0, firstGlob)));
+  const pattern = parts.slice(firstGlob);
+  for (const target of [path.resolve(PATHS.secrets), path.resolve(PATHS.data, 'auth.password')]) {
+    const rel = path.relative(prefix, resolveCanonicalPath(target));
+    if (rel === '') return true;
+    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue;
+    const relParts = rel.split(path.sep);
+    // 通配符必须至少覆盖到「凭据路径的每一段」；后面再多几段就是凭据目录里面的东西，同样是命中。
+    if (pattern.length < relParts.length) continue;
+    if (relParts.every((name, index) => matchGlobComponent(pattern[index]!, name))) return true;
+  }
+  return false;
 }
 
 export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean {
@@ -320,6 +386,16 @@ export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean 
     if (
       isPathInside(resolvedSecrets, resolvedTarget) ||
       isPathInside(resolvedAuthPassword, resolvedTarget)
+    ) {
+      return true;
+    }
+    // 第三道：`resolveCanonicalPath` 会把 `..` 先按词法折叠，于是 `<cwd>/missing/../to-secrets/x`（`to-secrets`
+    // 软链进凭据目录）解不到目标上。`resolveCanonicalPathChecked` 按内核顺序走、且解析悬空链接，只用来**多报**，
+    // 不会把已判定的命中推翻。`!ok`（EACCES/ELOOP…）就跳过，不把“没权限看”当成“不是凭据”。
+    const checkedTarget = resolveCanonicalPathChecked(target);
+    if (
+      checkedTarget.ok &&
+      (isPathInside(resolvedSecrets, checkedTarget.path) || isPathInside(resolvedAuthPassword, checkedTarget.path))
     ) {
       return true;
     }

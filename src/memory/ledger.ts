@@ -16,7 +16,7 @@ import { renderMemoryHistory } from './events-render.js';
 export interface MemoryLedgerStore {
   read(scope: MemoryScope, bot: BotConfig): MemoryResult['view'];
   history(scope: MemoryScope, bot: BotConfig, limit?: number): MemoryEvent[];
-  undo(eventId: number, actor: MemoryActor, expectScope?: MemoryScope): { ok: boolean; message: string };
+  undo(eventId: number, actor: MemoryActor, expect?: { scope: MemoryScope; owner: string }): { ok: boolean; message: string };
 }
 
 /** `op` 只收 `history` / `undo`：其它分支是真正的写入，留在 `store.applyInner`。 */
@@ -32,7 +32,9 @@ export function applyLedgerOp(
     const events = op.limit === undefined ? store.history(scope, bot) : store.history(scope, bot, op.limit);
     return { ok: true, message: renderMemoryHistory(events), view: store.read(scope, bot) };
   }
-  // 带上调用方的 scope：撤销别的作用域要先按那个作用域过审批（见 `store.undo`）。
-  const undone = store.undo(op.eventId, actor, scope);
+  // 带上调用方的 scope 与 owner：撤别的作用域要先按那个作用域过审批，撤别的 Bot 的记录则直接拒绝
+  // （`eventId` 是全局自增的，不核归属等于任何 Bot 都能改别人的记忆）。见 `store.undo`。
+  const { owner } = store.read(scope, bot);
+  const undone = store.undo(op.eventId, actor, { scope, owner });
   return { ok: undone.ok, message: undone.message, view: store.read(scope, bot) };
 }

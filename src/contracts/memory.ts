@@ -46,7 +46,9 @@ export type MemoryOp =
   /**
    * 撤销账本里的**一条**变更。`undo` 自己也会被记成一条新事件（`op: 'undo'`），所以可重复审计；
    * 只能撤 `isUndoableMemoryOp` 允许的 op（写入类），`search` 这类只读审计行故意不可撤销。
-   * 作用域不看调用方传的 `scope`，看被撤销那条事件自己的 scope/owner —— 撤销的对象是既成事实。
+   * 撤销**落到**哪个文件由那条事件自己的 scope/owner 决定（撤销的对象是既成事实）；工具侧另有三道早拒：
+   * 作用域必须与调用方一致（否则先按 `user` 过审批）、归属必须是当前 Bot、且那条之后不能再有写入
+   * （整篇快照回滚会连带抹掉更新的条目）—— 见 `MemoryStore.undo`。
    */
   | { action: 'undo'; eventId: number };
 

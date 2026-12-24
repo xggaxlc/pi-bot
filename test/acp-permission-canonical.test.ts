@@ -76,7 +76,7 @@ const OPTIONS = [
 
 type Verdict = 'allow' | 'ask' | 'deny';
 
-function makeHarness(agentId: string, verdict: Verdict = 'ask') {
+function makeHarness(agentId: string, verdict: Verdict = 'ask', cwd: string = agentCwd) {
   const audits: Array<Record<string, unknown>> = [];
   const approvals: Array<Record<string, unknown>> = [];
   const evaluations: Array<{ tool: string; args: Record<string, unknown> }> = [];
@@ -103,7 +103,7 @@ function makeHarness(agentId: string, verdict: Verdict = 'ask') {
     botId: 'bot-canon',
     agentId,
     conversationId: 'conv-canon',
-    cwd: agentCwd,
+    cwd,
     sessionKind: 'dm',
     customAcpPath: CONFIG_PATH,
     approvalWaitMs: 100,
@@ -209,6 +209,54 @@ test('workspace_edits：多路径（move 的 src/destination）必须全部在 c
   assert.equal(h.approvals.length, 1);
 });
 
+test('workspace_edits：缺失段后跟已存在软链，不能按词法折叠判成 cwd 内', async () => {
+  const h = makeHarness('ws-edits', 'ask');
+  // `<cwd>/missing/../link-out/pwn.txt`：`missing` 还不存在，但 `link-out` 是指向工作区外的已存在软链。
+  // 内核里 `..` 作用在 link-out 的真实目标上（`<outside>/pwn.txt`），而 `path.resolve` 那种词法折叠会得到
+  // `<cwd>/link-out/pwn.txt`——调用方若先折叠再打开（Node 的 path.resolve 就是），写的就是工作区外。
+  const spelling = `${agentCwd}${sep}missing${sep}..${sep}link-out${sep}pwn.txt`;
+  const res = await h.handler(request('edit', { path: spelling }));
+  assert.equal(chosen(res), 'reject-1', '缺失段不能成为跳过软链的白名单');
+  assert.equal(h.approvals.length, 1, '越界写法必须回到 follow_policy 的审批路径');
+
+  const direct = resolveCanonicalToolPath(agentCwd, spelling);
+  assert.equal(direct.ok, true);
+  if (direct.ok) assert.equal(direct.path, path.join(realRoot, 'outside', 'pwn.txt'));
+});
+
+test('尾随空格是 POSIX 合法文件名：不能 trim 成另一个文件再判成 cwd 内', async () => {
+  const spacedLink = `${agentCwd}${sep}pwn `;
+  fs.rmSync(spacedLink, { force: true });
+  fs.symlinkSync(path.join(outsideDir, 'spaced.txt'), spacedLink);
+  const h = makeHarness('ws-edits', 'ask');
+  const res = await h.handler(request('edit', { path: spacedLink }));
+  assert.equal(chosen(res), 'reject-1', '`pwn ` 是指向工作区外的软链，trim 成 `pwn` 就判错了');
+  assert.equal(h.approvals.length, 1);
+  fs.rmSync(spacedLink, { force: true });
+});
+
+test('workspace_edits：cwd 是家目录 / 根 / 数据目录祖先时不自动放行（只退回 follow_policy）', async () => {
+  // 这三种 cwd 都是合法的运行目录，但把「在 cwd 内」当成「不用问」等于把整棵树都送出去：家目录下就有
+  // `~/.ssh`，数据目录下就是凭据库，根则什么都有。所以自动放行必须要求 cwd 是一个真正的边界。
+  const cases: Array<[string, string, string]> = [
+    ['home', os.homedir(), path.join(os.homedir(), 'pi-bot-canonical-probe.txt')],
+    ['root', path.parse(root).root, path.join(realRoot, 'outside', 'pwn.txt')],
+    ['data-ancestor', root, path.join(realRoot, 'anywhere.txt')],
+  ];
+  for (const [label, cwd, target] of cases) {
+    const h = makeHarness('ws-edits', 'ask', cwd);
+    const res = await h.handler(request('edit', { path: target }));
+    assert.equal(chosen(res), 'reject-1', `${label}：${target} 不得自动放行`);
+    assert.equal(h.approvals.length, 1, `${label}：应退回 follow_policy 并弹审批卡`);
+  }
+});
+
+test('workspace_edits：普通工作区（数据目录的子目录）仍然是窄边界', async () => {
+  const h = makeHarness('ws-edits', 'ask');
+  const res = await h.handler(request('edit', { path: path.join(agentCwd, 'normal.ts') }));
+  assert.equal(chosen(res), 'allow-1');
+});
+
 test('workspace_edits：非编辑类工具（read / execute）即使路径在 cwd 内也不自动放行', async () => {
   const h = makeHarness('ws-edits', 'ask');
   const read = await h.handler(request('read', { path: path.join(agentCwd, 'main.ts') }));
@@ -281,6 +329,13 @@ test('resolveCanonicalPathChecked：悬空软链解析到目标、软链环拒�
   const dangling = resolveCanonicalPathChecked(danglingOut);
   assert.equal(dangling.ok, true);
   if (dangling.ok) assert.equal(dangling.path, path.join(realRoot, 'outside', 'not-created', 'x.txt'));
+
+  // 悬空软链后面跟 `..`：`..` 必须作用在链接目标上（内核顺序），不是链接自己的目录。
+  const throughDangling = resolveCanonicalPathChecked(`${danglingOut}${sep}..${sep}y.txt`);
+  assert.equal(throughDangling.ok, true);
+  if (throughDangling.ok) {
+    assert.equal(throughDangling.path, path.join(realRoot, 'outside', 'not-created', 'y.txt'));
+  }
 
   const loop = resolveCanonicalPathChecked(loopA);
   assert.equal(loop.ok, false);

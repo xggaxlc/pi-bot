@@ -180,6 +180,20 @@ function isMissingSegmentCode(code: string): boolean {
 }
 
 /**
+ * The path a segment inside a **dangling** link lands on, spelled the way the kernel reads it: the segments after the
+ * link apply to the link's target, so they are appended **without** collapsing `..` (`path.resolve` would collapse it
+ * against the link's *own* directory, which is not where the write goes). The result is handed back to
+ * `resolveCanonicalPathChecked`, which walks `..` in kernel order like any other spelling.
+ */
+function rebaseThroughLink(linkPath: string, linkDest: string, rest: readonly string[]): string {
+  const base = path.isAbsolute(linkDest)
+    ? linkDest
+    : `${path.dirname(linkPath)}${path.sep}${linkDest}`;
+  if (rest.length === 0) return base;
+  return `${base}${base.endsWith(path.sep) ? '' : path.sep}${rest.join(path.sep)}`;
+}
+
+/**
  * `resolveCanonicalPath`, but **refuses to guess** — the answer a fail-closed caller needs.
  *
  * `resolveCanonicalPath` never fails: when a segment cannot be `lstat`ed it treats everything from there on as
@@ -191,9 +205,10 @@ function isMissingSegmentCode(code: string): boolean {
  *
  * - **exists / will be created** (`ok`): every segment up to the first missing one resolved; a missing tail is
  *   appended to the canonical path of that deepest existing ancestor — so a new file is judged by *where it will be
- *   created*, which is what the caller is about to do.
+ *   created*, which is what the caller is about to do. When that tail carries `..` it is re-resolved once after
+ *   collapsing, so an existing link *behind* the gap (`<cwd>/missing/../link/x`) is still walked through.
  * - **dangling symlink** (`ok`): resolved through `readlink` so the path it will be created at is the link target,
- *   not the link. A write through `<cwd>/link` where `link -> /elsewhere/x` must not count as "inside cwd".
+ *   not the link, and the segments after it are applied to the *target* (kernel order, `..` included).
  * - **undecidable** (`!ok`): `EACCES` / `EPERM` / `ELOOP` / `ENOTDIR` on any segment, a root that does not exist
  *   (bogus drive), a `readlink` failure, or more than 16 link hops. Callers must fail closed on this.
  *
@@ -232,9 +247,15 @@ export function resolveCanonicalPathChecked(target: string, depth = 0): Canonica
     } catch (error) {
       const code = errorCodeOf(error);
       // Only "this segment does not exist yet" is decidable: it will be created under `cur`, which does exist.
-      // Below `cur` nothing exists, so the remaining segments contain no links and `..` is safe to collapse.
       if (!isMissingSegmentCode(code)) return { ok: false, reason: code };
-      return { ok: true, path: path.resolve(cur, ...parts.slice(i)) };
+      const collapsed = path.resolve(cur, ...parts.slice(i));
+      // Collapsing the missing tail is only safe when the tail has nothing left to settle. It does when it contains
+      // `..` (it would step out of a directory that does not exist yet, but a *later* existing link is exactly what
+      // it must not skip: `<cwd>/missing/../link-out/x` is `<cwd>/link-out/x`, i.e. outside when `link-out` leaves the
+      // workspace — and a caller that collapses lexically before opening, as `path.resolve` does, really writes there).
+      // Re-resolving the collapsed spelling walks the links that are left; the second pass has no `..`, so it stops.
+      if (collapsed !== absolute && depth < 16) return resolveCanonicalPathChecked(collapsed, depth + 1);
+      return { ok: true, path: collapsed };
     }
     if (stat.isSymbolicLink()) {
       try {
@@ -249,8 +270,7 @@ export function resolveCanonicalPathChecked(target: string, depth = 0): Canonica
         } catch (readError) {
           return { ok: false, reason: errorCodeOf(readError) };
         }
-        const rebased = path.resolve(path.dirname(next), linkDest, ...parts.slice(i + 1));
-        return resolveCanonicalPathChecked(rebased, depth + 1);
+        return resolveCanonicalPathChecked(rebaseThroughLink(next, linkDest, parts.slice(i + 1)), depth + 1);
       }
     } else {
       cur = next;

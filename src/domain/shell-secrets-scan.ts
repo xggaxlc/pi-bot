@@ -5,7 +5,7 @@
  * 永不可访问」的硬规则直接看参数就够了。`bash` 没有 `path`，命令是一整条字符串 —— 不扫命令行，
  * `bash: command="cat ~/.pi-bot/secrets/xxx"` 就只按普通 `shell` 能力走策略，策略 allow 时明文凭据直接出来。
  *
- * 这个模块**只做分词与变量展开，不做归属判定**。这是刻意的分工：
+ * 这个模块**只做分词、变量/花括号展开与 glob 计算，不做归属判定**。这是刻意的分工：
  * - 归属判定只有一个实现（`runtime/approval-helpers.ts` 的 `isProtectedSecretsTarget`，走 realpath + 大小写
  *   归一），扫出来的候选原样交给它，两侧不可能给出不同答案；
  * - 因此「命令里出现 secrets 这个词」不会命中：`secrets` 这个词解析成 `<cwd>/secrets`，除非 cwd 真的就是数据
@@ -16,12 +16,25 @@
  * - 运行时才产生的路径：`$(echo c2VjcmV0cw== | base64 -d)`、`X=secret; cat ~/.pi-bot/$X/...`、从文件里读出来的路径；
  * - 不出现凭据路径的遍历：`find ~ -name '*.token'`、`grep -r xxx ~`（读的是整棵家目录，候选里没有 secrets）；
  * - `cd <data> && cat secrets/x`：相对路径按本命令的 cwd 判，`cd` 之后的隐含 cwd 不建模；
- * - 未知变量的拼接结果（`$FOO/...` 里 FOO 没有值时原样保留，解析成 `<cwd>/$FOO/...`，不算命中）。
- * 这些都是「策略层的早拒」的边界，真正的运行时限界仍然是 `shell-isolation.ts` 与 `secrets-guard.ts`。
+ * - 未知变量的拼接结果（`$FOO/...` 里 FOO 没有值时原样保留，解析成 `<cwd>/$FOO/...`，不算命中）；
+ * - `$'...'` ANSI-C 引号、`"` 以外的 shell 转义细节、以及“先写到临时文件再读”的两步操作。
+ *
+ * 反过来，这里**宁可误杀**：命令里把凭据路径当普通文本提到（`echo "<data>/secrets 是凭据目录"`）也会被拒，
+ * 因为“这个 token 会落到凭据目录”与“这句话只是描述”在分词层面无法区分。模型换一种说法即可。
+ *
+ * 花括号（`{a,b}`）与 glob（`*` / `?` / `[...]`）以前是可绕过的：`<data>/secr*` + `/x` 词法上不在凭据目录里，
+ * 展开后却是。现在由 `expandShellBraces` 展开分支、由 `matchGlobComponent` 判“这条 glob 有没有可能落到凭据路径上”。
  */
 
-/** 命令行里会切开 token 的字符（空白 + shell 元字符 + 引号 + 赋值号）。刻意把 `=` 切开：`P=/x/y` 的右半边是路径。 */
-const TOKEN_SPLIT = /[\s|;&()<>`"'=]+/;
+import { CASE_INSENSITIVE_FS } from './path-normalize.js';
+
+/**
+ * 命令行里会切开 token 的字符（空白 + shell 元字符 + 赋值号）。刻意把 `=` 切开：`P=/x/y` 的右半边是路径。
+ *
+ * 引号**不再**是分隔符：`"$HOME"/.pi-bot/secrets/x` 以前会被切成 `$HOME` 与 `/.pi-bot/secrets/x` 两段，
+ * 两段都不在凭据目录里，整条命令直接绕过硬规则；现在引号只在 token 内部被去掉。
+ */
+const TOKEN_SPLIT = /[\s|;&()<>=]+/;
 
 /** `$NAME` / `${NAME}`。未知变量原样保留（展开成 `''` 会把「拼不出来的路径」变成一条合法相对路径）。 */
 const DOLLAR_VAR = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
@@ -66,11 +79,96 @@ export function extractShellPathCandidates(command: string, options: ShellPathCa
   const candidates = new Set<string>();
   for (const piece of command.split(TOKEN_SPLIT)) {
     if (piece === '') continue;
-    const token = expandShellVariables(piece, options.env).trim();
+    // 引号只是引用，不是路径的一部分：`cat "$HOME/x"` 与 `cat $HOME/x` 是同一个文件。
+    const unquoted = piece.replace(/["']/g, '');
+    const token = expandShellVariables(unquoted, options.env).trim();
     // 空 token（`$UNDEFINED` 展开成空串之后可能是它）没法判归属，也不该被当成 cwd。
     if (token === '') continue;
     candidates.add(token);
     if (candidates.size >= max) break;
   }
   return [...candidates];
+}
+
+/** 一个 token 里有没有 shell 的分量通配符（`*` / `?` / `[`）。 */
+export function hasGlobMeta(token: string): boolean {
+  return /[*?[]/.test(token);
+}
+
+/**
+ * bash 的花括号展开：`{a,b}` → `a` / `b`，可以嵌套但要有限（`{a,b}{c,d}` = 4 个）。
+ *
+ * 没有逗号的花括号（`{x}`）在 bash 里保持字面量，这里也原样返回。分支数封顶 `maxAlternatives`，
+ * 所以 `{a,b}{c,d}{e,f}...` 这种指数炸弹只会被截断，不会拖死一次工具调用。
+ *
+ * 返回值**包含**原 token（调用方总是要把原样写法也判一次）。
+ */
+export function expandShellBraces(token: string, maxAlternatives = 32): string[] {
+  if (!token.includes('{')) return [token];
+  let results = [token];
+  for (let round = 0; round < 8; round += 1) {
+    let expanded = false;
+    const next: string[] = [];
+    for (const current of results) {
+      const groups = [...current.matchAll(/\{([^{}]*)\}/g)];
+      const group = groups.find((match) => (match[1] ?? '').includes(','));
+      if (!group) {
+        next.push(current);
+        continue;
+      }
+      expanded = true;
+      const start = group.index ?? 0;
+      const before = current.slice(0, start);
+      const after = current.slice(start + group[0].length);
+      for (const alternative of (group[1] ?? '').split(',')) {
+        if (next.length >= maxAlternatives) break;
+        next.push(`${before}${alternative}${after}`);
+      }
+    }
+    results = next;
+    if (!expanded) break;
+  }
+  return results.slice(0, maxAlternatives);
+}
+
+/**
+ * 单个路径分量上的 shell glob 匹配（`*` 不跨 `/`，`?` 一个字符，`[abc]` 字符类）。
+ *
+ * 只用于判断“这条 glob **有没有可能**落到某个已知的凭据路径上”，所以匹配不上就返回 false（不抛异常）：
+ * 病态的 pattern（未闭合的 `[`）当普通字符处理，不会给调用方添一个新的失败模式。
+ */
+export function matchGlobComponent(pattern: string, name: string, caseInsensitive = CASE_INSENSITIVE_FS): boolean {
+  try {
+    return new RegExp(`^${globComponentToRegExpSource(pattern)}$`, caseInsensitive ? 'i' : '').test(name);
+  } catch {
+    return false;
+  }
+}
+
+function globComponentToRegExpSource(pattern: string): string {
+  let out = '';
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === '*') {
+      out += '[^/]*';
+      continue;
+    }
+    if (ch === '?') {
+      out += '[^/]';
+      continue;
+    }
+    if (ch === '[') {
+      const close = pattern.indexOf(']', i + 1);
+      if (close > i + 1) {
+        const body = pattern.slice(i + 1, close);
+        const negated = body.startsWith('!') || body.startsWith('^');
+        const inner = (negated ? body.slice(1) : body).replace(/[\\^\]]/g, '\\$&');
+        out += `[${negated ? '^' : ''}${inner}]`;
+        i = close;
+        continue;
+      }
+    }
+    out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return out;
 }
