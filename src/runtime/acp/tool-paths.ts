@@ -335,7 +335,16 @@ export function resolveToolPathOwnership(
  */
 export function isBroadWorkspaceRoot(canonicalCwd: string): boolean {
   if (path.parse(canonicalCwd).root === canonicalCwd) return true;
-  if (samePath(canonicalCwd, os.homedir())) return true;
+  // `canonicalCwd` is already realpath-resolved, so the home directory must be canonicalised too: when HOME is a
+  // symlink spelling (macOS `/var/folders/…`, `/tmp/…`) a lexical `samePath` against raw `os.homedir()` never
+  // matches and the home directory would auto-allow the whole tree under `workspace_edits`. If home cannot be
+  // settled, fail closed and treat the cwd as broad instead of auto-allowing something unverified.
+  try {
+    const home = resolveCanonicalPathChecked(os.homedir());
+    if (!home.ok || samePath(canonicalCwd, home.path)) return true;
+  } catch {
+    return true;
+  }
   return isPathInside(canonicalCwd, resolveCanonicalPath(PATHS.data));
 }
 
