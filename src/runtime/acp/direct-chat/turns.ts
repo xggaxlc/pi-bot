@@ -18,6 +18,7 @@ import {
   resolveTurnAcpModelAndThinking,
   settleTurnItem,
   dropQueuedItemsAsCancelled,
+  turnRequestIdOf,
 } from './shared.js';
 import type {
   PendingDirectMessage, ActiveDirectConversation, DirectTurnResult,
@@ -60,7 +61,7 @@ function fallbackUsage(run: ActiveDirectConversation): { used: number; size: num
 }
 
 async function writeAcpReplyError(run: ActiveDirectConversation, error: string, agentId?: string): Promise<DirectTurnResult> {
-  const data = { text: '', error, ...(agentId ? { agentId } : {}), at: Date.now() };
+  const data = { ...turnRequestIdOf(run), text: '', error, ...(agentId ? { agentId } : {}), at: Date.now() };
   await run.conversation.submit({ type: 'write', entry: { kind: 'app.acp-reply', data } }, ctx);
   return { ok: false, text: '', error };
 }
@@ -472,7 +473,7 @@ export async function recordCancelledNote(
     returnText = run.partial,
   ): Promise<DirectTurnResult> {
     await run.conversation.submit(
-      { type: 'write', entry: { kind: 'app.note', data: { text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() } } },
+      { type: 'write', entry: { kind: 'app.note', data: { ...turnRequestIdOf(run), turnCancelled: true, text: '已停止外部 ACP 智能体执行', level: 'warn', at: Date.now() } } },
       ctx,
     );
     return { ok: false, text: returnText, cancelled: true };

@@ -143,6 +143,7 @@ export const BOT_TRANSFER_ENTRY_KINDS: readonly string[] = [
   'app.followup-wake',
   'app.bg-job-done',
   'app.webhook-event',
+  'app.feishu-message',
   'app.bot-file',
   'app.bot-file-removed',
 ];

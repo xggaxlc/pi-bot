@@ -524,6 +524,10 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
           : '后台命令已结束';
     return { ...base, role: 'note', text: summary };
   }
+  if (record.kind === 'app.feishu-message') {
+    const data = (record.data ?? {}) as { sender?: unknown; text?: unknown };
+    return { ...base, role: 'note', text: `飞书 · ${String(data.sender ?? '')}：${String(data.text ?? '')}` };
+  }
   if (record.kind === 'app.webhook-event') {
     const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };
     const summary =

@@ -4,7 +4,7 @@ import type {
   AcpStreamProjectorHooks,
   TrackedDirectTool,
 } from '../stream-projector.js';
-import { ctx, log } from './shared.js';
+import { ctx, log, turnRequestIdOf } from './shared.js';
 import type { ActiveDirectConversation, DirectTurnResult } from './types.js';
 
 export interface FinalizeSuccessInput {
@@ -228,6 +228,7 @@ export class AcpTurnTranscript {
     await this.writeFinal({
       kind: 'app.acp-reply',
       data: {
+        ...turnRequestIdOf(this.run),
         text: entryText,
         ...(entryThinking ? { thinking: entryThinking } : {}),
         agentId: this.agentId,
@@ -284,6 +285,7 @@ export class AcpTurnTranscript {
     await this.writeFinal({
       kind: 'app.acp-reply',
       data: {
+        ...turnRequestIdOf(this.run),
         text: hasPartialText ? rawText : '',
         ...(hasPartialThinking ? { thinking: rawThinking } : {}),
         agentId: this.agentId,
@@ -317,6 +319,7 @@ export class AcpTurnTranscript {
     await this.writeFinal({
       kind: 'app.acp-reply',
       data: {
+        ...turnRequestIdOf(this.run),
         text: '',
         error: errorMessage,
         agentId: this.agentId,

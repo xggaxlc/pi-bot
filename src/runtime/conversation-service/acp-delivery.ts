@@ -104,6 +104,21 @@ export async function deliverAcpWebhookBatch(this: ConversationServiceInternal, 
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
+export async function deliverAcpFeishuMessage(
+  this: ConversationServiceInternal,
+  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sourceId: string },
+): Promise<void> {
+  const { sourceId, ...rest } = input;
+  await this.acpDirect.enqueuePersistedWake({
+    ...rest,
+    mode: 'followUp',
+    origin: 'system',
+    sessionKind: 'dm',
+    sourceKind: 'feishu',
+    sourceId,
+  });
+}
+
 export async function deliverAcpFollowUpWake(
   this: ConversationServiceInternal,
   input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
