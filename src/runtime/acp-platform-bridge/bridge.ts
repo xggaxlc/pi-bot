@@ -239,7 +239,8 @@ export class AcpPlatformBridge {
   private listToolsForContext(context: AcpBridgeSessionContext): McpToolDef[] {
     const allowed = allowedToolsForKind(context.sessionKind);
     const allowEval = isBrowserEvalEnabled();
-    const db = this.getServices()?.db.db;
+    // Without a database only this one tool is hidden; the list itself must not fail.
+    const db = this.getServices()?.db?.db;
     const feishuSend = db !== undefined && feishuSendVisible(db, context.botId);
     const source =
       context.sessionKind === 'swarm'
