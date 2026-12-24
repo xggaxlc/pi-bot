@@ -164,7 +164,13 @@ test('scan, candidates, rebind, unbind through the routes', async () => {
   const regroup = await call('POST', `/api/bots/${a}/feishu/rebind`, { changeOwner: false });
   assert.deepEqual([regroup.json.binding.status, regroup.json.binding.ownerKnown], ['waiting_group', true]);
   const reowner = await call('POST', `/api/bots/${a}/feishu/rebind`, { changeOwner: true });
-  assert.deepEqual([reowner.json.binding.status, reowner.json.binding.ownerKnown], ['waiting_group', false]);
+  assert.equal(reowner.status, 409, 'an outdated page cannot change the owner while a group is awaited');
+  assert.match(reowner.json.error, /不能换主人/);
+  assert.equal((await call('GET', `/api/bots/${a}/feishu`)).json.binding.ownerKnown, true);
+  await connection.deliver({ messageId: 'om_c3', senderOpenId: 'ou_stranger_9876', chatId: 'oc_team', text: '回来了' });
+  assert.equal((await call('GET', `/api/bots/${a}/feishu`)).json.binding.status, 'active');
+  const changed = await call('POST', `/api/bots/${a}/feishu/rebind`, { changeOwner: true });
+  assert.deepEqual([changed.json.binding.status, changed.json.binding.ownerKnown], ['waiting_group', false]);
   assert.equal((await call('POST', `/api/bots/${b}/feishu/rebind`, { changeOwner: false })).status, 404);
   assert.equal((await call('POST', `/api/bots/${b}/feishu/enable`)).status, 404);
 

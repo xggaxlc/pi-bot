@@ -334,7 +334,7 @@ export class FeishuLink {
       }
     }
     if (!this.isHere(secret.enabledOn)) writeFeishuSecret(botId, { ...secret, enabledOn: this.here }, this.now());
-    // Replies that were waiting go out on the message service's next tick.
+    // Questions that were waiting when the group was lost stay dropped; new ones are answered again.
     if (binding.status === 'suspended') resumeFeishuBinding(this.deps.db, botId, this.now());
     await this.sync(botId);
   }

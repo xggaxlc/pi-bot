@@ -23,6 +23,7 @@ const TEXT = {
   notConnected: '还没有连上飞书，请稍后再试。',
   candidateGone: '这条消息已经过期或处理过了，请让对方在群里重新 @ 机器人一次。',
   alreadyBound: '已经绑定了群，这条消息不用再确认。',
+  ownerWhileWaiting: '正在等待绑定群，现在不能换主人。请先完成绑定，或者解绑后重新接入。',
 };
 
 export function registerFeishu(app: Hono, platform: Platform): void {
@@ -107,6 +108,8 @@ export function registerFeishu(app: Hono, platform: Platform): void {
   app.post('/api/bots/:id/feishu/rebind', (c) =>
     guarded(c, async (botId) => {
       const body = await parseJsonBody(c, rebindSchema, { fallback: {} });
+      // Waiting keeps the person it waits for, so this cannot be done now; an outdated page must not think it was.
+      if (body.changeOwner === true && link.state(botId).binding?.status === 'waiting_group') throw new FeishuRequestError(409, TEXT.ownerWhileWaiting);
       if (!(await platform.feishu.rebind(botId, body.changeOwner === true))) throw new FeishuRequestError(404, FEISHU_LINK_TEXT.notBound);
       return c.json<FeishuState>(stateOf(botId));
     }),
