@@ -32,6 +32,7 @@ const {
   PATH_SCAN_LIMIT_SENTINEL,
   collectToolPathStrings,
   findUnrecognizedOutsidePath,
+  isBroadWorkspaceRoot,
   isDangerousWorkspaceEditTarget,
 } = await import('../src/runtime/acp/tool-paths.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
@@ -256,6 +257,38 @@ test('workspace_edits：cwd 是家目录 / 根 / 数据目录祖先时不自动�
     const res = await h.handler(request('edit', { path: target }));
     assert.equal(chosen(res), 'reject-1', `${label}：${target} 不得自动放行`);
     assert.equal(h.approvals.length, 1, `${label}：应退回 follow_policy 并弹审批卡`);
+  }
+});
+
+test('isBroadWorkspaceRoot：HOME 是软链路径时，realpath 后的家目录仍判为 broad（子目录不是）', async () => {
+  // macOS 的 `mktemp -d` 给 `/var/folders/…`（`/private/var/…` 的软链）；cwd 已走 realpath，家目录若还拿未规范化
+  // 的 `os.homedir()` 做词法比较就永远不相等，`workspace_edits` 会把整个家目录自动放行。
+  const homeReal = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-home-real-'));
+  const linkParent = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-home-link-'));
+  const homeLink = path.join(linkParent, 'home');
+  fs.symlinkSync(homeReal, homeLink);
+  const savedHome = process.env.HOME;
+  try {
+    process.env.HOME = homeLink;
+    const canonicalHome = fs.realpathSync.native(homeReal);
+    assert.equal(isBroadWorkspaceRoot(canonicalHome), true, 'HOME 走软链时 realpath(家目录) 仍是家目录');
+    const child = path.join(homeReal, 'project');
+    fs.mkdirSync(child, { recursive: true });
+    assert.equal(
+      isBroadWorkspaceRoot(fs.realpathSync.native(child)),
+      false,
+      '家目录下的工作区子目录仍是窄边界',
+    );
+
+    const h = makeHarness('ws-edits', 'ask', canonicalHome);
+    const res = await h.handler(request('edit', { path: path.join(canonicalHome, 'probe.txt') }));
+    assert.equal(chosen(res), 'reject-1', '软链 HOME 下对家目录的编辑不得自动放行');
+    assert.equal(h.approvals.length, 1, '应退回 follow_policy 并弹审批卡');
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+    fs.rmSync(homeReal, { recursive: true, force: true });
+    fs.rmSync(linkParent, { recursive: true, force: true });
   }
 });
 
