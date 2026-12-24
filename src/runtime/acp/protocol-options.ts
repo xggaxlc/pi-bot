@@ -59,6 +59,12 @@ export type AcpPromptStreamEvent =
   | { type: 'text'; text: string }
   | { type: 'thinking'; text: string }
   | { type: 'usage'; used: number; size: number }
+  /**
+   * 收到一个本层不消费的 `session/update` 变体（每轮每种变体只发一次，见 prompt.ts 的去重留痕）。
+   * `kind: 'known'` = v1 已知但本产品还没渲染的类型（plan / current_mode_update / …）；
+   * `kind: 'unknown'` = 完全不在 v1 清单里，可能是协议漂移。下游应当安全忽略，不要渲染。
+   */
+  | { type: 'notice'; variant: string; kind: 'known' | 'unknown'; summary: string }
   | {
       type: 'tool_call';
       callId: string;
