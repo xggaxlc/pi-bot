@@ -26,7 +26,6 @@ import {
 import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
-import { accessView } from './access.js';
 import { FEISHU_REFUSAL_TEXT, feishuChatRefusal } from './binding.js';
 import type {
   FeishuConnection,
@@ -320,7 +319,7 @@ export class FeishuLink {
         connection,
         ...(lastError ? { lastError } : {}),
         candidates: this.deps.service.candidates(botId),
-        ...(binding.status !== 'waiting_group' ? { access: accessView(this.deps.db, binding) } : {}),
+        ...(binding.status !== 'waiting_group' ? { accessMode: binding.accessMode } : {}),
       },
     };
   }

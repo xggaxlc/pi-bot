@@ -15,10 +15,8 @@ const { app, platform } = await import('../src/server.js');
 const F = await import('../src/db/feishu.js');
 const { migrateBotDb } = await import('../src/db/schema.js');
 const { createApproval, getApproval } = await import('../src/db/approvals.js');
-const { listFeishuAllowedMembers } = await import('../src/db/feishu-access.js');
 const { renderFeishuMessage } = await import('../src/domain/feishu-prompt.js');
 const { feishuSendRelease, feishuSendVisible } = await import('../src/domain/feishu-send.js');
-const { feishuMemberKey } = await import('../src/runtime/feishu/access.js');
 const { nativeContent, savedImagePath } = await import('../src/runtime/feishu/images.js');
 const { fromNormalized } = await import('../src/runtime/feishu/inbound.js');
 const { createLarkPlatformWith } = await import('../src/runtime/feishu/lark-platform.js');
@@ -49,7 +47,6 @@ function memory() {
 /** What the later steps will have written. */
 function fill(db: DatabaseSync, botId: string, at = 1) {
   db.prepare("UPDATE feishu_bindings SET access_mode = 'everyone' WHERE bot_id = ?").run(botId);
-  db.prepare('INSERT INTO feishu_members VALUES (?, ?, ?, ?)').run(botId, 'ou_member_full_id', '乙', at);
   for (const status of ['sending', 'sent', 'failed']) {
     db.prepare('INSERT INTO feishu_outbox (bot_id, request_id, chat_id, epoch, status, created_at) VALUES (?, ?, ?, 1, ?, ?)').run(botId, status, 'oc_1', status, at);
   }
@@ -71,17 +68,16 @@ test('a new group or a new owner starts with only the owner let in and without o
     assert.equal(F.getFeishuBinding(db, 'b')!.accessMode, 'everyone', 'losing the group keeps the choice');
     assert.equal(F.startFeishuRebind(db, 'b', changeOwner, 3), true);
     const waiting = F.getFeishuBinding(db, 'b')!;
-    assert.deepEqual([waiting.accessMode, waiting.warnings, listFeishuAllowedMembers(db, 'b')], ['owner', {}, []]);
-    assert.equal(listFeishuAllowedMembers(db, 'other').length, 1);
+    assert.deepEqual([waiting.accessMode, waiting.warnings], ['owner', {}]);
+    assert.equal(F.getFeishuBinding(db, 'other')!.accessMode, 'everyone');
     // Written in between by something that was late.
     fill2(db);
     F.activateFeishuBinding(db, 'b', OWNER, { id: 'oc_2', name: '群2' }, 4);
     const again = F.getFeishuBinding(db, 'b')!;
-    assert.deepEqual([again.accessMode, again.epoch, listFeishuAllowedMembers(db, 'b')], ['owner', 2, []]);
+    assert.deepEqual([again.accessMode, again.epoch], ['owner', 2]);
   }
   function fill2(db: DatabaseSync) {
-    db.prepare("UPDATE feishu_bindings SET access_mode = 'members' WHERE bot_id = 'b'").run();
-    db.prepare("INSERT INTO feishu_members VALUES ('b', 'ou_late', '丙', 1)").run();
+    db.prepare("UPDATE feishu_bindings SET access_mode = 'everyone' WHERE bot_id = 'b'").run();
   }
 });
 
@@ -98,10 +94,10 @@ test('unbinding clears every table of that bot only; retention and boot treat th
   assert.deepEqual([count(db, 'feishu_outbox', 'b'), count(db, 'feishu_sent', 'b'), count(db, 'feishu_outbox', 'other')], [1, 0, 3]);
   fill2();
   F.deleteFeishuBot(db, 'b');
-  for (const table of ['feishu_bindings', 'feishu_members', 'feishu_messages', 'feishu_outbox', 'feishu_sent']) {
+  for (const table of ['feishu_bindings', 'feishu_messages', 'feishu_outbox', 'feishu_sent']) {
     assert.equal(count(db, table, 'b'), 0, table);
   }
-  for (const table of ['feishu_bindings', 'feishu_members', 'feishu_outbox', 'feishu_sent']) assert.ok(count(db, table, 'other') > 0, table);
+  for (const table of ['feishu_bindings', 'feishu_outbox', 'feishu_sent']) assert.ok(count(db, table, 'other') > 0, table);
   function fill2() {
     db.prepare("INSERT INTO feishu_sent VALUES ('b', 'om_2', 'oc_1', 1, 'x', 5)").run();
     F.insertFeishuMessage(db, { botId: 'b', messageId: 'om_in', chatId: 'oc_1', epoch: 1, senderOpenId: 'ou', body: 'x', now: 5 });
@@ -181,7 +177,6 @@ test('downloaded images go to the native model inline; one that is gone is only 
 
 test('the SDK adapter says plainly what is not implemented yet', async () => {
   const lark = createLarkPlatformWith({ credentials: () => undefined });
-  await assert.rejects(lark.members('a', 'c'), /not implemented yet/);
   await assert.rejects(lark.downloadImage({ appId: 'a', messageId: 'm', fileKey: 'f', maxBytes: 1 }), /not implemented yet/);
   await assert.rejects(lark.uploadImage({ appId: 'a', data: Buffer.alloc(1) }), /not implemented yet/);
 });
@@ -285,7 +280,7 @@ test('feishu_send is judged like send_file, secrets included', async () => {
   assert.equal(protectedSecretsRefusal('feishu_send', { text: 'x' }, path.join(data, 'secrets')), undefined, 'text only');
 });
 
-test('routes: the state shows who may mention the bot without open_ids; choosing is not open yet', async () => {
+test('routes: the state shows who may mention the bot; changing it is not open yet', async () => {
   const bot = newBot('Routes');
   const call = async (method: string, url: string, body?: unknown) => {
     const res = await app.request(`http://localhost${url}`, {
@@ -296,17 +291,15 @@ test('routes: the state shows who may mention the bot without open_ids; choosing
     return { status: res.status, json: JSON.parse(text) };
   };
   bind(live, bot.id, 'oc_routes');
-  assert.deepEqual((await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding.access, { mode: 'owner', members: [] });
+  assert.equal((await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding.accessMode, 'owner');
   fill(live, bot.id);
   F.setFeishuWarning(live, F.getFeishuBinding(live, bot.id)!, 'images', '图片权限没有开通。');
   const { binding } = (await call('GET', `/api/bots/${bot.id}/feishu`)).json;
-  assert.deepEqual(binding.access, { mode: 'everyone', members: [{ key: feishuMemberKey(bot.id, 'ou_member_full_id'), name: '乙' }] });
-  assert.notEqual(feishuMemberKey('another', 'ou_member_full_id'), binding.access.members[0].key);
-  const members = await call('GET', `/api/bots/${bot.id}/feishu/members`);
-  assert.equal(members.status, 501);
-  assert.match(members.json.error, /还没有开放/);
-  assert.equal((await call('PUT', `/api/bots/${bot.id}/feishu/access`, { mode: 'everyone', memberKeys: [] })).status, 501);
-  assert.equal((await call('GET', '/api/bots/nobody/feishu/members')).status, 404);
+  assert.equal(binding.accessMode, 'everyone');
+  const change = await call('PUT', `/api/bots/${bot.id}/feishu/access`, { mode: 'everyone' });
+  assert.equal(change.status, 501);
+  assert.match(change.json.error, /还没有开放/);
+  assert.equal((await call('PUT', '/api/bots/nobody/feishu/access', { mode: 'owner' })).status, 404);
   F.startFeishuRebind(live, bot.id, false, 2);
-  assert.equal('access' in (await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding, false);
+  assert.equal('accessMode' in (await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding, false);
 });

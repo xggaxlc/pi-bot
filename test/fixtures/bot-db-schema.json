@@ -22,7 +22,7 @@
     "19": "ad447fb8be490f5a3a0fff473b6645d91aa884e815209574b86148916f2569a4",
     "20": "b2e3cab6d517d04c54e9f758be82fca293abfbf75dfcf0ccbd4d7e3a6749aaf0",
     "21": "d51a0783dd9e20f18034dd36ad0c5c7abe136d7eeabfff780867448e369ca362",
-    "22": "0abdf1192e28d753416131e6c5a3ea5548a770474db72fe17b1063b0d8ae35e5"
+    "22": "1cc98ae9fd36cd53fc616647660e681ca340c81624990bfa5d87dc9b58d14466"
   },
   "shape": [
     {
@@ -1022,40 +1022,6 @@
           "notnull": 1,
           "dflt": null,
           "pk": 0
-        }
-      ],
-      "indexes": []
-    },
-    {
-      "name": "feishu_members",
-      "columns": [
-        {
-          "name": "bot_id",
-          "type": "TEXT",
-          "notnull": 1,
-          "dflt": null,
-          "pk": 1
-        },
-        {
-          "name": "created_at",
-          "type": "INTEGER",
-          "notnull": 1,
-          "dflt": null,
-          "pk": 0
-        },
-        {
-          "name": "name",
-          "type": "TEXT",
-          "notnull": 1,
-          "dflt": null,
-          "pk": 0
-        },
-        {
-          "name": "open_id",
-          "type": "TEXT",
-          "notnull": 1,
-          "dflt": null,
-          "pk": 2
         }
       ],
       "indexes": []

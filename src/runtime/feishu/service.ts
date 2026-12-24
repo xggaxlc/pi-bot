@@ -311,7 +311,7 @@ export class FeishuService {
    */
   async accessChanged(botId: string): Promise<void> {
     await this.dropUnwanted(botId).catch((error) => {
-      log.warn('feishu could not withdraw every message of a removed member; retrying', errorMessage(error));
+      log.warn('feishu could not withdraw every message after the access changed; retrying', errorMessage(error));
       this.kick(botId);
     });
   }

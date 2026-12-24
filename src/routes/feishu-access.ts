@@ -8,10 +8,9 @@ export interface FeishuRouteTools {
   stateOf(botId: string): FeishuState;
 }
 
-const NOT_OPEN = '选择谁可以 @ 机器人的功能还没有开放。';
+const NOT_OPEN = '让群成员都能 @ 机器人的功能还没有开放。';
 
-/** Who may mention the bot: the people to choose from, and the choice. */
+/** Whether everybody in the group may mention the bot, or the owner alone. */
 export function registerFeishuAccess(app: Hono, _platform: Platform, { guarded }: FeishuRouteTools): void {
-  app.get('/api/bots/:id/feishu/members', (c) => guarded(c, () => c.json({ error: NOT_OPEN }, 501)));
   app.put('/api/bots/:id/feishu/access', (c) => guarded(c, () => c.json({ error: NOT_OPEN }, 501)));
 }

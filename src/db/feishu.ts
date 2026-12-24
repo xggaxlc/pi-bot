@@ -74,7 +74,7 @@ function toBinding(row: Record<string, unknown>): FeishuBindingRecord {
     chatName: String(row.chat_name ?? ''),
     lastError: String(row.last_error ?? ''),
     // Anything unknown is read as the narrowest choice.
-    accessMode: row.access_mode === 'members' || row.access_mode === 'everyone' ? row.access_mode : 'owner',
+    accessMode: row.access_mode === 'everyone' ? 'everyone' : 'owner',
     warnings: toWarnings(row.warnings),
     updatedAt: Number(row.updated_at ?? 0),
   };
@@ -133,7 +133,6 @@ export function activateFeishuBinding(
     ).get(owner.openId, owner.name, chat.id, chat.name, now, botId);
     if (row) {
       cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ?').run(botId);
-      cachedPrepare(db, 'DELETE FROM feishu_members WHERE bot_id = ?').run(botId);
       if (first) insertFeishuMessage(db, { ...first, botId, chatId: chat.id, epoch: Number(row.epoch), now });
     }
     return row ? { kind: 'bound', epoch: Number(row.epoch) } : { kind: 'lost' };
@@ -185,26 +184,20 @@ export function setFeishuWaitingError(db: DatabaseSync, botId: string, error: st
 /**
  * Back to waiting, from `active` or `suspended` only: while already waiting, the expected owner (from the scan or an
  * earlier rebind) stays. The current owner is expected again unless the owner is being changed; then they are kept
- * only as the previous owner, to tell later whether somebody else took over. The members let in are forgotten.
+ * only as the previous owner, to tell later whether somebody else took over. Only the owner is let in again.
  */
 export function startFeishuRebind(db: DatabaseSync, botId: string, changeOwner: boolean, now: number): boolean {
-  return inTransaction(db, () => {
-    const changed =
-      Number(
-        cachedPrepare(
-          db,
-          `UPDATE feishu_bindings SET status = 'waiting_group',
-           expected_owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END,
-           previous_owner_open_id = CASE WHEN ?1 THEN owner_open_id ELSE previous_owner_open_id END,
-           owner_name = CASE WHEN ?1 THEN '' ELSE owner_name END,
-           owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END, last_error = '',
-           access_mode = 'owner', warnings = '{}', updated_at = ?2
-         WHERE bot_id = ?3 AND status IN ('active', 'suspended')`,
-        ).run(changeOwner ? 1 : 0, now, botId).changes,
-      ) === 1;
-    if (changed) cachedPrepare(db, 'DELETE FROM feishu_members WHERE bot_id = ?').run(botId);
-    return changed;
-  });
+  const { changes } = cachedPrepare(
+    db,
+    `UPDATE feishu_bindings SET status = 'waiting_group',
+       expected_owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END,
+       previous_owner_open_id = CASE WHEN ?1 THEN owner_open_id ELSE previous_owner_open_id END,
+       owner_name = CASE WHEN ?1 THEN '' ELSE owner_name END,
+       owner_open_id = CASE WHEN ?1 THEN '' ELSE owner_open_id END, last_error = '',
+       access_mode = 'owner', warnings = '{}', updated_at = ?2
+     WHERE bot_id = ?3 AND status IN ('active', 'suspended')`,
+  ).run(changeOwner ? 1 : 0, now, botId);
+  return Number(changes) === 1;
 }
 
 /** Only losing the bound group suspends the binding; another group never changes it. */
@@ -239,7 +232,6 @@ export function updateFeishuOwnerName(db: DatabaseSync, botId: string, ownerOpen
 export function deleteFeishuBot(db: DatabaseSync, botId: string): void {
   cachedPrepare(db, 'DELETE FROM feishu_messages WHERE bot_id = ?').run(botId);
   cachedPrepare(db, 'DELETE FROM feishu_bind_candidates WHERE bot_id = ?').run(botId);
-  cachedPrepare(db, 'DELETE FROM feishu_members WHERE bot_id = ?').run(botId);
   cachedPrepare(db, 'DELETE FROM feishu_outbox WHERE bot_id = ?').run(botId);
   cachedPrepare(db, 'DELETE FROM feishu_sent WHERE bot_id = ?').run(botId);
   cachedPrepare(db, 'DELETE FROM feishu_bindings WHERE bot_id = ?').run(botId);

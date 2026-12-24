@@ -35,8 +35,6 @@ const chats = new Map<string, unknown>(Object.entries(JSON.parse(process.env.CHA
 let slowName = Boolean(process.env.SLOW_NAMES);
 /** Calls that ask Feishu for names or groups. */
 let lookups = 0;
-/** The people `members` returns, set by the `members` command; by default everybody with a name. */
-let group: { members: Array<{ openId: string; name: string }>; truncated: boolean } | 'error' | undefined;
 /** What `downloadImage` finds, by image key: base64, `scope` (permission missing) or `error`. Set by `image`. */
 const images = new Map<string, string>();
 /** Every `downloadImage` call and the size of every `uploadImage` call, in order. */
@@ -68,11 +66,6 @@ const transport: FeishuTransport = {
     if (code !== 0) throw new FeishuSendRejected(code === 1 ? 'retry' : code === 3 ? 'withdrawn' : 'permanent', `code ${code}`);
     if (process.env.CRASH_AFTER_SEND) process.kill(process.pid, 'SIGKILL');
     return { messageId };
-  },
-  async members() {
-    lookups += 1;
-    if (group === 'error') throw new Error('members api failed');
-    return group ?? { members: [...names].map(([openId, name]) => ({ openId, name })), truncated: false };
   },
   async downloadImage({ fileKey, maxBytes }) {
     imageCalls.downloads.push(fileKey);
@@ -219,10 +212,6 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
   groupLost: async (a) => feishu.onGroupLost(a.botId, a.chatId ?? 'oc_1', a.reason ?? 'bot_removed'),
   chat: async (a) => {
     chats.set(a.chatId, a.info);
-    return true;
-  },
-  members: async (a) => {
-    group = a.group;
     return true;
   },
   image: async (a) => {

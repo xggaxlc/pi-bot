@@ -10,7 +10,6 @@ import type { DatabaseSync } from 'node:sqlite';
  * - `feishu_messages`: one row per accepted message, keyed by (bot, message) because one message can mention two
  *   bots of the same group. The reply is tracked on the same row. `image_keys` and `parent_id` come with the event,
  *   `saved_images` is what was downloaded of them before the message was submitted.
- * - `feishu_members`: who may mention the bot besides the owner, for `access_mode = 'members'`.
  * - `feishu_outbox`: messages the bot sent on its own, one row per tool call, written before sending.
  * - `feishu_sent`: what the bot said in the group, to recognise a quote of it. `epoch` keeps what was said under an
  *   earlier owner or group from being quoted back to a later one.
@@ -33,7 +32,7 @@ export function createFeishuSchema(db: DatabaseSync): void {
       chat_id                TEXT NOT NULL DEFAULT '',
       chat_name              TEXT NOT NULL DEFAULT '',
       last_error             TEXT NOT NULL DEFAULT '',
-      access_mode            TEXT NOT NULL DEFAULT 'owner' CHECK (access_mode IN ('owner','members','everyone')),
+      access_mode            TEXT NOT NULL DEFAULT 'owner' CHECK (access_mode IN ('owner','everyone')),
       warnings               TEXT NOT NULL DEFAULT '{}',
       updated_at             INTEGER NOT NULL
     );
@@ -82,13 +81,6 @@ export function createFeishuSchema(db: DatabaseSync): void {
       UNIQUE (bot_id, message_id)
     );
     CREATE INDEX IF NOT EXISTS idx_feishu_messages_open ON feishu_messages(bot_id, status, seq);
-    CREATE TABLE IF NOT EXISTS feishu_members (
-      bot_id     TEXT NOT NULL,
-      open_id    TEXT NOT NULL,
-      name       TEXT NOT NULL DEFAULT '',
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY (bot_id, open_id)
-    );
     CREATE TABLE IF NOT EXISTS feishu_outbox (
       bot_id     TEXT NOT NULL,
       request_id TEXT NOT NULL,

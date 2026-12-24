@@ -1,6 +1,5 @@
 import type {
   FeishuAccessUpdate,
-  FeishuMemberList,
   FeishuRegisterStart,
   FeishuRegisterStatus,
   FeishuState,
@@ -75,12 +74,6 @@ export function rebindFeishu(
   return api<FeishuState>(`/api/bots/${encodeURIComponent(botId)}/feishu/rebind`, {
     method: 'POST',
     body: { changeOwner },
-  });
-}
-
-export function listFeishuMembers(botId: string, options?: FeishuRequestOptions): Promise<FeishuMemberList> {
-  return api<FeishuMemberList>(`/api/bots/${encodeURIComponent(botId)}/feishu/members`, {
-    signal: options?.signal,
   });
 }
 

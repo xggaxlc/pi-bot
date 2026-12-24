@@ -11,11 +11,6 @@ export interface FeishuChatInfo {
   chatStatus?: string;
 }
 
-export interface FeishuMember {
-  openId: string;
-  name: string;
-}
-
 /** Markdown is rendered as a `post` with a single `md` node; an image has to be uploaded first. */
 export type FeishuContent = { kind: 'markdown'; markdown: string } | { kind: 'image'; imageKey: string };
 
@@ -64,8 +59,6 @@ export interface FeishuTransport {
   memberName(appId: string, chatId: string, openId: string): Promise<string>;
   /** Resolves once Feishu accepted the message. `messageId` is `''` when Feishu did not name one. */
   send(message: FeishuOutgoing): Promise<{ messageId: string }>;
-  /** The people in the group, without bots. `truncated`: there are more than were read. Throws when it cannot be read. */
-  members(appId: string, chatId: string): Promise<{ members: FeishuMember[]; truncated: boolean }>;
   /** Stops reading and throws as soon as the image is larger than `maxBytes`. Throws {@link FeishuScopeMissing}. */
   downloadImage(input: { appId: string; messageId: string; fileKey: string; maxBytes: number }): Promise<Buffer>;
   /** Returns the `imageKey` to send. Nothing is visible in the group yet. Throws {@link FeishuScopeMissing}. */
