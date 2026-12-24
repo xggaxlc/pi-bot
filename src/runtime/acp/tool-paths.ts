@@ -351,15 +351,24 @@ export function isDangerousWorkspaceEditTarget(canonicalCwd: string, canonicalTa
   const relParts = rel.split(path.sep).filter(Boolean);
   if (relParts.some((seg) => seg === '.gitmodules')) return true;
   const cwdBase = normalizePathSegmentKey(path.basename(canonicalCwd), fold);
-  const checkFromGit = (next: string | undefined): boolean =>
-    next === undefined ||
-    next === 'hooks' ||
-    next === 'info' ||
-    next === 'config' ||
-    next.startsWith('config.');
-  if (cwdBase === '.git' && checkFromGit(relParts[0])) return true;
+  // `.git/modules/<name>/…` 是子模块自己的 git 目录，其中的 `hooks/` 与 `config` 和主仓库的同样可执行；
+  // 子模块还能再嵌套（`.git/modules/a/modules/b/hooks`），所以把 `modules` 当容器跳过、继续看下一段，
+  // 而不是把它当成待检查的名字。
+  const checkFromGit = (start: number): boolean => {
+    let i = start;
+    while (relParts[i] === 'modules') i += 2; // 跳过 `modules` + 子模块目录名
+    const next = relParts[i];
+    return (
+      next === undefined ||
+      next === 'hooks' ||
+      next === 'info' ||
+      next === 'config' ||
+      next.startsWith('config.')
+    );
+  };
+  if (cwdBase === '.git' && checkFromGit(0)) return true;
   for (let i = 0; i < relParts.length; i += 1) {
-    if (relParts[i] === '.git' && checkFromGit(relParts[i + 1])) return true;
+    if (relParts[i] === '.git' && checkFromGit(i + 1)) return true;
   }
   return false;
 }
@@ -421,7 +430,11 @@ export function findUnrecognizedOutsidePath(
   };
   markScanned(rawInput, 0);
 
-  const skipContentKeys = effectiveKind === 'edit';
+  // 内容/文本字段永远不是写入目标，与 kind 无关：`delete` 带 `reason: "/tmp cleanup"`、`move` 带
+  // `description: "/home notes"` 都是散文，不是第二条路径。真正的目标本来就在 PATH_SCAN_KEYS 里，
+  // 跳过这些字段藏不住越界写入（否则真实 agent 的 delete/move 会被静默拒掉）。
+  const skipContentKeys =
+    effectiveKind === 'edit' || effectiveKind === 'delete' || effectiveKind === 'move';
   const visited = new Set<object>();
   let checkedCount = 0;
 

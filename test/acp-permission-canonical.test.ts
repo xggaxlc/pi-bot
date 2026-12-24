@@ -741,6 +741,65 @@ test('findUnrecognizedOutsidePath：超限哨兵、对象数组 ../、特殊协�
   assert.equal(allowH.approvals.length, 1);
 });
 
+test('findUnrecognizedOutsidePath：delete/move 的散文字段不当路径；.git/modules 子模块 hooks 也要拦', () => {
+  const realCwd = fs.realpathSync.native(agentCwd);
+  const insideA = path.join(agentCwd, 'a.ts');
+
+  // 现场：真实 agent 的 delete/move 常带 reason / message / description / title 这类散文。
+  // 它们不是第二条写入目标；当成路径会算出「工作区外」，master 上直接把整次调用静默拒掉。
+  for (const payload of [
+    { path: insideA, reason: '/tmp cleanup' },
+    { path: insideA, message: '/var/tmp' },
+    { path: insideA, title: '/home notes' },
+    { path: insideA, summary: '// see also /usr/local' },
+    { path: insideA, description: '/api/v1/users' },
+  ]) {
+    assert.equal(
+      findUnrecognizedOutsidePath(agentCwd, realCwd, payload, 'delete'),
+      undefined,
+      `delete 的散文字段不该被当成越界路径：${JSON.stringify(payload)}`,
+    );
+    assert.equal(
+      findUnrecognizedOutsidePath(agentCwd, realCwd, payload, 'move'),
+      undefined,
+      `move 的散文字段不该被当成越界路径：${JSON.stringify(payload)}`,
+    );
+  }
+
+  // 但真正的越界目标仍必须检出（跳过散文不等于放行路径键）：
+  // 已识别的路径键（dst / newPath…）由 collectToolPathStrings + 归属判定负责，这里只看未识别键。
+  assert.ok(
+    findUnrecognizedOutsidePath(agentCwd, realCwd, { path: insideA, extra: '../outside/pwn.ts' }, 'delete'),
+  );
+  assert.ok(
+    findUnrecognizedOutsidePath(
+      agentCwd,
+      realCwd,
+      { path: insideA, note: path.join(outsideDir, 'pwn.ts') },
+      'move',
+    ),
+  );
+
+  // `.git/modules/<m>/hooks` 是子模块自己的 git 目录，写进去同样可在下次 git 操作时执行；
+  // 子模块还能嵌套。以前只认 `.git` 紧跟 hooks/info/config，`modules` 这一段直接漏。
+  const canonical = (rel: string) => path.join(realCwd, rel);
+  for (const rel of [
+    '.git/modules/m/hooks/pre-commit',
+    '.git/modules/m/config',
+    '.git/modules/m/info/exclude',
+    '.git/modules/a/modules/b/hooks/pre-commit',
+  ]) {
+    assert.equal(
+      isDangerousWorkspaceEditTarget(realCwd, canonical(rel)),
+      true,
+      `子模块 git 控制路径必须判危险：${rel}`,
+    );
+  }
+  // 正对照：子模块的普通源码文件不该被误伤
+  assert.equal(isDangerousWorkspaceEditTarget(realCwd, canonical('.git/modules/m/index.ts')), false);
+  assert.equal(isDangerousWorkspaceEditTarget(realCwd, canonical('src/app.ts')), false);
+});
+
 test('permission-gate 审计补齐：auto_allow / deny_all / canBypassThink（read_only 与 follow_policy allow 维持既有契约不审计）', async () => {
   const modeCfg = path.join(root, 'acp-audit-modes.json');
   saveAcpConfig(
