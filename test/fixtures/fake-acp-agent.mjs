@@ -281,11 +281,14 @@ if (isLoginMode) {
         category: 'model',
         type: 'select',
         currentValue: state.model,
-        options: [
-          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
-          { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
-          { value: 'no-think-model', name: 'No Think Model' },
-        ],
+        // FAKE_ACP_MODELS_FILE：每次读取，模拟上游模型列表在两次会话之间变化。
+        options: process.env.FAKE_ACP_MODELS_FILE
+          ? JSON.parse(fs.readFileSync(process.env.FAKE_ACP_MODELS_FILE, 'utf8'))
+          : [
+              { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+              { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+              { value: 'no-think-model', name: 'No Think Model' },
+            ],
       },
     ];
     const thinkingChoices = THINKING_BY_MODEL[state.model];

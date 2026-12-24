@@ -461,3 +461,70 @@ test('AcpDirectControls: antigravity 移动端标签简写为 agy，分组标题
     restoreDom();
   }
 });
+
+test('AcpDirectControls: 按选中时的名字显示与勾选；所选模型不可用时不冒充同 id 的新模型', async () => {
+  const restoreDom = installMinimalDom();
+  const updates: any[] = [];
+  const agentWith = (models: any[]) => ({ ...CODEX_AGENT, models, thinkingLevels: [] });
+  const activeBot = {
+    id: 'bot-pin',
+    name: 'Pin',
+    acpAgentId: 'codex',
+    acpModel: 'opus',
+    acpModelPin: { agentId: 'codex', id: 'opus', name: 'Opus 5.6' },
+  };
+  const render = async (models: any[]) => {
+    let tree: any;
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(AcpDirectControls, {
+          activeBot,
+          linkedAcpAgent: agentWith(models),
+          onUpdateBot: async (_id: string, patch: any) => {
+            updates.push(patch);
+          },
+        }),
+      );
+    });
+    const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+    assert.ok(textOf(trigger).includes('Opus 5.6'), textOf(trigger));
+    await renderer.act(async () => {
+      trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+    const click = async (label: string) => {
+      const row = tree.root
+        .findByProps({ 'data-dropdown-content': '1' })
+        .findAll((node: any) => typeof node.type === 'string' && node.props?.onClick && textOf(node).includes(label))
+        .at(-1);
+      assert.ok(row, `找不到 ${label}`);
+      await renderer.act(async () => {
+        row.props.onClick({ preventDefault() {}, stopPropagation() {} });
+      });
+    };
+    return { click, unmount: () => renderer.act(async () => tree.unmount()) };
+  };
+  try {
+    const drifted = await render([
+      { id: 'opus', name: 'Opus 5.5' },
+      { id: 'claude-opus-5-6', name: 'Opus 5.6' },
+    ]);
+    await drifted.click('Opus 5.6');
+    assert.deepEqual(updates, [], '同名项就是当前选择，再点不应改配置');
+    await drifted.unmount();
+
+    const thinking = await render([
+      { id: 'opus', name: 'Opus 5.5' },
+      { id: 'claude-opus-5-6', name: 'Opus 5.6', thinkingLevels: [{ id: 'high', name: 'High' }] },
+    ]);
+    await thinking.click('High');
+    assert.deepEqual(updates.splice(0), [{ acpThinkingLevel: 'high' }], '只改思考深度不应连带改模型');
+    await thinking.unmount();
+
+    const missing = await render([{ id: 'opus', name: 'Opus 5.5' }]);
+    await missing.click('Opus 5.5');
+    assert.deepEqual(updates, [{ acpModel: 'opus' }], '点同 id 的新模型是一次真实改选');
+    await missing.unmount();
+  } finally {
+    restoreDom();
+  }
+});

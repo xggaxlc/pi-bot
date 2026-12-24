@@ -9,6 +9,7 @@ import {
   type AcpOptionChoiceView,
   type BotConfig,
 } from '../../types';
+import { matchAcpModel, pinnedAcpModelName } from '../../../../src/contracts/acp-model-identity.js';
 import { useI18n } from '../../lib/i18n';
 
 const ACP_DEFAULT_MODEL_KEY = '__acp_default__';
@@ -44,7 +45,11 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const currentThinking = activeBot.acpThinkingLevel ?? '';
   const defaultModel = linkedAcpAgent?.defaultModel?.trim() ?? '';
   const initialModel = linkedAcpAgent?.initialModel?.trim() ?? '';
-  const effectiveModel = currentModel || defaultModel || initialModel;
+  const pinnedName = pinnedAcpModelName(activeBot);
+  // 智能体的模型 id 会改指别的模型：先按选中时的名字对，和服务端执行用同一条规则。
+  const matched = pinnedName ? matchAcpModel(models, currentModel, pinnedName) : undefined;
+  const unavailable = Boolean(pinnedName) && models.length > 0 && !matched?.exact;
+  const effectiveModel = matched?.id || currentModel || defaultModel || initialModel;
   const hasAnyModelThinking = models.some((m) => (m.thinkingLevels?.length ?? 0) > 0);
   const hasAnyOptions =
     models.length > 0 ||
@@ -55,9 +60,9 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const isInitialLoading = probing && !hasAnyOptions;
 
   const availableModels = useMemo(() => {
-    if (!currentModel || models.some((m) => m.id === currentModel)) return models;
+    if (!currentModel || pinnedName || models.some((m) => m.id === currentModel)) return models;
     return [{ id: currentModel, name: currentModel }, ...models];
-  }, [models, currentModel]);
+  }, [models, currentModel, pinnedName]);
 
   const thinkingLevelsFor = (
     modelId: string,
@@ -72,10 +77,10 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     return { levels: agentThinkingLevels, knownEmpty: false };
   };
 
-  const selectedModelItem = availableModels.find((m) => m.id === currentModel);
-  const selectedModelLabel = selectedModelItem
-    ? selectedModelItem.name || selectedModelItem.id
-    : t('chat.acp.defaultModel');
+  const selectedModelItem = availableModels.find((m) => m.id === (matched?.id ?? currentModel));
+  const selectedModelLabel =
+    pinnedName ??
+    (selectedModelItem ? selectedModelItem.name || selectedModelItem.id : t('chat.acp.defaultModel'));
 
   const selectedModelThinking = thinkingLevelsFor(effectiveModel);
   const selectedResolvedThinking =
@@ -91,7 +96,8 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
     ? selectedThinkingObj?.name || selectedResolvedThinking
     : '';
 
-  const selectedKey = currentModel || ACP_DEFAULT_MODEL_KEY;
+  // 所选模型暂不可用时不勾选任何一项，用户点同 id 的新模型才算改选。
+  const selectedKey = unavailable ? '' : (matched?.id ?? currentModel) || ACP_DEFAULT_MODEL_KEY;
 
   const query = searchQuery.trim().toLowerCase();
   const filteredModels = query
@@ -222,7 +228,7 @@ export const AcpDirectControls: React.FC<AcpDirectControlsProps> = ({
   const handleSelectThinking = (item: ModelPickerItem, thinkingValue: string) => {
     const nextModel = item.key === ACP_DEFAULT_MODEL_KEY ? '' : item.key;
     const patch: Partial<BotConfig> = { acpThinkingLevel: thinkingValue };
-    if (nextModel !== currentModel) {
+    if (item.key !== selectedKey) {
       patch.acpModel = nextModel;
     }
     setExpandedKey(item.key);

@@ -3,6 +3,7 @@
 import type { Hono } from 'hono';
 import { arr, bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
 import { loadAcpConfig } from '../domain/acp-config.js';
+import { buildAcpModelPin } from '../contracts/acp-model-identity.js';
 import { validateAcpModel } from '../domain/acp-model.js';
 import { loadCompactionSettings } from '../domain/compaction.js';
 import { normalizeBotSecurityPatch } from '../domain/security.js';
@@ -188,8 +189,10 @@ export function registerBots(app: Hono, platform: Platform): void {
       return c.json({ error: `ACP 智能体 "${acpAgentId}" 不存在` }, 400);
     }
     const acpModel = typeof body.acpModel === 'string' && body.acpModel.trim() ? body.acpModel.trim() : undefined;
-    const acpModelError = validateAcpModel(acpAgentId, acpModel, listAcpAgentsStatus());
+    const acpStatuses = listAcpAgentsStatus();
+    const acpModelError = validateAcpModel(acpAgentId, acpModel, acpStatuses);
     if (acpModelError) return c.json({ error: acpModelError }, 400);
+    const acpModelPin = buildAcpModelPin(acpAgentId, acpModel, acpStatuses.find((item) => item.id === acpAgentId)?.models);
     const acpThinkingLevel =
       typeof body.acpThinkingLevel === 'string' && body.acpThinkingLevel.trim()
         ? body.acpThinkingLevel.trim()
@@ -213,6 +216,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             thinkingLevel: body.thinkingLevel ?? undefined,
             acpAgentId,
             acpModel,
+            acpModelPin,
             acpThinkingLevel,
             group: body.group ?? null,
           })
@@ -226,6 +230,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             thinkingLevel: body.thinkingLevel ?? undefined,
             acpAgentId,
             acpModel,
+            acpModelPin,
             acpThinkingLevel,
             group: body.group ?? null,
           });
@@ -257,6 +262,7 @@ export function registerBots(app: Hono, platform: Platform): void {
     delete patch.id;
     delete patch.createdAt;
     delete patch.updatedAt;
+    delete patch.acpModelPin;
     if ('name' in patch) {
       const name = typeof patch.name === 'string' ? patch.name.trim() : '';
       if (!name) return c.json({ error: '名称不能为空' }, 400);
@@ -298,8 +304,16 @@ export function registerBots(app: Hono, platform: Platform): void {
     }
     const nextAcpAgentId = 'acpAgentId' in patch ? patch.acpAgentId : existing.acpAgentId;
     const nextAcpModel = 'acpModel' in patch ? patch.acpModel : existing.acpModel;
-    const acpModelError = validateAcpModel(nextAcpAgentId, nextAcpModel, listAcpAgentsStatus());
+    const acpStatuses = listAcpAgentsStatus();
+    // 已选的模型可能暂时不在列表里：没换模型就不校验，否则改标题、思考等级也会失败。
+    const acpChoiceChanged = nextAcpAgentId !== existing.acpAgentId || nextAcpModel !== existing.acpModel;
+    const acpModelError = acpChoiceChanged ? validateAcpModel(nextAcpAgentId, nextAcpModel, acpStatuses) : undefined;
     if (acpModelError) return c.json({ error: acpModelError }, 400);
+    if ('acpModel' in patch) {
+      const models = acpStatuses.find((item) => item.id === nextAcpAgentId)?.models;
+      patch.acpModelPin =
+        buildAcpModelPin(nextAcpAgentId, nextAcpModel, models) ?? (acpChoiceChanged ? undefined : existing.acpModelPin);
+    }
     let targetPinned = existing.pinned;
     let targetPinnedOrder = existing.pinnedOrder;
     if ('pinned' in patch) {

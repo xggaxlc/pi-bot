@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { pinnedAcpModelName, type AcpModelPin } from '../contracts/acp-model-identity.js';
 import type { BotConfig, BotShape } from './types.js';
 
 export interface BotNormalizeContext {
@@ -33,6 +34,15 @@ function trimNonEmptyString(value: unknown): string | undefined {
 
 function finiteOrderNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function readAcpModelPin(value: unknown): AcpModelPin | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  const agentId = trimNonEmptyString(raw.agentId);
+  const id = trimNonEmptyString(raw.id);
+  const name = trimNonEmptyString(raw.name);
+  return agentId && id && name ? { agentId, id, name } : undefined;
 }
 
 const DEFAULT_AVATAR = { icon: 'bot', color: '#10b981', shape: 'squircle' as BotShape };
@@ -73,6 +83,11 @@ const BOT_FIELD_SPECS = {
   acpModel: {
     read: ({ raw }) => trimNonEmptyString(raw.acpModel),
     prepareWrite: (bot) => trimNonEmptyString(bot.acpModel),
+  },
+  acpModelPin: {
+    read: ({ raw }) => readAcpModelPin(raw.acpModelPin),
+    // 换了模型或智能体后旧绑定自动失效，不落盘。
+    prepareWrite: (bot) => (pinnedAcpModelName(bot) ? bot.acpModelPin : undefined),
   },
   acpThinkingLevel: {
     read: ({ raw }) => trimNonEmptyString(raw.acpThinkingLevel),

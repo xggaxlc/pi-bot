@@ -1,3 +1,4 @@
+import { matchAcpModel, pinnedAcpModelName, type AcpModelPin } from '../contracts/acp-model-identity.js';
 import { resolveThinkingValue, type AcpOptionChoiceView } from '../contracts/acp.js';
 import { THINKING_LEVELS, type ModelRef, type ThinkingLevel } from '../domain/types.js';
 import { listAcpAgentsStatus } from './acp-manager.js';
@@ -130,7 +131,7 @@ function alignAcpThinkingLevel(
 /** 解析本轮分身记录到台账上的模型/思考等级，以及（若有覆写）传给执行会话的值。 */
 export function resolveSubagentModelAndThinking(params: {
   models: ModelManager | undefined;
-  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string; acpModel?: string; acpThinkingLevel?: string };
+  bot: Parameters<typeof effectiveThinkingLevel>[0] & { acpAgentId?: string; acpModel?: string; acpModelPin?: AcpModelPin; acpThinkingLevel?: string };
   rawModel?: string;
   rawThinking?: string;
   inheritedModel?: ModelRef;
@@ -175,7 +176,10 @@ export function resolveSubagentModelAndThinking(params: {
 
     const explicitThinking = thinkingParsed.value;
     const rawCandidateThinking = explicitThinking ?? inheritedThinking ?? base.thinkingLevel;
-    const selectedModelEntry = availableModels.find((m) => m.id === effectiveModelId);
+    // 沿用 Bot 的模型时，按执行时会找回的那个模型判断思考等级。
+    const pinnedName = !explicitModelId && effectiveModelId === bot.acpModel ? pinnedAcpModelName(bot) : undefined;
+    const matchedModelId = matchAcpModel(availableModels, effectiveModelId, pinnedName)?.id;
+    const selectedModelEntry = availableModels.find((m) => m.id === matchedModelId);
     let effectiveThinking: ThinkingLevel | undefined;
     if (selectedModelEntry?.thinkingLevels !== undefined) {
       if (selectedModelEntry.thinkingLevels.length === 0) {

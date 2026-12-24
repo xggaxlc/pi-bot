@@ -568,6 +568,23 @@ test('Fix 3: resolveSubagentModelAndThinking 直接测试 ACP 分支（显式配
       assert.equal(noThink.clearSessionThinkingLevel, true);
     }
 
+    // 6b) The bot's own model drifted: judge thinking support on the model found by name, unless the id is explicit
+    const drifted = {
+      models: undefined,
+      bot: {
+        id: 'b6b',
+        acpAgentId: 'custom-cc',
+        acpModel: 'no-think',
+        acpModelPin: { agentId: 'custom-cc', id: 'no-think', name: 'Opus 5.6' },
+      } as never,
+      rawThinking: 'high',
+      customAcpPath,
+    };
+    const byPinnedName = resolveSubagentModelAndThinking(drifted);
+    assert.equal(byPinnedName.ok, true);
+    if (byPinnedName.ok) assert.equal(byPinnedName.thinkingLevel, 'high');
+    assert.equal(resolveSubagentModelAndThinking({ ...drifted, rawModel: 'no-think' }).ok, false);
+
     // 7) continueId inheritance when omitted (even if parent bot switched)
     const continued = resolveSubagentModelAndThinking({
       models: undefined,
