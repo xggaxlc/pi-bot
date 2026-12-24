@@ -16,7 +16,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { AcpClientError, AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const { waitForOrTimeout, createCancelDispatcher } = await import(
-  '../src/runtime/acp/manager/prompt.js'
+  '../src/runtime/acp/cancel-dispatch.js'
 );
 
 const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');

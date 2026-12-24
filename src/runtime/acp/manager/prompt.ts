@@ -33,7 +33,6 @@ import {
   type AcpTimeoutPartialProgress,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
-import { redactBase64InString, sanitizeRawOutputValue } from '../output-sanitize.js';
 import {
   createTurnTimeoutWatchdog,
   formatTimeoutDuration,
@@ -41,6 +40,12 @@ import {
   resolveTurnWatchdogBounds,
   runWithTimeout,
 } from '../turn-watchdog.js';
+import { createCancelDispatcher, waitForOrTimeout } from '../cancel-dispatch.js';
+import { aggregateAcpTurnTokenUsage, extractAcpPromptTokenUsage } from '../prompt-token-usage.js';
+import {
+  noteUnconsumedSessionUpdate,
+  type UnconsumedUpdateTally,
+} from '../unconsumed-update.js';
 import { log } from './shared.js';
 import type { AcpClientManagerInternal } from './internal.js';
 import type {
@@ -49,230 +54,6 @@ import type {
   AcpTokenUsageSource,
   AcpTurnTokenUsage,
 } from './types.js';
-
-/**
- * `session/update` 变体里本层会消费的那几个；其余一律走 `noteUnconsumedUpdate` 留痕（A3）。
- * 这份清单镜像 SDK 的 `SessionUpdate` 联合（`@agentclientprotocol/sdk` v1 unstable bindings）：
- * 在清单里 = 「v1 已知但本产品还没渲染」，不在 = 「完全未知，可能是协议漂移」。协议升级时在这里补新类型。
- */
-const KNOWN_SESSION_UPDATE_VARIANTS = new Set([
-  'user_message_chunk',
-  'agent_message_chunk',
-  'agent_thought_chunk',
-  'tool_call',
-  'tool_call_update',
-  'plan',
-  'plan_update',
-  'plan_removed',
-  'available_commands_update',
-  'current_mode_update',
-  'config_option_update',
-  'session_info_update',
-  'usage_update',
-  'notice',
-  'compaction_update',
-  'compaction_summary_chunk',
-  'prompt_suggestions_update',
-  'cursor_update',
-  'subagent_update',
-  'session_message',
-  'session_message_chunk',
-]);
-
-const UNCONSUMED_SUMMARY_MAX_CHARS = 400;
-
-/** 等一个可能在途的动作（cancel 入队/发出）完成：超时返回 false，绝不死等。 */
-export async function waitForOrTimeout(pending: Promise<void>, timeoutMs: number): Promise<boolean> {
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => resolve(false), timeoutMs);
-    timer.unref?.();
-  });
-  try {
-    return await Promise.race([pending.then(() => true), timedOut]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-/** 按变体统计的未消费更新（一个轮次一份）。 */
-export type UnconsumedUpdateTally = Map<string, { kind: 'known' | 'unknown'; count: number }>;
-
-/** 本层不消费的 `session/update` 变体分类：在 v1 清单里 = known，不在 = unknown（可能是协议漂移）。 */
-export function classifySessionUpdateVariant(variant: string): 'known' | 'unknown' {
-  return KNOWN_SESSION_UPDATE_VARIANTS.has(variant) ? 'known' : 'unknown';
-}
-
-/** 未消费变体的摘要：先递归脱敏（图片 data / base64 折叠），再截断，避免把整段原始负载写进日志。 */
-export function summarizeUnconsumedUpdate(update: unknown): string {
-  let text: string;
-  try {
-    const sanitized = sanitizeRawOutputValue(update);
-    text = JSON.stringify(sanitized.value) ?? String(sanitized.value);
-  } catch {
-    text = String(update);
-  }
-  const redacted = redactBase64InString(text);
-  return redacted.length > UNCONSUMED_SUMMARY_MAX_CHARS
-    ? `${redacted.slice(0, UNCONSUMED_SUMMARY_MAX_CHARS)}…(共 ${redacted.length} 字符)`
-    : redacted;
-}
-
-/**
- * A14：cancel 只发一次，且必须等 `session/prompt` 真正入队后才发（abort 早于入队时 cancel 会被 agent 忽略）。
- * `trigger` 同步去重、内部异步等待——abort 路径永远不 await 它，所以卡不住；
- * `settled()` 给“驱逐进程前先把 cancel 发出去”用。
- */
-export interface CancelDispatcher {
-  trigger: () => void;
-  /** 等已在途的 cancel 发完；从未触发则立即完成。 */
-  settled: () => Promise<void>;
-}
-
-export function createCancelDispatcher(opts: {
-  waitForPromptDispatch: () => Promise<boolean>;
-  onLateDispatch: () => void;
-  notify: () => Promise<unknown>;
-}): CancelDispatcher {
-  /** abort 信号 + watchdog 超时双触发时只发一次 cancel。 */
-  let inFlight: Promise<void> | undefined;
-  return {
-    trigger: () => {
-      if (inFlight) return;
-      inFlight = (async () => {
-        const dispatched = await opts.waitForPromptDispatch();
-        if (!dispatched) opts.onLateDispatch();
-        try {
-          await opts.notify();
-        } catch {
-          // ignore cancel notify errors
-        }
-      })();
-    },
-    settled: () => inFlight ?? Promise.resolve(),
-  };
-}
-
-/**
- * A3：记一笔未消费的 `session/update` 变体。每种变体只详打一次日志、只投递一次 notice，其余只计数。
- * 返回 true = 本轮第一次见到该变体（测试靠它断言去重）。
- */
-export function noteUnconsumedSessionUpdate(
-  tally: UnconsumedUpdateTally,
-  agentId: string,
-  update: unknown,
-  emit: (notice: { type: 'notice'; variant: string; kind: 'known' | 'unknown'; summary: string }) => void,
-): boolean {
-  const rawVariant = (update as { sessionUpdate?: unknown } | null | undefined)?.sessionUpdate;
-  const variant = typeof rawVariant === 'string' && rawVariant ? rawVariant : '(missing sessionUpdate)';
-  const seen = tally.get(variant);
-  if (seen) {
-    seen.count += 1;
-    return false;
-  }
-  const kind = classifySessionUpdateVariant(variant);
-  tally.set(variant, { kind, count: 1 });
-  const summary = summarizeUnconsumedUpdate(update);
-  if (kind === 'known') {
-    log.info(
-      `ACP agent "${agentId}" sent an unconsumed session/update variant "${variant}" (known v1 type, not rendered yet): ${summary}`,
-    );
-  } else {
-    log.warn(
-      `ACP agent "${agentId}" sent an unknown session/update variant "${variant}" (not in the v1 session/update list): ${summary}`,
-    );
-  }
-  emit({ type: 'notice', variant, kind, summary });
-  return true;
-}
-
-function nonNegInt(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-}
-
-function extractRawPromptUsage(response: { usage?: unknown; _meta?: unknown }): Record<string, unknown> | undefined {
-  if (response.usage && typeof response.usage === 'object') {
-    return response.usage as Record<string, unknown>;
-  }
-  const meta = response._meta;
-  if (meta && typeof meta === 'object') {
-    const quota = (meta as { quota?: unknown }).quota;
-    if (quota && typeof quota === 'object') {
-      const tokenCount = (quota as { token_count?: unknown }).token_count;
-      if (tokenCount && typeof tokenCount === 'object') {
-        return tokenCount as Record<string, unknown>;
-      }
-    }
-  }
-  return undefined;
-}
-
-function extractAcpPromptTokenUsage(response: { usage?: unknown; _meta?: unknown }): AcpTurnTokenUsage | undefined {
-  const raw = extractRawPromptUsage(response);
-  if (!raw) return undefined;
-  const hasAnyTokenField = [
-    'inputTokens',
-    'outputTokens',
-    'cachedReadTokens',
-    'cachedInputTokens',
-    'cachedWriteTokens',
-    'cacheWriteInputTokens',
-    'thoughtTokens',
-    'reasoningOutputTokens',
-    'totalTokens',
-  ].some((key) => typeof raw[key] === 'number' && Number.isFinite(raw[key]));
-  if (!hasAnyTokenField) return undefined;
-  const input = nonNegInt(raw.inputTokens);
-  const rawOutput = nonNegInt(raw.outputTokens);
-  const cachedRead = nonNegInt(raw.cachedReadTokens ?? raw.cachedInputTokens);
-  const cachedWrite = nonNegInt(raw.cachedWriteTokens ?? raw.cacheWriteInputTokens);
-  const thought = nonNegInt(raw.thoughtTokens ?? raw.reasoningOutputTokens);
-  const reportedTotal = nonNegInt(raw.totalTokens);
-  const output =
-    thought > 0 && reportedTotal > 0 && input + cachedRead + cachedWrite + rawOutput + thought <= reportedTotal
-      ? rawOutput + thought
-      : rawOutput;
-  const totalTokens = Math.max(reportedTotal, input + output + cachedRead + cachedWrite);
-  return {
-    inputTokens: input,
-    outputTokens: output,
-    cachedReadTokens: cachedRead,
-    cachedWriteTokens: cachedWrite,
-    ...(thought > 0 ? { thoughtTokens: thought } : {}),
-    totalTokens,
-  };
-}
-
-function aggregateAcpTurnTokenUsage(
-  items: Iterable<AcpTurnTokenUsage>,
-): AcpTurnTokenUsage | undefined {
-  let count = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cachedReadTokens = 0;
-  let cachedWriteTokens = 0;
-  let thoughtTokens = 0;
-  let totalTokens = 0;
-  for (const item of items) {
-    count += 1;
-    inputTokens += item.inputTokens;
-    outputTokens += item.outputTokens;
-    cachedReadTokens += item.cachedReadTokens;
-    cachedWriteTokens += item.cachedWriteTokens;
-    thoughtTokens += item.thoughtTokens ?? 0;
-    totalTokens += item.totalTokens;
-  }
-  if (count === 0) return undefined;
-  return {
-    inputTokens,
-    outputTokens,
-    cachedReadTokens,
-    cachedWriteTokens,
-    ...(thoughtTokens > 0 ? { thoughtTokens } : {}),
-    totalTokens,
-  };
-}
 
 export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
     const file = loadAcpConfig(input.customPath);
