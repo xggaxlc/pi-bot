@@ -246,6 +246,20 @@ test('send_file 轮次配额：ACP 直连会话（无 model 条目）遇到新�
   assert.equal(ninth.ok, false);
   assert.equal(ninth.code, 'round_limit');
 
+  // 轮内落下的展示类条目都没有 `model`，但不是新一轮输入：系统 note、定时报告卡片、任务卡片、以及 Bot 发给别人的
+  // bot-message 在自己会话里的副本（from = 自己、to = 对方）。它们不能把这一轮已投满的配额清零。
+  for (const entry of [
+    { kind: 'app.note', data: { text: '任务 #w1 已取消', level: 'warn', at: Date.now() } },
+    { kind: 'app.scheduled-report', data: { scheduleId: 'st_1', runId: 'sr_1', status: 'completed', at: Date.now() } },
+    { kind: 'app.task-card', data: { taskId: 't1', direction: 'outbound', at: Date.now() } },
+    { kind: 'app.bot-message', data: { from: bot.id, to: 'peer-bot', text: '回执', direction: 'request', at: Date.now() } },
+  ]) {
+    await conv!.submit({ type: 'write', entry }, ctx);
+  }
+  const stillBlocked = await platform.sendFile({ botId: bot.id, conversationId, rawPath: 'one.png', caption: '' });
+  assert.equal(stillBlocked.ok, false, `轮内展示条目不应重置配额：${stillBlocked.message}`);
+  assert.equal(stillBlocked.code, 'round_limit');
+
   // ACP 的新一轮用户输入（无 `model` 的 app.chat）截断扫描：上一轮的 8 个不再算进来。
   await conv!.submit(
     { type: 'write', entry: { kind: 'app.chat', data: { author: 'user', text: '新一轮', at: Date.now() } } },
@@ -253,4 +267,12 @@ test('send_file 轮次配额：ACP 直连会话（无 model 条目）遇到新�
   );
   const nextRound = await platform.sendFile({ botId: bot.id, conversationId, rawPath: 'one.png', caption: '' });
   assert.equal(nextRound.ok, true, `新一轮应该从 0 开始计数：${nextRound.message}`);
+
+  // 带 `wake: true` 的 note（ACP Swarm 叫醒通知）也是一轮的新输入，配额从 0 重新计数。
+  await conv!.submit(
+    { type: 'write', entry: { kind: 'app.note', data: { text: 'Swarm 已结束', level: 'info', wake: true, at: Date.now() } } },
+    ctx,
+  );
+  const afterWakeNote = await platform.sendFile({ botId: bot.id, conversationId, rawPath: 'one.png', caption: '' });
+  assert.equal(afterWakeNote.ok, true, `带 wake 的 note 应开始新一轮：${afterWakeNote.message}`);
 });
