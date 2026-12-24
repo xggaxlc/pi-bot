@@ -169,8 +169,48 @@ function writeBoundedPreview(value: unknown, state: PreviewState, depth: number,
   }
 }
 
+/** 单轮 `UnconsumedUpdateTally` 的最大条目上限（防恶意 agent 制造无限变体名撑爆内存与日志）。 */
+export const MAX_TALLY_ENTRIES = 64;
+
 /** 按变体统计的未消费更新（一个轮次一份）。 */
 export type UnconsumedUpdateTally = Map<string, { kind: 'known' | 'unknown'; count: number }>;
+
+const tallyOverflowState = new WeakMap<UnconsumedUpdateTally, { count: number; warned: boolean }>();
+
+/** 返回该轮 tally 超出 {@link MAX_TALLY_ENTRIES} 后被折叠计数的条目数。 */
+export function getUnconsumedTallyOverflowCount(tally: UnconsumedUpdateTally): number {
+  return tallyOverflowState.get(tally)?.count ?? 0;
+}
+
+function claimTallySlot(
+  tally: UnconsumedUpdateTally,
+  agentId: string,
+  key: string,
+  kind: 'known' | 'unknown',
+): boolean {
+  const seen = tally.get(key);
+  if (seen) {
+    seen.count += 1;
+    return false;
+  }
+  if (tally.size >= MAX_TALLY_ENTRIES) {
+    let state = tallyOverflowState.get(tally);
+    if (!state) {
+      state = { count: 0, warned: false };
+      tallyOverflowState.set(tally, state);
+    }
+    state.count += 1;
+    if (!state.warned) {
+      state.warned = true;
+      log.warn(
+        `ACP agent "${cleanLogToken(agentId, 64)}" exceeded unconsumed update tally cap (${MAX_TALLY_ENTRIES}); suppressing further distinct entries this turn`,
+      );
+    }
+    return false;
+  }
+  tally.set(key, { kind, count: 1 });
+  return true;
+}
 
 /** 本层不消费的 `session/update` 变体分类：在 v1 清单里 = known，不在 = unknown（可能是协议漂移）。 */
 export function classifySessionUpdateVariant(variant: string): 'known' | 'unknown' {
@@ -183,7 +223,13 @@ export function summarizeUnconsumedUpdate(update: unknown): string {
   try {
     writeBoundedPreview(update, state, 0);
   } catch {
-    state.out = String(update);
+    try {
+      const raw = String(update);
+      state.out = raw.length > PREVIEW_REDACT_WINDOW ? raw.slice(0, PREVIEW_REDACT_WINDOW) : raw;
+      if (raw.length > PREVIEW_REDACT_WINDOW) state.truncated = true;
+    } catch {
+      state.out = '[unstringifiable]';
+    }
   }
   const redacted = redactSecretsInText(state.out).replace(/[\u0000-\u001f\u007f\r\n]+/g, ' ');
   if (redacted.length > UNCONSUMED_SUMMARY_MAX_CHARS) {
@@ -204,12 +250,7 @@ export function noteIgnoredChunkContent(
 ): boolean {
   const safeType = cleanLogToken(typeof contentType === 'string' && contentType ? contentType : String(contentType), 64);
   const key = `chunk:${variant}:${safeType}`;
-  const seen = tally.get(key);
-  if (seen) {
-    seen.count += 1;
-    return false;
-  }
-  tally.set(key, { kind: 'known', count: 1 });
+  if (!claimTallySlot(tally, agentId, key, 'known')) return false;
   log.info(
     `ACP agent "${cleanLogToken(agentId, 64)}" sent non-text content block "${safeType}" in "${variant}" (not rendered)`,
   );
@@ -231,13 +272,8 @@ export function noteUnconsumedSessionUpdate(
     typeof rawVariant === 'string' && rawVariant
       ? cleanLogToken(rawVariant, 120) || '(missing sessionUpdate)'
       : '(missing sessionUpdate)';
-  const seen = tally.get(variant);
-  if (seen) {
-    seen.count += 1;
-    return false;
-  }
   const kind = classifySessionUpdateVariant(variant);
-  tally.set(variant, { kind, count: 1 });
+  if (!claimTallySlot(tally, agentId, variant, kind)) return false;
   const summary = summarizeUnconsumedUpdate(update);
   const safeAgent = cleanLogToken(agentId, 64);
   if (kind === 'known') {

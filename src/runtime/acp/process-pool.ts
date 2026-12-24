@@ -29,7 +29,7 @@ import {
   selectPermissionOutcome,
 } from './protocol-options.js';
 import { createTimeoutControl, runWithTimeout } from './turn-watchdog.js';
-import { redactSecretsInText } from './output-sanitize.js';
+import { redactSecretsInText, sliceRedactedTail } from './output-sanitize.js';
 import { createProtocolTap, createStderrCapture } from './protocol-log.js';
 import {
   acpElicitationKey,
@@ -127,7 +127,7 @@ function createSpawnErrorMessage(command: string, error: unknown, stderr: string
   const base = redactSecretsInText(errorMessageOf(error));
   // `stderr` 已截尾 + 脱敏（`createStderrCapture`）：外部 CLI 会把 `Bearer …`、登录链接写进 stderr，而这条消息会进会话条目与日志。
   const tail = stderr.trim();
-  return tail && !base.includes(tail) ? `${base} (${tail.slice(-300)})` : base;
+  return tail && !base.includes(tail) ? `${base} (${sliceRedactedTail(tail, 300)})` : base;
 }
 
 /**
@@ -333,7 +333,7 @@ export async function spawnAndInitializeProcess(
     child.once('error', (err) => reject(err));
     child.once('exit', (code, signal) => {
       const tail = stderr.read();
-      const suffix = tail ? `: ${tail.slice(-300)}` : '';
+      const suffix = tail ? `: ${sliceRedactedTail(tail, 300)}` : '';
       reject(new Error(`ACP 进程已提前退出（code=${code ?? 'null'}, signal=${signal ?? 'null'}）${suffix}`));
     });
   });
@@ -366,7 +366,7 @@ export async function spawnAndInitializeProcess(
           const msg = typeof scope?.message === 'string' ? scope.message : '';
           const summary = redactSecretsInText(msg).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim().slice(0, 160);
           log.warn(
-            `ACP agent "${agentLabel}" 在无人值守会话（${(policy.sessionKind ?? 'unknown').replace(/[\u0000-\u001f\u007f\s]+/g, ' ')}）请求 elicitation，` +
+            `ACP agent "${agentLabel.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim()}" 在无人值守会话（${(policy.sessionKind ?? 'unknown').replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ')}）请求 elicitation，` +
             `已自动拒绝并跳过提问：sessionId=${sid.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').slice(0, 64)} message=${summary}`,
           );
           return { action: 'decline' as const };

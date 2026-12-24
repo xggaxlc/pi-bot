@@ -320,3 +320,56 @@ test('runPrompt：SDK v1 联合之外的未知变体在 SDK 层被拒，轮次�
   assert.equal(result.text, 'after-unknown;');
   assert.ok(progress.join('').includes('after-unknown;'));
 });
+
+const {
+  MAX_TALLY_ENTRIES,
+  getUnconsumedTallyOverflowCount,
+} = await import('../src/runtime/acp/unconsumed-update.js');
+
+test('Slice B1: UnconsumedUpdateTally 基数上限与一次性溢出 warn + catch 兜底有界脱敏', async () => {
+  const tally = new Map<string, { kind: 'known' | 'unknown'; count: number }>();
+  const emitted: NoticeEvent[] = [];
+  const { lines } = await captureLogs(() => {
+    for (let i = 0; i < MAX_TALLY_ENTRIES + 36; i += 1) {
+      noteUnconsumedSessionUpdate(tally, 'agent-cap', { sessionUpdate: `variant_${i}` }, (n) => emitted.push(n));
+    }
+    // 已有条目仍可正常递增计数；noteIgnoredChunkContent 同样受同一上限约束
+    assert.equal(noteUnconsumedSessionUpdate(tally, 'agent-cap', { sessionUpdate: 'variant_0' }, (n) => emitted.push(n)), false);
+    assert.equal(noteIgnoredChunkContent(tally, 'agent-cap', 'agent_message_chunk', 'audio'), false);
+  });
+
+  assert.equal(tally.size, MAX_TALLY_ENTRIES, `tally 条目数不得超过 ${MAX_TALLY_ENTRIES}`);
+  assert.equal(emitted.length, MAX_TALLY_ENTRIES, '超限变体不得继续投递 notice');
+  assert.equal(getUnconsumedTallyOverflowCount(tally), 37, '36 个超限 variant + 1 个超限 chunk 均应累计溢出');
+  assert.equal(tally.get('variant_0')?.count, 2);
+  assert.equal(
+    lines.filter((line) => line.includes('exceeded unconsumed update tally cap')).length,
+    1,
+    '溢出告警每轮只打一次',
+  );
+
+  // catch 兜底：对象遍历抛错且 toString 超长含密钥，先截断窗口再脱敏，不崩溃不漏长文本
+  const secretTok = 'sk-' + 's'.repeat(24);
+  const hostile = {
+    get sessionUpdate() {
+      throw new Error('boom getter');
+    },
+    toString() {
+      return `Bearer ${secretTok} ` + 'z'.repeat(10_000);
+    },
+  };
+  const hostileSummary = summarizeUnconsumedUpdate(hostile);
+  assert.equal(hostileSummary.includes(secretTok), false, hostileSummary);
+  assert.ok(hostileSummary.length <= 420, `catch 兜底摘要应被截断: ${hostileSummary.length}`);
+  assert.ok(hostileSummary.includes('共') || hostileSummary.includes('已截断'), hostileSummary);
+
+  // Object.create(null) + throwing getter：catch 内 String() 抛 TypeError 也不崩
+  const nullHostile = Object.create(null) as Record<string, unknown>;
+  Object.defineProperty(nullHostile, 'boom', {
+    enumerable: true,
+    get() {
+      throw new Error('getter boom');
+    },
+  });
+  assert.equal(summarizeUnconsumedUpdate(nullHostile), '[unstringifiable]');
+});

@@ -11,9 +11,9 @@
  * - **Gemini 口径**：`thoughtTokens` 算不算进 `outputTokens` 各家不同，`totalTokens` 有的报、有的不报。
  *
  * 原先两处提取代码（`protocol-options.ts` 的 `usage_update` 路径、`manager/prompt.ts` 的 `PromptResponse`
- * 路径）各自换算过一次，等于两套口径。这里只留一套：`protocol-options.ts` 已切过来；
- * `manager/prompt.ts` 里的 `extractAcpPromptTokenUsage` 还没切（那个文件同时在别人手里改），
- * 切的时候传 `{ foldThoughtIntoOutput: true }` 即可，`usage-post.ts` 落账口的不变量对它同样生效。
+ * 路径）各自换算过一次，等于两套口径。现已收敛到本文件：`protocol-options.ts` 默认不折叠推理 token，
+ * `manager/prompt.ts`（经 `prompt-token-usage.ts`）传 `{ foldThoughtIntoOutput: true }`，
+ * `usage-post.ts` 落账口的不变量对已折入对象保持幂等、不重复报 `unfolded:`。
  *
  * ## 记账的分解方式（决定了「不变量」到底守什么）
  *
@@ -120,25 +120,51 @@ function nonNegInt(value: unknown): number {
   return Math.min(MAX_PLAUSIBLE_TOKEN_COUNT, Math.round(value));
 }
 
-/** 非负且有限就返回（含 0）；用于「这个字段到底报没报」。 */
+/** 记录哪些 `AcpTurnTokenUsage` 已把 `thoughtTokens` 折进 `outputTokens`（不污染对象枚举字段与 JSON）。 */
+const THOUGHT_FOLDED_USAGES = new WeakSet<AcpTurnTokenUsage>();
+
+/** 该用量对象是否已在归一化阶段把 `thoughtTokens` 折进 `outputTokens`。 */
+export function isAcpThoughtFolded(usage: AcpTurnTokenUsage): boolean {
+  return THOUGHT_FOLDED_USAGES.has(usage);
+}
+
+/** 标记该用量对象已将 `thoughtTokens` 折入 `outputTokens`（供聚合与幂等传递使用）。 */
+export function markAcpThoughtFolded(usage: AcpTurnTokenUsage): void {
+  THOUGHT_FOLDED_USAGES.add(usage);
+}
+
+function safeRawLabel(value: unknown): string {
+  try {
+    return String(value);
+  } catch {
+    return '[unstringifiable]';
+  }
+}
+
+/** 非负且有限就返回（含 0，夹到 `MAX_PLAUSIBLE_TOKEN_COUNT`）；用于「这个字段到底报没报」。 */
 function reportedNonNeg(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : undefined;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.min(MAX_PLAUSIBLE_TOKEN_COUNT, Math.round(value))
+    : undefined;
+}
+
+function isReportedFieldValue(value: unknown): boolean {
+  return value !== undefined && value !== null;
 }
 
 /**
- * 这一份上报里有没有 token 字段**出现过**（只要是数字就算，含 `NaN` / 负数 / 超大值）。
+ * 这一份上报里有没有 token 字段**出现过**（任何非 `undefined`/`null` 值，含字符串 / `NaN` / 负数 / 超大值）。
  *
- * 判据必须是「出现过」而不是「值合法」：源报了 `prompt_tokens: -5` 时，两个入口不能给出两套结论
- * （{@link normalizeAcpTokenUsage} 当「没报」→ `unavailable`，{@link enforceAcpUsageInvariants} 却能留 `clamp:`
- * → `partial`，同一件事实、两个答案，排查的人会往错方向查）。统一成：报过但值不可能 → `partial` + `clamp:` 账。
+ * 判据必须是「出现过」而不是「值合法」：源报了 `prompt_tokens: -5` 或 `inputTokens: "100"` 时，
+ * 统一归入 `partial` + `clamp:` 账，避免纯字符串形态与混合形态出现两套结论。
  */
 function hasReportedTokenField(record: Record<string, unknown>): boolean {
-  if (TOKEN_FIELD_KEYS.some((key) => typeof record[key] === 'number')) return true;
+  if (TOKEN_FIELD_KEYS.some((key) => isReportedFieldValue(record[key]))) return true;
   const promptDetails = plainObject(record.prompt_tokens_details);
   const completionDetails = plainObject(record.completion_tokens_details);
   return (
-    typeof promptDetails?.cached_tokens === 'number' ||
-    typeof completionDetails?.reasoning_tokens === 'number'
+    isReportedFieldValue(promptDetails?.cached_tokens) ||
+    isReportedFieldValue(completionDetails?.reasoning_tokens)
   );
 }
 
@@ -151,7 +177,7 @@ function noteImplausibleValue(field: string, value: unknown, issues: string[]): 
     value <= MAX_PLAUSIBLE_TOKEN_COUNT &&
     Math.round(value) === value;
   if (clean) return;
-  issues.push(`clamp:${field} raw=${String(value)} -> ${nonNegInt(value)}`);
+  issues.push(`clamp:${field} raw=${safeRawLabel(value)} -> ${nonNegInt(value)}`);
 }
 
 /**
@@ -203,7 +229,7 @@ function sanitizeField(field: string, value: unknown, issues: string[]): number 
     Math.round(value) === value;
   if (isCleanInt) return value;
   const next = nonNegInt(value);
-  issues.push(`clamp:${field} raw=${String(value)} -> ${next}`);
+  issues.push(`clamp:${field} raw=${safeRawLabel(value)} -> ${next}`);
   return next;
 }
 
@@ -256,7 +282,7 @@ function isUnfoldedThought(
  * 对**已经算好的**一轮用量再守一次不变量（`usage-post.ts` 的落账口用）。
  *
  * 为什么落账口还要守一遍：三条来源（`prompt_response` / `prompt_response_turn` / `usage_update`）
- * 只在落账口**共同**经过，`manager/prompt.ts` 的 `PromptResponse` 换算暂时也还没切到本文件。
+ * 只在落账口**共同**经过，且下游调用方或测试可能直接构造/聚合对象跳过 {@link normalizeAcpTokenUsage}。
  * 这里能守的是与来源无关的那几条：非负整数、`totalTokens >= 四项之和`、`thoughtTokens` 非负。
  * 缓存子集关系要拿上报的 prompt 总量才判得了，只能在 {@link normalizeAcpTokenUsage} 的提取处守。
  */
@@ -270,7 +296,13 @@ export function enforceAcpUsageInvariants(usage: AcpTurnTokenUsage): AcpUsageInv
     usage.thoughtTokens === undefined ? undefined : sanitizeField('thoughtTokens', usage.thoughtTokens, issues);
   const reportedTotal = sanitizeField('totalTokens', usage.totalTokens, issues);
   const baseSum = inputTokens + outputTokens + cachedReadTokens + cachedWriteTokens;
-  const unfoldedThought = isUnfoldedThought(baseSum, outputTokens, thoughtTokens ?? 0, reportedTotal);
+  const alreadyFolded =
+    thoughtTokens !== undefined &&
+    thoughtTokens > 0 &&
+    outputTokens >= thoughtTokens &&
+    THOUGHT_FOLDED_USAGES.has(usage);
+  const unfoldedThought =
+    !alreadyFolded && isUnfoldedThought(baseSum, outputTokens, thoughtTokens ?? 0, reportedTotal);
   if (unfoldedThought) {
     issues.push(`unfolded:thoughtTokens=${thoughtTokens}`);
   }
@@ -279,17 +311,16 @@ export function enforceAcpUsageInvariants(usage: AcpTurnTokenUsage): AcpUsageInv
   if (reportedTotal > 0 && reportedTotal < lowerBound) {
     issues.push(`raised:total reported=${reportedTotal} lowerBound=${lowerBound}`);
   }
-  return {
-    usage: {
-      inputTokens,
-      outputTokens,
-      cachedReadTokens,
-      cachedWriteTokens,
-      ...(thoughtTokens !== undefined && thoughtTokens > 0 ? { thoughtTokens } : {}),
-      totalTokens: Math.max(reportedTotal, lowerBound),
-    },
-    issues,
+  const nextUsage: AcpTurnTokenUsage = {
+    inputTokens,
+    outputTokens,
+    cachedReadTokens,
+    cachedWriteTokens,
+    ...(thoughtTokens !== undefined && thoughtTokens > 0 ? { thoughtTokens } : {}),
+    totalTokens: Math.max(reportedTotal, lowerBound),
   };
+  if (alreadyFolded) THOUGHT_FOLDED_USAGES.add(nextUsage);
+  return { usage: nextUsage, issues };
 }
 
 /**
@@ -344,14 +375,14 @@ export function normalizeAcpTokenUsage(
       : Math.max(0, promptTotal - cachedReadTokens - cachedWriteTokens)
     : nonNegInt(record.inputTokens);
 
-  const rawOutputTokens = nonNegInt(record.completion_tokens ?? record.outputTokens);
+  const rawOutputTokens = firstPositive(record.completion_tokens, record.outputTokens);
   const thoughtTokens = firstPositive(
     record.completion_thinking_tokens,
     completionDetails?.reasoning_tokens,
     record.thoughtTokens,
     record.reasoningOutputTokens,
   );
-  const reportedTotal = nonNegInt(record.total_tokens ?? record.totalTokens);
+  const reportedTotal = firstPositive(record.total_tokens, record.totalTokens);
   const promptTokens = inputTokens + cachedReadTokens + cachedWriteTokens;
   // `thoughtTokens` 算不算进 output 各家不同：只有显式要求、且「分项之和 + thought」仍放得进上报总量时才折进去，
   // 否则单列 —— 两种口径都不会重复计一次。
@@ -380,6 +411,7 @@ export function normalizeAcpTokenUsage(
     ...(thoughtTokens > 0 ? { thoughtTokens } : {}),
     totalTokens: Math.max(reportedTotal, lowerBound),
   };
+  if (thoughtFoldsIntoOutput) THOUGHT_FOLDED_USAGES.add(usage);
 
   return { usage, status: classifyAcpUsage(usage, issues), issues };
 }

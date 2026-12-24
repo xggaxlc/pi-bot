@@ -1,6 +1,7 @@
 import {
   AGENT_METHODS,
   type ContentBlock,
+  type PromptResponse,
   type SessionConfigOption,
   type SessionNotification,
 } from '@agentclientprotocol/sdk/unstable';
@@ -43,7 +44,7 @@ import {
 } from '../turn-watchdog.js';
 import { createCancelDispatcher, waitForOrTimeout } from '../cancel-dispatch.js';
 import { redactSecretsInText } from '../output-sanitize.js';
-import { aggregateAcpTurnTokenUsage, extractAcpPromptTokenUsage } from '../prompt-token-usage.js';
+import { aggregateAcpTurnTokenUsage, normalizeAcpPromptTokenUsage } from '../prompt-token-usage.js';
 import {
   noteIgnoredChunkContent,
   noteUnconsumedSessionUpdate,
@@ -632,20 +633,18 @@ export async function executePromptTurn(
     /** 驱逐前给在途 cancel 的落地时间上限：卡在关连接前面但不拖慢错误返回。 */
     const CANCEL_SETTLE_WAIT_MS = 1_000;
     let markPromptDispatched!: () => void;
+    let promptSent = false;
+    let suppressCancel = false;
     const promptDispatched = new Promise<void>((resolve) => {
       markPromptDispatched = resolve;
     });
     const cancelDispatcher = createCancelDispatcher({
       waitForPromptDispatch: () => waitForOrTimeout(promptDispatched, CANCEL_DISPATCH_WAIT_MS),
       onLateDispatch: () => {
-        log.warn(
-          `ACP agent "${entry.agentId}" cancel sent before session/prompt was dispatched (limit ${CANCEL_DISPATCH_WAIT_MS}ms)`,
-        );
+        if (!suppressCancel) log.warn(`ACP agent "${entry.agentId}" cancel sent before session/prompt was dispatched (limit ${CANCEL_DISPATCH_WAIT_MS}ms)`);
       },
       notify: () =>
-        entry.connection.agent.notify(AGENT_METHODS.session_cancel, {
-          sessionId: entry.sessionId,
-        }),
+        suppressCancel ? Promise.resolve() : entry.connection.agent.notify(AGENT_METHODS.session_cancel, { sessionId: entry.sessionId }),
     });
     const onAbort = (): void => cancelDispatcher.trigger();
 
@@ -662,7 +661,7 @@ export async function executePromptTurn(
 
     try {
       let promptText = input.prompt;
-      if (entry.pendingSystemPromptFallback) {
+      if (entry.pendingSystemPromptFallback && !input.signal?.aborted && !watchdog.signal.aborted) {
         promptText = `<pi-bot-context>\n${entry.pendingSystemPromptFallback}\n</pi-bot-context>\n\n${promptText}`;
         entry.pendingSystemPromptFallback = undefined;
       }
@@ -679,41 +678,45 @@ export async function executePromptTurn(
 
       input.onActivity?.();
       entry.activeTurnInFlight = true;
-      const promptPromise = entry.connection.agent.request(
-        AGENT_METHODS.session_prompt,
-        {
-          sessionId: entry.sessionId,
-          prompt: promptBlocks,
-        },
-        { cancellationSignal: combinedSignal, stopWaitingOnCancel: true },
-      );
+      let promptPromise: Promise<PromptResponse>;
+      try {
+        promptPromise = entry.connection.agent.request(
+          AGENT_METHODS.session_prompt,
+          { sessionId: entry.sessionId, prompt: promptBlocks },
+          { cancellationSignal: combinedSignal, stopWaitingOnCancel: true },
+        );
+      } catch (syncError) {
+        suppressCancel = true;
+        markPromptDispatched();
+        throw syncError;
+      }
       // 请求已进入 SDK 写队列（FIFO）：此后发出的 session/cancel 一定排在它后面。
+      promptSent = true;
       markPromptDispatched();
       const response = await promptPromise;
 
       this.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
-      const rawPromptUsage = extractAcpPromptTokenUsage(response);
-      const checkedPrompt = rawPromptUsage ? enforceAcpUsageInvariants(rawPromptUsage) : undefined;
-      const streamEntries = checkedPrompt ? [] : [...streamUsageByMessage.values()];
-      const streamTokenUsage = checkedPrompt
-        ? undefined
-        : aggregateAcpTurnTokenUsage(streamEntries.map((item) => item.usage));
-      const tokenUsage = checkedPrompt?.usage ?? streamTokenUsage;
-      const tokenUsageSource: AcpTokenUsageSource | undefined = checkedPrompt
+      const promptResult = normalizeAcpPromptTokenUsage(response);
+      const hasPromptUsage = promptResult.usage !== undefined;
+      const streamEntries = hasPromptUsage ? [] : [...streamUsageByMessage.values()];
+      const rawStreamUsage = hasPromptUsage ? undefined : aggregateAcpTurnTokenUsage(streamEntries.map((item) => item.usage));
+      const checkedStream = rawStreamUsage ? enforceAcpUsageInvariants(rawStreamUsage) : undefined;
+      const tokenUsage = promptResult.usage ?? checkedStream?.usage;
+      const tokenUsageSource: AcpTokenUsageSource | undefined = hasPromptUsage
         ? (isPerTurnPromptUsageInit(entry.init) ? 'prompt_response_turn' : 'prompt_response')
-        : streamTokenUsage ? 'usage_update' : undefined;
-      const tokenUsageIssues = checkedPrompt
-        ? checkedPrompt.issues
-        : streamTokenUsage
-          ? [...new Set(streamEntries.flatMap((item) => item.issues))]
+        : checkedStream ? 'usage_update' : undefined;
+      const tokenUsageIssues = hasPromptUsage
+        ? promptResult.issues
+        : checkedStream
+          ? [...new Set([...streamEntries.flatMap((item) => item.issues), ...checkedStream.issues])]
           : undefined;
-      const tokenUsageStatus: AcpUsageStatus | undefined = checkedPrompt
-        ? classifyAcpUsage(checkedPrompt.usage, checkedPrompt.issues)
-        : streamTokenUsage
+      const tokenUsageStatus: AcpUsageStatus | undefined = hasPromptUsage
+        ? promptResult.status
+        : checkedStream
           ? worseAcpUsageStatus(
               streamEntries.reduce<AcpUsageStatus>((acc, item) => worseAcpUsageStatus(acc, item.status), 'complete'),
-              classifyAcpUsage(streamTokenUsage, tokenUsageIssues),
+              classifyAcpUsage(checkedStream.usage, tokenUsageIssues),
             )
           : undefined;
       const resolvedModel = entry.appliedModel ?? targetModel ?? entry.initialModel ?? requestedModel;
@@ -735,7 +738,8 @@ export async function executePromptTurn(
     } catch (error) {
       // A14：先让在途的 cancel 真正写到 agent，再驱逐（关连接/杀进程）。否则 abort 刚触发就关连接，
       // `session/cancel` 还没出写队列就被丢掉，agent 会继续把这一轮跑完——“停止”看上去没生效。
-      await waitForOrTimeout(cancelDispatcher.settled(), CANCEL_SETTLE_WAIT_MS);
+      if (promptSent) await waitForOrTimeout(cancelDispatcher.settled(), CANCEL_SETTLE_WAIT_MS);
+      else { suppressCancel = true; markPromptDispatched(); }
       await this.pool.evictWarmSession(entry.key);
       const partialOf = (reason: 'wall_clock' | 'idle' | 'cancelled' | 'auth_required' | 'runtime') => ({
         sessionId: entry.sessionId,
