@@ -18,7 +18,7 @@ const {
   classifySessionUpdateVariant,
   noteUnconsumedSessionUpdate,
   summarizeUnconsumedUpdate,
-} = await import('../src/runtime/acp/manager/prompt.js');
+} = await import('../src/runtime/acp/unconsumed-update.js');
 
 const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
 const mockScript = path.join(testDir, 'mock-unconsumed-acp.mjs');
