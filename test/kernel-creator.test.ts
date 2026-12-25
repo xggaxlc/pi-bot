@@ -89,33 +89,7 @@ function makeEnv(options: { safeMode?: boolean; withBuiltin?: boolean } = {}) {
     now,
   });
 
-  const v1AuthoringCalls: Array<Record<string, unknown>> = [];
-  const fakeServices = {
-    kernelCreator: creator,
-    extensionAuthoring: {
-      inspect: async (args: Record<string, unknown>) => {
-        v1AuthoringCalls.push(args);
-        return { kind: 'list', safeMode: false, extensions: [], draftsOnly: [] };
-      },
-      saveDraft: async (args: Record<string, unknown>) => {
-        v1AuthoringCalls.push(args);
-        return { ok: false, id: String(args.id), files: Object.keys((args.files ?? {}) as Record<string, string>), errors: ['缺少 manifest.json'], warnings: [] };
-      },
-      testDraft: async (args: Record<string, unknown>) => {
-        v1AuthoringCalls.push(args);
-        return { ok: true, id: String(args.id), errors: [], warnings: [] };
-      },
-      applyDraft: async (args: Record<string, unknown>) => {
-        v1AuthoringCalls.push(args);
-        return { ok: true, id: String(args.id) };
-      },
-      rollback: async (id: string) => ({ ok: true, id, restoredFrom: 'stub' }),
-      manage: async (args: Record<string, unknown>) => {
-        v1AuthoringCalls.push(args);
-        return { ok: true, id: String(args.id) };
-      },
-    },
-  } as unknown as PluginServices;
+  const fakeServices = { kernelCreator: creator } as unknown as PluginServices;
 
   const ext = createExtensionsMgmtPlugin(fakeServices);
   const tools = new Map((ext.tools ?? []).map((t) => [t.name, t]));
@@ -136,7 +110,6 @@ function makeEnv(options: { safeMode?: boolean; withBuiltin?: boolean } = {}) {
     kernel,
     creator,
     tools,
-    v1AuthoringCalls,
     app,
   };
 }
@@ -375,18 +348,38 @@ describe('Kernel Plugin Creator Mode', () => {
       assert.equal(symReport.ok, false);
       assert.ok(symReport.errors.some((e) => /symlink/i.test(e)));
 
-      // v1 ext_save hint when user submits plugin.json without kind: "kernel"
-      const v1HintRes = await saveTool.execute(
+      // Omitted kind defaults to kernel; explicit kind: "extension" returns a clear v1-removed error
+      const defaultKindRes = await saveTool.execute(
         {
-          id: 'hint-demo',
+          id: 'default-kind-demo',
           files: {
-            'plugin.json': '{"id":"hint-demo"}',
+            'plugin.json': JSON.stringify({
+              id: 'default-kind-demo',
+              name: 'Default Kind',
+              version: '1.0.0',
+              description: 'Created without kind',
+              entry: 'index.ts',
+            }),
+            'index.ts': 'export default { name: "default-kind-demo", apply() {} };',
           },
         } as never,
         makeFakeApi(),
         {} as never,
       );
-      assert.ok(getText(v1HintRes).includes('kind: "kernel"'));
+      assert.equal(defaultKindRes.isError, undefined);
+      assert.ok(getText(defaultKindRes).includes('default-kind-demo'));
+
+      const v1RejectedRes = await saveTool.execute(
+        {
+          kind: 'extension',
+          id: 'legacy-demo',
+          files: { 'manifest.json': '{"id":"legacy-demo"}' },
+        } as never,
+        makeFakeApi(),
+        {} as never,
+      );
+      assert.equal(v1RejectedRes.isError, true);
+      assert.ok(getText(v1RejectedRes).includes('v1 功能扩展已下线'));
     } finally {
       await env.kernel.stop();
     }

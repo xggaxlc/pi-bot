@@ -3,10 +3,9 @@ import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../../domain/
 import type { ModelManager } from '../models.js';
 import type { IndexChunkInput } from '../../memory/db.js';
 import type { BackgroundJobView } from '../../contracts/background-jobs.js';
-import type { EntryTelemetry, ExtCardView } from '../../contracts/extensions.js';
 import type { FollowUpView } from '../../contracts/followup.js';
 import type { SecretRequestView } from '../../contracts/secrets.js';
-import type { LiveStateView, ThreadEntry } from '../../contracts/thread.js';
+import type { EntryTelemetry, LiveStateView, ThreadEntry } from '../../contracts/thread.js';
 import type { DecodeTimingResolver } from '../live-view-entries.js';
 
 export interface ThreadListener {
@@ -52,7 +51,6 @@ export interface LiveViewDeps {
    */
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   secretRequestOf?(requestId: string): SecretRequestView | undefined;
-  extCardOf?(cardId: string): ExtCardView | undefined;
   entryTelemetryOf?(
     entryId: string,
   ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;

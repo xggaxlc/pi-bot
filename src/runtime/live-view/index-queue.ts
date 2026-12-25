@@ -47,7 +47,7 @@ export function createIndexQueue(deps: LiveViewDeps, linked: Projection) {
           }
         }
       }
-      if (!entry || entry.role === 'secret-request' || entry.role === 'ext-card') return 'skipped';
+      if (!entry || entry.role === 'secret-request' || record.kind === 'app.ext-card') return 'skipped';
       // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
       const text =

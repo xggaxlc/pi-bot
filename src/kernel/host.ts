@@ -3,7 +3,7 @@ import path from 'node:path';
 import { Context } from 'cordis';
 import type { Registry } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
-import type { ExtensionConfigField, ExtensionScope } from '../contracts/extensions.js';
+import type { ExtensionConfigField, ExtensionScope } from '../contracts/plugin-shared.js';
 import type {
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
@@ -17,7 +17,7 @@ import {
   EXTENSION_ID_RE,
   isExtensionEnabledForBot,
   normalizeExtensionScope,
-} from '../domain/extensions-manifest.js';
+} from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import type { PluginServices } from '../runtime/services.js';
 import { KernelAcpService } from './acp-registry.js';

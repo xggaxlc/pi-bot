@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Conversation } from '@earendil-works/pi-durable';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { wrapExternal } from '../security/external-content.js';

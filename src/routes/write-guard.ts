@@ -5,7 +5,7 @@
 //    一致放行；命中白名单放行；其余（含 `Origin: null`）一律 403。比较前两边都按 URL 规范化：小写、默认端口
 //    （http 80 / https 443）省略、IPv6 带方括号。不认任何 IP / 网段 / localhost 特例。
 // 2. Content-Type：带请求体的写请求只收 `application/json`（允许 charset 等参数），否则 415。
-//    例外：`POST /api/extensions/import` 与 `POST /api/bots/transfer/preview` 收 `multipart/form-data`，
+//    例外：`POST /api/bots/transfer/preview` 收 `multipart/form-data`，
 //    `POST /api/bots/:id/uploads/stage` 收 `application/octet-stream`（流式暂存上传，见 routes/threads.ts），
 //    `POST /oauth/token` 与 `POST /oauth/revoke` 收 `application/x-www-form-urlencoded`（OAuth 2.1 协议要求）。
 //    发消息接口只收 JSON。
@@ -24,7 +24,6 @@ export const WEBHOOK_INGRESS_ROUTE = /^\/api\/webhooks\/in\/[^/]+$/;
 
 /** 收 multipart 的写接口：方法 + 路径。新增上传接口在这里登记，不要放宽成全局。 */
 const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
-  { method: 'POST', path: /^\/api\/extensions\/import$/ },
   // Bot 批量导入的预览：上传迁移包（zip）。提交是 JSON，不在这里。
   { method: 'POST', path: /^\/api\/bots\/transfer\/preview$/ },
 ];

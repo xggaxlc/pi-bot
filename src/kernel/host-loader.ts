@@ -6,9 +6,9 @@ import type {
   KernelPluginManifest,
   KernelPluginStatus,
 } from '../contracts/kernel-plugins.js';
-import type { ExtensionConfigField } from '../contracts/extensions.js';
+import type { ExtensionConfigField } from '../contracts/plugin-shared.js';
 import type { KernelPluginsDb } from '../db/kernel-plugins.js';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import type { KernelClientBundler } from './client-bundler.js';
 import {

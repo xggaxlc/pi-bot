@@ -19,7 +19,6 @@ import { ScheduledReportCard } from '../board/ScheduledReportCard';
 import { SecretRequestCard } from './SecretRequestCard';
 import { WorkspaceCard } from './WorkspaceCard';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { ExtCardRow } from '../extensions/ExtCardRow';
 import { SwarmCard } from '../swarm/SwarmCard';
 import { SwarmNoticeRow } from '../swarm/SwarmNoticeRow';
 import { SwarmWakeRow } from '../swarm/SwarmWakeRow';
@@ -66,7 +65,6 @@ export {
 export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryRowProps): boolean {
   if (prev.entry.id !== next.entry.id || prev.entry.seq !== next.entry.seq) return false;
   if (prev.entry !== next.entry) return false;
-  const needsExtensions = next.entry.role === 'assistant' && Boolean(next.entry.telemetry);
   return (
     prev.rowKey === next.rowKey &&
     prev.workCard === next.workCard &&
@@ -93,8 +91,6 @@ export function chatEntryRowPropsEqual(prev: ChatEntryRowProps, next: ChatEntryR
     prev.stopError === next.stopError &&
     prev.decisionPending === next.decisionPending &&
     prev.decisionNotices === next.decisionNotices &&
-    (!needsExtensions || prev.extensions === next.extensions) &&
-    prev.onExtCardUpdated === next.onExtCardUpdated &&
     prev.onSelectBot === next.onSelectBot &&
     prev.onSelectTask === next.onSelectTask &&
     prev.onOpenHandoff === next.onOpenHandoff &&
@@ -142,8 +138,6 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   stopError,
   decisionPending,
   decisionNotices,
-  extensions,
-  onExtCardUpdated,
   onSelectBot,
   onSelectTask,
   onOpenHandoff,
@@ -275,24 +269,6 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
 
   if (entry.role === 'secret-request' && entry.secretRequest) {
     return <SecretRequestCard request={entry.secretRequest} showId={showTools} />;
-  }
-
-  if (entry.role === 'ext-card' && entry.extCard) {
-    return (
-      <ErrorBoundary
-        fallback={
-          <div className="my-1.5 pl-11 text-[11.5px] text-rose-600 dark:text-rose-400">
-            {t('chat.entryRow.extCardError')}
-          </div>
-        }
-      >
-        <ExtCardRow
-          card={entry.extCard}
-          showId={showTools}
-          onCardUpdated={onExtCardUpdated}
-        />
-      </ErrorBoundary>
-    );
   }
 
   if (entry.role === 'bot-message') {
@@ -434,7 +410,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
 
   if (
     !shouldRenderChatEntry(entry, { showThinking }) &&
-    !hasVisibleAssistantFooter(entry, extensions, activeBot?.id, kernelFooterEntries)
+    !hasVisibleAssistantFooter(entry, activeBot?.id, kernelFooterEntries)
   ) {
     return null;
   }
@@ -447,7 +423,6 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       allBots={allBots}
       showThinking={showThinking && !thinkingFolded}
       hideHeader={hideBubbleHeader}
-      extensions={extensions}
       onReply={onReply}
       onLocateReply={onLocateReply}
       onSelectBot={onSelectBot}

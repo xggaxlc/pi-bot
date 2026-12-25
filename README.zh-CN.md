@@ -215,7 +215,7 @@ PI_BOT_DATA=/srv/pi-bot PI_BOT_PORT=3300 npm start
 
 ```
 ~/.pi-bot/
-├── bot.db  runtime.db  memory.db  extensions.db   # 看板 / 持久化运行时 / 记忆索引 / 扩展
+├── bot.db  runtime.db  memory.db  kernel-plugins.db  entry-telemetry.db   # 看板 / 持久化运行时 / 记忆索引 / 内核插件 / 性能指标
 ├── USER.md  settings.yaml  groups.yaml  plugins.json
 ├── environments.yaml    # 远程机器池（0600）
 ├── mcp.json  acp.json   # MCP 服务与外部 ACP 智能体
@@ -256,7 +256,7 @@ pi-bot/
 ├── web/                 # React 18 + Vite（rolldown）+ Tailwind + Radix UI
 ├── test/                # node:test 测试套件，含真浏览器 CDP 辅助
 ├── scripts/             # 构建与门禁脚本
-├── extensions/  skills/  templates/   # 内置扩展、技能与 Bot 模板
+├── kernel-plugins/  skills/  templates/   # 内置内核插件、技能与 Bot 模板
 └── .github/workflows/   # CI 工作流
 ```
 

@@ -11,9 +11,6 @@ const { answerWorkDecision } = await importWeb<typeof import('../web/src/lib/api
 const { submitSecretRequest } = await importWeb<typeof import('../web/src/lib/api/security-secrets.js')>(
   'lib/api/security-secrets',
 );
-const { submitExtCardAction } = await importWeb<typeof import('../web/src/lib/api/extensions.js')>(
-  'lib/api/extensions',
-);
 const { scanEnvironment, probeEnvironment } = await importWeb<typeof import('../web/src/lib/api/environments-ssh.js')>(
   'lib/api/environments-ssh',
 );
@@ -47,7 +44,7 @@ test('answerWorkDecision locks session on 401 unauthorized and ignores other fai
   assert.equal(getAuthState().required, true);
 });
 
-test('submitSecretRequest and submitExtCardAction lock session on 401 unauthorized', async () => {
+test('submitSecretRequest locks session on 401 unauthorized', async () => {
   globalThis.fetch = async () => jsonResponse({ error: 'bad secret' }, 400);
   await assert.rejects(() => submitSecretRequest('sr-1', { value: 'x' }));
   assert.equal(getAuthState().required, false);
@@ -56,10 +53,6 @@ test('submitSecretRequest and submitExtCardAction lock session on 401 unauthoriz
   await assert.rejects(() => submitSecretRequest('sr-1', { value: 'x' }));
   assert.equal(getAuthState().required, true);
 
-  resetAuthState();
-  globalThis.fetch = async () => jsonResponse({ error: 'unauth', code: 'unauthorized' }, 401);
-  await assert.rejects(() => submitExtCardAction('ext-1', 'card-1', { actionId: 'ok' }));
-  assert.equal(getAuthState().required, true);
 });
 
 test('scanEnvironment and probeEnvironment lock session on 401 unauthorized', async () => {

@@ -2,7 +2,7 @@
 
 Pi-Bot 内置基于 **[Cordis](https://github.com/cordiverse/cordis)** 的同进程插件微内核（`src/kernel/`），让插件能像内置模块一样自由组合平台能力——例如「飞书 × Swarm」联动、自定义持久任务、动态 HTTP/Webhook 路由、原生 + ACP 双栖工具，并支持热重载与自动级联回收。
 
-> 既有 v1 功能扩展（`~/.pi-bot/extensions/` + `ext_*` 子进程托管）完全保持向后兼容。
+> 旧版 v1 子进程功能扩展已下线，平台仅加载 Cordis 内核插件；磁盘上遗留的 `~/.pi-bot/extensions/` 与 `extensions.db` 不会被修改或删除（首次升级时仍只读迁移旧版 `perf-metrics` 设置）。
 
 ## 1. 目录结构与 `plugin.json`
 

@@ -2,7 +2,6 @@ import { useEffect } from 'react';
 import { api } from '../lib/api/client';
 import { fetchKernelPluginClients } from '../lib/api/kernelPlugins';
 import { isUnauthorizedError, onAuthRequired } from '../lib/auth';
-import { store } from '../store/state';
 import { slotRegistry, type SlotRegistry } from './slotRegistry';
 import type {
   ClientPluginApi,
@@ -269,7 +268,7 @@ export class KernelClientPluginLoader {
 export const kernelClientPluginLoader = new KernelClientPluginLoader();
 
 /**
- * Fetches and keeps kernel client plugins in sync on mount and whenever `state.session.extensions` changes.
+ * Fetches and keeps kernel client plugins in sync on mount (live reloads are triggered by SSE `global` events).
  */
 export function useKernelPluginClients(options: { enabled?: boolean } = {}): void {
   const enabled = options.enabled !== false;
@@ -283,20 +282,10 @@ export function useKernelPluginClients(options: { enabled?: boolean } = {}): voi
     const offAuth = onAuthRequired(() => {
       kernelClientPluginLoader.disposeAll();
     });
-    let prevExtensions = store.get().session.extensions;
     void kernelClientPluginLoader.sync();
-
-    const unsubStore = store.subscribe(() => {
-      const nextExtensions = store.get().session.extensions;
-      if (nextExtensions !== prevExtensions) {
-        prevExtensions = nextExtensions;
-        void kernelClientPluginLoader.sync();
-      }
-    });
 
     return () => {
       offAuth();
-      unsubStore();
     };
   }, [enabled]);
 }

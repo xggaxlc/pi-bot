@@ -220,4 +220,3 @@ export default defineClientPlugin({
 
 ---
 
-> 如需维护既有 **v1 子进程扩展**（`~/.pi-bot/extensions/`、`runtime: "none" | "node"`），请参阅兼容协议文档 [host-protocol.md](host-protocol.md)。

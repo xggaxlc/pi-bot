@@ -21,7 +21,7 @@ import {
   setMobileMenuOpen,
 } from './appStore';
 import { handleApproval, handleApprovalResolved, handleSubagent, handleTask } from './events/boardHandlers';
-import { handleDecisionResolved, handleExtCard, handleExtState, handleSecretResolved } from './events/entryHandlers';
+import { handleDecisionResolved, handleSecretResolved } from './events/entryHandlers';
 import {
   handleActivity,
   handleBotStatus,
@@ -352,12 +352,6 @@ export function useAppEvents({
       });
       es.addEventListener('decision_resolved', (event: MessageEvent) => {
         handleDecisionResolved(event, ctx, scope);
-      });
-      es.addEventListener('ext_card', (event: MessageEvent) => {
-        handleExtCard(event, ctx, scope);
-      });
-      es.addEventListener('ext_state', (event: MessageEvent) => {
-        handleExtState(event, ctx, scope);
       });
       es.addEventListener('schedule', (event: MessageEvent) => {
         handleSchedule(event, ctx, scope);

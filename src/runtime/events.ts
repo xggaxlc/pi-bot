@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import type { ApprovalRequest } from '../db.js';
 import type { McpElicitationAction, McpElicitationRequest } from '../contracts/mcp.js';
 import type { BackgroundJobEventPayload } from '../contracts/background-jobs.js';
-import type { ExtensionCardEventPayload, ExtensionStateEventPayload } from '../contracts/extensions.js';
 import type { FollowUpEventPayload } from '../contracts/followup.js';
 import type { MemoryWriteNotice } from '../contracts/memory.js';
 import type { SecretRequestStatus } from '../contracts/secrets.js';
@@ -93,10 +92,6 @@ export type PlatformEvent =
   | { type: 'read'; data: ReadWatermarkEvent }
   /** 某个 Bot 在全局视角下进入/离开工作态（覆盖 DM 对话、工单、分身与定时运行），用于切换 Bot 后保持侧栏状态同步。 */
   | { type: 'bot_status'; data: { botId: string; status: 'idle' | 'busy' | 'waiting' } }
-  /** Feature extension controlled state update pushed to clients. */
-  | { type: 'ext_state'; data: ExtensionStateEventPayload }
-  /** Feature extension interactive card projection update pushed to clients. */
-  | { type: 'ext_card'; data: ExtensionCardEventPayload }
   /** Pending follow-up timers changed for a conversation (set, cancelled, fired, or failed). */
   | { type: 'followup'; data: FollowUpEventPayload }
   /** Managed background shell jobs changed for a conversation. */

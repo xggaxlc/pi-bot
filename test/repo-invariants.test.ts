@@ -122,7 +122,7 @@ test('SQLite boundary: new DatabaseSync(...) is restricted to approved opening m
 });
 
 test('SQLite backup safety: copyFileSync never copies database files in src/ or scripts/', () => {
-  const dbHint = /(\.db\b|sqlite|botDb|memoryDb|runtimeDb|extensionsDb)/i;
+  const dbHint = /(\.db\b|sqlite|botDb|memoryDb|runtimeDb|entryTelemetryDb|telemetryDb)/i;
   const violations: string[] = [];
   for (const rel of [...walkFiles('src', ['.ts', '.mts', '.js', '.mjs']), ...walkFiles('scripts', ['.ts', '.mts', '.js', '.mjs'])]) {
     const { text, program } = parseFile(rel);

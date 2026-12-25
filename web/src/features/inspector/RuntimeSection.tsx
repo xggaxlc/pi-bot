@@ -1,12 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, Gauge, RefreshCw, Zap } from 'lucide-react';
-import type { ExtensionView, LiveStateView, PromptPreviewView } from '../../types';
+import type { LiveStateView, PromptPreviewView } from '../../types';
 import { api } from '../../lib/api';
-import { evaluateRuntimeMetricCards } from '../../lib/extExpr';
 import { useSlice } from '../../store/useStore';
 import { formatTokens } from '../../components/ContextRing';
 import { AcpUsageQuota } from '../../components/AcpUsageQuota';
-import { RuntimeMetricsSlot } from '../extensions/RuntimeMetricsSlot';
 import { ListSlot, useListSlot } from '../../plugins';
 import { InspectorSection } from './InspectorSection';
 import { PromptPreviewSection } from './PromptPreviewSection';
@@ -14,7 +12,6 @@ import { useI18n } from '../../lib/i18n';
 
 interface RuntimeSectionProps {
   liveState?: LiveStateView | null;
-  extensions?: readonly ExtensionView[];
   botId?: string | null;
   /** ACP Bot 不支持原生工具轮次、TTFT/TPS 指标、提示词预览与平台压缩监控，启用后隐藏不支持的项。 */
   isAcpBot?: boolean;
@@ -30,7 +27,6 @@ interface RuntimeSectionProps {
 
 export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   liveState,
-  extensions,
   botId,
   isAcpBot = false,
   acpAgentId,
@@ -65,11 +61,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
   const maxTurns = live?.maxTurns ?? 200;
   const turnsRatio = Math.min(Math.max(turns / maxTurns, 0), 1);
 
-  // 由已启用扩展通过 ui.runtimeMetrics 声明的运行指标卡（v1 兼容）+ Cordis 内核插件的 runtime.metrics 插槽；ACP Bot 拿不到故跳过
-  const { cards: metricCards, summaryParts: metricSummaryParts } = useMemo(
-    () => (isAcpBot ? { cards: [], summaryParts: [] } : evaluateRuntimeMetricCards(extensions, botId, live, locale)),
-    [isAcpBot, extensions, botId, live, locale],
-  );
+  // 由 Cordis 内核插件通过 runtime.metrics 插槽提供的运行指标卡；ACP Bot 拿不到故跳过
   const kernelMetricSlots = useListSlot('runtime.metrics', undefined, botId ?? undefined);
   const { kernelSummaryParts, hasKernelMetricContent } = useMemo(() => {
     if (isAcpBot || kernelMetricSlots.length === 0) {
@@ -145,9 +137,6 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     collapsedParts.push(t('ws.runtime.contextTokens', { tokens: formatTokens(tokens) }));
   }
   if (!isAcpBot) {
-    for (const part of metricSummaryParts) {
-      collapsedParts.push(part);
-    }
     for (const part of kernelSummaryParts) {
       collapsedParts.push(part);
     }
@@ -163,7 +152,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
     ? showAcpUsage
       ? t('ws.runtime.subContextQuota')
       : t('ws.runtime.subContext')
-    : metricCards.length > 0 || hasKernelMetricContent
+    : hasKernelMetricContent
     ? t('ws.runtime.subFullMetrics')
     : t('ws.runtime.subContextTurnsCompaction');
 
@@ -254,8 +243,7 @@ export const RuntimeSection: React.FC<RuntimeSectionProps> = ({
         {/* 1.5 ACP 账号订阅额度（按需点击触发，不后台轮询） */}
         {showAcpUsage && acpAgentId && <AcpUsageQuota agentId={acpAgentId} variant="inspector" />}
 
-        {/* 2. 扩展声明的运行指标卡（v1 ui.runtimeMetrics + Cordis runtime.metrics 插槽） */}
-        {!isAcpBot && <RuntimeMetricsSlot cards={metricCards} />}
+        {/* 2. Cordis 内核插件 runtime.metrics 插槽 */}
         {!isAcpBot && (
           <ListSlot
             name="runtime.metrics"

@@ -10,7 +10,6 @@ import {
   isSkillSlashQuery,
   type SlashMenuItem,
 } from '../../../lib/slashCommands';
-import type { ResolvedExtensionCommand } from '../../../lib/extensionCommands';
 import { SlashCommandMenu, type SlashActionContext, type SlashActionItem } from './SlashCommandMenu';
 import { useI18n } from '../../../lib/i18n';
 
@@ -42,7 +41,6 @@ export function useComposerSlash(params: {
   onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
-  extensionCommands: readonly ResolvedExtensionCommand[];
   acpAgents: readonly AcpAgentStatus[];
   slashSkills: readonly SkillEntry[];
   slashSkillsLoading: boolean;
@@ -87,8 +85,7 @@ export function useComposerSlash(params: {
     onSlashStopAll,
     onSlashSchedule,
     onSlashSettings,
-    extensionCommands,
-    acpAgents,
+      acpAgents,
     slashSkills,
     slashSkillsLoading,
     onSlashMenuOpen,
@@ -146,12 +143,11 @@ export function useComposerSlash(params: {
       filterSlashMenuItems({
         query: slashQuery,
         actions: slashActionItems,
-        extensionCommands,
-        acpAgents,
+            acpAgents,
         skills: slashSkills,
         skillsLoading: slashSkillsLoading,
       }),
-    [slashQuery, slashActionItems, extensionCommands, acpAgents, slashSkills, slashSkillsLoading],
+    [slashQuery, slashActionItems, acpAgents, slashSkills, slashSkillsLoading],
   );
 
   const slashOpen = !slashDismissed && filteredSlashItems.length > 0;
@@ -278,25 +274,6 @@ export function useComposerSlash(params: {
       return;
     }
     if (item.kind === 'acp-agent') {
-      insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
-      return;
-    }
-    if (item.kind === 'ext-command') {
-      if (trigger === 'tab' || item.extCommand.takesArgs) {
-        insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
-        return;
-      }
-      if (trigger === 'enter' || (item.extCommand.actionId && !item.extCommand.promptTemplate)) {
-        const outbound = composeSlashSubmit({
-          text: textRef.current,
-          cursor: currentCursor(),
-          command: item.command,
-        });
-        setSlashDismissed(false);
-        setSlashIndex(0);
-        void submitRef.current(running ? 'followUp' : undefined, outbound);
-        return;
-      }
       insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
       return;
     }

@@ -215,7 +215,7 @@ PI_BOT_DATA=/srv/pi-bot PI_BOT_PORT=3300 npm start
 
 ```
 ~/.pi-bot/
-├── bot.db  runtime.db  memory.db  extensions.db   # task board, durable runtime, memory index, extensions
+├── bot.db  runtime.db  memory.db  kernel-plugins.db  entry-telemetry.db   # task board, durable runtime, memory index, kernel plugins, telemetry
 ├── USER.md  settings.yaml  groups.yaml  plugins.json
 ├── environments.yaml    # remote machine pool (0600)
 ├── mcp.json  acp.json   # MCP servers and external ACP agents
@@ -256,7 +256,7 @@ pi-bot/
 ├── web/                 # React 18 + Vite (rolldown) + Tailwind + Radix UI
 ├── test/                # node:test suites, including real-browser CDP helpers
 ├── scripts/             # build and gate scripts
-├── extensions/  skills/  templates/   # bundled extensions, skills, and Bot templates
+├── kernel-plugins/  skills/  templates/   # bundled kernel plugins, skills, and Bot templates
 └── .github/workflows/   # CI workflows
 ```
 

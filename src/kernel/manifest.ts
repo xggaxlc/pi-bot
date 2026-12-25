@@ -1,7 +1,7 @@
 import path from 'node:path';
-import type { ExtensionConfigField } from '../contracts/extensions.js';
+import type { ExtensionConfigField } from '../contracts/plugin-shared.js';
 import type { KernelPluginManifest } from '../contracts/kernel-plugins.js';
-import { EXTENSION_ID_RE, MAX_CONFIG_FIELDS } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE, MAX_CONFIG_FIELDS } from '../domain/plugin-scope.js';
 
 export const KERNEL_SERVICE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9._-]{0,63}$/;
 const ENTRY_EXT_RE = /\.(?:ts|mts|mjs|js)$/i;

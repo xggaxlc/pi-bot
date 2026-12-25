@@ -14,7 +14,6 @@ import {
 import { Composer, type ComposerHandle } from './Composer';
 import { ModelSelector, type ModelSelectionResult } from '../../components/ModelSelector';
 import { api, testAcpAgent } from '../../lib/api';
-import type { ResolvedExtensionCommand } from '../../lib/extensionCommands';
 import { pendingAttachmentSendError } from '../../lib/attachmentQueue';
 import { PendingAttachmentList } from './PendingAttachmentList';
 import type { LightboxImage } from '../dialogs/ImageLightbox';
@@ -28,7 +27,6 @@ import { useI18n } from '../../lib/i18n';
 export { AcpDirectControls } from './AcpDirectControls';
 export type { AcpDirectControlsProps } from './AcpDirectControls';
 
-const EMPTY_EXT_COMMANDS: readonly ResolvedExtensionCommand[] = [];
 const autoProbedAcpAgents = new Set<string>();
 const ACP_PROBE_STALE_MS = 5 * 60_000;
 
@@ -67,9 +65,6 @@ export interface ChatInputBarProps {
   onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
-  /** 当前智能体已启用扩展声明的斜杠命令 */
-  extensionCommands?: readonly ResolvedExtensionCommand[];
-  onRunExtensionCommand?: (command: ResolvedExtensionCommand, args: string) => Promise<void> | void;
   prefillRequest?: { seq: number; text: string } | null;
   inputBarHandleRef?: React.MutableRefObject<ChatInputBarHandle | null>;
   queueEditMode?: { busy: boolean; busyAction?: boolean } | null;
@@ -106,8 +101,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onSlashStopAll,
   onSlashSchedule,
   onSlashSettings,
-  extensionCommands = EMPTY_EXT_COMMANDS,
-  onRunExtensionCommand,
   prefillRequest = null,
   inputBarHandleRef,
   queueEditMode = null,
@@ -206,27 +199,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     );
   }, [pendingFiles, brokenPreviews, markPreviewBroken, onOpenLightbox, removePending, retryUpload]);
 
-  const handleRunExtensionCommand = useCallback(
-    async (command: ResolvedExtensionCommand, args: string) => {
-      const botId = activeBot?.id;
-      if (!onRunExtensionCommand || sendingRef.current || !botId) return;
-      setAttachError('');
-      sendingRef.current = true;
-      setSending(true);
-      try {
-        await onRunExtensionCommand(command, args);
-      } catch (err) {
-        if (currentBotIdRef.current === botId) {
-          setAttachError(err instanceof Error ? err.message : t('chat.area.extCommandFailed'));
-        }
-        throw err;
-      } finally {
-        sendingRef.current = false;
-        setSending(false);
-      }
-    },
-    [activeBot?.id, onRunExtensionCommand],
-  );
 
   /**
    * 选一个模型 / 思考档：**先**写当前会话的 `pi.agent`（这一轮真正跑什么由它决定），**再**写 Bot 默认。
@@ -353,8 +325,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         slashSkills={visibleSkills}
         slashSkillsLoading={visibleSkillsLoading}
         onSlashMenuOpen={refreshSlashSkills}
-        extensionCommands={extensionCommands}
-        onRunExtensionCommand={onRunExtensionCommand ? handleRunExtensionCommand : undefined}
         acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}
         prefillRequest={prefillRequest}
         modelSelector={

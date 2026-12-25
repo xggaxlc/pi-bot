@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Context, Service } from 'cordis';
-import type { ExtensionConfigField } from '../contracts/extensions.js';
+import type { ExtensionConfigField } from '../contracts/plugin-shared.js';
 import type {
   KernelCreatorTestResult,
   KernelPluginManifest,
   KernelPluginRegisteredRoute,
 } from '../contracts/kernel-plugins.js';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 import { KernelStorageService } from './storage-service.js';
 

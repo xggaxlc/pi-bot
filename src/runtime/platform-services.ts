@@ -26,7 +26,6 @@ import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
 import type { SwarmService } from './swarm/service.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
-import type { ExtensionAuthoringService } from './extension-authoring.js';
 import type { PluginServices } from './services.js';
 import type { ThreadIndexRow } from '../db/thread-index.js';
 import type { ThreadService } from './threads.js';
@@ -119,7 +118,6 @@ export interface BuildPluginServicesDeps {
   ) => Promise<ApprovalWaitResult>;
   readonly releaseApprovals?: (conversationId: string) => void;
   readonly knownPlugins?: readonly PluginMeta[];
-  readonly extensionAuthoring?: ExtensionAuthoringService;
   readonly kernelAcpTools?: import('../kernel/acp-registry.js').KernelAcpService;
   readonly kernelCreator?: import('../kernel/creator.js').KernelPluginCreatorService;
   /** `start()` 之后才有：取值函数。 */
@@ -154,7 +152,6 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     memory: deps.memory,
     events: deps.events,
     environmentsPool: deps.environmentsPool,
-    ...(deps.extensionAuthoring ? { extensionAuthoring: deps.extensionAuthoring } : {}),
     ...(deps.kernelAcpTools ? { kernelAcpTools: deps.kernelAcpTools } : {}),
     ...(deps.kernelCreator ? { kernelCreator: deps.kernelCreator } : {}),
     ...(deps.swarms ? { swarms: deps.swarms } : {}),

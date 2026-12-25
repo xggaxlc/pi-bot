@@ -1,4 +1,9 @@
-import type { ExtensionActionPayload } from '../types';
+export interface ExtensionActionPayload {
+  actionId: string;
+  values?: Record<string, unknown>;
+  selectedIds?: string[];
+  customText?: string;
+}
 
 export const MAX_IFRAME_HTML_BYTES = 128 * 1024;
 export const MIN_IFRAME_HEIGHT = 80;

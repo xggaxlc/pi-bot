@@ -1,8 +1,6 @@
 import { parseEventData } from '../appEventHelpers';
-import { patchExtCardInEntries, patchExtState, setEntries } from '../appStore';
+import { setEntries } from '../appStore';
 import type {
-  ExtensionCardEventPayload,
-  ExtensionStateEventPayload,
   SecretRequestStatus,
   WorkDecisionAnswer,
   WorkDecisionClosedReason,
@@ -56,29 +54,6 @@ export function handleDecisionResolved(e: MessageEvent, ctx: SseCtx, scope: Even
                 }
               : entry,
           ),
-        );
-      }
-
-export function handleExtCard(e: MessageEvent, ctx: SseCtx, scope: EventScope): void {
-        if (ctx.live.disposed || ctx.live.currentEs !== scope.es) return;
-        ctx.touchActivity();
-        const payload = parseEventData<ExtensionCardEventPayload>(e, 'ext_card');
-        if (!payload?.card?.cardId || payload.card.conversationId !== ctx.conversationId) return;
-        patchExtCardInEntries(payload.card);
-      }
-
-export function handleExtState(e: MessageEvent, ctx: SseCtx, scope: EventScope): void {
-        if (ctx.live.disposed || ctx.live.currentEs !== scope.es) return;
-        ctx.touchActivity();
-        const payload = parseEventData<ExtensionStateEventPayload>(e, 'ext_state');
-        if (!payload?.extId || !payload.scopeType || !payload.scopeId || !payload.key) return;
-        patchExtState(
-          payload.extId,
-          payload.scopeType,
-          payload.scopeId,
-          payload.key,
-          payload.value,
-          payload.updatedAt,
         );
       }
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../../config.js';
-import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneExtensionTrash, pruneTrash } from '../../domain/trash.js';
+import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../../domain/trash.js';
 import type { TrashEntry } from '../../domain/trash.js';
 import { fsStamp, readJson, writeTextAtomic } from '../../util/files.js';
 import { backupDatabases } from '../../cli/upgrade-guard.js';
@@ -46,8 +46,8 @@ export interface DailyBackupResult {
   trashRemoved: string[];
   /** P-e 后半：这一轮 uploads 的回收站扫描（`Platform.applyUploadsRetention` 的计数）。 */
   uploadsRetention?: { trashed: number; purged: number; deferred: number; ok: boolean };
-  /** 这一轮扩展数据保留扫描删掉的行数（`ExtensionsDb.pruneRetention`）。 */
-  extensionRetention?: { cards: number; telemetry: number };
+  /** 这一轮消息性能指标保留扫描删掉的行数（`EntryTelemetryDb.pruneRetention`）。 */
+  telemetryRetention?: { telemetry: number };
   error?: string;
   note?: string;
 }
@@ -88,10 +88,10 @@ export interface MaintenanceDeps {
    */
   botRetention?: (entries: readonly TrashEntry[]) => Promise<unknown> | unknown;
   /**
-   * 扩展数据的保留期（#446 m8）：结束超过 30 天的扩展卡片与 entry telemetry，由 `server.ts` 接到
-   * `extensionHost.db.pruneRetention()`。与回收站那几步分开：它删的是行、不是目录，失败也不影响别的步骤。
+   * 消息性能指标的保留期：超过 30 天的 `entry_telemetry`，由 `server.ts` 接到
+   * `telemetryDb.pruneRetention()`。与回收站那几步分开：它删的是行、不是目录，失败也不影响别的步骤。
    */
-  extensionRetention?: () => Promise<unknown> | unknown;
+  telemetryRetention?: () => Promise<unknown> | unknown;
   /** 后台命令历史与日志的 7 天保留清理（`BackgroundJobService.pruneFinished()`）。 */
   backgroundJobRetention?: () => Promise<unknown> | unknown;
   /** Test seams. */
@@ -263,18 +263,12 @@ export class MaintenanceService {
         return [];
       }
     }
-    const botRemoved = pruneTrash({
+    return pruneTrash({
       dataDir: this.dataDir,
       now: () => now,
       retentionDays: TRASH_RETENTION_DAYS,
       filter: (entry) => !blocked.has(entry.dirname),
     }).removed;
-    const extRemoved = pruneExtensionTrash({
-      dataDir: this.dataDir,
-      now: () => now,
-      retentionDays: TRASH_RETENTION_DAYS,
-    }).removed;
-    return [...botRemoved, ...extRemoved];
   }
 
   private nextDelay(): number {
@@ -357,15 +351,15 @@ export class MaintenanceService {
         }).removed,
       );
       result.trashRemoved = await this.sweepTrash(now);
-      // #446 m8：扩展卡片 / entry telemetry 的 30 天保留期。只删行，与上面的目录回收站互不影响；
+      // entry telemetry 的 30 天保留期。只删行，与上面的目录回收站互不影响；
       // 失败只记一条警告——一条保留策略不该让每日备份这一轮变红。
       try {
-        const pruned = (await this.deps.extensionRetention?.()) as { cards?: number; telemetry?: number } | undefined;
+        const pruned = (await this.deps.telemetryRetention?.()) as { telemetry?: number } | undefined;
         if (pruned) {
-          result.extensionRetention = { cards: Number(pruned.cards ?? 0), telemetry: Number(pruned.telemetry ?? 0) };
+          result.telemetryRetention = { telemetry: Number(pruned.telemetry ?? 0) };
         }
       } catch (error) {
-        log.warn('扩展数据保留扫描失败，这一轮跳过，下次再试', error);
+        log.warn('消息性能指标保留扫描失败，这一轮跳过，下次再试', error);
       }
       try {
         await this.deps.backgroundJobRetention?.();

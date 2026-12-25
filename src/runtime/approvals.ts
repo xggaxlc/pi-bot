@@ -97,7 +97,7 @@ export interface ApprovalsDeps {
    */
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string; cwd?: string; taskId?: string } | undefined }>;
   /**
-   * Risk level declared by a user extension tool (`ext__<extId>__<tool>`) or kernel plugin tool.
+   * Risk level declared by a Cordis kernel plugin tool.
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
    */
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
@@ -739,7 +739,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         };
       }
 
-      if (tool.startsWith('ext__') || deps.isKernelTool?.(tool)) {
+      if (deps.isKernelTool?.(tool)) {
         const risk = deps.extensionToolRisk?.(tool);
         if (risk === 'read') {
           return { capability: 'extension.tool.read', reason: `扩展只读工具：${tool}` };

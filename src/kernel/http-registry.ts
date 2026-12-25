@@ -1,6 +1,6 @@
 import type { Context as HonoContext, Hono } from 'hono';
 import type { KernelPluginRegisteredRoute } from '../contracts/kernel-plugins.js';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 
 interface MountedApp {
   pluginId: string;

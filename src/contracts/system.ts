@@ -1,6 +1,5 @@
 import type { AcpAgentStatus } from './acp.js';
 import type { BotConfig, BotGroup, BotTemplateSummary, ModelInfo } from './bot.js';
-import type { ExtensionView } from './extensions.js';
 import type { ScheduledTask } from './schedule.js';
 import type { CompactionPolicy, SettingValue } from './settings.js';
 
@@ -173,7 +172,6 @@ export interface BootstrapData {
   /** 每个 Bot 当前活跃 DM 会话 id（供前端跳过首屏 `GET /api/threads?botId=` 串行 RTT）。 */
   dmConversationIds?: Record<string, string>;
   schedules?: ScheduledTask[];
-  extensions?: ExtensionView[];
   acpAgents?: AcpAgentStatus[];
   defaultTimezone?: string;
 }

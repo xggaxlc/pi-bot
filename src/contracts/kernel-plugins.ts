@@ -4,7 +4,7 @@
  * Pure TypeScript contract module (no `node:*`, `hono`, or `@earendil-works/*` imports).
  * Re-exported by both `src/contracts/index.ts` and `web/src/types/index.ts`.
  */
-import type { ExtensionConfigField, ExtensionScope } from './extensions.js';
+import type { ExtensionConfigField, ExtensionScope } from './plugin-shared.js';
 
 export type KernelPluginStatus = 'active' | 'pending' | 'disabled' | 'error';
 

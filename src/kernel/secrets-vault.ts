@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { SecretMeta } from '../contracts/secrets.js';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { MAX_SECRET_LABEL_LEN, MAX_SECRET_VALUE_BYTES, ensureSecretsDir } from '../domain/secrets.js';
 
 const PLUGIN_SECRET_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{1,63}$/;

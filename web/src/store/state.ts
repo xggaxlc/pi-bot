@@ -43,7 +43,6 @@ import type {
   BotGroup,
   BotTemplateSummary,
   CompactionPolicy,
-  ExtensionView,
   LiveStateView,
   ModelInfo,
   PagedWorkList,
@@ -74,8 +73,6 @@ export interface SessionSlice {
   compaction: CompactionPolicy;
   globalSettings: Record<string, unknown>;
   activeBotId: string | null;
-  extensions: ExtensionView[];
-  extStates: Record<string, { value: unknown; updatedAt: number }>;
   acpAgents: AcpAgentStatus[];
   sseReconnectSeq: number;
   /**
@@ -175,8 +172,6 @@ export const INITIAL_STATE: AppState = {
     compaction: DEFAULT_COMPACTION,
     globalSettings: {},
     activeBotId: null,
-    extensions: [],
-    extStates: {},
     acpAgents: [],
     sseReconnectSeq: 0,
     memoryRev: {},

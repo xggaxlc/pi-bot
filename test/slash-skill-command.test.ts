@@ -1107,7 +1107,6 @@ test('#953: useComposerSlash + SlashCommandMenu preserve draft on /new cancel, s
         onSlashSettings: () => {
           events.settingsCalls += 1;
         },
-        extensionCommands: [],
         acpAgents: [],
         slashSkills: [],
         slashSkillsLoading: false,

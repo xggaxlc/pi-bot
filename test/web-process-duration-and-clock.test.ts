@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import type { EntryRecord } from '@earendil-works/pi-durable';
-import { ExtensionsDb } from '../src/db/extensions.js';
+import { EntryTelemetryDb } from '../src/db/entry-telemetry.js';
 import { createLiveView } from '../src/runtime/live-view.js';
 import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
@@ -64,7 +64,7 @@ const BOT = { id: 'bot-a', name: '平台维护' };
 test('formatThreadEntry projects tool durationMs/startedAt and assistant thinkingDurationMs across restarts', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-duration-'));
   try {
-    const extDb = new ExtensionsDb(path.join(tmpDir, 'extensions.db'));
+    const telemetryDb = new EntryTelemetryDb(path.join(tmpDir, 'entry-telemetry.db'));
     try {
       let timingEnabled = true;
       const now = Date.now();
@@ -74,8 +74,8 @@ test('formatThreadEntry projects tool durationMs/startedAt and assistant thinkin
         threads: { botIdOf: () => 'bot-a' },
         memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
         decisionOf: () => undefined,
-        entryTelemetryOf: (entryId) => extDb.getEntryTelemetry(entryId),
-        recordEntryTelemetry: (input) => extDb.recordEntryTelemetry(input),
+        entryTelemetryOf: (entryId) => telemetryDb.get(entryId),
+        recordEntryTelemetry: (input) => telemetryDb.record(input),
         decodeTiming: () =>
           timingEnabled
             ? { ttftMs: 420, durationMs: 6_500, decodeDurationMs: 2_300, firstTextMs: 4_200 }
@@ -146,7 +146,7 @@ test('formatThreadEntry projects tool durationMs/startedAt and assistant thinkin
       assert.equal(toolEntry.startedAt, now - 2_850);
       assert.equal(toolEntry.ts, 0, 'D28: tool entry display ts stays 0 without data.at');
     } finally {
-      extDb.close();
+      telemetryDb.close();
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });

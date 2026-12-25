@@ -3,7 +3,7 @@
  *
  * 为什么不全走 `api()`：
  * - 导出返回 **zip**，`api()` 会把响应体当 JSON / 文本解析；
- * - 预览是 **multipart**（字段 `file`），照抄 `lib/api/extensions.ts` 的 `importExtensionZip` 写法；
+ * - 预览是 **multipart**（字段 `file`），
  * - 只有提交是 JSON，走 `api()`。
  *
  * 三处的错误形状一致（`{ error, code }` + `withErrorCode`），所以错误码能一路带到 `logic.transferErrorView`。

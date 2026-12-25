@@ -70,8 +70,8 @@ export interface RetentionDeps {
   pruneBackgroundJobs?(): number;
   /** Finished Feishu messages after 30 days, and expired bind candidates. */
   pruneFeishu?(): number;
-  clearExtensionConversation?(conversationId: string): void;
-  purgeExtensionBot?(botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }): void;
+  clearTelemetryConversation?(conversationId: string): void;
+  purgeBotPluginData?(botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }): void;
 }
 
 export class RetentionService {
@@ -117,12 +117,12 @@ export class RetentionService {
     // never leaves live transcript entries without their recall index.
     for (const conversationId of runtime.conversationIds) {
       this.deps.memoryDb.forgetConversation(conversationId);
-      if (!this.deps.purgeExtensionBot) {
-        this.deps.clearExtensionConversation?.(conversationId);
+      if (!this.deps.purgeBotPluginData) {
+        this.deps.clearTelemetryConversation?.(conversationId);
       }
     }
     deleteDmTopicsForConversations(this.deps.db.db, runtime.conversationIds);
-    this.deps.purgeExtensionBot?.(botId, runtime.conversationIds, {
+    this.deps.purgeBotPluginData?.(botId, runtime.conversationIds, {
       purgeBotScope: options.createdBefore === undefined,
     });
     this.deps.db.deleteSecretRequestsForBot(botId, options.createdBefore);
