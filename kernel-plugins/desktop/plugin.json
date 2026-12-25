@@ -1,0 +1,38 @@
+{
+  "id": "desktop",
+  "name": "电脑桌面",
+  "version": "1.0.0",
+  "description": "内置远程桌面（Linux Xvnc / x11vnc 主桌面共享，macOS 屏幕共享），通过 WebSocket 推送 WebP 脏矩形帧并回传键鼠事件。",
+  "entry": "index.ts",
+  "clientEntry": "client.tsx",
+  "inject": ["http", "media", "storage"],
+  "provides": ["desktop"],
+  "configSchema": [
+    {
+      "key": "resolution",
+      "label": "虚拟桌面分辨率",
+      "type": "string",
+      "default": "",
+      "description": "留空使用环境变量 PI_BOT_DESKTOP_RESOLUTION 或默认 1280x800（例如 1280x800、1920x1080）。"
+    },
+    {
+      "key": "port",
+      "label": "VNC 端口",
+      "type": "number",
+      "default": 0,
+      "description": "0 表示使用环境变量 PI_BOT_DESKTOP_PORT 或默认端口（Linux 5999，macOS / 外部模式 5900）。"
+    },
+    {
+      "key": "defaultQuality",
+      "label": "默认画质",
+      "type": "select",
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": "自动（弱网/省流切换省流）" },
+        { "value": "hd", "label": "高清" },
+        { "value": "saver", "label": "省流" }
+      ],
+      "description": "打开远程桌面面板时的初始画面质量档位。"
+    }
+  ]
+}
