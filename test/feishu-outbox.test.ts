@@ -21,7 +21,7 @@ import {
   startFeishuRebind,
   suspendFeishuBinding,
 } from '../src/db/feishu.js';
-import { getFeishuOutbox } from '../src/db/feishu-outbox.js';
+import { claimFeishuOutbox, countRecentFeishuOutbox, getFeishuOutbox, updateFeishuOutbox } from '../src/db/feishu-outbox.js';
 import { feishuSendRelease, feishuSendVisible } from '../src/domain/feishu-send.js';
 import { createFeishuSendPlugin } from '../src/plugins/feishu-send.js';
 import { renderPrompt } from '../src/prompts/render.js';
@@ -30,6 +30,7 @@ import { feishuSendToolDefinition } from '../src/runtime/acp-platform-bridge/too
 import { dispatchBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/index.js';
 import { allowedToolsForKind } from '../src/runtime/acp-platform-bridge/formatting.js';
 import { FEISHU_LIMITS, type FeishuLimits } from '../src/runtime/feishu/limits.js';
+import { renderFeishuReply } from '../src/runtime/feishu/reply.js';
 import type { FeishuHookContext } from '../src/runtime/feishu/hooks.js';
 import {
   FEISHU_OUTBOX_IMAGE_MAX_BYTES,
@@ -728,4 +729,52 @@ test('native feishu_send plugin: the de-duplication key is the conversation and 
     .map((r) => r.request_id)
     .sort();
   assert.deepEqual(keys, ['native:conv-a:task-1', 'native:conv-a:task-3', 'native:conv-b:task-2']);
+});
+
+test('overlong proactive send is rejected before sending, recording, rate-limit, or uploading images; exact 5 parts and replies work', async (t) => {
+  const h = makeDb();
+  t.after(h.close);
+  bind(h.db, 'bot-len', 'oc_len', 1_000, 'cli_len');
+  const ws = botHome('bot-len');
+  fs.mkdirSync(ws, { recursive: true });
+  t.after(() => fs.rmSync(ws, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(ws, 'pic.png'), await makePng(8, 8));
+
+  const fake = makeFakeTransport();
+  const ctx = makeCtx(h.db, { transport: () => fake.transport });
+
+  const over = await sendToGroup(ctx, input({ botId: 'bot-len', requestId: 'len-over', text: 'x'.repeat(19_980) + 'END' }));
+  assert.equal(over.ok, false);
+  assert.match(over.message, /太长|超过/);
+  assert.match(over.message, /没有发送/);
+  assert.match(over.message, /缩短|分几次/);
+  assert.equal(fake.sent.length, 0);
+  assert.equal(fake.uploads.length, 0);
+  assert.equal(getFeishuOutbox(h.db, 'bot-len', 'len-over'), undefined);
+  assert.equal(countRecentFeishuOutbox(h.db, 'bot-len', 0), 0);
+
+  const overImg = await sendToGroup(ctx, input({ botId: 'bot-len', requestId: 'len-img', text: 'x'.repeat(19_980) + 'END', image: 'pic.png' }));
+  assert.equal(overImg.ok, false);
+  assert.equal(fake.uploads.length, 0);
+  assert.equal(fake.sent.length, 0);
+  assert.equal(getFeishuOutbox(h.db, 'bot-len', 'len-img'), undefined);
+
+  const exact = await sendToGroup(ctx, input({ botId: 'bot-len', requestId: 'len-exact', text: 'x'.repeat(19_977) + 'END' }));
+  assert.equal(exact.ok, true, exact.message);
+  assert.equal(fake.sent.length, 5);
+  const combined = fake.sent.map((m) => (m.content.kind === 'markdown' ? m.content.markdown : '')).join('');
+  assert.equal(combined, 'x'.repeat(19_977) + 'END');
+
+  const reply = renderFeishuReply({ outcome: 'answer', replyText: 'x'.repeat(19_980) + 'END' }, { openId: 'ou_o', name: 'Owner' }, FEISHU_LIMITS);
+  assert.equal(reply.length, 5);
+  assert.match(reply[4]!, /后面还有内容，请到网页查看/);
+
+  claimFeishuOutbox(h.db, { botId: 'bot-len', requestId: 'len-dup', chatId: 'oc_len', epoch: 1, text: 'old', imageName: '', now: 1_000, windowMs: FEISHU_OUTBOX_RATE_WINDOW_MS, maxPerWindow: FEISHU_OUTBOX_RATE_LIMIT });
+  updateFeishuOutbox(h.db, { botId: 'bot-len', requestId: 'len-dup' }, { status: 'sent', partsSent: 1 });
+  const dup = await sendToGroup(ctx, input({ botId: 'bot-len', requestId: 'len-dup', text: 'x'.repeat(19_980) + 'END' }));
+  assert.deepEqual(dup, { ok: true, message: FEISHU_SEND_TEXT.duplicateSent });
+
+  const prompt = renderPrompt('tools/feishu_send');
+  assert.match(prompt, /5\s*段/);
+  assert.match(prompt, /4000/);
 });
