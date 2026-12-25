@@ -257,9 +257,16 @@ test('SwarmProgressTab renders pauseReason, deadline countdown/expired, and rema
     }),
   );
   try {
-    const text = allText(pausedTree.root);
-    assert.match(text, /已暂停：已达连续自动唤醒上限/);
-    assert.match(text, /发言剩 250\/400/);
+    const collapsedText = allText(pausedTree.root);
+    assert.match(collapsedText, /已暂停：已达连续自动唤醒上限/);
+    // Non-urgent quota & future deadline stay hidden until Run Details is expanded.
+    assert.equal(pausedTree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-progress-deadline').length, 0);
+    const toggle = pausedTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-run-details-toggle');
+    renderer.act(() => {
+      toggle.props.onClick();
+    });
+    const expandedText = allText(pausedTree.root);
+    assert.match(expandedText, /剩 250\/400（已用 150）/);
     const deadlineNode = pausedTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-progress-deadline');
     assert.ok(deadlineNode);
     assert.match(allText(deadlineNode), /截止 .+（剩 \d+h/);
@@ -351,8 +358,20 @@ test('SwarmDrawer shows pause reason and remaining budget, supports close summar
     const pauseBadge = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-pause-reason');
     assert.match(allText(pauseBadge), /已达成员发言上限/);
 
+    // Budget stays hidden in drawer header when below the 75% warning threshold.
+    assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-drawer-budget').length, 0);
+    // Near-limit (>=75%) brings budget warning back into the drawer header.
+    await renderer.act(async () => {
+      swarmStore.applySwarmEvent({
+        botId: pausedDetail.botId,
+        conversationId: pausedDetail.coordinatorConversationId,
+        swarmId: pausedDetail.id,
+        kind: 'updated',
+        swarm: { ...pausedDetail, autoWakeCount: 130, updatedAt: pausedDetail.updatedAt + 10 },
+      });
+    });
     const budget = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-drawer-budget');
-    assert.match(allText(budget), /自动唤醒剩 120\/160 · 成员发言剩 280\/400/);
+    assert.match(allText(budget), /自动唤醒剩 30\/160/);
 
     // Open complete dialog and submit summary
     const completeBtn = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-action-complete');

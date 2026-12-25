@@ -13,6 +13,7 @@ import type {
   SwarmStatus,
   SwarmView,
 } from '../../contracts/swarm.js';
+import type { LiveStateView, ThreadEntry } from '../../contracts/thread.js';
 import type { EventBus } from '../events.js';
 import type { ModelManager } from '../models.js';
 import type { ThreadService } from '../threads.js';
@@ -74,7 +75,15 @@ export interface SwarmTurnTaskCheckpoint {
 }
 
 /** 订阅一个会话的活动信号（流式输出 / 工具调用 / 用量更新 / 新条目）：每次活动调 `onActivity`，返回取消订阅函数。 */
-export type SwarmActivitySubscriber = (conversationId: string, onActivity: () => void) => () => void;
+export interface SwarmActivitySignal {
+  readonly live?: LiveStateView;
+  readonly entries?: readonly ThreadEntry[];
+}
+
+export type SwarmActivitySubscriber = (
+  conversationId: string,
+  onActivity: (signal?: SwarmActivitySignal) => void,
+) => () => void;
 
 /**
  * ACP 回合钩子（由 platform-wiring 注入；形状与 turn-task.ts 的 `SwarmAcpTurnInput` / `SwarmAcpTurnOutcome` 一致）。
