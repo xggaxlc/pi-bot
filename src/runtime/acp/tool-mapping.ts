@@ -13,11 +13,18 @@ const EXTRA_ONE_SHOT_PLATFORM_TOOLS = new Set([
   'feishu_send',
 ]);
 
-export function isOneShotApprovalPlatformTool(toolName: string): boolean {
-  return BROWSER_WRITE_TOOLS.has(toolName) || EXTRA_ONE_SHOT_PLATFORM_TOOLS.has(toolName);
+export function isOneShotApprovalPlatformTool(
+  toolName: string,
+  isKernelAcpTool?: (name: string) => boolean,
+): boolean {
+  return (
+    BROWSER_WRITE_TOOLS.has(toolName) ||
+    EXTRA_ONE_SHOT_PLATFORM_TOOLS.has(toolName) ||
+    Boolean(isKernelAcpTool?.(toolName))
+  );
 }
 
-const KNOWN_PLATFORM_TOOL_NAMES = new Set([
+export const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'memory',
   'memory_files',
   'memory_search',
@@ -164,18 +171,23 @@ export function isPlatformMcpServerName(serverName?: string): boolean {
  * `mcp_pibot_platform_x`、`pibot-platform/x`。供权限闸判定「这是平台工具」，避免被当成 shell。
  * 裸工具名或其它 server（如 `evil/swarm`、`mcp__evil-pibot-platform__swarm`）一律不认。
  */
-export function extractTrustedPlatformToolName(raw?: string): string | undefined {
+export function extractTrustedPlatformToolName(
+  raw?: string,
+  isKernelAcpTool?: (name: string) => boolean,
+): string | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
+  const isTrusted = (name: string): boolean =>
+    KNOWN_PLATFORM_TOOL_NAMES.has(name) || Boolean(isKernelAcpTool?.(name));
   const stripped = trimmed.replace(PLATFORM_MCP_PREFIX_RE, '');
-  if (stripped !== trimmed && KNOWN_PLATFORM_TOOL_NAMES.has(stripped)) return stripped;
+  if (stripped !== trimmed && isTrusted(stripped)) return stripped;
   const parts = trimmed.split('__');
   if (parts.length >= 3 && /^mcp$/i.test(parts[0]!) && isPlatformMcpServerName(parts[1]!)) {
     const rest = parts.slice(2).join('__');
-    if (KNOWN_PLATFORM_TOOL_NAMES.has(rest)) return rest;
+    if (isTrusted(rest)) return rest;
   }
   const slash = PLATFORM_MCP_SLASH_RE.exec(trimmed);
-  if (slash && KNOWN_PLATFORM_TOOL_NAMES.has(slash[1]!)) return slash[1]!;
+  if (slash && isTrusted(slash[1]!)) return slash[1]!;
   return undefined;
 }
 

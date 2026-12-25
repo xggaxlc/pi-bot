@@ -35,6 +35,7 @@ import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } 
 import { registerEditor } from './routes/editor.js';
 import { registerEnvironments } from './routes/environments.js';
 import { registerExtensions } from './routes/extensions.js';
+import { registerKernelPlugins } from './routes/kernel-plugins.js';
 import { registerExternalMcp } from './routes/external-mcp.js';
 import { registerGroups } from './routes/groups.js';
 import { registerMcp } from './routes/mcp.js';
@@ -418,6 +419,9 @@ registerPlugins(app, platform);
 
 // --------------------------------------------------------------- extensions
 registerExtensions(app, platform);
+
+// ----------------------------------------------------------- kernel plugins
+registerKernelPlugins(app, platform);
 
 // ------------------------------------------------------------------ desktop
 const desktopService = new DesktopService();

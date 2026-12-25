@@ -14,6 +14,7 @@ import type { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/s
 import { PATHS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { FEISHU_SEND_EXTENSION } from '../domain/feishu-send.js';
+import type { BotConfig } from '../domain/types.js';
 import type { DomainStore } from '../domain/store.js';
 import { executionConversationId, type ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
@@ -42,6 +43,7 @@ import { type DecodeTimingStore, wrapModelsWithDecodeTiming } from './stream-tim
 import type { DistillModelUsageReport } from '../memory/distill.js';
 import { recordDirectModelCallUsage } from './usage-post.js';
 import { threadIndexBotId } from '../db/thread-index.js';
+import { KNOWN_PLATFORM_TOOL_NAMES } from './acp/tool-mapping.js';
 import { ThreadService } from './threads.js';
 
 const log = createLogger('platform');
@@ -91,6 +93,17 @@ export function createPluginRegistry(extensions: Map<string, Extension>): Return
   const feishuSend = extensions.get(FEISHU_SEND_EXTENSION);
   if (feishuSend) registry.install(feishuSend);
   return registry;
+}
+
+/** Collect every built-in extension tool name + known ACP platform tool name so kernel plugins cannot shadow them. */
+export function collectReservedToolNames(extensions: Map<string, Extension>): Set<string> {
+  const reserved = new Set<string>(KNOWN_PLATFORM_TOOL_NAMES);
+  for (const ext of extensions.values()) {
+    for (const tool of ext.tools ?? []) {
+      if (tool.name) reserved.add(tool.name);
+    }
+  }
+  return reserved;
 }
 
 /** The task definitions `Platform` owns besides `app.work` and `app.routine` (distill tasks). */
@@ -242,6 +255,7 @@ export function createPlatformThreads(deps: {
   db: BotDb;
   userExtensions?: {
     runtimeExtensionsForBot(botId: string): Extension[];
+    runtimeExtensionsForThread?(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[];
     renderFrozenPromptForBot(botId: string): string;
   };
 }): ThreadService {

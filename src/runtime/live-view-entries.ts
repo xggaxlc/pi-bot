@@ -554,6 +554,14 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
         : `收到 ${typeof data.count === 'number' ? data.count : 1} 条 Webhook 事件`;
     return { ...base, role: 'note', text: summary };
   }
+  if (record.kind === 'app.kernel-channel-message') {
+    const data = (record.data ?? {}) as { summary?: unknown; channelId?: unknown; senderName?: unknown };
+    const summary =
+      typeof data.summary === 'string' && data.summary.trim()
+        ? data.summary.trim()
+        : `[${String(data.channelId ?? 'channel')}] ${String(data.senderName ?? 'external')}`;
+    return { ...base, role: 'note', text: summary };
+  }
   if (record.kind === 'pi.compaction') {
     // A compaction summary is bookkeeping, not something the user said, so it must not render as a user
     // bubble (it used to, with tens of thousands of characters of raw markdown). The UI shows a hairline

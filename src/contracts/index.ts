@@ -9,6 +9,7 @@ export * from './extensions.js';
 export * from './external-mcp.js';
 export * from './feishu.js';
 export * from './followup.js';
+export * from './kernel-plugins.js';
 export * from './mcp.js';
 export * from './memory.js';
 export * from './providers.js';

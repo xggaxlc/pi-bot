@@ -3,6 +3,7 @@ import { Pencil } from 'lucide-react';
 import { useSlice } from '../store/useStore';
 import type { BotConfig } from '../types';
 import { useI18n } from '../lib/i18n';
+import { KeyedSlot, useKeyedSlotEntries } from '../plugins';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
 import { BasicInfoTab } from '../features/bot-editor/BasicInfoTab';
@@ -39,6 +40,38 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
 }) => {
   const { t } = useI18n();
   const form = useEditBotForm({ bot, open, onOpenChange, onSaved, memoryRefreshSeq });
+  const pluginTabs = useKeyedSlotEntries('bot.settings.tab', undefined, bot?.id);
+  const pluginTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
+  const [activePluginTabId, setActivePluginTabId] = React.useState<string | null>(null);
+  const activePluginTab = activePluginTabId
+    ? pluginTabs.find((item) => item.key === activePluginTabId) ?? null
+    : null;
+  React.useEffect(() => {
+    if (!open) setActivePluginTabId(null);
+  }, [open, bot?.id]);
+  const totalTabCount = EDIT_BOT_TABS.length + pluginTabs.length;
+  const handleTabBarKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    if (totalTabCount === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % totalTabCount;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + totalTabCount) % totalTabCount;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = totalTabCount - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    if (nextIndex < EDIT_BOT_TABS.length) {
+      const nextTab = EDIT_BOT_TABS[nextIndex]!.id;
+      setActivePluginTabId(null);
+      form.setActiveTab(nextTab);
+      form.tabRefs.current[nextTab]?.focus();
+      return;
+    }
+    const pluginItem = pluginTabs[nextIndex - EDIT_BOT_TABS.length];
+    if (!pluginItem) return;
+    const nextPluginTabId = pluginItem.key ?? pluginItem.meta?.id ?? pluginItem.id;
+    setActivePluginTabId(nextPluginTabId);
+    pluginTabRefs.current[nextPluginTabId]?.focus();
+  };
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const boundAcp = bot?.acpAgentId ? acpAgents.find((agent) => agent.id === bot.acpAgentId) : undefined;
 
@@ -69,7 +102,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           >
             {EDIT_BOT_TABS.map((item, idx) => {
               const Icon = item.icon;
-              const selected = form.activeTab === item.id;
+              const selected = !activePluginTab && form.activeTab === item.id;
               return (
                 <button
                   key={item.id}
@@ -82,8 +115,11 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   aria-selected={selected}
                   aria-controls={`edit-bot-panel-${item.id}`}
                   tabIndex={selected ? 0 : -1}
-                  onClick={() => form.setActiveTab(item.id)}
-                  onKeyDown={(e) => form.handleTabKeyDown(e, idx)}
+                  onClick={() => {
+                    setActivePluginTabId(null);
+                    form.setActiveTab(item.id);
+                  }}
+                  onKeyDown={(e) => handleTabBarKeyDown(e, idx)}
                   className={`flex-auto inline-flex items-center justify-center gap-1 min-w-0 min-h-8 sm:min-h-7 px-1 sm:px-2 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
                     selected
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
@@ -101,11 +137,41 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                 </button>
               );
             })}
+            {pluginTabs.map((item, pluginIdx) => {
+              const tabId = item.key ?? item.meta?.id ?? item.id;
+              const label = item.meta?.label || tabId;
+              const shortLabel = item.meta?.shortLabel || label;
+              const selected = activePluginTab?.key === tabId;
+              return (
+                <button
+                  key={`plugin-${tabId}`}
+                  ref={(el) => {
+                    pluginTabRefs.current[tabId] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`edit-bot-tab-plugin-${tabId}`}
+                  aria-selected={selected}
+                  aria-controls={`edit-bot-panel-plugin-${tabId}`}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => setActivePluginTabId(tabId)}
+                  onKeyDown={(e) => handleTabBarKeyDown(e, EDIT_BOT_TABS.length + pluginIdx)}
+                  className={`flex-auto inline-flex items-center justify-center gap-1 min-w-0 min-h-8 sm:min-h-7 px-1 sm:px-2 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
+                    selected
+                      ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
+                  }`}
+                >
+                  <span className="sm:hidden truncate">{shortLabel}</span>
+                  <span className="hidden sm:inline truncate">{label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       }
       footer={
-        form.activeTab === 'feishu' ? (
+        form.activeTab === 'feishu' || activePluginTab ? (
           <div className="w-full flex flex-wrap items-center justify-between gap-2">
             {form.isDirty ? (
               <p role="status" className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
@@ -154,7 +220,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         )
       }
     >
-      <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} hidden={form.activeTab === 'feishu'} className={form.activeTab === 'feishu' ? 'hidden' : 'text-xs pb-2'}>
+      <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} hidden={form.activeTab === 'feishu' || Boolean(activePluginTab)} className={form.activeTab === 'feishu' || activePluginTab ? 'hidden' : 'text-xs pb-2'}>
         {form.loading ? (
           <p className="py-12 text-center text-[var(--text-muted)]">{t('dialogs.editBot.loading')}</p>
         ) : (
@@ -230,10 +296,25 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
       </form>
       <FeishuTab
         key={bot?.id ?? 'none'}
-        active={form.activeTab === 'feishu'}
+        active={form.activeTab === 'feishu' && !activePluginTab}
         modalOpen={open}
         botId={bot?.id ?? null}
       />
+      {activePluginTab && (
+        <div
+          role="tabpanel"
+          id={`edit-bot-panel-plugin-${activePluginTab.key}`}
+          aria-labelledby={`edit-bot-tab-plugin-${activePluginTab.key}`}
+          className="text-xs pb-2"
+        >
+          <KeyedSlot
+            name="bot.settings.tab"
+            slotKey={activePluginTab.key}
+            botId={bot?.id}
+            slotProps={{ bot }}
+          />
+        </div>
+      )}
     </DialogShell>
   );
 };

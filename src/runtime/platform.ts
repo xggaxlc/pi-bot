@@ -33,6 +33,7 @@ import { EnvironmentsPool as EnvironmentsPoolImpl, type EnvironmentsPool } from 
 import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
+import { KernelPluginCreatorService, PluginKernel, builtinKernelPluginsDir } from '../kernel/index.js';
 import type { BackgroundJobService } from './background-jobs.js';
 import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
@@ -140,6 +141,8 @@ export class Platform {
   private readonly cardHold: CardHoldService;
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
+  readonly kernel: PluginKernel;
+  readonly kernelCreator: KernelPluginCreatorService;
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
@@ -197,6 +200,11 @@ export class Platform {
     this.extensionAuthoring = new ExtensionAuthoringService({
       host: this.extensionHost,
     });
+    this.kernel = new PluginKernel({
+      builtinPluginsDir: builtinKernelPluginsDir(),
+      onGlobalChange: () => this.markGlobal('extensions'),
+    });
+    this.kernelCreator = new KernelPluginCreatorService({ kernel: this.kernel });
 
     const c = createPlatformCollaborators({
       store: this.store,
@@ -234,11 +242,19 @@ export class Platform {
       handleWorkStatusChange: (workId) => this.handleWorkStatusChange(workId),
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
       ensureHome: (botId) => this.ensureHome(botId),
-      extensionToolRisk: (tool) => this.extensionHost.toolRiskOf(tool),
+      extensionToolRisk: (tool) => {
+        const r = [this.extensionHost.toolRiskOf(tool), this.kernel.harness.toolRiskOf(tool), this.kernel.acp.toolRiskOf(tool)];
+        return r.includes('write') ? 'write' : r.includes('read') ? 'read' : undefined;
+      },
+      isKernelTool: (tool) => this.kernel.harness.hasTool(tool) || this.kernel.acp.hasTool(tool),
       onConversationReset: (conversationId) => this.extensionHost.onConversationReset(conversationId),
       clearExtensionConversation: (conversationId) => this.extensionHost.clearConversation(conversationId),
-      purgeExtensionBot: (botId, conversationIds, options) =>
-        this.extensionHost.purgeBotData(botId, conversationIds, options),
+      purgeExtensionBot: (botId, conversationIds, options) => {
+        this.extensionHost.purgeBotData(botId, conversationIds, options);
+        if (options?.purgeBotScope !== false && botId) {
+          this.kernel.db.purgeBotConfigs(botId);
+        }
+      },
       extCardOf: (cardId) => this.extensionHost.db.getCard(cardId),
       entryTelemetryOf: (entryId) => this.extensionHost.db.getEntryTelemetry(entryId),
       recordEntryTelemetry: (input) => this.extensionHost.db.recordEntryTelemetry(input),
@@ -349,6 +365,8 @@ export class Platform {
       releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),
       knownPlugins: PLUGIN_META,
       extensionAuthoring: this.extensionAuthoring,
+      kernelAcpTools: this.kernel.acp,
+      kernelCreator: this.kernelCreator,
       threads: () => this.threads,
       harness: () => this.harness,
     });

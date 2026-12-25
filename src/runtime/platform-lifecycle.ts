@@ -8,6 +8,7 @@ import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import {
   acquirePlatformLock,
   buildExtensionConversationContext,
+  collectReservedToolNames,
   createPlatformThreads,
   createPluginRegistry,
   createTaskDefinitions,
@@ -85,7 +86,18 @@ export async function startPlatform(platform: Platform): Promise<void> {
     extensions: p.extensions,
     models: p.models,
     db: p.db,
-    userExtensions: p.extensionHost,
+    userExtensions: {
+      runtimeExtensionsForBot: (botId: string) => [
+        ...p.extensionHost.runtimeExtensionsForBot(botId),
+        ...p.kernel.harness.runtimeExtensionsForBot(botId),
+      ],
+      runtimeExtensionsForThread: (bot, thread) => p.kernel.harness.runtimeExtensionsForThread(bot, thread),
+      renderFrozenPromptForBot: (botId: string) => {
+        const extPrompt = p.extensionHost.renderFrozenPromptForBot(botId);
+        const kernelPrompt = p.kernel.harness.renderFrozenPromptForBot(botId, p.store.getBot(botId));
+        return [extPrompt, kernelPrompt].filter((part) => part.length > 0).join('\n');
+      },
+    },
   });
   // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
   await p.threads.threads();
@@ -102,6 +114,65 @@ export async function startPlatform(platform: Platform): Promise<void> {
         ctx,
       ),
   });
+  p.kernel.bindCoreServices({
+    store: p.store,
+    db: p.db,
+    events: p.events,
+    models: p.models,
+    memory: { store: p.memory, service: p.memoryService },
+    approvals: p.approvals,
+    conversations: p.conversations,
+    work: p.work,
+    collab: p.collab,
+    scheduler: p.scheduler,
+    followUps: p.followUps,
+    swarms: p.swarms,
+    feishu: { service: p.feishu, link: p.feishuLink },
+    webhooks: p.webhooks,
+    browserExt: p.browserExt,
+  });
+  p.kernel.bindHarnessRuntime({
+    registry: p.registry,
+    reservedToolNames: collectReservedToolNames(p.extensions),
+  });
+  p.kernel.bindPluginServices(p.services);
+  p.kernel.channels.bindRuntime({
+    store: p.store,
+    ensureDmThread: (botId: string) => p.ensureDmThread(botId),
+    sendNative: async (input: import('../kernel/channel-service.js').KernelChannelNativeSendInput) => {
+      await p.collab.refreshBeforeDispatch(input.conversationId);
+      await input.conversation.submit(
+        {
+          type: 'input',
+          whenBusy: input.whenBusy,
+          requestId: input.requestId,
+          content: input.content,
+          entry: { kind: input.entry.kind, data: input.entry.data as unknown as import('@earendil-works/chord/json').JsonValue },
+        },
+        ctx,
+      );
+    },
+    sendAcp: async (input: import('../kernel/channel-service.js').KernelChannelAcpSendInput) => {
+      await p.conversations.deliverAcpWebhookBatch({
+        conversation: input.conversation,
+        conversationId: input.conversationId,
+        bot: input.bot,
+        modelPrompt: input.modelPrompt,
+        displayText: input.displayText,
+        deferredEntry: {
+          kind: input.deferredEntry.kind,
+          requestId: input.deferredEntry.requestId,
+          data: {
+            ...input.deferredEntry.data,
+            batchId: input.deferredEntry.requestId,
+          } as unknown as import('@earendil-works/chord/json').JsonValue,
+        },
+      });
+    },
+    isEnabledForBot: (pluginId: string, botId: string) => p.kernel.isEnabledForBot(pluginId, botId),
+  });
+  // Start kernel plugins BEFORE harness.resume() so durable tasks registered by plugins are known on resume.
+  await p.kernel.start();
   p.conversations.startCommitObserver();
   // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
   await p.backgroundJobs.reconcileStaleOnBoot();
@@ -177,6 +248,7 @@ export async function stopPlatform(platform: Platform): Promise<void> {
   p.live.clearContextTokens();
   // Bounded 10s flush (`PI_BOT_INDEX_STOP_FLUSH_MS`): leftovers stay queued & un-watermarked for next boot.
   try { p.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
+  try { await p.kernel.stop(); } catch (error) { log.warn('kernel stop failed', error); }
   try { await p.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
   try { await p.harness?.close(ctx); await p.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
   p.db.close();

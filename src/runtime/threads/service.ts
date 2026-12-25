@@ -103,9 +103,10 @@ export class ThreadService {
      * `bot.db` 的连接：`thread_index` 表在这里（P-b / D178）。读路径全部走它，写路径在文档提交之后同步。
      */
     private readonly db: DatabaseSync,
-    /** Optional Feature Extensions provider for per-Bot runtime extensions and frozen prompt summary. */
+    /** Optional Feature Extensions & Kernel Plugins provider for per-Bot/per-Thread runtime extensions and frozen prompt summary. */
     private readonly userExtensions?: {
       runtimeExtensionsForBot(botId: string): Extension[];
+      runtimeExtensionsForThread?(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[];
       renderFrozenPromptForBot(botId: string): string;
     },
   ) {}

@@ -16,6 +16,7 @@ import { useI18n } from '../../lib/i18n';
 import type { ExtensionScope, ExtensionView } from '../../types';
 import type { ExtensionsTabProps } from './extensions/types';
 import { ExtensionsTabView } from './extensions/ExtensionsTabView';
+import { KernelPluginsSection } from './extensions/KernelPluginsSection';
 
 export type { ExtensionsTabProps, ExtensionsTabViewProps } from './extensions/types';
 export { ExtensionsTabView } from './extensions/ExtensionsTabView';
@@ -300,6 +301,7 @@ export const ExtensionsTab: React.FC<ExtensionsTabProps> = ({ bots = [] }) => {
         onRequestDelete={setConfirmDeleteId}
         onConfirmDelete={(extId) => void handleConfirmDelete(extId)}
       />
+      <KernelPluginsSection bots={bots} />
     </>
   );
 };

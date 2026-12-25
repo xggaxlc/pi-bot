@@ -36,6 +36,7 @@ export interface ThreadServiceInternal {
   readonly db: DatabaseSync;
   readonly userExtensions?: {
       runtimeExtensionsForBot(botId: string): Extension[];
+      runtimeExtensionsForThread?(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[];
       renderFrozenPromptForBot(botId: string): string;
     };
   readonly botIds: Map<string, string>;

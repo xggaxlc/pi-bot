@@ -1,0 +1,201 @@
+import type React from 'react';
+import type {
+  BotConfig,
+  ExtensionScope,
+  KernelPluginClientEntry,
+  KernelPluginClientsResponse,
+  ThreadEntry,
+} from '../types';
+import type { api } from '../lib/api/client';
+
+export type { KernelPluginClientEntry, KernelPluginClientsResponse };
+
+export type SlotShape = 'single' | 'list' | 'keyed' | 'chain';
+
+export interface EntryRendererSlotProps {
+  entry: ThreadEntry;
+  activeBot: BotConfig | null;
+  allBots: BotConfig[];
+}
+
+export interface InspectorSectionSlotProps {
+  activeBot: BotConfig | null;
+  conversationId?: string | null;
+}
+
+export interface SidebarSectionSlotProps {
+  activeBot: BotConfig | null;
+  bots: BotConfig[];
+}
+
+export interface ChatOverlaySlotProps {
+  activeBot: BotConfig | null;
+  conversationId?: string | null;
+}
+
+export interface BotSettingsTabMeta {
+  id: string;
+  label: string;
+  shortLabel?: string;
+}
+
+export interface BotSettingsTabSlotProps {
+  bot: BotConfig | null;
+}
+
+export interface AppSettingsTabMeta {
+  id: string;
+  label: string;
+}
+
+export interface AppSettingsTabSlotProps {
+  activeBot: BotConfig | null;
+  bots: BotConfig[];
+}
+
+export interface CoreSlotSchemaMap {
+  'entry.renderer': {
+    shape: 'keyed';
+    props: EntryRendererSlotProps;
+    meta: Record<string, unknown>;
+  };
+  'inspector.section': {
+    shape: 'list';
+    props: InspectorSectionSlotProps;
+    meta: Record<string, unknown>;
+  };
+  'sidebar.section': {
+    shape: 'list';
+    props: SidebarSectionSlotProps;
+    meta: Record<string, unknown>;
+  };
+  'chat.overlay': {
+    shape: 'list';
+    props: ChatOverlaySlotProps;
+    meta: Record<string, unknown>;
+  };
+  'bot.settings.tab': {
+    shape: 'keyed';
+    props: BotSettingsTabSlotProps;
+    meta: BotSettingsTabMeta;
+  };
+  'app.settings.tab': {
+    shape: 'keyed';
+    props: AppSettingsTabSlotProps;
+    meta: AppSettingsTabMeta;
+  };
+}
+
+export type CoreSlotName = keyof CoreSlotSchemaMap;
+
+export type ChainSlotProps<P> = P & {
+  next: () => React.ReactNode;
+};
+
+export interface SlotEntry<P = any, M = Record<string, unknown>> {
+  id: string;
+  slot: string;
+  shape: SlotShape;
+  pluginId: string;
+  scope?: ExtensionScope;
+  /** Higher priority renders first (default 0). */
+  priority: number;
+  /** Lower order renders first within the same priority (default 0). */
+  order: number;
+  /** Registration sequence used as a stable tie-breaker. */
+  seq: number;
+  /** Lookup key for `keyed` slots. */
+  key?: string;
+  meta?: M;
+  component: React.ComponentType<P>;
+}
+
+export interface SlotRegistrationOptions<P = any, M = Record<string, unknown>> {
+  slot: string;
+  shape?: SlotShape;
+  key?: string;
+  pluginId?: string;
+  scope?: ExtensionScope;
+  priority?: number;
+  order?: number;
+  meta?: M;
+  component: React.ComponentType<P>;
+}
+
+export interface SlotHelperOptions<M = Record<string, unknown>> {
+  pluginId?: string;
+  scope?: ExtensionScope;
+  priority?: number;
+  order?: number;
+  meta?: M;
+}
+
+export interface ScopedSlotRegistry {
+  register<P = any, M = Record<string, unknown>>(
+    options: SlotRegistrationOptions<P, M>,
+  ): () => void;
+  registerSingle<P = any, M = Record<string, unknown>>(
+    slot: string,
+    component: React.ComponentType<P>,
+    options?: SlotHelperOptions<M>,
+  ): () => void;
+  registerList<P = any, M = Record<string, unknown>>(
+    slot: string,
+    component: React.ComponentType<P>,
+    options?: SlotHelperOptions<M>,
+  ): () => void;
+  registerKeyed<P = any, M = Record<string, unknown>>(
+    slot: string,
+    key: string,
+    component: React.ComponentType<P>,
+    options?: SlotHelperOptions<M>,
+  ): () => void;
+  registerChain<P = any, M = Record<string, unknown>>(
+    slot: string,
+    component: React.ComponentType<ChainSlotProps<P>>,
+    options?: SlotHelperOptions<M>,
+  ): () => void;
+  getSingle<K extends CoreSlotName>(slot: K): SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']> | undefined;
+  getSingle<P = any, M = Record<string, unknown>>(slot: string): SlotEntry<P, M> | undefined;
+  getList<K extends CoreSlotName>(slot: K): readonly SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']>[];
+  getList<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<P, M>[];
+  getKeyed<K extends CoreSlotName>(
+    slot: K,
+    key: string,
+  ): SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']> | undefined;
+  getKeyed<P = any, M = Record<string, unknown>>(slot: string, key: string): SlotEntry<P, M> | undefined;
+  getKeyedEntries<K extends CoreSlotName>(
+    slot: K,
+  ): readonly SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']>[];
+  getKeyedEntries<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<P, M>[];
+  getChain<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<ChainSlotProps<P>, M>[];
+  subscribe(listener: () => void): () => void;
+  getVersion(): number;
+}
+
+export type ClientPluginApi = typeof api;
+
+export interface ClientPluginContext {
+  pluginId: string;
+  slots: ScopedSlotRegistry;
+  scope?: ExtensionScope;
+  config: Record<string, unknown>;
+  botConfigs: Record<string, Record<string, unknown>>;
+  api: ClientPluginApi;
+  effect: (fn: () => void | (() => void)) => void;
+}
+
+export type ClientPluginApply = (
+  ctx: ClientPluginContext,
+) => void | (() => void) | Promise<void | (() => void)>;
+
+export interface ClientPluginDefinition {
+  apply: ClientPluginApply;
+}
+
+export type ClientPluginModule =
+  | ClientPluginApply
+  | {
+      default?: ClientPluginDefinition | ClientPluginApply;
+      apply?: ClientPluginApply;
+    };

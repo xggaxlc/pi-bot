@@ -1,0 +1,59 @@
+{
+  "id": "feishu-swarm-bridge",
+  "name": "Feishu Swarm Bridge",
+  "version": "1.0.0",
+  "description": "Full-stack reference plugin linking Feishu and Swarm with ctx.channels, dual Native+ACP tools, isolated SQLite/secrets, and React UI slots.",
+  "entry": "index.ts",
+  "clientEntry": "client.tsx",
+  "inject": [
+    "feishu",
+    "swarms",
+    "http",
+    "harness",
+    "acp",
+    "channels",
+    "secrets",
+    "storage",
+    "events"
+  ],
+  "provides": [],
+  "configSchema": [
+    {
+      "key": "channelId",
+      "label": "Channel ID",
+      "type": "string",
+      "default": "feishu-swarm",
+      "description": "Logical channel id registered with ctx.channels."
+    },
+    {
+      "key": "notifyPrefix",
+      "label": "Message Prefix",
+      "type": "string",
+      "default": "[Swarm]",
+      "description": "Prefix prepended to outbound Swarm updates delivered to Feishu."
+    },
+    {
+      "key": "syncEnabled",
+      "label": "Enable Outbound Sync",
+      "type": "boolean",
+      "default": true,
+      "description": "Forward channel deliveries to the bot's bound Feishu group when active."
+    }
+  ],
+  "botConfigSchema": [
+    {
+      "key": "muted",
+      "label": "Mute Bridge Notifications",
+      "type": "boolean",
+      "default": false,
+      "description": "Skip outbound Feishu deliveries for this bot."
+    },
+    {
+      "key": "defaultSwarmTitlePrefix",
+      "label": "Swarm Title Prefix",
+      "type": "string",
+      "default": "Feishu",
+      "description": "Label shown in bridge overview and settings for this bot."
+    }
+  ]
+}

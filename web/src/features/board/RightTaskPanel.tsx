@@ -21,6 +21,7 @@ import {
   type InspectorExtensionsSectionProps,
 } from '../extensions/InspectorExtensionsSection';
 import { useI18n } from '../../lib/i18n';
+import { ListSlot } from '../../plugins';
 
 export type InspectorTab = 'activity' | 'schedules' | 'runtime';
 
@@ -221,6 +222,12 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
             conversationId={conversationId || liveState?.conversationId}
             extStates={extStates}
             onPatchExtState={onPatchExtState}
+          />
+
+          <ListSlot
+            name="inspector.section"
+            botId={activeBot?.id}
+            slotProps={{ activeBot, conversationId: conversationId || liveState?.conversationId }}
           />
 
           {/* 2. 后台分身 */}

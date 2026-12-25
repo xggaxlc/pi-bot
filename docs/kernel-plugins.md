@@ -1,0 +1,260 @@
+# Pi-Bot Kernel Plugins（Cordis 微内核插件开发指南）
+
+Pi-Bot 内置基于 **[Cordis](https://github.com/cordiverse/cordis)** 的同进程插件微内核（`src/kernel/`），让插件能像内置模块一样自由组合平台能力——例如「飞书 × Swarm」联动、自定义持久任务、动态 HTTP/Webhook 路由、原生 + ACP 双栖工具，并支持热重载与自动级联回收。
+
+> 既有 v1 功能扩展（`~/.pi-bot/extensions/` + `ext_*` 子进程托管）完全保持向后兼容。
+
+## 1. 目录结构与 `plugin.json`
+
+将插件放在 `${PI_BOT_DATA}/kernel-plugins/<plugin-id>/`（默认 `~/.pi-bot/kernel-plugins/<plugin-id>/`）：
+
+```text
+~/.pi-bot/kernel-plugins/feishu-swarm/
+  plugin.json
+  index.ts        # Node 24 原生支持 .ts / .mts / .mjs / .js
+```
+
+```json
+{
+  "id": "feishu-swarm",
+  "name": "Feishu Swarm Bridge",
+  "version": "1.0.0",
+  "description": "将 Swarm 协作状态同步到飞书群并开放双栖工具",
+  "entry": "index.ts",
+  "inject": ["feishu", "swarms", "http", "harness", "acp", "secrets", "storage"],
+  "provides": [],
+  "configSchema": [
+    { "key": "notifyPrefix", "label": "消息前缀", "type": "string", "default": "[Swarm]" }
+  ],
+  "botConfigSchema": [
+    { "key": "muted", "label": "静默通知", "type": "boolean", "default": false }
+  ]
+}
+```
+
+## 2. 零样板导入：`pi-bot/kernel`
+
+微内核通过 Node 24 原生 `module.registerHooks` 自动把以下包解析到宿主单例，插件目录**不需要**重复安装依赖：
+
+- `pi-bot/kernel`（含 `Context`、`Service`、`defineKernelPlugin`、`defineExtension`、`defineTool`、`hook`、`section`、`Hono` 与 `@earendil-works/pi-schema` 构建器）
+- `cordis`、`hono`、`@earendil-works/pi-durable`、`@earendil-works/pi-schema`
+
+```ts
+import { Hono, defineExtension, defineKernelPlugin, defineTool, obj } from 'pi-bot/kernel';
+
+export default defineKernelPlugin({
+  inject: ['feishu', 'swarms', 'http', 'harness', 'acp', 'secrets', 'storage', 'events'],
+  apply(ctx, config) {
+    const db = ctx.storage.openDb('feishu-swarm');
+    const secrets = ctx.secrets.scoped('feishu-swarm');
+    const log = ctx.logger('feishu-swarm');
+
+    // 1. 订阅平台事件（随插件卸载自动清理）
+    const offEvent = ctx.events.subscribe((event) => {
+      if (event.type === 'swarm') log.info(`swarm event: ${event.data.type}`);
+    });
+    ctx.effect(() => offEvent);
+
+    // 2. 挂载受保护 API（/api/p/feishu-swarm/*）
+    const api = new Hono();
+    api.get('/status', (c) => c.json({ prefix: config.notifyPrefix, secrets: secrets.list().length }));
+    ctx.effect(() => ctx.http.mountApi('feishu-swarm', api));
+
+    // 3. 挂载公开 Webhook（/api/webhooks/p/feishu-swarm/*，需插件自行验签）
+    const hookApp = new Hono();
+    hookApp.post('/callback', async (c) => c.json({ ok: true }));
+    ctx.effect(() => ctx.http.mountWebhook('feishu-swarm', hookApp));
+
+    // 4. 注册 pi-durable 扩展（支持 tools / sections / hooks / wraps / tasks / namespaces）
+    const ext = defineExtension({
+      name: 'kernel:feishu-swarm',
+      tools: [
+        defineTool({
+          name: 'feishu_swarm_status',
+          description: '查看当前 Swarm 房间数量',
+          parameters: obj({}),
+          execute: async () => ({ output: [{ type: 'text', text: 'ok' }] }),
+        }),
+      ],
+    });
+    ctx.effect(() =>
+      ctx.harness.registerExtension({
+        pluginId: 'feishu-swarm',
+        extension: ext,
+        toolRisks: { feishu_swarm_status: 'read' }, // 未声明或非 'read' 一律 fail-closed 为 'write'
+      }),
+    );
+
+    // 5. 注册 ACP 外部智能体桥接工具（复用统一 evaluateCall 审批与审计）
+    ctx.effect(() =>
+      ctx.acp.registerTool({
+        pluginId: 'feishu-swarm',
+        name: 'feishu_swarm_status',
+        description: '查看当前 Swarm 房间数量',
+        inputSchema: { type: 'object', properties: {} },
+        risk: 'read',
+        execute: async () => ({ text: 'ok' }),
+      }),
+    );
+  },
+});
+```
+
+## 3. 核心服务清单（`ctx.*`）
+
+| 服务名 | 职责 |
+| --- | --- |
+| `store` / `db` / `events` | Bot/分组配置、SQLite 业务库、全局 `EventBus` |
+| `models` / `memory` / `approvals` | 模型管理器、记忆库与检索、统一审批控制器 |
+| `conversations` / `work` / `collab` | 原生 + ACP 会话服务、工单与协作 |
+| `scheduler` / `followUps` / `swarms` | 定时任务、跟进提醒、Swarm 协作室 |
+| `feishu` / `webhooks` / `browserExt` | 飞书服务与链接、Webhook 收件箱、浏览器扩展中继 |
+| `pluginServices` | 与内置插件一致的 `PluginServices` 视图 |
+| `harness` | 动态挂/卸 `pi-durable` `Extension`（支持按 Bot / 线程过滤与 `global` 持久任务） |
+| `acp` | 动态注册 ACP 桥接工具（自动过 `extension.tool.read/write` 审批与审计） |
+| `http` | 动态挂载 `/api/p/:id/*` 与 `/api/webhooks/p/:id/*` |
+| `secrets` | 插件隔离凭据库（`${PI_BOT_DATA}/secrets/plugins/<id>.json`，`0o600`） |
+| `storage` | 插件隔离数据目录与 WAL SQLite（`${PI_BOT_DATA}/plugin-data/<id>/`） |
+| `channels` | 统一外部渠道原语：按 Bot 自动分流 Native / ACP 入站消息、`<untrusted_data>` 隔离、幂等去重与出站适配器注册 |
+| `plugins` / `logger` | 内核插件宿主 API 与带前缀日志器 |
+
+## 4. 统一渠道原语（`ctx.channels`）
+
+`ctx.channels`（`KernelChannelService`）为外部消息平台插件提供统一的 Native + ACP 入站与出站原语：
+
+- **自动路由**：`ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary?, at? })`
+  - 校验 `pluginId` 格式及插件是否对该 Bot 启用（`isEnabledForBot`），并确认 `botId` 存在。
+  - 使用 `wrapExternal(text, { source: 'extension', attrs: { channel, plugin, sender, externalMessageId } })` 将外部不可信文本包进 `<untrusted_data>` 边界，防提示注入。
+  - 提供 `externalMessageId` 时启用有界 FIFO 幂等去重（上限 5000 条，键为 `${pluginId}:${channelId}:${externalMessageId}`），重复投递返回 `{ ok: true, deduplicated: true, conversationId }`。
+  - 若目标 Bot 配置了 `acpAgentId` 且宿主绑定了 `sendAcp`，自动投递给 ACP 会话；否则获取 `ensureDmThread(botId)` 并以 `entry.kind = 'app.kernel-channel-message'`、`whenBusy: 'followUp'` 投递给 Native 会话。
+- **出站适配器**：
+  - `ctx.channels.registerAdapter(pluginId, { channelId, onDeliver? })` 返回可逆 disposer，插件卸载/热重载时自动通过 `removePlugin(pluginId)` 清理。
+  - `ctx.channels.notifyDelivery(channelId, reply)` 安全通知对应渠道的全部已注册适配器（单个适配器抛错不影响其余适配器）。
+  - `ctx.channels.listAdapters()` 查看当前活跃渠道适配器清单。
+
+```ts
+const offAdapter = ctx.channels.registerAdapter('feishu-swarm-bridge', {
+  channelId: 'feishu-swarm',
+  onDeliver: async (reply) => {
+    await ctx.feishu.service.sendToGroup({
+      botId: reply.botId,
+      conversationId: reply.conversationId,
+      session: 'dm',
+      requestId: `fsb:${reply.externalMessageId ?? Date.now()}`,
+      text: reply.text,
+    });
+  },
+});
+ctx.effect(() => offAdapter);
+
+const res = await ctx.channels.ingest({
+  pluginId: 'feishu-swarm-bridge',
+  channelId: 'feishu-swarm',
+  botId: 'bot-1',
+  text: '帮我查看当前 Swarm 进展',
+  senderName: 'Alice',
+  externalMessageId: 'om_12345',
+});
+```
+
+## 5. 前端 UI 插件（`client.tsx`、`pi-bot/client` 与 UI 插槽）
+
+在 `plugin.json` 中声明 `"clientEntry": "client.tsx"` 即可启用全栈前端扩展。服务端通过 `KernelClientBundler`（esbuild）按需编译为独立 ESM bundle（`GET /api/kernel-plugins/clients` 与 `GET /api/kernel-plugins/:id/client.js?h=<hash>`），并把以下模块重映射到宿主 `globalThis.__PI_BOT_MODULES__` 单例（插件无需打包 React）：
+
+- `react` / `react/jsx-runtime` / `react-dom`
+- `pi-bot/client`（导出 `slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`）
+
+前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, config, botConfigs, api, effect }`，并将组件注册到以下 6 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
+
+| 插槽名 | 形状 | 挂载位置与 Props |
+| --- | --- | --- |
+| `entry.renderer` | `keyed`（按 `entry.kind`） | 聊天消息行自定义渲染（`{ entry, activeBot, allBots }`） |
+| `inspector.section` | `list` | 右侧任务面板检查区（`{ activeBot, conversationId }`） |
+| `sidebar.section` | `list` | 侧栏扩展区（`{ activeBot, bots }`） |
+| `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
+| `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
+| `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，含 `{ id, label }`） |
+
+> 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在插件卸载/热重载时自动清理。
+
+```tsx
+import { Button, defineClientPlugin } from 'pi-bot/client';
+
+export default defineClientPlugin({
+  apply(ctx) {
+    const MyInspectorCard = ({ activeBot }: { activeBot: { id: string } | null }) => (
+      <Button size="sm" variant="ghost">
+        Bot: {activeBot?.id ?? 'none'}
+      </Button>
+    );
+    const MyBotTab = ({ bot }: { bot: { id: string } | null }) => {
+      if (!bot) return null;
+      return <div>Bot: {bot.id}</div>;
+    };
+
+    const offInspector = ctx.slots.registerList('inspector.section', MyInspectorCard, {
+      order: 40,
+    });
+    const offBotTab = ctx.slots.registerKeyed('bot.settings.tab', 'my-plugin-tab', MyBotTab, {
+      meta: { id: 'my-plugin-tab', label: 'My Plugin', shortLabel: 'Plugin' },
+    });
+
+    // 注意：ctx.effect 会立即执行传入的回调并收集其返回的清理函数
+    ctx.effect(() => offInspector);
+    ctx.effect(() => offBotTab);
+  },
+});
+```
+
+## 6. 服务互相组合（Provider → Consumer）
+
+插件可以通过 `ctx.provide('myService', impl)` 或继承 Cordis `Service` 类对外暴露服务。若消费者插件先于提供者加载，它会保持 `pending` 并列出 `missingServices`；一旦提供者激活，Cordis 自动拉起消费者；停用或重载提供者时，Cordis 自动级联卸载消费者并释放资源。
+
+## 7. 全栈参考插件示例
+
+仓库内置完整可参考的全栈插件骨架：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
+
+- `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
+- `index.ts`：组合 `ctx.swarms`、`ctx.feishu`、`ctx.channels`、`ctx.http`（`/api/p/feishu-swarm-bridge/overview`）、`ctx.harness` + `ctx.acp` 双栖工具、`ctx.storage.openDb`、`ctx.secrets.scoped` 与 `ctx.events` 订阅。
+- `client.tsx`：基于 `defineClientPlugin` 注册 `inspector.section` 实时状态卡片与 `bot.settings.tab` 配置状态页。
+
+将该目录复制到 `${PI_BOT_DATA}/kernel-plugins/feishu-swarm-bridge/` 后执行 `POST /api/kernel-plugins/reload` 即可加载体验。
+
+## 8. Creator Mode（Bot 自建全栈插件、热装载与回滚）
+
+Pi-Bot 将既有的 5 个扩展自建工具与内核插件统一为一套 Creator Mode 闭环：Bot 无需切换工具名，只需传入 `kind: "kernel"` 即可完成设计、校验、测试、发布、热挂载与回滚。
+
+### 工具工作流（`ext_*({ kind: 'kernel' })`）
+
+- `ext_inspect({ kind: 'kernel', id?, source?, file? })`：列出已安装内核插件、草稿与可用服务/插槽目录，或读取指定插件文件。
+- `ext_save({ kind: 'kernel', id, files, deleteFiles?, cloneFrom?, replaceAll? })`：写入或增量更新内核插件草稿（`plugin.json`、`index.ts`、可选 `client.tsx`）。
+- `ext_test({ kind: 'kernel', id, dryRunMount?, config? })`：校验清单、依赖与前端 `clientEntry` 编译结果；传入 `dryRunMount: true` 可在临时隔离 Cordis Context 中试挂载并检查注册项（不污染线上运行态）。
+- `ext_apply({ kind: 'kernel', id, enable?, scope?, config?, rollbackTo?, discardDraft? })`：发布草稿并自动保留旧版本备份，或传 `rollbackTo: 'latest'` / 指定备份时间戳回滚并热重载。
+- `ext_manage({ kind: 'kernel', id, enabled?, scope?, config?, botId?, botConfig?, uninstall? })`：启停、调整作用域/全局配置、写入单 Bot 专属配置（`botId` + `botConfig`）或卸载非内置内核插件。
+
+Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md`](../skills/plugin-author/references/kernel-plugins.md)。
+
+### Creator / 生命周期 HTTP 端点
+
+- `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、6 个核心 UI 插槽及参数说明）。
+- `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
+- `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
+- `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份）。
+- `GET /api/kernel-plugins/:id/backups`：返回 `{ id, backups: Array<{ id, stamp, version?, name? }> }`。
+- `POST /api/kernel-plugins/:id/rollback`：请求体 `{ stamp? }`，回滚到指定或最新备份并返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`。
+- `DELETE /api/kernel-plugins/:id`：卸载非内置插件（软删除移入回收站）并返回 `{ ok, id, uninstalled: true, trashPath?, plugins?, services?, error? }`。
+
+### 浏览器端实时热挂载
+
+服务端在内核插件安装、重载、回滚、状态变更或卸载后发出 SSE `global` 事件。前端 `handleGlobal`（`web/src/app/events/systemHandlers.ts`）在原有 250ms 防抖回调中同步触发 `kernelClientPluginLoader.sync()`，使所有已打开的浏览器标签页自动拉取最新 `/api/kernel-plugins/clients` 并按 `bundleHash` 差量热挂载/卸载 UI 插槽，无需刷新页面；设置页（`KernelPluginsSection`）的重载、启停、配置保存、回滚与卸载操作也会立即调用 `kernelClientPluginLoader.sync()`。
+
+## 9. 热重载、管理 API 与安全模式
+
+- `GET /api/kernel-plugins`：查看插件列表、依赖状态、注册工具/路由与全部活跃内核服务。
+- `GET /api/kernel-plugins/clients`：列出已启用且含 `clientEntry` 的前端插件元数据与内容哈希 `bundleUrl`。
+- `GET /api/kernel-plugins/:id/client.js`：获取单个插件编译后的前端 ESM bundle。
+- `POST /api/kernel-plugins/reload`：全量重扫并热重载，返回 `{ ok: true, plugins, services, safeMode }`。
+- `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
+- `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
+- `PI_BOT_SAFE_MODE=1`：跳过所有用户内核插件，作为启动紧急逃生门。
+- 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。

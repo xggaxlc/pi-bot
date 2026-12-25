@@ -41,6 +41,7 @@ import {
 import { FeishuMessageRow } from './entry/FeishuMessageRow';
 import { hasVisibleAssistantFooter, MessageBubbleRow } from './entry/MessageBubbleRow';
 import { useI18n } from '../../lib/i18n';
+import { KeyedSlot, useKeyedSlot } from '../../plugins';
 
 export {
   buildChatEntryRows,
@@ -160,6 +161,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onAnswerDecision,
 }: ChatEntryRowProps) {
   const { t } = useI18n();
+  const customRenderer = useKeyedSlot('entry.renderer', entry.kind, undefined, activeBot?.id);
   if (workCard) {
     return (
       <WorkCardRow
@@ -213,6 +215,17 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   }
 
   if (entry.role === 'process-summary') return null;
+
+  if (customRenderer) {
+    return (
+      <KeyedSlot
+        name="entry.renderer"
+        slotKey={entry.kind}
+        botId={activeBot?.id}
+        slotProps={{ entry, activeBot, allBots }}
+      />
+    );
+  }
 
   if (entry.role === 'work-progress') {
     return (

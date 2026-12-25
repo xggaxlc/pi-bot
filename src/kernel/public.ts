@@ -1,0 +1,75 @@
+/**
+ * Public SDK surface imported by Cordis Kernel Plugins via `'pi-bot/kernel'`.
+ *
+ * Node 24's module resolve hook (`src/kernel/module-hooks.ts`) maps `'pi-bot/kernel'`
+ * directly to this module so plugins living outside the repo get exact singleton instances
+ * and full TypeScript types with zero boilerplate.
+ */
+import type { Context } from 'cordis';
+import type { PiBotCoreServices } from './types.js';
+
+export { Context, Service } from 'cordis';
+export type { Disposable, Effect, Fiber, FiberState, Inject } from 'cordis';
+
+export {
+  CompactionTask,
+  GenerationTask,
+  ToolTask,
+  defineExtension,
+  defineTool,
+  hook,
+  section,
+  wrapSection,
+  wrapTool,
+} from '@earendil-works/pi-durable';
+export type { Extension, ToolExecutionResult, ToolRegistration } from '@earendil-works/pi-durable';
+
+export { arr, bool, map, num, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
+export { Hono } from 'hono';
+
+export type {
+  KernelAcpToolRegistration,
+} from './acp-registry.js';
+export type {
+  KernelChannelAdapter,
+  KernelChannelDelivery,
+  KernelChannelIngestInput,
+  KernelChannelIngestResult,
+  KernelChannelService,
+} from './channel-service.js';
+export type {
+  KernelExtensionRegistration,
+} from './harness-registry.js';
+export type {
+  ScopedPluginSecrets,
+} from './secrets-vault.js';
+export type {
+  KernelPluginHostApi,
+  PiBotCoreServices,
+} from './types.js';
+export type {
+  KernelPluginManifest,
+  KernelPluginRegisteredRoute,
+  KernelPluginRegisteredTool,
+  KernelPluginsListResponse,
+  KernelPluginStatus,
+  KernelPluginView,
+  KernelServiceSummary,
+} from '../contracts/kernel-plugins.js';
+
+declare module 'cordis' {
+  interface Context extends PiBotCoreServices {}
+}
+
+export interface KernelPluginDefinition<TConfig = Record<string, unknown>> {
+  name?: string;
+  inject?: readonly string[];
+  apply(ctx: Context, config: TConfig): unknown;
+}
+
+/** Identity helper providing full type inference for Cordis kernel plugins. */
+export function defineKernelPlugin<TConfig = Record<string, unknown>>(
+  def: KernelPluginDefinition<TConfig>,
+): KernelPluginDefinition<TConfig> {
+  return def;
+}

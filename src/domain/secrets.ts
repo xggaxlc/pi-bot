@@ -464,6 +464,25 @@ export function collectAllSecretValuesForRedaction(): string[] {
       // ignore directory scan error
     }
   }
+  // Kernel plugin secrets (`plugins/<pluginId>.json`, same vault format).
+  const pluginsDir = path.join(PATHS.secrets, 'plugins');
+  if (fs.existsSync(pluginsDir)) {
+    try {
+      for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+        try {
+          const vault = readVaultFile(path.join(pluginsDir, entry.name), `plugin:${entry.name}`);
+          for (const rec of Object.values(vault.secrets)) {
+            if (rec.value) values.push(rec.value);
+          }
+        } catch {
+          // ignore unreadable/corrupt file during defensive redaction scan
+        }
+      }
+    } catch {
+      // ignore directory scan error
+    }
+  }
   const oauthDir = path.join(PATHS.secrets, '_mcp-oauth');
   if (fs.existsSync(oauthDir)) {
     try {

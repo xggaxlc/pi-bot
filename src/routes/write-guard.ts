@@ -17,6 +17,8 @@ const log = createLogger('write-guard');
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+import { PLUGIN_WEBHOOK_PATH } from '../runtime/auth-service.js';
+
 /** Authenticated external webhook ingress: carries no browser cookies/same-origin headers; verified by secret/HMAC inside handler. */
 export const WEBHOOK_INGRESS_ROUTE = /^\/api\/webhooks\/in\/[^/]+$/;
 
@@ -139,6 +141,7 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
     const method = c.req.method.toUpperCase();
     if (SAFE_METHODS.has(method)) return next();
     if (method === 'POST' && WEBHOOK_INGRESS_ROUTE.test(c.req.path)) return next();
+    if (PLUGIN_WEBHOOK_PATH.test(c.req.path)) return next();
 
     const host = c.req.header('host') ?? new URL(c.req.url).host;
     const origin = c.req.header('origin')?.trim().toLowerCase();
