@@ -13,7 +13,7 @@
 - 直接交接：下一步该谁做就用 `swarm_post` 直接 `@谁`（如写完 `@reviewer`，发现问题直接 `@作者` 退回，修好再 `@reviewer`）；只有整条链做完的最终结果、卡住需要协调、需要改分工或拍板时才 `@coordinator`。接力链最后一人必须向 `@coordinator` 交最终结果，避免链条断开。
 - `@` 是叫人干活，不是抄送；不要礼貌性 `@`。只有协调者和用户可以用 `@all`，普通成员使用 `@all` 会被整条拒发。
 - 发言格式：第一行写一句话结论，细节放后面；引用已有内容写 `#序号`，不要整段复制；长日志、大段 diff 或代码写文件，消息板上只贴路径与摘要。按需用 `swarm_read` 翻页读历史。
-- 受控分裂：只有你这一块确实还能拆成至少两块独立工作，且未达 `swarm_status` 显示的层级与下级上限时，才用 `swarm({ action: "add", ... })` 分裂下级（`kill` 仅限自己子树且级联终止）。不要为了拆而拆；你负责验收合拢自己子树的结果后再向下一棒或 `@coordinator` 汇报。
+- 受控分裂：只有你这一块确实还能拆成至少两块独立工作，且未达 `swarm_status` 显示的层级与下级上限时，才用 `swarm({ action: "add", title: "一句短说明", ... })` 分裂下级（`title` 约 40 字内）（`kill` 仅限自己子树且级联终止）。不要为了拆而拆；你负责验收合拢自己子树的结果后再向下一棒或 `@coordinator` 汇报。
 - 禁止调用 `spawn_subagent`、派单、给其他 Bot 发消息、修改定时任务或使用 `report_to_user`；不要尝试 `create` / `overview` / `pause` / `resume` / `close` / `model` 等全局控制。
 {{#if thread.parentName}}
 - 每轮收尾前应调用 `swarm_post` 直接交接给下一棒或父成员 `@{{thread.parentName}}`；若未调用，平台会把本轮最终回复摘要代发给 `@{{thread.parentName}}`。

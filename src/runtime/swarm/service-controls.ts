@@ -12,13 +12,13 @@ import {
   listSwarmRowsPaged,
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
-  toSwarmView,
   updateSwarmMemberStateRow,
   updateSwarmStatusRow,
   type SwarmListFilter,
 } from '../../db/swarms.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
+import { buildSwarmView } from './coordinator-model.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
 import { collectDescendantNames } from './member-tree.js';
 import { extractAndValidateMentions, HAS_INLINE_MENTION_RE } from './mentions.js';
@@ -492,14 +492,14 @@ export async function killMemberControl(
 
 export function listSwarmsView(ctx: SwarmControlContext, filter: SwarmListFilter = {}): SwarmView[] {
   return listSwarmRows(ctx.deps.db.db, filter).map((row) =>
-    toSwarmView(row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
+    buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
   );
 }
 
 export function listSwarmsPagedView(ctx: SwarmControlContext, filter: SwarmListFilter = {}): SwarmListResponse {
   const page = listSwarmRowsPaged(ctx.deps.db.db, filter);
   const swarms = page.rows.map((row) =>
-    toSwarmView(row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
+    buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
   );
   return { swarms, nextCursor: page.nextCursor, counts: page.counts };
 }

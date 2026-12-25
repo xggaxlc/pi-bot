@@ -179,6 +179,8 @@ export const enSwarm = {
   'swarm.coordinator.rootWorkSession': 'Coordinator · work session',
   'swarm.coordinator.notMemberCount': 'Not counted as member',
   'swarm.coordinator.noWorkSessionHint': 'No dedicated work session',
+  'swarm.coordinator.defaultModel': 'Default',
+  'swarm.coordinator.defaultModelTitle': 'Uses the engine default model',
   'swarm.coordinator.status.idle': 'Idle',
   'swarm.coordinator.status.working': 'Working',
   'swarm.coordinator.status.failed': 'Coordinator failed',
