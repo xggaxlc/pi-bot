@@ -21,6 +21,7 @@ import type { KernelAcpService } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
 import type { KernelHarnessService } from './harness-registry.js';
 import type { KernelHttpService } from './http-registry.js';
+import type { KernelMediaService } from './media-service.js';
 import type { KernelSecretsService } from './secrets-vault.js';
 import type { KernelStorageService } from './storage-service.js';
 import type {
@@ -79,6 +80,7 @@ export interface PiBotCoreServices {
   acp: KernelAcpService;
   channels: KernelChannelService;
   http: KernelHttpService;
+  media: KernelMediaService;
   secrets: KernelSecretsService;
   storage: KernelStorageService;
   plugins: KernelPluginHostApi;

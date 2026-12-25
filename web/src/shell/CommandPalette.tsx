@@ -34,6 +34,11 @@ import { usePresence } from '../lib/usePresence';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
 import { Kbd } from '../ui/Kbd';
+import {
+  resolvePluginText,
+  usePluginCommands,
+  usePluginPanels,
+} from '../plugins/workbenchRegistry';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -43,7 +48,6 @@ export interface CommandPaletteProps {
   onSelectBot: (botId: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onNewTopic?: () => void;
-  onToggleDesktop?: () => void;
   onToggleInspector?: () => void;
   onToggleSidebar?: () => void;
   onStopAll?: () => void;
@@ -88,7 +92,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectBot,
   onOpenSettings,
   onNewTopic,
-  onToggleDesktop,
   onToggleInspector,
   onToggleSidebar,
   onStopAll,
@@ -104,11 +107,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const skipCloseFocusRef = useRef(false);
-  const { t, tDynamic } = useI18n();
+  const { t, tDynamic, locale } = useI18n();
   const { mode: themeMode, isDark: resolvedDark, setMode: setThemeMode } = useThemeMode();
   const { preset: themePreset, setPreset: setThemePreset } = useThemePreset();
   const notifState = useNotificationSettings();
   const authState = useAuthState();
+  const pluginCommands = usePluginCommands(activeBotId);
+  const pluginPanels = usePluginPanels(activeBotId);
 
   // Global Cmd+K / Ctrl+K shortcut when mounted on the client
   useEffect(() => {
@@ -211,16 +216,47 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
-    if (onToggleDesktop) {
+    const activeBotObj = bots.find((b) => b.id === activeBotId) ?? null;
+    for (const panel of pluginPanels.panels) {
+      if (!panel.showInCommandPalette) continue;
+      const PanelIcon = panel.icon;
+      const isPanelOpen = pluginPanels.isOpen(panel.key);
+      const title = resolvePluginText(panel.title, panel.id);
       out.push({
-        id: 'action:toggle-desktop',
+        id: `plugin-panel:${panel.key}`,
         section: 'actions',
         sectionLabel: t('palette.section.actions'),
-        label: t('palette.desktop.label'),
-        keywords: 'desktop vnc remote x11 电脑桌面 远程桌面 桌面 屏幕',
-        description: t('palette.desktop.desc'),
-        icon: <Monitor className="h-4 w-4 text-[var(--text-secondary)]" />,
-        onExecute: () => closeAndRun(onToggleDesktop),
+        label: isPanelOpen
+          ? resolvePluginText(panel.closeLabel, title)
+          : resolvePluginText(panel.openLabel, title),
+        keywords: panel.keywords || `${panel.id} ${title}`,
+        description: resolvePluginText(panel.description) || undefined,
+        icon: <PanelIcon className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(() => pluginPanels.toggle(panel.key)),
+      });
+    }
+
+    for (const cmd of pluginCommands) {
+      let whenOk = true;
+      if (cmd.when) {
+        try {
+          whenOk = Boolean(cmd.when({ activeBot: activeBotObj }));
+        } catch {
+          whenOk = false;
+        }
+      }
+      if (!whenOk) continue;
+      const CmdIcon = cmd.icon;
+      const label = resolvePluginText(cmd.label, cmd.id);
+      out.push({
+        id: `plugin-cmd:${cmd.pluginId}:${cmd.id}`,
+        section: 'actions',
+        sectionLabel: t('palette.section.actions'),
+        label,
+        keywords: cmd.keywords || `${cmd.id} ${label}`,
+        description: resolvePluginText(cmd.description) || undefined,
+        icon: CmdIcon ? <CmdIcon className="h-4 w-4 text-[var(--text-secondary)]" /> : <Puzzle className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(cmd.run),
       });
     }
 
@@ -381,11 +417,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return out;
   }, [
+    locale,
     bots,
     query,
     activeBotId,
     onNewTopic,
-    onToggleDesktop,
     onToggleSidebar,
     sidebarOpen,
     onToggleInspector,
@@ -404,6 +440,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSettings,
     notifState,
     authState.enabled,
+    pluginCommands,
+    pluginPanels,
   ]);
 
   const filteredItems = useMemo(() => {

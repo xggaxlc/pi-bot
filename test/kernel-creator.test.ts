@@ -595,12 +595,33 @@ describe('Kernel Plugin Creator Mode', () => {
         {} as never,
       );
       assert.equal(Boolean(rbRes.isError), false);
+      // No dependency mismatch on plain code-only rollback -> no warning appended to summary
+      assert.match(rbRes.output.map((o) => o.type === 'text' ? o.text : '').join('\n'), /已回滚至备份 .* 并完成热重载。\n\n\{/);
       const restoredApiResp = await env.app.request('/api/p/lifecycle-demo/version');
       assert.deepEqual(await restoredApiResp.json(), { version: '1.0.0', label: 'v1-badge' });
       const restoredClients = (await (await env.app.request('/api/kernel-plugins/clients')).json()) as {
         clients: Array<{ id: string; bundleHash: string }>;
       };
       assert.equal(restoredClients.clients.find((c) => c.id === 'lifecycle-demo')?.bundleHash, v1Hash);
+
+      // When rollback succeeds with mismatched declared deps, ext_apply must surface warning in summary text
+      // Exercise through real rollback by adding a package.json with a dependency to the V1 backup on disk:
+      const backupsNow = env.creator.listBackups('lifecycle-demo');
+      const latestBak = backupsNow[0];
+      assert.ok(latestBak);
+      const bakDir = path.join(env.backupsDir, 'lifecycle-demo', latestBak.stamp);
+      // Write package.json with declared deps into the V1 backup (live plugin.json/package.json has none) -> rollback ok with warning
+      fs.writeFileSync(path.join(bakDir, 'package.json'), JSON.stringify({ name: 'lifecycle-demo', private: true, dependencies: { 'lazy-dep': '1.0.0' } }));
+      const rbWarnRes = await applyTool.execute(
+        { kind: 'kernel', id: 'lifecycle-demo', rollbackTo: 'latest' } as never,
+        makeFakeApi(),
+        {} as never,
+      );
+      assert.equal(Boolean(rbWarnRes.isError), false);
+      const rbWarnText = rbWarnRes.output.map((o) => o.type === 'text' ? o.text : '').join('\n');
+      assert.match(rbWarnText, /已回滚至备份 .* 并完成热重载。 Dependencies in this backup do not match the previous node_modules; run install-deps/);
+      assert.equal((rbWarnRes.details as { warning?: string }).warning?.includes('install-deps'), true);
+
 
       // Manage botConfig via ext_manage
       const cfgRes = await manageTool.execute(

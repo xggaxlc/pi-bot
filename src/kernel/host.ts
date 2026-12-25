@@ -24,6 +24,7 @@ import { KernelAcpService } from './acp-registry.js';
 import { KernelChannelService } from './channel-service.js';
 import { KernelClientBundler } from './client-bundler.js';
 import { computePresetPluginState } from './creator-state.js';
+import { isRegularDir, isRegularFile } from './deps.js';
 import { KernelHarnessService } from './harness-registry.js';
 import {
   KERNEL_PLUGIN_FIBER_PREFIX,
@@ -35,6 +36,7 @@ import {
   type LoadedKernelPlugin,
 } from './host-loader.js';
 import { KernelHttpService } from './http-registry.js';
+import { KernelMediaService } from './media-service.js';
 import {
   DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
   DEFAULT_KERNEL_LOAD_TIMEOUT_MS,
@@ -68,7 +70,8 @@ const log = createLogger('kernel');
  * - Consume AND provide composable services with automatic `inject` dependency ordering;
  * - Register `pi-durable` extensions (tools, sections, hooks, wraps, durable tasks, namespaces);
  * - Register dynamic ACP Platform Bridge tools (with unified `evaluateCall` approval);
- * - Mount dynamic Hono API (`/api/p/:id/*`) and webhook (`/api/webhooks/p/:id/*`) routes;
+ * - Mount dynamic Hono API (`/api/p/:id/*`), webhook (`/api/webhooks/p/:id/*`), and WebSocket (`/api/p/:id/ws*`) routes;
+ * - Use host media encoding/transcoding (`ctx.media`) without bundling native binaries;
  * - Access per-plugin isolated secrets (`secrets/plugins/<id>.json`) and SQLite DBs (`plugin-data/<id>/`);
  * - Hot-reload cleanly via Cordis fiber disposal with bounded timeouts and fenced late effects.
  */
@@ -76,6 +79,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly root: Context;
   readonly db: KernelPluginsDb;
   readonly http = new KernelHttpService();
+  readonly media = new KernelMediaService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
   readonly channels = new KernelChannelService();
@@ -141,6 +145,7 @@ export class PluginKernel implements KernelPluginHostApi {
 
     // Provide built-in kernel infrastructure services immediately.
     this.provideCore('http', this.http);
+    this.provideCore('media', this.media);
     this.provideCore('harness', this.harness);
     this.provideCore('acp', this.acp);
     this.provideCore('channels', this.channels);
@@ -426,6 +431,8 @@ export class PluginKernel implements KernelPluginHostApi {
       const missingServices = status === 'pending' ? this.computeMissingServices(record) : [];
 
       const clientBundleHash = manifest?.clientEntry ? this.clientBundler.getCachedHash(record.id) : undefined;
+      const hasPackageJson = isRegularFile(path.join(record.dir, 'package.json'));
+      const hasNodeModules = isRegularDir(path.join(record.dir, 'node_modules'));
       out.push({
         id: record.id,
         name: manifest?.name ?? record.id,
@@ -448,6 +455,8 @@ export class PluginKernel implements KernelPluginHostApi {
         registeredRoutes: this.http.routesOf(record.id),
         ...(manifest?.configSchema ? { configSchema: manifest.configSchema } : {}),
         ...(manifest?.botConfigSchema ? { botConfigSchema: manifest.botConfigSchema } : {}),
+        ...(hasPackageJson ? { hasPackageJson: true } : {}),
+        ...(hasNodeModules ? { hasNodeModules: true } : {}),
         installedAt: reg?.installedAt ?? 0,
         updatedAt: reg?.updatedAt ?? 0,
       });

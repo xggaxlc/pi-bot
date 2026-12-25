@@ -132,7 +132,6 @@ test('懒加载接线：重弹窗与工作台面板一个都不少（设置 / Bo
     'features/chat/BotHandoffDialog',
     'features/sidebar/TopicHistoryDialog',
     'features/board/RightTaskPanel',
-    'features/desktop/DesktopPanel',
     'features/chat/StopAllDialog',
   ]) {
     assert.ok(modules.has(required), `${required} 应当走 React.lazy（否则它整个进了首屏）`);
@@ -486,14 +485,6 @@ const MODAL_CASES: ModalCase[] = [
       onDiscard: noop,
     },
     landmarks: ['智能体已空闲', '继续编辑', '放弃并恢复原草稿', '保留在输入框'],
-  },
-  {
-    // 内置远程电脑桌面面板按需懒加载。
-    module: 'features/desktop/DesktopPanel',
-    exportName: 'DesktopPanel',
-    dialog: false,
-    props: { open: true, onClose: noop },
-    landmarks: ['电脑桌面', '省流'],
   },
   {
     // 后台命令日志弹窗：ChatArea 顶部任务条与右侧工作台都按需懒加载，SSR 只渲染运行中任务的地标。

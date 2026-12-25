@@ -15,7 +15,6 @@ export const zhHansDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.eb.group': '分组信息模块加载异常',
   'dialogs.eb.clone': '克隆模块加载异常',
   'dialogs.eb.inspector': '工作台面板加载异常',
-  'dialogs.eb.desktop': '电脑桌面面板加载异常',
   'dialogs.eb.todo': '待办面板加载异常',
   'dialogs.eb.scheduleDetail': '定时任务详情加载异常',
   'dialogs.eb.stopAll': '停止确认弹窗加载异常',

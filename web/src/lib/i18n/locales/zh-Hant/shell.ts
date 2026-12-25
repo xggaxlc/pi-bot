@@ -58,8 +58,6 @@ export const zhHantShell: Record<keyof typeof enShell, string> = {
   'palette.sidebar.collapse': '收起側邊欄',
   'palette.inspector.collapse': '收起右側工作台',
   'palette.inspector.expand': '打開右側工作台',
-  'palette.desktop.label': '開啟/關閉電腦桌面',
-  'palette.desktop.desc': '顯示或收起內建遠端電腦桌面面板',
   'palette.stopAll.label': '全部停止',
   'palette.stopAll.desc': '停止目前智能體發起的全部工作',
   'palette.createBot.label': '新建智能體',

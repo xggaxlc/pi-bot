@@ -10,7 +10,6 @@ const BOUNDARY_TITLE_KEYS: Record<string, MessageKey> = {
   'dialogs.eb.group': 'dialogs.eb.group',
   'dialogs.eb.clone': 'dialogs.eb.clone',
   'dialogs.eb.inspector': 'dialogs.eb.inspector',
-  'dialogs.eb.desktop': 'dialogs.eb.desktop',
   'dialogs.eb.todo': 'dialogs.eb.todo',
   'dialogs.eb.scheduleDetail': 'dialogs.eb.scheduleDetail',
   'dialogs.eb.stopAll': 'dialogs.eb.stopAll',

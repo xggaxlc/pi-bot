@@ -15,7 +15,6 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.eb.group': '分組資訊模組載入異常',
   'dialogs.eb.clone': '複製模組載入異常',
   'dialogs.eb.inspector': '工作台面板載入異常',
-  'dialogs.eb.desktop': '電腦桌面面板載入異常',
   'dialogs.eb.todo': '待辦面板載入異常',
   'dialogs.eb.scheduleDetail': '定時任務詳情載入異常',
   'dialogs.eb.stopAll': '停止確認彈窗載入異常',

@@ -366,6 +366,7 @@ const DRY_RUN_STUB_SERVICES = new Set([
   'storage',
   'secrets',
   'http',
+  'media',
   'harness',
   'acp',
   'channels',
@@ -464,9 +465,26 @@ export async function runKernelDryRunMount(options: {
       registeredRoutes.push({ kind: 'webhook', prefix: `/api/webhooks/p/${pid}` });
       return () => {};
     },
+    mountWs: (pid: string, _handler: unknown, opts?: { path?: string }) => {
+      const raw = (opts?.path ?? '/ws').trim() || '/ws';
+      const normalized = raw.startsWith('/') ? raw : `/${raw}`;
+      registeredRoutes.push({ kind: 'ws', prefix: `/api/p/${pid}${normalized}` });
+      return () => {};
+    },
     hasApi: () => false,
     hasWebhook: () => false,
+    hasWs: () => false,
     routesOf: () => registeredRoutes,
+  });
+  tempCtx.provide('media', {
+    encodeRaw: async () => Buffer.alloc(0),
+    transcode: async (_buf: unknown, opts: { format?: string }) => ({
+      data: Buffer.alloc(0),
+      width: 0,
+      height: 0,
+      mimeType: opts?.format === 'png' ? 'image/png' : opts?.format === 'jpeg' ? 'image/jpeg' : 'image/webp',
+    }),
+    metadata: async () => ({}),
   });
   tempCtx.provide('harness', {
     registerExtension: (reg: { extension?: { tools?: Array<{ name: string }> }; toolRisks?: Record<string, 'read' | 'write'> }) => {

@@ -29,7 +29,23 @@ export {
   type KernelPluginCreatorOptions,
 } from './creator.js';
 export { KernelHarnessService, type KernelExtensionRegistration } from './harness-registry.js';
-export { KernelHttpService } from './http-registry.js';
+export {
+  KernelHttpService,
+  type KernelWsAttachOptions,
+  type KernelWsConnectionContext,
+  type KernelWsGuardResult,
+  type KernelWsHandler,
+  type KernelWsMountOptions,
+  type KernelWsUpgradeServerLike,
+  type KernelWsUpgradeVerifier,
+} from './http-registry.js';
+export {
+  KernelMediaService,
+  type KernelMediaMetadata,
+  type KernelMediaRawEncodeOptions,
+  type KernelMediaTranscodeOptions,
+  type KernelMediaTranscodeResult,
+} from './media-service.js';
 export { KernelSecretsService, type ScopedPluginSecrets } from './secrets-vault.js';
 export { KernelStorageService } from './storage-service.js';
 export { builtinKernelPluginsDir, validateKernelPluginManifest } from './manifest.js';

@@ -1,9 +1,9 @@
 import type child_process from 'node:child_process';
-import type { DesktopSetupProgress } from '../../contracts/desktop.js';
+import type { DesktopSetupProgress } from '../shared/types.js';
 
-export const DESKTOP_INSTALL_COMMAND = 'pi-bot desktop setup';
 export const DESKTOP_APT_COMMAND =
   'sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server xfce4 xfce4-terminal dbus-x11 fonts-noto-cjk x11vnc';
+export const DESKTOP_INSTALL_COMMAND = DESKTOP_APT_COMMAND;
 export const DESKTOP_NONINTERACTIVE_APT_COMMAND =
   'sudo -n apt-get update && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y tigervnc-standalone-server xfce4 xfce4-terminal dbus-x11 fonts-noto-cjk x11vnc';
 
@@ -87,7 +87,11 @@ export class DesktopSetupRunner {
   private promise: Promise<DesktopSetupProgress> | null = null;
   private state: DesktopSetupProgress = { state: 'idle', logs: [] };
 
-  constructor(private readonly runSetupCommandFn: DesktopRunSetupCommandFn) {}
+  private readonly runSetupCommandFn: DesktopRunSetupCommandFn;
+
+  constructor(runSetupCommandFn: DesktopRunSetupCommandFn) {
+    this.runSetupCommandFn = runSetupCommandFn;
+  }
 
   getProgress(): DesktopSetupProgress {
     return {

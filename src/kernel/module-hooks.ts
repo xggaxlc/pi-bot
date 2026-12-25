@@ -9,6 +9,12 @@ const require = createRequire(import.meta.url);
 let installed = false;
 let resolvedMap: Map<string, string> | undefined;
 const pluginRoots = new Set<string>();
+const SHARED_SINGLETON_PACKAGES = [
+  'cordis',
+  'hono',
+  '@earendil-works/pi-durable',
+  '@earendil-works/pi-schema',
+] as const;
 
 function toFileUrl(specifierOrPath: string): string {
   if (specifierOrPath.startsWith('file://')) return specifierOrPath;
@@ -27,14 +33,7 @@ function buildSingletonMap(): Map<string, string> {
   // Resolve shared runtime singletons from Pi-Bot's own dependency graph so plugins
   // living anywhere on disk (e.g. ~/.pi-bot/kernel-plugins/<id>) share exact instances
   // of Cordis, Hono, pi-durable, and pi-schema.
-  const sharedPackages = [
-    'cordis',
-    'hono',
-    '@earendil-works/pi-durable',
-    '@earendil-works/pi-schema',
-  ] as const;
-
-  for (const pkg of sharedPackages) {
+  for (const pkg of SHARED_SINGLETON_PACKAGES) {
     try {
       const resolved = import.meta.resolve(pkg);
       map.set(pkg, toFileUrl(resolved));
@@ -80,18 +79,30 @@ function findOwningRoot(filePath: string): string | undefined {
   return undefined;
 }
 
+function isInsidePluginNodeModules(root: string, filePath: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(filePath));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const parts = rel.split(path.sep);
+  return parts[0] === 'node_modules';
+}
+
 /**
  * Converts a `file://` URL (possibly carrying `?v=...` or tsx's encoded `%3Fv=...`) into
- * a clean local path if and only if it resides strictly inside the specified (or any registered) plugin root.
+ * a clean local path if and only if it resides strictly inside the specified (or any registered) plugin root
+ * and is NOT inside that plugin's `node_modules/` directory (which must use native Node ESM/CJS rules).
  */
 function cleanFilePathFromUrl(rawUrl: string, requiredRoot?: string): string | undefined {
   if (pluginRoots.size === 0) return undefined;
   const resolved = rawFilePathFromUrl(rawUrl);
   if (!resolved) return undefined;
   if (requiredRoot) {
-    return isStrictlyInsideRoot(requiredRoot, resolved) ? resolved : undefined;
+    if (!isStrictlyInsideRoot(requiredRoot, resolved)) return undefined;
+    if (isInsidePluginNodeModules(requiredRoot, resolved)) return undefined;
+    return resolved;
   }
-  return findOwningRoot(resolved) ? resolved : undefined;
+  const owner = findOwningRoot(resolved);
+  if (!owner || isInsidePluginNodeModules(owner, resolved)) return undefined;
+  return resolved;
 }
 
 function extractCacheQuery(rawUrl: string): string {
@@ -157,6 +168,24 @@ export function installKernelModuleHooks(): void {
         };
       }
 
+      // Subpath imports of shared host packages (e.g. `hono/cors`, `hono/http-exception`)
+      // must also resolve from the host's dependency graph so external plugins neither
+      // fail with ERR_MODULE_NOT_FOUND nor load a second copy of Hono/Cordis internals.
+      if (SHARED_SINGLETON_PACKAGES.some((pkg) => specifier.startsWith(`${pkg}/`))) {
+        try {
+          const subResolved = import.meta.resolve(specifier);
+          if (subResolved.startsWith('file://')) {
+            return {
+              url: subResolved,
+              format: formatForPath(fileURLToPath(subResolved)),
+              shortCircuit: true,
+            };
+          }
+        } catch {
+          // Fall through to default resolution (e.g. package not exported subpath).
+        }
+      }
+
       if (specifier.startsWith('file://')) {
         const cleanPath = cleanFilePathFromUrl(specifier);
         if (cleanPath && /\.(?:ts|mts|js|mjs)$/i.test(cleanPath) && fs.existsSync(cleanPath)) {
@@ -171,7 +200,7 @@ export function installKernelModuleHooks(): void {
       if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL) {
         const parentPath = rawFilePathFromUrl(context.parentURL);
         const parentRoot = parentPath ? findOwningRoot(parentPath) : undefined;
-        if (parentRoot) {
+        if (parentRoot && parentPath && !isInsidePluginNodeModules(parentRoot, parentPath)) {
           const parentBase = context.parentURL.split(/[?#]/, 1)[0]!;
           const decodedParent = parentBase.replace(/%3f[^/]*$/i, '');
           const candidateUrl = new URL(specifier, decodedParent).href;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { domButtonsToRfbMask, domKeyToKeysym, mapCanvasPointerCoords } from './desktopHelpers';
+import { domButtonsToRfbMask, domKeyToKeysym, mapCanvasPointerCoords } from './helpers';
 
 export interface UseDesktopInputOptions {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -37,7 +37,6 @@ export function useDesktopInput({
   const pressedKeysRef = useRef<Map<string, number>>(new Map());
   const lastButtonsRef = useRef<number>(0);
 
-  // 为 canvas 绑定非 passive 的滚轮事件，防止滚动外层容器
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;

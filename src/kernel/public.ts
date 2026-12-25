@@ -41,6 +41,18 @@ export type {
   KernelExtensionRegistration,
 } from './harness-registry.js';
 export type {
+  KernelWsConnectionContext,
+  KernelWsHandler,
+  KernelWsMountOptions,
+} from './http-registry.js';
+export type {
+  KernelMediaMetadata,
+  KernelMediaRawEncodeOptions,
+  KernelMediaService,
+  KernelMediaTranscodeOptions,
+  KernelMediaTranscodeResult,
+} from './media-service.js';
+export type {
   ScopedPluginSecrets,
 } from './secrets-vault.js';
 export type {

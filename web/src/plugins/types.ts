@@ -10,6 +10,7 @@ import type {
 } from '../types';
 import type { UiLocale } from '../lib/i18n';
 import type { api } from '../lib/api/client';
+import type { ScopedCommandRegistry, ScopedPanelRegistry } from './workbenchRegistry';
 
 export type { KernelPluginClientEntry, KernelPluginClientsResponse };
 
@@ -212,6 +213,8 @@ export type ClientPluginApi = typeof api;
 export interface ClientPluginContext {
   pluginId: string;
   slots: ScopedSlotRegistry;
+  panels: ScopedPanelRegistry;
+  commands: ScopedCommandRegistry;
   scope?: ExtensionScope;
   config: Record<string, unknown>;
   botConfigs: Record<string, Record<string, unknown>>;

@@ -23,3 +23,25 @@ export {
   useKernelPluginClients,
   type KernelClientPluginLoaderDeps,
 } from './clientLoader';
+export {
+  CommandRegistry,
+  PanelRegistry,
+  commandRegistry,
+  panelRegistry,
+  resolvePluginText,
+  usePluginCommands,
+  usePluginPanels,
+  type PluginCommandRegistration,
+  type PluginText,
+  type RegisteredPluginCommand,
+  type RegisteredWorkspacePanel,
+  type ScopedCommandRegistry,
+  type ScopedPanelRegistry,
+  type WorkspacePanelComponentProps,
+  type WorkspacePanelRegistration,
+} from './workbenchRegistry';
+export {
+  WorkspacePanelDock,
+  clampWorkspacePanelWidth,
+  type WorkspacePanelDockProps,
+} from './WorkspacePanelDock';

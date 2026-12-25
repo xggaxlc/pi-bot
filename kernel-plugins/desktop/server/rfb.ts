@@ -1,8 +1,6 @@
 import net from 'node:net';
 import type { Duplex } from 'node:stream';
-import sharp from 'sharp';
-import type { DesktopQualityMode } from '../../contracts/desktop.js';
-import { createLogger, type Logger } from '../../log.js';
+import type { DesktopLogger, DesktopQualityMode } from '../shared/types.js';
 import { vncDesEncrypt } from './des.js';
 import {
   assertMaxRfbLength,
@@ -69,7 +67,17 @@ export {
   WS_BACKPRESSURE_POLL_MS,
 } from './rfb-wire.js';
 
-const defaultLog = createLogger('desktop-rfb');
+const noopLogger: DesktopLogger = {
+  info() {},
+  warn() {},
+};
+
+export type DesktopWebpEncoder = (
+  rgba: Buffer,
+  width: number,
+  height: number,
+  quality: number,
+) => Promise<Buffer>;
 
 export interface RfbWebSocketLike {
   readonly readyState: number;
@@ -91,7 +99,8 @@ export interface RfbBridgeOptions {
   quality?: DesktopQualityMode;
   connect?: (host: string, port: number) => Duplex;
   stream?: Duplex;
-  logger?: Logger;
+  encodeWebp?: DesktopWebpEncoder;
+  logger?: DesktopLogger;
 }
 
 export class RfbBridgeSession {
@@ -101,7 +110,8 @@ export class RfbBridgeSession {
   private readonly password: string | undefined;
   private readonly connectFn: (host: string, port: number) => Duplex;
   private readonly injectedStream: Duplex | undefined;
-  private readonly log: Logger;
+  private readonly encodeWebp: DesktopWebpEncoder | undefined;
+  private readonly log: DesktopLogger;
 
   private quality: DesktopQualityMode;
   private stream: Duplex | null = null;
@@ -129,7 +139,8 @@ export class RfbBridgeSession {
     this.quality = options.quality === 'saver' ? 'saver' : 'hd';
     this.connectFn = options.connect ?? ((host, port) => net.createConnection({ host, port }));
     this.injectedStream = options.stream;
-    this.log = options.logger ?? defaultLog;
+    this.encodeWebp = options.encodeWebp;
+    this.log = options.logger ?? noopLogger;
   }
 
   getQuality(): DesktopQualityMode {
@@ -347,15 +358,13 @@ export class RfbBridgeSession {
         if (msgType === 0) {
           await this.handleFramebufferUpdate(reader);
         } else if (msgType === 1) {
-          // SetColourMapEntries: pad(1) + firstColour(2) + numColours(2) + N*6
           await reader.readBytes(3);
           const count = await reader.readUInt16BE();
           assertMaxRfbLength(count, MAX_RFB_COLOUR_MAP_ENTRIES, 'colour map entry count');
           await reader.readBytes(count * 6);
         } else if (msgType === 2) {
-          // Bell: 0 extra bytes
+          // Bell
         } else if (msgType === 3) {
-          // ServerCutText: pad(3) + length(4) + text
           await reader.readBytes(3);
           const len = await reader.readUInt32BE();
           assertMaxRfbLength(len, MAX_RFB_CUT_TEXT_BYTES, 'ServerCutText length');
@@ -428,23 +437,22 @@ export class RfbBridgeSession {
   }
 
   private async sendRawRect(x: number, y: number, width: number, height: number, rgba: Buffer): Promise<void> {
-    const { webpQuality } = QUALITY_PRESETS[this.quality];
-    try {
-      const webp = await sharp(rgba, {
-        raw: { width, height, channels: 4 },
-      })
-        .removeAlpha()
-        .webp({ quality: webpQuality })
-        .toBuffer();
-      this.sendBinary(encodeDirtyRectPacket(DIRTY_RECT_FORMAT_WEBP, x, y, width, height, webp));
-    } catch {
-      // Fallback to raw RGBA with opaque alpha channel
-      const opaque = Buffer.from(rgba);
-      for (let i = 3; i < opaque.length; i += 4) {
-        opaque[i] = 0xff;
+    if (this.encodeWebp) {
+      const { webpQuality } = QUALITY_PRESETS[this.quality];
+      try {
+        const webp = await this.encodeWebp(rgba, width, height, webpQuality);
+        this.sendBinary(encodeDirtyRectPacket(DIRTY_RECT_FORMAT_WEBP, x, y, width, height, webp));
+        return;
+      } catch {
+        // Fall through to raw RGBA packet when encoder fails.
       }
-      this.sendBinary(encodeDirtyRectPacket(DIRTY_RECT_FORMAT_RAW_RGBA, x, y, width, height, opaque));
     }
+
+    const opaque = Buffer.from(rgba);
+    for (let i = 3; i < opaque.length; i += 4) {
+      opaque[i] = 0xff;
+    }
+    this.sendBinary(encodeDirtyRectPacket(DIRTY_RECT_FORMAT_RAW_RGBA, x, y, width, height, opaque));
   }
 
   private requestUpdate(incremental: boolean): void {

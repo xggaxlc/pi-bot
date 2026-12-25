@@ -407,3 +407,39 @@ test('kernel plugin drafts: failed save keeps draft and reload/toggle/rollback/u
   await h.clickButton('alpha', '确认卸载');
   assert.equal(h.readConfigInput('beta', 'beta-label'), 'beta-keep');
 });
+
+
+test('kernel plugin drafts: installing npm dependencies preserves unsaved config and scope drafts', async (t) => {
+  const h = await mountSection([
+    makePlugin('alpha', { hasPackageJson: true, hasNodeModules: false, builtin: false }),
+  ]);
+  t.after(() => (h as any).cleanup());
+
+  await h.expand('alpha');
+  await h.editConfig('alpha', 'alpha-label', 'draft-before-deps');
+  await h.clickScope('alpha', '停用');
+
+  const card = h.tree.root.findAll(
+    (n: any) =>
+      typeof n.type === 'string' && n.props['data-kernel-plugin-card'] === 'alpha',
+  )[0];
+  const depsBtn = card
+    .findAllByType('button')
+    .find((b: any) => b.props['data-kernel-plugin-install-deps'] === 'alpha');
+  assert.ok(depsBtn, 'install deps button must render when plugin has package.json');
+
+  await act(async () => {
+    await depsBtn.props.onClick();
+  });
+
+  assert.ok(
+    h.calls.some((c) => c.method === 'POST' && c.url.includes('/api/kernel-plugins/alpha/install-deps')),
+    'install deps endpoint must be called',
+  );
+  assert.equal(h.readConfigInput('alpha', 'alpha-label'), 'draft-before-deps');
+  const selectedScopeButtons = card
+    .findAllByType('button')
+    .filter((b: any) => b.props.className?.includes('bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)]'))
+    .map((b: any) => b.children?.[0]);
+  assert.deepEqual(selectedScopeButtons, ['停用'], 'unsaved scope draft must remain selected after installing deps');
+});

@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import * as esbuild from 'esbuild';
 import { PATHS } from '../config.js';
 import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import type {
@@ -12,21 +11,31 @@ import type {
   KernelCreatorTestResult,
   KernelPluginBackupInfo,
   KernelPluginCatalogResponse,
-  KernelPluginManifest,
-  KernelPluginSlotCatalogEntry,
+  KernelPluginInstallDepsResult,
   KernelPluginValidationReport,
 } from '../contracts/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
-import { KernelClientBundler } from './client-bundler.js';
-import { computePresetPluginState, restoreLiveDirectoryFromBackup } from './creator-state.js';
+import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
+import {
+  DEFAULT_NPM_INSTALL_TIMEOUT_MS,
+  buildNpmInstallArgs,
+  hasDeclaredDependencies,
+  commitStagedNodeModules,
+  defaultRunNpmInstall,
+  isRegularDir,
+  arePluginDepsMatching,
+  isRegularFile,
+  type NpmInstallRunner,
+} from './deps.js';
 import {
   DRY_RUN_TIMEOUT_MS,
   checkStaticDraftEntryExports,
   runDryRunInWorker,
 } from './creator-dry-run.js';
+import { MAX_DRAFT_FILE_BYTES, validateKernelPluginDirectory } from './creator-validate.js';
 import type { PluginKernel } from './host.js';
 import {
   assertSafePluginId,
@@ -40,72 +49,18 @@ import {
   normalizeRelativeFilePath,
   swapDirectoryAtomic,
 } from './loader-utils.js';
-import { validateKernelPluginManifest } from './manifest.js';
 
 const log = createLogger('kernel-creator');
 
 export const MAX_DRAFT_FILES = 64;
-export const MAX_FILE_BYTES = 256 * 1024;
+export const MAX_FILE_BYTES = MAX_DRAFT_FILE_BYTES;
 export const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
 export const MAX_READ_BYTES = 128 * 1024;
 export const MAX_BACKUPS_PER_PLUGIN = 5;
 export { DRY_RUN_TIMEOUT_MS };
 
-const SYNTAX_CHECK_EXT_RE = /\.(?:ts|tsx|mts|js|mjs)$/i;
-
-/**
- * Authoritative catalog of the 8 core frontend UI slots exported by `web/src/plugins/slotRegistry.ts`.
- */
-export const KERNEL_UI_SLOT_CATALOG: readonly KernelPluginSlotCatalogEntry[] = Object.freeze([
-  {
-    name: 'entry.renderer',
-    shape: 'keyed',
-    description: 'Mounted in ChatEntryRow to render custom chat transcript entry kinds (keyed by entry.kind).',
-    props: '{ entry: ThreadEntry; activeBot: BotConfig | null; allBots: BotConfig[] }',
-  },
-  {
-    name: 'inspector.section',
-    shape: 'list',
-    description: 'Mounted in RightTaskPanel inspector sidebar as ordered collapsible/panel sections.',
-    props: '{ activeBot: BotConfig | null; conversationId?: string | null }',
-  },
-  {
-    name: 'sidebar.section',
-    shape: 'list',
-    description: 'Mounted in Sidebar navigation area as ordered custom sections.',
-    props: '{ activeBot: BotConfig | null; bots: BotConfig[] }',
-  },
-  {
-    name: 'chat.overlay',
-    shape: 'list',
-    description: 'Mounted in App main chat workspace for floating overlays, banners, or toolbars.',
-    props: '{ activeBot: BotConfig | null; conversationId?: string | null }',
-  },
-  {
-    name: 'bot.settings.tab',
-    shape: 'keyed',
-    description: 'Mounted in EditBotModal as extra bot configuration tabs (keyed by tab id; meta: { id, label, shortLabel? }).',
-    props: '{ bot: BotConfig | null }',
-  },
-  {
-    name: 'app.settings.tab',
-    shape: 'keyed',
-    description: 'Mounted in SettingsModal as extra app-wide settings tabs (keyed by tab id; meta: { id, label }).',
-    props: '{ activeBot: BotConfig | null; bots: BotConfig[] }',
-  },
-  {
-    name: 'runtime.metrics',
-    shape: 'list',
-    description: 'Mounted in RuntimeSection for live performance/runtime metric cards (meta: { summarize?, hasContent? }).',
-    props: '{ liveState: LiveStateView | null; botId: string | null; isAcpBot: boolean }',
-  },
-  {
-    name: 'message.footer',
-    shape: 'list',
-    description: 'Mounted in MessageBubbleRow below assistant replies for per-turn badges/metadata (meta: { hasContent? }).',
-    props: '{ entry: ThreadEntry; botId: string | null; telemetry?: EntryTelemetry }',
-  },
-]);
+import { KERNEL_UI_SLOT_CATALOG } from './slot-catalog.js';
+export { KERNEL_UI_SLOT_CATALOG };
 
 export interface KernelPluginCreatorOptions {
   kernel: PluginKernel;
@@ -114,24 +69,9 @@ export interface KernelPluginCreatorOptions {
   backupsDir?: string;
   trashDir?: string;
   dryRunTimeoutMs?: number;
+  npmInstallTimeoutMs?: number;
+  runNpm?: NpmInstallRunner;
   now?: () => number;
-}
-
-function loaderForFile(rel: string): esbuild.Loader {
-  if (/\.tsx$/i.test(rel)) return 'tsx';
-  if (/\.(?:ts|mts)$/i.test(rel)) return 'ts';
-  return 'js';
-}
-
-function formatEsbuildError(error: unknown): string {
-  const errs = (error as { errors?: Array<{ text: string; location?: { file?: string; line?: number; column?: number } | null }> })?.errors;
-  if (Array.isArray(errs) && errs.length > 0) {
-    return errs
-      .slice(0, 5)
-      .map((e) => `${e.location ? `${e.location.file ?? ''}:${e.location.line ?? 0}:${e.location.column ?? 0} ` : ''}${e.text}`.trim())
-      .join('; ');
-  }
-  return errorText(error);
 }
 
 /**
@@ -147,6 +87,8 @@ export class KernelPluginCreatorService {
   private readonly backupsDir: string;
   private readonly trashDir: string;
   private readonly dryRunTimeoutMs: number;
+  private readonly npmInstallTimeoutMs: number;
+  private readonly runNpm: NpmInstallRunner;
   private readonly now: () => number;
   private readonly pluginLocks = new Map<string, Promise<unknown>>();
 
@@ -157,6 +99,8 @@ export class KernelPluginCreatorService {
     this.backupsDir = options.backupsDir ?? PATHS.kernelPluginBackups;
     this.trashDir = options.trashDir ?? PATHS.kernelPluginsTrash;
     this.dryRunTimeoutMs = options.dryRunTimeoutMs ?? DRY_RUN_TIMEOUT_MS;
+    this.npmInstallTimeoutMs = options.npmInstallTimeoutMs ?? DEFAULT_NPM_INSTALL_TIMEOUT_MS;
+    this.runNpm = options.runNpm ?? defaultRunNpmInstall;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -209,111 +153,13 @@ export class KernelPluginCreatorService {
   }
 
   async validateDirectory(dir: string, expectedId: string): Promise<KernelPluginValidationReport> {
-    const errors: string[] = [];
-    const warnings: string[] = [];
-    const missingServices: string[] = [];
-    let clientBundleBytes: number | undefined;
-    let clientBundleHash: string | undefined;
-
-    if (!fs.existsSync(dir)) return { ok: false, errors: [`Plugin directory not found: ${dir}`], warnings };
-    const dirStat = fs.lstatSync(dir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      return { ok: false, errors: ['Plugin directory must be a regular directory (not a symlink)'], warnings };
-    }
-    const realDir = fs.realpathSync(dir);
-
-    for (const symRel of findPluginSymlinksRecursive(dir)) {
-      errors.push(`Symlink is not allowed inside kernel plugin directory: ${symRel}`);
-    }
-
-    const manifestPath = path.join(dir, 'plugin.json');
-    if (hasSymlinkInRelativePath(dir, 'plugin.json')) {
-      return { ok: false, errors: [...errors, 'plugin.json must not be a symlink'], warnings };
-    }
-    if (!fs.existsSync(manifestPath)) {
-      return { ok: false, errors: [...errors, 'Missing plugin.json'], warnings };
-    }
-
-    let manifest: KernelPluginManifest;
-    try {
-      const realManifest = fs.realpathSync(manifestPath);
-      if (!isInsidePluginDir(realDir, realManifest) || !fs.statSync(realManifest).isFile()) {
-        return { ok: false, errors: [...errors, 'plugin.json escapes plugin directory or is not a regular file'], warnings };
-      }
-      const validated = validateKernelPluginManifest(JSON.parse(fs.readFileSync(realManifest, 'utf8')));
-      if (!validated.ok) return { ok: false, errors: [...errors, ...validated.errors], warnings };
-      manifest = validated.manifest;
-    } catch (error) {
-      return { ok: false, errors: [...errors, `plugin.json parse error: ${errorText(error)}`], warnings };
-    }
-
-    if (manifest.id !== expectedId) {
-      errors.push(`plugin.json id ('${manifest.id}') must match target id ('${expectedId}')`);
-    }
-
-    this.checkManifestFile(dir, realDir, manifest.entry, 'Entry file', errors);
-
-    // Syntax-check every JS/TS/TSX/MJS/MTS file via esbuild.transform (ZERO user code execution).
-    for (const rel of listPluginFilesRecursive(dir)) {
-      if (!SYNTAX_CHECK_EXT_RE.test(rel) || hasSymlinkInRelativePath(dir, rel)) continue;
-      const realTarget = fs.realpathSync(path.join(dir, rel));
-      if (!isInsidePluginDir(realDir, realTarget)) {
-        errors.push(`File escapes plugin directory: ${rel}`);
-        continue;
-      }
-      const stat = fs.statSync(realTarget);
-      if (!stat.isFile()) continue;
-      if (stat.size > MAX_FILE_BYTES) {
-        errors.push(`File exceeds size limit (${MAX_FILE_BYTES} bytes): ${rel}`);
-        continue;
-      }
-      const loader = loaderForFile(rel);
-      try {
-        await esbuild.transform(fs.readFileSync(realTarget, 'utf8'), {
-          loader,
-          format: 'esm',
-          sourcefile: rel,
-          target: 'es2022',
-          ...(loader === 'tsx' ? { jsx: 'automatic' } : {}),
-          logLevel: 'silent',
-        });
-      } catch (error) {
-        errors.push(`Syntax error in ${rel}: ${formatEsbuildError(error)}`);
-      }
-    }
-
-    // Validate & trial-bundle clientEntry using a fresh throwaway bundler.
-    if (manifest.clientEntry) {
-      const beforeErrs = errors.length;
-      this.checkManifestFile(dir, realDir, manifest.clientEntry, 'Client entry', errors);
-      if (errors.length === beforeErrs) {
-        try {
-          const bundled = await new KernelClientBundler().bundle(expectedId, dir, manifest.clientEntry);
-          clientBundleBytes = bundled.bytes;
-          clientBundleHash = bundled.hash;
-        } catch (error) {
-          errors.push(`Client bundle failed: ${formatEsbuildError(error)}`);
-        }
-      }
-    }
-
-    const liveServices = new Set(this.kernel.listServices().map((s) => s.name));
-    for (const svc of manifest.inject ?? []) {
-      if (!liveServices.has(svc)) {
-        missingServices.push(svc);
-        warnings.push(`Service '${svc}' is not currently provided on the kernel context; plugin will stay pending until available.`);
-      }
-    }
-
-    return {
-      ok: errors.length === 0,
-      manifest,
-      errors,
-      warnings,
-      ...(missingServices.length > 0 ? { missingServices } : {}),
-      ...(clientBundleBytes !== undefined ? { clientBundleBytes } : {}),
-      ...(clientBundleHash !== undefined ? { clientBundleHash } : {}),
-    };
+    return await validateKernelPluginDirectory({
+      dir,
+      expectedId,
+      pluginsDir: this.pluginsDir,
+      liveServices: new Set(this.kernel.listServices().map((s) => s.name)),
+      maxFileBytes: MAX_FILE_BYTES,
+    });
   }
 
   async inspect(input?: {
@@ -570,33 +416,37 @@ export class KernelPluginCreatorService {
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const liveDir = path.join(this.pluginsDir, id);
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
+      let backupId: string | undefined;
       try {
         copyPluginDirectoryTree(draftDir, stagingDir, {
           maxBytes: MAX_TOTAL_DRAFT_BYTES,
           maxFiles: MAX_DRAFT_FILES,
           maxFileBytes: MAX_FILE_BYTES,
         });
+        backupId = await swapPluginDirectorySafely({
+          id,
+          pluginsDir: this.pluginsDir,
+          backupsDir: this.backupsDir,
+          liveDir,
+          stagingDir,
+          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
+          afterSwap: async () => {
+            // Always run under the kernel lock so first-time installs default to enabled
+            // while overwrites without explicit patch keep their existing registry state.
+            await this.kernel.presetPluginState(id, presetPatch);
+          },
+        });
       } catch (error) {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-        throw error;
-      }
-      const backupId = this.backupLiveDirectory(id, liveDir);
-      try {
-        swapDirectoryAtomic(stagingDir, liveDir);
-        // Always run under the kernel lock so first-time installs default to enabled
-        // while overwrites without explicit patch keep their existing registry state.
-        await this.kernel.presetPluginState(id, presetPatch);
-      } catch (error) {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-        try {
-          // presetPluginState only writes at its final upsert; on throw it wrote nothing,
-          // so keep any registry row (including concurrent updates) unless this was a first install.
-          restoreLiveDirectoryFromBackup(this.backupsDir, this.pluginsDir, id, backupId);
-          if (!prevRegistry && this.kernel.db.getRegistry(id)) {
+        // Do NOT rmSync(stagingDir) here: swapPluginDirectorySafely cleans staging when safe and
+        // intentionally preserves it (with node_modules) when the last dependency copy is inside.
+        // presetPluginState only writes at its final upsert; on throw it wrote nothing,
+        // so keep any registry row (including concurrent updates) unless this was a first install.
+        if (!prevRegistry && this.kernel.db.getRegistry(id)) {
+          try {
             this.kernel.db.deletePluginData(id);
+          } catch (cleanupErr) {
+            log.warn(`Failed to clean first-install registry row after applyDraft failure for ${id}`, cleanupErr);
           }
-        } catch (restoreError) {
-          log.warn(`Failed to restore live state after applyDraft failure for ${id}`, restoreError);
         }
         throw error;
       }
@@ -652,36 +502,143 @@ export class KernelPluginCreatorService {
       }
 
       const liveDir = path.join(this.pluginsDir, id);
+      const depsMatch = arePluginDepsMatching(liveDir, backupDir);
+      // Compute before backup pruning: backing up live may evict the chosen oldest backup directory.
+      const backupDeclaresDeps = hasDeclaredDependencies(backupDir);
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.rollback-${id}-`));
+      let backupId: string | undefined;
+      let reloadedPlugin: KernelCreatorRollbackResult['plugin'];
       try {
         // Copy the chosen backup before backing up live and pruning old backups: pruning may
         // evict the chosen (oldest) backup once the 5-backup cap is exceeded.
         copyPluginDirectoryTree(backupDir, stagingDir);
+        backupId = await swapPluginDirectorySafely({
+          id,
+          pluginsDir: this.pluginsDir,
+          backupsDir: this.backupsDir,
+          liveDir,
+          stagingDir,
+          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
+          afterSwap: async () => {
+            reloadedPlugin = await this.kernel.reloadPlugin(id);
+          },
+        });
       } catch (error) {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
+        // swapPluginDirectorySafely already cleaned staging or preserved it if it holds the only node_modules.
+        try {
+          await this.kernel.reloadPlugin(id);
+        } catch {
+          // best-effort reload of restored previous live version
+        }
         return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
       }
-      const backupId = this.backupLiveDirectory(id, liveDir);
-      try {
-        swapDirectoryAtomic(stagingDir, liveDir);
-      } catch (error) {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-        return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
-      }
-      const plugin = await this.kernel.reloadPlugin(id);
+
+      const plugin = reloadedPlugin ?? (await this.kernel.reloadPlugin(id));
       if (plugin?.status === 'error') {
+        const hint = depsMatch
+          ? ''
+          : 'Dependencies changed in this backup and do not match the previous node_modules; run install-deps to install matching dependencies and recover. ';
         return {
           ok: false,
           id,
           restoredFrom: chosen!.stamp,
           ...(backupId ? { backupId } : {}),
           plugin,
-          error: plugin.error ?? 'Restored plugin failed to load',
+          error: `${hint}${plugin.error ?? 'Restored plugin failed to load'}`,
         };
       }
-      return { ok: true, id, restoredFrom: chosen!.stamp, ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}) };
+      const depsNotice =
+        !depsMatch && backupDeclaresDeps
+          ? 'Dependencies in this backup do not match the previous node_modules; run install-deps to ensure dependencies match.'
+          : undefined;
+      return {
+        ok: true,
+        id,
+        restoredFrom: chosen!.stamp,
+        ...(backupId ? { backupId } : {}),
+        ...(plugin ? { plugin } : {}),
+        ...(depsNotice ? { warning: depsNotice } : {}),
+      };
     });
+  }
+
+  async installDeps(
+    rawId: string,
+    options?: { allowScripts?: boolean; timeoutMs?: number },
+  ): Promise<KernelPluginInstallDepsResult> {
+    const id = assertSafePluginId(rawId);
+    return await this.withPluginLock(id, () => this.installDepsUnlocked(id, options));
+  }
+
+  private async installDepsUnlocked(
+    id: string,
+    options?: { allowScripts?: boolean; timeoutMs?: number },
+  ): Promise<KernelPluginInstallDepsResult> {
+    this.assertNotBuiltin(id, 'install dependencies for');
+    const liveDir = path.join(this.pluginsDir, id);
+    const realLiveDir = realpathIfExists(liveDir);
+    if (!realLiveDir || !isRegularDir(liveDir)) {
+      return { ok: false, id, error: `Kernel plugin '${id}' is not installed` };
+    }
+    const pkgPath = path.join(liveDir, 'package.json');
+    if (!isRegularFile(pkgPath)) {
+      return { ok: false, id, error: `package.json not found for kernel plugin '${id}'` };
+    }
+    const realPkg = realpathIfExists(pkgPath);
+    if (!realPkg || !isInsidePluginDir(realLiveDir, realPkg)) {
+      return { ok: false, id, error: `package.json escapes plugin directory: '${id}'` };
+    }
+    // Run npm install in an isolated staging copy so a failed or timed-out install never
+    // leaves a half-written live node_modules behind or disturbs the running plugin.
+    const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.npm-staging-${id}-`));
+    let output = '';
+    try {
+      copyPluginDirectoryTree(realLiveDir, stagingDir);
+      const liveNm = path.join(realLiveDir, 'node_modules');
+      if (isRegularDir(liveNm)) {
+        fs.cpSync(liveNm, path.join(stagingDir, 'node_modules'), {
+          recursive: true,
+          verbatimSymlinks: true,
+          dereference: false,
+        });
+      }
+      const res = await this.runNpm({
+        cwd: stagingDir,
+        args: buildNpmInstallArgs({ allowScripts: options?.allowScripts }),
+        timeoutMs: options?.timeoutMs ?? this.npmInstallTimeoutMs,
+      });
+      output = res.output;
+      if (res.code !== 0) {
+        return {
+          ok: false,
+          id,
+          ...(res.output ? { output: res.output } : {}),
+          error: `npm install failed with exit code ${res.code}`,
+        };
+      }
+      // Commit ONLY dependency artifacts (node_modules, package-lock.json, and package.json if npm
+      // changed it) back into liveDir, never replacing the whole directory (preserves .git, symlinks,
+      // and user files that copyPluginDirectoryTree intentionally skips). On failure old node_modules
+      // has already been restored by commitStagedNodeModules.
+      try {
+        commitStagedNodeModules(realLiveDir, stagingDir);
+      } catch (error) {
+        return { ok: false, id, ...(output ? { output } : {}), error: `Failed to apply installed dependencies: ${errorText(error)}` };
+      }
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+    }
+    this.kernel.clientBundler.invalidate(id);
+    const plugin = await this.kernel.reloadPlugin(id);
+    const failed = plugin?.status === 'error';
+    return {
+      ok: !failed,
+      id,
+      ...(output ? { output } : {}),
+      ...(plugin ? { plugin } : {}),
+      ...(failed && plugin?.error ? { error: plugin.error } : {}),
+    };
   }
 
   async manage(input: {
@@ -691,8 +648,10 @@ export class KernelPluginCreatorService {
     config?: Record<string, unknown>;
     botId?: string;
     botConfig?: Record<string, unknown>;
+    installDeps?: boolean;
+    allowScripts?: boolean;
     uninstall?: boolean;
-  }): Promise<KernelCreatorManageResult & { trashPath?: string }> {
+  }): Promise<KernelCreatorManageResult & { trashPath?: string; output?: string }> {
     const id = assertSafePluginId(input.id);
     return await this.withPluginLock(id, async () => {
       if (input.uninstall) {
@@ -716,6 +675,32 @@ export class KernelPluginCreatorService {
         return { ok: true, id, uninstalled: true, ...(trashPath ? { trashPath } : {}) };
       }
 
+      let installOutput: string | undefined;
+      if (input.installDeps) {
+        const installed = await this.installDepsUnlocked(id, { allowScripts: input.allowScripts });
+        if (!installed.ok) {
+          return {
+            ok: false,
+            id,
+            ...(installed.output ? { output: installed.output } : {}),
+            ...(installed.plugin ? { plugin: installed.plugin } : {}),
+            error: installed.error ?? 'Failed to install plugin dependencies',
+          };
+        }
+        installOutput = installed.output;
+      }
+
+      const hasStatePatch =
+        input.enabled !== undefined
+        || input.scope !== undefined
+        || input.config !== undefined
+        || input.botId !== undefined
+        || input.botConfig !== undefined;
+      if (input.installDeps && !hasStatePatch) {
+        const plugin = this.kernel.getPlugin(id);
+        return { ok: true, id, ...(plugin ? { plugin } : {}), ...(installOutput ? { output: installOutput } : {}) };
+      }
+
       const plugin = await this.kernel.updatePluginState(id, {
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
@@ -724,7 +709,7 @@ export class KernelPluginCreatorService {
         ...(input.botConfig !== undefined ? { botConfig: input.botConfig } : {}),
       });
       if (!plugin) return { ok: false, id, error: `Kernel plugin '${id}' not found or manifest invalid` };
-      return { ok: true, id, plugin };
+      return { ok: true, id, plugin, ...(installOutput ? { output: installOutput } : {}) };
     });
   }
 

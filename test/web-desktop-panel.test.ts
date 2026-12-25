@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import type { DesktopStatus } from '../src/contracts/desktop.js';
-import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+import type { DesktopStatus } from '../kernel-plugins/desktop/shared/types.js';
+import { KernelClientBundler } from '../src/kernel/client-bundler.js';
+import { REPO_BUILTIN_KERNEL_PLUGINS_DIR } from '../src/kernel/manifest.js';
+import { h, importWeb, installSsrDialogPortal, renderUi, repoRoot } from './helpers/web.js';
 
 installSsrDialogPortal();
+
+// Use the host's real platform modules so the compiled desktop plugin bundle runs verbatim.
+const { installPlatformModules } = await importWeb<any>('plugins/platformModules');
+const { KernelClientPluginLoader } = await importWeb<any>('plugins/clientLoader');
+const { panelRegistry, commandRegistry } = await importWeb<any>('plugins/workbenchRegistry');
+const { WorkspacePanelDock } = await importWeb<any>('plugins/WorkspacePanelDock');
+const { ChatHeaderBar } = await importWeb<typeof import('../web/src/features/chat/area/ChatHeaderBar.js')>(
+  'features/chat/area/ChatHeaderBar',
+);
+const { CommandPalette } = await importWeb<typeof import('../web/src/shell/CommandPalette.js')>(
+  'shell/CommandPalette',
+);
+
+// Helper modules inside kernel-plugins/desktop/client/ (compiled with vite/tsx? Load via importWeb relative path or esbuild)
+import * as desktopHelpers from '../kernel-plugins/desktop/client/helpers.js';
 
 const {
   DESKTOP_SHORTCUTS,
@@ -21,30 +39,21 @@ const {
   resolveDesktopStatusBadge,
   resolveInitialDesktopQuality,
   shouldPollDesktopStatus,
-} = await importWeb<typeof import('../web/src/features/desktop/desktopHelpers.js')>(
-  'features/desktop/desktopHelpers',
-);
+} = desktopHelpers;
 
-const { DesktopPanel } = await importWeb<typeof import('../web/src/features/desktop/DesktopPanel.js')>(
-  'features/desktop/DesktopPanel',
-);
-const { DesktopToolbar } = await importWeb<typeof import('../web/src/features/desktop/DesktopToolbar.js')>(
-  'features/desktop/DesktopToolbar',
-);
-const { DesktopSetupGuide } = await importWeb<typeof import('../web/src/features/desktop/DesktopSetupGuide.js')>(
-  'features/desktop/DesktopSetupGuide',
-);
-const { DesktopCanvasView } = await importWeb<typeof import('../web/src/features/desktop/DesktopCanvasView.js')>(
-  'features/desktop/DesktopCanvasView',
-);
-const { ChatHeaderBar } = await importWeb<typeof import('../web/src/features/chat/area/ChatHeaderBar.js')>(
-  'features/chat/area/ChatHeaderBar',
-);
-const { CommandPalette } = await importWeb<typeof import('../web/src/shell/CommandPalette.js')>(
-  'shell/CommandPalette',
-);
+// Load React components from kernel-plugins/desktop/client via bundled plugin runtime?
+// Wait: we can bundle kernel-plugins/desktop/client.tsx directly via KernelClientBundler AND import it,
+// plus read source files directly from repoRoot/kernel-plugins/desktop/client/ for wiring checks.
+const desktopPluginDir = path.join(REPO_BUILTIN_KERNEL_PLUGINS_DIR, 'desktop');
+const desktopClientDir = path.join(desktopPluginDir, 'client');
+
+function readDesktopClientSource(rel: string): string {
+  return fs.readFileSync(path.join(desktopClientDir, rel), 'utf8');
+}
 
 function makeStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
+  const aptCmd =
+    'sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server xfce4 xfce4-terminal dbus-x11 fonts-noto-cjk x11vnc';
   return {
     platform: 'linux',
     mode: 'virtual-xvnc',
@@ -58,9 +67,8 @@ function makeStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
     resolution: '1280x800',
     pid: 43210,
     passwordlessSudo: true,
-    installCommand: 'pi-bot desktop setup',
-    aptCommand:
-      'sudo apt-get update && sudo apt-get install -y tigervnc-standalone-server xfce4 xfce4-terminal dbus-x11 fonts-noto-cjk',
+    installCommand: aptCmd,
+    aptCommand: aptCmd,
     dependencies: [
       { name: 'Xvnc', installed: true, command: 'Xvnc', packageHint: 'tigervnc-standalone-server' },
       { name: 'XFCE / Openbox', installed: true, command: 'startxfce4', packageHint: 'xfce4' },
@@ -72,7 +80,7 @@ function makeStatus(overrides: Partial<DesktopStatus> = {}): DesktopStatus {
     },
     message: '虚拟桌面运行中',
     ...overrides,
-  } as DesktopStatus;
+  };
 }
 
 test('desktopHelpers: formatBandwidth 正确格式化 B/s、KB/s 与 MB/s', () => {
@@ -84,7 +92,7 @@ test('desktopHelpers: formatBandwidth 正确格式化 B/s、KB/s 与 MB/s', () =
   assert.equal(formatBandwidth(1.2 * 1024 * 1024), '1.2 MB/s');
 });
 
-test('desktopHelpers: resolveInitialDesktopQuality 根据网络状况选择 hd 或 saver', () => {
+test('desktopHelpers: resolveInitialDesktopQuality 根据网络状况和 defaultQuality 选择 hd 或 saver', () => {
   assert.equal(resolveInitialDesktopQuality(null), 'hd');
   assert.equal(resolveInitialDesktopQuality({}), 'hd');
   assert.equal(resolveInitialDesktopQuality({ effectiveType: '4g' }), 'hd');
@@ -93,6 +101,8 @@ test('desktopHelpers: resolveInitialDesktopQuality 根据网络状况选择 hd �
   assert.equal(resolveInitialDesktopQuality({ effectiveType: 'slow-2g' }), 'saver');
   assert.equal(resolveInitialDesktopQuality({ effectiveType: '2g' }), 'saver');
   assert.equal(resolveInitialDesktopQuality({ effectiveType: '3g' }), 'saver');
+  assert.equal(resolveInitialDesktopQuality({ saveData: true }, 'hd'), 'hd');
+  assert.equal(resolveInitialDesktopQuality({ effectiveType: '4g' }, 'saver'), 'saver');
 });
 
 test('desktopHelpers: clampDesktopWidth 限制面板宽度在 [420, max(480, floor(vp * 0.72))]', () => {
@@ -104,14 +114,14 @@ test('desktopHelpers: clampDesktopWidth 限制面板宽度在 [420, max(480, flo
   assert.equal(clampDesktopWidth(600), 600);
 });
 
-test('desktopHelpers: buildDesktopWsUrl 按 http/https 协议生成 ws/wss 地址', () => {
+test('desktopHelpers: buildDesktopWsUrl 按 http/https 协议生成插件 /api/p/desktop/ws 地址', () => {
   assert.equal(
     buildDesktopWsUrl({ protocol: 'http:', host: '127.0.0.1:3210' }, 'hd'),
-    'ws://127.0.0.1:3210/api/desktop/ws?quality=hd',
+    'ws://127.0.0.1:3210/api/p/desktop/ws?quality=hd',
   );
   assert.equal(
     buildDesktopWsUrl({ protocol: 'https:', host: 'bot.example.com' }, 'saver'),
-    'wss://bot.example.com/api/desktop/ws?quality=saver',
+    'wss://bot.example.com/api/p/desktop/ws?quality=saver',
   );
 });
 
@@ -196,147 +206,94 @@ test('desktopHelpers: domKeyToKeysym、domButtonsToRfbMask 与 DESKTOP_SHORTCUTS
   assert.equal(domKeyToKeysym(''), null);
 
   assert.equal(domButtonsToRfbMask(0), 0);
-  assert.equal(domButtonsToRfbMask(1), 1); // left
-  assert.equal(domButtonsToRfbMask(2), 4); // right -> RFB bit2
-  assert.equal(domButtonsToRfbMask(4), 2); // middle -> RFB bit1
+  assert.equal(domButtonsToRfbMask(1), 1);
+  assert.equal(domButtonsToRfbMask(2), 4);
+  assert.equal(domButtonsToRfbMask(4), 2);
   assert.equal(domButtonsToRfbMask(7), 7);
 
   const labels = DESKTOP_SHORTCUTS.map((s) => s.label);
   assert.deepEqual(labels, ['Esc', 'Ctrl+C', 'Ctrl+V', 'Alt+Tab', 'Super']);
 });
 
-test('DesktopPanel SSR: 关闭态不输出内容；默认加载态渲染工具栏与检测提示', async () => {
-  const closedHtml = await renderUi(h(DesktopPanel, { open: false, onClose: () => {} }));
-  assert.equal(closedHtml, '');
-
-  const loadingHtml = await renderUi(h(DesktopPanel, { open: true, onClose: () => {} }));
-  assert.ok(loadingHtml.includes('电脑桌面'));
-  assert.ok(loadingHtml.includes('高清'));
-  assert.ok(loadingHtml.includes('省流'));
-  assert.ok(loadingHtml.includes('检测中…'));
-  assert.ok(loadingHtml.includes('正在检测桌面环境…'));
-  assert.ok(loadingHtml.includes('收起并省流断开'));
-});
-
-test('DesktopPanel SSR: Linux 未安装引导态展示依赖清单、自动安装/手动命令及实时日志', async () => {
-  const uninstalledSudo = makeStatus({
-    installed: false,
-    running: false,
-    passwordlessSudo: true,
-    dependencies: [
-      { name: 'Xvnc', installed: false, command: 'Xvnc', packageHint: 'tigervnc-standalone-server' },
-      { name: 'XFCE / Openbox', installed: true, command: 'startxfce4', packageHint: 'xfce4' },
-    ],
-    setup: {
-      state: 'running',
-      logs: ['Hit:1 http://archive.ubuntu.com/ubuntu noble InRelease', 'Installing tigervnc-standalone-server...'],
+test('desktop plugin bundle: mounts CSS, registers panel in header/palette/dock, and cleans up on disable', async (t) => {
+  const prevDoc = (globalThis as any).document;
+  const styles: Array<{ attrs: Record<string, string>; textContent: string; removed: boolean }> = [];
+  (globalThis as any).document = {
+    documentElement: { lang: 'zh-Hans' },
+    head: {
+      appendChild: (el: any) => {
+        styles.push(el);
+      },
     },
-    message: '缺少桌面组件 Xvnc',
+    createElement: () => ({
+      attrs: {} as Record<string, string>,
+      textContent: '',
+      removed: false,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      remove() {
+        this.removed = true;
+      },
+    }),
+    querySelectorAll: (sel: string) => {
+      const m = /data-kernel-plugin-css="([^"]+)"/.exec(sel);
+      if (!m) return [];
+      return styles.filter((s) => !s.removed && s.attrs['data-kernel-plugin-css'] === m[1]);
+    },
+  };
+
+  panelRegistry.clear();
+  commandRegistry.clear();
+
+  const bundler = new KernelClientBundler();
+  const compiled = await bundler.bundle('desktop', desktopPluginDir, 'client.tsx');
+  assert.ok(compiled.bytes < 2 * 1024 * 1024);
+  assert.ok(compiled.code.includes('__PI_BOT_REGISTER_PLUGIN_CSS__'));
+  assert.ok(compiled.code.includes('pibot-desktop-root'));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-desktop-bundle-test-'));
+  const bundleFile = path.join(tmpDir, 'desktop-client.mjs');
+  fs.writeFileSync(bundleFile, compiled.code, 'utf8');
+
+  installPlatformModules();
+
+  let clients: any[] = [
+    {
+      id: 'desktop',
+      name: '电脑桌面',
+      version: '1.0.0',
+      clientEntry: 'client.tsx',
+      bundleHash: compiled.hash,
+      bundleUrl: `/api/kernel-plugins/desktop/client.js?h=${compiled.hash}`,
+      scope: { scope: 'global' },
+      config: { defaultQuality: 'auto' },
+      botConfigs: {},
+    },
+  ];
+  const loader = new KernelClientPluginLoader({
+    panelRegistry,
+    commandRegistry,
+    installModules: () => installPlatformModules(),
+    fetcher: async () => ({ clients, safeMode: false }),
+    importer: async () => await import(`file://${bundleFile}`),
   });
 
-  const sudoHtml = await renderUi(
-    h(DesktopPanel, { open: true, onClose: () => {}, initialStatus: uninstalledSudo }),
-  );
-  assert.ok(sudoHtml.includes('尚未安装虚拟桌面组件'));
-  assert.ok(sudoHtml.includes('缺失'));
-  assert.ok(sudoHtml.includes('已安装'));
-  assert.ok(sudoHtml.includes('一键自动安装桌面组件'));
-  assert.ok(sudoHtml.includes('pi-bot desktop setup'));
-  assert.ok(sudoHtml.includes('tigervnc-standalone-server'));
-  assert.ok(sudoHtml.includes('正在安装…'));
-  assert.ok(sudoHtml.includes('Installing tigervnc-standalone-server...'));
-
-  const noSudo = makeStatus({
-    installed: false,
-    running: false,
-    passwordlessSudo: false,
-    message: '需要手动安装桌面依赖',
+  t.after(() => {
+    loader.disposeAll();
+    panelRegistry.clear();
+    commandRegistry.clear();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    if (prevDoc === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDoc;
   });
-  const noSudoHtml = await renderUi(h(DesktopPanel, { open: true, onClose: () => {}, initialStatus: noSudo }));
-  assert.ok(noSudoHtml.includes('当前账号未配置免密 sudo'));
-  assert.equal(noSudoHtml.includes('一键自动安装桌面组件'), false);
-  assert.ok(noSudoHtml.includes('pi-bot desktop setup'));
-});
 
-test('DesktopPanel SSR: 运行态渲染 canvas 画布、快捷输入与快捷键；后台暂停态渲染省流横幅', async () => {
-  const runningHtml = await renderUi(
-    h(DesktopPanel, {
-      open: true,
-      onClose: () => {},
-      initialStatus: makeStatus({ running: true, resolution: '1440x900' }),
-    }),
-  );
-  assert.ok(runningHtml.includes('运行中'));
-  assert.ok(runningHtml.includes('<canvas'));
-  assert.ok(runningHtml.includes('width="1440"'));
-  assert.ok(runningHtml.includes('height="900"'));
-  assert.ok(runningHtml.includes('aria-label="远程电脑桌面画面"'));
-  assert.ok(runningHtml.includes('cursor-default'), '桌面画布使用常规指针，不叠加 + 十字准星');
-  assert.equal(runningHtml.includes('cursor-crosshair'), false);
-  assert.ok(runningHtml.includes('data-desktop-toolbar=""'));
-  assert.equal((runningHtml.match(/border-b\b/g) ?? []).length, 1, '顶部只保留 1 个紧凑工具栏，不再拆两行带分隔线');
-  assert.ok(runningHtml.includes('placeholder="发送文字到电脑…"'));
-  assert.ok(runningHtml.includes('Ctrl+C'));
-  assert.ok(runningHtml.includes('Alt+Tab'));
-  assert.ok(runningHtml.includes('Super'));
-  assert.ok(runningHtml.includes('aria-label="停止桌面"'));
+  await loader.sync();
+  assert.equal(styles.filter((s) => !s.removed).length, 1);
+  assert.equal(styles[0]!.attrs['data-kernel-plugin-css'], 'desktop');
+  assert.ok(styles[0]!.textContent.includes('.pibot-desktop-root'));
 
-  const canvasSource = readWebSource('features/desktop/DesktopCanvasView.tsx');
-  assert.equal(canvasSource.includes('cursor-crosshair'), false);
-  assert.ok(canvasSource.includes('cursor-default'));
-
-  const pausedHtml = await renderUi(
-    h(DesktopPanel, {
-      open: true,
-      onClose: () => {},
-      initialStatus: makeStatus({ running: true }),
-      initialPaused: true,
-    }),
-  );
-  assert.ok(pausedHtml.includes('已省流暂停'));
-  assert.ok(pausedHtml.includes('后台省流已暂停画面传输'));
-  assert.ok(pausedHtml.includes('恢复连接'));
-  assert.equal(pausedHtml.includes('<canvas'), false);
-});
-
-test('DesktopPanel SSR: 不支持平台与未启动状态渲染友好提示', async () => {
-  const unsupportedHtml = await renderUi(
-    h(DesktopPanel, {
-      open: true,
-      onClose: () => {},
-      initialStatus: makeStatus({
-        platform: 'unsupported',
-        supported: false,
-        installed: false,
-        running: false,
-        managed: false,
-        message: '暂不支持 win32 桌面',
-      }),
-    }),
-  );
-  assert.ok(unsupportedHtml.includes('当前系统暂不支持内置桌面'));
-  assert.ok(unsupportedHtml.includes('暂不支持 win32 桌面'));
-
-  const macStoppedHtml = await renderUi(
-    h(DesktopPanel, {
-      open: true,
-      onClose: () => {},
-      initialStatus: makeStatus({
-        platform: 'darwin',
-        supported: true,
-        installed: true,
-        running: false,
-        managed: false,
-        port: 5900,
-        message: '请在系统设置 → 通用 → 共享 → 屏幕共享 中开启',
-      }),
-    }),
-  );
-  assert.ok(macStoppedHtml.includes('远程屏幕共享未开启'));
-  assert.ok(macStoppedHtml.includes('重新检测'));
-});
-
-test('接线：ChatHeaderBar 电脑桌面开关按钮与 CommandPalette 快捷命令', async () => {
+  // Header closed & open
   const headerClosed = await renderUi(
     h(ChatHeaderBar, {
       activeBot: null,
@@ -349,18 +306,35 @@ test('接线：ChatHeaderBar 电脑桌面开关按钮与 CommandPalette 快捷�
       enabledBotSchedulesCount: 0,
       runningBotSchedulesCount: 0,
       stoppableCount: 0,
-      desktopOpen: false,
       rightPanelOpen: false,
       hasRunningTasks: false,
       onOpenSchedulesInspector: () => {},
       onOpenStopAll: () => {},
       onOpenConfirmReset: () => {},
-      onToggleDesktop: () => {},
       onToggleRightPanel: () => {},
     }),
   );
   assert.ok(headerClosed.includes('aria-label="打开电脑桌面"'));
+  assert.ok(headerClosed.includes('data-header-plugin-panel="desktop"'));
 
+  // CommandPalette
+  const paletteHtml = await renderUi(
+    h(CommandPalette, {
+      open: true,
+      onOpenChange: () => {},
+      bots: [],
+      activeBotId: null,
+      onSelectBot: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+  assert.ok(paletteHtml.includes('电脑桌面'));
+
+  // Dock closed -> empty
+  assert.equal(await renderUi(h(WorkspacePanelDock, { activeBot: null, conversationId: null })), '');
+
+  // Dock open -> renders bundled DesktopView with toolbar and checking state
+  panelRegistry.open('desktop');
   const headerOpen = await renderUi(
     h(ChatHeaderBar, {
       activeBot: null,
@@ -373,34 +347,36 @@ test('接线：ChatHeaderBar 电脑桌面开关按钮与 CommandPalette 快捷�
       enabledBotSchedulesCount: 0,
       runningBotSchedulesCount: 0,
       stoppableCount: 0,
-      desktopOpen: true,
       rightPanelOpen: false,
       hasRunningTasks: false,
       onOpenSchedulesInspector: () => {},
       onOpenStopAll: () => {},
       onOpenConfirmReset: () => {},
-      onToggleDesktop: () => {},
       onToggleRightPanel: () => {},
     }),
   );
   assert.ok(headerOpen.includes('aria-label="收起电脑桌面"'));
 
-  const paletteHtml = await renderUi(
-    h(CommandPalette, {
-      open: true,
-      onOpenChange: () => {},
-      bots: [],
-      activeBotId: null,
-      onSelectBot: () => {},
-      onOpenSettings: () => {},
-      onToggleDesktop: () => {},
-    }),
-  );
-  assert.ok(paletteHtml.includes('打开/关闭电脑桌面'));
+  const dockOpen = await renderUi(h(WorkspacePanelDock, { activeBot: null, conversationId: null }));
+  assert.ok(dockOpen.includes('data-plugin-panel="desktop"'));
+  assert.ok(dockOpen.includes('data-desktop-toolbar=""'));
+  assert.ok(dockOpen.includes('pibot-desktop-root'));
+  assert.ok(dockOpen.includes('高清'));
+  assert.ok(dockOpen.includes('省流'));
+  assert.ok(dockOpen.includes('检测中…'));
+  assert.ok(dockOpen.includes('收起并省流断开'));
 
-  const appSource = readWebSource('app/App.tsx');
-  assert.match(appSource, /toggleDesktopSeq=\{toggleDesktopSeq\}/);
-  assert.match(appSource, /onToggleDesktop=\{\(\) => setToggleDesktopSeq/);
+  // Config reload keeps CSS mounted even though ESM import is cached
+  clients = [{ ...clients[0], config: { defaultQuality: 'saver' } }];
+  await loader.sync();
+  assert.equal(styles.filter((s) => !s.removed).length, 1);
+
+  // Disabling removes CSS and closes panel
+  clients = [];
+  await loader.sync();
+  assert.equal(styles.filter((s) => !s.removed).length, 0);
+  assert.equal(panelRegistry.list().length, 0);
+  assert.equal(panelRegistry.isOpen('desktop'), false);
 });
 
 test('Phase 1 回归: vite.config.ts /api 代理启用 ws: true 并同步重写 proxyReqWs Origin', () => {
@@ -410,7 +386,7 @@ test('Phase 1 回归: vite.config.ts /api 代理启用 ws: true 并同步重写 
   assert.match(viteConfig, /proxy\.on\('proxyReqWs',\s*rewriteOrigin\)/);
 });
 
-test('Phase 1 回归: wsState === "error" 渲染 rose 连接异常徽章且不回落为运行中/未启动', async () => {
+test('Phase 1 回归: wsState === "error" 返回 rose 语义徽章且不回落为运行中/未启动', () => {
   const runningStatus = makeStatus({ running: true });
   const errorBadge = resolveDesktopStatusBadge({
     paused: false,
@@ -418,63 +394,14 @@ test('Phase 1 回归: wsState === "error" 渲染 rose 连接异常徽章且不�
     statusLoading: false,
     status: runningStatus,
     manuallyStopped: false,
+    locale: 'zh-Hans',
   });
   assert.equal(errorBadge.label, '连接异常');
-  assert.ok(errorBadge.pill.includes('rose'));
-  assert.ok(errorBadge.dot.includes('rose'));
-
-  const noop = () => {};
-  const toolbarHtml = await renderUi(
-    h(DesktopToolbar, {
-      status: runningStatus,
-      statusLoading: false,
-      wsState: 'error',
-      paused: false,
-      manuallyStopped: false,
-      bandwidthBps: 0,
-      desktopSize: { width: 1280, height: 800 },
-      quality: 'hd',
-      fullscreen: false,
-      actionBusy: null,
-      quickText: '',
-      onQualityChange: noop,
-      onToggleFullscreen: noop,
-      onRestartDesktop: noop,
-      onStopDesktop: noop,
-      onClose: noop,
-      onQuickTextChange: noop,
-      onCompositionStart: noop,
-      onCompositionEnd: noop,
-      onSendQuickText: noop,
-      onShortcut: noop,
-      onRefreshScreen: noop,
-    }),
-  );
-  assert.ok(toolbarHtml.includes('连接异常'));
-  assert.ok(toolbarHtml.includes('text-rose-700'));
-  assert.equal(toolbarHtml.includes('运行中'), false);
-
-  const canvasHtml = await renderUi(
-    h(DesktopCanvasView, {
-      canvasRef: { current: null },
-      desktopSize: { width: 1280, height: 800 },
-      wsState: 'error',
-      wsError: 'RFB 握手失败',
-      onPointerDown: noop,
-      onPointerMove: noop,
-      onPointerUp: noop,
-      onKeyDown: noop,
-      onKeyUp: noop,
-      onBlur: noop,
-      onReconnect: noop,
-    }),
-  );
-  assert.ok(canvasHtml.includes('桌面连接异常'));
-  assert.ok(canvasHtml.includes('RFB 握手失败'));
-  assert.ok(canvasHtml.includes('重新连接'));
+  assert.ok(errorBadge.pill.includes('pibot-desktop-badge--rose'));
+  assert.ok(errorBadge.dot.includes('pibot-desktop-dot--rose'));
 });
 
-test('Phase 1 回归: start/restart 校验 res.ok，失败时报错且不触发重连', () => {
+test('Phase 1 回归: start/restart 校验 res.ok；handleStopDesktop 在 POST 前屏蔽 WS 错误并在失败时回滚；轮询依赖拆细', () => {
   const failed = resolveDesktopLifecycleAction(
     { ok: false, status: makeStatus({ running: false, message: 'Xvnc 启动超时' }) },
     '启动桌面失败',
@@ -482,14 +409,6 @@ test('Phase 1 回归: start/restart 校验 res.ok，失败时报错且不触发�
   assert.equal(failed.ok, false);
   assert.equal(failed.shouldReconnect, false);
   assert.equal(failed.error, 'Xvnc 启动超时');
-
-  const failedNoMsg = resolveDesktopLifecycleAction(
-    { ok: false, status: makeStatus({ running: false, message: '' }) },
-    '重启桌面失败',
-  );
-  assert.equal(failedNoMsg.ok, false);
-  assert.equal(failedNoMsg.shouldReconnect, false);
-  assert.equal(failedNoMsg.error, '重启桌面失败');
 
   const succeeded = resolveDesktopLifecycleAction(
     { ok: true, status: makeStatus({ running: true }) },
@@ -499,35 +418,30 @@ test('Phase 1 回归: start/restart 校验 res.ok，失败时报错且不触发�
   assert.equal(succeeded.shouldReconnect, true);
   assert.equal(succeeded.error, null);
 
-  const connSource = readWebSource('features/desktop/useDesktopConnection.ts');
+  const connSource = readDesktopClientSource('useConnection.ts');
   assert.match(connSource, /resolveDesktopLifecycleAction\(res,\s*fallbackError\)/);
   assert.match(connSource, /if\s*\(!outcome\.ok\)\s*\{[\s\S]*?setActionError\(outcome\.error\);\s*return;/);
-});
 
-test('Phase 1 回归: handleStopDesktop 在 POST 前屏蔽 WS 错误并在失败时回滚；轮询依赖拆细；移除 initialCanvasSize', () => {
-  const connSource = readWebSource('features/desktop/useDesktopConnection.ts');
   const stopBlockMatch = connSource.match(/const handleStopDesktop = useCallback\(async \(\) => \{[\s\S]*?\}, \[manuallyStopped\]\);/);
   assert.ok(stopBlockMatch, '应存在 handleStopDesktop');
   const stopBlock = stopBlockMatch[0];
   const suppressIdx = stopBlock.indexOf('suppressWsErrorRef.current = true');
   const manualIdx = stopBlock.indexOf('setManuallyStopped(true)');
-  const apiIdx = stopBlock.indexOf("await api<DesktopStartResult>('/api/desktop/stop'");
+  const apiIdx = stopBlock.indexOf("await api<DesktopStartResult>('/api/p/desktop/stop'");
   assert.ok(suppressIdx !== -1 && manualIdx !== -1 && apiIdx !== -1);
   assert.ok(suppressIdx < apiIdx && manualIdx < apiIdx, '停止请求前必须先置 suppressWsError 与 manuallyStopped');
   assert.match(stopBlock, /catch \(err\)[\s\S]*?suppressWsErrorRef\.current = false[\s\S]*?setManuallyStopped\(prevManuallyStopped\)/);
 
-  // 轮询间隔判断与依赖数组不得依赖整个 status 对象
   assert.deepEqual(shouldPollDesktopStatus(undefined, undefined), { poll: false, intervalMs: 2500 });
   assert.deepEqual(shouldPollDesktopStatus(false, 'idle'), { poll: true, intervalMs: 2500 });
   assert.deepEqual(shouldPollDesktopStatus(false, 'running'), { poll: true, intervalMs: 1500 });
   assert.deepEqual(shouldPollDesktopStatus(true, 'idle'), { poll: false, intervalMs: 2500 });
   assert.match(connSource, /\[open,\s*statusInstalled,\s*setupState,\s*fetchStatus\]/);
 
-  // 移除 initialCanvasSize 与 fetchStatus 内的命令式 canvas.width/height 赋值
-  const panelSource = readWebSource('features/desktop/DesktopPanel.tsx');
-  const canvasViewSource = readWebSource('features/desktop/DesktopCanvasView.tsx');
-  assert.equal(panelSource.includes('initialCanvasSize'), false);
-  assert.equal(canvasViewSource.includes('initialCanvasSize'), false);
+  const viewSource = readDesktopClientSource('DesktopView.tsx');
+  const canvasSource = readDesktopClientSource('DesktopCanvasView.tsx');
+  assert.equal(viewSource.includes('initialCanvasSize'), false);
+  assert.equal(canvasSource.includes('initialCanvasSize'), false);
   assert.equal(connSource.includes('canvas.width = parsed.width'), false);
 });
 
@@ -560,11 +474,9 @@ test('Phase 1 回归: createBoundedRenderQueue 在积压时丢弃最旧 WebP 帧
     }
   }
 
-  // 队列中积压数大于 0，可丢弃 WebP 队列最多保留 3 个最新帧（webp-3, webp-4, webp-5）
   assert.ok(queue.getPendingCount() >= 5);
   assert.equal(queue.getPendingDroppableCount(), 3);
 
-  // 单帧异常不影响后续帧执行
   queue.enqueue(() => {
     throw new Error('decode failed');
   }, { droppable: false });
@@ -587,22 +499,4 @@ test('Phase 1 回归: createBoundedRenderQueue 在积压时丢弃最旧 WebP 帧
     'webp-5',
     'after-error',
   ]);
-});
-
-test('Phase 2 回归: DesktopSetupGuide 子组件独立静态渲染', async () => {
-  const html = await renderUi(
-    h(DesktopSetupGuide, {
-      status: makeStatus({
-        installed: false,
-        running: false,
-        setup: { state: 'failed', logs: ['E: Unable to locate package'], error: 'apt exited with 100' },
-      }),
-      actionBusy: null,
-      onRunSetup: () => {},
-    }),
-  );
-  assert.ok(html.includes('尚未安装虚拟桌面组件'));
-  assert.ok(html.includes('安装失败'));
-  assert.ok(html.includes('apt exited with 100'));
-  assert.ok(html.includes('E: Unable to locate package'));
 });

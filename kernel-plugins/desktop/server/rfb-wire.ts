@@ -1,5 +1,5 @@
 import type { Duplex } from 'node:stream';
-import type { DesktopQualityMode } from '../../contracts/desktop.js';
+import type { DesktopQualityMode } from '../shared/types.js';
 
 export const RFB_ENCODING_RAW = 0;
 export const RFB_ENCODING_COPYRECT = 1;

@@ -221,7 +221,8 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
           const stamp = rawArgs.rollbackTo === 'latest' ? undefined : rawArgs.rollbackTo;
           const res = await creator.rollback(rawArgs.id, stamp);
           if (!res.ok) return textError(res.error ?? '回滚失败', res);
-          return textOk(res, `内核插件 '${res.id}' 已回滚至备份 ${res.restoredFrom} 并完成热重载。`);
+          const summary = `内核插件 '${res.id}' 已回滚至备份 ${res.restoredFrom} 并完成热重载。${res.warning ? ` ${res.warning}` : ''}`;
+          return textOk(res, summary);
         }
         const res = await creator.applyDraft({
           id: rawArgs.id,
@@ -252,6 +253,8 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       config: opt(map(unknown(), { description: '要合并写入的全局配置项。' })),
       botId: opt(str({ description: '可选：要写入专属配置的智能体 id。' })),
       botConfig: opt(map(unknown(), { description: '可选：要合并写入的智能体专属配置项。' })),
+      installDeps: opt(bool({ description: '设为 true 时在插件目录执行 npm install --omit=dev（默认带 --ignore-scripts）并热重载。' })),
+      allowScripts: opt(bool({ description: '仅与 installDeps 配合使用：设为 true 时允许执行 npm 安装脚本（风险更高，需用户明确同意）。' })),
       uninstall: opt(bool({ description: '设为 true 时将内核插件软删除移入回收站。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
@@ -267,11 +270,16 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
           config: rawArgs.config,
           botId: rawArgs.botId,
           botConfig: rawArgs.botConfig,
+          installDeps: rawArgs.installDeps,
+          allowScripts: rawArgs.allowScripts,
           uninstall: rawArgs.uninstall,
         });
         if (!res.ok) return textError(res.error ?? '内核插件操作失败', res);
         if (res.uninstalled) {
           return textOk(res, `内核插件 '${res.id}' 已卸载并移入内核插件回收站。`);
+        }
+        if (rawArgs.installDeps) {
+          return textOk(res, `内核插件 '${res.id}' 依赖已安装并完成热重载。`);
         }
         return textOk(res, `内核插件 '${res.id}' 配置已更新。`);
       } catch (error) {

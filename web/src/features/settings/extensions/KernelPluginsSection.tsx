@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Package,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -13,6 +14,7 @@ import { Switch } from '../../../ui/Switch';
 import {
   fetchKernelPluginBackups,
   fetchKernelPlugins,
+  installKernelPluginDeps,
   reloadKernelPlugin,
   reloadKernelPlugins,
   rollbackKernelPlugin,
@@ -28,6 +30,7 @@ import {
   mergeDraftSection,
   type DraftSection,
 } from './kernelPluginDrafts';
+import { KernelServicesDrawer } from './KernelServicesDrawer';
 import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
 import type {
   BotConfig,
@@ -66,7 +69,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [servicesOpen, setServicesOpen] = useState(false);
   const [scopeState, setScopeState] = useState<DraftSection<ExtensionScope>>({ drafts: {}, bases: {} });
   const [configState, setConfigState] = useState<DraftSection<Record<string, unknown>>>({ drafts: {}, bases: {} });
   const scopeDrafts = scopeState.drafts;
@@ -254,6 +256,27 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       }
     },
     [applySnapshot, load, loadBackups, services, t],
+  );
+
+  const handleInstallDeps = useCallback(
+    async (id: string) => {
+      setBusyId(id);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await installKernelPluginDeps(id);
+        if (!res.ok) throw new Error(res.error ?? t('kplug.depsInstallFail'));
+        if (res.plugins) applySnapshot(res.plugins, res.services ?? services);
+        else await load();
+        void kernelClientPluginLoader.sync();
+        setNotice(t('kplug.depsInstalled', { id }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.depsInstallFail'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [applySnapshot, load, services, t],
   );
 
   const handleUninstall = useCallback(
@@ -698,6 +721,19 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                     </div>
                   ) : (
                     <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 flex-wrap">
+                      {plugin.hasPackageJson && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleInstallDeps(plugin.id)}
+                          data-kernel-plugin-install-deps={plugin.id}
+                          className="mr-auto inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                          title={plugin.hasNodeModules ? t('kplug.depsReady') : t('kplug.depsMissing')}
+                        >
+                          <Package className="w-3 h-3" />
+                          <span>{busy ? t('kplug.installingDeps') : t('kplug.installDeps')}</span>
+                        </button>
+                      )}
                       {(backupsById[plugin.id]?.length ?? 0) > 0 && (
                         <button
                           type="button"
@@ -751,32 +787,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         })}
       </div>
 
-      {/* Collapsible Active Kernel Services Drawer */}
-      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <button
-          type="button"
-          onClick={() => setServicesOpen((prev) => !prev)}
-          className="w-full flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-        >
-          {servicesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          <span>{t('kplug.servicesTitle', { count: services.length })}</span>
-        </button>
-        {servicesOpen && (
-          <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
-            {services.map((svc) => (
-              <span
-                key={svc.name}
-                className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] font-mono text-[10.5px] text-[var(--text-secondary)]"
-              >
-                {svc.name}{' '}
-                <span className="text-[var(--text-muted)]">
-                  ({svc.providerPluginId === 'core' ? t('kplug.core') : svc.providerPluginId})
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      <KernelServicesDrawer services={services} />
     </section>
   );
 };

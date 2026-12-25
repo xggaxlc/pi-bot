@@ -21,6 +21,31 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 const { ChatHeaderBar } = await importWeb<typeof import('../web/src/features/chat/area/ChatHeaderBar.js')>(
   'features/chat/area/ChatHeaderBar',
 );
+const { panelRegistry } = await importWeb<typeof import('../web/src/plugins/workbenchRegistry.js')>(
+  'plugins/workbenchRegistry',
+);
+
+const MockMonitorIcon = ({ className }: { className?: string }) => h('svg', { className });
+
+test.beforeEach(() => {
+  panelRegistry.clear();
+  panelRegistry.register(
+    {
+      id: 'desktop',
+      title: '电脑桌面',
+      openLabel: '打开电脑桌面',
+      closeLabel: '收起电脑桌面',
+      icon: MockMonitorIcon,
+      component: () => null,
+      order: 10,
+    },
+    'desktop',
+  );
+});
+
+test.afterEach(() => {
+  panelRegistry.clear();
+});
 
 /** 出现次数（`String.match` 带 g 时空匹配返回 null，这里统一成 0）。 */
 function countOf(haystack: string, needle: string): number {
@@ -50,7 +75,6 @@ const FULL = {
   enabledBotSchedulesCount: 1,
   runningBotSchedulesCount: 1,
   stoppableCount: 1,
-  desktopOpen: false,
   rightPanelOpen: true,
   hasRunningTasks: true,
   onOpenMobileMenu: () => {},
@@ -58,7 +82,6 @@ const FULL = {
   onOpenSchedulesInspector: () => {},
   onOpenStopAll: () => {},
   onOpenConfirmReset: () => {},
-  onToggleDesktop: () => {},
   onToggleRightPanel: () => {},
 };
 
@@ -230,7 +253,7 @@ test('交互接线：点外部 / Esc / Tab 出去收起，动作先收起再执�
   // Tab 走出整块（focusout 的 relatedTarget 在外）就收起
   assert.match(source, /rootRef\.current\?\.contains\(next\)/);
   // 每个动作都走 runAndClose：先 setOpen(false) 再执行，浮层不会压在刚弹出的对话框上
-  for (const action of ['onOpenSchedulesInspector', 'onOpenStopAll', 'onToggleDesktop', 'onToggleRightPanel']) {
+  for (const action of ['onOpenSchedulesInspector', 'onOpenStopAll', '() => pluginPanels.toggle(panel.key)', 'onToggleRightPanel']) {
     assert.ok(source.includes(`runAndClose(${action})`), `${action} 必须经过 runAndClose`);
   }
   assert.match(source, /const runAndClose = \(action\?: \(\) => void\) => \(\) => \{/);

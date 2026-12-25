@@ -32,6 +32,13 @@ const rollbackSchema = obj(
   { open: false },
 );
 
+const installDepsSchema = obj(
+  {
+    allowScripts: opt(bool()),
+  },
+  { open: false },
+);
+
 const creatorSaveSchema = obj(
   {
     id: str(),
@@ -203,6 +210,40 @@ export function registerKernelPlugins(
       const message = error instanceof Error ? error.message : String(error);
       const isBuiltin = /built-in/i.test(message) || Boolean(kernel.getPluginLocation(id)?.builtin);
       return c.json({ ok: false, error: message, code: isBuiltin ? 'builtin_protected' : 'rollback_failed' }, 400);
+    }
+  });
+
+  app.post('/api/kernel-plugins/:id/install-deps', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const id = c.req.param('id');
+    if (!EXTENSION_ID_RE.test(id)) {
+      return c.json({ error: `非法插件 ID: ${id}`, code: 'invalid_id' }, 400);
+    }
+    const body = await parseJsonBody(c, installDepsSchema, { fallback: {} });
+    try {
+      const result = await svc.installDeps(id, { allowScripts: body.allowScripts });
+      if (!result.ok) {
+        const isNotFound = /not installed|not found/i.test(result.error ?? '');
+        return c.json(
+          {
+            ...result,
+            error: result.error ?? '依赖安装失败',
+            code: isNotFound ? 'not_found' : 'install_deps_failed',
+            services: kernel.listServices(),
+            plugins: kernel.listPlugins(),
+          },
+          isNotFound ? 404 : 400,
+        );
+      }
+      return c.json({ ...result, services: kernel.listServices(), plugins: kernel.listPlugins() });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const isBuiltin = /built-in/i.test(message) || Boolean(kernel.getPluginLocation(id)?.builtin);
+      return c.json(
+        { ok: false, id, error: message, code: isBuiltin ? 'builtin_protected' : 'install_deps_failed' },
+        400,
+      );
     }
   });
 

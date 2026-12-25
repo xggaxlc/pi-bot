@@ -159,6 +159,20 @@ export function createGuardedPluginContext(options: {
             return wrapDisposer(target.mountWebhook(targetPluginId, subApp), trackDisposer);
           };
         }
+        if (prop === 'mountWs') {
+          return (targetPluginId: string, handler: Parameters<KernelHttpService['mountWs']>[1], opts?: Parameters<KernelHttpService['mountWs']>[2]) => {
+            if (!isActive()) {
+              onBlocked('http.mountWs');
+              return noop;
+            }
+            if (targetPluginId !== pluginId) {
+              throw new Error(
+                `Kernel plugin '${pluginId}' cannot call http.mountWs for another plugin id ('${String(targetPluginId)}')`,
+              );
+            }
+            return wrapDisposer(target.mountWs(targetPluginId, handler, opts), trackDisposer);
+          };
+        }
         return bindFallbackProperty(target, prop);
       },
     });

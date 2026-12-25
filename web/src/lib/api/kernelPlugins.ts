@@ -132,3 +132,21 @@ export function uninstallKernelPlugin(
     method: 'DELETE',
   });
 }
+
+export function installKernelPluginDeps(
+  id: string,
+  options?: { allowScripts?: boolean },
+): Promise<{
+  ok: boolean;
+  id: string;
+  output?: string;
+  plugin?: KernelPluginView;
+  plugins?: KernelPluginView[];
+  services?: KernelServiceSummary[];
+  error?: string;
+}> {
+  return api(`/api/kernel-plugins/${encodeURIComponent(id)}/install-deps`, {
+    method: 'POST',
+    body: options?.allowScripts ? { allowScripts: true } : {},
+  });
+}

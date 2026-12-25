@@ -5,8 +5,8 @@
  * 修法只有一条：调用 `spawn` / `spawnSync` / `execFile` / `execFileSync` 时传 `windowsHide: true`。这个测试钉住
  * 每个会跑起来的调用点，防止以后新增子进程调用时漏掉（Linux / macOS 上该选项无副作用，所以不需要按平台分支）。
  *
- * 不在清单里的调用点都是平台专属、Windows 上不会执行的：`src/cli/desktop.ts` 的 `sh`、
- * `src/runtime/desktop/**` 的 `sudo` / `ps` / Xvnc、`src/cli/update-runner.ts` 的 `systemd-run` 探测。
+ * 不在清单里的调用点都是平台专属、Windows 上不会执行的：`kernel-plugins/desktop/server/**` 的 `sh` / `sudo` / `ps` / Xvnc、
+ * `src/cli/update-runner.ts` 的 `systemd-run` 探测。
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

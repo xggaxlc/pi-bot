@@ -1,14 +1,14 @@
 import type {
   DesktopQualityMode,
+  DesktopQualitySetting,
   DesktopSetupProgress,
   DesktopStartResult,
   DesktopStatus,
-} from '../../types';
-import { t as translate } from '../../lib/i18n';
+} from '../shared/types.js';
+import { getDesktopCopy } from './i18n';
 
 export const DEFAULT_DESKTOP_WIDTH = 640;
 export const MIN_DESKTOP_WIDTH = 420;
-export const DESKTOP_WIDTH_STORAGE_KEY = 'pi-desktop-panel-width';
 export const MAX_PENDING_WEBP_FRAMES = 4;
 
 export type WsConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'error';
@@ -63,9 +63,6 @@ export interface DesktopShortcutPreset {
   keys: number[];
 }
 
-/**
- * 常用远程桌面组合键（X11 KeySym 列表），解决浏览器直接拦截 Ctrl+C / Alt+Tab / Super 的问题。
- */
 export const DESKTOP_SHORTCUTS: readonly DesktopShortcutPreset[] = [
   { id: 'esc', label: 'Esc', keys: [0xff1b] },
   { id: 'ctrl-c', label: 'Ctrl+C', keys: [0xffe3, 0x0063] },
@@ -74,9 +71,6 @@ export const DESKTOP_SHORTCUTS: readonly DesktopShortcutPreset[] = [
   { id: 'super', label: 'Super', keys: [0xffeb] },
 ] as const;
 
-/**
- * 把每秒字节数格式化为可读带宽速率（`'0 B/s'` / `'12.4 KB/s'` / `'1.2 MB/s'`）。
- */
 export function formatBandwidth(bytesPerSec: number): string {
   if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
     return '0 B/s';
@@ -90,12 +84,13 @@ export function formatBandwidth(bytesPerSec: number): string {
   return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 
-/**
- * 根据浏览器的 Network Information API 决定初始画质：开启省流模式或蜂窝 / 弱网时默认 `'saver'`，否则 `'hd'`。
- */
 export function resolveInitialDesktopQuality(
   conn?: NetworkConnectionLike | null,
+  defaultQuality?: DesktopQualitySetting,
 ): DesktopQualityMode {
+  if (defaultQuality === 'hd' || defaultQuality === 'saver') {
+    return defaultQuality;
+  }
   const info =
     conn !== undefined
       ? conn
@@ -115,9 +110,6 @@ export function resolveInitialDesktopQuality(
   return 'hd';
 }
 
-/**
- * 限制分屏桌面面板的桌面端宽度：`[420, max(480, floor(viewportWidth * 0.72))]`。
- */
 export function clampDesktopWidth(width: number, viewportWidth?: number): number {
   const vp =
     viewportWidth !== undefined && Number.isFinite(viewportWidth) && viewportWidth > 0
@@ -128,24 +120,14 @@ export function clampDesktopWidth(width: number, viewportWidth?: number): number
   return Math.min(maxWidth, Math.max(MIN_DESKTOP_WIDTH, Math.round(width)));
 }
 
-/**
- * 构造桌面画面流 WebSocket 地址。
- */
 export function buildDesktopWsUrl(
   locationLike: { protocol: string; host: string },
   quality: DesktopQualityMode,
 ): string {
   const scheme = locationLike.protocol.startsWith('https') ? 'wss' : 'ws';
-  return `${scheme}://${locationLike.host}/api/desktop/ws?quality=${encodeURIComponent(quality)}`;
+  return `${scheme}://${locationLike.host}/api/p/desktop/ws?quality=${encodeURIComponent(quality)}`;
 }
 
-/**
- * 解析服务端推送的 10 字节头脏矩形二进制帧：
- * - `[0]`: `0x01` 魔数
- * - `[1]`: `1` (`'webp'`) 或 `2` (`'rgba'`)
- * - `[2..9]`: `x`, `y`, `width`, `height`（UInt16BE）
- * - `[10..]`: 图像负载
- */
 export function parseDirtyRectFrame(buffer: ArrayBuffer): DirtyRectFrame | null {
   if (buffer.byteLength < 10) return null;
   const view = new DataView(buffer);
@@ -159,16 +141,12 @@ export function parseDirtyRectFrame(buffer: ArrayBuffer): DirtyRectFrame | null 
   } else {
     return null;
   }
-  const x = view.getUint16(2, false);
-  const y = view.getUint16(4, false);
-  const width = view.getUint16(6, false);
-  const height = view.getUint16(8, false);
   return {
     format,
-    x,
-    y,
-    width,
-    height,
+    x: view.getUint16(2, false),
+    y: view.getUint16(4, false),
+    width: view.getUint16(6, false),
+    height: view.getUint16(8, false),
     payload: new Uint8Array(buffer, 10),
   };
 }
@@ -208,9 +186,6 @@ const SPECIAL_KEYSYMS: Record<string, number> = {
   F12: 0xffc9,
 };
 
-/**
- * 将浏览器 `KeyboardEvent.key`（及可选 `code`）转换为 X11 KeySym，无法映射的键返回 `null`。
- */
 export function domKeyToKeysym(key: string, code?: string): number | null {
   if (!key) return null;
 
@@ -224,7 +199,6 @@ export function domKeyToKeysym(key: string, code?: string): number | null {
   const special = SPECIAL_KEYSYMS[key];
   if (special !== undefined) return special;
 
-  // 单字符（含 ASCII 可打印字符、Latin-1 与 Unicode / CJK 字符）
   const chars = Array.from(key);
   if (chars.length === 1) {
     const cp = chars[0].codePointAt(0);
@@ -240,10 +214,6 @@ export function domKeyToKeysym(key: string, code?: string): number | null {
   return null;
 }
 
-/**
- * 将 DOM `MouseEvent.buttons` 位掩码转换为 RFB PointerEvent 的按钮掩码。
- * DOM: bit0(1)=左, bit1(2)=右, bit2(4)=中；RFB: bit0(1)=左, bit1(2)=中, bit2(4)=右。
- */
 export function domButtonsToRfbMask(buttons: number): number {
   let mask = 0;
   if (buttons & 1) mask |= 1;
@@ -252,7 +222,6 @@ export function domButtonsToRfbMask(buttons: number): number {
   return mask;
 }
 
-/** 解析 `'1280x800'` 分辨率字符串，不合法时回退到 `1280x800`。 */
 export function parseResolution(resolution?: string): DesktopSize {
   if (!resolution) return { width: 1280, height: 800 };
   const match = /^(\d{2,5})x(\d{2,5})$/i.exec(resolution.trim());
@@ -265,21 +234,6 @@ export function parseResolution(resolution?: string): DesktopSize {
   return { width, height };
 }
 
-/** 读取本地存储的桌面面板宽度并按当前视口钳位。 */
-export function readStoredDesktopWidth(): number {
-  if (typeof window === 'undefined') return DEFAULT_DESKTOP_WIDTH;
-  try {
-    const raw = window.localStorage.getItem(DESKTOP_WIDTH_STORAGE_KEY);
-    if (!raw) return clampDesktopWidth(DEFAULT_DESKTOP_WIDTH, window.innerWidth);
-    const parsed = Number(raw);
-    if (!Number.isFinite(parsed)) return clampDesktopWidth(DEFAULT_DESKTOP_WIDTH, window.innerWidth);
-    return clampDesktopWidth(parsed, window.innerWidth);
-  } catch {
-    return DEFAULT_DESKTOP_WIDTH;
-  }
-}
-
-/** 将浏览器指针坐标映射为远程画布上的整数像素坐标。 */
 export function mapCanvasPointerCoords(
   canvas: {
     getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
@@ -302,79 +256,80 @@ export function mapCanvasPointerCoords(
   return { x, y };
 }
 
-/** 计算桌面顶部状态徽章文案与样式。 */
 export function resolveDesktopStatusBadge(params: {
   paused: boolean;
   wsState: WsConnectionState;
   statusLoading: boolean;
   status: DesktopStatus | null;
   manuallyStopped: boolean;
+  locale?: string;
 }): DesktopStatusBadge {
-  const { paused, wsState, statusLoading, status, manuallyStopped } = params;
+  const { paused, wsState, statusLoading, status, manuallyStopped, locale } = params;
+  const copy = getDesktopCopy(locale);
+
   if (paused) {
     return {
-      label: translate('ws.desktop.badge.paused'),
-      pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
-      dot: 'bg-amber-500 dark:bg-amber-400',
+      label: copy.badgePaused,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--amber',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--amber',
     };
   }
   if (wsState === 'connected') {
     return {
-      label: translate('ws.desktop.badge.connected'),
-      pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
-      dot: 'bg-emerald-500 dark:bg-emerald-400',
+      label: copy.badgeConnected,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--emerald',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--emerald',
     };
   }
   if (wsState === 'connecting') {
     return {
-      label: translate('ws.desktop.badge.connecting'),
-      pill: 'text-sky-700 bg-sky-500/10 border-sky-500/20 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-400/25',
-      dot: 'bg-sky-500 dark:bg-sky-400 animate-pulse',
+      label: copy.badgeConnecting,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--sky',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--sky pibot-desktop-dot--pulse',
     };
   }
   if (wsState === 'error') {
     return {
-      label: translate('ws.desktop.badge.error'),
-      pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
-      dot: 'bg-rose-500 dark:bg-rose-400',
+      label: copy.badgeError,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--rose',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--rose',
     };
   }
   if (statusLoading && !status) {
     return {
-      label: translate('ws.desktop.badge.checking'),
-      pill: 'text-[var(--text-secondary)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
-      dot: 'bg-[var(--text-muted)] animate-pulse',
+      label: copy.badgeChecking,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--neutral',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--pulse',
     };
   }
   if (status && !status.supported) {
     return {
-      label: translate('ws.desktop.badge.unsupported'),
-      pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
-      dot: 'bg-rose-500 dark:bg-rose-400',
+      label: copy.badgeUnsupported,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--rose',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--rose',
     };
   }
   if (status && !status.installed) {
     return {
-      label: translate('ws.desktop.badge.notInstalled'),
-      pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
-      dot: 'bg-amber-500 dark:bg-amber-400',
+      label: copy.badgeNotInstalled,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--amber',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--amber',
     };
   }
   if (status && status.running && !manuallyStopped) {
     return {
-      label: translate('ws.desktop.badge.running'),
-      pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
-      dot: 'bg-emerald-500 dark:bg-emerald-400',
+      label: copy.badgeRunning,
+      pill: 'pibot-desktop-badge pibot-desktop-badge--emerald',
+      dot: 'pibot-desktop-dot pibot-desktop-dot--emerald',
     };
   }
   return {
-    label: translate('ws.desktop.badge.stopped'),
-    pill: 'text-[var(--text-muted)] bg-[var(--bg-surface-2)] border-[var(--border-subtle)]',
-    dot: 'bg-[var(--text-muted)]',
+    label: copy.badgeStopped,
+    pill: 'pibot-desktop-badge pibot-desktop-badge--muted',
+    dot: 'pibot-desktop-dot',
   };
 }
 
-/** 判定 `/api/desktop/start` 或 `/api/desktop/restart` 响应是否允许重连 WS。 */
 export function resolveDesktopLifecycleAction(
   res: DesktopStartResult,
   fallbackError: string,
@@ -395,7 +350,6 @@ export function resolveDesktopLifecycleAction(
   };
 }
 
-/** 判定是否需要轮询桌面状态以及轮询间隔（安装中 1.5s，未安装 2.5s）。 */
 export function shouldPollDesktopStatus(
   installed: boolean | undefined,
   setupState: DesktopSetupProgress['state'] | undefined,
@@ -407,10 +361,6 @@ export function shouldPollDesktopStatus(
   };
 }
 
-/**
- * 创建有界画布渲染队列：当积压的可丢弃帧（脏矩形 WebP）超过阈值时丢弃最旧的中间帧，
- * 但绝不丢弃 `resize` / `copyrect` 等不可丢弃任务。
- */
 export function createBoundedRenderQueue(
   maxPendingDroppable = MAX_PENDING_WEBP_FRAMES,
 ): BoundedRenderQueue {
@@ -441,7 +391,7 @@ export function createBoundedRenderQueue(
         await task();
       })
       .catch(() => {
-        // 忽略单帧渲染错误，避免中断后续帧队列
+        // Ignore single-frame render errors so subsequent frames keep flowing.
       })
       .finally(() => {
         pendingCount = Math.max(0, pendingCount - 1);
