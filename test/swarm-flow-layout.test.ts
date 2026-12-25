@@ -613,3 +613,31 @@ test('issue #1050: deriveSwarmHeadline and SwarmProgressTab surface openDecision
   assert.match(openHtml, /2 张决定卡待回答/);
 });
 
+test('issue #1052: cross-role parent-child relationships are not marked as orphanParent', async () => {
+  const { buildMemberTree } = await importWeb<typeof import('../web/src/features/swarm/swarmDisplay.js')>(
+    'features/swarm/swarmDisplay',
+  );
+  const crossMembers = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier', parentName: 'dev', depth: 2 }),
+    makeMember('helper', { role: 'worker', parentName: 'qa', depth: 3 }),
+    makeMember('orphan', { role: 'worker', parentName: 'gone-parent', depth: 2 }),
+  ];
+  const crossModel = layout.buildSwarmFlowModel(makeSwarm({ members: crossMembers }) as any, []);
+  const qaItem = crossModel.verifiers.find((item) => item.member.name === 'qa');
+  const helperItem = crossModel.workers.find((item) => item.member.name === 'helper');
+  const orphanItem = crossModel.workers.find((item) => item.member.name === 'orphan');
+  assert.equal(qaItem?.indentDepth, 0);
+  assert.equal(qaItem?.orphanParent, undefined, 'worker -> verifier must not be orphan');
+  assert.equal(helperItem?.indentDepth, 0);
+  assert.equal(helperItem?.orphanParent, undefined, 'verifier -> worker must not be orphan');
+  assert.equal(orphanItem?.orphanParent, 'gone-parent', 'missing parent must remain orphan');
+
+  // Full member tree behavior remains unchanged (qa nests under dev, helper nests under qa).
+  const fullTree = buildMemberTree(crossMembers as any, 'active');
+  const devNode = fullTree.find((n) => n.member.name === 'dev');
+  assert.equal(devNode?.children[0]?.member.name, 'qa');
+  assert.equal(devNode?.children[0]?.children[0]?.member.name, 'helper');
+  assert.equal(fullTree.find((n) => n.member.name === 'orphan')?.orphanParent, 'gone-parent');
+});
+

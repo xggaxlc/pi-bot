@@ -271,8 +271,15 @@ export function buildSwarmFlowModel(
   const workerMembers = swarm.members.filter((m) => m.role !== 'verifier');
   const verifierMembers = swarm.members.filter((m) => m.role === 'verifier');
 
-  const workers = flattenRoleTree(buildMemberTree(workerMembers, swarm.status), verdictCountByVerifier);
-  const verifiers = flattenRoleTree(buildMemberTree(verifierMembers, swarm.status), verdictCountByVerifier);
+  const allMemberNames = new Set(swarm.members.map((m) => m.name.trim().toLowerCase()));
+  const workers = flattenRoleTree(
+    buildMemberTree(workerMembers, swarm.status, { knownParentNames: allMemberNames }),
+    verdictCountByVerifier,
+  );
+  const verifiers = flattenRoleTree(
+    buildMemberTree(verifierMembers, swarm.status, { knownParentNames: allMemberNames }),
+    verdictCountByVerifier,
+  );
   const hasVerifiers = verifiers.length > 0;
   const rootWorkerCount = workers.filter((x) => x.indentDepth === 0).length;
   const edges: FlowEdge[] = [];

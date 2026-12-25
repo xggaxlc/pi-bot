@@ -470,6 +470,7 @@ export function ancestorMemberNames(
 export function buildMemberTree(
   members: readonly SwarmMemberView[],
   swarmStatus: SwarmStatus,
+  options?: { knownParentNames?: ReadonlySet<string> },
 ): MemberTreeNode[] {
   const order = isSwarmTerminal(swarmStatus) ? TERMINAL_MEMBER_GROUP_ORDER : ACTIVE_MEMBER_GROUP_ORDER;
   const rank = (m: SwarmMemberView): number => order.indexOf(resolveMemberDisplayGroup(m, swarmStatus));
@@ -485,8 +486,16 @@ export function buildMemberTree(
       roots.push({ member: m });
       continue;
     }
-    if (parentKey === m.name.trim().toLowerCase() || !byName.has(parentKey)) {
+    if (parentKey === m.name.trim().toLowerCase()) {
       roots.push({ member: m, orphanParent: m.parentName?.trim() || parentKey });
+      continue;
+    }
+    if (!byName.has(parentKey)) {
+      if (options?.knownParentNames?.has(parentKey)) {
+        roots.push({ member: m });
+      } else {
+        roots.push({ member: m, orphanParent: m.parentName?.trim() || parentKey });
+      }
       continue;
     }
     const list = childrenMap.get(parentKey);
