@@ -38,6 +38,7 @@ import {
   unreadOfBot,
 } from './sidebarHelpers';
 import { useI18n } from '../../lib/i18n';
+import { ListSlot } from '../../plugins';
 import { computeOverlayTop } from './sidebarDragOverlay';
 import { useSidebarDialogs } from './useSidebarDialogs';
 import { useSidebarDrag } from './useSidebarDrag';
@@ -420,6 +421,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             onGroupPointerDown={onReorderGroups ? drag.startGroupDrag : undefined}
             onGroupKeyDown={onReorderGroups ? drag.handleGroupKeyDown : undefined}
           />
+        )}
+
+        {!desktopCollapsed && (
+          <ListSlot name="sidebar.section" slotProps={{ activeBot: activeBot ?? null, bots }} />
         )}
 
         <SidebarFooter
