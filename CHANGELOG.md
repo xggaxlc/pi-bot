@@ -1,5 +1,35 @@
 
 
+## v0.42.0 — 2026-12-25
+
+### 更新内容
+
+- 新增：内核插件系统（#1025、#1029）。插件可以增加工具、接口、定时任务和界面，Bot 也能自己写插件；标准安全档下发布需要批准，开放档直接放行。
+- 新增：插件加载或卸载超时会跳过，不再拖住平台启动；手动放进目录的新插件默认停用（#1034）。
+- 注意（不兼容变更）：旧的 v1 功能扩展体系已移除（#1036）。`~/.pi-bot/extensions/` 下的旧扩展不再加载，扩展文件和 `extensions.db` 原样保留；Git 导入、zip 导入导出和聊天交互卡片随之移除。
+- 注意（不兼容变更）：性能指标的设置会自动迁移；旧的逐条消息性能记录不迁移，新消息照常记录。
+- 注意（不兼容变更）：插件与平台在同一进程里运行，拥有平台的全部权限，请只安装信任的插件；平台因插件起不来时，用 `PI_BOT_SAFE_MODE=1` 启动。
+- 修复：ACP 恢复会话超时放宽到 180 秒，空闲 60 分钟才关闭，最多保留 12 个热会话，恢复慢时有提示（#1033）。
+- 修复：Bot 详情加载失败时保存不再清空人设（#1023 / #1028）。
+- 修复：外部 MCP 恢复提示正确保存和匹配（#1022 / #1027）。
+- 修复：飞书绑定时并发 @ 不丢消息，主动发送超长内容会明确报错（#1020、#1021 / #1031）。
+- 修复：浏览器扩展上传文件相关修复，扩展版本 0.3.2，需要另行更新扩展（#1024、#1026、#1030）。
+- 修复：升级前备份和每日备份纳入插件设置库与消息性能库（#1036）。
+- 文档：补充后台审批建议说明（#1035）。
+
+- fix(browser-ext): hint when failing extension call is outdated (#1024)
+- fix(browser-ext): cleared upload inputs, captured transient file pickers, honest drop results (ext 0.3.1) (#1026)
+- feat(kernel): Cordis-powered composable plugin microkernel (#1025)
+- fix(web): avoid wiping soul when bot detail load fails (#1023) (#1028)
+- fix(acp): persist external MCP recovery note and match latest notice across kinds (#1027)
+- fix(feishu): recover concurrent owner @ on bind and reject overlong proactive sends (#1020, #1021) (#1031)
+- feat(kernel): migrate perf-metrics to built-in kernel plugin and rewrite plugin-author skill (#1029)
+- fix(browser-ext): address PR #1026 upload review findings (ext 0.3.2) (#1030)
+- fix(acp): separate 180s session/load timeout, enlarge warm pool, and add slow-load hint (#1033)
+- fix(kernel): bound plugin lifecycle timeouts, fence late effects, and default new plugins disabled (#1034)
+- docs: clarify background approval advice, link READMEs to trust model (#1032) (#1035)
+- refactor: remove legacy v1 extensions and isolate entry telemetry DB (#1036)
+
 ## v0.41.0 — 2026-12-25
 
 ### 更新内容
