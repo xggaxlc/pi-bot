@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { AlertCircle } from 'lucide-react';
 import type { BotConfig, BotTemplateSummary } from '../../../types';
 import { useI18n } from '../../../lib/i18n';
+import { KeyedSlot } from '../../../plugins';
 import { TabSkeleton } from './TabSkeleton';
 import { GeneralTab } from './GeneralTab';
 import { ContextTab } from './ContextTab';
@@ -27,6 +28,7 @@ const TransferTab = lazy(() => import('../../transfer/TransferTab').then((m) => 
 interface SettingsTabContentProps {
   form: ReturnType<typeof useSettingsForm>;
   activeBot?: BotConfig | null;
+  activePluginTabId?: string | null;
   templates: BotTemplateSummary[];
   onTemplatesChanged?: () => void | Promise<void>;
   onProvidersChanged?: () => void | Promise<void>;
@@ -36,6 +38,7 @@ interface SettingsTabContentProps {
 export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
   form,
   activeBot,
+  activePluginTabId = null,
   templates,
   onTemplatesChanged,
   onProvidersChanged,
@@ -43,6 +46,16 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
 }) => {
   const { t } = useI18n();
   const { tab } = form;
+
+  if (activePluginTabId) {
+    return (
+      <KeyedSlot
+        name="app.settings.tab"
+        slotKey={activePluginTabId}
+        slotProps={{ activeBot: activeBot ?? null, bots: form.bots }}
+      />
+    );
+  }
 
   if (tab === 'providers') {
     return (

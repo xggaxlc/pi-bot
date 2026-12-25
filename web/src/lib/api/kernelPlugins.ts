@@ -4,10 +4,15 @@ import type {
   KernelPluginView,
   KernelServiceSummary,
 } from '../../types';
+import type { KernelPluginClientsResponse } from '../../plugins/types';
 import { api } from './client';
 
 export function fetchKernelPlugins(): Promise<KernelPluginsListResponse> {
   return api<KernelPluginsListResponse>('/api/kernel-plugins', { cache: 'no-store' });
+}
+
+export function fetchKernelPluginClients(): Promise<KernelPluginClientsResponse> {
+  return api<KernelPluginClientsResponse>('/api/kernel-plugins/clients', { cache: 'no-store' });
 }
 
 export function reloadKernelPlugins(): Promise<{ ok: boolean } & KernelPluginsListResponse> {

@@ -1,6 +1,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { useKeyedSlotEntries } from '../../plugins';
 import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
 import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
@@ -49,8 +50,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const { present, visible } = usePresence(open, 150);
   const form = useSettingsForm({ open, initialTab, activeBot, allBots, onTabChange });
   const { tab, setTab } = form;
+  const pluginTabs = useKeyedSlotEntries('app.settings.tab');
+  const [activePluginTabId, setActivePluginTabId] = React.useState<string | null>(null);
+  const activePluginTab = activePluginTabId
+    ? pluginTabs.find((item) => item.key === activePluginTabId) ?? null
+    : null;
+  React.useEffect(() => {
+    if (!open) setActivePluginTabId(null);
+  }, [open]);
+  const selectBuiltinTab = (nextTab: TabId) => {
+    setActivePluginTabId(null);
+    setTab(nextTab);
+  };
   const activeTabMeta = TABS.find((t) => t.id === tab);
-  const activeTabLabel = activeTabMeta ? t(activeTabMeta.labelKey) : t('settings.title');
+  const activeTabLabel = activePluginTab
+    ? activePluginTab.meta?.label || activePluginTab.key || t('settings.title')
+    : activeTabMeta
+      ? t(activeTabMeta.labelKey)
+      : t('settings.title');
   const tabById = new Map(TABS.map((item) => [item.id, item]));
   const activeGroup =
     TAB_GROUPS.find((group) => group.tabIds.includes(tab)) ?? TAB_GROUPS[0];
@@ -129,9 +146,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         aria-current={current ? 'true' : undefined}
                         onClick={() => {
-                          if (group.tabIds.includes(tab)) return;
+                          if (!activePluginTab && group.tabIds.includes(tab)) return;
                           const first = group.tabIds[0];
-                          if (first) setTab(first);
+                          if (first) selectBuiltinTab(first);
                         }}
                         className={`relative min-h-8 px-2.5 text-[11.5px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] ${
                           current
@@ -169,7 +186,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     const item = tabById.get(id);
                     if (!item) return null;
                     const Icon = item.icon;
-                    const active = tab === item.id;
+                    const active = !activePluginTab && tab === item.id;
                     const tabDirty = form.dirtyTabs.has(item.id);
                     return (
                       <button
@@ -177,7 +194,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         ref={active ? activeChipBtnRef : undefined}
                         type="button"
                         aria-current={active ? 'page' : undefined}
-                        onClick={() => setTab(item.id)}
+                        onClick={() => selectBuiltinTab(item.id)}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] ${
                           active
                             ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
@@ -192,6 +209,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             aria-hidden="true"
                           />
                         )}
+                      </button>
+                    );
+                  })}
+                  {pluginTabs.map((item) => {
+                    const tabId = item.key ?? item.meta?.id ?? item.id;
+                    const label = item.meta?.label || tabId;
+                    const active = activePluginTab?.key === tabId;
+                    return (
+                      <button
+                        key={`plugin-${tabId}`}
+                        type="button"
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => setActivePluginTabId(tabId)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)] ${
+                          active
+                            ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] shadow-[var(--shadow-xs)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span>{label}</span>
                       </button>
                     );
                   })}
@@ -221,13 +258,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     const item = tabById.get(id);
                     if (!item) return null;
                     const Icon = item.icon;
-                    const active = tab === item.id;
+                    const active = !activePluginTab && tab === item.id;
                     const tabDirty = form.dirtyTabs.has(item.id);
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => setTab(item.id)}
+                        onClick={() => selectBuiltinTab(item.id)}
                         className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] text-[12px] font-medium text-left transition-colors cursor-pointer ${
                           active
                             ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]'
@@ -251,6 +288,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   })}
                 </div>
               ))}
+              {pluginTabs.length > 0 && (
+                <div className="space-y-1">
+                  <div className="px-2.5 pb-0.5 text-[11px] font-medium text-[var(--text-muted)]">
+                    {t('settings.tab.extensions')}
+                  </div>
+                  {pluginTabs.map((item) => {
+                    const tabId = item.key ?? item.meta?.id ?? item.id;
+                    const label = item.meta?.label || tabId;
+                    const active = activePluginTab?.key === tabId;
+                    return (
+                      <button
+                        key={`plugin-${tabId}`}
+                        type="button"
+                        onClick={() => setActivePluginTabId(tabId)}
+                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[var(--radius-md)] text-[12px] font-medium text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-xs)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="truncate flex-1">{label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </nav>
           </div>
 
@@ -278,11 +341,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }`}
             >
               <div className="max-w-3xl mx-auto">
-                <ErrorBoundary key={tab} title={t('settings.tabErrorTitle', { tab: activeTabLabel })}>
-                  <div key={tab} className="animate-in fade-in">
+                <ErrorBoundary key={activePluginTab ? `plugin:${activePluginTab.key}` : tab} title={t('settings.tabErrorTitle', { tab: activeTabLabel })}>
+                  <div key={activePluginTab ? `plugin:${activePluginTab.key}` : tab} className="animate-in fade-in">
                     <SettingsTabContent
                       form={form}
                       activeBot={activeBot}
+                      activePluginTabId={activePluginTab?.key ?? null}
                       templates={templates}
                       onTemplatesChanged={onTemplatesChanged}
                       onProvidersChanged={onProvidersChanged}

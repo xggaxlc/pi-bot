@@ -45,6 +45,7 @@ import { useBotActions } from './useBotActions';
 import { useScheduleActions } from './useScheduleActions';
 import { BootstrapErrorScreen, BootstrapLoadingScreen } from './AppScreens';
 import { useAppChromeSlices, useAppSessionSlices } from './useAppSlices';
+import { ListSlot, useKernelPluginClients } from '../plugins';
 
 /*
  * 拆包：重的弹窗按需加载（W-b，07-web-perf F3）。
@@ -114,6 +115,7 @@ export default function App() {
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   const auth = useAuthState();
+  useKernelPluginClients({ enabled: !auth.required });
 
   const { loadConversation, handleRetryTranscript, sseLiveRef, transcriptSeqRef } = useConversationLoader({
     activeBotId,
@@ -563,6 +565,7 @@ export default function App() {
         ) : null}
         <McpElicitationModal />
         <SwarmOverlay conversationId={conversationId} availableModels={availableModels} />
+        <ListSlot name="chat.overlay" slotProps={{ activeBot, conversationId }} />
       </div>
     </TooltipProvider>
   );
