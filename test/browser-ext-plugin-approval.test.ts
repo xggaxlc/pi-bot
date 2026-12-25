@@ -956,3 +956,94 @@ test('plugin r19: browser_act 逐步回执、失败定位与 stopOnError:false',
   assert.equal(tooMany.isError, true);
   assert.match(textOf(tooMany), /最多 20 步/);
 });
+
+test('plugin: 失败回执在扩展版本 outdated 时实时追加更新提示，成功/最新/未知/无 assetId 不追加', async () => {
+  const prevExtDir = process.env.PI_BOT_BROWSER_EXTENSION_DIR;
+  const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ext-builtin-'));
+  fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ version: '0.3.0', key: 'fake-key' }));
+  process.env.PI_BOT_BROWSER_EXTENSION_DIR = extDir;
+  try {
+    let liveVersion: string | undefined = '0.2.0';
+    let versionLookups = 0;
+    let shouldFail = true;
+    let includeAssetId = true;
+    const services = {
+      browserExtCall: async () =>
+        shouldFail
+          ? {
+              ok: false as const,
+              ...(includeAssetId ? { assetId: 'asset_old' } : {}),
+              code: 'missing_uid',
+              message: 'uid 必填：先取快照拿到元素 uid 再操作。',
+            }
+          : {
+              ok: true as const,
+              assetId: 'asset_old',
+              label: '测试资产',
+              result: { url: 'https://example.test', title: 'OK', currentTabId: 1, elements: [] },
+            },
+      browserExtAssetVersion: (assetId: string) => {
+        versionLookups += 1;
+        return assetId === 'asset_old' ? liveVersion : undefined;
+      },
+    };
+    const plugin = createBrowserExtPlugin(services as never);
+    const click = plugin.tools!.find((t) => t.name === 'browser_click')!;
+    const snapshot = plugin.tools!.find((t) => t.name === 'browser_snapshot')!;
+    const api = { conversationId: 'dm:hint-test' } as never;
+
+    // 旧扩展收到坐标点击报 missing_uid：保留 code=missing_uid 并追加更新提示。
+    const outdatedRes = await click.execute({ x: 10, y: 20 }, api, {} as never);
+    assert.equal(outdatedRes.isError, true);
+    assert.equal(
+      textOf(outdatedRes),
+      'uid 必填：先取快照拿到元素 uid 再操作。（code=missing_uid）\n' +
+        '（提示：当前浏览器扩展 v0.2.0 旧于平台内置 v0.3.0，部分新功能不可用；请让用户在 设置 → 浏览器 更新扩展。）',
+    );
+    assert.equal(versionLookups, 1);
+
+    // 同一个 plugin 实例下成功回执不刷屏提示（即使版本仍旧）。
+    shouldFail = false;
+    const okRes = await snapshot.execute({}, api, {} as never);
+    assert.notEqual(okRes.isError, true);
+    assert.doesNotMatch(textOf(okRes), /旧于平台内置/);
+    assert.equal(versionLookups, 1);
+
+    // 实时读版本：依次切到 0.3.0 / 0.4.0 / undefined，提示立即消失。
+    shouldFail = true;
+    for (const next of ['0.3.0', '0.4.0', undefined]) {
+      liveVersion = next;
+      const res = await click.execute({ x: 10, y: 20 }, api, {} as never);
+      assert.equal(res.isError, true);
+      assert.equal(textOf(res), 'uid 必填：先取快照拿到元素 uid 再操作。（code=missing_uid）');
+    }
+    assert.equal(versionLookups, 4);
+
+    // 缺 assetId（如 multiple_assets / not_connected）不查版本也不提示。
+    liveVersion = '0.2.0';
+    includeAssetId = false;
+    const noAssetRes = await click.execute({ x: 10, y: 20 }, api, {} as never);
+    assert.equal(noAssetRes.isError, true);
+    assert.doesNotMatch(textOf(noAssetRes), /旧于平台内置/);
+    assert.equal(versionLookups, 4);
+
+    // 内置 manifest 读不到时不提示、不报错。
+    includeAssetId = true;
+    process.env.PI_BOT_BROWSER_EXTENSION_DIR = path.join(extDir, 'missing');
+    const missingManifestRes = await click.execute({ x: 10, y: 20 }, api, {} as never);
+    assert.equal(missingManifestRes.isError, true);
+    assert.doesNotMatch(textOf(missingManifestRes), /旧于平台内置/);
+
+    // 未提供 browserExtAssetVersion 的旧 mock 照常工作且不提示。
+    process.env.PI_BOT_BROWSER_EXTENSION_DIR = extDir;
+    const legacyPlugin = createBrowserExtPlugin({ browserExtCall: services.browserExtCall } as never);
+    const legacyClick = legacyPlugin.tools!.find((t) => t.name === 'browser_click')!;
+    const legacyRes = await legacyClick.execute({ x: 10, y: 20 }, api, {} as never);
+    assert.equal(legacyRes.isError, true);
+    assert.doesNotMatch(textOf(legacyRes), /旧于平台内置/);
+  } finally {
+    if (prevExtDir === undefined) delete process.env.PI_BOT_BROWSER_EXTENSION_DIR;
+    else process.env.PI_BOT_BROWSER_EXTENSION_DIR = prevExtDir;
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});

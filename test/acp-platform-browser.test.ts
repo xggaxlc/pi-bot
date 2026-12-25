@@ -52,6 +52,7 @@ const { extractToolUpdateOutput } = await import('../src/runtime/acp/protocol-op
 const { extractTrustedPlatformToolName, mapAcpToolKindToRegisteredName } = await import(
   '../src/runtime/acp/tool-mapping.js'
 );
+const { browserExtBuiltinVersion } = await import('../src/runtime/browser-ext-package.js');
 const { BROWSER_EXT_WS_PATH } = await import('../src/runtime/browser-ext-relay.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
@@ -1329,5 +1330,108 @@ test('12. P2-4 路径边界：../secrets、软链指向 secrets、scratch 软链
   } finally {
     saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
     await bridge.dispose();
+  }
+});
+
+test('13. ACP 桥路径：旧扩展失败回执追加更新提示，升级 hello 后实时消失且成功回执不刷屏', async () => {
+  const builtin = browserExtBuiltinVersion();
+  assert.ok(builtin, 'builtin extension version must be readable');
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const bot = await createBot('浏览器-版本提示');
+  const dm = await platform.ensureDmThread(bot.id);
+  const cid = String(dm.id);
+  const label = 'Legacy · Chrome';
+  const issued = platform.browserExt.issueBrowserLoginToken('inst-legacy-hint', label, label);
+  const ws = new WebSocket(wsBaseUrl, [`pibot.token.${issued.token}`]);
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve());
+    ws.once('error', reject);
+  });
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(String(raw)) as { kind?: string; id?: string; tool?: string };
+    if (msg.kind !== 'command' || !msg.id || !msg.tool) return;
+    if (msg.tool === 'snapshot') {
+      ws.send(
+        JSON.stringify({
+          kind: 'result',
+          id: msg.id,
+          ok: true,
+          result: {
+            tabId: 1,
+            url: 'https://example.test',
+            title: 'Legacy Page',
+            currentTabId: 1,
+            tabs: [],
+            elements: [],
+            totalElements: 0,
+            revision: 'legacy-1',
+            truncated: false,
+          },
+        }),
+      );
+      return;
+    }
+    ws.send(
+      JSON.stringify({
+        kind: 'result',
+        id: msg.id,
+        ok: false,
+        error: { code: 'missing_uid', message: 'uid 必填：先取快照拿到元素 uid 再操作。' },
+      }),
+    );
+  });
+
+  const bridge = new AcpPlatformBridge(() => (platform as any).services, { approvalWaitMs: 5000 });
+  try {
+    const servers = await bridge.getOrCreateSessionServers({
+      botId: bot.id,
+      conversationId: cid,
+      sessionKind: 'dm',
+      agentId: 'mock-acp',
+    });
+
+    // 先上报旧版本 0.2.0，再用一次成功 snapshot 保证服务端已按序处理 hello（并验证成功不刷屏）。
+    ws.send(JSON.stringify({ kind: 'hello', version: '0.2.0' }));
+    const okSnap = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_snapshot',
+      arguments: { assetId: label },
+    });
+    assert.equal(okSnap.result.isError, false);
+    assert.doesNotMatch(okSnap.result.content[0].text, /旧于平台内置/);
+
+    // 坐标点击被旧扩展以 missing_uid 拒绝：ACP 桥回执保留 code 并追加更新提示。
+    const oldFail = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_click',
+      arguments: { x: 10, y: 20, assetId: label },
+    });
+    assert.equal(oldFail.result.isError, true);
+    assert.equal(
+      oldFail.result.content[0].text,
+      'uid 必填：先取快照拿到元素 uid 再操作。（code=missing_uid）\n' +
+        `（提示：当前浏览器扩展 v0.2.0 旧于平台内置 v${builtin}，部分新功能不可用；请让用户在 设置 → 浏览器 更新扩展。）`,
+    );
+
+    // 同连接上报内置版本：立即停止追加提示（无缓存）。
+    ws.send(JSON.stringify({ kind: 'hello', version: builtin }));
+    await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_snapshot',
+      arguments: { assetId: label },
+    });
+    const updatedFail = await mcpRequest(servers.http, 'tools/call', {
+      name: 'browser_click',
+      arguments: { x: 10, y: 20, assetId: label },
+    });
+    assert.equal(updatedFail.result.isError, true);
+    assert.equal(updatedFail.result.content[0].text, 'uid 必填：先取快照拿到元素 uid 再操作。（code=missing_uid）');
+  } finally {
+    saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
+    await bridge.dispose();
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      await new Promise<void>((resolve) => {
+        ws.once('close', () => resolve());
+        ws.close();
+      });
+    }
+    platform.browserExt.revokeAsset(issued.assetId);
   }
 });
