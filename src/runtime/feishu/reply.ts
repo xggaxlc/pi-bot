@@ -20,7 +20,7 @@ export const FEISHU_WORDS: Record<Exclude<FeishuOutcome, 'answer'>, string> = {
   expired: '等待太久，没有执行，请重新发送。',
   bound: '已绑定这个群。之后在群里 @ 我就行。',
   empty: '我在。请在 @ 我的同一条消息里写上要做的事。',
-  unsupported: '暂时只能看文字，图片和文件还不支持。',
+  unsupported: '暂时只能看文字和图片，文件和音视频还不支持。',
 };
 
 export const FEISHU_QUEUED_NOTICE = '前面还有任务没结束（可能在等主人审批），这条在排队。';

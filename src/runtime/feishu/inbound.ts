@@ -75,7 +75,7 @@ export function intakeOf(msg: FeishuInboundMessage, binding: boolean): FeishuFir
   // The binding @ with words or images in it is simply the first message; a bare @ gets a confirmation.
   const preset: FeishuPreset | undefined =
     msg.text || images > 0 ? undefined : msg.unsupported || unread > 0 ? 'unsupported' : binding ? 'bound' : 'empty';
-  const note = unread > 0 ? `（另附图片或文件 ${unread} 个，暂时看不到）` : '';
+  const note = unread > 0 ? `（另附文件等 ${unread} 个，暂时看不到）` : '';
   return {
     messageId: msg.messageId,
     senderOpenId: msg.senderOpenId,

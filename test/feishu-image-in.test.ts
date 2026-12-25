@@ -99,8 +99,8 @@ test('what is stored of an event: images go to the bot, files and other types ar
   const text = intakeOf({ ...base, text: '看图', attachments: 2, imageKeys: ['a', 'b'] }, false);
   assert.deepEqual([text.preset, text.body], [undefined, '看图'], 'nothing is said about images that will be fetched');
   const mixed = intakeOf({ ...base, text: '看图', attachments: 3, imageKeys: ['a'] }, false);
-  assert.equal(mixed.body, '看图\n（另附图片或文件 2 个，暂时看不到）', 'only what is not an image is counted as unread');
-  assert.equal(intakeOf({ ...base, attachments: 2, imageKeys: ['a'] }, false).body, '（另附图片或文件 1 个，暂时看不到）');
+  assert.equal(mixed.body, '看图\n（另附文件等 2 个，暂时看不到）', 'only what is not an image is counted as unread');
+  assert.equal(intakeOf({ ...base, attachments: 2, imageKeys: ['a'] }, false).body, '（另附文件等 1 个，暂时看不到）');
 });
 
 test('the type is read from the content', () => {

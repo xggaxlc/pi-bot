@@ -84,8 +84,8 @@ for (const kind of kinds) {
     assert.equal(await send(h, b, 'p3', '', [], { attachments: 1 }), 'accepted');
     assert.equal(await send(h, b, 'p4', '', [], { unsupported: true }), 'accepted');
     await until(() => of('p3').length > 0 && of('p4').length > 0, 'presets');
-    told('p3', /^暂时只能看文字，图片和文件还不支持。$/);
-    told('p4', /^暂时只能看文字，图片和文件还不支持。$/);
+    told('p3', /^暂时只能看文字和图片，文件和音视频还不支持。$/);
+    told('p4', /^暂时只能看文字和图片，文件和音视频还不支持。$/);
     assert.deepEqual(await downloads(h), ['img_a', 'img_b', 'img_a'], 'nothing is fetched for a refused message');
     assert.equal(uploads(w, b).length, 3);
     await h.stop();

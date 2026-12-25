@@ -230,11 +230,11 @@ for (const kind of kinds) {
     await sleep(300);
     told('v0', /^已绑定这个群。之后在群里 @ 我就行。$/);
     told('v1', /^我在。请在 @ 我的同一条消息里写上要做的事。$/);
-    told('v2', /^暂时只能看文字，图片和文件还不支持。$/);
-    told('v3', /^暂时只能看文字，图片和文件还不支持。$/);
+    told('v2', /^暂时只能看文字和图片，文件和音视频还不支持。$/);
+    told('v3', /^暂时只能看文字和图片，文件和音视频还不支持。$/);
     answered('v4');
     const seen = kind === 'native' ? model.lastUserTexts.at(-1)! : of('v4')[0]!.markdown;
-    assert.match(seen, /看图 MSG-v4\n（另附图片或文件 2 个，暂时看不到）/);
+    assert.match(seen, /看图 MSG-v4\n（另附文件等 2 个，暂时看不到）/);
     if (kind === 'native') assert.deepEqual(model.calls, ['MSG-v4'], 'presets never reach the bot');
     await h.stop();
   });
