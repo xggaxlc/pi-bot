@@ -26,7 +26,7 @@ import {
   execGit,
   findRepoRoot,
   headCommit,
-  inspectUpdateRef,
+  inspectFetchedTarget,
   noUpdateNotice,
   packageVersion,
   readChangelogForRef,
@@ -407,7 +407,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     // 「当前版本」以 HEAD 的最近发版 tag 为准，工作树 package.json 只在没有 tag 时兜底：
     // 部署常带着改过版本号的定制提交，拿工作树版本当区间起点会把已经包含的版本段过滤掉。
     const currentVersion = currentReleaseTagVersion(targetDir) ?? packageVersion(targetDir);
-    const inspection = inspectUpdateRef(targetDir, mergeRef, label, currentVersion, git);
+    const inspection = inspectFetchedTarget(targetDir, { ref: mergeRef, label, remote: resolved.remote, branch: resolved.branch, fetchArgs: resolved.fetchArgs }, currentVersion, git);
     if ('error' in inspection) {
       return finish(false, `步骤 pull 拒绝升级：${inspection.error}`);
     }

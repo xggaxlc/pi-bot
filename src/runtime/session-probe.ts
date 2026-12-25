@@ -220,6 +220,24 @@ export async function sessionBusy(
 }
 
 /**
+ * 本轮最后一条助手消息的结构化分类。
+ *
+ * - `text`：最后一条助手消息含非空正文；
+ * - `empty`：既无非空正文也无工具调用（`thinkingOnly` 为真表示只有 thinking 块）；
+ * - `tool_only`：无非空正文但含工具调用（例如停在 toolUse）；
+ * - `aborted`：原生 `stopReason === 'aborted'` 或 ACP `stopReason === 'cancelled'`；
+ * - `error`：原生 `stopReason === 'error'` 或 ACP `data.error` 非空；
+ * - `none`：`after` 之后没有任何助手条目。
+ */
+export type SessionTailState =
+  | { kind: 'text'; text: string }
+  | { kind: 'empty'; thinkingOnly: boolean }
+  | { kind: 'tool_only' }
+  | { kind: 'aborted' }
+  | { kind: 'error'; error?: string }
+  | { kind: 'none' };
+
+/**
  * Read the last non-empty assistant text from a conversation by ID.
  *
  * `after` 是本轮的下界（见 {@link sessionAnswer} 与 {@link readSessionTailEntryId}）。
@@ -233,6 +251,40 @@ export async function readSessionAnswer(
   const conversation = await services.conversationById(conversationId);
   if (!conversation) return '';
   return sessionAnswer((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx), after);
+}
+
+/**
+ * 读取本轮最后一条助手消息的状态（见 {@link inspectSessionTail}）。
+ */
+export async function readSessionTailState(
+  services: Pick<PluginServices, 'conversationById'>,
+  conversationId: string,
+  ctx: Context,
+  after?: EntryId,
+): Promise<SessionTailState> {
+  const conversation = await services.conversationById(conversationId);
+  if (!conversation) return { kind: 'none' };
+  return inspectSessionTail((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx), after);
+}
+
+/**
+ * 读取本轮空收尾之前最近的进度文本（仅 `after` 之后、非 aborted/cancelled/error）。
+ * 读失败返回 `''`，绝不把空收尾判失败的流程炸掉。
+ */
+export async function readSessionProgressText(
+  services: Pick<PluginServices, 'conversationById'>,
+  conversationId: string,
+  ctx: Context,
+  after?: EntryId,
+): Promise<string> {
+  try {
+    const conversation = await services.conversationById(conversationId);
+    if (!conversation) return '';
+    return await sessionProgressText((query, cursor) => conversation.entries(query, ENTRY_PAGE, cursor, ctx), after);
+  } catch (error) {
+    log.warn(`reading the progress text of ${conversationId} failed`, error);
+    return '';
+  }
 }
 
 /**
@@ -283,10 +335,30 @@ export async function readSessionTailEntryId(
 }
 
 /**
+ * 检查本轮最后一条助手消息的状态，不向前越过空收尾 / thinking-only / tool-only 去翻旧进度文本。
+ * 遇到 `app.acp-reply` 无正文且带 `toolCallCount > 0` 的元数据尾条时继续回看同一轮已 flush 的段落。
+ */
+export async function inspectSessionTail(read: ReadEntries | undefined, after?: EntryId): Promise<SessionTailState> {
+  if (!read) return { kind: 'none' };
+  let cursor: Cursor | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const chunk = await read({ order: 'descending' }, cursor);
+    for (const record of chunk.items) {
+      if (after !== undefined && record.id <= after) return { kind: 'none' };
+      const state = classifyAssistantEntry(record);
+      if (state) return state;
+    }
+    cursor = chunk.next;
+    if (!cursor) break;
+  }
+  return { kind: 'none' };
+}
+
+/**
  * The last assistant text in a session.
  *
- * A work-order or subagent session contains only that item, so the last assistant text is the delivery — including
- * text written after a `message_task` steer. `read` is `undefined` when the session cannot be resolved.
+ * 先看本轮最后一条助手消息：若是 `aborted` / `cancelled` / `empty`（含 thinking-only）/ `tool_only`，立即返回 `''`，
+ * 不再向前翻找开场白或旧进度文本。`stopReason: 'error'` 保留向后找同轮半句文本的既有口径（#897）。
  */
 export async function sessionAnswer(read: ReadEntries | undefined, after?: EntryId): Promise<string> {
   if (!read) return '';
@@ -296,9 +368,31 @@ export async function sessionAnswer(read: ReadEntries | undefined, after?: Entry
     for (const record of chunk.items) {
       // 倒序：这条已经比本轮下界旧了，后面的只会更旧（与 sessionProviderError 同一边界口径）。
       if (after !== undefined && record.id <= after) return '';
+      const state = classifyAssistantEntry(record);
+      if (!state) continue;
+      if (state.kind === 'text') return state.text;
+      if (state.kind === 'error') continue;
+      return '';
+    }
+    cursor = chunk.next;
+    if (!cursor) break;
+  }
+  return '';
+}
+
+/**
+ * 在本轮（`id > after`）内查找最后一段非空助手进度文本，供空收尾失败时另附并标明「非最终结论」。
+ */
+export async function sessionProgressText(read: ReadEntries | undefined, after?: EntryId): Promise<string> {
+  if (!read) return '';
+  let cursor: Cursor | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const chunk = await read({ order: 'descending' }, cursor);
+    for (const record of chunk.items) {
+      if (after !== undefined && record.id <= after) return '';
       if (isAbortedOrCancelledEntry(record)) return '';
-      const text = entryAssistantText(record);
-      if (text.trim()) return text;
+      const state = classifyAssistantEntry(record);
+      if (state?.kind === 'text' && state.text.trim()) return state.text.trim();
     }
     cursor = chunk.next;
     if (!cursor) break;
@@ -455,6 +549,86 @@ export function entryAssistantText(record: EntryRecord): string {
   return lastAssistantText(record.model ?? []);
 }
 
+type AssistantMessageLike = {
+  role?: string;
+  content?: unknown;
+  stopReason?: unknown;
+  errorMessage?: unknown;
+};
+
+function assistantTextOf(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter(
+      (part): part is { type?: string; text: string } =>
+        typeof part === 'object' &&
+        part !== null &&
+        'text' in part &&
+        typeof (part as { text?: unknown }).text === 'string' &&
+        (!('type' in part) || (part as { type?: unknown }).type === 'text'),
+    )
+    .map((part) => part.text)
+    .join('');
+}
+
+function classifyAssistantMessage(message: AssistantMessageLike): SessionTailState {
+  if (message.stopReason === 'aborted') return { kind: 'aborted' };
+  if (message.stopReason === 'error') {
+    const error = typeof message.errorMessage === 'string' && message.errorMessage.trim() ? message.errorMessage.trim() : undefined;
+    return error ? { kind: 'error', error } : { kind: 'error' };
+  }
+  const text = assistantTextOf(message.content);
+  if (text.trim()) return { kind: 'text', text };
+  const parts = Array.isArray(message.content) ? message.content : [];
+  const hasToolCall = parts.some(
+    (part) => typeof part === 'object' && part !== null && (part as { type?: unknown }).type === 'toolCall',
+  );
+  if (hasToolCall) return { kind: 'tool_only' };
+  const hasThinking = parts.some(
+    (part) =>
+      typeof part === 'object' &&
+      part !== null &&
+      (part as { type?: unknown }).type === 'thinking' &&
+      typeof (part as { thinking?: unknown }).thinking === 'string' &&
+      (part as { thinking: string }).thinking.trim().length > 0,
+  );
+  return { kind: 'empty', thinkingOnly: hasThinking };
+}
+
+/** 对单条 entry 的最新助手结果分类；非助手条目（及带 `toolCallCount > 0` 的 ACP 空尾元数据条目）返回 `undefined`。 */
+function classifyAssistantEntry(record: EntryRecord): SessionTailState | undefined {
+  if (record.kind === 'app.acp-reply') {
+    const data = (record.data ?? {}) as {
+      text?: unknown;
+      thinking?: unknown;
+      error?: unknown;
+      stopReason?: unknown;
+      toolCallCount?: unknown;
+    };
+    if (data.stopReason === 'cancelled') return { kind: 'aborted' };
+    if (typeof data.error === 'string' && data.error.trim()) {
+      return { kind: 'error', error: data.error.trim() };
+    }
+    if (typeof data.text === 'string' && data.text.trim()) {
+      return { kind: 'text', text: data.text };
+    }
+    // `transcript.ts` 在多段交错工具调用后会落一条空正文 + toolCallCount>0 的元数据尾条，需继续回看同轮已 flush 段落。
+    if (typeof data.toolCallCount === 'number' && data.toolCallCount > 0) {
+      return undefined;
+    }
+    const thinkingOnly = typeof data.thinking === 'string' && data.thinking.trim().length > 0;
+    return { kind: 'empty', thinkingOnly };
+  }
+  const messages = (record.model ?? []) as readonly AssistantMessageLike[];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message.role !== 'assistant') continue;
+    return classifyAssistantMessage(message);
+  }
+  return undefined;
+}
+
 /** The last assistant text in a context, which is the worker's answer. */
 export function lastAssistantText(
   messages: readonly { role: string; content?: unknown; stopReason?: unknown }[],
@@ -463,15 +637,8 @@ export function lastAssistantText(
     const message = messages[i];
     if (message.role !== 'assistant') continue;
     if (message.stopReason === 'aborted') return '';
-    const content = message.content;
-    if (typeof content === 'string') return content;
-    if (Array.isArray(content)) {
-      const text = content
-        .filter((part): part is { type: string; text: string } => typeof part === 'object' && part !== null && 'text' in part)
-        .map((part) => part.text)
-        .join('');
-      if (text.trim()) return text;
-    }
+    const text = assistantTextOf(message.content);
+    return text.trim() ? text : '';
   }
   return '';
 }

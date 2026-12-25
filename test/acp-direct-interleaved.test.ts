@@ -997,3 +997,93 @@ test('P2-4: 正常成功路径下未发 completed 的在途工具不被误标为
   assert.equal(toolEntry.data.isError, undefined, '成功路径不得把未发 completed 的工具误标为 isError');
   runner.dispose();
 });
+
+test('最后一个工具失败且没有任何回复：记为 failed 而不是「已完成外部操作」', async () => {
+  const longOutput = `boom-${'x'.repeat(260)}`;
+  const { conversation, entries } = fakeConversation();
+  let calls = 0;
+  const runner = makeRunner(
+    async (options) => {
+      calls += 1;
+      options.onUpdate?.({ type: 'tool_call', callId: 'F', title: 'Run tests', name: 'bash', kind: 'execute', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'F', status: 'failed', output: longOutput });
+      return { text: '', sessionId: 's-failed-tool', stopReason: 'end_turn' };
+    },
+    { storedSessionId: 'stale-s' },
+  );
+  const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-last-tool-failed'));
+  assert.equal(outcome.status, 'failed');
+  assert.equal(calls, 1, 'failed outcome must not trigger an automatic rerun');
+  const expected = `智能体在「Run tests」失败后直接结束，没有给出结果：${longOutput.slice(0, 200)}`;
+  assert.equal(outcome.error, expected);
+  const last = entries[entries.length - 1];
+  assert.equal(last?.kind, 'app.acp-reply');
+  assert.equal(last?.data.error, expected);
+  assert.equal(String(last?.data.error).includes('x'.repeat(201)), false, 'output preview must stop at 200 chars');
+  runner.dispose();
+});
+
+test('最后工具失败但之后成功、有回复文字或 routine 摘要：仍算 completed', async () => {
+  // failed then a successful tool clears the failure
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'tool_call', callId: 'F', title: 'Fails', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'F', status: 'failed', output: 'nope' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'O', title: 'Works', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'O', status: 'completed', output: 'ok' });
+      return { text: '', sessionId: 's', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-failed-then-ok'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.text, '已完成外部操作。');
+    assert.equal(entries[entries.length - 1]?.data.error, undefined);
+    runner.dispose();
+  }
+
+  // failed final tool but the agent already wrote text
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'text', text: '已经说明情况' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'F', title: 'Fails', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'F', status: 'failed', output: 'nope' });
+      return { text: '已经说明情况', sessionId: 's', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-failed-with-text'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.text, '已经说明情况');
+    assert.equal(entries.some((e) => e.kind === 'app.acp-reply' && e.data.text === '已经说明情况'), true);
+    runner.dispose();
+  }
+
+  // failed final tool but result.text carries the explanation
+  {
+    const { conversation } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'tool_call', callId: 'F', title: 'Fails', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'F', status: 'failed', output: 'nope' });
+      return { text: '结果文字', sessionId: 's', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-failed-result-text'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.text, '结果文字');
+    runner.dispose();
+  }
+
+  // acp_plan failures are ignored for the final-tool judgement
+  {
+    const { conversation } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'tool_call', callId: 'O', title: 'Works', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'O', status: 'completed', output: 'ok' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'P', title: 'Update plan', name: 'update_plan', kind: 'think', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'P', status: 'failed', output: 'plan boom' });
+      return { text: '', sessionId: 's', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-plan-failed-ignored'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.text, '已完成外部操作。');
+    runner.dispose();
+  }
+});

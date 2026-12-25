@@ -5,6 +5,7 @@ import type {
 import type { AcpPermissionMode } from '../../contracts/acp.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
+import { resolveRemoteEnvironment } from '../../plugins/remote-tools.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 // secrets 硬规则统一走 ./tool-paths.js -> ../approval-helpers.js
 import type { PluginServices } from '../services.js';
@@ -63,6 +64,25 @@ function collectShellCommands(info: PermissionToolInfo): string[] {
     cmds.push(info.title);
   }
   return cmds;
+}
+
+/**
+ * A genuine, trusted `remote_bash` call runs its command on another machine, so the local secrets-directory
+ * shell rule must not inspect that command text. Only accept the well-formed platform shape (string `machine`
+ * and `command`, no unexpected shell fields) for a configured and enabled machine; everything else stays as-is.
+ */
+function trustedRemoteBashCommand(info: PermissionToolInfo): string | undefined {
+  if (info.trustedPlatformTool !== 'remote_bash' || info.unexpectedPlatformShell) return undefined;
+  const args = info.unwrappedMcp?.arguments ?? info.rawInput;
+  const machine = args?.machine;
+  const command = args?.command;
+  if (typeof machine !== 'string' || typeof command !== 'string') return undefined;
+  try {
+    resolveRemoteEnvironment(machine.trim());
+  } catch {
+    return undefined;
+  }
+  return command;
 }
 
 async function resolveSecretsCheckRoots(input: AcpPermissionGateInput): Promise<string[]> {
@@ -561,7 +581,14 @@ export function createAcpPermissionHandler(
       ...ownership.paths,
       ...collectSecretsCheckCandidates(params.toolCall?.rawInput, params.toolCall?.locations),
     ]);
-    const shellCommands = collectShellCommands(info);
+    const remoteCommand = trustedRemoteBashCommand(info);
+    const shellCommands = collectShellCommands(info).filter(
+      (cmd) => remoteCommand === undefined || cmd !== remoteCommand.trim(),
+    );
+    if (remoteCommand !== undefined) {
+      candidatePaths.delete(remoteCommand);
+      candidatePaths.delete(remoteCommand.trim());
+    }
     if (candidatePaths.size > 0 || shellCommands.length > 0) {
       const secretsRoots = await resolveSecretsCheckRoots(input);
       const secretsHit = findProtectedSecretsHit(secretsRoots, candidatePaths, shellCommands);

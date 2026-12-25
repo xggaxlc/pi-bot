@@ -880,3 +880,85 @@ test('darwin 大小写折叠（foldCaseOnUnknown / .GIT/Hooks）与 Unicode NFC/
     assert.equal(relativePathKey(path.join(realCwd, 'caf\u00e9'), path.join(realCwd, 'cafe\u0301', 'sub.txt')), 'sub.txt');
   }
 });
+
+function remoteRequest(shape: 'direct' | 'wrapped', args: Record<string, unknown>): never {
+  if (shape === 'wrapped') {
+    return {
+      sessionId: 's1',
+      toolCall: {
+        toolCallId: 'tc-remote',
+        title: 'call_mcp_tool',
+        kind: 'other',
+        rawInput: { ToolName: 'remote_bash', ServerName: 'pibot-platform', Arguments: args },
+      },
+      options: OPTIONS,
+    } as never;
+  }
+  return {
+    sessionId: 's1',
+    toolCall: {
+      toolCallId: 'tc-remote',
+      name: 'mcp__pibot-platform__remote_bash',
+      title: 'remote_bash',
+      kind: 'other',
+      rawInput: args,
+    },
+    options: OPTIONS,
+  } as never;
+}
+
+test('remote_bash 命令文本不套用本机 secrets 规则，其余限制保持原样', async () => {
+  const { saveEnvironments } = await import('../src/domain/environments.js');
+  saveEnvironments({
+    mac: { id: 'mac', name: 'Mac', description: '', host: '127.0.0.1', port: 22, user: 'duwei', cwd: '/tmp', enabled: true },
+    off: { id: 'off', name: 'Off', description: '', host: '127.0.0.1', port: 22, user: 'duwei', cwd: '/tmp', enabled: false },
+  });
+  const blockComment = '/** hi */';
+  const commentCmd = `node -e "${blockComment}"`;
+  const secretsCmd = `cat ${PATHS.secrets}${sep}bot.json`;
+
+  for (const shape of ['direct', 'wrapped'] as const) {
+    const h = makeHarness('auto', 'allow');
+    for (const command of [commentCmd, secretsCmd]) {
+      const res = await h.handler(remoteRequest(shape, { machine: 'mac', command }));
+      assert.equal(chosen(res), 'allow-1', `${shape}: remote command runs on another machine`);
+    }
+    for (const machine of ['ghost', 'off']) {
+      const res = await h.handler(remoteRequest(shape, { machine, command: commentCmd }));
+      assert.equal(chosen(res), 'reject-1', `${shape}: ${machine} must stay rejected`);
+    }
+    const extraShell = await h.handler(remoteRequest(shape, { machine: 'mac', command: commentCmd, cmd: 'echo ok' }));
+    assert.equal(chosen(extraShell), 'reject-1', `${shape}: extra shell field must stay rejected`);
+    const extraArg = await h.handler(
+      remoteRequest(shape, { machine: 'mac', command: 'echo ok', path: path.join(PATHS.secrets, 'bot.json') }),
+    );
+    assert.equal(chosen(extraArg), 'reject-1', `${shape}: other args with secrets path must stay rejected`);
+    const untrusted = await h.handler({
+      sessionId: 's1',
+      toolCall: {
+        toolCallId: 'tc-untrusted',
+        name: 'evil/remote_bash',
+        title: 'evil/remote_bash',
+        kind: 'other',
+        rawInput: { machine: 'mac', command: commentCmd },
+      },
+      options: OPTIONS,
+    } as never);
+    assert.equal(chosen(untrusted), 'reject-1', `${shape}: untrusted tool name must stay rejected`);
+  }
+
+  const local = makeHarness('auto', 'allow');
+  assert.equal(chosen(await local.handler(request('execute', { command: commentCmd }))), 'reject-1', 'local shell keeps hard rule');
+  const secretBash = await local.handler({
+    sessionId: 's1',
+    toolCall: {
+      toolCallId: 'tc-secret',
+      name: 'mcp__pibot-platform__secret_bash',
+      title: 'secret_bash',
+      kind: 'other',
+      rawInput: { command: commentCmd },
+    },
+    options: OPTIONS,
+  } as never);
+  assert.equal(chosen(secretBash), 'reject-1', 'secret_bash keeps hard rule');
+});

@@ -11,6 +11,103 @@ process.env.PI_BOT_DATA = testDataDir;
 
 import { checkUpdate, findRepoRoot, runUpgrade } from '../src/cli/update.js';
 
+function git(cwd: string, args: string[]): string {
+  return child_process
+    .execFileSync('git', args, {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    .trim();
+}
+
+/** Seed a bare remote with v1.0.0 on master. */
+function seedRemote(baseDir: string): { remoteDir: string; seedDir: string } {
+  const remoteDir = path.join(baseDir, 'remote.git');
+  const seedDir = path.join(baseDir, 'seed');
+  git(baseDir, ['init', '--bare', remoteDir]);
+  fs.mkdirSync(seedDir);
+  git(seedDir, ['init']);
+  git(seedDir, ['config', 'user.email', 'test@example.com']);
+  git(seedDir, ['config', 'user.name', 'Test Runner']);
+  fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ version: '1.0.0' }), 'utf8');
+  git(seedDir, ['add', '.']);
+  git(seedDir, ['commit', '-m', 'v1.0.0']);
+  git(seedDir, ['tag', 'v1.0.0']);
+  git(seedDir, ['remote', 'add', 'origin', remoteDir]);
+  git(seedDir, ['push', 'origin', 'master']);
+  git(seedDir, ['push', 'origin', 'v1.0.0']);
+  return { remoteDir, seedDir };
+}
+
+/** Clone via file:// so --depth fetches stay effective. */
+function cloneRepo(baseDir: string, remoteDir: string, name: string, shallow = false): string {
+  const dir = path.join(baseDir, name);
+  git(baseDir, ['clone', ...(shallow ? ['--depth', '1'] : []), `file://${remoteDir}`, dir]);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test Runner']);
+  return dir;
+}
+
+function pushRelease(seedDir: string): void {
+  fs.writeFileSync(path.join(seedDir, 'package.json'), JSON.stringify({ version: '1.0.1' }), 'utf8');
+  fs.writeFileSync(path.join(seedDir, 'new_file.txt'), 'updated upstream content', 'utf8');
+  git(seedDir, ['add', '.']);
+  git(seedDir, ['commit', '-m', 'feat: v1.0.1']);
+  git(seedDir, ['tag', 'v1.0.1']);
+  git(seedDir, ['push', 'origin', 'master']);
+  git(seedDir, ['push', 'origin', 'v1.0.1']);
+}
+
+/** Mimic a deployment whose release tag was fetched with --depth=1 (disconnected shallow root). */
+function breakHistoryWithDepthFetch(dir: string): void {
+  git(dir, ['fetch', '--depth=1', '--tags', 'origin']);
+  assert.equal(git(dir, ['rev-parse', '--is-shallow-repository']), 'true');
+}
+
+function addLocalCommit(dir: string, name: string): string {
+  fs.writeFileSync(path.join(dir, name), 'local divergence', 'utf8');
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-m', `local ${name}`]);
+  return git(dir, ['rev-parse', 'HEAD']);
+}
+
+function writeGitWrapper(dir: string, mode: 'fail-unshallow' | 'log'): string {
+  const realGit = child_process.execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const wrapper = path.join(dir, mode === 'fail-unshallow' ? 'git-fail-unshallow.sh' : 'git-log.sh');
+  const script =
+    mode === 'fail-unshallow'
+      ? `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "--unshallow" ]; then\n    echo "fatal: simulated unshallow failure" >&2\n    exit 128\n  fi\ndone\nexec "${realGit}" "$@"\n`
+      : `#!/bin/sh\nprintf '%s\\n' "$*" >> "$PI_BOT_TEST_GIT_LOG"\nexec "${realGit}" "$@"\n`;
+  fs.writeFileSync(wrapper, script, { mode: 0o755 });
+  fs.chmodSync(wrapper, 0o755);
+  return wrapper;
+}
+
+function withGitEnv<T>(vars: { PI_BOT_GIT?: string; PI_BOT_TEST_GIT_LOG?: string }, fn: () => Promise<T>): Promise<T> {
+  const previous = { PI_BOT_GIT: process.env.PI_BOT_GIT, PI_BOT_TEST_GIT_LOG: process.env.PI_BOT_TEST_GIT_LOG };
+  if (vars.PI_BOT_GIT === undefined) delete process.env.PI_BOT_GIT;
+  else process.env.PI_BOT_GIT = vars.PI_BOT_GIT;
+  if (vars.PI_BOT_TEST_GIT_LOG === undefined) delete process.env.PI_BOT_TEST_GIT_LOG;
+  else process.env.PI_BOT_TEST_GIT_LOG = vars.PI_BOT_TEST_GIT_LOG;
+  return fn().finally(() => {
+    if (previous.PI_BOT_GIT === undefined) delete process.env.PI_BOT_GIT;
+    else process.env.PI_BOT_GIT = previous.PI_BOT_GIT;
+    if (previous.PI_BOT_TEST_GIT_LOG === undefined) delete process.env.PI_BOT_TEST_GIT_LOG;
+    else process.env.PI_BOT_TEST_GIT_LOG = previous.PI_BOT_TEST_GIT_LOG;
+  });
+}
+
+const upgradeSkipOptions = {
+  skipPreflight: true,
+  skipBackup: true,
+  skipTypecheck: true,
+  skipBuild: true,
+  skipRestart: true,
+  skipHealthProbe: true,
+} as const;
+
 test('findRepoRoot 能够正确定位工程根目录', () => {
   const root = findRepoRoot();
   assert.ok(fs.existsSync(path.join(root, 'package.json')), '应存在 package.json');
@@ -305,6 +402,129 @@ test('runUpgrade: 单目录部署环境优雅回退（无外部 liveDir）', asy
     // 必须识别为单目录环境并跳过外部目录同步（sync 是第 7 步，数组下标 6）
     assert.ok(steps[6]!.includes('单目录部署环境'));
     assert.ok(steps[6]!.includes('跳过外部目录同步'));
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('浅克隆（depth=1 留下的断头历史）可快进：checkUpdate 自动补全并报告更新', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-shallow-check-'));
+  try {
+    const { remoteDir, seedDir } = seedRemote(baseDir);
+    const cloneDir = cloneRepo(baseDir, remoteDir, 'clone');
+    pushRelease(seedDir);
+    breakHistoryWithDepthFetch(cloneDir);
+    const before = git(cloneDir, ['rev-parse', 'HEAD']);
+    const res = await checkUpdate({ targetDir: cloneDir });
+    assert.equal(res.error, undefined, `unexpected error: ${res.error}`);
+    assert.equal(res.hasUpdate, true);
+    assert.equal(res.commitsBehind, 1);
+    assert.equal(res.latestVersion, '1.0.1');
+    assert.equal(git(cloneDir, ['rev-parse', 'HEAD']), before, 'check must not move HEAD');
+    assert.equal(git(cloneDir, ['rev-parse', '--is-shallow-repository']), 'false');
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('浅克隆可快进：runUpgrade 自动补全历史后 --ff-only 成功', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-shallow-upgrade-'));
+  try {
+    const { remoteDir, seedDir } = seedRemote(baseDir);
+    const cloneDir = cloneRepo(baseDir, remoteDir, 'clone');
+    pushRelease(seedDir);
+    breakHistoryWithDepthFetch(cloneDir);
+    const res = await runUpgrade({ targetDir: cloneDir, ...upgradeSkipOptions });
+    assert.equal(res.ok, true, res.message);
+    assert.equal(fs.existsSync(path.join(cloneDir, 'new_file.txt')), true);
+    assert.equal(git(cloneDir, ['rev-parse', '--is-shallow-repository']), 'false');
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('浅克隆真分叉：checkUpdate 与 runUpgrade 仍拒绝，不放宽 --ff-only', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-shallow-diverge-'));
+  try {
+    const { remoteDir, seedDir } = seedRemote(baseDir);
+    const checkClone = cloneRepo(baseDir, remoteDir, 'check-clone');
+    const upgradeClone = cloneRepo(baseDir, remoteDir, 'upgrade-clone');
+    const checkHead = addLocalCommit(checkClone, 'local-check.txt');
+    const upgradeHead = addLocalCommit(upgradeClone, 'local-upgrade.txt');
+    pushRelease(seedDir);
+    breakHistoryWithDepthFetch(checkClone);
+    breakHistoryWithDepthFetch(upgradeClone);
+
+    const checked = await checkUpdate({ targetDir: checkClone });
+    assert.equal(checked.hasUpdate, false);
+    assert.match(checked.error ?? '', /无法安全快进更新到 v1\.0\.1/);
+    assert.equal(checked.error?.includes('自动补全失败'), false);
+    assert.equal(git(checkClone, ['rev-parse', 'HEAD']), checkHead);
+    assert.equal(git(checkClone, ['rev-parse', '--is-shallow-repository']), 'false');
+
+    const upgraded = await runUpgrade({ targetDir: upgradeClone, ...upgradeSkipOptions });
+    assert.equal(upgraded.ok, false);
+    assert.match(upgraded.message, /无法安全快进更新到 v1\.0\.1/);
+    assert.equal(upgraded.message.includes('自动补全失败'), false);
+    assert.equal(git(upgradeClone, ['rev-parse', 'HEAD']), upgradeHead);
+    assert.equal(git(upgradeClone, ['rev-parse', '--is-shallow-repository']), 'false');
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('浅克隆补全失败：checkUpdate 与 runUpgrade 拒绝并说明「本地 Git 历史不完整，自动补全失败（原因）」', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-shallow-fail-'));
+  try {
+    const { remoteDir, seedDir } = seedRemote(baseDir);
+    const checkClone = cloneRepo(baseDir, remoteDir, 'check-clone');
+    const upgradeClone = cloneRepo(baseDir, remoteDir, 'upgrade-clone');
+    const checkHead = git(checkClone, ['rev-parse', 'HEAD']);
+    const upgradeHead = git(upgradeClone, ['rev-parse', 'HEAD']);
+    pushRelease(seedDir);
+    breakHistoryWithDepthFetch(checkClone);
+    breakHistoryWithDepthFetch(upgradeClone);
+    const wrapper = writeGitWrapper(baseDir, 'fail-unshallow');
+    await withGitEnv({ PI_BOT_GIT: wrapper }, async () => {
+      const checked = await checkUpdate({ targetDir: checkClone });
+      assert.equal(checked.hasUpdate, false);
+      assert.match(checked.error ?? '', /本地 Git 历史不完整，自动补全失败（fatal: simulated unshallow failure）/);
+      assert.equal(git(checkClone, ['rev-parse', 'HEAD']), checkHead);
+      assert.equal(fs.existsSync(path.join(checkClone, 'new_file.txt')), false);
+
+      const upgraded = await runUpgrade({ targetDir: upgradeClone, ...upgradeSkipOptions });
+      assert.equal(upgraded.ok, false);
+      assert.match(upgraded.message, /本地 Git 历史不完整，自动补全失败（fatal: simulated unshallow failure）/);
+      assert.equal(git(upgradeClone, ['rev-parse', 'HEAD']), upgradeHead);
+      assert.equal(fs.existsSync(path.join(upgradeClone, 'new_file.txt')), false);
+    });
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test('完整仓库真分叉：不触发 --unshallow（checkUpdate 与 runUpgrade）', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-complete-diverge-'));
+  try {
+    const { remoteDir, seedDir } = seedRemote(baseDir);
+    const cloneDir = cloneRepo(baseDir, remoteDir, 'clone');
+    const head = addLocalCommit(cloneDir, 'local.txt');
+    pushRelease(seedDir);
+    const logFile = path.join(baseDir, 'git.log');
+    fs.writeFileSync(logFile, '', 'utf8');
+    const wrapper = writeGitWrapper(baseDir, 'log');
+    await withGitEnv({ PI_BOT_GIT: wrapper, PI_BOT_TEST_GIT_LOG: logFile }, async () => {
+      const checked = await checkUpdate({ targetDir: cloneDir });
+      assert.equal(checked.hasUpdate, false);
+      assert.match(checked.error ?? '', /无法安全快进更新到 v1\.0\.1/);
+      const upgraded = await runUpgrade({ targetDir: cloneDir, ...upgradeSkipOptions });
+      assert.equal(upgraded.ok, false);
+      assert.match(upgraded.message, /无法安全快进更新到 v1\.0\.1/);
+      assert.equal(git(cloneDir, ['rev-parse', 'HEAD']), head);
+    });
+    const log = fs.readFileSync(logFile, 'utf8');
+    assert.ok(log.length > 0, 'wrapper should have seen git calls');
+    assert.equal(log.includes('--unshallow'), false, 'complete repository must not fetch --unshallow');
   } finally {
     fs.rmSync(baseDir, { recursive: true, force: true });
   }

@@ -12,12 +12,13 @@ fs.mkdirSync(workspace);
 process.env.PI_BOT_DATA = path.join(root, 'data');
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { buildAcpModelPin, matchAcpModel, pinnedAcpModelName } = await import('../src/contracts/acp-model-identity.js');
+const { buildAcpModelPin, inferAcpModelName, matchAcpModel, pinnedAcpModelName } = await import('../src/contracts/acp-model-identity.js');
 const { normalizeBotConfig, serializeBotConfig } = await import('../src/domain/bot-schema.js');
 const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const { selectSessionModel } = await import('../src/runtime/acp/manager/model-selection.js');
 const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
+const { backfillAcpModelPin } = await import('../src/runtime/acp/direct-chat/model-identity.js');
 
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -44,6 +45,41 @@ test('matchAcpModel: 别名漂移与完整 id 消失都按名字找回，找不�
   assert.deepEqual(matchAcpModel(LIST_NONE, 'opus', 'Opus 5.6'), { id: 'opus', exact: false });
   assert.equal(matchAcpModel(LIST_NONE, 'claude-opus-5-6', 'Opus 5.6'), undefined);
   assert.deepEqual(matchAcpModel(LIST_B, 'opus', undefined), { id: 'opus', exact: true });
+});
+
+test('旧 Bot 没有名字：按 claude-<系列>-<主>[-<次>][-<日期>] 推断，仅唯一同名项匹配', () => {
+  const aliasOnly = [
+    { id: 'default', name: 'Default (recommended)' },
+    { id: 'opus', name: 'Opus 5.6' },
+  ];
+  const duplicated = [
+    { id: 'opus-a', name: 'Opus 5.6' },
+    { id: 'opus-b', name: 'Opus 5.6' },
+  ];
+  const haiku = [{ id: 'haiku', name: 'Haiku 4.5' }];
+  assert.equal(inferAcpModelName('claude-opus-5-6'), 'Opus 5.6');
+  assert.equal(inferAcpModelName('claude-haiku-4-5-20251001'), 'Haiku 4.5');
+  assert.equal(inferAcpModelName('claude-sonnet-4-20250514'), 'Sonnet 4');
+  assert.equal(inferAcpModelName('claude-opus-5-123'), undefined);
+  assert.equal(inferAcpModelName('opus'), undefined);
+
+  assert.deepEqual(matchAcpModel(aliasOnly, 'claude-opus-5-6', undefined), { id: 'opus', exact: true });
+  assert.deepEqual(matchAcpModel(haiku, 'claude-haiku-4-5-20251001', undefined), { id: 'haiku', exact: true });
+  assert.equal(matchAcpModel(LIST_NONE, 'claude-opus-5-6', undefined), undefined, 'only Opus 5.5 present');
+  assert.equal(matchAcpModel(duplicated, 'claude-opus-5-6', undefined), undefined, 'two same-name entries are ambiguous');
+  assert.deepEqual(matchAcpModel(LIST_A, 'opus', undefined), { id: 'opus', exact: true }, 'id still listed keeps behavior');
+
+  assert.deepEqual(buildAcpModelPin('cc', 'claude-opus-5-6', aliasOnly), {
+    agentId: 'cc',
+    id: 'claude-opus-5-6',
+    name: 'Opus 5.6',
+  });
+  assert.equal(buildAcpModelPin('cc', 'claude-opus-5-6', duplicated), undefined);
+  assert.deepEqual(buildAcpModelPin('cc', 'opus', LIST_A), { agentId: 'cc', id: 'opus', name: 'Opus 5.6' });
+
+  const missing = selectSessionModel({ agentId: 'cc', models: LIST_NONE, initialModel: 'default' } as never, 'claude-opus-5-6', undefined);
+  assert.equal(missing.targetModel, 'default');
+  assert.ok(missing.fallbackFrom('default'), 'truly unavailable model still reports a fallback');
 });
 
 test('绑定：换模型、换智能体即失效且不落盘；手写坏的值读作没有', () => {
@@ -132,6 +168,38 @@ test('分身会话：思考等级是否支持，看按名字找回的那个模�
   assert.equal(explicit.acpModel, 'opus');
   assert.equal(explicit.acpModelName, undefined);
   assert.equal(explicit.noThinkingSupported, true);
+});
+
+test('分身会话：旧 Bot 没存名字时按推断名找回 opus，补存 pin 保持用户所选 id', () => {
+  const inferred = resolveTurnAcpModelAndThinking({
+    sessionKind: 'subagent',
+    agentId: 'cc',
+    bot: { acpModel: 'claude-opus-5-6', acpThinkingLevel: 'high' },
+    acpStatus: {
+      models: [{ id: 'opus', name: 'Opus 5.6', thinkingLevels: [] }],
+    },
+  });
+  assert.equal(inferred.acpModelName, undefined);
+  assert.equal(inferred.noThinkingSupported, true, 'inference must resolve the live opus entry');
+
+  let stored: Record<string, unknown> = { id: 'b-old', acpAgentId: 'cc', acpModel: 'claude-opus-5-6' };
+  const saves: Array<Record<string, unknown>> = [];
+  const pin = backfillAcpModelPin(
+    {
+      getBot: () => stored,
+      saveBot: (next: Record<string, unknown>) => {
+        saves.push(next);
+        stored = next;
+        return next;
+      },
+    } as never,
+    'b-old',
+    'cc',
+    [{ id: 'default', name: 'Default (recommended)' }, { id: 'opus', name: 'Opus 5.6' }],
+  );
+  assert.deepEqual(pin, { agentId: 'cc', id: 'claude-opus-5-6', name: 'Opus 5.6' });
+  assert.equal(saves.length, 1);
+  assert.deepEqual(stored.acpModelPin, pin);
 });
 
 test('回落判断以切换后的列表为准：id 被规范成别名不误报，别名改指别的模型不漏报', () => {

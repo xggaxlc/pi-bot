@@ -138,6 +138,13 @@ export function isManagedReceiptRequestId(requestId: string | undefined): boolea
 export const taskContinueRequestId = (taskId: string, round: number): string =>
   `${TASK_CONTINUE_PREFIX}${taskId}:${round}`;
 /**
+ * Prefix of the single automatic continuation sent when a task ends with neither text nor tool calls.
+ * Deliberately not under `assign:` so interrupts never replay it as a task hand-off.
+ */
+export const TASK_EMPTY_CONTINUE_PREFIX = 'task-empty-continue:';
+export const taskEmptyContinueRequestId = (taskId: string, round: number): string =>
+  `${TASK_EMPTY_CONTINUE_PREFIX}${taskId}:${round}`;
+/**
  * How many times one task may move its work into the background (D54). It is also the number of round spec ids that
  * can exist per (task, worker conversation), which is what makes an audit of a task's rounds bounded (D112).
  */
@@ -203,6 +210,13 @@ export const SUBAGENT_STEER_PREFIX = 'subagent-steer:';
 /** `subagent-steer:<runId>:<token>` — one interjection into a live subagent session. */
 export const subagentSteerRequestId = (runId: string, token: string): string =>
   `${SUBAGENT_STEER_PREFIX}${runId}:${token}`;
+/**
+ * Prefix of the single automatic continuation sent when a subagent ends with neither text nor tool calls.
+ * Deliberately not under `assign:` so interrupts never replay it as a task hand-off.
+ */
+export const SUBAGENT_EMPTY_CONTINUE_PREFIX = 'subagent-empty-continue:';
+export const subagentEmptyContinueRequestId = (runId: string): string =>
+  `${SUBAGENT_EMPTY_CONTINUE_PREFIX}${runId}`;
 
 /** `followup:<followUpId>` — deterministic wake input for a one-shot session follow-up timer. */
 export const FOLLOWUP_WAKE_PREFIX = 'followup:';

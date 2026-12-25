@@ -578,15 +578,33 @@ test('工单 drain：撞轮次上限但吐了半句 → failed + turn_limit，�
   assert.equal(checkpoint.error, failureCopy({ failureReason: 'turn_limit', turns: 3, maxTurns: 2 })?.error);
 });
 
-test('工单 drain：没有命名失败、也吐不出文本 → failed（error 用今天那句兜底）', async () => {
-  const h = harness({ busy: false, answer: '' });
+test('工单 drain：没有命名失败且无助手条目 → failed（兜底文案）；空收尾先自动续一次，续过仍空 → 模型没有给出最终答复', async () => {
+  const none = harness({ busy: false, entries: [] });
+  await none.runPhase('drain', drainCheckpoint());
+  const noneCp = none.commits[0].checkpoint as Record<string, unknown>;
+  assert.equal(noneCp.status, 'failed');
+  assert.equal(noneCp.error, '运行未产出结果');
+  assert.equal(noneCp.result, '');
 
-  await h.runPhase('drain', drainCheckpoint());
+  const first = harness({ busy: false, answer: '' });
+  await first.runPhase('drain', drainCheckpoint());
+  const firstCp = first.commits[0].checkpoint as Record<string, unknown>;
+  assert.equal(firstCp.phase, 'run');
+  assert.equal(firstCp.emptyAutoContinued, true);
+  assert.equal(firstCp.emptyContinueAfterEntryId, 1);
 
-  const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
-  assert.equal(checkpoint.status, 'failed');
-  assert.equal(checkpoint.error, '运行未产出结果');
-  assert.equal(checkpoint.result, '');
+  const second = harness({
+    busy: false,
+    entries: [{ id: 2, model: [{ role: 'assistant', content: '' }] }],
+  });
+  await second.runPhase(
+    'drain',
+    drainCheckpoint({ emptyAutoContinued: true, emptyContinueAfterEntryId: 1 }),
+  );
+  const secondCp = second.commits[0].checkpoint as Record<string, unknown>;
+  assert.equal(secondCp.status, 'failed');
+  assert.equal(secondCp.error, '模型没有给出最终答复');
+  assert.equal(secondCp.result, '');
 });
 
 test('工单 drain：过点就停会话、按 timeout 进 report（不再等会话闲）', async () => {
@@ -837,7 +855,7 @@ test('分身 open（续用轮）：reusedConversationId 存在 → 复用会话�
   assert.deepEqual(h.commits, [
     {
       status: 'running',
-      checkpoint: { phase: 'run', sessionConversationId: SUBAGENT_REUSED_CID, startedAt: T0 },
+      checkpoint: { phase: 'run', sessionConversationId: SUBAGENT_REUSED_CID, startedAt: T0, afterEntryId: 1 },
     },
   ]);
   assert.deepEqual(
@@ -924,15 +942,31 @@ test('分身 run：本轮被 interrupt 打断（unanswered/aborted 或 reset）�
   }
 });
 
-test('分身 drain：排空后只看文本（空 → failed），不给分身发明 failureReason', async () => {
-  const h = harness({ input: subagentInput(), busy: false, answer: '' });
+test('分身 drain：空收尾先自动续一次，续过仍空 → failed + 「模型没有给出最终答复」，不给分身发明 failureReason', async () => {
+  const first = harness({ input: subagentInput(), busy: false, answer: '' });
+  await first.runPhase('drain', { phase: 'drain', sessionConversationId: SUBAGENT_CID, startedAt: T0 });
+  const firstCp = first.commits[0].checkpoint as Record<string, unknown>;
+  assert.equal(firstCp.phase, 'run');
+  assert.equal(firstCp.emptyAutoContinued, true);
+  assert.equal(firstCp.emptyContinueAfterEntryId, 1);
 
-  await h.runPhase('drain', { phase: 'drain', sessionConversationId: SUBAGENT_CID, startedAt: T0 });
-
-  const checkpoint = h.commits[0].checkpoint as Record<string, unknown>;
+  const second = harness({
+    input: subagentInput(),
+    busy: false,
+    entries: [{ id: 2, model: [{ role: 'assistant', content: '' }] }],
+  });
+  await second.runPhase('drain', {
+    phase: 'drain',
+    sessionConversationId: SUBAGENT_CID,
+    startedAt: T0,
+    emptyAutoContinued: true,
+    emptyContinueAfterEntryId: 1,
+  });
+  const checkpoint = second.commits[0].checkpoint as Record<string, unknown>;
   assert.equal(checkpoint.phase, 'report');
   assert.equal(checkpoint.status, 'failed');
-  assert.equal(checkpoint.error, '分身没有产出文本');
+  assert.equal(checkpoint.result, '');
+  assert.equal(checkpoint.error, '模型没有给出最终答复');
   assert.equal('failureReason' in checkpoint, false, '分身没有命名失败这一说');
 
   const ok = harness({ input: subagentInput(), busy: true, answer: '有结论' });

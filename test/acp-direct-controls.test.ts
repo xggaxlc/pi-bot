@@ -673,3 +673,55 @@ test('AcpDirectControls: 按选中时的名字显示与勾选；所选模型不�
     restoreDom();
   }
 });
+
+test('AcpDirectControls: 没有 pin 时也按推断名匹配并选中，不再多一行原始 id', async () => {
+  const restoreDom = installMinimalDom();
+  const updates: any[] = [];
+  let tree: any;
+  try {
+    const agent = {
+      ...CODEX_AGENT,
+      models: [
+        { id: 'default', name: 'Default (recommended)' },
+        { id: 'opus', name: 'Opus 5.6' },
+      ],
+      thinkingLevels: [],
+    };
+    await renderer.act(async () => {
+      tree = renderer.create(
+        h(AcpDirectControls, {
+          activeBot: { id: 'bot-old', name: 'Old', acpAgentId: 'codex', acpModel: 'claude-opus-5-6' },
+          linkedAcpAgent: agent,
+          onUpdateBot: async (_id: string, patch: any) => {
+            updates.push(patch);
+          },
+        }),
+      );
+    });
+    const trigger = tree.root.findByProps({ 'aria-label': '选择 ACP 模型与思考深度' });
+    assert.equal(textOf(trigger).includes('Opus 5.6'), true, `trigger should show matched name: ${textOf(trigger)}`);
+    assert.equal(textOf(trigger).includes('claude-opus-5-6'), false);
+    await renderer.act(async () => {
+      trigger.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+    const panel = tree.root.findByProps({ 'data-dropdown-content': '1' });
+    const panelText = textOf(panel);
+    assert.equal(panelText.includes('Opus 5.6'), true);
+    assert.equal(panelText.includes('claude-opus-5-6'), false, 'no extra raw id row when inferred name matched');
+    const row = panel
+      .findAll((node: any) => typeof node.type === 'string' && node.props?.onClick && textOf(node).includes('Opus 5.6'))
+      .at(-1);
+    assert.ok(row);
+    await renderer.act(async () => {
+      row.props.onClick({ preventDefault() {}, stopPropagation() {} });
+    });
+    assert.deepEqual(updates, [], 'matched Opus 5.6 row is already selected');
+  } finally {
+    if (tree) {
+      await renderer.act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+  }
+});

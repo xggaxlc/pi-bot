@@ -1,5 +1,21 @@
 
 
+## v0.40.81 — 2026-12-25
+
+### 更新内容
+
+- 修复：Bot 编辑器首次读设置失败后只改名字保存，不会再清空已有的并发 / 思考 / 工具显示覆盖；读取失败时设置区有提示。
+- 修复：ACP 模型菜单「账号默认模型」行的思考档位按默认模型给，不再沿用当前显式模型的档位。
+- 修复：记忆撤销覆盖已有的空主题时，不再把主题文件和索引一起删掉。
+- 修复：ACP 用量上报蛇形 `input_tokens` / `output_tokens` 时正确入账（带缓存字段时不再只剩缓存数）。
+- 修复：模型偶发「空收尾」（只有思考、没有正文也没有工具调用）时，回执不再回翻旧进度文本当结果；分身 / 任务会先自动续一次（只续一次），仍空则标失败并另附过程进度；ACP 被取消记为已取消。
+
+- fix(web): Bot 编辑器设置读取失败后保存不再清空已有覆盖 (#1002) (#1006)
+- fix(web): ACP 账号默认模型行按默认模型展示思考档位 (#1005) (#1008)
+- fix(memory): keep an empty topic file when undoing an overwrite (#1003) (#1007)
+- fix(acp): count snake-case input_tokens/output_tokens in usage normalization (#1004) (#1009)
+- fix(work,session): handle empty final turns, round bounds, and auto-continue once (#1010)
+
 ## v0.40.80 — 2026-12-25
 
 ### 更新内容

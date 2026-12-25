@@ -411,6 +411,32 @@ export function inspectUpdateRef(
   };
 }
 
+export function inspectFetchedTarget(
+  dir: string,
+  target: { ref: string; label: string; remote: string; branch?: string; fetchArgs: readonly string[] },
+  currentVersion: string,
+  git: typeof execGit = execGit,
+): RefInspection | { error: string } {
+  const first = inspectUpdateRef(dir, target.ref, target.label, currentVersion, git);
+  if ('error' in first || first.headIsAncestor || first.refIsAncestor) return first;
+  const shallow = git(['rev-parse', '--is-shallow-repository'], { cwd: dir });
+  if (shallow.code !== 0 || shallow.stdout.trim() !== 'true') return first;
+  // A shallow clone can hide the common ancestor; complete history once before calling it diverged.
+  const unshallow = git(['fetch', '--unshallow', ...target.fetchArgs], { cwd: dir, timeout: 30000 });
+  if (unshallow.code !== 0) {
+    const detail = (unshallow.stderr || unshallow.stdout || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .find((line) => line && !line.startsWith('hint:'));
+    return {
+      error:
+        `无法安全快进更新到 ${target.label}：本地 Git 历史不完整，自动补全失败（${detail || '未知错误'}）。` +
+        '已保留当前代码，未执行合并或重启。',
+    };
+  }
+  return inspectUpdateRef(dir, target.ref, target.label, currentVersion, git);
+}
+
 export function readChangelogForRef(
   dir: string,
   ref: string,
@@ -635,7 +661,12 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
     const targetTag = selected.tag;
     const latestTag = selected.latestTag;
 
-    const inspection = inspectUpdateRef(targetDir, targetTag, targetTag, currentVersion);
+    const inspection = inspectFetchedTarget(
+      targetDir,
+      { ref: targetTag, label: targetTag, remote: resolved.remote, branch: resolved.branch, fetchArgs: resolved.fetchArgs },
+      currentVersion,
+      execGit,
+    );
     if ('error' in inspection) {
       return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
         channel: 'stable',
@@ -682,7 +713,12 @@ export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<Upd
 
   // Branch / master path: follow FETCH_HEAD (same as the historical lightweight fetch).
   const remoteTarget = 'FETCH_HEAD';
-  const inspection = inspectUpdateRef(targetDir, remoteTarget, resolved.label, currentVersion);
+  const inspection = inspectFetchedTarget(
+    targetDir,
+    { ref: remoteTarget, label: resolved.label, remote: resolved.remote, branch: resolved.branch, fetchArgs: resolved.fetchArgs },
+    currentVersion,
+    execGit,
+  );
   if ('error' in inspection) {
     return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
       channel: 'branch',

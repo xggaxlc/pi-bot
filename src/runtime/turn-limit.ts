@@ -40,6 +40,9 @@ export const FAILURE_TEXT_LIMIT = 300;
 /** 回执正文第一行：这一轮停在工具结果上，模型没有写成文本（规格 §2）。 */
 export const TURN_LIMIT_NO_TEXT = '（这一轮没有写成文本，停在工具结果上）';
 
+/** 空收尾自动续一次后仍无正文与工具调用时的失败文案。 */
+export const EMPTY_FINAL_ERROR = '模型没有给出最终答复';
+
 /** `settled.detail` → 轮数。`"1 turn"` → 1，`"3 turns"` → 3；解析不出来 → `undefined`。 */
 export function parseTurnLimitTurns(detail: string | undefined): number | undefined {
   const match = /^\s*(\d+)\s+turns?\s*$/i.exec(detail ?? '');

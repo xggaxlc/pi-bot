@@ -89,6 +89,8 @@ const TOKEN_FIELD_KEYS = [
   'prompt_tokens',
   'completion_tokens',
   'total_tokens',
+  'input_tokens',
+  'output_tokens',
   'inputTokens',
   'outputTokens',
   'cachedReadTokens',
@@ -373,9 +375,11 @@ export function normalizeAcpTokenUsage(
     ? missTokens !== undefined && missTokens + cachedReadTokens + cachedWriteTokens === promptTotal
       ? missTokens
       : Math.max(0, promptTotal - cachedReadTokens - cachedWriteTokens)
-    : nonNegInt(record.inputTokens);
+    // Anthropic 口径的 `input_tokens` 本来就是不含缓存的那一段，直接当 input 用；
+    // 与驼峰 `inputTokens` 同义，取先出现的那个，绝不相加（否则同一笔会被记两遍）。
+    : firstPositive(record.inputTokens, record.input_tokens);
 
-  const rawOutputTokens = firstPositive(record.completion_tokens, record.outputTokens);
+  const rawOutputTokens = firstPositive(record.completion_tokens, record.outputTokens, record.output_tokens);
   const thoughtTokens = firstPositive(
     record.completion_thinking_tokens,
     completionDetails?.reasoning_tokens,

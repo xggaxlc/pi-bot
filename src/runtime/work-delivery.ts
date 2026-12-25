@@ -24,6 +24,7 @@ import { renderPrompt } from '../prompts/render.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
 import {
+  EMPTY_FINAL_ERROR,
   PROVIDER_ERROR_EMPTY,
   PROVIDER_ERROR_PREFIX,
   PROVIDER_ERROR_REASON,
@@ -81,6 +82,16 @@ export interface ReceiptCopyInput {
   readonly maxTurns?: number;
   /** 执行会话里的实时失败原文（`liveFailure`）；`provider_error` 的 `errorText` 取它。 */
   readonly errorText?: string;
+  /** 空收尾失败时另附的本轮进度文本（非最终结论；`result` 保持空串）。 */
+  readonly progressText?: string;
+}
+
+function emptyFinalBodyOf(error: string, progressText?: string): string {
+  const progress = neutralizeIdentityPrefixes((progressText ?? '').trim());
+  return progress ? `${error}
+
+执行过程进度（非最终结论）：
+${progress}` : error;
 }
 
 function receiptFailureCopyOf(input: ReceiptCopyInput): ReturnType<typeof failureCopy> | undefined {
@@ -116,7 +127,11 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
           ? renderPrompt('events/subagent-header-timeout', vars)
           : renderPrompt('events/subagent-header-failed', vars);
     // D233：交付正文里伪造的来源标记降级。
-    const body = neutralizeIdentityPrefixes(input.result.trim()) || renderPrompt('events/subagent-empty');
+    const body =
+      neutralizeIdentityPrefixes(input.result.trim()) ||
+      (input.status === 'failed' && input.error === EMPTY_FINAL_ERROR
+        ? emptyFinalBodyOf(input.error, input.progressText)
+        : renderPrompt('events/subagent-empty'));
     return `${header}\n\n${body}`;
   }
   const failure = receiptFailureCopyOf(input);
@@ -136,7 +151,10 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
       : input.failureReason === TURN_LIMIT_REASON
         ? `${TURN_LIMIT_NO_TEXT}\n\n${failure.error}`
         : failure.error
-    : text || renderPrompt('events/task-empty');
+    : text ||
+      (input.status === 'failed' && input.error === EMPTY_FINAL_ERROR
+        ? emptyFinalBodyOf(input.error, input.progressText)
+        : renderPrompt('events/task-empty'));
   return `${header}\n\n${body}`;
 }
 
@@ -153,6 +171,7 @@ export function copyInputOf(delivery: WorkDelivery): ReceiptCopyInput {
     ...(delivery.turns === undefined ? {} : { turns: delivery.turns }),
     ...(delivery.maxTurns === undefined ? {} : { maxTurns: delivery.maxTurns }),
     ...(delivery.errorText === undefined ? {} : { errorText: delivery.errorText }),
+    ...(delivery.progressText ? { progressText: delivery.progressText } : {}),
   };
 }
 
@@ -196,6 +215,10 @@ export async function deliverTerminalSides(wiring: WorkDeliveryWiring, delivery:
 async function deliverCancel(wiring: WorkDeliveryWiring, delivery: WorkDelivery): Promise<void> {
   if (delivery.kind === 'routine_run') {
     await wiring.routine(delivery);
+    return;
+  }
+  if (delivery.kind === 'subagent') {
+    wiring.setProgress(delivery.workId, '已取消', Date.now());
     return;
   }
   if (delivery.kind !== 'assignment') return;

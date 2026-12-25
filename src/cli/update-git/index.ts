@@ -5,6 +5,7 @@ export {
   execGit,
   findRepoRoot,
   headCommit,
+  inspectFetchedTarget,
   inspectUpdateRef,
   latestRemoteStableReleaseTag,
   latestStableReleaseTag,
