@@ -227,9 +227,9 @@ function makeEdge(params: {
 export function buildSwarmFlowModel(
   swarm: Pick<SwarmDetailView, 'status' | 'members' | 'coordinatorStatus'>,
   messages: readonly SwarmMessageView[],
-  options: { hasOlder?: boolean } = {},
+  options: { hasOlder?: boolean; historyComplete?: boolean } = {},
 ): SwarmFlowModel {
-  const hasOlder = options.hasOlder === true;
+  const hasOlder = options.hasOlder === true || options.historyComplete === false;
   const terminal = isSwarmTerminal(swarm.status);
   const coordinatorStatus =
     swarm.status !== 'active' && swarm.coordinatorStatus === 'failed' ? 'idle' : swarm.coordinatorStatus;

@@ -261,6 +261,8 @@ export const zhHansSwarm = {
   'swarm.flow.coordinatorMainChat': '主对话',
   'swarm.flow.verdictCount': '已给出 {count} 条检查结论',
   'swarm.flow.partialHint': '仅加载了部分消息，部分连线状态待加载更早消息后确认。',
+  'swarm.flow.messagesLoadingHint': '消息历史加载中，交接状态暂无法确认。',
+  'swarm.flow.messagesLoadError': '消息历史加载失败，交接状态暂无法确认。',
   'swarm.flow.loadOlderBtn': '加载更早消息',
   'swarm.flow.edgeJumpHandoffAria': '查看 {from} 交接给 {to} 的消息',
   'swarm.flow.edgeJumpAria': '查看 {from} 发给 {to} 的消息',

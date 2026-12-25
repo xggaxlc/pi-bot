@@ -349,6 +349,17 @@ test('Part B UI: headline shows structured review breakdown (legacy fallback whe
     const { buildSwarmFlowModel } = await importWeb('features/swarm/swarmFlowLayout.ts');
     i18n.setLocalePreference('zh-Hans');
     store.resetSwarmStoreForTest();
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ messages: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    try {
+      await store.fetchSwarmMessages('sw-ui');
+    } finally {
+      globalThis.fetch = prevFetch;
+    }
     const t = (k: any, p?: any) => i18n.t(k, p);
 
     const structuredMembers: SwarmMemberView[] = [

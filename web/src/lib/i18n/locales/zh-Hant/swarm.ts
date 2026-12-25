@@ -261,6 +261,8 @@ export const zhHantSwarm = {
   'swarm.flow.coordinatorMainChat': '主對話',
   'swarm.flow.verdictCount': '已給出 {count} 條檢查結論',
   'swarm.flow.partialHint': '僅載入了部分訊息，部分連線狀態待載入更早訊息後確認。',
+  'swarm.flow.messagesLoadingHint': '訊息歷史載入中，交接狀態暫無法確認。',
+  'swarm.flow.messagesLoadError': '訊息歷史載入失敗，交接狀態暫無法確認。',
   'swarm.flow.loadOlderBtn': '載入更早訊息',
   'swarm.flow.edgeJumpHandoffAria': '檢視 {from} 交接給 {to} 的訊息',
   'swarm.flow.edgeJumpAria': '檢視 {from} 發給 {to} 的訊息',
