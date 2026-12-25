@@ -8,6 +8,7 @@ import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import {
   acquirePlatformLock,
   buildExtensionConversationContext,
+  collectReservedToolNames,
   createPlatformThreads,
   createPluginRegistry,
   createTaskDefinitions,
@@ -130,12 +131,16 @@ export async function startPlatform(platform: Platform): Promise<void> {
     webhooks: p.webhooks,
     browserExt: p.browserExt,
   });
-  p.kernel.bindHarnessRuntime({ registry: p.registry });
+  p.kernel.bindHarnessRuntime({
+    registry: p.registry,
+    reservedToolNames: collectReservedToolNames(p.extensions),
+  });
   p.kernel.bindPluginServices(p.services);
   p.kernel.channels.bindRuntime({
     store: p.store,
     ensureDmThread: (botId: string) => p.ensureDmThread(botId),
     sendNative: async (input: import('../kernel/channel-service.js').KernelChannelNativeSendInput) => {
+      await p.collab.refreshBeforeDispatch(input.conversationId);
       await input.conversation.submit(
         {
           type: 'input',
@@ -157,7 +162,10 @@ export async function startPlatform(platform: Platform): Promise<void> {
         deferredEntry: {
           kind: input.deferredEntry.kind,
           requestId: input.deferredEntry.requestId,
-          data: input.deferredEntry.data as unknown as import('@earendil-works/chord/json').JsonValue,
+          data: {
+            ...input.deferredEntry.data,
+            batchId: input.deferredEntry.requestId,
+          } as unknown as import('@earendil-works/chord/json').JsonValue,
         },
       });
     },

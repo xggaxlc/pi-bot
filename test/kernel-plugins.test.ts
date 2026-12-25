@@ -591,4 +591,331 @@ describe('PluginKernel (Cordis microkernel)', () => {
       await kernel.stop();
     }
   });
+
+  it('Group 6: harness/ACP name guards, atomic rollback, RiskClassifier autoMode blocking, and ACP permission-gate wiring', async () => {
+    const { kernel, events } = makeKernel();
+    const { defineExtension, defineTool } = await import('@earendil-works/pi-durable');
+    const { obj } = await import('@earendil-works/pi-schema');
+    const { RiskClassifier } = await import('../src/runtime/risk-classifier.js');
+    const { extractTrustedPlatformToolName, isOneShotApprovalPlatformTool } = await import('../src/runtime/acp/tool-mapping.js');
+    const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
+    const registry = createRegistry();
+    kernel.bindHarnessRuntime({ registry, reservedToolNames: ['builtin_reserved_tool'] });
+
+    const makeTool = (name: string) =>
+      defineTool({
+        name,
+        description: `tool ${name}`,
+        parameters: obj({}),
+        execute: async () => ({ output: [{ type: 'text', text: 'ok' }] }),
+      });
+
+    try {
+      // Wrong extension name prefix rejected.
+      assert.throws(() =>
+        kernel.harness.registerExtension({
+          pluginId: 'alpha',
+          extension: defineExtension({ name: 'wrong-prefix' }),
+        }),
+      );
+      // Reserved / prefixed / built-in tool names rejected.
+      for (const bad of ['', '  ', ' spaced ', 'ext__foo__bar', 'mcp_foo', 'pi.read', 'ext_apply']) {
+        assert.throws(
+          () =>
+            kernel.harness.registerExtension({
+              pluginId: 'alpha',
+              extension: defineExtension({ name: 'kernel:alpha:bad', tools: [makeTool(bad)] }),
+            }),
+          `harness must reject tool '${bad}'`,
+        );
+        assert.throws(
+          () =>
+            kernel.acp.registerTool({
+              pluginId: 'alpha',
+              name: bad,
+              description: 'bad',
+              inputSchema: {},
+              execute: async () => ({ text: 'no' }),
+            }),
+          `acp must reject tool '${bad}'`,
+        );
+      }
+      assert.throws(() =>
+        kernel.harness.registerExtension({
+          pluginId: 'alpha',
+          extension: defineExtension({ name: 'kernel:alpha:bad', tools: [makeTool('builtin_reserved_tool')] }),
+        }),
+      );
+      assert.throws(() =>
+        kernel.acp.registerTool({
+          pluginId: 'alpha',
+          name: 'swarm',
+          description: 'shadow platform tool',
+          inputSchema: {},
+          execute: async () => ({ text: 'no' }),
+        }),
+      );
+
+      // Valid registration works; duplicate extension name & same-plugin duplicate tool rejected.
+      const off = kernel.harness.registerExtension({
+        pluginId: 'alpha',
+        extension: defineExtension({ name: 'kernel:alpha', tools: [makeTool('alpha_unique')] }),
+        toolRisks: { alpha_unique: 'read' },
+      });
+      assert.throws(() =>
+        kernel.harness.registerExtension({
+          pluginId: 'alpha',
+          extension: defineExtension({ name: 'kernel:alpha' }),
+        }),
+      );
+      assert.throws(() =>
+        kernel.harness.registerExtension({
+          pluginId: 'alpha',
+          extension: defineExtension({ name: 'kernel:alpha:dup', tools: [makeTool('alpha_unique')] }),
+        }),
+      );
+
+      // Atomic rollback when registry.install throws.
+      const throwingRegistry = {
+        install() {
+          throw new Error('registry boom');
+        },
+        uninstall() {},
+      };
+      const atomicKernel = makeKernel();
+      atomicKernel.kernel.bindHarnessRuntime({ registry: throwingRegistry as never });
+      assert.throws(
+        () =>
+          atomicKernel.kernel.harness.registerExtension({
+            pluginId: 'beta',
+            extension: defineExtension({ name: 'kernel:beta', tools: [makeTool('beta_ghost')] }),
+          }),
+        /registry boom/,
+      );
+      assert.equal(atomicKernel.kernel.harness.hasTool('beta_ghost'), false);
+      await atomicKernel.kernel.stop();
+
+      // matchThread / frozenPrompt exceptions are logged and skipped without crashing host.
+      const offThrow = kernel.harness.registerExtension({
+        pluginId: 'alpha',
+        extension: defineExtension({ name: 'kernel:alpha:throw' }),
+        matchThread: () => {
+          throw new Error('matchThread boom');
+        },
+        frozenPrompt: () => {
+          throw new Error('frozenPrompt boom');
+        },
+      });
+      assert.deepEqual(
+        kernel.harness.runtimeExtensionsForThread({ id: 'b1' } as never, { kind: 'dm' }),
+        [],
+      );
+      assert.equal(kernel.harness.renderFrozenPromptForBot('b1', { id: 'b1' } as never), '');
+      offThrow();
+      off();
+
+      // ACP duplicate rejection & dynamic trusted tool extraction + one-shot approval.
+      const offAcp = kernel.acp.registerTool({
+        pluginId: 'alpha',
+        name: 'alpha_acp_write',
+        description: 'write op',
+        inputSchema: {},
+        risk: 'write',
+        execute: async () => ({ text: 'ok' }),
+      });
+      assert.throws(() =>
+        kernel.acp.registerTool({
+          pluginId: 'alpha',
+          name: 'alpha_acp_write',
+          description: 'dup',
+          inputSchema: {},
+          execute: async () => ({ text: 'no' }),
+        }),
+      );
+      const isKernelAcp = (name: string) => kernel.acp.hasTool(name);
+      assert.equal(extractTrustedPlatformToolName('mcp__pibot-platform__alpha_acp_write', isKernelAcp), 'alpha_acp_write');
+      assert.equal(extractTrustedPlatformToolName('pibot-platform/alpha_acp_write', isKernelAcp), 'alpha_acp_write');
+      assert.equal(extractTrustedPlatformToolName('evil/alpha_acp_write', isKernelAcp), undefined);
+      assert.equal(isOneShotApprovalPlatformTool('alpha_acp_write', isKernelAcp), true);
+      assert.equal(isOneShotApprovalPlatformTool('other_tool', isKernelAcp), false);
+
+      // RiskClassifier blocks autoMode LLM 'allow' for kernel write tool, permits read capability.
+      const classifier = new RiskClassifier({
+        isKernelTool: (t) => t === 'alpha_acp_write' || t === 'alpha_read',
+        autoClassifier: async () => ({ verdict: 'allow', reason: 'llm says safe' }),
+      });
+      const blocked = await classifier.classify({
+        botId: 'b1',
+        preset: 'standard',
+        autoMode: true,
+        tool: 'alpha_acp_write',
+        args: {},
+        base: { decision: 'ask', capability: 'extension.tool.write', reason: 'kernel write' },
+      });
+      assert.equal(blocked.decision.decision, 'ask');
+      assert.equal(blocked.analysis.sensitiveTarget, true);
+
+      const readRes = await classifier.classify({
+        botId: 'b1',
+        preset: 'standard',
+        autoMode: true,
+        tool: 'alpha_read',
+        args: {},
+        base: { decision: 'allow', capability: 'extension.tool.read', reason: 'kernel read' },
+      });
+      assert.equal(readRes.decision.decision, 'allow');
+      assert.equal(readRes.analysis.sensitiveTarget, false);
+
+      // ACP permission-gate routes call_mcp_tool(pibot-platform, alpha_acp_write) through evaluateCall as alpha_acp_write.
+      const seenEvalTools: string[] = [];
+      const botDb = new BotDb(path.join(makeTempDir('pi-bot-perm-'), 'bot.db'));
+      try {
+        const handler = createAcpPermissionHandler({
+          services: {
+            db: botDb,
+            events,
+            kernelAcpTools: kernel.acp,
+            evaluateCall: async (req: { tool: string }) => {
+              seenEvalTools.push(req.tool);
+              return { decision: 'deny', capability: 'extension.tool.write', reason: 'denied', refused: 'denied' };
+            },
+            requestApproval: async () => false,
+          } as never,
+          botId: 'b1',
+          agentId: 'test-agent',
+          conversationId: 'c1',
+          cwd: process.cwd(),
+          sessionKind: 'dm',
+        });
+        const resp = await handler({
+          sessionId: 's1',
+          toolCall: {
+            toolCallId: 'tc-1',
+            name: 'call_mcp_tool',
+            rawInput: { ServerName: 'pibot-platform', ToolName: 'alpha_acp_write', Arguments: {} },
+          } as never,
+          options: [
+            { optionId: 'allow', kind: 'allow_once', name: 'Allow' },
+            { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+          ],
+        });
+        assert.deepEqual(seenEvalTools, ['alpha_acp_write']);
+        assert.equal(resp.outcome.outcome, 'selected');
+        if (resp.outcome.outcome === 'selected') {
+          assert.equal(resp.outcome.optionId, 'reject');
+        }
+      } finally {
+        botDb.close();
+      }
+      offAcp();
+    } finally {
+      await kernel.stop();
+    }
+  });
+
+  it('Group 7: multi-file hot reload, cross-plugin escape block, percent-encoded API, corrupt vault throw, scope=off client skip, Service.init, and config cap', async () => {
+    const { pluginsDir, kernel } = makeKernel();
+    const { collectAllSecretValuesForRedaction } = await import('../src/domain/secrets.js');
+    try {
+      // Multi-file plugin with relative helper + clientEntry + async Service.init.
+      const dir = writePlugin(
+        pluginsDir,
+        {
+          id: 'demo',
+          name: 'Demo',
+          version: '1.0.0',
+          description: 'Hot reload multi-file',
+          entry: 'index.ts',
+          clientEntry: 'client.tsx',
+          inject: ['http'],
+        },
+        `
+        import { Hono, Service } from 'pi-bot/kernel';
+        import { TAG } from './helper.ts';
+        export default class DemoService extends Service {
+          initialized = false;
+          async [Service.init]() {
+            await new Promise((r) => setTimeout(r, 15));
+            this.initialized = true;
+            const api = new Hono();
+            api.get('/status', (c) => c.json({ tag: TAG, initialized: this.initialized }));
+            this.ctx.effect(() => this.ctx.http.mountApi('demo', api));
+          }
+          constructor(ctx) {
+            super(ctx, 'demoService');
+          }
+        }
+        `,
+      );
+      fs.writeFileSync(path.join(dir, 'helper.ts'), `export const TAG = 'helper-v1';\n`, 'utf8');
+      fs.writeFileSync(
+        path.join(dir, 'client.tsx'),
+        `import { defineClientPlugin } from 'pi-bot/client'; export default defineClientPlugin({ apply() { return () => {}; } });\n`,
+        'utf8',
+      );
+
+      // Second plugin attempting relative import escape into 'demo'.
+      writePlugin(
+        pluginsDir,
+        {
+          id: 'escape-other',
+          name: 'Escape Other',
+          version: '1.0.0',
+          description: 'Tries to import sibling plugin',
+          entry: 'index.ts',
+        },
+        `
+        import { TAG } from '../demo/helper.ts';
+        export function apply() { return TAG; }
+        `,
+      );
+
+      await kernel.start();
+      assert.equal(kernel.getPlugin('demo')?.status, 'active');
+      assert.equal(kernel.getPlugin('escape-other')?.status, 'error');
+      assert.match(kernel.getPlugin('escape-other')?.error ?? '', /escapes/i);
+
+      // Percent-encoded plugin ID '/api/p/%64emo/status' routes properly to '/status'.
+      const app = new Hono();
+      registerKernelPlugins(app, { kernel });
+      let statusRes = await app.request('http://127.0.0.1:3400/api/p/%64emo/status');
+      assert.equal(statusRes.status, 200);
+      assert.deepEqual(await statusRes.json(), { tag: 'helper-v1', initialized: true });
+
+      // Edit ONLY helper.ts and run concurrent reloadPlugin calls — both serialize cleanly and pick up helper-v2.
+      fs.writeFileSync(path.join(dir, 'helper.ts'), `export const TAG = 'helper-v2';\n`, 'utf8');
+      await Promise.all([kernel.reloadPlugin('demo'), kernel.reloadPlugin('demo')]);
+      statusRes = await app.request('/api/p/demo/status');
+      assert.equal(statusRes.status, 200);
+      assert.deepEqual(await statusRes.json(), { tag: 'helper-v2', initialized: true });
+
+      // scope: 'off' excludes plugin from listClientEntries() and getClientBundle().
+      await kernel.updatePluginState('demo', { scope: { scope: 'off' } });
+      assert.equal((await kernel.listClientEntries()).clients.some((c) => c.id === 'demo'), false);
+      assert.equal(await kernel.getClientBundle('demo'), undefined);
+
+      // MAX_CONFIG_JSON_BYTES enforced in updatePluginState and presetPluginState.
+      const huge = { blob: 'x'.repeat(130 * 1024) };
+      await assert.rejects(() => kernel.updatePluginState('demo', { config: huge }), /max JSON size/);
+      await assert.rejects(() => kernel.presetPluginState('demo', { config: huge }), /max JSON size/);
+
+      // getPluginLocation validates id.
+      assert.equal(kernel.getPluginLocation('../evil'), undefined);
+      assert.equal(kernel.getPluginLocation('BAD_ID'), undefined);
+
+      // Secrets vault: redaction includes plugins/*.json, rejects prototype keys, throws on corrupt JSON.
+      kernel.secrets.set('demo', 'PLUGIN_API_KEY', 'super-secret-plugin-token-9999');
+      assert.ok(collectAllSecretValuesForRedaction().includes('super-secret-plugin-token-9999'));
+      assert.throws(() => kernel.secrets.set('demo', '__proto__', 'bad'));
+      assert.throws(() => kernel.secrets.set('demo', 'constructor', 'bad'));
+      assert.throws(() => kernel.secrets.set('demo', 'toString', 'bad'));
+      const secretFile = path.join(PATHS.secrets, 'plugins', 'demo.json');
+      fs.writeFileSync(secretFile, '{not valid json', 'utf8');
+      assert.throws(() => kernel.secrets.get('demo', 'PLUGIN_API_KEY'));
+      assert.throws(() => kernel.secrets.set('demo', 'NEW_KEY', 'val-1234'));
+      fs.rmSync(secretFile, { force: true });
+    } finally {
+      await kernel.stop();
+    }
+  });
 });

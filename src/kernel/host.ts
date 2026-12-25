@@ -28,15 +28,21 @@ import { KernelClientBundler } from './client-bundler.js';
 import { KernelHarnessService } from './harness-registry.js';
 import { KernelHttpService } from './http-registry.js';
 import {
+  assertConfigSizeLimit,
   errorText,
   extractPluginEntry,
+  invokePluginComponent,
   resolveConfigDefaults,
   resolveContainedPluginEntry,
   sanitizeConfigObject,
   type PluginModuleShape,
 } from './loader-utils.js';
 import { validateKernelPluginManifest } from './manifest.js';
-import { installKernelModuleHooks, registerKernelPluginRoot } from './module-hooks.js';
+import {
+  installKernelModuleHooks,
+  registerKernelPluginRoot,
+  unregisterKernelPluginRoot,
+} from './module-hooks.js';
 import { KernelSecretsService } from './secrets-vault.js';
 import { KernelStorageService } from './storage-service.js';
 import type {
@@ -52,6 +58,7 @@ const KERNEL_PLUGIN_FIBER_PREFIX = 'kernel-plugin:';
 interface LoadedKernelPlugin {
   id: string;
   dir: string;
+  realDir?: string;
   builtin: boolean;
   manifest?: KernelPluginManifest;
   inject: string[];
@@ -93,9 +100,16 @@ export class PluginKernel implements KernelPluginHostApi {
 
   private readonly records = new Map<string, LoadedKernelPlugin>();
   private readonly coreServices = new Set<string>();
+  private opChain: Promise<unknown> = Promise.resolve();
   private importSeq = 0;
   private started = false;
   private stopping = false;
+
+  private withLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(fn, fn);
+    this.opChain = next.then(() => undefined, () => undefined);
+    return next;
+  }
 
   constructor(options: KernelPluginOptions = {}) {
     this.pluginsDir = options.pluginsDir ?? PATHS.kernelPlugins;
@@ -145,10 +159,11 @@ export class PluginKernel implements KernelPluginHostApi {
     }
   }
 
-  bindHarnessRuntime(deps: { registry: Registry }): void {
+  bindHarnessRuntime(deps: { registry: Registry; reservedToolNames?: Iterable<string> }): void {
     this.harness.bindRuntime({
       registry: deps.registry,
       isEnabledForBot: (pluginId, botId) => this.isEnabledForBot(pluginId, botId),
+      reservedToolNames: deps.reservedToolNames,
     });
   }
 
@@ -161,6 +176,7 @@ export class PluginKernel implements KernelPluginHostApi {
   }
 
   getPluginLocation(id: string): { dir: string; builtin: boolean } | undefined {
+    if (!EXTENSION_ID_RE.test(id)) return undefined;
     const record = this.records.get(id);
     if (record) return { dir: record.dir, builtin: record.builtin };
     if (this.builtinPluginsDir && fs.existsSync(path.join(this.builtinPluginsDir, id, 'plugin.json'))) {
@@ -172,10 +188,35 @@ export class PluginKernel implements KernelPluginHostApi {
     return undefined;
   }
 
+  async presetPluginState(
+    id: string,
+    patch: { enabled?: boolean; scope?: ExtensionScope; config?: Record<string, unknown> },
+  ): Promise<void> {
+    await this.withLock(async () => {
+      if (!EXTENSION_ID_RE.test(id)) throw new Error(`Invalid kernel plugin id: '${id}'`);
+      const current = this.db.getRegistry(id);
+      const nextEnabled = patch.enabled ?? current?.enabled ?? true;
+      const nextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current?.scope;
+      const nextConfig = patch.config
+        ? { ...sanitizeConfigObject(current?.config ?? {}), ...sanitizeConfigObject(patch.config) }
+        : (current?.config ?? {});
+      assertConfigSizeLimit(nextConfig, `Kernel plugin '${id}' config`);
+      this.db.upsertRegistry({ pluginId: id, enabled: nextEnabled, scope: nextScope, config: nextConfig });
+    });
+  }
+
   async removePlugin(id: string): Promise<void> {
+    await this.withLock(() => this.removePluginUnlocked(id));
+  }
+
+  private async removePluginUnlocked(id: string): Promise<void> {
+    if (this.records.get(id)?.builtin || this.getPluginLocation(id)?.builtin) {
+      throw new Error(`Cannot remove built-in kernel plugin '${id}'`);
+    }
     const record = this.records.get(id);
     if (record) {
       await this.disposeRecord(record, true);
+      if (record.realDir) unregisterKernelPluginRoot(record.realDir);
       this.records.delete(id);
     }
     this.db.deletePluginData(id);
@@ -199,35 +240,36 @@ export class PluginKernel implements KernelPluginHostApi {
   }
 
   async start(): Promise<void> {
-    this.stopping = false;
-    this.started = true;
-    installKernelModuleHooks();
-    if (this.safeMode) {
-      log.warn('PI_BOT_SAFE_MODE=1 enabled: skipping all kernel plugins');
-      return;
-    }
-    await this.reload();
+    await this.withLock(async () => {
+      this.stopping = false;
+      this.started = true;
+      installKernelModuleHooks();
+      if (this.safeMode) {
+        log.warn('PI_BOT_SAFE_MODE=1 enabled: skipping all kernel plugins');
+        return;
+      }
+      await this.reloadUnlocked();
+    });
   }
 
   async stop(): Promise<void> {
-    this.stopping = true;
-    for (const record of Array.from(this.records.values())) {
-      await this.disposeRecord(record, true);
-    }
-    try {
-      await this.root.fiber.dispose();
-    } catch (error) {
-      log.warn('kernel root fiber dispose warning', error);
-    }
-    this.storage.closeAll();
-    try {
-      this.db.close();
-    } catch (error) {
-      log.warn('closing kernel-plugins.db failed', error);
-    }
+    await this.withLock(async () => {
+      this.stopping = true;
+      for (const record of Array.from(this.records.values())) {
+        await this.disposeRecord(record, true);
+        if (record.realDir) unregisterKernelPluginRoot(record.realDir);
+      }
+      try { await this.root.fiber.dispose(); } catch (error) { log.warn('kernel root fiber dispose warning', error); }
+      this.storage.closeAll();
+      try { this.db.close(); } catch (error) { log.warn('closing kernel-plugins.db failed', error); }
+    });
   }
 
   async reload(): Promise<void> {
+    await this.withLock(() => this.reloadUnlocked());
+  }
+
+  private async reloadUnlocked(): Promise<void> {
     if (this.safeMode) return;
     installKernelModuleHooks();
     this.clientBundler.clear();
@@ -255,28 +297,29 @@ export class PluginKernel implements KernelPluginHostApi {
       if (!discovered.has(existingId)) {
         const rec = this.records.get(existingId)!;
         await this.disposeRecord(rec, true);
+        if (rec.realDir) unregisterKernelPluginRoot(rec.realDir);
         this.records.delete(existingId);
       }
     }
 
-    // First phase: dispose removed/reloading existing plugins cleanly.
     const sortedEntries = [...discovered.entries()].sort((a, b) => a[0].localeCompare(b[0]));
     for (const [id] of sortedEntries) {
       const prev = this.records.get(id);
       if (prev) await this.disposeRecord(prev, true);
     }
-
-    // Second phase: validate manifests and mount all enabled plugins into Cordis.
     for (const [id, info] of sortedEntries) {
       await this.loadFromDir(info.dir, id, info.builtin);
     }
 
-    // Allow Cordis fibers whose dependencies are already satisfied to settle.
     await this.settleAllFibers();
     if (this.started && !this.stopping) this.onGlobalChange?.();
   }
 
   async reloadPlugin(id: string): Promise<KernelPluginView | undefined> {
+    return await this.withLock(() => this.reloadPluginUnlocked(id));
+  }
+
+  private async reloadPluginUnlocked(id: string): Promise<KernelPluginView | undefined> {
     if (this.safeMode) return this.getPlugin(id);
     installKernelModuleHooks();
     this.clientBundler.invalidate(id);
@@ -292,13 +335,14 @@ export class PluginKernel implements KernelPluginHostApi {
 
   async updatePluginState(
     id: string,
-    patch: {
-      enabled?: boolean;
-      scope?: ExtensionScope;
-      config?: Record<string, unknown>;
-      botId?: string;
-      botConfig?: Record<string, unknown>;
-    },
+    patch: { enabled?: boolean; scope?: ExtensionScope; config?: Record<string, unknown>; botId?: string; botConfig?: Record<string, unknown> },
+  ): Promise<KernelPluginView | undefined> {
+    return await this.withLock(() => this.updatePluginStateUnlocked(id, patch));
+  }
+
+  private async updatePluginStateUnlocked(
+    id: string,
+    patch: { enabled?: boolean; scope?: ExtensionScope; config?: Record<string, unknown>; botId?: string; botConfig?: Record<string, unknown> },
   ): Promise<KernelPluginView | undefined> {
     const record = this.records.get(id);
     if (!record || !record.manifest) return undefined;
@@ -309,20 +353,18 @@ export class PluginKernel implements KernelPluginHostApi {
     const nextConfig = patch.config
       ? { ...sanitizeConfigObject(current.config), ...sanitizeConfigObject(patch.config) }
       : current.config;
+    assertConfigSizeLimit(nextConfig, `Kernel plugin '${id}' config`);
 
-    this.db.upsertRegistry({
-      pluginId: id,
-      enabled: nextEnabled,
-      scope: nextScope,
-      config: nextConfig,
-    });
-
+    let nextBotConfig: Record<string, unknown> | undefined;
     if (patch.botId && patch.botConfig) {
       const existingBotCfg = this.db.getBotConfig(id, patch.botId) ?? {};
-      this.db.setBotConfig(id, patch.botId, {
-        ...sanitizeConfigObject(existingBotCfg),
-        ...sanitizeConfigObject(patch.botConfig),
-      });
+      nextBotConfig = { ...sanitizeConfigObject(existingBotCfg), ...sanitizeConfigObject(patch.botConfig) };
+      assertConfigSizeLimit(nextBotConfig, `Kernel plugin '${id}' bot config`);
+    }
+
+    this.db.upsertRegistry({ pluginId: id, enabled: nextEnabled, scope: nextScope, config: nextConfig });
+    if (patch.botId && nextBotConfig) {
+      this.db.setBotConfig(id, patch.botId, nextBotConfig);
     }
 
     if (!nextEnabled) {
@@ -442,7 +484,7 @@ export class PluginKernel implements KernelPluginHostApi {
       const manifest = record.manifest;
       if (!manifest?.clientEntry || record.status === 'error') continue;
       const reg = this.db.getRegistry(record.id);
-      if (!reg?.enabled) continue;
+      if (!reg?.enabled || reg.scope?.scope === 'off') continue;
       try {
         const bundled = await this.clientBundler.bundle(record.id, record.dir, manifest.clientEntry);
         clients.push({
@@ -468,26 +510,37 @@ export class PluginKernel implements KernelPluginHostApi {
     const record = this.records.get(id);
     if (!record?.manifest?.clientEntry || record.status === 'error') return undefined;
     const reg = this.db.getRegistry(id);
-    if (!reg?.enabled) return undefined;
+    if (!reg?.enabled || reg.scope?.scope === 'off') return undefined;
     const bundled = await this.clientBundler.bundle(id, record.dir, record.manifest.clientEntry);
     return { code: bundled.code, hash: bundled.hash };
   }
 
   // ── Internal loading & Cordis lifecycle management ────────────────────────
 
+  private setErrorRecord(
+    id: string,
+    dir: string,
+    builtin: boolean,
+    error: string,
+    manifest?: KernelPluginManifest,
+  ): void {
+    this.records.set(id, {
+      id,
+      dir,
+      builtin,
+      ...(manifest ? { manifest } : {}),
+      inject: manifest?.inject ?? [],
+      provides: manifest?.provides ?? [],
+      status: 'error',
+      error,
+      missingServices: [],
+      manualTeardown: false,
+    });
+  }
+
   private async loadFromDir(pluginDir: string, dirName: string, builtin: boolean): Promise<void> {
     if (!EXTENSION_ID_RE.test(dirName)) {
-      this.records.set(dirName, {
-        id: dirName,
-        dir: pluginDir,
-        builtin,
-        inject: [],
-        provides: [],
-        status: 'error',
-        error: `插件目录名 '${dirName}' 不符合 id 规范`,
-        missingServices: [],
-        manualTeardown: false,
-      });
+      this.setErrorRecord(dirName, pluginDir, builtin, `插件目录名 '${dirName}' 不符合 id 规范`);
       return;
     }
 
@@ -496,50 +549,19 @@ export class PluginKernel implements KernelPluginHostApi {
     try {
       parsedRaw = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
     } catch (error) {
-      this.records.set(dirName, {
-        id: dirName,
-        dir: pluginDir,
-        builtin,
-        inject: [],
-        provides: [],
-        status: 'error',
-        error: `plugin.json parse error: ${errorText(error)}`,
-        missingServices: [],
-        manualTeardown: false,
-      });
+      this.setErrorRecord(dirName, pluginDir, builtin, `plugin.json parse error: ${errorText(error)}`);
       return;
     }
 
     const validated = validateKernelPluginManifest(parsedRaw);
     if (!validated.ok) {
-      this.records.set(dirName, {
-        id: dirName,
-        dir: pluginDir,
-        builtin,
-        inject: [],
-        provides: [],
-        status: 'error',
-        error: validated.errors.join('; '),
-        missingServices: [],
-        manualTeardown: false,
-      });
+      this.setErrorRecord(dirName, pluginDir, builtin, validated.errors.join('; '));
       return;
     }
 
     const manifest = validated.manifest;
     if (manifest.id !== dirName) {
-      this.records.set(dirName, {
-        id: dirName,
-        dir: pluginDir,
-        builtin,
-        manifest,
-        inject: manifest.inject ?? [],
-        provides: manifest.provides ?? [],
-        status: 'error',
-        error: `plugin.json id ('${manifest.id}') 必须与目录名 ('${dirName}') 一致`,
-        missingServices: [],
-        manualTeardown: false,
-      });
+      this.setErrorRecord(dirName, pluginDir, builtin, `plugin.json id ('${manifest.id}') 必须与目录名 ('${dirName}') 一致`, manifest);
       return;
     }
 
@@ -549,18 +571,7 @@ export class PluginKernel implements KernelPluginHostApi {
     try {
       ({ realDir, realEntry } = resolveContainedPluginEntry(pluginDir, manifest.entry));
     } catch (error) {
-      this.records.set(manifest.id, {
-        id: manifest.id,
-        dir: pluginDir,
-        builtin,
-        manifest,
-        inject: manifest.inject ?? [],
-        provides: manifest.provides ?? [],
-        status: 'error',
-        error: errorText(error),
-        missingServices: [],
-        manualTeardown: false,
-      });
+      this.setErrorRecord(manifest.id, pluginDir, builtin, errorText(error), manifest);
       return;
     }
 
@@ -568,6 +579,7 @@ export class PluginKernel implements KernelPluginHostApi {
     const record: LoadedKernelPlugin = {
       id: manifest.id,
       dir: pluginDir,
+      realDir,
       builtin,
       manifest,
       inject: [...(manifest.inject ?? [])],
@@ -606,36 +618,20 @@ export class PluginKernel implements KernelPluginHostApi {
     record.inject = mergedInject;
     const resolvedConfig = this.resolveConfig(manifest.configSchema, reg.config);
 
-    const kernel = this;
     const wrapperComponent = {
       name: `${KERNEL_PLUGIN_FIBER_PREFIX}${manifest.id}`,
       inject: mergedInject,
-      async apply(pluginCtx: Context, cfg: Record<string, unknown>) {
-        // Register safety-net teardown so routes/tools/DBs are always cleaned even if a plugin forgets `ctx.effect`.
+      apply: async (pluginCtx: Context, cfg: Record<string, unknown>) => {
         pluginCtx.effect(() => () => {
-          kernel.cleanupPluginResources(manifest.id);
-          if (!record.manualTeardown && !kernel.stopping) {
+          this.cleanupPluginResources(manifest.id);
+          if (!record.manualTeardown && !this.stopping) {
             record.status = 'pending';
-            record.missingServices = kernel.computeMissingServices(record);
+            record.missingServices = this.computeMissingServices(record);
           }
         }, `kernel-cleanup:${manifest.id}`);
-
         record.error = undefined;
         record.missingServices = [];
-
-        const comp = extracted.component;
-        let result: unknown;
-        if (typeof comp === 'function') {
-          if (/^class\s/.test(Function.prototype.toString.call(comp))) {
-            result = new (comp as new (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
-          } else {
-            result = (comp as (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
-          }
-        } else {
-          result = comp.apply(pluginCtx, cfg);
-        }
-
-        const awaited = await result;
+        const awaited = await invokePluginComponent(extracted.component, pluginCtx, cfg);
         if (typeof awaited === 'function') {
           pluginCtx.effect(() => awaited as () => unknown, `kernel-plugin-dispose:${manifest.id}`);
         }

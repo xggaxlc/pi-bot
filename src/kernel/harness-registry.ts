@@ -1,6 +1,10 @@
 import type { Extension, Registry } from '@earendil-works/pi-durable';
 import type { BotConfig, ThreadKind } from '../domain/types.js';
+import { createLogger } from '../log.js';
 import { neutralizeProtocolTags, neutralizeSkillTags } from '../security/external-content.js';
+import { assertValidKernelToolName } from './loader-utils.js';
+
+const log = createLogger('kernel-harness');
 
 export interface KernelExtensionRegistration {
   pluginId: string;
@@ -30,56 +34,94 @@ interface StoredRegistration extends KernelExtensionRegistration {
 export class KernelHarnessService {
   private registry?: Registry;
   private isEnabledForBot: (pluginId: string, botId: string) => boolean = () => true;
+  private reservedToolNames: ReadonlySet<string> = new Set();
   private readonly registrations = new Map<string, StoredRegistration[]>();
+  private readonly extensionNames = new Map<string, string>();
   private readonly toolIndex = new Map<string, { pluginId: string; risk: 'read' | 'write' }>();
 
   bindRuntime(deps: {
     registry: Registry;
     isEnabledForBot: (pluginId: string, botId: string) => boolean;
+    reservedToolNames?: Iterable<string>;
   }): void {
     this.registry = deps.registry;
     this.isEnabledForBot = deps.isEnabledForBot;
+    if (deps.reservedToolNames) {
+      this.reservedToolNames = new Set(deps.reservedToolNames);
+    }
     for (const list of this.registrations.values()) {
       for (const rec of list) {
         if (!rec.installed) {
-          this.registry.install(rec.extension);
-          rec.installed = true;
+          try {
+            this.registry.install(rec.extension);
+            rec.installed = true;
+          } catch (error) {
+            log.warn(`kernel plugin '${rec.pluginId}' failed deferred extension install '${rec.extension.name}'`, error);
+          }
         }
       }
     }
   }
 
   registerExtension(input: KernelExtensionRegistration): () => void {
+    const extName = input.extension.name;
+    if (extName !== `kernel:${input.pluginId}` && !extName.startsWith(`kernel:${input.pluginId}:`)) {
+      throw new Error(
+        `Kernel plugin '${input.pluginId}' extension name '${extName}' must be 'kernel:${input.pluginId}' or start with 'kernel:${input.pluginId}:'`,
+      );
+    }
+    const existingOwner = this.extensionNames.get(extName);
+    if (existingOwner) {
+      throw new Error(
+        `Kernel plugin '${input.pluginId}' cannot register extension '${extName}': already registered by '${existingOwner}'`,
+      );
+    }
+
+    const seenInExt = new Set<string>();
+    const toolNames: string[] = [];
+    for (const t of input.extension.tools ?? []) {
+      const toolName = assertValidKernelToolName(input.pluginId, t.name, this.reservedToolNames);
+      if (seenInExt.has(toolName)) {
+        throw new Error(
+          `Kernel plugin '${input.pluginId}' cannot register duplicate tool '${toolName}' in extension '${extName}'`,
+        );
+      }
+      seenInExt.add(toolName);
+      const existing = this.toolIndex.get(toolName);
+      if (existing) {
+        throw new Error(
+          `Kernel plugin '${input.pluginId}' cannot register tool '${toolName}': already registered by '${existing.pluginId}'`,
+        );
+      }
+      toolNames.push(toolName);
+    }
+
     const rec: StoredRegistration = {
       ...input,
       installed: false,
     };
 
-    const toolNames = (input.extension.tools ?? []).map((t) => t.name);
-    for (const toolName of toolNames) {
-      const existing = this.toolIndex.get(toolName);
-      if (existing && existing.pluginId !== input.pluginId) {
-        throw new Error(
-          `Kernel plugin '${input.pluginId}' cannot register tool '${toolName}': already registered by '${existing.pluginId}'`,
-        );
-      }
-    }
-
-    let list = this.registrations.get(input.pluginId);
-    if (!list) {
-      list = [];
-      this.registrations.set(input.pluginId, list);
-    }
-    list.push(rec);
-
-    for (const toolName of toolNames) {
-      const risk = input.toolRisks?.[toolName] === 'read' ? 'read' : 'write';
-      this.toolIndex.set(toolName, { pluginId: input.pluginId, risk });
-    }
-
     if (this.registry) {
       this.registry.install(rec.extension);
       rec.installed = true;
+    }
+
+    try {
+      let list = this.registrations.get(input.pluginId);
+      if (!list) {
+        list = [];
+        this.registrations.set(input.pluginId, list);
+      }
+      list.push(rec);
+      this.extensionNames.set(extName, input.pluginId);
+
+      for (const toolName of toolNames) {
+        const risk = input.toolRisks?.[toolName] === 'read' ? 'read' : 'write';
+        this.toolIndex.set(toolName, { pluginId: input.pluginId, risk });
+      }
+    } catch (error) {
+      this.removeRecord(rec);
+      throw error;
     }
 
     return () => {
@@ -104,6 +146,9 @@ export class KernelHarnessService {
         // Ignore if already removed or registry torn down.
       }
       rec.installed = false;
+    }
+    if (this.extensionNames.get(rec.extension.name) === rec.pluginId) {
+      this.extensionNames.delete(rec.extension.name);
     }
     const list = this.registrations.get(rec.pluginId);
     if (list) {
@@ -140,7 +185,14 @@ export class KernelHarnessService {
         const hasThreadFilter = Boolean(rec.matchThread || (rec.threadKinds && rec.threadKinds.length > 0));
         if (!hasThreadFilter) continue;
         if (rec.threadKinds && rec.threadKinds.length > 0 && !rec.threadKinds.includes(thread.kind)) continue;
-        if (rec.matchThread && !rec.matchThread(bot, thread)) continue;
+        if (rec.matchThread) {
+          try {
+            if (!rec.matchThread(bot, thread)) continue;
+          } catch (error) {
+            log.warn(`kernel plugin '${pluginId}' matchThread threw; skipping extension '${rec.extension.name}'`, error);
+            continue;
+          }
+        }
         out.push(rec.extension);
       }
     }
@@ -153,7 +205,13 @@ export class KernelHarnessService {
       if (!this.isEnabledForBot(pluginId, botId)) continue;
       for (const rec of this.registrations.get(pluginId) ?? []) {
         if (!rec.frozenPrompt || !bot) continue;
-        const text = rec.frozenPrompt(bot).trim();
+        let text: string;
+        try {
+          text = rec.frozenPrompt(bot).trim();
+        } catch (error) {
+          log.warn(`kernel plugin '${pluginId}' frozenPrompt threw; skipping extension '${rec.extension.name}'`, error);
+          continue;
+        }
         if (!text) continue;
         parts.push(neutralizeSkillTags(neutralizeProtocolTags(text)));
       }

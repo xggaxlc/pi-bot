@@ -186,11 +186,23 @@ export function registerKernelPlugins(
     try {
       const result = await svc.rollback(id, body.stamp);
       if (!result.ok) {
-        return c.json({ ...result, error: result.error ?? '回滚失败', code: 'not_found' }, 404);
+        const status = /not found|No backups/i.test(result.error ?? '') ? 404 : 400;
+        return c.json(
+          {
+            ...result,
+            error: result.error ?? '回滚失败',
+            code: status === 404 ? 'not_found' : 'rollback_failed',
+            services: kernel.listServices(),
+            plugins: kernel.listPlugins(),
+          },
+          status,
+        );
       }
-      return c.json(result);
+      return c.json({ ...result, services: kernel.listServices(), plugins: kernel.listPlugins() });
     } catch (error) {
-      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'builtin_protected' }, 400);
+      const message = error instanceof Error ? error.message : String(error);
+      const isBuiltin = /built-in/i.test(message) || Boolean(kernel.getPluginLocation(id)?.builtin);
+      return c.json({ ok: false, error: message, code: isBuiltin ? 'builtin_protected' : 'rollback_failed' }, 400);
     }
   });
 
@@ -209,7 +221,7 @@ export function registerKernelPlugins(
       if (!result.ok) {
         return c.json({ ...result, error: result.error ?? `内核插件不存在: ${id}`, code: 'not_found' }, 404);
       }
-      return c.json(result);
+      return c.json({ ...result, services: kernel.listServices(), plugins: kernel.listPlugins() });
     } catch (error) {
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
     }
@@ -224,7 +236,7 @@ export function registerKernelPlugins(
     if (!plugin) {
       return c.json({ error: `内核插件不存在: ${id}`, code: 'not_found' }, 404);
     }
-    return c.json({ ok: true, plugin, services: kernel.listServices() });
+    return c.json({ ok: true, plugin, services: kernel.listServices(), plugins: kernel.listPlugins() });
   });
 
   app.put('/api/kernel-plugins/:id/state', async (c) => {
@@ -243,7 +255,7 @@ export function registerKernelPlugins(
     if (!updated) {
       return c.json({ error: `内核插件不存在或清单无效: ${id}`, code: 'not_found' }, 404);
     }
-    return c.json({ ok: true, plugin: updated, services: kernel.listServices() });
+    return c.json({ ok: true, plugin: updated, services: kernel.listServices(), plugins: kernel.listPlugins() });
   });
 
   // Dynamic authenticated plugin API mount: /api/p/:pluginId/*

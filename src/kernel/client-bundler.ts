@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
+import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 
 export const MAX_CLIENT_BUNDLE_BYTES = 512 * 1024;
 
@@ -78,8 +79,7 @@ function buildSharedShim(
 }
 
 function isContainedInDir(realDir: string, realTarget: string): boolean {
-  const rel = path.relative(realDir, realTarget);
-  return Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+  return !samePath(realDir, realTarget) && isPathInside(realDir, realTarget);
 }
 
 function pathExistsOrSymlink(target: string): boolean {
@@ -95,7 +95,10 @@ function resolveContainedFile(realDir: string, candidate: string, label: string)
   if (!pathExistsOrSymlink(candidate)) {
     throw new Error(`${label} not found`);
   }
-  const realTarget = fs.realpathSync(candidate);
+  const realTarget = realpathIfExists(candidate);
+  if (!realTarget) {
+    throw new Error(`${label} not found`);
+  }
   if (!isContainedInDir(realDir, realTarget)) {
     throw new Error(`${label} escapes plugin directory`);
   }
@@ -244,7 +247,10 @@ export class KernelClientBundler {
       throw new Error(`Invalid clientEntry path: ${clientEntry}`);
     }
 
-    const realDir = fs.realpathSync(pluginDir);
+    const realDir = realpathIfExists(pluginDir);
+    if (!realDir) {
+      throw new Error(`Plugin directory not found: ${pluginDir}`);
+    }
     const candidate = path.resolve(pluginDir, trimmed);
     const realEntry = resolveContainedFile(realDir, candidate, `Client entry '${trimmed}'`);
 
@@ -258,6 +264,7 @@ export class KernelClientBundler {
       jsx: 'automatic',
       jsxImportSource: 'react',
       absWorkingDir: realDir,
+      tsconfigRaw: '{}',
       define: { 'process.env.NODE_ENV': '"production"' },
       logLevel: 'silent',
       plugins: [createSharedPlugin(realDir, realEntry)],

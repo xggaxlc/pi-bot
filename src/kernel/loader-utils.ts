@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Context } from 'cordis';
+import { Context, Service } from 'cordis';
 import type { ExtensionConfigField } from '../contracts/extensions.js';
 import type {
   KernelCreatorTestResult,
@@ -10,11 +10,46 @@ import type {
   KernelPluginRegisteredRoute,
 } from '../contracts/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
-import { isPathInside, samePath } from '../domain/path-normalize.js';
+import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 import { KernelStorageService } from './storage-service.js';
 
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const MAX_CONFIG_JSON_BYTES = 128 * 1024;
+export const RESERVED_KERNEL_TOOL_NAMES = new Set([
+  'ext_inspect',
+  'ext_save',
+  'ext_test',
+  'ext_apply',
+  'ext_manage',
+]);
 export const EXCLUDED_PLUGIN_TOP_DIRS = new Set(['node_modules', '.git']);
+
+export function assertConfigSizeLimit(config: Record<string, unknown>, label: string): void {
+  const bytes = Buffer.byteLength(JSON.stringify(config), 'utf8');
+  if (bytes > MAX_CONFIG_JSON_BYTES) {
+    throw new Error(`${label} exceeds max JSON size (${bytes} bytes > ${MAX_CONFIG_JSON_BYTES} bytes)`);
+  }
+}
+
+export function assertValidKernelToolName(
+  pluginId: string,
+  rawName: string,
+  reservedToolNames?: ReadonlySet<string>,
+): string {
+  if (typeof rawName !== 'string' || !rawName.trim() || rawName !== rawName.trim()) {
+    throw new Error(`Kernel plugin '${pluginId}' cannot register a tool with an empty or whitespace-padded name`);
+  }
+  if (
+    rawName.startsWith('ext__') ||
+    rawName.startsWith('mcp_') ||
+    rawName.startsWith('pi.') ||
+    RESERVED_KERNEL_TOOL_NAMES.has(rawName) ||
+    reservedToolNames?.has(rawName)
+  ) {
+    throw new Error(`Kernel plugin '${pluginId}' cannot register reserved tool name '${rawName}'`);
+  }
+  return rawName;
+}
 
 export interface PluginModuleShape {
   name?: string;
@@ -105,7 +140,12 @@ export async function invokePluginComponent(
 ): Promise<unknown> {
   if (typeof comp === 'function') {
     if (/^class\s/.test(Function.prototype.toString.call(comp))) {
-      return await new (comp as new (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
+      const instance = new (comp as new (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
+      const init = (instance as Record<PropertyKey, unknown> | null)?.[Service.init];
+      if (typeof init === 'function') {
+        return await init.call(instance);
+      }
+      return await instance;
     }
     return await (comp as (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
   }
@@ -128,14 +168,16 @@ export function resolveConfigDefaults(
 }
 
 export function resolveContainedPluginEntry(pluginDir: string, entryRel: string): { realDir: string; realEntry: string } {
-  const realDir = fs.realpathSync(pluginDir);
+  const realDir = realpathIfExists(pluginDir);
+  if (!realDir) {
+    throw new Error(`Plugin directory not found: ${pluginDir}`);
+  }
   const candidate = path.resolve(pluginDir, entryRel);
-  if (!fs.existsSync(candidate)) {
+  const realEntry = realpathIfExists(candidate);
+  if (!realEntry) {
     throw new Error(`Entry file not found: ${entryRel}`);
   }
-  const realEntry = fs.realpathSync(candidate);
-  const rel = path.relative(realDir, realEntry);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.statSync(realEntry).isFile()) {
+  if (!isInsidePluginDir(realDir, realEntry) || !fs.statSync(realEntry).isFile()) {
     throw new Error(`Entry escapes plugin directory: ${entryRel}`);
   }
   return { realDir, realEntry };
@@ -378,6 +420,7 @@ export async function runKernelDryRunMount(options: {
   inject: string[];
   overrideConfig?: Record<string, unknown>;
   result: KernelCreatorTestResult;
+  tmpRoot?: string;
   onDisposeWarn?: (error: unknown) => void;
 }): Promise<void> {
   const { id, manifest, component, inject, overrideConfig, result, onDisposeWarn } = options;
@@ -388,7 +431,8 @@ export async function runKernelDryRunMount(options: {
     return;
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `pibot-kernel-dryrun-${id}-`));
+  const ownsTmpRoot = !options.tmpRoot;
+  const tmpRoot = options.tmpRoot ?? fs.mkdtempSync(path.join(os.tmpdir(), `pibot-kernel-dryrun-${id}-`));
   const storage = new KernelStorageService(path.join(tmpRoot, 'storage'));
   const tempCtx = new Context();
   const registeredRoutes: KernelPluginRegisteredRoute[] = [];
@@ -497,6 +541,8 @@ export async function runKernelDryRunMount(options: {
     } catch (error) {
       onDisposeWarn?.(error);
     }
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    if (ownsTmpRoot) {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   }
 }

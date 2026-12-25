@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 
 const require = createRequire(import.meta.url);
 
@@ -49,12 +50,16 @@ function buildSingletonMap(): Map<string, string> {
   return map;
 }
 
-/**
- * Converts a `file://` URL (possibly carrying `?v=...` or tsx's encoded `%3Fv=...`) into
- * a clean local path if and only if it resides inside a registered plugin root.
- */
-function cleanFilePathFromUrl(rawUrl: string): string | undefined {
-  if (!rawUrl.startsWith('file://') || pluginRoots.size === 0) return undefined;
+function isStrictlyInsideRoot(root: string, filePath: string): boolean {
+  const resolved = path.resolve(filePath);
+  if (samePath(root, resolved) || !isPathInside(root, resolved)) return false;
+  const real = realpathIfExists(resolved);
+  if (real && (samePath(root, real) || !isPathInside(root, real))) return false;
+  return true;
+}
+
+function rawFilePathFromUrl(rawUrl: string): string | undefined {
+  if (!rawUrl.startsWith('file://')) return undefined;
   const noQuery = rawUrl.split(/[?#]/, 1)[0]!;
   let filePath: string;
   try {
@@ -65,19 +70,66 @@ function cleanFilePathFromUrl(rawUrl: string): string | undefined {
   // Handle tsx rewriting `index.ts?v=1` into `index.ts%3Fv=1?v=1&tsx-commonjs-virtual-query=1`.
   const qIdx = filePath.indexOf('?');
   if (qIdx >= 0) filePath = filePath.slice(0, qIdx);
-  const resolved = path.resolve(filePath);
+  return path.resolve(filePath);
+}
+
+function findOwningRoot(filePath: string): string | undefined {
   for (const root of pluginRoots) {
-    const rel = path.relative(root, resolved);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
-      return resolved;
-    }
+    if (isStrictlyInsideRoot(root, filePath)) return root;
   }
   return undefined;
 }
 
+/**
+ * Converts a `file://` URL (possibly carrying `?v=...` or tsx's encoded `%3Fv=...`) into
+ * a clean local path if and only if it resides strictly inside the specified (or any registered) plugin root.
+ */
+function cleanFilePathFromUrl(rawUrl: string, requiredRoot?: string): string | undefined {
+  if (pluginRoots.size === 0) return undefined;
+  const resolved = rawFilePathFromUrl(rawUrl);
+  if (!resolved) return undefined;
+  if (requiredRoot) {
+    return isStrictlyInsideRoot(requiredRoot, resolved) ? resolved : undefined;
+  }
+  return findOwningRoot(resolved) ? resolved : undefined;
+}
+
+function extractCacheQuery(rawUrl: string): string {
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx >= 0) {
+    const search = rawUrl.slice(qIdx + 1).split('#', 1)[0]!;
+    const params = new URLSearchParams(search);
+    const v = params.get('v');
+    if (v) return `?v=${encodeURIComponent(v)}`;
+    const ct = params.get('creatorTest');
+    if (ct) return `?creatorTest=${encodeURIComponent(ct)}`;
+  }
+  const encMatch = rawUrl.match(/%3f([^?#]*)/i);
+  if (encMatch) {
+    try {
+      const params = new URLSearchParams(decodeURIComponent(encMatch[1]!));
+      const v = params.get('v');
+      if (v) return `?v=${encodeURIComponent(v)}`;
+      const ct = params.get('creatorTest');
+      if (ct) return `?creatorTest=${encodeURIComponent(ct)}`;
+    } catch {
+      // ignore malformed encoding
+    }
+  }
+  return '';
+}
+
 /** Register a plugin's real directory so its `.ts`/`.js` files load as ESM even without a local `package.json`. */
 export function registerKernelPluginRoot(realDir: string): void {
-  pluginRoots.add(path.resolve(realDir));
+  const normalized = realpathIfExists(realDir) ?? path.resolve(realDir);
+  pluginRoots.add(normalized);
+}
+
+/** Unregister a plugin's directory when removed/unloaded. */
+export function unregisterKernelPluginRoot(realDir: string): void {
+  const normalized = realpathIfExists(realDir) ?? path.resolve(realDir);
+  pluginRoots.delete(normalized);
+  pluginRoots.delete(path.resolve(realDir));
 }
 
 /**
@@ -85,7 +137,9 @@ export function registerKernelPluginRoot(realDir: string): void {
  * 1. Import `'pi-bot/kernel'`, `'cordis'`, `'hono'`, `'@earendil-works/pi-durable'`, and
  *    `'@earendil-works/pi-schema'` as exact host singletons;
  * 2. Load `.ts` / `.mts` / `.js` / `.mjs` modules as ESM with native Node 24 type stripping
- *    even when the plugin folder has no `package.json` (`"type": "module"`).
+ *    even when the plugin folder has no `package.json` (`"type": "module"`);
+ * 3. Propagate cache-busting query tokens (`?v=...` / `?creatorTest=...`) onto relative imports
+ *    and confine them strictly to the importing file's own plugin root.
  */
 export function installKernelModuleHooks(): void {
   if (installed) return;
@@ -114,30 +168,43 @@ export function installKernelModuleHooks(): void {
         }
       }
 
-      if (
-        (specifier.startsWith('./') || specifier.startsWith('../')) &&
-        context.parentURL &&
-        cleanFilePathFromUrl(context.parentURL)
-      ) {
-        const parentBase = context.parentURL.split(/[?#]/, 1)[0]!;
-        const decodedParent = parentBase.replace(/%3f[^/]*$/i, '');
-        const candidateUrl = new URL(specifier, decodedParent).href;
-        const cleanCandidate = cleanFilePathFromUrl(candidateUrl);
-        if (cleanCandidate && fs.existsSync(cleanCandidate) && /\.(?:ts|mts|js|mjs)$/i.test(cleanCandidate)) {
-          return {
-            url: candidateUrl,
-            format: formatForPath(cleanCandidate),
-            shortCircuit: true,
-          };
-        }
-        if (cleanCandidate && /\.js$/i.test(cleanCandidate)) {
-          const tsCandidate = cleanCandidate.replace(/\.js$/i, '.ts');
-          if (fs.existsSync(tsCandidate)) {
+      if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL) {
+        const parentPath = rawFilePathFromUrl(context.parentURL);
+        const parentRoot = parentPath ? findOwningRoot(parentPath) : undefined;
+        if (parentRoot) {
+          const parentBase = context.parentURL.split(/[?#]/, 1)[0]!;
+          const decodedParent = parentBase.replace(/%3f[^/]*$/i, '');
+          const candidateUrl = new URL(specifier, decodedParent).href;
+          const cleanCandidate = cleanFilePathFromUrl(candidateUrl, parentRoot);
+          if (!cleanCandidate) {
+            throw new Error(`Relative import '${specifier}' escapes plugin directory`);
+          }
+          const cacheQuery = extractCacheQuery(context.parentURL);
+          if (fs.existsSync(cleanCandidate) && /\.(?:ts|mts|js|mjs)$/i.test(cleanCandidate)) {
+            const realCandidate = realpathIfExists(cleanCandidate);
+            if (!realCandidate || !isStrictlyInsideRoot(parentRoot, realCandidate)) {
+              throw new Error(`Relative import '${specifier}' escapes plugin directory`);
+            }
+            const cleanHref = `${toFileUrl(realCandidate)}${cacheQuery}`;
             return {
-              url: toFileUrl(tsCandidate),
-              format: 'module-typescript',
+              url: cleanHref,
+              format: formatForPath(realCandidate),
               shortCircuit: true,
             };
+          }
+          if (/\.js$/i.test(cleanCandidate)) {
+            const tsCandidate = cleanCandidate.replace(/\.js$/i, '.ts');
+            if (fs.existsSync(tsCandidate)) {
+              const realTs = realpathIfExists(tsCandidate);
+              if (!realTs || !isStrictlyInsideRoot(parentRoot, realTs)) {
+                throw new Error(`Relative import '${specifier}' escapes plugin directory`);
+              }
+              return {
+                url: `${toFileUrl(realTs)}${cacheQuery}`,
+                format: 'module-typescript',
+                shortCircuit: true,
+              };
+            }
           }
         }
       }

@@ -7,9 +7,12 @@ interface MountedApp {
   app: Hono;
 }
 
-function buildRewrittenRequest(c: HonoContext, prefix: string): Request {
+const API_PREFIX_RE = /^\/api\/p\/[^/]+/;
+const WEBHOOK_PREFIX_RE = /^\/api\/webhooks\/p\/[^/]+/;
+
+function buildRewrittenRequest(c: HonoContext, prefixRe: RegExp): Request {
   const url = new URL(c.req.url);
-  let rest = url.pathname.slice(prefix.length);
+  let rest = url.pathname.replace(prefixRe, '');
   if (!rest.startsWith('/')) rest = `/${rest}`;
   url.pathname = rest;
 
@@ -91,7 +94,7 @@ export class KernelHttpService {
     if (!mounted) {
       return c.json({ error: `插件 API 未挂载或已停用: ${pluginId}`, code: 'plugin_route_not_found' }, 404);
     }
-    const req = buildRewrittenRequest(c, `/api/p/${pluginId}`);
+    const req = buildRewrittenRequest(c, API_PREFIX_RE);
     return await mounted.app.fetch(req, c.env);
   }
 
@@ -100,7 +103,7 @@ export class KernelHttpService {
     if (!mounted) {
       return c.json({ error: `插件 Webhook 未挂载或已停用: ${pluginId}`, code: 'plugin_webhook_not_found' }, 404);
     }
-    const req = buildRewrittenRequest(c, `/api/webhooks/p/${pluginId}`);
+    const req = buildRewrittenRequest(c, WEBHOOK_PREFIX_RE);
     return await mounted.app.fetch(req, c.env);
   }
 }
