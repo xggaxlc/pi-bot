@@ -2,9 +2,14 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import * as desModule from '../src/runtime/desktop/des.js';
-import * as rfbModule from '../src/runtime/desktop/rfb.js';
-import * as wireModule from '../src/runtime/desktop/rfb-wire.js';
+import * as desModule from '../kernel-plugins/desktop/server/des.js';
+import * as rfbModule from '../kernel-plugins/desktop/server/rfb.js';
+import * as wireModule from '../kernel-plugins/desktop/server/rfb-wire.js';
+import { KernelMediaService } from '../src/kernel/media-service.js';
+
+const media = new KernelMediaService();
+const encodeWebp = (rgba: Buffer, width: number, height: number, quality: number) =>
+  media.encodeRaw(rgba, { width, height, channels: 4, format: 'webp', removeAlpha: true, quality });
 
 const {
   DIRTY_RECT_FORMAT_WEBP,
@@ -655,4 +660,65 @@ test('Phase 2 split modules preserve all public exports and DES/wire behavior', 
   assert.equal(pkt.readUInt16BE(6), 3);
   assert.equal(pkt.readUInt16BE(8), 4);
   assert.deepEqual(pkt.subarray(10), Buffer.from([9, 8]));
+});
+
+test('RfbBridgeSession uses injected encodeWebp and falls back to opaque raw RGBA when omitted or failing', async () => {
+  const { DIRTY_RECT_FORMAT_RAW_RGBA } = rfbModule;
+
+  // 1) With encodeWebp backed by KernelMediaService -> WebP packet
+  const peer1 = new MockRfbPeer({ width: 4, height: 4 });
+  const ws1 = new FakeWebSocket();
+  const s1 = new RfbBridgeSession({ ws: ws1, host: '127.0.0.1', port: 5900, stream: peer1.createClientDuplex(), encodeWebp });
+  try {
+    s1.start();
+    peer1.startHandshake();
+    await waitFor(() => peer1.updateRequests.length === 1);
+    peer1.sendRawRect(0, 0, 4, 4);
+    await waitFor(() => ws1.sentBinary.length >= 1);
+    assert.equal(ws1.sentBinary[0][0], DIRTY_RECT_MAGIC);
+    assert.equal(ws1.sentBinary[0][1], DIRTY_RECT_FORMAT_WEBP);
+  } finally {
+    s1.close();
+  }
+
+  // 2) Without encodeWebp -> opaque raw RGBA fallback
+  const peer2 = new MockRfbPeer({ width: 2, height: 2 });
+  const ws2 = new FakeWebSocket();
+  const s2 = new RfbBridgeSession({ ws: ws2, host: '127.0.0.1', port: 5900, stream: peer2.createClientDuplex() });
+  try {
+    s2.start();
+    peer2.startHandshake();
+    await waitFor(() => peer2.updateRequests.length === 1);
+    peer2.sendRawRect(0, 0, 2, 2);
+    await waitFor(() => ws2.sentBinary.length >= 1);
+    assert.equal(ws2.sentBinary[0][0], DIRTY_RECT_MAGIC);
+    assert.equal(ws2.sentBinary[0][1], DIRTY_RECT_FORMAT_RAW_RGBA);
+    assert.equal(ws2.sentBinary[0].length, 10 + 2 * 2 * 4);
+    assert.equal(ws2.sentBinary[0][13], 0xff);
+  } finally {
+    s2.close();
+  }
+
+  // 3) Throwing encodeWebp -> opaque raw RGBA fallback
+  const peer3 = new MockRfbPeer({ width: 2, height: 2 });
+  const ws3 = new FakeWebSocket();
+  const s3 = new RfbBridgeSession({
+    ws: ws3,
+    host: '127.0.0.1',
+    port: 5900,
+    stream: peer3.createClientDuplex(),
+    encodeWebp: async () => {
+      throw new Error('encoder unavailable');
+    },
+  });
+  try {
+    s3.start();
+    peer3.startHandshake();
+    await waitFor(() => peer3.updateRequests.length === 1);
+    peer3.sendRawRect(0, 0, 2, 2);
+    await waitFor(() => ws3.sentBinary.length >= 1);
+    assert.equal(ws3.sentBinary[0][1], DIRTY_RECT_FORMAT_RAW_RGBA);
+  } finally {
+    s3.close();
+  }
 });

@@ -48,7 +48,6 @@ export interface CommandPaletteProps {
   onSelectBot: (botId: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
   onNewTopic?: () => void;
-  onToggleDesktop?: () => void;
   onToggleInspector?: () => void;
   onToggleSidebar?: () => void;
   onStopAll?: () => void;
@@ -93,7 +92,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSelectBot,
   onOpenSettings,
   onNewTopic,
-  onToggleDesktop,
   onToggleInspector,
   onToggleSidebar,
   onStopAll,
@@ -215,19 +213,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         keywords: 'inspector panel workspace 右侧工作台 面板 定时任务 协作',
         icon: <PanelRight className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onToggleInspector),
-      });
-    }
-
-    if (onToggleDesktop) {
-      out.push({
-        id: 'action:toggle-desktop',
-        section: 'actions',
-        sectionLabel: t('palette.section.actions'),
-        label: t('palette.desktop.label'),
-        keywords: 'desktop vnc remote x11 电脑桌面 远程桌面 桌面 屏幕',
-        description: t('palette.desktop.desc'),
-        icon: <Monitor className="h-4 w-4 text-[var(--text-secondary)]" />,
-        onExecute: () => closeAndRun(onToggleDesktop),
       });
     }
 
@@ -429,7 +414,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     query,
     activeBotId,
     onNewTopic,
-    onToggleDesktop,
     onToggleSidebar,
     sidebarOpen,
     onToggleInspector,

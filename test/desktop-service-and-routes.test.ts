@@ -12,14 +12,16 @@ import { Hono } from 'hono';
 import sharp from 'sharp';
 import { WebSocket } from 'ws';
 
-import type { DesktopStatus } from '../src/contracts/desktop.js';
+import type { DesktopStatus } from '../kernel-plugins/desktop/shared/types.js';
 
 const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-desktop-test-'));
 process.env.PI_BOT_DATA = tempDataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 delete process.env.PI_BOT_PASSWORD;
 
-const { app, platform, desktopService } = await import('../src/server.js');
+const { app, platform } = await import('../src/server.js');
+const { KernelHttpService } = await import('../src/kernel/http-registry.js');
+const { KernelMediaService } = await import('../src/kernel/media-service.js');
 const {
   DesktopService,
   buildIsolatedDesktopEnv,
@@ -27,8 +29,8 @@ const {
   defaultDetectPrimaryXorgDisplay,
   defaultVerifyManagedPid,
   normalizeVncPassword,
-} = await import('../src/runtime/desktop/service.js');
-const desktopEnvMod = await import('../src/runtime/desktop/env.js');
+} = await import('../kernel-plugins/desktop/server/service.js');
+const desktopEnvMod = await import('../kernel-plugins/desktop/server/env.js');
 const {
   DIRTY_RECT_FORMAT_WEBP,
   DIRTY_RECT_MAGIC,
@@ -39,20 +41,18 @@ const {
   RfbBridgeSession,
   encodeVncPasswordFile,
   vncDesEncrypt,
-} = await import('../src/runtime/desktop/rfb.js');
-const { attachDesktopWebSocket, registerDesktop, verifyDesktopUpgradeRequest } = await import('../src/routes/desktop.js');
+} = await import('../kernel-plugins/desktop/server/rfb.js');
+const { createDesktopApi, createDesktopWsHandler } = await import('../kernel-plugins/desktop/index.js');
+const { verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.js');
 const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, registerAuth, resolveInstanceSecret } = await import(
   '../src/routes/auth.js'
 );
 const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
 const { toAllowedHostSet, verifyHostHeader } = await import('../src/routes/host-guard.js');
 const { isOriginAllowed, toAllowedOriginSet } = await import('../src/routes/write-guard.js');
-const { buildEnablePrimaryDesktopCommand, runDesktopCli } = await import('../src/cli/desktop.js');
-const { runDoctor } = await import('../src/cli/doctor.js');
 
 after(async () => {
   delete process.env.PI_BOT_PASSWORD;
-  await desktopService.stop();
   await platform.stop();
   fs.rmSync(tempDataDir, { recursive: true, force: true });
 });
@@ -484,7 +484,7 @@ test('DesktopService (simulated Linux): 未安装 -> runSetup -> 已安装 -> st
   assert.equal(initial.running, false);
   assert.equal(initial.managed, true);
   assert.equal(initial.passwordlessSudo, true);
-  assert.equal(initial.installCommand, 'pi-bot desktop setup');
+  assert.equal(initial.installCommand, initial.aptCommand);
   assert.equal(initial.dependencies.length, 3);
   assert.equal(initial.dependencies.every((d) => !d.installed), true);
 
@@ -865,11 +865,14 @@ test('DesktopService (simulated Linux): 检测到主桌面 Xorg 与 x11vnc 时�
 test('RfbBridgeSession: 完整校验 RFB 3.8 握手、Raw->WebP、CopyRect、DesktopSize、指针/按键/中文文本/快捷键与 hd/saver 切换', async () => {
   const rfb = await startMockRfbServer({ width: 32, height: 32, name: 'PiTestDesktop' });
   const ws = new FakeBridgeWebSocket();
+  const media = new KernelMediaService();
   const session = new RfbBridgeSession({
     ws,
     host: '127.0.0.1',
     port: rfb.port,
     quality: 'hd',
+    encodeWebp: (rgba, width, height, quality) =>
+      media.encodeRaw(rgba, { width, height, channels: 4, format: 'webp', removeAlpha: true, quality }),
   });
 
   try {
@@ -1054,10 +1057,10 @@ test('RfbBridgeSession: 支持 RFB Type 2 VNC Auth DES 质询应答', async () =
 });
 
 // ---------------------------------------------------------------------------
-// 3. HTTP routes & /api/desktop/ws guards + upgrade bridge
+// 3. HTTP routes & /api/p/desktop/ws guards + upgrade bridge
 // ---------------------------------------------------------------------------
 
-test('HTTP routes: /api/desktop/{status,start,stop,restart,setup} 正常路径与 409 错误分支', async () => {
+test('HTTP routes: /api/p/desktop/{status,start,stop,restart,setup} 正常路径与 409 错误分支', async () => {
   let currentStatus = makeFakeStatus({ installed: false, running: false, passwordlessSudo: false });
   const calls: string[] = [];
   const fakeDesktop = {
@@ -1083,30 +1086,29 @@ test('HTTP routes: /api/desktop/{status,start,stop,restart,setup} 正常路径�
     },
   };
 
-  const mini = new Hono();
-  registerDesktop(mini, fakeDesktop as unknown as InstanceType<typeof DesktopService>);
+  const mini = createDesktopApi(fakeDesktop as unknown as InstanceType<typeof DesktopService>);
 
   // GET /status
-  const statusRes = await mini.request('http://localhost/api/desktop/status');
+  const statusRes = await mini.request('http://localhost/status');
   assert.equal(statusRes.status, 200);
   assert.equal(((await statusRes.json()) as DesktopStatus).installed, false);
 
   // POST /start when not installed -> 409 desktop_not_installed
-  const startUninstalled = await mini.request('http://localhost/api/desktop/start', { method: 'POST' });
+  const startUninstalled = await mini.request('http://localhost/start', { method: 'POST' });
   assert.equal(startUninstalled.status, 409);
   assert.equal(((await startUninstalled.json()) as { code: string }).code, 'desktop_not_installed');
 
   // POST /restart when not installed -> 409 desktop_not_installed
-  const restartUninstalled = await mini.request('http://localhost/api/desktop/restart', { method: 'POST' });
+  const restartUninstalled = await mini.request('http://localhost/restart', { method: 'POST' });
   assert.equal(restartUninstalled.status, 409);
   assert.equal(((await restartUninstalled.json()) as { code: string }).code, 'desktop_not_installed');
 
   // POST /setup without passwordless sudo -> 409 sudo_password_required
-  const setupNoSudo = await mini.request('http://localhost/api/desktop/setup', { method: 'POST' });
+  const setupNoSudo = await mini.request('http://localhost/setup', { method: 'POST' });
   assert.equal(setupNoSudo.status, 409);
   const setupNoSudoBody = (await setupNoSudo.json()) as { code: string; installCommand: string };
   assert.equal(setupNoSudoBody.code, 'sudo_password_required');
-  assert.equal(setupNoSudoBody.installCommand, 'pi-bot desktop setup');
+  assert.equal(setupNoSudoBody.installCommand, currentStatus.installCommand);
 
   // POST /start & /restart when unsupported -> 409 desktop_unsupported
   currentStatus = makeFakeStatus({
@@ -1116,48 +1118,56 @@ test('HTTP routes: /api/desktop/{status,start,stop,restart,setup} 正常路径�
     installed: false,
     running: false,
   });
-  const startUnsupported = await mini.request('http://localhost/api/desktop/start', { method: 'POST' });
+  const startUnsupported = await mini.request('http://localhost/start', { method: 'POST' });
   assert.equal(startUnsupported.status, 409);
   assert.equal(((await startUnsupported.json()) as { code: string }).code, 'desktop_unsupported');
 
-  const restartUnsupported = await mini.request('http://localhost/api/desktop/restart', { method: 'POST' });
+  const restartUnsupported = await mini.request('http://localhost/restart', { method: 'POST' });
   assert.equal(restartUnsupported.status, 409);
   assert.equal(((await restartUnsupported.json()) as { code: string }).code, 'desktop_unsupported');
 
   // POST /setup when non-linux -> 409 desktop_setup_unsupported
-  const setupUnsupported = await mini.request('http://localhost/api/desktop/setup', { method: 'POST' });
+  const setupUnsupported = await mini.request('http://localhost/setup', { method: 'POST' });
   assert.equal(setupUnsupported.status, 409);
   assert.equal(((await setupUnsupported.json()) as { code: string }).code, 'desktop_setup_unsupported');
 
   // POST /setup on Linux with passwordlessSudo -> 200
   currentStatus = makeFakeStatus({ platform: 'linux', installed: false, running: false, passwordlessSudo: true });
-  const setupOk = await mini.request('http://localhost/api/desktop/setup', { method: 'POST' });
+  const setupOk = await mini.request('http://localhost/setup', { method: 'POST' });
   assert.equal(setupOk.status, 200);
   assert.equal(((await setupOk.json()) as { ok: boolean }).ok, true);
 
   // POST /start, /restart, /stop when installed -> 200
   currentStatus = makeFakeStatus({ platform: 'linux', installed: true, running: false });
-  const startOk = await mini.request('http://localhost/api/desktop/start', { method: 'POST' });
+  const startOk = await mini.request('http://localhost/start', { method: 'POST' });
   assert.equal(startOk.status, 200);
   assert.equal(((await startOk.json()) as { ok: boolean; status: DesktopStatus }).status.running, true);
 
-  const restartOk = await mini.request('http://localhost/api/desktop/restart', { method: 'POST' });
+  const restartOk = await mini.request('http://localhost/restart', { method: 'POST' });
   assert.equal(restartOk.status, 200);
 
-  const stopOk = await mini.request('http://localhost/api/desktop/stop', { method: 'POST' });
+  const stopOk = await mini.request('http://localhost/stop', { method: 'POST' });
   assert.equal(stopOk.status, 200);
   assert.equal(((await stopOk.json()) as { ok: boolean; status: DesktopStatus }).status.running, false);
 
   assert.deepEqual(calls, ['setup', 'start', 'restart', 'stop']);
 });
 
-test('server.ts 接线: /api/desktop/* 受 hostGuard (421)、writeGuard (403) 与 authGuard (401) 保护', async () => {
-  const rebindRes = await app.request('http://pi-bot.test/api/desktop/status', {
+test('server.ts 接线: /api/p/desktop/* 受 hostGuard (421)、writeGuard (403) 与 authGuard (401) 保护', async () => {
+  const desktopPlugin = platform.kernel.getPlugin('desktop');
+  assert.ok(desktopPlugin, 'built-in desktop plugin should be discovered by server platform');
+  assert.equal(desktopPlugin.builtin, true);
+  assert.equal(desktopPlugin.status, 'active');
+  assert.ok(desktopPlugin.provides.includes('desktop'));
+  assert.ok(desktopPlugin.registeredRoutes.some((r) => r.kind === 'api' && r.prefix === '/api/p/desktop'));
+  assert.ok(desktopPlugin.registeredRoutes.some((r) => r.kind === 'ws' && r.prefix === '/api/p/desktop/ws'));
+
+  const rebindRes = await app.request('http://pi-bot.test/api/p/desktop/status', {
     headers: { host: 'evil.example.com' },
   });
   assert.equal(rebindRes.status, 421);
 
-  const crossOriginRes = await app.request('http://pi-bot.test/api/desktop/stop', {
+  const crossOriginRes = await app.request('http://pi-bot.test/api/p/desktop/stop', {
     method: 'POST',
     headers: { host: '127.0.0.1:3210', origin: 'https://evil.example.com' },
   });
@@ -1165,10 +1175,10 @@ test('server.ts 接线: /api/desktop/* 受 hostGuard (421)、writeGuard (403) �
 
   process.env.PI_BOT_PASSWORD = 'desktop-route-secret';
   try {
-    const unauth = await app.request('http://localhost/api/desktop/status');
+    const unauth = await app.request('http://localhost/api/p/desktop/status');
     assert.equal(unauth.status, 401);
 
-    const authed = await app.request('http://localhost/api/desktop/status', {
+    const authed = await app.request('http://localhost/api/p/desktop/status', {
       headers: { authorization: 'Bearer desktop-route-secret' },
     });
     assert.equal(authed.status, 200);
@@ -1179,7 +1189,7 @@ test('server.ts 接线: /api/desktop/* 受 hostGuard (421)、writeGuard (403) �
   }
 });
 
-test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到端桥接', async () => {
+test('/api/p/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到端桥接', async () => {
   const rfb = await startMockRfbServer({ width: 24, height: 24, name: 'WsBridgeBox' });
   let running = false;
   let startCount = 0;
@@ -1211,7 +1221,6 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
 
   const serverPassword = 'ws-guard-password';
   const serverSecret = resolveInstanceSecret();
-  // A signed token alone is no longer sufficient: use the actual login contract to register it.
   const authApp = new Hono();
   registerAuth(authApp, { password: serverPassword, secret: serverSecret });
   const login = await authApp.request('http://localhost/api/auth/login', {
@@ -1221,29 +1230,29 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
   assert.equal(login.status, 200);
   const validCookie = login.headers.get('set-cookie')!.split(';')[0];
 
-  // 1) verifyDesktopUpgradeRequest 守卫单测
-  const badHost = verifyDesktopUpgradeRequest(
+  // 1) verifyWebSocketUpgradeRequest 守卫单测
+  const badHost = verifyWebSocketUpgradeRequest(
     { headers: { host: 'evil.example.com' } } as http.IncomingMessage,
     { defaultHosts: ['localhost'], password: serverPassword, secret: serverSecret },
   );
   assert.equal(badHost.ok, false);
   if (!badHost.ok) assert.equal(badHost.status, 421);
 
-  const badOrigin = verifyDesktopUpgradeRequest(
+  const badOrigin = verifyWebSocketUpgradeRequest(
     { headers: { host: 'localhost:3210', origin: 'https://evil.example.com' } } as http.IncomingMessage,
     { defaultHosts: ['localhost'], password: serverPassword, secret: serverSecret },
   );
   assert.equal(badOrigin.ok, false);
   if (!badOrigin.ok) assert.equal(badOrigin.status, 403);
 
-  const noAuth = verifyDesktopUpgradeRequest(
+  const noAuth = verifyWebSocketUpgradeRequest(
     { headers: { host: 'localhost:3210', origin: 'http://localhost:3210' } } as http.IncomingMessage,
     { defaultHosts: ['localhost'], password: serverPassword, secret: serverSecret },
   );
   assert.equal(noAuth.ok, false);
   if (!noAuth.ok) assert.equal(noAuth.status, 401);
 
-  const okBearer = verifyDesktopUpgradeRequest(
+  const okBearer = verifyWebSocketUpgradeRequest(
     {
       headers: {
         host: 'localhost:3210',
@@ -1255,28 +1264,37 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
   );
   assert.equal(okBearer.ok, true);
 
-  // 2) 临时 HTTP 服务（port 0）验证 WS upgrade 拒绝对手与成功建立桥接
+  // 2) 临时 HTTP 服务（port 0）通过 KernelHttpService.mountWs 验证 WS upgrade 守卫与桥接
   const httpServer = http.createServer((_req, res) => {
     res.writeHead(404);
     res.end();
   });
-  const wsHandle = attachDesktopWebSocket(
-    httpServer,
-    fakeDesktop as unknown as InstanceType<typeof DesktopService>,
-    {
-      defaultHosts: ['localhost'],
-      allowedOrigins: ['https://allowed.example.com'],
-      password: serverPassword,
-      secret: serverSecret,
-    },
+  const media = new KernelMediaService();
+  const httpRegistry = new KernelHttpService();
+  httpRegistry.mountWs(
+    'desktop',
+    createDesktopWsHandler(fakeDesktop as unknown as InstanceType<typeof DesktopService>, {
+      encodeWebp: (rgba, width, height, quality) =>
+        media.encodeRaw(rgba, { width, height, channels: 4, format: 'webp', removeAlpha: true, quality }),
+    }),
+    { path: '/ws', auth: 'session' },
   );
+  const detachWs = httpRegistry.attachUpgradeServer(httpServer, {
+    verifyUpgrade: (req) =>
+      verifyWebSocketUpgradeRequest(req, {
+        defaultHosts: ['localhost'],
+        allowedOrigins: ['https://allowed.example.com'],
+        password: serverPassword,
+        secret: serverSecret,
+      }),
+  });
 
   await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
   const { port } = httpServer.address() as net.AddressInfo;
 
   const expectRejectedStatus = (headers: Record<string, string>) =>
     new Promise<number>((resolve, reject) => {
-      const client = new WebSocket(`ws://127.0.0.1:${port}/api/desktop/ws`, { headers });
+      const client = new WebSocket(`ws://127.0.0.1:${port}/api/p/desktop/ws`, { headers });
       client.once('unexpected-response', (_req, res) => {
         res.resume();
         resolve(res.statusCode ?? 0);
@@ -1301,8 +1319,7 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
       401,
     );
 
-    // 携带有效 Cookie + 允许来源，成功升级并自动启动桌面 + 收到 ready 与 WebP 二进制帧
-    const client = new WebSocket(`ws://127.0.0.1:${port}/api/desktop/ws?quality=saver`, {
+    const client = new WebSocket(`ws://127.0.0.1:${port}/api/p/desktop/ws?quality=saver`, {
       headers: {
         host: `127.0.0.1:${port}`,
         origin: 'https://allowed.example.com',
@@ -1359,153 +1376,34 @@ test('/api/desktop/ws 升级守卫 (421/403/401) 与真实 HTTP+WebSocket 端到
     assert.equal(logout.status, 200);
     assert.equal(await expectRejectedStatus({ host: `127.0.0.1:${port}`, origin: 'https://allowed.example.com', cookie: validCookie }), 401);
   } finally {
-    await wsHandle.close();
+    await detachWs();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     await rfb.close();
   }
 });
 
 // ---------------------------------------------------------------------------
-// 4. CLI (`src/cli/desktop.ts`) & `runDoctor` desktop informational field
+// 4. Built-in desktop plugin unload/reload lifecycle
 // ---------------------------------------------------------------------------
 
-test('CLI desktop 与 runDoctor desktop 信息字段', async () => {
-  const logs: string[] = [];
-  const errors: string[] = [];
-  const origLog = console.log;
-  const origError = console.error;
-  const origExitCode = process.exitCode;
-  console.log = (...args: unknown[]) => logs.push(args.map(String).join(' '));
-  console.error = (...args: unknown[]) => errors.push(args.map(String).join(' '));
+test('built-in desktop plugin disables and re-enables cleanly via kernel', async () => {
+  const before = platform.kernel.getPlugin('desktop');
+  assert.equal(before?.status, 'active');
 
-  let setupCalls = 0;
-  let interactiveCmd = '';
-  let mockStatus = makeFakeStatus({
-    platform: 'linux',
-    installed: false,
-    running: false,
-    passwordlessSudo: true,
-    dependencies: [{ name: 'Xvnc', installed: false, command: 'Xvnc', packageHint: 'tigervnc-standalone-server' }],
-    message: '未安装',
-  });
-  let mockSetupProgress = { state: 'idle' as 'idle' | 'running' | 'succeeded' | 'failed', logs: [] as string[] };
+  await platform.kernel.updatePluginState('desktop', { enabled: false });
+  assert.equal(platform.kernel.getPlugin('desktop')?.status, 'disabled');
+  assert.equal(platform.kernel.http.hasApi('desktop'), false);
+  assert.equal(platform.kernel.http.hasWs('desktop'), false);
+  const disabledRes = await app.request('http://localhost/api/p/desktop/status');
+  assert.equal(disabledRes.status, 404);
 
-  const fakeSvc = {
-    status: async () => mockStatus,
-    start: async () => ({ ok: true, status: makeFakeStatus({ running: true }) }),
-    stop: async () => ({ ok: true, status: makeFakeStatus({ running: false }) }),
-    restart: async () => ({ ok: true, status: makeFakeStatus({ running: true, display: ':99' }) }),
-    runSetup: async () => {
-      setupCalls += 1;
-      mockSetupProgress = { state: 'succeeded', logs: ['done installing'] };
-      return mockSetupProgress;
-    },
-    getSetupProgress: () => mockSetupProgress,
-    waitForSetup: async () => mockSetupProgress,
-  };
-
-  try {
-    await runDesktopCli(['--help']);
-    assert.ok(logs.some((l) => l.includes('pi-bot desktop - 内置远程桌面环境管理')));
-    assert.ok(logs.some((l) => l.includes('restart')));
-
-    logs.length = 0;
-    await runDesktopCli(['status'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-    assert.ok(logs.some((l) => l.includes('模式:     托管虚拟桌面 (Xvnc)')));
-    assert.ok(logs.some((l) => l.includes('安装状态: ❌ 未安装')));
-    assert.ok(logs.some((l) => l.includes('安装命令:')));
-
-    for (const [mode, expectedLabel] of [
-      ['primary-x11vnc', '主桌面共享 (x11vnc)'],
-      ['virtual-xvnc', '托管虚拟桌面 (Xvnc)'],
-      ['external', '外部 VNC 桌面'],
-      ['darwin', 'macOS 屏幕共享'],
-      ['unsupported', '不可用'],
-    ] as const) {
-      logs.length = 0;
-      const saved = mockStatus;
-      mockStatus = makeFakeStatus({ mode });
-      await runDesktopCli(['status'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-      assert.ok(
-        logs.some((l) => l.includes(`模式:     ${expectedLabel}`)),
-        `expected mode label ${expectedLabel} for ${mode}`,
-      );
-      mockStatus = saved;
-    }
-
-    logs.length = 0;
-    await runDesktopCli(['setup'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-    assert.equal(setupCalls, 1);
-    assert.ok(logs.some((l) => l.includes('done installing')));
-    assert.ok(logs.some((l) => l.includes('桌面环境安装完成')));
-
-    // 需要 sudo 密码时走交互式命令
-    mockStatus = { ...mockStatus, passwordlessSudo: false };
-    await runDesktopCli(['setup'], {
-      service: fakeSvc as unknown as InstanceType<typeof DesktopService>,
-      runInteractiveCommand: async (cmd) => {
-        interactiveCmd = cmd;
-        return 0;
-      },
-    });
-    assert.equal(interactiveCmd, mockStatus.aptCommand);
-
-    await runDesktopCli(['start'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-    await runDesktopCli(['stop'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-    await runDesktopCli(['restart'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-    assert.ok(logs.some((l) => l.includes('远程桌面已启动')));
-    assert.ok(logs.some((l) => l.includes('远程桌面已停止')));
-    assert.ok(logs.some((l) => l.includes('远程桌面已重启')));
-
-    const primaryCmd = buildEnablePrimaryDesktopCommand('duwei');
-    assert.match(primaryCmd, /apt-get install -y x11vnc/);
-    assert.match(primaryCmd, /WaylandEnable=false/);
-    assert.match(primaryCmd, /AutomaticLogin=duwei/);
-
-    let primaryRanCmd = '';
-    await runDesktopCli(['primary'], {
-      service: fakeSvc as unknown as InstanceType<typeof DesktopService>,
-      runInteractiveCommand: async (cmd) => {
-        primaryRanCmd = cmd;
-        return 0;
-      },
-    });
-    assert.match(primaryRanCmd, /apt-get install -y x11vnc/);
-    assert.ok(logs.some((l) => l.includes('已安装 x11vnc 并配置 Xorg 会话')));
-
-    // 未知子命令设 exitCode = 1
-    process.exitCode = 0;
-    await runDesktopCli(['bogus'], { service: fakeSvc as unknown as InstanceType<typeof DesktopService> });
-    assert.equal(process.exitCode, 1);
-    assert.ok(errors.some((e) => e.includes('未知子命令')));
-
-    // runDoctor 包含可选 desktop 信息字段且不影响 allOk
-    const freePort = await new Promise<number>((resolve) => {
-      const s = net.createServer();
-      s.listen(0, '127.0.0.1', () => {
-        const p = (s.address() as net.AddressInfo).port;
-        s.close(() => resolve(p));
-      });
-    });
-
-    const doctorRes = await runDoctor({
-      dataDir: tempDataDir,
-      port: freePort,
-      desktopService: fakeSvc as unknown as InstanceType<typeof DesktopService>,
-    });
-    assert.equal(doctorRes.allOk, true);
-    assert.deepEqual(doctorRes.desktop, {
-      ok: false,
-      platform: 'linux',
-      installed: false,
-      running: false,
-      message: '未安装',
-    });
-  } finally {
-    console.log = origLog;
-    console.error = origError;
-    process.exitCode = origExitCode;
-  }
+  await platform.kernel.updatePluginState('desktop', { enabled: true });
+  const after = platform.kernel.getPlugin('desktop');
+  assert.equal(after?.status, 'active');
+  assert.equal(platform.kernel.http.hasApi('desktop'), true);
+  assert.equal(platform.kernel.http.hasWs('desktop'), true);
+  const reenabledRes = await app.request('http://localhost/api/p/desktop/status');
+  assert.equal(reenabledRes.status, 200);
 });
 
 // ---------------------------------------------------------------------------
@@ -1897,7 +1795,7 @@ test('defaultDetectPrimaryXorgDisplay 与 status(): 检测 wayland-*、跳过死
     assert.ok(st.dependencies.some((d) => d.command === 'x11vnc' && !d.installed));
     assert.match(st.message, /DISPLAY=:0/);
     assert.match(st.message, /x11vnc/);
-    assert.match(st.message, /pi-bot desktop primary/);
+    assert.match(st.message, /安装 x11vnc/);
   } finally {
     await new Promise<void>((resolve) => x1Server.close(() => resolve()));
     fs.rmSync(base, { recursive: true, force: true });
@@ -2031,7 +1929,7 @@ test('桌面 WebSocket 升级与 HTTP 同源：Cookie 必须仍在服务器端�
     const options = { defaultHosts: ['localhost'], password, secret, now: () => nowMs, sessions };
     const sessionId = (await import('node:crypto')).randomBytes(32).toString('base64url');
     const signed = `${AUTH_COOKIE_NAME}=${encodeURIComponent(createSessionToken({ password, secret, nowMs, sessionId }))}`;
-    const upgrade = () => verifyDesktopUpgradeRequest(
+    const upgrade = () => verifyWebSocketUpgradeRequest(
       { headers: { host: 'localhost:3210', cookie: signed } } as unknown as http.IncomingMessage,
       options,
     );

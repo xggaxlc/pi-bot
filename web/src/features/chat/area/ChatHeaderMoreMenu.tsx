@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarClock, Monitor, MoreHorizontal, PanelRight, Square, Zap } from 'lucide-react';
+import { CalendarClock, MoreHorizontal, PanelRight, Square, Zap } from 'lucide-react';
 import { ContextRing, formatTokens } from '../../../components/ContextRing';
 import { usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
@@ -18,12 +18,10 @@ export interface ChatHeaderMoreMenuProps {
   enabledBotSchedulesCount: number;
   runningBotSchedulesCount: number;
   stoppableCount: number;
-  desktopOpen: boolean;
   rightPanelOpen: boolean;
   hasRunningTasks: boolean;
   onOpenSchedulesInspector: () => void;
   onOpenStopAll: () => void;
-  onToggleDesktop?: () => void;
   onToggleRightPanel: () => void;
   /** 受控开合（静态渲染测试与截图证据用）；不传则组件自己管。 */
   open?: boolean;
@@ -40,7 +38,7 @@ const VALUE = 'ml-auto shrink-0 text-[11px] tabular-nums text-[var(--text-muted)
 
 /**
  * 窄屏（< sm）顶栏的「更多」：把**独立于正在做的事**的指示与开关收进一个可点的弹层里
- * （轮次 / 上下文环 / 定时任务 / 全部停止 / 电脑桌面 / 工作台面板）；未读与新话题留在栏上。
+ * （轮次 / 上下文环 / 定时任务 / 全部停止 / 插件面板 / 工作台面板）；未读与新话题留在栏上。
  *
  * 为什么不是 `@radix-ui/react-dropdown-menu`（侧栏 Bot 行用的是它）：本项要能在**静态渲染**里
  * 断言「展开态」——Radix 的 Portal 在 `renderToStaticMarkup` 下恒为空串（`test/helpers/web.ts` 的
@@ -61,12 +59,10 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
   enabledBotSchedulesCount,
   runningBotSchedulesCount,
   stoppableCount,
-  desktopOpen,
   rightPanelOpen,
   hasRunningTasks,
   onOpenSchedulesInspector,
   onOpenStopAll,
-  onToggleDesktop,
   onToggleRightPanel,
   open: controlledOpen,
   onOpenChange,
@@ -241,21 +237,6 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
 
           {/* 上面是指示 / 动作，下面是两个「开关」，一条细线分开。 */}
           {hasRowsAboveDivider && <div className="my-1 h-px bg-[var(--border-subtle)]" aria-hidden="true" />}
-
-          {onToggleDesktop && (
-            <button
-              type="button"
-              onClick={runAndClose(onToggleDesktop)}
-              aria-label={desktopOpen ? t('chat.header.hideDesktop') : t('chat.header.openDesktop')}
-              aria-pressed={desktopOpen}
-              data-more-item="desktop"
-              className={ACTION_ROW}
-            >
-              <Monitor className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-              <span>{t('chat.header.moreMenuDesktop')}</span>
-              <span className={VALUE}>{desktopOpen ? t('chat.header.moreMenuExpanded') : t('chat.header.moreMenuCollapsed')}</span>
-            </button>
-          )}
 
           {headerPluginPanels.map((panel) => {
             const PanelIcon = panel.icon;

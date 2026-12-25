@@ -10,12 +10,17 @@ import {
 import type { BotConfig } from '../../../domain/types.js';
 import { isPlatformOnlyEnvKey } from '../../acp/process-pool.js';
 import { defaultLocalEnv } from '../../conversation-env.js';
-import { normalizeVncPassword } from '../../desktop/env.js';
 import { applyShellIsolation } from '../../shell-isolation.js';
 import type { PluginServices } from '../../services.js';
 import { awaitBridgeToolApproval, type BridgeApprovalDeps } from '../bridge-approval.js';
 import type { AcpBridgeSessionContext, BridgeToolResult } from '../types.js';
 import { resolveAcpWorkspaceRoot } from './messaging.js';
+
+function extractEffectiveVncPassword(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^[\x20-\x7e]+$/.test(trimmed)) return undefined;
+  return trimmed.length > 8 ? trimmed.slice(0, 8) : trimmed;
+}
 
 const DEFAULT_SECRET_BASH_TIMEOUT_SEC = 120;
 const MAX_SECRET_BASH_TIMEOUT_SEC = 600;
@@ -169,7 +174,7 @@ export async function runSecretBashTool(
   const cwd = await resolveAcpWorkspaceRoot(services, bot, context.conversationId, deps.options.acpConfigPath);
   const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
   const desktopPassword = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
-  const effectiveDesktopPassword = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password;
+  const effectiveDesktopPassword = extractEffectiveVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD);
   const extraRedactions = [adminPassword, desktopPassword, effectiveDesktopPassword].filter(
     (v): v is string => Boolean(v),
   );

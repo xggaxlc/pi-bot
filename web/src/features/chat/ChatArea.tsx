@@ -64,9 +64,6 @@ export { describeBotMessageTitle } from './area/chatTitles';
 const RightTaskPanel = lazy(() =>
   import('../board/RightTaskPanel').then((m) => ({ default: m.RightTaskPanel })),
 );
-const DesktopPanel = lazy(() =>
-  import('../desktop/DesktopPanel').then((m) => ({ default: m.DesktopPanel })),
-);
 const TodoPanel = lazy(() =>
   import('./area/TodoPanel').then((m) => ({ default: m.TodoPanel })),
 );
@@ -98,7 +95,6 @@ export interface ChatAreaProps {
   focusSchedulesSeq?: number;
   openResetSeq?: number;
   openStopAllSeq?: number;
-  toggleDesktopSeq?: number;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (
@@ -177,7 +173,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   focusSchedulesSeq = 0,
   openResetSeq = 0,
   openStopAllSeq = 0,
-  toggleDesktopSeq = 0,
   approvals = [],
   onOpenMobileMenu,
   onSendMessage,
@@ -226,23 +221,8 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     openSchedulesInspector,
   } = useInspectorPanel(focusSchedulesSeq);
 
-  const [desktopOpenRaw, setDesktopOpenRaw] = useState(false);
-  const desktopPresence = usePresence(desktopOpenRaw, 170);
   const rightPanelPresence = usePresence(rightPanelOpenRaw, 170);
-  const desktopOpen = desktopPresence.present;
   const rightPanelOpen = rightPanelPresence.present;
-  const updateDesktopOpen = useCallback((next: boolean) => {
-    setDesktopOpenRaw(next);
-  }, []);
-  const lastToggleDesktopSeqRef = useRef(toggleDesktopSeq);
-  useEffect(() => {
-    if (toggleDesktopSeq !== lastToggleDesktopSeqRef.current) {
-      lastToggleDesktopSeqRef.current = toggleDesktopSeq;
-      if (toggleDesktopSeq > 0) {
-        setDesktopOpenRaw((prev) => !prev);
-      }
-    }
-  }, [toggleDesktopSeq]);
 
   const currentHandoffTask = useSlice((state) => state.ui.work);
   const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId, state.session.activeBotId));
@@ -617,7 +597,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
           runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
           stoppableCount={ctrl.stoppableCount}
-          desktopOpen={desktopOpenRaw}
           rightPanelOpen={rightPanelOpenRaw}
           hasRunningTasks={tasks.some((t) => t.status === 'running')}
           transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
@@ -628,7 +607,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
           onOpenSchedulesInspector={openSchedulesInspector}
           onOpenStopAll={() => ctrl.openStopAll()}
           onOpenConfirmReset={() => ctrl.openConfirmReset()}
-          onToggleDesktop={() => updateDesktopOpen(!desktopOpenRaw)}
           onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
         />
 
@@ -846,18 +824,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </div>
           </div>
         </div>
-
-        {/* 远程电脑桌面面板 (按需懒加载，默认关闭以节省流量) */}
-        {desktopOpen ? (
-          <ErrorBoundary title="dialogs.eb.desktop">
-            <Suspense fallback={<InspectorSkeleton />}>
-              <DesktopPanel
-                open={desktopPresence.visible}
-                onClose={() => updateDesktopOpen(false)}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
 
         {/* 插件工作区并排分栏（通用可扩展面板位，随插件动态挂载与卸载） */}
         <WorkspacePanelDock activeBot={activeBot} conversationId={activeConversationId} />

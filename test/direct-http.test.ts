@@ -33,8 +33,8 @@ globalThis.fetch = async (input, init = {}) => {
   const response = { id: 'resp', status: 'completed', model: body.model, output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } };
   return new Response([{ type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_text.delta', output_index: 0, delta: text }, { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
 };
-const { app, platform, maintenance, desktopService } = await import('../src/server.js');
-after(async () => { maintenance.stop(); await desktopService.stop(); await platform.stop(); globalThis.fetch = oldFetch; http.createServer = oldServer; syncBuiltinESMExports(); fs.rmSync(root, { recursive: true, force: true }); });
+const { app, platform, maintenance } = await import('../src/server.js');
+after(async () => { maintenance.stop(); await platform.stop(); globalThis.fetch = oldFetch; http.createServer = oldServer; syncBuiltinESMExports(); fs.rmSync(root, { recursive: true, force: true }); });
 const wait = async <T>(fn: () => Promise<T | false | undefined>): Promise<T> => { const end = Date.now() + 15000; for (;;) { const r = await fn(); if (r) return r; assert(Date.now() < end, 'fixture timeout'); await delay(5); } };
 test('direct browser HTTP auth: port conflict retry, cancel, two concurrent Harness bots, refresh, 401 and logout isolate key', async t => {
   const original = DirectConnection.prototype.refresh;

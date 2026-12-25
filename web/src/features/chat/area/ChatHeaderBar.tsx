@@ -10,7 +10,6 @@ import {
   CalendarClock,
   Menu,
   MessageSquarePlus,
-  Monitor,
   PanelRight,
   Search,
   ShieldAlert,
@@ -31,7 +30,6 @@ export interface ChatHeaderBarProps {
   enabledBotSchedulesCount: number;
   runningBotSchedulesCount: number;
   stoppableCount: number;
-  desktopOpen?: boolean;
   rightPanelOpen: boolean;
   hasRunningTasks: boolean;
   transcriptSyncing?: boolean;
@@ -45,7 +43,6 @@ export interface ChatHeaderBarProps {
   onOpenSchedulesInspector: () => void;
   onOpenStopAll: () => void;
   onOpenConfirmReset: () => void;
-  onToggleDesktop?: () => void;
   onToggleRightPanel: () => void;
 }
 
@@ -68,7 +65,6 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   enabledBotSchedulesCount,
   runningBotSchedulesCount,
   stoppableCount,
-  desktopOpen = false,
   rightPanelOpen,
   hasRunningTasks,
   transcriptSyncing = false,
@@ -81,7 +77,6 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   onOpenSchedulesInspector,
   onOpenStopAll,
   onOpenConfirmReset,
-  onToggleDesktop,
   onToggleRightPanel,
 }) => {
   const { t } = useI18n();
@@ -236,24 +231,6 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       )}
 
       <div className="hidden sm:flex items-center gap-1.5">
-        {/* 电脑桌面面板开关 */}
-        {onToggleDesktop && (
-          <Hint label={desktopOpen ? t('chat.header.hideDesktop') : t('chat.header.openDesktop')}>
-            <button
-              aria-label={desktopOpen ? t('chat.header.hideDesktop') : t('chat.header.openDesktop')}
-              type="button"
-              onClick={onToggleDesktop}
-              className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
-                desktopOpen
-                  ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              <Monitor className="w-4 h-4" />
-            </button>
-          </Hint>
-        )}
-
         {/* 插件注册的工作区面板开关 */}
         {headerPluginPanels.map((panel) => {
           const PanelIcon = panel.icon;
@@ -313,12 +290,10 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         enabledBotSchedulesCount={enabledBotSchedulesCount}
         runningBotSchedulesCount={runningBotSchedulesCount}
         stoppableCount={stoppableCount}
-        desktopOpen={desktopOpen}
         rightPanelOpen={rightPanelOpen}
         hasRunningTasks={hasRunningTasks}
         onOpenSchedulesInspector={onOpenSchedulesInspector}
         onOpenStopAll={onOpenStopAll}
-        onToggleDesktop={onToggleDesktop}
         onToggleRightPanel={onToggleRightPanel}
         open={moreMenuOpen}
         onOpenChange={onMoreMenuOpenChange}

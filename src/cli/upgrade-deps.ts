@@ -6,7 +6,7 @@ import path from 'node:path';
  *
  * 为什么需要它：`npm ci` 的第一件事是清空 `node_modules`。Windows 不允许删除一个正被进程映射的文件，而
  * **服务进程自己就加载着** `node_modules/@img/sharp-win32-x64/lib/libvips-42.dll`（`src/media/image-process.ts`、
- * `src/plugins/coding/file-tools.ts`、`src/runtime/desktop/rfb.ts` 都 `import sharp`）。于是「服务还活着 +
+ * `src/plugins/coding/file-tools.ts`、`src/kernel/media-service.ts` 都 `import sharp`）。于是「服务还活着 +
  * lockfile 变了要 `npm ci`」这条组合在 Windows 上必然 EPERM，而且是在**已经删掉一部分之后**才失败：树坏了、
  * 旧服务还在跑、随后的回滚又去停服务换数据库——一次失败的升级直接变成一次停机（2026-12-04 两次网页升级都是
  * 这个现场，日志在 `scratch/upgrade-2026-12-04T02-10-15-473Z.log`）。

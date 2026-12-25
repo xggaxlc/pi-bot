@@ -149,7 +149,11 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
     installModules: () => installPlatformModules(),
     fetcher: async () => {
       const resp = await app.request('/api/kernel-plugins/clients');
-      return (await resp.json()) as any;
+      const data = (await resp.json()) as { clients: Array<{ id: string }>; safeMode: boolean };
+      return {
+        ...data,
+        clients: data.clients.filter((c) => c.id === 'perf-metrics'),
+      };
     },
     importer: async () => importBundledClientModule(compiled.code, tmp, 'perf-client'),
   });
@@ -541,9 +545,19 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
     assert.ok(collapsedJson.includes('data-kernel-plugin-builtin'));
     assert.ok(collapsedJson.includes('内置'));
 
-    // Expand the perf-metrics card
+    // Expand the perf-metrics card specifically (desktop is also a built-in plugin)
+    const nodeText = (n: any): string =>
+      typeof n === 'string'
+        ? n
+        : typeof n === 'number'
+          ? String(n)
+          : Array.isArray(n?.children)
+            ? n.children.map(nodeText).join(' ')
+            : '';
     const expandBtn = tree.root.findAllByType('button').find((b: any) =>
-      typeof b.props.className === 'string' && b.props.className.includes('text-left min-w-0 flex-1'),
+      typeof b.props.className === 'string' &&
+      b.props.className.includes('text-left min-w-0 flex-1') &&
+      nodeText(b).includes('perf-metrics'),
     );
     assert.ok(expandBtn, 'should find expand button for perf-metrics card');
     await act(async () => {

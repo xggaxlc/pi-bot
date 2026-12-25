@@ -30,9 +30,8 @@ const { Sheet } = await importWeb<typeof import('../web/src/ui/Sheet.js')>('ui/S
 const { RightTaskPanel } = await importWeb<
   typeof import('../web/src/features/board/RightTaskPanel.js')
 >('features/board/RightTaskPanel');
-const { DesktopPanel } = await importWeb<
-  typeof import('../web/src/features/desktop/DesktopPanel.js')
->('features/desktop/DesktopPanel');
+const { WorkspacePanelDock } = await importWeb<any>('plugins/WorkspacePanelDock');
+const { PanelRegistry } = await importWeb<any>('plugins/workbenchRegistry');
 const { SettingsModelPicker } = await importWeb<
   typeof import('../web/src/components/SettingsModelPicker.js')
 >('components/SettingsModelPicker');
@@ -444,11 +443,26 @@ test('motion 组件 SSR 渲染：open=false 不输出弹层内容，open=true �
   assert.ok(rightOpen.includes('animate-sheet-right'));
   assert.ok(rightOpen.includes('data-inspector-section'));
 
-  // 4. DesktopPanel
-  const desktopClosed = await renderUi(h(DesktopPanel, { open: false, onClose: () => {} }));
+  // 4. WorkspacePanelDock
+  const dockRegistry = new PanelRegistry();
+  dockRegistry.register(
+    {
+      id: 'desktop',
+      title: '电脑桌面',
+      icon: () => h('svg'),
+      component: () => h('div', null, '电脑桌面'),
+    },
+    'desktop',
+  );
+  const desktopClosed = await renderUi(
+    h(WorkspacePanelDock, { activeBot: null, conversationId: null, registry: dockRegistry }),
+  );
   assert.equal(desktopClosed, '');
 
-  const desktopOpen = await renderUi(h(DesktopPanel, { open: true, onClose: () => {} }));
+  dockRegistry.open('desktop');
+  const desktopOpen = await renderUi(
+    h(WorkspacePanelDock, { activeBot: null, conversationId: null, registry: dockRegistry }),
+  );
   assert.ok(desktopOpen.includes('<aside'));
   assert.ok(desktopOpen.includes('animate-sheet-right'));
   assert.ok(desktopOpen.includes('电脑桌面'));
@@ -483,7 +497,6 @@ test('motion 组件 SSR 渲染：open=false 不输出弹层内容，open=true �
     enabledBotSchedulesCount: 1,
     runningBotSchedulesCount: 0,
     stoppableCount: 0,
-    desktopOpen: false,
     rightPanelOpen: false,
     hasRunningTasks: false,
     onOpenSchedulesInspector: () => {},
