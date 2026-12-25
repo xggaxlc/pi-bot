@@ -80,4 +80,11 @@ export const enFeishu = {
   'feishu.confirm.unbind.title': 'Unbind Feishu?',
   'feishu.confirm.unbind.desc': 'Pending messages will be discarded, and this Bot will stop receiving and replying to messages in the bound group. You can scan again later to reconnect.',
   'feishu.confirm.unbind.confirm': 'Unbind',
+
+  'feishu.access.label': 'Allow all group members to @mention',
+  'feishu.access.enabledNote': 'Sensitive actions rely on the Bot following its prompt, not a hard block.',
+  'feishu.access.confirm.title': 'Allow all group members to @mention?',
+  'feishu.access.confirm.desc': 'Anyone in the group will be able to ask this Bot to act. Files and data it can read may be sent to the group, and saved credentials could be coaxed out. Only enable this in a group where you trust every member.',
+  'feishu.access.confirm.confirm': 'Enable',
+  'feishu.access.saveFailed': 'Failed to save. Please try again.',
 } as const;

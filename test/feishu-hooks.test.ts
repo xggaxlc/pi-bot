@@ -295,7 +295,7 @@ test('feishu_send is judged like send_file, secrets included', async () => {
   assert.equal(protectedSecretsRefusal('feishu_send', { text: 'x' }, path.join(data, 'secrets')), undefined, 'text only');
 });
 
-test('routes: the state shows who may mention the bot; changing it is not open yet', async () => {
+test('routes: the state shows who may mention the bot and lets it be changed', async () => {
   const bot = newBot('Routes');
   const call = async (method: string, url: string, body?: unknown) => {
     const res = await app.request(`http://localhost${url}`, {
@@ -312,8 +312,8 @@ test('routes: the state shows who may mention the bot; changing it is not open y
   const { binding } = (await call('GET', `/api/bots/${bot.id}/feishu`)).json;
   assert.equal(binding.accessMode, 'everyone');
   const change = await call('PUT', `/api/bots/${bot.id}/feishu/access`, { mode: 'everyone' });
-  assert.equal(change.status, 501);
-  assert.match(change.json.error, /还没有开放/);
+  assert.equal(change.status, 200);
+  assert.equal(change.json.binding.accessMode, 'everyone');
   assert.equal((await call('PUT', '/api/bots/nobody/feishu/access', { mode: 'owner' })).status, 404);
   F.startFeishuRebind(live, bot.id, false, 2);
   assert.equal('accessMode' in (await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding, false);

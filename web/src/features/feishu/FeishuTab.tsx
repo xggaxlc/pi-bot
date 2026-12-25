@@ -12,6 +12,7 @@ import { resolveSafeHttpUrl } from '../../lib/safeUrl';
 import { Button } from '../../ui/Button';
 import { Surface } from '../../ui/Surface';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
+import { FeishuAccessSection } from './FeishuAccessSection';
 import { FeishuCandidateList } from './FeishuCandidateList';
 import { FeishuQrCode } from './FeishuQrCode';
 import {
@@ -534,6 +535,13 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                   </dd>
                 </div>
               </dl>
+
+              <FeishuAccessSection
+                botId={snapshot.botId}
+                active={modalOpen && active}
+                accessMode={binding.accessMode ?? 'owner'}
+                onSaved={(id, state) => controller.acceptState(id, state)}
+              />
 
               {binding.lastError && !isSuspendedOrBlocked && (
                 <p
