@@ -34,7 +34,8 @@ export function world(options: { limits?: Record<string, unknown> } = {}) {
   const clock = { at: 1_700_000_000_000 };
   const now = () => clock.at;
   const alive = new Set<string>();
-  const store = { getBot: (id: string) => (alive.has(id) ? ({ id } as never) : undefined) };
+  const names = new Map<string, string>();
+  const store = { getBot: (id: string) => (alive.has(id) ? ({ id, name: names.get(id) ?? id } as never) : undefined) };
   const fake = fakeFeishu(now);
   const boot = (over: { here?: typeof HERE; load?: FakeFeishu['load'] | null; retryMs?: number[]; groupReadMs?: number } = {}) => {
     const service = new FeishuService({
@@ -50,9 +51,10 @@ export function world(options: { limits?: Record<string, unknown> } = {}) {
     });
     return { service, link, registrations };
   };
-  const bot = () => {
+  const bot = (name?: string) => {
     const id = `fc${++bots}`;
     alive.add(id);
+    names.set(id, name ?? `Bot ${id}`);
     return id;
   };
   return { db, clock, alive, fake, boot, bot, ...boot() };

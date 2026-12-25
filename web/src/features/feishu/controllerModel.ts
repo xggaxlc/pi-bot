@@ -26,6 +26,8 @@ export interface FeishuSnapshot {
   binding: FeishuBindingView | null;
   registerSession: FeishuRegisterStart | null;
   registerOutcome: FeishuRegisterOutcome | null;
+  /** Why the scan failed, when the server gave plain words (e.g. an app already used by another bot). */
+  registerMessage: string;
   remainingMs: number;
   starting: boolean;
   cancelling: boolean;
@@ -90,6 +92,7 @@ export const defaultFeishuApi: FeishuApiClient = {
 export const CLEAR_REGISTER = {
   registerSession: null,
   registerOutcome: null,
+  registerMessage: '',
   remainingMs: 0,
 } as const;
 export const CLEAR_POLL = { pollError: '', pollStopped: false } as const;

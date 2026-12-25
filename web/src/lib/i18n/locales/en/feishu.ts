@@ -8,13 +8,14 @@ export const enFeishu = {
   'feishu.immediateEffect': 'Changes in this tab take effect immediately.',
 
   'feishu.unbound.title': 'Feishu is not connected',
-  'feishu.unbound.desc': 'Scan with Feishu to create and connect a bot app, then bind a group to chat with this Bot.',
+  'feishu.unbound.desc': 'Scan with Feishu to connect a bot app, then bind a group to chat with this Bot.',
   'feishu.unbound.connect': 'Connect Feishu',
   'feishu.unbound.connecting': 'Preparing QR code…',
 
   'feishu.register.connecting': 'Connecting…',
   'feishu.register.title': 'Scan with Feishu to authorize',
   'feishu.register.desc': 'Scan the QR code below using the Feishu mobile app. On a phone, you can open the authorization link directly.',
+  'feishu.register.pickHint': 'You can create a new Feishu app or select an existing one. Do not select an app already in use elsewhere, or that side will be affected and messages will be lost.',
   'feishu.register.qrAria': 'Feishu authorization QR code',
   'feishu.register.qrLoading': 'Generating QR code…',
   'feishu.register.qrFailed': 'Could not render the QR code. Use the link below instead.',
@@ -33,6 +34,7 @@ export const enFeishu = {
   'feishu.waiting.ownerKnownHint': 'Add the bot to a group, then @mention it once in that group.',
   'feishu.waiting.ownerUnknownHint': 'Ask the owner to @mention the bot once in a group, then confirm below.',
   'feishu.waiting.pollingHint': 'Checking for new mentions automatically…',
+  'feishu.waiting.receiveHint': 'If no messages arrive, check the Feishu developer console: this app must have the bot capability enabled, subscribe to the "receive messages" event, and use "long connection" as the subscription mode.',
   'feishu.waiting.pollError': 'Auto-refresh failed. Please try again.',
   'feishu.waiting.empty': 'No @mention messages received yet.',
   'feishu.waiting.candidatesTitle': 'Pending confirmation ({count})',

@@ -15,7 +15,14 @@ import type { FeishuRegisterStart, FeishuRegisterStatus } from '../../contracts/
 import { getFeishuBinding } from '../../db/feishu.js';
 import { createLogger } from '../../log.js';
 import { errorMessage } from '../errors.js';
-import { FEISHU_APP_ID_RE, FEISHU_LINK_TEXT, FeishuRequestError, type FeishuLink } from './link.js';
+import {
+  FEISHU_APP_ID_RE,
+  FEISHU_LINK_TEXT,
+  FeishuAppTakenError,
+  FeishuRequestError,
+  feishuAppTakenText,
+  type FeishuLink,
+} from './link.js';
 import { FeishuRegisterError, type FeishuPlatform, type FeishuRegistration } from './platform.js';
 
 const log = createLogger('feishu-register');
@@ -30,8 +37,8 @@ export const FEISHU_REGISTER_TEXT = {
   failed: '连不上飞书，扫码没有完成。请检查网络后重新扫码。',
   cancelled: '已取消扫码。',
   badApp: '飞书返回的应用信息不完整，没能完成接入。请重新扫码。',
-  unreachableAfterScan: '飞书应用已经建好，但暂时连不上飞书，没能完成接入。稍后再点一次“接入飞书”，会直接用这个应用，不用重新扫码。',
-  notSaved: '飞书应用已经建好，但没能保存下来。请检查数据目录是否可写，然后再点一次“接入飞书”。',
+  unreachableAfterScan: '飞书应用已经选好，但暂时连不上飞书，没能完成接入。稍后再点一次“接入飞书”，会直接用这个应用，不用重新扫码。',
+  notSaved: '飞书应用已经选好，但没能保存下来。请检查数据目录是否可写，然后再点一次“接入飞书”。',
 };
 
 export const FEISHU_REGISTER_LIMITS = {
@@ -64,7 +71,7 @@ interface Session {
 
 export interface FeishuRegistrationsDeps {
   db: DatabaseSync;
-  link: Pick<FeishuLink, 'platform' | 'adopt' | 'keep' | 'kept' | 'sync' | 'noteOf' | 'grant' | 'busy' | 'onRevoke'>;
+  link: Pick<FeishuLink, 'platform' | 'adopt' | 'keep' | 'kept' | 'takenBy' | 'sync' | 'noteOf' | 'grant' | 'busy' | 'onRevoke'>;
   botExists: (botId: string) => boolean;
   now?: () => number;
   limits?: Partial<FeishuRegisterLimits>;
@@ -203,13 +210,13 @@ export class FeishuRegistrations {
     const platform = await this.deps.link.platform();
     if (overtaken()) throw new FeishuRequestError(409, FEISHU_REGISTER_TEXT.unbinding);
 
-    // An app from an earlier attempt that did not finish: complete it instead of creating another one.
+    // An app from an earlier attempt that did not finish: complete it instead of scanning again.
     const kept = this.deps.link.kept(botId);
     if (kept) {
       const info = await platform.botInfo(kept).catch(() => undefined);
       if (overtaken()) throw new FeishuRequestError(409, FEISHU_REGISTER_TEXT.unbinding);
       if (bound()) throw new FeishuRequestError(409, FEISHU_REGISTER_TEXT.alreadyBound);
-      if (info && this.commit(botId, kept, info.openId, grant)) return this.succeeded(botId, grant);
+      if (info && this.commit(botId, kept, info.openId, grant).ok) return this.succeeded(botId, grant);
       // Still unusable: a new scan follows, and the page will say that the earlier app was left unused.
     }
 
@@ -259,6 +266,12 @@ export class FeishuRegistrations {
       this.deps.link.keep(session.botId, app, session.grant);
       return;
     }
+    // The app the user picked may already be bound to another bot here: refuse before identifying or writing it.
+    const taken = this.deps.link.takenBy(app.appId, session.botId);
+    if (taken) {
+      this.end(session, 'error', feishuAppTakenText(taken));
+      return;
+    }
     session.phase = 'finishing';
     let botOpenId: string | undefined;
     for (let attempt = 0; session.phase === 'finishing' && botOpenId === undefined; attempt += 1) {
@@ -277,28 +290,43 @@ export class FeishuRegistrations {
       return;
     }
     if (!botOpenId) {
+      const nowTaken = this.deps.link.takenBy(app.appId, session.botId);
+      if (nowTaken) {
+        this.end(session, 'error', feishuAppTakenText(nowTaken));
+        return;
+      }
       this.deps.link.keep(session.botId, app, session.grant);
       this.end(session, 'error', FEISHU_REGISTER_TEXT.unreachableAfterScan);
       return;
     }
     // From the check above to the row there is no await: a cancel either came before, or finds the binding written.
-    if (!this.commit(session.botId, app, botOpenId, session.grant)) {
-      this.end(session, 'error', FEISHU_REGISTER_TEXT.notSaved);
+    const committed = this.commit(session.botId, app, botOpenId, session.grant);
+    if (!committed.ok) {
+      this.end(session, 'error', committed.message);
       return;
     }
     this.end(session, 'success');
   }
 
-  /** Credentials, row, connection. `false` leaves no binding; the credentials stay when they could be written. */
-  private commit(botId: string, app: FeishuRegistration, botOpenId: string, grant: number): boolean {
-    if (!this.deps.botExists(botId)) return false;
+  /**
+   * Credentials, row, connection. A failure leaves no binding; credentials stay when they could be written, except
+   * for an app another bot already holds, which is never kept.
+   */
+  private commit(
+    botId: string,
+    app: FeishuRegistration,
+    botOpenId: string,
+    grant: number,
+  ): { ok: true } | { ok: false; message: string } {
+    if (!this.deps.botExists(botId)) return { ok: false, message: FEISHU_REGISTER_TEXT.notSaved };
     try {
       this.deps.link.adopt(botId, app, botOpenId, grant);
     } catch (error) {
+      if (error instanceof FeishuAppTakenError) return { ok: false, message: error.message };
       log.warn('feishu setup could not be saved', (error as NodeJS.ErrnoException)?.code ?? 'failed');
-      return false;
+      return { ok: false, message: FEISHU_REGISTER_TEXT.notSaved };
     }
     void this.deps.link.sync(botId);
-    return true;
+    return { ok: true };
   }
 }

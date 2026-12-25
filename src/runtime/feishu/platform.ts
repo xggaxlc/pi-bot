@@ -1,5 +1,5 @@
 /**
- * What the platform needs from Feishu beyond `FeishuTransport`: creating the app by scanning, identifying the bot and
+ * What the platform needs from Feishu beyond `FeishuTransport`: creating or picking the app by scanning, identifying the bot and
  * holding the event connection. `lark-platform.ts` implements it over the official SDK; tests pass a fake.
  * Ids and secrets never appear in thrown messages or logs.
  */
@@ -47,7 +47,7 @@ export interface FeishuConnection {
 }
 
 export interface FeishuPlatform extends FeishuTransport {
-  /** Resolves after the user confirmed in Feishu; rejects with `FeishuRegisterError`. Always creates a new app. */
+  /** Resolves after the user confirmed in Feishu (a new app or one they picked); rejects with `FeishuRegisterError`. */
   register(options: {
     signal: AbortSignal;
     onUrl(info: { url: string; expiresAt: number }): void;

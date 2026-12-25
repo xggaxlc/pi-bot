@@ -54,7 +54,7 @@ test('importing lark-platform does not load @larksuiteoapi/node-sdk', () => {
   assert.deepEqual(parsed.methods, ['register', 'botInfo', 'connect', 'chatInfo', 'memberName', 'send']);
 });
 
-test('register: uses createOnly, preset=false, required scopes/events, maps url expiry and result', async () => {
+test('register: no createOnly (new or existing app), preset=false, required scopes/events, maps url expiry and result', async () => {
   const cap = captureConsole();
   const calls: string[] = [];
   let gotUrl: { url: string; expiresAt: number } | undefined;
@@ -76,7 +76,7 @@ test('register: uses createOnly, preset=false, required scopes/events, maps url 
     assert.ok(gotUrl);
     assert.equal(gotUrl.expiresAt, fixedNow + 120_000);
     const parsed = new URL(gotUrl.url);
-    assert.equal(parsed.searchParams.get('createOnly'), 'true');
+    assert.equal(parsed.searchParams.has('createOnly'), false);
     assert.deepEqual(decodeAddonsParam(parsed.searchParams.get('addons') ?? ''), {
       preset: false,
       scopes: {
