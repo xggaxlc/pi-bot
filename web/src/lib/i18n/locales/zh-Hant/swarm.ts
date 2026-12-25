@@ -178,6 +178,8 @@ export const zhHantSwarm = {
   'swarm.coordinator.rootWorkSession': '協調者 · 獨立工作會話',
   'swarm.coordinator.notMemberCount': '不計入成員數',
   'swarm.coordinator.noWorkSessionHint': '未啟用獨立工作會話',
+  'swarm.coordinator.defaultModel': '預設',
+  'swarm.coordinator.defaultModelTitle': '使用引擎預設模型',
   'swarm.coordinator.status.idle': '待命',
   'swarm.coordinator.status.working': '工作中',
   'swarm.coordinator.status.failed': '協調者失敗',

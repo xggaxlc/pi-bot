@@ -63,6 +63,8 @@ export interface SwarmMemberView {
   parentName?: string;
   /** 成员层级：1 = 顶层 worker（协调者直属），2 = 二级 worker，以此类推。 */
   depth?: number;
+  /** 成员当前负责内容的短说明（从最新 brief/handoff 派生，不落库；约 40 字内）。 */
+  summary?: string;
   lastDeliveredSeq: number;
   lastReadSeq: number;
   activeWakeId?: string;
@@ -96,6 +98,16 @@ export interface SwarmView {
   coordinatorLastError?: string;
   coordinatorWakeCount?: number;
   coordinatorLastDeliveredSeq?: number;
+  /** 协调者实际使用的 ACP 智能体 id（仅 ACP Bot 时非空）。 */
+  coordinatorAcpAgentId?: string;
+  /** 协调者实际使用的模型 provider（未指定由引擎决定时省略）。 */
+  coordinatorModelProvider?: string;
+  /** 协调者实际使用的模型 id（未指定由引擎决定时省略）。 */
+  coordinatorModelId?: string;
+  /** 协调者 ACP 模型绑定显示名（可选）。 */
+  coordinatorModelName?: string;
+  /** 协调者实际使用的思考等级（未指定由引擎决定时省略）。 */
+  coordinatorThinkingLevel?: string;
   title: string;
   goal: string;
   envId: string;
@@ -180,6 +192,9 @@ export type SwarmEventPayload = {
   member?: SwarmMemberView;
   message?: SwarmMessageView;
 };
+
+/** 成员短说明（`swarm add` 的 `title`）推荐上限字数。 */
+export const MAX_MEMBER_TITLE_CHARS = 40;
 
 /** 净化单行内联 Swarm 文本（去 CR/LF/NUL/Unicode 行分隔符并限长），防提示词或摘要注入换行。 */
 export function sanitizeSwarmInlineText(raw: string | undefined, maxChars = 200): string {

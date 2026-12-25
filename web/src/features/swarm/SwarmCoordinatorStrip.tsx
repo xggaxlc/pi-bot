@@ -1,7 +1,10 @@
 import React from 'react';
-import { AlertTriangle, MessageSquare, Network } from 'lucide-react';
-import type { SwarmView } from '../../types';
+import { AlertTriangle, Bot, Cpu, MessageSquare, Network, Sparkles } from 'lucide-react';
+import type { AcpAgentStatus, ModelInfo, SwarmView, ThinkingLevel } from '../../types';
 import { useI18n } from '../../lib/i18n';
+import { formatAcpPlatformLabel } from '../../lib/acpLabel';
+import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
+import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 
 export type SwarmCoordinatorMeta = Pick<
   SwarmView,
@@ -10,9 +13,18 @@ export type SwarmCoordinatorMeta = Pick<
   | 'coordinatorLastError'
   | 'coordinatorWakeCount'
   | 'coordinatorLastDeliveredSeq'
+  | 'coordinatorAcpAgentId'
+  | 'coordinatorModelProvider'
+  | 'coordinatorModelId'
+  | 'coordinatorModelName'
+  | 'coordinatorThinkingLevel'
 > & {
   status?: SwarmView['status'];
 };
+
+type CoordinatorAcpAgent = Pick<AcpAgentStatus, 'id' | 'name'> & { models?: AcpAgentStatus['models'] };
+
+const KNOWN_THINKING_LEVELS = new Set<string>(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
 
 function statusVisual(status: NonNullable<SwarmView['coordinatorStatus']>): {
   dotClass: string;
@@ -42,10 +54,12 @@ function statusVisual(status: NonNullable<SwarmView['coordinatorStatus']>): {
 export const SwarmCoordinatorStrip: React.FC<{
   coordinator: SwarmCoordinatorMeta;
   variant: 'strip' | 'tree-root';
+  availableModels?: readonly ModelInfo[];
+  acpAgents?: readonly CoordinatorAcpAgent[];
   onOpenTranscript: () => void;
   onRetry?: () => void;
   retrying?: boolean;
-}> = ({ coordinator, variant, onOpenTranscript, onRetry, retrying }) => {
+}> = ({ coordinator, variant, availableModels = [], acpAgents = [], onOpenTranscript, onRetry, retrying }) => {
   const { t } = useI18n();
   const hasWorkSession = Boolean(coordinator.coordinatorWorkConversationId?.trim());
   const rawStatus = coordinator.coordinatorStatus;
@@ -56,6 +70,46 @@ export const SwarmCoordinatorStrip: React.FC<{
   const hasWakes = typeof coordinator.coordinatorWakeCount === 'number' && Number.isFinite(coordinator.coordinatorWakeCount);
   const hasDelivered =
     typeof coordinator.coordinatorLastDeliveredSeq === 'number' && Number.isFinite(coordinator.coordinatorLastDeliveredSeq);
+
+  const acpId = coordinator.coordinatorAcpAgentId?.trim() ?? '';
+  const acpLabel = acpId ? formatAcpPlatformLabel(acpId) || acpId : '';
+  const acpName = acpId ? acpAgents.find((a) => a.id === acpId)?.name?.trim() || acpId : '';
+  const rawModelProvider = coordinator.coordinatorModelProvider?.trim() ?? '';
+  const rawModelId = coordinator.coordinatorModelId?.trim() ?? '';
+  const explicitModelId = rawModelId && rawModelId !== 'default' ? rawModelId : '';
+  const pinnedModelName = coordinator.coordinatorModelName?.trim() ?? '';
+  const acpListForLabel = acpAgents as readonly AcpAgentStatus[];
+  const modelDisplay = explicitModelId
+    ? {
+        label:
+          pinnedModelName ||
+          (rawModelProvider
+            ? resolveWorkModelLabel(
+                { provider: rawModelProvider, modelId: explicitModelId },
+                availableModels,
+                rawModelProvider.startsWith('acp:') ? acpListForLabel : undefined,
+              )
+            : explicitModelId),
+        title: rawModelProvider ? `${rawModelProvider}/${explicitModelId}` : explicitModelId,
+        isDefault: false,
+      }
+    : {
+        label: t('swarm.coordinator.defaultModel'),
+        title: t('swarm.coordinator.defaultModelTitle'),
+        isDefault: true,
+      };
+  const rawThinking = coordinator.coordinatorThinkingLevel?.trim() ?? '';
+  const isKnownThinking = KNOWN_THINKING_LEVELS.has(rawThinking);
+  const thinkingLabel = rawThinking
+    ? isKnownThinking
+      ? formatThinkingLabel(rawThinking as ThinkingLevel)
+      : rawThinking
+    : '';
+  const thinkingTitle = rawThinking
+    ? t('ws.collab.thinkingTitle', {
+        level: isKnownThinking ? getThinkingLabel(rawThinking as ThinkingLevel) : rawThinking,
+      })
+    : '';
 
   const label =
     variant === 'tree-root'
@@ -143,6 +197,40 @@ export const SwarmCoordinatorStrip: React.FC<{
             <MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
             <span>{t('swarm.members.recordBtn')}</span>
           </button>
+        )}
+      </div>
+      <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 pl-[22px] text-[10.5px] leading-snug text-[var(--text-muted)] min-w-0">
+        {acpId && (
+          <span
+            data-testid="swarm-coordinator-acp-badge"
+            title={t('swarm.members.acpAgentTitle', { name: acpName })}
+            aria-label={t('swarm.members.acpAgentTitle', { name: acpName })}
+            className="inline-flex items-center gap-1 text-[var(--text-secondary)] whitespace-nowrap shrink-0 max-w-[140px]"
+          >
+            <Bot className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+            <span className="truncate">{t('swarm.members.acpAgent', { agent: acpLabel })}</span>
+          </span>
+        )}
+        <span
+          data-testid="swarm-coordinator-model-badge"
+          data-default={modelDisplay.isDefault ? 'true' : undefined}
+          title={modelDisplay.title}
+          className={`inline-flex items-center gap-1 min-w-0 max-w-[160px] ${
+            modelDisplay.isDefault ? 'text-[var(--text-muted)]' : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+          <span className="truncate">{modelDisplay.label}</span>
+        </span>
+        {thinkingLabel && (
+          <span
+            data-testid="swarm-coordinator-thinking-badge"
+            title={thinkingTitle}
+            className="text-[var(--text-secondary)] inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-2.5 h-2.5 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+            <span>{thinkingLabel}</span>
+          </span>
         )}
       </div>
       {isFailed && lastError && (

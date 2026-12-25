@@ -446,6 +446,16 @@ export const SwarmMembersTab: React.FC<{
           </div>
         </div>
 
+        {member.summary?.trim() && (
+          <p
+            data-testid="swarm-member-summary"
+            title={member.summary}
+            className="pl-[30px] text-[11px] leading-snug text-[var(--text-secondary)] truncate min-w-0"
+          >
+            {member.summary}
+          </p>
+        )}
+
         <div className="flex items-center flex-wrap gap-1.5 pl-[30px] min-w-0">
           <span
             data-testid="swarm-member-state-badge"
@@ -560,6 +570,8 @@ export const SwarmMembersTab: React.FC<{
           <SwarmCoordinatorStrip
             coordinator={swarm}
             variant="strip"
+            availableModels={availableModels}
+            acpAgents={acpAgents}
             onOpenTranscript={() => openCoordinatorTranscript(swarm.id)}
             onRetry={() => void handleRetryCoordinator()}
             retrying={retryingCoordinator}
@@ -632,6 +644,8 @@ export const SwarmMembersTab: React.FC<{
               <SwarmCoordinatorStrip
                 coordinator={swarm}
                 variant="strip"
+                availableModels={availableModels}
+                acpAgents={acpAgents}
                 onOpenTranscript={() => openCoordinatorTranscript(swarm.id)}
                 onRetry={() => void handleRetryCoordinator()}
                 retrying={retryingCoordinator}

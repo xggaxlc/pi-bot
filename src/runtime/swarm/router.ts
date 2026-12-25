@@ -33,7 +33,9 @@ import {
   findUnresolvedMentionTokens,
   neutralizeSwarmBoardBody,
 } from './mentions.js';
+import type { SwarmCoordinatorModelFields } from './coordinator-model.js';
 import { evaluateSwarmLoopBreaker, hasRecentLoopGuardNotice } from './loop-breaker.js';
+import { membersWithUpdatedSummary } from './member-summary.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import { newWakeId, resolveCoordinatorTarget } from './router-utils.js';
 import {
@@ -79,7 +81,7 @@ export class SwarmRouter {
     private readonly deps: Pick<
       SwarmServiceDeps,
       'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation' | 'stopBackgroundJobsForConversation' | 'abortAcpConversation'
-    > & { hasBot?: (botId: string) => boolean; coordinatorTarget?: (swarmId: string) => Promise<string> },
+    > & { hasBot?: (botId: string) => boolean; coordinatorTarget?: (swarmId: string) => Promise<string>; coordinatorModel?: (botId: string) => SwarmCoordinatorModelFields },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {
@@ -121,7 +123,7 @@ export class SwarmRouter {
     const row = getSwarmRow(this.deps.db.db, swarmId);
     if (!row) return undefined;
     const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    return toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId));
+    return { ...toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId)), ...this.deps.coordinatorModel?.(row.botId) };
   }
 
   publishEvent(
@@ -292,6 +294,9 @@ export class SwarmRouter {
       now: at,
     });
     this.publishEvent(swarm.id, 'message', { message });
+    for (const updated of membersWithUpdatedSummary(this.deps.db.db, swarm.id, message)) {
+      this.publishEvent(swarm.id, 'member', { member: updated });
+    }
 
     const shouldChargeWakeBudget =
       Boolean(input.chargeAutoWakeBudget) || (!isHuman && !isSystem && !input.skipAutoWakeBudget);
