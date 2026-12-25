@@ -97,6 +97,17 @@ export async function deliverAcpSecretAnswer(this: ConversationServiceInternal, 
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
+const disposedRunners = new WeakSet<object>();
+
+export function deliverAcpKernelChannelMessage(
+  this: ConversationServiceInternal,
+  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>,
+): { accepted: boolean } {
+  if (disposedRunners.has(this.acpDirect)) return { accepted: false };
+  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+  return { accepted: true };
+}
+
 export async function deliverAcpWebhookBatch(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
   const sourceId = readEntryString(input.deferredEntry?.data, 'batchId');
   if (sourceId && input.deferredEntry?.requestId) {
@@ -159,6 +170,7 @@ export async function recoverAcpPendingWakes(
 }
 
 export async function stopAcpForShutdown(this: ConversationServiceInternal): Promise<void> {
+  disposedRunners.add(this.acpDirect);
   await this.acpDirect.abortAll();
   this.acpDirect.dispose();
 }

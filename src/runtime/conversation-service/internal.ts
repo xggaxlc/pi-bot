@@ -212,6 +212,7 @@ export interface ConversationServiceInternal {
   deliverAcpSecretAnswer(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void>;
 
   deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void>;
+  deliverAcpKernelChannelMessage(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): { accepted: boolean };
   deliverAcpFeishuMessage(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sourceId: string }): Promise<void>;
 
   deliverAcpFollowUpWake(

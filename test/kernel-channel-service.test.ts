@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Conversation } from '@earendil-works/pi-durable';
@@ -86,7 +87,9 @@ describe('KernelChannelService (ctx.channels)', () => {
     const call = nativeCalls[0]!;
     assert.equal(call.conversationId, 'dm-bot-native');
     assert.equal(call.whenBusy, 'followUp');
-    assert.equal(call.requestId, 'kch:feishu-swarm-bridge:feishu-swarm:bot-native:om_001');
+    const expectedChannelHash = crypto.createHash('sha256').update('feishu-swarm').digest('hex').slice(0, 16);
+    const expectedMsgHash = crypto.createHash('sha256').update('om_001').digest('hex').slice(0, 32);
+    assert.equal(call.requestId, `kch:feishu-swarm-bridge:${expectedChannelHash}:bot-native:${expectedMsgHash}`);
     assert.equal(call.entry.kind, KERNEL_CHANNEL_ENTRY_KIND);
     assert.equal(call.entry.kind, 'app.kernel-channel-message');
     assert.equal(call.entry.data.pluginId, 'feishu-swarm-bridge');
@@ -505,5 +508,202 @@ describe('KernelChannelService (ctx.channels)', () => {
     assert.equal(entry.kind, 'app.kernel-channel-message');
     assert.equal(entry.text, '[feishu-swarm] Alice: hi team');
     assert.ok(!entry.text.includes('<untrusted_data'));
+  });
+});
+
+describe('#1037 KernelChannelService ACP ingestion through Platform', () => {
+  it('enqueues each distinct ACP message once via real ACP runner, dedups identical externalMessageId, and does not dedup failed delivery', async (t) => {
+    const os = await import('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-kch-1037-'));
+    const origData = process.env.PI_BOT_DATA;
+    const origNoServe = process.env.PI_BOT_NO_SERVE;
+    process.env.PI_BOT_DATA = path.join(root, 'data');
+    process.env.PI_BOT_NO_SERVE = '1';
+
+    t.after(() => {
+      if (origData !== undefined) process.env.PI_BOT_DATA = origData; else delete process.env.PI_BOT_DATA;
+      if (origNoServe !== undefined) process.env.PI_BOT_NO_SERVE = origNoServe; else delete process.env.PI_BOT_NO_SERVE;
+      fs.rmSync(root, { recursive: true, force: true });
+    });
+
+    const { globalAcpManager } = await import('../src/runtime/acp-manager.js');
+    const { Platform } = await import('../src/runtime/platform.js');
+    const origRunPrompt = globalAcpManager.runPrompt.bind(globalAcpManager);
+    globalAcpManager.runPrompt = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return { text: 'ok', sessionId: 'sid-kch-1037', stopReason: 'end_turn' };
+    };
+    t.after(() => {
+      globalAcpManager.runPrompt = origRunPrompt;
+    });
+
+    let releaseFirst: (() => void) | undefined;
+    const p = new Platform();
+    await p.start();
+    t.after(async () => {
+      releaseFirst?.();
+      await p.stop();
+    });
+
+    const bot = p.store.createBot({ id: 'kch-acp-bot', name: 'KchAcp', acpAgentId: 'fake-acp' });
+    const dm = await p.ensureDmThread(bot.id);
+    const dmId = String(dm.id);
+    p.subscribe(dmId);
+
+    // Register plugin manifest record and registry row so kernel.isEnabledForBot returns true.
+    const kernelInternals = p.kernel as unknown as {
+      records: Map<string, { manifest: unknown }>;
+    };
+    kernelInternals.records.set('test-bridge', {
+      manifest: { id: 'test-bridge', name: 'Test Bridge', version: '1.0.0', entry: 'index.mjs' },
+    });
+    p.kernel.db.upsertRegistry({ pluginId: 'test-bridge', enabled: true, scope: { scope: 'global' } });
+    assert.equal(p.kernel.isEnabledForBot('test-bridge', bot.id), true);
+
+    // Hold turn 1 so subsequent messages queue instead of immediately starting runs.
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    let markFirstStarted!: () => void;
+    const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+    const prompts: string[] = [];
+    globalAcpManager.runPrompt = async (options: { prompt: string }) => {
+      prompts.push(options.prompt);
+      if (prompts.length === 1) {
+        markFirstStarted();
+        await firstGate;
+      }
+      return { text: 'ok', sessionId: 'sid-kch-1037', stopReason: 'end_turn' };
+    };
+
+    const r1 = await p.kernel.channels.ingest({
+      pluginId: 'test-bridge',
+      channelId: 'bridge-chan',
+      botId: bot.id,
+      text: 'message-one-1037',
+      externalMessageId: 'msg-1',
+    });
+    await Promise.race([
+      firstStarted,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timed out waiting for first ACP turn to start')), 3000)),
+    ]).catch((err) => {
+      releaseFirst?.();
+      throw err;
+    });
+    const r2 = await p.kernel.channels.ingest({
+      pluginId: 'test-bridge',
+      channelId: 'bridge-chan',
+      botId: bot.id,
+      text: 'message-two-1037',
+      externalMessageId: 'msg-2',
+    });
+    const r2Dup = await p.kernel.channels.ingest({
+      pluginId: 'test-bridge',
+      channelId: 'bridge-chan',
+      botId: bot.id,
+      text: 'message-two-again-1037',
+      externalMessageId: 'msg-2',
+    });
+
+    releaseFirst?.();
+
+    assert.equal(r1.ok, true, `first ingest failed: ${r1.error ?? ''}`);
+    assert.equal(r2.ok, true, `second ingest failed: ${r2.error ?? ''}`);
+    assert.equal(r2Dup.deduplicated, true);
+
+    const live = await p.liveState(dmId);
+    const combined = JSON.stringify(live) + '\n' + prompts.join('\n');
+    assert.ok(
+      combined.includes('message-one-1037') && combined.includes('message-two-1037'),
+      `expected both messages in real ACP queue/execution, live=${JSON.stringify(live).slice(0, 500)}, prompts=${prompts.join(',')}`,
+    );
+    assert.equal(p.db.listAcpPendingWakes().length, 0, 'kernel channel must not create webhook_batch wakes');
+
+    // Delivery rejected by the ACP runtime must surface failure and must NOT record dedup.
+    const channelService = p.kernel.channels as unknown as { deps?: { sendAcp?: (input: KernelChannelAcpSendInput) => Promise<unknown> } };
+    const runtimeDeps = channelService.deps!;
+    const origSendAcp = runtimeDeps.sendAcp!;
+    let rejectDelivery = true;
+    runtimeDeps.sendAcp = async (input) => {
+      if (rejectDelivery) return { accepted: false };
+      return await origSendAcp(input);
+    };
+    const rejected = await p.kernel.channels.ingest({
+      pluginId: 'test-bridge',
+      channelId: 'bridge-chan',
+      botId: bot.id,
+      text: 'retry-me-1037',
+      externalMessageId: 'msg-retry',
+    });
+    assert.equal(rejected.ok, false, 'unaccepted ACP delivery must not report ok:true');
+    rejectDelivery = false;
+    const retried = await p.kernel.channels.ingest({
+      pluginId: 'test-bridge',
+      channelId: 'bridge-chan',
+      botId: bot.id,
+      text: 'retry-me-1037',
+      externalMessageId: 'msg-retry',
+    });
+    assert.equal(retried.ok, true, `retry after rejected delivery must succeed, got ${JSON.stringify(retried)}`);
+    assert.equal(retried.deduplicated, undefined);
+  });
+});
+
+describe('#1041 KernelChannelService long externalMessageId / channelId', () => {
+  it('does not collide when externalMessageIds share 160-char prefix or whitespace-collapsed forms', async () => {
+    const { service, nativeCalls } = makeHarness({ bots: [fakeBot({ id: 'bot-long' })] });
+    const id1 = 'm'.repeat(160) + '1';
+    const id2 = 'm'.repeat(160) + '2';
+
+    const a = await service.ingest({
+      pluginId: 'plugin-a',
+      channelId: 'chan-1',
+      botId: 'bot-long',
+      text: 'text-1',
+      externalMessageId: id1,
+    });
+    const b = await service.ingest({
+      pluginId: 'plugin-a',
+      channelId: 'chan-1',
+      botId: 'bot-long',
+      text: 'text-2',
+      externalMessageId: id2,
+    });
+    assert.equal(a.ok, true);
+    assert.equal(b.ok, true);
+    assert.equal(b.deduplicated, undefined, 'distinct long IDs sharing 160-char prefix must both submit');
+    assert.equal(nativeCalls.length, 2);
+
+    // Whitespace collision: 'foo bar' vs 'foo   bar' must remain distinct.
+    const w1 = await service.ingest({
+      pluginId: 'plugin-a', channelId: 'chan-1', botId: 'bot-long', text: 'w1', externalMessageId: 'foo bar',
+    });
+    const w2 = await service.ingest({
+      pluginId: 'plugin-a', channelId: 'chan-1', botId: 'bot-long', text: 'w2', externalMessageId: 'foo   bar',
+    });
+    assert.equal(w1.ok, true);
+    assert.equal(w2.ok, true);
+    assert.equal(w2.deduplicated, undefined, 'IDs differing only by whitespace runs must not collide');
+    assert.equal(nativeCalls.length, 4);
+
+    // Same exact ID still deduplicates.
+    const dup = await service.ingest({
+      pluginId: 'plugin-a', channelId: 'chan-1', botId: 'bot-long', text: 'text-1-dup', externalMessageId: id1,
+    });
+    assert.equal(dup.ok, true);
+    assert.equal(dup.deduplicated, true);
+    assert.equal(nativeCalls.length, 4);
+
+    // Request ID stays bounded in length even for huge IDs / channelIds.
+    assert.ok(nativeCalls[0]!.requestId.length <= 200, `requestId too long: ${nativeCalls[0]!.requestId.length}`);
+    assert.ok(nativeCalls[1]!.requestId !== nativeCalls[0]!.requestId);
+
+    // channelId sharing 80-char prefix or whitespace-collapsed forms must not cross-dedup.
+    const ch1 = 'c'.repeat(80) + 'x';
+    const ch2 = 'c'.repeat(80) + 'y';
+    const c1 = await service.ingest({ pluginId: 'plugin-a', channelId: ch1, botId: 'bot-long', text: 'c1', externalMessageId: 'same-ext' });
+    const c2 = await service.ingest({ pluginId: 'plugin-a', channelId: ch2, botId: 'bot-long', text: 'c2', externalMessageId: 'same-ext' });
+    assert.equal(c1.ok, true);
+    assert.equal(c2.ok, true);
+    assert.equal(c2.deduplicated, undefined, 'distinct channelIds sharing 80-char prefix must not cross-dedup');
+    assert.equal(nativeCalls.length, 6);
   });
 });
