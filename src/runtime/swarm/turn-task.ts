@@ -2,36 +2,37 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { defineTask, type Harness, type Task } from '@earendil-works/pi-durable';
 import type { BotDb } from '../../db.js';
 import {
-  advanceSwarmMemberWatermarksRow,
   clearSwarmCoordinatorWorkConversation,
   getCoordinatorLastDeliveredSeq,
+  getMemberLastPostSeqRow,
   getSwarmMemberRow,
   getSwarmRow,
   getSwarmWakeRow,
   hasMemberPostedSinceRow,
   listSteeredSwarmSeqs,
   listSwarmMemberRows,
-  listSwarmMessageRows,
   settleSwarmWake,
+  settleSwarmWakeAndAdvanceTx,
   updateSwarmMemberStateRow,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { AppThread } from '../../domain/docs.js';
 import type { DomainStore } from '../../domain/store.js';
 import { createLogger } from '../../log.js';
-import { renderPrompt } from '../../prompts/render.js';
 import { errorMessage } from '../errors.js';
 import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind.js';
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
 import { formatCoordinatorKickoffContext } from './coordinator-kickoff.js';
-import { DM_RELAY_MARKER, isDmRelayMessage, neutralizeSwarmBoardBody } from './mentions.js';
-import { formatVerdictHeaderTag } from './verdict.js';
+import {
+  formatBoardDelivery,
+  hasNewAddressedSinceLastPost,
+  hasUnreadMentionInRange,
+  loadUnreadSwarmMessages,
+} from './board-delivery.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
 import { resetCoordinatorFailureNotice } from './router-notices.js';
 import type { ThreadService } from '../threads.js';
 import {
-  MAX_DELIVERY_BYTES,
-  MAX_DELIVERY_MESSAGES,
   SWARM_TURN_TASK_NAME,
   type SwarmActivitySubscriber,
   type SwarmAcpTurnHook,
@@ -98,49 +99,6 @@ function awaitAcpTurnWithAbort(
   });
 }
 
-function formatBoardDelivery(
-  swarmId: string,
-  memberName: string,
-  messages: ReadonlyArray<{ seq: number; author: string; kind: string; mentions: readonly string[]; body: string }>,
-  truncated: boolean,
-): { content: string; deliveredToSeq: number; authors: string[]; preview: string } {
-  const lines: string[] = [];
-  let bytes = 0;
-  let deliveredToSeq = 0;
-  const authorSet = new Set<string>();
-  let actuallyTruncated = truncated;
-
-  for (const msg of messages) {
-    if (lines.length >= MAX_DELIVERY_MESSAGES) {
-      actuallyTruncated = true;
-      break;
-    }
-    const safeBody = neutralizeSwarmBoardBody(msg.body);
-    const relayTag = isDmRelayMessage(msg) ? ` ${DM_RELAY_MARKER}` : '';
-    const block = `[#${msg.seq} ${msg.author} (${formatVerdictHeaderTag(msg)})]${relayTag}\n${safeBody}`;
-    const blockBytes = Buffer.byteLength(block, 'utf8');
-    if (lines.length > 0 && bytes + blockBytes > MAX_DELIVERY_BYTES) {
-      actuallyTruncated = true;
-      break;
-    }
-    lines.push(block);
-    bytes += blockBytes;
-    deliveredToSeq = Math.max(deliveredToSeq, msg.seq);
-    authorSet.add(msg.author);
-  }
-
-  if (actuallyTruncated) {
-    lines.push(`\n（还有更多未读板面消息，请调用 swarm_read({ afterSeq: ${deliveredToSeq} }) 按需翻页查看。）`);
-  }
-
-  const content = renderPrompt('events/swarm-board', {
-    swarm: { id: swarmId, member: memberName, body: lines.join('\n\n') },
-  });
-  const firstBody = messages[0]?.body.replace(/\s+/g, ' ').trim() ?? '';
-  const preview = firstBody.length > 120 ? `${firstBody.slice(0, 120)}…` : firstBody;
-  return { content, deliveredToSeq, authors: [...authorSet], preview };
-}
-
 export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
   const now = () => (deps.now ? deps.now() : Date.now());
 
@@ -186,50 +144,52 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           ? swarm.coordinatorWorkConversationId || swarm.coordinatorConversationId
           : member!.conversationId;
         const dedicatedCoordinator = isCoordinator && targetConversationId !== swarm.coordinatorConversationId;
-        const wakeToSeq = wake.toSeq;
+        // Snapshot current board head at turn start so stale queued ranges are caught up in one turn.
+        const scanUpToSeq = Math.max(wake.toSeq, swarm.boardSeq);
         // 每轮实时读设置（按 swarm.botId 解析全局 + 单 Bot 覆写），改设置后下一轮生效；成员与服务端协调者共用。
         const idleTimeoutMs = resolveSwarmIdleTimeoutMs(swarm.botId, deps.turnTimeoutMs);
         const coordinatorPrevDelivered = isCoordinator ? getCoordinatorLastDeliveredSeq(deps.db.db, swarmId) : 0;
         const afterSeq = isCoordinator
           ? Math.max(0, wake.fromSeq - 1, coordinatorPrevDelivered)
           : member!.lastDeliveredSeq;
-        const rows = listSwarmMessageRows(deps.db.db, swarmId, {
-          afterSeq,
-          upToSeq: wake.toSeq,
-          limit: MAX_DELIVERY_MESSAGES + 1,
-        });
-        const truncated = rows.length > MAX_DELIVERY_MESSAGES;
-        const rawDelivery = rows.slice(0, MAX_DELIVERY_MESSAGES);
+        const loaded = loadUnreadSwarmMessages(deps.db.db, swarmId, afterSeq, scanUpToSeq);
+        const rawDelivery = loaded.rows;
         const steeredSeqs = isCoordinator
           ? new Set<number>()
-          : listSteeredSwarmSeqs(deps.db.db, swarmId, memberName, afterSeq, wake.toSeq);
+          : listSteeredSwarmSeqs(deps.db.db, swarmId, memberName, afterSeq, scanUpToSeq);
         const delivery = steeredSeqs.size > 0
           ? rawDelivery.filter((msg) => !steeredSeqs.has(msg.seq))
           : rawDelivery;
 
         if (delivery.length === 0) {
           const emptyAt = now();
-          const settledEmpty = settleSwarmWake(
-            deps.db.db,
+          const lastScannedSeq = rawDelivery.length > 0 ? rawDelivery[rawDelivery.length - 1]!.seq : 0;
+          const coveredSeq = lastScannedSeq > 0 ? lastScannedSeq : (isCoordinator ? coordinatorPrevDelivered : member!.lastDeliveredSeq);
+          const settledEmpty = settleSwarmWakeAndAdvanceTx(deps.db.db, {
             wakeId,
-            'done',
-            emptyAt,
-            '',
-            isCoordinator ? afterSeq : undefined,
-          );
+            swarmId,
+            memberName,
+            status: 'done',
+            now: emptyAt,
+            deliveredToSeq: isCoordinator ? coveredSeq : undefined,
+            watermarkToSeq: lastScannedSeq,
+            advanceMemberWatermark: !isCoordinator && lastScannedSeq > 0,
+            cancelCoveredUpToSeq: coveredSeq,
+          });
           if (!isCoordinator) {
-            const advanceTo = rawDelivery.length > 0 ? rawDelivery[rawDelivery.length - 1]!.seq : 0;
-            if (advanceTo > 0) {
-              advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, advanceTo, advanceTo, emptyAt);
-            }
             const next = updateSwarmMemberStateRow(deps.db.db, swarmId, memberName, {
               state: 'waiting',
               activeWakeId: '',
               now: emptyAt,
             });
             if (next) deps.callbacks.publishEvent(swarmId, 'member', { member: next });
-            if (settledEmpty && advanceTo > 0 && advanceTo < wakeToSeq) {
-              deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, advanceTo + 1, wakeToSeq, emptyAt);
+            if (
+              settledEmpty &&
+              lastScannedSeq > 0 &&
+              lastScannedSeq < scanUpToSeq &&
+              hasUnreadMentionInRange(deps.db.db, swarmId, memberName, lastScannedSeq, scanUpToSeq)
+            ) {
+              deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, lastScannedSeq + 1, scanUpToSeq, emptyAt);
             }
           } else {
             deps.callbacks.publishEvent(swarmId, 'updated');
@@ -239,7 +199,9 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           return;
         }
 
-        const formatted = formatBoardDelivery(swarmId, memberName, delivery, truncated);
+        const formatted = formatBoardDelivery(swarmId, memberName, delivery, {
+          skippedHead: loaded.skippedHead,
+        });
         let needsCoordinatorKickoff = false;
         if (dedicatedCoordinator) {
           const harness = deps.harness();
@@ -271,20 +233,15 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           : formatted.content;
         const fromSeq = delivery[0]!.seq;
         const toSeq = formatted.deliveredToSeq || delivery[delivery.length - 1]!.seq;
-        // 尾部若紧跟已 urgent steer 的消息，推进水位跳过这些消息，避免为全 steer 尾部再排空 continuation wake。
-        let watermarkToSeq = toSeq;
-        if (steeredSeqs.size > 0) {
-          for (const msg of rawDelivery) {
-            if (msg.seq <= toSeq) continue;
-            if (!steeredSeqs.has(msg.seq)) break;
-            watermarkToSeq = msg.seq;
-          }
-        }
+        const lastRawSeq = rawDelivery.length > 0 ? rawDelivery[rawDelivery.length - 1]!.seq : toSeq;
+        // Advance through the whole scanned batch (including trailing steered seqs and older downgraded/omitted entries)
+        // so superseded messages never trigger redundant follow-up wakes.
+        const watermarkToSeq = Math.max(afterSeq, toSeq, lastRawSeq);
         const wakeEntryData = {
           swarmId,
           fromSeq,
           toSeq,
-          count: delivery.filter((m) => m.seq <= toSeq).length,
+          count: delivery.length,
           authors: formatted.authors,
           preview: formatted.preview,
         };
@@ -380,7 +337,10 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
                     settledStatus = 'cancelled';
                     settledError = '已中止';
                   } else if (answer.trim()) {
-                    await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+                    const lastOwnPostSeq = getMemberLastPostSeqRow(deps.db.db, swarmId, memberName);
+                    if (hasNewAddressedSinceLastPost(delivery, memberName, lastOwnPostSeq)) {
+                      await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+                    }
                   }
                 } else if (isCancelledNow()) {
                   settledStatus = 'cancelled';
@@ -468,7 +428,10 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
                     settledStatus = 'cancelled';
                     settledError = '已中止';
                   } else if (answer.trim()) {
-                    await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+                    const lastOwnPostSeq = getMemberLastPostSeqRow(deps.db.db, swarmId, memberName);
+                    if (hasNewAddressedSinceLastPost(delivery, memberName, lastOwnPostSeq)) {
+                      await deps.callbacks.autoPostFallbackReply(swarmId, memberName, answer);
+                    }
                   }
                 } else if (isCancelledNow()) {
                   settledStatus = 'cancelled';
@@ -500,19 +463,20 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
           }
           return;
         }
-        const settledOk = settleSwarmWake(
-          deps.db.db,
+        // 仅在本轮成功送达（done）时原子推进水位并取消已被覆盖的排队 wake；失败或取消保留原状态以便重试。
+        const settledOk = settleSwarmWakeAndAdvanceTx(deps.db.db, {
           wakeId,
-          settledStatus,
-          doneAt,
-          settledError,
-          settledStatus === 'done' ? watermarkToSeq : undefined,
-        );
+          swarmId,
+          memberName,
+          status: settledStatus,
+          now: doneAt,
+          error: settledError,
+          deliveredToSeq: settledStatus === 'done' ? watermarkToSeq : undefined,
+          watermarkToSeq,
+          advanceMemberWatermark: !isCoordinator && settledStatus === 'done',
+          cancelCoveredUpToSeq: settledStatus === 'done' ? watermarkToSeq : undefined,
+        });
         if (!isCoordinator) {
-          // 仅在本轮成功送达（done）时推进水位；失败或取消保留原水位以便下次重投不丢消息。
-          if (settledStatus === 'done') {
-            advanceSwarmMemberWatermarksRow(deps.db.db, swarmId, memberName, watermarkToSeq, watermarkToSeq, doneAt);
-          }
           const fresh = getSwarmMemberRow(deps.db.db, swarmId, memberName);
           if (fresh && fresh.state !== 'killed') {
             const nextState = settledStatus === 'done' ? 'waiting' : 'stopped';
@@ -545,8 +509,13 @@ export function createSwarmTurnTask(deps: SwarmTurnTaskDeps): SwarmTurnTask {
         if (settledOk && settledStatus === 'failed') {
           await deps.callbacks.notifyWakeFailure?.(swarmId, memberName, settledError, { dedicatedCoordinator });
         }
-        if (settledOk && settledStatus === 'done' && watermarkToSeq < wakeToSeq) {
-          deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, watermarkToSeq + 1, wakeToSeq, doneAt);
+        if (
+          settledOk &&
+          settledStatus === 'done' &&
+          watermarkToSeq < scanUpToSeq &&
+          hasUnreadMentionInRange(deps.db.db, swarmId, memberName, watermarkToSeq, scanUpToSeq)
+        ) {
+          deps.callbacks.enqueueContinuationWake?.(swarmId, memberName, watermarkToSeq + 1, scanUpToSeq, doneAt);
         }
 
         await deps.callbacks.onWakeSettled(swarmId, memberName);

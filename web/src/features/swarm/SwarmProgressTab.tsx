@@ -175,6 +175,16 @@ export const SwarmProgressTab: React.FC<{
   const formatProgressText = (): string => {
     const p = flowModel.progress;
     if (!p) return '';
+    if (p.target === 'verifier' && p.reviewCounts) {
+      const rc = p.reviewCounts;
+      const parts: string[] = [];
+      if (rc.passed > 0) parts.push(t('swarm.flow.progressPassed', { count: rc.passed }));
+      if (rc.rejected > 0) parts.push(t('swarm.flow.progressRejected', { count: rc.rejected }));
+      if (rc.pendingReview > 0) parts.push(t('swarm.flow.progressPendingReview', { count: rc.pendingReview }));
+      if (rc.waitingReview > 0) parts.push(t('swarm.flow.progressWaitingReview', { count: rc.waitingReview }));
+      if (rc.notHandedOff > 0) parts.push(t('swarm.flow.progressNotHandedOff', { count: rc.notHandedOff }));
+      return parts.join(' · ');
+    }
     return p.target === 'verifier'
       ? t('swarm.flow.headlineProgressVerifier', { handedOff: p.handedOff, total: p.total })
       : t('swarm.flow.headlineProgressCoordinator', { handedOff: p.handedOff, total: p.total });

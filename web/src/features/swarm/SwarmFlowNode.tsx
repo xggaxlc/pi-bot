@@ -327,38 +327,61 @@ export const SwarmFlowMemberNode: React.FC<{
           const target = edgeTargetLabel(edge.toKey, edge.toLabel);
           if (edge.latestSeq !== undefined) {
             const jumpLabel = edgeJumpAriaLabel(edge);
+            const jumpSeq = edge.activeReject ? (edge.latestRejectSeq ?? edge.latestSeq) : edge.latestSeq;
+            const reviewState = member.review?.state;
+            const lastVerdictByLower = member.review?.lastVerdictBy?.trim().toLowerCase();
+            const matchesLastReviewer = !lastVerdictByLower || lastVerdictByLower === edge.toLabel.trim().toLowerCase();
+            const isMobileReturned = edge.lane === 'worker-verifier' && Boolean(edge.activeReject);
+            const isMobileResubmitted =
+              edge.lane === 'worker-verifier' &&
+              !isMobileReturned &&
+              edge.state === 'handed_off' &&
+              reviewState === 'pending_review' &&
+              (matchesLastReviewer ||
+                (member.review?.lastVerdictSeq !== undefined && edge.latestSeq > member.review.lastVerdictSeq));
+            const isMobilePassed =
+              edge.lane === 'worker-verifier' &&
+              !isMobileReturned &&
+              reviewState === 'passed' &&
+              matchesLastReviewer;
+            const edgeText = isMobileReturned
+              ? t('swarm.flow.mobileReturned', { target })
+              : isMobileResubmitted
+                ? t('swarm.flow.mobileResubmitted', { target })
+                : isMobilePassed
+                  ? t('swarm.flow.mobilePassed', { target })
+                  : edge.state === 'handed_off'
+                    ? t('swarm.flow.mobileHandedOff', { target })
+                    : t('swarm.flow.mobileMessaged', { target });
+            const rowTone = isMobileReturned
+              ? 'text-orange-700 dark:text-orange-300 bg-orange-500/[0.04]'
+              : isMobilePassed
+                ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/[0.04]'
+                : edge.activeFlow
+                  ? 'text-sky-700 dark:text-sky-300 bg-sky-500/[0.04]'
+                  : 'text-[var(--text-secondary)]';
+            const dotTone = isMobileReturned
+              ? 'bg-orange-500'
+              : isMobilePassed
+                ? 'bg-emerald-500'
+                : edge.activeFlow
+                  ? 'bg-sky-500 dark:bg-sky-400'
+                  : edge.state === 'handed_off'
+                    ? 'bg-[var(--text-muted)]'
+                    : 'border border-[var(--border-strong)]';
             return (
               <button
                 key={edge.id}
                 type="button"
                 data-testid={`swarm-flow-mobile-edge-${edge.id}`}
-                onClick={() => onJumpToBoardSeq(edge.latestSeq!)}
+                onClick={() => onJumpToBoardSeq(jumpSeq)}
                 aria-label={jumpLabel}
                 title={jumpLabel}
-                className={`w-full min-h-[40px] px-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-left text-[11px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)] cursor-pointer ${
-                  edge.activeFlow
-                    ? 'text-sky-700 dark:text-sky-300 bg-sky-500/[0.04]'
-                    : 'text-[var(--text-secondary)]'
-                }`}
+                className={`w-full min-h-[40px] px-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-left text-[11px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)] cursor-pointer ${rowTone}`}
               >
                 <span className="inline-flex items-center gap-1.5 min-w-0">
-                  <span
-                    aria-hidden="true"
-                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                      edge.activeFlow
-                        ? 'bg-sky-500 dark:bg-sky-400'
-                        : edge.activeReject
-                          ? 'bg-orange-500'
-                          : edge.state === 'handed_off'
-                            ? 'bg-[var(--text-muted)]'
-                            : 'border border-[var(--border-strong)]'
-                    }`}
-                  />
-                  <span className="truncate">
-                    {edge.state === 'handed_off'
-                      ? t('swarm.flow.mobileHandedOff', { target })
-                      : t('swarm.flow.mobileMessaged', { target })}
-                  </span>
+                  <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotTone}`} />
+                  <span className="truncate">{edgeText}</span>
                 </span>
                 <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" aria-hidden="true" />
               </button>

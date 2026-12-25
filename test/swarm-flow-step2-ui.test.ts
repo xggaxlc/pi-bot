@@ -337,3 +337,107 @@ test('SwarmMessageBadge renders pass, fail, and legacy neutral labels', async ()
   const legacyTree = renderer.create(h(SwarmMessageBadge, { msg: { kind: 'verdict' } as SwarmMessageView, t }));
   assert.ok(textOfNode(legacyTree.root).includes('结论'));
 });
+
+test('Part B UI: headline shows structured review breakdown (legacy fallback when none) and mobile footer reflects state', async () => {
+  const restoreDom = installMinimalDom();
+  try {
+    const renderer = await loadReactTestRenderer();
+    const i18n = await importWeb('lib/i18n/index.ts');
+    const store = await importWeb('store/swarmStore.ts');
+    const { SwarmProgressTab } = await importWeb('features/swarm/SwarmProgressTab.tsx');
+    const { SwarmFlowMemberNode } = await importWeb('features/swarm/SwarmFlowNode.tsx');
+    const { buildSwarmFlowModel } = await importWeb('features/swarm/swarmFlowLayout.ts');
+    i18n.setLocalePreference('zh-Hans');
+    store.resetSwarmStoreForTest();
+    const t = (k: any, p?: any) => i18n.t(k, p);
+
+    const structuredMembers: SwarmMemberView[] = [
+      makeMember({ name: 'w-pass1', state: 'waiting', review: { state: 'passed', rejectCount: 0, lastVerdictSeq: 10, lastVerdictBy: 'qa' } }),
+      makeMember({ name: 'w-pass2', state: 'waiting', review: { state: 'passed', rejectCount: 1, lastVerdictSeq: 11, lastVerdictBy: 'qa' } }),
+      makeMember({ name: 'w-rej', state: 'working', review: { state: 'rejected', rejectCount: 1, lastVerdictSeq: 12, lastVerdictBy: 'qa' } }),
+      makeMember({ name: 'w-wait', state: 'waiting' }),
+      makeMember({ name: 'qa', role: 'verifier', state: 'working', review: { rejectCount: 0, passCount: 2, failCount: 2 } }),
+    ];
+    const structuredMsgs: SwarmMessageView[] = [
+      { swarmId: 'sw-ui', seq: 1, author: 'w-pass1', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'done 1', createdAt: 1000 },
+      { swarmId: 'sw-ui', seq: 2, author: 'w-pass2', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'done 2', createdAt: 1100 },
+      { swarmId: 'sw-ui', seq: 3, author: 'w-rej', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'done 3', createdAt: 1200 },
+      { swarmId: 'sw-ui', seq: 4, author: 'w-wait', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'done 4', createdAt: 1300 },
+      { swarmId: 'sw-ui', seq: 12, author: 'qa', kind: 'verdict', verdict: 'fail', reviewed: ['w-rej'], mentions: ['w-rej'], urgent: false, body: 'fix edge case', createdAt: 1400 },
+    ];
+    const structuredSwarm = makeSwarm(structuredMembers);
+    let tabTree: any;
+    await renderer.act(async () => {
+      tabTree = renderer.create(h(SwarmProgressTab, { swarm: structuredSwarm, messages: structuredMsgs }));
+    });
+    const structuredText = textOfNode(tabTree.root);
+    assert.ok(structuredText.includes('2 已通过 · 1 退回修改 · 1 待检查'), `unexpected headline: ${structuredText.slice(0, 300)}`);
+    assert.equal(structuredText.includes('4/4 已交给检查'), false);
+
+    // Mobile edge footers: rejected, pending_review, passed
+    const mixedMembers: SwarmMemberView[] = [
+      makeMember({ name: 'w-rej', state: 'working', review: { state: 'rejected', rejectCount: 1, lastVerdictSeq: 12, lastVerdictBy: 'qa' } }),
+      makeMember({ name: 'w-recheck', state: 'waiting', review: { state: 'pending_review', rejectCount: 1, lastVerdictSeq: 8, lastVerdictBy: 'qa' } }),
+      makeMember({ name: 'w-ok', state: 'waiting', review: { state: 'passed', rejectCount: 0, lastVerdictSeq: 10, lastVerdictBy: 'qa' } }),
+      makeMember({ name: 'qa', role: 'verifier', state: 'waiting' }),
+    ];
+    const mixedMsgs: SwarmMessageView[] = [
+      { swarmId: 'sw-ui', seq: 1, author: 'w-rej', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'v1', createdAt: 1000 },
+      { swarmId: 'sw-ui', seq: 2, author: 'w-recheck', kind: 'update', mentions: ['qa'], urgent: false, body: 'fixed', createdAt: 1100 },
+      { swarmId: 'sw-ui', seq: 3, author: 'w-ok', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'ok', createdAt: 1200 },
+      { swarmId: 'sw-ui', seq: 12, author: 'qa', kind: 'verdict', verdict: 'fail', reviewed: ['w-rej'], mentions: ['w-rej'], urgent: false, body: 'return', createdAt: 1300 },
+    ];
+    const model = buildSwarmFlowModel(makeSwarm(mixedMembers), mixedMsgs);
+    const jumped: number[] = [];
+    for (const [name, expected] of [
+      ['w-rej', 'qa 已退回，修改中'],
+      ['w-recheck', '已重新交给 qa'],
+      ['w-ok', 'qa 已通过'],
+    ] as const) {
+      const item = model.workers.find((w: any) => w.member.name === name)!;
+      const mobileEdges = model.edges.filter((e: any) => e.fromKey === `member:${name}`);
+      const nodeTree = renderer.create(h(SwarmFlowMemberNode, {
+        item,
+        swarmStatus: 'active',
+        nowTick: 2000,
+        mode: 'mobile',
+        mobileEdges,
+        edgeTargetLabel: (_k: string, l: string) => l,
+        edgeJumpAriaLabel: () => 'jump',
+        onOpenMemberTranscript: () => {},
+        onJumpToBoardSeq: (seq: number) => jumped.push(seq),
+        t,
+      }));
+      const txt = textOfNode(nodeTree.root);
+      assert.ok(txt.includes(expected), `expected "${expected}" on mobile card ${name}, got: ${txt}`);
+      if (name === 'w-rej') {
+        const edgeBtn = nodeTree.root.find((n: any) => String(n.props?.['data-testid'] ?? '').startsWith('swarm-flow-mobile-edge-'));
+        edgeBtn.props.onClick();
+        assert.equal(jumped[0], 12, 'mobile rejected footer should jump to reject verdict seq');
+      }
+    }
+
+    // Legacy swarm (no structured review state) keeps "2/2 已交给检查".
+    const legacySwarm = makeSwarm([
+      makeMember({ name: 'l1', state: 'waiting' }),
+      makeMember({ name: 'l2', state: 'waiting' }),
+      makeMember({ name: 'qa', role: 'verifier', state: 'waiting' }),
+    ]);
+    const legacyMsgs: SwarmMessageView[] = [
+      { swarmId: 'sw-ui', seq: 1, author: 'l1', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'd1', createdAt: 1000 },
+      { swarmId: 'sw-ui', seq: 2, author: 'l2', kind: 'handoff', mentions: ['qa'], urgent: false, body: 'd2', createdAt: 1100 },
+    ];
+    let legacyTree: any;
+    await renderer.act(async () => {
+      legacyTree = renderer.create(h(SwarmProgressTab, { swarm: legacySwarm, messages: legacyMsgs }));
+    });
+    assert.ok(textOfNode(legacyTree.root).includes('2/2 已交给检查'));
+
+    await renderer.act(async () => {
+      tabTree.unmount();
+      legacyTree.unmount();
+    });
+  } finally {
+    restoreDom();
+  }
+});

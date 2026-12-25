@@ -94,7 +94,13 @@ test('e2e ACP 成员：协调者发板面消息触发成员 wake → ACP 回合�
     `w1 wakes terminal (${JSON.stringify(wakeRows(swarmId))})`,
   );
   assert.ok(fromMember);
-  for (const row of w1Wakes()) assert.equal(row.status, 'done', `wake ${row.id} error: ${row.error}`);
+  assert.equal(w1Wakes()[0]?.status, 'done', `first wake error: ${w1Wakes()[0]?.error}`);
+  for (const row of w1Wakes()) {
+    assert.ok(
+      row.status === 'done' || (row.status === 'cancelled' && row.error === '已被本轮投递覆盖'),
+      `unexpected wake ${row.id}: status=${row.status} error=${row.error}`,
+    );
+  }
   const detail = platform.swarms.getSwarm(swarmId)!;
   const member = detail.members.find((m) => m.name === 'w1')!;
   assert.equal(member.state, 'waiting');

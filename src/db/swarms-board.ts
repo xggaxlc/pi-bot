@@ -5,6 +5,7 @@ import {
   type SwarmCoordinatorWakeSummary,
   type SwarmRow,
   type SwarmWakeRow,
+  advanceSwarmMemberWatermarksRow,
   getSwarmRow,
   mapMessageRow,
   mapWakeRow,
@@ -132,6 +133,18 @@ export function getLastSwarmMessageRow(db: DatabaseSync, swarmId: string): Swarm
     swarmId,
   ) as Record<string, unknown> | undefined;
   return row ? mapMessageRow(row) : undefined;
+}
+
+export function getMemberLastPostSeqRow(
+  db: DatabaseSync,
+  swarmId: string,
+  memberName: string,
+): number {
+  const row = cachedPrepare(
+    db,
+    "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM swarm_messages WHERE swarm_id = ? AND author = ?",
+  ).get(swarmId, memberName) as { max_seq?: number } | undefined;
+  return Number(row?.max_seq ?? 0);
 }
 
 export function hasMemberPostedSinceRow(
@@ -402,6 +415,64 @@ export function settleSwarmWake(
   const changed = Number(info.changes ?? 0) > 0;
   if (changed) touchSwarmUpdatedAtForCoordinatorWake(db, wakeId, now);
   return changed;
+}
+
+export function cancelCoveredQueuedSwarmWakes(
+  db: DatabaseSync,
+  swarmId: string,
+  memberName: string,
+  coveredUpToSeq: number,
+  now: number,
+): number {
+  if (!Number.isFinite(coveredUpToSeq) || coveredUpToSeq < 0) return 0;
+  const info = cachedPrepare(
+    db,
+    `UPDATE swarm_wakes
+     SET status = 'cancelled', error = '已被本轮投递覆盖', finished_at = ?
+     WHERE swarm_id = ? AND member_name = ? AND status = 'queued' AND to_seq <= ?`,
+  ).run(now, swarmId, memberName, Math.floor(coveredUpToSeq));
+  return Number(info.changes ?? 0);
+}
+
+/**
+ * Atomically settle a wake, advance worker watermarks (when done), and cancel any queued wakes
+ * whose to_seq is already covered by this delivery so concurrent new @mentions (to_seq > watermark) survive.
+ */
+export function settleSwarmWakeAndAdvanceTx(
+  db: DatabaseSync,
+  input: {
+    wakeId: string;
+    swarmId: string;
+    memberName: string;
+    status: 'done' | 'failed' | 'cancelled';
+    now: number;
+    error?: string;
+    deliveredToSeq?: number;
+    watermarkToSeq?: number;
+    advanceMemberWatermark?: boolean;
+    cancelCoveredUpToSeq?: number;
+  },
+): boolean {
+  return runInTx(db, () => {
+    const settledOk = settleSwarmWake(
+      db,
+      input.wakeId,
+      input.status,
+      input.now,
+      input.error ?? '',
+      input.status === 'done' ? input.deliveredToSeq : undefined,
+    );
+    if (!settledOk) return false;
+    if (input.status === 'done') {
+      if (input.advanceMemberWatermark && typeof input.watermarkToSeq === 'number' && input.watermarkToSeq > 0) {
+        advanceSwarmMemberWatermarksRow(db, input.swarmId, input.memberName, input.watermarkToSeq, input.watermarkToSeq, input.now);
+      }
+      if (typeof input.cancelCoveredUpToSeq === 'number') {
+        cancelCoveredQueuedSwarmWakes(db, input.swarmId, input.memberName, input.cancelCoveredUpToSeq, input.now);
+      }
+    }
+    return true;
+  });
 }
 
 export function cancelQueuedSwarmWakesForSwarm(db: DatabaseSync, swarmId: string, now: number): number {

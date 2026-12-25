@@ -50,8 +50,9 @@ const log = createLogger('db');
  * - 21: add `acp_pending_wakes` table for durable ACP webhook, follow-up, and secret-answer wake recovery (#979).
  * - 22: add the `feishu_*` tables (`feishu-schema.ts`) and `approvals.requested_by`.
  * - 23: add nullable `swarm_messages.verdict` and `swarm_messages.reviewed_json` columns plus partial review index.
+ * - 24: widen partial index `idx_swarm_messages_review` to include `update` for rejected-to-pending_review transitions.
  */
-export const BOT_DB_SCHEMA_VERSION = 23;
+export const BOT_DB_SCHEMA_VERSION = 24;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -178,9 +179,16 @@ function migrateSwarmMessages(db: DatabaseSync): void {
     db.exec('ALTER TABLE swarm_messages ADD COLUMN reviewed_json TEXT');
     log.info('added swarm_messages.reviewed_json');
   }
-  db.exec(
-    "CREATE INDEX IF NOT EXISTS idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'brief')",
-  );
+  // v24: widen partial index to cover non-fallback update messages that resubmit to verifier/rejector.
+  const reviewIndex = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_swarm_messages_review'")
+    .get() as { sql?: string } | undefined;
+  if (!reviewIndex?.sql?.includes("'update'")) {
+    db.exec('DROP INDEX IF EXISTS idx_swarm_messages_review');
+    db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'update', 'brief')",
+    );
+  }
 }
 
 function migrateDeferredApprovals(db: DatabaseSync): void {

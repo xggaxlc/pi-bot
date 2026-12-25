@@ -39,7 +39,7 @@ function normalizeVerdict(raw: unknown): SwarmVerdict | undefined {
 
 /**
  * Compute per-member review summaries and total reject count from ALL relevant DB messages
- * (`kind IN ('verdict', 'handoff', 'brief')`, ascending seq). Uses partial index `idx_swarm_messages_review`.
+ * (`kind IN ('verdict', 'handoff', 'update', 'brief')`, ascending seq). Uses partial index `idx_swarm_messages_review`.
  */
 export function computeSwarmReviewSnapshot(
   members: readonly Pick<SwarmMemberView, 'name' | 'role'>[],
@@ -79,7 +79,7 @@ export function computeSwarmReviewSnapshot(
       continue;
     }
 
-    if (kind === 'handoff') {
+    if (kind === 'handoff' || kind === 'update') {
       const acc = workerAcc.get(authorKey);
       if (!acc || acc.state !== 'rejected') continue;
       const handedToReviewer = mentions.some((target) => {
@@ -164,7 +164,7 @@ export function loadSwarmReviewSnapshot(
     db,
     `SELECT seq, author, kind, mentions_json, verdict, reviewed_json, body
      FROM swarm_messages
-     WHERE swarm_id = ? AND kind IN ('verdict', 'handoff', 'brief')
+     WHERE swarm_id = ? AND kind IN ('verdict', 'handoff', 'update', 'brief')
      ORDER BY seq ASC`,
   ).all(swarmId) as ReviewMessageRow[];
   return computeSwarmReviewSnapshot(members, rows);
@@ -235,7 +235,7 @@ export function affectedReviewMemberNames(
     }
     return affected;
   }
-  if (message.kind === 'handoff') {
+  if (message.kind === 'handoff' || (message.kind === 'update' && message.mentions.length > 0)) {
     const author = aliveByLower.get(message.author.trim().toLowerCase());
     if (author) affected.add(author);
     return affected;

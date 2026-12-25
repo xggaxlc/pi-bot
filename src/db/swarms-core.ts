@@ -138,7 +138,7 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       PRIMARY KEY (swarm_id, seq)
     );
     CREATE INDEX IF NOT EXISTS idx_swarm_messages_author ON swarm_messages(swarm_id, author, created_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'brief');
+    CREATE INDEX IF NOT EXISTS idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'update', 'brief');
 
     CREATE TABLE IF NOT EXISTS swarm_wakes (
       id TEXT PRIMARY KEY,

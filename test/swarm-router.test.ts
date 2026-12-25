@@ -937,20 +937,19 @@ test('A3: turn-task idle timeout aborts conversation after a full idle window (d
   assert.equal(getSwarmWakeRow(sql, wake.id)?.status, 'failed');
 });
 
-test('P2: truncated coordinator delivery records actual deliveredToSeq and reconcile preserves unread range and idempotency', async () => {
+test('P2: coordinator over-budget delivery downgrades older mentions, advances watermark to board head, and reconcile stays idempotent', async () => {
   const { createSwarmTurnTask } = await import('../src/runtime/swarm/turn-task.js');
   const { appendSwarmMessageTx, getCoordinatorLastDeliveredSeq } = await import('../src/db/swarms.js');
-  const { MAX_DELIVERY_MESSAGES } = await import('../src/runtime/swarm/types.js');
   const fakeNow = 1_700_002_300_000;
   seedSwarm('sw_p2_wm', ['dev'], {}, fakeNow);
   let lastSeq = 0;
-  for (let i = 0; i < MAX_DELIVERY_MESSAGES + 5; i += 1) {
+  for (let i = 0; i < 10; i += 1) {
     lastSeq = appendSwarmMessageTx(sql, {
       swarmId: 'sw_p2_wm',
       author: 'dev',
       kind: 'update',
       mentions: ['coordinator'],
-      body: `msg-${i + 1}`,
+      body: `msg-${i + 1} ` + '中'.repeat(2500),
       now: fakeNow + i,
     }).message.seq;
   }
@@ -987,9 +986,10 @@ test('P2: truncated coordinator delivery records actual deliveredToSeq and recon
     { commit: async () => {}, setTimer: () => () => {} } as any,
     { abortSignal: new AbortController().signal } as any,
   );
-  assert.equal(getCoordinatorLastDeliveredSeq(sql, 'sw_p2_wm'), MAX_DELIVERY_MESSAGES);
-  assert.equal(getSwarmWakeRow(sql, wake.id)?.toSeq, MAX_DELIVERY_MESSAGES);
-  assert.match(delivered, /还有更多未读板面消息/);
+  assert.equal(getCoordinatorLastDeliveredSeq(sql, 'sw_p2_wm'), lastSeq);
+  assert.equal(getSwarmWakeRow(sql, wake.id)?.toSeq, lastSeq);
+  assert.match(delivered, /msg-10/);
+  assert.match(delivered, /全文请用 swarm_read 查看/);
 
   // Boot reconcile creates coordinator wake starting from deliveredSeq + 1, and second reconcile is idempotent.
   updateSwarmMemberStateRow(sql, 'sw_p2_wm', 'dev', { state: 'working', activeWakeId: '', now: fakeNow + 60 });
@@ -1558,30 +1558,11 @@ test('P1-C: truncated wake auto-enqueues a continuation covering the remaining r
     { commit: async () => {}, setTimer: () => () => {} } as any,
     { abortSignal: new AbortController().signal } as any,
   );
-  assert.equal(getSwarmMemberRow(sql, 'sw_cont', 'dev')?.lastDeliveredSeq, 20);
-  const queued = listQueuedSwarmWakes(sql, 'sw_cont');
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0]!.memberName, 'dev');
-  assert.equal(queued[0]!.fromSeq, 21);
-  assert.equal(queued[0]!.toSeq, 25);
-  assert.equal(getSwarmRow(sql, 'sw_cont')?.autoWakeCount, 0, 'continuation wake does not charge autoWake budget');
-
-  markSwarmWakeRunning(sql, queued[0]!.id, fakeNow + 70);
-  const task2 = createSwarmTurnTask({
-    db: botDb,
-    harness: () => okHarness as any,
-    threads: () => ({ ensureAgentChange: async () => false, refreshMemory: async () => {} }) as any,
-    callbacks,
-    now: () => fakeNow + 80,
-  });
-  await task2.definition.phases.run(
-    { input: { swarmId: 'sw_cont', wakeId: queued[0]!.id, memberName: 'dev' }, state: { checkpoint: { phase: 'run', startedAt: fakeNow + 70 } } } as any,
-    { commit: async () => {}, setTimer: () => () => {} } as any,
-    { abortSignal: new AbortController().signal } as any,
-  );
+  // Step 3: all 25 short @dev messages fit within MAX_DELIVERY_BYTES (48KB) in a single turn with no continuation wake.
   assert.equal(getSwarmMemberRow(sql, 'sw_cont', 'dev')?.lastDeliveredSeq, 25);
   assert.equal(listQueuedSwarmWakes(sql, 'sw_cont').length, 0);
-  assert.ok(delivered[1]!.includes('c-21') && delivered[1]!.includes('c-25'));
+  assert.equal(getSwarmRow(sql, 'sw_cont')?.autoWakeCount, 0, 'single-pass delivery does not charge autoWake budget');
+  assert.ok(delivered[0]!.includes('c-1') && delivered[0]!.includes('c-21') && delivered[0]!.includes('c-25'));
 });
 
 test('P1-C: coordinator truncated wake auto-continues and failed truncated wake does not', async () => {
@@ -1639,11 +1620,10 @@ test('P1-C: coordinator truncated wake auto-continues and failed truncated wake 
     { commit: async () => {}, setTimer: () => () => {} } as any,
     { abortSignal: new AbortController().signal } as any,
   );
-  const cont = listQueuedSwarmWakes(sql, 'sw_cont_coord');
-  assert.equal(cont.length, 1);
-  assert.equal(cont[0]!.memberName, 'coordinator');
-  assert.equal(cont[0]!.fromSeq, 21);
-  assert.equal(cont[0]!.toSeq, 25);
+  // Step 3: all 25 short @coordinator messages fit within MAX_DELIVERY_BYTES (48KB) in one turn without continuation wake.
+  assert.equal(listQueuedSwarmWakes(sql, 'sw_cont_coord').length, 0);
+  assert.equal(getSwarmWakeRow(sql, wake.id)?.toSeq, 25);
+  assert.ok(delivered[0]!.includes('rep-1') && delivered[0]!.includes('rep-25'));
 
   seedSwarm('sw_cont_fail', ['dev'], {}, fakeNow + 100);
   for (let i = 1; i <= 25; i += 1) {
