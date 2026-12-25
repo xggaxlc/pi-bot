@@ -49,12 +49,22 @@ async function disarmFileChooserGuardForTab(tabId, frameIds) {
   const replies = await Promise.all(
     frameIds.map((fid) => sendFrameMessage(tabId, fid, { type: 'pibext:disarm-file-guard' }, 800)),
   );
-  for (const r of replies) {
-    if (r && r.intercepted && r.hit) return r;
+  for (let i = 0; i < replies.length; i += 1) {
+    const r = replies[i];
+    if (r && r.intercepted && r.hit) return { ...r, frameId: frameIds[i] };
   }
   return { ok: true, intercepted: false, hit: null };
 }
 
+async function uploadToCapturedFileInput(tabId, frameId, captureId, captureWorld, fileData) {
+  return sendFrameMessage(
+    tabId,
+    typeof frameId === 'number' ? frameId : 0,
+    { type: 'pibext:upload-captured', captureId, captureWorld, fileData },
+    10000,
+  );
+}
+
 // oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
 // 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
-void [armFileChooserGuardForTab, disarmFileChooserGuardForTab];
+void [armFileChooserGuardForTab, disarmFileChooserGuardForTab, uploadToCapturedFileInput];

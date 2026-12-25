@@ -537,24 +537,85 @@ test('plugin r8: hidden file input renders [文件控件][隐藏]; click notes a
   assert.match(textOf(res), /已自动滚动后操作/);
 });
 
-test('plugin r8: upload result wording switches for drop mode', async () => {
+test('plugin r8: upload result wording switches honestly for drop, cleared-after-dispatch, and captured file inputs', async () => {
   const wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-r8-upload-'));
   try {
     fs.writeFileSync(path.join(wsRoot, 'up.txt'), 'abc');
+    let nextResult: Record<string, unknown> = {
+      uid: 'e3',
+      mode: 'drop',
+      dispatched: 3,
+      dropHandled: false,
+      defaultPrevented: { dragenter: false, dragover: false, drop: false },
+      changed: { urlChanged: false, textChanged: false, mediaChanged: false },
+      // 即便旧版扩展仍伪造 files，平台也不得展示成「页面回读」。
+      files: [{ name: 'up.txt', size: 3, type: 'text/plain' }],
+    };
     const services = {
-      browserExtCall: async () => ({
-        ok: true as const,
-        assetId: 'asset_test',
-        result: { uid: 'e3', mode: 'drop', files: [{ name: 'up.txt', size: 3, type: 'text/plain' }] },
-      }),
+      browserExtCall: async () => ({ ok: true as const, assetId: 'asset_test', result: nextResult }),
     };
     const plugin = createBrowserExtPlugin(services as never);
     const upload = plugin.tools!.find((t) => t.name === 'browser_upload')!;
     const api = { conversationId: 'dm:x', env: { absolutePath: async () => ({ ok: true, value: wsRoot }) } };
-    const res = await upload.execute({ uid: 'e3', filePath: 'up.txt' }, api as never, {} as never);
-    assert.equal(res.isError, undefined, textOf(res));
-    assert.match(textOf(res), /通过拖放投放给元素 e3/);
-    assert.match(textOf(res), /页面回读：up\.txt（3 字节）/);
+
+    const dropRes = await upload.execute({ uid: 'e3', filePath: 'up.txt' }, api as never, {} as never);
+    assert.equal(dropRes.isError, undefined, textOf(dropRes));
+    assert.match(textOf(dropRes), /派发 dragenter\/dragover\/drop 事件/);
+    assert.match(textOf(dropRes), /页面是否接收未知/);
+    assert.match(textOf(dropRes), /未被 preventDefault/);
+    assert.match(textOf(dropRes), /browser_snapshot 或 browser_screenshot/);
+    assert.doesNotMatch(textOf(dropRes), /页面回读/);
+
+    nextResult = {
+      uid: 'e3',
+      mode: 'drop',
+      dispatched: 3,
+      dropHandled: true,
+      defaultPrevented: { dragenter: false, dragover: true, drop: true },
+      changed: { urlChanged: false, textChanged: false, mediaChanged: true },
+      files: [],
+    };
+    const dropChangedRes = await upload.execute({ uid: 'e3', filePath: 'up.txt' }, api as never, {} as never);
+    assert.match(textOf(dropChangedRes), /页面可能已响应/);
+    assert.match(textOf(dropChangedRes), /图片\/画布有变化/);
+
+    nextResult = {
+      uid: 'fc1',
+      mode: 'input',
+      captured: true,
+      uploadUid: 'fc1',
+      clearedAfterDispatch: true,
+      assignedFiles: [{ name: 'up.txt', size: 3, type: 'text/plain' }],
+      files: [],
+    };
+    const clearedRes = await upload.execute({ uid: 'fc1', filePath: 'up.txt' }, api as never, {} as never);
+    assert.equal(clearedRes.isError, undefined, textOf(clearedRes));
+    assert.match(textOf(clearedRes), /已捕获的文件控件 fc1/);
+    assert.match(textOf(clearedRes), /派发 input\/change 事件后控件被页面清空/);
+    assert.match(textOf(clearedRes), /browser_snapshot 或 browser_screenshot/);
+
+    const clickServices = {
+      browserExtCall: async () => ({
+        ok: true as const,
+        assetId: 'asset_test',
+        result: {
+          uid: 'e5',
+          clicked: false,
+          blocked: true,
+          blockedReason: 'file_chooser',
+          trigger: 'js_file_input_click',
+          suggestedTool: 'browser_upload',
+          uploadUid: 'fc1',
+          capturedInput: true,
+          message: '该元素是文件选择口，请改用 browser_upload 工具并提供工作区文件路径。已捕获该文件控件，可直接对 uid=fc1 调用 browser_upload。',
+        },
+      }),
+    };
+    const click = createBrowserExtPlugin(clickServices as never).tools!.find((t) => t.name === 'browser_click')!;
+    const blockedRes = await click.execute({ uid: 'e5' }, api as never, {} as never);
+    assert.match(textOf(blockedRes), /uid=fc1/);
+    assert.equal((blockedRes.details as Record<string, unknown>).uploadUid, 'fc1');
+    assert.equal((blockedRes.details as Record<string, unknown>).capturedInput, true);
   } finally {
     fs.rmSync(wsRoot, { recursive: true, force: true });
   }

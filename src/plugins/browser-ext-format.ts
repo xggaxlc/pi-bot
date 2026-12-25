@@ -552,3 +552,138 @@ export function formatCloseResult(result: Record<string, unknown>): ToolExecutio
   }
   return errorResult('浏览器扩展没有返回关闭结果。');
 }
+
+export function formatUploadResult(
+  uid: string,
+  fileData: { filename: string; size: number },
+  result: Record<string, unknown>,
+): ToolExecutionResult {
+  const mode = asString(result.mode);
+  if (mode === 'drop') {
+    const dispatched = typeof result.dispatched === 'number' ? result.dispatched : 3;
+    const defaultPreventedRaw = result.defaultPrevented;
+    const defaultPreventedRec = defaultPreventedRaw && typeof defaultPreventedRaw === 'object' ? asRecord(defaultPreventedRaw) : null;
+    const defaultPrevented = defaultPreventedRec
+      ? {
+          dragenter: defaultPreventedRec.dragenter === true,
+          dragover: defaultPreventedRec.dragover === true,
+          drop: defaultPreventedRec.drop === true,
+        }
+      : null;
+    const dropHandled =
+      typeof result.dropHandled === 'boolean'
+        ? result.dropHandled
+        : defaultPrevented
+          ? defaultPrevented.dragover === true || defaultPrevented.drop === true
+          : null;
+    const changedRaw = result.changed;
+    const changed = changedRaw && typeof changedRaw === 'object' ? asRecord(changedRaw) : null;
+    const notes: string[] = [];
+    if (dropHandled === true) {
+      notes.push(
+        defaultPrevented
+          ? `事件默认行为被阻止（dragover=${String(defaultPrevented.dragover === true)}、drop=${String(defaultPrevented.drop === true)}），页面可能已响应`
+          : '事件默认行为被阻止，页面可能已响应',
+      );
+    } else if (dropHandled === false) {
+      notes.push('dragover/drop 均未被 preventDefault，该元素可能不是拖放上传区');
+    }
+    if (changed) {
+      const diffs = [
+        changed.urlChanged === true ? 'URL 有变化' : '',
+        changed.textChanged === true ? '可见文本有变化' : '',
+        changed.mediaChanged === true ? '图片/画布有变化' : '',
+      ].filter(Boolean);
+      notes.push(diffs.length ? `短时内观察到：${diffs.join('、')}` : '短时内未观察到 URL、可见文本或图片变化');
+    }
+    const detailNote = notes.length ? `${notes.join('；')}。` : '';
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text: `已向元素 ${uid} 派发 dragenter/dragover/drop 事件（携带 ${fileData.filename}，${fileData.size} 字节）；页面是否接收未知。${detailNote}请用 browser_snapshot 或 browser_screenshot 核对是否上传成功。文件内容未回显。`,
+        },
+      ],
+      details: {
+        uid,
+        mode: 'drop',
+        dispatched,
+        ...(dropHandled !== null ? { dropHandled } : {}),
+        ...(defaultPrevented ? { defaultPrevented } : {}),
+        ...(changed
+          ? {
+              changed: {
+                urlChanged: changed.urlChanged === true,
+                textChanged: changed.textChanged === true,
+                mediaChanged: changed.mediaChanged === true,
+              },
+            }
+          : {}),
+      },
+    };
+  }
+  const toFileSummary = (raw: unknown) => {
+    const f = asRecord(raw);
+    return {
+      name: asString(f.name),
+      size: typeof f.size === 'number' && Number.isFinite(f.size) ? f.size : 0,
+      type: asString(f.type),
+    };
+  };
+  const files = Array.isArray(result.files) ? result.files.map(toFileSummary) : [];
+  const assignedFiles = Array.isArray(result.assignedFiles) ? result.assignedFiles.map(toFileSummary) : [];
+  const clearedAfterDispatch = result.clearedAfterDispatch === true;
+  const captured = result.captured === true;
+  const uploadUid = asString(result.uploadUid);
+  const resolvedFromLabel = result.resolvedFromLabel === true;
+  const targetLabel =
+    captured && uploadUid && uploadUid !== uid
+      ? `触发元素 ${uid} 对应的已捕获文件控件 ${uploadUid}`
+      : captured
+        ? `已捕获的文件控件 ${uid}`
+        : resolvedFromLabel
+          ? `元素 ${uid} 关联的文件控件`
+          : `文件控件 ${uid}`;
+  if (clearedAfterDispatch) {
+    return {
+      output: [
+        {
+          type: 'text' as const,
+          text: `已把 ${fileData.filename}（${fileData.size} 字节）塞进${targetLabel}，派发 input/change 事件后控件被页面清空（常见原因：页面脚本已取走文件并重置控件以允许重复选择）；请用 browser_snapshot 或 browser_screenshot 确认是否上传成功。文件内容未回显。`,
+        },
+      ],
+      details: {
+        uid,
+        mode: 'input',
+        clearedAfterDispatch: true,
+        ...(captured ? { captured: true } : {}),
+        ...(uploadUid ? { uploadUid } : {}),
+        ...(resolvedFromLabel ? { resolvedFromLabel: true } : {}),
+        ...(assignedFiles.length ? { assignedFiles } : {}),
+      },
+    };
+  }
+  const readback = files
+    .map((f) => `${oneLine(asString(f.name), 120) || '?'}（${String(f.size ?? '?')} 字节）`)
+    .join('、');
+  return {
+    output: [
+      {
+        type: 'text' as const,
+        text: `已把 ${fileData.filename}（${fileData.size} 字节）塞进${targetLabel}${readback ? `，页面回读：${readback}` : ''}。文件内容未回显。`,
+      },
+    ],
+    ...(captured || resolvedFromLabel || uploadUid
+      ? {
+          details: {
+            uid,
+            mode: 'input',
+            ...(captured ? { captured: true } : {}),
+            ...(uploadUid ? { uploadUid } : {}),
+            ...(resolvedFromLabel ? { resolvedFromLabel: true } : {}),
+            ...(files.length ? { files } : {}),
+          },
+        }
+      : {}),
+  };
+}
