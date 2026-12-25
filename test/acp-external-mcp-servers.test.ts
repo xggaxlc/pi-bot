@@ -708,3 +708,136 @@ test('B2 回归：$$ 转义、非法 URL scheme、command 非法类型与混合�
   assert.equal(await evictIfExternalMcpDrifted(manager, 'conv-corrupt', 'agent-corrupt', 'sess-corrupt'), true);
   assert.equal(evicted, 1, '文件删除后应触发驱逐');
 });
+
+function fakeHistoryRun(history: Array<{ kind: string; data: Record<string, unknown> }>, failEntries = false) {
+  const entries: Array<{ kind: string; data: Record<string, unknown> }> = [];
+  const records = history.map((entry, index) => ({
+    id: history.length - index,
+    conversationId: 1,
+    kind: entry.kind,
+    data: entry.data,
+    model: [],
+  }));
+  const conversation = {
+    submit: async (op: { entry?: { kind: string; data: Record<string, unknown> } }) => {
+      if (op.entry) entries.push(op.entry);
+      return {};
+    },
+    entries: async () => {
+      if (failEntries) throw new Error('history unavailable');
+      return { items: records, next: undefined };
+    },
+  };
+  return { entries, run: { conversation } as never };
+}
+
+test('MCP 未接入提示：重启后同文不重复、内容变化会提示、读取失败照常提示', async () => {
+  useMcpConfig({
+    mcpServers: { google: { url: 'https://mcp.example.com/g', oauth: { clientId: 'cid' } } },
+  });
+  const seed = fakeRun();
+  await createTurnMcpServerResolver(seed.run, 'conv-restart-seed', BRIDGE)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  const note = seed.entries.find((e) => e.kind === 'app.note');
+  assert.ok(note);
+  const noteText = String(note.data.text);
+  assert.match(noteText, /google/);
+  const history = [
+    { kind: 'app.note', data: { text: 'unrelated note' } },
+    { kind: 'app.note', data: { text: noteText, level: 'warn' } },
+  ];
+
+  // simulated restart: fresh conversation id has no in-memory record, history matches -> no duplicate
+  const same = fakeHistoryRun(history);
+  await createTurnMcpServerResolver(same.run, 'conv-restart-same', BRIDGE)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(same.entries.filter((e) => e.kind === 'app.note').length, 0, 'restart with same latest notice must not duplicate');
+
+  // changed content after restart still notifies
+  useMcpConfig({
+    mcpServers: {
+      google: { url: 'https://mcp.example.com/g', oauth: { clientId: 'cid' } },
+      zeta: { url: 'https://mcp.example.com/z', oauth: { clientId: 'cid' } },
+    },
+  });
+  const changed = fakeHistoryRun(history);
+  await createTurnMcpServerResolver(changed.run, 'conv-restart-changed', BRIDGE)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(changed.entries.filter((e) => e.kind === 'app.note').length, 1, 'changed dropped list must notify after restart');
+  assert.match(String(changed.entries[0]?.data.text), /zeta/);
+
+  // history read failure still writes the notice and does not throw
+  useMcpConfig({
+    mcpServers: { google: { url: 'https://mcp.example.com/g', oauth: { clientId: 'cid' } } },
+  });
+  const broken = fakeHistoryRun(history, true);
+  const servers = await createTurnMcpServerResolver(broken.run, 'conv-restart-read-fail', BRIDGE)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(servers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(broken.entries.filter((e) => e.kind === 'app.note').length, 1, 'read failure still notifies');
+});
+
+test('MCP 未接入提示：恢复后同文再出现仍提示；network-blocked 同样去重与恢复', async () => {
+  const droppedCfg = useMcpConfig({
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  });
+  const seed = fakeRun();
+  await createTurnMcpServerResolver(seed.run, 'conv-recover-seed', BRIDGE, droppedCfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  const seedText = String(seed.entries[0]?.data.text);
+  const history = [{ kind: 'app.note', data: { text: seedText, level: 'warn' } }];
+  const env = fakeHistoryRun(history);
+  const cid = 'conv-recover-reappear';
+  await createTurnMcpServerResolver(env.run, cid, BRIDGE, droppedCfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(env.entries.length, 0, 'history suppresses first notice after restart');
+  fs.writeFileSync(droppedCfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  await createTurnMcpServerResolver(env.run, cid, BRIDGE, droppedCfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(env.entries.length, 0);
+  fs.writeFileSync(
+    droppedCfg,
+    JSON.stringify({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } }),
+    'utf8',
+  );
+  await createTurnMcpServerResolver(env.run, cid, BRIDGE, droppedCfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(env.entries.filter((e) => e.kind === 'app.note').length, 1, 'recovery then same notice must notify again');
+
+  useMcpConfig({ mcpServers: { ext: { url: 'https://mcp.example.com/r' } } });
+  const denyOpts = { botSecurity: { rules: { network: 'deny' as const } } };
+  const allowOpts = { botSecurity: { rules: { network: 'allow' as const } } };
+  const netSeed = fakeRun();
+  await createTurnMcpServerResolver(netSeed.run, 'conv-net-seed', BRIDGE, undefined, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  const netText = String(netSeed.entries[0]?.data.text);
+  assert.match(netText, /network 非 allow/);
+  const netHistory = fakeHistoryRun([{ kind: 'app.note', data: { text: netText, level: 'warn' } }]);
+  await createTurnMcpServerResolver(netHistory.run, 'conv-net-restart', BRIDGE, undefined, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(netHistory.entries.length, 0, 'network-blocked restart must not duplicate');
+
+  const netCid = 'conv-net-recover';
+  const netEnv = fakeRun();
+  await createTurnMcpServerResolver(netEnv.run, netCid, BRIDGE, undefined, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(netEnv.entries.filter((e) => e.kind === 'app.note').length, 1);
+  await createTurnMcpServerResolver(netEnv.run, netCid, BRIDGE, undefined, undefined, allowOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  await createTurnMcpServerResolver(netEnv.run, netCid, BRIDGE, undefined, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(netEnv.entries.filter((e) => e.kind === 'app.note').length, 2, 'network-blocked reappears after recovery -> notify again');
+});
