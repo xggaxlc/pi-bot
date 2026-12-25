@@ -18,6 +18,7 @@ import type { SwarmService } from '../runtime/swarm/service.js';
 import type { WebhookInboxService } from '../runtime/webhooks.js';
 import type { WorkService } from '../runtime/work.js';
 import type { KernelAcpService } from './acp-registry.js';
+import type { KernelChannelService } from './channel-service.js';
 import type { KernelHarnessService } from './harness-registry.js';
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelSecretsService } from './secrets-vault.js';
@@ -76,6 +77,7 @@ export interface PiBotCoreServices {
   pluginServices: PluginServices;
   harness: KernelHarnessService;
   acp: KernelAcpService;
+  channels: KernelChannelService;
   http: KernelHttpService;
   secrets: KernelSecretsService;
   storage: KernelStorageService;

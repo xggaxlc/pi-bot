@@ -115,15 +115,105 @@ export default defineKernelPlugin({
 | `http` | 动态挂载 `/api/p/:id/*` 与 `/api/webhooks/p/:id/*` |
 | `secrets` | 插件隔离凭据库（`${PI_BOT_DATA}/secrets/plugins/<id>.json`，`0o600`） |
 | `storage` | 插件隔离数据目录与 WAL SQLite（`${PI_BOT_DATA}/plugin-data/<id>/`） |
+| `channels` | 统一外部渠道原语：按 Bot 自动分流 Native / ACP 入站消息、`<untrusted_data>` 隔离、幂等去重与出站适配器注册 |
 | `plugins` / `logger` | 内核插件宿主 API 与带前缀日志器 |
 
-## 4. 服务互相组合（Provider → Consumer）
+## 4. 统一渠道原语（`ctx.channels`）
+
+`ctx.channels`（`KernelChannelService`）为外部消息平台插件提供统一的 Native + ACP 入站与出站原语：
+
+- **自动路由**：`ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary?, at? })`
+  - 校验 `pluginId` 格式及插件是否对该 Bot 启用（`isEnabledForBot`），并确认 `botId` 存在。
+  - 使用 `wrapExternal(text, { source: 'extension', attrs: { channel, plugin, sender, externalMessageId } })` 将外部不可信文本包进 `<untrusted_data>` 边界，防提示注入。
+  - 提供 `externalMessageId` 时启用有界 FIFO 幂等去重（上限 5000 条，键为 `${pluginId}:${channelId}:${externalMessageId}`），重复投递返回 `{ ok: true, deduplicated: true, conversationId }`。
+  - 若目标 Bot 配置了 `acpAgentId` 且宿主绑定了 `sendAcp`，自动投递给 ACP 会话；否则获取 `ensureDmThread(botId)` 并以 `entry.kind = 'app.kernel-channel-message'`、`whenBusy: 'followUp'` 投递给 Native 会话。
+- **出站适配器**：
+  - `ctx.channels.registerAdapter(pluginId, { channelId, onDeliver? })` 返回可逆 disposer，插件卸载/热重载时自动通过 `removePlugin(pluginId)` 清理。
+  - `ctx.channels.notifyDelivery(channelId, reply)` 安全通知对应渠道的全部已注册适配器（单个适配器抛错不影响其余适配器）。
+  - `ctx.channels.listAdapters()` 查看当前活跃渠道适配器清单。
+
+```ts
+const offAdapter = ctx.channels.registerAdapter('feishu-swarm-bridge', {
+  channelId: 'feishu-swarm',
+  onDeliver: async (reply) => {
+    await ctx.feishu.service.sendToGroup({
+      botId: reply.botId,
+      conversationId: reply.conversationId,
+      session: 'other',
+      requestId: `fsb:${reply.externalMessageId ?? Date.now()}`,
+      text: reply.text,
+    });
+  },
+});
+ctx.effect(() => offAdapter);
+
+const res = await ctx.channels.ingest({
+  pluginId: 'feishu-swarm-bridge',
+  channelId: 'feishu-swarm',
+  botId: 'bot-1',
+  text: '帮我查看当前 Swarm 进展',
+  senderName: 'Alice',
+  externalMessageId: 'om_12345',
+});
+```
+
+## 5. 前端 UI 插件（`client.tsx`、`pi-bot/client` 与 UI 插槽）
+
+在 `plugin.json` 中声明 `"clientEntry": "client.tsx"` 即可启用全栈前端扩展。服务端通过 `KernelClientBundler`（esbuild）按需编译为独立 ESM bundle（`GET /api/kernel-plugins/clients` 与 `GET /api/kernel-plugins/:id/client.js?h=<hash>`），并把以下模块重映射到宿主 `globalThis.__PI_BOT_MODULES__` 单例（插件无需打包 React）：
+
+- `react` / `react/jsx-runtime` / `react-dom`
+- `pi-bot/client`（导出 `slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`）
+
+前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, config, botConfigs, api, effect }`，并将组件注册到以下 6 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
+
+| 插槽名 | 形状 | 挂载位置与 Props |
+| --- | --- | --- |
+| `entry.renderer` | `keyed`（按 `entry.kind`） | 聊天消息行自定义渲染（`{ entry, activeBot, allBots }`） |
+| `inspector.section` | `list` | 右侧任务面板检查区（`{ activeBot, conversationId }`） |
+| `sidebar.section` | `list` | 侧栏扩展区（`{ activeBot, bots }`） |
+| `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
+| `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
+| `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，含 `{ id, label }`） |
+
+```tsx
+import { Button, defineClientPlugin } from 'pi-bot/client';
+
+export default defineClientPlugin({
+  apply(ctx) {
+    const off = ctx.slots.register('inspector.section', {
+      id: 'my-plugin-status',
+      pluginId: ctx.pluginId,
+      order: 40,
+      component: ({ activeBot }) => (
+        <Button size="sm" variant="ghost">
+          Bot: {activeBot?.id ?? 'none'}
+        </Button>
+      ),
+    });
+    ctx.effect(off);
+  },
+});
+```
+
+## 6. 服务互相组合（Provider → Consumer）
 
 插件可以通过 `ctx.provide('myService', impl)` 或继承 Cordis `Service` 类对外暴露服务。若消费者插件先于提供者加载，它会保持 `pending` 并列出 `missingServices`；一旦提供者激活，Cordis 自动拉起消费者；停用或重载提供者时，Cordis 自动级联卸载消费者并释放资源。
 
-## 5. 热重载、管理 API 与安全模式
+## 7. 全栈参考插件示例
+
+仓库内置完整可参考的全栈插件骨架：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
+
+- `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
+- `index.ts`：组合 `ctx.swarms`、`ctx.feishu`、`ctx.channels`、`ctx.http`（`/api/p/feishu-swarm-bridge/overview`）、`ctx.harness` + `ctx.acp` 双栖工具、`ctx.storage.openDb`、`ctx.secrets.scoped` 与 `ctx.events` 订阅。
+- `client.tsx`：基于 `defineClientPlugin` 注册 `inspector.section` 实时状态卡片与 `bot.settings.tab` 配置状态页。
+
+将该目录复制到 `${PI_BOT_DATA}/kernel-plugins/feishu-swarm-bridge/` 后执行 `POST /api/kernel-plugins/reload` 即可加载体验。
+
+## 8. 热重载、管理 API 与安全模式
 
 - `GET /api/kernel-plugins`：查看插件列表、依赖状态、注册工具/路由与全部活跃内核服务。
+- `GET /api/kernel-plugins/clients`：列出已启用且含 `clientEntry` 的前端插件元数据与内容哈希 `bundleUrl`。
+- `GET /api/kernel-plugins/:id/client.js`：获取单个插件编译后的前端 ESM bundle。
 - `POST /api/kernel-plugins/reload`：全量重扫并热重载。
 - `POST /api/kernel-plugins/:id/reload`：单插件热重载。
 - `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置。
