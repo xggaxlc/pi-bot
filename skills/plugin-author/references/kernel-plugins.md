@@ -27,15 +27,21 @@
 | `webhooks` / `browserExt` | Webhook 收件箱、浏览器扩展中继 |
 | `harness` | `ctx.harness.registerExtension({ pluginId, extension, toolRisks })`：`extension.name` 必须为 `kernel:<id>` 或 `kernel:<id>:*`，禁止覆盖内置扩展或核心/保留/同插件重名工具；`toolRisks` 未标 `'read'` 一律 fail-closed 为 `'write'` |
 | `acp` | `ctx.acp.registerTool({ pluginId, name, description, inputSchema, risk, sessionKinds?, execute })`：`sessionKinds` 合法值为 `'dm' | 'assignment' | 'subagent' | 'routine' | 'swarm' | 'swarm_coordinator'`；禁止与内置/保留工具重名 |
-| `http` | `ctx.http.mountApi(id, honoApp)` → `/api/p/<id>/*`（受鉴权保护）；`ctx.http.mountWebhook(id, honoApp)` → `/api/webhooks/p/<id>/*`（公开，插件须自行验签） |
+| `http` | `ctx.http.mountApi(id, honoApp)` → `/api/p/<id>/*`（受鉴权保护）；`ctx.http.mountWebhook(id, honoApp)` → `/api/webhooks/p/<id>/*`（公开，插件须自行验签）；`ctx.http.mountWs(id, handler, { path?, auth?, handleProtocols? })` → `/api/p/<id><path>`（默认 `/ws`，`auth: 'session' | 'custom'`，卸载/重载自动以 `1001` 关闭活跃连接） |
+| `media` | 宿主原生 `sharp`：`encodeRaw(raw, { width, height, channels, format, quality?, removeAlpha? })`、`transcode(input, { format, quality?, maxWidth?, maxHeight?, fit? })`、`metadata(input)` |
 | `channels` | `ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary? })`（自动 `<untrusted_data>` 隔离、按 `[pluginId, channelId, botId, externalMessageId]` 幂等去重、自动分流 Native/ACP）；`ctx.channels.registerAdapter(id, { channelId, onDeliver })` |
 | `storage` | `ctx.storage.openDb(id)`：隔离目录 `${PI_BOT_DATA}/plugin-data/<id>/` 下的 WAL SQLite |
 | `secrets` | `ctx.secrets.scoped(id)`：`${PI_BOT_DATA}/secrets/plugins/<id>.json`（`0o600`），提供 `get` / `set` / `list` / `delete`；损坏 JSON 直接抛错防覆盖，拒绝原型键，并自动纳入输出脱敏 |
 | `plugins` / `logger` | 内核插件宿主 API 与带前缀日志器 |
 
-## 3. 8 个前端 UI 插槽（`client.tsx` / `pi-bot/client`）
+## 3. 前端 UI、CSS、工作台原语与 8 个插槽（`client.tsx` / `pi-bot/client`）
 
-服务端通过 `esbuild` 按需编译 `clientEntry`（`tsconfigRaw: '{}'`，上限 512 KiB），仅允许导入 `react`、`react/jsx-runtime`、`react-dom`、`pi-bot/client` 与相对路径。`pi-bot/client` 导出：`slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`。
+服务端通过 `esbuild` 按需编译 `clientEntry`（`tsconfigRaw: '{}'`，上限 `2 MiB`），宿主单例重映射 `react`、`react/jsx-runtime`、`react-dom`、`pi-bot/client`，其余包支持从插件自身 `node_modules`（带 containment 校验）与相对路径打包，并支持 `import './foo.css'`（自动注入/复用/清理 `<style data-kernel-plugin-css="<id>">`）。
+
+`pi-bot/client` 导出：`slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`。
+
+- **`ctx.panels`**（渲染于通用 `WorkspacePanelDock`）：`register` / `list` / `open` / `close` / `toggle` / `isOpen` / `getOpenIds` / `subscribe` / `getVersion`，可声明 `showInHeader` 与 `showInCommandPalette` 自动接入顶栏按钮与命令面板。
+- **`ctx.commands`**：`register` / `list` / `subscribe` / `getVersion`，注册操作到 `CommandPalette`。
 
 | 插槽名 | 形状 | 挂载位置与 Props / Meta |
 | --- | --- | --- |
@@ -48,27 +54,29 @@
 | `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?(liveState, locale): string[], hasContent?(liveState): boolean }`） |
 | `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent?(telemetry, entry): boolean }`；务必实现 `meta.hasContent`，否则不会显示空条目底栏且不影响悬浮操作） |
 
-> 务必通过 **`ctx.slots`** 注册（而不是全局 `slots`），这样宿主会自动绑定 `pluginId` 与 Bot `scope` 过滤并在卸载/热重载时自动清理。清理函数必须写成 **`ctx.effect(() => off)`**，绝不要写成 `ctx.effect(off)`。
+> 务必通过 **`ctx.slots` / `ctx.panels` / `ctx.commands`** 注册（而不是全局单例），这样宿主会自动绑定 `pluginId` 与 Bot `scope` 过滤并在卸载/热重载时自动清理。清理函数必须写成 **`ctx.effect(() => off)`**，绝不要写成 `ctx.effect(off)`。
 > 样式优先使用平台已编译的 CSS 变量（如 `var(--bg-surface)`、`var(--bg-surface-2)`、`var(--border-subtle)`、`var(--text-primary)`、`var(--text-muted)`、`color-mix(...)`），避免在未知变量上使用 Tailwind `/NN` 透明度后缀。
 
-## 4. 安全与生命周期保证
+## 4. 独立依赖、安全与生命周期保证
 
+- **独立 npm 依赖**：外部插件可放 `package.json`，后端 `module-hooks.ts` 未命中宿主单例时回落到插件 `node_modules`；`ext_apply` 与回滚保留既有 `node_modules`。通过 `ext_manage({ kind: 'kernel', id, installDeps: true, allowScripts? })` 或 `POST /api/kernel-plugins/:id/install-deps` 执行 `npm install --omit=dev --no-audit --no-fund [--ignore-scripts]`（默认禁用安装脚本）。
 - **并发串行化**：`PluginKernel` 与 `KernelPluginCreatorService` 均对启停、重载、发布、回滚与卸载加锁，避免僵尸 Cordis fiber 或磁盘竞态。
 - **先落库后挂载**：`ext_apply` 会在调用 `reloadPlugin` 前先写入 `enable` / `scope` / `config`，所以 `enable: false` 不会误执行 `apply()`。
 - **多文件热重载**：`module-hooks.ts` 会把 `?v=` / `?creatorTest=` 查询参数透传到同插件根目录内的相对导入（并拦截跨插件目录逃逸）。
-- **`scope` 全链路生效**：`scope: 'off'` 时服务端 `GET /api/kernel-plugins/clients` 与 `/client.js` 直接跳过；`selected` / `deny` 在前端按 `botId` 过滤；配置/scope 变更时 `KernelClientPluginLoader` 会自动 re-apply。
-- **认证与逃生门**：浏览器锁屏/登出自动 `disposeAll()`；`PI_BOT_SAFE_MODE=1` 跳过全部内核插件（含内置插件）并禁止 `testDraft`。
+- **`scope` 全链路生效**：`scope: 'off'` 时服务端 `GET /api/kernel-plugins/clients` 与 `/client.js` 直接跳过；`selected` / `deny` 在前端按 `botId` 过滤；配置/scope 变更时 `KernelClientPluginLoader` 会自动 re-apply 并复用缓存 CSS。
+- **认证与逃生门**：浏览器锁屏/登出自动 `disposeAll()`；`PI_BOT_SAFE_MODE=1` 跳过全部内核插件（含内置插件 `perf-metrics`、`desktop`）并禁止 `testDraft`。
 - **零执行与隔离试挂**：`ext_inspect` / `ext_save` 与默认 `ext_test` 均不执行用户 JS/TS（仅 `esbuild` 静态校验）；`ext_test({ dryRunMount: true })` 在带 10s 超时的独立 `node:worker_threads` Worker 中运行。
 - **进程内写工具审批**：所有内核插件写工具在 `RiskClassifier` 中标记 `sensitiveTarget: true`，`standard + autoMode` 不会静默自动放行；同一工具同时注册在 `harness` 与 `acp` 时按 fail-closed 合并（任一为 `write` 即为 `write`）。
 
 ## 5. HTTP 管理端点
 
-- `GET /api/kernel-plugins` — 插件列表、活跃服务与 `safeMode`
+- `GET /api/kernel-plugins` — 插件列表、活跃服务（含 `media`）、路由（含 `ws`）与 `safeMode`
 - `GET /api/kernel-plugins/catalog` — 活跃服务与 8 个 UI 插槽目录
 - `GET /api/kernel-plugins/clients` — 已启用且非 `scope: 'off'` 的客户端入口
 - `GET /api/kernel-plugins/:id/client.js` — 按需编译的前端 ESM bundle（`Cache-Control: no-store`）
 - `POST /api/kernel-plugins/reload` — 全量重扫并热重载
 - `POST /api/kernel-plugins/:id/reload` / `PUT /api/kernel-plugins/:id/state` — 返回 `{ ok, plugin, services, plugins }`
+- `POST /api/kernel-plugins/:id/install-deps` — 请求体 `{ allowScripts?: boolean }`，安装插件依赖并热重载
 - `GET /api/kernel-plugins/:id/backups` — 返回 `{ id, backups }`
 - `POST /api/kernel-plugins/:id/rollback` — 返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`
 - `DELETE /api/kernel-plugins/:id` — 软删除（内置插件返回 400），返回 `{ ok, id, uninstalled: true, trashPath?, plugins, services }`

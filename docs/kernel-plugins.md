@@ -112,11 +112,28 @@ export default defineKernelPlugin({
 | `pluginServices` | 与内置插件一致的 `PluginServices` 视图 |
 | `harness` | 动态挂/卸 `pi-durable` `Extension`（支持按 Bot / 线程过滤与 `global` 持久任务） |
 | `acp` | 动态注册 ACP 桥接工具（自动过 `extension.tool.read/write` 审批与审计） |
-| `http` | 动态挂载 `/api/p/:id/*` 与 `/api/webhooks/p/:id/*` |
+| `http` | 动态挂载 `/api/p/:id/*`、`/api/webhooks/p/:id/*` 与 WebSocket `/api/p/:id<path>` |
+| `media` | 宿主原生 `sharp` 图片处理（`encodeRaw`、`transcode`、`metadata`），插件无需自带原生二进制 |
 | `secrets` | 插件隔离凭据库（`${PI_BOT_DATA}/secrets/plugins/<id>.json`，`0o600`） |
 | `storage` | 插件隔离数据目录与 WAL SQLite（`${PI_BOT_DATA}/plugin-data/<id>/`） |
 | `channels` | 统一外部渠道原语：按 Bot 自动分流 Native / ACP 入站消息、`<untrusted_data>` 隔离、幂等去重与出站适配器注册 |
 | `plugins` / `logger` | 内核插件宿主 API 与带前缀日志器 |
+
+### WebSocket 挂载与媒体服务
+
+- **WebSocket（`ctx.http.mountWs`）**：`ctx.http.mountWs(pluginId, handler, { path?, auth?, handleProtocols? })` 将升级请求挂载到 `/api/p/:id<path>`（默认 `path: '/ws'`）：
+  - `auth: 'session'`（默认）复用宿主 Host + Origin + 登录态校验；`auth: 'custom'` 仅做 Host 校验，由插件自行鉴权。
+  - 返回可逆 disposer；插件停用、卸载或热重载时，宿主会以状态码 `1001` 主动关闭所有活跃 socket 并释放 `WebSocketServer`。
+- **媒体服务（`ctx.media`）**：由宿主原生 `sharp` 提供，包含 `encodeRaw(raw, { width, height, channels, format, quality?, removeAlpha? })`、`transcode(input, { format, quality?, maxWidth?, maxHeight?, fit? })` 与 `metadata(input)`，避免每个插件重复打包原生图像依赖。
+
+### 插件独立 npm 依赖（`package.json` / `node_modules`）
+
+外部插件可在自身目录下声明 `package.json` 并维护独立的 `node_modules`：
+
+- 后端加载（`module-hooks.ts`）优先将宿主单例（`pi-bot/kernel`、`cordis`、`hono` 等）重映射到平台实例，其余包回落到 Node 原生模块解析（支持插件自己的 `node_modules`）。
+- 前端打包（`client-bundler.ts`）可在插件目录 containment 校验内打包相对文件与插件自身依赖（单 bundle 上限 `2 MiB`）。
+- Creator Mode 的发布与回滚会保留既有 `node_modules`，不会因修改代码文件而误删已安装依赖。
+- 显式安装依赖：调用 `POST /api/kernel-plugins/:id/install-deps`（请求体 `{ allowScripts?: boolean }`）、`ext_manage({ kind: 'kernel', id, installDeps: true, allowScripts? })`，或在「设置 → 内核插件」中点击安装依赖按钮。默认执行 `npm install --omit=dev --no-audit --no-fund --ignore-scripts` 并热重载；仅在明确传入 `allowScripts: true` 时才放行安装脚本。
 
 ## 4. 统一渠道原语（`ctx.channels`）
 
@@ -157,14 +174,27 @@ const res = await ctx.channels.ingest({
 });
 ```
 
-## 5. 前端 UI 插件（`client.tsx`、`pi-bot/client` 与 UI 插槽）
+## 5. 前端 UI 插件（`client.tsx`、`pi-bot/client`、CSS 与工作台原语）
 
-在 `plugin.json` 中声明 `"clientEntry": "client.tsx"` 即可启用全栈前端扩展。服务端通过 `KernelClientBundler`（esbuild）按需编译为独立 ESM bundle（`GET /api/kernel-plugins/clients` 与 `GET /api/kernel-plugins/:id/client.js?h=<hash>`），并把以下模块重映射到宿主 `globalThis.__PI_BOT_MODULES__` 单例（插件无需打包 React）：
+在 `plugin.json` 中声明 `"clientEntry": "client.tsx"` 即可启用全栈前端扩展。服务端通过 `KernelClientBundler`（esbuild，单 bundle 上限 `2 MiB`）按需编译为独立 ESM bundle（`GET /api/kernel-plugins/clients` 与 `GET /api/kernel-plugins/:id/client.js?h=<hash>`），并把以下模块重映射到宿主 `globalThis.__PI_BOT_MODULES__` 单例（插件无需打包 React）：
 
 - `react` / `react/jsx-runtime` / `react-dom`
-- `pi-bot/client`（导出 `slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`）
+- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`）
 
-前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, scope, config, botConfigs, api, effect }`，并将组件注册到以下 8 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
+### 插件 CSS 打包与生命周期
+
+在 `client.tsx` 及其相对模块中可以直接 `import './my-plugin.css'`。编译后的 CSS 会通过 `<style data-kernel-plugin-css="<id>">` 注入文档 `<head>`，在同 `bundleUrl` 的 ES 模块缓存重载或停用后重新启用时自动复用缓存并重新挂载，在插件停用/卸载时自动移除。建议语义类名前缀化（如 `.pibot-<id>-*`）并消费宿主 `var(--*)` 主题变量。
+
+### 工作台面板与命令（`ctx.panels` / `ctx.commands`）
+
+前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, panels, commands, scope, config, botConfigs, api, effect }`：
+
+- **`ctx.panels`**（渲染于通用 `WorkspacePanelDock`）：提供 `register`、`list`、`open`、`close`、`toggle`、`isOpen`、`getOpenIds`、`subscribe`、`getVersion`。注册可声明 `id`、`title`、`openLabel?`、`closeLabel?`、`description?`、`keywords?`、`icon`、`component`、`defaultWidth?`、`minWidth?`、`maxWidthRatio?`、`showInHeader?`、`showInCommandPalette?`、`order?`、`errorTitle?`，宿主会自动在聊天顶栏与命令面板中接入入口并隔离错误边界。
+- **`ctx.commands`**：提供 `register`、`list`、`subscribe`、`getVersion`，将自定义操作注册进 `CommandPalette`。
+
+### 8 个核心类型化插槽
+
+每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障：
 
 | 插槽名 | 形状 | 挂载位置与 Props |
 | --- | --- | --- |
@@ -177,7 +207,7 @@ const res = await ctx.channels.ingest({
 | `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?, hasContent? }`） |
 | `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent? }`） |
 
-> 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在插件卸载/热重载时自动清理。
+> 提示：始终优先使用 `ctx.slots`、`ctx.panels` 与 `ctx.commands`（而非未绑定作用域的全局单例），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在插件卸载/热重载时自动清理。
 
 ```tsx
 import { Button, defineClientPlugin } from 'pi-bot/client';
@@ -214,9 +244,10 @@ export default defineClientPlugin({
 
 ## 7. 内置插件与全栈参考插件示例
 
-仓库内置一个正式插件与一个全栈参考骨架：
+仓库内置两个正式插件与一个全栈参考骨架：
 
-- **内置插件**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
+- **内置插件 `perf-metrics`**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
+- **内置插件 `desktop`**：[`kernel-plugins/desktop/`](../kernel-plugins/desktop/) — 远程「电脑桌面」全栈微内核插件（原硬编码 `src/runtime/desktop`、`src/routes/desktop.ts`、`web/src/features/desktop` 与 `pi-bot desktop` CLI 子命令及 `doctor` 检查已移除）。仅复用通用原语：`ctx.http.mountApi`（`/api/p/desktop`）、`ctx.http.mountWs`（`/api/p/desktop/ws`）、`ctx.media`（WebP 编码）、`ctx.storage`、`ctx.panels`（`WorkspacePanelDock`）、`client.tsx` 与独立 `client/desktop.css`，无任何桌面专属宿主后门。
 - **全栈参考骨架**：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
 
 - `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
@@ -232,10 +263,10 @@ Pi-Bot 将既有的 5 个扩展自建工具与内核插件统一为一套 Creato
 ### 工具工作流（`ext_*({ kind: 'kernel' })`）
 
 - `ext_inspect({ kind: 'kernel', id?, source?, file? })`：列出已安装内核插件、草稿与可用服务/插槽目录，或读取指定插件文件。
-- `ext_save({ kind: 'kernel', id, files, deleteFiles?, cloneFrom?, replaceAll? })`：写入或增量更新内核插件草稿（`plugin.json`、`index.ts`、可选 `client.tsx`）。
+- `ext_save({ kind: 'kernel', id, files, deleteFiles?, cloneFrom?, replaceAll? })`：写入或增量更新内核插件草稿（`plugin.json`、`index.ts`、可选 `client.tsx`、`package.json`、`.css` 等）。
 - `ext_test({ kind: 'kernel', id, dryRunMount?, config? })`：校验清单、依赖与前端 `clientEntry` 编译结果；传入 `dryRunMount: true` 可在临时隔离 Cordis Context 中试挂载并检查注册项（不污染线上运行态）。
-- `ext_apply({ kind: 'kernel', id, enable?, scope?, config?, rollbackTo?, discardDraft? })`：发布草稿并自动保留旧版本备份，或传 `rollbackTo: 'latest'` / 指定备份时间戳回滚并热重载。
-- `ext_manage({ kind: 'kernel', id, enabled?, scope?, config?, botId?, botConfig?, uninstall? })`：启停、调整作用域/全局配置、写入单 Bot 专属配置（`botId` + `botConfig`）或卸载非内置内核插件。
+- `ext_apply({ kind: 'kernel', id, enable?, scope?, config?, rollbackTo?, discardDraft? })`：发布草稿并自动保留旧版本备份（同时保留已有 `node_modules`），或传 `rollbackTo: 'latest'` / 指定备份时间戳回滚并热重载。
+- `ext_manage({ kind: 'kernel', id, enabled?, scope?, config?, botId?, botConfig?, installDeps?, allowScripts?, uninstall? })`：启停、调整作用域/全局配置、写入单 Bot 专属配置（`botId` + `botConfig`）、安装独立 npm 依赖（默认 `--ignore-scripts`）或卸载非内置内核插件。
 
 Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md`](../skills/plugin-author/references/kernel-plugins.md)。
 
@@ -244,22 +275,24 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、8 个核心 UI 插槽及参数说明）。
 - `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
 - `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
-- `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份）。
+- `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份，并保留既有 `node_modules`）。
+- `POST /api/kernel-plugins/:id/install-deps`：请求体 `{ allowScripts?: boolean }`，在插件目录执行 `npm install --omit=dev --no-audit --no-fund [--ignore-scripts]` 并热重载。
 - `GET /api/kernel-plugins/:id/backups`：返回 `{ id, backups: Array<{ id, stamp, version?, name? }> }`。
 - `POST /api/kernel-plugins/:id/rollback`：请求体 `{ stamp? }`，回滚到指定或最新备份并返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`。
 - `DELETE /api/kernel-plugins/:id`：卸载非内置插件（软删除移入回收站）并返回 `{ ok, id, uninstalled: true, trashPath?, plugins?, services?, error? }`。
 
 ### 浏览器端实时热挂载
 
-服务端在内核插件安装、重载、回滚、状态变更或卸载后发出 SSE `global` 事件。前端 `handleGlobal`（`web/src/app/events/systemHandlers.ts`）在原有 250ms 防抖回调中同步触发 `kernelClientPluginLoader.sync()`，使所有已打开的浏览器标签页自动拉取最新 `/api/kernel-plugins/clients` 并按 `bundleHash` 差量热挂载/卸载 UI 插槽，无需刷新页面；设置页（`KernelPluginsSection`）的重载、启停、配置保存、回滚与卸载操作也会立即调用 `kernelClientPluginLoader.sync()`。
+服务端在内核插件安装、重载、回滚、状态变更或卸载后发出 SSE `global` 事件。前端 `handleGlobal`（`web/src/app/events/systemHandlers.ts`）在原有 250ms 防抖回调中同步触发 `kernelClientPluginLoader.sync()`，使所有已打开的浏览器标签页自动拉取最新 `/api/kernel-plugins/clients` 并按 `bundleHash` 差量热挂载/卸载 UI 插槽、工作台面板、命令与 `<style data-kernel-plugin-css="<id>">`，无需刷新页面；设置页（`KernelPluginsSection`）的重载、启停、配置保存、安装依赖、回滚与卸载操作也会立即调用 `kernelClientPluginLoader.sync()`。
 
 ## 9. 热重载、管理 API 与安全模式
 
-- `GET /api/kernel-plugins`：查看插件列表、依赖状态、注册工具/路由与全部活跃内核服务。
+- `GET /api/kernel-plugins`：查看插件列表、依赖状态、注册工具/路由（含 `ws`）与全部活跃内核服务。
 - `GET /api/kernel-plugins/clients`：列出已启用且含 `clientEntry` 的前端插件元数据与内容哈希 `bundleUrl`。
 - `GET /api/kernel-plugins/:id/client.js`：获取单个插件编译后的前端 ESM bundle。
 - `POST /api/kernel-plugins/reload`：全量重扫并热重载，返回 `{ ok: true, plugins, services, safeMode }`。
 - `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
+- `POST /api/kernel-plugins/:id/install-deps`：安装插件独立 `package.json` 中的生产依赖并热重载。
 - `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
 - **发现与启停默认值**：启动、全量重载与单插件重载发现没有注册记录的非内置插件时，默认登记为停用且不执行其任何代码（含 `import`）；内置插件首次仍默认启用；已有注册记录保持原启停状态；经审批的 `ext_apply` 首次安装未传 `enable` 时默认启用，显式 `enable: false` 则停用，覆盖安装沿用原状态。
 - **生命周期超时与隔离边界**：导入 + 挂载默认上限 10 秒，卸载/停止默认上限 5 秒（可通过 `KernelPluginOptions` 覆盖）。超时插件会被标为 `status: 'error'`，其迟到的返回、注册或清理不会覆盖或误删后续重载的新实例，且操作锁正常释放。超时**无法**救回同步死循环（如 `while (true)`）或插件进程内崩溃，此类情况请使用 `PI_BOT_SAFE_MODE=1` 逃生。
