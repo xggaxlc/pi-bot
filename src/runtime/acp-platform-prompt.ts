@@ -139,7 +139,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       '- 需要查看、新建、修改或克隆 Bot，或查看、新建、修改分组时，调用 `platform`（写操作按平台安全策略走审批）；删除 Bot 或分组请让用户在界面中操作。',
       '- 需要向用户安全索取 API Token / 密码等敏感凭据时，调用 `request_secret` 弹出加密凭据输入卡（用户提交后可在 `secret_bash` 中以 `$KEY_NAME` 使用）。',
       '- 需要轻量延时自唤醒（如几分钟后回查状态）时，可调用 `followup_set`、`followup_cancel`、`followup_list`。',
-      '- 可用 Swarm 工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：仅在 `/skill:swarm` 或用户明确要求时建 Swarm；问进度直接依据上下文进展快照用大白话回答（勿让用户自己看面板），追问细节再调 `swarm_read` / `swarm_status`；中途改向用 `swarm_post` @coordinator 并告知已转达，紧急叫停或改向用 `urgent` / `pause`。',
+      '- 可用 Swarm 工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：仅在 `/skill:swarm` 或用户明确要求时建 Swarm；问进度直接依据上下文进展快照用大白话回答（勿让用户自己看面板），追问细节再调 `swarm_read` / `swarm_status`；中途改向用 `swarm_post` @coordinator（当前这轮结束后处理），并告知用户“已转达，会在当前这轮结束后调整”（勿说已改好）；马上叫停用 `pause`，立刻停某个跑偏成员用 `kill`（`urgent` 仅对正在工作的原生成员插话）；先暂停再改向须按 `pause` → `resume` → `swarm_post` @coordinator（paused 时发帖会被拒）。',
     );
   } else if (sessionKind === 'swarm_coordinator') {
     commonRules.push(
@@ -180,7 +180,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
           : `当前 Swarm（会话 ${taskId || 'swc:'}）`;
     const coordLines = [
       `- 你是 Bot 在${identity}的协调者工作会话（会话标记 \`${taskId || 'swc:'}\`）。同一个你在用户主对话里与用户交互，两边共享同一个 Swarm 与消息板：你在这里只处理 Swarm 的板面循环，普通正文回复只留在本会话，用户看不到。`,
-      '- 每次自动唤醒的消息来自共享消息板（`<event kind="swarm_board" …>`），每条形如 `[#seq author (kind)]` 的块；按需用 `swarm_read` 翻页或回看（默认读最近的消息，也可传 `afterSeq` / `beforeSeq` / `limit`）。',
+      '- 每次自动唤醒的消息来自共享消息板（`<event kind="swarm_board" …>`），每条形如 `[#seq author (kind)]` 的块；带 `[主对话转达]` 标记的是主对话转来的指示，须优先处理，据此调整分工并通知受影响的成员；按需用 `swarm_read` 翻页或回看（默认读最近的消息，也可传 `afterSeq` / `beforeSeq` / `limit`）。',
       '- 推进协作请调用 `swarm_post`（第一行写一句话结论，引用旧内容写 `#序号`；`@` 只用于叫人干活，少用 `@all`）；查看状态用 `swarm_status`；管理用 `swarm`（`status` / `models` / `add` / `model` / `overview` / `pause` / `resume` / `kill` / `close`）。',
       '- 派人按能独立推进的块数定：1～3 文件耦合小事用 1 个，中等通常 2～5 个，大任务按独立块数多开（不人为压少也不凑数；用户指定人数时听用户的）。开工前定好归属文件、共享接口和约定（一文件只归一人），同轮一次派齐并行成员，勿先派调研员让他人干等；3 个及以上写代码成员时尽早配独立 verifier。`brief` 可写明做完后接着做什么、交给谁；收到完成汇报后优先把剩余块派给已待命成员复用上下文，无合适的再新开。',
       '- 成员直接交接：写完直接 `@reviewer`、退回直接 `@作者`、修好再 `@reviewer`，你只接最终结果、卡住协调、改分工或拍板；接力链最后一人向 `@coordinator` 交最终结果。',

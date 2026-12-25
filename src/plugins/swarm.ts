@@ -161,7 +161,7 @@ export function createSwarmPlugin(services: PluginServices, options: SwarmPlugin
       mentions: opt(arr(str(), { description: '额外要唤醒的成员名列表（自动与正文 @ 合并去重）。' })),
       kind: opt(str({ description: '消息类型：brief / update / question / handoff / verdict。' })),
       replyToSeq: opt(num({ description: '回复的消息板序号。' })),
-      urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),
+      urgent: opt(bool({ description: 'true 时仅对正在工作的原生成员尝试 steer 插话（协调者与 ACP 成员只排队）。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       const access = await authorize(api, ctx, '当前会话不是主对话协调者。');
@@ -282,7 +282,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
       mentions: opt(arr(str(), { description: '要唤醒的成员名列表（下一步该谁做就 @谁；仅最终结果/卡住/改分工/拍板 @coordinator；禁止 @all）。' })),
       kind: opt(str({ description: '消息类型：brief / update / question / handoff / verdict。' })),
       replyToSeq: opt(num({ description: '回复的消息板序号。' })),
-      urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),
+      urgent: opt(bool({ description: 'true 时仅对正在工作的原生成员尝试 steer 插话（协调者与 ACP 成员只排队）。' })),
     }),
     execute: async (rawArgs, api, ctx) => {
       if (!services.swarms) return { output: [{ type: 'text' as const, text: 'Swarm服务未启用。' }], isError: true };

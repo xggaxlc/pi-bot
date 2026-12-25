@@ -2416,6 +2416,11 @@ test('Commit 3: workDir propagates into addMembers brief without duplication and
   assert.match(pausedNote, /\[Swarm 已暂停\]/);
   assert.match(pausedNote, /Swarm已暂停/);
   assert.match(pausedNote, /\[进展快照\]/);
+  const repeatedPausedNote = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(repeatedPausedNote, /进展与上次快照相同；上文找不到快照时用 swarm_status 查询。/);
+  await platform.conversations.resetThread(dm);
+  const afterResetPausedNote = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(afterResetPausedNote, /\[进展快照\]/);
 
   // Commit 4 (P2-2): multiline/NUL/overlong workDir is sanitized and capped at 512 chars; extended deadline is not paused.
   const { resolveSwarmEnvAndWorkDir } = await import('../src/runtime/swarm/create-swarm-io.js');

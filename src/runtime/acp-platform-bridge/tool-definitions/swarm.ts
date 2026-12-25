@@ -142,7 +142,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
           },
           kind: { type: 'string', description: '消息类型：brief / update / question / handoff / verdict。' },
           replyToSeq: { type: 'number', description: '回复的消息板序号。' },
-          urgent: { type: 'boolean', description: 'true 时对正在执行的成员尝试 steer 插话。' },
+          urgent: { type: 'boolean', description: 'true 时仅对正在工作的原生成员尝试 steer 插话（协调者与 ACP 成员只排队）。' },
         },
         required: ['body'],
       },

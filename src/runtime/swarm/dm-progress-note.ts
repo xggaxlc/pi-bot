@@ -359,7 +359,7 @@ export class DmProgressNoteTracker {
       const nextUnchanged = prev.unchangedCount + 1;
       if (nextUnchanged < DM_PROGRESS_FORCE_RESEND_AFTER) {
         this.lastSent.set(conversationId, { swarmId: swarm.id, signature, unchangedCount: nextUnchanged });
-        return `${reminder}\n进展与上次相同。`;
+        return `${reminder}\n进展与上次快照相同；上文找不到快照时用 swarm_status 查询。`;
       }
     }
 

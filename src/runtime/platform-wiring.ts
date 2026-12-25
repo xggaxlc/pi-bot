@@ -340,7 +340,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       host.handleLiveRunningChange(conversationId, botId, running, waitingForUser);
       if (!running) feishu.onRunEnded(botId);
     },
-    onConversationReset: host.onConversationReset,
+    onConversationReset: (conversationId) => {
+      swarms?.clearDmProgressNoteCache(conversationId);
+      host.onConversationReset?.(conversationId);
+    },
     onConversationContextTokens: (conversationId, contextTokens) =>
       syncWorkSessionMeta(conversationId, { contextTokens }),
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),

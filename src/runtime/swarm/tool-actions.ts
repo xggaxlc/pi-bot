@@ -8,7 +8,7 @@
  * - DM 会话：走 `getActiveSwarm(conversationId)`，作者=`coordinator`。
  */
 import type { SwarmDetailView, SwarmMemberView, SwarmMessageKind, SwarmOverviewGroupStatus } from '../../contracts/swarm.js';
-import { neutralizeSwarmBoardBody } from './mentions.js';
+import { DM_RELAY_MARKER, isDmRelayMessage, neutralizeSwarmBoardBody } from './mentions.js';
 import type { SwarmService } from './service.js';
 
 export interface SwarmToolActor {
@@ -79,8 +79,9 @@ export function formatMessagesText(
   const blocks = messages.map((msg) => {
     const mentionSuffix = msg.mentions.length > 0 ? ` → @${msg.mentions.join(' @')}` : '';
     const urgentTag = msg.urgent ? ' [urgent]' : '';
+    const relayTag = isDmRelayMessage(msg) ? ` ${DM_RELAY_MARKER}` : '';
     const safeBody = neutralizeSwarmBoardBody(msg.body);
-    return `#${msg.seq} ${msg.author} (${msg.kind})${urgentTag}${mentionSuffix}\n${safeBody}`;
+    return `#${msg.seq} ${msg.author} (${msg.kind})${urgentTag}${relayTag}${mentionSuffix}\n${safeBody}`;
   });
   const separator = '\n\n---\n\n';
   const separatorBytes = Buffer.byteLength(separator, 'utf8');
