@@ -1,0 +1,30 @@
+{
+  "slow": [
+    "test/acp-codebuddy.test.ts", "test/acp-first-class.test.ts", "test/acp-load-timeout.test.ts",
+    "test/acp-manager.test.ts", "test/acp-model-pin-subagent.test.ts", "test/acp-queue-actions.test.ts",
+    "test/acp-routes-and-plugin.test.ts", "test/acp-routine-subagent.test.ts", "test/acp-run-background-e2e.test.ts",
+    "test/acp-steering.test.ts", "test/acp-timeout.test.ts", "test/auth-password-change.test.ts",
+    "test/bash-timeout.test.ts", "test/bot-transfer-e2e.test.ts", "test/bot-transfer-import.test.ts",
+    "test/card-turn-terminate.test.ts", "test/cli-update.test.ts", "test/daily-backup.test.ts",
+    "test/deferred-approval.test.ts", "test/dialog-batch2-race.test.ts", "test/dialog-batch3-cron.test.ts",
+    "test/drain-provider-error-independent.test.ts", "test/feishu-access-e2e.test.ts", "test/feishu-access-queue.test.ts",
+    "test/feishu-access-recovery.test.ts", "test/feishu-binding-e2e.test.ts", "test/feishu-flow-acp-basic.test.ts",
+    "test/feishu-flow-acp-queue.test.ts", "test/feishu-flow-native-basic.test.ts", "test/feishu-flow-native-queue.test.ts",
+    "test/feishu-image-in-e2e.test.ts", "test/feishu-members-flow.test.ts", "test/feishu-quote-e2e.test.ts",
+    "test/feishu-rebind-acp-queue.test.ts", "test/feishu-rebind-acp-switch.test.ts", "test/feishu-rebind-native.test.ts",
+    "test/feishu-requester-e2e.test.ts", "test/feishu-restart-acp-lifecycle.test.ts", "test/feishu-restart-acp-send.test.ts",
+    "test/feishu-restart-native-lifecycle.test.ts", "test/feishu-restart-native-send.test.ts", "test/feishu-restart-recovery.test.ts",
+    "test/feishu-restart-stop-crash.test.ts", "test/feishu-send-engine.test.ts", "test/feishu-send-retry.test.ts",
+    "test/feishu-send-timeouts.test.ts", "test/feishu-topic.test.ts", "test/immediate-work-receipt.test.ts",
+    "test/interrupt-subordinates.test.ts", "test/kernel-channel-service.test.ts", "test/kernel-creator.test.ts",
+    "test/memory-distill.test.ts", "test/prompt-snapshot.test.ts", "test/queue-composer-edit.test.ts",
+    "test/receipt-state-exhaustive-seq-1.test.ts", "test/receipt-state-exhaustive-seq-2.test.ts", "test/receipt-state-exhaustive-seq-3.test.ts",
+    "test/receipt-state-exhaustive-seq-4.test.ts", "test/receipt-state-exhaustive-seq-5.test.ts", "test/receipt-state-exhaustive-seq-6.test.ts",
+    "test/receipt-state-exhaustive-seq-7.test.ts", "test/receipt-state-exhaustive.test.ts", "test/repo-invariants.test.ts",
+    "test/routine-notify.test.ts", "test/subagent-continue.test.ts", "test/swarm-acp.test.ts",
+    "test/swarm-lifecycle.test.ts", "test/swarm-web-display.test.ts", "test/turn-limit.test.ts",
+    "test/upgrade-by-release-tag.test.ts", "test/upgrade-guard.test.ts", "test/upgrade-interrupt.test.ts",
+    "test/usage-acp-and-bypass.test.ts", "test/watch-check.test.ts", "test/web-tailwind-color-mix.test.ts",
+    "test/web-transfer-ui.test.ts", "test/work-wire.test.ts"
+  ]
+}
