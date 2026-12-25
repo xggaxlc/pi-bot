@@ -47,6 +47,7 @@ export interface KernelPluginView {
   description: string;
   entry: string;
   clientEntry?: string;
+  clientBundleHash?: string;
   builtin?: boolean;
   enabled: boolean;
   scope: ExtensionScope;
@@ -74,5 +75,22 @@ export interface KernelServiceSummary {
 export interface KernelPluginsListResponse {
   plugins: KernelPluginView[];
   services: KernelServiceSummary[];
+  safeMode: boolean;
+}
+
+export interface KernelPluginClientEntry {
+  id: string;
+  name: string;
+  version: string;
+  clientEntry: string;
+  bundleHash: string;
+  bundleUrl: string;
+  scope: ExtensionScope;
+  config: Record<string, unknown>;
+  botConfigs: Record<string, Record<string, unknown>>;
+}
+
+export interface KernelPluginClientsResponse {
+  clients: KernelPluginClientEntry[];
   safeMode: boolean;
 }

@@ -37,9 +37,31 @@ export function registerKernelPlugins(app: Hono, hostProvider: { readonly kernel
 
   app.get('/api/kernel-plugins', (c) => c.json(kernel.snapshot()));
 
+  app.get('/api/kernel-plugins/clients', async (c) => c.json(await kernel.listClientEntries()));
+
   app.post('/api/kernel-plugins/reload', async (c) => {
     await kernel.reload();
     return c.json({ ok: true, ...kernel.snapshot() });
+  });
+
+  app.get('/api/kernel-plugins/:id/client.js', async (c) => {
+    const id = c.req.param('id');
+    if (!EXTENSION_ID_RE.test(id)) {
+      return c.json({ error: `非法插件 ID: ${id}`, code: 'invalid_id' }, 400);
+    }
+    try {
+      const bundle = await kernel.getClientBundle(id);
+      if (!bundle) {
+        return c.json({ error: `内核插件客户端入口不存在或未启用: ${id}`, code: 'not_found' }, 404);
+      }
+      return c.body(bundle.code, 200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return c.json({ error: `客户端插件打包失败: ${message}`, code: 'bundle_error' }, 500);
+    }
   });
 
   app.post('/api/kernel-plugins/:id/reload', async (c) => {

@@ -6,6 +6,8 @@ import type { Registry } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
 import type { ExtensionConfigField, ExtensionScope } from '../contracts/extensions.js';
 import type {
+  KernelPluginClientEntry,
+  KernelPluginClientsResponse,
   KernelPluginManifest,
   KernelPluginsListResponse,
   KernelPluginStatus,
@@ -21,6 +23,7 @@ import {
 import { createLogger } from '../log.js';
 import type { PluginServices } from '../runtime/services.js';
 import { KernelAcpService } from './acp-registry.js';
+import { KernelClientBundler } from './client-bundler.js';
 import { KernelHarnessService } from './harness-registry.js';
 import { KernelHttpService } from './http-registry.js';
 import {
@@ -75,6 +78,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly http = new KernelHttpService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
+  readonly clientBundler = new KernelClientBundler();
   readonly secrets = new KernelSecretsService();
   readonly storage: KernelStorageService;
 
@@ -194,6 +198,7 @@ export class PluginKernel implements KernelPluginHostApi {
   async reload(): Promise<void> {
     if (this.safeMode) return;
     installKernelModuleHooks();
+    this.clientBundler.clear();
 
     const discovered = new Map<string, { dir: string; builtin: boolean }>();
     const scanRoot = (rootDir: string | undefined, builtin: boolean) => {
@@ -241,6 +246,7 @@ export class PluginKernel implements KernelPluginHostApi {
   async reloadPlugin(id: string): Promise<KernelPluginView | undefined> {
     if (this.safeMode) return this.getPlugin(id);
     installKernelModuleHooks();
+    this.clientBundler.invalidate(id);
     const existing = this.records.get(id);
     let dir = existing?.dir;
     let builtin = existing?.builtin ?? false;
@@ -335,6 +341,7 @@ export class PluginKernel implements KernelPluginHostApi {
 
       const missingServices = status === 'pending' ? this.computeMissingServices(record) : [];
 
+      const clientBundleHash = manifest?.clientEntry ? this.clientBundler.getCachedHash(record.id) : undefined;
       out.push({
         id: record.id,
         name: manifest?.name ?? record.id,
@@ -342,6 +349,7 @@ export class PluginKernel implements KernelPluginHostApi {
         description: manifest?.description ?? '',
         entry: manifest?.entry ?? '',
         ...(manifest?.clientEntry ? { clientEntry: manifest.clientEntry } : {}),
+        ...(clientBundleHash ? { clientBundleHash } : {}),
         ...(record.builtin ? { builtin: true } : {}),
         enabled,
         scope,
@@ -406,6 +414,44 @@ export class PluginKernel implements KernelPluginHostApi {
       services: this.listServices(),
       safeMode: this.safeMode,
     };
+  }
+
+  async listClientEntries(): Promise<KernelPluginClientsResponse> {
+    if (this.safeMode) return { clients: [], safeMode: true };
+    const clients: KernelPluginClientEntry[] = [];
+    for (const record of [...this.records.values()].sort((a, b) => a.id.localeCompare(b.id))) {
+      const manifest = record.manifest;
+      if (!manifest?.clientEntry || record.status === 'error') continue;
+      const reg = this.db.getRegistry(record.id);
+      if (!reg?.enabled) continue;
+      try {
+        const bundled = await this.clientBundler.bundle(record.id, record.dir, manifest.clientEntry);
+        clients.push({
+          id: record.id,
+          name: manifest.name,
+          version: manifest.version,
+          clientEntry: manifest.clientEntry,
+          bundleHash: bundled.hash,
+          bundleUrl: `/api/kernel-plugins/${encodeURIComponent(record.id)}/client.js?h=${bundled.hash}`,
+          scope: reg.scope ?? { scope: 'global' },
+          config: this.resolveConfig(manifest.configSchema, reg.config ?? {}),
+          botConfigs: this.db.listBotConfigs(record.id),
+        });
+      } catch (error) {
+        log.warn(`kernel plugin '${record.id}' client bundle failed: ${errorText(error)}`);
+      }
+    }
+    return { clients, safeMode: false };
+  }
+
+  async getClientBundle(id: string): Promise<{ code: string; hash: string } | undefined> {
+    if (this.safeMode) return undefined;
+    const record = this.records.get(id);
+    if (!record?.manifest?.clientEntry || record.status === 'error') return undefined;
+    const reg = this.db.getRegistry(id);
+    if (!reg?.enabled) return undefined;
+    const bundled = await this.clientBundler.bundle(id, record.dir, record.manifest.clientEntry);
+    return { code: bundled.code, hash: bundled.hash };
   }
 
   // ── Internal loading & Cordis lifecycle management ────────────────────────
@@ -679,6 +725,7 @@ export class PluginKernel implements KernelPluginHostApi {
       }
     }
     this.cleanupPluginResources(record.id);
+    this.clientBundler.invalidate(record.id);
     record.manualTeardown = false;
   }
 
