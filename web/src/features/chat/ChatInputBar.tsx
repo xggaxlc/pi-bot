@@ -65,7 +65,6 @@ export interface ChatInputBarProps {
   onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
-  prefillRequest?: { seq: number; text: string } | null;
   inputBarHandleRef?: React.MutableRefObject<ChatInputBarHandle | null>;
   queueEditMode?: { busy: boolean; busyAction?: boolean } | null;
 }
@@ -101,7 +100,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
   onSlashStopAll,
   onSlashSchedule,
   onSlashSettings,
-  prefillRequest = null,
   inputBarHandleRef,
   queueEditMode = null,
 }) => {
@@ -326,7 +324,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         slashSkillsLoading={visibleSkillsLoading}
         onSlashMenuOpen={refreshSlashSkills}
         acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}
-        prefillRequest={prefillRequest}
         modelSelector={
           isAcpDirectBot && activeBot ? (
             <AcpDirectControls

@@ -554,8 +554,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   }, [clearEditSession, ctrl.handleSendMessage, onReinsertQueue]);
 
-  const [composerPrefill, setComposerPrefill] = useState<{ seq: number; text: string } | null>(null);
-
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
   const hasFollowUps = Boolean(liveState?.followUps && liveState.followUps.length > 0);
   const hasRunningBgJobs = hasRunningBackgroundJobs(liveState?.backgroundJobs);
@@ -837,7 +835,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? ({ consume }) => ctrl.openStopAll(consume) : undefined}
                 onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
                 onSlashSettings={onOpenSettings ? () => onOpenSettings('general') : onOpenProviders}
-                prefillRequest={composerPrefill}
                 inputBarHandleRef={inputBarHandleRef}
                 queueEditMode={
                   activeEditSession

@@ -85,7 +85,7 @@ export function useComposerSlash(params: {
     onSlashStopAll,
     onSlashSchedule,
     onSlashSettings,
-      acpAgents,
+    acpAgents,
     slashSkills,
     slashSkillsLoading,
     onSlashMenuOpen,
@@ -143,7 +143,7 @@ export function useComposerSlash(params: {
       filterSlashMenuItems({
         query: slashQuery,
         actions: slashActionItems,
-            acpAgents,
+        acpAgents,
         skills: slashSkills,
         skillsLoading: slashSkillsLoading,
       }),

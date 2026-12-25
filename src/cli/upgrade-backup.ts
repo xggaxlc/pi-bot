@@ -11,7 +11,7 @@ const log = createLogger('upgrade-guard');
 export const BACKUP_KEEP = 5;
 
 /** The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand. */
-export const BACKUP_TARGETS = ['bot.db', 'runtime.db', 'entry-telemetry.db'] as const;
+export const BACKUP_TARGETS = ['bot.db', 'runtime.db', 'kernel-plugins.db', 'entry-telemetry.db'] as const;
 
 export interface BackupFile {
   target: string;

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 
@@ -11,7 +12,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-v1-removed-'));
 process.env.PI_BOT_DATA = tmpRoot;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { BACKUP_TARGETS, backupStamp, verifyBackupFile } = await import('../src/cli/upgrade-backup.js');
+const { BACKUP_TARGETS, backupDatabases, backupStamp, verifyBackupFile } = await import('../src/cli/upgrade-backup.js');
 const { EntryTelemetryDb } = await import('../src/db/entry-telemetry.js');
 const { KernelPluginsDb } = await import('../src/db/kernel-plugins.js');
 const { SECURITY_PRESETS, effectiveRules } = await import('../src/domain/security.js');
@@ -373,4 +374,111 @@ test('plugin-author skill ships kernel references without removed host-protocol.
   const html = await renderUi(h(ExtensionsTab, { bots: [{ id: 'bot-1', name: 'ALPHA' }] }));
   assert.match(html, /data-kernel-plugins-section/);
   assert.equal(html.includes('导入 .zip'), false);
+});
+
+test('kernel-plugins.db is backed up by both daily and upgrade backups, skips when missing, and prunes expired daily copies', async () => {
+  assert.ok((BACKUP_TARGETS as readonly string[]).includes('kernel-plugins.db'));
+  assert.ok((BACKUP_TARGETS as readonly string[]).includes('entry-telemetry.db'));
+  assert.ok(!(BACKUP_TARGETS as readonly string[]).includes('extensions.db'));
+  assert.ok((DAILY_BACKUP_TARGETS as readonly string[]).includes('kernel-plugins.db'));
+  assert.ok((DAILY_BACKUP_TARGETS as readonly string[]).includes('entry-telemetry.db'));
+  assert.ok(!(DAILY_BACKUP_TARGETS as readonly string[]).includes('extensions.db'));
+
+  const seedBasicDb = (file: string) => {
+    const db = openDb(file);
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)');
+      db.prepare('INSERT INTO t (id) VALUES (1)').run();
+    } finally {
+      db.close();
+    }
+  };
+
+  const assertKernelSettingsReadable = (backupFile: string) => {
+    assert.equal(verifyBackupFile(backupFile).ok, true, `${backupFile} failed integrity_check`);
+    const ro = new DatabaseSync(backupFile, { readOnly: true });
+    try {
+      const reg = ro
+        .prepare('SELECT enabled, scope_json, config_json FROM kernel_plugin_registry WHERE plugin_id = ?')
+        .get('perf-metrics') as { enabled: number; scope_json: string; config_json: string } | undefined;
+      assert.ok(reg, 'expected perf-metrics row in kernel_plugin_registry');
+      assert.equal(reg.enabled, 1);
+      assert.deepEqual(JSON.parse(reg.scope_json), { scope: 'selected', bots: ['bot-a'] });
+      assert.deepEqual(JSON.parse(reg.config_json), { showTokens: true, threshold: 42 });
+
+      const botCfg = ro
+        .prepare('SELECT config_json FROM kernel_plugin_bot_config WHERE plugin_id = ? AND bot_id = ?')
+        .get('perf-metrics', 'bot-a') as { config_json: string } | undefined;
+      assert.ok(botCfg, 'expected per-bot config row in kernel_plugin_bot_config');
+      assert.deepEqual(JSON.parse(botCfg.config_json), { compact: true });
+    } finally {
+      ro.close();
+    }
+  };
+
+  // 1) Both daily and upgrade backups copy kernel-plugins.db with readable settings
+  const dataDir = fs.mkdtempSync(path.join(tmpRoot, 'kp-backup-'));
+  seedBasicDb(path.join(dataDir, 'bot.db'));
+  seedBasicDb(path.join(dataDir, 'runtime.db'));
+  const kpDb = new KernelPluginsDb(path.join(dataDir, 'kernel-plugins.db'));
+  kpDb.upsertRegistry({
+    pluginId: 'perf-metrics',
+    enabled: true,
+    scope: { scope: 'selected', bots: ['bot-a'] },
+    config: { showTokens: true, threshold: 42 },
+  });
+  kpDb.setBotConfig('perf-metrics', 'bot-a', { compact: true });
+  kpDb.close();
+
+  const dailyService = new MaintenanceService({ dataDir, botIds: () => [], quotaMb: () => 2048 });
+  const dailyResult = await dailyService.runOnce({ force: true });
+  assert.equal(dailyResult.ok, true, dailyResult.error);
+  const kpDaily = dailyResult.databases.find((f) => f.target === 'kernel-plugins.db');
+  assert.ok(kpDaily, 'daily backup must include kernel-plugins.db');
+  assertKernelSettingsReadable(kpDaily.file);
+
+  const t1 = Date.parse('2026-11-18T00:00:00.000Z');
+  const t2 = Date.parse('2026-11-19T00:00:00.000Z');
+  const upgrade1 = await backupDatabases({ dataDir, keep: 1, now: () => t1 });
+  const kpUpgrade = upgrade1.files.find((f) => f.target === 'kernel-plugins.db');
+  assert.ok(kpUpgrade, 'upgrade backup must include kernel-plugins.db');
+  assertKernelSettingsReadable(kpUpgrade.file);
+
+  // Upgrade backup retention removes older kernel-plugins-<stamp>.db together with its set
+  const upgrade2 = await backupDatabases({ dataDir, keep: 1, now: () => t2 });
+  assert.ok(upgrade2.removed.includes(kpUpgrade.file), 'older upgrade kernel-plugins backup must be pruned');
+  assert.equal(fs.existsSync(kpUpgrade.file), false);
+
+  // 2) Missing kernel-plugins.db (e.g. first upgrade from v0.41.0) is skipped cleanly in both paths
+  const missingDir = fs.mkdtempSync(path.join(tmpRoot, 'kp-missing-'));
+  seedBasicDb(path.join(missingDir, 'bot.db'));
+  seedBasicDb(path.join(missingDir, 'runtime.db'));
+
+  const missingUpgrade = await backupDatabases({ dataDir: missingDir, now: () => t1 });
+  assert.deepEqual(
+    missingUpgrade.files.map((f) => f.target),
+    ['bot.db', 'runtime.db'],
+  );
+  const missingDailyService = new MaintenanceService({ dataDir: missingDir, botIds: () => [], quotaMb: () => 2048 });
+  const missingDaily = await missingDailyService.runOnce({ force: true });
+  assert.equal(missingDaily.ok, true, missingDaily.error);
+  assert.deepEqual(
+    missingDaily.databases.map((f) => f.target),
+    ['bot.db', 'runtime.db'],
+  );
+
+  // 3) Daily pruner removes expired kernel-plugins-*.db and keeps fresh copies
+  const now = Date.parse('2026-11-20T00:00:00.000Z');
+  const oldStamp = backupStamp(now - 9 * 24 * 60 * 60 * 1000);
+  const freshStamp = backupStamp(now - 1 * 24 * 60 * 60 * 1000);
+  const pruneDir = fs.mkdtempSync(path.join(tmpRoot, 'kp-prune-'));
+  fs.writeFileSync(path.join(pruneDir, `kernel-plugins-${oldStamp}.db`), 'old');
+  fs.writeFileSync(path.join(pruneDir, `kernel-plugins-${freshStamp}.db`), 'fresh');
+  const pruned = pruneDailyDir({ dir: pruneDir, keep: 7, keepDays: 7, now: () => now });
+  assert.deepEqual(
+    pruned.removed.map((r) => r.file),
+    [`kernel-plugins-${oldStamp}.db`],
+  );
+  assert.equal(fs.existsSync(path.join(pruneDir, `kernel-plugins-${oldStamp}.db`)), false);
+  assert.equal(fs.existsSync(path.join(pruneDir, `kernel-plugins-${freshStamp}.db`)), true);
 });

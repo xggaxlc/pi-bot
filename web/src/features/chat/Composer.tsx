@@ -16,7 +16,7 @@ import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
 import { ComposerAttachMenu } from './composer/ComposerAttachMenu';
 import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
-import { useComposerPrefill, useComposerText, type ComposerHandle } from './composer/useComposerText';
+import { useComposerText, type ComposerHandle } from './composer/useComposerText';
 import { useComposerSlash, type SlashActionContext } from './composer/useComposerSlash';
 import { useI18n } from '../../lib/i18n';
 
@@ -80,8 +80,6 @@ interface ComposerProps {
   onSlashMenuOpen?: () => void;
   /** 全局已启用的外部 ACP 智能体（用于 `/<agentId>` 补全）。 */
   acpAgents?: readonly AcpAgentStatus[];
-  /** 外部（例如 CommandPalette）请求预填到输入框并聚焦的文本。 */
-  prefillRequest?: { seq: number; text: string } | null;
   /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
@@ -122,7 +120,6 @@ export const Composer: React.FC<ComposerProps> = ({
   slashSkillsLoading = false,
   onSlashMenuOpen,
   acpAgents = [],
-  prefillRequest = null,
   draftKey,
   inputRef,
   composerHandleRef,
@@ -283,19 +280,6 @@ export const Composer: React.FC<ComposerProps> = ({
       onFiles([new File([pasted], pasteFileName(), { type: 'text/plain' })]);
     }
   };
-
-  useComposerPrefill({
-    prefillRequest,
-    textRef,
-    setText,
-    slashCursorRef,
-    setSlashCursor,
-    pendingSelectionRef,
-    setSlashDismissed,
-    setSlashIndex,
-    currentKeyRef,
-    textareaRef,
-  });
 
   return (
     <div className="space-y-2 relative">
