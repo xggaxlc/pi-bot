@@ -46,7 +46,8 @@ import { SwarmActivityTracker } from './activity.js';
 import { escalateSwarmStallToDm } from './dm-receipt.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
-import { formatActiveDmSwarmNote, formatMemberBriefBody } from './coordinator-kickoff.js';
+import { formatMemberBriefBody } from './coordinator-kickoff.js';
+import { DmProgressNoteTracker } from './dm-progress-note.js';
 import { resolveSwarmEnvAndWorkDir, writeSwarmCardAndKickoff } from './create-swarm-io.js';
 import { inspectMemberInsertState, validateMemberForkSource } from './member-tree.js';
 import { SwarmRouter } from './router.js';
@@ -92,6 +93,7 @@ export class SwarmService {
   readonly monitor: SwarmStallMonitor;
   private readonly coordinatorWork: CoordinatorWorkSession;
   private readonly activityTracker = new SwarmActivityTracker();
+  private readonly dmProgressNote = new DmProgressNoteTracker();
 
   constructor(private readonly deps: SwarmServiceDeps) {
     this.coordinatorWork = new CoordinatorWorkSession(deps);
@@ -767,8 +769,9 @@ export class SwarmService {
   }
 
   activeDmAntiSplitBrainNote(conversationId: string): string {
-    return formatActiveDmSwarmNote(getActiveSwarmByConversation(this.deps.db.db, conversationId), conversationId);
+    return this.dmProgressNote.build(this.deps.db, conversationId, this.now());
   }
+  clearDmProgressNoteCache(conversationId?: string): void { this.dmProgressNote.clear(conversationId); }
 
   async stopSwarmsForConversation(conversationId: string, reason = 'stop_all'): Promise<number> {
     const swarm = getActiveSwarmByConversation(this.deps.db.db, conversationId);

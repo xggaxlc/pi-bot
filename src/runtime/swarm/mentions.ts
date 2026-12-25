@@ -72,6 +72,8 @@ export interface ExtractMentionsInput {
   members: readonly SwarmMemberView[];
   /** 为 true 时跳过正文 `@token` 扫描，仅路由 `explicitMentions`。 */
   ignoreProseMentions?: boolean;
+  /** 为 true 时允许 `author === coordinator` 保留对 `@coordinator` 的唤醒（仅限主对话转发到 `swc:`）。 */
+  allowSelfCoordinatorMention?: boolean;
 }
 
 export type ExtractMentionsResult =
@@ -126,7 +128,7 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
       continue;
     }
     if (token === 'coordinator') {
-      if (author !== 'coordinator') resolved.add('coordinator');
+      if (author !== 'coordinator' || input.allowSelfCoordinatorMention) resolved.add('coordinator');
       continue;
     }
     if (token === 'user' || token === 'system') {

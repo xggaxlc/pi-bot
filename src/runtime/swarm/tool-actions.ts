@@ -404,7 +404,16 @@ export async function runSwarmPostTool(
   }
   const active = swarms.getActiveSwarm(actor.conversationId);
   if (!active) return noActiveSwarmResult(swarms, actor, false);
-  const res = await swarms.postMessage({ swarmId: active.id, author: 'coordinator', ...postBodyOf(args) });
+  const isMainDm =
+    !actor.fromCoordinatorSession &&
+    actor.conversationId === active.coordinatorConversationId &&
+    actor.conversationId !== active.coordinatorWorkConversationId;
+  const res = await swarms.postMessage({
+    swarmId: active.id,
+    author: 'coordinator',
+    ...(isMainDm ? { allowSelfCoordinatorMention: true } : {}),
+    ...postBodyOf(args),
+  });
   return res.ok ? { text: res.message } : errorResult(res.message);
 }
 

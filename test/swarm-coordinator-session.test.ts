@@ -749,7 +749,7 @@ test('扩展/能力/提示/审批分类：swc: 常驻工具、能力清单、协
     cwd: process.cwd(),
     facts: { peers: '', remote: '' },
   });
-  assert.match(dmInstructions, /常规取舍、实现细节、拆活、重试、终止成员等由协调者自己决定/);
+  assert.match(dmInstructions, /常规细节由协调者自决，重大事项才挂决定卡/);
 
   assert.equal(approvalSessionKindOf({ taskId: `swc:${swarmId}` }), 'swarm_coordinator');
   assert.equal(approvalSessionKindLabel('swarm_coordinator'), 'Swarm 协调者');

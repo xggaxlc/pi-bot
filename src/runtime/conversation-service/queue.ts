@@ -214,7 +214,7 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
       await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
     }
 
-    const activeSwarmNote = this.deps.activeSwarmDmNote?.(input.conversationId) || '';
+    const activeSwarmNote = !isAcpDirect ? this.deps.activeSwarmDmNote?.(input.conversationId) || '' : '';
     const prepared = await this.prepareUserInput(
       botId,
       input.text,
@@ -225,13 +225,14 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
         skipModelExpansion: isAcpDirect,
         skipAcpSlashExpansion: isAcpDirect,
         existingAttachments: input.existingAttachments,
-        extraPrefix: activeSwarmNote,
+        ...(activeSwarmNote ? { extraPrefix: activeSwarmNote } : {}),
       },
     );
 
     if (isAcpDirect) {
+      const acpSwarmNote = this.deps.activeSwarmDmNote?.(input.conversationId) || '';
       const result = await this.acpDirect.reinsertEditedMessage({
-        ...this.buildAcpDirectSendInput(conversation, input.conversationId, bot, input.text, prepared, reply),
+        ...this.buildAcpDirectSendInput(conversation, input.conversationId, bot, input.text, prepared, reply, acpSwarmNote),
         anchor: input.anchor,
         onlyIfBusy: input.onlyIfBusy,
       });

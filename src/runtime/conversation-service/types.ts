@@ -67,8 +67,10 @@ export interface ConversationServiceDeps {
   recoverWithdrawnReceipt?: (requestId: string) => Promise<'handled' | 'not_receipt'>;
   /** 撤回意图（#512-1）：abort 之前先把「这条排队回执即将被撤回」写进账本。 */
   markWithdrawnReceipt?: (requestId: string) => void;
-  /** 主对话存在运行中的独立协调者 Swarm 时返回 2 行防分裂提醒；无则空串。 */
+  /** 主对话存在 active/paused Swarm 时返回防分裂提醒与紧凑进展快照；无则空串。 */
   activeSwarmDmNote?: (conversationId: string) => string;
+  /** 原生压缩摘要落地后通知外部缓存清理（如重置 Swarm 进展快照去重）。 */
+  onConversationCompacted?: (conversationId: string) => void;
   /** abort 之后把没成真的意图撤掉。 */
   clearWithdrawnReceipt?: (requestId: string) => void;
   /**

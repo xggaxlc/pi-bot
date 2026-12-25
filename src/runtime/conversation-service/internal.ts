@@ -139,6 +139,7 @@ export interface ConversationServiceInternal {
         expandedText?: string;
       },
     reply?: MessageReply,
+    activeSwarmNoteOverride?: string,
   ): Omit<AcpDirectSendInput, 'mode'>;
 
   prepareUserInput(

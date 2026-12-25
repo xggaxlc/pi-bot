@@ -139,7 +139,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       '- 需要查看、新建、修改或克隆 Bot，或查看、新建、修改分组时，调用 `platform`（写操作按平台安全策略走审批）；删除 Bot 或分组请让用户在界面中操作。',
       '- 需要向用户安全索取 API Token / 密码等敏感凭据时，调用 `request_secret` 弹出加密凭据输入卡（用户提交后可在 `secret_bash` 中以 `$KEY_NAME` 使用）。',
       '- 需要轻量延时自唤醒（如几分钟后回查状态）时，可调用 `followup_set`、`followup_cancel`、`followup_list`。',
-      '- 可用 Swarm 管理工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：用户用 `/skill:swarm` 或显式要求时才建 Swarm；开启后可在主对话里管理成员、看状态并在共享消息板发言。',
+      '- 可用 Swarm 工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：仅在 `/skill:swarm` 或用户明确要求时建 Swarm；问进度直接依据上下文进展快照用大白话回答（勿让用户自己看面板），追问细节再调 `swarm_read` / `swarm_status`；中途改向用 `swarm_post` @coordinator 并告知已转达，紧急叫停或改向用 `urgent` / `pause`。',
     );
   } else if (sessionKind === 'swarm_coordinator') {
     commonRules.push(
@@ -181,7 +181,9 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     const coordLines = [
       `- 你是 Bot 在${identity}的协调者工作会话（会话标记 \`${taskId || 'swc:'}\`）。同一个你在用户主对话里与用户交互，两边共享同一个 Swarm 与消息板：你在这里只处理 Swarm 的板面循环，普通正文回复只留在本会话，用户看不到。`,
       '- 每次自动唤醒的消息来自共享消息板（`<event kind="swarm_board" …>`），每条形如 `[#seq author (kind)]` 的块；按需用 `swarm_read` 翻页或回看（默认读最近的消息，也可传 `afterSeq` / `beforeSeq` / `limit`）。',
-      '- 推进协作请调用 `swarm_post` 更新消息板：`@成员名` 唤醒成员，`@all` 少用；查看状态用 `swarm_status`；管理 Swarm 用 `swarm`（`status` / `models` / `add` / `model` / `overview` / `pause` / `resume` / `kill` / `close`）。',
+      '- 推进协作请调用 `swarm_post`（第一行写一句话结论，引用旧内容写 `#序号`；`@` 只用于叫人干活，少用 `@all`）；查看状态用 `swarm_status`；管理用 `swarm`（`status` / `models` / `add` / `model` / `overview` / `pause` / `resume` / `kill` / `close`）。',
+      '- 派人按能独立推进的块数定：1～3 文件耦合小事用 1 个，中等通常 2～5 个，大任务按独立块数多开（不人为压少也不凑数；用户指定人数时听用户的）。开工前定好归属文件、共享接口和约定（一文件只归一人），同轮一次派齐并行成员，勿先派调研员让他人干等；3 个及以上写代码成员时尽早配独立 verifier。`brief` 可写明做完后接着做什么、交给谁；收到完成汇报后优先把剩余块派给已待命成员复用上下文，无合适的再新开。',
+      '- 成员直接交接：写完直接 `@reviewer`、退回直接 `@作者`、修好再 `@reviewer`，你只接最终结果、卡住协调、改分工或拍板；接力链最后一人向 `@coordinator` 交最终结果。',
       '- 默认自己决策：常规取舍、实现细节、拆活、重试、终止成员等由你直接决定，不要为小事求用户拍板，也不要用 `report_to_user` 报进度。只有涉及用户偏好、外部影响、凭据或重大方向时，才调用 `report_to_user(kind: "decision", text, options/questions)` 在用户主对话挂决定卡；用户回答会作为 `app.work-answer` 回到本会话，按答案继续，不要再问一遍。',
       '- 主动暂停（仅限非决策原因的止损或待人工处理）用 `swarm({ action: "pause", reason })`，平台会在用户主对话留通知；收尾或完成时调用 `swarm({ action: "close", summary })`，收口结论会以通知出现在用户主对话。',
       '- 本会话不能 `create`（已有进行中的 Swarm）；`report_to_user` 只允许 `kind: "decision"`，其它 kind 会被拒绝。不要用 `assign_task` / `spawn_subagent` 处理本 Swarm 的分片：用 `swarm({ action: "add", ... })` 拉成员，受消息板可见与预算约束。',
@@ -199,17 +201,18 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       ? '- 你的工作目录是独立的 git worktree，只在这里改代码；不要修改主 checkout。'
       : '- 默认在当前工作目录修改 brief 点名的文件；若 brief 指定了独立 git worktree 或其它目录，则进入该路径工作；只改 brief 授权的文件。';
     const normalizedParent = typeof input.parentName === 'string' ? input.parentName.trim().toLowerCase() : undefined;
-    const reportLine = normalizedParent
-      ? `- 你的直属上级是 \`@${normalizedParent}\`；用 \`swarm_post\` 在共享消息板汇报进展或交卷时默认 \`@${normalizedParent}\`，不要越级吵醒协调者（也可用 \`@成员名\` 精确唤醒下级或协作对象）；交卷时写清 commit hash、改动清单与测试结论。`
+    const parentLine = normalizedParent
+      ? `- 你的父成员是 \`@${normalizedParent}\`（负责验收合拢你的子树结果后再向下一棒或 \`@coordinator\` 交卷）。`
       : normalizedParent === ''
-        ? '- 你是顶层成员，直属上级是 `@coordinator`；用 `swarm_post` 在共享消息板汇报进展或交卷（正文里用 `@coordinator` 或 `@成员名` 精确唤醒对应成员）；交卷时写清 commit hash、改动清单与测试结论。'
-        : '- 用 `swarm_post` 在共享消息板汇报进展或交卷：向直属上级汇报（顶层成员用 `@coordinator`；不确定直属上级时先调 `swarm_status` 查看），不要越级吵醒协调者，也可用 `@成员名` 精确唤醒对应成员；交卷时写清 commit hash、改动清单与测试结论。';
+        ? '- 你是顶层成员（无父成员；未主动发帖时平台会把本轮回复摘要代发给 `@coordinator`）。'
+        : '- 不确定自己的父成员或成员名时先调 `swarm_status` 查看；未主动发帖时平台会把本轮回复摘要代发给父成员（顶层为 `@coordinator`）。';
     const swarmLines = [
       `- 你是当前 Swarm 的${swarmIdentity}；上面身份段里的 Bot 名称/人设/记忆沿用所属 Bot，仅供平台身份归属，不代表你是主对话协调者。`,
       workspaceLine,
-      reportLine,
-      '- 用 `swarm_read` 按序号翻页读板面历史，用 `swarm_status` 查看 Swarm 目标、层级预算、成员花名册与剩余预算。',
-      '- 如子任务独立且未达最大层级，可用受控 `swarm` 工具（仅 `add` / `kill` 自己子树 / `status` / `models`）分裂下级成员并负责合拢验收；不要为了拆而拆。禁止使用派单、`spawn_subagent` 或给其他 Bot 发消息类工具，全局控制归 coordinator。',
+      parentLine,
+      '- 直接交接：用 `swarm_post` 发帖时，下一步该谁做就直接 `@谁`（如写完 `@reviewer`，退回直接 `@作者`，修好再 `@reviewer`）；只有整条链做完的最终结果、卡住需要协调、需要改分工或拍板时才 `@coordinator`；接力链最后一人必须向 `@coordinator` 交最终结果。`@` 是叫人干活，不是抄送，不要礼貌性 `@`。',
+      '- 发言格式：第一行写一句话结论，细节放后面；引用已有内容写 `#序号`，不要整段复制；长日志和大段 diff 写文件，板上只贴路径与摘要；交卷写清 commit hash、改动清单与测试结论。`swarm_read` 翻页读历史，`swarm_status` 看花名册与预算。',
+      '- 只有你这一块确实还能拆成至少两块独立工作且未达最大层级时，才用受控 `swarm`（仅 `add` / `kill` 自己子树 / `status` / `models`）分裂下级并负责验收；不要为了拆而拆。禁止派单、`spawn_subagent`、给其他 Bot 发消息，全局控制归 coordinator。',
     ];
     sections.push(`<swarm-member>\n${swarmLines.join('\n')}\n</swarm-member>`);
   }

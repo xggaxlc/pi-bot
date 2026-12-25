@@ -349,6 +349,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     activeSwarmDmNote: (conversationId) => swarms?.activeDmAntiSplitBrainNote(conversationId) ?? '',
+    onConversationCompacted: (conversationId) => swarms?.clearDmProgressNoteCache(conversationId),
   });
   activityFeed = new ActivityFeed({
     db: host.db,

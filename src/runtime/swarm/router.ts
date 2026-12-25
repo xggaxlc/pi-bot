@@ -265,10 +265,11 @@ export class SwarmRouter {
       author: input.author,
       members,
       ignoreProseMentions: input.ignoreProseMentions,
+      allowSelfCoordinatorMention: input.allowSelfCoordinatorMention,
     });
     if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
 
-    // 护栏 1：树感知互 @ 熔断（平级 pair 4、直属父子 10、非父子循环窗口 8）。
+    // 护栏 1：树感知互 @ 熔断（平级 pair 6、直属父子 10、非父子循环窗口 8）。
     const { allowedMentions, blockedPeerWakes, notices: loopNotices } = evaluateSwarmLoopBreaker({
       db: this.deps.db.db,
       swarmId: swarm.id,

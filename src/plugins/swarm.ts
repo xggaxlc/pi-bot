@@ -279,7 +279,7 @@ export function createSwarmWorkerPlugin(services: PluginServices) {
     description: renderPrompt('tools/swarm_post'),
     parameters: obj({
       body: str({ description: '消息正文（最长 8192 字；长日志请落文件只贴路径和摘要）。' }),
-      mentions: opt(arr(str(), { description: '要唤醒的成员名列表（成员向直属上级/顶层 coordinator 汇报，禁止 @all）。' })),
+      mentions: opt(arr(str(), { description: '要唤醒的成员名列表（下一步该谁做就 @谁；仅最终结果/卡住/改分工/拍板 @coordinator；禁止 @all）。' })),
       kind: opt(str({ description: '消息类型：brief / update / question / handoff / verdict。' })),
       replyToSeq: opt(num({ description: '回复的消息板序号。' })),
       urgent: opt(bool({ description: 'true 时对正在执行的成员尝试 steer 插话。' })),

@@ -138,7 +138,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
           mentions: {
             type: 'array',
             items: { type: 'string' },
-            description: '要唤醒的成员名列表（成员向直属上级/顶层 coordinator 汇报，禁止 @all）。',
+            description: '要唤醒的成员名列表（下一步该谁做就 @谁；仅最终结果/卡住/改分工/拍板 @coordinator；禁止 @all）。',
           },
           kind: { type: 'string', description: '消息类型：brief / update / question / handoff / verdict。' },
           replyToSeq: { type: 'number', description: '回复的消息板序号。' },
