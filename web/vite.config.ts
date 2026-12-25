@@ -60,6 +60,9 @@ const VENDOR_GROUPS: ReadonlyArray<{
     packages: [
       'react-markdown',
       'remark-gfm',
+      'remark-cjk-friendly',
+      // micromark-extension-cjk-friendly-util 的依赖：不列进来会被归进首屏的 vendor-misc。
+      'get-east-asian-width',
       'unified',
       'vfile',
       'vfile-message',
