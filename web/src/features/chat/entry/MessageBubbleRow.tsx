@@ -40,9 +40,7 @@ export function hasVisibleAssistantFooter(
       .filter((slotEntry) => isSlotEntryEnabledForBot(slotEntry, botId));
   return entries.some((slotEntry) => {
     try {
-      return slotEntry.meta?.hasContent
-        ? slotEntry.meta.hasContent(entry.telemetry, entry as ThreadEntry)
-        : true;
+      return Boolean(slotEntry.meta?.hasContent?.(entry.telemetry, entry as ThreadEntry));
     } catch {
       return false;
     }
@@ -85,20 +83,20 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   // showThinking=false 时不为此破例。
   const hasThinking = !isUser && showThinking && entryHasThinking(entry);
   const hasLegacyFooterBadges = React.useMemo(
-    () => (!isUser && !isAssistantError ? evaluateMessageFooterBadges(extensions, activeBot?.id, entry.telemetry).length > 0 : false),
-    [isUser, isAssistantError, extensions, activeBot?.id, entry.telemetry],
+    () => (entry.role === 'assistant' && !isAssistantError ? evaluateMessageFooterBadges(extensions, activeBot?.id, entry.telemetry).length > 0 : false),
+    [entry.role, isAssistantError, extensions, activeBot?.id, entry.telemetry],
   );
   const kernelFooterEntries = useListSlot('message.footer', undefined, activeBot?.id);
   const hasKernelFooterBadges = React.useMemo(() => {
-    if (isUser || isAssistantError || kernelFooterEntries.length === 0) return false;
+    if (entry.role !== 'assistant' || isAssistantError || kernelFooterEntries.length === 0) return false;
     return kernelFooterEntries.some((slotEntry) => {
       try {
-        return slotEntry.meta?.hasContent ? slotEntry.meta.hasContent(entry.telemetry, entry) : true;
+        return Boolean(slotEntry.meta?.hasContent?.(entry.telemetry, entry));
       } catch {
         return false;
       }
     });
-  }, [isUser, isAssistantError, kernelFooterEntries, entry]);
+  }, [entry.role, isAssistantError, kernelFooterEntries, entry]);
   const hasFooterBadges = hasLegacyFooterBadges || hasKernelFooterBadges;
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   const isMetadataOnly =

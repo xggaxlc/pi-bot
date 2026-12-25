@@ -43,11 +43,14 @@ export default defineClientPlugin({
   apply(ctx) {
     const showFooter = ctx.config.showFooter !== false;
 
-    const RuntimeCard = ({ liveState }: { liveState: { ttftMs?: number } | null; botId: string | null; isAcpBot: boolean }) => (
-      <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)]">
-        TTFT: {liveState?.ttftMs ? `${Math.round(liveState.ttftMs)}ms` : '—'}
-      </div>
-    );
+    const RuntimeCard = ({ liveState, isAcpBot }: { liveState: { ttftMs?: number } | null; botId: string | null; isAcpBot: boolean }) => {
+      if (isAcpBot) return null;
+      return (
+        <div className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)]">
+          TTFT: {liveState?.ttftMs ? `${Math.round(liveState.ttftMs)}ms` : '—'}
+        </div>
+      );
+    };
 
     const FooterTag = ({ telemetry }: { entry: unknown; botId: string | null; telemetry?: { tokensPerSecond?: number } }) => {
       if (!showFooter || !telemetry?.tokensPerSecond) return null;
@@ -217,4 +220,4 @@ export default defineClientPlugin({
 
 ---
 
-> 如需维护既有 **v1 子进程扩展**（`~/.pi-bot/extensions/`、`runtime: "none" | "node"`），请参阅兼容协议文档 [references/host-protocol.md](references/host-protocol.md)。
+> 如需维护既有 **v1 子进程扩展**（`~/.pi-bot/extensions/`、`runtime: "none" | "node"`），请参阅兼容协议文档 [host-protocol.md](host-protocol.md)。

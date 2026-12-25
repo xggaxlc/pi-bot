@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Hono } from 'hono';
+import { ExtensionsDb } from '../src/db/extensions.js';
+import { KernelPluginsDb } from '../src/db/kernel-plugins.js';
 import {
   KernelClientBundler,
   KernelPluginCreatorService,
@@ -13,7 +15,13 @@ import {
 } from '../src/kernel/index.js';
 import { REPO_BUILTIN_KERNEL_PLUGINS_DIR } from '../src/kernel/manifest.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { migrateLegacyPerfMetricsState } from '../src/runtime/platform-lifecycle.js';
+import { createRequire } from 'node:module';
+import { h, importWeb, renderUi, webRoot } from './helpers/web.js';
+
+const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
+const { act, create } = requireFromWeb('react-test-renderer');
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
 const { slotRegistry } = await importWeb<any>('plugins/slotRegistry');
@@ -45,14 +53,14 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   const backupsDir = path.join(tmp, 'kernel-plugin-backups');
   const trashDir = path.join(tmp, 'trash', 'kernel-plugins');
   const dbFile = path.join(tmp, 'kernel-plugins.db');
-  const dataRoot = path.join(tmp, 'plugin-data');
+  const dataDir = path.join(tmp, 'plugin-data');
   fs.mkdirSync(pluginsDir, { recursive: true });
 
   const kernel = new PluginKernel({
     builtinPluginsDir: builtinKernelPluginsDir(),
     pluginsDir,
     dbFile,
-    dataRoot,
+    dataDir,
     safeMode: false,
   });
   const creator = new KernelPluginCreatorService({
@@ -67,7 +75,9 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   const app = new Hono();
   registerKernelPlugins(app, { kernel, kernelCreator: creator });
 
+  let activeLoader: any;
   t.after(async () => {
+    activeLoader?.disposeAll();
     slotRegistry.clear();
     await kernel.stop();
     if (prevEnv === undefined) delete process.env.PI_BOT_BUILTIN_KERNEL_PLUGINS_DIR;
@@ -143,6 +153,7 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
     },
     importer: async () => importBundledClientModule(compiled.code, tmp, 'perf-client'),
   });
+  activeLoader = loader;
   await loader.sync();
   assert.deepEqual(loader.getActiveIds(), ['perf-metrics']);
   assert.equal(slotRegistry.getList('runtime.metrics').length, 1);
@@ -221,7 +232,39 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   assert.ok(htmlEn.includes('Cache hit rate'));
   assert.ok(htmlEn.includes('Time to first token'));
   assert.ok(htmlEn.includes('Output speed'));
+  assert.ok(htmlEn.includes('>Speed<'), 'English TPS card short label must be Speed, not duplicate TPS');
   assert.deepEqual(runtimeMeta?.summarize?.(liveState, 'en'), ['Cache 82.4%', 'TTFT 1.4s', '45.6 tok/s']);
+
+  // 4a-collapsed. Collapsed RuntimeSection actually renders plugin summary in DOM
+  const prevWindow = (globalThis as any).window;
+  try {
+    const store = new Map<string, string>([['pi-inspector-section-v2-runtime', 'false']]);
+    (globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+    };
+    const collapsedEn = await renderUi(
+      h(RuntimeSection, { liveState, botId: 'bot-a', extensions: [] }),
+    );
+    assert.ok(collapsedEn.includes('Cache 82.4%'));
+    assert.ok(collapsedEn.includes('TTFT 1.4s'));
+    i18n.setLocalePreference('zh-Hans');
+    const collapsedZh = await renderUi(
+      h(RuntimeSection, { liveState, botId: 'bot-a', extensions: [] }),
+    );
+    assert.ok(collapsedZh.includes('缓存 82.4%'));
+    assert.ok(collapsedZh.includes('首字 1.4s'));
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+  }
   i18n.setLocalePreference('zh-Hans');
 
   // 4b. Empty liveState renders em-dash cleanly without NaN/undefined
@@ -337,9 +380,126 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   );
   assert.ok(bubbleEn.includes('Time to first token (TTFT)'));
   assert.ok(bubbleEn.includes('Generation speed (TPS)'));
+  assert.ok(bubbleEn.includes('>Speed<'), 'English footer TPS badge label must be Speed');
   assert.ok(bubbleEn.includes('Tool calls this turn'));
   assert.ok(bubbleEn.includes('3 calls'));
   i18n.setLocalePreference('zh-Hans');
+
+  // 4e-edge. Finite guards (Infinity omitted), missing cacheReadTokens omits tooltip, legacy + kernel coexistence
+  const infBubble = await renderUi(
+    h(MessageBubbleRow, {
+      entry: {
+        ...metadataOnlyEntry,
+        telemetry: {
+          cacheHitRatio: Infinity,
+          ttftMs: Infinity,
+          tokensPerSecond: Infinity,
+          toolCallCount: Infinity,
+        },
+      },
+      displayTs: metadataOnlyEntry.ts,
+      activeBot: botA,
+      allBots: [botA, botB],
+      extensions: [],
+      showThinking: false,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.equal(infBubble, '', 'Infinity telemetry values must not produce badges or ghost wrappers');
+
+  const noCacheReadBubble = await renderUi(
+    h(MessageBubbleRow, {
+      entry: {
+        ...assistantEntry,
+        telemetry: { cacheHitRatio: 0.75 },
+      },
+      displayTs: assistantEntry.ts,
+      activeBot: botA,
+      allBots: [botA, botB],
+      extensions: [],
+      showThinking: false,
+      onSelectBot: () => {},
+    }),
+  );
+  // Show cache hit temporarily to verify tooltip omission when cacheReadTokens is absent
+  assert.equal(noCacheReadBubble.includes('0 tokens'), false);
+
+  const legacyExt = {
+    id: 'legacy-footer-ext',
+    name: 'Legacy Footer',
+    version: '1.0.0',
+    description: 'legacy v1 coexistence fixture',
+    runtime: 'none' as const,
+    enabled: true,
+    scope: { scope: 'global' as const },
+    config: {},
+    status: 'idle' as const,
+    tools: [],
+    ui: {
+      messageFooter: {
+        items: [{ label: 'Legacy', template: 'v1-ok', tone: 'info' as const }],
+      },
+    },
+    installedAt: 1,
+    updatedAt: 1,
+  };
+  const coexistBubble = await renderUi(
+    h(MessageBubbleRow, {
+      entry: assistantEntry,
+      displayTs: assistantEntry.ts,
+      activeBot: botA,
+      allBots: [botA, botB],
+      extensions: [legacyExt],
+      showThinking: false,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.ok(coexistBubble.includes('data-ext-footer-badge="legacy-footer-ext"'));
+  assert.ok(coexistBubble.includes('data-ext-footer-badge="perf-metrics"'));
+  assert.equal((coexistBubble.match(/data-ext-message-footer=/g) ?? []).length, 1);
+
+  // message.footer slot omitting meta.hasContent must NOT resurrect blank entries
+  const offNoMeta = slotRegistry.registerList('message.footer', () => null, { pluginId: 'no-meta' });
+  try {
+    assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, [], 'bot-b'), false);
+  } finally {
+    offNoMeta();
+  }
+
+  // Re-enable showCacheHit & verify missing cacheReadTokens omits tooltip
+  const cacheOnlyRes = await app.request('/api/kernel-plugins/perf-metrics/state', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ config: { showCacheHit: true, showMessageFooter: true, showTtft: false, showTps: false, showToolCalls: false } }),
+  });
+  assert.equal(cacheOnlyRes.status, 200);
+  await loader.sync();
+  const cacheNoTooltip = await renderUi(
+    h(MessageBubbleRow, {
+      entry: { ...assistantEntry, telemetry: { cacheHitRatio: 0.75 } },
+      displayTs: assistantEntry.ts,
+      activeBot: botA,
+      allBots: [botA, botB],
+      extensions: [],
+      showThinking: false,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.ok(cacheNoTooltip.includes('75.0%'));
+  assert.equal(cacheNoTooltip.includes('缓存读取'), false, 'missing cacheReadTokens should omit tooltip');
+
+  // showRuntimeCards: true with all 3 sub-toggles false hides grid
+  const allSubOffRes = await app.request('/api/kernel-plugins/perf-metrics/state', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ config: { showRuntimeCards: true, showCacheHit: false, showTtft: false, showTps: false } }),
+  });
+  assert.equal(allSubOffRes.status, 200);
+  await loader.sync();
+  const htmlAllSubOff = await renderUi(
+    h(RuntimeSection, { liveState, botId: 'bot-a', extensions: [] }),
+  );
+  assert.equal(htmlAllSubOff.includes('runtime-metrics-grid'), false);
 
   // 4f. Scope excludes bot-b
   const htmlOtherBot = await renderUi(
@@ -374,7 +534,85 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   );
   assert.equal(htmlDisabled.includes('runtime-metrics-grid'), false);
 
-  // 5. KernelPluginsSection renders built-in badge cleanly (basic SSR smoke check)
-  const sectionHtml = await renderUi(h(KernelPluginsSection, { bots: [botA] }));
-  assert.ok(sectionHtml.includes('data-kernel-plugins-section'));
+  // 5. KernelPluginsSection mounted with react-test-renderer shows built-in badge, hint, and hides Uninstall/Rollback
+  const prevFetch = globalThis.fetch;
+  let tree: any;
+  try {
+    const freshSnap = await (await app.request('/api/kernel-plugins')).json();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify(freshSnap), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await act(async () => {
+      tree = create(h(KernelPluginsSection, { bots: [botA] }));
+    });
+    const collapsedJson = JSON.stringify(tree.toJSON());
+    assert.ok(collapsedJson.includes('data-kernel-plugin-builtin'));
+    assert.ok(collapsedJson.includes('内置'));
+
+    // Expand the perf-metrics card
+    const expandBtn = tree.root.findAllByType('button').find((b: any) =>
+      typeof b.props.className === 'string' && b.props.className.includes('text-left min-w-0 flex-1'),
+    );
+    assert.ok(expandBtn, 'should find expand button for perf-metrics card');
+    await act(async () => {
+      expandBtn.props.onClick();
+    });
+    const expandedJson = JSON.stringify(tree.toJSON());
+    assert.ok(expandedJson.includes('内置内核插件（可停用或配置，不可卸载）'));
+    assert.equal(expandedJson.includes('确认卸载'), false);
+    assert.equal(expandedJson.includes('"卸载"'), false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (tree) {
+      await act(async () => {
+        tree.unmount();
+      });
+    }
+  }
+});
+
+test('migrateLegacyPerfMetricsState carries over v1 extensions.db settings once and respects overrides', (t) => {
+  const tmp = makeTmpDir('pi-bot-perf-migrate-');
+  const extDb = new ExtensionsDb(path.join(tmp, 'extensions.db'));
+  const kernelDb = new KernelPluginsDb(path.join(tmp, 'kernel-plugins.db'));
+  const extensionsDir = path.join(tmp, 'extensions');
+  fs.mkdirSync(extensionsDir, { recursive: true });
+  t.after(() => {
+    extDb.close();
+    kernelDb.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  // No legacy row -> no-op
+  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), false);
+
+  // Seed legacy user settings
+  extDb.upsertRegistry({
+    extId: 'perf-metrics',
+    enabled: false,
+    scope: { scope: 'selected', bots: ['bot-alpha'] },
+    config: { showMessageFooter: true, showToolCalls: true, showCacheHit: false },
+  });
+
+  // Custom user v1 override directory skips migration
+  fs.mkdirSync(path.join(extensionsDir, 'perf-metrics'), { recursive: true });
+  fs.writeFileSync(path.join(extensionsDir, 'perf-metrics', 'manifest.json'), '{}');
+  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), false);
+  assert.equal(kernelDb.getRegistry('perf-metrics'), undefined);
+
+  // Remove custom override -> migrates cleanly once
+  fs.rmSync(path.join(extensionsDir, 'perf-metrics'), { recursive: true, force: true });
+  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), true);
+  const migrated = kernelDb.getRegistry('perf-metrics');
+  assert.ok(migrated);
+  assert.equal(migrated.enabled, false);
+  assert.deepEqual(migrated.scope, { scope: 'selected', bots: ['bot-alpha'] });
+  assert.deepEqual(migrated.config, { showMessageFooter: true, showToolCalls: true, showCacheHit: false });
+
+  // Second run is idempotent and never overwrites newer kernel settings
+  kernelDb.upsertRegistry({ pluginId: 'perf-metrics', enabled: true, config: { showMessageFooter: false } });
+  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), false);
+  assert.equal(kernelDb.getRegistry('perf-metrics')?.enabled, true);
 });

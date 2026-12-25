@@ -93,12 +93,12 @@ const COPY: Record<PerfLocale, PerfCopy> = {
     runtimeTtft: 'Time to first token',
     runtimeTtftShort: 'TTFT',
     runtimeTps: 'Output speed',
-    runtimeTpsShort: 'TPS',
+    runtimeTpsShort: 'Speed',
     summaryCache: 'Cache',
     summaryTtft: 'TTFT',
     footerCache: 'Cache',
     footerTtft: 'TTFT',
-    footerTps: 'TPS',
+    footerTps: 'Speed',
     footerTools: 'Tools',
     tooltipCacheRead: 'Cache read',
     tooltipTtft: 'Time to first token (TTFT)',
@@ -331,7 +331,7 @@ interface FooterBadge {
   key: string;
   label: string;
   text: string;
-  tooltip: string;
+  tooltip?: string;
   tone: UiTone;
 }
 
@@ -343,19 +343,31 @@ function buildFooterBadges(
   if (!cfg.showMessageFooter || !telemetry) return [];
   const badges: FooterBadge[] = [];
 
-  if (cfg.showCacheHit && typeof telemetry.cacheHitRatio === 'number' && telemetry.cacheHitRatio > 0) {
+  if (
+    cfg.showCacheHit &&
+    typeof telemetry.cacheHitRatio === 'number' &&
+    Number.isFinite(telemetry.cacheHitRatio) &&
+    telemetry.cacheHitRatio > 0
+  ) {
     const text = formatPct(telemetry.cacheHitRatio, 1);
     if (text) {
+      const hasCacheRead =
+        typeof telemetry.cacheReadTokens === 'number' && Number.isFinite(telemetry.cacheReadTokens);
       badges.push({
         key: 'cache',
         label: copy.footerCache,
         text,
-        tooltip: `${copy.tooltipCacheRead} ${formatTok(telemetry.cacheReadTokens ?? 0)} tokens`,
+        ...(hasCacheRead ? { tooltip: `${copy.tooltipCacheRead} ${formatTok(telemetry.cacheReadTokens)} tokens` } : {}),
         tone: 'success',
       });
     }
   }
-  if (cfg.showTtft && typeof telemetry.ttftMs === 'number' && telemetry.ttftMs > 0) {
+  if (
+    cfg.showTtft &&
+    typeof telemetry.ttftMs === 'number' &&
+    Number.isFinite(telemetry.ttftMs) &&
+    telemetry.ttftMs > 0
+  ) {
     const text = formatMs(telemetry.ttftMs, 1);
     if (text) {
       badges.push({
@@ -367,7 +379,12 @@ function buildFooterBadges(
       });
     }
   }
-  if (cfg.showTps && typeof telemetry.tokensPerSecond === 'number' && telemetry.tokensPerSecond > 0) {
+  if (
+    cfg.showTps &&
+    typeof telemetry.tokensPerSecond === 'number' &&
+    Number.isFinite(telemetry.tokensPerSecond) &&
+    telemetry.tokensPerSecond > 0
+  ) {
     const text = formatFixed(telemetry.tokensPerSecond, 1);
     if (text) {
       badges.push({
@@ -379,7 +396,12 @@ function buildFooterBadges(
       });
     }
   }
-  if (cfg.showToolCalls && typeof telemetry.toolCallCount === 'number' && telemetry.toolCallCount > 0) {
+  if (
+    cfg.showToolCalls &&
+    typeof telemetry.toolCallCount === 'number' &&
+    Number.isFinite(telemetry.toolCallCount) &&
+    telemetry.toolCallCount > 0
+  ) {
     badges.push({
       key: 'tools',
       label: copy.footerTools,
@@ -394,10 +416,38 @@ function buildFooterBadges(
 
 function hasAnyFooterBadge(telemetry: TelemetryLike | undefined, cfg: PerfConfig): boolean {
   if (!cfg.showMessageFooter || !telemetry) return false;
-  if (cfg.showCacheHit && typeof telemetry.cacheHitRatio === 'number' && telemetry.cacheHitRatio > 0) return true;
-  if (cfg.showTtft && typeof telemetry.ttftMs === 'number' && telemetry.ttftMs > 0) return true;
-  if (cfg.showTps && typeof telemetry.tokensPerSecond === 'number' && telemetry.tokensPerSecond > 0) return true;
-  if (cfg.showToolCalls && typeof telemetry.toolCallCount === 'number' && telemetry.toolCallCount > 0) return true;
+  if (
+    cfg.showCacheHit &&
+    typeof telemetry.cacheHitRatio === 'number' &&
+    Number.isFinite(telemetry.cacheHitRatio) &&
+    telemetry.cacheHitRatio > 0
+  ) {
+    return true;
+  }
+  if (
+    cfg.showTtft &&
+    typeof telemetry.ttftMs === 'number' &&
+    Number.isFinite(telemetry.ttftMs) &&
+    telemetry.ttftMs > 0
+  ) {
+    return true;
+  }
+  if (
+    cfg.showTps &&
+    typeof telemetry.tokensPerSecond === 'number' &&
+    Number.isFinite(telemetry.tokensPerSecond) &&
+    telemetry.tokensPerSecond > 0
+  ) {
+    return true;
+  }
+  if (
+    cfg.showToolCalls &&
+    typeof telemetry.toolCallCount === 'number' &&
+    Number.isFinite(telemetry.toolCallCount) &&
+    telemetry.toolCallCount > 0
+  ) {
+    return true;
+  }
   return false;
 }
 

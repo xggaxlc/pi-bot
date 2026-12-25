@@ -125,7 +125,7 @@ export default defineKernelPlugin({
 - **自动路由**：`ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary?, at? })`
   - 校验 `pluginId` 格式及插件是否对该 Bot 启用（`isEnabledForBot`），并确认 `botId` 存在。
   - 使用 `wrapExternal(text, { source: 'extension', attrs: { channel, plugin, sender, externalMessageId } })` 将外部不可信文本包进 `<untrusted_data>` 边界，防提示注入。
-  - 提供 `externalMessageId` 时启用有界 FIFO 幂等去重（上限 5000 条，键为 `${pluginId}:${channelId}:${externalMessageId}`），重复投递返回 `{ ok: true, deduplicated: true, conversationId }`。
+  - 提供 `externalMessageId` 时启用有界 FIFO 幂等去重（上限 5000 条，键为 `[pluginId, channelId, botId, externalMessageId]`），重复投递返回 `{ ok: true, deduplicated: true, conversationId }`。
   - 若目标 Bot 配置了 `acpAgentId` 且宿主绑定了 `sendAcp`，自动投递给 ACP 会话；否则获取 `ensureDmThread(botId)` 并以 `entry.kind = 'app.kernel-channel-message'`、`whenBusy: 'followUp'` 投递给 Native 会话。
 - **出站适配器**：
   - `ctx.channels.registerAdapter(pluginId, { channelId, onDeliver? })` 返回可逆 disposer，插件卸载/热重载时自动通过 `removePlugin(pluginId)` 清理。
@@ -261,5 +261,5 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `POST /api/kernel-plugins/reload`：全量重扫并热重载，返回 `{ ok: true, plugins, services, safeMode }`。
 - `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
 - `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
-- `PI_BOT_SAFE_MODE=1`：跳过所有用户内核插件，作为启动紧急逃生门。
+- `PI_BOT_SAFE_MODE=1`：跳过所有内核插件（含内置插件），作为启动紧急逃生门。
 - 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。
