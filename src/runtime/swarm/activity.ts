@@ -102,8 +102,184 @@ const FILENAME_ARG_KEYS = [
 
 const COMMAND_ARG_KEYS = ['command', 'CommandLine', 'cmd'] as const;
 
-const TEST_COMMAND_RE =
-  /(?:^|[;&|(\n]\s*)(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:npm\s+(?:test\b|run\s+(?:test|check|typecheck|lint)(?:[:\w-]*)?)|pnpm\s+(?:test\b|run\s+(?:test|check|typecheck|lint)(?:[:\w-]*)?)|yarn\s+(?:test|check|typecheck|lint)(?:[:\w-]*)?|npx\s+(?:vitest|jest|mocha|playwright|tsx\s+--test|tsc)\b|pytest\b|go\s+test\b|cargo\s+test\b|node\s+--test\b|vitest\b|jest\b|mocha\b)/i;
+const MAX_COMMAND_SCAN_CHARS = 16_384;
+
+const TEST_COMMAND_HEAD_RE =
+  /^(?:npm\s+(?:test\b|run\s+(?:test|check|typecheck|lint)(?:[:\w-]*)?)|pnpm\s+(?:test\b|run\s+(?:test|check|typecheck|lint)(?:[:\w-]*)?)|yarn\s+(?:test|check|typecheck|lint)(?:[:\w-]*)?|npx\s+(?:vitest|jest|mocha|playwright|tsx\s+--test|tsc)\b|pytest\b|go\s+test\b|cargo\s+test\b|node\s+--test\b|vitest\b|jest\b|mocha\b)/i;
+
+function isWsChar(code: number): boolean {
+  return code === 32 || code === 9 || code === 13 || code === 10 || code === 12 || code === 11;
+}
+
+function isIdentStart(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}
+
+function isIdentPart(code: number): boolean {
+  return isIdentStart(code) || (code >= 48 && code <= 57);
+}
+
+function isCommandSep(code: number): boolean {
+  return code === 59 || code === 38 || code === 124 || code === 10 || code === 40;
+}
+
+/** 线性跳过 `$(...)` 替换块（支持嵌套括号与内部引号），返回闭合 `)` 后的下标；未闭合返回 -1。 */
+function skipCmdSubst(cmd: string, startAfterOpen: number): number {
+  let i = startAfterOpen;
+  let depth = 1;
+  while (i < cmd.length) {
+    const ch = cmd.charCodeAt(i);
+    if (ch === 92 && i + 1 < cmd.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === 39) {
+      i = skipSingleQuoted(cmd, i + 1);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (ch === 34) {
+      i = skipDoubleQuoted(cmd, i + 1);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (ch === 36 && cmd.charCodeAt(i + 1) === 40) {
+      depth += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === 40) {
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === 41) {
+      depth -= 1;
+      i += 1;
+      if (depth === 0) return i;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function skipSingleQuoted(cmd: string, startAfterOpen: number): number {
+  const end = cmd.indexOf("'", startAfterOpen);
+  return end < 0 ? -1 : end + 1;
+}
+
+function skipDoubleQuoted(cmd: string, startAfterOpen: number): number {
+  let i = startAfterOpen;
+  while (i < cmd.length) {
+    const ch = cmd.charCodeAt(i);
+    if (ch === 92 && i + 1 < cmd.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === 36 && cmd.charCodeAt(i + 1) === 40) {
+      i = skipCmdSubst(cmd, i + 2);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (ch === 34) return i + 1;
+    i += 1;
+  }
+  return -1;
+}
+
+/** 跳过一段前置环境变量赋值 `NAME=VALUE`（支持引号与 `$(...)`），不匹配或未闭合返回 -1。 */
+function skipEnvAssignment(cmd: string, start: number): number {
+  if (start >= cmd.length || !isIdentStart(cmd.charCodeAt(start))) return -1;
+  let i = start + 1;
+  while (i < cmd.length && isIdentPart(cmd.charCodeAt(i))) i += 1;
+  if (i >= cmd.length || cmd.charCodeAt(i) !== 61) return -1;
+  i += 1;
+  while (i < cmd.length) {
+    const ch = cmd.charCodeAt(i);
+    if (isWsChar(ch) || isCommandSep(ch)) break;
+    if (ch === 92 && i + 1 < cmd.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === 39) {
+      i = skipSingleQuoted(cmd, i + 1);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (ch === 34) {
+      i = skipDoubleQuoted(cmd, i + 1);
+      if (i < 0) return -1;
+      continue;
+    }
+    if (ch === 36 && cmd.charCodeAt(i + 1) === 40) {
+      i = skipCmdSubst(cmd, i + 2);
+      if (i < 0) return -1;
+      continue;
+    }
+    i += 1;
+  }
+  if (i >= cmd.length || !isWsChar(cmd.charCodeAt(i))) return -1;
+  while (i < cmd.length && isWsChar(cmd.charCodeAt(i))) i += 1;
+  return i;
+}
+
+/** 线性扫描命令各段开头（跳过引号内的文本与前置环境变量），杜绝正则回溯。 */
+function isTestCommand(raw: string): boolean {
+  const cmd = raw.length > MAX_COMMAND_SCAN_CHARS ? raw.slice(0, MAX_COMMAND_SCAN_CHARS) : raw;
+  let i = 0;
+  let atSegmentStart = true;
+  while (i < cmd.length) {
+    if (atSegmentStart) {
+      while (i < cmd.length && isWsChar(cmd.charCodeAt(i))) i += 1;
+      if (i >= cmd.length) break;
+      if (isCommandSep(cmd.charCodeAt(i))) {
+        i += 1;
+        continue;
+      }
+      while (i < cmd.length) {
+        const next = skipEnvAssignment(cmd, i);
+        if (next < 0) break;
+        i = next;
+      }
+      if (i < cmd.length && TEST_COMMAND_HEAD_RE.test(cmd.slice(i, i + 128))) {
+        return true;
+      }
+      atSegmentStart = false;
+      continue;
+    }
+    const ch = cmd.charCodeAt(i);
+    if (ch === 92 && i + 1 < cmd.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === 39) {
+      const next = skipSingleQuoted(cmd, i + 1);
+      if (next < 0) break;
+      i = next;
+      continue;
+    }
+    if (ch === 34) {
+      const next = skipDoubleQuoted(cmd, i + 1);
+      if (next < 0) break;
+      i = next;
+      continue;
+    }
+    if (ch === 36 && cmd.charCodeAt(i + 1) === 40) {
+      const next = skipCmdSubst(cmd, i + 2);
+      if (next < 0) break;
+      i = next;
+      continue;
+    }
+    if (isCommandSep(ch)) {
+      i += 1;
+      atSegmentStart = true;
+      continue;
+    }
+    i += 1;
+  }
+  return false;
+}
 
 function normalizeToolName(raw: string): string {
   const trusted = extractTrustedPlatformToolName(raw);
@@ -133,7 +309,7 @@ function classifyCommandKind(args: Record<string, unknown> | undefined): SwarmMe
   for (const key of COMMAND_ARG_KEYS) {
     const cmd = args[key];
     if (typeof cmd !== 'string' || !cmd.trim()) continue;
-    if (TEST_COMMAND_RE.test(cmd)) return 'testing';
+    if (isTestCommand(cmd)) return 'testing';
   }
   return 'command';
 }
@@ -216,6 +392,7 @@ export interface SwarmActivityTrackerOptions {
 
 interface TrackedActivityEntry {
   latest: SwarmMemberActivity | undefined;
+  lastEmittedActivity: SwarmMemberActivity | undefined;
   lastEmittedKey: string;
   lastEmittedAt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -253,10 +430,12 @@ export class SwarmActivityTracker {
   private emitEntry(conversationId: string, entry: TrackedActivityEntry, now: () => number): void {
     const nextKey = activityKey(entry.latest);
     if (nextKey === entry.lastEmittedKey) return;
+    const snapshot = entry.latest ? { ...entry.latest } : undefined;
     entry.lastEmittedKey = nextKey;
+    entry.lastEmittedActivity = snapshot;
     entry.lastEmittedAt = now();
     try {
-      this.onMemberActivity?.(conversationId, entry.latest ? { ...entry.latest } : undefined);
+      this.onMemberActivity?.(conversationId, snapshot ? { ...snapshot } : undefined);
     } catch {
       // 通知 UI 失败不能影响回合活动续期。
     }
@@ -267,11 +446,20 @@ export class SwarmActivityTracker {
     const extracted = extractSwarmMemberActivity(live, ts) ?? undefined;
     let entry = this.entries.get(conversationId);
     if (!entry) {
-      entry = { latest: undefined, lastEmittedKey: '', lastEmittedAt: -Infinity };
+      entry = { latest: undefined, lastEmittedActivity: undefined, lastEmittedKey: '', lastEmittedAt: -Infinity };
       this.entries.set(conversationId, entry);
     }
-    entry.latest = extracted;
+    const prevKey = activityKey(entry.latest);
     const nextKey = activityKey(extracted);
+    if (extracted && entry.latest && nextKey === prevKey) {
+      // 动作未变化（kind + label 相同）时保留动作开始时间，保证推送与 getActivity 一致。
+      entry.latest = { ...extracted, at: entry.latest.at };
+    } else if (extracted && nextKey === entry.lastEmittedKey && entry.lastEmittedActivity) {
+      // 节流窗口内短时抖动后回到已推送动作时，沿用已推送的开始时间。
+      entry.latest = { ...extracted, at: entry.lastEmittedActivity.at };
+    } else {
+      entry.latest = extracted;
+    }
     if (nextKey === entry.lastEmittedKey) {
       // 动作回到已推送状态，取消未触发的尾随推送。
       this.clearTimer(entry);
@@ -279,6 +467,7 @@ export class SwarmActivityTracker {
     }
     if (!this.onMemberActivity) {
       entry.lastEmittedKey = nextKey;
+      entry.lastEmittedActivity = entry.latest ? { ...entry.latest } : undefined;
       entry.lastEmittedAt = ts;
       return;
     }

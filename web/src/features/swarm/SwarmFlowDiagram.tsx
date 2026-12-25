@@ -4,9 +4,9 @@ const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffec
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowDown,
   ArrowRight,
   CheckCircle2,
+  ChevronRight,
   Clock,
   Loader2,
   MessageSquare,
@@ -141,12 +141,12 @@ function edgeStrokeClass(edge: FlowEdge, highlighted: boolean): string {
   if (edge.activeFlow) {
     return highlighted
       ? 'stroke-sky-600 dark:stroke-sky-300'
-      : 'stroke-sky-500 dark:stroke-sky-400';
+      : 'stroke-sky-500/80 dark:stroke-sky-400/75';
   }
   if (edge.state === 'handed_off') {
     return highlighted
       ? 'stroke-[var(--text-primary)]'
-      : 'stroke-[var(--text-muted)] opacity-80';
+      : 'stroke-[var(--text-muted)]';
   }
   if (edge.state === 'unknown') {
     return highlighted
@@ -280,6 +280,89 @@ export const SwarmFlowDiagram: React.FC<{
   const edgeTargetLabel = (key: string, fallback: string): string =>
     key === COORDINATOR_NODE_KEY ? coordLabel : fallback;
 
+  const edgeJumpAriaLabel = (edge: FlowEdge): string => {
+    const from = edge.fromLabel === COORDINATOR_NODE_KEY ? coordLabel : edge.fromLabel;
+    const to = edgeTargetLabel(edge.toKey, edge.toLabel);
+    return edge.state === 'handed_off'
+      ? t('swarm.flow.edgeJumpHandoffAria', { from, to })
+      : t('swarm.flow.edgeJumpAria', { from, to });
+  };
+
+  const getVisibleMobileEdges = (fromKey: string, role: SwarmMemberView['role']): FlowEdge[] => {
+    const outgoing = mobileOutgoingEdges.get(fromKey) ?? [];
+    if (outgoing.length === 0) return [];
+    const singleVerifier = model.verifiers.length === 1;
+    return outgoing.filter((edge) => {
+      // 只有一个 verifier 且还没交接时省略这一行，手机端更紧凑。
+      if (
+        role !== 'verifier' &&
+        singleVerifier &&
+        edge.lane === 'worker-verifier' &&
+        edge.state === 'pending' &&
+        edge.latestSeq === undefined
+      ) {
+        return false;
+      }
+      return true;
+    });
+  };
+
+  const renderMobileEdgeFooter = (edges: readonly FlowEdge[]) =>
+    edges.map((edge) => {
+      const target = edgeTargetLabel(edge.toKey, edge.toLabel);
+      if (edge.latestSeq !== undefined) {
+        const jumpLabel = edgeJumpAriaLabel(edge);
+        return (
+          <button
+            key={edge.id}
+            type="button"
+            data-testid={`swarm-flow-mobile-edge-${edge.id}`}
+            onClick={() => onJumpToBoardSeq(edge.latestSeq!)}
+            aria-label={jumpLabel}
+            title={jumpLabel}
+            className={`w-full min-h-[40px] px-2.5 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2 text-left text-[11px] transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)] cursor-pointer ${
+              edge.activeFlow
+                ? 'text-sky-700 dark:text-sky-300 bg-sky-500/[0.04]'
+                : 'text-[var(--text-secondary)]'
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <span
+                aria-hidden="true"
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  edge.activeFlow
+                    ? 'bg-sky-500 dark:bg-sky-400'
+                    : edge.state === 'handed_off'
+                      ? 'bg-[var(--text-muted)]'
+                      : 'border border-[var(--border-strong)]'
+                }`}
+              />
+              <span className="truncate">
+                {edge.state === 'handed_off'
+                  ? t('swarm.flow.mobileHandedOff', { target })
+                  : t('swarm.flow.mobileMessaged', { target })}
+              </span>
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" aria-hidden="true" />
+          </button>
+        );
+      }
+      const pendingText =
+        edge.state === 'unknown'
+          ? t('swarm.flow.edgeUnknown')
+          : model.verifiers.length > 1 || edge.lane === 'verifier-coordinator'
+            ? t('swarm.flow.mobilePendingTarget', { target })
+            : t('swarm.flow.mobilePending');
+      return (
+        <div
+          key={edge.id}
+          className="w-full px-2.5 py-1.5 border-t border-[var(--border-subtle)] flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]"
+        >
+          <span className="truncate">{pendingText}</span>
+        </div>
+      );
+    });
+
   const renderMemberCard = (item: FlowMemberItem, mode: 'desktop' | 'mobile') => {
     const { member, indentDepth, orphanParent, verdictCount } = item;
     const visual = memberStateBadge(member, swarm.status, terminal, t);
@@ -298,17 +381,10 @@ export const SwarmFlowDiagram: React.FC<{
     ].filter(Boolean);
 
     const indentPx = indentDepth === 0 ? 0 : indentDepth === 1 ? 14 : 26;
-    const cardButton = (
-      <button
-        type="button"
-        ref={mode === 'desktop' ? registerNodeRef(memberNodeKey(member.name)) : undefined}
-        data-testid={`swarm-flow-node-${member.name}`}
-        aria-label={ariaParts.join(' · ')}
-        onClick={() => onOpenMemberTranscript(member)}
-        className={`w-full min-w-0 text-left rounded-[var(--radius-md)] border px-2.5 py-2 transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] cursor-pointer ${
-          mode === 'mobile' ? 'min-h-[44px]' : ''
-        } ${visual.cardClass}`}
-      >
+    const mobileEdges =
+      mode === 'mobile' ? getVisibleMobileEdges(memberNodeKey(member.name), member.role) : [];
+    const cardBody = (
+      <>
         <div className="flex items-center justify-between gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 min-w-0">
             {visual.icon}
@@ -353,10 +429,39 @@ export const SwarmFlowDiagram: React.FC<{
             {t('swarm.flow.verdictCount', { count: verdictCount })}
           </p>
         )}
-      </button>
+      </>
     );
 
-    if (indentDepth === 0) return <div key={member.name} className="min-w-0">{cardButton}</div>;
+    const cardNode =
+      mode === 'mobile' && mobileEdges.length > 0 ? (
+        <div className={`w-full min-w-0 rounded-[var(--radius-md)] border overflow-hidden ${visual.cardClass}`}>
+          <button
+            type="button"
+            data-testid={`swarm-flow-node-${member.name}`}
+            aria-label={ariaParts.join(' · ')}
+            onClick={() => onOpenMemberTranscript(member)}
+            className="w-full min-w-0 min-h-[44px] text-left px-2.5 py-1.5 transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-brand)] cursor-pointer"
+          >
+            {cardBody}
+          </button>
+          {renderMobileEdgeFooter(mobileEdges)}
+        </div>
+      ) : (
+        <button
+          type="button"
+          ref={mode === 'desktop' ? registerNodeRef(memberNodeKey(member.name)) : undefined}
+          data-testid={`swarm-flow-node-${member.name}`}
+          aria-label={ariaParts.join(' · ')}
+          onClick={() => onOpenMemberTranscript(member)}
+          className={`w-full min-w-0 text-left rounded-[var(--radius-md)] border px-2.5 ${
+            mode === 'mobile' ? 'py-1.5 min-h-[44px]' : 'py-2'
+          } transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] cursor-pointer ${visual.cardClass}`}
+        >
+          {cardBody}
+        </button>
+      );
+
+    if (indentDepth === 0) return <div key={member.name} className="min-w-0">{cardNode}</div>;
 
     return (
       <div
@@ -374,7 +479,7 @@ export const SwarmFlowDiagram: React.FC<{
           className="absolute top-5 w-2 border-t border-[var(--border-strong)] opacity-60"
           style={{ left: `${indentPx - 8}px` }}
         />
-        {cardButton}
+        {cardNode}
       </div>
     );
   };
@@ -412,55 +517,7 @@ export const SwarmFlowDiagram: React.FC<{
     </button>
   );
 
-  const renderMobileEdgePills = (fromKey: string) => {
-    const outgoing = mobileOutgoingEdges.get(fromKey) ?? [];
-    if (outgoing.length === 0) return null;
-    return (
-      <div className="mt-1.5 flex flex-wrap gap-1.5 min-w-0">
-        {outgoing.map((edge) => {
-          const target = edgeTargetLabel(edge.toKey, edge.toLabel);
-          if (edge.latestSeq !== undefined) {
-            return (
-              <button
-                key={edge.id}
-                type="button"
-                data-testid={`swarm-flow-mobile-edge-${edge.latestSeq}`}
-                onClick={() => onJumpToBoardSeq(edge.latestSeq!)}
-                aria-label={t('swarm.flow.edgeJumpAria', {
-                  from: edge.fromLabel === COORDINATOR_NODE_KEY ? coordLabel : edge.fromLabel,
-                  to: target,
-                  seq: edge.latestSeq,
-                })}
-                className={`min-h-[40px] max-w-full inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border text-[11px] tabular-nums transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] cursor-pointer ${
-                  edge.activeFlow
-                    ? 'border-sky-500/45 bg-sky-500/[0.06] text-sky-700 dark:text-sky-300'
-                    : edge.state === 'handed_off'
-                      ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-primary)]'
-                      : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                }`}
-              >
-                <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{target}</span>
-                <span className="text-[var(--text-muted)] shrink-0">#{edge.latestSeq}</span>
-              </button>
-            );
-          }
-          return (
-            <span
-              key={edge.id}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-dashed border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] max-w-full"
-            >
-              <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">{target}</span>
-              <span className="shrink-0">
-                {edge.state === 'unknown' ? t('swarm.flow.edgeUnknown') : t('swarm.flow.edgePending')}
-              </span>
-            </span>
-          );
-        })}
-      </div>
-    );
-  };
+
 
   const hasMembers = model.workers.length > 0 || model.verifiers.length > 0;
 
@@ -535,46 +592,50 @@ export const SwarmFlowDiagram: React.FC<{
                     const { edge } = curve;
                     const highlighted = hoveredEdgeId === edge.id;
                     const isSolid = edge.state === 'handed_off';
-                    const dash = edge.activeFlow
+                    const dash = isSolid
                       ? undefined
                       : edge.state === 'unknown'
                         ? '2 4'
-                        : isSolid
-                          ? undefined
-                          : '5 4';
+                        : '5 4';
                     return (
-                      <path
-                        key={edge.id}
-                        d={curve.path}
-                        fill="none"
-                        strokeWidth={highlighted || edge.activeFlow ? 2 : isSolid ? 1.5 : 1.25}
-                        strokeDasharray={dash}
-                        strokeLinecap="round"
-                        className={`transition-colors ${edgeStrokeClass(edge, highlighted)} ${
-                          edge.activeFlow ? 'swarm-edge-flowing' : ''
-                        }`}
-                      />
+                      <g key={edge.id}>
+                        <path
+                          d={curve.path}
+                          fill="none"
+                          strokeWidth={highlighted ? 2.25 : edge.activeFlow ? 2 : isSolid ? 1.6 : 1.25}
+                          strokeDasharray={dash}
+                          strokeLinecap="round"
+                          className={`transition-colors ${edgeStrokeClass(edge, highlighted)}`}
+                        />
+                        {edge.activeFlow && (
+                          <path
+                            d={curve.path}
+                            fill="none"
+                            pathLength={100}
+                            strokeWidth={highlighted ? 3 : 2.5}
+                            strokeLinecap="round"
+                            className="swarm-edge-flowing stroke-sky-700 dark:stroke-sky-100"
+                          />
+                        )}
+                      </g>
                     );
                   })}
                 </svg>
               )}
 
-              {/* Clickable midpoint markers >= 32px */}
+              {/* Clickable midpoint markers >= 32px (icon only, no confusing seq numbers) */}
               {measured?.curves.map((curve) => {
                 const { edge } = curve;
                 if (edge.latestSeq === undefined) return null;
-                const targetName = edgeTargetLabel(edge.toKey, edge.toLabel);
+                const jumpLabel = edgeJumpAriaLabel(edge);
                 const highlighted = hoveredEdgeId === edge.id;
                 return (
                   <button
                     key={`marker:${edge.id}`}
                     type="button"
                     data-testid={`swarm-flow-edge-${edge.id}`}
-                    aria-label={t('swarm.flow.edgeJumpAria', {
-                      from: edge.fromLabel === COORDINATOR_NODE_KEY ? coordLabel : edge.fromLabel,
-                      to: targetName,
-                      seq: edge.latestSeq,
-                    })}
+                    aria-label={jumpLabel}
+                    title={jumpLabel}
                     onMouseEnter={() => setHoveredEdgeId(edge.id)}
                     onMouseLeave={() => setHoveredEdgeId((prev) => (prev === edge.id ? null : prev))}
                     onFocus={() => setHoveredEdgeId(edge.id)}
@@ -585,7 +646,7 @@ export const SwarmFlowDiagram: React.FC<{
                       top: `${curve.markerY}px`,
                       transform: 'translate(-50%, -50%)',
                     }}
-                    className={`absolute z-10 min-w-[32px] min-h-[32px] px-1.5 rounded-full border inline-flex items-center justify-center gap-0.5 text-[11px] leading-none tabular-nums shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] cursor-pointer ${
+                    className={`absolute z-10 w-8 h-8 min-w-[32px] min-h-[32px] p-0 rounded-full border inline-flex items-center justify-center shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] cursor-pointer ${
                       edge.activeFlow || highlighted
                         ? 'border-sky-500/60 bg-[var(--bg-elevated)] text-sky-700 dark:text-sky-300'
                         : edge.state === 'handed_off'
@@ -593,8 +654,7 @@ export const SwarmFlowDiagram: React.FC<{
                           : 'border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
                     }`}
                   >
-                    <MessageSquare className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
-                    <span>{edge.latestSeq}</span>
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   </button>
                 );
               })}
@@ -623,67 +683,49 @@ export const SwarmFlowDiagram: React.FC<{
         )}
       </div>
 
-      {/* Mobile: vertical timeline with single left rail (>= 40px targets, no horizontal scroll) */}
-      <div className="sm:hidden relative pl-5 space-y-3 min-w-0">
+      {/* Mobile: compact vertical timeline with single left rail (>= 40px targets, no horizontal scroll) */}
+      <div className="sm:hidden relative pl-4 space-y-2 min-w-0">
         <span
           aria-hidden="true"
-          className="absolute left-[7px] top-3 bottom-3 w-px bg-[var(--border-strong)]"
+          className="absolute left-[5px] top-2 bottom-2 w-px bg-[var(--border-strong)]"
         />
 
         {model.workers.length > 0 && (
-          <div className="relative space-y-2 min-w-0">
+          <div className="relative space-y-1.5 min-w-0">
             <span
               aria-hidden="true"
-              className="absolute -left-[17px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] bg-[var(--text-secondary)]"
+              className="absolute -left-[15px] top-1 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] bg-[var(--text-secondary)]"
             />
             <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
               <span>{t('swarm.flow.colWorkersShort')}</span>
               <span className="tabular-nums">{model.workers.length}</span>
             </div>
-            <div className="space-y-2.5 min-w-0">
-              {model.workers.map((item) => (
-                <div key={item.member.name} className="min-w-0">
-                  {renderMemberCard(item, 'mobile')}
-                  {renderMobileEdgePills(memberNodeKey(item.member.name))}
-                </div>
-              ))}
+            <div className="space-y-1.5 min-w-0">
+              {model.workers.map((item) => renderMemberCard(item, 'mobile'))}
             </div>
           </div>
         )}
 
         {model.hasVerifiers && (
-          <div className="relative space-y-2 min-w-0 pt-1">
-            <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]" aria-hidden="true">
-              <ArrowDown className="w-3 h-3" />
-            </div>
+          <div className="relative space-y-1.5 min-w-0 pt-0.5">
             <span
               aria-hidden="true"
-              className="absolute -left-[17px] top-7 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] bg-[var(--text-secondary)]"
+              className="absolute -left-[15px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] bg-[var(--text-secondary)]"
             />
             <div className="flex items-center justify-between text-[11px] font-medium text-[var(--text-muted)]">
               <span>{t('swarm.flow.colVerifiersShort')}</span>
               <span className="tabular-nums">{model.verifiers.length}</span>
             </div>
-            <div className="space-y-2.5 min-w-0">
-              {model.verifiers.map((item) => (
-                <div key={item.member.name} className="min-w-0">
-                  {renderMemberCard(item, 'mobile')}
-                  {renderMobileEdgePills(memberNodeKey(item.member.name))}
-                </div>
-              ))}
+            <div className="space-y-1.5 min-w-0">
+              {model.verifiers.map((item) => renderMemberCard(item, 'mobile'))}
             </div>
           </div>
         )}
 
-        <div className="relative space-y-2 min-w-0 pt-1">
-          {hasMembers && (
-            <div className="flex items-center gap-1 text-[11px] text-[var(--text-muted)]" aria-hidden="true">
-              <ArrowDown className="w-3 h-3" />
-            </div>
-          )}
+        <div className="relative space-y-1.5 min-w-0 pt-0.5">
           <span
             aria-hidden="true"
-            className={`absolute -left-[17px] ${hasMembers ? 'top-7' : 'top-1.5'} w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] bg-[var(--accent-brand)]`}
+            className="absolute -left-[15px] top-1.5 w-2.5 h-2.5 rounded-full border-2 border-[var(--bg-elevated)] bg-[var(--accent-brand)]"
           />
           <div className="text-[11px] font-medium text-[var(--text-muted)]">
             {t('swarm.flow.colCoordinatorShort')}
@@ -701,8 +743,8 @@ export const SwarmFlowDiagram: React.FC<{
           const from = edge.fromLabel === COORDINATOR_NODE_KEY ? coordLabel : edge.fromLabel;
           const to = edgeTargetLabel(edge.toKey, edge.toLabel);
           const status =
-            edge.state === 'handed_off' && edge.latestSeq !== undefined
-              ? t('swarm.flow.srHandedOff', { seq: edge.latestSeq })
+            edge.state === 'handed_off'
+              ? t('swarm.flow.srHandedOff')
               : edge.state === 'unknown'
                 ? t('swarm.flow.srUnknown')
                 : t('swarm.flow.srPending');

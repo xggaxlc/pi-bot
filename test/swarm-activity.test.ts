@@ -137,14 +137,61 @@ test('extractSwarmMemberActivity: maps native and ACP tools cleanly and never in
     { kind: 'command', at: 400 },
   );
 
-  // echo mentioning npm test must NOT false-positive as testing.
-  assert.deepEqual(
-    extractSwarmMemberActivity(
-      makeLive({ tools: [{ callId: 't6', name: 'bash', status: 'running', args: { command: 'echo "npm test"' } }] }),
-      450,
-    ),
-    { kind: 'command', at: 450 },
-  );
+  // Common test commands with env vars containing $(...) or quoted spaces must match testing.
+  const envCmds = [
+    'PI_BOT_TEST=1 PI_BOT_DATA=$(mktemp -d) npx tsx --test --import ./test/helpers/tmp-cleanup.ts test/foo.test.ts',
+    'PI_BOT_DATA="${PI_BOT_DATA:-$(mktemp -d)}" PI_BOT_TEST=1 npx tsx --test --import ./test/helpers/tmp-cleanup.ts test/*.test.ts',
+    'FOO="hello world" BAR=\'baz qux\' npm test',
+    'PI_BOT_DATA=$(mktemp -d)/sub npx tsx --test',
+    'FOO=$(echo $(mktemp -d)) pytest',
+    'cd /repo && PI_BOT_TEST=1 PI_BOT_DATA=$(mktemp -d) npx tsx --test',
+  ];
+  for (const command of envCmds) {
+    assert.deepEqual(
+      extractSwarmMemberActivity(
+        makeLive({ tools: [{ callId: 't-env', name: 'bash', status: 'running', args: { command } }] }),
+        420,
+      ),
+      { kind: 'testing', at: 420 },
+      `expected testing for: ${command}`,
+    );
+  }
+
+  // Non-test commands and quoted strings mentioning npm test must NOT false-positive.
+  for (const command of [
+    'echo "npm test"',
+    "echo 'npm test'",
+    'echo "FOO=$(mktemp -d) npm test"',
+    'echo "a; npm test"',
+    'PI_BOT_DATA=$(mktemp -d) echo ok',
+  ]) {
+    assert.deepEqual(
+      extractSwarmMemberActivity(
+        makeLive({ tools: [{ callId: 't6', name: 'bash', status: 'running', args: { command } }] }),
+        450,
+      ),
+      { kind: 'command', at: 450 },
+      `expected command for: ${command}`,
+    );
+  }
+
+  // Long pathological commands must stay linear and fast (no catastrophic backtracking).
+  const started = performance.now();
+  for (const command of [
+    'A=1 '.repeat(20_000) + 'echo ok',
+    'A=$(x '.repeat(5_000),
+    'A="'.repeat(10_000),
+    'A=' + 'a'.repeat(50_000) + ' npm test',
+  ]) {
+    assert.equal(
+      extractSwarmMemberActivity(
+        makeLive({ tools: [{ callId: 't-perf', name: 'bash', status: 'running', args: { command } }] }),
+        460,
+      )?.kind,
+      'command',
+    );
+  }
+  assert.ok(performance.now() - started < 500, 'isTestCommand took too long on pathological input');
 
   // Completed tool falls back to thinking when still running.
   assert.deepEqual(
@@ -266,27 +313,52 @@ test('SwarmActivityTracker: deduplicates identical actions, throttles to 3s with
   assert.equal(emitted.length, 1);
   assert.deepEqual(emitted[0]!.activity, { kind: 'reading', label: 'one.ts', at: 10_000 });
 
-  // Same action repeated does NOT re-emit.
+  // Same action repeated keeps original start timestamp across push & getActivity, while lastActivityAt advances.
   clock += 10;
   listener!.onLive(makeLive({ tools: [{ callId: 't1', name: 'read_file', status: 'running', args: { path: '/b/one.ts' } }] }));
   assert.equal(emitted.length, 1);
+  assert.deepEqual(tracker.getActivity('conv-1'), { kind: 'reading', label: 'one.ts', at: 10_000 });
+  assert.equal(tracker.getLastActivityAt(['conv-1']), 10_010);
 
-  // Changing action inside throttle window updates getActivity immediately but waits for trailing flush.
+  // Changing action inside throttle window updates getActivity immediately; repeating it keeps new start timestamp.
   clock += 10;
   listener!.onLive(makeLive({ tools: [{ callId: 't2', name: 'edit_file', status: 'running', args: { path: '/a/two.ts' } }] }));
   assert.equal(emitted.length, 1);
   assert.deepEqual(tracker.getActivity('conv-1'), { kind: 'editing', label: 'two.ts', at: 10_020 });
+  clock += 15;
+  listener!.onLive(makeLive({ tools: [{ callId: 't2', name: 'edit_file', status: 'running', args: { path: '/a/two.ts' } }] }));
+  assert.deepEqual(tracker.getActivity('conv-1'), { kind: 'editing', label: 'two.ts', at: 10_020 });
 
   await new Promise((r) => setTimeout(r, 90));
   assert.equal(emitted.length, 2);
-  assert.equal(emitted[1]!.activity?.kind, 'editing');
-  assert.equal(emitted[1]!.activity?.label, 'two.ts');
+  assert.deepEqual(emitted[1]!.activity, { kind: 'editing', label: 'two.ts', at: 10_020 });
+  assert.deepEqual(tracker.getActivity('conv-1'), emitted[1]!.activity);
+
+  // Repeating same action 5 minutes later still preserves original start timestamp while advancing lastActivityAt.
+  clock += 300_000;
+  listener!.onLive(makeLive({ tools: [{ callId: 't2', name: 'edit_file', status: 'running', args: { path: '/a/two.ts' } }] }));
+  assert.equal(emitted.length, 2);
+  assert.deepEqual(tracker.getActivity('conv-1'), { kind: 'editing', label: 'two.ts', at: 10_020 });
+  assert.equal(tracker.getLastActivityAt(['conv-1']), 310_035);
+
+  // Emit a fresh action to start a new throttle window, then flicker and revert inside it.
+  clock += 10;
+  listener!.onLive(makeLive({ tools: [{ callId: 't3', name: 'read_file', status: 'running', args: { path: '/a/three.ts' } }] }));
+  assert.equal(emitted.length, 3);
+  assert.deepEqual(emitted[2]!.activity, { kind: 'reading', label: 'three.ts', at: 310_045 });
+  clock += 10;
+  listener!.onLive(makeLive({ tools: [{ callId: 't4', name: 'bash', status: 'running', args: { command: 'ls' } }] }));
+  assert.equal(tracker.getActivity('conv-1')?.kind, 'command');
+  clock += 10;
+  listener!.onLive(makeLive({ tools: [{ callId: 't3', name: 'read_file', status: 'running', args: { path: '/a/three.ts' } }] }));
+  assert.equal(emitted.length, 3);
+  assert.deepEqual(tracker.getActivity('conv-1'), { kind: 'reading', label: 'three.ts', at: 310_045 });
 
   // Releasing clears activity and emits clear notification once.
   off();
   assert.equal(tracker.getActivity('conv-1'), undefined);
-  assert.equal(emitted.length, 3);
-  assert.equal(emitted[2]!.activity, undefined);
+  assert.equal(emitted.length, 4);
+  assert.equal(emitted[3]!.activity, undefined);
 
   // Calling stop() clears without throwing.
   tracker.stop();
@@ -396,12 +468,32 @@ test('decorateSwarmMemberActivity & SwarmService: attaches only to working membe
     assert.equal(JSON.stringify(sse).includes('/workspace/secret'), false);
     assert.equal(JSON.stringify(sse).includes('RAW_OUTPUT_NO'), false);
 
-    // getSwarm attaches live activity while active & working.
+    // getSwarm attaches live activity with the same start timestamp as the pushed SSE event.
     assert.deepEqual(service.getSwarm('sw-act')?.members[0]?.activity, {
       kind: 'editing',
       label: 'creator.ts',
       at: 50_000,
     });
+    // Subsequent live updates for the same action keep at=50_000 across push & getSwarm.
+    let serviceNow = 350_000;
+    const prevNow = (service as any).deps.now;
+    (service as any).deps.now = () => serviceNow;
+    const unsub2 = (service as any).activityTracker.wrap(
+      createSwarmActivitySubscriber((_cid, l) => {
+        listener = l;
+        return () => { listener = undefined; };
+      }),
+      () => serviceNow,
+    )('conv-coder', () => {});
+    listener!.onLive(
+      makeLive({
+        tools: [{ callId: 't1', name: 'edit', status: 'running', args: { path: '/workspace/secret/repo/src/creator.ts' } }],
+      }),
+    );
+    assert.equal(service.getSwarm('sw-act')?.members[0]?.activity?.at, 50_000);
+    assert.equal((service as any).activityTracker.getLastActivityAt(['conv-coder']), 350_000);
+    unsub2();
+    (service as any).deps.now = prevNow;
 
     // Non-working member or paused/completed swarm strips activity.
     const waitingView = decorateSwarmMemberActivity(

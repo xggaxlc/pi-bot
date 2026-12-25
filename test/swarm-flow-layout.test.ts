@@ -156,19 +156,29 @@ test('buildSwarmFlowModel covers 1 worker without verifier, 3+1, 8+ workers, nes
       makeMsg(1, 'api', 'handoff', ['qa'], 'ready'),
       makeMsg(2, 'qa', 'verdict', ['coordinator'], 'PASSED everything looks great'),
       makeMsg(3, 'qa', 'verdict', ['api'], 'rejected minor typo'),
+      makeMsg(4, 'db', 'handoff', ['qa'], 'db migration ready'),
     ],
   );
   assert.equal(common.hasVerifiers, true);
   assert.equal(common.verdictCountByVerifier.get('qa'), 2);
+  assert.equal(common.latestVerdictSeqByVerifier.get('qa'), 3);
+  assert.deepEqual(common.progress, { handedOff: 2, total: 3, target: 'verifier' });
   const apiEdge = common.edges.find((e) => e.fromLabel === 'api' && e.toLabel === 'qa')!;
+  const dbEdge = common.edges.find((e) => e.fromLabel === 'db' && e.toLabel === 'qa')!;
   const uiEdge = common.edges.find((e) => e.fromLabel === 'ui' && e.toLabel === 'qa')!;
   const qaCoordEdge = common.edges.find((e) => e.fromLabel === 'qa' && e.toLabel === 'coordinator')!;
   assert.equal(apiEdge.state, 'handed_off');
-  assert.equal(apiEdge.activeFlow, true);
+  // seq 1 <= qa's latest verdict seq 3 -> already has a verdict, must NOT flow.
+  assert.equal(apiEdge.activeFlow, false);
   assert.equal(apiEdge.latestSeq, 1);
+  // seq 4 > qa's latest verdict seq 3 and qa is working -> actively flowing.
+  assert.equal(dbEdge.state, 'handed_off');
+  assert.equal(dbEdge.activeFlow, true);
+  assert.equal(dbEdge.latestSeq, 4);
   assert.equal(uiEdge.state, 'pending');
   assert.equal(uiEdge.latestSeq, undefined);
   assert.equal(qaCoordEdge.state, 'handed_off');
+  assert.equal(qaCoordEdge.activeFlow, false);
   assert.equal(qaCoordEdge.latestSeq, 2);
 
   // 3. 8+ workers + 1 verifier -> deconflicted marker positions keep >=36px vertical separation.
@@ -221,6 +231,7 @@ test('buildSwarmFlowModel covers 1 worker without verifier, 3+1, 8+ workers, nes
   assert.equal(partial.edges.find((e) => e.fromLabel === 'a' && e.toLabel === 'qa')?.state, 'handed_off');
   assert.equal(partial.edges.find((e) => e.fromLabel === 'b' && e.toLabel === 'qa')?.state, 'unknown');
   assert.equal(partial.hasUnknownEdges, true);
+  assert.equal(partial.progress, null);
 
   // 6. 2 verifiers route real @ relations cleanly.
   const twoVerifiers = layout.buildSwarmFlowModel(
@@ -302,6 +313,214 @@ test('formatMemberActivityText and SwarmProgressTab render activity, verdict cou
   );
   assert.equal(doneHtml.includes('正在改 creator.ts'), false);
   assert.equal(doneHtml.includes('swarm-edge-flowing'), false);
+  assert.equal(doneHtml.includes('当前阶段'), false);
+
+  // Completed swarm with stages shows 各阶段 instead of 当前阶段.
+  const doneWithStagesHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({
+        status: 'completed',
+        closedAt: 10_000,
+        overview: {
+          closeSummary: 'Done',
+          groups: [{ id: 'g1', title: 'Setup', status: 'done', members: ['dev'] }],
+          updatedAt: 10_000,
+        },
+        members: [makeMember('dev')],
+      }),
+      messages: [],
+    }),
+  );
+  assert.equal(doneWithStagesHtml.includes('各阶段'), true);
+  assert.equal(doneWithStagesHtml.includes('当前阶段'), false);
+
+  // Headline progress ratio: with verifier, without verifier, and suppressed when hasOlder=true.
+  const progressWithVerifierHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({
+        members: [
+          makeMember('api', { state: 'working' }),
+          makeMember('ui', { state: 'working' }),
+          makeMember('tests', { state: 'working' }),
+          makeMember('qa', { role: 'verifier', state: 'waiting' }),
+        ],
+      }),
+      messages: [makeMsg(1, 'api', 'handoff', ['qa']), makeMsg(2, 'ui', 'handoff', ['qa'])],
+    }),
+  );
+  assert.match(progressWithVerifierHtml, /2\/3 已交给检查 · 3 人工作中/);
+  assert.match(progressWithVerifierHtml, /已交给 qa/);
+  assert.match(progressWithVerifierHtml, /查看 api 交接给 qa 的消息/);
+  assert.equal(progressWithVerifierHtml.includes('已通过'), false);
+  // Single verifier pending row for tests is omitted on mobile.
+  assert.equal(progressWithVerifierHtml.includes('还没交给 qa'), false);
+
+  const progressNoVerifierHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({
+        members: [
+          makeMember('w1', { state: 'working' }),
+          makeMember('w2', { state: 'waiting' }),
+          makeMember('w3', { state: 'waiting' }),
+        ],
+      }),
+      messages: [makeMsg(1, 'w1', 'update', ['coordinator'])],
+    }),
+  );
+  assert.match(progressNoVerifierHtml, /1\/3 已交给协调者 · 1 人工作中/);
+
+  // Coordinator failure status must not repeat "协调者 · 协调者失败".
+  const coordFailHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({
+        coordinatorStatus: 'failed',
+        coordinatorLastError: 'boom',
+        members: [makeMember('w1', { state: 'waiting' })],
+      }),
+      messages: [],
+    }),
+  );
+  assert.equal(coordFailHtml.includes('协调者 · 协调者失败'), false);
+  assert.equal(coordFailHtml.includes('协调者失败'), true);
+  assert.equal(coordFailHtml.includes('协调者失败：协调者失败'), false);
+
+  // Coordinator failure without lastError must not repeat "协调者失败：协调者失败".
+  const coordFailNoErrHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({
+        coordinatorStatus: 'failed',
+        coordinatorLastError: '',
+        members: [makeMember('w1', { state: 'waiting' })],
+      }),
+      messages: [],
+    }),
+  );
+  assert.equal(coordFailNoErrHtml.includes('协调者失败：协调者失败'), false);
+});
+
+test('buildSwarmFlowModel real-world 10-step regression: ignores auto-fallback, restricts bypass & verifier->coordinator, and stops flowing after verdict', () => {
+  const swarm = makeSwarm({
+    coordinatorStatus: 'working',
+    members: [
+      makeMember('webui', { state: 'waiting' }),
+      makeMember('channel', { state: 'waiting' }),
+      makeMember('publisher', { state: 'waiting' }),
+      makeMember('verifier', { role: 'verifier', state: 'working' }),
+    ],
+  }) as any;
+
+  const autoFallbackBody =
+    '@coordinator [自动代发] 分身 webui 本轮结束未主动发帖，以下是最终回复摘要：\n\n已处理完。';
+  const seqMsgs = [
+    makeMsg(1, 'verifier', 'update', [], '准备检查环境'),
+    makeMsg(2, 'webui', 'handoff', ['verifier'], 'webui done'),
+    makeMsg(3, 'verifier', 'verdict', ['webui'], 'webui verdict'),
+    makeMsg(4, 'webui', 'update', ['coordinator'], autoFallbackBody),
+    makeMsg(5, 'channel', 'handoff', ['verifier'], 'channel done'),
+    makeMsg(6, 'verifier', 'verdict', [], 'channel verdict'),
+    makeMsg(7, 'publisher', 'handoff', ['verifier'], 'publisher done'),
+    makeMsg(8, 'coordinator', 'question', ['publisher', 'verifier'], 'check progress'),
+    makeMsg(9, 'publisher', 'handoff', ['verifier', 'coordinator'], 'publisher final'),
+    makeMsg(10, 'verifier', 'verdict', ['coordinator'], 'all checked'),
+  ];
+
+  const edgeBy = (model: ReturnType<typeof layout.buildSwarmFlowModel>, from: string, to: string) =>
+    model.edges.find((e) => e.fromLabel === from && e.toLabel === to);
+
+  // Step 1: verifier update with no mentions -> nothing handed off.
+  const m1 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 1));
+  assert.equal(edgeBy(m1, 'verifier', 'coordinator')?.state, 'pending');
+  assert.equal(edgeBy(m1, 'webui', 'verifier')?.state, 'pending');
+  assert.equal(edgeBy(m1, 'webui', 'coordinator'), undefined);
+  assert.deepEqual(m1.progress, { handedOff: 0, total: 3, target: 'verifier' });
+
+  // Step 2: webui handoff @verifier -> flowing while verifier works with no verdict yet.
+  const m2 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 2));
+  assert.equal(edgeBy(m2, 'webui', 'verifier')?.state, 'handed_off');
+  assert.equal(edgeBy(m2, 'webui', 'verifier')?.activeFlow, true);
+  assert.equal(edgeBy(m2, 'webui', 'verifier')?.latestSeq, 2);
+  assert.equal(edgeBy(m2, 'verifier', 'coordinator')?.state, 'pending');
+
+  // Step 3: verifier verdict @webui -> webui stops flowing, verifier->coordinator still pending.
+  const m3 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 3));
+  assert.equal(edgeBy(m3, 'webui', 'verifier')?.state, 'handed_off');
+  assert.equal(edgeBy(m3, 'webui', 'verifier')?.activeFlow, false);
+  assert.equal(edgeBy(m3, 'verifier', 'coordinator')?.state, 'pending');
+  assert.equal(m3.verdictCountByVerifier.get('verifier'), 1);
+
+  // Step 4: webui auto-fallback @coordinator -> ignored, NO bypass edge!
+  const m4 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 4));
+  assert.equal(edgeBy(m4, 'webui', 'coordinator'), undefined);
+  assert.equal(edgeBy(m4, 'webui', 'verifier')?.activeFlow, false);
+  assert.equal(edgeBy(m4, 'verifier', 'coordinator')?.state, 'pending');
+
+  // Step 5: channel handoff @verifier -> channel flows (5 > 3), webui does not (2 <= 3).
+  const m5 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 5));
+  assert.equal(edgeBy(m5, 'channel', 'verifier')?.state, 'handed_off');
+  assert.equal(edgeBy(m5, 'channel', 'verifier')?.activeFlow, true);
+  assert.equal(edgeBy(m5, 'webui', 'verifier')?.activeFlow, false);
+
+  // Step 6: verifier verdict with no mentions -> channel stops flowing, verifier->coordinator still pending.
+  const m6 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 6));
+  assert.equal(edgeBy(m6, 'channel', 'verifier')?.activeFlow, false);
+  assert.equal(edgeBy(m6, 'verifier', 'coordinator')?.state, 'pending');
+  assert.equal(m6.verdictCountByVerifier.get('verifier'), 2);
+
+  // Step 7: publisher handoff @verifier -> publisher flows (7 > 6).
+  const m7 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 7));
+  assert.equal(edgeBy(m7, 'publisher', 'verifier')?.state, 'handed_off');
+  assert.equal(edgeBy(m7, 'publisher', 'verifier')?.activeFlow, true);
+  assert.equal(edgeBy(m7, 'webui', 'verifier')?.activeFlow, false);
+  assert.equal(edgeBy(m7, 'channel', 'verifier')?.activeFlow, false);
+
+  // Step 8: coordinator question @publisher @verifier -> edges unchanged.
+  const m8 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 8));
+  assert.equal(edgeBy(m8, 'publisher', 'verifier')?.activeFlow, true);
+  assert.equal(edgeBy(m8, 'publisher', 'coordinator'), undefined);
+  assert.equal(edgeBy(m8, 'verifier', 'coordinator')?.state, 'pending');
+
+  // Step 9: publisher handoff @verifier @coordinator -> bypass edge drawn (solid, non-flowing), publisher->verifier still flowing.
+  const m9 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 9));
+  assert.equal(edgeBy(m9, 'publisher', 'verifier')?.latestSeq, 9);
+  assert.equal(edgeBy(m9, 'publisher', 'verifier')?.activeFlow, true);
+  assert.equal(edgeBy(m9, 'publisher', 'coordinator')?.state, 'handed_off');
+  assert.equal(edgeBy(m9, 'publisher', 'coordinator')?.isBypass, true);
+  assert.equal(edgeBy(m9, 'publisher', 'coordinator')?.latestSeq, 9);
+  assert.equal(edgeBy(m9, 'publisher', 'coordinator')?.activeFlow, false);
+  assert.equal(edgeBy(m9, 'verifier', 'coordinator')?.state, 'pending');
+
+  // Step 10: verifier verdict @coordinator -> publisher->verifier stops flowing, verifier->coordinator becomes handed_off.
+  const m10 = layout.buildSwarmFlowModel(swarm, seqMsgs.slice(0, 10));
+  assert.equal(edgeBy(m10, 'publisher', 'verifier')?.activeFlow, false);
+  assert.equal(edgeBy(m10, 'verifier', 'coordinator')?.state, 'handed_off');
+  assert.equal(edgeBy(m10, 'verifier', 'coordinator')?.latestSeq, 10);
+  assert.equal(edgeBy(m10, 'verifier', 'coordinator')?.activeFlow, false);
+  assert.equal(m10.verdictCountByVerifier.get('verifier'), 3);
+  assert.deepEqual(m10.progress, { handedOff: 3, total: 3, target: 'verifier' });
+
+  // Extra edge-kind guard tests:
+  // 1) With verifier: normal worker update @coordinator does NOT draw bypass; verifier update @coordinator does NOT hand off.
+  const guardWithVerifier = layout.buildSwarmFlowModel(swarm, [
+    makeMsg(1, 'webui', 'update', ['coordinator'], 'progress note'),
+    makeMsg(2, 'verifier', 'update', ['coordinator'], 'still checking'),
+  ]);
+  assert.equal(edgeBy(guardWithVerifier, 'webui', 'coordinator'), undefined);
+  assert.equal(edgeBy(guardWithVerifier, 'verifier', 'coordinator')?.state, 'pending');
+  assert.equal(edgeBy(guardWithVerifier, 'verifier', 'coordinator')?.latestKind, 'update');
+  assert.equal(edgeBy(guardWithVerifier, 'verifier', 'coordinator')?.latestSeq, 2);
+
+  // 2) Without verifier: non-auto-fallback update @coordinator counts, auto-fallback does NOT.
+  const noVerifierSwarm = makeSwarm({
+    members: [makeMember('a'), makeMember('b')],
+  }) as any;
+  const guardNoVerifier = layout.buildSwarmFlowModel(noVerifierSwarm, [
+    makeMsg(1, 'a', 'update', ['coordinator'], 'done with task a'),
+    makeMsg(2, 'b', 'update', ['coordinator'], autoFallbackBody.replace('webui', 'b')),
+  ]);
+  assert.equal(edgeBy(guardNoVerifier, 'a', 'coordinator')?.state, 'handed_off');
+  assert.equal(edgeBy(guardNoVerifier, 'b', 'coordinator')?.state, 'pending');
+  assert.equal(edgeBy(guardNoVerifier, 'b', 'coordinator')?.latestSeq, undefined);
+  assert.deepEqual(guardNoVerifier.progress, { handedOff: 1, total: 2, target: 'coordinator' });
 });
 
 test('swarmStore avoids churning byConversation references on activity-only member SSE updates', () => {

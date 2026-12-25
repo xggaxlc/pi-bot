@@ -174,44 +174,81 @@ export const SwarmProgressTab: React.FC<{
       : Math.max(0, Math.max(swarm.updatedAt, nowTick) - swarm.createdAt);
   const durationText = formatSwarmDuration(durationMs);
 
+  const coordinatorStatusLabel = (
+    status: NonNullable<typeof headline.coordinatorStatus>,
+  ): string =>
+    status === 'failed'
+      ? t('swarm.coordinator.status.failed')
+      : `${t('swarm.flow.coordinatorLabel')} · ${t(`swarm.coordinator.status.${status}`)}`;
+
+  const formatProgressText = (): string => {
+    const p = flowModel.progress;
+    if (!p) return '';
+    return p.target === 'verifier'
+      ? t('swarm.flow.headlineProgressVerifier', { handedOff: p.handedOff, total: p.total })
+      : t('swarm.flow.headlineProgressCoordinator', { handedOff: p.handedOff, total: p.total });
+  };
+
   const headlineSentence = (): string => {
+    const progressText = formatProgressText();
     if (headline.kind === 'paused') {
-      return pauseReasonLabel
+      const base = pauseReasonLabel
         ? t('swarm.flow.headlinePaused', { reason: pauseReasonLabel })
         : t('swarm.flow.headlinePausedNoReason');
+      return progressText ? `${base} · ${progressText}` : base;
     }
     if (headline.kind === 'failed') {
+      let base = '';
       if (headline.coordinatorFailed && headline.failedMembers.length > 0) {
-        return t('swarm.flow.headlineFailedBoth', { count: headline.failedMembers.length });
+        base = t('swarm.flow.headlineFailedBoth', { count: headline.failedMembers.length });
+      } else if (headline.coordinatorFailed) {
+        base = headline.coordinatorLastError
+          ? t('swarm.flow.headlineFailedCoord', { error: headline.coordinatorLastError })
+          : t('swarm.coordinator.status.failed');
+      } else {
+        const names = headline.failedMembers.slice(0, 2).map((m) => m.name).join('、');
+        base =
+          headline.failedMembers.length <= 2
+            ? t('swarm.flow.headlineFailedMembers', { names })
+            : t('swarm.flow.headlineFailedMembersMany', {
+                names,
+                count: headline.failedMembers.length,
+              });
       }
-      if (headline.coordinatorFailed) {
-        return t('swarm.flow.headlineFailedCoord', {
-          error: headline.coordinatorLastError || t('swarm.coordinator.status.failed'),
-        });
-      }
-      const names = headline.failedMembers.slice(0, 2).map((m) => m.name).join('、');
-      if (headline.failedMembers.length <= 2) {
-        return t('swarm.flow.headlineFailedMembers', { names });
-      }
-      return t('swarm.flow.headlineFailedMembersMany', {
-        names,
-        count: headline.failedMembers.length,
-      });
+      return progressText ? `${base} · ${progressText}` : base;
     }
     if (headline.kind === 'closing') {
-      return t('swarm.flow.headlineClosing');
+      const base = t('swarm.flow.headlineClosing');
+      return progressText ? `${base} · ${progressText}` : base;
     }
     if (swarm.members.length === 0) {
       return t('swarm.flow.headlineActiveEmpty');
     }
-    const base = t('swarm.flow.headlineActiveSummary', {
-      working: swarm.memberCounts.working,
-      waiting: swarm.memberCounts.waiting,
-    });
+    let base = '';
+    if (progressText) {
+      const parts = [progressText];
+      if (swarm.memberCounts.working > 0) {
+        parts.push(t('swarm.flow.headlineWorkingCount', { count: swarm.memberCounts.working }));
+      } else if (swarm.memberCounts.waiting > 0) {
+        parts.push(t('swarm.flow.headlineWaitingCount', { count: swarm.memberCounts.waiting }));
+      }
+      base = parts.join(' · ');
+    } else {
+      base = t('swarm.flow.headlineActiveSummary', {
+        working: swarm.memberCounts.working,
+        waiting: swarm.memberCounts.waiting,
+      });
+    }
     return headline.stoppedNoErrorCount > 0
       ? `${base} ${t('swarm.flow.headlineActiveStoppedNote', { count: headline.stoppedNoErrorCount })}`
       : base;
   };
+
+  const hasHeavyActions =
+    headline.kind === 'paused' ||
+    canRetryCoordinator ||
+    headline.failedMembers.length > 0 ||
+    headline.stoppedNoErrorCount > 0;
 
   const recentHighlights = useMemo(() => {
     const picked: SwarmMessageView[] = [];
@@ -294,10 +331,10 @@ export const SwarmProgressTab: React.FC<{
             <p className="text-[12px] text-[var(--text-muted)]">{t('swarm.progress.noCloseSummary')}</p>
           )}
           {(hasCoordinatorWorkSession || headline.coordinatorStatus) && (
-            <div className="pt-0.5 flex items-center flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+            <div className="flex items-center justify-between flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-secondary)]">
               {headline.coordinatorStatus && (
                 <span data-testid="swarm-progress-coordinator-status">
-                  {t('swarm.flow.coordinatorLabel')} · {t(`swarm.coordinator.status.${headline.coordinatorStatus}`)}
+                  {coordinatorStatusLabel(headline.coordinatorStatus)}
                 </span>
               )}
               {hasCoordinatorWorkSession && (
@@ -305,7 +342,7 @@ export const SwarmProgressTab: React.FC<{
                   type="button"
                   data-testid="swarm-progress-coordinator-transcript"
                   onClick={() => openCoordinatorTranscript(swarm.id)}
-                  className="font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center px-1.5 py-2 -my-2 -mr-1.5 sm:px-0 sm:py-0.5 sm:-my-0.5 sm:mr-0 font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
                 >
                   {t('swarm.coordinator.openTranscriptLink')}
                 </button>
@@ -353,28 +390,36 @@ export const SwarmProgressTab: React.FC<{
                           : 'text-[var(--text-muted)]'
                       }`}
                     >
-                      {t('swarm.flow.coordinatorLabel')} · {t(`swarm.coordinator.status.${headline.coordinatorStatus}`)}
+                      {coordinatorStatusLabel(headline.coordinatorStatus)}
+                    </span>
+                  )}
+                  {durationText && (
+                    <span className="ml-auto text-[11px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
+                      {t('swarm.progress.metricRunning', { value: durationText })}
                     </span>
                   )}
                 </div>
-                <p className="text-[13px] font-medium text-[var(--text-primary)] leading-snug [overflow-wrap:anywhere]">
-                  {headlineSentence()}
-                </p>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <p className="text-[13px] font-medium text-[var(--text-primary)] leading-snug min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    {headlineSentence()}
+                  </p>
+                  {hasCoordinatorWorkSession && !hasHeavyActions && (
+                    <button
+                      type="button"
+                      data-testid="swarm-progress-coordinator-transcript"
+                      onClick={() => openCoordinatorTranscript(swarm.id)}
+                      className="inline-flex items-center shrink-0 min-h-[40px] sm:min-h-[28px] px-1.5 py-2 -my-2 -mr-1.5 sm:px-0 sm:py-0 sm:my-0 sm:mr-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+                    >
+                      {t('swarm.coordinator.openTranscriptLink')}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-            {durationText && (
-              <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0 pt-0.5">
-                {t('swarm.progress.metricRunning', { value: durationText })}
-              </span>
-            )}
           </div>
 
-          {(headline.kind === 'paused' ||
-            canRetryCoordinator ||
-            headline.failedMembers.length > 0 ||
-            headline.stoppedNoErrorCount > 0 ||
-            hasCoordinatorWorkSession) && (
-            <div className="flex items-center flex-wrap gap-x-2 gap-y-1 pl-6 -mb-1">
+          {hasHeavyActions && (
+            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 pl-6">
               {headline.kind === 'paused' && (
                 <button
                   type="button"
@@ -422,7 +467,7 @@ export const SwarmProgressTab: React.FC<{
                   type="button"
                   data-testid="swarm-progress-coordinator-transcript"
                   onClick={() => openCoordinatorTranscript(swarm.id)}
-                  className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap min-h-[40px] sm:min-h-[30px] inline-flex items-center"
+                  className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap min-h-[40px] sm:min-h-[28px] px-1 py-1.5 -my-1.5 sm:py-0 sm:my-0 inline-flex items-center"
                 >
                   {t('swarm.coordinator.openTranscriptLink')}
                 </button>
@@ -465,7 +510,7 @@ export const SwarmProgressTab: React.FC<{
         <section className="space-y-2 min-w-0">
           <div className="flex items-center justify-between gap-2 px-0.5">
             <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
-              {t('swarm.progress.stagesTitle')}
+              {t(terminal ? 'swarm.progress.stagesTitleTerminal' : 'swarm.progress.stagesTitle')}
             </span>
             {!terminal && (
               <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">

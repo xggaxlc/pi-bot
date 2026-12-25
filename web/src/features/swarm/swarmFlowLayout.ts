@@ -9,6 +9,7 @@ import {
   buildMemberTree,
   extractCloseSummary,
   isSwarmTerminal,
+  parseAutoFallbackBody,
   resolvePauseReasonKey,
   type MemberTreeNode,
 } from './swarmDisplay';
@@ -130,6 +131,12 @@ export interface FlowEdge {
   isBypass?: boolean;
 }
 
+export interface FlowProgress {
+  handedOff: number;
+  total: number;
+  target: 'verifier' | 'coordinator';
+}
+
 export interface SwarmFlowModel {
   workers: FlowMemberItem[];
   verifiers: FlowMemberItem[];
@@ -138,6 +145,8 @@ export interface SwarmFlowModel {
   edges: FlowEdge[];
   hasUnknownEdges: boolean;
   verdictCountByVerifier: Map<string, number>;
+  latestVerdictSeqByVerifier: Map<string, number>;
+  progress: FlowProgress | null;
 }
 
 export const COORDINATOR_NODE_KEY = 'coordinator';
@@ -185,6 +194,8 @@ function inspectPairMessages(
   let otherSeq: number | undefined;
   let otherKind: SwarmMessageKind | undefined;
   for (const msg of messages) {
+    // 平台零发帖自动代发一律不算交接或连线消息。
+    if (parseAutoFallbackBody(msg.body).isAutoFallback) continue;
     if (msg.author.trim().toLowerCase() !== sourceNameLower) continue;
     const mentioned = msg.mentions.some((m) => m.trim().toLowerCase() === targetNameLower);
     if (!mentioned) continue;
@@ -206,10 +217,21 @@ const WORKER_TO_VERIFIER_HANDOFF_KINDS: ReadonlySet<SwarmMessageKind> = new Set<
   'update',
 ]);
 
-const TO_COORDINATOR_HANDOFF_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
+// 有 verifier 时 worker -> coordinator 绕行线只认 handoff，不认 update。
+const WORKER_TO_COORDINATOR_BYPASS_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
+  'handoff',
+]);
+
+// verifier -> coordinator 只认 handoff 和 verdict，不认 update。
+const VERIFIER_TO_COORDINATOR_HANDOFF_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
+  'handoff',
+  'verdict',
+]);
+
+// 没有 verifier 时 worker -> coordinator 认 handoff 和非代发的 update。
+const WORKER_TO_COORDINATOR_DIRECT_KINDS: ReadonlySet<SwarmMessageKind> = new Set<SwarmMessageKind>([
   'handoff',
   'update',
-  'verdict',
 ]);
 
 function makeEdge(params: {
@@ -220,13 +242,30 @@ function makeEdge(params: {
   hasOlder: boolean;
   terminal: boolean;
   targetWorking: boolean;
+  latestTargetVerdictSeq?: number;
   isBypass?: boolean;
 }): FlowEdge {
-  const { fromName, toName, lane, stats, hasOlder, terminal, targetWorking, isBypass } = params;
+  const {
+    fromName,
+    toName,
+    lane,
+    stats,
+    hasOlder,
+    terminal,
+    targetWorking,
+    latestTargetVerdictSeq,
+    isBypass,
+  } = params;
   const handedOff = stats.handoffSeq !== undefined;
   const state: FlowEdgeState = handedOff ? 'handed_off' : hasOlder ? 'unknown' : 'pending';
   const latestSeq = stats.handoffSeq ?? stats.otherSeq;
   const latestKind = stats.handoffKind ?? stats.otherKind;
+  // 流动只给还在等检查的交接：verifier 正在工作，且这次交接比该 verifier 最近一条 verdict 新。
+  const waitingForVerdict =
+    stats.handoffSeq !== undefined &&
+    (latestTargetVerdictSeq === undefined || stats.handoffSeq > latestTargetVerdictSeq);
+  const activeFlow =
+    lane === 'worker-verifier' && !terminal && handedOff && targetWorking && waitingForVerdict;
   return {
     id: `${lane}:${fromName.toLowerCase()}->${toName.toLowerCase()}`,
     fromKey: memberNodeKey(fromName),
@@ -235,7 +274,7 @@ function makeEdge(params: {
     toLabel: toName,
     lane,
     state,
-    activeFlow: !terminal && handedOff && targetWorking,
+    activeFlow,
     ...(latestSeq !== undefined ? { latestSeq } : {}),
     ...(latestKind !== undefined ? { latestKind } : {}),
     ...(isBypass ? { isBypass: true } : {}),
@@ -261,14 +300,20 @@ export function buildSwarmFlowModel(
   const coordWorking = !terminal && swarm.status === 'active' && coordinatorStatus === 'working';
 
   const verdictCountByVerifier = new Map<string, number>();
+  const latestVerdictSeqByVerifier = new Map<string, number>();
   const verifierNames = new Set(
     swarm.members.filter((m) => m.role === 'verifier').map((m) => m.name.trim().toLowerCase()),
   );
   for (const msg of messages) {
     if (msg.kind !== 'verdict') continue;
+    if (parseAutoFallbackBody(msg.body).isAutoFallback) continue;
     const authorKey = msg.author.trim().toLowerCase();
     if (!verifierNames.has(authorKey)) continue;
     verdictCountByVerifier.set(authorKey, (verdictCountByVerifier.get(authorKey) ?? 0) + 1);
+    const prevMax = latestVerdictSeqByVerifier.get(authorKey);
+    if (prevMax === undefined || msg.seq > prevMax) {
+      latestVerdictSeqByVerifier.set(authorKey, msg.seq);
+    }
   }
 
   const workerMembers = swarm.members.filter((m) => m.role !== 'verifier');
@@ -301,15 +346,22 @@ export function buildSwarmFlowModel(
               hasOlder,
               terminal,
               targetWorking: v.member.state === 'working',
+              latestTargetVerdictSeq: latestVerdictSeqByVerifier.get(vLower),
             }),
           );
         }
       }
-      const coordStats = inspectPairMessages(messages, wLower, COORDINATOR_NODE_KEY, TO_COORDINATOR_HANDOFF_KINDS);
+      const coordStats = inspectPairMessages(
+        messages,
+        wLower,
+        COORDINATOR_NODE_KEY,
+        WORKER_TO_COORDINATOR_BYPASS_KINDS,
+      );
       const hasCoordHandoff = coordStats.handoffSeq !== undefined;
       if (matchedEdges.length > 0) {
         edges.push(...matchedEdges);
       } else if (w.indentDepth === 0 && !hasCoordHandoff && verifiers[0]) {
+        const vLower = verifiers[0].member.name.trim().toLowerCase();
         edges.push(
           makeEdge({
             fromName: w.member.name,
@@ -319,6 +371,7 @@ export function buildSwarmFlowModel(
             hasOlder,
             terminal,
             targetWorking: verifiers[0].member.state === 'working',
+            latestTargetVerdictSeq: latestVerdictSeqByVerifier.get(vLower),
           }),
         );
       }
@@ -340,7 +393,12 @@ export function buildSwarmFlowModel(
 
     for (const v of verifiers) {
       const vLower = v.member.name.trim().toLowerCase();
-      const stats = inspectPairMessages(messages, vLower, COORDINATOR_NODE_KEY, TO_COORDINATOR_HANDOFF_KINDS);
+      const stats = inspectPairMessages(
+        messages,
+        vLower,
+        COORDINATOR_NODE_KEY,
+        VERIFIER_TO_COORDINATOR_HANDOFF_KINDS,
+      );
       const hasAnyMsg = stats.handoffSeq !== undefined || stats.otherSeq !== undefined;
       if (v.indentDepth === 0 || hasAnyMsg) {
         edges.push(
@@ -359,7 +417,12 @@ export function buildSwarmFlowModel(
   } else {
     for (const w of workers) {
       const wLower = w.member.name.trim().toLowerCase();
-      const stats = inspectPairMessages(messages, wLower, COORDINATOR_NODE_KEY, TO_COORDINATOR_HANDOFF_KINDS);
+      const stats = inspectPairMessages(
+        messages,
+        wLower,
+        COORDINATOR_NODE_KEY,
+        WORKER_TO_COORDINATOR_DIRECT_KINDS,
+      );
       const hasAnyMsg = stats.handoffSeq !== undefined || stats.otherSeq !== undefined;
       if (w.indentDepth === 0 || hasAnyMsg) {
         edges.push(
@@ -377,6 +440,28 @@ export function buildSwarmFlowModel(
     }
   }
 
+  let progress: FlowProgress | null = null;
+  if (!hasOlder) {
+    const activeWorkers = workers.filter((w) => w.member.state !== 'killed');
+    if (activeWorkers.length > 0) {
+      const targetLane: FlowEdgeLane = hasVerifiers ? 'worker-verifier' : 'worker-coordinator';
+      const handedOffWorkerKeys = new Set<string>();
+      for (const edge of edges) {
+        if (edge.lane === targetLane && edge.state === 'handed_off') {
+          handedOffWorkerKeys.add(edge.fromKey);
+        }
+      }
+      const handedOff = activeWorkers.filter((w) =>
+        handedOffWorkerKeys.has(memberNodeKey(w.member.name)),
+      ).length;
+      progress = {
+        handedOff,
+        total: activeWorkers.length,
+        target: hasVerifiers ? 'verifier' : 'coordinator',
+      };
+    }
+  }
+
   return {
     workers,
     verifiers,
@@ -385,6 +470,8 @@ export function buildSwarmFlowModel(
     edges,
     hasUnknownEdges: edges.some((e) => e.state === 'unknown'),
     verdictCountByVerifier,
+    latestVerdictSeqByVerifier,
+    progress,
   };
 }
 
