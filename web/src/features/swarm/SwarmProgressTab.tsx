@@ -23,6 +23,8 @@ import {
 } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
+import { getServerNow, subscribeSwarmIdleTick } from './swarmIdleClock';
+import { SwarmMessageBadge } from './SwarmMessageBadge';
 import {
   formatShortClock,
   formatSwarmDuration,
@@ -61,7 +63,7 @@ export const SwarmProgressTab: React.FC<{
   const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
   const loadingOlder = useSwarmSelector((s) => s.loadingOlderBySwarm[swarm.id] === true);
   const terminal = isSwarmTerminal(swarm.status);
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [nowTick, setNowTick] = useState(() => getServerNow());
   const [retryingCoordinator, setRetryingCoordinator] = useState(false);
   const [resuming, setResuming] = useState(false);
   const [actionErrorState, setActionErrorState] = useState<{ swarmId: string; message: string } | null>(null);
@@ -70,10 +72,15 @@ export const SwarmProgressTab: React.FC<{
   useEffect(() => {
     if (terminal) return;
     const now = Date.now();
-    setNowTick(now);
-    if (!Number.isFinite(swarm.createdAt) || swarm.createdAt <= 0) return;
+    setNowTick(getServerNow(now));
+    const unsubIdle = subscribeSwarmIdleTick((serverNow) => setNowTick(serverNow));
+    if (!Number.isFinite(swarm.createdAt) || swarm.createdAt <= 0) return unsubIdle;
     const start = swarm.createdAt <= now ? swarm.createdAt : now;
-    return subscribeElapsedMinuteTick(start, () => setNowTick(Date.now()));
+    const unsubMinute = subscribeElapsedMinuteTick(start, () => setNowTick(getServerNow()));
+    return () => {
+      unsubIdle();
+      unsubMinute();
+    };
   }, [terminal, swarm.createdAt]);
 
   useEffect(() => {
@@ -113,22 +120,6 @@ export const SwarmProgressTab: React.FC<{
     if (name === 'coordinator') return t('swarm.board.coordinator');
     if (name === 'user') return t('swarm.board.user');
     return name;
-  };
-
-  const msgKindLabel = (kind: string): string => {
-    switch (kind) {
-      case 'brief':
-      case 'update':
-      case 'question':
-      case 'handoff':
-      case 'verdict':
-      case 'user_note':
-      case 'system':
-      case 'model_switch':
-        return t(`swarm.msgKind.${kind}`);
-      default:
-        return kind;
-    }
   };
 
   const pauseReasonLabel = headline.pauseReasonKey
@@ -642,9 +633,7 @@ export const SwarmProgressTab: React.FC<{
                         <span className="font-semibold text-[var(--text-primary)] truncate">
                           {authorLabel(msg.author)}
                         </span>
-                        <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[11px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-                          {msgKindLabel(msg.kind)}
-                        </span>
+                        <SwarmMessageBadge msg={msg} t={t} compact />
                       </div>
                       <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
                         {stripMarkdownPreview(parsed.cleanBody, 72) || (parsed.isAutoFallback ? t('swarm.board.autoSummary') : '')}

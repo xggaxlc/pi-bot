@@ -321,6 +321,7 @@ const FEATURE_TIMER_ALLOWLIST: Record<string, string> = {
   'features/desktop/useDesktopConnection.ts': '桌面连接状态轮询 + 带宽采样，随连接生命周期起停',
   'features/inspector/FollowUpsSection.tsx': '提醒面板倒计时：有提醒才排（秒级 / 15 秒档）',
   'features/inspector/ScheduledTasksSection.tsx': '定时任务面板每 30 秒刷新一次倒计时',
+  'features/swarm/swarmIdleClock.ts': 'Swarm 成员静默变黄检测：全局单例 15s 低频定时器（附带 serverClockOffset），无活跃卡片/抽屉或页面隐藏即停，不改动 liveClock 分钟刻度',
 };
 
 /**

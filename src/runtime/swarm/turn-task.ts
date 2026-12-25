@@ -25,6 +25,7 @@ import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
 import { formatCoordinatorKickoffContext } from './coordinator-kickoff.js';
 import { DM_RELAY_MARKER, isDmRelayMessage, neutralizeSwarmBoardBody } from './mentions.js';
+import { formatVerdictHeaderTag } from './verdict.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
 import { resetCoordinatorFailureNotice } from './router-notices.js';
 import type { ThreadService } from '../threads.js';
@@ -116,7 +117,7 @@ function formatBoardDelivery(
     }
     const safeBody = neutralizeSwarmBoardBody(msg.body);
     const relayTag = isDmRelayMessage(msg) ? ` ${DM_RELAY_MARKER}` : '';
-    const block = `[#${msg.seq} ${msg.author} (${msg.kind})]${relayTag}\n${safeBody}`;
+    const block = `[#${msg.seq} ${msg.author} (${formatVerdictHeaderTag(msg)})]${relayTag}\n${safeBody}`;
     const blockBytes = Buffer.byteLength(block, 'utf8');
     if (lines.length > 0 && bytes + blockBytes > MAX_DELIVERY_BYTES) {
       actuallyTruncated = true;

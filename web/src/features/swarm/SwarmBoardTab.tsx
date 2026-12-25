@@ -14,6 +14,7 @@ import {
 } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import { SwarmBoardComposer } from './SwarmBoardComposer';
+import { SwarmMessageBadge } from './SwarmMessageBadge';
 import { SwarmBoardFlow } from './SwarmBoardFlow';
 import {
   avatarInitials,
@@ -74,7 +75,9 @@ function bubbleToneClass(msg: SwarmMessageView, urgent: boolean): string {
     case 'question':
       return 'border-amber-500/35 bg-amber-500/[0.04] dark:bg-amber-500/[0.07]';
     case 'verdict':
-      return 'border-emerald-500/35 bg-emerald-500/[0.04] dark:bg-emerald-500/[0.07]';
+      if (msg.verdict === 'fail') return 'border-orange-500/45 bg-orange-500/[0.05] dark:bg-orange-500/[0.08]';
+      if (msg.verdict === 'pass') return 'border-emerald-500/35 bg-emerald-500/[0.04] dark:bg-emerald-500/[0.07]';
+      return 'border-[var(--border-subtle)] bg-[var(--bg-surface)]';
     case 'handoff':
       return 'border-sky-500/30 bg-sky-500/[0.03] dark:bg-sky-500/[0.06]';
     default:
@@ -656,9 +659,7 @@ export const SwarmBoardTab: React.FC<{
                           {authorLabel(msg.author)}
                         </span>
                       )}
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-                        {parsed.isAutoFallback ? t('swarm.board.autoSummary') : msgKindLabel(msg.kind)}
-                      </span>
+                      <SwarmMessageBadge msg={msg} isAutoFallback={parsed.isAutoFallback} t={t} />
                       {msg.urgent && (
                         <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px] font-medium whitespace-nowrap shrink-0">
                           {t('swarm.board.urgent')}

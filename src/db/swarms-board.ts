@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { SwarmMessageKind, SwarmMessageView } from '../contracts/swarm.js';
+import type { SwarmMessageKind, SwarmMessageView, SwarmVerdict } from '../contracts/swarm.js';
 import { cachedPrepare } from '../util/db.js';
 import {
   type SwarmCoordinatorWakeSummary,
@@ -18,6 +18,8 @@ export interface AppendSwarmMessageInput {
   swarmId: string;
   author: string;
   kind: SwarmMessageKind;
+  verdict?: SwarmVerdict;
+  reviewed?: readonly string[];
   mentions: readonly string[];
   replyToSeq?: number;
   urgent?: boolean;
@@ -42,16 +44,19 @@ export function appendSwarmMessageTx(
     const swarm = getSwarmRow(db, input.swarmId);
     if (!swarm) throw new Error(`Swarm 不存在: ${input.swarmId}`);
     const seq = swarm.boardSeq;
+    const reviewedList = input.reviewed && input.reviewed.length > 0 ? [...input.reviewed] : undefined;
     cachedPrepare(
       db,
       `INSERT INTO swarm_messages (
-        swarm_id, seq, author, kind, mentions_json, reply_to_seq, urgent, body, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        swarm_id, seq, author, kind, verdict, reviewed_json, mentions_json, reply_to_seq, urgent, body, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       input.swarmId,
       seq,
       input.author,
       input.kind,
+      input.verdict ?? null,
+      reviewedList ? JSON.stringify(reviewedList) : null,
       JSON.stringify([...input.mentions]),
       input.replyToSeq ?? null,
       input.urgent ? 1 : 0,
@@ -63,6 +68,8 @@ export function appendSwarmMessageTx(
       seq,
       author: input.author,
       kind: input.kind,
+      ...(input.verdict ? { verdict: input.verdict } : {}),
+      ...(reviewedList ? { reviewed: reviewedList } : {}),
       mentions: [...input.mentions],
       ...(input.replyToSeq !== undefined ? { replyToSeq: input.replyToSeq } : {}),
       urgent: Boolean(input.urgent),

@@ -187,6 +187,10 @@ export interface SwarmPostInput {
   author: string;
   body: string;
   kind?: SwarmMessageKind;
+  /** Raw verdict argument from tool/HTTP caller (validated inside router.postMessage). */
+  verdict?: unknown;
+  /** Raw reviewed member list argument from tool/HTTP caller (validated inside router.postMessage). */
+  reviewed?: unknown;
   mentions?: string[];
   replyToSeq?: number;
   urgent?: boolean;
@@ -253,7 +257,7 @@ export interface SwarmRouterCallbacks {
 export function swarmViewEvent(
   kind: 'updated' | 'member' | 'message',
   swarm: SwarmView,
-  extra?: { member?: SwarmMemberView; message?: SwarmMessageView },
+  extra?: { member?: SwarmMemberView; message?: SwarmMessageView; serverNow?: number },
 ) {
   return {
     type: 'swarm' as const,
@@ -265,6 +269,7 @@ export function swarmViewEvent(
       swarm,
       ...(extra?.member ? { member: extra.member } : {}),
       ...(extra?.message ? { message: extra.message } : {}),
+      ...(extra?.serverNow !== undefined ? { serverNow: extra.serverNow } : {}),
     },
   };
 }

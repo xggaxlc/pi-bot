@@ -3,6 +3,7 @@ import { ArrowRight, CheckCircle2, ChevronDown, ChevronUp, MessageSquare, XCircl
 import type { SwarmDetailView, SwarmMessageKind } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
 import { useI18n } from '../../lib/i18n';
+import { SwarmMessageBadge } from './SwarmMessageBadge';
 import {
   formatShortClock,
   formatSwarmDuration,
@@ -18,7 +19,7 @@ function flowKindBadgeClass(kind: SwarmMessageKind, urgent: boolean): string {
     return 'bg-indigo-500/[0.12] text-indigo-700 border-indigo-500/25 dark:bg-indigo-500/20 dark:text-indigo-200 dark:border-indigo-400/30';
   }
   if (kind === 'verdict') {
-    return 'bg-emerald-500/[0.12] text-emerald-700 border-emerald-500/25 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/30';
+    return 'bg-[var(--bg-hover)] text-[var(--text-secondary)] border-[var(--border-subtle)]';
   }
   if (kind === 'handoff') {
     return 'bg-sky-500/[0.12] text-sky-700 border-sky-500/25 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/30';
@@ -27,7 +28,12 @@ function flowKindBadgeClass(kind: SwarmMessageKind, urgent: boolean): string {
 }
 
 function flowDotClass(step: SwarmFlowStep): string {
-  if (step.closeInfo?.outcome === 'completed' || step.kind === 'verdict') return 'bg-emerald-500';
+  if (step.closeInfo?.outcome === 'completed') return 'bg-emerald-500';
+  if (step.kind === 'verdict') {
+    if (step.verdict === 'fail') return 'bg-orange-500';
+    if (step.verdict === 'pass') return 'bg-emerald-500';
+    return 'bg-[var(--text-muted)]';
+  }
   if (step.closeInfo?.outcome === 'cancelled' || step.urgent) return 'bg-rose-500';
   if (step.kind === 'question') return 'bg-amber-500';
   if (step.kind === 'brief') return 'bg-indigo-500';
@@ -144,11 +150,15 @@ export const SwarmBoardFlow: React.FC<{
                   <span className="font-semibold text-[var(--text-primary)] break-all">
                     {authorLabel(step.author)}
                   </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full border text-[10px] font-medium leading-none whitespace-nowrap shrink-0 ${flowKindBadgeClass(step.kind, step.urgent)}`}
-                  >
-                    {step.isAutoFallback ? t('swarm.board.autoSummary') : msgKindLabel(step.kind)}
-                  </span>
+                  {step.kind === 'verdict' && !step.isAutoFallback && step.verdict ? (
+                    <SwarmMessageBadge msg={step} t={t} compact />
+                  ) : (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full border text-[10px] font-medium leading-none whitespace-nowrap shrink-0 ${flowKindBadgeClass(step.kind, step.urgent)}`}
+                    >
+                      {step.isAutoFallback ? t('swarm.board.autoSummary') : msgKindLabel(step.kind)}
+                    </span>
+                  )}
                   {step.urgent && (
                     <span className="px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-600 dark:text-rose-300 text-[10px] font-medium leading-none whitespace-nowrap shrink-0">
                       {t('swarm.board.urgent')}
