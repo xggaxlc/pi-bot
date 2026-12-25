@@ -1,4 +1,6 @@
-# Node 扩展子进程与 Host API 协议
+# Node 扩展子进程与 Host API 协议（v1 兼容）
+
+> **兼容提示**：本协议仅用于维护既有 **v1 子进程扩展**（`~/.pi-bot/extensions/`、`runtime: "none" | "node"`）。所有新插件请优先构建为 **Cordis 内核插件（`kind: "kernel"`）**，详见 [kernel-plugins.md](kernel-plugins.md) 与 [examples.md](examples.md)。
 
 ## 1. 宿主注入环境变量
 

@@ -565,4 +565,6 @@ export const enSettingsIntegrations = {
   'kplug.uninstallConfirm': "Confirm uninstall",
   'kplug.uninstalled': "Uninstalled kernel plugin \"{id}\"",
   'kplug.cancel': "Cancel",
+  'kplug.builtin': "Built-in",
+  'kplug.builtinHint': "Built-in kernel plugin (configurable & toggleable, cannot be uninstalled)",
 } as const;

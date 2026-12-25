@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS } from '../config.js';
@@ -32,6 +34,37 @@ const ctx = BACKGROUND_CONTEXT;
  * 对外仍只通过 `Platform.start()` / `Platform.stop()` 调用。
  */
 type PlatformInternals = Record<string, any>;
+
+/**
+ * One-time idempotent carryover of legacy v1 `perf-metrics` state from `extensions.db` to `kernel-plugins.db`
+ * after migrating the built-in plugin from `extensions/perf-metrics/` to `kernel-plugins/perf-metrics/`.
+ */
+export function migrateLegacyPerfMetricsState(
+  extensionHost: {
+    readonly extensionsDir: string;
+    readonly db: { getRegistry(id: string): { enabled: boolean; scope: any; config: Record<string, unknown> } | undefined };
+  },
+  kernel: {
+    readonly db: {
+      getRegistry(id: string): unknown;
+      upsertRegistry(input: { pluginId: string; enabled?: boolean; scope?: any; config?: Record<string, unknown> }): unknown;
+    };
+  },
+): boolean {
+  if (kernel.db.getRegistry('perf-metrics')) return false;
+  const legacy = extensionHost.db.getRegistry('perf-metrics');
+  if (!legacy) return false;
+  if (fs.existsSync(path.join(extensionHost.extensionsDir, 'perf-metrics', 'manifest.json'))) {
+    return false;
+  }
+  kernel.db.upsertRegistry({
+    pluginId: 'perf-metrics',
+    enabled: legacy.enabled,
+    scope: legacy.scope,
+    config: legacy.config,
+  });
+  return true;
+}
 
 export async function startPlatform(platform: Platform): Promise<void> {
   const p = platform as unknown as PlatformInternals;
@@ -171,6 +204,10 @@ export async function startPlatform(platform: Platform): Promise<void> {
     },
     isEnabledForBot: (pluginId: string, botId: string) => p.kernel.isEnabledForBot(pluginId, botId),
   });
+  // Carry over legacy v1 perf-metrics settings once before booting kernel plugins.
+  if (migrateLegacyPerfMetricsState(p.extensionHost, p.kernel)) {
+    log.info('migrated legacy perf-metrics settings from extensions.db to kernel-plugins.db');
+  }
   // Start kernel plugins BEFORE harness.resume() so durable tasks registered by plugins are known on resume.
   await p.kernel.start();
   p.conversations.startCommitObserver();

@@ -32,6 +32,8 @@ export const CORE_SLOT_SHAPES: Readonly<Record<CoreSlotName, SlotShape>> = Objec
   'chat.overlay': 'list',
   'bot.settings.tab': 'keyed',
   'app.settings.tab': 'keyed',
+  'runtime.metrics': 'list',
+  'message.footer': 'list',
 });
 
 const EMPTY_LIST: readonly SlotEntry[] = Object.freeze([]);

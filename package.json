@@ -101,6 +101,7 @@
     "README.zh-CN.md",
     "bin",
     "extensions",
+    "kernel-plugins",
     "prompts",
     "scripts",
     "skills",
