@@ -135,7 +135,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
       );
     },
     sendAcp: async (input: import('../kernel/channel-service.js').KernelChannelAcpSendInput) => {
-      await p.conversations.deliverAcpWebhookBatch({
+      return p.conversations.deliverAcpKernelChannelMessage({
         conversation: input.conversation,
         conversationId: input.conversationId,
         bot: input.bot,
@@ -144,10 +144,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
         deferredEntry: {
           kind: input.deferredEntry.kind,
           requestId: input.deferredEntry.requestId,
-          data: {
-            ...input.deferredEntry.data,
-            batchId: input.deferredEntry.requestId,
-          } as unknown as import('@earendil-works/chord/json').JsonValue,
+          data: input.deferredEntry.data as unknown as import('@earendil-works/chord/json').JsonValue,
         },
       });
     },

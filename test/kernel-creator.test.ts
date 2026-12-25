@@ -1043,3 +1043,99 @@ describe('Kernel Plugin Creator Mode', () => {
     }
   });
 });
+
+async function publishVersion(
+  env: ReturnType<typeof makeEnv>,
+  id: string,
+  version: string,
+  extraFiles: Record<string, string> = {},
+): Promise<void> {
+  const saved = await env.creator.saveDraft({
+    id,
+    files: {
+      'plugin.json': JSON.stringify({
+        id,
+        name: id,
+        version,
+        description: `v${version}`,
+        entry: 'index.ts',
+      }),
+      'index.ts': 'export default { apply() {} };',
+      ...extraFiles,
+    },
+  });
+  assert.equal(saved.ok, true, saved.errors.join('; '));
+  const applied = await env.creator.applyDraft({ id });
+  assert.equal(applied.ok, true, (applied.errors ?? []).join('; '));
+}
+
+it('#1038: rollback to the oldest backup succeeds when the 5-backup cap is full', async () => {
+  const env = makeEnv();
+  const id = 'rollback-oldest';
+  try {
+    await env.kernel.start();
+    for (let v = 1; v <= 6; v += 1) await publishVersion(env, id, `${v}.0.0`);
+
+    const before = env.creator.listBackups(id);
+    assert.equal(before.length, 5);
+    assert.deepEqual(before.map((b) => b.version), ['5.0.0', '4.0.0', '3.0.0', '2.0.0', '1.0.0']);
+    const oldestStamp = before.at(-1)!.stamp;
+
+    const res = await env.creator.rollback(id, oldestStamp);
+    assert.equal(res.ok, true, res.error);
+    assert.equal(res.restoredFrom, oldestStamp);
+    assert.equal(res.plugin?.version, '1.0.0');
+    assert.equal(JSON.parse(fs.readFileSync(path.join(env.pluginsDir, id, 'plugin.json'), 'utf8')).version, '1.0.0');
+    assert.equal(env.kernel.getPlugin(id)?.version, '1.0.0');
+
+    const after = env.creator.listBackups(id);
+    assert.ok(after.length <= 5, `expected <= 5 backups, got ${after.length}`);
+    assert.equal(after[0]?.version, '6.0.0', 'pre-rollback live version V6 should be backed up');
+  } finally {
+    await env.kernel.stop();
+  }
+});
+
+it('#1038: failed rollback copy keeps the target backup and current live version', async (t) => {
+  const env = makeEnv();
+  const id = 'rollback-copy-fail';
+  try {
+    await env.kernel.start();
+    for (let v = 1; v <= 6; v += 1) {
+      await publishVersion(env, id, `${v}.0.0`, v === 1 ? { 'keep.txt': 'from-v1' } : {});
+    }
+    const oldest = env.creator.listBackups(id).at(-1)!;
+    const targetDir = path.join(env.backupsDir, id, oldest.stamp);
+    const beforeStamps = env.creator.listBackups(id).map((b) => b.stamp).sort();
+
+    // Simulate a copy failure partway through staging the selected backup.
+    const origCopyFileSync = fs.copyFileSync.bind(fs);
+    let failedOnce = false;
+    t.mock.method(fs, 'copyFileSync', ((src: fs.PathOrFileDescriptor, dest: fs.PathOrFileDescriptor, mode?: number) => {
+      if (!failedOnce && String(src).startsWith(targetDir + path.sep)) {
+        failedOnce = true;
+        throw new Error('simulated copy failure');
+      }
+      return origCopyFileSync(src, dest, mode as number);
+    }) as typeof fs.copyFileSync);
+
+    let res: Awaited<ReturnType<typeof env.creator.rollback>>;
+    try {
+      res = await env.creator.rollback(id, oldest.stamp);
+    } finally {
+      t.mock.restoreAll();
+    }
+    assert.equal(failedOnce, true, 'copy mock should have intercepted reading the target backup');
+    assert.equal(res.ok, false);
+    assert.match(res.error ?? '', /Rollback failed|simulated copy failure/);
+
+    assert.equal(JSON.parse(fs.readFileSync(path.join(env.pluginsDir, id, 'plugin.json'), 'utf8')).version, '6.0.0');
+    assert.equal(fs.existsSync(path.join(targetDir, 'keep.txt')), true, 'target backup directory must not be deleted');
+    assert.equal(fs.readFileSync(path.join(targetDir, 'keep.txt'), 'utf8'), 'from-v1');
+    const afterStamps = env.creator.listBackups(id).map((b) => b.stamp).sort();
+    assert.deepEqual(afterStamps, beforeStamps, 'all original backups including target must remain intact on copy failure');
+    assert.ok(afterStamps.length <= 5);
+  } finally {
+    await env.kernel.stop();
+  }
+});

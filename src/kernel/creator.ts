@@ -21,6 +21,7 @@ import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { KernelClientBundler } from './client-bundler.js';
+import { computePresetPluginState, restoreLiveDirectoryFromBackup } from './creator-state.js';
 import {
   DRY_RUN_TIMEOUT_MS,
   checkStaticDraftEntryExports,
@@ -558,9 +559,16 @@ export class KernelPluginCreatorService {
         return { ok: false, id, errors: report.errors, ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}) };
       }
 
+      const presetPatch = Object.fromEntries(
+        Object.entries({ enabled: input.enable, scope: input.scope, config: input.config })
+          .filter(([, v]) => v !== undefined),
+      );
+      const prevRegistry = this.kernel.db.getRegistry(id);
+      // Pre-check merged config size before touching live code, backups, or registry state.
+      computePresetPluginState(id, prevRegistry, presetPatch);
+
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const liveDir = path.join(this.pluginsDir, id);
-      const backupId = this.backupLiveDirectory(id, liveDir);
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
       try {
         copyPluginDirectoryTree(draftDir, stagingDir, {
@@ -568,19 +576,30 @@ export class KernelPluginCreatorService {
           maxFiles: MAX_DRAFT_FILES,
           maxFileBytes: MAX_FILE_BYTES,
         });
-        swapDirectoryAtomic(stagingDir, liveDir);
       } catch (error) {
         fs.rmSync(stagingDir, { recursive: true, force: true });
         throw error;
       }
-
-      // Always run under the kernel lock so first-time installs default to enabled
-      // while overwrites without explicit patch keep their existing registry state.
-      await this.kernel.presetPluginState(id, {
-        ...(input.enable !== undefined ? { enabled: input.enable } : {}),
-        ...(input.scope !== undefined ? { scope: input.scope } : {}),
-        ...(input.config !== undefined ? { config: input.config } : {}),
-      });
+      const backupId = this.backupLiveDirectory(id, liveDir);
+      try {
+        swapDirectoryAtomic(stagingDir, liveDir);
+        // Always run under the kernel lock so first-time installs default to enabled
+        // while overwrites without explicit patch keep their existing registry state.
+        await this.kernel.presetPluginState(id, presetPatch);
+      } catch (error) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        try {
+          // presetPluginState only writes at its final upsert; on throw it wrote nothing,
+          // so keep any registry row (including concurrent updates) unless this was a first install.
+          restoreLiveDirectoryFromBackup(this.backupsDir, this.pluginsDir, id, backupId);
+          if (!prevRegistry && this.kernel.db.getRegistry(id)) {
+            this.kernel.db.deletePluginData(id);
+          }
+        } catch (restoreError) {
+          log.warn(`Failed to restore live state after applyDraft failure for ${id}`, restoreError);
+        }
+        throw error;
+      }
 
       const plugin = await this.kernel.reloadPlugin(id);
       const failed = plugin?.status === 'error';
@@ -633,11 +652,18 @@ export class KernelPluginCreatorService {
       }
 
       const liveDir = path.join(this.pluginsDir, id);
-      const backupId = this.backupLiveDirectory(id, liveDir);
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.rollback-${id}-`));
       try {
+        // Copy the chosen backup before backing up live and pruning old backups: pruning may
+        // evict the chosen (oldest) backup once the 5-backup cap is exceeded.
         copyPluginDirectoryTree(backupDir, stagingDir);
+      } catch (error) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
+      }
+      const backupId = this.backupLiveDirectory(id, liveDir);
+      try {
         swapDirectoryAtomic(stagingDir, liveDir);
       } catch (error) {
         fs.rmSync(stagingDir, { recursive: true, force: true });

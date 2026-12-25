@@ -12,6 +12,7 @@ import {
   PluginKernel,
 } from '../src/kernel/index.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
+import { createExtensionsMgmtPlugin } from '../src/plugins/extensions-mgmt.js';
 import { EventBus } from '../src/runtime/events.js';
 
 const tempDirs: string[] = [];
@@ -762,4 +763,174 @@ describe('PluginKernel timeouts, late-effect fencing, and default-disabled disco
 
     await expectFinishesWithin(kernel.stop(), 5000, 'kernel.stop()');
   });
+});
+
+async function saveSizedDraft(
+  creator: KernelPluginCreatorService,
+  id: string,
+  version: string,
+  files: Record<string, string> = {},
+): Promise<void> {
+  const res = await creator.saveDraft({
+    id,
+    files: {
+      'plugin.json': JSON.stringify({ id, name: id, version, description: version, entry: 'index.ts' }),
+      'index.ts': 'export default { apply() {} };',
+      ...files,
+    },
+  });
+  assert.equal(res.ok, true, res.errors.join('; '));
+}
+
+it('#1039: config size overflow keeps previous code, registry state, and reloaded version on disk', async () => {
+  const { pluginsDir, draftsDir, creator, kernel } = makeKernelEnv();
+  const id = 'cfg-overflow-keep-v1';
+  await kernel.start();
+  try {
+    await saveSizedDraft(creator, id, '1.0.0', { 'marker.txt': 'v1-code' });
+    const first = await creator.applyDraft({ id, config: { a: 'x'.repeat(70 * 1024) } });
+    assert.equal(first.ok, true);
+    assert.equal(first.plugin?.version, '1.0.0');
+    const registryBefore = kernel.db.getRegistry(id);
+    assert.equal(kernel.getPlugin(id)?.version, '1.0.0');
+
+    await saveSizedDraft(creator, id, '2.0.0', { 'marker.txt': 'v2-code' });
+    await assert.rejects(
+      () => creator.applyDraft({ id, config: { b: 'y'.repeat(70 * 1024) } }),
+      /max JSON size/,
+    );
+
+    const manifestOnDisk = JSON.parse(fs.readFileSync(path.join(pluginsDir, id, 'plugin.json'), 'utf8'));
+    assert.equal(manifestOnDisk.version, '1.0.0', 'disk plugin.json must stay V1 when merged config is too large');
+    assert.equal(fs.readFileSync(path.join(pluginsDir, id, 'marker.txt'), 'utf8'), 'v1-code');
+    assert.deepEqual(kernel.db.getRegistry(id), registryBefore, 'registry state must stay unchanged');
+    assert.equal(fs.existsSync(path.join(draftsDir, id, 'plugin.json')), true, 'draft must be kept on failed apply');
+
+    await kernel.reloadPlugin(id);
+    assert.equal(kernel.getPlugin(id)?.version, '1.0.0', 'reloaded plugin must still be V1');
+    await kernel.reload();
+    assert.equal(kernel.getPlugin(id)?.version, '1.0.0', 'full reload must also read V1');
+
+    const entries = fs.readdirSync(pluginsDir);
+    assert.ok(!entries.some((name) => name.startsWith('.')));
+  } finally {
+    await kernel.stop();
+  }
+});
+
+it('#1039: failed applyDraft on a first-time install leaves no partial live directory or registry row', async () => {
+  const { pluginsDir, creator, kernel } = makeKernelEnv();
+  const id = 'cfg-overflow-first-install';
+  await kernel.start();
+  try {
+    await saveSizedDraft(creator, id, '1.0.0');
+    await assert.rejects(
+      () => creator.applyDraft({ id, config: { a: 'z'.repeat(130 * 1024) } }),
+      /max JSON size/,
+    );
+    assert.equal(fs.existsSync(path.join(pluginsDir, id)), false, 'no live plugin directory on failed first install');
+    assert.equal(kernel.db.getRegistry(id), undefined, 'no registry row on failed first install');
+    assert.equal(kernel.getPlugin(id), undefined);
+    assert.ok(!fs.readdirSync(pluginsDir).some((name) => name.startsWith('.')));
+  } finally {
+    await kernel.stop();
+  }
+});
+
+it('#1039: presetPluginState failure after code staging rolls back live code and registry', async () => {
+  const { pluginsDir, creator, kernel } = makeKernelEnv();
+  const id = 'preset-write-failure-rollback';
+  await kernel.start();
+  const origUpsert = kernel.db.upsertRegistry.bind(kernel.db);
+  try {
+    await saveSizedDraft(creator, id, '1.0.0', { 'marker.txt': 'v1-code' });
+    const first = await creator.applyDraft({ id, config: { tag: 'v1' } });
+    assert.equal(first.ok, true);
+    const registryBefore = kernel.db.getRegistry(id);
+
+    await saveSizedDraft(creator, id, '2.0.0', { 'marker.txt': 'v2-code' });
+
+    // Simulate a DB write failure at presetPluginState after pre-flight checks pass.
+    kernel.db.upsertRegistry = () => {
+      throw new Error('simulated presetPluginState write failure');
+    };
+
+    await assert.rejects(
+      () => creator.applyDraft({ id, config: { tag: 'v2' } }),
+      /simulated presetPluginState write failure/,
+    );
+    kernel.db.upsertRegistry = origUpsert;
+
+    const manifestOnDisk = JSON.parse(fs.readFileSync(path.join(pluginsDir, id, 'plugin.json'), 'utf8'));
+    assert.equal(manifestOnDisk.version, '1.0.0', 'disk must roll back to V1 when presetPluginState fails');
+    assert.equal(fs.readFileSync(path.join(pluginsDir, id, 'marker.txt'), 'utf8'), 'v1-code');
+    assert.deepEqual(kernel.db.getRegistry(id), registryBefore);
+    assert.equal(kernel.getPlugin(id)?.version, '1.0.0');
+    assert.equal(kernel.db.getRegistry(id)?.config.tag, 'v1');
+  } finally {
+    kernel.db.upsertRegistry = origUpsert;
+    await kernel.stop();
+  }
+});
+
+it('#1039: applyDraft preset failure does not overwrite concurrent registry config saved during swap', async () => {
+  const { pluginsDir, draftsDir, creator, kernel } = makeKernelEnv();
+  const id = 'cfg-race-keep-concurrent';
+  await kernel.start();
+  try {
+    await saveSizedDraft(creator, id, '1.0.0', { 'marker.txt': 'v1-code' });
+    const first = await creator.applyDraft({ id, config: { base: 'keep' } });
+    assert.equal(first.ok, true);
+
+    await saveSizedDraft(creator, id, '2.0.0', { 'marker.txt': 'v2-code' });
+
+    const origPreset = kernel.presetPluginState.bind(kernel);
+    let concurrentWritten = false;
+    kernel.presetPluginState = async (pluginId, patch) => {
+      if (!concurrentWritten) {
+        concurrentWritten = true;
+        const updated = await kernel.updatePluginState(pluginId, { config: { concurrent: 'c'.repeat(70 * 1024) } });
+        assert.ok(updated, 'concurrent updatePluginState should succeed');
+      }
+      return await origPreset(pluginId, patch);
+    };
+
+    try {
+      await assert.rejects(
+        () => creator.applyDraft({ id, config: { applyPatch: 'p'.repeat(70 * 1024) } }),
+        /max JSON size/,
+      );
+    } finally {
+      kernel.presetPluginState = origPreset;
+    }
+
+    assert.equal(concurrentWritten, true);
+    const manifestOnDisk = JSON.parse(fs.readFileSync(path.join(pluginsDir, id, 'plugin.json'), 'utf8'));
+    assert.equal(manifestOnDisk.version, '1.0.0', 'disk code must roll back to V1');
+    assert.equal(fs.readFileSync(path.join(pluginsDir, id, 'marker.txt'), 'utf8'), 'v1-code');
+    assert.equal(fs.existsSync(path.join(draftsDir, id, 'plugin.json')), true, 'draft must be kept');
+    const afterReg = kernel.db.getRegistry(id);
+    assert.equal(afterReg?.config.base, 'keep');
+    assert.equal(typeof afterReg?.config.concurrent, 'string');
+    assert.equal((afterReg?.config.concurrent as string).length, 70 * 1024, 'concurrent config write must not be overwritten by rollback');
+    assert.equal(afterReg?.config.applyPatch, undefined, 'failed preset patch must not be written');
+  } finally {
+    await kernel.stop();
+  }
+});
+
+it('#1042: ext_apply enable parameter description matches first-install and overwrite behavior', () => {
+  const ext = createExtensionsMgmtPlugin({} as never);
+  const tool = (ext.tools ?? []).find((t) => t.name === 'ext_apply') as
+    | { parameters?: { properties?: Record<string, { description?: string }> } }
+    | undefined;
+  assert.ok(tool, 'ext_apply tool must exist');
+  const desc = tool.parameters?.properties?.enable?.description ?? '';
+  assert.ok(desc.length > 0, 'enable parameter must have a description');
+  assert.doesNotMatch(desc, /新安装默认停用/, 'must not claim new installs default to disabled');
+  assert.match(desc, /首次|新安装|第一次/, 'should describe first-install default');
+  assert.match(desc, /默认启用/, 'first install defaults to enabled');
+  assert.match(desc, /沿用.*状态|覆盖.*沿用/, 'overwrite without enable keeps existing state');
+  assert.match(desc, /false/, 'explicit false disables');
+  assert.match(desc, /目录|发现/, 'distinguishes manually dropped plugins discovered from directory');
 });

@@ -78,6 +78,7 @@ import {
   deliverAcpSecretAnswer as deliverAcpSecretAnswerImpl,
   createAcpPendingWakeHooks,
   deliverAcpWebhookBatch as deliverAcpWebhookBatchImpl,
+  deliverAcpKernelChannelMessage as deliverAcpKernelChannelMessageImpl,
   deliverAcpFeishuMessage as deliverAcpFeishuMessageImpl,
   deliverAcpFollowUpWake as deliverAcpFollowUpWakeImpl,
   recoverAcpPendingWakes as recoverAcpPendingWakesImpl,
@@ -397,6 +398,10 @@ export class ConversationService {
 
   async deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
     return await deliverAcpWebhookBatchImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  deliverAcpKernelChannelMessage(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): { accepted: boolean } {
+    return deliverAcpKernelChannelMessageImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
   async deliverAcpFollowUpWake(

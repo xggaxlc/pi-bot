@@ -23,6 +23,7 @@ import type { PluginServices } from '../runtime/services.js';
 import { KernelAcpService } from './acp-registry.js';
 import { KernelChannelService } from './channel-service.js';
 import { KernelClientBundler } from './client-bundler.js';
+import { computePresetPluginState } from './creator-state.js';
 import { KernelHarnessService } from './harness-registry.js';
 import {
   KERNEL_PLUGIN_FIBER_PREFIX,
@@ -208,16 +209,9 @@ export class PluginKernel implements KernelPluginHostApi {
   ): Promise<void> {
     await this.withLock(async () => {
       if (!EXTENSION_ID_RE.test(id)) throw new Error(`Invalid kernel plugin id: '${id}'`);
-      const current = this.db.getRegistry(id);
-      const hasPatch = patch.enabled !== undefined || patch.scope !== undefined || patch.config !== undefined;
-      if (current && !hasPatch) return;
-      const nextEnabled = patch.enabled ?? current?.enabled ?? true;
-      const nextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current?.scope;
-      const nextConfig = patch.config
-        ? { ...sanitizeConfigObject(current?.config ?? {}), ...sanitizeConfigObject(patch.config) }
-        : (current?.config ?? {});
-      assertConfigSizeLimit(nextConfig, `Kernel plugin '${id}' config`);
-      this.db.upsertRegistry({ pluginId: id, enabled: nextEnabled, scope: nextScope, config: nextConfig });
+      const next = computePresetPluginState(id, this.db.getRegistry(id), patch);
+      if (!next) return;
+      this.db.upsertRegistry({ pluginId: id, enabled: next.enabled, scope: next.scope, config: next.config });
     });
   }
 
