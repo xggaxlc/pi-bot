@@ -24,9 +24,55 @@ function pibextUploadPage(arg) {
     return { found: false, error: String(e) };
   }
   if (!el) return { found: false };
+  function readFiles(input) {
+    const out = [];
+    const list = input && input.files;
+    if (!list || typeof list.length !== 'number') return out;
+    for (let i = 0; i < list.length; i += 1) {
+      const f = list[i];
+      if (!f) continue;
+      out.push({ name: f.name, size: f.size, type: f.type });
+    }
+    return out;
+  }
+  function resolveLabelFileControl(labelEl) {
+    let ctrl = null;
+    try {
+      ctrl = labelEl.control || null;
+    } catch {
+      ctrl = null;
+    }
+    if (!ctrl && labelEl.htmlFor) {
+      try {
+        const root = typeof labelEl.getRootNode === 'function' ? labelEl.getRootNode() : document;
+        if (root && typeof root.getElementById === 'function') ctrl = root.getElementById(labelEl.htmlFor);
+      } catch {
+        ctrl = null;
+      }
+    }
+    if (!ctrl && typeof labelEl.getAttribute === 'function' && !labelEl.getAttribute('for')) {
+      try {
+        ctrl = labelEl.querySelector('input[type="file"]');
+      } catch {
+        ctrl = null;
+      }
+    }
+    if (!ctrl || ctrl.nodeType !== 1 || !ctrl.tagName) return null;
+    if (String(ctrl.tagName).toLowerCase() !== 'input') return null;
+    if (String(ctrl.getAttribute('type') || 'text').toLowerCase() !== 'file') return null;
+    return ctrl;
+  }
   const tag = el.tagName.toLowerCase();
   const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
-  if (tag !== 'input' || type !== 'file') return { found: true, isFile: false, tag, type };
+  let resolvedFromLabel = false;
+  if (tag === 'label') {
+    const labelTarget = resolveLabelFileControl(el);
+    if (labelTarget) {
+      el = labelTarget;
+      resolvedFromLabel = true;
+    }
+  }
+  if (!resolvedFromLabel && (tag !== 'input' || type !== 'file')) return { found: true, isFile: false, tag, type };
   const fd = arg.fileData || {};
   const bin = atob(typeof fd.dataBase64 === 'string' ? fd.dataBase64 : '');
   const bytes = new Uint8Array(bin.length);
@@ -41,15 +87,23 @@ function pibextUploadPage(arg) {
   });
   const dt = new DataTransfer();
   dt.items.add(file);
-  el.files = dt.files;
+  try {
+    el.files = dt.files;
+  } catch (e) {
+    return { found: true, isFile: true, assignedFiles: [], files: [], error: String((e && e.message) || e) };
+  }
+  const assignedFiles = readFiles(el);
   el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
-  const files = [];
-  for (let i = 0; i < el.files.length; i += 1) {
-    const f = el.files[i];
-    files.push({ name: f.name, size: f.size, type: f.type });
-  }
-  return { found: true, isFile: true, files };
+  const files = readFiles(el);
+  return {
+    found: true,
+    isFile: true,
+    assignedFiles,
+    files,
+    clearedAfterDispatch: assignedFiles.length > 0 && files.length === 0,
+    ...(resolvedFromLabel ? { resolvedFromLabel: true } : {}),
+  };
 }
 
 function pibextDropPage(arg) {
@@ -93,6 +147,7 @@ function pibextDropPage(arg) {
   const x = r.left + r.width / 2;
   const y = r.top + r.height / 2;
   const types = ['dragenter', 'dragover', 'drop'];
+  const defaultPrevented = { dragenter: false, dragover: false, drop: false };
   let dispatched = 0;
   for (let i = 0; i < types.length; i += 1) {
     const ev = new DragEvent(types[i], {
@@ -104,11 +159,37 @@ function pibextDropPage(arg) {
       dataTransfer: dt,
     });
     el.dispatchEvent(ev);
+    defaultPrevented[types[i]] = ev.defaultPrevented === true;
     dispatched += 1;
   }
-  return { found: true, dispatched, tag: el.tagName.toLowerCase() };
+  return {
+    found: true,
+    dispatched,
+    events: types,
+    defaultPrevented,
+    dropHandled: defaultPrevented.dragover === true || defaultPrevented.drop === true,
+    tag: el.tagName.toLowerCase(),
+  };
+}
+
+function pibextDropObservePage() {
+  const text = document.body ? document.body.innerText || '' : '';
+  const imgs = document.querySelectorAll('img');
+  let imgSig = String(imgs.length);
+  for (let i = 0; i < imgs.length && i < 64; i += 1) {
+    const src = imgs[i].currentSrc || (typeof imgs[i].getAttribute === 'function' ? imgs[i].getAttribute('src') : '') || '';
+    imgSig += '|' + src.slice(0, 64) + ':' + src.length;
+  }
+  const canvases = document.querySelectorAll('canvas').length;
+  const bgNodes = document.querySelectorAll('[style*="background-image"]').length;
+  return {
+    url: location.href,
+    textLength: text.length,
+    snippet: text.slice(0, 300),
+    mediaSig: `${imgSig}#c${canvases}#b${bgNodes}`,
+  };
 }
 
 // oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
 // 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
-void [pibextUploadPage, pibextDropPage];
+void [pibextUploadPage, pibextDropPage, pibextDropObservePage];

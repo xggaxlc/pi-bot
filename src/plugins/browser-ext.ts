@@ -17,6 +17,7 @@ import {
   formatNavigateResult,
   formatSelectResult,
   formatSnapshot,
+  formatUploadResult,
   formatWaitResult,
   oneLine,
 } from './browser-ext-format.js';
@@ -292,6 +293,11 @@ export function createBrowserExtPlugin(
         const trigger = asString(res.result.trigger);
         const accept = asString(res.result.accept);
         const inputId = asString(res.result.inputId);
+        const uploadUid = asString(res.result.uploadUid);
+        const capturedInput = res.result.capturedInput === true && Boolean(uploadUid);
+        const fullMsg = capturedInput && !msg.includes(uploadUid)
+          ? `${msg}已捕获该文件控件，可直接对 uid=${uploadUid} 调用 browser_upload。`
+          : msg;
         const meta = [
           trigger ? `触发=${trigger}` : '',
           inputId ? `inputId=${oneLine(inputId, 80)}` : '',
@@ -301,12 +307,7 @@ export function createBrowserExtPlugin(
           .filter(Boolean)
           .join('，');
         return {
-          output: [
-            {
-              type: 'text' as const,
-              text: `未触发点击 ${targetLabel}：${msg}${meta ? `（${meta}）` : ''}`,
-            },
-          ],
+          output: [{ type: 'text' as const, text: `未触发点击 ${targetLabel}：${fullMsg}${meta ? `（${meta}）` : ''}` }],
           details: {
             ...(uid ? { uid } : { x: clickCoords!.x, y: clickCoords!.y }),
             clicked: false,
@@ -316,6 +317,7 @@ export function createBrowserExtPlugin(
             suggestedTool: 'browser_upload',
             ...(inputId ? { inputId } : {}),
             ...(accept ? { accept } : {}),
+            ...(capturedInput ? { uploadUid, capturedInput: true } : {}),
           },
         };
       }
@@ -472,7 +474,7 @@ export function createBrowserExtPlugin(
     deferred: true,
     description: renderPrompt('tools/browser_upload'),
     parameters: obj({
-      uid: str({ description: '快照返回的元素 uid（文件控件 input[type=file]（含被藏起来的），或拖放上传区容器）。' }),
+      uid: str({ description: '快照返回的元素 uid（文件控件 input[type=file]（含被藏起来的），或拖放上传区容器），或 browser_click 文件守卫捕获的控件 uid（如 fc1）。' }),
       filePath: str({ description: '要上传的平台侧文件路径，相对当前工作区或绝对路径，但必须在工作区内；上限 10MB。' }),
       tabId: tabIdParam,
       assetId: assetIdParam,
@@ -495,18 +497,7 @@ export function createBrowserExtPlugin(
         fileData: prepared.fileData,
       });
       if (!res.ok) return errorResult(res.message);
-      const files = Array.isArray(res.result.files) ? res.result.files.map(asRecord) : [];
-      const readback = files
-        .map((f) => `${oneLine(asString(f.name), 120) || '?'}（${String(f.size ?? '?')} 字节）`)
-        .join('、');
-      return {
-        output: [
-          {
-            type: 'text' as const,
-            text: `已把 ${prepared.fileData.filename}（${prepared.fileData.size} 字节）${asString(res.result.mode) === 'drop' ? `通过拖放投放给元素 ${args.uid}` : `塞进文件控件 ${args.uid}`}${readback ? `，页面回读：${readback}` : ''}。文件内容未回显。`,
-          },
-        ],
-      };
+      return formatUploadResult(args.uid, prepared.fileData, res.result);
     },
   });
 
