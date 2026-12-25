@@ -68,6 +68,7 @@
     "@earendil-works/pi-env": "1.10.0",
     "@earendil-works/pi-schema": "^1.10.0",
     "@hono/node-server": "^2.1.6",
+    "@larksuiteoapi/node-sdk": "1.78.0",
     "hono": "^4.13.16",
     "patch-package": "^8.0.1",
     "sharp": "^0.35.5",

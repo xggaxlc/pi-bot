@@ -87,7 +87,7 @@ const METADATA_OR_LOCAL_URL_RE =
 function extractCandidatePaths(args: unknown): string[] {
   if (!args || typeof args !== 'object') return [];
   const rec = args as Record<string, unknown>;
-  const keys = ['path', 'file_path', 'filePath', 'target', 'file', 'destination', 'src'];
+  const keys = ['path', 'file_path', 'filePath', 'target', 'file', 'destination', 'src', 'image'];
   const out: string[] = [];
   for (const k of keys) {
     const v = rec[k];
@@ -142,7 +142,8 @@ export function analyzeToolCallRisk(input: { tool: string; args: unknown; cwd?: 
     input.tool === 'glob' ||
     input.tool === 'write' ||
     input.tool === 'edit' ||
-    input.tool === 'send_file'
+    input.tool === 'send_file' ||
+    input.tool === 'feishu_send'
   ) {
     for (const candidate of extractCandidatePaths(input.args)) {
       const cleaned = candidate.replace(/^~(?=\/|$)/, '/HOME');

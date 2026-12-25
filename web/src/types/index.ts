@@ -239,6 +239,17 @@ export type {
  */
 export type { EditorOpenTarget } from '../../../src/contracts/editor.js';
 
+export type {
+  FeishuAccessMode,
+  FeishuAccessUpdate,
+  FeishuBindingStatus,
+  FeishuBindingView,
+  FeishuCandidate,
+  FeishuRegisterStart,
+  FeishuRegisterStatus,
+  FeishuState,
+} from '../../../src/contracts/feishu.js';
+
 export interface PluginSelection {
   scope: 'global' | 'selected' | 'off';
   bots?: string[];

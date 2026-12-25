@@ -9,3 +9,4 @@ export * from './api/system-desktop';
 export * from './api/security-secrets';
 export * from './api/extensions';
 export * from './api/swarms';
+export * from './api/feishu';

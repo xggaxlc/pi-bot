@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import type { McpServerHttp, McpServerStdio } from '@agentclientprotocol/sdk/unstable';
+import { FEISHU_SEND_TOOL, feishuSendVisible } from '../../domain/feishu-send.js';
 import { isBrowserEvalEnabled } from '../../domain/browser-capability.js';
 import { createLogger } from '../../log.js';
 import type { AcpTurnActivityControl } from '../acp-manager.js';
@@ -238,6 +239,9 @@ export class AcpPlatformBridge {
   private listToolsForContext(context: AcpBridgeSessionContext): McpToolDef[] {
     const allowed = allowedToolsForKind(context.sessionKind);
     const allowEval = isBrowserEvalEnabled();
+    // Without a database only this one tool is hidden; the list itself must not fail.
+    const db = this.getServices()?.db?.db;
+    const feishuSend = db !== undefined && feishuSendVisible(db, context.botId);
     const source =
       context.sessionKind === 'swarm'
         ? this.swarmMemberTools
@@ -245,7 +249,7 @@ export class AcpPlatformBridge {
           ? this.swarmCoordinatorTools
           : this.allTools;
     return source
-      .filter((tool) => allowed.has(tool.name) && (allowEval || tool.name !== 'browser_eval'))
+      .filter((tool) => allowed.has(tool.name) && (allowEval || tool.name !== 'browser_eval') && (feishuSend || tool.name !== FEISHU_SEND_TOOL))
       .map((tool) => ({
         ...tool,
         _meta: {

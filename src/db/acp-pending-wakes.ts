@@ -1,7 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../util/db.js';
+import { isFeishuSourceSubmitted, settleFeishuSource } from './feishu.js';
 
-export type AcpWakeSourceKind = 'webhook_batch' | 'followup' | 'secret_answer';
+export type AcpWakeSourceKind = 'webhook_batch' | 'followup' | 'secret_answer' | 'feishu';
 
 export interface AcpPendingWakeRecord {
   id: number;
@@ -34,7 +35,7 @@ export interface InsertAcpPendingWakeInput {
 }
 
 function toWakeSourceKind(raw: unknown): AcpWakeSourceKind {
-  if (raw === 'followup' || raw === 'secret_answer') return raw;
+  if (raw === 'followup' || raw === 'secret_answer' || raw === 'feishu') return raw;
   return 'webhook_batch';
 }
 
@@ -180,6 +181,7 @@ export function isAcpPendingWakeSourceActionable(
       ).get(sourceId) !== undefined
     );
   }
+  if (sourceKind === 'feishu') return isFeishuSourceSubmitted(db, sourceId);
   if (sourceKind === 'followup') {
     return (
       cachedPrepare(
@@ -267,6 +269,8 @@ export function settleCancelledOrFailedAcpPendingWake(
         "UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE batch_id = ? AND status = 'processing'",
       ).run(input.at, input.reason.slice(0, 1000), input.sourceId);
       changed = Number(res.changes ?? 0) > 0;
+    } else if (input.sourceKind === 'feishu') {
+      changed = settleFeishuSource(db, input.sourceId, input.disposition === 'cancel' ? 'cancelled' : 'error', input.at);
     } else if (input.sourceKind === 'followup') {
       if (input.disposition === 'cancel') {
         const res = cachedPrepare(

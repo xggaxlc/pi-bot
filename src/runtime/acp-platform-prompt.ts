@@ -32,6 +32,8 @@ export interface AcpPlatformPromptInput {
   threadTitle?: string;
   /** 当前 ACP 智能体探测到的可用模型列表（仅 `dm` 用于提示分身可选模型）。 */
   acpModels?: readonly AcpOptionChoiceView[];
+  /** 已接入飞书群时的群聊说明；空串或不传表示未接入。 */
+  feishuPrompt?: string;
 }
 
 export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): string {
@@ -47,6 +49,8 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
   if (soul) {
     sections.push(`<persona>\n${soul}\n</persona>`);
   }
+
+  if (input.feishuPrompt) sections.push(`<feishu-group>\n${input.feishuPrompt}\n</feishu-group>`);
 
   const memoryGuide = renderPrompt('memory/guide', {
     memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT },

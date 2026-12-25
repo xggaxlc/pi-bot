@@ -48,6 +48,8 @@ export const zhHansWorkspace = {
   'ws.approval.srcRoutine': "定时",
   'ws.approval.srcSwarm': "Swarm 成员",
   'ws.approval.requestExec': "申请执行",
+  'ws.approval.fromOwner': "由主人在飞书群的消息触发",
+  'ws.approval.fromMember': "由飞书成员 {name} 的消息触发",
   'ws.approval.pending': "待审批",
   'ws.approval.cmdLabel': "执行命令: ",
   'ws.approval.permLabel': "权限类别: ",
