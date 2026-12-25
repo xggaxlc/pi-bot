@@ -177,6 +177,7 @@ test('downloaded images go to the native model inline; one that is gone is only 
 
 test('the SDK adapter says plainly what is not implemented yet', async () => {
   const lark = createLarkPlatformWith({ credentials: () => undefined });
+  await assert.rejects(lark.downloadImage({ appId: 'a', messageId: 'm', fileKey: 'f', maxBytes: 1 }), /feishu credentials unavailable/);
   await assert.rejects(lark.uploadImage({ appId: 'a', data: Buffer.alloc(1) }), /not implemented yet/);
 });
 
