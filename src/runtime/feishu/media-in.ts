@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { botUploadsDir } from '../../config.js';
 import { setFeishuWarning, updateFeishuMessage, type FeishuMessageRecord, type FeishuSavedImage } from '../../db/feishu.js';
+import { moveUploadsToTrash, type UploadForTrash } from '../../domain/uploads-trash.js';
 import { createLogger } from '../../log.js';
 import { detectExtendedImageMimeType } from '../../media/image-process.js';
 import { MAX_ATTACHMENTS, MAX_IMAGE_INPUT_BYTES, storeAttachments } from '../../media/inbound-attachments.js';
@@ -66,6 +67,20 @@ export function sniffFeishuImage(data: Uint8Array): { mime: string; ext: string 
 const stemOf = (row: FeishuMessageRecord, key: string) =>
   `feishu-${createHash('sha256').update(`${row.botId}:${row.messageId}:${key}`).digest('hex').slice(0, 20)}`;
 
+/** Uploads of our own that nobody refers to go to the uploads trash, like every other automatic upload cleanup. */
+function trashUploads(botId: string, names: readonly string[]): void {
+  const dir = botUploadsDir(botId);
+  const batch: UploadForTrash[] = [];
+  for (const name of names) {
+    try {
+      batch.push({ botId, storedName: name, path: path.join(dir, name), bytes: fs.statSync(path.join(dir, name)).size });
+    } catch {
+      // already gone: nothing to move
+    }
+  }
+  if (batch.length > 0) moveUploadsToTrash(batch);
+}
+
 /** A file written right before a crash, whose row never learned of it. */
 function removeLeftovers(botId: string, stem: string): void {
   const dir = botUploadsDir(botId);
@@ -75,12 +90,13 @@ function removeLeftovers(botId: string, stem: string): void {
   } catch {
     return;
   }
-  for (const name of names) {
-    if (name.startsWith(stem) && /^(-\d+)?\.[a-z0-9]+$/.test(name.slice(stem.length))) fs.rmSync(path.join(dir, name), { force: true });
-  }
+  trashUploads(
+    botId,
+    names.filter((name) => name.startsWith(stem) && /^(-\d+)?\.[a-z0-9]+$/.test(name.slice(stem.length))),
+  );
 }
 
-const removeStored = (botId: string, storedName: string) => fs.rmSync(path.join(botUploadsDir(botId), path.basename(storedName)), { force: true });
+const removeStored = (botId: string, storedName: string) => trashUploads(botId, [path.basename(storedName)]);
 
 type Downloaded = { kind: 'data'; data: Buffer } | { kind: 'scope' } | { kind: 'failed' } | { kind: 'stopped' };
 
