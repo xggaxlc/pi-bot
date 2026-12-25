@@ -49,8 +49,9 @@ const log = createLogger('db');
  * - 20: add `swarms.coordinator_work_conversation_id` (coordinator independent work conversation) and its index.
  * - 21: add `acp_pending_wakes` table for durable ACP webhook, follow-up, and secret-answer wake recovery (#979).
  * - 22: add the `feishu_*` tables (`feishu-schema.ts`) and `approvals.requested_by`.
+ * - 23: add nullable `swarm_messages.verdict` and `swarm_messages.reviewed_json` columns plus partial review index.
  */
-export const BOT_DB_SCHEMA_VERSION = 22;
+export const BOT_DB_SCHEMA_VERSION = 23;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -161,6 +162,24 @@ function migrateSwarmCoordinatorConversation(db: DatabaseSync): void {
   }
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_swarms_work_conv ON swarms(coordinator_work_conversation_id)',
+  );
+}
+
+function migrateSwarmMessages(db: DatabaseSync): void {
+  const cols = new Set(
+    (db.prepare('PRAGMA table_info(swarm_messages)').all() as { name: string }[]).map((column) => column.name),
+  );
+  // v23: structured review verdicts on swarm_messages. Legacy rows stay NULL (neutral verdict).
+  if (!cols.has('verdict')) {
+    db.exec("ALTER TABLE swarm_messages ADD COLUMN verdict TEXT CHECK (verdict IS NULL OR verdict IN ('pass', 'fail'))");
+    log.info('added swarm_messages.verdict');
+  }
+  if (!cols.has('reviewed_json')) {
+    db.exec('ALTER TABLE swarm_messages ADD COLUMN reviewed_json TEXT');
+    log.info('added swarm_messages.reviewed_json');
+  }
+  db.exec(
+    "CREATE INDEX IF NOT EXISTS idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'brief')",
   );
 }
 
@@ -437,6 +456,7 @@ export function migrateBotDb(db: DatabaseSync): void {
   createSwarmsSchema(db);
   migrateSwarmMembers(db);
   migrateSwarmCoordinatorConversation(db);
+  migrateSwarmMessages(db);
   createAcpPendingWakesSchema(db);
   createFeishuSchema(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.

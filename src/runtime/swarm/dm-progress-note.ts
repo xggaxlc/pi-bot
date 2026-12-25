@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { sanitizeSwarmInlineText, type SwarmMemberView } from '../../contracts/swarm.js';
+import { sanitizeSwarmInlineText, type SwarmMemberActivity, type SwarmMemberView } from '../../contracts/swarm.js';
 import {
   type SwarmCoordinatorWakeSummary,
   type SwarmRow,
@@ -19,6 +19,7 @@ import {
   stripVerifiedAutoFallbackHeader,
 } from './mentions.js';
 import { loadLatestMemberDispatches, type MemberDispatchEntry } from './member-summary.js';
+import { attachMemberReviews } from './review-state.js';
 import { pauseReasonText } from './router-notices.js';
 
 export const MAX_DM_PROGRESS_NOTE_CHARS = 1200;
@@ -245,31 +246,81 @@ function buildSnapshotSignature(input: {
     killedCount,
     members: sortedMembers.map((m) => {
       const summary = summaryByMember.get(m.name);
-      return [m.name, m.state, m.error.trim(), summary?.seq ?? 0, summary?.dispatchSeq ?? 0, summary?.dispatchTitle ?? '', summary?.text ?? ''];
+      return [
+        m.name,
+        m.state,
+        m.error.trim(),
+        m.review?.state ?? '',
+        m.review?.rejectCount ?? 0,
+        summary?.seq ?? 0,
+        summary?.dispatchSeq ?? 0,
+        summary?.dispatchTitle ?? '',
+        summary?.text ?? '',
+      ];
     }),
   });
+}
+
+/** Safe Chinese summary of current member activity (never includes raw command text). */
+export function formatSafeActivityHint(activity: SwarmMemberActivity | undefined): string {
+  if (!activity) return '';
+  const file = activity.label ? sanitizeInline(activity.label, 32) : '';
+  switch (activity.kind) {
+    case 'thinking':
+      return '思考中';
+    case 'reading':
+      return file ? `正在读 ${file}` : '正在读取文件';
+    case 'editing':
+      return file ? `正在改 ${file}` : '正在修改文件';
+    case 'testing':
+      return '正在跑测试';
+    case 'command':
+      return '正在执行命令';
+    case 'messaging':
+      return '正在发消息';
+    default:
+      return '';
+  }
+}
+
+function formatReviewTag(member: SwarmMemberView): string {
+  const state = member.review?.state;
+  if (state === 'rejected') {
+    return member.review && member.review.rejectCount > 1 ? `·已退回${member.review.rejectCount}次` : '·已退回';
+  }
+  if (state === 'pending_review') return '·待复查';
+  return '';
 }
 
 function formatMemberLine(
   member: SwarmMemberView,
   summary: MemberSummaryEntry | undefined,
+  hasPosted: boolean,
+  activity: SwarmMemberActivity | undefined,
   startedAtMap: ReadonlyMap<string, number>,
   now: number,
 ): string {
-  const text = summary?.text || '（暂无发言）';
+  const activityHint = member.state === 'working' && !hasPosted ? formatSafeActivityHint(activity) : '';
+  const baseText = summary?.text || '（暂无发言）';
+  const text = activityHint
+    ? summary?.dispatchTitle
+      ? formatTitleWithPost(summary.dispatchTitle, activityHint, DM_PROGRESS_MEMBER_LINE_CHARS)
+      : activityHint
+    : baseText;
+  const reviewTag = formatReviewTag(member);
   if (member.state === 'working') {
     const startAt = (member.activeWakeId ? startedAtMap.get(member.activeWakeId) : undefined) ?? member.updatedAt;
     const elapsed = formatCompactDuration(Math.max(0, now - startAt));
-    return `- ${member.name} [工作中 ${elapsed}] ${text}`;
+    return `- ${member.name} [工作中 ${elapsed}${reviewTag}] ${text}`;
   }
   if (member.state === 'stopped' && member.error.trim()) {
     const safeErr = sanitizeInline(member.error, 60);
-    return `- ${member.name} [失败] ${text}（错误：${safeErr}）`;
+    return `- ${member.name} [失败${reviewTag}] ${text}（错误：${safeErr}）`;
   }
   if (member.state === 'stopped') {
-    return `- ${member.name} [停止] ${text}`;
+    return `- ${member.name} [停止${reviewTag}] ${text}`;
   }
-  return `- ${member.name} [待命] ${text}`;
+  return `- ${member.name} [待命${reviewTag}] ${text}`;
 }
 
 export function buildDmSwarmProgressNote(input: {
@@ -280,9 +331,11 @@ export function buildDmSwarmProgressNote(input: {
   openDecisionIds: readonly string[];
   runningWakeStartedAt: ReadonlyMap<string, number>;
   summaryByMember: ReadonlyMap<string, MemberSummaryEntry>;
+  postedMembers?: ReadonlySet<string>;
+  getMemberActivity?: (conversationId: string) => SwarmMemberActivity | undefined;
   now: number;
 }): { reminder: string; fullNote: string; signature: string } {
-  const { swarm, conversationId, members, coordSummary, openDecisionIds, runningWakeStartedAt, summaryByMember, now } = input;
+  const { swarm, conversationId, members, coordSummary, openDecisionIds, runningWakeStartedAt, summaryByMember, postedMembers, getMemberActivity, now } = input;
   const reminder = formatReminder(swarm, conversationId);
   const counts = memberCountsOf(members);
   const aliveMembers = members.filter((m) => m.state !== 'killed');
@@ -318,7 +371,15 @@ export function buildDmSwarmProgressNote(input: {
 
   const shownLines: string[] = [];
   for (let i = 0; i < orderedMembers.length; i += 1) {
-    const line = formatMemberLine(orderedMembers[i]!, summaryByMember.get(orderedMembers[i]!.name), runningWakeStartedAt, now);
+    const target = orderedMembers[i]!;
+    const line = formatMemberLine(
+      target,
+      summaryByMember.get(target.name),
+      postedMembers?.has(target.name) ?? false,
+      getMemberActivity?.(target.conversationId),
+      runningWakeStartedAt,
+      now,
+    );
     const nextFooter = formatOmittedFooter(orderedMembers.slice(i + 1));
     const candidate = [...headerParts, ...shownLines, line, ...(nextFooter ? [nextFooter] : [])].join('\n');
     if (charLen(candidate) <= MAX_DM_PROGRESS_NOTE_CHARS) {
@@ -354,7 +415,12 @@ export class DmProgressNoteTracker {
     this.lastSent.clear();
   }
 
-  build(db: DmProgressDbLike, conversationId: string, now: number): string {
+  build(
+    db: DmProgressDbLike,
+    conversationId: string,
+    now: number,
+    getMemberActivity?: (conversationId: string) => SwarmMemberActivity | undefined,
+  ): string {
     const swarm = getActiveSwarmByConversation(db.db, conversationId);
     if (
       !swarm ||
@@ -366,7 +432,8 @@ export class DmProgressNoteTracker {
       return '';
     }
 
-    const members = listSwarmMemberRows(db.db, swarm.id);
+    const rawMembers = listSwarmMemberRows(db.db, swarm.id);
+    const { members } = attachMemberReviews(db.db, swarm.id, rawMembers);
     const aliveMembers = members.filter((m) => m.state !== 'killed');
     const coordSummary = getSwarmCoordinatorWakeSummary(db.db, swarm.id);
     const openDecisionIds = db.listOpenWorkDecisions
@@ -389,6 +456,8 @@ export class DmProgressNoteTracker {
       openDecisionIds,
       runningWakeStartedAt,
       summaryByMember,
+      postedMembers: new Set(latestPosts.keys()),
+      getMemberActivity,
       now,
     });
 

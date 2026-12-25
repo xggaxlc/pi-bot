@@ -1,4 +1,4 @@
-import type { SwarmListResponse, SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
+import type { SwarmListResponse, SwarmMemberView, SwarmOverviewGroupStatus, SwarmView } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
   cancelQueuedSwarmWakesForMember,
@@ -13,12 +13,15 @@ import {
   resetSwarmAutoWakeCount,
   resetSwarmBotMessageCount,
   updateSwarmMemberStateRow,
+  updateSwarmOverviewRow,
   updateSwarmStatusRow,
   type SwarmListFilter,
 } from '../../db/swarms.js';
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { buildSwarmView } from './coordinator-model.js';
+import { loadTotalRejectCountsBySwarm } from './review-state.js';
+import { VERDICT_MEMBER_ONLY_ERROR } from './verdict.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
 import { collectDescendantNames } from './member-tree.js';
 import { extractAndValidateMentions, HAS_INLINE_MENTION_RE } from './mentions.js';
@@ -34,8 +37,47 @@ import { closeSwarmControl, stopSwarmsForBotControl } from './service-close.js';
 import {
   MAX_BOARD_BODY_CHARS,
   SWARM_MAX_DEADLINE_MIN,
+  type SwarmOverviewInput,
   type SwarmPostResult,
 } from './types.js';
+
+const OVERVIEW_GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progress', 'done', 'blocked']);
+
+export function updateOverviewControl(
+  ctx: SwarmControlContext,
+  input: SwarmOverviewInput,
+): { ok: boolean; message: string; swarm?: SwarmView } {
+  const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
+  if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
+  if (swarm.status === 'closing') return { ok: false, message: 'Swarm正在收口中，无法更新概览。' };
+  if (swarm.status === 'completed' || swarm.status === 'cancelled') return { ok: false, message: 'Swarm已结束，无法更新概览。' };
+  if (Array.isArray(input.groups)) {
+    for (const g of input.groups.slice(0, 12)) {
+      if (!OVERVIEW_GROUP_STATUSES.has(g.status)) {
+        return { ok: false, message: `无效的分组状态「${String(g.status)}」：可选 pending / in_progress / done / blocked。` };
+      }
+    }
+  }
+  const at = ctx.now();
+  const nextSummary = input.summary !== undefined ? Array.from(input.summary.trim()).slice(0, 1000).join('') : swarm.overview?.summary;
+  updateSwarmOverviewRow(ctx.deps.db.db, swarm.id, {
+    ...(nextSummary ? { summary: nextSummary } : {}),
+    groups: Array.isArray(input.groups)
+      ? input.groups.slice(0, 12).map((g) => ({
+          id: Array.from(String(g.id ?? '').trim() || 'group').slice(0, 64).join(''),
+          title: Array.from(String(g.title ?? '').trim() || '未命名分组').slice(0, 120).join(''),
+          status: g.status,
+          ...(Array.isArray(g.members)
+            ? { members: g.members.slice(0, 32).map((m) => Array.from(String(m).trim()).slice(0, 24).join('')).filter(Boolean) }
+            : {}),
+          ...(g.note?.trim() ? { note: Array.from(g.note.trim()).slice(0, 500).join('') } : {}),
+        }))
+      : (swarm.overview?.groups ?? []),
+    updatedAt: at,
+  }, at);
+  ctx.router.publishEvent(swarm.id, 'updated');
+  return { ok: true, message: '已更新Swarm概览。', swarm: ctx.router.viewOf(swarm.id) };
+}
 
 export {
   closeSwarmControl,
@@ -79,11 +121,16 @@ export async function postHumanSwarmMessage(
   input: {
     swarmId: string;
     body: string;
+    verdict?: unknown;
+    reviewed?: unknown;
     mentions?: string[];
     urgent?: boolean;
     autoResume?: boolean;
   },
 ): Promise<SwarmPostResult> {
+  if (input.verdict !== undefined || input.reviewed !== undefined) {
+    return { ok: false, message: VERDICT_MEMBER_ONLY_ERROR };
+  }
   const swarm = getSwarmRow(ctx.deps.db.db, input.swarmId);
   if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
   if (swarm.status === 'closing') {
@@ -491,15 +538,22 @@ export async function killMemberControl(
 }
 
 export function listSwarmsView(ctx: SwarmControlContext, filter: SwarmListFilter = {}): SwarmView[] {
-  return listSwarmRows(ctx.deps.db.db, filter).map((row) =>
-    buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
+  const rows = listSwarmRows(ctx.deps.db.db, filter);
+  const rejectCounts = loadTotalRejectCountsBySwarm(ctx.deps.db.db, rows.map((r) => r.id));
+  return rows.map((row) =>
+    buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id), {
+      totalRejectCount: rejectCounts.get(row.id) ?? 0,
+    }),
   );
 }
 
 export function listSwarmsPagedView(ctx: SwarmControlContext, filter: SwarmListFilter = {}): SwarmListResponse {
   const page = listSwarmRowsPaged(ctx.deps.db.db, filter);
+  const rejectCounts = loadTotalRejectCountsBySwarm(ctx.deps.db.db, page.rows.map((r) => r.id));
   const swarms = page.rows.map((row) =>
-    buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id)),
+    buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id), {
+      totalRejectCount: rejectCounts.get(row.id) ?? 0,
+    }),
   );
   return { swarms, nextCursor: page.nextCursor, counts: page.counts };
 }

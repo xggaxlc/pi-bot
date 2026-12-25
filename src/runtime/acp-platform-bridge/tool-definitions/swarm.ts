@@ -144,6 +144,19 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
             description: '要唤醒的成员名列表（下一步该谁做就 @谁；仅最终结果/卡住/改分工/拍板 @coordinator；禁止 @all）。',
           },
           kind: { type: 'string', description: '消息类型：brief / update / question / handoff / verdict。' },
+          verdict: {
+            type: 'string',
+            description: member
+              ? '检查结论：pass 或 fail；填写后 kind 自动归为 verdict。'
+              : '检查结论（仅成员可用）：pass 或 fail；填写后 kind 自动归为 verdict。',
+          },
+          reviewed: {
+            type: 'array',
+            items: { type: 'string' },
+            description: member
+              ? '被检查的 worker 成员名数组（须配合 verdict，不能含自己/verifier/coordinator）。'
+              : '被检查的 worker 成员名数组（仅成员可用，须配合 verdict）。',
+          },
           replyToSeq: { type: 'number', description: '回复的消息板序号。' },
           urgent: { type: 'boolean', description: 'true 时仅对正在工作的原生成员尝试 steer 插话（协调者与 ACP 成员只排队）。' },
         },
