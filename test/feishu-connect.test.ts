@@ -226,7 +226,7 @@ test('scan: an old session that succeeds late neither replaces the newer binding
   assert.equal(w.fake.open()[0]!.appId, app.appId);
 });
 
-test('steps: a failing write leaves no binding; a failing row keeps the credentials', async () => {
+test('steps: a failing write leaves no binding; an app another bot holds is refused before writing', async () => {
   const w = world();
   // The credentials cannot be written: nothing at all is left.
   const noFile = w.bot();
@@ -239,17 +239,37 @@ test('steps: a failing write leaves no binding; a failing row keeps the credenti
   assert.equal(w.fake.connections.length, 0);
   fs.rmSync(secretFile(noFile), { recursive: true });
 
-  // The row cannot be written (the app id is taken): the credentials stay for the retry, no connection.
-  const taken = w.bot();
-  const { app } = await connected(w, taken);
-  const noRow = w.bot();
+  // The app already belongs to another bot: refused in words that name it, before anything is written. That bot
+  // keeps its binding, credentials and connection, and nothing is kept here for the next attempt.
+  const owner = w.bot('Owner Bot');
+  const { app } = await connected(w, owner);
+  const ownerConnection = w.fake.open()[0]!;
+  const ownerBinding = getFeishuBinding(w.db, owner);
+  const ownerSecret = readFeishuSecret(owner);
+  const noRow = w.bot('Other Bot');
   const b = await w.registrations.start(noRow);
   w.fake.scans.at(-1)!.confirm({ ...app });
-  await until(() => w.registrations.status(noRow, b.sessionId)?.status === 'error', 'row failed');
+  await until(() => w.registrations.status(noRow, b.sessionId)?.status === 'error', 'app taken');
+  const takenMessage = w.registrations.status(noRow, b.sessionId)!.message!;
+  assert.match(takenMessage, /「Owner Bot」/);
+  assert.match(takenMessage, /解绑/);
+  plainChinese(takenMessage);
   assert.equal(getFeishuBinding(w.db, noRow), undefined);
-  assert.equal(readFeishuSecret(noRow)?.appId, app.appId);
+  assert.equal(fs.existsSync(secretFile(noRow)), false);
   assert.equal(w.fake.open().length, 1);
+  assert.equal(ownerConnection.closed, false);
+  assert.equal(w.fake.open()[0]!.appId, app.appId);
+  assert.deepEqual(getFeishuBinding(w.db, owner), ownerBinding);
+  assert.deepEqual(readFeishuSecret(owner), ownerSecret);
+  // The refused bot can scan again and pick another app.
+  const again = await w.registrations.start(noRow);
+  assert.match(again.url, /^https:/);
+  const otherApp = w.fake.scans.at(-1)!.confirm();
+  await until(() => w.registrations.status(noRow, again.sessionId)?.status === 'success', 'other app bound');
+  assert.equal(getFeishuBinding(w.db, noRow)?.appId, otherApp.appId);
+  assert.equal(w.fake.open().length, 2);
   plainChinese(FEISHU_REGISTER_TEXT.notSaved);
+  plainChinese(FEISHU_REGISTER_TEXT.unreachableAfterScan);
 
   // An app id the SDK would silently never connect is refused with a readable message.
   const bad = w.bot();
@@ -258,6 +278,130 @@ test('steps: a failing write leaves no binding; a failing row keeps the credenti
   await until(() => w.registrations.status(bad, c.sessionId)?.status === 'error', 'bad app');
   assert.equal(w.registrations.status(bad, c.sessionId)?.message, FEISHU_REGISTER_TEXT.badApp);
   assert.equal(fs.existsSync(secretFile(bad)), false);
+});
+
+test('scan: an app held by another bot is never kept when the scan was cancelled after confirming', async () => {
+  const w = world();
+  const owner = w.bot('Owner Bot');
+  const { app } = await connected(w, owner);
+  const other = w.bot('Other Bot');
+  w.fake.ignoreAbort = true;
+  const started = await w.registrations.start(other);
+  assert.equal(w.registrations.cancel(other, started.sessionId), true);
+  w.fake.scans.at(-1)!.confirm({ ...app });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.deepEqual(w.registrations.status(other, started.sessionId), { status: 'error', message: FEISHU_REGISTER_TEXT.cancelled });
+  assert.equal(getFeishuBinding(w.db, other), undefined);
+  assert.equal(fs.existsSync(secretFile(other)), false);
+  assert.equal(w.fake.open().length, 1);
+  assert.equal(w.fake.open()[0]!.appId, app.appId);
+  // The next attempt starts a real scan rather than picking it up, and can choose another app.
+  const scansBefore = w.fake.scans.length;
+  const again = await w.registrations.start(other);
+  assert.match(again.url, /^https:/);
+  assert.equal(w.fake.scans.length, scansBefore + 1);
+  const otherApp = w.fake.scans.at(-1)!.confirm();
+  await until(() => w.registrations.status(other, again.sessionId)?.status === 'success', 'other bound');
+  assert.equal(getFeishuBinding(w.db, other)?.appId, otherApp.appId);
+});
+
+test('scan: kept credentials for an app another bot holds are not reused for a later attempt', async () => {
+  const w = world();
+  const owner = w.bot('Owner Bot');
+  const { app } = await connected(w, owner);
+  const other = w.bot('Other Bot');
+  writeFeishuSecret(other, { appId: app.appId, appSecret: app.appSecret });
+  const botInfoCalls = w.fake.botInfoCalls.length;
+  const started = await w.registrations.start(other);
+  assert.match(started.url, /^https:/);
+  assert.equal(w.fake.scans.length, 2);
+  assert.equal(w.fake.botInfoCalls.length, botInfoCalls, 'must not identify or retry the taken app');
+  const otherApp = w.fake.scans.at(-1)!.confirm();
+  await until(() => w.registrations.status(other, started.sessionId)?.status === 'success', 'other bound');
+  assert.equal(getFeishuBinding(w.db, other)?.appId, otherApp.appId);
+  assert.equal(readFeishuSecret(other)?.appId, otherApp.appId);
+});
+
+test('scan: a concurrent claim is refused by the UNIQUE constraint with the same words and nothing kept', async () => {
+  const w = world();
+  const owner = w.bot('Owner Bot');
+  const { app } = await connected(w, owner);
+  const other = w.bot('Other Bot');
+  const realTakenBy = w.link.takenBy.bind(w.link);
+  let checks = 0;
+  // Let the early check and adopt's pre-check miss the binding, as if another bot wrote it between them.
+  w.link.takenBy = (appId: string, botId: string) => {
+    checks += 1;
+    return checks <= 2 ? undefined : realTakenBy(appId, botId);
+  };
+  try {
+    const started = await w.registrations.start(other);
+    w.fake.scans.at(-1)!.confirm({ ...app });
+    await until(() => w.registrations.status(other, started.sessionId)?.status === 'error', 'unique refused');
+    const message = w.registrations.status(other, started.sessionId)!.message!;
+    assert.match(message, /「Owner Bot」/);
+    plainChinese(message);
+    assert.equal(getFeishuBinding(w.db, other), undefined);
+    assert.equal(fs.existsSync(secretFile(other)), false);
+    assert.equal(getFeishuBinding(w.db, owner)?.appId, app.appId);
+    assert.equal(readFeishuSecret(owner)?.appId, app.appId);
+    assert.equal(w.fake.open().length, 1);
+    // A later scan picks another app and works.
+    const next = await w.registrations.start(other);
+    assert.match(next.url, /^https:/);
+    const otherApp = w.fake.scans.at(-1)!.confirm();
+    await until(() => w.registrations.status(other, next.sessionId)?.status === 'success', 'other bound');
+    assert.equal(getFeishuBinding(w.db, other)?.appId, otherApp.appId);
+  } finally {
+    w.link.takenBy = realTakenBy;
+  }
+});
+
+test('scan: an app held by a bot in the recycle bin says so (it still holds the binding)', async () => {
+  const w = world();
+  const trashed = w.bot('Trash Bot');
+  const { app } = await connected(w, trashed);
+  w.alive.delete(trashed);
+  const dir = path.join(data, 'trash', `${trashed}--2026-01-01T00-00-00-000Z`);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'bot.yaml'), 'name: 回收站里那个\n');
+  try {
+    const other = w.bot('Other Bot');
+    const started = await w.registrations.start(other);
+    w.fake.scans.at(-1)!.confirm({ ...app });
+    await until(() => w.registrations.status(other, started.sessionId)?.status === 'error', 'trashed taken');
+    const message = w.registrations.status(other, started.sessionId)!.message!;
+    assert.match(message, /回收站/);
+    assert.match(message, /回收站里那个/);
+    plainChinese(message);
+    assert.equal(getFeishuBinding(w.db, other), undefined);
+    assert.equal(fs.existsSync(secretFile(other)), false);
+    assert.equal(getFeishuBinding(w.db, trashed)?.appId, app.appId);
+    assert.equal(readFeishuSecret(trashed)?.appId, app.appId);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scan: after unbinding, the same app can be scanned onto another bot and back', async () => {
+  const w = world();
+  const a = w.bot('A');
+  const { app } = await connected(w, a);
+  await w.link.unbind(a);
+  nothingLeft(w, a);
+  const b = w.bot('B');
+  const onB = await w.registrations.start(b);
+  w.fake.scans.at(-1)!.confirm({ ...app });
+  await until(() => w.registrations.status(b, onB.sessionId)?.status === 'success', 'b bound');
+  assert.equal(getFeishuBinding(w.db, b)?.appId, app.appId);
+  assert.deepEqual(w.fake.open().map((c) => c.appId), [app.appId]);
+  await w.link.unbind(b);
+  nothingLeft(w, b);
+  const back = await w.registrations.start(a);
+  w.fake.scans.at(-1)!.confirm({ ...app });
+  await until(() => w.registrations.status(a, back.sessionId)?.status === 'success', 'a bound again');
+  assert.equal(getFeishuBinding(w.db, a)?.appId, app.appId);
+  assert.equal(readFeishuSecret(a)?.appId, app.appId);
 });
 
 test('sessions: bound to their bot, limited in number', async () => {

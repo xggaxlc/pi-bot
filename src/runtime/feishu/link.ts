@@ -15,7 +15,14 @@ import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { PATHS } from '../../config.js';
 import type { FeishuBindingView, FeishuState } from '../../contracts/feishu.js';
-import { getFeishuBinding, insertFeishuBinding, listFeishuBindings, resumeFeishuBinding, type FeishuBindingRecord } from '../../db/feishu.js';
+import {
+  getFeishuBinding,
+  getFeishuBindingByAppId,
+  insertFeishuBinding,
+  listFeishuBindings,
+  resumeFeishuBinding,
+  type FeishuBindingRecord,
+} from '../../db/feishu.js';
 import {
   deleteFeishuSecret,
   readFeishuSecret,
@@ -24,7 +31,9 @@ import {
   type FeishuSecret,
 } from '../../domain/feishu-secrets.js';
 import type { DomainStore } from '../../domain/store.js';
+import { listTrash, trashRoot } from '../../domain/trash.js';
 import { createLogger } from '../../log.js';
+import { readYaml } from '../../util/files.js';
 import { errorMessage } from '../errors.js';
 import { FEISHU_REFUSAL_TEXT, feishuChatRefusal } from './binding.js';
 import type {
@@ -40,6 +49,11 @@ import type { FeishuService } from './service.js';
 
 const log = createLogger('feishu-link');
 
+/** `feishu_bindings.app_id` is UNIQUE; this is that raw conflict. */
+function isFeishuAppIdTaken(error: unknown): boolean {
+  return /UNIQUE constraint failed: feishu_bindings\.app_id/.test(String((error as { message?: unknown } | null)?.message ?? ''));
+}
+
 /** A refusal the web shows as is: plain Chinese, no codes, no ids. */
 export class FeishuRequestError extends Error {
   constructor(
@@ -48,6 +62,32 @@ export class FeishuRequestError extends Error {
   ) {
     super(message);
     this.name = 'FeishuRequestError';
+  }
+}
+
+export interface FeishuAppTaken {
+  botId: string;
+  name?: string;
+  trashed: boolean;
+}
+
+/** Plain words for an app another bot of this platform already holds. */
+export function feishuAppTakenText(taken: FeishuAppTaken): string {
+  if (taken.trashed) {
+    return taken.name
+      ? `这个飞书应用还接在回收站里的「${taken.name}」上（它仍占着绑定），请先把它从回收站恢复并解绑，或换一个应用。`
+      : '这个飞书应用还接在回收站里的一个 Bot 上（它仍占着绑定），请先把它从回收站恢复并解绑，或换一个应用。';
+  }
+  return taken.name
+    ? `这个飞书应用已接在「${taken.name}」上，请先在那边解绑，或换一个应用。`
+    : '这个飞书应用已接在另一个 Bot 上，请先在那边解绑，或换一个应用。';
+}
+
+/** `FeishuLink.adopt` refused because another bot of this platform already holds the app. */
+export class FeishuAppTakenError extends Error {
+  constructor(readonly taken: FeishuAppTaken) {
+    super(feishuAppTakenText(taken));
+    this.name = 'FeishuAppTakenError';
   }
 }
 
@@ -64,7 +104,7 @@ export const FEISHU_LINK_TEXT = {
   unbinding: '正在解绑这个 Bot 的飞书应用，请稍后再试。',
   groupTimeout: '暂时读不到群，请稍后再试。',
   changed: '启用期间这个 Bot 的飞书绑定有了变化，这次启用没有生效。请刷新页面，按最新状态再操作。',
-  spareApp: '之前有一次扫码也建好了一个飞书应用，但这里没有用上。多出来的那个应用可以在飞书开发者后台删掉。',
+  spareApp: '之前有一次扫码选过的飞书应用没有在这里用上，不影响现在的接入。',
 };
 
 /** The SDK silently never connects an app id of any other shape. */
@@ -398,7 +438,7 @@ export class FeishuLink {
     void this.sync(botId);
   }
 
-  // ---------------------------------------------------------------- apps created by a scan
+  // ---------------------------------------------------------------- apps from a scan
 
   /**
    * What a scan needs to write for this bot: the value it took when it started. Unbinding or forgetting the bot
@@ -429,14 +469,54 @@ export class FeishuLink {
   }
 
   /**
+   * Another bot of this platform that already holds `appId`; `undefined` when the app is free or this bot's own.
+   * A bot in the trash still holds its binding row, so it is reported as such.
+   */
+  takenBy(appId: string, botId: string): FeishuAppTaken | undefined {
+    const binding = getFeishuBindingByAppId(this.deps.db, appId);
+    if (!binding || binding.botId === botId) return undefined;
+    const live = this.deps.store.getBot(binding.botId);
+    if (live) return { botId: binding.botId, trashed: false, ...(live.name ? { name: live.name } : {}) };
+    const trashed = this.trashedBot(binding.botId);
+    if (trashed) return { botId: binding.botId, trashed: true, ...(trashed.name ? { name: trashed.name } : {}) };
+    return { botId: binding.botId, trashed: false };
+  }
+
+  /** A bot in the recycle bin keeps its binding; its name is in the bot file that moved there with it. */
+  private trashedBot(botId: string): { name?: string } | undefined {
+    const entry = listTrash().find((e) => e.botId === botId);
+    if (!entry) return undefined;
+    const yaml = readYaml<{ name?: unknown }>(path.join(trashRoot(), entry.dirname, 'bot.yaml'), {});
+    const name = typeof yaml.name === 'string' ? yaml.name.trim() : '';
+    return name ? { name } : {};
+  }
+
+  /**
    * The scan finished and the bot was identified: credentials first, then the row. When the row cannot be written
-   * the file stays as credentials without a binding, which the next attempt picks up.
+   * the file stays as credentials without a binding, which the next attempt picks up. An app another bot already
+   * holds is refused before anything is written.
    */
   adopt(botId: string, app: FeishuRegistration, botOpenId: string, grant: number): void {
     if (!this.mayWrite(botId, grant)) throw new Error('feishu setup was overtaken by an unbind');
-    this.noteIfReplacing(botId, app.appId);
+    const taken = this.takenBy(app.appId, botId);
+    if (taken) throw new FeishuAppTakenError(taken);
+    const before = readFeishuSecret(botId);
     writeFeishuSecret(botId, { appId: app.appId, appSecret: app.appSecret, enabledOn: this.here }, this.now());
-    insertFeishuBinding(this.deps.db, { botId, appId: app.appId, botOpenId, expectedOwnerOpenId: app.ownerOpenId ?? '', now: this.now() });
+    try {
+      insertFeishuBinding(this.deps.db, { botId, appId: app.appId, botOpenId, expectedOwnerOpenId: app.ownerOpenId ?? '', now: this.now() });
+    } catch (error) {
+      // Another bot bound the app between the check above and the insert: UNIQUE settles it. The file must not
+      // keep the taken app for the next attempt; put back what was there before, if anything.
+      if (!isFeishuAppIdTaken(error)) throw error;
+      try {
+        if (before) writeFeishuSecret(botId, before, this.now());
+        else deleteFeishuSecret(botId);
+      } catch (restoreError) {
+        log.warn('feishu credentials of a taken app could not be put back', (restoreError as NodeJS.ErrnoException)?.code ?? 'failed');
+      }
+      throw new FeishuAppTakenError(this.takenBy(app.appId, botId) ?? { botId: '', trashed: false });
+    }
+    if (before && before.appId !== app.appId) this.notes.set(botId, this.now());
     this.deps.service.noteBindingAdded(botId);
   }
 
@@ -451,9 +531,12 @@ export class FeishuLink {
       this.notes.set(botId, this.now());
       return;
     }
-    this.noteIfReplacing(botId, app.appId);
+    // Never keep an app another bot already holds: the next attempt would pick it up again and be refused again.
+    if (this.takenBy(app.appId, botId)) return;
+    const before = readFeishuSecret(botId);
     try {
       writeFeishuSecret(botId, { appId: app.appId, appSecret: app.appSecret, ...(app.ownerOpenId ? { ownerOpenId: app.ownerOpenId } : {}) }, this.now());
+      if (before && before.appId !== app.appId) this.notes.set(botId, this.now());
     } catch (error) {
       log.warn('feishu credentials of an unfinished setup could not be kept', (error as NodeJS.ErrnoException)?.code ?? 'failed');
       this.notes.set(botId, this.now());
@@ -464,15 +547,11 @@ export class FeishuLink {
   kept(botId: string): FeishuRegistration | undefined {
     if (getFeishuBinding(this.deps.db, botId)) return undefined;
     const secret = readFeishuSecret(botId);
-    return secret && { appId: secret.appId, appSecret: secret.appSecret, ...(secret.ownerOpenId ? { ownerOpenId: secret.ownerOpenId } : {}) };
+    if (!secret || this.takenBy(secret.appId, botId)) return undefined;
+    return { appId: secret.appId, appSecret: secret.appSecret, ...(secret.ownerOpenId ? { ownerOpenId: secret.ownerOpenId } : {}) };
   }
 
-  private noteIfReplacing(botId: string, appId: string): void {
-    const old = readFeishuSecret(botId);
-    if (old && old.appId !== appId) this.notes.set(botId, this.now());
-  }
-
-  /** Plain words about an app that was created but is not used here; shown for a while, then dropped. */
+  /** Plain words about an app from an earlier scan that is not used here; shown for a while, then dropped. */
   noteOf(botId: string): string | undefined {
     const at = this.notes.get(botId);
     if (at === undefined) return undefined;

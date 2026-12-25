@@ -85,6 +85,12 @@ export function getFeishuBinding(db: DatabaseSync, botId: string): FeishuBinding
   return row ? toBinding(row) : undefined;
 }
 
+/** The bot that holds `appId` (`feishu_bindings.app_id` is UNIQUE), if any. */
+export function getFeishuBindingByAppId(db: DatabaseSync, appId: string): FeishuBindingRecord | undefined {
+  const row = cachedPrepare(db, 'SELECT * FROM feishu_bindings WHERE app_id = ?').get(appId);
+  return row ? toBinding(row) : undefined;
+}
+
 export function listFeishuBindings(db: DatabaseSync): FeishuBindingRecord[] {
   return cachedPrepare(db, 'SELECT * FROM feishu_bindings ORDER BY bot_id').all().map(toBinding);
 }

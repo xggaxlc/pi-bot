@@ -334,6 +334,8 @@ test('registering flow: safe https link without aria-live countdown, denied hide
       await controller.startRegister();
       const regHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-a', controller }));
       assert.ok(regHtml.includes('href="https://open.feishu.cn/register/1"'));
+      assert.ok(regHtml.includes('也可以选择已有的应用'), 'scan page says existing apps can be picked');
+      assert.ok(regHtml.includes('正在别处使用的应用不要选'));
       assert.ok(regHtml.includes('referrerPolicy="no-referrer"') || regHtml.includes('referrerpolicy="no-referrer"'));
       assert.ok(regHtml.includes('剩余有效时间 01:00'));
       assert.equal(/aria-live="[^"]*"[^>]*>剩余有效时间/.test(regHtml), false, 'countdown must not have aria-live');
@@ -387,6 +389,17 @@ test('registering flow: safe https link without aria-live countdown, denied hide
       assert.equal(controller.getSnapshot().phase, 'register_failed');
       assert.equal(controller.getSnapshot().registerOutcome, 'error');
       assert.equal(sched.pendingCount(), 0);
+
+      // 5. A server "error" with plain words (app already bound to another bot) shows them.
+      const takenMessage = '这个飞书应用已接在「Owner Bot」上，请先在那边解绑，或换一个应用。';
+      statusQueue = [jsonRes({ status: 'error', message: takenMessage })];
+      await controller.startRegister();
+      await sched.advanceBy(2000);
+      assert.equal(controller.getSnapshot().phase, 'register_failed');
+      assert.equal(controller.getSnapshot().registerMessage, takenMessage);
+      const takenHtml = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-a', controller }));
+      assert.ok(takenHtml.includes('Owner Bot'), 'conflict words are shown on the failed scan page');
+      assert.ok(takenHtml.includes('重新扫码'));
 
       controller.dispose();
     },
@@ -800,6 +813,8 @@ test('waiting_group candidates: neutral copy, ignore button, refusal disables bu
       await sched.flushMicrotasks();
       const htmlUnknown = await renderUi(h(FeishuTab, { active: true, modalOpen: true, botId: 'bot-a', controller: ssrCtrl }));
       assert.ok(htmlUnknown.includes('请主人在群里 @ 机器人一次，然后在下面确认。'));
+      assert.ok(htmlUnknown.includes('已开通机器人能力'));
+      assert.ok(htmlUnknown.includes('订阅方式是“长连接”'));
       assert.equal(htmlUnknown.includes('新主人'), false, 'must not say 新主人 when ownerKnown=false');
       assert.ok(htmlUnknown.includes('设为主人'));
       assert.ok(htmlUnknown.includes('忽略'));

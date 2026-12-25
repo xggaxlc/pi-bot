@@ -274,6 +274,7 @@ export class FeishuController {
       binding: null,
       registerSession: session,
       registerOutcome: null,
+      registerMessage: '',
       remainingMs: remaining,
       ...CLEAR_POLL,
     });
@@ -333,6 +334,7 @@ export class FeishuController {
     sessionId: string,
     outcome: FeishuRegisterOutcome,
     allowSameSession = false,
+    message = '',
   ): Promise<void> {
     if (!this.isCurrentBot(botId, botEpoch)) {
       return;
@@ -372,6 +374,7 @@ export class FeishuController {
         binding: null,
         ...CLEAR_REGISTER,
         registerOutcome: outcome,
+        registerMessage: outcome === 'error' ? message : '',
         ...CLEAR_POLL,
       });
     } catch (err) {
@@ -471,7 +474,14 @@ export class FeishuController {
           this.patch({ ...CLEAR_REGISTER, ...CLEAR_POLL });
           await this.loadState();
         } else if (res.status === 'expired' || res.status === 'error') {
-          await this.reconcileRegisterFailure(botId, botEpoch, registerSession.sessionId, res.status);
+          await this.reconcileRegisterFailure(
+            botId,
+            botEpoch,
+            registerSession.sessionId,
+            res.status,
+            false,
+            res.message ?? '',
+          );
         } else {
           this.stopPolling();
           this.clearRegisterDeadlines();

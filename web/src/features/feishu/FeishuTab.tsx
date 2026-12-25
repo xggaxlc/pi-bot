@@ -331,6 +331,9 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
                   {t('feishu.register.desc')}
                 </p>
+                <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                  {t('feishu.register.pickHint')}
+                </p>
               </div>
 
               <div className="flex flex-col items-center gap-3 py-1">
@@ -399,7 +402,7 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                 ? t('feishu.register.failed.expired')
                 : snapshot.registerOutcome === 'denied'
                   ? t('feishu.register.failed.denied')
-                  : t('feishu.register.failed.error')}
+                  : snapshot.registerMessage || t('feishu.register.failed.error')}
             </h3>
           </div>
           <div className="flex justify-end">
@@ -474,6 +477,9 @@ export const FeishuTab: React.FC<FeishuTabProps> = ({
                   </p>
                   <p className="text-[10.5px] text-[var(--text-muted)]">
                     {t('feishu.waiting.pollingHint')}
+                  </p>
+                  <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                    {t('feishu.waiting.receiveHint')}
                   </p>
                 </div>
                 <ConnectionBadge connection={binding.connection} />

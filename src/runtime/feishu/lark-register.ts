@@ -1,4 +1,4 @@
-/** Creating an app by QR code, and reading who the new bot is. */
+/** Creating or picking an app by QR code, and reading who the bot is. */
 import type * as LarkSdk from '@larksuiteoapi/node-sdk';
 import type { LarkCore } from './lark-core.js';
 import { isRecord, mapRegisterError, withDefaultTimeout } from './lark-errors.js';
@@ -82,8 +82,8 @@ export function createLarkRegister(core: LarkCore): Pick<FeishuPlatform, 'regist
           if (done || regOptions.signal.aborted || innerAc.signal.aborted) {
             throw new FeishuRegisterError(regOptions.signal.aborted ? 'aborted' : 'failed');
           }
+          // No `createOnly`: the SDK page lets the user create a new app or pick an existing one.
           const res = await sdk.registerApp({
-            createOnly: true,
             addons: {
               preset: false,
               scopes: { tenant: [...REGISTER_TENANT_SCOPES] },
