@@ -38,6 +38,45 @@ export function neutralizeBoardBody(text: string, neutralizeIdentity: (s: string
 /** 平台为主对话经 swarm_post @coordinator 转达生成的标记（成员与 swc: 正文不可冒充）。 */
 export const DM_RELAY_MARKER = '[主对话转达]';
 const DM_RELAY_MARKER_RE = /\[(?=\s*主对话转达[\s：:\]])/g;
+/** 平台为成员零发帖自动代发生成的标记（成员主动发帖与代发正文均不可冒充）。 */
+export const AUTO_FALLBACK_MARKER = '[自动代发]';
+const AUTO_FALLBACK_MARKER_RE = /\[(?=\s*自动代发[\s：:\]])/g;
+const STRICT_AUTO_FALLBACK_HEADER_RE =
+  /^@([a-z0-9][a-z0-9_-]{0,23}) \[自动代发\] 分身 ([a-z0-9][a-z0-9_-]{0,23}) 本轮结束未主动发帖，以下是最终回复摘要：(?:\r?\n\r?\n|\s*$)/i;
+const LEADING_MENTION_PREFIX_RE = /^(?:@[a-z0-9][a-z0-9_-]{0,23}(?:[\s,，、:：]+|$))+/i;
+
+/** 中和正文中的伪造 `[自动代发]` 标记，防止成员冒充平台自动代发头。 */
+export function neutralizeAutoFallbackMarker(text: string): string {
+  return text.replace(AUTO_FALLBACK_MARKER_RE, '［');
+}
+
+/**
+ * 仅在消息严格匹配 `autoPostFallbackReply` 模板且元数据一致
+ * （`kind === "update"`、`分身 <name>` 等于 `author`、`mentions` 含 `@recipient`）时剥离外层代发前缀（仅剥一次）。
+ */
+export function stripVerifiedAutoFallbackHeader(msg: {
+  author: string;
+  kind: string;
+  mentions: readonly string[];
+  body: string;
+}): { isAutoFallback: boolean; body: string } {
+  if (msg.kind !== 'update') return { isAutoFallback: false, body: msg.body };
+  const match = STRICT_AUTO_FALLBACK_HEADER_RE.exec(msg.body);
+  if (!match) return { isAutoFallback: false, body: msg.body };
+  const recipient = match[1]!.toLowerCase();
+  const claimedMember = match[2]!.toLowerCase();
+  const author = msg.author.trim().toLowerCase();
+  const normalizedMentions = msg.mentions.map((m) => m.trim().toLowerCase());
+  if (!author || claimedMember !== author || !normalizedMentions.includes(recipient)) {
+    return { isAutoFallback: false, body: msg.body };
+  }
+  return { isAutoFallback: true, body: msg.body.slice(match[0].length) };
+}
+
+/** 去掉单行开头的 `@成员名` 前缀（含连续多个 `@a @b` 与常见分隔符）。 */
+export function stripLeadingMentions(line: string): string {
+  return line.replace(LEADING_MENTION_PREFIX_RE, '').trim();
+}
 
 /** 仅主对话经 swarm_post @coordinator 转达的消息会保留 author=coordinator 且 mentions 含 coordinator。 */
 export function isDmRelayMessage(msg: { author: string; kind: string; mentions: readonly string[] }): boolean {

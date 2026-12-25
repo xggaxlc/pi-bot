@@ -23,6 +23,13 @@ import {
   type KernelPluginBackupItem,
 } from '../../../lib/api';
 import { useI18n } from '../../../lib/i18n';
+import {
+  applySavedSection,
+  isConfigDraftDirty,
+  isScopeDraftDirty,
+  mergeDraftSection,
+  type DraftSection,
+} from './kernelPluginDrafts';
 import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
 import type {
   BotConfig,
@@ -62,8 +69,28 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [servicesOpen, setServicesOpen] = useState(false);
-  const [scopeDrafts, setScopeDrafts] = useState<Record<string, ExtensionScope>>({});
-  const [configDrafts, setConfigDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [scopeState, setScopeState] = useState<DraftSection<ExtensionScope>>({ drafts: {}, bases: {} });
+  const [configState, setConfigState] = useState<DraftSection<Record<string, unknown>>>({ drafts: {}, bases: {} });
+  const scopeDrafts = scopeState.drafts;
+  const configDrafts = configState.drafts;
+  const setScopeDrafts = useCallback(
+    (action: React.SetStateAction<Record<string, ExtensionScope>>) => {
+      setScopeState((prev) => ({
+        ...prev,
+        drafts: typeof action === 'function' ? action(prev.drafts) : action,
+      }));
+    },
+    [],
+  );
+  const setConfigDrafts = useCallback(
+    (action: React.SetStateAction<Record<string, Record<string, unknown>>>) => {
+      setConfigState((prev) => ({
+        ...prev,
+        drafts: typeof action === 'function' ? action(prev.drafts) : action,
+      }));
+    },
+    [],
+  );
   const [backupsById, setBackupsById] = useState<Record<string, KernelPluginBackupItem[]>>({});
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null);
 
@@ -72,29 +99,39 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       setPlugins(nextPlugins);
       setServices(nextServices);
       if (nextSafe !== undefined) setSafeMode(nextSafe);
-      setScopeDrafts((prev) => {
-        const next = { ...prev };
-        for (const p of nextPlugins) {
-          if (p.id in next) next[p.id] = p.scope;
-        }
-        return next;
-      });
-      setConfigDrafts((prev) => {
-        const next = { ...prev };
-        for (const p of nextPlugins) {
-          if (p.id in next) next[p.id] = { ...p.config };
-        }
-        return next;
-      });
+      setScopeState((prev) =>
+        mergeDraftSection(prev, nextPlugins, (p) => p.scope, (v) => ({ ...v }), isScopeDraftDirty),
+      );
+      setConfigState((prev) =>
+        mergeDraftSection(prev, nextPlugins, (p) => p.config, (v) => ({ ...v }), isConfigDraftDirty),
+      );
     },
     [],
   );
 
-  const syncDraftForPlugin = useCallback((plugin: KernelPluginView | undefined) => {
-    if (!plugin) return;
-    setScopeDrafts((s) => ({ ...s, [plugin.id]: plugin.scope }));
-    setConfigDrafts((c) => ({ ...c, [plugin.id]: { ...plugin.config } }));
-  }, []);
+  const applySavedPatch = useCallback(
+    (
+      id: string,
+      patch: { scope?: ExtensionScope; config?: Record<string, unknown> },
+      submittedDrafts: { scope?: ExtensionScope; config?: Record<string, unknown> },
+      plugin: KernelPluginView | undefined,
+    ) => {
+      if (!plugin) return;
+      if (patch.scope && submittedDrafts.scope) {
+        const confirmed = plugin.scope;
+        setScopeState((prev) =>
+          applySavedSection(prev, id, submittedDrafts.scope!, confirmed, (v) => ({ ...v })),
+        );
+      }
+      if (patch.config && submittedDrafts.config) {
+        const confirmed = plugin.config;
+        setConfigState((prev) =>
+          applySavedSection(prev, id, submittedDrafts.config!, confirmed, (v) => ({ ...v })),
+        );
+      }
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     setError(null);
@@ -150,7 +187,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         } else {
           await load();
         }
-        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
         void kernelClientPluginLoader.sync();
         setNotice(t('kplug.reloadedOne', { id }));
       } catch (err) {
@@ -159,7 +195,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, services, syncDraftForPlugin, t],
+    [applySnapshot, load, services, t],
   );
 
   const handleUpdate = useCallback(
@@ -174,7 +210,14 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         } else {
           await load();
         }
-        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
+        if (patch.scope || patch.config) {
+          applySavedPatch(
+            id,
+            patch,
+            { scope: scopeDrafts[id], config: configDrafts[id] },
+            res.plugins?.find((p) => p.id === id) ?? res.plugin,
+          );
+        }
         void kernelClientPluginLoader.sync();
         if (patch.scope || patch.config) {
           setNotice(t('kplug.stateSaved', { id }));
@@ -185,7 +228,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, services, syncDraftForPlugin, t],
+    [applySavedPatch, applySnapshot, configDrafts, load, scopeDrafts, services, t],
   );
 
   const handleRollback = useCallback(
@@ -203,7 +246,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         } else {
           await load();
         }
-        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
         void kernelClientPluginLoader.sync();
         void loadBackups(id);
         setNotice(t('kplug.rolledBack', { id, stamp: res.restoredFrom ?? stamp ?? '' }));
@@ -213,7 +255,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, loadBackups, services, syncDraftForPlugin, t],
+    [applySnapshot, load, loadBackups, services, t],
   );
 
   const handleInstallDeps = useCallback(
@@ -226,7 +268,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         if (!res.ok) throw new Error(res.error ?? t('kplug.depsInstallFail'));
         if (res.plugins) applySnapshot(res.plugins, res.services ?? services);
         else await load();
-        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
         void kernelClientPluginLoader.sync();
         setNotice(t('kplug.depsInstalled', { id }));
       } catch (err) {
@@ -235,7 +276,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, services, syncDraftForPlugin, t],
+    [applySnapshot, load, services, t],
   );
 
   const handleUninstall = useCallback(
@@ -258,15 +299,19 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           delete next[id];
           return next;
         });
-        setScopeDrafts((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
+        setScopeState((prev) => {
+          const drafts = { ...prev.drafts };
+          const bases = { ...prev.bases };
+          delete drafts[id];
+          delete bases[id];
+          return { drafts, bases };
         });
-        setConfigDrafts((prev) => {
-          const next = { ...prev };
-          delete next[id];
-          return next;
+        setConfigState((prev) => {
+          const drafts = { ...prev.drafts };
+          const bases = { ...prev.bases };
+          delete drafts[id];
+          delete bases[id];
+          return { drafts, bases };
         });
         setBackupsById((prev) => {
           const next = { ...prev };
@@ -289,8 +334,22 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     const nextOpen = !expandedIds[plugin.id];
     setExpandedIds((prev) => ({ ...prev, [plugin.id]: nextOpen }));
     if (nextOpen) {
-      setScopeDrafts((s) => ({ ...s, [plugin.id]: plugin.scope }));
-      setConfigDrafts((c) => ({ ...c, [plugin.id]: { ...plugin.config } }));
+      setScopeState((prev) =>
+        isScopeDraftDirty(prev.drafts, prev.bases, plugin.id)
+          ? prev
+          : {
+              drafts: { ...prev.drafts, [plugin.id]: plugin.scope },
+              bases: { ...prev.bases, [plugin.id]: plugin.scope },
+            },
+      );
+      setConfigState((prev) =>
+        isConfigDraftDirty(prev.drafts, prev.bases, plugin.id)
+          ? prev
+          : {
+              drafts: { ...prev.drafts, [plugin.id]: { ...plugin.config } },
+              bases: { ...prev.bases, [plugin.id]: { ...plugin.config } },
+            },
+      );
       if (!plugin.builtin) {
         void loadBackups(plugin.id);
       }

@@ -159,6 +159,8 @@ export interface AddSwarmMembersInput {
   swarmId: string;
   name: string;
   brief: string;
+  /** 成员负责内容的一句短说明（约 40 字内），写入初始 brief 首行供进展快照与成员卡片展示。 */
+  title?: string;
   role?: SwarmMemberRole;
   model?: string;
   thinkingLevel?: string;

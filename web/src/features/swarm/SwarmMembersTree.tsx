@@ -95,7 +95,7 @@ function nodeStatusVisual(
 export const SwarmMembersTree: React.FC<{
   swarmStatus: SwarmStatus;
   roots: MemberTreeNode[];
-  acpAgents: readonly Pick<AcpAgentStatus, 'id' | 'name'>[];
+  acpAgents: readonly (Pick<AcpAgentStatus, 'id' | 'name'> & { models?: AcpAgentStatus['models'] })[];
   availableModels: readonly ModelInfo[];
   expandedNodes: Record<string, boolean>;
   onToggleNode: (memberName: string) => void;
@@ -254,6 +254,16 @@ export const SwarmMembersTree: React.FC<{
             </div>
           </div>
 
+          {member.summary?.trim() && (
+            <p
+              data-testid="swarm-member-summary"
+              title={member.summary}
+              className="text-[11px] leading-snug text-[var(--text-secondary)] truncate min-w-0"
+            >
+              {member.summary}
+            </p>
+          )}
+
           <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--text-muted)] min-w-0">
             {acpId ? (
               <span
@@ -317,6 +327,8 @@ export const SwarmMembersTree: React.FC<{
         <SwarmCoordinatorStrip
           coordinator={coordinator.status ? coordinator : { ...coordinator, status: swarmStatus }}
           variant="tree-root"
+          availableModels={availableModels}
+          acpAgents={acpAgents}
           onOpenTranscript={onOpenCoordinatorTranscript}
           onRetry={onRetryCoordinator}
           retrying={retryingCoordinator}

@@ -216,9 +216,13 @@ test('1. buildToolDefinitions 在 Swarm 工具（固定顺序）之后追加浏�
   assert.match(memberSchema.properties.action.description, /status \/ models \/ add/);
   assert.match(memberSchema.properties.action.description, /kill/);
   assert.equal(memberSchema.properties.action.description.includes('create'), false);
-  for (const removed of ['goal', 'title', 'wake', 'outcome', 'summary', 'resetBudget', 'groups']) {
+  for (const removed of ['goal', 'wake', 'outcome', 'summary', 'resetBudget', 'groups']) {
     assert.equal(Object.hasOwn(memberSchema.properties, removed), false, `ACP 成员 swarm 定义不应暴露 ${removed}`);
   }
+  assert.equal(memberSchema.properties.title.type, 'string');
+  assert.match(memberSchema.properties.title.description, /40 字内/);
+  assert.equal(schema.properties.title.type, 'string');
+  assert.match(schema.properties.title.description, /add 建议填写/);
   assert.match(memberSchema.properties.fork.description, /仅可 fork 自己或自己子树内的存活成员/);
   assert.equal(buildSwarmToolDefinitions('swarm').length, 4);
 
@@ -895,10 +899,11 @@ test('9. HTTP bridge：各会话种类看到/能调用的 Swarm 工具', async (
       buildSwarmToolDefinitions('swarm').find((t) => t.name === 'swarm')!.description,
     );
     const memberSwarmProps = memberSwarmDef!.inputSchema?.properties ?? {};
-    for (const hidden of ['goal', 'title', 'wake', 'outcome', 'summary', 'resetBudget', 'groups']) {
+    for (const hidden of ['goal', 'wake', 'outcome', 'summary', 'resetBudget', 'groups']) {
       assert.equal(Object.hasOwn(memberSwarmProps, hidden), false, `swarm 成员会话不应暴露 ${hidden}`);
     }
     assert.ok(Object.keys(memberSwarmProps).includes('fork'));
+    assert.ok(Object.keys(memberSwarmProps).includes('title'));
     const swarmPost = await swarm.call('swarm_post', { body: 'hi' });
     assert.equal(Boolean(swarmPost.isError), false);
     assert.equal(swarmPost.text, 'posted#dev');

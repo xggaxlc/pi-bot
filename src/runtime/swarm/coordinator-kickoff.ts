@@ -2,11 +2,18 @@ import { sanitizeSwarmInlineText, type SwarmMemberView } from '../../contracts/s
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import type { SwarmRow } from '../../db/swarms.js';
 
-/** 为成员初始 brief 附带 Swarm 的 workDir 锚点（仅当 workDir 非空且 brief 未提及目录时前置）。 */
-export function formatMemberBriefBody(memberName: string, shardBrief: string, workDir?: string): string {
+/** 为成员初始 brief 附带短说明（`任务：...`）与 workDir 锚点（仅在显式提供时前置，保持旧调用兼容）。 */
+export function formatMemberBriefBody(
+  memberName: string,
+  shardBrief: string,
+  workDir?: string,
+  memberTitle?: string,
+): string {
   const dir = (workDir ?? '').trim();
+  const title = (memberTitle ?? '').trim();
   const shouldPrependDir = dir !== '' && !shardBrief.includes(dir) && !/工作目录[：:]/.test(shardBrief);
-  const body = shouldPrependDir ? `工作目录：${dir}\n\n${shardBrief}` : shardBrief;
+  const withDir = shouldPrependDir ? `工作目录：${dir}\n\n${shardBrief}` : shardBrief;
+  const body = title ? `任务：${title}\n${withDir}` : withDir;
   return `@${memberName} ${body}`;
 }
 

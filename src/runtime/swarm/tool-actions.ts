@@ -27,6 +27,10 @@ export const SWARM_ACTION_DESCRIPTION_DM =
   '操作类型：create / status / models / add / model / overview / pause / resume / kill / close（create 仅在用户明确要求开启 Swarm 时使用）。';
 export const SWARM_ACTION_DESCRIPTION_COORDINATOR =
   '操作类型：status / models / add / model / overview / pause / resume / kill / close（工作会话不能 create）。';
+export const SWARM_TITLE_DESCRIPTION_MANAGER =
+  'create 可选：Swarm 标题（默认取 goal 首行）；add 建议填写：成员负责内容的一句短说明（约 40 字内，如“修回滚和发布的 bug”，随进展快照与成员卡片展示）。';
+export const SWARM_TITLE_DESCRIPTION_MEMBER =
+  'add 建议填写：下级成员负责内容的一句短说明（约 40 字内，如“修回滚和发布的 bug”，随进展快照与成员卡片展示）。';
 
 const BOARD_KINDS = new Set<SwarmMessageKind>(['brief', 'update', 'question', 'handoff', 'verdict']);
 const GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progress', 'done', 'blocked']);
@@ -247,6 +251,7 @@ export async function runSwarmManagementTool(
       swarmId: active.id,
       name: String(args.name ?? ''),
       brief: String(args.brief ?? ''),
+      title: typeof args.title === 'string' ? args.title : undefined,
       role: args.role === 'verifier' ? 'verifier' : 'worker',
       model: typeof args.model === 'string' ? args.model : undefined,
       thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
@@ -366,6 +371,7 @@ export async function runSwarmMemberManagementTool(
       parentName: member.name,
       name: String(args.name ?? ''),
       brief: String(args.brief ?? ''),
+      title: typeof args.title === 'string' ? args.title : undefined,
       role: args.role === 'verifier' ? 'verifier' : 'worker',
       model: typeof args.model === 'string' ? args.model : undefined,
       thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,

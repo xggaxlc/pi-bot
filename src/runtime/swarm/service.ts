@@ -5,14 +5,12 @@ import type {
   SwarmMemberView,
   SwarmMessageView,
   SwarmOverviewGroupStatus,
-  SwarmStatus,
   SwarmView,
 } from '../../contracts/swarm.js';
 import {
   appendSwarmMessageTx,
   getActiveSwarmByConversation,
   getSwarmByWorkConversation,
-  getSwarmCoordinatorWakeSummary,
   getSwarmMemberByConversationRow,
   getSwarmMemberRow,
   getSwarmRow,
@@ -20,7 +18,6 @@ import {
   insertSwarmMemberRow,
   listSwarmMemberRows,
   listSwarmMessageRows,
-  toSwarmView,
   updateSwarmMemberModelRow,
   updateSwarmOverviewRow,
   type SwarmListFilter,
@@ -47,6 +44,8 @@ import { escalateSwarmStallToDm } from './dm-receipt.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
 import { formatMemberBriefBody } from './coordinator-kickoff.js';
+import { buildSwarmDetailView, resolveCoordinatorModelFields } from './coordinator-model.js';
+import { resolveMemberShardTitles } from './member-summary.js';
 import { DmProgressNoteTracker } from './dm-progress-note.js';
 import { resolveSwarmEnvAndWorkDir, writeSwarmCardAndKickoff } from './create-swarm-io.js';
 import { inspectMemberInsertState, validateMemberForkSource } from './member-tree.js';
@@ -109,6 +108,7 @@ export class SwarmService {
         abortAcpConversation: deps.abortAcpConversation,
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
         coordinatorTarget: (swarmId) => this.coordinatorWork.ensure(swarmId),
+        coordinatorModel: (botId) => resolveCoordinatorModelFields(deps.store.getBot(botId), deps.models),
       },
       async (ownerConversationId, input) => {
         const created = await deps.harness().commit(
@@ -183,9 +183,7 @@ export class SwarmService {
 
   getSwarm(swarmId: string): SwarmDetailView | undefined {
     const row = getSwarmRow(this.deps.db.db, swarmId);
-    if (!row) return undefined;
-    const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    return { ...toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId)), members };
+    return row ? buildSwarmDetailView(this.deps, row) : undefined;
   }
 
   getActiveSwarm(conversationId: string): SwarmDetailView | undefined {
@@ -405,6 +403,7 @@ export class SwarmService {
           ? Array.from({ length: requestedCount }, (_, idx) => `${baseName}-${idx + 1}`)
           : [baseName];
 
+    const shardTitles = resolveMemberShardTitles({ title: input.title, tasks, count: names.length });
     for (let idx = 0; idx < names.length; idx += 1) {
       const memberName = names[idx]!;
       if (!MEMBER_NAME_RE.test(memberName)) {
@@ -420,7 +419,7 @@ export class SwarmService {
         return { ok: false, message: `成员「${memberName}」已存在，请换一个名称。` };
       }
       const shardBrief = tasks && tasks.length > 0 ? `${brief}\n\n本分片负责：${tasks[idx]}` : brief;
-      const bodyLen = Array.from(formatMemberBriefBody(memberName, shardBrief, swarm.workDir)).length;
+      const bodyLen = Array.from(formatMemberBriefBody(memberName, shardBrief, swarm.workDir, shardTitles[idx])).length;
       if (bodyLen > MAX_BOARD_BODY_CHARS) {
         return {
           ok: false,
@@ -557,8 +556,9 @@ export class SwarmService {
         const createdNote = createdMembers.length > 0 ? `（此前已创建：${createdMembers.map((m) => m.name).join('、')}）` : '';
         return { ok: false, message: `添加成员「${memberName}」失败：${msg}${createdNote}`, members: createdMembers };
       }
-      createdMembers.push(member);
-      this.router.publishEvent(swarm.id, 'member', { member });
+      const shardSummary = shardTitles[idx];
+      createdMembers.push(shardSummary ? { ...member, summary: shardSummary } : member);
+      this.router.publishEvent(swarm.id, 'member', { member: createdMembers[createdMembers.length - 1]! });
 
       const postRes = await this.router.postMessage(
         {
@@ -566,7 +566,7 @@ export class SwarmService {
           author: parentName || 'coordinator',
           kind: 'brief',
           mentions: [memberName],
-          body: formatMemberBriefBody(memberName, shardBrief, swarm.workDir),
+          body: formatMemberBriefBody(memberName, shardBrief, swarm.workDir, shardTitles[idx]),
           skipAutoWakeBudget: true,
           ignoreProseMentions: true,
         },

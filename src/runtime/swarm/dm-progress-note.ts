@@ -12,7 +12,13 @@ import {
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { cachedPrepare } from '../../util/db.js';
 import { formatActiveDmSwarmNote } from './coordinator-kickoff.js';
-import { neutralizeSwarmBoardBody } from './mentions.js';
+import {
+  neutralizeAutoFallbackMarker,
+  neutralizeSwarmBoardBody,
+  stripLeadingMentions,
+  stripVerifiedAutoFallbackHeader,
+} from './mentions.js';
+import { loadLatestMemberDispatches, type MemberDispatchEntry } from './member-summary.js';
 import { pauseReasonText } from './router-notices.js';
 
 export const MAX_DM_PROGRESS_NOTE_CHARS = 1200;
@@ -27,6 +33,8 @@ export interface DmProgressDbLike {
 
 interface MemberSummaryEntry {
   seq: number;
+  dispatchSeq: number;
+  dispatchTitle: string;
   text: string;
 }
 
@@ -53,21 +61,64 @@ function sanitizeInline(raw: string | undefined, maxChars: number): string {
   return clipChars(single, maxChars);
 }
 
-function sanitizeFirstLine(raw: string | undefined, maxChars: number): string {
-  const neutralized = neutralizeSwarmBoardBody(raw ?? '');
+function sanitizeMemberPostFirstLine(
+  msg: { author: string; kind: string; mentions: readonly string[]; body: string },
+  maxChars: number,
+): string {
+  const unwrapped = stripVerifiedAutoFallbackHeader(msg);
+  const neutralized = neutralizeSwarmBoardBody(unwrapped.body);
   const lines = neutralized.split(/[\r\n\v\f\u0085\u2028\u2029]+/);
-  const first = lines.find((line) => line.trim() !== '') ?? '';
-  return sanitizeInline(first, maxChars);
+  let effective = '';
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const withoutMentions = stripLeadingMentions(trimmed);
+    if (!withoutMentions) continue;
+    effective = withoutMentions;
+    break;
+  }
+  return sanitizeInline(neutralizeAutoFallbackMarker(effective), maxChars);
 }
 
-function extractBriefFirstLine(memberName: string, rawBody: string, maxChars: number): string {
-  const escaped = memberName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  let cleaned = rawBody.replace(new RegExp(`^@${escaped}\\s+`, 'i'), '').trim();
-  const dirMatch = cleaned.match(/^工作目录[：:][^\r\n]*(?:[\r\n]+)+([\s\S]+)$/);
-  if (dirMatch?.[1]?.trim()) {
-    cleaned = dirMatch[1].trim();
+function formatTitleWithPost(title: string, post: string, maxChars: number): string {
+  const sep = '｜';
+  if (!post) return clipChars(title, maxChars);
+  if (charLen(title) + 1 + charLen(post) <= maxChars) {
+    return `${title}${sep}${post}`;
   }
-  return sanitizeFirstLine(cleaned, maxChars);
+  const titleBudget = Math.min(charLen(title), 32);
+  const clippedTitle = clipChars(title, titleBudget);
+  const postBudget = Math.max(4, maxChars - charLen(clippedTitle) - 1);
+  return `${clippedTitle}${sep}${clipChars(post, postBudget)}`;
+}
+
+function buildMemberSummaryEntry(
+  post: { seq: number; text: string } | undefined,
+  dispatch: MemberDispatchEntry | undefined,
+): MemberSummaryEntry | undefined {
+  if (!dispatch && !post) return undefined;
+  if (dispatch && (!post || post.seq < dispatch.seq)) {
+    return {
+      seq: dispatch.seq,
+      dispatchSeq: dispatch.seq,
+      dispatchTitle: dispatch.title,
+      text: clipChars(dispatch.snapshotFallbackText, DM_PROGRESS_MEMBER_LINE_CHARS),
+    };
+  }
+  if (dispatch && dispatch.hasExplicitTitle && dispatch.title && post) {
+    return {
+      seq: post.seq,
+      dispatchSeq: dispatch.seq,
+      dispatchTitle: dispatch.title,
+      text: formatTitleWithPost(dispatch.title, post.text, DM_PROGRESS_MEMBER_LINE_CHARS),
+    };
+  }
+  return {
+    seq: post!.seq,
+    dispatchSeq: dispatch?.seq ?? 0,
+    dispatchTitle: dispatch?.title ?? '',
+    text: post!.text,
+  };
 }
 
 export function formatCompactDuration(ms: number): string {
@@ -101,10 +152,10 @@ function loadRunningWakeStartedAt(db: DatabaseSync, swarmId: string): Map<string
   return map;
 }
 
-function loadLatestMemberPosts(db: DatabaseSync, swarmId: string): Map<string, MemberSummaryEntry> {
+function loadLatestMemberPosts(db: DatabaseSync, swarmId: string): Map<string, { seq: number; text: string }> {
   const rows = cachedPrepare(
     db,
-    `SELECT m.author, m.seq, m.body
+    `SELECT m.author, m.seq, m.kind, m.mentions_json, m.body
      FROM swarm_messages m
      INNER JOIN (
        SELECT author, MAX(seq) AS max_seq
@@ -113,42 +164,32 @@ function loadLatestMemberPosts(db: DatabaseSync, swarmId: string): Map<string, M
        GROUP BY author
      ) latest ON latest.author = m.author AND latest.max_seq = m.seq
      WHERE m.swarm_id = ?`,
-  ).all(swarmId, swarmId) as Array<{ author?: unknown; seq?: unknown; body?: unknown }>;
-  const map = new Map<string, MemberSummaryEntry>();
+  ).all(swarmId, swarmId) as Array<{
+    author?: unknown;
+    seq?: unknown;
+    kind?: unknown;
+    mentions_json?: unknown;
+    body?: unknown;
+  }>;
+  const map = new Map<string, { seq: number; text: string }>();
   for (const row of rows) {
     const author = String(row.author ?? '');
     if (!author || author === 'coordinator' || author === 'user' || author === 'system') continue;
-    const text = sanitizeFirstLine(String(row.body ?? ''), DM_PROGRESS_MEMBER_LINE_CHARS);
+    const text = sanitizeMemberPostFirstLine(
+      {
+        author,
+        kind: String(row.kind ?? ''),
+        mentions: parseMentions(row.mentions_json),
+        body: String(row.body ?? ''),
+      },
+      DM_PROGRESS_MEMBER_LINE_CHARS,
+    );
     map.set(author, { seq: Number(row.seq ?? 0), text });
   }
   return map;
 }
 
-function loadLatestBriefsForMembers(
-  db: DatabaseSync,
-  swarmId: string,
-  missingNames: ReadonlySet<string>,
-): Map<string, MemberSummaryEntry> {
-  const map = new Map<string, MemberSummaryEntry>();
-  if (missingNames.size === 0) return map;
-  const rows = cachedPrepare(
-    db,
-    `SELECT seq, mentions_json, body FROM swarm_messages
-     WHERE swarm_id = ? AND kind = 'brief'
-     ORDER BY seq DESC`,
-  ).all(swarmId) as Array<{ seq?: unknown; mentions_json?: unknown; body?: unknown }>;
-  for (const row of rows) {
-    if (map.size >= missingNames.size) break;
-    const mentions = parseMentions(row.mentions_json);
-    const body = String(row.body ?? '');
-    const seq = Number(row.seq ?? 0);
-    for (const target of mentions) {
-      if (!missingNames.has(target) || map.has(target)) continue;
-      map.set(target, { seq, text: extractBriefFirstLine(target, body, DM_PROGRESS_MEMBER_LINE_CHARS) });
-    }
-  }
-  return map;
-}
+
 
 function memberPriority(member: SwarmMemberView): number {
   if (member.state === 'stopped' && member.error.trim() !== '') return 0;
@@ -204,7 +245,7 @@ function buildSnapshotSignature(input: {
     killedCount,
     members: sortedMembers.map((m) => {
       const summary = summaryByMember.get(m.name);
-      return [m.name, m.state, m.error.trim(), summary?.seq ?? 0, summary?.text ?? ''];
+      return [m.name, m.state, m.error.trim(), summary?.seq ?? 0, summary?.dispatchSeq ?? 0, summary?.dispatchTitle ?? '', summary?.text ?? ''];
     }),
   });
 }
@@ -333,13 +374,10 @@ export class DmProgressNoteTracker {
       : [];
     const runningWakeStartedAt = loadRunningWakeStartedAt(db.db, swarm.id);
     const latestPosts = loadLatestMemberPosts(db.db, swarm.id);
-    const missingBriefNames = new Set(
-      aliveMembers.filter((m) => !latestPosts.has(m.name)).map((m) => m.name),
-    );
-    const latestBriefs = loadLatestBriefsForMembers(db.db, swarm.id, missingBriefNames);
+    const latestDispatches = loadLatestMemberDispatches(db.db, swarm.id, aliveMembers);
     const summaryByMember = new Map<string, MemberSummaryEntry>();
     for (const member of aliveMembers) {
-      const entry = latestPosts.get(member.name) ?? latestBriefs.get(member.name);
+      const entry = buildMemberSummaryEntry(latestPosts.get(member.name), latestDispatches.get(member.name));
       if (entry) summaryByMember.set(member.name, entry);
     }
 

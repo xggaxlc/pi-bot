@@ -8,6 +8,8 @@ import {
 import {
   SWARM_ACTION_DESCRIPTION_COORDINATOR,
   SWARM_ACTION_DESCRIPTION_DM,
+  SWARM_TITLE_DESCRIPTION_MANAGER,
+  SWARM_TITLE_DESCRIPTION_MEMBER,
 } from '../../swarm/tool-actions.js';
 import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
 
@@ -28,6 +30,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
                 '操作类型：status / models / add（按层级分裂下级，受层级与名额上限约束）/ kill（仅限自己子树，级联终止下级）。',
             },
             name: { type: 'string', description: '成员名（add/kill 使用）：小写字母/数字/-/_，1–24 位。' },
+            title: { type: 'string', description: SWARM_TITLE_DESCRIPTION_MEMBER },
             brief: { type: 'string', description: 'add 必填：下级成员初始任务书，自包含并自动发到消息板 @成员。' },
             role: { type: 'string', description: 'add 可选：worker（默认）或 verifier。' },
             model: { type: 'string', description: SWARM_MODEL_DESC_MEMBER },
@@ -70,7 +73,7 @@ export function buildSwarmToolDefinitions(sessionKind: AcpBridgeSessionKind = 'd
                 : SWARM_ACTION_DESCRIPTION_DM,
             },
             goal: { type: 'string', description: 'create 必填：Swarm 总目标，写清要交付的内容与验收方式。' },
-            title: { type: 'string', description: 'create 可选：Swarm 标题，默认取 goal 首行。' },
+            title: { type: 'string', description: SWARM_TITLE_DESCRIPTION_MANAGER },
             workDir: { type: 'string', description: 'create 可选：工作目录锚点（省略时本地环境默认取当前 Bot 工作区）。' },
             name: { type: 'string', description: '成员名（add/model/kill 使用）：小写字母/数字/-/_，1–24 位。' },
             brief: { type: 'string', description: 'add 必填：分身初始任务书，自包含并自动发到消息板 @成员。' },

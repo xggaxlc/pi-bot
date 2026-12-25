@@ -46,7 +46,8 @@ export interface KernelChannelIngestResult {
     | 'empty_text'
     | 'runtime_unbound'
     | 'plugin_disabled'
-    | 'bot_not_found';
+    | 'bot_not_found'
+    | 'acp_not_accepted';
 }
 
 export interface KernelChannelDelivery {
@@ -166,7 +167,8 @@ export class KernelChannelService {
       };
     }
 
-    const channelId = sanitizeInline(input.channelId, MAX_CHANNEL_ID_CHARS);
+    const rawChannelId = typeof input.channelId === 'string' ? input.channelId : '';
+    const channelId = sanitizeInline(rawChannelId, MAX_CHANNEL_ID_CHARS);
     if (!channelId) {
       return {
         ok: false,
@@ -211,8 +213,14 @@ export class KernelChannelService {
     }
 
     const externalMessageId = sanitizeInline(input.externalMessageId, 160) || undefined;
-    const dedupKey = externalMessageId
-      ? JSON.stringify([pluginId, channelId, botId, externalMessageId])
+    const rawExternalMessageId = externalMessageId && typeof input.externalMessageId === 'string'
+      ? input.externalMessageId
+      : undefined;
+    const sha256Hex = (value: string): string => crypto.createHash('sha256').update(value).digest('hex');
+    const externalMessageHash = rawExternalMessageId !== undefined ? sha256Hex(rawExternalMessageId).slice(0, 32) : undefined;
+    const channelHash = sha256Hex(rawChannelId).slice(0, 16);
+    const dedupKey = externalMessageHash
+      ? JSON.stringify([pluginId, channelHash, botId, externalMessageHash])
       : undefined;
     if (dedupKey && this.dedup.has(dedupKey)) {
       return {
@@ -241,9 +249,9 @@ export class KernelChannelService {
       sanitizeInline(input.summary, MAX_SUMMARY_CHARS) ||
       sanitizeInline(`[${channelId}] ${senderName}: ${input.text}`, MAX_SUMMARY_CHARS);
 
-    const requestId = externalMessageId
-      ? `kch:${pluginId}:${channelId}:${botId}:${externalMessageId}`
-      : `kch:${pluginId}:${channelId}:${crypto.randomUUID()}`;
+    const requestId = externalMessageHash
+      ? `kch:${pluginId}:${channelHash}:${botId}:${externalMessageHash}`
+      : `kch:${pluginId}:${channelHash}:${crypto.randomUUID()}`;
 
     const wrappedText = wrapExternal(input.text, {
       source: 'extension',
@@ -270,7 +278,7 @@ export class KernelChannelService {
       const conversationId = String(dm.id);
 
       if (bot.acpAgentId?.trim() && deps.sendAcp) {
-        await deps.sendAcp({
+        const acpResult: unknown = await deps.sendAcp({
           conversation: dm,
           conversationId,
           bot,
@@ -283,6 +291,15 @@ export class KernelChannelService {
             data: entryData,
           },
         });
+        if (acpResult && typeof acpResult === 'object' && (acpResult as { accepted?: unknown }).accepted === false) {
+          return {
+            ok: false,
+            code: 'acp_not_accepted',
+            route: 'acp',
+            conversationId,
+            error: 'ACP runtime did not accept the channel message',
+          };
+        }
         if (dedupKey) this.rememberDedup(dedupKey, conversationId);
         return { ok: true, route: 'acp', conversationId, requestId };
       }
