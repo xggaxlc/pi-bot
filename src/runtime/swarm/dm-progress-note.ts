@@ -7,11 +7,17 @@ import {
   getSwarmCoordinatorWakeSummary,
   listSwarmMemberRows,
   memberCountsOf,
+  parseMentions,
 } from '../../db/swarms.js';
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { cachedPrepare } from '../../util/db.js';
 import { formatActiveDmSwarmNote } from './coordinator-kickoff.js';
-import { neutralizeSwarmBoardBody } from './mentions.js';
+import {
+  neutralizeAutoFallbackMarker,
+  neutralizeSwarmBoardBody,
+  stripLeadingMentions,
+  stripVerifiedAutoFallbackHeader,
+} from './mentions.js';
 import { loadLatestMemberDispatches, type MemberDispatchEntry } from './member-summary.js';
 import { pauseReasonText } from './router-notices.js';
 
@@ -55,11 +61,23 @@ function sanitizeInline(raw: string | undefined, maxChars: number): string {
   return clipChars(single, maxChars);
 }
 
-function sanitizeFirstLine(raw: string | undefined, maxChars: number): string {
-  const neutralized = neutralizeSwarmBoardBody(raw ?? '');
+function sanitizeMemberPostFirstLine(
+  msg: { author: string; kind: string; mentions: readonly string[]; body: string },
+  maxChars: number,
+): string {
+  const unwrapped = stripVerifiedAutoFallbackHeader(msg);
+  const neutralized = neutralizeSwarmBoardBody(unwrapped.body);
   const lines = neutralized.split(/[\r\n\v\f\u0085\u2028\u2029]+/);
-  const first = lines.find((line) => line.trim() !== '') ?? '';
-  return sanitizeInline(first, maxChars);
+  let effective = '';
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const withoutMentions = stripLeadingMentions(trimmed);
+    if (!withoutMentions) continue;
+    effective = withoutMentions;
+    break;
+  }
+  return sanitizeInline(neutralizeAutoFallbackMarker(effective), maxChars);
 }
 
 function formatTitleWithPost(title: string, post: string, maxChars: number): string {
@@ -137,7 +155,7 @@ function loadRunningWakeStartedAt(db: DatabaseSync, swarmId: string): Map<string
 function loadLatestMemberPosts(db: DatabaseSync, swarmId: string): Map<string, { seq: number; text: string }> {
   const rows = cachedPrepare(
     db,
-    `SELECT m.author, m.seq, m.body
+    `SELECT m.author, m.seq, m.kind, m.mentions_json, m.body
      FROM swarm_messages m
      INNER JOIN (
        SELECT author, MAX(seq) AS max_seq
@@ -146,12 +164,26 @@ function loadLatestMemberPosts(db: DatabaseSync, swarmId: string): Map<string, {
        GROUP BY author
      ) latest ON latest.author = m.author AND latest.max_seq = m.seq
      WHERE m.swarm_id = ?`,
-  ).all(swarmId, swarmId) as Array<{ author?: unknown; seq?: unknown; body?: unknown }>;
+  ).all(swarmId, swarmId) as Array<{
+    author?: unknown;
+    seq?: unknown;
+    kind?: unknown;
+    mentions_json?: unknown;
+    body?: unknown;
+  }>;
   const map = new Map<string, { seq: number; text: string }>();
   for (const row of rows) {
     const author = String(row.author ?? '');
     if (!author || author === 'coordinator' || author === 'user' || author === 'system') continue;
-    const text = sanitizeFirstLine(String(row.body ?? ''), DM_PROGRESS_MEMBER_LINE_CHARS);
+    const text = sanitizeMemberPostFirstLine(
+      {
+        author,
+        kind: String(row.kind ?? ''),
+        mentions: parseMentions(row.mentions_json),
+        body: String(row.body ?? ''),
+      },
+      DM_PROGRESS_MEMBER_LINE_CHARS,
+    );
     map.set(author, { seq: Number(row.seq ?? 0), text });
   }
   return map;

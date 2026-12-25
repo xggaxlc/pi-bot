@@ -31,6 +31,7 @@ import {
   extractAndValidateMentions,
   fallbackRecipientOf,
   findUnresolvedMentionTokens,
+  neutralizeAutoFallbackMarker,
   neutralizeSwarmBoardBody,
 } from './mentions.js';
 import type { SwarmCoordinatorModelFields } from './coordinator-model.js';
@@ -250,8 +251,9 @@ export class SwarmRouter {
       return { ok: false, message: 'Swarm已结束，无法继续插话。' };
     }
 
-    const body = (input.body ?? '').trim();
-    if (!body) return { ok: false, message: '消息内容不能为空。' };
+    const rawBody = (input.body ?? '').trim();
+    if (!rawBody) return { ok: false, message: '消息内容不能为空。' };
+    const body = !input.isAutoFallback && !isHuman && !isSystem ? neutralizeAutoFallbackMarker(rawBody) : rawBody;
     const charLen = Array.from(body).length;
     if (charLen > MAX_BOARD_BODY_CHARS) {
       return {
@@ -542,10 +544,11 @@ export class SwarmRouter {
     const member = members.find((m) => m.name === memberName);
     if (member?.state === 'killed') return;
     const points = Array.from(trimmed);
+    const safeTrimmed = neutralizeAutoFallbackMarker(trimmed);
     const clipped =
       points.length > MAX_FALLBACK_BODY_CHARS
-        ? `${points.slice(0, MAX_FALLBACK_BODY_CHARS).join('')}…\n（正文已截断，完整内容请查看该分身会话。）`
-        : trimmed;
+        ? `${neutralizeAutoFallbackMarker(points.slice(0, MAX_FALLBACK_BODY_CHARS).join(''))}…\n（正文已截断，完整内容请查看该分身会话。）`
+        : safeTrimmed;
     // 直属上级已终止或缺失（旧数据孤儿）时向上找最近存活祖先，找不到则回退 coordinator，避免 @killed 整个代发被拒。
     const recipient = fallbackRecipientOf(members, member);
     const body = `@${recipient} [自动代发] 分身 ${memberName} 本轮结束未主动发帖，以下是最终回复摘要：\n\n${clipped}`;
