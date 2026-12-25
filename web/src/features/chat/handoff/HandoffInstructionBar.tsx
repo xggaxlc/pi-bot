@@ -1,6 +1,7 @@
 import React from 'react';
 import { AlertCircle, CheckCircle2, Loader2, Send, Square } from 'lucide-react';
 import { useI18n } from '../../../lib/i18n';
+import { isTouchDevice } from '../composer/inputPolicy';
 
 interface HandoffInstructionBarProps {
   subagent: boolean;
@@ -75,7 +76,9 @@ export const HandoffInstructionBar: React.FC<HandoffInstructionBarProps> = ({
 
   const appendAllowed = isActive && canAppend;
   const placeholder = appendAllowed
-    ? t('chat.handoff.instrPlaceholderActive')
+    ? isTouchDevice()
+      ? t('chat.handoff.instrPlaceholderActiveTouch')
+      : t('chat.handoff.instrPlaceholderActive')
     : t('chat.handoff.instrPlaceholderQueued');
   return (
     <div className="border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_95%,transparent)] backdrop-blur-xs p-3 sm:p-4 max-sm:pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] select-none">
