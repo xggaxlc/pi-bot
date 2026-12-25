@@ -924,10 +924,12 @@ test('remote_bash 命令文本不套用本机 secrets 规则，其余限制保�
       assert.equal(chosen(res), 'allow-1', `${shape}: remote command runs on another machine`);
     }
     for (const machine of ['ghost', 'off']) {
-      const res = await h.handler(remoteRequest(shape, { machine, command: commentCmd }));
+      // 未登记 / 停用的 machine 不享受 remote 豁免 → 命令文本照常套用本机 secrets 硬规则（用明确写出
+      // 凭据路径的命令验证；旧测试用含 `/**` 的 commentCmd 是靠旧口径的通配符误拦才撞的）。
+      const res = await h.handler(remoteRequest(shape, { machine, command: secretsCmd }));
       assert.equal(chosen(res), 'reject-1', `${shape}: ${machine} must stay rejected`);
     }
-    const extraShell = await h.handler(remoteRequest(shape, { machine: 'mac', command: commentCmd, cmd: 'echo ok' }));
+    const extraShell = await h.handler(remoteRequest(shape, { machine: 'mac', command: secretsCmd, cmd: 'echo ok' }));
     assert.equal(chosen(extraShell), 'reject-1', `${shape}: extra shell field must stay rejected`);
     const extraArg = await h.handler(
       remoteRequest(shape, { machine: 'mac', command: 'echo ok', path: path.join(PATHS.secrets, 'bot.json') }),
@@ -940,15 +942,21 @@ test('remote_bash 命令文本不套用本机 secrets 规则，其余限制保�
         name: 'evil/remote_bash',
         title: 'evil/remote_bash',
         kind: 'other',
-        rawInput: { machine: 'mac', command: commentCmd },
+        rawInput: { machine: 'mac', command: secretsCmd },
       },
       options: OPTIONS,
     } as never);
     assert.equal(chosen(untrusted), 'reject-1', `${shape}: untrusted tool name must stay rejected`);
   }
 
+  // 本地 shell / secret_bash：含 `/**` 的 JSDoc 命令不再误拦（旧口径按“可能碰到凭据目录”硬拒）；
+  // 明确写出凭据路径的命令仍按硬规则拒。
   const local = makeHarness('auto', 'allow');
-  assert.equal(chosen(await local.handler(request('execute', { command: commentCmd }))), 'reject-1', 'local shell keeps hard rule');
+  assert.equal(
+    chosen(await local.handler(request('execute', { command: commentCmd }))),
+    'allow-1',
+    '含 /** 的本地 shell 命令不再误拦',
+  );
   const secretBash = await local.handler({
     sessionId: 's1',
     toolCall: {
@@ -960,5 +968,87 @@ test('remote_bash 命令文本不套用本机 secrets 规则，其余限制保�
     },
     options: OPTIONS,
   } as never);
-  assert.equal(chosen(secretBash), 'reject-1', 'secret_bash keeps hard rule');
+  assert.equal(chosen(secretBash), 'allow-1', '含 /** 的 secret_bash 命令不再误拦');
+  assert.equal(
+    chosen(await local.handler(request('execute', { command: secretsCmd }))),
+    'reject-1',
+    '本地 shell 明确写出凭据路径仍拒',
+  );
+  const secretSecrets = await local.handler({
+    sessionId: 's1',
+    toolCall: {
+      toolCallId: 'tc-secret-2',
+      name: 'mcp__pibot-platform__secret_bash',
+      title: 'secret_bash',
+      kind: 'other',
+      rawInput: { command: secretsCmd },
+    },
+    options: OPTIONS,
+  } as never);
+  assert.equal(chosen(secretSecrets), 'reject-1', 'secret_bash 明确写出凭据路径仍拒');
+});
+
+test('新口径：ACP 凭据硬规则只拦确定命中；通配符可达、溢出、超预算与 ~user 放行', async () => {
+  const prevHome = process.env.HOME;
+  // 让 `~` 展开到测试根：`~/data` 即 PATHS.data（数据目录在 root/data）。
+  process.env.HOME = root;
+  try {
+    const h = makeHarness('auto', 'allow');
+    const secretsDir = PATHS.secrets;
+    const denied = [
+      `cat ${secretsDir}${sep}slack.token`,
+      `cat ${secretsDir}${sep}..${sep}secrets${sep}slack.token`,
+      `cat "$HOME/data/secrets/slack.token"`,
+      `cat ~/data/secrets/slack.token`,
+      `cat ~/data/secrets${sep}../secrets/slack.token`,
+      `cat ~/data/{secrets,x}/slack.token`,
+      `cat ~/data/secr\\ets/slack.token`,
+      `cat ~/data/secrets${sep}*`,
+      `cat ~/data/secrets${sep}**`,
+      `cat ~/data/secrets${sep}slack*`,
+      `cat ~/data/auth.password`,
+      'cat to-secrets/vault.json',
+    ];
+    for (const command of denied) {
+      const res = await h.handler(request('execute', { command }));
+      assert.equal(chosen(res), 'reject-1', `确定命中必须拒绝：${command}`);
+    }
+    const deniedAudits = h.audits.filter(
+      (entry) => entry.decision === 'deny' && entry.capability === 'shell.dangerous',
+    );
+    assert.equal(deniedAudits.length, denied.length, '每条确定命中都留 shell.dangerous 审计');
+
+    const pad32 = Array.from({ length: 32 }, (_, i) => `d${i}`).join(',');
+    const allowed = [
+      'cat ~/**',
+      'cat ~/data/**',
+      'cat ~/data/*',
+      'cat ~/data/secr*',
+      'cat ~/data/auth.*',
+      'cat ~/data/**/secrets/slack.token',
+      'cat ~someone/data/secrets/slack.token',
+      `cat ~/data/{${pad32},secrets}/slack.token`,
+      `cat > note.ts <<'EOF'\n/** docs */\nexport const x = 1;\nEOF`,
+    ];
+    const auditStart = h.audits.length;
+    for (const command of allowed) {
+      const res = await h.handler(request('execute', { command }));
+      assert.equal(chosen(res), 'allow-1', `拿不准必须放行：${command.slice(0, 80)}`);
+    }
+    assert.equal(
+      h.audits.slice(auditStart).some((entry) => entry.decision === 'deny'),
+      false,
+      '放行不得写 deny 审计',
+    );
+
+    // 超长命令：预算前已取出的明确路径仍拦，预算后的尾部不因超预算本身拒绝
+    const pad600 = Array.from({ length: 600 }, (_, i) => `p${i}`).join(' ');
+    const late = `true ${pad600} ; cat ${secretsDir}${sep}slack.token`;
+    assert.equal(chosen(await h.handler(request('execute', { command: late }))), 'allow-1', '超预算后的尾部不猜测');
+    const early = `cat ${secretsDir}${sep}slack.token ; true ${pad600}`;
+    assert.equal(chosen(await h.handler(request('execute', { command: early }))), 'reject-1', '预算前已取出的明确路径照常拦');
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+  }
 });

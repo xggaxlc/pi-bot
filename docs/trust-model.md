@@ -9,7 +9,7 @@
 | 保护 | 做什么 | 在哪 |
 | --- | --- | --- |
 | 防误操作 | 默认档 `standard` 下：写工作区外 **deny**、读工作区外 **ask**、危险 shell 命令 **ask** | `src/domain/security.ts` 的 `SECURITY_PRESETS` 与 `analyzeShellRisk` |
-| 防凭据被读出 | 隔离凭据目录 `${PI_BOT_DATA}/secrets`（0700）与 `auth.password` 是**硬规则**：在算 capability 之前直接拒，`open` 档和后台会话也不豁免。文件工具看 `path` 参数；shell 看命令行里扫出来的路径候选（引号/花括号展开、通配符只判「能不能落到凭据路径」，归属判定与文件工具同一套） | `src/runtime/approval-helpers.ts` 的 `protectedSecretsRefusal`（`evaluateCall` 开头调用）；`src/domain/shell-secrets-scan.ts`；`src/plugins/coding/secrets-guard.ts` |
+| 防凭据被读出 | 隔离凭据目录 `${PI_BOT_DATA}/secrets`（0700）与 `auth.password` 是**硬规则**：在算 capability 之前直接拒，`open` 档和后台会话也不豁免。文件工具看 `path` 参数；shell 看命令行里扫出来的路径候选，**只有确定命中才拦**：明确写出的路径经变量/引号/花括号/反斜杠/`..`/软链规范化后落在凭据目录内（含锚定在凭据目录内的通配符，如 `<data>/secrets/*`）；只靠通配符可能碰到的（`/**`、`~/**`、`<data>/*`、`<data>/secr*` 等）、花括号展开溢出、扫描预算截断等**无法确认的形态一律放行**并只记日志（归属判定与文件工具同一套） | `src/runtime/approval-helpers.ts` 的 `protectedSecretsRefusal`（`evaluateCall` 开头调用）；`src/domain/shell-secrets-scan.ts`；`src/plugins/coding/secrets-guard.ts` |
 | 防无人值守时被自动点「允许」 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档 | `src/runtime/approval-helpers.ts` 的 `applyBackgroundApprovalPolicy` |
 | 防外部智能体乱动文件 | ACP 发起的权限请求先算路径归属（realpath 规范化），**算不清就拒**；可选的 `workspace_edits` 自动放行档有硬限制：仅限原生 `edit`/`delete`/`move`（映射后 `evalTool === 'write'` 且无 `forceAsk`）、禁止平台工具/MCP 包装/解包 deferred 工具及任何 shell 信号、全部目标 realpath 后须落在 `cwd` 内、且 `cwd` 不得为根目录/家目录/数据目录及其祖先（`isBroadWorkspaceRoot`），且排除受保护 Git 路径（`.git/hooks/**`、`.git/config`/`config.*`、`.git/info/**`、`.gitmodules` 及 `.git` 文件本身），策略 `deny` 仍优先并写审计；命中受保护 Git 路径强制走审批/无人值守拒绝，其余一律退回 `follow_policy` | `src/runtime/acp/permission-gate.ts`（`unknown` → deny）；`src/runtime/acp/tool-paths.ts` |
 | 外部智能体管理 Bot / 分组 | ACP 会话经平台桥接使用 `platform` 工具：读动作直接可用；`bots.create/update/clone`、`groups.create/update` 走同一条 `platform.write` 策略、审批与后台三态（ACP 智能体自身的 `permissionMode: auto_allow` 不能跳过）；`bots.delete` / `groups.delete` 是**硬拒绝**，`open` 档和已批准的审批都不豁免；Swarm 成员与协调者会话整个工具不可用。调用者身份只取自会话绑定的 Bot，`security` 不是可写字段 | `src/runtime/acp-platform-bridge/tool-dispatch/platform-admin.ts`；白名单在 `tool-definitions/platform-admin.ts` |
@@ -23,7 +23,7 @@
 | 随意构造的 shell 命令（`base64`、变量拼接、`$(...)`） | 判断是**正则启发式 + 少量去混淆**，不是 shell 解析器：变量在运行时才展开，别名和程序自己解析的路径静态看不见；命令替换只在结果后面跟了分隔符时才命中 | `src/domain/security.ts` 在 `OUTSIDE_WORKSPACE_SHELL` 上方原话：「This is a **stop-and-ask filter, not a gate**」；`buildsPathFromSubstitution` |
 | 被 prompt 注入后主动作恶的 agent | 没有任何一层判断「意图」。策略一旦是 `allow`（`open` 档几乎全是），调用就执行；网页、记忆、同伴消息都能影响它下一步做什么。输入侧只做隔离标记，输出侧只做脱敏 | `src/security/external-content.ts` 的 `wrapExternal`；`src/runtime/acp/output-sanitize.ts` |
 | 同机的其它进程、本机其它登录用户 | 没有沙箱、不降权。唯一的缓解（把 shell 的 `HOME` 指到工作区）**只在 Windows 上有效、且默认关闭**，它自己就写明不是沙箱 | `src/runtime/shell-isolation.ts` 文件头：「This is a **mitigation, not a sandbox**… Real isolation needs an OS-level sandbox」；开关判据 `shellIsolationEnabled`（`win32` + `PI_BOT_SHELL_ISOLATION=1`） |
-| 已经拿到的凭据本身 | `bash` 是**主动**把 Bot 的凭据注入命令环境的（这是它的功能）；脱敏只覆盖已知形态，任意变换（rot13、切片重排、只打印前 8 位）都能过 | `src/plugins/shell.ts` 的 `resolveBotSecretsForExecution`；`redactSecretsInText` 注释里列出的「故意不覆盖」：无已知前缀的裸随机串、PEM 私钥正文、散文式提及；命令行的凭据路径扫描同理 —— 只认拼写出来的路径（含通配符可达性），运行时构造的路径绕得过 |
+| 已经拿到的凭据本身 | `bash` 是**主动**把 Bot 的凭据注入命令环境的（这是它的功能）；脱敏只覆盖已知形态，任意变换（rot13、切片重排、只打印前 8 位）都能过 | `src/plugins/shell.ts` 的 `resolveBotSecretsForExecution`；`redactSecretsInText` 注释里列出的「故意不覆盖」：无已知前缀的裸随机串、PEM 私钥正文、散文式提及；命令行的凭据路径扫描同理 —— 只认明确拼写出来、能确定落在凭据目录的路径；只靠通配符可能碰到的、花括号溢出/超预算未枚举出的、或运行时构造的路径都绕得过 |
 | 网络出口 | `network` 只是一个策略标签（`standard` 默认 `allow`），没有出口过滤或域名白名单；`shell: allow` 下 `curl` 直接跑。SSRF 防护只作用于平台自己发起的抓取 | `src/domain/security.ts` 的预设表；`src/security/net-guard.ts` |
 | 原生下发的外部 MCP 调用 | `network === 'allow'` 下，平台把 `mcp.json` 中 `${VAR}` 解析后的真值传给第三方 ACP CLI，且原生工具调用不经过 `wrapLlmBlocks` 包裹和逐次审批；需要代理审批/包裹时请将 `network` 设为 `ask` / `deny`（或设 `PI_BOT_ACP_EXTERNAL_MCP=0`） | `src/runtime/acp/external-mcp-servers.ts`；`docs/external-mcp.md` §5 |
 | 远端机器上的文件 | 非本机会话里 secrets 守卫直接返回「什么都不挡」，审批里的 secrets 硬规则也带「本地会话」前置 | `src/plugins/coding/secrets-guard.ts` 的 `envId !== 'node:local'` 分支；`evaluateCall` 里 `remote === undefined` |
@@ -37,8 +37,7 @@
 而且这两条例外只对**本地会话**、且只对带文件路径的工具生效（`read`/`list_dir`/`grep`/`glob`/`write`/`edit`/`send_file`/`acp_run`
 的 cwd）。
 `bash` 拿的是**注入进环境的**凭据（那是它的功能），所以「bash 能不能读到凭据」不靠上面这条路径规则；
-不过命令里**字面写出**的凭据目录路径会被扫出来硬拒（`domain/shell-secrets-scan.ts`：变量拼接、`$(...)`、
-程序自己读文件都能绕过，见 §2）。默认还不许写工作区外（`standard` 档 `fs.write.outside: deny`）。
+不过命令里**字面写出**且能确定落在凭据目录的路径会被扫出来硬拒（`domain/shell-secrets-scan.ts`：只靠通配符可能碰到的、花括号展开溢出、扫描预算截断等拿不准的形态放行并只记日志；变量拼接、`$(...)`、程序自己读文件都能绕过，见 §2）。默认还不许写工作区外（`standard` 档 `fs.write.outside: deny`）。
 
 **审批卡是谁在点**：你，在网页上。审批单落在 `bot.db`，也可以被 defer 到平台统一处理。
 后台会话的三态（全局设置里的 `backgroundApproval`，默认 `auto_allow`）：

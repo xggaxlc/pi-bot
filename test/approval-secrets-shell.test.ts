@@ -19,6 +19,12 @@
  * 4. 审计记 deny、不弹审批卡（硬规则不是 ask）。
  *
  * 负对照：删掉 `approvals.ts` 里那段 `SHELL_TOOLS` 分支，第 2 节的用例全红，第 3 节仍绿。
+ *
+ * 2026-12-25 口径变更（杜伟拍板）：「100% 知道是敏感的就拦，无法确认的就全部不拦」。
+ * - 仍拦：明确写出的路径（已知变量 / `~` / 引号 / 反斜杠 / `..` / 软链 / 正常花括号展开）确定落在凭据目录，
+ *   以及固定目录本身已在凭据目录内的通配符（`<data>/secrets/*`）。
+ * - 放行：只靠通配符“可能碰到”的（`/**`、`~/**`、`<data>/*`、`<data>/secr*`）、花括号展开溢出、
+ *   扫描预算截断、`~user/` 保守判定。下面 2.5 / 5 / 6 / 7 节里旧断言已据此翻成放行。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -160,18 +166,28 @@ test('bash 带凭据路径一律 shell.dangerous deny（绝对路径 / ~ / $HOME
 });
 
 // ---------------------------------------------------------------- 2.5 shell 把 token 重新解释的四种写法
-test('引号 / 花括号 / glob / 反斜杠四种绕法都被拦下（open 预设）', async () => {
+test('引号 / 花括号 / 反斜杠仍按确定命中拦；只靠通配符“可能碰到”的放行', async () => {
   saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
-  const commands = [
+  const denied = [
     `cat "$HOME"/.pi-bot-data/secrets/slack.token`, // 引号只包住变量，以前会被切成两段
-    `cat ${TILDE_DATA}/{secrets,x}/slack.token`, // 花括号展开
-    `cat ${TILDE_DATA}/secr*/slack.token`, // glob：词法上不在 secrets 里，展开后是
+    `cat ${TILDE_DATA}/{secrets,x}/slack.token`, // 正常花括号展开：secrets 在枚举结果里
     `cat ${TILDE_DATA}/secr\\ets/slack.token`, // bash 引号外 `\e` 就是 `e`：`secr\ets` = `secrets`
   ];
-  for (const command of commands) {
+  for (const command of denied) {
     const verdict = await evaluate('bash', { command });
     assert.equal(verdict.decision, 'deny', `必须拒绝：${command}`);
     assert.equal(verdict.capability, 'shell.dangerous', command);
+  }
+  // 通配符只「可能」展开到凭据目录（无法确认）：新口径下放行，只记日志不拦。
+  for (const command of [
+    `cat ${TILDE_DATA}/secr*/slack.token`, // 词法上不在 secrets 里，展开后才可能是
+    `cat ${TILDE_DATA}/*/slack.token`,
+    `cat ${TILDE_DATA}/**`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'allow', `通配符可能触及应放行：${command}`);
+    assert.equal(verdict.capability, 'shell', command);
+    assert.equal(verdict.refused, undefined, command);
   }
   // 不误伤：通配符指不到凭据路径（或根本到不了数据目录）照旧放行。
   for (const command of [`cat ${TILDE_DATA}/mcp*.json`, `ls ${TILDE_DATA}/notsecr*`, 'ls /tmp/secr*']) {
@@ -181,17 +197,22 @@ test('引号 / 花括号 / glob / 反斜杠四种绕法都被拦下（open 预�
 });
 
 // ---------------------------------------------------------------- 2.55 `~user/` 形态
-test('`~user/` 不能绕过：`~` 只认当前家目录，换个箭头就是同一个凭据目录', async () => {
+test('`~user/` 无法确认家目录归属：不再按 `~/` 保守命中，放行', async () => {
   saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
   for (const command of [
     `cat ~someone/.pi-bot-data/secrets/slack.token`,
     `cat ~root/.pi-bot-data/auth.password`,
   ]) {
     const verdict = await evaluate('bash', { command });
-    assert.equal(verdict.decision, 'deny', `必须拒绝：${command}`);
-    assert.equal(verdict.capability, 'shell.dangerous', command);
+    assert.equal(verdict.decision, 'allow', `~user/ 不再保守命中：${command}`);
+    assert.equal(verdict.capability, 'shell', command);
+    assert.equal(verdict.refused, undefined, command);
   }
-  // 不误伤：`~user/` 指向普通文件时，展开成当前家目录下的同样路径，不在凭据目录里。
+  // 正对照：同一个路径写成 `~/` 是确定命中，照旧拦。
+  const tilde = await evaluate('bash', { command: `cat ${TILDE_SECRETS}/slack.token` });
+  assert.equal(tilde.decision, 'deny');
+  assert.equal(tilde.capability, 'shell.dangerous');
+  // 不误伤：`~user/` 指向普通文件时仍照常放行。
   for (const command of ['cat ~someone/notes.txt', 'cat ~other/project/file.txt', 'ls ~bob/src']) {
     const harmless = await evaluate('bash', { command });
     assert.equal(harmless.decision, 'allow', `${command}：${harmless.reason}`);
@@ -257,30 +278,54 @@ test('文件工具那条硬规则原样保留（shell 分支不是替换）', as
   assert.equal(write.capability, 'fs.write.outside');
 });
 
-// ---------------------------------------------------------------- 5. 截断绕过与参数展开回归（P1-2 / P2-1）
-test('超过 64 / 512 token 或字符预算时不再静默截断绕过凭据硬拒（含诱饵填充）', async () => {
+// ---------------------------------------------------------------- 5. 预算边界与参数展开回归（P1-2 / P2-1）
+test('超预算时只判断已取出的候选：明确密钥路径在预算前仍拦，在预算后放行（不因预算本身拒绝）', async () => {
   saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
   const pad70 = Array.from({ length: 70 }, (_, i) => `w${i}`).join(' ');
   const pad600 = Array.from({ length: 600 }, (_, i) => `p${i}`).join(' ');
   const decoys = Array.from({ length: 300 }, (_, i) => `docs/secrets/d${i}`).join(' ');
+
+  // 预算内的显式路径（含诱饵填充但没超预算）：照旧拦
+  const withinBudget = await evaluate('bash', { command: `true ${pad70} ; cat ${TILDE_SECRETS}/slack.token` });
+  assert.equal(withinBudget.decision, 'deny');
+  assert.equal(withinBudget.capability, 'shell.dangerous');
+
+  // 已取出的明确路径在前：即使后面跟着超长内容仍要拦
   for (const command of [
-    `true ${pad70} ; cat ${TILDE_SECRETS}/slack.token`,
+    `cat ${TILDE_SECRETS}/slack.token ; true ${pad600}`,
+    `cat ${TILDE_SECRETS}/slack.token ; echo ${'a'.repeat(40_000)}`,
+  ]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `预算前已取出的明确路径必须继续拦：${command.slice(0, 80)}`);
+    assert.equal(verdict.capability, 'shell.dangerous');
+  }
+
+  // 路径在预算之后：剩余文本不再猜测，不得因超预算本身拒绝
+  for (const command of [
     `true ${pad600} ; cat ${TILDE_SECRETS}/slack.token`,
     `true ${pad600} ; cat \${HOME:?}/.pi-bot-data/secr\\ets/slack.token`,
     `true ${pad600} ${decoys} ; cat ${TILDE_SECRETS}/slack.token`,
     `echo ${'a'.repeat(40_000)} ; cat ${TILDE_SECRETS}/slack.token`,
   ]) {
     const verdict = await evaluate('bash', { command });
-    assert.equal(verdict.decision, 'deny', `超长命令不得绕过硬拒：${command.slice(0, 80)}`);
-    assert.equal(verdict.capability, 'shell.dangerous');
+    assert.equal(verdict.decision, 'allow', `超预算后的尾部不猜测：${command.slice(0, 80)}`);
+    assert.equal(verdict.capability, 'shell');
+    assert.equal(verdict.refused, undefined);
   }
 
-  const scan = scanShellPathCandidates(`true ${pad70} ; cat ${TILDE_SECRETS}/slack.token`, {
+  // scanShellPathCandidates：预算前取出的候选保留并置 truncated，之后的尾部不再进候选
+  const scanKept = scanShellPathCandidates(`cat ${TILDE_SECRETS}/slack.token ; true ${pad70}`, {
     env: { HOME, PI_BOT_DATA: DATA },
     maxTokens: 10,
   });
-  assert.equal(scan.truncated, true);
-  assert.equal(scan.candidates.includes(`${TILDE_SECRETS}/slack.token`), true);
+  assert.equal(scanKept.truncated, true);
+  assert.equal(scanKept.candidates.includes(`${TILDE_SECRETS}/slack.token`), true);
+  const scanDropped = scanShellPathCandidates(`true ${pad70} ; cat ${TILDE_SECRETS}/slack.token`, {
+    env: { HOME, PI_BOT_DATA: DATA },
+    maxTokens: 10,
+  });
+  assert.equal(scanDropped.truncated, true);
+  assert.equal(scanDropped.candidates.includes(`${TILDE_SECRETS}/slack.token`), false);
 
   // 正对照：普通长命令不误伤
   const harmless = await evaluate('bash', { command: `true ${pad70} ; echo "不要读 secrets 目录"` });
@@ -353,24 +398,37 @@ test('POSIX 行续接 \\\n 与 \\\r\n 折叠，偶数反斜杠保持字面量', 
   assert.equal(even.candidates.some((c) => c.includes('\\\\')), true);
 });
 
-test('expandShellBraces 超过 32 分支：第 33 项 secrets / 多组溢出 / sec\\ets 均被拦截，无害 35 项不误伤', async () => {
+test('expandShellBraces 超过 32 分支：只按已枚举分支判断，溢出分支 / 折叠通配符猜测不再拦', async () => {
   const pad32 = Array.from({ length: 32 }, (_, i) => `d${i}`).join(',');
   const status = expandShellBracesWithStatus(`${TILDE_DATA}/{${pad32},secrets}/slack.token`, 32);
   assert.equal(status.truncated, true);
   assert.equal(status.variants.length, 32);
-  assert.equal(status.overflowSuspicious.includes(`${TILDE_DATA}/secrets/slack.token`), true);
+  assert.equal(status.variants.includes(`${TILDE_DATA}/secrets/slack.token`), false, '第 33 个分支不枚举');
 
   saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  // 正对照：secrets 在已枚举的前 32 个分支里 → 正常花括号展开确定命中，仍然拦
+  const enumeratedHit = await evaluate('bash', { command: `cat ${TILDE_DATA}/{secrets,${pad32}}/slack.token` });
+  assert.equal(enumeratedHit.decision, 'deny');
+  assert.equal(enumeratedHit.capability, 'shell.dangerous');
+
+  // 第 33 个分支 / 多组溢出 / 折叠通配符猜测都不再拦（无法确认 → 放行）
   for (const command of [
     `cat ${TILDE_DATA}/{${pad32},secrets}/slack.token`,
     `cat ${TILDE_DATA}/{${pad32},sec\\rets}/slack.token`,
     `cat ${TILDE_DATA}/{${pad32},auth.password}`,
-    `cat ${TILDE_DATA}/{s,x}{e,y}{c,z}{r,w}{e,v}{t,u}{s,q}/slack.token`,
   ]) {
     const verdict = await evaluate('bash', { command });
-    assert.equal(verdict.decision, 'deny', `超 32 分支不得绕过：${command.slice(0, 80)}`);
-    assert.equal(verdict.capability, 'shell.dangerous');
+    assert.equal(verdict.decision, 'allow', `花括号溢出只剩猜测，应放行：${command.slice(0, 80)}`);
+    assert.equal(verdict.capability, 'shell');
+    assert.equal(verdict.refused, undefined);
   }
+  // 多组花括号：虽然总数超过 32，但按顺序展开后的前 32 个分支里真的枚举到了 `<data>/secrets/slack.token`
+  // （确定命中，不是折叠通配符猜测）→ 仍拦。
+  const enumeratedNested = await evaluate('bash', {
+    command: `cat ${TILDE_DATA}/{s,x}{e,y}{c,z}{r,w}{e,v}{t,u}{s,q}/slack.token`,
+  });
+  assert.equal(enumeratedNested.decision, 'deny');
+  assert.equal(enumeratedNested.capability, 'shell.dangerous');
 
   const pad35 = Array.from({ length: 35 }, (_, i) => `f${i}`).join(',');
   const harmlessSingle = await evaluate('bash', { command: `cat ${TILDE_DATA}/{${pad35}}/notes.txt` });
@@ -379,7 +437,7 @@ test('expandShellBraces 超过 32 分支：第 33 项 secrets / 多组溢出 / s
   assert.equal(harmlessOutside.decision, 'allow', harmlessOutside.reason);
 });
 
-test('matchGlobComponent 支持 POSIX []s]ecrets、无 ReDoS 回溯；globCouldReachProtectedSecrets 支持 **', async () => {
+test('matchGlobComponent 支持 POSIX []s]ecrets、无 ReDoS 回溯；glob 可能触及凭据目录的放行，锚定在 secrets 内的仍拦', async () => {
   assert.equal(matchGlobComponent('[]s]ecrets', 'secrets'), true);
   assert.equal(matchGlobComponent('[]s]ecrets', ']ecrets'), true);
   assert.equal(matchGlobComponent('[!]s]ecrets', 'secrets'), false);
@@ -391,6 +449,7 @@ test('matchGlobComponent 支持 POSIX []s]ecrets、无 ReDoS 回溯；globCouldR
   assert.equal(Date.now() - started < 200, true, '非回溯 glob 匹配不得卡顿');
 
   saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  // 只靠通配符可能碰到凭据目录（无法确认）→ 放行
   for (const command of [
     `cat ${TILDE_DATA}/**/secrets/slack.token`,
     `cat ${TILDE_DATA}/**`,
@@ -399,12 +458,19 @@ test('matchGlobComponent 支持 POSIX []s]ecrets、无 ReDoS 回溯；globCouldR
     `cat ${TILDE_DATA}/[]s]ecrets/slack.token`,
   ]) {
     const verdict = await evaluate('bash', { command });
-    assert.equal(verdict.decision, 'deny', `glob ** / []s] 不得绕过：${command}`);
+    assert.equal(verdict.decision, 'allow', `glob 仅可能触及凭据目录，应放行：${command}`);
+    assert.equal(verdict.capability, 'shell');
+    assert.equal(verdict.refused, undefined);
+  }
+  // 正对照：通配符前的固定目录已在凭据目录内 → 确定命中，照旧拦
+  for (const command of [`cat ${TILDE_SECRETS}/*`, `cat ${TILDE_SECRETS}/**`, `cat ${TILDE_SECRETS}/slack*`]) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `固定目录已在 secrets 内仍须拦：${command}`);
     assert.equal(verdict.capability, 'shell.dangerous');
   }
 });
 
-test('兜底扫描不被 64 个无害 glob 诱饵挤占，且超时分支按 POSIX 去转义并展开变量', async () => {
+test('不再用“像凭据”兜底猜测：超预算诱饵不拦、时间上限仍在且已取出的明确路径照常保留', async () => {
   saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
   const pad600 = Array.from({ length: 600 }, (_, i) => `p${i}`).join(' ');
   const globDecoys = Array.from({ length: 100 }, (_, i) => `/tmp/g${i}*`).join(' ');
@@ -414,20 +480,108 @@ test('兜底扫描不被 64 个无害 glob 诱饵挤占，且超时分支按 POS
     `true ${pad600} ${globDecoys} ; cat ${TILDE_DATA}/auth.*`,
   ]) {
     const verdict = await evaluate('bash', { command });
-    assert.equal(verdict.decision, 'deny', `诱饵 glob 不得挤占高危凭据 glob：${command.slice(-50)}`);
-    assert.equal(verdict.capability, 'shell.dangerous');
+    assert.equal(verdict.decision, 'allow', `超预算尾部不猜测：${command.slice(-50)}`);
+    assert.equal(verdict.capability, 'shell');
   }
 
-  const timeoutScan = scanShellPathCandidates(
-    'a b c d e f ' + 'x '.repeat(200) + '${PI_BOT_DATA}/secr\\ets/slack.token',
-    { env: { HOME, PI_BOT_DATA: DATA }, maxTokens: 3, maxMs: 0 },
-  );
-  assert.equal(timeoutScan.truncated, true);
-  assert.equal(
-    timeoutScan.candidates.some((item) => item.includes('secrets')),
-    true,
-    `超时兜底应按 POSIX 去转义并保留 secrets 候选：${JSON.stringify(timeoutScan.candidates.slice(-5))}`,
-  );
+  const tokens = Array.from({ length: 200 }, (_, i) => `x${i}`).join(' ');
+  const started = Date.now();
+  const timeoutScan = scanShellPathCandidates(tokens, { env: { HOME, PI_BOT_DATA: DATA }, maxMs: 0 });
+  assert.equal(timeoutScan.truncated, true, '时间预算到点即停止扫描');
+  assert.equal(timeoutScan.candidates.length < 200, true);
+  assert.equal(Date.now() - started < 1000, true, '扫描时间上限仍然有效，不卡顿');
+  // 超时截断前已取出的明确密钥路径照常保留
+  const earlyScan = scanShellPathCandidates(`${TILDE_SECRETS}/slack.token ${tokens}`, {
+    env: { HOME, PI_BOT_DATA: DATA },
+    maxMs: 0,
+  });
+  assert.equal(earlyScan.truncated, true);
+  assert.equal(earlyScan.candidates.includes(`${TILDE_SECRETS}/slack.token`), true);
+});
+
+// ---------------------------------------------------------------- 7. 新口径：确定命中才拦，拿不准放行（原生 evaluateCall 全清单）
+test('新口径清单（原生）：明确路径与锚定通配符仍拦；通配符可达 / ~user / 花括号溢出 / 超预算放行', async () => {
+  saveSecurityPolicy({ preset: 'open', backgroundApproval: 'auto_allow' });
+  const ws = platform.store.resolveCwd(bot);
+  fs.mkdirSync(ws, { recursive: true });
+  const link = path.join(ws, 'to-secrets');
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(PATHS.secrets, link);
+
+  const denied = [
+    `cat ${PATHS.secrets}/slack.token`,
+    `cat ${TILDE_SECRETS}/slack.token`,
+    `cat "$HOME/.pi-bot-data/secrets/slack.token"`,
+    `cat '${TILDE_SECRETS}/slack.token'`,
+    `cat ${TILDE_DATA}/secrets/../secrets/slack.token`,
+    `cat ${TILDE_DATA}/secr\\ets/slack.token`,
+    `cat ${TILDE_DATA}/{secrets,x}/slack.token`,
+    `cat ${TILDE_DATA}/auth.password`,
+    `cat ${TILDE_SECRETS}/*`,
+    `cat ${TILDE_SECRETS}/**`,
+    'cat to-secrets/slack.token',
+  ];
+  for (const command of denied) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'deny', `确定命中必须拒绝：${command}`);
+    assert.equal(verdict.capability, 'shell.dangerous', command);
+    assert.ok(verdict.refused, command);
+  }
+
+  const pad600 = Array.from({ length: 600 }, (_, i) => `p${i}`).join(' ');
+  const pad32 = Array.from({ length: 32 }, (_, i) => `d${i}`).join(',');
+  const allowed = [
+    `cat ${TILDE_DATA}/**`,
+    'cat ~/**/secrets/slack.token',
+    `cat ${TILDE_DATA}/*`,
+    `cat ${TILDE_DATA}/secr*`,
+    `cat ${TILDE_DATA}/secr*/slack.token`,
+    `cat ${TILDE_DATA}/**/secrets/slack.token`,
+    `cat ${TILDE_DATA}/auth.*`,
+    `cat ~someone/.pi-bot-data/secrets/slack.token`,
+    `cat ~root/.pi-bot-data/auth.password`,
+    `cat ${TILDE_DATA}/{${pad32},secrets}/slack.token`,
+    `true ${pad600} ; cat ${TILDE_SECRETS}/slack.token`,
+  ];
+  for (const command of allowed) {
+    const verdict = await evaluate('bash', { command });
+    assert.equal(verdict.decision, 'allow', `拿不准必须放行：${command.slice(0, 80)}`);
+    assert.equal(verdict.refused, undefined);
+  }
+
+  // 含 `/**` 的写文件命令（JSDoc 注释）能通过
+  const writeWithComment = `cat > src/note.ts <<'EOF'\n/** docs */\nexport const x = 1;\nEOF`;
+  assert.equal((await evaluate('bash', { command: writeWithComment })).decision, 'allow');
+  const evalWithComment = `node -e "fs.writeFileSync('note.ts', '/** hi */')"`;
+  assert.equal((await evaluate('bash', { command: evalWithComment })).decision, 'allow');
+
+  assert.equal(platform.db.listApprovals('pending').filter((row) => row.botId === bot.id).length, 0, '硬规则拒绝与放行都不弹卡');
+  fs.rmSync(link, { force: true });
+});
+
+test('放行的“可能碰到”只记一条不打扰用户的日志，不带完整命令或凭据值', async () => {
+  const { findProtectedSecretsInCommand } = await import('../src/runtime/approval-helpers.js');
+  const ws = platform.store.resolveCwd(bot);
+  fs.mkdirSync(ws, { recursive: true });
+  const chunks: string[] = [];
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, ..._rest: unknown[]) => {
+    chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stdout.write;
+  const marker = 'sk-marker-must-not-be-logged';
+  try {
+    const hit = findProtectedSecretsInCommand(ws, `cat ${TILDE_DATA}/** ; echo ${marker}`);
+    assert.equal(hit, undefined, '只可能碰到的通配符不命中');
+  } finally {
+    process.stdout.write = originalWrite;
+  }
+  const line = chunks.join('').split('\n').find((item) => item.includes('已按规则放行'));
+  assert.ok(line, '应记一条放行日志');
+  assert.match(line!, /glob-could-reach/);
+  assert.equal(line!.includes(marker), false, '日志不得带凭据值');
+  assert.equal(line!.includes('cat '), false, '日志不得带完整命令');
+  assert.equal(line!.includes(`${TILDE_DATA}/**`), false, '日志不得带命令里的候选路径');
 });
 
 test('secret_bash 在远端 SSH 会话下仍按宿主机工作区强制执行凭据硬拒', async () => {

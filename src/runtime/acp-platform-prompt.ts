@@ -113,6 +113,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     '- 当前网页端没有本地文件查看器：回复里提到代码文件、文档或行号时，请直接用行内代码（如 `src/app.ts`），不要写成 `file://` 或相对路径的 Markdown 链接。',
     '- 跨会话事实、用户纠正、稳定偏好与踩坑经验请按 `<memory-guide>` 主动调用平台 MCP 工具 `memory`（或 `memory_files` 主题文件）沉淀，不要只留在当前会话或写入外部 CLI 本地私有记忆；检索历史上下文请用 `memory_search`。',
     '- 需要查看或操作平台已登记的远程机器时，请调用平台 MCP 工具 `env_list` 查询机器列表，并用 `remote_bash`（显式传 `machine` 和 `command`）在对应远程机器上执行命令。',
+    '- 操作已登记的远程机器时优先用平台 MCP 工具 `remote_bash`（显式传 `machine` 和 `command`），不要用本机 `bash` 拼 `ssh` 来访问已登记的机器。',
     '- 需要查看或操作用户已连接的浏览器页面（快照、点击、填表、上传、截图、抓包等）时，请调用平台 MCP 的 `browser_*` 工具；若连接了多台浏览器，通过 `assetId` 指定浏览器名称（写操作按平台安全策略走审批）。',
     '- 需要使用平台隔离凭据库中的密钥时，先用 `list_secrets` 查看变量名，通过 `secret_bash` 以 `$KEY_NAME` 引用执行（宿主机自动脱敏，明文不会暴露）；不要要求用户在聊天消息里发密钥。',
     '- 需要使用或维护平台技能时，可调用 `skill_list`、`skill_read`、`skill_save`（以及非 Swarm 会话下的 `skill_promote`）。',
