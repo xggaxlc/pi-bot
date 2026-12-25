@@ -205,7 +205,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       kind: KIND_SCHEMA,
       id: str({ description: '要发布或回滚的内核插件 id。' }),
       rollbackTo: opt(str({ description: '若提供备份版本号（时间戳，或填 latest 回滚到最近一版），则执行回滚而非发布草稿。' })),
-      enable: opt(bool({ description: '发布后是否启用该内核插件（默认沿用已有状态，新安装默认停用）。' })),
+      enable: opt(bool({ description: '发布后是否启用该内核插件：首次发布省略时默认启用，覆盖发布省略时沿用已有启停状态，显式传 false 则停用（注意：手动放进插件目录后被自动发现的插件默认停用，与此不同）。' })),
       scope: opt(SCOPE_SCHEMA),
       config: opt(map(unknown(), { description: '发布后写入的配置项。' })),
       discardDraft: opt(bool({ description: '发布成功后是否清理草稿目录，默认 true。' })),
