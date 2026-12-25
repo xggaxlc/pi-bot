@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Hono } from 'hono';
 import { KernelClientBundler, MAX_CLIENT_BUNDLE_BYTES, PluginKernel } from '../src/kernel/index.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
+import { importWeb } from './helpers/web.js';
 
 const tempDirs: string[] = [];
 
@@ -99,14 +100,14 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
             }
           `,
           'client.tsx': `
-            import { defineClientPlugin, slots, api } from 'pi-bot/client';
+            import { defineClientPlugin } from 'pi-bot/client';
             import { Card } from './components/Card';
 
             export default defineClientPlugin({
-              id: 'ui-demo',
-              setup() {
-                slots.register('sidebar', Card);
-                return { api, Card };
+              apply(ctx) {
+                const off = ctx.slots.registerList('sidebar.section', Card, { order: 10 });
+                ctx.effect(() => off);
+                return { api: ctx.api, Card };
               },
             });
           `,
@@ -207,7 +208,7 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
         flushSync: (fn: () => unknown) => fn(),
       };
       const mockPiBotClient = {
-        slots: { register: (slot: string, comp: unknown) => registered.push({ slot, comp }) },
+        slots: { registerList: () => () => {} },
         api: { tag: 'mock-api' },
         useSlice: () => undefined,
         useI18n: () => (k: string) => k,
@@ -226,14 +227,41 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
       const bundleFile = path.join(root, 'loaded-client.mjs');
       fs.writeFileSync(bundleFile, code, 'utf8');
       const loadedMod = (await import(`${pathToFileURL(bundleFile).href}?t=${Date.now()}`)) as {
-        default: { id: string; setup(): { api: { tag: string }; Card: (props: { name: string }) => { type: unknown; props: { children: { props: { children: unknown[] } } } } } };
+        default: {
+          apply(ctx: {
+            pluginId: string;
+            slots: { registerList: (slot: string, comp: unknown, opts?: { order?: number }) => () => void };
+            api: { tag: string };
+            effect: (fn: () => void | (() => void)) => void;
+          }): { api: { tag: string }; Card: (props: { name: string }) => { type: unknown; props: { children: { props: { children: unknown[] } } } } };
+        };
       };
-      assert.equal(loadedMod.default.id, 'ui-demo');
-      const setupResult = loadedMod.default.setup();
-      assert.equal(setupResult.api.tag, 'mock-api');
+      const cleanups: Array<() => void> = [];
+      let disposed = false;
+      const applyResult = loadedMod.default.apply({
+        pluginId: 'ui-demo',
+        slots: {
+          registerList: (slot: string, comp: unknown) => {
+            registered.push({ slot, comp });
+            return () => {
+              disposed = true;
+            };
+          },
+        },
+        api: { tag: 'mock-api' },
+        effect: (fn) => {
+          const c = fn();
+          if (typeof c === 'function') cleanups.push(c);
+        },
+      });
+      assert.equal(applyResult.api.tag, 'mock-api');
       assert.equal(registered.length, 1);
-      assert.equal(registered[0]!.slot, 'sidebar');
-      const rendered = setupResult.Card({ name: 'pi' });
+      assert.equal(registered[0]!.slot, 'sidebar.section');
+      assert.equal(disposed, false, 'ctx.effect(() => off) must NOT immediately dispose registration');
+      assert.equal(cleanups.length, 1);
+      cleanups[0]!();
+      assert.equal(disposed, true);
+      const rendered = applyResult.Card({ name: 'pi' });
       assert.equal(rendered.type, mockReact.Fragment);
       assert.deepEqual(rendered.props.children.props.children, ['hello:pi', ':', 1]);
     } finally {
@@ -464,5 +492,73 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
     } finally {
       await kernel.stop();
     }
+  });
+
+  it('compiles examples/kernel-plugins/feishu-swarm-bridge/client.tsx and mounts/disposes slots cleanly via real loader + SlotRegistry', async () => {
+    const root = makeTempDir('pi-bot-example-client-e2e-');
+    const exampleDir = path.resolve('examples/kernel-plugins/feishu-swarm-bridge');
+    const bundler = new KernelClientBundler();
+    const bundled = await bundler.bundle('feishu-swarm-bridge', exampleDir, 'client.tsx');
+    assert.ok(bundled.code.length > 0);
+    assert.match(bundled.hash, /^[0-9a-f]{12}$/);
+
+    const { SlotRegistry } = await importWeb<any>('plugins/slotRegistry');
+    const { KernelClientPluginLoader } = await importWeb<any>('plugins/clientLoader');
+    const { installPlatformModules } = await importWeb<any>('plugins/platformModules');
+
+    const reg = new SlotRegistry();
+    const bundleFile = path.join(root, 'feishu-swarm-bridge.client.mjs');
+    fs.writeFileSync(bundleFile, bundled.code, 'utf8');
+
+    const loader = new KernelClientPluginLoader({
+      registry: reg,
+      installModules: () => {
+        installPlatformModules();
+      },
+      fetcher: async () => ({
+        safeMode: false,
+        clients: [
+          {
+            id: 'feishu-swarm-bridge',
+            name: 'Feishu Swarm Bridge',
+            version: '1.0.0',
+            clientEntry: 'client.tsx',
+            bundleHash: bundled.hash,
+            bundleUrl: `/api/kernel-plugins/feishu-swarm-bridge/client.js?h=${bundled.hash}`,
+            scope: { scope: 'global' },
+            config: {},
+            botConfigs: {},
+          },
+        ],
+      }),
+      importer: async () =>
+        (await import(`${pathToFileURL(bundleFile).href}?t=${Date.now()}`)) as any,
+      onError: (pluginId: string, err: unknown) => {
+        throw new Error(`Unexpected loader error for ${pluginId}: ${String(err)}`);
+      },
+    });
+
+    await loader.sync();
+    assert.deepEqual(loader.getActiveIds(), ['feishu-swarm-bridge']);
+
+    const inspectorEntries = reg.getList('inspector.section');
+    assert.equal(inspectorEntries.length, 1, 'inspector.section must stay registered after apply');
+    assert.equal(inspectorEntries[0]!.pluginId, 'feishu-swarm-bridge');
+    assert.equal(inspectorEntries[0]!.order, 40);
+
+    const botTabEntries = reg.getKeyedEntries('bot.settings.tab');
+    assert.equal(botTabEntries.length, 1, 'bot.settings.tab must stay registered after apply');
+    assert.equal(botTabEntries[0]!.pluginId, 'feishu-swarm-bridge');
+    assert.equal(botTabEntries[0]!.key, 'feishu-swarm-bridge');
+    assert.deepEqual(botTabEntries[0]!.meta, {
+      id: 'feishu-swarm-bridge',
+      label: 'Feishu Swarm',
+      shortLabel: 'Swarm',
+    });
+
+    loader.disposeAll();
+    assert.deepEqual(loader.getActiveIds(), []);
+    assert.equal(reg.getList('inspector.section').length, 0);
+    assert.equal(reg.getKeyedEntries('bot.settings.tab').length, 0);
   });
 });

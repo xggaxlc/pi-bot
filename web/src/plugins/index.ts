@@ -1,5 +1,5 @@
 export * from './types';
-export { CORE_SLOT_SHAPES, SlotRegistry, slotRegistry } from './slotRegistry';
+export { CORE_SLOT_SHAPES, SlotRegistry, isSlotEntryEnabledForBot, slotRegistry } from './slotRegistry';
 export {
   ChainSlot,
   KeyedSlot,

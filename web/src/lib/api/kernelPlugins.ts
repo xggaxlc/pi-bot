@@ -24,14 +24,21 @@ export function reloadKernelPlugins(): Promise<{ ok: boolean } & KernelPluginsLi
 
 export function reloadKernelPlugin(
   id: string,
-): Promise<{ ok: boolean; plugin: KernelPluginView; services: KernelServiceSummary[] }> {
-  return api<{ ok: boolean; plugin: KernelPluginView; services: KernelServiceSummary[] }>(
-    `/api/kernel-plugins/${encodeURIComponent(id)}/reload`,
-    {
-      method: 'POST',
-      body: {},
-    },
-  );
+): Promise<{
+  ok: boolean;
+  plugin: KernelPluginView;
+  plugins?: KernelPluginView[];
+  services?: KernelServiceSummary[];
+}> {
+  return api<{
+    ok: boolean;
+    plugin: KernelPluginView;
+    plugins?: KernelPluginView[];
+    services?: KernelServiceSummary[];
+  }>(`/api/kernel-plugins/${encodeURIComponent(id)}/reload`, {
+    method: 'POST',
+    body: {},
+  });
 }
 
 export function updateKernelPluginState(
@@ -43,14 +50,21 @@ export function updateKernelPluginState(
     botId?: string;
     botConfig?: Record<string, unknown>;
   },
-): Promise<{ ok: boolean; plugin: KernelPluginView; services: KernelServiceSummary[] }> {
-  return api<{ ok: boolean; plugin: KernelPluginView; services: KernelServiceSummary[] }>(
-    `/api/kernel-plugins/${encodeURIComponent(id)}/state`,
-    {
-      method: 'PUT',
-      body: patch,
-    },
-  );
+): Promise<{
+  ok: boolean;
+  plugin: KernelPluginView;
+  plugins?: KernelPluginView[];
+  services?: KernelServiceSummary[];
+}> {
+  return api<{
+    ok: boolean;
+    plugin: KernelPluginView;
+    plugins?: KernelPluginView[];
+    services?: KernelServiceSummary[];
+  }>(`/api/kernel-plugins/${encodeURIComponent(id)}/state`, {
+    method: 'PUT',
+    body: patch,
+  });
 }
 
 export interface KernelPluginBackupItem {
@@ -77,6 +91,7 @@ export function rollbackKernelPlugin(
   id: string;
   restoredFrom?: string;
   plugin?: KernelPluginView;
+  plugins?: KernelPluginView[];
   services?: KernelServiceSummary[];
   error?: string;
 }> {
@@ -85,6 +100,7 @@ export function rollbackKernelPlugin(
     id: string;
     restoredFrom?: string;
     plugin?: KernelPluginView;
+    plugins?: KernelPluginView[];
     services?: KernelServiceSummary[];
     error?: string;
   }>(`/api/kernel-plugins/${encodeURIComponent(id)}/rollback`, {
@@ -95,11 +111,24 @@ export function rollbackKernelPlugin(
 
 export function uninstallKernelPlugin(
   id: string,
-): Promise<{ ok: boolean; id: string; uninstalled: true; trashPath?: string; error?: string }> {
-  return api<{ ok: boolean; id: string; uninstalled: true; trashPath?: string; error?: string }>(
-    `/api/kernel-plugins/${encodeURIComponent(id)}`,
-    {
-      method: 'DELETE',
-    },
-  );
+): Promise<{
+  ok: boolean;
+  id: string;
+  uninstalled: true;
+  trashPath?: string;
+  plugins?: KernelPluginView[];
+  services?: KernelServiceSummary[];
+  error?: string;
+}> {
+  return api<{
+    ok: boolean;
+    id: string;
+    uninstalled: true;
+    trashPath?: string;
+    plugins?: KernelPluginView[];
+    services?: KernelServiceSummary[];
+    error?: string;
+  }>(`/api/kernel-plugins/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
 }

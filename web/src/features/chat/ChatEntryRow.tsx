@@ -161,7 +161,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
   onAnswerDecision,
 }: ChatEntryRowProps) {
   const { t } = useI18n();
-  const customRenderer = useKeyedSlot('entry.renderer', entry.kind);
+  const customRenderer = useKeyedSlot('entry.renderer', entry.kind, undefined, activeBot?.id);
   if (workCard) {
     return (
       <WorkCardRow
@@ -221,6 +221,7 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       <KeyedSlot
         name="entry.renderer"
         slotKey={entry.kind}
+        botId={activeBot?.id}
         slotProps={{ entry, activeBot, allBots }}
       />
     );

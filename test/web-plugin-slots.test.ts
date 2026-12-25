@@ -5,11 +5,13 @@ import { h, importWeb, installSsrDialogPortal, react, renderUi } from './helpers
 
 installSsrDialogPortal();
 
-const { SlotRegistry, slotRegistry, CORE_SLOT_SHAPES } = await importWeb<any>('plugins/slotRegistry');
+const { SlotRegistry, slotRegistry, CORE_SLOT_SHAPES, isSlotEntryEnabledForBot } =
+  await importWeb<any>('plugins/slotRegistry');
 const { ListSlot, KeyedSlot, SingleSlot, ChainSlot } = await importWeb<any>('plugins/Slot');
 const { KernelClientPluginLoader } = await importWeb<any>('plugins/clientLoader');
 const { installPlatformModules, createPlatformModules, defineClientPlugin } = await importWeb<any>('plugins/platformModules');
 const { ErrorBoundary } = await importWeb<any>('components/ErrorBoundary');
+const { markAuthRequired, onAuthRequired, resetAuthState } = await importWeb<any>('lib/auth');
 
 const BOT: any = {
   id: 'bot-a',
@@ -560,6 +562,194 @@ test('Core shell mounts render registered plugins for entry.renderer, inspector.
   }
 });
 
+test('KernelClientPluginLoader: re-applies plugin when config, botConfigs, or scope changes with identical bundleHash', async () => {
+  const reg = new SlotRegistry();
+  const events: string[] = [];
+
+  let response: any = {
+    safeMode: false,
+    clients: [
+      {
+        id: 'cfg-plugin',
+        name: 'Cfg Plugin',
+        version: '1.0.0',
+        clientEntry: 'client.tsx',
+        bundleHash: 'same-hash',
+        bundleUrl: '/api/kernel-plugins/cfg-plugin/client.js?h=same-hash',
+        scope: { scope: 'global' },
+        config: { prefix: 'A' },
+        botConfigs: {},
+      },
+    ],
+  };
+
+  const loader = new KernelClientPluginLoader({
+    registry: reg,
+    fetcher: async () => response,
+    installModules: () => {},
+    importer: async () => ({
+      default: defineClientPlugin({
+        apply(ctx: any) {
+          events.push(`apply:${ctx.config.prefix}:${ctx.scope?.scope}:${Object.keys(ctx.botConfigs).join(',')}`);
+          const off = ctx.slots.registerList('inspector.section', () => h('span', null, ctx.config.prefix));
+          ctx.effect(() => () => {
+            events.push(`dispose:${ctx.config.prefix}:${ctx.scope?.scope}`);
+            off();
+          });
+        },
+      }),
+    }),
+  });
+
+  await loader.sync();
+  assert.deepEqual(events, ['apply:A:global:']);
+
+  // No-op sync: identical hash, url, and stateKey must NOT re-apply
+  await loader.sync();
+  assert.deepEqual(events, ['apply:A:global:']);
+
+  // Config change with identical bundleHash/bundleUrl MUST dispose & re-apply
+  response = {
+    ...response,
+    clients: [{ ...response.clients[0], config: { prefix: 'B' } }],
+  };
+  await loader.sync();
+  assert.deepEqual(events, ['apply:A:global:', 'dispose:A:global', 'apply:B:global:']);
+
+  // botConfigs change MUST dispose & re-apply
+  response = {
+    ...response,
+    clients: [{ ...response.clients[0], botConfigs: { 'bot-a': { muted: true } } }],
+  };
+  await loader.sync();
+  assert.deepEqual(events, [
+    'apply:A:global:',
+    'dispose:A:global',
+    'apply:B:global:',
+    'dispose:B:global',
+    'apply:B:global:bot-a',
+  ]);
+
+  // scope change MUST dispose & re-apply and update SlotEntry scope
+  response = {
+    ...response,
+    clients: [{ ...response.clients[0], scope: { scope: 'selected', bots: ['bot-b'] } }],
+  };
+  await loader.sync();
+  assert.deepEqual(reg.getList('inspector.section')[0]?.scope, { scope: 'selected', bots: ['bot-b'] });
+  assert.equal(events.at(-1), 'apply:B:selected:bot-a');
+});
+
+test('SlotRegistry & Slot components enforce bot scope (off, selected, deny, global) with fallback', async () => {
+  assert.equal(isSlotEntryEnabledForBot({}, 'bot-a'), true);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'global' } }, 'bot-a'), true);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'global', deny: ['bot-a'] } }, 'bot-a'), false);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'global', deny: ['bot-a'] } }, 'bot-b'), true);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'off' } }, 'bot-a'), false);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'off' } }, undefined), false);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'selected', bots: ['bot-a'] } }, 'bot-a'), true);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'selected', bots: ['bot-a'] } }, 'bot-b'), false);
+  assert.equal(isSlotEntryEnabledForBot({ scope: { scope: 'selected', bots: ['bot-a'] } }, undefined), false);
+  assert.equal(
+    isSlotEntryEnabledForBot({ scope: { scope: 'selected', bots: ['bot-a'], deny: ['bot-a'] } }, 'bot-a'),
+    false,
+  );
+
+  const reg = new SlotRegistry();
+  // Host-assigned scope via forPlugin must win even if options try to spoof a wider scope
+  const scopedA = reg.forPlugin('plugin-a', { scope: 'selected', bots: ['bot-a'] });
+  scopedA.registerList('inspector.section', () => h('span', null, 'ONLY_A'), {
+    scope: { scope: 'global' },
+  });
+  const scopedOff = reg.forPlugin('plugin-off', { scope: 'off' });
+  scopedOff.registerList('inspector.section', () => h('span', null, 'OFF_PLUGIN'));
+  const scopedDeny = reg.forPlugin('plugin-deny', { scope: 'global', deny: ['bot-a'] });
+  scopedDeny.registerList('inspector.section', () => h('span', null, 'NOT_FOR_A'));
+
+  const htmlA = await renderUi(h(ListSlot, { name: 'inspector.section', botId: 'bot-a', registry: reg }));
+  assert.match(htmlA, /ONLY_A/);
+  assert.doesNotMatch(htmlA, /OFF_PLUGIN/);
+  assert.doesNotMatch(htmlA, /NOT_FOR_A/);
+
+  const htmlB = await renderUi(h(ListSlot, { name: 'inspector.section', botId: 'bot-b', registry: reg }));
+  assert.doesNotMatch(htmlB, /ONLY_A/);
+  assert.doesNotMatch(htmlB, /OFF_PLUGIN/);
+  assert.match(htmlB, /NOT_FOR_A/);
+
+  // KeyedSlot falls back to lower-priority global entry when higher-priority entry is excluded for bot-a
+  reg.registerKeyed('entry.renderer', 'k.shared', () => h('span', null, 'HIGH_B'), {
+    pluginId: 'hi',
+    priority: 10,
+    scope: { scope: 'selected', bots: ['bot-b'] },
+  });
+  reg.registerKeyed('entry.renderer', 'k.shared', () => h('span', null, 'LOW_GLOBAL'), {
+    pluginId: 'lo',
+    priority: 0,
+    scope: { scope: 'global' },
+  });
+  const keyedA = await renderUi(
+    h(KeyedSlot, { name: 'entry.renderer', slotKey: 'k.shared', botId: 'bot-a', registry: reg }),
+  );
+  assert.match(keyedA, /LOW_GLOBAL/);
+  const keyedB = await renderUi(
+    h(KeyedSlot, { name: 'entry.renderer', slotKey: 'k.shared', botId: 'bot-b', registry: reg }),
+  );
+  assert.match(keyedB, /HIGH_B/);
+});
+
+test('onAuthRequired tears down active kernel client plugins via disposeAll()', async () => {
+  resetAuthState();
+  const reg = new SlotRegistry();
+  let disposed = false;
+
+  const loader = new KernelClientPluginLoader({
+    registry: reg,
+    installModules: () => {},
+    fetcher: async () => ({
+      safeMode: false,
+      clients: [
+        {
+          id: 'auth-demo',
+          name: 'Auth Demo',
+          version: '1.0.0',
+          clientEntry: 'client.tsx',
+          bundleHash: 'h1',
+          bundleUrl: '/p/auth-demo.js',
+          scope: { scope: 'global' },
+          config: {},
+          botConfigs: {},
+        },
+      ],
+    }),
+    importer: async () => ({
+      default: defineClientPlugin({
+        apply(ctx: any) {
+          const off = ctx.slots.registerList('chat.overlay', () => h('div', null, 'overlay'));
+          ctx.effect(() => () => {
+            disposed = true;
+            off();
+          });
+        },
+      }),
+    }),
+  });
+
+  const offAuth = onAuthRequired(() => loader.disposeAll());
+  try {
+    await loader.sync();
+    assert.deepEqual(loader.getActiveIds(), ['auth-demo']);
+    assert.equal(reg.getList('chat.overlay').length, 1);
+
+    markAuthRequired();
+    assert.equal(disposed, true);
+    assert.deepEqual(loader.getActiveIds(), []);
+    assert.equal(reg.getList('chat.overlay').length, 0);
+  } finally {
+    offAuth();
+    resetAuthState();
+  }
+});
+
 // ------------------------------------------------------------------ helpers
 
 function renderComponentTreeWithFakeHooks(fn: () => any): any {
@@ -570,6 +760,7 @@ function renderComponentTreeWithFakeHooks(fn: () => any): any {
   const prev = target ? target.H : internals?.current;
   const dispatcher = {
     useSyncExternalStore: (_sub: any, getSnapshot: () => any) => getSnapshot(),
+    useMemo: (factory: () => any) => factory(),
   };
   if (target) target.H = dispatcher;
   else if (internals) internals.current = dispatcher;

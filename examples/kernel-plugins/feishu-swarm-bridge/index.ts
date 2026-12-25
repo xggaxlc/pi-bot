@@ -167,7 +167,7 @@ export default defineKernelPlugin<BridgeConfig>({
         const result = await ctx.feishu.service.sendToGroup({
           botId: reply.botId,
           conversationId: reply.conversationId,
-          session: 'other',
+          session: 'dm',
           requestId: `fsb:${reply.externalMessageId ?? Date.now()}`,
           text: outboundText,
         });
@@ -256,7 +256,7 @@ export default defineKernelPlugin<BridgeConfig>({
           },
         },
         risk: 'read',
-        sessionKinds: ['dm', 'work', 'swarm'],
+        sessionKinds: ['dm', 'assignment', 'swarm'],
         execute: async (args, context) => ({
           text: formatOverviewText(typeof args.botId === 'string' && args.botId.trim() ? args.botId : context.botId),
         }),

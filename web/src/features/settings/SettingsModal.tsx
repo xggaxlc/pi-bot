@@ -73,9 +73,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     TAB_GROUPS.find((group) => group.tabIds.includes(tab)) ?? TAB_GROUPS[0];
   const showFooter =
     form.dirty || form.saving || form.saved || Boolean(form.error) || Boolean(form.retentionConfirm);
-  const currentTabDirty = form.dirtyTabs.has(tab);
+  const currentTabDirty = !activePluginTab && form.dirtyTabs.has(tab);
   const otherDirtyTabLabels = [...form.dirtyTabs]
-    .filter((id) => id !== tab)
+    .filter((id) => activePluginTab !== null || id !== tab)
     .map((id) => {
       const meta = tabById.get(id);
       return meta ? t(meta.labelKey) : id;

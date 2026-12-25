@@ -1,4 +1,5 @@
 import type React from 'react';
+import type { ExtensionScope } from '../types';
 import type {
   ChainSlotProps,
   CoreSlotName,
@@ -9,6 +10,20 @@ import type {
   SlotRegistrationOptions,
   SlotShape,
 } from './types';
+
+export function isSlotEntryEnabledForBot(
+  entry: Pick<SlotEntry, 'scope'>,
+  botId?: string | null,
+): boolean {
+  const scope = entry.scope;
+  if (!scope) return true;
+  if (scope.scope === 'off') return false;
+  if (botId && Array.isArray(scope.deny) && scope.deny.includes(botId)) return false;
+  if (scope.scope === 'selected') {
+    return Boolean(botId && Array.isArray(scope.bots) && scope.bots.includes(botId));
+  }
+  return true;
+}
 
 export const CORE_SLOT_SHAPES: Readonly<Record<CoreSlotName, SlotShape>> = Object.freeze({
   'entry.renderer': 'keyed',
@@ -83,6 +98,7 @@ export class SlotRegistry implements ScopedSlotRegistry {
       slot,
       shape,
       pluginId,
+      ...(options.scope !== undefined ? { scope: options.scope } : {}),
       priority,
       order,
       seq,
@@ -123,6 +139,7 @@ export class SlotRegistry implements ScopedSlotRegistry {
       shape: 'single',
       component,
       pluginId: options.pluginId,
+      scope: options.scope,
       priority: options.priority,
       order: options.order,
       meta: options.meta,
@@ -139,6 +156,7 @@ export class SlotRegistry implements ScopedSlotRegistry {
       shape: 'list',
       component,
       pluginId: options.pluginId,
+      scope: options.scope,
       priority: options.priority,
       order: options.order,
       meta: options.meta,
@@ -157,6 +175,7 @@ export class SlotRegistry implements ScopedSlotRegistry {
       key,
       component,
       pluginId: options.pluginId,
+      scope: options.scope,
       priority: options.priority,
       order: options.order,
       meta: options.meta,
@@ -173,6 +192,7 @@ export class SlotRegistry implements ScopedSlotRegistry {
       shape: 'chain',
       component,
       pluginId: options.pluginId,
+      scope: options.scope,
       priority: options.priority,
       order: options.order,
       meta: options.meta,
@@ -297,17 +317,27 @@ export class SlotRegistry implements ScopedSlotRegistry {
     return this.version;
   };
 
-  public forPlugin(pluginId: string): ScopedSlotRegistry {
+  public forPlugin(pluginId: string, scope?: ExtensionScope): ScopedSlotRegistry {
+    const withScope = <M,>(options?: SlotHelperOptions<M>): SlotHelperOptions<M> => ({
+      ...options,
+      pluginId,
+      ...(scope !== undefined ? { scope } : {}),
+    });
     return {
-      register: (options) => this.register({ ...options, pluginId }),
+      register: (options) =>
+        this.register({
+          ...options,
+          pluginId,
+          ...(scope !== undefined ? { scope } : {}),
+        }),
       registerSingle: (slot, component, options) =>
-        this.registerSingle(slot, component, { ...options, pluginId }),
+        this.registerSingle(slot, component, withScope(options)),
       registerList: (slot, component, options) =>
-        this.registerList(slot, component, { ...options, pluginId }),
+        this.registerList(slot, component, withScope(options)),
       registerKeyed: (slot, key, component, options) =>
-        this.registerKeyed(slot, key, component, { ...options, pluginId }),
+        this.registerKeyed(slot, key, component, withScope(options)),
       registerChain: (slot, component, options) =>
-        this.registerChain(slot, component, { ...options, pluginId }),
+        this.registerChain(slot, component, withScope(options)),
       getSingle: ((slot: string) => this.getSingle(slot)) as ScopedSlotRegistry['getSingle'],
       getList: ((slot: string) => this.getList(slot)) as ScopedSlotRegistry['getList'],
       getKeyed: ((slot: string, key: string) => this.getKeyed(slot, key)) as ScopedSlotRegistry['getKeyed'],

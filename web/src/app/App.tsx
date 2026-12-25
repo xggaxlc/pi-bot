@@ -115,7 +115,6 @@ export default function App() {
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   const auth = useAuthState();
-  useKernelPluginClients({ enabled: !auth.required });
 
   const { loadConversation, handleRetryTranscript, sseLiveRef, transcriptSeqRef } = useConversationLoader({
     activeBotId,
@@ -140,6 +139,7 @@ export default function App() {
     bootstrapping,
     bootstrapError,
   } = useAppBootstrap(conversationId);
+  useKernelPluginClients({ enabled: !auth.required && !bootstrapping });
   const { refreshUnread, unreadHydrated, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
     activeBot,
     globalSettingsValues,
@@ -565,7 +565,7 @@ export default function App() {
         ) : null}
         <McpElicitationModal />
         <SwarmOverlay conversationId={conversationId} availableModels={availableModels} />
-        <ListSlot name="chat.overlay" slotProps={{ activeBot, conversationId }} />
+        <ListSlot name="chat.overlay" botId={activeBot?.id} slotProps={{ activeBot, conversationId }} />
       </div>
     </TooltipProvider>
   );

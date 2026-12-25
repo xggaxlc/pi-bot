@@ -70,9 +70,29 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       setPlugins(nextPlugins);
       setServices(nextServices);
       if (nextSafe !== undefined) setSafeMode(nextSafe);
+      setScopeDrafts((prev) => {
+        const next = { ...prev };
+        for (const p of nextPlugins) {
+          if (p.id in next) next[p.id] = p.scope;
+        }
+        return next;
+      });
+      setConfigDrafts((prev) => {
+        const next = { ...prev };
+        for (const p of nextPlugins) {
+          if (p.id in next) next[p.id] = { ...p.config };
+        }
+        return next;
+      });
     },
     [],
   );
+
+  const syncDraftForPlugin = useCallback((plugin: KernelPluginView | undefined) => {
+    if (!plugin) return;
+    setScopeDrafts((s) => ({ ...s, [plugin.id]: plugin.scope }));
+    setConfigDrafts((c) => ({ ...c, [plugin.id]: { ...plugin.config } }));
+  }, []);
 
   const load = useCallback(async () => {
     setError(null);
@@ -123,8 +143,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       setNotice(null);
       try {
         const res = await reloadKernelPlugin(id);
-        setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin : p)));
-        setServices(res.services ?? []);
+        if (res.plugins) {
+          applySnapshot(res.plugins, res.services ?? services);
+        } else {
+          await load();
+        }
+        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
         void kernelClientPluginLoader.sync();
         setNotice(t('kplug.reloadedOne', { id }));
       } catch (err) {
@@ -133,7 +157,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [t],
+    [applySnapshot, load, services, syncDraftForPlugin, t],
   );
 
   const handleUpdate = useCallback(
@@ -143,8 +167,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       setNotice(null);
       try {
         const res = await updateKernelPluginState(id, patch);
-        setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin : p)));
-        setServices(res.services ?? []);
+        if (res.plugins) {
+          applySnapshot(res.plugins, res.services ?? services);
+        } else {
+          await load();
+        }
+        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
         void kernelClientPluginLoader.sync();
         if (patch.scope || patch.config) {
           setNotice(t('kplug.stateSaved', { id }));
@@ -155,7 +183,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [t],
+    [applySnapshot, load, services, syncDraftForPlugin, t],
   );
 
   const handleRollback = useCallback(
@@ -168,14 +196,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         if (!res.ok) {
           throw new Error(res.error ?? t('kplug.saveFail'));
         }
-        if (res.plugin) {
-          setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin! : p)));
+        if (res.plugins) {
+          applySnapshot(res.plugins, res.services ?? services);
         } else {
           await load();
         }
-        if (res.services) {
-          setServices(res.services);
-        }
+        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
         void kernelClientPluginLoader.sync();
         void loadBackups(id);
         setNotice(t('kplug.rolledBack', { id, stamp: res.restoredFrom ?? stamp ?? '' }));
@@ -185,7 +211,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [load, loadBackups, t],
+    [applySnapshot, load, loadBackups, services, syncDraftForPlugin, t],
   );
 
   const handleUninstall = useCallback(
@@ -198,8 +224,22 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         if (!res.ok) {
           throw new Error(res.error ?? t('kplug.saveFail'));
         }
-        setPlugins((prev) => prev.filter((p) => p.id !== id));
+        if (res.plugins) {
+          applySnapshot(res.plugins, res.services ?? services);
+        } else {
+          await load();
+        }
         setExpandedIds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setScopeDrafts((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setConfigDrafts((prev) => {
           const next = { ...prev };
           delete next[id];
           return next;
@@ -218,7 +258,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [t],
+    [applySnapshot, load, services, t],
   );
 
   const toggleExpand = (plugin: KernelPluginView) => {
@@ -251,8 +291,8 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           onClick={() => void handleReloadAll()}
           disabled={reloading || loading}
           className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
-          title={t('kplug.rescan')}
-          aria-label={t('kplug.rescan')}
+          title={reloading ? t('kplug.reloading') : t('kplug.rescan')}
+          aria-label={reloading ? t('kplug.reloading') : t('kplug.rescan')}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
         </button>
@@ -429,7 +469,17 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                         <button
                           key={mode}
                           type="button"
-                          onClick={() => setScopeDrafts((s) => ({ ...s, [plugin.id]: { ...scopeDraft, scope: mode } }))}
+                          onClick={() =>
+                            setScopeDrafts((s) => ({
+                              ...s,
+                              [plugin.id]:
+                                mode === 'selected'
+                                  ? { scope: mode, bots: scopeDraft.bots ?? [] }
+                                  : mode === 'off'
+                                    ? { scope: mode }
+                                    : { ...scopeDraft, scope: mode },
+                            }))
+                          }
                           className={`px-2 py-0.5 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
                             scopeDraft.scope === mode
                               ? 'border-[var(--accent-brand)] bg-[var(--accent-brand)]/10 text-[var(--text-primary)] font-medium'
@@ -486,6 +536,9 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                         return (
                           <div key={field.key} className="space-y-1">
                             <label className="block text-[11px] text-[var(--text-primary)]">{field.label}</label>
+                            {field.description && (
+                              <p className="text-[10.5px] text-[var(--text-muted)] leading-snug">{field.description}</p>
+                            )}
                             {field.type === 'boolean' ? (
                               <Switch
                                 checked={Boolean(val)}
@@ -516,13 +569,13 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                             ) : (
                               <input
                                 type={field.type === 'number' ? 'number' : 'text'}
-                                value={val === undefined ? '' : String(val)}
+                                value={val === undefined || val === null ? '' : String(val)}
                                 onChange={(e) =>
                                   setConfigDrafts((c) => ({
                                     ...c,
                                     [plugin.id]: {
                                       ...cfgDraft,
-                                      [field.key]: field.type === 'number' ? Number(e.target.value) : e.target.value,
+                                      [field.key]: e.target.value,
                                     },
                                   }))
                                 }
@@ -535,7 +588,35 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                       <button
                         type="button"
                         disabled={busy}
-                        onClick={() => void handleUpdate(plugin.id, { config: cfgDraft })}
+                        onClick={() => {
+                          const nextConfig: Record<string, unknown> = { ...cfgDraft };
+                          for (const field of plugin.configSchema ?? []) {
+                            if (field.type !== 'number') continue;
+                            const raw = nextConfig[field.key];
+                            if (typeof raw === 'number') {
+                              if (!Number.isFinite(raw)) {
+                                if (typeof field.default === 'number') nextConfig[field.key] = field.default;
+                                else delete nextConfig[field.key];
+                              }
+                              continue;
+                            }
+                            const trimmed = typeof raw === 'string' ? raw.trim() : '';
+                            if (!trimmed) {
+                              if (typeof field.default === 'number') nextConfig[field.key] = field.default;
+                              else delete nextConfig[field.key];
+                              continue;
+                            }
+                            const parsed = Number(trimmed);
+                            if (Number.isFinite(parsed)) {
+                              nextConfig[field.key] = parsed;
+                            } else if (typeof field.default === 'number') {
+                              nextConfig[field.key] = field.default;
+                            } else {
+                              delete nextConfig[field.key];
+                            }
+                          }
+                          void handleUpdate(plugin.id, { config: nextConfig });
+                        }}
                         className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
                       >
                         {t('kplug.cfg.save')}

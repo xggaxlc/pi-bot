@@ -1,6 +1,7 @@
 import type React from 'react';
 import type {
   BotConfig,
+  ExtensionScope,
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
   ThreadEntry,
@@ -96,6 +97,7 @@ export interface SlotEntry<P = any, M = Record<string, unknown>> {
   slot: string;
   shape: SlotShape;
   pluginId: string;
+  scope?: ExtensionScope;
   /** Higher priority renders first (default 0). */
   priority: number;
   /** Lower order renders first within the same priority (default 0). */
@@ -113,6 +115,7 @@ export interface SlotRegistrationOptions<P = any, M = Record<string, unknown>> {
   shape?: SlotShape;
   key?: string;
   pluginId?: string;
+  scope?: ExtensionScope;
   priority?: number;
   order?: number;
   meta?: M;
@@ -121,6 +124,7 @@ export interface SlotRegistrationOptions<P = any, M = Record<string, unknown>> {
 
 export interface SlotHelperOptions<M = Record<string, unknown>> {
   pluginId?: string;
+  scope?: ExtensionScope;
   priority?: number;
   order?: number;
   meta?: M;
@@ -174,6 +178,7 @@ export type ClientPluginApi = typeof api;
 export interface ClientPluginContext {
   pluginId: string;
   slots: ScopedSlotRegistry;
+  scope?: ExtensionScope;
   config: Record<string, unknown>;
   botConfigs: Record<string, Record<string, unknown>>;
   api: ClientPluginApi;

@@ -226,6 +226,7 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
 
           <ListSlot
             name="inspector.section"
+            botId={activeBot?.id}
             slotProps={{ activeBot, conversationId: conversationId || liveState?.conversationId }}
           />
 

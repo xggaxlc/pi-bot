@@ -1,6 +1,6 @@
-import React, { useSyncExternalStore } from 'react';
+import React, { useMemo, useSyncExternalStore } from 'react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { slotRegistry, type SlotRegistry } from './slotRegistry';
+import { isSlotEntryEnabledForBot, slotRegistry, type SlotRegistry } from './slotRegistry';
 import type {
   ChainSlotProps,
   CoreSlotName,
@@ -43,85 +43,133 @@ function buildBoundaryFallback(
 export function useSingleSlot<K extends CoreSlotName>(
   name: K,
   registry?: SlotRegistry,
+  botId?: string,
 ): SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']> | undefined;
 export function useSingleSlot<P = any, M = Record<string, unknown>>(
   name: string,
   registry?: SlotRegistry,
+  botId?: string,
 ): SlotEntry<P, M> | undefined;
-export function useSingleSlot(name: string, registry: SlotRegistry = slotRegistry): SlotEntry | undefined {
-  return useSyncExternalStore(
+export function useSingleSlot(
+  name: string,
+  registry: SlotRegistry = slotRegistry,
+  botId?: string,
+): SlotEntry | undefined {
+  const entries = useSyncExternalStore(
     registry.subscribe,
-    () => registry.getSingle(name),
-    () => registry.getSingle(name),
+    () => registry.getList(name),
+    () => registry.getList(name),
+  );
+  return useMemo(
+    () => entries.find((entry) => isSlotEntryEnabledForBot(entry, botId)),
+    [entries, botId],
   );
 }
 
 export function useListSlot<K extends CoreSlotName>(
   name: K,
   registry?: SlotRegistry,
+  botId?: string,
 ): readonly SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']>[];
 export function useListSlot<P = any, M = Record<string, unknown>>(
   name: string,
   registry?: SlotRegistry,
+  botId?: string,
 ): readonly SlotEntry<P, M>[];
-export function useListSlot(name: string, registry: SlotRegistry = slotRegistry): readonly SlotEntry[] {
-  return useSyncExternalStore(
+export function useListSlot(
+  name: string,
+  registry: SlotRegistry = slotRegistry,
+  botId?: string,
+): readonly SlotEntry[] {
+  const entries = useSyncExternalStore(
     registry.subscribe,
     () => registry.getList(name),
     () => registry.getList(name),
   );
+  return useMemo(() => {
+    if (entries.length === 0) return entries;
+    return entries.filter((entry) => isSlotEntryEnabledForBot(entry, botId));
+  }, [entries, botId]);
 }
 
 export function useKeyedSlot<K extends CoreSlotName>(
   name: K,
   key: string | undefined | null,
   registry?: SlotRegistry,
+  botId?: string,
 ): SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']> | undefined;
 export function useKeyedSlot<P = any, M = Record<string, unknown>>(
   name: string,
   key: string | undefined | null,
   registry?: SlotRegistry,
+  botId?: string,
 ): SlotEntry<P, M> | undefined;
 export function useKeyedSlot(
   name: string,
   key: string | undefined | null,
   registry: SlotRegistry = slotRegistry,
+  botId?: string,
 ): SlotEntry | undefined {
-  return useSyncExternalStore(
+  const entries = useSyncExternalStore(
     registry.subscribe,
-    () => (key ? registry.getKeyed(name, key) : undefined),
-    () => (key ? registry.getKeyed(name, key) : undefined),
+    () => registry.getList(name),
+    () => registry.getList(name),
   );
+  return useMemo(() => {
+    if (!key) return undefined;
+    return entries.find((entry) => entry.key === key && isSlotEntryEnabledForBot(entry, botId));
+  }, [entries, key, botId]);
 }
 
 export function useKeyedSlotEntries<K extends CoreSlotName>(
   name: K,
   registry?: SlotRegistry,
+  botId?: string,
 ): readonly SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']>[];
 export function useKeyedSlotEntries<P = any, M = Record<string, unknown>>(
   name: string,
   registry?: SlotRegistry,
+  botId?: string,
 ): readonly SlotEntry<P, M>[];
 export function useKeyedSlotEntries(
   name: string,
   registry: SlotRegistry = slotRegistry,
+  botId?: string,
 ): readonly SlotEntry[] {
-  return useSyncExternalStore(
+  const entries = useSyncExternalStore(
     registry.subscribe,
-    () => registry.getKeyedEntries(name),
-    () => registry.getKeyedEntries(name),
+    () => registry.getList(name),
+    () => registry.getList(name),
   );
+  return useMemo(() => {
+    if (entries.length === 0) return entries;
+    const seen = new Set<string>();
+    const winners: SlotEntry[] = [];
+    for (const item of entries) {
+      const key = item.key ?? '';
+      if (!key || seen.has(key)) continue;
+      if (!isSlotEntryEnabledForBot(item, botId)) continue;
+      seen.add(key);
+      winners.push(item);
+    }
+    return winners;
+  }, [entries, botId]);
 }
 
 export function useChainSlot<P = any, M = Record<string, unknown>>(
   name: string,
   registry: SlotRegistry = slotRegistry,
+  botId?: string,
 ): readonly SlotEntry<ChainSlotProps<P>, M>[] {
-  return useSyncExternalStore(
+  const entries = useSyncExternalStore(
     registry.subscribe,
     () => registry.getChain<P, M>(name),
     () => registry.getChain<P, M>(name),
   );
+  return useMemo(() => {
+    if (entries.length === 0) return entries;
+    return entries.filter((entry) => isSlotEntryEnabledForBot(entry, botId));
+  }, [entries, botId]);
 }
 
 export interface SingleSlotProps<P = Record<string, unknown>> {
@@ -130,6 +178,7 @@ export interface SingleSlotProps<P = Record<string, unknown>> {
   fallback?: React.ReactNode;
   errorFallback?: SlotErrorFallback;
   registry?: SlotRegistry;
+  botId?: string;
 }
 
 export function SingleSlot<K extends CoreSlotName>(
@@ -144,8 +193,9 @@ export function SingleSlot({
   fallback = null,
   errorFallback,
   registry = slotRegistry,
+  botId,
 }: SingleSlotProps<any>): React.ReactElement | null {
-  const entry = useSingleSlot(name, registry);
+  const entry = useSingleSlot(name, registry, botId);
   if (!entry) return fallback ? <>{fallback}</> : null;
   const Component = entry.component;
   return (
@@ -166,6 +216,7 @@ export interface ListSlotProps<P = Record<string, unknown>> {
   errorFallback?: SlotErrorFallback;
   className?: string;
   registry?: SlotRegistry;
+  botId?: string;
 }
 
 export function ListSlot<K extends CoreSlotName>(
@@ -181,8 +232,9 @@ export function ListSlot({
   errorFallback,
   className,
   registry = slotRegistry,
+  botId,
 }: ListSlotProps<any>): React.ReactElement | null {
-  const entries = useListSlot(name, registry);
+  const entries = useListSlot(name, registry, botId);
   if (entries.length === 0) return fallback ? <>{fallback}</> : null;
   const rendered = entries.map((entry) => {
     const Component = entry.component;
@@ -209,6 +261,7 @@ export interface KeyedSlotProps<P = Record<string, unknown>> {
   fallback?: React.ReactNode;
   errorFallback?: SlotErrorFallback;
   registry?: SlotRegistry;
+  botId?: string;
 }
 
 export function KeyedSlot<K extends CoreSlotName>(
@@ -224,8 +277,9 @@ export function KeyedSlot({
   fallback = null,
   errorFallback,
   registry = slotRegistry,
+  botId,
 }: KeyedSlotProps<any>): React.ReactElement | null {
-  const entry = useKeyedSlot(name, slotKey, registry);
+  const entry = useKeyedSlot(name, slotKey, registry, botId);
   if (!entry) return fallback ? <>{fallback}</> : null;
   const Component = entry.component;
   return (
@@ -245,6 +299,7 @@ export interface ChainSlotComponentProps<P = Record<string, unknown>> {
   errorFallback?: SlotErrorFallback;
   children?: React.ReactNode;
   registry?: SlotRegistry;
+  botId?: string;
 }
 
 export function ChainSlot<P = Record<string, unknown>>({
@@ -253,8 +308,9 @@ export function ChainSlot<P = Record<string, unknown>>({
   errorFallback,
   children = null,
   registry = slotRegistry,
+  botId,
 }: ChainSlotComponentProps<P>): React.ReactElement | null {
-  const entries = useChainSlot<P>(name, registry);
+  const entries = useChainSlot<P>(name, registry, botId);
   if (entries.length === 0) return children ? <>{children}</> : null;
 
   let current: () => React.ReactNode = () => children;

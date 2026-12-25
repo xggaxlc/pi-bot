@@ -40,7 +40,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
 }) => {
   const { t } = useI18n();
   const form = useEditBotForm({ bot, open, onOpenChange, onSaved, memoryRefreshSeq });
-  const pluginTabs = useKeyedSlotEntries('bot.settings.tab');
+  const pluginTabs = useKeyedSlotEntries('bot.settings.tab', undefined, bot?.id);
+  const pluginTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
   const [activePluginTabId, setActivePluginTabId] = React.useState<string | null>(null);
   const activePluginTab = activePluginTabId
     ? pluginTabs.find((item) => item.key === activePluginTabId) ?? null
@@ -48,6 +49,29 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   React.useEffect(() => {
     if (!open) setActivePluginTabId(null);
   }, [open, bot?.id]);
+  const totalTabCount = EDIT_BOT_TABS.length + pluginTabs.length;
+  const handleTabBarKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+    if (totalTabCount === 0) return;
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % totalTabCount;
+    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + totalTabCount) % totalTabCount;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = totalTabCount - 1;
+    if (nextIndex === null) return;
+    event.preventDefault();
+    if (nextIndex < EDIT_BOT_TABS.length) {
+      const nextTab = EDIT_BOT_TABS[nextIndex]!.id;
+      setActivePluginTabId(null);
+      form.setActiveTab(nextTab);
+      form.tabRefs.current[nextTab]?.focus();
+      return;
+    }
+    const pluginItem = pluginTabs[nextIndex - EDIT_BOT_TABS.length];
+    if (!pluginItem) return;
+    const nextPluginTabId = pluginItem.key ?? pluginItem.meta?.id ?? pluginItem.id;
+    setActivePluginTabId(nextPluginTabId);
+    pluginTabRefs.current[nextPluginTabId]?.focus();
+  };
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const boundAcp = bot?.acpAgentId ? acpAgents.find((agent) => agent.id === bot.acpAgentId) : undefined;
 
@@ -95,7 +119,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                     setActivePluginTabId(null);
                     form.setActiveTab(item.id);
                   }}
-                  onKeyDown={(e) => form.handleTabKeyDown(e, idx)}
+                  onKeyDown={(e) => handleTabBarKeyDown(e, idx)}
                   className={`flex-auto inline-flex items-center justify-center gap-1 min-w-0 min-h-8 sm:min-h-7 px-1 sm:px-2 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
                     selected
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
@@ -113,7 +137,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                 </button>
               );
             })}
-            {pluginTabs.map((item) => {
+            {pluginTabs.map((item, pluginIdx) => {
               const tabId = item.key ?? item.meta?.id ?? item.id;
               const label = item.meta?.label || tabId;
               const shortLabel = item.meta?.shortLabel || label;
@@ -121,6 +145,9 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
               return (
                 <button
                   key={`plugin-${tabId}`}
+                  ref={(el) => {
+                    pluginTabRefs.current[tabId] = el;
+                  }}
                   type="button"
                   role="tab"
                   id={`edit-bot-tab-plugin-${tabId}`}
@@ -128,6 +155,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                   aria-controls={`edit-bot-panel-plugin-${tabId}`}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => setActivePluginTabId(tabId)}
+                  onKeyDown={(e) => handleTabBarKeyDown(e, EDIT_BOT_TABS.length + pluginIdx)}
                   className={`flex-auto inline-flex items-center justify-center gap-1 min-w-0 min-h-8 sm:min-h-7 px-1 sm:px-2 py-1 rounded-[calc(var(--radius-md)-2px)] text-[11px] sm:text-xs font-medium whitespace-nowrap transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)] ${
                     selected
                       ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
@@ -282,6 +310,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           <KeyedSlot
             name="bot.settings.tab"
             slotKey={activePluginTab.key}
+            botId={bot?.id}
             slotProps={{ bot }}
           />
         </div>

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { api } from '../lib/api/client';
 import { fetchKernelPluginClients } from '../lib/api/kernelPlugins';
+import { isUnauthorizedError, onAuthRequired } from '../lib/auth';
 import { store } from '../store/state';
 import { slotRegistry, type SlotRegistry } from './slotRegistry';
 import type {
@@ -15,7 +16,16 @@ import type {
 interface ActiveClientPlugin {
   hash: string;
   bundleUrl: string;
+  stateKey: string;
   dispose: () => void;
+}
+
+function computeStateKey(entry: KernelPluginClientEntry): string {
+  return JSON.stringify({
+    config: entry.config ?? {},
+    botConfigs: entry.botConfigs ?? {},
+    scope: entry.scope ?? { scope: 'global' },
+  });
 }
 
 export interface KernelClientPluginLoaderDeps {
@@ -73,6 +83,7 @@ export class KernelClientPluginLoader {
     this.onError =
       deps.onError ??
       ((pluginId, err) => {
+        if (isUnauthorizedError(err)) return;
         console.error(`[kernel-client-plugin:${pluginId}]`, err);
       });
   }
@@ -131,10 +142,15 @@ export class KernelClientPluginLoader {
       }
     }
 
-    // 1. Dispose removed or hash/url-changed plugins before loading replacements.
+    // 1. Dispose removed or hash/url/state-changed plugins before loading replacements.
     for (const [pluginId, current] of Array.from(this.active.entries())) {
       const next = desired.get(pluginId);
-      if (!next || next.bundleHash !== current.hash || next.bundleUrl !== current.bundleUrl) {
+      if (
+        !next ||
+        next.bundleHash !== current.hash ||
+        next.bundleUrl !== current.bundleUrl ||
+        computeStateKey(next) !== current.stateKey
+      ) {
         this.disposePlugin(pluginId);
       }
     }
@@ -192,9 +208,11 @@ export class KernelClientPluginLoader {
       }
 
       const apply = resolvePluginApply(mod, entry.id);
+      const stateKey = computeStateKey(entry);
       const ctx: ClientPluginContext = {
         pluginId: entry.id,
-        slots: this.registry.forPlugin(entry.id),
+        slots: this.registry.forPlugin(entry.id, entry.scope),
+        scope: entry.scope ?? { scope: 'global' },
         config: entry.config ?? {},
         botConfigs: entry.botConfigs ?? {},
         api: this.apiClient,
@@ -227,6 +245,7 @@ export class KernelClientPluginLoader {
       this.active.set(entry.id, {
         hash: entry.bundleHash,
         bundleUrl: entry.bundleUrl,
+        stateKey,
         dispose: runCleanup,
       });
     } catch (err) {
@@ -256,17 +275,28 @@ export function useKernelPluginClients(options: { enabled?: boolean } = {}): voi
   const enabled = options.enabled !== false;
 
   useEffect(() => {
-    if (!enabled) return undefined;
+    if (!enabled) {
+      kernelClientPluginLoader.disposeAll();
+      return undefined;
+    }
 
+    const offAuth = onAuthRequired(() => {
+      kernelClientPluginLoader.disposeAll();
+    });
     let prevExtensions = store.get().session.extensions;
     void kernelClientPluginLoader.sync();
 
-    return store.subscribe(() => {
+    const unsubStore = store.subscribe(() => {
       const nextExtensions = store.get().session.extensions;
       if (nextExtensions !== prevExtensions) {
         prevExtensions = nextExtensions;
         void kernelClientPluginLoader.sync();
       }
     });
+
+    return () => {
+      offAuth();
+      unsubStore();
+    };
   }, [enabled]);
 }

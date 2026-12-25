@@ -73,14 +73,25 @@ export function handleSwarm(e: MessageEvent, ctx: SseCtx, scope: EventScope): vo
         if (data) applySwarmEvent(data);
       }
 
-export function handleGlobal(_e: Event, ctx: SseCtx, scope: EventScope): void {
+const pendingPluginSync = new WeakSet<object>();
+
+export function handleGlobal(e: Event, ctx: SseCtx, scope: EventScope): void {
         if (ctx.live.disposed || ctx.live.currentEs !== scope.es) return;
         ctx.touchActivity();
+        const data =
+          'data' in e && typeof (e as MessageEvent).data === 'string'
+            ? parseEventData<{ what?: string }>(e as MessageEvent, 'global')
+            : null;
+        if (!data?.what || data.what === 'extensions') {
+          pendingPluginSync.add(ctx.live);
+        }
         if (ctx.live.bootstrapTimer) clearTimeout(ctx.live.bootstrapTimer);
         ctx.live.bootstrapTimer = setTimeout(() => {
           ctx.live.bootstrapTimer = undefined;
           void ctx.loadBootstrapRef.current();
-          void kernelClientPluginLoader.sync();
+          if (pendingPluginSync.delete(ctx.live)) {
+            void kernelClientPluginLoader.sync();
+          }
         }, 250);
       }
 

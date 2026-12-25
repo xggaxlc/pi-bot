@@ -50,26 +50,13 @@ interface BridgeOverview {
   }>;
 }
 
-interface ClientApi {
-  get?<T>(url: string): Promise<T>;
-}
-
-async function fetchOverview(api: ClientApi | undefined, botId?: string): Promise<BridgeOverview> {
-  const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
-  const url = `/api/p/feishu-swarm-bridge/overview${qs}`;
-  if (api && typeof api.get === 'function') {
-    return await api.get<BridgeOverview>(url);
-  }
-  const res = await fetch(url, { credentials: 'include' });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  return (await res.json()) as BridgeOverview;
-}
-
 export default defineClientPlugin({
   apply(ctx) {
-    const api = ctx.api as ClientApi | undefined;
+    async function fetchOverview(botId?: string): Promise<BridgeOverview> {
+      const qs = botId ? `?botId=${encodeURIComponent(botId)}` : '';
+      const url = `/api/p/feishu-swarm-bridge/overview${qs}`;
+      return await ctx.api<BridgeOverview>(url);
+    }
 
     function BridgeInspectorSection(props: { activeBot?: { id: string; name?: string } | null; conversationId?: string | null }) {
       const botId = props.activeBot?.id;
@@ -81,7 +68,7 @@ export default defineClientPlugin({
         setLoading(true);
         setError(null);
         try {
-          const data = await fetchOverview(api, botId);
+          const data = await fetchOverview(botId);
           setOverview(data);
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
@@ -95,33 +82,33 @@ export default defineClientPlugin({
       }, [load]);
 
       return (
-        <section className="rounded-lg border border-border bg-card p-3 text-xs space-y-2">
+        <section className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-xs space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="font-medium text-foreground">Feishu × Swarm Bridge</div>
+            <div className="font-medium text-[var(--text-primary)]">Feishu × Swarm Bridge</div>
             <Button size="sm" variant="ghost" onClick={() => void load()} disabled={loading}>
               {loading ? 'Loading…' : 'Refresh'}
             </Button>
           </div>
 
           {error ? (
-            <div className="text-destructive">Failed to load bridge overview: {error}</div>
+            <div className="text-rose-600 dark:text-rose-400">Failed to load bridge overview: {error}</div>
           ) : !overview ? (
-            <div className="text-muted-foreground">Loading bridge status…</div>
+            <div className="text-[var(--text-muted)]">Loading bridge status…</div>
           ) : (
-            <div className="space-y-1.5 text-muted-foreground">
+            <div className="space-y-1.5 text-[var(--text-muted)]">
               <div className="flex items-center justify-between">
                 <span>Channel</span>
-                <span className="font-mono text-foreground">{overview.channelId}</span>
+                <span className="font-mono text-[var(--text-primary)]">{overview.channelId}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span>Active Swarms</span>
-                <span className="text-foreground">
+                <span className="text-[var(--text-primary)]">
                   {overview.swarms.active} / {overview.swarms.total}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span>Feishu Link</span>
-                <span className="text-foreground">
+                <span className="text-[var(--text-primary)]">
                   {overview.feishu?.bound
                     ? `${overview.feishu.connection ?? overview.feishu.status}${overview.feishu.chatName ? ` (${overview.feishu.chatName})` : ''}`
                     : 'Not bound'}
@@ -129,15 +116,15 @@ export default defineClientPlugin({
               </div>
               <div className="flex items-center justify-between">
                 <span>Outbound Sync</span>
-                <span className="text-foreground">{overview.syncEnabled ? 'Enabled' : 'Disabled'}</span>
+                <span className="text-[var(--text-primary)]">{overview.syncEnabled ? 'Enabled' : 'Disabled'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span>Bridge Token</span>
-                <span className="text-foreground">{overview.hasToken ? 'Configured' : 'Not set'}</span>
+                <span className="text-[var(--text-primary)]">{overview.hasToken ? 'Configured' : 'Not set'}</span>
               </div>
               {overview.recentEvents.length > 0 && (
-                <div className="pt-1 border-t border-border space-y-1">
-                  <div className="font-medium text-foreground">Recent Events</div>
+                <div className="pt-1 border-t border-[var(--border-subtle)] space-y-1">
+                  <div className="font-medium text-[var(--text-primary)]">Recent Events</div>
                   {overview.recentEvents.slice(0, 3).map((ev) => (
                     <div key={ev.id} className="truncate" title={ev.summary}>
                       <span className="font-mono text-[10px] mr-1">[{ev.kind}]</span>
@@ -152,15 +139,16 @@ export default defineClientPlugin({
       );
     }
 
-    function BridgeBotSettingsTab(props: { bot: { id: string; name?: string } }) {
-      const botId = props.bot.id;
-      const localCfg = (ctx.botConfigs?.[botId] ?? {}) as Record<string, unknown>;
+    function BridgeBotSettingsTab(props: { bot: { id: string; name?: string } | null }) {
+      const botId = props.bot?.id;
+      const localCfg = (botId ? (ctx.botConfigs?.[botId] ?? {}) : {}) as Record<string, unknown>;
       const [overview, setOverview] = useState<BridgeOverview | null>(null);
       const [error, setError] = useState<string | null>(null);
 
       useEffect(() => {
+        if (!botId) return;
         let cancelled = false;
-        fetchOverview(api, botId)
+        fetchOverview(botId)
           .then((data) => {
             if (!cancelled) setOverview(data);
           })
@@ -172,6 +160,8 @@ export default defineClientPlugin({
         };
       }, [botId]);
 
+      if (!props.bot) return null;
+
       const muted = overview?.botConfig?.muted ?? Boolean(localCfg.muted);
       const titlePrefix =
         overview?.botConfig?.defaultSwarmTitlePrefix ??
@@ -180,30 +170,30 @@ export default defineClientPlugin({
       return (
         <div className="space-y-3 text-sm">
           <div>
-            <h3 className="font-medium text-foreground">Feishu Swarm Bridge</h3>
-            <p className="text-xs text-muted-foreground">
+            <h3 className="font-medium text-[var(--text-primary)]">Feishu Swarm Bridge</h3>
+            <p className="text-xs text-[var(--text-muted)]">
               Per-bot status for the reference full-stack kernel plugin ({ctx.pluginId}).
             </p>
           </div>
-          <div className="rounded-lg border border-border p-3 space-y-2 text-xs">
+          <div className="rounded-lg border border-[var(--border-subtle)] p-3 space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Bot</span>
-              <span className="font-mono">{props.bot.name ?? botId}</span>
+              <span className="text-[var(--text-muted)]">Bot</span>
+              <span className="font-mono">{props.bot.name ?? props.bot.id}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Muted Notifications</span>
+              <span className="text-[var(--text-muted)]">Muted Notifications</span>
               <span>{muted ? 'Yes' : 'No'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Swarm Title Prefix</span>
+              <span className="text-[var(--text-muted)]">Swarm Title Prefix</span>
               <span className="font-mono">{titlePrefix}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Feishu Status</span>
+              <span className="text-[var(--text-muted)]">Feishu Status</span>
               <span>{overview?.feishu?.status ?? (error ? `Error: ${error}` : 'Loading…')}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-muted-foreground">Registered Adapters</span>
+              <span className="text-[var(--text-muted)]">Registered Adapters</span>
               <span>{overview?.adapters.length ?? 0}</span>
             </div>
           </div>
@@ -211,21 +201,14 @@ export default defineClientPlugin({
       );
     }
 
-    const offInspector = ctx.slots.register('inspector.section', {
-      id: 'feishu-swarm-bridge-overview',
-      pluginId: ctx.pluginId,
+    const offInspector = ctx.slots.registerList('inspector.section', BridgeInspectorSection, {
       order: 40,
-      component: BridgeInspectorSection,
     });
-    const offBotTab = ctx.slots.register('bot.settings.tab', {
-      id: 'feishu-swarm-bridge',
-      pluginId: ctx.pluginId,
-      label: 'Feishu Swarm',
-      shortLabel: 'Swarm',
-      component: BridgeBotSettingsTab,
+    const offBotTab = ctx.slots.registerKeyed('bot.settings.tab', 'feishu-swarm-bridge', BridgeBotSettingsTab, {
+      meta: { id: 'feishu-swarm-bridge', label: 'Feishu Swarm', shortLabel: 'Swarm' },
     });
 
-    ctx.effect(offInspector);
-    ctx.effect(offBotTab);
+    ctx.effect(() => offInspector);
+    ctx.effect(() => offBotTab);
   },
 });

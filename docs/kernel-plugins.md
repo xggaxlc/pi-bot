@@ -139,7 +139,7 @@ const offAdapter = ctx.channels.registerAdapter('feishu-swarm-bridge', {
     await ctx.feishu.service.sendToGroup({
       botId: reply.botId,
       conversationId: reply.conversationId,
-      session: 'other',
+      session: 'dm',
       requestId: `fsb:${reply.externalMessageId ?? Date.now()}`,
       text: reply.text,
     });
@@ -175,22 +175,33 @@ const res = await ctx.channels.ingest({
 | `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
 | `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，含 `{ id, label }`） |
 
+> 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在插件卸载/热重载时自动清理。
+
 ```tsx
 import { Button, defineClientPlugin } from 'pi-bot/client';
 
 export default defineClientPlugin({
   apply(ctx) {
-    const off = ctx.slots.register('inspector.section', {
-      id: 'my-plugin-status',
-      pluginId: ctx.pluginId,
+    const MyInspectorCard = ({ activeBot }: { activeBot: { id: string } | null }) => (
+      <Button size="sm" variant="ghost">
+        Bot: {activeBot?.id ?? 'none'}
+      </Button>
+    );
+    const MyBotTab = ({ bot }: { bot: { id: string } | null }) => {
+      if (!bot) return null;
+      return <div>Bot: {bot.id}</div>;
+    };
+
+    const offInspector = ctx.slots.registerList('inspector.section', MyInspectorCard, {
       order: 40,
-      component: ({ activeBot }) => (
-        <Button size="sm" variant="ghost">
-          Bot: {activeBot?.id ?? 'none'}
-        </Button>
-      ),
     });
-    ctx.effect(off);
+    const offBotTab = ctx.slots.registerKeyed('bot.settings.tab', 'my-plugin-tab', MyBotTab, {
+      meta: { id: 'my-plugin-tab', label: 'My Plugin', shortLabel: 'Plugin' },
+    });
+
+    // 注意：ctx.effect 会立即执行传入的回调并收集其返回的清理函数
+    ctx.effect(() => offInspector);
+    ctx.effect(() => offBotTab);
   },
 });
 ```
@@ -217,9 +228,9 @@ Pi-Bot 将既有的 5 个扩展自建工具与内核插件统一为一套 Creato
 
 - `ext_inspect({ kind: 'kernel', id?, source?, file? })`：列出已安装内核插件、草稿与可用服务/插槽目录，或读取指定插件文件。
 - `ext_save({ kind: 'kernel', id, files, deleteFiles?, cloneFrom?, replaceAll? })`：写入或增量更新内核插件草稿（`plugin.json`、`index.ts`、可选 `client.tsx`）。
-- `ext_test({ kind: 'kernel', id })`：校验清单、依赖与前端 `clientEntry` 编译结果（不污染线上运行态）。
+- `ext_test({ kind: 'kernel', id, dryRunMount?, config? })`：校验清单、依赖与前端 `clientEntry` 编译结果；传入 `dryRunMount: true` 可在临时隔离 Cordis Context 中试挂载并检查注册项（不污染线上运行态）。
 - `ext_apply({ kind: 'kernel', id, enable?, scope?, config?, rollbackTo?, discardDraft? })`：发布草稿并自动保留旧版本备份，或传 `rollbackTo: 'latest'` / 指定备份时间戳回滚并热重载。
-- `ext_manage({ kind: 'kernel', id, enabled?, scope?, config?, uninstall? })`：启停、调整作用域/配置或卸载非内置内核插件。
+- `ext_manage({ kind: 'kernel', id, enabled?, scope?, config?, botId?, botConfig?, uninstall? })`：启停、调整作用域/全局配置、写入单 Bot 专属配置（`botId` + `botConfig`）或卸载非内置内核插件。
 
 Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md`](../skills/plugin-author/references/kernel-plugins.md)。
 
@@ -229,9 +240,9 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
 - `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
 - `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份）。
-- `GET /api/kernel-plugins/:id/backups`：返回 `{ backups: Array<{ id, stamp, version?, name? }> }`。
-- `POST /api/kernel-plugins/:id/rollback`：请求体 `{ stamp? }`，回滚到指定或最新备份并返回 `{ ok, id, restoredFrom?, plugin?, services?, error? }`。
-- `DELETE /api/kernel-plugins/:id`：卸载非内置插件并返回 `{ ok, id, uninstalled: true, trashPath?, error? }`。
+- `GET /api/kernel-plugins/:id/backups`：返回 `{ id, backups: Array<{ id, stamp, version?, name? }> }`。
+- `POST /api/kernel-plugins/:id/rollback`：请求体 `{ stamp? }`，回滚到指定或最新备份并返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`。
+- `DELETE /api/kernel-plugins/:id`：卸载非内置插件（软删除移入回收站）并返回 `{ ok, id, uninstalled: true, trashPath?, plugins?, services?, error? }`。
 
 ### 浏览器端实时热挂载
 
@@ -242,8 +253,8 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `GET /api/kernel-plugins`：查看插件列表、依赖状态、注册工具/路由与全部活跃内核服务。
 - `GET /api/kernel-plugins/clients`：列出已启用且含 `clientEntry` 的前端插件元数据与内容哈希 `bundleUrl`。
 - `GET /api/kernel-plugins/:id/client.js`：获取单个插件编译后的前端 ESM bundle。
-- `POST /api/kernel-plugins/reload`：全量重扫并热重载。
-- `POST /api/kernel-plugins/:id/reload`：单插件热重载。
-- `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置。
+- `POST /api/kernel-plugins/reload`：全量重扫并热重载，返回 `{ ok: true, plugins, services, safeMode }`。
+- `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
+- `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
 - `PI_BOT_SAFE_MODE=1`：跳过所有用户内核插件，作为启动紧急逃生门。
 - 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。

@@ -104,7 +104,7 @@ export default defineKernelPlugin<{ prefix?: string }>({
 - **`ctx.swarms`**
   - `ctx.swarms.listSwarms({})` 查看活跃协作室、成员状态与 `boardSeq`。
 - **`ctx.feishu`**
-  - `ctx.feishu.link.state(botId)` 读取绑定状态；`ctx.feishu.service.sendToGroup({ botId, conversationId, session: 'other', requestId, text })` 推送群消息。
+  - `ctx.feishu.link.state(botId)` 读取绑定状态；`ctx.feishu.service.sendToGroup({ botId, conversationId, session: 'dm', requestId, text })` 推送群消息（不要传 `'other'`，会被 outbox 拒绝）。
 - **`ctx.http`**
   - `ctx.http.mountApi(PLUGIN_ID, honoApp)` → `/api/p/<plugin-id>/*`（受平台鉴权保护）。
   - `ctx.http.mountWebhook(PLUGIN_ID, honoApp)` → `/api/webhooks/p/<plugin-id>/*`（公开端点，插件必须自行验签）。
@@ -126,22 +126,33 @@ export default defineKernelPlugin<{ prefix?: string }>({
 | `bot.settings.tab` | `keyed`（按 Tab `id`） | 编辑 Bot 弹窗标签页（`{ bot }`，需传 `id` / `label` / `shortLabel?`） |
 | `app.settings.tab` | `keyed`（按 Tab `id`） | 应用设置弹窗标签页（`{ activeBot, bots }`，需传 `id` / `label`） |
 
+> 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在卸载/热重载时自动清理。
+
 ```tsx
 import { Button, defineClientPlugin } from 'pi-bot/client';
 
 export default defineClientPlugin({
   apply(ctx) {
-    const off = ctx.slots.register('inspector.section', {
-      id: 'my-plugin-card',
-      pluginId: ctx.pluginId,
+    const MyCard = ({ activeBot }: { activeBot: { id: string } | null }) => (
+      <Button size="sm" variant="ghost">
+        Bot: {activeBot?.id ?? 'none'}
+      </Button>
+    );
+    const MyBotTab = ({ bot }: { bot: { id: string } | null }) => {
+      if (!bot) return null;
+      return <div>Bot: {bot.id}</div>;
+    };
+
+    const offInspector = ctx.slots.registerList('inspector.section', MyCard, {
       order: 40,
-      component: ({ activeBot }) => (
-        <Button size="sm" variant="ghost">
-          Bot: {activeBot?.id ?? 'none'}
-        </Button>
-      ),
     });
-    ctx.effect(off);
+    const offBotTab = ctx.slots.registerKeyed('bot.settings.tab', 'my-plugin-tab', MyBotTab, {
+      meta: { id: 'my-plugin-tab', label: 'My Plugin', shortLabel: 'Plugin' },
+    });
+
+    // 注意：ctx.effect 会立即执行回调并收集其返回的清理函数
+    ctx.effect(() => offInspector);
+    ctx.effect(() => offBotTab);
   },
 });
 ```
@@ -150,12 +161,12 @@ export default defineClientPlugin({
 
 1. **查看现状与可用服务/插槽**：调用 `ext_inspect({ kind: "kernel" })` 查看已安装插件、草稿、活跃服务与 UI 插槽目录；传 `id` / `file` 可读取源码。
 2. **保存草稿**：调用 `ext_save({ kind: "kernel", id, files: { "plugin.json": "...", "index.ts": "...", "client.tsx": "..." } })`。
-3. **测试草稿**：调用 `ext_test({ kind: "kernel", id })` 校验清单、依赖服务与编译打包（含 `client.tsx`）。
-4. **发布热重载**：调用 `ext_apply({ kind: "kernel", id, enable: true, scope: { scope: "global" } })`。发布后宿主广播 SSE `global`，所有已打开浏览器标签页自动触发 `kernelClientPluginLoader.sync()` 热挂载 UI 插槽，无需刷新页面。
-5. **配置 / 停用 / 卸载**：调用 `ext_manage({ kind: "kernel", id, enabled?, scope?, config?, uninstall? })`。
+3. **测试草稿**：调用 `ext_test({ kind: "kernel", id, dryRunMount?, config? })` 校验清单、依赖服务与编译打包（含 `client.tsx`）；传 `dryRunMount: true` 可在隔离 Cordis Context 中试挂载并检查注册项。
+4. **发布热重载**：调用 `ext_apply({ kind: "kernel", id, enable: true, scope: { scope: "global" } })`。发布后宿主广播 SSE `global`（`{ what: 'extensions' }`），所有已打开浏览器标签页自动触发 `kernelClientPluginLoader.sync()` 热挂载 UI 插槽，无需刷新页面。
+5. **配置 / 停用 / 卸载**：调用 `ext_manage({ kind: "kernel", id, enabled?, scope?, config?, botId?, botConfig?, uninstall? })`（支持通过 `botId` + `botConfig` 写单 Bot 专属配置；卸载软删并返回 `{ ok, id, uninstalled: true, trashPath? }`）。
 
 ## 6. 备份、回滚与安全模式
 
-- **自动备份与回滚**：覆盖发布前自动保留历史备份。回滚调用 `ext_apply({ kind: "kernel", id, rollbackTo: "latest" })`（或指定 backup `stamp`）；用户也可在设置页「内核插件（Cordis）」展开非内置插件卡片，点击「回滚」或两步确认「卸载」。
+- **自动备份与回滚**：覆盖发布前自动保留历史备份。`GET /api/kernel-plugins/:id/backups` 返回 `{ id, backups }`；回滚调用 `ext_apply({ kind: "kernel", id, rollbackTo: "latest" })`（或指定 backup `stamp`），HTTP 端点 `POST /api/kernel-plugins/:id/rollback` 返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`。单插件 `reload`/`state` 返回 `{ ok, plugin, services, plugins? }`（前端在缺少 `plugins` 时会回拉全量快照）。用户也可在设置页「内核插件（Cordis）」展开非内置插件卡片，点击「回滚」或两步确认「卸载」。
 - **紧急逃生**：环境变量 `PI_BOT_SAFE_MODE=1` 会跳过所有用户内核插件并卸载前端插槽。
 - **边界提醒**：内核插件运行在平台主进程用户身份下，不是 OS 沙箱；完整参考实现见 `examples/kernel-plugins/feishu-swarm-bridge/`。
