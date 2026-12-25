@@ -116,7 +116,13 @@ function extractUrl(args: unknown): string {
 /**
  * Synchronous structured risk analysis for shell commands, sensitive paths, and network targets.
  */
-export function analyzeToolCallRisk(input: { tool: string; args: unknown; cwd?: string }): RiskAnalysis {
+export function analyzeToolCallRisk(input: {
+  tool: string;
+  args: unknown;
+  cwd?: string;
+  capability?: string;
+  isKernelTool?: (tool: string) => boolean;
+}): RiskAnalysis {
   const reasons: string[] = [];
   let dangerous = false;
   let sensitiveTarget = false;
@@ -175,6 +181,9 @@ export function analyzeToolCallRisk(input: { tool: string; args: unknown; cwd?: 
     // sensitive target keeps `standard + autoMode` from letting the LLM classifier silently approve it.
     sensitiveTarget = true;
     reasons.push('extension tool executes plugin code with server privileges');
+  } else if (input.isKernelTool?.(input.tool) && input.capability !== 'extension.tool.read') {
+    sensitiveTarget = true;
+    reasons.push('kernel plugin tool executes in-process plugin code with server privileges');
   }
 
   const level: RiskLevel =
@@ -267,10 +276,16 @@ export function createModelRiskClassifier(
 export class RiskClassifier {
   private readonly autoClassifier?: AsyncRiskClassifier;
   private readonly timeoutMs: number;
+  private readonly isKernelTool?: (tool: string) => boolean;
 
-  constructor(options?: { autoClassifier?: AsyncRiskClassifier; timeoutMs?: number }) {
+  constructor(options?: {
+    autoClassifier?: AsyncRiskClassifier;
+    timeoutMs?: number;
+    isKernelTool?: (tool: string) => boolean;
+  }) {
     this.autoClassifier = options?.autoClassifier;
     this.timeoutMs = options?.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS;
+    this.isKernelTool = options?.isKernelTool;
   }
 
   async classify(input: RiskClassifyInput): Promise<RiskClassifyResult> {
@@ -278,6 +293,8 @@ export class RiskClassifier {
       tool: input.tool,
       args: input.args,
       cwd: input.cwd,
+      capability: input.base.capability,
+      isKernelTool: this.isKernelTool,
     });
 
     // Respect `open` and explicit `deny` invariants.

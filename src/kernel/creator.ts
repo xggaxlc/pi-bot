@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import * as esbuild from 'esbuild';
 import { PATHS } from '../config.js';
 import type { ExtensionScope } from '../contracts/extensions.js';
@@ -18,28 +17,29 @@ import type {
   KernelPluginValidationReport,
 } from '../contracts/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { KernelClientBundler } from './client-bundler.js';
+import {
+  DRY_RUN_TIMEOUT_MS,
+  checkStaticDraftEntryExports,
+  runDryRunInWorker,
+} from './creator-dry-run.js';
 import type { PluginKernel } from './host.js';
 import {
   assertSafePluginId,
   copyPluginDirectoryTree,
   errorText,
-  extractPluginEntry,
   findPluginSymlinksRecursive,
   hasSymlinkInRelativePath,
   isInsidePluginDir,
   listPluginFilesRecursive,
   moveDirectory,
-  normalizeInjectList,
   normalizeRelativeFilePath,
-  runKernelDryRunMount,
   swapDirectoryAtomic,
-  type PluginModuleShape,
 } from './loader-utils.js';
 import { validateKernelPluginManifest } from './manifest.js';
-import { installKernelModuleHooks, registerKernelPluginRoot } from './module-hooks.js';
 
 const log = createLogger('kernel-creator');
 
@@ -48,6 +48,7 @@ export const MAX_FILE_BYTES = 256 * 1024;
 export const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
 export const MAX_READ_BYTES = 128 * 1024;
 export const MAX_BACKUPS_PER_PLUGIN = 5;
+export { DRY_RUN_TIMEOUT_MS };
 
 const SYNTAX_CHECK_EXT_RE = /\.(?:ts|tsx|mts|js|mjs)$/i;
 
@@ -99,6 +100,7 @@ export interface KernelPluginCreatorOptions {
   draftsDir?: string;
   backupsDir?: string;
   trashDir?: string;
+  dryRunTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -131,8 +133,9 @@ export class KernelPluginCreatorService {
   private readonly draftsDir: string;
   private readonly backupsDir: string;
   private readonly trashDir: string;
+  private readonly dryRunTimeoutMs: number;
   private readonly now: () => number;
-  private testSeq = 0;
+  private readonly pluginLocks = new Map<string, Promise<unknown>>();
 
   constructor(options: KernelPluginCreatorOptions) {
     this.kernel = options.kernel;
@@ -140,7 +143,19 @@ export class KernelPluginCreatorService {
     this.draftsDir = options.draftsDir ?? PATHS.kernelPluginDrafts;
     this.backupsDir = options.backupsDir ?? PATHS.kernelPluginBackups;
     this.trashDir = options.trashDir ?? PATHS.kernelPluginsTrash;
+    this.dryRunTimeoutMs = options.dryRunTimeoutMs ?? DRY_RUN_TIMEOUT_MS;
     this.now = options.now ?? (() => Date.now());
+  }
+
+  private withPluginLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.pluginLocks.get(id) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const tail = next.then(() => undefined, () => undefined);
+    this.pluginLocks.set(id, tail);
+    void tail.finally(() => {
+      if (this.pluginLocks.get(id) === tail) this.pluginLocks.delete(id);
+    });
+    return next;
   }
 
   catalog(): KernelPluginCatalogResponse {
@@ -372,63 +387,81 @@ export class KernelPluginCreatorService {
     replaceAll?: boolean;
   }): Promise<KernelCreatorSaveResult> {
     const id = assertSafePluginId(input.id);
-    this.assertNotBuiltin(id, 'modify draft for');
+    return await this.withPluginLock(id, async () => {
+      this.assertNotBuiltin(id, 'modify draft for');
 
-    fs.mkdirSync(this.draftsDir, { recursive: true });
-    const draftDir = path.join(this.draftsDir, id);
-    const stagingDir = fs.mkdtempSync(path.join(this.draftsDir, `.staging-${id}-`));
-    const copyOpts = { maxBytes: MAX_TOTAL_DRAFT_BYTES, maxFiles: MAX_DRAFT_FILES, maxFileBytes: MAX_FILE_BYTES };
+      fs.mkdirSync(this.draftsDir, { recursive: true });
+      const draftDir = path.join(this.draftsDir, id);
+      const stagingDir = fs.mkdtempSync(path.join(this.draftsDir, `.staging-${id}-`));
+      const copyOpts = { maxBytes: MAX_TOTAL_DRAFT_BYTES, maxFiles: MAX_DRAFT_FILES, maxFileBytes: MAX_FILE_BYTES };
 
-    let files: string[];
-    try {
-      if (input.cloneFrom) {
-        const srcId = assertSafePluginId(input.cloneFrom);
-        const srcDir = this.kernel.getPluginLocation(srcId)?.dir ?? path.join(this.pluginsDir, srcId);
-        if (!fs.existsSync(srcDir)) throw new Error(`cloneFrom plugin is not installed: ${srcId}`);
-        copyPluginDirectoryTree(srcDir, stagingDir, copyOpts);
-      } else if (!input.replaceAll && fs.existsSync(draftDir)) {
-        copyPluginDirectoryTree(draftDir, stagingDir, copyOpts);
-      }
-
-      for (const rawDel of input.deleteFiles ?? []) {
-        fs.rmSync(path.join(stagingDir, normalizeRelativeFilePath(rawDel)), { force: true });
-      }
-      for (const [rawPath, content] of Object.entries(input.files ?? {})) {
-        const rel = normalizeRelativeFilePath(rawPath);
-        if (typeof content !== 'string') throw new Error(`File content must be a string: ${rel}`);
-        if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) {
-          throw new Error(`File exceeds size limit (${MAX_FILE_BYTES} bytes): ${rel}`);
+      let files: string[];
+      try {
+        if (input.cloneFrom) {
+          const srcId = assertSafePluginId(input.cloneFrom);
+          const srcDir = this.kernel.getPluginLocation(srcId)?.dir ?? path.join(this.pluginsDir, srcId);
+          if (!fs.existsSync(srcDir)) throw new Error(`cloneFrom plugin is not installed: ${srcId}`);
+          copyPluginDirectoryTree(srcDir, stagingDir, copyOpts);
+        } else if (!input.replaceAll && fs.existsSync(draftDir)) {
+          copyPluginDirectoryTree(draftDir, stagingDir, copyOpts);
         }
-        const full = path.join(stagingDir, rel);
-        fs.mkdirSync(path.dirname(full), { recursive: true });
-        fs.writeFileSync(full, content, 'utf8');
+
+        for (const rawDel of input.deleteFiles ?? []) {
+          fs.rmSync(path.join(stagingDir, normalizeRelativeFilePath(rawDel)), { recursive: true, force: true });
+        }
+
+        const existingSizes = new Map<string, number>();
+        let runningTotalBytes = 0;
+        for (const rel of listPluginFilesRecursive(stagingDir)) {
+          const size = fs.statSync(path.join(stagingDir, rel)).size;
+          existingSizes.set(rel, size);
+          runningTotalBytes += size;
+        }
+
+        for (const [rawPath, content] of Object.entries(input.files ?? {})) {
+          const rel = normalizeRelativeFilePath(rawPath);
+          if (typeof content !== 'string') throw new Error(`File content must be a string: ${rel}`);
+          const byteLen = Buffer.byteLength(content, 'utf8');
+          if (byteLen > MAX_FILE_BYTES) {
+            throw new Error(`File exceeds size limit (${MAX_FILE_BYTES} bytes): ${rel}`);
+          }
+          const prevSize = existingSizes.get(rel);
+          const nextCount = prevSize === undefined ? existingSizes.size + 1 : existingSizes.size;
+          if (nextCount > MAX_DRAFT_FILES) {
+            throw new Error(`Draft exceeds file count limit (${MAX_DRAFT_FILES})`);
+          }
+          const nextTotal = runningTotalBytes - (prevSize ?? 0) + byteLen;
+          if (nextTotal > MAX_TOTAL_DRAFT_BYTES) {
+            throw new Error(`Draft exceeds total size limit (${MAX_TOTAL_DRAFT_BYTES} bytes)`);
+          }
+          const full = path.join(stagingDir, rel);
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          fs.writeFileSync(full, content, 'utf8');
+          existingSizes.set(rel, byteLen);
+          runningTotalBytes = nextTotal;
+        }
+
+        files = listPluginFilesRecursive(stagingDir);
+        if (files.length === 0) throw new Error('Draft cannot be empty; provide at least plugin.json');
+        swapDirectoryAtomic(stagingDir, draftDir);
+      } catch (error) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        throw error;
       }
 
-      files = listPluginFilesRecursive(stagingDir);
-      if (files.length === 0) throw new Error('Draft cannot be empty; provide at least plugin.json');
-      if (files.length > MAX_DRAFT_FILES) throw new Error(`Draft exceeds file count limit (${MAX_DRAFT_FILES})`);
-      const totalBytes = files.reduce((sum, rel) => sum + fs.statSync(path.join(stagingDir, rel)).size, 0);
-      if (totalBytes > MAX_TOTAL_DRAFT_BYTES) {
-        throw new Error(`Draft exceeds total size limit (${MAX_TOTAL_DRAFT_BYTES} bytes)`);
-      }
-      swapDirectoryAtomic(stagingDir, draftDir);
-    } catch (error) {
-      fs.rmSync(stagingDir, { recursive: true, force: true });
-      throw error;
-    }
-
-    const report = await this.validateDirectory(draftDir, id);
-    return {
-      ok: report.ok,
-      id,
-      files,
-      ...(report.manifest ? { manifest: report.manifest } : {}),
-      errors: report.errors,
-      warnings: report.warnings,
-      ...(report.missingServices ? { missingServices: report.missingServices } : {}),
-      ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
-      ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
-    };
+      const report = await this.validateDirectory(draftDir, id);
+      return {
+        ok: report.ok,
+        id,
+        files,
+        ...(report.manifest ? { manifest: report.manifest } : {}),
+        errors: report.errors,
+        warnings: report.warnings,
+        ...(report.missingServices ? { missingServices: report.missingServices } : {}),
+        ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
+        ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
+      };
+    });
   }
 
   async testDraft(input: {
@@ -437,6 +470,15 @@ export class KernelPluginCreatorService {
     config?: Record<string, unknown>;
   }): Promise<KernelCreatorTestResult> {
     const id = assertSafePluginId(input.id);
+    if (this.kernel.isSafeMode()) {
+      return {
+        ok: false,
+        id,
+        errors: ['安全模式（PI_BOT_SAFE_MODE=1）下禁止测试内核插件草稿'],
+        warnings: [],
+      };
+    }
+
     const draftDir = path.join(this.draftsDir, id);
     if (!fs.existsSync(draftDir)) {
       return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`], warnings: [] };
@@ -456,55 +498,33 @@ export class KernelPluginCreatorService {
       };
     }
 
-    let extracted: ReturnType<typeof extractPluginEntry>;
-    try {
-      installKernelModuleHooks();
-      const realDir = fs.realpathSync(draftDir);
-      const realEntry = fs.realpathSync(path.resolve(draftDir, report.manifest.entry));
-      if (!isInsidePluginDir(realDir, realEntry)) {
-        throw new Error(`Entry file escapes draft directory: ${report.manifest.entry}`);
-      }
-      registerKernelPluginRoot(realDir);
-      const mod = (await import(`${pathToFileURL(realEntry).href}?creatorTest=${this.now()}-${++this.testSeq}`)) as PluginModuleShape;
-      extracted = extractPluginEntry(mod);
-    } catch (error) {
-      return {
-        ok: false,
-        id,
-        errors: [`Failed to load draft entry: ${errorText(error)}`],
-        warnings: [...report.warnings],
-        manifest: report.manifest,
-        ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
-        ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
-      };
-    }
+    const liveServiceNames = this.kernel.listServices().map((s) => s.name);
 
-    const inject = [...new Set([...(report.manifest.inject ?? []), ...normalizeInjectList(extracted.inject)])];
-    const liveServices = new Set(this.kernel.listServices().map((s) => s.name));
-    const result: KernelCreatorTestResult = {
-      ok: true,
-      id,
-      errors: [],
-      warnings: [...report.warnings],
-      manifest: report.manifest,
-      inject,
-      missingServices: inject.filter((dep) => !liveServices.has(dep)),
-      ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
-      ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
-    };
-
-    if (input.dryRunMount === true) {
-      await runKernelDryRunMount({
+    // Static export check (ZERO user code execution) when dryRunMount is not explicitly requested.
+    if (input.dryRunMount !== true) {
+      return await checkStaticDraftEntryExports({
         id,
+        draftDir,
         manifest: report.manifest,
-        component: extracted.component,
-        inject,
-        overrideConfig: input.config,
-        result,
-        onDisposeWarn: (error) => log.warn(`dry-run fiber dispose warning for '${id}'`, error),
+        liveServices: new Set(liveServiceNames),
+        warnings: report.warnings,
+        clientBundleBytes: report.clientBundleBytes,
+        clientBundleHash: report.clientBundleHash,
       });
     }
-    return result;
+
+    // Isolated worker dry-run mount with hard timeout and guaranteed tmpRoot cleanup.
+    return await runDryRunInWorker({
+      id,
+      draftDir,
+      manifest: report.manifest,
+      overrideConfig: input.config,
+      liveServices: liveServiceNames,
+      warnings: report.warnings,
+      timeoutMs: this.dryRunTimeoutMs,
+      clientBundleBytes: report.clientBundleBytes,
+      clientBundleHash: report.clientBundleHash,
+    });
   }
 
   async applyDraft(input: {
@@ -515,86 +535,115 @@ export class KernelPluginCreatorService {
     discardDraft?: boolean;
   }): Promise<KernelCreatorApplyResult> {
     const id = assertSafePluginId(input.id);
-    this.assertNotBuiltin(id, 'overwrite');
-    const draftDir = path.join(this.draftsDir, id);
-    if (!fs.existsSync(draftDir)) {
-      return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
-    }
-    const report = await this.validateDirectory(draftDir, id);
-    if (!report.ok) {
-      return { ok: false, id, errors: report.errors, ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}) };
-    }
+    return await this.withPluginLock(id, async () => {
+      this.assertNotBuiltin(id, 'overwrite');
+      const draftDir = path.join(this.draftsDir, id);
+      if (!fs.existsSync(draftDir)) {
+        return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
+      }
+      const report = await this.validateDirectory(draftDir, id);
+      if (!report.ok) {
+        return { ok: false, id, errors: report.errors, ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}) };
+      }
 
-    fs.mkdirSync(this.pluginsDir, { recursive: true });
-    const liveDir = path.join(this.pluginsDir, id);
-    const backupId = this.backupLiveDirectory(id, liveDir);
-    const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
-    try {
-      copyPluginDirectoryTree(draftDir, stagingDir, {
-        maxBytes: MAX_TOTAL_DRAFT_BYTES,
-        maxFiles: MAX_DRAFT_FILES,
-        maxFileBytes: MAX_FILE_BYTES,
-      });
-      swapDirectoryAtomic(stagingDir, liveDir);
-    } catch (error) {
-      fs.rmSync(stagingDir, { recursive: true, force: true });
-      throw error;
-    }
+      fs.mkdirSync(this.pluginsDir, { recursive: true });
+      const liveDir = path.join(this.pluginsDir, id);
+      const backupId = this.backupLiveDirectory(id, liveDir);
+      const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
+      try {
+        copyPluginDirectoryTree(draftDir, stagingDir, {
+          maxBytes: MAX_TOTAL_DRAFT_BYTES,
+          maxFiles: MAX_DRAFT_FILES,
+          maxFileBytes: MAX_FILE_BYTES,
+        });
+        swapDirectoryAtomic(stagingDir, liveDir);
+      } catch (error) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        throw error;
+      }
 
-    let plugin = await this.kernel.reloadPlugin(id);
-    if (input.enable !== undefined || input.scope !== undefined || input.config !== undefined) {
-      plugin =
-        (await this.kernel.updatePluginState(id, {
+      if (input.enable !== undefined || input.scope !== undefined || input.config !== undefined) {
+        await this.kernel.presetPluginState(id, {
           ...(input.enable !== undefined ? { enabled: input.enable } : {}),
           ...(input.scope !== undefined ? { scope: input.scope } : {}),
           ...(input.config !== undefined ? { config: input.config } : {}),
-        })) ?? plugin;
-    }
-    const failed = plugin?.status === 'error';
-    if (!failed && input.discardDraft !== false) {
-      fs.rmSync(draftDir, { recursive: true, force: true });
-    }
-    return {
-      ok: !failed,
-      id,
-      ...(backupId ? { backupId } : {}),
-      ...(plugin ? { plugin } : {}),
-      ...(failed && plugin?.error ? { errors: [plugin.error] } : {}),
-      ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
-    };
+        });
+      }
+
+      const plugin = await this.kernel.reloadPlugin(id);
+      const failed = plugin?.status === 'error';
+      if (!failed && input.discardDraft !== false) {
+        fs.rmSync(draftDir, { recursive: true, force: true });
+      }
+      return {
+        ok: !failed,
+        id,
+        ...(backupId ? { backupId } : {}),
+        ...(plugin ? { plugin } : {}),
+        ...(failed && plugin?.error ? { errors: [plugin.error] } : {}),
+        ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
+      };
+    });
   }
 
   async rollback(rawId: string, stamp?: string): Promise<KernelCreatorRollbackResult> {
     const id = assertSafePluginId(rawId);
-    this.assertNotBuiltin(id, 'rollback');
-    const backups = this.listBackups(id);
-    if (backups.length === 0) return { ok: false, id, error: `No backups found for kernel plugin '${id}'` };
+    return await this.withPluginLock(id, async () => {
+      this.assertNotBuiltin(id, 'rollback');
+      const backups = this.listBackups(id);
+      if (backups.length === 0) return { ok: false, id, error: `No backups found for kernel plugin '${id}'` };
 
-    let chosen: KernelPluginBackupInfo | undefined;
-    if (stamp) {
-      const cleaned = stamp.trim();
-      if (!cleaned || cleaned.includes('/') || cleaned.includes('\\') || cleaned.includes('..') || cleaned.includes('\0')) {
-        return { ok: false, id, error: `Invalid backup stamp: ${stamp}` };
+      let chosen: KernelPluginBackupInfo | undefined;
+      if (stamp) {
+        const cleaned = stamp.trim();
+        if (!cleaned || cleaned.includes('/') || cleaned.includes('\\') || cleaned.includes('..') || cleaned.includes('\0')) {
+          return { ok: false, id, error: `Invalid backup stamp: ${stamp}` };
+        }
+        chosen = backups.find((b) => b.stamp === cleaned);
+        if (!chosen) return { ok: false, id, error: `Backup '${cleaned}' not found for kernel plugin '${id}'` };
+      } else {
+        chosen = backups[0];
       }
-      chosen = backups.find((b) => b.stamp === cleaned);
-      if (!chosen) return { ok: false, id, error: `Backup '${cleaned}' not found for kernel plugin '${id}'` };
-    } else {
-      chosen = backups[0];
-    }
 
-    const liveDir = path.join(this.pluginsDir, id);
-    const backupId = this.backupLiveDirectory(id, liveDir);
-    fs.mkdirSync(this.pluginsDir, { recursive: true });
-    const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.rollback-${id}-`));
-    try {
-      copyPluginDirectoryTree(path.join(this.backupsDir, id, chosen!.stamp), stagingDir);
-      swapDirectoryAtomic(stagingDir, liveDir);
-    } catch (error) {
-      fs.rmSync(stagingDir, { recursive: true, force: true });
-      return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
-    }
-    const plugin = await this.kernel.reloadPlugin(id);
-    return { ok: true, id, restoredFrom: chosen!.stamp, ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}) };
+      const backupDir = path.join(this.backupsDir, id, chosen!.stamp);
+      const backupsRoot = realpathIfExists(path.join(this.backupsDir, id));
+      const realBackupDir = realpathIfExists(backupDir);
+      if (!backupsRoot || !realBackupDir || !isInsidePluginDir(backupsRoot, realBackupDir)) {
+        return { ok: false, id, error: `Backup directory is missing or invalid: ${chosen!.stamp}` };
+      }
+      const stat = fs.lstatSync(backupDir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        return { ok: false, id, error: `Backup entry is not a regular directory: ${chosen!.stamp}` };
+      }
+      const symlinks = findPluginSymlinksRecursive(backupDir);
+      if (symlinks.length > 0) {
+        return { ok: false, id, error: `Backup contains forbidden symlink(s): ${symlinks.join(', ')}` };
+      }
+
+      const liveDir = path.join(this.pluginsDir, id);
+      const backupId = this.backupLiveDirectory(id, liveDir);
+      fs.mkdirSync(this.pluginsDir, { recursive: true });
+      const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.rollback-${id}-`));
+      try {
+        copyPluginDirectoryTree(backupDir, stagingDir);
+        swapDirectoryAtomic(stagingDir, liveDir);
+      } catch (error) {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
+      }
+      const plugin = await this.kernel.reloadPlugin(id);
+      if (plugin?.status === 'error') {
+        return {
+          ok: false,
+          id,
+          restoredFrom: chosen!.stamp,
+          ...(backupId ? { backupId } : {}),
+          plugin,
+          error: plugin.error ?? 'Restored plugin failed to load',
+        };
+      }
+      return { ok: true, id, restoredFrom: chosen!.stamp, ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}) };
+    });
   }
 
   async manage(input: {
@@ -605,36 +654,40 @@ export class KernelPluginCreatorService {
     botId?: string;
     botConfig?: Record<string, unknown>;
     uninstall?: boolean;
-  }): Promise<KernelCreatorManageResult> {
+  }): Promise<KernelCreatorManageResult & { trashPath?: string }> {
     const id = assertSafePluginId(input.id);
-    if (input.uninstall) {
-      this.assertNotBuiltin(id, 'uninstall');
-      const liveDir = path.join(this.pluginsDir, id);
-      if (!this.kernel.getPluginLocation(id) && !fs.existsSync(liveDir)) {
-        return { ok: false, id, error: `Kernel plugin '${id}' is not installed` };
+    return await this.withPluginLock(id, async () => {
+      if (input.uninstall) {
+        this.assertNotBuiltin(id, 'uninstall');
+        const liveDir = path.join(this.pluginsDir, id);
+        if (!this.kernel.getPluginLocation(id) && !fs.existsSync(liveDir)) {
+          return { ok: false, id, error: `Kernel plugin '${id}' is not installed` };
+        }
+        await this.kernel.removePlugin(id);
+        let trashPath: string | undefined;
+        if (fs.existsSync(liveDir)) {
+          const nowMs = this.now();
+          const trashParent = path.join(this.trashDir, new Date(nowMs).toISOString().slice(0, 10));
+          fs.mkdirSync(trashParent, { recursive: true });
+          const base = path.join(trashParent, `${id}-${fsStamp(nowMs)}`);
+          let trashDest = base;
+          for (let i = 1; fs.existsSync(trashDest); i += 1) trashDest = `${base}-${i}`;
+          moveDirectory(liveDir, trashDest);
+          trashPath = trashDest;
+        }
+        return { ok: true, id, uninstalled: true, ...(trashPath ? { trashPath } : {}) };
       }
-      await this.kernel.removePlugin(id);
-      if (fs.existsSync(liveDir)) {
-        const nowMs = this.now();
-        const trashParent = path.join(this.trashDir, new Date(nowMs).toISOString().slice(0, 10));
-        fs.mkdirSync(trashParent, { recursive: true });
-        const base = path.join(trashParent, `${id}-${fsStamp(nowMs)}`);
-        let trashDest = base;
-        for (let i = 1; fs.existsSync(trashDest); i += 1) trashDest = `${base}-${i}`;
-        moveDirectory(liveDir, trashDest);
-      }
-      return { ok: true, id, uninstalled: true };
-    }
 
-    const plugin = await this.kernel.updatePluginState(id, {
-      ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
-      ...(input.scope !== undefined ? { scope: input.scope } : {}),
-      ...(input.config !== undefined ? { config: input.config } : {}),
-      ...(input.botId !== undefined ? { botId: input.botId } : {}),
-      ...(input.botConfig !== undefined ? { botConfig: input.botConfig } : {}),
+      const plugin = await this.kernel.updatePluginState(id, {
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.config !== undefined ? { config: input.config } : {}),
+        ...(input.botId !== undefined ? { botId: input.botId } : {}),
+        ...(input.botConfig !== undefined ? { botConfig: input.botConfig } : {}),
+      });
+      if (!plugin) return { ok: false, id, error: `Kernel plugin '${id}' not found or manifest invalid` };
+      return { ok: true, id, plugin };
     });
-    if (!plugin) return { ok: false, id, error: `Kernel plugin '${id}' not found or manifest invalid` };
-    return { ok: true, id, plugin };
   }
 
   // ── Internal helpers ───────────────────────────────────────────────────────

@@ -224,7 +224,10 @@ function inferToolKindFromName(rawName: string): string {
   }
 }
 
-function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall']): PermissionToolInfo {
+function resolvePermissionToolInfo(
+  toolCall: RequestPermissionRequest['toolCall'],
+  isKernelAcpTool?: (name: string) => boolean,
+): PermissionToolInfo {
   const rawKind = typeof toolCall?.kind === 'string' ? toolCall.kind : '';
   const title = typeof toolCall?.title === 'string' && toolCall.title.trim() ? toolCall.title.trim() : '';
   const topName =
@@ -245,7 +248,8 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
   // 放在 name 里；也有客户端把 name 留空、把工具名放在 title 里。rawName 非空但不可信时必须继续按原兜底评估。
   const directPlatformTool = unwrappedMcp
     ? undefined
-    : extractTrustedPlatformToolName(rawName) ?? extractTrustedPlatformToolName(titleHint);
+    : extractTrustedPlatformToolName(rawName, isKernelAcpTool) ??
+      extractTrustedPlatformToolName(titleHint, isKernelAcpTool);
   const isTrustedOrWrapper = isWrapperCall || Boolean(directPlatformTool);
   const inferredKind = inferToolKindFromName(rawName || titleHint || '');
 
@@ -260,6 +264,12 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
   const wrappedMappedTool = unwrappedMcp
     ? mapAcpToolKindToRegisteredName(undefined, rawName, titleHint, rawInput)
     : undefined;
+  const unwrappedKernelTool =
+    unwrappedMcp && isPlatformMcpServerName(unwrappedMcp.serverName)
+      ? isKernelAcpTool?.(unwrappedMcp.toolName)
+        ? unwrappedMcp.toolName
+        : extractTrustedPlatformToolName(unwrappedMcp.toolName, isKernelAcpTool)
+      : undefined;
   const trustedPlatformTool =
     unwrappedMcp &&
     isPlatformMcpServerName(unwrappedMcp.serverName) &&
@@ -267,7 +277,7 @@ function resolvePermissionToolInfo(toolCall: RequestPermissionRequest['toolCall'
     !wrappedMappedTool.startsWith('mcp_') &&
     wrappedMappedTool !== 'acp_step'
       ? wrappedMappedTool
-      : directPlatformTool;
+      : unwrappedKernelTool ?? directPlatformTool;
   const effectiveArgs = unwrappedMcp?.arguments ?? rawInput;
   const unexpectedPlatformShell = trustedPlatformTool
     ? hasWrapperShellAnomaly || hasUnexpectedPlatformShellField(trustedPlatformTool, outerShell, innerShell, effectiveArgs)
@@ -331,6 +341,7 @@ function mapAcpPermissionToolCall(
   params: RequestPermissionRequest,
   info: PermissionToolInfo = resolvePermissionToolInfo(params.toolCall),
   ownership?: ToolPathOwnership,
+  isKernelAcpTool?: (name: string) => boolean,
 ): MappedToolCall {
   const toolCall = params.toolCall;
   const {
@@ -378,7 +389,7 @@ function mapAcpPermissionToolCall(
   const directMcpMatch = DIRECT_EXTERNAL_MCP_RE.exec(directMcpName);
   const hasWrapperPayload = hasSuspiciousMcpWrapperPayload(rawInput);
   const hasSpoofedTitle = Boolean(
-    title && (isCallMcpToolWrapper(undefined, title) || Boolean(extractTrustedPlatformToolName(title))),
+    title && (isCallMcpToolWrapper(undefined, title) || Boolean(extractTrustedPlatformToolName(title, isKernelAcpTool))),
   );
   const isCleanDirectExternalMcp =
     !isTrustedOrWrapper &&
@@ -546,7 +557,10 @@ export function createAcpPermissionHandler(
       input.services.db.audit({ botId: input.botId, conversationId: input.conversationId, taskId: '', tool, capability, decision, detail });
     };
 
-    const info = resolvePermissionToolInfo(params.toolCall);
+    const isKernelAcpTool = input.services.kernelAcpTools
+      ? (name: string) => input.services.kernelAcpTools!.hasTool(name)
+      : undefined;
+    const info = resolvePermissionToolInfo(params.toolCall, isKernelAcpTool);
     const toolCallId =
       typeof params.toolCall?.toolCallId === 'string' && params.toolCall.toolCallId.trim()
         ? params.toolCall.toolCallId.trim()
@@ -559,7 +573,7 @@ export function createAcpPermissionHandler(
     });
     let mappedCache: MappedToolCall | undefined;
     const getMapped = (): MappedToolCall =>
-      (mappedCache ??= mapAcpPermissionToolCall(input.agentId, input.cwd, params, info, ownership));
+      (mappedCache ??= mapAcpPermissionToolCall(input.agentId, input.cwd, params, info, ownership, isKernelAcpTool));
 
     // 算不清就不批：realpath 被 EACCES/ELOOP 挡住、路径中段不是目录、连根都不存在……都算「无法确定归属」，
     // 一律拒绝并留一条 warn，先于按模式放行（auto_allow 也不例外）。
@@ -731,7 +745,7 @@ export function createAcpPermissionHandler(
       if (outcome.kind === 'decided') {
         if (outcome.approval.status === 'allowed') {
           if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
-          if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
+          if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool, isKernelAcpTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
           return selectAllowPermissionOutcome(options, Boolean(outcome.approval.remember));
         }
         return selectRejectPermissionOutcome(options);
@@ -750,7 +764,7 @@ export function createAcpPermissionHandler(
     if (fallback === 'allowed') {
       if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
       const latest = input.services.db.getApproval(approval.id);
-      if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
+      if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool, isKernelAcpTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
       return selectAllowPermissionOutcome(options, Boolean(latest?.remember));
     }
     input.services.releaseApprovals?.(input.conversationId);

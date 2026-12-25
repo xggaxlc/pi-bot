@@ -242,10 +242,10 @@ export class Platform {
       handleWorkStatusChange: (workId) => this.handleWorkStatusChange(workId),
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
       ensureHome: (botId) => this.ensureHome(botId),
-      extensionToolRisk: (tool) =>
-        this.extensionHost.toolRiskOf(tool) ??
-        this.kernel.harness.toolRiskOf(tool) ??
-        this.kernel.acp.toolRiskOf(tool),
+      extensionToolRisk: (tool) => {
+        const r = [this.extensionHost.toolRiskOf(tool), this.kernel.harness.toolRiskOf(tool), this.kernel.acp.toolRiskOf(tool)];
+        return r.includes('write') ? 'write' : r.includes('read') ? 'read' : undefined;
+      },
       isKernelTool: (tool) => this.kernel.harness.hasTool(tool) || this.kernel.acp.hasTool(tool),
       onConversationReset: (conversationId) => this.extensionHost.onConversationReset(conversationId),
       clearExtensionConversation: (conversationId) => this.extensionHost.clearConversation(conversationId),

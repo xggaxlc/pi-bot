@@ -6,6 +6,14 @@ import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
 import { MAX_SECRET_LABEL_LEN, MAX_SECRET_VALUE_BYTES, ensureSecretsDir } from '../domain/secrets.js';
 
 const PLUGIN_SECRET_KEY_RE = /^[A-Za-z][A-Za-z0-9_.-]{1,63}$/;
+const FORBIDDEN_SECRET_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+]);
 
 interface StoredPluginSecret {
   value: string;
@@ -34,7 +42,7 @@ function assertSafePluginId(pluginId: string): string {
 }
 
 function assertSafeSecretKey(key: string): string {
-  if (typeof key !== 'string' || !PLUGIN_SECRET_KEY_RE.test(key)) {
+  if (typeof key !== 'string' || !PLUGIN_SECRET_KEY_RE.test(key) || FORBIDDEN_SECRET_KEYS.has(key)) {
     throw new Error(`Invalid plugin secret key '${key}': must match ${PLUGIN_SECRET_KEY_RE}`);
   }
   return key;
@@ -50,36 +58,60 @@ function pluginSecretsFile(pluginId: string): string {
   return target;
 }
 
+function createEmptySecretsMap(): Record<string, StoredPluginSecret> {
+  return Object.create(null) as Record<string, StoredPluginSecret>;
+}
+
 function readVault(file: string): PluginSecretsFile {
-  if (!fs.existsSync(file)) return { version: 1, secrets: {} };
+  if (!fs.existsSync(file)) return { version: 1, secrets: createEmptySecretsMap() };
   const stat = fs.lstatSync(file);
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`Plugin secrets file is not a regular file: ${path.basename(file)}`);
   }
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { version: 1, secrets: {} };
-    }
-    const rawSecrets = (parsed as { secrets?: unknown }).secrets;
-    if (!rawSecrets || typeof rawSecrets !== 'object' || Array.isArray(rawSecrets)) {
-      return { version: 1, secrets: {} };
-    }
-    return { version: 1, secrets: rawSecrets as Record<string, StoredPluginSecret> };
-  } catch {
-    return { version: 1, secrets: {} };
+  const raw = fs.readFileSync(file, 'utf8');
+  if (!raw.trim()) {
+    throw new Error(`Plugin secrets file is empty or corrupt: ${path.basename(file)}`);
   }
+  const parsed = JSON.parse(raw) as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Plugin secrets file has invalid top-level format: ${path.basename(file)}`);
+  }
+  const rawSecrets = (parsed as { secrets?: unknown }).secrets;
+  if (!rawSecrets || typeof rawSecrets !== 'object' || Array.isArray(rawSecrets)) {
+    throw new Error(`Plugin secrets file has invalid secrets map: ${path.basename(file)}`);
+  }
+  const safeSecrets = createEmptySecretsMap();
+  for (const [k, v] of Object.entries(rawSecrets as Record<string, unknown>)) {
+    if (FORBIDDEN_SECRET_KEYS.has(k)) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      safeSecrets[k] = v as StoredPluginSecret;
+    }
+  }
+  return { version: 1, secrets: safeSecrets };
 }
 
 function writeVault(file: string, data: PluginSecretsFile): void {
   const dir = path.dirname(file);
   const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
-  fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
   try {
-    fs.chmodSync(file, 0o600);
-  } catch {
-    // Ignore on platforms that reject chmod.
+    fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      // Ignore on platforms that reject chmod.
+    }
+    fs.renameSync(tmp, file);
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // Ignore on platforms that reject chmod.
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup failure after rename or error.
+    }
   }
 }
 
@@ -130,7 +162,7 @@ export class KernelSecretsService {
     const file = pluginSecretsFile(pluginId);
     if (!fs.existsSync(file)) return false;
     const vault = readVault(file);
-    if (!(safeKey in vault.secrets)) return false;
+    if (!Object.hasOwn(vault.secrets, safeKey)) return false;
     delete vault.secrets[safeKey];
     writeVault(file, vault);
     return true;

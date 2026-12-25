@@ -1,9 +1,11 @@
+import { KNOWN_PLATFORM_TOOL_NAMES } from '../runtime/acp/tool-mapping.js';
 import type {
   AcpBridgeSessionContext,
   AcpBridgeSessionKind,
   BridgeToolResult,
   McpToolDef,
 } from '../runtime/acp-platform-bridge/types.js';
+import { assertValidKernelToolName } from './loader-utils.js';
 
 export interface KernelAcpToolRegistration {
   pluginId: string;
@@ -44,10 +46,7 @@ export class KernelAcpService {
   }
 
   registerTool(input: KernelAcpToolRegistration): () => void {
-    const name = input.name.trim();
-    if (!name) {
-      throw new Error(`Kernel plugin '${input.pluginId}' cannot register an ACP tool with an empty name`);
-    }
+    const name = assertValidKernelToolName(input.pluginId, input.name, KNOWN_PLATFORM_TOOL_NAMES);
     const existing = this.tools.get(name);
     if (existing) {
       throw new Error(
@@ -73,7 +72,7 @@ export class KernelAcpService {
   }
 
   removePlugin(pluginId: string): void {
-    for (const [name, tool] of [...this.tools.entries()]) {
+    for (const [name, tool] of Array.from(this.tools.entries())) {
       if (tool.pluginId === pluginId) {
         this.tools.delete(name);
       }

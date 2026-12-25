@@ -179,6 +179,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     autoClassifier: createModelRiskClassifier(host.models, host.store, (report) =>
       recordDirectModelCallUsage({ db: host.db }, report),
     ),
+    isKernelTool: host.isKernelTool,
   });
   let secretRequests!: SecretRequests;
   let followUps!: FollowUpService;

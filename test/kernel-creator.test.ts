@@ -856,7 +856,6 @@ describe('Kernel Plugin Creator Mode', () => {
         whoIs: async () => {
           throw new Error('unused');
         },
-        riskClassifier: async () => undefined,
       });
       try {
         const cap = approvals.capabilityOf(
@@ -876,6 +875,175 @@ describe('Kernel Plugin Creator Mode', () => {
         const risk = analyzeToolCallRisk({ tool: toolName, args: { kind: 'kernel', id: 'demo' } });
         assert.equal(risk.sensitiveTarget, true, `${toolName} must flag sensitiveTarget`);
       }
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('Scenario 7: testDraft safeMode + static zero-exec + worker isolation, applyDraft presetState, deleteFiles dirs, rollback error, and route responses', async () => {
+    // 7a. safeMode rejects testDraft
+    const safeEnv = makeEnv({ safeMode: true });
+    try {
+      await safeEnv.kernel.start();
+      await safeEnv.creator.saveDraft({
+        id: 'safe-draft',
+        files: {
+          'plugin.json': JSON.stringify({ id: 'safe-draft', name: 'Safe', version: '1.0.0', description: 'Safe test', entry: 'index.ts' }),
+          'index.ts': `export function apply() {}`,
+        },
+      });
+      const safeRes = await safeEnv.creator.testDraft({ id: 'safe-draft' });
+      assert.equal(safeRes.ok, false);
+      assert.match(safeRes.errors.join(' '), /安全模式/);
+    } finally {
+      await safeEnv.kernel.stop();
+    }
+
+    // 7b. Static testDraft executes ZERO user code, worker isolates process.exit & infinite loop
+    const env = makeEnv();
+    const fastCreator = new KernelPluginCreatorService({
+      kernel: env.kernel,
+      pluginsDir: env.pluginsDir,
+      draftsDir: env.draftsDir,
+      backupsDir: env.backupsDir,
+      trashDir: env.trashDir,
+      dryRunTimeoutMs: 400,
+    });
+    try {
+      await env.kernel.start();
+      const sentinel = path.join(env.root, 'executed-sentinel.txt');
+
+      // Missing exports fails static check
+      await fastCreator.saveDraft({
+        id: 'no-export',
+        files: {
+          'plugin.json': JSON.stringify({ id: 'no-export', name: 'NoExport', version: '1.0.0', description: 'd', entry: 'index.ts' }),
+          'index.ts': `export const foo = 1;`,
+        },
+      });
+      const noExportRes = await fastCreator.testDraft({ id: 'no-export' });
+      assert.equal(noExportRes.ok, false);
+
+      // Top-level side effect MUST NOT run when dryRunMount !== true
+      await fastCreator.saveDraft({
+        id: 'side-effect',
+        files: {
+          'plugin.json': JSON.stringify({ id: 'side-effect', name: 'SideEffect', version: '1.0.0', description: 'd', entry: 'index.ts' }),
+          'index.ts': `
+            import fs from 'node:fs';
+            fs.writeFileSync(${JSON.stringify(sentinel)}, 'boom');
+            export function apply() {}
+          `,
+        },
+      });
+      const staticRes = await fastCreator.testDraft({ id: 'side-effect', dryRunMount: false });
+      assert.equal(staticRes.ok, true);
+      assert.equal(fs.existsSync(sentinel), false, 'testDraft with dryRunMount !== true must not execute plugin code');
+
+      // Worker isolates process.exit(42)
+      await fastCreator.saveDraft({
+        id: 'exit-plugin',
+        files: {
+          'plugin.json': JSON.stringify({ id: 'exit-plugin', name: 'Exit', version: '1.0.0', description: 'd', entry: 'index.ts' }),
+          'index.ts': `export function apply() { process.exit(42); }`,
+        },
+      });
+      const exitRes = await fastCreator.testDraft({ id: 'exit-plugin', dryRunMount: true });
+      assert.equal(exitRes.ok, false);
+      assert.equal(exitRes.dryRunStatus, 'failed');
+      assert.match(exitRes.errors.join(' '), /exited prematurely|42/);
+
+      // Worker isolates infinite loop via timeout
+      await fastCreator.saveDraft({
+        id: 'loop-plugin',
+        files: {
+          'plugin.json': JSON.stringify({ id: 'loop-plugin', name: 'Loop', version: '1.0.0', description: 'd', entry: 'index.ts' }),
+          'index.ts': `export function apply() { while (true) {} }`,
+        },
+      });
+      const loopRes = await fastCreator.testDraft({ id: 'loop-plugin', dryRunMount: true });
+      assert.equal(loopRes.ok, false);
+      assert.equal(loopRes.dryRunStatus, 'failed');
+      assert.match(loopRes.errors.join(' '), /timed out/i);
+
+      // 7c. applyDraft({ enable: false }) never executes apply(); applyDraft({ config, scope }) takes effect on first mount
+      const disabledSentinel = path.join(env.root, 'disabled-ran.txt');
+      await env.creator.saveDraft({
+        id: 'first-disabled',
+        files: {
+          'plugin.json': JSON.stringify({ id: 'first-disabled', name: 'FirstDisabled', version: '1.0.0', description: 'd', entry: 'index.ts' }),
+          'index.ts': `
+            import fs from 'node:fs';
+            export function apply() { fs.writeFileSync(${JSON.stringify(disabledSentinel)}, 'ran'); }
+          `,
+        },
+      });
+      const disApply = await env.creator.applyDraft({ id: 'first-disabled', enable: false });
+      assert.equal(disApply.ok, true);
+      assert.equal(disApply.plugin?.status, 'disabled');
+      assert.equal(fs.existsSync(disabledSentinel), false, 'applyDraft with enable: false must never execute apply()');
+
+      const seenCfgLog = path.join(env.root, 'first-cfg.json');
+      await env.creator.saveDraft({
+        id: 'first-mount-cfg',
+        files: {
+          'plugin.json': JSON.stringify({
+            id: 'first-mount-cfg',
+            name: 'FirstCfg',
+            version: '1.0.0',
+            description: 'd',
+            entry: 'index.ts',
+            configSchema: [{ key: 'mode', label: 'Mode', type: 'string', default: 'default' }],
+          }),
+          'index.ts': `
+            import fs from 'node:fs';
+            export function apply(ctx, cfg) {
+              const arr = fs.existsSync(${JSON.stringify(seenCfgLog)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(seenCfgLog)}, 'utf8')) : [];
+              arr.push(cfg.mode);
+              fs.writeFileSync(${JSON.stringify(seenCfgLog)}, JSON.stringify(arr));
+            }
+          `,
+          'subdir/nested.txt': 'delete me',
+        },
+      });
+      // deleteFiles supports deleting a directory
+      const delDirSave = await env.creator.saveDraft({ id: 'first-mount-cfg', deleteFiles: ['subdir'] });
+      assert.equal(delDirSave.ok, true);
+      assert.ok(!delDirSave.files.some((f) => f.startsWith('subdir')));
+
+      const cfgApply = await env.creator.applyDraft({
+        id: 'first-mount-cfg',
+        config: { mode: 'initial-custom' },
+        scope: { scope: 'selected', bots: ['bot-only'] },
+      });
+      assert.equal(cfgApply.ok, true);
+      assert.deepEqual(JSON.parse(fs.readFileSync(seenCfgLog, 'utf8')), ['initial-custom']);
+      assert.equal(env.kernel.isEnabledForBot('first-mount-cfg', 'bot-only'), true);
+      assert.equal(env.kernel.isEnabledForBot('first-mount-cfg', 'bot-other'), false);
+
+      // Routes return services + plugins + trashPath
+      const reloadResp = await env.app.request('/api/kernel-plugins/first-mount-cfg/reload', { method: 'POST' });
+      assert.equal(reloadResp.status, 200);
+      const reloadJson = (await reloadResp.json()) as { services?: unknown[]; plugins?: unknown[] };
+      assert.ok(Array.isArray(reloadJson.services));
+      assert.ok(Array.isArray(reloadJson.plugins));
+
+      const stateResp = await env.app.request('/api/kernel-plugins/first-mount-cfg/state', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+      assert.equal(stateResp.status, 200);
+      const stateJson = (await stateResp.json()) as { services?: unknown[]; plugins?: unknown[] };
+      assert.ok(Array.isArray(stateJson.services));
+      assert.ok(Array.isArray(stateJson.plugins));
+
+      const delResp = await env.app.request('/api/kernel-plugins/first-mount-cfg', { method: 'DELETE' });
+      assert.equal(delResp.status, 200);
+      const delJson = (await delResp.json()) as { trashPath?: string; services?: unknown[]; plugins?: unknown[] };
+      assert.ok(delJson.trashPath && fs.existsSync(delJson.trashPath));
+      assert.ok(Array.isArray(delJson.services));
+      assert.ok(Array.isArray(delJson.plugins));
     } finally {
       await env.kernel.stop();
     }

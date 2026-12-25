@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 import { openDb as openSqliteDb } from '../util/db.js';
 
 const DB_FILENAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}\.(?:db|sqlite|sqlite3)$/;
@@ -23,10 +24,9 @@ export class KernelStorageService {
     }
     const base = path.resolve(this.rootDir);
     fs.mkdirSync(base, { recursive: true });
-    const realBase = fs.realpathSync(base);
+    const realBase = realpathIfExists(base) ?? base;
     const dir = path.resolve(realBase, pluginId);
-    const rel = path.relative(realBase, dir);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    if (samePath(realBase, dir) || !isPathInside(realBase, dir)) {
       throw new Error(`Plugin storage path escapes root: '${pluginId}'`);
     }
     if (fs.existsSync(dir)) {
@@ -37,7 +37,11 @@ export class KernelStorageService {
     } else {
       fs.mkdirSync(dir, { recursive: true });
     }
-    return fs.realpathSync(dir);
+    const realDir = realpathIfExists(dir) ?? dir;
+    if (samePath(realBase, realDir) || !isPathInside(realBase, realDir)) {
+      throw new Error(`Plugin storage path escapes root: '${pluginId}'`);
+    }
+    return realDir;
   }
 
   openDb(pluginId: string, filename = 'plugin.db'): DatabaseSync {
@@ -46,7 +50,7 @@ export class KernelStorageService {
     }
     const dir = this.dataDir(pluginId);
     const target = path.resolve(dir, filename);
-    if (path.dirname(target) !== dir) {
+    if (!samePath(path.dirname(target), dir)) {
       throw new Error(`Plugin database path escapes data directory: '${filename}'`);
     }
     if (fs.existsSync(target) && fs.lstatSync(target).isSymbolicLink()) {
@@ -76,7 +80,7 @@ export class KernelStorageService {
   }
 
   closeAll(): void {
-    for (const pluginId of [...this.handles.keys()]) {
+    for (const pluginId of Array.from(this.handles.keys())) {
       this.closeForPlugin(pluginId);
     }
   }

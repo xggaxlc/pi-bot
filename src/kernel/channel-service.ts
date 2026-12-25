@@ -137,6 +137,7 @@ export class KernelChannelService {
   private deps?: KernelChannelRuntimeDeps;
   private readonly adapters = new Map<string, Set<StoredAdapter>>();
   private readonly dedup = new Map<string, string | undefined>();
+  private readonly inFlight = new Map<string, Promise<KernelChannelIngestResult>>();
 
   bindRuntime(deps: KernelChannelRuntimeDeps): void {
     this.deps = deps;
@@ -210,13 +211,26 @@ export class KernelChannelService {
     }
 
     const externalMessageId = sanitizeInline(input.externalMessageId, 160) || undefined;
-    const dedupKey = externalMessageId ? `${pluginId}:${channelId}:${externalMessageId}` : undefined;
+    const dedupKey = externalMessageId
+      ? JSON.stringify([pluginId, channelId, botId, externalMessageId])
+      : undefined;
     if (dedupKey && this.dedup.has(dedupKey)) {
       return {
         ok: true,
         deduplicated: true,
         conversationId: this.dedup.get(dedupKey),
       };
+    }
+    if (dedupKey) {
+      const existingFlight = this.inFlight.get(dedupKey);
+      if (existingFlight) {
+        const res = await existingFlight;
+        return {
+          ok: res.ok,
+          deduplicated: true,
+          ...(res.conversationId ? { conversationId: res.conversationId } : {}),
+        };
+      }
     }
 
     const now = deps.now ?? Date.now;
@@ -228,7 +242,7 @@ export class KernelChannelService {
       sanitizeInline(`[${channelId}] ${senderName}: ${input.text}`, MAX_SUMMARY_CHARS);
 
     const requestId = externalMessageId
-      ? `kch:${pluginId}:${channelId}:${externalMessageId}`
+      ? `kch:${pluginId}:${channelId}:${botId}:${externalMessageId}`
       : `kch:${pluginId}:${channelId}:${crypto.randomUUID()}`;
 
     const wrappedText = wrapExternal(input.text, {
@@ -251,11 +265,7 @@ export class KernelChannelService {
       at,
     };
 
-    if (dedupKey) {
-      this.rememberDedup(dedupKey, undefined);
-    }
-
-    try {
+    const deliver = async (): Promise<KernelChannelIngestResult> => {
       const dm = await deps.ensureDmThread(botId);
       const conversationId = String(dm.id);
 
@@ -291,9 +301,20 @@ export class KernelChannelService {
       });
       if (dedupKey) this.rememberDedup(dedupKey, conversationId);
       return { ok: true, route: 'native', conversationId, requestId };
-    } catch (error) {
-      if (dedupKey) this.dedup.delete(dedupKey);
-      throw error;
+    };
+
+    if (!dedupKey) {
+      return await deliver();
+    }
+
+    const promise = deliver();
+    this.inFlight.set(dedupKey, promise);
+    try {
+      return await promise;
+    } finally {
+      if (this.inFlight.get(dedupKey) === promise) {
+        this.inFlight.delete(dedupKey);
+      }
     }
   }
 

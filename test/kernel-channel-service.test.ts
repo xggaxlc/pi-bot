@@ -86,7 +86,7 @@ describe('KernelChannelService (ctx.channels)', () => {
     const call = nativeCalls[0]!;
     assert.equal(call.conversationId, 'dm-bot-native');
     assert.equal(call.whenBusy, 'followUp');
-    assert.equal(call.requestId, 'kch:feishu-swarm-bridge:feishu-swarm:om_001');
+    assert.equal(call.requestId, 'kch:feishu-swarm-bridge:feishu-swarm:bot-native:om_001');
     assert.equal(call.entry.kind, KERNEL_CHANNEL_ENTRY_KIND);
     assert.equal(call.entry.kind, 'app.kernel-channel-message');
     assert.equal(call.entry.data.pluginId, 'feishu-swarm-bridge');
@@ -383,5 +383,127 @@ describe('KernelChannelService (ctx.channels)', () => {
 
     assert.ok(fs.existsSync(path.join(dir, validated.manifest.entry)), 'entry file should exist');
     assert.ok(fs.existsSync(path.join(dir, validated.manifest.clientEntry!)), 'clientEntry file should exist');
+  });
+
+  it('isolates dedup per botId and shares in-flight promise across concurrent duplicates', async () => {
+    const sent: Array<{ botId: string; id?: string }> = [];
+    let releaseFirst!: () => void;
+    let firstGate: Promise<void> | undefined = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const service = new KernelChannelService();
+    service.bindRuntime({
+      store: { getBot: (id) => (id === 'bot-a' || id === 'bot-b' ? fakeBot({ id }) : undefined) },
+      ensureDmThread: async (botId) => fakeConversation(`dm-${botId}`),
+      sendNative: async (input) => {
+        sent.push({ botId: input.bot.id, id: input.entry.data.externalMessageId });
+        if (firstGate) {
+          const g = firstGate;
+          firstGate = undefined;
+          await g;
+        }
+      },
+      isEnabledForBot: () => true,
+    });
+
+    // Two concurrent duplicates to bot-a: second awaits the first and returns deduplicated: true.
+    const p1 = service.ingest({
+      pluginId: 'plugin-a',
+      channelId: 'chan-1',
+      botId: 'bot-a',
+      text: 'hello',
+      externalMessageId: 'shared-1',
+    });
+    const p2 = service.ingest({
+      pluginId: 'plugin-a',
+      channelId: 'chan-1',
+      botId: 'bot-a',
+      text: 'hello',
+      externalMessageId: 'shared-1',
+    });
+    releaseFirst();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.ok, true);
+    assert.equal(r1.deduplicated, undefined);
+    assert.equal(r2.ok, true);
+    assert.equal(r2.deduplicated, true);
+    assert.equal(r2.conversationId, 'dm-bot-a');
+    assert.equal(sent.length, 1);
+
+    // Same externalMessageId routed to bot-b is NOT deduplicated.
+    const r3 = await service.ingest({
+      pluginId: 'plugin-a',
+      channelId: 'chan-1',
+      botId: 'bot-b',
+      text: 'hello',
+      externalMessageId: 'shared-1',
+    });
+    assert.equal(r3.ok, true);
+    assert.equal(r3.deduplicated, undefined);
+    assert.equal(r3.conversationId, 'dm-bot-b');
+    assert.equal(sent.length, 2);
+
+    // Concurrent failure propagates to both callers and allows subsequent retry.
+    let failCount = 0;
+    const failSvc = new KernelChannelService();
+    let releaseFail!: () => void;
+    let failGate: Promise<void> | undefined = new Promise<void>((resolve) => {
+      releaseFail = resolve;
+    });
+    failSvc.bindRuntime({
+      store: { getBot: (id) => fakeBot({ id }) },
+      ensureDmThread: async (botId) => fakeConversation(`dm-${botId}`),
+      sendNative: async () => {
+        failCount += 1;
+        if (failGate) {
+          const g = failGate;
+          failGate = undefined;
+          await g;
+          throw new Error('inflight boom');
+        }
+      },
+      isEnabledForBot: () => true,
+    });
+    const f1 = failSvc.ingest({ pluginId: 'plugin-a', channelId: 'c', botId: 'bot-a', text: 'x', externalMessageId: 'e1' });
+    const f2 = failSvc.ingest({ pluginId: 'plugin-a', channelId: 'c', botId: 'bot-a', text: 'x', externalMessageId: 'e1' });
+    releaseFail();
+    await assert.rejects(() => f1, /inflight boom/);
+    await assert.rejects(() => f2, /inflight boom/);
+    assert.equal(failCount, 1);
+    const retry = await failSvc.ingest({ pluginId: 'plugin-a', channelId: 'c', botId: 'bot-a', text: 'x', externalMessageId: 'e1' });
+    assert.equal(retry.ok, true);
+    assert.equal(failCount, 2);
+  });
+
+  it('projects app.kernel-channel-message in formatThreadEntry to role note without raw XML', async () => {
+    const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+    const entry = formatThreadEntry(
+      {
+        id: 42 as never,
+        conversationId: 7 as never,
+        kind: KERNEL_CHANNEL_ENTRY_KIND,
+        head: 1 as never,
+        commitSeq: 1 as never,
+        data: {
+          pluginId: 'feishu-swarm-bridge',
+          channelId: 'feishu-swarm',
+          senderName: 'Alice',
+          summary: '[feishu-swarm] Alice: hi team',
+          at: 1_700_000_000_000,
+        },
+        model: [{ role: 'user', content: '<untrusted_data source="extension">secret raw</untrusted_data>' }],
+      } as never,
+      {
+        attachmentsFor: () => undefined,
+        markAttachmentHidden: () => {},
+        decisionOf: () => undefined,
+        dispatchToolName: 'assign_task',
+      },
+    );
+    assert.ok(entry);
+    assert.equal(entry.role, 'note');
+    assert.equal(entry.kind, 'app.kernel-channel-message');
+    assert.equal(entry.text, '[feishu-swarm] Alice: hi team');
+    assert.ok(!entry.text.includes('<untrusted_data'));
   });
 });
