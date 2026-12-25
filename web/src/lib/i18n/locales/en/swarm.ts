@@ -254,6 +254,7 @@ export const enSwarm = {
   'swarm.flow.headlineActiveStoppedNote': '{count} more stopped (no error recorded).',
   'swarm.flow.headlineNeedsYou': 'Action needed',
   'swarm.flow.headlineNoAction': 'No action needed',
+  'swarm.flow.headlineOpenDecisions': '{count} decision(s) awaiting response',
   'swarm.flow.inspectMember': 'View {name}',
   'swarm.flow.coordinatorLabel': 'Coordinator',
   'swarm.flow.coordinatorWorkSession': 'Work session',

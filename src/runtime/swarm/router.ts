@@ -215,6 +215,7 @@ export class SwarmRouter {
           await writePauseDecisionCard(
             { db: this.deps.db, harness: () => this.deps.harness() },
             swarmId, paused.coordinatorConversationId, reason, at,
+            () => this.publishEvent(swarmId, 'updated'),
           );
         }
       });
@@ -226,6 +227,7 @@ export class SwarmRouter {
       await writePauseDecisionCard(
         { db: this.deps.db, harness: () => this.deps.harness() },
         swarmId, paused.coordinatorConversationId, reason, at,
+        () => this.publishEvent(swarmId, 'updated'),
       );
     }
     return this.viewOf(swarmId);

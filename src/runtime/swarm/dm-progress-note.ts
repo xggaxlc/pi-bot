@@ -12,6 +12,7 @@ import {
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { cachedPrepare } from '../../util/db.js';
 import { formatActiveDmSwarmNote } from './coordinator-kickoff.js';
+import { listOpenSwarmDecisionIds } from './decision-counts.js';
 import {
   neutralizeAutoFallbackMarker,
   neutralizeSwarmBoardBody,
@@ -436,9 +437,7 @@ export class DmProgressNoteTracker {
     const { members } = attachMemberReviews(db.db, swarm.id, rawMembers);
     const aliveMembers = members.filter((m) => m.state !== 'killed');
     const coordSummary = getSwarmCoordinatorWakeSummary(db.db, swarm.id);
-    const openDecisionIds = db.listOpenWorkDecisions
-      ? db.listOpenWorkDecisions(`swarm:${swarm.id}`).map((row) => row.progressId)
-      : [];
+    const openDecisionIds = listOpenSwarmDecisionIds(db, swarm.id);
     const runningWakeStartedAt = loadRunningWakeStartedAt(db.db, swarm.id);
     const latestPosts = loadLatestMemberPosts(db.db, swarm.id);
     const latestDispatches = loadLatestMemberDispatches(db.db, swarm.id, aliveMembers);

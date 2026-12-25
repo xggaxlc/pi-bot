@@ -14,6 +14,7 @@ import {
 } from '../../db/swarms.js';
 import { THINKING_LEVELS, type BotConfig, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
 import { effectiveThinkingLevel } from '../thread-instructions.js';
+import { countOpenSwarmDecisions } from './decision-counts.js';
 import { attachMemberSummaries } from './member-summary.js';
 import { swarmViewEvent, type SwarmServiceDeps } from './types.js';
 
@@ -89,7 +90,11 @@ export function buildSwarmView(
   row: SwarmRow,
   members: readonly SwarmMemberView[],
   coordinator?: SwarmCoordinatorWakeSummary,
-  extra?: { totalRejectCount?: number; getHeartbeat?: (conversationId: string) => SwarmMemberHeartbeat | undefined },
+  extra?: {
+    totalRejectCount?: number;
+    openDecisionCount?: number;
+    getHeartbeat?: (conversationId: string) => SwarmMemberHeartbeat | undefined;
+  },
 ): SwarmView {
   const base = toSwarmView(row, members, coordinator);
   const coordModel = resolveCoordinatorModelFields(deps.store.getBot(row.botId), deps.models);
@@ -102,6 +107,7 @@ export function buildSwarmView(
     ...base,
     ...coordModel,
     ...(extra?.totalRejectCount && extra.totalRejectCount > 0 ? { totalRejectCount: extra.totalRejectCount } : {}),
+    ...(extra?.openDecisionCount && extra.openDecisionCount > 0 ? { openDecisionCount: extra.openDecisionCount } : {}),
     ...(coordHb
       ? { coordinatorLastActivityAt: coordHb.lastActivityAt, coordinatorHasActiveTool: coordHb.hasActiveTool }
       : {}),
@@ -158,6 +164,7 @@ export function buildSwarmDetailView(
   return {
     ...buildSwarmView(deps, row, members, coordinator, {
       totalRejectCount: totalRejectCount || loadTotalRejectCount(deps.db.db, row.id),
+      openDecisionCount: countOpenSwarmDecisions(deps.db, row.id, row.status),
       getHeartbeat: getMemberHeartbeat,
     }),
     members,
@@ -185,6 +192,7 @@ export function buildRouterSwarmView(
   const members = listSwarmMemberRows(deps.db.db, swarmId);
   const coordinator = getSwarmCoordinatorWakeSummary(deps.db.db, swarmId);
   const totalRejectCount = precomputedTotalRejectCount ?? loadTotalRejectCount(deps.db.db, swarmId);
+  const openDecisionCount = countOpenSwarmDecisions(deps.db, swarmId, row.status);
   const coordHb =
     row.status === 'active' && coordinator.status === 'working' && row.coordinatorWorkConversationId
       ? deps.memberHeartbeat?.(row.coordinatorWorkConversationId)
@@ -193,6 +201,7 @@ export function buildRouterSwarmView(
     ...toSwarmView(row, members, coordinator),
     ...deps.coordinatorModel?.(row.botId),
     ...(totalRejectCount > 0 ? { totalRejectCount } : {}),
+    ...(openDecisionCount > 0 ? { openDecisionCount } : {}),
     ...(coordHb ? { coordinatorLastActivityAt: coordHb.lastActivityAt, coordinatorHasActiveTool: coordHb.hasActiveTool } : {}),
   };
 }

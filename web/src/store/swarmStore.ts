@@ -683,7 +683,12 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
         (existingDetail.coordinatorLastActivityAt !== payload.swarm.coordinatorLastActivityAt ||
           existingDetail.coordinatorHasActiveTool !== payload.swarm.coordinatorHasActiveTool);
       if (!sameSummary || nextMembers !== existingDetail.members || coordHbChanged) {
-        const merged = sameSummary ? { ...existingDetail, members: nextMembers } : { ...existingDetail, ...payload.swarm, members: nextMembers };
+        const merged = sameSummary
+          ? { ...existingDetail, members: nextMembers }
+          : { ...existingDetail, ...payload.swarm, members: nextMembers };
+        if (!sameSummary && payload.swarm.openDecisionCount === undefined) {
+          delete merged.openDecisionCount;
+        }
         nextDetails = { ...prev.details, [payload.swarmId]: merged };
       }
     } else if (existingDetail && payload.member) {

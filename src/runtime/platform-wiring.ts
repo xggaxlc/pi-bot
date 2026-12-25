@@ -378,6 +378,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       return 'running';
     },
     onSwarmDecision: (swarmId, answer) => swarms.handleDecisionAnswer(swarmId, answer),
+    onSwarmDecisionChanged: (swarmId) => swarms.publishUpdated(swarmId),
   });
   secretRequests = new SecretRequests({
     db: host.db,
@@ -515,6 +516,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
         ? { id: row.id, coordinatorConversationId: row.coordinatorConversationId, status: row.status }
         : undefined;
     },
+    onSwarmDecisionChanged: (swarmId) => swarms.publishUpdated(swarmId),
     releaseApprovals: host.releaseApprovals,
     isInterruptingQueue: (conversationId) => conversations.isInterruptingQueue(conversationId),
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),

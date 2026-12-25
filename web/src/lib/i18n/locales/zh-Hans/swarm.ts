@@ -254,6 +254,7 @@ export const zhHansSwarm = {
   'swarm.flow.headlineActiveStoppedNote': '另有 {count} 人已停止（未标明错误）。',
   'swarm.flow.headlineNeedsYou': '需要处理',
   'swarm.flow.headlineNoAction': '不用你处理',
+  'swarm.flow.headlineOpenDecisions': '{count} 张决定卡待回答',
   'swarm.flow.inspectMember': '查看 {name}',
   'swarm.flow.coordinatorLabel': '协调者',
   'swarm.flow.coordinatorWorkSession': '独立工作会话',

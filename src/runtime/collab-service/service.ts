@@ -77,6 +77,8 @@ export interface CollabServiceDeps {
   swarmByWorkConversation?: (
     conversationId: string,
   ) => { id: string; coordinatorConversationId: string; status?: SwarmStatus } | undefined;
+  /** Swarm 决定卡（`swcoord:`）挂出后通知推送 Swarm updated 事件。 */
+  onSwarmDecisionChanged?: (swarmId: string) => void;
   releaseApprovals: (conversationId: string) => void;
   isInterruptingQueue?: (conversationId: string) => boolean;
   hasActiveAcpRun?: (conversationId: string) => boolean;
@@ -629,6 +631,9 @@ export class CollabService {
           createdAt: now,
         });
         this.deps.db.supersedeWorkDecisions(workId, progressId);
+        if (where === 'coordinator' && workId.startsWith(SWARM_COORDINATOR_DECISION_WORK_PREFIX)) {
+          this.deps.onSwarmDecisionChanged?.(workId.slice(SWARM_COORDINATOR_DECISION_WORK_PREFIX.length));
+        }
       } catch (error) {
         // The entry stays (it cannot be rolled back); the card is simply not answerable. Say so instead of
         // returning a success the user would misread.

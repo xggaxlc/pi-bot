@@ -1790,3 +1790,42 @@ test('#964 review P2: old active SSE/detail keeps counts accurate, handles refre
     archived: 3,
   });
 });
+
+test('issue #1050: isSameSwarmSummary and applySwarmEvent propagate and clear openDecisionCount', async () => {
+  const base = makeSwarm('sw-dec', 1000, 0);
+  globalThis.fetch = (async () => jsonResponse(base)) as typeof fetch;
+  await swarmStore.fetchSwarmDetail('sw-dec');
+
+  // 0 -> 1 with identical updatedAt must update BOTH summary list and detail.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw-dec',
+    kind: 'updated',
+    swarm: { ...base, openDecisionCount: 1 },
+  });
+  assert.equal((swarmStore.getSwarmState().byConversation.c1?.[0] as any)?.openDecisionCount, 1);
+  assert.equal((swarmStore.getSwarmState().details['sw-dec'] as any)?.openDecisionCount, 1);
+
+  // 1 -> 2 must update.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw-dec',
+    kind: 'updated',
+    swarm: { ...base, openDecisionCount: 2 },
+  });
+  assert.equal((swarmStore.getSwarmState().byConversation.c1?.[0] as any)?.openDecisionCount, 2);
+  assert.equal((swarmStore.getSwarmState().details['sw-dec'] as any)?.openDecisionCount, 2);
+
+  // 2 -> omitted (0) must clear stale openDecisionCount from detail as well as summary list.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw-dec',
+    kind: 'updated',
+    swarm: { ...base },
+  });
+  assert.equal((swarmStore.getSwarmState().byConversation.c1?.[0] as any)?.openDecisionCount, undefined);
+  assert.equal((swarmStore.getSwarmState().details['sw-dec'] as any)?.openDecisionCount, undefined);
+});

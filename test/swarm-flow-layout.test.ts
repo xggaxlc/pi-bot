@@ -567,3 +567,49 @@ test('swarmStore avoids churning byConversation references on activity-only memb
   assert.equal(swarmStore.getSwarmState().byConversation, beforeConvRef);
   swarmStore.resetSwarmStoreForTest();
 });
+
+test('issue #1050: deriveSwarmHeadline and SwarmProgressTab surface openDecisionCount', async () => {
+  const activeZero = layout.deriveSwarmHeadline(makeSwarm({ status: 'active', members: [makeMember('dev')] }) as any, []);
+  assert.equal(activeZero.needsAttention, false);
+  assert.equal((activeZero as any).openDecisionCount, 0);
+
+  const activeOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'active', openDecisionCount: 2, members: [makeMember('dev')] }) as any,
+    [],
+  );
+  assert.equal(activeOpen.kind, 'active');
+  assert.equal(activeOpen.needsAttention, true);
+  assert.equal((activeOpen as any).openDecisionCount, 2);
+
+  const closingOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'closing', openDecisionCount: 2, members: [] }) as any,
+    [],
+  );
+  assert.equal(closingOpen.kind, 'closing');
+  assert.equal(closingOpen.needsAttention, false);
+
+  const terminalOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'completed', openDecisionCount: 2, members: [] }) as any,
+    [],
+  );
+  assert.equal(terminalOpen.kind, 'completed');
+  assert.equal(terminalOpen.needsAttention, false);
+  assert.equal((terminalOpen as any).openDecisionCount, 0);
+
+  const pausedOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'paused', pauseReason: 'user_paused', openDecisionCount: 1, members: [] }) as any,
+    [],
+  );
+  assert.equal(pausedOpen.kind, 'paused');
+  assert.equal(pausedOpen.needsAttention, true);
+
+  const openHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({ status: 'active', openDecisionCount: 2, members: [makeMember('dev')] }),
+      messages: [],
+    }),
+  );
+  assert.match(openHtml, /需要处理/);
+  assert.match(openHtml, /2 张决定卡待回答/);
+});
+

@@ -35,6 +35,7 @@ const SUMMARY_EQ_KEYS = [
 
 export function isSameSwarmSummary(a: SwarmView, b: SwarmView): boolean {
   if (a.overview?.updatedAt !== b.overview?.updatedAt) return false;
+  if ((a.openDecisionCount ?? 0) !== (b.openDecisionCount ?? 0)) return false;
   for (const k of SUMMARY_EQ_KEYS) if (a[k] !== b[k]) return false;
   const ac = a.memberCounts, bc = b.memberCounts;
   return ac.total === bc.total && ac.working === bc.working && ac.waiting === bc.waiting && ac.stopped === bc.stopped && ac.killed === bc.killed;
