@@ -16,7 +16,10 @@ const NO_WORK_TAB_MESSAGE =
   '还没有工作标签页：直接用 browser_navigate 打开网址即可（扩展会自动为本对话新建工作标签页并归组）。';
 const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
 const uidgenKey = (tabId) => `pibot:uidgen:${tabId}`;
+const filecapKey = (tabId) => `pibot:filecap:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
+const FILE_CAPTURE_TTL_MS = 5 * 60 * 1000;
+const FILE_CAPTURE_MAX = 8;
 const LOCAL_SERVER_URL_KEY = 'pibot:serverUrl';
 const LOCAL_WS_URL_KEY = 'pibot:wsUrl';
 const LOCAL_TOKEN_KEY = 'pibot:token';
@@ -148,6 +151,7 @@ async function neutralizeUidMapRecordUnlocked(tabId, generation) {
 // 且下一代必涨。返回是否已经把旧 uid 作废（删表成功或降级写成功）；存储整个不可用时返回 false，
 // 由调用方重试并如实回执（别假称「旧 uid 已失效」）。
 async function invalidateUidMapForNavigation(tabId) {
+  await removeFileCaptureRecord(tabId);
   return withStorageWrite(uidmapKey(tabId), async () => {
     const record = await readUidMapRecord(tabId);
     const lastGeneration = record && Number.isInteger(record.generation) && record.generation > 0 ? record.generation : 0;
@@ -164,8 +168,114 @@ async function invalidateUidMapForNavigation(tabId) {
 
 // 关标签页：uid 表与世代计数器一起删（计数器按 tabId 存在，留着就是垃圾）。
 async function removeUidMapRecord(tabId) {
+  await removeFileCaptureRecord(tabId);
   await withStorageRemove(uidgenKey(tabId));
   return withStorageRemove(uidmapKey(tabId));
+}
+
+function normalizeFileCaptureRecord(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const nextSeq = Number.isInteger(src.nextSeq) && src.nextSeq > 0 ? src.nextSeq : 1;
+  const entries = src.entries && typeof src.entries === 'object' ? { ...src.entries } : {};
+  const byTriggerUid = src.byTriggerUid && typeof src.byTriggerUid === 'object' ? { ...src.byTriggerUid } : {};
+  return { nextSeq, entries, byTriggerUid };
+}
+
+function pruneFileCaptureRecord(record, now) {
+  const rec = normalizeFileCaptureRecord(record);
+  const alive = [];
+  for (const [uid, entry] of Object.entries(rec.entries)) {
+    if (!entry || typeof entry !== 'object' || typeof entry.captureId !== 'string' || !entry.captureId) continue;
+    const ts = typeof entry.capturedAt === 'number' && Number.isFinite(entry.capturedAt) ? entry.capturedAt : 0;
+    if (now - ts > FILE_CAPTURE_TTL_MS) continue;
+    alive.push([uid, { ...entry, capturedAt: ts }]);
+  }
+  alive.sort((a, b) => a[1].capturedAt - b[1].capturedAt);
+  const kept = alive.slice(Math.max(0, alive.length - FILE_CAPTURE_MAX));
+  const entries = {};
+  for (const [uid, entry] of kept) entries[uid] = entry;
+  const byTriggerUid = {};
+  for (const [triggerUid, uploadUid] of Object.entries(rec.byTriggerUid)) {
+    if (typeof uploadUid === 'string' && entries[uploadUid]) byTriggerUid[triggerUid] = uploadUid;
+  }
+  return { nextSeq: rec.nextSeq, entries, byTriggerUid };
+}
+
+async function readFileCaptureRecordRaw(tabId) {
+  const key = filecapKey(tabId);
+  try {
+    return normalizeFileCaptureRecord((await chrome.storage.session.get(key))[key]);
+  } catch {
+    return normalizeFileCaptureRecord(null);
+  }
+}
+
+async function saveCapturedFileInput(tabId, info) {
+  const key = filecapKey(tabId);
+  const src = info && typeof info === 'object' ? info : {};
+  return withStorageWrite(key, async () => {
+    const now = Date.now();
+    const rec = pruneFileCaptureRecord(await readFileCaptureRecordRaw(tabId), now);
+    const uploadUid = `fc${rec.nextSeq}`;
+    rec.nextSeq += 1;
+    rec.entries[uploadUid] = {
+      captureId: String(src.captureId || ''),
+      frameId: typeof src.frameId === 'number' ? src.frameId : 0,
+      world: src.world === 'ISOLATED' ? 'ISOLATED' : 'MAIN',
+      trigger: typeof src.trigger === 'string' ? src.trigger : '',
+      accept: typeof src.accept === 'string' ? src.accept : '',
+      inputId: typeof src.inputId === 'string' ? src.inputId : '',
+      disabled: src.disabled === true,
+      triggerUid: typeof src.triggerUid === 'string' ? src.triggerUid : '',
+      capturedAt: now,
+    };
+    if (typeof src.triggerUid === 'string' && src.triggerUid) {
+      rec.byTriggerUid[src.triggerUid] = uploadUid;
+    }
+    const next = pruneFileCaptureRecord(rec, now);
+    try {
+      await chrome.storage.session.set({ [key]: next });
+    } catch {
+      // session storage 不可用时仍返回 null，调用方回退为无捕获提示。
+      return '';
+    }
+    return uploadUid;
+  });
+}
+
+async function lookupCapturedFileInputByUid(tabId, uploadUid) {
+  if (!uploadUid) return null;
+  const rec = pruneFileCaptureRecord(await readFileCaptureRecordRaw(tabId), Date.now());
+  const entry = rec.entries[uploadUid];
+  return entry ? { uploadUid, entry } : null;
+}
+
+async function lookupCapturedFileInputByTrigger(tabId, triggerUid) {
+  if (!triggerUid) return null;
+  const rec = pruneFileCaptureRecord(await readFileCaptureRecordRaw(tabId), Date.now());
+  const uploadUid = rec.byTriggerUid[triggerUid];
+  if (!uploadUid || !rec.entries[uploadUid]) return null;
+  return { uploadUid, entry: rec.entries[uploadUid] };
+}
+
+async function removeCapturedFileInput(tabId, uploadUid) {
+  const key = filecapKey(tabId);
+  return withStorageWrite(key, async () => {
+    const rec = pruneFileCaptureRecord(await readFileCaptureRecordRaw(tabId), Date.now());
+    delete rec.entries[uploadUid];
+    for (const [triggerUid, mapped] of Object.entries(rec.byTriggerUid)) {
+      if (mapped === uploadUid) delete rec.byTriggerUid[triggerUid];
+    }
+    try {
+      await chrome.storage.session.set({ [key]: rec });
+    } catch {
+      // ignore
+    }
+  });
+}
+
+async function removeFileCaptureRecord(tabId) {
+  return withStorageRemove(filecapKey(tabId));
 }
 
 // 世代决策 + uid 映射落盘：整段「读旧记录 → 算世代 → 写新记录」必须在同一个临界区里完成。
@@ -350,4 +460,4 @@ let confirmedLabel = '';
 
 // oxlint：以下符号由 sw.js 经 importScripts 引入的其它模块（或注入页面的调用方）跨文件使用，
 // 单文件分析看不到引用；这里显式引用一次，仅为消除 no-unused-vars 误报，不改变行为。
-void [SESSION_GROUP_KEY, SESSION_WORK_TAB_KEY, SESSION_WORK_TABS_KEY, SESSION_SCOPE_GROUPS_KEY, NO_WORK_TAB_MESSAGE, LOCAL_SERVER_URL_KEY, LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY, LOCAL_INSTANCE_ID_KEY, LOCAL_BROWSER_LABEL_KEY, extError, invalidateUidMapForNavigation, removeUidMapRecord, persistUidMap, recordConsoleError, removeConsoleRecord, currentTask, snapshotRevisionSeq, lastCursorPos, ws, reconnectTimer, reconnectAttempt, confirmedAssetId, confirmedLabel];
+void [SESSION_GROUP_KEY, SESSION_WORK_TAB_KEY, SESSION_WORK_TABS_KEY, SESSION_SCOPE_GROUPS_KEY, NO_WORK_TAB_MESSAGE, LOCAL_SERVER_URL_KEY, LOCAL_WS_URL_KEY, LOCAL_TOKEN_KEY, LOCAL_INSTANCE_ID_KEY, LOCAL_BROWSER_LABEL_KEY, extError, invalidateUidMapForNavigation, removeUidMapRecord, saveCapturedFileInput, lookupCapturedFileInputByUid, lookupCapturedFileInputByTrigger, removeCapturedFileInput, removeFileCaptureRecord, persistUidMap, recordConsoleError, removeConsoleRecord, currentTask, snapshotRevisionSeq, lastCursorPos, ws, reconnectTimer, reconnectAttempt, confirmedAssetId, confirmedLabel];

@@ -11,8 +11,86 @@
   const origShowOpenFilePicker =
     typeof window.showOpenFilePicker === 'function' ? window.showOpenFilePicker.bind(window) : null;
 
+  const FILE_CAPTURE_TTL_MS = 5 * 60 * 1000;
+  const FILE_CAPTURE_MAX = 8;
+  const capturedInputs = new Map();
+  let captureSeq = 0;
   let activeToken = '';
   let expiresAt = 0;
+
+  function pruneCapturedInputs(now) {
+    for (const [id, entry] of capturedInputs.entries()) {
+      if (!entry || now - entry.capturedAt > FILE_CAPTURE_TTL_MS) capturedInputs.delete(id);
+    }
+    while (capturedInputs.size > FILE_CAPTURE_MAX) {
+      const oldest = capturedInputs.keys().next().value;
+      if (oldest === undefined) break;
+      capturedInputs.delete(oldest);
+    }
+  }
+
+  function rememberFileInput(el, token) {
+    if (!el || !token) return '';
+    const now = Date.now();
+    pruneCapturedInputs(now);
+    for (const [id, entry] of capturedInputs.entries()) {
+      if (entry && entry.el === el) {
+        capturedInputs.delete(id);
+        capturedInputs.set(id, { el, capturedAt: now, token });
+        return id;
+      }
+    }
+    captureSeq += 1;
+    const id = 'fm-' + captureSeq + '-' + Math.random().toString(36).slice(2, 8);
+    capturedInputs.set(id, { el, capturedAt: now, token });
+    pruneCapturedInputs(now);
+    return id;
+  }
+
+  function readInputFiles(el) {
+    const out = [];
+    const list = el && el.files;
+    if (!list || typeof list.length !== 'number') return out;
+    for (let i = 0; i < list.length; i += 1) {
+      const f = list[i];
+      if (!f) continue;
+      out.push({ name: f.name, size: f.size, type: f.type });
+    }
+    return out;
+  }
+
+  function assignFileToInput(el, fd) {
+    const data = fd && typeof fd === 'object' ? fd : {};
+    const bin = atob(typeof data.dataBase64 === 'string' ? data.dataBase64 : '');
+    const bytes = new Uint8Array(bin.length);
+    const CHUNK = 0x8000;
+    for (let i = 0; i < bin.length; i += CHUNK) {
+      const sub = bin.slice(i, i + CHUNK);
+      for (let j = 0; j < sub.length; j += 1) bytes[i + j] = sub.charCodeAt(j);
+    }
+    const file = new File([bytes], typeof data.filename === 'string' && data.filename ? data.filename : 'upload', {
+      type: typeof data.mimeType === 'string' ? data.mimeType : '',
+      lastModified: Date.now(),
+    });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    try {
+      el.files = dt.files;
+    } catch (e) {
+      return { found: true, isFile: true, assignedFiles: [], files: [], error: String((e && e.message) || e) };
+    }
+    const assignedFiles = readInputFiles(el);
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    const files = readInputFiles(el);
+    return {
+      found: true,
+      isFile: true,
+      assignedFiles,
+      files,
+      clearedAfterDispatch: assignedFiles.length > 0 && files.length === 0,
+    };
+  }
 
   function clampTtl(ttlMs) {
     const n = typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? ttlMs : 3000;
@@ -29,10 +107,11 @@
     return true;
   }
 
-  function consumeAndEmit(trigger, info) {
+  function consumeAndEmit(trigger, info, targetEl) {
     const token = activeToken;
     activeToken = '';
     expiresAt = 0;
+    const captureId = targetEl ? rememberFileInput(targetEl, token) : '';
     try {
       window.dispatchEvent(
         new CustomEvent('pibext:file-guard-hit', {
@@ -42,6 +121,7 @@
             accept: info && typeof info.accept === 'string' ? info.accept : '',
             inputId: info && typeof info.inputId === 'string' ? info.inputId : '',
             disabled: !!(info && info.disabled),
+            ...(captureId ? { captureId, captureWorld: 'MAIN' } : {}),
           },
         }),
       );
@@ -97,6 +177,31 @@
     }
   });
 
+  window.addEventListener('pibext:file-guard-upload', (e) => {
+    const d = e && e.detail && typeof e.detail === 'object' ? e.detail : null;
+    if (!d || typeof d.reqId !== 'string' || !d.reqId || typeof d.captureId !== 'string' || !d.captureId) return;
+    const now = Date.now();
+    pruneCapturedInputs(now);
+    const entry = capturedInputs.get(d.captureId);
+    let result;
+    if (!entry) {
+      result = { found: false, expired: true };
+    } else if (typeof d.token !== 'string' || d.token !== entry.token) {
+      result = { found: false, error: 'token_mismatch' };
+    } else {
+      try {
+        result = assignFileToInput(entry.el, d.fileData);
+      } catch (err) {
+        result = { found: true, isFile: true, assignedFiles: [], files: [], error: String((err && err.message) || err) };
+      }
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('pibext:file-guard-upload-result', { detail: { reqId: d.reqId, result } }));
+    } catch {
+      // ignore
+    }
+  });
+
   if (typeof origHtmlClick === 'function') {
     HTMLElement.prototype.click = function pibextGuardedClick() {
       if (isArmed()) {
@@ -105,7 +210,7 @@
             accept: this.getAttribute('accept') || '',
             inputId: this.id || '',
             disabled: this.disabled === true,
-          });
+          }, this);
           return undefined;
         }
         const ctrl = fileControlForLabel(this);
@@ -114,7 +219,7 @@
             accept: ctrl.getAttribute('accept') || '',
             inputId: ctrl.id || '',
             disabled: ctrl.disabled === true,
-          });
+          }, ctrl);
           return undefined;
         }
       }
@@ -129,7 +234,7 @@
           accept: this.getAttribute('accept') || '',
           inputId: this.id || '',
           disabled: this.disabled === true,
-        });
+        }, this);
         return undefined;
       }
       return origShowPicker.apply(this, arguments);

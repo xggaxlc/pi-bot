@@ -295,6 +295,8 @@
     const opts = input && typeof input === 'object' ? input : {};
     const hit = opts.hit && typeof opts.hit === 'object' ? opts.hit : {};
     const urlBefore = typeof opts.urlBefore === 'string' ? opts.urlBefore : '';
+    const uploadUid = typeof opts.uploadUid === 'string' ? opts.uploadUid : '';
+    const capturedInput = opts.capturedInput === true && !!uploadUid;
     return {
       uid: typeof opts.uid === 'string' ? opts.uid : '',
       clicked: false,
@@ -302,10 +304,13 @@
       blockedReason: 'file_chooser',
       trigger: typeof hit.trigger === 'string' && hit.trigger ? hit.trigger : 'file_input',
       suggestedTool: 'browser_upload',
-      message: FILE_CHOOSER_MESSAGE,
+      message: capturedInput
+        ? `${FILE_CHOOSER_MESSAGE}已捕获该文件控件，可直接对 uid=${uploadUid} 调用 browser_upload。`
+        : FILE_CHOOSER_MESSAGE,
       accept: typeof hit.accept === 'string' ? hit.accept : '',
       inputId: typeof hit.inputId === 'string' ? hit.inputId : '',
       disabled: hit.disabled === true,
+      ...(capturedInput ? { uploadUid, capturedInput: true } : {}),
       changed: {
         urlBefore,
         urlAfter: urlBefore,

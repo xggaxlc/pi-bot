@@ -178,7 +178,7 @@ async function clickAtPoint(tab, x, y) {
   }
   if (disarmRes && disarmRes.intercepted) {
     await runInPage(tab.id, pibextCursorCleanupPage, { mode: 'all' }, 0).catch(() => {});
-    return L.buildFileChooserBlockedResult({ uid: `(${label})`, hit: disarmRes.hit, urlBefore: before.url });
+    return buildInterceptedFileChooserResult(tab, `(${label})`, '', disarmRes, before.url);
   }
   await highlightFx(tab.id, 0, { x, y, viewport: probe.viewport });
   const after = await waitForChange(tab.id, before, undefined, 0);
@@ -268,7 +268,7 @@ async function cmdClick(params) {
   }
   if (disarmRes && disarmRes.intercepted) {
     await runInPage(tab.id, pibextCursorCleanupPage, { mode: 'all' }, locator.frameId).catch(() => {});
-    return L.buildFileChooserBlockedResult({ uid, hit: disarmRes.hit, urlBefore: before.url });
+    return buildInterceptedFileChooserResult(tab, uid, uid, disarmRes, before.url);
   }
   await highlightFx(tab.id, locator.frameId, { x: loc.frameX ?? loc.x, y: loc.frameY ?? loc.y, viewport: loc.viewport });
   const after = await waitForChange(tab.id, before, undefined, locator.frameId);
@@ -728,12 +728,102 @@ async function cmdSelect(params) {
   };
 }
 
+async function buildInterceptedFileChooserResult(tab, displayUid, triggerUid, disarmRes, urlBefore) {
+  const hit = disarmRes && disarmRes.hit && typeof disarmRes.hit === 'object' ? disarmRes.hit : {};
+  const captureId = typeof hit.captureId === 'string' ? hit.captureId : '';
+  if (captureId) {
+    const uploadUid = await saveCapturedFileInput(tab.id, {
+      captureId,
+      frameId: typeof disarmRes.frameId === 'number' ? disarmRes.frameId : 0,
+      world: hit.captureWorld === 'ISOLATED' ? 'ISOLATED' : 'MAIN',
+      trigger: hit.trigger || '',
+      accept: hit.accept || '',
+      inputId: hit.inputId || '',
+      disabled: hit.disabled === true,
+      triggerUid: typeof triggerUid === 'string' ? triggerUid : '',
+    });
+    if (uploadUid) {
+      return L.buildFileChooserBlockedResult({ uid: displayUid, hit, urlBefore, uploadUid, capturedInput: true });
+    }
+  }
+  return L.buildFileChooserBlockedResult({ uid: displayUid, hit, urlBefore });
+}
+
+function finishFileInputUploadResult(uid, res, extra) {
+  const files = L.summarizeFileSelection(res.files);
+  const assignedFiles = L.summarizeFileSelection(res.assignedFiles);
+  const clearedAfterDispatch =
+    !files.length && (Array.isArray(res.assignedFiles) ? assignedFiles.length > 0 : res.clearedAfterDispatch === true);
+  if (!files.length && !clearedAfterDispatch) {
+    if (res.error) {
+      throw extError('upload_failed', `向文件控件赋值失败（${String(res.error).slice(0, 120)}）。`);
+    }
+    throw extError(
+      'upload_failed',
+      '赋值后、派发事件前文件控件仍为空：赋值未生效，页面脚本可能拦截了 files 赋值。请确认控件是原生文件输入，或改用页面上可见的上传方式。',
+    );
+  }
+  return {
+    uid,
+    mode: 'input',
+    files,
+    ...(clearedAfterDispatch ? { clearedAfterDispatch: true, assignedFiles } : {}),
+    ...(res.resolvedFromLabel ? { resolvedFromLabel: true } : {}),
+    ...extra,
+  };
+}
+
+async function runCapturedUpload(tab, requestedUid, fileData, captured) {
+  const entry = captured.entry;
+  const res = await uploadToCapturedFileInput(tab.id, entry.frameId, entry.captureId, entry.world, fileData);
+  if (!res || !res.found) {
+    await removeCapturedFileInput(tab.id, captured.uploadUid);
+    throw extError('stale_uid', `捕获的文件控件 ${captured.uploadUid} 已失效或已过期，请重新点击触发元素捕获后再上传。`);
+  }
+  return finishFileInputUploadResult(requestedUid, res, { captured: true, uploadUid: captured.uploadUid });
+}
+
+async function waitForDropObservation(tabId, before, frameId) {
+  if (!before) return null;
+  const deadline = Date.now() + 600;
+  let last = before;
+  for (;;) {
+    throwIfCancelled(currentTask);
+    try {
+      const next = await runInPage(tabId, pibextDropObservePage, null, frameId);
+      if (!next) break;
+      last = next;
+      if (
+        last.url !== before.url ||
+        last.textLength !== before.textLength ||
+        last.snippet !== before.snippet ||
+        last.mediaSig !== before.mediaSig
+      ) {
+        break;
+      }
+    } catch {
+      break;
+    }
+    if (Date.now() >= deadline) break;
+    await sleepCancellable(120);
+  }
+  return last;
+}
+
 async function cmdUpload(params) {
   const tab = await resolveTargetTab(params);
-  const uid = params.uid;
+  const uid = typeof params.uid === 'string' ? params.uid.trim() : '';
+  if (!uid) throw extError('missing_uid', 'uid 必填：先取快照拿到元素 uid 再操作。');
   const fileData = params.fileData;
   if (!fileData || typeof fileData.dataBase64 !== 'string' || !fileData.dataBase64) {
     throw extError('bad_file_data', '缺少文件数据：平台侧应先读好文件字节再下发，扩展无法直接读平台文件。');
+  }
+  const directCapture = await lookupCapturedFileInputByUid(tab.id, uid);
+  if (directCapture) {
+    return runCapturedUpload(tab, uid, fileData, directCapture);
+  }
+  if (/^fc\d+$/.test(uid)) {
+    throw extError('stale_uid', `捕获的文件控件 ${uid} 已失效或已过期，请重新点击触发元素捕获后再上传。`);
   }
   const locator = await getLocator(tab.id, uid);
   const res = await runInPage(tab.id, pibextUploadPage, { cssPath: locator.cssPath, fileData }, locator.frameId);
@@ -741,31 +831,43 @@ async function cmdUpload(params) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
   if (!res.isFile) {
-    // 非文件控件目标：走拖放分派（拖拽上传区常见形态），不触发原生选择器。
+    // 非文件控件但刚才点击时已捕获到它触发的临时 file input：优先走真实文件控件赋值，避免无意义 drop。
+    const triggerCapture = await lookupCapturedFileInputByTrigger(tab.id, uid);
+    if (triggerCapture) {
+      return runCapturedUpload(tab, uid, fileData, triggerCapture);
+    }
+    // 非文件控件目标：走拖放分派（仅派发 dragenter/dragover/drop，不伪造文件回读）。
+    const before = await runInPage(tab.id, pibextDropObservePage, null, locator.frameId).catch(() => null);
     const dropped = await runInPage(tab.id, pibextDropPage, { cssPath: locator.cssPath, fileData }, locator.frameId);
     if (!dropped || !dropped.found) {
       throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
     }
+    const after = await waitForDropObservation(tab.id, before, locator.frameId);
+    const defaultPrevented =
+      dropped.defaultPrevented && typeof dropped.defaultPrevented === 'object' ? dropped.defaultPrevented : null;
+    const dropHandled =
+      dropped.dropHandled === true ||
+      !!(defaultPrevented && (defaultPrevented.dragover === true || defaultPrevented.drop === true));
     return {
       uid,
       mode: 'drop',
-      files: [
-        {
-          name: typeof fileData.filename === 'string' && fileData.filename ? fileData.filename : 'upload',
-          size: typeof fileData.size === 'number' ? fileData.size : 0,
-          type: typeof fileData.mimeType === 'string' ? fileData.mimeType : '',
-        },
-      ],
+      dispatched: typeof dropped.dispatched === 'number' ? dropped.dispatched : 3,
+      events: ['dragenter', 'dragover', 'drop'],
+      ...(defaultPrevented ? { defaultPrevented } : {}),
+      dropHandled,
+      files: [],
+      ...(before && after
+        ? {
+            changed: {
+              urlChanged: after.url !== before.url,
+              textChanged: after.snippet !== before.snippet || after.textLength !== before.textLength,
+              mediaChanged: after.mediaSig !== before.mediaSig,
+            },
+          }
+        : {}),
     };
   }
-  const files = L.summarizeFileSelection(res.files);
-  if (!files.length) {
-    throw extError(
-      'upload_failed',
-      '赋值后文件控件为空：页面脚本可能接管了这个上传控件，赋值无效。请确认控件是原生文件输入，或改用页面上可见的上传方式。',
-    );
-  }
-  return { uid, mode: 'input', files };
+  return finishFileInputUploadResult(uid, res, {});
 }
 
 async function cmdRead(params) {
