@@ -140,6 +140,7 @@ export const zhHansSwarm = {
   'swarm.board.newMessages': '有新消息，回到底部',
   'swarm.board.quickMention': '提及：',
   'swarm.board.inputPlaceholder': '在消息板插话（不 @ 任何人将唤醒协调者，Ctrl/Cmd+Enter 发送）…',
+  'swarm.board.inputPlaceholderTouch': '在消息板插话（不 @ 任何人将唤醒协调者）…',
   'swarm.board.send': '发送',
   'swarm.board.resetHint': '人工插话会重置连续自动唤醒计数。',
   'swarm.board.autoResume': '发送后自动恢复 Swarm',

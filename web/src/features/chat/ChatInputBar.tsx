@@ -12,6 +12,7 @@ import {
   ThreadAttachment,
 } from '../../types';
 import { Composer, type ComposerHandle } from './Composer';
+import { isTouchDevice } from './composer/inputPolicy';
 import { ModelSelector, type ModelSelectionResult } from '../../components/ModelSelector';
 import { api, testAcpAgent } from '../../lib/api';
 import { pendingAttachmentSendError } from '../../lib/attachmentQueue';
@@ -226,13 +227,22 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
     [activeBot, conversationId, onUpdateBot],
   );
 
+  const isTouch = isTouchDevice();
   const placeholder = queueEditMode
     ? queueEditMode.busy
-      ? t('chat.input.editQueuePlaceholder')
-      : t('chat.input.editIdlePlaceholder')
+      ? isTouch
+        ? t('chat.input.editQueuePlaceholderTouch')
+        : t('chat.input.editQueuePlaceholder')
+      : isTouch
+        ? t('chat.input.editIdlePlaceholderTouch')
+        : t('chat.input.editIdlePlaceholder')
     : running
-      ? t('chat.input.placeholderRunning', { name: activeBot?.name || 'Bot' })
-      : t('chat.input.placeholderIdle', { name: activeBot?.name || 'Bot' });
+      ? isTouch
+        ? t('chat.input.placeholderRunningTouch', { name: activeBot?.name || 'Bot' })
+        : t('chat.input.placeholderRunning', { name: activeBot?.name || 'Bot' })
+      : isTouch
+        ? t('chat.input.placeholderIdleTouch', { name: activeBot?.name || 'Bot' })
+        : t('chat.input.placeholderIdle', { name: activeBot?.name || 'Bot' });
 
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const enabledAcpAgents = useMemo(

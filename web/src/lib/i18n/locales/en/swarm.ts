@@ -140,6 +140,7 @@ export const enSwarm = {
   'swarm.board.newMessages': 'New messages, jump to bottom',
   'swarm.board.quickMention': 'Mention:',
   'swarm.board.inputPlaceholder': 'Post to board (no @ wakes coordinator, Ctrl/Cmd+Enter to send)…',
+  'swarm.board.inputPlaceholderTouch': 'Post to board (no @ wakes coordinator)…',
   'swarm.board.send': 'Send',
   'swarm.board.resetHint': 'Posting here resets the auto-wake budget counter.',
   'swarm.board.autoResume': 'Resume Swarm on send',

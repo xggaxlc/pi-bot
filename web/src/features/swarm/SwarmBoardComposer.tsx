@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Send } from 'lucide-react';
 import type { SwarmMemberView, SwarmStatus } from '../../types';
 import { useI18n } from '../../lib/i18n';
+import { isTouchDevice } from '../chat/composer/inputPolicy';
 import { hasInlineMention, insertMentionAtCursor } from './swarmDisplay';
 
 export const SwarmBoardComposer: React.FC<{
@@ -96,7 +97,11 @@ export const SwarmBoardComposer: React.FC<{
               onSend();
             }
           }}
-          placeholder={t('swarm.board.inputPlaceholder')}
+          placeholder={
+            isTouchDevice()
+              ? t('swarm.board.inputPlaceholderTouch')
+              : t('swarm.board.inputPlaceholder')
+          }
           className="flex-1 min-w-0 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[13px] sm:text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent-brand)] resize-none"
         />
         <button

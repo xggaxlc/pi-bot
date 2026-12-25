@@ -32,6 +32,7 @@ export const zhHantChatProcess = {
   'chat.handoff.taskEndedHint': "任務已完結 · 如需繼續請回到與 {name} 的主對話處理",
   'chat.handoff.backToMain': "回到主對話 →",
   'chat.handoff.instrPlaceholderActive': "追加補充要求或糾偏指示 (Enter 發送, Shift+Enter 換行)…",
+  'chat.handoff.instrPlaceholderActiveTouch': "追加補充要求或糾偏指示…",
   'chat.handoff.instrPlaceholderQueued': "分身排隊啟動中，開始執行後即可追加指示…",
   'chat.handoff.abortTitle': "立即中止目前任務或分身",
   'chat.handoff.abortBtn': "立即中止",
