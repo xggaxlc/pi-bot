@@ -111,6 +111,7 @@ export const enDialogs = {
   'dialogs.editBot.nameRequired': 'Name cannot be empty',
   'dialogs.editBot.concurrencyInvalid': 'Concurrency limit must be an integer between 1 and 16, or leave blank to follow global',
   'dialogs.editBot.saveFailed': 'Save failed',
+  'dialogs.botEditor.detailLoadFailed': 'Failed to load bot details: persona editing is temporarily disabled and saving will keep the existing persona unchanged.',
   'dialogs.botEditor.settingsLoadFailed': 'Failed to load bot settings: unchanged concurrency and display settings will be left as-is; only the fields you changed will be saved.',
   'dialogs.editBot.securityPreset.open': 'Open - Auto Approve',
   'dialogs.editBot.securityPreset.standard': 'Standard',

@@ -1676,6 +1676,204 @@ test('Item 6 & isDirty: clean load is not dirty; detail failure before delayed s
   );
 });
 
+test('issue #1023: detail failure with healthy settings omits soul from PATCH and disables soul input', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const bot = {
+    id: 'bot-soul-fail',
+    name: 'OldName',
+    title: '',
+    avatar: { icon: 'robot', color: 'emerald', shape: 'squircle' },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-soul-fail' && call.method === 'GET') {
+        return jsonRes({ error: 'detail read boom' }, 500);
+      }
+      if (call.url === '/api/bots/bot-soul-fail' && call.method === 'PATCH') {
+        return jsonRes({ ...bot, ...(call.body as Record<string, unknown>) });
+      }
+      if (call.url === '/api/bots/bot-soul-fail/settings') {
+        return jsonRes({ schema: [], defaults: {}, overrides: {} });
+      }
+      if (call.url === '/api/security') return jsonRes({ policy: { preset: 'standard' } });
+      if (call.url === '/api/settings') return jsonRes({ values: {} });
+      if (call.url === '/api/plugins') return jsonRes({});
+      if (call.url === '/api/skills/bot-soul-fail') {
+        return jsonRes({ counts: { private: 0, shared: 0, indexVisible: 0 }, roots: { private: '/tmp/skills', shared: '/tmp/shared' }, private: [], shared: [] });
+      }
+      if (call.url === '/api/bots/bot-soul-fail/feishu') return jsonRes({ binding: null });
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(h(EditBotModal, { open: true, onOpenChange: () => {}, bot, onSaved: async () => {} }));
+        });
+        try {
+          await flushUi();
+          assert.ok(nodeText(tree.toJSON()).includes('detail read boom'), 'detail error must remain visible');
+
+          await renderer.act(async () => {
+            tree.root.find((n: any) => n.type === 'input' && n.props.id === 'edit-bot-name').props.onChange({
+              target: { value: 'NewName' },
+            });
+          });
+          await renderer.act(async () => {
+            await tree.root.find((n: any) => n.type === 'form' && n.props.id === 'edit-bot-form').props.onSubmit({
+              preventDefault() {},
+            });
+          });
+          await flushUi();
+
+          const patchCall = calls.find((c) => c.url === '/api/bots/bot-soul-fail' && c.method === 'PATCH');
+          assert.ok(patchCall, 'expected PATCH /api/bots/bot-soul-fail');
+          const body = patchCall.body as Record<string, unknown>;
+          assert.equal(body.name, 'NewName');
+          assert.equal(Object.hasOwn(body, 'soul'), false, 'PATCH must omit soul when detail failed to load');
+
+          const soulInput = tree.root.find((n: any) => n.type === 'textarea' && n.props.id === 'edit-bot-soul');
+          assert.equal(soulInput.props.disabled, true, 'soul textarea must be disabled when detail failed to load');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+        }
+      });
+    },
+  );
+});
+
+test('issue #1023: detail loaded lets user clear soul and sends empty string in PATCH; switching bot resets loaded state', async () => {
+  i18n.setLocalePreference('zh-Hans');
+  const botA = {
+    id: 'bot-soul-ok',
+    name: 'SoulBot',
+    title: '',
+    avatar: { icon: 'robot', color: 'emerald', shape: 'squircle' },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const botB = {
+    ...botA,
+    id: 'bot-soul-switch-fail',
+    name: 'OtherBot',
+  };
+  let failA = false;
+
+  await withMockFetch(
+    (call) => {
+      if (call.url === '/api/bots/bot-soul-ok' && call.method === 'GET') {
+        if (failA) return jsonRes({ error: 'reopen detail failed' }, 500);
+        return jsonRes({ ...botA, soul: 'existing persona', memory: { text: '', used: 0, limit: 4000 } });
+      }
+      if (call.url === '/api/bots/bot-soul-ok' && call.method === 'PATCH') {
+        return jsonRes({ ...botA, ...(call.body as Record<string, unknown>) });
+      }
+      if (call.url === '/api/bots/bot-soul-switch-fail' && call.method === 'GET') {
+        return jsonRes({ error: 'switch detail failed' }, 500);
+      }
+      if (call.url === '/api/bots/bot-soul-switch-fail' && call.method === 'PATCH') {
+        return jsonRes({ ...botB, ...(call.body as Record<string, unknown>) });
+      }
+      if (call.url.endsWith('/settings')) {
+        return jsonRes({ schema: [], defaults: {}, overrides: {} });
+      }
+      if (call.url === '/api/security') return jsonRes({ policy: { preset: 'standard' } });
+      if (call.url === '/api/settings') return jsonRes({ values: {} });
+      if (call.url === '/api/plugins') return jsonRes({});
+      if (call.url.startsWith('/api/skills/')) {
+        return jsonRes({ counts: { private: 0, shared: 0, indexVisible: 0 }, roots: { private: '/tmp/skills', shared: '/tmp/shared' }, private: [], shared: [] });
+      }
+      if (call.url.endsWith('/feishu')) return jsonRes({ binding: null });
+      return jsonRes({ ok: true });
+    },
+    async (calls) => {
+      await withMinimalDom(async () => {
+        (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+        let tree: any;
+        await renderer.act(async () => {
+          tree = renderer.create(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: botA, onSaved: async () => {} }));
+        });
+        try {
+          await flushUi();
+          const soulInputA = tree.root.find((n: any) => n.type === 'textarea' && n.props.id === 'edit-bot-soul');
+          assert.equal(Boolean(soulInputA.props.disabled), false, 'soul textarea must be enabled when detail loaded');
+          assert.equal(soulInputA.props.value, 'existing persona');
+
+          await renderer.act(async () => {
+            soulInputA.props.onChange({ target: { value: '' } });
+          });
+          await renderer.act(async () => {
+            await tree.root.find((n: any) => n.type === 'form' && n.props.id === 'edit-bot-form').props.onSubmit({
+              preventDefault() {},
+            });
+          });
+          await flushUi();
+
+          const patchA = calls.find((c) => c.url === '/api/bots/bot-soul-ok' && c.method === 'PATCH');
+          assert.ok(patchA, 'expected PATCH /api/bots/bot-soul-ok');
+          const bodyA = patchA.body as Record<string, unknown>;
+          assert.equal(Object.hasOwn(bodyA, 'soul'), true, 'PATCH must include soul when detail loaded');
+          assert.equal(bodyA.soul, '', 'clearing soul after detail load must send empty string');
+
+          // Reopen same bot with failing detail: loaded state must reset.
+          failA = true;
+          await renderer.act(async () => {
+            tree.update(h(EditBotModal, { open: false, onOpenChange: () => {}, bot: botA, onSaved: async () => {} }));
+          });
+          await renderer.act(async () => {
+            tree.update(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: botA, onSaved: async () => {} }));
+          });
+          await flushUi();
+          const soulInputReopen = tree.root.find((n: any) => n.type === 'textarea' && n.props.id === 'edit-bot-soul');
+          assert.equal(soulInputReopen.props.disabled, true, 'soul textarea must disable on reopen when detail fails');
+
+          // Load botA successfully again, then switch to botB whose detail fails.
+          failA = false;
+          await renderer.act(async () => {
+            tree.update(h(EditBotModal, { open: false, onOpenChange: () => {}, bot: botA, onSaved: async () => {} }));
+          });
+          await renderer.act(async () => {
+            tree.update(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: botA, onSaved: async () => {} }));
+          });
+          await flushUi();
+          assert.equal(
+            Boolean(tree.root.find((n: any) => n.type === 'textarea' && n.props.id === 'edit-bot-soul').props.disabled),
+            false,
+          );
+          await renderer.act(async () => {
+            tree.update(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: botB, onSaved: async () => {} }));
+          });
+          await flushUi();
+          const soulInputB = tree.root.find((n: any) => n.type === 'textarea' && n.props.id === 'edit-bot-soul');
+          assert.equal(soulInputB.props.disabled, true, 'soul textarea must disable after switching to bot whose detail fails');
+          await renderer.act(async () => {
+            tree.root.find((n: any) => n.type === 'input' && n.props.id === 'edit-bot-name').props.onChange({
+              target: { value: 'OtherRenamed' },
+            });
+          });
+          await renderer.act(async () => {
+            await tree.root.find((n: any) => n.type === 'form' && n.props.id === 'edit-bot-form').props.onSubmit({
+              preventDefault() {},
+            });
+          });
+          await flushUi();
+          const patchB = calls.find((c) => c.url === '/api/bots/bot-soul-switch-fail' && c.method === 'PATCH');
+          assert.ok(patchB, 'expected PATCH /api/bots/bot-soul-switch-fail');
+          const bodyB = patchB.body as Record<string, unknown>;
+          assert.equal(bodyB.name, 'OtherRenamed');
+          assert.equal(Object.hasOwn(bodyB, 'soul'), false, 'PATCH must omit soul after switching to bot whose detail failed');
+        } finally {
+          await renderer.act(async () => { tree.unmount(); });
+        }
+      });
+    },
+  );
+});
+
 test('Item 7: countdown reaching zero displays Confirming copy instead of 00:00 across locales', async () => {
   const sched = createFakeScheduler(100_000);
   await withMockFetch(
