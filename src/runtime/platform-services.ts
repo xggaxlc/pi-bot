@@ -121,6 +121,7 @@ export interface BuildPluginServicesDeps {
   readonly knownPlugins?: readonly PluginMeta[];
   readonly extensionAuthoring?: ExtensionAuthoringService;
   readonly kernelAcpTools?: import('../kernel/acp-registry.js').KernelAcpService;
+  readonly kernelCreator?: import('../kernel/creator.js').KernelPluginCreatorService;
   /** `start()` 之后才有：取值函数。 */
   threads(): ThreadService;
   /** `start()` 之后才有：取值函数。 */
@@ -155,6 +156,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     environmentsPool: deps.environmentsPool,
     ...(deps.extensionAuthoring ? { extensionAuthoring: deps.extensionAuthoring } : {}),
     ...(deps.kernelAcpTools ? { kernelAcpTools: deps.kernelAcpTools } : {}),
+    ...(deps.kernelCreator ? { kernelCreator: deps.kernelCreator } : {}),
     ...(deps.swarms ? { swarms: deps.swarms } : {}),
     whoIs: (conversationId) => platform.whoIs(conversationId),
     botIdOf: (conversationId) => deps.threads().botIdOf(conversationId),

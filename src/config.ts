@@ -75,6 +75,12 @@ export const PATHS = {
   kernelPluginData: path.join(DATA_DIR, 'plugin-data'),
   /** Registry & per-bot config store for Cordis kernel plugins. */
   kernelPluginsDb: path.join(DATA_DIR, 'kernel-plugins.db'),
+  /** Staging area for bot-authored Cordis kernel plugin drafts before apply. */
+  kernelPluginDrafts: path.join(DATA_DIR, 'kernel-plugin-drafts'),
+  /** Historical Cordis kernel plugin snapshots kept before overwrite upgrades. */
+  kernelPluginBackups: path.join(DATA_DIR, 'kernel-plugin-backups'),
+  /** Kernel plugin uninstall trash (`trash/kernel-plugins/<date>/<plugin-id>-<stamp>/`). */
+  kernelPluginsTrash: path.join(DATA_DIR, 'trash', 'kernel-plugins'),
   /** Isolated per-bot secret vaults (`0o700` dir, `0o600` files); never mirrored into DBs or exports. */
   secrets: path.join(DATA_DIR, 'secrets'),
   /** Redacted streaming logs of managed background shell jobs. */
