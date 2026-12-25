@@ -49,7 +49,7 @@ const files = [];
 if (existsSync(path.join(repoRoot, "docs"))) {
   await collectMarkdown(path.join(repoRoot, "docs"), files);
 }
-for (const name of ["AGENTS.md", "README.md", "AGENTS.local.example.md"]) {
+for (const name of ["AGENTS.md", "README.md", "README.zh-CN.md", "AGENTS.local.example.md"]) {
   const full = path.join(repoRoot, name);
   if (existsSync(full)) files.push(full);
 }

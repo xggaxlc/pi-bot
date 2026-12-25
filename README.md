@@ -301,6 +301,8 @@ npm run bot doctor                      # check Node.js, sharp, data dir permiss
 - **Human verification for SSH host keys.** Importing hosts from `~/.ssh/config` is one click, but the first connection requires manual fingerprint confirmation before the key is trusted.
 - **Strict file boundaries.** File tools enforce workspace root boundaries, and `send_file` validates both file extensions and magic headers before sending files back to the chat.
 
+For the full trust model — what is and isn't protected, how approval policies apply to background sessions and scheduled tasks, and what the platform cannot defend against — see [docs/trust-model.md](docs/trust-model.md).
+
 Found a security issue? Please open a private security advisory on GitHub rather than a public issue.
 
 ---
