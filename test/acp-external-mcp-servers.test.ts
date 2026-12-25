@@ -1183,3 +1183,109 @@ test('MCP 未接入提示：读历史失败与写提示失败不影响本轮，�
   assert.equal(af2.submitted.length, 1);
   assert.equal(af2.submitted[0]?.data.level, 'warn');
 });
+
+test('MCP 未接入提示：配置临时损坏不误写已解除，恢复为同一异常不重复提示（含 network 禁止）', async () => {
+  const recoveredText = '之前的外部 MCP 接入提示已解除。';
+
+  // Case 1: dropped anomaly A -> corrupted mcp.json -> restored to still A
+  const droppedCfgData = {
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  };
+  const cfg = useMcpConfig(droppedCfgData);
+  const store1 = fakeRestartableHistory();
+  const s1t1 = store1.makeRun();
+  await createTurnMcpServerResolver(s1t1.run, 'conv-corrupt-same-a', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(s1t1.submitted.length, 1);
+  assert.equal(s1t1.submitted[0]?.data.level, 'warn');
+  assert.match(String(s1t1.submitted[0]?.data.text ?? ''), /g/);
+
+  const callsBeforeCorrupt1 = store1.entriesCalls;
+  fs.writeFileSync(cfg, '{ broken json', 'utf8');
+  const s1t2 = store1.makeRun();
+  const s1t2Servers = await createTurnMcpServerResolver(s1t2.run, 'conv-corrupt-same-a', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(s1t2Servers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(s1t2.submitted.length, 0, '配置损坏时不得误写已解除提示');
+  assert.equal(store1.entriesCalls, callsBeforeCorrupt1, '配置损坏时直接返回，不应读历史');
+
+  fs.writeFileSync(cfg, JSON.stringify(droppedCfgData), 'utf8');
+  const s1t3 = store1.makeRun();
+  await createTurnMcpServerResolver(s1t3.run, 'conv-corrupt-same-a', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(s1t3.submitted.length, 0, '配置恢复为同一异常 A 不得重复提示');
+  assert.equal(store1.history.length, 1);
+  assert.ok(!store1.history.some((e) => e.data.text === recoveredText));
+
+  // Case 2: dropped anomaly A -> corrupted mcp.json -> fixed and healthy
+  const cfg2 = useMcpConfig(droppedCfgData);
+  const store2 = fakeRestartableHistory();
+  const s2t1 = store2.makeRun();
+  await createTurnMcpServerResolver(s2t1.run, 'conv-corrupt-recover', BRIDGE, cfg2)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(s2t1.submitted.length, 1);
+  assert.equal(s2t1.submitted[0]?.data.level, 'warn');
+
+  fs.writeFileSync(cfg2, '{ broken json', 'utf8');
+  const s2t2 = store2.makeRun();
+  const s2t2Servers = await createTurnMcpServerResolver(s2t2.run, 'conv-corrupt-recover', BRIDGE, cfg2)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(s2t2Servers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(s2t2.submitted.length, 0, '配置损坏时不得提前写已解除提示');
+
+  fs.writeFileSync(cfg2, JSON.stringify({ mcpServers: {} }), 'utf8');
+  const s2t3 = store2.makeRun();
+  await createTurnMcpServerResolver(s2t3.run, 'conv-corrupt-recover', BRIDGE, cfg2)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(s2t3.submitted.length, 1, '配置修好且正常时才写一条已解除提示');
+  assert.equal(s2t3.submitted[0]?.data.level, 'info');
+  assert.equal(s2t3.submitted[0]?.data.text, recoveredText);
+  assert.equal(store2.history.length, 2);
+
+  // Case 3: network denied -> blocked anomaly A -> corrupted mcp.json -> restored to still A
+  const netCfgData = {
+    mcpServers: { ext: { url: 'https://mcp.example.com/ext' } },
+  };
+  const cfg3 = useMcpConfig(netCfgData);
+  const denyOpts = { botSecurity: { rules: { network: 'deny' as const } } };
+  const store3 = fakeRestartableHistory();
+  const s3t1 = store3.makeRun();
+  await createTurnMcpServerResolver(s3t1.run, 'conv-corrupt-net-a', BRIDGE, cfg3, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(s3t1.submitted.length, 1);
+  assert.equal(s3t1.submitted[0]?.data.level, 'warn');
+  assert.match(String(s3t1.submitted[0]?.data.text ?? ''), /当前安全策略禁止外部 MCP 原生下发/);
+
+  const callsBeforeCorrupt3 = store3.entriesCalls;
+  fs.writeFileSync(cfg3, '{ broken json', 'utf8');
+  const s3t2 = store3.makeRun();
+  const s3t2Servers = await createTurnMcpServerResolver(
+    s3t2.run,
+    'conv-corrupt-net-a',
+    BRIDGE,
+    cfg3,
+    undefined,
+    denyOpts,
+  )({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(s3t2Servers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(s3t2.submitted.length, 0, 'network 禁止且配置损坏时不得误写已解除提示');
+  assert.equal(store3.entriesCalls, callsBeforeCorrupt3, 'network 禁止且配置损坏时直接返回，不应读历史');
+
+  fs.writeFileSync(cfg3, JSON.stringify(netCfgData), 'utf8');
+  const s3t3 = store3.makeRun();
+  await createTurnMcpServerResolver(s3t3.run, 'conv-corrupt-net-a', BRIDGE, cfg3, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(s3t3.submitted.length, 0, 'network 禁止下配置恢复为同一异常 A 不得重复提示');
+  assert.equal(store3.history.length, 1);
+  assert.ok(!store3.history.some((e) => e.data.text === recoveredText));
+});

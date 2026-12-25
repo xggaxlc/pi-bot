@@ -254,6 +254,7 @@ async function clearExternalMcpNotice(
  * 把「外部 MCP 未原生下发 / 被策略退回代理 / 之前提示已解除」写进会话（`app.note`）。
  * 同一份状态在同一会话只写一次；恢复正常（无 drop 且未阻断）时，若此前最近状态是异常则写一条恢复提示并标记为空串，
  * 确保重启后再出现相同异常能重新提示。
+ * 配置临时损坏（`configUnreadable`）时状态未知，直接返回，不写提示也不改内存状态。
  */
 async function noteExternalMcpNotice(
   run: ActiveDirectConversation,
@@ -262,8 +263,10 @@ async function noteExternalMcpNotice(
     dropped: readonly DroppedExternalMcpServer[];
     networkBlocked?: boolean;
     networkBlockedCount?: number;
+    configUnreadable?: boolean;
   },
 ): Promise<void> {
+  if (input.configUnreadable) return;
   if (input.networkBlocked) {
     if ((input.networkBlockedCount ?? 0) === 0) {
       await clearExternalMcpNotice(run, conversationId);
