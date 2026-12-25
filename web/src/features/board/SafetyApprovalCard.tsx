@@ -62,6 +62,11 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       : approval.source?.kind === 'swarm'
       ? `${t('ws.approval.srcSwarm')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : null;
+  const requester =
+    approval.requestedBy?.source === 'feishu' &&
+    (approval.requestedBy.role === 'owner' || approval.requestedBy.role === 'member')
+      ? approval.requestedBy
+      : null;
 
   return (
     <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-[var(--radius-lg)] p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-dialog-in transition-[border-color,box-shadow] duration-200">
@@ -91,6 +96,14 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
           </span>
         </div>
       </div>
+
+      {requester && (
+        <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+          {requester.role === 'owner'
+            ? t('ws.approval.fromOwner')
+            : t('ws.approval.fromMember', { name: requester.name })}
+        </div>
+      )}
 
       {/* 命令描述或原因 */}
       <div className="text-xs text-[var(--text-secondary)] leading-relaxed">
