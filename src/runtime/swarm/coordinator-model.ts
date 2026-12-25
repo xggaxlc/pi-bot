@@ -1,7 +1,9 @@
-import type { SwarmDetailView, SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
+import type { SwarmDetailView, SwarmMemberActivity, SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
 import { pinnedAcpModelName } from '../../contracts/acp-model-identity.js';
 import {
   getSwarmCoordinatorWakeSummary,
+  getSwarmMemberByConversationRow,
+  getSwarmRow,
   listSwarmMemberRows,
   toSwarmView,
   type SwarmCoordinatorWakeSummary,
@@ -90,12 +92,30 @@ export function buildSwarmView(
   return { ...base, ...coordModel };
 }
 
+export function decorateSwarmMemberActivity(
+  member: SwarmMemberView,
+  swarmStatus: SwarmView['status'],
+  getMemberActivity?: (conversationId: string) => SwarmMemberActivity | undefined,
+): SwarmMemberView {
+  if (swarmStatus === 'active' && member.state === 'working') {
+    const activity = getMemberActivity?.(member.conversationId);
+    if (activity) return { ...member, activity };
+  }
+  if (!('activity' in member) || member.activity === undefined) return member;
+  const { activity: _omit, ...rest } = member;
+  return rest;
+}
+
 export function buildSwarmDetailView(
   deps: Pick<SwarmServiceDeps, 'db' | 'store' | 'models'>,
   row: SwarmRow,
+  getMemberActivity?: (conversationId: string) => SwarmMemberActivity | undefined,
 ): SwarmDetailView {
   const rawMembers = listSwarmMemberRows(deps.db.db, row.id);
-  const members = attachMemberSummaries(deps.db.db, row.id, rawMembers);
+  const withSummaries = attachMemberSummaries(deps.db.db, row.id, rawMembers);
+  const members = getMemberActivity
+    ? withSummaries.map((member) => decorateSwarmMemberActivity(member, row.status, getMemberActivity))
+    : withSummaries;
   const coordinator = getSwarmCoordinatorWakeSummary(deps.db.db, row.id);
   return {
     ...buildSwarmView(deps, row, members, coordinator),
@@ -104,3 +124,17 @@ export function buildSwarmDetailView(
 }
 
 export type { ModelRef };
+
+export function publishSwarmMemberActivity(
+  deps: Pick<SwarmServiceDeps, 'db'>,
+  router: { publishEvent(swarmId: string, kind: 'member', extra: { member: SwarmMemberView }): void },
+  conversationId: string,
+  activity: SwarmMemberActivity | undefined,
+): void {
+  const member = getSwarmMemberByConversationRow(deps.db.db, conversationId);
+  if (!member || member.state !== 'working') return;
+  const swarm = getSwarmRow(deps.db.db, member.swarmId);
+  if (!swarm || swarm.status !== 'active') return;
+  const withSummary = attachMemberSummaries(deps.db.db, member.swarmId, [member])[0] ?? member;
+  router.publishEvent(swarm.id, 'member', { member: activity ? { ...withSummary, activity } : withSummary });
+}

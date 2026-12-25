@@ -153,6 +153,8 @@ export type {
   SwarmEventPayload,
   SwarmListCounts,
   SwarmListResponse,
+  SwarmMemberActivity,
+  SwarmMemberActivityKind,
   SwarmMemberCounts,
   SwarmMemberRole,
   SwarmMemberState,

@@ -44,7 +44,7 @@ import { escalateSwarmStallToDm } from './dm-receipt.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
 import { formatMemberBriefBody } from './coordinator-kickoff.js';
-import { buildSwarmDetailView, resolveCoordinatorModelFields } from './coordinator-model.js';
+import { buildSwarmDetailView, publishSwarmMemberActivity, resolveCoordinatorModelFields } from './coordinator-model.js';
 import { resolveMemberShardTitles } from './member-summary.js';
 import { DmProgressNoteTracker } from './dm-progress-note.js';
 import { resolveSwarmEnvAndWorkDir, writeSwarmCardAndKickoff } from './create-swarm-io.js';
@@ -91,10 +91,11 @@ export class SwarmService {
   readonly turnTask: SwarmTurnTask;
   readonly monitor: SwarmStallMonitor;
   private readonly coordinatorWork: CoordinatorWorkSession;
-  private readonly activityTracker = new SwarmActivityTracker();
+  private readonly activityTracker: SwarmActivityTracker;
   private readonly dmProgressNote = new DmProgressNoteTracker();
 
   constructor(private readonly deps: SwarmServiceDeps) {
+    this.activityTracker = new SwarmActivityTracker({ onMemberActivity: (cid, act) => publishSwarmMemberActivity(this.deps, this.router, cid, act) });
     this.coordinatorWork = new CoordinatorWorkSession(deps);
     this.router = new SwarmRouter(
       {
@@ -109,6 +110,7 @@ export class SwarmService {
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
         coordinatorTarget: (swarmId) => this.coordinatorWork.ensure(swarmId),
         coordinatorModel: (botId) => resolveCoordinatorModelFields(deps.store.getBot(botId), deps.models),
+        memberActivity: (conversationId) => this.activityTracker.getActivity(conversationId),
       },
       async (ownerConversationId, input) => {
         const created = await deps.harness().commit(
@@ -130,9 +132,7 @@ export class SwarmService {
       threads: () => deps.threads(),
       callbacks: this.router.callbacks,
       runAcpTurn: deps.runAcpTurn,
-      subscribeActivity: deps.subscribeActivity
-        ? this.activityTracker.wrap(deps.subscribeActivity, () => this.now())
-        : undefined,
+      subscribeActivity: deps.subscribeActivity ? this.activityTracker.wrap(deps.subscribeActivity, () => this.now()) : undefined,
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });
@@ -167,6 +167,7 @@ export class SwarmService {
   }
 
   stop(): void {
+    this.activityTracker.stop();
     this.monitor.stop();
     this.router.stop();
   }
@@ -183,7 +184,7 @@ export class SwarmService {
 
   getSwarm(swarmId: string): SwarmDetailView | undefined {
     const row = getSwarmRow(this.deps.db.db, swarmId);
-    return row ? buildSwarmDetailView(this.deps, row) : undefined;
+    return row ? buildSwarmDetailView(this.deps, row, (cid) => this.activityTracker.getActivity(cid)) : undefined;
   }
 
   getActiveSwarm(conversationId: string): SwarmDetailView | undefined {

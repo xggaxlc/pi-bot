@@ -8,6 +8,21 @@ export type SwarmMemberRole = 'worker' | 'verifier';
 
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 
+export type SwarmMemberActivityKind =
+  | 'thinking'
+  | 'reading'
+  | 'editing'
+  | 'testing'
+  | 'command'
+  | 'messaging';
+
+/** 成员实时动作（纯内存派生，不落库；label 仅限读写文件的文件名）。 */
+export interface SwarmMemberActivity {
+  kind: SwarmMemberActivityKind;
+  label?: string;
+  at: number;
+}
+
 export type SwarmMessageKind =
   | 'brief'
   | 'update'
@@ -65,6 +80,8 @@ export interface SwarmMemberView {
   depth?: number;
   /** 成员当前负责内容的短说明（从最新 brief/handoff 派生，不落库；约 40 字内）。 */
   summary?: string;
+  /** 成员此刻正在执行的动作（纯内存派生，不落库；非 working 或 swarm 非 active 时省略）。 */
+  activity?: SwarmMemberActivity;
   lastDeliveredSeq: number;
   lastReadSeq: number;
   activeWakeId?: string;
@@ -195,6 +212,9 @@ export type SwarmEventPayload = {
 
 /** 成员短说明（`swarm add` 的 `title`）推荐上限字数。 */
 export const MAX_MEMBER_TITLE_CHARS = 40;
+
+/** 成员实时动作 `label`（仅文件名，不含目录）上限字数。 */
+export const MAX_MEMBER_ACTIVITY_LABEL_CHARS = 64;
 
 /** 净化单行内联 Swarm 文本（去 CR/LF/NUL/Unicode 行分隔符并限长），防提示词或摘要注入换行。 */
 export function sanitizeSwarmInlineText(raw: string | undefined, maxChars = 200): string {

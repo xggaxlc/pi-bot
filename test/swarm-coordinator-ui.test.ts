@@ -320,7 +320,18 @@ test('SwarmProgressTab shows coordinator status, failure alert, and transcript l
   assert.ok(liveHtml.includes('border-amber-500/30'));
   assert.ok(liveHtml.includes('timeout contacting model'));
   assert.ok(liveHtml.includes('协调者记录 →'));
-  assert.ok(liveHtml.includes('唤醒 2 · 已投递 #7'));
+  // Coordinator stats moved inside default-collapsed Run Details.
+  assert.equal(liveHtml.includes('唤醒 2 · 已投递 #7'), false);
+  const liveExpanded = renderElement(h(SwarmProgressTab, { swarm: failedLive, messages: [] }));
+  try {
+    const toggle = liveExpanded.root.find((n: any) => n.props?.['data-testid'] === 'swarm-run-details-toggle');
+    await renderer.act(async () => {
+      toggle.props.onClick();
+    });
+    assert.ok(liveExpanded.json().includes('唤醒 2 · 已投递 #7'));
+  } finally {
+    liveExpanded.unmount();
+  }
 
   const doneHtml = await renderUi(
     h(SwarmProgressTab, {
