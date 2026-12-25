@@ -1,13 +1,23 @@
 import { useSyncExternalStore } from 'react';
 import { getSwarm, listSwarmMessages, listSwarms } from '../lib/api/swarms';
+import { updateServerClockOffset } from '../features/swarm/swarmIdleClock';
+import {
+  compareSwarmDesc,
+  countLoadedSwarms,
+  findOldestSwarm,
+  incrementalCursor,
+  isActiveSwarmStatus,
+  isSameSwarmSummary,
+  mergeMessages,
+  upsertMember,
+  upsertMessage,
+} from './swarmStoreHelpers';
 import {
   WORK_HISTORY_PAGE_SIZE,
   type SwarmDetailView,
   type SwarmEventPayload,
   type SwarmListCounts,
-  type SwarmMemberView,
   type SwarmMessageView,
-  type SwarmStatus,
   type SwarmView,
 } from '../types';
 
@@ -23,9 +33,7 @@ export interface SwarmListPagination {
   loadMoreError: string | null;
 }
 
-export function isActiveSwarmStatus(status: SwarmStatus): boolean {
-  return status === 'active' || status === 'paused' || status === 'closing';
-}
+export { isActiveSwarmStatus } from './swarmStoreHelpers';
 
 export interface SwarmState {
   byConversation: Record<string, SwarmView[]>;
@@ -114,29 +122,6 @@ export function useSwarmSelector<T>(selector: (s: SwarmState) => T): T {
   );
 }
 
-function countLoadedSwarms(list: readonly SwarmView[]): SwarmListCounts {
-  let active = 0;
-  for (const item of list) {
-    if (isActiveSwarmStatus(item.status)) active += 1;
-  }
-  return { total: list.length, active, archived: list.length - active };
-}
-
-function compareSwarmDesc(a: Pick<SwarmView, 'createdAt' | 'id'>, b: Pick<SwarmView, 'createdAt' | 'id'>): number {
-  if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
-  if (a.id === b.id) return 0;
-  return a.id < b.id ? 1 : -1;
-}
-
-function findOldestSwarm(rows: readonly SwarmView[], archivedOnly = false): Pick<SwarmView, 'createdAt' | 'id'> | undefined {
-  let oldest: SwarmView | undefined;
-  for (const row of rows) {
-    if (archivedOnly && isActiveSwarmStatus(row.status)) continue;
-    if (!oldest || compareSwarmDesc(row, oldest) > 0) oldest = row;
-  }
-  return oldest ? { createdAt: oldest.createdAt, id: oldest.id } : undefined;
-}
-
 function upsertSwarmWithPagination(
   prev: SwarmState,
   convId: string,
@@ -147,7 +132,7 @@ function upsertSwarmWithPagination(
   const idx = list.findIndex((item) => item.id === next.id);
   if (idx !== -1) {
     const existing = list[idx]!;
-    if (existing.updatedAt > next.updatedAt) {
+    if (existing.updatedAt > next.updatedAt || isSameSwarmSummary(existing, next)) {
       return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
     }
     const copy = [...list];
@@ -264,57 +249,6 @@ function mergeSwarmList(
     if (!seen.has(item.id)) result.push(item);
   }
   return { merged: result, activeDelta, archivedDelta, incomingActiveDelta, incomingArchivedDelta };
-}
-
-function upsertMember(members: readonly SwarmMemberView[], next: SwarmMemberView): SwarmMemberView[] {
-  const idx = members.findIndex((item) => item.name === next.name);
-  if (idx === -1) return [...members, next];
-  if (members[idx]!.updatedAt > next.updatedAt) return members as SwarmMemberView[];
-  const copy = [...members];
-  copy[idx] = next;
-  return copy;
-}
-
-function upsertMessage(messages: readonly SwarmMessageView[], next: SwarmMessageView): SwarmMessageView[] {
-  if (messages.some((item) => item.seq === next.seq)) return messages as SwarmMessageView[];
-  const merged = [...messages, next];
-  merged.sort((a, b) => a.seq - b.seq);
-  return merged;
-}
-
-function mergeMessages(existing: readonly SwarmMessageView[], incoming: readonly SwarmMessageView[]): SwarmMessageView[] {
-  if (incoming.length === 0) return existing as SwarmMessageView[];
-  const seen = new Set(existing.map((item) => item.seq));
-  let added = false;
-  const merged = [...existing];
-  for (const msg of incoming) {
-    if (!seen.has(msg.seq)) {
-      seen.add(msg.seq);
-      merged.push(msg);
-      added = true;
-    }
-  }
-  if (!added) return existing as SwarmMessageView[];
-  merged.sort((a, b) => a.seq - b.seq);
-  return merged;
-}
-
-/**
- * Highest seq that is contiguous from the earliest cached message. SSE frames or a self-post can
- * advance the cached maximum past a missed seq; using that maximum as the incremental cursor would
- * skip the hole forever, so catch-up must resume after the contiguous frontier instead.
- */
-function incrementalCursor(messages: readonly SwarmMessageView[]): number {
-  if (messages.length === 0) return 0;
-  let expected = messages[0]!.seq;
-  let cursor = expected - 1;
-  for (const msg of messages) {
-    if (msg.seq < expected) continue;
-    if (msg.seq !== expected) break;
-    cursor = msg.seq;
-    expected += 1;
-  }
-  return cursor;
 }
 
 export function upsertSwarmMessage(swarmId: string, message: SwarmMessageView): void {
@@ -581,6 +515,7 @@ export async function fetchSwarmDetail(swarmId: string): Promise<SwarmDetailView
   try {
     const detail = await getSwarm(swarmId);
     if (detailReqSeq.get(swarmId) !== seq) return undefined;
+    updateServerClockOffset(detail.serverNow);
     let insertedConvId: string | null = null;
     let insertedId: string | null = null;
     setState((prev) => {
@@ -728,6 +663,7 @@ export async function loadOlderSwarmMessages(swarmId: string): Promise<void> {
 
 export function applySwarmEvent(payload: SwarmEventPayload): void {
   if (!payload || !payload.swarm || !payload.swarmId) return;
+  updateServerClockOffset(payload.serverNow);
   let insertedConvId: string | null = null;
   let insertedId: string | null = null;
   setState((prev) => {
@@ -741,10 +677,15 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
     let nextDetails = prev.details;
     if (existingDetail && existingDetail.updatedAt <= payload.swarm.updatedAt) {
       const nextMembers = payload.member ? upsertMember(existingDetail.members, payload.member) : existingDetail.members;
-      nextDetails = {
-        ...prev.details,
-        [payload.swarmId]: { ...existingDetail, ...payload.swarm, members: nextMembers },
-      };
+      const sameSummary = payload.kind === 'member' && isSameSwarmSummary(existingDetail, payload.swarm);
+      const coordHbChanged =
+        payload.kind === 'updated' &&
+        (existingDetail.coordinatorLastActivityAt !== payload.swarm.coordinatorLastActivityAt ||
+          existingDetail.coordinatorHasActiveTool !== payload.swarm.coordinatorHasActiveTool);
+      if (!sameSummary || nextMembers !== existingDetail.members || coordHbChanged) {
+        const merged = sameSummary ? { ...existingDetail, members: nextMembers } : { ...existingDetail, ...payload.swarm, members: nextMembers };
+        nextDetails = { ...prev.details, [payload.swarmId]: merged };
+      }
     } else if (existingDetail && payload.member) {
       const nextMembers = upsertMember(existingDetail.members, payload.member);
       nextDetails = {

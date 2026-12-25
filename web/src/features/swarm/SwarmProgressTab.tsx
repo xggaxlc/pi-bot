@@ -1,14 +1,31 @@
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, AlertTriangle, CheckCircle2, Circle, Folder, Loader2, PauseCircle, Radio, XCircle } from 'lucide-react';
-import type { SwarmDetailView, SwarmMessageView } from '../../types';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Circle,
+  Loader2,
+  PauseCircle,
+  Play,
+  Radio,
+  XCircle,
+} from 'lucide-react';
+import type { SwarmDetailView, SwarmMemberView, SwarmMessageView } from '../../types';
 import { InlineMarkdown } from '../../components/InlineMarkdown';
-import { retrySwarmCoordinator } from '../../lib/api/swarms';
-import { fetchSwarmDetail, openCoordinatorTranscript, setSwarmDrawerTab, useSwarmSelector } from '../../store/swarmStore';
+import { resumeSwarm, retrySwarmCoordinator } from '../../lib/api/swarms';
+import {
+  fetchSwarmDetail,
+  fetchSwarmMessages,
+  loadOlderSwarmMessages,
+  openCoordinatorTranscript,
+  openSwarmBoardAtSeq,
+  setSwarmDrawerTab,
+  useSwarmSelector,
+} from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
+import { getServerNow, subscribeSwarmIdleTick } from './swarmIdleClock';
+import { SwarmMessageBadge } from './SwarmMessageBadge';
 import {
-  extractCloseSummary,
-  formatRemainingDuration,
   formatShortClock,
   formatSwarmDuration,
   isKeyBoardMessage,
@@ -16,9 +33,12 @@ import {
   isSwarmTerminal,
   parseAutoFallbackBody,
   parseCloseSystemMessage,
-  resolvePauseReasonKey,
   stripMarkdownPreview,
 } from './swarmDisplay';
+import { SwarmFlowDiagram } from './SwarmFlowDiagram';
+import { buildSwarmFlowModel, deriveSwarmHeadline } from './swarmFlowLayout';
+import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
+import { SwarmRunDetails } from './SwarmRunDetails';
 
 const EMPTY_MESSAGES: SwarmMessageView[] = [];
 
@@ -41,26 +61,48 @@ export const SwarmProgressTab: React.FC<{
 }> = ({ swarm, messages = EMPTY_MESSAGES }) => {
   const { t } = useI18n();
   const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
+  const loadingOlder = useSwarmSelector((s) => s.loadingOlderBySwarm[swarm.id] === true);
   const terminal = isSwarmTerminal(swarm.status);
-  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [nowTick, setNowTick] = useState(() => getServerNow());
   const [retryingCoordinator, setRetryingCoordinator] = useState(false);
-  const [retryErrorState, setRetryErrorState] = useState<{ swarmId: string; message: string } | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const [actionErrorState, setActionErrorState] = useState<{ swarmId: string; message: string } | null>(null);
+  const [viewingMemberName, setViewingMemberName] = useState<string | null>(null);
+
   useEffect(() => {
     if (terminal) return;
     const now = Date.now();
-    setNowTick(now);
-    if (!Number.isFinite(swarm.createdAt) || swarm.createdAt <= 0) return;
-    // Fall back to `now` when createdAt is slightly ahead of client clock so elapsed still refreshes.
+    setNowTick(getServerNow(now));
+    const unsubIdle = subscribeSwarmIdleTick((serverNow) => setNowTick(serverNow));
+    if (!Number.isFinite(swarm.createdAt) || swarm.createdAt <= 0) return unsubIdle;
     const start = swarm.createdAt <= now ? swarm.createdAt : now;
-    return subscribeElapsedMinuteTick(start, () => setNowTick(Date.now()));
+    const unsubMinute = subscribeElapsedMinuteTick(start, () => setNowTick(getServerNow()));
+    return () => {
+      unsubIdle();
+      unsubMinute();
+    };
   }, [terminal, swarm.createdAt]);
+
+  useEffect(() => {
+    setViewingMemberName(null);
+  }, [swarm.id]);
+
   const overviewSummary = swarm.overview?.summary?.trim() ?? '';
   const overviewGroups = swarm.overview?.groups ?? [];
-  const closeSummary = useMemo(() => extractCloseSummary(swarm, messages), [swarm, messages]);
+  const headline = useMemo(() => deriveSwarmHeadline(swarm, messages), [swarm, messages]);
+  const flowModel = useMemo(
+    () => buildSwarmFlowModel(swarm, messages, { hasOlder }),
+    [swarm, messages, hasOlder],
+  );
+  const closeSummary = headline.closeSummary;
   const showOverviewSummary =
     Boolean(overviewSummary) &&
     !isOverviewSummaryRedundant(overviewSummary, swarm.goal) &&
     !(terminal && closeSummary && isOverviewSummaryRedundant(overviewSummary, closeSummary));
+
+  const viewingMember: SwarmMemberView | undefined = viewingMemberName
+    ? swarm.members.find((m) => m.name === viewingMemberName)
+    : undefined;
 
   const groupStatusLabel = (status: string): string => {
     switch (status) {
@@ -80,95 +122,124 @@ export const SwarmProgressTab: React.FC<{
     return name;
   };
 
-  const msgKindLabel = (kind: string): string => {
-    switch (kind) {
-      case 'brief':
-      case 'update':
-      case 'question':
-      case 'handoff':
-      case 'verdict':
-      case 'user_note':
-      case 'system':
-      case 'model_switch':
-        return t(`swarm.msgKind.${kind}`);
-      default:
-        return kind;
-    }
-  };
-
-  const errorMembersCount = swarm.members.filter(
-    (m) => m.state === 'stopped' && Boolean(m.error?.trim()),
-  ).length;
+  const pauseReasonLabel = headline.pauseReasonKey
+    ? t(`swarm.pauseReason.${headline.pauseReasonKey}`)
+    : headline.pauseReasonRaw;
   const hasCoordinatorWorkSession = Boolean(swarm.coordinatorWorkConversationId?.trim());
-  const rawCoordinatorStatus = swarm.coordinatorStatus;
-  const coordinatorStatus =
-    swarm.status !== 'active' && rawCoordinatorStatus === 'failed'
-      ? 'idle'
-      : rawCoordinatorStatus;
-  const coordinatorFailed = coordinatorStatus === 'failed';
-  const coordinatorLastError = coordinatorFailed ? (swarm.coordinatorLastError?.trim() ?? '') : '';
-  const canRetryCoordinator = swarm.status === 'active' && coordinatorFailed;
-  const retryError = retryErrorState && retryErrorState.swarmId === swarm.id ? retryErrorState.message : '';
+  const canRetryCoordinator = swarm.status === 'active' && headline.coordinatorFailed;
+  const actionError = actionErrorState && actionErrorState.swarmId === swarm.id ? actionErrorState.message : '';
+
   const handleRetryCoordinator = async () => {
-    if (retryingCoordinator) return;
+    if (!canRetryCoordinator || retryingCoordinator) return;
+    const targetSwarmId = swarm.id;
     setRetryingCoordinator(true);
-    setRetryErrorState(null);
+    setActionErrorState(null);
     try {
-      await retrySwarmCoordinator(swarm.id);
-      await fetchSwarmDetail(swarm.id);
+      await retrySwarmCoordinator(targetSwarmId);
+      await fetchSwarmDetail(targetSwarmId);
     } catch (err) {
-      setRetryErrorState({ swarmId: swarm.id, message: err instanceof Error ? err.message : String(err) });
+      setActionErrorState({ swarmId: targetSwarmId, message: err instanceof Error ? err.message : String(err) });
     } finally {
       setRetryingCoordinator(false);
     }
   };
-  const hasCoordWakes =
-    typeof swarm.coordinatorWakeCount === 'number' && Number.isFinite(swarm.coordinatorWakeCount);
-  const hasCoordDelivered =
-    typeof swarm.coordinatorLastDeliveredSeq === 'number' && Number.isFinite(swarm.coordinatorLastDeliveredSeq);
-  const coordinatorStatsText =
-    hasCoordWakes && hasCoordDelivered
-      ? t('swarm.coordinator.stats', {
-          wakes: swarm.coordinatorWakeCount!,
-          seq: swarm.coordinatorLastDeliveredSeq!,
-        })
-      : hasCoordWakes
-        ? t('swarm.coordinator.statsWakes', { wakes: swarm.coordinatorWakeCount! })
-        : hasCoordDelivered
-          ? t('swarm.coordinator.statsDelivered', { seq: swarm.coordinatorLastDeliveredSeq! })
-          : '';
-  const showCoordinatorSummary = hasCoordinatorWorkSession || Boolean(coordinatorStatus) || Boolean(coordinatorFailed && coordinatorLastError);
+
+  const handleResume = async () => {
+    if (swarm.status !== 'paused' || resuming) return;
+    const targetSwarmId = swarm.id;
+    setResuming(true);
+    setActionErrorState(null);
+    try {
+      await resumeSwarm(targetSwarmId, { resetBudget: true });
+      await Promise.all([fetchSwarmDetail(targetSwarmId), fetchSwarmMessages(targetSwarmId)]);
+    } catch (err) {
+      setActionErrorState({ swarmId: targetSwarmId, message: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setResuming(false);
+    }
+  };
+
   const durationMs =
     swarm.closedAt && swarm.createdAt
       ? Math.max(0, swarm.closedAt - swarm.createdAt)
       : Math.max(0, Math.max(swarm.updatedAt, nowTick) - swarm.createdAt);
   const durationText = formatSwarmDuration(durationMs);
 
-  const nearBotMsgLimit =
-    swarm.maxBoardMessages > 0 && swarm.botMessageCount / swarm.maxBoardMessages >= 0.75;
-  const nearWakeLimit =
-    swarm.maxAutoWakes > 0 && swarm.autoWakeCount / swarm.maxAutoWakes >= 0.75;
-  const workDir = swarm.workDir?.trim() ?? '';
-  const botMsgsLeft = Math.max(0, swarm.maxBoardMessages - swarm.botMessageCount);
-  const pauseReasonKey = resolvePauseReasonKey(swarm.pauseReason);
-  const pauseReasonLabel =
-    swarm.status === 'paused'
-      ? pauseReasonKey
-        ? t(`swarm.pauseReason.${pauseReasonKey}`)
-        : swarm.pauseReason?.trim() || ''
-      : '';
-  const hasDeadline =
-    !terminal && typeof swarm.deadlineAt === 'number' && Number.isFinite(swarm.deadlineAt) && swarm.deadlineAt > 0;
-  const deadlineRemainingMs = hasDeadline ? swarm.deadlineAt! - nowTick : 0;
-  const deadlineExpired = hasDeadline && deadlineRemainingMs <= 0;
-  const deadlineText = hasDeadline
-    ? deadlineExpired
-      ? t('swarm.progress.metricDeadlineExpired', { time: formatShortClock(swarm.deadlineAt!, nowTick) })
-      : t('swarm.progress.metricDeadline', {
-          time: formatShortClock(swarm.deadlineAt!, nowTick),
-          remaining: formatRemainingDuration(deadlineRemainingMs),
-        })
-    : '';
+  const coordinatorStatusLabel = (
+    status: NonNullable<typeof headline.coordinatorStatus>,
+  ): string =>
+    status === 'failed'
+      ? t('swarm.coordinator.status.failed')
+      : `${t('swarm.flow.coordinatorLabel')} · ${t(`swarm.coordinator.status.${status}`)}`;
+
+  const formatProgressText = (): string => {
+    const p = flowModel.progress;
+    if (!p) return '';
+    return p.target === 'verifier'
+      ? t('swarm.flow.headlineProgressVerifier', { handedOff: p.handedOff, total: p.total })
+      : t('swarm.flow.headlineProgressCoordinator', { handedOff: p.handedOff, total: p.total });
+  };
+
+  const headlineSentence = (): string => {
+    const progressText = formatProgressText();
+    if (headline.kind === 'paused') {
+      const base = pauseReasonLabel
+        ? t('swarm.flow.headlinePaused', { reason: pauseReasonLabel })
+        : t('swarm.flow.headlinePausedNoReason');
+      return progressText ? `${base} · ${progressText}` : base;
+    }
+    if (headline.kind === 'failed') {
+      let base = '';
+      if (headline.coordinatorFailed && headline.failedMembers.length > 0) {
+        base = t('swarm.flow.headlineFailedBoth', { count: headline.failedMembers.length });
+      } else if (headline.coordinatorFailed) {
+        base = headline.coordinatorLastError
+          ? t('swarm.flow.headlineFailedCoord', { error: headline.coordinatorLastError })
+          : t('swarm.coordinator.status.failed');
+      } else {
+        const names = headline.failedMembers.slice(0, 2).map((m) => m.name).join('、');
+        base =
+          headline.failedMembers.length <= 2
+            ? t('swarm.flow.headlineFailedMembers', { names })
+            : t('swarm.flow.headlineFailedMembersMany', {
+                names,
+                count: headline.failedMembers.length,
+              });
+      }
+      return progressText ? `${base} · ${progressText}` : base;
+    }
+    if (headline.kind === 'closing') {
+      const base = t('swarm.flow.headlineClosing');
+      return progressText ? `${base} · ${progressText}` : base;
+    }
+    if (swarm.members.length === 0) {
+      return t('swarm.flow.headlineActiveEmpty');
+    }
+    let base = '';
+    if (progressText) {
+      const parts = [progressText];
+      if (swarm.memberCounts.working > 0) {
+        parts.push(t('swarm.flow.headlineWorkingCount', { count: swarm.memberCounts.working }));
+      } else if (swarm.memberCounts.waiting > 0) {
+        parts.push(t('swarm.flow.headlineWaitingCount', { count: swarm.memberCounts.waiting }));
+      }
+      base = parts.join(' · ');
+    } else {
+      base = t('swarm.flow.headlineActiveSummary', {
+        working: swarm.memberCounts.working,
+        waiting: swarm.memberCounts.waiting,
+      });
+    }
+    return headline.stoppedNoErrorCount > 0
+      ? `${base} ${t('swarm.flow.headlineActiveStoppedNote', { count: headline.stoppedNoErrorCount })}`
+      : base;
+  };
+
+  const hasHeavyActions =
+    headline.kind === 'paused' ||
+    canRetryCoordinator ||
+    headline.failedMembers.length > 0 ||
+    headline.stoppedNoErrorCount > 0;
 
   const recentHighlights = useMemo(() => {
     const picked: SwarmMessageView[] = [];
@@ -192,17 +263,18 @@ export const SwarmProgressTab: React.FC<{
     totalCount > 0 ||
     recentHighlights.length > 0 ||
     swarm.members.length > 0 ||
-    showCoordinatorSummary;
+    hasCoordinatorWorkSession ||
+    Boolean(swarm.coordinatorStatus);
 
   if (!hasAnyBodyContent) {
     return (
       <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3">
         <div className="flex flex-col items-center justify-center gap-2.5 py-10 text-center">
-          <p className="text-[12px] text-[var(--text-muted)]">{t('swarm.progress.empty')}</p>
+          <p className="text-[12.5px] text-[var(--text-muted)]">{t('swarm.progress.empty')}</p>
           <button
             type="button"
             onClick={() => setSwarmDrawerTab('board')}
-            className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+            className="min-h-[40px] sm:min-h-[32px] px-3 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             {t('swarm.progress.openBoard')}
           </button>
@@ -212,29 +284,36 @@ export const SwarmProgressTab: React.FC<{
   }
 
   return (
-    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))] sm:pb-3 space-y-3">
-      {/* 1. Final conclusion (terminal) or live status summary */}
+    <div className="flex flex-col h-full min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 pt-3 pb-[calc(0.875rem_+_env(safe-area-inset-bottom,0px))] sm:pb-4 space-y-3.5">
+      {/* 1. One-sentence status (or final conclusion when terminal) */}
       {terminal ? (
         <section
           data-testid="swarm-overview-conclusion"
-          className={`rounded-[var(--radius-md)] border px-3 py-2.5 space-y-1.5 ${
+          className={`rounded-[var(--radius-lg)] border px-3.5 py-3 space-y-1.5 ${
             swarm.status === 'cancelled'
-              ? 'border-rose-500/25 bg-rose-500/[0.06]'
-              : 'border-emerald-500/30 bg-emerald-500/[0.06]'
+              ? 'border-rose-500/25 bg-rose-500/[0.05]'
+              : 'border-emerald-500/30 bg-emerald-500/[0.055]'
           }`}
         >
-          <div className="flex items-center gap-1.5 text-[11.5px] font-semibold">
-            {swarm.status === 'cancelled' ? (
-              <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[var(--text-primary)]">
+              {swarm.status === 'cancelled' ? (
+                <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {t(swarm.status === 'cancelled' ? 'swarm.progress.cancelledTitle' : 'swarm.progress.conclusionTitle')}
+              </span>
+            </div>
+            {durationText && (
+              <span className="text-[11.5px] text-[var(--text-muted)] tabular-nums whitespace-nowrap">
+                {t('swarm.progress.metricElapsed', { value: durationText })}
+              </span>
             )}
-            <span className="text-[var(--text-primary)]">
-              {t(swarm.status === 'cancelled' ? 'swarm.progress.cancelledTitle' : 'swarm.progress.conclusionTitle')}
-            </span>
           </div>
           {closeSummary ? (
-            <div className="text-[12.5px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]">
+            <div className="text-[13px] leading-relaxed text-[var(--text-primary)] [overflow-wrap:anywhere]">
               <Suspense fallback={<div className="whitespace-pre-wrap">{closeSummary}</div>}>
                 <InlineMarkdown text={closeSummary} />
               </Suspense>
@@ -242,32 +321,19 @@ export const SwarmProgressTab: React.FC<{
           ) : (
             <p className="text-[12px] text-[var(--text-muted)]">{t('swarm.progress.noCloseSummary')}</p>
           )}
-          {showCoordinatorSummary && (
-            <div className="pt-1 flex items-center flex-wrap gap-x-2.5 gap-y-1 text-[11px] text-[var(--text-muted)]">
-              {coordinatorStatus && (
-                <span
-                  data-testid="swarm-progress-coordinator-status"
-                  className={
-                    coordinatorFailed
-                      ? 'inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300'
-                      : 'inline-flex items-center gap-1 text-[var(--text-secondary)]'
-                  }
-                >
-                  {coordinatorFailed && <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                  <span>
-                    {coordinatorFailed && coordinatorLastError
-                      ? t('swarm.coordinator.lastError', { error: coordinatorLastError })
-                      : t(`swarm.coordinator.status.${coordinatorStatus}`)}
-                  </span>
+          {(hasCoordinatorWorkSession || headline.coordinatorStatus) && (
+            <div className="flex items-center justify-between flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--text-secondary)]">
+              {headline.coordinatorStatus && (
+                <span data-testid="swarm-progress-coordinator-status">
+                  {coordinatorStatusLabel(headline.coordinatorStatus)}
                 </span>
               )}
-              {coordinatorStatsText && <span className="tabular-nums">{coordinatorStatsText}</span>}
               {hasCoordinatorWorkSession && (
                 <button
                   type="button"
                   data-testid="swarm-progress-coordinator-transcript"
                   onClick={() => openCoordinatorTranscript(swarm.id)}
-                  className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+                  className="inline-flex items-center px-1.5 py-2 -my-2 -mr-1.5 sm:px-0 sm:py-0.5 sm:-my-0.5 sm:mr-0 font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
                 >
                   {t('swarm.coordinator.openTranscriptLink')}
                 </button>
@@ -278,236 +344,214 @@ export const SwarmProgressTab: React.FC<{
       ) : (
         <section
           data-testid="swarm-overview-live"
-          className={`rounded-[var(--radius-md)] border px-3 py-2.5 flex items-start gap-2.5 ${
-            swarm.status === 'paused' || errorMembersCount > 0 || coordinatorFailed
-              ? 'border-amber-500/30 bg-amber-500/[0.05]'
-              : 'border-sky-500/25 bg-sky-500/[0.04]'
+          className={`rounded-[var(--radius-lg)] border px-3.5 py-2.5 space-y-1.5 ${
+            headline.kind === 'failed'
+              ? 'border-amber-500/30 bg-amber-500/[0.06]'
+              : headline.kind === 'paused'
+                ? 'border-amber-500/35 bg-amber-500/[0.06]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
           }`}
         >
-          {swarm.status === 'paused' ? (
-            <PauseCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-          ) : errorMembersCount > 0 || coordinatorFailed ? (
-            <AlertCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
-          ) : (
-            <Radio className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
-          )}
-          <div className="flex-1 min-w-0 space-y-1">
-            <div className="text-[11px] font-semibold text-[var(--text-secondary)]">
-              {t('swarm.progress.liveTitle')}
-            </div>
-            <p className="text-[12.5px] text-[var(--text-primary)] leading-snug">
-              {swarm.status === 'paused'
-                ? pauseReasonLabel
-                  ? t('swarm.progress.livePausedWithReason', { reason: pauseReasonLabel })
-                  : t('swarm.progress.livePaused')
-                : swarm.status === 'closing'
-                  ? t('swarm.progress.liveClosing')
-                  : swarm.members.length === 0
-                    ? t('swarm.progress.liveEmpty')
-                    : (
-                      <>
-                        {t('swarm.progress.liveSummary', {
-                          working: swarm.memberCounts.working,
-                          waiting: swarm.memberCounts.waiting,
-                        })}
-                        {swarm.memberCounts.stopped > 0 && (
-                          <span className="text-amber-700 dark:text-amber-300">
-                            {t('swarm.progress.liveStoppedNote', { count: swarm.memberCounts.stopped })}
-                          </span>
-                        )}
-                      </>
-                    )}
-            </p>
-            {showCoordinatorSummary && (
-              <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
-                {coordinatorStatus && (
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              {headline.kind === 'paused' ? (
+                <PauseCircle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : headline.kind === 'failed' ? (
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <Radio className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex items-center flex-wrap gap-1.5">
                   <span
-                    data-testid="swarm-progress-coordinator-status"
-                    className={
-                      coordinatorFailed
-                        ? 'inline-flex items-start gap-1 font-medium text-amber-700 dark:text-amber-300 break-words [overflow-wrap:anywhere]'
-                        : 'inline-flex items-center gap-1.5 text-[var(--text-secondary)]'
-                    }
+                    className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[11px] font-medium leading-none ${
+                      headline.needsAttention
+                        ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                        : 'bg-[var(--bg-hover)] text-[var(--text-secondary)]'
+                    }`}
                   >
-                    {coordinatorFailed ? (
-                      <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" aria-hidden="true" />
-                    ) : (
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                          coordinatorStatus === 'working' ? 'bg-sky-500 motion-safe:animate-pulse' : 'bg-[var(--text-muted)]'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span>
-                      {coordinatorFailed && coordinatorLastError
-                        ? t('swarm.coordinator.lastError', { error: coordinatorLastError })
-                        : `${t('swarm.board.coordinator')} · ${t(`swarm.coordinator.status.${coordinatorStatus}`)}`}
-                    </span>
+                    {t(headline.needsAttention ? 'swarm.flow.headlineNeedsYou' : 'swarm.flow.headlineNoAction')}
                   </span>
-                )}
-                {coordinatorStatsText && <span className="tabular-nums">{coordinatorStatsText}</span>}
+                  {headline.coordinatorStatus && (
+                    <span
+                      data-testid="swarm-progress-coordinator-status"
+                      className={`text-[11px] ${
+                        headline.coordinatorFailed
+                          ? 'font-medium text-rose-700 dark:text-rose-300'
+                          : 'text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {coordinatorStatusLabel(headline.coordinatorStatus)}
+                    </span>
+                  )}
+                  {durationText && (
+                    <span className="ml-auto text-[11px] text-[var(--text-muted)] tabular-nums whitespace-nowrap shrink-0">
+                      {t('swarm.progress.metricRunning', { value: durationText })}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <p className="text-[13px] font-medium text-[var(--text-primary)] leading-snug min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    {headlineSentence()}
+                  </p>
+                  {hasCoordinatorWorkSession && !hasHeavyActions && (
+                    <button
+                      type="button"
+                      data-testid="swarm-progress-coordinator-transcript"
+                      onClick={() => openCoordinatorTranscript(swarm.id)}
+                      className="inline-flex items-center shrink-0 min-h-[40px] sm:min-h-[28px] px-1.5 py-2 -my-2 -mr-1.5 sm:px-0 sm:py-0 sm:my-0 sm:mr-0 text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+                    >
+                      {t('swarm.coordinator.openTranscriptLink')}
+                    </button>
+                  )}
+                </div>
               </div>
-            )}
-            {(canRetryCoordinator || errorMembersCount > 0 || swarm.memberCounts.stopped > 0 || hasCoordinatorWorkSession) && (
-              <div className="flex items-center flex-wrap gap-x-3 gap-y-1">
-                {canRetryCoordinator && (
-                  <button
-                    type="button"
-                    data-testid="swarm-progress-coordinator-retry-btn"
-                    disabled={retryingCoordinator}
-                    onClick={() => void handleRetryCoordinator()}
-                    className="inline-flex items-center px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-                  >
-                    {t('swarm.action.retryCoordinator')}
-                  </button>
-                )}
-                {(errorMembersCount > 0 || swarm.memberCounts.stopped > 0) && (
-                  <button
-                    type="button"
-                    onClick={() => setSwarmDrawerTab('members')}
-                    className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer"
-                  >
-                    {t('swarm.progress.openMembers')}
-                  </button>
-                )}
-                {hasCoordinatorWorkSession && (
-                  <button
-                    type="button"
-                    data-testid="swarm-progress-coordinator-transcript"
-                    onClick={() => openCoordinatorTranscript(swarm.id)}
-                    className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
-                  >
-                    {t('swarm.coordinator.openTranscriptLink')}
-                  </button>
-                )}
-              </div>
-            )}
-            {retryError && (
-              <p
-                data-testid="swarm-progress-coordinator-retry-error"
-                className="text-[11px] text-rose-600 dark:text-rose-400 break-words"
-              >
-                {retryError}
-              </p>
-            )}
+            </div>
           </div>
+
+          {hasHeavyActions && (
+            <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 pl-6">
+              {headline.kind === 'paused' && (
+                <button
+                  type="button"
+                  data-testid="swarm-progress-resume-btn"
+                  disabled={resuming}
+                  onClick={() => void handleResume()}
+                  className="inline-flex items-center gap-1 min-h-[40px] sm:min-h-[30px] px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg,white)] text-[11.5px] font-medium hover:opacity-90 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('swarm.action.resumeReset')}</span>
+                </button>
+              )}
+              {canRetryCoordinator && (
+                <button
+                  type="button"
+                  data-testid="swarm-progress-coordinator-retry-btn"
+                  disabled={retryingCoordinator}
+                  onClick={() => void handleRetryCoordinator()}
+                  className="inline-flex items-center min-h-[40px] sm:min-h-[30px] px-2.5 py-1 rounded-[var(--radius-sm)] border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-[11.5px] font-medium text-amber-800 dark:text-amber-200 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  {t('swarm.action.retryCoordinator')}
+                </button>
+              )}
+              {headline.failedMembers.length === 1 && (
+                <button
+                  type="button"
+                  data-testid="swarm-progress-inspect-failed-btn"
+                  onClick={() => setViewingMemberName(headline.failedMembers[0]!.name)}
+                  className="inline-flex items-center min-h-[40px] sm:min-h-[30px] px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-strong)] text-[11.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] whitespace-nowrap cursor-pointer"
+                >
+                  {t('swarm.flow.inspectMember', { name: headline.failedMembers[0]!.name })}
+                </button>
+              )}
+              {(headline.failedMembers.length > 1 || headline.stoppedNoErrorCount > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setSwarmDrawerTab('members')}
+                  className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer min-h-[40px] sm:min-h-[30px] inline-flex items-center"
+                >
+                  {t('swarm.progress.openMembers')}
+                </button>
+              )}
+              {hasCoordinatorWorkSession && (
+                <button
+                  type="button"
+                  data-testid="swarm-progress-coordinator-transcript"
+                  onClick={() => openCoordinatorTranscript(swarm.id)}
+                  className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap min-h-[40px] sm:min-h-[28px] px-1 py-1.5 -my-1.5 sm:py-0 sm:my-0 inline-flex items-center"
+                >
+                  {t('swarm.coordinator.openTranscriptLink')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {actionError && (
+            <p
+              data-testid="swarm-progress-coordinator-retry-error"
+              className="pl-6 text-[11.5px] text-rose-600 dark:text-rose-400 break-words"
+            >
+              {actionError}
+            </p>
+          )}
         </section>
       )}
 
-      {/* 2. Human-readable metrics row */}
-      <div className="flex items-center flex-wrap gap-x-2.5 gap-y-1 px-0.5 text-[11.5px] text-[var(--text-muted)] tabular-nums">
-        {terminal ? (
-          <>
-            {durationText && <span>{t('swarm.progress.metricElapsed', { value: durationText })}</span>}
-            {durationText && <span>·</span>}
-            <span>{t('swarm.progress.metricMembers', { count: swarm.members.length })}</span>
-            <span>·</span>
-            <span>{t('swarm.progress.metricMessages', { count: swarm.boardSeq || messages.length })}</span>
-          </>
-        ) : (
-          <>
-            {durationText && <span>{t('swarm.progress.metricRunning', { value: durationText })}</span>}
-            {durationText && <span>·</span>}
-            <span>
-              {t('swarm.progress.metricMembersQuota', {
-                count: swarm.members.filter((m) => m.state !== 'killed').length,
-                max: swarm.maxMembers,
-              })}
-            </span>
-            <span>·</span>
-            <span className={nearBotMsgLimit || nearWakeLimit ? 'text-amber-700 dark:text-amber-300 font-medium' : undefined}>
-              {t('swarm.progress.metricBotMsgsQuota', {
-                left: botMsgsLeft,
-                max: swarm.maxBoardMessages,
-              })}
-            </span>
-            {deadlineText && (
-              <>
-                <span>·</span>
-                <span
-                  data-testid="swarm-progress-deadline"
-                  className={deadlineExpired ? 'text-amber-700 dark:text-amber-300 font-medium' : undefined}
-                >
-                  {deadlineText}
-                </span>
-              </>
-            )}
-          </>
-        )}
-      </div>
-
-      {workDir && (
-        <div className="px-0.5 min-w-0">
-          <span
-            data-testid="swarm-progress-workdir"
-            title={workDir}
-            className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded-[var(--radius-xs)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10.5px] text-[var(--text-secondary)] font-mono min-w-0"
-          >
-            <Folder className="w-3 h-3 shrink-0 text-[var(--text-muted)]" aria-hidden="true" />
-            <span className="truncate">{workDir}</span>
-          </span>
-        </div>
-      )}
-
-      {/* 3. Coordinator overview summary (only when not duplicating goal) & stages */}
       {showOverviewSummary && (
-        <p className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[12px] text-[var(--text-secondary)] leading-relaxed break-words">
+        <p className="px-0.5 text-[12px] leading-relaxed text-[var(--text-secondary)] [overflow-wrap:anywhere]">
           {overviewSummary}
         </p>
       )}
 
+      {/* 2. Collaboration Flowchart */}
+      <SwarmFlowDiagram
+        swarm={swarm}
+        model={flowModel}
+        nowTick={nowTick}
+        hasOlder={hasOlder}
+        loadingOlder={loadingOlder}
+        onLoadOlder={() => void loadOlderSwarmMessages(swarm.id)}
+        onOpenMemberTranscript={(member) => setViewingMemberName(member.name)}
+        onOpenCoordinatorTranscript={() => openCoordinatorTranscript(swarm.id)}
+        onJumpToBoardSeq={(seq) => openSwarmBoardAtSeq(swarm.id, seq)}
+      />
+
+      {/* 3. Stage progress (only when overview.groups has items) */}
       {totalCount > 0 && (
         <section className="space-y-2 min-w-0">
-          {totalCount >= 2 && (
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex items-center justify-between gap-2 text-[11.5px] min-w-0 flex-wrap">
-                <span className="font-medium text-[var(--text-primary)] tabular-nums">
-                  {t('swarm.progress.stagesTitle')} · {t('swarm.progress.completedCount', { done: doneCount, total: totalCount })}
-                </span>
-                <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                  {inProgressCount > 0 && (
-                    <span className="text-sky-700 dark:text-sky-300 tabular-nums">
-                      {t('swarm.groupStatus.in_progress')} {inProgressCount}
-                    </span>
-                  )}
-                  {blockedCount > 0 && (
-                    <span className="text-rose-600 dark:text-rose-400 tabular-nums">
-                      {t('swarm.groupStatus.blocked')} {blockedCount}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-[var(--bg-hover)] overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
+              {t(terminal ? 'swarm.progress.stagesTitleTerminal' : 'swarm.progress.stagesTitle')}
+            </span>
+            {!terminal && (
+              <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                {t('swarm.progress.completedCount', { done: doneCount, total: totalCount })}
+              </span>
+            )}
+          </div>
+          {!terminal && totalCount >= 2 && (
+            <div className="h-1.5 rounded-full bg-[var(--bg-hover)] overflow-hidden flex">
+              {doneCount > 0 && (
                 <div
-                  className={`h-full rounded-full transition-all ${doneCount === totalCount ? 'bg-emerald-500' : 'bg-[var(--accent-brand)]'}`}
-                  style={{ width: `${pct}%` }}
+                  className="h-full bg-emerald-500 transition-all duration-300"
+                  style={{ width: `${(doneCount / totalCount) * 100}%` }}
                 />
-              </div>
+              )}
+              {inProgressCount > 0 && (
+                <div
+                  className="h-full bg-sky-500 transition-all duration-300"
+                  style={{ width: `${(inProgressCount / totalCount) * 100}%` }}
+                />
+              )}
+              {blockedCount > 0 && (
+                <div
+                  className="h-full bg-rose-500 transition-all duration-300"
+                  style={{ width: `${(blockedCount / totalCount) * 100}%` }}
+                />
+              )}
+              <span className="sr-only">{pct}%</span>
             </div>
           )}
-
-          <ul className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] min-w-0">
+          <ul className="divide-y divide-[var(--border-subtle)] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
             {overviewGroups.map((g) => {
               const isDone = g.status === 'done';
               const isInProgress = g.status === 'in_progress';
               const isBlocked = g.status === 'blocked';
-              const showStatusBadge = isInProgress || isBlocked;
-              const note = g.note?.trim() ?? '';
-              const members = Array.isArray(g.members) ? g.members.filter(Boolean) : [];
               const statusText = groupStatusLabel(g.status);
-
+              const note = g.note?.trim() ?? '';
+              const members = g.members ?? [];
+              const showStatusBadge = !terminal && (isInProgress || isBlocked);
               return (
-                <li key={g.id} className="flex items-start gap-2.5 px-3 py-2.5 min-w-0">
+                <li key={g.id} className="px-3 py-2.5 flex items-start gap-2.5 min-w-0">
                   {renderGroupStatusIcon(g.status)}
                   <div className="flex-1 min-w-0 space-y-1">
                     <div className="flex items-start justify-between gap-2 min-w-0">
                       <span
                         className={
-                          isDone
-                            ? 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
-                            : isInProgress || isBlocked
-                              ? 'text-[12.5px] leading-snug min-w-0 break-words font-medium text-[var(--text-primary)]'
+                          isInProgress || isBlocked
+                            ? 'text-[12.5px] leading-snug min-w-0 break-words font-medium text-[var(--text-primary)]'
+                            : isDone
+                              ? 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
                               : 'text-[12.5px] leading-snug min-w-0 break-words text-[var(--text-secondary)]'
                         }
                       >
@@ -517,8 +561,8 @@ export const SwarmProgressTab: React.FC<{
                         <span
                           className={
                             isBlocked
-                              ? 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-rose-500/10 text-rose-600 dark:text-rose-400 whitespace-nowrap shrink-0'
-                              : 'text-[10.5px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-sky-500/10 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0'
+                              ? 'text-[11px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-rose-500/10 text-rose-600 dark:text-rose-400 whitespace-nowrap shrink-0'
+                              : 'text-[11px] font-medium px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-sky-500/10 text-sky-700 dark:text-sky-300 whitespace-nowrap shrink-0'
                           }
                         >
                           {statusText}
@@ -537,7 +581,7 @@ export const SwarmProgressTab: React.FC<{
                         {members.map((name) => (
                           <span
                             key={name}
-                            className="px-1.5 py-0.5 rounded-full bg-[var(--bg-hover)] text-[10.5px] text-[var(--text-secondary)] break-all"
+                            className="px-1.5 py-0.5 rounded-full bg-[var(--bg-hover)] text-[11px] text-[var(--text-secondary)] break-all"
                           >
                             {name}
                           </span>
@@ -552,7 +596,7 @@ export const SwarmProgressTab: React.FC<{
         </section>
       )}
 
-      {/* 4. Recent key highlights */}
+      {/* 4. Recent key messages (max 3) */}
       {recentHighlights.length > 0 && (
         <section className="space-y-1.5 min-w-0">
           <div className="flex items-center justify-between gap-2 px-0.5">
@@ -561,7 +605,7 @@ export const SwarmProgressTab: React.FC<{
                 {t('swarm.progress.recentTitle')}
               </span>
               {hasOlder && (
-                <span data-testid="swarm-progress-loaded-hint" className="text-[10.5px] text-[var(--text-muted)]">
+                <span data-testid="swarm-progress-loaded-hint" className="text-[11px] text-[var(--text-muted)]">
                   {t('swarm.progress.loadedMessagesHint')}
                 </span>
               )}
@@ -569,7 +613,7 @@ export const SwarmProgressTab: React.FC<{
             <button
               type="button"
               onClick={() => setSwarmDrawerTab('board')}
-              className="text-[11px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
+              className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
             >
               {t('swarm.progress.viewAllMessages')}
             </button>
@@ -581,23 +625,21 @@ export const SwarmProgressTab: React.FC<{
                 <li key={msg.seq}>
                   <button
                     type="button"
-                    onClick={() => setSwarmDrawerTab('board')}
-                    className="w-full text-left px-3 py-2 flex items-start gap-2 hover:bg-[color-mix(in_srgb,var(--bg-hover)_60%,transparent)] transition-colors cursor-pointer min-w-0"
+                    onClick={() => openSwarmBoardAtSeq(swarm.id, msg.seq)}
+                    className="w-full min-h-[44px] sm:min-h-[38px] text-left px-3 py-2 flex items-start gap-2 hover:bg-[color-mix(in_srgb,var(--bg-hover)_60%,transparent)] transition-colors cursor-pointer min-w-0"
                   >
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 text-[11px] min-w-0">
                         <span className="font-semibold text-[var(--text-primary)] truncate">
                           {authorLabel(msg.author)}
                         </span>
-                        <span className="px-1 py-0.5 rounded bg-[var(--bg-hover)] text-[10px] leading-none text-[var(--text-secondary)] whitespace-nowrap shrink-0">
-                          {msgKindLabel(msg.kind)}
-                        </span>
+                        <SwarmMessageBadge msg={msg} t={t} compact />
                       </div>
                       <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
                         {stripMarkdownPreview(parsed.cleanBody, 72) || (parsed.isAutoFallback ? t('swarm.board.autoSummary') : '')}
                       </p>
                     </div>
-                    <span className="text-[10.5px] text-[var(--text-muted)] tabular-nums shrink-0 pt-0.5">
+                    <span className="text-[11px] text-[var(--text-muted)] tabular-nums shrink-0 pt-0.5">
                       {formatShortClock(msg.createdAt)}
                     </span>
                   </button>
@@ -606,6 +648,16 @@ export const SwarmProgressTab: React.FC<{
             })}
           </ul>
         </section>
+      )}
+
+      {/* 5. Collapsible Run Details (default collapsed; alerts stay outside when near limit / expired) */}
+      <SwarmRunDetails swarm={swarm} messages={messages} nowTick={nowTick} />
+
+      {viewingMember && (
+        <SwarmMemberTranscriptDialog
+          member={viewingMember}
+          onClose={() => setViewingMemberName(null)}
+        />
       )}
     </div>
   );

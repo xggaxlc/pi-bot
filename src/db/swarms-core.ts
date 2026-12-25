@@ -8,6 +8,7 @@ import type {
   SwarmMessageView,
   SwarmOverview,
   SwarmStatus,
+  SwarmVerdict,
   SwarmView,
   SwarmWakeStatus,
 } from '../contracts/swarm.js';
@@ -127,6 +128,8 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       seq INTEGER NOT NULL,
       author TEXT NOT NULL,
       kind TEXT NOT NULL,
+      verdict TEXT CHECK (verdict IS NULL OR verdict IN ('pass', 'fail')),
+      reviewed_json TEXT,
       mentions_json TEXT NOT NULL DEFAULT '[]',
       reply_to_seq INTEGER,
       urgent INTEGER NOT NULL DEFAULT 0,
@@ -135,6 +138,7 @@ export function createSwarmsSchema(db: DatabaseSync): void {
       PRIMARY KEY (swarm_id, seq)
     );
     CREATE INDEX IF NOT EXISTS idx_swarm_messages_author ON swarm_messages(swarm_id, author, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'brief');
 
     CREATE TABLE IF NOT EXISTS swarm_wakes (
       id TEXT PRIMARY KEY,
@@ -259,13 +263,21 @@ function mapMemberRow(row: Record<string, unknown>): SwarmMemberView {
   };
 }
 
+function parseVerdict(raw: unknown): SwarmVerdict | undefined {
+  return raw === 'pass' || raw === 'fail' ? raw : undefined;
+}
+
 export function mapMessageRow(row: Record<string, unknown>): SwarmMessageView {
   const replyToSeq = typeof row.reply_to_seq === 'number' && Number.isFinite(row.reply_to_seq) ? row.reply_to_seq : undefined;
+  const verdict = parseVerdict(row.verdict);
+  const reviewed = typeof row.reviewed_json === 'string' ? parseMentions(row.reviewed_json) : [];
   return {
     swarmId: String(row.swarm_id),
     seq: Number(row.seq),
     author: String(row.author),
     kind: String(row.kind) as SwarmMessageKind,
+    ...(verdict ? { verdict } : {}),
+    ...(reviewed.length > 0 ? { reviewed } : {}),
     mentions: parseMentions(row.mentions_json),
     ...(replyToSeq !== undefined ? { replyToSeq } : {}),
     urgent: Number(row.urgent ?? 0) === 1,

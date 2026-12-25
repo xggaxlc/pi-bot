@@ -8,6 +8,36 @@ export type SwarmMemberRole = 'worker' | 'verifier';
 
 export type SwarmMemberState = 'working' | 'waiting' | 'stopped' | 'killed';
 
+export type SwarmMemberActivityKind =
+  | 'thinking'
+  | 'reading'
+  | 'editing'
+  | 'testing'
+  | 'command'
+  | 'messaging';
+
+/** 成员实时动作（纯内存派生，不落库；label 仅限读写文件的文件名）。 */
+export interface SwarmMemberActivity {
+  kind: SwarmMemberActivityKind;
+  label?: string;
+  at: number;
+}
+
+export type SwarmVerdict = 'pass' | 'fail';
+
+export type SwarmReviewState = 'rejected' | 'pending_review' | 'passed';
+
+/** Server-computed review summary for a member (derived from ALL messages, never frontend slice). */
+export interface SwarmMemberReviewSummary {
+  state?: SwarmReviewState;
+  rejectCount: number;
+  lastVerdictSeq?: number;
+  lastVerdictBy?: string;
+  /** For verifier members: structured verdict counts authored by this verifier. */
+  passCount?: number;
+  failCount?: number;
+}
+
 export type SwarmMessageKind =
   | 'brief'
   | 'update'
@@ -65,6 +95,14 @@ export interface SwarmMemberView {
   depth?: number;
   /** 成员当前负责内容的短说明（从最新 brief/handoff 派生，不落库；约 40 字内）。 */
   summary?: string;
+  /** 成员此刻正在执行的动作（纯内存派生，不落库；非 working 或 swarm 非 active 时省略）。 */
+  activity?: SwarmMemberActivity;
+  /** 服务端内存中记录的最近一次流式/工具动静时间（ms，不落库；重启后无记录时省略）。 */
+  lastActivityAt?: number;
+  /** 该 working 成员当前是否有工具正在运行/待执行（纯内存派生，不落库）。 */
+  hasActiveTool?: boolean;
+  /** 服务端从全部消息板记录算出的检查状态（不依赖前端分页）。 */
+  review?: SwarmMemberReviewSummary;
   lastDeliveredSeq: number;
   lastReadSeq: number;
   activeWakeId?: string;
@@ -80,6 +118,8 @@ export interface SwarmMessageView {
   seq: number;
   author: string;
   kind: SwarmMessageKind;
+  verdict?: SwarmVerdict;
+  reviewed?: string[];
   mentions: string[];
   replyToSeq?: number;
   urgent: boolean;
@@ -108,6 +148,12 @@ export interface SwarmView {
   coordinatorModelName?: string;
   /** 协调者实际使用的思考等级（未指定由引擎决定时省略）。 */
   coordinatorThinkingLevel?: string;
+  /** 协调者最近一次流式/工具动静时间（ms，纯内存，仅 active 且 working 时输出）。 */
+  coordinatorLastActivityAt?: number;
+  /** 协调者当前是否有工具正在运行（纯内存，仅 active 且 working 时输出）。 */
+  coordinatorHasActiveTool?: boolean;
+  /** 该 Swarm 累计被退回次数（各 worker 退回次数之和；为 0 时省略）。 */
+  totalRejectCount?: number;
   title: string;
   goal: string;
   envId: string;
@@ -136,6 +182,8 @@ export interface SwarmView {
 
 export interface SwarmDetailView extends SwarmView {
   members: SwarmMemberView[];
+  /** Server clock timestamp (ms) when this detail view was built, for clock-skew-safe idle durations. */
+  serverNow?: number;
 }
 
 export interface SwarmListCounts {
@@ -191,10 +239,15 @@ export type SwarmEventPayload = {
   swarm: SwarmView;
   member?: SwarmMemberView;
   message?: SwarmMessageView;
+  /** Server clock timestamp (ms) when this event was emitted. */
+  serverNow?: number;
 };
 
 /** 成员短说明（`swarm add` 的 `title`）推荐上限字数。 */
 export const MAX_MEMBER_TITLE_CHARS = 40;
+
+/** 成员实时动作 `label`（仅文件名，不含目录）上限字数。 */
+export const MAX_MEMBER_ACTIVITY_LABEL_CHARS = 64;
 
 /** 净化单行内联 Swarm 文本（去 CR/LF/NUL/Unicode 行分隔符并限长），防提示词或摘要注入换行。 */
 export function sanitizeSwarmInlineText(raw: string | undefined, maxChars = 200): string {

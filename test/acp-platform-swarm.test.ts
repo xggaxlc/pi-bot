@@ -186,7 +186,7 @@ test('1. buildToolDefinitions 在 Swarm 工具（固定顺序）之后追加浏�
   const postDef = defs.find((d) => d.name === 'swarm_post')!;
   const postSchema = postDef.inputSchema as { properties: Record<string, unknown>; required?: string[] };
   assert.deepEqual(postSchema.required, ['body']);
-  assert.deepEqual(Object.keys(postSchema.properties).sort(), ['body', 'kind', 'mentions', 'replyToSeq', 'urgent']);
+  assert.deepEqual(Object.keys(postSchema.properties).sort(), ['body', 'kind', 'mentions', 'replyToSeq', 'reviewed', 'urgent', 'verdict']);
 
   const readDef = defs.find((d) => d.name === 'swarm_read')!;
   const readSchema = readDef.inputSchema as { properties: Record<string, unknown> };

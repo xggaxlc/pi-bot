@@ -1589,14 +1589,35 @@ test('SwarmProgressTab shows subtle workDir chip with tooltip only when workDir 
     ],
   };
 
-  const withDirHtml = await renderUi(
+  // workDir now lives inside default-collapsed Run Details.
+  const withDirCollapsed = await renderUi(
     h(SwarmProgressTab, { swarm: { ...base, workDir: '/Users/dev/my-very-long-workspace-repo' }, messages: [] }),
   );
-  assert.ok(withDirHtml.includes('data-testid="swarm-progress-workdir"'));
-  assert.ok(withDirHtml.includes('title="/Users/dev/my-very-long-workspace-repo"'));
+  assert.equal(withDirCollapsed.includes('swarm-progress-workdir'), false);
+  const withDirTree = renderElement(
+    h(SwarmProgressTab, { swarm: { ...base, workDir: '/Users/dev/my-very-long-workspace-repo' }, messages: [] }),
+  );
+  try {
+    const toggle = withDirTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-run-details-toggle');
+    await renderer.act(async () => {
+      toggle.props.onClick();
+    });
+    const workDirNode = withDirTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-progress-workdir');
+    assert.equal(workDirNode.props.title, '/Users/dev/my-very-long-workspace-repo');
+  } finally {
+    withDirTree.unmount();
+  }
 
-  const withoutDirHtml = await renderUi(h(SwarmProgressTab, { swarm: { ...base, workDir: '' }, messages: [] }));
-  assert.equal(withoutDirHtml.includes('swarm-progress-workdir'), false);
+  const withoutDirTree = renderElement(h(SwarmProgressTab, { swarm: { ...base, workDir: '' }, messages: [] }));
+  try {
+    const toggle = withoutDirTree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-run-details-toggle');
+    await renderer.act(async () => {
+      toggle.props.onClick();
+    });
+    assert.equal(withoutDirTree.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-progress-workdir').length, 0);
+  } finally {
+    withoutDirTree.unmount();
+  }
 });
 
 test('SwarmBoardTab does not run stale locateRequest against the new swarm when swarm.id changes mid-locate', async () => {

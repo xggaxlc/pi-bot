@@ -7,9 +7,10 @@
  * - 成员会话（`swarms.getMemberByConversation` 命中）：作者=成员名，`mentionsMe` 指该成员；
  * - DM 会话：走 `getActiveSwarm(conversationId)`，作者=`coordinator`。
  */
-import type { SwarmDetailView, SwarmMemberView, SwarmMessageKind, SwarmOverviewGroupStatus } from '../../contracts/swarm.js';
+import type { SwarmDetailView, SwarmMemberView, SwarmMessageKind, SwarmOverviewGroupStatus, SwarmVerdict } from '../../contracts/swarm.js';
 import { DM_RELAY_MARKER, isDmRelayMessage, neutralizeSwarmBoardBody } from './mentions.js';
 import type { SwarmService } from './service.js';
+import { formatVerdictHeaderTag } from './verdict.js';
 
 export interface SwarmToolActor {
   botId: string;
@@ -77,7 +78,16 @@ export function formatSwarmStatusText(detail: SwarmDetailView): string {
 export const MAX_READ_BYTES = 48 * 1024;
 
 export function formatMessagesText(
-  messages: ReadonlyArray<{ seq: number; author: string; kind: string; mentions: string[]; body: string; urgent: boolean }>,
+  messages: ReadonlyArray<{
+    seq: number;
+    author: string;
+    kind: string;
+    verdict?: SwarmVerdict;
+    reviewed?: string[];
+    mentions: string[];
+    body: string;
+    urgent: boolean;
+  }>,
 ): string {
   if (messages.length === 0) return '没有符合条件的消息板记录。';
   const blocks = messages.map((msg) => {
@@ -85,7 +95,8 @@ export function formatMessagesText(
     const urgentTag = msg.urgent ? ' [urgent]' : '';
     const relayTag = isDmRelayMessage(msg) ? ` ${DM_RELAY_MARKER}` : '';
     const safeBody = neutralizeSwarmBoardBody(msg.body);
-    return `#${msg.seq} ${msg.author} (${msg.kind})${urgentTag}${relayTag}${mentionSuffix}\n${safeBody}`;
+    const kindTag = formatVerdictHeaderTag(msg);
+    return `#${msg.seq} ${msg.author} (${kindTag})${urgentTag}${relayTag}${mentionSuffix}\n${safeBody}`;
   });
   const separator = '\n\n---\n\n';
   const separatorBytes = Buffer.byteLength(separator, 'utf8');
@@ -126,6 +137,8 @@ function postBodyOf(args: Record<string, unknown>) {
   return {
     body: String(args.body ?? ''),
     kind: parseKind(args.kind),
+    ...(args.verdict !== undefined ? { verdict: args.verdict } : {}),
+    ...(args.reviewed !== undefined ? { reviewed: args.reviewed } : {}),
     mentions: Array.isArray(args.mentions) ? args.mentions.map((m) => String(m)) : undefined,
     replyToSeq: typeof args.replyToSeq === 'number' ? args.replyToSeq : undefined,
     urgent: args.urgent === true,

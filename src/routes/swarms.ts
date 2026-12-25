@@ -119,6 +119,8 @@ export function registerSwarms(app: Hono, platform: Platform): void {
     const id = c.req.param('id');
     const body = await parseJsonBody<{
       body?: string;
+      verdict?: unknown;
+      reviewed?: unknown;
       mentions?: string[];
       urgent?: boolean;
       autoResume?: boolean;
@@ -126,6 +128,8 @@ export function registerSwarms(app: Hono, platform: Platform): void {
     const res = await platform.swarms.postHumanMessage({
       swarmId: id,
       body: String(body.body ?? ''),
+      ...(body.verdict !== undefined ? { verdict: body.verdict } : {}),
+      ...(body.reviewed !== undefined ? { reviewed: body.reviewed } : {}),
       mentions: Array.isArray(body.mentions) ? body.mentions.map((item) => String(item)) : undefined,
       urgent: body.urgent === true,
       autoResume: body.autoResume === true,

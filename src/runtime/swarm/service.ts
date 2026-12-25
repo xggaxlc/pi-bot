@@ -4,7 +4,7 @@ import type {
   SwarmListResponse,
   SwarmMemberView,
   SwarmMessageView,
-  SwarmOverviewGroupStatus,
+
   SwarmView,
 } from '../../contracts/swarm.js';
 import {
@@ -19,7 +19,7 @@ import {
   listSwarmMemberRows,
   listSwarmMessageRows,
   updateSwarmMemberModelRow,
-  updateSwarmOverviewRow,
+
   type SwarmListFilter,
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
@@ -44,7 +44,7 @@ import { escalateSwarmStallToDm } from './dm-receipt.js';
 import { SwarmStallMonitor } from './monitor.js';
 import { CoordinatorWorkSession } from './coordinator-work-session.js';
 import { formatMemberBriefBody } from './coordinator-kickoff.js';
-import { buildSwarmDetailView, resolveCoordinatorModelFields } from './coordinator-model.js';
+import { buildSwarmDetailView, publishSwarmMemberActivity, publishSwarmMemberHeartbeat, resolveCoordinatorModelFields } from './coordinator-model.js';
 import { resolveMemberShardTitles } from './member-summary.js';
 import { DmProgressNoteTracker } from './dm-progress-note.js';
 import { resolveSwarmEnvAndWorkDir, writeSwarmCardAndKickoff } from './create-swarm-io.js';
@@ -61,6 +61,7 @@ import {
   resumeSwarmControl,
   retryCoordinatorWakeControl,
   stopSwarmsForBotControl,
+  updateOverviewControl,
   withDeferredSwarmRuntime,
   withSwarmMutationLock,
   type SwarmControlContext,
@@ -84,17 +85,21 @@ import {
 
 const log = createLogger('swarm');
 const bgCtx: Context = BACKGROUND_CONTEXT;
-const GROUP_STATUSES = new Set<SwarmOverviewGroupStatus>(['pending', 'in_progress', 'done', 'blocked']);
+
 
 export class SwarmService {
   readonly router: SwarmRouter;
   readonly turnTask: SwarmTurnTask;
   readonly monitor: SwarmStallMonitor;
   private readonly coordinatorWork: CoordinatorWorkSession;
-  private readonly activityTracker = new SwarmActivityTracker();
+  private readonly activityTracker: SwarmActivityTracker;
   private readonly dmProgressNote = new DmProgressNoteTracker();
 
   constructor(private readonly deps: SwarmServiceDeps) {
+    this.activityTracker = new SwarmActivityTracker({
+      onMemberActivity: (cid, act) => publishSwarmMemberActivity(this.deps, this.router, cid, act),
+      onMemberHeartbeat: (cid, hb) => publishSwarmMemberHeartbeat(this.deps, this.router, cid, hb, (wcid) => getSwarmByWorkConversation(this.deps.db.db, wcid)),
+    });
     this.coordinatorWork = new CoordinatorWorkSession(deps);
     this.router = new SwarmRouter(
       {
@@ -109,6 +114,8 @@ export class SwarmService {
         hasBot: (botId) => Boolean(deps.store.getBot(botId)),
         coordinatorTarget: (swarmId) => this.coordinatorWork.ensure(swarmId),
         coordinatorModel: (botId) => resolveCoordinatorModelFields(deps.store.getBot(botId), deps.models),
+        memberActivity: (cid) => this.activityTracker.getActivity(cid),
+        memberHeartbeat: (cid) => this.activityTracker.getHeartbeat(cid),
       },
       async (ownerConversationId, input) => {
         const created = await deps.harness().commit(
@@ -130,9 +137,7 @@ export class SwarmService {
       threads: () => deps.threads(),
       callbacks: this.router.callbacks,
       runAcpTurn: deps.runAcpTurn,
-      subscribeActivity: deps.subscribeActivity
-        ? this.activityTracker.wrap(deps.subscribeActivity, () => this.now())
-        : undefined,
+      subscribeActivity: deps.subscribeActivity ? this.activityTracker.wrap(deps.subscribeActivity, () => this.now()) : undefined,
       now: deps.now,
       turnTimeoutMs: deps.turnTimeoutMs,
     });
@@ -167,6 +172,7 @@ export class SwarmService {
   }
 
   stop(): void {
+    this.activityTracker.stop();
     this.monitor.stop();
     this.router.stop();
   }
@@ -183,7 +189,7 @@ export class SwarmService {
 
   getSwarm(swarmId: string): SwarmDetailView | undefined {
     const row = getSwarmRow(this.deps.db.db, swarmId);
-    return row ? buildSwarmDetailView(this.deps, row) : undefined;
+    return row ? buildSwarmDetailView(this.deps, row, (cid) => this.activityTracker.getActivity(cid), (cid) => this.activityTracker.getHeartbeat(cid), this.now()) : undefined;
   }
 
   getActiveSwarm(conversationId: string): SwarmDetailView | undefined {
@@ -612,6 +618,8 @@ export class SwarmService {
   async postHumanMessage(input: {
     swarmId: string;
     body: string;
+    verdict?: unknown;
+    reviewed?: unknown;
     mentions?: string[];
     urgent?: boolean;
     autoResume?: boolean;
@@ -686,36 +694,7 @@ export class SwarmService {
   }
 
   updateOverview(input: SwarmOverviewInput): { ok: boolean; message: string; swarm?: SwarmView } {
-    const swarm = getSwarmRow(this.deps.db.db, input.swarmId);
-    if (!swarm) return { ok: false, message: `Swarm ${input.swarmId} 不存在。` };
-    if (swarm.status === 'closing') return { ok: false, message: 'Swarm正在收口中，无法更新概览。' };
-    if (swarm.status === 'completed' || swarm.status === 'cancelled') return { ok: false, message: 'Swarm已结束，无法更新概览。' };
-    if (Array.isArray(input.groups)) {
-      for (const g of input.groups.slice(0, 12)) {
-        if (!GROUP_STATUSES.has(g.status)) {
-          return { ok: false, message: `无效的分组状态「${String(g.status)}」：可选 pending / in_progress / done / blocked。` };
-        }
-      }
-    }
-    const at = this.now();
-    const nextSummary = input.summary !== undefined ? Array.from(input.summary.trim()).slice(0, 1000).join('') : swarm.overview?.summary;
-    updateSwarmOverviewRow(this.deps.db.db, swarm.id, {
-      ...(nextSummary ? { summary: nextSummary } : {}),
-        groups: Array.isArray(input.groups)
-          ? input.groups.slice(0, 12).map((g) => ({
-              id: Array.from(String(g.id ?? '').trim() || 'group').slice(0, 64).join(''),
-              title: Array.from(String(g.title ?? '').trim() || '未命名分组').slice(0, 120).join(''),
-              status: g.status,
-              ...(Array.isArray(g.members)
-                ? { members: g.members.slice(0, 32).map((m) => Array.from(String(m).trim()).slice(0, 24).join('')).filter(Boolean) }
-                : {}),
-              ...(g.note?.trim() ? { note: Array.from(g.note.trim()).slice(0, 500).join('') } : {}),
-            }))
-          : (swarm.overview?.groups ?? []),
-        updatedAt: at,
-    }, at);
-    this.router.publishEvent(swarm.id, 'updated');
-    return { ok: true, message: '已更新Swarm概览。', swarm: this.router.viewOf(swarm.id) };
+    return updateOverviewControl(this.controlCtx(), input);
   }
 
   async killMember(input: {
@@ -769,7 +748,7 @@ export class SwarmService {
   }
 
   activeDmAntiSplitBrainNote(conversationId: string): string {
-    return this.dmProgressNote.build(this.deps.db, conversationId, this.now());
+    return this.dmProgressNote.build(this.deps.db, conversationId, this.now(), (cid) => this.activityTracker.getActivity(cid));
   }
   clearDmProgressNoteCache(conversationId?: string): void { this.dmProgressNote.clear(conversationId); }
 
