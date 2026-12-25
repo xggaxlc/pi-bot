@@ -10,6 +10,7 @@ import type { ThreadListener } from '../live-view/types.js';
 import type { SwarmActivitySubscriber } from './types.js';
 
 export const SWARM_ACTIVITY_THROTTLE_MS = 3_000;
+export const SWARM_LAST_ACTIVITY_PUSH_THROTTLE_MS = 30_000;
 
 const ACTIVE_TOOL_STATUSES = new Set(['running', 'pending', 'in_progress']);
 
@@ -325,6 +326,23 @@ function activityKey(activity: SwarmMemberActivity | undefined): string {
  * - 绝不把命令正文、工具参数、工具输出或思考内容放入返回值；
  * - 无法确定语义的工具（如 ACP `acp_step` / 未知 MCP 调用）返回 `null`，不编造动作。
  */
+export function hasActiveToolInLive(live: LiveStateView | undefined): boolean {
+  if (!live || live.running !== true) return false;
+  const tools = Array.isArray(live.tools) ? live.tools : [];
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    const tool = tools[i];
+    if (!tool) continue;
+    const status = (tool.status ?? '').trim().toLowerCase();
+    if (ACTIVE_TOOL_STATUSES.has(status)) return true;
+  }
+  return false;
+}
+
+export interface SwarmMemberHeartbeat {
+  lastActivityAt: number;
+  hasActiveTool: boolean;
+}
+
 export function extractSwarmMemberActivity(
   live: LiveStateView | undefined,
   at: number,
@@ -387,7 +405,9 @@ export function createSwarmActivitySubscriber(
 
 export interface SwarmActivityTrackerOptions {
   readonly throttleMs?: number;
+  readonly lastActivityThrottleMs?: number;
   readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => void;
+  readonly onMemberHeartbeat?: (conversationId: string, heartbeat: SwarmMemberHeartbeat) => void;
 }
 
 interface TrackedActivityEntry {
@@ -395,6 +415,15 @@ interface TrackedActivityEntry {
   lastEmittedActivity: SwarmMemberActivity | undefined;
   lastEmittedKey: string;
   lastEmittedAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+interface TrackedHeartbeatEntry {
+  lastActivityAt: number;
+  hasActiveTool: boolean;
+  lastEmittedAt: number;
+  lastEmittedActivityAt: number;
+  lastEmittedHasTool: boolean;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -409,21 +438,96 @@ export class SwarmActivityTracker {
   private readonly lastActivityAt = new Map<string, number>();
   private readonly refCounts = new Map<string, number>();
   private readonly entries = new Map<string, TrackedActivityEntry>();
+  private readonly heartbeats = new Map<string, TrackedHeartbeatEntry>();
   private readonly throttleMs: number;
+  private readonly lastActivityThrottleMs: number;
   private readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => void;
+  private readonly onMemberHeartbeat?: (conversationId: string, heartbeat: SwarmMemberHeartbeat) => void;
 
   constructor(options: SwarmActivityTrackerOptions = {}) {
     this.throttleMs =
       typeof options.throttleMs === 'number' && Number.isFinite(options.throttleMs) && options.throttleMs >= 0
         ? options.throttleMs
         : SWARM_ACTIVITY_THROTTLE_MS;
+    this.lastActivityThrottleMs =
+      typeof options.lastActivityThrottleMs === 'number' &&
+      Number.isFinite(options.lastActivityThrottleMs) &&
+      options.lastActivityThrottleMs >= 0
+        ? options.lastActivityThrottleMs
+        : SWARM_LAST_ACTIVITY_PUSH_THROTTLE_MS;
     this.onMemberActivity = options.onMemberActivity;
+    this.onMemberHeartbeat = options.onMemberHeartbeat;
   }
 
-  private clearTimer(entry: TrackedActivityEntry): void {
+  private clearTimer(entry: { timer?: ReturnType<typeof setTimeout> }): void {
     if (entry.timer !== undefined) {
       clearTimeout(entry.timer);
       entry.timer = undefined;
+    }
+  }
+
+  private emitHeartbeat(conversationId: string, hb: TrackedHeartbeatEntry, now: () => number): void {
+    if (hb.lastActivityAt === hb.lastEmittedActivityAt && hb.hasActiveTool === hb.lastEmittedHasTool) {
+      return;
+    }
+    hb.lastEmittedActivityAt = hb.lastActivityAt;
+    hb.lastEmittedHasTool = hb.hasActiveTool;
+    hb.lastEmittedAt = now();
+    try {
+      this.onMemberHeartbeat?.(conversationId, {
+        lastActivityAt: hb.lastActivityAt,
+        hasActiveTool: hb.hasActiveTool,
+      });
+    } catch {
+      // Heartbeat push failure must never disrupt turn activity tracking.
+    }
+  }
+
+  private recordHeartbeat(
+    conversationId: string,
+    hasActiveToolUpdate: boolean | undefined,
+    now: () => number,
+    alreadyEmittedViaActivity = false,
+  ): void {
+    const ts = now();
+    this.lastActivityAt.set(conversationId, ts);
+    let hb = this.heartbeats.get(conversationId);
+    if (!hb) {
+      hb = {
+        lastActivityAt: ts,
+        hasActiveTool: hasActiveToolUpdate ?? false,
+        lastEmittedAt: -Infinity,
+        lastEmittedActivityAt: 0,
+        lastEmittedHasTool: false,
+      };
+      this.heartbeats.set(conversationId, hb);
+    } else {
+      hb.lastActivityAt = ts;
+      if (hasActiveToolUpdate !== undefined) {
+        hb.hasActiveTool = hasActiveToolUpdate;
+      }
+    }
+    if (!this.onMemberHeartbeat || alreadyEmittedViaActivity) {
+      this.clearTimer(hb);
+      hb.lastEmittedActivityAt = hb.lastActivityAt;
+      hb.lastEmittedHasTool = hb.hasActiveTool;
+      hb.lastEmittedAt = ts;
+      return;
+    }
+    const elapsed = ts - hb.lastEmittedAt;
+    if (elapsed >= this.lastActivityThrottleMs) {
+      this.clearTimer(hb);
+      this.emitHeartbeat(conversationId, hb, now);
+      return;
+    }
+    if (hb.timer === undefined) {
+      const waitMs = Math.max(0, this.lastActivityThrottleMs - elapsed);
+      hb.timer = setTimeout(() => {
+        hb.timer = undefined;
+        if (this.heartbeats.get(conversationId) !== hb) return;
+        this.emitHeartbeat(conversationId, hb, now);
+      }, waitMs);
+      hb.timer.unref?.();
     }
   }
 
@@ -441,7 +545,7 @@ export class SwarmActivityTracker {
     }
   }
 
-  private recordLiveActivity(conversationId: string, live: LiveStateView, now: () => number): void {
+  private recordLiveActivity(conversationId: string, live: LiveStateView, now: () => number): boolean {
     const ts = now();
     const extracted = extractSwarmMemberActivity(live, ts) ?? undefined;
     let entry = this.entries.get(conversationId);
@@ -463,19 +567,19 @@ export class SwarmActivityTracker {
     if (nextKey === entry.lastEmittedKey) {
       // 动作回到已推送状态，取消未触发的尾随推送。
       this.clearTimer(entry);
-      return;
+      return false;
     }
     if (!this.onMemberActivity) {
       entry.lastEmittedKey = nextKey;
       entry.lastEmittedActivity = entry.latest ? { ...entry.latest } : undefined;
       entry.lastEmittedAt = ts;
-      return;
+      return false;
     }
     const elapsed = ts - entry.lastEmittedAt;
     if (elapsed >= this.throttleMs) {
       this.clearTimer(entry);
       this.emitEntry(conversationId, entry, now);
-      return;
+      return true;
     }
     if (entry.timer === undefined) {
       const waitMs = Math.max(0, this.throttleMs - elapsed);
@@ -486,16 +590,32 @@ export class SwarmActivityTracker {
       }, waitMs);
       entry.timer.unref?.();
     }
+    return false;
   }
 
   wrap(subscribe: SwarmActivitySubscriber, now: () => number): SwarmActivitySubscriber {
     return (conversationId, onActivity) => {
       this.refCounts.set(conversationId, (this.refCounts.get(conversationId) ?? 0) + 1);
       const unsub = subscribe(conversationId, (signal) => {
+        const hasActiveToolUpdate = signal?.live ? hasActiveToolInLive(signal.live) : undefined;
+        // Update timestamp BEFORE emitting activity so decorateSwarmMemberActivity includes fresh lastActivityAt.
         this.lastActivityAt.set(conversationId, now());
-        if (signal?.live) {
-          this.recordLiveActivity(conversationId, signal.live, now);
+        const existingHb = this.heartbeats.get(conversationId);
+        const ts = now();
+        if (existingHb) {
+          existingHb.lastActivityAt = ts;
+          if (hasActiveToolUpdate !== undefined) existingHb.hasActiveTool = hasActiveToolUpdate;
+        } else {
+          this.heartbeats.set(conversationId, {
+            lastActivityAt: ts,
+            hasActiveTool: hasActiveToolUpdate ?? false,
+            lastEmittedAt: -Infinity,
+            lastEmittedActivityAt: 0,
+            lastEmittedHasTool: false,
+          });
         }
+        const emittedActivity = signal?.live ? this.recordLiveActivity(conversationId, signal.live, now) : false;
+        this.recordHeartbeat(conversationId, hasActiveToolUpdate, now, emittedActivity);
         onActivity();
       });
       let released = false;
@@ -507,21 +627,7 @@ export class SwarmActivityTracker {
         } finally {
           const next = (this.refCounts.get(conversationId) ?? 1) - 1;
           if (next <= 0) {
-            this.refCounts.delete(conversationId);
-            this.lastActivityAt.delete(conversationId);
-            const entry = this.entries.get(conversationId);
-            if (entry) {
-              this.clearTimer(entry);
-              const hadEmitted = entry.lastEmittedKey !== '';
-              this.entries.delete(conversationId);
-              if (hadEmitted) {
-                try {
-                  this.onMemberActivity?.(conversationId, undefined);
-                } catch {
-                  // 清理通知失败不影响退订。
-                }
-              }
-            }
+            this.clearConversation(conversationId, true);
           } else {
             this.refCounts.set(conversationId, next);
           }
@@ -545,11 +651,44 @@ export class SwarmActivityTracker {
     return latest ? { ...latest } : undefined;
   }
 
+  getHeartbeat(conversationId: string): SwarmMemberHeartbeat | undefined {
+    const hb = this.heartbeats.get(conversationId);
+    if (!hb || hb.lastActivityAt <= 0) return undefined;
+    return { lastActivityAt: hb.lastActivityAt, hasActiveTool: hb.hasActiveTool };
+  }
+
+  clearConversation(conversationId: string, notifyActivityClear = false): void {
+    this.refCounts.delete(conversationId);
+    this.lastActivityAt.delete(conversationId);
+    const hb = this.heartbeats.get(conversationId);
+    if (hb) {
+      this.clearTimer(hb);
+      this.heartbeats.delete(conversationId);
+    }
+    const entry = this.entries.get(conversationId);
+    if (entry) {
+      this.clearTimer(entry);
+      const hadEmitted = entry.lastEmittedKey !== '';
+      this.entries.delete(conversationId);
+      if (notifyActivityClear && hadEmitted) {
+        try {
+          this.onMemberActivity?.(conversationId, undefined);
+        } catch {
+          // 清理通知失败不影响退订。
+        }
+      }
+    }
+  }
+
   stop(): void {
     for (const entry of this.entries.values()) {
       this.clearTimer(entry);
     }
+    for (const hb of this.heartbeats.values()) {
+      this.clearTimer(hb);
+    }
     this.entries.clear();
+    this.heartbeats.clear();
     this.lastActivityAt.clear();
     this.refCounts.clear();
   }

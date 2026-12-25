@@ -108,8 +108,11 @@ export interface FlowMemberItem {
   /** 树状缩进层级（0 = 列顶层；1+ = 缩进在父成员下，不另开一列）。 */
   indentDepth: number;
   orphanParent?: string;
-  /** 仅 verifier 使用：在已加载消息里发过 kind='verdict' 的数量（不推断通过/退回）。 */
+  /** Legacy fallback: number of kind='verdict' messages authored by verifier in loaded messages. */
   verdictCount: number;
+  /** Server-computed structured verdict counts for verifier nodes. */
+  passCount: number;
+  failCount: number;
 }
 
 export type FlowEdgeState = 'handed_off' | 'pending' | 'unknown';
@@ -129,6 +132,12 @@ export interface FlowEdge {
   latestKind?: SwarmMessageKind;
   /** 有 verifier 时 worker 直接 @coordinator 的绕行连线。 */
   isBypass?: boolean;
+  /** Number of fail verdicts from this verifier targeting this worker (worker-verifier lane). */
+  rejectCount?: number;
+  /** True when the worker is currently in rejected state waiting for fix from this verifier. */
+  activeReject?: boolean;
+  /** Latest fail verdict seq for this worker-verifier edge (for click-to-jump). */
+  latestRejectSeq?: number;
 }
 
 export interface FlowProgress {
@@ -163,11 +172,14 @@ function flattenRoleTree(
   const out: FlowMemberItem[] = [];
   for (const node of nodes) {
     const indentDepth = Math.min(parentIndent, 2);
+    const review = node.member.review;
     out.push({
       member: node.member,
       indentDepth,
       ...(node.orphanParent ? { orphanParent: node.orphanParent } : {}),
       verdictCount: verdictCountByVerifier.get(node.member.name.trim().toLowerCase()) ?? 0,
+      passCount: review?.passCount ?? 0,
+      failCount: review?.failCount ?? 0,
     });
     if (node.children.length > 0) {
       out.push(...flattenRoleTree(node.children, verdictCountByVerifier, parentIndent + 1));
@@ -316,6 +328,22 @@ export function buildSwarmFlowModel(
     }
   }
 
+  const failByWorkerVerifier = new Map<string, { count: number; latestSeq: number }>();
+  for (const msg of messages) {
+    if (msg.kind !== 'verdict' || msg.verdict !== 'fail') continue;
+    if (parseAutoFallbackBody(msg.body).isAutoFallback) continue;
+    const vKey = msg.author.trim().toLowerCase();
+    const targets = new Set((msg.reviewed ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean));
+    for (const wKey of targets) {
+      const pairKey = `${wKey}->${vKey}`;
+      const prev = failByWorkerVerifier.get(pairKey);
+      failByWorkerVerifier.set(pairKey, {
+        count: (prev?.count ?? 0) + 1,
+        latestSeq: prev ? Math.max(prev.latestSeq, msg.seq) : msg.seq,
+      });
+    }
+  }
+
   const workerMembers = swarm.members.filter((m) => m.role !== 'verifier');
   const verifierMembers = swarm.members.filter((m) => m.role === 'verifier');
 
@@ -337,18 +365,38 @@ export function buildSwarmFlowModel(
           w.indentDepth === 0 &&
           (verifiers.length === 1 || (verifiers.length <= 2 && rootWorkerCount <= 6));
         if (hasAnyMsg || connectDefault) {
-          matchedEdges.push(
-            makeEdge({
-              fromName: w.member.name,
-              toName: v.member.name,
-              lane: 'worker-verifier',
-              stats,
-              hasOlder,
-              terminal,
-              targetWorking: v.member.state === 'working',
-              latestTargetVerdictSeq: latestVerdictSeqByVerifier.get(vLower),
-            }),
+          const edge = makeEdge({
+            fromName: w.member.name,
+            toName: v.member.name,
+            lane: 'worker-verifier',
+            stats,
+            hasOlder,
+            terminal,
+            targetWorking: v.member.state === 'working',
+            latestTargetVerdictSeq: latestVerdictSeqByVerifier.get(vLower),
+          });
+          const pairFail = failByWorkerVerifier.get(`${wLower}->${vLower}`);
+          const serverReview = w.member.review;
+          const serverMatchesVerifier =
+            serverReview &&
+            ((serverReview.lastVerdictBy?.trim().toLowerCase() === vLower) ||
+              (!serverReview.lastVerdictBy && verifiers.length === 1));
+          const rejectCount = Math.max(
+            pairFail?.count ?? 0,
+            serverMatchesVerifier ? serverReview.rejectCount : 0,
           );
+          const activeReject =
+            !terminal &&
+            serverReview?.state === 'rejected' &&
+            Boolean(serverMatchesVerifier);
+          if (rejectCount > 0) {
+            edge.rejectCount = rejectCount;
+            if (activeReject) edge.activeReject = true;
+            const seq = pairFail?.latestSeq ?? (serverMatchesVerifier ? serverReview.lastVerdictSeq : undefined);
+            if (seq !== undefined) edge.latestRejectSeq = seq;
+            if (edge.latestSeq === undefined && seq !== undefined) edge.latestSeq = seq;
+          }
+          matchedEdges.push(edge);
         }
       }
       const coordStats = inspectPairMessages(
@@ -502,7 +550,12 @@ export function computeEdgeCurve(
   edge: FlowEdge,
   from: NodeBoxRect,
   to: NodeBoxRect,
-  options: { containerHeight: number; bypassLaneIndex?: number; useBottomArch?: boolean } = { containerHeight: 200 },
+  options: {
+    containerHeight: number;
+    bypassLaneIndex?: number;
+    useBottomArch?: boolean;
+    obstacleRects?: readonly NodeBoxRect[];
+  } = { containerHeight: 200 },
 ): EdgeCurveGeometry {
   const sx = from.x + from.width;
   const sy = from.y + from.height / 2;
@@ -510,19 +563,47 @@ export function computeEdgeCurve(
   const ty = to.y + to.height / 2;
 
   if (edge.isBypass) {
-    const offset = 16 + (options.bypassLaneIndex ?? 0) * 10;
-    const archY = options.useBottomArch
-      ? Math.min(options.containerHeight - 10, Math.max(sy, ty, options.containerHeight - 24) + offset * 0.25)
-      : Math.max(10, Math.min(sy, ty, 24) - offset * 0.25);
-    const cx1 = sx + Math.max(40, (tx - sx) * 0.28);
-    const cx2 = tx - Math.max(40, (tx - sx) * 0.28);
-    const path = `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${cx1.toFixed(1)} ${archY.toFixed(1)}, ${cx2.toFixed(1)} ${archY.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
-    const t = 0.5;
+    const lane = options.bypassLaneIndex ?? 0;
+    const clearance = 18 + lane * 12;
+    const relevantObstacles = (options.obstacleRects ?? []).filter(
+      (rect) => rect.x + rect.width > sx + 2 && rect.x < tx - 2,
+    );
+    const minObsLeft = relevantObstacles.length > 0
+      ? Math.min(...relevantObstacles.map((r) => r.x))
+      : sx + (tx - sx) * 0.28;
+    const maxObsRight = relevantObstacles.length > 0
+      ? Math.max(...relevantObstacles.map((r) => r.x + r.width))
+      : tx - (tx - sx) * 0.28;
+    const obsTop = relevantObstacles.length > 0
+      ? Math.min(...relevantObstacles.map((r) => r.y))
+      : Math.min(sy, ty);
+    const obsBottom = relevantObstacles.length > 0
+      ? Math.max(...relevantObstacles.map((r) => r.y + r.height))
+      : Math.max(sy, ty);
+
+    // Smooth flat-topped rounded-shoulder arch clears the entire top/bottom edge of every obstacle card.
+    const railY = options.useBottomArch
+      ? Math.min(options.containerHeight - 8, Math.max(obsBottom + clearance, sy + 16, ty + 16))
+      : Math.max(8, Math.min(obsTop - clearance, sy - 16, ty - 16));
+    const railLeft = Math.max(sx + 24, minObsLeft - 14);
+    const railRight = Math.min(tx - 24, maxObsRight + 14);
+    const safeLeft = Math.min(railLeft, (sx + tx) / 2);
+    const safeRight = Math.max(railRight, (sx + tx) / 2);
+    const c1x = sx + (safeLeft - sx) * 0.55;
+    const c2x = safeLeft - (safeLeft - sx) * 0.15;
+    const c3x = safeRight + (tx - safeRight) * 0.15;
+    const c4x = tx - (tx - safeRight) * 0.55;
+    const path = [
+      `M ${sx.toFixed(1)} ${sy.toFixed(1)}`,
+      `C ${c1x.toFixed(1)} ${sy.toFixed(1)}, ${c2x.toFixed(1)} ${railY.toFixed(1)}, ${safeLeft.toFixed(1)} ${railY.toFixed(1)}`,
+      `L ${safeRight.toFixed(1)} ${railY.toFixed(1)}`,
+      `C ${c3x.toFixed(1)} ${railY.toFixed(1)}, ${c4x.toFixed(1)} ${ty.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`,
+    ].join(' ');
     return {
       edge,
       path,
-      markerX: cubicPoint(sx, cx1, cx2, tx, t),
-      markerY: cubicPoint(sy, archY, archY, ty, t),
+      markerX: (safeLeft + safeRight) / 2,
+      markerY: railY,
     };
   }
 
@@ -530,8 +611,13 @@ export function computeEdgeCurve(
   const cx1 = sx + dx;
   const cx2 = tx - dx;
   const path = `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${cx1.toFixed(1)} ${sy.toFixed(1)}, ${cx2.toFixed(1)} ${ty.toFixed(1)}, ${tx.toFixed(1)} ${ty.toFixed(1)}`;
-  // fan-in 连线把标记略微偏向源侧，8+ worker 汇聚到同一 verifier 时垂直间距更开。
-  const t = edge.lane === 'worker-verifier' || edge.lane === 'worker-coordinator' ? 0.38 : 0.5;
+  // fan-in 连线把圆形标记略微偏向源侧，8+ worker 汇聚时垂直间距更开；较宽的退回胶囊居中放以免压到卡片。
+  const isRejectMarker = Boolean(edge.activeReject && edge.rejectCount);
+  const t = isRejectMarker
+    ? 0.5
+    : edge.lane === 'worker-verifier' || edge.lane === 'worker-coordinator'
+      ? 0.38
+      : 0.5;
   return {
     edge,
     path,
@@ -552,7 +638,9 @@ export function deconflictEdgeMarkers(
   const clickable = result.filter((item) => item.edge.latestSeq !== undefined);
   const buckets = new Map<string, EdgeCurveGeometry[]>();
   for (const item of clickable) {
-    const key = `${item.edge.lane}:${Math.round(item.markerX / 60)}`;
+    const key = item.edge.isBypass
+      ? `bypass:${Math.round(item.markerX / 60)}`
+      : item.edge.lane;
     const list = buckets.get(key);
     if (list) list.push(item);
     else buckets.set(key, [item]);

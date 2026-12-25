@@ -1,4 +1,6 @@
 import type { SwarmDetailView, SwarmMemberActivity, SwarmMemberView, SwarmView } from '../../contracts/swarm.js';
+import type { SwarmMemberHeartbeat } from './activity.js';
+import { attachMemberReviews, loadTotalRejectCount } from './review-state.js';
 import { pinnedAcpModelName } from '../../contracts/acp-model-identity.js';
 import {
   getSwarmCoordinatorWakeSummary,
@@ -86,23 +88,52 @@ export function buildSwarmView(
   row: SwarmRow,
   members: readonly SwarmMemberView[],
   coordinator?: SwarmCoordinatorWakeSummary,
+  extra?: { totalRejectCount?: number; getHeartbeat?: (conversationId: string) => SwarmMemberHeartbeat | undefined },
 ): SwarmView {
   const base = toSwarmView(row, members, coordinator);
   const coordModel = resolveCoordinatorModelFields(deps.store.getBot(row.botId), deps.models);
-  return { ...base, ...coordModel };
+  const coordActive = row.status === 'active' && coordinator?.status === 'working';
+  const coordHb =
+    coordActive && row.coordinatorWorkConversationId
+      ? extra?.getHeartbeat?.(row.coordinatorWorkConversationId)
+      : undefined;
+  return {
+    ...base,
+    ...coordModel,
+    ...(extra?.totalRejectCount && extra.totalRejectCount > 0 ? { totalRejectCount: extra.totalRejectCount } : {}),
+    ...(coordHb
+      ? { coordinatorLastActivityAt: coordHb.lastActivityAt, coordinatorHasActiveTool: coordHb.hasActiveTool }
+      : {}),
+  };
 }
 
 export function decorateSwarmMemberActivity(
   member: SwarmMemberView,
   swarmStatus: SwarmView['status'],
   getMemberActivity?: (conversationId: string) => SwarmMemberActivity | undefined,
+  getMemberHeartbeat?: (conversationId: string) => SwarmMemberHeartbeat | undefined,
 ): SwarmMemberView {
   if (swarmStatus === 'active' && member.state === 'working') {
     const activity = getMemberActivity?.(member.conversationId);
-    if (activity) return { ...member, activity };
+    const heartbeat = getMemberHeartbeat?.(member.conversationId);
+    if (!activity && !heartbeat && !('activity' in member) && !('lastActivityAt' in member) && !('hasActiveTool' in member)) {
+      return member;
+    }
+    const { activity: _oldAct, lastActivityAt: _oldLast, hasActiveTool: _oldTool, ...base } = member;
+    return {
+      ...base,
+      ...(activity ? { activity } : {}),
+      ...(heartbeat ? { lastActivityAt: heartbeat.lastActivityAt, hasActiveTool: heartbeat.hasActiveTool } : {}),
+    };
   }
-  if (!('activity' in member) || member.activity === undefined) return member;
-  const { activity: _omit, ...rest } = member;
+  if (
+    (!('activity' in member) || member.activity === undefined) &&
+    (!('lastActivityAt' in member) || member.lastActivityAt === undefined) &&
+    (!('hasActiveTool' in member) || member.hasActiveTool === undefined)
+  ) {
+    return member;
+  }
+  const { activity: _omit, lastActivityAt: _omitLast, hasActiveTool: _omitTool, ...rest } = member;
   return rest;
 }
 
@@ -110,16 +141,26 @@ export function buildSwarmDetailView(
   deps: Pick<SwarmServiceDeps, 'db' | 'store' | 'models'>,
   row: SwarmRow,
   getMemberActivity?: (conversationId: string) => SwarmMemberActivity | undefined,
+  getMemberHeartbeat?: (conversationId: string) => SwarmMemberHeartbeat | undefined,
+  serverNow?: number,
 ): SwarmDetailView {
   const rawMembers = listSwarmMemberRows(deps.db.db, row.id);
   const withSummaries = attachMemberSummaries(deps.db.db, row.id, rawMembers);
-  const members = getMemberActivity
-    ? withSummaries.map((member) => decorateSwarmMemberActivity(member, row.status, getMemberActivity))
-    : withSummaries;
+  const { members: withReviews, totalRejectCount } = attachMemberReviews(deps.db.db, row.id, withSummaries);
+  const members =
+    getMemberActivity || getMemberHeartbeat
+      ? withReviews.map((member) =>
+          decorateSwarmMemberActivity(member, row.status, getMemberActivity, getMemberHeartbeat),
+        )
+      : withReviews;
   const coordinator = getSwarmCoordinatorWakeSummary(deps.db.db, row.id);
   return {
-    ...buildSwarmView(deps, row, members, coordinator),
+    ...buildSwarmView(deps, row, members, coordinator, {
+      totalRejectCount: totalRejectCount || loadTotalRejectCount(deps.db.db, row.id),
+      getHeartbeat: getMemberHeartbeat,
+    }),
     members,
+    ...(serverNow !== undefined ? { serverNow } : {}),
   };
 }
 
@@ -136,5 +177,43 @@ export function publishSwarmMemberActivity(
   const swarm = getSwarmRow(deps.db.db, member.swarmId);
   if (!swarm || swarm.status !== 'active') return;
   const withSummary = attachMemberSummaries(deps.db.db, member.swarmId, [member])[0] ?? member;
-  router.publishEvent(swarm.id, 'member', { member: activity ? { ...withSummary, activity } : withSummary });
+  const allMembers = listSwarmMemberRows(deps.db.db, member.swarmId);
+  const withReview =
+    attachMemberReviews(deps.db.db, member.swarmId, allMembers).members.find((m) => m.name === member.name) ??
+    withSummary;
+  const merged: SwarmMemberView = { ...withReview, ...(withSummary.summary ? { summary: withSummary.summary } : {}) };
+  router.publishEvent(swarm.id, 'member', { member: activity ? { ...merged, activity } : merged });
+}
+
+export function publishSwarmMemberHeartbeat(
+  deps: Pick<SwarmServiceDeps, 'db'>,
+  router: { publishEvent(swarmId: string, kind: 'member' | 'updated', extra?: { member?: SwarmMemberView }): void },
+  conversationId: string,
+  heartbeat: SwarmMemberHeartbeat,
+  getSwarmByWorkConversation: (cid: string) => SwarmRow | undefined,
+): void {
+  const member = getSwarmMemberByConversationRow(deps.db.db, conversationId);
+  if (member) {
+    if (member.state !== 'working') return;
+    const swarm = getSwarmRow(deps.db.db, member.swarmId);
+    if (!swarm || swarm.status !== 'active') return;
+    const withSummary = attachMemberSummaries(deps.db.db, member.swarmId, [member])[0] ?? member;
+    const allMembers = listSwarmMemberRows(deps.db.db, member.swarmId);
+    const withReview =
+      attachMemberReviews(deps.db.db, member.swarmId, allMembers).members.find((m) => m.name === member.name) ??
+      withSummary;
+    router.publishEvent(swarm.id, 'member', {
+      member: {
+        ...withReview,
+        ...(withSummary.summary ? { summary: withSummary.summary } : {}),
+        lastActivityAt: heartbeat.lastActivityAt,
+        hasActiveTool: heartbeat.hasActiveTool,
+      },
+    });
+    return;
+  }
+  const swarm = getSwarmByWorkConversation(conversationId);
+  if (swarm && swarm.status === 'active') {
+    router.publishEvent(swarm.id, 'updated');
+  }
 }

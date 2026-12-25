@@ -145,6 +145,40 @@ export type ExtractMentionsResult =
  * - 显式传入的 `mentions` 中若包含未知名字则报错并列出花名册；正文里偶然出现的未知 `@词` 忽略；
  * - 自动过滤对作者自身的 `@`。
  */
+/** True only for strict platform-generated auto-fallback messages (kind=update, verified template header). */
+export function isAutoFallbackMessage(msg: {
+  author?: string;
+  kind: string;
+  mentions: readonly string[];
+  body: string;
+}): boolean {
+  return stripVerifiedAutoFallbackHeader({ ...msg, author: msg.author ?? '' }).isAutoFallback;
+}
+
+/** Extract normalized mention tokens without expanding `@all`. */
+export function extractUnexpandedMentionTokens(
+  body: string,
+  explicitMentions?: readonly string[],
+  ignoreProseMentions?: boolean,
+): string[] {
+  const proseTokens = new Set<string>();
+  if (!ignoreProseMentions) {
+    const scanBody = stripCodeAndUrls(body);
+    MENTION_TOKEN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = MENTION_TOKEN_RE.exec(scanBody)) !== null) {
+      const name = match[1]?.toLowerCase();
+      if (name && name !== 'all') proseTokens.add(name);
+    }
+  }
+  const explicitTokens = new Set<string>();
+  for (const raw of explicitMentions ?? []) {
+    const cleaned = String(raw ?? '').trim().replace(/^@+/, '').toLowerCase();
+    if (cleaned && cleaned !== 'all') explicitTokens.add(cleaned);
+  }
+  return [...new Set<string>([...proseTokens, ...explicitTokens])];
+}
+
 export function extractAndValidateMentions(input: ExtractMentionsInput): ExtractMentionsResult {
   const { body, author, members } = input;
   const byName = new Map(members.map((m) => [m.name.toLowerCase(), m]));

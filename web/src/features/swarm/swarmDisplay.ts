@@ -355,6 +355,7 @@ export interface SwarmFlowStep {
   author: string;
   targets: string[];
   kind: SwarmMessageKind;
+  verdict?: SwarmMessageView['verdict'];
   isAutoFallback: boolean;
   isSystem: boolean;
   closeInfo: CloseSystemInfo | null;
@@ -375,6 +376,7 @@ export function buildFlowSteps(messages: readonly SwarmMessageView[]): SwarmFlow
       author: msg.author,
       targets: visibleBoardMentions(msg, parsed),
       kind: msg.kind,
+      ...(msg.verdict ? { verdict: msg.verdict } : {}),
       isAutoFallback: parsed.isAutoFallback,
       isSystem,
       closeInfo,

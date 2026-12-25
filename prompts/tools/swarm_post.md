@@ -1,1 +1,1 @@
-向当前Swarm共享消息板发消息（第一行一句话结论，引用旧内容写 #序号）；下一步该谁做就直接 @谁，仅最终结果、卡住或需改分工/拍板时 @coordinator。
+向Swarm板发消息（第一行一句话结论，#序号）；直接 @谁，收尾/卡住@coordinator；检查完填verdict：fail@作者，pass填reviewed。

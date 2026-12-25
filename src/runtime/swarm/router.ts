@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
 import type { SwarmMemberActivity, SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } from '../../contracts/swarm.js';
+import type { SwarmMemberHeartbeat } from './activity.js';
 import type { BotDb } from '../../db.js';
 import {
   appendSwarmMessageTx,
@@ -36,7 +37,9 @@ import {
 } from './mentions.js';
 import { decorateSwarmMemberActivity, type SwarmCoordinatorModelFields } from './coordinator-model.js';
 import { evaluateSwarmLoopBreaker, hasRecentLoopGuardNotice } from './loop-breaker.js';
-import { membersWithUpdatedSummary } from './member-summary.js';
+import { buildUnresolvedMentionHint, collectMembersUpdatedByMessage } from './post-side-effects.js';
+import { loadTotalRejectCount } from './review-state.js';
+import { validateAndResolveVerdict } from './verdict.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import { newWakeId, resolveCoordinatorTarget } from './router-utils.js';
 import {
@@ -87,6 +90,7 @@ export class SwarmRouter {
       coordinatorTarget?: (swarmId: string) => Promise<string>;
       coordinatorModel?: (botId: string) => SwarmCoordinatorModelFields;
       memberActivity?: (conversationId: string) => SwarmMemberActivity | undefined;
+      memberHeartbeat?: (conversationId: string) => SwarmMemberHeartbeat | undefined;
     },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
@@ -129,19 +133,25 @@ export class SwarmRouter {
     const row = getSwarmRow(this.deps.db.db, swarmId);
     if (!row) return undefined;
     const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    return { ...toSwarmView(row, members, getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId)), ...this.deps.coordinatorModel?.(row.botId) };
+    const coordinator = getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId);
+    const totalRejectCount = loadTotalRejectCount(this.deps.db.db, swarmId);
+    const coordHb = row.status === 'active' && coordinator.status === 'working' && row.coordinatorWorkConversationId
+      ? this.deps.memberHeartbeat?.(row.coordinatorWorkConversationId) : undefined;
+    return {
+      ...toSwarmView(row, members, coordinator),
+      ...this.deps.coordinatorModel?.(row.botId),
+      ...(totalRejectCount > 0 ? { totalRejectCount } : {}),
+      ...(coordHb ? { coordinatorLastActivityAt: coordHb.lastActivityAt, coordinatorHasActiveTool: coordHb.hasActiveTool } : {}),
+    };
   }
 
-  publishEvent(
-    swarmId: string,
-    kind: 'updated' | 'member' | 'message',
-    extra?: { member?: SwarmMemberView; message?: SwarmMessageView },
-  ): void {
+  publishEvent(swarmId: string, kind: 'updated' | 'member' | 'message', extra?: { member?: SwarmMemberView; message?: SwarmMessageView }): void {
     const view = this.viewOf(swarmId);
     if (!view) return;
+    const serverNow = this.now();
     const decoratedExtra = extra?.member
-      ? { ...extra, member: decorateSwarmMemberActivity(extra.member, view.status, this.deps.memberActivity) }
-      : extra;
+      ? { ...extra, serverNow, member: decorateSwarmMemberActivity(extra.member, view.status, this.deps.memberActivity, this.deps.memberHeartbeat) }
+      : { ...extra, serverNow };
     this.deps.events.publish(swarmViewEvent(kind, view, decoratedExtra));
   }
 
@@ -271,13 +281,14 @@ export class SwarmRouter {
     }
 
     const members = listSwarmMemberRows(this.deps.db.db, swarm.id);
+    const verdictRes = validateAndResolveVerdict({
+      author: input.author, rawVerdict: input.verdict, rawReviewed: input.reviewed,
+      body, explicitMentions: input.mentions, ignoreProseMentions: input.ignoreProseMentions, members,
+    });
+    if (!verdictRes.ok) return { ok: false, message: verdictRes.error };
     const mentionRes = extractAndValidateMentions({
-      body,
-      explicitMentions: input.mentions,
-      author: input.author,
-      members,
-      ignoreProseMentions: input.ignoreProseMentions,
-      allowSelfCoordinatorMention: input.allowSelfCoordinatorMention,
+      body, explicitMentions: input.mentions, author: input.author, members,
+      ignoreProseMentions: input.ignoreProseMentions, allowSelfCoordinatorMention: input.allowSelfCoordinatorMention,
     });
     if (!mentionRes.ok) return { ok: false, message: mentionRes.error };
 
@@ -291,20 +302,13 @@ export class SwarmRouter {
     });
 
     const kind: SwarmMessageKind =
-      input.kind ?? (isHuman ? 'user_note' : isSystem ? 'system' : input.author === 'coordinator' ? 'update' : 'update');
-
+      verdictRes.verdict !== undefined ? 'verdict' : input.kind ?? (isHuman ? 'user_note' : isSystem ? 'system' : 'update');
     const { message, swarm: updatedSwarm } = appendSwarmMessageTx(this.deps.db.db, {
-      swarmId: swarm.id,
-      author: input.author,
-      kind,
-      mentions: allowedMentions,
-      replyToSeq: input.replyToSeq,
-      urgent: Boolean(input.urgent),
-      body,
-      now: at,
+      swarmId: swarm.id, author: input.author, kind, verdict: verdictRes.verdict, reviewed: verdictRes.reviewed,
+      mentions: allowedMentions, replyToSeq: input.replyToSeq, urgent: Boolean(input.urgent), body, now: at,
     });
     this.publishEvent(swarm.id, 'message', { message });
-    for (const updated of membersWithUpdatedSummary(this.deps.db.db, swarm.id, message)) {
+    for (const updated of collectMembersUpdatedByMessage(this.deps.db.db, swarm.id, message)) {
       this.publishEvent(swarm.id, 'member', { member: updated });
     }
 
@@ -461,20 +465,12 @@ export class SwarmRouter {
         ? `；因连续互 @ 上限已拦截对 ${blockedPeerWakes.join('、')} 的唤醒并通知 @coordinator`
         : '';
     const unresolvedTokens = input.ignoreProseMentions ? [] : findUnresolvedMentionTokens({ body, author: input.author, members });
-    let unresolvedHint = '';
-    if (unresolvedTokens.length > 0) {
-      const roster = ['coordinator', ...members.filter((m) => m.state !== 'killed').map((m) => m.name)]
-        .filter((name, idx, arr) => arr.indexOf(name) === idx)
-        .join('、');
-      unresolvedHint = ` 正文中 ${unresolvedTokens.map((token) => `@${token}`).join('、')} 未识别（不会唤醒成员）；当前可提及：${roster || '（暂无）'}。`;
-    }
-    const noWakeHint =
-      allowedMentions.length === 0 && blockedPeerWakes.length === 0
-        ? ' 本条不会唤醒任何成员，请 @ 上级或具体成员。'
-        : '';
+    const unresolvedHint = buildUnresolvedMentionHint(unresolvedTokens, members);
+    const noWakeHint = allowedMentions.length === 0 && blockedPeerWakes.length === 0 ? ' 本条不会唤醒任何成员，请 @ 上级或具体成员。' : '';
+    const verdictHint = verdictRes.hint ? ` ${verdictRes.hint}` : '';
     return {
       ok: true,
-      message: `已发布消息 #${message.seq}${allowedMentions.length > 0 ? `（已安排唤醒：${allowedMentions.join('、')}）` : ''}${suffix}。${unresolvedHint}${noWakeHint}`,
+      message: `已发布消息 #${message.seq}${allowedMentions.length > 0 ? `（已安排唤醒：${allowedMentions.join('、')}）` : ''}${suffix}。${unresolvedHint}${noWakeHint}${verdictHint}`,
       entry: message,
       ...(blockedPeerWakes.length > 0 ? { blockedPeerWakes } : {}),
     };
