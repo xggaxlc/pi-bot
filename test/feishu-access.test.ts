@@ -20,7 +20,7 @@ process.env.PI_BOT_TEST = '1';
 const { app, platform } = await import('../src/server.js');
 const F = await import('../src/db/feishu.js');
 const { setFeishuAccessMode } = await import('../src/db/feishu-access.js');
-const { checkBeforeSubmit, FEISHU_GROUP_WARNING_TEXT, GROUP_CHECK_TTL_MS, isAllowed } = await import('../src/runtime/feishu/access.js');
+const { checkBeforeSubmit, FEISHU_GROUP_WARNING_TEXT, GROUP_CHECK_LIMITS, GROUP_CHECK_TTL_MS, isAllowed } = await import('../src/runtime/feishu/access.js');
 const { judgeFeishuMessage } = await import('../src/runtime/feishu/binding.js');
 const { FEISHU_LIMITS } = await import('../src/runtime/feishu/limits.js');
 
@@ -90,12 +90,13 @@ function makeCtx(
     now?: () => number;
     transport?: () => FeishuTransport | undefined;
     stopping?: () => boolean;
+    limits?: Record<string, unknown>;
   } = {},
 ): FeishuHookContext {
   return {
     db,
     store: { getBot: () => undefined },
-    limits: FEISHU_LIMITS,
+    limits: { ...FEISHU_LIMITS, ...opts.limits } as typeof FEISHU_LIMITS,
     now: opts.now ?? (() => 1_000),
     transport: opts.transport ?? (() => undefined),
     stopping: opts.stopping ?? (() => false),
@@ -172,7 +173,7 @@ test('checkBeforeSubmit: owner bypasses group check; non-owner checks internal g
     if (result === 'throw') throw new Error('network down');
     return result;
   });
-  const ctx = makeCtx(db, { now: () => nowMs, transport: () => transport });
+  const ctx = makeCtx(db, { now: () => nowMs, transport: () => transport, limits: { groupCheckRetryMs: [1, 1] } });
   const b = bind(db, 'bot2');
   setFeishuAccessMode(db, b, 'everyone', nowMs);
   const binding = F.getFeishuBinding(db, 'bot2')!;
@@ -201,27 +202,28 @@ test('checkBeforeSubmit: owner bypasses group check; non-owner checks internal g
   assert.equal(await checkBeforeSubmit(ctx, messageRow('bot2', binding.epoch, OWNER_ID), binding), 'run');
   assert.equal(calls, 2);
 
-  // Unreadable group after cache expiry updates warning to chat_unreadable.
+  // Unreadable group after cache expiry: the check tries up to 3 times, then answers `unreadable` and updates the
+  // warning to chat_unreadable.
   nowMs += GROUP_CHECK_TTL_MS;
   result = 'throw';
-  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot2', binding.epoch, MEMBER_ID), binding), 'drop');
-  assert.equal(calls, 3);
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot2', binding.epoch, MEMBER_ID), binding), 'unreadable');
+  assert.equal(calls, 5);
   assert.equal(F.getFeishuBinding(db, 'bot2')!.warnings.group, FEISHU_GROUP_WARNING_TEXT.chat_unreadable);
 
-  // Within 10 minutes, cached refusal avoids hammering Feishu.
+  // Within 30 seconds, the cached failure avoids hammering Feishu (still answered, never run).
   nowMs += 1_000;
   result = { external: false, chatStatus: 'normal', name: '内部群' };
-  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot2', binding.epoch, MEMBER_ID), binding), 'drop');
-  assert.equal(calls, 3);
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot2', binding.epoch, MEMBER_ID), binding), 'unreadable');
+  assert.equal(calls, 5);
 
-  // After 10 minutes, group is internal again: clears warning and lets member run.
-  nowMs += GROUP_CHECK_TTL_MS;
+  // After 30 seconds, group is internal again: clears warning and lets member run.
+  nowMs += GROUP_CHECK_LIMITS.groupCheckFailureTtlMs - 1_000;
   assert.equal(await checkBeforeSubmit(ctx, messageRow('bot2', binding.epoch, MEMBER_ID), binding), 'run');
-  assert.equal(calls, 4);
+  assert.equal(calls, 6);
   assert.equal(F.getFeishuBinding(db, 'bot2')!.warnings.group, undefined);
 });
 
-test('checkBeforeSubmit: missing transport fails closed without caching, and awaits re-check binding & access mode', async () => {
+test('checkBeforeSubmit: missing transport keeps the message for later, and awaits re-check binding & access mode', async () => {
   const db = memoryDb();
   let transport: FeishuTransport | undefined;
   let nowMs = 5_000;
@@ -230,11 +232,11 @@ test('checkBeforeSubmit: missing transport fails closed without caching, and awa
   setFeishuAccessMode(db, b, 'everyone', nowMs);
   const open = F.getFeishuBinding(db, 'bot3')!;
 
-  // Missing transport sets warning and drops without caching.
-  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot3', open.epoch, MEMBER_ID), open), 'drop');
-  assert.equal(F.getFeishuBinding(db, 'bot3')!.warnings.group, FEISHU_GROUP_WARNING_TEXT.chat_unreadable);
+  // Missing transport: not dropped, no warning and no cache; the intake lane retries the received row.
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot3', open.epoch, MEMBER_ID), open), 'later');
+  assert.equal(F.getFeishuBinding(db, 'bot3')!.warnings.group, undefined);
 
-  // Once transport arrives within the same minute, check runs immediately and clears warning.
+  // Once transport arrives, the check runs and the member's message runs.
   transport = fakeTransport(async () => ({ external: false, chatStatus: 'normal', name: '内部群' }));
   assert.equal(await checkBeforeSubmit(ctx, messageRow('bot3', open.epoch, MEMBER_ID), open), 'run');
   assert.equal(F.getFeishuBinding(db, 'bot3')!.warnings.group, undefined);
@@ -263,6 +265,116 @@ test('checkBeforeSubmit: missing transport fails closed without caching, and awa
   resolveChat2({ external: true, chatStatus: 'normal', name: '外部' });
   assert.equal(await inflightClose, 'drop');
   assert.deepEqual(F.getFeishuBinding(db, 'bot3')!.warnings, {});
+});
+
+test('checkBeforeSubmit: a single chatInfo blip is retried in the same check and the member runs', async () => {
+  const db = memoryDb();
+  let nowMs = 20_000;
+  let calls = 0;
+  const transport = fakeTransport(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('network blip');
+    return { external: false, chatStatus: 'normal', name: '内部群' };
+  });
+  const ctx = makeCtx(db, { now: () => nowMs, transport: () => transport, limits: { groupCheckRetryMs: [1, 1] } });
+  const b = bind(db, 'bot7');
+  setFeishuAccessMode(db, b, 'everyone', nowMs);
+  const binding = F.getFeishuBinding(db, 'bot7')!;
+
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot7', binding.epoch, MEMBER_ID), binding), 'run');
+  assert.equal(calls, 2, 'second try inside the same check');
+  assert.equal(F.getFeishuBinding(db, 'bot7')!.warnings.group, undefined);
+
+  // The confirmed internal group is cached for 10 minutes.
+  nowMs += GROUP_CHECK_TTL_MS - 1;
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot7', binding.epoch, MEMBER_ID), binding), 'run');
+  assert.equal(calls, 2);
+});
+
+test('checkBeforeSubmit: a persistent failure tries 3 times, answers unreadable and caches it for 30 seconds only', async () => {
+  const db = memoryDb();
+  let nowMs = 30_000;
+  let calls = 0;
+  let result: FeishuChatInfo | 'throw' = 'throw';
+  const transport = fakeTransport(async () => {
+    calls += 1;
+    if (result === 'throw') throw new Error('network down');
+    return result;
+  });
+  const ctx = makeCtx(db, { now: () => nowMs, transport: () => transport, limits: { groupCheckRetryMs: [1, 1] } });
+  const b = bind(db, 'bot8');
+  setFeishuAccessMode(db, b, 'everyone', nowMs);
+  const binding = F.getFeishuBinding(db, 'bot8')!;
+
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot8', binding.epoch, MEMBER_ID), binding), 'unreadable');
+  assert.equal(calls, 3, 'three tries in one check');
+  assert.equal(F.getFeishuBinding(db, 'bot8')!.warnings.group, FEISHU_GROUP_WARNING_TEXT.chat_unreadable);
+
+  // Within 30 seconds the failure is cached: no further call, still unreadable, even though the group is reachable.
+  result = { external: false, chatStatus: 'normal', name: '内部群' };
+  nowMs += GROUP_CHECK_LIMITS.groupCheckFailureTtlMs - 1;
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot8', binding.epoch, MEMBER_ID), binding), 'unreadable');
+  assert.equal(calls, 3);
+
+  // After 30 seconds the group is checked again, succeeds, clears the warning and the member runs.
+  nowMs += 1;
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot8', binding.epoch, MEMBER_ID), binding), 'run');
+  assert.equal(calls, 4);
+  assert.equal(F.getFeishuBinding(db, 'bot8')!.warnings.group, undefined);
+});
+
+test('checkBeforeSubmit: attempts stop when the total time is up; one hanging call does not retry', async () => {
+  const db = memoryDb();
+  let calls = 0;
+  const transport = fakeTransport(() => {
+    calls += 1;
+    return new Promise<FeishuChatInfo>(() => {});
+  });
+  const ctx = makeCtx(db, {
+    now: () => 40_000,
+    transport: () => transport,
+    limits: { groupCheckTotalMs: 60, groupCheckRetryMs: [1, 1] },
+  });
+  const b = bind(db, 'bot9');
+  setFeishuAccessMode(db, b, 'everyone', 40_000);
+  const binding = F.getFeishuBinding(db, 'bot9')!;
+
+  const started = Date.now();
+  assert.equal(await checkBeforeSubmit(ctx, messageRow('bot9', binding.epoch, MEMBER_ID), binding), 'unreadable');
+  const elapsed = Date.now() - started;
+  assert.equal(calls, 1, 'the hanging call used up the whole time budget');
+  assert.ok(elapsed >= 40 && elapsed < 2_000, `took ${elapsed} ms`);
+});
+
+test('checkBeforeSubmit: a retry never runs the message after the switch was turned off or the group rebound', async () => {
+  for (const how of ['switch-off', 'rebind'] as const) {
+    const db = memoryDb();
+    const b = bind(db, 'bot10');
+    setFeishuAccessMode(db, b, 'everyone', 50_000);
+    const binding = F.getFeishuBinding(db, 'bot10')!;
+    let calls = 0;
+    let fail!: (error: Error) => void;
+    const transport = fakeTransport(() => {
+      calls += 1;
+      return new Promise<FeishuChatInfo>((_, reject) => {
+        fail = reject;
+      });
+    });
+    const ctx = makeCtx(db, { now: () => 50_000, transport: () => transport, limits: { groupCheckRetryMs: [1, 1] } });
+
+    const pending = checkBeforeSubmit(ctx, messageRow('bot10', binding.epoch, MEMBER_ID), binding);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(calls, 1, how);
+    if (how === 'switch-off') setFeishuAccessMode(db, binding, 'owner', 50_001);
+    else {
+      F.startFeishuRebind(db, 'bot10', false, 50_001);
+      F.activateFeishuBinding(db, 'bot10', { openId: OWNER_ID, name: '主人' }, { id: 'oc_2', name: '新群' }, 50_002);
+    }
+    fail(new Error('network blip'));
+    assert.equal(await pending, 'drop', how);
+    assert.equal(calls, 1, `${how}: no retry after the change`);
+    assert.deepEqual(F.getFeishuBinding(db, 'bot10')!.warnings, {}, how);
+  }
 });
 
 test('setFeishuAccessMode CAS refuses waiting_group, stale epoch, new appId, and unbound rows', () => {

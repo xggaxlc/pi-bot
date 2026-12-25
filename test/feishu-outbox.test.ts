@@ -648,17 +648,24 @@ test('native feishu_send plugin: dm/routine allowed, task/subagent/swarm refused
   };
   const ext = createFeishuSendPlugin(services as never);
   const tool = ext.tools[0]!;
-  const run = async (thread: Record<string, unknown>, args: Record<string, unknown>, callId: string, env?: ExecutionEnv) =>
-    await tool.execute(
+  const run = async (
+    thread: Record<string, unknown>,
+    args: Record<string, unknown>,
+    call: string | { callId: string; taskId: string; conversationId?: string },
+    env?: ExecutionEnv,
+  ) => {
+    const api = typeof call === 'string' ? { callId: call, taskId: `task-${call}` } : call;
+    return await tool.execute(
       args,
       {
         conversationId: 'c-nat',
-        callId,
         snapshot: async () => thread,
         env,
+        ...api,
       } as never,
       BACKGROUND_CONTEXT,
     );
+  };
 
   const rDm = await run({ botId: 'bot-nat', kind: 'dm' }, { text: 'native dm' }, 'call-dm-1');
   assert.equal(rDm.isError, false);
@@ -683,4 +690,42 @@ test('native feishu_send plugin: dm/routine allowed, task/subagent/swarm refused
   const rRem = await run({ botId: 'bot-nat', kind: 'dm' }, { image: 'a.png' }, 'call-rem-ok', remoteEnv);
   assert.equal(rRem.isError, false);
   assert.equal(fake.uploads.length, 1);
+});
+
+test('native feishu_send plugin: the de-duplication key is the conversation and the tool call task, not the model call id', async (t) => {
+  const h = makeDb();
+  t.after(h.close);
+  bind(h.db, 'bot-key', 'oc_key', 1_000, 'cli_key');
+  const fake = makeFakeTransport();
+  const ctx = makeCtx(h.db, { transport: () => fake.transport });
+  const services = {
+    store: { getBot: (id: string) => ({ id, name: id, defaultEnv: 'local' }) },
+    feishuSend: (inp: FeishuGroupSendInput) => sendToGroup(ctx, inp),
+  };
+  const tool = createFeishuSendPlugin(services as never).tools[0]!;
+  const run = async (conversationId: string, taskId: string, callId: string, text: string) =>
+    await tool.execute(
+      { text },
+      { conversationId, taskId, callId, snapshot: async () => ({ botId: 'bot-key', kind: 'dm' }) } as never,
+      BACKGROUND_CONTEXT,
+    );
+
+  // Some models number calls per turn (`functions.feishu_send:0`), so the same callId arrives in another
+  // conversation and again in the next turn of the same conversation: each call is a separate message.
+  const first = await run('conv-a', 'task-1', 'functions.feishu_send:0', 'first');
+  const otherConv = await run('conv-b', 'task-2', 'functions.feishu_send:0', 'other conversation');
+  const nextTurn = await run('conv-a', 'task-3', 'functions.feishu_send:0', 'second turn');
+  assert.deepEqual([first.isError, otherConv.isError, nextTurn.isError], [false, false, false]);
+  assert.deepEqual(fake.sent.map((p) => (p.content.kind === 'markdown' ? p.content.markdown : '')), ['first', 'other conversation', 'second turn']);
+
+  // The same call replayed after a crash (same conversation, call and tool task): nothing is sent twice.
+  const replay = await run('conv-a', 'task-3', 'functions.feishu_send:0', 'second turn');
+  assert.equal(replay.isError, false);
+  assert.equal(replay.output[0]!.text, FEISHU_SEND_TEXT.duplicateSent);
+  assert.equal(fake.sent.length, 3);
+
+  const keys = (h.db.prepare('SELECT request_id FROM feishu_outbox').all() as Array<{ request_id: string }>)
+    .map((r) => r.request_id)
+    .sort();
+  assert.deepEqual(keys, ['native:conv-a:task-1', 'native:conv-a:task-3', 'native:conv-b:task-2']);
 });

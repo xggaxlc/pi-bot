@@ -8,6 +8,7 @@ export type FeishuOutcome =
   | 'cancelled'
   | 'interrupted'
   | 'expired'
+  | 'unreadable'
   | 'bound'
   | 'empty'
   | 'unsupported';
@@ -18,6 +19,7 @@ export const FEISHU_WORDS: Record<Exclude<FeishuOutcome, 'answer'>, string> = {
   cancelled: '已取消，没有执行。',
   interrupted: '处理被中断，可能已完成一部分，请确认后重新发送。',
   expired: '等待太久，没有执行，请重新发送。',
+  unreadable: '暂时确认不了群信息，这条没有执行，请稍后再发。',
   bound: '已绑定这个群。之后在群里 @ 我就行。',
   empty: '我在。请在 @ 我的同一条消息里写上要做的事。',
   unsupported: '暂时只能看文字和图片，文件和音视频还不支持。',

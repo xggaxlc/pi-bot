@@ -44,6 +44,10 @@ const transport: FeishuTransport = {
   async chatInfo(_appId, chatId) {
     lookups += 1;
     const info = chats.get(chatId) ?? { external: false, chatStatus: 'normal', name: `群${chatId}` };
+    if (info === 'error-once') {
+      chats.delete(chatId);
+      throw new Error('chat api blip');
+    }
     if (info === 'error') throw new Error('chat api failed');
     return info as { external?: boolean; chatStatus?: string; name?: string };
   },
@@ -81,7 +85,7 @@ const transport: FeishuTransport = {
     return `img_up_${imageCalls.uploads.length}`;
   },
 };
-feishu.attachTransport(transport);
+if (process.env.LATE_TRANSPORT !== '1') feishu.attachTransport(transport);
 
 // Fault injection: the first Feishu submission fails once (native: dm.submit, ACP: the persisted wake).
 let failSubmit = process.env.FAIL_SUBMIT === '1';
@@ -212,6 +216,11 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
   groupLost: async (a) => feishu.onGroupLost(a.botId, a.chatId ?? 'oc_1', a.reason ?? 'bot_removed'),
   chat: async (a) => {
     chats.set(a.chatId, a.info);
+    return true;
+  },
+  /** Attaches the fake transport late, for the boot cases where it is not there yet when `FeishuService.start()` kicks. */
+  attachTransport: async () => {
+    feishu.attachTransport(transport);
     return true;
   },
   image: async (a) => {

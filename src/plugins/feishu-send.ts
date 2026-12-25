@@ -26,11 +26,15 @@ export function createFeishuSendPlugin(services: PluginServices) {
       const envId = resolveConversationEnvId(thread.env, services.store.getBot(thread.botId)?.defaultEnv);
       const isRemote = args.image !== undefined && !isLocalEnvId(envId);
       if (isRemote && !api.env) return failed(`会话绑定在远程机器 "${envId}" 上，但没有可用的执行环境，这次没有发送。`);
+      // `api.callId` comes from the model and is not unique across turns or conversations (some models number calls
+      // per turn, e.g. `functions.feishu_send:0`). The conversation and this call's durable tool task are: a rerun of
+      // the same call keeps its task id, while the next turn gets a new one.
+      const requestId = `native:${conversationKey(api.conversationId)}:${String(api.taskId)}`;
       const result = await services.feishuSend({
         botId: thread.botId,
         conversationId: conversationKey(api.conversationId),
         session: thread.kind === 'dm' ? 'dm' : isRoutineWorkerSession(thread) ? 'routine' : 'other',
-        requestId: api.callId,
+        requestId,
         text: args.text,
         image: args.image,
         ...(isRemote ? { remote: { env: api.env!, root: api.env!.cwd, context: ctx } } : {}),
