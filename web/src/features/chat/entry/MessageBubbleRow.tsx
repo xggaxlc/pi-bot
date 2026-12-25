@@ -4,29 +4,15 @@ import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
-import { AlertCircle, Bot, ChevronDown, Reply, Sparkles } from 'lucide-react';
+import { AlertCircle, Bot, Reply, Sparkles } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
 import { evaluateMessageFooterBadges } from '../../../lib/extExpr';
 import { entryHasThinking } from '../../../lib/entryThinking';
 import { userCopyText } from './rowModel';
+import { CollapsibleTextBubble } from './CollapsibleTextBubble';
 import { useI18n } from '../../../lib/i18n';
-
-const USER_COLLAPSE_MAX_LINES = 6;
-const USER_COLLAPSE_MAX_CHARS = 280;
-
-function isLongUserText(text: string): boolean {
-  if (text.length > USER_COLLAPSE_MAX_CHARS) return true;
-  let lines = 1;
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 10) {
-      lines += 1;
-      if (lines > USER_COLLAPSE_MAX_LINES) return true;
-    }
-  }
-  return false;
-}
 
 export function hasVisibleAssistantFooter(
   entry: Pick<ThreadEntry, 'role' | 'error' | 'telemetry'>,
@@ -70,7 +56,6 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   onOpenLightbox,
 }) => {
   const { t } = useI18n();
-  const [userExpanded, setUserExpanded] = React.useState(false);
   const isUser = entry.role === 'user';
   const isAssistantError = !isUser && Boolean(entry.error);
   const displayText = entry.text;
@@ -105,8 +90,6 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   }
 
   if (isUser) {
-    const collapsible = Boolean(displayText && isLongUserText(displayText));
-    const isCollapsed = collapsible && !userExpanded;
     const slashCommand = entry.slashCommand;
     // 「复制全文」复制的是一条**能直接重新提交**的输入：指令 + 正文。带正文的分支以前只复制正文，前缀丢了（#639）。
     const copyText = userCopyText(entry);
@@ -166,46 +149,11 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
             </div>
           </div>
         ) : displayText ? (
-          <div className="relative flex flex-col items-end max-w-[min(85%,600px)]">
-            <div className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
-              <div
-                className={
-                  isCollapsed
-                    ? 'px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
-                    : 'px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
-                }
-              >
-                {slashBadge}
-                {displayText}
-              </div>
-              {collapsible && (
-                <div
-                  className={
-                    isCollapsed
-                      ? 'absolute inset-x-0 bottom-0 flex items-end justify-start px-4 pt-10 pb-2 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_95%,transparent)] to-transparent'
-                      : 'flex items-center justify-start px-4 pb-2 pt-0.5'
-                  }
-                >
-                  <button
-                    type="button"
-                    onClick={() => setUserExpanded((prev) => !prev)}
-                    aria-expanded={userExpanded}
-                    className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
-                  >
-                    <span>{userExpanded ? t('chat.row.collapse') : t('chat.row.expand')}</span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                        userExpanded ? 'rotate-180' : 'rotate-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-              )}
-            </div>
-            <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
-              <MessageCopyButton text={copyText} isBot={false} />
-            </div>
-          </div>
+          <CollapsibleTextBubble
+            text={displayText}
+            copyText={copyText}
+            leading={slashBadge}
+          />
         ) : null}
       </div>
     );
