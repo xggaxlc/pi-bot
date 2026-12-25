@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  formatBrowserExtOutdatedHint,
   formatChangeSummary,
   formatExtensionError,
   formatFindResult,
@@ -121,4 +122,24 @@ test('ux 5 format: 单步工具回执保留扩展错误码', () => {
   );
   // 扩展自身异常仍走「执行失败」前缀。
   assert.equal(formatExtensionError('extension_error', 'boom', true), '浏览器扩展执行失败：boom');
+});
+
+test('ux 6 format: 扩展版本旧于平台内置时生成单行更新提示，其余状态返回空串', () => {
+  assert.equal(
+    formatBrowserExtOutdatedHint('0.2.0', '0.3.0'),
+    '（提示：当前浏览器扩展 v0.2.0 旧于平台内置 v0.3.0，部分新功能不可用；请让用户在 设置 → 浏览器 更新扩展。）',
+  );
+  // 去掉 v 前缀与首尾空白，避免出现 vv0.2.0。
+  assert.equal(
+    formatBrowserExtOutdatedHint(' v0.2.0 ', ' 0.10.0 '),
+    '（提示：当前浏览器扩展 v0.2.0 旧于平台内置 v0.10.0，部分新功能不可用；请让用户在 设置 → 浏览器 更新扩展。）',
+  );
+  // 相等、更新、语义化数字顺序（0.10.0 > 0.9.0）与 unknown 一律不提示。
+  assert.equal(formatBrowserExtOutdatedHint('0.3.0', '0.3.0'), '');
+  assert.equal(formatBrowserExtOutdatedHint('0.4.0', '0.3.0'), '');
+  assert.equal(formatBrowserExtOutdatedHint('0.10.0', '0.9.0'), '');
+  assert.equal(formatBrowserExtOutdatedHint(undefined, '0.3.0'), '');
+  assert.equal(formatBrowserExtOutdatedHint('0.2.0', undefined), '');
+  assert.equal(formatBrowserExtOutdatedHint('0.2.0-beta', '0.3.0'), '');
+  assert.equal(formatBrowserExtOutdatedHint('dev', '0.3.0'), '');
 });

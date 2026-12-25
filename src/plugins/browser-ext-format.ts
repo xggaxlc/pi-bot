@@ -1,4 +1,5 @@
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
+import { browserExtVersionState, parseVersionTriple } from '../runtime/version-compare.js';
 import { wrapExternal } from '../security/external-content.js';
 
 /**
@@ -33,6 +34,20 @@ export function formatExtensionError(code: string, message: string, isExtensionE
   if (isExtensionError) return `浏览器扩展执行失败：${message}`;
   const trimmed = code.trim();
   return trimmed && !message.includes(trimmed) ? `${message}（code=${trimmed}）` : message;
+}
+
+/**
+ * 扩展版本旧于平台内置时的尾部提示行（纯函数；非 outdated 一律返回空串）。
+ * 仅在工具调用失败时追加，让模型能区分「老扩展缺功能」与「平台 bug」。
+ */
+export function formatBrowserExtOutdatedHint(
+  reported: string | null | undefined,
+  builtin: string | null | undefined,
+): string {
+  if (browserExtVersionState(reported, builtin) !== 'outdated') return '';
+  const current = parseVersionTriple(reported)!;
+  const latest = parseVersionTriple(builtin)!;
+  return `（提示：当前浏览器扩展 v${current.join('.')} 旧于平台内置 v${latest.join('.')}，部分新功能不可用；请让用户在 设置 → 浏览器 更新扩展。）`;
 }
 
 

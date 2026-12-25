@@ -8,8 +8,9 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { num, opt, str } from '@earendil-works/pi-schema';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
+import { browserExtBuiltinVersion } from '../runtime/browser-ext-package.js';
 import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext-relay.js';
-import { asRecord, formatExtensionError } from './browser-ext-format.js';
+import { asRecord, formatBrowserExtOutdatedHint, formatExtensionError } from './browser-ext-format.js';
 
 type ToolApi = Parameters<Parameters<typeof defineTool>[0]['execute']>[1];
 type EnvApi = NonNullable<ToolApi['env']>;
@@ -32,9 +33,13 @@ async function callBrowser(
   });
   if (!res.ok) {
     // 错误码得原样带到回执里（见 formatExtensionError），模型才能复用已有应对策略。
+    const base = formatExtensionError(res.code, res.message, res.code === BROWSER_EXT_CODE_EXTENSION_ERROR);
+    // 实时读取当前资产的扩展版本：只在失败且确认为 outdated 时追加提示，避免成功回执刷屏或误导。
+    const reported = res.assetId ? services.browserExtAssetVersion?.(res.assetId) : undefined;
+    const hint = reported ? formatBrowserExtOutdatedHint(reported, browserExtBuiltinVersion()) : '';
     return {
       ok: false,
-      message: formatExtensionError(res.code, res.message, res.code === BROWSER_EXT_CODE_EXTENSION_ERROR),
+      message: hint ? `${base}\n${hint}` : base,
     };
   }
   return { ok: true, result: { ...asRecord(res.result), _assetId: res.assetId, _assetLabel: res.label } };

@@ -488,12 +488,20 @@ test('relay: hello 帧把扩展版本记进 status；老扩展不发 hello 不�
 
   // 老版本扩展：连上但不发 hello —— 版本为空，命令照常能跑（不许因为没上报就报错/断连）。
   assert.equal(env.relay.status().assets[0]!.version, undefined, '没上报前版本必须为空');
+  assert.equal(env.relay.assetVersion(minted.assetId), undefined);
+  assert.equal(env.relay.assetVersion('asset_nonexistent'), undefined);
   assert.equal((await env.relay.call('snapshot', {})).ok, true);
 
   // hello 与后续命令走同一条 socket、服务端按序处理：命令回来时版本一定已记上。
   ext.ws.send(JSON.stringify({ kind: 'hello', version: '0.2.0' }));
   assert.equal((await env.relay.call('snapshot', {})).ok, true);
   assert.equal(env.relay.status().assets[0]!.version, '0.2.0');
+  assert.equal(env.relay.assetVersion(minted.assetId), '0.2.0');
+
+  // 同连接再次 hello 更新版本：assetVersion 实时反映新值，不缓存旧值。
+  ext.ws.send(JSON.stringify({ kind: 'hello', version: '0.3.0' }));
+  assert.equal((await env.relay.call('snapshot', {})).ok, true);
+  assert.equal(env.relay.assetVersion(minted.assetId), '0.3.0');
 
   // 不带 version 的 hello、以及未来才有的未知 kind：都不许当未知命令报错，也不许断连。
   ext.ws.send(JSON.stringify({ kind: 'hello' }));
@@ -502,8 +510,15 @@ test('relay: hello 帧把扩展版本记进 status；老扩展不发 hello 不�
   const status = env.relay.status().assets[0]!;
   assert.equal(status.connected, true, '未知帧不得打断连接');
   assert.equal(status.version, undefined, '不带 version 的 hello 应把版本清回空');
+  assert.equal(env.relay.assetVersion(minted.assetId), undefined);
 
+  // 断连后 assetVersion 必须回到 undefined。
+  ext.ws.send(JSON.stringify({ kind: 'hello', version: '0.2.0' }));
+  assert.equal((await env.relay.call('snapshot', {})).ok, true);
+  assert.equal(env.relay.assetVersion(minted.assetId), '0.2.0');
   ext.close();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(env.relay.assetVersion(minted.assetId), undefined);
   await env.close();
 });
 

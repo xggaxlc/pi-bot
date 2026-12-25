@@ -449,6 +449,8 @@ export interface PluginServices {
     /** 可选：等扩展回执的上限（等待/批量操作可能比默认 30s 长）。 */
     timeoutMs?: number;
   }): Promise<BrowserExtCallResult>;
+  /** 只读查询指定资产当前连接的扩展上报版本（实时读取；未连接或老扩展未上报返回 undefined）。 */
+  browserExtAssetVersion?(assetId: string): string | undefined;
 
   // ------------------------------------------------------- feature extensions
   readonly extensionAuthoring?: ExtensionAuthoringService;

@@ -283,6 +283,13 @@ export class BrowserExtRelay {
     return { assets };
   }
 
+  /** 读取指定资产当前在线连接的扩展版本（实时读连接态；未连接或老扩展未上报返回 undefined）。 */
+  assetVersion(assetId: string): string | undefined {
+    const conn = this.connections.get(assetId);
+    if (!conn || conn.ws.readyState !== conn.ws.OPEN) return undefined;
+    return conn.version;
+  }
+
   private openConnections(): BrowserExtConnection[] {
     return [...this.connections.values()].filter((c) => c.ws.readyState === c.ws.OPEN);
   }

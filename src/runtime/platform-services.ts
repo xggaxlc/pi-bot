@@ -290,6 +290,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
               ...(typeof input.timeoutMs === 'number' ? { timeoutMs: input.timeoutMs } : {}),
             });
           },
+          browserExtAssetVersion: (assetId: string) => deps.browserExt!.assetVersion(assetId),
         }
       : {}),
     refreshBotThreads: async (botId: string) => {
