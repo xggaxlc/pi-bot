@@ -1,4 +1,8 @@
 export { PluginKernel } from './host.js';
+export {
+  DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
+  DEFAULT_KERNEL_LOAD_TIMEOUT_MS,
+} from './lifecycle-guard.js';
 export { KernelAcpService, type KernelAcpToolRegistration } from './acp-registry.js';
 export {
   KERNEL_CHANNEL_ENTRY_KIND,

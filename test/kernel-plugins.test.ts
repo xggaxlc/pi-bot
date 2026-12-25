@@ -88,6 +88,7 @@ describe('PluginKernel (Cordis microkernel)', () => {
         `,
       );
 
+      await kernel.presetPluginState('alpha-consumer', { enabled: true });
       await kernel.start();
 
       // Without provider, consumer stays pending and reports missing 'greeter'.
@@ -122,6 +123,7 @@ describe('PluginKernel (Cordis microkernel)', () => {
         `,
       );
 
+      await kernel.presetPluginState('zebra-provider', { enabled: true });
       await kernel.reloadPlugin('zebra-provider');
       consumer = kernel.getPlugin('alpha-consumer');
       const provider = kernel.getPlugin('zebra-provider');
@@ -214,6 +216,7 @@ describe('PluginKernel (Cordis microkernel)', () => {
         pluginSource('v1'),
       );
 
+      await kernel.presetPluginState('demo', { enabled: true });
       await kernel.start();
       const app = new Hono();
       registerKernelPlugins(app, { kernel });
@@ -355,6 +358,7 @@ describe('PluginKernel (Cordis microkernel)', () => {
         `,
       );
 
+      await kernel.presetPluginState('feishu-swarm', { enabled: true });
       await kernel.start();
       assert.equal(kernel.getPlugin('feishu-swarm')?.status, 'active');
 
@@ -499,6 +503,9 @@ describe('PluginKernel (Cordis microkernel)', () => {
         `,
       );
 
+      await kernel.presetPluginState('broken-plugin', { enabled: true });
+      await kernel.presetPluginState('symlink-escape', { enabled: true });
+      await kernel.presetPluginState('scoped-ok', { enabled: true });
       await kernel.start();
       assert.equal(kernel.getPlugin('broken-plugin')?.status, 'error');
       assert.match(kernel.getPlugin('broken-plugin')?.error ?? '', /boom from broken plugin/);
@@ -550,6 +557,7 @@ describe('PluginKernel (Cordis microkernel)', () => {
         `,
       );
 
+      await kernel.presetPluginState('guarded', { enabled: true });
       await kernel.start();
       const app = new Hono();
       app.use('*', writeGuard());
@@ -870,6 +878,8 @@ describe('PluginKernel (Cordis microkernel)', () => {
         `,
       );
 
+      await kernel.presetPluginState('demo', { enabled: true });
+      await kernel.presetPluginState('escape-other', { enabled: true });
       await kernel.start();
       assert.equal(kernel.getPlugin('demo')?.status, 'active');
       assert.equal(kernel.getPlugin('escape-other')?.status, 'error');

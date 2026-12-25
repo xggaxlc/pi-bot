@@ -114,6 +114,7 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
         },
       );
 
+      await kernel.presetPluginState('ui-demo', { enabled: true });
       await kernel.start();
 
       const app = new Hono();
@@ -288,6 +289,7 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
         },
       );
 
+      await kernel.presetPluginState('cache-demo', { enabled: true });
       await kernel.start();
 
       const first = await kernel.getClientBundle('cache-demo');
@@ -461,6 +463,9 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
       );
       fs.symlinkSync(outsideFile, path.join(brokenDir, 'client.ts'));
 
+      await kernel.presetPluginState('healthy-ui', { enabled: true });
+      await kernel.presetPluginState('no-client', { enabled: true });
+      await kernel.presetPluginState('broken-client', { enabled: true });
       await kernel.start();
       const app = new Hono();
       registerKernelPlugins(app, { kernel });

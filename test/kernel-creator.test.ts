@@ -725,6 +725,7 @@ describe('Kernel Plugin Creator Mode', () => {
     } as never);
 
     try {
+      await env.kernel.presetPluginState('feishu-swarm-bridge', { enabled: true });
       await env.kernel.start();
 
       const view = env.kernel.getPlugin('feishu-swarm-bridge');
