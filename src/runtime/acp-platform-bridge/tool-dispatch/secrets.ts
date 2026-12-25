@@ -7,15 +7,42 @@ import {
   redactWithNeedles,
   resolveBotSecretsForExecution,
 } from '../../../domain/secrets.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveDataDir } from '../../../config.js';
 import type { BotConfig } from '../../../domain/types.js';
 import { isPlatformOnlyEnvKey } from '../../acp/process-pool.js';
 import { defaultLocalEnv } from '../../conversation-env.js';
-import { normalizeVncPassword } from '../../desktop/env.js';
 import { applyShellIsolation } from '../../shell-isolation.js';
 import type { PluginServices } from '../../services.js';
 import { awaitBridgeToolApproval, type BridgeApprovalDeps } from '../bridge-approval.js';
 import type { AcpBridgeSessionContext, BridgeToolResult } from '../types.js';
 import { resolveAcpWorkspaceRoot } from './messaging.js';
+
+function extractEffectiveVncPassword(raw: string | undefined): string | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^[\x20-\x7e]+$/.test(trimmed)) return undefined;
+  return trimmed.length > 8 ? trimmed.slice(0, 8) : trimmed;
+}
+
+function readManagedVncKeyFiles(): string[] {
+  const dataDir = resolveDataDir();
+  const out: string[] = [];
+  for (const rel of ['desktop/vnc.key', 'plugin-data/desktop/vnc.key']) {
+    try {
+      const file = path.join(dataDir, rel);
+      const st = fs.lstatSync(file);
+      if (!st.isFile() || st.size > 4096) continue;
+      const raw = fs.readFileSync(file, 'utf8').trim();
+      if (raw && /^[\x21-\x7e]{6,8}$/.test(raw)) {
+        out.push(raw, raw.slice(0, 8));
+      }
+    } catch {
+      // ignore unreadable/missing key file
+    }
+  }
+  return out;
+}
 
 const DEFAULT_SECRET_BASH_TIMEOUT_SEC = 120;
 const MAX_SECRET_BASH_TIMEOUT_SEC = 600;
@@ -169,8 +196,13 @@ export async function runSecretBashTool(
   const cwd = await resolveAcpWorkspaceRoot(services, bot, context.conversationId, deps.options.acpConfigPath);
   const adminPassword = process.env.PI_BOT_PASSWORD?.trim();
   const desktopPassword = process.env.PI_BOT_DESKTOP_PASSWORD?.trim();
-  const effectiveDesktopPassword = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password;
-  const extraRedactions = [adminPassword, desktopPassword, effectiveDesktopPassword].filter(
+  const effectiveDesktopPassword = extractEffectiveVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD);
+  const extraRedactions = [
+    adminPassword,
+    desktopPassword,
+    effectiveDesktopPassword,
+    ...readManagedVncKeyFiles(),
+  ].filter(
     (v): v is string => Boolean(v),
   );
   const globalSecretValues =

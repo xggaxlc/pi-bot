@@ -12,7 +12,6 @@ export const enDialogs = {
   'dialogs.eb.group': 'Failed to load Group modal',
   'dialogs.eb.clone': 'Failed to load Clone modal',
   'dialogs.eb.inspector': 'Failed to load Workspace panel',
-  'dialogs.eb.desktop': 'Failed to load Remote Desktop panel',
   'dialogs.eb.todo': 'Failed to load Todo panel',
   'dialogs.eb.scheduleDetail': 'Failed to load scheduled task details',
   'dialogs.eb.stopAll': 'Failed to load Stop All dialog',

@@ -473,4 +473,10 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.cancel': "取消",
   'kplug.builtin': "內建",
   'kplug.builtinHint': "內建核心外掛（可停用或設定，不可解除安裝）",
+  'kplug.installDeps': "安裝依賴",
+  'kplug.installingDeps': "正在安裝依賴…",
+  'kplug.depsInstalled': "已安裝核心外掛「{id}」的依賴並熱重載",
+  'kplug.depsInstallFail': "安裝依賴失敗",
+  'kplug.depsReady': "依賴已安裝",
+  'kplug.depsMissing': "未安裝依賴",
 };

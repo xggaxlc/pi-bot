@@ -58,8 +58,6 @@ export const zhHansShell: Record<keyof typeof enShell, string> = {
   'palette.sidebar.collapse': '收起侧边栏',
   'palette.inspector.collapse': '收起右侧工作台',
   'palette.inspector.expand': '打开右侧工作台',
-  'palette.desktop.label': '打开/关闭电脑桌面',
-  'palette.desktop.desc': '显示或收起内置远程电脑桌面面板',
   'palette.stopAll.label': '全部停止',
   'palette.stopAll.desc': '停止当前智能体发起的全部工作',
   'palette.createBot.label': '新建智能体',

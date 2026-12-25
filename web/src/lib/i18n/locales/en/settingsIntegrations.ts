@@ -471,4 +471,10 @@ export const enSettingsIntegrations = {
   'kplug.cancel': "Cancel",
   'kplug.builtin': "Built-in",
   'kplug.builtinHint': "Built-in kernel plugin (configurable & toggleable, cannot be uninstalled)",
+  'kplug.installDeps': "Install deps",
+  'kplug.installingDeps': "Installing deps…",
+  'kplug.depsInstalled': "Installed dependencies and reloaded \"{id}\"",
+  'kplug.depsInstallFail': "Failed to install dependencies",
+  'kplug.depsReady': "Deps installed",
+  'kplug.depsMissing': "Deps missing",
 } as const;

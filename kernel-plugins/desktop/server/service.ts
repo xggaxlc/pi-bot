@@ -1,15 +1,15 @@
 import child_process from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { resolveDataDir } from '../../config.js';
 import type {
+  DesktopLogger,
   DesktopPlatformKind,
   DesktopSetupProgress,
   DesktopStartResult,
   DesktopStatus,
-} from '../../contracts/desktop.js';
-import { createLogger, type Logger } from '../../log.js';
+} from '../shared/types.js';
 import {
   buildIsolatedDesktopEnv,
   buildXstartupScript,
@@ -35,6 +35,7 @@ import {
   type DesktopRunSetupCommandFn,
   type DesktopSpawnFn,
 } from './setup-runner.js';
+import { migrateLegacyDesktopState } from './migrate.js';
 import { probeDesktopStatus } from './status-probe.js';
 
 export {
@@ -52,7 +53,10 @@ export {
   type PrimaryXorgDisplay,
 };
 
-const defaultLog = createLogger('desktop-service');
+const noopLogger: DesktopLogger = {
+  info() {},
+  warn() {},
+};
 
 export interface DesktopServiceDeps {
   platform?: NodeJS.Platform;
@@ -64,6 +68,8 @@ export interface DesktopServiceDeps {
   runSetupCommand?: DesktopRunSetupCommandFn;
   killProcess?: (pid: number, signal?: NodeJS.Signals | number) => void;
   verifyManagedPid?: (pid: number) => boolean;
+  desktopDir?: string;
+  legacyDesktopDir?: string;
   dataDir?: string;
   host?: string;
   port?: number;
@@ -72,7 +78,7 @@ export interface DesktopServiceDeps {
   readyTimeoutMs?: number;
   readyPollIntervalMs?: number;
   stopTimeoutMs?: number;
-  logger?: Logger;
+  logger?: DesktopLogger;
 }
 
 export class DesktopService {
@@ -85,7 +91,9 @@ export class DesktopService {
   private readonly setupRunner: DesktopSetupRunner;
   private readonly customKillProcess: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
   private readonly verifyManagedPid: (pid: number) => boolean;
-  private readonly dataDir: string;
+  private readonly resolvedDesktopDir: string;
+  private readonly legacyDesktopDir: string | undefined;
+  private legacyKeyMigrationError: string | undefined;
   private readonly configuredHost: string | undefined;
   private readonly configuredPort: number | undefined;
   private readonly configuredDisplay: string | undefined;
@@ -93,7 +101,7 @@ export class DesktopService {
   private readonly readyTimeoutMs: number;
   private readonly readyPollIntervalMs: number;
   private readonly stopTimeoutMs: number;
-  private readonly log: Logger;
+  private readonly log: DesktopLogger;
 
   private trackedPid: number | undefined;
   private xvncChild: DesktopChildProcess | undefined;
@@ -116,7 +124,10 @@ export class DesktopService {
     this.setupRunner = new DesktopSetupRunner(runSetupCommandFn);
     this.customKillProcess = deps.killProcess;
     this.verifyManagedPid = deps.verifyManagedPid ?? defaultVerifyManagedPid;
-    this.dataDir = deps.dataDir ?? resolveDataDir();
+    this.resolvedDesktopDir =
+      deps.desktopDir ?? (deps.dataDir ? path.join(deps.dataDir, 'desktop') : path.join(os.tmpdir(), 'pi-bot-desktop'));
+    this.legacyDesktopDir =
+      deps.legacyDesktopDir ?? (deps.dataDir ? path.join(deps.dataDir, 'desktop') : undefined);
     this.configuredHost = deps.host;
     this.configuredPort = deps.port;
     this.configuredDisplay = deps.display;
@@ -124,7 +135,12 @@ export class DesktopService {
     this.readyTimeoutMs = deps.readyTimeoutMs ?? 5000;
     this.readyPollIntervalMs = deps.readyPollIntervalMs ?? 80;
     this.stopTimeoutMs = deps.stopTimeoutMs ?? 1500;
-    this.log = deps.logger ?? defaultLog;
+    this.log = deps.logger ?? noopLogger;
+    this.legacyKeyMigrationError = migrateLegacyDesktopState({
+      legacyDir: this.legacyDesktopDir,
+      newDir: this.resolvedDesktopDir,
+      log: this.log,
+    });
   }
 
   private runWithLifecycleLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -149,7 +165,7 @@ export class DesktopService {
   }
 
   private desktopDir(): string {
-    return path.join(this.dataDir, 'desktop');
+    return this.resolvedDesktopDir;
   }
 
   private runtimeDir(): string {
@@ -188,6 +204,9 @@ export class DesktopService {
   }
 
   private ensureManagedVncAuth(): { password: string; passwdFile: string } {
+    if (this.legacyKeyMigrationError && !normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password) {
+      throw new Error(this.legacyKeyMigrationError);
+    }
     const dir = this.desktopDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
@@ -233,6 +252,7 @@ export class DesktopService {
   getRfbPassword(): string | undefined {
     const envNormalized = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD);
     if (envNormalized.password) return envNormalized.password;
+    if (this.legacyKeyMigrationError) return undefined;
     if (this.platformKind() === 'linux' && !this.isExternalDesktopMode()) {
       return this.readManagedKeyFile();
     }
@@ -341,7 +361,13 @@ export class DesktopService {
       return { ok: true, status: current };
     }
 
-    const { passwdFile } = this.ensureManagedVncAuth();
+    let passwdFile: string;
+    try {
+      ({ passwdFile } = this.ensureManagedVncAuth());
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '桌面 VNC 密码准备失败';
+      return { ok: false, status: { ...current, message } };
+    }
     const [primaryXorg, hasX11vnc] = await Promise.all([
       Promise.resolve(this.detectPrimaryXorgDisplayFn()),
       Promise.resolve(this.whichCommand('x11vnc')),
@@ -498,7 +524,6 @@ export class DesktopService {
     }
 
     if (!ready || cancelled) {
-      // Capture failure reason before doStop() sends SIGTERM and triggers exit handlers.
       const capturedEarlyExit = exitedEarly ? exitError : '';
       const timedOut = !ready && !exitedEarly && !cancelled;
       const detail = stderrSnippet.trim().replace(/\s+/g, ' ');
@@ -614,7 +639,7 @@ export class DesktopService {
         process.kill(-pid, signal);
         return;
       } catch {
-        // fall through to single-process termination if process group does not exist
+        // fall through
       }
     }
 

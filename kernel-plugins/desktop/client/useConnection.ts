@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import type { DesktopQualityMode, DesktopStartResult, DesktopStatus } from '../../types';
-import { api } from '../../lib/api';
+import { api, useI18n } from 'pi-bot/client';
+import type {
+  DesktopQualityMode,
+  DesktopQualitySetting,
+  DesktopStartResult,
+  DesktopStatus,
+} from '../shared/types.js';
 import {
   buildDesktopWsUrl,
   createBoundedRenderQueue,
@@ -12,8 +17,8 @@ import {
   shouldPollDesktopStatus,
   type DesktopSize,
   type WsConnectionState,
-} from './desktopHelpers';
-import { t as translate } from '../../lib/i18n';
+} from './helpers';
+import { getDesktopCopy } from './i18n';
 
 const HIDDEN_PAUSE_DELAY_MS = 30_000;
 
@@ -23,6 +28,7 @@ export interface UseDesktopConnectionOptions {
   open: boolean;
   initialStatus?: DesktopStatus | null;
   initialPaused?: boolean;
+  defaultQuality?: DesktopQualitySetting;
   canvasRef: React.RefObject<HTMLCanvasElement>;
 }
 
@@ -57,8 +63,12 @@ export function useDesktopConnection({
   open,
   initialStatus = null,
   initialPaused = false,
+  defaultQuality = 'auto',
   canvasRef,
 }: UseDesktopConnectionOptions): UseDesktopConnectionResult {
+  const { locale } = useI18n();
+  const copy = getDesktopCopy(locale);
+
   const [status, setStatus] = useState<DesktopStatus | null>(initialStatus);
   const [statusLoading, setStatusLoading] = useState<boolean>(initialStatus === null);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -66,7 +76,9 @@ export function useDesktopConnection({
   const [wsError, setWsError] = useState<string | null>(null);
   const [paused, setPaused] = useState<boolean>(initialPaused);
   const [manuallyStopped, setManuallyStopped] = useState<boolean>(false);
-  const [quality, setQuality] = useState<DesktopQualityMode>(() => resolveInitialDesktopQuality());
+  const [quality, setQuality] = useState<DesktopQualityMode>(() =>
+    resolveInitialDesktopQuality(undefined, defaultQuality),
+  );
   const [bandwidthBps, setBandwidthBps] = useState<number>(0);
   const [actionBusy, setActionBusy] = useState<DesktopActionBusy>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -78,6 +90,9 @@ export function useDesktopConnection({
   const wsRef = useRef<WebSocket | null>(null);
   const qualityRef = useRef<DesktopQualityMode>(quality);
   qualityRef.current = quality;
+
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
 
   const desktopSizeRef = useRef<DesktopSize>(desktopSize);
   desktopSizeRef.current = desktopSize;
@@ -95,7 +110,6 @@ export function useDesktopConnection({
     for (const resolve of resolvers) resolve();
   }, []);
 
-  // React 提交 canvas width/height 属性变化后释放渲染队列等待
   useEffect(() => {
     flushResizeCommitResolvers();
   }, [desktopSize.width, desktopSize.height, flushResizeCommitResolvers]);
@@ -103,7 +117,7 @@ export function useDesktopConnection({
   const fetchStatus = useCallback(async (opts?: { silent?: boolean }): Promise<DesktopStatus | null> => {
     if (!opts?.silent) setStatusLoading(true);
     try {
-      const next = await api<DesktopStatus>('/api/desktop/status', { cache: 'no-store' });
+      const next = await api<DesktopStatus>('/api/p/desktop/status', { cache: 'no-store' });
       setStatus(next);
       setStatusError(null);
       if (next.resolution) {
@@ -117,7 +131,7 @@ export function useDesktopConnection({
       }
       return next;
     } catch (err) {
-      const message = err instanceof Error ? err.message : translate('ws.desktop.errStatus');
+      const message = err instanceof Error ? err.message : copyRef.current.errStatus;
       setStatusError(message);
       return null;
     } finally {
@@ -125,13 +139,11 @@ export function useDesktopConnection({
     }
   }, []);
 
-  // 打开面板时拉取一次状态
   useEffect(() => {
     if (!open) return;
     void fetchStatus();
   }, [open, fetchStatus]);
 
-  // 未安装或正在安装时轮询状态，安装完成自动进入桌面
   const statusInstalled = status?.installed;
   const setupState = status?.setup.state;
   useEffect(() => {
@@ -144,7 +156,6 @@ export function useDesktopConnection({
     return () => window.clearInterval(id);
   }, [open, statusInstalled, setupState, fetchStatus]);
 
-  // 标签页后台超过 30 秒自动断开 WebSocket 省流，切回前台自动重连
   useEffect(() => {
     if (!open || typeof document === 'undefined' || typeof window === 'undefined') return;
     let hiddenTimer: number | null = null;
@@ -194,32 +205,29 @@ export function useDesktopConnection({
     }
   }, []);
 
-  const applyDesktopSize = useCallback(
-    (nextW: number, nextH: number) => {
-      if (nextW <= 0 || nextH <= 0) return;
-      const changed = desktopSizeRef.current.width !== nextW || desktopSizeRef.current.height !== nextH;
-      if (!changed) return;
-      const nextSize = { width: nextW, height: nextH };
-      desktopSizeRef.current = nextSize;
-      setDesktopSize(nextSize);
-      renderQueueRef.current.enqueue(
-        () =>
-          new Promise<void>((resolve) => {
-            if (typeof window === 'undefined') {
-              resolve();
-              return;
-            }
-            const timer = window.setTimeout(resolve, 50);
-            resizeCommitResolversRef.current.push(() => {
-              window.clearTimeout(timer);
-              resolve();
-            });
-          }),
-        { droppable: false },
-      );
-    },
-    [],
-  );
+  const applyDesktopSize = useCallback((nextW: number, nextH: number) => {
+    if (nextW <= 0 || nextH <= 0) return;
+    const changed = desktopSizeRef.current.width !== nextW || desktopSizeRef.current.height !== nextH;
+    if (!changed) return;
+    const nextSize = { width: nextW, height: nextH };
+    desktopSizeRef.current = nextSize;
+    setDesktopSize(nextSize);
+    renderQueueRef.current.enqueue(
+      () =>
+        new Promise<void>((resolve) => {
+          if (typeof window === 'undefined') {
+            resolve();
+            return;
+          }
+          const timer = window.setTimeout(resolve, 50);
+          resizeCommitResolversRef.current.push(() => {
+            window.clearTimeout(timer);
+            resolve();
+          });
+        }),
+      { droppable: false },
+    );
+  }, []);
 
   const shouldConnectWs = Boolean(
     open &&
@@ -230,7 +238,6 @@ export function useDesktopConnection({
       (status.running || status.managed),
   );
 
-  // 管理 WebSocket 画面流与二进制脏矩形渲染
   useEffect(() => {
     if (!shouldConnectWs || typeof window === 'undefined') {
       setBandwidthBps(0);
@@ -363,7 +370,7 @@ export function useDesktopConnection({
     ws.onerror = () => {
       if (disposed || intentionalClose || suppressWsErrorRef.current) return;
       setWsState('error');
-      setWsError(translate('ws.desktop.errConn'));
+      setWsError(copyRef.current.errConn);
     };
 
     ws.onclose = (event) => {
@@ -431,12 +438,12 @@ export function useDesktopConnection({
   );
 
   const handleStartDesktop = useCallback(
-    () => runStartOrRestart('start', '/api/desktop/start', translate('ws.desktop.errStart')),
+    () => runStartOrRestart('start', '/api/p/desktop/start', copyRef.current.errStart),
     [runStartOrRestart],
   );
 
   const handleRestartDesktop = useCallback(
-    () => runStartOrRestart('restart', '/api/desktop/restart', translate('ws.desktop.errRestart')),
+    () => runStartOrRestart('restart', '/api/p/desktop/restart', copyRef.current.errRestart),
     [runStartOrRestart],
   );
 
@@ -447,14 +454,14 @@ export function useDesktopConnection({
     suppressWsErrorRef.current = true;
     setManuallyStopped(true);
     try {
-      const res = await api<DesktopStartResult>('/api/desktop/stop', { method: 'POST' });
+      const res = await api<DesktopStartResult>('/api/p/desktop/stop', { method: 'POST' });
       if (res.status) {
         setStatus(res.status);
       }
       if (!res.ok) {
         suppressWsErrorRef.current = false;
         setManuallyStopped(prevManuallyStopped);
-        setActionError(res.status?.message || translate('ws.desktop.errStop'));
+        setActionError(res.status?.message || copyRef.current.errStop);
         return;
       }
       setWsState('disconnected');
@@ -462,7 +469,7 @@ export function useDesktopConnection({
     } catch (err) {
       suppressWsErrorRef.current = false;
       setManuallyStopped(prevManuallyStopped);
-      setActionError(err instanceof Error ? err.message : translate('ws.desktop.errStop'));
+      setActionError(err instanceof Error ? err.message : copyRef.current.errStop);
     } finally {
       setActionBusy(null);
     }
@@ -472,10 +479,10 @@ export function useDesktopConnection({
     setActionBusy('setup');
     setActionError(null);
     try {
-      await api<{ ok: boolean; setup: DesktopStatus['setup'] }>('/api/desktop/setup', { method: 'POST' });
+      await api<{ ok: boolean; setup: DesktopStatus['setup'] }>('/api/p/desktop/setup', { method: 'POST' });
       await fetchStatus({ silent: true });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : translate('ws.desktop.errSetup'));
+      setActionError(err instanceof Error ? err.message : copyRef.current.errSetup);
     } finally {
       setActionBusy(null);
     }

@@ -78,7 +78,7 @@ export const HOME_MODULE_HINTS = [
   'domain/skills',
   'domain/environments',
   'runtime/shell-isolation',
-  'runtime/desktop/env',
+  'kernel-plugins/desktop/server/env',
   'cli/doctor',
   'cli/daemon',
   'cli/logs',

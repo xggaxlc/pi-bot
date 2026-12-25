@@ -601,7 +601,7 @@ const GEOMETRY_ONLY_TOKENS: readonly string[] = [];
 /** 不是主题 token、但会以 `var()` 形式出现的变量：逐个写明为什么允许它不在主题块里。 */
 const NON_THEME_VARS: Record<string, string> = {
   '--inspector-w': '右侧任务面板宽度，由 RightTaskPanel 用内联 style 注入（拖拽改宽），使用处带 var(--inspector-w,360px)',
-  '--desktop-panel-w': '桌面面板宽度，由 DesktopPanel 用内联 style 注入，使用处带 var(--desktop-panel-w,640px)',
+  '--plugin-panel-w': '插件工作区面板宽度，由 WorkspacePanelDock 用内联 style 注入，使用处带 var(--plugin-panel-w,640px)',
   '--safe-pt-base': 'pt-safe 留的覆盖旋钮，index.css 里以 var(--safe-pt-base, 0px) 使用',
   '--safe-pb-base': 'pb-safe 留的覆盖旋钮，index.css 里以 var(--safe-pb-base, 0px) 使用',
   '--font-sans': '只出现在沙盒 iframe 的 srcdoc 里（iframe 读不到宿主变量），使用处带 system-ui 等 fallback',
@@ -994,7 +994,10 @@ test('Switch 原语与全站开关、表单勾选框及非状态交互控件统�
   const logoSrc = readWebSource('components/PiBotLogo.tsx');
   assert.ok(logoSrc.includes('var(--accent-brand'), 'PiBotLogo 应接入 --accent-brand 变量');
   assert.equal(readWebSource('components/ErrorBoundary.tsx').includes('#181816'), false);
-  assert.equal(readWebSource('features/desktop/DesktopSetupGuide.tsx').includes('#181816'), false);
+  assert.equal(
+    fs.readFileSync(path.resolve(webRoot, '..', 'kernel-plugins/desktop/client/desktop.css'), 'utf8').includes('#181816'),
+    false,
+  );
 });
 
 test('UI 圆角尺度收紧、组件禁用大号硬编码圆角且三栏/设置弹窗顶栏对齐', () => {

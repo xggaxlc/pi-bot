@@ -56,8 +56,6 @@ export const enShell = {
   'palette.sidebar.collapse': 'Collapse Sidebar',
   'palette.inspector.collapse': 'Hide Workspace Panel',
   'palette.inspector.expand': 'Show Workspace Panel',
-  'palette.desktop.label': 'Toggle Remote Desktop',
-  'palette.desktop.desc': 'Show or hide the built-in remote desktop panel',
   'palette.stopAll.label': 'Stop All',
   'palette.stopAll.desc': 'Stop all active work started by the current Bot',
   'palette.createBot.label': 'New Bot',

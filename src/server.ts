@@ -31,7 +31,6 @@ import { registerAudit } from './routes/audit.js';
 import { registerBotTransfer } from './routes/bot-transfer.js';
 import { registerBrowserExt } from './routes/browser-ext.js';
 import { registerBots } from './routes/bots.js';
-import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEditor } from './routes/editor.js';
 import { registerEnvironments } from './routes/environments.js';
 import { registerKernelPlugins } from './routes/kernel-plugins.js';
@@ -59,6 +58,7 @@ import { registerFeishu } from './routes/feishu.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { defaultAllowedHosts, hostGuard, parseAllowedHosts } from './routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
+import { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } from './routes/ws-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
@@ -68,7 +68,6 @@ import { WorkItemsBootError } from './runtime/work-items-boot.js';
 import { createGracefulShutdown, installCrashHandlers } from './runtime/crash.js';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
 import { sweepTransferTmpOnStartup } from './runtime/bot-transfer-import.js';
-import { DesktopService } from './runtime/desktop/service.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
 import { createLogger, runWithLogContext } from './log.js';
@@ -418,10 +417,6 @@ registerPlugins(app, platform);
 // ----------------------------------------------------------- kernel plugins
 registerKernelPlugins(app, platform);
 
-// ------------------------------------------------------------------ desktop
-const desktopService = new DesktopService();
-registerDesktop(app, desktopService);
-
 // 浏览器扩展：资产管理 HTTP 面（token 由 /api/auth/browser-pair 签发）；WS 中继在 listen 后 attach 到同一台 http server。
 registerBrowserExt(app, { relay: platform.browserExt });
 
@@ -698,8 +693,8 @@ assertPrompts();
 
 const port = DEFAULTS.port;
 let httpServer: ReturnType<typeof serve> | undefined;
-let desktopWs: DesktopWebSocketHandle | undefined;
 let browserExtWsClose: (() => Promise<void>) | undefined;
+let kernelWsClose: (() => Promise<void>) | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
@@ -732,24 +727,23 @@ if (!process.env.PI_BOT_NO_SERVE) {
     req.once('close', clear);
     res.once('close', clear);
   });
-  desktopWs = attachDesktopWebSocket(httpServer, desktopService, {
-    allowedHosts: extraAllowedHosts,
-    allowedOrigins,
-  });
   browserExtWsClose = platform.browserExt.attach(httpServer);
+  kernelWsClose = platform.kernel.http.attachUpgradeServer(httpServer, {
+    verifyUpgrade: (req) => verifyWebSocketUpgradeRequest(req, { allowedHosts: extraAllowedHosts, allowedOrigins }),
+    verifyHostOnly: (req) => verifyWebSocketHostOnly(req, { allowedHosts: extraAllowedHosts }),
+  });
 }
 
-export { app, platform, maintenance, desktopService };
+export { app, platform, maintenance };
 
 const stopAll = async () => {
   maintenance.stop();
   staleWork.stop();
   alarmAudit.stop();
   httpServer?.close();
-  await desktopWs?.close();
+  await kernelWsClose?.();
   await browserExtWsClose?.();
   (httpServer as { closeIdleConnections?: () => void } | undefined)?.closeIdleConnections?.();
-  await desktopService.stop();
   await platform.stop();
 };
 const gracefulShutdown = createGracefulShutdown({ stop: stopAll, logger: log });

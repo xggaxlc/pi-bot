@@ -3,7 +3,6 @@ export * from './background-jobs.js';
 export * from './bot.js';
 export * from './bot-transfer.js';
 export * from './changelog.js';
-export * from './desktop.js';
 export * from './environments.js';
 export * from './plugin-shared.js';
 export * from './external-mcp.js';

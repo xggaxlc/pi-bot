@@ -209,15 +209,6 @@ export { WORK_HISTORY_PAGE_SIZE, resolveThinkingValue } from '../../../src/contr
 
 export type { ExternalMcpOAuthClientType, ExternalMcpOAuthClientView } from '../../../src/contracts/external-mcp.js';
 
-export type {
-  DesktopDependencyItem,
-  DesktopPlatformKind,
-  DesktopQualityMode,
-  DesktopSetupProgress,
-  DesktopStartResult,
-  DesktopStatus,
-} from '../../../src/contracts/desktop.js';
-
 /**
  * `GET /api/editor/target`（工作台「工作区」区 / 命令面板「在 VS Code 中打开当前工作区」）的响应体。
  * 形状只有一份：后端 `src/contracts/editor.ts`；前端不在这里重复定义（曾经本地临时复制过一份，契约落地后已改回 re-export）。

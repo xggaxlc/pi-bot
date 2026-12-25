@@ -4,6 +4,8 @@ export type DesktopMode = 'primary-x11vnc' | 'virtual-xvnc' | 'external' | 'darw
 
 export type DesktopQualityMode = 'hd' | 'saver';
 
+export type DesktopQualitySetting = 'auto' | DesktopQualityMode;
+
 export interface DesktopDependencyItem {
   name: string;
   installed: boolean;
@@ -47,4 +49,15 @@ export interface DesktopStartResult {
 export interface DesktopSetupResponse {
   ok: boolean;
   setup: DesktopSetupProgress;
+}
+
+export interface DesktopPluginConfig {
+  resolution?: string;
+  port?: number;
+  defaultQuality?: DesktopQualitySetting;
+}
+
+export interface DesktopLogger {
+  info(message: string, ...args: unknown[]): void;
+  warn(message: string, ...args: unknown[]): void;
 }

@@ -3,7 +3,7 @@ import type {
   DesktopPlatformKind,
   DesktopSetupProgress,
   DesktopStatus,
-} from '../../contracts/desktop.js';
+} from '../shared/types.js';
 import { parsePositivePort, type PrimaryXorgDisplay } from './env.js';
 import { DESKTOP_APT_COMMAND, DESKTOP_INSTALL_COMMAND } from './setup-runner.js';
 
@@ -185,17 +185,17 @@ export async function probeDesktopStatus(ctx: DesktopStatusProbeContext): Promis
   if (primaryXorg && !hasX11vnc) {
     if (!installed) {
       message = passwordlessSudo
-        ? `检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但缺少 x11vnc（可运行 pi-bot desktop primary 安装），且轻量虚拟桌面依赖尚未安装（可一键自动安装或运行 pi-bot desktop setup）`
-        : `检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但缺少 x11vnc（可运行 pi-bot desktop primary 安装），且轻量虚拟桌面依赖尚未安装（请在终端运行 pi-bot desktop setup）`;
+        ? `检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但缺少 x11vnc（可安装 x11vnc 直连主桌面），且轻量虚拟桌面依赖尚未安装（可一键自动安装或执行下方 apt 命令）`
+        : `检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但缺少 x11vnc（可安装 x11vnc 直连主桌面），且轻量虚拟桌面依赖尚未安装（请在终端执行下方 apt 命令）`;
     } else if (running) {
       message = `轻量桌面运行中 (${host}:${port}, DISPLAY=${display})；已检测到主桌面 (${primaryXorg.display}) 但未安装 x11vnc`;
     } else {
-      message = `已检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但未安装 x11vnc（运行 pi-bot desktop primary 可直连主桌面）；当前将使用虚拟桌面`;
+      message = `已检测到本机主桌面 (DISPLAY=${primaryXorg.display})，但未安装 x11vnc（安装 x11vnc 后可直连主桌面）；当前将使用虚拟桌面`;
     }
   } else if (!installed) {
     message = passwordlessSudo
-      ? '尚未安装轻量桌面依赖，可一键自动安装或运行 pi-bot desktop setup'
-      : '尚未安装轻量桌面依赖，请在终端运行 pi-bot desktop setup';
+      ? '尚未安装轻量桌面依赖，可一键自动安装或在终端执行下方 apt 命令'
+      : '尚未安装轻量桌面依赖，请在终端执行下方 apt 命令';
   } else if (running) {
     message = `轻量桌面运行中 (${host}:${port}, DISPLAY=${display})`;
   } else {
