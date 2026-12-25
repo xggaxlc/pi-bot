@@ -17,7 +17,6 @@ import {
   type SwarmDetailView,
   type SwarmEventPayload,
   type SwarmListCounts,
-  type SwarmMemberView,
   type SwarmMessageView,
   type SwarmView,
 } from '../types';
