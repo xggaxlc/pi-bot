@@ -276,11 +276,14 @@ test('同一份清单的 warn 与 app.note 只出一次；换了清单才再出�
   await resolve({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
   assert.equal(entries.filter((e) => e.kind === 'app.note').length, 1, '同一份清单不刷屏');
 
-  // 清单变了（这里把 oauth 那条删掉 → 没有 drop）→ 不再写新提示。
+  // 清单变了（这里把 oauth 那条删掉 → 没有 drop）→ 补写一条恢复提示。
   useMcpConfig({ mcpServers: { plain: { command: 'npx', args: ['plain'] } } });
   const resolve2 = createTurnMcpServerResolver(run, 'conv-notice', BRIDGE);
   await resolve2({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
-  assert.equal(entries.filter((e) => e.kind === 'app.note').length, 1);
+  const afterRecoverNotes = entries.filter((e) => e.kind === 'app.note');
+  assert.equal(afterRecoverNotes.length, 2);
+  assert.equal(afterRecoverNotes[1]?.data.level, 'info');
+  assert.equal(afterRecoverNotes[1]?.data.text, '之前的外部 MCP 接入提示已解除。');
 });
 
 test('没有桥接时外部服务器照常下发（bridge 起不来不该连累外部 MCP）', () => {
@@ -620,7 +623,8 @@ test('B2 回归：session/load 重试命中缓存仍重新绑定指纹，深拷�
   fs.writeFileSync(droppedCfg, JSON.stringify({ mcpServers: {} }), 'utf8');
   const r2 = createTurnMcpServerResolver(noticeRun.run, 'conv-re-notice', BRIDGE, droppedCfg, 'agent-n');
   await r2({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
-  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 1);
+  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 2, 'empty 恢复后应写入一条恢复提示');
+  assert.equal(noticeRun.entries[1]?.data.level, 'info');
 
   fs.writeFileSync(
     droppedCfg,
@@ -629,7 +633,8 @@ test('B2 回归：session/load 重试命中缓存仍重新绑定指纹，深拷�
   );
   const r3 = createTurnMcpServerResolver(noticeRun.run, 'conv-re-notice', BRIDGE, droppedCfg, 'agent-n');
   await r3({ agentCapabilities: { mcpCapabilities: { http: true } } } as never);
-  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 2, 'empty 复位后再次 dropped 须重新提示');
+  assert.equal(noticeRun.entries.filter((e) => e.kind === 'app.note').length, 3, 'empty 复位后再次 dropped 须重新提示');
+  assert.equal(noticeRun.entries[2]?.data.level, 'warn');
 });
 
 test('B2 回归：$$ 转义、非法 URL scheme、command 非法类型与混合字段、展开后判 Authorization、损坏配置不误驱逐', async () => {
@@ -801,7 +806,8 @@ test('MCP 未接入提示：恢复后同文再出现仍提示；network-blocked 
   await createTurnMcpServerResolver(env.run, cid, BRIDGE, droppedCfg)({
     agentCapabilities: { mcpCapabilities: { http: true } },
   } as never);
-  assert.equal(env.entries.length, 0);
+  assert.equal(env.entries.length, 1);
+  assert.equal(env.entries[0]?.data.level, 'info');
   fs.writeFileSync(
     droppedCfg,
     JSON.stringify({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } }),
@@ -810,7 +816,8 @@ test('MCP 未接入提示：恢复后同文再出现仍提示；network-blocked 
   await createTurnMcpServerResolver(env.run, cid, BRIDGE, droppedCfg)({
     agentCapabilities: { mcpCapabilities: { http: true } },
   } as never);
-  assert.equal(env.entries.filter((e) => e.kind === 'app.note').length, 1, 'recovery then same notice must notify again');
+  assert.equal(env.entries.filter((e) => e.kind === 'app.note').length, 2, 'recovery then same notice must notify again');
+  assert.equal(env.entries[1]?.data.level, 'warn');
 
   useMcpConfig({ mcpServers: { ext: { url: 'https://mcp.example.com/r' } } });
   const denyOpts = { botSecurity: { rules: { network: 'deny' as const } } };
@@ -836,8 +843,343 @@ test('MCP 未接入提示：恢复后同文再出现仍提示；network-blocked 
   await createTurnMcpServerResolver(netEnv.run, netCid, BRIDGE, undefined, undefined, allowOpts)({
     agentCapabilities: { mcpCapabilities: { http: true } },
   } as never);
+  assert.equal(netEnv.entries.filter((e) => e.kind === 'app.note').length, 2);
+  assert.equal(netEnv.entries[1]?.data.level, 'info');
   await createTurnMcpServerResolver(netEnv.run, netCid, BRIDGE, undefined, undefined, denyOpts)({
     agentCapabilities: { mcpCapabilities: { http: true } },
   } as never);
-  assert.equal(netEnv.entries.filter((e) => e.kind === 'app.note').length, 2, 'network-blocked reappears after recovery -> notify again');
+  assert.equal(netEnv.entries.filter((e) => e.kind === 'app.note').length, 3, 'network-blocked reappears after recovery -> notify again');
+  assert.equal(netEnv.entries[2]?.data.level, 'warn');
+});
+
+function fakeRestartableHistory(initial: Array<{ kind: string; data: Record<string, unknown> }> = []) {
+  const history: Array<{ kind: string; data: Record<string, unknown> }> = [...initial];
+  let entriesCalls = 0;
+  let failEntries = false;
+  let failSubmit = false;
+  let seq = initial.length;
+  const makeRun = () => {
+    const submitted: Array<{ kind: string; data: Record<string, unknown> }> = [];
+    const conversation = {
+      submit: async (op: { entry?: { kind: string; data: Record<string, unknown> } }) => {
+        if (failSubmit) throw new Error('submit unavailable');
+        if (op.entry) {
+          submitted.push(op.entry);
+          history.unshift(op.entry);
+          seq += 1;
+        }
+        return {};
+      },
+      entries: async () => {
+        entriesCalls += 1;
+        if (failEntries) throw new Error('history unavailable');
+        return {
+          items: history.map((entry, index) => ({
+            id: seq - index,
+            conversationId: 1,
+            kind: entry.kind,
+            data: entry.data,
+            model: [],
+          })),
+          next: undefined,
+        };
+      },
+    };
+    return { submitted, run: { conversation } as never };
+  };
+  return {
+    history,
+    get entriesCalls() {
+      return entriesCalls;
+    },
+    setFailEntries(value: boolean) {
+      failEntries = value;
+    },
+    setFailSubmit(value: boolean) {
+      failSubmit = value;
+    },
+    makeRun,
+  };
+}
+
+test('MCP 未接入提示：A → 恢复 → 清空缓存 → A，第二次 A 必须重新提示', async () => {
+  const cfg = useMcpConfig({
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  });
+  const store = fakeRestartableHistory();
+
+  // Turn 1: anomaly A
+  const t1 = store.makeRun();
+  await createTurnMcpServerResolver(t1.run, 'conv-arar-1', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t1.submitted.filter((e) => e.kind === 'app.note').length, 1);
+
+  // Turn 2: recover
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  const t2 = store.makeRun();
+  await createTurnMcpServerResolver(t2.run, 'conv-arar-1', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+
+  // Simulated restart: fresh conversation id has empty in-memory cache, same history
+  fs.writeFileSync(
+    cfg,
+    JSON.stringify({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } }),
+    'utf8',
+  );
+  const t3 = store.makeRun();
+  await createTurnMcpServerResolver(t3.run, 'conv-arar-2', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  const reNotes = t3.submitted.filter((e) => e.kind === 'app.note');
+  assert.equal(reNotes.length, 1, '恢复并重启后再次出现相同异常 A 必须重新提示');
+  assert.equal(reNotes[0]?.data.level, 'warn');
+  assert.match(String(reNotes[0]?.data.text ?? ''), /g/);
+});
+
+test('MCP 未接入提示：A → B → 清空缓存 → A，跨类别后第二次 A 必须重新提示', async () => {
+  const cfg = useMcpConfig({
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  });
+  const denyOpts = { botSecurity: { rules: { network: 'deny' as const } } };
+  const store = fakeRestartableHistory();
+
+  // Turn 1: A (dropped)
+  const t1 = store.makeRun();
+  await createTurnMcpServerResolver(t1.run, 'conv-aba-1', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t1.submitted.length, 1);
+  assert.match(String(t1.submitted[0]?.data.text ?? ''), /未接入本次会话/);
+
+  // Turn 2: B (network-blocked)
+  const t2 = store.makeRun();
+  await createTurnMcpServerResolver(t2.run, 'conv-aba-1', BRIDGE, cfg, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t2.submitted.length, 1);
+  assert.match(String(t2.submitted[0]?.data.text ?? ''), /network 非 allow/);
+
+  // Simulated restart: A again must not skip B to match older A
+  const t3 = store.makeRun();
+  await createTurnMcpServerResolver(t3.run, 'conv-aba-2', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  const notes = t3.submitted.filter((e) => e.kind === 'app.note');
+  assert.equal(notes.length, 1, 'A → B → 清空缓存 → A 必须重新提示 A');
+  assert.match(String(notes[0]?.data.text ?? ''), /未接入本次会话/);
+});
+
+test('MCP 未接入提示：连续 A 跨清空缓存不重复提示', async () => {
+  const cfg = useMcpConfig({
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  });
+  const store = fakeRestartableHistory();
+
+  const t1 = store.makeRun();
+  await createTurnMcpServerResolver(t1.run, 'conv-aa-1', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t1.submitted.length, 1);
+
+  const t2 = store.makeRun();
+  await createTurnMcpServerResolver(t2.run, 'conv-aa-2', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t2.submitted.length, 0, '连续相同异常跨重启仍只提示一次');
+});
+
+test('MCP 未接入提示：重启后恢复写一条 info 恢复提示，再重启仍正常不重复写（含 networkBlockedCount=0）', async () => {
+  const cfg = useMcpConfig({
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  });
+  const store = fakeRestartableHistory();
+
+  // Anomaly A then restart into healthy empty config
+  const t1 = store.makeRun();
+  await createTurnMcpServerResolver(t1.run, 'conv-rec-once-1', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t1.submitted.length, 1);
+
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  const callsBefore = store.entriesCalls;
+  const t2 = store.makeRun();
+  await createTurnMcpServerResolver(t2.run, 'conv-rec-once-2', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(store.entriesCalls, callsBefore + 1, '重启后首次恢复查一次历史');
+  assert.equal(t2.submitted.length, 1, '重启后检测到此前异常则写一条恢复提示');
+  assert.equal(t2.submitted[0]?.data.level, 'info');
+  assert.equal(t2.submitted[0]?.data.text, '之前的外部 MCP 接入提示已解除。');
+
+  // Same process next healthy turn: uses memory, does not re-read history or re-write
+  const callsAfterFirst = store.entriesCalls;
+  const t2b = store.makeRun();
+  await createTurnMcpServerResolver(t2b.run, 'conv-rec-once-2', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(store.entriesCalls, callsAfterFirst, '已有内存记录后不再每轮翻历史');
+  assert.equal(t2b.submitted.length, 0);
+
+  // Another restart while still healthy: must not write another recovery note
+  const t3 = store.makeRun();
+  await createTurnMcpServerResolver(t3.run, 'conv-rec-once-3', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(store.entriesCalls, callsAfterFirst + 1);
+  assert.equal(t3.submitted.length, 0, '再重启仍正常不得重复写恢复提示');
+
+  // networkBlocked=true with networkBlockedCount=0 uses the neutral recovery text
+  fs.writeFileSync(
+    cfg,
+    JSON.stringify({ mcpServers: { ext: { url: 'https://mcp.example.com/ext' } } }),
+    'utf8',
+  );
+  const denyOpts = { botSecurity: { rules: { network: 'deny' as const } } };
+  const netStore = fakeRestartableHistory();
+  const n1 = netStore.makeRun();
+  await createTurnMcpServerResolver(n1.run, 'conv-net-zero-1', BRIDGE, cfg, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(n1.submitted.length, 1);
+
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  const n2 = netStore.makeRun();
+  await createTurnMcpServerResolver(n2.run, 'conv-net-zero-2', BRIDGE, cfg, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(n2.submitted.length, 1);
+  assert.equal(n2.submitted[0]?.data.level, 'info');
+  assert.equal(n2.submitted[0]?.data.text, '之前的外部 MCP 接入提示已解除。');
+
+  const n3 = netStore.makeRun();
+  await createTurnMcpServerResolver(n3.run, 'conv-net-zero-3', BRIDGE, cfg, undefined, denyOpts)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(n3.submitted.length, 0);
+});
+
+test('MCP 未接入提示：从没异常的会话不写任何提示，且只查一次历史', async () => {
+  const cfg = useMcpConfig({ mcpServers: {} });
+  const store = fakeRestartableHistory([
+    { kind: 'app.note', data: { text: 'unrelated note', level: 'info' } },
+  ]);
+
+  const t1 = store.makeRun();
+  await createTurnMcpServerResolver(t1.run, 'conv-never-bad', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t1.submitted.length, 0);
+  assert.equal(store.entriesCalls, 1);
+
+  const t2 = store.makeRun();
+  await createTurnMcpServerResolver(t2.run, 'conv-never-bad', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(t2.submitted.length, 0);
+  assert.equal(store.entriesCalls, 1, '已确认无异常后不再每轮查历史');
+});
+
+test('MCP 未接入提示：读历史失败与写提示失败不影响本轮，且不标为已恢复，下轮可重试', async () => {
+  const cfg = useMcpConfig({
+    mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } },
+  });
+  const seed = fakeRun();
+  await createTurnMcpServerResolver(seed.run, 'conv-fail-seed', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  const anomalyText = String(seed.entries[0]?.data.text ?? '');
+
+  // 1) Recovery after restart: history read fails -> no note, not cached as recovered -> next turn retries and recovers
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  const readFailStore = fakeRestartableHistory([{ kind: 'app.note', data: { text: anomalyText, level: 'warn' } }]);
+  readFailStore.setFailEntries(true);
+  const rf1 = readFailStore.makeRun();
+  const rfServers = await createTurnMcpServerResolver(rf1.run, 'conv-rf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(rfServers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(rf1.submitted.length, 0);
+
+  readFailStore.setFailEntries(false);
+  const rf2 = readFailStore.makeRun();
+  await createTurnMcpServerResolver(rf2.run, 'conv-rf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(rf2.submitted.length, 1, '读历史失败不得标为已恢复，下轮应重试并写入恢复提示');
+  assert.equal(rf2.submitted[0]?.data.level, 'info');
+
+  // 2) Recovery after restart: submit fails -> no note, not cached as recovered -> next turn retries and recovers
+  const writeFailStore = fakeRestartableHistory([{ kind: 'app.note', data: { text: anomalyText, level: 'warn' } }]);
+  writeFailStore.setFailSubmit(true);
+  const wf1 = writeFailStore.makeRun();
+  const wfServers = await createTurnMcpServerResolver(wf1.run, 'conv-wf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(wfServers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(writeFailStore.history.length, 1);
+
+  writeFailStore.setFailSubmit(false);
+  const wf2 = writeFailStore.makeRun();
+  await createTurnMcpServerResolver(wf2.run, 'conv-wf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(wf2.submitted.length, 1, '写提示失败不得标为已恢复，下轮应重试并写入恢复提示');
+  assert.equal(wf2.submitted[0]?.data.level, 'info');
+
+  // 3) Recovery from in-memory anomaly: submit fails -> still retries on next healthy turn without re-reading history
+  fs.writeFileSync(
+    cfg,
+    JSON.stringify({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } }),
+    'utf8',
+  );
+  const memFailStore = fakeRestartableHistory();
+  const mf1 = memFailStore.makeRun();
+  await createTurnMcpServerResolver(mf1.run, 'conv-mf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(mf1.submitted.length, 1);
+
+  fs.writeFileSync(cfg, JSON.stringify({ mcpServers: {} }), 'utf8');
+  memFailStore.setFailSubmit(true);
+  const mf2 = memFailStore.makeRun();
+  await createTurnMcpServerResolver(mf2.run, 'conv-mf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(mf2.submitted.length, 0);
+
+  memFailStore.setFailSubmit(false);
+  const callsBeforeRetry = memFailStore.entriesCalls;
+  const mf3 = memFailStore.makeRun();
+  await createTurnMcpServerResolver(mf3.run, 'conv-mf-recover', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(memFailStore.entriesCalls, callsBeforeRetry);
+  assert.equal(mf3.submitted.length, 1);
+  assert.equal(mf3.submitted[0]?.data.level, 'info');
+
+  // 4) Anomaly notice submit fails -> does not throw, next turn retries writing anomaly A
+  fs.writeFileSync(
+    cfg,
+    JSON.stringify({ mcpServers: { g: { url: 'https://mcp.example.com/g', oauth: { clientId: 'c' } } } }),
+    'utf8',
+  );
+  const anomalyFailStore = fakeRestartableHistory();
+  anomalyFailStore.setFailSubmit(true);
+  const af1 = anomalyFailStore.makeRun();
+  const afServers = await createTurnMcpServerResolver(af1.run, 'conv-af-anomaly', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.deepEqual(afServers.map((s) => s.name), ['pibot-platform']);
+  assert.equal(anomalyFailStore.history.length, 0);
+
+  anomalyFailStore.setFailSubmit(false);
+  const af2 = anomalyFailStore.makeRun();
+  await createTurnMcpServerResolver(af2.run, 'conv-af-anomaly', BRIDGE, cfg)({
+    agentCapabilities: { mcpCapabilities: { http: true } },
+  } as never);
+  assert.equal(af2.submitted.length, 1);
+  assert.equal(af2.submitted[0]?.data.level, 'warn');
 });
