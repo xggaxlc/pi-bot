@@ -2,8 +2,6 @@
  * The requester shown on approval cards, through a real platform process with the local fake model and fake Feishu.
  */
 import assert from 'node:assert/strict';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
   bot,
@@ -16,7 +14,6 @@ import {
   until,
   world,
   type Host,
-  type World,
 } from './helpers/feishu-e2e.js';
 
 const OWNER = 'ou_owner';
@@ -26,43 +23,19 @@ const NAMES = JSON.stringify([
   [MEMBER, '乙'],
 ]);
 
-const ACCESS_SHIM_SOURCE = `
-export function isAllowed(_db, binding, openId) {
-  return openId === binding.ownerOpenId || binding.accessMode === 'everyone';
-}
-export async function checkBeforeSubmit() {
-  return 'run';
-}
-`;
-
-// Task A owns access.ts. This test double supplies its documented "everyone" predicate so task C can exercise
-// member-origin approvals independently, without changing production access code or assertions.
-const MEMBER_ACCESS_PRELOAD = `--import=data:text/javascript,${encodeURIComponent(`
-import { registerHooks } from 'node:module';
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url.endsWith('/src/runtime/feishu/access.ts')) {
-      return { format: 'module', shortCircuit: true, source: ${JSON.stringify(ACCESS_SHIM_SOURCE)} };
-    }
-    return nextLoad(url, context);
-  },
-});
-`)}`;
-
 function ask(kind: 'native' | 'acp'): string {
   return kind === 'native' ? 'NEED_APPROVAL' : 'ASK_PERMISSION_BASH';
 }
 
-function allowMembers(w: World, botId: string): void {
-  const db = new DatabaseSync(path.join(w.data, 'bot.db'));
-  try {
-    db.exec('PRAGMA busy_timeout = 5000');
-    db.prepare("UPDATE feishu_bindings SET access_mode = 'everyone' WHERE bot_id = ?").run(
-      botId,
-    );
-  } finally {
-    db.close();
-  }
+/** Task A's real route: everybody in the bound group may mention the bot. */
+async function allowMembers(h: Host, botId: string): Promise<void> {
+  const res = await h.call('api', {
+    method: 'PUT',
+    url: `/api/bots/${botId}/feishu/access`,
+    body: { mode: 'everyone' },
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.data));
+  assert.equal(res.data?.binding?.accessMode, 'everyone');
 }
 
 async function pending(h: Host, except?: string): Promise<any> {
@@ -98,9 +71,9 @@ async function replied(h: Host, id: string): Promise<void> {
 for (const kind of kinds) {
   test(`${kind}: owner, queued member and web approvals keep their own requester`, async () => {
     const w = world();
-    const h = await host(w, { NAMES, NODE_OPTIONS: MEMBER_ACCESS_PRELOAD });
+    const h = await host(w, { NAMES });
     const botId = await bot(h, w, kind, { permissionMode: 'follow_policy' });
-    allowMembers(w, botId);
+    await allowMembers(h, botId);
 
     await say(h, botId, 'owner-1', ask(kind));
     const ownerCard = await pending(h);
