@@ -18,6 +18,7 @@ const uidmapKey = (tabId) => `pibot:uidmap:${tabId}`;
 const uidgenKey = (tabId) => `pibot:uidgen:${tabId}`;
 const filecapKey = (tabId) => `pibot:filecap:${tabId}`;
 const consoleKey = (tabId) => `pibot:console:${tabId}`;
+// 必须与 content.js、content/file-guard-main.js 中的同名常量保持同步。
 const FILE_CAPTURE_TTL_MS = 5 * 60 * 1000;
 const FILE_CAPTURE_MAX = 8;
 const LOCAL_SERVER_URL_KEY = 'pibot:serverUrl';
@@ -151,9 +152,9 @@ async function neutralizeUidMapRecordUnlocked(tabId, generation) {
 // 且下一代必涨。返回是否已经把旧 uid 作废（删表成功或降级写成功）；存储整个不可用时返回 false，
 // 由调用方重试并如实回执（别假称「旧 uid 已失效」）。
 function invalidateUidMapForNavigation(tabId) {
-  // 必须先同步把 uidmap 的写排进队列：若先 await 删除另一个键（文件控件捕获记录），
+  // 必须先同步把 uidmap 的写排进队列：若先 await 另一个键（文件控件捕获记录），
   // 同一 tick 里后一次 persistUidMap 会抢先入队，「删除是最后一次操作就不能被写回」的顺序就不成立
-  // （browser-ext-storage-race 测试钉住）。文件控件捕获记录是另一个键，并行删即可。
+  // （browser-ext-storage-race 测试钉住）。文件控件捕获记录是另一个键，同步并行入它自己的队列即可。
   const work = withStorageWrite(uidmapKey(tabId), async () => {
     const record = await readUidMapRecord(tabId);
     const lastGeneration = record && Number.isInteger(record.generation) && record.generation > 0 ? record.generation : 0;
@@ -166,8 +167,8 @@ function invalidateUidMapForNavigation(tabId) {
     // 到这里说明「删表失败」或「计数器没写上（因此不能删表）」：降级旧记录，两条保证都留住。
     return neutralizeUidMapRecordUnlocked(tabId, lastGeneration);
   });
-  void removeFileCaptureRecord(tabId);
-  return work;
+  const filecapWork = clearFileCaptureEntries(tabId);
+  return Promise.all([work, filecapWork]).then(([ok]) => ok);
 }
 
 // 关标签页：uid 表与世代计数器一起删（计数器按 tabId 存在，留着就是垃圾）。
@@ -274,6 +275,29 @@ async function removeCapturedFileInput(tabId, uploadUid) {
       await chrome.storage.session.set({ [key]: rec });
     } catch {
       // ignore
+    }
+  });
+}
+
+// 导航只清空 entries / byTriggerUid，保留单调递增的 nextSeq（避免新页复用旧 fc1，同 #842）；
+// 只有关标签页（removeUidMapRecord）才整键删除。
+async function clearFileCaptureEntries(tabId) {
+  const key = filecapKey(tabId);
+  return withStorageWrite(key, async () => {
+    let raw;
+    try {
+      raw = (await chrome.storage.session.get(key))[key];
+    } catch {
+      return false;
+    }
+    if (!raw || typeof raw !== 'object') return true;
+    const rec = normalizeFileCaptureRecord(raw);
+    const next = { nextSeq: rec.nextSeq, entries: {}, byTriggerUid: {} };
+    try {
+      await chrome.storage.session.set({ [key]: next });
+      return true;
+    } catch {
+      return false;
     }
   });
 }

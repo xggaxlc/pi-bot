@@ -464,7 +464,16 @@ export function formatActResult(result: Record<string, unknown>): ToolExecutionR
     const index = typeof step.index === 'number' ? step.index : 0;
     const action = asString(step.action);
     const label = ACT_ACTION_LABELS[action] || action;
-    if (step.ok === true) return `${index}. ${asString(step.summary) || `${label}完成`}`;
+    if (step.ok === true) {
+      const base = asString(step.summary) || `${label}完成`;
+      const stepResult = asRecord(step.result);
+      const uploadUid = stepResult.capturedInput === true ? asString(stepResult.uploadUid) : '';
+      const escapedUid = uploadUid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const hasUploadUid = Boolean(uploadUid) && new RegExp(`uid=${escapedUid}(?![a-zA-Z0-9_])`).test(base);
+      return uploadUid && !hasUploadUid
+        ? `${index}. ${base}（已捕获控件 uid=${uploadUid}，可直接对 uid=${uploadUid} 调用 browser_upload）`
+        : `${index}. ${base}`;
+    }
     return `${index}. 失败（${label}）：${oneLine(asString(step.message), 300)}`;
   });
   const failedLabel = failedIndex != null ? ACT_ACTION_LABELS[asString(failed.action)] || asString(failed.action) : '';

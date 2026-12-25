@@ -16,6 +16,12 @@ type ToolApi = Parameters<Parameters<typeof defineTool>[0]['execute']>[1];
 type EnvApi = NonNullable<ToolApi['env']>;
 type ToolCtx = Parameters<Parameters<typeof defineTool>[0]['execute']>[2];
 
+/** 实时读取当前资产的扩展版本：只在失败且确认为 outdated 时返回提示行，其余返回空串。 */
+function browserExtOutdatedHintForAsset(services: PluginServices, assetId: string | undefined): string {
+  const reported = assetId ? services.browserExtAssetVersion?.(assetId) : undefined;
+  return reported ? formatBrowserExtOutdatedHint(reported, browserExtBuiltinVersion()) : '';
+}
+
 /** 给扩展下发一条命令；`timeoutMs` 由调用方按命令耗时期望给（批量/等待比单步久）。 */
 async function callBrowser(
   services: PluginServices,
@@ -35,8 +41,7 @@ async function callBrowser(
     // 错误码得原样带到回执里（见 formatExtensionError），模型才能复用已有应对策略。
     const base = formatExtensionError(res.code, res.message, res.code === BROWSER_EXT_CODE_EXTENSION_ERROR);
     // 实时读取当前资产的扩展版本：只在失败且确认为 outdated 时追加提示，避免成功回执刷屏或误导。
-    const reported = res.assetId ? services.browserExtAssetVersion?.(res.assetId) : undefined;
-    const hint = reported ? formatBrowserExtOutdatedHint(reported, browserExtBuiltinVersion()) : '';
+    const hint = browserExtOutdatedHintForAsset(services, res.assetId);
     return {
       ok: false,
       message: hint ? `${base}\n${hint}` : base,
@@ -56,4 +61,4 @@ const assetIdParam = opt(
 );
 
 export type { ToolApi, EnvApi, ToolCtx };
-export { callBrowser, tabIdParam, assetIdParam };
+export { browserExtOutdatedHintForAsset, callBrowser, tabIdParam, assetIdParam };

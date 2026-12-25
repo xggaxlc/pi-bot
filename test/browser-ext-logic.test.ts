@@ -1853,6 +1853,14 @@ test('logic r19: actStepSummary 每步一行，带关键回读与重锚/导航�
     L.actStepSummary('click', { uid: 'e3g1', changed: { urlChanged: true, urlAfter: 'https://x.test/next?q=1' } }),
     /页面已导航到 \/next\?q=1/,
   );
+  assert.equal(
+    L.actStepSummary('click', { uid: 'e5g1', blocked: true }),
+    '未点击 e5g1：是文件选择口，改用 browser_upload',
+  );
+  assert.equal(
+    L.actStepSummary('click', { uid: 'e5g1', blocked: true, uploadUid: 'fc1', capturedInput: true }),
+    '未点击 e5g1：是文件选择口（已捕获控件 uid=fc1），改用 browser_upload',
+  );
   assert.equal(L.actStepSummary('fill', { uid: 'e4g1', valueLength: 12 }), '已填写 e4g1（12 字符）');
   assert.match(L.actStepSummary('fill', { uid: 'e5g1', skipped: true }), /已跳过 e5g1（敏感字段/);
   assert.equal(L.actStepSummary('select', { uid: 'e6g1', committed: true, selected: { label: '美国' } }), '已选中「美国」');

@@ -11,6 +11,7 @@
   const origShowOpenFilePicker =
     typeof window.showOpenFilePicker === 'function' ? window.showOpenFilePicker.bind(window) : null;
 
+  // 必须与 sw/state.js、content.js 中的同名常量保持同步。
   const FILE_CAPTURE_TTL_MS = 5 * 60 * 1000;
   const FILE_CAPTURE_MAX = 8;
   const capturedInputs = new Map();
@@ -59,6 +60,7 @@
     return out;
   }
 
+  // 必须与 content.js 的 assignFileToInput（以及 sw/upload.js 的赋值逻辑）保持同步。
   function assignFileToInput(el, fd) {
     const data = fd && typeof fd === 'object' ? fd : {};
     const bin = atob(typeof data.dataBase64 === 'string' ? data.dataBase64 : '');

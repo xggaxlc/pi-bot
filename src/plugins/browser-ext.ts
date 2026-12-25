@@ -21,7 +21,7 @@ import {
   formatWaitResult,
   oneLine,
 } from './browser-ext-format.js';
-import { assetIdParam, callBrowser, tabIdParam } from './browser-ext-kit.js';
+import { assetIdParam, browserExtOutdatedHintForAsset, callBrowser, tabIdParam } from './browser-ext-kit.js';
 import { createBrowserExtNetworkTools } from './browser-ext-net.js';
 import { createBrowserExtEmulateTool } from './browser-ext-emulate.js';
 import { createBrowserExtEvalTool } from './browser-ext-eval.js';
@@ -465,7 +465,21 @@ export function createBrowserExtPlugin(
         // 一批最多 20 步，每步可能要等页面反应：按步数给中继留够时间。
         { timeoutMs: Math.min(180_000, 20_000 + steps.length * 8_000) },
       );
-      return res.ok ? formatActResult(res.result) : errorResult(res.message);
+      if (!res.ok) return errorResult(res.message);
+      const formatted = formatActResult(res.result);
+      if (!formatted.isError) return formatted;
+      // cmdAct 单步异常会被捕获并仍返回 ok:true，所以过旧扩展提示需按 isError 在这里补挂。
+      const hint = browserExtOutdatedHintForAsset(services, asString(res.result._assetId) || undefined);
+      if (!hint) return formatted;
+      const output = (formatted.output ?? []).slice();
+      const idx = output.findIndex((block) => block.type === 'text');
+      if (idx >= 0) {
+        const prev = output[idx] as { type: 'text'; text: string };
+        output[idx] = { ...prev, text: `${prev.text}\n${hint}` };
+      } else {
+        output.push({ type: 'text' as const, text: hint });
+      }
+      return { ...formatted, output };
     },
   });
 
@@ -474,7 +488,7 @@ export function createBrowserExtPlugin(
     deferred: true,
     description: renderPrompt('tools/browser_upload'),
     parameters: obj({
-      uid: str({ description: '快照返回的元素 uid（文件控件 input[type=file]（含被藏起来的），或拖放上传区容器），或 browser_click 文件守卫捕获的控件 uid（如 fc1）。' }),
+      uid: str({ description: '快照返回的元素 uid（文件控件 input[type=file]（含被藏起来的），或拖放上传区容器），或 browser_click/browser_act 文件守卫捕获的控件 uid（如 fc1）。' }),
       filePath: str({ description: '要上传的平台侧文件路径，相对当前工作区或绝对路径，但必须在工作区内；上限 10MB。' }),
       tabId: tabIdParam,
       assetId: assetIdParam,
