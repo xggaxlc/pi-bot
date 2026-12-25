@@ -149,6 +149,10 @@ export function useEditBotForm({
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  /** Bot 详情（`GET /api/bots/:id`）是否成功读取；未读到时禁用人设编辑且 PATCH 不带 `soul`（#1023）。 */
+  const [detailLoaded, setDetailLoaded] = useState(false);
+  /** 详情读取失败提示：失败时在人设区提示用户已暂停编辑，仍允许保存名称等其它字段。 */
+  const [detailLoadFailed, setDetailLoadFailed] = useState(false);
   /** Bot 设置（`GET /api/bots/:id/settings`）是否成功读取；读失败时表单里的回填只是兜底默认（#1002）。 */
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   /** 设置读取失败提示：失败时在运行设置区展示，仍允许只保存名称等其它字段。 */
@@ -216,6 +220,8 @@ export function useEditBotForm({
     let cancelled = false;
     setLoading(true);
     setError('');
+    setDetailLoaded(false);
+    setDetailLoadFailed(false);
     setSettingsLoaded(false);
     setSettingsLoadFailed(false);
     setActiveTab('basic');
@@ -302,6 +308,7 @@ export function useEditBotForm({
       baseline.securityRules = nextRules;
       baseline.fallbackDraft = detail.fallbackModel ?? "";
       baseline.codemodeDraft = readBotCodemodeChoice(detail.plugins);
+      setDetailLoaded(true);
     });
 
     const loadBotSettings = api<BotSettingsPayload>(`/api/bots/${encodeURIComponent(snapshot.id)}/settings`)
@@ -388,6 +395,9 @@ export function useEditBotForm({
 
     Promise.allSettled([loadDetail, loadBotSettings]).then((results) => {
       if (cancelled) return;
+      if (results[0].status === 'rejected') {
+        setDetailLoadFailed(true);
+      }
       const firstRejected = results.find(
         (result): result is PromiseRejectedResult => result.status === 'rejected',
       );
@@ -512,7 +522,7 @@ export function useEditBotForm({
           bot: {
             name: trimmedName,
             avatar: { icon, color, shape: 'squircle' },
-            soul,
+            ...(detailLoaded ? { soul } : {}),
             ...(securityPreset === 'inherit' && Object.keys(securityRules).length === 0
               ? loadedSecurity
                 ? { security: null }
@@ -571,6 +581,8 @@ export function useEditBotForm({
     saving,
     error,
     setError,
+    detailLoaded,
+    detailLoadFailed,
     settingsLoaded,
     settingsLoadFailed,
     activeTab,

@@ -54,11 +54,17 @@ function fenceAfter(line: string, open: Fence | undefined): Fence | undefined {
   return { marker, reopen: `${marker}${(info.split(/\s/)[0] ?? '').slice(0, 20)}` };
 }
 
+export interface FeishuSplitResult {
+  parts: string[];
+  truncated: boolean;
+}
+
 /**
  * Split markdown into at most `maxParts` parts of at most `partChars` characters, preferring line breaks. A cut
- * inside a code fence closes the fence and reopens it in the next part, so every part renders on its own.
+ * inside a code fence closes the fence and reopens it in the next part, so every part renders on its own. Reports
+ * whether later content was dropped with the web-overflow notice.
  */
-export function splitFeishuMarkdown(text: string, partChars: number, maxParts: number): string[] {
+export function splitFeishuMarkdownWithStatus(text: string, partChars: number, maxParts: number): FeishuSplitResult {
   const parts: string[] = [];
   let buf: string[] = [];
   let len = 0;
@@ -105,10 +111,15 @@ export function splitFeishuMarkdown(text: string, partChars: number, maxParts: n
   }
   if (buf.join('').trim()) parts.push(buf.join('\n'));
   const trimmed = parts.map((part) => part.trim()).filter(Boolean);
-  if (trimmed.length <= maxParts) return trimmed;
+  if (trimmed.length <= maxParts) return { parts: trimmed, truncated: false };
   const kept = trimmed.slice(0, maxParts);
   kept[maxParts - 1] += MORE_ON_WEB;
-  return kept;
+  return { parts: kept, truncated: true };
+}
+
+/** Split markdown into at most `maxParts` parts, adding the web-overflow notice if content is truncated. */
+export function splitFeishuMarkdown(text: string, partChars: number, maxParts: number): string[] {
+  return splitFeishuMarkdownWithStatus(text, partChars, maxParts).parts;
 }
 
 /** Replaces the first `@主人` that is not inside a code fence or an inline code span. */
@@ -131,6 +142,15 @@ function mentionOwner(part: string, mention: string): string {
  * The parts of one reply. Model text may not mention anybody (`<at` is broken up, so `user_id="all"` cannot be
  * forged); the one exception is the first `@主人` outside code, which the platform turns into a real mention.
  */
+/** Neutralizes `<at` tags so model text cannot forge mentions, then splits for Feishu delivery. */
+export function renderFeishuMarkdown(
+  text: string,
+  limits: { partChars: number; maxParts: number },
+): FeishuSplitResult {
+  const safe = text.replace(/<(\/?)\s*at\b/gi, '＜$1at');
+  return splitFeishuMarkdownWithStatus(safe, limits.partChars, limits.maxParts);
+}
+
 export function renderFeishuReply(
   input: { outcome: string; replyText: string },
   owner: { openId: string; name: string },
@@ -139,8 +159,7 @@ export function renderFeishuReply(
   if (input.outcome !== 'answer') {
     return [FEISHU_WORDS[input.outcome as Exclude<FeishuOutcome, 'answer'>] ?? FEISHU_WORDS.error];
   }
-  const safe = input.replyText.replace(/<(\/?)\s*at\b/gi, '＜$1at');
-  const parts = splitFeishuMarkdown(safe, limits.partChars, limits.maxParts);
+  const { parts } = renderFeishuMarkdown(input.replyText, limits);
   if (parts.length === 0) return [FEISHU_WORDS.error];
   if (!owner.openId) return parts;
   const mention = `<at user_id="${owner.openId}">${owner.name.replace(/[<>&"]/g, '') || '主人'}</at>`;

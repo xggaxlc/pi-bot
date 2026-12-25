@@ -30,6 +30,7 @@ import {
   suspendFeishuBinding,
   updateFeishuMessage,
   updateFeishuOwnerName,
+  type FeishuBindingRecord,
   type FeishuMessageRecord,
 } from '../../db/feishu.js';
 import type { DomainStore } from '../../domain/store.js';
@@ -220,13 +221,42 @@ export class FeishuService {
     if (verdict.kind === 'bind') {
       const same = sameFeishuBinding(this.deps.db, botId);
       const name = await memberName();
-      if (!same()) return 'lost';
+      if (!same()) return this.acceptAfterBindRace(botId, binding, msg);
       const res = await bindAsOwner(this.deps.db, botId, msg, name, this.now, chatInfo, first);
       if (res.kind === 'bound') this.kick(botId);
+      if (res.kind === 'lost') return this.acceptAfterBindRace(botId, binding, msg);
       return res.kind === 'refused' ? res.refusal : res.kind;
     }
     const fresh = insertFeishuMessage(this.deps.db, { ...first, botId, chatId: msg.chatId, epoch: binding.epoch, now: this.now() });
     this.kick(botId);
+    return fresh ? 'accepted' : 'duplicate';
+  }
+
+  /**
+   * Another @ from the owner may have activated this same binding while we waited on Feishu. Re-read once and keep
+   * the message as a normal one only when the binding merely stepped forward by one epoch under the same app and owner.
+   */
+  private acceptAfterBindRace(botId: string, initial: FeishuBindingRecord, msg: FeishuInboundMessage): string {
+    const current = getFeishuBinding(this.deps.db, botId);
+    if (
+      !current ||
+      current.status !== 'active' ||
+      current.appId !== initial.appId ||
+      current.epoch !== initial.epoch + 1 ||
+      current.ownerOpenId !== initial.expectedOwnerOpenId
+    ) {
+      return 'lost';
+    }
+    const next = judgeFeishuMessage(current, msg, (openId) => isAllowed(this.deps.db, current, openId));
+    if (next.kind !== 'accept') return 'lost';
+    const fresh = insertFeishuMessage(this.deps.db, {
+      ...intakeOf(msg, false),
+      botId,
+      chatId: msg.chatId,
+      epoch: current.epoch,
+      now: this.now(),
+    });
+    if (fresh) this.kick(botId);
     return fresh ? 'accepted' : 'duplicate';
   }
 
