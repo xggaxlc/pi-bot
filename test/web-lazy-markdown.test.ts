@@ -20,7 +20,7 @@ import { h, importWeb, installSsrDialogPortal, react, readWebSource, renderUi, w
 
 installSsrDialogPortal();
 
-const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*\/?lib\/codeLanguages'|from '\.\/codeLanguages'/];
+const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'remark-cjk-friendly'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*\/?lib\/codeLanguages'|from '\.\/codeLanguages'/];
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
