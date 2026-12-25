@@ -44,9 +44,9 @@ export { resolveWorkingDir, runUsageCliCommand } from './usage-cli.js';
 
 const log = createLogger('acp-manager');
 
-export const DEFAULT_IDLE_TTL_MS = 15 * 60_000;
+export const DEFAULT_IDLE_TTL_MS = 60 * 60_000;
 /** How many hot ACP sessions one manager keeps alive. Each is a whole external CLI process. */
-export const DEFAULT_MAX_WARM_SESSIONS = 8;
+export const DEFAULT_MAX_WARM_SESSIONS = 12;
 /** 待确认退出的进程超过这个数就提醒一次：只提示，不丢弃（丢了就等于从占用者列表里抹掉一个还活着的进程）。 */
 const MAX_PENDING_TRACKED = 64;
 

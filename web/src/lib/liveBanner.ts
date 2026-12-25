@@ -108,7 +108,7 @@ export function narrowChatLiveBanner(live: LiveStateView | null | undefined): Ch
  */
 
 /** token 级字段：只属于流式气泡，`ChatArea` 的渲染结果与它们无关。 */
-const LIVE_STREAM_FIELDS: ReadonlySet<string> = new Set(['partial', 'partialThinking', 'tools', 'nestedTools']);
+const LIVE_STREAM_FIELDS: ReadonlySet<string> = new Set(['partial', 'partialThinking', 'statusHint', 'tools', 'nestedTools']);
 
 /**
  * 两个字段值是否等价。

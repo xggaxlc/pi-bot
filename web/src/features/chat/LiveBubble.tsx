@@ -27,6 +27,8 @@ export interface LiveBubbleProps {
   partial: string;
   /** 流式思考（`liveState.partialThinking`）。 */
   partialThinking?: string;
+  /** 临时阶段提示（如 ACP 慢恢复），不入会话历史。 */
+  statusHint?: string;
   /** 这一轮已经跑过的工具（`liveState.tools`）。 */
   tools?: LiveStateView['tools'];
   /** 容器工具（如 `codemode`）内部的嵌套工具进度（`liveState.nestedTools`）。 */
@@ -53,6 +55,7 @@ export const LiveBubble = React.memo(function LiveBubble({
   waitingForUser,
   partial,
   partialThinking,
+  statusHint,
   tools,
   nestedTools,
   blockingCompaction = false,
@@ -120,6 +123,12 @@ export const LiveBubble = React.memo(function LiveBubble({
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-brand)] animate-pulse" />
                   <span>{t('chat.live.processing')}</span>
                 </span>
+              </div>
+            )}
+
+            {statusHint && !hasMainContent && (
+              <div role="status" className="text-[13px] text-[var(--text-muted)]">
+                {statusHint}
               </div>
             )}
 

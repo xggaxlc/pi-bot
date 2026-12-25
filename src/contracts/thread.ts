@@ -458,6 +458,8 @@ export interface LiveStateView {
    * `ThreadEntry.thinking`. Empty when the run is not reasoning (or does not expose it).
    */
   partialThinking?: string;
+  /** Ephemeral phase hint (e.g. slow ACP `session/load`), not persisted in conversation history. */
+  statusHint?: string;
   failure?: string;
   tools: {
     callId: string;

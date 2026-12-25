@@ -171,6 +171,7 @@ export interface ActiveDirectConversation {
   idleWatchdogWakers: Set<() => void>;
   partial: string;
   partialThinking: string;
+  statusHint?: string;
   toolOrder: string[];
   toolsById: Map<string, TrackedDirectTool>;
   contextTokens?: number;
