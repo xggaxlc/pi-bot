@@ -9,6 +9,8 @@ interface PersonaMemoryTabProps {
   bot: BotConfig | null;
   soul: string;
   onSoulChange: (soul: string) => void;
+  soulDisabled?: boolean;
+  detailLoadFailed?: boolean;
   memoryUsed: number;
   memoryLimit: number;
   openingMemory: boolean;
@@ -22,6 +24,8 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
   bot,
   soul,
   onSoulChange,
+  soulDisabled = false,
+  detailLoadFailed = false,
   memoryUsed,
   memoryLimit,
   openingMemory,
@@ -47,9 +51,16 @@ export const PersonaMemoryTab: React.FC<PersonaMemoryTabProps> = ({
         name="soul"
         value={soul}
         onChange={(e) => onSoulChange(e.target.value)}
+        disabled={soulDisabled}
+        aria-describedby={detailLoadFailed ? 'edit-bot-soul-load-error' : undefined}
         rows={7}
-        className="box-border w-full p-3 pb-5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[10rem] h-48 sm:h-56 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors"
+        className="box-border w-full p-3 pb-5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] leading-relaxed outline-none min-h-[10rem] h-48 sm:h-56 resize-y focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] transition-colors disabled:cursor-not-allowed disabled:bg-[var(--bg-surface-2)] disabled:text-[var(--text-muted)] disabled:opacity-75"
       />
+      {detailLoadFailed && (
+        <p id="edit-bot-soul-load-error" role="status" className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400 leading-snug">
+          {t('dialogs.botEditor.detailLoadFailed')}
+        </p>
+      )}
     </div>
 
     <div
