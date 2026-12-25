@@ -12,6 +12,7 @@ import {
 } from '../../db/swarms.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { createLogger } from '../../log.js';
+import { hasUnreadMentionInRange } from './board-delivery.js';
 import { fallbackRecipientOf } from './mentions.js';
 
 const log = createLogger('swarm');
@@ -76,6 +77,7 @@ export function enqueueContinuationWake(
     if (!member || member.state === 'killed') return;
   }
   if (toSeq < fromSeq) return;
+  if (!hasUnreadMentionInRange(host.db.db, swarmId, memberName, fromSeq - 1, toSeq)) return;
   host.enqueueWake(swarmId, memberName, fromSeq, toSeq, false, at);
 }
 

@@ -1,5 +1,5 @@
 {
-  "version": 23,
+  "version": 24,
   "history": {
     "1": "84e17be5383ff2a41f7b017049055b3468dc0afa7ce0c1be17e7c9e23486fba3",
     "2": "81c177e47c1832b12e00a8eff0855832923f46d40d4f309e8972d862664cb39e",
@@ -23,7 +23,8 @@
     "20": "b2e3cab6d517d04c54e9f758be82fca293abfbf75dfcf0ccbd4d7e3a6749aaf0",
     "21": "d51a0783dd9e20f18034dd36ad0c5c7abe136d7eeabfff780867448e369ca362",
     "22": "1cc98ae9fd36cd53fc616647660e681ca340c81624990bfa5d87dc9b58d14466",
-    "23": "ed9613cb79790bc77c419e59a774d6a9674edac3fe75c7bac7e5e1ebcf935751"
+    "23": "ed9613cb79790bc77c419e59a774d6a9674edac3fe75c7bac7e5e1ebcf935751",
+    "24": "6e5c3b47c84bd94b28876be6afa89980508276f78f4edac4d388bd515bb780d9"
   },
   "shape": [
     {
@@ -2334,7 +2335,7 @@
             "swarm_id",
             "seq"
           ],
-          "where": "WHERE kind IN ('verdict', 'handoff', 'brief')"
+          "where": "WHERE kind IN ('verdict', 'handoff', 'update', 'brief')"
         }
       ]
     },

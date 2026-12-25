@@ -13,7 +13,7 @@ import {
 } from '../src/db/swarms.js';
 import { SwarmActivityTracker } from '../src/runtime/swarm/activity.js';
 import { buildDmSwarmProgressNote, DmProgressNoteTracker } from '../src/runtime/swarm/dm-progress-note.js';
-import { computeSwarmReviewSnapshot, loadSwarmReviewSnapshot, loadTotalRejectCountsBySwarm } from '../src/runtime/swarm/review-state.js';
+import { affectedReviewMemberNames, computeSwarmReviewSnapshot, loadSwarmReviewSnapshot, loadTotalRejectCountsBySwarm } from '../src/runtime/swarm/review-state.js';
 import { buildSwarmToolDefinitions } from '../src/runtime/acp-platform-bridge/tool-definitions/swarm.js';
 import { runSwarmPostBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/swarm.js';
 import { runSwarmPostTool } from '../src/runtime/swarm/tool-actions.js';
@@ -275,7 +275,7 @@ test('v22 -> v23 migration adds nullable verdict/reviewed_json idempotently and 
     migrateBotDb(db);
     const uv = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     assert.equal(uv, BOT_DB_SCHEMA_VERSION);
-    assert.equal(BOT_DB_SCHEMA_VERSION, 23);
+    assert.equal(BOT_DB_SCHEMA_VERSION, 24);
 
     const rows = listSwarmMessageRows(db, 'sw_leg');
     assert.equal(rows.length, 1);
@@ -506,6 +506,121 @@ test('dm-progress-note includes safe activity for unposted working member, revie
     assert.equal(s1.signature, s2.signature);
     assert.ok(s1.fullNote.includes('正在读 a.ts'));
     assert.ok(s2.fullNote.includes('正在跑测试'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('v23 -> v24 migration widens idx_swarm_messages_review to include update idempotently', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sw-mig24-'));
+  const db = new DatabaseSync(path.join(dir, 'v23.db'));
+  try {
+    migrateBotDb(db);
+    db.exec('DROP INDEX IF EXISTS idx_swarm_messages_review');
+    db.exec("CREATE INDEX idx_swarm_messages_review ON swarm_messages(swarm_id, seq) WHERE kind IN ('verdict', 'handoff', 'brief')");
+    db.exec('PRAGMA user_version = 23');
+
+    migrateBotDb(db);
+    migrateBotDb(db);
+
+    const uv = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    assert.equal(uv, 24);
+    const idx = db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_swarm_messages_review'")
+      .get() as { sql?: string } | undefined;
+    assert.ok(idx?.sql?.includes("'update'"), `expected update in index sql, got: ${idx?.sql}`);
+    assert.ok(idx?.sql?.includes("'handoff'"));
+    assert.ok(idx?.sql?.includes("'verdict'"));
+    assert.ok(idx?.sql?.includes("'brief'"));
+  } finally {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('review state transitions: rejected accepts non-fallback update to verifier or rejector, ignores question and auto-fallback', () => {
+  const { db, cleanup } = seedSwarmDb();
+  try {
+    const members = makeMembers();
+    // 1. Verifier rejects coder-a; non-verifier coder-b rejects coder-a as well? Test separately with coder-b.
+    appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'qa',
+      kind: 'verdict',
+      verdict: 'fail',
+      reviewed: ['coder-a'],
+      mentions: ['coder-a'],
+      body: 'fix bug A',
+      now: 2000,
+    });
+    // Question @qa must NOT transition rejected -> pending_review
+    const qMsg = appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'coder-a',
+      kind: 'question',
+      mentions: ['qa'],
+      body: '@qa should I keep old signature?',
+      now: 2010,
+    }).message;
+    assert.equal(loadSwarmReviewSnapshot(db, 'sw_v', members).byMember.get('coder-a')?.state, 'rejected');
+    assert.equal(affectedReviewMemberNames(members, qMsg).size, 0);
+
+    // Auto-fallback update @qa must NOT transition rejected -> pending_review
+    const fbMsg = appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'coder-a',
+      kind: 'update',
+      mentions: ['qa'],
+      body: '@qa [自动代发] 分身 coder-a 本轮结束未主动发帖，以下是最终回复摘要：\n\nworking on it',
+      now: 2020,
+    }).message;
+    assert.equal(loadSwarmReviewSnapshot(db, 'sw_v', members).byMember.get('coder-a')?.state, 'rejected');
+    assert.equal(affectedReviewMemberNames(members, fbMsg).size, 0);
+
+    // Update @coder-b (neither verifier nor rejector) must NOT transition
+    appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'coder-a',
+      kind: 'update',
+      mentions: ['coder-b'],
+      body: '@coder-b fyi',
+      now: 2030,
+    });
+    assert.equal(loadSwarmReviewSnapshot(db, 'sw_v', members).byMember.get('coder-a')?.state, 'rejected');
+
+    // Non-fallback update @qa MUST transition rejected -> pending_review and trigger SSE refresh
+    const updMsg = appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'coder-a',
+      kind: 'update',
+      mentions: ['qa'],
+      body: '@qa fixed bug A, please recheck',
+      now: 2040,
+    }).message;
+    assert.equal(loadSwarmReviewSnapshot(db, 'sw_v', members).byMember.get('coder-a')?.state, 'pending_review');
+    assert.ok(affectedReviewMemberNames(members, updMsg).has('coder-a'));
+
+    // Non-verifier rejector (coder-b) followed by update @coder-b also transitions to pending_review
+    appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'coder-b',
+      kind: 'verdict',
+      verdict: 'fail',
+      reviewed: ['coder-a'],
+      mentions: ['coder-a'],
+      body: 'still missing test',
+      now: 2050,
+    });
+    assert.equal(loadSwarmReviewSnapshot(db, 'sw_v', members).byMember.get('coder-a')?.state, 'rejected');
+    appendSwarmMessageTx(db, {
+      swarmId: 'sw_v',
+      author: 'coder-a',
+      kind: 'update',
+      mentions: ['coder-b'],
+      body: '@coder-b added test',
+      now: 2060,
+    });
+    assert.equal(loadSwarmReviewSnapshot(db, 'sw_v', members).byMember.get('coder-a')?.state, 'pending_review');
   } finally {
     cleanup();
   }

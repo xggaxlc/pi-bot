@@ -140,10 +140,20 @@ export interface FlowEdge {
   latestRejectSeq?: number;
 }
 
+export interface FlowReviewCounts {
+  passed: number;
+  rejected: number;
+  pendingReview: number;
+  waitingReview: number;
+  notHandedOff: number;
+}
+
 export interface FlowProgress {
   handedOff: number;
   total: number;
   target: 'verifier' | 'coordinator';
+  /** Present only when at least one active worker has a structured review state. */
+  reviewCounts?: FlowReviewCounts;
 }
 
 export interface SwarmFlowModel {
@@ -502,10 +512,40 @@ export function buildSwarmFlowModel(
       const handedOff = activeWorkers.filter((w) =>
         handedOffWorkerKeys.has(memberNodeKey(w.member.name)),
       ).length;
+      let reviewCounts: FlowReviewCounts | undefined;
+      if (hasVerifiers) {
+        let passed = 0;
+        let rejected = 0;
+        let pendingReview = 0;
+        let waitingReview = 0;
+        let notHandedOff = 0;
+        let hasStructured = false;
+        for (const w of activeWorkers) {
+          const st = w.member.review?.state;
+          if (st === 'passed') {
+            passed += 1;
+            hasStructured = true;
+          } else if (st === 'rejected') {
+            rejected += 1;
+            hasStructured = true;
+          } else if (st === 'pending_review') {
+            pendingReview += 1;
+            hasStructured = true;
+          } else if (handedOffWorkerKeys.has(memberNodeKey(w.member.name))) {
+            waitingReview += 1;
+          } else {
+            notHandedOff += 1;
+          }
+        }
+        if (hasStructured) {
+          reviewCounts = { passed, rejected, pendingReview, waitingReview, notHandedOff };
+        }
+      }
       progress = {
         handedOff,
         total: activeWorkers.length,
         target: hasVerifiers ? 'verifier' : 'coordinator',
+        ...(reviewCounts ? { reviewCounts } : {}),
       };
     }
   }

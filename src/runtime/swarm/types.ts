@@ -40,8 +40,10 @@ export const PARENT_CHILD_PING_PONG_LIMIT = 10;
 export const PEER_CYCLE_LIMIT = 8;
 export const MAX_BOARD_BODY_CHARS = 8192;
 export const MAX_FALLBACK_BODY_CHARS = 2000;
-export const MAX_DELIVERY_MESSAGES = 20;
-export const MAX_DELIVERY_BYTES = 16 * 1024;
+/** Upper bound of unread rows scanned per turn (matches SWARM_MAX_BOARD_MESSAGES_CAP; falls back to newest tail if exceeded). */
+export const MAX_DELIVERY_SCAN_MESSAGES = 2000;
+/** Delivery budget per wake turn: CJK UTF-8 is 3 bytes/char so 16KB only fit 3-5 Chinese posts; 48KB matches swarm_read cap. */
+export const MAX_DELIVERY_BYTES = 48 * 1024;
 export { SWARM_IDLE_TIMEOUT_DEFAULT_MIN, SWARM_MAX_IDLE_TIMEOUT_MIN };
 export const SWARM_TURN_IDLE_TIMEOUT_MS = SWARM_IDLE_TIMEOUT_DEFAULT_MIN * 60_000;
 export const MEMBER_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,23}$/;
