@@ -453,6 +453,9 @@ export interface PluginServices {
   // ------------------------------------------------------- feature extensions
   readonly extensionAuthoring?: ExtensionAuthoringService;
 
+  // ------------------------------------------------------- cordis kernel plugins
+  readonly kernelAcpTools?: import('../kernel/acp-registry.js').KernelAcpService;
+
   // ------------------------------------------------------- swarm collaboration rooms
   readonly swarms?: import('./swarm/service.js').SwarmService;
 }

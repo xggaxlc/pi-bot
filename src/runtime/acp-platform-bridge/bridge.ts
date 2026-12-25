@@ -248,7 +248,7 @@ export class AcpPlatformBridge {
         : context.sessionKind === 'swarm_coordinator'
           ? this.swarmCoordinatorTools
           : this.allTools;
-    return source
+    const builtIn = source
       .filter((tool) => allowed.has(tool.name) && (allowEval || tool.name !== 'browser_eval') && (feishuSend || tool.name !== FEISHU_SEND_TOOL))
       .map((tool) => ({
         ...tool,
@@ -257,6 +257,8 @@ export class AcpPlatformBridge {
           'antigravity/alwaysLoad': true,
         },
       }));
+    const dynamic = this.getServices()?.kernelAcpTools?.listToolsForContext(context) ?? [];
+    return dynamic.length > 0 ? [...builtIn, ...dynamic] : builtIn;
   }
 
   /** 记录一次交互式审批通过的平台工具票据；未登记活跃轮次或已中止时拒绝留票据。 */

@@ -56,21 +56,31 @@ export function extensionsForThread(
   thread: { kind: ThreadKind; taskId?: string },
 ): Extension[] {
     const extensions = this.extensionsFor(bot);
+    const kernelThreadExts = this.userExtensions?.runtimeExtensionsForThread?.(bot, thread) ?? [];
+    const appendKernel = (list: Extension[]) => {
+      let next = list;
+      for (const extra of kernelThreadExts) {
+        if (!next.includes(extra)) next = appendBeforeFitImages(next, extra);
+      }
+      return next;
+    };
     const feishuSend = feishuSendVisible(this.db, bot.id) ? this.extensions.get(FEISHU_SEND_EXTENSION) : undefined;
-    if (thread.kind === 'dm') return appendBeforeFitImages(extensions, feishuSend);
+    if (thread.kind === 'dm') return appendKernel(appendBeforeFitImages(extensions, feishuSend));
     const withoutSwarm = extensions.filter((ext) => ext.name !== 'swarm');
-    if (thread.kind !== 'task') return withoutSwarm;
+    if (thread.kind !== 'task') return appendKernel(withoutSwarm);
     if (isRoutineWorkerSession(thread)) {
-      return appendBeforeFitImages(
-        appendBeforeFitImages(withoutSwarm, this.extensions.get(ROUTINE_WORKER_EXTENSION)),
-        feishuSend,
+      return appendKernel(
+        appendBeforeFitImages(
+          appendBeforeFitImages(withoutSwarm, this.extensions.get(ROUTINE_WORKER_EXTENSION)),
+          feishuSend,
+        ),
       );
     }
     if (isSwarmMemberSession(thread)) {
-      return appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_WORKER_EXTENSION));
+      return appendKernel(appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_WORKER_EXTENSION)));
     }
     if (isSwarmCoordinatorSession(thread)) {
-      return appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_COORDINATOR_EXTENSION));
+      return appendKernel(appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_COORDINATOR_EXTENSION)));
     }
-    return withoutSwarm;
+    return appendKernel(withoutSwarm);
   }

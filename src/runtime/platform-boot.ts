@@ -14,6 +14,7 @@ import type { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/s
 import { PATHS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { FEISHU_SEND_EXTENSION } from '../domain/feishu-send.js';
+import type { BotConfig } from '../domain/types.js';
 import type { DomainStore } from '../domain/store.js';
 import { executionConversationId, type ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
@@ -242,6 +243,7 @@ export function createPlatformThreads(deps: {
   db: BotDb;
   userExtensions?: {
     runtimeExtensionsForBot(botId: string): Extension[];
+    runtimeExtensionsForThread?(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[];
     renderFrozenPromptForBot(botId: string): string;
   };
 }): ThreadService {

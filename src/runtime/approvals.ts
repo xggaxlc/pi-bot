@@ -97,10 +97,12 @@ export interface ApprovalsDeps {
    */
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string; cwd?: string; taskId?: string } | undefined }>;
   /**
-   * Risk level declared by a user extension tool (`ext__<extId>__<tool>`).
+   * Risk level declared by a user extension tool (`ext__<extId>__<tool>`) or kernel plugin tool.
    * Returning `undefined` or anything other than `'read'` fails closed to `'extension.tool.write'`.
    */
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
+  /** Returns true when `toolName` is owned by an active Cordis kernel plugin (native or ACP). */
+  isKernelTool?: (toolName: string) => boolean;
   /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
@@ -737,7 +739,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         };
       }
 
-      if (tool.startsWith('ext__')) {
+      if (tool.startsWith('ext__') || deps.isKernelTool?.(tool)) {
         const risk = deps.extensionToolRisk?.(tool);
         if (risk === 'read') {
           return { capability: 'extension.tool.read', reason: `扩展只读工具：${tool}` };

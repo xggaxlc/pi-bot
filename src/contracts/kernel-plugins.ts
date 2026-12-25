@@ -1,0 +1,78 @@
+/**
+ * Shared DTOs and Manifest schema for Cordis-powered Kernel Plugins.
+ *
+ * Pure TypeScript contract module (no `node:*`, `hono`, or `@earendil-works/*` imports).
+ * Re-exported by both `src/contracts/index.ts` and `web/src/types/index.ts`.
+ */
+import type { ExtensionConfigField, ExtensionScope } from './extensions.js';
+
+export type KernelPluginStatus = 'active' | 'pending' | 'disabled' | 'error';
+
+export interface KernelPluginManifest {
+  /** Unique plugin id (`^[a-z][a-z0-9-]{1,47}$`). Must match directory name. */
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  /** Safe relative POSIX entry module inside the plugin directory (`.ts`, `.mts`, `.mjs`, `.js`). */
+  entry: string;
+  /** Optional relative POSIX client entry reserved for Stage 2 frontend UI slots. */
+  clientEntry?: string;
+  /** Services required before this plugin's `apply()` executes (merged with module `export const inject`). */
+  inject?: string[];
+  /** Declarative list of services this plugin intends to provide onto the Cordis kernel context. */
+  provides?: string[];
+  /** Global configuration fields editable in Settings. */
+  configSchema?: ExtensionConfigField[];
+  /** Optional per-Bot configuration fields editable per Bot. */
+  botConfigSchema?: ExtensionConfigField[];
+}
+
+export interface KernelPluginRegisteredTool {
+  name: string;
+  risk: 'read' | 'write';
+  native: boolean;
+  acp: boolean;
+}
+
+export interface KernelPluginRegisteredRoute {
+  kind: 'api' | 'webhook';
+  prefix: string;
+}
+
+export interface KernelPluginView {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  entry: string;
+  clientEntry?: string;
+  builtin?: boolean;
+  enabled: boolean;
+  scope: ExtensionScope;
+  config: Record<string, unknown>;
+  botConfigs: Record<string, Record<string, unknown>>;
+  status: KernelPluginStatus;
+  error?: string;
+  inject: string[];
+  provides: string[];
+  missingServices: string[];
+  registeredTools: KernelPluginRegisteredTool[];
+  registeredRoutes: KernelPluginRegisteredRoute[];
+  configSchema?: ExtensionConfigField[];
+  botConfigSchema?: ExtensionConfigField[];
+  installedAt: number;
+  updatedAt: number;
+}
+
+export interface KernelServiceSummary {
+  name: string;
+  /** `'core'` for platform-provided services, or the owning kernel plugin id. */
+  providerPluginId: string;
+}
+
+export interface KernelPluginsListResponse {
+  plugins: KernelPluginView[];
+  services: KernelServiceSummary[];
+  safeMode: boolean;
+}

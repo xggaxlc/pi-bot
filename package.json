@@ -3,6 +3,10 @@
   "version": "0.41.0",
   "description": "A self-hosted platform for running a long-lived team of AI agents — first-class Bots, durable runtime, remote execution.",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./kernel": "./src/kernel/public.ts"
+  },
   "bin": {
     "pi-bot": "bin/pi-bot.mjs"
   },
@@ -69,6 +73,7 @@
     "@earendil-works/pi-schema": "^1.10.0",
     "@hono/node-server": "^2.1.6",
     "@larksuiteoapi/node-sdk": "1.78.0",
+    "cordis": "^4.0.0-rc.16",
     "hono": "^4.13.16",
     "patch-package": "^8.0.1",
     "sharp": "^0.35.5",

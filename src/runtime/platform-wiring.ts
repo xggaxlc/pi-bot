@@ -107,6 +107,7 @@ export interface PlatformWiringHost {
   handleWorkStatusChange(workId: string): void;
   applyUploadsRetention(options?: { now?: number; purge?: boolean; backup?: () => Promise<void> | void }): Promise<UploadsRetentionResult>;
   extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
+  isKernelTool?: (tool: string) => boolean;
   onConversationReset?: (conversationId: string) => void;
   clearExtensionConversation?: (conversationId: string) => void;
   purgeExtensionBot?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
@@ -168,6 +169,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: host.harness,
     whoIs: host.whoIs,
     extensionToolRisk: host.extensionToolRisk,
+    isKernelTool: host.isKernelTool,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
     requesterOf: (call) =>

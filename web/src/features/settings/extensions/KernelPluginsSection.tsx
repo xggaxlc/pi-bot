@@ -1,0 +1,483 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  RefreshCw,
+} from 'lucide-react';
+import { Switch } from '../../../ui/Switch';
+import {
+  fetchKernelPlugins,
+  reloadKernelPlugin,
+  reloadKernelPlugins,
+  updateKernelPluginState,
+} from '../../../lib/api';
+import { useI18n } from '../../../lib/i18n';
+import type {
+  BotConfig,
+  ExtensionScope,
+  KernelPluginStatus,
+  KernelPluginView,
+  KernelServiceSummary,
+} from '../../../types';
+
+interface KernelPluginsSectionProps {
+  bots?: BotConfig[];
+}
+
+function statusPillClass(status: KernelPluginStatus): string {
+  switch (status) {
+    case 'active':
+      return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
+    case 'pending':
+      return 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25';
+    case 'error':
+      return 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25';
+    case 'disabled':
+    default:
+      return 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]';
+  }
+}
+
+export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots = [] }) => {
+  const { t } = useI18n();
+  const [plugins, setPlugins] = useState<KernelPluginView[]>([]);
+  const [services, setServices] = useState<KernelServiceSummary[]>([]);
+  const [safeMode, setSafeMode] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [reloading, setReloading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [servicesOpen, setServicesOpen] = useState(false);
+  const [scopeDrafts, setScopeDrafts] = useState<Record<string, ExtensionScope>>({});
+  const [configDrafts, setConfigDrafts] = useState<Record<string, Record<string, unknown>>>({});
+
+  const applySnapshot = useCallback(
+    (nextPlugins: KernelPluginView[], nextServices: KernelServiceSummary[], nextSafe?: boolean) => {
+      setPlugins(nextPlugins);
+      setServices(nextServices);
+      if (nextSafe !== undefined) setSafeMode(nextSafe);
+    },
+    [],
+  );
+
+  const load = useCallback(async () => {
+    setError(null);
+    try {
+      const res = await fetchKernelPlugins();
+      applySnapshot(res.plugins ?? [], res.services ?? [], Boolean(res.safeMode));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('kplug.loadFail'));
+    } finally {
+      setLoading(false);
+    }
+  }, [applySnapshot, t]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleReloadAll = useCallback(async () => {
+    setReloading(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await reloadKernelPlugins();
+      applySnapshot(res.plugins ?? [], res.services ?? [], Boolean(res.safeMode));
+      setNotice(t('kplug.reloaded'));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('kplug.loadFail'));
+    } finally {
+      setReloading(false);
+    }
+  }, [applySnapshot, t]);
+
+  const handleReloadOne = useCallback(
+    async (id: string) => {
+      setBusyId(id);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await reloadKernelPlugin(id);
+        setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin : p)));
+        setServices(res.services ?? []);
+        setNotice(t('kplug.reloadedOne', { id }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.saveFail'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [t],
+  );
+
+  const handleUpdate = useCallback(
+    async (id: string, patch: { enabled?: boolean; scope?: ExtensionScope; config?: Record<string, unknown> }) => {
+      setBusyId(id);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await updateKernelPluginState(id, patch);
+        setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin : p)));
+        setServices(res.services ?? []);
+        if (patch.scope || patch.config) {
+          setNotice(t('kplug.stateSaved', { id }));
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.saveFail'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [t],
+  );
+
+  const toggleExpand = (plugin: KernelPluginView) => {
+    setExpandedIds((prev) => {
+      const nextOpen = !prev[plugin.id];
+      if (nextOpen) {
+        setScopeDrafts((s) => ({ ...s, [plugin.id]: plugin.scope }));
+        setConfigDrafts((c) => ({ ...c, [plugin.id]: { ...plugin.config } }));
+      }
+      return { ...prev, [plugin.id]: nextOpen };
+    });
+  };
+
+  return (
+    <section className="space-y-3 pt-4 mt-4 border-t border-[var(--border-subtle)]" data-kernel-plugins-section>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+        <div>
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5">
+            <Cpu className="w-4 h-4 text-[var(--text-secondary)]" />
+            <span>{t('kplug.title')}</span>
+          </h3>
+          <p className="text-[11.5px] text-[var(--text-muted)] mt-0.5 leading-relaxed">{t('kplug.desc')}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleReloadAll()}
+          disabled={reloading || loading}
+          className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
+          title={t('kplug.rescan')}
+          aria-label={t('kplug.rescan')}
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      {safeMode && (
+        <div
+          role="status"
+          className="rounded-[var(--radius-md)] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+          <span>{t('kplug.safeMode')}</span>
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-[var(--radius-md)] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
+        >
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span className="break-words">{error}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role="status"
+          className="rounded-[var(--radius-md)] border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+        >
+          {notice}
+        </div>
+      )}
+
+      {!loading && plugins.length === 0 && (
+        <div className="rounded-[var(--radius-md)] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-4 text-center text-xs text-[var(--text-muted)]">
+          {t('kplug.empty')}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        {plugins.map((plugin) => {
+          const expanded = Boolean(expandedIds[plugin.id]);
+          const busy = busyId === plugin.id;
+          const scopeDraft = scopeDrafts[plugin.id] ?? plugin.scope;
+          const cfgDraft = configDrafts[plugin.id] ?? plugin.config;
+          const statusLabel = t(`kplug.status.${plugin.status}` as 'kplug.status.active');
+
+          return (
+            <div
+              key={plugin.id}
+              data-kernel-plugin-card={plugin.id}
+              className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+            >
+              <div className="flex items-start justify-between gap-3 px-3 py-2.5">
+                <button
+                  type="button"
+                  onClick={() => toggleExpand(plugin)}
+                  className="flex items-start gap-2 text-left min-w-0 flex-1 cursor-pointer"
+                >
+                  {expanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-[var(--text-primary)]">{plugin.name}</span>
+                      <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
+                        {plugin.id}@{plugin.version}
+                      </span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium ${statusPillClass(plugin.status)}`}
+                      >
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">{plugin.description}</p>
+                    {plugin.missingServices.length > 0 && (
+                      <p className="text-[10.5px] text-amber-700 dark:text-amber-300 mt-1">
+                        {t('kplug.missing')}: {plugin.missingServices.join(', ')}
+                      </p>
+                    )}
+                    {plugin.error && (
+                      <p className="text-[10.5px] text-rose-700 dark:text-rose-300 mt-1 break-words font-mono">
+                        {plugin.error}
+                      </p>
+                    )}
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-2 shrink-0 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleReloadOne(plugin.id)}
+                    disabled={busy}
+                    className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                    title={t('kplug.reloadOne')}
+                  >
+                    {busy ? '…' : t('kplug.reloadOne')}
+                  </button>
+                  <Switch
+                    checked={plugin.enabled}
+                    disabled={busy}
+                    onCheckedChange={(checked) => void handleUpdate(plugin.id, { enabled: checked })}
+                    aria-label={plugin.name}
+                  />
+                </div>
+              </div>
+
+              {expanded && (
+                <div className="px-3 pb-3 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/50 space-y-2.5 text-[11px]">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <span className="text-[var(--text-muted)]">{t('kplug.inject')}: </span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {plugin.inject.length > 0 ? plugin.inject.join(', ') : '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[var(--text-muted)]">{t('kplug.provides')}: </span>
+                      <span className="font-mono text-[var(--text-primary)]">
+                        {plugin.provides.length > 0 ? plugin.provides.join(', ') : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {plugin.registeredTools.length > 0 && (
+                    <div>
+                      <div className="text-[var(--text-muted)] mb-1">{t('kplug.tools')}</div>
+                      <div className="flex flex-wrap gap-1">
+                        {plugin.registeredTools.map((tool) => (
+                          <span
+                            key={tool.name}
+                            className="px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[10.5px] text-[var(--text-secondary)]"
+                          >
+                            {tool.name} ({tool.risk}
+                            {tool.native ? ' · native' : ''}
+                            {tool.acp ? ' · acp' : ''})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {plugin.registeredRoutes.length > 0 && (
+                    <div>
+                      <div className="text-[var(--text-muted)] mb-1">{t('kplug.routes')}</div>
+                      <div className="flex flex-wrap gap-1">
+                        {plugin.registeredRoutes.map((route) => (
+                          <span
+                            key={`${route.kind}:${route.prefix}`}
+                            className="px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[10.5px] text-[var(--text-secondary)]"
+                          >
+                            {route.kind}: {route.prefix}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
+                    <div className="flex items-center gap-1.5">
+                      {(['global', 'selected', 'off'] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => setScopeDrafts((s) => ({ ...s, [plugin.id]: { ...scopeDraft, scope: mode } }))}
+                          className={`px-2 py-0.5 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
+                            scopeDraft.scope === mode
+                              ? 'border-[var(--accent-brand)] bg-[var(--accent-brand)]/10 text-[var(--text-primary)] font-medium'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {t(`kplug.scope.${mode}` as 'kplug.scope.global')}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleUpdate(plugin.id, { scope: scopeDraft })}
+                        className="ml-auto px-2.5 py-0.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        {t('kplug.scope.save')}
+                      </button>
+                    </div>
+                    {scopeDraft.scope === 'selected' && bots.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {bots.map((bot) => {
+                          const checked = Boolean(scopeDraft.bots?.includes(bot.id));
+                          return (
+                            <label
+                              key={bot.id}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => {
+                                  const next = new Set(scopeDraft.bots ?? []);
+                                  if (checked) next.delete(bot.id);
+                                  else next.add(bot.id);
+                                  setScopeDrafts((s) => ({
+                                    ...s,
+                                    [plugin.id]: { ...scopeDraft, bots: [...next] },
+                                  }));
+                                }}
+                              />
+                              <span>{bot.name}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {plugin.configSchema && plugin.configSchema.length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                      <div className="font-medium text-[var(--text-secondary)]">{t('kplug.cfg.title')}</div>
+                      {plugin.configSchema.map((field) => {
+                        const val = cfgDraft[field.key];
+                        return (
+                          <div key={field.key} className="space-y-1">
+                            <label className="block text-[11px] text-[var(--text-primary)]">{field.label}</label>
+                            {field.type === 'boolean' ? (
+                              <Switch
+                                checked={Boolean(val)}
+                                onCheckedChange={(checked) =>
+                                  setConfigDrafts((c) => ({
+                                    ...c,
+                                    [plugin.id]: { ...cfgDraft, [field.key]: checked },
+                                  }))
+                                }
+                              />
+                            ) : field.type === 'select' ? (
+                              <select
+                                value={String(val ?? '')}
+                                onChange={(e) =>
+                                  setConfigDrafts((c) => ({
+                                    ...c,
+                                    [plugin.id]: { ...cfgDraft, [field.key]: e.target.value },
+                                  }))
+                                }
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                              >
+                                {(field.options ?? []).map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type={field.type === 'number' ? 'number' : 'text'}
+                                value={val === undefined ? '' : String(val)}
+                                onChange={(e) =>
+                                  setConfigDrafts((c) => ({
+                                    ...c,
+                                    [plugin.id]: {
+                                      ...cfgDraft,
+                                      [field.key]: field.type === 'number' ? Number(e.target.value) : e.target.value,
+                                    },
+                                  }))
+                                }
+                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleUpdate(plugin.id, { config: cfgDraft })}
+                        className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
+                      >
+                        {t('kplug.cfg.save')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Collapsible Active Kernel Services Drawer */}
+      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <button
+          type="button"
+          onClick={() => setServicesOpen((prev) => !prev)}
+          className="w-full flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+        >
+          {servicesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+          <span>{t('kplug.servicesTitle', { count: services.length })}</span>
+        </button>
+        {servicesOpen && (
+          <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
+            {services.map((svc) => (
+              <span
+                key={svc.name}
+                className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-app)] font-mono text-[10.5px] text-[var(--text-secondary)]"
+              >
+                {svc.name}{' '}
+                <span className="text-[var(--text-muted)]">
+                  ({svc.providerPluginId === 'core' ? t('kplug.core') : svc.providerPluginId})
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

@@ -37,6 +37,7 @@ import type {
   AcpPlatformBridgeOptions,
   BridgeToolResult,
 } from '../types.js';
+import { awaitBridgeToolApproval } from '../bridge-approval.js';
 import { isBrowserBridgeTool, runBrowserBridgeTool } from './browser.js';
 import { runFeishuSendTool } from './feishu.js';
 import { isFollowUpBridgeTool, runFollowUpBridgeTool } from './followups.js';
@@ -262,6 +263,23 @@ export async function dispatchBridgeTool(
 
   const allowed = allowedToolsForKind(context.sessionKind);
   if (!allowed.has(toolName)) {
+    if (services.kernelAcpTools?.hasTool(toolName)) {
+      return await services.kernelAcpTools.dispatchTool({
+        context,
+        toolName,
+        args,
+        approve: async (label) => {
+          const outcome = await awaitBridgeToolApproval({ deps, services, context, toolName, args, label });
+          if (!outcome.ok) return outcome;
+          return {
+            ok: true,
+            approvalSource: outcome.approvalSource,
+            capability: outcome.verdict.capability,
+          };
+        },
+        audit: (entry) => services.db?.audit?.(entry),
+      });
+    }
     return refuseDisallowedTool(context.sessionKind, toolName);
   }
 

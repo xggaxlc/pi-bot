@@ -69,6 +69,12 @@ export const PATHS = {
   extensionBackups: path.join(DATA_DIR, 'extension-backups'),
   /** Extension uninstall trash (`trash/extensions/<date>/<ext-id>/`), separated from bot trash. */
   extensionsTrash: path.join(DATA_DIR, 'trash', 'extensions'),
+  /** Cordis-powered in-process kernel plugins (`<plugin-id>/plugin.json` + entry module). */
+  kernelPlugins: path.join(DATA_DIR, 'kernel-plugins'),
+  /** Isolated persistent data directories for kernel plugins (`plugin-data/<plugin-id>/`). */
+  kernelPluginData: path.join(DATA_DIR, 'plugin-data'),
+  /** Registry & per-bot config store for Cordis kernel plugins. */
+  kernelPluginsDb: path.join(DATA_DIR, 'kernel-plugins.db'),
   /** Isolated per-bot secret vaults (`0o700` dir, `0o600` files); never mirrored into DBs or exports. */
   secrets: path.join(DATA_DIR, 'secrets'),
   /** Redacted streaming logs of managed background shell jobs. */
