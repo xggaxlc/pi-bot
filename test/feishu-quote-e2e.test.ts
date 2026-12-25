@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { neutralizeFeishuBody } from '../src/domain/feishu-prompt.js';
 import {
-  bot, feishu, host, kinds, model, of, queued, release, running, say, sleep, slow, until, world,
+  bot, feishu, host, kinds, model, of, queued, release, running, say, sentRecorded, sleep, slow, until, world,
   type Host, type Kind, type Post,
 } from './helpers/feishu-e2e.js';
 
@@ -33,6 +33,8 @@ for (const kind of kinds) {
     await say(h, b, 'a1');
     await until(() => of('a1').length === 1, 'a1 reply');
     const reply = of('a1')[0]!;
+    // The record for quotes is written right after Feishu accepted the reply; wait for it before quoting.
+    await until(() => sentRecorded(h, outId(reply)), 'a1 reply recorded for quotes');
     if (kind === 'native') assert.equal(reply.markdown, '答 MSG-a1');
     else assert.match(reply.markdown, /echo=<event /);
 
@@ -55,6 +57,7 @@ for (const kind of kinds) {
     await until(() => of('b1').length >= 2, 'split reply');
     const parts = of('b1');
     const second = parts[1]!;
+    await until(() => sentRecorded(h, outId(second)), 'second part recorded for quotes');
     await h.call('limits', { partChars: 4000 });
 
     await ask(h, b, 'b2', outId(second));
@@ -80,7 +83,7 @@ for (const kind of kinds) {
     assert.equal(notice.markdown, '前面还有任务没结束（可能在等主人审批），这条在排队。');
     release();
     await until(() => of('c1').length >= 1 && of('c2').length >= 2, 'c1 and c2 finished');
-    await sleep(300);
+    await until(() => sentRecorded(h, outId(notice)), 'notice recorded for quotes');
 
     await ask(h, b, 'c3', outId(notice));
     await until(() => of('c3').length >= 1, 'c3 reply');

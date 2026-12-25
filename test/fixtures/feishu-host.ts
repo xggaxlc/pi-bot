@@ -260,6 +260,7 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     return true;
   },
   rows: async () => db.prepare('SELECT * FROM feishu_messages ORDER BY seq').all(),
+  sent: async () => db.prepare('SELECT message_id, text FROM feishu_sent ORDER BY created_at').all(),
   binding: async (a) => db.prepare('SELECT * FROM feishu_bindings WHERE bot_id = ?').get(a.botId) ?? null,
   webhookRows: async () => (db.prepare('SELECT count(*) AS n FROM webhook_events').get() as { n: number }).n,
   advance: async (a) => {

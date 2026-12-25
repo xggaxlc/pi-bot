@@ -217,6 +217,9 @@ export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Calls that answer message `id`: replies to it, or ordinary messages that say they answer it. */
 export const of = (id: string) => feishu.raw.filter((p) => p.replyTo === `om_${id}` || (!p.replyTo && p.markdown.includes(`MSG-${id}`)));
 export const order = () => feishu.raw.map((p) => (p.replyTo ?? '').slice(3));
+/** Whether the bot already recorded this message of its own for quotes (written right after Feishu accepted it). */
+export const sentRecorded = async (h: Host, messageId: string) =>
+  (await h.call('sent')).some((r: { message_id: string }) => r.message_id === messageId);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const row = async (h: Host, id: string): Promise<any> => (await h.call('rows')).find((r: { message_id: string }) => r.message_id === `om_${id}`);
 /** The owner (or `openId`) @-mentions the bot in the bound group. */
