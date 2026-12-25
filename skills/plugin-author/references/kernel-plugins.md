@@ -1,172 +1,75 @@
-# Cordis Kernel Plugins Creator Mode 指南
+# Cordis Kernel Plugins 完整参考
 
-在 `ext_inspect` / `ext_save` / `ext_test` / `ext_apply` / `ext_manage` 中传入 `kind: "kernel"`，即可直接创建、校验、测试、发布、热挂载与回滚同进程全栈插件（无需在插件目录安装 `node_modules`）。
+在 `ext_inspect` / `ext_save` / `ext_test` / `ext_apply` / `ext_manage` 中传入 `kind: "kernel"`，即可创建、校验、测试、发布、热挂载与回滚同进程全栈插件。
 
-## 1. 插件目录结构
+## 1. 目录结构与 `plugin.json`
 
-插件存放在 `${PI_BOT_DATA}/kernel-plugins/<plugin-id>/`（草稿由 Creator 工具托管）：
+插件存放在 `${PI_BOT_DATA}/kernel-plugins/<plugin-id>/`（仓库内置只读插件位于 `kernel-plugins/<plugin-id>/`）：
 
 ```text
 <plugin-id>/
-  plugin.json   # 清单：id / name / version / entry / clientEntry? / inject? / configSchema? / botConfigSchema?
+  plugin.json   # 清单：id / name / version / description / entry / clientEntry? / inject? / provides? / configSchema? / botConfigSchema?
   index.ts      # 服务端入口（Node 24 原生支持 .ts / .mts / .mjs / .js）
   client.tsx    # 可选：前端 React UI 插槽入口（esbuild 按需打包）
 ```
 
-最小 `plugin.json`：
+> `id` 必须匹配 `^[a-z][a-z0-9-]{1,47}$` 且与目录名一致。`clientEntry` 仅在需要前端 UI 时声明。
 
-```json
-{
-  "id": "my-kernel-plugin",
-  "name": "My Kernel Plugin",
-  "version": "1.0.0",
-  "description": "一句话说明插件能力",
-  "entry": "index.ts",
-  "clientEntry": "client.tsx",
-  "inject": ["http", "harness", "acp", "secrets", "storage"],
-  "provides": [],
-  "configSchema": [
-    { "key": "prefix", "label": "Prefix", "type": "string", "default": "[Demo]" }
-  ]
-}
-```
+## 2. 核心服务清单（`ctx.*`）
 
-> `id` 必须匹配 `^[a-z][a-z0-9-]{1,47}$` 且与目录名一致；需要前端 UI 时才声明 `clientEntry`。
+| 服务名 | 常用 API 与约束 |
+| --- | --- |
+| `store` / `db` / `events` | Bot/分组配置、业务库、全局 `EventBus`（订阅须 `ctx.effect(() => off)`） |
+| `models` / `memory` / `approvals` | 模型目录、记忆检索、统一审批控制器 |
+| `conversations` / `work` / `collab` | 原生 + ACP 会话服务、工单与协作 |
+| `scheduler` / `followUps` / `swarms` | 定时任务、跟进提醒、`ctx.swarms.listSwarms({})` 等 |
+| `feishu` | `ctx.feishu.link.state(botId)`、`ctx.feishu.service.sendToGroup({ botId, conversationId, session: 'dm', requestId, text })`（**勿传 `'other'`**，outbox 会直接拒绝） |
+| `webhooks` / `browserExt` | Webhook 收件箱、浏览器扩展中继 |
+| `harness` | `ctx.harness.registerExtension({ pluginId, extension, toolRisks })`：`extension.name` 必须为 `kernel:<id>` 或 `kernel:<id>:*`，禁止覆盖内置扩展或核心/保留/同插件重名工具；`toolRisks` 未标 `'read'` 一律 fail-closed 为 `'write'` |
+| `acp` | `ctx.acp.registerTool({ pluginId, name, description, inputSchema, risk, sessionKinds?, execute })`：`sessionKinds` 合法值为 `'dm' | 'assignment' | 'subagent' | 'routine' | 'swarm' | 'swarm_coordinator'`；禁止与内置/保留工具重名 |
+| `http` | `ctx.http.mountApi(id, honoApp)` → `/api/p/<id>/*`（受鉴权保护）；`ctx.http.mountWebhook(id, honoApp)` → `/api/webhooks/p/<id>/*`（公开，插件须自行验签） |
+| `channels` | `ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary? })`（自动 `<untrusted_data>` 隔离、按 `[pluginId, channelId, botId, externalMessageId]` 幂等去重、自动分流 Native/ACP）；`ctx.channels.registerAdapter(id, { channelId, onDeliver })` |
+| `storage` | `ctx.storage.openDb(id)`：隔离目录 `${PI_BOT_DATA}/plugin-data/<id>/` 下的 WAL SQLite |
+| `secrets` | `ctx.secrets.scoped(id)`：`${PI_BOT_DATA}/secrets/plugins/<id>.json`（`0o600`），提供 `get` / `set` / `list` / `delete`；损坏 JSON 直接抛错防覆盖，拒绝原型键，并自动纳入输出脱敏 |
+| `plugins` / `logger` | 内核插件宿主 API 与带前缀日志器 |
 
-## 2. 服务端入口：`index.ts`（`pi-bot/kernel`）
+## 3. 8 个前端 UI 插槽（`client.tsx` / `pi-bot/client`）
 
-宿主通过 `module.registerHooks` 把 `pi-bot/kernel`、`cordis`、`hono`、`@earendil-works/pi-durable`、`@earendil-works/pi-schema` 重映射到宿主单例。
+服务端通过 `esbuild` 按需编译 `clientEntry`（`tsconfigRaw: '{}'`，上限 512 KiB），仅允许导入 `react`、`react/jsx-runtime`、`react-dom`、`pi-bot/client` 与相对路径。`pi-bot/client` 导出：`slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`。
 
-```ts
-import { Hono, defineExtension, defineKernelPlugin, defineTool, obj, opt, str } from 'pi-bot/kernel';
-
-const PLUGIN_ID = 'my-kernel-plugin';
-
-export default defineKernelPlugin<{ prefix?: string }>({
-  name: PLUGIN_ID,
-  inject: ['http', 'harness', 'acp', 'channels', 'swarms', 'feishu', 'secrets', 'storage', 'events'],
-  apply(ctx, config) {
-    const db = ctx.storage.openDb(PLUGIN_ID);
-    const secrets = ctx.secrets.scoped(PLUGIN_ID);
-
-    // 1. 受保护 API：/api/p/<plugin-id>/*
-    const api = new Hono();
-    api.get('/status', (c) => c.json({ ok: true, prefix: config?.prefix ?? '[Demo]', secretCount: secrets.list().length }));
-    ctx.effect(() => ctx.http.mountApi(PLUGIN_ID, api));
-
-    // 2. 公开 Webhook：/api/webhooks/p/<plugin-id>/*（自行验签）
-    const webhook = new Hono();
-    webhook.post('/hook', async (c) => c.json({ ok: true }));
-    ctx.effect(() => ctx.http.mountWebhook(PLUGIN_ID, webhook));
-
-    // 3. 原生 pi-durable 工具（toolRisks 未标 'read' 一律 fail-closed 为 'write'）
-    const ext = defineExtension({
-      name: `kernel:${PLUGIN_ID}`,
-      tools: [
-        defineTool({
-          name: 'my_plugin_status',
-          description: '查看插件状态',
-          parameters: obj({ botId: opt(str({ description: '可选 Bot ID' })) }),
-          execute: async (args) => ({ output: [{ type: 'text', text: JSON.stringify({ botId: args.botId ?? null }) }] }),
-        }),
-      ],
-    });
-    ctx.effect(() =>
-      ctx.harness.registerExtension({ pluginId: PLUGIN_ID, extension: ext, toolRisks: { my_plugin_status: 'read' } }),
-    );
-
-    // 4. ACP 双栖工具（复用统一 evaluateCall 审批与审计）
-    ctx.effect(() =>
-      ctx.acp.registerTool({
-        pluginId: PLUGIN_ID,
-        name: 'my_plugin_status',
-        description: '查看插件状态',
-        inputSchema: { type: 'object', properties: { botId: { type: 'string' } } },
-        risk: 'read',
-        execute: async (args) => ({ text: JSON.stringify({ botId: args.botId ?? null }) }),
-      }),
-    );
-
-    // 5. 确保所有副作用都挂到 ctx.effect，热重载/卸载时自动清理
-    const offEvents = ctx.events.subscribe((ev) => {
-      if (ev.type === 'swarm') db.exec('SELECT 1');
-    });
-    ctx.effect(() => offEvents);
-  },
-});
-```
-
-## 3. 常用核心服务速查（Recipes）
-
-- **`ctx.channels`**（统一外部渠道原语）
-  - 入站：`await ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary? })` — 自动包 `<untrusted_data>`、按 `externalMessageId` FIFO 幂等去重、自动按 Bot 分流 Native 或 ACP。
-  - 出站：`ctx.effect(() => ctx.channels.registerAdapter(PLUGIN_ID, { channelId, onDeliver: async (reply) => { ... } }))`。
-- **`ctx.swarms`**
-  - `ctx.swarms.listSwarms({})` 查看活跃协作室、成员状态与 `boardSeq`。
-- **`ctx.feishu`**
-  - `ctx.feishu.link.state(botId)` 读取绑定状态；`ctx.feishu.service.sendToGroup({ botId, conversationId, session: 'dm', requestId, text })` 推送群消息（不要传 `'other'`，会被 outbox 拒绝）。
-- **`ctx.http`**
-  - `ctx.http.mountApi(PLUGIN_ID, honoApp)` → `/api/p/<plugin-id>/*`（受平台鉴权保护）。
-  - `ctx.http.mountWebhook(PLUGIN_ID, honoApp)` → `/api/webhooks/p/<plugin-id>/*`（公开端点，插件必须自行验签）。
-- **`ctx.storage`**
-  - `ctx.storage.openDb(PLUGIN_ID)` 返回隔离 WAL SQLite 数据库（`${PI_BOT_DATA}/plugin-data/<plugin-id>/`）。
-- **`ctx.secrets`**
-  - `const secrets = ctx.secrets.scoped(PLUGIN_ID)`（`${PI_BOT_DATA}/secrets/plugins/<plugin-id>.json`，`0o600`）；提供 `get` / `set` / `list` / `delete`。严禁把明文凭据返回给 HTTP 或工具输出。
-
-## 4. 前端入口：`client.tsx`（`pi-bot/client`）与 6 个 UI 插槽
-
-服务端按需将 `clientEntry` 打包为 ESM，`react`、`react/jsx-runtime`、`react-dom`、`pi-bot/client` 均映射到宿主单例。`pi-bot/client` 导出：`slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`。
-
-| 插槽名 | 形状 | 位置与 Props |
+| 插槽名 | 形状 | 挂载位置与 Props / Meta |
 | --- | --- | --- |
 | `entry.renderer` | `keyed`（按 `entry.kind`） | 聊天消息行自定义渲染（`{ entry, activeBot, allBots }`） |
 | `inspector.section` | `list` | 右侧任务检查面板（`{ activeBot, conversationId }`） |
 | `sidebar.section` | `list` | 侧栏扩展区（`{ activeBot, bots }`） |
 | `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
-| `bot.settings.tab` | `keyed`（按 Tab `id`） | 编辑 Bot 弹窗标签页（`{ bot }`，需传 `id` / `label` / `shortLabel?`） |
-| `app.settings.tab` | `keyed`（按 Tab `id`） | 应用设置弹窗标签页（`{ activeBot, bots }`，需传 `id` / `label`） |
+| `bot.settings.tab` | `keyed`（按 Tab `id`） | 编辑 Bot 弹窗标签页（`{ bot }`，`meta: { id, label, shortLabel? }`） |
+| `app.settings.tab` | `keyed`（按 Tab `id`） | 应用设置弹窗标签页（`{ activeBot, bots }`，`meta: { id, label }`） |
+| `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?(liveState, locale): string[], hasContent?(liveState): boolean }`） |
+| `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent?(telemetry, entry): boolean }`） |
 
-> 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在卸载/热重载时自动清理。
+> 务必通过 **`ctx.slots`** 注册（而不是全局 `slots`），这样宿主会自动绑定 `pluginId` 与 Bot `scope` 过滤并在卸载/热重载时自动清理。清理函数必须写成 **`ctx.effect(() => off)`**，绝不要写成 `ctx.effect(off)`。
+> 样式优先使用平台已编译的 CSS 变量（如 `var(--bg-surface)`、`var(--bg-surface-2)`、`var(--border-subtle)`、`var(--text-primary)`、`var(--text-muted)`、`color-mix(...)`），避免在未知变量上使用 Tailwind `/NN` 透明度后缀。
 
-```tsx
-import { Button, defineClientPlugin } from 'pi-bot/client';
+## 4. 安全与生命周期保证
 
-export default defineClientPlugin({
-  apply(ctx) {
-    const MyCard = ({ activeBot }: { activeBot: { id: string } | null }) => (
-      <Button size="sm" variant="ghost">
-        Bot: {activeBot?.id ?? 'none'}
-      </Button>
-    );
-    const MyBotTab = ({ bot }: { bot: { id: string } | null }) => {
-      if (!bot) return null;
-      return <div>Bot: {bot.id}</div>;
-    };
+- **并发串行化**：`PluginKernel` 与 `KernelPluginCreatorService` 均对启停、重载、发布、回滚与卸载加锁，避免僵尸 Cordis fiber 或磁盘竞态。
+- **先落库后挂载**：`ext_apply` 会在调用 `reloadPlugin` 前先写入 `enable` / `scope` / `config`，所以 `enable: false` 不会误执行 `apply()`。
+- **多文件热重载**：`module-hooks.ts` 会把 `?v=` / `?creatorTest=` 查询参数透传到同插件根目录内的相对导入（并拦截跨插件目录逃逸）。
+- **`scope` 全链路生效**：`scope: 'off'` 时服务端 `GET /api/kernel-plugins/clients` 与 `/client.js` 直接跳过；`selected` / `deny` 在前端按 `botId` 过滤；配置/scope 变更时 `KernelClientPluginLoader` 会自动 re-apply。
+- **认证与逃生门**：浏览器锁屏/登出自动 `disposeAll()`；`PI_BOT_SAFE_MODE=1` 跳过全部用户内核插件并禁止 `testDraft`。
+- **零执行与隔离试挂**：`ext_inspect` / `ext_save` 与默认 `ext_test` 均不执行用户 JS/TS（仅 `esbuild` 静态校验）；`ext_test({ dryRunMount: true })` 在带 10s 超时的独立 `node:worker_threads` Worker 中运行。
+- **进程内写工具审批**：所有内核插件写工具在 `RiskClassifier` 中标记 `sensitiveTarget: true`，`standard + autoMode` 不会静默自动放行；同一工具同时注册在 `harness` 与 `acp` 时按 fail-closed 合并（任一为 `write` 即为 `write`）。
 
-    const offInspector = ctx.slots.registerList('inspector.section', MyCard, {
-      order: 40,
-    });
-    const offBotTab = ctx.slots.registerKeyed('bot.settings.tab', 'my-plugin-tab', MyBotTab, {
-      meta: { id: 'my-plugin-tab', label: 'My Plugin', shortLabel: 'Plugin' },
-    });
+## 5. HTTP 管理端点
 
-    // 注意：ctx.effect 会立即执行回调并收集其返回的清理函数
-    ctx.effect(() => offInspector);
-    ctx.effect(() => offBotTab);
-  },
-});
-```
-
-## 5. 工具工作流（`kind: "kernel"`）
-
-1. **查看现状与可用服务/插槽**：调用 `ext_inspect({ kind: "kernel" })` 查看已安装插件、草稿、活跃服务与 UI 插槽目录；传 `id` / `file` 可读取源码。
-2. **保存草稿**：调用 `ext_save({ kind: "kernel", id, files: { "plugin.json": "...", "index.ts": "...", "client.tsx": "..." } })`。
-3. **测试草稿**：调用 `ext_test({ kind: "kernel", id, dryRunMount?, config? })` 校验清单、依赖服务与编译打包（含 `client.tsx`）；传 `dryRunMount: true` 可在隔离 Cordis Context 中试挂载并检查注册项。
-4. **发布热重载**：调用 `ext_apply({ kind: "kernel", id, enable: true, scope: { scope: "global" } })`。发布后宿主广播 SSE `global`（`{ what: 'extensions' }`），所有已打开浏览器标签页自动触发 `kernelClientPluginLoader.sync()` 热挂载 UI 插槽，无需刷新页面。
-5. **配置 / 停用 / 卸载**：调用 `ext_manage({ kind: "kernel", id, enabled?, scope?, config?, botId?, botConfig?, uninstall? })`（支持通过 `botId` + `botConfig` 写单 Bot 专属配置；卸载软删并返回 `{ ok, id, uninstalled: true, trashPath? }`）。
-
-## 6. 备份、回滚与安全模式
-
-- **自动备份与回滚**：覆盖发布前自动保留历史备份。`GET /api/kernel-plugins/:id/backups` 返回 `{ id, backups }`；回滚调用 `ext_apply({ kind: "kernel", id, rollbackTo: "latest" })`（或指定 backup `stamp`），HTTP 端点 `POST /api/kernel-plugins/:id/rollback` 返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`。单插件 `reload`/`state` 返回 `{ ok, plugin, services, plugins? }`（前端在缺少 `plugins` 时会回拉全量快照）。用户也可在设置页「内核插件（Cordis）」展开非内置插件卡片，点击「回滚」或两步确认「卸载」。
-- **紧急逃生**：环境变量 `PI_BOT_SAFE_MODE=1` 会跳过所有用户内核插件并卸载前端插槽。
-- **边界提醒**：内核插件运行在平台主进程用户身份下，不是 OS 沙箱；完整参考实现见 `examples/kernel-plugins/feishu-swarm-bridge/`。
+- `GET /api/kernel-plugins` — 插件列表、活跃服务与 `safeMode`
+- `GET /api/kernel-plugins/catalog` — 活跃服务与 8 个 UI 插槽目录
+- `GET /api/kernel-plugins/clients` — 已启用且非 `scope: 'off'` 的客户端入口
+- `GET /api/kernel-plugins/:id/client.js` — 按需编译的前端 ESM bundle（`Cache-Control: no-store`）
+- `POST /api/kernel-plugins/reload` — 全量重扫并热重载
+- `POST /api/kernel-plugins/:id/reload` / `PUT /api/kernel-plugins/:id/state` — 返回 `{ ok, plugin, services, plugins }`
+- `GET /api/kernel-plugins/:id/backups` — 返回 `{ id, backups }`
+- `POST /api/kernel-plugins/:id/rollback` — 返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`
+- `DELETE /api/kernel-plugins/:id` — 软删除（内置插件返回 400），返回 `{ ok, id, uninstalled: true, trashPath?, plugins, services }`
+- `POST /api/kernel-plugins/creator/{save,test,apply}` — Creator Mode HTTP 入口

@@ -567,4 +567,6 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.uninstallConfirm': "确认卸载",
   'kplug.uninstalled': "已卸载内核插件「{id}」",
   'kplug.cancel': "取消",
+  'kplug.builtin': "内置",
+  'kplug.builtinHint': "内置内核插件（可停用或配置，不可卸载）",
 };

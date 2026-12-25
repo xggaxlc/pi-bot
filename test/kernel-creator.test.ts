@@ -166,7 +166,7 @@ afterEach(() => {
 });
 
 describe('Kernel Plugin Creator Mode', () => {
-  it('Scenario 1: ext_inspect({ kind: "kernel" }) returns catalog, 6 UI slots, live plugins, and drafts', async () => {
+  it('Scenario 1: ext_inspect({ kind: "kernel" }) returns catalog, 8 UI slots, live plugins, and drafts', async () => {
     const env = makeEnv({ withBuiltin: true });
     try {
       await env.kernel.start();
@@ -203,7 +203,7 @@ describe('Kernel Plugin Creator Mode', () => {
       assert.ok(data.draftsOnly.some((d) => d.id === 'draft-only' && d.valid === true));
       assert.ok(data.services.some((s) => s.name === 'http'));
       assert.ok(data.services.some((s) => s.name === 'channels'));
-      assert.equal(data.slots.length, 6);
+      assert.equal(data.slots.length, 8);
       assert.deepEqual(
         data.slots.map((s) => s.name).sort(),
         KERNEL_UI_SLOT_CATALOG.map((s) => s.name).sort(),
@@ -585,7 +585,7 @@ describe('Kernel Plugin Creator Mode', () => {
       const catalogResp = await env.app.request('/api/kernel-plugins/catalog');
       assert.equal(catalogResp.status, 200);
       const catalogBody = (await catalogResp.json()) as { slots: unknown[]; services: unknown[] };
-      assert.equal(catalogBody.slots.length, 6);
+      assert.equal(catalogBody.slots.length, 8);
       assert.ok(catalogBody.services.length > 0);
 
       // HTTP route: GET /api/kernel-plugins/:id/backups

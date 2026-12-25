@@ -164,7 +164,7 @@ const res = await ctx.channels.ingest({
 - `react` / `react/jsx-runtime` / `react-dom`
 - `pi-bot/client`（导出 `slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`）
 
-前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, config, botConfigs, api, effect }`，并将组件注册到以下 6 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
+前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, scope, config, botConfigs, api, effect }`，并将组件注册到以下 8 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
 
 | 插槽名 | 形状 | 挂载位置与 Props |
 | --- | --- | --- |
@@ -174,6 +174,8 @@ const res = await ctx.channels.ingest({
 | `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
 | `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
 | `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，含 `{ id, label }`） |
+| `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?, hasContent? }`） |
+| `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent? }`） |
 
 > 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在插件卸载/热重载时自动清理。
 
@@ -210,9 +212,12 @@ export default defineClientPlugin({
 
 插件可以通过 `ctx.provide('myService', impl)` 或继承 Cordis `Service` 类对外暴露服务。若消费者插件先于提供者加载，它会保持 `pending` 并列出 `missingServices`；一旦提供者激活，Cordis 自动拉起消费者；停用或重载提供者时，Cordis 自动级联卸载消费者并释放资源。
 
-## 7. 全栈参考插件示例
+## 7. 内置插件与全栈参考插件示例
 
-仓库内置完整可参考的全栈插件骨架：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
+仓库内置一个正式插件与一个全栈参考骨架：
+
+- **内置插件**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
+- **全栈参考骨架**：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
 
 - `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
 - `index.ts`：组合 `ctx.swarms`、`ctx.feishu`、`ctx.channels`、`ctx.http`（`/api/p/feishu-swarm-bridge/overview`）、`ctx.harness` + `ctx.acp` 双栖工具、`ctx.storage.openDb`、`ctx.secrets.scoped` 与 `ctx.events` 订阅。
@@ -236,7 +241,7 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 
 ### Creator / 生命周期 HTTP 端点
 
-- `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、6 个核心 UI 插槽及参数说明）。
+- `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、8 个核心 UI 插槽及参数说明）。
 - `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
 - `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
 - `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份）。

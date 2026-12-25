@@ -8,6 +8,15 @@ import { AlertCircle, Bot, Reply, Sparkles } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import { MessageFooterSlot } from '../../extensions/MessageFooterSlot';
+import {
+  isSlotEntryEnabledForBot,
+  ListSlot,
+  slotRegistry,
+  useListSlot,
+  type MessageFooterSlotMeta,
+  type MessageFooterSlotPluginProps,
+  type SlotEntry,
+} from '../../../plugins';
 import { evaluateMessageFooterBadges } from '../../../lib/extExpr';
 import { entryHasThinking } from '../../../lib/entryThinking';
 import { userCopyText } from './rowModel';
@@ -18,13 +27,26 @@ export function hasVisibleAssistantFooter(
   entry: Pick<ThreadEntry, 'role' | 'error' | 'telemetry'>,
   extensions: readonly ExtensionView[] | undefined,
   botId: string | undefined,
+  kernelFooterEntries?: readonly SlotEntry<MessageFooterSlotPluginProps, MessageFooterSlotMeta>[],
 ): boolean {
-  return (
-    entry.role === 'assistant' &&
-    !entry.error &&
-    Boolean(entry.telemetry) &&
-    evaluateMessageFooterBadges(extensions, botId, entry.telemetry).length > 0
-  );
+  if (entry.role !== 'assistant' || entry.error) return false;
+  if (entry.telemetry && evaluateMessageFooterBadges(extensions, botId, entry.telemetry).length > 0) {
+    return true;
+  }
+  const entries =
+    kernelFooterEntries ??
+    slotRegistry
+      .getList('message.footer')
+      .filter((slotEntry) => isSlotEntryEnabledForBot(slotEntry, botId));
+  return entries.some((slotEntry) => {
+    try {
+      return slotEntry.meta?.hasContent
+        ? slotEntry.meta.hasContent(entry.telemetry, entry as ThreadEntry)
+        : true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export interface MessageBubbleRowProps {
@@ -62,10 +84,22 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   // 只推理、正文为空（或只有 toolCall）的 assistant 条目也要出内容：否则思考卡片没处渲染。
   // showThinking=false 时不为此破例。
   const hasThinking = !isUser && showThinking && entryHasThinking(entry);
-  const hasFooterBadges = React.useMemo(
+  const hasLegacyFooterBadges = React.useMemo(
     () => (!isUser && !isAssistantError ? evaluateMessageFooterBadges(extensions, activeBot?.id, entry.telemetry).length > 0 : false),
     [isUser, isAssistantError, extensions, activeBot?.id, entry.telemetry],
   );
+  const kernelFooterEntries = useListSlot('message.footer', undefined, activeBot?.id);
+  const hasKernelFooterBadges = React.useMemo(() => {
+    if (isUser || isAssistantError || kernelFooterEntries.length === 0) return false;
+    return kernelFooterEntries.some((slotEntry) => {
+      try {
+        return slotEntry.meta?.hasContent ? slotEntry.meta.hasContent(entry.telemetry, entry) : true;
+      } catch {
+        return false;
+      }
+    });
+  }, [isUser, isAssistantError, kernelFooterEntries, entry]);
+  const hasFooterBadges = hasLegacyFooterBadges || hasKernelFooterBadges;
   const hasAttachments = Boolean(entry.attachments && entry.attachments.length > 0);
   const isMetadataOnly =
     !isUser && !isAssistantError && !displayText.trim() && !hasThinking && !hasAttachments;
@@ -79,11 +113,29 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         className="ml-9 -mr-2 px-2 py-0.5"
       >
         <div className="max-w-[760px]">
-          <MessageFooterSlot
-            extensions={extensions}
-            botId={activeBot?.id}
-            telemetry={entry.telemetry}
-          />
+          {hasKernelFooterBadges ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 select-none" data-ext-message-footer="">
+              {hasLegacyFooterBadges && (
+                <MessageFooterSlot
+                  bare
+                  extensions={extensions}
+                  botId={activeBot?.id}
+                  telemetry={entry.telemetry}
+                />
+              )}
+              <ListSlot
+                name="message.footer"
+                botId={activeBot?.id}
+                slotProps={{ entry, botId: activeBot?.id ?? null, telemetry: entry.telemetry }}
+              />
+            </div>
+          ) : (
+            <MessageFooterSlot
+              extensions={extensions}
+              botId={activeBot?.id}
+              telemetry={entry.telemetry}
+            />
+          )}
         </div>
       </div>
     );
@@ -251,18 +303,41 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
               />
             </div>
 
-            <MessageFooterSlot
-              extensions={extensions}
-              botId={activeBot?.id}
-              telemetry={entry.telemetry}
-              trailingActions={
-                assistantActions && hasFooterBadges ? (
+            {hasKernelFooterBadges ? (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 select-none" data-ext-message-footer="">
+                {hasLegacyFooterBadges && (
+                  <MessageFooterSlot
+                    bare
+                    extensions={extensions}
+                    botId={activeBot?.id}
+                    telemetry={entry.telemetry}
+                  />
+                )}
+                <ListSlot
+                  name="message.footer"
+                  botId={activeBot?.id}
+                  slotProps={{ entry, botId: activeBot?.id ?? null, telemetry: entry.telemetry }}
+                />
+                {assistantActions && (
                   <div className="msg-actions-reveal inline-flex items-center gap-0.5 ml-0.5 transition-opacity">
                     {assistantActions}
                   </div>
-                ) : undefined
-              }
-            />
+                )}
+              </div>
+            ) : (
+              <MessageFooterSlot
+                extensions={extensions}
+                botId={activeBot?.id}
+                telemetry={entry.telemetry}
+                trailingActions={
+                  assistantActions && hasFooterBadges ? (
+                    <div className="msg-actions-reveal inline-flex items-center gap-0.5 ml-0.5 transition-opacity">
+                      {assistantActions}
+                    </div>
+                  ) : undefined
+                }
+              />
+            )}
 
             {assistantActions && !hasFooterBadges && (
               <div className="msg-actions-float-bot msg-actions-reveal transition-opacity">

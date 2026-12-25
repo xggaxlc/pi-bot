@@ -9,6 +9,8 @@ export interface MessageFooterSlotProps {
   telemetry?: EntryTelemetry;
   /** Optional inline actions (copy/reply) rendered alongside visible telemetry badges so action buttons do not reserve an extra line. */
   trailingActions?: React.ReactNode;
+  /** Render only badge spans (and optional trailingActions) without the outer flex container, for composing with kernel `message.footer` slots. */
+  bare?: boolean;
 }
 
 const FOOTER_TONE_CLASS: Record<UiTone, string> = {
@@ -24,16 +26,13 @@ const FOOTER_TONE_CLASS: Record<UiTone, string> = {
  * Telemetry badges stay outside the hover-only wrapper so they remain visible; optional `trailingActions` share the same row to avoid an idle spacer line.
  */
 export const MessageFooterSlot: React.FC<MessageFooterSlotProps> = React.memo(
-  function MessageFooterSlot({ extensions, botId, telemetry, trailingActions }) {
+  function MessageFooterSlot({ extensions, botId, telemetry, trailingActions, bare = false }) {
     const { locale } = useI18n();
     const badges = evaluateMessageFooterBadges(extensions, botId, telemetry, locale);
     if (badges.length === 0) return null;
 
-    return (
-      <div
-        className="flex flex-wrap items-center gap-1.5 pt-1 select-none"
-        data-ext-message-footer=""
-      >
+    const content = (
+      <>
         {badges.map((badge) => (
           <span
             key={badge.key}
@@ -48,6 +47,17 @@ export const MessageFooterSlot: React.FC<MessageFooterSlotProps> = React.memo(
           </span>
         ))}
         {trailingActions}
+      </>
+    );
+
+    if (bare) return content;
+
+    return (
+      <div
+        className="flex flex-wrap items-center gap-1.5 pt-1 select-none"
+        data-ext-message-footer=""
+      >
+        {content}
       </div>
     );
   },
