@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  Package,
   RefreshCw,
   RotateCcw,
   Trash2,
@@ -13,6 +14,7 @@ import { Switch } from '../../../ui/Switch';
 import {
   fetchKernelPluginBackups,
   fetchKernelPlugins,
+  installKernelPluginDeps,
   reloadKernelPlugin,
   reloadKernelPlugins,
   rollbackKernelPlugin,
@@ -212,6 +214,28 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       }
     },
     [applySnapshot, load, loadBackups, services, syncDraftForPlugin, t],
+  );
+
+  const handleInstallDeps = useCallback(
+    async (id: string) => {
+      setBusyId(id);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await installKernelPluginDeps(id);
+        if (!res.ok) throw new Error(res.error ?? t('kplug.depsInstallFail'));
+        if (res.plugins) applySnapshot(res.plugins, res.services ?? services);
+        else await load();
+        syncDraftForPlugin(res.plugins?.find((p) => p.id === id) ?? res.plugin);
+        void kernelClientPluginLoader.sync();
+        setNotice(t('kplug.depsInstalled', { id }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.depsInstallFail'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [applySnapshot, load, services, syncDraftForPlugin, t],
   );
 
   const handleUninstall = useCallback(
@@ -638,6 +662,19 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                     </div>
                   ) : (
                     <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 flex-wrap">
+                      {plugin.hasPackageJson && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleInstallDeps(plugin.id)}
+                          data-kernel-plugin-install-deps={plugin.id}
+                          className="mr-auto inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                          title={plugin.hasNodeModules ? t('kplug.depsReady') : t('kplug.depsMissing')}
+                        >
+                          <Package className="w-3 h-3" />
+                          <span>{busy ? t('kplug.installingDeps') : t('kplug.installDeps')}</span>
+                        </button>
+                      )}
                       {(backupsById[plugin.id]?.length ?? 0) > 0 && (
                         <button
                           type="button"

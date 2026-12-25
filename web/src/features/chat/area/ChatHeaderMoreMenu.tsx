@@ -4,10 +4,12 @@ import { ContextRing, formatTokens } from '../../../components/ContextRing';
 import { usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
 import { useI18n } from '../../../lib/i18n';
+import { resolvePluginText, usePluginPanels } from '../../../plugins/workbenchRegistry';
 
 export interface ChatHeaderMoreMenuProps {
   /** 没有选中 Bot 时「定时任务 / 全部停止」不该出现（与栏上那两颗同一条门控）。 */
   hasActiveBot: boolean;
+  activeBotId?: string | null;
   turns: number | null;
   maxTurns: number | null;
   turnBudgetTight: boolean;
@@ -50,6 +52,7 @@ const VALUE = 'ml-auto shrink-0 text-[11px] tabular-nums text-[var(--text-muted)
  */
 export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
   hasActiveBot,
+  activeBotId = null,
   turns,
   maxTurns,
   turnBudgetTight,
@@ -69,6 +72,8 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
   onOpenChange,
 }) => {
   const { t } = useI18n();
+  const pluginPanels = usePluginPanels(activeBotId);
+  const headerPluginPanels = pluginPanels.panels.filter((p) => p.showInHeader);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const { present, visible } = usePresence(open, 120);
@@ -251,6 +256,30 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
               <span className={VALUE}>{desktopOpen ? t('chat.header.moreMenuExpanded') : t('chat.header.moreMenuCollapsed')}</span>
             </button>
           )}
+
+          {headerPluginPanels.map((panel) => {
+            const PanelIcon = panel.icon;
+            const panelOpen = pluginPanels.isOpen(panel.id);
+            const title = resolvePluginText(panel.title, panel.id);
+            const panelLabel = panelOpen
+              ? resolvePluginText(panel.closeLabel, title)
+              : resolvePluginText(panel.openLabel, title);
+            return (
+              <button
+                key={panel.id}
+                type="button"
+                onClick={runAndClose(() => pluginPanels.toggle(panel.id))}
+                aria-label={panelLabel}
+                aria-pressed={panelOpen}
+                data-more-item={panel.id}
+                className={ACTION_ROW}
+              >
+                <PanelIcon className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                <span>{title}</span>
+                <span className={VALUE}>{panelOpen ? t('chat.header.moreMenuExpanded') : t('chat.header.moreMenuCollapsed')}</span>
+              </button>
+            );
+          })}
 
           <button
             type="button"

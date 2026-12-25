@@ -3,6 +3,12 @@ import { api } from '../lib/api/client';
 import { fetchKernelPluginClients } from '../lib/api/kernelPlugins';
 import { isUnauthorizedError, onAuthRequired } from '../lib/auth';
 import { slotRegistry, type SlotRegistry } from './slotRegistry';
+import {
+  commandRegistry,
+  panelRegistry,
+  type CommandRegistry,
+  type PanelRegistry,
+} from './workbenchRegistry';
 import type {
   ClientPluginApi,
   ClientPluginApply,
@@ -11,6 +17,57 @@ import type {
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
 } from './types';
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __PI_BOT_REGISTER_PLUGIN_CSS__: ((pluginId: string, css: string) => void) | undefined;
+}
+
+const pluginStyleElements = new Map<string, HTMLStyleElement[]>();
+const pluginCssCache = new Map<string, { bundleUrl: string; chunks: string[] }>();
+let activeCssCapture: { pluginId: string; chunks: string[] } | null = null;
+
+function mountPluginCss(pluginId: string, css: string): void {
+  if (!pluginId || !css || typeof document === 'undefined' || !document.head) return;
+  const style = document.createElement('style');
+  style.setAttribute('data-kernel-plugin-css', pluginId);
+  style.textContent = css;
+  document.head.appendChild(style);
+  let list = pluginStyleElements.get(pluginId);
+  if (!list) {
+    list = [];
+    pluginStyleElements.set(pluginId, list);
+  }
+  list.push(style);
+}
+
+function registerPluginCss(pluginId: string, css: string): void {
+  if (!pluginId || !css) return;
+  if (activeCssCapture && activeCssCapture.pluginId === pluginId) {
+    activeCssCapture.chunks.push(css);
+  }
+  mountPluginCss(pluginId, css);
+}
+
+function clearPluginCss(pluginId: string): void {
+  const list = pluginStyleElements.get(pluginId);
+  if (list) {
+    pluginStyleElements.delete(pluginId);
+    for (const el of list) {
+      el.remove();
+    }
+  }
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    const escaped = pluginId.replace(/"/g, '\\"');
+    for (const el of document.querySelectorAll(`style[data-kernel-plugin-css="${escaped}"]`)) {
+      el.remove();
+    }
+  }
+}
+
+function ensurePluginCssRegistrar(): void {
+  globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__ = registerPluginCss;
+}
 
 interface ActiveClientPlugin {
   hash: string;
@@ -31,6 +88,8 @@ export interface KernelClientPluginLoaderDeps {
   fetcher?: () => Promise<KernelPluginClientsResponse>;
   importer?: (bundleUrl: string) => Promise<ClientPluginModule>;
   registry?: SlotRegistry;
+  panelRegistry?: PanelRegistry;
+  commandRegistry?: CommandRegistry;
   installModules?: () => void | Promise<unknown>;
   apiClient?: ClientPluginApi;
   onError?: (pluginId: string, error: unknown) => void;
@@ -64,6 +123,8 @@ export class KernelClientPluginLoader {
   private readonly fetcher: () => Promise<KernelPluginClientsResponse>;
   private readonly importer: (bundleUrl: string) => Promise<ClientPluginModule>;
   private readonly registry: SlotRegistry;
+  private readonly panels: PanelRegistry;
+  private readonly commands: CommandRegistry;
   private readonly installModules: () => void | Promise<unknown>;
   private readonly apiClient: ClientPluginApi;
   private readonly onError: (pluginId: string, error: unknown) => void;
@@ -77,6 +138,8 @@ export class KernelClientPluginLoader {
     this.fetcher = deps.fetcher ?? fetchKernelPluginClients;
     this.importer = deps.importer ?? defaultImporter;
     this.registry = deps.registry ?? slotRegistry;
+    this.panels = deps.panelRegistry ?? panelRegistry;
+    this.commands = deps.commandRegistry ?? commandRegistry;
     this.installModules = deps.installModules ?? defaultInstallModules;
     this.apiClient = deps.apiClient ?? api;
     this.onError =
@@ -157,6 +220,7 @@ export class KernelClientPluginLoader {
     // 2. Keep PLATFORM_MODULES lazy: do nothing when zero client plugins are active.
     if (desired.size === 0) return;
 
+    ensurePluginCssRegistrar();
     try {
       await this.installModules();
     } catch (err) {
@@ -198,11 +262,40 @@ export class KernelClientPluginLoader {
       }
       effectCleanups.length = 0;
       this.registry.removePlugin(entry.id);
+      this.panels.removePlugin(entry.id);
+      this.commands.removePlugin(entry.id);
+      clearPluginCss(entry.id);
     };
 
     try {
-      const mod = await this.importer(entry.bundleUrl);
+      ensurePluginCssRegistrar();
+      clearPluginCss(entry.id);
+      const cachedCss = pluginCssCache.get(entry.id);
+      if (cachedCss && cachedCss.bundleUrl !== entry.bundleUrl) {
+        pluginCssCache.delete(entry.id);
+      }
+      const capture = { pluginId: entry.id, chunks: [] as string[] };
+      activeCssCapture = capture;
+      let mod: ClientPluginModule;
+      try {
+        mod = await this.importer(entry.bundleUrl);
+      } finally {
+        if (activeCssCapture === capture) {
+          activeCssCapture = null;
+        }
+      }
+      if (capture.chunks.length > 0) {
+        pluginCssCache.set(entry.id, { bundleUrl: entry.bundleUrl, chunks: capture.chunks });
+      } else {
+        const reusable = pluginCssCache.get(entry.id);
+        if (reusable && reusable.bundleUrl === entry.bundleUrl) {
+          for (const css of reusable.chunks) {
+            mountPluginCss(entry.id, css);
+          }
+        }
+      }
       if (gen !== this.generation) {
+        clearPluginCss(entry.id);
         return;
       }
 
@@ -211,6 +304,8 @@ export class KernelClientPluginLoader {
       const ctx: ClientPluginContext = {
         pluginId: entry.id,
         slots: this.registry.forPlugin(entry.id, entry.scope),
+        panels: this.panels.forPlugin(entry.id, entry.scope),
+        commands: this.commands.forPlugin(entry.id, entry.scope),
         scope: entry.scope ?? { scope: 'global' },
         config: entry.config ?? {},
         botConfigs: entry.botConfigs ?? {},

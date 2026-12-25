@@ -34,6 +34,11 @@ import { usePresence } from '../lib/usePresence';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
 import { Kbd } from '../ui/Kbd';
+import {
+  resolvePluginText,
+  usePluginCommands,
+  usePluginPanels,
+} from '../plugins/workbenchRegistry';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -109,6 +114,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const { preset: themePreset, setPreset: setThemePreset } = useThemePreset();
   const notifState = useNotificationSettings();
   const authState = useAuthState();
+  const pluginCommands = usePluginCommands(activeBotId);
+  const pluginPanels = usePluginPanels(activeBotId);
 
   // Global Cmd+K / Ctrl+K shortcut when mounted on the client
   useEffect(() => {
@@ -221,6 +228,43 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         description: t('palette.desktop.desc'),
         icon: <Monitor className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onToggleDesktop),
+      });
+    }
+
+    const activeBotObj = bots.find((b) => b.id === activeBotId) ?? null;
+    for (const panel of pluginPanels.panels) {
+      if (!panel.showInCommandPalette) continue;
+      const PanelIcon = panel.icon;
+      const isPanelOpen = pluginPanels.isOpen(panel.id);
+      const title = resolvePluginText(panel.title, panel.id);
+      out.push({
+        id: `plugin-panel:${panel.id}`,
+        section: 'actions',
+        sectionLabel: t('palette.section.actions'),
+        label: isPanelOpen
+          ? resolvePluginText(panel.closeLabel, title)
+          : resolvePluginText(panel.openLabel, title),
+        keywords: panel.keywords || `${panel.id} ${title}`,
+        description: resolvePluginText(panel.description) || undefined,
+        icon: <PanelIcon className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(() => pluginPanels.toggle(panel.id)),
+      });
+    }
+
+    for (const cmd of pluginCommands) {
+      if (cmd.when && !cmd.when({ activeBot: activeBotObj })) continue;
+      const CmdIcon = cmd.icon;
+      const label = resolvePluginText(cmd.label, cmd.id);
+      const section = cmd.section ?? 'actions';
+      out.push({
+        id: `plugin-cmd:${cmd.id}`,
+        section: section === 'navigation' ? 'bots' : 'actions',
+        sectionLabel: section === 'navigation' ? t('palette.section.bots') : t('palette.section.actions'),
+        label,
+        keywords: cmd.keywords || `${cmd.id} ${label}`,
+        description: resolvePluginText(cmd.description) || undefined,
+        icon: CmdIcon ? <CmdIcon className="h-4 w-4 text-[var(--text-secondary)]" /> : <Puzzle className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(cmd.run),
       });
     }
 
@@ -404,6 +448,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenSettings,
     notifState,
     authState.enabled,
+    pluginCommands,
+    pluginPanels,
   ]);
 
   const filteredItems = useMemo(() => {

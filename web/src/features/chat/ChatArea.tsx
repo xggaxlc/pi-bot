@@ -50,6 +50,7 @@ import { QueuedMessagesPanel } from './area/QueuedMessagesPanel';
 import { ChatAreaModals } from './area/ChatAreaModals';
 import { useDecisionAnswers } from './useDecisionAnswers';
 import { useI18n } from '../../lib/i18n';
+import { WorkspacePanelDock } from '../../plugins/WorkspacePanelDock';
 
 export { describeBotMessageTitle } from './area/chatTitles';
 
@@ -857,6 +858,9 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             </Suspense>
           </ErrorBoundary>
         ) : null}
+
+        {/* 插件工作区并排分栏（通用可扩展面板位，随插件动态挂载与卸载） */}
+        <WorkspacePanelDock activeBot={activeBot} conversationId={activeConversationId} />
 
       {/* 右侧折叠面板 (按需懒加载) */}
       {rightPanelOpen ? (

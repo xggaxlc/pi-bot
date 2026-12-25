@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useI18n } from '../../../lib/i18n';
+import { resolvePluginText, usePluginPanels } from '../../../plugins/workbenchRegistry';
 
 export interface ChatHeaderBarProps {
   activeBot: BotConfig | null;
@@ -84,6 +85,8 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
   onToggleRightPanel,
 }) => {
   const { t } = useI18n();
+  const pluginPanels = usePluginPanels(activeBot?.id);
+  const headerPluginPanels = pluginPanels.panels.filter((p) => p.showInHeader);
   return (
   <header className="h-12 px-3 sm:px-5 pt-safe border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface)_85%,transparent)] backdrop-blur-md flex items-center justify-between gap-2 select-none z-30 shrink-0">
     <div className="flex items-center gap-2 min-w-0 overflow-hidden">
@@ -251,6 +254,33 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
           </Hint>
         )}
 
+        {/* 插件注册的工作区面板开关 */}
+        {headerPluginPanels.map((panel) => {
+          const PanelIcon = panel.icon;
+          const panelOpen = pluginPanels.isOpen(panel.id);
+          const panelLabel = panelOpen
+            ? resolvePluginText(panel.closeLabel, resolvePluginText(panel.title, panel.id))
+            : resolvePluginText(panel.openLabel, resolvePluginText(panel.title, panel.id));
+          return (
+            <Hint key={panel.id} label={panelLabel}>
+              <button
+                aria-label={panelLabel}
+                aria-pressed={panelOpen}
+                data-header-plugin-panel={panel.id}
+                type="button"
+                onClick={() => pluginPanels.toggle(panel.id)}
+                className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
+                  panelOpen
+                    ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <PanelIcon className="w-4 h-4" />
+              </button>
+            </Hint>
+          );
+        })}
+
         {/* 右侧面板折叠开关 */}
         <Hint label={rightPanelOpen ? t('chat.header.hideInspector') : t('chat.header.openInspector')}>
           <button
@@ -271,9 +301,10 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         </Hint>
       </div>
 
-      {/* 窄屏「更多」：收纳上面两组（轮次 / 上下文 / 命令面板 / 定时 / 全部停止 / 桌面 / 工作台）。 */}
+      {/* 窄屏「更多」：收纳上面两组（轮次 / 上下文 / 命令面板 / 定时 / 全部停止 / 桌面 / 插件面板 / 工作台）。 */}
       <ChatHeaderMoreMenu
         hasActiveBot={activeBot !== null}
+        activeBotId={activeBot?.id ?? null}
         turns={turns}
         maxTurns={maxTurns}
         turnBudgetTight={turnBudgetTight}

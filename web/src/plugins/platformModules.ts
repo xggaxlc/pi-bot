@@ -2,12 +2,18 @@ import React from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ReactDOM from 'react-dom';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { Hint } from '../components/Tooltip';
 import { api } from '../lib/api/client';
+import { copyText } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
+import { usePresence } from '../lib/usePresence';
+import { cn } from '../lib/utils';
 import { useSlice } from '../store/useStore';
 import { Button } from '../ui/Button';
+import { SegmentedControl } from '../ui/SegmentedControl';
 import { Switch } from '../ui/Switch';
 import { slotRegistry } from './slotRegistry';
+import { commandRegistry, panelRegistry } from './workbenchRegistry';
 import { defineClientPlugin } from './defineClientPlugin';
 
 export { defineClientPlugin };
@@ -22,25 +28,24 @@ export interface PlatformModules {
   'react-dom': typeof ReactDOM & { default: typeof ReactDOM };
   'pi-bot/client': {
     default: PiBotClientSdk;
-    slots: typeof slotRegistry;
-    api: typeof api;
-    useSlice: typeof useSlice;
-    useI18n: typeof useI18n;
-    Button: typeof Button;
-    Switch: typeof Switch;
-    ErrorBoundary: typeof ErrorBoundary;
-    defineClientPlugin: typeof defineClientPlugin;
-  };
+  } & PiBotClientSdk;
 }
 
 export interface PiBotClientSdk {
   slots: typeof slotRegistry;
+  panels: typeof panelRegistry;
+  commands: typeof commandRegistry;
   api: typeof api;
   useSlice: typeof useSlice;
   useI18n: typeof useI18n;
   Button: typeof Button;
   Switch: typeof Switch;
   ErrorBoundary: typeof ErrorBoundary;
+  Hint: typeof Hint;
+  SegmentedControl: typeof SegmentedControl;
+  cn: typeof cn;
+  copyText: typeof copyText;
+  usePresence: typeof usePresence;
   defineClientPlugin: typeof defineClientPlugin;
 }
 
@@ -54,12 +59,19 @@ let cachedModules: PlatformModules | null = null;
 export function createPlatformModules(): PlatformModules {
   const sdk: PiBotClientSdk = {
     slots: slotRegistry,
+    panels: panelRegistry,
+    commands: commandRegistry,
     api,
     useSlice,
     useI18n,
     Button,
     Switch,
     ErrorBoundary,
+    Hint,
+    SegmentedControl,
+    cn,
+    copyText,
+    usePresence,
     defineClientPlugin,
   };
 
