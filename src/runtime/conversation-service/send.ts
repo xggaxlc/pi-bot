@@ -100,7 +100,7 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       // drops anything still queued, so those items are put back behind the new message.
       // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
       const clientSubmissionId = normalizeClientSubmissionId(input.clientSubmissionId);
-      const activeSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
+      const activeSwarmNote = !isAcpDirect ? this.deps.activeSwarmDmNote?.(conversationId) || '' : '';
       const prepared = await this.prepareUserInput(
         input.botId,
         input.text,
@@ -117,8 +117,9 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       );
 
       if (isAcpDirect && bot) {
+        const acpSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
         return await this.acpDirect.sendMessage({
-          ...this.buildAcpDirectSendInput(conversation, conversationId, bot, input.text, prepared, reply),
+          ...this.buildAcpDirectSendInput(conversation, conversationId, bot, input.text, prepared, reply, acpSwarmNote),
           mode: input.mode,
           ...(clientSubmissionId ? { clientSubmissionId } : {}),
         });
@@ -172,6 +173,7 @@ export function buildAcpDirectSendInput(
     expandedText?: string;
   },
   reply?: MessageReply,
+  activeSwarmNoteOverride?: string,
 ) {
   const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024;
   const savedAttachments: AcpSavedAttachment[] = prepared.saved.map((file, idx) => {
@@ -199,7 +201,7 @@ export function buildAcpDirectSendInput(
     prepared.savedPaths.length > 0
       ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
       : '';
-  const activeSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
+  const activeSwarmNote = activeSwarmNoteOverride !== undefined ? activeSwarmNoteOverride : (this.deps.activeSwarmDmNote?.(conversationId) || '');
   const effectiveText = prepared.expandedText !== undefined ? prepared.expandedText : text.trim();
   const modelPrompt = `${activeSwarmNote ? `${activeSwarmNote}\n\n` : ''}${reply ? replyContext(reply) : ''}${effectiveText}${attachmentsNote}`;
   return {

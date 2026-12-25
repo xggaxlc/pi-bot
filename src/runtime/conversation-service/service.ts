@@ -283,8 +283,9 @@ export class ConversationService {
       attachments: ThreadAttachment[];
     },
     reply?: MessageReply,
+    activeSwarmNoteOverride?: string,
   ) {
-    return buildAcpDirectSendInputImpl.call(this as unknown as ConversationServiceInternal, conversation, conversationId, bot, text, prepared, reply);
+    return buildAcpDirectSendInputImpl.call(this as unknown as ConversationServiceInternal, conversation, conversationId, bot, text, prepared, reply, activeSwarmNoteOverride);
   }
 
   private async prepareUserInput(

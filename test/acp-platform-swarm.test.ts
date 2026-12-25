@@ -603,10 +603,12 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
     assert.ok(inheritPrompt.includes('只改 brief 授权的文件'));
   }
 
-  assert.ok(swarmPrompt.includes('不确定直属上级时先调 `swarm_status`'));
+  assert.ok(swarmPrompt.includes('不确定自己的父成员或成员名时先调 `swarm_status`'));
   const childPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:sub-1', parentName: 'lead-a' });
-  assert.ok(childPrompt.includes('直属上级是 `@lead-a`'));
-  assert.equal(childPrompt.includes('@coordinator'), false, '已知父成员的子成员提示不应鼓励 @coordinator');
+  assert.ok(childPrompt.includes('你的父成员是 `@lead-a`'));
+  assert.ok(childPrompt.includes('下一步该谁做就直接 `@谁`'));
+  assert.ok(childPrompt.includes('只有整条链做完的最终结果、卡住需要协调、需要改分工或拍板时才 `@coordinator`'));
+  assert.equal(childPrompt.includes('不要越级'), false);
   const topLevelPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'swarm', taskId: 'sw:sw_1:lead-a', parentName: '' });
   assert.ok(topLevelPrompt.includes('顶层成员'));
   assert.ok(topLevelPrompt.includes('`@coordinator`'));
@@ -616,7 +618,7 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
   assert.ok(swarmPromptNoTaskId.includes('会话 sw:'));
 
   const dmPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'dm' });
-  assert.ok(dmPrompt.includes('Swarm 管理工具'));
+  assert.ok(dmPrompt.includes('Swarm 工具'));
   assert.ok(dmPrompt.includes('/skill:swarm'));
   assert.equal(dmPrompt.includes('<swarm-member>'), false);
 
@@ -656,7 +658,7 @@ test('7. ACP 平台 prompt：swarm 会话追加 <swarm-member> 段（worktree / 
   const assignmentPrompt = buildAcpPlatformSystemPrompt({ bot, store, sessionKind: 'assignment', taskId: 't1' });
   assert.equal(assignmentPrompt.includes('<swarm-member>'), false);
   assert.equal(assignmentPrompt.includes('<swarm-coordinator>'), false);
-  assert.equal(assignmentPrompt.includes('Swarm 管理工具'), false);
+  assert.equal(assignmentPrompt.includes('Swarm 工具'), false);
 });
 
 test('8. 权限映射：swarm 无 platform.write 审批、需审批平台工具按真名评估；消息板工具不触发写审批', async () => {

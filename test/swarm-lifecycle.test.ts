@@ -1993,7 +1993,9 @@ test('swarm member fork restriction (native tool & service) and parentName promp
     facts: { peers: '', remote: '' },
   });
   assert.ok(childPrompt.includes('`@lead-a`'));
-  assert.equal(childPrompt.includes('不确定直属上级'), false);
+  assert.equal(childPrompt.includes('不确定父成员'), false);
+  assert.equal(childPrompt.includes('不要越级'), false);
+  assert.ok(childPrompt.includes('直接 `@谁`'));
 
   const topPrompt = buildThreadInstructions({
     bot,
@@ -2369,15 +2371,18 @@ test('Commit 3: workDir propagates into addMembers brief without duplication and
   const swId = created.swarm.id;
   assert.equal(created.swarm.workDir, '/tmp/shared-anchor');
 
-  // Active swarm without coordinatorWorkConversationId yet -> still empty note.
-  assert.equal(platform.swarms.activeDmAntiSplitBrainNote(dm), '');
+  // Active swarm without coordinatorWorkConversationId yet -> adjusted reminder + progress snapshot.
+  const preWorkNote = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(preWorkNote, /尚未创建独立协调者会话/);
+  assert.doesNotMatch(preWorkNote, /正由独立协调者工作会话驱动/);
+  assert.match(preWorkNote, /\[进展快照\]/);
 
-  // Once dedicated coordinator session exists -> 2-line note appears.
+  // Once dedicated coordinator session exists -> dedicated reminder + progress snapshot appears.
   setSwarmCoordinatorWorkConversation(platform.db.db, swId, `swc:${swId}`, Date.now());
   const note = platform.swarms.activeDmAntiSplitBrainNote(dm);
-  assert.match(note, /\[Swarm 运行中\]/);
+  assert.match(note, /正由独立协调者工作会话驱动/);
   assert.match(note, /swarm_post/);
-  assert.equal(note.split('\n').length, 2);
+  assert.match(note, /\[进展快照\]/);
 
   // ConversationService actually prepends the note into model input for active dedicated-coordinator DM (and omits when absent).
   const preparedWithNote = await (platform.conversations as any).prepareUserInput(
@@ -2405,9 +2410,17 @@ test('Commit 3: workDir propagates into addMembers brief without duplication and
   assert.ok(msg1?.body.includes('工作目录：/tmp/shared-anchor'));
   assert.equal(formatMemberBriefBody('dev-b', 'work in /tmp/shared-anchor directly', '/tmp/shared-anchor'), '@dev-b work in /tmp/shared-anchor directly');
 
-  // Paused / closed swarm clears the note.
+  // Paused swarm keeps reminder + pause reason + snapshot; closed swarm clears the note.
   await platform.swarms.pauseSwarm(swId, 'user_paused');
-  assert.equal(platform.swarms.activeDmAntiSplitBrainNote(dm), '');
+  const pausedNote = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(pausedNote, /\[Swarm 已暂停\]/);
+  assert.match(pausedNote, /Swarm已暂停/);
+  assert.match(pausedNote, /\[进展快照\]/);
+  const repeatedPausedNote = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(repeatedPausedNote, /进展与上次快照相同；上文找不到快照时用 swarm_status 查询。/);
+  await platform.conversations.resetThread(dm);
+  const afterResetPausedNote = platform.swarms.activeDmAntiSplitBrainNote(dm);
+  assert.match(afterResetPausedNote, /\[进展快照\]/);
 
   // Commit 4 (P2-2): multiline/NUL/overlong workDir is sanitized and capped at 512 chars; extended deadline is not paused.
   const { resolveSwarmEnvAndWorkDir } = await import('../src/runtime/swarm/create-swarm-io.js');

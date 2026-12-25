@@ -34,7 +34,7 @@ export const SWARM_MAX_AUTO_WAKES_CAP = 500;
 export const SWARM_MAX_DEPTH_CAP = 4;
 export const SWARM_MAX_CHILDREN_PER_MEMBER_CAP = 32;
 export const SWARM_MAX_DEADLINE_MIN = 1440;
-export const PAIR_PING_PONG_LIMIT = 4;
+export const PAIR_PING_PONG_LIMIT = 6;
 export const PARENT_CHILD_PING_PONG_LIMIT = 10;
 export const PEER_CYCLE_LIMIT = 8;
 export const MAX_BOARD_BODY_CHARS = 8192;
@@ -184,6 +184,8 @@ export interface SwarmPostInput {
   isAutoFallback?: boolean;
   /** 仅路由 explicit mentions，忽略正文里的 @token（如 addMembers 发布初始 brief）。 */
   ignoreProseMentions?: boolean;
+  /** 主对话（DM）代用户向独立协调者 @coordinator 转交时允许自唤醒 coordinator。 */
+  allowSelfCoordinatorMention?: boolean;
 }
 
 export interface SwarmPostResult {

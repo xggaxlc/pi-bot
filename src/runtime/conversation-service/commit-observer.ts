@@ -109,6 +109,7 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
               // （拒绝/失败/无可压缩）时条目根本不存在，这里就不会触发。
               if (record.kind === 'pi.compaction' && typeof record.head === 'number') {
                 noteCompactionPlaced(cid, record.head);
+                this.deps.onConversationCompacted?.(cid);
               }
               this.indexEntry(cid, record);
               const tokens = promptTokensOf(lastEntryUsage([record]));

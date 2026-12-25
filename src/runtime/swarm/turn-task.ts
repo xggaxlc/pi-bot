@@ -24,7 +24,7 @@ import { errorMessage } from '../errors.js';
 import { formatSwarmCoordinatorTaskId, formatSwarmTaskId } from '../session-kind.js';
 import { readSessionAnswer, waitSubmissionIdleBounded } from '../session-probe.js';
 import { formatCoordinatorKickoffContext } from './coordinator-kickoff.js';
-import { neutralizeSwarmBoardBody } from './mentions.js';
+import { DM_RELAY_MARKER, isDmRelayMessage, neutralizeSwarmBoardBody } from './mentions.js';
 import { resolveSwarmIdleTimeoutMs } from './member-spawn.js';
 import { resetCoordinatorFailureNotice } from './router-notices.js';
 import type { ThreadService } from '../threads.js';
@@ -100,7 +100,7 @@ function awaitAcpTurnWithAbort(
 function formatBoardDelivery(
   swarmId: string,
   memberName: string,
-  messages: ReadonlyArray<{ seq: number; author: string; kind: string; body: string }>,
+  messages: ReadonlyArray<{ seq: number; author: string; kind: string; mentions: readonly string[]; body: string }>,
   truncated: boolean,
 ): { content: string; deliveredToSeq: number; authors: string[]; preview: string } {
   const lines: string[] = [];
@@ -115,7 +115,8 @@ function formatBoardDelivery(
       break;
     }
     const safeBody = neutralizeSwarmBoardBody(msg.body);
-    const block = `[#${msg.seq} ${msg.author} (${msg.kind})]\n${safeBody}`;
+    const relayTag = isDmRelayMessage(msg) ? ` ${DM_RELAY_MARKER}` : '';
+    const block = `[#${msg.seq} ${msg.author} (${msg.kind})]${relayTag}\n${safeBody}`;
     const blockBytes = Buffer.byteLength(block, 'utf8');
     if (lines.length > 0 && bytes + blockBytes > MAX_DELIVERY_BYTES) {
       actuallyTruncated = true;

@@ -340,7 +340,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       host.handleLiveRunningChange(conversationId, botId, running, waitingForUser);
       if (!running) feishu.onRunEnded(botId);
     },
-    onConversationReset: host.onConversationReset,
+    onConversationReset: (conversationId) => {
+      swarms?.clearDmProgressNoteCache(conversationId);
+      host.onConversationReset?.(conversationId);
+    },
     onConversationContextTokens: (conversationId, contextTokens) =>
       syncWorkSessionMeta(conversationId, { contextTokens }),
     onConversationAgentConfig: (conversationId, config) => syncWorkSessionMeta(conversationId, config),
@@ -349,6 +352,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     activeSwarmDmNote: (conversationId) => swarms?.activeDmAntiSplitBrainNote(conversationId) ?? '',
+    onConversationCompacted: (conversationId) => swarms?.clearDmProgressNoteCache(conversationId),
   });
   activityFeed = new ActivityFeed({
     db: host.db,

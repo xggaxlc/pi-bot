@@ -35,9 +35,27 @@ export function neutralizeBoardBody(text: string, neutralizeIdentity: (s: string
     .join('\n');
 }
 
-/** 投递与读回共用的板面正文中和：身份前缀 + 伪造 `[#N ...]` 块头（不破坏代码块）。 */
+/** 平台为主对话经 swarm_post @coordinator 转达生成的标记（成员与 swc: 正文不可冒充）。 */
+export const DM_RELAY_MARKER = '[主对话转达]';
+const DM_RELAY_MARKER_RE = /\[(?=\s*主对话转达[\s：:\]])/g;
+
+/** 仅主对话经 swarm_post @coordinator 转达的消息会保留 author=coordinator 且 mentions 含 coordinator。 */
+export function isDmRelayMessage(msg: { author: string; kind: string; mentions: readonly string[] }): boolean {
+  return (
+    msg.author === 'coordinator' &&
+    msg.mentions.includes('coordinator') &&
+    msg.kind !== 'system' &&
+    msg.kind !== 'model_switch'
+  );
+}
+
+function neutralizeSwarmIdentity(text: string): string {
+  return neutralizeIdentityPrefixes(text).replace(DM_RELAY_MARKER_RE, '［');
+}
+
+/** 投递与读回共用的板面正文中和：身份前缀 + 伪造 `[主对话转达]` + 伪造 `[#N ...]` 块头（不破坏代码块）。 */
 export function neutralizeSwarmBoardBody(text: string): string {
-  return neutralizeBoardBody(text, neutralizeIdentityPrefixes);
+  return neutralizeBoardBody(text, neutralizeSwarmIdentity);
 }
 
 /** 正文里出现但解析不到存活成员的 `@token`（排除 all/user/system/自己，跳过代码块与 URL）。 */
@@ -72,6 +90,8 @@ export interface ExtractMentionsInput {
   members: readonly SwarmMemberView[];
   /** 为 true 时跳过正文 `@token` 扫描，仅路由 `explicitMentions`。 */
   ignoreProseMentions?: boolean;
+  /** 为 true 时允许 `author === coordinator` 保留对 `@coordinator` 的唤醒（仅限主对话转发到 `swc:`）。 */
+  allowSelfCoordinatorMention?: boolean;
 }
 
 export type ExtractMentionsResult =
@@ -126,7 +146,7 @@ export function extractAndValidateMentions(input: ExtractMentionsInput): Extract
       continue;
     }
     if (token === 'coordinator') {
-      if (author !== 'coordinator') resolved.add('coordinator');
+      if (author !== 'coordinator' || input.allowSelfCoordinatorMention) resolved.add('coordinator');
       continue;
     }
     if (token === 'user' || token === 'system') {

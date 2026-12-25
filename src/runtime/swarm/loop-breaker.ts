@@ -162,7 +162,7 @@ export interface LoopBreakerResult {
 
 /**
  * 树感知互 @ 熔断器（每次评估仅查询一次最近 64 条板面消息）：
- * - 非父子成员两两互 @ 上限 `PAIR_PING_PONG_LIMIT`（4），按精确无序对标记独立记账；
+ * - 非父子成员两两互 @ 上限 `PAIR_PING_PONG_LIMIT`（6），按精确无序对标记独立记账；
  * - 直属父子成员互 @ 上限 `PARENT_CHILD_PING_PONG_LIMIT`（10），按精确无序对标记独立记账；
  * - 非父子 ≥3 节点有向环窗口上限 `PEER_CYCLE_LIMIT`（8），按环分量独立记账与熔断，不误伤无环星形/DAG 协作。
  */

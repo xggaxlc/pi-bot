@@ -81,7 +81,7 @@ export function workspaceShareSessionRefusal(thread: Pick<ThreadDoc, 'taskId' | 
     return `分身会话里不能发工作区卡片：它属于主对话，不属于这次执行。把路径和结论写在最后一条回复里。${tail}`;
   }
   if (isSwarmMemberSession(thread)) {
-    return `Swarm成员会话里不能发工作区卡片：它属于主对话。请用 swarm_post 把路径贴到共享消息板并 @直属上级（顶层成员用 @coordinator；不确定直属上级时先调 swarm_status 查看）。${tail}`;
+    return `Swarm成员会话里不能发工作区卡片：它属于主对话。请用 swarm_post 把路径贴到共享消息板并直接 @下一棒成员（最终结果、卡住或需协调时 @coordinator；不确定成员名先调 swarm_status）。${tail}`;
   }
   if (isAssignmentSession(thread)) {
     return `任务会话里不能发工作区卡片：它属于主对话，不属于这次执行。把路径和结论写在最后一条回复里，要用户拍板或看进度用 report_to_user。${tail}`;
