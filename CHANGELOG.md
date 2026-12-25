@@ -1,5 +1,35 @@
 
 
+## v0.43.0 — 2026-12-26
+
+### 更新内容
+
+- 新增：Swarm 总览改为协作流程图，能看到成员交接关系和实时动态（#1048）。
+- 新增：Swarm 成员可以给出评审结论（通过 / 不通过），板面和卡片会显示评审状态，成员卡住时自动提醒，活跃的 Swarm 卡片带精简流程图（#1056）。
+- 新增：Swarm 主对话会收到进度快照，支持成员直接交接和并行复用规则，并显示协调者、成员的模型、思考等级与任务摘要（#1043、#1046）。
+- 新增：远程桌面改成内置插件「电脑桌面」，默认启用，原有桌面密码与环境变量设置继续有效（#1047）。
+- 改进：Swarm 的消息投递改为两层送达（发给自己的全文、其余一行摘要），并去掉过期唤醒，减少重复和空转（#1057）。
+- 改进：修正 Swarm 若干显示问题——决定卡计入进度快照、实时列表不再丢失任务摘要、流程图里跨角色父子成员不再被误标为父级丢失、首次历史未加载完成时不再显示为确定进度、进度快照提示指向可用的查询方式（#1050–#1054）。
+- 新增：插件系统支持通用 WebSocket、媒体编码、为插件单独安装 npm 依赖，以及工作台面板和命令入口（#1047）。
+- 修复：中文标点后的加粗、斜体等 Markdown 强调能正常渲染（#1044）；触屏设备不再显示无效的键盘快捷键提示（#1045）。
+- 修复：插件发布和回滚更稳（备份保留最旧一份可回滚、配置校验通过才切换、写入失败自动恢复旧代码），插件频道消息能送到 ACP Bot 且失败有回执，设置草稿切换分页不丢失（#1049）。
+- 修复：远程桌面相关的未认证请求可导致平台进程退出的问题（#1047）。
+- 注意（升级自动迁移）：机器人数据库结构升级到 v24（Swarm 消息增加评审结论字段与索引），启动时自动完成且可重复执行，无需手动处理。
+- 注意（不兼容变更）：`pi-bot desktop` 命令和 doctor 里的桌面检查已移除，桌面相关设置改在插件里；旧的桌面密码文件会自动迁移（#1047）。
+- 注意：Swarm 提示词和技能说明有改动，需新会话或重置后生效。
+
+- feat(swarm): DM progress snapshot, direct member handoff, and parallel reuse rules (#1043)
+- fix(web): support CJK-friendly emphasis in markdown rendering (#1044)
+- fix(web): hide invalid keyboard hints on touch devices (#1045)
+- feat(swarm): show coordinator model/thinking and member task summaries (#1046)
+- feat(kernel): strengthen plugin primitives and migrate remote desktop to a built-in plugin (#1047)
+- feat(swarm): collaboration flowchart overview and live member activity (#1048)
+- fix(kernel): harden plugin publish, rollback, channel delivery and settings drafts (#1049)
+- ci(test): split fast/slow tiers, weight shards by CI timings, and bound test timeouts (#1055)
+- feat(swarm): structured verdicts, idle alerts, mini-flow cards, and bypass arc fix (#1056)
+- fix(swarm): eliminate stale wakes, add two-tier delivery, and align review state/UI (#1057)
+- fix(swarm): fix decision count, live summary, cross-role tree, unknown history, and snapshot hint (#1058)
+
 ## v0.42.0 — 2026-12-25
 
 ### 更新内容
