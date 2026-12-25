@@ -1,0 +1,22 @@
+/* Swarm overview flowchart edge animation (kept outside index.css ratchet). */
+@keyframes swarm-edge-flow-pulse {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Base edge stays solid; this overlay animates only when motion is allowed. */
+.swarm-edge-flowing {
+  display: none;
+  stroke-dasharray: 18 82;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .swarm-edge-flowing {
+    display: inline;
+    animation: swarm-edge-flow-pulse 1.8s linear infinite;
+  }
+}

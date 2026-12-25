@@ -137,6 +137,19 @@ function findOldestSwarm(rows: readonly SwarmView[], archivedOnly = false): Pick
   return oldest ? { createdAt: oldest.createdAt, id: oldest.id } : undefined;
 }
 
+const SUMMARY_EQ_KEYS = [
+  'updatedAt', 'status', 'pauseReason', 'title', 'goal', 'workDir', 'boardSeq', 'autoWakeCount', 'botMessageCount',
+  'coordinatorStatus', 'coordinatorLastError', 'coordinatorWakeCount', 'coordinatorLastDeliveredSeq',
+  'coordinatorWorkConversationId', 'deadlineAt', 'closedAt',
+] as const;
+
+function isSameSwarmSummary(a: SwarmView, b: SwarmView): boolean {
+  if (a.overview?.updatedAt !== b.overview?.updatedAt) return false;
+  for (const k of SUMMARY_EQ_KEYS) if (a[k] !== b[k]) return false;
+  const ac = a.memberCounts, bc = b.memberCounts;
+  return ac.total === bc.total && ac.working === bc.working && ac.waiting === bc.waiting && ac.stopped === bc.stopped && ac.killed === bc.killed;
+}
+
 function upsertSwarmWithPagination(
   prev: SwarmState,
   convId: string,
@@ -147,7 +160,7 @@ function upsertSwarmWithPagination(
   const idx = list.findIndex((item) => item.id === next.id);
   if (idx !== -1) {
     const existing = list[idx]!;
-    if (existing.updatedAt > next.updatedAt) {
+    if (existing.updatedAt > next.updatedAt || isSameSwarmSummary(existing, next)) {
       return { byConversation: prev.byConversation, paginationByConversation: prev.paginationByConversation };
     }
     const copy = [...list];
@@ -741,10 +754,11 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
     let nextDetails = prev.details;
     if (existingDetail && existingDetail.updatedAt <= payload.swarm.updatedAt) {
       const nextMembers = payload.member ? upsertMember(existingDetail.members, payload.member) : existingDetail.members;
-      nextDetails = {
-        ...prev.details,
-        [payload.swarmId]: { ...existingDetail, ...payload.swarm, members: nextMembers },
-      };
+      const sameSummary = payload.kind === 'member' && isSameSwarmSummary(existingDetail, payload.swarm);
+      if (!sameSummary || nextMembers !== existingDetail.members) {
+        const merged = sameSummary ? { ...existingDetail, members: nextMembers } : { ...existingDetail, ...payload.swarm, members: nextMembers };
+        nextDetails = { ...prev.details, [payload.swarmId]: merged };
+      }
     } else if (existingDetail && payload.member) {
       const nextMembers = upsertMember(existingDetail.members, payload.member);
       nextDetails = {

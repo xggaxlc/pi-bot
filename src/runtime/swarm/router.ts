@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } from '../../contracts/swarm.js';
+import type { SwarmMemberActivity, SwarmMemberView, SwarmMessageKind, SwarmMessageView, SwarmView } from '../../contracts/swarm.js';
 import type { BotDb } from '../../db.js';
 import {
   appendSwarmMessageTx,
@@ -34,7 +34,7 @@ import {
   neutralizeAutoFallbackMarker,
   neutralizeSwarmBoardBody,
 } from './mentions.js';
-import type { SwarmCoordinatorModelFields } from './coordinator-model.js';
+import { decorateSwarmMemberActivity, type SwarmCoordinatorModelFields } from './coordinator-model.js';
 import { evaluateSwarmLoopBreaker, hasRecentLoopGuardNotice } from './loop-breaker.js';
 import { membersWithUpdatedSummary } from './member-summary.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
@@ -82,7 +82,12 @@ export class SwarmRouter {
     private readonly deps: Pick<
       SwarmServiceDeps,
       'db' | 'events' | 'harness' | 'now' | 'releaseApprovals' | 'cancelFollowUpsForConversation' | 'stopBackgroundJobsForConversation' | 'abortAcpConversation'
-    > & { hasBot?: (botId: string) => boolean; coordinatorTarget?: (swarmId: string) => Promise<string>; coordinatorModel?: (botId: string) => SwarmCoordinatorModelFields },
+    > & {
+      hasBot?: (botId: string) => boolean;
+      coordinatorTarget?: (swarmId: string) => Promise<string>;
+      coordinatorModel?: (botId: string) => SwarmCoordinatorModelFields;
+      memberActivity?: (conversationId: string) => SwarmMemberActivity | undefined;
+    },
     private readonly createTurnTask: (ownerConversationId: string, input: { swarmId: string; wakeId: string; memberName: string }) => Promise<string>,
   ) {
     this.callbacks = {
@@ -134,7 +139,10 @@ export class SwarmRouter {
   ): void {
     const view = this.viewOf(swarmId);
     if (!view) return;
-    this.deps.events.publish(swarmViewEvent(kind, view, extra));
+    const decoratedExtra = extra?.member
+      ? { ...extra, member: decorateSwarmMemberActivity(extra.member, view.status, this.deps.memberActivity) }
+      : extra;
+    this.deps.events.publish(swarmViewEvent(kind, view, decoratedExtra));
   }
 
   /** 中断会话上的 ACP 回合（如果正在跑）。原生会话下为空操作，不抛错。 */

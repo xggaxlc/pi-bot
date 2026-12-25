@@ -205,7 +205,7 @@ export const SwarmDrawer: React.FC<{
   return (
     <div ref={dialogRef} className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={t('swarm.title')}>
       <div className="absolute inset-0 bg-black/40 backdrop-blur-[1px]" onClick={closeSwarmDrawer} aria-hidden="true" />
-      <aside ref={asideRef} tabIndex={-1} className="relative z-10 h-[100dvh] w-full sm:h-full sm:w-[min(760px,94vw)] flex flex-col overscroll-contain bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:border-l sm:border-[var(--border-subtle)] shadow-2xl focus:outline-none">
+      <aside ref={asideRef} tabIndex={-1} className="relative z-10 h-[100dvh] w-full sm:h-full sm:w-[min(860px,94vw)] flex flex-col overscroll-contain bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:border-l sm:border-[var(--border-subtle)] shadow-2xl focus:outline-none">
         <div className="px-3.5 sm:px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-3 pb-2.5 sm:pb-3 border-b border-[var(--border-subtle)] shrink-0 space-y-2">
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
             <div className="flex items-start justify-between gap-2 min-w-0">
@@ -345,7 +345,7 @@ export const SwarmDrawer: React.FC<{
                 { value: 'members', label: `${t('swarm.tabs.members')} (${swarm?.members.length ?? 0})` },
               ]}
             />
-            {swarm && !terminal && (
+            {swarm && !terminal && nearBudget && (
               <span
                 data-testid="swarm-drawer-budget"
                 title={t('swarm.drawer.budgetTitle', {
