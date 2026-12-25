@@ -23,6 +23,7 @@ import {
 import { createLogger } from '../log.js';
 import type { PluginServices } from '../runtime/services.js';
 import { KernelAcpService } from './acp-registry.js';
+import { KernelChannelService } from './channel-service.js';
 import { KernelClientBundler } from './client-bundler.js';
 import { KernelHarnessService } from './harness-registry.js';
 import { KernelHttpService } from './http-registry.js';
@@ -78,6 +79,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly http = new KernelHttpService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
+  readonly channels = new KernelChannelService();
   readonly clientBundler = new KernelClientBundler();
   readonly secrets = new KernelSecretsService();
   readonly storage: KernelStorageService;
@@ -110,6 +112,7 @@ export class PluginKernel implements KernelPluginHostApi {
     this.provideCore('http', this.http);
     this.provideCore('harness', this.harness);
     this.provideCore('acp', this.acp);
+    this.provideCore('channels', this.channels);
     this.provideCore('secrets', this.secrets);
     this.provideCore('storage', this.storage);
     this.provideCore('plugins', this);
@@ -733,6 +736,7 @@ export class PluginKernel implements KernelPluginHostApi {
     this.http.removePlugin(pluginId);
     this.harness.removePlugin(pluginId);
     this.acp.removePlugin(pluginId);
+    this.channels.removePlugin(pluginId);
     this.storage.closeForPlugin(pluginId);
   }
 

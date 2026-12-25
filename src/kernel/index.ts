@@ -1,6 +1,20 @@
 export { PluginKernel } from './host.js';
 export { KernelAcpService, type KernelAcpToolRegistration } from './acp-registry.js';
 export {
+  KERNEL_CHANNEL_ENTRY_KIND,
+  KernelChannelService,
+  type KernelChannelAdapter,
+  type KernelChannelAdapterInfo,
+  type KernelChannelAcpSendInput,
+  type KernelChannelDelivery,
+  type KernelChannelDeliveryResult,
+  type KernelChannelIngestInput,
+  type KernelChannelIngestResult,
+  type KernelChannelMessageEntryData,
+  type KernelChannelNativeSendInput,
+  type KernelChannelRuntimeDeps,
+} from './channel-service.js';
+export {
   KernelClientBundler,
   MAX_CLIENT_BUNDLE_BYTES,
   type CompiledClientBundle,

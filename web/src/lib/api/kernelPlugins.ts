@@ -1,10 +1,10 @@
 import type {
   ExtensionScope,
+  KernelPluginClientsResponse,
   KernelPluginsListResponse,
   KernelPluginView,
   KernelServiceSummary,
 } from '../../types';
-import type { KernelPluginClientsResponse } from '../../plugins/types';
 import { api } from './client';
 
 export function fetchKernelPlugins(): Promise<KernelPluginsListResponse> {

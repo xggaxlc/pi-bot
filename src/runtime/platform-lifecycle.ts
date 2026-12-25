@@ -132,6 +132,37 @@ export async function startPlatform(platform: Platform): Promise<void> {
   });
   p.kernel.bindHarnessRuntime({ registry: p.registry });
   p.kernel.bindPluginServices(p.services);
+  p.kernel.channels.bindRuntime({
+    store: p.store,
+    ensureDmThread: (botId: string) => p.ensureDmThread(botId),
+    sendNative: async (input: import('../kernel/channel-service.js').KernelChannelNativeSendInput) => {
+      await input.conversation.submit(
+        {
+          type: 'input',
+          whenBusy: input.whenBusy,
+          requestId: input.requestId,
+          content: input.content,
+          entry: { kind: input.entry.kind, data: input.entry.data as unknown as import('@earendil-works/chord/json').JsonValue },
+        },
+        ctx,
+      );
+    },
+    sendAcp: async (input: import('../kernel/channel-service.js').KernelChannelAcpSendInput) => {
+      await p.conversations.deliverAcpWebhookBatch({
+        conversation: input.conversation,
+        conversationId: input.conversationId,
+        bot: input.bot,
+        modelPrompt: input.modelPrompt,
+        displayText: input.displayText,
+        deferredEntry: {
+          kind: input.deferredEntry.kind,
+          requestId: input.deferredEntry.requestId,
+          data: input.deferredEntry.data as unknown as import('@earendil-works/chord/json').JsonValue,
+        },
+      });
+    },
+    isEnabledForBot: (pluginId: string, botId: string) => p.kernel.isEnabledForBot(pluginId, botId),
+  });
   // Start kernel plugins BEFORE harness.resume() so durable tasks registered by plugins are known on resume.
   await p.kernel.start();
   p.conversations.startCommitObserver();

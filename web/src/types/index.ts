@@ -78,6 +78,8 @@ export type {
   HistoryPage,
   HostKeyFingerprint,
   InFlightKind,
+  KernelPluginClientEntry,
+  KernelPluginClientsResponse,
   KernelPluginManifest,
   KernelPluginRegisteredRoute,
   KernelPluginRegisteredTool,

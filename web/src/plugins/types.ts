@@ -1,26 +1,13 @@
 import type React from 'react';
-import type { BotConfig, ExtensionScope, ThreadEntry } from '../types';
+import type {
+  BotConfig,
+  KernelPluginClientEntry,
+  KernelPluginClientsResponse,
+  ThreadEntry,
+} from '../types';
 import type { api } from '../lib/api/client';
 
-/**
- * Frontend client plugin descriptor returned by `GET /api/kernel-plugins/clients`.
- */
-export interface KernelPluginClientEntry {
-  id: string;
-  name: string;
-  version: string;
-  clientEntry: string;
-  bundleHash: string;
-  bundleUrl: string;
-  scope: ExtensionScope;
-  config: Record<string, unknown>;
-  botConfigs: Record<string, Record<string, unknown>>;
-}
-
-export interface KernelPluginClientsResponse {
-  clients: KernelPluginClientEntry[];
-  safeMode: boolean;
-}
+export type { KernelPluginClientEntry, KernelPluginClientsResponse };
 
 export type SlotShape = 'single' | 'list' | 'keyed' | 'chain';
 
