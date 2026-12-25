@@ -85,7 +85,8 @@ jobs:
   test:
     name: test (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 必须大于脚本默认全局时限（900s），让脚本自己先打印卡住文件并杀掉进程组，而不是被 runner 直接掐掉。
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +94,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # PR 选相关慢测试需要相对 base 做 merge-base diff；失败时脚本会保守跑全量。
+          fetch-depth: 0
 
       # coding-search-tools 用例的前置检查要求 rg >= 14；ubuntu-latest(24.04) 的 ripgrep 是 14.1.x，
       # 但 runner 上没预装。只有 test job 跑这些用例，static-checks 不用装。
@@ -115,5 +119,14 @@ jobs:
         run: npm ci
         working-directory: web
 
+      # PR 跑全部快测试 + 保守相关性挑选的慢测试；push 到 master 跑全量（快 + 全部慢）。
+      # 不加 job 级 if / paths-ignore：保证分支保护要求的 test (1/3..3/3) 每次都有结果。
       - name: Run test shard ${{ matrix.shard }}
-        run: node scripts/run-test-tier.mjs --shard=${{ matrix.shard }}
+        env:
+          PR_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+        run: |
+          if [ -n "$PR_BASE" ]; then
+            node scripts/run-test-tier.mjs --pr-base="$PR_BASE" --shard=${{ matrix.shard }}
+          else
+            node scripts/run-test-tier.mjs --tier=all --shard=${{ matrix.shard }}
+          fi

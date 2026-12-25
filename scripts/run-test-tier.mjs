@@ -1,194 +1,246 @@
+#!/usr/bin/env node
+/**
+ * Unified test runner for local full runs (`npm test`) and CI shards.
+ *
+ * Tiers:
+ * - `--tier=all|unit|integration|fast|slow` (unit/integration keep the original source-based classification;
+ *   fast/slow come from the explicit manifest `scripts/test-tiers.json` and must partition every file exactly once).
+ * - `--pr-base=<ref>` (or `--pr-files=a,b`) selects all fast tests + related slow tests conservatively.
+ * - `--shard=i/N` balances any selected set by measured timing weights (`scripts/test-timings.json`).
+ * - Every file runs in its own child process via `scripts/test-pool.mjs` with per-file and global timeouts.
+ */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import {
+  balanceShards,
+  collectBaseChangedFiles,
+  classifyTestFile,
+  listAllTestFiles,
+  loadTestTimings,
+  parseShardSpec,
+  readJsonFile,
+  selectRelatedSlowTests,
+  verifyShardBuckets,
+  verifyTierManifest,
+  verifyUnitIntegrationPartition,
+  weightOf,
+} from './test-tier-lib.mjs';
+import { runTestPool } from './test-pool.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const testDir = path.join(root, 'test');
 
-const INTEGRATION_PATTERNS = [
-  /['"]\.\.\/src\/server\.js['"]/,
-  /['"]\.\.\/src\/runtime\/platform\.js['"]/,
-  /\bnew\s+Platform\s*\(/,
-  /\bcreateServer\s*\(/,
-  /\bopenDb\s*\(/,
-  /\bfrom\s+['"]node:(?:http|https|net|child_process)['"]/,
-  /\bnode:sqlite\b/,
-];
-
-function classifyTestFile(filePath) {
-  const source = fs.readFileSync(filePath, 'utf8');
-  for (const pattern of INTEGRATION_PATTERNS) {
-    if (pattern.test(source)) return 'integration';
-  }
-  return 'unit';
-}
-
-function listAllTestFiles() {
-  return fs
-    .readdirSync(testDir)
-    .filter((name) => name.endsWith('.test.ts'))
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .map((name) => `test/${name}`);
-}
-
-function parseArgs(argv) {
-  let tier = 'all';
-  let shard = null;
-  let listOnly = false;
-  let checkPartition = false;
-  let concurrency = 8;
+export function parseArgs(argv) {
+  const opts = {
+    tier: 'all',
+    shard: null,
+    listOnly: false,
+    checkPartition: false,
+    concurrency: 8,
+    fileTimeoutMs: Number(process.env.PI_TEST_FILE_TIMEOUT_MS || 600_000),
+    totalTimeoutMs: Number(process.env.PI_TEST_TOTAL_TIMEOUT_MS || 900_000),
+    prBase: null,
+    prFiles: null,
+    timingsOut: null,
+    timingsPath: null,
+    files: null,
+  };
 
   for (const arg of argv) {
     if (arg.startsWith('--tier=')) {
-      tier = arg.slice('--tier='.length);
+      opts.tier = arg.slice('--tier='.length);
     } else if (arg.startsWith('--shard=')) {
-      shard = arg.slice('--shard='.length);
+      opts.shard = arg.slice('--shard='.length);
     } else if (arg === '--list') {
-      listOnly = true;
+      opts.listOnly = true;
     } else if (arg === '--check-partition') {
-      checkPartition = true;
+      opts.checkPartition = true;
     } else if (arg.startsWith('--concurrency=')) {
-      const raw = arg.slice('--concurrency='.length);
-      const parsed = Number(raw);
-      if (!Number.isInteger(parsed) || parsed <= 0) {
-        throw new Error(`Invalid --concurrency=${raw} (positive integer required)`);
-      }
-      concurrency = parsed;
+      opts.concurrency = Number(arg.slice('--concurrency='.length));
+    } else if (arg.startsWith('--file-timeout-ms=')) {
+      opts.fileTimeoutMs = Number(arg.slice('--file-timeout-ms='.length));
+    } else if (arg.startsWith('--total-timeout-ms=')) {
+      opts.totalTimeoutMs = Number(arg.slice('--total-timeout-ms='.length));
+    } else if (arg.startsWith('--pr-base=')) {
+      opts.prBase = arg.slice('--pr-base='.length);
+    } else if (arg.startsWith('--pr-files=')) {
+      opts.prFiles = arg.slice('--pr-files='.length);
+    } else if (arg.startsWith('--timings-out=')) {
+      opts.timingsOut = arg.slice('--timings-out='.length);
+    } else if (arg.startsWith('--files=')) {
+      opts.files = arg.slice('--files='.length).split(',').map((s) => s.trim()).filter(Boolean);
+    } else if (arg.startsWith('--timings=')) {
+      opts.timingsPath = arg.slice('--timings='.length);
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
 
-  if (!['all', 'unit', 'integration'].includes(tier)) {
-    throw new Error(`Invalid --tier=${tier} (expected all | unit | integration)`);
+  if (!['all', 'unit', 'integration', 'fast', 'slow'].includes(opts.tier)) {
+    throw new Error(`Invalid --tier=${opts.tier} (expected all | unit | integration | fast | slow)`);
+  }
+  if (!Number.isInteger(opts.concurrency) || opts.concurrency <= 0) {
+    throw new Error(`Invalid concurrency: ${opts.concurrency}`);
+  }
+  if (!Number.isFinite(opts.fileTimeoutMs) || opts.fileTimeoutMs <= 0 || !Number.isFinite(opts.totalTimeoutMs) || opts.totalTimeoutMs <= 0) {
+    throw new Error('file-timeout-ms and total-timeout-ms must be positive numbers');
+  }
+  if (opts.prBase !== null && opts.prFiles !== null) {
+    throw new Error('Use either --pr-base or --pr-files, not both');
+  }
+  if (opts.files !== null && (opts.prBase !== null || opts.prFiles !== null)) {
+    throw new Error('--files cannot be combined with --pr-base or --pr-files');
   }
 
-  let shardIndex = null;
-  let shardTotal = null;
-  if (shard !== null) {
-    const match = /^(\d+)\/(\d+)$/.exec(shard);
-    if (!match) throw new Error(`Invalid --shard=${shard} (expected i/N, e.g. 1/3)`);
-    shardIndex = Number(match[1]);
-    shardTotal = Number(match[2]);
-    if (shardTotal < 1 || shardIndex < 1 || shardIndex > shardTotal) {
-      throw new Error(`Invalid --shard=${shard} (1 <= i <= N required)`);
-    }
-  }
-
-  return { tier, shardIndex, shardTotal, listOnly, checkPartition, concurrency };
+  const shardSpec = opts.shard ? parseShardSpec(opts.shard) : null;
+  return { ...opts, shardSpec };
 }
 
-function verifyPartitions(allFiles, shardTotal = 3) {
-  if (allFiles.length === 0) {
-    throw new Error('No test files discovered under test/');
-  }
+function loadManifest(rootDir) {
+  return readJsonFile(path.join(rootDir, 'scripts', 'test-tiers.json'));
+}
 
-  const unitFiles = allFiles.filter((rel) => classifyTestFile(path.join(root, rel)) === 'unit');
-  const integrationFiles = allFiles.filter((rel) => classifyTestFile(path.join(root, rel)) === 'integration');
-  const unitSet = new Set(unitFiles);
-  const integrationSet = new Set(integrationFiles);
+export function verifyPartitions(rootDir, shardTotal = 3) {
+  const allFiles = listAllTestFiles(rootDir);
+  if (allFiles.length === 0) throw new Error('No test files discovered under test/');
 
-  if (unitFiles.length === 0 || integrationFiles.length === 0) {
-    throw new Error(`Tier partition has an empty bucket: unit=${unitFiles.length}, integration=${integrationFiles.length}`);
-  }
-  for (const file of unitSet) {
-    if (integrationSet.has(file)) {
-      throw new Error(`Tier partition overlap: ${file}`);
-    }
-  }
-  const tierUnion = new Set([...unitSet, ...integrationSet]);
-  if (tierUnion.size !== allFiles.length) {
-    throw new Error(`Tier partition mismatch: union=${tierUnion.size}, total=${allFiles.length}`);
-  }
+  const ui = verifyUnitIntegrationPartition(allFiles, rootDir);
+  const { fastFiles, slowFiles } = verifyTierManifest(allFiles, loadManifest(rootDir));
+  const timings = loadTestTimings(path.join(rootDir, 'scripts', 'test-timings.json'));
 
-  const shardUnion = new Set();
-  const counts = [];
-  for (let i = 1; i <= shardTotal; i += 1) {
-    const bucket = allFiles.filter((_, idx) => idx % shardTotal === i - 1);
-    if (bucket.length === 0) {
-      throw new Error(`Shard ${i}/${shardTotal} is empty`);
-    }
-    counts.push(bucket.length);
-    for (const file of bucket) {
-      if (shardUnion.has(file)) {
-        throw new Error(`Shard partition overlap: ${file}`);
+  const shardCounts = [];
+  const shardWeights = [];
+  for (const set of [allFiles, fastFiles, slowFiles]) {
+    const buckets = balanceShards(set, shardTotal, timings);
+    verifyShardBuckets(set, buckets, 'weighted shard');
+    if (set === allFiles) {
+      for (const b of buckets) {
+        shardCounts.push(b.length);
+        shardWeights.push(Math.round(b.reduce((acc, f) => acc + weightOf(f, timings), 0) / 1000));
       }
-      shardUnion.add(file);
     }
-  }
-  if (shardUnion.size !== allFiles.length) {
-    throw new Error(`Shard partition mismatch: union=${shardUnion.size}, total=${allFiles.length}`);
   }
 
   console.log(
-    `[run-test-tier] partition check passed: total=${allFiles.length}, unit=${unitFiles.length}, integration=${integrationFiles.length}, shards(${shardTotal})=${counts.join('/')}`,
+    `[run-test-tier] partition check passed: total=${allFiles.length}, fast=${fastFiles.length}, slow=${slowFiles.length}, unit=${ui.unitCount}, integration=${ui.integrationCount}, shards(${shardTotal})=${shardCounts.join('/')}, shardWeights=${shardWeights.join('/')}`,
   );
+  return { allFiles, fastFiles, slowFiles };
 }
 
-function main() {
-  const { tier, shardIndex, shardTotal, listOnly, checkPartition, concurrency } = parseArgs(process.argv.slice(2));
-  const allFiles = listAllTestFiles();
+function runMain() {
+  const opts = parseArgs(process.argv.slice(2));
 
-  if (checkPartition) {
-    verifyPartitions(allFiles, shardTotal ?? 3);
+  if (opts.checkPartition) {
+    verifyPartitions(root, opts.shardSpec?.total ?? 3);
     return;
   }
 
-  let selected =
-    tier === 'all'
-      ? allFiles
-      : allFiles.filter((rel) => classifyTestFile(path.join(root, rel)) === tier);
+  const allFiles = listAllTestFiles(root);
+  const manifest = loadManifest(root);
+  const { fastFiles, slowFiles } = verifyTierManifest(allFiles, manifest);
+  const timings = loadTestTimings(opts.timingsPath ? path.resolve(root, opts.timingsPath) : path.join(root, 'scripts', 'test-timings.json'));
 
-  if (shardIndex !== null && shardTotal !== null) {
-    // Round-robin over sorted names balances clustered feature files evenly across shards.
-    selected = selected.filter((_, idx) => idx % shardTotal === shardIndex - 1);
+  let selected;
+  let modeLabel;
+
+  if (opts.files !== null) {
+    const allSet = new Set(allFiles);
+    const unknown = opts.files.filter((f) => !allSet.has(f));
+    if (unknown.length > 0) throw new Error(`--files lists non-existent test files: ${unknown.join(', ')}`);
+    selected = allFiles.filter((f) => opts.files.includes(f));
+    modeLabel = `explicit --files (${selected.length})`;
+  } else if (opts.prBase !== null || opts.prFiles !== null) {
+    let changedFiles = null;
+    let baseReason = '';
+    if (opts.prFiles !== null) {
+      changedFiles = opts.prFiles.split(',').map((s) => s.trim()).filter(Boolean);
+    } else {
+      changedFiles = collectBaseChangedFiles(root, opts.prBase);
+      baseReason = changedFiles === null ? `git diff against ${opts.prBase} failed` : `base=${opts.prBase}`;
+    }
+    const slowSelection = selectRelatedSlowTests({
+      changedFiles,
+      allFiles,
+      fastFiles,
+      slowFiles,
+      rootDir: root,
+    });
+    const slowSet = new Set(slowSelection.slowTests);
+    selected = allFiles.filter((f) => fastFiles.includes(f) || slowSet.has(f));
+    modeLabel = `pr-slow (${baseReason ? `${baseReason}, ` : ''}${slowSelection.reason})`;
+  } else if (opts.tier === 'fast') {
+    selected = [...fastFiles];
+    modeLabel = 'tier=fast';
+  } else if (opts.tier === 'slow') {
+    selected = [...slowFiles];
+    modeLabel = 'tier=slow';
+  } else if (opts.tier === 'unit' || opts.tier === 'integration') {
+    selected = allFiles.filter((rel) => classifyTestFile(path.join(root, rel)) === opts.tier);
+    modeLabel = `tier=${opts.tier}`;
+  } else {
+    selected = [...allFiles];
+    modeLabel = 'tier=all (full suite)';
   }
 
-  if (listOnly) {
-    for (const file of selected) {
-      console.log(file);
-    }
-    console.error(`[run-test-tier] tier=${tier}${shardIndex ? ` shard=${shardIndex}/${shardTotal}` : ''} selected=${selected.length}/${allFiles.length}`);
+  let shardInfo = '';
+  if (opts.shardSpec) {
+    const buckets = balanceShards(selected, opts.shardSpec.total, timings);
+    selected = buckets[opts.shardSpec.index];
+    shardInfo = `, shard=${opts.shardSpec.index + 1}/${opts.shardSpec.total}`;
+  }
+
+  if (opts.listOnly) {
+    for (const file of selected) console.log(file);
+    console.error(`[run-test-tier] mode=${modeLabel}${shardInfo} selected=${selected.length}/${allFiles.length}`);
     return;
   }
 
   if (selected.length === 0) {
-    console.error(`[run-test-tier] No test files matched (tier=${tier}${shardIndex ? ` shard=${shardIndex}/${shardTotal}` : ''})`);
+    console.error(`[run-test-tier] No test files matched (mode=${modeLabel}${shardInfo}); refusing to report green on zero tests`);
     process.exitCode = 1;
     return;
   }
 
   const createdTempData = !process.env.PI_BOT_DATA;
   const dataDir = process.env.PI_BOT_DATA || fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-test-'));
-  const tsxBin = path.join(root, 'node_modules', '.bin', process.platform === 'win32' ? 'tsx.cmd' : 'tsx');
 
   console.log(
-    `[run-test-tier] Running ${selected.length} test file(s) (tier=${tier}${shardIndex ? `, shard=${shardIndex}/${shardTotal}` : ''}, concurrency=${concurrency})`,
+    `[run-test-tier] Running ${selected.length} file(s) (${modeLabel}${shardInfo}, concurrency=${opts.concurrency}, fileTimeout=${Math.round(opts.fileTimeoutMs / 1000)}s, totalTimeout=${Math.round(opts.totalTimeoutMs / 1000)}s)`,
   );
 
-  try {
-    const result = spawnSync(
-      tsxBin,
-      ['--test', `--test-concurrency=${concurrency}`, '--import', './test/helpers/tmp-cleanup.ts', ...selected],
-      {
-        cwd: root,
-        stdio: 'inherit',
-        env: {
-          ...process.env,
-          PI_BOT_DATA: dataDir,
-          PI_BOT_TEST: '1',
-        },
-      },
+  return runTestPool({
+    files: selected,
+    cwd: root,
+    dataDir,
+    concurrency: opts.concurrency,
+    fileTimeoutMs: opts.fileTimeoutMs,
+    totalTimeoutMs: opts.totalTimeoutMs,
+    timings,
+  }).then((res) => {
+    const timingsOutData = {};
+    for (const r of res.results) {
+      if (!r.timedOut) timingsOutData[r.file] = r.durationMs;
+    }
+    if (opts.timingsOut) {
+      fs.writeFileSync(opts.timingsOut, `${JSON.stringify(timingsOutData, null, 2)}\n`, 'utf8');
+    }
+    const passCount = res.results.filter((r) => r.status === 0).length;
+    console.log(
+      `[run-test-tier] Done: ${passCount}/${selected.length} passed (timedOut=${res.globalTimedOut}, interrupted=${res.interruptedSignal ?? 'no'})`,
     );
-    if (result.error) throw result.error;
-    process.exitCode = result.status ?? 1;
-  } finally {
+    process.exitCode = res.status;
+  }).finally(() => {
     if (createdTempData) {
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
-  }
+  });
 }
 
-main();
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (invokedPath === fileURLToPath(import.meta.url)) {
+  Promise.resolve(runMain()).catch((err) => {
+    console.error(`[run-test-tier] fatal: ${err?.stack || err}`);
+    process.exitCode = 1;
+  });
+}
