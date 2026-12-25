@@ -254,7 +254,13 @@
     if (r.reanchored === true) notes.push('已按名称重新定位');
     const withNotes = (base) => `${base}${notes.length ? `（${notes.join('；')}）` : ''}`;
     if (action === 'click') {
-      if (r.blocked === true) return `未点击 ${String(r.uid || '')}：是文件选择口，改用 browser_upload`;
+      if (r.blocked === true) {
+        const uid = String(r.uid || '');
+        const uploadUid = r.capturedInput === true && typeof r.uploadUid === 'string' && r.uploadUid ? r.uploadUid : '';
+        return uploadUid
+          ? `未点击 ${uid}：是文件选择口（已捕获控件 uid=${uploadUid}），改用 browser_upload`
+          : `未点击 ${uid}：是文件选择口，改用 browser_upload`;
+      }
       const changed = r.changed && typeof r.changed === 'object' ? r.changed : {};
       // 一条括号里说清：重锚 + 结果（导航 / 文本变化 / 没变化），不要堆两对括号。
       const parts = [];

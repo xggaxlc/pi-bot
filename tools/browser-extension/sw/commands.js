@@ -777,8 +777,16 @@ async function runCapturedUpload(tab, requestedUid, fileData, captured) {
   const entry = captured.entry;
   const res = await uploadToCapturedFileInput(tab.id, entry.frameId, entry.captureId, entry.world, fileData);
   if (!res || !res.found) {
-    await removeCapturedFileInput(tab.id, captured.uploadUid);
-    throw extError('stale_uid', `捕获的文件控件 ${captured.uploadUid} 已失效或已过期，请重新点击触发元素捕获后再上传。`);
+    // 只有明确过期且没有传输/守卫错误时才删捕获记录；MAIN 守卫不可用或超时保留记录并提示直接重试。
+    if (res && res.expired === true && !res.error) {
+      await removeCapturedFileInput(tab.id, captured.uploadUid);
+      throw extError('stale_uid', `捕获的文件控件 ${captured.uploadUid} 已失效或已过期，请重新点击触发元素捕获后再上传。`);
+    }
+    const reason = res && typeof res.error === 'string' && res.error ? res.error : 'no_response';
+    throw extError(
+      'upload_failed',
+      `未能把文件送到已捕获的文件控件 ${captured.uploadUid}（${reason}），捕获记录已保留，可直接再试一次 browser_upload。`,
+    );
   }
   return finishFileInputUploadResult(requestedUid, res, { captured: true, uploadUid: captured.uploadUid });
 }
@@ -825,17 +833,17 @@ async function cmdUpload(params) {
   if (/^fc\d+$/.test(uid)) {
     throw extError('stale_uid', `捕获的文件控件 ${uid} 已失效或已过期，请重新点击触发元素捕获后再上传。`);
   }
+  // 触发元素可能在点击后被页面卸载/重渲染或快照 uid 已更新；先查触发别名，命中则直接走已捕获的文件控件。
+  const triggerCapture = await lookupCapturedFileInputByTrigger(tab.id, uid);
+  if (triggerCapture) {
+    return runCapturedUpload(tab, uid, fileData, triggerCapture);
+  }
   const locator = await getLocator(tab.id, uid);
   const res = await runInPage(tab.id, pibextUploadPage, { cssPath: locator.cssPath, fileData }, locator.frameId);
   if (!res || !res.found) {
     throw extError('stale_uid', `元素 ${uid} 在当前页面找不到（可能已变更），请重新取快照。`);
   }
   if (!res.isFile) {
-    // 非文件控件但刚才点击时已捕获到它触发的临时 file input：优先走真实文件控件赋值，避免无意义 drop。
-    const triggerCapture = await lookupCapturedFileInputByTrigger(tab.id, uid);
-    if (triggerCapture) {
-      return runCapturedUpload(tab, uid, fileData, triggerCapture);
-    }
     // 非文件控件目标：走拖放分派（仅派发 dragenter/dragover/drop，不伪造文件回读）。
     const before = await runInPage(tab.id, pibextDropObservePage, null, locator.frameId).catch(() => null);
     const dropped = await runInPage(tab.id, pibextDropPage, { cssPath: locator.cssPath, fileData }, locator.frameId);

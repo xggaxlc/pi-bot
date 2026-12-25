@@ -101,6 +101,7 @@
     return null;
   }
 
+  // 必须与 sw/state.js、content/file-guard-main.js 中的同名常量保持同步。
   const FILE_CAPTURE_TTL_MS = 5 * 60 * 1000;
   const FILE_CAPTURE_MAX = 8;
   const isolatedCapturedInputs = new Map();
@@ -201,6 +202,7 @@
     return bytes;
   }
 
+  // 必须与 content/file-guard-main.js 的 assignFileToInput（以及 sw/upload.js 的赋值逻辑）保持同步。
   function assignFileToInput(el, fd) {
     const data = fd && typeof fd === 'object' ? fd : {};
     const bytes = decodeBase64(typeof data.dataBase64 === 'string' ? data.dataBase64 : '');
@@ -266,7 +268,7 @@
         window.removeEventListener('pibext:file-guard-upload-result', onResult);
       }
     }
-    if (!reply) return { ok: true, found: false, expired: true, error: 'main_guard_unavailable' };
+    if (!reply) return { ok: true, found: false, expired: false, error: 'main_guard_unavailable' };
     if (reply.expired) mainCaptureTokens.delete(captureId);
     return { ok: true, ...reply };
   }

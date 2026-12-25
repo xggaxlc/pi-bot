@@ -1108,3 +1108,91 @@ test('plugin: 失败回执在扩展版本 outdated 时实时追加更新提示�
     fs.rmSync(extDir, { recursive: true, force: true });
   }
 });
+
+test('plugin: browser_act 拦截步骤显示 uploadUid，且步骤失败在扩展 outdated 时追加更新提示', async () => {
+  const prevExtDir = process.env.PI_BOT_BROWSER_EXTENSION_DIR;
+  const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ext-act-'));
+  fs.writeFileSync(path.join(extDir, 'manifest.json'), JSON.stringify({ version: '0.3.2', key: 'fake-key' }));
+  process.env.PI_BOT_BROWSER_EXTENSION_DIR = extDir;
+  try {
+    let liveVersion: string | undefined = '0.3.1';
+    let nextResult: Record<string, unknown> = {};
+    const services = {
+      browserExtCall: async () => ({
+        ok: true as const,
+        assetId: 'asset_act',
+        label: '测试资产',
+        result: nextResult,
+      }),
+      browserExtAssetVersion: (assetId: string) => (assetId === 'asset_act' ? liveVersion : undefined),
+    };
+    const plugin = createBrowserExtPlugin(services as never);
+    const act = plugin.tools!.find((t) => t.name === 'browser_act')!;
+    const api = { conversationId: 'dm:act-review' } as never;
+
+    // 1) P2-2: 旧 summary 没带 uid=fc1 时，formatActResult 从 step.result 补齐；已含 uid=fc1 时不重复；uid=fc10 不误判为 fc1。
+    nextResult = {
+      steps: [
+        {
+          index: 1,
+          action: 'click',
+          ok: true,
+          summary: '未点击 e5g1：是文件选择口，改用 browser_upload',
+          result: { blocked: true, uploadUid: 'fc1', capturedInput: true },
+        },
+        {
+          index: 2,
+          action: 'click',
+          ok: true,
+          summary: '未点击 e6g1：是文件选择口（已捕获控件 uid=fc2），改用 browser_upload',
+          result: { blocked: true, uploadUid: 'fc2', capturedInput: true },
+        },
+        {
+          index: 3,
+          action: 'click',
+          ok: true,
+          summary: '未点击 e7g1：是文件选择口（注意 uid=fc10），改用 browser_upload',
+          result: { blocked: true, uploadUid: 'fc1', capturedInput: true },
+        },
+      ],
+      planned: 3,
+      completed: 3,
+      failed: null,
+      url: 'https://x.test/',
+    };
+    const blockedOk = await act.execute({ steps: [{ action: 'click', uid: 'e5g1' }] }, api, {} as never);
+    assert.equal(blockedOk.isError, undefined);
+    const blockedText = textOf(blockedOk);
+    assert.match(blockedText, /1\. 未点击 e5g1：是文件选择口，改用 browser_upload（已捕获控件 uid=fc1，可直接对 uid=fc1 调用 browser_upload）/);
+    assert.equal((blockedText.match(/uid=fc2/g) ?? []).length, 1, '已包含 uid=fc2 时不重复追加');
+    assert.match(blockedText, /3\. 未点击 e7g1：.*已捕获控件 uid=fc1/);
+    assert.doesNotMatch(blockedText, /旧于平台内置/, '全部步骤成功时不刷屏过旧提示');
+
+    // 2) P2-4: cmdAct 顶层 ok:true 但步骤失败（isError:true）且版本 outdated 时追加更新提示。
+    nextResult = {
+      steps: [
+        { index: 1, action: 'click', ok: false, code: 'stale_uid', errorClass: 'stale_uid', message: 'boom' },
+      ],
+      planned: 1,
+      completed: 0,
+      failed: { index: 1, action: 'click', errorClass: 'stale_uid', advice: '请重新取快照。' },
+      url: 'https://x.test/',
+    };
+    const failedOutdated = await act.execute({ steps: [{ action: 'click', uid: 'e5g1' }] }, api, {} as never);
+    assert.equal(failedOutdated.isError, true);
+    assert.match(
+      textOf(failedOutdated),
+      /（提示：当前浏览器扩展 v0\.3\.1 旧于平台内置 v0\.3\.2，部分新功能不可用；请让用户在 设置 → 浏览器 更新扩展。）$/,
+    );
+
+    // 3) 扩展已是最新版本时，步骤失败不追加过旧提示。
+    liveVersion = '0.3.2';
+    const failedUpToDate = await act.execute({ steps: [{ action: 'click', uid: 'e5g1' }] }, api, {} as never);
+    assert.equal(failedUpToDate.isError, true);
+    assert.doesNotMatch(textOf(failedUpToDate), /旧于平台内置/);
+  } finally {
+    if (prevExtDir === undefined) delete process.env.PI_BOT_BROWSER_EXTENSION_DIR;
+    else process.env.PI_BOT_BROWSER_EXTENSION_DIR = prevExtDir;
+    fs.rmSync(extDir, { recursive: true, force: true });
+  }
+});
