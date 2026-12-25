@@ -1,0 +1,485 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { EntryRecord } from '@earendil-works/pi-durable';
+
+import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
+import { h, importWeb } from './helpers/web.js';
+import { installMinimalDom, renderElement, renderer } from './helpers/web-render.js';
+
+const { ChatEntryRow } = await importWeb<{ ChatEntryRow: any }>('features/chat/ChatEntryRow');
+const { MessageBubbleRow } = await importWeb<{ MessageBubbleRow: any }>('features/chat/entry/MessageBubbleRow');
+const { CollapsibleTextBubble, isLongBubbleText } = await importWeb<{
+  CollapsibleTextBubble: any;
+  isLongBubbleText: (text: string) => boolean;
+}>('features/chat/entry/CollapsibleTextBubble');
+const { collapsesIntoDispatchCard } = await importWeb<{
+  collapsesIntoDispatchCard: (entry: any, prev: any) => boolean;
+}>('lib/dispatchCollapse');
+const { workStageKind } = await importWeb<{
+  workStageKind: (entry: any) => string | undefined;
+}>('lib/workCard');
+const { TooltipProvider } = await importWeb<{ TooltipProvider: any }>('components/Tooltip');
+const { setLocalePreference, resetLocaleStateForTests } = await importWeb<{
+  setLocalePreference: (locale: string) => string;
+  resetLocaleStateForTests: () => void;
+}>('lib/i18n');
+const setLocale = (locale: string) => setLocalePreference(locale);
+
+const SAMPLE_TS = Date.UTC(2026, 11, 25, 2, 30, 0); // 2026-12-25 10:30 CST
+
+const sampleImage = {
+  name: 'diagram.png',
+  kind: 'image' as const,
+  url: '/api/threads/1/attachments/diagram.png',
+};
+
+const formatDeps = {
+  attachmentsFor: (_cid: string, _id: string, raw: unknown) =>
+    Array.isArray(raw) && raw.length > 0 ? [sampleImage] : undefined,
+  markAttachmentHidden: () => {},
+  decisionOf: () => undefined,
+  dispatchToolName: 'assign_task',
+};
+
+function feishuRecord(id: number, data: unknown): EntryRecord {
+  return {
+    id,
+    conversationId: 1,
+    kind: 'app.feishu-message',
+    data,
+  } as unknown as EntryRecord;
+}
+
+function rowProps(entry: any, overrides: Record<string, unknown> = {}) {
+  return {
+    entry,
+    rowKey: `row-${entry.id}`,
+    index: 0,
+    hidden: false,
+    collapsedIntoPrev: false,
+    showTurnHeader: false,
+    turnStreaming: false,
+    hideBubbleHeader: false,
+    thinkingFolded: false,
+    displayTs: entry.ts ?? 0,
+    activeBot: null,
+    allBots: [],
+    showThinking: true,
+    showTools: false,
+    workCardExpanded: false,
+    reportExpanded: false,
+    onToggleWorkCard: () => {},
+    onToggleReport: () => {},
+    onSelectBot: () => {},
+    onAnswerDecision: () => {},
+    ...overrides,
+  };
+}
+
+function renderWithDom(element: any) {
+  const restore = installMinimalDom();
+  const rendered = renderElement(h(TooltipProvider, null, element));
+  return {
+    rendered,
+    cleanup: () => {
+      rendered.unmount();
+      restore();
+    },
+  };
+}
+
+function findCopyTexts(root: any): string[] {
+  return root
+    .findAll((node: any) => node.props && typeof node.props.text === 'string' && node.props.isBot === false)
+    .map((node: any) => node.props.text as string);
+}
+
+function collectText(node: any): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(collectText).join('');
+  return collectText(node.children);
+}
+
+test('formatThreadEntry: projects app.feishu-message owner/member/image/image-only/legacy while preserving role and text', () => {
+  const owner = formatThreadEntry(
+    feishuRecord(1, { messageId: 'om_1', sender: '张三', role: '主人', text: '早上好\n第二行', at: SAMPLE_TS }),
+    formatDeps,
+  );
+  assert.equal(owner?.role, 'note');
+  assert.equal(owner?.text, '飞书 · 张三：早上好\n第二行');
+  assert.equal(owner?.ts, SAMPLE_TS);
+  assert.deepEqual(owner?.feishu, { sender: '张三', role: 'owner', text: '早上好\n第二行' });
+  assert.equal(owner?.attachments, undefined);
+
+  const member = formatThreadEntry(
+    feishuRecord(2, { messageId: 'om_2', sender: ' 李四 ', role: '成员', text: '收到', at: SAMPLE_TS }),
+    formatDeps,
+  );
+  assert.equal(member?.role, 'note');
+  assert.equal(member?.text, '飞书 ·  李四 ：收到');
+  assert.deepEqual(member?.feishu, { sender: '李四', role: 'member', text: '收到' });
+
+  const withImage = formatThreadEntry(
+    feishuRecord(3, {
+      messageId: 'om_3',
+      sender: '张三',
+      role: '主人',
+      text: '看这张图',
+      at: SAMPLE_TS,
+      attachments: [{ name: 'diagram.png', kind: 'image', url: '/x' }],
+    }),
+    formatDeps,
+  );
+  assert.deepEqual(withImage?.feishu, { sender: '张三', role: 'owner', text: '看这张图' });
+  assert.deepEqual(withImage?.attachments, [sampleImage]);
+
+  const imageOnly = formatThreadEntry(
+    feishuRecord(4, {
+      messageId: 'om_4',
+      sender: '李四',
+      role: '成员',
+      text: '',
+      at: SAMPLE_TS,
+      attachments: [{ name: 'diagram.png', kind: 'image', url: '/x' }],
+    }),
+    formatDeps,
+  );
+  assert.equal(imageOnly?.role, 'note');
+  assert.equal(imageOnly?.text, '飞书 · 李四：');
+  assert.deepEqual(imageOnly?.feishu, { sender: '李四', role: 'member', text: '' });
+  assert.deepEqual(imageOnly?.attachments, [sampleImage]);
+
+  const legacyNoRole = formatThreadEntry(
+    feishuRecord(5, { messageId: 'om_5', sender: '老王', text: '历史消息', at: SAMPLE_TS }),
+    formatDeps,
+  );
+  assert.deepEqual(legacyNoRole?.feishu, { sender: '老王', text: '历史消息' });
+
+  const legacyNoSender = formatThreadEntry(
+    feishuRecord(6, { text: '匿名旧消息' }),
+    formatDeps,
+  );
+  assert.equal(legacyNoSender?.ts, 0);
+  assert.deepEqual(legacyNoSender?.feishu, { sender: '', text: '匿名旧消息' });
+
+  const legacyEmpty = formatThreadEntry(feishuRecord(7, {}), formatDeps);
+  assert.equal(legacyEmpty?.role, 'note');
+  assert.equal(legacyEmpty?.text, '飞书 · ：');
+  assert.equal(legacyEmpty?.feishu, undefined);
+
+  const imageOnlyNoText = formatThreadEntry(
+    feishuRecord(71, {
+      messageId: 'om_71',
+      sender: '张三',
+      role: '主人',
+      at: SAMPLE_TS,
+      attachments: [{ name: 'diagram.png', kind: 'image', url: '/x' }],
+    }),
+    formatDeps,
+  );
+  assert.deepEqual(imageOnlyNoText?.feishu, { sender: '张三', role: 'owner', text: '' });
+  assert.deepEqual(imageOnlyNoText?.attachments, [sampleImage]);
+
+  const whitespaceNoImage = formatThreadEntry(
+    feishuRecord(72, { messageId: 'om_72', sender: '张三', role: '主人', text: '   \n  ', at: SAMPLE_TS }),
+    formatDeps,
+  );
+  assert.equal(whitespaceNoImage?.feishu, undefined);
+
+  const legacyNull = formatThreadEntry(feishuRecord(8, null), formatDeps);
+  assert.equal(legacyNull?.feishu, undefined);
+
+  const bgJob = formatThreadEntry(
+    { id: 9, conversationId: 1, kind: 'app.bg-job-done', data: { summary: '后台任务已完成' } } as EntryRecord,
+    formatDeps,
+  );
+  assert.equal(bgJob?.role, 'note');
+  assert.equal(bgJob?.feishu, undefined);
+});
+
+test('ChatEntryRow renders Feishu owner short message as right-aligned bubble without "你" or member badge', () => {
+  setLocale('zh-Hans');
+  const entry = {
+    id: 'f1',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: '飞书 · 张三：第一行\n第二行',
+    feishu: { sender: '张三', role: 'owner', text: '第一行\n第二行' },
+    ts: SAMPLE_TS,
+    seq: 1,
+  };
+  const { rendered, cleanup } = renderWithDom(h(ChatEntryRow, rowProps(entry)));
+  try {
+    const root = rendered.root;
+    const wrappers = root.findAll((n: any) => n.props?.['data-feishu-message'] !== undefined);
+    assert.equal(wrappers.length, 1);
+    assert.equal(root.findAll((n: any) => n.props?.['data-thread-note'] !== undefined).length, 0);
+    assert.equal(root.findAll((n: any) => n.props?.['data-feishu-role'] === 'member').length, 0);
+    const headerNodes = root.findAll((n: any) => n.props?.['data-feishu-header'] !== undefined);
+    assert.equal(headerNodes.length, 1);
+    const headerText = collectText(headerNodes[0]);
+    assert.ok(headerText.includes('飞书'));
+    assert.ok(headerText.includes('张三'));
+    assert.ok(!headerText.includes('你'));
+    assert.equal(root.findAll((n: any) => n.props?.['aria-expanded'] !== undefined).length, 0);
+    assert.deepEqual(findCopyTexts(root), ['第一行\n第二行']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('ChatEntryRow renders member badge only when feishu.role is member, never for legacy missing role', () => {
+  setLocale('zh-Hans');
+  const memberEntry = {
+    id: 'f2',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: '飞书 · 李四：大家好',
+    feishu: { sender: '李四', role: 'member', text: '大家好' },
+    ts: SAMPLE_TS,
+    seq: 2,
+  };
+  const memberRender = renderWithDom(h(ChatEntryRow, rowProps(memberEntry)));
+  try {
+    const badges = memberRender.rendered.root.findAll((n: any) => n.props?.['data-feishu-role'] === 'member');
+    assert.equal(badges.length, 1);
+    assert.equal(collectText(badges[0]), '成员');
+  } finally {
+    memberRender.cleanup();
+  }
+
+  const legacyEntry = {
+    ...memberEntry,
+    id: 'f2b',
+    feishu: { sender: '老王', text: '旧消息无角色' },
+    ts: 0,
+  };
+  const legacyRender = renderWithDom(h(ChatEntryRow, rowProps(legacyEntry, { displayTs: 0 })));
+  try {
+    const root = legacyRender.rendered.root;
+    assert.equal(root.findAll((n: any) => n.props?.['data-feishu-role'] === 'member').length, 0);
+    assert.ok(!collectText(root.findAll((n: any) => n.props?.['data-feishu-header'] !== undefined)[0]).includes('刚刚'));
+  } finally {
+    legacyRender.cleanup();
+  }
+});
+
+test('Feishu long message collapses by default, expands/collapses on click, and copies full body', () => {
+  setLocale('zh-Hans');
+  const longText = Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 行：https://example.com/path/${'a'.repeat(40)}`).join('\n');
+  assert.equal(isLongBubbleText(longText), true);
+  assert.equal(isLongBubbleText('短文本\n第二行'), false);
+
+  const entry = {
+    id: 'f3',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: `飞书 · 李四：${longText}`,
+    feishu: { sender: '李四', role: 'member', text: longText },
+    ts: SAMPLE_TS,
+    seq: 3,
+  };
+  const { rendered, cleanup } = renderWithDom(h(ChatEntryRow, rowProps(entry)));
+  try {
+    const root = rendered.root;
+    assert.deepEqual(findCopyTexts(root), [longText]);
+
+    const getToggle = () => root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] !== undefined);
+    assert.equal(getToggle().props['aria-expanded'], false);
+    assert.equal(collectText(getToggle()), '展开');
+
+    renderer.act(() => {
+      getToggle().props.onClick();
+    });
+    assert.equal(getToggle().props['aria-expanded'], true);
+    assert.equal(collectText(getToggle()), '收起');
+
+    renderer.act(() => {
+      getToggle().props.onClick();
+    });
+    assert.equal(getToggle().props['aria-expanded'], false);
+    assert.equal(collectText(getToggle()), '展开');
+  } finally {
+    cleanup();
+  }
+});
+
+test('Feishu image-only message renders right-aligned attachment without empty bubble', () => {
+  setLocale('zh-Hans');
+  let lightboxOpened = false;
+  const entry = {
+    id: 'f4',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: '飞书 · 李四：',
+    feishu: { sender: '李四', role: 'member', text: '' },
+    attachments: [sampleImage],
+    ts: SAMPLE_TS,
+    seq: 4,
+  };
+  const { rendered, cleanup } = renderWithDom(
+    h(
+      ChatEntryRow,
+      rowProps(entry, {
+        onOpenLightbox: () => {
+          lightboxOpened = true;
+        },
+      }),
+    ),
+  );
+  try {
+    const root = rendered.root;
+    assert.equal(root.findAll((n: any) => n.props?.['data-feishu-message'] !== undefined).length, 1);
+    assert.equal(root.findAllByType(CollapsibleTextBubble).length, 0);
+    assert.deepEqual(findCopyTexts(root), []);
+    const attach = root.find((n: any) => Array.isArray(n.props?.attachments) && n.props?.align === 'end');
+    assert.equal(attach.props.attachments.length, 1);
+    attach.props.onOpenLightbox({ entryId: 'f4', index: 0 });
+    assert.equal(lightboxOpened, true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('Feishu body renders HTML and Markdown literally as plain text', () => {
+  setLocale('zh-Hans');
+  const hostile = '# 标题\n**粗体** [链接](https://evil.example)\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>';
+  const entry = {
+    id: 'f5',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: `飞书 · 成员甲：${hostile}`,
+    feishu: { sender: '成员甲', role: 'member', text: hostile },
+    ts: SAMPLE_TS,
+    seq: 5,
+  };
+  const { rendered, cleanup } = renderWithDom(h(ChatEntryRow, rowProps(entry)));
+  try {
+    const root = rendered.root;
+    assert.equal(root.findAll((n: any) => n.type === 'script').length, 0);
+    assert.equal(root.findAll((n: any) => n.type === 'img').length, 0);
+    assert.equal(root.findAll((n: any) => n.type === 'strong').length, 0);
+    assert.equal(root.findAll((n: any) => n.type === 'a').length, 0);
+    assert.equal(root.findAll((n: any) => n.type === 'h1').length, 0);
+    assert.deepEqual(findCopyTexts(root), [hostile]);
+    assert.ok(rendered.json().includes('<script>alert(1)</script>'));
+    assert.ok(rendered.json().includes('**粗体**'));
+  } finally {
+    cleanup();
+  }
+});
+
+test('Feishu entries are never collapsed or folded, while plain system notes stay unchanged', () => {
+  setLocale('zh-Hans');
+  const feishuEntry = {
+    id: 'f6',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: '飞书 · 张三：跟进一下',
+    feishu: { sender: '张三', role: 'owner', text: '跟进一下' },
+    ts: SAMPLE_TS,
+    seq: 6,
+  };
+  const prevDispatch = { id: 't1', role: 'tool', toolName: 'assign_task' };
+  assert.equal(collapsesIntoDispatchCard(feishuEntry, prevDispatch), false);
+  assert.equal(workStageKind(feishuEntry), undefined);
+
+  const forcedCollapsed = renderWithDom(h(ChatEntryRow, rowProps(feishuEntry, { collapsedIntoPrev: true })));
+  try {
+    assert.equal(forcedCollapsed.rendered.root.findAll((n: any) => n.props?.['data-feishu-message'] !== undefined).length, 1);
+  } finally {
+    forcedCollapsed.cleanup();
+  }
+
+  const systemNote = {
+    id: 'n1',
+    conversationId: '1',
+    kind: 'app.webhook-event',
+    role: 'note',
+    text: '收到 1 条 Webhook 事件',
+    ts: SAMPLE_TS,
+    seq: 7,
+  };
+  const noteRender = renderWithDom(h(ChatEntryRow, rowProps(systemNote)));
+  try {
+    assert.equal(noteRender.rendered.root.findAll((n: any) => n.props?.['data-thread-note'] !== undefined).length, 1);
+    assert.equal(noteRender.rendered.root.findAll((n: any) => n.props?.['data-feishu-message'] !== undefined).length, 0);
+  } finally {
+    noteRender.cleanup();
+  }
+});
+
+test('User bubble regression: reuses CollapsibleTextBubble for collapse/expand and preserves copy text', () => {
+  setLocale('zh-Hans');
+  const longBody = 'x'.repeat(300);
+  const entry = {
+    id: 'u1',
+    conversationId: '1',
+    kind: 'app.chat',
+    role: 'user',
+    text: longBody,
+    slashCommand: { kind: 'skill', name: 'demo', raw: '/skill:demo' },
+    ts: SAMPLE_TS,
+    seq: 8,
+  };
+  const { rendered, cleanup } = renderWithDom(
+    h(MessageBubbleRow, {
+      entry,
+      displayTs: SAMPLE_TS,
+      activeBot: null,
+      allBots: [],
+      showThinking: true,
+      onSelectBot: () => {},
+    }),
+  );
+  try {
+    const root = rendered.root;
+    assert.equal(root.findAllByType(CollapsibleTextBubble).length, 1);
+    assert.deepEqual(findCopyTexts(root), [`/skill:demo ${longBody}`]);
+    const getToggle = () => root.find((n: any) => n.type === 'button' && n.props?.['aria-expanded'] !== undefined);
+    assert.equal(getToggle().props['aria-expanded'], false);
+    renderer.act(() => {
+      getToggle().props.onClick();
+    });
+    assert.equal(getToggle().props['aria-expanded'], true);
+  } finally {
+    cleanup();
+  }
+});
+
+test('i18n renders Feishu label and member badge across zh-Hans, zh-Hant, and en', () => {
+  const entry = {
+    id: 'f7',
+    conversationId: '1',
+    kind: 'app.feishu-message',
+    role: 'note',
+    text: '飞书 · Alex：Hi',
+    feishu: { sender: 'Alex', role: 'member', text: 'Hi' },
+    ts: SAMPLE_TS,
+    seq: 9,
+  };
+  const cases = [
+    ['zh-Hans', '飞书', '成员'],
+    ['zh-Hant', '飛書', '成員'],
+    ['en', 'Feishu', 'Member'],
+  ] as const;
+  for (const [locale, label, badge] of cases) {
+    setLocale(locale);
+    const { rendered, cleanup } = renderWithDom(h(ChatEntryRow, rowProps(entry)));
+    try {
+      const header = collectText(rendered.root.find((n: any) => n.props?.['data-feishu-header'] !== undefined));
+      assert.ok(header.includes(label), `${locale}: expected ${label} in ${header}`);
+      assert.ok(header.includes(badge), `${locale}: expected ${badge} in ${header}`);
+    } finally {
+      cleanup();
+    }
+  }
+  resetLocaleStateForTests();
+});

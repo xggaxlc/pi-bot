@@ -9,6 +9,7 @@ import {
   normalizeStoredUserSlashCommand,
   parseExplicitUserSlashCommand,
   stripStoredUserSlashCommand,
+  type FeishuMessageEntryData,
   type MessageReply,
   type PromptPreviewView,
   type ThreadAttachment,
@@ -525,9 +526,25 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return { ...base, role: 'note', text: summary };
   }
   if (record.kind === 'app.feishu-message') {
-    const data = (record.data ?? {}) as { sender?: unknown; text?: unknown; attachments?: unknown };
+    const data =
+      record.data && typeof record.data === 'object'
+        ? (record.data as { sender?: unknown; role?: unknown; text?: unknown; attachments?: unknown })
+        : {};
     const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
-    return { ...base, role: 'note', text: `飞书 · ${String(data.sender ?? '')}：${String(data.text ?? '')}`, ...(attachments ? { attachments } : {}) };
+    const sender = typeof data.sender === 'string' ? data.sender.trim() : '';
+    const body = typeof data.text === 'string' ? data.text : '';
+    const role = data.role === '主人' ? 'owner' : data.role === '成员' ? 'member' : undefined;
+    const feishu: FeishuMessageEntryData | undefined =
+      body.trim() || attachments
+        ? { sender, ...(role ? { role } : {}), text: body }
+        : undefined;
+    return {
+      ...base,
+      role: 'note',
+      text: `飞书 · ${String(data.sender ?? '')}：${String(data.text ?? '')}`,
+      ...(feishu ? { feishu } : {}),
+      ...(attachments ? { attachments } : {}),
+    };
   }
   if (record.kind === 'app.webhook-event') {
     const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };

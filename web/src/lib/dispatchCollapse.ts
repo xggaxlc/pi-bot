@@ -23,7 +23,7 @@ export function isDispatchToolEntry(entry: ThreadEntry | undefined): boolean {
  */
 export function collapsesIntoDispatchCard(entry: ThreadEntry, prev: ThreadEntry | undefined): boolean {
   // Structured Swarm notices (paused / closed / coordinator_failed) must never be swallowed by a preceding dispatch tool result.
-  return entry.role === 'note' && !entry.swarmNotice && isDispatchToolEntry(prev);
+  return entry.role === 'note' && !entry.swarmNotice && !entry.feishu && isDispatchToolEntry(prev);
 }
 
 /**

@@ -38,6 +38,7 @@ import {
   TaskCardEntryRow,
   WorkProgressEntryRow,
 } from './entry/StructuredEntryRows';
+import { FeishuMessageRow } from './entry/FeishuMessageRow';
 import { hasVisibleAssistantFooter, MessageBubbleRow } from './entry/MessageBubbleRow';
 import { useI18n } from '../../lib/i18n';
 
@@ -334,6 +335,15 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
         <ErrorBoundary fallback={<SystemNoteRow entry={entry} />}>
           <SwarmNoticeRow entry={entry} />
         </ErrorBoundary>
+      );
+    }
+    if (entry.feishu) {
+      return (
+        <FeishuMessageRow
+          entry={entry}
+          displayTs={displayTs}
+          onOpenLightbox={onOpenLightbox}
+        />
       );
     }
     if (collapsedIntoPrev) return null;

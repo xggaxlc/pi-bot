@@ -66,6 +66,7 @@ export type {
   ExtensionToolRisk,
   ExtensionToolView,
   ExtensionView,
+  FeishuMessageEntryData,
   FetchedModel,
   FetchModelsInput,
   FetchModelsResult,
