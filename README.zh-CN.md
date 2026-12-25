@@ -301,6 +301,8 @@ npm run bot doctor                      # 检查 Node.js 版本、sharp、数据
 - **SSH 主机指纹人工确认。** 可一键从 `~/.ssh/config` 导入主机，但首次连接必须经人核对并确认指纹后才会写入信任库。
 - **文件访问边界校验。** 文件工具严格校验路径不越出指定工作区，`send_file` 在将文件投递回对话前还会复核扩展名与文件头。
 
+完整的信任模型——保护什么、不防什么、审批策略在后台会话与定时任务里怎么生效——见 [docs/trust-model.md](docs/trust-model.md)。
+
 发现安全问题？请在 GitHub 上提交私密安全公告（Security Advisory），勿开公开 issue。
 
 ---
