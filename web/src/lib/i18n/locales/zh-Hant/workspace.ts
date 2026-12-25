@@ -48,6 +48,8 @@ export const zhHantWorkspace = {
   'ws.approval.srcRoutine': "排程",
   'ws.approval.srcSwarm': "Swarm 成員",
   'ws.approval.requestExec': "申請執行",
+  'ws.approval.fromOwner': "由主人在飛書群的訊息觸發",
+  'ws.approval.fromMember': "由飛書成員 {name} 的訊息觸發",
   'ws.approval.pending': "待審批",
   'ws.approval.cmdLabel': "執行命令: ",
   'ws.approval.permLabel': "權限類別: ",
