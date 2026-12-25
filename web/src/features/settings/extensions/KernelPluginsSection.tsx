@@ -398,7 +398,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                     type="button"
                     onClick={() => void handleReloadOne(plugin.id)}
                     disabled={busy}
-                    className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-app)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                    className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
                     title={t('kplug.reloadOne')}
                   >
                     {busy ? '…' : t('kplug.reloadOne')}
@@ -413,7 +413,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
               </div>
 
               {expanded && (
-                <div className="px-3 pb-3 pt-2 border-t border-[var(--border-subtle)] bg-[var(--bg-app)]/50 space-y-2.5 text-[11px]">
+                <div className="px-3 pb-3 pt-2 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] space-y-2.5 text-[11px]">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <div>
                       <span className="text-[var(--text-muted)]">{t('kplug.inject')}: </span>
@@ -482,7 +482,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                           }
                           className={`px-2 py-0.5 rounded-[var(--radius-sm)] border text-[11px] cursor-pointer ${
                             scopeDraft.scope === mode
-                              ? 'border-[var(--accent-brand)] bg-[var(--accent-brand)]/10 text-[var(--text-primary)] font-medium'
+                              ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand)_10%,transparent)] text-[var(--text-primary)] font-medium'
                               : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                           }`}
                         >
@@ -694,7 +694,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
             {services.map((svc) => (
               <span
                 key={svc.name}
-                className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-app)] font-mono text-[10.5px] text-[var(--text-secondary)]"
+                className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] font-mono text-[10.5px] text-[var(--text-secondary)]"
               >
                 {svc.name}{' '}
                 <span className="text-[var(--text-muted)]">

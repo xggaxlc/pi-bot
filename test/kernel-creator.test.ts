@@ -940,15 +940,15 @@ describe('Kernel Plugin Creator Mode', () => {
       assert.equal(staticRes.ok, true);
       assert.equal(fs.existsSync(sentinel), false, 'testDraft with dryRunMount !== true must not execute plugin code');
 
-      // Worker isolates process.exit(42)
-      await fastCreator.saveDraft({
+      // Worker isolates process.exit(42) (use default timeout so slow CI worker startup does not race 400ms)
+      await env.creator.saveDraft({
         id: 'exit-plugin',
         files: {
           'plugin.json': JSON.stringify({ id: 'exit-plugin', name: 'Exit', version: '1.0.0', description: 'd', entry: 'index.ts' }),
           'index.ts': `export function apply() { process.exit(42); }`,
         },
       });
-      const exitRes = await fastCreator.testDraft({ id: 'exit-plugin', dryRunMount: true });
+      const exitRes = await env.creator.testDraft({ id: 'exit-plugin', dryRunMount: true });
       assert.equal(exitRes.ok, false);
       assert.equal(exitRes.dryRunStatus, 'failed');
       assert.match(exitRes.errors.join(' '), /exited prematurely|42/);
