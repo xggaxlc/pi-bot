@@ -150,9 +150,11 @@ async function neutralizeUidMapRecordUnlocked(tabId, generation) {
 // 两种情况都把旧记录降级成「什么都不认」（neutralizeUidMapRecordUnlocked）：旧 uid 立刻 stale_uid，
 // 且下一代必涨。返回是否已经把旧 uid 作废（删表成功或降级写成功）；存储整个不可用时返回 false，
 // 由调用方重试并如实回执（别假称「旧 uid 已失效」）。
-async function invalidateUidMapForNavigation(tabId) {
-  await removeFileCaptureRecord(tabId);
-  return withStorageWrite(uidmapKey(tabId), async () => {
+function invalidateUidMapForNavigation(tabId) {
+  // 必须先同步把 uidmap 的写排进队列：若先 await 删除另一个键（文件控件捕获记录），
+  // 同一 tick 里后一次 persistUidMap 会抢先入队，「删除是最后一次操作就不能被写回」的顺序就不成立
+  // （browser-ext-storage-race 测试钉住）。文件控件捕获记录是另一个键，并行删即可。
+  const work = withStorageWrite(uidmapKey(tabId), async () => {
     const record = await readUidMapRecord(tabId);
     const lastGeneration = record && Number.isInteger(record.generation) && record.generation > 0 ? record.generation : 0;
     // 没有旧世代（表本来就空 / 首次导航）：删掉即可，新快照本来就从计数器起号，没有世代可丢。
@@ -164,11 +166,13 @@ async function invalidateUidMapForNavigation(tabId) {
     // 到这里说明「删表失败」或「计数器没写上（因此不能删表）」：降级旧记录，两条保证都留住。
     return neutralizeUidMapRecordUnlocked(tabId, lastGeneration);
   });
+  void removeFileCaptureRecord(tabId);
+  return work;
 }
 
 // 关标签页：uid 表与世代计数器一起删（计数器按 tabId 存在，留着就是垃圾）。
 async function removeUidMapRecord(tabId) {
-  await removeFileCaptureRecord(tabId);
+  void removeFileCaptureRecord(tabId);
   await withStorageRemove(uidgenKey(tabId));
   return withStorageRemove(uidmapKey(tabId));
 }
