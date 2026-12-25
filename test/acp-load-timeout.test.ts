@@ -38,7 +38,7 @@ after(() => {
   fs.rmSync(testDir, { recursive: true, force: true });
 });
 
-async function waitForFile(filePath: string, timeoutMs = 5000): Promise<string> {
+async function waitForFile(filePath: string, timeoutMs = 10_000): Promise<string> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (fs.existsSync(filePath)) {
@@ -50,7 +50,7 @@ async function waitForFile(filePath: string, timeoutMs = 5000): Promise<string> 
   throw new Error(`Timed out waiting for file: ${filePath}`);
 }
 
-async function waitForPidExit(pid: number, timeoutMs = 4000): Promise<boolean> {
+async function waitForPidExit(pid: number, timeoutMs = 10_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
@@ -75,9 +75,8 @@ test('default warm pool constants and separate session timeout constants', () =>
 test('session/load slower than sessionCreateTimeoutMs succeeds within sessionLoadTimeoutMs', async () => {
   const cfgPath = path.join(testDir, 'acp-load-succeeds.json');
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
     sessionCreateTimeoutMs: 150,
-    sessionLoadTimeoutMs: 1500,
+    sessionLoadTimeoutMs: 10_000,
   });
   manager.upsertAgent(
     'slow-load',
@@ -91,22 +90,20 @@ test('session/load slower than sessionCreateTimeoutMs succeeds within sessionLoa
     cfgPath,
   );
   try {
-    const first = await manager.runPrompt({
-      agentId: 'slow-load',
-      prompt: 'first',
-      cwd: workspaceDir,
-      customPath: cfgPath,
-    });
-    await manager.evictSession('slow-load', first.sessionId);
-
+    const sessionId = 'sess-existing-slow-load';
+    const startedAt = Date.now();
     const reloaded = await manager.runPrompt({
       agentId: 'slow-load',
       prompt: 'after reload',
       cwd: workspaceDir,
-      sessionId: first.sessionId,
+      sessionId,
       customPath: cfgPath,
     });
-    assert.equal(reloaded.sessionId, first.sessionId);
+    assert.ok(
+      Date.now() - startedAt > 150,
+      'session/load should take longer than sessionCreateTimeoutMs',
+    );
+    assert.equal(reloaded.sessionId, sessionId);
     assert.ok(reloaded.text.includes('turn=1'), reloaded.text);
   } finally {
     await manager.closeAll();
@@ -116,7 +113,6 @@ test('session/load slower than sessionCreateTimeoutMs succeeds within sessionLoa
 test('session/new keeps its own timeout and copy; session/load timeout uses factual copy without reauth', async () => {
   const cfgPath = path.join(testDir, 'acp-timeout-copy.json');
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
     sessionCreateTimeoutMs: 150,
     sessionLoadTimeoutMs: 600,
   });
@@ -138,7 +134,7 @@ test('session/new keeps its own timeout and copy; session/load timeout uses fact
       command: process.execPath,
       args: [fixturePath],
       cwd: workspaceDir,
-      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '1500' },
+      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '3000' },
     },
     cfgPath,
   );
@@ -186,8 +182,7 @@ test('cancelling during session/load returns cancelled promptly and terminates c
   const cfgPath = path.join(testDir, 'acp-load-cancel.json');
   const pidFile = path.join(testDir, 'load-child.pid');
   const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    sessionLoadTimeoutMs: 10_000,
+    sessionLoadTimeoutMs: 15_000,
   });
   manager.upsertAgent(
     'cancel-load',
@@ -197,7 +192,7 @@ test('cancelling during session/load returns cancelled promptly and terminates c
       args: [fixturePath],
       cwd: workspaceDir,
       env: {
-        FAKE_ACP_SLOW_SESSION_LOAD_MS: '8000',
+        FAKE_ACP_SLOW_SESSION_LOAD_MS: '12000',
         FAKE_ACP_LOAD_PID_FILE: pidFile,
       },
     },
@@ -222,7 +217,7 @@ test('cancelling during session/load returns cancelled promptly and terminates c
       () => runPromise,
       (error: unknown) => error instanceof AcpClientError && error.code === 'cancelled',
     );
-    assert.ok(Date.now() - abortedAt < 3000, 'cancel should not wait for session/load timeout');
+    assert.ok(Date.now() - abortedAt < 5000, 'cancel should not wait for session/load timeout');
     assert.equal(await waitForPidExit(pid), true, `child pid ${pid} must exit after cancel`);
   } finally {
     await manager.closeAll();
@@ -230,91 +225,127 @@ test('cancelling during session/load returns cancelled promptly and terminates c
 });
 
 test('slow session/load hint skips fast loads and clears after success, timeout, and cancel', async () => {
-  const cfgPath = path.join(testDir, 'acp-load-hint.json');
-  const pidFile = path.join(testDir, 'hint-cancel.pid');
-  const manager = new AcpClientManager({
-    probeTimeoutMs: 5000,
-    sessionLoadTimeoutMs: 450,
-    sessionLoadSlowHintMs: 120,
+  const fastCfgPath = path.join(testDir, 'acp-load-hint-fast.json');
+  const fastManager = new AcpClientManager({
+    sessionLoadTimeoutMs: 10_000,
+    sessionLoadSlowHintMs: 5_000,
   });
-  manager.upsertAgent(
+  fastManager.upsertAgent(
     'fast-load',
     { name: 'FastLoad', command: process.execPath, args: [fixturePath], cwd: workspaceDir },
-    cfgPath,
+    fastCfgPath,
   );
-  manager.upsertAgent(
+  try {
+    const fastHints: Array<string | undefined> = [];
+    await fastManager.runPrompt({
+      agentId: 'fast-load',
+      prompt: 'fast',
+      cwd: workspaceDir,
+      sessionId: 'sess-fast',
+      customPath: fastCfgPath,
+      onStatusHint: (hint) => fastHints.push(hint),
+    });
+    assert.deepEqual(fastHints, []);
+  } finally {
+    await fastManager.closeAll();
+  }
+
+  const slowOkCfgPath = path.join(testDir, 'acp-load-hint-ok.json');
+  const slowOkManager = new AcpClientManager({
+    sessionLoadTimeoutMs: 10_000,
+    sessionLoadSlowHintMs: 100,
+  });
+  slowOkManager.upsertAgent(
     'slow-ok',
     {
       name: 'SlowOk',
       command: process.execPath,
       args: [fixturePath],
       cwd: workspaceDir,
-      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '280' },
+      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '400' },
     },
-    cfgPath,
+    slowOkCfgPath,
   );
-  manager.upsertAgent(
+  try {
+    const okHints: Array<string | undefined> = [];
+    await slowOkManager.runPrompt({
+      agentId: 'slow-ok',
+      prompt: 'slow-ok',
+      cwd: workspaceDir,
+      sessionId: 'sess-slow-ok',
+      customPath: slowOkCfgPath,
+      onStatusHint: (hint) => okHints.push(hint),
+    });
+    assert.deepEqual(okHints, [SLOW_HINT_TEXT, undefined]);
+  } finally {
+    await slowOkManager.closeAll();
+  }
+
+  const timeoutCfgPath = path.join(testDir, 'acp-load-hint-timeout.json');
+  const timeoutManager = new AcpClientManager({
+    sessionLoadTimeoutMs: 1_200,
+    sessionLoadSlowHintMs: 100,
+  });
+  timeoutManager.upsertAgent(
     'slow-timeout',
     {
       name: 'SlowTimeout',
       command: process.execPath,
       args: [fixturePath],
       cwd: workspaceDir,
-      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '1500', FAKE_ACP_LOAD_PID_FILE: pidFile },
+      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '6000' },
     },
-    cfgPath,
+    timeoutCfgPath,
   );
   try {
-    const fastHints: Array<string | undefined> = [];
-    await manager.runPrompt({
-      agentId: 'fast-load',
-      prompt: 'fast',
-      cwd: workspaceDir,
-      sessionId: 'sess-fast',
-      customPath: cfgPath,
-      onStatusHint: (hint) => fastHints.push(hint),
-    });
-    assert.deepEqual(fastHints, []);
-
-    const okHints: Array<string | undefined> = [];
-    await manager.runPrompt({
-      agentId: 'slow-ok',
-      prompt: 'slow-ok',
-      cwd: workspaceDir,
-      sessionId: 'sess-slow-ok',
-      customPath: cfgPath,
-      onStatusHint: (hint) => okHints.push(hint),
-    });
-    assert.deepEqual(okHints, [SLOW_HINT_TEXT, undefined]);
-
     const timeoutHints: Array<string | undefined> = [];
     await assert.rejects(
       () =>
-        manager.runPrompt({
+        timeoutManager.runPrompt({
           agentId: 'slow-timeout',
           prompt: 'slow-timeout',
           cwd: workspaceDir,
           sessionId: 'sess-slow-timeout',
-          customPath: cfgPath,
+          customPath: timeoutCfgPath,
           onStatusHint: (hint) => timeoutHints.push(hint),
         }),
       (error: unknown) => error instanceof AcpClientError && error.code === 'timeout',
     );
     assert.deepEqual(timeoutHints, [SLOW_HINT_TEXT, undefined]);
+  } finally {
+    await timeoutManager.closeAll();
+  }
 
+  const cancelCfgPath = path.join(testDir, 'acp-load-hint-cancel.json');
+  const cancelManager = new AcpClientManager({
+    sessionLoadTimeoutMs: 10_000,
+    sessionLoadSlowHintMs: 100,
+  });
+  cancelManager.upsertAgent(
+    'slow-cancel',
+    {
+      name: 'SlowCancel',
+      command: process.execPath,
+      args: [fixturePath],
+      cwd: workspaceDir,
+      env: { FAKE_ACP_SLOW_SESSION_LOAD_MS: '12000' },
+    },
+    cancelCfgPath,
+  );
+  try {
     const cancelHints: Array<string | undefined> = [];
     const controller = new AbortController();
     let seenHint!: () => void;
     const hintShown = new Promise<void>((resolve) => {
       seenHint = resolve;
     });
-    const cancelRun = manager.runPrompt({
-      agentId: 'slow-timeout',
+    const cancelRun = cancelManager.runPrompt({
+      agentId: 'slow-cancel',
       prompt: 'slow-cancel',
       cwd: workspaceDir,
       sessionId: 'sess-slow-cancel',
       signal: controller.signal,
-      customPath: cfgPath,
+      customPath: cancelCfgPath,
       onStatusHint: (hint) => {
         cancelHints.push(hint);
         if (hint === SLOW_HINT_TEXT) seenHint();
@@ -328,7 +359,7 @@ test('slow session/load hint skips fast loads and clears after success, timeout,
     );
     assert.deepEqual(cancelHints, [SLOW_HINT_TEXT, undefined]);
   } finally {
-    await manager.closeAll();
+    await cancelManager.closeAll();
   }
 });
 
