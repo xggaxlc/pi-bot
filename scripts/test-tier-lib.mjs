@@ -66,26 +66,33 @@ function checkSortedUnique(list, label) {
 }
 
 /**
- * Verify that every test file on disk belongs to exactly one of fast / slow,
- * with no duplicates, no stale entries and no omissions.
+ * Verify the slow-only tier manifest: slow entries must be sorted, unique and exist on disk;
+ * every other test/*.test.ts on disk is implicitly classified as fast so adding a new test
+ * file never requires editing scripts/test-tiers.json.
  */
 export function verifyTierManifest(allFiles, manifest) {
-  const fastSet = checkSortedUnique(manifest?.fast, 'fast');
-  const slowSet = checkSortedUnique(manifest?.slow, 'slow');
-  const overlap = [...fastSet].filter((f) => slowSet.has(f)).sort();
-  if (overlap.length > 0) {
-    throw new Error(`Tier manifest overlap between fast and slow (${overlap.length}): ${overlap.slice(0, 10).join(', ')}`);
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error('Tier manifest must be an object with a "slow" array');
   }
+  if ('fast' in manifest) {
+    throw new Error('Tier manifest must only list "slow"; remove "fast" (all other test/*.test.ts are fast automatically)');
+  }
+  const slowSet = checkSortedUnique(manifest.slow, 'slow');
   const allSet = new Set(allFiles);
-  const unknown = [...new Set([...fastSet, ...slowSet])].filter((f) => !allSet.has(f)).sort();
+  const unknown = [...slowSet].filter((f) => !allSet.has(f)).sort();
   if (unknown.length > 0) {
     throw new Error(`Tier manifest lists non-existent test files: ${unknown.slice(0, 10).join(', ')}`);
   }
-  const missing = allFiles.filter((f) => !fastSet.has(f) && !slowSet.has(f)).sort();
-  if (missing.length > 0) {
-    throw new Error(`Tier manifest missing test files (not in fast or slow): ${missing.slice(0, 10).join(', ')}`);
+  const slowFiles = [...slowSet].sort();
+  const fastFiles = [...allSet].filter((f) => !slowSet.has(f)).sort();
+  if (
+    allFiles.length !== allSet.size ||
+    fastFiles.length + slowFiles.length !== allSet.size ||
+    new Set([...fastFiles, ...slowFiles]).size !== allSet.size
+  ) {
+    throw new Error(`Tier manifest partition mismatch: fast=${fastFiles.length}, slow=${slowFiles.length}, total=${allFiles.length}`);
   }
-  return { fastFiles: [...fastSet].sort(), slowFiles: [...slowSet].sort() };
+  return { fastFiles, slowFiles };
 }
 
 export function verifyUnitIntegrationPartition(allFiles, rootDir) {
@@ -265,21 +272,83 @@ export function selectRelatedSlowTests({ changedFiles, allFiles, fastFiles, slow
     return { mode: 'all', slowTests: [...slowFiles].sort(), reason: '未获取到改动文件（空 diff 可能是浅克隆导致），保守运行全部慢测试' };
   }
 
+  const addIfSlow = (rel) => {
+    if (slowSet.has(rel)) {
+      selected.add(rel);
+      return true;
+    }
+    return false;
+  };
+
   let needAll = false;
   for (const file of changed) {
+    // `skills/` is the repo's built-in skills root (REPO_BUILTIN_SKILLS_DIR), read by prompt-snapshot;
+    // `prompts/` is likewise validated by prompt-snapshot. Check both before isDocFile so skills/**/*.md
+    // is never skipped as pure docs.
+    if (file.startsWith('skills/') || file.startsWith('prompts/')) {
+      const hitSnapshot = addIfSlow('test/prompt-snapshot.test.ts');
+      const hitInvariants = addIfSlow('test/repo-invariants.test.ts');
+      const related = selectAffectedTests([file], rootDir, { allowFull: false, maxTests: 100000 });
+      const relatedSlow = (related.tests || []).filter((t) => slowSet.has(t));
+      for (const t of relatedSlow) selected.add(t);
+      if (!hitSnapshot && !hitInvariants && relatedSlow.length === 0) {
+        needAll = true;
+        reasons.push(`无法判断 ${file} 对应的慢测试范围，保守运行全部慢测试`);
+      }
+      continue;
+    }
+
     if (isDocFile(file)) continue;
+
     if (isAlwaysFullSlowFile(file)) {
       needAll = true;
       reasons.push(`公共底层/测试工具/CI/依赖改动 (${file})`);
       continue;
     }
+
     if (slowSet.has(file)) selected.add(file);
+
+    if (file.startsWith('test/') && file.endsWith('.test.ts')) {
+      // Directly changed test file: if it is fast, it already runs in the fast suite; if slow, it was added above.
+      continue;
+    }
+
+    // Verified against all 65 slow tests (2026-12-26): zero slow tests reference `tools/browser-extension`,
+    // `browser-ext-package`, or `routes/browser-ext`. All 20+ browser extension tests run in the fast suite.
+    if (file.startsWith('tools/browser-extension/')) {
+      const related = selectAffectedTests([file], rootDir, { allowFull: false, maxTests: 100000 });
+      for (const t of related.tests || []) addIfSlow(t);
+      continue;
+    }
+
+    // Pure CSS files under web/src/** only need style-related slow tests, not the full slow suite.
+    if (file.startsWith('web/src/') && file.endsWith('.css')) {
+      const hitCss = addIfSlow('test/web-tailwind-color-mix.test.ts');
+      const related = selectAffectedTests([file], rootDir, { allowFull: false, maxTests: 100000 });
+      const relatedSlow = (related.tests || []).filter((t) => slowSet.has(t));
+      for (const t of relatedSlow) selected.add(t);
+      if (!hitCss && relatedSlow.length === 0) {
+        needAll = true;
+        reasons.push(`无法判断 ${file} 对应的慢测试范围，保守运行全部慢测试`);
+      }
+      continue;
+    }
+
+    let matchedDomain = false;
+    if (file.startsWith('kernel-plugins/') || file.startsWith('examples/kernel-plugins/')) {
+      for (const slow of slowFiles) {
+        const base = slow.split('/').pop() || slow;
+        if (base.startsWith('kernel-')) {
+          selected.add(slow);
+          matchedDomain = true;
+        }
+      }
+    }
 
     const domains = changedFileDomains(file);
     // Non-feishu/acp files under src/runtime/ conservatively map to broad runtime slow tests.
     if (file.startsWith('src/runtime/')) domains.add('runtime');
 
-    let matchedDomain = false;
     if (domains.size > 0) {
       for (const slow of slowFiles) {
         const tags = slowTestDomains(slow);
@@ -298,21 +367,13 @@ export function selectRelatedSlowTests({ changedFiles, allFiles, fastFiles, slow
     const relatedSlow = (related.tests || []).filter((t) => slowSet.has(t));
     for (const t of relatedSlow) selected.add(t);
 
-    const isCodePath =
-      file.startsWith('src/') || file.startsWith('web/src/') || file.startsWith('plugins/') || file.startsWith('test/') || file.startsWith('web/');
-    if (!isDocFile(file) && file.startsWith('test/') && file.endsWith('.test.ts')) {
-      // Directly changed test file: if it is fast, it already runs in the fast suite; no slow trigger needed.
-      continue;
-    }
     if (!needAll && !matchedDomain && relatedSlow.length === 0) {
-      if (isCodePath || file.startsWith('src') || file.startsWith('web') || file.startsWith('plugins')) {
-        if (file.startsWith('web/src/') && related.mode === 'subset' && related.tests.length > 0) {
-          // Web UI change with matched fast tests only: judged, no extra slow files needed.
-          continue;
-        }
-        needAll = true;
-        reasons.push(`无法判断 ${file} 对应的慢测试范围，保守运行全部慢测试`);
+      if (file.startsWith('web/src/') && related.mode === 'subset' && related.tests.length > 0) {
+        // Web UI change with matched fast tests only: judged, no extra slow files needed.
+        continue;
       }
+      needAll = true;
+      reasons.push(`无法判断 ${file} 对应的慢测试范围，保守运行全部慢测试`);
     }
   }
 

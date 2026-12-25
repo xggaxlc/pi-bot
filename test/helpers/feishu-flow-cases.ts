@@ -1,15 +1,15 @@
 /**
- * Feishu step 1, end to end through a real platform process (native and ACP): one reply per message, order,
- * failures, approvals, notices and expiry, web cancel and edit. Feishu is a local fake; nothing leaves the machine.
+ * Shared test-case bodies split out of `test/feishu-flow.test.ts` so CI can run them in parallel.
+ * Case bodies and assertions are verbatim from the original file.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  answered, bot, feishu, host, kinds, model, of, order, pendingApproval, placed, queueItem, queued, release, row, running,
-  say, sleep, slow, told, until, world, agent,
-} from './helpers/feishu-e2e.js';
+  agent, answered, bot, feishu, host, model, of, order, pendingApproval, placed, queueItem, queued, release, row,
+  running, say, sleep, slow, told, until, world, type Kind,
+} from './feishu-e2e.js';
 
-for (const kind of kinds) {
+export function registerFeishuFlowBasicTests(kind: Kind) {
   test(`${kind}: one message, one reply call; duplicate delivery ignored; webhook inbox untouched`, async () => {
     const w = world();
     const h = await host(w);
@@ -132,7 +132,9 @@ for (const kind of kinds) {
     assert.equal(await placed(h, b, 'f2'), false, 'the expired message never ran');
     await h.stop();
   });
+}
 
+export function registerFeishuFlowQueueTests(kind: Kind) {
   test(`${kind}: the two minutes count from the approval, not from the message`, async () => {
     const w = world();
     const h = await host(w);

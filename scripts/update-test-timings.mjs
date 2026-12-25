@@ -8,9 +8,10 @@
  *   node scripts/update-test-timings.mjs --from-log=<file> [--from-log=<file2> ...]
  *   node scripts/update-test-timings.mjs --from-json=<file>        (output of run-test-tier --timings-out)
  *
- * Membership policy: existing fast/slow assignments stay put (no churn on timing noise);
- * newly added test files join slow if their measured time >= --slow-threshold-ms (default 8000)
- * else fast; deleted files are removed. Pass `--reclassify` to re-apply the threshold to all files.
+ * Membership policy: `scripts/test-tiers.json` lists only slow files (all other test/*.test.ts
+ * are implicitly fast). Existing slow assignments stay put (no churn on timing noise); newly added
+ * test files join slow only if their measured time >= --slow-threshold-ms (default 8000); deleted
+ * files are removed. Pass `--reclassify` to re-apply the threshold to all files.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,23 +54,19 @@ export function syncTierManifest(allFiles, current, measured, options = {}) {
   const reclassify = options.reclassify ?? false;
   const allSet = new Set(allFiles);
   const oldSlow = new Set((current?.slow ?? []).filter((f) => allSet.has(f)));
-  const oldFast = new Set((current?.fast ?? []).filter((f) => allSet.has(f)));
-  const fast = [];
   const slow = [];
 
   for (const file of [...allFiles].sort()) {
     const ms = measured[file];
     if (reclassify && ms !== undefined) {
-      (ms >= threshold ? slow : fast).push(file);
+      if (ms >= threshold) slow.push(file);
     } else if (oldSlow.has(file)) {
       slow.push(file);
-    } else if (oldFast.has(file)) {
-      fast.push(file);
-    } else {
-      (ms !== undefined && ms >= threshold ? slow : fast).push(file);
+    } else if (ms !== undefined && ms >= threshold) {
+      slow.push(file);
     }
   }
-  return { fast: fast.sort(), slow: slow.sort() };
+  return { slow: slow.sort() };
 }
 
 export function serializeTimingsJson(timings) {
@@ -84,14 +81,13 @@ export function serializeTimingsJson(timings) {
 }
 
 export function serializeManifestJson(manifest) {
-  const renderArr = (key, arr) => {
-    const lines = [];
-    for (let i = 0; i < arr.length; i += 3) {
-      lines.push('    ' + arr.slice(i, i + 3).map((x) => JSON.stringify(x)).join(', '));
-    }
-    return `  ${JSON.stringify(key)}: [\n${lines.join(',\n')}\n  ]`;
-  };
-  return `{\n${renderArr('fast', manifest.fast)},\n${renderArr('slow', manifest.slow)}\n}\n`;
+  const lines = [];
+  const arr = manifest.slow ?? [];
+  for (let i = 0; i < arr.length; i += 3) {
+    lines.push('    ' + arr.slice(i, i + 3).map((x) => JSON.stringify(x)).join(', '));
+  }
+  const body = lines.length > 0 ? `[\n${lines.join(',\n')}\n  ]` : '[]';
+  return `{\n  "slow": ${body}\n}\n`;
 }
 
 function main() {
@@ -126,7 +122,7 @@ function main() {
   const timingsPath = path.join(root, 'scripts', 'test-timings.json');
   const manifestPath = path.join(root, 'scripts', 'test-tiers.json');
   const currentTimings = fs.existsSync(timingsPath) ? readJsonFile(timingsPath) : { defaultMs: 2000, files: {} };
-  const currentManifest = fs.existsSync(manifestPath) ? readJsonFile(manifestPath) : { fast: [], slow: [] };
+  const currentManifest = fs.existsSync(manifestPath) ? readJsonFile(manifestPath) : { slow: [] };
 
   const nextTimings = mergeTimings(currentTimings, measured);
   // Keep only existing test files in timings map.
@@ -137,7 +133,7 @@ function main() {
 
   fs.writeFileSync(timingsPath, serializeTimingsJson(nextTimings), 'utf8');
   fs.writeFileSync(manifestPath, serializeManifestJson(nextManifest), 'utf8');
-  console.log(`Updated timings (${Object.keys(nextTimings.files).length} files) and manifest (fast=${nextManifest.fast.length}, slow=${nextManifest.slow.length}).`);
+  console.log(`Updated timings (${Object.keys(nextTimings.files).length} files) and manifest (slow=${nextManifest.slow.length}, implicit fast=${allFiles.length - nextManifest.slow.length}).`);
 }
 
 const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';

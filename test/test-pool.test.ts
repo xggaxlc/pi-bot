@@ -195,3 +195,81 @@ test('runTestPool: resolves on child exit, not close — grandchild holding stdi
     assert.equal(cleaned, true, 'grandchild left in the test process group must be killed');
   }
 });
+
+test('runTestPool: drains buffered stdout/stderr after exit so trailing failure line is never dropped', async () => {
+  const dir = makeTempDir();
+  const noisyFail = path.join(dir, 'noisy-fail.cjs');
+  fs.writeFileSync(
+    noisyFail,
+    [
+      `const chunk = 'X'.repeat(1024) + '\\n';`,
+      `const payload = chunk.repeat(512) + 'FINAL_FAIL_LINE_MARKER\\n';`,
+      `process.stdout.write(payload, () => process.exit(2));`,
+    ].join('\n'),
+  );
+
+  const errLog: string[] = [];
+  const res = await runTestPool({
+    files: ['test/noisy.test.ts'],
+    cwd: dir,
+    concurrency: 1,
+    fileTimeoutMs: 10_000,
+    totalTimeoutMs: 15_000,
+    heartbeatMs: 0,
+    printPassingOutput: false,
+    buildCommand: nodeScriptCommand(() => noisyFail),
+    log: () => {},
+    logError: (s) => errLog.push(s),
+  });
+
+  assert.equal(res.status, 1);
+  assert.equal(res.results[0]?.status, 2);
+  const joined = errLog.join('\n');
+  assert.ok(joined.includes('FINAL_FAIL_LINE_MARKER'), 'last line before exit must survive in failure log');
+});
+
+test('runTestPool: detached grandchild holding pipe still cannot hang past the ~1s close drain cap', async () => {
+  const dir = makeTempDir();
+  const parentScript = path.join(dir, 'detached-pipe-parent.cjs');
+  const grandPidFile = path.join(dir, 'detached-grand.pid');
+  fs.writeFileSync(
+    parentScript,
+    [
+      `const { spawn } = require('node:child_process');`,
+      `const fs = require('node:fs');`,
+      `const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'] });`,
+      `fs.writeFileSync(${JSON.stringify(grandPidFile)}, String(g.pid));`,
+      `g.unref();`,
+      `process.stdout.write('DETACHED_PARENT_FINAL\\n', () => process.exit(4));`,
+    ].join('\n'),
+  );
+
+  const errLog: string[] = [];
+  const start = Date.now();
+  try {
+    const res = await runTestPool({
+      files: ['test/detached-pipe.test.ts'],
+      cwd: dir,
+      concurrency: 1,
+      fileTimeoutMs: 10_000,
+      totalTimeoutMs: 15_000,
+      heartbeatMs: 0,
+      printPassingOutput: false,
+      buildCommand: nodeScriptCommand(() => parentScript),
+      log: () => {},
+      logError: (s) => errLog.push(s),
+    });
+    const wallMs = Date.now() - start;
+    assert.equal(res.status, 1);
+    assert.equal(res.results[0]?.status, 4);
+    assert.ok(wallMs < 4000, `detached grandchild must not hang pool past drain cap, took ${wallMs}ms`);
+    assert.ok(errLog.join('\n').includes('DETACHED_PARENT_FINAL'));
+  } finally {
+    if (fs.existsSync(grandPidFile)) {
+      const pid = Number(fs.readFileSync(grandPidFile, 'utf8'));
+      if (Number.isFinite(pid) && pid > 0) {
+        try { process.kill(pid, 'SIGKILL'); } catch {}
+      }
+    }
+  }
+});

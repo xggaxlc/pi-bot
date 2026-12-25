@@ -4,9 +4,10 @@
  * Why one child per test file instead of a single `tsx --test` for all files:
  * - A single hung file only occupies one slot and can be killed precisely without
  *   killing 7 other healthy test processes or leaving orphans behind.
- * - We resolve on child 'exit' (not 'close'), destroy stdio pipes and kill the whole
- *   process group on exit. Grandchildren that inherit stdio pipes can therefore never
- *   keep the run hanging after the test process itself has exited.
+ * - On child 'exit', we kill the whole process group first, then wait for 'close'
+ *   (bounded to ~1s) so buffered stdout/stderr trailing output is never dropped on failure.
+ *   Grandchildren that escaped the group and still hold stdio pipes can therefore never
+ *   keep the run hanging.
  * - '--test-force-exit' is passed by the default command so files that leave open
  *   handles after passing tests still terminate cleanly.
  */
@@ -211,25 +212,34 @@ export async function runTestPool(options) {
       child.stdout?.on('data', append);
       child.stderr?.on('data', append);
 
+      const closeDrainMs = 1000;
       let killGraceTimer = null;
+      let closeWaitTimer = null;
+      let draining = false;
+      let closed = false;
+      let pendingCode = null;
+      let pendingSignal = null;
+      let durationMs = 0;
 
       const cleanupStreams = () => {
         try { child.stdout?.removeAllListeners('data'); child.stdout?.destroy(); } catch {}
         try { child.stderr?.removeAllListeners('data'); child.stderr?.destroy(); } catch {}
       };
 
-      const finish = (code, signal) => {
+      const finalize = () => {
         if (settled) return;
         settled = true;
         clearTimeout(fileTimer);
         if (killGraceTimer) clearTimeout(killGraceTimer);
+        if (closeWaitTimer) clearTimeout(closeWaitTimer);
         active.delete(file);
 
-        const durationMs = Date.now() - startedAt;
-        // Always kill leftover group members (e.g. leaked servers/esbuild) and close pipes now.
+        // Always kill leftover group members (e.g. leaked servers/esbuild) and close pipes before settling.
         killProcessTree(child);
         cleanupStreams();
 
+        const code = pendingCode;
+        const signal = pendingSignal;
         const status = timedOut || code !== 0 ? (code && code !== 0 ? code : 1) : 0;
         results.push({ file, status, durationMs, timedOut, signal: signal ?? null });
         const seconds = (durationMs / 1000).toFixed(1);
@@ -248,31 +258,54 @@ export async function runTestPool(options) {
         resolve();
       };
 
+      const finish = (code, signal, drainClose = true) => {
+        if (settled) return;
+        if (!draining) {
+          draining = true;
+          clearTimeout(fileTimer);
+          if (killGraceTimer) clearTimeout(killGraceTimer);
+          pendingCode = code;
+          pendingSignal = signal;
+          durationMs = Date.now() - startedAt;
+          // Kill leftover group members first so inherited pipes can reach EOF and flush trailing output.
+          killProcessTree(child);
+          if (drainClose && !closed && closeDrainMs > 0) {
+            closeWaitTimer = setTimeout(finalize, closeDrainMs);
+            return;
+          }
+        }
+        finalize();
+      };
+
       active.set(file, {
         child,
         startedAt,
         getOutput,
         forceFinish: () => {
           if (!settled) {
-            timedOut = true;
-            finish(null, 'SIGKILL');
+            if (!draining) timedOut = true;
+            finish(null, 'SIGKILL', false);
           }
         },
       });
 
       const fileTimer = setTimeout(() => {
-        if (settled) return;
+        if (settled || draining) return;
         timedOut = true;
         killProcessTree(child);
         // Fallback in case 'exit' is somehow delayed beyond SIGKILL of the group.
-        killGraceTimer = setTimeout(() => finish(null, 'SIGKILL'), 3000);
+        killGraceTimer = setTimeout(() => finish(null, 'SIGKILL', false), 3000);
       }, fileTimeoutMs);
 
+      child.once('close', () => {
+        closed = true;
+        if (draining) finalize();
+      });
       child.on('error', (err) => {
         output += `\n[spawn error] ${err.message}\n`;
-        finish(1, null);
+        finish(1, null, false);
       });
-      child.on('exit', (code, signal) => finish(code, signal));
+      child.on('exit', (code, signal) => finish(code, signal, true));
     });
 
   try {

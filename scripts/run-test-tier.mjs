@@ -4,7 +4,7 @@
  *
  * Tiers:
  * - `--tier=all|unit|integration|fast|slow` (unit/integration keep the original source-based classification;
- *   fast/slow come from the explicit manifest `scripts/test-tiers.json` and must partition every file exactly once).
+ *   `scripts/test-tiers.json` lists only slow files; all other test/*.test.ts are implicitly fast).
  * - `--pr-base=<ref>` (or `--pr-files=a,b`) selects all fast tests + related slow tests conservatively.
  * - `--shard=i/N` balances any selected set by measured timing weights (`scripts/test-timings.json`).
  * - Every file runs in its own child process via `scripts/test-pool.mjs` with per-file and global timeouts.
