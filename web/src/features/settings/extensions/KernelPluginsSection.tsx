@@ -364,6 +364,14 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                       <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
                         {plugin.id}@{plugin.version}
                       </span>
+                      {plugin.builtin && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium"
+                          data-kernel-plugin-builtin=""
+                        >
+                          {t('kplug.builtin')}
+                        </span>
+                      )}
                       <span
                         className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium ${statusPillClass(plugin.status)}`}
                       >
@@ -624,7 +632,11 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                     </div>
                   )}
 
-                  {!plugin.builtin && (
+                  {plugin.builtin ? (
+                    <div className="pt-2 border-t border-[var(--border-subtle)] text-[10.5px] text-[var(--text-muted)]">
+                      {t('kplug.builtinHint')}
+                    </div>
+                  ) : (
                     <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 flex-wrap">
                       {(backupsById[plugin.id]?.length ?? 0) > 0 && (
                         <button

@@ -204,28 +204,52 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
         thinkingLevel: 'high',
       },
       extensions: [
-        (() => {
-          const manifest = JSON.parse(
-            fs.readFileSync(path.resolve(import.meta.dirname, '..', 'extensions', 'perf-metrics', 'manifest.json'), 'utf8'),
-          );
-          return {
-            id: manifest.id,
-            name: manifest.name,
-            version: manifest.version,
-            description: manifest.description,
-            runtime: manifest.runtime,
-            builtin: true,
-            enabled: true,
-            scope: { scope: 'global' as const },
-            config: {},
-            status: 'idle' as const,
-            tools: [],
-            ui: manifest.ui,
-            configSchema: manifest.configSchema,
-            installedAt: 1,
-            updatedAt: 1,
-          };
-        })(),
+        {
+          id: 'perf-metrics',
+          name: '运行性能指标',
+          version: '1.0.0',
+          description: '运行状态指标测试夹具',
+          runtime: 'none' as const,
+          builtin: true,
+          enabled: true,
+          scope: { scope: 'global' as const },
+          config: {},
+          status: 'idle' as const,
+          tools: [],
+          ui: {
+            runtimeMetrics: {
+              items: [
+                {
+                  id: 'runtime-cache-hit',
+                  icon: 'cache',
+                  label: '缓存命中率',
+                  shortLabel: '缓存',
+                  metaTemplate: "{{ live.cacheReadTokens > 0 ? tok(live.cacheReadTokens) : '' }}",
+                  valueTemplate: "{{ live.cacheHitRatio != null ? pct(live.cacheHitRatio, 1) : '' }}",
+                },
+                {
+                  id: 'runtime-ttft',
+                  icon: 'timer',
+                  label: '首字耗时',
+                  shortLabel: '首字',
+                  metaTemplate: 'TTFT',
+                  valueTemplate: "{{ live.ttftMs > 0 ? ms(live.ttftMs, 1) : '' }}",
+                },
+                {
+                  id: 'runtime-tps',
+                  icon: 'flame',
+                  label: '输出速度',
+                  shortLabel: '速度',
+                  metaTemplate: 'TPS',
+                  valueTemplate: "{{ live.tokensPerSecond > 0 ? fixed(live.tokensPerSecond, 1) : '' }}",
+                  unit: 'tok/s',
+                },
+              ],
+            },
+          },
+          installedAt: 1,
+          updatedAt: 1,
+        },
       ],
     }),
   );

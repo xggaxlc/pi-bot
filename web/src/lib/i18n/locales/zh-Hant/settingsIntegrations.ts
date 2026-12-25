@@ -567,4 +567,6 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.uninstallConfirm': "確認解除安裝",
   'kplug.uninstalled': "已解除安裝核心外掛「{id}」",
   'kplug.cancel': "取消",
+  'kplug.builtin': "內建",
+  'kplug.builtinHint': "內建核心外掛（可停用或設定，不可解除安裝）",
 };

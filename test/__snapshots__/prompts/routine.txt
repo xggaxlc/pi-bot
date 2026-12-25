@@ -70,7 +70,7 @@
 (48/2500 字符)
 </user-profile>
 
-=== system · skills（844 字符）===
+=== system · skills（833 字符）===
 <skills>
 可用技能（会话快照，不含隐藏技能；任务匹配某技能时先 skill_read 读全文或附属文件再按步骤做，新增或漏掉的请先 `tool_search` 技能列表）：
 用户用 `/skill:<name>` 显式调用技能时，输入里会出现 `<skill name="…">` 块——那是用户本轮要求你执行的技能指令，必须遵循并动手（不是背景资料）；先一句话说明将按该技能执行，再按它的步骤做。
@@ -78,7 +78,7 @@
 - snapshot-echo (agents): 把话原样说回去。用来验证技能索引在快照里出现。
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 - fast-coding (builtin): 单兵快速编码与排障工作流：修改 1–3 个文件、定位单点 Bug 或补回归测试前先读；需多模块并行改用 subagent-coding。
-- plugin-author (builtin): 功能扩展开发指南：构建、校验与排查 pi-bot 声明式与 Node 扩展（含工具、Host API、卡片交互与 secretRef 凭据采集）。
+- plugin-author (builtin): Pi-Bot 插件开发指南：开发、测试与热部署 Cordis 全栈内核插件（服务组合、双栖工具、路由、渠道与 UI 插槽）。
 - subagent-coding (builtin): 分身协同与并行编码工作流：拆多线开发、隔离调研或独立审校调 spawn_subagent 前先读；只在主对话可用（任务/分身/定时/Swarm 会话禁用）。
 - swarm (builtin): Swarm 多成员编排工作流：仅在用户主对话明确要求或以 /skill 调用本技能时 create，板面循环在独立协调者工作会话（swc:<swarmId>）运行，按需拆活、受控层级分裂、自主决策或挂决定卡，最终合拢验收并 close。
 </skills>

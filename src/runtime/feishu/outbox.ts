@@ -25,7 +25,7 @@ import { resolveRemoteOutboundTarget } from '../../media/outbound-files/resolve.
 import { errorMessage } from '../errors.js';
 import type { FeishuHookContext } from './hooks.js';
 import { rememberSent } from './quote.js';
-import { feishuUuid, renderFeishuReply } from './reply.js';
+import { feishuUuid, renderFeishuMarkdown, type FeishuSplitResult } from './reply.js';
 import { within } from './retry.js';
 import { FeishuScopeMissing, FeishuSendRejected, type FeishuContent, type FeishuTransport } from './transport.js';
 
@@ -251,10 +251,13 @@ function safeRememberText(
   }
 }
 
-function buildTextParts(ctx: FeishuHookContext, rawText: string): string[] {
-  if (!rawText.trim()) return [];
+const tooLongMessage = (limits: { partChars: number; maxParts: number }): string =>
+  `内容太长，超过单次发送上限（最多 ${limits.maxParts} 段，每段约 ${limits.partChars} 字），这次没有发送。请缩短内容或分几次发。`;
+
+function buildTextParts(ctx: FeishuHookContext, rawText: string): FeishuSplitResult {
+  if (!rawText.trim()) return { parts: [], truncated: false };
   // Reuse reply.ts sanitization (<at neutralization) and splitting without enabling @主人 mention substitution.
-  return renderFeishuReply({ outcome: 'answer', replyText: rawText }, { openId: '', name: '' }, ctx.limits);
+  return renderFeishuMarkdown(rawText, ctx.limits);
 }
 
 async function uploadImageBeforeSend(
@@ -296,6 +299,10 @@ export async function sendToGroup(ctx: FeishuHookContext, input: FeishuGroupSend
   const existing = getFeishuOutbox(ctx.db, input.botId, input.requestId);
   if (existing) return describeDuplicate(existing);
 
+  const builtText = buildTextParts(ctx, rawText);
+  if (builtText.truncated) return refused(tooLongMessage(ctx.limits));
+  const textParts = builtText.parts;
+
   if (countRecentFeishuOutbox(ctx.db, input.botId, ctx.now() - FEISHU_OUTBOX_RATE_WINDOW_MS) >= FEISHU_OUTBOX_RATE_LIMIT) {
     return refused(FEISHU_SEND_TEXT.rateLimited);
   }
@@ -319,7 +326,6 @@ export async function sendToGroup(ctx: FeishuHookContext, input: FeishuGroupSend
   const transportBeforeClaim = ctx.transport();
   if (!transportBeforeClaim) return refused(FEISHU_SEND_TEXT.notConnected);
 
-  const textParts = buildTextParts(ctx, rawText);
   const key = { botId: input.botId, requestId: input.requestId };
   const claim = claimFeishuOutbox(ctx.db, {
     ...key,

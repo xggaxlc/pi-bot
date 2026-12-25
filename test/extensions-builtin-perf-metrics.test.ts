@@ -7,7 +7,7 @@ import test from 'node:test';
 import { Hono } from 'hono';
 import { createRegistry } from '@earendil-works/pi-durable';
 import type { BotConfig } from '../src/domain/types.js';
-import { REPO_BUILTIN_EXTENSIONS_DIR, validateExtensionManifest } from '../src/domain/extensions-manifest.js';
+import { validateExtensionManifest } from '../src/domain/extensions-manifest.js';
 import { registerExtensions } from '../src/routes/extensions.js';
 import { EventBus } from '../src/runtime/events.js';
 import { ExtensionAuthoringService } from '../src/runtime/extension-authoring.js';
@@ -16,6 +16,107 @@ import { readZip } from '../src/util/zip.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
 const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+
+const V1_PERF_METRICS_MANIFEST = {
+  id: 'perf-metrics',
+  name: '运行性能指标',
+  version: '1.0.0',
+  description: '在工作台运行状态中展示缓存命中率、首字耗时 (TTFT) 与输出速度 (TPS) 指标卡，并可选在助手回复底栏展示单条性能标签。',
+  runtime: 'none',
+  ui: {
+    runtimeMetrics: {
+      when: 'coalesce(config.showRuntimeCards, true)',
+      items: [
+        {
+          id: 'runtime-cache-hit',
+          icon: 'cache',
+          label: '缓存命中率',
+          shortLabel: '缓存',
+          when: 'coalesce(config.showCacheHit, true)',
+          metaTemplate: "{{ live.cacheReadTokens > 0 ? tok(live.cacheReadTokens) : '' }}",
+          valueTemplate: "{{ live.cacheHitRatio != null ? pct(live.cacheHitRatio, 1) : '' }}",
+          toneExpr: "live.cacheHitRatio >= 0.5 ? 'success' : live.cacheHitRatio > 0 ? 'info' : 'neutral'",
+          summaryTemplate: "{{ live.cacheHitRatio != null ? '缓存 ' + pct(live.cacheHitRatio, 1) : '' }}",
+        },
+        {
+          id: 'runtime-ttft',
+          icon: 'timer',
+          label: '首字耗时',
+          shortLabel: '首字',
+          when: 'coalesce(config.showTtft, true)',
+          metaTemplate: 'TTFT',
+          valueTemplate: "{{ live.ttftMs > 0 ? ms(live.ttftMs, 1) : '' }}",
+          summaryTemplate: "{{ live.ttftMs > 0 ? '首字 ' + ms(live.ttftMs, 1) : '' }}",
+        },
+        {
+          id: 'runtime-tps',
+          icon: 'flame',
+          label: '输出速度',
+          shortLabel: '速度',
+          when: 'coalesce(config.showTps, true)',
+          metaTemplate: 'TPS',
+          valueTemplate: "{{ live.tokensPerSecond > 0 ? fixed(live.tokensPerSecond, 1) : '' }}",
+          unit: 'tok/s',
+          spanFullOnTwoCol: true,
+          summaryTemplate: "{{ live.tokensPerSecond > 0 ? fixed(live.tokensPerSecond, 1) + ' tok/s' : '' }}",
+        },
+      ],
+    },
+    messageFooter: {
+      when: 'coalesce(config.showMessageFooter, false)',
+      items: [
+        {
+          label: '缓存',
+          when: 'coalesce(config.showCacheHit, true) && telemetry.cacheHitRatio > 0',
+          template: '{{ pct(telemetry.cacheHitRatio, 1) }}',
+          tooltip: '缓存读取 {{ tok(telemetry.cacheReadTokens) }} tokens',
+          tone: 'success',
+        },
+        {
+          label: '首字',
+          when: 'coalesce(config.showTtft, true) && telemetry.ttftMs > 0',
+          template: '{{ ms(telemetry.ttftMs, 1) }}',
+          tooltip: '首字耗时（TTFT）',
+          tone: 'info',
+        },
+        {
+          label: '速度',
+          when: 'coalesce(config.showTps, true) && telemetry.tokensPerSecond > 0',
+          template: '{{ fixed(telemetry.tokensPerSecond, 1) }} tok/s',
+          tooltip: '生成速度（TPS）',
+          tone: 'neutral',
+        },
+        {
+          label: '工具',
+          when: 'coalesce(config.showToolCalls, false) && telemetry.toolCallCount > 0',
+          template: '{{ telemetry.toolCallCount }} 次',
+          tooltip: '本轮工具调用次数',
+          tone: 'neutral',
+        },
+      ],
+    },
+  },
+  configSchema: [
+    {
+      key: 'showRuntimeCards',
+      label: '工作台运行指标卡',
+      type: 'boolean',
+      default: true,
+      description: '在右侧工作台「运行状态」中显示缓存命中率、首字耗时与输出速度指标卡',
+    },
+    { key: 'showCacheHit', label: '显示缓存命中率', type: 'boolean', default: true },
+    { key: 'showTtft', label: '显示首字耗时 (TTFT)', type: 'boolean', default: true },
+    { key: 'showTps', label: '显示输出速度 (TPS)', type: 'boolean', default: true },
+    {
+      key: 'showMessageFooter',
+      label: '消息底栏性能标签',
+      type: 'boolean',
+      default: false,
+      description: '在每条助手回复下方展示本轮缓存、首字与输出速度标签',
+    },
+    { key: 'showToolCalls', label: '消息底栏显示工具调用次数', type: 'boolean', default: false },
+  ],
+};
 
 function makeTmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -27,6 +128,12 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   i18n.setLocalePreference('zh-Hans');
   t.after(() => i18n.setLocalePreference('zh-Hans'));
 
+  const builtinExtensionsDir = path.join(tmp, 'builtin-extensions');
+  fs.mkdirSync(path.join(builtinExtensionsDir, 'perf-metrics'), { recursive: true });
+  fs.writeFileSync(
+    path.join(builtinExtensionsDir, 'perf-metrics', 'manifest.json'),
+    JSON.stringify(V1_PERF_METRICS_MANIFEST, null, 2),
+  );
   const extensionsDir = path.join(tmp, 'extensions');
   const draftsDir = path.join(tmp, 'drafts');
   const backupsDir = path.join(tmp, 'backups');
@@ -35,7 +142,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   const events = new EventBus();
 
   const host = new ExtensionHostService({
-    builtinExtensionsDir: REPO_BUILTIN_EXTENSIONS_DIR,
+    builtinExtensionsDir,
     extensionsDir,
     dbFile,
     events,
@@ -78,7 +185,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
   assert.equal(delRes.status, 400);
   const delBody = (await delRes.json()) as { code?: string };
   assert.equal(delBody.code, 'builtin_extension');
-  assert.ok(fs.existsSync(path.join(REPO_BUILTIN_EXTENSIONS_DIR, 'perf-metrics', 'manifest.json')));
+  assert.ok(fs.existsSync(path.join(builtinExtensionsDir, 'perf-metrics', 'manifest.json')));
 
   const manageDel = await authoring.manage({ id: 'perf-metrics', uninstall: true });
   assert.equal(manageDel.ok, false);
@@ -99,7 +206,7 @@ test('built-in perf-metrics extension: discovery, delete protection, export, ins
     cloneFrom: 'perf-metrics',
     files: {
       'manifest.json': JSON.stringify({
-        ...JSON.parse(fs.readFileSync(path.join(REPO_BUILTIN_EXTENSIONS_DIR, 'perf-metrics', 'manifest.json'), 'utf8')),
+        ...JSON.parse(fs.readFileSync(path.join(builtinExtensionsDir, 'perf-metrics', 'manifest.json'), 'utf8')),
         id: 'my-perf-fork',
         name: '自定义性能指标',
       }),
