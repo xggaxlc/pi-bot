@@ -34,6 +34,8 @@ export interface AcpClientManagerInternal {
   readonly now: () => number;
   readonly probeTimeoutMs: number;
   readonly sessionCreateTimeoutMs: number;
+  readonly sessionLoadTimeoutMs: number;
+  readonly sessionLoadSlowHintMs: number;
   readonly promptIdleTimeoutMs: number | undefined;
   readonly maxTurnWallClockMs: number;
   readonly clientVersion: string;

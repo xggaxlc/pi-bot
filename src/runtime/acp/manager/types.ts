@@ -14,8 +14,12 @@ export interface AcpClientManagerOptions {
   now?: () => number;
   idleTtlMs?: number;
   probeTimeoutMs?: number;
-  /** Wall clock for `session/new` and `session/load` (default 45s). */
+  /** Wall clock for `session/new` (default 45s). */
   sessionCreateTimeoutMs?: number;
+  /** Wall clock for `session/load` (default 180s). */
+  sessionLoadTimeoutMs?: number;
+  /** Delay before emitting the slow `session/load` status hint (default 8s). */
+  sessionLoadSlowHintMs?: number;
   /** Idle-watchdog override in ms (primarily for fast deterministic tests). */
   promptIdleTimeoutMs?: number;
   /** Hard wall-clock ceiling for a single prompt turn in ms (default 4 hours). */
@@ -39,6 +43,8 @@ export interface AcpRunPromptInput {
   sessionScope?: string;
   /** Called the moment the session id is known (warm hit / session/load / session/new), before the turn ends. */
   onSessionId?: (sessionId: string) => void;
+  /** Ephemeral status hint (e.g. slow `session/load`), cleared with `undefined`. Does not refresh turn activity. */
+  onStatusHint?: (hint: string | undefined) => void;
   model?: string;
   /** `model` 被选中时的显示名；id 改指别的模型或消失时按名字找回。 */
   modelName?: string;

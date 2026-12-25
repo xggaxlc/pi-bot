@@ -57,7 +57,7 @@ import {
   type AcpUsageStatus,
 } from '../usage-normalize.js';
 import { selectSessionModel } from './model-selection.js';
-import { log } from './shared.js';
+import { log, SESSION_LOAD_SLOW_MESSAGE, withSlowStatusHint } from './shared.js';
 import type { AcpClientManagerInternal } from './internal.js';
 import type {
   AcpRunPromptInput,
@@ -159,14 +159,19 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           );
         }
         const loadParams = buildLoadSessionRequest(input.sessionId!, cwd, mcpServers, spawned.init);
-        const loaded = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) => {
-          const merged = input.signal ? AbortSignal.any([signal, input.signal]) : signal;
-          return spawned.connection.agent.request(
-            AGENT_METHODS.session_load,
-            loadParams,
-            { cancellationSignal: merged, stopWaitingOnCancel: true },
-          );
-        }).catch((error: unknown) => {
+        const loaded = await withSlowStatusHint(
+          this.sessionLoadSlowHintMs,
+          SESSION_LOAD_SLOW_MESSAGE,
+          input.onStatusHint,
+          () => runWithTimeout(this.sessionLoadTimeoutMs, (signal) => {
+            const merged = input.signal ? AbortSignal.any([signal, input.signal]) : signal;
+            return spawned.connection.agent.request(
+              AGENT_METHODS.session_load,
+              loadParams,
+              { cancellationSignal: merged, stopWaitingOnCancel: true },
+            );
+          }),
+        ).catch((error: unknown) => {
           // External abort (e.g. bg job stop) must read as cancelled, not as a session-create timeout:
           // `sessionCreateFailed` maps every AbortError to `timeout` regardless of its source.
           if (input.signal?.aborted) {
@@ -334,13 +339,13 @@ export function sessionCreateFailed(this: AcpClientManagerInternal, agentId: str
       name === 'AbortError' ||
       name === 'TimeoutError' ||
       /abort|cancel|timed? ?out/i.test(message);
-    const seconds = Math.round(this.sessionCreateTimeoutMs / 1000);
+    const timeoutMs = op === 'session/load' ? this.sessionLoadTimeoutMs : this.sessionCreateTimeoutMs;
+    const seconds = Math.round(timeoutMs / 1000);
     if (aborted) {
-      return new AcpClientError(
-        'timeout',
-        `ACP 智能体 "${agentId}" ${label}超时（${seconds} 秒）：CLI 可能卡在登录、网络或首次下载；可稍后重试或重新授权`,
-        { cause: error },
-      );
+      const detail = op === 'session/load'
+        ? `ACP 智能体 "${agentId}" 恢复会话超时（${seconds} 秒）：会话记录可能太大或网络较慢，历史没有丢失，可稍后重试`
+        : `ACP 智能体 "${agentId}" ${label}超时（${seconds} 秒）：CLI 可能卡在登录、网络或首次下载；可稍后重试或重新授权`;
+      return new AcpClientError('timeout', detail, { cause: error });
     }
     return new AcpClientError('runtime', `ACP 智能体 "${agentId}" ${label}失败：${message}`, {
       cause: error,

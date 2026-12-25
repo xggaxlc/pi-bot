@@ -25,6 +25,8 @@ import type { ParsedConfigChoices } from '../protocol-options.js';
 import {
   DEFAULT_PROBE_TIMEOUT_MS,
   SESSION_CREATE_TIMEOUT_MS,
+  SESSION_LOAD_SLOW_HINT_MS,
+  SESSION_LOAD_TIMEOUT_MS,
 } from './shared.js';
 import type {
   AcpClientManagerOptions,
@@ -70,6 +72,8 @@ export class AcpClientManager {
   private readonly now: () => number;
   private readonly probeTimeoutMs: number;
   private readonly sessionCreateTimeoutMs: number;
+  private readonly sessionLoadTimeoutMs: number;
+  private readonly sessionLoadSlowHintMs: number;
   private readonly promptIdleTimeoutMs: number | undefined;
   private readonly maxTurnWallClockMs: number;
   private readonly clientVersion: string;
@@ -83,6 +87,8 @@ export class AcpClientManager {
     const idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
     this.sessionCreateTimeoutMs = options.sessionCreateTimeoutMs ?? SESSION_CREATE_TIMEOUT_MS;
+    this.sessionLoadTimeoutMs = options.sessionLoadTimeoutMs ?? SESSION_LOAD_TIMEOUT_MS;
+    this.sessionLoadSlowHintMs = options.sessionLoadSlowHintMs ?? SESSION_LOAD_SLOW_HINT_MS;
     this.promptIdleTimeoutMs =
       options.promptIdleTimeoutMs !== undefined && Number.isFinite(options.promptIdleTimeoutMs) && options.promptIdleTimeoutMs > 0
         ? Math.floor(options.promptIdleTimeoutMs)

@@ -62,6 +62,7 @@ export interface LiveStreamBubbleProps {
 interface LiveStreamFields {
   partial: string;
   partialThinking: string | undefined;
+  statusHint: string | undefined;
   tools: LiveStateView['tools'] | undefined;
   nestedTools: LiveStateView['nestedTools'];
 }
@@ -69,6 +70,7 @@ interface LiveStreamFields {
 const EMPTY_STREAM: LiveStreamFields = {
   partial: '',
   partialThinking: undefined,
+  statusHint: undefined,
   tools: undefined,
   nestedTools: undefined,
 };
@@ -79,6 +81,7 @@ function selectLiveStream(state: AppState): LiveStreamFields {
   return {
     partial: live.partial ?? '',
     partialThinking: live.partialThinking,
+    statusHint: live.statusHint,
     tools: live.tools,
     nestedTools: live.nestedTools,
   };
@@ -89,6 +92,7 @@ function streamOf(live: LiveStateView | null | undefined): LiveStreamFields {
   return {
     partial: live.partial ?? '',
     partialThinking: live.partialThinking,
+    statusHint: live.statusHint,
     tools: live.tools,
     nestedTools: live.nestedTools,
   };
@@ -127,6 +131,7 @@ export const LiveStreamBubble: React.FC<LiveStreamBubbleProps> = ({
     if (
       previous.partial === streamRef.current.partial &&
       previous.partialThinking === streamRef.current.partialThinking &&
+      previous.statusHint === streamRef.current.statusHint &&
       previous.tools === streamRef.current.tools &&
       previous.nestedTools === streamRef.current.nestedTools
     ) {
@@ -141,6 +146,7 @@ export const LiveStreamBubble: React.FC<LiveStreamBubbleProps> = ({
       waitingForUser={waitingForUser}
       partial={stream.partial}
       partialThinking={stream.partialThinking}
+      statusHint={stream.statusHint}
       tools={stream.tools}
       nestedTools={stream.nestedTools}
       blockingCompaction={blockingCompaction}

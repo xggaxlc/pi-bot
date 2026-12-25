@@ -51,6 +51,7 @@ export interface ProjectableDirectRun {
   queue: ReadonlyArray<ProjectableQueueItem>;
   partial: string;
   partialThinking: string;
+  statusHint?: string;
   toolOrder: string[];
   toolsById: Map<string, TrackedDirectTool>;
   contextTokens?: number;
@@ -165,6 +166,7 @@ export class AcpStreamProjector {
       running: true,
       partial: run.partial,
       partialThinking: run.partialThinking,
+      ...(run.statusHint ? { statusHint: run.statusHint } : {}),
       tools,
       ...(contextTokens !== undefined ? { contextTokens } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
@@ -181,6 +183,12 @@ export class AcpStreamProjector {
       clearTimeout(run.flushTimer);
       run.flushTimer = undefined;
     }
+  }
+
+  setStatusHint(conversationId: string, run: ProjectableDirectRun, hint: string | undefined): void {
+    if (run.statusHint === hint) return;
+    run.statusHint = hint;
+    if (this.deps.isCurrentRun(conversationId, run)) this.emitNow(conversationId, run);
   }
 
   emitNow(conversationId: string, run?: ProjectableDirectRun, overrideBotId?: string): void {

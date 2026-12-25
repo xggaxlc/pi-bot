@@ -394,6 +394,13 @@ if (isLoginMode) {
         throw RequestError.authRequired();
       }
       captureProcessAuthSnapshot();
+      if (process.env.FAKE_ACP_LOAD_PID_FILE) {
+        fs.writeFileSync(process.env.FAKE_ACP_LOAD_PID_FILE, String(process.pid));
+      }
+      const slowSessionLoadMs = Number(process.env.FAKE_ACP_SLOW_SESSION_LOAD_MS ?? 0);
+      if (Number.isFinite(slowSessionLoadMs) && slowSessionLoadMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, slowSessionLoadMs));
+      }
       const existing = sessionStates.get(ctx.params.sessionId) ?? {
         model: 'gemini-4-neon',
         thinkingLevel: 'medium',

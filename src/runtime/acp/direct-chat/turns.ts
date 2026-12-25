@@ -374,6 +374,7 @@ export async function drainLoop(this: AcpDirectChatRunnerInternal, conversationI
         run.lastActivityAt = Date.now();
         run.partial = '';
         run.partialThinking = '';
+        run.statusHint = undefined;
         run.toolOrder = [];
         run.toolsById.clear();
         run.routineCompletion = undefined;
@@ -637,6 +638,7 @@ export async function executeOneTurn(
         sessionId: sessionIdToUse,
         sessionScope: conversationId,
         onSessionId: persistDiscoveredSessionId,
+        onStatusHint: (hint) => this.projector.setStatusHint(conversationId, run, hint),
         model: turnAcp.acpModel,
         ...(turnAcp.acpModelName ? { modelName: turnAcp.acpModelName } : {}),
         onModelResolved: (fallback) => void writeModelFallbackNote(conversationId, run, fallback),
@@ -782,6 +784,7 @@ export async function executeOneTurn(
       return await transcript.finalizeError(message);
     } finally {
       await persistChain;
+      this.projector.setStatusHint(conversationId, run, undefined);
       run.activeSessionId = undefined;
       run.activeAgentId = undefined;
       this.bridge?.clearTurnAbort(conversationId, abortController.signal);
