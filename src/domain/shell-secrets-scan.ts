@@ -19,12 +19,18 @@
  * - 未知变量的拼接结果（`$FOO/...` 里 FOO 没有值时原样保留，解析成 `<cwd>/$FOO/...`，不算命中）；
  * - `$'...'` ANSI-C 引号、`"` 以外的复杂 shell 转义细节、以及“先写到临时文件再读”的两步操作。
  *
- * 反过来，这里**宁可误杀**：命令里把凭据路径当普通文本提到（`echo "<data>/secrets 是凭据目录"`）也会被拒，
- * 因为“这个 token 会落到凭据目录”与“这句话只是描述”在分词层面无法区分。模型换一种说法即可。
+ * 口径：「100% 知道是敏感的就拦，无法确认的就全部不拦」。
+ * - **确定命中**：命令里明确写出来的路径（经已知变量、`~`、引号、反斜杠、`..`、软链、正常花括号展开后）落在
+ *   `<data>/secrets`（含其下）或 `<data>/auth.password` —— 归属判定只有 `isProtectedSecretsTarget` 一份，
+ *   扫描器不做归属判定；锚在凭据目录内的通配符（如 `<data>/secrets/*`）字面上已落进凭据目录，同样由它判命中。
+ * - **不作为命中**：只靠通配符“可能碰到”的（`/**`、`~/**`、`<data>/*`、`<data>/secr*` 等，调用方可用
+ *   `globCouldReachProtectedSecrets` 识别但只记日志）、花括号展开溢出后未枚举出的备选分支（`truncated`）、
+ *   超出扫描预算后未扫到的尾部（`truncated`）、以及 `~user/` 这种无法确认家目录的写法。调用方不得因
+ *   `truncated` 或“可能碰到”本身拒绝。
  *
  * 分词前会折叠 POSIX `\\\r?\n` 行续接；参数展开支持花括号配平与嵌套（如 `${PI_BOT_DATA:+$PI_BOT_DATA/secrets/x}`、
- * `${UNSET:-${PI_BOT_DATA}}`）；花括号（`{a,b}`）超出上限时会额外扫描被跳过的可疑备选项并标出 `truncated`
- * 供调用方保守处理；glob（`*` / `?` / `[...]`）使用 O(n×m) 非回溯双指针匹配（支持 POSIX `[]s]`）。
+ * `${UNSET:-${PI_BOT_DATA}}`）；花括号（`{a,b}`）展开受分支上限约束，超出时只返回已枚举分支并置 `truncated`；
+ * glob（`*` / `?` / `[...]`）使用 O(n×m) 非回溯双指针匹配（支持 POSIX `[]s]`）。
  */
 
 import { CASE_INSENSITIVE_FS, normalizePathSegmentKey, POSIX_BACKSLASH_ESCAPE } from './path-normalize.js';
@@ -62,22 +68,15 @@ const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
 const VAR_MODIFIER_RE = /^([A-Za-z_][A-Za-z0-9_]*)(:\+|\+|:-|:=|-|=)(.*)$/s;
 const VAR_OTHER_MOD_RE = /^([A-Za-z_][A-Za-z0-9_]*)(.*)$/s;
 
-/** 单条命令常规去重 token 上限（超出后不静默丢弃，转入保守兜底扫描并置 `truncated: true`）。 */
+/** 单条命令常规去重候选上限（超出后停止扫描并置 `truncated: true`，已取出的候选照常判断）。 */
 const DEFAULT_MAX_TOKENS = 512;
-/** 单条命令常规扫描字符预算（超出后转入保守兜底扫描并置 `truncated: true`）。 */
+/** 单条命令扫描字符预算（超出后停止扫描并置 `truncated: true`）。 */
 const DEFAULT_MAX_CHARS = 32_768;
-/** 单条命令常规扫描时间预算（毫秒；超出后转入保守兜底扫描并置 `truncated: true`）。 */
+/** 单条命令扫描时间预算（毫秒；超出后停止扫描并置 `truncated: true`，保证扫描不会卡顿）。 */
 const DEFAULT_MAX_MS = 25;
-/** 兜底扫描最多额外保留的高危 / 低优先级候选数；高危溢出且含凭据形态时注入规范化凭据哨兵。 */
-const DEFAULT_MAX_FALLBACK_CANDIDATES = 256;
-const DEFAULT_MAX_LOW_PRIORITY_FALLBACK = 64;
-/** 兜底扫描的时间上限（毫秒），防止极端超大输入阻塞事件循环。 */
-const FALLBACK_MAX_MS = 200;
 /** 参数展开的嵌套深度与单 token 候选上限。 */
 const MAX_VAR_EXPAND_DEPTH = 8;
 const MAX_VAR_CANDIDATES = 32;
-/** 花括号截断时额外保留的可疑备选项上限。 */
-const MAX_BRACE_OVERFLOW_SUSPICIOUS = 32;
 
 export interface ShellPathCandidateOptions {
   /**
@@ -96,18 +95,17 @@ export interface ShellPathCandidateOptions {
 
 export interface ShellPathScanResult {
   candidates: string[];
-  /** 是否触发了 token / 字符 / 时间预算截断（触发时已对剩余命令文本做了保守兜底扫描）。 */
+  /**
+   * 是否触发了 token / 字符 / 时间预算截断：截断后只保留之前已取出的候选，剩余命令文本不再扫描。
+   * 调用方不得因 `truncated` 本身拒绝（拿不准就放行），只按 `candidates` 里的候选判断。
+   */
   truncated: boolean;
 }
 
 export interface ShellBraceExpansionResult {
   variants: string[];
-  /** 是否触发分支上限或嵌套轮次上限。 */
+  /** 是否触发分支上限或嵌套轮次上限；被跳过的分支不在 `variants` 里，不作为命中依据。 */
   truncated: boolean;
-  /** 被截断跳过但含 `secr`/`auth`/glob 形态的可疑备选项。 */
-  overflowSuspicious: string[];
-  /** 是否属于多组或嵌套花括号截断（调用方可用 `*` 替换残余花括号再做 glob 归属检测）。 */
-  multiGroupOverflow: boolean;
 }
 
 /** 折叠 POSIX 行续接（奇数个连续 `\\` 后紧跟 `\r?\n`）；偶数个 `\\` 保留字面量。 */
@@ -292,38 +290,6 @@ export function expandShellVariables(text: string, env: Record<string, string | 
   return expandShellVariablesCandidates(text, env)[0] ?? text;
 }
 
-function unescapeForFallback(text: string): string {
-  if (POSIX_BACKSLASH_ESCAPE) {
-    return text.includes('\\') ? text.replace(/\\(.)/gs, '$1') : text;
-  }
-  return text.replace(/\\+/g, '/');
-}
-
-function normalizeForFallback(text: string): string {
-  const normalized = POSIX_BACKSLASH_ESCAPE ? text : text.replace(/\\+/g, '/');
-  return normalized.replace(/\/+$/, '').toLowerCase();
-}
-
-function deriveFallbackNeedles(env: Record<string, string | undefined> | undefined): {
-  rawDataDir: string;
-  normDataDir: string;
-  dataRelHome: string;
-  dataFirstSeg: string;
-} {
-  const rawDataDir = env?.PI_BOT_DATA?.trim() ?? '';
-  const normDataDirRaw = rawDataDir ? normalizeForFallback(rawDataDir) : '';
-  const normDataDir = normDataDirRaw.length > 1 ? normDataDirRaw : '';
-  const rawHome = env?.HOME?.trim() || env?.USERPROFILE?.trim() || '';
-  const normHome = rawHome ? normalizeForFallback(rawHome) : '';
-  let dataRelHome = '';
-  if (normDataDir && normHome && normDataDir.startsWith(`${normHome}/`)) {
-    const rel = normDataDir.slice(normHome.length + 1);
-    if (rel.length > 1) dataRelHome = rel;
-  }
-  const dataFirstSeg = dataRelHome.split('/')[0] ?? '';
-  return { rawDataDir, normDataDir, dataRelHome, dataFirstSeg };
-}
-
 function normalizeTokenCandidatesFast(piece: string, env: Record<string, string | undefined> | undefined): string[] {
   // 引号只是引用，不是路径的一部分：`cat "$HOME/x"` 与 `cat $HOME/x` 是同一个文件。
   const unquoted = piece.includes('"') || piece.includes("'") ? piece.replace(/["']/g, '') : piece;
@@ -337,130 +303,11 @@ function normalizeTokenCandidatesFast(piece: string, env: Record<string, string 
   return out;
 }
 
-function countNonGlobChars(seg: string): number {
-  let count = 0;
-  for (let i = 0; i < seg.length; i += 1) {
-    const ch = seg[i]!;
-    if (ch === '*' || ch === '?') continue;
-    if (ch === '[') {
-      const close = seg.indexOf(']', i + 1);
-      if (close > i + 1) {
-        i = close;
-        continue;
-      }
-    }
-    count += 1;
-  }
-  return count;
-}
-
-function isElevatedGlobToken(unescaped: string, norm: string, dataFirstSeg: string): boolean {
-  if (!hasGlobMeta(unescaped)) return false;
-  if (norm.includes('secr') || norm.includes('auth.')) return true;
-  const segments = norm.split(POSIX_BACKSLASH_ESCAPE ? '/' : /[\\/]/).filter(Boolean);
-  for (const seg of segments) {
-    if (!hasGlobMeta(seg) || countNonGlobChars(seg) < 2) continue;
-    if (matchGlobComponent(seg, 'secrets', true) || matchGlobComponent(seg, 'auth.password', true)) {
-      return true;
-    }
-    if (dataFirstSeg.length >= 3 && matchGlobComponent(seg, dataFirstSeg, true)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function isHighFallbackToken(norm: string, normDataDir: string, dataRelHome: string): boolean {
-  return (
-    norm.includes('secrets') ||
-    norm.includes('auth.password') ||
-    (normDataDir !== '' && norm.includes(normDataDir)) ||
-    (dataRelHome !== '' && norm.includes(dataRelHome))
-  );
-}
-
-function collectSuspiciousTailCandidates(
-  command: string,
-  tailStart: number,
-  env: Record<string, string | undefined> | undefined,
-  candidates: Set<string>,
-): void {
-  const { rawDataDir, normDataDir, dataRelHome, dataFirstSeg } = deriveFallbackNeedles(env);
-  const sentinel = rawDataDir ? `${rawDataDir.replace(/[\\/]+$/, '')}/secrets` : 'secrets';
-  const priority = new Set<string>();
-  const elevatedGlob = new Set<string>();
-  const lowPriority = new Set<string>();
-  const lastCloseBrace = command.lastIndexOf('}');
-  const deadline = Date.now() + FALLBACK_MAX_MS;
-  let inspected = 0;
-  let priorityOverflow = false;
-  let cursor = tailStart;
-  let match: { index: number; piece: string; end: number } | null;
-
-  while ((match = nextShellToken(command, cursor, lastCloseBrace)) !== null) {
-    cursor = match.end;
-    inspected += 1;
-    if (inspected % 128 === 0 && Date.now() >= deadline) {
-      const restUnquoted = command.slice(match.index).replace(/["']/g, '');
-      const restVariants =
-        restUnquoted.includes('$') || restUnquoted.includes('%')
-          ? expandShellVariablesCandidates(restUnquoted, env)
-          : [restUnquoted];
-      const hitTimeoutNeedle = restVariants.some((variant) => {
-        const restNorm = unescapeForFallback(variant).toLowerCase();
-        return (
-          isHighFallbackToken(restNorm, normDataDir, dataRelHome) ||
-          (hasGlobMeta(restNorm) && (restNorm.includes('secr') || restNorm.includes('auth.')))
-        );
-      });
-      if (hitTimeoutNeedle) {
-        priority.add(sentinel);
-      }
-      break;
-    }
-    const tokens = normalizeTokenCandidatesFast(match.piece, env);
-    for (const token of tokens) {
-      if (candidates.has(token) || priority.has(token) || elevatedGlob.has(token) || lowPriority.has(token)) continue;
-      const unescaped = unescapeForFallback(token);
-      const norm = unescaped.toLowerCase();
-      if (isHighFallbackToken(norm, normDataDir, dataRelHome)) {
-        if (priority.size < DEFAULT_MAX_FALLBACK_CANDIDATES) {
-          priority.add(token);
-        } else {
-          priorityOverflow = true;
-        }
-        continue;
-      }
-      if (isElevatedGlobToken(unescaped, norm, dataFirstSeg)) {
-        if (elevatedGlob.size < DEFAULT_MAX_FALLBACK_CANDIDATES) {
-          elevatedGlob.add(token);
-        }
-        continue;
-      }
-      if (lowPriority.size >= DEFAULT_MAX_LOW_PRIORITY_FALLBACK) continue;
-      const isGlobLike =
-        hasGlobMeta(unescaped) &&
-        (/[\\/~$%]/.test(unescaped) ||
-          matchGlobComponent(unescaped, 'secrets') ||
-          matchGlobComponent(unescaped, 'auth.password'));
-      const isBracePath = unescaped.includes('{') && unescaped.includes(',') && /[\\/~$%]/.test(unescaped);
-      if (isGlobLike || isBracePath) {
-        lowPriority.add(token);
-      }
-    }
-  }
-
-  for (const item of priority) candidates.add(item);
-  if (priorityOverflow) candidates.add(sentinel);
-  for (const item of elevatedGlob) candidates.add(item);
-  for (const item of lowPriority) candidates.add(item);
-}
-
 /**
  * 命令行 → 去重后的路径候选与截断标志。
  *
- * 分词前折叠 POSIX `\\\r?\n` 行续接；超出 token / 字符 / 时间预算时置 `truncated: true`，
- * 并对剩余命令文本做保守兜底扫描，避免前缀填充或 64 个无害 glob 挤掉高危凭据候选。
+ * 分词前折叠 POSIX `\\\r?\n` 行续接；超出 token / 字符 / 时间预算时停止扫描并置 `truncated: true`：
+ * 之前已取出的候选照常交给归属判定，剩余命令文本不再猜测（拿不准就放行）。
  */
 export function scanShellPathCandidates(command: string, options: ShellPathCandidateOptions = {}): ShellPathScanResult {
   const foldedCommand = foldPosixLineContinuations(command);
@@ -473,7 +320,6 @@ export function scanShellPathCandidates(command: string, options: ShellPathCandi
   let scannedChars = 0;
   let tokenCount = 0;
   let truncated = false;
-  let tailStart = foldedCommand.length;
   let cursor = 0;
   let match: { index: number; piece: string; end: number } | null;
 
@@ -488,7 +334,6 @@ export function scanShellPathCandidates(command: string, options: ShellPathCandi
       (tokenCount % 32 === 0 && Date.now() >= deadline)
     ) {
       truncated = true;
-      tailStart = match.index;
       break;
     }
     const tokens = normalizeTokenCandidatesFast(piece, options.env);
@@ -497,17 +342,14 @@ export function scanShellPathCandidates(command: string, options: ShellPathCandi
     }
   }
 
-  if (truncated) {
-    collectSuspiciousTailCandidates(foldedCommand, tailStart, options.env, candidates);
-  }
   return { candidates: [...candidates], truncated };
 }
 
 /**
- * 命令行 → 去重后的路径候选（兼容既有调用方；截断兜底见 {@link scanShellPathCandidates}）。
+ * 命令行 → 去重后的路径候选（兼容既有调用方；截断语义见 {@link scanShellPathCandidates}）。
  *
  * 不过滤「不像路径」的 token：过滤规则越聪明，漏掉的形态越多。把每个 token 都交给归属判定，
- * 既简单又保守 —— 超出预算后会对剩余部分做保守兜底扫描，避免前缀填充绕过硬拒。
+ * 命中与否只看确定归属；预算截断本身不构成拒绝理由。
  */
 export function extractShellPathCandidates(command: string, options: ShellPathCandidateOptions = {}): string[] {
   return scanShellPathCandidates(command, options).candidates;
@@ -516,11 +358,6 @@ export function extractShellPathCandidates(command: string, options: ShellPathCa
 /** 一个 token 里有没有 shell 的分量通配符（`*` / `?` / `[`）。 */
 export function hasGlobMeta(token: string): boolean {
   return /[*?[]/.test(token);
-}
-
-function isSuspiciousBraceAlternative(text: string): boolean {
-  const norm = unescapeForFallback(text).toLowerCase();
-  return norm.includes('secr') || norm.includes('auth') || norm.includes('pass') || hasGlobMeta(norm);
 }
 
 function hasCommaBraceGroup(text: string): boolean {
@@ -534,27 +371,17 @@ function hasCommaBraceGroup(text: string): boolean {
  * bash 的花括号展开：`{a,b}` → `a` / `b`，可以嵌套但要有限（`{a,b}{c,d}` = 4 个）。
  * 没有逗号的花括号（`{x}`）在 bash 里保持字面量。
  *
- * 分支数封顶 `maxAlternatives`；发生截断时 `truncated: true`，同时扫描被跳过的备选项中
- * 含 `secr`/`auth`/`pass` 或通配符的条目存入 `overflowSuspicious`，并在多组/嵌套截断时标记
- * `multiGroupOverflow: true` 供调用方保守检测。
+ * 分支数封顶 `maxAlternatives`；发生截断时 `truncated: true`，被跳过的分支不再枚举、也不作为命中依据
+ * （调用方只能按已展开的 `variants` 判断确定命中）。
  *
  * 注：发生展开时 `variants` **不包含**原始带花括号 token，调用方需自行保留原样拼写再判一次。
  */
 export function expandShellBracesWithStatus(token: string, maxAlternatives = 32): ShellBraceExpansionResult {
   if (!token.includes('{')) {
-    return { variants: [token], truncated: false, overflowSuspicious: [], multiGroupOverflow: false };
+    return { variants: [token], truncated: false };
   }
-  const initialCommaGroups = [...token.matchAll(/\{([^{}]*)\}/g)].filter((m) => (m[1] ?? '').includes(',')).length;
-  const hasNestedBraces = /\{[^{}]*\{/.test(token);
   let results = [token];
   let truncated = false;
-  const overflowSuspicious: string[] = [];
-  const overflowSeen = new Set<string>();
-  const recordOverflow = (candidate: string) => {
-    if (overflowSuspicious.length >= MAX_BRACE_OVERFLOW_SUSPICIOUS || overflowSeen.has(candidate)) return;
-    overflowSeen.add(candidate);
-    overflowSuspicious.push(candidate);
-  };
 
   for (let round = 0; round < 8; round += 1) {
     let expanded = false;
@@ -565,10 +392,7 @@ export function expandShellBracesWithStatus(token: string, maxAlternatives = 32)
       const group = groups.find((match) => (match[1] ?? '').includes(','));
       if (!group) {
         if (next.length < maxAlternatives) next.push(current);
-        else {
-          truncated = true;
-          if (isSuspiciousBraceAlternative(current)) recordOverflow(current);
-        }
+        else truncated = true;
         continue;
       }
       expanded = true;
@@ -577,13 +401,11 @@ export function expandShellBracesWithStatus(token: string, maxAlternatives = 32)
       const after = current.slice(start + group[0].length);
       const alternatives = (group[1] ?? '').split(',');
       for (const alternative of alternatives) {
-        const built = `${before}${alternative}${after}`;
         if (next.length >= maxAlternatives) {
           truncated = true;
-          if (isSuspiciousBraceAlternative(alternative)) recordOverflow(built);
           continue;
         }
-        next.push(built);
+        next.push(`${before}${alternative}${after}`);
       }
     }
     results = next;
@@ -592,13 +414,7 @@ export function expandShellBracesWithStatus(token: string, maxAlternatives = 32)
       truncated = true;
     }
   }
-  const multiGroupOverflow = truncated && (hasNestedBraces || initialCommaGroups > 1 || results.some(hasCommaBraceGroup));
-  return {
-    variants: results.slice(0, maxAlternatives),
-    truncated,
-    overflowSuspicious,
-    multiGroupOverflow,
-  };
+  return { variants: results.slice(0, maxAlternatives), truncated };
 }
 
 /** 兼容既有签名：只返回上限内的展开分支（不包含展开前的原 token）。 */

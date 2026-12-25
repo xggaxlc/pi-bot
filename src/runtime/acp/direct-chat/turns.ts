@@ -27,6 +27,7 @@ import type {
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 import { AcpTurnTranscript } from './transcript.js';
 import { feishuPromptSync } from './feishu-prompt-sync.js';
+import { writePolicyDenyNote } from './policy-deny-note.js';
 
 /** runner 空闲看门狗比 manager 小一档余量，保证超时结算走 runner 语义；manager 仍作兜底。 */
 const IDLE_TIMEOUT_MANAGER_MARGIN_MS = 10_000;
@@ -554,6 +555,7 @@ export async function executeOneTurn(
       }
     }
 
+    let policyDenyNotified = false;
     const rawPermissionHandler = services
       ? createAcpPermissionHandler({
           services,
@@ -564,6 +566,11 @@ export async function executeOneTurn(
           sessionKind: session.sessionKind,
           customAcpPath: this.deps.customAcpPath,
           signal: abortController.signal,
+          onPolicyDeny: (displayTool) => {
+            if (policyDenyNotified) return;
+            policyDenyNotified = true;
+            return writePolicyDenyNote(run, displayTool);
+          },
           onPlatformToolApproved: (tool, args, meta) => this.bridge?.recordOneShotApproval({ conversationId, botId: bot.id, agentId, approvalId: meta?.approvalId }, tool, args),
         })
       : undefined;

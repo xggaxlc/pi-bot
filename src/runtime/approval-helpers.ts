@@ -16,10 +16,11 @@ import {
 import type { Capability } from '../domain/security.js';
 import {
   expandShellBracesWithStatus,
-  extractShellPathCandidates,
   hasGlobMeta,
   matchGlobComponent,
+  scanShellPathCandidates,
 } from '../domain/shell-secrets-scan.js';
+import { createLogger } from '../log.js';
 import type { BackgroundApprovalPolicy } from '../domain/security.js';
 import { precheckPromote } from '../domain/skill-promote.js';
 import { isLocalEnvId, resolveConversationEnvId } from './conversation-env.js';
@@ -333,67 +334,58 @@ export function protectedSecretsRefusal(
   return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
 }
 
+const log = createLogger('secrets-guard');
+
+/** 拿不准而放行的原因码：只用于日志，不参与拦截判定。 */
+type ShellSecretsUncertainReason = 'glob-could-reach' | 'brace-expansion-truncated' | 'scan-budget-truncated';
+
 /**
- * shell 命令行的同一个硬规则：扫出命令里的路径候选，谁落进凭据目录就返回谁（`undefined` = 没命中）。
+ * shell 命令行的同一个硬规则：扫出命令里的路径候选，**确定落在凭据目录**（`isProtectedSecretsTarget` 命中，
+ * 含锚在凭据目录内的通配符如 `<data>/secrets/*`）就返回谁（`undefined` = 没命中或拿不准而放行）。
  *
  * 分词与变量展开在 `domain/shell-secrets-scan.ts`（可单测的纯函数），归属判定复用上面的
  * `isProtectedSecretsTarget` —— 所以「路径是不是 secrets」永远只有一个答案，文件工具与 shell 不会漂移。
+ *
+ * 口径：「100% 知道是敏感的就拦，无法确认的就全部不拦」。只靠通配符“可能碰到”凭据目录
+ * （`globCouldReachProtectedSecrets`）、花括号展开溢出、扫描预算截断等拿不准的情况不拦，只记一条日志
+ * （只写原因码，不带完整命令或任何凭据值），不弹审批卡也不影响策略裁决。
  *
  * 变量表只给「与位置有关」的那几个：`HOME`（bash 的 `$HOME` 与 `~` 是同一个目录）、`PI_BOT_DATA`（凭据目录的
  * 父目录）、`USERPROFILE`（Windows 的 `%USERPROFILE%`）。其余变量留给「挡不住的形态」清单。
  */
 export function findProtectedSecretsInCommand(cwd: string, command: string): string | undefined {
   if (!command) return undefined;
-  const candidates = extractShellPathCandidates(command, {
+  const scan = scanShellPathCandidates(command, {
     env: { HOME: os.homedir(), USERPROFILE: os.homedir(), PI_BOT_DATA: PATHS.data },
   });
-  for (const candidate of candidates) {
-    if (shellCandidateHitsProtectedSecrets(cwd, candidate)) return candidate;
+  const uncertain = new Set<ShellSecretsUncertainReason>();
+  for (const candidate of scan.candidates) {
+    if (shellCandidateHitsProtectedSecrets(cwd, candidate, uncertain)) return candidate;
+  }
+  if (scan.truncated) uncertain.add('scan-budget-truncated');
+  if (uncertain.size > 0) {
+    log.info('shell 命令存在可能触及凭据目录但无法确认的形态，已按规则放行', { reasons: [...uncertain] });
   }
   return undefined;
 }
 
 /**
- * 一个 token 的「shell 会怎么读它」：原样写法、花括号展开后的每个分支、以及（POSIX）反斜杠去掉之后的拼写
- * （bash 引号外 `\x` 就是 `x`；Windows 上 `\` 是分隔符，不能去）。任一种拼写命中就命中。
+ * 一个 token 的「shell 会怎么读它」：原样写法、正常花括号展开后的每个分支（已枚举出的）、以及（POSIX）
+ * 反斜杠去掉之后的拼写（bash 引号外 `\x` 就是 `x`；Windows 上 `\` 是分隔符，不能去）。
+ *
+ * 任一拼写经 `isProtectedSecretsTarget` 明确命中就命中；只有通配符“可能碰到”
+ * （`globCouldReachProtectedSecrets`）或花括号展开溢出（`truncated`）时只记为拿不准，不拦。
+ * `~user/` 无法确认家目录归属，不再当作 `~/` 保守命中。
  */
-function shellCandidateHitsProtectedSecrets(cwd: string, candidate: string): boolean {
-  for (const variant of shellSpellings(candidate)) {
-    if (isProtectedSecretsTarget(cwd, variant)) return true;
-    if (hasGlobMeta(variant) && globCouldReachProtectedSecrets(cwd, variant)) return true;
-  }
-  return false;
-}
-
-function collapseBracesToWildcard(token: string): string {
-  let out = token;
-  for (let i = 0; i < 8; i += 1) {
-    const next = out.replace(/\{[^{}]*\}/g, '*');
-    if (next === out) break;
-    out = next;
-  }
-  return out;
-}
-
-function shellSpellings(candidate: string): string[] {
+function shellCandidateHitsProtectedSecrets(
+  cwd: string,
+  candidate: string,
+  uncertain: Set<ShellSecretsUncertainReason>,
+): boolean {
   const braceResult = expandShellBracesWithStatus(candidate);
+  if (braceResult.truncated) uncertain.add('brace-expansion-truncated');
   const spellings = new Set<string>(braceResult.variants);
-  for (const suspicious of braceResult.overflowSuspicious) {
-    spellings.add(suspicious);
-  }
-  if (braceResult.multiGroupOverflow) {
-    spellings.add(collapseBracesToWildcard(candidate));
-  }
   spellings.add(candidate);
-  // `~user/rest`：`expandToolPath` 只认 `~` 与 `~/`，于是 `cat ~someone/.pi-bot/secrets/x` 会被解析成
-  // `<cwd>/~someone/...` 而漏判 —— 同一个目录换个箭头就绕过去了。保守地再按「当它是当前用户的家目录」判一遍：
-  // 只可能多拒（`~otheruser/.pi-bot/secrets/x` 本来也在凭据目录里），不会放过。
-  for (const variant of Array.from(spellings)) {
-    if (/^~[^/\\][^/\\]*[/\\]/.test(variant)) {
-      const withoutUser = variant.replace(/^~[^/\\]+/, '~');
-      spellings.add(withoutUser);
-    }
-  }
   // 先拍快照：循环里还会往里加去转义的变体，直接迭代 Set 会连新加的也走一遍。
   const present = Array.from(spellings);
   for (const variant of present) {
@@ -401,7 +393,13 @@ function shellSpellings(candidate: string): string[] {
       spellings.add(variant.replace(/\\(.)/gs, '$1'));
     }
   }
-  return [...spellings];
+  for (const variant of spellings) {
+    if (isProtectedSecretsTarget(cwd, variant)) return true;
+    if (hasGlobMeta(variant) && globCouldReachProtectedSecrets(cwd, variant)) {
+      uncertain.add('glob-could-reach');
+    }
+  }
+  return false;
 }
 
 /** O(P×R) segment-level glob matcher supporting `**` as 0 or more directory segments. */
@@ -439,9 +437,10 @@ function matchGlobSegments(
 }
 
 /**
- * 一条带通配符的 token 能不能展开到凭据目录里：`<data>/secr*` + `/x` 词法上落在 `<data>` 下，展开后却是
+ * 一条带通配符的 token “能不能”展开到凭据目录里：`<data>/secr*` + `/x` 词法上落在 `<data>` 下，展开后却是
  * `<data>/secrets/x`，所以单靠 `isProtectedSecretsTarget` 判不出来。
  *
+ * 现在它只用来识别「拿不准而放行」的形态（记日志），**不再作为拒绝依据**。
  * 做法：取通配符之前那段（一定是个确定目录，`resolveCanonicalPath` 先把软链解掉），再把「从它到凭据路径的相对
  * 路径」逐段与通配符比对（支持 `**` 零或多段匹配）。
  */

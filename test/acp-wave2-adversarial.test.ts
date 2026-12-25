@@ -118,21 +118,20 @@ test('接缝1：命中后的能力分类稳定（文件读 / 文件写 / 发文�
   }
 });
 
-test('已知缺口（不是设计，改的时候请翻断言）：`cd <data> && cat secrets/x` 与遍历型挡不住', () => {
-  // `~user/` 两种写法（`~someone` / `~root`）在本批把引号包变量、花括号、glob、反斜杠四类绕法收严时
-  // 一并修好了，已从缺口移到下面的正对照。缺口只剩「`cd` 之后的隐含 cwd 不建模」与「遍历型命令的
-  // 候选里没有 secrets」——两者都写在 `shell-secrets-scan.ts` 模块头的「挡不住」清单里。
+test('已知缺口（不是设计，改的时候请翻断言）：`cd <data> && cat secrets/x` 与遍历型挡不住；`~user/` 放行', () => {
+  // 新口径：`~user/` 无法确认家目录归属，不再按 `~/` 保守命中（改为放行）。缺口只剩「`cd` 之后的隐含
+  // cwd 不建模」与「遍历型命令的候选里没有 secrets」——两者都写在 `shell-secrets-scan.ts` 模块头的
+  // 「挡不住」清单里。
   for (const command of [
     `cd ${DATA} && cat secrets/slack.token`, // `cd` 之后的隐含 cwd 不建模（模块头已列为已知挡不住）
     'find ~ -name "*.token"', // 遍历型：候选里没有 secrets
+    'cat ~someone/.pi-bot-data/secrets/slack.token', // `~user/` 家目录无法确认 → 放行
+    'cat ~root/.pi-bot-data/secrets/slack.token',
   ]) {
-    assert.equal(findProtectedSecretsInCommand(CWD, command), undefined, `这一条已能命中，请把断言翻成命中：${command}`);
+    assert.equal(findProtectedSecretsInCommand(CWD, command), undefined, `这一条现在不应命中（命中请翻断言）：${command}`);
   }
-  // 正对照：同一件事用 `~/` 写就必须命中，否则上面两条「没命中」可能只是因为整条规则没生效。
+  // 正对照：同一件事用 `~/` 写就必须命中，否则上面几条「没命中」可能只是因为整条规则没生效。
   assert.ok(findProtectedSecretsInCommand(CWD, 'cat ~/.pi-bot-data/secrets/slack.token'));
-  // 同一条规则的 `~user/` 变体：换个箭头写不再能绕过（本批收严后命中）。
-  assert.ok(findProtectedSecretsInCommand(CWD, 'cat ~someone/.pi-bot-data/secrets/slack.token'));
-  assert.ok(findProtectedSecretsInCommand(CWD, 'cat ~root/.pi-bot-data/secrets/slack.token'));
 });
 
 // ================================================================ 接缝 2：process-pool → protocol-log → output-sanitize

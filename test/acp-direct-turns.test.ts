@@ -44,6 +44,7 @@ function makeRunner(
   }) => Promise<unknown>,
   bot: Record<string, unknown> | undefined = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
   threadDoc: Record<string, unknown> = {},
+  extraDeps: Record<string, unknown> = {},
 ) {
   const manager = { runPrompt } as never;
   const store = {
@@ -52,7 +53,7 @@ function makeRunner(
     listBots: () => (bot ? [bot] : []), readSoul: () => "", readMemory: () => "",
   } as never;
   const harness = (() => ({ snapshot: async () => threadDoc, commit: async () => undefined })) as never;
-  return new AcpDirectChatRunner({ harness, store, manager, onLiveUpdate: () => {} });
+  return new AcpDirectChatRunner({ harness, store, manager, onLiveUpdate: () => {}, ...extraDeps } as never);
 }
 
 const botCfg = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' } as never;
@@ -1017,6 +1018,72 @@ test('Fix 4: sendMessage / deliverSystemInput / steerQueueItem 支持 steer 并�
     assert.deepEqual(prompts, ['first', 'queued-next']);
   } finally {
     releaseTurn();
+    runner.dispose();
+  }
+});
+
+test('主对话：平台安全规则拒绝 ACP 工具调用时在对话里写提示（是平台规则，不是用户拒绝）', async () => {
+  const { conversation, entries } = fakeConversation();
+  const secretsFile = path.join(data, 'secrets', 'slack.token');
+  fs.mkdirSync(path.dirname(secretsFile), { recursive: true });
+  const audits: Array<Record<string, unknown>> = [];
+  const services = {
+    db: {
+      audit: (entry: Record<string, unknown>) => audits.push(entry),
+      getApproval: () => undefined,
+    },
+    evaluateCall: async () => ({ decision: 'allow', capability: 'shell', reason: 'open' }),
+    requestApproval: async () => false,
+  };
+  const permissionResults: unknown[] = [];
+  let permissionCalls = 0;
+  const runner = makeRunner(
+    async (options) => {
+      const handler = (options as unknown as {
+        onPermissionRequest?: (params: unknown) => Promise<unknown>;
+      }).onPermissionRequest;
+      assert.ok(handler, 'executeOneTurn 应注册 ACP 权限处理器');
+      const params = {
+        sessionId: 's1',
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        ],
+        toolCall: { toolCallId: 'tc-1', kind: 'execute', rawInput: { command: `cat ${secretsFile}` } },
+      };
+      permissionCalls += 1;
+      permissionResults.push(await handler(params));
+      // 同一轮再被拒一次：提示只写一条。
+      permissionCalls += 1;
+      permissionResults.push(await handler({ ...params, toolCall: { ...params.toolCall, toolCallId: 'tc-2' } }));
+      return { text: 'blocked by policy', sessionId: 's1', stopReason: 'end_turn' };
+    },
+    { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
+    {},
+    { services: () => services },
+  );
+  // 不真正启动平台 MCP 桥的 HTTP 服务：本轮不消费 resolveMcpServers。
+  const bridge = (runner as unknown as { bridge?: { getOrCreateSessionServers: () => Promise<unknown> } }).bridge;
+  if (bridge) bridge.getOrCreateSessionServers = async () => undefined as never;
+  try {
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-policy-deny'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(permissionCalls, 2);
+    for (const res of permissionResults) {
+      assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
+    }
+    const notes = entries.filter((entry) => entry.kind === 'app.note');
+    assert.equal(notes.length, 1, '同一轮多次被平台规则拒绝只写一条提示');
+    const text = String(notes[0]!.data.text);
+    assert.match(text, /平台安全规则/);
+    assert.match(text, /不是用户拒绝/);
+    assert.match(text, /bash/);
+    assert.equal(
+      audits.some((entry) => entry.decision === 'deny' && entry.capability === 'shell.dangerous'),
+      true,
+      '平台规则拒绝要留审计',
+    );
+  } finally {
     runner.dispose();
   }
 });

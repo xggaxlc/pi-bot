@@ -123,8 +123,9 @@ export interface AcpPermissionGateInput {
   /**
    * Called with the display tool name of each policy refusal (`evaluateCall` deny / isolated secrets target).
    * Kept apart from `onBackgroundDeny`: a policy denial is not "nobody is watching", and logging it as such lies.
+   * May return a Promise; the gate awaits it before answering the agent so a conversation notice finishes writing.
    */
-  onPolicyDeny?: (displayTool: string) => void;
+  onPolicyDeny?: (displayTool: string) => void | Promise<void>;
   /** Called only after interactive user approval succeeds for a trusted platform MCP tool. */
   onPlatformToolApproved?: (tool: string, args: Record<string, unknown>, meta?: { approvalId?: string }) => void;
 }
@@ -571,7 +572,7 @@ export function createAcpPermissionHandler(
         reason: ownership.reason,
       });
       auditGate(`acp:${input.agentId}`, capability, 'deny', `路径归属无法判定（${ownership.reason}），已拒绝外部 ACP 智能体访问 ${ownership.raw}。`);
-      input.onPolicyDeny?.(getMapped().displayTool);
+      await Promise.resolve(input.onPolicyDeny?.(getMapped().displayTool));
       return selectRejectPermissionOutcome(options);
     }
 
@@ -594,7 +595,7 @@ export function createAcpPermissionHandler(
       const secretsHit = findProtectedSecretsHit(secretsRoots, candidatePaths, shellCommands);
       if (secretsHit) {
         auditGate(`acp:${input.agentId}`, secretsHit.capability, 'deny', secretsHit.detail);
-        input.onPolicyDeny?.(getMapped().displayTool);
+        await Promise.resolve(input.onPolicyDeny?.(getMapped().displayTool));
         return selectRejectPermissionOutcome(options);
       }
     }
@@ -632,7 +633,7 @@ export function createAcpPermissionHandler(
 
     // 策略 deny 永远优先：workspace_edits 只是把「本来要问你」的 cwd 内编辑直接放行，不覆盖显式拒绝。
     if (verdict.decision === 'deny') {
-      input.onPolicyDeny?.(mapped.displayTool);
+      await Promise.resolve(input.onPolicyDeny?.(mapped.displayTool));
       return selectRejectPermissionOutcome(options);
     }
     // `workspace_edits`：只对「原生编辑类工具 + 目标都在窄 cwd 内 + 非受保护 Git 路径 + 无未识别越界路径」自动放行。
