@@ -31,6 +31,13 @@ export type {
   KernelAcpToolRegistration,
 } from './acp-registry.js';
 export type {
+  KernelChannelAdapter,
+  KernelChannelDelivery,
+  KernelChannelIngestInput,
+  KernelChannelIngestResult,
+  KernelChannelService,
+} from './channel-service.js';
+export type {
   KernelExtensionRegistration,
 } from './harness-registry.js';
 export type {
