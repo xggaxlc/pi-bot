@@ -52,3 +52,54 @@ export function updateKernelPluginState(
     },
   );
 }
+
+export interface KernelPluginBackupItem {
+  id: string;
+  stamp: string;
+  version?: string;
+  name?: string;
+}
+
+export function fetchKernelPluginBackups(
+  id: string,
+): Promise<{ backups: KernelPluginBackupItem[] }> {
+  return api<{ backups: KernelPluginBackupItem[] }>(
+    `/api/kernel-plugins/${encodeURIComponent(id)}/backups`,
+    { cache: 'no-store' },
+  );
+}
+
+export function rollbackKernelPlugin(
+  id: string,
+  stamp?: string,
+): Promise<{
+  ok: boolean;
+  id: string;
+  restoredFrom?: string;
+  plugin?: KernelPluginView;
+  services?: KernelServiceSummary[];
+  error?: string;
+}> {
+  return api<{
+    ok: boolean;
+    id: string;
+    restoredFrom?: string;
+    plugin?: KernelPluginView;
+    services?: KernelServiceSummary[];
+    error?: string;
+  }>(`/api/kernel-plugins/${encodeURIComponent(id)}/rollback`, {
+    method: 'POST',
+    body: stamp ? { stamp } : {},
+  });
+}
+
+export function uninstallKernelPlugin(
+  id: string,
+): Promise<{ ok: boolean; id: string; uninstalled: true; trashPath?: string; error?: string }> {
+  return api<{ ok: boolean; id: string; uninstalled: true; trashPath?: string; error?: string }>(
+    `/api/kernel-plugins/${encodeURIComponent(id)}`,
+    {
+      method: 'DELETE',
+    },
+  );
+}

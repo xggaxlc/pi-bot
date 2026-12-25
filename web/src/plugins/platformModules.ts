@@ -8,11 +8,9 @@ import { useSlice } from '../store/useStore';
 import { Button } from '../ui/Button';
 import { Switch } from '../ui/Switch';
 import { slotRegistry } from './slotRegistry';
-import type { ClientPluginDefinition } from './types';
+import { defineClientPlugin } from './defineClientPlugin';
 
-export function defineClientPlugin<T extends ClientPluginDefinition>(definition: T): T {
-  return definition;
-}
+export { defineClientPlugin };
 
 export interface PlatformModules {
   react: typeof React & { default: typeof React };

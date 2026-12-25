@@ -384,8 +384,8 @@ test('builtin skill and helper reference files discovery works on helper tree, a
   assert.equal(authorSkill.hidden, false);
   assert.deepEqual(
     skillFileListing(authorSkill).files.map((f) => f.path),
-    ['references/examples.md', 'references/host-protocol.md'],
-    'plugin-author 的附属文件必须能被列出；SKILL.md 正文引用了这两个路径',
+    ['references/examples.md', 'references/host-protocol.md', 'references/kernel-plugins.md'],
+    'plugin-author 的附属文件必须能被列出；SKILL.md 正文引用了这三个路径',
   );
 });
 

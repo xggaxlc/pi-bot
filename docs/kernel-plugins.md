@@ -209,7 +209,35 @@ export default defineClientPlugin({
 
 将该目录复制到 `${PI_BOT_DATA}/kernel-plugins/feishu-swarm-bridge/` 后执行 `POST /api/kernel-plugins/reload` 即可加载体验。
 
-## 8. 热重载、管理 API 与安全模式
+## 8. Creator Mode（Bot 自建全栈插件、热装载与回滚）
+
+Pi-Bot 将既有的 5 个扩展自建工具与内核插件统一为一套 Creator Mode 闭环：Bot 无需切换工具名，只需传入 `kind: "kernel"` 即可完成设计、校验、测试、发布、热挂载与回滚。
+
+### 工具工作流（`ext_*({ kind: 'kernel' })`）
+
+- `ext_inspect({ kind: 'kernel', id?, source?, file? })`：列出已安装内核插件、草稿与可用服务/插槽目录，或读取指定插件文件。
+- `ext_save({ kind: 'kernel', id, files, deleteFiles?, cloneFrom?, replaceAll? })`：写入或增量更新内核插件草稿（`plugin.json`、`index.ts`、可选 `client.tsx`）。
+- `ext_test({ kind: 'kernel', id })`：校验清单、依赖与前端 `clientEntry` 编译结果（不污染线上运行态）。
+- `ext_apply({ kind: 'kernel', id, enable?, scope?, config?, rollbackTo?, discardDraft? })`：发布草稿并自动保留旧版本备份，或传 `rollbackTo: 'latest'` / 指定备份时间戳回滚并热重载。
+- `ext_manage({ kind: 'kernel', id, enabled?, scope?, config?, uninstall? })`：启停、调整作用域/配置或卸载非内置内核插件。
+
+Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md`](../skills/plugin-author/references/kernel-plugins.md)。
+
+### Creator / 生命周期 HTTP 端点
+
+- `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、6 个核心 UI 插槽及参数说明）。
+- `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
+- `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
+- `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份）。
+- `GET /api/kernel-plugins/:id/backups`：返回 `{ backups: Array<{ id, stamp, version?, name? }> }`。
+- `POST /api/kernel-plugins/:id/rollback`：请求体 `{ stamp? }`，回滚到指定或最新备份并返回 `{ ok, id, restoredFrom?, plugin?, services?, error? }`。
+- `DELETE /api/kernel-plugins/:id`：卸载非内置插件并返回 `{ ok, id, uninstalled: true, trashPath?, error? }`。
+
+### 浏览器端实时热挂载
+
+服务端在内核插件安装、重载、回滚、状态变更或卸载后发出 SSE `global` 事件。前端 `handleGlobal`（`web/src/app/events/systemHandlers.ts`）在原有 250ms 防抖回调中同步触发 `kernelClientPluginLoader.sync()`，使所有已打开的浏览器标签页自动拉取最新 `/api/kernel-plugins/clients` 并按 `bundleHash` 差量热挂载/卸载 UI 插槽，无需刷新页面；设置页（`KernelPluginsSection`）的重载、启停、配置保存、回滚与卸载操作也会立即调用 `kernelClientPluginLoader.sync()`。
+
+## 9. 热重载、管理 API 与安全模式
 
 - `GET /api/kernel-plugins`：查看插件列表、依赖状态、注册工具/路由与全部活跃内核服务。
 - `GET /api/kernel-plugins/clients`：列出已启用且含 `clientEntry` 的前端插件元数据与内容哈希 `bundleUrl`。

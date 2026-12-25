@@ -558,4 +558,11 @@ export const enSettingsIntegrations = {
   'kplug.scope.save': "Save scope",
   'kplug.cfg.title': "Plugin configuration",
   'kplug.cfg.save': "Save config",
+  'kplug.uiBundle': "UI",
+  'kplug.rollback': "Rollback",
+  'kplug.rolledBack': "Rolled back kernel plugin \"{id}\" to {stamp}",
+  'kplug.uninstall': "Uninstall",
+  'kplug.uninstallConfirm': "Confirm uninstall",
+  'kplug.uninstalled': "Uninstalled kernel plugin \"{id}\"",
+  'kplug.cancel': "Cancel",
 } as const;

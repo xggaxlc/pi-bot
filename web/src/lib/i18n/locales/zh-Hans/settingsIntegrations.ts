@@ -560,4 +560,11 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.scope.save': "保存范围",
   'kplug.cfg.title': "插件配置",
   'kplug.cfg.save': "保存配置",
+  'kplug.uiBundle': "UI",
+  'kplug.rollback': "回滚",
+  'kplug.rolledBack': "已将内核插件「{id}」回滚至 {stamp}",
+  'kplug.uninstall': "卸载",
+  'kplug.uninstallConfirm': "确认卸载",
+  'kplug.uninstalled': "已卸载内核插件「{id}」",
+  'kplug.cancel': "取消",
 };

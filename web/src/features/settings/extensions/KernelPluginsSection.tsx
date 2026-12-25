@@ -6,15 +6,22 @@ import {
   ChevronRight,
   Cpu,
   RefreshCw,
+  RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { Switch } from '../../../ui/Switch';
 import {
+  fetchKernelPluginBackups,
   fetchKernelPlugins,
   reloadKernelPlugin,
   reloadKernelPlugins,
+  rollbackKernelPlugin,
+  uninstallKernelPlugin,
   updateKernelPluginState,
+  type KernelPluginBackupItem,
 } from '../../../lib/api';
 import { useI18n } from '../../../lib/i18n';
+import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
 import type {
   BotConfig,
   ExtensionScope,
@@ -55,6 +62,8 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const [servicesOpen, setServicesOpen] = useState(false);
   const [scopeDrafts, setScopeDrafts] = useState<Record<string, ExtensionScope>>({});
   const [configDrafts, setConfigDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [backupsById, setBackupsById] = useState<Record<string, KernelPluginBackupItem[]>>({});
+  const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null);
 
   const applySnapshot = useCallback(
     (nextPlugins: KernelPluginView[], nextServices: KernelServiceSummary[], nextSafe?: boolean) => {
@@ -81,6 +90,16 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     void load();
   }, [load]);
 
+  const loadBackups = useCallback(async (id: string) => {
+    try {
+      const res = await fetchKernelPluginBackups(id);
+      const list = Array.isArray(res) ? res : (res?.backups ?? []);
+      setBackupsById((prev) => ({ ...prev, [id]: list }));
+    } catch {
+      setBackupsById((prev) => ({ ...prev, [id]: [] }));
+    }
+  }, []);
+
   const handleReloadAll = useCallback(async () => {
     setReloading(true);
     setError(null);
@@ -88,6 +107,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     try {
       const res = await reloadKernelPlugins();
       applySnapshot(res.plugins ?? [], res.services ?? [], Boolean(res.safeMode));
+      void kernelClientPluginLoader.sync();
       setNotice(t('kplug.reloaded'));
     } catch (err) {
       setError(err instanceof Error ? err.message : t('kplug.loadFail'));
@@ -105,6 +125,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         const res = await reloadKernelPlugin(id);
         setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin : p)));
         setServices(res.services ?? []);
+        void kernelClientPluginLoader.sync();
         setNotice(t('kplug.reloadedOne', { id }));
       } catch (err) {
         setError(err instanceof Error ? err.message : t('kplug.saveFail'));
@@ -124,6 +145,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         const res = await updateKernelPluginState(id, patch);
         setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin : p)));
         setServices(res.services ?? []);
+        void kernelClientPluginLoader.sync();
         if (patch.scope || patch.config) {
           setNotice(t('kplug.stateSaved', { id }));
         }
@@ -136,15 +158,81 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     [t],
   );
 
-  const toggleExpand = (plugin: KernelPluginView) => {
-    setExpandedIds((prev) => {
-      const nextOpen = !prev[plugin.id];
-      if (nextOpen) {
-        setScopeDrafts((s) => ({ ...s, [plugin.id]: plugin.scope }));
-        setConfigDrafts((c) => ({ ...c, [plugin.id]: { ...plugin.config } }));
+  const handleRollback = useCallback(
+    async (id: string, stamp?: string) => {
+      setBusyId(id);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await rollbackKernelPlugin(id, stamp);
+        if (!res.ok) {
+          throw new Error(res.error ?? t('kplug.saveFail'));
+        }
+        if (res.plugin) {
+          setPlugins((prev) => prev.map((p) => (p.id === id ? res.plugin! : p)));
+        } else {
+          await load();
+        }
+        if (res.services) {
+          setServices(res.services);
+        }
+        void kernelClientPluginLoader.sync();
+        void loadBackups(id);
+        setNotice(t('kplug.rolledBack', { id, stamp: res.restoredFrom ?? stamp ?? '' }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.saveFail'));
+      } finally {
+        setBusyId(null);
       }
-      return { ...prev, [plugin.id]: nextOpen };
-    });
+    },
+    [load, loadBackups, t],
+  );
+
+  const handleUninstall = useCallback(
+    async (id: string) => {
+      setBusyId(id);
+      setError(null);
+      setNotice(null);
+      try {
+        const res = await uninstallKernelPlugin(id);
+        if (!res.ok) {
+          throw new Error(res.error ?? t('kplug.saveFail'));
+        }
+        setPlugins((prev) => prev.filter((p) => p.id !== id));
+        setExpandedIds((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setBackupsById((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setConfirmUninstallId((prev) => (prev === id ? null : prev));
+        void kernelClientPluginLoader.sync();
+        setNotice(t('kplug.uninstalled', { id }));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.saveFail'));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [t],
+  );
+
+  const toggleExpand = (plugin: KernelPluginView) => {
+    const nextOpen = !expandedIds[plugin.id];
+    setExpandedIds((prev) => ({ ...prev, [plugin.id]: nextOpen }));
+    if (nextOpen) {
+      setScopeDrafts((s) => ({ ...s, [plugin.id]: plugin.scope }));
+      setConfigDrafts((c) => ({ ...c, [plugin.id]: { ...plugin.config } }));
+      if (!plugin.builtin) {
+        void loadBackups(plugin.id);
+      }
+    } else if (confirmUninstallId === plugin.id) {
+      setConfirmUninstallId(null);
+    }
   };
 
   return (
@@ -241,6 +329,15 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                       >
                         {statusLabel}
                       </span>
+                      {plugin.clientEntry && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded-full border border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono font-medium"
+                          title={plugin.clientEntry}
+                        >
+                          {t('kplug.uiBundle')}
+                          {plugin.clientBundleHash ? ` · ${plugin.clientBundleHash.slice(0, 7)}` : ''}
+                        </span>
+                      )}
                     </div>
                     <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">{plugin.description}</p>
                     {plugin.missingServices.length > 0 && (
@@ -443,6 +540,55 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
                       >
                         {t('kplug.cfg.save')}
                       </button>
+                    </div>
+                  )}
+
+                  {!plugin.builtin && (
+                    <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 flex-wrap">
+                      {(backupsById[plugin.id]?.length ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRollback(plugin.id, backupsById[plugin.id]?.[0]?.stamp)}
+                          title={backupsById[plugin.id]?.[0]?.stamp}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{t('kplug.rollback')}</span>
+                        </button>
+                      )}
+
+                      {confirmUninstallId === plugin.id ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setConfirmUninstallId(null)}
+                            className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                          >
+                            {t('kplug.cancel')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleUninstall(plugin.id)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/40 bg-rose-500/15 text-[11px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{t('kplug.uninstallConfirm')}</span>
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setConfirmUninstallId(plugin.id)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 bg-[var(--bg-surface)] text-[11px] text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{t('kplug.uninstall')}</span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

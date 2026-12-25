@@ -1,6 +1,7 @@
 import { reduceScheduleEvent } from '../../store/reducers';
 import { applySwarmEvent, fetchSwarmsForConversation, refreshActiveSwarmDrawer } from '../../store/swarmStore';
 import { markSubagentRealtimeReady } from '../../lib/subagentsFetch';
+import { kernelClientPluginLoader } from '../../plugins/clientLoader';
 import { applyMemoryEvent, parseEventData } from '../appEventHelpers';
 import {
   bumpSseReconnectSeq,
@@ -79,6 +80,7 @@ export function handleGlobal(_e: Event, ctx: SseCtx, scope: EventScope): void {
         ctx.live.bootstrapTimer = setTimeout(() => {
           ctx.live.bootstrapTimer = undefined;
           void ctx.loadBootstrapRef.current();
+          void kernelClientPluginLoader.sync();
         }, 250);
       }
 

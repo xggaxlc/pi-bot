@@ -15,13 +15,8 @@ export {
   type ListSlotProps,
   type SingleSlotProps,
 } from './Slot';
-export {
-  createPlatformModules,
-  defineClientPlugin,
-  installPlatformModules,
-  type PiBotClientSdk,
-  type PlatformModules,
-} from './platformModules';
+export { defineClientPlugin } from './defineClientPlugin';
+export type { PiBotClientSdk, PlatformModules } from './platformModules';
 export {
   KernelClientPluginLoader,
   kernelClientPluginLoader,

@@ -560,4 +560,11 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.scope.save': "儲存範圍",
   'kplug.cfg.title': "外掛設定",
   'kplug.cfg.save': "儲存設定",
+  'kplug.uiBundle': "UI",
+  'kplug.rollback': "回復",
+  'kplug.rolledBack': "已將核心外掛「{id}」回復至 {stamp}",
+  'kplug.uninstall': "解除安裝",
+  'kplug.uninstallConfirm': "確認解除安裝",
+  'kplug.uninstalled': "已解除安裝核心外掛「{id}」",
+  'kplug.cancel': "取消",
 };
