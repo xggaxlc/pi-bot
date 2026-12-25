@@ -23,6 +23,7 @@ import type { PluginServices } from '../runtime/services.js';
 import { KernelAcpService } from './acp-registry.js';
 import { KernelChannelService } from './channel-service.js';
 import { KernelClientBundler } from './client-bundler.js';
+import { isRegularDir, isRegularFile } from './deps.js';
 import { KernelHarnessService } from './harness-registry.js';
 import {
   KERNEL_PLUGIN_FIBER_PREFIX,
@@ -436,6 +437,8 @@ export class PluginKernel implements KernelPluginHostApi {
       const missingServices = status === 'pending' ? this.computeMissingServices(record) : [];
 
       const clientBundleHash = manifest?.clientEntry ? this.clientBundler.getCachedHash(record.id) : undefined;
+      const hasPackageJson = isRegularFile(path.join(record.dir, 'package.json'));
+      const hasNodeModules = isRegularDir(path.join(record.dir, 'node_modules'));
       out.push({
         id: record.id,
         name: manifest?.name ?? record.id,
@@ -458,6 +461,8 @@ export class PluginKernel implements KernelPluginHostApi {
         registeredRoutes: this.http.routesOf(record.id),
         ...(manifest?.configSchema ? { configSchema: manifest.configSchema } : {}),
         ...(manifest?.botConfigSchema ? { botConfigSchema: manifest.botConfigSchema } : {}),
+        ...(hasPackageJson ? { hasPackageJson: true } : {}),
+        ...(hasNodeModules ? { hasNodeModules: true } : {}),
         installedAt: reg?.installedAt ?? 0,
         updatedAt: reg?.updatedAt ?? 0,
       });

@@ -62,6 +62,8 @@ export interface KernelPluginView {
   registeredRoutes: KernelPluginRegisteredRoute[];
   configSchema?: ExtensionConfigField[];
   botConfigSchema?: ExtensionConfigField[];
+  hasPackageJson?: boolean;
+  hasNodeModules?: boolean;
   installedAt: number;
   updatedAt: number;
 }
@@ -214,6 +216,14 @@ export interface KernelCreatorManageResult {
   ok: boolean;
   id: string;
   uninstalled?: boolean;
+  plugin?: KernelPluginView;
+  error?: string;
+}
+
+export interface KernelPluginInstallDepsResult {
+  ok: boolean;
+  id: string;
+  output?: string;
   plugin?: KernelPluginView;
   error?: string;
 }

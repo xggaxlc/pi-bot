@@ -4,12 +4,12 @@ import path from 'node:path';
 import * as esbuild from 'esbuild';
 import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 
-export const MAX_CLIENT_BUNDLE_BYTES = 512 * 1024;
+export const MAX_CLIENT_BUNDLE_BYTES = 2 * 1024 * 1024;
 
 const CLIENT_ENTRY_EXT_RE = /\.(?:tsx|ts|mts|jsx|js|mjs)$/i;
-const LOCAL_MODULE_EXT_RE = /\.(?:tsx|ts|mts|jsx|js|mjs|json)$/i;
-const STRIPPABLE_EXT_RE = /\.(?:js|jsx|mjs|ts|tsx|mts)$/i;
-const RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.mts', '.jsx', '.js', '.mjs', '.json'] as const;
+const LOCAL_MODULE_EXT_RE = /\.(?:tsx|ts|mts|jsx|js|mjs|cjs|json|css)$/i;
+const STRIPPABLE_EXT_RE = /\.(?:js|jsx|mjs|cjs|ts|tsx|mts)$/i;
+const RESOLVE_EXTENSIONS = ['.tsx', '.ts', '.mts', '.jsx', '.js', '.mjs', '.cjs', '.json', '.css'] as const;
 
 const SHARED_SHIMS: Readonly<Record<string, string>> = {
   react: buildSharedShim(
@@ -91,6 +91,20 @@ function pathExistsOrSymlink(target: string): boolean {
   }
 }
 
+function resolvePluginNodeModulesDir(realDir: string): string | undefined {
+  const candidate = path.join(realDir, 'node_modules');
+  if (!pathExistsOrSymlink(candidate)) return undefined;
+  try {
+    const stat = fs.lstatSync(candidate);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return undefined;
+    const realNm = realpathIfExists(candidate);
+    if (!realNm || !isContainedInDir(realDir, realNm)) return undefined;
+    return realNm;
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveContainedFile(realDir: string, candidate: string, label: string): string {
   if (!pathExistsOrSymlink(candidate)) {
     throw new Error(`${label} not found`);
@@ -131,7 +145,9 @@ function resolveLocalModuleCandidate(resolveDir: string, spec: string): string |
   return undefined;
 }
 
-function createSharedPlugin(realDir: string, realEntry: string): esbuild.Plugin {
+function createSharedPlugin(pluginId: string, realDir: string, realEntry: string): esbuild.Plugin {
+  const realNodeModulesDir = resolvePluginNodeModulesDir(realDir);
+
   return {
     name: 'pibot-shared',
     setup(build) {
@@ -148,9 +164,12 @@ function createSharedPlugin(realDir: string, realEntry: string): esbuild.Plugin 
         return { contents, loader: 'js' };
       });
 
-      build.onResolve({ filter: /.*/ }, (args) => {
+      build.onResolve({ filter: /.*/ }, async (args) => {
         if (args.namespace === 'pibot-shared') {
           return { errors: [{ text: `Unexpected import '${args.path}' from shared shim` }] };
+        }
+        if (args.pluginData?.fromPluginNodeModules) {
+          return undefined;
         }
         if (args.kind === 'entry-point') {
           try {
@@ -160,20 +179,65 @@ function createSharedPlugin(realDir: string, realEntry: string): esbuild.Plugin 
           }
         }
         if (!args.path.startsWith('.') && !path.isAbsolute(args.path)) {
-          return {
-            errors: [
-              {
-                text: `Unsupported bare import '${args.path}' in client plugin bundle`,
-              },
-            ],
-          };
+          if (!realNodeModulesDir) {
+            return {
+              errors: [
+                {
+                  text: `Unsupported bare import '${args.path}' in client plugin bundle`,
+                },
+              ],
+            };
+          }
+          const resolved = await build.resolve(args.path, {
+            resolveDir: args.resolveDir || realDir,
+            kind: args.kind,
+            pluginData: { fromPluginNodeModules: true },
+          });
+          if (resolved.errors.length > 0 || !resolved.path) {
+            return {
+              errors: [
+                {
+                  text: `Cannot resolve package '${args.path}' in plugin node_modules`,
+                },
+              ],
+            };
+          }
+          const realResolved = realpathIfExists(resolved.path);
+          if (!realResolved || !isContainedInDir(realNodeModulesDir, realResolved)) {
+            return {
+              errors: [
+                {
+                  text: `Package '${args.path}' escapes plugin node_modules directory`,
+                },
+              ],
+            };
+          }
+          return { path: realResolved };
         }
 
         const resolveDir = args.resolveDir || realDir;
+        const fromNodeModules = Boolean(
+          realNodeModulesDir && (samePath(realNodeModulesDir, resolveDir) || isContainedInDir(realNodeModulesDir, resolveDir)),
+        );
+        const boundaryDir = fromNodeModules && realNodeModulesDir ? realNodeModulesDir : realDir;
         const candidate = resolveLocalModuleCandidate(resolveDir, args.path);
         if (!candidate) {
+          if (fromNodeModules) {
+            const resolved = await build.resolve(args.path, {
+              resolveDir,
+              kind: args.kind,
+              pluginData: { fromPluginNodeModules: true },
+            });
+            if (resolved.errors.length === 0 && resolved.path) {
+              const realResolved = realpathIfExists(resolved.path);
+              if (realResolved && isContainedInDir(boundaryDir, realResolved)) {
+                return { path: realResolved };
+              }
+              return { errors: [{ text: `Import escapes plugin directory: ${args.path}` }] };
+            }
+          }
           const attempted = path.resolve(resolveDir, args.path);
-          if (!isContainedInDir(realDir, attempted)) {
+          if (!isContainedInDir(boundaryDir, attempted)) {
             return { errors: [{ text: `Import escapes plugin directory: ${args.path}` }] };
           }
           return { errors: [{ text: `Cannot resolve relative import '${args.path}'` }] };
@@ -181,7 +245,7 @@ function createSharedPlugin(realDir: string, realEntry: string): esbuild.Plugin 
 
         let realTarget: string;
         try {
-          realTarget = resolveContainedFile(realDir, candidate, `Import '${args.path}'`);
+          realTarget = resolveContainedFile(boundaryDir, candidate, `Import '${args.path}'`);
         } catch (error) {
           return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
         }
@@ -191,6 +255,32 @@ function createSharedPlugin(realDir: string, realEntry: string): esbuild.Plugin 
         }
 
         return { path: realTarget };
+      });
+
+      build.onLoad({ filter: /\.css$/i, namespace: 'file' }, async (args) => {
+        let realTarget: string;
+        try {
+          realTarget = resolveContainedFile(realDir, args.path, `Stylesheet '${path.basename(args.path)}'`);
+        } catch (error) {
+          return { errors: [{ text: error instanceof Error ? error.message : String(error) }] };
+        }
+        try {
+          const rawCss = fs.readFileSync(realTarget, 'utf8');
+          const transformed = await esbuild.transform(rawCss, {
+            loader: 'css',
+            minify: true,
+            logLevel: 'silent',
+          });
+          const contents = [
+            `const __css = ${JSON.stringify(transformed.code)};`,
+            `const __reg = globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__;`,
+            `if (typeof __reg === 'function') __reg(${JSON.stringify(pluginId)}, __css);`,
+            `export default __css;`,
+          ].join('\n');
+          return { contents, loader: 'js' };
+        } catch (error) {
+          return { errors: [{ text: `CSS transform failed for '${path.basename(args.path)}': ${error instanceof Error ? error.message : String(error)}` }] };
+        }
       });
 
       build.onLoad({ filter: /.*/, namespace: 'file' }, (args) => {
@@ -219,8 +309,10 @@ export interface CompiledClientBundle {
  * - Compiles `<pluginDir>/<manifest.clientEntry>` (TSX/TS/JSX/JS) into browser ESM.
  * - Rewrites shared host modules (`react`, `react/jsx-runtime`, `react-dom`, `pi-bot/client`)
  *   to read from `globalThis.__PI_BOT_MODULES__[...]`.
+ * - Resolves bare npm packages strictly from `<pluginDir>/node_modules/` when present.
+ * - Inlines plugin `.css` imports via `globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__`.
  * - Enforces strict `realpathSync` containment inside `pluginDir` for entry and all imports.
- * - Caps compiled output size at 512 KiB and caches by `pluginId` with SHA-256 content hash.
+ * - Caps compiled output size at 2 MiB and caches by `pluginId` with SHA-256 content hash.
  */
 export class KernelClientBundler {
   private readonly cache = new Map<string, CompiledClientBundle>();
@@ -267,7 +359,7 @@ export class KernelClientBundler {
       tsconfigRaw: '{}',
       define: { 'process.env.NODE_ENV': '"production"' },
       logLevel: 'silent',
-      plugins: [createSharedPlugin(realDir, realEntry)],
+      plugins: [createSharedPlugin(pluginId, realDir, realEntry)],
     });
 
     const jsOutput = result.outputFiles.find((file) => file.path.endsWith('.js')) ?? result.outputFiles[0];

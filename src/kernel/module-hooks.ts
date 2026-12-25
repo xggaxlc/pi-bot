@@ -80,18 +80,30 @@ function findOwningRoot(filePath: string): string | undefined {
   return undefined;
 }
 
+function isInsidePluginNodeModules(root: string, filePath: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(filePath));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const parts = rel.split(path.sep);
+  return parts[0] === 'node_modules';
+}
+
 /**
  * Converts a `file://` URL (possibly carrying `?v=...` or tsx's encoded `%3Fv=...`) into
- * a clean local path if and only if it resides strictly inside the specified (or any registered) plugin root.
+ * a clean local path if and only if it resides strictly inside the specified (or any registered) plugin root
+ * and is NOT inside that plugin's `node_modules/` directory (which must use native Node ESM/CJS rules).
  */
 function cleanFilePathFromUrl(rawUrl: string, requiredRoot?: string): string | undefined {
   if (pluginRoots.size === 0) return undefined;
   const resolved = rawFilePathFromUrl(rawUrl);
   if (!resolved) return undefined;
   if (requiredRoot) {
-    return isStrictlyInsideRoot(requiredRoot, resolved) ? resolved : undefined;
+    if (!isStrictlyInsideRoot(requiredRoot, resolved)) return undefined;
+    if (isInsidePluginNodeModules(requiredRoot, resolved)) return undefined;
+    return resolved;
   }
-  return findOwningRoot(resolved) ? resolved : undefined;
+  const owner = findOwningRoot(resolved);
+  if (!owner || isInsidePluginNodeModules(owner, resolved)) return undefined;
+  return resolved;
 }
 
 function extractCacheQuery(rawUrl: string): string {
@@ -171,7 +183,7 @@ export function installKernelModuleHooks(): void {
       if ((specifier.startsWith('./') || specifier.startsWith('../')) && context.parentURL) {
         const parentPath = rawFilePathFromUrl(context.parentURL);
         const parentRoot = parentPath ? findOwningRoot(parentPath) : undefined;
-        if (parentRoot) {
+        if (parentRoot && parentPath && !isInsidePluginNodeModules(parentRoot, parentPath)) {
           const parentBase = context.parentURL.split(/[?#]/, 1)[0]!;
           const decodedParent = parentBase.replace(/%3f[^/]*$/i, '');
           const candidateUrl = new URL(specifier, decodedParent).href;
