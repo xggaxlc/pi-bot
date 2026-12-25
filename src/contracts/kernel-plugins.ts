@@ -36,7 +36,7 @@ export interface KernelPluginRegisteredTool {
 }
 
 export interface KernelPluginRegisteredRoute {
-  kind: 'api' | 'webhook';
+  kind: 'api' | 'webhook' | 'ws';
   prefix: string;
 }
 

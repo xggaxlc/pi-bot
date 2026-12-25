@@ -59,6 +59,7 @@ import { registerFeishu } from './routes/feishu.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { defaultAllowedHosts, hostGuard, parseAllowedHosts } from './routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
+import { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } from './routes/ws-guard.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
@@ -700,6 +701,7 @@ const port = DEFAULTS.port;
 let httpServer: ReturnType<typeof serve> | undefined;
 let desktopWs: DesktopWebSocketHandle | undefined;
 let browserExtWsClose: (() => Promise<void>) | undefined;
+let kernelWsClose: (() => Promise<void>) | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
@@ -737,6 +739,10 @@ if (!process.env.PI_BOT_NO_SERVE) {
     allowedOrigins,
   });
   browserExtWsClose = platform.browserExt.attach(httpServer);
+  kernelWsClose = platform.kernel.http.attachUpgradeServer(httpServer, {
+    verifyUpgrade: (req) => verifyWebSocketUpgradeRequest(req, { allowedHosts: extraAllowedHosts, allowedOrigins }),
+    verifyHostOnly: (req) => verifyWebSocketHostOnly(req, { allowedHosts: extraAllowedHosts }),
+  });
 }
 
 export { app, platform, maintenance, desktopService };
@@ -747,6 +753,7 @@ const stopAll = async () => {
   alarmAudit.stop();
   httpServer?.close();
   await desktopWs?.close();
+  await kernelWsClose?.();
   await browserExtWsClose?.();
   (httpServer as { closeIdleConnections?: () => void } | undefined)?.closeIdleConnections?.();
   await desktopService.stop();

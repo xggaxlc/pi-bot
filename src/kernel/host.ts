@@ -34,6 +34,7 @@ import {
   type LoadedKernelPlugin,
 } from './host-loader.js';
 import { KernelHttpService } from './http-registry.js';
+import { KernelMediaService } from './media-service.js';
 import {
   DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
   DEFAULT_KERNEL_LOAD_TIMEOUT_MS,
@@ -67,7 +68,8 @@ const log = createLogger('kernel');
  * - Consume AND provide composable services with automatic `inject` dependency ordering;
  * - Register `pi-durable` extensions (tools, sections, hooks, wraps, durable tasks, namespaces);
  * - Register dynamic ACP Platform Bridge tools (with unified `evaluateCall` approval);
- * - Mount dynamic Hono API (`/api/p/:id/*`) and webhook (`/api/webhooks/p/:id/*`) routes;
+ * - Mount dynamic Hono API (`/api/p/:id/*`), webhook (`/api/webhooks/p/:id/*`), and WebSocket (`/api/p/:id/ws*`) routes;
+ * - Use host media encoding/transcoding (`ctx.media`) without bundling native binaries;
  * - Access per-plugin isolated secrets (`secrets/plugins/<id>.json`) and SQLite DBs (`plugin-data/<id>/`);
  * - Hot-reload cleanly via Cordis fiber disposal with bounded timeouts and fenced late effects.
  */
@@ -75,6 +77,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly root: Context;
   readonly db: KernelPluginsDb;
   readonly http = new KernelHttpService();
+  readonly media = new KernelMediaService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
   readonly channels = new KernelChannelService();
@@ -140,6 +143,7 @@ export class PluginKernel implements KernelPluginHostApi {
 
     // Provide built-in kernel infrastructure services immediately.
     this.provideCore('http', this.http);
+    this.provideCore('media', this.media);
     this.provideCore('harness', this.harness);
     this.provideCore('acp', this.acp);
     this.provideCore('channels', this.channels);
