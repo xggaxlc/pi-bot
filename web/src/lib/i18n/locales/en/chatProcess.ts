@@ -32,6 +32,7 @@ export const enChatProcess = {
   'chat.handoff.taskEndedHint': "Task finished · To continue, return to the main chat with {name}",
   'chat.handoff.backToMain': "Back to main chat →",
   'chat.handoff.instrPlaceholderActive': "Add follow-up instructions or corrections (Enter to send, Shift+Enter newline)…",
+  'chat.handoff.instrPlaceholderActiveTouch': "Add follow-up instructions or corrections…",
   'chat.handoff.instrPlaceholderQueued': "Queued for startup; you can append instructions once started…",
   'chat.handoff.abortTitle': "Abort current task or subagent",
   'chat.handoff.abortBtn': "Abort",

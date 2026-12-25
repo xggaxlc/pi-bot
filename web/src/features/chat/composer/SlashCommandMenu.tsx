@@ -8,6 +8,7 @@ import {
   type SlashMenuItem,
 } from '../../../lib/slashCommands';
 import { useI18n } from '../../../lib/i18n';
+import { isTouchDevice } from './inputPolicy';
 
 export interface SlashActionContext {
   consume: () => void;
@@ -59,6 +60,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
       }
     : null;
   const { t } = useI18n();
+  const isTouch = isTouchDevice();
   const { present, visible, value } = usePresenceValue(snapshot, 120);
 
   if (!present || !value) return null;
@@ -77,8 +79,12 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
     >
       <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
         {value.hasSkillOptions
-          ? t('chat.slash.skillsFooter')
-          : t('chat.slash.commandsFooter')}
+          ? isTouch
+            ? t('chat.slash.skillsFooterTouch')
+            : t('chat.slash.skillsFooter')
+          : isTouch
+            ? t('chat.slash.commandsFooterTouch')
+            : t('chat.slash.commandsFooter')}
       </div>
       {value.slashSkillEmpty ? (
         <div data-testid="slash-command-empty" className="px-2.5 py-2 text-xs text-[var(--text-muted)]">
