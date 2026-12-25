@@ -574,13 +574,13 @@ export class KernelPluginCreatorService {
         throw error;
       }
 
-      if (input.enable !== undefined || input.scope !== undefined || input.config !== undefined) {
-        await this.kernel.presetPluginState(id, {
-          ...(input.enable !== undefined ? { enabled: input.enable } : {}),
-          ...(input.scope !== undefined ? { scope: input.scope } : {}),
-          ...(input.config !== undefined ? { config: input.config } : {}),
-        });
-      }
+      // Always run under the kernel lock so first-time installs default to enabled
+      // while overwrites without explicit patch keep their existing registry state.
+      await this.kernel.presetPluginState(id, {
+        ...(input.enable !== undefined ? { enabled: input.enable } : {}),
+        ...(input.scope !== undefined ? { scope: input.scope } : {}),
+        ...(input.config !== undefined ? { config: input.config } : {}),
+      });
 
       const plugin = await this.kernel.reloadPlugin(id);
       const failed = plugin?.status === 'error';

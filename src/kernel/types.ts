@@ -109,5 +109,7 @@ export interface KernelPluginOptions {
   dataDir?: string;
   dbFile?: string;
   safeMode?: boolean;
+  loadTimeoutMs?: number;
+  disposeTimeoutMs?: number;
   onGlobalChange?: () => void;
 }

@@ -66,6 +66,17 @@ export class KernelStorageService {
     return db;
   }
 
+  closeHandle(pluginId: string, db: DatabaseSync): void {
+    const set = this.handles.get(pluginId);
+    if (!set || !set.delete(db)) return;
+    if (set.size === 0) this.handles.delete(pluginId);
+    try {
+      db.close();
+    } catch {
+      // Ignore already-closed handles during cascading teardown.
+    }
+  }
+
   closeForPlugin(pluginId: string): void {
     const set = this.handles.get(pluginId);
     if (!set) return;

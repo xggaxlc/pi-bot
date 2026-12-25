@@ -1,14 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { Context, type Fiber } from 'cordis';
+import { Context } from 'cordis';
 import type { Registry } from '@earendil-works/pi-durable';
 import { PATHS } from '../config.js';
 import type { ExtensionConfigField, ExtensionScope } from '../contracts/extensions.js';
 import type {
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
-  KernelPluginManifest,
   KernelPluginsListResponse,
   KernelPluginStatus,
   KernelPluginView,
@@ -26,21 +24,29 @@ import { KernelAcpService } from './acp-registry.js';
 import { KernelChannelService } from './channel-service.js';
 import { KernelClientBundler } from './client-bundler.js';
 import { KernelHarnessService } from './harness-registry.js';
+import {
+  KERNEL_PLUGIN_FIBER_PREFIX,
+  disposePluginRecord,
+  disposeRootFiberBounded,
+  loadPluginFromDir,
+  settleAllPluginFibers,
+  type KernelLoaderContext,
+  type LoadedKernelPlugin,
+} from './host-loader.js';
 import { KernelHttpService } from './http-registry.js';
+import {
+  DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
+  DEFAULT_KERNEL_LOAD_TIMEOUT_MS,
+  resolveTimeoutMs,
+} from './lifecycle-guard.js';
 import {
   assertConfigSizeLimit,
   errorText,
-  extractPluginEntry,
-  invokePluginComponent,
   resolveConfigDefaults,
-  resolveContainedPluginEntry,
   sanitizeConfigObject,
-  type PluginModuleShape,
 } from './loader-utils.js';
-import { validateKernelPluginManifest } from './manifest.js';
 import {
   installKernelModuleHooks,
-  registerKernelPluginRoot,
   unregisterKernelPluginRoot,
 } from './module-hooks.js';
 import { KernelSecretsService } from './secrets-vault.js';
@@ -53,23 +59,6 @@ import type {
 } from './types.js';
 
 const log = createLogger('kernel');
-const KERNEL_PLUGIN_FIBER_PREFIX = 'kernel-plugin:';
-
-interface LoadedKernelPlugin {
-  id: string;
-  dir: string;
-  realDir?: string;
-  builtin: boolean;
-  manifest?: KernelPluginManifest;
-  inject: string[];
-  provides: string[];
-  status: KernelPluginStatus;
-  error?: string;
-  missingServices: string[];
-  fiber?: Fiber;
-  /** True while we intentionally called `dispose()` for disable/reload/uninstall. */
-  manualTeardown: boolean;
-}
 
 /**
  * Cordis-powered in-process Plugin Microkernel (`Platform.kernel`).
@@ -80,7 +69,7 @@ interface LoadedKernelPlugin {
  * - Register dynamic ACP Platform Bridge tools (with unified `evaluateCall` approval);
  * - Mount dynamic Hono API (`/api/p/:id/*`) and webhook (`/api/webhooks/p/:id/*`) routes;
  * - Access per-plugin isolated secrets (`secrets/plugins/<id>.json`) and SQLite DBs (`plugin-data/<id>/`);
- * - Hot-reload cleanly via Cordis fiber disposal with cascading teardown and zero leftover state.
+ * - Hot-reload cleanly via Cordis fiber disposal with bounded timeouts and fenced late effects.
  */
 export class PluginKernel implements KernelPluginHostApi {
   readonly root: Context;
@@ -96,12 +85,17 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly pluginsDir: string;
   readonly builtinPluginsDir?: string;
   private readonly safeMode: boolean;
+  private readonly loadTimeoutMs: number;
+  private readonly disposeTimeoutMs: number;
   private readonly onGlobalChange?: () => void;
 
   private readonly records = new Map<string, LoadedKernelPlugin>();
   private readonly coreServices = new Set<string>();
+  private readonly loaderCtx: KernelLoaderContext;
   private opChain: Promise<unknown> = Promise.resolve();
   private importSeq = 0;
+  private attemptSeq = 0;
+  private hasUnsettledFibers = false;
   private started = false;
   private stopping = false;
 
@@ -117,9 +111,29 @@ export class PluginKernel implements KernelPluginHostApi {
     this.storage = new KernelStorageService(options.dataDir ?? PATHS.kernelPluginData);
     this.db = new KernelPluginsDb(options.dbFile ?? PATHS.kernelPluginsDb);
     this.safeMode = options.safeMode ?? process.env.PI_BOT_SAFE_MODE === '1';
+    this.loadTimeoutMs = resolveTimeoutMs(options.loadTimeoutMs, DEFAULT_KERNEL_LOAD_TIMEOUT_MS);
+    this.disposeTimeoutMs = resolveTimeoutMs(options.disposeTimeoutMs, DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS);
     this.onGlobalChange = options.onGlobalChange;
 
     this.root = new Context();
+
+    this.loaderCtx = {
+      root: this.root,
+      db: this.db,
+      clientBundler: this.clientBundler,
+      records: this.records,
+      loadTimeoutMs: this.loadTimeoutMs,
+      disposeTimeoutMs: this.disposeTimeoutMs,
+      isStopping: () => this.stopping,
+      nextImportSeq: () => ++this.importSeq,
+      nextAttemptSeq: () => ++this.attemptSeq,
+      markUnsettledFiber: () => {
+        this.hasUnsettledFibers = true;
+      },
+      hasUnsettledFiber: () => this.hasUnsettledFibers,
+      cleanupPluginResources: (pluginId) => this.cleanupPluginResources(pluginId),
+      computeMissingServices: (record) => this.computeMissingServices(record),
+    };
 
     // Wire visibility checks into registries before any plugin runs.
     this.acp.bindVisibility((pluginId, botId) => this.isEnabledForBot(pluginId, botId));
@@ -195,6 +209,8 @@ export class PluginKernel implements KernelPluginHostApi {
     await this.withLock(async () => {
       if (!EXTENSION_ID_RE.test(id)) throw new Error(`Invalid kernel plugin id: '${id}'`);
       const current = this.db.getRegistry(id);
+      const hasPatch = patch.enabled !== undefined || patch.scope !== undefined || patch.config !== undefined;
+      if (current && !hasPatch) return;
       const nextEnabled = patch.enabled ?? current?.enabled ?? true;
       const nextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current?.scope;
       const nextConfig = patch.config
@@ -215,7 +231,7 @@ export class PluginKernel implements KernelPluginHostApi {
     }
     const record = this.records.get(id);
     if (record) {
-      await this.disposeRecord(record, true);
+      await disposePluginRecord(this.loaderCtx, record, true);
       if (record.realDir) unregisterKernelPluginRoot(record.realDir);
       this.records.delete(id);
     }
@@ -255,13 +271,21 @@ export class PluginKernel implements KernelPluginHostApi {
   async stop(): Promise<void> {
     await this.withLock(async () => {
       this.stopping = true;
-      for (const record of Array.from(this.records.values())) {
-        await this.disposeRecord(record, true);
+      const disposeDeadline = performance.now() + this.disposeTimeoutMs;
+      const records = Array.from(this.records.values());
+      await Promise.allSettled(
+        records.map((record) => disposePluginRecord(this.loaderCtx, record, true, disposeDeadline)),
+      );
+      for (const record of records) {
         if (record.realDir) unregisterKernelPluginRoot(record.realDir);
       }
-      try { await this.root.fiber.dispose(); } catch (error) { log.warn('kernel root fiber dispose warning', error); }
+      await disposeRootFiberBounded(this.loaderCtx, disposeDeadline);
       this.storage.closeAll();
-      try { this.db.close(); } catch (error) { log.warn('closing kernel-plugins.db failed', error); }
+      try {
+        this.db.close();
+      } catch (error) {
+        log.warn('closing kernel-plugins.db failed', error);
+      }
     });
   }
 
@@ -292,26 +316,31 @@ export class PluginKernel implements KernelPluginHostApi {
     scanRoot(this.builtinPluginsDir, true);
     scanRoot(this.pluginsDir, false);
 
-    // Unload plugins whose directories were removed.
+    const disposeDeadline = performance.now() + this.disposeTimeoutMs;
+    const toRemove: LoadedKernelPlugin[] = [];
     for (const existingId of Array.from(this.records.keys())) {
       if (!discovered.has(existingId)) {
-        const rec = this.records.get(existingId)!;
-        await this.disposeRecord(rec, true);
-        if (rec.realDir) unregisterKernelPluginRoot(rec.realDir);
-        this.records.delete(existingId);
+        toRemove.push(this.records.get(existingId)!);
       }
     }
-
     const sortedEntries = [...discovered.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-    for (const [id] of sortedEntries) {
-      const prev = this.records.get(id);
-      if (prev) await this.disposeRecord(prev, true);
-    }
-    for (const [id, info] of sortedEntries) {
-      await this.loadFromDir(info.dir, id, info.builtin);
+    const toReload = sortedEntries
+      .map(([id]) => this.records.get(id))
+      .filter((r): r is LoadedKernelPlugin => Boolean(r));
+
+    await Promise.allSettled(
+      [...toRemove, ...toReload].map((rec) => disposePluginRecord(this.loaderCtx, rec, true, disposeDeadline)),
+    );
+    for (const rec of toRemove) {
+      if (rec.realDir) unregisterKernelPluginRoot(rec.realDir);
+      this.records.delete(rec.id);
     }
 
-    await this.settleAllFibers();
+    for (const [id, info] of sortedEntries) {
+      await loadPluginFromDir(this.loaderCtx, info.dir, id, info.builtin);
+    }
+
+    await settleAllPluginFibers(this.loaderCtx);
     if (this.started && !this.stopping) this.onGlobalChange?.();
   }
 
@@ -326,9 +355,9 @@ export class PluginKernel implements KernelPluginHostApi {
     const loc = this.getPluginLocation(id);
     if (!loc) return undefined;
     const existing = this.records.get(id);
-    if (existing) await this.disposeRecord(existing, true);
-    await this.loadFromDir(loc.dir, id, loc.builtin);
-    await this.settleAllFibers();
+    if (existing) await disposePluginRecord(this.loaderCtx, existing, true);
+    await loadPluginFromDir(this.loaderCtx, loc.dir, id, loc.builtin);
+    await settleAllPluginFibers(this.loaderCtx);
     this.onGlobalChange?.();
     return this.getPlugin(id);
   }
@@ -347,7 +376,7 @@ export class PluginKernel implements KernelPluginHostApi {
     const record = this.records.get(id);
     if (!record || !record.manifest) return undefined;
 
-    const current = this.db.getRegistry(id) ?? this.db.upsertRegistry({ pluginId: id, enabled: true });
+    const current = this.db.getRegistry(id) ?? this.db.upsertRegistry({ pluginId: id, enabled: record.builtin });
     const nextEnabled = patch.enabled ?? current.enabled;
     const nextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current.scope;
     const nextConfig = patch.config
@@ -368,15 +397,15 @@ export class PluginKernel implements KernelPluginHostApi {
     }
 
     if (!nextEnabled) {
-      await this.disposeRecord(record, true);
+      await disposePluginRecord(this.loaderCtx, record, true);
       record.status = 'disabled';
       record.missingServices = [];
       record.error = undefined;
     } else if (patch.enabled === true || patch.config !== undefined) {
-      await this.disposeRecord(record, true);
+      await disposePluginRecord(this.loaderCtx, record, true);
       if (this.started && !this.stopping && !this.safeMode) {
-        await this.loadFromDir(record.dir, id, record.builtin);
-        await this.settleAllFibers();
+        await loadPluginFromDir(this.loaderCtx, record.dir, id, record.builtin);
+        await settleAllPluginFibers(this.loaderCtx);
       }
     }
 
@@ -513,226 +542,6 @@ export class PluginKernel implements KernelPluginHostApi {
     if (!reg?.enabled || reg.scope?.scope === 'off') return undefined;
     const bundled = await this.clientBundler.bundle(id, record.dir, record.manifest.clientEntry);
     return { code: bundled.code, hash: bundled.hash };
-  }
-
-  // ── Internal loading & Cordis lifecycle management ────────────────────────
-
-  private setErrorRecord(
-    id: string,
-    dir: string,
-    builtin: boolean,
-    error: string,
-    manifest?: KernelPluginManifest,
-  ): void {
-    this.records.set(id, {
-      id,
-      dir,
-      builtin,
-      ...(manifest ? { manifest } : {}),
-      inject: manifest?.inject ?? [],
-      provides: manifest?.provides ?? [],
-      status: 'error',
-      error,
-      missingServices: [],
-      manualTeardown: false,
-    });
-  }
-
-  private async loadFromDir(pluginDir: string, dirName: string, builtin: boolean): Promise<void> {
-    if (!EXTENSION_ID_RE.test(dirName)) {
-      this.setErrorRecord(dirName, pluginDir, builtin, `插件目录名 '${dirName}' 不符合 id 规范`);
-      return;
-    }
-
-    const manifestFile = path.join(pluginDir, 'plugin.json');
-    let parsedRaw: unknown;
-    try {
-      parsedRaw = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-    } catch (error) {
-      this.setErrorRecord(dirName, pluginDir, builtin, `plugin.json parse error: ${errorText(error)}`);
-      return;
-    }
-
-    const validated = validateKernelPluginManifest(parsedRaw);
-    if (!validated.ok) {
-      this.setErrorRecord(dirName, pluginDir, builtin, validated.errors.join('; '));
-      return;
-    }
-
-    const manifest = validated.manifest;
-    if (manifest.id !== dirName) {
-      this.setErrorRecord(dirName, pluginDir, builtin, `plugin.json id ('${manifest.id}') 必须与目录名 ('${dirName}') 一致`, manifest);
-      return;
-    }
-
-    // Strict realpath containment check for entry file (reject symlinks escaping plugin dir).
-    let realDir: string;
-    let realEntry: string;
-    try {
-      ({ realDir, realEntry } = resolveContainedPluginEntry(pluginDir, manifest.entry));
-    } catch (error) {
-      this.setErrorRecord(manifest.id, pluginDir, builtin, errorText(error), manifest);
-      return;
-    }
-
-    const reg = this.db.getRegistry(manifest.id) ?? this.db.upsertRegistry({ pluginId: manifest.id, enabled: true });
-    const record: LoadedKernelPlugin = {
-      id: manifest.id,
-      dir: pluginDir,
-      realDir,
-      builtin,
-      manifest,
-      inject: [...(manifest.inject ?? [])],
-      provides: [...(manifest.provides ?? [])],
-      status: reg.enabled ? 'pending' : 'disabled',
-      missingServices: [],
-      manualTeardown: false,
-    };
-    this.records.set(manifest.id, record);
-
-    if (!reg.enabled) return;
-
-    let mod: PluginModuleShape;
-    try {
-      registerKernelPluginRoot(realDir);
-      const url = `${pathToFileURL(realEntry).href}?v=${++this.importSeq}`;
-      mod = (await import(url)) as PluginModuleShape;
-    } catch (error) {
-      record.status = 'error';
-      record.error = `Failed to import ${manifest.entry}: ${errorText(error)}`;
-      log.error(`kernel plugin '${manifest.id}' import failed: ${record.error}`);
-      return;
-    }
-
-    let extracted: ReturnType<typeof extractPluginEntry>;
-    try {
-      extracted = extractPluginEntry(mod);
-    } catch (error) {
-      record.status = 'error';
-      record.error = errorText(error);
-      log.error(`kernel plugin '${manifest.id}' invalid entry: ${record.error}`);
-      return;
-    }
-
-    const mergedInject = [...new Set([...(manifest.inject ?? []), ...extracted.inject])];
-    record.inject = mergedInject;
-    const resolvedConfig = this.resolveConfig(manifest.configSchema, reg.config);
-
-    const wrapperComponent = {
-      name: `${KERNEL_PLUGIN_FIBER_PREFIX}${manifest.id}`,
-      inject: mergedInject,
-      apply: async (pluginCtx: Context, cfg: Record<string, unknown>) => {
-        pluginCtx.effect(() => () => {
-          this.cleanupPluginResources(manifest.id);
-          if (!record.manualTeardown && !this.stopping) {
-            record.status = 'pending';
-            record.missingServices = this.computeMissingServices(record);
-          }
-        }, `kernel-cleanup:${manifest.id}`);
-        record.error = undefined;
-        record.missingServices = [];
-        const awaited = await invokePluginComponent(extracted.component, pluginCtx, cfg);
-        if (typeof awaited === 'function') {
-          pluginCtx.effect(() => awaited as () => unknown, `kernel-plugin-dispose:${manifest.id}`);
-        }
-        record.status = 'active';
-        record.error = undefined;
-        record.missingServices = [];
-      },
-    };
-
-    try {
-      const fiber = this.root.use(wrapperComponent, resolvedConfig);
-      record.fiber = fiber;
-
-      // Also track fiber status changes triggered by upstream service reloads.
-      const unwatch = this.root[Context.components].on('status', (changedFiber) => {
-        if (changedFiber !== fiber) return;
-        const snap = fiber.snapshot;
-        if (snap.state === 'ACTIVE') {
-          record.status = 'active';
-          record.error = undefined;
-          record.missingServices = [];
-        } else if (snap.state === 'PENDING') {
-          if (!record.manualTeardown) {
-            record.status = 'pending';
-            record.missingServices = [...snap.missing];
-          }
-        } else if (snap.state === 'FAILED') {
-          record.status = 'error';
-          record.error = errorText(snap.reason);
-          record.missingServices = [];
-          this.cleanupPluginResources(manifest.id);
-          log.error(`kernel plugin '${manifest.id}' failed: ${record.error}`);
-        }
-      });
-      // Unwatch when the fiber is permanently disposed.
-      const prevDispose = fiber.dispose;
-      Object.defineProperty(fiber, 'dispose', {
-        configurable: true,
-        value: async () => {
-          unwatch();
-          await prevDispose();
-        },
-      });
-    } catch (error) {
-      record.status = 'error';
-      record.error = errorText(error);
-      this.cleanupPluginResources(manifest.id);
-      log.error(`kernel plugin '${manifest.id}' mount failed: ${record.error}`);
-    }
-  }
-
-  private async settleAllFibers(): Promise<void> {
-    // Loop because activating one provider fiber wakes dependent PENDING fibers into LOADING.
-    for (let pass = 0; pass < 16; pass += 1) {
-      const pending: Promise<unknown>[] = [];
-      for (const record of this.records.values()) {
-        const fiber = record.fiber;
-        if (!fiber) continue;
-        const snap = fiber.snapshot;
-        if (snap.state === 'LOADING' || snap.state === 'VALIDATING' || snap.state === 'UPDATING' || snap.state === 'UNLOADING') {
-          pending.push(fiber.settle());
-        }
-      }
-      if (pending.length === 0) break;
-      await Promise.allSettled(pending);
-    }
-
-    for (const record of this.records.values()) {
-      const fiber = record.fiber;
-      if (!fiber) continue;
-      const snap = fiber.snapshot;
-      if (snap.state === 'ACTIVE') {
-        record.status = 'active';
-        record.error = undefined;
-        record.missingServices = [];
-      } else if (snap.state === 'PENDING') {
-        record.status = 'pending';
-        record.missingServices = [...snap.missing];
-      } else if (snap.state === 'FAILED') {
-        record.status = 'error';
-        record.error = errorText(snap.reason);
-        record.missingServices = [];
-        this.cleanupPluginResources(record.id);
-      }
-    }
-  }
-
-  private async disposeRecord(record: LoadedKernelPlugin, manual: boolean): Promise<void> {
-    record.manualTeardown = manual;
-    const fiber = record.fiber;
-    record.fiber = undefined;
-    if (fiber) {
-      try {
-        await fiber.dispose();
-      } catch (error) {
-        log.warn(`kernel plugin '${record.id}' dispose warning`, error);
-      }
-    }
-    this.cleanupPluginResources(record.id);
-    this.clientBundler.invalidate(record.id);
-    record.manualTeardown = false;
   }
 
   private cleanupPluginResources(pluginId: string): void {

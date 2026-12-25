@@ -223,7 +223,7 @@ export default defineClientPlugin({
 - `index.ts`：组合 `ctx.swarms`、`ctx.feishu`、`ctx.channels`、`ctx.http`（`/api/p/feishu-swarm-bridge/overview`）、`ctx.harness` + `ctx.acp` 双栖工具、`ctx.storage.openDb`、`ctx.secrets.scoped` 与 `ctx.events` 订阅。
 - `client.tsx`：基于 `defineClientPlugin` 注册 `inspector.section` 实时状态卡片与 `bot.settings.tab` 配置状态页。
 
-将该目录复制到 `${PI_BOT_DATA}/kernel-plugins/feishu-swarm-bridge/` 后执行 `POST /api/kernel-plugins/reload` 即可加载体验。
+将该目录复制到 `${PI_BOT_DATA}/kernel-plugins/feishu-swarm-bridge/` 后执行 `POST /api/kernel-plugins/reload`：新发现的非内置插件默认登记为**停用**且不执行任何代码（含 `import`），需在「设置 → 内核插件」中手动启用（或调用 `PUT /api/kernel-plugins/feishu-swarm-bridge/state` 传入 `{"enabled":true}`）后才会加载生效。
 
 ## 8. Creator Mode（Bot 自建全栈插件、热装载与回滚）
 
@@ -261,5 +261,7 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `POST /api/kernel-plugins/reload`：全量重扫并热重载，返回 `{ ok: true, plugins, services, safeMode }`。
 - `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
 - `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
+- **发现与启停默认值**：启动、全量重载与单插件重载发现没有注册记录的非内置插件时，默认登记为停用且不执行其任何代码（含 `import`）；内置插件首次仍默认启用；已有注册记录保持原启停状态；经审批的 `ext_apply` 首次安装未传 `enable` 时默认启用，显式 `enable: false` 则停用，覆盖安装沿用原状态。
+- **生命周期超时与隔离边界**：导入 + 挂载默认上限 10 秒，卸载/停止默认上限 5 秒（可通过 `KernelPluginOptions` 覆盖）。超时插件会被标为 `status: 'error'`，其迟到的返回、注册或清理不会覆盖或误删后续重载的新实例，且操作锁正常释放。超时**无法**救回同步死循环（如 `while (true)`）或插件进程内崩溃，此类情况请使用 `PI_BOT_SAFE_MODE=1` 逃生。
 - `PI_BOT_SAFE_MODE=1`：跳过所有内核插件（含内置插件），作为启动紧急逃生门。
 - 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。
