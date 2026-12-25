@@ -1,5 +1,6 @@
 import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
 import { buildBrowserToolDefinitions } from './browser.js';
+import { feishuSendToolDefinition } from './feishu.js';
 import { buildFollowUpToolDefinitions } from './followups.js';
 import { buildPlatformMcpToolDefinitions } from './mcp.js';
 import { buildMemoryToolDefinitions } from './memory.js';
@@ -48,5 +49,6 @@ export function buildToolDefinitions(
     ...buildFollowUpToolDefinitions(),
     ...buildPlatformMcpToolDefinitions(),
     ...buildPlatformAdminToolDefinitions(),
+    feishuSendToolDefinition(),
   ];
 }

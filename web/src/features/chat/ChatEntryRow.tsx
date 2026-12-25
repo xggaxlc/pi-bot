@@ -12,6 +12,7 @@ import React from 'react';
 import { processGroupEqual } from '../../lib/processGroup';
 import { isDispatchFailure, isDispatchToolEntry } from '../../lib/dispatchCollapse';
 import { isLegacyTaskReport } from '../../lib/legacyTaskRef';
+import { AttachmentList } from './AttachmentList';
 import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { ScheduledReportCard } from '../board/ScheduledReportCard';
@@ -336,7 +337,15 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
       );
     }
     if (collapsedIntoPrev) return null;
-    return <SystemNoteRow entry={entry} />;
+    if (!entry.attachments?.length) return <SystemNoteRow entry={entry} />;
+    return (
+      <>
+        <SystemNoteRow entry={entry} />
+        <div className="flex justify-center px-4">
+          <AttachmentList attachments={entry.attachments} entryId={entry.id} onOpenLightbox={onOpenLightbox} />
+        </div>
+      </>
+    );
   }
 
   const isDispatchTool = isDispatchToolEntry(entry);

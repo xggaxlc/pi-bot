@@ -40,6 +40,8 @@ export async function editQueueItem(
         const inbox = await tx.doc(InboxDoc, cid);
         const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
         if (!item || !('content' in item)) return false;
+        // The sender label lives in the content: rewriting it would turn a labelled group message into anonymous text.
+        if (item.entry?.kind === 'app.feishu-message') return false;
 
         const shouldKeep = (name: string, storedName: string, url?: string): boolean =>
           shouldKeepQueuedImage(name, storedName, url, options);

@@ -48,6 +48,8 @@ export const enWorkspace = {
   'ws.approval.srcRoutine': "Schedule",
   'ws.approval.srcSwarm': "Swarm member",
   'ws.approval.requestExec': "requests to run",
+  'ws.approval.fromOwner': "Triggered by the owner's Feishu message",
+  'ws.approval.fromMember': "Triggered by Feishu member {name}",
   'ws.approval.pending': "Pending",
   'ws.approval.cmdLabel': "Command: ",
   'ws.approval.permLabel': "Permission: ",

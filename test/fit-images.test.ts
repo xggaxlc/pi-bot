@@ -429,11 +429,17 @@ test('extensionsFor puts fit-images after user feature extensions', () => {
   assert.deepEqual(bare.extensionsFor({ id: 'b1', name: 'B1', plugins: {} } as never).map((e) => e.name), ['coding']);
 });
 
-test('extensionsForThread keeps fit-images last for routine/swarm worker/coordinator sessions', async () => {
+test('extensionsForThread keeps fit-images last for routine/swarm worker/coordinator sessions', async (t) => {
   const { extensionsFor, extensionsForThread, SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } = await import(
     '../src/runtime/threads/extensions.js'
   );
   const { ROUTINE_WORKER_EXTENSION } = await import('../src/runtime/routine-outcome.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { createFeishuSchema } = await import('../src/db/feishu.js');
+  // `feishuSendVisible` asks the bot's binding: a real (empty) table is all this test needs.
+  const db = new DatabaseSync(':memory:');
+  createFeishuSchema(db);
+  t.after(() => db.close());
   const codingExt = defineExtension({ name: 'coding' });
   const swarmExt = defineExtension({ name: 'swarm' });
   const fitExt = defineExtension({ name: 'fit-images' });
@@ -441,6 +447,7 @@ test('extensionsForThread keeps fit-images last for routine/swarm worker/coordin
   const swWorkerExt = defineExtension({ name: SWARM_WORKER_EXTENSION });
   const swCoordExt = defineExtension({ name: SWARM_COORDINATOR_EXTENSION });
   const host = {
+    db,
     extensions: new Map([
       ['coding', codingExt],
       ['swarm', swarmExt],

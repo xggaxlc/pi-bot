@@ -318,6 +318,7 @@ export function editQueueItem(
     if (!run) return false;
     const item = run.queue.find((entry) => entry.id === submissionId);
     if (!item) return false;
+    if (item.persistedWake?.sourceKind === 'feishu') return false;
 
     if (item.savedAttachments) {
       const kept = item.savedAttachments.filter(

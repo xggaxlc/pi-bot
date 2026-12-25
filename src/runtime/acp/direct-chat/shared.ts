@@ -71,6 +71,12 @@ export function createTurnSettlement(): DirectTurnSettlement {
   return settlement;
 }
 
+/** Stable id of the turn being executed; stamped on its terminal record so readers never guess by position. */
+export function turnRequestIdOf(run: ActiveDirectConversation): { turnRequestId?: string } {
+  const item = run.currentItem;
+  return item ? { turnRequestId: item.deferredEntry?.requestId ?? item.id } : {};
+}
+
 export function settleTurnItem(item: PendingDirectMessage, result: DirectTurnResult): void {
   item.settlement?.resolve(result);
 }

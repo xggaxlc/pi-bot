@@ -1,6 +1,7 @@
 /** 一只 Bot / 一条会话要挂上的扩展，fit-images 保持在最后。 */
 
 import type { Extension } from '@earendil-works/pi-durable';
+import { FEISHU_SEND_EXTENSION, feishuSendVisible } from '../../domain/feishu-send.js';
 import { resolvePluginIds } from '../../domain/plugins.js';
 import type { BotConfig, ThreadKind } from '../../domain/types.js';
 import { FIT_IMAGES_EXTENSION } from '../../plugins/fit-images.js';
@@ -46,6 +47,8 @@ export function extensionsFor(this: ThreadServiceInternal, bot: BotConfig): Exte
  * - `sw:` Swarm 成员会话：去掉主对话版 `swarm`，只挂 `swarm-worker`（受控 `swarm` 的 status/models/add/kill + 消息板三件套）；
  * - `swc:` Swarm 协调者工作会话：去掉主对话版 `swarm`，挂 `swarm-coordinator`（完整协调者能力，swarm 三件套常驻非 deferred）；
  * - 工单 / 分身等其他非 DM 会话：同样去掉 `swarm`，拿不到 Swarm 管理工具。
+ *
+ * 主对话与 `sched:` 会话另加 `feishu-send`（只在这只 Bot 绑定着飞书群时）；绑定变化后，下一次运行前会自动重配。
  */
 export function extensionsForThread(
   this: ThreadServiceInternal,
@@ -53,11 +56,15 @@ export function extensionsForThread(
   thread: { kind: ThreadKind; taskId?: string },
 ): Extension[] {
     const extensions = this.extensionsFor(bot);
-    if (thread.kind === 'dm') return extensions;
+    const feishuSend = feishuSendVisible(this.db, bot.id) ? this.extensions.get(FEISHU_SEND_EXTENSION) : undefined;
+    if (thread.kind === 'dm') return appendBeforeFitImages(extensions, feishuSend);
     const withoutSwarm = extensions.filter((ext) => ext.name !== 'swarm');
     if (thread.kind !== 'task') return withoutSwarm;
     if (isRoutineWorkerSession(thread)) {
-      return appendBeforeFitImages(withoutSwarm, this.extensions.get(ROUTINE_WORKER_EXTENSION));
+      return appendBeforeFitImages(
+        appendBeforeFitImages(withoutSwarm, this.extensions.get(ROUTINE_WORKER_EXTENSION)),
+        feishuSend,
+      );
     }
     if (isSwarmMemberSession(thread)) {
       return appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_WORKER_EXTENSION));
