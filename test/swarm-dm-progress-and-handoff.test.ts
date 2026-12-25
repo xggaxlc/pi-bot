@@ -258,7 +258,7 @@ test('DM progress snapshot: deduplicates unchanged state, ignores duration drift
   // Advance clock only -> unchanged, must NOT resend full snapshot.
   for (let i = 1; i < DM_PROGRESS_FORCE_RESEND_AFTER; i += 1) {
     const repeat = tracker.build(botDb, dm, t0 + 5_000 + i * 120_000);
-    assert.match(repeat, /进展与上次快照相同；上文找不到快照时用 swarm_status 查询。/);
+    assert.match(repeat, /进展与上次快照相同；上文找不到快照时用 swarm 工具（action=status）查询。/);
     assert.equal(repeat.includes('[进展快照]'), false);
   }
 
@@ -268,7 +268,7 @@ test('DM progress snapshot: deduplicates unchanged state, ignores duration drift
 
   // Next unchanged call goes back to compact notice.
   const repeatAgain = tracker.build(botDb, dm, t0 + 999_000);
-  assert.match(repeatAgain, /进展与上次快照相同；上文找不到快照时用 swarm_status 查询。/);
+  assert.match(repeatAgain, /进展与上次快照相同；上文找不到快照时用 swarm 工具（action=status）查询。/);
 
   // Explicit cache clear (compaction hook) -> full snapshot again.
   tracker.clear(dm);

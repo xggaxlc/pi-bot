@@ -751,6 +751,7 @@ export class SwarmService {
     return this.dmProgressNote.build(this.deps.db, conversationId, this.now(), (cid) => this.activityTracker.getActivity(cid));
   }
   clearDmProgressNoteCache(conversationId?: string): void { this.dmProgressNote.clear(conversationId); }
+  publishUpdated(swarmId: string): void { this.router.publishEvent(swarmId, 'updated'); }
 
   async stopSwarmsForConversation(conversationId: string, reason = 'stop_all'): Promise<number> {
     const swarm = getActiveSwarmByConversation(this.deps.db.db, conversationId);

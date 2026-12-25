@@ -12,6 +12,7 @@ import {
 import { neutralizeIdentityPrefixes } from '../../security/external-content.js';
 import { cachedPrepare } from '../../util/db.js';
 import { formatActiveDmSwarmNote } from './coordinator-kickoff.js';
+import { listOpenSwarmDecisionIds } from './decision-counts.js';
 import {
   neutralizeAutoFallbackMarker,
   neutralizeSwarmBoardBody,
@@ -436,9 +437,7 @@ export class DmProgressNoteTracker {
     const { members } = attachMemberReviews(db.db, swarm.id, rawMembers);
     const aliveMembers = members.filter((m) => m.state !== 'killed');
     const coordSummary = getSwarmCoordinatorWakeSummary(db.db, swarm.id);
-    const openDecisionIds = db.listOpenWorkDecisions
-      ? db.listOpenWorkDecisions(`swarm:${swarm.id}`).map((row) => row.progressId)
-      : [];
+    const openDecisionIds = listOpenSwarmDecisionIds(db, swarm.id);
     const runningWakeStartedAt = loadRunningWakeStartedAt(db.db, swarm.id);
     const latestPosts = loadLatestMemberPosts(db.db, swarm.id);
     const latestDispatches = loadLatestMemberDispatches(db.db, swarm.id, aliveMembers);
@@ -466,7 +465,7 @@ export class DmProgressNoteTracker {
       const nextUnchanged = prev.unchangedCount + 1;
       if (nextUnchanged < DM_PROGRESS_FORCE_RESEND_AFTER) {
         this.lastSent.set(conversationId, { swarmId: swarm.id, signature, unchangedCount: nextUnchanged });
-        return `${reminder}\n进展与上次快照相同；上文找不到快照时用 swarm_status 查询。`;
+        return `${reminder}\n进展与上次快照相同；上文找不到快照时用 swarm 工具（action=status）查询。`;
       }
     }
 
