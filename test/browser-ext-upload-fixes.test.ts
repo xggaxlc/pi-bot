@@ -754,3 +754,312 @@ test('upload fix 2b: drop fallback reports defaultPrevented + change observation
   assert.deepEqual(plain(handledRes.files), []);
   assert.deepEqual(plain(handledRes.changed), { urlChanged: false, textChanged: false, mediaChanged: true });
 });
+
+test('upload review P1: navigation clears filecap entries while preserving monotonic nextSeq; tab close deletes key', async () => {
+  const fileData = {
+    filename: 'doc.pdf',
+    mimeType: 'application/pdf',
+    size: 3,
+    dataBase64: Buffer.from('pdf').toString('base64'),
+  };
+  let seq = 0;
+  const deliveredCaptureIds: string[] = [];
+  const h = makeSwUploadHarness({
+    disarmReply: {
+      ok: true,
+      intercepted: true,
+      frameId: 2,
+      hit: {
+        blocked: true,
+        trigger: 'js_file_input_click',
+        accept: '.pdf',
+        inputId: '',
+        disabled: false,
+        captureId: 'fm-nav-1',
+        captureWorld: 'MAIN',
+      },
+    },
+    sendFrame: (_tabId, _frameId, msg) => {
+      if (msg.type === 'pibext:upload-captured') {
+        deliveredCaptureIds.push(String(msg.captureId));
+        return {
+          ok: true,
+          found: true,
+          isFile: true,
+          assignedFiles: [{ name: 'doc.pdf', size: 3, type: 'application/pdf' }],
+          files: [{ name: 'doc.pdf', size: 3, type: 'application/pdf' }],
+        };
+      }
+      return null;
+    },
+  });
+
+  // 页面 A 捕获 fc1（挂在触发元素 e1g1 上）。
+  seq += 1;
+  assert.equal(seq, 1);
+  const firstBlocked = await h.api.cmdClick({ uid: 'e1g1' });
+  assert.equal(firstBlocked.uploadUid, 'fc1');
+
+  // 导航后：entries 和 byTriggerUid 清空，但 nextSeq 必须保留为 2（不删键）。
+  await h.api.invalidateUidMapForNavigation(7);
+  const afterNav = plain(h.stored.get('pibot:filecap:7')) as { nextSeq: number; entries: Record<string, unknown>; byTriggerUid: Record<string, unknown> };
+  assert.deepEqual(afterNav, { nextSeq: 2, entries: {}, byTriggerUid: {} });
+
+  // 导航后旧 fc1 报错 stale_uid，且旧触发别名 e1g1 不再命中旧捕获记录。
+  await assert.rejects(
+    () => h.api.cmdUpload({ uid: 'fc1', fileData }),
+    (err: Error & { extCode?: string }) => err.extCode === 'stale_uid',
+  );
+  await assert.rejects(
+    () => h.api.cmdUpload({ uid: 'e1g1', fileData }),
+    (err: Error & { extCode?: string }) => err.extCode === 'stale_uid',
+  );
+
+  // 页面 B 再次捕获：必须从 fc2 起号，绝不复用 fc1。
+  const secondBlocked = await h.api.cmdClick({ x: 100, y: 100 });
+  assert.equal(secondBlocked.uploadUid, 'fc2');
+
+  // 旧 fc1 仍须 stale_uid（不能命中新页控件 fc2）；fc2 正常成功。
+  await assert.rejects(
+    () => h.api.cmdUpload({ uid: 'fc1', fileData }),
+    (err: Error & { extCode?: string }) => err.extCode === 'stale_uid',
+  );
+  const secondUpload = await h.api.cmdUpload({ uid: 'fc2', fileData });
+  assert.equal(secondUpload.uploadUid, 'fc2');
+  assert.equal(deliveredCaptureIds.length, 1);
+
+  // 关标签页（removeUidMapRecord）才整键删除 pibot:filecap:<tabId>。
+  await h.api.removeUidMapRecord(7);
+  assert.equal(h.stored.has('pibot:filecap:7'), false);
+});
+
+test('upload review P2-1: triggerUid alias works before getLocator/DOM lookup when trigger unmounts or uidmap refreshes', async () => {
+  const fileData = {
+    filename: 'avatar.png',
+    mimeType: 'image/png',
+    size: 3,
+    dataBase64: Buffer.from('png').toString('base64'),
+  };
+  let pageUploadCalls = 0;
+  const h = makeSwUploadHarness({
+    disarmReply: {
+      ok: true,
+      intercepted: true,
+      frameId: 2,
+      hit: {
+        blocked: true,
+        trigger: 'js_file_input_click',
+        accept: 'image/*',
+        inputId: '',
+        disabled: false,
+        captureId: 'fm-unmount-1',
+        captureWorld: 'MAIN',
+      },
+    },
+    pageUploadResult: () => {
+      pageUploadCalls += 1;
+      return { found: false };
+    },
+    sendFrame: (_tabId, _frameId, msg) => {
+      if (msg.type === 'pibext:upload-captured') {
+        return {
+          ok: true,
+          found: true,
+          isFile: true,
+          assignedFiles: [{ name: 'avatar.png', size: 3, type: 'image/png' }],
+          files: [{ name: 'avatar.png', size: 3, type: 'image/png' }],
+        };
+      }
+      return null;
+    },
+  });
+
+  const blocked = await h.api.cmdClick({ uid: 'e1g1' });
+  assert.equal(blocked.uploadUid, 'fc1');
+
+  // 模拟触发元素从 uidmap 消失（快照已刷新）或页面卸载了按钮：仍应直接命中捕获控件 fc1。
+  const uidmap = h.stored.get('pibot:uidmap:7') as { uids: Record<string, unknown> };
+  delete uidmap.uids.e1g1;
+  const uploaded = await h.api.cmdUpload({ uid: 'e1g1', fileData });
+  assert.equal(uploaded.mode, 'input');
+  assert.equal(uploaded.captured, true);
+  assert.equal(uploaded.uploadUid, 'fc1');
+  assert.equal(pageUploadCalls, 0);
+  assert.equal(h.getDropCalls(), 0);
+});
+
+test('upload review P2-3: main_guard_unavailable and no_response preserve captured record for retry', async () => {
+  const fileData = {
+    filename: 'video.mp4',
+    mimeType: 'video/mp4',
+    size: 4,
+    dataBase64: Buffer.from('mp4!').toString('base64'),
+  };
+
+  // A) content.js 级：MAIN 守卫无应答时返回 expired:false + main_guard_unavailable，不删 mainCaptureTokens。
+  const listeners = new Map<string, Array<(ev: unknown) => void>>();
+  const runtimeListeners: Array<(msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown> = [];
+  let mainGuardReplied = false;
+  let armedToken = '';
+  class MiniCustomEvent {
+    type: string;
+    detail: unknown;
+    constructor(type: string, init?: { detail?: unknown }) {
+      this.type = type;
+      this.detail = init?.detail;
+    }
+  }
+  const fakeWindow = {
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      listeners.set(type, list.filter((f) => f !== fn));
+    },
+    dispatchEvent(ev: { type: string; detail?: Record<string, unknown> }) {
+      if (ev.type === 'pibext:file-guard-ctrl' && ev.detail?.action === 'arm') {
+        armedToken = String(ev.detail?.token || '');
+      }
+      if (ev.type === 'pibext:file-guard-upload' && mainGuardReplied) {
+        const replyEv = new MiniCustomEvent('pibext:file-guard-upload-result', {
+          detail: {
+            reqId: ev.detail?.reqId,
+            result: {
+              found: true,
+              isFile: true,
+              assignedFiles: [{ name: 'video.mp4', size: 4, type: 'video/mp4' }],
+              files: [{ name: 'video.mp4', size: 4, type: 'video/mp4' }],
+            },
+          },
+        });
+        for (const fn of (listeners.get('pibext:file-guard-upload-result') ?? []).slice()) fn(replyEv);
+      }
+      for (const fn of (listeners.get(ev.type) ?? []).slice()) fn(ev);
+      return true;
+    },
+  };
+  const contentEnv: Record<string, unknown> = {
+    window: fakeWindow,
+    document: { getElementById: () => null },
+    location: { href: 'https://creator.test/' },
+    CustomEvent: MiniCustomEvent,
+    Event: FakeEvent,
+    File: FakeFile,
+    DataTransfer: FakeDataTransfer,
+    atob: (b64: string) => Buffer.from(b64, 'base64').toString('binary'),
+    Uint8Array,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    chrome: {
+      runtime: {
+        onMessage: {
+          addListener(fn: (msg: unknown, sender: unknown, sendResponse: (r: unknown) => void) => unknown) {
+            runtimeListeners.push(fn);
+          },
+        },
+      },
+    },
+  };
+  contentEnv.globalThis = contentEnv;
+  vm.runInNewContext(logicSources, contentEnv, { filename: 'logic.js' });
+  vm.runInNewContext(contentSource, contentEnv, { filename: 'content.js' });
+  const sendContentMsg = (msg: Record<string, unknown>) => {
+    let reply: Record<string, unknown> | undefined;
+    for (const fn of runtimeListeners) fn(msg, {}, (r) => { reply = r as Record<string, unknown>; });
+    return reply;
+  };
+  sendContentMsg({ type: 'pibext:arm-file-guard', ttlMs: 2000 });
+  const token = armedToken;
+  assert.ok(token);
+  fakeWindow.dispatchEvent(new MiniCustomEvent('pibext:file-guard-hit', {
+    detail: { token, trigger: 'js_file_input_click', captureId: 'fm-retry-1', accept: 'video/*', inputId: '', disabled: false },
+  }));
+  sendContentMsg({ type: 'pibext:disarm-file-guard' });
+  const unavailable = sendContentMsg({
+    type: 'pibext:upload-captured',
+    captureId: 'fm-retry-1',
+    captureWorld: 'MAIN',
+    fileData,
+  });
+  assert.equal(unavailable?.found, false);
+  assert.equal(unavailable?.expired, false);
+  assert.equal(unavailable?.error, 'main_guard_unavailable');
+  // token 仍保留：MAIN 守卫恢复后重试应成功。
+  mainGuardReplied = true;
+  const recovered = sendContentMsg({
+    type: 'pibext:upload-captured',
+    captureId: 'fm-retry-1',
+    captureWorld: 'MAIN',
+    fileData,
+  });
+  assert.equal(recovered?.found, true);
+
+  // B) sw/commands.js 级：main_guard_unavailable / null 超时 / 带 error 的 expired 都保留捕获记录并提示直接重试。
+  let replyMode: 'unavailable' | 'null' | 'expired_with_error' | 'ok' | 'expired' = 'unavailable';
+  const h = makeSwUploadHarness({
+    disarmReply: {
+      ok: true,
+      intercepted: true,
+      frameId: 2,
+      hit: {
+        blocked: true,
+        trigger: 'js_file_input_click',
+        accept: 'video/*',
+        inputId: '',
+        disabled: false,
+        captureId: 'fm-sw-1',
+        captureWorld: 'MAIN',
+      },
+    },
+    sendFrame: (_tabId, _frameId, msg) => {
+      if (msg.type !== 'pibext:upload-captured') return null;
+      if (replyMode === 'unavailable') return { ok: true, found: false, expired: false, error: 'main_guard_unavailable' };
+      if (replyMode === 'null') return null;
+      if (replyMode === 'expired_with_error') return { ok: true, found: false, expired: true, error: 'main_guard_unavailable' };
+      if (replyMode === 'expired') return { ok: true, found: false, expired: true };
+      return {
+        ok: true,
+        found: true,
+        isFile: true,
+        assignedFiles: [{ name: 'video.mp4', size: 4, type: 'video/mp4' }],
+        files: [{ name: 'video.mp4', size: 4, type: 'video/mp4' }],
+      };
+    },
+  });
+
+  const blocked = await h.api.cmdClick({ uid: 'e1g1' });
+  assert.equal(blocked.uploadUid, 'fc1');
+
+  for (const mode of ['unavailable', 'null', 'expired_with_error'] as const) {
+    replyMode = mode;
+    await assert.rejects(
+      () => h.api.cmdUpload({ uid: 'fc1', fileData }),
+      (err: Error & { extCode?: string }) => {
+        assert.equal(err.extCode, 'upload_failed');
+        assert.match(err.message, /再试一次 browser_upload/);
+        assert.doesNotMatch(err.message, /重新点击/);
+        return true;
+      },
+    );
+  }
+
+  // 记录仍存在，恢复后直接重试 fc1 成功。
+  replyMode = 'ok';
+  const retryOk = await h.api.cmdUpload({ uid: 'fc1', fileData });
+  assert.equal(retryOk.uploadUid, 'fc1');
+  assert.equal(retryOk.mode, 'input');
+
+  // 明确过期（expired:true 且无 error）仍删记录并报 stale_uid。
+  replyMode = 'expired';
+  await assert.rejects(
+    () => h.api.cmdUpload({ uid: 'fc1', fileData }),
+    (err: Error & { extCode?: string }) => err.extCode === 'stale_uid',
+  );
+  const recAfterExpire = plain(h.stored.get('pibot:filecap:7')) as { entries: Record<string, unknown> };
+  assert.deepEqual(recAfterExpire.entries, {});
+});
