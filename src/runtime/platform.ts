@@ -33,7 +33,7 @@ import { EnvironmentsPool as EnvironmentsPoolImpl, type EnvironmentsPool } from 
 import { EventBus, type DmActivity } from './events.js';
 import { ExtensionHostService } from './extension-host.js';
 import { ExtensionAuthoringService } from './extension-authoring.js';
-import { PluginKernel, builtinKernelPluginsDir } from '../kernel/index.js';
+import { KernelPluginCreatorService, PluginKernel, builtinKernelPluginsDir } from '../kernel/index.js';
 import type { BackgroundJobService } from './background-jobs.js';
 import type { BrowserExtRelay } from './browser-ext-relay.js';
 import type { FollowUpService } from './followups.js';
@@ -142,6 +142,7 @@ export class Platform {
   readonly extensionHost: ExtensionHostService;
   readonly extensionAuthoring: ExtensionAuthoringService;
   readonly kernel: PluginKernel;
+  readonly kernelCreator: KernelPluginCreatorService;
 
   private harness!: Harness;
   private registry!: ReturnType<typeof createRegistry>;
@@ -203,6 +204,7 @@ export class Platform {
       builtinPluginsDir: builtinKernelPluginsDir(),
       onGlobalChange: () => this.markGlobal('extensions'),
     });
+    this.kernelCreator = new KernelPluginCreatorService({ kernel: this.kernel });
 
     const c = createPlatformCollaborators({
       store: this.store,
@@ -364,6 +366,7 @@ export class Platform {
       knownPlugins: PLUGIN_META,
       extensionAuthoring: this.extensionAuthoring,
       kernelAcpTools: this.kernel.acp,
+      kernelCreator: this.kernelCreator,
       threads: () => this.threads,
       harness: () => this.harness,
     });

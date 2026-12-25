@@ -1,8 +1,8 @@
-import type { Hono } from 'hono';
-import { arr, bool, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import type { Context as HonoContext, Hono } from 'hono';
+import { arr, bool, map, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { ExtensionScope } from '../contracts/extensions.js';
 import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
-import type { PluginKernel } from '../kernel/index.js';
+import type { KernelPluginCreatorService, PluginKernel } from '../kernel/index.js';
 import { parseJsonBody } from './http.js';
 
 const scopeSchema = obj(
@@ -25,6 +25,48 @@ const updateStateSchema = obj(
   { open: false },
 );
 
+const rollbackSchema = obj(
+  {
+    stamp: opt(str()),
+  },
+  { open: false },
+);
+
+const creatorSaveSchema = obj(
+  {
+    id: str(),
+    files: opt(map(str())),
+    deleteFiles: opt(arr(str())),
+    cloneFrom: opt(str()),
+    replaceAll: opt(bool()),
+  },
+  { open: false },
+);
+
+const creatorTestSchema = obj(
+  {
+    id: str(),
+    dryRunMount: opt(bool()),
+    config: opt(map(unknown())),
+  },
+  { open: false },
+);
+
+const creatorApplySchema = obj(
+  {
+    id: str(),
+    enable: opt(bool()),
+    scope: opt(scopeSchema),
+    config: opt(map(unknown())),
+    discardDraft: opt(bool()),
+  },
+  { open: false },
+);
+
+function creatorUnavailable(c: HonoContext) {
+  return c.json({ error: '内核插件创作服务未启用', code: 'creator_unavailable' }, 503);
+}
+
 /**
  * Management API and dynamic HTTP / Webhook proxy routes for Cordis Kernel Plugins.
  *
@@ -32,16 +74,75 @@ const updateStateSchema = obj(
  * - Plugin API proxy: `/api/p/:pluginId` and `/api/p/:pluginId/*` (protected)
  * - Plugin webhook proxy: `/api/webhooks/p/:pluginId` and `/api/webhooks/p/:pluginId/*` (public ingress; plugin verifies signatures)
  */
-export function registerKernelPlugins(app: Hono, hostProvider: { readonly kernel: PluginKernel }): void {
+export function registerKernelPlugins(
+  app: Hono,
+  hostProvider: { readonly kernel: PluginKernel; readonly kernelCreator?: KernelPluginCreatorService },
+): void {
   const kernel = hostProvider.kernel;
+  const creator = () => hostProvider.kernelCreator;
 
   app.get('/api/kernel-plugins', (c) => c.json(kernel.snapshot()));
+
+  app.get('/api/kernel-plugins/catalog', (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    return c.json(svc.catalog());
+  });
 
   app.get('/api/kernel-plugins/clients', async (c) => c.json(await kernel.listClientEntries()));
 
   app.post('/api/kernel-plugins/reload', async (c) => {
     await kernel.reload();
     return c.json({ ok: true, ...kernel.snapshot() });
+  });
+
+  app.post('/api/kernel-plugins/creator/save', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const body = await parseJsonBody(c, creatorSaveSchema);
+    try {
+      const result = await svc.saveDraft(body);
+      return c.json(result);
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
+    }
+  });
+
+  app.post('/api/kernel-plugins/creator/test', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const body = await parseJsonBody(c, creatorTestSchema);
+    try {
+      const result = await svc.testDraft({
+        id: body.id,
+        dryRunMount: body.dryRunMount,
+        config: body.config,
+      });
+      return c.json(result);
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
+    }
+  });
+
+  app.post('/api/kernel-plugins/creator/apply', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const body = await parseJsonBody(c, creatorApplySchema);
+    try {
+      const result = await svc.applyDraft({
+        id: body.id,
+        enable: body.enable,
+        scope: body.scope as ExtensionScope | undefined,
+        config: body.config,
+        discardDraft: body.discardDraft,
+      });
+      if (!result.ok) {
+        return c.json(result, 400);
+      }
+      return c.json(result);
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
+    }
   });
 
   app.get('/api/kernel-plugins/:id/client.js', async (c) => {
@@ -61,6 +162,56 @@ export function registerKernelPlugins(app: Hono, hostProvider: { readonly kernel
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return c.json({ error: `客户端插件打包失败: ${message}`, code: 'bundle_error' }, 500);
+    }
+  });
+
+  app.get('/api/kernel-plugins/:id/backups', (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const id = c.req.param('id');
+    if (!EXTENSION_ID_RE.test(id)) {
+      return c.json({ error: `非法插件 ID: ${id}`, code: 'invalid_id' }, 400);
+    }
+    return c.json({ id, backups: svc.listBackups(id) });
+  });
+
+  app.post('/api/kernel-plugins/:id/rollback', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const id = c.req.param('id');
+    if (!EXTENSION_ID_RE.test(id)) {
+      return c.json({ error: `非法插件 ID: ${id}`, code: 'invalid_id' }, 400);
+    }
+    const body = await parseJsonBody(c, rollbackSchema, { fallback: {} });
+    try {
+      const result = await svc.rollback(id, body.stamp);
+      if (!result.ok) {
+        return c.json({ ...result, error: result.error ?? '回滚失败', code: 'not_found' }, 404);
+      }
+      return c.json(result);
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'builtin_protected' }, 400);
+    }
+  });
+
+  app.delete('/api/kernel-plugins/:id', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const id = c.req.param('id');
+    if (!EXTENSION_ID_RE.test(id)) {
+      return c.json({ error: `非法插件 ID: ${id}`, code: 'invalid_id' }, 400);
+    }
+    if (kernel.getPluginLocation(id)?.builtin) {
+      return c.json({ ok: false, error: `内置内核插件 '${id}' 不允许卸载`, code: 'builtin_protected' }, 400);
+    }
+    try {
+      const result = await svc.manage({ id, uninstall: true });
+      if (!result.ok) {
+        return c.json({ ...result, error: result.error ?? `内核插件不存在: ${id}`, code: 'not_found' }, 404);
+      }
+      return c.json(result);
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
     }
   });
 

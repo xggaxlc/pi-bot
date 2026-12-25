@@ -94,3 +94,126 @@ export interface KernelPluginClientsResponse {
   clients: KernelPluginClientEntry[];
   safeMode: boolean;
 }
+
+export interface KernelPluginBackupInfo {
+  id: string;
+  stamp: string;
+  version?: string;
+  name?: string;
+}
+
+export interface KernelPluginSlotCatalogEntry {
+  name: string;
+  shape: 'single' | 'list' | 'keyed' | 'chain';
+  description: string;
+  props: string;
+}
+
+export interface KernelPluginCatalogResponse {
+  services: KernelServiceSummary[];
+  slots: KernelPluginSlotCatalogEntry[];
+  safeMode: boolean;
+}
+
+export interface KernelPluginValidationReport {
+  ok: boolean;
+  manifest?: KernelPluginManifest;
+  errors: string[];
+  warnings: string[];
+  missingServices?: string[];
+  clientBundleBytes?: number;
+  clientBundleHash?: string;
+}
+
+export interface KernelCreatorInspectListResult {
+  kind: 'list';
+  safeMode: boolean;
+  plugins: Array<KernelPluginView & { hasDraft: boolean; backupsCount: number }>;
+  draftsOnly: Array<{ id: string; files: string[]; valid: boolean; errors: string[] }>;
+  services: KernelServiceSummary[];
+  slots: KernelPluginSlotCatalogEntry[];
+}
+
+export interface KernelCreatorInspectDetailResult {
+  kind: 'detail';
+  id: string;
+  builtin?: boolean;
+  live?: KernelPluginView;
+  liveFiles: string[];
+  hasDraft: boolean;
+  draftFiles: string[];
+  draftValidation?: KernelPluginValidationReport;
+  backups: KernelPluginBackupInfo[];
+  services: KernelServiceSummary[];
+  slots: KernelPluginSlotCatalogEntry[];
+}
+
+export interface KernelCreatorInspectFileResult {
+  kind: 'file';
+  id: string;
+  source: 'live' | 'draft';
+  file: string;
+  content: string;
+  truncated: boolean;
+}
+
+export type KernelCreatorInspectResult =
+  | KernelCreatorInspectListResult
+  | KernelCreatorInspectDetailResult
+  | KernelCreatorInspectFileResult;
+
+export interface KernelCreatorSaveResult {
+  ok: boolean;
+  id: string;
+  files: string[];
+  manifest?: KernelPluginManifest;
+  errors: string[];
+  warnings: string[];
+  missingServices?: string[];
+  clientBundleBytes?: number;
+  clientBundleHash?: string;
+}
+
+export interface KernelCreatorTestResult {
+  ok: boolean;
+  id: string;
+  errors: string[];
+  warnings: string[];
+  manifest?: KernelPluginManifest;
+  inject?: string[];
+  missingServices?: string[];
+  clientBundleBytes?: number;
+  clientBundleHash?: string;
+  dryRunStatus?: 'mounted' | 'pending' | 'failed';
+  dryRunSkippedReason?: string;
+  registeredRoutes?: KernelPluginRegisteredRoute[];
+  registeredTools?: Array<{ name: string; risk: 'read' | 'write'; native: boolean; acp: boolean }>;
+  registeredChannels?: string[];
+  registeredExtensions?: number;
+}
+
+export interface KernelCreatorApplyResult {
+  ok: boolean;
+  id: string;
+  backupId?: string;
+  plugin?: KernelPluginView;
+  errors?: string[];
+  warnings?: string[];
+}
+
+export interface KernelCreatorRollbackResult {
+  ok: boolean;
+  id: string;
+  restoredFrom?: string;
+  backupId?: string;
+  plugin?: KernelPluginView;
+  error?: string;
+}
+
+export interface KernelCreatorManageResult {
+  ok: boolean;
+  id: string;
+  uninstalled?: boolean;
+  plugin?: KernelPluginView;
+  error?: string;
+}

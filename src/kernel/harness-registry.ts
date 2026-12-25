@@ -90,7 +90,7 @@ export class KernelHarnessService {
   removePlugin(pluginId: string): void {
     const list = this.registrations.get(pluginId);
     if (!list) return;
-    for (const rec of [...list]) {
+    for (const rec of list.slice()) {
       this.removeRecord(rec);
     }
     this.registrations.delete(pluginId);

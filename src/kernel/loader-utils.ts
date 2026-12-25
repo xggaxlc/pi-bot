@@ -1,6 +1,20 @@
-import type { Context } from 'cordis';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Context } from 'cordis';
+import type { ExtensionConfigField } from '../contracts/extensions.js';
+import type {
+  KernelCreatorTestResult,
+  KernelPluginManifest,
+  KernelPluginRegisteredRoute,
+} from '../contracts/kernel-plugins.js';
+import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { isPathInside, samePath } from '../domain/path-normalize.js';
+import { KernelStorageService } from './storage-service.js';
 
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const EXCLUDED_PLUGIN_TOP_DIRS = new Set(['node_modules', '.git']);
 
 export interface PluginModuleShape {
   name?: string;
@@ -84,6 +98,405 @@ export function extractPluginEntry(mod: PluginModuleShape): {
   throw new Error('Plugin entry must export an apply(ctx, config) function, default function/class, or default { apply }');
 }
 
+export async function invokePluginComponent(
+  comp: ReturnType<typeof extractPluginEntry>['component'],
+  pluginCtx: Context,
+  cfg: Record<string, unknown>,
+): Promise<unknown> {
+  if (typeof comp === 'function') {
+    if (/^class\s/.test(Function.prototype.toString.call(comp))) {
+      return await new (comp as new (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
+    }
+    return await (comp as (ctx: Context, config: Record<string, unknown>) => unknown)(pluginCtx, cfg);
+  }
+  return await comp.apply(pluginCtx, cfg);
+}
+
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+export function resolveConfigDefaults(
+  schema: ExtensionConfigField[] | undefined,
+  stored: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const field of schema ?? []) {
+    if (field.default !== undefined) out[field.key] = field.default;
+  }
+  return { ...out, ...stored };
+}
+
+export function resolveContainedPluginEntry(pluginDir: string, entryRel: string): { realDir: string; realEntry: string } {
+  const realDir = fs.realpathSync(pluginDir);
+  const candidate = path.resolve(pluginDir, entryRel);
+  if (!fs.existsSync(candidate)) {
+    throw new Error(`Entry file not found: ${entryRel}`);
+  }
+  const realEntry = fs.realpathSync(candidate);
+  const rel = path.relative(realDir, realEntry);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.statSync(realEntry).isFile()) {
+    throw new Error(`Entry escapes plugin directory: ${entryRel}`);
+  }
+  return { realDir, realEntry };
+}
+
+// ── Self-contained safe filesystem helpers (zero src/runtime/* imports) ────
+
+export function assertSafePluginId(raw: string): string {
+  const id = String(raw ?? '').trim();
+  if (!id || path.basename(id) !== id || !EXTENSION_ID_RE.test(id)) {
+    throw new Error(`Invalid kernel plugin id (must match ^[a-z][a-z0-9-]{1,47}$): ${raw}`);
+  }
+  return id;
+}
+
+export function normalizeRelativeFilePath(raw: string): string {
+  const normalized = String(raw ?? '').replace(/\\/g, '/').trim();
+  if (!normalized || normalized.includes('\0')) {
+    throw new Error(`Invalid file path: ${raw}`);
+  }
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) {
+    throw new Error(`Absolute paths are not allowed: ${raw}`);
+  }
+  const segments = normalized.split('/').filter((s) => s.length > 0);
+  if (segments.length === 0) throw new Error(`Empty file path: ${raw}`);
+  for (const seg of segments) {
+    if (seg === '.' || seg === '..') {
+      throw new Error(`Path segments '.' and '..' are not allowed: ${raw}`);
+    }
+  }
+  const top = segments[0]!;
+  if (EXCLUDED_PLUGIN_TOP_DIRS.has(top)) {
+    throw new Error(`Access to protected directory '${top}' is not allowed: ${raw}`);
+  }
+  return segments.join('/');
+}
+
+export function isInsidePluginDir(root: string, target: string): boolean {
+  return !samePath(root, target) && isPathInside(root, target);
+}
+
+export function hasSymlinkInRelativePath(rootDir: string, relPath: string): boolean {
+  const cleaned = relPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!cleaned) return false;
+  let cur = rootDir;
+  for (const seg of cleaned.split('/').filter(Boolean)) {
+    cur = path.join(cur, seg);
+    try {
+      if (fs.lstatSync(cur).isSymbolicLink()) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function listPluginFilesRecursive(root: string): string[] {
+  if (!fs.existsSync(root)) return [];
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      if (depth === 0 && EXCLUDED_PLUGIN_TOP_DIRS.has(entry.name)) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full, rel, depth + 1);
+      else if (entry.isFile()) out.push(rel);
+    }
+  };
+  walk(root, '', 0);
+  return out;
+}
+
+export function findPluginSymlinksRecursive(root: string): string[] {
+  if (!fs.existsSync(root)) return [];
+  const out: string[] = [];
+  const walk = (dir: string, prefix: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (depth === 0 && EXCLUDED_PLUGIN_TOP_DIRS.has(entry.name)) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      let stat: fs.Stats;
+      try {
+        stat = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (stat.isSymbolicLink()) out.push(rel);
+      else if (stat.isDirectory()) walk(full, rel, depth + 1);
+    }
+  };
+  walk(root, '', 0);
+  return out;
+}
+
+export function copyPluginDirectoryTree(
+  src: string,
+  dest: string,
+  options?: { maxBytes?: number; maxFiles?: number; maxFileBytes?: number },
+): void {
+  fs.mkdirSync(dest, { recursive: true });
+  let totalBytes = 0;
+  let totalFiles = 0;
+  const walk = (curSrc: string, curDest: string, depth: number) => {
+    for (const entry of fs.readdirSync(curSrc, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      if (depth === 0 && EXCLUDED_PLUGIN_TOP_DIRS.has(entry.name)) continue;
+      const srcPath = path.join(curSrc, entry.name);
+      const destPath = path.join(curDest, entry.name);
+      if (entry.isDirectory()) {
+        fs.mkdirSync(destPath, { recursive: true });
+        walk(srcPath, destPath, depth + 1);
+      } else if (entry.isFile()) {
+        totalFiles += 1;
+        if (options?.maxFiles !== undefined && totalFiles > options.maxFiles) {
+          throw new Error(`File count exceeds limit (${options.maxFiles})`);
+        }
+        const st = fs.statSync(srcPath);
+        if (options?.maxFileBytes !== undefined && st.size > options.maxFileBytes) {
+          throw new Error(`File exceeds size limit (${options.maxFileBytes} bytes): ${entry.name}`);
+        }
+        totalBytes += st.size;
+        if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
+          throw new Error(`Total directory size exceeds limit (${options.maxBytes} bytes)`);
+        }
+        fs.copyFileSync(srcPath, destPath);
+      }
+    }
+  };
+  walk(src, dest, 0);
+}
+
+export function swapDirectoryAtomic(stagingDir: string, targetDir: string): void {
+  const parent = path.dirname(targetDir);
+  fs.mkdirSync(parent, { recursive: true });
+  const backupTmp = path.join(parent, `.swap-${path.basename(targetDir)}-${crypto.randomBytes(4).toString('hex')}`);
+  const existed = fs.existsSync(targetDir);
+  if (existed) fs.renameSync(targetDir, backupTmp);
+  try {
+    fs.renameSync(stagingDir, targetDir);
+  } catch (error) {
+    if (existed && fs.existsSync(backupTmp) && !fs.existsSync(targetDir)) {
+      try {
+        fs.renameSync(backupTmp, targetDir);
+      } catch {
+        // best effort rollback
+      }
+    }
+    throw error;
+  }
+  if (existed && fs.existsSync(backupTmp)) {
+    try {
+      fs.rmSync(backupTmp, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup warning
+    }
+  }
+}
+
+export function moveDirectory(src: string, dest: string): void {
+  try {
+    fs.renameSync(src, dest);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
+    copyPluginDirectoryTree(src, dest);
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+}
+
+const DRY_RUN_STUB_SERVICES = new Set([
+  'logger',
+  'storage',
+  'secrets',
+  'http',
+  'harness',
+  'acp',
+  'channels',
+  'events',
+  'plugins',
+]);
+
+function createInMemorySecretsStub() {
+  const store = new Map<string, Map<string, { value: string; label?: string; createdAt: number; updatedAt: number }>>();
+  const bucket = (pluginId: string) => {
+    let b = store.get(pluginId);
+    if (!b) {
+      b = new Map();
+      store.set(pluginId, b);
+    }
+    return b;
+  };
+  const api = {
+    get: (pluginId: string, key: string) => bucket(pluginId).get(key)?.value,
+    set: (pluginId: string, key: string, value: string, label?: string) => {
+      const ts = Date.now();
+      bucket(pluginId).set(key, { value, ...(label ? { label } : {}), createdAt: ts, updatedAt: ts });
+      return { name: key, ...(label ? { label } : {}), createdAt: ts, updatedAt: ts };
+    },
+    delete: (pluginId: string, key: string) => bucket(pluginId).delete(key),
+    list: (pluginId: string) =>
+      [...bucket(pluginId).entries()].map(([name, r]) => ({
+        name,
+        ...(r.label ? { label: r.label } : {}),
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+      })),
+    scoped: (pluginId: string) => ({
+      get: (key: string) => api.get(pluginId, key),
+      set: (key: string, value: string, label?: string) => api.set(pluginId, key, value, label),
+      delete: (key: string) => api.delete(pluginId, key),
+      list: () => api.list(pluginId),
+    }),
+  };
+  return api;
+}
+
+/**
+ * Mounts a draft kernel plugin component inside an isolated disposable Cordis `Context`
+ * backed by spy/in-memory stubs, records registered routes/tools/channels/extensions,
+ * and tears down all resources cleanly in `finally`.
+ */
+export async function runKernelDryRunMount(options: {
+  id: string;
+  manifest: KernelPluginManifest;
+  component: ReturnType<typeof extractPluginEntry>['component'];
+  inject: string[];
+  overrideConfig?: Record<string, unknown>;
+  result: KernelCreatorTestResult;
+  onDisposeWarn?: (error: unknown) => void;
+}): Promise<void> {
+  const { id, manifest, component, inject, overrideConfig, result, onDisposeWarn } = options;
+  const missingFromStub = inject.filter((dep) => !DRY_RUN_STUB_SERVICES.has(dep));
+  if (missingFromStub.length > 0) {
+    result.dryRunStatus = 'pending';
+    result.dryRunSkippedReason = `Skipped dry-run mount because non-stub services are required: ${missingFromStub.join(', ')}`;
+    return;
+  }
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `pibot-kernel-dryrun-${id}-`));
+  const storage = new KernelStorageService(path.join(tmpRoot, 'storage'));
+  const tempCtx = new Context();
+  const registeredRoutes: KernelPluginRegisteredRoute[] = [];
+  const registeredToolsMap = new Map<string, { name: string; risk: 'read' | 'write'; native: boolean; acp: boolean }>();
+  const registeredChannels: string[] = [];
+  let registeredExtensions = 0;
+
+  const recordTool = (name: string, risk: 'read' | 'write' | undefined, kind: 'native' | 'acp') => {
+    const resolvedRisk = risk === 'read' ? 'read' : 'write';
+    const existing = registeredToolsMap.get(name);
+    if (existing) {
+      existing[kind] = true;
+      if (resolvedRisk === 'write') existing.risk = 'write';
+    } else {
+      registeredToolsMap.set(name, { name, risk: resolvedRisk, native: kind === 'native', acp: kind === 'acp' });
+    }
+  };
+
+  const noopLogger = { info() {}, warn() {}, error() {}, debug() {} };
+  tempCtx.provide('logger', () => noopLogger);
+  tempCtx.provide('storage', storage);
+  tempCtx.provide('secrets', createInMemorySecretsStub());
+  tempCtx.provide('http', {
+    mountApi: (pid: string) => {
+      registeredRoutes.push({ kind: 'api', prefix: `/api/p/${pid}` });
+      return () => {};
+    },
+    mountWebhook: (pid: string) => {
+      registeredRoutes.push({ kind: 'webhook', prefix: `/api/webhooks/p/${pid}` });
+      return () => {};
+    },
+    hasApi: () => false,
+    hasWebhook: () => false,
+    routesOf: () => registeredRoutes,
+  });
+  tempCtx.provide('harness', {
+    registerExtension: (reg: { extension?: { tools?: Array<{ name: string }> }; toolRisks?: Record<string, 'read' | 'write'> }) => {
+      registeredExtensions += 1;
+      for (const t of reg.extension?.tools ?? []) recordTool(t.name, reg.toolRisks?.[t.name], 'native');
+      return () => {};
+    },
+  });
+  tempCtx.provide('acp', {
+    registerTool: (reg: { name: string; risk?: 'read' | 'write' }) => {
+      recordTool(reg.name, reg.risk, 'acp');
+      return () => {};
+    },
+  });
+  tempCtx.provide('channels', {
+    registerAdapter: (_pid: string, adapter: { channelId: string }) => {
+      registeredChannels.push(adapter.channelId);
+      return () => {};
+    },
+    listAdapters: () => registeredChannels.map((channelId) => ({ pluginId: id, channelId, hasOnDeliver: false })),
+    ingest: async () => ({ ok: true, route: 'native' as const }),
+    notifyDelivery: async () => ({ delivered: 0, errors: [] }),
+  });
+  tempCtx.provide('events', { subscribe: () => () => {}, publish: () => {} });
+  tempCtx.provide('plugins', {
+    isSafeMode: () => false,
+    listPlugins: () => [],
+    getPlugin: () => undefined,
+    listServices: () => [],
+    getBotConfig: () => ({}),
+    isEnabledForBot: () => true,
+  });
+
+  try {
+    const fiber = tempCtx.use(
+      {
+        name: `dryrun:${id}`,
+        inject,
+        async apply(pluginCtx: Context, cfg: Record<string, unknown>) {
+          const awaited = await invokePluginComponent(component, pluginCtx, cfg);
+          if (typeof awaited === 'function') pluginCtx.effect(() => awaited as () => unknown);
+        },
+      },
+      resolveConfigDefaults(manifest.configSchema, overrideConfig ?? {}),
+    );
+    await fiber.settle();
+    const snap = fiber.snapshot;
+    if (snap.state === 'ACTIVE') result.dryRunStatus = 'mounted';
+    else if (snap.state === 'PENDING') {
+      result.dryRunStatus = 'pending';
+      result.dryRunSkippedReason = `Pending services in dry-run context: ${snap.missing.join(', ')}`;
+    } else if (snap.state === 'FAILED') {
+      result.dryRunStatus = 'failed';
+      result.ok = false;
+      result.errors.push(`Dry-run mount failed: ${errorText(snap.reason)}`);
+    } else {
+      result.dryRunStatus = 'pending';
+      result.dryRunSkippedReason = `Unexpected dry-run fiber state: ${snap.state}`;
+    }
+    result.registeredRoutes = registeredRoutes;
+    result.registeredTools = [...registeredToolsMap.values()].sort((a, b) => a.name.localeCompare(b.name));
+    result.registeredChannels = registeredChannels.sort();
+    result.registeredExtensions = registeredExtensions;
+  } catch (error) {
+    result.dryRunStatus = 'failed';
+    result.ok = false;
+    result.errors.push(`Dry-run mount failed: ${errorText(error)}`);
+  } finally {
+    storage.closeAll();
+    try {
+      await tempCtx.fiber.dispose();
+    } catch (error) {
+      onDisposeWarn?.(error);
+    }
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 }

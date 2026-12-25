@@ -19,6 +19,11 @@ export {
   MAX_CLIENT_BUNDLE_BYTES,
   type CompiledClientBundle,
 } from './client-bundler.js';
+export {
+  KERNEL_UI_SLOT_CATALOG,
+  KernelPluginCreatorService,
+  type KernelPluginCreatorOptions,
+} from './creator.js';
 export { KernelHarnessService, type KernelExtensionRegistration } from './harness-registry.js';
 export { KernelHttpService } from './http-registry.js';
 export { KernelSecretsService, type ScopedPluginSecrets } from './secrets-vault.js';

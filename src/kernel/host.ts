@@ -30,6 +30,8 @@ import { KernelHttpService } from './http-registry.js';
 import {
   errorText,
   extractPluginEntry,
+  resolveConfigDefaults,
+  resolveContainedPluginEntry,
   sanitizeConfigObject,
   type PluginModuleShape,
 } from './loader-utils.js';
@@ -154,6 +156,33 @@ export class PluginKernel implements KernelPluginHostApi {
     return this.safeMode;
   }
 
+  getPluginsDir(): string {
+    return this.pluginsDir;
+  }
+
+  getPluginLocation(id: string): { dir: string; builtin: boolean } | undefined {
+    const record = this.records.get(id);
+    if (record) return { dir: record.dir, builtin: record.builtin };
+    if (this.builtinPluginsDir && fs.existsSync(path.join(this.builtinPluginsDir, id, 'plugin.json'))) {
+      return { dir: path.join(this.builtinPluginsDir, id), builtin: true };
+    }
+    if (fs.existsSync(path.join(this.pluginsDir, id, 'plugin.json'))) {
+      return { dir: path.join(this.pluginsDir, id), builtin: false };
+    }
+    return undefined;
+  }
+
+  async removePlugin(id: string): Promise<void> {
+    const record = this.records.get(id);
+    if (record) {
+      await this.disposeRecord(record, true);
+      this.records.delete(id);
+    }
+    this.db.deletePluginData(id);
+    this.clientBundler.invalidate(id);
+    this.onGlobalChange?.();
+  }
+
   isEnabledForBot(pluginId: string, botId: string): boolean {
     const record = this.records.get(pluginId);
     if (!record?.manifest) return false;
@@ -182,7 +211,7 @@ export class PluginKernel implements KernelPluginHostApi {
 
   async stop(): Promise<void> {
     this.stopping = true;
-    for (const record of [...this.records.values()]) {
+    for (const record of Array.from(this.records.values())) {
       await this.disposeRecord(record, true);
     }
     try {
@@ -222,7 +251,7 @@ export class PluginKernel implements KernelPluginHostApi {
     scanRoot(this.pluginsDir, false);
 
     // Unload plugins whose directories were removed.
-    for (const existingId of [...this.records.keys()]) {
+    for (const existingId of Array.from(this.records.keys())) {
       if (!discovered.has(existingId)) {
         const rec = this.records.get(existingId)!;
         await this.disposeRecord(rec, true);
@@ -244,31 +273,18 @@ export class PluginKernel implements KernelPluginHostApi {
 
     // Allow Cordis fibers whose dependencies are already satisfied to settle.
     await this.settleAllFibers();
+    if (this.started && !this.stopping) this.onGlobalChange?.();
   }
 
   async reloadPlugin(id: string): Promise<KernelPluginView | undefined> {
     if (this.safeMode) return this.getPlugin(id);
     installKernelModuleHooks();
     this.clientBundler.invalidate(id);
+    const loc = this.getPluginLocation(id);
+    if (!loc) return undefined;
     const existing = this.records.get(id);
-    let dir = existing?.dir;
-    let builtin = existing?.builtin ?? false;
-    if (!dir) {
-      if (this.builtinPluginsDir && fs.existsSync(path.join(this.builtinPluginsDir, id, 'plugin.json'))) {
-        dir = path.join(this.builtinPluginsDir, id);
-        builtin = true;
-      } else if (fs.existsSync(path.join(this.pluginsDir, id, 'plugin.json'))) {
-        dir = path.join(this.pluginsDir, id);
-        builtin = false;
-      } else {
-        return undefined;
-      }
-    }
-
-    if (existing) {
-      await this.disposeRecord(existing, true);
-    }
-    await this.loadFromDir(dir, id, builtin);
+    if (existing) await this.disposeRecord(existing, true);
+    await this.loadFromDir(loc.dir, id, loc.builtin);
     await this.settleAllFibers();
     this.onGlobalChange?.();
     return this.getPlugin(id);
@@ -531,16 +547,7 @@ export class PluginKernel implements KernelPluginHostApi {
     let realDir: string;
     let realEntry: string;
     try {
-      realDir = fs.realpathSync(pluginDir);
-      const candidate = path.resolve(pluginDir, manifest.entry);
-      if (!fs.existsSync(candidate)) {
-        throw new Error(`Entry file not found: ${manifest.entry}`);
-      }
-      realEntry = fs.realpathSync(candidate);
-      const rel = path.relative(realDir, realEntry);
-      if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.statSync(realEntry).isFile()) {
-        throw new Error(`Entry escapes plugin directory: ${manifest.entry}`);
-      }
+      ({ realDir, realEntry } = resolveContainedPluginEntry(pluginDir, manifest.entry));
     } catch (error) {
       this.records.set(manifest.id, {
         id: manifest.id,
@@ -766,10 +773,6 @@ export class PluginKernel implements KernelPluginHostApi {
   }
 
   private resolveConfig(schema: ExtensionConfigField[] | undefined, stored: Record<string, unknown>): Record<string, unknown> {
-    const out: Record<string, unknown> = {};
-    for (const field of schema ?? []) {
-      if (field.default !== undefined) out[field.key] = field.default;
-    }
-    return { ...out, ...stored };
+    return resolveConfigDefaults(schema, stored);
   }
 }
