@@ -22,7 +22,7 @@ export interface RawSenderLike {
   sender: { sender_type?: string; sender_id?: { open_id?: string } };
 }
 
-/** Types whose text step 1 reads. Everything else is answered with "only text for now". */
+/** Types whose text and images are read. Everything else is answered with "not supported yet". */
 const READABLE_TYPES = new Set(['text', 'post']);
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -64,22 +64,24 @@ export function fromNormalized(raw: RawSenderLike, msg: NormalizedLike): FeishuI
 /** Rows with a preset never reach the bot; they are answered with a fixed sentence (`reply.ts`). */
 export type FeishuPreset = 'bound' | 'empty' | 'unsupported';
 
-/** What is stored of an accepted message. `binding`: it is the one that bound the group. */
+/**
+ * What is stored of an accepted message. `binding`: it is the one that bound the group. Images are fetched before the
+ * submission (`media-in.ts`), so a message of images alone goes to the bot as well. Files, audio and video are not
+ * read: a message of nothing else is answered with a fixed sentence.
+ */
 export function intakeOf(msg: FeishuInboundMessage, binding: boolean): FeishuFirstMessage {
-  // The binding @ with words in it is simply the first message; a bare @ gets a confirmation.
-  const preset: FeishuPreset | undefined = msg.text
-    ? undefined
-    : msg.unsupported || msg.attachments > 0
-      ? 'unsupported'
-      : binding
-        ? 'bound'
-        : 'empty';
+  const images = msg.unsupported ? 0 : (msg.imageKeys?.length ?? 0);
+  const unread = Math.max(0, msg.attachments - images);
+  // The binding @ with words or images in it is simply the first message; a bare @ gets a confirmation.
+  const preset: FeishuPreset | undefined =
+    msg.text || images > 0 ? undefined : msg.unsupported || unread > 0 ? 'unsupported' : binding ? 'bound' : 'empty';
+  const note = unread > 0 ? `（另附图片或文件 ${unread} 个，暂时看不到）` : '';
   return {
     messageId: msg.messageId,
     senderOpenId: msg.senderOpenId,
-    body: msg.text && msg.attachments > 0 ? `${msg.text}\n（另附图片或文件 ${msg.attachments} 个，暂时看不到）` : msg.text,
+    body: preset ? msg.text : [msg.text, note].filter(Boolean).join('\n'),
     preset,
-    imageKeys: msg.imageKeys,
+    imageKeys: images > 0 ? msg.imageKeys : undefined,
     parentId: msg.parentId,
   };
 }

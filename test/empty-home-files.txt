@@ -106,6 +106,7 @@ test/fallback-model.test.ts
 test/feishu-access.test.ts
 test/feishu-full-flow.test.ts
 test/feishu-hooks.test.ts
+test/feishu-image-in.test.ts
 test/feishu-outbox.test.ts
 test/feishu-routes.test.ts
 test/fit-images.test.ts

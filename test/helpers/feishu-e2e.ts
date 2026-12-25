@@ -21,7 +21,11 @@ const hostFile = path.join(repo, 'test/fixtures/feishu-host.ts');
 const tags = (s: string) => [...s.matchAll(/MSG-\w+/g)].map((m) => m[0]);
 
 /** What the fake model saw, per call that had a tagged user message. */
-export const model = { calls: [] as string[], systems: [] as string[], lastUserTexts: [] as string[], histories: [] as string[], held: [] as Array<() => void> };
+export const model = {
+  calls: [] as string[], systems: [] as string[], lastUserTexts: [] as string[], histories: [] as string[], held: [] as Array<() => void>,
+  /** Per call, tagged or not: how many images the newest user message carried. */
+  images: [] as number[],
+};
 
 type Msg = { role: string; content?: unknown };
 const textOf = (m: Msg) =>
@@ -36,6 +40,8 @@ const provider = http.createServer((req, res) => {
     const text = lastUser ? textOf(lastUser) : '';
     const own = tags(text).at(-1) ?? 'NONE';
     const afterTool = msgs.at(-1)?.role === 'tool';
+    const newest = [...msgs].reverse().find((m) => m.role === 'user');
+    model.images.push(Array.isArray(newest?.content) ? (newest.content as Array<{ type?: string }>).filter((p) => p.type === 'image_url').length : 0);
     if (lastUser) {
       model.calls.push(own);
       model.lastUserTexts.push(text);
@@ -143,6 +149,7 @@ export function world() {
   model.lastUserTexts = [];
   model.histories = [];
   model.held = [];
+  model.images = [];
   feishu.raw = [];
   feishu.script = [];
   return { home, data, ws };

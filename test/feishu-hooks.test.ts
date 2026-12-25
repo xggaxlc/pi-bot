@@ -176,9 +176,9 @@ test('downloaded images go to the native model inline; one that is gone is only 
   assert.equal(path.dirname(savedImagePath('imgbot', { key: 'k', storedName: '../../x' })), botUploadsDir('imgbot'));
 });
 
-test('the SDK adapter says plainly what is not implemented yet', async () => {
+test('the SDK adapter says plainly what is missing without credentials', async () => {
   const lark = createLarkPlatformWith({ credentials: () => undefined });
-  await assert.rejects(lark.downloadImage({ appId: 'a', messageId: 'm', fileKey: 'f', maxBytes: 1 }), /not implemented yet/);
+  await assert.rejects(lark.downloadImage({ appId: 'a', messageId: 'm', fileKey: 'f', maxBytes: 1 }), /feishu credentials unavailable/);
   await assert.rejects(
     lark.uploadImage({ appId: 'a', data: Buffer.alloc(1) }),
     (err: unknown) => err instanceof FeishuSendRejected && err.kind === 'permanent' && /feishu credentials unavailable/.test(err.message),
