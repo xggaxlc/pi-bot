@@ -53,7 +53,7 @@ export { DRY_RUN_TIMEOUT_MS };
 const SYNTAX_CHECK_EXT_RE = /\.(?:ts|tsx|mts|js|mjs)$/i;
 
 /**
- * Authoritative catalog of the 6 core frontend UI slots exported by `web/src/plugins/slotRegistry.ts`.
+ * Authoritative catalog of the 8 core frontend UI slots exported by `web/src/plugins/slotRegistry.ts`.
  */
 export const KERNEL_UI_SLOT_CATALOG: readonly KernelPluginSlotCatalogEntry[] = Object.freeze([
   {
@@ -91,6 +91,18 @@ export const KERNEL_UI_SLOT_CATALOG: readonly KernelPluginSlotCatalogEntry[] = O
     shape: 'keyed',
     description: 'Mounted in SettingsModal as extra app-wide settings tabs (keyed by tab id; meta: { id, label }).',
     props: '{ activeBot: BotConfig | null; bots: BotConfig[] }',
+  },
+  {
+    name: 'runtime.metrics',
+    shape: 'list',
+    description: 'Mounted in RuntimeSection for live performance/runtime metric cards (meta: { summarize?, hasContent? }).',
+    props: '{ liveState: LiveStateView | null; botId: string | null; isAcpBot: boolean }',
+  },
+  {
+    name: 'message.footer',
+    shape: 'list',
+    description: 'Mounted in MessageBubbleRow below assistant replies for per-turn badges/metadata (meta: { hasContent? }).',
+    props: '{ entry: ThreadEntry; botId: string | null; telemetry?: EntryTelemetry }',
   },
 ]);
 

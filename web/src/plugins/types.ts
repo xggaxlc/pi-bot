@@ -1,11 +1,14 @@
 import type React from 'react';
 import type {
   BotConfig,
+  EntryTelemetry,
   ExtensionScope,
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
+  LiveStateView,
   ThreadEntry,
 } from '../types';
+import type { UiLocale } from '../lib/i18n';
 import type { api } from '../lib/api/client';
 
 export type { KernelPluginClientEntry, KernelPluginClientsResponse };
@@ -53,6 +56,27 @@ export interface AppSettingsTabSlotProps {
   bots: BotConfig[];
 }
 
+export interface RuntimeMetricsSlotProps {
+  liveState: LiveStateView | null;
+  botId: string | null;
+  isAcpBot: boolean;
+}
+
+export interface RuntimeMetricsSlotMeta {
+  summarize?: (liveState: LiveStateView | null, locale: UiLocale) => string[];
+  hasContent?: (liveState: LiveStateView | null) => boolean;
+}
+
+export interface MessageFooterSlotPluginProps {
+  entry: ThreadEntry;
+  botId: string | null;
+  telemetry?: EntryTelemetry;
+}
+
+export interface MessageFooterSlotMeta {
+  hasContent?: (telemetry: EntryTelemetry | undefined, entry: ThreadEntry) => boolean;
+}
+
 export interface CoreSlotSchemaMap {
   'entry.renderer': {
     shape: 'keyed';
@@ -83,6 +107,16 @@ export interface CoreSlotSchemaMap {
     shape: 'keyed';
     props: AppSettingsTabSlotProps;
     meta: AppSettingsTabMeta;
+  };
+  'runtime.metrics': {
+    shape: 'list';
+    props: RuntimeMetricsSlotProps;
+    meta: RuntimeMetricsSlotMeta;
+  };
+  'message.footer': {
+    shape: 'list';
+    props: MessageFooterSlotPluginProps;
+    meta: MessageFooterSlotMeta;
   };
 }
 

@@ -125,7 +125,7 @@ export default defineKernelPlugin({
 - **自动路由**：`ctx.channels.ingest({ pluginId, channelId, botId, text, senderName?, senderId?, externalMessageId?, summary?, at? })`
   - 校验 `pluginId` 格式及插件是否对该 Bot 启用（`isEnabledForBot`），并确认 `botId` 存在。
   - 使用 `wrapExternal(text, { source: 'extension', attrs: { channel, plugin, sender, externalMessageId } })` 将外部不可信文本包进 `<untrusted_data>` 边界，防提示注入。
-  - 提供 `externalMessageId` 时启用有界 FIFO 幂等去重（上限 5000 条，键为 `${pluginId}:${channelId}:${externalMessageId}`），重复投递返回 `{ ok: true, deduplicated: true, conversationId }`。
+  - 提供 `externalMessageId` 时启用有界 FIFO 幂等去重（上限 5000 条，键为 `[pluginId, channelId, botId, externalMessageId]`），重复投递返回 `{ ok: true, deduplicated: true, conversationId }`。
   - 若目标 Bot 配置了 `acpAgentId` 且宿主绑定了 `sendAcp`，自动投递给 ACP 会话；否则获取 `ensureDmThread(botId)` 并以 `entry.kind = 'app.kernel-channel-message'`、`whenBusy: 'followUp'` 投递给 Native 会话。
 - **出站适配器**：
   - `ctx.channels.registerAdapter(pluginId, { channelId, onDeliver? })` 返回可逆 disposer，插件卸载/热重载时自动通过 `removePlugin(pluginId)` 清理。
@@ -164,7 +164,7 @@ const res = await ctx.channels.ingest({
 - `react` / `react/jsx-runtime` / `react-dom`
 - `pi-bot/client`（导出 `slots`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`defineClientPlugin`）
 
-前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, config, botConfigs, api, effect }`，并将组件注册到以下 6 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
+前端入口通过 `defineClientPlugin({ apply(ctx) { ... } })` 接收 `{ pluginId, slots, scope, config, botConfigs, api, effect }`，并将组件注册到以下 8 个核心类型化插槽（每个插件组件均自动包裹在 `<ErrorBoundary>` 中隔离故障）：
 
 | 插槽名 | 形状 | 挂载位置与 Props |
 | --- | --- | --- |
@@ -174,6 +174,8 @@ const res = await ctx.channels.ingest({
 | `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
 | `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
 | `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，含 `{ id, label }`） |
+| `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?, hasContent? }`） |
+| `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent? }`） |
 
 > 提示：始终优先使用 `ctx.slots`（而非未绑定作用域的全局 `slots`），这样宿主会自动注入 `pluginId` 与 Bot `scope` 过滤，并在插件卸载/热重载时自动清理。
 
@@ -210,9 +212,12 @@ export default defineClientPlugin({
 
 插件可以通过 `ctx.provide('myService', impl)` 或继承 Cordis `Service` 类对外暴露服务。若消费者插件先于提供者加载，它会保持 `pending` 并列出 `missingServices`；一旦提供者激活，Cordis 自动拉起消费者；停用或重载提供者时，Cordis 自动级联卸载消费者并释放资源。
 
-## 7. 全栈参考插件示例
+## 7. 内置插件与全栈参考插件示例
 
-仓库内置完整可参考的全栈插件骨架：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
+仓库内置一个正式插件与一个全栈参考骨架：
+
+- **内置插件**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
+- **全栈参考骨架**：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
 
 - `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
 - `index.ts`：组合 `ctx.swarms`、`ctx.feishu`、`ctx.channels`、`ctx.http`（`/api/p/feishu-swarm-bridge/overview`）、`ctx.harness` + `ctx.acp` 双栖工具、`ctx.storage.openDb`、`ctx.secrets.scoped` 与 `ctx.events` 订阅。
@@ -236,7 +241,7 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 
 ### Creator / 生命周期 HTTP 端点
 
-- `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、6 个核心 UI 插槽及参数说明）。
+- `GET /api/kernel-plugins/catalog`：返回 `{ services, slots, safeMode }`（当前可用服务、8 个核心 UI 插槽及参数说明）。
 - `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
 - `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
 - `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份）。
@@ -256,5 +261,5 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `POST /api/kernel-plugins/reload`：全量重扫并热重载，返回 `{ ok: true, plugins, services, safeMode }`。
 - `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
 - `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
-- `PI_BOT_SAFE_MODE=1`：跳过所有用户内核插件，作为启动紧急逃生门。
+- `PI_BOT_SAFE_MODE=1`：跳过所有内核插件（含内置插件），作为启动紧急逃生门。
 - 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。
