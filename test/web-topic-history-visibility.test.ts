@@ -21,7 +21,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { h, importWeb, preloadMarkdownRuntime } from './helpers/web.js';
-import { installMinimalDom, renderElement } from './helpers/web-render.js';
+import { installMinimalDom, renderElement, renderer } from './helpers/web-render.js';
 
 const { isTopicHistoryVisible, shouldRenderChatEntry } = await importWeb<{
   shouldRenderChatEntry: (entry: any, options?: { showThinking?: boolean }) => boolean;
@@ -212,8 +212,17 @@ function installHistoryFetch(entries: any[]): () => void {
   };
 }
 
-/** 让弹窗的 `await api(...)` + setState 落地（一轮宏任务足够：桩是同步 resolve 的）。 */
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 60));
+/**
+ * 等到弹窗真的发出历史请求，并用 `act` 把后续 `setEntries` 等状态更新提交完再断言。
+ * 不用固定 sleep：CI 高负载时固定 60ms 会偶发不够；上限 2s 内没发出请求则由下面的原断言报错。
+ */
+async function waitForHistoryRequest(): Promise<void> {
+  await renderer.act(async () => {
+    for (let i = 0; i < 200 && requests.length === 0; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  });
+}
 
 test('#638 历史弹窗真渲染：独立 `/skill` 出徽章、空 user 条目不出行、助手正文照旧在', async () => {
   const pageEntries = [
@@ -254,7 +263,7 @@ test('#638 历史弹窗真渲染：独立 `/skill` 出徽章、空 user 条目�
         }),
       ),
     );
-    await settle();
+    await waitForHistoryRequest();
 
     assert.ok(requests.length > 0, '弹窗必须真的去拉这一页（否则后面几条断言什么都没证明）');
     const json = rendered.json();

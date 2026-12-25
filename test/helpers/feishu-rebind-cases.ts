@@ -1,14 +1,13 @@
 /**
- * Feishu step 1, end to end: work of an earlier owner or group never runs or is sent, whatever is interrupted.
- * New owner and crash before the new topic, rebinding while a submission waits, a lost group, unbinding with a
- * queue, retention. Feishu is a local fake; nothing leaves the machine.
+ * Shared test-case bodies split out of `test/feishu-rebind.test.ts` so CI can run them in parallel.
+ * Case bodies and assertions are verbatim from the original file.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  answered, bot, feishu, host, kinds, model, of, placed, queued, release, row, running, say, sleep, slow, told, until, world,
-  type Host,
-} from './helpers/feishu-e2e.js';
+  answered, bot, feishu, host, model, of, placed, queued, release, row, running, say, sleep, slow, told, until, world,
+  type Host, type Kind,
+} from './feishu-e2e.js';
 
 const NAMES = JSON.stringify([['ou_owner', '甲'], ['ou_new', '乙']]);
 const mention = (h: Host, botId: string, id: string, chatId: string, openId: string, text = `MSG-${id}`) =>
@@ -17,7 +16,7 @@ const status = async (h: Host, id: string) => (await row(h, id)).status;
 /** The text the engine got together with message `id`. */
 const seenWith = (kind: string, id: string) => (kind === 'native' ? model.histories[model.calls.indexOf(`MSG-${id}`)]! : of(id)[0]!.markdown);
 
-for (const kind of kinds) {
+export function registerFeishuRebindSwitchTests(kind: Kind) {
   test(`${kind}: SIGKILL between the new owner and the new topic: the topic is still opened before the new owner's message runs`, async () => {
     const w = world();
     let h = await host(w, { NAMES, CRASH_ON_RESET: '1' });
@@ -91,7 +90,9 @@ for (const kind of kinds) {
       await h.stop();
     });
   }
+}
 
+export function registerFeishuRebindQueueTests(kind: Kind) {
   test(`${kind}: same owner, another group: the queue of the old group is dropped, the topic goes on`, async () => {
     const w = world();
     const h = await host(w, { NAMES });
@@ -199,6 +200,7 @@ for (const kind of kinds) {
   });
 }
 
+export function registerFeishuRetentionTest() {
 test('retention on start removes finished messages after 30 days and keeps unfinished ones', async () => {
   const w = world();
   const h = await host(w);
@@ -216,3 +218,4 @@ test('retention on start removes finished messages after 30 days and keeps unfin
   told('r3', /MSG-r3/);
   await h.stop();
 });
+}
