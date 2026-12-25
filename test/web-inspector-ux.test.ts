@@ -211,72 +211,24 @@ test('3. PromptPreviewSection 去掉系统/本轮提示词左侧多余装饰图�
   assert.match(src, /\[&::-webkit-details-marker\]:hidden/, '兼容隐藏 Safari 默认展开三角');
 });
 
-test('4. RuntimeMetricsSlot 保持 1 排 3 列并提供窄容器缩写标签', async () => {
-  const { RuntimeMetricsSlot } = await importWeb<{ RuntimeMetricsSlot: any }>(
-    'features/extensions/RuntimeMetricsSlot',
+test('4. 内核 perf-metrics 客户端插件与 index.css 保持 1 排 3 列与窄容器缩写标签契约', async () => {
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  const pluginSrc = fsMod.readFileSync(
+    pathMod.resolve(import.meta.dirname, '..', 'kernel-plugins', 'perf-metrics', 'client.tsx'),
+    'utf8',
   );
-
-  const html = await renderUi(
-    h(RuntimeMetricsSlot, {
-      cards: [
-        {
-          key: 'perf:cache:0',
-          extId: 'perf-metrics',
-          id: 'runtime-cache-hit',
-          label: '缓存命中率',
-          shortLabel: '缓存',
-          icon: 'cache',
-          meta: '209.9k',
-          value: '99.7%',
-          tone: 'success',
-        },
-        {
-          key: 'perf:ttft:1',
-          extId: 'perf-metrics',
-          id: 'runtime-ttft',
-          label: '首字耗时',
-          shortLabel: '首字',
-          icon: 'timer',
-          meta: 'TTFT',
-          value: '5.7s',
-          tone: 'neutral',
-        },
-        {
-          key: 'perf:tps:2',
-          extId: 'perf-metrics',
-          id: 'runtime-tps',
-          label: '输出速度',
-          shortLabel: '速度',
-          icon: 'flame',
-          meta: 'TPS',
-          value: '97.0',
-          unit: 'tok/s',
-          tone: 'neutral',
-          spanFullOnTwoCol: true,
-        },
-      ],
-    }),
-  );
-
-  assert.ok(html.includes('data-cols="3"'));
-  assert.ok(html.includes('runtime-metric-label-full'));
-  assert.ok(html.includes('runtime-metric-label-short'));
-  assert.ok(html.includes('>缓存命中率<') && html.includes('>缓存<'));
-  assert.ok(html.includes('>首字耗时<') && html.includes('>首字<'));
-  assert.ok(html.includes('>输出速度<') && html.includes('>速度<'));
-
-  // `spanFullOnTwoCol` 契约（#568 收口）：不得硬编码 `runtime-tps`，只按属性在 2 列布局占满整行
-  assert.ok(html.includes('data-span-full="true"'), 'spanFullOnTwoCol 卡片应输出 data-span-full');
+  assert.ok(pluginSrc.includes('runtime-metrics-grid'));
+  assert.ok(pluginSrc.includes('data-cols={cols}'));
+  assert.ok(pluginSrc.includes('runtime-metric-label-full'));
+  assert.ok(pluginSrc.includes('runtime-metric-label-short'));
+  assert.ok(pluginSrc.includes('data-span-full='));
+  assert.ok(pluginSrc.includes('spanFullOnTwoCol'));
   const indexCss = readWebSource('index.css');
   assert.match(
     indexCss,
     /\.runtime-metrics-grid\[data-cols="2"\]\s*>\s*\[data-span-full="true"\]\s*\{\s*grid-column:\s*1 \/ -1;/,
     '2 列布局下 data-span-full 卡片占满整行',
-  );
-  assert.doesNotMatch(
-    indexCss,
-    /\[data-ui="runtime-tps"\]/,
-    'span 规则不得按指标 id 硬编码',
   );
 });
 

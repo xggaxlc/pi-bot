@@ -1,7 +1,7 @@
 import type { Context as HonoContext, Hono } from 'hono';
 import { arr, bool, map, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
-import type { ExtensionScope } from '../contracts/extensions.js';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import type { ExtensionScope } from '../contracts/plugin-shared.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import type { KernelPluginCreatorService, PluginKernel } from '../kernel/index.js';
 import { parseJsonBody } from './http.js';
 

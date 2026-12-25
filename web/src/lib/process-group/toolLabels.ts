@@ -311,8 +311,6 @@ const CONTEXTUAL_TOOL_LABELS: Readonly<Record<string, (args: Record<string, unkn
 
 const MCP_PREFIX = 'mcp_';
 
-const EXT_PREFIX = 'ext__';
-
 export function getToolLabel(toolName?: string, toolArgs?: Record<string, unknown>): string {
   if (!toolName) return t('chat.tool.default');
   if (toolArgs && Object.prototype.hasOwnProperty.call(CONTEXTUAL_TOOL_LABELS, toolName)) {
@@ -321,6 +319,5 @@ export function getToolLabel(toolName?: string, toolArgs?: Record<string, unknow
   }
   if (Object.prototype.hasOwnProperty.call(TOOL_LABEL_KEYS, toolName)) return t(TOOL_LABEL_KEYS[toolName]!);
   if (toolName.startsWith(MCP_PREFIX)) return t('chat.tool.externalMcp');
-  if (toolName.startsWith(EXT_PREFIX)) return t('chat.tool.extensionTool');
   return t('chat.tool.default');
 }

@@ -128,7 +128,7 @@ export function handleConnected(e: MessageEvent, ctx: SseCtx, scope: EventScope)
         //
         // 首连原先在这里早退（`if (first) return;`），把这件事交给挂载期 `useAppBootstrap` 那一发
         // `/api/tasks` + `/api/approvals`。但服务端 `/api/events` 的初始化窗口会丢 `task` / `approval` /
-        // `subagent` 帧（`initializing` 期间只缓冲 ext_card / ext_state / followup / memory），而挂载那一发
+        // `subagent` 帧（`initializing` 期间只缓冲 followup / bg_job / swarm / memory），而挂载那一发
         // 必然早于窗口结束 —— 「首屏拉到之后、connected 之前」新建的审批、工单、分身两头都没兜住，
         // 卡片要等到下一次重连或用户手动刷新才出现。
         //

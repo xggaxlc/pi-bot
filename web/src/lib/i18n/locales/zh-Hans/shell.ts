@@ -43,7 +43,6 @@ export const zhHansShell: Record<keyof typeof enShell, string> = {
 
   'palette.section.bots': '切换智能体',
   'palette.section.actions': '快捷操作',
-  'palette.section.extensions': '扩展命令',
   'palette.section.theme': '外观主题',
   'palette.section.themePreset': '主题风格',
   'palette.section.settings': '平台设置',

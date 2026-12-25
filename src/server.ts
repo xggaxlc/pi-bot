@@ -34,7 +34,6 @@ import { registerBots } from './routes/bots.js';
 import { attachDesktopWebSocket, registerDesktop, type DesktopWebSocketHandle } from './routes/desktop.js';
 import { registerEditor } from './routes/editor.js';
 import { registerEnvironments } from './routes/environments.js';
-import { registerExtensions } from './routes/extensions.js';
 import { registerKernelPlugins } from './routes/kernel-plugins.js';
 import { registerExternalMcp } from './routes/external-mcp.js';
 import { registerGroups } from './routes/groups.js';
@@ -154,8 +153,8 @@ const maintenance = new MaintenanceService({
   uploadsRetention: () => platform.applyUploadsRetention(),
   // R-17 段 2（D204）：回收站过期时把库行一起处理（`runtime.db` 正文 + `bot.db` 标记）。
   botRetention: (entries) => platform.applyTrashRetention(entries),
-  // #446 m8：扩展卡片 / entry telemetry 的 30 天保留期。只删行，放在哪一步之后都不影响备份完整性。
-  extensionRetention: () => platform.extensionHost.db.pruneRetention(),
+  // entry telemetry 的 30 天保留期。只删行，放在哪一步之后都不影响备份完整性。
+  telemetryRetention: () => platform.telemetryDb.pruneRetention(),
   backgroundJobRetention: () => platform.backgroundJobs.pruneFinished(),
 });
 maintenance.start();
@@ -245,7 +244,6 @@ app.get('/api/bootstrap', async (c) => {
     statuses: platform.botStatuses(),
     dmConversationIds,
     schedules: platform.listScheduledTasks(),
-    extensions: platform.extensionHost.listExtensions(),
     acpAgents: listAcpAgentsStatus(),
     defaultTimezone: resolveDefaultTimezone(),
   });
@@ -417,9 +415,6 @@ registerMemory(app, platform);
 // ------------------------------------------------------------------ plugins
 registerPlugins(app, platform);
 
-// --------------------------------------------------------------- extensions
-registerExtensions(app, platform);
-
 // ----------------------------------------------------------- kernel plugins
 registerKernelPlugins(app, platform);
 
@@ -504,7 +499,7 @@ app.get('/api/events', async (c) => {
         });
       }
 
-      // Subscribe to EventBus BEFORE initial reads so ext_card / ext_state updates during the async read window
+      // Subscribe to EventBus BEFORE initial reads so realtime updates during the async read window
       // are buffered and replayed right after snapshot/delta (never dropped in the gap).
       unsubscribeEvents = platform.events.subscribe((event) => {
         if (closed) return;
@@ -513,7 +508,7 @@ app.get('/api/events', async (c) => {
         if (botId && 'botId' in event.data && event.data.botId !== botId) return;
         const projected = projectClientWorkEvent(event.type, event.data);
         if (initializing) {
-          // Only buffer events whose **only** delivery path is this connection. `ext_card` / `ext_state` /
+          // Only buffer events whose **only** delivery path is this connection. `followup` / `bg_job` / `swarm` /
           // `followup` / `memory` are like that: the client updates that piece of state from the frame alone
           // (`memory` → the workbench "记忆与能力" card's usage, #646), so a frame lost in the init window leaves
           // the UI stuck on a stale value until the next unrelated refresh.
@@ -527,8 +522,6 @@ app.get('/api/events', async (c) => {
           // this window closes, so approvals / work orders created meanwhile were dropped on both paths. The
           // first connect now reconciles too; keep it that way before shrinking this buffer rule.
           if (
-            event.type === 'ext_card' ||
-            event.type === 'ext_state' ||
             event.type === 'followup' ||
             event.type === 'bg_job' ||
             event.type === 'swarm' ||
@@ -587,13 +580,6 @@ app.get('/api/events', async (c) => {
               const initLive = pendingLive ?? live;
               pendingLive = undefined;
               await send('live', initLive);
-            }
-            if (!closed) {
-              const cards = platform.extensionHost.db.listRecentCardsForConversation(conversationId);
-              for (const card of cards) {
-                if (closed) break;
-                await send('ext_card', { card });
-              }
             }
           } else {
             const transcript = await platform.transcriptWindow(conversationId, TRANSCRIPT_WINDOW_DEFAULT, {

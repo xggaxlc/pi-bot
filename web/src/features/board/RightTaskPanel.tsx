@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { PanelRightClose } from 'lucide-react';
-import type { BoardTask, BotConfig, ExtensionView, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
+import type { BoardTask, BotConfig, LiveStateView, ModelInfo, ScheduledTask } from '../../types';
 import { usePresence } from '../../lib/usePresence';
 import { useSlice } from '../../store/useStore';
 import { Hint } from '../../components/Tooltip';
@@ -15,11 +15,6 @@ import { CollaborationsSection } from '../inspector/CollaborationsSection';
 import { SwarmSection } from '../swarm/SwarmSection';
 import { TopicsSection } from '../inspector/TopicsSection';
 import { CapabilitiesSection } from '../inspector/CapabilitiesSection';
-import {
-  InspectorExtensionsSection,
-  type ExtStateEntry,
-  type InspectorExtensionsSectionProps,
-} from '../extensions/InspectorExtensionsSection';
 import { useI18n } from '../../lib/i18n';
 import { ListSlot } from '../../plugins';
 
@@ -76,9 +71,6 @@ export interface RightTaskPanelProps {
   developerMode?: boolean;
   /** 递增时自动展开并定位到「定时任务」分组。 */
   focusSchedulesSeq?: number;
-  extensions?: readonly ExtensionView[];
-  extStates?: Record<string, ExtStateEntry>;
-  onPatchExtState?: InspectorExtensionsSectionProps['onPatchExtState'];
 }
 
 export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
@@ -104,9 +96,6 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
   conversationId,
   developerMode = false,
   focusSchedulesSeq = 0,
-  extensions = [],
-  extStates,
-  onPatchExtState,
 }) => {
   const { t } = useI18n();
   const [width, setWidth] = useState<number>(() => readStoredInspectorWidth());
@@ -207,21 +196,11 @@ export const RightTaskPanel: React.FC<RightTaskPanelProps> = ({
           {/* 1. 运行状态（上下文窗口 · 扩展运行指标 · 提示词预览） */}
           <RuntimeSection
             liveState={liveState}
-            extensions={extensions}
             botId={activeBot?.id}
             isAcpBot={Boolean(activeBot?.acpAgentId)}
             acpAgentId={activeBot?.acpAgentId}
             supportsAcpUsage={linkedAcpAgent?.supportsUsage !== false}
             developerMode={developerMode}
-          />
-
-          {/* 扩展面板（由已启用功能扩展的 ui.inspectorPanel 声明渲染） */}
-          <InspectorExtensionsSection
-            extensions={extensions}
-            activeBot={activeBot}
-            conversationId={conversationId || liveState?.conversationId}
-            extStates={extStates}
-            onPatchExtState={onPatchExtState}
           />
 
           <ListSlot

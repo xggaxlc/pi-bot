@@ -2,7 +2,6 @@ import type { EntryRecord } from '@earendil-works/pi-durable';
 import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../media/outbound-files.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
 import { conversationKey } from '../domain/conversation-id.js';
-import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type { SwarmNoticeEntryData } from '../contracts/swarm.js';
 import {
@@ -13,6 +12,7 @@ import {
   type MessageReply,
   type PromptPreviewView,
   type ThreadAttachment,
+  type EntryTelemetry,
   type ThreadEntry,
   type UserSlashCommand,
 } from '../contracts/thread.js';
@@ -20,7 +20,6 @@ import {
   extractAcpReplyTelemetry,
   extractAssistantToolCalls,
   extractEntryTelemetry,
-  formatExtCardEntry,
   formatSecretRequestEntry,
   formatToolResultEntry,
   formatWorkProgressEntry,
@@ -150,7 +149,6 @@ export interface FormatThreadEntryDeps {
   markAttachmentHidden(conversationId: string, entryId: string, index: number): void;
   decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
   secretRequestOf?(requestId: string): SecretRequestView | undefined;
-  extCardOf?(cardId: string): ExtCardView | undefined;
   entryTelemetryOf?(
     entryId: string,
   ): Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;
@@ -336,7 +334,13 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return formatSecretRequestEntry(base, record.data, deps.secretRequestOf);
   }
   if (record.kind === 'app.ext-card') {
-    return formatExtCardEntry(base, record.data, deps.extCardOf);
+    // Legacy v1 extension cards stay readable as plain-text notes without loading v1 card UI.
+    const data = (record.data ?? {}) as { title?: unknown; resolvedText?: unknown; extId?: unknown };
+    const title = typeof data.title === 'string' ? data.title.trim() : '';
+    const resolvedText = typeof data.resolvedText === 'string' ? data.resolvedText.trim() : '';
+    const extId = typeof data.extId === 'string' ? data.extId.trim() : '';
+    const summary = title || resolvedText || (extId ? `[已下线的扩展卡片：${extId}]` : '[已下线的扩展卡片]');
+    return { ...base, role: 'note', text: summary };
   }
   // Structured hand-offs: the model reads the `pi.user` message of the same entry, the UI reads
   // these fields instead of guessing the peer from the text (see toThreadEntry in web).

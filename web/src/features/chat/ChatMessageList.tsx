@@ -3,8 +3,6 @@ import {
   ApprovalRequest,
   BoardTask,
   BotConfig,
-  ExtCardView,
-  ExtensionView,
   ScheduledTask,
   ThreadAttachment,
   ThreadEntry,
@@ -83,8 +81,6 @@ export interface ChatMessageListProps {
   onDismissCompactionError?: (err: string) => void;
   /** 可选：由 `ChatArea` 提升并共享给悬浮待选择条的决定卡控制器。 */
   decisionAnswers?: DecisionAnswersController;
-  extensions?: readonly ExtensionView[];
-  onExtCardUpdated?: (card: ExtCardView) => void;
 }
 
 const EMPTY_ENTRIES: readonly ThreadEntry[] = [];
@@ -127,8 +123,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   dismissedCompactionError,
   onDismissCompactionError,
   decisionAnswers: externalDecisionAnswers,
-  extensions,
-  onExtCardUpdated,
 }) => {
   const { t, locale } = useI18n();
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
@@ -494,8 +488,6 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
             stopError={row.workCard ? stopError[row.workCard.taskId] : undefined}
             decisionPending={answeringDecisions}
             decisionNotices={decisionNotices}
-            extensions={extensions}
-            onExtCardUpdated={onExtCardUpdated}
             onSelectBot={onSelectBot}
             onSelectTask={onSelectTask}
             onOpenHandoff={onOpenHandoff}

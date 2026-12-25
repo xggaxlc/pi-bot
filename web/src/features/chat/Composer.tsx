@@ -11,17 +11,12 @@ import {
 } from '../../lib/attachments';
 import { decideRestore, decideSubmitClear } from '../../lib/composerSubmit';
 import { writeDraft } from '../../lib/drafts';
-import {
-  matchExtensionSlashInput,
-  renderCommandPrompt,
-  type ResolvedExtensionCommand,
-} from '../../lib/extensionCommands';
 import { Upload } from 'lucide-react';
 import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
 import { ComposerAttachMenu } from './composer/ComposerAttachMenu';
 import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
-import { useComposerPrefill, useComposerText, type ComposerHandle } from './composer/useComposerText';
+import { useComposerText, type ComposerHandle } from './composer/useComposerText';
 import { useComposerSlash, type SlashActionContext } from './composer/useComposerSlash';
 import { useI18n } from '../../lib/i18n';
 
@@ -83,13 +78,8 @@ interface ComposerProps {
   slashSkillsLoading?: boolean;
   /** 斜杠菜单打开时触发一次刷新，及时拾取会话中新保存的技能。 */
   onSlashMenuOpen?: () => void;
-  /** 当前智能体启用扩展声明的斜杠命令。 */
-  extensionCommands?: readonly ResolvedExtensionCommand[];
-  onRunExtensionCommand?: (command: ResolvedExtensionCommand, args: string) => Promise<void> | void;
   /** 全局已启用的外部 ACP 智能体（用于 `/<agentId>` 补全）。 */
   acpAgents?: readonly AcpAgentStatus[];
-  /** 外部（例如 CommandPalette）请求预填到输入框并聚焦的文本。 */
-  prefillRequest?: { seq: number; text: string } | null;
   /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
@@ -129,10 +119,7 @@ export const Composer: React.FC<ComposerProps> = ({
   slashSkills = [],
   slashSkillsLoading = false,
   onSlashMenuOpen,
-  extensionCommands = [],
-  onRunExtensionCommand,
   acpAgents = [],
-  prefillRequest = null,
   draftKey,
   inputRef,
   composerHandleRef,
@@ -189,7 +176,6 @@ export const Composer: React.FC<ComposerProps> = ({
     onSlashStopAll,
     onSlashSchedule,
     onSlashSettings,
-    extensionCommands,
     acpAgents,
     slashSkills,
     slashSkillsLoading,
@@ -210,58 +196,10 @@ export const Composer: React.FC<ComposerProps> = ({
         return;
       }
     }
-    const extMatch = matchExtensionSlashInput(trimmed, extensionCommands);
-
-    // 纯后端动作型扩展命令（仅声明 actionId，无 promptTemplate）：不经过模型发送管线，直接调用扩展动作接口（保留待发附件不动）。
-    if (extMatch && extMatch.command.actionId && !extMatch.command.promptTemplate) {
-      if (sending || disabled || !onRunExtensionCommand) return;
-      const submittedKey = draftKey;
-      const submittedText = trimmed;
-      const clearDecision = decideSubmitClear({
-        currentKey: currentKeyRef.current,
-        submittedKey,
-        currentText: textRef.current,
-      });
-      if (clearDecision.shouldClearDraft) {
-        writeDraft(submittedKey, '');
-      }
-      if (clearDecision.shouldClearInput) {
-        setText('');
-        textRef.current = '';
-        slashCursorRef.current = 0;
-        pendingSelectionRef.current = null;
-        setSlashCursor(0);
-        resetHeight();
-      }
-      try {
-        await onRunExtensionCommand(extMatch.command, extMatch.args);
-      } catch {
-        const restoreDecision = decideRestore({
-          currentKey: currentKeyRef.current,
-          submittedKey,
-          currentText: textRef.current,
-          submittedText,
-        });
-        if (restoreDecision.shouldRestore && restoreDecision.textToRestore !== undefined) {
-          setText(restoreDecision.textToRestore);
-          textRef.current = restoreDecision.textToRestore;
-          slashCursorRef.current = restoreDecision.textToRestore.length;
-          pendingSelectionRef.current = null;
-          setSlashCursor(restoreDecision.textToRestore.length);
-          writeDraft(submittedKey, restoreDecision.textToRestore);
-          adjustHeight();
-        }
-      }
-      return;
-    }
-
     // 没配模型时不发请求：后端会回 400，但先拦住能省一次往返和一条错误气泡（G-14）。
     if (modelsAvailable === false) return;
     if ((!trimmed && pendingCount === 0) || sending || disabled) return;
-    const outboundText =
-      extMatch && extMatch.command.promptTemplate
-        ? renderCommandPrompt(extMatch.command.promptTemplate, extMatch.args)
-        : trimmed;
+    const outboundText = trimmed;
     if (!outboundText && pendingCount === 0) return;
     // 记住这条消息属于哪个 Bot 与发送内容：发送期间用户可能已经切走或输入新文本。
     const submittedKey = draftKey;
@@ -342,19 +280,6 @@ export const Composer: React.FC<ComposerProps> = ({
       onFiles([new File([pasted], pasteFileName(), { type: 'text/plain' })]);
     }
   };
-
-  useComposerPrefill({
-    prefillRequest,
-    textRef,
-    setText,
-    slashCursorRef,
-    setSlashCursor,
-    pendingSelectionRef,
-    setSlashDismissed,
-    setSlashIndex,
-    currentKeyRef,
-    textareaRef,
-  });
 
   return (
     <div className="space-y-2 relative">

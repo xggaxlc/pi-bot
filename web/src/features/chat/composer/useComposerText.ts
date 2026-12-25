@@ -12,7 +12,7 @@ const MAX_HEIGHT = 180;
 
 /**
  * 输入框自己的文字、草稿换手和高度。
- * 斜杠菜单的开关状态也放在这里：切 Bot、外部 setText、预填都会顺手把它关掉，跟文字是同一次更新。
+ * 斜杠菜单的开关状态也放在这里：切 Bot、外部 setText 都会顺手把它关掉，跟文字是同一次更新。
  */
 export function useComposerText(params: {
   draftKey: string | undefined;
@@ -209,61 +209,3 @@ export function useComposerText(params: {
   };
 }
 
-export function useComposerPrefill(params: {
-  prefillRequest: { seq: number; text: string } | null;
-  textRef: React.MutableRefObject<string>;
-  setText: React.Dispatch<React.SetStateAction<string>>;
-  slashCursorRef?: React.MutableRefObject<number>;
-  setSlashCursor?: React.Dispatch<React.SetStateAction<number>>;
-  pendingSelectionRef?: React.MutableRefObject<number | null>;
-  setSlashDismissed: React.Dispatch<React.SetStateAction<boolean>>;
-  setSlashIndex: React.Dispatch<React.SetStateAction<number>>;
-  currentKeyRef: React.MutableRefObject<string | undefined>;
-  textareaRef: React.RefObject<HTMLTextAreaElement>;
-}): void {
-  const {
-    prefillRequest,
-    textRef,
-    setText,
-    slashCursorRef,
-    setSlashCursor,
-    pendingSelectionRef,
-    setSlashDismissed,
-    setSlashIndex,
-    currentKeyRef,
-    textareaRef,
-  } = params;
-  const lastPrefillSeqRef = useRef(0);
-  const prefillFrameRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!prefillRequest || prefillRequest.seq === lastPrefillSeqRef.current) return;
-    lastPrefillSeqRef.current = prefillRequest.seq;
-    const nextValue = prefillRequest.text;
-    textRef.current = nextValue;
-    if (slashCursorRef) slashCursorRef.current = nextValue.length;
-    if (pendingSelectionRef) pendingSelectionRef.current = null;
-    setSlashCursor?.(nextValue.length);
-    setText(nextValue);
-    setSlashDismissed(true);
-    setSlashIndex(0);
-    writeDraft(currentKeyRef.current, nextValue);
-    if (typeof requestAnimationFrame === 'function') {
-      if (prefillFrameRef.current !== null) cancelAnimationFrame(prefillFrameRef.current);
-      prefillFrameRef.current = requestAnimationFrame(() => {
-        prefillFrameRef.current = null;
-        const el = textareaRef.current;
-        if (!el) return;
-        el.style.height = 'auto';
-        el.style.height = `${Math.min(Math.max(el.scrollHeight, MIN_HEIGHT), MAX_HEIGHT)}px`;
-        el.focus();
-        el.setSelectionRange(nextValue.length, nextValue.length);
-      });
-    }
-    return () => {
-      if (prefillFrameRef.current !== null) {
-        cancelAnimationFrame(prefillFrameRef.current);
-        prefillFrameRef.current = null;
-      }
-    };
-  }, [prefillRequest]);
-}

@@ -6,7 +6,7 @@ import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 const { ChatArea } = await importWeb<{ ChatArea: any }>('features/chat/ChatArea');
 const { ChatMessageList } = await importWeb<{ ChatMessageList: any }>('features/chat/ChatMessageList');
 const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
-const { MessageFooterSlot } = await importWeb<{ MessageFooterSlot: any }>('features/extensions/MessageFooterSlot');
+const { slotRegistry } = await importWeb<{ slotRegistry: any }>('plugins');
 
 const BOT = { id: 'bot-a', name: '平台维护' };
 const T0 = 1_700_000_000_000;
@@ -26,47 +26,26 @@ const entry = (over: Record<string, unknown>): any => {
   };
 };
 
-const perfMetricsExt = {
-  id: 'perf-metrics',
-  name: 'Perf Metrics',
-  version: '1.0.0',
-  enabled: true,
-  source: 'builtin',
-  scope: { scope: 'global' },
-  ui: {
-    messageFooter: {
-      items: [
-        { label: '缓存', template: '{{pct(telemetry.cacheHitRatio)}}', tone: 'success' },
-        { label: '首字', template: '{{ms(telemetry.ttftMs)}}', tone: 'info' },
-        { label: '工具', template: '{{telemetry.toolCallCount}} 次', tone: 'neutral' },
-      ],
+function registerPerfFooterSlot(): () => void {
+  return slotRegistry.registerList(
+    'message.footer',
+    ({ telemetry }: { telemetry?: { cacheHitRatio?: number; ttftMs?: number; toolCallCount?: number } }) => {
+      if (!telemetry) return null;
+      const items: unknown[] = [];
+      if (telemetry.cacheHitRatio !== undefined) items.push(h('span', { key: 'c' }, `缓存 ${(telemetry.cacheHitRatio * 100).toFixed(1)}%`));
+      if (telemetry.ttftMs !== undefined) items.push(h('span', { key: 't' }, `首字 ${(telemetry.ttftMs / 1000).toFixed(1)}s`));
+      if (telemetry.toolCallCount !== undefined) items.push(h('span', { key: 'tc' }, `工具 ${telemetry.toolCallCount} 次`));
+      return items.length > 0 ? h('span', { 'data-ext-footer-badge': 'perf-metrics' }, ...items) : null;
     },
-  },
-};
-
-test('MessageFooterSlot renders trailingActions inline when badges exist and returns empty when no badges match', async () => {
-  const withBadges = await renderUi(
-    h(MessageFooterSlot, {
-      extensions: [perfMetricsExt],
-      botId: 'bot-a',
-      telemetry: { cacheHitRatio: 0.998, ttftMs: 5600, toolCallCount: 1 },
-      trailingActions: h('span', { 'data-inline-actions': 'true' }, 'ACTIONS'),
-    }),
+    {
+      pluginId: 'perf-metrics',
+      meta: {
+        hasContent: (telemetry?: { cacheHitRatio?: number; ttftMs?: number; toolCallCount?: number }) =>
+          Boolean(telemetry && (telemetry.cacheHitRatio !== undefined || telemetry.ttftMs !== undefined || telemetry.toolCallCount !== undefined)),
+      },
+    },
   );
-  assert.match(withBadges, /data-ext-message-footer=""/);
-  assert.match(withBadges, /缓存/);
-  assert.match(withBadges, /data-inline-actions="true"/);
-
-  const withoutBadges = await renderUi(
-    h(MessageFooterSlot, {
-      extensions: [perfMetricsExt],
-      botId: 'bot-a',
-      telemetry: {},
-      trailingActions: h('span', { 'data-inline-actions': 'true' }, 'ACTIONS'),
-    }),
-  );
-  assert.equal(withoutBadges, '');
-});
+}
 
 test('MessageBubbleRow places copy/reply inline inside MessageFooterSlot when telemetry badges are visible, and floats without badges', async () => {
   const entries = [
@@ -87,20 +66,25 @@ test('MessageBubbleRow places copy/reply inline inside MessageFooterSlot when te
     }),
   ];
 
-  const html = await renderUi(
-    h(ChatMessageList, {
-      entries,
-      activeBot: BOT,
-      allBots: [BOT],
-      tasks: [],
-      liveState: null,
-      showThinking: true,
-      showTools: true,
-      extensions: [perfMetricsExt],
-      onReply: () => {},
-      onSelectBot: () => {},
-    }),
-  );
+  const off = registerPerfFooterSlot();
+  let html: string;
+  try {
+    html = await renderUi(
+      h(ChatMessageList, {
+        entries,
+        activeBot: BOT,
+        allBots: [BOT],
+        tasks: [],
+        liveState: null,
+        showThinking: true,
+        showTools: true,
+        onReply: () => {},
+        onSelectBot: () => {},
+      }),
+    );
+  } finally {
+    off();
+  }
 
   // 用户消息复制按钮使用 msg-actions-float-user，不在气泡下方占死高度
   assert.match(html, /class="msg-actions-float-user msg-actions-reveal/);
@@ -233,20 +217,25 @@ test('telemetry-only assistant entry renders footer badges alone without blank b
     }),
   ];
 
-  const withBadges = await renderUi(
-    h(ChatMessageList, {
-      entries,
-      activeBot: BOT,
-      allBots: [BOT],
-      tasks: [],
-      liveState: null,
-      showThinking: true,
-      showTools: true,
-      extensions: [perfMetricsExt],
-      onReply: () => {},
-      onSelectBot: () => {},
-    }),
-  );
+  const off = registerPerfFooterSlot();
+  let withBadges: string;
+  try {
+    withBadges = await renderUi(
+      h(ChatMessageList, {
+        entries,
+        activeBot: BOT,
+        allBots: [BOT],
+        tasks: [],
+        liveState: null,
+        showThinking: true,
+        showTools: true,
+        onReply: () => {},
+        onSelectBot: () => {},
+      }),
+    );
+  } finally {
+    off();
+  }
   assert.match(withBadges, /data-telemetry-only="true"/);
   assert.match(withBadges, /data-ext-message-footer=""/);
   assert.match(withBadges, /首字/);
@@ -267,7 +256,6 @@ test('telemetry-only assistant entry renders footer badges alone without blank b
       liveState: null,
       showThinking: true,
       showTools: true,
-      extensions: [],
       onReply: () => {},
       onSelectBot: () => {},
     }),

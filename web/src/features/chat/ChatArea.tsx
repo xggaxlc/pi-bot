@@ -14,14 +14,7 @@ import {
   ThreadAttachment,
   ThreadEntry,
 } from '../../types';
-import { runExtensionCommand, type ScheduleDraftPayload, type TodoMutationAction } from '../../lib/api';
-import {
-  focusComposerAfterCommand,
-  renderCommandPrompt,
-  resolveExtensionCommands,
-  shouldFocusComposerAfterCommand,
-  type ResolvedExtensionCommand,
-} from '../../lib/extensionCommands';
+import type { ScheduleDraftPayload, TodoMutationAction } from '../../lib/api';
 import type { SettingsTab } from '../../store/route';
 import { useVisualViewport } from '../../lib/visualViewport';
 import { ChatMessageList } from './ChatMessageList';
@@ -32,7 +25,6 @@ import { pickCompactionHint } from '../../lib/compactionHint';
 import { resolveTranscriptView } from '../../lib/transcriptLoad';
 import { MARKDOWN_RUNTIME_LOAD_ERROR, useMarkdownRuntimeState } from '../../lib/markdownRuntime';
 import { openWork } from '../../store/state';
-import { patchExtCardInEntries, patchExtState } from '../../app/appStore';
 import { totalUnread } from '../../lib/unread';
 import { formatScrollBottomLabel } from '../../lib/unreadAnchor';
 import { useSlice } from '../../store/useStore';
@@ -106,7 +98,6 @@ export interface ChatAreaProps {
   openResetSeq?: number;
   openStopAllSeq?: number;
   toggleDesktopSeq?: number;
-  extCommandRequest?: { seq: number; command: ResolvedExtensionCommand } | null;
   approvals?: ApprovalRequest[];
   onOpenMobileMenu?: () => void;
   onSendMessage: (
@@ -186,7 +177,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   openResetSeq = 0,
   openStopAllSeq = 0,
   toggleDesktopSeq = 0,
-  extCommandRequest = null,
   approvals = [],
   onOpenMobileMenu,
   onSendMessage,
@@ -257,7 +247,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
   const unreadTotal = useSlice((state) => totalUnread(state.unread.byBotId, state.session.activeBotId));
   const activeReadMark = useSlice((state) => (activeBot?.id ? state.unread.marks[activeBot.id] : undefined));
   const activeBotUnreadCount = useSlice((state) => (activeBot?.id ? (state.unread.byBotId[activeBot.id] ?? 0) : 0));
-  const extensions = useSlice((state) => state.session.extensions);
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const canSteerQueue = !activeBot?.acpAgentId || acpAgents.some((a) => a.id === activeBot.acpAgentId && a.supportsSteering === true);
 
@@ -565,69 +554,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     }
   }, [clearEditSession, ctrl.handleSendMessage, onReinsertQueue]);
 
-  const extensionCommands = useMemo(
-    () => resolveExtensionCommands(extensions, activeBot?.id),
-    [extensions, activeBot?.id],
-  );
-  const [composerPrefill, setComposerPrefill] = useState<{ seq: number; text: string } | null>(null);
-  const prefillSeqRef = useRef(0);
-  const [extCommandError, setExtCommandError] = useState<string | null>(null);
-  const extCommandErrorPresence = usePresenceValue(extCommandError || null, 120);
-  const activeConversationIdRef = useRef(activeConversationId);
-  activeConversationIdRef.current = activeConversationId;
-  useEffect(() => {
-    setExtCommandError(null);
-  }, [activeConversationId]);
-
-  const handleRunExtensionCommand = useCallback(
-    async (command: ResolvedExtensionCommand, args: string) => {
-      setExtCommandError(null);
-      if (command.promptTemplate) {
-        if (availableModels.length === 0) {
-          throw new Error(t('chat.area.noModelsExtError'));
-        }
-        const prompt = renderCommandPrompt(command.promptTemplate, args);
-        if (!prompt) return;
-        // 扩展命令的 promptTemplate 是「模型写的提示词」，展开结果里可能整段是用户没说过的要求，
-        // 直接当成用户消息发出去等于替用户说话。改成预填进输入框（与 `takesArgs` 分支同一套
-        // `prefillRequest`：写入即聚焦），用户看得见、改得动，回车才是真的发。
-        setComposerPrefill({ seq: ++prefillSeqRef.current, text: prompt });
-        return;
-      }
-      if (!command.actionId) return;
-      if (!activeConversationId) {
-        throw new Error(t('chat.area.threadNotReadyExtError'));
-      }
-      const res = await runExtensionCommand(command.extId, activeConversationId, command.name, args);
-      if (!res.ok) {
-        throw new Error(res.error || t('chat.area.extCommandFailed'));
-      }
-    },
-    [activeConversationId, availableModels.length, t],
-  );
-
-  const lastExtCommandSeqRef = useRef(0);
-  useEffect(() => {
-    if (!extCommandRequest || extCommandRequest.seq === lastExtCommandSeqRef.current) return;
-    lastExtCommandSeqRef.current = extCommandRequest.seq;
-    const { command } = extCommandRequest;
-    const originCid = activeConversationIdRef.current;
-    setExtCommandError(null);
-    if (command.takesArgs) {
-      setComposerPrefill({ seq: ++prefillSeqRef.current, text: `${command.slashCommand} ` });
-      return;
-    }
-    // Argument-less commands run right away and nothing else restores focus after the palette closes.
-    if (shouldFocusComposerAfterCommand(command.takesArgs)) {
-      focusComposerAfterCommand(composerInputRef);
-    }
-    void handleRunExtensionCommand(command, '').catch((err) => {
-      if (activeConversationIdRef.current === originCid) {
-        setExtCommandError(err instanceof Error ? err.message : String(err));
-      }
-    });
-  }, [extCommandRequest, handleRunExtensionCommand]);
-
   const hasTodos = Boolean(liveState?.todos && liveState.todos.length > 0);
   const hasFollowUps = Boolean(liveState?.followUps && liveState.followUps.length > 0);
   const hasRunningBgJobs = hasRunningBackgroundJobs(liveState?.backgroundJobs);
@@ -777,8 +703,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                       dismissedCompactionError={ctrl.dismissedCompactionError}
                       onDismissCompactionError={ctrl.handleDismissCompactionError}
                       decisionAnswers={decisionAnswers}
-                      extensions={extensions}
-                      onExtCardUpdated={patchExtCardInEntries}
                       onReply={handleReply}
                       onLocateReply={handleLocateReply}
                     />
@@ -891,25 +815,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                   </button>
                 </div>
               )}
-              {extCommandErrorPresence.present && extCommandErrorPresence.value && (
-                <div
-                  role="alert"
-                  aria-hidden={!extCommandErrorPresence.visible || undefined}
-                  className={`mb-1.5 flex items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300 ${
-                    extCommandErrorPresence.visible ? 'animate-banner-in' : 'animate-banner-out pointer-events-none'
-                  }`}
-                >
-                  <span className="min-w-0 truncate">{extCommandErrorPresence.value}</span>
-                  <button
-                    type="button"
-                    aria-label={t('chat.area.closeError')}
-                    onClick={() => setExtCommandError(null)}
-                    className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
               <ChatInputBar
                 activeBot={activeBot}
                 availableModels={availableModels}
@@ -930,9 +835,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
                 onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? ({ consume }) => ctrl.openStopAll(consume) : undefined}
                 onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
                 onSlashSettings={onOpenSettings ? () => onOpenSettings('general') : onOpenProviders}
-                extensionCommands={extensionCommands}
-                onRunExtensionCommand={handleRunExtensionCommand}
-                prefillRequest={composerPrefill}
                 inputBarHandleRef={inputBarHandleRef}
                 queueEditMode={
                   activeEditSession
@@ -970,8 +872,6 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
               availableModels={availableModels}
               developerMode={showTools}
               conversationId={activeConversationId}
-              extensions={extensions}
-              onPatchExtState={patchExtState}
               onSelectTask={(task) => {
                 openWork(task);
               }}

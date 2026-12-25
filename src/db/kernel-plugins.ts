@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { ExtensionScope } from '../contracts/extensions.js';
-import { defaultExtensionScope, normalizeExtensionScope } from '../domain/extensions-manifest.js';
+import type { ExtensionScope } from '../contracts/plugin-shared.js';
+import { defaultExtensionScope, normalizeExtensionScope } from '../domain/plugin-scope.js';
 import { cachedPrepare, openDb } from '../util/db.js';
 
 export interface KernelPluginRegistryRow {

@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS } from '../config.js';
@@ -9,7 +7,6 @@ import { closeAllAcpClients } from './acp-manager.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
 import {
   acquirePlatformLock,
-  buildExtensionConversationContext,
   collectReservedToolNames,
   createPlatformThreads,
   createPluginRegistry,
@@ -23,6 +20,7 @@ import {
 } from './platform-boot.js';
 import type { Platform } from './platform.js';
 import { bootWorkItems } from './work-items-boot.js';
+import { migrateLegacyPerfMetricsState, warnLegacyV1Extensions } from './legacy-extensions-migration.js';
 import { createLogger } from '../log.js';
 
 const log = createLogger('platform');
@@ -35,36 +33,7 @@ const ctx = BACKGROUND_CONTEXT;
  */
 type PlatformInternals = Record<string, any>;
 
-/**
- * One-time idempotent carryover of legacy v1 `perf-metrics` state from `extensions.db` to `kernel-plugins.db`
- * after migrating the built-in plugin from `extensions/perf-metrics/` to `kernel-plugins/perf-metrics/`.
- */
-export function migrateLegacyPerfMetricsState(
-  extensionHost: {
-    readonly extensionsDir: string;
-    readonly db: { getRegistry(id: string): { enabled: boolean; scope: any; config: Record<string, unknown> } | undefined };
-  },
-  kernel: {
-    readonly db: {
-      getRegistry(id: string): unknown;
-      upsertRegistry(input: { pluginId: string; enabled?: boolean; scope?: any; config?: Record<string, unknown> }): unknown;
-    };
-  },
-): boolean {
-  if (kernel.db.getRegistry('perf-metrics')) return false;
-  const legacy = extensionHost.db.getRegistry('perf-metrics');
-  if (!legacy) return false;
-  if (fs.existsSync(path.join(extensionHost.extensionsDir, 'perf-metrics', 'manifest.json'))) {
-    return false;
-  }
-  kernel.db.upsertRegistry({
-    pluginId: 'perf-metrics',
-    enabled: legacy.enabled,
-    scope: legacy.scope,
-    config: legacy.config,
-  });
-  return true;
-}
+export { migrateLegacyPerfMetricsState };
 
 export async function startPlatform(platform: Platform): Promise<void> {
   const p = platform as unknown as PlatformInternals;
@@ -120,33 +89,13 @@ export async function startPlatform(platform: Platform): Promise<void> {
     models: p.models,
     db: p.db,
     userExtensions: {
-      runtimeExtensionsForBot: (botId: string) => [
-        ...p.extensionHost.runtimeExtensionsForBot(botId),
-        ...p.kernel.harness.runtimeExtensionsForBot(botId),
-      ],
+      runtimeExtensionsForBot: (botId: string) => p.kernel.harness.runtimeExtensionsForBot(botId),
       runtimeExtensionsForThread: (bot, thread) => p.kernel.harness.runtimeExtensionsForThread(bot, thread),
-      renderFrozenPromptForBot: (botId: string) => {
-        const extPrompt = p.extensionHost.renderFrozenPromptForBot(botId);
-        const kernelPrompt = p.kernel.harness.renderFrozenPromptForBot(botId, p.store.getBot(botId));
-        return [extPrompt, kernelPrompt].filter((part) => part.length > 0).join('\n');
-      },
+      renderFrozenPromptForBot: (botId: string) => p.kernel.harness.renderFrozenPromptForBot(botId, p.store.getBot(botId)),
     },
   });
   // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
   await p.threads.threads();
-  await p.extensionHost.start({
-    registry: p.registry,
-    harness: () => p.harness,
-    botIdOf: (conversationId: string) => p.threads.botIdOf(conversationId),
-    botExists: (botId: string) => Boolean(p.store.getBot(botId)),
-    whoIs: (conversationId: string) => p.whoIs(conversationId),
-    conversationContextOf: (conversationId: string) =>
-      buildExtensionConversationContext(
-        { harness: p.harness, store: p.store, db: p.db, threads: p.threads },
-        conversationId,
-        ctx,
-      ),
-  });
   p.kernel.bindCoreServices({
     store: p.store,
     db: p.db,
@@ -204,8 +153,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
     },
     isEnabledForBot: (pluginId: string, botId: string) => p.kernel.isEnabledForBot(pluginId, botId),
   });
-  // Carry over legacy v1 perf-metrics settings once before booting kernel plugins.
-  if (migrateLegacyPerfMetricsState(p.extensionHost, p.kernel)) {
+  // Warn if legacy v1 extensions remain on disk (never loaded or deleted), and migrate perf-metrics settings read-only.
+  warnLegacyV1Extensions(PATHS.data);
+  if (migrateLegacyPerfMetricsState(PATHS.data, p.kernel.db)) {
     log.info('migrated legacy perf-metrics settings from extensions.db to kernel-plugins.db');
   }
   // Start kernel plugins BEFORE harness.resume() so durable tasks registered by plugins are known on resume.
@@ -286,10 +236,10 @@ export async function stopPlatform(platform: Platform): Promise<void> {
   // Bounded 10s flush (`PI_BOT_INDEX_STOP_FLUSH_MS`): leftovers stay queued & un-watermarked for next boot.
   try { p.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
   try { await p.kernel.stop(); } catch (error) { log.warn('kernel stop failed', error); }
-  try { await p.extensionHost.stop(); } catch (error) { log.warn('extension host stop failed', error); }
   try { await p.harness?.close(ctx); await p.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
   p.db.close();
   p.memoryDb.close();
+  p.telemetryDb.close();
   await closeAllMcpClients();
   await closeAllAcpClients();
   await closeCodemodeSandbox(p.extensions?.get('codemode'));

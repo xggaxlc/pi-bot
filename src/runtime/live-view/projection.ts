@@ -516,7 +516,6 @@ export function createProjection(
           this.markAttachmentHidden(conversationId, entryId, index),
         decisionOf: deps.decisionOf,
         secretRequestOf: deps.secretRequestOf,
-        extCardOf: deps.extCardOf,
         entryTelemetryOf: deps.entryTelemetryOf,
         decodeTiming: deps.decodeTiming,
         dispatchToolName: DISPATCH_TOOL_NAME,

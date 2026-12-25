@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 import { PATHS } from '../config.js';
-import type { ExtensionScope } from '../contracts/extensions.js';
+import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import type {
   KernelCreatorApplyResult,
   KernelCreatorInspectResult,
@@ -16,7 +16,7 @@ import type {
   KernelPluginSlotCatalogEntry,
   KernelPluginValidationReport,
 } from '../contracts/kernel-plugins.js';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';

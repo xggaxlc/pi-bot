@@ -38,14 +38,6 @@ export function mergeEntries(prev: ThreadEntry[], incoming: ThreadEntry[]): Thre
   for (const entry of incoming) {
     const existing = byId.get(entry.id);
     let next = entry;
-    if (
-      existing?.extCard &&
-      entry.extCard &&
-      existing.extCard.cardId === entry.extCard.cardId &&
-      existing.extCard.updatedAt > entry.extCard.updatedAt
-    ) {
-      next = { ...entry, extCard: existing.extCard };
-    }
     // 已展开并写入 store 的思考正文，不能被稍后到达、只有 thinkingChars 的列表投影整条盖掉（D264）。
     const existingThinking = typeof existing?.thinking === 'string' ? existing.thinking.trim() : '';
     const incomingThinking = typeof next.thinking === 'string' ? next.thinking.trim() : '';

@@ -32,8 +32,7 @@ import { LiveBubble } from './LiveBubble';
 import type { ProcessGroupView } from '../../lib/processGroup';
 
 /**
- * SSR 下 `useLayoutEffect` 没有意义（服务端不布局，React 会打印告警）。仓库里
- * `features/extensions/SandboxedIframeBlock.tsx` 已经是这个写法，沿用同一份约定。
+ * SSR 下 `useLayoutEffect` 没有意义（服务端不布局，React 会打印告警）。
  */
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 

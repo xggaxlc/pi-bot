@@ -59,16 +59,8 @@ export const PATHS = {
   botDb: path.join(DATA_DIR, 'bot.db'),
   /** Memory files mirror, memory change log, and the L2 recall index. Rebuildable at any time. */
   memoryDb: path.join(DATA_DIR, 'memory.db'),
-  /** Feature extensions registry, controlled state, card projections, tail reminders, and entry telemetry. */
-  extensionsDb: path.join(DATA_DIR, 'extensions.db'),
-  /** Active user feature extensions (`<ext-id>/manifest.json` + code). */
-  extensions: path.join(DATA_DIR, 'extensions'),
-  /** Staging area for bot-authored extension drafts before apply. */
-  extensionDrafts: path.join(DATA_DIR, 'extension-drafts'),
-  /** Historical extension snapshots kept before overwrite upgrades. */
-  extensionBackups: path.join(DATA_DIR, 'extension-backups'),
-  /** Extension uninstall trash (`trash/extensions/<date>/<ext-id>/`), separated from bot trash. */
-  extensionsTrash: path.join(DATA_DIR, 'trash', 'extensions'),
+  /** Per-message runtime telemetry store (`entry_telemetry`). */
+  entryTelemetryDb: path.join(DATA_DIR, 'entry-telemetry.db'),
   /** Cordis-powered in-process kernel plugins (`<plugin-id>/plugin.json` + entry module). */
   kernelPlugins: path.join(DATA_DIR, 'kernel-plugins'),
   /** Isolated persistent data directories for kernel plugins (`plugin-data/<plugin-id>/`). */

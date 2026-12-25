@@ -6,8 +6,8 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { PATHS, ensureDir } from '../config.js';
 import type { BotDb, TaskQuery } from '../db.js';
 import { BotDb as BotDbImpl } from '../db.js';
+import { EntryTelemetryDb } from '../db/entry-telemetry.js';
 import { saveCompactionSettings, type CompactionPolicy } from '../domain/compaction.js';
-import { builtinExtensionsDir } from '../domain/extensions-manifest.js';
 import { savePluginsFile, type PluginsFile } from '../domain/plugins.js';
 import { saveSecurityPolicy, type SecurityPolicy } from '../domain/security.js';
 import { writeBotOverrides, writeGlobalSettings, writeModelCompaction } from '../domain/settings.js';
@@ -31,8 +31,6 @@ import type { CompactionGate } from './compaction-gate.js';
 import type { ConversationService, ThreadSubscription } from './conversation-service.js';
 import { EnvironmentsPool as EnvironmentsPoolImpl, type EnvironmentsPool } from './environments-pool.js';
 import { EventBus, type DmActivity } from './events.js';
-import { ExtensionHostService } from './extension-host.js';
-import { ExtensionAuthoringService } from './extension-authoring.js';
 import { KernelPluginCreatorService, PluginKernel, builtinKernelPluginsDir } from '../kernel/index.js';
 import type { BackgroundJobService } from './background-jobs.js';
 import type { BrowserExtRelay } from './browser-ext-relay.js';
@@ -139,8 +137,7 @@ export class Platform {
   readonly backgroundJobs: BackgroundJobService;
   readonly browserExt: BrowserExtRelay;
   private readonly cardHold: CardHoldService;
-  readonly extensionHost: ExtensionHostService;
-  readonly extensionAuthoring: ExtensionAuthoringService;
+  readonly telemetryDb: EntryTelemetryDb;
   readonly kernel: PluginKernel;
   readonly kernelCreator: KernelPluginCreatorService;
 
@@ -192,14 +189,7 @@ export class Platform {
     // 记忆只有一个写路径（`MemoryStore`），所以事件也只有一个发布点：谁写到盘上，谁就在这里被看见。
     // 前端据此重取用量（工作台「记忆与能力」卡片），不需要关掉侧栏再打开，也不需要轮询。
     this.memory.setWriteListener((notice) => this.events.publish({ type: 'memory', data: notice }));
-    this.extensionHost = new ExtensionHostService({
-      builtinExtensionsDir: builtinExtensionsDir(),
-      events: this.events,
-      onGlobalChange: () => this.markGlobal('extensions'),
-    });
-    this.extensionAuthoring = new ExtensionAuthoringService({
-      host: this.extensionHost,
-    });
+    this.telemetryDb = new EntryTelemetryDb(PATHS.entryTelemetryDb);
     this.kernel = new PluginKernel({
       builtinPluginsDir: builtinKernelPluginsDir(),
       onGlobalChange: () => this.markGlobal('extensions'),
@@ -243,21 +233,19 @@ export class Platform {
       applyUploadsRetention: (options) => this.applyUploadsRetention(options),
       ensureHome: (botId) => this.ensureHome(botId),
       extensionToolRisk: (tool) => {
-        const r = [this.extensionHost.toolRiskOf(tool), this.kernel.harness.toolRiskOf(tool), this.kernel.acp.toolRiskOf(tool)];
+        const r = [this.kernel.harness.toolRiskOf(tool), this.kernel.acp.toolRiskOf(tool)];
         return r.includes('write') ? 'write' : r.includes('read') ? 'read' : undefined;
       },
       isKernelTool: (tool) => this.kernel.harness.hasTool(tool) || this.kernel.acp.hasTool(tool),
-      onConversationReset: (conversationId) => this.extensionHost.onConversationReset(conversationId),
-      clearExtensionConversation: (conversationId) => this.extensionHost.clearConversation(conversationId),
-      purgeExtensionBot: (botId, conversationIds, options) => {
-        this.extensionHost.purgeBotData(botId, conversationIds, options);
+      clearTelemetryConversation: (conversationId) => this.telemetryDb.clearConversation(conversationId),
+      purgeBotPluginData: (botId, conversationIds, options) => {
+        this.telemetryDb.deleteForConversations(conversationIds);
         if (options?.purgeBotScope !== false && botId) {
           this.kernel.db.purgeBotConfigs(botId);
         }
       },
-      extCardOf: (cardId) => this.extensionHost.db.getCard(cardId),
-      entryTelemetryOf: (entryId) => this.extensionHost.db.getEntryTelemetry(entryId),
-      recordEntryTelemetry: (input) => this.extensionHost.db.recordEntryTelemetry(input),
+      entryTelemetryOf: (entryId) => this.telemetryDb.get(entryId),
+      recordEntryTelemetry: (input) => this.telemetryDb.record(input),
       withCardHoldDelivery: (conversationId, fn) => this.cardHold.withDelivery(conversationId, fn),
       submitPriorityInput: (conversation, draft) => this.cardHold.submitPriorityInput(conversation, draft),
     });
@@ -364,7 +352,6 @@ export class Platform {
       waitForApprovalDecision: (approvalId, opts) => this.approvals.waitForDecision(approvalId, opts),
       releaseApprovals: (conversationId) => this.approvals.releaseApprovals(conversationId),
       knownPlugins: PLUGIN_META,
-      extensionAuthoring: this.extensionAuthoring,
       kernelAcpTools: this.kernel.acp,
       kernelCreator: this.kernelCreator,
       threads: () => this.threads,
@@ -652,7 +639,6 @@ export class Platform {
     try {
       await this.cardHold.withDelivery(conversationId, async () => {
         closed = this.closeDecisionsAnsweredByText(conversationId);
-        this.extensionHost.closeCardsOnUserMessage(conversationId);
         await this.cardHold.afterUserMessage(conversationId, submissionId);
       });
     } catch (error) {

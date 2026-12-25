@@ -32,32 +32,13 @@ const { liveControlEqual } = await importWeb<{ liveControlEqual: (a: any, b: any
 const { RightTaskPanel } = await importWeb<{ RightTaskPanel: any }>('features/board/RightTaskPanel');
 const { RuntimeSection } = await importWeb<{ RuntimeSection: any }>('features/inspector/RuntimeSection');
 const { TooltipProvider } = await importWeb<{ TooltipProvider: any }>('components/Tooltip');
+const { slotRegistry } = await importWeb<{ slotRegistry: any }>('plugins');
 
 const BOT = {
   id: 'bot-a',
   name: '指标 Bot',
   title: '指标',
   avatar: { color: '#123456', initials: 'M' },
-};
-
-/** 声明式指标：值就是流式正文。这是 #676 里外部扩展用的那条路径。 */
-const STREAM_EXT = {
-  id: 'stream-metric',
-  name: '流式指标',
-  enabled: true,
-  scope: { scope: 'global' as const },
-  config: {},
-  ui: {
-    runtimeMetrics: {
-      items: [
-        {
-          id: 'partial',
-          label: '流式正文',
-          valueTemplate: '{{ live.partial }}',
-        },
-      ],
-    },
-  },
 };
 
 const baseLive = {
@@ -90,7 +71,6 @@ function StaleLiveHost() {
     activeBot: BOT,
     onSelectTask: () => {},
     liveState,
-    extensions: [STREAM_EXT],
     developerMode: false,
   });
 }
@@ -160,6 +140,11 @@ test('只改 partial 时，工作台指标卡跟上新正文，且吃 liveContro
     threads: { ...state.threads, live: { ...baseLive, partial: 'FIRST' } },
   }));
 
+  const offMetric = slotRegistry.registerList(
+    'runtime.metrics',
+    ({ liveState }: { liveState?: { partial?: string } }) => h('span', null, '流式正文', liveState?.partial ?? ''),
+    { pluginId: 'stream-metric', meta: { hasContent: () => true } },
+  );
   let renderer: { toJSON: () => unknown; unmount: () => void } | undefined;
   try {
     await act(async () => {
@@ -196,18 +181,23 @@ test('只改 partial 时，工作台指标卡跟上新正文，且吃 liveContro
         renderer.unmount();
       });
     }
+    offMetric();
     resetStore();
     restore();
   }
 });
 
 test('renderUi 不灌 store 时，RuntimeSection 仍用传入的 liveState 快照', async () => {
+  const offMetric = slotRegistry.registerList(
+    'runtime.metrics',
+    ({ liveState }: { liveState?: { partial?: string } }) => h('span', null, '流式正文', liveState?.partial ?? ''),
+    { pluginId: 'stream-metric', meta: { hasContent: () => true } },
+  );
   resetStore();
   try {
     const html = await renderUi(
       h(RuntimeSection, {
         liveState: { ...baseLive, partial: 'SNAPSHOT' },
-        extensions: [STREAM_EXT],
         botId: BOT.id,
         developerMode: false,
       }),
@@ -215,6 +205,7 @@ test('renderUi 不灌 store 时，RuntimeSection 仍用传入的 liveState 快�
     assert.ok(html.includes('SNAPSHOT'), 'SSR / 组件测试的 liveState prop 必须继续生效');
     assert.equal(html.includes('FIRST'), false);
   } finally {
+    offMetric();
     resetStore();
   }
 });

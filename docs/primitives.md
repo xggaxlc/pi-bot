@@ -62,7 +62,6 @@
 
    - `approval` / `approval_resolved`：工具闸门（`src/runtime/approvals.ts` 的 `evaluateCall`）
    - `mcp_elicitation` / `mcp_elicitation_resolved`：MCP 服务端向用户要输入（`src/runtime/mcp-elicitation.ts`）
-   - `ext_card`：功能扩展的交互卡（`src/runtime/extension-host/service.ts`，落在 `ext_cards` 表）
    - `request_secret` / `secret_request_resolved`：收凭据（`src/runtime/secret-requests.ts`）
    - `report_to_user` 决定卡 / `decision_resolved`：让用户拍板（`src/runtime/work-decisions.ts`）
 

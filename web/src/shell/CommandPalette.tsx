@@ -22,7 +22,6 @@ import {
 import { BotAvatarIcon } from '../components/BotAvatarIcon';
 import { TABS } from '../features/settings/modal/tabs';
 import { logoutSession, useAuthState } from '../lib/auth';
-import { resolveExtensionCommands, type ResolvedExtensionCommand } from '../lib/extensionCommands';
 import { useI18n } from '../lib/i18n';
 import { THEME_PRESETS, useThemeMode, useThemePreset, type ThemeMode } from '../lib/theme';
 import {
@@ -33,7 +32,7 @@ import {
 import { cn } from '../lib/utils';
 import { usePresence } from '../lib/usePresence';
 import type { SettingsTab } from '../store/route';
-import type { BotConfig, ExtensionView } from '../types';
+import type { BotConfig } from '../types';
 import { Kbd } from '../ui/Kbd';
 
 export interface CommandPaletteProps {
@@ -41,10 +40,8 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   bots: BotConfig[];
   activeBotId: string | null;
-  extensions?: readonly ExtensionView[];
   onSelectBot: (botId: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
-  onRunExtensionCommand?: (command: ResolvedExtensionCommand) => void;
   onNewTopic?: () => void;
   onToggleDesktop?: () => void;
   onToggleInspector?: () => void;
@@ -63,7 +60,7 @@ export interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  section: 'bots' | 'actions' | 'extensions' | 'theme' | 'theme-preset' | 'settings';
+  section: 'bots' | 'actions' | 'theme' | 'theme-preset' | 'settings';
   sectionLabel: string;
   label: string;
   keywords: string;
@@ -78,7 +75,6 @@ interface PaletteItem {
 const SECTION_ORDER: Array<PaletteItem['section']> = [
   'bots',
   'actions',
-  'extensions',
   'theme',
   'theme-preset',
   'settings',
@@ -89,10 +85,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenChange,
   bots,
   activeBotId,
-  extensions,
   onSelectBot,
   onOpenSettings,
-  onRunExtensionCommand,
   onNewTopic,
   onToggleDesktop,
   onToggleInspector,
@@ -312,23 +306,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
-    if (onRunExtensionCommand && extensions && extensions.length > 0) {
-      const extCommands = resolveExtensionCommands(extensions, activeBotId);
-      for (const cmd of extCommands) {
-        out.push({
-          id: `ext-cmd:${cmd.key}`,
-          section: 'extensions',
-          sectionLabel: t('palette.section.extensions'),
-          label: cmd.title,
-          keywords: `${cmd.slashCommand} ${cmd.name} ${cmd.title} ${cmd.extName} ${cmd.description} extension 扩展 命令`,
-          description: cmd.description ? `${cmd.extName} · ${cmd.description}` : cmd.extName,
-          icon: <Puzzle className="h-4 w-4 text-[var(--accent-brand)]" />,
-          badge: cmd.slashCommand,
-          onExecute: () => closeAndRun(() => onRunExtensionCommand(cmd), { skipCloseFocus: true }),
-        });
-      }
-    }
-
     const themeChoices: Array<{ mode: ThemeMode; label: string; keywords: string; icon: React.ReactNode }> = [
       {
         mode: 'auto',
@@ -407,8 +384,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     bots,
     query,
     activeBotId,
-    extensions,
-    onRunExtensionCommand,
     onNewTopic,
     onToggleDesktop,
     onToggleSidebar,

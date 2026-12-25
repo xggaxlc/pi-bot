@@ -4,7 +4,7 @@ import { DAILY_KEEP, DAILY_KEEP_DAYS, DAY, log } from './constants.js';
 
 /** Every file the daily pass writes; `daily-state.json` and stray temp files are left alone by the pruner. */
 const DAILY_FILE_RE =
-  /^(bot|memory|runtime|extensions|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
+  /^(bot|memory|runtime|kernel-plugins|entry-telemetry|extensions|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
 
 export interface DailyPruneResult {
   removed: Array<{ file: string; reason: string }>;

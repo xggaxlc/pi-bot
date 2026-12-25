@@ -1,6 +1,22 @@
 import type { ModelRef, ThinkingLevel } from './bot.js';
 import type { BackgroundJobView } from './background-jobs.js';
-import type { EntryTelemetry, ExtCardView } from './extensions.js';
+/**
+ * Read-only per-message runtime telemetry projected onto assistant `ThreadEntry` objects.
+ * Persisted in `entry-telemetry.db` (`entry_telemetry`) so metrics survive restarts and LRU eviction.
+ */
+export interface EntryTelemetry {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheHitRatio?: number;
+  ttftMs?: number;
+  tokensPerSecond?: number;
+  model?: string;
+  provider?: string;
+  durationMs?: number;
+  thinkingDurationMs?: number;
+  toolCallCount?: number;
+}
 import type { FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
@@ -115,7 +131,6 @@ export interface ThreadEntry {
     | 'bot-file'
     | 'work-progress'
     | 'secret-request'
-    | 'ext-card'
     | 'workspace-card'
     | 'swarm-card'
     | 'swarm-wake'
@@ -268,8 +283,6 @@ export interface ThreadEntry {
   closedReason?: WorkDecisionClosedReason;
   /** `secret-request` only: projected non-plaintext metadata + resolution status from `secret_requests`. */
   secretRequest?: SecretRequestView;
-  /** `ext-card` only: projected interactive card state from `extensions.db` (`ext_cards`). */
-  extCard?: ExtCardView;
   /**
    * `workspace-card` only: the directory `share_workspace` shared (machine + absolute path + optional note).
    * Display-only — the entry carries no `model`, so nothing here ever reaches the model context. The link is *not*
@@ -284,7 +297,7 @@ export interface ThreadEntry {
   swarmNotice?: SwarmNoticeEntryData;
   /** `note` only (`app.feishu-message`): structured Feishu group message payload for bubble rendering. */
   feishu?: FeishuMessageEntryData;
-  /** `assistant` only: read-only per-message runtime telemetry for declarative footer extensions. */
+  /** `assistant` only: read-only per-message runtime telemetry for message footer plugins. */
   telemetry?: EntryTelemetry;
   /**
    * `assistant` only: the model's structured reasoning, taken from the response's `type: 'thinking'` blocks
@@ -586,7 +599,6 @@ export function countsAsUnread(entry: Pick<ThreadEntry, 'role' | 'text'> | undef
     entry.role === 'scheduled-report' ||
     entry.role === 'bot-file' ||
     entry.role === 'secret-request' ||
-    entry.role === 'ext-card' ||
     entry.role === 'workspace-card'
   );
 }

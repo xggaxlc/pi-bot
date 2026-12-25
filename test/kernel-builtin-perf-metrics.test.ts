@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Hono } from 'hono';
-import { ExtensionsDb } from '../src/db/extensions.js';
+import { openDb } from '../src/util/db.js';
 import { KernelPluginsDb } from '../src/db/kernel-plugins.js';
 import {
   KernelClientBundler,
@@ -294,7 +294,7 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   );
   assert.equal(defaultBubble.includes('data-ext-footer-badge="perf-metrics"'), false);
   assert.ok(defaultBubble.includes('msg-actions-float-bot'));
-  assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, [], 'bot-a'), false);
+  assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, 'bot-a'), false);
   assert.equal(
     await renderUi(
       h(MessageBubbleRow, {
@@ -349,8 +349,8 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   assert.ok(bubbleConfigured.includes('msg-actions-reveal'));
   assert.equal(bubbleConfigured.includes('msg-actions-float-bot'), false, 'actions should sit inline with footer badges');
 
-  assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, [], 'bot-a'), true);
-  assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, [], 'bot-b'), false);
+  assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, 'bot-a'), true);
+  assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, 'bot-b'), false);
   const metaBubble = await renderUi(
     h(MessageBubbleRow, {
       entry: metadataOnlyEntry,
@@ -424,44 +424,34 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   // Show cache hit temporarily to verify tooltip omission when cacheReadTokens is absent
   assert.equal(noCacheReadBubble.includes('0 tokens'), false);
 
-  const legacyExt = {
-    id: 'legacy-footer-ext',
-    name: 'Legacy Footer',
-    version: '1.0.0',
-    description: 'legacy v1 coexistence fixture',
-    runtime: 'none' as const,
-    enabled: true,
-    scope: { scope: 'global' as const },
-    config: {},
-    status: 'idle' as const,
-    tools: [],
-    ui: {
-      messageFooter: {
-        items: [{ label: 'Legacy', template: 'v1-ok', tone: 'info' as const }],
-      },
-    },
-    installedAt: 1,
-    updatedAt: 1,
-  };
-  const coexistBubble = await renderUi(
-    h(MessageBubbleRow, {
-      entry: assistantEntry,
-      displayTs: assistantEntry.ts,
-      activeBot: botA,
-      allBots: [botA, botB],
-      extensions: [legacyExt],
-      showThinking: false,
-      onSelectBot: () => {},
-    }),
+  // Multiple kernel message.footer plugins share a single footer row
+  const offSecondFooter = slotRegistry.registerList(
+    'message.footer',
+    () => h('span', { 'data-ext-footer-badge': 'second-kernel-footer' }, 'k2-ok'),
+    { pluginId: 'second-kernel-footer', meta: { hasContent: () => true } },
   );
-  assert.ok(coexistBubble.includes('data-ext-footer-badge="legacy-footer-ext"'));
-  assert.ok(coexistBubble.includes('data-ext-footer-badge="perf-metrics"'));
-  assert.equal((coexistBubble.match(/data-ext-message-footer=/g) ?? []).length, 1);
+  try {
+    const coexistBubble = await renderUi(
+      h(MessageBubbleRow, {
+        entry: assistantEntry,
+        displayTs: assistantEntry.ts,
+        activeBot: botA,
+        allBots: [botA, botB],
+        showThinking: false,
+        onSelectBot: () => {},
+      }),
+    );
+    assert.ok(coexistBubble.includes('data-ext-footer-badge="second-kernel-footer"'));
+    assert.ok(coexistBubble.includes('data-ext-footer-badge="perf-metrics"'));
+    assert.equal((coexistBubble.match(/data-ext-message-footer=/g) ?? []).length, 1);
+  } finally {
+    offSecondFooter();
+  }
 
   // message.footer slot omitting meta.hasContent must NOT resurrect blank entries
   const offNoMeta = slotRegistry.registerList('message.footer', () => null, { pluginId: 'no-meta' });
   try {
-    assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, [], 'bot-b'), false);
+    assert.equal(hasVisibleAssistantFooter(metadataOnlyEntry, 'bot-b'), false);
   } finally {
     offNoMeta();
   }
@@ -573,38 +563,59 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   }
 });
 
-test('migrateLegacyPerfMetricsState carries over v1 extensions.db settings once and respects overrides', (t) => {
+test('migrateLegacyPerfMetricsState carries over v1 extensions.db settings once, respects overrides, and handles locked DB', (t) => {
   const tmp = makeTmpDir('pi-bot-perf-migrate-');
-  const extDb = new ExtensionsDb(path.join(tmp, 'extensions.db'));
+  const legacyDbPath = path.join(tmp, 'extensions.db');
   const kernelDb = new KernelPluginsDb(path.join(tmp, 'kernel-plugins.db'));
   const extensionsDir = path.join(tmp, 'extensions');
   fs.mkdirSync(extensionsDir, { recursive: true });
   t.after(() => {
-    extDb.close();
     kernelDb.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  // No legacy row -> no-op
-  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), false);
+  // No legacy db -> no-op
+  assert.equal(migrateLegacyPerfMetricsState(tmp, kernelDb), false);
 
-  // Seed legacy user settings
-  extDb.upsertRegistry({
-    extId: 'perf-metrics',
-    enabled: false,
-    scope: { scope: 'selected', bots: ['bot-alpha'] },
-    config: { showMessageFooter: true, showToolCalls: true, showCacheHit: false },
-  });
+  // Seed legacy user settings in real SQLite file (WAL mode, cleanly closed)
+  const extDb = openDb(legacyDbPath);
+  extDb.exec(`
+    CREATE TABLE ext_registry (
+      ext_id TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      scope_json TEXT NOT NULL,
+      source_json TEXT NOT NULL,
+      config_json TEXT NOT NULL DEFAULT '{}',
+      installed_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
+  extDb
+    .prepare(
+      'INSERT INTO ext_registry (ext_id, enabled, scope_json, source_json, config_json, installed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    )
+    .run(
+      'perf-metrics',
+      0,
+      JSON.stringify({ scope: 'selected', bots: ['bot-alpha'] }),
+      JSON.stringify({ kind: 'local' }),
+      JSON.stringify({ showMessageFooter: true, showToolCalls: true, showCacheHit: false }),
+      1,
+      1,
+    );
+  extDb.close();
 
   // Custom user v1 override directory skips migration
   fs.mkdirSync(path.join(extensionsDir, 'perf-metrics'), { recursive: true });
   fs.writeFileSync(path.join(extensionsDir, 'perf-metrics', 'manifest.json'), '{}');
-  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), false);
+  assert.equal(migrateLegacyPerfMetricsState(tmp, kernelDb), false);
   assert.equal(kernelDb.getRegistry('perf-metrics'), undefined);
 
-  // Remove custom override -> migrates cleanly once
+  // Remove custom override -> migrates cleanly once without creating -wal/-shm sidecars
   fs.rmSync(path.join(extensionsDir, 'perf-metrics'), { recursive: true, force: true });
-  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), true);
+  assert.equal(migrateLegacyPerfMetricsState(tmp, kernelDb), true);
+  assert.equal(fs.existsSync(`${legacyDbPath}-wal`), false);
+  assert.equal(fs.existsSync(`${legacyDbPath}-shm`), false);
   const migrated = kernelDb.getRegistry('perf-metrics');
   assert.ok(migrated);
   assert.equal(migrated.enabled, false);
@@ -613,6 +624,22 @@ test('migrateLegacyPerfMetricsState carries over v1 extensions.db settings once 
 
   // Second run is idempotent and never overwrites newer kernel settings
   kernelDb.upsertRegistry({ pluginId: 'perf-metrics', enabled: true, config: { showMessageFooter: false } });
-  assert.equal(migrateLegacyPerfMetricsState({ extensionsDir, db: extDb }, { db: kernelDb }), false);
+  assert.equal(migrateLegacyPerfMetricsState(tmp, kernelDb), false);
   assert.equal(kernelDb.getRegistry('perf-metrics')?.enabled, true);
+
+  // Locked DB (exclusive writer holding WAL + shm) warns and returns false instead of throwing
+  const lockDir = makeTmpDir('pi-bot-perf-locked-');
+  const lockDbPath = path.join(lockDir, 'extensions.db');
+  const lockWriter = openDb(lockDbPath);
+  const lockKernelDb = new KernelPluginsDb(path.join(lockDir, 'kernel-plugins.db'));
+  t.after(() => {
+    try { lockWriter.exec('ROLLBACK'); } catch { /* ignore */ }
+    lockWriter.close();
+    lockKernelDb.close();
+    fs.rmSync(lockDir, { recursive: true, force: true });
+  });
+  lockWriter.exec('CREATE TABLE ext_registry (ext_id TEXT PRIMARY KEY, enabled INTEGER, scope_json TEXT, config_json TEXT)');
+  lockWriter.exec('BEGIN EXCLUSIVE');
+  assert.equal(migrateLegacyPerfMetricsState(lockDir, lockKernelDb, { busyTimeoutMs: 100 }), false);
+  assert.equal(lockKernelDb.getRegistry('perf-metrics'), undefined);
 });

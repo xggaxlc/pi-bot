@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { EXTENSION_ID_RE } from '../domain/extensions-manifest.js';
+import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
 import { openDb as openSqliteDb } from '../util/db.js';
 

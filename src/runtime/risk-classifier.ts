@@ -14,7 +14,6 @@ import {
   type DistillModelUsageReport,
 } from '../memory/distill-trace.js';
 import { renderPrompt } from '../prompts/render.js';
-import { isExtensionToolName } from '../domain/extensions-manifest.js';
 import type { Decision } from './approvals.js';
 import type { ModelManager } from './models.js';
 
@@ -176,11 +175,6 @@ export function analyzeToolCallRisk(input: {
   } else if (input.tool === 'ext_test' || input.tool === 'ext_apply' || input.tool === 'ext_manage') {
     sensitiveTarget = true;
     reasons.push('extension management modifies or executes extension code');
-  } else if (isExtensionToolName(input.tool)) {
-    // `ext__<extId>__<toolName>` runs third-party plugin code inside the server process. Flagging it as a
-    // sensitive target keeps `standard + autoMode` from letting the LLM classifier silently approve it.
-    sensitiveTarget = true;
-    reasons.push('extension tool executes plugin code with server privileges');
   } else if (input.isKernelTool?.(input.tool) && input.capability !== 'extension.tool.read') {
     sensitiveTarget = true;
     reasons.push('kernel plugin tool executes in-process plugin code with server privileges');

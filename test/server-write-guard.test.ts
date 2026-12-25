@@ -172,7 +172,7 @@ test('发消息接口不再放行 multipart，仅扩展导入接口收 multipart
   });
   assert.equal(res.status, 415);
 
-  const importRes = await app.request('http://pi-bot.test/api/extensions/import', {
+  const importRes = await app.request('http://pi-bot.test/api/bots/transfer/preview', {
     method: 'POST',
     headers: { origin: 'http://192.0.2.10:3210', host: '192.0.2.10:3210' },
     body: form,

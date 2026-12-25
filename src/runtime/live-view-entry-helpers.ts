@@ -6,9 +6,8 @@ import type {
   WorkProgressKind,
 } from '../domain/types.js';
 import { WORK_PROGRESS_KINDS } from '../domain/types.js';
-import type { EntryTelemetry, ExtCardView, UiBlock } from '../contracts/extensions.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
-import type { ThreadEntry, ThreadNestedCall } from '../contracts/thread.js';
+import type { EntryTelemetry, ThreadEntry, ThreadNestedCall } from '../contracts/thread.js';
 import {
   cacheHitRatioOf,
   cacheReadTokensOf,
@@ -270,52 +269,6 @@ export interface EntryBase {
   ts: number;
   seq: number;
   taskId: string | undefined;
-}
-
-export function formatExtCardEntry(
-  base: EntryBase,
-  rawData: unknown,
-  extCardOf?: (cardId: string) => ExtCardView | undefined,
-): ThreadEntry | undefined {
-  const data = (rawData ?? {}) as {
-    cardId?: unknown;
-    extId?: unknown;
-    title?: unknown;
-    blocks?: unknown;
-    closeOnUserMessage?: unknown;
-    at?: unknown;
-  };
-  const cardId = typeof data.cardId === 'string' && data.cardId.trim() ? data.cardId.trim() : base.id;
-  const projected = extCardOf?.(cardId);
-  if (projected) {
-    return {
-      ...base,
-      role: 'ext-card',
-      text: projected.title || projected.resolvedText || '',
-      extCard: projected,
-    };
-  }
-  const extId = typeof data.extId === 'string' ? data.extId : '';
-  const blocks = Array.isArray(data.blocks) ? (data.blocks as UiBlock[]) : [];
-  if (!extId && blocks.length === 0) return undefined;
-  const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : undefined;
-  const fallback: ExtCardView = {
-    cardId,
-    extId,
-    conversationId: base.conversationId,
-    ...(title ? { title } : {}),
-    status: 'closed',
-    blocks,
-    ...(data.closeOnUserMessage === true ? { closeOnUserMessage: true } : {}),
-    closedReason: 'extension_unavailable',
-    updatedAt: typeof data.at === 'number' ? data.at : base.ts,
-  };
-  return {
-    ...base,
-    role: 'ext-card',
-    text: title || '',
-    extCard: fallback,
-  };
 }
 
 export function extractEntryTelemetry(

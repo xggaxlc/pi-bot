@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, EntryRecord, Harness, SubmissionDraft, TaskId } from '@earendil-works/pi-durable';
-import type { EntryTelemetry, ExtCardView } from '../contracts/extensions.js';
+import type { EntryTelemetry } from '../contracts/thread.js';
 import type { BotDb } from '../db.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
@@ -109,9 +109,8 @@ export interface PlatformWiringHost {
   extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
   isKernelTool?: (tool: string) => boolean;
   onConversationReset?: (conversationId: string) => void;
-  clearExtensionConversation?: (conversationId: string) => void;
-  purgeExtensionBot?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
-  extCardOf?: (cardId: string) => ExtCardView | undefined;
+  clearTelemetryConversation?: (conversationId: string) => void;
+  purgeBotPluginData?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
   entryTelemetryOf?: (
     entryId: string,
   ) => Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;
@@ -190,7 +189,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     threads: { botIdOf: (conversationId) => host.threads().botIdOf(conversationId) },
     decisionOf: host.decisionOf,
     secretRequestOf: (requestId) => secretRequests.secretRequestOf(requestId),
-    extCardOf: host.extCardOf,
     entryTelemetryOf: host.entryTelemetryOf,
     recordEntryTelemetry: host.recordEntryTelemetry,
     decodeTiming: (message) => host.decodeTiming.getTiming(message),
@@ -713,8 +711,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     pruneFeishu: () => feishu.prune(),
-    clearExtensionConversation: host.clearExtensionConversation,
-    purgeExtensionBot: host.purgeExtensionBot,
+    clearTelemetryConversation: host.clearTelemetryConversation,
+    purgeBotPluginData: host.purgeBotPluginData,
   });
 
   return {

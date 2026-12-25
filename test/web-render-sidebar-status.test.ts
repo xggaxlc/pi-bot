@@ -321,7 +321,6 @@ const FEATURE_TIMER_ALLOWLIST: Record<string, string> = {
   'features/desktop/useDesktopConnection.ts': '桌面连接状态轮询 + 带宽采样，随连接生命周期起停',
   'features/inspector/FollowUpsSection.tsx': '提醒面板倒计时：有提醒才排（秒级 / 15 秒档）',
   'features/inspector/ScheduledTasksSection.tsx': '定时任务面板每 30 秒刷新一次倒计时',
-  'features/settings/extensions/ExtensionCard.tsx': '扩展运行日志面板：展开才轮询、收起/后台停（pollSchedule 的可见性契约）',
 };
 
 /**

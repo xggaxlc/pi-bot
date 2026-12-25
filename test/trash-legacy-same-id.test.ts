@@ -4,7 +4,7 @@
  * - two-entries：同 id 存在较旧条目 A 与较新条目 B 时，A 到期只移除 A 目录，恢复 B 后对话与关联数据完整；
  * - last-entry：最后一个同 id 条目到期且没有存活 Bot 时，之前保留的数据会被清干净，id 可重新建新对话；
  * - same-ms：同毫秒两个条目（无后缀与 `-1`）同批到期时，较旧条目跳过清库、较新条目完成清库，两目录均删除；
- * - single-entry：普通单条目到期行为不变（purged = 1、清会话、保留 bot scope ext_state）；
+ * - single-entry：普通单条目到期行为不变（purged = 1、清会话、保留 bot scope kernel plugin config）；
  * - fail-closed：trash/ 不可读时不得删库行也不得删目录。
  */
 import assert from 'node:assert/strict';
@@ -150,13 +150,8 @@ function seedSideRows(botId: string, dmId: string, createdAt: number): SideFixtu
   ).run(dmId, ids.memoryEntryId, botId, createdAt);
   memDb.prepare('INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)').run(chunkRes.lastInsertRowid, 'legacy recall chunk');
 
-  const extDb = platform.extensionHost.db.db;
-  extDb.prepare(
-    `INSERT INTO ext_state (ext_id, scope_type, scope_id, key, value_json, updated_at) VALUES ('ext-test', 'bot', ?, ?, '{}', ?)`,
-  ).run(botId, ids.extBotKey, createdAt);
-  extDb.prepare(
-    `INSERT INTO ext_state (ext_id, scope_type, scope_id, key, value_json, updated_at) VALUES ('ext-test', 'conversation', ?, ?, '{}', ?)`,
-  ).run(dmId, ids.extConvKey, createdAt);
+  platform.kernel.db.setBotConfig('kplug-test', botId, { key: ids.extBotKey }, createdAt);
+  platform.telemetryDb.record({ entryId: ids.extConvKey, conversationId: dmId, ttftMs: 42, now: createdAt });
 
   return ids;
 }
@@ -165,7 +160,8 @@ function assertSideRowsPresence(ids: SideFixtureIds, expectPresent: boolean, exp
   const expected = expectPresent ? 1 : 0;
   const db = platform.db.db;
   const memDb = (platform.memoryDb as unknown as { db: { prepare(sql: string): { get(...args: unknown[]): unknown } } }).db;
-  const extDb = platform.extensionHost.db.db;
+  const telDb = platform.telemetryDb.db;
+  const kDb = platform.kernel.db.db;
 
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM dm_topics WHERE conversation_id = ?', ids.dmId), expected, 'dm_topics');
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM dm_topic_state WHERE conversation_id = ?', ids.dmId), expected, 'dm_topic_state');
@@ -182,8 +178,8 @@ function assertSideRowsPresence(ids: SideFixtureIds, expectPresent: boolean, exp
   } else {
     assert.equal(countRows(memDb, 'SELECT COUNT(*) AS n FROM chunks WHERE conversation_id = ?', ids.dmId), 0, 'memory chunks');
   }
-  assert.equal(countRows(extDb, "SELECT COUNT(*) AS n FROM ext_state WHERE scope_type = 'conversation' AND scope_id = ? AND key = ?", ids.dmId, ids.extConvKey), expected, 'ext_state conversation');
-  assert.equal(countRows(extDb, "SELECT COUNT(*) AS n FROM ext_state WHERE scope_type = 'bot' AND scope_id = ? AND key = ?", ids.botId, ids.extBotKey), expectBotScopePresent ? 1 : 0, 'ext_state bot');
+  assert.equal(countRows(telDb, 'SELECT COUNT(*) AS n FROM entry_telemetry WHERE conversation_id = ? AND entry_id = ?', ids.dmId, ids.extConvKey), expected, 'entry_telemetry conversation');
+  assert.equal(countRows(kDb, "SELECT COUNT(*) AS n FROM kernel_plugin_bot_config WHERE plugin_id = 'kplug-test' AND bot_id = ?", ids.botId), expectBotScopePresent ? 1 : 0, 'kernel_plugin_bot_config bot');
 }
 
 function createLegacyTrashCopy(botId: string, deletedAt: number, suffix = ''): string {
@@ -284,7 +280,7 @@ test('two-entries + last-entry：A 到期保留 B 的全部数据；恢复 B 完
   assert.deepEqual(await platform.transcript(dmId), []);
   assert.equal((await platform.listThreads(botId)).length, 0);
   assert.equal(countRows(platform.db.db, 'SELECT COUNT(*) AS n FROM thread_index WHERE conversation_id = ? AND purged_at <> 0', dmId), 1);
-  // 普通回收站过期清理带 createdBefore，按既有口径保留 ext_state bot scope。
+  // 普通回收站过期清理带 createdBefore，按既有口径保留 kernel plugin bot config。
   assertSideRowsPresence(sideIds, false, true);
 
   // 清除后同 id 可新建且拿到全新对话。

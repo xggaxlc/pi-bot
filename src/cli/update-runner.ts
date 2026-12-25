@@ -389,7 +389,7 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
     // the pre-upgrade image would throw those rows away, and there is nothing to undo: the new code never opened a
     // database. Code only, no stop, no copy.
     notes.push(
-      '只回退代码：新实例从未起来过（或这次失败发生在重启之前），升级窗口内旧服务仍在往 bot.db / runtime.db 写入，' +
+      '只回退代码：新实例从未起来过（或这次失败发生在重启之前），升级窗口内旧服务仍在往数据库写入，' +
         '所以没有用升级前的备份覆盖它们',
     );
   } else {

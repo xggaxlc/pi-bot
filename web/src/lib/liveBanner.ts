@@ -94,7 +94,7 @@ export function narrowChatLiveBanner(live: LiveStateView | null | undefined): Ch
  * 只是不让 token 级字段触发父组件渲染。
  *
  * 这份缓存对象不能再当 `RuntimeSection` 的数据源（#676）：判等时 `useSlice` 交回的是上一帧引用，
- * `live.partial` 等流式字段停在旧值，扩展的 `ui.runtimeMetrics`（`lib/extExpr` 里 `live.*` 可以读任意字段）就一直画旧的。
+ * `live.partial` 等流式字段停在旧值，内核插件的 `runtime.metrics` 插槽就一直画旧的。
  * 运行指标改由 `RuntimeSection` 自己订阅 `threads.live`（不带这个比较函数），token 只重画那一块。`RightTaskPanel` 里的
  * `running` / `followUps` 仍用这里的缓存 —— 它们是控制面，变了会判不等。
  *

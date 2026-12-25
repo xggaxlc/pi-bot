@@ -169,6 +169,23 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
   assert.doesNotMatch(panelSource, /SegmentedControl/, '工作台不再使用三分页 Tab 切换');
 
   const { RightTaskPanel } = await importWeb<any>('features/board/RightTaskPanel');
+  const { slotRegistry } = await importWeb<any>('plugins');
+  const offMetrics = slotRegistry.registerList(
+    'runtime.metrics',
+    ({ liveState }: { liveState?: { cacheReadTokens?: number; cacheHitRatio?: number; ttftMs?: number; tokensPerSecond?: number } }) =>
+      h(
+        'div',
+        { className: 'runtime-metrics-container' },
+        h(
+          'div',
+          { className: 'runtime-metrics-grid', 'data-cols': '3' },
+          h('span', null, h('span', { className: 'runtime-metric-label-full' }, '缓存命中率'), h('span', { className: 'runtime-metric-label-short' }, '缓存'), `${((liveState?.cacheReadTokens ?? 0) / 1000).toFixed(1)}k`, `${((liveState?.cacheHitRatio ?? 0) * 100).toFixed(1)}%`),
+          h('span', null, h('span', { className: 'runtime-metric-label-full' }, '首字耗时'), h('span', { className: 'runtime-metric-label-short' }, '首字'), 'TTFT', `${((liveState?.ttftMs ?? 0) / 1000).toFixed(1)}s`),
+          h('span', null, h('span', { className: 'runtime-metric-label-full' }, '输出速度'), h('span', { className: 'runtime-metric-label-short' }, '速度'), 'TPS', `${(liveState?.tokensPerSecond ?? 0).toFixed(1)}`, 'tok/s'),
+        ),
+      ),
+    { pluginId: 'perf-metrics', meta: { hasContent: () => true } },
+  );
   const noop = () => {};
   const bot = { id: 'bot-a', name: 'ALPHA', avatar: { icon: 'robot', color: 'emerald', shape: 'squircle' }, createdAt: 1, updatedAt: 1 };
   const html = await renderUi(
@@ -203,54 +220,6 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
         model: { provider: 'fake', modelId: 'fake-model-1' },
         thinkingLevel: 'high',
       },
-      extensions: [
-        {
-          id: 'perf-metrics',
-          name: '运行性能指标',
-          version: '1.0.0',
-          description: '运行状态指标测试夹具',
-          runtime: 'none' as const,
-          builtin: true,
-          enabled: true,
-          scope: { scope: 'global' as const },
-          config: {},
-          status: 'idle' as const,
-          tools: [],
-          ui: {
-            runtimeMetrics: {
-              items: [
-                {
-                  id: 'runtime-cache-hit',
-                  icon: 'cache',
-                  label: '缓存命中率',
-                  shortLabel: '缓存',
-                  metaTemplate: "{{ live.cacheReadTokens > 0 ? tok(live.cacheReadTokens) : '' }}",
-                  valueTemplate: "{{ live.cacheHitRatio != null ? pct(live.cacheHitRatio, 1) : '' }}",
-                },
-                {
-                  id: 'runtime-ttft',
-                  icon: 'timer',
-                  label: '首字耗时',
-                  shortLabel: '首字',
-                  metaTemplate: 'TTFT',
-                  valueTemplate: "{{ live.ttftMs > 0 ? ms(live.ttftMs, 1) : '' }}",
-                },
-                {
-                  id: 'runtime-tps',
-                  icon: 'flame',
-                  label: '输出速度',
-                  shortLabel: '速度',
-                  metaTemplate: 'TPS',
-                  valueTemplate: "{{ live.tokensPerSecond > 0 ? fixed(live.tokensPerSecond, 1) : '' }}",
-                  unit: 'tok/s',
-                },
-              ],
-            },
-          },
-          installedAt: 1,
-          updatedAt: 1,
-        },
-      ],
     }),
   );
 
@@ -268,6 +237,7 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
   assert.ok(html.includes('输出速度'));
   assert.ok(html.includes('45.6'));
   assert.ok(html.includes('tok/s'));
+  offMetrics();
 
   // 工作台不再渲染当前模型卡片（聊天框底部已展示）
   assert.equal(html.includes('当前模型'), false, '工作台运行状态不应再渲染当前模型块');

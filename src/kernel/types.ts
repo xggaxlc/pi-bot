@@ -28,7 +28,7 @@ import type {
   KernelPluginsListResponse,
   KernelServiceSummary,
 } from '../contracts/kernel-plugins.js';
-import type { ExtensionScope } from '../contracts/extensions.js';
+import type { ExtensionScope } from '../contracts/plugin-shared.js';
 
 export interface KernelPluginHostApi {
   isSafeMode(): boolean;

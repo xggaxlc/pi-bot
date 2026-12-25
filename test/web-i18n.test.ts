@@ -235,54 +235,22 @@ test('切语言后 EntryTimestamp 重新格式化，不停在挂载时的语言'
   }
 });
 
-test('切语言后 perf-metrics 底栏标签与 tooltip 立即按新语言重建', async () => {
-  const { MessageFooterSlot } = await importWeb<{ MessageFooterSlot: any }>(
-    'features/extensions/MessageFooterSlot',
-  );
-  const ext = {
-    id: 'perf-metrics',
-    name: '运行性能指标',
-    version: '1.0.0',
-    description: '',
-    runtime: 'none',
-    enabled: true,
-    scope: { scope: 'global' },
-    config: { showMessageFooter: true },
-    status: 'idle',
-    tools: [],
-    ui: {
-      messageFooter: {
-        items: [
-          {
-            label: '缓存',
-            template: '82.4%',
-            tooltip: '缓存读取 33.0k tokens',
-            tone: 'success',
-          },
-        ],
-      },
-    },
-    installedAt: 1,
-    updatedAt: 1,
-  } as any;
-
+test('切语言后设置页 ExtensionsTab 内核插件区块标题按新语言重建', async () => {
+  const { ExtensionsTab } = await importWeb<{ ExtensionsTab: any }>('features/settings/ExtensionsTab');
   i18n.setLocalePreference('zh-Hans');
   let tree: any;
   try {
     await act(async () => {
-      tree = create(h(MessageFooterSlot, { extensions: [ext], botId: 'bot-a', telemetry: {} }));
+      tree = create(h(ExtensionsTab, { bots: [] }));
     });
     const zh = JSON.stringify(tree.toJSON());
-    assert.ok(zh.includes('缓存'));
-    assert.ok(zh.includes('缓存读取 33.0k tokens'));
-
+    assert.ok(zh.includes('内核插件'));
     await act(async () => {
       i18n.setLocalePreference('en');
     });
     const en = JSON.stringify(tree.toJSON());
-    assert.ok(en.includes('Cache'));
-    assert.ok(en.includes('Cache read 33.0k tokens'));
-    assert.equal(en.includes('缓存'), false, '切语言后旧语言的底栏标签与 tooltip 不能残留');
+    assert.ok(en.includes('Kernel Plugins'));
+    assert.equal(en.includes('内核插件'), false);
   } finally {
     if (tree) {
       await act(async () => {

@@ -28,7 +28,6 @@ import { store } from '../store/state';
 import { useSlice } from '../store/useStore';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
-import type { ResolvedExtensionCommand } from '../lib/extensionCommands';
 import {
   setActiveBotId,
   setFocusSchedulesSeq,
@@ -70,7 +69,7 @@ export default function App() {
   // （`test/web-transfer-import.test.ts` / `test/web-render-isolation.test.ts`），搬走等于让守卫失效。
   const {
     groups, availableModels, botStatuses, activeBotId, systemVersion, compaction, globalSettingsValues,
-    templates, extensions, acpAgents, conversationId, topics, topicsTruncated, topicsLoading,
+    templates, acpAgents, conversationId, topics, topicsTruncated, topicsLoading,
     topicsError, topicsCursor, topicsTotal, topicsLoadingMore, topicsQuery, entries,
     transcriptTruncated, entriesCursor, topicSeq, transcript,
   } = useAppSessionSlices();
@@ -111,7 +110,6 @@ export default function App() {
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);
   const [toggleDesktopSeq, setToggleDesktopSeq] = useState(0);
-  const [extCommandRequest, setExtCommandRequest] = useState<{ seq: number; command: ResolvedExtensionCommand } | null>(null);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   const auth = useAuthState();
@@ -376,7 +374,6 @@ export default function App() {
           openResetSeq={newTopicSeq}
           openStopAllSeq={stopAllSeq}
           toggleDesktopSeq={toggleDesktopSeq}
-          extCommandRequest={extCommandRequest}
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
@@ -519,7 +516,6 @@ export default function App() {
           onOpenChange={setCommandPaletteOpen}
           bots={bots}
           activeBotId={activeBotId}
-          extensions={extensions}
           onSelectBot={(botId) => {
             setActiveBotId(botId);
             setMobileMenuOpen(false);
@@ -530,11 +526,6 @@ export default function App() {
           onToggleDesktop={() => setToggleDesktopSeq((n) => n + 1)}
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
-          onRunExtensionCommand={
-            activeBot
-              ? (command) => setExtCommandRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, command }))
-              : undefined
-          }
           onOpenInVscode={handleOpenInVscode}
         />
 

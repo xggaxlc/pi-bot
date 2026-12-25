@@ -41,7 +41,6 @@ export const enShell = {
 
   'palette.section.bots': 'Switch Bot',
   'palette.section.actions': 'Quick Actions',
-  'palette.section.extensions': 'Extension Commands',
   'palette.section.theme': 'Appearance',
   'palette.section.themePreset': 'Theme Preset',
   'palette.section.settings': 'Settings',

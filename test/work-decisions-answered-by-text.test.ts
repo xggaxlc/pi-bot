@@ -92,7 +92,7 @@ async function cardOf(conversationId: string, progressId: string) {
 
 test('用户消息已提交后关卡失败也返回发送成功', async (t) => {
   const { owner } = await freshBots('POST-COMMIT');
-  t.mock.method(platform.extensionHost, 'closeCardsOnUserMessage', () => { throw new Error('close failed'); });
+  t.mock.method(platform as unknown as { closeDecisionsAnsweredByText: (cid: string) => unknown }, 'closeDecisionsAnsweredByText', () => { throw new Error('close failed'); });
   const response = await postUserMessage(owner.id, { text: 'accepted' });
   assert.equal(response.status, 200);
   const result = await response.json() as { submissionId?: string };

@@ -737,7 +737,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
           false,
           `步骤 restart 守护进程重启失败: ${restartRes.message}\n` +
             `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}` +
-            `${codeOnly ? '（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 bot.db / runtime.db）' : ''}` +
+            `${codeOnly ? `（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 ${BACKUP_TARGETS.join(' / ')}）` : ''}` +
             `：${rolled.message}`,
         );
       }
