@@ -30,6 +30,7 @@ import {
   mergeDraftSection,
   type DraftSection,
 } from './kernelPluginDrafts';
+import { KernelServicesDrawer } from './KernelServicesDrawer';
 import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
 import type {
   BotConfig,
@@ -68,7 +69,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [servicesOpen, setServicesOpen] = useState(false);
   const [scopeState, setScopeState] = useState<DraftSection<ExtensionScope>>({ drafts: {}, bases: {} });
   const [configState, setConfigState] = useState<DraftSection<Record<string, unknown>>>({ drafts: {}, bases: {} });
   const scopeDrafts = scopeState.drafts;
@@ -787,32 +787,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         })}
       </div>
 
-      {/* Collapsible Active Kernel Services Drawer */}
-      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <button
-          type="button"
-          onClick={() => setServicesOpen((prev) => !prev)}
-          className="w-full flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-        >
-          {servicesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-          <span>{t('kplug.servicesTitle', { count: services.length })}</span>
-        </button>
-        {servicesOpen && (
-          <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-subtle)] flex flex-wrap gap-1.5">
-            {services.map((svc) => (
-              <span
-                key={svc.name}
-                className="px-2 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] font-mono text-[10.5px] text-[var(--text-secondary)]"
-              >
-                {svc.name}{' '}
-                <span className="text-[var(--text-muted)]">
-                  ({svc.providerPluginId === 'core' ? t('kplug.core') : svc.providerPluginId})
-                </span>
-              </span>
-            ))}
-          </div>
-        )}
-      </div>
+      <KernelServicesDrawer services={services} />
     </section>
   );
 };

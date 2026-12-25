@@ -209,6 +209,7 @@ export interface KernelCreatorRollbackResult {
   restoredFrom?: string;
   backupId?: string;
   plugin?: KernelPluginView;
+  warning?: string;
   error?: string;
 }
 

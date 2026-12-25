@@ -234,18 +234,18 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
         {/* 插件注册的工作区面板开关 */}
         {headerPluginPanels.map((panel) => {
           const PanelIcon = panel.icon;
-          const panelOpen = pluginPanels.isOpen(panel.id);
+          const panelOpen = pluginPanels.isOpen(panel.key);
           const panelLabel = panelOpen
             ? resolvePluginText(panel.closeLabel, resolvePluginText(panel.title, panel.id))
             : resolvePluginText(panel.openLabel, resolvePluginText(panel.title, panel.id));
           return (
-            <Hint key={panel.id} label={panelLabel}>
+            <Hint key={panel.key} label={panelLabel}>
               <button
                 aria-label={panelLabel}
                 aria-pressed={panelOpen}
                 data-header-plugin-panel={panel.id}
                 type="button"
-                onClick={() => pluginPanels.toggle(panel.id)}
+                onClick={() => pluginPanels.toggle(panel.key)}
                 className={`w-7 h-7 rounded-[var(--radius-sm)] flex items-center justify-center transition-colors cursor-pointer relative ${
                   panelOpen
                     ? 'bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs'

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import {
   Hono,
@@ -21,6 +22,7 @@ export interface DesktopWsHandlerOptions {
   encodeWebp?: DesktopWebpEncoder;
   logger?: DesktopLogger;
   activeSessions?: Set<RfbBridgeSession>;
+  isDisposed?: () => boolean;
 }
 
 const noopLogger: DesktopLogger = {
@@ -116,8 +118,13 @@ export function createDesktopWsHandler(
 ): KernelWsHandler {
   const log = options.logger ?? noopLogger;
   const activeSessions = options.activeSessions ?? new Set<RfbBridgeSession>();
+  const isDisposed = () => Boolean(options.isDisposed?.());
 
   return async (ws, { url }) => {
+    if (isDisposed()) {
+      ws.close(1001, 'plugin unloaded');
+      return;
+    }
     const rawQuality = url.searchParams.get('quality');
     let effectiveQuality: DesktopQualityMode = rawQuality === 'saver' ? 'saver' : 'hd';
     let clientClosed = false;
@@ -147,7 +154,7 @@ export function createDesktopWsHandler(
 
     try {
       let status = await desktop.status();
-      if (clientClosed || ws.readyState !== ws.OPEN) {
+      if (isDisposed() || clientClosed || ws.readyState !== ws.OPEN) {
         ws.off('message', earlyMessageHandler);
         return;
       }
@@ -168,7 +175,7 @@ export function createDesktopWsHandler(
       if (!status.running && status.managed) {
         const started = await desktop.start();
         status = started.status;
-        if (clientClosed || ws.readyState !== ws.OPEN) {
+        if (isDisposed() || clientClosed || ws.readyState !== ws.OPEN) {
           ws.off('message', earlyMessageHandler);
           return;
         }
@@ -187,6 +194,15 @@ export function createDesktopWsHandler(
         return;
       }
 
+      if (isDisposed()) {
+        ws.off('message', earlyMessageHandler);
+        try {
+          ws.close(1001, 'plugin unloaded');
+        } catch {
+          // ignore
+        }
+        return;
+      }
       ws.off('message', earlyMessageHandler);
       const managedPassword = typeof desktop.getRfbPassword === 'function' ? desktop.getRfbPassword() : undefined;
       const envPassword = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password;
@@ -243,13 +259,21 @@ export default defineKernelPlugin<DesktopPluginConfig>({
     const log = ctx.logger('desktop-plugin');
     const parsed = parseDesktopConfig(config);
     const desktopDir = ctx.storage.dataDir('desktop');
+    // ctx.storage root is <DATA_DIR>/plugin-data; legacy hardcoded desktop kept files in <DATA_DIR>/desktop.
+    const storageRoot = path.dirname(desktopDir);
+    const legacyDesktopDir =
+      path.basename(desktopDir) === 'desktop' && path.basename(storageRoot) === 'plugin-data'
+        ? path.join(path.dirname(storageRoot), 'desktop')
+        : undefined;
     const desktop = new DesktopService({
       desktopDir,
+      ...(legacyDesktopDir ? { legacyDesktopDir } : {}),
       resolution: parsed.resolution,
       port: parsed.port,
       logger: log,
     });
     const activeSessions = new Set<RfbBridgeSession>();
+    let disposed = false;
 
     ctx.provide('desktop', desktop);
 
@@ -268,11 +292,13 @@ export default defineKernelPlugin<DesktopPluginConfig>({
           }),
         logger: log,
         activeSessions,
+        isDisposed: () => disposed,
       }),
       { path: '/ws', auth: 'session' },
     );
 
     ctx.effect(() => async () => {
+      disposed = true;
       disposeWs();
       disposeApi();
       for (const session of activeSessions) {

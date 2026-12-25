@@ -273,6 +273,12 @@ function createSharedPlugin(pluginId: string, realDir: string, realEntry: string
         }
         try {
           const rawCss = fs.readFileSync(realTarget, 'utf8');
+          // CSS is injected into a <style> tag on the host page. Block file:// URLs so a
+          // stylesheet cannot reference local filesystem URLs (http(s)/data/relative URLs are
+          // resolved by the browser over HTTP, never from host disk).
+          if (/url\(\s*['"]?\s*file:/i.test(rawCss) || /@import\s+['"]?\s*file:/i.test(rawCss)) {
+            throw new Error(`Stylesheet '${path.basename(realTarget)}' must not reference file:// URLs`);
+          }
           const transformed = await esbuild.transform(rawCss, {
             loader: 'css',
             minify: true,

@@ -3,7 +3,7 @@ import path from 'node:path';
 import * as esbuild from 'esbuild';
 import type { KernelPluginManifest, KernelPluginValidationReport } from '../contracts/kernel-plugins.js';
 import { KernelClientBundler } from './client-bundler.js';
-import { hasDeclaredDependencies, isRegularDir, readDepsFingerprint } from './deps.js';
+import { arePluginDepsMatching, hasDeclaredDependencies, isRegularDir } from './deps.js';
 import {
   errorText,
   findPluginSymlinksRecursive,
@@ -166,9 +166,7 @@ export async function validateKernelPluginDirectory(options: {
 
   if (hasDeclaredDependencies(dir) && !isRegularDir(path.join(dir, 'node_modules'))) {
     const liveDir = path.join(pluginsDir, expectedId);
-    const dirFp = readDepsFingerprint(dir);
-    const liveFp = readDepsFingerprint(liveDir);
-    const reusable = Boolean(dirFp && liveFp && dirFp === liveFp && isRegularDir(path.join(liveDir, 'node_modules')));
+    const reusable = Boolean(isRegularDir(path.join(liveDir, 'node_modules')) && arePluginDepsMatching(dir, liveDir));
     if (!reusable) {
       warnings.push('package.json declares dependencies that are not installed yet; install them after applying.');
     }

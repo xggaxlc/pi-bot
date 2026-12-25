@@ -221,7 +221,8 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
           const stamp = rawArgs.rollbackTo === 'latest' ? undefined : rawArgs.rollbackTo;
           const res = await creator.rollback(rawArgs.id, stamp);
           if (!res.ok) return textError(res.error ?? '回滚失败', res);
-          return textOk(res, `内核插件 '${res.id}' 已回滚至备份 ${res.restoredFrom} 并完成热重载。`);
+          const summary = `内核插件 '${res.id}' 已回滚至备份 ${res.restoredFrom} 并完成热重载。${res.warning ? ` ${res.warning}` : ''}`;
+          return textOk(res, summary);
         }
         const res = await creator.applyDraft({
           id: rawArgs.id,

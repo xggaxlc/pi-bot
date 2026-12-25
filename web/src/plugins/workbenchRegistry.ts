@@ -29,6 +29,8 @@ export interface PluginCommandRegistration {
 }
 
 export interface RegisteredPluginCommand extends PluginCommandRegistration {
+  /** Globally unique registry key (`${pluginId}:${localId}`). */
+  key: string;
   pluginId: string;
   scope?: ExtensionScope;
   order: number;
@@ -71,6 +73,8 @@ export interface WorkspacePanelRegistration {
 }
 
 export interface RegisteredWorkspacePanel extends WorkspacePanelRegistration {
+  /** Globally unique registry key (`${pluginId}:${localId}`). */
+  key: string;
   pluginId: string;
   scope?: ExtensionScope;
   defaultWidth: number;
@@ -92,6 +96,10 @@ export interface ScopedPanelRegistry {
   getOpenIds(): readonly string[];
   subscribe(listener: () => void): () => void;
   getVersion(): number;
+}
+
+function compositeKey(pluginId: string, localId: string): string {
+  return `${pluginId}:${localId}`;
 }
 
 function compareByOrder<T extends { order: number; seq: number }>(a: T, b: T): number {
@@ -117,24 +125,27 @@ export class CommandRegistry implements ScopedCommandRegistry {
   ): () => void {
     const id = command.id.trim();
     if (!id) throw new Error('CommandRegistry.register: command id must be non-empty');
+    const owner = pluginId.trim() || 'host';
+    const key = compositeKey(owner, id);
 
     const record: RegisteredPluginCommand = {
       ...command,
       id,
-      pluginId: pluginId.trim() || 'host',
+      key,
+      pluginId: owner,
       ...(scope !== undefined ? { scope } : {}),
       order: Number.isFinite(command.order) ? (command.order as number) : 100,
       seq: ++this.seqCounter,
     };
-    this.entries.set(id, record);
+    this.entries.set(key, record);
     this.invalidate();
 
     let disposed = false;
     return () => {
       if (disposed) return;
       disposed = true;
-      if (this.entries.get(id) === record) {
-        this.entries.delete(id);
+      if (this.entries.get(key) === record) {
+        this.entries.delete(key);
         this.invalidate();
       }
     };
@@ -210,11 +221,14 @@ export class PanelRegistry implements ScopedPanelRegistry {
   ): () => void {
     const id = panel.id.trim();
     if (!id) throw new Error('PanelRegistry.register: panel id must be non-empty');
+    const owner = pluginId.trim() || 'host';
+    const key = compositeKey(owner, id);
 
     const record: RegisteredWorkspacePanel = {
       ...panel,
       id,
-      pluginId: pluginId.trim() || 'host',
+      key,
+      pluginId: owner,
       ...(scope !== undefined ? { scope } : {}),
       defaultWidth: Number.isFinite(panel.defaultWidth) ? (panel.defaultWidth as number) : 640,
       minWidth: Number.isFinite(panel.minWidth) ? (panel.minWidth as number) : 420,
@@ -224,16 +238,16 @@ export class PanelRegistry implements ScopedPanelRegistry {
       order: Number.isFinite(panel.order) ? (panel.order as number) : 100,
       seq: ++this.seqCounter,
     };
-    this.entries.set(id, record);
+    this.entries.set(key, record);
     this.invalidate();
 
     let disposed = false;
     return () => {
       if (disposed) return;
       disposed = true;
-      if (this.entries.get(id) === record) {
-        this.entries.delete(id);
-        this.openSet.delete(id);
+      if (this.entries.get(key) === record) {
+        this.entries.delete(key);
+        this.openSet.delete(key);
         this.invalidate();
       }
     };
@@ -244,7 +258,7 @@ export class PanelRegistry implements ScopedPanelRegistry {
     for (const [id, entry] of this.entries) {
       if (entry.pluginId === pluginId) {
         this.entries.delete(id);
-        this.openSet.delete(id);
+        this.openSet.delete(entry.key);
         removed += 1;
       }
     }
@@ -252,27 +266,40 @@ export class PanelRegistry implements ScopedPanelRegistry {
     return removed;
   }
 
-  public open(id: string): void {
-    if (!this.entries.has(id) || this.openSet.has(id)) return;
-    this.openSet.add(id);
+  public open(id: string, pluginId?: string): void {
+    const key = this.resolveKey(id, pluginId);
+    if (!this.entries.has(key) || this.openSet.has(key)) return;
+    this.openSet.add(key);
     this.invalidate();
   }
 
-  public close(id: string): void {
-    if (!this.openSet.delete(id)) return;
+  public resolveKey(idOrKey: string, pluginId?: string): string {
+    if (pluginId) {
+      return compositeKey(pluginId, idOrKey);
+    }
+    if (this.entries.has(idOrKey)) return idOrKey;
+    for (const entry of this.entries.values()) {
+      if (entry.id === idOrKey) return entry.key;
+    }
+    return idOrKey;
+  }
+
+  public close(id: string, pluginId?: string): void {
+    const key = this.resolveKey(id, pluginId);
+    if (!this.openSet.delete(key)) return;
     this.invalidate();
   }
 
-  public toggle(id: string): void {
-    if (this.openSet.has(id)) {
-      this.close(id);
+  public toggle(id: string, pluginId?: string): void {
+    if (this.isOpen(id, pluginId)) {
+      this.close(id, pluginId);
     } else {
-      this.open(id);
+      this.open(id, pluginId);
     }
   }
 
-  public isOpen(id: string): boolean {
-    return this.openSet.has(id);
+  public isOpen(id: string, pluginId?: string): boolean {
+    return this.openSet.has(this.resolveKey(id, pluginId));
   }
 
   public list(): readonly RegisteredWorkspacePanel[] {
@@ -305,11 +332,15 @@ export class PanelRegistry implements ScopedPanelRegistry {
     return {
       register: (panel) => this.register(panel, pluginId, scope),
       list: () => this.list(),
-      open: (id) => this.open(id),
-      close: (id) => this.close(id),
-      toggle: (id) => this.toggle(id),
-      isOpen: (id) => this.isOpen(id),
-      getOpenIds: () => this.getOpenIds(),
+      open: (id) => this.open(id, pluginId),
+      close: (id) => this.close(id, pluginId),
+      toggle: (id) => this.toggle(id, pluginId),
+      isOpen: (id) => this.isOpen(id, pluginId),
+      getOpenIds: () =>
+        [...this.openSet]
+          .map((key) => this.entries.get(key))
+          .filter((entry): entry is RegisteredWorkspacePanel => Boolean(entry && entry.pluginId === pluginId))
+          .map((entry) => entry.id),
       subscribe: this.subscribe,
       getVersion: () => this.getVersion(),
     };
@@ -321,7 +352,13 @@ export class PanelRegistry implements ScopedPanelRegistry {
         ? EMPTY_PANELS
         : Object.freeze([...this.entries.values()].sort(compareByOrder));
     this.openIdsSnapshot =
-      this.openSet.size === 0 ? EMPTY_OPEN_IDS : Object.freeze([...this.openSet]);
+      this.openSet.size === 0
+        ? EMPTY_OPEN_IDS
+        : Object.freeze(
+            [...this.openSet]
+              .map((key) => this.entries.get(key)?.id)
+              .filter((id): id is string => id !== undefined),
+          );
     this.version += 1;
     for (const listener of this.listeners) {
       listener();
@@ -376,10 +413,10 @@ export function usePluginPanels(
     () => ({
       panels,
       openIds,
-      isOpen: (id: string) => openIds.includes(id),
-      open: (id: string) => registry.open(id),
-      close: (id: string) => registry.close(id),
-      toggle: (id: string) => registry.toggle(id),
+      isOpen: (id: string, pluginId?: string) => registry.isOpen(id, pluginId),
+      open: (id: string, pluginId?: string) => registry.open(id, pluginId),
+      close: (id: string, pluginId?: string) => registry.close(id, pluginId),
+      toggle: (id: string, pluginId?: string) => registry.toggle(id, pluginId),
     }),
     [panels, openIds, registry],
   );

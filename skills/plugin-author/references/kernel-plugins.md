@@ -59,7 +59,7 @@
 
 ## 4. 独立依赖、安全与生命周期保证
 
-- **独立 npm 依赖**：外部插件可放 `package.json`，后端 `module-hooks.ts` 未命中宿主单例时回落到插件 `node_modules`；`ext_apply` 与回滚保留既有 `node_modules`。通过 `ext_manage({ kind: 'kernel', id, installDeps: true, allowScripts? })` 或 `POST /api/kernel-plugins/:id/install-deps` 执行 `npm install --omit=dev --no-audit --no-fund [--ignore-scripts]`（默认禁用安装脚本）。
+- **独立 npm 依赖**：外部插件可放 `package.json`，后端 `module-hooks.ts` 未命中宿主单例（含 `hono/*` 等共享包子路径）时回落到插件 `node_modules`；`ext_apply` 与回滚在声明依赖一致时保留既有 `node_modules`，依赖不一致的回滚照常执行（不携带旧 `node_modules`），若插件进入 `error` 则调用 `installDeps` 即可恢复。安装依赖在隔离临时目录运行 `npm install --omit=dev --no-audit --no-fund [--ignore-scripts]`，成功后只同步 `node_modules` 与锁文件/改动的 `package.json` 到线上目录（保留 `.git`、符号链接和其他文件），通过 `ext_manage({ kind: 'kernel', id, installDeps: true, allowScripts? })` 或 `POST /api/kernel-plugins/:id/install-deps` 调用（默认禁用安装脚本）。
 - **并发串行化**：`PluginKernel` 与 `KernelPluginCreatorService` 均对启停、重载、发布、回滚与卸载加锁，避免僵尸 Cordis fiber 或磁盘竞态。
 - **先落库后挂载**：`ext_apply` 会在调用 `reloadPlugin` 前先写入 `enable` / `scope` / `config`，所以 `enable: false` 不会误执行 `apply()`。
 - **多文件热重载**：`module-hooks.ts` 会把 `?v=` / `?creatorTest=` 查询参数透传到同插件根目录内的相对导入（并拦截跨插件目录逃逸）。

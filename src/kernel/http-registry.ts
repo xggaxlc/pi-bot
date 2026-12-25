@@ -57,9 +57,21 @@ const API_PREFIX_RE = /^\/api\/p\/[^/]+/;
 const WEBHOOK_PREFIX_RE = /^\/api\/webhooks\/p\/[^/]+/;
 const PLUGIN_WS_PATH_RE = /^\/api\/p\/([a-z][a-z0-9-]{1,47})(\/.*)?$/;
 
+const MAX_WS_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const CLOSE_TERMINATE_GRACE_MS = 3_000;
+
 function normalizeWsMountPath(rawPath: string | undefined): string {
   const value = (rawPath ?? '/ws').trim();
-  if (!value || !value.startsWith('/') || value.includes('\0') || value.includes('..')) {
+  if (
+    !value ||
+    !value.startsWith('/') ||
+    value.includes('\0') ||
+    value.includes('\\') ||
+    value.includes('?') ||
+    value.includes('#') ||
+    value.includes('..') ||
+    value.split('').some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)
+  ) {
     throw new Error(`Invalid kernel plugin WebSocket path: '${rawPath ?? ''}'`);
   }
   if (value.length > 1 && value.endsWith('/')) {
@@ -105,6 +117,10 @@ function disposeMountedWs(entry: MountedWs, reason: string): void {
         // ignore close errors
       }
     }
+    const timer = setTimeout(() => {
+      if (ws.readyState !== ws.CLOSED) ws.terminate();
+    }, CLOSE_TERMINATE_GRACE_MS);
+    timer.unref?.();
   }
   entry.sockets.clear();
   try {
@@ -189,6 +205,8 @@ export class KernelHttpService {
     }
     const wss = new WebSocketServer({
       noServer: true,
+      maxPayload: MAX_WS_PAYLOAD_BYTES,
+      perMessageDeflate: false,
       ...(options?.handleProtocols ? { handleProtocols: options.handleProtocols } : {}),
     });
     const entry: MountedWs = {
@@ -261,6 +279,11 @@ export class KernelHttpService {
       const match = PLUGIN_WS_PATH_RE.exec(url.pathname);
       if (!match) return;
 
+      // Attach an error handler to the raw TCP socket immediately on matched plugin paths:
+      // writeUpgradeJsonError or handleUpgrade may write to a socket the client already reset
+      // (EPIPE / ECONNRESET), which otherwise raises uncaughtException and kills the host process.
+      socket.on('error', () => {});
+
       const pluginId = match[1]!;
       const restPath = match[2] || '/';
       const found = this.findWsMount(pluginId, restPath);
@@ -275,14 +298,28 @@ export class KernelHttpService {
       const { entry, subPath } = found;
       const verifier = entry.auth === 'custom' ? options.verifyHostOnly : options.verifyUpgrade;
       if (verifier) {
-        const guard = verifier(req);
-        if (!guard.ok) {
-          writeUpgradeJsonError(socket, guard.status, guard.statusText, guard.body);
+        try {
+          const guard = verifier(req);
+          if (!guard.ok) {
+            writeUpgradeJsonError(socket, guard.status, guard.statusText, guard.body);
+            return;
+          }
+        } catch {
+          writeUpgradeJsonError(socket, 500, 'Internal Server Error', {
+            error: 'WebSocket upgrade guard failed',
+            code: 'plugin_ws_guard_error',
+          });
           return;
         }
       }
 
-      entry.wss.handleUpgrade(req, socket, head, (ws) => {
+      // Never let a plugin's handleProtocols callback (or any synchronous handshake bug) escape
+      // as an uncaughtException that would terminate the whole host process.
+      try {
+        entry.wss.handleUpgrade(req, socket, head, (ws) => {
+        // ws emits 'error' before 'close' on malformed frames / payload overflow; without a listener
+        // Node's EventEmitter would throw uncaughtException and crash the host.
+        ws.on('error', () => {});
         if (entry.disposed) {
           try {
             ws.close(1001, 'plugin unloaded');
@@ -318,6 +355,13 @@ export class KernelHttpService {
           failSocket(err);
         }
       });
+      } catch {
+        try {
+          socket.destroy();
+        } catch {
+          // ignore socket teardown errors
+        }
+      }
     };
 
     server.on('upgrade', onUpgrade);
@@ -343,6 +387,10 @@ export class KernelHttpService {
                 // ignore
               }
             }
+            const timer = setTimeout(() => {
+              if (ws.readyState !== ws.CLOSED) ws.terminate();
+            }, CLOSE_TERMINATE_GRACE_MS);
+            timer.unref?.();
           }
           entry.sockets.clear();
           closePromises.push(new Promise<void>((resolve) => entry.wss.close(() => resolve())));

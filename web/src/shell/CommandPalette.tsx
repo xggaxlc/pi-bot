@@ -107,7 +107,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const skipCloseFocusRef = useRef(false);
-  const { t, tDynamic } = useI18n();
+  const { t, tDynamic, locale } = useI18n();
   const { mode: themeMode, isDark: resolvedDark, setMode: setThemeMode } = useThemeMode();
   const { preset: themePreset, setPreset: setThemePreset } = useThemePreset();
   const notifState = useNotificationSettings();
@@ -220,10 +220,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     for (const panel of pluginPanels.panels) {
       if (!panel.showInCommandPalette) continue;
       const PanelIcon = panel.icon;
-      const isPanelOpen = pluginPanels.isOpen(panel.id);
+      const isPanelOpen = pluginPanels.isOpen(panel.key);
       const title = resolvePluginText(panel.title, panel.id);
       out.push({
-        id: `plugin-panel:${panel.id}`,
+        id: `plugin-panel:${panel.key}`,
         section: 'actions',
         sectionLabel: t('palette.section.actions'),
         label: isPanelOpen
@@ -232,19 +232,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         keywords: panel.keywords || `${panel.id} ${title}`,
         description: resolvePluginText(panel.description) || undefined,
         icon: <PanelIcon className="h-4 w-4 text-[var(--text-secondary)]" />,
-        onExecute: () => closeAndRun(() => pluginPanels.toggle(panel.id)),
+        onExecute: () => closeAndRun(() => pluginPanels.toggle(panel.key)),
       });
     }
 
     for (const cmd of pluginCommands) {
-      if (cmd.when && !cmd.when({ activeBot: activeBotObj })) continue;
+      let whenOk = true;
+      if (cmd.when) {
+        try {
+          whenOk = Boolean(cmd.when({ activeBot: activeBotObj }));
+        } catch {
+          whenOk = false;
+        }
+      }
+      if (!whenOk) continue;
       const CmdIcon = cmd.icon;
       const label = resolvePluginText(cmd.label, cmd.id);
-      const section = cmd.section ?? 'actions';
       out.push({
-        id: `plugin-cmd:${cmd.id}`,
-        section: section === 'navigation' ? 'bots' : 'actions',
-        sectionLabel: section === 'navigation' ? t('palette.section.bots') : t('palette.section.actions'),
+        id: `plugin-cmd:${cmd.pluginId}:${cmd.id}`,
+        section: 'actions',
+        sectionLabel: t('palette.section.actions'),
         label,
         keywords: cmd.keywords || `${cmd.id} ${label}`,
         description: resolvePluginText(cmd.description) || undefined,
@@ -410,6 +417,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
     return out;
   }, [
+    locale,
     bots,
     query,
     activeBotId,

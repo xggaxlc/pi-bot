@@ -1948,3 +1948,213 @@ test('桌面 WebSocket 升级与 HTTP 同源：Cookie 必须仍在服务器端�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('DesktopService legacy migration: copies vnc.key (keeps old file, 0600), moves xvnc.pid once, skips symlinks', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-desktop-mig-'));
+  try {
+    const dataDir = path.join(tmp, 'data');
+    const legacyDir = path.join(dataDir, 'desktop');
+    const newDir = path.join(dataDir, 'plugin-data', 'desktop');
+    fs.mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(legacyDir, 'vnc.key'), 'VkTest88\n', { mode: 0o644 });
+    fs.writeFileSync(path.join(legacyDir, 'xvnc.pid'), '12345\n', { mode: 0o644 });
+    const warns: string[] = [];
+    const makeSvc = () =>
+      new DesktopService({
+        platform: 'linux',
+        desktopDir: newDir,
+        legacyDesktopDir: legacyDir,
+        probeTcpPort: async () => false,
+        whichCommand: () => false,
+        checkPasswordlessSudo: async () => false,
+        logger: { info() {}, warn: (m: string) => warns.push(String(m)) },
+      });
+
+    const svc1 = makeSvc();
+    assert.equal(svc1.getRfbPassword(), 'VkTest88');
+    assert.ok(fs.existsSync(path.join(legacyDir, 'vnc.key')), 'vnc.key 原文件保留以便回退旧版');
+    assert.ok(!fs.existsSync(path.join(legacyDir, 'xvnc.pid')), 'xvnc.pid 已移走');
+    assert.equal(fs.readFileSync(path.join(newDir, 'xvnc.pid'), 'utf8').trim(), '12345');
+    assert.equal(fs.statSync(path.join(newDir, 'vnc.key')).mode & 0o777, 0o600);
+    assert.equal(fs.statSync(path.join(newDir, 'xvnc.pid')).mode & 0o777, 0o600);
+    assert.ok(!warns.some((w) => w.includes('VkTest88')), '日志不得包含密码内容');
+
+    // 新位置已有文件时不覆盖；再次加载不搬回 pid
+    const svc2 = makeSvc();
+    assert.equal(svc2.getRfbPassword(), 'VkTest88');
+    assert.equal(fs.existsSync(path.join(legacyDir, 'xvnc.pid')), false);
+
+    // 新位置已存在 vnc.key 时不被旧值覆盖
+    fs.writeFileSync(path.join(newDir, 'vnc.key'), 'NewKey88\n', { mode: 0o600 });
+    const svc3 = makeSvc();
+    assert.equal(svc3.getRfbPassword(), 'NewKey88');
+
+    // 符号链接源拒绝读取/迁移
+    const tmp2 = path.join(tmp, 'symlink-case');
+    const legacy2 = path.join(tmp2, 'desktop');
+    const new2 = path.join(tmp2, 'plugin-data', 'desktop');
+    fs.mkdirSync(legacy2, { recursive: true });
+    fs.mkdirSync(new2, { recursive: true });
+    const outsideKey = path.join(tmp, 'outside.key');
+    fs.writeFileSync(outsideKey, 'OutsideKey77\n');
+    fs.symlinkSync(outsideKey, path.join(legacy2, 'vnc.key'));
+    fs.symlinkSync(outsideKey, path.join(legacy2, 'xvnc.pid'));
+    const svc4 = new DesktopService({
+      platform: 'linux',
+      desktopDir: new2,
+      legacyDesktopDir: legacy2,
+      logger: { info() {}, warn() {} },
+    });
+    assert.equal(svc4.getRfbPassword(), undefined);
+    assert.equal(fs.existsSync(path.join(new2, 'vnc.key')), false);
+    assert.equal(fs.existsSync(path.join(new2, 'xvnc.pid')), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('DesktopService legacy migration: key copy failure does not silently rotate password on start', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-desktop-migfail-'));
+  try {
+    const dataDir = path.join(tmp, 'data');
+    const legacyDir = path.join(dataDir, 'desktop');
+    const newDir = path.join(dataDir, 'plugin-data', 'desktop');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.mkdirSync(newDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'vnc.key'), 'VkTest88\n');
+    // 新目录设为只读让 vnc.key 写入失败
+    fs.chmodSync(newDir, 0o555);
+    const warns: string[] = [];
+    const svc = new DesktopService({
+      platform: 'linux',
+      desktopDir: newDir,
+      legacyDesktopDir: legacyDir,
+      probeTcpPort: async () => false,
+      logger: { info() {}, warn: (m: string) => warns.push(String(m)) },
+    });
+    assert.equal(svc.getRfbPassword(), undefined);
+    const started = await svc.start();
+    assert.equal(started.ok, false);
+    assert.ok(!String(started.status.message).includes('VkTest88'), '报错不得含密码');
+    assert.equal(fs.readdirSync(newDir).includes('vnc.passwd'), false, '迁移失败时不得生成新密码文件');
+    fs.chmodSync(newDir, 0o755);
+  } finally {
+    try { fs.chmodSync(path.join(tmp, 'data', 'plugin-data', 'desktop'), 0o755); } catch {}
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+test('secret_bash redacts managed vnc.key from both legacy and plugin-data desktop dirs', async () => {
+  const { runSecretBashTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/secrets.js');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-vnc-redact-'));
+  const savedData = process.env.PI_BOT_DATA;
+  const savedPw = process.env.PI_BOT_DESKTOP_PASSWORD;
+  try {
+    const dataDir = path.join(tmp, 'data');
+    fs.mkdirSync(path.join(dataDir, 'desktop'), { recursive: true });
+    fs.mkdirSync(path.join(dataDir, 'plugin-data', 'desktop'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, 'desktop', 'vnc.key'), 'LegKey77\n', { mode: 0o600 });
+    fs.writeFileSync(path.join(dataDir, 'plugin-data', 'desktop', 'vnc.key'), 'PlgKey99\n', { mode: 0o600 });
+    process.env.PI_BOT_DATA = dataDir;
+    delete process.env.PI_BOT_DESKTOP_PASSWORD;
+
+    const deps = {
+      getServices: () => ({
+        store: { resolveCwd: () => tmp },
+        evaluateCall: async () => ({ decision: 'allow', capability: 'shell', reason: 'test' }),
+      }),
+      options: { approvalWaitMs: 200 },
+    } as never;
+    const res = await runSecretBashTool(
+      deps,
+      { botId: 'b1', conversationId: 'c1', sessionKind: 'dm' } as never,
+      { id: 'b1' } as never,
+      { command: "printf '%s|%s' LegKey77 PlgKey99" },
+    );
+    assert.equal(res.isError, undefined, res.text);
+    assert.ok(!res.text.includes('LegKey77'), `legacy vnc.key 泄漏: ${res.text}`);
+    assert.ok(!res.text.includes('PlgKey99'), `plugin vnc.key 泄漏: ${res.text}`);
+  } finally {
+    if (savedData === undefined) delete process.env.PI_BOT_DATA;
+    else process.env.PI_BOT_DATA = savedData;
+    if (savedPw === undefined) delete process.env.PI_BOT_DESKTOP_PASSWORD;
+    else process.env.PI_BOT_DESKTOP_PASSWORD = savedPw;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+
+test('createDesktopWsHandler: plugin disposal during status()/start() prevents late RFB session leak', async () => {
+  const { EventEmitter } = await import('node:events');
+  let releaseStatus!: () => void;
+  const statusGate = new Promise<void>((r) => { releaseStatus = r; });
+  let rfbConnected = 0;
+  const fakeDesktop = {
+    status: async () => {
+      await statusGate;
+      return makeFakeStatus({ installed: true, running: true, managed: true, port: 5999 });
+    },
+    getRfbPassword: () => 'Key12345',
+  };
+
+  const activeSessions = new Set<any>();
+  let disposed = false;
+  const handler = createDesktopWsHandler(fakeDesktop as any, {
+    rfbPassword: 'Key12345',
+    connectRfb: () => {
+      rfbConnected += 1;
+      return new PassThrough();
+    },
+    activeSessions,
+    isDisposed: () => disposed,
+  });
+
+  const fakeWs: any = new EventEmitter();
+  fakeWs.readyState = 1;
+  fakeWs.OPEN = 1;
+  fakeWs.send = () => {};
+  fakeWs.close = (code?: number) => {
+    fakeWs.closeCalled = code;
+  };
+
+  const runPromise = handler(fakeWs, { url: new URL('ws://localhost/api/p/desktop/ws') } as any);
+  disposed = true;
+  fakeWs.close();
+  releaseStatus();
+  await runPromise;
+
+  assert.equal(rfbConnected, 0, '插件清理完成后不得再建立迟到的 RFB 连接');
+  assert.equal(activeSessions.size, 0);
+});
+
+
+test('DesktopService legacy migration: destination xvnc.pid symlink is not followed or chmodded, legacy pid kept', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-desktop-pidsym-'));
+  try {
+    const legacyDir = path.join(tmp, 'legacy');
+    const newDir = path.join(tmp, 'plugin-data', 'desktop');
+    fs.mkdirSync(legacyDir, { recursive: true });
+    fs.mkdirSync(newDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyDir, 'xvnc.pid'), '23456\n');
+    const outside = path.join(tmp, 'outside.pid');
+    fs.writeFileSync(outside, '0644 keep me\n', { mode: 0o644 });
+    fs.symlinkSync(outside, path.join(newDir, 'xvnc.pid'));
+
+    const warns: string[] = [];
+    new DesktopService({
+      platform: 'linux',
+      desktopDir: newDir,
+      legacyDesktopDir: legacyDir,
+      logger: { info() {}, warn: (m: string) => warns.push(String(m)) },
+    });
+
+    assert.equal(fs.statSync(outside).mode & 0o777, 0o644, '不得改符号链接目标文件权限');
+    assert.equal(fs.readFileSync(outside, 'utf8'), '0644 keep me\n', '不得写符号链接目标文件');
+    assert.equal(fs.lstatSync(path.join(newDir, 'xvnc.pid')).isSymbolicLink(), true);
+    assert.ok(warns.length > 0, '目标存在非普通文件时应给出不含敏感信息的告警');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

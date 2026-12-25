@@ -64,11 +64,10 @@ globalThis.fetch = async (input, init = {}) => {
   const events = [{ type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_text.delta', output_index: 0, delta: `fixture ${provider} answer` }, { type: 'response.output_item.done', output_index: 0, item }, { type: 'response.completed', response }];
   return new Response(events.map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
 };
-const { app, platform, maintenance, desktopService } = await import('../src/server.js');
+const { app, platform, maintenance } = await import('../src/server.js');
 after(async () => {
   releaseDevice?.();
   maintenance.stop();
-  await desktopService.stop();
   await platform.stop();
   globalThis.fetch = oldFetch;
   globalThis.WebSocket = oldWebSocket;

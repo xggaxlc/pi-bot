@@ -35,6 +35,7 @@ import {
   type DesktopRunSetupCommandFn,
   type DesktopSpawnFn,
 } from './setup-runner.js';
+import { migrateLegacyDesktopState } from './migrate.js';
 import { probeDesktopStatus } from './status-probe.js';
 
 export {
@@ -68,6 +69,7 @@ export interface DesktopServiceDeps {
   killProcess?: (pid: number, signal?: NodeJS.Signals | number) => void;
   verifyManagedPid?: (pid: number) => boolean;
   desktopDir?: string;
+  legacyDesktopDir?: string;
   dataDir?: string;
   host?: string;
   port?: number;
@@ -90,6 +92,8 @@ export class DesktopService {
   private readonly customKillProcess: ((pid: number, signal?: NodeJS.Signals | number) => void) | undefined;
   private readonly verifyManagedPid: (pid: number) => boolean;
   private readonly resolvedDesktopDir: string;
+  private readonly legacyDesktopDir: string | undefined;
+  private legacyKeyMigrationError: string | undefined;
   private readonly configuredHost: string | undefined;
   private readonly configuredPort: number | undefined;
   private readonly configuredDisplay: string | undefined;
@@ -122,6 +126,8 @@ export class DesktopService {
     this.verifyManagedPid = deps.verifyManagedPid ?? defaultVerifyManagedPid;
     this.resolvedDesktopDir =
       deps.desktopDir ?? (deps.dataDir ? path.join(deps.dataDir, 'desktop') : path.join(os.tmpdir(), 'pi-bot-desktop'));
+    this.legacyDesktopDir =
+      deps.legacyDesktopDir ?? (deps.dataDir ? path.join(deps.dataDir, 'desktop') : undefined);
     this.configuredHost = deps.host;
     this.configuredPort = deps.port;
     this.configuredDisplay = deps.display;
@@ -130,6 +136,11 @@ export class DesktopService {
     this.readyPollIntervalMs = deps.readyPollIntervalMs ?? 80;
     this.stopTimeoutMs = deps.stopTimeoutMs ?? 1500;
     this.log = deps.logger ?? noopLogger;
+    this.legacyKeyMigrationError = migrateLegacyDesktopState({
+      legacyDir: this.legacyDesktopDir,
+      newDir: this.resolvedDesktopDir,
+      log: this.log,
+    });
   }
 
   private runWithLifecycleLock<T>(fn: () => Promise<T>): Promise<T> {
@@ -193,6 +204,9 @@ export class DesktopService {
   }
 
   private ensureManagedVncAuth(): { password: string; passwdFile: string } {
+    if (this.legacyKeyMigrationError && !normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD).password) {
+      throw new Error(this.legacyKeyMigrationError);
+    }
     const dir = this.desktopDir();
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     try {
@@ -238,6 +252,7 @@ export class DesktopService {
   getRfbPassword(): string | undefined {
     const envNormalized = normalizeVncPassword(process.env.PI_BOT_DESKTOP_PASSWORD);
     if (envNormalized.password) return envNormalized.password;
+    if (this.legacyKeyMigrationError) return undefined;
     if (this.platformKind() === 'linux' && !this.isExternalDesktopMode()) {
       return this.readManagedKeyFile();
     }
@@ -346,7 +361,13 @@ export class DesktopService {
       return { ok: true, status: current };
     }
 
-    const { passwdFile } = this.ensureManagedVncAuth();
+    let passwdFile: string;
+    try {
+      ({ passwdFile } = this.ensureManagedVncAuth());
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '桌面 VNC 密码准备失败';
+      return { ok: false, status: { ...current, message } };
+    }
     const [primaryXorg, hasX11vnc] = await Promise.all([
       Promise.resolve(this.detectPrimaryXorgDisplayFn()),
       Promise.resolve(this.whichCommand('x11vnc')),

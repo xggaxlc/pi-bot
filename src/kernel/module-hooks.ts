@@ -9,6 +9,12 @@ const require = createRequire(import.meta.url);
 let installed = false;
 let resolvedMap: Map<string, string> | undefined;
 const pluginRoots = new Set<string>();
+const SHARED_SINGLETON_PACKAGES = [
+  'cordis',
+  'hono',
+  '@earendil-works/pi-durable',
+  '@earendil-works/pi-schema',
+] as const;
 
 function toFileUrl(specifierOrPath: string): string {
   if (specifierOrPath.startsWith('file://')) return specifierOrPath;
@@ -27,14 +33,7 @@ function buildSingletonMap(): Map<string, string> {
   // Resolve shared runtime singletons from Pi-Bot's own dependency graph so plugins
   // living anywhere on disk (e.g. ~/.pi-bot/kernel-plugins/<id>) share exact instances
   // of Cordis, Hono, pi-durable, and pi-schema.
-  const sharedPackages = [
-    'cordis',
-    'hono',
-    '@earendil-works/pi-durable',
-    '@earendil-works/pi-schema',
-  ] as const;
-
-  for (const pkg of sharedPackages) {
+  for (const pkg of SHARED_SINGLETON_PACKAGES) {
     try {
       const resolved = import.meta.resolve(pkg);
       map.set(pkg, toFileUrl(resolved));
@@ -167,6 +166,24 @@ export function installKernelModuleHooks(): void {
           format: formatForPath(target),
           shortCircuit: true,
         };
+      }
+
+      // Subpath imports of shared host packages (e.g. `hono/cors`, `hono/http-exception`)
+      // must also resolve from the host's dependency graph so external plugins neither
+      // fail with ERR_MODULE_NOT_FOUND nor load a second copy of Hono/Cordis internals.
+      if (SHARED_SINGLETON_PACKAGES.some((pkg) => specifier.startsWith(`${pkg}/`))) {
+        try {
+          const subResolved = import.meta.resolve(specifier);
+          if (subResolved.startsWith('file://')) {
+            return {
+              url: subResolved,
+              format: formatForPath(fileURLToPath(subResolved)),
+              shortCircuit: true,
+            };
+          }
+        } catch {
+          // Fall through to default resolution (e.g. package not exported subpath).
+        }
       }
 
       if (specifier.startsWith('file://')) {

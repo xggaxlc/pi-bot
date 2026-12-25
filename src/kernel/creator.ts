@@ -18,13 +18,15 @@ import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
-import { computePresetPluginState, restoreLiveDirectoryFromBackup } from './creator-state.js';
+import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
-  carryOverMatchingNodeModules,
+  hasDeclaredDependencies,
+  commitStagedNodeModules,
   defaultRunNpmInstall,
   isRegularDir,
+  arePluginDepsMatching,
   isRegularFile,
   type NpmInstallRunner,
 } from './deps.js';
@@ -414,36 +416,37 @@ export class KernelPluginCreatorService {
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const liveDir = path.join(this.pluginsDir, id);
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
-      let restoreNodeModules = () => {};
+      let backupId: string | undefined;
       try {
         copyPluginDirectoryTree(draftDir, stagingDir, {
           maxBytes: MAX_TOTAL_DRAFT_BYTES,
           maxFiles: MAX_DRAFT_FILES,
           maxFileBytes: MAX_FILE_BYTES,
         });
-        restoreNodeModules = carryOverMatchingNodeModules(liveDir, stagingDir);
+        backupId = await swapPluginDirectorySafely({
+          id,
+          pluginsDir: this.pluginsDir,
+          backupsDir: this.backupsDir,
+          liveDir,
+          stagingDir,
+          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
+          afterSwap: async () => {
+            // Always run under the kernel lock so first-time installs default to enabled
+            // while overwrites without explicit patch keep their existing registry state.
+            await this.kernel.presetPluginState(id, presetPatch);
+          },
+        });
       } catch (error) {
-        restoreNodeModules();
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-        throw error;
-      }
-      const backupId = this.backupLiveDirectory(id, liveDir);
-      try {
-        swapDirectoryAtomic(stagingDir, liveDir);
-        // Always run under the kernel lock so first-time installs default to enabled
-        // while overwrites without explicit patch keep their existing registry state.
-        await this.kernel.presetPluginState(id, presetPatch);
-      } catch (error) {
-        fs.rmSync(stagingDir, { recursive: true, force: true });
-        try {
-          // presetPluginState only writes at its final upsert; on throw it wrote nothing,
-          // so keep any registry row (including concurrent updates) unless this was a first install.
-          restoreLiveDirectoryFromBackup(this.backupsDir, this.pluginsDir, id, backupId);
-          if (!prevRegistry && this.kernel.db.getRegistry(id)) {
+        // Do NOT rmSync(stagingDir) here: swapPluginDirectorySafely cleans staging when safe and
+        // intentionally preserves it (with node_modules) when the last dependency copy is inside.
+        // presetPluginState only writes at its final upsert; on throw it wrote nothing,
+        // so keep any registry row (including concurrent updates) unless this was a first install.
+        if (!prevRegistry && this.kernel.db.getRegistry(id)) {
+          try {
             this.kernel.db.deletePluginData(id);
+          } catch (cleanupErr) {
+            log.warn(`Failed to clean first-install registry row after applyDraft failure for ${id}`, cleanupErr);
           }
-        } catch (restoreError) {
-          log.warn(`Failed to restore live state after applyDraft failure for ${id}`, restoreError);
         }
         throw error;
       }
@@ -499,34 +502,64 @@ export class KernelPluginCreatorService {
       }
 
       const liveDir = path.join(this.pluginsDir, id);
+      const depsMatch = arePluginDepsMatching(liveDir, backupDir);
+      // Compute before backup pruning: backing up live may evict the chosen oldest backup directory.
+      const backupDeclaresDeps = hasDeclaredDependencies(backupDir);
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.rollback-${id}-`));
-      let restoreNodeModules = () => {};
       let backupId: string | undefined;
+      let reloadedPlugin: KernelCreatorRollbackResult['plugin'];
       try {
         // Copy the chosen backup before backing up live and pruning old backups: pruning may
         // evict the chosen (oldest) backup once the 5-backup cap is exceeded.
         copyPluginDirectoryTree(backupDir, stagingDir);
-        restoreNodeModules = carryOverMatchingNodeModules(liveDir, stagingDir);
-        backupId = this.backupLiveDirectory(id, liveDir);
-        swapDirectoryAtomic(stagingDir, liveDir);
+        backupId = await swapPluginDirectorySafely({
+          id,
+          pluginsDir: this.pluginsDir,
+          backupsDir: this.backupsDir,
+          liveDir,
+          stagingDir,
+          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
+          afterSwap: async () => {
+            reloadedPlugin = await this.kernel.reloadPlugin(id);
+          },
+        });
       } catch (error) {
-        restoreNodeModules();
-        fs.rmSync(stagingDir, { recursive: true, force: true });
+        // swapPluginDirectorySafely already cleaned staging or preserved it if it holds the only node_modules.
+        try {
+          await this.kernel.reloadPlugin(id);
+        } catch {
+          // best-effort reload of restored previous live version
+        }
         return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
       }
-      const plugin = await this.kernel.reloadPlugin(id);
+
+      const plugin = reloadedPlugin ?? (await this.kernel.reloadPlugin(id));
       if (plugin?.status === 'error') {
+        const hint = depsMatch
+          ? ''
+          : 'Dependencies changed in this backup and do not match the previous node_modules; run install-deps to install matching dependencies and recover. ';
         return {
           ok: false,
           id,
           restoredFrom: chosen!.stamp,
           ...(backupId ? { backupId } : {}),
           plugin,
-          error: plugin.error ?? 'Restored plugin failed to load',
+          error: `${hint}${plugin.error ?? 'Restored plugin failed to load'}`,
         };
       }
-      return { ok: true, id, restoredFrom: chosen!.stamp, ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}) };
+      const depsNotice =
+        !depsMatch && backupDeclaresDeps
+          ? 'Dependencies in this backup do not match the previous node_modules; run install-deps to ensure dependencies match.'
+          : undefined;
+      return {
+        ok: true,
+        id,
+        restoredFrom: chosen!.stamp,
+        ...(backupId ? { backupId } : {}),
+        ...(plugin ? { plugin } : {}),
+        ...(depsNotice ? { warning: depsNotice } : {}),
+      };
     });
   }
 
@@ -556,18 +589,45 @@ export class KernelPluginCreatorService {
     if (!realPkg || !isInsidePluginDir(realLiveDir, realPkg)) {
       return { ok: false, id, error: `package.json escapes plugin directory: '${id}'` };
     }
-    const res = await this.runNpm({
-      cwd: realLiveDir,
-      args: buildNpmInstallArgs({ allowScripts: options?.allowScripts }),
-      timeoutMs: options?.timeoutMs ?? this.npmInstallTimeoutMs,
-    });
-    if (res.code !== 0) {
-      return {
-        ok: false,
-        id,
-        ...(res.output ? { output: res.output } : {}),
-        error: `npm install failed with exit code ${res.code}`,
-      };
+    // Run npm install in an isolated staging copy so a failed or timed-out install never
+    // leaves a half-written live node_modules behind or disturbs the running plugin.
+    const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.npm-staging-${id}-`));
+    let output = '';
+    try {
+      copyPluginDirectoryTree(realLiveDir, stagingDir);
+      const liveNm = path.join(realLiveDir, 'node_modules');
+      if (isRegularDir(liveNm)) {
+        fs.cpSync(liveNm, path.join(stagingDir, 'node_modules'), {
+          recursive: true,
+          verbatimSymlinks: true,
+          dereference: false,
+        });
+      }
+      const res = await this.runNpm({
+        cwd: stagingDir,
+        args: buildNpmInstallArgs({ allowScripts: options?.allowScripts }),
+        timeoutMs: options?.timeoutMs ?? this.npmInstallTimeoutMs,
+      });
+      output = res.output;
+      if (res.code !== 0) {
+        return {
+          ok: false,
+          id,
+          ...(res.output ? { output: res.output } : {}),
+          error: `npm install failed with exit code ${res.code}`,
+        };
+      }
+      // Commit ONLY dependency artifacts (node_modules, package-lock.json, and package.json if npm
+      // changed it) back into liveDir, never replacing the whole directory (preserves .git, symlinks,
+      // and user files that copyPluginDirectoryTree intentionally skips). On failure old node_modules
+      // has already been restored by commitStagedNodeModules.
+      try {
+        commitStagedNodeModules(realLiveDir, stagingDir);
+      } catch (error) {
+        return { ok: false, id, ...(output ? { output } : {}), error: `Failed to apply installed dependencies: ${errorText(error)}` };
+      }
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
     }
     this.kernel.clientBundler.invalidate(id);
     const plugin = await this.kernel.reloadPlugin(id);
@@ -575,7 +635,7 @@ export class KernelPluginCreatorService {
     return {
       ok: !failed,
       id,
-      ...(res.output ? { output: res.output } : {}),
+      ...(output ? { output } : {}),
       ...(plugin ? { plugin } : {}),
       ...(failed && plugin?.error ? { error: plugin.error } : {}),
     };

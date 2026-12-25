@@ -11,8 +11,8 @@ import {
   type RegisteredWorkspacePanel,
 } from './workbenchRegistry';
 
-function panelWidthKey(id: string): string {
-  return `pi-panel-width:${id}`;
+function panelWidthKey(key: string): string {
+  return `pi-panel-width:${key}`;
 }
 
 export function clampWorkspacePanelWidth(
@@ -32,7 +32,7 @@ export function clampWorkspacePanelWidth(
 function readStoredWidth(panel: RegisteredWorkspacePanel): number {
   if (typeof window === 'undefined') return panel.defaultWidth;
   try {
-    const raw = window.localStorage.getItem(panelWidthKey(panel.id));
+    const raw = window.localStorage.getItem(panelWidthKey(panel.key));
     if (!raw) return panel.defaultWidth;
     const parsed = Number(raw);
     return Number.isFinite(parsed)
@@ -115,7 +115,7 @@ const WorkspacePanelFrame: React.FC<WorkspacePanelFrameProps> = ({
     const onUp = () => {
       cleanup();
       try {
-        window.localStorage.setItem(panelWidthKey(panel.id), String(latestWidth));
+        window.localStorage.setItem(panelWidthKey(panel.key), String(latestWidth));
       } catch {
         // ignore storage errors
       }
@@ -238,10 +238,10 @@ export const WorkspacePanelDock: React.FC<WorkspacePanelDockProps> = ({
     <>
       {panels.map((panel) => (
         <WorkspacePanelFrame
-          key={panel.id}
+          key={panel.key}
           panel={panel}
-          open={isOpen(panel.id)}
-          onClose={() => close(panel.id)}
+          open={isOpen(panel.key)}
+          onClose={() => close(panel.key)}
           activeBot={activeBot}
           conversationId={conversationId}
         />

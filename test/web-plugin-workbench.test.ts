@@ -224,7 +224,7 @@ test('ChatHeaderBar and CommandPalette render registered plugin panels and comma
       onToggleRightPanel: () => {},
     }),
   );
-  assert.equal(headerAfter.includes('data-header-plugin-panel="ext-term"'), false);
+  assert.equal(headerAfter.includes('data-header-plugin-panel="'), false);
 });
 
 test('KernelClientPluginLoader manages plugin CSS style tags and removes panels/commands on dispose', async (t) => {
@@ -352,4 +352,323 @@ test('KernelClientPluginLoader manages plugin CSS style tags and removes panels/
   const activeAfterUpgrade = styles.filter((s) => !s.removed);
   assert.equal(activeAfterUpgrade.length, 1);
   assert.equal(activeAfterUpgrade[0]!.textContent, '.css-demo{color:blue}');
+});
+
+
+test('Registries isolate same local panel/command id across plugins on reload, dispose, and open state', () => {
+  const panels = new PanelRegistry();
+  const commands = new CommandRegistry();
+  const scopeA = panels.forPlugin('plugin-a');
+  const scopeB = panels.forPlugin('plugin-b');
+
+  const offA1 = scopeA.register({
+    id: 'shared',
+    title: 'A panel v1',
+    icon: DummyIcon,
+    component: () => h('div', null, 'A1'),
+  });
+  const offA2 = scopeA.register({
+    id: 'shared',
+    title: 'A panel v2',
+    icon: DummyIcon,
+    component: () => h('div', null, 'A2'),
+  });
+  scopeB.register({
+    id: 'shared',
+    title: 'B panel',
+    icon: DummyIcon,
+    component: () => h('div', null, 'B'),
+  });
+
+  assert.equal(panels.list().length, 2, 'two plugins using the same local panel id must coexist');
+  const titles = panels.list().map((p: any) => p.title).sort();
+  assert.deepEqual(titles, ['A panel v2', 'B panel'], 'stale same-plugin disposer must not delete replacement');
+
+  scopeA.open('shared');
+  assert.equal(scopeA.isOpen('shared'), true);
+  assert.equal(scopeB.isOpen('shared'), false, 'opening plugin A panel must not open plugin B same-id panel');
+
+  // W1: when A has NO panel with this local id, A.close/toggle/isOpen must NOT touch B's same-id panel
+  const offBOnly = scopeB.register({ id: 'b-only', title: 'B only', icon: DummyIcon, component: () => null });
+  scopeB.open('b-only');
+  scopeA.close('b-only');
+  assert.equal(scopeB.isOpen('b-only'), true, 'A.close(b-only) must not close B-only panel');
+  scopeA.toggle('b-only');
+  assert.equal(scopeB.isOpen('b-only'), true, 'A.toggle(b-only) on missing local id must not toggle B-only panel');
+  offBOnly();
+  scopeB.open('shared');
+  scopeA.close('shared');
+  assert.equal(scopeA.isOpen('shared'), false);
+  assert.equal(scopeB.isOpen('shared'), true, 'closing plugin A panel must not close plugin B same-id panel');
+
+  offA2();
+  offA1();
+  assert.equal(panels.list().length, 1, 'disposing plugin A must leave plugin B panel registered');
+  assert.equal(scopeB.isOpen('shared'), true, 'disposing plugin A must not close plugin B open state');
+
+  const cmdA = commands.forPlugin('plugin-a');
+  const cmdB = commands.forPlugin('plugin-b');
+  const offCmdA = cmdA.register({ id: 'run', label: 'A run', run: () => {} });
+  cmdB.register({ id: 'run', label: 'B run', run: () => {} });
+  assert.equal(commands.list().length, 2, 'commands with same local id from two plugins must coexist');
+  offCmdA();
+  assert.deepEqual(commands.list().map((c) => c.label), ['B run']);
+  assert.equal(commands.removePlugin('plugin-a'), 0);
+  assert.equal(commands.list().length, 1);
+});
+
+test('CommandPalette survives a throwing command when() predicate and updates labels on locale change in a mounted instance', async (t) => {
+  const { renderer, installMinimalDom } = await import('./helpers/web-render.js');
+  const restoreDom = installMinimalDom();
+  const prevMO = (globalThis as any).MutationObserver;
+  (globalThis as any).MutationObserver = class {
+    observe() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
+  const prevDoc = (globalThis as any).document;
+  prevDoc.activeElement = null;
+  prevDoc.querySelectorAll = () => [];
+  prevDoc.contains = () => true;
+  for (const el of [prevDoc.body, prevDoc.documentElement]) {
+    el.insertAdjacentElement = (_pos: string, node: any) => node;
+    el.appendChild = (node: any) => node;
+  }
+  const origCreateElement = prevDoc.createElement;
+  prevDoc.createElement = (...args: any[]) => {
+    const el = origCreateElement(...args);
+    if (typeof el.remove !== 'function') el.remove = () => {};
+    return el;
+  };
+  panelRegistry.clear();
+  commandRegistry.clear();
+  const { setLocalePreference, resetLocaleStateForTests } = await importWeb<any>('lib/i18n');
+  let tree: any;
+  t.after(async () => {
+    if (tree) await renderer.act(async () => { tree.unmount(); });
+    resetLocaleStateForTests();
+    panelRegistry.clear();
+    commandRegistry.clear();
+    if (prevMO === undefined) delete (globalThis as any).MutationObserver;
+    else (globalThis as any).MutationObserver = prevMO;
+    restoreDom();
+  });
+
+  await renderer.act(async () => { setLocalePreference('zh-Hans'); });
+  panelRegistry.register(
+    {
+      id: 'locale-panel',
+      title: () => (globalThis as any).__testCopy.title,
+      openLabel: () => (globalThis as any).__testCopy.open,
+      closeLabel: () => (globalThis as any).__testCopy.close,
+      icon: DummyIcon,
+      component: () => null,
+    },
+    'i18n-plugin',
+  );
+  commandRegistry.register(
+    {
+      id: 'throwing-when',
+      label: 'Should not render',
+      when: () => {
+        throw new Error('bad predicate');
+      },
+      run: () => {},
+    },
+    'broken-plugin',
+  );
+
+  (globalThis as any).__testCopy = { title: '电脑桌面', open: '打开电脑桌面', close: '收起电脑桌面' };
+  await renderer.act(async () => {
+    tree = renderer.create(h(CommandPalette, {
+      open: true,
+      onOpenChange: () => {},
+      bots: [],
+      activeBotId: null,
+      onSelectBot: () => {},
+      onOpenSettings: () => {},
+    }));
+  });
+
+  const textOf = () => JSON.stringify(tree.toJSON());
+  assert.ok(textOf().includes('打开电脑桌面'), 'initial mounted palette renders Chinese open label');
+
+  await renderer.act(async () => {
+    (globalThis as any).__testCopy = { title: 'Desktop', open: 'Open Desktop', close: 'Hide Desktop' };
+    setLocalePreference('en');
+  });
+  assert.ok(
+    textOf().includes('Open Desktop'),
+    'same mounted CommandPalette instance must recompute plugin label on locale change',
+  );
+  assert.equal(textOf().includes('Should not render'), false);
+});
+
+test('KernelClientPluginLoader cleans up CSS on apply error and disposeAll during async apply (coverage only, not a defect fix)', async (t) => {
+  const prevDocument = (globalThis as any).document;
+  const els: any[] = [];
+  (globalThis as any).document = {
+    head: { appendChild: (e: any) => { els.push(e); return e; } },
+    createElement: () => {
+      const e: any = {
+        attrs: {} as Record<string, string>,
+        textContent: '',
+        setAttribute(k: string, v: string) { this.attrs[k] = v; },
+        remove() { const i = els.indexOf(e); if (i >= 0) els.splice(i, 1); },
+      };
+      return e;
+    },
+    querySelectorAll: (sel: string) => {
+      const m = /data-kernel-plugin-css="([^"]+)"/.exec(sel);
+      return m ? els.filter((e) => e.attrs['data-kernel-plugin-css'] === m[1]) : [...els];
+    },
+  };
+  const panels = new PanelRegistry();
+  t.after(async () => {
+    if (prevDocument === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDocument;
+  });
+
+  const { KernelClientPluginLoader } = await importWeb<any>('plugins/clientLoader');
+  const mkLoader = (entry: any, applyFn: any) =>
+    new KernelClientPluginLoader({
+      panelRegistry: panels,
+      fetcher: async () => ({ clients: [entry] }),
+      installModules: () => {},
+      onError: () => {},
+      importer: async () => {
+        (globalThis as any).__PI_BOT_REGISTER_PLUGIN_CSS__(entry.id, `.${entry.id} {}`);
+        return { default: applyFn };
+      },
+    });
+
+  els.length = 0;
+  const lA = mkLoader(
+    { id: 'cov-a', bundleUrl: '/cov-a.js', bundleHash: '1' },
+    () => { throw new Error('apply boom'); },
+  );
+  await lA.sync();
+  assert.equal(els.length, 0, 'CSS cleaned up when apply throws');
+
+  els.length = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const lB = mkLoader(
+    { id: 'cov-b', bundleUrl: '/cov-b.js', bundleHash: '1' },
+    async (ctx: any) => {
+      ctx.panels.register({ id: 'cov-panel', title: 'B', icon: DummyIcon, component: () => null });
+      await gate;
+    },
+  );
+  const syncB = lB.sync();
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline && els.length === 0) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  assert.equal(els.length, 1);
+  lB.disposeAll();
+  release();
+  await syncB;
+  assert.equal(els.length, 0, 'CSS cleaned up when disposeAll runs during async apply');
+  assert.equal(panels.list().length, 0);
+});
+
+test('KernelClientPluginLoader overlapping rounds keep newer round CSS when rounds finish in either order (coverage)', async (t) => {
+  const prevDocument = (globalThis as any).document;
+  const els: any[] = [];
+  (globalThis as any).document = {
+    head: { appendChild: (e: any) => { els.push(e); return e; } },
+    createElement: () => {
+      const e: any = {
+        attrs: {} as Record<string, string>,
+        textContent: '',
+        setAttribute(k: string, v: string) { this.attrs[k] = v; },
+        remove() { const i = els.indexOf(e); if (i >= 0) els.splice(i, 1); },
+      };
+      return e;
+    },
+    querySelectorAll: (sel: string) => {
+      const m = /data-kernel-plugin-css="([^"]+)"/.exec(sel);
+      return m ? els.filter((e) => e.attrs['data-kernel-plugin-css'] === m[1]) : [...els];
+    },
+  };
+  t.after(async () => {
+    if (prevDocument === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDocument;
+  });
+
+  const { KernelClientPluginLoader } = await importWeb<any>('plugins/clientLoader');
+  const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+  const knownLimitationNote =
+    'Known low-severity limitation on master (not changed in this PR): if an old apply() never settles, ' +
+    'subsequent sync() waits behind inFlight. These tests only assert behavior once round 1 settles.';
+
+  // Overlap case 1: old apply parked -> disposeAll -> sync same plugin -> old apply finishes later -> new CSS survives.
+  {
+    els.length = 0;
+    let hash = '1';
+    const gates: Array<() => void> = [];
+    const loader = new KernelClientPluginLoader({
+      fetcher: async () => ({
+        clients: [{ id: 'ov1', bundleUrl: `/x?h=${hash}`, bundleHash: hash }],
+      }),
+      installModules: () => {},
+      onError: () => {},
+      importer: async (u: string) => {
+        (globalThis as any).__PI_BOT_REGISTER_PLUGIN_CSS__('ov1', `.r${u.slice(-1)}`);
+        return {
+          default: () => {
+            if (u.endsWith('h=1')) return new Promise<void>((r) => gates.push(r));
+          },
+        };
+      },
+    });
+    const p1 = loader.sync();
+    while (gates.length === 0) await tick(5);
+    loader.disposeAll();
+    hash = '2';
+    const p2 = loader.sync();
+    gates[0]!();
+    await Promise.race([Promise.all([p1, p2]), tick(2000)]);
+    await tick(10);
+    assert.deepEqual(
+      els.map((e) => e.textContent),
+      ['.r2'],
+      `old round-1 apply finishing later must not remove round-2 CSS. ${knownLimitationNote}`,
+    );
+  }
+
+  // Overlap case 2: round-1 bundle download still pending at disposeAll, finishes after round 2 has loaded.
+  {
+    els.length = 0;
+    let hash = '1';
+    let releaseImport: (() => void) | undefined;
+    let import1Started = false;
+    const loader = new KernelClientPluginLoader({
+      fetcher: async () => ({
+        clients: [{ id: 'ov2', bundleUrl: `/y?h=${hash}`, bundleHash: hash }],
+      }),
+      installModules: () => {},
+      onError: () => {},
+      importer: async (u: string) => {
+        const ver = u.slice(-1);
+        if (ver === '1') {
+          import1Started = true;
+          await new Promise<void>((ok) => { releaseImport = ok; });
+        }
+        (globalThis as any).__PI_BOT_REGISTER_PLUGIN_CSS__('ov2', `.late-${ver}`);
+        return { default: () => {} };
+      },
+    });
+    const p1 = loader.sync();
+    while (!import1Started) await tick(5);
+    loader.disposeAll();
+    hash = '2';
+    const p2 = loader.sync();
+    // release round 1 once it is allowed to finish; generation check in loader skips stale round-1 apply cleanly
+    releaseImport!();
+    await Promise.race([Promise.all([p1, p2]), tick(2000)]);
+    await tick(20);
+    assert.deepEqual(els.map((e) => e.textContent), ['.late-2']);
+  }
 });

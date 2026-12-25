@@ -253,7 +253,7 @@ test('交互接线：点外部 / Esc / Tab 出去收起，动作先收起再执�
   // Tab 走出整块（focusout 的 relatedTarget 在外）就收起
   assert.match(source, /rootRef\.current\?\.contains\(next\)/);
   // 每个动作都走 runAndClose：先 setOpen(false) 再执行，浮层不会压在刚弹出的对话框上
-  for (const action of ['onOpenSchedulesInspector', 'onOpenStopAll', '() => pluginPanels.toggle(panel.id)', 'onToggleRightPanel']) {
+  for (const action of ['onOpenSchedulesInspector', 'onOpenStopAll', '() => pluginPanels.toggle(panel.key)', 'onToggleRightPanel']) {
     assert.ok(source.includes(`runAndClose(${action})`), `${action} 必须经过 runAndClose`);
   }
   assert.match(source, /const runAndClose = \(action\?: \(\) => void\) => \(\) => \{/);

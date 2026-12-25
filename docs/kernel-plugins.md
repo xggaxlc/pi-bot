@@ -123,7 +123,9 @@ export default defineKernelPlugin({
 
 - **WebSocket（`ctx.http.mountWs`）**：`ctx.http.mountWs(pluginId, handler, { path?, auth?, handleProtocols? })` 将升级请求挂载到 `/api/p/:id<path>`（默认 `path: '/ws'`）：
   - `auth: 'session'`（默认）复用宿主 Host + Origin + 登录态校验；`auth: 'custom'` 仅做 Host 校验，由插件自行鉴权。
-  - 返回可逆 disposer；插件停用、卸载或热重载时，宿主会以状态码 `1001` 主动关闭所有活跃 socket 并释放 `WebSocketServer`。
+  - 返回可逆 disposer；插件停用、卸载或热重载时，宿主会以状态码 `1001` 主动关闭所有活跃 socket（3 秒未关闭则强制 terminate）并释放 `WebSocketServer`。
+  - 单条消息上限 `4 MiB`、禁用 `perMessageDeflate`；插件 `handleProtocols` 抛错、客户端非法帧或 handler 抛错仅影响该连接，不会带崩宿主进程。
+  - 只有 `ctx.http.mountWs` 限制只能挂载到插件自身的 `pluginId`；其他挂载与读写接口保持既有行为，生命周期失效后由守卫统一拦截并清理已登记的 disposer。
 - **媒体服务（`ctx.media`）**：由宿主原生 `sharp` 提供，包含 `encodeRaw(raw, { width, height, channels, format, quality?, removeAlpha? })`、`transcode(input, { format, quality?, maxWidth?, maxHeight?, fit? })` 与 `metadata(input)`，避免每个插件重复打包原生图像依赖。
 
 ### 插件独立 npm 依赖（`package.json` / `node_modules`）
@@ -132,8 +134,8 @@ export default defineKernelPlugin({
 
 - 后端加载（`module-hooks.ts`）优先将宿主单例（`pi-bot/kernel`、`cordis`、`hono` 等）重映射到平台实例，其余包回落到 Node 原生模块解析（支持插件自己的 `node_modules`）。
 - 前端打包（`client-bundler.ts`）可在插件目录 containment 校验内打包相对文件与插件自身依赖（单 bundle 上限 `2 MiB`）。
-- Creator Mode 的发布与回滚会保留既有 `node_modules`，不会因修改代码文件而误删已安装依赖。
-- 显式安装依赖：调用 `POST /api/kernel-plugins/:id/install-deps`（请求体 `{ allowScripts?: boolean }`）、`ext_manage({ kind: 'kernel', id, installDeps: true, allowScripts? })`，或在「设置 → 内核插件」中点击安装依赖按钮。默认执行 `npm install --omit=dev --no-audit --no-fund --ignore-scripts` 并热重载；仅在明确传入 `allowScripts: true` 时才放行安装脚本。
+- Creator Mode 的发布与回滚在声明依赖（`package.json` 的 `dependencies`/`optionalDependencies`，两边都有 `package-lock.json` 时也比对 lock 内容）一致时把既有 `node_modules` 带入新目录（一边有 lock 一边无 lock 也视为一致）；若发布失败恢复旧代码，原 `node_modules` 也会一并恢复。回滚备份不含 `node_modules`：依赖一致时正常随目录换入；不一致时不携带旧 `node_modules` 照常回滚，若回滚后插件处于 `error`，结果会提示运行安装依赖，执行安装依赖后即可恢复。
+- 显式安装依赖：调用 `POST /api/kernel-plugins/:id/install-deps`（请求体 `{ allowScripts?: boolean }`）、`ext_manage({ kind: 'kernel', id, installDeps: true, allowScripts? })`，或在「设置 → 内核插件」中点击安装依赖按钮。安装先在隔离 staging 目录执行 `npm install --omit=dev --no-audit --no-fund --ignore-scripts`（失败/超时不会污染正在运行的 `node_modules`），成功后只把 `node_modules`、`package-lock.json`（及 npm 若改动的 `package.json`）换回线上目录并热重载，保留线上 `.git`、符号链接与其他文件；仅在明确传入 `allowScripts: true` 时才放行安装脚本。
 
 ## 4. 统一渠道原语（`ctx.channels`）
 

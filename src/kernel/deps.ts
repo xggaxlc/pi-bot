@@ -1,5 +1,4 @@
 import child_process from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
@@ -70,12 +69,7 @@ export function hasDeclaredDependencies(dir: string): boolean {
   );
 }
 
-/**
- * Returns a deterministic SHA-256 fingerprint of a plugin directory's runtime dependencies
- * (`package.json` `dependencies` / `optionalDependencies` plus `package-lock.json` raw bytes if present).
- * Returns `undefined` when the plugin has no `package.json` or declares no runtime dependencies.
- */
-export function readDepsFingerprint(dir: string): string | undefined {
+function readDeclaredDepsOnly(dir: string): string | undefined {
   const pkg = readContainedJson(dir, 'package.json');
   if (!pkg) return undefined;
   const deps = pkg.dependencies && typeof pkg.dependencies === 'object' && !Array.isArray(pkg.dependencies)
@@ -91,47 +85,35 @@ export function readDepsFingerprint(dir: string): string | undefined {
   ) {
     return undefined;
   }
-
-  const hash = crypto.createHash('sha256');
-  hash.update(JSON.stringify({ dependencies: deps, optionalDependencies }));
-
-  const realDir = realpathIfExists(dir);
-  const lockPath = path.join(dir, 'package-lock.json');
-  if (realDir && isRegularFile(lockPath)) {
-    const realLock = realpathIfExists(lockPath);
-    if (realLock && !samePath(realDir, realLock) && isPathInside(realDir, realLock)) {
-      hash.update('\0lock\0');
-      hash.update(fs.readFileSync(realLock));
-    }
-  }
-  return hash.digest('hex');
+  return JSON.stringify({ dependencies: deps, optionalDependencies });
 }
 
 /**
- * Moves `liveDir/node_modules` into `stagingDir/node_modules` when both directories share
- * an identical dependency fingerprint. Returns a rollback function to move it back if swapping fails.
+ * True when two directories declare the exact same runtime dependencies (`dependencies` +
+ * `optionalDependencies` in `package.json`). `package-lock.json` differences are ignored unless
+ * BOTH directories carry a lock file with differing contents: installing deps creates a lock in
+ * liveDir while drafts/backups often omit it, and that alone must not drop node_modules.
  */
-export function carryOverMatchingNodeModules(liveDir: string, stagingDir: string): () => void {
-  const liveNm = path.join(liveDir, 'node_modules');
-  const stagingNm = path.join(stagingDir, 'node_modules');
-  if (!isRegularDir(liveNm) || fs.existsSync(stagingNm)) {
-    return () => {};
-  }
-  const liveFp = readDepsFingerprint(liveDir);
-  const stagingFp = readDepsFingerprint(stagingDir);
-  if (!liveFp || !stagingFp || liveFp !== stagingFp) {
-    return () => {};
-  }
-  fs.renameSync(liveNm, stagingNm);
-  return () => {
-    try {
-      if (isRegularDir(stagingNm) && !fs.existsSync(liveNm)) {
-        fs.renameSync(stagingNm, liveNm);
-      }
-    } catch {
-      // best-effort restore
+export function arePluginDepsMatching(dirA: string, dirB: string): boolean {
+  const declaredA = readDeclaredDepsOnly(dirA);
+  const declaredB = readDeclaredDepsOnly(dirB);
+  if (!declaredA || !declaredB || declaredA !== declaredB) return false;
+  const lockA = path.join(dirA, 'package-lock.json');
+  const lockB = path.join(dirB, 'package-lock.json');
+  if (isRegularFile(lockA) && isRegularFile(lockB)) {
+    const realDirA = realpathIfExists(dirA);
+    const realDirB = realpathIfExists(dirB);
+    const realLockA = realpathIfExists(lockA);
+    const realLockB = realpathIfExists(lockB);
+    if (
+      realDirA && realDirB && realLockA && realLockB
+      && isPathInside(realDirA, realLockA) && isPathInside(realDirB, realLockB)
+      && !fs.readFileSync(realLockA).equals(fs.readFileSync(realLockB))
+    ) {
+      return false;
     }
-  };
+  }
+  return true;
 }
 
 function appendBounded(current: string, chunk: string): string {
@@ -208,4 +190,86 @@ export async function defaultRunNpmInstall(input: {
       finish(code ?? 1);
     });
   });
+}
+
+export function commitStagedNodeModules(liveDir: string, stagingDir: string): void {
+  const id = path.basename(liveDir);
+  const liveNm = path.join(liveDir, 'node_modules');
+  const stagedNm = path.join(stagingDir, 'node_modules');
+  const holdDir = fs.mkdtempSync(path.join(path.dirname(liveDir), `.nm-install-old-${id}-`));
+  const oldNmInHold = path.join(holdDir, 'node_modules');
+  let newNmMoved = false;
+  let oldLock: Buffer | undefined;
+  let oldPkgJson: Buffer | undefined;
+  let keepHoldNm = false;
+
+  try {
+    const liveLock = path.join(liveDir, 'package-lock.json');
+    const livePkgJson = path.join(liveDir, 'package.json');
+    if (isRegularFile(liveLock)) oldLock = fs.readFileSync(liveLock);
+    if (isRegularFile(livePkgJson)) oldPkgJson = fs.readFileSync(livePkgJson);
+
+    if (isRegularDir(liveNm)) {
+      fs.renameSync(liveNm, oldNmInHold);
+    }
+    if (isRegularDir(stagedNm)) {
+      fs.renameSync(stagedNm, liveNm);
+      newNmMoved = true;
+    } else {
+      fs.mkdirSync(liveNm, { recursive: true });
+      newNmMoved = true;
+    }
+
+    const stagedLock = path.join(stagingDir, 'package-lock.json');
+    if (isRegularFile(stagedLock)) {
+      const tmpLock = path.join(liveDir, `.package-lock.json.tmp-${process.pid}-${Date.now()}`);
+      fs.copyFileSync(stagedLock, tmpLock);
+      fs.renameSync(tmpLock, liveLock);
+    } else if (oldLock) {
+      fs.rmSync(liveLock, { force: true });
+    }
+
+    const stagedPkgJson = path.join(stagingDir, 'package.json');
+    if (isRegularFile(stagedPkgJson)) {
+      const stagedBytes = fs.readFileSync(stagedPkgJson);
+      if (!oldPkgJson || !oldPkgJson.equals(stagedBytes)) {
+        const tmpPkg = path.join(liveDir, `.package.json.tmp-${process.pid}-${Date.now()}`);
+        fs.writeFileSync(tmpPkg, stagedBytes);
+        fs.renameSync(tmpPkg, livePkgJson);
+      }
+    }
+  } catch (error) {
+    const origMsg = error instanceof Error ? error.message : String(error);
+    // Never let cleanup / restore errors escape before old node_modules is put back.
+    try {
+      if (newNmMoved) fs.rmSync(liveNm, { recursive: true, force: true });
+    } catch {
+      // ignore; handled below if oldNmInHold cannot be moved into place
+    }
+    if (isRegularDir(oldNmInHold) && !fs.existsSync(liveNm)) {
+      try {
+        fs.renameSync(oldNmInHold, liveNm);
+      } catch {
+        // Old node_modules could not be moved back; preserve it in holdDir and report its path.
+      }
+    }
+    try {
+      const liveLock = path.join(liveDir, 'package-lock.json');
+      if (oldLock) fs.writeFileSync(liveLock, oldLock);
+      else fs.rmSync(liveLock, { force: true });
+      if (oldPkgJson) fs.writeFileSync(path.join(liveDir, 'package.json'), oldPkgJson);
+    } catch {
+      // best-effort restore of lock/package.json
+    }
+
+    if (isRegularDir(oldNmInHold)) {
+      keepHoldNm = true;
+      throw new Error(
+        `${origMsg} (failed to restore previous node_modules; previous node_modules preserved at ${oldNmInHold})`,
+      );
+    }
+    throw error;
+  } finally {
+    if (!keepHoldNm) fs.rmSync(holdDir, { recursive: true, force: true });
+  }
 }

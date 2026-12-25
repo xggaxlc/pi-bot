@@ -240,16 +240,16 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
 
           {headerPluginPanels.map((panel) => {
             const PanelIcon = panel.icon;
-            const panelOpen = pluginPanels.isOpen(panel.id);
+            const panelOpen = pluginPanels.isOpen(panel.key);
             const title = resolvePluginText(panel.title, panel.id);
             const panelLabel = panelOpen
               ? resolvePluginText(panel.closeLabel, title)
               : resolvePluginText(panel.openLabel, title);
             return (
               <button
-                key={panel.id}
+                key={panel.key}
                 type="button"
-                onClick={runAndClose(() => pluginPanels.toggle(panel.id))}
+                onClick={runAndClose(() => pluginPanels.toggle(panel.key))}
                 aria-label={panelLabel}
                 aria-pressed={panelOpen}
                 data-more-item={panel.id}
