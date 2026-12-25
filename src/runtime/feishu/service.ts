@@ -133,7 +133,11 @@ export class FeishuService {
   /** Step 1c attaches the SDK-backed transport once a connection is up; until then nothing is sent. */
   attachTransport(transport: FeishuTransport | undefined): void {
     this.transport = transport;
-    for (const botId of this.boundBots) this.kick(botId);
+    for (const botId of this.boundBots) {
+      // Waiting out an intake back-off that grew while there was no connection would only delay the retry.
+      if (transport) this.retry.clear(botId);
+      this.kick(botId);
+    }
   }
 
   // ---------------------------------------------------------------- lifecycle
@@ -440,8 +444,11 @@ export class FeishuService {
       if (this.expireReceived(row)) continue;
       if (await this.dropIfDisallowed(row)) continue;
       try {
-        if ((await checkBeforeSubmit(this.hooks, row, binding)) === 'drop') {
-          updateFeishuMessage(this.deps.db, row, { status: 'received' }, { status: 'dropped' });
+        const check = await checkBeforeSubmit(this.hooks, row, binding);
+        if (check === 'later') return later('feishu group check is waiting for the connection', 'no transport');
+        if (check !== 'run') {
+          if (check === 'unreadable') updateFeishuMessage(this.deps.db, row, { status: 'received' }, { status: 'ready', outcome: 'unreadable', readyAt: this.now() });
+          else updateFeishuMessage(this.deps.db, row, { status: 'received' }, { status: 'dropped' });
           continue;
         }
         if ((await prepareImages(this.hooks, row)) === 'later') return later('feishu images are not available yet', 'images');
