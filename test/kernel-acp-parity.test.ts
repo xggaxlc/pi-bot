@@ -229,6 +229,47 @@ describe('Kernel tool metadata and built-in fail-closed boundary', () => {
     assert.equal(lookups.kernelToolMeta('dual_write')?.risk, 'write');
     assert.equal(lookups.kernelToolCapability('dual_write'), 'extension.tool.write');
   });
+
+  it('uses registry resolved risk for single-registered tools when meta.risk disagrees (fail-closed)', async () => {
+    const { createKernelToolSecurityLookups } = await import('../src/runtime/approval-requester-chain.js');
+    const harness = new KernelHarnessService();
+    const acp = new KernelAcpService();
+    const ext = defineExtension({
+      name: 'kernel:single-tools',
+      tools: [
+        defineTool({
+          name: 'single_conflict',
+          description: 'single',
+          parameters: obj({}),
+          execute: async () => ({ output: [{ type: 'text' as const, text: 'ok' }] }),
+        }),
+      ],
+    });
+    harness.registerExtension({
+      pluginId: 'single-tools',
+      extension: ext,
+      toolRisks: { single_conflict: 'write' },
+      toolMeta: { single_conflict: { risk: 'read' } },
+    });
+    assert.equal(harness.toolRiskOf('single_conflict'), 'write');
+    acp.registerTool({
+      pluginId: 'single-acp',
+      name: 'single_acp_conflict',
+      description: 'single',
+      inputSchema: { type: 'object' },
+      risk: 'write',
+      meta: { risk: 'read' },
+      execute: async () => ({ text: 'ok' }),
+    });
+    assert.equal(acp.toolRiskOf('single_acp_conflict'), 'write');
+
+    const lookups = createKernelToolSecurityLookups({ harness, acp });
+    // Single-registration branches must report the registry's resolved risk, not meta.risk.
+    assert.equal(lookups.kernelToolMeta('single_conflict')?.risk, 'write');
+    assert.equal(lookups.kernelToolCapability('single_conflict'), 'extension.tool.write');
+    assert.equal(lookups.kernelToolMeta('single_acp_conflict')?.risk, 'write');
+    assert.equal(lookups.kernelToolCapability('single_acp_conflict'), 'extension.tool.write');
+  });
 });
 
 describe('Dynamic pathArgs enforcement in protectedSecretsRefusal and risk-classifier', () => {
