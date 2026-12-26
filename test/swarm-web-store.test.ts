@@ -1983,3 +1983,151 @@ test('#1061: applySwarmEvent clears omitted coordinator heartbeat across working
   assert.equal(detailAfterGap.coordinatorHasActiveTool, undefined);
   assert.equal(evaluateCoordinatorIdle(detailAfterGap, t0 + 20 * 60_000).isIdle, false);
 });
+
+test('#1068: reconnect list refresh updates closed active SwarmCard when memberCounts change at same updatedAt', async () => {
+  const { SwarmCard } = await importWeb<typeof import('../web/src/features/swarm/SwarmCard.js')>('features/swarm/SwarmCard');
+  const devBase = {
+    swarmId: 'sw-1068',
+    name: 'dev',
+    botId: 'b1',
+    conversationId: 'sw:sw-1068:dev',
+    role: 'worker' as const,
+    state: 'working' as const,
+    lastDeliveredSeq: 1,
+    lastReadSeq: 1,
+    wakeCount: 1,
+    error: '',
+    createdAt: 1000,
+    updatedAt: 2000,
+  };
+  const opsBase = {
+    ...devBase,
+    name: 'ops',
+    conversationId: 'sw:sw-1068:ops',
+  };
+  const initialDetail = {
+    ...makeSwarm('sw-1068', 2000, 3),
+    coordinatorStatus: 'working' as const,
+    coordinatorLastActivityAt: 1900,
+    coordinatorHasActiveTool: true,
+    memberCounts: { total: 2, working: 2, waiting: 0, stopped: 0, killed: 0 },
+    members: [devBase, opsBase],
+  };
+  const updatedSummary = {
+    ...makeSwarm('sw-1068', 2000, 3),
+    coordinatorStatus: 'working' as const,
+    memberCounts: { total: 2, working: 1, waiting: 1, stopped: 0, killed: 0 },
+  };
+  const updatedDetail = {
+    ...updatedSummary,
+    coordinatorLastActivityAt: 1900,
+    coordinatorHasActiveTool: true,
+    members: [{ ...devBase, state: 'waiting' as const, updatedAt: 2000 }, opsBase],
+  };
+
+  let phase: 'both-working' | 'dev-waiting' | 'stale-older' = 'both-working';
+  let detailFetches = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw-1068')) {
+      detailFetches += 1;
+      return jsonResponse(phase === 'both-working' ? initialDetail : updatedDetail);
+    }
+    const listItem =
+      phase === 'both-working'
+        ? {
+            ...makeSwarm('sw-1068', 2000, 3),
+            coordinatorStatus: 'working' as const,
+            memberCounts: { total: 2, working: 2, waiting: 0, stopped: 0, killed: 0 },
+          }
+        : phase === 'dev-waiting'
+          ? updatedSummary
+          : {
+              ...makeSwarm('sw-1068', 1500, 2),
+              coordinatorStatus: 'working' as const,
+              memberCounts: { total: 2, working: 2, waiting: 0, stopped: 0, killed: 0 },
+            };
+    return jsonResponse({
+      swarms: [listItem],
+      nextCursor: null,
+      counts: { total: 1, active: 1, archived: 0 },
+    });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmDetail('sw-1068');
+  const entry = {
+    id: 'e-1068',
+    kind: 'app.swarm-card',
+    role: 'swarm-card',
+    text: '',
+    ts: 1000,
+    seq: 1,
+    swarmCard: { swarmId: 'sw-1068', botId: 'b1', title: 'Test', goal: 'Goal', at: 1000 },
+  };
+  let tree: ReturnType<typeof renderer.create> | undefined;
+  const textOf = (node: any): string =>
+    typeof node === 'string'
+      ? node
+      : Array.isArray(node?.children)
+        ? node.children.map(textOf).join('')
+        : '';
+  try {
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmCard, { entry }));
+    });
+    const devBefore = tree!.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-mini-node-dev');
+    const opsBefore = tree!.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-mini-node-ops');
+    assert.ok(textOf(devBefore).includes('工作中'), `expected dev working before, got: ${textOf(devBefore)}`);
+    assert.ok(textOf(opsBefore).includes('工作中'), `expected ops working before, got: ${textOf(opsBefore)}`);
+
+    // Room stays active and updatedAt stays 2000, but dev transitioned to waiting while drawer is closed.
+    phase = 'dev-waiting';
+    const beforeRefreshFetches = detailFetches;
+    await renderer.act(async () => {
+      await swarmStore.fetchSwarmsForConversation('c1');
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const refreshed = swarmStore.getSwarmState().details['sw-1068']!;
+    assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, null);
+    assert.equal(detailFetches, beforeRefreshFetches + 1, 'expected closed active detail to be refetched once');
+    assert.equal(refreshed.status, 'active');
+    assert.equal(refreshed.updatedAt, 2000);
+    assert.deepEqual(refreshed.memberCounts, { total: 2, working: 1, waiting: 1, stopped: 0, killed: 0 });
+    assert.equal(refreshed.members.find((m) => m.name === 'dev')?.state, 'waiting');
+    assert.equal(refreshed.members.find((m) => m.name === 'ops')?.state, 'working');
+    assert.equal(refreshed.coordinatorLastActivityAt, 1900);
+    assert.equal(refreshed.coordinatorHasActiveTool, true);
+
+    const devAfter = tree!.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-mini-node-dev');
+    const opsAfter = tree!.root.find((n: any) => n.props?.['data-testid'] === 'swarm-card-mini-node-ops');
+    assert.ok(textOf(devAfter).includes('待命'), `expected dev waiting after, got: ${textOf(devAfter)}`);
+    assert.ok(textOf(opsAfter).includes('工作中'), `expected ops still working after, got: ${textOf(opsAfter)}`);
+
+    // Second identical list refresh (without coordinator heartbeat fields) must not loop detail fetches or wipe heartbeat.
+    await renderer.act(async () => {
+      await swarmStore.fetchSwarmsForConversation('c1');
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(detailFetches, beforeRefreshFetches + 1, 'expected no refetch loop on matching memberCounts');
+    assert.equal(swarmStore.getSwarmState().details['sw-1068']?.coordinatorLastActivityAt, 1900);
+    assert.equal(swarmStore.getSwarmState().details['sw-1068']?.coordinatorHasActiveTool, true);
+
+    // Stale older list summary must not overwrite cached detail or trigger detail fetch.
+    phase = 'stale-older';
+    await renderer.act(async () => {
+      await swarmStore.fetchSwarmsForConversation('c1');
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(detailFetches, beforeRefreshFetches + 1, 'expected stale older summary not to trigger refetch');
+    assert.deepEqual(swarmStore.getSwarmState().details['sw-1068']?.memberCounts, {
+      total: 2,
+      working: 1,
+      waiting: 1,
+      stopped: 0,
+      killed: 0,
+    });
+  } finally {
+    if (tree) await renderer.act(async () => tree!.unmount());
+  }
+});

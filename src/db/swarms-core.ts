@@ -671,28 +671,35 @@ export function updateSwarmMemberStateRow(
   },
 ): SwarmMemberView | undefined {
   const inc = patch.incrementWakeCount ? 1 : 0;
-  cachedPrepare(
-    db,
-    `UPDATE swarm_members
-     SET state = ?,
-         active_wake_id = COALESCE(?, active_wake_id),
-         wake_count = wake_count + ?,
-         error = COALESCE(?, error),
-         killed_at = CASE WHEN ? IS NOT NULL THEN ? ELSE killed_at END,
-         updated_at = ?
-     WHERE swarm_id = ? AND name = ?`,
-  ).run(
-    patch.state,
-    patch.activeWakeId ?? null,
-    inc,
-    patch.error ?? null,
-    patch.killedAt ?? null,
-    patch.killedAt ?? null,
-    patch.now,
-    swarmId,
-    name,
-  );
-  return getSwarmMemberRow(db, swarmId, name);
+  return runInTx(db, () => {
+    const prev = getSwarmMemberRow(db, swarmId, name);
+    if (!prev) return undefined;
+    const info = cachedPrepare(
+      db,
+      `UPDATE swarm_members
+       SET state = ?,
+           active_wake_id = COALESCE(?, active_wake_id),
+           wake_count = wake_count + ?,
+           error = COALESCE(?, error),
+           killed_at = CASE WHEN ? IS NOT NULL THEN ? ELSE killed_at END,
+           updated_at = ?
+       WHERE swarm_id = ? AND name = ?`,
+    ).run(
+      patch.state,
+      patch.activeWakeId ?? null,
+      inc,
+      patch.error ?? null,
+      patch.killedAt ?? null,
+      patch.killedAt ?? null,
+      patch.now,
+      swarmId,
+      name,
+    );
+    if (Number(info.changes ?? 0) > 0 && prev.state !== patch.state) {
+      cachedPrepare(db, 'UPDATE swarms SET updated_at = MAX(updated_at, ?) WHERE id = ?').run(patch.now, swarmId);
+    }
+    return getSwarmMemberRow(db, swarmId, name);
+  });
 }
 
 export function updateSwarmMemberModelRow(

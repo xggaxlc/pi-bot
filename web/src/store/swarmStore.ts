@@ -7,6 +7,7 @@ import {
   findOldestSwarm,
   incrementalCursor,
   isActiveSwarmStatus,
+  isSameMemberCounts,
   isSameSwarmSummary,
   mergeMessages,
   pickFresherSwarmView,
@@ -406,9 +407,12 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
         const incomingNewer = incoming.updatedAt > existingDetail.updatedAt;
         const statusChangedAtSameTs =
           incoming.updatedAt === existingDetail.updatedAt && existingDetail.status !== incoming.status;
+        const memberCountsChangedAtSameTs =
+          incoming.updatedAt === existingDetail.updatedAt &&
+          !isSameMemberCounts(existingDetail.memberCounts, incoming.memberCounts);
         const becameTerminal =
           isActiveSwarmStatus(existingDetail.status) && !isActiveSwarmStatus(incoming.status);
-        if (!incomingNewer && !statusChangedAtSameTs && !becameTerminal) continue;
+        if (!incomingNewer && !statusChangedAtSameTs && !memberCountsChangedAtSameTs && !becameTerminal) continue;
         const merged: SwarmDetailView = { ...existingDetail, ...incoming };
         if (incoming.openDecisionCount === undefined) delete merged.openDecisionCount;
         if (incoming.totalRejectCount === undefined) delete merged.totalRejectCount;

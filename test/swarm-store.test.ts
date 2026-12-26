@@ -22,6 +22,7 @@ import {
   markSwarmWakeRunning,
   settleSwarmWake,
   toSwarmView,
+  updateSwarmMemberStateRow,
   updateSwarmOverviewRow,
   updateSwarmStatusRow,
 } from '../src/db/swarms.js';
@@ -806,4 +807,76 @@ test('listSwarmRows and listSwarmRowsPaged paginate stably with created_at DESC,
     [...termPage1.rows, ...termPage2.rows].map((r) => r.id),
     expectedOrder.filter((id) => id !== 'sw_pg_z_active'),
   );
+});
+
+test('issue #1068: updateSwarmMemberStateRow advances swarms.updated_at only on actual state changes without regressing', () => {
+  const t0 = 1_700_020_000_000;
+  insertSwarm(sql, {
+    id: 'sw_1068',
+    botId: 'bot-1068',
+    coordinatorConversationId: 'conv-1068',
+    title: 'MemberTs',
+    goal: 'Advance room updatedAt when member state changes',
+    now: t0,
+  });
+  insertSwarmMemberRow(sql, {
+    swarmId: 'sw_1068',
+    name: 'dev',
+    botId: 'bot-1068',
+    conversationId: 'sw:sw_1068:dev',
+    role: 'worker',
+    state: 'working',
+    now: t0,
+  });
+  insertSwarmMemberRow(sql, {
+    swarmId: 'sw_1068',
+    name: 'ops',
+    botId: 'bot-1068',
+    conversationId: 'sw:sw_1068:ops',
+    role: 'worker',
+    state: 'working',
+    now: t0,
+  });
+  assert.equal(getSwarmRow(sql, 'sw_1068')!.updatedAt, t0);
+
+  // Ordinary member working -> waiting advances room updatedAt.
+  const devWaiting = updateSwarmMemberStateRow(sql, 'sw_1068', 'dev', {
+    state: 'waiting',
+    activeWakeId: '',
+    now: t0 + 5000,
+  });
+  assert.equal(devWaiting?.state, 'waiting');
+  assert.equal(getSwarmRow(sql, 'sw_1068')!.updatedAt, t0 + 5000);
+
+  // Idempotent same-state update must not bump room updatedAt.
+  updateSwarmMemberStateRow(sql, 'sw_1068', 'dev', {
+    state: 'waiting',
+    error: '',
+    now: t0 + 9000,
+  });
+  assert.equal(getSwarmRow(sql, 'sw_1068')!.updatedAt, t0 + 5000);
+
+  // Older timestamp must not regress room updatedAt.
+  const devWorking = updateSwarmMemberStateRow(sql, 'sw_1068', 'dev', {
+    state: 'working',
+    now: t0 + 1000,
+  });
+  assert.equal(devWorking?.state, 'working');
+  assert.equal(getSwarmRow(sql, 'sw_1068')!.updatedAt, t0 + 5000);
+
+  // Later state change advances room updatedAt again.
+  const devStopped = updateSwarmMemberStateRow(sql, 'sw_1068', 'dev', {
+    state: 'stopped',
+    error: 'boom',
+    now: t0 + 12_000,
+  });
+  assert.equal(devStopped?.state, 'stopped');
+  assert.equal(getSwarmRow(sql, 'sw_1068')!.updatedAt, t0 + 12_000);
+
+  // Missing member returns undefined and leaves room updatedAt untouched.
+  assert.equal(
+    updateSwarmMemberStateRow(sql, 'sw_1068', 'ghost', { state: 'waiting', now: t0 + 20_000 }),
+    undefined,
+  );
+  assert.equal(getSwarmRow(sql, 'sw_1068')!.updatedAt, t0 + 12_000);
 });
