@@ -456,3 +456,311 @@ test('#1064: upgrading standalone ESM dep at same path reports restartRequired i
   assert.match(receiptText, /重启/);
   assert.equal(receiptText.includes('完成热重载'), false);
 });
+
+
+test('#1067: upgrading standalone ESM dep via draft (dropping node_modules) still reports restartRequired on first reinstall', async (t) => {
+  const { createExtensionsMgmtPlugin } = await import('../src/plugins/extensions-mgmt.js');
+  const root = makeTempDir('pi-bot-plugin-esm-draft-upgrade-');
+  const pluginsDir = path.join(root, 'kernel-plugins');
+  const draftsDir = path.join(root, 'drafts');
+  const backupsDir = path.join(root, 'backups');
+  const trashDir = path.join(root, 'trash');
+  fs.mkdirSync(pluginsDir, { recursive: true });
+
+  const pluginId = 'esm-draft-upgrade-demo';
+  const pluginDir = path.join(pluginsDir, pluginId);
+  const depName = 'esm-draft-reload-dep';
+  const counterKey = '__piBotEsmDraftUpgradeTest1067Loads';
+  (globalThis as Record<string, unknown>)[counterKey] = 0;
+
+  let depVersion = 1;
+  const depSource = (v: number) =>
+    `globalThis.${counterKey} = (globalThis.${counterKey} || 0) + 1; export const depVal = () => ${v}; export const loadCount = () => globalThis.${counterKey};`;
+  const manifestJson = (v: number) => JSON.stringify({
+    id: pluginId,
+    name: 'ESM Draft Upgrade Demo',
+    version: `${v}.0.0`,
+    description: 'Tests ESM dependency cache warning across draft swaps that drop node_modules',
+    entry: 'index.ts',
+    inject: ['http'],
+  });
+  const packageJson = (v: number) => JSON.stringify({
+    name: pluginId,
+    private: true,
+    type: 'module',
+    dependencies: { [depName]: `${v}.0.0` },
+  });
+  const entrySource = (v: number) => `
+    import { Hono, defineKernelPlugin } from 'pi-bot/kernel';
+    import { depVal, loadCount } from '${depName}';
+    export default defineKernelPlugin({
+      inject: ['http'],
+      apply(ctx) {
+        const api = new Hono();
+        api.get('/ver', (c) => c.json({ entry: ${v}, dep: depVal(), loadCount: loadCount() }));
+        ctx.effect(() => ctx.http.mountApi('${pluginId}', api));
+      },
+    });
+  `;
+
+  const kernel = new PluginKernel({
+    pluginsDir,
+    dataDir: path.join(root, 'data'),
+    dbFile: path.join(root, 'kernel.db'),
+    safeMode: false,
+  });
+  const creator = new KernelPluginCreatorService({
+    kernel,
+    pluginsDir,
+    draftsDir,
+    backupsDir,
+    trashDir,
+    runNpm: async ({ cwd }) => {
+      writeFiles(cwd, {
+        [`node_modules/${depName}/package.json`]: JSON.stringify({
+          name: depName,
+          version: `${depVersion}.0.0`,
+          type: 'module',
+          exports: './index.js',
+        }),
+        [`node_modules/${depName}/index.js`]: depSource(depVersion),
+      });
+      return { code: 0, output: `installed v${depVersion}` };
+    },
+  });
+  await kernel.start();
+  t.after(() => {
+    delete (globalThis as Record<string, unknown>)[counterKey];
+    return kernel.stop();
+  });
+
+  const app = new Hono();
+  registerKernelPlugins(app, { kernel, kernelCreator: creator });
+
+  // Truly first-time install via draft (never imported with node_modules) must NOT falsely flag restartRequired.
+  const savedV1 = await creator.saveDraft({
+    id: pluginId,
+    files: {
+      'plugin.json': manifestJson(1),
+      'package.json': packageJson(1),
+      'index.ts': entrySource(1),
+    },
+  });
+  assert.equal(savedV1.ok, true, savedV1.errors.join('; '));
+  const appliedV1 = await creator.applyDraft({ id: pluginId, enable: false });
+  assert.equal(appliedV1.ok, true, appliedV1.errors?.join('; '));
+  assert.equal(appliedV1.plugin?.status, 'disabled');
+
+  const firstInstall = await creator.manage({ id: pluginId, installDeps: true, enabled: true });
+  assert.equal(firstInstall.ok, true, firstInstall.error);
+  assert.equal(firstInstall.plugin?.status, 'active');
+  assert.equal(firstInstall.restartRequired, undefined);
+  assert.equal(firstInstall.warning, undefined);
+  assert.deepEqual(await (await app.request(`/api/p/${pluginId}/ver`)).json(), {
+    entry: 1,
+    dep: 1,
+    loadCount: 1,
+  });
+
+  // Upgrade dependency via draft with enable: false -> swapPluginDirectorySafely drops live node_modules.
+  depVersion = 2;
+  const savedV2 = await creator.saveDraft({
+    id: pluginId,
+    files: {
+      'plugin.json': manifestJson(2),
+      'package.json': packageJson(2),
+      'index.ts': entrySource(2),
+    },
+  });
+  assert.equal(savedV2.ok, true, savedV2.errors.join('; '));
+  const appliedV2 = await creator.applyDraft({ id: pluginId, enable: false });
+  assert.equal(appliedV2.ok, true, appliedV2.errors?.join('; '));
+  assert.equal(appliedV2.plugin?.status, 'disabled');
+  assert.equal(fs.existsSync(path.join(pluginDir, 'node_modules')), false);
+
+  // Separate installDeps while disabled must still warn that previously loaded node_modules may be cached.
+  const reinstallV2 = await creator.installDeps(pluginId);
+  assert.equal(reinstallV2.ok, true, reinstallV2.error);
+  assert.equal(reinstallV2.plugin?.status, 'disabled');
+  assert.equal(reinstallV2.restartRequired, true);
+  assert.match(reinstallV2.warning ?? '', /restart/i);
+  assert.equal((reinstallV2.warning ?? '').includes('entry was reloaded'), false);
+  const enabledV2 = await creator.manage({ id: pluginId, enabled: true });
+  assert.equal(enabledV2.ok, true, enabledV2.error);
+  assert.deepEqual(await (await app.request(`/api/p/${pluginId}/ver`)).json(), {
+    entry: 2,
+    dep: 1,
+    loadCount: 1,
+  });
+
+  // Combined manage({ installDeps: true, enabled: true }) after another draft swap must preserve restartRequired and warning.
+  depVersion = 3;
+  const savedV3 = await creator.saveDraft({
+    id: pluginId,
+    files: {
+      'plugin.json': manifestJson(3),
+      'package.json': packageJson(3),
+      'index.ts': entrySource(3),
+    },
+  });
+  assert.equal(savedV3.ok, true, savedV3.errors.join('; '));
+  const appliedV3 = await creator.applyDraft({ id: pluginId, enable: false });
+  assert.equal(appliedV3.ok, true, appliedV3.errors?.join('; '));
+  assert.equal(fs.existsSync(path.join(pluginDir, 'node_modules')), false);
+
+  const reinstallV3 = await creator.manage({ id: pluginId, installDeps: true, enabled: true });
+  assert.equal(reinstallV3.ok, true, reinstallV3.error);
+  assert.equal(reinstallV3.plugin?.status, 'active');
+  assert.equal(reinstallV3.restartRequired, true);
+  assert.match(reinstallV3.warning ?? '', /restart/i);
+  assert.deepEqual(await (await app.request(`/api/p/${pluginId}/ver`)).json(), {
+    entry: 3,
+    dep: 1,
+    loadCount: 1,
+  });
+
+  // ext_manage tool wrapper must also surface the restart warning on draft-based reinstall + enable.
+  depVersion = 4;
+  const savedV4 = await creator.saveDraft({
+    id: pluginId,
+    files: {
+      'plugin.json': manifestJson(4),
+      'package.json': packageJson(4),
+      'index.ts': entrySource(4),
+    },
+  });
+  assert.equal(savedV4.ok, true, savedV4.errors.join('; '));
+  const appliedV4 = await creator.applyDraft({ id: pluginId, enable: false });
+  assert.equal(appliedV4.ok, true, appliedV4.errors?.join('; '));
+  assert.equal(fs.existsSync(path.join(pluginDir, 'node_modules')), false);
+
+  const ext = createExtensionsMgmtPlugin({ kernelCreator: creator } as any);
+  const manageTool = ext.tools!.find((tool) => tool.name === 'ext_manage')!;
+  const toolRes = await manageTool.execute(
+    { kind: 'kernel', id: pluginId, installDeps: true, enabled: true },
+    { conversationId: 'dm-test' } as any,
+    {} as any,
+  );
+  assert.equal(toolRes.isError, undefined);
+  const receiptText = toolRes.output.map((c: any) => c.text ?? '').join('\n');
+  assert.match(receiptText, /重启/);
+  assert.equal(receiptText.includes('完成热重载'), false);
+  assert.deepEqual(await (await app.request(`/api/p/${pluginId}/ver`)).json(), {
+    entry: 4,
+    dep: 1,
+    loadCount: 1,
+  });
+});
+
+
+test('#1067: first dependency install on previously active plugin with no prior node_modules does not flag restartRequired', async (t) => {
+  const root = makeTempDir('pi-bot-plugin-plain-then-deps-');
+  const pluginsDir = path.join(root, 'kernel-plugins');
+  const draftsDir = path.join(root, 'drafts');
+  const backupsDir = path.join(root, 'backups');
+  const trashDir = path.join(root, 'trash');
+  fs.mkdirSync(pluginsDir, { recursive: true });
+
+  const pluginId = 'esm-plain-then-deps';
+  const depName = 'esm-plain-first-dep';
+
+  const kernel = new PluginKernel({
+    pluginsDir,
+    dataDir: path.join(root, 'data'),
+    dbFile: path.join(root, 'kernel.db'),
+    safeMode: false,
+  });
+  const creator = new KernelPluginCreatorService({
+    kernel,
+    pluginsDir,
+    draftsDir,
+    backupsDir,
+    trashDir,
+    runNpm: async ({ cwd }) => {
+      writeFiles(cwd, {
+        [`node_modules/${depName}/package.json`]: JSON.stringify({
+          name: depName,
+          version: '1.0.0',
+          type: 'module',
+          exports: './index.js',
+        }),
+        [`node_modules/${depName}/index.js`]: 'export const value = () => 1;',
+      });
+      return { code: 0, output: 'installed v1' };
+    },
+  });
+  await kernel.start();
+  t.after(() => kernel.stop());
+
+  // V1 loads cleanly without any dependencies or node_modules.
+  const savedV1 = await creator.saveDraft({
+    id: pluginId,
+    files: {
+      'plugin.json': JSON.stringify({
+        id: pluginId,
+        name: 'Plain Then Deps',
+        version: '1.0.0',
+        description: 'No deps in v1',
+        entry: 'index.ts',
+        inject: ['http'],
+      }),
+      'index.ts': `
+        import { Hono, defineKernelPlugin } from 'pi-bot/kernel';
+        export default defineKernelPlugin({
+          inject: ['http'],
+          apply(ctx) {
+            const api = new Hono();
+            api.get('/ver', (c) => c.json({ entry: 1 }));
+            ctx.effect(() => ctx.http.mountApi('${pluginId}', api));
+          },
+        });
+      `,
+    },
+  });
+  assert.equal(savedV1.ok, true, savedV1.errors.join('; '));
+  const appliedV1 = await creator.applyDraft({ id: pluginId, enable: true });
+  assert.equal(appliedV1.ok, true, appliedV1.errors?.join('; '));
+  assert.equal(appliedV1.plugin?.status, 'active');
+
+  // V2 adds its first-ever dependency via draft; first installDeps must NOT falsely warn to restart.
+  const savedV2 = await creator.saveDraft({
+    id: pluginId,
+    files: {
+      'plugin.json': JSON.stringify({
+        id: pluginId,
+        name: 'Plain Then Deps',
+        version: '2.0.0',
+        description: 'Adds first dep in v2',
+        entry: 'index.ts',
+        inject: ['http'],
+      }),
+      'package.json': JSON.stringify({
+        name: pluginId,
+        private: true,
+        type: 'module',
+        dependencies: { [depName]: '1.0.0' },
+      }),
+      'index.ts': `
+        import { Hono, defineKernelPlugin } from 'pi-bot/kernel';
+        import { value } from '${depName}';
+        export default defineKernelPlugin({
+          inject: ['http'],
+          apply(ctx) {
+            const api = new Hono();
+            api.get('/ver', (c) => c.json({ entry: 2, dep: value() }));
+            ctx.effect(() => ctx.http.mountApi('${pluginId}', api));
+          },
+        });
+      `,
+    },
+  });
+  assert.equal(savedV2.ok, true, savedV2.errors.join('; '));
+  const appliedV2 = await creator.applyDraft({ id: pluginId, enable: false });
+  assert.equal(appliedV2.ok, true, appliedV2.errors?.join('; '));
+
+  const firstInstall = await creator.manage({ id: pluginId, installDeps: true, enabled: true });
+  assert.equal(firstInstall.ok, true, firstInstall.error);
+  assert.equal(firstInstall.plugin?.status, 'active');
+  assert.equal(firstInstall.restartRequired, undefined);
+  assert.equal(firstInstall.warning, undefined);
+});
