@@ -51,6 +51,7 @@ export const zhHansWorkspace = {
   'ws.approval.fromOwnerSource': "由主人在 {source} 的消息触发",
   'ws.approval.fromMemberSource': "由 {source} 成员 {name} 的消息触发",
   'ws.approval.fromExternalSource': "由 {source} 外部用户 {name} 的消息触发",
+  'ws.approval.legacySourceFeishu': "飞书群",
   'ws.approval.pending': "待审批",
   'ws.approval.cmdLabel': "执行命令: ",
   'ws.approval.permLabel': "权限类别: ",

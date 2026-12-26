@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+import { renderer } from './helpers/web-render.js';
 
 installSsrDialogPortal();
 
@@ -286,6 +287,20 @@ test('SafetyApprovalCard renders generic requestedBy sources and preserves legac
       assert.doesNotMatch(html, /Triggered|触发|觸發/);
     }
 
+    // Legacy feishu rows (written before sourceLabel existed) show a localized label, not the raw source id.
+    const legacyFeishuOwner = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'feishu', name: '甲', role: 'owner' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(legacyFeishuOwner, /Triggered by the owner&#x27;s Feishu message/);
+    assert.equal(legacyFeishuOwner.includes('feishu'), false, 'raw source id must not leak into copy');
+
     // Legacy Chinese copy still works for feishu rows without sourceLabel.
     i18n.setLocalePreference('zh-Hans');
     const zhSlackExternal = await renderUi(
@@ -310,7 +325,21 @@ test('SafetyApprovalCard renders generic requestedBy sources and preserves legac
         onDecide: async () => {},
       }),
     );
-    assert.match(zhLegacyOwner, /由主人在 feishu 的消息触发/);
+    assert.match(zhLegacyOwner, /由主人在 飞书群 的消息触发/);
+    assert.equal(zhLegacyOwner.includes('feishu'), false, 'raw source id must not leak into copy');
+
+    i18n.setLocalePreference('zh-Hant');
+    const hantLegacyMember = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'feishu', name: '乙', role: 'member' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(hantLegacyMember, /由 飛書群 成員 乙 的訊息觸發/);
   } finally {
     i18n.setLocalePreference('zh-Hans');
   }
@@ -418,6 +447,72 @@ test('ChatEntryRow forwards displayTs and onOpenLightbox to entry.renderer slot'
     assert.deepEqual(lightboxCalls, [{ entryId: 'entry-42', index: 0 }]);
   } finally {
     slotRegistry.clear();
+  }
+});
+
+test('已渲染的工具标签订阅 toolLabelsRegistry：插件晚注册后无需无关重绘就换成插件标签', async () => {
+  const { ToolExecutionCard } = await importWeb<any>('features/chat/ToolExecutionCard');
+  const { ProcessStepGroup } = await importWeb<any>('features/chat/ProcessStepGroup');
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  i18n.setLocalePreference('zh-Hans');
+  toolLabelsRegistry.clear();
+  const trees: any[] = [];
+  try {
+    await renderer.act(async () => {
+      trees.push(
+        renderer.create(
+          h(ToolExecutionCard, { toolName: 'feishu_send', text: 'ok', toolArgs: { chat: '群' } }),
+        ),
+      );
+      trees.push(
+        renderer.create(
+          h(ProcessStepGroup, {
+            group: {
+              id: 'pg-single',
+              items: [
+                {
+                  key: 'tool-1',
+                  kind: 'tool',
+                  toolName: 'feishu_send',
+                  text: '',
+                  status: 'done',
+                },
+              ],
+              thinkingCount: 0,
+              toolCount: 1,
+              failedCount: 0,
+              toolLabels: [],
+            },
+          }),
+        ),
+      );
+    });
+    for (const tree of trees) {
+      assert.match(JSON.stringify(tree.toJSON()), /工具调用/, '未注册时显示兜底标签');
+    }
+
+    let dispose: (() => void) | undefined;
+    await renderer.act(async () => {
+      dispose = toolLabelsRegistry.register('feishu_send', { 'zh-Hans': '发到飞书群' }, 'feishu');
+    });
+    for (const tree of trees) {
+      const text = JSON.stringify(tree.toJSON());
+      assert.match(text, /发到飞书群/);
+      assert.doesNotMatch(text, /工具调用/, '插件标签到位后兜底文案不能残留');
+    }
+
+    await renderer.act(async () => {
+      dispose?.();
+    });
+    for (const tree of trees) {
+      assert.match(JSON.stringify(tree.toJSON()), /工具调用/, '插件卸载后回到兜底标签');
+    }
+  } finally {
+    toolLabelsRegistry.clear();
+    i18n.setLocalePreference('zh-Hans');
+    await renderer.act(async () => {
+      for (const tree of trees) tree.unmount();
+    });
   }
 });
 

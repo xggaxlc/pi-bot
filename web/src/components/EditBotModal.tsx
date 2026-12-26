@@ -2,8 +2,8 @@ import React from 'react';
 import { Pencil } from 'lucide-react';
 import { useSlice } from '../store/useStore';
 import type { BotConfig } from '../types';
-import { useI18n } from '../lib/i18n';
-import { KeyedSlot, useKeyedSlotEntries } from '../plugins';
+import { useI18n, type UiLocale } from '../lib/i18n';
+import { KeyedSlot, useKeyedSlotEntries, type PluginTabLabel } from '../plugins';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
 import { BasicInfoTab } from '../features/bot-editor/BasicInfoTab';
@@ -19,6 +19,16 @@ import {
 } from '../features/bot-editor/useEditBotForm';
 
 export { type BotCodemodeChoice, readBotCodemodeChoice, buildBotCodemodePluginsPatch };
+
+/** Plugin tab labels may depend on the active UI locale (e.g. Feishu: 飞书 / 飛書 / Feishu). */
+function resolvePluginTabLabel(
+  value: PluginTabLabel | undefined,
+  locale: UiLocale,
+  fallback: string,
+): string {
+  const resolved = typeof value === 'function' ? value(locale) : value;
+  return resolved || fallback;
+}
 
 interface EditBotModalProps {
   bot: BotConfig | null;
@@ -37,7 +47,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   onOpenMemory,
   memoryRefreshSeq = 0,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const form = useEditBotForm({ bot, open, onOpenChange, onSaved, memoryRefreshSeq });
   const pluginTabs = useKeyedSlotEntries('bot.settings.tab', undefined, bot?.id);
   const pluginTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
@@ -141,8 +151,8 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             })}
             {pluginTabs.map((item, pluginIdx) => {
               const tabId = item.key ?? item.meta?.id ?? item.id;
-              const label = item.meta?.label || tabId;
-              const shortLabel = item.meta?.shortLabel || label;
+              const label = resolvePluginTabLabel(item.meta?.label, locale, tabId);
+              const shortLabel = resolvePluginTabLabel(item.meta?.shortLabel, locale, label);
               const Icon = item.meta?.icon;
               const selected = activePluginTabKey === tabId;
               return (

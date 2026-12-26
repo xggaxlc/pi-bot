@@ -329,7 +329,7 @@ test('transcript dialog source guards: reuses ToolExecutionCard, MessageRenderer
   assert.match(src, /alignSendFileEntries\(/);
   assert.match(src, /processLayout\.hidden\.has\(index\)/);
   assert.match(src, /processLayout\.thinkingFolded\.has\(index\)/);
-  assert.match(src, /\[entries, conversationId, locale\]/);
+  assert.match(src, /\[entries, conversationId, locale, toolLabelsVersion\]/);
   assert.match(src, /<ToolExecutionCard/);
   assert.match(src, /toolArgsPreview=\{entry\.toolArgsPreview\}/);
   assert.match(src, /textChars=\{entry\.textChars\}/);

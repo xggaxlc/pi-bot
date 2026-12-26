@@ -51,6 +51,7 @@ export const zhHantWorkspace = {
   'ws.approval.fromOwnerSource': "由主人在 {source} 的訊息觸發",
   'ws.approval.fromMemberSource': "由 {source} 成員 {name} 的訊息觸發",
   'ws.approval.fromExternalSource': "由 {source} 外部使用者 {name} 的訊息觸發",
+  'ws.approval.legacySourceFeishu': "飛書群",
   'ws.approval.pending': "待審批",
   'ws.approval.cmdLabel': "執行命令: ",
   'ws.approval.permLabel': "權限類別: ",

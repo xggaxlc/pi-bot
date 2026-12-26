@@ -13,6 +13,7 @@ import {
 } from '../../lib/toolDisplay';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 import { copyText as writeClipboard } from '../../lib/clipboard';
 
 export function ToolStepIcon({ toolName }: { toolName?: string }) {
@@ -102,6 +103,7 @@ export function NestedToolsList({
   nestedTools?: readonly ProcessNestedToolItem[];
   compact?: boolean;
 }) {
+  useToolLabelsVersion();
   if (!nestedTools || nestedTools.length === 0) return null;
   return (
     <div

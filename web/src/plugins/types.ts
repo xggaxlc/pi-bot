@@ -41,10 +41,13 @@ export interface ChatOverlaySlotProps {
   conversationId?: string | null;
 }
 
+/** Plugin tab labels are either a fixed string or computed from the active UI locale. */
+export type PluginTabLabel = string | ((locale: UiLocale) => string);
+
 export interface BotSettingsTabMeta {
   id: string;
-  label: string;
-  shortLabel?: string;
+  label: PluginTabLabel;
+  shortLabel?: PluginTabLabel;
   icon?: React.ComponentType<{ className?: string }>;
 }
 

@@ -24,6 +24,7 @@ export {
   type ToolLabelLocale,
   type ToolLabelMap,
 } from './toolLabelsRegistry';
+export { useToolLabelsVersion } from './useToolLabelsVersion';
 export {
   KernelClientPluginLoader,
   kernelClientPluginLoader,
