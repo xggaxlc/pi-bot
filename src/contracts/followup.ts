@@ -31,3 +31,10 @@ export interface FollowUpEventPayload {
   conversationId: string;
   followUps: FollowUpView[];
 }
+
+/** Structured payload projected onto `app.followup-wake` `ThreadEntry` objects. */
+export interface FollowUpNoticeEntryData {
+  reason: string;
+  followUpId?: string;
+  at?: number;
+}

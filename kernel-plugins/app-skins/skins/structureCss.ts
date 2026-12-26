@@ -645,11 +645,13 @@ ${mainProseScoped
 }
 
 ${s} [data-thread-note] > span {
-  border-radius: var(--radius-pill) !important;
+  border-radius: var(--radius-md) !important;
   background: var(--bg-surface-2) !important;
   border-color: transparent !important;
   color: var(--text-secondary) !important;
   padding: 4px 12px !important;
+  max-width: 85% !important;
+  text-align: left !important;
 }
 
 /* ---------- 4. Mobile layout & full-width assistant mode ---------- */
