@@ -2,17 +2,25 @@ import React from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ReactDOM from 'react-dom';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { EntryTimestamp } from '../components/EntryTimestamp';
 import { Hint } from '../components/Tooltip';
+import { AttachmentList } from '../features/chat/AttachmentList';
+import { CollapsibleTextBubble } from '../features/chat/entry/CollapsibleTextBubble';
+import { ConfirmDialog } from '../features/dialogs/ConfirmDialog';
 import { api } from '../lib/api/client';
 import { copyText } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
+import { resolveSafeHttpUrl } from '../lib/safeUrl';
 import { usePresence } from '../lib/usePresence';
 import { cn } from '../lib/utils';
 import { useSlice } from '../store/useStore';
 import { Button } from '../ui/Button';
+import { QrCode } from '../ui/QrCode';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { Surface } from '../ui/Surface';
 import { Switch } from '../ui/Switch';
 import { slotRegistry } from './slotRegistry';
+import { toolLabelsRegistry } from './toolLabelsRegistry';
 import { commandRegistry, panelRegistry } from './workbenchRegistry';
 import { defineClientPlugin } from './defineClientPlugin';
 
@@ -47,6 +55,14 @@ export interface PiBotClientSdk {
   copyText: typeof copyText;
   usePresence: typeof usePresence;
   defineClientPlugin: typeof defineClientPlugin;
+  Surface: typeof Surface;
+  ConfirmDialog: typeof ConfirmDialog;
+  AttachmentList: typeof AttachmentList;
+  CollapsibleTextBubble: typeof CollapsibleTextBubble;
+  EntryTimestamp: typeof EntryTimestamp;
+  resolveSafeHttpUrl: typeof resolveSafeHttpUrl;
+  QrCode: typeof QrCode;
+  toolLabels: typeof toolLabelsRegistry;
 }
 
 declare global {
@@ -73,6 +89,14 @@ export function createPlatformModules(): PlatformModules {
     copyText,
     usePresence,
     defineClientPlugin,
+    Surface,
+    ConfirmDialog,
+    AttachmentList,
+    CollapsibleTextBubble,
+    EntryTimestamp,
+    resolveSafeHttpUrl,
+    QrCode,
+    toolLabels: toolLabelsRegistry,
   };
 
   return {

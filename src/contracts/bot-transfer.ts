@@ -143,10 +143,27 @@ export const BOT_TRANSFER_ENTRY_KINDS: readonly string[] = [
   'app.followup-wake',
   'app.bg-job-done',
   'app.webhook-event',
-  'app.feishu-message',
   'app.bot-file',
   'app.bot-file-removed',
 ];
+
+const BOT_TRANSFER_ENTRY_KIND_SET: ReadonlySet<string> = new Set(BOT_TRANSFER_ENTRY_KINDS);
+const TRANSFER_APP_MESSAGE_KIND_RE = /^app\.[a-z][a-z0-9-]{1,47}-message$/;
+const TRANSFER_PLUGIN_ENTRY_KIND_RE =
+  /^plugin\.[a-z][a-z0-9-]{1,47}\.[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*$/;
+const MAX_TRANSFER_ENTRY_KIND_LEN = 128;
+
+/**
+ * Whether an entry `kind` may appear inside a bot transfer bundle:
+ * built-in `BOT_TRANSFER_ENTRY_KINDS`, `'app.kernel-channel-message'`,
+ * `app.<pluginId>-message`, or `plugin.<pluginId>.<safe-segments>`.
+ */
+export function isAllowedTransferEntryKind(kind: string): boolean {
+  if (typeof kind !== 'string' || !kind || kind.length > MAX_TRANSFER_ENTRY_KIND_LEN) return false;
+  if (BOT_TRANSFER_ENTRY_KIND_SET.has(kind)) return true;
+  if (kind === 'app.kernel-channel-message') return true;
+  return TRANSFER_APP_MESSAGE_KIND_RE.test(kind) || TRANSFER_PLUGIN_ENTRY_KIND_RE.test(kind);
+}
 
 /**
  * 密钥类字段名判定：导入端扫描（整包拒绝）与导出端剔除（不进包）共用这一份，不再各抄一遍正则。

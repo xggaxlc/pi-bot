@@ -3,29 +3,59 @@
  * The platform wires its own FeishuService; this file only attaches a fake transport (HTTP to the test process, so
  * calls survive a kill), a clock offset, and the fault injections named by environment variables.
  */
+import { registerHooks } from 'node:module';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import type { Conversation } from '@earendil-works/pi-durable';
-import { activateFeishuBinding, deleteFeishuBot, insertFeishuBinding } from '../../src/db/feishu.js';
-import { FEISHU_LIMITS, FeishuService } from '../../src/runtime/feishu/service.js';
-import { FeishuScopeMissing, FeishuSendRejected, type FeishuOutgoing, type FeishuTransport } from '../../src/runtime/feishu/transport.js';
+import { installKernelModuleHooks } from '../../src/kernel/module-hooks.js';
+import type { FeishuService } from '../../kernel-plugins/feishu/server/service.js';
+import type { FeishuOutgoing, FeishuTransport } from '../../kernel-plugins/feishu/server/transport.js';
+
+installKernelModuleHooks();
+let feishuTransportUrl = '';
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved = nextResolve(specifier, context);
+    if (!feishuTransportUrl && resolved.url.includes('/kernel-plugins/feishu/server/transport.ts')) {
+      feishuTransportUrl = resolved.url;
+    }
+    return resolved;
+  },
+});
+const { activateFeishuBinding, deleteFeishuBot, insertFeishuBinding } = await import('../../kernel-plugins/feishu/server/db.js');
+const { FEISHU_LIMITS } = await import('../../kernel-plugins/feishu/server/limits.js');
 
 // Recovery can be held back so a test can act between platform boot and Feishu recovery.
 let releaseBoot: (() => void) | undefined;
 if (process.env.HOLD_BOOT) {
-  const start = FeishuService.prototype.start;
+  const { KernelLifecycleService } = await import('../../src/kernel/lifecycle-service.js');
+  const origOnReady = KernelLifecycleService.prototype.onReady;
   const held = new Promise<void>((resolve) => {
     releaseBoot = resolve;
   });
   // The platform boot goes on; Feishu recovery runs once the test sends `boot`.
-  FeishuService.prototype.start = async function (this: FeishuService) {
-    void held.then(() => start.call(this));
+  KernelLifecycleService.prototype.onReady = function (
+    this: InstanceType<typeof KernelLifecycleService>,
+    pluginId: string,
+    fn: () => Promise<void> | void,
+  ) {
+    if (pluginId === 'feishu') {
+      return origOnReady.call(this, pluginId, () => {
+        void held.then(() => fn());
+      });
+    }
+    return origOnReady.call(this, pluginId, fn);
   };
 }
 
 const { app, platform } = await import('../../src/server.js');
 const p = platform as any;
-const feishu: FeishuService = platform.feishu;
-const db = platform.db.db;
+const feishuPlugin = platform.kernel.root.get('feishu' as never) as { service: FeishuService } | undefined;
+if (!feishuPlugin) throw new Error('feishu kernel plugin is not active');
+if (!feishuTransportUrl) throw new Error('failed to capture loaded feishu transport module URL');
+const { FeishuScopeMissing, FeishuSendRejected } = (await import(feishuTransportUrl)) as typeof import('../../kernel-plugins/feishu/server/transport.js');
+const feishu: FeishuService = feishuPlugin.service;
+const db = (feishu as unknown as { deps: { db: typeof platform.db.db } }).deps.db;
+const botDb = platform.db.db;
 let skew = 0;
 (feishu as any).now = () => Date.now() + skew;
 Object.assign(feishu.limits, { tickMs: 25 });
@@ -110,9 +140,9 @@ p.ensureDmThread = async (botId: string) => {
   });
 };
 const conversations = p.conversations;
-const deliverAcp = conversations.deliverAcpFeishuMessage.bind(conversations);
-conversations.deliverAcpFeishuMessage = async (input: unknown) => {
-  if (failSubmit) {
+const deliverAcp = conversations.deliverAcpPersistedWake.bind(conversations);
+conversations.deliverAcpPersistedWake = async (input: { sourceKind?: string }) => {
+  if (failSubmit && String(input?.sourceKind ?? '').includes('feishu')) {
     failSubmit = false;
     throw new Error('injected submit failure');
   }
@@ -271,7 +301,7 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
   rows: async () => db.prepare('SELECT * FROM feishu_messages ORDER BY seq').all(),
   sent: async () => db.prepare('SELECT message_id, text FROM feishu_sent ORDER BY created_at').all(),
   binding: async (a) => db.prepare('SELECT * FROM feishu_bindings WHERE bot_id = ?').get(a.botId) ?? null,
-  webhookRows: async () => (db.prepare('SELECT count(*) AS n FROM webhook_events').get() as { n: number }).n,
+  webhookRows: async () => (botDb.prepare('SELECT count(*) AS n FROM webhook_events').get() as { n: number }).n,
   advance: async (a) => {
     skew += a.ms;
     return true;

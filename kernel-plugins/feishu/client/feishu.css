@@ -1,0 +1,659 @@
+.pibot-feishu-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  padding-bottom: 8px;
+  outline: none;
+}
+
+.pibot-feishu-panel--hidden {
+  display: none;
+}
+
+.pibot-feishu-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pibot-feishu-stack-md {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pibot-feishu-stack-lg {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pibot-feishu-surface {
+  padding: 16px;
+}
+
+.pibot-feishu-surface--center {
+  text-align: center;
+  align-items: center;
+}
+
+.pibot-feishu-icon-xs {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.pibot-feishu-icon-sm {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.pibot-feishu-icon-offset {
+  margin-top: 2px;
+}
+
+.pibot-feishu-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  background: rgba(245, 158, 11, 0.1);
+  padding: 8px 12px;
+  font-size: 11px;
+  line-height: 1.625;
+  color: #92400e;
+}
+
+.dark .pibot-feishu-notice {
+  color: #fde68a;
+}
+
+.pibot-feishu-notice--compact {
+  gap: 6px;
+  border-radius: var(--radius-sm, 6px);
+  padding: 6px 10px;
+  font-size: 10.5px;
+  line-height: 1.625;
+}
+
+.pibot-feishu-notice--inline {
+  display: block;
+  border-radius: var(--radius-sm, 6px);
+  padding: 6px 10px;
+  font-size: 11px;
+  line-height: 1.375;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.pibot-feishu-alert {
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  background: rgba(244, 63, 94, 0.1);
+  padding: 8px 12px;
+  font-size: 11px;
+  line-height: 1.375;
+  color: #be123c;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.dark .pibot-feishu-alert {
+  color: #fda4af;
+}
+
+.pibot-feishu-alert--compact {
+  border-radius: var(--radius-sm, 6px);
+  padding: 6px 10px;
+  font-size: 10.5px;
+}
+
+.pibot-feishu-alert--with-icon {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-radius: var(--radius-sm, 6px);
+  padding: 6px 10px;
+}
+
+.pibot-feishu-alert-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  background: rgba(244, 63, 94, 0.1);
+  padding: 12px;
+}
+
+.pibot-feishu-alert-title {
+  margin: 0;
+  font-weight: 500;
+  color: #be123c;
+}
+
+.dark .pibot-feishu-alert-title {
+  color: #fda4af;
+}
+
+.pibot-feishu-alert-detail {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.625;
+  color: rgba(190, 18, 60, 0.9);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.dark .pibot-feishu-alert-detail {
+  color: #fecdd3;
+}
+
+.pibot-feishu-error-text {
+  margin: 0;
+  font-size: 11.5px;
+  color: #e11d48;
+}
+
+.dark .pibot-feishu-error-text {
+  color: #fb7185;
+}
+
+.pibot-feishu-confirm-error {
+  margin: 0;
+  font-size: 11px;
+  color: #e11d48;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.dark .pibot-feishu-confirm-error {
+  color: #fb7185;
+}
+
+.pibot-feishu-loading {
+  margin: 0;
+  padding: 40px 0;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.pibot-feishu-poll-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 10.5px;
+  color: #e11d48;
+}
+
+.dark .pibot-feishu-poll-error {
+  color: #fb7185;
+}
+
+.pibot-feishu-heading {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  outline: none;
+}
+
+.pibot-feishu-heading--error {
+  color: #e11d48;
+}
+
+.dark .pibot-feishu-heading--error {
+  color: #fb7185;
+}
+
+.pibot-feishu-text-secondary {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.625;
+  color: var(--text-secondary);
+}
+
+.pibot-feishu-text-muted {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.625;
+  color: var(--text-muted);
+}
+
+.pibot-feishu-unbound-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pibot-feishu-unbound-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.pibot-feishu-min-0 {
+  min-width: 0;
+}
+
+.pibot-feishu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pibot-feishu-actions--tight {
+  padding-top: 2px;
+}
+
+.pibot-feishu-actions--unbind {
+  padding-top: 4px;
+}
+
+.pibot-feishu-register-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.pibot-feishu-register-center--reuse {
+  padding: 16px 0;
+}
+
+.pibot-feishu-register-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--accent-brand);
+  text-decoration: none;
+  transition: background-color 150ms ease;
+}
+
+.pibot-feishu-register-link:hover {
+  background: var(--bg-hover);
+}
+
+.pibot-feishu-countdown {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pibot-feishu-countdown--mono {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+.pibot-feishu-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pibot-feishu-section-header--center {
+  align-items: center;
+}
+
+.pibot-feishu-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.pibot-feishu-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+
+.pibot-feishu-badge--connecting {
+  color: #0369a1;
+  background: rgba(14, 165, 233, 0.1);
+  border-color: rgba(14, 165, 233, 0.2);
+}
+
+.pibot-feishu-badge--connecting .pibot-feishu-badge-dot {
+  background: #0ea5e9;
+  animation: pibot-feishu-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.dark .pibot-feishu-badge--connecting {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.15);
+  border-color: rgba(56, 189, 248, 0.25);
+}
+
+.dark .pibot-feishu-badge--connecting .pibot-feishu-badge-dot {
+  background: #38bdf8;
+}
+
+.pibot-feishu-badge--connected {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.2);
+}
+
+.pibot-feishu-badge--connected .pibot-feishu-badge-dot {
+  background: #10b981;
+}
+
+.dark .pibot-feishu-badge--connected {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.15);
+  border-color: rgba(52, 211, 153, 0.25);
+}
+
+.dark .pibot-feishu-badge--connected .pibot-feishu-badge-dot {
+  background: #34d399;
+}
+
+.pibot-feishu-badge--disconnected {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.pibot-feishu-badge--disconnected .pibot-feishu-badge-dot {
+  background: #f59e0b;
+}
+
+.dark .pibot-feishu-badge--disconnected {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(251, 191, 36, 0.25);
+}
+
+.dark .pibot-feishu-badge--disconnected .pibot-feishu-badge-dot {
+  background: #fbbf24;
+}
+
+.pibot-feishu-badge--blocked_other_instance {
+  color: #be123c;
+  background: rgba(244, 63, 94, 0.1);
+  border-color: rgba(244, 63, 94, 0.2);
+}
+
+.pibot-feishu-badge--blocked_other_instance .pibot-feishu-badge-dot {
+  background: #f43f5e;
+}
+
+.dark .pibot-feishu-badge--blocked_other_instance {
+  color: #fda4af;
+  background: rgba(244, 63, 94, 0.15);
+  border-color: rgba(251, 113, 133, 0.25);
+}
+
+.dark .pibot-feishu-badge--blocked_other_instance .pibot-feishu-badge-dot {
+  background: #fb7185;
+}
+
+@keyframes pibot-feishu-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.pibot-feishu-dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 12px;
+  font-size: 11px;
+}
+
+@media (min-width: 640px) {
+  .pibot-feishu-dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.pibot-feishu-dl-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pibot-feishu-dl-term {
+  color: var(--text-muted);
+}
+
+.pibot-feishu-dl-desc {
+  margin: 0;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.pibot-feishu-access {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 10px 12px;
+}
+
+.pibot-feishu-access-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pibot-feishu-access-label {
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.375;
+  user-select: none;
+  cursor: pointer;
+}
+
+.pibot-feishu-access-label--saving {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.pibot-feishu-candidates-empty {
+  margin: 0;
+  border-radius: var(--radius-md, 8px);
+  border: 1px dashed var(--border-subtle);
+  padding: 16px 12px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pibot-feishu-candidates-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.pibot-feishu-candidates-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pibot-feishu-candidate-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 12px;
+}
+
+.pibot-feishu-candidate-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pibot-feishu-candidate-sender {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pibot-feishu-candidate-name {
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.pibot-feishu-candidate-tail {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 9999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  padding: 2px 6px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.pibot-feishu-candidate-time {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.pibot-feishu-candidate-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.pibot-feishu-candidate-line {
+  margin: 0;
+  overflow-wrap: break-word;
+  word-break: break-word;
+}
+
+.pibot-feishu-candidate-key {
+  color: var(--text-muted);
+}
+
+.pibot-feishu-candidate-val {
+  color: var(--text-primary);
+}
+
+/* Feishu group message bubble row */
+.pibot-feishu-msg {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pibot-feishu-msg-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-right: 4px;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.pibot-feishu-msg-label {
+  flex-shrink: 0;
+}
+
+.pibot-feishu-msg-sep {
+  font-size: 10px;
+}
+
+.pibot-feishu-msg-sender {
+  font-weight: 500;
+  color: var(--text-secondary);
+  max-width: min(200px, 60vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pibot-feishu-msg-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  border-radius: var(--radius-xs, 4px);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2);
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-secondary);
+}
+
+.pibot-feishu-msg-ts {
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.pibot-feishu-msg-attachments {
+  max-width: min(85%, 600px);
+  min-width: 0;
+}

@@ -48,7 +48,6 @@ export type {
   ExtensionConfigField,
   ExtensionScope,
   ExtensionScopeMode,
-  FeishuMessageEntryData,
   FetchedModel,
   FetchModelsInput,
   FetchModelsResult,
@@ -214,17 +213,6 @@ export type { ExternalMcpOAuthClientType, ExternalMcpOAuthClientView } from '../
  * 形状只有一份：后端 `src/contracts/editor.ts`；前端不在这里重复定义（曾经本地临时复制过一份，契约落地后已改回 re-export）。
  */
 export type { EditorOpenTarget } from '../../../src/contracts/editor.js';
-
-export type {
-  FeishuAccessMode,
-  FeishuAccessUpdate,
-  FeishuBindingStatus,
-  FeishuBindingView,
-  FeishuCandidate,
-  FeishuRegisterStart,
-  FeishuRegisterStatus,
-  FeishuState,
-} from '../../../src/contracts/feishu.js';
 
 export interface PluginSelection {
   scope: 'global' | 'selected' | 'off';

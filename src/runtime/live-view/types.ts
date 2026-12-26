@@ -69,4 +69,6 @@ export interface LiveViewDeps {
   pendingFollowUpsOf?(conversationId: string): FollowUpView[];
   /** Visible managed background shell jobs (`background_jobs`). */
   backgroundJobsOf?(conversationId: string): BackgroundJobView[];
+  /** Plugin entry kind projection registry (`KernelChannelService.getEntryKindSpec`). */
+  getEntryKindSpec?: import('../live-view-entries.js').FormatThreadEntryDeps['getEntryKindSpec'];
 }

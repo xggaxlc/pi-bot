@@ -1,5 +1,5 @@
 /**
- * End-to-end tests for Task A (`PUT /api/bots/:id/feishu/access`):
+ * End-to-end tests for Task A (`PUT /api/p/feishu/bots/:id/access`):
  * - turning the switch off drops queued member messages (native & ACP) while running turns finish
  * - owner & same-named member handling (nickname never grants owner)
  * - external group check blocks members only and clears after recovery
@@ -44,7 +44,7 @@ for (const kind of kinds) {
     assert.equal(await row(h, 'imposter'), undefined);
 
     // Turn switch ON via the real route.
-    const open = await h.call('api', { method: 'PUT', url: `/api/bots/${b}/feishu/access`, body: { mode: 'everyone' } });
+    const open = await h.call('api', { method: 'PUT', url: `/api/p/feishu/bots/${b}/access`, body: { mode: 'everyone' } });
     assert.equal(open.status, 200);
     assert.equal(open.data.binding.accessMode, 'everyone');
 
@@ -57,7 +57,7 @@ for (const kind of kinds) {
     await queued(h, 'oqueue');
 
     // Turn switch OFF via the real route: queued member message drops, running member & owner finish.
-    const close = await h.call('api', { method: 'PUT', url: `/api/bots/${b}/feishu/access`, body: { mode: 'owner' } });
+    const close = await h.call('api', { method: 'PUT', url: `/api/p/feishu/bots/${b}/access`, body: { mode: 'owner' } });
     assert.equal(close.status, 200);
     assert.equal(close.data.binding.accessMode, 'owner');
     assert.equal((await row(h, 'mqueue')).status, 'dropped');
@@ -90,7 +90,7 @@ test('external group pauses non-owner messages with warning, owner unaffected, a
     ]),
   });
   const b = await bot(h, w, 'native');
-  await h.call('api', { method: 'PUT', url: `/api/bots/${b}/feishu/access`, body: { mode: 'everyone' } });
+  await h.call('api', { method: 'PUT', url: `/api/p/feishu/bots/${b}/access`, body: { mode: 'everyone' } });
 
   // Group turns external: member message is dropped and the binding records the group warning.
   await h.call('chat', { chatId: 'oc_1', info: { external: true, chatStatus: 'normal', name: '外部群' } });

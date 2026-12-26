@@ -521,6 +521,7 @@ export function createProjection(
         dispatchToolName: DISPATCH_TOOL_NAME,
         rememberToolCalls: (conversationId, calls) => toolCallArgs.remember(conversationId, calls),
         resolveToolArgs: (conversationId, callId) => toolCallArgs.get(conversationId, callId),
+        ...(deps.getEntryKindSpec ? { getEntryKindSpec: deps.getEntryKindSpec } : {}),
       });
     },
 

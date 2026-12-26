@@ -68,15 +68,6 @@ export interface MessageReply {
   preview: string;
 }
 
-/** `app.feishu-message`（投影为 `role: 'note'`）的结构化字段，供主对话按飞书消息气泡渲染。 */
-export interface FeishuMessageEntryData {
-  sender: string;
-  /** `'owner'` = 主人，`'member'` = 群成员；旧数据或未知值缺省。 */
-  role?: 'owner' | 'member';
-  /** 飞书消息纯文本正文（不含 `飞书 · 发送人：` 前缀）；仅图片时为 `''`。 */
-  text: string;
-}
-
 /** 结构化的用户斜杠指令元信息（技能调用 `/skill:<name>` 或外部 ACP `/acp:<id>` / `/<id>`）。 */
 export interface UserSlashCommand {
   kind: 'skill' | 'acp';
@@ -295,8 +286,10 @@ export interface ThreadEntry {
   swarmWake?: SwarmWakeEntryData;
   /** `note` only: structured Swarm notice payload (close / coordinator pause / coordinator failure). */
   swarmNotice?: SwarmNoticeEntryData;
-  /** `note` only (`app.feishu-message`): structured Feishu group message payload for bubble rendering. */
-  feishu?: FeishuMessageEntryData;
+  /** `note` / plugin entry kinds: structured metadata passed to custom entry renderers. */
+  pluginData?: Record<string, unknown>;
+  /** When `true`, UI keeps this entry standalone instead of folding it into work cards or dispatch groups. */
+  standalone?: true;
   /** `assistant` only: read-only per-message runtime telemetry for message footer plugins. */
   telemetry?: EntryTelemetry;
   /**

@@ -1,4 +1,5 @@
 import { t, type MessageKey } from '../i18n';
+import { toolLabelsRegistry } from '../../plugins/toolLabelsRegistry';
 
 /**
  * 内部工具名 → 面向用户的中文标签（界面不显示工具原名）。
@@ -76,7 +77,6 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   cancel_subagent: '停止分身',
   send_message: '向 Bot 发消息',
   send_file: '发送文件',
-  feishu_send: '发到飞书群',
   request_secret: '请求安全凭据',
   list_secrets: '查看已保存凭据',
   report_to_user: '向用户汇报',
@@ -167,7 +167,6 @@ const TOOL_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
   cancel_subagent: 'chat.tool.cancelSubagent',
   send_message: 'chat.tool.sendMessage',
   send_file: 'chat.tool.sendFile',
-  feishu_send: 'chat.tool.feishuSend',
   request_secret: 'chat.tool.requestSecret',
   list_secrets: 'chat.tool.listSecrets',
   report_to_user: 'chat.tool.reportToUser',
@@ -318,6 +317,8 @@ export function getToolLabel(toolName?: string, toolArgs?: Record<string, unknow
     if (refined) return refined;
   }
   if (Object.prototype.hasOwnProperty.call(TOOL_LABEL_KEYS, toolName)) return t(TOOL_LABEL_KEYS[toolName]!);
+  const pluginLabel = toolLabelsRegistry.get(toolName);
+  if (pluginLabel) return pluginLabel;
   if (toolName.startsWith(MCP_PREFIX)) return t('chat.tool.externalMcp');
   return t('chat.tool.default');
 }

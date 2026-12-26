@@ -302,10 +302,26 @@ export interface SecretsRefusal {
  * 为什么仍然只用一个归属实现：候选五花八门，但「这个路径是不是凭据目录」必须只有一个答案，
  * 否则 `read` 拒、`bash` 放行这种漂移迟早重演。
  */
+function collectArgPathCandidates(args: Record<string, unknown>, keys: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === 'string' && val.trim() !== '') {
+      out.push(val);
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string' && item.trim() !== '') out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
 export function protectedSecretsRefusal(
   tool: string,
   args: Record<string, unknown>,
   root: string,
+  kernelToolPathArgs?: (tool: string) => readonly string[] | undefined,
 ): SecretsRefusal | undefined {
   if (SHELL_TOOLS.has(tool)) {
     const hit = findProtectedSecretsInCommand(root, typeof args.command === 'string' ? args.command : '');
@@ -319,19 +335,29 @@ export function protectedSecretsRefusal(
     FS_READ_TOOLS.has(tool) ||
     FS_WRITE_TOOLS.has(tool) ||
     tool === 'send_file' ||
-    (tool === 'feishu_send' && typeof args.image === 'string' && args.image.trim() !== '') ||
     (tool === 'acp_run' && typeof args.cwd === 'string' && args.cwd.trim() !== '');
-  if (!covered) return undefined;
-  const rawPath = tool === 'acp_run' ? String(args.cwd) : tool === 'feishu_send' ? String(args.image) : typeof args.path === 'string' ? args.path : '.';
-  if (!isProtectedSecretsTarget(root, rawPath)) return undefined;
-  const capability: Capability = FS_WRITE_TOOLS.has(tool)
-    ? 'fs.write.outside'
-    : tool === 'send_file' || tool === 'feishu_send'
-      ? 'bot.message'
-      : tool === 'acp_run'
-        ? 'acp.delegate'
-        : 'fs.read.outside';
-  return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+  if (covered) {
+    const rawPath = tool === 'acp_run' ? String(args.cwd) : typeof args.path === 'string' ? args.path : '.';
+    if (isProtectedSecretsTarget(root, rawPath)) {
+      const capability: Capability = FS_WRITE_TOOLS.has(tool)
+        ? 'fs.write.outside'
+        : tool === 'send_file'
+          ? 'bot.message'
+          : tool === 'acp_run'
+            ? 'acp.delegate'
+            : 'fs.read.outside';
+      return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+    }
+  }
+  const dynamicKeys = kernelToolPathArgs?.(tool);
+  if (dynamicKeys && dynamicKeys.length > 0) {
+    for (const rawPath of collectArgPathCandidates(args, dynamicKeys)) {
+      if (isProtectedSecretsTarget(root, rawPath)) {
+        return { capability: 'fs.read.outside', refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+      }
+    }
+  }
+  return undefined;
 }
 
 const log = createLogger('secrets-guard');

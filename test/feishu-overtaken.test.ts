@@ -7,9 +7,8 @@ import test from 'node:test';
 import { newApp, until } from './helpers/feishu-connect.js';
 import { connected, data, HERE, nothingLeft, plainChinese, refusal, world } from './helpers/feishu-world.js';
 
-const { getFeishuBinding, insertFeishuBinding, listFeishuCandidates } = await import('../src/db/feishu.js');
-const { readFeishuSecret } = await import('../src/domain/feishu-secrets.js');
-const { FEISHU_LINK_TEXT } = await import('../src/runtime/feishu/link.js');
+const { getFeishuBinding, insertFeishuBinding, listFeishuCandidates } = await import('../kernel-plugins/feishu/server/db.js');
+const { FEISHU_LINK_TEXT } = await import('../kernel-plugins/feishu/server/link.js');
 
 const COPY = { hostname: 'host-copy', dataDir: data };
 const GOOD = { external: false, chatStatus: 'normal', name: '家' };
@@ -66,7 +65,7 @@ test('enable overtaken by an unbind and a new scan: the new app keeps its creden
   await until(() => c.registrations.status(c.botId, started.sessionId)?.status === 'success', 'scanned again');
   enable.answer(GOOD);
   assert.deepEqual(await said(enable.outcome), [409, FEISHU_LINK_TEXT.changed]);
-  assert.deepEqual(readFeishuSecret(c.botId), { appId: app.appId, appSecret: app.appSecret, enabledOn: COPY });
+  assert.deepEqual(c.w.secrets.read(c.botId), { appId: app.appId, appSecret: app.appSecret, enabledOn: COPY });
   const binding = getFeishuBinding(c.w.db, c.botId)!;
   assert.deepEqual([binding.appId, binding.status], [app.appId, 'waiting_group']);
   await c.link.stop();
@@ -78,7 +77,7 @@ test('enable overtaken by a change of group: refused, nothing recorded', async (
   assert.equal(await c.service.rebind(c.botId, false), true);
   enable.answer(GOOD);
   assert.deepEqual(await said(enable.outcome), [409, FEISHU_LINK_TEXT.changed]);
-  assert.deepEqual(readFeishuSecret(c.botId)?.enabledOn, HERE);
+  assert.deepEqual(c.w.secrets.read(c.botId)?.enabledOn, HERE);
   assert.equal(getFeishuBinding(c.w.db, c.botId)?.status, 'waiting_group');
 });
 
@@ -113,7 +112,7 @@ test('two enables at once: one that ends does not take the group read away from 
   second.answer(GOOD);
   assert.equal(await said(second.outcome), undefined);
   assert.equal(getFeishuBinding(c.w.db, c.botId)?.status, 'active');
-  assert.deepEqual(readFeishuSecret(c.botId)?.enabledOn, COPY);
+  assert.deepEqual(c.w.secrets.read(c.botId)?.enabledOn, COPY);
   assert.equal(c.w.fake.open().length, 1);
   await c.link.stop();
 
@@ -160,7 +159,7 @@ test('enable: a group read that never answers ends, and takes its credentials wi
   // An answer after that changes nothing.
   enable.answer(GOOD);
   await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(readFeishuSecret(c.botId)?.enabledOn, HERE);
+  assert.deepEqual(c.w.secrets.read(c.botId)?.enabledOn, HERE);
   assert.equal(getFeishuBinding(c.w.db, c.botId)?.status, 'suspended');
   assert.equal(c.w.fake.open().length, 0);
 });

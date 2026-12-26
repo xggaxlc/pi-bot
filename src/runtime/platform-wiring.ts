@@ -13,6 +13,7 @@ import type { MemoryStore } from '../memory/store.js';
 import { ActivityFeed } from './activity-feed.js';
 import { enrichApproval } from './approval-helpers.js';
 import { createApprovals, type ApprovalsController } from './approvals.js';
+import { createKernelToolSecurityLookups } from './approval-requester-chain.js';
 import { CollabService } from './collab-service.js';
 import { CompactionGate } from './compaction-gate.js';
 import { ConversationService, type ThreadSubscription } from './conversation-service.js';
@@ -47,10 +48,6 @@ import {
   type UsagePost,
 } from './usage-post.js';
 import { WebhookInboxService } from './webhooks.js';
-import { FeishuLink } from './feishu/link.js';
-import { FeishuRegistrations } from './feishu/registration.js';
-import { requesterOf } from './feishu/requester.js';
-import { FeishuService, isFeishuRequestId } from './feishu/service.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
 import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
@@ -108,6 +105,7 @@ export interface PlatformWiringHost {
   applyUploadsRetention(options?: { now?: number; purge?: boolean; backup?: () => Promise<void> | void }): Promise<UploadsRetentionResult>;
   extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
   isKernelTool?: (tool: string) => boolean;
+  kernel?: import('../kernel/host.js').PluginKernel;
   onConversationReset?: (conversationId: string) => void;
   clearTelemetryConversation?: (conversationId: string) => void;
   purgeBotPluginData?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
@@ -145,9 +143,6 @@ export interface PlatformCollaborators {
   readonly backgroundJobs: BackgroundJobService;
   readonly browserExt: BrowserExtRelay;
   readonly webhooks: WebhookInboxService;
-  readonly feishu: FeishuService;
-  readonly feishuLink: FeishuLink;
-  readonly feishuRegistrations: FeishuRegistrations;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
   readonly scheduler: SchedulerService;
@@ -159,6 +154,7 @@ export interface PlatformCollaborators {
 
 /** Instantiate and wire all internal collaborators for `Platform`. */
 export function createPlatformCollaborators(host: PlatformWiringHost): PlatformCollaborators {
+  const { toolPathArgs, isBuiltinKernelTool, kernelToolMeta } = createKernelToolSecurityLookups(host.kernel);
   const usagePost = createUsagePost({ db: host.db, harness: host.harness });
   const migrations = createMigrations({ store: host.store });
   const approvals = createApprovals({
@@ -169,16 +165,19 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     whoIs: host.whoIs,
     extensionToolRisk: host.extensionToolRisk,
     isKernelTool: host.isKernelTool,
+    kernelToolMeta,
+    isBuiltinKernelTool,
+    kernelToolPathArgs: toolPathArgs,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
-    requesterOf: (call) =>
-      requesterOf({ db: host.db.db, harness: host.harness, hasActiveAcpRun: (id) => conversations.hasActiveAcpRun(id) }, call),
   });
   const riskClassifier = new RiskClassifier({
     autoClassifier: createModelRiskClassifier(host.models, host.store, (report) =>
       recordDirectModelCallUsage({ db: host.db }, report),
     ),
     isKernelTool: host.isKernelTool,
+    toolPathArgs,
+    isBuiltinKernelTool,
   });
   let secretRequests!: SecretRequests;
   let followUps!: FollowUpService;
@@ -195,6 +194,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     pendingFollowUpsOf: (conversationId) =>
       host.db.listFollowUps({ conversationId, status: 'pending', limit: 50 }).map(toFollowUpView),
     backgroundJobsOf: (conversationId) => backgroundJobs.listVisibleJobsForConversation(conversationId),
+    getEntryKindSpec: (kind) => host.kernel?.channels.getEntryKindSpec(kind),
   });
   const threadQuery = new ThreadQuery({ harness: host.harness, live, db: host.db.db });
 
@@ -202,7 +202,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   let activityFeed!: ActivityFeed;
   // 先声明后构造（P2）：下面的 `work` 闭包里就用到它，声明留在构造点之前不会造成 TDZ（构造期同步回调也不会炸）。
   let conversations!: ConversationService;
-  let feishu!: FeishuService;
   let backgroundJobs!: BackgroundJobService;
   const toRunningStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
     id: job.id,
@@ -328,18 +327,33 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     releaseApprovals: host.releaseApprovals,
     queuedHandoffs: (conversationId) => collab.queuedHandoffs(conversationId),
     markInterruptedHandoffs: (pending) => collab.markInterruptedHandoffs(pending),
-    // Feishu messages use the same three ports as work receipts, routed by request id prefix.
-    recoverWithdrawnReceipt: (requestId) =>
-      isFeishuRequestId(requestId) ? feishu.recoverWithdrawn(requestId) : workRuntime.recoverWithdrawnReceipt(requestId),
-    markWithdrawnReceipt: (requestId) =>
-      isFeishuRequestId(requestId) ? feishu.markWithdrawn(requestId) : workRuntime.markWithdrawnReceipt(requestId),
-    clearWithdrawnReceipt: (requestId) =>
-      isFeishuRequestId(requestId) ? feishu.clearWithdrawn(requestId) : workRuntime.clearWithdrawnReceipt(requestId),
+    // Route receipt withdrawal/recovery through kernel plugin handlers first, then work runtime.
+    recoverWithdrawnReceipt: async (requestId) => {
+      const handled = await host.kernel?.channels.recoverWithdrawnReceipt(requestId);
+      if (handled === 'handled') return 'handled';
+      return workRuntime.recoverWithdrawnReceipt(requestId);
+    },
+    markWithdrawnReceipt: (requestId) => {
+      if (host.kernel?.channels.markWithdrawnReceipt(requestId)) return;
+      workRuntime.markWithdrawnReceipt(requestId);
+    },
+    clearWithdrawnReceipt: (requestId) => {
+      if (host.kernel?.channels.clearWithdrawnReceipt(requestId)) return;
+      workRuntime.clearWithdrawnReceipt(requestId);
+    },
     onUnreadAppended: (conversationId) => activityFeed.noteEntryActivity(conversationId),
     onLiveRunningChange: (conversationId, botId, running, waitingForUser) => {
       host.handleLiveRunningChange(conversationId, botId, running, waitingForUser);
-      if (!running) feishu.onRunEnded(botId);
+      if (!running) {
+        const info = { conversationId, ...(botId ? { botId } : {}) };
+        host.kernel?.lifecycle.notifyConversationRunEnded(info);
+        host.kernel?.channels.handleConversationRunEnded(info);
+      }
     },
+    getWakeSourceHandler: (sourceKind) => host.kernel?.channels.getWakeSourceHandler(sourceKind),
+    isImmutableEntryKind: (kind) => host.kernel?.channels.isImmutableEntryKind(kind) ?? false,
+    isImmutableWakeSource: (sourceKind) => host.kernel?.channels.isImmutableWakeSource(sourceKind) ?? false,
+    listPromptSections: (context) => host.kernel?.acp.listPromptSectionsForContext(context) ?? [],
     onConversationReset: (conversationId) => {
       swarms?.clearDmProgressNoteCache(conversationId);
       host.onConversationReset?.(conversationId);
@@ -455,6 +469,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     },
     isBotDm: (botId, conversationId) => conversations.isBotDm(botId, conversationId),
     now: host.workClock,
+    activityCategoryOf: (tool) => host.kernel?.harness.toolActivityCategoryOf(tool) ?? host.kernel?.acp.toolActivityCategoryOf(tool),
   });
   backgroundJobs = new BackgroundJobService({
     db: host.db,
@@ -480,24 +495,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     deliverAcpWebhookBatch: (input) => conversations.deliverAcpWebhookBatch(input),
-  });
-  feishu = new FeishuService({
-    db: host.db.db,
-    store: host.store,
-    harness: host.harness,
-    ensureDmThread: host.ensureDmThread,
-    subscribe: host.subscribe,
-    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
-    deliverAcpFeishuMessage: (input) => conversations.deliverAcpFeishuMessage(input),
-    hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
-    isRecovering: (conversationId) => conversations.isRecovering(conversationId),
-    resetThread: (conversationId) => host.resetThread(conversationId),
-  });
-  const feishuLink = new FeishuLink({ db: host.db.db, store: host.store, service: feishu });
-  const feishuRegistrations = new FeishuRegistrations({
-    db: host.db.db,
-    link: feishuLink,
-    botExists: (botId) => host.store.getBot(botId) !== undefined,
   });
   collab = new CollabService({
     db: host.db,
@@ -707,16 +704,13 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
-    deleteFeishuForBot: (botId) => feishuLink.forgetBot(botId),
-    // A bot of the same id that was restored or created again owns the binding now.
-    deleteFeishuForExpiredBot: (botId) => {
-      if (!host.store.getBot(botId)) feishuLink.forgetBot(botId);
-    },
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
-    pruneFeishu: () => feishu.prune(),
     clearTelemetryConversation: host.clearTelemetryConversation,
     purgeBotPluginData: host.purgeBotPluginData,
+    onBotPurged: (botId, reason) =>
+      reason === 'trash_expired' && host.store.getBot(botId) ? undefined : host.kernel?.lifecycle.notifyBotPurged(botId, reason),
+    runPluginRetention: () => host.kernel?.lifecycle.runRetention() ?? Promise.resolve({ pruned: 0, failures: [] }),
   });
 
   return {
@@ -737,9 +731,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     backgroundJobs,
     browserExt,
     webhooks,
-    feishu,
-    feishuLink,
-    feishuRegistrations,
     collab,
     memoryService,
     scheduler,

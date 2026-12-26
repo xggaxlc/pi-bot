@@ -12,25 +12,32 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 
 const { app, platform } = await import('../src/server.js');
-const F = await import('../src/db/feishu.js');
+const { KernelUploadsService } = await import('../src/kernel/uploads-service.js');
+const F = await import('../kernel-plugins/feishu/server/db.js');
+const { createFeishuSchema } = await import('../kernel-plugins/feishu/server/schema.js');
 const { migrateBotDb } = await import('../src/db/schema.js');
 const { createApproval, getApproval } = await import('../src/db/approvals.js');
-const { renderFeishuMessage } = await import('../src/domain/feishu-prompt.js');
-const { feishuSendRelease, feishuSendVisible } = await import('../src/domain/feishu-send.js');
-const { nativeContent, savedImagePath } = await import('../src/runtime/feishu/images.js');
-const { fromNormalized } = await import('../src/runtime/feishu/inbound.js');
-const { createLarkPlatformWith } = await import('../src/runtime/feishu/lark-platform.js');
-const { FEISHU_SEND_TEXT } = await import('../src/runtime/feishu/outbox.js');
-const { FeishuSendRejected } = await import('../src/runtime/feishu/transport.js');
+const { renderFeishuMessage } = await import('../kernel-plugins/feishu/server/prompt.js');
+const { FEISHU_SEND_EXTENSION, FEISHU_SEND_GROUP_EXTENSION, FEISHU_SEND_TOOL_META, feishuSendRelease, feishuSendVisible } = await import(
+  '../kernel-plugins/feishu/server/feishu-send-meta.js'
+);
+const { nativeContent, savedImagePath } = await import('../kernel-plugins/feishu/server/images.js');
+const { fromNormalized } = await import('../kernel-plugins/feishu/server/inbound.js');
+const { createLarkPlatformWith } = await import('../kernel-plugins/feishu/server/lark-platform.js');
+const { FEISHU_SEND_TEXT } = await import('../kernel-plugins/feishu/server/outbox.js');
+const { FeishuSendRejected } = await import('../kernel-plugins/feishu/server/transport.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
 const { allowedToolsForKind } = await import('../src/runtime/acp-platform-bridge/formatting.js');
 const { protectedSecretsRefusal } = await import('../src/runtime/approval-helpers.js');
 const { botUploadsDir } = await import('../src/config.js');
 
-const live = platform.db.db;
+const feishu = platform.kernel.root.get('feishu') as import('../kernel-plugins/feishu/index.js').FeishuPluginService;
+const live = new DatabaseSync(path.join(platform.kernel.storage.dataDir('feishu'), 'feishu.db'));
+const uploads = new KernelUploadsService();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const p = platform as any;
 after(async () => {
+  live.close();
   await platform.stop();
   fs.rmSync(data, { recursive: true, force: true });
 });
@@ -42,7 +49,7 @@ function bind(db: DatabaseSync, botId: string, chat = 'oc_1') {
 }
 function memory() {
   const db = new DatabaseSync(':memory:');
-  F.createFeishuSchema(db);
+  createFeishuSchema(db);
   return db;
 }
 /** What the later steps will have written. */
@@ -166,14 +173,14 @@ test('rendering: unchanged without quote and images; a quote cannot forge tags o
 
 test('downloaded images go to the native model inline; one that is gone is only named', () => {
   const image = { key: 'k', storedName: 'a.png', mime: 'image/png', bytes: 3 };
-  assert.equal(nativeContent('imgbot', '正文\n', []), '正文\n');
+  assert.equal(nativeContent(uploads, 'imgbot', '正文\n', []), '正文\n');
   fs.mkdirSync(botUploadsDir('imgbot'), { recursive: true });
-  fs.writeFileSync(savedImagePath('imgbot', image), 'png');
-  const content = nativeContent('imgbot', '正文', [image, { key: 'k2', storedName: 'gone.png' }]) as Array<{ type: string; text?: string; data?: string }>;
+  fs.writeFileSync(savedImagePath(uploads, 'imgbot', image)!, 'png');
+  const content = nativeContent(uploads, 'imgbot', '正文', [image, { key: 'k2', storedName: 'gone.png' }]) as Array<{ type: string; text?: string; data?: string }>;
   assert.deepEqual(content.map((c) => c.type), ['text', 'image']);
   assert.match(content[0]!.text!, /gone\.png/);
   assert.equal(content[1]!.data, Buffer.from('png').toString('base64'));
-  assert.equal(path.dirname(savedImagePath('imgbot', { key: 'k', storedName: '../../x' })), botUploadsDir('imgbot'));
+  assert.equal(path.dirname(savedImagePath(uploads, 'imgbot', { key: 'k', storedName: '../../x' })!), botUploadsDir('imgbot'));
 });
 
 test('the SDK adapter says plainly what is missing without credentials', async () => {
@@ -194,7 +201,7 @@ test('approvals keep who asked; older tables gain the column, odd values are ign
   createApproval(db, { ...base, id: 'a2' });
   assert.deepEqual(getApproval(db, 'a1')!.requestedBy, requestedBy);
   assert.equal('requestedBy' in getApproval(db, 'a2')!, false);
-  for (const odd of ['{', 'null', '[]', '{"source":"web","name":"x","role":"owner"}', '{"source":"feishu","name":"x","role":"admin"}']) {
+  for (const odd of ['{', 'null', '[]', '{"source":"","name":"x","role":"owner"}', '{"source":"feishu","name":"x","role":"admin"}']) {
     db.prepare("UPDATE approvals SET requested_by = ? WHERE id = 'a1'").run(odd);
     assert.equal(getApproval(db, 'a1')!.requestedBy, undefined, odd);
   }
@@ -213,7 +220,7 @@ test('the approval card asks whose message it was, and is made even when that fa
   const input = { conversationId, taskId: '', tool: 'bash', capability: 'shell', args: { command: 'x' }, reason: '', forcePrompt: true };
   const named = make((async (call: unknown) => {
     asked.push(call);
-    return { source: 'feishu', name: '乙', role: 'member' };
+    return { source: 'feishu', sourceLabel: '飞书群', name: '乙', role: 'member' };
   }) as never);
   const first = await named.deferApproval({ ...input, callId: 'call-1' });
   assert.equal(first.status, 'deferred');
@@ -237,19 +244,22 @@ test('feishu_send: hidden while closed and without an active binding; only the m
   const routine = { kind: 'task', taskId: 'sched:s1:r1' };
   bind(live, bot.id, 'oc_send');
   assert.equal(feishuSendRelease.open, true);
-  assert.equal(names(dm).includes('feishu-send'), true);
-  assert.equal(names(routine).includes('feishu-send'), true);
+  assert.equal(feishuSendVisible(live, bot.id), true);
+  assert.equal(names(dm).includes('kernel:feishu:send'), true);
+  assert.equal(names(routine).includes('kernel:feishu:send'), true);
+  assert.equal(names(dm).includes(FEISHU_SEND_GROUP_EXTENSION), true);
 
+  // Release gate is checked directly on the same plugin module instance (PluginKernel loads with ?v= cache busting).
   feishuSendRelease.open = false;
-  assert.equal(names(dm).includes('feishu-send'), false);
+  assert.equal(feishuSendVisible(live, bot.id), false);
 
   feishuSendRelease.open = true;
   for (const thread of [dm, routine]) {
     const list = names(thread);
-    assert.ok(list.includes('feishu-send'));
+    assert.ok(list.includes('kernel:feishu:send'));
     assert.equal(list.at(-1), 'fit-images');
   }
-  for (const taskId of ['t1', 'sa1', 'sw:s:m', 'swc:s']) assert.equal(names({ kind: 'task', taskId }).includes('feishu-send'), false, taskId);
+  for (const taskId of ['t1', 'sa1', 'sw:s:m', 'swc:s']) assert.equal(names({ kind: 'task', taskId }).includes('kernel:feishu:send'), false, taskId);
   for (const kind of ['assignment', 'subagent', 'swarm', 'swarm_coordinator'] as const) assert.equal(allowedToolsForKind(kind).has('feishu_send'), false, kind);
 
   const bridge = new AcpPlatformBridge(() => p.services);
@@ -258,7 +268,8 @@ test('feishu_send: hidden while closed and without an active binding; only the m
   assert.equal(listed(), true);
   F.suspendFeishuBinding(live, bot.id, 'oc_send', 'x', 2);
   assert.equal(feishuSendVisible(live, bot.id), false);
-  assert.deepEqual([names(dm).includes('feishu-send'), listed()], [false, false]);
+  assert.deepEqual([names(dm).includes('kernel:feishu:send'), listed()], [false, false]);
+  assert.equal(FEISHU_SEND_EXTENSION, 'kernel:feishu');
 });
 
 test('feishu_send: a call that comes anyway is refused with the reason', async (t) => {
@@ -267,7 +278,7 @@ test('feishu_send: a call that comes anyway is refused with the reason', async (
   });
   const bot = newBot('Refuse');
   const conversationId = String((await p.ensureDmThread(bot.id)).id);
-  const send = (over: object = {}) => p.services.feishuSend({ botId: bot.id, conversationId, session: 'dm', requestId: 'r', text: '日报', ...over });
+  const send = (over: object = {}) => feishu.service.sendToGroup({ botId: bot.id, conversationId, session: 'dm', requestId: 'r', text: '日报', ...over });
   assert.deepEqual(await send(), { ok: false, message: FEISHU_SEND_TEXT.notBound });
   bind(live, bot.id, 'oc_refuse');
   assert.equal((await send({ session: 'other' })).message, FEISHU_SEND_TEXT.session);
@@ -275,10 +286,27 @@ test('feishu_send: a call that comes anyway is refused with the reason', async (
   const { dispatchBridgeTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/index.js');
   const viaAcp = (sessionKind: string) =>
     dispatchBridgeTool({ getServices: () => p.services, options: {}, remoteBash: {} } as never, { botId: bot.id, conversationId, sessionKind } as never, 'feishu_send', { text: '日报' });
+  const { sendToGroup } = await import('../kernel-plugins/feishu/server/outbox.js');
+  const { FEISHU_LIMITS } = await import('../kernel-plugins/feishu/server/limits.js');
+  const { noopLogger } = await import('../kernel-plugins/feishu/server/types.js');
   feishuSendRelease.open = false;
   try {
-    assert.equal((await send()).message, FEISHU_SEND_TEXT.notOpen);
-    assert.deepEqual(await viaAcp('dm'), { text: FEISHU_SEND_TEXT.notOpen, isError: true });
+    const gated = await sendToGroup(
+      {
+        db: live,
+        store: platform.store,
+        uploads,
+        media: { metadata: async () => ({}) },
+        log: noopLogger,
+        limits: FEISHU_LIMITS,
+        now: () => Date.now(),
+        transport: () => undefined,
+        stopping: () => false,
+        bindingFor: (row) => F.getFeishuBinding(live, row.botId),
+      },
+      { botId: bot.id, conversationId, session: 'dm', requestId: 'r-closed', text: '日报' },
+    );
+    assert.deepEqual(gated, { ok: false, message: FEISHU_SEND_TEXT.notOpen });
   } finally {
     feishuSendRelease.open = true;
   }
@@ -290,9 +318,13 @@ test('feishu_send: a call that comes anyway is refused with the reason', async (
 test('feishu_send is judged like send_file, secrets included', async () => {
   const cap = p.approvals.capabilityOf('feishu_send', { text: 'x' }, data);
   assert.deepEqual([cap.capability, cap.reason], ['bot.message', 'feishu_send → 绑定的飞书群']);
-  const refusal = protectedSecretsRefusal('feishu_send', { image: path.join(data, 'secrets', 'x.png') }, data);
-  assert.equal(refusal?.capability, 'bot.message');
-  assert.equal(protectedSecretsRefusal('feishu_send', { text: 'x' }, path.join(data, 'secrets')), undefined, 'text only');
+  assert.equal(FEISHU_SEND_TOOL_META.capability, 'bot.message');
+  const pathArgsLookup = (tool: string) =>
+    platform.kernel.acp.toolMetaOf(tool)?.pathArgs ?? platform.kernel.harness.toolMetaOf(tool)?.pathArgs;
+  const refusal = protectedSecretsRefusal('feishu_send', { image: path.join(data, 'secrets', 'x.png') }, data, pathArgsLookup);
+  assert.equal(refusal?.capability, 'fs.read.outside');
+  assert.match(refusal?.refused ?? '', /secrets/);
+  assert.equal(protectedSecretsRefusal('feishu_send', { text: 'x' }, path.join(data, 'secrets'), pathArgsLookup), undefined, 'text only');
 });
 
 test('routes: the state shows who may mention the bot and lets it be changed', async () => {
@@ -306,15 +338,15 @@ test('routes: the state shows who may mention the bot and lets it be changed', a
     return { status: res.status, json: JSON.parse(text) };
   };
   bind(live, bot.id, 'oc_routes');
-  assert.equal((await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding.accessMode, 'owner');
+  assert.equal((await call('GET', `/api/p/feishu/bots/${bot.id}`)).json.binding.accessMode, 'owner');
   fill(live, bot.id);
   F.setFeishuWarning(live, F.getFeishuBinding(live, bot.id)!, 'images', '图片权限没有开通。');
-  const { binding } = (await call('GET', `/api/bots/${bot.id}/feishu`)).json;
+  const { binding } = (await call('GET', `/api/p/feishu/bots/${bot.id}`)).json;
   assert.equal(binding.accessMode, 'everyone');
-  const change = await call('PUT', `/api/bots/${bot.id}/feishu/access`, { mode: 'everyone' });
+  const change = await call('PUT', `/api/p/feishu/bots/${bot.id}/access`, { mode: 'everyone' });
   assert.equal(change.status, 200);
   assert.equal(change.json.binding.accessMode, 'everyone');
-  assert.equal((await call('PUT', '/api/bots/nobody/feishu/access', { mode: 'owner' })).status, 404);
+  assert.equal((await call('PUT', '/api/p/feishu/bots/nobody/access', { mode: 'owner' })).status, 404);
   F.startFeishuRebind(live, bot.id, false, 2);
-  assert.equal('accessMode' in (await call('GET', `/api/bots/${bot.id}/feishu`)).json.binding, false);
+  assert.equal('accessMode' in (await call('GET', `/api/p/feishu/bots/${bot.id}`)).json.binding, false);
 });

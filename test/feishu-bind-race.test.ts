@@ -3,20 +3,25 @@
  * Uses an in-memory DB and fake transport; never contacts real Feishu.
  */
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
 import {
   activateFeishuBinding,
-  createFeishuSchema,
   deleteFeishuBot,
   getFeishuMessage,
   insertFeishuBinding,
   listFeishuMessages,
   startFeishuRebind,
   suspendFeishuBinding,
-} from '../src/db/feishu.js';
-import { FeishuService } from '../src/runtime/feishu/service.js';
-import type { FeishuInboundMessage, FeishuOutgoing, FeishuTransport } from '../src/runtime/feishu/transport.js';
+} from '../kernel-plugins/feishu/server/db.js';
+import { createFeishuSchema } from '../kernel-plugins/feishu/server/schema.js';
+import type { FeishuInboundMessage, FeishuOutgoing, FeishuTransport } from '../kernel-plugins/feishu/server/transport.js';
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { FeishuService } = await import('../kernel-plugins/feishu/server/service.js');
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -69,14 +74,31 @@ function makeWorld(options: {
   const service = new FeishuService({
     db,
     store: { getBot: (id) => (options.hasBot ? ({ id, name: id } as never) : undefined) },
-    harness: unused,
+    uploads: {
+      storeInboundAttachments: unused,
+      buildNativeContent: unused,
+      trashBotUploads: unused,
+      uploadPath: unused,
+      uploadUrl: unused,
+      listBotUploads: unused,
+      detectImageMime: unused,
+      readOutboundFile: unused,
+    },
+    media: { metadata: unused },
     ensureDmThread: async () => {
       options.onEnsureDmThread?.();
       throw new Error('stop after kick');
     },
     subscribe: unused,
     refreshBeforeDispatch: unused,
-    deliverAcpFeishuMessage: unused,
+    submitNativeInput: unused,
+    enqueuePersistedAcpWake: unused,
+    hasPersistedAcpWake: unused,
+    inspectSubmission: unused,
+    readNativeOutcome: unused,
+    readAcpTurn: unused,
+    abortSubmission: unused,
+    parkedOnApprovalSince: unused,
     hasActiveAcpRun: () => false,
     isRecovering: () => false,
     resetThread: unused,

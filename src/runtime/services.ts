@@ -10,7 +10,6 @@ import type {
   StartBackgroundJobResult,
 } from './background-jobs.js';
 import type { BotConfig, TaskStatus, BoardTask, ThreadKind, ScheduledTask, ScheduledTaskRun, ModelInfo, ModelRef, ThinkingLevel, WorkProgressKind, FollowUpRecord, FollowUpStatus } from '../domain/types.js';
-import type { FeishuGroupSendInput, FeishuGroupSendResult } from './feishu/outbox.js';
 import type { ReportToUserResult } from './platform.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './scheduler.js';
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
@@ -229,8 +228,6 @@ export interface PluginServices {
     /** Pre-read bytes (kept for direct programmatic callers/tests). */
     source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }>;
-  /** `feishu_send`: one message to the bot's bound Feishu group. Checks the session and the binding itself. */
-  feishuSend?(input: FeishuGroupSendInput): Promise<FeishuGroupSendResult>;
 
   /** Security: decide a call, asking the user when the policy says `ask`. */
   evaluateCall(input: {

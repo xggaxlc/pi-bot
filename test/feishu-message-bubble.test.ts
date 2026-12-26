@@ -1,10 +1,94 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 
+import { KernelClientBundler } from '../src/kernel/client-bundler.js';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
 import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
 import { h, importWeb } from './helpers/web.js';
 import { installMinimalDom, renderElement, renderer } from './helpers/web-render.js';
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { default: feishuPlugin } = await import('../kernel-plugins/feishu/index.js');
+const { noopLogger } = await import('../kernel-plugins/feishu/server/types.js');
+
+// Capture the exact entry-kind spec registered by kernel-plugins/feishu/index.ts.
+const entryKindSpecs = new Map<string, any>();
+{
+  const noopDispose = () => () => {};
+  const memDb = new DatabaseSync(':memory:');
+  feishuPlugin.apply({
+    logger: () => noopLogger,
+    storage: { openDb: () => memDb },
+    secrets: { scoped: () => ({ get: () => undefined, set: () => ({ name: '', createdAt: 0, updatedAt: 0 }), delete: () => false, list: () => [] }) },
+    db: { db: memDb },
+    lifecycle: {
+      dataDir: '/tmp',
+      isTestMode: () => true,
+      listTrashBots: () => [],
+      subscribeConversation: () => {},
+      refreshBeforeDispatch: async () => {},
+      hasActiveAcpRun: () => false,
+      isConversationRecovering: () => false,
+      resetThread: async () => {},
+      harness: () => ({}),
+      onBeforeResume: noopDispose,
+      onReady: noopDispose,
+      onBeforeStop: noopDispose,
+      onBotPurged: noopDispose,
+      onRetention: noopDispose,
+      onConversationRunEnded: noopDispose,
+    },
+    store: { getBot: () => undefined },
+    uploads: {},
+    media: {},
+    conversations: { ensureDmThread: async () => { throw new Error('unused'); } },
+    channels: {
+      registerWakeSource: noopDispose,
+      registerReceiptHandler: noopDispose,
+      registerEntryKind: (_pluginId: string, kind: string, spec: any) => {
+        entryKindSpecs.set(kind, spec);
+        return () => {};
+      },
+    },
+    http: { mountApi: noopDispose },
+    harness: { registerExtension: noopDispose },
+    acp: { registerPromptSection: noopDispose, registerTool: noopDispose },
+    approvals: { registerRequesterResolver: noopDispose },
+    events: { subscribe: noopDispose },
+    provide: () => {},
+    effect: () => {},
+  } as never);
+  memDb.close();
+}
+
+const { installPlatformModules } = await importWeb<{ installPlatformModules: () => void }>('plugins/platformModules');
+const { slotRegistry } = await importWeb<{ slotRegistry: any }>('plugins/slotRegistry');
+installPlatformModules();
+(globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__ ??= () => {};
+const clientBundle = await new KernelClientBundler().bundle('feishu', path.resolve('kernel-plugins/feishu'), 'client.tsx');
+const feishuClientMod = (await import(
+  `data:text/javascript;base64,${Buffer.from(clientBundle.code, 'utf8').toString('base64')}`
+)) as { default: { apply: (ctx: any) => void } };
+feishuClientMod.default.apply({
+  pluginId: 'feishu',
+  slots: {
+    registerKeyed: (name: string, key: string, component: any, opts?: any) =>
+      slotRegistry.registerKeyed(name, key, component, { ...opts, pluginId: 'feishu' }),
+    registerList: (name: string, component: any, opts?: any) =>
+      slotRegistry.registerList(name, component, { ...opts, pluginId: 'feishu' }),
+    registerSingle: (name: string, component: any, opts?: any) =>
+      slotRegistry.registerSingle(name, component, { ...opts, pluginId: 'feishu' }),
+    registerChain: (name: string, component: any, opts?: any) =>
+      slotRegistry.registerChain(name, component, { ...opts, pluginId: 'feishu' }),
+  },
+  toolLabels: { register: () => () => {} },
+  api: {},
+  effect: () => {},
+});
 
 const { ChatEntryRow } = await importWeb<{ ChatEntryRow: any }>('features/chat/ChatEntryRow');
 const { MessageBubbleRow } = await importWeb<{ MessageBubbleRow: any }>('features/chat/entry/MessageBubbleRow');
@@ -39,6 +123,7 @@ const formatDeps = {
   markAttachmentHidden: () => {},
   decisionOf: () => undefined,
   dispatchToolName: 'assign_task',
+  getEntryKindSpec: (kind: string) => entryKindSpecs.get(kind),
 };
 
 function feishuRecord(id: number, data: unknown): EntryRecord {
@@ -101,7 +186,7 @@ function collectText(node: any): string {
   return collectText(node.children);
 }
 
-test('formatThreadEntry: projects app.feishu-message owner/member/image/image-only/legacy while preserving role and text', () => {
+test('formatThreadEntry: projects app.feishu-message owner/member/image/image-only/legacy via pluginData while preserving role and text', () => {
   const owner = formatThreadEntry(
     feishuRecord(1, { messageId: 'om_1', sender: '张三', role: '主人', text: '早上好\n第二行', at: SAMPLE_TS }),
     formatDeps,
@@ -109,7 +194,8 @@ test('formatThreadEntry: projects app.feishu-message owner/member/image/image-on
   assert.equal(owner?.role, 'note');
   assert.equal(owner?.text, '飞书 · 张三：早上好\n第二行');
   assert.equal(owner?.ts, SAMPLE_TS);
-  assert.deepEqual(owner?.feishu, { sender: '张三', role: 'owner', text: '早上好\n第二行' });
+  assert.equal(owner?.standalone, true);
+  assert.deepEqual(owner?.pluginData, { sender: '张三', role: 'owner', text: '早上好\n第二行' });
   assert.equal(owner?.attachments, undefined);
 
   const member = formatThreadEntry(
@@ -118,7 +204,7 @@ test('formatThreadEntry: projects app.feishu-message owner/member/image/image-on
   );
   assert.equal(member?.role, 'note');
   assert.equal(member?.text, '飞书 ·  李四 ：收到');
-  assert.deepEqual(member?.feishu, { sender: '李四', role: 'member', text: '收到' });
+  assert.deepEqual(member?.pluginData, { sender: '李四', role: 'member', text: '收到' });
 
   const withImage = formatThreadEntry(
     feishuRecord(3, {
@@ -131,7 +217,7 @@ test('formatThreadEntry: projects app.feishu-message owner/member/image/image-on
     }),
     formatDeps,
   );
-  assert.deepEqual(withImage?.feishu, { sender: '张三', role: 'owner', text: '看这张图' });
+  assert.deepEqual(withImage?.pluginData, { sender: '张三', role: 'owner', text: '看这张图' });
   assert.deepEqual(withImage?.attachments, [sampleImage]);
 
   const imageOnly = formatThreadEntry(
@@ -147,26 +233,26 @@ test('formatThreadEntry: projects app.feishu-message owner/member/image/image-on
   );
   assert.equal(imageOnly?.role, 'note');
   assert.equal(imageOnly?.text, '飞书 · 李四：');
-  assert.deepEqual(imageOnly?.feishu, { sender: '李四', role: 'member', text: '' });
+  assert.deepEqual(imageOnly?.pluginData, { sender: '李四', role: 'member', text: '' });
   assert.deepEqual(imageOnly?.attachments, [sampleImage]);
 
   const legacyNoRole = formatThreadEntry(
     feishuRecord(5, { messageId: 'om_5', sender: '老王', text: '历史消息', at: SAMPLE_TS }),
     formatDeps,
   );
-  assert.deepEqual(legacyNoRole?.feishu, { sender: '老王', text: '历史消息' });
+  assert.deepEqual(legacyNoRole?.pluginData, { sender: '老王', text: '历史消息' });
 
   const legacyNoSender = formatThreadEntry(
     feishuRecord(6, { text: '匿名旧消息' }),
     formatDeps,
   );
   assert.equal(legacyNoSender?.ts, 0);
-  assert.deepEqual(legacyNoSender?.feishu, { sender: '', text: '匿名旧消息' });
+  assert.deepEqual(legacyNoSender?.pluginData, { sender: '', text: '匿名旧消息' });
 
   const legacyEmpty = formatThreadEntry(feishuRecord(7, {}), formatDeps);
   assert.equal(legacyEmpty?.role, 'note');
   assert.equal(legacyEmpty?.text, '飞书 · ：');
-  assert.equal(legacyEmpty?.feishu, undefined);
+  assert.deepEqual(legacyEmpty?.pluginData, { sender: '', text: '' });
 
   const imageOnlyNoText = formatThreadEntry(
     feishuRecord(71, {
@@ -178,24 +264,24 @@ test('formatThreadEntry: projects app.feishu-message owner/member/image/image-on
     }),
     formatDeps,
   );
-  assert.deepEqual(imageOnlyNoText?.feishu, { sender: '张三', role: 'owner', text: '' });
+  assert.deepEqual(imageOnlyNoText?.pluginData, { sender: '张三', role: 'owner', text: '' });
   assert.deepEqual(imageOnlyNoText?.attachments, [sampleImage]);
 
   const whitespaceNoImage = formatThreadEntry(
     feishuRecord(72, { messageId: 'om_72', sender: '张三', role: '主人', text: '   \n  ', at: SAMPLE_TS }),
     formatDeps,
   );
-  assert.equal(whitespaceNoImage?.feishu, undefined);
+  assert.deepEqual(whitespaceNoImage?.pluginData, { sender: '张三', role: 'owner', text: '   \n  ' });
 
   const legacyNull = formatThreadEntry(feishuRecord(8, null), formatDeps);
-  assert.equal(legacyNull?.feishu, undefined);
+  assert.deepEqual(legacyNull?.pluginData, { sender: '', text: '' });
 
   const bgJob = formatThreadEntry(
     { id: 9, conversationId: 1, kind: 'app.bg-job-done', data: { summary: '后台任务已完成' } } as EntryRecord,
     formatDeps,
   );
   assert.equal(bgJob?.role, 'note');
-  assert.equal(bgJob?.feishu, undefined);
+  assert.equal(bgJob?.pluginData, undefined);
 });
 
 test('ChatEntryRow renders Feishu owner short message as right-aligned bubble without "你" or member badge', () => {
@@ -206,7 +292,7 @@ test('ChatEntryRow renders Feishu owner short message as right-aligned bubble wi
     kind: 'app.feishu-message',
     role: 'note',
     text: '飞书 · 张三：第一行\n第二行',
-    feishu: { sender: '张三', role: 'owner', text: '第一行\n第二行' },
+    pluginData: { sender: '张三', role: 'owner', text: '第一行\n第二行' },
     ts: SAMPLE_TS,
     seq: 1,
   };
@@ -238,7 +324,7 @@ test('ChatEntryRow renders member badge only when feishu.role is member, never f
     kind: 'app.feishu-message',
     role: 'note',
     text: '飞书 · 李四：大家好',
-    feishu: { sender: '李四', role: 'member', text: '大家好' },
+    pluginData: { sender: '李四', role: 'member', text: '大家好' },
     ts: SAMPLE_TS,
     seq: 2,
   };
@@ -254,7 +340,7 @@ test('ChatEntryRow renders member badge only when feishu.role is member, never f
   const legacyEntry = {
     ...memberEntry,
     id: 'f2b',
-    feishu: { sender: '老王', text: '旧消息无角色' },
+    pluginData: { sender: '老王', text: '旧消息无角色' },
     ts: 0,
   };
   const legacyRender = renderWithDom(h(ChatEntryRow, rowProps(legacyEntry, { displayTs: 0 })));
@@ -279,7 +365,7 @@ test('Feishu long message collapses by default, expands/collapses on click, and 
     kind: 'app.feishu-message',
     role: 'note',
     text: `飞书 · 李四：${longText}`,
-    feishu: { sender: '李四', role: 'member', text: longText },
+    pluginData: { sender: '李四', role: 'member', text: longText },
     ts: SAMPLE_TS,
     seq: 3,
   };
@@ -317,7 +403,7 @@ test('Feishu image-only message renders right-aligned attachment without empty b
     kind: 'app.feishu-message',
     role: 'note',
     text: '飞书 · 李四：',
-    feishu: { sender: '李四', role: 'member', text: '' },
+    pluginData: { sender: '李四', role: 'member', text: '' },
     attachments: [sampleImage],
     ts: SAMPLE_TS,
     seq: 4,
@@ -355,7 +441,7 @@ test('Feishu body renders HTML and Markdown literally as plain text', () => {
     kind: 'app.feishu-message',
     role: 'note',
     text: `飞书 · 成员甲：${hostile}`,
-    feishu: { sender: '成员甲', role: 'member', text: hostile },
+    pluginData: { sender: '成员甲', role: 'member', text: hostile },
     ts: SAMPLE_TS,
     seq: 5,
   };
@@ -382,8 +468,9 @@ test('Feishu entries are never collapsed or folded, while plain system notes sta
     conversationId: '1',
     kind: 'app.feishu-message',
     role: 'note',
+    standalone: true,
     text: '飞书 · 张三：跟进一下',
-    feishu: { sender: '张三', role: 'owner', text: '跟进一下' },
+    pluginData: { sender: '张三', role: 'owner', text: '跟进一下' },
     ts: SAMPLE_TS,
     seq: 6,
   };
@@ -461,7 +548,7 @@ test('i18n renders Feishu label and member badge across zh-Hans, zh-Hant, and en
     kind: 'app.feishu-message',
     role: 'note',
     text: '飞书 · Alex：Hi',
-    feishu: { sender: 'Alex', role: 'member', text: 'Hi' },
+    pluginData: { sender: 'Alex', role: 'member', text: 'Hi' },
     ts: SAMPLE_TS,
     seq: 9,
   };

@@ -13,7 +13,6 @@ import type { EnvTarget, Extension } from '@earendil-works/pi-durable';
 import type { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { PATHS } from '../config.js';
 import type { BotDb } from '../db.js';
-import { FEISHU_SEND_EXTENSION } from '../domain/feishu-send.js';
 import type { BotConfig, ThreadKind } from '../domain/types.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
@@ -87,9 +86,6 @@ export function createPluginRegistry(extensions: Map<string, Extension>): Return
   // 不在 `PLUGIN_META` 里（不是可开关的插件）：只挂到 `swc:` Swarm 协调者工作会话上。
   const swarmCoordinator = extensions.get(SWARM_COORDINATOR_EXTENSION);
   if (swarmCoordinator) registry.install(swarmCoordinator);
-  // Not in `PLUGIN_META`: only on conversations of a bot bound to a Feishu group (`extensionsForThread`).
-  const feishuSend = extensions.get(FEISHU_SEND_EXTENSION);
-  if (feishuSend) registry.install(feishuSend);
   return registry;
 }
 

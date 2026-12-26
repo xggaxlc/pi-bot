@@ -264,9 +264,10 @@ export interface ApprovalSource {
 
 /** Whose message caused the turn that asks for approval. Display only; never part of a decision. */
 export interface ApprovalRequester {
-  source: 'feishu';
+  source: string;
+  sourceLabel?: string;
   name: string;
-  role: 'owner' | 'member';
+  role: 'owner' | 'member' | 'external';
 }
 
 export interface ApprovalRequest {

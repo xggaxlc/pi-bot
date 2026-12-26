@@ -7,13 +7,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { newApp, SECRET, until } from './helpers/feishu-connect.js';
-import { connected, data, HERE, nothingLeft, plainChinese, refusal, secretFile, world } from './helpers/feishu-world.js';
+import { connected, data, hasSecret, HERE, nothingLeft, plainChinese, refusal, secretVaultFile, world } from './helpers/feishu-world.js';
 
-const { getFeishuBinding, insertFeishuBinding, listFeishuCandidates } = await import('../src/db/feishu.js');
-const { readFeishuSecret, writeFeishuSecret } = await import('../src/domain/feishu-secrets.js');
+const { getFeishuBinding, insertFeishuBinding, listFeishuCandidates } = await import('../kernel-plugins/feishu/server/db.js');
 const { collectAllSecretValuesForRedaction } = await import('../src/domain/secrets.js');
-const { FEISHU_LINK_TEXT } = await import('../src/runtime/feishu/link.js');
-const { FEISHU_REGISTER_TEXT } = await import('../src/runtime/feishu/registration.js');
+const { FEISHU_LINK_TEXT } = await import('../kernel-plugins/feishu/server/link.js');
+const { FEISHU_REGISTER_TEXT } = await import('../kernel-plugins/feishu/server/registration.js');
 
 const mode = (file: string) => fs.statSync(file).mode & 0o777;
 
@@ -30,11 +29,11 @@ test('scan: success writes credentials, binding and connection, also when nobody
   await until(() => w.fake.open().length === 1, 'connection');
   const binding = getFeishuBinding(w.db, botId)!;
   assert.deepEqual([binding.appId, binding.botOpenId, binding.expectedOwnerOpenId, binding.status], [app.appId, 'ou_bot_0000', app.ownerOpenId, 'waiting_group']);
-  // The person who scanned is in the binding row now; the file holds the credentials and where they are enabled.
-  assert.deepEqual(readFeishuSecret(botId), { appId: app.appId, appSecret: app.appSecret, enabledOn: HERE });
-  assert.equal(mode(secretFile(botId)), 0o600);
-  assert.equal(mode(path.dirname(secretFile(botId))), 0o700);
-  assert.deepEqual(fs.readdirSync(path.dirname(secretFile(botId))).filter((f) => f.endsWith('.tmp')), []);
+  // The person who scanned is in the binding row now; the vault holds only appSecret and feishu_app_credentials holds metadata.
+  assert.deepEqual(w.secrets.read(botId), { appId: app.appId, appSecret: app.appSecret, enabledOn: HERE });
+  assert.equal(mode(secretVaultFile()), 0o600);
+  assert.equal(mode(path.dirname(secretVaultFile())), 0o700);
+  assert.deepEqual(fs.readdirSync(path.dirname(secretVaultFile())).filter((f) => f.endsWith('.tmp')), []);
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'success' });
   assert.equal(w.registrations.pending(botId), undefined);
   const state = w.link.state(botId);
@@ -64,7 +63,7 @@ for (const [kind, status, text] of [
     assert.equal(w.registrations.pending(botId), undefined);
     plainChinese(text);
     assert.equal(getFeishuBinding(w.db, botId), undefined);
-    assert.equal(fs.existsSync(secretFile(botId)), false);
+    assert.equal(hasSecret(w, botId), false);
     assert.equal(w.fake.connections.length, 0);
     // Scanning again is a new session.
     const again = await w.registrations.start(botId);
@@ -116,7 +115,7 @@ test('scan: cancel after success changes nothing', async () => {
   assert.equal(w.registrations.cancel(botId, started.sessionId), true);
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'success' });
   assert.equal(getFeishuBinding(w.db, botId)?.appId, app.appId);
-  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.secrets.read(botId)?.appId, app.appId);
   assert.equal(w.fake.open().length, 1);
 });
 
@@ -130,7 +129,7 @@ test('scan: cancel stops it; an app confirmed at that very moment is kept and re
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'error', message: FEISHU_REGISTER_TEXT.cancelled });
   assert.equal(w.registrations.pending(botId), undefined);
   const app = w.fake.scans[0]!.confirm();
-  await until(() => readFeishuSecret(botId) !== undefined, 'credentials kept');
+  await until(() => w.secrets.read(botId) !== undefined, 'credentials kept');
   assert.equal(getFeishuBinding(w.db, botId), undefined);
   assert.equal(w.fake.connections.length, 0);
   assert.deepEqual(w.link.state(botId), { binding: null });
@@ -155,9 +154,9 @@ test('scan: cancel while the setup is finishing wins as long as the binding is n
   await until(() => w.fake.botInfoCalls.length === 1, 'identifying');
   assert.equal(w.registrations.cancel(botId, started.sessionId), true);
   open();
-  await until(() => readFeishuSecret(botId) !== undefined, 'credentials kept');
+  await until(() => w.secrets.read(botId) !== undefined, 'credentials kept');
   assert.equal(getFeishuBinding(w.db, botId), undefined);
-  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.secrets.read(botId)?.appId, app.appId);
   assert.equal(w.registrations.status(botId, started.sessionId)?.status, 'error');
   assert.equal(w.fake.connections.length, 0);
 });
@@ -177,8 +176,8 @@ test('steps: the bot is identified after a hiccup; when Feishu stays unreachable
   assert.deepEqual(w.registrations.status(botId, started.sessionId), { status: 'error', message: FEISHU_REGISTER_TEXT.unreachableAfterScan });
   plainChinese(FEISHU_REGISTER_TEXT.unreachableAfterScan);
   assert.equal(getFeishuBinding(w.db, botId), undefined);
-  assert.deepEqual(readFeishuSecret(botId), app);
-  assert.equal(mode(secretFile(botId)), 0o600);
+  assert.deepEqual(w.secrets.read(botId), app);
+  assert.equal(mode(secretVaultFile()), 0o600);
   // Retry: same app, no scan.
   const scans = w.fake.scans.length;
   const again = await w.registrations.start(botId);
@@ -191,7 +190,7 @@ test('steps: a kept app that still does not work gives way to a new scan, and th
   const w = world();
   const botId = w.bot();
   const old = newApp();
-  writeFeishuSecret(botId, old);
+  w.secrets.write(botId, old);
   w.fake.botInfoFailures = 1;
   const started = await w.registrations.start(botId);
   assert.match(started.url, /^https:/);
@@ -199,7 +198,7 @@ test('steps: a kept app that still does not work gives way to a new scan, and th
   const app = w.fake.scans[0]!.confirm();
   await until(() => w.registrations.status(botId, started.sessionId)?.status === 'success', 'success');
   assert.equal(getFeishuBinding(w.db, botId)?.appId, app.appId);
-  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.secrets.read(botId)?.appId, app.appId);
   assert.equal(w.link.state(botId).binding?.lastError, FEISHU_LINK_TEXT.spareApp);
   assert.equal(w.registrations.status(botId, started.sessionId)?.message, FEISHU_LINK_TEXT.spareApp);
   plainChinese(FEISHU_LINK_TEXT.spareApp);
@@ -220,7 +219,7 @@ test('scan: an old session that succeeds late neither replaces the newer binding
   w.fake.scans[0]!.confirm();
   await until(() => w.link.state(botId).binding?.lastError !== undefined, 'note');
   assert.equal(getFeishuBinding(w.db, botId)?.appId, app.appId);
-  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.secrets.read(botId)?.appId, app.appId);
   assert.equal(w.link.state(botId).binding?.lastError, FEISHU_LINK_TEXT.spareApp);
   assert.equal(w.fake.open().length, 1);
   assert.equal(w.fake.open()[0]!.appId, app.appId);
@@ -230,14 +229,14 @@ test('steps: a failing write leaves no binding; an app another bot holds is refu
   const w = world();
   // The credentials cannot be written: nothing at all is left.
   const noFile = w.bot();
-  fs.mkdirSync(secretFile(noFile), { recursive: true });
+  w.failWriteKeys.add(w.secretKey(noFile));
   const a = await w.registrations.start(noFile);
   w.fake.scans[0]!.confirm();
   await until(() => w.registrations.status(noFile, a.sessionId)?.status === 'error', 'write failed');
   assert.equal(w.registrations.status(noFile, a.sessionId)?.message, FEISHU_REGISTER_TEXT.notSaved);
   assert.equal(getFeishuBinding(w.db, noFile), undefined);
   assert.equal(w.fake.connections.length, 0);
-  fs.rmSync(secretFile(noFile), { recursive: true });
+  w.failWriteKeys.delete(w.secretKey(noFile));
 
   // The app already belongs to another bot: refused in words that name it, before anything is written. That bot
   // keeps its binding, credentials and connection, and nothing is kept here for the next attempt.
@@ -245,7 +244,7 @@ test('steps: a failing write leaves no binding; an app another bot holds is refu
   const { app } = await connected(w, owner);
   const ownerConnection = w.fake.open()[0]!;
   const ownerBinding = getFeishuBinding(w.db, owner);
-  const ownerSecret = readFeishuSecret(owner);
+  const ownerSecret = w.secrets.read(owner);
   const noRow = w.bot('Other Bot');
   const b = await w.registrations.start(noRow);
   w.fake.scans.at(-1)!.confirm({ ...app });
@@ -255,12 +254,12 @@ test('steps: a failing write leaves no binding; an app another bot holds is refu
   assert.match(takenMessage, /解绑/);
   plainChinese(takenMessage);
   assert.equal(getFeishuBinding(w.db, noRow), undefined);
-  assert.equal(fs.existsSync(secretFile(noRow)), false);
+  assert.equal(hasSecret(w, noRow), false);
   assert.equal(w.fake.open().length, 1);
   assert.equal(ownerConnection.closed, false);
   assert.equal(w.fake.open()[0]!.appId, app.appId);
   assert.deepEqual(getFeishuBinding(w.db, owner), ownerBinding);
-  assert.deepEqual(readFeishuSecret(owner), ownerSecret);
+  assert.deepEqual(w.secrets.read(owner), ownerSecret);
   // The refused bot can scan again and pick another app.
   const again = await w.registrations.start(noRow);
   assert.match(again.url, /^https:/);
@@ -277,7 +276,7 @@ test('steps: a failing write leaves no binding; an app another bot holds is refu
   w.fake.scans.at(-1)!.confirm({ appId: 'cli_short', appSecret: SECRET });
   await until(() => w.registrations.status(bad, c.sessionId)?.status === 'error', 'bad app');
   assert.equal(w.registrations.status(bad, c.sessionId)?.message, FEISHU_REGISTER_TEXT.badApp);
-  assert.equal(fs.existsSync(secretFile(bad)), false);
+  assert.equal(hasSecret(w, bad), false);
 });
 
 test('scan: an app held by another bot is never kept when the scan was cancelled after confirming', async () => {
@@ -292,7 +291,7 @@ test('scan: an app held by another bot is never kept when the scan was cancelled
   await new Promise((r) => setTimeout(r, 30));
   assert.deepEqual(w.registrations.status(other, started.sessionId), { status: 'error', message: FEISHU_REGISTER_TEXT.cancelled });
   assert.equal(getFeishuBinding(w.db, other), undefined);
-  assert.equal(fs.existsSync(secretFile(other)), false);
+  assert.equal(hasSecret(w, other), false);
   assert.equal(w.fake.open().length, 1);
   assert.equal(w.fake.open()[0]!.appId, app.appId);
   // The next attempt starts a real scan rather than picking it up, and can choose another app.
@@ -310,7 +309,7 @@ test('scan: kept credentials for an app another bot holds are not reused for a l
   const owner = w.bot('Owner Bot');
   const { app } = await connected(w, owner);
   const other = w.bot('Other Bot');
-  writeFeishuSecret(other, { appId: app.appId, appSecret: app.appSecret });
+  w.secrets.write(other, { appId: app.appId, appSecret: app.appSecret });
   const botInfoCalls = w.fake.botInfoCalls.length;
   const started = await w.registrations.start(other);
   assert.match(started.url, /^https:/);
@@ -319,7 +318,7 @@ test('scan: kept credentials for an app another bot holds are not reused for a l
   const otherApp = w.fake.scans.at(-1)!.confirm();
   await until(() => w.registrations.status(other, started.sessionId)?.status === 'success', 'other bound');
   assert.equal(getFeishuBinding(w.db, other)?.appId, otherApp.appId);
-  assert.equal(readFeishuSecret(other)?.appId, otherApp.appId);
+  assert.equal(w.secrets.read(other)?.appId, otherApp.appId);
 });
 
 test('scan: a concurrent claim is refused by the UNIQUE constraint with the same words and nothing kept', async () => {
@@ -342,9 +341,9 @@ test('scan: a concurrent claim is refused by the UNIQUE constraint with the same
     assert.match(message, /「Owner Bot」/);
     plainChinese(message);
     assert.equal(getFeishuBinding(w.db, other), undefined);
-    assert.equal(fs.existsSync(secretFile(other)), false);
+    assert.equal(hasSecret(w, other), false);
     assert.equal(getFeishuBinding(w.db, owner)?.appId, app.appId);
-    assert.equal(readFeishuSecret(owner)?.appId, app.appId);
+    assert.equal(w.secrets.read(owner)?.appId, app.appId);
     assert.equal(w.fake.open().length, 1);
     // A later scan picks another app and works.
     const next = await w.registrations.start(other);
@@ -375,9 +374,9 @@ test('scan: an app held by a bot in the recycle bin says so (it still holds the 
     assert.match(message, /回收站里那个/);
     plainChinese(message);
     assert.equal(getFeishuBinding(w.db, other), undefined);
-    assert.equal(fs.existsSync(secretFile(other)), false);
+    assert.equal(hasSecret(w, other), false);
     assert.equal(getFeishuBinding(w.db, trashed)?.appId, app.appId);
-    assert.equal(readFeishuSecret(trashed)?.appId, app.appId);
+    assert.equal(w.secrets.read(trashed)?.appId, app.appId);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -401,7 +400,7 @@ test('scan: after unbinding, the same app can be scanned onto another bot and ba
   w.fake.scans.at(-1)!.confirm({ ...app });
   await until(() => w.registrations.status(a, back.sessionId)?.status === 'success', 'a bound again');
   assert.equal(getFeishuBinding(w.db, a)?.appId, app.appId);
-  assert.equal(readFeishuSecret(a)?.appId, app.appId);
+  assert.equal(w.secrets.read(a)?.appId, app.appId);
 });
 
 test('sessions: bound to their bot, limited in number', async () => {
@@ -460,7 +459,7 @@ test('test mode: without an injected platform nothing is loaded and nothing conn
   const w = world();
   const botId = w.bot();
   const app = newApp();
-  writeFeishuSecret(botId, { ...app, enabledOn: HERE });
+  w.secrets.write(botId, { ...app, enabledOn: HERE });
   insertFeishuBinding(w.db, { botId, appId: app.appId, botOpenId: 'ou_bot_0000', expectedOwnerOpenId: '', now: w.clock.at });
   const real = w.boot({ load: null });
   real.link.start();
@@ -502,7 +501,7 @@ test('connection: a start that fails is retried; an app id the SDK would ignore 
   assert.equal(w.fake.open().length, 1);
 
   const bad = w.bot();
-  writeFeishuSecret(bad, { appId: 'cli_XYZ', appSecret: SECRET, enabledOn: HERE });
+  w.secrets.write(bad, { appId: 'cli_XYZ', appSecret: SECRET, enabledOn: HERE });
   insertFeishuBinding(w.db, { botId: bad, appId: 'cli_XYZ', botOpenId: 'ou_bot_0000', expectedOwnerOpenId: '', now: w.clock.at });
   await w.link.sync(bad);
   assert.deepEqual([w.link.state(bad).binding?.connection, w.link.state(bad).binding?.lastError], ['disconnected', FEISHU_LINK_TEXT.badAppId]);
@@ -547,7 +546,7 @@ test('unbind and purge: connection closed, rows and credentials gone', async () 
   await w.link.unbind(a);
   assert.deepEqual(w.fake.open().map((c) => c.appId), [getFeishuBinding(w.db, b)!.appId]);
   assert.equal(getFeishuBinding(w.db, a), undefined);
-  assert.equal(fs.existsSync(secretFile(a)), false);
+  assert.equal(hasSecret(w, a), false);
   assert.deepEqual(w.link.state(a), { binding: null });
   // Scanning afterwards starts from nothing.
   const again = await w.registrations.start(a);
@@ -557,7 +556,7 @@ test('unbind and purge: connection closed, rows and credentials gone', async () 
   w.link.forgetBot(b);
   await until(() => w.fake.open().length === 0, 'closed');
   assert.equal(getFeishuBinding(w.db, b), undefined);
-  assert.equal(fs.existsSync(secretFile(b)), false);
+  assert.equal(hasSecret(w, b), false);
 });
 
 test('trash: a deleted bot keeps binding and credentials but is disconnected; restoring reconnects', async () => {
@@ -569,7 +568,7 @@ test('trash: a deleted bot keeps binding and credentials but is disconnected; re
   w.link.reconcile();
   await until(() => w.fake.open().length === 0, 'disconnected');
   assert.equal(getFeishuBinding(w.db, botId)?.appId, app.appId);
-  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.secrets.read(botId)?.appId, app.appId);
   // Nothing can be sent for it either.
   assert.equal(w.fake.deps!.credentials(app.appId), undefined);
   w.alive.add(botId);
@@ -610,7 +609,7 @@ test('copied data directory: not connected until enabled here', async () => {
     await copy.link.enable(botId);
     assert.equal(copy.link.state(botId).binding?.connection, 'connected');
     assert.equal(copy.link.state(botId).binding?.lastError, undefined);
-    assert.deepEqual(readFeishuSecret(botId)?.enabledOn, here);
+    assert.deepEqual(w.secrets.read(botId)?.enabledOn, here);
     await copy.link.stop();
     // A restart at the same place needs no second confirmation.
     const same = w.boot({ here });
@@ -766,7 +765,7 @@ for (const killed of ['before the rows are deleted', 'after the rows are deleted
       assert.equal((await refusal(() => next.registrations.start(botId))).status, 409);
       await next.link.unbind(botId);
     }
-    assert.equal(fs.existsSync(secretFile(botId)), false);
+    assert.equal(hasSecret(w, botId), false);
     const scans = w.fake.scans.length;
     const again = await next.registrations.start(botId);
     assert.equal(w.fake.scans.length, scans + 1);
@@ -784,9 +783,9 @@ test('shutdown is not kept waiting by the retries after a scan', async () => {
   const before = Date.now();
   w.registrations.stop();
   // The app exists, so its credentials are kept for the next start: at once, not after the wait.
-  await until(() => readFeishuSecret(botId) !== undefined, 'kept at once', 500);
+  await until(() => w.secrets.read(botId) !== undefined, 'kept at once', 500);
   assert.ok(Date.now() - before < 500);
-  assert.equal(readFeishuSecret(botId)?.appId, app.appId);
+  assert.equal(w.secrets.read(botId)?.appId, app.appId);
   assert.equal(w.fake.botInfoCalls.length, 1);
 });
 
@@ -854,14 +853,14 @@ test('enable: nothing is recorded until every check passed', async () => {
   await copy.link.sync(botId);
   w.fake.chats.set('oc_home', 'error');
   assert.equal((await refusal(() => copy.link.enable(botId))).message, FEISHU_LINK_TEXT.groupNotBack);
-  assert.deepEqual(readFeishuSecret(botId)?.enabledOn, HERE);
+  assert.deepEqual(w.secrets.read(botId)?.enabledOn, HERE);
   assert.deepEqual([copy.link.state(botId).binding?.status, copy.link.state(botId).binding?.connection], ['suspended', 'blocked_other_instance']);
   assert.equal(w.fake.open().length, 0);
   // Back in the group: the check reads it with this app's credentials although it is not enabled here yet.
   w.fake.chats.delete('oc_home');
   assert.equal(w.fake.deps!.credentials(app.appId), undefined);
   await copy.link.enable(botId);
-  assert.deepEqual(readFeishuSecret(botId)?.enabledOn, { hostname: 'host-c', dataDir: data });
+  assert.deepEqual(w.secrets.read(botId)?.enabledOn, { hostname: 'host-c', dataDir: data });
   assert.deepEqual([copy.link.state(botId).binding?.status, copy.link.state(botId).binding?.connection], ['active', 'connected']);
   await copy.link.stop();
 });

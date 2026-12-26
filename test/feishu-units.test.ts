@@ -1,19 +1,27 @@
 /** Feishu step 1, pure parts: admission, binding rules on an in-memory table, normalized input, labels, reply rendering. */
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
 import {
-  createFeishuSchema, feishuSourceId, getFeishuBinding, insertFeishuBinding, insertFeishuMessage, isFeishuSourceSubmitted,
+  feishuSourceId, getFeishuBinding, insertFeishuBinding, insertFeishuMessage, isFeishuSourceSubmitted,
   activateFeishuBinding, clearFeishuTopicPending, pruneFeishu, releaseFeishuSource, setFeishuTopicError, settleFeishuSource, splitFeishuSourceId, startFeishuRebind, suspendFeishuBinding, updateFeishuMessage, getFeishuMessage,
-} from '../src/db/feishu.js';
-import { feishuDisplayName, feishuGroupPrompt, neutralizeFeishuBody, renderFeishuMessage } from '../src/domain/feishu-prompt.js';
+} from '../kernel-plugins/feishu/server/db.js';
+import { createFeishuSchema } from '../kernel-plugins/feishu/server/schema.js';
 import {
   CANDIDATE_MAX, CANDIDATE_TTL_MS, FEISHU_GROUP_LOST_TEXT, FEISHU_REFUSAL_TEXT, FEISHU_TOPIC_OVERDUE_TEXT, bindAsOwner, candidateViews, confirmCandidate, judgeFeishuMessage, recordCandidate,
-} from '../src/runtime/feishu/binding.js';
-import { fromNormalized, type NormalizedLike } from '../src/runtime/feishu/inbound.js';
-import { FEISHU_WORDS, feishuUuid, renderFeishuReply, splitFeishuMarkdown } from '../src/runtime/feishu/reply.js';
-import { feishuRequestId, isFeishuRequestId } from '../src/runtime/feishu/service.js';
-import type { FeishuChatInfo, FeishuInboundMessage } from '../src/runtime/feishu/transport.js';
+} from '../kernel-plugins/feishu/server/binding.js';
+import { fromNormalized, type NormalizedLike } from '../kernel-plugins/feishu/server/inbound.js';
+import { FEISHU_WORDS, feishuUuid, renderFeishuReply, splitFeishuMarkdown } from '../kernel-plugins/feishu/server/reply.js';
+import { feishuRequestId, isFeishuRequestId } from '../kernel-plugins/feishu/server/request-id.js';
+import type { FeishuChatInfo, FeishuInboundMessage } from '../kernel-plugins/feishu/server/transport.js';
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { feishuDisplayName, feishuGroupPrompt, neutralizeFeishuBody, renderFeishuMessage } = await import(
+  '../kernel-plugins/feishu/server/prompt.js'
+);
 
 const BOT = 'b1';
 function fresh(expected = 'ou_owner') {

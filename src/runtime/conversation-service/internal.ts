@@ -213,7 +213,7 @@ export interface ConversationServiceInternal {
 
   deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void>;
   deliverAcpKernelChannelMessage(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): { accepted: boolean };
-  deliverAcpFeishuMessage(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sourceId: string }): Promise<void>;
+  deliverAcpPersistedWake(input: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string }): Promise<void>;
 
   deliverAcpFollowUpWake(
     input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },

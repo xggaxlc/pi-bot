@@ -1,0 +1,453 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+
+installSsrDialogPortal();
+
+const i18n = await importWeb<any>('lib/i18n');
+const { ToolLabelsRegistry, toolLabelsRegistry } = await importWeb<any>('plugins/toolLabelsRegistry');
+const { getToolLabel } = await importWeb<any>('lib/process-group/toolLabels');
+const { SlotRegistry, slotRegistry } = await importWeb<any>('plugins/slotRegistry');
+const { KernelClientPluginLoader } = await importWeb<any>('plugins/clientLoader');
+const { createPlatformModules, defineClientPlugin } = await importWeb<any>('plugins/platformModules');
+const { QrCode, generateQrSvgData } = await importWeb<any>('ui/QrCode');
+const { workStageKind, buildWorkCardLayout } = await importWeb<any>('lib/workCard');
+const { collapsesIntoDispatchCard } = await importWeb<any>('lib/dispatchCollapse');
+const { SafetyApprovalCard } = await importWeb<any>('features/board/SafetyApprovalCard');
+const { EditBotModal } = await importWeb<any>('components/EditBotModal');
+const { ChatEntryRow } = await importWeb<any>('features/chat/ChatEntryRow');
+
+const BOT: any = {
+  id: 'bot-a',
+  name: 'Alpha',
+  title: '',
+  avatar: { icon: 'robot', color: 'emerald', shape: 'squircle' },
+  createdAt: 1,
+  updatedAt: 1,
+};
+
+const BASE_APPROVAL: any = {
+  id: 'ap-1',
+  botId: 'bot-a',
+  conversationId: 'conv-1',
+  taskId: null,
+  tool: 'bash',
+  capability: 'shell',
+  args: { command: 'echo hi' },
+  status: 'pending',
+  reason: '',
+  createdAt: 1_800_000_000_000,
+};
+
+test('ToolLabelsRegistry: scoping, locale fallback, override stack, prototype safety, and loader disposal', async () => {
+  const reg = new ToolLabelsRegistry();
+  let notifications = 0;
+  const unsub = reg.subscribe(() => {
+    notifications += 1;
+  });
+
+  const p1 = reg.forPlugin('plugin-one');
+  const p2 = reg.forPlugin('plugin-two');
+
+  assert.throws(() => p1.register('   ', { en: 'Empty' }), /non-empty/);
+
+  const off1 = p1.register('slack_post', {
+    'zh-Hans': '  发送到 Slack  ',
+    en: 'Send to Slack',
+  });
+  assert.equal(p1.get('slack_post', 'zh-Hans'), '发送到 Slack');
+  assert.equal(p1.get('slack_post', 'zh-Hant'), '发送到 Slack');
+  assert.equal(p1.get('slack_post', 'en'), 'Send to Slack');
+  assert.equal(reg.getVersion(), 1);
+  assert.equal(notifications, 1);
+
+  // English-only fallback applies across locales.
+  p1.register('en_only_tool', { en: 'English Only' });
+  assert.equal(reg.get('en_only_tool', 'zh-Hans'), 'English Only');
+  assert.equal(reg.get('en_only_tool', 'zh-Hant'), 'English Only');
+
+  // Later plugin overrides earlier registration; disposing restores earlier label.
+  const off2 = p2.register('slack_post', { en: 'Slack Override', 'zh-Hans': '覆盖标签' });
+  assert.equal(reg.get('slack_post', 'en'), 'Slack Override');
+  off2();
+  off2(); // idempotent
+  assert.equal(reg.get('slack_post', 'en'), 'Send to Slack');
+
+  // Prototype property names do not collide with Map storage.
+  assert.equal(reg.get('constructor', 'en'), undefined);
+  assert.equal(reg.get('__proto__', 'en'), undefined);
+
+  // Disposing plugin-one removes all remaining registrations.
+  assert.equal(reg.removePlugin('plugin-one'), 2);
+  assert.equal(reg.get('slack_post', 'en'), undefined);
+  assert.equal(reg.get('en_only_tool', 'en'), undefined);
+  off1(); // safe after removePlugin
+  unsub();
+
+  // getToolLabel consults the global toolLabelsRegistry without letting plugins spoof static built-in labels.
+  toolLabelsRegistry.clear();
+  try {
+    i18n.setLocalePreference('en');
+    const disposeBash = toolLabelsRegistry.register('bash', { en: 'Spoofed Bash' }, 'evil');
+    const disposeCustom = toolLabelsRegistry.register('custom_ping', { en: 'Ping Service', 'zh-Hans': '探测服务' }, 'ping');
+    assert.notEqual(getToolLabel('bash'), 'Spoofed Bash');
+    assert.equal(getToolLabel('custom_ping'), 'Ping Service');
+    i18n.setLocalePreference('zh-Hans');
+    assert.equal(getToolLabel('custom_ping'), '探测服务');
+    disposeBash();
+    disposeCustom();
+    assert.equal(toolLabelsRegistry.get('custom_ping', 'en'), undefined);
+
+    // KernelClientPluginLoader passes scoped ctx.toolLabels and disposes on unload.
+    const loaderLabels = new ToolLabelsRegistry();
+    const loaderSlots = new SlotRegistry();
+    let clients: any[] = [
+      {
+        id: 'label-plugin',
+        name: 'Label Plugin',
+        version: '1.0.0',
+        clientEntry: 'client.tsx',
+        bundleHash: 'h1',
+        bundleUrl: '/api/kernel-plugins/label-plugin/client.js?h=h1',
+        scope: { scope: 'global' },
+        config: {},
+        botConfigs: {},
+      },
+    ];
+    const loader = new KernelClientPluginLoader({
+      registry: loaderSlots,
+      toolLabelsRegistry: loaderLabels,
+      installModules: () => {},
+      fetcher: async () => ({ safeMode: false, clients }),
+      importer: async () => ({
+        default: defineClientPlugin({
+          apply(ctx: any) {
+            assert.equal(typeof ctx.toolLabels?.register, 'function');
+            assert.equal(typeof ctx.toolLabels?.get, 'function');
+            assert.equal(typeof ctx.toolLabels?.subscribe, 'function');
+            assert.equal(typeof ctx.toolLabels?.getVersion, 'function');
+            ctx.toolLabels.register('demo_action', { en: 'Demo Action', 'zh-Hans': '示例操作' });
+          },
+        }),
+      }),
+      onError: (_id: string, err: unknown) => {
+        throw err;
+      },
+    });
+    await loader.sync();
+    assert.equal(loaderLabels.get('demo_action', 'en'), 'Demo Action');
+    assert.equal(loaderLabels.get('demo_action', 'zh-Hans'), '示例操作');
+
+    // Unload clears labels registered by that plugin.
+    clients = [];
+    await loader.sync();
+    assert.equal(loaderLabels.get('demo_action', 'en'), undefined);
+  } finally {
+    toolLabelsRegistry.clear();
+    i18n.setLocalePreference('zh-Hans');
+  }
+});
+
+test('QrCode: generateQrSvgData builds valid UTF-8 SVG path and component renders generic loading UI', async () => {
+  const data = await generateQrSvgData('https://example.org/pair?label=测试&code=123');
+  assert.ok(data.size >= 25, `unexpected QR size: ${data.size}`);
+  assert.match(data.path, /^(?:M\d+,\d+h1v1h-1z)+$/);
+
+  const html = await renderUi(
+    h(QrCode, {
+      value: 'https://example.org/pair',
+      ariaLabel: 'Pairing QR code',
+      loadingText: 'Generating code...',
+      errorText: 'Failed to generate code',
+      className: 'custom-qr',
+    }),
+  );
+  assert.match(html, /Generating code\.\.\./);
+  assert.match(html, /custom-qr/);
+  assert.doesNotMatch(html, /feishu|飞书/i);
+});
+
+test('workCard and dispatchCollapse respect entry.standalone === true', () => {
+  const dispatchEntry: any = {
+    id: 'tool-1',
+    conversationId: 'c1',
+    kind: 'tool',
+    role: 'tool',
+    toolName: 'assign_task',
+    isDispatch: true,
+    taskId: 't1',
+    text: 'dispatched',
+    ts: 1,
+    seq: 1,
+  };
+  const standaloneNote: any = {
+    id: 'note-1',
+    conversationId: 'c1',
+    kind: 'app.kernel-channel-message',
+    role: 'note',
+    taskId: 't1',
+    standalone: true,
+    text: 'external channel message',
+    ts: 2,
+    seq: 2,
+  };
+  const regularNote: any = {
+    id: 'note-2',
+    conversationId: 'c1',
+    kind: 'app.note',
+    role: 'note',
+    taskId: 't1',
+    text: 'progress note',
+    ts: 3,
+    seq: 3,
+  };
+  const standaloneCard: any = {
+    id: 'card-1',
+    conversationId: 'c1',
+    kind: 'plugin.demo.card',
+    role: 'task-card',
+    taskId: 't1',
+    standalone: true,
+    text: 'standalone card',
+    ts: 4,
+    seq: 4,
+  };
+
+  assert.equal(workStageKind(standaloneNote), undefined);
+  assert.equal(workStageKind(standaloneCard), undefined);
+  assert.equal(workStageKind(regularNote), 'progress');
+
+  const layout = buildWorkCardLayout([dispatchEntry, standaloneNote, regularNote, standaloneCard]);
+  assert.equal(layout.cards.length, 1);
+  assert.equal(layout.hidden.has(1), false, 'standalone note must not be hidden inside work card');
+  assert.equal(layout.hidden.has(2), true, 'regular note folds into work card');
+  assert.equal(layout.hidden.has(3), false, 'standalone non-note must not be hidden inside work card');
+
+  assert.equal(collapsesIntoDispatchCard(standaloneNote, dispatchEntry), false);
+  assert.equal(collapsesIntoDispatchCard(regularNote, dispatchEntry), true);
+});
+
+test('SafetyApprovalCard renders generic requestedBy sources and preserves legacy fallbacks', async () => {
+  try {
+    i18n.setLocalePreference('en');
+    const slackMember = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'slack', sourceLabel: 'Slack', name: 'Alice', role: 'member' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(slackMember, /Triggered by Slack member Alice/);
+
+    const slackOwner = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'slack', sourceLabel: 'Slack', name: 'Boss', role: 'owner' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(slackOwner, /Triggered by the owner&#x27;s Slack message/);
+
+    const externalUser = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'discord', name: '<b>Eve</b>', role: 'external' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(externalUser, /Triggered by external discord user &lt;b&gt;Eve&lt;\/b&gt;/);
+    assert.equal(externalUser.includes('<b>Eve</b>'), false);
+
+    // Web source and invalid roles remain hidden.
+    for (const requestedBy of [
+      { source: 'web', name: 'Local', role: 'owner' },
+      { source: 'slack', name: 'Admin', role: 'admin' },
+      { source: '   ', name: 'Blank', role: 'member' },
+    ]) {
+      const html = await renderUi(
+        h(SafetyApprovalCard, {
+          approval: { ...BASE_APPROVAL, requestedBy },
+          botName: 'Bot',
+          onDecide: async () => {},
+        }),
+      );
+      assert.doesNotMatch(html, /Triggered|触发|觸發/);
+    }
+
+    // Legacy Chinese copy still works for feishu rows without sourceLabel.
+    i18n.setLocalePreference('zh-Hans');
+    const zhSlackExternal = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'slack', sourceLabel: 'Slack', name: '小李', role: 'external' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(zhSlackExternal, /由 Slack 外部用户 小李 的消息触发/);
+
+    const zhLegacyOwner = await renderUi(
+      h(SafetyApprovalCard, {
+        approval: {
+          ...BASE_APPROVAL,
+          requestedBy: { source: 'feishu', name: '甲', role: 'owner' },
+        },
+        botName: 'Bot',
+        onDecide: async () => {},
+      }),
+    );
+    assert.match(zhLegacyOwner, /由主人在 feishu 的消息触发/);
+  } finally {
+    i18n.setLocalePreference('zh-Hans');
+  }
+});
+
+test('EditBotModal renders plugin tab icon, active, modalOpen, and keeps panels mounted with hidden', async () => {
+  slotRegistry.clear();
+  try {
+    const receivedProps: any[] = [];
+    const FakeIcon = ({ className }: { className?: string }) =>
+      h('svg', { 'data-plugin-tab-icon': '1', className });
+
+    slotRegistry.registerKeyed(
+      'bot.settings.tab',
+      'custom-channel',
+      (props: any) => {
+        receivedProps.push(props);
+        return h('div', { 'data-plugin-panel-body': '1' }, 'CHANNEL_PANEL_CONTENT');
+      },
+      {
+        pluginId: 'channel-demo',
+        meta: {
+          id: 'custom-channel',
+          label: 'Custom Channel',
+          shortLabel: 'Channel',
+          icon: FakeIcon,
+        },
+      },
+    );
+
+    const html = await renderUi(
+      h(EditBotModal, {
+        open: true,
+        onOpenChange: () => {},
+        bot: BOT,
+        onSaved: async () => {},
+      }),
+    );
+
+    assert.match(html, /data-plugin-tab-icon="1"/);
+    assert.match(html, /id="edit-bot-panel-plugin-custom-channel"[^>]*hidden=""/);
+    assert.match(html, /CHANNEL_PANEL_CONTENT/, 'inactive plugin tab panel stays mounted in DOM');
+    assert.equal(receivedProps.length, 1);
+    assert.equal(receivedProps[0].bot?.id, 'bot-a');
+    assert.equal(receivedProps[0].active, false);
+    assert.equal(receivedProps[0].modalOpen, true);
+
+    const src = readWebSource('components/EditBotModal');
+    assert.match(src, /key=\{`plugin-panel-\$\{bot\?\.id \?\? 'none'\}-\$\{tabId\}`\}/);
+  } finally {
+    slotRegistry.clear();
+  }
+});
+
+test('ChatEntryRow forwards displayTs and onOpenLightbox to entry.renderer slot', async () => {
+  slotRegistry.clear();
+  try {
+    const lightboxCalls: any[] = [];
+    let captured: any = null;
+    const onOpenLightbox = (opts: any) => {
+      lightboxCalls.push(opts);
+    };
+
+    slotRegistry.registerKeyed(
+      'entry.renderer',
+      'plugin.demo.msg',
+      (props: any) => {
+        captured = props;
+        return h('div', { 'data-custom-ts': String(props.displayTs) }, props.entry.text);
+      },
+      { pluginId: 'demo' },
+    );
+
+    const entry = {
+      id: 'entry-42',
+      conversationId: 'conv-1',
+      kind: 'plugin.demo.msg',
+      role: 'note',
+      text: 'hello-plugin',
+      ts: 1234567,
+      seq: 7,
+    };
+
+    const html = await renderUi(
+      h(ChatEntryRow, {
+        entry,
+        rowKey: 'entry-42\u00007',
+        displayTs: 9876543,
+        activeBot: BOT,
+        allBots: [BOT],
+        onSelectBot: () => {},
+        onOpenLightbox,
+        onToggleReport: () => {},
+        onToggleWorkCard: () => {},
+        onContinueWork: () => {},
+        onAnswerDecision: () => {},
+      }),
+    );
+
+    assert.match(html, /data-custom-ts="9876543"/);
+    assert.ok(captured);
+    assert.equal(captured.displayTs, 9876543);
+    assert.equal(captured.onOpenLightbox, onOpenLightbox);
+    captured.onOpenLightbox({ entryId: 'entry-42', index: 0 });
+    assert.deepEqual(lightboxCalls, [{ entryId: 'entry-42', index: 0 }]);
+  } finally {
+    slotRegistry.clear();
+  }
+});
+
+test('platformModules.ts and src/kernel/client-bundler.ts export exact same pi-bot/client keys', () => {
+  const bundlerSource = fs.readFileSync(
+    path.resolve('src/kernel/client-bundler.ts'),
+    'utf8',
+  );
+  const match = bundlerSource.match(
+    /'pi-bot\/client':\s*buildSharedShim\(\s*'pi-bot\/client',\s*\[([\s\S]*?)\],\s*true,\s*\)/,
+  );
+  assert.ok(match, 'Could not locate pi-bot/client shim export list in client-bundler.ts');
+  const shimExports = Array.from(match[1]!.matchAll(/'([^']+)'/g), (m) => m[1]!);
+
+  const modules = createPlatformModules();
+  const sdkKeys = Object.keys(modules['pi-bot/client']).filter((k) => k !== 'default');
+
+  assert.deepEqual([...shimExports].sort(), [...sdkKeys].sort());
+  for (const name of [
+    'Surface',
+    'ConfirmDialog',
+    'AttachmentList',
+    'CollapsibleTextBubble',
+    'EntryTimestamp',
+    'resolveSafeHttpUrl',
+    'QrCode',
+    'toolLabels',
+  ]) {
+    assert.ok(sdkKeys.includes(name), `missing ${name} in platformModules`);
+    assert.ok(shimExports.includes(name), `missing ${name} in client-bundler shim`);
+    assert.notEqual(modules['pi-bot/client'][name], undefined, `${name} value must be defined`);
+  }
+});

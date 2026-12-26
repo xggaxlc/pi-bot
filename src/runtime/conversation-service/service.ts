@@ -79,7 +79,7 @@ import {
   createAcpPendingWakeHooks,
   deliverAcpWebhookBatch as deliverAcpWebhookBatchImpl,
   deliverAcpKernelChannelMessage as deliverAcpKernelChannelMessageImpl,
-  deliverAcpFeishuMessage as deliverAcpFeishuMessageImpl,
+  deliverAcpPersistedWake as deliverAcpPersistedWakeImpl,
   deliverAcpFollowUpWake as deliverAcpFollowUpWakeImpl,
   recoverAcpPendingWakes as recoverAcpPendingWakesImpl,
   stopAcpForShutdown as stopAcpForShutdownImpl,
@@ -148,6 +148,7 @@ export class ConversationService {
         : { recoverWithdrawnReceipt: deps.recoverWithdrawnReceipt }),
       ...(deps.markWithdrawnReceipt === undefined ? {} : { markWithdrawnReceipt: deps.markWithdrawnReceipt }),
       ...(deps.clearWithdrawnReceipt === undefined ? {} : { clearWithdrawnReceipt: deps.clearWithdrawnReceipt }),
+      ...(deps.isImmutableEntryKind === undefined ? {} : { isImmutableEntryKind: deps.isImmutableEntryKind }),
     });
     this.acpDirect = new AcpDirectChatRunner({
       harness: deps.harness,
@@ -157,6 +158,9 @@ export class ConversationService {
       onConversationContextTokens: deps.onConversationContextTokens,
       onAcpTurnUsage: deps.onAcpTurnUsage,
       pendingWakes: createAcpPendingWakeHooks(deps),
+      ...(deps.isImmutableEntryKind === undefined ? {} : { isImmutableEntryKind: deps.isImmutableEntryKind }),
+      ...(deps.isImmutableWakeSource === undefined ? {} : { isImmutableWakeSource: deps.isImmutableWakeSource }),
+      ...(deps.listPromptSections === undefined ? {} : { listPromptSections: deps.listPromptSections }),
       onLiveUpdate: (cid, botId, live) => {
         this.deps.onLiveRunningChange?.(cid, botId, live.running, false);
         const sub = this.deps.subscriptions.get(cid);
@@ -390,18 +394,18 @@ export class ConversationService {
     return await deliverAcpSecretAnswerImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
-  async deliverAcpFeishuMessage(
-    input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sourceId: string },
-  ): Promise<void> {
-    return await deliverAcpFeishuMessageImpl.call(this as unknown as ConversationServiceInternal, input);
-  }
-
   async deliverAcpWebhookBatch(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
     return await deliverAcpWebhookBatchImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
   deliverAcpKernelChannelMessage(input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): { accepted: boolean } {
     return deliverAcpKernelChannelMessageImpl.call(this as unknown as ConversationServiceInternal, input);
+  }
+
+  async deliverAcpPersistedWake(
+    input: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string },
+  ): Promise<void> {
+    return await deliverAcpPersistedWakeImpl.call(this as unknown as ConversationServiceInternal, input);
   }
 
   async deliverAcpFollowUpWake(

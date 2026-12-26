@@ -16,13 +16,22 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 after(() => fs.rmSync(data, { recursive: true, force: true }));
 
-const { createFeishuSchema, getFeishuBinding } = await import('../../src/db/feishu.js');
-const { FeishuLink, FeishuRequestError } = await import('../../src/runtime/feishu/link.js');
-const { FeishuRegistrations } = await import('../../src/runtime/feishu/registration.js');
-const { FeishuService } = await import('../../src/runtime/feishu/service.js');
+const { KernelLifecycleService } = await import('../../src/kernel/lifecycle-service.js');
+const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../../src/kernel/module-hooks.js');
+const { KernelSecretsService } = await import('../../src/kernel/secrets-vault.js');
+const { KernelUploadsService } = await import('../../src/kernel/uploads-service.js');
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { getFeishuBinding } = await import('../../kernel-plugins/feishu/server/db.js');
+const { createFeishuSchema } = await import('../../kernel-plugins/feishu/server/schema.js');
+const { createFeishuSecretStore, feishuSecretKey } = await import('../../kernel-plugins/feishu/server/secrets.js');
+const { FeishuLink, FeishuRequestError } = await import('../../kernel-plugins/feishu/server/link.js');
+const { FeishuRegistrations } = await import('../../kernel-plugins/feishu/server/registration.js');
+const { FeishuService } = await import('../../kernel-plugins/feishu/server/service.js');
 
 export const HERE = { hostname: 'host-a', dataDir: data };
-export const secretFile = (botId: string) => path.join(data, 'secrets', '_feishu', `${botId}.json`);
+export const secretVaultFile = () => path.join(data, 'secrets', 'plugins', 'feishu.json');
 const never = () => {
   throw new Error('not used by these tests');
 };
@@ -31,6 +40,20 @@ let bots = 0;
 export function world(options: { limits?: Record<string, unknown> } = {}) {
   const db = new DatabaseSync(':memory:');
   createFeishuSchema(db);
+  const rawSecrets = new KernelSecretsService().scoped('feishu');
+  const failWriteKeys = new Set<string>();
+  const scopedSecrets = {
+    get: (key: string) => rawSecrets.get(key),
+    set: (key: string, value: string, label?: string) => {
+      if (failWriteKeys.has(key)) throw new Error('EACCES: simulated secret write failure');
+      return rawSecrets.set(key, value, label);
+    },
+    delete: (key: string) => rawSecrets.delete(key),
+    list: () => rawSecrets.list(),
+  };
+  const secrets = createFeishuSecretStore(db, scopedSecrets);
+  const uploads = new KernelUploadsService();
+  const lifecycle = new KernelLifecycleService();
   const clock = { at: 1_700_000_000_000 };
   const now = () => clock.at;
   const alive = new Set<string>();
@@ -39,11 +62,18 @@ export function world(options: { limits?: Record<string, unknown> } = {}) {
   const fake = fakeFeishu(now);
   const boot = (over: { here?: typeof HERE; load?: FakeFeishu['load'] | null; retryMs?: number[]; groupReadMs?: number } = {}) => {
     const service = new FeishuService({
-      db, store, now, harness: never, ensureDmThread: never, subscribe: never, refreshBeforeDispatch: never,
-      deliverAcpFeishuMessage: never, hasActiveAcpRun: never, isRecovering: never, resetThread: never,
+      db, store, uploads, media: { metadata: async () => ({}) }, now,
+      ensureDmThread: never, subscribe: never, refreshBeforeDispatch: never,
+      submitNativeInput: never, enqueuePersistedAcpWake: never, hasPersistedAcpWake: never,
+      inspectSubmission: never, readNativeOutcome: never, readAcpTurn: never,
+      abortSubmission: never, parkedOnApprovalSince: never,
+      hasActiveAcpRun: never, isRecovering: never, resetThread: never,
     });
     const link = new FeishuLink({
-      db, store, service, now, here: over.here ?? HERE, retryMs: over.retryMs ?? [5], rebuildMs: [30], groupReadMs: over.groupReadMs,
+      db, store, secrets, service, dataDir: data,
+      isTestMode: () => process.env.PI_BOT_TEST === '1',
+      listTrashBots: () => lifecycle.listTrashBots(),
+      now, here: over.here ?? HERE, retryMs: over.retryMs ?? [5], rebuildMs: [30], groupReadMs: over.groupReadMs,
       ...(over.load === null ? {} : { loadPlatform: over.load ?? fake.load }),
     });
     const registrations = new FeishuRegistrations({
@@ -57,7 +87,19 @@ export function world(options: { limits?: Record<string, unknown> } = {}) {
     names.set(id, name ?? `Bot ${id}`);
     return id;
   };
-  return { db, clock, alive, fake, boot, bot, ...boot() };
+  return {
+    db,
+    secrets,
+    scopedSecrets,
+    failWriteKeys,
+    secretKey: feishuSecretKey,
+    clock,
+    alive,
+    fake,
+    boot,
+    bot,
+    ...boot(),
+  };
 }
 
 /** Scans to the end: the bot is waiting for its group and connected. */
@@ -77,8 +119,11 @@ export const plainChinese = (text: string) => {
   assert.match(text, /[\u4e00-\u9fa5]/);
   assert.doesNotMatch(text, /cli_|ou_|oc_|om_|Error|\b\d{5,}\b|undefined|\bat\b/);
 };
+export const hasSecret = (w: ReturnType<typeof world>, botId: string) =>
+  w.scopedSecrets.get(feishuSecretKey(botId)) !== undefined || w.secrets.hasMetadata(botId);
 export const nothingLeft = (w: ReturnType<typeof world>, botId: string) => {
   assert.equal(getFeishuBinding(w.db, botId), undefined, 'a binding is left');
-  assert.equal(fs.existsSync(secretFile(botId)), false, 'credentials are left');
+  assert.equal(w.secrets.read(botId), undefined, 'credentials are left');
+  assert.equal(hasSecret(w, botId), false, 'secret vault or metadata entry is left');
   assert.equal(w.fake.open().length, 0, 'a connection is left');
 };

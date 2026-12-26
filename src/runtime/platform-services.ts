@@ -110,7 +110,6 @@ export interface BuildPluginServicesDeps {
   readonly swarms?: SwarmService;
   readonly backgroundJobs?: BackgroundJobService;
   readonly browserExt?: BrowserExtRelay;
-  readonly feishuSend?: PluginServices['feishuSend'];
   readonly deferApproval: (input: ApprovalInput) => Promise<DeferApprovalResult>;
   readonly waitForApprovalDecision?: (
     approvalId: string,
@@ -186,7 +185,6 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     reportToUser: (input) => platform.reportToUser(input),
     shareWorkspace: (input, options) => platform.shareWorkspace(input, options),
     sendFile: (input) => platform.sendFile(input),
-    ...(deps.feishuSend ? { feishuSend: deps.feishuSend } : {}),
     evaluateCall: (input) => platform.evaluateCall(input),
     requestApproval: (input) => platform.requestApproval(input),
     deferApproval: (input) => deps.deferApproval(input),

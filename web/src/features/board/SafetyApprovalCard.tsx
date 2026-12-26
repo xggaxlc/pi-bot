@@ -63,10 +63,27 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       ? `${t('ws.approval.srcSwarm')}${approval.source.title ? ` · ${approval.source.title}` : ''}`
       : null;
   const requester =
-    approval.requestedBy?.source === 'feishu' &&
-    (approval.requestedBy.role === 'owner' || approval.requestedBy.role === 'member')
+    approval.requestedBy &&
+    typeof approval.requestedBy.source === 'string' &&
+    approval.requestedBy.source.trim() !== '' &&
+    approval.requestedBy.source.trim() !== 'web' &&
+    (approval.requestedBy.role === 'owner' ||
+      approval.requestedBy.role === 'member' ||
+      approval.requestedBy.role === 'external')
       ? approval.requestedBy
       : null;
+
+  const requesterText = (() => {
+    if (!requester) return null;
+    const sourceLabel = requester.sourceLabel?.trim() || requester.source.trim();
+    if (requester.role === 'owner') {
+      return t('ws.approval.fromOwnerSource', { source: sourceLabel });
+    }
+    if (requester.role === 'external') {
+      return t('ws.approval.fromExternalSource', { source: sourceLabel, name: requester.name });
+    }
+    return t('ws.approval.fromMemberSource', { source: sourceLabel, name: requester.name });
+  })();
 
   return (
     <div className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] border-l-[3px] border-l-amber-500 rounded-[var(--radius-lg)] p-3.5 sm:p-4 shadow-xs space-y-3 my-2.5 sm:my-3 animate-dialog-in transition-[border-color,box-shadow] duration-200">
@@ -97,11 +114,9 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         </div>
       </div>
 
-      {requester && (
+      {requesterText && (
         <div className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-          {requester.role === 'owner'
-            ? t('ws.approval.fromOwner')
-            : t('ws.approval.fromMember', { name: requester.name })}
+          {requesterText}
         </div>
       )}
 

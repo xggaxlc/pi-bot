@@ -27,6 +27,8 @@ export interface AcpBridgeSessionContext {
   sessionKind: AcpBridgeSessionKind;
   /** 发起本次会话的 ACP agentId（绑定 OneShot 审批票据，防跨 agent 复用）。 */
   agentId?: string;
+  /** Resolve the active workspace root for relative file arguments (thread cwd > agent cwd > bot workspace). */
+  resolveWorkspaceRoot?: () => Promise<string>;
 }
 
 export interface McpToolDef {

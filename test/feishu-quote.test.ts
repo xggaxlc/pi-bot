@@ -1,16 +1,24 @@
 /** Quote lookup and recording: exact binding key, 1000-char cap, 30-day retention, tag neutralization, owner change. */
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
+import { KernelUploadsService } from '../src/kernel/uploads-service.js';
 import {
-  activateFeishuBinding, createFeishuSchema, getFeishuBinding, getFeishuMessage,
+  activateFeishuBinding, getFeishuBinding, getFeishuMessage,
   insertFeishuBinding, insertFeishuMessage, startFeishuRebind,
-} from '../src/db/feishu.js';
-import { feishuSentText } from '../src/db/feishu-sent.js';
-import { renderFeishuMessage } from '../src/domain/feishu-prompt.js';
-import type { FeishuHookContext } from '../src/runtime/feishu/hooks.js';
-import { FEISHU_LIMITS } from '../src/runtime/feishu/limits.js';
-import { QUOTE_MAX_CHARS, quoteOf, rememberSent } from '../src/runtime/feishu/quote.js';
+} from '../kernel-plugins/feishu/server/db.js';
+import { createFeishuSchema } from '../kernel-plugins/feishu/server/schema.js';
+import { feishuSentText } from '../kernel-plugins/feishu/server/db-sent.js';
+import type { FeishuHookContext } from '../kernel-plugins/feishu/server/hooks.js';
+import { FEISHU_LIMITS } from '../kernel-plugins/feishu/server/limits.js';
+import { QUOTE_MAX_CHARS, quoteOf, rememberSent } from '../kernel-plugins/feishu/server/quote.js';
+import { noopLogger } from '../kernel-plugins/feishu/server/types.js';
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { renderFeishuMessage } = await import('../kernel-plugins/feishu/server/prompt.js');
 
 const DAY = 86_400_000;
 
@@ -27,6 +35,9 @@ function hooks(db: DatabaseSync, now: number): FeishuHookContext {
   return {
     db,
     store: { getBot: () => undefined } as never,
+    uploads: new KernelUploadsService(),
+    media: { metadata: async () => ({}) },
+    log: noopLogger,
     limits: { ...FEISHU_LIMITS },
     now: () => now,
     transport: () => {
@@ -59,7 +70,7 @@ const inbound = (db: DatabaseSync, id: string, over: { botId?: string; chatId?: 
 test('rememberSent stores the segment under the exact binding; failures never throw and never cause a resend', () => {
   const db = memory();
   const now = 20_000;
-  const ctx = { db, now: () => now };
+  const ctx = { db, log: noopLogger, now: () => now };
   const binding = getFeishuBinding(db, 'b')!;
   rememberSent(ctx, binding, { messageId: 'om_out_1', text: '第一段' });
   rememberSent(ctx, binding, { messageId: 'om_out_1', text: '重复记录' });
@@ -70,7 +81,7 @@ test('rememberSent stores the segment under the exact binding; failures never th
 
   const broken = new DatabaseSync(':memory:');
   broken.close();
-  assert.doesNotThrow(() => rememberSent({ db: broken, now: () => now }, binding, { messageId: 'om_x', text: 'x' }));
+  assert.doesNotThrow(() => rememberSent({ db: broken, log: noopLogger, now: () => now }, binding, { messageId: 'om_x', text: 'x' }));
 });
 
 test('quoteOf reads only the local table by bot + group + epoch, and only when the row quotes something', () => {

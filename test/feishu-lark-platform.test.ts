@@ -1,5 +1,5 @@
 /**
- * Tests for `src/runtime/feishu/lark-platform.ts` against the real `@larksuiteoapi/node-sdk` (1.78.0) using only
+ * Tests for `kernel-plugins/feishu/server/lark-platform.ts` against the real `@larksuiteoapi/node-sdk` (1.78.0) using only
  * in-process adapters and local fake HTTP/WS servers. Never contacts real Feishu.
  */
 import assert from 'node:assert/strict';
@@ -8,9 +8,9 @@ import fs from 'node:fs';
 import type http from 'node:http';
 import test from 'node:test';
 import type * as LarkSdk from '@larksuiteoapi/node-sdk';
-import { createLarkPlatformWith } from '../src/runtime/feishu/lark-platform.js';
-import { FeishuRegisterError } from '../src/runtime/feishu/platform.js';
-import { FeishuSendRejected, type FeishuInboundMessage } from '../src/runtime/feishu/transport.js';
+import { createLarkPlatformWith } from '../kernel-plugins/feishu/server/lark-platform.js';
+import { FeishuRegisterError } from '../kernel-plugins/feishu/server/platform.js';
+import { FeishuSendRejected, type FeishuInboundMessage } from '../kernel-plugins/feishu/server/transport.js';
 import {
   APP_ID,
   AUTH_URL_CANARY,
@@ -33,11 +33,11 @@ import {
 } from './helpers/fake-feishu-lark.js';
 
 test('importing lark-platform does not load @larksuiteoapi/node-sdk', () => {
-  const source = fs.readFileSync('src/runtime/feishu/lark-platform.ts', 'utf8');
+  const source = fs.readFileSync('kernel-plugins/feishu/server/lark-platform.ts', 'utf8');
   assert.doesNotMatch(source, /^\s*import\s+(?!type\b).*@larksuiteoapi\/node-sdk/m, 'must not statically import SDK');
   const script = `
     import { createRequire } from 'node:module';
-    import { createLarkPlatform } from './src/runtime/feishu/lark-platform.ts';
+    import { createLarkPlatform } from './kernel-plugins/feishu/server/lark-platform.ts';
     const platform = createLarkPlatform({ credentials: () => undefined });
     const req = createRequire(import.meta.url);
     const loaded = Object.keys(req.cache).filter((k) => k.includes('@larksuiteoapi/node-sdk'));

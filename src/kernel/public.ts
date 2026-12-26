@@ -14,6 +14,7 @@ export type { Disposable, Effect, Fiber, FiberState, Inject } from 'cordis';
 export {
   CompactionTask,
   GenerationTask,
+  LiveDoc,
   ToolTask,
   defineExtension,
   defineTool,
@@ -27,7 +28,21 @@ export type { Extension, ToolExecutionResult, ToolRegistration } from '@earendil
 export { arr, bool, map, num, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 export { Hono } from 'hono';
 
+export {
+  neutralizeProtocolTags,
+  neutralizeSkillTags,
+  wrapExternal,
+} from '../security/external-content.js';
+export { AppThread } from '../domain/docs.js';
+export { conversationIdOf, conversationKey } from '../domain/conversation-id.js';
+export { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
+export { isRoutineWorkerSession } from '../runtime/session-kind.js';
+export { KERNEL_CHANNEL_ENTRY_KIND } from './channel-service.js';
+export { OutboundFileError } from './uploads-service.js';
+
 export type {
+  KernelAcpPromptSectionDescriptor,
+  KernelAcpPromptSectionRegistration,
   KernelAcpToolRegistration,
 } from './acp-registry.js';
 export type {
@@ -36,6 +51,14 @@ export type {
   KernelChannelIngestInput,
   KernelChannelIngestResult,
   KernelChannelService,
+  KernelEntryKindProjection,
+  KernelEntryKindSpec,
+  KernelPendingApprovalLike,
+  KernelPersistedAcpWakeInput,
+  KernelReceiptHandler,
+  KernelSubmitNativeInput,
+  KernelTurnOutcome,
+  KernelWakeSourceHandler,
 } from './channel-service.js';
 export type {
   KernelExtensionRegistration,
@@ -45,6 +68,13 @@ export type {
   KernelWsHandler,
   KernelWsMountOptions,
 } from './http-registry.js';
+export type {
+  KernelBotPurgedReason,
+  KernelConversationRunEndedInfo,
+  KernelLifecycleService,
+  KernelRetentionRunResult,
+  KernelTrashBotEntry,
+} from './lifecycle-service.js';
 export type {
   KernelMediaMetadata,
   KernelMediaRawEncodeOptions,
@@ -56,9 +86,22 @@ export type {
   ScopedPluginSecrets,
 } from './secrets-vault.js';
 export type {
+  KernelToolActivityCategory,
+  KernelToolLocale,
+  KernelToolMeta,
+  KernelToolRisk,
+} from './tool-meta.js';
+export type {
   KernelPluginHostApi,
   PiBotCoreServices,
 } from './types.js';
+export type {
+  DetectedImageMime,
+  KernelOutboundFileResult,
+  KernelReadOutboundFileInput,
+  KernelUploadsService,
+} from './uploads-service.js';
+export type { ApprovalRequester } from '../contracts/work.js';
 export type {
   KernelPluginManifest,
   KernelPluginRegisteredRoute,

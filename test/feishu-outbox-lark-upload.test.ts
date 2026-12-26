@@ -1,5 +1,5 @@
 /**
- * Tests for `src/runtime/feishu/lark-upload.ts` against the real `@larksuiteoapi/node-sdk` (1.78.0) using only a
+ * Tests for `kernel-plugins/feishu/server/lark-upload.ts` against the real `@larksuiteoapi/node-sdk` (1.78.0) using only a
  * local fake HTTP server. Never contacts real Feishu.
  */
 import assert from 'node:assert/strict';
@@ -8,8 +8,8 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import { createLarkPlatformWith } from '../src/runtime/feishu/lark-platform.js';
-import { FeishuScopeMissing, FeishuSendRejected } from '../src/runtime/feishu/transport.js';
+import { createLarkPlatformWith } from '../kernel-plugins/feishu/server/lark-platform.js';
+import { FeishuScopeMissing, FeishuSendRejected } from '../kernel-plugins/feishu/server/transport.js';
 import {
   APP_ID,
   TOKEN_CANARY,
@@ -45,11 +45,11 @@ async function startUploadServer(
 }
 
 test('lark-upload does not statically import @larksuiteoapi/node-sdk', () => {
-  const source = fs.readFileSync('src/runtime/feishu/lark-upload.ts', 'utf8');
+  const source = fs.readFileSync('kernel-plugins/feishu/server/lark-upload.ts', 'utf8');
   assert.doesNotMatch(source, /^\s*import\s+(?!type\b).*@larksuiteoapi\/node-sdk/m);
   const script = `
     import { createRequire } from 'node:module';
-    import { createLarkPlatform } from './src/runtime/feishu/lark-platform.ts';
+    import { createLarkPlatform } from './kernel-plugins/feishu/server/lark-platform.ts';
     const platform = createLarkPlatform({ credentials: () => undefined });
     const req = createRequire(import.meta.url);
     const loaded = Object.keys(req.cache).filter((k) => k.includes('@larksuiteoapi/node-sdk'));

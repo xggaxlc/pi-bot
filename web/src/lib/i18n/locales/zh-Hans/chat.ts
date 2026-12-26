@@ -313,8 +313,6 @@ export const zhHansChat = {
   'chat.row.extDelegatePrefix': "委派给外部智能体：",
   'chat.row.skillPrefix': "调用技能：",
   'chat.row.you': "你",
-  'chat.row.feishuLabel': "飞书",
-  'chat.row.feishuMemberBadge': "成员",
   'chat.row.justNow': "刚刚",
   'chat.row.replyLabel': "回复：",
   'chat.row.collapse': "收起",

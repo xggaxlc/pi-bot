@@ -104,7 +104,9 @@ export type PlatformEvent =
    * `bot` scope 带 `botId`（声明了 `?botId=` 的连接会按它过滤），`user` scope 不带 —— 共享记忆影响所有 Bot，
    * 不带 `botId` 的事件不会被 `server.ts` 的过滤规则丢掉。
    */
-  | { type: 'memory'; data: MemoryWriteNotice };
+  | { type: 'memory'; data: MemoryWriteNotice }
+  /** Scoped custom event emitted by a Cordis kernel plugin (fenced to the emitting plugin's id). */
+  | { type: 'plugin_event'; data: { pluginId: string; topic: string; botId?: string; payload: unknown } };
 
 /** Fan-out for SSE. Nothing here is durable: the transcript is, events are just the fast path. */
 export class EventBus {

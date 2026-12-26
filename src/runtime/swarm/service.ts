@@ -99,6 +99,7 @@ export class SwarmService {
     this.activityTracker = new SwarmActivityTracker({
       onMemberActivity: (cid, act) => publishSwarmMemberActivity(this.deps, this.router, cid, act),
       onMemberHeartbeat: (cid, hb) => publishSwarmMemberHeartbeat(this.deps, this.router, cid, hb, (wcid) => getSwarmByWorkConversation(this.deps.db.db, wcid)),
+      ...(deps.activityCategoryOf ? { activityCategoryOf: deps.activityCategoryOf } : {}),
     });
     this.coordinatorWork = new CoordinatorWorkSession(deps);
     this.router = new SwarmRouter(

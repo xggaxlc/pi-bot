@@ -1,4 +1,3 @@
-import { releaseFeishuSource } from '../../db/feishu.js';
 import type { AcpPendingWakeHooks, AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { ConversationServiceDeps } from './types.js';
@@ -11,10 +10,12 @@ function readEntryString(data: unknown, key: string): string | undefined {
 }
 
 export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPendingWakeHooks {
-  /** A Feishu message still queued here after its bot left ACP goes to the native engine instead of failing. */
+  /** A wake source still queued after its bot left ACP switches back to native instead of failing. */
   const releaseIfNative = (input: { sourceKind: string; sourceId: string; botId: string }): void => {
-    const bot = input.sourceKind === 'feishu' ? deps.store.getBot(input.botId) : undefined;
-    if (bot && !bot.acpAgentId?.trim()) releaseFeishuSource(deps.db.db, input.sourceId);
+    const bot = deps.store.getBot(input.botId);
+    if (!bot || bot.acpAgentId?.trim()) return;
+    const handler = deps.getWakeSourceHandler?.(input.sourceKind);
+    handler?.onSwitchToNative?.(input.sourceId);
   };
   return {
     persist: (input) => {
@@ -29,7 +30,14 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
     },
     failOrCancel: (input) => {
       if (input.disposition === 'fail') releaseIfNative(input);
-      const changed = deps.db.settleCancelledOrFailedAcpPendingWake(input);
+      const changed = deps.db.settleCancelledOrFailedAcpPendingWake(
+        input,
+        (sourceKind, sourceId, disposition, at) => {
+          const handler = deps.getWakeSourceHandler?.(sourceKind);
+          if (handler) return handler.onSettle(sourceId, disposition, at);
+          return undefined;
+        },
+      );
       if (changed && input.sourceKind === 'followup') {
         deps.onFollowUpChanged?.(input.botId, input.conversationId);
       }
@@ -39,8 +47,13 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
     },
     isSourceStillActionable: (record) => {
       releaseIfNative(record);
-      return deps.db.isAcpPendingWakeSourceActionable(record.sourceKind, record.sourceId);
+      return deps.db.isAcpPendingWakeSourceActionable(record.sourceKind, record.sourceId, (sourceKind, sourceId) => {
+        const handler = deps.getWakeSourceHandler?.(sourceKind);
+        if (handler) return handler.isActionable(sourceId);
+        return false;
+      });
     },
+    defaultDiscardDisposition: (sourceKind) => deps.getWakeSourceHandler?.(sourceKind)?.defaultDiscardDisposition,
     ...(deps.subscribe ? { subscribe: (conversationId: string) => { deps.subscribe?.(conversationId); } } : {}),
     ...(deps.refreshBeforeDispatch ? { refreshBeforeDispatch: deps.refreshBeforeDispatch } : {}),
   };
@@ -124,17 +137,17 @@ export async function deliverAcpWebhookBatch(this: ConversationServiceInternal, 
   this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
-export async function deliverAcpFeishuMessage(
+export async function deliverAcpPersistedWake(
   this: ConversationServiceInternal,
-  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sourceId: string },
+  input: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string },
 ): Promise<void> {
-  const { sourceId, ...rest } = input;
+  const { sourceKind, sourceId, sessionKind, ...rest } = input;
   await this.acpDirect.enqueuePersistedWake({
     ...rest,
     mode: 'followUp',
     origin: 'system',
-    sessionKind: 'dm',
-    sourceKind: 'feishu',
+    sessionKind: sessionKind ?? 'dm',
+    sourceKind,
     sourceId,
   });
 }

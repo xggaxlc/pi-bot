@@ -366,10 +366,12 @@ const DRY_RUN_STUB_SERVICES = new Set([
   'storage',
   'secrets',
   'http',
+  'lifecycle',
   'media',
   'harness',
   'acp',
   'channels',
+  'uploads',
   'events',
   'plugins',
 ]);
@@ -498,6 +500,8 @@ export async function runKernelDryRunMount(options: {
       recordTool(reg.name, reg.risk, 'acp');
       return () => {};
     },
+    registerPromptSection: () => () => {},
+    listPromptSectionsForContext: () => [],
   });
   tempCtx.provide('channels', {
     registerAdapter: (_pid: string, adapter: { channelId: string }) => {
@@ -507,6 +511,40 @@ export async function runKernelDryRunMount(options: {
     listAdapters: () => registeredChannels.map((channelId) => ({ pluginId: id, channelId, hasOnDeliver: false })),
     ingest: async () => ({ ok: true, route: 'native' as const }),
     notifyDelivery: async () => ({ delivered: 0, errors: [] }),
+    registerWakeSource: () => () => {},
+    getWakeSourceHandler: () => undefined,
+    isImmutableWakeSource: () => false,
+    enqueuePersistedAcpWake: async () => {},
+    hasPersistedAcpWake: () => false,
+    registerReceiptHandler: () => () => {},
+    registerEntryKind: () => () => {},
+    getEntryKindSpec: () => undefined,
+    isImmutableEntryKind: () => false,
+  });
+  tempCtx.provide('lifecycle', {
+    dataDir: tmpRoot,
+    isTestMode: () => true,
+    listTrashBots: () => [],
+    onBeforeResume: () => () => {},
+    onReady: () => () => {},
+    onBeforeStop: () => () => {},
+    onBotPurged: () => () => {},
+    onRetention: () => () => {},
+    onConversationRunEnded: () => () => {},
+    isConversationRecovering: () => false,
+    hasActiveAcpRun: () => false,
+  });
+  tempCtx.provide('uploads', {
+    storeInboundAttachments: async () => [],
+    buildNativeContent: (text: string) => text,
+    trashBotUploads: () => ({ moved: [], missing: [], failed: [] }),
+    uploadPath: () => undefined,
+    uploadUrl: () => '',
+    listBotUploads: () => [],
+    detectImageMime: () => undefined,
+    readOutboundFile: async () => {
+      throw new Error('uploads.readOutboundFile is unavailable during dry-run');
+    },
   });
   tempCtx.provide('events', { subscribe: () => () => {}, publish: () => {} });
   tempCtx.provide('plugins', {

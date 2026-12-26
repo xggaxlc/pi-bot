@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BookOpen, Bot, MessageSquare, Shield, SlidersHorizontal } from 'lucide-react';
+import { BookOpen, Bot, Shield, SlidersHorizontal } from 'lucide-react';
 import { api } from '../../lib/api';
 import { t, type MessageKey } from '../../lib/i18n';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
@@ -82,7 +82,7 @@ export function buildBotSettingsOverrides(loaded: boolean, draft: BotSettingsDra
   return overrides;
 }
 
-export type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security' | 'feishu';
+export type EditBotTab = 'basic' | 'persona' | 'runtime' | 'security';
 
 export const EDIT_BOT_TABS: ReadonlyArray<{
   id: EditBotTab;
@@ -96,7 +96,6 @@ export const EDIT_BOT_TABS: ReadonlyArray<{
   { id: 'persona', label: '人设与记忆', shortLabel: '人设记忆', labelKey: 'dialogs.editBot.tab.persona', shortLabelKey: 'dialogs.editBot.tab.personaShort', icon: BookOpen },
   { id: 'runtime', label: '模型与运行', shortLabel: '模型运行', labelKey: 'dialogs.editBot.tab.runtime', shortLabelKey: 'dialogs.editBot.tab.runtimeShort', icon: SlidersHorizontal },
   { id: 'security', label: '安全与技能', shortLabel: '安全技能', labelKey: 'dialogs.editBot.tab.security', shortLabelKey: 'dialogs.editBot.tab.securityShort', icon: Shield },
-  { id: 'feishu', label: '飞书', shortLabel: '飞书', labelKey: 'dialogs.editBot.tab.feishu', shortLabelKey: 'dialogs.editBot.tab.feishuShort', icon: MessageSquare },
 ];
 
 export function getSecurityPresetLabel(preset: SecurityPreset): string {

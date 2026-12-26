@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import {
@@ -10,9 +11,9 @@ import {
   type SubmissionRecord,
 } from '@earendil-works/pi-durable';
 import { getApproval, createApproval } from '../src/db/approvals.js';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
 import {
   activateFeishuBinding,
-  createFeishuSchema,
   getFeishuMessage,
   insertFeishuBinding,
   insertFeishuMessage,
@@ -21,14 +22,19 @@ import {
   type FeishuBindingStatus,
   type FeishuEngine,
   type FeishuMessageStatus,
-} from '../src/db/feishu.js';
+} from '../kernel-plugins/feishu/server/db.js';
+import { createFeishuSchema } from '../kernel-plugins/feishu/server/schema.js';
 import { migrateBotDb } from '../src/db/schema.js';
 import { AppThread } from '../src/domain/docs.js';
 import { conversationIdOf } from '../src/domain/conversation-id.js';
-import { feishuDisplayName } from '../src/domain/feishu-prompt.js';
-import { feishuRequestId } from '../src/runtime/feishu/request-id.js';
-import { requesterOf, type FeishuRequesterDeps } from '../src/runtime/feishu/requester.js';
+import { feishuRequestId } from '../kernel-plugins/feishu/server/request-id.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { feishuDisplayName } = await import('../kernel-plugins/feishu/server/prompt.js');
+const { requesterOf } = await import('../kernel-plugins/feishu/server/requester.js');
+type FeishuRequesterDeps = import('../kernel-plugins/feishu/server/requester.js').FeishuRequesterDeps;
 
 const BOT_ID = 'bot-requester';
 const CHAT_ID = 'oc_requester';
@@ -210,10 +216,17 @@ function nativeRequest(
         : options.inspected,
     thread: options.thread,
   });
+  const inspectSubmission: FeishuRequesterDeps['inspectSubmission'] = async (convId, requestId) => {
+    const conversation = await harness.harness.conversation(conversationIdOf(convId), undefined as never);
+    if (!conversation) return undefined;
+    const rec = await conversation.commit(async (tx) => tx.submissionByRequest(requestId));
+    return { conversation, rec };
+  };
   const deps: FeishuRequesterDeps = {
     db: seeded.db,
     harness: () => harness.harness,
     hasActiveAcpRun: () => false,
+    inspectSubmission,
   };
   return requesterOf(deps, {
     conversationId: String(CONVERSATION_ID),
@@ -260,10 +273,17 @@ function acpRequest(
     };
     return conversation;
   };
+  const inspectSubmission: FeishuRequesterDeps['inspectSubmission'] = async (convId, requestId) => {
+    const conversation = await harness.harness.conversation(conversationIdOf(convId), undefined as never);
+    if (!conversation) return undefined;
+    const rec = await conversation.commit(async (tx) => tx.submissionByRequest(requestId));
+    return { conversation, rec };
+  };
   const deps: FeishuRequesterDeps = {
     db: seeded.db,
     harness: () => harness.harness,
     hasActiveAcpRun: () => options.active ?? true,
+    inspectSubmission,
   };
   return requesterOf(deps, { conversationId: String(CONVERSATION_ID) });
 }
@@ -272,6 +292,7 @@ test('native: owner and member names are sanitized; web and uncertain starts sta
   const owner = seed({ senderOpenId: OWNER_ID, senderName: '  甲\u0000「别名」  ' });
   assert.deepEqual(await nativeRequest(owner), {
     source: 'feishu',
+    sourceLabel: '飞书群',
     name: feishuDisplayName(owner.row.senderName, '主人'),
     role: 'owner',
   });
@@ -280,6 +301,7 @@ test('native: owner and member names are sanitized; web and uncertain starts sta
   const member = seed({ senderOpenId: MEMBER_ID, senderName: '  乙  ' });
   assert.deepEqual(await nativeRequest(member), {
     source: 'feishu',
+    sourceLabel: '飞书群',
     name: '乙',
     role: 'member',
   });
@@ -393,7 +415,12 @@ test('native: stale rows and a binding change during the scan fail closed', asyn
   };
   assert.equal(
     await requesterOf(
-      { db: rebound.db, harness: () => harness.harness, hasActiveAcpRun: () => false },
+      {
+        db: rebound.db,
+        harness: () => harness.harness,
+        hasActiveAcpRun: () => false,
+        inspectSubmission: async () => undefined,
+      },
       { conversationId: String(CONVERSATION_ID), callId: 'call-native' },
     ),
     null,
@@ -405,6 +432,7 @@ test('acp: owner and member resolve from the active turn; other inputs and termi
   const owner = seed({ engine: 'acp' });
   assert.deepEqual(await acpRequest(owner), {
     source: 'feishu',
+    sourceLabel: '飞书群',
     name: '主人',
     role: 'owner',
   });
@@ -413,6 +441,7 @@ test('acp: owner and member resolve from the active turn; other inputs and termi
   const member = seed({ engine: 'acp', senderOpenId: MEMBER_ID, senderName: '乙' });
   assert.deepEqual(await acpRequest(member), {
     source: 'feishu',
+    sourceLabel: '飞书群',
     name: '乙',
     role: 'member',
   });
@@ -481,6 +510,7 @@ test('requester lookup fails closed for invalid conversations, missing threads a
     db: seeded.db,
     harness: () => harness.harness,
     hasActiveAcpRun: () => false,
+    inspectSubmission: async () => undefined,
   };
   assert.equal(await requesterOf(deps, { conversationId: 'not-a-number', callId: 'call-native' }), null);
   assert.equal(await requesterOf(deps, { conversationId: '0', callId: 'call-native' }), null);
@@ -518,10 +548,11 @@ test('older approval rows remain readable, with unknown requested_by data ignore
   createApproval(db, {
     ...base,
     id: 'named',
-    requestedBy: { source: 'feishu', name: '甲', role: 'owner' },
+    requestedBy: { source: 'feishu', sourceLabel: '飞书群', name: '甲', role: 'owner' },
   });
   assert.deepEqual(getApproval(db, 'named')!.requestedBy, {
     source: 'feishu',
+    sourceLabel: '飞书群',
     name: '甲',
     role: 'owner',
   });
@@ -553,13 +584,13 @@ test('approval card shows sanitized Feishu requester copy in all three locales',
       h(SafetyApprovalCard, {
         approval: {
           ...CARD_APPROVAL,
-          requestedBy: { source: 'feishu', name: '甲', role: 'owner' },
+          requestedBy: { source: 'feishu', sourceLabel: '飞书群', name: '甲', role: 'owner' },
         },
         botName: '豆见',
         onDecide: async () => {},
       }),
     );
-    assert.match(owner, /由主人在飞书群的消息触发/);
+    assert.match(owner, /由主人在 飞书群 的消息触发/);
     assert.match(owner, /允许/);
     assert.match(owner, /拒绝/);
 
@@ -567,13 +598,13 @@ test('approval card shows sanitized Feishu requester copy in all three locales',
       h(SafetyApprovalCard, {
         approval: {
           ...CARD_APPROVAL,
-          requestedBy: { source: 'feishu', name: '<img src=x onerror=alert(1)>', role: 'member' },
+          requestedBy: { source: 'feishu', sourceLabel: '飞书群', name: '<img src=x onerror=alert(1)>', role: 'member' },
         },
         botName: '豆见',
         onDecide: async () => {},
       }),
     );
-    assert.match(member, /由飞书成员 &lt;img src=x onerror=alert\(1\)&gt; 的消息触发/);
+    assert.match(member, /由 飞书群 成员 &lt;img src=x onerror=alert\(1\)&gt; 的消息触发/);
     assert.equal(member.includes('<img src=x'), false);
 
     i18n.setLocalePreference('zh-Hant');
@@ -581,20 +612,20 @@ test('approval card shows sanitized Feishu requester copy in all three locales',
       h(SafetyApprovalCard, {
         approval: {
           ...CARD_APPROVAL,
-          requestedBy: { source: 'feishu', name: '乙', role: 'member' },
+          requestedBy: { source: 'feishu', sourceLabel: '飛書群', name: '乙', role: 'member' },
         },
         botName: '豆见',
         onDecide: async () => {},
       }),
     );
-    assert.match(traditional, /由飛書成員 乙 的訊息觸發/);
+    assert.match(traditional, /由 飛書群 成員 乙 的訊息觸發/);
 
     i18n.setLocalePreference('en');
     const english = await renderUi(
       h(SafetyApprovalCard, {
         approval: {
           ...CARD_APPROVAL,
-          requestedBy: { source: 'feishu', name: 'Bob', role: 'member' },
+          requestedBy: { source: 'feishu', sourceLabel: 'Feishu', name: 'Bob', role: 'member' },
         },
         botName: 'Bot',
         onDecide: async () => {},
@@ -606,7 +637,7 @@ test('approval card shows sanitized Feishu requester copy in all three locales',
   }
 });
 
-test('approval card hides requesters for web records and non-Feishu sources', async () => {
+test('approval card hides requesters for web records and invalid roles', async () => {
   i18n.setLocalePreference('zh-Hans');
   for (const requestedBy of [
     undefined,

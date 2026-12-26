@@ -14,6 +14,8 @@ import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
+import type { KernelToolMeta } from '../kernel/tool-meta.js';
+import { createRequesterResolverChain, resolveKernelToolCapability, type ApprovalRequesterResolver } from './approval-requester-chain.js';
 import {
   applyBackgroundApprovalPolicy,
   approvalSessionKindLabel,
@@ -103,11 +105,14 @@ export interface ApprovalsDeps {
   extensionToolRisk?: (toolName: string) => 'read' | 'write' | undefined;
   /** Returns true when `toolName` is owned by an active Cordis kernel plugin (native or ACP). */
   isKernelTool?: (toolName: string) => boolean;
+  kernelToolMeta?: (toolName: string) => KernelToolMeta | undefined;
+  isBuiltinKernelTool?: (toolName: string) => boolean;
+  kernelToolPathArgs?: (toolName: string) => readonly string[] | undefined;
   /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
   /** Whose message caused the call, for display only. */
-  requesterOf?(call: { conversationId: string; callId?: string }): Promise<ApprovalRequest['requestedBy']>;
+  requesterOf?: ApprovalRequesterResolver;
 }
 
 /**
@@ -117,6 +122,7 @@ export interface ApprovalsDeps {
  */
 export function createApprovals(deps: ApprovalsDeps) {
   const waiters = new Map<string, Set<(approval: ApprovalRequest) => void>>();
+  const requesterChain = createRequesterResolverChain(deps.requesterOf);
 
   const notifyWaiters = (approval: ApprovalRequest): void => {
     const listeners = waiters.get(approval.id);
@@ -137,6 +143,8 @@ export function createApprovals(deps: ApprovalsDeps) {
     store: deps.store,
     whoIs: deps.whoIs,
     alwaysAllow: new Set<string>(),
+    registerRequesterResolver: (pluginId: string, fn: ApprovalRequesterResolver) => requesterChain.register(pluginId, fn),
+    removeRequesterPlugin: (pluginId: string) => requesterChain.removePlugin(pluginId),
 
     async deferApproval(input: ApprovalInput): Promise<DeferApprovalResult> {
       const policy = loadSecurityPolicy();
@@ -181,7 +189,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
 
       // Awaited before the look-up below, so that nothing comes between it and the new card.
-      const requestedBy = await deps.requesterOf?.(input).catch(() => null);
+      const requestedBy = await requesterChain.resolve(input);
       if (input.callId) {
         const existing = this.db.findPendingApprovalByCall(input.conversationId, input.callId);
         if (existing) {
@@ -493,7 +501,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       let hostCwd: string | undefined;
       const getHostCwd = () => (hostCwd ??= this.store.resolveCwd(bot));
       if (remote === undefined || input.tool === 'secret_bash') {
-        const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, input.tool === 'secret_bash' ? getHostCwd() : (threadCwd ?? getHostCwd()));
+        const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, input.tool === 'secret_bash' ? getHostCwd() : (threadCwd ?? getHostCwd()), deps.kernelToolPathArgs);
         if (secretsRefusal) {
           this.db.audit({
             botId: bot.id,
@@ -634,7 +642,7 @@ export function createApprovals(deps: ApprovalsDeps) {
         const target =
           tool === 'send_file'
             ? path.basename(String(args.path ?? '')) || '?'
-            : tool === 'feishu_send' ? '绑定的飞书群' : String(args.to ?? args.taskId ?? '');
+            : String(args.to ?? args.taskId ?? '');
         return { capability: 'bot.message', reason: `${tool} → ${target}` };
       }
 
@@ -740,11 +748,11 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
 
       if (deps.isKernelTool?.(tool)) {
-        const risk = deps.extensionToolRisk?.(tool);
-        if (risk === 'read') {
-          return { capability: 'extension.tool.read', reason: `扩展只读工具：${tool}` };
-        }
-        return { capability: 'extension.tool.write', reason: `扩展写操作工具：${tool}` };
+        return resolveKernelToolCapability(tool, args, {
+          isBuiltin: deps.isBuiltinKernelTool?.(tool) === true,
+          meta: deps.kernelToolMeta?.(tool),
+          fallbackRisk: deps.extensionToolRisk?.(tool),
+        });
       }
 
       return { capability: undefined, reason: '' };
@@ -788,4 +796,4 @@ export async function decideApprovalForPlatform(
 }
 
 const NETWORK_TOOLS = new Set(['web_fetch']);
-const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file', 'feishu_send']);
+const BOT_TOOLS = new Set(['assign_task', 'message_task', 'cancel_task', 'send_message', 'report_to_user', 'send_file']);

@@ -7,7 +7,6 @@ import { createUsageSchema } from './usage-ledger.js';
 import { createSwarmsSchema } from './swarms.js';
 import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
 import { createAcpPendingWakesSchema } from './acp-pending-wakes.js';
-import { createFeishuSchema } from './feishu.js';
 
 const log = createLogger('db');
 
@@ -51,8 +50,9 @@ const log = createLogger('db');
  * - 22: add the `feishu_*` tables (`feishu-schema.ts`) and `approvals.requested_by`.
  * - 23: add nullable `swarm_messages.verdict` and `swarm_messages.reviewed_json` columns plus partial review index.
  * - 24: widen partial index `idx_swarm_messages_review` to include `update` for rejected-to-pending_review transitions.
+ * - 25: move `feishu_*` tables out of `bot.db` into `kernel-plugins/feishu`'s plugin database `feishu.db` (legacy tables left untouched for rollback safety).
  */
-export const BOT_DB_SCHEMA_VERSION = 24;
+export const BOT_DB_SCHEMA_VERSION = 25;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -466,7 +466,6 @@ export function migrateBotDb(db: DatabaseSync): void {
   migrateSwarmCoordinatorConversation(db);
   migrateSwarmMessages(db);
   createAcpPendingWakesSchema(db);
-  createFeishuSchema(db);
   // Stamped after every step above has run, so `/health` can tell an old file from an up-to-date one.
   db.exec(`PRAGMA user_version = ${BOT_DB_SCHEMA_VERSION}`);
 }

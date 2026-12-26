@@ -2,10 +2,10 @@
  * A fake `FeishuPlatform` for the scan, connection and route tests. Nothing here talks to Feishu.
  * Like the SDK adapter, a connection's `close()` waits for the handlers that are still running.
  */
-import type { FeishuConnectionEvents, FeishuCredentials, FeishuPlatform, FeishuPlatformDeps, FeishuRegistration } from '../../src/runtime/feishu/platform.js';
-import { FeishuRegisterError } from '../../src/runtime/feishu/platform.js';
-import { FeishuScopeMissing, FeishuSendRejected } from '../../src/runtime/feishu/transport.js';
-import type { FeishuChatInfo, FeishuInboundMessage } from '../../src/runtime/feishu/transport.js';
+import type { FeishuConnectionEvents, FeishuCredentials, FeishuPlatform, FeishuPlatformDeps, FeishuRegistration } from '../../kernel-plugins/feishu/server/platform.js';
+import { FeishuRegisterError } from '../../kernel-plugins/feishu/server/platform.js';
+import { FeishuScopeMissing, FeishuSendRejected } from '../../kernel-plugins/feishu/server/transport.js';
+import type { FeishuChatInfo, FeishuInboundMessage } from '../../kernel-plugins/feishu/server/transport.js';
 
 export const SECRET = 'S3CRET-never-shown-0123456789';
 let apps = 0;

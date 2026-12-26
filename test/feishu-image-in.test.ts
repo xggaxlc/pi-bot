@@ -19,17 +19,25 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 after(() => fs.rmSync(data, { recursive: true, force: true }));
 
-const F = await import('../src/db/feishu.js');
+const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/module-hooks.js');
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+const { KernelUploadsService } = await import('../src/kernel/uploads-service.js');
+const F = await import('../kernel-plugins/feishu/server/db.js');
+const { createFeishuSchema } = await import('../kernel-plugins/feishu/server/schema.js');
+const { noopLogger } = await import('../kernel-plugins/feishu/server/types.js');
 const { botUploadsDir } = await import('../src/config.js');
 const { MAX_IMAGE_INPUT_BYTES } = await import('../src/media/inbound-attachments.js');
-const { intakeOf } = await import('../src/runtime/feishu/inbound.js');
-const { createLarkPlatformWith } = await import('../src/runtime/feishu/lark-platform.js');
-const { FEISHU_LIMITS } = await import('../src/runtime/feishu/limits.js');
-const { FEISHU_IMAGE_LIMITS, FEISHU_IMAGE_SCOPE_WARNING, FeishuImageTooLarge, prepareImages, sniffFeishuImage } = await import('../src/runtime/feishu/media-in.js');
-const { FeishuScopeMissing } = await import('../src/runtime/feishu/transport.js');
-type Transport = import('../src/runtime/feishu/transport.js').FeishuTransport;
-type Hooks = import('../src/runtime/feishu/hooks.js').FeishuHookContext;
-type Inbound = import('../src/runtime/feishu/transport.js').FeishuInboundMessage;
+const { intakeOf } = await import('../kernel-plugins/feishu/server/inbound.js');
+const { createLarkPlatformWith } = await import('../kernel-plugins/feishu/server/lark-platform.js');
+const { FEISHU_LIMITS } = await import('../kernel-plugins/feishu/server/limits.js');
+const { FEISHU_IMAGE_LIMITS, FEISHU_IMAGE_SCOPE_WARNING, FeishuImageTooLarge, prepareImages } = await import('../kernel-plugins/feishu/server/media-in.js');
+const { FeishuScopeMissing } = await import('../kernel-plugins/feishu/server/transport.js');
+type Transport = import('../kernel-plugins/feishu/server/transport.js').FeishuTransport;
+type Hooks = import('../kernel-plugins/feishu/server/hooks.js').FeishuHookContext;
+type Inbound = import('../kernel-plugins/feishu/server/transport.js').FeishuInboundMessage;
+
+const uploads = new KernelUploadsService();
 
 const picture = (format: 'png' | 'jpeg' | 'webp' | 'gif', size = 8) =>
   sharp({ create: { width: size, height: size, channels: 3, background: { r: 200, g: 30, b: 30 } } })[format]().toBuffer();
@@ -43,7 +51,7 @@ let bots = 0;
 /** One bound bot with its own upload directory, and a transport that answers per image key. */
 function world(limits: Record<string, unknown> = {}) {
   const db = new DatabaseSync(':memory:');
-  F.createFeishuSchema(db);
+  createFeishuSchema(db);
   const botId = `img${++bots}`;
   F.insertFeishuBinding(db, { botId, appId: `cli_${botId}`, botOpenId: 'ou_bot', expectedOwnerOpenId: 'ou_owner', now: 1 });
   F.activateFeishuBinding(db, botId, { openId: 'ou_owner', name: '甲' }, { id: 'oc_1', name: '群' }, 1);
@@ -63,6 +71,9 @@ function world(limits: Record<string, unknown> = {}) {
   const ctx = (): Hooks => ({
     db,
     store: { getBot: () => ({ id: botId }) as never },
+    uploads,
+    media: { metadata: async () => ({}) },
+    log: noopLogger,
     limits: { ...FEISHU_LIMITS, imageRetryMs: [1, 1], ...limits } as never,
     now: () => Date.now(),
     transport: () => (state.attached ? transport : undefined),
@@ -104,8 +115,8 @@ test('what is stored of an event: images go to the bot, files and other types ar
 });
 
 test('the type is read from the content', () => {
-  assert.deepEqual([PNG, JPEG, WEBP, GIF].map((b) => sniffFeishuImage(b)?.mime), ['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-  for (const not of ['<html><body>x</body></html>', '%PDF-1.7 ...', 'MZ\u0090\u0000', '', 'GIF']) assert.equal(sniffFeishuImage(Buffer.from(not, 'latin1')), undefined, not);
+  assert.deepEqual([PNG, JPEG, WEBP, GIF].map((b) => uploads.detectImageMime(b)?.mime), ['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+  for (const not of ['<html><body>x</body></html>', '%PDF-1.7 ...', 'MZ\u0090\u0000', '', 'GIF']) assert.equal(uploads.detectImageMime(Buffer.from(not, 'latin1')), undefined, not);
 });
 
 test('one image and several: stored once each in the upload directory of the bot, typed by content', async () => {
@@ -295,7 +306,7 @@ const failure = async (work: Promise<unknown>) => {
 };
 
 test('lark download: im.messageResource.get with type image, the bytes as they came', async () => {
-  const source = fs.readFileSync('src/runtime/feishu/lark-download.ts', 'utf8');
+  const source = fs.readFileSync('kernel-plugins/feishu/server/lark-download.ts', 'utf8');
   assert.doesNotMatch(source, /^\s*import\s+(?!type\b).*@larksuiteoapi\/node-sdk/m, 'must not statically import the SDK');
   const cap = captureConsole();
   const fake = await startFakeFeishu((_req, res) => {

@@ -1,34 +1,65 @@
 /**
- * Feishu integration UI & controller tests (`web/src/features/feishu/*` + `EditBotModal` tab wiring).
+ * Feishu integration UI & controller tests (`kernel-plugins/feishu/client/*` + `EditBotModal` tab wiring).
  *
  * Uses mocked `fetch`, deterministic fake clock/timers, fake visibility document,
  * SSR static markup (`renderUi`), and `react-test-renderer` (`installMinimalDom`) for real effect/dialog coverage.
  */
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 
+import { KernelClientBundler } from '../src/kernel/client-bundler.js';
 import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
 import { installMinimalDom, renderer } from './helpers/web-render.js';
-import type { FeishuBindingView, FeishuState } from '../src/contracts/feishu.js';
+import type { FeishuBindingView, FeishuState } from '../kernel-plugins/feishu/shared/types.js';
 
 installSsrDialogPortal();
 
 const i18n = await importWeb<{
   setLocalePreference: (pref: 'auto' | 'zh-Hans' | 'zh-Hant' | 'en') => void;
+  getActiveLocale: () => string;
   t: (key: string, params?: Record<string, string | number>) => string;
   LOCALE_MESSAGES: Record<string, Record<string, string>>;
 }>('lib/i18n');
 
-const { FeishuController, formatCountdownMs } = await importWeb<{
+const { installPlatformModules } = await importWeb<{ installPlatformModules: () => void }>('plugins/platformModules');
+const { slotRegistry } = await importWeb<{ slotRegistry: any }>('plugins/slotRegistry');
+const { api: webApi } = await importWeb<{ api: any }>('lib/api');
+installPlatformModules();
+(globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__ ??= () => {};
+const bundle = await new KernelClientBundler().bundle('feishu', path.resolve('kernel-plugins/feishu'), 'client.tsx');
+const feishuClient = (await import(
+  `data:text/javascript;base64,${Buffer.from(bundle.code, 'utf8').toString('base64')}`
+)) as {
+  default: { apply: (ctx: any) => void };
   FeishuController: any;
   formatCountdownMs: (ms: number) => string;
-}>('features/feishu/controller');
-
-const { FeishuTab } = await importWeb<{ FeishuTab: any }>('features/feishu/FeishuTab');
-const { FeishuQrCode, generateQrSvgData } = await importWeb<{
-  FeishuQrCode: any;
+  FeishuTab: any;
+  FEISHU_LOCALE_MESSAGES: Record<string, Record<string, string>>;
+  resolveFeishuLocale: (pref?: string) => 'zh-Hans' | 'zh-Hant' | 'en';
+  translateFeishu: (locale: 'zh-Hans' | 'zh-Hant' | 'en', key: string, params?: Record<string, string | number>) => string;
+};
+feishuClient.default.apply({
+  pluginId: 'feishu',
+  slots: {
+    registerKeyed: (name: string, key: string, component: any, opts?: any) =>
+      slotRegistry.registerKeyed(name, key, component, { ...opts, pluginId: 'feishu' }),
+    registerList: (name: string, component: any, opts?: any) =>
+      slotRegistry.registerList(name, component, { ...opts, pluginId: 'feishu' }),
+    registerSingle: (name: string, component: any, opts?: any) =>
+      slotRegistry.registerSingle(name, component, { ...opts, pluginId: 'feishu' }),
+    registerChain: (name: string, component: any, opts?: any) =>
+      slotRegistry.registerChain(name, component, { ...opts, pluginId: 'feishu' }),
+  },
+  toolLabels: { register: () => () => {} },
+  api: webApi,
+  effect: () => {},
+});
+const { FeishuController, formatCountdownMs, FeishuTab, FEISHU_LOCALE_MESSAGES, resolveFeishuLocale, translateFeishu } = feishuClient;
+const { QrCode: FeishuQrCode, generateQrSvgData } = await importWeb<{
+  QrCode: any;
   generateQrSvgData: (text: string) => Promise<{ size: number; path: string }>;
-}>('features/feishu/FeishuQrCode');
+}>('ui/QrCode');
 const { EditBotModal } = await importWeb<{ EditBotModal: any }>('components/EditBotModal');
 
 interface FetchCall {
@@ -89,7 +120,7 @@ function createFakeScheduler(initialNow = 1_700_000_000_000) {
     timers.delete(handle as unknown as number);
   };
   const flushMicrotasks = async () => {
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       await Promise.resolve();
     }
   };
@@ -149,10 +180,10 @@ function makeController(sched: ReturnType<typeof createFakeScheduler>, extra: Re
     now: sched.now,
     setTimer: sched.setTimer,
     clearTimer: sched.clearTimer,
-    loadFailedError: () => i18n.t('feishu.loadFailed'),
-    actionFailedError: () => i18n.t('feishu.actionFailed'),
-    pollFailedError: () => i18n.t('feishu.waiting.pollError'),
-    stateChangedError: () => i18n.t('feishu.stateChanged'),
+    loadFailedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.loadFailed'),
+    actionFailedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.actionFailed'),
+    pollFailedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.waiting.pollError'),
+    stateChangedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.stateChanged'),
     ...extra,
   });
 }
@@ -233,7 +264,14 @@ test('FeishuQrCode: lazy-loads qrcode-generator and builds valid SVG path', asyn
   assert.ok(data.size >= 25, `unexpected QR matrix size: ${data.size}`);
   assert.ok(data.path.startsWith('M') && data.path.includes('h1v1h-1z'));
 
-  const html = await renderUi(h(FeishuQrCode, { value: 'https://open.feishu.cn/test' }));
+  const html = await renderUi(
+    h(FeishuQrCode, {
+      value: 'https://open.feishu.cn/test',
+      ariaLabel: '扫码接入',
+      loadingText: '正在生成二维码…',
+      errorText: '二维码生成失败',
+    }),
+  );
   assert.ok(html.includes('正在生成二维码'));
 });
 
@@ -251,8 +289,8 @@ test('EditBotModal renders Feishu tab for both native Bot and ACP Bot', async ()
 
   for (const bot of [nativeBot, acpBot]) {
     const html = await renderUi(h(EditBotModal, { open: true, onOpenChange: () => {}, bot, onSaved: async () => {} }));
-    assert.ok(html.includes('id="edit-bot-tab-feishu"'), `missing feishu tab for ${bot.id}`);
-    assert.ok(html.includes('id="edit-bot-panel-feishu"'), `missing feishu tabpanel for ${bot.id}`);
+    assert.ok(html.includes('id="edit-bot-tab-plugin-feishu"'), `missing feishu tab for ${bot.id}`);
+    assert.ok(html.includes('id="edit-bot-panel-plugin-feishu"'), `missing feishu tabpanel for ${bot.id}`);
     assert.ok(html.includes('飞书'), `missing Feishu label for ${bot.id}`);
     assert.ok(html.includes(WARNING_ZH), `missing single-instance warning for ${bot.id}`);
   }
@@ -265,7 +303,7 @@ test('unbound state & load error retry: friendly copy only, no raw error, no pol
 
   await withMockFetch(
     (call) => {
-      assert.equal(call.url, '/api/bots/bot-a/feishu');
+      assert.equal(call.url, '/api/p/feishu/bots/bot-a');
       attempt += 1;
       if (attempt === 1) return jsonRes({ error: 'ECONNREFUSED 127.0.0.1:9999' }, 500);
       return jsonRes({ binding: null } satisfies FeishuState);
@@ -306,10 +344,10 @@ test('registering flow: safe https link without aria-live countdown, denied hide
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') {
         return jsonRes(stateBody);
       }
-      if (call.url === '/api/bots/bot-a/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a/register' && call.method === 'POST') {
         startCount += 1;
         return jsonRes({
           sessionId: `sid-${startCount}`,
@@ -317,7 +355,7 @@ test('registering flow: safe https link without aria-live countdown, denied hide
           expiresAt: sched.now() + 60_000,
         });
       }
-      if (call.url.startsWith('/api/bots/bot-a/feishu/register/sid-') && call.method === 'GET') {
+      if (call.url.startsWith('/api/p/feishu/bots/bot-a/register/sid-') && call.method === 'GET') {
         const next = statusQueue.shift();
         if (next === 'throw') throw new Error('network dropped');
         return next ?? jsonRes({ status: 'pending' });
@@ -418,7 +456,7 @@ test('registering URL guard rejects http:, embedded credentials, and javascript:
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu') return jsonRes({ binding: null });
+      if (call.url === '/api/p/feishu/bots/bot-a') return jsonRes({ binding: null });
       if (call.method === 'POST' && call.url.endsWith('/register')) {
         const url = badUrls[idx++];
         return jsonRes({ sessionId: `sid-${idx}`, url, expiresAt: sched.now() + 60_000 });
@@ -450,10 +488,10 @@ test('registering clock skew & last-second success & tab/visibility return after
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') {
         return jsonRes(stateBody);
       }
-      if (call.url === '/api/bots/bot-a/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a/register' && call.method === 'POST') {
         regCalls += 1;
         // clock_fast simulates browser clock 11 minutes ahead (expiresAt already 1 minute in the past).
         const expiresAt = mode === 'clock_fast' ? sched.now() - 60_000 : sched.now() + 5_000;
@@ -563,10 +601,10 @@ test('cancelRegister re-reads state when server just succeeded; closing modal ne
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') {
         return jsonRes(stateBody);
       }
-      if (call.url === '/api/bots/bot-a/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a/register' && call.method === 'POST') {
         startAttempt += 1;
         if (startAttempt <= 2) {
           return jsonRes({ sessionId: `sid-${startAttempt}`, url: `https://open.feishu.cn/${startAttempt}`, expiresAt: sched.now() + 60_000 });
@@ -587,7 +625,7 @@ test('cancelRegister re-reads state when server just succeeded; closing modal ne
       await controller.startRegister();
       stateBody = { binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: [] } };
       await controller.cancelRegister();
-      assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/bots/bot-a/feishu/register/sid-1'));
+      assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/p/feishu/bots/bot-a/register/sid-1'));
       assert.equal(controller.getSnapshot().phase, 'binding');
       assert.equal(controller.getSnapshot().binding?.status, 'waiting_group');
       assert.equal(controller.getSnapshot().error, '');
@@ -633,10 +671,10 @@ test('register success loads waiting_group binding and polls connecting/waiting_
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') {
         return jsonRes(states[Math.min(stateCalls++, states.length - 1)]);
       }
-      if (call.url === '/api/bots/bot-a/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a/register' && call.method === 'POST') {
         return jsonRes({ sessionId: 'sid-ok', url: 'https://open.feishu.cn/ok', expiresAt: sched.now() + 60_000 });
       }
       return jsonRes({ status: 'success' });
@@ -670,7 +708,7 @@ test('tab inactive pauses polling and resuming reloads state; pollStopped shows 
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') {
         if (failPoll) return jsonRes({ error: 'not found' }, 404);
         return jsonRes(stateBody);
       }
@@ -721,7 +759,7 @@ test('switching Bot discards late GET, poll, action, and startRegister responses
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') {
         botAGetCount += 1;
         if (botAGetCount === 1) {
           return jsonRes({
@@ -735,14 +773,14 @@ test('switching Bot discards late GET, poll, action, and startRegister responses
         }
         return botAPoll.promise;
       }
-      if (call.url === '/api/bots/bot-a/feishu/candidates/m1/confirm') return botAConfirm.promise;
-      if (call.url === '/api/bots/bot-a/feishu/register') return botAStart.promise;
-      if (call.url === '/api/bots/bot-b/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-a/candidates/m1/confirm') return botAConfirm.promise;
+      if (call.url === '/api/p/feishu/bots/bot-a/register') return botAStart.promise;
+      if (call.url === '/api/p/feishu/bots/bot-b' && call.method === 'GET') {
         return jsonRes({
           binding: { status: 'active', ownerKnown: true, ownerName: 'BotBOwner', chatName: 'BotBChat', connection: 'connected', candidates: [] },
         });
       }
-      if (call.url === '/api/bots/bot-c/feishu' && call.method === 'GET') return botAGet.promise;
+      if (call.url === '/api/p/feishu/bots/bot-c' && call.method === 'GET') return botAGet.promise;
       return jsonRes({ ok: true });
     },
     async (calls) => {
@@ -794,13 +832,13 @@ test('waiting_group candidates: neutral copy, ignore button, refusal disables bu
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') return jsonRes(currentState);
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') return jsonRes(currentState);
       if (call.url.includes('m-ext/confirm')) throw new Error('refused candidate must never be confirmed');
-      if (call.url === '/api/bots/bot-a/feishu/candidates/m-unreadable' && call.method === 'DELETE') {
+      if (call.url === '/api/p/feishu/bots/bot-a/candidates/m-unreadable' && call.method === 'DELETE') {
         currentState = { binding: { status: 'waiting_group', ownerKnown: true, connection: 'connected', candidates: candidates.slice(0, 2) } };
         return jsonRes(currentState);
       }
-      if (call.url === '/api/bots/bot-a/feishu/candidates/m-ok/confirm' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a/candidates/m-ok/confirm' && call.method === 'POST') {
         currentState = { binding: { status: 'active', ownerKnown: true, ownerName: '张三', chatName: '研发群', connection: 'connected', candidates: [] } };
         return jsonRes(currentState);
       }
@@ -854,7 +892,7 @@ test('waiting_group candidates: neutral copy, ignore button, refusal disables bu
             findButtonsByText(tree.root, '解绑')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
           });
           await flushUi();
-          assert.equal(calls.some((c) => c.method === 'DELETE' && c.url === '/api/bots/bot-a/feishu'), false, 'must require confirmation');
+          assert.equal(calls.some((c) => c.method === 'DELETE' && c.url === '/api/p/feishu/bots/bot-a'), false, 'must require confirmation');
           assert.ok(nodeText(tree.toJSON()).includes('确认解绑飞书'));
           await renderer.act(async () => {
             findButtonsByText(tree.root, '取消')[0].props.onClick();
@@ -881,7 +919,7 @@ test('waiting_group candidates: neutral copy, ignore button, refusal disables bu
             findButtonsByText(tree.root, '确认解绑')[0].props.onClick();
           });
           await flushUi();
-          assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/bots/bot-a/feishu'));
+          assert.ok(calls.some((c) => c.method === 'DELETE' && c.url === '/api/p/feishu/bots/bot-a'));
         } finally {
           await renderer.act(async () => { tree.unmount(); });
           controller.dispose();
@@ -907,16 +945,16 @@ test('active, suspended, blocked_other_instance: no duplicate title/status, enab
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'GET') return jsonRes(state);
-      if (call.url === '/api/bots/bot-a/feishu/rebind' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'GET') return jsonRes(state);
+      if (call.url === '/api/p/feishu/bots/bot-a/rebind' && call.method === 'POST') {
         if (rebindShouldFail) return jsonRes({ error: 'rebind conflict internal trace' }, 409);
         const body = call.body as { changeOwner: boolean };
         return jsonRes({ binding: { status: 'waiting_group', ownerKnown: !body.changeOwner, connection: 'connected', candidates: [] } });
       }
-      if (call.url === '/api/bots/bot-a/feishu/enable' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-a/enable' && call.method === 'POST') {
         return jsonRes({ binding: { ...activeBase, status: 'active', connection: 'connected', lastError: undefined } });
       }
-      if (call.url === '/api/bots/bot-a/feishu' && call.method === 'DELETE') return jsonRes({ ok: true });
+      if (call.url === '/api/p/feishu/bots/bot-a' && call.method === 'DELETE') return jsonRes({ ok: true });
       return jsonRes({ ok: true });
     },
     async (calls) => {
@@ -960,7 +998,7 @@ test('active, suspended, blocked_other_instance: no duplicate title/status, enab
             findButtonsByText(tree.root, '在这里启用')[0].props.onClick();
           });
           await flushUi();
-          assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/bots/bot-a/feishu/enable'));
+          assert.ok(calls.some((c) => c.method === 'POST' && c.url === '/api/p/feishu/bots/bot-a/enable'));
           assert.equal(controller.getSnapshot().binding?.status, 'active');
 
           // Active: ConfirmDialog failure displays unified friendly message (NOT raw error) and keeps dialog open.
@@ -1027,7 +1065,7 @@ test('EditBotModal switching to Feishu tab activates panel, swaps footer to Clos
       if (call.url === '/api/settings') return jsonRes({ values: {} });
       if (call.url === '/api/plugins') return jsonRes({});
       if (call.url === '/api/skills/bot-edit') return jsonRes({ counts: { private: 0, shared: 0, indexVisible: 0 }, roots: { private: '/tmp/skills', shared: '/tmp/shared' }, private: [], shared: [] });
-      if (call.url === '/api/bots/bot-edit/feishu') return jsonRes({ binding: null });
+      if (call.url === '/api/p/feishu/bots/bot-edit') return jsonRes({ binding: null });
       return jsonRes({ ok: true });
     },
     async () => {
@@ -1047,12 +1085,12 @@ test('EditBotModal switching to Feishu tab activates panel, swaps footer to Clos
           await flushUi();
 
           // Click Feishu tab button.
-          const feishuTab = tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-feishu');
+          const feishuTab = tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-plugin-feishu');
           await renderer.act(async () => { feishuTab.props.onClick(); });
           await flushUi();
 
-          const updatedTab = tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-feishu');
-          const feishuPanel = tree.root.find((n: any) => n.type === 'div' && n.props.id === 'edit-bot-panel-feishu');
+          const updatedTab = tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-plugin-feishu');
+          const feishuPanel = tree.root.find((n: any) => n.type === 'div' && n.props.id === 'edit-bot-panel-plugin-feishu');
           assert.equal(updatedTab.props['aria-selected'], true, 'Feishu tab must be active');
           assert.equal(feishuPanel.props.hidden, false, 'Feishu panel must be visible');
 
@@ -1084,7 +1122,7 @@ test('FeishuTab unmount disposes owned controller, aborts in-flight fetch, and r
 
   await withMockFetch(
     (call, init) => {
-      if (call.url === '/api/bots/bot-u/feishu') {
+      if (call.url === '/api/p/feishu/bots/bot-u') {
         capturedSignal = init?.signal;
         return lateGet.promise;
       }
@@ -1116,16 +1154,16 @@ test('FeishuTab unmount disposes owned controller, aborts in-flight fetch, and r
 });
 
 test('all supported locales (zh-Hans, zh-Hant, en) have complete Feishu translations without instance wording', async () => {
-  const enKeys = Object.keys(i18n.LOCALE_MESSAGES.en).filter(
-    (k) => k.startsWith('feishu.') || k.startsWith('dialogs.editBot.tab.feishu') || k === 'dialogs.editBot.unsavedOtherTabs',
-  );
-  assert.ok(enKeys.length >= 44, `expected Feishu i18n keys, got ${enKeys.length}`);
+  const pluginEnKeys = Object.keys(FEISHU_LOCALE_MESSAGES.en);
+  assert.ok(pluginEnKeys.length >= 44, `expected Feishu i18n keys, got ${pluginEnKeys.length}`);
   for (const locale of ['zh-Hans', 'zh-Hant', 'en'] as const) {
-    for (const key of enKeys) {
-      const value = i18n.LOCALE_MESSAGES[locale][key];
+    for (const key of pluginEnKeys) {
+      const value = FEISHU_LOCALE_MESSAGES[locale][key];
       assert.ok(typeof value === 'string' && value.trim().length > 0, `missing ${locale}:${key}`);
       assert.equal(/实例|執行個體|\binstance\b/i.test(value), false, `avoid instance wording in ${locale}:${key}: ${value}`);
     }
+    const coreUnsaved = i18n.LOCALE_MESSAGES[locale]['dialogs.editBot.unsavedOtherTabs'];
+    assert.ok(typeof coreUnsaved === 'string' && coreUnsaved.trim().length > 0, `missing ${locale}:dialogs.editBot.unsavedOtherTabs`);
   }
   const sched = createFakeScheduler();
   await withMockFetch(
@@ -1157,8 +1195,8 @@ test('clicking Connect Feishu moves focus to registering heading', async () => {
   const sched = createFakeScheduler(100_000);
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-f/feishu') return jsonRes({ binding: null });
-      if (call.url === '/api/bots/bot-f/feishu/register') {
+      if (call.url === '/api/p/feishu/bots/bot-f') return jsonRes({ binding: null });
+      if (call.url === '/api/p/feishu/bots/bot-f/register') {
         return jsonRes({ sessionId: 'sid-f', url: 'https://open.feishu.cn/f', expiresAt: sched.now() + 60_000 });
       }
       return jsonRes({ status: 'pending' });
@@ -1207,8 +1245,8 @@ test('Item 1: register poll 400/404/expired/error checks state first and never t
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-r1/feishu' && call.method === 'GET') return stateHandler();
-      if (call.url === '/api/bots/bot-r1/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-r1' && call.method === 'GET') return stateHandler();
+      if (call.url === '/api/p/feishu/bots/bot-r1/register' && call.method === 'POST') {
         startCount += 1;
         return jsonRes({
           sessionId: `sid-r1-${startCount}`,
@@ -1216,7 +1254,7 @@ test('Item 1: register poll 400/404/expired/error checks state first and never t
           expiresAt: sched.now() + 60_000,
         });
       }
-      if (call.url.startsWith('/api/bots/bot-r1/feishu/register/') && call.method === 'GET') {
+      if (call.url.startsWith('/api/p/feishu/bots/bot-r1/register/') && call.method === 'GET') {
         return statusQueue.shift() ?? jsonRes({ status: 'pending' });
       }
       return jsonRes({ ok: true });
@@ -1304,17 +1342,17 @@ test('Item 2: polling only clears pollError; action error persists across polls 
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-r2/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-r2' && call.method === 'GET') {
         if (stateShouldFail) return jsonRes({ error: 'temp' }, 503);
         return jsonRes(waitingState);
       }
-      if (call.url === '/api/bots/bot-r2/feishu' && call.method === 'DELETE') {
+      if (call.url === '/api/p/feishu/bots/bot-r2' && call.method === 'DELETE') {
         return jsonRes({ error: 'internal unbind trace' }, unbindStatus);
       }
-      if (call.url === '/api/bots/bot-r2/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-r2/register' && call.method === 'POST') {
         return jsonRes({ sessionId: 'sid-r2', url: 'https://open.feishu.cn/r2', expiresAt: sched.now() + 60_000 });
       }
-      if (call.url === '/api/bots/bot-r2/feishu/register/sid-r2' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-r2/register/sid-r2' && call.method === 'GET') {
         return jsonRes({ status: 'pending' });
       }
       return jsonRes({ ok: true });
@@ -1384,7 +1422,7 @@ test('Item 3: retryPoll on active+connected binding calls loadState(true) and se
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-r3/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-r3' && call.method === 'GET') {
         if (failGet) return jsonRes({ error: 'down' }, 500);
         return jsonRes(activeState);
       }
@@ -1434,15 +1472,15 @@ test('Item 4: startRegister, applyState, and unbind success abort in-flight tab-
 
   await withMockFetch(
     (call, init) => {
-      if (call.url === '/api/bots/bot-r4/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-r4' && call.method === 'GET') {
         if (getMode === 'initial') return jsonRes({ binding: null });
         const def = deferred<Response>();
         lateLoads.push({ def, signal: init?.signal });
         return def.promise;
       }
-      if (call.url === '/api/bots/bot-r4/feishu/register' && call.method === 'POST') return startDef.promise;
-      if (call.url === '/api/bots/bot-r4/feishu/candidates/m1/confirm' && call.method === 'POST') return confirmDef.promise;
-      if (call.url === '/api/bots/bot-r4/feishu' && call.method === 'DELETE') return unbindDef.promise;
+      if (call.url === '/api/p/feishu/bots/bot-r4/register' && call.method === 'POST') return startDef.promise;
+      if (call.url === '/api/p/feishu/bots/bot-r4/candidates/m1/confirm' && call.method === 'POST') return confirmDef.promise;
+      if (call.url === '/api/p/feishu/bots/bot-r4' && call.method === 'DELETE') return unbindDef.promise;
       return jsonRes({ status: 'pending' });
     },
     async () => {
@@ -1524,8 +1562,8 @@ test('Item 5: register poll stops with retry on 403 and checks state after expir
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-r5/feishu' && call.method === 'GET') return jsonRes(stateBody);
-      if (call.url === '/api/bots/bot-r5/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-r5' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/p/feishu/bots/bot-r5/register' && call.method === 'POST') {
         startCount += 1;
         return jsonRes({
           sessionId: `sid-r5-${startCount}`,
@@ -1533,7 +1571,7 @@ test('Item 5: register poll stops with retry on 403 and checks state after expir
           expiresAt: sched.now() + 10_000,
         });
       }
-      if (call.url.startsWith('/api/bots/bot-r5/feishu/register/') && call.method === 'GET') {
+      if (call.url.startsWith('/api/p/feishu/bots/bot-r5/register/') && call.method === 'GET') {
         return statusQueue.shift() ?? jsonRes({ status: 'pending' });
       }
       return jsonRes({ ok: true });
@@ -1624,7 +1662,7 @@ test('Item 6 & isDirty: clean load is not dirty; detail failure before delayed s
       if (call.url === '/api/settings') return jsonRes({ values: {} });
       if (call.url === '/api/plugins') return jsonRes({});
       if (call.url === '/api/skills/bot-dirty') return jsonRes({ counts: { private: 0, shared: 0, indexVisible: 0 }, roots: { private: '/tmp/skills', shared: '/tmp/shared' }, private: [], shared: [] });
-      if (call.url === '/api/bots/bot-dirty/feishu') return jsonRes({ binding: null });
+      if (call.url === '/api/p/feishu/bots/bot-dirty') return jsonRes({ binding: null });
       return jsonRes({ ok: true });
     },
     async () => {
@@ -1639,7 +1677,7 @@ test('Item 6 & isDirty: clean load is not dirty; detail failure before delayed s
         try {
           await flushUi();
           await renderer.act(async () => {
-            tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-feishu').props.onClick();
+            tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-plugin-feishu').props.onClick();
           });
           await flushUi();
           assert.equal(nodeText(tree.toJSON()).includes('其他页签有未保存的修改。'), false, 'untouched form must not report dirty');
@@ -1664,7 +1702,7 @@ test('Item 6 & isDirty: clean load is not dirty; detail failure before delayed s
           assert.ok(nodeText(tree.toJSON()).includes('detail read boom'), 'detail error must be preserved');
 
           await renderer.act(async () => {
-            tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-feishu').props.onClick();
+            tree.root.find((n: any) => n.type === 'button' && n.props.id === 'edit-bot-tab-plugin-feishu').props.onClick();
           });
           await flushUi();
           assert.equal(nodeText(tree.toJSON()).includes('其他页签有未保存的修改。'), false, 'delayed settings after detail error must not trigger false isDirty');
@@ -1704,7 +1742,7 @@ test('issue #1023: detail failure with healthy settings omits soul from PATCH an
       if (call.url === '/api/skills/bot-soul-fail') {
         return jsonRes({ counts: { private: 0, shared: 0, indexVisible: 0 }, roots: { private: '/tmp/skills', shared: '/tmp/shared' }, private: [], shared: [] });
       }
-      if (call.url === '/api/bots/bot-soul-fail/feishu') return jsonRes({ binding: null });
+      if (call.url === '/api/p/feishu/bots/bot-soul-fail') return jsonRes({ binding: null });
       return jsonRes({ ok: true });
     },
     async (calls) => {
@@ -1878,8 +1916,8 @@ test('Item 7: countdown reaching zero displays Confirming copy instead of 00:00 
   const sched = createFakeScheduler(100_000);
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-r7/feishu') return jsonRes({ binding: null });
-      if (call.url === '/api/bots/bot-r7/feishu/register') {
+      if (call.url === '/api/p/feishu/bots/bot-r7') return jsonRes({ binding: null });
+      if (call.url === '/api/p/feishu/bots/bot-r7/register') {
         return jsonRes({ sessionId: 'sid-r7', url: 'https://open.feishu.cn/r7', expiresAt: sched.now() + 2000 });
       }
       return jsonRes({ status: 'pending' });
@@ -1926,12 +1964,12 @@ test('Item 9 & confirm assertions: suspended highlights Change group; rebind own
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-r9/feishu' && call.method === 'GET') return jsonRes(state);
-      if (call.url === '/api/bots/bot-r9/feishu/rebind' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-r9' && call.method === 'GET') return jsonRes(state);
+      if (call.url === '/api/p/feishu/bots/bot-r9/rebind' && call.method === 'POST') {
         const body = call.body as { changeOwner: boolean };
         return jsonRes({ binding: { status: 'waiting_group', ownerKnown: !body.changeOwner, connection: 'connected', candidates: [] } });
       }
-      if (call.url === '/api/bots/bot-r9/feishu' && call.method === 'DELETE') return jsonRes({ ok: true });
+      if (call.url === '/api/p/feishu/bots/bot-r9' && call.method === 'DELETE') return jsonRes({ ok: true });
       return jsonRes({ ok: true });
     },
     async (calls) => {
@@ -1973,7 +2011,7 @@ test('Item 9 & confirm assertions: suspended highlights Change group; rebind own
             findButtonsByText(tree.root, '确认换群')[0].props.onClick();
           });
           await flushUi();
-          const rebindCalls = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/bots/bot-r9/feishu/rebind');
+          const rebindCalls = () => calls.filter((c) => c.method === 'POST' && c.url === '/api/p/feishu/bots/bot-r9/rebind');
           assert.deepEqual(rebindCalls()[0]?.body, { changeOwner: false }, 'rebind group must send changeOwner: false');
 
           // Rebind owner mentions 开启新话题 and sends changeOwner: true.
@@ -1995,7 +2033,7 @@ test('Item 9 & confirm assertions: suspended highlights Change group; rebind own
           state = { binding: activeBase };
           await renderer.act(async () => { await controller.loadState(); });
           await flushUi();
-          const deletes = () => calls.filter((c) => c.method === 'DELETE' && c.url === '/api/bots/bot-r9/feishu');
+          const deletes = () => calls.filter((c) => c.method === 'DELETE' && c.url === '/api/p/feishu/bots/bot-r9');
           await renderer.act(async () => {
             findButtonsByText(tree.root, '解绑')[0].props.onClick({ currentTarget: { isConnected: true, focus() {} } });
           });
@@ -2043,10 +2081,10 @@ test('loadState restores registerSession when binding is null (https guard, cloc
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-rs/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-rs' && call.method === 'GET') {
         return jsonRes(stateBody);
       }
-      if (call.url === '/api/bots/bot-rs/feishu/register/sid-restore' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-rs/register/sid-restore' && call.method === 'GET') {
         return jsonRes(regStatus);
       }
       if (call.url.includes('/register/') && call.method === 'GET') {
@@ -2141,7 +2179,7 @@ test('no duplicate polling across tab switch, visibility change, and modal close
 
   await withMockFetch(
     (call, init) => {
-      if (call.url === '/api/bots/bot-dup/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-dup' && call.method === 'GET') {
         if (deferGet) {
           const def = deferred<Response>();
           pendingGets.push({ def, signal: init?.signal });
@@ -2149,7 +2187,7 @@ test('no duplicate polling across tab switch, visibility change, and modal close
         }
         return jsonRes({ binding: null, registerSession: activeSession() } satisfies FeishuState);
       }
-      if (call.url === '/api/bots/bot-dup/feishu/register/sid-dup' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-dup/register/sid-dup' && call.method === 'GET') {
         if (deferPoll) {
           const def = deferred<Response>();
           pendingRegPolls.push({ def, signal: init?.signal });
@@ -2280,7 +2318,7 @@ test('cancelRegister ignores late old state, blocks polling while cancelling, an
 
   await withMockFetch(
     (call, init) => {
-      if (call.url === '/api/bots/bot-can/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-can' && call.method === 'GET') {
         if (deferGet) {
           const def = deferred<Response>();
           deferredGets.push({ def, signal: init?.signal });
@@ -2288,10 +2326,10 @@ test('cancelRegister ignores late old state, blocks polling while cancelling, an
         }
         return jsonRes(stateBody);
       }
-      if (call.url === '/api/bots/bot-can/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-can/register' && call.method === 'POST') {
         return jsonRes({ sessionId: 'sid-c1', url: 'https://open.feishu.cn/c1', expiresAt: sched.now() + 60_000 });
       }
-      if (call.method === 'DELETE' && call.url === '/api/bots/bot-can/feishu/register/sid-c1') {
+      if (call.method === 'DELETE' && call.url === '/api/p/feishu/bots/bot-can/register/sid-c1') {
         if (deferDelete) {
           const def = deferred<Response>();
           deferredDeletes.push(def);
@@ -2393,17 +2431,17 @@ test('startRegister 409 reloads binding page or shows load_error + Retry without
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-409/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-409' && call.method === 'GET') {
         return stateStatus === 200 ? jsonRes(activeState) : jsonRes({ error: 'down' }, stateStatus);
       }
-      if (call.url === '/api/bots/bot-409/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-409/register' && call.method === 'POST') {
         return jsonRes({ error: 'already bound' }, startStatus);
       }
       return jsonRes({ ok: true });
     },
     async (calls) => {
       const controller = makeController(sched);
-      const getCalls = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/bots/bot-409/feishu').length;
+      const getCalls = () => calls.filter((c) => c.method === 'GET' && c.url === '/api/p/feishu/bots/bot-409').length;
 
       // 4a. 409 followed by GET success enters binding page (not register_failed).
       controller.sync({ botId: 'bot-409', modalOpen: true, tabActive: true });
@@ -2456,8 +2494,8 @@ test('FeishuTab clicking Connect Feishu hitting 409 clears pending focus target 
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-f409/feishu' && call.method === 'GET') return jsonRes(stateBody);
-      if (call.url === '/api/bots/bot-f409/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-f409' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/p/feishu/bots/bot-f409/register' && call.method === 'POST') {
         return jsonRes({ error: 'already bound' }, 409);
       }
       return jsonRes({ status: 'pending' });
@@ -2523,12 +2561,12 @@ test('empty registerSession.url reuses retained credentials (POST and GET): show
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-reuse/feishu' && call.method === 'GET') return jsonRes(stateBody);
-      if (call.url === '/api/bots/bot-reuse/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-reuse' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/p/feishu/bots/bot-reuse/register' && call.method === 'POST') {
         startCount += 1;
         return jsonRes({ sessionId: `sid-reuse-${startCount}`, url: '', expiresAt: sched.now() + 60_000 });
       }
-      if (call.url.startsWith('/api/bots/bot-reuse/feishu/register/') && call.method === 'GET') {
+      if (call.url.startsWith('/api/p/feishu/bots/bot-reuse/register/') && call.method === 'GET') {
         return jsonRes(regStatus);
       }
       return jsonRes({ ok: true });
@@ -2616,8 +2654,8 @@ test('late startRegister failure does not overwrite restored registerSession or 
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-late/feishu' && call.method === 'GET') return jsonRes(stateBody);
-      if (call.url === '/api/bots/bot-late/feishu/register' && call.method === 'POST') return hungStart.promise;
+      if (call.url === '/api/p/feishu/bots/bot-late' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/p/feishu/bots/bot-late/register' && call.method === 'POST') return hungStart.promise;
       if (call.url.includes('/register/') && call.method === 'GET') return jsonRes({ status: 'pending' });
       return jsonRes({ ok: true });
     },
@@ -2706,8 +2744,8 @@ test('fast wall clock keeps waiting while same registerSession is active and sto
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-skew/feishu' && call.method === 'GET') return jsonRes(stateBody);
-      if (call.url === '/api/bots/bot-skew/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-skew' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/p/feishu/bots/bot-skew/register' && call.method === 'POST') {
         sessionSeq += 1;
         currentSession = {
           sessionId: `sid-skew-${sessionSeq}`,
@@ -2718,7 +2756,7 @@ test('fast wall clock keeps waiting while same registerSession is active and sto
         stateBody = { binding: null, registerSession: currentSession };
         return jsonRes(currentSession);
       }
-      if (call.url.startsWith('/api/bots/bot-skew/feishu/register/') && call.method === 'GET') {
+      if (call.url.startsWith('/api/p/feishu/bots/bot-skew/register/') && call.method === 'GET') {
         return jsonRes(statusBody);
       }
       return jsonRes({ ok: true });
@@ -2731,10 +2769,10 @@ test('fast wall clock keeps waiting while same registerSession is active and sto
         clearTimer: sched.clearTimer,
         registerPollMs: 2000,
         tickMs: 1000,
-        loadFailedError: () => i18n.t('feishu.loadFailed'),
-        actionFailedError: () => i18n.t('feishu.actionFailed'),
-        pollFailedError: () => i18n.t('feishu.waiting.pollError'),
-        stateChangedError: () => i18n.t('feishu.stateChanged'),
+        loadFailedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.loadFailed'),
+        actionFailedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.actionFailed'),
+        pollFailedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.waiting.pollError'),
+        stateChangedError: () => translateFeishu(resolveFeishuLocale(i18n.getActiveLocale()), 'feishu.stateChanged'),
       });
       controller.sync({ botId: 'bot-skew', modalOpen: true, tabActive: true });
       await sched.flushMicrotasks();
@@ -2786,8 +2824,8 @@ test('startRegister 409 followed by binding:null and no registerSession shows st
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-409-empty/feishu' && call.method === 'GET') return jsonRes(stateBody);
-      if (call.url === '/api/bots/bot-409-empty/feishu/register' && call.method === 'POST') {
+      if (call.url === '/api/p/feishu/bots/bot-409-empty' && call.method === 'GET') return jsonRes(stateBody);
+      if (call.url === '/api/p/feishu/bots/bot-409-empty/register' && call.method === 'POST') {
         return jsonRes({ error: 'conflict' }, 409);
       }
       return jsonRes({ status: 'pending' });
@@ -2839,7 +2877,7 @@ test('clicking load-error and poll-error Retry buttons invokes loadState and ret
 
   await withMockFetch(
     (call) => {
-      if (call.url === '/api/bots/bot-retry-btn/feishu' && call.method === 'GET') {
+      if (call.url === '/api/p/feishu/bots/bot-retry-btn' && call.method === 'GET') {
         stateAttempt += 1;
         if (mode === 'load_fail') return jsonRes({ error: 'boom' }, 500);
         if (mode === 'poll_fail') return jsonRes({ error: 'gone' }, 404);

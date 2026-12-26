@@ -105,18 +105,20 @@ export default defineKernelPlugin({
 | 服务名 | 职责 |
 | --- | --- |
 | `store` / `db` / `events` | Bot/分组配置、SQLite 业务库、全局 `EventBus` |
-| `models` / `memory` / `approvals` | 模型管理器、记忆库与检索、统一审批控制器 |
+| `models` / `memory` / `approvals` | 模型管理器、记忆库与检索、统一审批控制器（含 `registerRequesterResolver` 发起人解析器注册） |
 | `conversations` / `work` / `collab` | 原生 + ACP 会话服务、工单与协作 |
 | `scheduler` / `followUps` / `swarms` | 定时任务、跟进提醒、Swarm 协作室 |
-| `feishu` / `webhooks` / `browserExt` | 飞书服务与链接、Webhook 收件箱、浏览器扩展中继 |
+| `webhooks` / `browserExt` | Webhook 收件箱、浏览器扩展中继（`feishu` 已迁移为内置 Cordis 插件并动态 `provide('feishu')`） |
 | `pluginServices` | 与内置插件一致的 `PluginServices` 视图 |
-| `harness` | 动态挂/卸 `pi-durable` `Extension`（支持按 Bot / 线程过滤与 `global` 持久任务） |
-| `acp` | 动态注册 ACP 桥接工具（自动过 `extension.tool.read/write` 审批与审计） |
+| `harness` | 动态挂/卸 `pi-durable` `Extension`（支持 `matchThread` 按 Bot / 会话过滤、`toolMeta` 声明内置工具元数据与 `global` 持久任务） |
+| `acp` | 动态注册 ACP 桥接工具（支持 `isVisible`、`meta`、`disallowedSessionMessage`、`approvalLabel`）与动态提示词段 `registerPromptSection`（含 `onClearedNotice`） |
 | `http` | 动态挂载 `/api/p/:id/*`、`/api/webhooks/p/:id/*` 与 WebSocket `/api/p/:id<path>` |
+| `lifecycle` | 宿主生命周期与运行时原语：`onBeforeResume` / `onReady` / `onBeforeStop` / `onBotPurged` / `onRetention` / `onConversationRunEnded` 与 `dataDir`、`resetThread`、`harness`、`subscribeConversation` 等 |
 | `media` | 宿主原生 `sharp` 图片处理（`encodeRaw`、`transcode`、`metadata`），插件无需自带原生二进制 |
+| `uploads` | 统一上传与出站文件服务（`storeInboundAttachments`、`buildNativeContent`、`trashBotUploads`、`uploadPath`、`uploadUrl`、`detectImageMime`、`readOutboundFile`，复用 `O_NOFOLLOW` 与 `outbound-files` 边界） |
 | `secrets` | 插件隔离凭据库（`${PI_BOT_DATA}/secrets/plugins/<id>.json`，`0o600`） |
 | `storage` | 插件隔离数据目录与 WAL SQLite（`${PI_BOT_DATA}/plugin-data/<id>/`） |
-| `channels` | 统一外部渠道原语：按 Bot 自动分流 Native / ACP 入站消息、`<untrusted_data>` 隔离、幂等去重与出站适配器注册 |
+| `channels` | 统一外部渠道原语：入站分流、`<untrusted_data>` 隔离、幂等去重、出站适配器、`registerWakeSource` / `registerReceiptHandler` / `registerEntryKind` 及提交/结果查询原语 |
 | `plugins` / `logger` | 内核插件宿主 API 与带前缀日志器 |
 
 ### WebSocket 挂载与媒体服务
@@ -181,7 +183,7 @@ const res = await ctx.channels.ingest({
 在 `plugin.json` 中声明 `"clientEntry": "client.tsx"` 即可启用全栈前端扩展。服务端通过 `KernelClientBundler`（esbuild，单 bundle 上限 `2 MiB`）按需编译为独立 ESM bundle（`GET /api/kernel-plugins/clients` 与 `GET /api/kernel-plugins/:id/client.js?h=<hash>`），并把以下模块重映射到宿主 `globalThis.__PI_BOT_MODULES__` 单例（插件无需打包 React）：
 
 - `react` / `react/jsx-runtime` / `react-dom`
-- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`）
+- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`）
 
 ### 插件 CSS 打包与生命周期
 
@@ -246,10 +248,11 @@ export default defineClientPlugin({
 
 ## 7. 内置插件与全栈参考插件示例
 
-仓库内置两个正式插件与一个全栈参考骨架：
+仓库内置三个正式插件与一个全栈参考骨架：
 
 - **内置插件 `perf-metrics`**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
 - **内置插件 `desktop`**：[`kernel-plugins/desktop/`](../kernel-plugins/desktop/) — 远程「电脑桌面」全栈微内核插件（原硬编码 `src/runtime/desktop`、`src/routes/desktop.ts`、`web/src/features/desktop` 与 `pi-bot desktop` CLI 子命令及 `doctor` 检查已移除）。仅复用通用原语：`ctx.http.mountApi`（`/api/p/desktop`）、`ctx.http.mountWs`（`/api/p/desktop/ws`）、`ctx.media`（WebP 编码）、`ctx.storage`、`ctx.panels`（`WorkspacePanelDock`）、`client.tsx` 与独立 `client/desktop.css`，无任何桌面专属宿主后门。
+- **内置插件 `feishu`**：[`kernel-plugins/feishu/`](../kernel-plugins/feishu/) — 飞书群接入全栈微内核插件（原硬编码 `src/runtime/feishu/`、`src/routes/feishu*.ts`、`src/db/feishu*.ts`、`src/domain/feishu-*.ts`、`web/src/features/feishu/`、`prompts/*/feishu*` 等已全部移除，`BOT_DB_SCHEMA_VERSION` 升至 `25`）。仅通过通用原语（`lifecycle`、`uploads`、`channels`、`acp`、`harness`、`approvals.registerRequesterResolver`、`http.mountApi('/api/p/feishu')`、`storage.openDb('feishu', 'feishu.db')`、`secrets.scoped('feishu')`、`bot.settings.tab`、`entry.renderer`、`toolLabels`、`QrCode`）运行并动态 `provide('feishu')`；首次启动自动幂等只读迁移旧版 `bot.db` 的 `feishu_*` 表（保留原表作回滚保险）与 `secrets/_feishu/*.json`。`@larksuiteoapi/node-sdk` 保留在根 `package.json`，确保内置插件开箱即用、无需手动 `install-deps`。
 - **全栈参考骨架**：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
 
 - `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。

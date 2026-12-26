@@ -225,7 +225,7 @@ function isAlwaysFullSlowFile(file) {
 /** Classify a changed path into source domains used for slow-test relevance. */
 function changedFileDomains(file) {
   const domains = new Set();
-  if (/feishu|lark/i.test(file)) domains.add('feishu');
+  if (/^kernel-plugins\/feishu(?:\/|$)/i.test(file) || /feishu|lark/i.test(file)) domains.add('feishu');
   if (/acp|codebuddy|codex/i.test(file)) domains.add('acp');
   if (/queue|delivery|receipt|composer|steering/i.test(file)) domains.add('queue');
   if (/upgrade|restart|recovery|transfer|backup|trash|crash/i.test(file)) domains.add('recovery');

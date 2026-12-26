@@ -18,6 +18,13 @@ export {
 export { defineClientPlugin } from './defineClientPlugin';
 export type { PiBotClientSdk, PlatformModules } from './platformModules';
 export {
+  ToolLabelsRegistry,
+  toolLabelsRegistry,
+  type ScopedToolLabelsRegistry,
+  type ToolLabelLocale,
+  type ToolLabelMap,
+} from './toolLabelsRegistry';
+export {
   KernelClientPluginLoader,
   kernelClientPluginLoader,
   useKernelPluginClients,

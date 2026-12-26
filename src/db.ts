@@ -272,8 +272,8 @@ export class BotDb {
   deleteAcpPendingWakeBySource(sourceKind: AcpWakeSourceKind, sourceId: string): number { return acpPendingWakesRepo.deleteAcpPendingWakeBySource(this.db, sourceKind, sourceId); }
   deleteAcpPendingWakesForBot(botId: string, createdBefore?: number): number { return acpPendingWakesRepo.deleteAcpPendingWakesForBot(this.db, botId, createdBefore); }
   recordAcpPendingWakeError(conversationId: string, requestId: string, error: string): void { acpPendingWakesRepo.recordAcpPendingWakeError(this.db, conversationId, requestId, error); }
-  isAcpPendingWakeSourceActionable(sourceKind: AcpWakeSourceKind, sourceId: string): boolean { return acpPendingWakesRepo.isAcpPendingWakeSourceActionable(this.db, sourceKind, sourceId); }
+  isAcpPendingWakeSourceActionable(sourceKind: AcpWakeSourceKind, sourceId: string, onExternal?: (sourceKind: string, sourceId: string) => boolean): boolean { return acpPendingWakesRepo.isAcpPendingWakeSourceActionable(this.db, sourceKind, sourceId, onExternal); }
   completeAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; at: number }): boolean { return acpPendingWakesRepo.completeAcpPendingWake(this.db, input); }
-  settleCancelledOrFailedAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; reason: string; at: number; disposition: 'cancel' | 'fail' }): boolean { return acpPendingWakesRepo.settleCancelledOrFailedAcpPendingWake(this.db, input); }
+  settleCancelledOrFailedAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; reason: string; at: number; disposition: 'cancel' | 'fail' }, onExternalSettle?: (sourceKind: string, sourceId: string, disposition: 'cancel' | 'fail', at: number) => boolean | void): boolean { return acpPendingWakesRepo.settleCancelledOrFailedAcpPendingWake(this.db, input, onExternalSettle); }
   deleteSwarmsForBot(botId: string, createdBefore?: number): number { return swarmsRepo.deleteSwarmsForBot(this.db, botId, createdBefore); }
 }

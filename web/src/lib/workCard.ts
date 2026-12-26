@@ -121,6 +121,7 @@ export function isSubagentWorkId(taskId: string): boolean {
  * 另外见 `buildWorkCardLayout`：`progress`（`app.note`）只能**挂到已有的卡上**，不能自己建卡。
  */
 export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
+  if (entry.standalone === true) return undefined;
   if (!workGroupKey(entry)) return undefined;
   switch (entry.role) {
     case 'tool':
@@ -138,8 +139,8 @@ export function workStageKind(entry: ThreadEntry): WorkStageKind | undefined {
       if (entry.direction === 'reply') return 'reply';
       return entry.handoff === true ? 'dispatch' : undefined;
     case 'note':
-      // Swarm 结构化通知与飞书群消息独立成条，不折进工单卡片。
-      if (entry.swarmNotice || entry.feishu) return undefined;
+      // Swarm 结构化通知与独立条目（如外部频道消息）不折进工单卡片。
+      if (entry.swarmNotice || entry.standalone === true) return undefined;
       // `report_to_user` 的进展 / 平台的「已取消」通知。注意：DM 里的 `app.note` 没有 `byTaskId`
       // （写它的是不带任务作用域的 write，实测），所以它正常不会出现在卡里；只有工单会话里那份带 id。
       return 'progress';

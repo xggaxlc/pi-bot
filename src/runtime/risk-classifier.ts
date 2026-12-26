@@ -100,6 +100,38 @@ function extractCandidatePaths(args: unknown): string[] {
   return out;
 }
 
+function extractPathsForKeys(args: unknown, keys: readonly string[]): string[] {
+  if (!args || typeof args !== 'object') return [];
+  const rec = args as Record<string, unknown>;
+  const out: string[] = [];
+  for (const k of keys) {
+    const v = rec[k];
+    if (typeof v === 'string' && v.trim()) {
+      out.push(v.trim());
+    } else if (Array.isArray(v)) {
+      for (const item of v) {
+        if (typeof item === 'string' && item.trim()) out.push(item.trim());
+      }
+    }
+  }
+  return out;
+}
+
+function scanSensitivePaths(candidates: readonly string[], reasons: string[]): boolean {
+  let matched = false;
+  for (const candidate of candidates) {
+    const cleaned = candidate.replace(/^~(?=\/|$)/, '/HOME');
+    for (const rule of SENSITIVE_PATH_RULES) {
+      if (rule.re.test(cleaned)) {
+        matched = true;
+        reasons.push(`${rule.label}: ${candidate}`);
+        break;
+      }
+    }
+  }
+  return matched;
+}
+
 function extractCommand(args: unknown): string {
   if (!args || typeof args !== 'object') return '';
   const rec = args as Record<string, unknown>;
@@ -121,6 +153,8 @@ export function analyzeToolCallRisk(input: {
   cwd?: string;
   capability?: string;
   isKernelTool?: (tool: string) => boolean;
+  toolPathArgs?: (tool: string) => readonly string[] | undefined;
+  isBuiltinKernelTool?: (tool: string) => boolean;
 }): RiskAnalysis {
   const reasons: string[] = [];
   let dangerous = false;
@@ -147,18 +181,10 @@ export function analyzeToolCallRisk(input: {
     input.tool === 'glob' ||
     input.tool === 'write' ||
     input.tool === 'edit' ||
-    input.tool === 'send_file' ||
-    input.tool === 'feishu_send'
+    input.tool === 'send_file'
   ) {
-    for (const candidate of extractCandidatePaths(input.args)) {
-      const cleaned = candidate.replace(/^~(?=\/|$)/, '/HOME');
-      for (const rule of SENSITIVE_PATH_RULES) {
-        if (rule.re.test(cleaned)) {
-          sensitiveTarget = true;
-          reasons.push(`${rule.label}: ${candidate}`);
-          break;
-        }
-      }
+    if (scanSensitivePaths(extractCandidatePaths(input.args), reasons)) {
+      sensitiveTarget = true;
     }
   } else if (input.tool === 'web_fetch') {
     const url = extractUrl(input.args);
@@ -175,9 +201,20 @@ export function analyzeToolCallRisk(input: {
   } else if (input.tool === 'ext_test' || input.tool === 'ext_apply' || input.tool === 'ext_manage') {
     sensitiveTarget = true;
     reasons.push('extension management modifies or executes extension code');
-  } else if (input.isKernelTool?.(input.tool) && input.capability !== 'extension.tool.read') {
+  } else if (
+    input.isKernelTool?.(input.tool) &&
+    !input.isBuiltinKernelTool?.(input.tool) &&
+    input.capability !== 'extension.tool.read'
+  ) {
     sensitiveTarget = true;
     reasons.push('kernel plugin tool executes in-process plugin code with server privileges');
+  }
+
+  const dynamicPathArgs = input.toolPathArgs?.(input.tool);
+  if (dynamicPathArgs && dynamicPathArgs.length > 0) {
+    if (scanSensitivePaths(extractPathsForKeys(input.args, dynamicPathArgs), reasons)) {
+      sensitiveTarget = true;
+    }
   }
 
   const level: RiskLevel =
@@ -271,15 +308,21 @@ export class RiskClassifier {
   private readonly autoClassifier?: AsyncRiskClassifier;
   private readonly timeoutMs: number;
   private readonly isKernelTool?: (tool: string) => boolean;
+  private readonly toolPathArgs?: (tool: string) => readonly string[] | undefined;
+  private readonly isBuiltinKernelTool?: (tool: string) => boolean;
 
   constructor(options?: {
     autoClassifier?: AsyncRiskClassifier;
     timeoutMs?: number;
     isKernelTool?: (tool: string) => boolean;
+    toolPathArgs?: (tool: string) => readonly string[] | undefined;
+    isBuiltinKernelTool?: (tool: string) => boolean;
   }) {
     this.autoClassifier = options?.autoClassifier;
     this.timeoutMs = options?.timeoutMs ?? DEFAULT_CLASSIFIER_TIMEOUT_MS;
     this.isKernelTool = options?.isKernelTool;
+    this.toolPathArgs = options?.toolPathArgs;
+    this.isBuiltinKernelTool = options?.isBuiltinKernelTool;
   }
 
   async classify(input: RiskClassifyInput): Promise<RiskClassifyResult> {
@@ -289,6 +332,8 @@ export class RiskClassifier {
       cwd: input.cwd,
       capability: input.base.capability,
       isKernelTool: this.isKernelTool,
+      toolPathArgs: this.toolPathArgs,
+      isBuiltinKernelTool: this.isBuiltinKernelTool,
     });
 
     // Respect `open` and explicit `deny` invariants.

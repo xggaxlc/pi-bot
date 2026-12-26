@@ -1,0 +1,26 @@
+{
+  "id": "feishu",
+  "name": "飞书",
+  "version": "1.0.0",
+  "description": "内置飞书群聊接入：扫码创建或选择应用、群绑定与成员准入、图片收发、引用识别与主动发群工具 feishu_send。",
+  "entry": "index.ts",
+  "clientEntry": "client.tsx",
+  "inject": [
+    "store",
+    "db",
+    "events",
+    "approvals",
+    "conversations",
+    "http",
+    "harness",
+    "acp",
+    "channels",
+    "uploads",
+    "media",
+    "secrets",
+    "storage",
+    "lifecycle",
+    "logger"
+  ],
+  "provides": ["feishu"]
+}
