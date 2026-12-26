@@ -1,6 +1,6 @@
 import type { ApprovalRequester } from '../contracts/work.js';
 import { CAPABILITIES, type Capability } from '../domain/security.js';
-import type { KernelToolMeta } from '../kernel/tool-meta.js';
+import { resolveToolRisk, type KernelToolMeta } from '../kernel/tool-meta.js';
 
 export type ApprovalRequesterResolver = (call: {
   conversationId: string;
@@ -118,7 +118,9 @@ export function kernelToolCapabilityOf(deps: {
   if (deps.isBuiltin && deps.meta?.capability && CAPABILITIES.includes(deps.meta.capability)) {
     return deps.meta.capability;
   }
-  return (deps.meta?.risk ?? deps.fallbackRisk) === 'read' ? 'extension.tool.read' : 'extension.tool.write';
+  return resolveToolRisk(deps.fallbackRisk, deps.meta?.risk) === 'read'
+    ? 'extension.tool.read'
+    : 'extension.tool.write';
 }
 
 export interface KernelToolRegistryView {
@@ -168,7 +170,12 @@ export function createKernelToolSecurityLookups(kernel?: {
     const inA = kernel.acp.hasTool(tool);
     const hMeta = inH ? kernel.harness.toolMetaOf(tool) : undefined;
     const aMeta = inA ? kernel.acp.toolMetaOf(tool) : undefined;
-    if (!(inH && inA)) return hMeta ?? aMeta;
+    if (!(inH && inA)) {
+      const base = hMeta ?? aMeta;
+      if (!base) return undefined;
+      const registryRisk = (inH ? kernel.harness.toolRiskOf(tool) : kernel.acp.toolRiskOf(tool)) ?? resolveToolRisk(undefined, base.risk);
+      return { ...base, risk: registryRisk };
+    }
     const mergedPathArgs = toolPathArgs(tool);
     const risk: 'read' | 'write' =
       kernel.harness.toolRiskOf(tool) === 'read' && kernel.acp.toolRiskOf(tool) === 'read' ? 'read' : 'write';
