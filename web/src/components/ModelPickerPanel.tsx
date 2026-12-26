@@ -207,7 +207,10 @@ export const ModelPickerPanel: React.FC<ModelPickerPanelProps> = ({
 
                           <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
                             {item.meta && (
-                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0">
+                              <span
+                                title={item.meta}
+                                className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--bg-surface-2)] text-[var(--text-muted)] whitespace-nowrap shrink-0 max-w-[110px] truncate"
+                              >
                                 {item.meta}
                               </span>
                             )}

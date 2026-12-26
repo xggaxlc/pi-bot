@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronRight, Cpu, SlidersHorizontal } from 'lucide-react';
 import { BotConfig, ModelInfo, ModelRef, ThinkingLevel } from '../types';
-import { modelKey, modelLabel } from '../lib/modelIdentity';
+import { modelKey, modelLabel, modelTag } from '../lib/modelIdentity';
 import { buildMenuGroups } from '../lib/modelMenu';
 import { useSlice } from '../store/useStore';
 import { useI18n } from '../lib/i18n';
@@ -212,8 +212,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       return {
         key,
         label: modelLabel(model),
-        // Two providers may expose the same model name; the id's provider prefix is what tells
-        // them apart (`Grok 4.7（cpa）` vs `Grok 4.7（grok）`).
+        meta: modelTag(model),
+        // Two providers may expose the same model name; keep the full id in tooltip and show the
+        // channel prefix as a compact right-hand badge only when the label doesn't already carry it.
         title: model.id,
         badge: isSelected && hasThinking ? formatThinkingLabel(currentThinking) : undefined,
         activeThinkingValue: activeLevel,

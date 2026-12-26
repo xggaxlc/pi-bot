@@ -122,8 +122,8 @@ test('subagentAsTask 与元数据解析辅助函数：保留模型/等级/上下
   assert.equal(enriched.contextTokens, 24_500);
   assert.equal(enriched.contextWindow, 128_000);
 
-  assert.equal(resolveWorkModelLabel(enriched.model, CATALOG), 'GPT-5.4（cpa）');
-  assert.equal(resolveSubagentModelLabel(enriched.model, CATALOG), 'GPT-5.4（cpa）');
+  assert.equal(resolveWorkModelLabel(enriched.model, CATALOG), 'GPT-5.4');
+  assert.equal(resolveSubagentModelLabel(enriched.model, CATALOG), 'GPT-5.4');
   assert.equal(
     resolveWorkModelLabel({ provider: 'custom', modelId: 'local-qwen-32b' }, CATALOG),
     'local-qwen-32b',
@@ -182,7 +182,7 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
   assert.match(html, /role="dialog"/);
   assert.match(html, /data-testid="handoff-model-badge"/);
   assert.match(html, /title="team-gateway\/cpa\/gpt-5\.4"/);
-  assert.match(html, /GPT-5\.4（cpa）/);
+  assert.match(html, /GPT-5\.4/);
   assert.match(html, /data-testid="handoff-thinking-badge"/);
   assert.match(html, />High</);
   assert.match(html, /data-testid="handoff-context-badge"/);
@@ -205,7 +205,7 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
     }),
   );
   assert.match(assignmentHtml, /data-testid="handoff-model-badge"/);
-  assert.match(assignmentHtml, /GPT-5\.4（cpa）/);
+  assert.match(assignmentHtml, /GPT-5\.4/);
   assert.match(assignmentHtml, /data-testid="handoff-thinking-badge"/);
   assert.match(assignmentHtml, />Medium</);
   assert.match(assignmentHtml, /data-testid="handoff-context-badge"/);
@@ -278,7 +278,7 @@ test('SubagentsSection：分身卡片展示执行模型、思考等级与上下�
 
     assert.equal((html.match(/data-testid="subagent-card-model-badge"/g) ?? []).length, 1);
     assert.match(html, /title="team-gateway\/cpa\/gpt-5\.4"/);
-    assert.match(html, /GPT-5\.4（cpa）/);
+    assert.match(html, /GPT-5\.4/);
     assert.equal((html.match(/data-testid="subagent-card-thinking-badge"/g) ?? []).length, 1);
     assert.match(html, />High</);
     assert.equal((html.match(/data-testid="subagent-card-context-badge"/g) ?? []).length, 1);
@@ -315,7 +315,7 @@ test('CollaborationsSection：跨智能体协作卡片展示模型、思考等�
   );
 
   assert.equal((html.match(/data-testid="collab-card-model-badge"/g) ?? []).length, 1);
-  assert.match(html, /GPT-5\.4（cpa）/);
+  assert.match(html, /GPT-5\.4/);
   assert.equal((html.match(/data-testid="collab-card-thinking-badge"/g) ?? []).length, 1);
   assert.match(html, />Medium</);
   assert.equal((html.match(/data-testid="collab-card-context-badge"/g) ?? []).length, 1);
@@ -348,7 +348,7 @@ test('WorkCard：时间线卡片在跨 Bot 任务与分身场景分别展示模�
     }),
   );
   assert.match(crossHtml, /data-testid="work-card-model-badge"/);
-  assert.match(crossHtml, /GPT-5\.4（cpa）/);
+  assert.match(crossHtml, /GPT-5\.4/);
   assert.match(crossHtml, /data-testid="work-card-thinking-badge"/);
   assert.match(crossHtml, />High</);
   assert.match(crossHtml, /data-testid="work-card-context-badge"/);
