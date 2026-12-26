@@ -5,9 +5,9 @@ import { setGlobalSettingsValues } from '../../../app/appStore';
 import { api } from '../../../lib/api';
 import { t as translate, useI18n } from '../../../lib/i18n';
 import { groupModelOptions } from '../../../lib/modelGroups';
-import { modelLabel } from '../../../lib/modelIdentity';
+import { modelLabel, modelTag } from '../../../lib/modelIdentity';
 import { useSlice } from '../../../store/useStore';
-import type { SettingsPayload } from '../../../types';
+import type { ModelInfo, SettingsPayload } from '../../../types';
 import { Button } from '../../../ui/Button';
 import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 
@@ -51,6 +51,44 @@ export function ClearVisibleModels({
         onConfirm={onConfirmClear}
       />
     </>
+  );
+}
+
+interface VisibleModelRowProps {
+  model: Pick<ModelInfo, 'id' | 'name'>;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+}
+
+/**
+ * 勾选列表中的单个模型行。
+ *
+ * 与聊天窗口 ModelSelector 保持一致：主文本用去前缀后的 `modelLabel`，
+ * 右侧仅在 `modelTag` 有值（id 带渠道前缀且名称尚未包含）时显示渠道前缀徽标，
+ * 避免同一自定义厂商下不同渠道前缀的同名模型无法区分。
+ */
+export function VisibleModelRow({ model, checked, disabled, onChange }: VisibleModelRowProps) {
+  const tag = modelTag(model);
+  return (
+    <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-[var(--bg-hover)]" title={model.id}>
+      <input
+        type="checkbox"
+        className="size-3.5 shrink-0 accent-[var(--accent-brand)]"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">{modelLabel(model)}</span>
+      {tag && (
+        <span
+          title={tag}
+          className="ml-auto max-w-[120px] shrink-0 truncate whitespace-nowrap rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
+        >
+          {tag}
+        </span>
+      )}
+    </label>
   );
 }
 
@@ -156,16 +194,13 @@ export function ModelVisibilitySettings() {
               {group.models.map((model) => {
                 const key = modelVisibilityKey(model);
                 return (
-                  <label key={key} className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-[var(--bg-hover)]" title={model.id}>
-                    <input
-                      type="checkbox"
-                      className="size-3.5 shrink-0 accent-[var(--accent-brand)]"
-                      checked={selected === null || selected.has(key)}
-                      disabled={saving}
-                      onChange={(event) => toggle(key, event.target.checked)}
-                    />
-                    <span className="truncate text-[var(--text-primary)]">{modelLabel(model)}</span>
-                  </label>
+                  <VisibleModelRow
+                    key={key}
+                    model={model}
+                    checked={selected === null || selected.has(key)}
+                    disabled={saving}
+                    onChange={(checked) => toggle(key, checked)}
+                  />
                 );
               })}
             </fieldset>
