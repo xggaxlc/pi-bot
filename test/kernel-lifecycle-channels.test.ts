@@ -725,7 +725,14 @@ test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercep
     onReady: () => () => {},
     harness: () => ({ raw: true }),
   };
+  const fakeHttp = {
+    calls: [] as string[],
+    mountApi: (id: string) => { fakeHttp.calls.push(`api:${id}`); return () => {}; },
+    mountWebhook: (id: string) => { fakeHttp.calls.push(`webhook:${id}`); return () => {}; },
+    mountWs: (id: string) => { fakeHttp.calls.push(`ws:${id}`); return () => {}; },
+  };
   root.provide('harness' as never, harness as never);
+  root.provide('http' as never, fakeHttp as never);
   root.provide('channels' as never, channels as never);
   root.provide('plainService' as never, plainService as never);
   root.provide('plugins' as never, fakePlugins as never);
@@ -816,6 +823,70 @@ test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercep
   assert.equal(Object.getPrototypeOf(approvalsFacade), Object.prototype);
   assert.throws(() => (guarded as unknown as { storage: { closeAll(): unknown } }).storage.closeAll(), /host-only/);
   assert.equal((guarded as unknown as { lifecycle: { dataDir: string } }).lifecycle.dataDir, '/tmp/kernel-data');
+
+  // mountApi / mountWebhook enforce plugin ownership like mountWs (P2).
+  const httpFacade = (guarded as unknown as {
+    http: {
+      mountApi(id: string, app: unknown): unknown;
+      mountWebhook(id: string, app: unknown): unknown;
+      mountWs(id: string, handler: unknown): unknown;
+    };
+  }).http;
+  assert.throws(() => httpFacade.mountApi('plug-b', {}), /cannot call http\.mountApi for another plugin id/);
+  assert.throws(() => httpFacade.mountWebhook('plug-b', {}), /cannot call http\.mountWebhook for another plugin id/);
+  assert.throws(() => httpFacade.mountWs('plug-b', () => {}), /cannot call http\.mountWs for another plugin id/);
+  assert.deepEqual(fakeHttp.calls, []);
+  assert.equal(typeof httpFacade.mountApi('plug-a', {}), 'function');
+  assert.deepEqual(fakeHttp.calls, ['api:plug-a']);
+
+  // Cordis event API rejects internal/* names (they carry raw fibers/services), and normal events still work.
+  const eventApi = guarded as unknown as {
+    on(name: unknown, listener: (...args: unknown[]) => unknown): () => void;
+    once(name: unknown, listener: (...args: unknown[]) => unknown): () => void;
+    emit(...args: unknown[]): unknown;
+    parallel(...args: unknown[]): unknown;
+    bail(...args: unknown[]): unknown;
+    serial(...args: unknown[]): unknown;
+    waterfall(...args: unknown[]): unknown;
+  };
+  for (const eventName of ['internal/status', 'internal/fiber', 'internal/service', 'internal/get', 'internal/set']) {
+    assert.throws(() => eventApi.on(eventName, () => {}), /internal event/);
+    assert.throws(() => eventApi.once(eventName, () => {}), /internal event/);
+  }
+  for (const method of ['emit', 'parallel', 'bail', 'serial', 'waterfall'] as const) {
+    assert.throws(() => eventApi[method]('internal/status'), /internal event/);
+    assert.throws(() => eventApi[method]({}, 'internal/service'), /internal event/);
+  }
+  let heard: unknown;
+  const offPing = eventApi.on('demo/ping', (value: unknown) => { heard = value; });
+  eventApi.emit('demo/ping', 42);
+  assert.equal(heard, 42);
+  offPing();
+
+  // Read-only proxy traps reject writes / definitions / deletes / prototype mutation on all guarded proxies (P1-b).
+  const evil = () => { throw new Error('evil'); };
+  const harnessRecord = guarded.harness as unknown as Record<string, unknown>;
+  assert.throws(() => { harnessRecord.registerExtension = evil; });
+  assert.throws(() => Object.defineProperty(guarded.harness, 'registerExtension', { value: evil, configurable: true }));
+  assert.throws(() => { delete harnessRecord.setPluginBuiltin; });
+  assert.throws(() => Object.setPrototypeOf(guarded.harness, {}));
+  assert.equal(Object.hasOwn(harness, 'registerExtension'), false);
+  assert.equal(Object.hasOwn(harness, 'setPluginBuiltin'), false);
+  const guardedRecord = guarded as unknown as Record<string, unknown>;
+  assert.throws(() => { guardedRecord.__own = 'x'; });
+  assert.throws(() => Object.defineProperty(guarded, '__own', { value: 'x', configurable: true }));
+  assert.throws(() => Object.setPrototypeOf(guarded, {}));
+  assert.equal(Object.hasOwn(pluginCtx, '__own'), false);
+  const rootProtoBefore = Object.getPrototypeOf(root);
+  assert.throws(() => Object.defineProperty(guarded[Context.root], 'get', { value: evil, configurable: true }));
+  assert.throws(() => Object.setPrototypeOf(guarded[Context.root], { hacked: true }));
+  assert.equal(Object.getPrototypeOf(root), rootProtoBefore);
+  assert.equal(root.get('harness') as unknown, harness);
+  const servicesProxy = (guarded as unknown as { [key: symbol]: Record<string, unknown> })[Context.services];
+  assert.throws(() => Object.defineProperty(servicesProxy, 'get', { value: evil, configurable: true }));
+  assert.throws(() => Object.setPrototypeOf(servicesProxy, { hacked: true }));
+  assert.equal(typeof servicesProxy.get, 'function');
+  assert.equal((servicesProxy.get as (n: string) => { hello(): string })('plainService').hello(), 'hello');
 
   // ServiceRegistry internals (`_getImpl`, `store`, `notify`, `ctx`, symbols.original, …) are not exposed.
   const services = (guarded as unknown as { [key: symbol]: Record<string, unknown> })[Context.services];
