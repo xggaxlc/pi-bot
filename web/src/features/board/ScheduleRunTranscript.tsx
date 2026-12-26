@@ -20,6 +20,7 @@ import { MessageRenderer } from '../chat/MessageRenderer';
 import { ProcessStepGroup } from '../chat/ProcessStepGroup';
 import { ToolExecutionCard } from '../chat/ToolExecutionCard';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 
 export interface ScheduleRunTranscriptProps {
   entries: readonly ThreadEntry[];
@@ -254,6 +255,8 @@ export const ScheduleRunTranscript: React.FC<ScheduleRunTranscriptProps> = ({
   const { visibleEntries, processLayout } = buildRunTranscriptView(entries, { showThinking });
 
   const { t } = useI18n();
+  // Rebuild the transcript layout when a late-loaded plugin registers tool labels.
+  useToolLabelsVersion();
   if (visibleEntries.length === 0) {
     return (
       <div className="py-6 text-center text-xs text-[var(--text-muted)] rounded-[var(--radius-lg)] border border-dashed border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-elevated)_50%,transparent)]">
