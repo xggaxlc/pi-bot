@@ -275,7 +275,7 @@ test('v22 -> v23 migration adds nullable verdict/reviewed_json idempotently and 
     migrateBotDb(db);
     const uv = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     assert.equal(uv, BOT_DB_SCHEMA_VERSION);
-    assert.equal(BOT_DB_SCHEMA_VERSION, 24);
+    assert.equal(BOT_DB_SCHEMA_VERSION, 25);
 
     const rows = listSwarmMessageRows(db, 'sw_leg');
     assert.equal(rows.length, 1);
@@ -524,7 +524,7 @@ test('v23 -> v24 migration widens idx_swarm_messages_review to include update id
     migrateBotDb(db);
 
     const uv = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-    assert.equal(uv, 24);
+    assert.equal(uv, BOT_DB_SCHEMA_VERSION);
     const idx = db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_swarm_messages_review'")
       .get() as { sql?: string } | undefined;

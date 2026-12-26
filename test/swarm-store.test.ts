@@ -38,8 +38,8 @@ after(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('BOT_DB_SCHEMA_VERSION bumped to 24 and swarms tables exist', () => {
-  assert.equal(BOT_DB_SCHEMA_VERSION, 24);
+test('BOT_DB_SCHEMA_VERSION bumped to 25 and swarms tables exist', () => {
+  assert.equal(BOT_DB_SCHEMA_VERSION, 25);
   const tables = sql
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'swarm%' ORDER BY name")
     .all() as { name: string }[];

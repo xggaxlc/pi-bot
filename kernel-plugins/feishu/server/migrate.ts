@@ -28,6 +28,11 @@ export interface LegacyFeishuMigrationResult {
   copiedRows: number;
   migratedSecrets: number;
   warnings: number;
+  /**
+   * A transient failure (unreadable legacy directory, secret store write error, DB copy error) kept the completion
+   * marker unwritten; the next start retries the migration instead of treating it as done.
+   */
+  retryPending?: boolean;
 }
 
 function tableExists(db: DatabaseSync, table: string): boolean {
@@ -126,6 +131,9 @@ export function migrateLegacyFeishuState(options: LegacyFeishuMigrationOptions):
   let copiedRows = 0;
   let migratedSecrets = 0;
   let warnings = 0;
+  // Transient failures: leave the completion marker unwritten so the next start tries again. Everything else
+  // (corrupt files, symlinks, invalid bot ids, a non-directory legacy dir) is permanent: warn, skip, finish.
+  let retryPending = false;
 
   if (legacyBotDb) {
     try {
@@ -133,7 +141,7 @@ export function migrateLegacyFeishuState(options: LegacyFeishuMigrationOptions):
     } catch (error) {
       warnings += 1;
       warn(`飞书旧数据库表迁移失败：${(error as NodeJS.ErrnoException)?.code ?? 'error'}`);
-      return { skipped: false, copiedRows, migratedSecrets, warnings };
+      return { skipped: false, copiedRows, migratedSecrets, warnings, retryPending: true };
     }
   }
 
@@ -149,7 +157,8 @@ export function migrateLegacyFeishuState(options: LegacyFeishuMigrationOptions):
           entries = fs.readdirSync(legacySecretsDir).filter((name) => name.endsWith('.json')).sort();
         } catch {
           warnings += 1;
-          warn('读取飞书旧凭据目录失败，已跳过凭据迁移');
+          retryPending = true;
+          warn('读取飞书旧凭据目录失败，下次启动重试');
         }
         for (const name of entries) {
           const botId = name.slice(0, -'.json'.length);
@@ -210,13 +219,18 @@ export function migrateLegacyFeishuState(options: LegacyFeishuMigrationOptions):
             migratedSecrets += 1;
           } catch (error) {
             warnings += 1;
-            warn(`飞书旧凭据文件 ${botId}.json 写入插件凭据库失败：${(error as NodeJS.ErrnoException)?.code ?? 'error'}`);
+            retryPending = true;
+            warn(`飞书旧凭据文件 ${botId}.json 写入插件凭据库失败，下次启动重试：${(error as NodeJS.ErrnoException)?.code ?? 'error'}`);
           }
         }
       }
     }
   }
 
+  if (retryPending) {
+    // Next start retries: rows are INSERT OR IGNORE and secrets whose metadata already landed are skipped.
+    return { skipped: false, copiedRows, migratedSecrets, warnings, retryPending: true };
+  }
   markLegacyMigrated(feishuDb);
   return { skipped: false, copiedRows, migratedSecrets, warnings };
 }

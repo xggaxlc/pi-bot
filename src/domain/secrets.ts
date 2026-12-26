@@ -447,6 +447,25 @@ export function collectAllSecretValuesForRedaction(): string[] {
       // ignore unreadable/corrupt file during defensive redaction scan
     }
   }
+  // Legacy Feishu app secrets (`_feishu/<botId>.json`, same vault format): the migration keeps these files on disk
+  // for rollback safety and no longer uses them, so their APP_SECRET must still be redacted from output. The app id
+  // is not a secret.
+  const feishuDir = path.join(PATHS.secrets, '_feishu');
+  if (fs.existsSync(feishuDir)) {
+    try {
+      for (const entry of fs.readdirSync(feishuDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.startsWith('.')) continue;
+        try {
+          const appSecret = readVaultFile(path.join(feishuDir, entry.name), 'feishu').secrets.APP_SECRET?.value;
+          if (appSecret) values.push(appSecret);
+        } catch {
+          // ignore unreadable/corrupt file
+        }
+      }
+    } catch {
+      // ignore directory scan error
+    }
+  }
   // Kernel plugin secrets (`plugins/<pluginId>.json`, same vault format).
   const pluginsDir = path.join(PATHS.secrets, 'plugins');
   if (fs.existsSync(pluginsDir)) {
