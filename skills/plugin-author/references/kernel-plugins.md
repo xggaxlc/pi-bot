@@ -83,3 +83,5 @@
 - `POST /api/kernel-plugins/:id/rollback` — 返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`
 - `DELETE /api/kernel-plugins/:id` — 软删除（内置插件返回 400），返回 `{ ok, id, uninstalled: true, trashPath?, plugins, services }`
 - `POST /api/kernel-plugins/creator/{save,test,apply}` — Creator Mode HTTP 入口
+- `POST /api/kernel-plugins/import` — multipart 上传插件 zip（字段 `file`，压缩包 ≤ 4 MiB；只写入草稿并做静态校验、绝不执行代码，安装仍需调用 `creator/apply`）
+- `GET /api/kernel-plugins/:id/export` — 导出非内置插件为 zip（不含 `node_modules`/`.git`；内置插件拒绝导出）

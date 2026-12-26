@@ -176,6 +176,16 @@ export interface KernelCreatorSaveResult {
   clientBundleHash?: string;
 }
 
+export interface KernelCreatorImportPackageResult extends KernelCreatorSaveResult {
+  draftSaved: true;
+  alreadyInstalled: boolean;
+  installedVersion?: string;
+  hasDependencies: boolean;
+  dependencies?: Record<string, string>;
+  hasDevDependencies?: boolean;
+  hasNodeModules?: boolean;
+}
+
 export interface KernelCreatorTestResult {
   ok: boolean;
   id: string;
