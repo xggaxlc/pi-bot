@@ -19,6 +19,7 @@ interface KernelPluginCardProps {
   scopeDraft: ExtensionScope;
   configDraft: Record<string, unknown>;
   backups: KernelPluginBackupItem[];
+  backupsLoading?: boolean;
   bots: BotConfig[];
   onToggleExpand: (plugin: KernelPluginView) => void;
   onReload: (id: string) => void;
@@ -55,6 +56,7 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
   scopeDraft,
   configDraft,
   backups,
+  backupsLoading = false,
   bots,
   onToggleExpand,
   onReload,
@@ -329,9 +331,9 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
               {backups.length > 0 && (
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || backupsLoading}
                   onClick={() => onRollback(plugin.id, backups[0]?.stamp)}
-                  title={backups[0]?.stamp}
+                  title={backupsLoading ? undefined : backups[0]?.stamp}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
                 >
                   <RotateCcw className="w-3 h-3" />
