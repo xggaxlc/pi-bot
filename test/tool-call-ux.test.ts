@@ -447,6 +447,16 @@ test('frontend UI & 放大弹窗: 展示命令输入、全新主题化面板、�
   assert.ok(dialogHtml.includes('下一步'));
   assert.ok(dialogHtml.includes('自动换行：开'));
   assert.ok(dialogHtml.includes('复制全文'));
+  assert.ok(dialogHtml.includes('data-step-detail-body=""'), '放大弹窗 body 需带 data-step-detail-body 钩子');
+  assert.equal(dialogHtml.includes('bg-[var(--bg-canvas)]'), false, '输出 pre 不再使用 --bg-canvas 灰底');
+  assert.equal(dialogHtml.includes('bg-[color-mix(in_srgb,var(--bg-surface-2)_42%,var(--bg-surface))]'), false, '输入区外层底色需与弹窗统一');
+  assert.equal(dialogHtml.includes('bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))]'), false, '子工具栏底色需与弹窗统一');
+  assert.ok(dialogHtml.includes('bg-[var(--bg-elevated)]'), '弹窗主体与外框统一使用 --bg-elevated');
+  const preMatch = dialogHtml.match(/<pre[^>]*class="([^"]*)"[^>]*>\/dev\/sda1/);
+  assert.ok(preMatch?.[1]?.includes('bg-[var(--bg-surface)]'), '输出 pre 使用单层 --bg-surface');
+  const footerMatch = dialogHtml.match(/<div class="([^"]*border-t border-\[var\(--border-subtle\)\][^"]*rounded-b-\[var\(--radius-xl\)\][^"]*)"/);
+  assert.ok(footerMatch?.[1]?.includes('bg-[var(--bg-elevated)]'), 'DialogShell footer 需统一为 --bg-elevated');
+  assert.equal(footerMatch?.[1]?.includes('bg-[var(--bg-surface)]'), false, 'DialogShell 不应同时保留默认 --bg-surface');
 
   // 6. TopicHistoryDialog 不再对工具行暴露裸 toolName，统一走 getToolLabel
   const topicSrc = readWebSource('features/sidebar/TopicHistoryDialog.tsx');

@@ -114,9 +114,9 @@ export function buildStructureCss(scopeSelector: string, params: Partial<SkinStr
   ]);
 
   const l1Pill = sel([
-    '[data-process-header]',
-    "[data-process-group] > div:first-of-type > button.group\\/step",
-    "[data-process-group] > div:first-of-type > div.inline-flex",
+    '[data-process-header]:not([data-process-summary])',
+    "[data-process-group] > div:first-of-type > button.group\\/step:not([data-process-summary])",
+    "[data-process-group] > div:first-of-type > div.inline-flex:not([data-process-summary])",
   ]);
 
   const l2Row = sel([
@@ -883,6 +883,11 @@ ${kvRow
   .join(',\n')} {
   border-top-width: 0 !important;
 }
+${s} [data-step-detail-body] [data-tool-args-list] {
+  border-radius: var(--radius-sm) !important;
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border-subtle) !important;
+}
 ${l3Code} {
   border-radius: var(--radius-sm) !important;
   background: var(--pb-kv-bg) !important;
@@ -1302,11 +1307,12 @@ export function buildBootCriticalCss(presetId: string, params: Partial<SkinStruc
     `${s} [class*="bg-[var(--bg-user-bubble)]"] :not(pre)>code{background:transparent!important;color:var(--text-user-bubble)!important}` +
     `${s} [data-handoff-bubble=""] button,${s} [data-handoff-bubble=""] button,${s} [data-user-bubble] button,${s} [data-handoff-bubble=""] span{color:var(--text-user-bubble)!important;opacity:1!important}`,
     // L1 pill, L2 transparent rows, L3 cards & kv (never 999px)
-    `${s} [data-process-header],${s} [data-process-group]>div:first-of-type>button.group\/step{border-radius:999px!important;padding:4px 11px!important;background:var(--pb-l1-bg)!important;border:1px solid transparent!important;box-shadow:none!important;font-size:11.5px!important;color:var(--text-secondary)!important;max-width:100%!important}`,
+    `${s} [data-process-header]:not([data-process-summary]),${s} [data-process-group]>div:first-of-type>button.group\/step:not([data-process-summary]){border-radius:999px!important;padding:4px 11px!important;background:var(--pb-l1-bg)!important;border:1px solid transparent!important;box-shadow:none!important;font-size:11.5px!important;color:var(--text-secondary)!important;max-width:100%!important}`,
     `${s} [data-tool-step-toggle],${s} [data-tool-step-row]>div.relative>button.flex-1,${s} [data-process-group] button.flex-1:has(>span.truncate){background:transparent!important;border:0!important;border-radius:var(--radius-sm)!important;box-shadow:none!important;padding:4px 6px!important}`,
     `${s} [data-process-track]{border-left-color:color-mix(in srgb,var(--text-muted) 42%,transparent)!important}${s} [data-process-group] [data-process-track] span.absolute.rounded-full{width:6px!important;height:6px!important;left:-27.5px!important;border-width:1px!important;border-color:var(--bg-surface)!important;box-sizing:border-box!important}`,
     `${s} [data-tool-panel],${s} [data-tool-card]>div,${s} [data-process-group] div.rounded-\\[var\\(--radius-md\\)\\].border.overflow-hidden{border-radius:var(--pb-l3-radius)!important;background:var(--pb-l3-bg)!important;border:1px solid var(--border-subtle)!important;overflow:hidden!important}`,
     `${s} [data-tool-args-list],${s} [data-process-group] div.divide-y,${s} [data-process-group] pre{border-radius:var(--pb-kv-radius)!important;background:var(--pb-kv-bg)!important}`,
+    `${s} [data-step-detail-body] [data-tool-args-list]{border-radius:var(--radius-sm)!important;background:var(--bg-surface)!important;border:1px solid var(--border-subtle)!important}`,
     // Composer
     `${s} [data-composer-box],${s} div.relative.flex.flex-col:has(>div>textarea#chat-input){border-radius:var(--pb-composer-radius)!important;background:var(--bg-elevated)!important;border:1px solid var(--border-subtle)!important;box-shadow:var(--shadow-sm)!important}`,
     `${s} textarea#chat-input{scrollbar-width:none!important;background:transparent!important;border:0!important;box-shadow:none!important}`,

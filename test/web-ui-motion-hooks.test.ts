@@ -327,3 +327,57 @@ test('LiveBubble 流式气泡与 turnHeader 过程组头像行补齐与 MessageB
   assert.ok(withTools.includes('data-assistant-avatar=""'), 'turnHeader 头像列需带 data-assistant-avatar');
   assert.ok(withTools.includes('data-assistant-body=""'));
 });
+
+test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 胶囊规则排除；弹窗参数表还原 --bg-surface', async () => {
+  const { buildBootCriticalCss, buildStructureCss } = await import(
+    '../kernel-plugins/app-skins/skins/structureCss.js'
+  );
+
+  const multi = {
+    id: 'pg-summary',
+    items: [
+      { key: 't1', kind: 'tool', entryId: 'e1', toolName: 'bash', toolArgs: { command: 'ls' }, text: 'a', status: 'done' },
+      { key: 't2', kind: 'tool', entryId: 'e2', toolName: 'read', toolArgs: { path: 'a.ts' }, text: 'b', status: 'done' },
+    ],
+    toolCount: 2,
+    failedCount: 0,
+    toolLabels: ['执行本地命令', '读取文件'],
+    startSeq: 1,
+    endSeq: 2,
+  } as any;
+  const multiHtml = await renderUi(h(ProcessStepGroup, { group: multi, defaultOpen: false }));
+  assert.ok(multiHtml.includes('data-process-summary=""'));
+  const summaryBtn = multiHtml.match(/<button[^>]*data-process-summary=""[^>]*>/);
+  assert.ok(summaryBtn, '汇总行按钮需携带 data-process-summary=""');
+  assert.ok(summaryBtn[0].includes('bg-transparent'), '汇总行默认透明底');
+  assert.equal(summaryBtn[0].includes('bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)]'), false);
+
+  const single = {
+    id: 'pg-single',
+    items: [multi.items[0]],
+    toolCount: 1,
+    failedCount: 0,
+    toolLabels: ['执行本地命令'],
+    startSeq: 1,
+    endSeq: 1,
+  } as any;
+  const singleHtml = await renderUi(h(ProcessStepGroup, { group: single, defaultOpen: false }));
+  assert.equal(singleHtml.includes('data-process-summary=""'), false, '单步条目保持原 L1 胶囊语义');
+
+  const fullCss = buildStructureCss('html[data-theme-preset="imessage"]');
+  const bootCss = buildBootCriticalCss('imessage');
+  for (const [label, css] of [['buildStructureCss', fullCss], ['buildBootCriticalCss', bootCss]] as const) {
+    assert.ok(css.includes('[data-process-header]:not([data-process-summary])'), `${label} 胶囊规则需排除 [data-process-summary]`);
+    assert.equal(/\[data-process-header\](?!:not\(\[data-process-summary\]\))/.test(css), false, `${label} 不得残留未排除 summary 的 [data-process-header] 选择器`);
+    assert.ok(css.includes('[data-step-detail-body] [data-tool-args-list]'), `${label} 需还原弹窗参数列表底色`);
+    assert.equal(css.includes('[data-step-detail-body] pre'), false, `${label} 不得对弹窗 pre 施加覆盖`);
+  }
+  assert.ok(
+    /\[data-step-detail-body\] \[data-tool-args-list\]\s*\{[^}]*background:\s*var\(--bg-surface\)\s*!important/.test(fullCss),
+    'fullCss 需将弹窗参数列表还原为 var(--bg-surface)',
+  );
+  assert.ok(
+    /\[data-step-detail-body\] \[data-tool-args-list\]\{[^}]*background:var\(--bg-surface\)!important/.test(bootCss),
+    'bootCss 需将弹窗参数列表还原为 var(--bg-surface)',
+  );
+});

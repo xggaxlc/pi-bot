@@ -108,7 +108,8 @@ export const DialogShell: React.FC<DialogShellProps> = ({
           {footer !== undefined && (
             <div
               className={cn(
-                'flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3 rounded-b-[var(--radius-xl)] flex-shrink-0',
+                'flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3 rounded-b-[var(--radius-xl)] flex-shrink-0',
+                footerClassName && /(?:^|\s)bg-/.test(footerClassName) ? undefined : 'bg-[var(--bg-surface)]',
                 footerClassName,
               )}
             >
