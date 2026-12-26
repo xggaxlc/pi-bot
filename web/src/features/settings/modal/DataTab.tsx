@@ -8,6 +8,7 @@ import type {
 } from '../../../types';
 import { t, useI18n } from '../../../lib/i18n';
 import { SettingControl, displayValue } from '../SettingControl';
+import { SettingsPageStack } from './SettingsSection';
 
 /** 占用展示（数据 tab）：与后端 `formatBytes` 同一个口径，只用来给人看。 */
 export const formatUsageBytes = (bytes: number): string => {
@@ -65,7 +66,7 @@ export const DataTab: React.FC<DataTabProps> = ({
 }) => {
   const { t } = useI18n();
   return (
-  <div className="divide-y divide-[var(--border-subtle)]">
+  <SettingsPageStack>
     <div className="py-5 first:pt-0 space-y-4">
       <div>
         <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.data.storageTitle')}</h3>
@@ -90,11 +91,11 @@ export const DataTab: React.FC<DataTabProps> = ({
       )}
     </div>
 
-    <div className="py-4">
+    <div className="py-5 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--text-primary)]">{t('settings.data.currentUsage')}</span>
+        <span className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.data.currentUsage')}</span>
         <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums" aria-label={t('settings.data.usageAria')}>
+          <span className="text-[13px] font-semibold text-[var(--text-primary)] tabular-nums" aria-label={t('settings.data.usageAria')}>
             {uploadsUsage ? formatUsageBytes(uploadsUsage.totalBytes) : uploadsUsageError ? t('settings.data.readFailed') : t('settings.data.reading')}
           </span>
           <button
@@ -125,11 +126,11 @@ export const DataTab: React.FC<DataTabProps> = ({
     </div>
 
     {/* 每日备份（G-5 / D152）：只显示时间与结果，不显示路径。 */}
-    <div className="py-4">
+    <div className="py-5 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--text-primary)]">{t('settings.data.recentBackup')}</span>
+        <span className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.data.recentBackup')}</span>
         <div className="flex items-center gap-2">
-          <span className="text-xs font-medium text-[var(--text-primary)] tabular-nums" data-testid="last-backup">
+          <span className="text-[13px] font-semibold text-[var(--text-primary)] tabular-nums" data-testid="last-backup">
             {backupState
               ? backupState.at
                 ? `${formatBackupTime(backupState.at)}${backupState.ok === false ? t('settings.data.backupAttemptFailed') : ''}`
@@ -175,9 +176,9 @@ export const DataTab: React.FC<DataTabProps> = ({
     </div>
 
     {/* 回收站（G-5 / D152）：只有 id 和删除时间，没有路径；过保留期自动删。 */}
-    <div className="py-4 last:pb-0">
+    <div className="py-5 last:pb-0 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--text-primary)]">{t('settings.data.trashTitle')}</span>
+        <span className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.data.trashTitle')}</span>
         <span className="text-[10.5px] text-[var(--text-muted)]">
           {trash ? t('settings.data.trashSummary', { count: trash.entries.length, days: trash.retentionDays }) : t('settings.data.reading')}
         </span>
@@ -218,6 +219,6 @@ export const DataTab: React.FC<DataTabProps> = ({
         </p>
       )}
     </div>
-  </div>
+  </SettingsPageStack>
   );
 };

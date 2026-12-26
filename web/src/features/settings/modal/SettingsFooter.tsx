@@ -54,7 +54,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
         <div
           data-testid="settings-unsaved-bar"
           role="status"
-          className="pointer-events-auto inline-flex items-center gap-2 rounded-full border border-emerald-500/25 bg-[color-mix(in_srgb,var(--bg-elevated)_94%,transparent)] backdrop-blur-md px-3.5 py-1.5 shadow-[var(--shadow-lg)] animate-in fade-in slide-in-from-bottom-2 duration-150"
+          className="pointer-events-auto inline-flex items-center gap-2 rounded-[var(--radius-lg)] border border-emerald-500/25 bg-[color-mix(in_srgb,var(--bg-elevated)_96%,transparent)] backdrop-blur-md px-3.5 py-1.5 shadow-[var(--shadow-lg)] animate-in fade-in slide-in-from-bottom-2 duration-150"
         >
           <span className="w-4 h-4 rounded-full bg-emerald-500/15 flex items-center justify-center shrink-0">
             <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
@@ -87,10 +87,10 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
       <div
         data-testid="settings-unsaved-bar"
         role={error || retentionConfirm ? 'alert' : 'status'}
-        className={`pointer-events-auto flex items-center justify-between gap-3 max-w-full sm:max-w-[560px] border bg-[color-mix(in_srgb,var(--bg-elevated)_94%,transparent)] backdrop-blur-md shadow-[var(--shadow-lg)] animate-in fade-in slide-in-from-bottom-2 duration-150 ${
+        className={`pointer-events-auto flex items-center justify-between gap-3 max-w-full sm:max-w-[560px] border bg-[color-mix(in_srgb,var(--bg-elevated)_96%,transparent)] backdrop-blur-md shadow-[var(--shadow-lg)] animate-in fade-in slide-in-from-bottom-2 duration-150 ${
           isExpandedCard
-            ? 'w-full sm:w-auto rounded-[var(--radius-lg)] px-3.5 py-2'
-            : 'rounded-full pl-3.5 pr-1.5 py-1.5'
+            ? 'w-full sm:w-auto rounded-[var(--radius-lg)] px-3.5 py-2.5'
+            : 'rounded-[var(--radius-lg)] pl-3.5 pr-1.5 py-1.5'
         } ${
           error
             ? 'border-rose-500/35'
@@ -139,7 +139,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
               size="xs"
               onClick={onReset}
               disabled={saving}
-              className="rounded-full px-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="px-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <RotateCcw className="w-3 h-3" />
               {t('settings.footer.reset')}
@@ -153,7 +153,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
               onClick={() => onSave(true)}
               disabled={saving}
               loading={saving}
-              className="rounded-full px-3"
+              className="px-3"
             >
               {t('settings.footer.confirmSave')}
             </Button>
@@ -165,7 +165,7 @@ export const SettingsFooter: React.FC<SettingsFooterProps> = ({
               onClick={() => onSave()}
               disabled={disabled}
               loading={saving}
-              className="rounded-full px-3"
+              className="px-3"
             >
               {saving ? t('settings.footer.saving') : t('settings.footer.save')}
             </Button>

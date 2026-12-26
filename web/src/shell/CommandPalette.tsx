@@ -23,7 +23,7 @@ import { BotAvatarIcon } from '../components/BotAvatarIcon';
 import { TABS } from '../features/settings/modal/tabs';
 import { logoutSession, useAuthState } from '../lib/auth';
 import { useI18n } from '../lib/i18n';
-import { THEME_PRESETS, useThemeMode, useThemePreset, type ThemeMode } from '../lib/theme';
+import { useThemeMode, type ThemeMode } from '../lib/theme';
 import {
   disableNotifications,
   requestAndEnableNotifications,
@@ -64,7 +64,7 @@ export interface CommandPaletteProps {
 
 interface PaletteItem {
   id: string;
-  section: 'bots' | 'actions' | 'theme' | 'theme-preset' | 'settings';
+  section: 'bots' | 'actions' | 'theme' | 'settings';
   sectionLabel: string;
   label: string;
   keywords: string;
@@ -80,7 +80,6 @@ const SECTION_ORDER: Array<PaletteItem['section']> = [
   'bots',
   'actions',
   'theme',
-  'theme-preset',
   'settings',
 ];
 
@@ -107,9 +106,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const skipCloseFocusRef = useRef(false);
-  const { t, tDynamic, locale } = useI18n();
-  const { mode: themeMode, isDark: resolvedDark, setMode: setThemeMode } = useThemeMode();
-  const { preset: themePreset, setPreset: setThemePreset } = useThemePreset();
+  const { t, locale } = useI18n();
+  const { mode: themeMode, setMode: setThemeMode } = useThemeMode();
   const notifState = useNotificationSettings();
   const authState = useAuthState();
   const pluginCommands = usePluginCommands(activeBotId);
@@ -377,31 +375,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     }
 
-    for (const item of THEME_PRESETS) {
-      const palette = resolvedDark ? item.dark : item.light;
-      const isActive = themePreset === item.id;
-      out.push({
-        id: `theme-preset:${item.id}`,
-        section: 'theme-preset',
-        sectionLabel: t('palette.section.themePreset'),
-        label: t('palette.themePreset.label', { label: tDynamic(`theme.preset.${item.id}.label`, item.label) }),
-        keywords: `theme preset style 主题 风格 配色 ${item.id} ${item.label} ${tDynamic(`theme.preset.${item.id}.label`, item.label)} ${item.description}`,
-        description: tDynamic(`theme.preset.${item.id}.desc`, item.description),
-        icon: (
-          <span
-            aria-hidden="true"
-            className="inline-flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-strong)]"
-            style={{ backgroundColor: palette.canvas }}
-          >
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: palette.accent }} />
-          </span>
-        ),
-        active: isActive,
-        badge: isActive ? t('palette.badge.active') : item.id === 'warm-neutral' ? t('common.default') : undefined,
-        onExecute: () => closeAndRun(() => setThemePreset(item.id)),
-      });
-    }
-
     for (const tab of TABS) {
       const Icon = tab.icon;
       out.push({
@@ -431,10 +404,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onCreateGroup,
     onOpenInVscode,
     themeMode,
-    resolvedDark,
     setThemeMode,
-    themePreset,
-    setThemePreset,
     closeAndRun,
     onSelectBot,
     onOpenSettings,

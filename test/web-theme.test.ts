@@ -1,7 +1,7 @@
 /**
  * 多主题预设系统测试：
  * - `theme.ts` 预设元数据、校验、存储、SSR 安全、DOM 同步与 localStorage 异常兜底
- * - `ThemeSwitcher`、`ThemePresetPicker`、`GeneralTab`、`CommandPalette` 的 SSR 渲染与集成
+ * - `ThemeSwitcher`、`GeneralTab`、`CommandPalette` 的明暗切换 SSR 渲染与集成（主题皮肤已移交插件）
  * - 主题 CSS（`web/src/index.css` + `web/src/styles/theme-packs.css`）全预设浅/深色 WCAG AA
  *   （>= 4.5:1）对比度与 token 完备性校验
  */
@@ -64,9 +64,8 @@ const themeMod = await importWeb<{
   setStoredTheme: (mode: 'auto' | 'light' | 'dark') => boolean;
 }>('lib/theme');
 
-const { ThemeSwitcher, ThemePresetPicker } = await importWeb<{
+const { ThemeSwitcher } = await importWeb<{
   ThemeSwitcher: any;
-  ThemePresetPicker: any;
 }>('ui/ThemeSwitcher');
 const { BotAvatarIcon } = await importWeb<{ BotAvatarIcon: any }>('components/BotAvatarIcon');
 const { GeneralTab } = await importWeb<{ GeneralTab: any }>('features/settings/modal/GeneralTab');
@@ -354,25 +353,14 @@ test('theme.ts 预设 API 在 SSR 下安全返回默认值，在模拟 DOM 下�
   }
 });
 
-test('ThemeSwitcher 与 ThemePresetPicker 在 SSR 下正常渲染主题模式与四套风格卡片', async () => {
+test('ThemeSwitcher 在 SSR 下正常渲染主题明暗三档切换（不再导出 ThemePresetPicker）', async () => {
   const switcherHtml = await renderUi(h(ThemeSwitcher, { variant: 'segmented', size: 'sm' }));
   assert.match(switcherHtml, /role="radiogroup"/);
   assert.match(switcherHtml, /aria-label="界面主题"/);
-
-  const pickerHtml = await renderUi(h(ThemePresetPicker));
-  assert.match(pickerHtml, /role="radiogroup"/);
-  assert.match(pickerHtml, /aria-label="主题风格"/);
-
-  for (const preset of themeMod.THEME_PRESETS) {
-    assert.ok(pickerHtml.includes(`data-theme-preset-option="${preset.id}"`), `应包含选项 ${preset.id}`);
-    assert.ok(pickerHtml.includes(`data-theme-swatch="${preset.id}"`), `应包含迷你工作台预览色卡 ${preset.id}`);
-    assert.ok(pickerHtml.includes(preset.label), `应包含预设标签 ${preset.label}`);
-  }
-  assert.match(pickerHtml, /role="radio"[^>]*aria-checked="true"[^>]*data-theme-preset-option="warm-neutral"/);
-  assert.ok(pickerHtml.includes('默认'), 'warm-neutral 卡片应带有「默认」标识');
+  assert.ok(!('ThemePresetPicker' in await importWeb<Record<string, unknown>>('ui/ThemeSwitcher')));
 });
 
-test('GeneralTab 与 CommandPalette 集成主题风格切换入口', async () => {
+test('GeneralTab 只保留外观明暗切换、CommandPalette 只保留明暗三档，皮肤交给主题插件', async () => {
   const generalHtml = await renderUi(
     h(GeneralTab, {
       specs: [],
@@ -382,12 +370,10 @@ test('GeneralTab 与 CommandPalette 集成主题风格切换入口', async () =>
       onDraftChange: () => {},
     }),
   );
-  assert.ok(generalHtml.includes('外观主题'));
-  assert.ok(generalHtml.includes('主题风格'));
-  assert.match(generalHtml, /aria-label="主题风格"/);
-  for (const preset of themeMod.THEME_PRESETS) {
-    assert.ok(generalHtml.includes(preset.label), `GeneralTab 应渲染 ${preset.label}`);
-  }
+  assert.ok(!generalHtml.includes('外观主题'), 'GeneralTab 不再渲染旧的「外观主题」预设卡片区块');
+  assert.ok(!generalHtml.includes('主题风格'), 'GeneralTab 不再渲染「主题风格」预设选择');
+  assert.ok(!generalHtml.includes('data-theme-swatch'), 'GeneralTab 不再渲染预设色卡');
+  assert.ok(generalHtml.includes('aria-label="界面主题"'), 'GeneralTab 保留浅色/深色/自动切换控件');
 
   const paletteHtml = await renderUi(
     h(CommandPalette, {
@@ -400,9 +386,8 @@ test('GeneralTab 与 CommandPalette 集成主题风格切换入口', async () =>
     }),
   );
   assert.ok(paletteHtml.includes('role="dialog"'));
-  for (const preset of themeMod.THEME_PRESETS) {
-    assert.ok(paletteHtml.includes(`主题风格：${preset.label}`), `CommandPalette 应包含「主题风格：${preset.label}」`);
-  }
+  assert.ok(paletteHtml.includes('data-palette-index'), 'CommandPalette 正常渲染命令列表');
+  assert.ok(!paletteHtml.includes('主题风格：'), 'CommandPalette 不再内置主题风格命令（由主题插件 ctx.commands.register 注册）');
 });
 
 test('主题 CSS 全预设浅/深主题变量完整，且全部表面/侧栏/代码块/气泡/实心按钮满足 WCAG AA (>= 4.5:1)', () => {
@@ -1081,7 +1066,7 @@ test('ThemePack 主题包支持按主题定制 Bot 图标渲染风格（solid / 
  *
  * 为什么要用 client 渲染（`react-test-renderer`）而不是 `renderUi`（`renderToStaticMarkup`）：
  * `useThemePreset` 是 `useSyncExternalStore`，**服务端快照恒为默认预设**（`web-theme.test.ts`
- * 「ThemeSwitcher 与 ThemePresetPicker 在 SSR 下…」钉的正是这条），SSR 里永远渲染 solid。
+ * SSR 首帧快照为默认预设），SSR 里永远渲染 solid。
  * 之前这条用例传 `surfaceOverride: 'tinted-duotone'` 假装在测主题包联动 —— 那条路径把
  * `strokeScale` 强制成 1，`iconPack` 的读取分支删掉也照样绿（假绿）。
  */

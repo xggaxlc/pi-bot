@@ -46,19 +46,21 @@ export const Switch: React.FC<SwitchProps> = ({
       }
     }}
     className={cn(
-      'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-colors duration-200 ease-in-out',
+      'relative inline-flex h-5 w-9 shrink-0 rounded-full transition-[background-color,box-shadow,transform] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]',
       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-surface)]',
-      checked ? 'bg-[var(--accent-brand-fill,var(--accent-brand))]' : 'bg-[var(--border-strong)]',
+      checked
+        ? 'bg-[var(--accent-brand-fill,var(--accent-brand))] shadow-[inset_0_0_0_1px_transparent]'
+        : 'bg-[var(--bg-surface-2)] shadow-[inset_0_0_0_1px_var(--border-strong)]',
       // Avoid `disabled:*` utility names in className so idle SSR `<button>` markup never matches `/disabled/`.
-      pending ? 'opacity-50 cursor-wait' : disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
+      pending ? 'opacity-50 cursor-wait' : disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer active:scale-[0.97]',
       className,
     )}
   >
     <span
       aria-hidden="true"
       className={cn(
-        'pointer-events-none absolute top-0.5 left-0.5 h-4 w-4 rounded-full shadow-xs transition-transform duration-200 ease-in-out',
-        checked ? 'translate-x-4 bg-[var(--accent-brand-fg)]' : 'translate-x-0 bg-white',
+        'pointer-events-none absolute top-0.5 left-0.5 h-4 w-4 rounded-full shadow-xs transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)]',
+        checked ? 'translate-x-4 bg-[var(--accent-brand-fg)]' : 'translate-x-0 bg-[var(--bg-elevated)]',
       )}
     />
   </button>
