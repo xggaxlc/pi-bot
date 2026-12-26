@@ -21,6 +21,7 @@ installSsrDialogPortal();
 
 const visibility = await importWeb<{
   ClearVisibleModels: any;
+  VisibleModelRow: any;
   CLEAR_ALL_TITLE: string;
   CLEAR_ALL_DESCRIPTION: string;
   CLEAR_ALL_CONFIRM_TEXT: string;
@@ -63,4 +64,68 @@ test('面板把「清空勾选」接到确认流程上，而不是直接清空�
     !/onClick=\{\(\) => edit\(new Set\(\)\)\}/.test(source),
     '「清空勾选」不许直接写草稿（修复前就是这样：一次点击 = 存 []）',
   );
+});
+
+test('ModelVisibilitySettings 使用 modelTag 渲染右侧渠道徽标', () => {
+  const source = readWebSource('features/settings/provider/ModelVisibilitySettings.tsx');
+  assert.match(source, /import \{[^}]*\bmodelTag\b[^}]*\} from ['"]\.\.\/\.\.\/\.\.\/lib\/modelIdentity['"]/);
+  assert.match(source, /const tag = modelTag\(model\);/);
+  assert.match(source, /<VisibleModelRow\b/);
+});
+
+test('同厂商下不同渠道前缀的同名模型各自渲染对应渠道徽标，已含前缀或裸 id 不重复出徽标', async () => {
+  const opencodeHtml = await renderUi(h(visibility.VisibleModelRow, {
+    model: {
+      provider: 'magpie-local',
+      id: 'opencode-go/deepseek-v4.1-flash',
+      name: 'opencode-go/deepseek-v4.1-flash',
+    },
+    checked: true,
+    onChange: noop,
+  }));
+  const workbuddyHtml = await renderUi(h(visibility.VisibleModelRow, {
+    model: {
+      provider: 'magpie-local',
+      id: 'workbuddy/deepseek-v4.1-flash',
+      name: 'workbuddy/deepseek-v4.1-flash',
+    },
+    checked: true,
+    onChange: noop,
+  }));
+
+  assert.match(opencodeHtml, /title="opencode-go\/deepseek-v4\.1-flash"/);
+  assert.match(opencodeHtml, />deepseek-v4\.1-flash<\/span>/);
+  assert.match(opencodeHtml, /title="opencode-go"[^>]*>opencode-go<\/span>/);
+  assert.match(opencodeHtml, /font-mono/);
+
+  assert.match(workbuddyHtml, /title="workbuddy\/deepseek-v4\.1-flash"/);
+  assert.match(workbuddyHtml, />deepseek-v4\.1-flash<\/span>/);
+  assert.match(workbuddyHtml, /title="workbuddy"[^>]*>workbuddy<\/span>/);
+  assert.match(workbuddyHtml, /font-mono/);
+
+  const alreadyLabeledHtml = await renderUi(h(visibility.VisibleModelRow, {
+    model: {
+      provider: 'magpie-local',
+      id: 'workbuddy/deepseek-v4.1-flash',
+      name: 'DeepSeek V4.1 Flash · WorkBuddy',
+    },
+    checked: false,
+    onChange: noop,
+  }));
+  assert.match(alreadyLabeledHtml, /title="workbuddy\/deepseek-v4\.1-flash"/);
+  assert.match(alreadyLabeledHtml, />DeepSeek V4\.1 Flash · WorkBuddy<\/span>/);
+  assert.ok(!alreadyLabeledHtml.includes('title="workbuddy"'), '名称已包含渠道前缀时不应重复渲染徽标');
+  assert.ok(!alreadyLabeledHtml.includes('font-mono'), '无徽标时不应渲染徽标元素');
+
+  const bareIdHtml = await renderUi(h(visibility.VisibleModelRow, {
+    model: {
+      provider: 'openai',
+      id: 'gpt-4o',
+      name: 'GPT-4o',
+    },
+    checked: true,
+    onChange: noop,
+  }));
+  assert.match(bareIdHtml, />GPT-4o<\/span>/);
+  assert.ok(!bareIdHtml.includes('font-mono'), '裸 id 模型不应渲染渠道徽标');
 });
