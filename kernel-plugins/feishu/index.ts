@@ -91,9 +91,11 @@ export default defineKernelPlugin({
       legacySecretsDir: path.join(ctx.lifecycle.dataDir, 'secrets', '_feishu'),
       log,
     });
-    if (!migration.skipped && (migration.copiedRows > 0 || migration.migratedSecrets > 0 || migration.warnings > 0)) {
+    if (!migration.skipped && (migration.copiedRows > 0 || migration.migratedSecrets > 0 || migration.warnings > 0 || migration.retryPending)) {
       log.info(
-        `feishu legacy migration completed: rows=${migration.copiedRows} secrets=${migration.migratedSecrets} warnings=${migration.warnings}`,
+        migration.retryPending
+          ? `feishu legacy migration incomplete (will retry on next start): rows=${migration.copiedRows} secrets=${migration.migratedSecrets} warnings=${migration.warnings}`
+          : `feishu legacy migration completed: rows=${migration.copiedRows} secrets=${migration.migratedSecrets} warnings=${migration.warnings}`,
       );
     }
 

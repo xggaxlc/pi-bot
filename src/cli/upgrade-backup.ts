@@ -13,10 +13,31 @@ export const BACKUP_KEEP = 5;
 /** The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand. */
 export const BACKUP_TARGETS = ['bot.db', 'runtime.db', 'kernel-plugins.db', 'entry-telemetry.db'] as const;
 
+/** Extensions `KernelStorageService.openDb` accepts (`DB_FILENAME_RE` in `kernel/storage-service.ts`). */
+const PLUGIN_DB_RE = /\.(?:db|sqlite|sqlite3)$/;
+/** SQLite's 16-byte file header; a plugin may keep any other file under its `plugin-data/<id>/` directory. */
+const SQLITE_HEADER = Buffer.from('SQLite format 3\0', 'latin1');
+
+/** Whether `file` starts with SQLite's magic header; short or unreadable files are not databases. */
+function hasSqliteHeader(file: string): boolean {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const header = Buffer.alloc(SQLITE_HEADER.length);
+      const read = fs.readSync(fd, header, 0, header.length, 0);
+      return read === header.length && header.equals(SQLITE_HEADER);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Plugin-owned databases live at `plugin-data/<pluginId>/<name>.db` (`ctx.storage.openDb`), each with state nothing
- * can rebuild — e.g. the Feishu tables that moved out of `bot.db`. Discovered at backup time, so a plugin database
- * is covered without having to be listed in `BACKUP_TARGETS` or `DAILY_BACKUP_TARGETS`.
+ * Plugin-owned databases live at `plugin-data/<pluginId>/<name>.{db,sqlite,sqlite3}` (`ctx.storage.openDb`), each
+ * with state nothing can rebuild — e.g. the Feishu tables that moved out of `bot.db`. Discovered at backup time, so
+ * a plugin database is covered without having to be listed in `BACKUP_TARGETS` or `DAILY_BACKUP_TARGETS`.
  */
 export function discoverPluginDataTargets(dataDir: string): string[] {
   const root = path.join(dataDir, 'plugin-data');
@@ -37,8 +58,15 @@ export function discoverPluginDataTargets(dataDir: string): string[] {
     }
     for (const file of files.sort((a, b) => a.name.localeCompare(b.name))) {
       // `-wal` / `-shm` sidecars and symlinks are not databases; `VACUUM INTO` reads the live file through SQLite.
-      if (!file.isFile() || !file.name.endsWith('.db')) continue;
-      targets.push(`plugin-data/${plugin.name}/${file.name}`);
+      if (!file.isFile() || !PLUGIN_DB_RE.test(file.name)) continue;
+      const target = `plugin-data/${plugin.name}/${file.name}`;
+      if (!hasSqliteHeader(path.join(root, plugin.name, file.name))) {
+        // A plugin can put anything under its data directory; a non-SQLite file must not make every backup fail
+        // (which would block upgrades forever). A real but corrupt SQLite file still reaches `VACUUM INTO`.
+        log.warn(`skipping plugin database ${target}: no SQLite header`);
+        continue;
+      }
+      targets.push(target);
     }
   }
   return targets;
@@ -75,7 +103,7 @@ export interface BackupOptions {
    * scans the whole directory it is given by timestamp tag).
    */
   dir?: string;
-  /** Databases to back up; defaults to `resolveBackupTargets(dataDir)` (the static set plus `plugin-data/<id>/<name>.db`). Missing files are skipped, not fatal. */
+  /** Databases to back up; defaults to `resolveBackupTargets(dataDir)` (the static set plus `plugin-data/<id>/<name>.{db,sqlite,sqlite3}`). Missing files are skipped, not fatal. */
   targets?: readonly string[];
   /** Backup sets to keep, this one included. */
   keep?: number;
@@ -285,12 +313,12 @@ function planBackupRound(options: BackupOptions): BackupRound {
 }
 
 /**
- * The flat file stem of one target: `plugin-data/feishu/feishu.db` → `plugin-data-feishu-feishu`. The copy stays
- * directly under the backup directory (no subdirectories to create); `file.target` keeps the relative path so a
- * rollback can still restore it to `path.join(dataDir, file.target)`.
+ * The flat file stem of one target: `plugin-data/feishu/feishu.db` → `plugin-data-feishu-feishu`. The copy is always
+ * written as `.db` directly under the backup directory (no subdirectories to create); `file.target` keeps the
+ * relative path so a rollback can still restore it to `path.join(dataDir, file.target)`.
  */
 function backupFileBase(target: string): string {
-  return target.replace(/\.db$/, '').replace(/[\\/]/g, '-');
+  return target.replace(PLUGIN_DB_RE, '').replace(/[\\/]/g, '-');
 }
 
 /** Where one database's copy goes. Creates the backup directory on first use. */
