@@ -167,7 +167,7 @@ export const ScheduleTableView: React.FC<ScheduleTableViewProps> = ({
           </p>
         </div>
       ) : (
-        <div className="space-y-2" data-testid="schedule-list">
+        <div className="space-y-2.5" data-testid="schedule-list">
           {state.plans.map((plan) => {
             const ownerBot = bots.find((bot) => bot.id === plan.botId);
             return (
@@ -210,7 +210,7 @@ const ScheduleRow: React.FC<{
       className={`space-y-1.5 rounded-[var(--radius-lg)] border p-2.5 shadow-[var(--shadow-xs)] ${
         plan.enabled
           ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)]'
-          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+          : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] opacity-70'
       }`}
       data-testid="schedule-row"
     >

@@ -230,7 +230,7 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
         </div>
       </div>
     ) : (
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {agents.map((agent) => {
           const enabled = agent.enabled !== false;
           const isTesting = testingId === agent.id;
@@ -248,8 +248,8 @@ export const AcpTabView: React.FC<AcpTabViewProps> = ({
               key={agent.id}
               className={`rounded-[var(--radius-lg)] border border-[var(--border-subtle)] px-3 py-2.5 shadow-[var(--shadow-xs)] transition-colors ${
                 enabled
-                  ? 'bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
-                  : 'bg-[var(--bg-surface-2)] opacity-80'
+                  ? 'bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                  : 'bg-[var(--bg-elevated)] opacity-60'
               }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">

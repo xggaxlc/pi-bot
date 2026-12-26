@@ -13,7 +13,7 @@ export const KernelServicesDrawer: React.FC<KernelServicesDrawerProps> = ({ serv
   const [open, setOpen] = useState(false);
 
   return (
-    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+    <div className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}

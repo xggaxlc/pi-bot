@@ -78,7 +78,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
 }) => {
   const { t } = useI18n();
   return (
-  <div className="space-y-3">
+  <div className="space-y-4">
     {/* Top Description & Action Header */}
     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-[var(--border-subtle)]">
       <div>
@@ -163,7 +163,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
       </div>
     ) : (
       /* Server Compact List */
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {servers.map((s) => (
           <McpServerCard
             key={s.name}

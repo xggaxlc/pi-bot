@@ -359,7 +359,7 @@ export const EnvironmentsTab: React.FC = () => {
         </div>
       ) : (
         /* 机器卡片列表 */
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {environments.map((env) => {
             const probeRes = probeResults[env.id];
             const isProbing = env.enabled && probingId === env.id;
@@ -373,8 +373,8 @@ export const EnvironmentsTab: React.FC = () => {
                 key={env.id}
                 className={`rounded-[var(--radius-lg)] border transition-all flex flex-col gap-2 text-xs p-3 shadow-[var(--shadow-xs)] ${
                   env.enabled
-                    ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-2)] opacity-80'
+                    ? 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] opacity-60'
                 }`}
               >
                 {/* 标题区与操作栏 */}

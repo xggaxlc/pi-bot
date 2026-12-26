@@ -66,7 +66,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
         )}
 
         {advancedSpecs.length > 0 && (
-          <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+          <details className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]">
             <summary className="flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] cursor-pointer select-none list-none">
               <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
               {t('settings.context.advanced')}

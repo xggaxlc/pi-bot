@@ -112,7 +112,7 @@ export function ModelVisibilitySettings() {
   }
 
   return (
-    <details className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs sm:p-4">
+    <details className="group rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5 text-xs shadow-[var(--shadow-xs)] sm:p-4">
       <summary className="flex cursor-pointer list-none items-center gap-2 [&::-webkit-details-marker]:hidden">
         <span className="text-sm font-semibold text-[var(--text-primary)]">{t('prov.vis.summaryTitle')}</span>
         <span className="ml-auto text-[var(--text-muted)]">{t('prov.vis.summaryCount', { count, total: modelKeys.length })}</span>

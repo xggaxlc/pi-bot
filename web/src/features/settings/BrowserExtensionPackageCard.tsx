@@ -59,7 +59,7 @@ export function BrowserExtensionPackageCard() {
 
   return (
     <div
-      className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 space-y-2"
+      className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-xs)] space-y-2"
       data-testid="browser-extension-package"
     >
       <div className="flex items-center justify-between gap-2 flex-wrap">

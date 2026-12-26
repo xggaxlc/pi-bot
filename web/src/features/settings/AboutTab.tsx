@@ -432,7 +432,7 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         {/* 更新说明不再内嵌：收进「更新说明」弹窗（始终可开全量版本历史；有待更新版本时同步合并展示在前，不阻断升级）。 */}
 
         {updateResult?.unpublishedMaster?.available && !upgrading && (
-          <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+          <details data-testid="upgrade-to-master" className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-xs)]">
             <summary className="text-[11px] font-medium text-[var(--text-muted)] cursor-pointer select-none">
               {t('settings.about.advanced')}
             </summary>

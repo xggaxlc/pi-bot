@@ -42,6 +42,10 @@ function initialGroupIdFor(initialTab?: TabId): string | null {
   return TAB_GROUPS.find((group) => group.tabIds.includes(initialTab))?.id ?? null;
 }
 
+function groupIdContainingTab(tabId: TabId): string {
+  return TAB_GROUPS.find((group) => group.tabIds.includes(tabId))?.id ?? TAB_GROUPS[0].id;
+}
+
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   onOpenChange,
@@ -66,13 +70,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     initialGroupIdFor(initialTab),
   );
 
+  const prevOpenRef = React.useRef(false);
   React.useEffect(() => {
-    if (open) {
+    // 只在「关闭 → 打开」边沿初始化手机一级分组；open 期间的 tab 变化绝不能把详情页弹回列表。
+    if (open && !prevOpenRef.current) {
       setMobileGroupId(initialGroupIdFor(initialTab));
-    } else {
+      setActivePluginTabId(null);
+    } else if (!open) {
       setActivePluginTabId(null);
     }
+    prevOpenRef.current = open;
   }, [open, initialTab]);
+
+  const prevInitialTabRef = React.useRef<TabId | undefined>(initialTab);
+  const pendingLocalTabsRef = React.useRef<Set<TabId>>(new Set());
+  React.useEffect(() => {
+    if (!open || initialTab === prevInitialTabRef.current) {
+      prevInitialTabRef.current = initialTab;
+      return;
+    }
+    prevInitialTabRef.current = initialTab;
+    if (!initialTab) return;
+    // 本地点击 setTab 后回写到路由的 initialTab 变化是回声（可能乱序到达），忽略且绝不弹回列表。
+    if (pendingLocalTabsRef.current.has(initialTab)) {
+      pendingLocalTabsRef.current.delete(initialTab);
+      if (initialTab === tab) pendingLocalTabsRef.current.clear();
+      return;
+    }
+    if (initialTab === tab) return;
+    // 外部路由/命令面板主动指定了另一个 tab：切到它所属分组详情并显示该页（不退回一级列表）。
+    pendingLocalTabsRef.current.clear();
+    setActivePluginTabId(null);
+    setMobileGroupId(groupIdContainingTab(initialTab));
+    setTab(initialTab);
+  }, [open, initialTab, tab, setTab]);
 
   const normalizedPlugins = React.useMemo(
     () => pluginTabs.map((item) => normalizePluginTab(item, TAB_GROUPS[0].icon, locale)),
@@ -102,6 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (entry.kind === 'plugin' && entry.pluginKey) {
         setActivePluginTabId(entry.pluginKey);
       } else if (entry.tabId) {
+        pendingLocalTabsRef.current.add(entry.tabId);
         setActivePluginTabId(null);
         setTab(entry.tabId);
       }
@@ -138,6 +170,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     (mobileGroupId ? navGroups.find((g) => g.id === mobileGroupId) : null) ??
     navGroups.find((g) => g.entries.some((entry) => entry.key === activeKey)) ??
     navGroups[0];
+  const mobileActiveEntry =
+    (mobileGroupId ? mobileGroup.entries.find((entry) => entry.key === activeKey) : null) ??
+    mobileGroup.entries.find((entry) => entry.key === activeKey) ??
+    mobileGroup.entries[0] ??
+    null;
+  const mobileActiveKey = mobileActiveEntry?.key ?? activeKey;
+  const mobileActiveLabel = mobileActiveEntry?.label ?? activeTabLabel;
 
   const tabById = new Map(TABS.map((item) => [item.id, item]));
   const currentTabDirty = !activePluginTab && form.dirtyTabs.has(tab);
@@ -239,9 +278,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 onClose={() => onOpenChange(false)}
                 onOpenGroup={(group) => {
                   setMobileGroupId(group.id);
-                  const currentInGroup = group.entries.find((entry) => entry.key === activeKey);
-                  const target = currentInGroup ?? group.entries[0];
-                  if (target) selectEntry(target);
+                  const target =
+                    group.entries.find((entry) => entry.key === activeKey) ?? group.entries[0];
+                  if (target && target.key !== activeKey) selectEntry(target);
                 }}
               />
             </div>
@@ -257,7 +296,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="sm:hidden flex items-center justify-between h-12 px-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
               <button
                 type="button"
-                onClick={() => setMobileGroupId(null)}
+                onClick={() => {
+                  pendingLocalTabsRef.current.clear();
+                  setMobileGroupId(null);
+                }}
                 className="inline-flex items-center gap-0.5 h-8 pl-1 pr-2.5 rounded-[var(--radius-sm)] text-[13px] font-medium text-[var(--accent-brand)] hover:bg-[var(--bg-hover)] active:scale-[0.98] transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
                 aria-label={copy.backAria}
               >
@@ -265,7 +307,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <span>{copy.back}</span>
               </button>
               <span className="text-[14px] font-semibold text-[var(--text-primary)] truncate px-2">
-                {activeTabLabel}
+                {mobileGroupId === null ? t('settings.title') : mobileActiveLabel}
               </span>
               <Dialog.Close asChild>
                 <button
@@ -279,11 +321,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
 
             {/* 手机端详情页内同级页切换（≤4 分段控件，>4 网格，不横滚） */}
-            {mobileGroup && (
+            {mobileGroup && mobileGroupId !== null && (
               <MobileSettingsSwitcher
                 label={t('settings.tabs.navAria')}
                 group={mobileGroup}
-                activeKey={activeKey}
+                activeKey={mobileActiveKey}
                 onSelectEntry={selectByKey}
               />
             )}

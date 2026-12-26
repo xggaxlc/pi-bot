@@ -421,7 +421,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         </div>
       )}
 
-      <div className="space-y-2">
+      <div className="space-y-2.5">
         {plugins.map((plugin) => {
           const expanded = Boolean(expandedIds[plugin.id]);
           const busy = busyId === plugin.id;
@@ -433,7 +433,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
             <div
               key={plugin.id}
               data-kernel-plugin-card={plugin.id}
-              className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
+              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden shadow-[var(--shadow-xs)]"
             >
               <div className="flex items-start justify-between gap-3 px-3 py-2.5">
                 <button

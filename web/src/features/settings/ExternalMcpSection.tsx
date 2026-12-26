@@ -89,7 +89,7 @@ export function ExternalMcpSection() {
 
   return (
     <section
-      className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-3"
+      className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-xs)] space-y-3"
       data-testid="external-mcp-section"
     >
       <div className="flex items-start justify-between gap-2">
@@ -114,7 +114,7 @@ export function ExternalMcpSection() {
         </button>
       </div>
 
-      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2 space-y-1.5">
+      <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-medium text-[var(--text-secondary)]">
             {t('settings.externalMcp.endpointLabel')}
@@ -176,7 +176,7 @@ export function ExternalMcpSection() {
             {clients.map((client) => (
               <li
                 key={client.clientId}
-                className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs"
+                className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
                 data-testid="external-mcp-client-row"
               >
                 <div className="min-w-0 flex-1">

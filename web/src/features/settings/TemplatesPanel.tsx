@@ -144,7 +144,7 @@ export const TemplatesPanel: React.FC<TemplatesPanelProps> = ({ templates, onUse
           {t('settings.templates.emptyHint')}
         </p>
       ) : (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           {templates.map((template) => (
             <TemplateRow
               key={template.id}
