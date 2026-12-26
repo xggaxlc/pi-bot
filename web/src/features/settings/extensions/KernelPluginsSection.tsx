@@ -46,6 +46,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const [reloading, setReloading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const expandedIdsRef = useRef<Record<string, boolean>>({});
@@ -73,6 +74,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   );
   const [backupsById, setBackupsById] = useState<Record<string, KernelPluginBackupItem[]>>({});
   const [backupsLoadingById, setBackupsLoadingById] = useState<Record<string, boolean>>({});
+  const [backupsStaleById, setBackupsStaleById] = useState<Record<string, boolean>>({});
   const backupGuardRef = useRef<KeyedLatestGuard | null>(null);
   const getBackupGuard = useCallback(() => {
     if (!backupGuardRef.current) backupGuardRef.current = createKeyedLatestGuard();
@@ -120,13 +122,17 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     [],
   );
 
-  const clearBackupsLoading = useCallback((ids: readonly string[], tokens?: Map<string, number>) => {
+  const filterLatestBackupIds = useCallback((ids: readonly string[], tokens?: Map<string, number>) => {
     const guard = getBackupGuard();
-    const toClear = ids.filter((id) => {
+    return ids.filter((id) => {
       if (!tokens) return true;
       const token = tokens.get(id);
       return token !== undefined && guard.isLatest(id, token);
     });
+  }, [getBackupGuard]);
+
+  const clearBackupsLoading = useCallback((ids: readonly string[], tokens?: Map<string, number>) => {
+    const toClear = filterLatestBackupIds(ids, tokens);
     if (toClear.length === 0) return;
     setBackupsLoadingById((prev) => {
       let next: Record<string, boolean> | null = null;
@@ -138,7 +144,36 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       }
       return next ?? prev;
     });
-  }, [getBackupGuard]);
+  }, [filterLatestBackupIds]);
+
+  const markBackupsStale = useCallback((ids: readonly string[], tokens?: Map<string, number>) => {
+    const toMark = filterLatestBackupIds(ids, tokens);
+    if (toMark.length === 0) return;
+    setBackupsStaleById((prev) => {
+      let next: Record<string, boolean> | null = null;
+      for (const id of toMark) {
+        if (!prev[id]) {
+          next ??= { ...prev };
+          next[id] = true;
+        }
+      }
+      return next ?? prev;
+    });
+  }, [filterLatestBackupIds]);
+
+  const clearBackupsStale = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    setBackupsStaleById((prev) => {
+      let next: Record<string, boolean> | null = null;
+      for (const id of ids) {
+        if (prev[id]) {
+          next ??= { ...prev };
+          delete next[id];
+        }
+      }
+      return next ?? prev;
+    });
+  }, []);
 
   const invalidateBackups = useCallback((ids: readonly string[]) => {
     if (ids.length === 0) return;
@@ -156,9 +191,15 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       if (!guard.isLatest(id, token)) return;
       const list = Array.isArray(res) ? res : (res?.backups ?? []);
       setBackupsById((prev) => ({ ...prev, [id]: list }));
+      setBackupsStaleById((prev) => {
+        if (!prev[id]) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     } catch {
       if (!guard.isLatest(id, token)) return;
-      setBackupsById((prev) => ({ ...prev, [id]: [] }));
+      setBackupsStaleById((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
     } finally {
       if (guard.isLatest(id, token)) {
         setBackupsLoadingById((prev) => {
@@ -186,6 +227,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const load = useCallback(
     async (options?: { refreshExpandedBackups?: boolean; targetId?: string }) => {
       setError(null);
+      setLoadFailed(false);
       const candidateBackupIds = options?.refreshExpandedBackups
         ? (options.targetId ? [options.targetId] : Object.keys(expandedIdsRef.current)).filter(
             (id) => Boolean(expandedIdsRef.current[id]),
@@ -212,13 +254,15 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       } catch (err) {
         if (candidateBackupIds.length > 0) {
           clearBackupsLoading(candidateBackupIds, pendingBackupTokens);
+          markBackupsStale(candidateBackupIds, pendingBackupTokens);
         }
+        setLoadFailed(true);
         setError(err instanceof Error ? err.message : t('kplug.loadFail'));
       } finally {
         setLoading(false);
       }
     },
-    [applySnapshot, clearBackupsLoading, getBackupGuard, refreshExpandedBackups, t],
+    [applySnapshot, clearBackupsLoading, getBackupGuard, markBackupsStale, refreshExpandedBackups, t],
   );
 
   useEffect(() => {
@@ -228,6 +272,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const handleReloadAll = useCallback(async () => {
     setReloading(true);
     setError(null);
+    setLoadFailed(false);
     setNotice(null);
     try {
       const res = await reloadKernelPlugins();
@@ -247,6 +292,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     async (id: string) => {
       setBusyId(id);
       setError(null);
+      setLoadFailed(false);
       setNotice(null);
       try {
         const res = await reloadKernelPlugin(id);
@@ -302,6 +348,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
 
   const handleRollback = useCallback(
     async (id: string, stamp?: string) => {
+      if (backupsLoadingById[id] || backupsStaleById[id]) return;
       setBusyId(id);
       setError(null);
       setNotice(null);
@@ -324,7 +371,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, loadBackups, services, t],
+    [applySnapshot, backupsLoadingById, backupsStaleById, load, loadBackups, services, t],
   );
 
   const handleInstallDeps = useCallback(
@@ -400,6 +447,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           return { drafts, bases };
         });
         invalidateBackups([id]);
+        clearBackupsStale([id]);
         setBackupsById((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -416,7 +464,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, invalidateBackups, load, services, t],
+    [applySnapshot, clearBackupsStale, invalidateBackups, load, services, t],
   );
 
   const toggleExpand = (plugin: KernelPluginView) => {
@@ -488,7 +536,18 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           className="rounded-[var(--radius-md)] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2"
         >
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span className="break-words">{error}</span>
+          <span className="break-words flex-1">{error}</span>
+          {loadFailed && (
+            <button
+              type="button"
+              disabled={loading || reloading}
+              onClick={() => void load({ refreshExpandedBackups: true })}
+              data-kernel-plugins-retry=""
+              className="shrink-0 rounded-[var(--radius-sm)] border border-rose-500/30 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-rose-700 dark:text-rose-200 hover:bg-rose-500/15 disabled:opacity-50 cursor-pointer"
+            >
+              {t('kplug.retryBackups')}
+            </button>
+          )}
         </div>
       )}
 
@@ -518,12 +577,14 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
             configDraft={configDrafts[plugin.id] ?? plugin.config}
             backups={backupsById[plugin.id] ?? []}
             backupsLoading={Boolean(backupsLoadingById[plugin.id])}
+            backupsStale={Boolean(backupsStaleById[plugin.id])}
             bots={bots}
             onToggleExpand={toggleExpand}
             onReload={(id) => void handleReloadOne(id)}
             onUpdate={(id, patch) => void handleUpdate(id, patch)}
             onInstallDeps={(id) => void handleInstallDeps(id)}
             onRollback={(id, stamp) => void handleRollback(id, stamp)}
+            onRetryBackups={(id) => void load({ refreshExpandedBackups: true, targetId: id })}
             onRequestUninstall={(target) => setUninstallTargetId(target.id)}
             onScopeDraftChange={(id, next) => setScopeDrafts((prev) => ({ ...prev, [id]: next }))}
             onConfigDraftChange={(id, next) => setConfigDrafts((prev) => ({ ...prev, [id]: next }))}
