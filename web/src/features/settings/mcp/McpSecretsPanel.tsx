@@ -57,7 +57,7 @@ export const McpSecretsSection: React.FC<{
   };
 
   return (
-    <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2.5">
+    <section className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-xs)] space-y-2.5">
       <div className="flex items-start justify-between gap-2">
         <div>
           <h3 className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">

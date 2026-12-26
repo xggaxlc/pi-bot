@@ -202,7 +202,7 @@ export function BrowserPairingCard() {
 
       <BrowserExtensionPackageCard />
 
-      <div className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] p-3">
+      <div className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 shadow-[var(--shadow-xs)]">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h4 className="text-xs font-semibold text-[var(--text-primary)]">{t('settings.browser.listTitle')}</h4>

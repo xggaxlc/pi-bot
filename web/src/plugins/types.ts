@@ -60,6 +60,10 @@ export interface BotSettingsTabSlotProps {
 export interface AppSettingsTabMeta {
   id: string;
   label: string;
+  /** 标签分组（供设置弹窗按外观/扩展分组展示） */
+  group?: 'appearance' | 'extensions';
+  /** 标签图标组件 */
+  icon?: React.ComponentType<{ className?: string }>;
 }
 
 export interface AppSettingsTabSlotProps {

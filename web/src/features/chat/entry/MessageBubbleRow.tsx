@@ -21,6 +21,13 @@ import { userCopyText } from './rowModel';
 import { CollapsibleTextBubble } from './CollapsibleTextBubble';
 import { useI18n } from '../../../lib/i18n';
 
+/** 近 15 秒内落库的消息视为实时到达（历史回放、切会话加载的旧消息不播入场动画，避免满屏闪动）。 */
+const LIVE_ENTER_WINDOW_MS = 15_000;
+
+function shouldAnimateEnter(ts: number): boolean {
+  return Number.isFinite(ts) && Math.abs(Date.now() - ts) < LIVE_ENTER_WINDOW_MS;
+}
+
 export function hasVisibleAssistantFooter(
   entry: Pick<ThreadEntry, 'role' | 'error' | 'telemetry'>,
   botId: string | undefined,
@@ -135,7 +142,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     ) : null;
 
     return (
-      <div className="group flex flex-col items-end gap-1.5 min-w-0 max-w-full">
+      <div data-user-row="" className="group flex flex-col items-end gap-1.5 min-w-0 max-w-full">
         <div className="flex items-center gap-1.5 pr-1 text-[11px] text-[var(--text-muted)] select-none">
           <span className="font-medium text-[var(--text-secondary)]">{t('chat.row.you')}</span>
           <span className="text-[10px]">·</span>
@@ -175,6 +182,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
             text={displayText}
             copyText={copyText}
             leading={slashBadge}
+            animateEnter={shouldAnimateEnter(entry.ts)}
           />
         ) : null}
       </div>
@@ -202,11 +210,13 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
   return (
     <div
       data-chat-entry={entry.id}
+      data-assistant-row=""
       data-turn-continuation={hideHeader ? 'true' : undefined}
+      data-animate-enter={!hideHeader && shouldAnimateEnter(entry.ts) ? 'true' : undefined}
       className={`group msg-row-hover relative flex items-start min-w-0 rounded-md transition-[box-shadow,background-color] duration-200 data-[located=true]:ring-2 data-[located=true]:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] ${hideHeader ? 'ml-9 -mr-2 px-2 py-0.5' : '-mx-2 px-2 py-1 gap-3'}`}
     >
       {!hideHeader && (
-        <div className="mt-0.5 select-none shrink-0">
+        <div data-assistant-avatar="" className="mt-0.5 select-none shrink-0">
           <BotAvatarIcon
             avatar={activeBot?.avatar}
             name={activeBot?.name || 'Bot'}
@@ -215,7 +225,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         </div>
       )}
 
-      <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
+      <div data-assistant-body="" className="flex-1 min-w-0 max-w-[760px] space-y-1">
         {!hideHeader && (
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] select-none">
             <span className="font-semibold text-[var(--text-primary)]">

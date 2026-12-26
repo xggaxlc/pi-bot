@@ -20,9 +20,9 @@ export interface SegmentedControlProps<T extends string> {
 }
 
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md', string> = {
-  xs: 'h-6 px-2 text-[11px] gap-1',
-  sm: 'h-7 px-2.5 text-xs gap-1.5',
-  md: 'h-8 px-3 text-[13px] gap-1.5',
+  xs: 'h-7 px-2 text-[11px] gap-1',
+  sm: 'h-8 px-2.5 text-xs gap-1.5',
+  md: 'h-9 px-3 text-[13px] gap-1.5',
 };
 
 export function SegmentedControl<T extends string>({
@@ -39,7 +39,7 @@ export function SegmentedControl<T extends string>({
       role="radiogroup"
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex items-center p-0.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]',
+        'inline-flex items-center p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]',
         fullWidth && 'w-full',
         className,
       )}
@@ -60,18 +60,18 @@ export function SegmentedControl<T extends string>({
               }
             }}
             className={cn(
-              'inline-flex items-center justify-center rounded-[calc(var(--radius-md)-2px)] font-medium whitespace-nowrap select-none transition-all duration-150 active:scale-[0.98] cursor-pointer',
+              'inline-flex items-center justify-center rounded-[calc(var(--radius-md)-4px)] font-medium whitespace-nowrap select-none transition-all duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] active:scale-[0.98] cursor-pointer min-w-0',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]',
               'disabled:opacity-45 disabled:pointer-events-none',
               SIZE_CLASSES[size],
               fullWidth && 'flex-1',
               selected
-                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent',
+                ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-transparent'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border border-transparent',
             )}
           >
             {option.icon && <span className="shrink-0 inline-flex items-center">{option.icon}</span>}
-            <span>{option.label}</span>
+            <span className={cn(fullWidth && 'truncate min-w-0')}>{option.label}</span>
           </button>
         );
       })}

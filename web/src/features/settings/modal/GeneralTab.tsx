@@ -1,12 +1,14 @@
 import React from 'react';
-import { AlertCircle, ChevronDown, Languages, Palette } from 'lucide-react';
+import { AlertCircle, ChevronDown, Languages, Monitor, Sparkles } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
 import { useI18n } from '../../../lib/i18n';
 import { LocaleSwitcher } from '../../../ui/LocaleSwitcher';
-import { ThemePresetPicker, ThemeSwitcher } from '../../../ui/ThemeSwitcher';
+import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
+import { SettingsPageStack, SettingsSection } from './SettingsSection';
+import { getSettingsCopy } from './settingsNavigation';
 
 interface GeneralTabProps {
   specs: SettingSpec[];
@@ -58,7 +60,8 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   onDraftChange,
   saveError,
 }) => {
-  const { t, tDynamic } = useI18n();
+  const { t, tDynamic, locale } = useI18n();
+  const copy = getSettingsCopy(locale);
   const timezoneOptions = React.useMemo(() => getTimezoneOptions(), []);
 
   const renderTimezone = (spec: SettingSpec) => {
@@ -77,7 +80,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
             value={value}
             disabled={disabled}
             onChange={(e) => onDraftChange(spec.key, e.target.value)}
-            className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors disabled:opacity-60"
+            className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors duration-150 disabled:opacity-60"
           >
             <option value="">{t('settings.general.timezoneServer')}</option>
             {timezoneOptions.map((tz) => (
@@ -116,77 +119,37 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
   };
 
   return (
-    <div className="divide-y divide-[var(--border-subtle)]">
-      {/* 外观主题 */}
-      <section className="py-5 first:pt-0 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-              <Palette className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-              <span>{t('settings.general.themeTitle')}</span>
-            </h3>
-            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-              {t('settings.general.themeDesc')}
-            </p>
-          </div>
-          <div className="shrink-0">
-            <ThemeSwitcher size="sm" />
-          </div>
-        </div>
+    <SettingsPageStack>
+      <SettingsSection
+        icon={Monitor}
+        title={copy.modeTitle}
+        description={t('settings.general.themeDesc')}
+        action={<ThemeSwitcher size="sm" />}
+      />
 
-        <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-[var(--text-primary)]">
-              {t('settings.general.themePresetLabel')}
-            </span>
-            <span className="text-[11px] text-[var(--text-muted)]">
-              {t('settings.general.themePresetHint')}
-            </span>
-          </div>
-          <ThemePresetPicker />
-        </div>
-      </section>
+      <SettingsSection
+        icon={Languages}
+        title={t('settings.general.localeTitle')}
+        description={t('settings.general.localeDesc')}
+        action={<LocaleSwitcher size="sm" />}
+      />
 
-      {/* 界面语言（本地浏览器保存，切换立即生效） */}
-      <section className="py-5 space-y-3">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="min-w-0">
-            <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-              <Languages className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
-              <span>{t('settings.general.localeTitle')}</span>
-            </h3>
-            <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-              {t('settings.general.localeDesc')}
-            </p>
-          </div>
-          <div className="shrink-0 max-w-full">
-            <LocaleSwitcher size="sm" />
-          </div>
-        </div>
-      </section>
-
-      {/* 浏览器通知 */}
       <NotificationSettingsCard />
 
-      {/* 模型默认配置 */}
-      <section className="py-5 space-y-4">
-        <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
-            {t('settings.general.modelBehaviorTitle')}
-          </h3>
-          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            {t('settings.general.modelBehaviorDesc')}
+      <SettingsSection
+        icon={Sparkles}
+        title={t('settings.general.modelBehaviorTitle')}
+        description={t('settings.general.modelBehaviorDesc')}
+      >
+        {saveError && (
+          <p
+            role="alert"
+            className="flex items-start gap-1.5 text-[11.5px] text-rose-600 dark:text-rose-400"
+          >
+            <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
+            <span>{saveError}</span>
           </p>
-          {saveError && (
-            <p
-              role="alert"
-              className="mt-2 flex items-start gap-1.5 text-[11.5px] text-rose-600 dark:text-rose-400"
-            >
-              <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />
-              <span>{saveError}</span>
-            </p>
-          )}
-        </div>
+        )}
         <div className="space-y-4">
           {specs.map((spec) =>
             spec.key === 'model.default' ? (
@@ -208,7 +171,7 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         {specs.length === 0 && (
           <p className="text-[11px] text-[var(--text-muted)]">{t('settings.general.empty')}</p>
         )}
-      </section>
-    </div>
+      </SettingsSection>
+    </SettingsPageStack>
   );
 };

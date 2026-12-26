@@ -24,7 +24,7 @@ export const Surface = React.forwardRef<HTMLDivElement, SurfaceProps>(
       className={cn(
         'rounded-[var(--radius-lg)]',
         VARIANT_CLASSES[variant],
-        interactive && 'transition-colors hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]',
+        interactive && 'transition-[background-color,border-color] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:bg-[var(--bg-hover)] hover:border-[var(--border-strong)]',
         className,
       )}
       {...rest}

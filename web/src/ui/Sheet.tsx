@@ -45,7 +45,7 @@ export const Sheet: React.FC<SheetProps> = ({
     <div className={cn('fixed inset-0 z-50', !visible && 'pointer-events-none')}>
       <div
         className={cn(
-          'fixed inset-0 bg-black/40 backdrop-blur-xs',
+          'fixed inset-0 bg-black/40 backdrop-blur-sm',
           visible ? 'animate-in fade-in' : 'animate-out fade-out pointer-events-none',
           overlayClassName,
         )}
@@ -57,7 +57,7 @@ export const Sheet: React.FC<SheetProps> = ({
         aria-modal="true"
         aria-label={ariaLabel}
         className={cn(
-          'fixed z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-lg',
+          'fixed z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-[var(--shadow-lg)]',
           SIDE_BASE_CLASSES[side],
           visible ? SIDE_MOTION_CLASSES[side].enter : SIDE_MOTION_CLASSES[side].exit,
           className,

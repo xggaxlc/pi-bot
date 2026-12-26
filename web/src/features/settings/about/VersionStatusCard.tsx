@@ -25,7 +25,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
   const { t } = useI18n();
   if (statusKind === 'loading') {
     return (
-      <div className="flex items-center gap-3 p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+      <div className="flex items-center gap-3 p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)]">
         <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] shrink-0 text-[var(--text-muted)]">
           <RefreshCw className="w-4 h-4 animate-spin" />
         </div>
@@ -78,7 +78,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
 
   if (statusKind === 'non-git') {
     return (
-      <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+      <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)]">
         <div className="flex items-center gap-3">
           <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] shrink-0 text-[var(--text-muted)]">
             <Layers className="w-5 h-5" />
@@ -162,7 +162,7 @@ export const VersionStatusCard: React.FC<VersionStatusCardProps> = ({
         : t('settings.about.upToDateGeneric');
 
   return (
-    <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+    <div className="flex items-center justify-between p-3.5 rounded-[var(--radius-lg)] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)]">
       <div className="flex items-center gap-3">
         <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-subtle)] shadow-[var(--shadow-xs)] shrink-0 text-emerald-600 dark:text-emerald-400">
           <CheckCircle2 className="w-5 h-5" />

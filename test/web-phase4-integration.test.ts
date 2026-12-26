@@ -48,8 +48,8 @@ test('theme.ts：SSR 无 window/document 时安全返回默认值，且 resolveI
 });
 
 test('theme.ts：使用 useSyncExternalStore 同步所有挂载组件并在 localStorage 不可用时仍保留内存态', () => {
-  const src = readWebSource('lib/theme.ts');
-  assert.match(src, /useSyncExternalStore/, 'theme.ts 应通过 useSyncExternalStore 同步页面内所有订阅组件');
+  const src = `${readWebSource('lib/theme.ts')}\n${readWebSource('lib/theme/runtime.ts')}`;
+  assert.match(src, /useSyncExternalStore/, 'theme 模块（lib/theme.ts 或 lib/theme/runtime.ts）应通过 useSyncExternalStore 同步页面内所有订阅组件');
 
   const prevWindow = (globalThis as any).window;
   try {

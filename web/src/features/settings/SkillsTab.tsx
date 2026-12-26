@@ -145,9 +145,11 @@ export const SkillsTab: React.FC<{ botId: string | null }> = ({ botId }) => {
             {t('settings.skills.emptyB')}
           </p>
         ) : (
-          <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+          <div className="space-y-2.5">
             {shared.map((skill) => (
-              <SkillRow key={`${skill.source}:${skill.name}`} skill={skill} />
+              <div key={`${skill.source}:${skill.name}`} className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]">
+                <SkillRow skill={skill} />
+              </div>
             ))}
           </div>
         )}

@@ -97,9 +97,9 @@ export const NotificationSettingsCard: React.FC = () => {
   return (
     <section
       aria-label={t('settings.general.notificationsAria')}
-      className="py-5 space-y-3"
+      className="py-5 last:pb-0 space-y-3.5"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2.5 sm:gap-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="text-[13px] font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -112,7 +112,7 @@ export const NotificationSettingsCard: React.FC = () => {
             </h3>
             <span
               className={cn(
-                'inline-flex items-center px-1.5 py-0.5 rounded-full text-[10.5px] font-medium border',
+                'inline-flex items-center px-1.5 py-0.5 rounded-[var(--radius-sm)] text-[10.5px] font-medium border',
                 badge.tone,
               )}
             >
@@ -130,7 +130,7 @@ export const NotificationSettingsCard: React.FC = () => {
               type="button"
               onClick={() => void handleTest()}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 transition-colors cursor-pointer"
             >
               <Send className="w-3 h-3" />
               {t('settings.general.notificationsSendTest')}
@@ -147,7 +147,7 @@ export const NotificationSettingsCard: React.FC = () => {
 
       <div
         className={cn(
-          'flex items-start gap-2 rounded-[var(--radius-md)] px-3 py-2 text-[11px] leading-relaxed',
+          'flex items-start gap-2 rounded-[var(--radius-md)] px-3 py-2 text-[11.5px] leading-relaxed',
           unavailable
             ? 'bg-amber-500/8 border border-amber-500/20 text-amber-800 dark:text-amber-200'
             : 'bg-[color-mix(in_srgb,var(--bg-subtle)_60%,transparent)] text-[var(--text-muted)]',

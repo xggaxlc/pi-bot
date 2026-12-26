@@ -1,13 +1,25 @@
 import './helpers/hermetic-models.js';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import module from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { h, importWeb, webRoot } from './helpers/web.js';
 
 const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
 const { act, create } = requireFromWeb('react-test-renderer');
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const dialogStubUrl = pathToFileURL(
+  path.join(path.dirname(new URL(import.meta.url).pathname), 'helpers', 'renderer-dialog-stub.mjs'),
+).href;
+module.registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@radix-ui/react-dialog') return { url: dialogStubUrl, shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
 
 const { KernelPluginsSection } = await importWeb<any>(
   'features/settings/extensions/KernelPluginsSection.tsx',
@@ -404,7 +416,18 @@ test('kernel plugin drafts: failed save keeps draft and reload/toggle/rollback/u
 
   // Uninstall alpha must not drop beta's unsaved draft
   await h.clickButton('alpha', '卸载');
-  await h.clickButton('alpha', '确认卸载');
+  const dialog = h.tree.root.findAll((n: any) => typeof n.type === 'string' && typeof n.props?.className === 'string' && n.props.className.includes('fixed left-1/2 top-1/2'))[0];
+  assert.ok(dialog, 'uninstall ConfirmDialog should open');
+  const btnText = (n: any): string =>
+    typeof n === 'string' ? n : Array.isArray(n) ? n.map(btnText).join('') : n?.children ? btnText(n.children) : '';
+  const confirmBtn = dialog
+    .findAllByType('button')
+    .find((b: any) => btnText(b.children).trim() === '卸载');
+  assert.ok(confirmBtn, 'dialog confirm button should exist');
+  await act(async () => {
+    confirmBtn.props.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+  });
   assert.equal(h.readConfigInput('beta', 'beta-label'), 'beta-keep');
 });
 

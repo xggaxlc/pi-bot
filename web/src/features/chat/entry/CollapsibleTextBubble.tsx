@@ -20,6 +20,8 @@ export function isLongBubbleText(text: string): boolean {
 }
 
 export interface CollapsibleTextBubbleProps {
+  /** 新消息入场动效标记（仅实时新消息为 true，历史消息不播入场动画）。 */
+  animateEnter?: boolean;
   /** 正文内容（按纯文本渲染，保留换行，不解析 Markdown 或 HTML）。 */
   text: string;
   /** 点击复制按钮时写入剪贴板的文本。 */
@@ -33,6 +35,7 @@ export const CollapsibleTextBubble: React.FC<CollapsibleTextBubbleProps> = ({
   text,
   copyText,
   leading,
+  animateEnter = false,
 }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = React.useState(false);
@@ -41,7 +44,7 @@ export const CollapsibleTextBubble: React.FC<CollapsibleTextBubbleProps> = ({
 
   return (
     <div className="relative flex flex-col items-end min-w-0 max-w-[min(85%,600px)]">
-      <div className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
+      <div data-user-bubble="" data-animate-enter={animateEnter ? 'true' : undefined} className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
         <div
           className={
             isCollapsed

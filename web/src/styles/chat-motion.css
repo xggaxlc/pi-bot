@@ -1,0 +1,204 @@
+/*
+ * 平台聊天与全局交互动效档位（`html[data-skin-motion="ios|calm|off"]`）：
+ * - 未设置或 `ios`：iOS 风格弹性曲线（接近临界阻尼弹簧），轻量位移 + 淡入；
+ * - `calm`：仅透明度淡入，零位移；
+ * - `off`：消息与折叠动画直接关闭，弹层/抽屉/toast 等进出场动画压到 60ms（保留非 0 时长防监听卡死）；不碰 `animate-spin` / `animate-pulse` / 光标闪烁。
+ *
+ * 退场硬约束（`usePresence` 到点直接卸载 DOM）：
+ * - DialogShell / CommandPalette / 多数弹窗：150ms；SettingsModelPicker 同理；
+ * - Sheet / RightTaskPanel：170ms；普通 `max-sm:animate-sheet-bottom` 走 DialogShell 的 150ms 窗口；
+ * - 底部 Sheet 退场取 120ms、弹窗退场 120ms、底部 sheet 进场 280ms（仅进场，不影响退场卸载）、
+ *   左右抽屉退场 140ms（< 170ms），保证退场动画在 DOM 被移除前完整播完。
+ *
+ * 所有消息/列表入场一律 `backwards` 填充，绝不用 `forwards` / `both`，避免残留 transform 影响内部悬浮按钮定位。
+ */
+
+@keyframes pb-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pb-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes pb-fade-only {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 仅近 15 秒内实时到达的消息行带 `data-animate-enter="true"`，历史记录与切会话回放绝不整屏闪动 */
+.chat-scroll-pane [data-animate-enter='true'] {
+  animation: pb-row-in 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.chat-scroll-pane [data-user-bubble][data-animate-enter='true'] {
+  animation: pb-bubble-in 260ms cubic-bezier(0.28, 1.15, 0.5, 1) backwards;
+}
+
+/* iOS 档位（含未显式设置 data-skin-motion 的默认态） */
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-dialog-in {
+  animation-duration: 240ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-dialog-out {
+  animation-duration: 120ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-sheet-bottom {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-sheet-bottom-out {
+  animation-duration: 120ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-sheet-right,
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-sheet-left {
+  animation-duration: 240ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-sheet-right-out,
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .animate-sheet-left-out {
+  animation-duration: 140ms;
+  animation-timing-function: cubic-bezier(0.4, 0, 1, 1);
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .pibot-collapse {
+  transition:
+    grid-template-rows 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease-out;
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .pibot-collapse[data-open='false'] {
+  transition-duration: 160ms;
+}
+
+/* calm 档位：仅淡入，无位移 */
+html[data-skin-motion='calm'] .chat-scroll-pane [data-animate-enter='true'],
+html[data-skin-motion='calm'] .chat-scroll-pane [data-user-bubble][data-animate-enter='true'] {
+  animation: pb-fade-only 180ms ease-out backwards;
+}
+
+html[data-skin-motion='calm'] .animate-dialog-in {
+  animation-name: pb-fade-only;
+  animation-duration: 180ms;
+  animation-timing-function: ease-out;
+}
+
+html[data-skin-motion='calm'] .animate-sheet-bottom,
+html[data-skin-motion='calm'] .animate-sheet-right,
+html[data-skin-motion='calm'] .animate-sheet-left {
+  animation-name: pb-fade-only;
+  animation-duration: 180ms;
+  animation-timing-function: ease-out;
+}
+
+html[data-skin-motion='calm'] .pibot-collapse {
+  transition: opacity 160ms ease-out;
+}
+
+/*
+ * off 档位：只作用于消息入场、折叠与平台进出场动画类（含 `data-[state=open]:animate-dialog-in`、
+ * `max-sm:animate-sheet-bottom`、`md:animate-in` 等带 variant 前缀的类名写法）。
+ * 绝不使用 `*` 通配符，也不改 `transition-duration` 全局值——确保 `.animate-spin`（loading 转圈）、
+ * `.animate-pulse`（骨架屏/状态点脉冲）、`.animate-ping` 与文本光标闪烁保持原速不被加速。
+ */
+html[data-skin-motion='off'] .chat-scroll-pane [data-animate-enter='true'] {
+  animation: none !important;
+}
+
+html[data-skin-motion='off'] .pibot-collapse {
+  transition: none !important;
+}
+
+html[data-skin-motion='off'] .animate-dialog-in,
+html[data-skin-motion='off'] .animate-dialog-out,
+html[data-skin-motion='off'] .animate-sheet-right,
+html[data-skin-motion='off'] .animate-sheet-right-out,
+html[data-skin-motion='off'] .animate-sheet-left,
+html[data-skin-motion='off'] .animate-sheet-left-out,
+html[data-skin-motion='off'] .animate-sheet-bottom,
+html[data-skin-motion='off'] .animate-sheet-bottom-out,
+html[data-skin-motion='off'] .animate-popover-in,
+html[data-skin-motion='off'] .animate-popover-out,
+html[data-skin-motion='off'] .animate-toast-in,
+html[data-skin-motion='off'] .animate-toast-out,
+html[data-skin-motion='off'] .animate-banner-in,
+html[data-skin-motion='off'] .animate-banner-out,
+html[data-skin-motion='off'] [class*='animate-in'],
+html[data-skin-motion='off'] [class*='animate-out'],
+html[data-skin-motion='off'] [class*='animate-dialog-'],
+html[data-skin-motion='off'] [class*='animate-sheet-'],
+html[data-skin-motion='off'] [class*='animate-popover-'],
+html[data-skin-motion='off'] [class*='animate-toast-'],
+html[data-skin-motion='off'] [class*='animate-banner-'] {
+  animation-duration: 60ms !important;
+  animation-delay: 0ms !important;
+}
+
+/* 点赞/复制反馈微动效：纯 CSS 驱动，无需改组件树，受档位统一控制 */
+.chat-scroll-pane [data-copied] svg {
+  transform-origin: center;
+}
+
+html:not([data-skin-motion='off']):not([data-skin-motion='calm']) .chat-scroll-pane [data-copied] svg {
+  animation: pb-copy-pop 240ms cubic-bezier(0.28, 1.15, 0.5, 1) backwards;
+}
+
+@keyframes pb-copy-pop {
+  from {
+    transform: scale(0.72);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-scroll-pane [data-animate-enter='true'],
+  html[data-skin-motion='calm'] .chat-scroll-pane [data-animate-enter='true'],
+  .chat-scroll-pane [data-user-bubble][data-animate-enter='true'],
+  .chat-scroll-pane [data-copied] svg {
+    animation: none !important;
+  }
+
+  html:not([data-skin-motion='off']) .animate-dialog-in,
+  html:not([data-skin-motion='off']) .animate-dialog-out,
+  html:not([data-skin-motion='off']) .animate-sheet-bottom,
+  html:not([data-skin-motion='off']) .animate-sheet-bottom-out,
+  html:not([data-skin-motion='off']) .animate-sheet-right,
+  html:not([data-skin-motion='off']) .animate-sheet-right-out,
+  html:not([data-skin-motion='off']) .animate-sheet-left,
+  html:not([data-skin-motion='off']) .animate-sheet-left-out {
+    animation-name: pb-fade-only !important;
+    animation-duration: 60ms !important;
+    animation-timing-function: linear !important;
+  }
+
+  html:not([data-skin-motion='off']) .pibot-collapse {
+    transition: opacity 60ms linear !important;
+  }
+}

@@ -39,13 +39,15 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
   }
 
   return (
-    <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-      <table className="w-full text-[11.5px]">
+    <div data-testid="model-compaction-table" className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-[var(--shadow-xs)]">
+      <table className="table-fixed w-full text-[11.5px]">
         <thead className="bg-[var(--bg-surface-2)] text-[var(--text-secondary)] select-none">
           <tr>
             <th className="px-2.5 py-1.5 text-left font-medium">{t('settings.compaction.colModel')}</th>
-            <th className="px-2.5 py-1.5 text-right font-medium w-24">{t('settings.compaction.colThreshold')}</th>
-            <th className="px-2.5 py-1.5 w-[84px] text-right" />
+            <th className="w-[76px] sm:w-28 px-1.5 sm:px-2.5 py-1.5 text-right font-medium">{t('settings.compaction.colThreshold')}</th>
+            <th className="w-[72px] sm:w-24 px-1 sm:px-2.5 py-1.5 text-right font-medium">
+              <span className="sr-only">{t('settings.compaction.clearBtn')}</span>
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -54,9 +56,9 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
             const overridden = saved[modelKey] !== undefined;
             return (
               <tr key={modelKey} className="border-t border-[var(--border-subtle)]">
-                <td className="px-2.5 py-1.5">
+                <td className="min-w-0 px-2.5 py-1.5">
                   <Hint label={modelKey}>
-                    <span aria-label={modelKey} className="block truncate max-w-[190px] font-mono text-[11px] text-[var(--text-primary)]">
+                    <span aria-label={modelKey} title={modelKey} className="block w-full truncate font-mono text-[11px] text-[var(--text-primary)]">
                       {modelKey}
                     </span>
                   </Hint>
@@ -66,7 +68,7 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                     </span>
                   )}
                 </td>
-                <td className="px-2.5 py-1.5 text-right">
+                <td className="px-1.5 sm:px-2.5 py-1.5 text-right">
                   <input
                     type="number"
                     inputMode="numeric"
@@ -74,18 +76,21 @@ export const ModelCompactionTable: React.FC<ModelCompactionTableProps> = ({
                     min={1}
                     disabled={disabled}
                     value={draft}
+                    aria-label={`${modelKey} ${t('settings.compaction.colThreshold')}`}
                     placeholder={formatTokensAsK(globalTokens)}
                     onChange={(e) => onChange(modelKey, e.target.value)}
-                    className="w-20 px-2 py-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-right text-[11.5px] tabular-nums text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)] disabled:opacity-60"
+                    className="w-full sm:w-24 h-8 px-1.5 sm:px-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-right text-[11.5px] tabular-nums text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-strong)] disabled:opacity-60"
                   />
                 </td>
-                <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                <td className="px-1 sm:px-2.5 py-1.5 text-right whitespace-nowrap">
                   <Hint label={t('settings.compaction.clearHint')}>
                     <button
                       type="button"
+                      data-testid="model-compaction-clear"
+                      aria-label={t('settings.compaction.clearHint')}
                       disabled={disabled || (draft === '' && !overridden)}
                       onClick={() => onChange(modelKey, '')}
-                      className="inline-flex items-center gap-1 rounded-[var(--radius-md)] px-1.5 py-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 w-full sm:w-auto min-h-8 min-w-8 rounded-[var(--radius-md)] px-1.5 sm:px-2 py-1 text-[10.5px] text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-500/10 disabled:opacity-40 disabled:hover:bg-transparent disabled:cursor-not-allowed transition-colors whitespace-nowrap cursor-pointer"
                     >
                       <Trash2 className="w-3 h-3" />
                       {t('settings.compaction.clearBtn')}

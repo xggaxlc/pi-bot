@@ -141,7 +141,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   );
 
   return (
-    <div className="my-1.5 w-full max-w-2xl min-w-0 text-xs select-none">
+    <div data-tool-card="" className="my-1.5 w-full max-w-2xl min-w-0 text-xs select-none">
       <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_75%,transparent)] overflow-hidden shadow-xs min-w-0">
         {hasDetail ? (
           <div className="flex items-center min-w-0">

@@ -219,7 +219,7 @@ export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom
         : 'bg-[var(--border-strong)]';
 
   return (
-    <div className="min-w-0 pl-3">
+    <div data-tool-step-row="" className="min-w-0 pl-3">
       <div className="relative flex items-center gap-1 min-w-0">
         <span
           aria-hidden="true"
@@ -229,6 +229,8 @@ export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom
           <>
             <button
               type="button"
+              data-tool-step-toggle=""
+              aria-expanded={detailOpen}
               onClick={() => setDetailOpen((prev) => !prev)}
               className="flex-1 min-w-0 flex items-center justify-between gap-2 py-1 px-2 rounded-[var(--radius-sm)] hover:bg-[var(--bg-hover)] transition-colors text-left cursor-pointer"
             >

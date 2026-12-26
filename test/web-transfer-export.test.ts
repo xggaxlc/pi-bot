@@ -93,8 +93,8 @@ test('页签接线：transfer 是 lazy chunk、只在激活时挂载、hash 路�
   assert.ok(tab !== undefined, 'TABS 里要有 transfer 一项');
   assert.equal(tab?.label, '迁移', '页签文案是「迁移」');
 
-  const dataGroup = TAB_GROUPS.find((group) => group.title === '数据管理');
-  assert.ok(dataGroup?.tabIds.includes('transfer'), '「迁移」挂在「数据管理」分组里');
+  const dataGroup = TAB_GROUPS.find((group) => group.title === '数据与用量');
+  assert.ok(dataGroup?.tabIds.includes('transfer'), '「迁移」挂在「数据与用量」分组里');
   assert.ok(TABS_WITHOUT_FOOTER.has('transfer'), '迁移页没有可保存的设置，不该出现全局保存条');
 });
 

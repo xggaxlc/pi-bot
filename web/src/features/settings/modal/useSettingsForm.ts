@@ -52,11 +52,14 @@ export function useSettingsForm({
     onTabChangeRef.current?.(tab);
   }, [tab]);
 
+  // 只在「关闭 → 打开」边沿按 initialTab 落页；open 期间的 initialTab 同步由 SettingsModal 导航状态机处理。
+  const prevOpenRef = useRef(false);
   useEffect(() => {
-    if (open && initialTab) {
-      setTab(initialTab);
+    if (open && !prevOpenRef.current) {
+      setTab(initialTabRef.current ?? 'general');
     }
-  }, [open, initialTab]);
+    prevOpenRef.current = open;
+  }, [open]);
 
   /**
    * 从模板面板「建 Bot」会关掉本弹窗、立刻打开建 Bot 弹窗。此时 Radix 默认把焦点还给触发器，会把焦点从新建
@@ -268,8 +271,7 @@ export function useSettingsForm({
       clearSavedTimer();
       return;
     }
-    // 必须尊重调用方指定的 tab：「点击版本号看更新」给的就是 'about'。
-    setTab(initialTabRef.current ?? 'general');
+    // 落页在上方 [open] 边沿 effect 统一处理（「点击版本号看更新」给的 'about' 也在那里生效）。
     clearSavedTimer();
     setError('');
     setRetentionConfirm('');

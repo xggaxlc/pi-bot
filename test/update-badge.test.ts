@@ -150,9 +150,11 @@ test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug�
   const formHook = readSource('features/settings/modal/useSettingsForm.ts');
   const modal = readSource('features/settings/SettingsModal.tsx');
   assert.match(modal, /useSettingsForm\(\{ open, initialTab,/);
-  // 「打开时」那个 effect 必须尊重调用方的 initialTab：无条件 setTab('general') 会把刚设好的 'about' 盖掉。
-  const openEffect = formHook.slice(formHook.indexOf('useEffect(() => {\n    if (!open)'));
-  assert.match(openEffect.slice(0, 400), /setTab\(initialTabRef\.current \?\? 'general'\)/);
+  // 「关闭 → 打开」边沿 effect 必须尊重调用方的 initialTab：无条件 setTab('general') 会把刚设好的 'about' 盖掉。
+  // （落页初始化在独立的 [open] 边沿 effect，预取 effect 不再改 tab，防止内部切 tab 引起路由回声重置。）
+  const openEdgeIdx = formHook.indexOf('if (open && !prevOpenRef.current)');
+  assert.ok(openEdgeIdx > 0, '必须有关闭→打开边沿落页初始化');
+  assert.match(formHook.slice(openEdgeIdx, openEdgeIdx + 200), /setTab\(initialTabRef\.current \?\? 'general'\)/);
   assert.equal(formHook.includes("    setTab('general');\n    setError('')"), false, '不许再把 tab 无条件重置成通用');
   // 不传 tab 的入口（侧栏齿轮）仍然回到通用。
   const app = readSource('app/App.tsx');
