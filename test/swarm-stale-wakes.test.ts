@@ -537,3 +537,49 @@ test('boot reconcile keeps failed watermark intact and resumed queued wake catch
     fs.rmSync(isoDir, { recursive: true, force: true });
   }
 });
+
+
+test('#1063: interleaved backlog with scattered omission notices stays within UTF-8 body budget and prioritizes newest @me', () => {
+  const extractBody = (content: string) =>
+    content.replace(/^<event [^>]*>\n/, '').replace(/\n<\/event>$/, '');
+
+  const payload = 'x'.repeat(930);
+  const msgs = Array.from({ length: 100 }, (_, idx) => {
+    const seq = idx + 1;
+    const target = seq % 2 === 1 ? 'ops' : 'dev';
+    return {
+      seq,
+      author: 'coordinator',
+      kind: 'update' as const,
+      mentions: [target],
+      body: payload,
+    };
+  });
+
+  const res = formatBoardDelivery('sw_1063', 'dev', msgs);
+  const body = extractBody(res.content);
+  const bodyBytes = Buffer.byteLength(body, 'utf8');
+  assert.ok(bodyBytes <= MAX_DELIVERY_BYTES, `bodyBytes ${bodyBytes} exceeded MAX_DELIVERY_BYTES ${MAX_DELIVERY_BYTES}`);
+  assert.ok(res.omittedRanges.length > 1, 'expected scattered omitted ranges');
+  assert.ok(res.fullSeqs.length > 0 && res.fullSeqs.length < 50, `unexpected fullSeqs.length=${res.fullSeqs.length}`);
+  // Newest @dev messages form a contiguous suffix of even seqs ending at 100.
+  const expectedSuffix = Array.from({ length: res.fullSeqs.length }, (_, i) => 100 - (res.fullSeqs.length - 1 - i) * 2);
+  assert.deepEqual(res.fullSeqs, expectedSuffix);
+
+  // Multi-byte UTF-8 (CJK) interleaved backlog with skippedHead also strictly respects body budget.
+  const cjkPayload = '中'.repeat(320); // 960 UTF-8 bytes
+  const cjkMsgs = Array.from({ length: 100 }, (_, idx) => {
+    const seq = idx + 201;
+    return {
+      seq,
+      author: 'coordinator',
+      kind: 'update' as const,
+      mentions: [seq % 2 === 1 ? 'ops' : 'dev'],
+      body: cjkPayload,
+    };
+  });
+  const cjkRes = formatBoardDelivery('sw_1063_cjk', 'dev', cjkMsgs, { skippedHead: { fromSeq: 1, toSeq: 200 } });
+  const cjkBodyBytes = Buffer.byteLength(extractBody(cjkRes.content), 'utf8');
+  assert.ok(cjkBodyBytes <= MAX_DELIVERY_BYTES, `cjkBodyBytes ${cjkBodyBytes} exceeded ${MAX_DELIVERY_BYTES}`);
+  assert.equal(cjkRes.fullSeqs[cjkRes.fullSeqs.length - 1], 300);
+});

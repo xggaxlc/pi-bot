@@ -589,6 +589,8 @@ export class KernelPluginCreatorService {
     if (!realPkg || !isInsidePluginDir(realLiveDir, realPkg)) {
       return { ok: false, id, error: `package.json escapes plugin directory: '${id}'` };
     }
+    const hadLiveNodeModules = isRegularDir(path.join(realLiveDir, 'node_modules'));
+    const hadImportedPlugin = this.kernel.hasImportedPlugin(id);
     // Run npm install in an isolated staging copy so a failed or timed-out install never
     // leaves a half-written live node_modules behind or disturbs the running plugin.
     const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.npm-staging-${id}-`));
@@ -632,11 +634,17 @@ export class KernelPluginCreatorService {
     this.kernel.clientBundler.invalidate(id);
     const plugin = await this.kernel.reloadPlugin(id);
     const failed = plugin?.status === 'error';
+    const restartRequired = !failed && hadLiveNodeModules && hadImportedPlugin;
+    const warning = restartRequired
+      ? 'Dependencies were installed and the plugin entry was reloaded, but already-loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.'
+      : undefined;
     return {
       ok: !failed,
       id,
       ...(output ? { output } : {}),
       ...(plugin ? { plugin } : {}),
+      ...(restartRequired ? { restartRequired: true } : {}),
+      ...(warning ? { warning } : {}),
       ...(failed && plugin?.error ? { error: plugin.error } : {}),
     };
   }
@@ -675,7 +683,7 @@ export class KernelPluginCreatorService {
         return { ok: true, id, uninstalled: true, ...(trashPath ? { trashPath } : {}) };
       }
 
-      let installOutput: string | undefined;
+      let installMeta: { output?: string; warning?: string; restartRequired?: true } = {};
       if (input.installDeps) {
         const installed = await this.installDepsUnlocked(id, { allowScripts: input.allowScripts });
         if (!installed.ok) {
@@ -687,20 +695,17 @@ export class KernelPluginCreatorService {
             error: installed.error ?? 'Failed to install plugin dependencies',
           };
         }
-        installOutput = installed.output;
+        installMeta = {
+          ...(installed.output ? { output: installed.output } : {}),
+          ...(installed.restartRequired ? { restartRequired: true as const } : {}),
+          ...(installed.warning ? { warning: installed.warning } : {}),
+        };
       }
-
-      const hasStatePatch =
-        input.enabled !== undefined
-        || input.scope !== undefined
-        || input.config !== undefined
-        || input.botId !== undefined
-        || input.botConfig !== undefined;
+      const hasStatePatch = input.enabled !== undefined || input.scope !== undefined || input.config !== undefined || input.botId !== undefined || input.botConfig !== undefined;
       if (input.installDeps && !hasStatePatch) {
         const plugin = this.kernel.getPlugin(id);
-        return { ok: true, id, ...(plugin ? { plugin } : {}), ...(installOutput ? { output: installOutput } : {}) };
+        return { ok: true, id, ...(plugin ? { plugin } : {}), ...installMeta };
       }
-
       const plugin = await this.kernel.updatePluginState(id, {
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
@@ -709,7 +714,7 @@ export class KernelPluginCreatorService {
         ...(input.botConfig !== undefined ? { botConfig: input.botConfig } : {}),
       });
       if (!plugin) return { ok: false, id, error: `Kernel plugin '${id}' not found or manifest invalid` };
-      return { ok: true, id, plugin, ...(installOutput ? { output: installOutput } : {}) };
+      return { ok: true, id, plugin, ...installMeta };
     });
   }
 

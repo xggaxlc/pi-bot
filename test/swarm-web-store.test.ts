@@ -1829,3 +1829,157 @@ test('issue #1050: isSameSwarmSummary and applySwarmEvent propagate and clear op
   assert.equal((swarmStore.getSwarmState().byConversation.c1?.[0] as any)?.openDecisionCount, undefined);
   assert.equal((swarmStore.getSwarmState().details['sw-dec'] as any)?.openDecisionCount, undefined);
 });
+
+
+test('#1059: reconnect list refresh updates closed SwarmCard cached active detail to completed without opening drawer', async () => {
+  const { SwarmCard } = await importWeb<{
+    SwarmCard: (props: { entry: Record<string, unknown> }) => unknown;
+  }>('features/swarm/SwarmCard');
+  const { pickFresherSwarmView } = await importWeb<typeof import('../web/src/store/swarmStoreHelpers.js')>('store/swarmStoreHelpers');
+  const i18n = await importWeb<{ setLocalePreference: (pref: string) => string }>('lib/i18n');
+  i18n.setLocalePreference('zh-Hans');
+
+  const activeDetail = {
+    ...makeSwarm('sw-1059', 2000, 3),
+    status: 'active' as const,
+    coordinatorStatus: 'working' as const,
+    coordinatorLastActivityAt: 1900,
+    coordinatorHasActiveTool: true,
+    members: [
+      {
+        swarmId: 'sw-1059',
+        name: 'dev',
+        botId: 'b1',
+        conversationId: 'sw:sw-1059:dev',
+        role: 'worker' as const,
+        state: 'working' as const,
+        lastDeliveredSeq: 0,
+        lastReadSeq: 0,
+        wakeCount: 1,
+        error: '',
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ],
+  };
+  const completedSummary = {
+    ...makeSwarm('sw-1059', 5000, 6),
+    status: 'completed' as const,
+    closedAt: 5000,
+    totalRejectCount: 1,
+    memberCounts: { total: 1, working: 0, waiting: 1, stopped: 0, killed: 0 },
+  };
+  const completedDetail = {
+    ...completedSummary,
+    members: [{ ...activeDetail.members[0]!, state: 'waiting' as const, updatedAt: 5000 }],
+  };
+
+  let detailFetches = 0;
+  let phase: 'active' | 'completed' = 'active';
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    if (url.includes('/api/swarms/sw-1059')) {
+      detailFetches += 1;
+      return jsonResponse(phase === 'active' ? activeDetail : completedDetail);
+    }
+    return jsonResponse({
+      swarms: [phase === 'active' ? makeSwarm('sw-1059', 2000, 3) : completedSummary],
+      nextCursor: null,
+      counts: { total: 1, active: phase === 'active' ? 1 : 0, archived: phase === 'active' ? 0 : 1 },
+    });
+  }) as typeof fetch;
+
+  await swarmStore.fetchSwarmsForConversation('c1');
+  await swarmStore.fetchSwarmDetail('sw-1059');
+  assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, null);
+
+  const entry = {
+    id: 'e-1059',
+    conversationId: 'c1',
+    kind: 'app.swarm-card',
+    role: 'swarm-card',
+    text: '',
+    ts: 1000,
+    seq: 1,
+    swarmCard: { swarmId: 'sw-1059', botId: 'b1', title: 'Test', goal: 'Goal', at: 1000 },
+  };
+  let tree: ReturnType<typeof renderer.create> | undefined;
+  try {
+    await renderer.act(async () => {
+      tree = renderer.create(h(SwarmCard, { entry }));
+    });
+    assert.ok(tree!.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-pause-btn').length === 1);
+
+    // Simulate missed completion SSE while disconnected, then reconnect list refresh (drawer stays closed).
+    phase = 'completed';
+    const beforeDetailFetches = detailFetches;
+    await renderer.act(async () => {
+      await swarmStore.fetchSwarmsForConversation('c1');
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, null);
+    assert.equal(swarmStore.getSwarmState().details['sw-1059']?.status, 'completed');
+    assert.equal(swarmStore.getSwarmState().details['sw-1059']?.coordinatorLastActivityAt, undefined);
+    assert.equal(swarmStore.getSwarmState().details['sw-1059']?.coordinatorHasActiveTool, undefined);
+    assert.equal(swarmStore.getSwarmState().details['sw-1059']?.members[0]?.state, 'waiting');
+    assert.ok(detailFetches > beforeDetailFetches, 'expected stale closed detail to be refreshed');
+
+    assert.equal(tree!.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-pause-btn').length, 0);
+    assert.ok(tree!.root.findAll((n: any) => n.props?.['data-testid'] === 'swarm-card-duration').length === 1);
+
+    // Direct store-precedence check: newer completed summary overrides stale active detail at same or newer ts.
+    assert.equal(pickFresherSwarmView(activeDetail, completedSummary)?.status, 'completed');
+    assert.equal(
+      pickFresherSwarmView(activeDetail, { ...completedSummary, updatedAt: activeDetail.updatedAt })?.status,
+      'completed',
+    );
+    assert.equal(swarmStore.findSwarmSummary('sw-1059', 'c1')?.status, 'completed');
+  } finally {
+    if (tree) await renderer.act(async () => tree!.unmount());
+  }
+});
+
+test('#1061: applySwarmEvent clears omitted coordinator heartbeat across working -> idle -> gap -> working', async () => {
+  const { evaluateCoordinatorIdle } = await importWeb<typeof import('../web/src/features/swarm/swarmIdle.js')>('features/swarm/swarmIdle');
+  const t0 = 1_000_000;
+  const workingWithHb = {
+    ...makeSwarm('sw-hb', 2000, 1),
+    coordinatorStatus: 'working' as const,
+    coordinatorLastActivityAt: t0,
+    coordinatorHasActiveTool: true,
+    members: [],
+  };
+  globalThis.fetch = (async () => jsonResponse(workingWithHb)) as typeof fetch;
+  await swarmStore.fetchSwarmDetail('sw-hb');
+  assert.equal(swarmStore.getSwarmState().details['sw-hb']?.coordinatorLastActivityAt, t0);
+  assert.equal(swarmStore.getSwarmState().details['sw-hb']?.coordinatorHasActiveTool, true);
+
+  // At t0 + 6 min with active tool: NOT idle (threshold is 10 min).
+  assert.equal(evaluateCoordinatorIdle(swarmStore.getSwarmState().details['sw-hb']!, t0 + 6 * 60_000).isIdle, false);
+
+  // working -> idle (heartbeat fields omitted) must clear stale fields in both details and byConversation.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw-hb',
+    kind: 'updated',
+    swarm: { ...makeSwarm('sw-hb', 2000, 1), coordinatorStatus: 'idle' as const },
+  });
+  assert.equal(swarmStore.getSwarmState().details['sw-hb']?.coordinatorLastActivityAt, undefined);
+  assert.equal(swarmStore.getSwarmState().details['sw-hb']?.coordinatorHasActiveTool, undefined);
+  assert.equal(swarmStore.getSwarmState().byConversation.c1?.[0]?.coordinatorLastActivityAt, undefined);
+
+  // After a long gap, coordinator enters working again without a fresh heartbeat yet -> must NOT reuse t0.
+  swarmStore.applySwarmEvent({
+    botId: 'b1',
+    conversationId: 'c1',
+    swarmId: 'sw-hb',
+    kind: 'updated',
+    swarm: { ...makeSwarm('sw-hb', 2000, 2), coordinatorStatus: 'working' as const },
+  });
+  const detailAfterGap = swarmStore.getSwarmState().details['sw-hb']!;
+  assert.equal(detailAfterGap.coordinatorLastActivityAt, undefined);
+  assert.equal(detailAfterGap.coordinatorHasActiveTool, undefined);
+  assert.equal(evaluateCoordinatorIdle(detailAfterGap, t0 + 20 * 60_000).isIdle, false);
+});

@@ -218,6 +218,8 @@ export interface KernelCreatorManageResult {
   id: string;
   uninstalled?: boolean;
   plugin?: KernelPluginView;
+  warning?: string;
+  restartRequired?: boolean;
   error?: string;
 }
 
@@ -226,5 +228,7 @@ export interface KernelPluginInstallDepsResult {
   id: string;
   output?: string;
   plugin?: KernelPluginView;
+  warning?: string;
+  restartRequired?: boolean;
   error?: string;
 }

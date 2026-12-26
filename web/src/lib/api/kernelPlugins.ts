@@ -143,6 +143,8 @@ export function installKernelPluginDeps(
   plugin?: KernelPluginView;
   plugins?: KernelPluginView[];
   services?: KernelServiceSummary[];
+  warning?: string;
+  restartRequired?: boolean;
   error?: string;
 }> {
   return api(`/api/kernel-plugins/${encodeURIComponent(id)}/install-deps`, {

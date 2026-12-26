@@ -12,7 +12,6 @@ export const SUMMARY_LINE_CHARS_MEMBER = 120;
 export const SUMMARY_LINE_CHARS_COORDINATOR = 240;
 const DOWNGRADED_MENTION_SUFFIX = '（@我，全文请用 swarm_read 查看）';
 const PAGE_LIMIT = 200;
-const PASS1_OMISSION_RESERVE_BYTES = 400;
 
 export interface DeliverySkippedHead {
   fromSeq: number;
@@ -201,6 +200,45 @@ interface PreparedItem {
   fullBlock: string;
   fullBytes: number;
   summaryLine: string;
+  summaryBytes: number;
+}
+
+function measureDeliveryBodyBytes(
+  items: readonly PreparedItem[],
+  modes: readonly RenderMode[],
+  skippedHead?: DeliverySkippedHead,
+): number {
+  let total = Buffer.byteLength(DELIVERY_LATEST_RULE_LINE, 'utf8');
+  let parts = 1;
+  if (skippedHead) {
+    total += Buffer.byteLength(formatSkippedHeadNotice(skippedHead), 'utf8');
+    parts += 1;
+  }
+  let i = 0;
+  while (i < items.length) {
+    const mode = modes[i]!;
+    const item = items[i]!;
+    if (mode === 'omitted') {
+      const start = item.msg.seq;
+      let end = start;
+      let count = 0;
+      let mentionCount = 0;
+      while (i < items.length && modes[i] === 'omitted') {
+        const cur = items[i]!;
+        end = cur.msg.seq;
+        count += 1;
+        if (cur.addressed) mentionCount += 1;
+        i += 1;
+      }
+      total += Buffer.byteLength(formatOmittedNotice({ fromSeq: start, toSeq: end, count, mentionCount }), 'utf8');
+      parts += 1;
+      continue;
+    }
+    total += mode === 'full' ? item.fullBytes : item.summaryBytes;
+    parts += 1;
+    i += 1;
+  }
+  return total + Math.max(0, parts - 1) * 2;
 }
 
 function assembleDeliveryBody(
@@ -270,32 +308,29 @@ export function formatBoardDelivery(
     const fullBlock = `[#${msg.seq} ${msg.author} (${headerTag})]${relayTag}\n${safeBody}`;
     const oneLine = buildSummaryText(safeBody, summaryChars);
     const baseSummary = `#${msg.seq} ${msg.author} (${headerTag})${relayTag}${oneLine ? ` ${oneLine}` : ''}`;
+    const summaryLine = addressed ? `${baseSummary}${DOWNGRADED_MENTION_SUFFIX}` : baseSummary;
     return {
       msg,
       addressed,
       fullBlock,
       fullBytes: Buffer.byteLength(fullBlock, 'utf8'),
-      summaryLine: addressed ? `${baseSummary}${DOWNGRADED_MENTION_SUFFIX}` : baseSummary,
+      summaryLine,
+      summaryBytes: Buffer.byteLength(summaryLine, 'utf8'),
     };
   });
 
   const modes: RenderMode[] = items.map(() => 'omitted');
-  const headerBytes =
-    Buffer.byteLength(DELIVERY_LATEST_RULE_LINE, 'utf8') +
-    (skippedHead ? 2 + Buffer.byteLength(formatSkippedHeadNotice(skippedHead), 'utf8') : 0);
-
-  // Pass 1: prioritize newest @me messages in full text (always keep at least the single newest @me).
-  let fullBytesUsed = headerBytes;
+  // Pass 1: prioritize newest @me messages in full text using exact UTF-8 byte length including
+  // every scattered omitted-range notice (always keep at least the single newest @me).
   let fullCount = 0;
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i]!;
     if (!item.addressed) continue;
-    const reserve = i > 0 ? PASS1_OMISSION_RESERVE_BYTES : 0;
-    if (fullCount === 0 || fullBytesUsed + 2 + item.fullBytes + reserve <= maxBytes) {
-      modes[i] = 'full';
-      fullBytesUsed += 2 + item.fullBytes;
+    modes[i] = 'full';
+    if (fullCount === 0 || measureDeliveryBodyBytes(items, modes, skippedHead) <= maxBytes) {
       fullCount += 1;
     } else {
+      modes[i] = 'omitted';
       break;
     }
   }
@@ -306,8 +341,7 @@ export function formatBoardDelivery(
     const item = items[i]!;
     if (!item.addressed || modes[i] !== 'omitted') continue;
     modes[i] = 'summary';
-    const candidateBytes = Buffer.byteLength(assembleDeliveryBody(items, modes, skippedHead).body, 'utf8');
-    if (candidateBytes > maxBytes) {
+    if (measureDeliveryBodyBytes(items, modes, skippedHead) > maxBytes) {
       modes[i] = 'omitted';
       summaryOverflowed = true;
       break;
@@ -320,8 +354,7 @@ export function formatBoardDelivery(
       const item = items[i]!;
       if (item.addressed || modes[i] !== 'omitted') continue;
       modes[i] = 'summary';
-      const candidateBytes = Buffer.byteLength(assembleDeliveryBody(items, modes, skippedHead).body, 'utf8');
-      if (candidateBytes > maxBytes) {
+      if (measureDeliveryBodyBytes(items, modes, skippedHead) > maxBytes) {
         modes[i] = 'omitted';
         break;
       }

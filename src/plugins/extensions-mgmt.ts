@@ -253,7 +253,7 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
       config: opt(map(unknown(), { description: '要合并写入的全局配置项。' })),
       botId: opt(str({ description: '可选：要写入专属配置的智能体 id。' })),
       botConfig: opt(map(unknown(), { description: '可选：要合并写入的智能体专属配置项。' })),
-      installDeps: opt(bool({ description: '设为 true 时在插件目录执行 npm install --omit=dev（默认带 --ignore-scripts）并热重载。' })),
+      installDeps: opt(bool({ description: '设为 true 时在插件目录执行 npm install --omit=dev（默认带 --ignore-scripts）并重载插件入口（若已加载过旧依赖，可能需要重启服务）。' })),
       allowScripts: opt(bool({ description: '仅与 installDeps 配合使用：设为 true 时允许执行 npm 安装脚本（风险更高，需用户明确同意）。' })),
       uninstall: opt(bool({ description: '设为 true 时将内核插件软删除移入回收站。' })),
     }),
@@ -279,6 +279,9 @@ export function createExtensionsMgmtPlugin(services: PluginServices) {
           return textOk(res, `内核插件 '${res.id}' 已卸载并移入内核插件回收站。`);
         }
         if (rawArgs.installDeps) {
+          if (res.restartRequired) {
+            return textOk(res, `内核插件 '${res.id}' 依赖已安装并已重载入口，但已加载的 node_modules 依赖受 Node 模块缓存限制可能仍为旧版本，请重启服务以确保新依赖完全生效。`);
+          }
           return textOk(res, `内核插件 '${res.id}' 依赖已安装并完成热重载。`);
         }
         return textOk(res, `内核插件 '${res.id}' 配置已更新。`);

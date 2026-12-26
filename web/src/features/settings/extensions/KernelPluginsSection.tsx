@@ -269,7 +269,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         if (res.plugins) applySnapshot(res.plugins, res.services ?? services);
         else await load();
         void kernelClientPluginLoader.sync();
-        setNotice(t('kplug.depsInstalled', { id }));
+        setNotice(t(res.restartRequired ? 'kplug.depsInstalledRestart' : 'kplug.depsInstalled', { id }));
       } catch (err) {
         setError(err instanceof Error ? err.message : t('kplug.depsInstallFail'));
       } finally {

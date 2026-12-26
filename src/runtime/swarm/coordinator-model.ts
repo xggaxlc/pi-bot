@@ -260,12 +260,13 @@ export function publishSwarmMemberActivity(
   router: { publishEvent(swarmId: string, kind: 'member', extra: { member: SwarmMemberView }): void },
   conversationId: string,
   activity: SwarmMemberActivity | undefined,
-): void {
+): boolean {
   const member = getSwarmMemberByConversationRow(deps.db.db, conversationId);
-  if (!member || member.state !== 'working') return;
+  if (!member || member.state !== 'working') return false;
   const swarm = getSwarmRow(deps.db.db, member.swarmId);
-  if (!swarm || swarm.status !== 'active') return;
+  if (!swarm || swarm.status !== 'active') return false;
   router.publishEvent(swarm.id, 'member', { member: activity ? { ...member, activity } : member });
+  return true;
 }
 
 export function publishSwarmMemberHeartbeat(

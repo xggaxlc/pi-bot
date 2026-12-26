@@ -4,6 +4,7 @@ import type {
   SwarmMemberView,
   SwarmMessageKind,
   SwarmMessageView,
+  SwarmReviewState,
 } from '../../types';
 import {
   buildMemberTree,
@@ -124,6 +125,7 @@ function inspectPairMessages(
   sourceNameLower: string,
   targetNameLower: string,
   handoffKinds: ReadonlySet<SwarmMessageKind>,
+  minHandoffSeq?: number,
 ): PairMessageStats {
   let handoffSeq: number | undefined;
   let handoffKind: SwarmMessageKind | undefined;
@@ -132,6 +134,7 @@ function inspectPairMessages(
   for (const msg of messages) {
     // 平台零发帖自动代发一律不算交接或连线消息。
     if (parseAutoFallbackBody(msg.body).isAutoFallback) continue;
+    if (minHandoffSeq !== undefined && msg.seq <= minHandoffSeq) continue;
     if (msg.author.trim().toLowerCase() !== sourceNameLower) continue;
     const mentioned = msg.mentions.some((m) => m.trim().toLowerCase() === targetNameLower);
     if (!mentioned) continue;
@@ -253,18 +256,46 @@ export function buildSwarmFlowModel(
   }
 
   const failByWorkerVerifier = new Map<string, { count: number; latestSeq: number }>();
-  for (const msg of messages) {
-    if (msg.kind !== 'verdict' || msg.verdict !== 'fail') continue;
+  const resetSeqByWorker = new Map<string, number>();
+  for (const m of swarm.members) {
+    if (m.role === 'verifier') continue;
+    const lastResetSeq = m.review?.lastResetSeq;
+    if (typeof lastResetSeq === 'number' && Number.isFinite(lastResetSeq)) {
+      resetSeqByWorker.set(m.name.trim().toLowerCase(), lastResetSeq);
+    }
+  }
+  const replayWorkerState = new Map<string, SwarmReviewState | undefined>();
+  const orderedMessages = messages.every((m, idx) => idx === 0 || m.seq >= messages[idx - 1]!.seq)
+    ? messages
+    : [...messages].sort((a, b) => a.seq - b.seq);
+  for (const msg of orderedMessages) {
     if (parseAutoFallbackBody(msg.body).isAutoFallback) continue;
+    if (msg.kind === 'brief') {
+      for (const target of msg.mentions) {
+        const wKey = target.trim().toLowerCase();
+        if (wKey && replayWorkerState.get(wKey) === 'passed') {
+          replayWorkerState.set(wKey, undefined);
+          const prev = resetSeqByWorker.get(wKey);
+          if (prev === undefined || msg.seq > prev) {
+            resetSeqByWorker.set(wKey, msg.seq);
+          }
+        }
+      }
+      continue;
+    }
+    if (msg.kind !== 'verdict' || (msg.verdict !== 'pass' && msg.verdict !== 'fail')) continue;
     const vKey = msg.author.trim().toLowerCase();
     const targets = new Set((msg.reviewed ?? []).map((r) => r.trim().toLowerCase()).filter(Boolean));
     for (const wKey of targets) {
-      const pairKey = `${wKey}->${vKey}`;
-      const prev = failByWorkerVerifier.get(pairKey);
-      failByWorkerVerifier.set(pairKey, {
-        count: (prev?.count ?? 0) + 1,
-        latestSeq: prev ? Math.max(prev.latestSeq, msg.seq) : msg.seq,
-      });
+      replayWorkerState.set(wKey, msg.verdict === 'pass' ? 'passed' : 'rejected');
+      if (msg.verdict === 'fail') {
+        const pairKey = `${wKey}->${vKey}`;
+        const prev = failByWorkerVerifier.get(pairKey);
+        failByWorkerVerifier.set(pairKey, {
+          count: (prev?.count ?? 0) + 1,
+          latestSeq: prev ? Math.max(prev.latestSeq, msg.seq) : msg.seq,
+        });
+      }
     }
   }
 
@@ -287,10 +318,11 @@ export function buildSwarmFlowModel(
   if (hasVerifiers) {
     for (const w of workers) {
       const wLower = w.member.name.trim().toLowerCase();
+      const minHandoffSeq = resetSeqByWorker.get(wLower);
       const matchedEdges: FlowEdge[] = [];
       for (const v of verifiers) {
         const vLower = v.member.name.trim().toLowerCase();
-        const stats = inspectPairMessages(messages, wLower, vLower, WORKER_TO_VERIFIER_HANDOFF_KINDS);
+        const stats = inspectPairMessages(messages, wLower, vLower, WORKER_TO_VERIFIER_HANDOFF_KINDS, minHandoffSeq);
         const hasAnyMsg = stats.handoffSeq !== undefined || stats.otherSeq !== undefined;
         const connectDefault =
           w.indentDepth === 0 &&
@@ -312,10 +344,20 @@ export function buildSwarmFlowModel(
             serverReview &&
             ((serverReview.lastVerdictBy?.trim().toLowerCase() === vLower) ||
               (!serverReview.lastVerdictBy && verifiers.length === 1));
-          const rejectCount = Math.max(
-            pairFail?.count ?? 0,
-            serverMatchesVerifier ? serverReview.rejectCount : 0,
-          );
+          const serverRejectMap = serverReview?.rejectCountByVerifier;
+          let serverPairRejectCount: number | undefined;
+          if (serverRejectMap) {
+            for (const [k, count] of Object.entries(serverRejectMap)) {
+              if (k.trim().toLowerCase() === vLower) {
+                serverPairRejectCount = (serverPairRejectCount ?? 0) + count;
+              }
+            }
+          }
+          const fallbackServerReject =
+            serverRejectMap !== undefined
+              ? (serverPairRejectCount ?? 0)
+              : (verifiers.length === 1 && serverMatchesVerifier ? serverReview.rejectCount : 0);
+          const rejectCount = Math.max(pairFail?.count ?? 0, fallbackServerReject);
           const activeReject =
             !terminal &&
             serverReview?.state === 'rejected' &&
@@ -335,6 +377,7 @@ export function buildSwarmFlowModel(
         wLower,
         COORDINATOR_NODE_KEY,
         WORKER_TO_COORDINATOR_BYPASS_KINDS,
+        minHandoffSeq,
       );
       const hasCoordHandoff = coordStats.handoffSeq !== undefined;
       if (matchedEdges.length > 0) {
@@ -401,6 +444,7 @@ export function buildSwarmFlowModel(
         wLower,
         COORDINATOR_NODE_KEY,
         WORKER_TO_COORDINATOR_DIRECT_KINDS,
+        resetSeqByWorker.get(wLower),
       );
       const hasAnyMsg = stats.handoffSeq !== undefined || stats.otherSeq !== undefined;
       if (w.indentDepth === 0 || hasAnyMsg) {

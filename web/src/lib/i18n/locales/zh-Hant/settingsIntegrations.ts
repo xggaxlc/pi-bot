@@ -476,6 +476,7 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.installDeps': "安裝依賴",
   'kplug.installingDeps': "正在安裝依賴…",
   'kplug.depsInstalled': "已安裝核心外掛「{id}」的依賴並熱重載",
+  'kplug.depsInstalledRestart': "已安裝核心外掛「{id}」的依賴並重載入口；已載入的舊依賴可能仍命中快取，請重啟服務使其完全生效",
   'kplug.depsInstallFail': "安裝依賴失敗",
   'kplug.depsReady': "依賴已安裝",
   'kplug.depsMissing': "未安裝依賴",

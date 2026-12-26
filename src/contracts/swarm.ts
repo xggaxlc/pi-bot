@@ -31,6 +31,10 @@ export type SwarmReviewState = 'rejected' | 'pending_review' | 'passed';
 export interface SwarmMemberReviewSummary {
   state?: SwarmReviewState;
   rejectCount: number;
+  /** Per-verifier (lowercased author name) fail verdict counts targeting this worker. */
+  rejectCountByVerifier?: Record<string, number>;
+  /** Latest brief seq that cleared a prior `passed` state to start a new review round. */
+  lastResetSeq?: number;
   lastVerdictSeq?: number;
   lastVerdictBy?: string;
   /** For verifier members: structured verdict counts authored by this verifier. */
