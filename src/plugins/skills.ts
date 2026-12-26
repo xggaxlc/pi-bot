@@ -1,6 +1,7 @@
 import { defineExtension, defineTool, section, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import { arr, bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { AppSkills, AppThread } from '../domain/docs.js';
+import { SKILL_BODY_MAX_CHARS, SKILL_DESCRIPTION_MAX } from '../domain/skill-save.js';
 import { SKILL_FILE_MAX_BYTES, SKILL_FILE_MAX_SEGMENTS } from '../domain/skills.js';
 import type { SkillFileListing } from '../domain/skills.js';
 import { SKILL_SAVE_HINT, renderSkillLine } from '../domain/skills-index.js';
@@ -156,8 +157,8 @@ export function createSkillsPlugin(services: PluginServices) {
     description: renderPrompt('tools/skill_save', { hint: SKILL_SAVE_HINT }),
     parameters: obj({
       name: str({ description: '技能目录名，单个名字，不含路径分隔符。' }),
-      description: str({ description: '一句话说明什么时候用这个技能。' }),
-      body: str({ description: 'SKILL.md 的正文（markdown）。' }),
+      description: str({ description: `一句话说明什么时候用这个技能（折叠空白后最多 ${SKILL_DESCRIPTION_MAX} 字符）。` }),
+      body: str({ description: `SKILL.md 的正文（markdown，最多 ${SKILL_BODY_MAX_CHARS} 字符）。` }),
       files: opt(
         arr(
           obj({

@@ -61,7 +61,7 @@ export function createFollowUpPlugin(services: PluginServices) {
     deferred: true,
     description: renderPrompt('tools/followup_set'),
     parameters: obj({
-      reason: str({ description: '到点唤醒时提醒自己的简短原因。' }),
+      reason: str({ description: '到点唤醒时提醒自己的简短原因（最多 500 字符，按字符数计而非字节；建议 100–200 字符内写清核心检查对象即可，不要贴完整 commit hash 或大段代码）。' }),
       delaySec: opt(num({ description: '相对当前时间的延时秒数，与 atIso 二选一。' })),
       atIso: opt(str({ description: '绝对 ISO 时间戳（如 2026-11-15T10:00:00Z），与 delaySec 二选一。' })),
     }),

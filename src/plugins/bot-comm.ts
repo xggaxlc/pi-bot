@@ -506,7 +506,7 @@ export function createBotCommPlugin(services: PluginServices) {
         description:
           '注入本对话 bash 的环境变量名（跟随会话执行环境：本机或远程机器；大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。',
       }),
-      label: str({ description: '卡片展示的凭据标题（例如「GitHub Personal Access Token」）。' }),
+      label: str({ description: '卡片展示的凭据标题（最多 120 字符，例如「GitHub Personal Access Token」）。' }),
       reason: str({ description: '向用户说清为什么需要该凭据、用途及落盘等必要影响（≤ 500 字，直接在卡片内展示）。' }),
     }),
     execute: async (rawArgs, api, ctx) => {
