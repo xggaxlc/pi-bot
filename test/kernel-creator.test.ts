@@ -39,7 +39,7 @@ function makeEnv(options: { safeMode?: boolean; withBuiltin?: boolean } = {}) {
   const builtinPluginsDir = path.join(root, 'builtin-kernel-plugins');
   const draftsDir = path.join(root, 'kernel-plugin-drafts');
   const backupsDir = path.join(root, 'kernel-plugin-backups');
-  const trashDir = path.join(root, 'trash', 'kernel-plugins');
+  const trashDir = path.join(root, 'kernel-plugins-trash');
   const dataDir = path.join(root, 'plugin-data');
   const dbFile = path.join(root, 'kernel-plugins.db');
   fs.mkdirSync(pluginsDir, { recursive: true });
