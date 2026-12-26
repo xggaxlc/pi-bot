@@ -111,6 +111,23 @@ export function describeInstallDepsError(errOrResult: unknown, fallback: string)
   return messages;
 }
 
+const MISSING_DEP_ERROR_RE =
+  /ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|Cannot find package\b|Cannot find module\b|Could not resolve\b|Unsupported bare import\b|Cannot resolve package\b|Failed to resolve import\b/i;
+
+export function isMissingDependencyError(applyResult: Partial<KernelCreatorApplyResult> | null): boolean {
+  if (!applyResult) return false;
+  const messages: string[] = [];
+  if (Array.isArray(applyResult.errors)) {
+    for (const item of applyResult.errors) {
+      if (typeof item === 'string' && item.trim()) messages.push(item);
+    }
+  }
+  if (typeof applyResult.plugin?.error === 'string' && applyResult.plugin.error.trim()) {
+    messages.push(applyResult.plugin.error);
+  }
+  return messages.some((msg) => MISSING_DEP_ERROR_RE.test(msg));
+}
+
 export function shouldOfferDepsInstall(
   applyResult: Partial<KernelCreatorApplyResult> | null,
   preview: KernelCreatorImportPackageResult | null,
@@ -121,7 +138,8 @@ export function shouldOfferDepsInstall(
     if (applyResult.plugin && applyResult.plugin.hasNodeModules) return false;
     return true;
   }
-  return isApplyLiveLoadFailure(applyResult) && Boolean(preview?.hasDependencies || applyResult.plugin?.hasPackageJson);
+  const declaresDeps = Boolean(preview?.hasDependencies || applyResult.plugin?.hasDependencies);
+  return isApplyLiveLoadFailure(applyResult) && declaresDeps && isMissingDependencyError(applyResult);
 }
 
 export function sanitizeZipDownloadName(name: string, fallbackId: string): string {

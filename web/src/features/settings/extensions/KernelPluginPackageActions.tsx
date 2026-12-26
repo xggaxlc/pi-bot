@@ -4,6 +4,7 @@ import { DialogShell } from '../../../ui/DialogShell';
 import {
   applyKernelPluginDraft,
   exportKernelPluginZip,
+  fetchKernelPluginDraftPreview,
   importKernelPluginZip,
   installKernelPluginDeps,
   testKernelPluginDraft,
@@ -75,7 +76,7 @@ export const KernelPluginExportButton: React.FC<{ id: string; disabled?: boolean
 
 export const KernelPluginUploadButton: React.FC<{
   safeMode: boolean;
-  onInstalled: () => Promise<void> | void;
+  onInstalled: (pluginId?: string) => Promise<void> | void;
 }> = ({ safeMode, onInstalled }) => {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -140,11 +141,44 @@ export const KernelPluginUploadButton: React.FC<{
     }
   };
 
+  const handleDraftChanged = async (targetId: string) => {
+    setTestOutcome(null);
+    setFilesOpen(false);
+    setApplyNotice(null);
+    setApplyDone(false);
+    setApplyNeedsRestart(false);
+    try {
+      const refreshed = await fetchKernelPluginDraftPreview(targetId);
+      setPreview(refreshed);
+      setErrorMessages([t('kplug.pkg.draftChangedRefreshed')]);
+      setPhase('preview');
+    } catch {
+      setPreview(null);
+      setErrorMessages([t('kplug.pkg.draftChanged')]);
+      setPhase('idle');
+    }
+  };
+
   const handleApplyFailure = async (
     targetId: string,
     payload: unknown,
     messages: string[],
   ) => {
+    const applyBody =
+      payload && typeof payload === 'object' && 'body' in payload
+        ? (payload as { body?: unknown }).body
+        : payload;
+    const applyCode =
+      (payload && typeof payload === 'object' && 'code' in payload && typeof (payload as { code?: unknown }).code === 'string'
+        ? (payload as { code: string }).code
+        : undefined)
+      ?? (applyBody && typeof applyBody === 'object' && 'code' in applyBody && typeof (applyBody as { code?: unknown }).code === 'string'
+        ? (applyBody as { code: string }).code
+        : undefined);
+    if (applyCode === 'draft_changed') {
+      await handleDraftChanged(targetId);
+      return;
+    }
     // Always resync client bundles on failure so stale UI bundles from an overwritten plugin are cleared.
     syncClientPlugins();
     const msgs = [...messages];
@@ -152,10 +186,6 @@ export const KernelPluginUploadButton: React.FC<{
       msgs.push(t('kplug.pkg.applyRollbackHint'));
     }
     setErrorMessages(msgs);
-    const applyBody =
-      payload && typeof payload === 'object' && 'body' in payload
-        ? (payload as { body?: unknown }).body
-        : payload;
     if (
       isApplyLiveLoadFailure(payload) &&
       shouldOfferDepsInstall((applyBody ?? null) as Parameters<typeof shouldOfferDepsInstall>[0], preview)
@@ -166,7 +196,7 @@ export const KernelPluginUploadButton: React.FC<{
     } else {
       setPhase('preview');
     }
-    await onInstalled();
+    await onInstalled(targetId);
   };
 
   const handleApply = async () => {
@@ -176,7 +206,12 @@ export const KernelPluginUploadButton: React.FC<{
     setApplyNotice(null);
     setApplyNeedsRestart(false);
     try {
-      const res = await applyKernelPluginDraft({ id: preview.id, enable: true, discardDraft: true });
+      const res = await applyKernelPluginDraft({
+        id: preview.id,
+        enable: true,
+        discardDraft: true,
+        ...(preview.draftHash ? { draftHash: preview.draftHash } : {}),
+      });
       if (!res.ok) {
         await handleApplyFailure(
           preview.id,
@@ -186,17 +221,32 @@ export const KernelPluginUploadButton: React.FC<{
         return;
       }
       syncClientPlugins();
-      await onInstalled();
+      await onInstalled(preview.id);
+      const inSafeMode = Boolean(res.safeMode || res.reloaded === false);
       if (shouldOfferDepsInstall(res, preview)) {
-        setApplyNotice(t('kplug.pkg.appliedNeedDeps', { id: preview.id }));
+        setApplyNeedsRestart(inSafeMode);
+        setApplyNotice(
+          t(inSafeMode ? 'kplug.pkg.appliedNeedDepsSafeMode' : 'kplug.pkg.appliedNeedDeps', {
+            id: preview.id,
+          }),
+        );
         setDepsPromptPhase('applied_need_deps');
         setPhase('applied_need_deps');
       } else {
-        setApplyNotice(
-          res.backupId
-            ? t('kplug.pkg.appliedWithBackup', { id: preview.id, backup: res.backupId })
-            : t('kplug.pkg.applied', { id: preview.id }),
-        );
+        setApplyNeedsRestart(inSafeMode);
+        if (inSafeMode) {
+          setApplyNotice(
+            res.backupId
+              ? t('kplug.pkg.appliedSafeModeWithBackup', { id: preview.id, backup: res.backupId })
+              : t('kplug.pkg.appliedSafeMode', { id: preview.id }),
+          );
+        } else {
+          setApplyNotice(
+            res.backupId
+              ? t('kplug.pkg.appliedWithBackup', { id: preview.id, backup: res.backupId })
+              : t('kplug.pkg.applied', { id: preview.id }),
+          );
+        }
         setApplyDone(true);
       }
     } catch (err) {
@@ -218,23 +268,29 @@ export const KernelPluginUploadButton: React.FC<{
         const fallback = res.plugin?.error?.trim() || t('kplug.depsInstallFail');
         setErrorMessages(describeInstallDepsError(res, fallback));
         setPhase(returnPhase);
-        await onInstalled();
+        await onInstalled(preview.id);
         return;
       }
-      await onInstalled();
-      const needsRestart = Boolean(res.restartRequired);
-      setApplyNeedsRestart(needsRestart);
+      await onInstalled(preview.id);
+      const inSafeMode = Boolean(res.safeMode || res.reloaded === false || safeMode);
+      const needsRestart = Boolean(res.restartRequired) && !inSafeMode;
+      setApplyNeedsRestart(needsRestart || inSafeMode);
       setApplyNotice(
-        t(needsRestart ? 'kplug.depsInstalledRestart' : 'kplug.pkg.depsReadyAfterInstall', {
-          id: preview.id,
-        }),
+        t(
+          inSafeMode
+            ? 'kplug.pkg.depsInstalledSafeMode'
+            : needsRestart
+              ? 'kplug.depsInstalledRestart'
+              : 'kplug.pkg.depsReadyAfterInstall',
+          { id: preview.id },
+        ),
       );
       setApplyDone(true);
     } catch (err) {
       syncClientPlugins();
       setErrorMessages(describeInstallDepsError(err, t('kplug.depsInstallFail')));
       setPhase(returnPhase);
-      await onInstalled();
+      await onInstalled(preview.id);
     }
   };
 

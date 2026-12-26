@@ -20,7 +20,7 @@ import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
-import { MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_TOTAL_DRAFT_BYTES, importDraftZip } from './creator-package.js';
+import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile } from './creator-package.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -252,7 +252,7 @@ export class KernelPluginCreatorService {
       fs.mkdirSync(this.draftsDir, { recursive: true });
       const draftDir = path.join(this.draftsDir, id);
       const stagingDir = fs.mkdtempSync(path.join(this.draftsDir, `.staging-${id}-`));
-      const copyOpts = { maxBytes: MAX_TOTAL_DRAFT_BYTES, maxFiles: MAX_DRAFT_FILES, maxFileBytes: MAX_FILE_BYTES };
+      const copyOpts = DRAFT_COPY_OPTIONS;
 
       let files: string[];
       try {
@@ -285,8 +285,8 @@ export class KernelPluginCreatorService {
             throw new Error(`File exceeds size limit (${MAX_FILE_BYTES} bytes): ${rel}`);
           }
           const prevSize = existingSizes.get(rel);
-          const nextCount = prevSize === undefined ? existingSizes.size + 1 : existingSizes.size;
-          if (nextCount > MAX_DRAFT_FILES) {
+          const sourceCount = [...existingSizes.keys()].filter((k) => !isRootLockfile(k)).length;
+          if (!isRootLockfile(rel) && prevSize === undefined && sourceCount + 1 > MAX_DRAFT_FILES) {
             throw new Error(`Draft exceeds file count limit (${MAX_DRAFT_FILES})`);
           }
           const nextTotal = runningTotalBytes - (prevSize ?? 0) + byteLen;
@@ -319,6 +319,7 @@ export class KernelPluginCreatorService {
         ...(report.missingServices ? { missingServices: report.missingServices } : {}),
         ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
         ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
+        ...(report.pendingDepsClientBundle ? { pendingDepsClientBundle: true } : {}),
       };
     });
   }
@@ -387,18 +388,15 @@ export class KernelPluginCreatorService {
   }
 
   async applyDraft(input: {
-    id: string;
-    enable?: boolean;
-    scope?: ExtensionScope;
-    config?: Record<string, unknown>;
-    discardDraft?: boolean;
+    id: string; enable?: boolean; scope?: ExtensionScope; config?: Record<string, unknown>; discardDraft?: boolean; draftHash?: string;
   }): Promise<KernelCreatorApplyResult> {
     const id = assertSafePluginId(input.id);
     return await this.withPluginLock(id, async () => {
       this.assertNotBuiltin(id, 'overwrite');
       const draftDir = path.join(this.draftsDir, id);
-      if (!fs.existsSync(draftDir)) {
-        return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
+      if (!fs.existsSync(draftDir)) return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
+      if (input.draftHash !== undefined && computeDraftHash(draftDir) !== input.draftHash) {
+        return { ok: false, id, code: 'draft_changed', errors: ['该插件草稿已被新的上传更新，请刷新预览后重试'] };
       }
       const report = await this.validateDirectory(draftDir, id);
       if (!report.ok) {
@@ -418,11 +416,7 @@ export class KernelPluginCreatorService {
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
       let backupId: string | undefined;
       try {
-        copyPluginDirectoryTree(draftDir, stagingDir, {
-          maxBytes: MAX_TOTAL_DRAFT_BYTES,
-          maxFiles: MAX_DRAFT_FILES,
-          maxFileBytes: MAX_FILE_BYTES,
-        });
+        copyPluginDirectoryTree(draftDir, stagingDir, DRAFT_COPY_OPTIONS);
         backupId = await swapPluginDirectorySafely({
           id,
           pluginsDir: this.pluginsDir,
@@ -451,16 +445,14 @@ export class KernelPluginCreatorService {
         throw error;
       }
 
+      const safeMode = this.kernel.isSafeMode();
       const plugin = await this.kernel.reloadPlugin(id);
+      const reloaded = !safeMode && Boolean(plugin);
       const failed = plugin?.status === 'error';
-      if (!failed && input.discardDraft !== false) {
-        fs.rmSync(draftDir, { recursive: true, force: true });
-      }
+      if (!failed && input.discardDraft !== false) fs.rmSync(draftDir, { recursive: true, force: true });
       return {
-        ok: !failed,
-        id,
-        ...(backupId ? { backupId } : {}),
-        ...(plugin ? { plugin } : {}),
+        ok: !failed, id, reloaded, ...(safeMode ? { safeMode: true } : {}),
+        ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
         ...(failed && plugin?.error ? { errors: [plugin.error] } : {}),
         ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
       };
@@ -631,22 +623,30 @@ export class KernelPluginCreatorService {
       fs.rmSync(stagingDir, { recursive: true, force: true });
     }
     this.kernel.clientBundler.invalidate(id);
+    const safeMode = this.kernel.isSafeMode();
     const plugin = await this.kernel.reloadPlugin(id);
+    const reloaded = !safeMode && Boolean(plugin);
     const failed = plugin?.status === 'error';
+    if (!failed && !safeMode && plugin?.clientEntry) {
+      const bundleDir = this.kernel.getPluginLocation(id)?.dir ?? realLiveDir;
+      try {
+        await this.kernel.clientBundler.bundle(id, bundleDir, plugin.clientEntry);
+      } catch (bundleError) {
+        return { ok: false, id, reloaded, ...(output ? { output } : {}), ...(plugin ? { plugin } : {}), error: `Client bundle failed after installing dependencies: ${errorText(bundleError)}` };
+      }
+    }
     const restartRequired = !failed && hadImportedPluginWithNodeModules;
-    const warning = restartRequired
-      ? (plugin?.status === 'disabled'
-        ? 'Dependencies were installed, but previously loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.'
-        : 'Dependencies were installed and the plugin entry was reloaded, but already-loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.')
-      : undefined;
+    const warning = safeMode
+      ? 'Dependencies were installed, but pi-bot is in safe mode (PI_BOT_SAFE_MODE=1); the plugin was not loaded. Exit safe mode or restart pi-bot for it to take effect.'
+      : restartRequired
+        ? (plugin?.status === 'disabled'
+          ? 'Dependencies were installed, but previously loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.'
+          : 'Dependencies were installed and the plugin entry was reloaded, but already-loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.')
+        : undefined;
     return {
-      ok: !failed,
-      id,
-      ...(output ? { output } : {}),
-      ...(plugin ? { plugin } : {}),
-      ...(restartRequired ? { restartRequired: true } : {}),
-      ...(warning ? { warning } : {}),
-      ...(failed && plugin?.error ? { error: plugin.error } : {}),
+      ok: !failed, id, reloaded, ...(safeMode ? { safeMode: true } : {}), ...(output ? { output } : {}),
+      ...(plugin ? { plugin } : {}), ...(restartRequired ? { restartRequired: true } : {}),
+      ...(warning ? { warning } : {}), ...(failed && plugin?.error ? { error: plugin.error } : {}),
     };
   }
 
@@ -723,6 +723,9 @@ export class KernelPluginCreatorService {
 
   importPackageZip(zipBytes: Buffer): Promise<KernelCreatorImportPackageResult> {
     return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => this.withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
+  }
+  previewDraft(rawId: string): Promise<KernelCreatorImportPackageResult> {
+    return buildDraftPreview(this.kernel, this.draftsDir, rawId, (id, fn) => this.withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
   }
 
   private assertNotBuiltin(id: string, action: string): void {

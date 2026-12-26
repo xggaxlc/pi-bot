@@ -93,17 +93,31 @@ test('kernelPluginPackage pure logic: error formatting prefers full errors[] fro
   assert.equal(logic.shouldOfferDepsInstall({ ok: true, id: 'demo-pkg', plugin: { hasNodeModules: true } } as never, previewFixture({ hasDependencies: true }) as never), false);
   assert.equal(
     logic.shouldOfferDepsInstall(
-      { ok: false, id: 'demo-pkg', plugin: { status: 'error', hasNodeModules: false } } as never,
+      { ok: false, id: 'demo-pkg', errors: ["Cannot find package 'left-pad'"], plugin: { status: 'error', hasNodeModules: false } } as never,
       previewFixture({ hasDependencies: true }) as never,
     ),
     true,
   );
   assert.equal(
     logic.shouldOfferDepsInstall(
-      { ok: false, id: 'demo-pkg', plugin: { status: 'error', hasPackageJson: true } } as never,
+      { ok: false, id: 'demo-pkg', errors: ['ERR_MODULE_NOT_FOUND'], plugin: { status: 'error', hasPackageJson: true, hasDependencies: true } } as never,
       previewFixture({ hasDependencies: false }) as never,
     ),
     true,
+  );
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', errors: ['Plugin entry must export an apply(ctx, config) function'], plugin: { status: 'error', hasPackageJson: true, hasDependencies: false } } as never,
+      previewFixture({ hasDependencies: false }) as never,
+    ),
+    false,
+  );
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', errors: ['Plugin entry must export an apply(ctx, config) function'], plugin: { status: 'error', hasPackageJson: true, hasDependencies: true } } as never,
+      previewFixture({ hasDependencies: true }) as never,
+    ),
+    false,
   );
   assert.equal(
     logic.shouldOfferDepsInstall(

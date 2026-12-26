@@ -290,7 +290,12 @@ export function findPluginSymlinksRecursive(root: string): string[] {
 export function copyPluginDirectoryTree(
   src: string,
   dest: string,
-  options?: { maxBytes?: number; maxFiles?: number; maxFileBytes?: number },
+  options?: {
+    maxBytes?: number;
+    maxFiles?: number;
+    maxFileBytes?: number;
+    exemptRootFile?: { name: string; maxBytes: number };
+  },
 ): void {
   fs.mkdirSync(dest, { recursive: true });
   let totalBytes = 0;
@@ -305,17 +310,26 @@ export function copyPluginDirectoryTree(
         fs.mkdirSync(destPath, { recursive: true });
         walk(srcPath, destPath, depth + 1);
       } else if (entry.isFile()) {
-        totalFiles += 1;
-        if (options?.maxFiles !== undefined && totalFiles > options.maxFiles) {
-          throw new Error(`File count exceeds limit (${options.maxFiles})`);
-        }
+        const isExempt = Boolean(
+          depth === 0 && options?.exemptRootFile && entry.name === options.exemptRootFile.name,
+        );
         const st = fs.statSync(srcPath);
-        if (options?.maxFileBytes !== undefined && st.size > options.maxFileBytes) {
-          throw new Error(`File exceeds size limit (${options.maxFileBytes} bytes): ${entry.name}`);
-        }
-        totalBytes += st.size;
-        if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
-          throw new Error(`Total directory size exceeds limit (${options.maxBytes} bytes)`);
+        if (isExempt) {
+          if (st.size > options!.exemptRootFile!.maxBytes) {
+            throw new Error(`File exceeds size limit (${options!.exemptRootFile!.maxBytes} bytes): ${entry.name}`);
+          }
+        } else {
+          totalFiles += 1;
+          if (options?.maxFiles !== undefined && totalFiles > options.maxFiles) {
+            throw new Error(`File count exceeds limit (${options.maxFiles})`);
+          }
+          if (options?.maxFileBytes !== undefined && st.size > options.maxFileBytes) {
+            throw new Error(`File exceeds size limit (${options.maxFileBytes} bytes): ${entry.name}`);
+          }
+          totalBytes += st.size;
+          if (options?.maxBytes !== undefined && totalBytes > options.maxBytes) {
+            throw new Error(`Total directory size exceeds limit (${options.maxBytes} bytes)`);
+          }
         }
         fs.copyFileSync(srcPath, destPath);
       }
