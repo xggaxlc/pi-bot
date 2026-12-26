@@ -323,7 +323,7 @@ export function createGuardedPluginContext(options: {
             if (!isActive()) {
               throw guardInactiveError('channels.submitNativeInput');
             }
-            return target.submitNativeInput(input);
+            return target.submitNativeInput(input, pluginId);
           };
         }
         if (prop === 'abortSubmission') {
@@ -510,6 +510,45 @@ export function createGuardedPluginContext(options: {
       },
     });
 
+  const GUARDED_SERVICE_PROPS = new Set<string>([
+    'http',
+    'harness',
+    'acp',
+    'channels',
+    'lifecycle',
+    'uploads',
+    'approvals',
+    'storage',
+    'events',
+  ]);
+
+  const buildFacade = (prop: string, raw: unknown): unknown =>
+    prop === 'http' ? wrapHttp(raw as KernelHttpService)
+      : prop === 'harness' ? wrapHarness(raw as KernelHarnessService)
+        : prop === 'acp' ? wrapAcp(raw as KernelAcpService)
+          : prop === 'channels' ? wrapChannels(raw as KernelChannelService)
+            : prop === 'lifecycle' ? wrapLifecycle(raw as KernelLifecycleService)
+              : prop === 'uploads' ? wrapUploads(raw as KernelUploadsService)
+                : prop === 'approvals' ? wrapApprovals(raw as ApprovalsController)
+                  : prop === 'storage' ? wrapStorage(raw as KernelStorageService)
+                    : wrapEvents(raw as EventBus);
+
+  const guardContext = (ctx: Context): Context =>
+    createGuardedPluginContext({ pluginId, pluginCtx: ctx, isActive, trackDisposer, onBlocked });
+
+  const facadeFor = (name: unknown): unknown => {
+    if (typeof name !== 'string') return undefined;
+    if (cachedFacades.has(name)) return cachedFacades.get(name);
+    if (!GUARDED_SERVICE_PROPS.has(name)) {
+      return (pluginCtx as unknown as { get(serviceName: string): unknown }).get(name);
+    }
+    const raw = Reflect.get(pluginCtx, name, pluginCtx);
+    if (!raw) return raw;
+    const facade = buildFacade(name, raw);
+    cachedFacades.set(name, facade);
+    return facade;
+  };
+
   const wrapCordisServices = (raw: Context[typeof Context.services]) =>
     new Proxy(raw, {
       get(target, prop) {
@@ -521,6 +560,18 @@ export function createGuardedPluginContext(options: {
             }
             const disposer = Reflect.apply(target.provide, target, args) as () => unknown;
             return wrapDisposer(disposer, trackDisposer);
+          };
+        }
+        if (prop === 'get') {
+          return (name: unknown) => facadeFor(name);
+        }
+        if (prop === 'set') {
+          return (name: unknown, value: unknown) => {
+            if (!isActive()) {
+              onBlocked('set');
+              return false;
+            }
+            return Reflect.apply(target.set, target, [name, value]);
           };
         }
         return bindFallbackProperty(target, prop);
@@ -539,31 +590,24 @@ export function createGuardedPluginContext(options: {
         cachedFacades.set(prop, facade);
         return facade;
       }
-      if (
-        prop === 'http' ||
-        prop === 'harness' ||
-        prop === 'acp' ||
-        prop === 'channels' ||
-        prop === 'lifecycle' ||
-        prop === 'uploads' ||
-        prop === 'approvals' ||
-        prop === 'storage' ||
-        prop === 'events'
-      ) {
-        const raw = Reflect.get(target, prop, target);
+      if (prop === Context.root) {
+        const raw = Reflect.get(target, prop, target) as Context | undefined;
         if (!raw) return raw;
-        const facade =
-          prop === 'http' ? wrapHttp(raw as KernelHttpService)
-            : prop === 'harness' ? wrapHarness(raw as KernelHarnessService)
-              : prop === 'acp' ? wrapAcp(raw as KernelAcpService)
-                : prop === 'channels' ? wrapChannels(raw as KernelChannelService)
-                  : prop === 'lifecycle' ? wrapLifecycle(raw as KernelLifecycleService)
-                    : prop === 'uploads' ? wrapUploads(raw as KernelUploadsService)
-                      : prop === 'approvals' ? wrapApprovals(raw as ApprovalsController)
-                        : prop === 'storage' ? wrapStorage(raw as KernelStorageService)
-                          : wrapEvents(raw as EventBus);
-        cachedFacades.set(prop, facade);
-        return facade;
+        const guardedRoot = guardContext(raw);
+        cachedFacades.set(prop, guardedRoot);
+        return guardedRoot;
+      }
+      if (prop === 'get') {
+        return (name: unknown) => facadeFor(name);
+      }
+      if (prop === 'extend' || prop === 'isolate' || prop === 'intercept') {
+        return (...args: unknown[]) => {
+          const method = Reflect.get(target, prop, target) as (...callArgs: unknown[]) => Context;
+          return guardContext(Reflect.apply(method, target, args));
+        };
+      }
+      if (typeof prop === 'string' && GUARDED_SERVICE_PROPS.has(prop)) {
+        return facadeFor(prop);
       }
       if (prop === 'provide') {
         return (...args: unknown[]) => {

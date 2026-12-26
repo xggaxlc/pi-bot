@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation, EntryId, EntryRecord, SubmissionRecord } from '@earendil-works/pi-durable';
+import { isPluginOwnedEntryKind } from '../contracts/bot-transfer.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
@@ -309,16 +310,17 @@ export class KernelChannelService {
     }
 
     const entryKind = input.entryKind?.trim() || KERNEL_CHANNEL_ENTRY_KIND;
-    if (entryKind === 'app.chat') {
-      return { ok: false, code: 'invalid_entry_kind', error: 'Channel ingest cannot use entryKind app.chat' };
-    }
-    const existingKind = this.entryKinds.get(entryKind);
-    if (existingKind && existingKind.pluginId !== pluginId) {
-      return {
-        ok: false,
-        code: 'invalid_entry_kind',
-        error: `Entry kind '${entryKind}' is owned by plugin '${existingKind.pluginId}'`,
-      };
+    if (entryKind !== KERNEL_CHANNEL_ENTRY_KIND) {
+      const owner = this.entryKinds.get(entryKind)?.pluginId;
+      if (owner !== pluginId) {
+        return {
+          ok: false,
+          code: 'invalid_entry_kind',
+          error: owner
+            ? `Entry kind '${entryKind}' is owned by plugin '${owner}'`
+            : `Entry kind '${entryKind}' is not registered by plugin '${pluginId}'`,
+        };
+      }
     }
 
     const deps = this.deps;
@@ -642,32 +644,30 @@ export class KernelChannelService {
     };
   }
 
-  markWithdrawnReceipt(requestId: string): boolean {
-    for (const stored of Array.from(this.receiptHandlers)) {
-      if (stored.handler.matchRequestId(requestId)) {
-        stored.handler.markWithdrawn(requestId);
-        return true;
-      }
+  private ownedReceiptHandler(requestId: string): StoredReceiptHandler | undefined {
+    for (const stored of this.receiptHandlers) {
+      if (requestId.startsWith(`${stored.pluginId}:`) && stored.handler.matchRequestId(requestId)) return stored;
     }
-    return false;
+    return undefined;
+  }
+
+  markWithdrawnReceipt(requestId: string): boolean {
+    const stored = this.ownedReceiptHandler(requestId);
+    stored?.handler.markWithdrawn(requestId);
+    return stored !== undefined;
   }
 
   clearWithdrawnReceipt(requestId: string): boolean {
-    for (const stored of Array.from(this.receiptHandlers)) {
-      if (stored.handler.matchRequestId(requestId)) {
-        stored.handler.clearWithdrawn(requestId);
-        return true;
-      }
-    }
-    return false;
+    const stored = this.ownedReceiptHandler(requestId);
+    stored?.handler.clearWithdrawn(requestId);
+    return stored !== undefined;
   }
 
   async recoverWithdrawnReceipt(requestId: string): Promise<'handled' | 'not_receipt'> {
     for (const stored of Array.from(this.receiptHandlers)) {
-      if (stored.handler.matchRequestId(requestId)) {
-        const outcome = await stored.handler.recoverWithdrawn(requestId);
-        if (outcome === 'handled') return 'handled';
-      }
+      if (!requestId.startsWith(`${stored.pluginId}:`) || !stored.handler.matchRequestId(requestId)) continue;
+      const outcome = await stored.handler.recoverWithdrawn(requestId);
+      if (outcome === 'handled') return 'handled';
     }
     return 'not_receipt';
   }
@@ -675,9 +675,14 @@ export class KernelChannelService {
   // ------------------------------------------------------- entry kinds
   registerEntryKind(pluginId: string, kind: string, spec: KernelEntryKindSpec): () => void {
     assertPluginId(pluginId, 'entry kind');
-    const cleanKind = sanitizeInline(kind, 120);
+    const cleanKind = typeof kind === 'string' ? kind.trim() : '';
     if (!cleanKind || PROTECTED_ENTRY_KINDS.has(cleanKind)) {
       throw new Error(`Invalid or protected entry kind: '${kind}'`);
+    }
+    if (!isPluginOwnedEntryKind(cleanKind, pluginId)) {
+      throw new Error(
+        `Entry kind '${cleanKind}' is outside plugin '${pluginId}' namespace (expected app.${pluginId}-message or plugin.${pluginId}.*)`,
+      );
     }
     const existing = this.entryKinds.get(cleanKind);
     if (existing && existing.pluginId !== pluginId) {
@@ -700,7 +705,14 @@ export class KernelChannelService {
   }
 
   // ------------------------------------------- low-level submission helpers
-  async submitNativeInput(input: KernelSubmitNativeInput): Promise<unknown> {
+  async submitNativeInput(input: KernelSubmitNativeInput, pluginId?: string): Promise<unknown> {
+    if (
+      pluginId !== undefined &&
+      input.entry.kind !== KERNEL_CHANNEL_ENTRY_KIND &&
+      this.entryKinds.get(input.entry.kind)?.pluginId !== pluginId
+    ) {
+      throw new Error(`Kernel plugin '${pluginId}' cannot submit entry kind '${input.entry.kind}'`);
+    }
     if (this.deps?.submitNativeInput) return await this.deps.submitNativeInput(input);
     return await input.conversation.submit(
       {

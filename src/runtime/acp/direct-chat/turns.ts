@@ -26,7 +26,7 @@ import type {
 } from './types.js';
 import type { AcpDirectChatRunnerInternal } from './internal.js';
 import { AcpTurnTranscript } from './transcript.js';
-import { syncRunnerAcpPromptSections } from './prompt-sections-sync.js';
+import { legacyAcpPromptSectionFallback, syncRunnerAcpPromptSections } from './prompt-sections-sync.js';
 import { writePolicyDenyNote } from './policy-deny-note.js';
 
 /** runner 空闲看门狗比 manager 小一档余量，保证超时结算走 runner 语义；manager 仍作兜底。 */
@@ -592,6 +592,7 @@ export async function executeOneTurn(
     const acpCtx = { botId: bot.id, conversationId, sessionKind: session.sessionKind, agentId };
     const pluginSync = await syncRunnerAcpPromptSections({
       harness: this.deps.harness, conversationId, context: acpCtx, seenSnapshots: threadDoc?.acpPromptSnapshots,
+      legacyFallback: legacyAcpPromptSectionFallback(threadDoc),
       listSections: this.deps.listPromptSections, fallbackListSections: (c) => services?.kernelAcpTools?.listPromptSectionsForContext(c) ?? [],
     });
     const buildSystemPrompt = () =>

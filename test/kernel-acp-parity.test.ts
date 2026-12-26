@@ -13,7 +13,11 @@ import { conversationIdOf } from '../src/domain/conversation-id.js';
 import { AppThread } from '../src/domain/docs.js';
 import { KernelAcpService } from '../src/kernel/acp-registry.js';
 import { KernelHarnessService } from '../src/kernel/harness-registry.js';
-import { syncAcpPromptSections } from '../src/runtime/acp/direct-chat/prompt-sections-sync.js';
+import {
+  legacyAcpPromptSectionFallback,
+  syncAcpPromptSections,
+  syncRunnerAcpPromptSections,
+} from '../src/runtime/acp/direct-chat/prompt-sections-sync.js';
 import { buildAcpPlatformSystemPrompt } from '../src/runtime/acp-platform-prompt.js';
 import { AcpPlatformBridge } from '../src/runtime/acp-platform-bridge/bridge.js';
 import { dispatchBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/index.js';
@@ -173,6 +177,58 @@ describe('Kernel tool metadata and built-in fail-closed boundary', () => {
     assert.equal(acp.isBuiltinTool('bridge_acp_send'), false);
     assert.equal(acp.toolMetaOf('bridge_acp_send')?.capability, undefined);
   });
+
+  it('merges dual-registered kernel tool risk from each registry resolved risk (not meta.risk only)', async () => {
+    const { createKernelToolSecurityLookups } = await import('../src/runtime/approval-requester-chain.js');
+    const harness = new KernelHarnessService();
+    const acp = new KernelAcpService();
+    const ext = defineExtension({
+      name: 'kernel:dual-tools',
+      tools: [
+        defineTool({
+          name: 'dual_read',
+          description: 'read',
+          parameters: obj({}),
+          execute: async () => ({ output: [{ type: 'text' as const, text: 'ok' }] }),
+        }),
+        defineTool({
+          name: 'dual_write',
+          description: 'write',
+          parameters: obj({}),
+          execute: async () => ({ output: [{ type: 'text' as const, text: 'ok' }] }),
+        }),
+      ],
+    });
+    // Read-only in BOTH registries via explicit risk flags; neither declares meta.risk.
+    harness.registerExtension({
+      pluginId: 'dual-tools',
+      extension: ext,
+      toolRisks: { dual_read: 'read', dual_write: 'write' },
+    });
+    harness.setPluginBuiltin('dual-tools', true);
+    for (const name of ['dual_read', 'dual_write']) {
+      acp.registerTool({
+        pluginId: 'dual-tools',
+        name,
+        description: name,
+        inputSchema: { type: 'object' },
+        risk: 'read',
+        execute: async () => ({ text: 'ok' }),
+      });
+    }
+    acp.setPluginBuiltin('dual-tools', true);
+    assert.equal(harness.toolMetaOf('dual_read')?.risk, undefined);
+    assert.equal(acp.toolMetaOf('dual_read')?.risk, undefined);
+    assert.equal(harness.toolRiskOf('dual_read'), 'read');
+    assert.equal(acp.toolRiskOf('dual_read'), 'read');
+
+    const lookups = createKernelToolSecurityLookups({ harness, acp });
+    assert.equal(lookups.kernelToolMeta('dual_read')?.risk, 'read');
+    assert.equal(lookups.kernelToolCapability('dual_read'), 'extension.tool.read');
+    // Any write side still fails closed to write.
+    assert.equal(lookups.kernelToolMeta('dual_write')?.risk, 'write');
+    assert.equal(lookups.kernelToolCapability('dual_write'), 'extension.tool.write');
+  });
 });
 
 describe('Dynamic pathArgs enforcement in protectedSecretsRefusal and risk-classifier', () => {
@@ -222,12 +278,59 @@ describe('Dynamic pathArgs enforcement in protectedSecretsRefusal and risk-class
           undefined,
         );
 
-        // Also verify createApprovals enforces protectedSecretsRefusal even under preset: 'open' (non-exempt).
+        // Also verify the real createApprovals/evaluateCall chain: even under preset 'open' a kernel tool
+        // whose pathArg hits secrets is denied with audit, keeps its builtin capability, and third-party
+        // `meta.capability` fails closed to extension.tool.write.
         const { createApprovals } = await import('../src/runtime/approvals.js');
-        const auditRows: Array<{ decision: string; tool: string }> = [];
+        const { createKernelToolSecurityLookups } = await import('../src/runtime/approval-requester-chain.js');
+        const harness = new KernelHarnessService();
+        const acp = new KernelAcpService();
+        const coreExt = defineExtension({
+          name: 'kernel:core-tools',
+          tools: [
+            defineTool({
+              name: 'core_send',
+              description: 'send',
+              parameters: obj({ attachment: str() }),
+              execute: async () => ({ output: [{ type: 'text' as const, text: 'ok' }] }),
+            }),
+          ],
+        });
+        harness.registerExtension({
+          pluginId: 'core-tools',
+          extension: coreExt,
+          toolRisks: { core_send: 'write' },
+          toolMeta: { core_send: { capability: 'bot.message', risk: 'write', pathArgs: ['attachment', 'attachments'] } },
+        });
+        harness.setPluginBuiltin('core-tools', true);
+        const thirdExt = defineExtension({
+          name: 'kernel:third-tools',
+          tools: [
+            defineTool({
+              name: 'third_send',
+              description: 'send',
+              parameters: obj({ attachment: str() }),
+              execute: async () => ({ output: [{ type: 'text' as const, text: 'ok' }] }),
+            }),
+          ],
+        });
+        harness.registerExtension({
+          pluginId: 'third-tools',
+          extension: thirdExt,
+          toolRisks: { third_send: 'write' },
+          toolMeta: { third_send: { capability: 'bot.message', risk: 'write', pathArgs: ['attachment'] } },
+        });
+        const lookups = createKernelToolSecurityLookups({ harness, acp });
+        const kernelToolPathArgs = (tool: string) => {
+          const pathArgs = lookups.toolPathArgs(tool);
+          if (!pathArgs) return undefined;
+          const capability = lookups.kernelToolCapability(tool);
+          return { pathArgs, ...(capability ? { capability } : {}) };
+        };
+        const auditRows: Array<{ decision: string; tool: string; capability: string }> = [];
         const approvals = createApprovals({
           db: {
-            audit: (entry: { decision: string; tool: string }) => auditRows.push(entry),
+            audit: (entry: { decision: string; tool: string; capability: string }) => auditRows.push(entry),
           } as never,
           events: { publish: () => {} } as never,
           store: { resolveCwd: () => workspace } as never,
@@ -235,18 +338,41 @@ describe('Dynamic pathArgs enforcement in protectedSecretsRefusal and risk-class
             bot: { id: 'bot-1', name: 'Bot', security: { preset: 'open' } } as never,
             thread: { cwd: workspace },
           }),
-          isKernelTool: (t: string) => t === 'custom_upload',
+          isKernelTool: (t: string) => harness.hasTool(t) || acp.hasTool(t),
+          isBuiltinKernelTool: lookups.isBuiltinKernelTool,
+          kernelToolMeta: lookups.kernelToolMeta,
+          kernelToolPathArgs,
+          extensionToolRisk: (t: string) => harness.toolRiskOf(t) ?? acp.toolRiskOf(t),
         });
-        // Direct helper check confirms non-exempt secret refusal; approvals.ts wires kernelToolPathArgs in Wave 1A.
-        const directRefusal = protectedSecretsRefusal(
-          'custom_upload',
-          { attachment: path.join(secretsDir, 'api.key') },
-          workspace,
-          lookup,
+
+        const denied = await approvals.evaluateCall({
+          conversationId: 'c1',
+          taskId: '',
+          tool: 'core_send',
+          args: { attachment: path.join(secretsDir, 'api.key') },
+        });
+        assert.equal(denied.decision, 'deny');
+        assert.equal(denied.capability, 'bot.message');
+        assert.ok(denied.reason.includes('secrets'));
+        assert.equal(auditRows.length, 1);
+        assert.equal(auditRows[0]!.decision, 'deny');
+        assert.equal(auditRows[0]!.tool, 'core_send');
+        assert.equal(auditRows[0]!.capability, 'bot.message');
+
+        const thirdParty = await approvals.evaluateCall({
+          conversationId: 'c1',
+          taskId: '',
+          tool: 'third_send',
+          args: { attachment: path.join(workspace, 'safe.txt') },
+        });
+        assert.equal(thirdParty.capability, 'extension.tool.write');
+        assert.equal(thirdParty.decision, 'allow');
+
+        // Plain list-style lookups still fall back to fs.read.outside for direct helper callers.
+        assert.equal(
+          protectedSecretsRefusal('custom_upload', { attachment: path.join(secretsDir, 'api.key') }, workspace, lookup)?.capability,
+          'fs.read.outside',
         );
-        assert.ok(directRefusal?.refused.includes('secrets'));
-        assert.ok(approvals);
-        assert.equal(auditRows.length, 0);
       } finally {
         (PATHS as { data: string; secrets: string }).data = prevData;
         (PATHS as { data: string; secrets: string }).secrets = prevSecrets;
@@ -600,6 +726,111 @@ describe('ACP prompt sections registration, sync diffing, clearing, and cleanup'
     assert.ok(sRemoved.prefix.startsWith('<platform-update>\n'));
     await sRemoved.delivered();
     assert.equal(docState.acpPromptSnapshots, undefined);
+  });
+
+  it('legacy acpFeishuPrompt fallback suppresses redundant updates and migrates to snapshots', async () => {
+    const acp = new KernelAcpService();
+    const docState: { acpPromptSnapshots?: Record<string, string>; acpFeishuPrompt?: string } = {
+      acpFeishuPrompt: 'feishu group rules',
+    };
+    const mockHarness = () =>
+      ({
+        commit: async (fn: (tx: { doc: () => Promise<typeof docState> }) => Promise<void>) => {
+          await fn({ doc: async () => docState });
+        },
+      }) as never;
+    const ctx = { botId: 'bot-1', conversationId: '42', sessionKind: 'dm' as const };
+    const legacyFallback = legacyAcpPromptSectionFallback(docState);
+    assert.deepEqual(legacyFallback, { 'feishu:group': 'feishu group rules' });
+    assert.equal(legacyAcpPromptSectionFallback({ acpFeishuPrompt: '   ' }), undefined);
+    assert.equal(legacyAcpPromptSectionFallback(undefined), undefined);
+
+    acp.registerPromptSection({
+      pluginId: 'feishu',
+      id: 'feishu:group',
+      tag: 'feishu-group',
+      render: () => 'feishu group rules',
+    });
+    // Legacy snapshot matches the rendered section: no duplicate <platform-update> on the first turn after upgrade.
+    const unchanged = await syncRunnerAcpPromptSections({
+      harness: mockHarness,
+      conversationId: '42',
+      context: ctx,
+      listSections: (c) => acp.listPromptSectionsForContext(c),
+      seenSnapshots: docState.acpPromptSnapshots,
+      legacyFallback,
+    });
+    assert.equal(unchanged.prefix, '');
+    assert.deepEqual(unchanged.extraSections, [{ tag: 'feishu-group', text: 'feishu group rules' }]);
+    await unchanged.delivered();
+    // Migrated: snapshot persisted and legacy field removed so later clears do not repeat.
+    assert.deepEqual(docState.acpPromptSnapshots, { 'feishu:group': 'feishu group rules' });
+    assert.equal('acpFeishuPrompt' in docState, false);
+
+    const steady = await syncRunnerAcpPromptSections({
+      harness: mockHarness,
+      conversationId: '42',
+      context: ctx,
+      listSections: (c) => acp.listPromptSectionsForContext(c),
+      seenSnapshots: docState.acpPromptSnapshots,
+      legacyFallback: legacyAcpPromptSectionFallback(docState),
+    });
+    assert.equal(steady.prefix, '');
+
+    // Section removed: emit the cleared notice once, then stay quiet on subsequent turns.
+    acp.removePlugin('feishu');
+    const cleared = await syncRunnerAcpPromptSections({
+      harness: mockHarness,
+      conversationId: '42',
+      context: ctx,
+      listSections: (c) => acp.listPromptSectionsForContext(c),
+      seenSnapshots: docState.acpPromptSnapshots,
+      legacyFallback: legacyAcpPromptSectionFallback(docState),
+    });
+    assert.equal(
+      cleared.prefix,
+      '<platform-update>\nfeishu-group 的相关说明已解除，此前内容不再适用。\n</platform-update>\n\n',
+    );
+    await cleared.delivered();
+    assert.equal(docState.acpPromptSnapshots, undefined);
+
+    const afterClear = await syncRunnerAcpPromptSections({
+      harness: mockHarness,
+      conversationId: '42',
+      context: ctx,
+      listSections: (c) => acp.listPromptSectionsForContext(c),
+      seenSnapshots: docState.acpPromptSnapshots,
+      legacyFallback: legacyAcpPromptSectionFallback(docState),
+    });
+    assert.equal(afterClear.prefix, '');
+  });
+
+  it('legacy acpFeishuPrompt still emits a cleared notice when no active section remains', async () => {
+    const acp = new KernelAcpService();
+    const docState: { acpPromptSnapshots?: Record<string, string>; acpFeishuPrompt?: string } = {
+      acpFeishuPrompt: 'feishu group rules',
+    };
+    const mockHarness = () =>
+      ({
+        commit: async (fn: (tx: { doc: () => Promise<typeof docState> }) => Promise<void>) => {
+          await fn({ doc: async () => docState });
+        },
+      }) as never;
+    const cleared = await syncRunnerAcpPromptSections({
+      harness: mockHarness,
+      conversationId: '42',
+      context: { botId: 'bot-1', conversationId: '42', sessionKind: 'dm' as const },
+      listSections: (c) => acp.listPromptSectionsForContext(c),
+      seenSnapshots: docState.acpPromptSnapshots,
+      legacyFallback: legacyAcpPromptSectionFallback(docState),
+    });
+    assert.equal(
+      cleared.prefix,
+      '<platform-update>\nfeishu-group 的相关说明已解除，此前内容不再适用。\n</platform-update>\n\n',
+    );
+    await cleared.delivered();
+    assert.equal(docState.acpPromptSnapshots, undefined);
+    assert.equal('acpFeishuPrompt' in docState, false);
   });
 
   it('sanitizes extraSections tags in buildAcpPlatformSystemPrompt', () => {

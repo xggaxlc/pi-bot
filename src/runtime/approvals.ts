@@ -31,8 +31,7 @@ import {
   resolveApprovalSource,
   resolveDeferredAutoAllowDetail,
   precheckSkillPromote,
-  type Decision,
-  type RemoteApprovalScope,
+  type Decision, type KernelToolPathLookup, type RemoteApprovalScope,
 } from './approval-helpers.js';
 
 export { isProtectedSecretsTarget, remoteApprovalScope, type Decision, type RemoteApprovalScope };
@@ -107,7 +106,7 @@ export interface ApprovalsDeps {
   isKernelTool?: (toolName: string) => boolean;
   kernelToolMeta?: (toolName: string) => KernelToolMeta | undefined;
   isBuiltinKernelTool?: (toolName: string) => boolean;
-  kernelToolPathArgs?: (toolName: string) => readonly string[] | undefined;
+  kernelToolPathArgs?: KernelToolPathLookup;
   /** D259：主对话审批卡 hold 期间，恢复 input 要插到队列最前再放开 drain。 */
   withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
   submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;

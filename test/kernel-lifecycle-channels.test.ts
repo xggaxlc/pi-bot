@@ -289,7 +289,7 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
     sessionKind: 'dm',
     modelPrompt: 'hi',
     displayText: 'hi',
-    entryKind: 'app.custom-msg',
+    entryKind: 'app.plug-a-message',
     entryDataJson: '{}',
     createdAt: 1,
   });
@@ -339,12 +339,12 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
   assert.deepEqual(receiptEvents, ['mark:plug-a:1', 'clear:plug-a:1', 'recover:plug-a:1']);
 
   // Custom entry kind + native & ACP queue immutability
-  channels.registerEntryKind('plug-a', 'app.custom-msg', { immutable: true, standalone: true });
-  assert.equal(channels.isImmutableEntryKind('app.custom-msg'), true);
+  channels.registerEntryKind('plug-a', 'app.plug-a-message', { immutable: true, standalone: true });
+  assert.equal(channels.isImmutableEntryKind('app.plug-a-message'), true);
 
   const inboxItems = [
     { id: 1, content: 'a', entry: { kind: KERNEL_CHANNEL_ENTRY_KIND, data: {} } },
-    { id: 2, content: 'b', entry: { kind: 'app.custom-msg', data: {} } },
+    { id: 2, content: 'b', entry: { kind: 'app.plug-a-message', data: {} } },
     { id: 3, content: 'c', entry: { kind: 'app.chat', data: { text: 'c' } } },
   ];
   const queue = new ConversationQueue({
@@ -414,12 +414,12 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
     botId: 'b1',
     text: 'hello from slack',
     externalMessageId: 'ext-123',
-    entryKind: 'app.custom-msg',
+    entryKind: 'app.plug-a-message',
     entryData: { custom: true },
     attachments: [{ name: 'a.png', kind: 'image', url: '/u' }],
   });
   assert.equal(ing.ok, true);
-  assert.equal(nativeSent[0]!.entry.kind, 'app.custom-msg');
+  assert.equal(nativeSent[0]!.entry.kind, 'app.plug-a-message');
   assert.equal(nativeSent[0]!.entry.data.custom, true);
   assert.deepEqual(nativeSent[0]!.entry.data.attachments, [{ name: 'a.png', kind: 'image', url: '/u' }]);
 
@@ -435,7 +435,7 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
   // removePlugin clears all registrations
   channels.removePlugin('plug-a');
   assert.equal(channels.getWakeSourceHandler('custom_chat'), undefined);
-  assert.equal(channels.isImmutableEntryKind('app.custom-msg'), false);
+  assert.equal(channels.isImmutableEntryKind('app.plug-a-message'), false);
   assert.equal(channels.markWithdrawnReceipt('plug-a:1'), false);
   assert.equal(channels.listAdapters().length, 0);
 });
@@ -626,7 +626,6 @@ test('verifier-1 regressions: host-only blocks, own-id fencing, immutable ingest
     channelId: 'chat',
     botId: 'b1',
     text: 'locked msg',
-    entryKind: 'plugin.plug-a.msg',
     entryData: { sender: 'alice' },
     immutable: true,
   });
@@ -662,16 +661,18 @@ test('verifier-1 regressions: host-only blocks, own-id fencing, immutable ingest
   // Cross-registry builtin vs third-party collision fails closed
   const lookups = createKernelToolSecurityLookups({
     harness: {
-      hasTool: (t) => t === 'colliding' || t === 'dual_builtin',
-      isBuiltinTool: (t) => t === 'dual_builtin',
-      toolMetaOf: (t) => (t === 'colliding' ? { risk: 'read', pathArgs: ['hPath'] } : { risk: 'write', capability: 'bot.message', pathArgs: ['a'] }),
-      toolPathArgsOf: (t) => (t === 'colliding' ? ['hPath'] : ['a']),
+      hasTool: (t) => t === 'colliding' || t === 'dual_builtin' || t === 'dual_read',
+      isBuiltinTool: (t) => t === 'dual_builtin' || t === 'dual_read',
+      toolRiskOf: (t) => (t === 'dual_builtin' ? 'write' : 'read'),
+      toolMetaOf: (t) => (t === 'colliding' ? { risk: 'read', pathArgs: ['hPath'] } : t === 'dual_read' ? { capability: 'bot.message', pathArgs: ['hPath'] } : { risk: 'write', capability: 'bot.message', pathArgs: ['a'] }),
+      toolPathArgsOf: (t) => (t === 'colliding' ? ['hPath'] : t === 'dual_read' ? ['hPath'] : ['a']),
     },
     acp: {
-      hasTool: (t) => t === 'colliding' || t === 'dual_builtin',
+      hasTool: (t) => t === 'colliding' || t === 'dual_builtin' || t === 'dual_read',
       isBuiltinTool: () => true,
-      toolMetaOf: (t) => (t === 'colliding' ? { risk: 'read', capability: 'bot.message', pathArgs: ['aPath'], describeApproval: () => 'trusted' } : { risk: 'write', capability: 'bot.message', pathArgs: ['b'] }),
-      toolPathArgsOf: (t) => (t === 'colliding' ? ['aPath'] : ['b']),
+      toolRiskOf: (t) => (t === 'dual_builtin' ? 'write' : 'read'),
+      toolMetaOf: (t) => (t === 'colliding' ? { risk: 'read', capability: 'bot.message', pathArgs: ['aPath'], describeApproval: () => 'trusted' } : t === 'dual_read' ? { capability: 'bot.message' } : { risk: 'write', capability: 'bot.message', pathArgs: ['b'] }),
+      toolPathArgsOf: (t) => (t === 'colliding' ? ['aPath'] : t === 'dual_read' ? ['aPath'] : ['b']),
     },
   });
   assert.equal(lookups.isBuiltinKernelTool('colliding'), false);
@@ -681,4 +682,76 @@ test('verifier-1 regressions: host-only blocks, own-id fencing, immutable ingest
   assert.equal(lookups.isBuiltinKernelTool('dual_builtin'), true);
   assert.equal(lookups.kernelToolMeta('dual_builtin')?.capability, 'bot.message');
   assert.deepEqual(lookups.toolPathArgs('dual_builtin'), ['a', 'b']);
+
+  // Dual-registered read-only tools with no meta.risk use each registry's resolved risk.
+  assert.equal(lookups.kernelToolMeta('dual_read')?.risk, 'read');
+  assert.equal(lookups.kernelToolCapability('dual_read'), 'bot.message');
+  assert.equal(lookups.kernelToolCapability('dual_builtin'), 'bot.message');
+});
+
+test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercept/root bypasses', async () => {
+  const { KernelHarnessService } = await import('../src/kernel/harness-registry.js');
+  type GuardedLike = {
+    get(name: string): { hello?: () => string; setPluginBuiltin?: (id: string, b: boolean) => unknown; removePlugin?: (id: string) => unknown };
+    extend(meta?: object): GuardedLike;
+    isolate(name: string, label?: symbol): GuardedLike;
+    intercept(name: string, config?: unknown): GuardedLike;
+    channels: { removePlugin(id: string): unknown };
+    harness: { setPluginBuiltin(id: string, b: boolean): unknown };
+  };
+  const root = new Context();
+  const harness = new KernelHarnessService();
+  const channels = new KernelChannelService();
+  const plainService = { hello: () => 'hello' };
+  root.provide('harness' as never, harness as never);
+  root.provide('channels' as never, channels as never);
+  root.provide('plainService' as never, plainService as never);
+
+  let active = true;
+  const blocked: string[] = [];
+  const guarded = createGuardedPluginContext({
+    pluginId: 'plug-a',
+    pluginCtx: root.extend({}),
+    isActive: () => active,
+    trackDisposer: (fn) => () => fn(),
+    onBlocked: (op) => blocked.push(op),
+  }) as unknown as GuardedLike & { [key: symbol]: GuardedLike };
+
+  // Direct facade still blocks host-only methods.
+  assert.throws(() => guarded.harness.setPluginBuiltin('x', true), /host-only/);
+  // ctx.get('harness') previously returned the raw unguarded service.
+  assert.throws(() => guarded.get('harness').setPluginBuiltin!('x', true), /host-only/);
+  // ctx[Context.services].get('harness') likewise.
+  assert.throws(
+    () => (guarded as unknown as { [key: symbol]: { get(n: string): GuardedLike['harness'] } })[Context.services].get('harness').setPluginBuiltin('x', true),
+    /host-only/,
+  );
+  // extend / isolate / intercept children stay guarded.
+  assert.throws(() => guarded.extend({}).get('channels').removePlugin!('x'), /host-only/);
+  assert.throws(() => guarded.extend({}).channels.removePlugin('x'), /host-only/);
+  assert.throws(() => guarded.isolate('unrelated').get('harness').setPluginBuiltin!('x', true), /host-only/);
+  assert.throws(() => guarded.intercept('plainService', {}).get('harness').setPluginBuiltin!('x', true), /host-only/);
+  // Context.root is wrapped with the same guard (never the raw root context).
+  assert.throws(() => guarded[Context.root].harness.setPluginBuiltin('x', true), /host-only/);
+  assert.throws(() => guarded[Context.root].get('harness').setPluginBuiltin!('x', true), /host-only/);
+
+  // Non-guarded services and ordinary child contexts keep working.
+  assert.equal(guarded.get('plainService').hello?.(), 'hello');
+  assert.equal(
+    (guarded as unknown as { [key: symbol]: { get(n: string): { hello(): string } } })[Context.services].get('plainService').hello(),
+    'hello',
+  );
+  assert.equal(guarded.extend({}).get('plainService').hello?.(), 'hello');
+
+  // Guard forwards its pluginId so channel-service enforces entry-kind ownership (K4).
+  await assert.rejects(
+    () => (guarded.channels as unknown as { submitNativeInput(input: unknown): Promise<unknown> }).submitNativeInput({ entry: { kind: 'app.feishu-message', data: {} } }),
+    /cannot submit entry kind/,
+  );
+
+  // Context.services.set follows the ctx.set fence: blocked (returns false) once inactive.
+  active = false;
+  const services = (guarded as unknown as { [key: symbol]: { set(n: string, v: unknown): boolean } })[Context.services];
+  assert.equal(services.set('plainService', {}), false);
+  assert.ok(blocked.includes('set'));
 });

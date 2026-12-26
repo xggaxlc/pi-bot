@@ -38,7 +38,7 @@ export function createRequesterResolverChain(fallback?: ApprovalRequesterResolve
     },
 
     async resolve(call) {
-      for (const entry of [...entries]) {
+      for (const entry of entries.slice()) {
         try {
           const result = await entry.fn(call);
           if (result) return result;
@@ -93,22 +93,38 @@ export function resolveKernelToolCapability(
       reason: customReason ?? tool,
     };
   }
-  const risk = deps.meta?.risk ?? deps.fallbackRisk;
-  if (risk === 'read') {
+  const capability = kernelToolCapabilityOf(deps);
+  if (capability === 'extension.tool.read') {
     return {
-      capability: 'extension.tool.read',
+      capability,
       reason: customReason ?? `扩展只读工具：${tool}`,
     };
   }
   return {
-    capability: 'extension.tool.write',
+    capability,
     reason: customReason ?? `扩展写操作工具：${tool}`,
   };
+}
+
+/**
+ * Declared capability of a kernel tool without formatting the approval reason: a built-in plugin's
+ * `meta.capability` wins; everything else fails closed to `extension.tool.read` / `extension.tool.write`.
+ */
+export function kernelToolCapabilityOf(deps: {
+  isBuiltin: boolean;
+  meta?: KernelToolMeta;
+  fallbackRisk?: 'read' | 'write';
+}): Capability {
+  if (deps.isBuiltin && deps.meta?.capability && CAPABILITIES.includes(deps.meta.capability)) {
+    return deps.meta.capability;
+  }
+  return (deps.meta?.risk ?? deps.fallbackRisk) === 'read' ? 'extension.tool.read' : 'extension.tool.write';
 }
 
 export interface KernelToolRegistryView {
   hasTool(toolName: string): boolean;
   isBuiltinTool(toolName: string): boolean;
+  toolRiskOf(toolName: string): 'read' | 'write' | undefined;
   toolMetaOf(toolName: string): KernelToolMeta | undefined;
   toolPathArgsOf(toolName: string): readonly string[] | undefined;
 }
@@ -127,6 +143,7 @@ export function createKernelToolSecurityLookups(kernel?: {
   toolPathArgs: (tool: string) => readonly string[] | undefined;
   isBuiltinKernelTool: (tool: string) => boolean;
   kernelToolMeta: (tool: string) => KernelToolMeta | undefined;
+  kernelToolCapability: (tool: string) => Capability | undefined;
 } {
   const toolPathArgs = (tool: string): readonly string[] | undefined => {
     const h = kernel?.harness.toolPathArgsOf(tool);
@@ -153,7 +170,8 @@ export function createKernelToolSecurityLookups(kernel?: {
     const aMeta = inA ? kernel.acp.toolMetaOf(tool) : undefined;
     if (!(inH && inA)) return hMeta ?? aMeta;
     const mergedPathArgs = toolPathArgs(tool);
-    const risk: 'read' | 'write' = hMeta?.risk === 'read' && aMeta?.risk === 'read' ? 'read' : 'write';
+    const risk: 'read' | 'write' =
+      kernel.harness.toolRiskOf(tool) === 'read' && kernel.acp.toolRiskOf(tool) === 'read' ? 'read' : 'write';
     if (isBuiltinKernelTool(tool)) {
       const base = hMeta ?? aMeta;
       return {
@@ -168,5 +186,21 @@ export function createKernelToolSecurityLookups(kernel?: {
     };
   };
 
-  return { toolPathArgs, isBuiltinKernelTool, kernelToolMeta };
+  const kernelToolCapability = (tool: string): Capability | undefined => {
+    if (!kernel) return undefined;
+    const inH = kernel.harness.hasTool(tool);
+    const inA = kernel.acp.hasTool(tool);
+    if (!inH && !inA) return undefined;
+    const hRisk = inH ? kernel.harness.toolRiskOf(tool) : undefined;
+    const aRisk = inA ? kernel.acp.toolRiskOf(tool) : undefined;
+    const fallbackRisk: 'read' | 'write' | undefined =
+      inH && inA ? (hRisk === 'read' && aRisk === 'read' ? 'read' : 'write') : (hRisk ?? aRisk);
+    return kernelToolCapabilityOf({
+      isBuiltin: isBuiltinKernelTool(tool),
+      meta: kernelToolMeta(tool),
+      fallbackRisk,
+    });
+  };
+
+  return { toolPathArgs, isBuiltinKernelTool, kernelToolMeta, kernelToolCapability };
 }

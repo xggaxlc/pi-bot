@@ -166,6 +166,20 @@ export function isAllowedTransferEntryKind(kind: string): boolean {
 }
 
 /**
+ * Whether `kind` is a plugin-owned entry kind for `pluginId` (the kernel `ctx.channels.registerEntryKind`
+ * rule, shared with the transfer whitelist above to avoid drift): `app.<pluginId>-message` or
+ * `plugin.<pluginId>.<safe-segments>`, total length ≤ 128. Core kinds (`pi.*`, `app.note`, …) never match.
+ */
+export function isPluginOwnedEntryKind(kind: string, pluginId: string): boolean {
+  if (typeof kind !== 'string' || typeof pluginId !== 'string' || !kind || !pluginId) return false;
+  if (kind.length > MAX_TRANSFER_ENTRY_KIND_LEN) return false;
+  return (
+    (kind === `app.${pluginId}-message` && TRANSFER_APP_MESSAGE_KIND_RE.test(kind)) ||
+    (kind.startsWith(`plugin.${pluginId}.`) && TRANSFER_PLUGIN_ENTRY_KIND_RE.test(kind))
+  );
+}
+
+/**
  * 密钥类字段名判定：导入端扫描（整包拒绝）与导出端剔除（不进包）共用这一份，不再各抄一遍正则。
  *
  * 口径是**后缀**而不是整键：`botToken` / `openaiApiKey` / `privateKey` / `x-api-key` / `OPENAI_API_KEY`

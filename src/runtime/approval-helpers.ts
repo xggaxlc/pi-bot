@@ -295,6 +295,16 @@ export interface SecretsRefusal {
 }
 
 /**
+ * Kernel tool path-arg lookup: a plain list of path-like arg keys, or the keys plus the tool's declared
+ * capability so a secrets hit keeps the tool's own capability (e.g. `bot.message`) instead of
+ * degrading to `fs.read.outside`.
+ */
+export type KernelToolPathLookup = (tool: string) =>
+  | readonly string[]
+  | { pathArgs?: readonly string[]; capability?: Capability }
+  | undefined;
+
+/**
  * 一条硬规则、两份候选源：文件工具看 `path` 参数，shell 工具看命令行。命中就返回 deny 的形状。
  *
  * 为什么 shell 也要算进来：`bash` 一直在硬规则之外 —— 策略 `allow`（含全局 `open`、后台 `auto_allow`）时
@@ -321,7 +331,7 @@ export function protectedSecretsRefusal(
   tool: string,
   args: Record<string, unknown>,
   root: string,
-  kernelToolPathArgs?: (tool: string) => readonly string[] | undefined,
+  kernelToolPathArgs?: KernelToolPathLookup,
 ): SecretsRefusal | undefined {
   if (SHELL_TOOLS.has(tool)) {
     const hit = findProtectedSecretsInCommand(root, typeof args.command === 'string' ? args.command : '');
@@ -349,11 +359,13 @@ export function protectedSecretsRefusal(
       return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
     }
   }
-  const dynamicKeys = kernelToolPathArgs?.(tool);
+  const lookup = kernelToolPathArgs?.(tool);
+  const info = lookup && !Array.isArray(lookup) ? (lookup as { pathArgs?: readonly string[]; capability?: Capability }) : undefined;
+  const dynamicKeys = lookup ? (Array.isArray(lookup) ? (lookup as readonly string[]) : info?.pathArgs) : undefined;
   if (dynamicKeys && dynamicKeys.length > 0) {
     for (const rawPath of collectArgPathCandidates(args, dynamicKeys)) {
       if (isProtectedSecretsTarget(root, rawPath)) {
-        return { capability: 'fs.read.outside', refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+        return { capability: info?.capability ?? 'fs.read.outside', refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
       }
     }
   }

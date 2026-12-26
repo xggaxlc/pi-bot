@@ -115,7 +115,7 @@ export default defineKernelPlugin({
 | `http` | 动态挂载 `/api/p/:id/*`、`/api/webhooks/p/:id/*` 与 WebSocket `/api/p/:id<path>` |
 | `lifecycle` | 宿主生命周期与运行时原语：`onBeforeResume` / `onReady` / `onBeforeStop` / `onBotPurged` / `onRetention` / `onConversationRunEnded` 与 `dataDir`、`resetThread`、`harness`、`subscribeConversation` 等 |
 | `media` | 宿主原生 `sharp` 图片处理（`encodeRaw`、`transcode`、`metadata`），插件无需自带原生二进制 |
-| `uploads` | 统一上传与出站文件服务（`storeInboundAttachments`、`buildNativeContent`、`trashBotUploads`、`uploadPath`、`uploadUrl`、`detectImageMime`、`readOutboundFile`，复用 `O_NOFOLLOW` 与 `outbound-files` 边界） |
+| `uploads` | 统一上传与出站文件服务（`storeInboundAttachments`、`buildNativeContent`、`trashBotUploads`、`uploadPath`、`uploadUrl`、`listBotUploads`、`detectImageMime`、`readOutboundFile`，复用 `O_NOFOLLOW` 与 `outbound-files` 边界） |
 | `secrets` | 插件隔离凭据库（`${PI_BOT_DATA}/secrets/plugins/<id>.json`，`0o600`） |
 | `storage` | 插件隔离数据目录与 WAL SQLite（`${PI_BOT_DATA}/plugin-data/<id>/`） |
 | `channels` | 统一外部渠道原语：入站分流、`<untrusted_data>` 隔离、幂等去重、出站适配器、`registerWakeSource` / `registerReceiptHandler` / `registerEntryKind` 及提交/结果查询原语 |
@@ -152,6 +152,9 @@ export default defineKernelPlugin({
   - `ctx.channels.registerAdapter(pluginId, { channelId, onDeliver? })` 返回可逆 disposer，插件卸载/热重载时自动通过 `removePlugin(pluginId)` 清理。
   - `ctx.channels.notifyDelivery(channelId, reply)` 安全通知对应渠道的全部已注册适配器（单个适配器抛错不影响其余适配器）。
   - `ctx.channels.listAdapters()` 查看当前活跃渠道适配器清单。
+- **自定义 entry kind（插件命名空间）**：`ctx.channels.registerEntryKind(pluginId, kind, spec)` 只接受本插件命名空间 `app.<pluginId>-message` 或 `plugin.<pluginId>.<segments>`（总长 ≤128，与 Bot 迁移白名单共用同一套规则）；核心 kind（`pi.*`、`app.note`、`app.acp-reply` 等）不可注册。`ingest` 省略 `entryKind` 时为默认 `app.kernel-channel-message`，否则必须是同一 `pluginId` 已注册的 kind，否则返回 `{ ok: false, code: 'invalid_entry_kind' }`。
+- **回执处理归属**：`registerReceiptHandler(pluginId, handler)` 只接收 `<pluginId>:` 前缀的 `requestId`；`markWithdrawnReceipt` / `clearWithdrawnReceipt` / `recoverWithdrawnReceipt` 先按前缀过滤再调用 `matchRequestId`，宽匹配插件无法截走其他插件的回执。
+- **受守卫提交**：经守卫 `ctx.channels.submitNativeInput(input)` 调用时会附上当前 `pluginId`，`entry.kind` 必须是默认 kind 或该插件已注册的 kind，否则抛错（守卫外直接调用 `channels.submitNativeInput(input)` 保持兼容）。
 
 ```ts
 const offAdapter = ctx.channels.registerAdapter('feishu-swarm-bridge', {

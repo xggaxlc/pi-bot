@@ -34,6 +34,16 @@ function defaultClearedNotice(tag: string): string {
 }
 
 /**
+ * Recover the pre-kernel single-field snapshot (`AppThread.acpFeishuPrompt`, keyed as `feishu:group`)
+ * from a legacy thread document so upgraded ACP sessions neither re-send nor miss a cleared notice.
+ */
+export function legacyAcpPromptSectionFallback(doc: unknown): Record<string, string> | undefined {
+  const legacy = (doc as { acpFeishuPrompt?: unknown } | undefined)?.acpFeishuPrompt;
+  if (typeof legacy !== 'string' || !legacy.trim()) return undefined;
+  return { 'feishu:group': legacy.trim() };
+}
+
+/**
  * Generic live-session prompt section synchronizer for kernel ACP prompt sections.
  *
  * ACP only accepts a system prompt at `session/new`, so active sessions receive one
@@ -45,7 +55,8 @@ export async function syncAcpPromptSections(
 ): Promise<AcpPromptSectionsSyncResult> {
   const seen = input.seenSnapshots ?? {};
   const legacy = input.legacyFallback ?? {};
-  const hasSeen = Object.keys(seen).length > 0;
+  const legacyIds = Object.keys(legacy);
+  const hasSeen = Object.keys(seen).length > 0 || legacyIds.length > 0;
   if (input.sections.length === 0 && !hasSeen) {
     return { extraSections: [], prefix: '', delivered: async () => {} };
   }
@@ -53,6 +64,9 @@ export async function syncAcpPromptSections(
   const extraSections: AcpPromptSectionEntry[] = [];
   const updateChunks: string[] = [];
   const updates = new Map<string, string | undefined>();
+  /** Unchanged snapshots recovered from the legacy single-field doc; persisted when migrating. */
+  const carriedSnapshots: Record<string, string> = {};
+  const handledLegacyIds = new Set<string>();
   const activeIds = new Set<string>();
 
   for (const section of input.sections) {
@@ -66,12 +80,22 @@ export async function syncAcpPromptSections(
     }
     const text = typeof raw === 'string' ? raw.trim() : '';
     const hasExplicitSeen = Object.prototype.hasOwnProperty.call(seen, section.id);
+    const hasLegacy = Object.prototype.hasOwnProperty.call(legacy, section.id);
     const prev = hasExplicitSeen ? seen[section.id] ?? '' : legacy[section.id] ?? '';
 
     if (text) {
       extraSections.push({ tag: section.tag, text });
     }
-    if (text === prev) continue;
+    if (text === prev) {
+      if (!hasExplicitSeen && hasLegacy) {
+        if (prev) carriedSnapshots[section.id] = prev;
+        handledLegacyIds.add(section.id);
+      } else if (hasLegacy) {
+        handledLegacyIds.add(section.id);
+      }
+      continue;
+    }
+    if (hasLegacy) handledLegacyIds.add(section.id);
 
     if (text) {
       updates.set(section.id, text);
@@ -82,16 +106,22 @@ export async function syncAcpPromptSections(
     }
   }
 
-  for (const [staleId, prevValue] of Object.entries(seen)) {
+  for (const staleId of new Set([...Object.keys(seen), ...legacyIds])) {
     if (activeIds.has(staleId)) continue;
+    const prevValue = seen[staleId] ?? legacy[staleId];
     updates.set(staleId, undefined);
+    if (Object.prototype.hasOwnProperty.call(legacy, staleId)) handledLegacyIds.add(staleId);
     if (prevValue) {
       const safeTag = staleId.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-+|-+$/g, '') || staleId;
       updateChunks.push(defaultClearedNotice(safeTag));
     }
   }
 
-  const changed = updates.size > 0;
+  const carriedIds = Object.keys(carriedSnapshots);
+  const changed = updates.size > 0 || carriedIds.length > 0;
+  // Migrate the legacy field away only once every legacy key has been superseded (unchanged values
+  // are carried into `acpPromptSnapshots`); otherwise a render failure could lose the baseline.
+  const legacyFullyHandled = legacyIds.length > 0 && legacyIds.every((id) => handledLegacyIds.has(id));
   const prefix = updateChunks.length > 0 ? `<platform-update>\n${updateChunks.join('\n\n')}\n</platform-update>\n\n` : '';
   const cid = conversationIdOf(input.conversationId);
 
@@ -103,12 +133,14 @@ export async function syncAcpPromptSections(
       await input.harness().commit(async (tx) => {
         const doc = await tx.doc(AppThread, cid);
         const next: Record<string, string> = doc.acpPromptSnapshots ? { ...doc.acpPromptSnapshots } : {};
+        for (const id of carriedIds) next[id] = carriedSnapshots[id]!;
         for (const [id, value] of updates.entries()) {
           if (value) next[id] = value;
           else delete next[id];
         }
         if (Object.keys(next).length > 0) doc.acpPromptSnapshots = next;
         else delete doc.acpPromptSnapshots;
+        if (legacyFullyHandled) delete (doc as { acpFeishuPrompt?: unknown }).acpFeishuPrompt;
       }, ctx);
     },
   };
@@ -121,6 +153,7 @@ export async function syncRunnerAcpPromptSections(input: {
   listSections?: (context: AcpBridgeSessionContext) => readonly KernelAcpPromptSectionDescriptor[];
   fallbackListSections?: (context: AcpBridgeSessionContext) => readonly KernelAcpPromptSectionDescriptor[];
   seenSnapshots?: Readonly<Record<string, string>>;
+  legacyFallback?: Readonly<Record<string, string>>;
 }): Promise<AcpPromptSectionsSyncResult> {
   const sections = input.listSections
     ? input.listSections(input.context)
@@ -131,5 +164,6 @@ export async function syncRunnerAcpPromptSections(input: {
     context: input.context,
     sections,
     seenSnapshots: input.seenSnapshots,
+    legacyFallback: input.legacyFallback,
   });
 }

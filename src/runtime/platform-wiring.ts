@@ -154,7 +154,7 @@ export interface PlatformCollaborators {
 
 /** Instantiate and wire all internal collaborators for `Platform`. */
 export function createPlatformCollaborators(host: PlatformWiringHost): PlatformCollaborators {
-  const { toolPathArgs, isBuiltinKernelTool, kernelToolMeta } = createKernelToolSecurityLookups(host.kernel);
+  const { toolPathArgs, isBuiltinKernelTool, kernelToolMeta, kernelToolCapability } = createKernelToolSecurityLookups(host.kernel);
   const usagePost = createUsagePost({ db: host.db, harness: host.harness });
   const migrations = createMigrations({ store: host.store });
   const approvals = createApprovals({
@@ -167,7 +167,12 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     isKernelTool: host.isKernelTool,
     kernelToolMeta,
     isBuiltinKernelTool,
-    kernelToolPathArgs: toolPathArgs,
+    kernelToolPathArgs: (tool) => {
+      const pathArgs = toolPathArgs(tool);
+      if (!pathArgs) return undefined;
+      const capability = kernelToolCapability(tool);
+      return { pathArgs, ...(capability ? { capability } : {}) };
+    },
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
   });
