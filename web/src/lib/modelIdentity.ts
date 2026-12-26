@@ -85,3 +85,67 @@ export function modelTag(model: Pick<ModelInfo, 'id' | 'name'> | null | undefine
   if (normalizeForTagCompare(label).includes(normalizeForTagCompare(prefix))) return undefined;
   return prefix;
 }
+
+export interface ModelDisplayItem {
+  key: string;
+  label: string;
+  meta?: string;
+}
+
+function modelDisplayKey(item: Pick<ModelDisplayItem, 'label' | 'meta'>): string {
+  return `${item.label}\u0000${item.meta ?? ''}`;
+}
+
+/**
+ * Resolve visible `(label, meta)` collisions among models in the same group while keeping
+ * non-colliding items unchanged.
+ *
+ * 1. If colliding items lack a `meta` badge and have a path prefix (e.g. `grok/grok-4.7` named
+ *    `Grok 4.7` where `modelTag` omitted `grok`), show that prefix as `meta`.
+ * 2. If any collisions remain (same prefix or multiple bare ids), show each colliding item's
+ *    full model `id` as `meta`.
+ */
+export function disambiguateModelItems<T extends ModelDisplayItem>(
+  items: readonly T[],
+  getId: (item: T) => string,
+): T[] {
+  if (items.length <= 1) return [...items];
+  const next = items.map((item) => item);
+
+  const findCollisions = (list: readonly T[]): Map<string, number[]> => {
+    const buckets = new Map<string, number[]>();
+    for (let i = 0; i < list.length; i++) {
+      const k = modelDisplayKey(list[i]!);
+      const bucket = buckets.get(k);
+      if (bucket) bucket.push(i);
+      else buckets.set(k, [i]);
+    }
+    for (const [k, indices] of Array.from(buckets.entries())) {
+      if (indices.length <= 1) buckets.delete(k);
+    }
+    return buckets;
+  };
+
+  for (const indices of findCollisions(next).values()) {
+    for (const idx of indices) {
+      const item = next[idx]!;
+      if (item.meta) continue;
+      const prefix = modelPathPrefix(getId(item));
+      if (prefix) {
+        next[idx] = { ...item, meta: prefix };
+      }
+    }
+  }
+
+  for (const indices of findCollisions(next).values()) {
+    for (const idx of indices) {
+      const item = next[idx]!;
+      const id = getId(item);
+      if (id && item.meta !== id) {
+        next[idx] = { ...item, meta: id };
+      }
+    }
+  }
+
+  return next;
+}
