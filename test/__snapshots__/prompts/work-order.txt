@@ -149,7 +149,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13813 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13823 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -980,7 +980,7 @@
           },
           "label": {
             "type": "string",
-            "description": "卡片展示的凭据标题（例如「GitHub Personal Access Token」）。"
+            "description": "卡片展示的凭据标题（最多 120 字符，例如「GitHub Personal Access Token」）。"
           },
           "reason": {
             "type": "string",

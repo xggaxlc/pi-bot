@@ -605,3 +605,69 @@ test('启动对账超过 500 条待触发提醒：第 500 条之后的存活任�
   }
 });
 
+
+test('followup_set reason 长度上限提示与超长报错文案', async () => {
+  const { buildFollowUpToolDefinitions } = await import(
+    '../src/runtime/acp-platform-bridge/tool-definitions/followups.js'
+  );
+  const bot = platform.store.createBot({ name: 'FollowUpLenBot', model: fakeModel });
+  const dm = await platform.ensureDmThread(bot.id);
+  const convId = String(dm.id);
+  const services = getServices();
+  const ext = createFollowUpPlugin(services);
+  const setTool = ext.tools!.find((t) => t.name === 'followup_set')!;
+
+  const nativeReasonDesc = (
+    setTool.parameters as { properties?: { reason?: { description?: string } } }
+  ).properties?.reason?.description;
+  assert.ok(nativeReasonDesc?.includes('500 字符'), `原生 schema 应写明 500 字符上限，实际: ${nativeReasonDesc}`);
+
+  const bridgeSet = buildFollowUpToolDefinitions().find((t) => t.name === 'followup_set');
+  const bridgeReasonDesc = (
+    bridgeSet?.inputSchema as { properties?: { reason?: { description?: string } } } | undefined
+  )?.properties?.reason?.description;
+  assert.equal(bridgeReasonDesc, nativeReasonDesc, 'ACP 桥接 schema 应复用原生 followup_set 定义');
+
+  // 恰好 500 字符（含首尾空白 trim 后为 500）应通过
+  const okRes = await services.scheduleFollowUp({
+    botId: bot.id,
+    conversationId: convId,
+    reason: `  ${'a'.repeat(500)}  `,
+    delaySec: 600,
+  });
+  assert.equal(okRes.ok, true);
+  if (!okRes.ok) throw new Error('unreachable');
+  assert.equal(okRes.followUp.reason.length, 500);
+  await services.cancelFollowUp({ id: okRes.followUp.id, conversationId: convId });
+
+  // 501 字符应返回 ok: false 且给出当前字符数、上限与超出量
+  const tooLongRes = await services.scheduleFollowUp({
+    botId: bot.id,
+    conversationId: convId,
+    reason: 'a'.repeat(501),
+    delaySec: 600,
+  });
+  assert.equal(tooLongRes.ok, false);
+  if (tooLongRes.ok) throw new Error('unreachable');
+  assert.ok(
+    tooLongRes.message.includes('当前 501 字符，上限 500 字符（超出 1 字符）'),
+    `报错应含实际字符数与超出量，实际: ${tooLongRes.message}`,
+  );
+
+  // 通过工具执行也返回相同报错文案
+  const dmApi = {
+    conversationId: dm.id,
+    snapshot: async (_docDef: unknown, id: unknown) =>
+      await platform.harnessInstance.commit(async (tx) => {
+        const d = await tx.doc(AppThread, id as never);
+        return { botId: d.botId, kind: d.kind, taskId: d.taskId };
+      }, ctx),
+  };
+  const toolRes = await setTool.execute({ reason: 'a'.repeat(501), delaySec: 600 }, dmApi as never, ctx);
+  assert.equal(toolRes.isError, true);
+  const toolText = toolRes.output.map((part) => (part.type === 'text' ? part.text : '')).join('');
+  assert.ok(
+    toolText.includes('当前 501 字符，上限 500 字符（超出 1 字符）'),
+    `工具报错应含实际字符数与超出量，实际: ${toolText}`,
+  );
+});

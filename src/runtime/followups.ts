@@ -166,7 +166,10 @@ export class FollowUpService {
       return { ok: false, message: '请填写简短的跟进原因（reason）。' };
     }
     if (reason.length > 500) {
-      return { ok: false, message: '跟进原因过长，请控制在 500 字以内。' };
+      return {
+        ok: false,
+        message: `跟进原因过长：当前 ${reason.length} 字符，上限 500 字符（超出 ${reason.length - 500} 字符）。请精简至 500 字符以内后重试（建议保留核心动作与目标，去掉长 hash 或大段重复说明）。`,
+      };
     }
 
     const hasDelay = input.delaySec !== undefined;

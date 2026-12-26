@@ -19,7 +19,7 @@ export function buildSecretsToolDefinitions(): McpToolDef[] {
           },
           label: {
             type: 'string',
-            description: '卡片展示的凭据标题（例如「GitHub Personal Access Token」）。',
+            description: '卡片展示的凭据标题（最多 120 字符，例如「GitHub Personal Access Token」）。',
           },
           reason: {
             type: 'string',
