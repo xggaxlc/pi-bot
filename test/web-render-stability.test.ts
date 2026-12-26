@@ -16,10 +16,11 @@ const { botsSignature, messageRendererPropsEqual, splitBotMentions } = await imp
 const { botsContentKey } = await importWeb<{
   botsContentKey: (bots?: { id: string; name: string; avatar?: string }[]) => string;
 }>('features/chat/entry/rowModel');
-const { modelKey, modelPathPrefix, modelLabel } = await importWeb<{
+const { modelKey, modelPathPrefix, modelLabel, modelTag } = await importWeb<{
   modelKey: (model?: any) => string;
   modelPathPrefix: (model?: any) => string;
   modelLabel: (model?: any) => string;
+  modelTag: (model?: any) => string | undefined;
 }>('lib/modelIdentity');
 
 const webSrc = (relative: string): string => readWebSource(relative);
@@ -113,17 +114,60 @@ test('modelPathPrefix takes everything before the LAST slash, and shows nothing 
   assert.equal(modelPathPrefix('cpa/'), 'cpa');
 });
 
-test('modelLabel appends the id prefix, and only when there is one', () => {
-  assert.equal(modelLabel({ id: 'cpa/grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7（cpa）');
-  assert.equal(modelLabel({ id: 'grok/grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7（grok）');
-  assert.equal(modelLabel({ id: 'a/b/model', name: 'Model' }), 'Model（a/b）');
+test('modelLabel returns a clean primary name and modelTag adds the channel badge only when needed', () => {
+  assert.equal(modelLabel({ id: 'cpa/grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7');
+  assert.equal(modelTag({ id: 'cpa/grok-4.7', name: 'Grok 4.7' }), 'cpa');
 
-  // Bare ids are left alone — no `（）` with nothing inside.
+  assert.equal(modelLabel({ id: 'workbuddy/kimi-k3.2-flash', name: 'workbuddy/kimi-k3.2-flash' }), 'kimi-k3.2-flash');
+  assert.equal(modelTag({ id: 'workbuddy/kimi-k3.2-flash', name: 'workbuddy/kimi-k3.2-flash' }), 'workbuddy');
+
+  assert.equal(
+    modelLabel({ id: 'workbuddy/kimi-k3.2-flash', name: 'workbuddy/kimi-k3.2-flash-preview' }),
+    'kimi-k3.2-flash-preview',
+  );
+  assert.equal(
+    modelTag({ id: 'workbuddy/kimi-k3.2-flash', name: 'workbuddy/kimi-k3.2-flash-preview' }),
+    'workbuddy',
+  );
+
+  // Names that already carry the channel prefix skip the redundant right-hand badge (including separator variants).
+  assert.equal(
+    modelLabel({ id: 'workbuddy/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash · WorkBuddy' }),
+    'DeepSeek V4.1 Flash · WorkBuddy',
+  );
+  assert.equal(
+    modelTag({ id: 'workbuddy/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash · WorkBuddy' }),
+    undefined,
+  );
+  assert.equal(
+    modelLabel({ id: 'opencode-go/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash · OpenCode Go' }),
+    'DeepSeek V4.1 Flash · OpenCode Go',
+  );
+  assert.equal(
+    modelTag({ id: 'opencode-go/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash · OpenCode Go' }),
+    undefined,
+  );
+  assert.equal(modelLabel({ id: 'grok/grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7');
+  assert.equal(modelTag({ id: 'grok/grok-4.7', name: 'Grok 4.7' }), undefined);
+
+  assert.equal(modelLabel({ id: 'workbuddy/kimi-k3.2-flash', name: 'Kimi K3.2 Flash' }), 'Kimi K3.2 Flash');
+  assert.equal(modelTag({ id: 'workbuddy/kimi-k3.2-flash', name: 'Kimi K3.2 Flash' }), 'workbuddy');
+
+  assert.equal(modelLabel({ id: 'a/b/model', name: 'Model' }), 'Model');
+  assert.equal(modelTag({ id: 'a/b/model', name: 'Model' }), 'a/b');
+
+  // Bare ids have no prefix and no tag.
   assert.equal(modelLabel({ id: 'grok-4.7', name: 'Grok 4.7' }), 'Grok 4.7');
+  assert.equal(modelTag({ id: 'grok-4.7', name: 'Grok 4.7' }), undefined);
 
-  // Missing name falls back to the id itself, prefix included once.
-  assert.equal(modelLabel({ id: 'cpa/grok-4.7', name: '' }), 'cpa/grok-4.7（cpa）');
+  // Missing name falls back to baseId (keeping full id only if nothing follows a trailing slash).
+  assert.equal(modelLabel({ id: 'cpa/grok-4.7', name: '' }), 'grok-4.7');
+  assert.equal(modelTag({ id: 'cpa/grok-4.7', name: '' }), 'cpa');
+  assert.equal(modelLabel({ id: 'cpa/', name: '' }), 'cpa/');
+  assert.equal(modelTag({ id: 'cpa/', name: '' }), undefined);
+
   assert.equal(modelLabel(undefined), '');
+  assert.equal(modelTag(undefined), undefined);
 });
 
 test('ModelSelector keys and matches on the (provider, id) pair, never on the bare id', () => {
@@ -143,8 +187,9 @@ test('ModelSelector keys and matches on the (provider, id) pair, never on the ba
   // The old `find((m) => m.id === modelId)` selected the first provider that declared that id.
   assert.doesNotMatch(source, /find\(\(m\)\s*=>\s*m\.id\s*===/, 'matching on id alone is the C2 data bug');
 
-  // Display goes through modelLabel (id prefix), not the bare name and not the provider field.
-  assert.match(source, /label: modelLabel\(model\)/, 'each option is labelled with its id prefix');
+  // Display goes through modelLabel (clean primary name) and modelTag (optional right-hand channel badge).
+  assert.match(source, /label: modelLabel\(model\)/, 'each option uses modelLabel for its primary name');
+  assert.match(source, /meta: modelTag\(model\)/, 'each option passes modelTag for its optional right-hand badge');
   assert.match(pickerPanel, /\{item\.label\}/, 'panel renders the formatted label');
   assert.match(state, /modelLabel\(currentModelObj\)/, 'the trigger shows the same label');
 });
