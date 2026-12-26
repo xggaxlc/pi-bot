@@ -517,14 +517,16 @@
 
 /* Motion demo strip */
 .pb-skins-demo {
-  margin: 0 16px 12px;
-  padding: 10px 12px;
+  margin: 12px 16px 14px;
+  padding: 12px 14px 16px;
   border-radius: 12px;
   background: var(--pbs-canvas);
   border: 1px solid var(--pbs-border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .pb-skins-demo-head {
@@ -548,15 +550,20 @@
 .pb-skins-demo-bubbles {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
+  min-height: 72px;
+  overflow: visible;
+  box-sizing: border-box;
 }
 
 .pb-skins-demo-b {
   max-width: 82%;
-  padding: 5px 10px;
+  padding: 6px 12px;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.5;
   border-radius: 13px;
+  flex-shrink: 0;
+  box-sizing: border-box;
 }
 
 .pb-skins-demo-b-u {
@@ -623,7 +630,7 @@
     font-size: 11px;
   }
   .pb-skins-demo {
-    margin: 0 12px 12px;
+    margin: 12px 12px 14px;
   }
 }
 

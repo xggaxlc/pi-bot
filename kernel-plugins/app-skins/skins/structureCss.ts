@@ -138,6 +138,12 @@ export function buildStructureCss(scopeSelector: string, params: Partial<SkinStr
     "[data-process-group] div.border-l span.absolute.rounded-full",
   ]);
 
+  const l2DotTrack = sel([
+    '.chat-scroll-pane [data-process-group] [data-process-track] span.absolute.rounded-full',
+    '[data-chat-scroll] [data-process-group] [data-process-track] span.absolute.rounded-full',
+    '[data-tool-step-row] > div.relative > span.absolute.rounded-full',
+  ]);
+
   const l3Card = sel([
     '[data-tool-panel]',
     "[data-process-group] div.min-w-0.overflow-hidden.bg-\\[var\\(--bg-surface\\)\\]",
@@ -662,9 +668,6 @@ ${s} [data-thread-note] > span {
     padding-left: 10px !important;
     max-width: 100% !important;
   }
-  ${l2Dot} {
-    left: -24.5px !important;
-  }
   /* User bubble max width 88% on phones */
   ${s} .chat-scroll-pane [data-user-bubble],
   ${s} .chat-scroll-pane div.max-w-\\[min\\(85\\%\\,600px\\)\\] {
@@ -712,7 +715,7 @@ ${s} [data-thread-note] > span {
   }
   ${s}[data-skin-mobile-full='1'] .chat-scroll-pane [data-process-group] [data-process-track],
   ${s}[data-skin-mobile-full='1'] [data-chat-scroll] [data-process-track] {
-    margin-left: 0 !important;
+    margin-left: 2px !important;
     padding-left: 10px !important;
   }
 }
@@ -786,7 +789,7 @@ ${s} [data-process-group] > div:first-of-type > button.h-6 {
 }
 
 ${trackLine} {
-  border-left-color: var(--border-strong) !important;
+  border-left-color: color-mix(in srgb, var(--text-muted) 42%, transparent) !important;
 }
 ${l2Row} {
   background: transparent !important;
@@ -808,8 +811,23 @@ ${s} [data-process-group] .pibot-collapse-inner .min-w-0.pl-3 > div.relative > b
 ${l2Dot} {
   width: 6px !important;
   height: 6px !important;
-  left: -26.5px !important;
+  left: -27.5px !important;
   border-width: 1px !important;
+  border-color: var(--bg-surface) !important;
+  box-sizing: border-box !important;
+}
+/* Dot centers sit on the track's left border center:
+   cssLeft = -(trackPaddingLeft + rowPaddingLeft + dotWidth/2 + trackBorderLeftWidth/2).
+   Desktop track pl=12px, row pl-3=12px, dot=6px, track border=1px -> -(12+12+3+0.5) = -27.5px.
+   Mobile track pl=10px (both mobileFullWidth on & off), row pl-3=12px -> -(10+12+3+0.5) = -25.5px.
+   High-specificity selectors placed after Section 4 media queries so mobile is never overridden. */
+${l2DotTrack} {
+  left: -27.5px !important;
+}
+@media (max-width: 767px) {
+  ${l2DotTrack} {
+    left: -25.5px !important;
+  }
 }
 
 ${l3Card},
@@ -1284,6 +1302,7 @@ export function buildBootCriticalCss(presetId: string, params: Partial<SkinStruc
     // L1 pill, L2 transparent rows, L3 cards & kv (never 999px)
     `${s} [data-process-header],${s} [data-process-group]>div:first-of-type>button.group\/step{border-radius:999px!important;padding:4px 11px!important;background:var(--pb-l1-bg)!important;border:1px solid transparent!important;box-shadow:none!important;font-size:11.5px!important;color:var(--text-secondary)!important;max-width:100%!important}`,
     `${s} [data-tool-step-toggle],${s} [data-tool-step-row]>div.relative>button.flex-1,${s} [data-process-group] button.flex-1:has(>span.truncate){background:transparent!important;border:0!important;border-radius:var(--radius-sm)!important;box-shadow:none!important;padding:4px 6px!important}`,
+    `${s} [data-process-track]{border-left-color:color-mix(in srgb,var(--text-muted) 42%,transparent)!important}${s} [data-process-group] [data-process-track] span.absolute.rounded-full{width:6px!important;height:6px!important;left:-27.5px!important;border-width:1px!important;border-color:var(--bg-surface)!important;box-sizing:border-box!important}`,
     `${s} [data-tool-panel],${s} [data-tool-card]>div,${s} [data-process-group] div.rounded-\\[var\\(--radius-md\\)\\].border.overflow-hidden{border-radius:var(--pb-l3-radius)!important;background:var(--pb-l3-bg)!important;border:1px solid var(--border-subtle)!important;overflow:hidden!important}`,
     `${s} [data-tool-args-list],${s} [data-process-group] div.divide-y,${s} [data-process-group] pre{border-radius:var(--pb-kv-radius)!important;background:var(--pb-kv-bg)!important}`,
     // Composer
@@ -1293,7 +1312,7 @@ export function buildBootCriticalCss(presetId: string, params: Partial<SkinStruc
     `${s} [data-decision-surface]{border-radius:var(--radius-lg)!important;background-color:${p.cardBg}!important;border-color:var(--border-subtle)!important;box-shadow:var(--shadow-xs)!important}`,
     ...(p.cardTopAccent ? [`${s} [data-decision-surface]{border-top:2px solid var(--accent-brand)!important}`] : []),
     // Mobile full-width
-    `@media (max-width:767px){${s}[data-skin-mobile-full="1"] [data-assistant-avatar],${s}[data-skin-mobile-full="1"] .msg-row-hover>div.mt-0\\.5.shrink-0{display:none!important}${s}[data-skin-mobile-full="1"] [data-assistant-row],${s}[data-skin-mobile-full="1"] .msg-row-hover{margin-left:0!important;padding-left:0!important;gap:0!important}}`,
+    `@media (max-width:767px){${s}[data-skin-mobile-full="1"] [data-assistant-avatar],${s}[data-skin-mobile-full="1"] .msg-row-hover>div.mt-0\\.5.shrink-0{display:none!important}${s}[data-skin-mobile-full="1"] [data-assistant-row],${s}[data-skin-mobile-full="1"] .msg-row-hover{margin-left:0!important;padding-left:0!important;gap:0!important}}@media (max-width:767px){${s} [data-process-track]{margin-left:2px!important;padding-left:10px!important}${s} [data-process-group] [data-process-track] span.absolute.rounded-full{left:-25.5px!important}}`,
   ].filter(Boolean);
 
   return minifySkinCss(parts.join(''));
