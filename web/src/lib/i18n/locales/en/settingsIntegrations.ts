@@ -466,7 +466,7 @@ export const enSettingsIntegrations = {
   'kplug.rollback': "Rollback",
   'kplug.rolledBack': "Rolled back kernel plugin \"{id}\" to {stamp}",
   'kplug.uninstall': "Uninstall",
-  'kplug.uninstallDesc': "Uninstall plugin \"{name}\" ({id}@{version})? This stops the plugin and deletes its stored data. Plugin files are moved to the trash directory and can be restored if needed.",
+  'kplug.uninstallDesc': "Uninstall plugin \"{name}\" ({id}@{version})? This stops the plugin and removes its registry and configuration records. Its plugin-data directory is kept, and plugin files are backed up for 7 days before automatic cleanup.",
   'kplug.uninstallConfirm': "Confirm uninstall",
   'kplug.uninstalled': "Uninstalled kernel plugin \"{id}\"",
   'kplug.cancel': "Cancel",

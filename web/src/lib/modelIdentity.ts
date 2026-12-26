@@ -23,11 +23,12 @@ export function modelKey(model: ModelIdentity | null | undefined): string {
  * The provider segment a configured model id carries: everything before the **last** `/`.
  *
  * `cpa/grok-4.7` → `cpa`; `a/b/model` → `a/b` (multi-level ids keep the full prefix); `grok-4.7` → `null` (nothing
- * to show, and an empty parenthesis must not be rendered); `/grok` → `null` (empty prefix).
+ * to show); `/grok` → `null` (empty prefix).
  *
  * Why the id and not `model.provider`: in the reported data both `cpa/grok-4.7` and `grok/grok-4.7` carry
- * `provider: 'magpie-local'`, so appending the provider field would print the same suffix twice and distinguish
- * nothing. The id prefix is the only part that actually differs.
+ * `provider: 'magpie-local'`, so the provider field alone distinguishes nothing. The id prefix is the only part
+ * that actually differs, and is used both to strip duplicate prefixes in `modelLabel` and to render the compact
+ * right-hand channel badge via `modelTag`.
  */
 export function modelPathPrefix(id: string): string | null {
   if (typeof id !== 'string') return null;
@@ -38,14 +39,49 @@ export function modelPathPrefix(id: string): string | null {
 }
 
 /**
- * What the picker prints for a model: its name, plus the id's provider prefix when the id has one.
+ * Normalize text for duplicate prefix detection so separator variants match
+ * (e.g. `opencode-go` is already represented in `DeepSeek V4.1 Flash · OpenCode Go`).
+ */
+function normalizeForTagCompare(value: string): string {
+  return value.toLowerCase().replace(/[\s_-]+/g, '');
+}
+
+/**
+ * Clean primary display name for a model, never appending a `（prefix）` suffix.
  *
- * `{ id: 'cpa/grok-4.7', name: 'Grok 4.7' }` → `Grok 4.7（cpa）`. Two distinct options never look the same, and the
- * label still matches what the option is called everywhere else.
+ * - Missing name or `name === id`: return the segment after the last `/` (or full `id` if there is no prefix or
+ *   nothing follows a trailing slash).
+ * - Name starting with `${prefix}/`: strip that duplicate leading `${prefix}/`.
+ * - Otherwise: return the trimmed name as-is (e.g. `DeepSeek V4.1 Flash · WorkBuddy`, `Kimi K3.2 Flash`, `Model`).
  */
 export function modelLabel(model: Pick<ModelInfo, 'id' | 'name'> | null | undefined): string {
   if (!model) return '';
-  const name = model.name?.trim() || model.id;
+  const id = typeof model.id === 'string' ? model.id : '';
+  const rawName = model.name?.trim() ?? '';
+  const prefix = modelPathPrefix(id);
+  const baseId = prefix ? id.slice(prefix.length + 1) : id;
+
+  if (!rawName || rawName === id) {
+    return baseId || id;
+  }
+  if (prefix && rawName.startsWith(`${prefix}/`)) {
+    const stripped = rawName.slice(prefix.length + 1).trim();
+    return stripped || rawName;
+  }
+  return rawName;
+}
+
+/**
+ * Optional right-hand channel badge for a model option.
+ *
+ * Returns the id's provider prefix only when it adds distinguishing information — i.e. when `id` has a prefix
+ * and `modelLabel(model)` does not already contain it (case- and separator-insensitive).
+ */
+export function modelTag(model: Pick<ModelInfo, 'id' | 'name'> | null | undefined): string | undefined {
+  if (!model) return undefined;
   const prefix = modelPathPrefix(model.id);
-  return prefix ? `${name}（${prefix}）` : name;
+  if (!prefix) return undefined;
+  const label = modelLabel(model);
+  if (normalizeForTagCompare(label).includes(normalizeForTagCompare(prefix))) return undefined;
+  return prefix;
 }
