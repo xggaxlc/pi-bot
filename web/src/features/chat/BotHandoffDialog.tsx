@@ -38,6 +38,7 @@ import { useAttachmentLightbox } from './useAttachmentLightbox';
 import { DialogShell } from '../../ui/DialogShell';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 import { isExternalMcpSourceId } from '../../lib/externalSource';
 
 // 灯箱在 `ChatAreaModals` 里已经是懒加载模块（`web-lazy-modals` 的硬约束）：这里同样按需拉，
@@ -96,6 +97,8 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   initialFollowUps,
 }) => {
   const { t } = useI18n();
+  // Rebuild the execution timeline when a late-loaded plugin registers tool labels.
+  useToolLabelsVersion();
   const { present, visible } = usePresence(open, 150);
   const storeModels = useSlice((state) => state.session.models);
   const acpAgents = useSlice((state) => state.session.acpAgents);
