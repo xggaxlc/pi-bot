@@ -8,7 +8,7 @@ import { usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ThemeSwitcher } from '../../ui/ThemeSwitcher';
 import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
-import { buildSettingsNavGroups, getSettingsCopy, normalizePluginTab, type SettingsNavEntry } from './modal/settingsNavigation';
+import { buildSettingsNavGroups, findGroupIdForEntry, getSettingsCopy, normalizePluginTab, type SettingsNavEntry } from './modal/settingsNavigation';
 import { MobileSettingsHome, MobileSettingsSwitcher } from './modal/MobileSettingsHome';
 import { useSettingsForm } from './modal/useSettingsForm';
 import { SettingsTabContent } from './modal/SettingsTabContent';
@@ -130,15 +130,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const selectEntry = React.useCallback(
     (entry: SettingsNavEntry) => {
+      const nextGroupId = findGroupIdForEntry(navGroups, entry);
       if (entry.kind === 'plugin' && entry.pluginKey) {
         setActivePluginTabId(entry.pluginKey);
+        if (nextGroupId) setMobileGroupId(nextGroupId);
       } else if (entry.tabId) {
         pendingLocalTabsRef.current.add(entry.tabId);
         setActivePluginTabId(null);
+        setMobileGroupId(nextGroupId ?? groupIdContainingTab(entry.tabId));
         setTab(entry.tabId);
       }
     },
-    [setTab],
+    [navGroups, setTab],
   );
 
   const selectByKey = React.useCallback(

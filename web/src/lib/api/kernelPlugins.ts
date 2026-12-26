@@ -238,6 +238,7 @@ export async function applyKernelPluginDraft(input: {
 export function testKernelPluginDraft(input: {
   id: string;
   dryRunMount?: boolean;
+  draftHash?: string;
 }): Promise<KernelCreatorTestResult> {
   return api<KernelCreatorTestResult>('/api/kernel-plugins/creator/test', {
     method: 'POST',

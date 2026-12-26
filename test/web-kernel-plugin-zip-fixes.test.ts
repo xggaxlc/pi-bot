@@ -436,3 +436,274 @@ test('#1080 UI avoids false missing-deps prompt when dayjs is declared but apply
     kernelClientPluginLoader.sync = prevSync;
   }
 });
+
+test('#1093 upload modal sends draftHash on test and refreshes preview on 409/200 draft_changed (including 404 cleanup)', async () => {
+  setLocalePreference('zh-Hans');
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  kernelClientPluginLoader.sync = async () => {};
+
+  const testBodies: Array<Record<string, unknown>> = [];
+  let testMode: 'conflict409' | 'conflict200' | 'ok' = 'conflict409';
+  let draftRefreshStatus = 200;
+
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url === '/api/kernel-plugins' && method === 'GET') {
+      return new Response(JSON.stringify({ plugins: [], services: [], safeMode: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/import' && method === 'POST') {
+      return new Response(
+        JSON.stringify(previewFixture({ draftHash: 'hash-v1', manifest: { id: 'demo-pkg', name: 'Demo', version: '1.0.0', description: 'v1', entry: 'index.ts' } })),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/creator/test' && method === 'POST') {
+      testBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      if (testMode === 'conflict409') {
+        testMode = 'ok';
+        return new Response(
+          JSON.stringify({ ok: false, id: 'demo-pkg', code: 'draft_changed', errors: ['draft changed'], warnings: [] }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (testMode === 'conflict200') {
+        return new Response(
+          JSON.stringify({ ok: false, id: 'demo-pkg', code: 'draft_changed', errors: ['draft changed'], warnings: [] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ ok: true, id: 'demo-pkg', errors: [], warnings: [], dryRunStatus: 'mounted' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/drafts/demo-pkg' && method === 'GET') {
+      if (draftRefreshStatus === 404) {
+        return new Response(JSON.stringify({ ok: false, code: 'not_found', error: 'gone' }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify(previewFixture({ draftHash: 'hash-v2', manifest: { id: 'demo-pkg', name: 'Demo', version: '2.0.0', description: 'v2', entry: 'index.ts' } })),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await act(async () => { tree = create(h(KernelPluginsSection, { bots: [] })); });
+    const openBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-open'] !== undefined);
+    await act(async () => { openBtn.props.onClick(); });
+    const uploadZip = async () => {
+      const fileInput = tree.root.findByProps({ 'data-kernel-plugin-upload-input': '' });
+      await act(async () => {
+        await fileInput.props.onChange({
+          target: { files: [new File([new Uint8Array([1, 2, 3])], 'demo.zip', { type: 'application/zip' })], value: 'demo.zip' },
+        });
+      });
+    };
+    const clickTest = async () => {
+      const testBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-test'] !== undefined);
+      assert.ok(testBtn);
+      await act(async () => { await testBtn.props.onClick(); });
+    };
+
+    await uploadZip();
+    await clickTest();
+    assert.equal(testBodies[0]?.draftHash, 'hash-v1');
+    let text = textOf(tree.toJSON());
+    assert.ok(text.includes('已自动刷新为最新预览'), text);
+    assert.ok(text.includes('demo-pkg@2.0.0'), text);
+    assert.ok(!text.includes('试挂载未通过'), `draft_changed must not show as test failure: ${text}`);
+
+    await clickTest();
+    assert.equal(testBodies[1]?.draftHash, 'hash-v2');
+    text = textOf(tree.toJSON());
+    assert.ok(text.includes('mounted'), text);
+
+    // Resolved HTTP 200 draft_changed + 404 refresh must leave modal in idle (not preview).
+    testMode = 'conflict200';
+    draftRefreshStatus = 404;
+    await clickTest();
+    text = textOf(tree.toJSON());
+    assert.ok(text.includes('请重新上传确认后再安装'), text);
+    assert.equal(
+      tree.root.findAllByType('button').some((b: any) => b.props['data-kernel-plugin-upload-test'] !== undefined),
+      false,
+      'after 404 draft refresh modal must stay idle with preview cleared',
+    );
+  } finally {
+    await act(async () => { tree?.unmount(); });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});
+
+test('#1094 createKeyedLatestGuard discards late success/failure responses and isolates keys', async () => {
+  const { createKeyedLatestGuard } = await importWeb<any>(
+    'features/settings/extensions/kernelPluginDrafts',
+  );
+  const guard = createKeyedLatestGuard();
+  const a1 = guard.begin('alpha');
+  const b1 = guard.begin('beta');
+  const a2 = guard.begin('alpha');
+  assert.equal(guard.isLatest('alpha', a1), false);
+  assert.equal(guard.isLatest('alpha', a2), true);
+  assert.equal(guard.isLatest('beta', b1), true);
+
+  guard.invalidate('alpha');
+  assert.equal(guard.isLatest('alpha', a2), false);
+  assert.equal(guard.isLatest('beta', b1), true);
+});
+
+test('#1094 late backup response (success or failure) never overwrites newer rollback target after overwrite install', async () => {
+  setLocalePreference('zh-Hans');
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  kernelClientPluginLoader.sync = async () => {};
+
+  const deferred = () => {
+    let resolve!: (res: Response) => void;
+    let reject!: (err: unknown) => void;
+    const promise = new Promise<Response>((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  let pluginVersion = '2.0.0';
+  let backupReqIndex = 0;
+  let staleExpandReq = deferred();
+  let freshPostInstallReq = deferred();
+
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url === '/api/kernel-plugins' && method === 'GET') {
+      return new Response(
+        JSON.stringify({ plugins: [makePluginView('demo-pkg', { version: pluginVersion })], services: [], safeMode: false }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/demo-pkg/backups' && method === 'GET') {
+      backupReqIndex += 1;
+      if (backupReqIndex === 1) return staleExpandReq.promise;
+      if (backupReqIndex === 2) return freshPostInstallReq.promise;
+      if (backupReqIndex === 3) return staleExpandReq.promise;
+      return freshPostInstallReq.promise;
+    }
+    if (url === '/api/kernel-plugins/import' && method === 'POST') {
+      return new Response(
+        JSON.stringify(previewFixture({ draftHash: 'h-v3', manifest: { id: 'demo-pkg', name: 'Demo', version: '3.0.0', description: 'v3', entry: 'index.ts' } })),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/creator/apply' && method === 'POST') {
+      pluginVersion = '3.0.0';
+      return new Response(
+        JSON.stringify({ ok: true, id: 'demo-pkg', reloaded: true, backupId: '2026-12-27-v2', plugin: makePluginView('demo-pkg', { version: '3.0.0' }) }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await act(async () => { tree = create(h(KernelPluginsSection, { bots: [] })); });
+    const expandBtn = tree.root.findAllByType('button').find((b: any) => textOf(b).includes('demo-pkg@2.0.0'));
+    await act(async () => { expandBtn.props.onClick(); });
+    assert.equal(backupReqIndex, 1);
+
+    // Start overwrite install while #1 backup fetch is still pending.
+    const openBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-open'] !== undefined);
+    await act(async () => { openBtn.props.onClick(); });
+    const fileInput = tree.root.findByProps({ 'data-kernel-plugin-upload-input': '' });
+    await act(async () => {
+      await fileInput.props.onChange({
+        target: { files: [new File([new Uint8Array([1, 2, 3])], 'demo.zip', { type: 'application/zip' })], value: 'demo.zip' },
+      });
+    });
+    const applyBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-apply'] !== undefined);
+    let applyPromise!: Promise<void>;
+    await act(async () => {
+      applyPromise = applyBtn.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(backupReqIndex, 2);
+
+    // Fresh backup list [v2, v1] resolves first.
+    await act(async () => {
+      freshPostInstallReq.resolve(
+        new Response(JSON.stringify({ id: 'demo-pkg', backups: [{ id: 'demo-pkg', stamp: '2026-12-27-v2', version: '2.0.0' }, { id: 'demo-pkg', stamp: '2026-12-26-v1', version: '1.0.0' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await applyPromise;
+    });
+    const doneBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '完成');
+    await act(async () => { doneBtn.props.onClick(); });
+
+    let rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.ok(rollbackBtn);
+    assert.equal(rollbackBtn.props.title, '2026-12-27-v2');
+    assert.equal(rollbackBtn.props.disabled, false);
+
+    // Now the stale first response [v1] arrives late -> MUST be ignored.
+    await act(async () => {
+      staleExpandReq.resolve(
+        new Response(JSON.stringify({ id: 'demo-pkg', backups: [{ id: 'demo-pkg', stamp: '2026-12-26-v1', version: '1.0.0' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.ok(rollbackBtn, 'rollback button must remain visible');
+    assert.equal(rollbackBtn.props.title, '2026-12-27-v2', 'stale success response must not overwrite rollback target');
+
+    // Now collapse & re-expand with stale request rejecting late while rollback button is disabled during refresh.
+    staleExpandReq = deferred();
+    freshPostInstallReq = deferred();
+    const collapseBtn = tree.root.findAllByType('button').find((b: any) => textOf(b).includes('demo-pkg@3.0.0'));
+    await act(async () => { collapseBtn.props.onClick(); });
+    await act(async () => { collapseBtn.props.onClick(); }); // req #3 (will reject late)
+    assert.equal(backupReqIndex, 3);
+    rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.equal(rollbackBtn.props.disabled, true, 'rollback button must be disabled while backup list is refreshing');
+    assert.equal(rollbackBtn.props.title, undefined, 'stale stamp tooltip must be hidden while refreshing');
+
+    await act(async () => { collapseBtn.props.onClick(); });
+    await act(async () => { collapseBtn.props.onClick(); }); // req #4 (resolves fresh [v2, v1])
+    assert.equal(backupReqIndex, 4);
+    await act(async () => {
+      freshPostInstallReq.resolve(
+        new Response(JSON.stringify({ id: 'demo-pkg', backups: [{ id: 'demo-pkg', stamp: '2026-12-27-v2', version: '2.0.0' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    await act(async () => {
+      staleExpandReq.reject(new Error('late network error'));
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.ok(rollbackBtn, 'late failed request must not clear newer backups');
+    assert.equal(rollbackBtn.props.title, '2026-12-27-v2');
+    assert.equal(rollbackBtn.props.disabled, false);
+  } finally {
+    await act(async () => { tree?.unmount(); });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});

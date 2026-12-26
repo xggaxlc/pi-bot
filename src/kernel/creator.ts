@@ -20,7 +20,7 @@ import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
-import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile } from './creator-package.js';
+import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, checkDraftHashMismatch, computeDraftHash, importDraftZip, isRootLockfile } from './creator-package.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -337,6 +337,7 @@ export class KernelPluginCreatorService {
     id: string;
     dryRunMount?: boolean;
     config?: Record<string, unknown>;
+    draftHash?: string;
   }): Promise<KernelCreatorTestResult> {
     const id = assertSafePluginId(input.id);
     if (this.kernel.isSafeMode()) {
@@ -352,6 +353,8 @@ export class KernelPluginCreatorService {
     if (!fs.existsSync(draftDir)) {
       return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`], warnings: [] };
     }
+    const stale = checkDraftHashMismatch(id, draftDir, input.draftHash);
+    if (stale) return stale;
 
     const report = await this.validateDirectory(draftDir, id);
     if (!report.ok || !report.manifest) {
