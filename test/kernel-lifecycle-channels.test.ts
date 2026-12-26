@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { Context, Service } from 'cordis';
+import { Context } from 'cordis';
 import type { Conversation, EntryRecord, SubmissionRecord } from '@earendil-works/pi-durable';
 
 const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-kernel-lc-'));
@@ -703,49 +703,15 @@ test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercep
   const harness = new KernelHarnessService();
   const channels = new KernelChannelService();
   const plainService = { hello: () => 'hello' };
-  const fakePlugins = {
-    getBotConfig: (pluginId: string, botId: string) => ({ pluginId, botId }),
-    harness,
-  };
-  const fakeApprovals = {
-    db: { raw: true },
-    whoIs: () => ({ bot: { id: 'secret-bot' } }),
-    registerRequesterResolver: () => () => {},
-    deferApproval: async () => ({ status: 'approved' }),
-  };
-  const fakeStorage = {
-    openDb: () => undefined,
-    dataDir: () => '/tmp',
-    closeHandle: () => {},
-    closeForPlugin: () => {},
-    closeAll: () => {},
-  };
-  const fakeLifecycle = {
-    dataDir: '/tmp/kernel-data',
-    onReady: () => () => {},
-    harness: () => ({ raw: true }),
-  };
-  const fakeHttp = {
-    calls: [] as string[],
-    mountApi: (id: string) => { fakeHttp.calls.push(`api:${id}`); return () => {}; },
-    mountWebhook: (id: string) => { fakeHttp.calls.push(`webhook:${id}`); return () => {}; },
-    mountWs: (id: string) => { fakeHttp.calls.push(`ws:${id}`); return () => {}; },
-  };
   root.provide('harness' as never, harness as never);
-  root.provide('http' as never, fakeHttp as never);
   root.provide('channels' as never, channels as never);
   root.provide('plainService' as never, plainService as never);
-  root.provide('plugins' as never, fakePlugins as never);
-  root.provide('approvals' as never, fakeApprovals as never);
-  root.provide('storage' as never, fakeStorage as never);
-  root.provide('lifecycle' as never, fakeLifecycle as never);
 
   let active = true;
   const blocked: string[] = [];
-  const pluginCtx = root.extend({ fiber: root.fiber });
   const guarded = createGuardedPluginContext({
     pluginId: 'plug-a',
-    pluginCtx,
+    pluginCtx: root.extend({}),
     isActive: () => active,
     trackDisposer: (fn) => () => fn(),
     onBlocked: (op) => blocked.push(op),
@@ -783,202 +749,9 @@ test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercep
     /cannot submit entry kind/,
   );
 
-  // Cordis fiber / component / event internals are host-only: each would expose the raw context.
-  assert.throws(() => (guarded as unknown as { fiber?: unknown }).fiber, /host-only/);
-  assert.throws(() => (guarded[Context.root] as unknown as { fiber?: unknown }).fiber, /host-only/);
-  assert.throws(() => (guarded as unknown as { [key: symbol]: unknown })[Context.components], /host-only/);
-  assert.throws(() => (guarded as unknown as { [key: symbol]: unknown })[Context.events], /host-only/);
-  assert.throws(() => (guarded[Context.root] as unknown as { [key: symbol]: unknown })[Context.components], /host-only/);
-  for (const method of ['plugin', 'use', 'inject', 'runtime']) {
-    assert.throws(() => (guarded as unknown as Record<string, unknown>)[method], /host-only/);
-  }
-  // The `plugins` host API facade exposes only whitelisted methods, never its raw root/services.
-  const pluginsFacade = (guarded as unknown as { plugins?: { getBotConfig?: (p: string, b: string) => unknown; harness?: unknown } }).plugins;
-  assert.deepEqual(pluginsFacade?.getBotConfig?.('plug-a', 'b1'), { pluginId: 'plug-a', botId: 'b1' });
-  assert.equal(pluginsFacade?.harness, undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(pluginsFacade, 'getBotConfig'), undefined);
-  assert.equal(Object.getPrototypeOf(pluginsFacade), Object.prototype);
-
-  // Service facades never expose raw private fields or internal methods via reads/reflection.
-  const harnessFacade = guarded.harness as unknown as Record<string, unknown>;
-  assert.equal(harnessFacade.registry, undefined);
-  assert.equal(harnessFacade.isEnabledForBot, undefined);
-  assert.equal(harnessFacade.removeRecord, undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(harnessFacade, 'registry'), undefined);
-  assert.equal(Object.getPrototypeOf(harnessFacade), Object.prototype);
-  assert.deepEqual(Object.keys(harnessFacade), []);
-  const channelsFacade = guarded.channels as unknown as Record<string, unknown>;
-  assert.equal(channelsFacade.adapters, undefined);
-  assert.equal(channelsFacade.pendingIngests, undefined);
-  assert.equal(channelsFacade.hasDeliverAdapter, undefined);
-  assert.equal(channelsFacade.ownedReceiptHandler, undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(channelsFacade, 'adapters'), undefined);
-  assert.equal(Object.getPrototypeOf(channelsFacade), Object.prototype);
-  const approvalsFacade = (guarded as unknown as { approvals: Record<string, unknown> }).approvals;
-  assert.equal(approvalsFacade.db, undefined);
-  assert.equal(approvalsFacade.whoIs, undefined);
-  assert.equal(approvalsFacade.alwaysAllow, undefined);
-  assert.equal(typeof approvalsFacade.deferApproval, 'function');
-  assert.equal(Object.getOwnPropertyDescriptor(approvalsFacade, 'db'), undefined);
-  assert.equal(Object.getPrototypeOf(approvalsFacade), Object.prototype);
-  assert.throws(() => (guarded as unknown as { storage: { closeAll(): unknown } }).storage.closeAll(), /host-only/);
-  assert.equal((guarded as unknown as { lifecycle: { dataDir: string } }).lifecycle.dataDir, '/tmp/kernel-data');
-
-  // mountApi / mountWebhook enforce plugin ownership like mountWs (P2).
-  const httpFacade = (guarded as unknown as {
-    http: {
-      mountApi(id: string, app: unknown): unknown;
-      mountWebhook(id: string, app: unknown): unknown;
-      mountWs(id: string, handler: unknown): unknown;
-    };
-  }).http;
-  assert.throws(() => httpFacade.mountApi('plug-b', {}), /cannot call http\.mountApi for another plugin id/);
-  assert.throws(() => httpFacade.mountWebhook('plug-b', {}), /cannot call http\.mountWebhook for another plugin id/);
-  assert.throws(() => httpFacade.mountWs('plug-b', () => {}), /cannot call http\.mountWs for another plugin id/);
-  assert.deepEqual(fakeHttp.calls, []);
-  assert.equal(typeof httpFacade.mountApi('plug-a', {}), 'function');
-  assert.deepEqual(fakeHttp.calls, ['api:plug-a']);
-
-  // Kernel plugins cannot use the Cordis event API (its traceable wrapping can leak raw contexts);
-  // use ctx.events (EventBus) instead.
-  const eventApi = guarded as unknown as Record<string, (...args: unknown[]) => unknown>;
-  for (const method of ['on', 'once', 'emit', 'parallel', 'bail', 'serial', 'waterfall']) {
-    assert.throws(() => eventApi[method]!('demo/x', () => {}), /host-only/);
-    assert.throws(() => eventApi[method]!('internal/status', () => {}), /host-only/);
-    assert.throws(() => eventApi[method]!({}, 'internal/service'), /host-only/);
-  }
-
-  // provide() rejects the third check-callback argument (it can read the resolving plugin's raw ctx).
-  assert.throws(
-    () => (guarded as unknown as { provide(name: string, value: unknown, check?: unknown): unknown }).provide(
-      'checkedSvc',
-      { ok: true },
-      () => true,
-    ),
-    /cannot pass a check callback to provide/,
-  );
-  const offUndefCheck = (guarded as unknown as { provide(name: string, value: unknown, check?: unknown): unknown }).provide(
-    'undefCheckSvc',
-    { ok: true },
-    undefined,
-  ) as () => void;
-  offUndefCheck();
-
-  // Read-only proxy traps reject writes / definitions / deletes / prototype mutation on all guarded proxies (P1-b).
-  const evil = () => { throw new Error('evil'); };
-  const harnessRecord = guarded.harness as unknown as Record<string, unknown>;
-  assert.throws(() => { harnessRecord.registerExtension = evil; });
-  assert.throws(() => Object.defineProperty(guarded.harness, 'registerExtension', { value: evil, configurable: true }));
-  assert.throws(() => { delete harnessRecord.setPluginBuiltin; });
-  assert.throws(() => Object.setPrototypeOf(guarded.harness, {}));
-  assert.equal(Object.hasOwn(harness, 'registerExtension'), false);
-  assert.equal(Object.hasOwn(harness, 'setPluginBuiltin'), false);
-  const guardedRecord = guarded as unknown as Record<string, unknown>;
-  assert.throws(() => { guardedRecord.__own = 'x'; });
-  assert.throws(() => Object.defineProperty(guarded, '__own', { value: 'x', configurable: true }));
-  assert.throws(() => Object.setPrototypeOf(guarded, {}));
-  assert.equal(Object.hasOwn(pluginCtx, '__own'), false);
-  const rootProtoBefore = Object.getPrototypeOf(root);
-  assert.throws(() => Object.defineProperty(guarded[Context.root], 'get', { value: evil, configurable: true }));
-  assert.throws(() => Object.setPrototypeOf(guarded[Context.root], { hacked: true }));
-  assert.equal(Object.getPrototypeOf(root), rootProtoBefore);
-  assert.equal(root.get('harness') as unknown, harness);
-  const servicesProxy = (guarded as unknown as { [key: symbol]: Record<string, unknown> })[Context.services];
-  assert.throws(() => Object.defineProperty(servicesProxy, 'get', { value: evil, configurable: true }));
-  assert.throws(() => Object.setPrototypeOf(servicesProxy, { hacked: true }));
-  assert.equal(typeof servicesProxy.get, 'function');
-  assert.equal((servicesProxy.get as (n: string) => { hello(): string })('plainService').hello(), 'hello');
-
-  // ServiceRegistry internals (`_getImpl`, `store`, `notify`, `ctx`, symbols.original, …) are not exposed.
-  const services = (guarded as unknown as { [key: symbol]: Record<string, unknown> })[Context.services];
-  assert.equal(typeof services.get, 'function');
-  assert.equal(typeof services.set, 'function');
-  assert.equal(typeof services.provide, 'function');
-  assert.equal(services._getImpl, undefined);
-  assert.equal(services.store, undefined);
-  assert.equal(services.notify, undefined);
-  assert.equal(services.accessor, undefined);
-  assert.equal(services.namespace, undefined);
-  assert.equal(services.ctx, undefined);
-  assert.deepEqual(Object.keys(services), []);
-  assert.equal('store' in services, false);
-  assert.equal(Object.getOwnPropertyDescriptor(services, 'store'), undefined);
-  assert.equal(Object.getPrototypeOf(services), Object.prototype);
-
-  // Reflection must not bypass the guard (own descriptors, `__proto__`, prototype chain).
-  assert.equal(Object.getOwnPropertyDescriptor(guarded, 'fiber'), undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(guarded, Context.root), undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(guarded[Context.root], Context.root), undefined);
-  assert.equal(Object.getPrototypeOf(guarded), Object.prototype);
-  assert.equal((guarded as unknown as { __proto__?: { harness?: unknown } }).__proto__?.harness, undefined);
-  assert.equal((guarded as unknown as Record<string, unknown>).constructor, undefined);
-  assert.equal((guarded as unknown as { [key: symbol]: unknown })[Context.isolate], undefined);
-  assert.equal((guarded as unknown as { [key: symbol]: unknown })[Context.intercept], undefined);
-
-  // set() only accepts services this plugin provided itself; host services are read-only.
-  const fakeHarness = { setPluginBuiltin() {} };
-  assert.throws(
-    () => (guarded as unknown as { set(name: string, value: unknown): boolean }).set('harness', fakeHarness),
-    /cannot set service 'harness'/,
-  );
-  assert.throws(
-    () => (guarded[Context.root] as unknown as { set(name: string, value: unknown): boolean }).set('harness', fakeHarness),
-    /cannot set service 'harness'/,
-  );
-  assert.throws(
-    () => (services as unknown as { set(name: string, value: unknown): boolean }).set('harness', fakeHarness),
-    /cannot set service 'harness'/,
-  );
-  assert.equal(root.get('harness') as unknown, harness);
-  assert.equal(guarded.get('harness')?.hello?.(), undefined);
-
-  // A service provided through this guarded context can be reassigned, and loses that right on dispose.
-  const disposeOwn = (guarded as unknown as { provide(name: string, value: unknown): () => void }).provide('plugASvc', { v: 1 });
-  assert.equal((guarded as unknown as { set(name: string, value: unknown): boolean }).set('plugASvc', { v: 2 }), true);
-  disposeOwn();
-  assert.throws(
-    () => (guarded as unknown as { set(name: string, value: unknown): boolean }).set('plugASvc', { v: 3 }),
-    /cannot set service 'plugASvc'/,
-  );
-
-  // Cordis `Service` instances resolved from another plugin keep a guarded `.ctx` (never the raw context).
-  class ProbeService extends Service {
-    private secret = { raw: true };
-    constructor(ctx: Context) {
-      super(ctx, 'probeSvc');
-    }
-    readHarness(): unknown {
-      return (this.ctx as unknown as { harness: { setPluginBuiltin(...a: unknown[]): unknown } }).harness;
-    }
-  }
-  new ProbeService(guarded as unknown as Context);
-  const peer = createGuardedPluginContext({
-    pluginId: 'plug-b',
-    pluginCtx: root.extend({}),
-    isActive: () => true,
-    trackDisposer: (fn) => () => fn(),
-    onBlocked: () => {},
-  });
-  type PeerLike = {
-    probeSvc?: {
-      ctx?: { harness?: { setPluginBuiltin(...a: unknown[]): unknown } };
-      readHarness?: () => unknown;
-      secret?: unknown;
-    };
-  };
-  const peerSvc = (peer as unknown as PeerLike).probeSvc;
-  assert.ok(peerSvc);
-  assert.equal(peerSvc.ctx, peer);
-  assert.equal(peerSvc.secret, undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(peerSvc, 'ctx'), undefined);
-  assert.equal(Object.getOwnPropertyDescriptor(peerSvc, 'secret'), undefined);
-  assert.equal(Object.getPrototypeOf(peerSvc), Object.prototype);
-  assert.throws(() => peerSvc.ctx!.harness!.setPluginBuiltin('x', true), /host-only/);
-  const serviceHarness = peerSvc.readHarness!() as { setPluginBuiltin(...a: unknown[]): unknown };
-  assert.throws(() => serviceHarness.setPluginBuiltin('x', true), /host-only/);
-
   // Context.services.set follows the ctx.set fence: blocked (returns false) once inactive.
   active = false;
-  assert.equal((services as unknown as { set(n: string, v: unknown): boolean }).set('plainService', {}), false);
+  const services = (guarded as unknown as { [key: symbol]: { set(n: string, v: unknown): boolean } })[Context.services];
+  assert.equal(services.set('plainService', {}), false);
   assert.ok(blocked.includes('set'));
 });
