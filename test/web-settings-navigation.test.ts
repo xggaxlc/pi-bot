@@ -37,7 +37,7 @@ module.registerHooks({
 });
 
 const { TAB_GROUPS, TABS } = await importWeb<any>('features/settings/modal/tabs');
-const { buildSettingsNavGroups, normalizePluginTab } = await importWeb<any>(
+const { buildSettingsNavGroups, findGroupIdForEntry, normalizePluginTab } = await importWeb<any>(
   'features/settings/modal/settingsNavigation',
 );
 const { MobileSettingsHome, MobileSettingsSwitcher } = await importWeb<any>(
@@ -344,6 +344,197 @@ test('手机端切换分组详情不被 initialTab 回声弹回列表，外部�
     assert.deepEqual(boundaryErrors, [], '导航过程中各 Tab 内容区不应抛错触发 ErrorBoundary');
   } finally {
     console.error = prevConsoleError;
+    await renderer.act(async () => {
+      tree.unmount();
+    });
+    restoreDom();
+    if (prevLocalStorage === undefined) delete (globalThis as any).localStorage;
+    else (globalThis as any).localStorage = prevLocalStorage;
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test('#1095 findGroupIdForEntry resolves builtin tabs, grouped plugin tabs, and ungrouped extensions plugins', () => {
+  const skins = normalizePluginTab(
+    { key: 'app-skins', id: 'x1', meta: { id: 'app-skins', label: '主题与外观', group: 'appearance' } },
+    TAB_GROUPS[0].icon,
+  );
+  const other = normalizePluginTab(
+    { key: 'legacy-panel', id: 'x2', meta: { id: 'legacy-panel', label: '旧插件面板' } },
+    TAB_GROUPS[0].icon,
+  );
+  const groups = buildSettingsNavGroups({
+    groups: TAB_GROUPS,
+    tabs: TABS,
+    plugins: [other, skins],
+    dirtyTabs: new Set(),
+    t: t as any,
+    extensionsTitle: '功能扩展',
+    extensionsIcon: TAB_GROUPS[2].icon,
+    locale: 'zh-Hans',
+  });
+  assert.equal(findGroupIdForEntry(groups, { key: 'security' }), 'env');
+  assert.equal(findGroupIdForEntry(groups, { key: 'providers' }), 'models');
+  assert.equal(findGroupIdForEntry(groups, { key: 'plugin:app-skins' }), 'appearance');
+  assert.equal(findGroupIdForEntry(groups, { key: 'plugin:legacy-panel' }), 'extensions');
+  assert.equal(findGroupIdForEntry(groups, { key: 'missing' }), null);
+});
+
+test('#1095 desktop cross-group switch (builtin & plugin) syncs mobile header title and segmented switcher', async () => {
+  const { installMinimalDom, renderer } = await import('./helpers/web-render.js');
+  const { react } = await import('./helpers/web.js');
+  const { slotRegistry } = await importWeb<{ slotRegistry: any }>('plugins');
+  (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  const restoreDom = installMinimalDom();
+  const prevLocalStorage = (globalThis as unknown as Record<string, unknown>).localStorage;
+  const memoryStore = new Map<string, string>();
+  (globalThis as unknown as Record<string, unknown>).localStorage = {
+    getItem: (k: string) => memoryStore.get(k) ?? null,
+    setItem: (k: string, v: string) => void memoryStore.set(k, String(v)),
+    removeItem: (k: string) => void memoryStore.delete(k),
+    clear: () => memoryStore.clear(),
+  };
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(input);
+    let body: unknown = null;
+    if (url.includes('/api/bots')) body = [{ id: 'bot-1', name: 'Bot 1', model: 'p/m' }];
+    else if (url.includes('/api/models')) body = [];
+    else if (url.includes('/api/settings')) body = { schema: [], values: {}, sources: {}, modelCompaction: {} };
+    else if (url.includes('/api/security')) body = { policy: null, presets: {} };
+    else if (url.includes('/api/plugins')) body = { plugins: {} };
+    else if (url.includes('/api/providers/presets')) body = [];
+    else if (url.includes('/api/provider-auth')) body = { connected: false, methods: [] };
+    else if (url.includes('/api/providers')) body = [];
+    else if (url.includes('/api/schedules')) body = [];
+    else if (url.includes('/api/skills/')) body = { shared: [], counts: { shared: 0 }, roots: {} };
+    else if (url.includes('/api/kernel-plugins')) body = [];
+    const ok = body !== null;
+    const text = JSON.stringify(body ?? { error: 'not stubbed' });
+    return {
+      ok,
+      status: ok ? 200 : 404,
+      json: async () => body ?? { error: 'not stubbed' },
+      text: async () => text,
+    } as unknown as Response;
+  }) as typeof fetch;
+
+  slotRegistry.clear();
+  slotRegistry.registerKeyed(
+    'app.settings.tab',
+    'app-skins',
+    () => h('div', null, 'SKINS_BODY'),
+    { pluginId: 'app-skins', meta: { id: 'app-skins', label: '主题与外观', group: 'appearance' } },
+  );
+  slotRegistry.registerKeyed(
+    'app.settings.tab',
+    'legacy-panel',
+    () => h('div', null, 'LEGACY_BODY'),
+    { pluginId: 'legacy-panel', meta: { id: 'legacy-panel', label: '旧插件面板' } },
+  );
+
+  const { SettingsModal } = await importWeb<{ SettingsModal: any }>('features/settings/SettingsModal');
+  const { TooltipProvider } = await importWeb<{ TooltipProvider: any }>('components/Tooltip');
+
+  const AppHarness = () => {
+    const [routeTab, setRouteTab] = react().useState<string | null>('providers');
+    return h(TooltipProvider, null,
+      h(SettingsModal, {
+        open: routeTab !== null,
+        onOpenChange: (next: boolean) => { if (!next) setRouteTab(null); },
+        initialTab: (routeTab ?? 'general') as any,
+        onTabChange: (nextTab: string) => {
+          setRouteTab((prev: string | null) => (prev === null ? prev : nextTab));
+        },
+        templates: [],
+      }),
+    );
+  };
+
+  const flattenText = (node: any): string => {
+    if (node === null || node === undefined || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(flattenText).join('');
+    if (node?.props) return flattenText(node.props.children);
+    return '';
+  };
+
+  const tree = renderer.create(h(AppHarness));
+  const allNodes = () => tree.root.findAll(() => true);
+  const byTestId = (id: string) =>
+    allNodes().find((n: any) => n.props?.['data-testid'] === id && typeof n.type === 'string');
+  const mobileHeaderTitle = () => {
+    const header = allNodes().find(
+      (n: any) => typeof n.type === 'string' && n.type === 'div' && String(n.props?.className ?? '').includes('sm:hidden flex items-center justify-between h-12 px-2'),
+    );
+    assert.ok(header, 'mobile detail header must be mounted');
+    const span = header.children.find((n: any) => n && typeof n === 'object' && n.type === 'span');
+    return flattenText(span);
+  };
+  const mobileSwitcherContainer = () =>
+    allNodes().find(
+      (n: any) =>
+        typeof n.type === 'string' &&
+        (n.type === 'div' || n.type === 'nav') &&
+        String(n.props?.className ?? '').includes('sm:hidden px-3 pt-2.5 pb-2'),
+    );
+  const checkedMobileRadioText = () => {
+    const box = mobileSwitcherContainer();
+    const radio = box?.findAll((n: any) => n.props?.role === 'radio' && n.props?.['aria-checked'] === true)[0];
+    return radio ? flattenText(radio) : null;
+  };
+  const mobileRadioTexts = () => {
+    const box = mobileSwitcherContainer();
+    if (!box) return [];
+    return box
+      .findAll((n: any) => n.props?.role === 'radio')
+      .map((n: any) => flattenText(n));
+  };
+
+  try {
+    await renderer.act(async () => {
+      tree.update(h(AppHarness));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(mobileHeaderTitle(), '模型厂商');
+    assert.equal(checkedMobileRadioText(), '模型厂商');
+
+    // Cross-group desktop sidebar click: providers (models) -> security (env)
+    await renderer.act(async () => {
+      byTestId('settings-nav-security')?.props.onClick();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(mobileHeaderTitle(), '安全', 'mobile header title must sync to security');
+    assert.equal(checkedMobileRadioText(), '安全', 'mobile segmented control must highlight security');
+    assert.deepEqual(mobileRadioTexts(), ['远程机器', '安全'], 'mobile segmented options must match env group');
+
+    // Cross-group desktop sidebar click to grouped plugin tab (appearance group)
+    await renderer.act(async () => {
+      byTestId('settings-nav-plugin:app-skins')?.props.onClick();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(mobileHeaderTitle(), '主题与外观', 'mobile header title must sync to grouped plugin');
+    assert.equal(checkedMobileRadioText(), '主题与外观', 'mobile segmented control must highlight grouped plugin');
+    assert.deepEqual(mobileRadioTexts(), ['通用', '主题与外观', '关于']);
+
+    // Cross-group desktop sidebar click to ungrouped plugin tab (extensions group, 1 item -> no switcher)
+    await renderer.act(async () => {
+      byTestId('settings-nav-plugin:legacy-panel')?.props.onClick();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(mobileHeaderTitle(), '旧插件面板', 'mobile header title must sync to extensions plugin');
+    assert.deepEqual(mobileRadioTexts(), [], 'single-item extensions group hides segmented switcher');
+
+    // Cross-group back to builtin tab 'data' from plugin tab
+    await renderer.act(async () => {
+      byTestId('settings-nav-data')?.props.onClick();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(mobileHeaderTitle(), '数据');
+    assert.equal(checkedMobileRadioText(), '数据');
+  } finally {
+    slotRegistry.clear();
     await renderer.act(async () => {
       tree.unmount();
     });
