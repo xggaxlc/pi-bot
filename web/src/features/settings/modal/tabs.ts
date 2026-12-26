@@ -10,8 +10,10 @@ import {
   Gauge,
   Globe,
   Info,
+  Layers,
   LayoutTemplate,
   Network,
+  Palette,
   Puzzle,
   Server,
   ShieldAlert,
@@ -50,12 +52,65 @@ export const TABS: Array<{
   { id: 'about', label: '关于', labelKey: 'settings.tab.about', icon: Info },
 ];
 
-export const TAB_GROUPS: Array<{ title: string; titleKey: MessageKey; tabIds: TabId[] }> = [
-  { title: '外观与通用', titleKey: 'settings.group.appearance', tabIds: ['general', 'about'] },
-  { title: '模型与算力', titleKey: 'settings.group.models', tabIds: ['providers', 'context', 'limits'] },
-  { title: '自动化与能力', titleKey: 'settings.group.automation', tabIds: ['schedule', 'swarm', 'skills', 'templates', 'mcp', 'acp', 'extensions', 'browser'] },
-  { title: '环境与安全', titleKey: 'settings.group.env', tabIds: ['environments', 'security'] },
-  { title: '数据管理', titleKey: 'settings.group.data', tabIds: ['data', 'usage', 'transfer'] },
+export type SettingsGroupId = 'appearance' | 'models' | 'automation' | 'env' | 'data';
+
+export interface TabGroupMeta {
+  id: SettingsGroupId;
+  title: string;
+  titleKey: MessageKey;
+  descKey: string;
+  descFallback: string;
+  icon: React.ComponentType<{ className?: string }>;
+  tabIds: TabId[];
+}
+
+/** 5 个一级分类：18 个内置页签 id 不变，hash 路由与草稿/保存状态机完全兼容。 */
+export const TAB_GROUPS: TabGroupMeta[] = [
+  {
+    id: 'appearance',
+    title: '外观与通用',
+    titleKey: 'settings.group.appearance',
+    descKey: 'settings.groupDesc.appearance',
+    descFallback: '外观明暗、语言、通知与平台偏好',
+    icon: Palette,
+    tabIds: ['general', 'about'],
+  },
+  {
+    id: 'models',
+    title: '模型与运行',
+    titleKey: 'settings.group.models',
+    descKey: 'settings.groupDesc.models',
+    descFallback: '模型厂商、上下文、运行限制与 Swarm',
+    icon: Cpu,
+    tabIds: ['providers', 'context', 'limits', 'swarm'],
+  },
+  {
+    id: 'automation',
+    title: '能力与扩展',
+    titleKey: 'settings.group.automation',
+    descKey: 'settings.groupDesc.automation',
+    descFallback: '技能、模板、定时任务与外部工具接入',
+    icon: Layers,
+    tabIds: ['skills', 'templates', 'schedule', 'extensions', 'mcp', 'acp', 'browser'],
+  },
+  {
+    id: 'env',
+    title: '环境与安全',
+    titleKey: 'settings.group.env',
+    descKey: 'settings.groupDesc.env',
+    descFallback: '远程机器连接与命令安全策略',
+    icon: ShieldAlert,
+    tabIds: ['environments', 'security'],
+  },
+  {
+    id: 'data',
+    title: '数据与用量',
+    titleKey: 'settings.group.data',
+    descKey: 'settings.groupDesc.data',
+    descFallback: '附件存储、备份回收站、用量统计与批量迁移',
+    icon: Database,
+    tabIds: ['data', 'usage', 'transfer'],
+  },
 ];
 
 export const TABS_WITHOUT_FOOTER = new Set<TabId>([

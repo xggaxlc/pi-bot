@@ -1,9 +1,10 @@
 import React, { Suspense, lazy } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, Layers } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingControl, displayValue, triggerSummary } from '../SettingControl';
 import { useI18n } from '../../../lib/i18n';
 import { TabSkeleton } from './TabSkeleton';
+import { SettingsPageStack, SettingsSection } from './SettingsSection';
 
 const ModelCompactionTable = lazy(() =>
   import('../ModelCompactionTable').then((m) => ({ default: m.ModelCompactionTable })),
@@ -51,21 +52,14 @@ export const ContextTab: React.FC<ContextTabProps> = ({
   );
 
   return (
-    <div className="divide-y divide-[var(--border-subtle)]">
-      <section className="py-5 first:pt-0 space-y-3.5">
-        <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.context.title')}</h3>
-          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            {t('settings.context.desc')}
-          </p>
-        </div>
-
+    <SettingsPageStack>
+      <SettingsSection title={t('settings.context.title')} description={t('settings.context.desc')}>
         {specByKey.has('compaction.enabled') && renderSetting(specByKey.get('compaction.enabled')!)}
 
         {specByKey.has('compaction.triggerTokens') && (
           <div className="space-y-1.5">
             {renderSetting(specByKey.get('compaction.triggerTokens')!)}
-            <p className="rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[10.5px] text-[var(--text-secondary)] leading-relaxed">
+            <p className="rounded-[var(--radius-md)] bg-[var(--bg-surface-2)] border border-[var(--border-subtle)] px-2.5 py-1.5 text-[10.5px] text-[var(--text-secondary)] leading-relaxed">
               {triggerSummary(triggerTokens, activeWindow)}
             </p>
           </div>
@@ -82,15 +76,13 @@ export const ContextTab: React.FC<ContextTabProps> = ({
             </div>
           </details>
         )}
-      </section>
+      </SettingsSection>
 
-      <section className="py-5 last:pb-0 space-y-3">
-        <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.context.perModelTitle')}</h3>
-          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            {t('settings.context.perModelDesc')}
-          </p>
-        </div>
+      <SettingsSection
+        icon={Layers}
+        title={t('settings.context.perModelTitle')}
+        description={t('settings.context.perModelDesc')}
+      >
         <Suspense fallback={<TabSkeleton label={t('settings.skeleton.models')} />}>
           <ModelCompactionTable
             models={overrideModels}
@@ -101,7 +93,7 @@ export const ContextTab: React.FC<ContextTabProps> = ({
             onChange={onOverrideChange}
           />
         </Suspense>
-      </section>
-    </div>
+      </SettingsSection>
+    </SettingsPageStack>
   );
 };

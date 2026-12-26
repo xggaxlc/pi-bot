@@ -23,15 +23,15 @@ const TONES: Record<WorkStatus, Tone> = {
     dot: 'bg-[var(--text-muted)]',
   },
   running: {
-    pill: 'text-sky-700 bg-sky-500/10 border-sky-500/20 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-400/25',
+    pill: 'text-sky-700 bg-sky-500/10 border-sky-500/20 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-400/20',
     dot: 'bg-sky-500 dark:bg-sky-400 animate-pulse',
   },
   completed: {
-    pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/25',
+    pill: 'text-emerald-700 bg-emerald-500/10 border-emerald-500/20 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-400/20',
     dot: 'bg-emerald-500 dark:bg-emerald-400',
   },
   failed: {
-    pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/25',
+    pill: 'text-rose-700 bg-rose-500/10 border-rose-500/20 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-400/20',
     dot: 'bg-rose-500 dark:bg-rose-400',
   },
   cancelled: {
@@ -39,7 +39,7 @@ const TONES: Record<WorkStatus, Tone> = {
     dot: 'bg-[color-mix(in_srgb,var(--text-muted)_70%,transparent)]',
   },
   timeout: {
-    pill: 'text-amber-700 bg-amber-500/10 border-amber-500/25 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/25',
+    pill: 'text-amber-700 bg-amber-500/10 border-amber-500/20 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-400/20',
     dot: 'bg-amber-500 dark:bg-amber-400',
   },
 };
@@ -60,7 +60,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, className = ''
   const tone = TONES[status] ?? TONES.running;
   return (
     <span
-      className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none ${tone.pill} ${className}`}
+      className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-[10.5px] font-medium leading-none ${tone.pill} ${className}`}
       title={hint ?? workStatusHint(status)}
     >
       <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tone.dot}`} />

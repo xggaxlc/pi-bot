@@ -1210,3 +1210,44 @@ test('pi-bot/client 共享 theme 命名空间与 __PI_BOT_THEME__ 指向同一�
     (globalThis as any).document = prevDocument;
   }
 });
+
+const { ThemeSwitcher } = await importWeb<{ ThemeSwitcher: any }>('ui/ThemeSwitcher');
+const { GeneralTab } = await importWeb<{ GeneralTab: any }>('features/settings/modal/GeneralTab');
+const { CommandPalette } = await importWeb<{ CommandPalette: any }>('shell/CommandPalette');
+
+test('ThemeSwitcher 在 SSR 下正常渲染主题明暗三档切换（不再导出 ThemePresetPicker）', async () => {
+  const switcherHtml = await renderUi(h(ThemeSwitcher, { variant: 'segmented', size: 'sm' }));
+  assert.match(switcherHtml, /role="radiogroup"/);
+  assert.match(switcherHtml, /aria-label="界面主题"/);
+  assert.ok(!('ThemePresetPicker' in await importWeb<Record<string, unknown>>('ui/ThemeSwitcher')));
+});
+
+test('GeneralTab 只保留外观明暗切换、CommandPalette 只保留明暗三档，皮肤交给主题插件', async () => {
+  const generalHtml = await renderUi(
+    h(GeneralTab, {
+      specs: [],
+      drafts: {},
+      models: [],
+      disabled: false,
+      onDraftChange: () => {},
+    }),
+  );
+  assert.ok(!generalHtml.includes('外观主题'), 'GeneralTab 不再渲染旧的「外观主题」预设卡片区块');
+  assert.ok(!generalHtml.includes('主题风格'), 'GeneralTab 不再渲染「主题风格」预设选择');
+  assert.ok(!generalHtml.includes('data-theme-swatch'), 'GeneralTab 不再渲染预设色卡');
+  assert.ok(generalHtml.includes('aria-label="界面主题"'), 'GeneralTab 保留浅色/深色/自动切换控件');
+
+  const paletteHtml = await renderUi(
+    h(CommandPalette, {
+      open: true,
+      onOpenChange: () => {},
+      bots: [{ id: 'bot-a', name: 'ALPHA', icon: 'robot', color: 'emerald', group: 'default', soul: '' }],
+      activeBotId: 'bot-a',
+      onSelectBot: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+  assert.ok(paletteHtml.includes('role="dialog"'));
+  assert.ok(paletteHtml.includes('data-palette-index'), 'CommandPalette 正常渲染命令列表');
+  assert.ok(!paletteHtml.includes('主题风格：'), 'CommandPalette 不再内置主题风格命令（由主题插件 ctx.commands.register 注册）');
+});

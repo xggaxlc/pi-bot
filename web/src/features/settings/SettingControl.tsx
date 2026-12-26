@@ -83,7 +83,7 @@ const SettingLabelRow: React.FC<{ id: string; label: string; overridden: boolean
   const { t } = useI18n();
   return (
   <div className="flex items-center gap-1.5 flex-wrap">
-    <label htmlFor={id} className="text-xs font-medium text-[var(--text-primary)]">
+    <label htmlFor={id} className="text-[12.5px] font-medium text-[var(--text-primary)]">
       {label}
     </label>
     {overridden && (
@@ -125,9 +125,9 @@ export const SettingControl: React.FC<SettingControlProps> = ({
           value={String(draft ?? '')}
           disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
-          className="w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-60"
+          className="w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] text-[var(--text-primary)] outline-none transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-brand)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] disabled:opacity-60"
         />
-        {specHint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{specHint}</p>}
+        {specHint && <p className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">{specHint}</p>}
         {!spec.overridable && (
           <p className="text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>
         )}
@@ -140,7 +140,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 sm:gap-3 py-0.5">
         <div className="min-w-0 flex-1 sm:pr-2">
           <SettingLabelRow id={id} label={specLabel} overridden={overridden} />
-          {specHint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{specHint}</p>}
+          {specHint && <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)] leading-relaxed">{specHint}</p>}
           {!spec.overridable && (
             <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>
           )}
@@ -151,7 +151,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             value={String(draft ?? '')}
             disabled={disabled}
             onChange={(e) => onChange(e.target.value)}
-            className="h-8 w-full appearance-none px-2.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none cursor-pointer transition-colors hover:border-[var(--border-strong)] focus:border-[var(--border-strong)] disabled:opacity-60"
+            className="h-9 w-full appearance-none px-3 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] text-[var(--text-primary)] outline-none cursor-pointer transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-brand)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] disabled:opacity-60"
           >
             {(spec.options ?? []).map((option) => (
               <option key={option.value} value={option.value}>
@@ -169,7 +169,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
     <div className="flex items-start justify-between gap-3 py-0.5">
       <div className="min-w-0 flex-1 pr-2">
         <SettingLabelRow id={id} label={specLabel} overridden={overridden} />
-        {specHint && <p className="mt-0.5 text-[11px] text-[var(--text-muted)] leading-snug">{specHint}</p>}
+        {specHint && <p className="mt-0.5 text-[11.5px] text-[var(--text-muted)] leading-relaxed">{specHint}</p>}
         {!spec.overridable && <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>}
       </div>
 
@@ -193,7 +193,7 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             step={1}
             disabled={disabled}
             onChange={(e) => onChange(e.target.value)}
-            className={`h-8 w-28 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none text-right tabular-nums transition-colors focus:border-[var(--border-strong)] disabled:opacity-60 ${
+            className={`h-9 w-28 px-2.5 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] text-[var(--text-primary)] outline-none text-right tabular-nums transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-brand)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] disabled:opacity-60 ${
               unitLabel ? 'pr-8' : ''
             }`}
           />

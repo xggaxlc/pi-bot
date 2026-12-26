@@ -1,7 +1,9 @@
 import React from 'react';
+import { Network } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { useI18n } from '../../../lib/i18n';
 import { SettingControl, displayValue } from '../SettingControl';
+import { SettingsPageStack, SettingsSection } from './SettingsSection';
 
 interface SwarmTabProps {
   specs: SettingSpec[];
@@ -20,14 +22,8 @@ export const SwarmTab: React.FC<SwarmTabProps> = ({
 }) => {
   const { t } = useI18n();
   return (
-    <div className="divide-y divide-[var(--border-subtle)]">
-      <div className="py-5 first:pt-0 space-y-4">
-        <div>
-          <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.swarm.title')}</h3>
-          <p className="mt-1 text-[11.5px] text-[var(--text-muted)] leading-relaxed">
-            {t('settings.swarm.desc')}
-          </p>
-        </div>
+    <SettingsPageStack>
+      <SettingsSection icon={Network} title={t('settings.swarm.title')} description={t('settings.swarm.desc')}>
         <div className="space-y-4">
           {specs.map((spec) => (
             <SettingControl
@@ -43,7 +39,7 @@ export const SwarmTab: React.FC<SwarmTabProps> = ({
         {specs.length === 0 && (
           <p className="text-[11px] text-[var(--text-muted)]">{t('settings.swarm.empty')}</p>
         )}
-      </div>
-    </div>
+      </SettingsSection>
+    </SettingsPageStack>
   );
 };

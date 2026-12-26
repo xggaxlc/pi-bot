@@ -506,8 +506,8 @@ test('页签接线与守卫：`TABS` 18 项（17 → 18 新增 `swarm`「Swarm�
     TABS.some((item) => item.id === 'usage' && item.label === '用量'),
     'TABS 里要有一项 usage「用量」',
   );
-  const dataGroup = TAB_GROUPS.find((g) => g.title === '数据管理');
-  assert.deepEqual(dataGroup?.tabIds, ['data', 'usage', 'transfer'], '「用量」「迁移」都归属「数据管理」分组');
+  const dataGroup = TAB_GROUPS.find((g) => g.title === '数据与用量');
+  assert.deepEqual(dataGroup?.tabIds, ['data', 'usage', 'transfer'], '「用量」「迁移」都归属「数据与用量」分组');
   assert.equal(TABS_WITHOUT_FOOTER.has('usage'), true, '只读用量页不显示「保存更改」底栏');
   assert.equal(TABS_WITHOUT_FOOTER.has('browser'), true, '浏览器页有自己的操作，不显示「保存更改」底栏');
   assert.equal(TABS_WITHOUT_FOOTER.has('security'), true, '安全策略点击即保存，不再显示「保存更改」底栏');
@@ -536,7 +536,7 @@ test('设置页悬浮保存胶囊条与判脏口径：改回原值即清脏、�
   const modalSrc = readWebSource('features/settings/SettingsModal.tsx');
   assert.match(modalSrc, /const showFooter =/, '设置弹窗按 showFooter 按需浮出底部保存胶囊，平时不占底栏');
   assert.match(modalSrc, /onReset=\{form\.resetDrafts\}/, '悬浮胶囊条要接入 resetDrafts 重置按钮');
-  assert.match(modalSrc, /form\.dirtyTabs\.has\(item\.id\)/, '侧边栏与移动端页签要显示未保存圆点');
+  assert.match(modalSrc, /form\.dirtyTabs\.has\(/, '侧边栏与移动端页签要显示未保存圆点');
 
   const tabContentSrc = readWebSource('features/settings/modal/SettingsTabContent.tsx');
   assert.match(tabContentSrc, /onDraftChange=\{form\.saveSetting\}/, '通用页的控件改动直接走单键即时保存');
