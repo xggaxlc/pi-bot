@@ -367,7 +367,8 @@ export function buildSwarmFlowModel(
             if (activeReject) edge.activeReject = true;
             const seq = pairFail?.latestSeq ?? (serverMatchesVerifier ? serverReview.lastVerdictSeq : undefined);
             if (seq !== undefined) edge.latestRejectSeq = seq;
-            if (edge.latestSeq === undefined && seq !== undefined) edge.latestSeq = seq;
+            // Only backfill latestSeq for an active rejection so stale verdicts never look like new worker messages (#1069).
+            if (activeReject && edge.latestSeq === undefined && seq !== undefined) edge.latestSeq = seq;
           }
           matchedEdges.push(edge);
         }
