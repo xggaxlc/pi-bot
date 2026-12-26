@@ -8,7 +8,7 @@
  *
  * 两条守卫都只认真值，不在测试里维护手写清单：
  * 1. 主题名：说明里**紧贴**「主题 / 预设 / 配色」出现的 `「…」`（写法见 {@link THEME_NAME_REF}）必须能在
- *    `web/src/lib/theme.ts` 的 `THEME_PRESETS[].label` 里找到。改名前的旧名登记在
+ *    主题包注册表（`getRegisteredThemePacks()` / `THEME_PRESETS` 与主题包留档 token）的 `label` 里找到。改名前的旧名登记在
  *    {@link RENAMED_THEME_LABELS}，并且只在这一段同时写出该预设**现在的**名字（「旧名 → 新名」那种写法）时放行。
  * 2. 色值：同一批句子里出现的 `#rrggbb` 必须在 `web/src` 里真实存在，中间提交的过渡色会被这条咬住。
  *
@@ -42,10 +42,26 @@ import test from 'node:test';
 import { splitChangelogSections } from '../src/contracts/changelog.js';
 import { importWeb, repoRoot } from './helpers/web.js';
 
-const themeMod = await importWeb<{ THEME_PRESETS: readonly { id: string; label: string }[] }>('lib/theme');
+const themeMod = await importWeb<{
+  THEME_PRESETS: readonly { id: string; label: string }[];
+  getRegisteredThemePacks: () => readonly { id: string; label: string }[];
+}>('lib/theme');
 
-/** 当前真实存在的预设 —— 从 `web/src/lib/theme.ts` 读，不在测试里抄一份。 */
-const presets: readonly { id: string; label: string }[] = themeMod.THEME_PRESETS;
+/**
+ * 主题预设已迁移到运行时主题包插件通过 `registerThemePack` 注册（内核 `THEME_PRESETS` 仅保留兼容项）。
+ * 本守卫读取三处真值（不在测试里手写清单）：
+ * 1. 当前进程内已注册的主题包 `getRegisteredThemePacks()`（主题包插件可在测试环境注册后参与校验）；
+ * 2. `theme.ts` 兼容导出 `THEME_PRESETS`；
+ * 3. `docs/theme-presets-legacy-tokens.json` 留档的 5 套主题包预设（由官方主题包插件提供）。
+ */
+const legacyTokens = JSON.parse(
+  fs.readFileSync(path.join(repoRoot, 'docs', 'theme-presets-legacy-tokens.json'), 'utf8'),
+) as { presets: Array<{ id: string; label: string }> };
+const byId = new Map<string, { id: string; label: string }>();
+for (const item of [...themeMod.getRegisteredThemePacks(), ...themeMod.THEME_PRESETS, ...legacyTokens.presets]) {
+  if (item && item.id && item.label && !byId.has(item.id)) byId.set(item.id, item);
+}
+const presets: readonly { id: string; label: string }[] = [...byId.values()];
 const presetLabels: readonly string[] = presets.map((preset) => preset.label);
 
 /** `web/src` 里出现过的全部颜色（小写、带 `#`）。 */
@@ -272,13 +288,13 @@ test('回归（#647）：界面改名不被当成主题名，主题改名仍然�
   assert.deepEqual(unknownThemeNames('- **改叫「工作室白」**：整体重做。\n'), [], '无主题词上下文时故意漏检');
 });
 
-test('最新版本段提到的主题名都真实存在（THEME_PRESETS 的 label，或「旧名 → 新名」写法）', () => {
+test('最新版本段提到的主题名都真实存在（注册表 / THEME_PRESETS / 主题包留档 label，或「旧名 → 新名」写法）', () => {
   const unknown = unknownThemeNames(newestSection);
   assert.deepEqual(
     unknown,
     [],
     `说明里引到、但主题预设里不存在的名字：${unknown.join('、')}。` +
-      '要么改成 THEME_PRESETS 里的 label，要么按「旧名 → 新名」的写法在 RENAMED_THEME_LABELS 里登记。',
+      '要么改成已注册主题包或主题包留档里的 label，要么按「旧名 → 新名」的写法在 RENAMED_THEME_LABELS 里登记。',
   );
 });
 
@@ -427,4 +443,24 @@ test('负对照：预设名在代码里改了，说明里的新名字会跟着�
     ['锐利石墨'],
     '只并排列两个名字、没有改名语义时必须报错',
   );
+});
+
+test('运行时 registerThemePack 注册的主题包进入 getRegisteredThemePacks() 真值源', async () => {
+  const mod = await importWeb<{
+    registerThemePack: (pack: { id: string; label: string; description: string; light: Record<string, string>; dark: Record<string, string> }) => () => void;
+    getRegisteredThemePacks: () => readonly { id: string; label: string }[];
+  }>('lib/theme');
+  const dispose = mod.registerThemePack({
+    id: 'changelog-label-probe',
+    label: '测试探针主题',
+    description: '',
+    light: { '--bg-canvas': '#ffffff' },
+    dark: { '--bg-canvas': '#000000' },
+  });
+  try {
+    assert.ok(mod.getRegisteredThemePacks().some((p) => p.id === 'changelog-label-probe' && p.label === '测试探针主题'));
+  } finally {
+    dispose();
+  }
+  assert.ok(!mod.getRegisteredThemePacks().some((p) => p.id === 'changelog-label-probe'));
 });

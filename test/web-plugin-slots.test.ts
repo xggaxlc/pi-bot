@@ -427,6 +427,7 @@ test('installPlatformModules exposes required host modules idempotently without 
     assert.equal(mod1, mod2);
     assert.equal((globalThis as any).__PI_BOT_MODULES__, mod1);
     assert.deepEqual(Object.keys(mod1).sort(), [
+      'motion/react',
       'pi-bot/client',
       'react',
       'react-dom',
@@ -446,6 +447,11 @@ test('installPlatformModules exposes required host modules idempotently without 
     assert.ok(sdk.Switch);
     assert.equal(sdk.ErrorBoundary, ErrorBoundary);
     assert.equal(sdk.defineClientPlugin, defineClientPlugin);
+    assert.equal(sdk.motion, mod1['motion/react'].motion);
+    assert.equal(sdk.AnimatePresence, mod1['motion/react'].AnimatePresence);
+    assert.equal(typeof sdk.useReducedMotion, 'function');
+    assert.ok(mod1['motion/react'].LayoutGroup);
+    assert.ok(mod1['motion/react'].MotionConfig);
     // Sanity check standalone factory
     assert.ok(createPlatformModules()['pi-bot/client']);
   } finally {

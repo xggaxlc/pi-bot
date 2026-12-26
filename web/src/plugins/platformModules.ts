@@ -1,6 +1,13 @@
 import React from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ReactDOM from 'react-dom';
+import {
+  AnimatePresence,
+  LayoutGroup,
+  MotionConfig,
+  motion,
+  useReducedMotion,
+} from 'motion/react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { EntryTimestamp } from '../components/EntryTimestamp';
 import { Hint } from '../components/Tooltip';
@@ -34,6 +41,13 @@ export interface PlatformModules {
     Fragment: typeof Fragment;
   };
   'react-dom': typeof ReactDOM & { default: typeof ReactDOM };
+  'motion/react': {
+    motion: typeof motion;
+    AnimatePresence: typeof AnimatePresence;
+    useReducedMotion: typeof useReducedMotion;
+    LayoutGroup: typeof LayoutGroup;
+    MotionConfig: typeof MotionConfig;
+  };
   'pi-bot/client': {
     default: PiBotClientSdk;
   } & PiBotClientSdk;
@@ -63,6 +77,10 @@ export interface PiBotClientSdk {
   resolveSafeHttpUrl: typeof resolveSafeHttpUrl;
   QrCode: typeof QrCode;
   toolLabels: typeof toolLabelsRegistry;
+  motion: typeof motion;
+  AnimatePresence: typeof AnimatePresence;
+  useReducedMotion: typeof useReducedMotion;
+  LayoutGroup: typeof LayoutGroup;
 }
 
 declare global {
@@ -97,12 +115,23 @@ export function createPlatformModules(): PlatformModules {
     resolveSafeHttpUrl,
     QrCode,
     toolLabels: toolLabelsRegistry,
+    motion,
+    AnimatePresence,
+    useReducedMotion,
+    LayoutGroup,
   };
 
   return {
     react: { ...React, default: React },
     'react/jsx-runtime': { jsx, jsxs, Fragment },
     'react-dom': { ...ReactDOM, default: ReactDOM },
+    'motion/react': {
+      motion,
+      AnimatePresence,
+      useReducedMotion,
+      LayoutGroup,
+      MotionConfig,
+    },
     'pi-bot/client': {
       default: sdk,
       ...sdk,

@@ -15,22 +15,15 @@
     <script>
       (function () {
         var mode = 'auto';
-        var preset = 'warm-neutral';
-        var themeColors = {
-          'warm-neutral': { light: '#f5f3ee', dark: '#111110' },
-          'cool-slate': { light: '#fafafa', dark: '#0a0b0e' },
-          'ocean-indigo': { light: '#d8e6f8', dark: '#060f21' },
-          'plum-violet': { light: '#ece4f8', dark: '#0e0917' },
-          'air-editorial': { light: '#f3f5fb', dark: '#0c0e16' },
-        };
+        var preset = 'base';
         try {
           var stored = localStorage.getItem('pibot:theme');
           if (stored === 'light' || stored === 'dark' || stored === 'auto') {
             mode = stored;
           }
           var storedPreset = localStorage.getItem('pibot:theme-preset');
-          if (storedPreset && Object.prototype.hasOwnProperty.call(themeColors, storedPreset)) {
-            preset = storedPreset;
+          if (typeof storedPreset === 'string' && storedPreset.trim()) {
+            preset = storedPreset.trim().slice(0, 128);
           }
         } catch (e) {}
         var isDark =
@@ -44,6 +37,66 @@
         root.dataset.theme = mode;
         root.dataset.themePreset = preset;
         root.style.colorScheme = isDark ? 'dark' : 'light';
+
+        // 首屏零闪烁：在首帧绘制前同步恢复上次生效主题包解析后的 CSS 变量、data 属性与关键结构 CSS。
+        try {
+          var rawBoot = localStorage.getItem('pibot:skin-boot') || localStorage.getItem('pibot:theme-tokens');
+          if (rawBoot && rawBoot.length <= 65536) {
+            var snap = JSON.parse(rawBoot);
+            if (snap && typeof snap === 'object') {
+              var bag = (isDark ? snap.dark : snap.light) || snap.tokens || null;
+              if (bag && typeof bag === 'object' && root.style && typeof root.style.setProperty === 'function') {
+                var keys = Object.keys(bag);
+                for (var ki = 0; ki < keys.length; ki++) {
+                  var k = keys[ki];
+                  var v = bag[k];
+                  if (!/^--[a-zA-Z0-9_-]+$/.test(k)) continue;
+                  if (typeof v !== 'string' || !v || v.length > 1024) continue;
+                  if (v.indexOf(';') !== -1 || v.indexOf('{') !== -1 || v.indexOf('}') !== -1) continue;
+                  root.style.setProperty(k, v);
+                  if (window.__PI_BOT_BOOT_VARS__ && window.__PI_BOT_BOOT_VARS__.indexOf(k) === -1) {
+                    window.__PI_BOT_BOOT_VARS__.push(k);
+                  } else if (!window.__PI_BOT_BOOT_VARS__) {
+                    window.__PI_BOT_BOOT_VARS__ = [k];
+                  }
+                }
+              }
+              var attrs = snap.dataAttrs && typeof snap.dataAttrs === 'object' ? snap.dataAttrs : null;
+              if (attrs && typeof root.setAttribute === 'function') {
+                var aKeys = Object.keys(attrs);
+                for (var ai = 0; ai < aKeys.length; ai++) {
+                  var ak = aKeys[ai];
+                  var av = attrs[ak];
+                  if (ak === 'data-theme' || ak === 'data-theme-preset') continue;
+                  if (!/^data-[a-z0-9_-]+$/.test(ak)) continue;
+                  if (typeof av !== 'string' || av.length > 128) continue;
+                  root.setAttribute(ak, av);
+                }
+              }
+              if (typeof snap.dataPbSkin === 'string' && snap.dataPbSkin && !(attrs && attrs['data-pb-skin'])) {
+                root.setAttribute('data-pb-skin', snap.dataPbSkin);
+              }
+              var cssText = typeof snap.bootCss === 'string' && snap.bootCss
+                ? snap.bootCss
+                : (localStorage.getItem('pibot:skin-boot.css') || '');
+              if (typeof cssText === 'string' && cssText.length > 0 && cssText.length <= 24576) {
+                var head = document.head || (typeof document.getElementsByTagName === 'function' ? document.getElementsByTagName('head')[0] : null);
+                if (head && typeof head.appendChild === 'function' && typeof document.createElement === 'function') {
+                  var styleEl = document.createElement('style');
+                  styleEl.id = 'pibot-theme-boot-css';
+                  styleEl.textContent = cssText;
+                  head.appendChild(styleEl);
+                }
+              }
+              var bgCanvas = bag && typeof bag['--bg-canvas'] === 'string' ? bag['--bg-canvas'] : '';
+              if (bgCanvas) {
+                var metaColor = document.querySelector('meta[name="theme-color"]');
+                if (metaColor) metaColor.setAttribute('content', bgCanvas);
+              }
+            }
+          }
+        } catch (e) {}
+
         function matchLocaleTag(tag) {
           if (typeof tag !== "string") return null;
           var norm = tag.trim().toLowerCase().replace(/_/g, "-");
@@ -77,9 +130,8 @@
         }
         root.lang = resolvedLang;
         var meta = document.querySelector('meta[name="theme-color"]');
-        if (meta) {
-          var colors = themeColors[preset] || themeColors['warm-neutral'];
-          meta.setAttribute('content', isDark ? colors.dark : colors.light);
+        if (meta && preset === 'base') {
+          meta.setAttribute('content', isDark ? '#111110' : '#f5f3ee');
         }
       })();
     </script>
