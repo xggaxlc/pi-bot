@@ -95,12 +95,16 @@ export function writeBootSnapshotToStorage(input: {
   bootCss?: string;
 }): void {
   if (typeof window === 'undefined') return;
+  const sortedDataAttrs: Record<string, string> = {};
+  for (const key of Object.keys(input.dataAttrs).sort()) {
+    sortedDataAttrs[key] = input.dataAttrs[key]!;
+  }
   const snapshot: Record<string, unknown> = {
     v: 1,
-    skin: input.dataAttrs['data-theme-preset'] ?? input.preset,
+    skin: sortedDataAttrs['data-theme-preset'] ?? input.preset,
     light: input.light,
     dark: input.dark,
-    dataAttrs: input.dataAttrs,
+    dataAttrs: sortedDataAttrs,
   };
   if (input.bootCss) snapshot.bootCss = input.bootCss;
   if (input.dataAttrs['data-pb-skin']) snapshot.dataPbSkin = input.dataAttrs['data-pb-skin'];
@@ -113,10 +117,19 @@ export function writeBootSnapshotToStorage(input: {
   if (utf8ByteLength(serialized) > SKIN_BOOT_MAX_BYTES) return;
 
   try {
-    window.localStorage.setItem(SKIN_BOOT_STORAGE_KEY, serialized);
-    window.localStorage.setItem(THEME_TOKENS_STORAGE_KEY, serialized);
-    if (input.bootCss) window.localStorage.setItem(SKIN_BOOT_CSS_STORAGE_KEY, input.bootCss);
-    else window.localStorage.removeItem?.(SKIN_BOOT_CSS_STORAGE_KEY);
+    if (window.localStorage.getItem(SKIN_BOOT_STORAGE_KEY) !== serialized) {
+      window.localStorage.setItem(SKIN_BOOT_STORAGE_KEY, serialized);
+    }
+    if (window.localStorage.getItem(THEME_TOKENS_STORAGE_KEY) !== serialized) {
+      window.localStorage.setItem(THEME_TOKENS_STORAGE_KEY, serialized);
+    }
+    if (input.bootCss) {
+      if (window.localStorage.getItem(SKIN_BOOT_CSS_STORAGE_KEY) !== input.bootCss) {
+        window.localStorage.setItem(SKIN_BOOT_CSS_STORAGE_KEY, input.bootCss);
+      }
+    } else if (window.localStorage.getItem(SKIN_BOOT_CSS_STORAGE_KEY) != null) {
+      window.localStorage.removeItem?.(SKIN_BOOT_CSS_STORAGE_KEY);
+    }
   } catch {
     // Quota or private-mode failure: runtime inline tokens still apply for this session.
   }
