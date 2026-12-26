@@ -816,6 +816,165 @@ test('#1060: new brief after passed clears old handoff so flow shows 1 passed an
   assert.equal(devEdge2.latestSeq, 6);
 });
 
+test('#1069: reject -> re-handoff -> pass -> new brief keeps rejectCount without backfilling old reject verdict onto latestSeq', async () => {
+  const { computeSwarmReviewSnapshot } = await import('../src/runtime/swarm/review-state.js');
+  const { SwarmFlowMemberNode } = await importWeb<{ SwarmFlowMemberNode: (props: Record<string, unknown>) => unknown }>(
+    'features/swarm/SwarmFlowNode',
+  );
+  const { t } = await importWeb<{ t: (k: string, p?: Record<string, string | number>) => string }>('lib/i18n');
+
+  const members = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('ops', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier' }),
+  ];
+  const baseMsgs = [
+    makeMsg(1, 'dev', 'handoff', ['qa'], 'dev round 1'),
+    makeMsg(2, 'ops', 'handoff', ['qa'], 'ops round 1'),
+    { ...makeMsg(3, 'qa', 'verdict', ['dev'], 'fix issue'), verdict: 'fail' as const, reviewed: ['dev'] },
+    makeMsg(4, 'dev', 'handoff', ['qa'], 'dev round 1 retry'),
+    { ...makeMsg(5, 'qa', 'verdict', ['dev'], 'ok'), verdict: 'pass' as const, reviewed: ['dev'] },
+    { ...makeMsg(6, 'qa', 'verdict', ['ops'], 'ok'), verdict: 'pass' as const, reviewed: ['ops'] },
+    makeMsg(7, 'coordinator', 'brief', ['dev'], 'dev round 2 task'),
+  ];
+  const rowsOf = (msgs: typeof baseMsgs) =>
+    msgs.map((m) => ({
+      seq: m.seq,
+      author: m.author,
+      kind: m.kind,
+      mentions_json: JSON.stringify(m.mentions),
+      verdict: (m as any).verdict ?? null,
+      reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+      body: m.body,
+    }));
+
+  // 1) After round 2 brief to dev (before dev sends a new message): cumulative rejectCount=1 stays,
+  //    but dev->qa edge must stay pending with latestSeq=undefined (never pointing to old fail verdict seq 3).
+  const snap1 = computeSwarmReviewSnapshot(members as any, rowsOf(baseMsgs));
+  assert.equal(snap1.byMember.get('dev')?.state, undefined);
+  assert.equal(snap1.byMember.get('dev')?.rejectCount, 1);
+  assert.equal(snap1.byMember.get('dev')?.lastResetSeq, 7);
+  assert.equal(snap1.byMember.get('ops')?.state, 'passed');
+  const members1 = members.map((m) => ({ ...m, ...(snap1.byMember.get(m.name) ? { review: snap1.byMember.get(m.name) } : {}) }));
+  const model1 = layout.buildSwarmFlowModel({ status: 'active', members: members1 as any, coordinatorStatus: 'idle' }, baseMsgs as any);
+  assert.deepEqual(model1.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 0,
+    notHandedOff: 1,
+  });
+  const devEdge1 = model1.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  assert.equal(devEdge1.state, 'pending');
+  assert.equal(devEdge1.rejectCount, 1);
+  assert.equal(devEdge1.activeReject, undefined);
+  assert.equal(devEdge1.latestSeq, undefined);
+
+  // Mobile card must not show "已发消息给 qa" or render a clickable jump to seq 3.
+  const devItem1 = model1.workers.find((w) => w.member.name === 'dev')!;
+  const restoreDom = installMinimalDom();
+  let tree1: ReturnType<typeof renderElement> | undefined;
+  let treeActive: ReturnType<typeof renderElement> | undefined;
+  try {
+    tree1 = renderElement(h(SwarmFlowMemberNode, {
+      item: devItem1,
+      swarmStatus: 'active',
+      nowTick: 2000,
+      mode: 'mobile',
+      mobileEdges: [devEdge1],
+      edgeTargetLabel: (_k: string, l: string) => l,
+      edgeJumpAriaLabel: () => 'jump',
+      onOpenMemberTranscript: () => {},
+      onJumpToBoardSeq: () => {
+        throw new Error('must not jump to stale reject verdict');
+      },
+      t,
+    }));
+    const text1 = textOfNode(JSON.parse(tree1.json()));
+    assert.equal(text1.includes('已发消息给 qa'), false, `unexpected stale messaged text: ${text1}`);
+    assert.ok(text1.includes('还没交接'), `expected pending text, got: ${text1}`);
+    const jumpBtns1 = tree1.root.findAll((n: any) => String(n.props?.['data-testid'] ?? '').startsWith('swarm-flow-mobile-edge-'));
+    assert.equal(jumpBtns1.length, 0);
+
+    // 2) Replay fallback without server lastResetSeq produces the same result.
+    const membersNoReset = members.map((m) => ({
+      ...m,
+      ...(m.name === 'ops' ? { review: { state: 'passed' as const, rejectCount: 0 } } : {}),
+    }));
+    const modelFallback = layout.buildSwarmFlowModel(
+      { status: 'active', members: membersNoReset as any, coordinatorStatus: 'idle' },
+      baseMsgs as any,
+    );
+    const devEdgeFallback = modelFallback.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+    assert.equal(devEdgeFallback.state, 'pending');
+    assert.equal(devEdgeFallback.rejectCount, 1);
+    assert.equal(devEdgeFallback.activeReject, undefined);
+    assert.equal(devEdgeFallback.latestSeq, undefined);
+
+    // 3) Once dev hands off round 2 (seq 8 > 7), dev->qa points to seq 8 while retaining rejectCount=1.
+    const msgs2 = [...baseMsgs, makeMsg(8, 'dev', 'handoff', ['qa'], 'dev round 2 ready')];
+    const snap2 = computeSwarmReviewSnapshot(members as any, rowsOf(msgs2));
+    const members2 = members.map((m) => ({ ...m, ...(snap2.byMember.get(m.name) ? { review: snap2.byMember.get(m.name) } : {}) }));
+    const model2 = layout.buildSwarmFlowModel({ status: 'active', members: members2 as any, coordinatorStatus: 'idle' }, msgs2 as any);
+    const devEdge2 = model2.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+    assert.equal(devEdge2.state, 'handed_off');
+    assert.equal(devEdge2.latestSeq, 8);
+    assert.equal(devEdge2.rejectCount, 1);
+    assert.equal(devEdge2.activeReject, undefined);
+
+    // 4) Partial history after pass (handoffs scrolled off, activeReject=false): must not backfill seq 3.
+    const passedMsgs = baseMsgs.slice(0, 6);
+    const passedSnap = computeSwarmReviewSnapshot(members as any, rowsOf(passedMsgs));
+    const passedMembers = members.map((m) => ({ ...m, ...(passedSnap.byMember.get(m.name) ? { review: passedSnap.byMember.get(m.name) } : {}) }));
+    const partialPassed = layout.buildSwarmFlowModel(
+      { status: 'active', members: passedMembers as any, coordinatorStatus: 'idle' },
+      [baseMsgs[2]!, baseMsgs[4]!, baseMsgs[5]!] as any,
+      { hasOlder: true },
+    );
+    const devEdgePassedPartial = partialPassed.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+    assert.equal(devEdgePassedPartial.state, 'unknown');
+    assert.equal(devEdgePassedPartial.rejectCount, 1);
+    assert.equal(devEdgePassedPartial.activeReject, undefined);
+    assert.equal(devEdgePassedPartial.latestSeq, undefined);
+
+    // 5) Active reject with missing forward handoff (scrolled off) still exposes jump to fail verdict seq 3.
+    const rejectedMsgs = baseMsgs.slice(0, 3);
+    const rejSnap = computeSwarmReviewSnapshot(members as any, rowsOf(rejectedMsgs));
+    const rejMembers = members.map((m) => ({ ...m, ...(rejSnap.byMember.get(m.name) ? { review: rejSnap.byMember.get(m.name) } : {}) }));
+    const partialRejected = layout.buildSwarmFlowModel(
+      { status: 'active', members: rejMembers as any, coordinatorStatus: 'idle' },
+      [baseMsgs[2]!] as any,
+      { hasOlder: true },
+    );
+    const devEdgeRej = partialRejected.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+    assert.equal(devEdgeRej.activeReject, true);
+    assert.equal(devEdgeRej.latestRejectSeq, 3);
+    assert.equal(devEdgeRej.latestSeq, 3);
+    const jumped: number[] = [];
+    const devItemRej = partialRejected.workers.find((w) => w.member.name === 'dev')!;
+    treeActive = renderElement(h(SwarmFlowMemberNode, {
+      item: devItemRej,
+      swarmStatus: 'active',
+      nowTick: 2000,
+      mode: 'mobile',
+      mobileEdges: [devEdgeRej],
+      edgeTargetLabel: (_k: string, l: string) => l,
+      edgeJumpAriaLabel: () => 'jump',
+      onOpenMemberTranscript: () => {},
+      onJumpToBoardSeq: (seq: number) => jumped.push(seq),
+      t,
+    }));
+    assert.ok(textOfNode(JSON.parse(treeActive.json())).includes('qa 已退回，修改中'));
+    const activeBtn = treeActive.root.find((n: any) => String(n.props?.['data-testid'] ?? '').startsWith('swarm-flow-mobile-edge-'));
+    activeBtn.props.onClick();
+    assert.deepEqual(jumped, [3]);
+  } finally {
+    treeActive?.unmount();
+    tree1?.unmount();
+    restoreDom();
+  }
+});
+
 test('#1062: multiple verifiers rejecting same worker show per-verifier counts instead of cumulative total', async () => {
   const { computeSwarmReviewSnapshot } = await import('../src/runtime/swarm/review-state.js');
   const members = [
