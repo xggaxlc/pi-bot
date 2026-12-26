@@ -37,6 +37,7 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       role="radiogroup"
+      data-ui="segmented-control"
       aria-label={ariaLabel}
       className={cn(
         'inline-flex items-center p-1 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)]',

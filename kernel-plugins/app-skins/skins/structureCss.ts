@@ -1109,15 +1109,15 @@ ${s} button[role='switch'] > span {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2) !important;
 }
 
-${s} [role='radiogroup'] {
+${s} [data-ui='segmented-control'] {
   border-radius: var(--radius-md) !important;
   background-color: var(--bg-surface-2) !important;
   border-color: var(--border-subtle) !important;
 }
-${s} [role='radiogroup'] > button[role='radio'] {
+${s} [data-ui='segmented-control'] > button[role='radio'] {
   border-radius: calc(var(--radius-md) - 2px) !important;
 }
-${s} [role='radiogroup'] > button[role='radio'][aria-checked='true'] {
+${s} [data-ui='segmented-control'] > button[role='radio'][aria-checked='true'] {
   background-color: var(--bg-elevated) !important;
   color: var(--text-primary) !important;
   box-shadow: var(--shadow-xs) !important;
