@@ -314,11 +314,108 @@ describe('#1078 standalone frontend npm dependencies during preview and install-
       assert.ok((previewV2.clientBundleBytes ?? 0) > 0);
       assert.equal(typeof previewV2.clientBundleHash, 'string');
 
-      // 7. Post-installDeps client bundle failure surfaces honestly instead of pretending client is ready.
+      // 7. Post-installDeps client bundle failure surfaces honestly with structured code.
       installMode = 'broken';
       const brokenInstall = await env.creator.installDeps('fe-deps-pkg');
       assert.equal(brokenInstall.ok, false);
+      assert.equal(brokenInstall.code, 'client_bundle_failed');
       assert.match(brokenInstall.error ?? '', /Client bundle failed after installing dependencies/);
+
+      // 8. Route returns 400 (not 404) when post-installDeps client bundle error contains "not found",
+      //    while genuinely missing plugins still return 404 with code 'not_found'.
+      const missingPluginRes = await env.app.request('http://127.0.0.1:3210/api/kernel-plugins/does-not-exist/install-deps', {
+        method: 'POST',
+        headers: { origin: 'http://127.0.0.1:3210', host: '127.0.0.1:3210', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(missingPluginRes.status, 404);
+      assert.equal(((await missingPluginRes.json()) as { code: string }).code, 'not_found');
+
+      installMode = 'valid';
+      fs.rmSync(path.join(env.pluginsDir, 'fe-deps-pkg', 'client.tsx'));
+      const bundleNotFoundRes = await env.app.request('http://127.0.0.1:3210/api/kernel-plugins/fe-deps-pkg/install-deps', {
+        method: 'POST',
+        headers: { origin: 'http://127.0.0.1:3210', host: '127.0.0.1:3210', 'content-type': 'application/json' },
+        body: '{}',
+      });
+      assert.equal(bundleNotFoundRes.status, 400);
+      const bundleNotFoundBody = (await bundleNotFoundRes.json()) as { ok: boolean; code: string; error: string };
+      assert.equal(bundleNotFoundBody.ok, false);
+      assert.equal(bundleNotFoundBody.code, 'client_bundle_failed');
+      assert.match(bundleNotFoundBody.error, /not found/i);
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('downgrades preview to pendingDepsClientBundle when matching live node_modules is incomplete/corrupted, while keeping hard errors fatal', async () => {
+    const env = makeEnv();
+    try {
+      const depsPkg = JSON.stringify({
+        name: 'stale-nm-pkg',
+        type: 'module',
+        dependencies: { dayjs: '^1.11.0' },
+      });
+      const liveDir = path.join(env.pluginsDir, 'stale-nm-pkg');
+      fs.mkdirSync(path.join(liveDir, 'node_modules'), { recursive: true });
+      fs.writeFileSync(path.join(liveDir, 'plugin.json'), manifest('stale-nm-pkg', '1.0.0', { clientEntry: 'client.tsx' }));
+      fs.writeFileSync(path.join(liveDir, 'package.json'), depsPkg);
+      fs.writeFileSync(path.join(liveDir, 'index.ts'), 'export default { apply() {} };');
+      fs.writeFileSync(path.join(liveDir, 'client.tsx'), 'export default { apply() {} };');
+
+      const v2Zip = zipOf([
+        { path: 'plugin.json', data: manifest('stale-nm-pkg', '2.0.0', { clientEntry: 'client.tsx' }) },
+        { path: 'package.json', data: depsPkg },
+        { path: 'index.ts', data: 'export default { apply() {} };' },
+        {
+          path: 'client.tsx',
+          data: "import dayjs from 'dayjs';\nimport utc from 'dayjs/plugin/utc';\nexport default { apply() { void dayjs; void utc; } };",
+        },
+      ]);
+
+      // Case A: empty live node_modules directory.
+      const emptyNmPreview = (await (await upload(env.app, v2Zip)).json()) as {
+        ok: boolean;
+        errors: string[];
+        warnings: string[];
+        pendingDepsClientBundle?: boolean;
+      };
+      assert.equal(emptyNmPreview.ok, true, JSON.stringify(emptyNmPreview));
+      assert.equal(emptyNmPreview.pendingDepsClientBundle, true);
+      assert.deepEqual(emptyNmPreview.errors, []);
+      assert.ok(emptyNmPreview.warnings.some((w) => w.includes('node_modules') && w.includes('dayjs')));
+
+      // Case B: old dayjs installed without requested subpath plugin/utc.
+      const dayjsDir = path.join(liveDir, 'node_modules', 'dayjs');
+      fs.mkdirSync(dayjsDir, { recursive: true });
+      fs.writeFileSync(path.join(dayjsDir, 'package.json'), JSON.stringify({ name: 'dayjs', main: 'index.js', type: 'module' }));
+      fs.writeFileSync(path.join(dayjsDir, 'index.js'), 'export default function dayjs() { return "old"; }\n');
+      const missingSubpathPreview = (await (await upload(env.app, v2Zip)).json()) as {
+        ok: boolean;
+        errors: string[];
+        warnings: string[];
+        pendingDepsClientBundle?: boolean;
+      };
+      assert.equal(missingSubpathPreview.ok, true, JSON.stringify(missingSubpathPreview));
+      assert.equal(missingSubpathPreview.pendingDepsClientBundle, true);
+      assert.deepEqual(missingSubpathPreview.errors, []);
+      assert.ok(missingSubpathPreview.warnings.some((w) => w.includes('node_modules') && w.includes('dayjs')));
+
+      // Case C: undeclared import or missing relative file with the same incomplete live node_modules stays hard failure.
+      for (const badClient of [
+        "import dayjs from 'dayjs';\nimport evil from 'not-declared';\nexport default { apply() { void dayjs; void evil; } };",
+        "import dayjs from 'dayjs';\nimport './missing-local';\nexport default { apply() { void dayjs; } };",
+      ]) {
+        const badZip = zipOf([
+          { path: 'plugin.json', data: manifest('stale-nm-pkg', '2.0.1', { clientEntry: 'client.tsx' }) },
+          { path: 'package.json', data: depsPkg },
+          { path: 'index.ts', data: 'export default { apply() {} };' },
+          { path: 'client.tsx', data: badClient },
+        ]);
+        const badPreview = (await (await upload(env.app, badZip)).json()) as { ok: boolean; errors: string[] };
+        assert.equal(badPreview.ok, false);
+        assert.ok(badPreview.errors.length > 0);
+      }
     } finally {
       await env.kernel.stop();
     }
@@ -395,6 +492,61 @@ describe('#1079 64-file plugin with package-lock.json round-trip', () => {
       );
       assert.equal(impBigLock.status, 400);
       assert.equal(((await impBigLock.json()) as { code: string }).code, 'file_too_large');
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('excludes root package-lock.json from saveDraft 2 MiB source total and enforces lockfile limits identically to ZIP import', async () => {
+    const env = makeEnv();
+    try {
+      const sourceFiles: Record<string, string> = {
+        'plugin.json': manifest('save-lock-pkg', '1.0.0'),
+        'index.ts': 'export default { apply() {} };',
+        'package-lock.json': 'L'.repeat(Math.floor(1.5 * 1024 * 1024)),
+      };
+      for (let i = 0; i < 5; i += 1) {
+        sourceFiles[`chunk-${i}.txt`] = 'S'.repeat(200 * 1024);
+      }
+      // 1.5 MiB lockfile + ~1 MiB source = ~2.5 MiB overall, must succeed.
+      const created = await env.creator.saveDraft({ id: 'save-lock-pkg', files: sourceFiles, replaceAll: true });
+      assert.equal(created.ok, true, JSON.stringify(created));
+
+      // Editing a source file on the existing draft must still succeed.
+      const edited = await env.creator.saveDraft({
+        id: 'save-lock-pkg',
+        files: { 'index.ts': 'export default { apply() { return 1; } };' },
+      });
+      assert.equal(edited.ok, true, JSON.stringify(edited));
+
+      // Updating root package-lock.json within MAX_LOCKFILE_BYTES must succeed.
+      const updatedLock = await env.creator.saveDraft({
+        id: 'save-lock-pkg',
+        files: { 'package-lock.json': 'K'.repeat(Math.floor(1.6 * 1024 * 1024)) },
+      });
+      assert.equal(updatedLock.ok, true, JSON.stringify(updatedLock));
+
+      // Root package-lock.json exceeding MAX_LOCKFILE_BYTES must fail.
+      await assert.rejects(
+        () => env.creator.saveDraft({ id: 'save-lock-pkg', files: { 'package-lock.json': 'X'.repeat(MAX_LOCKFILE_BYTES + 1) } }),
+        /lockfile size limit/i,
+      );
+
+      // Nested sub/package-lock.json is NOT exempt from MAX_FILE_BYTES.
+      await assert.rejects(
+        () => env.creator.saveDraft({ id: 'save-lock-pkg', files: { 'sub/package-lock.json': 'Y'.repeat(MAX_FILE_BYTES + 1) } }),
+        /exceeds size limit/i,
+      );
+
+      // Source bytes exceeding 2 MiB (excluding root lockfile) must still fail.
+      const overflowFiles: Record<string, string> = {};
+      for (let i = 0; i < 6; i += 1) {
+        overflowFiles[`over-${i}.txt`] = 'Z'.repeat(200 * 1024);
+      }
+      await assert.rejects(
+        () => env.creator.saveDraft({ id: 'save-lock-pkg', files: overflowFiles }),
+        /total size limit/i,
+      );
     } finally {
       await env.kernel.stop();
     }

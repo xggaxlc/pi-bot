@@ -20,7 +20,7 @@ import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
-import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile } from './creator-package.js';
+import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile } from './creator-package.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -274,30 +274,37 @@ export class KernelPluginCreatorService {
         for (const rel of listPluginFilesRecursive(stagingDir)) {
           const size = fs.statSync(path.join(stagingDir, rel)).size;
           existingSizes.set(rel, size);
-          runningTotalBytes += size;
+          if (!isRootLockfile(rel)) runningTotalBytes += size;
         }
 
         for (const [rawPath, content] of Object.entries(input.files ?? {})) {
           const rel = normalizeRelativeFilePath(rawPath);
           if (typeof content !== 'string') throw new Error(`File content must be a string: ${rel}`);
           const byteLen = Buffer.byteLength(content, 'utf8');
-          if (byteLen > MAX_FILE_BYTES) {
+          const isLock = isRootLockfile(rel);
+          if (isLock) {
+            if (byteLen > MAX_LOCKFILE_BYTES) {
+              throw new Error(`File exceeds lockfile size limit (${MAX_LOCKFILE_BYTES} bytes): ${rel}`);
+            }
+          } else if (byteLen > MAX_FILE_BYTES) {
             throw new Error(`File exceeds size limit (${MAX_FILE_BYTES} bytes): ${rel}`);
           }
           const prevSize = existingSizes.get(rel);
-          const sourceCount = [...existingSizes.keys()].filter((k) => !isRootLockfile(k)).length;
-          if (!isRootLockfile(rel) && prevSize === undefined && sourceCount + 1 > MAX_DRAFT_FILES) {
-            throw new Error(`Draft exceeds file count limit (${MAX_DRAFT_FILES})`);
-          }
-          const nextTotal = runningTotalBytes - (prevSize ?? 0) + byteLen;
-          if (nextTotal > MAX_TOTAL_DRAFT_BYTES) {
-            throw new Error(`Draft exceeds total size limit (${MAX_TOTAL_DRAFT_BYTES} bytes)`);
+          if (!isLock) {
+            const sourceCount = [...existingSizes.keys()].filter((k) => !isRootLockfile(k)).length;
+            if (prevSize === undefined && sourceCount + 1 > MAX_DRAFT_FILES) {
+              throw new Error(`Draft exceeds file count limit (${MAX_DRAFT_FILES})`);
+            }
+            const nextTotal = runningTotalBytes - (prevSize ?? 0) + byteLen;
+            if (nextTotal > MAX_TOTAL_DRAFT_BYTES) {
+              throw new Error(`Draft exceeds total size limit (${MAX_TOTAL_DRAFT_BYTES} bytes)`);
+            }
+            runningTotalBytes = nextTotal;
           }
           const full = path.join(stagingDir, rel);
           fs.mkdirSync(path.dirname(full), { recursive: true });
           fs.writeFileSync(full, content, 'utf8');
           existingSizes.set(rel, byteLen);
-          runningTotalBytes = nextTotal;
         }
 
         files = listPluginFilesRecursive(stagingDir);
@@ -571,11 +578,11 @@ export class KernelPluginCreatorService {
     const liveDir = path.join(this.pluginsDir, id);
     const realLiveDir = realpathIfExists(liveDir);
     if (!realLiveDir || !isRegularDir(liveDir)) {
-      return { ok: false, id, error: `Kernel plugin '${id}' is not installed` };
+      return { ok: false, id, code: 'not_found', error: `Kernel plugin '${id}' is not installed` };
     }
     const pkgPath = path.join(liveDir, 'package.json');
     if (!isRegularFile(pkgPath)) {
-      return { ok: false, id, error: `package.json not found for kernel plugin '${id}'` };
+      return { ok: false, id, code: 'not_found', error: `package.json not found for kernel plugin '${id}'` };
     }
     const realPkg = realpathIfExists(pkgPath);
     if (!realPkg || !isInsidePluginDir(realLiveDir, realPkg)) {
@@ -632,7 +639,7 @@ export class KernelPluginCreatorService {
       try {
         await this.kernel.clientBundler.bundle(id, bundleDir, plugin.clientEntry);
       } catch (bundleError) {
-        return { ok: false, id, reloaded, ...(output ? { output } : {}), ...(plugin ? { plugin } : {}), error: `Client bundle failed after installing dependencies: ${errorText(bundleError)}` };
+        return { ok: false, id, code: 'client_bundle_failed', reloaded, ...(output ? { output } : {}), ...(plugin ? { plugin } : {}), error: `Client bundle failed after installing dependencies: ${errorText(bundleError)}` };
       }
     }
     const restartRequired = !failed && hadImportedPluginWithNodeModules;

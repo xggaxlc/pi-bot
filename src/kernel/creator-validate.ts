@@ -18,6 +18,8 @@ import { validateKernelPluginManifest } from './manifest.js';
 export const MAX_DRAFT_FILE_BYTES = 256 * 1024;
 const SYNTAX_CHECK_EXT_RE = /\.(?:ts|tsx|mts|js|mjs)$/i;
 const UNINSTALLED_BARE_IMPORT_RE = /^Unsupported bare import '([^']+)' in client plugin bundle$/;
+const UNRESOLVED_NODE_MODULES_PACKAGE_RE = /^Cannot resolve package '([^']+)' in plugin node_modules$/;
+const PACKAGE_EXPORT_ERROR_RE = /ERR_PACKAGE_PATH_NOT_EXPORTED|is not defined by ["']exports["']/i;
 
 function extractBarePackageName(specifier: string): string | null {
   const parts = specifier.split('/');
@@ -28,18 +30,34 @@ function extractBarePackageName(specifier: string): string | null {
   return parts[0];
 }
 
-function extractMissingDeclaredBareImports(error: unknown, declaredDepNames: readonly string[]): string[] | null {
+function extractMissingDeclaredBareImports(
+  error: unknown,
+  declaredDepNames: readonly string[],
+  options: { allowReusableDepErrors?: boolean } = {},
+): string[] | null {
   const errs = (error as { errors?: Array<{ text?: string }> })?.errors;
   if (!Array.isArray(errs) || errs.length === 0) return null;
   const declared = new Set(declaredDepNames);
   const missing = new Set<string>();
+  let sawExportError = false;
   for (const entry of errs) {
-    const match = typeof entry?.text === 'string' ? UNINSTALLED_BARE_IMPORT_RE.exec(entry.text.trim()) : null;
-    if (!match) return null;
-    const pkgName = extractBarePackageName(match[1]!);
-    if (!pkgName || !declared.has(pkgName)) return null;
-    missing.add(pkgName);
+    const text = typeof entry?.text === 'string' ? entry.text.trim() : '';
+    const match =
+      UNINSTALLED_BARE_IMPORT_RE.exec(text)
+      ?? (options.allowReusableDepErrors ? UNRESOLVED_NODE_MODULES_PACKAGE_RE.exec(text) : null);
+    if (match) {
+      const pkgName = extractBarePackageName(match[1]!);
+      if (!pkgName || !declared.has(pkgName)) return null;
+      missing.add(pkgName);
+      continue;
+    }
+    if (options.allowReusableDepErrors && PACKAGE_EXPORT_ERROR_RE.test(text)) {
+      sawExportError = true;
+      continue;
+    }
+    return null;
   }
+  if (missing.size === 0 && !sawExportError) return null;
   return [...missing].sort();
 }
 
@@ -216,7 +234,18 @@ export async function validateKernelPluginDirectory(options: {
             clientBundleBytes = bundled.bytes;
             clientBundleHash = bundled.hash;
           } catch (reusableError) {
-            errors.push(`Client bundle failed: ${formatEsbuildError(reusableError)}`);
+            const reusableMissing = extractMissingDeclaredBareImports(reusableError, declaredDepNames, {
+              allowReusableDepErrors: true,
+            });
+            if (reusableMissing !== null) {
+              const affected = reusableMissing.length > 0 ? reusableMissing : missingDeclared;
+              pendingDepsClientBundle = true;
+              warnings.push(
+                `Existing node_modules cache is incomplete or cannot resolve declared dependencies (${affected.join(', ')}); full client bundle validation will run after installing dependencies.`,
+              );
+            } else {
+              errors.push(`Client bundle failed: ${formatEsbuildError(reusableError)}`);
+            }
           }
         } else if (missingDeclared) {
           pendingDepsClientBundle = true;

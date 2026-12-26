@@ -243,6 +243,7 @@ export interface KernelCreatorManageResult {
 export interface KernelPluginInstallDepsResult {
   ok: boolean;
   id: string;
+  code?: string;
   reloaded?: boolean;
   safeMode?: boolean;
   output?: string;

@@ -366,3 +366,70 @@ test('#1080 UI avoids false missing-deps prompt on apply-export errors and shows
     kernelClientPluginLoader.sync = prevSync;
   }
 });
+
+test('#1080 UI avoids false missing-deps prompt when dayjs is declared but apply fails on local file or missing export', async () => {
+  setLocalePreference('zh-Hans');
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  kernelClientPluginLoader.sync = async () => {};
+
+  let applyError = "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './missing-local-file'";
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url === '/api/kernel-plugins' && method === 'GET') {
+      return new Response(
+        JSON.stringify({ plugins: [makePluginView('demo-pkg', { hasPackageJson: true, hasDependencies: true })], services: [], safeMode: false }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/import' && method === 'POST') {
+      return new Response(
+        JSON.stringify(previewFixture({ hasDependencies: true, dependencies: { dayjs: '^1.11.0' } })),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/creator/apply' && method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          id: 'demo-pkg',
+          reloaded: true,
+          errors: [applyError],
+          plugin: makePluginView('demo-pkg', { status: 'error', hasPackageJson: true, hasDependencies: true, error: applyError }),
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await act(async () => { tree = create(h(KernelPluginsSection, { bots: [] })); });
+
+    for (const errMsg of [
+      "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './missing-local-file'",
+      'No matching export in "client.tsx" for import "missing"',
+    ]) {
+      applyError = errMsg;
+      await uploadAndClickApply(tree);
+      const text = textOf(tree.toJSON());
+      assert.ok(text.includes(errMsg), text);
+      assert.ok(!text.includes('因缺少依赖未能加载'), `must not blame missing deps for ${errMsg}: ${text}`);
+      assert.equal(tree.root.findAllByType('button').some((b: any) => b.props['data-kernel-plugin-upload-install-deps'] !== undefined), false);
+      const cancelBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '取消');
+      await act(async () => { cancelBtn.props.onClick(); });
+    }
+
+    applyError = "Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './plugin/foo' is not defined by \"exports\"";
+    await uploadAndClickApply(tree);
+    const text = textOf(tree.toJSON());
+    assert.ok(text.includes('因缺少依赖未能加载'), text);
+    assert.equal(tree.root.findAllByType('button').some((b: any) => b.props['data-kernel-plugin-upload-install-deps'] !== undefined), true);
+  } finally {
+    await act(async () => { tree?.unmount(); });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});

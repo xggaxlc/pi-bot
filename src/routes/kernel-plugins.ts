@@ -294,12 +294,12 @@ export function registerKernelPlugins(
     try {
       const result = await svc.installDeps(id, { allowScripts: body.allowScripts });
       if (!result.ok) {
-        const isNotFound = /not installed|not found/i.test(result.error ?? '');
+        const isNotFound = result.code === 'not_found';
         return c.json(
           {
             ...result,
             error: result.error ?? '依赖安装失败',
-            code: isNotFound ? 'not_found' : 'install_deps_failed',
+            code: result.code ?? 'install_deps_failed',
             services: kernel.listServices(),
             plugins: kernel.listPlugins(),
           },
