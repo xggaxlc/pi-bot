@@ -202,7 +202,9 @@ test('kernel plugin uninstall entry: visible when collapsed only for non-builtin
   assert.ok(dialogText.includes('卸载'), 'dialog title says uninstall');
   assert.ok(dialogText.includes('Demo Custom Plugin'), 'dialog body includes plugin name');
   assert.ok(dialogText.includes('1.2.3'), 'dialog body includes plugin version');
-  assert.ok(dialogText.includes('回收目录'), 'dialog body explains trash directory recovery');
+  assert.ok(dialogText.includes('7 天'), 'dialog body states 7-day backup retention');
+  assert.ok(dialogText.includes('plugin-data'), 'dialog body states plugin-data is preserved');
+  assert.ok(!dialogText.includes('可恢复'), 'dialog body must not promise UI recovery');
   assert.equal(h.calls.filter((c) => c.method === 'DELETE').length, 0, 'no DELETE before confirmation');
 
   // 3. Cancel does NOT send DELETE and closes dialog

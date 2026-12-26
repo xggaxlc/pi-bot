@@ -468,7 +468,7 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.rollback': "回復",
   'kplug.rolledBack': "已將核心外掛「{id}」回復至 {stamp}",
   'kplug.uninstall': "解除安裝",
-  'kplug.uninstallDesc': "確定解除安裝外掛「{name}」（{id}@{version}）嗎？將停止該外掛運行並清除其儲存的資料；外掛檔案會移入回收目錄，需要時可恢復。",
+  'kplug.uninstallDesc': "確定解除安裝外掛「{name}」（{id}@{version}）嗎？將停止該外掛運行並清除其註冊與設定記錄，plugin-data 獨立資料目錄會保留；外掛檔案會備份保留 7 天後自動清理。",
   'kplug.uninstallConfirm': "確認解除安裝",
   'kplug.uninstalled': "已解除安裝核心外掛「{id}」",
   'kplug.cancel': "取消",

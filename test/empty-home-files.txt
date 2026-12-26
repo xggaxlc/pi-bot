@@ -119,6 +119,7 @@ test/interrupt-handoff.test.ts
 test/interrupt-subordinates.test.ts
 test/kernel-acp-parity.test.ts
 test/kernel-lifecycle-channels.test.ts
+test/kernel-plugin-trash.test.ts
 test/kernel-plugins.test.ts
 test/legacy-task-kinds.test.ts
 test/legacy-task-threads.test.ts
