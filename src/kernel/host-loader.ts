@@ -11,6 +11,7 @@ import type { KernelPluginsDb } from '../db/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import type { KernelClientBundler } from './client-bundler.js';
+import { isRegularDir } from './deps.js';
 import {
   cleanupAttemptProvisions,
   createGuardedPluginContext,
@@ -74,6 +75,7 @@ export interface KernelLoaderContext {
   readonly clientBundler: KernelClientBundler;
   readonly records: Map<string, LoadedKernelPlugin>;
   readonly importedPluginIds: Set<string>;
+  readonly importedPluginNodeModulesIds: Set<string>;
   readonly loadTimeoutMs: number;
   readonly disposeTimeoutMs: number;
   isStopping(): boolean;
@@ -237,6 +239,9 @@ export async function loadPluginFromDir(
   try {
     registerKernelPluginRoot(realDir);
     loader.importedPluginIds.add(manifest.id);
+    if (isRegularDir(path.join(realDir, 'node_modules'))) {
+      loader.importedPluginNodeModulesIds.add(manifest.id);
+    }
     const url = `${pathToFileURL(realEntry).href}?v=${loader.nextImportSeq()}`;
     const outcome = await withTimeout(import(url) as Promise<PluginModuleShape>, loader.loadTimeoutMs);
     if (outcome.timedOut) {

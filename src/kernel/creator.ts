@@ -589,8 +589,7 @@ export class KernelPluginCreatorService {
     if (!realPkg || !isInsidePluginDir(realLiveDir, realPkg)) {
       return { ok: false, id, error: `package.json escapes plugin directory: '${id}'` };
     }
-    const hadLiveNodeModules = isRegularDir(path.join(realLiveDir, 'node_modules'));
-    const hadImportedPlugin = this.kernel.hasImportedPlugin(id);
+    const hadImportedPluginWithNodeModules = this.kernel.hasImportedPluginWithNodeModules(id);
     // Run npm install in an isolated staging copy so a failed or timed-out install never
     // leaves a half-written live node_modules behind or disturbs the running plugin.
     const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.npm-staging-${id}-`));
@@ -634,9 +633,11 @@ export class KernelPluginCreatorService {
     this.kernel.clientBundler.invalidate(id);
     const plugin = await this.kernel.reloadPlugin(id);
     const failed = plugin?.status === 'error';
-    const restartRequired = !failed && hadLiveNodeModules && hadImportedPlugin;
+    const restartRequired = !failed && hadImportedPluginWithNodeModules;
     const warning = restartRequired
-      ? 'Dependencies were installed and the plugin entry was reloaded, but already-loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.'
+      ? (plugin?.status === 'disabled'
+        ? 'Dependencies were installed, but previously loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.'
+        : 'Dependencies were installed and the plugin entry was reloaded, but already-loaded packages in node_modules may remain cached by Node.js (ESM/CJS); restart pi-bot to ensure upgraded dependencies take full effect.')
       : undefined;
     return {
       ok: !failed,
