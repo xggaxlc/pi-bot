@@ -37,7 +37,7 @@ import {
   checkStaticDraftEntryExports,
   runDryRunInWorker,
 } from './creator-dry-run.js';
-import { validateKernelPluginDirectory } from './creator-validate.js';
+import { validateKernelPluginDirectory, verifyPendingClientBundle } from './creator-validate.js';
 import type { PluginKernel } from './host.js';
 import {
   assertSafePluginId,
@@ -456,6 +456,16 @@ export class KernelPluginCreatorService {
       const plugin = await this.kernel.reloadPlugin(id);
       const reloaded = !safeMode && Boolean(plugin);
       const failed = plugin?.status === 'error';
+      const bundleError = !failed
+        ? await verifyPendingClientBundle(this.kernel.clientBundler, id, this.kernel.getPluginLocation(id)?.dir ?? liveDir, report)
+        : undefined;
+      if (bundleError) {
+        return {
+          ok: false, id, code: 'client_bundle_failed', reloaded, ...(safeMode ? { safeMode: true } : {}),
+          ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
+          errors: [bundleError], ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
+        };
+      }
       if (!failed && input.discardDraft !== false) fs.rmSync(draftDir, { recursive: true, force: true });
       return {
         ok: !failed, id, reloaded, ...(safeMode ? { safeMode: true } : {}),
