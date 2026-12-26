@@ -1,7 +1,7 @@
 {
   "id": "app-skins",
   "name": "主题与外观中心",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "统一管理浅色/深色与 8 套精选主题（气泡对话、极速工作台、原生桌面 + 5 套改良经典主题），共享 App 结构骨架、移动端全宽排版、三级工具区与全局弹窗控件一致性、首屏零闪烁。",
   "entry": "index.ts",
   "clientEntry": "client.tsx",

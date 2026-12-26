@@ -52,7 +52,7 @@ export function defaultPrefs(config?: Record<string, unknown>): SkinPrefs {
     iconSurface: 'theme',
     iconShape: 'theme',
     fontScale: 100,
-    showSwitcher: false,
+    showSwitcher: typeof config?.showSwitcher === 'boolean' ? config.showSwitcher : false,
   };
 }
 
@@ -82,7 +82,7 @@ export function sanitizePrefs(raw: unknown, fallback: SkinPrefs): SkinPrefs {
     iconSurface,
     iconShape,
     fontScale,
-    showSwitcher: typeof obj.showSwitcher === 'boolean' ? obj.showSwitcher : false,
+    showSwitcher: typeof obj.showSwitcher === 'boolean' ? obj.showSwitcher : fallback.showSwitcher,
   };
 }
 

@@ -373,12 +373,13 @@ export function persistThemeBootSnapshot(
     for (const [key, value] of Object.entries(root.dataset)) {
       if (!key || typeof value !== 'string') continue;
       const attr = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
-      if (attr === 'data-theme' || attr === 'data-theme-preset') continue;
+      if (attr === 'data-theme' || attr === 'data-theme-preset' || attr === 'data-pb-transitioning') continue;
       if (attr === 'data-skin-motion' || attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
     }
   }
   if (extraAttrs) {
     for (const [key, value] of Object.entries(extraAttrs)) {
+      if (key === 'data-pb-transitioning') continue;
       if (/^data-[a-z0-9_-]+$/i.test(key) && typeof value === 'string' && value.length <= 128) {
         dataAttrs[key] = value;
       }
@@ -388,6 +389,7 @@ export function persistThemeBootSnapshot(
   if (extraAttrs !== undefined) {
     externalBootAttrs = {};
     for (const [key, value] of Object.entries(extraAttrs)) {
+      if (key === 'data-pb-transitioning') continue;
       if (/^data-[a-z0-9_-]+$/i.test(key) && typeof value === 'string' && value.length <= 128) {
         externalBootAttrs[key] = value;
       }
@@ -551,6 +553,7 @@ export function nextThemeMode(current: ThemeMode): ThemeMode {
 function handleStorageEvent(event: StorageEvent): void {
   const themeChanged = event.key === THEME_STORAGE_KEY || event.key === null;
   const presetChanged = event.key === THEME_PRESET_STORAGE_KEY || event.key === null;
+  if (!themeChanged && !presetChanged) return;
 
   if (themeChanged && event.newValue === null) {
     fallbackMode = 'auto';
