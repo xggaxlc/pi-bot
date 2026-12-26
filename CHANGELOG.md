@@ -1,5 +1,23 @@
 
 
+## v0.44.0 — 2026-12-26
+
+### 更新内容
+
+- 新增：飞书群接入搬出核心，成为内置插件「飞书」；原有群绑定、消息记录与凭据在升级后首次启动时自动迁移，功能与接口保持不变（#1066）。
+- 新增：内核插件通用能力补强——生命周期与维护钩子、安全附件与出站文件、双向可靠渠道原语、ACP 提示词与工具元数据声明、前端插件 SDK 补充（二维码组件、工具标签注册、设置页图标等）（#1066）。
+- 改进：修正 Swarm 若干问题——重连后迷你卡状态、退回重交后的交接计数、协调者心跳、看板预算、依赖重载提示（#1065）。
+- 修复：Swarm 重连时已待命成员未同步到迷你卡（#1068）；退回→重交→通过后再派活时，旧审核结论被显示成成员新消息（#1069）。
+- 修复：内核插件经草稿升级同路径 ESM 依赖后首次安装漏报需重启（#1067）；「功能扩展」页顶部多出一条分隔线和空白（#1070）。
+- 注意（升级自动迁移）：机器人数据库结构升级到 v25（飞书迁出核心），旧飞书数据与凭据在升级后首次启动时幂等迁移；自动完成，无需手动处理。
+
+- fix(swarm,kernel): resolve issues #1059-#1064 (#1065)
+- feat(kernel): add generic plugin primitives and migrate Feishu to a built-in plugin (#1066)
+- fix(swarm): avoid backfilling stale reject verdict onto latestSeq (#1069) (#1071)
+- fix(web): drop stray top border and margin on kernel plugins section (#1070)
+- fix(kernel): report restartRequired after draft dependency swap drops node_modules (#1067) (#1072)
+- fix(swarm): sync closed mini-cards when member state changes (#1068) (#1073)
+
 ## v0.43.0 — 2026-12-26
 
 ### 更新内容
