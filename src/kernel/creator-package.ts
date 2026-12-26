@@ -57,6 +57,23 @@ export function computeDraftHash(dir: string): string {
   return hash.digest('hex');
 }
 
+export function checkDraftHashMismatch(
+  id: string,
+  draftDir: string,
+  expectedHash: string | undefined,
+): { ok: false; id: string; code: 'draft_changed'; errors: string[]; warnings: string[] } | null {
+  if (expectedHash !== undefined && computeDraftHash(draftDir) !== expectedHash) {
+    return {
+      ok: false,
+      id,
+      code: 'draft_changed',
+      errors: ['该插件草稿已被新的上传更新，请刷新预览后重试'],
+      warnings: [],
+    };
+  }
+  return null;
+}
+
 export class KernelPackageError extends Error {
   readonly status: 400 | 404 | 409 | 413;
   readonly code: string;

@@ -373,12 +373,13 @@ export function persistThemeBootSnapshot(
     for (const [key, value] of Object.entries(root.dataset)) {
       if (!key || typeof value !== 'string') continue;
       const attr = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
-      if (attr === 'data-theme' || attr === 'data-theme-preset') continue;
+      if (attr === 'data-theme' || attr === 'data-theme-preset' || attr === 'data-pb-transitioning') continue;
       if (attr === 'data-skin-motion' || attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
     }
   }
   if (extraAttrs) {
     for (const [key, value] of Object.entries(extraAttrs)) {
+      if (key === 'data-pb-transitioning') continue;
       if (/^data-[a-z0-9_-]+$/i.test(key) && typeof value === 'string' && value.length <= 128) {
         dataAttrs[key] = value;
       }
@@ -388,6 +389,7 @@ export function persistThemeBootSnapshot(
   if (extraAttrs !== undefined) {
     externalBootAttrs = {};
     for (const [key, value] of Object.entries(extraAttrs)) {
+      if (key === 'data-pb-transitioning') continue;
       if (/^data-[a-z0-9_-]+$/i.test(key) && typeof value === 'string' && value.length <= 128) {
         externalBootAttrs[key] = value;
       }
@@ -411,7 +413,7 @@ export function persistThemeBootSnapshot(
 export function applyThemeToDocument(
   mode: ThemeMode,
   systemDark?: boolean,
-  options?: { unregisteredGraceMs?: number },
+  options?: { unregisteredGraceMs?: number; persistSnapshot?: boolean },
 ): boolean {
   const normalizedMode: ThemeMode = isValidThemeMode(mode) ? mode : 'auto';
   const isDark = resolveIsDark(normalizedMode, systemDark);
@@ -448,7 +450,7 @@ export function applyThemeToDocument(
       isDark,
     );
     syncThemePackStyle(registeredPack);
-    persistThemeBootSnapshot();
+    if (options?.persistSnapshot !== false) persistThemeBootSnapshot();
     return isDark;
   }
 
@@ -463,7 +465,7 @@ export function applyThemeToDocument(
     applyVars(bag);
     syncDocumentThemeColor(snapLight, snapDark, isDark);
     // Keep <style id="pibot-theme-boot-css"> and any plugin-mounted style until formal pack <style> replaces them.
-    persistThemeBootSnapshot();
+    if (options?.persistSnapshot !== false) persistThemeBootSnapshot();
     scheduleUnregisteredGraceTimer(
       preset,
       options?.unregisteredGraceMs ?? UNREGISTERED_THEME_PACK_GRACE_MS,
@@ -497,7 +499,7 @@ export function applyThemeToDocument(
     resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
     isDark,
   );
-  clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+  if (options?.persistSnapshot !== false) clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
   return isDark;
 }
 
@@ -551,6 +553,7 @@ export function nextThemeMode(current: ThemeMode): ThemeMode {
 function handleStorageEvent(event: StorageEvent): void {
   const themeChanged = event.key === THEME_STORAGE_KEY || event.key === null;
   const presetChanged = event.key === THEME_PRESET_STORAGE_KEY || event.key === null;
+  if (!themeChanged && !presetChanged) return;
 
   if (themeChanged && event.newValue === null) {
     fallbackMode = 'auto';
@@ -561,7 +564,7 @@ function handleStorageEvent(event: StorageEvent): void {
     presetStorageFailed = false;
   }
 
-  applyThemeToDocument(getStoredTheme(), getSystemPrefersDark());
+  applyThemeToDocument(getStoredTheme(), getSystemPrefersDark(), { persistSnapshot: event.key !== null });
   if (themeChanged) notifySubscribers(modeListeners);
   if (presetChanged) notifySubscribers(presetListeners);
 }

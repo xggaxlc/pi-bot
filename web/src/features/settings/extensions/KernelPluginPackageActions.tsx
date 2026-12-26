@@ -127,18 +127,19 @@ export const KernelPluginUploadButton: React.FC<{
     }
   };
 
-  const handleTest = async () => {
-    if (!preview || !canDryRunPackage(preview, phase, safeMode)) return;
-    setPhase('testing');
-    setTestOutcome(null);
-    try {
-      const res = await testKernelPluginDraft({ id: preview.id, dryRunMount: true });
-      setTestOutcome(testResultSummary(res));
-    } catch (err) {
-      setTestOutcome({ ok: false, detail: describePackageError(err, t('kplug.pkg.testFail')).join('; ') });
-    } finally {
-      setPhase('preview');
-    }
+  const extractPayloadCode = (payload: unknown): string | undefined => {
+    const body =
+      payload && typeof payload === 'object' && 'body' in payload
+        ? (payload as { body?: unknown }).body
+        : payload;
+    return (
+      (payload && typeof payload === 'object' && 'code' in payload && typeof (payload as { code?: unknown }).code === 'string'
+        ? (payload as { code: string }).code
+        : undefined)
+      ?? (body && typeof body === 'object' && 'code' in body && typeof (body as { code?: unknown }).code === 'string'
+        ? (body as { code: string }).code
+        : undefined)
+    );
   };
 
   const handleDraftChanged = async (targetId: string) => {
@@ -159,6 +160,32 @@ export const KernelPluginUploadButton: React.FC<{
     }
   };
 
+  const handleTest = async () => {
+    if (!preview || !canDryRunPackage(preview, phase, safeMode)) return;
+    setPhase('testing');
+    setTestOutcome(null);
+    try {
+      const res = await testKernelPluginDraft({
+        id: preview.id,
+        dryRunMount: true,
+        ...(preview.draftHash ? { draftHash: preview.draftHash } : {}),
+      });
+      if (res.code === 'draft_changed') {
+        await handleDraftChanged(preview.id);
+        return;
+      }
+      setTestOutcome(testResultSummary(res));
+      setPhase('preview');
+    } catch (err) {
+      if (extractPayloadCode(err) === 'draft_changed') {
+        await handleDraftChanged(preview.id);
+        return;
+      }
+      setTestOutcome({ ok: false, detail: describePackageError(err, t('kplug.pkg.testFail')).join('; ') });
+      setPhase('preview');
+    }
+  };
+
   const handleApplyFailure = async (
     targetId: string,
     payload: unknown,
@@ -168,13 +195,7 @@ export const KernelPluginUploadButton: React.FC<{
       payload && typeof payload === 'object' && 'body' in payload
         ? (payload as { body?: unknown }).body
         : payload;
-    const applyCode =
-      (payload && typeof payload === 'object' && 'code' in payload && typeof (payload as { code?: unknown }).code === 'string'
-        ? (payload as { code: string }).code
-        : undefined)
-      ?? (applyBody && typeof applyBody === 'object' && 'code' in applyBody && typeof (applyBody as { code?: unknown }).code === 'string'
-        ? (applyBody as { code: string }).code
-        : undefined);
+    const applyCode = extractPayloadCode(payload);
     if (applyCode === 'draft_changed') {
       await handleDraftChanged(targetId);
       return;

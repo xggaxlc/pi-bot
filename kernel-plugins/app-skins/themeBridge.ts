@@ -40,7 +40,7 @@ export interface HostThemeBridge {
   setStoredThemePreset(id: string): void;
   getStoredTheme?(): ThemeMode;
   setStoredTheme?(mode: ThemeMode): void;
-  applyThemeToDocument?(mode: ThemeMode, systemDark?: boolean): boolean;
+  applyThemeToDocument?(mode: ThemeMode, systemDark?: boolean, options?: { unregisteredGraceMs?: number; persistSnapshot?: boolean }): boolean;
   persistThemeBootSnapshot?(extraAttrs?: Record<string, string>, extraCss?: string): void;
   useThemeMode?(): { mode: ThemeMode; isDark: boolean; setMode: (m: ThemeMode) => void };
   useThemePreset?(): { preset: string; setPreset: (id: string) => void };
@@ -232,6 +232,7 @@ export function createSkinController(config?: Record<string, unknown>) {
   function disposeBasePacks(): void {
     // Dispose overrides first (they sit on top of base stacks)
     disposeOverrides();
+    overridesSignature = '';
     for (const fn of basePackDisposers.splice(0)) {
       try {
         fn();
@@ -261,10 +262,12 @@ export function createSkinController(config?: Record<string, unknown>) {
     // but to minimize re-registration work we override:
     // - imessage always if accent/iconSurface/iconShape differs from its defaults
     // - other packs only when iconSurface or iconShape explicitly overridden by user.
+    // Keep iconPack overrides registered for all non-base packs even while preset === 'base',
+    // matching overridesSignature so switching back from 'base' preserves the user's icon prefs.
+    const customIcon = p.iconSurface !== 'theme' || p.iconShape !== 'theme';
     const targetIds: SkinPresetId[] = [];
     for (const m of PACK_META) {
       const isIm = m.id === 'imessage';
-      const customIcon = p.preset !== 'base' && (p.iconSurface !== 'theme' || p.iconShape !== 'theme');
       if ((isIm && (needImAccent || customIcon)) || (!isIm && customIcon)) targetIds.push(m.id);
     }
 
@@ -322,11 +325,22 @@ export function createSkinController(config?: Record<string, unknown>) {
     if (bootCss) snap.bootCss = bootCss;
     try {
       const json = JSON.stringify(snap);
-      window.localStorage.setItem(SKIN_BOOT_KEY, json);
-      if (json.length < 40000) window.localStorage.setItem('pibot:theme-tokens', json);
-      if (bootCss) window.localStorage.setItem('pibot:skin-boot.css', bootCss);
-      else window.localStorage.removeItem('pibot:skin-boot.css');
-      window.localStorage.setItem(THEME_PRESET_KEY, p.preset);
+      if (window.localStorage.getItem(SKIN_BOOT_KEY) !== json) {
+        window.localStorage.setItem(SKIN_BOOT_KEY, json);
+      }
+      if (json.length < 40000 && window.localStorage.getItem('pibot:theme-tokens') !== json) {
+        window.localStorage.setItem('pibot:theme-tokens', json);
+      }
+      if (bootCss) {
+        if (window.localStorage.getItem('pibot:skin-boot.css') !== bootCss) {
+          window.localStorage.setItem('pibot:skin-boot.css', bootCss);
+        }
+      } else if (window.localStorage.getItem('pibot:skin-boot.css') != null) {
+        window.localStorage.removeItem('pibot:skin-boot.css');
+      }
+      if (window.localStorage.getItem(THEME_PRESET_KEY) !== p.preset) {
+        window.localStorage.setItem(THEME_PRESET_KEY, p.preset);
+      }
     } catch {
       // storage quota — non-fatal
     }
@@ -340,12 +354,16 @@ export function createSkinController(config?: Record<string, unknown>) {
     }
   }
 
-  function applyModeToDom(m: ThemeMode): void {
+  function applyModeToDom(m: ThemeMode, persistStorage = true): void {
     mode = m;
-    try {
-      window.localStorage.setItem(THEME_MODE_KEY, m);
-    } catch {
-      // ignore
+    if (persistStorage) {
+      try {
+        if (window.localStorage.getItem(THEME_MODE_KEY) !== m) {
+          window.localStorage.setItem(THEME_MODE_KEY, m);
+        }
+      } catch {
+        // ignore
+      }
     }
     const isDark = resolveIsDark(m);
     root.classList.toggle('dark', isDark);
@@ -355,7 +373,7 @@ export function createSkinController(config?: Record<string, unknown>) {
     root.style.colorScheme = isDark ? 'dark' : 'light';
   }
 
-  function applyAll(animate = true): void {
+  function applyAll(animate = true, persistStorage = true): void {
     if (disposed || typeof document === 'undefined' || !document.documentElement) return;
 
     // Late-detect bridge
@@ -368,24 +386,8 @@ export function createSkinController(config?: Record<string, unknown>) {
       }
     }
 
-    // Mode & dark class
-    if (bridge) {
-      const hostMode = bridge.getStoredTheme ? bridge.getStoredTheme() : mode;
-      mode = hostMode;
-      try { window.localStorage.setItem(THEME_MODE_KEY, hostMode); } catch { /* ignore */ }
-      const isDark = typeof bridge.applyThemeToDocument === 'function'
-        ? bridge.applyThemeToDocument(hostMode)
-        : resolveIsDark(hostMode);
-      root.classList.toggle('dark', Boolean(isDark));
-      internalDatasetWrite = true;
-      root.dataset.theme = hostMode;
-      internalDatasetWrite = false;
-      root.style.colorScheme = isDark ? 'dark' : 'light';
-    } else {
-      applyModeToDom(mode);
-    }
-
-    // Root structural flags (plugin-owned tuning attributes — line A host does not manage these)
+    // Root structural flags (plugin-owned tuning attributes — line A host does not manage these).
+    // Apply them before invoking bridge.applyThemeToDocument so the host never writes a stale snapshot mid-sync.
     const isBase = prefs.preset === 'base';
     if (isBase) {
       // Clean native restore: remove plugin tuning attributes that affect layout
@@ -400,6 +402,34 @@ export function createSkinController(config?: Record<string, unknown>) {
       setRootAttr('data-skin-font-scale', String(prefs.fontScale));
     }
     setRootAttr('data-skin-motion', isBase ? 'off' : prefs.motion);
+
+    // Mode & dark class
+    if (bridge) {
+      const hostMode = bridge.getStoredTheme ? bridge.getStoredTheme() : mode;
+      mode = hostMode;
+      if (persistStorage) {
+        try {
+          if (window.localStorage.getItem(THEME_MODE_KEY) !== hostMode) {
+            window.localStorage.setItem(THEME_MODE_KEY, hostMode);
+          }
+        } catch { /* ignore */ }
+      }
+      // Refresh host externalBootAttrs before applyThemeToDocument persists the snapshot when preset is unchanged.
+      const hostPresetBefore = bridge.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
+      if (persistStorage && hostPresetBefore === prefs.preset && bridge.persistThemeBootSnapshot) {
+        try { bridge.persistThemeBootSnapshot(snapshotExtraAttrs(prefs)); } catch { /* optional */ }
+      }
+      const isDark = typeof bridge.applyThemeToDocument === 'function'
+        ? bridge.applyThemeToDocument(hostMode, undefined, persistStorage ? undefined : { persistSnapshot: false })
+        : resolveIsDark(hostMode);
+      root.classList.toggle('dark', Boolean(isDark));
+      internalDatasetWrite = true;
+      root.dataset.theme = hostMode;
+      internalDatasetWrite = false;
+      root.style.colorScheme = isDark ? 'dark' : 'light';
+    } else {
+      applyModeToDom(mode, persistStorage);
+    }
 
     // Legacy avatar CSS fallback attributes: ONLY set in legacy (no-bridge) mode.
     // In bridge mode iconPack goes through native registration (or BotAvatarIcon surface props) — never CSS !important hacks.
@@ -435,9 +465,9 @@ export function createSkinController(config?: Record<string, unknown>) {
 
       // 2) Switch active preset via host API (`'base'` restores native platform)
       const hostCur = bridge.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
-      if (hostCur !== prefs.preset || root.dataset.themePreset !== prefs.preset) {
+      if ((persistStorage && hostCur !== prefs.preset) || root.dataset.themePreset !== prefs.preset) {
         try {
-          bridge.setStoredThemePreset(prefs.preset);
+          if (persistStorage) bridge.setStoredThemePreset(prefs.preset);
         } catch {
           internalDatasetWrite = true;
           root.dataset.themePreset = prefs.preset;
@@ -455,10 +485,14 @@ export function createSkinController(config?: Record<string, unknown>) {
       internalDatasetWrite = true;
       root.dataset.themePreset = prefs.preset;
       internalDatasetWrite = false;
-      try {
-        window.localStorage.setItem(THEME_PRESET_KEY, prefs.preset);
-      } catch {
-        // ignore
+      if (persistStorage) {
+        try {
+          if (window.localStorage.getItem(THEME_PRESET_KEY) !== prefs.preset) {
+            window.localStorage.setItem(THEME_PRESET_KEY, prefs.preset);
+          }
+        } catch {
+          // ignore
+        }
       }
       const tokens = getEffectiveTokens(prefs.preset, prefs.accent);
       if (isBase || !tokens) {
@@ -475,7 +509,7 @@ export function createSkinController(config?: Record<string, unknown>) {
       }
     }
 
-    persistBootSnapshot(prefs);
+    if (persistStorage) persistBootSnapshot(prefs);
     syncMetaThemeColor();
   }
 
@@ -631,7 +665,26 @@ export function createSkinController(config?: Record<string, unknown>) {
   observer.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme-preset'] });
 
   const onStorage = (ev: StorageEvent) => {
-    if (ev.key === THEME_MODE_KEY || ev.key === THEME_PRESET_KEY || ev.key === null) {
+    if (ev.key === STORAGE_KEY) {
+      prefs = ev.newValue === null ? defaultPrefs(config) : loadPrefs(defaultPrefs(config));
+      applyAll(false);
+      notify();
+      return;
+    }
+    if (ev.key === null) {
+      // Another tab called localStorage.clear(): reset plugin tuning and adopt host defaults
+      // without re-seeding cleared storage keys or snapshots.
+      const hostPreset = bridge?.getStoredThemePreset
+        ? bridge.getStoredThemePreset()
+        : (window.localStorage.getItem(THEME_PRESET_KEY) || 'base');
+      const nextPreset: SkinPrefs['preset'] = isThemePackId(hostPreset) || hostPreset === 'base' ? hostPreset : 'base';
+      prefs = { ...defaultPrefs(config), preset: nextPreset, assistantBubble: null };
+      mode = bridge?.getStoredTheme ? bridge.getStoredTheme() : getStoredThemeMode();
+      applyAll(false, false);
+      notify();
+      return;
+    }
+    if (ev.key === THEME_MODE_KEY || ev.key === THEME_PRESET_KEY) {
       if (!bridge && ev.key === THEME_MODE_KEY) {
         mode = getStoredThemeMode();
         applyAll(false);

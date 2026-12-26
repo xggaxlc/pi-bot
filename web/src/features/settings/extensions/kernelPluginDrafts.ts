@@ -88,3 +88,30 @@ export function applySavedSection<T>(
     drafts: untouched ? { ...prev.drafts, [id]: clone(confirmed) } : prev.drafts,
   };
 }
+
+/**
+ * Per-key latest-request guard: only the most recently started request for a key
+ * may commit state updates (on success or failure). Calling `invalidate(key)`
+ * supersedes any in-flight request for that key without starting a new one.
+ */
+export interface KeyedLatestGuard {
+  begin(key: string): number;
+  isLatest(key: string, token: number): boolean;
+  invalidate(key: string): void;
+}
+
+export function createKeyedLatestGuard(): KeyedLatestGuard {
+  const seqByKey = new Map<string, number>();
+  const bump = (key: string): number => {
+    const next = (seqByKey.get(key) ?? 0) + 1;
+    seqByKey.set(key, next);
+    return next;
+  };
+  return {
+    begin: bump,
+    isLatest: (key, token) => seqByKey.get(key) === token,
+    invalidate: (key) => {
+      bump(key);
+    },
+  };
+}

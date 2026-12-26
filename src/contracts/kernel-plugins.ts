@@ -193,6 +193,7 @@ export interface KernelCreatorImportPackageResult extends KernelCreatorSaveResul
 export interface KernelCreatorTestResult {
   ok: boolean;
   id: string;
+  code?: string;
   errors: string[];
   warnings: string[];
   manifest?: KernelPluginManifest;

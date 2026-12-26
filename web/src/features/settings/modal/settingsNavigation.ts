@@ -197,3 +197,11 @@ export function buildSettingsNavGroups(input: {
   }
   return groups;
 }
+
+/** 根据导航条目查找其所属分组 id（内置 tab 与插件 tab 通用）。 */
+export function findGroupIdForEntry(
+  groups: readonly SettingsNavGroup[],
+  entry: Pick<SettingsNavEntry, 'key'>,
+): SettingsNavGroupId | null {
+  return groups.find((group) => group.entries.some((item) => item.key === entry.key))?.id ?? null;
+}
