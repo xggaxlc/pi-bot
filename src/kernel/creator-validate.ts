@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 import type { KernelPluginManifest, KernelPluginValidationReport } from '../contracts/kernel-plugins.js';
 import { KernelClientBundler } from './client-bundler.js';
-import { arePluginDepsMatching, hasDeclaredDependencies, isRegularDir } from './deps.js';
+import { arePluginDepsMatching, isRegularDir, readDeclaredDependencyNames } from './deps.js';
 import {
+  copyPluginDirectoryTree,
   errorText,
   findPluginSymlinksRecursive,
   hasSymlinkInRelativePath,
@@ -15,6 +17,69 @@ import { validateKernelPluginManifest } from './manifest.js';
 
 export const MAX_DRAFT_FILE_BYTES = 256 * 1024;
 const SYNTAX_CHECK_EXT_RE = /\.(?:ts|tsx|mts|js|mjs)$/i;
+const UNINSTALLED_BARE_IMPORT_RE = /^Unsupported bare import '([^']+)' in client plugin bundle$/;
+const UNRESOLVED_NODE_MODULES_PACKAGE_RE = /^Cannot resolve package '([^']+)' in plugin node_modules$/;
+const PACKAGE_EXPORT_ERROR_RE = /ERR_PACKAGE_PATH_NOT_EXPORTED|is not defined by ["']exports["']/i;
+
+function extractBarePackageName(specifier: string): string | null {
+  const parts = specifier.split('/');
+  if (!parts[0]) return null;
+  if (specifier.startsWith('@')) {
+    return parts[1] ? `${parts[0]}/${parts[1]}` : null;
+  }
+  return parts[0];
+}
+
+function extractMissingDeclaredBareImports(
+  error: unknown,
+  declaredDepNames: readonly string[],
+  options: { allowReusableDepErrors?: boolean } = {},
+): string[] | null {
+  const errs = (error as { errors?: Array<{ text?: string }> })?.errors;
+  if (!Array.isArray(errs) || errs.length === 0) return null;
+  const declared = new Set(declaredDepNames);
+  const missing = new Set<string>();
+  let sawExportError = false;
+  for (const entry of errs) {
+    const text = typeof entry?.text === 'string' ? entry.text.trim() : '';
+    const match =
+      UNINSTALLED_BARE_IMPORT_RE.exec(text)
+      ?? (options.allowReusableDepErrors ? UNRESOLVED_NODE_MODULES_PACKAGE_RE.exec(text) : null);
+    if (match) {
+      const pkgName = extractBarePackageName(match[1]!);
+      if (!pkgName || !declared.has(pkgName)) return null;
+      missing.add(pkgName);
+      continue;
+    }
+    if (options.allowReusableDepErrors && PACKAGE_EXPORT_ERROR_RE.test(text)) {
+      sawExportError = true;
+      continue;
+    }
+    return null;
+  }
+  if (missing.size === 0 && !sawExportError) return null;
+  return [...missing].sort();
+}
+
+async function bundleWithReusableNodeModules(
+  expectedId: string,
+  draftDir: string,
+  liveDir: string,
+  clientEntry: string,
+) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `pibot-client-check-${expectedId}-`));
+  try {
+    copyPluginDirectoryTree(draftDir, tmpDir);
+    fs.cpSync(path.join(liveDir, 'node_modules'), path.join(tmpDir, 'node_modules'), {
+      recursive: true,
+      verbatimSymlinks: true,
+      dereference: false,
+    });
+    return await new KernelClientBundler().bundle(expectedId, tmpDir, clientEntry);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
 
 function loaderForFile(rel: string): esbuild.Loader {
   if (/\.tsx$/i.test(rel)) return 'tsx';
@@ -74,6 +139,7 @@ export async function validateKernelPluginDirectory(options: {
   const missingServices: string[] = [];
   let clientBundleBytes: number | undefined;
   let clientBundleHash: string | undefined;
+  let pendingDepsClientBundle = false;
 
   if (!fs.existsSync(dir)) return { ok: false, errors: [`Plugin directory not found: ${dir}`], warnings };
   const dirStat = fs.lstatSync(dir);
@@ -142,6 +208,14 @@ export async function validateKernelPluginDirectory(options: {
     }
   }
 
+  const declaredDepNames = readDeclaredDependencyNames(dir);
+  const hasDeps = declaredDepNames.length > 0;
+  const hasDraftNodeModules = isRegularDir(path.join(dir, 'node_modules'));
+  const liveDir = path.join(pluginsDir, expectedId);
+  const reusableDeps = Boolean(
+    hasDeps && !hasDraftNodeModules && isRegularDir(path.join(liveDir, 'node_modules')) && arePluginDepsMatching(dir, liveDir),
+  );
+
   // Validate & trial-bundle clientEntry using a fresh throwaway bundler.
   if (manifest.clientEntry) {
     const beforeErrs = errors.length;
@@ -152,7 +226,35 @@ export async function validateKernelPluginDirectory(options: {
         clientBundleBytes = bundled.bytes;
         clientBundleHash = bundled.hash;
       } catch (error) {
-        errors.push(`Client bundle failed: ${formatEsbuildError(error)}`);
+        const missingDeclared =
+          hasDeps && !hasDraftNodeModules ? extractMissingDeclaredBareImports(error, declaredDepNames) : null;
+        if (missingDeclared && reusableDeps) {
+          try {
+            const bundled = await bundleWithReusableNodeModules(expectedId, dir, liveDir, manifest.clientEntry);
+            clientBundleBytes = bundled.bytes;
+            clientBundleHash = bundled.hash;
+          } catch (reusableError) {
+            const reusableMissing = extractMissingDeclaredBareImports(reusableError, declaredDepNames, {
+              allowReusableDepErrors: true,
+            });
+            if (reusableMissing !== null) {
+              const affected = reusableMissing.length > 0 ? reusableMissing : missingDeclared;
+              pendingDepsClientBundle = true;
+              warnings.push(
+                `Existing node_modules cache is incomplete or cannot resolve declared dependencies (${affected.join(', ')}); full client bundle validation will run after installing dependencies.`,
+              );
+            } else {
+              errors.push(`Client bundle failed: ${formatEsbuildError(reusableError)}`);
+            }
+          }
+        } else if (missingDeclared) {
+          pendingDepsClientBundle = true;
+          warnings.push(
+            `Frontend imports declared dependencies (${missingDeclared.join(', ')}) that are not installed yet; full client bundle validation will run after installing dependencies.`,
+          );
+        } else {
+          errors.push(`Client bundle failed: ${formatEsbuildError(error)}`);
+        }
       }
     }
   }
@@ -164,12 +266,8 @@ export async function validateKernelPluginDirectory(options: {
     }
   }
 
-  if (hasDeclaredDependencies(dir) && !isRegularDir(path.join(dir, 'node_modules'))) {
-    const liveDir = path.join(pluginsDir, expectedId);
-    const reusable = Boolean(isRegularDir(path.join(liveDir, 'node_modules')) && arePluginDepsMatching(dir, liveDir));
-    if (!reusable) {
-      warnings.push('package.json declares dependencies that are not installed yet; install them after applying.');
-    }
+  if (hasDeps && !hasDraftNodeModules && !reusableDeps) {
+    warnings.push('package.json declares dependencies that are not installed yet; install them after applying.');
   }
 
   return {
@@ -180,5 +278,6 @@ export async function validateKernelPluginDirectory(options: {
     ...(missingServices.length > 0 ? { missingServices } : {}),
     ...(clientBundleBytes !== undefined ? { clientBundleBytes } : {}),
     ...(clientBundleHash !== undefined ? { clientBundleHash } : {}),
+    ...(pendingDepsClientBundle ? { pendingDepsClientBundle: true } : {}),
   };
 }

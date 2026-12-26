@@ -111,6 +111,49 @@ export function describeInstallDepsError(errOrResult: unknown, fallback: string)
   return messages;
 }
 
+function isBarePackageSpecifier(specifier: string): boolean {
+  const trimmed = specifier.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('.') || trimmed.startsWith('/') || trimmed.startsWith('\\')) return false;
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return false;
+  if (/^(?:file|node|data|blob):/i.test(trimmed)) return false;
+  return true;
+}
+
+const PACKAGE_EXPORT_ERROR_RE = /ERR_PACKAGE_PATH_NOT_EXPORTED|is not defined by ["']exports["']/i;
+const CANNOT_FIND_PACKAGE_RE = /\bCannot find package\b/i;
+const SPECIFIER_ERROR_GLOBAL_RE =
+  /\b(?:Cannot find package|Cannot find module|Could not resolve|Unsupported bare import|Cannot resolve package|Failed to resolve import)\s+["'`]([^"'`]+)["'`]/gi;
+const MISSING_SPECIFIER_PHRASE_RE =
+  /\b(?:Cannot find module|Could not resolve|Unsupported bare import|Cannot resolve package|Failed to resolve import)\b/i;
+const MODULE_NOT_FOUND_CODE_RE = /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\b/i;
+
+function isMissingDependencyMessage(message: string): boolean {
+  if (PACKAGE_EXPORT_ERROR_RE.test(message)) return true;
+  const matches = [...message.matchAll(SPECIFIER_ERROR_GLOBAL_RE)];
+  if (matches.length > 0) {
+    return matches.some((match) => isBarePackageSpecifier(match[1] ?? ''));
+  }
+  if (CANNOT_FIND_PACKAGE_RE.test(message)) return true;
+  // Ignore generic prose (e.g. "Could not resolve host") or unquoted module errors.
+  if (MISSING_SPECIFIER_PHRASE_RE.test(message)) return false;
+  return MODULE_NOT_FOUND_CODE_RE.test(message);
+}
+
+export function isMissingDependencyError(applyResult: Partial<KernelCreatorApplyResult> | null): boolean {
+  if (!applyResult) return false;
+  const messages: string[] = [];
+  if (Array.isArray(applyResult.errors)) {
+    for (const item of applyResult.errors) {
+      if (typeof item === 'string' && item.trim()) messages.push(item);
+    }
+  }
+  if (typeof applyResult.plugin?.error === 'string' && applyResult.plugin.error.trim()) {
+    messages.push(applyResult.plugin.error);
+  }
+  return messages.some((msg) => isMissingDependencyMessage(msg));
+}
+
 export function shouldOfferDepsInstall(
   applyResult: Partial<KernelCreatorApplyResult> | null,
   preview: KernelCreatorImportPackageResult | null,
@@ -121,7 +164,8 @@ export function shouldOfferDepsInstall(
     if (applyResult.plugin && applyResult.plugin.hasNodeModules) return false;
     return true;
   }
-  return isApplyLiveLoadFailure(applyResult) && Boolean(preview?.hasDependencies || applyResult.plugin?.hasPackageJson);
+  const declaresDeps = Boolean(preview?.hasDependencies || applyResult.plugin?.hasDependencies);
+  return isApplyLiveLoadFailure(applyResult) && declaresDeps && isMissingDependencyError(applyResult);
 }
 
 export function sanitizeZipDownloadName(name: string, fallbackId: string): string {

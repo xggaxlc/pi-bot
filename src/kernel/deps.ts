@@ -58,15 +58,22 @@ function readContainedJson(dir: string, filename: string): Record<string, unknow
   }
 }
 
-export function hasDeclaredDependencies(dir: string): boolean {
+export function readDeclaredDependencyNames(dir: string): string[] {
   const pkg = readContainedJson(dir, 'package.json');
-  if (!pkg) return false;
-  const deps = pkg.dependencies;
-  const optDeps = pkg.optionalDependencies;
-  return Boolean(
-    (deps && typeof deps === 'object' && !Array.isArray(deps) && Object.keys(deps).length > 0)
-    || (optDeps && typeof optDeps === 'object' && !Array.isArray(optDeps) && Object.keys(optDeps).length > 0),
-  );
+  if (!pkg) return [];
+  const names = new Set<string>();
+  for (const field of [pkg.dependencies, pkg.optionalDependencies]) {
+    if (field && typeof field === 'object' && !Array.isArray(field)) {
+      for (const key of Object.keys(field as Record<string, unknown>)) {
+        if (key) names.add(key);
+      }
+    }
+  }
+  return [...names].sort();
+}
+
+export function hasDeclaredDependencies(dir: string): boolean {
+  return readDeclaredDependencyNames(dir).length > 0;
 }
 
 function readDeclaredDepsOnly(dir: string): string | undefined {

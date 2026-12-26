@@ -63,6 +63,7 @@ export interface KernelPluginView {
   configSchema?: ExtensionConfigField[];
   botConfigSchema?: ExtensionConfigField[];
   hasPackageJson?: boolean;
+  hasDependencies?: boolean;
   hasNodeModules?: boolean;
   installedAt: number;
   updatedAt: number;
@@ -125,6 +126,7 @@ export interface KernelPluginValidationReport {
   missingServices?: string[];
   clientBundleBytes?: number;
   clientBundleHash?: string;
+  pendingDepsClientBundle?: boolean;
 }
 
 export interface KernelCreatorInspectListResult {
@@ -174,10 +176,12 @@ export interface KernelCreatorSaveResult {
   missingServices?: string[];
   clientBundleBytes?: number;
   clientBundleHash?: string;
+  pendingDepsClientBundle?: boolean;
 }
 
 export interface KernelCreatorImportPackageResult extends KernelCreatorSaveResult {
   draftSaved: true;
+  draftHash?: string;
   alreadyInstalled: boolean;
   installedVersion?: string;
   hasDependencies: boolean;
@@ -207,6 +211,9 @@ export interface KernelCreatorTestResult {
 export interface KernelCreatorApplyResult {
   ok: boolean;
   id: string;
+  code?: string;
+  reloaded?: boolean;
+  safeMode?: boolean;
   backupId?: string;
   plugin?: KernelPluginView;
   errors?: string[];
@@ -236,6 +243,9 @@ export interface KernelCreatorManageResult {
 export interface KernelPluginInstallDepsResult {
   ok: boolean;
   id: string;
+  code?: string;
+  reloaded?: boolean;
+  safeMode?: boolean;
   output?: string;
   plugin?: KernelPluginView;
   warning?: string;

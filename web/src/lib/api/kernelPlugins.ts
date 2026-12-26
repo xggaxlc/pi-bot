@@ -142,6 +142,8 @@ export function installKernelPluginDeps(
 ): Promise<{
   ok: boolean;
   id: string;
+  reloaded?: boolean;
+  safeMode?: boolean;
   output?: string;
   plugin?: KernelPluginView;
   plugins?: KernelPluginView[];
@@ -204,11 +206,22 @@ export async function importKernelPluginZip(file: File): Promise<KernelCreatorIm
   return body as KernelCreatorImportPackageResult;
 }
 
-/** Publish draft. Non-2xx (including 400 validation / load failure) throws KernelPluginApiError carrying `errors`. */
+/** Fetch current preview metadata and draftHash for an existing uploaded draft. */
+export async function fetchKernelPluginDraftPreview(id: string): Promise<KernelCreatorImportPackageResult> {
+  const res = await fetch(`/api/kernel-plugins/drafts/${encodeURIComponent(id)}`, { cache: 'no-store' });
+  const body = await readJsonOrNull(res);
+  if (!res.ok) {
+    throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
+  }
+  return body as KernelCreatorImportPackageResult;
+}
+
+/** Publish draft. Non-2xx (including 400 validation / 409 draft_changed / load failure) throws KernelPluginApiError carrying `errors`. */
 export async function applyKernelPluginDraft(input: {
   id: string;
   enable?: boolean;
   discardDraft?: boolean;
+  draftHash?: string;
 }): Promise<KernelCreatorApplyResult> {
   const res = await fetch('/api/kernel-plugins/creator/apply', {
     method: 'POST',
