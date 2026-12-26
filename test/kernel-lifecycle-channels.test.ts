@@ -839,29 +839,30 @@ test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercep
   assert.equal(typeof httpFacade.mountApi('plug-a', {}), 'function');
   assert.deepEqual(fakeHttp.calls, ['api:plug-a']);
 
-  // Cordis event API rejects internal/* names (they carry raw fibers/services), and normal events still work.
-  const eventApi = guarded as unknown as {
-    on(name: unknown, listener: (...args: unknown[]) => unknown): () => void;
-    once(name: unknown, listener: (...args: unknown[]) => unknown): () => void;
-    emit(...args: unknown[]): unknown;
-    parallel(...args: unknown[]): unknown;
-    bail(...args: unknown[]): unknown;
-    serial(...args: unknown[]): unknown;
-    waterfall(...args: unknown[]): unknown;
-  };
-  for (const eventName of ['internal/status', 'internal/fiber', 'internal/service', 'internal/get', 'internal/set']) {
-    assert.throws(() => eventApi.on(eventName, () => {}), /internal event/);
-    assert.throws(() => eventApi.once(eventName, () => {}), /internal event/);
+  // Kernel plugins cannot use the Cordis event API (its traceable wrapping can leak raw contexts);
+  // use ctx.events (EventBus) instead.
+  const eventApi = guarded as unknown as Record<string, (...args: unknown[]) => unknown>;
+  for (const method of ['on', 'once', 'emit', 'parallel', 'bail', 'serial', 'waterfall']) {
+    assert.throws(() => eventApi[method]!('demo/x', () => {}), /host-only/);
+    assert.throws(() => eventApi[method]!('internal/status', () => {}), /host-only/);
+    assert.throws(() => eventApi[method]!({}, 'internal/service'), /host-only/);
   }
-  for (const method of ['emit', 'parallel', 'bail', 'serial', 'waterfall'] as const) {
-    assert.throws(() => eventApi[method]('internal/status'), /internal event/);
-    assert.throws(() => eventApi[method]({}, 'internal/service'), /internal event/);
-  }
-  let heard: unknown;
-  const offPing = eventApi.on('demo/ping', (value: unknown) => { heard = value; });
-  eventApi.emit('demo/ping', 42);
-  assert.equal(heard, 42);
-  offPing();
+
+  // provide() rejects the third check-callback argument (it can read the resolving plugin's raw ctx).
+  assert.throws(
+    () => (guarded as unknown as { provide(name: string, value: unknown, check?: unknown): unknown }).provide(
+      'checkedSvc',
+      { ok: true },
+      () => true,
+    ),
+    /cannot pass a check callback to provide/,
+  );
+  const offUndefCheck = (guarded as unknown as { provide(name: string, value: unknown, check?: unknown): unknown }).provide(
+    'undefCheckSvc',
+    { ok: true },
+    undefined,
+  ) as () => void;
+  offUndefCheck();
 
   // Read-only proxy traps reject writes / definitions / deletes / prototype mutation on all guarded proxies (P1-b).
   const evil = () => { throw new Error('evil'); };

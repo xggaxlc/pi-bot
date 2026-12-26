@@ -4,7 +4,7 @@ import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestIn
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelHarnessService, KernelExtensionRegistration } from './harness-registry.js';
 import type { KernelPluginHostApi } from './types.js';
-import { assertAllowedEventName, bindPublicFacadeProperty, createFacadeProxy, READ_ONLY_TRAPS } from './facade-proxy.js';
+import { bindPublicFacadeProperty, createFacadeProxy, READ_ONLY_TRAPS } from './facade-proxy.js';
 import type { KernelAcpPromptSectionRegistration, KernelAcpService, KernelAcpToolRegistration } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
 import type { KernelLifecycleService } from './lifecycle-service.js';
@@ -613,6 +613,9 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
   };
 
   const guardedProvide = (targetObj: { provide: (...args: unknown[]) => unknown }, args: unknown[]): unknown => {
+    if (args.length > 2 && args[2] !== undefined) {
+      throw new Error(`Kernel plugin '${pluginId}' cannot pass a check callback to provide()`);
+    }
     if (!isActive()) {
       onBlocked('provide');
       return noop;
@@ -733,33 +736,16 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
           return wrapDisposer(disposer, trackDisposer);
         };
       }
-      if (prop === 'on' || prop === 'once') {
-        return (name: unknown, listener: (...args: unknown[]) => unknown, opts?: unknown) => {
-          assertAllowedEventName(pluginId, String(prop), name);
-          if (!isActive()) {
-            onBlocked(String(prop));
-            return noop;
-          }
-          const wrappedListener = function (this: unknown, ...args: unknown[]) {
-            if (!isActive()) return undefined;
-            return Reflect.apply(listener, this, args);
-          };
-          const disposer = Reflect.apply(
-            target[prop] as (...callArgs: unknown[]) => () => unknown,
-            target,
-            [name, wrappedListener, opts],
-          );
-          return wrapDisposer(disposer, trackDisposer);
-        };
-      }
-      if (prop === 'emit' || prop === 'parallel' || prop === 'bail' || prop === 'serial' || prop === 'waterfall') {
-        return (...eventArgs: unknown[]) => {
-          const first = eventArgs[0];
-          const name = typeof first === 'object' || typeof first === 'function' ? eventArgs[1] : first;
-          assertAllowedEventName(pluginId, String(prop), name);
-          const method = Reflect.get(target, prop, target) as (...callArgs: unknown[]) => unknown;
-          return Reflect.apply(method, target, eventArgs);
-        };
+      if (
+        prop === 'on' ||
+        prop === 'once' ||
+        prop === 'emit' ||
+        prop === 'parallel' ||
+        prop === 'bail' ||
+        prop === 'serial' ||
+        prop === 'waterfall'
+      ) {
+        return rejectHostOnly(`ctx.${String(prop)}`);
       }
       if (prop === 'set') {
         return (name: unknown, value: unknown) =>
