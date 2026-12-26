@@ -156,32 +156,35 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-sm font-semibold text-[var(--text-primary)]">{t('settings.security.presetHeading')}</h3>
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="shrink-0 text-sm font-semibold leading-5 text-[var(--text-primary)]">
+            {t('settings.security.presetHeading')}
+          </h3>
+          {/* 状态区始终渲染并固定高度：出现/消失不撑开布局，下方卡片不会上下抖动。 */}
+          <div
+            data-testid="security-save-status"
+            className="flex h-5 min-w-0 items-center justify-end gap-1.5 overflow-hidden text-xs"
+          >
+            {saving ? (
+              <span className="whitespace-nowrap text-[var(--text-muted)]">{t('settings.security.saving')}</span>
+            ) : saveError ? (
+              <span
+                role="alert"
+                title={saveError}
+                className="flex min-w-0 items-center gap-1.5 text-rose-600 dark:text-rose-400"
+              >
+                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{saveError}</span>
+              </span>
+            ) : null}
+          </div>
+        </div>
         <p className="mt-1 text-xs text-[var(--text-secondary)] leading-relaxed">
           {t('settings.security.presetIntro')}
         </p>
       </div>
 
-      {/* 状态区始终渲染并固定高度：出现/消失不撑开布局，下方卡片不会上下抖动。 */}
-      <div
-        data-testid="security-save-status"
-        className="flex h-5 items-center gap-1.5 overflow-hidden text-xs"
-      >
-        {saving ? (
-          <span className="text-[var(--text-muted)]">{t('settings.security.saving')}</span>
-        ) : saveError ? (
-          <span
-            role="alert"
-            title={saveError}
-            className="flex min-w-0 items-center gap-1.5 text-rose-600 dark:text-rose-400"
-          >
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">{saveError}</span>
-          </span>
-        ) : null}
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         {PRESET_OPTIONS.map((item) => {
           const isSelected = currentPreset === item.id;
           const Icon = item.icon;
@@ -271,18 +274,30 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
                 aria-checked={selected}
                 disabled={busy}
                 onClick={() => handleSelectBackground(opt.value)}
-                className={`text-left rounded-[var(--radius-md)] border p-3 transition-colors ${
+                className={`flex flex-col text-left rounded-[var(--radius-md)] border p-3 transition-colors ${
                   selected
-                    ? 'border-[var(--accent-brand)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
-                    : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)] bg-[var(--bg-surface)]'
+                    ? 'border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] ring-1 ring-[var(--accent-brand)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]'
                 } ${busy ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}
               >
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-[var(--text-primary)]">{bgCopy.label}</span>
-                  {bgCopy.badge && (
-                    <span className="rounded px-1.5 py-0.5 text-[10px] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
-                      {bgCopy.badge}
+                <div className="flex w-full min-h-4 items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                    <span className="text-xs font-medium text-[var(--text-primary)]">{bgCopy.label}</span>
+                    {bgCopy.badge && (
+                      <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-[var(--bg-hover)] text-[var(--text-secondary)]">
+                        {bgCopy.badge}
+                      </span>
+                    )}
+                  </div>
+                  {selected ? (
+                    <span
+                      aria-hidden="true"
+                      className="size-4 shrink-0 rounded-full bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] flex items-center justify-center shadow-[var(--shadow-xs)]"
+                    >
+                      <Check className="size-2.5" />
                     </span>
+                  ) : (
+                    <span aria-hidden="true" className="size-4 shrink-0" />
                   )}
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mt-1.5 leading-relaxed">{bgCopy.description}</p>

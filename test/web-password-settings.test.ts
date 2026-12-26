@@ -199,26 +199,57 @@ test('安全策略点击即保存：未选完不乐观切换、保存中禁用�
   const idle = await renderUi(h(SecurityTab, base));
   assert.match(idle, /✓ 当前生效/);
   assert.match(idle, /点击切换并立即保存/);
-  // 状态区始终渲染并固定高度（h-5），空闲时为空 —— 出现/消失不推动下方卡片布局
-  assert.match(idle, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b/);
+  // 状态区收在「安全级别预设」标题同一行右侧并固定高度（h-5），空闲时为空 —— 不额外占行高也不推动下方卡片
+  assert.match(
+    idle,
+    /<h3[^>]*>安全级别预设<\/h3><div data-testid="security-save-status" class="[^"]*\bh-5\b[^"]*\boverflow-hidden\b[^"]*">/,
+  );
   assert.doesNotMatch(idle, /保存中…/);
   assert.doesNotMatch(idle, /role="alert"/);
 
   const saving = await renderUi(h(SecurityTab, { ...base, saving: true }));
-  assert.match(saving, /data-testid="security-save-status"/);
-  assert.match(saving, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b/);
+  assert.match(saving, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b[^"]*\boverflow-hidden\b/);
   assert.match(saving, /保存中…/);
   assert.match(saving, /disabled=""/);
 
-  // 失败时 policy 仍是旧值（标准），卡片照常渲染，错误只做页内提示
+  // 失败时 policy 仍是旧值（标准），卡片照常渲染，错误只做页内提示且保留 alert/title/truncate
   const failed = await renderUi(
     h(SecurityTab, { ...base, policy: { preset: 'standard' }, saveError: 'HTTP 500' }),
   );
-  assert.match(failed, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b/);
-  assert.match(failed, /role="alert"/);
-  assert.match(failed, /HTTP 500/);
+  assert.match(failed, /data-testid="security-save-status"[^>]*class="[^"]*\bh-5\b[^"]*\boverflow-hidden\b/);
+  assert.match(failed, /role="alert"[^>]*title="HTTP 500"/);
+  assert.match(failed, /class="truncate">HTTP 500</);
   assert.match(failed, /安全级别预设/);
   assert.match(failed, /访问密码/);
+});
+
+test('后台会话审批策略卡片与预设卡视觉一致：选中用完整 accent-brand-soft + ring + 绿色对勾', async () => {
+  const html = await renderUi(
+    h(SecurityTab, {
+      policy: { preset: 'standard', backgroundApproval: 'ask' },
+      loading: false,
+      onSave: NOOP,
+    }),
+  );
+  const radios = [...html.matchAll(/<button[^>]*role="radio"[^>]*>[\s\S]*?<\/button>/g)].map((m) => m[0]);
+  assert.equal(radios.length, 3);
+  assert.doesNotMatch(html, /color-mix\(in_srgb,var\(--accent-brand-soft\)_50%,transparent\)/);
+
+  const selected = radios.filter((btn) => btn.includes('aria-checked="true"'));
+  const unselected = radios.filter((btn) => btn.includes('aria-checked="false"'));
+  assert.equal(selected.length, 1);
+  assert.equal(unselected.length, 2);
+
+  assert.match(selected[0], /按策略弹窗/);
+  assert.match(selected[0], /bg-\[var\(--accent-brand-soft\)\]/);
+  assert.match(selected[0], /ring-1 ring-\[var\(--accent-brand\)\]/);
+  assert.match(selected[0], /lucide-check/);
+
+  for (const btn of unselected) {
+    assert.match(btn, /bg-\[var\(--bg-elevated\)\]/);
+    assert.doesNotMatch(btn, /lucide-check/);
+  }
+  assert.match(unselected[0], /推荐/);
 });
 
 test('安全页接线：点击直接 onSave，不再有草稿态，也不走底部「保存更改」', () => {
