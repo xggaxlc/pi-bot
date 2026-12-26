@@ -1,16 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  AlertCircle,
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Cpu,
-  Package,
-  RefreshCw,
-  RotateCcw,
-  Trash2,
-} from 'lucide-react';
-import { Switch } from '../../../ui/Switch';
+import { AlertCircle, AlertTriangle, Cpu, RefreshCw } from 'lucide-react';
 import {
   fetchKernelPluginBackups,
   fetchKernelPlugins,
@@ -31,33 +20,19 @@ import {
   type DraftSection,
 } from './kernelPluginDrafts';
 import { KernelServicesDrawer } from './KernelServicesDrawer';
-import { KernelPluginScopeEditor } from './KernelPluginScopeEditor';
-import { KernelPluginExportButton, KernelPluginUploadButton } from './KernelPluginPackageActions';
+import { KernelPluginUploadButton } from './KernelPluginPackageActions';
+import { KernelPluginCard } from './KernelPluginCard';
+import { KernelPluginUninstallDialog } from './KernelPluginUninstallDialog';
 import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
 import type {
   BotConfig,
   ExtensionScope,
-  KernelPluginStatus,
   KernelPluginView,
   KernelServiceSummary,
 } from '../../../types';
 
 interface KernelPluginsSectionProps {
   bots?: BotConfig[];
-}
-
-function statusPillClass(status: KernelPluginStatus): string {
-  switch (status) {
-    case 'active':
-      return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25';
-    case 'pending':
-      return 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25';
-    case 'error':
-      return 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25';
-    case 'disabled':
-    default:
-      return 'bg-[var(--bg-subtle)] text-[var(--text-muted)] border-[var(--border-subtle)]';
-  }
 }
 
 export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots = [] }) => {
@@ -94,7 +69,8 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     [],
   );
   const [backupsById, setBackupsById] = useState<Record<string, KernelPluginBackupItem[]>>({});
-  const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null);
+  const [uninstallTargetId, setUninstallTargetId] = useState<string | null>(null);
+  const uninstallTarget = plugins.find((p) => p.id === uninstallTargetId && !p.builtin) ?? null;
 
   const applySnapshot = useCallback(
     (nextPlugins: KernelPluginView[], nextServices: KernelServiceSummary[], nextSafe?: boolean) => {
@@ -282,7 +258,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   );
 
   const handleUninstall = useCallback(
-    async (id: string) => {
+    async (id: string): Promise<boolean> => {
       setBusyId(id);
       setError(null);
       setNotice(null);
@@ -320,11 +296,13 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           delete next[id];
           return next;
         });
-        setConfirmUninstallId((prev) => (prev === id ? null : prev));
+        setUninstallTargetId((prev) => (prev === id ? null : prev));
         void kernelClientPluginLoader.sync();
         setNotice(t('kplug.uninstalled', { id }));
+        return true;
       } catch (err) {
         setError(err instanceof Error ? err.message : t('kplug.saveFail'));
+        return false;
       } finally {
         setBusyId(null);
       }
@@ -355,8 +333,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       if (!plugin.builtin) {
         void loadBackups(plugin.id);
       }
-    } else if (confirmUninstallId === plugin.id) {
-      setConfirmUninstallId(null);
     }
   };
 
@@ -422,319 +398,40 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       )}
 
       <div className="space-y-2.5">
-        {plugins.map((plugin) => {
-          const expanded = Boolean(expandedIds[plugin.id]);
-          const busy = busyId === plugin.id;
-          const scopeDraft = scopeDrafts[plugin.id] ?? plugin.scope;
-          const cfgDraft = configDrafts[plugin.id] ?? plugin.config;
-          const statusLabel = t(`kplug.status.${plugin.status}` as 'kplug.status.active');
-
-          return (
-            <div
-              key={plugin.id}
-              data-kernel-plugin-card={plugin.id}
-              className="rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] overflow-hidden shadow-[var(--shadow-xs)]"
-            >
-              <div className="flex items-start justify-between gap-3 px-3 py-2.5">
-                <button
-                  type="button"
-                  onClick={() => toggleExpand(plugin)}
-                  className="flex items-start gap-2 text-left min-w-0 flex-1 cursor-pointer"
-                >
-                  {expanded ? (
-                    <ChevronDown className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5 mt-0.5 text-[var(--text-muted)] shrink-0" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-[var(--text-primary)]">{plugin.name}</span>
-                      <span className="text-[10.5px] font-mono text-[var(--text-muted)]">
-                        {plugin.id}@{plugin.version}
-                      </span>
-                      {plugin.builtin && (
-                        <span
-                          className="text-[10px] px-1.5 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-medium"
-                          data-kernel-plugin-builtin=""
-                        >
-                          {t('kplug.builtin')}
-                        </span>
-                      )}
-                      <span
-                        className={`text-[10px] px-1.5 py-0.5 rounded-full border font-medium ${statusPillClass(plugin.status)}`}
-                      >
-                        {statusLabel}
-                      </span>
-                      {plugin.clientEntry && (
-                        <span
-                          className="text-[10px] px-1.5 py-0.5 rounded-full border border-sky-500/25 bg-sky-500/12 text-sky-700 dark:text-sky-300 font-mono font-medium"
-                          title={plugin.clientEntry}
-                        >
-                          {t('kplug.uiBundle')}
-                          {plugin.clientBundleHash ? ` · ${plugin.clientBundleHash.slice(0, 7)}` : ''}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">{plugin.description}</p>
-                    {plugin.missingServices.length > 0 && (
-                      <p className="text-[10.5px] text-amber-700 dark:text-amber-300 mt-1">
-                        {t('kplug.missing')}: {plugin.missingServices.join(', ')}
-                      </p>
-                    )}
-                    {plugin.error && (
-                      <p className="text-[10.5px] text-rose-700 dark:text-rose-300 mt-1 break-words font-mono">
-                        {plugin.error}
-                      </p>
-                    )}
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-2 shrink-0 pt-0.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleReloadOne(plugin.id)}
-                    disabled={busy}
-                    className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
-                    title={t('kplug.reloadOne')}
-                  >
-                    {busy ? '…' : t('kplug.reloadOne')}
-                  </button>
-                  <Switch
-                    checked={plugin.enabled}
-                    disabled={busy}
-                    onCheckedChange={(checked) => void handleUpdate(plugin.id, { enabled: checked })}
-                    aria-label={plugin.name}
-                  />
-                </div>
-              </div>
-
-              {expanded && (
-                <div className="px-3 pb-3 pt-2 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] space-y-2.5 text-[11px]">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div>
-                      <span className="text-[var(--text-muted)]">{t('kplug.inject')}: </span>
-                      <span className="font-mono text-[var(--text-primary)]">
-                        {plugin.inject.length > 0 ? plugin.inject.join(', ') : '—'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[var(--text-muted)]">{t('kplug.provides')}: </span>
-                      <span className="font-mono text-[var(--text-primary)]">
-                        {plugin.provides.length > 0 ? plugin.provides.join(', ') : '—'}
-                      </span>
-                    </div>
-                  </div>
-
-                  {plugin.registeredTools.length > 0 && (
-                    <div>
-                      <div className="text-[var(--text-muted)] mb-1">{t('kplug.tools')}</div>
-                      <div className="flex flex-wrap gap-1">
-                        {plugin.registeredTools.map((tool) => (
-                          <span
-                            key={tool.name}
-                            className="px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[10.5px] text-[var(--text-secondary)]"
-                          >
-                            {tool.name} ({tool.risk}
-                            {tool.native ? ' · native' : ''}
-                            {tool.acp ? ' · acp' : ''})
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {plugin.registeredRoutes.length > 0 && (
-                    <div>
-                      <div className="text-[var(--text-muted)] mb-1">{t('kplug.routes')}</div>
-                      <div className="flex flex-wrap gap-1">
-                        {plugin.registeredRoutes.map((route) => (
-                          <span
-                            key={`${route.kind}:${route.prefix}`}
-                            className="px-1.5 py-0.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-mono text-[10.5px] text-[var(--text-secondary)]"
-                          >
-                            {route.kind}: {route.prefix}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <KernelPluginScopeEditor
-                    scopeDraft={scopeDraft}
-                    bots={bots}
-                    busy={busy}
-                    onChangeDraft={(next) => setScopeDrafts((s) => ({ ...s, [plugin.id]: next }))}
-                    onSave={(next) => void handleUpdate(plugin.id, { scope: next })}
-                  />
-
-                  {plugin.configSchema && plugin.configSchema.length > 0 && (
-                    <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-                      <div className="font-medium text-[var(--text-secondary)]">{t('kplug.cfg.title')}</div>
-                      {plugin.configSchema.map((field) => {
-                        const val = cfgDraft[field.key];
-                        return (
-                          <div key={field.key} className="space-y-1">
-                            <label className="block text-[11px] text-[var(--text-primary)]">{field.label}</label>
-                            {field.description && (
-                              <p className="text-[10.5px] text-[var(--text-muted)] leading-snug">{field.description}</p>
-                            )}
-                            {field.type === 'boolean' ? (
-                              <Switch
-                                checked={Boolean(val)}
-                                onCheckedChange={(checked) =>
-                                  setConfigDrafts((c) => ({
-                                    ...c,
-                                    [plugin.id]: { ...cfgDraft, [field.key]: checked },
-                                  }))
-                                }
-                              />
-                            ) : field.type === 'select' ? (
-                              <select
-                                value={String(val ?? '')}
-                                onChange={(e) =>
-                                  setConfigDrafts((c) => ({
-                                    ...c,
-                                    [plugin.id]: { ...cfgDraft, [field.key]: e.target.value },
-                                  }))
-                                }
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-                              >
-                                {(field.options ?? []).map((opt) => (
-                                  <option key={opt.value} value={opt.value}>
-                                    {opt.label}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <input
-                                type={field.type === 'number' ? 'number' : 'text'}
-                                value={val === undefined || val === null ? '' : String(val)}
-                                onChange={(e) =>
-                                  setConfigDrafts((c) => ({
-                                    ...c,
-                                    [plugin.id]: {
-                                      ...cfgDraft,
-                                      [field.key]: e.target.value,
-                                    },
-                                  }))
-                                }
-                                className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          const nextConfig: Record<string, unknown> = { ...cfgDraft };
-                          for (const field of plugin.configSchema ?? []) {
-                            if (field.type !== 'number') continue;
-                            const raw = nextConfig[field.key];
-                            if (typeof raw === 'number') {
-                              if (!Number.isFinite(raw)) {
-                                if (typeof field.default === 'number') nextConfig[field.key] = field.default;
-                                else delete nextConfig[field.key];
-                              }
-                              continue;
-                            }
-                            const trimmed = typeof raw === 'string' ? raw.trim() : '';
-                            if (!trimmed) {
-                              if (typeof field.default === 'number') nextConfig[field.key] = field.default;
-                              else delete nextConfig[field.key];
-                              continue;
-                            }
-                            const parsed = Number(trimmed);
-                            if (Number.isFinite(parsed)) {
-                              nextConfig[field.key] = parsed;
-                            } else if (typeof field.default === 'number') {
-                              nextConfig[field.key] = field.default;
-                            } else {
-                              delete nextConfig[field.key];
-                            }
-                          }
-                          void handleUpdate(plugin.id, { config: nextConfig });
-                        }}
-                        className="px-2.5 py-1 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-[11px] font-medium disabled:opacity-50 cursor-pointer"
-                      >
-                        {t('kplug.cfg.save')}
-                      </button>
-                    </div>
-                  )}
-
-                  {plugin.builtin ? (
-                    <div className="pt-2 border-t border-[var(--border-subtle)] text-[10.5px] text-[var(--text-muted)]">
-                      {t('kplug.builtinHint')}
-                    </div>
-                  ) : (
-                    <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center justify-end gap-2 flex-wrap">
-                      <KernelPluginExportButton id={plugin.id} disabled={busy} />
-                      {plugin.hasPackageJson && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleInstallDeps(plugin.id)}
-                          data-kernel-plugin-install-deps={plugin.id}
-                          className="mr-auto inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
-                          title={plugin.hasNodeModules ? t('kplug.depsReady') : t('kplug.depsMissing')}
-                        >
-                          <Package className="w-3 h-3" />
-                          <span>{busy ? t('kplug.installingDeps') : t('kplug.installDeps')}</span>
-                        </button>
-                      )}
-                      {(backupsById[plugin.id]?.length ?? 0) > 0 && (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleRollback(plugin.id, backupsById[plugin.id]?.[0]?.stamp)}
-                          title={backupsById[plugin.id]?.[0]?.stamp}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>{t('kplug.rollback')}</span>
-                        </button>
-                      )}
-
-                      {confirmUninstallId === plugin.id ? (
-                        <>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => setConfirmUninstallId(null)}
-                            className="px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
-                          >
-                            {t('kplug.cancel')}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleUninstall(plugin.id)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/40 bg-rose-500/15 text-[11px] font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>{t('kplug.uninstallConfirm')}</span>
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setConfirmUninstallId(plugin.id)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-rose-500/25 bg-[var(--bg-surface)] text-[11px] text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                          <span>{t('kplug.uninstall')}</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {plugins.map((plugin) => (
+          <KernelPluginCard
+            key={plugin.id}
+            plugin={plugin}
+            expanded={Boolean(expandedIds[plugin.id])}
+            busy={busyId === plugin.id}
+            scopeDraft={scopeDrafts[plugin.id] ?? plugin.scope}
+            configDraft={configDrafts[plugin.id] ?? plugin.config}
+            backups={backupsById[plugin.id] ?? []}
+            bots={bots}
+            onToggleExpand={toggleExpand}
+            onReload={(id) => void handleReloadOne(id)}
+            onUpdate={(id, patch) => void handleUpdate(id, patch)}
+            onInstallDeps={(id) => void handleInstallDeps(id)}
+            onRollback={(id, stamp) => void handleRollback(id, stamp)}
+            onRequestUninstall={(target) => setUninstallTargetId(target.id)}
+            onScopeDraftChange={(id, next) => setScopeDrafts((prev) => ({ ...prev, [id]: next }))}
+            onConfigDraftChange={(id, next) => setConfigDrafts((prev) => ({ ...prev, [id]: next }))}
+          />
+        ))}
       </div>
+
+      <KernelPluginUninstallDialog
+        plugin={uninstallTarget}
+        busy={uninstallTarget ? busyId === uninstallTarget.id : false}
+        onOpenChange={(open) => {
+          if (!open) setUninstallTargetId(null);
+        }}
+        onConfirm={async () => {
+          if (!uninstallTarget) return;
+          const ok = await handleUninstall(uninstallTarget.id);
+          if (!ok) throw new Error('uninstall failed');
+        }}
+      />
 
       <KernelServicesDrawer services={services} />
     </section>
