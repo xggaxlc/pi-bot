@@ -28,6 +28,7 @@ import {
   shouldRenderChatEntry,
   type ChatEntryRowProps,
 } from './entry/rowModel';
+import { FollowupNoticeRow } from './entry/FollowupNoticeRow';
 import { WorkCardRow } from './entry/WorkCardRow';
 import {
   BotMessageEntryRow,
@@ -325,6 +326,9 @@ export const ChatEntryRow = React.memo(function ChatEntryRow({
           <SwarmNoticeRow entry={entry} />
         </ErrorBoundary>
       );
+    }
+    if (entry.kind === 'app.followup-wake' || entry.followupNotice) {
+      return <FollowupNoticeRow entry={entry} />;
     }
     if (collapsedIntoPrev) return null;
     if (!entry.attachments?.length) return <SystemNoteRow entry={entry} />;

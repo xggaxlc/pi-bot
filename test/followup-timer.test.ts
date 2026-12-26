@@ -147,7 +147,11 @@ test('followup_set / list / cancel：不污染 scheduled_tasks，到点自动唤
   const wakeEntry = entries.find((entry) => entry.kind === 'app.followup-wake');
   assert.ok(wakeEntry, 'transcript 应保留 app.followup-wake 映射后的记录');
   assert.equal(wakeEntry.role, 'note', 'app.followup-wake 应渲染为 note，绝不伪装成 user 气泡');
-  assert.ok(wakeEntry.text.includes('跟进提醒：'));
+  assert.equal(wakeEntry.standalone, true, 'app.followup-wake 应标记 standalone，避免被工单卡折叠');
+  assert.equal(wakeEntry.text, '跟进提醒', 'app.followup-wake 的 text 仅保留短标签，不塞入长原文');
+  assert.equal(wakeEntry.followupNotice?.followUpId, setRes.followUp.id);
+  assert.equal(wakeEntry.followupNotice?.reason, setRes.followUp.reason);
+  assert.ok(typeof wakeEntry.followupNotice?.at === 'number' && wakeEntry.followupNotice.at > 0);
 
   // Identity prefix in reason was neutralized when injected into model prompt
   const matchingPrompt = capturedPrompts.find((p) => p.includes(setRes.followUp.id));

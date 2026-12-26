@@ -17,7 +17,7 @@ export interface EntryTelemetry {
   thinkingDurationMs?: number;
   toolCallCount?: number;
 }
-import type { FollowUpView } from './followup.js';
+import type { FollowUpNoticeEntryData, FollowUpView } from './followup.js';
 import type { ScheduledDelivery } from './schedule.js';
 import type { SecretRequestView } from './secrets.js';
 import type { SwarmCardEntryData, SwarmNoticeEntryData, SwarmWakeEntryData } from './swarm.js';
@@ -286,6 +286,8 @@ export interface ThreadEntry {
   swarmWake?: SwarmWakeEntryData;
   /** `note` only: structured Swarm notice payload (close / coordinator pause / coordinator failure). */
   swarmNotice?: SwarmNoticeEntryData;
+  /** `app.followup-wake` only: structured follow-up reminder notice payload. */
+  followupNotice?: FollowUpNoticeEntryData;
   /** `note` / plugin entry kinds: structured metadata passed to custom entry renderers. */
   pluginData?: Record<string, unknown>;
   /** When `true`, UI keeps this entry standalone instead of folding it into work cards or dispatch groups. */
