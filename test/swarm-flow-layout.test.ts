@@ -739,3 +739,157 @@ test('issue #1053: unknown message history shows unknown instead of 0/1 across l
     fullStore.resetSwarmStoreForTest();
   }
 });
+
+
+test('#1060: new brief after passed clears old handoff so flow shows 1 passed and 1 notHandedOff until re-handoff', async () => {
+  const { computeSwarmReviewSnapshot } = await import('../src/runtime/swarm/review-state.js');
+  const members = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('ops', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier' }),
+  ];
+  const baseMsgs = [
+    makeMsg(1, 'dev', 'handoff', ['qa'], 'dev round 1'),
+    makeMsg(2, 'ops', 'handoff', ['qa'], 'ops round 1'),
+    { ...makeMsg(3, 'qa', 'verdict', ['dev'], 'ok'), verdict: 'pass' as const, reviewed: ['dev'] },
+    { ...makeMsg(4, 'qa', 'verdict', ['ops'], 'ok'), verdict: 'pass' as const, reviewed: ['ops'] },
+    makeMsg(5, 'coordinator', 'brief', ['dev'], 'dev round 2 task'),
+  ];
+
+  const rowsOf = (msgs: typeof baseMsgs) =>
+    msgs.map((m) => ({
+      seq: m.seq,
+      author: m.author,
+      kind: m.kind,
+      mentions_json: JSON.stringify(m.mentions),
+      verdict: (m as any).verdict ?? null,
+      reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+      body: m.body,
+    }));
+
+  // 1) After new brief to dev (before dev re-hands-off): 1 passed, 1 notHandedOff; dev->qa edge is pending (no old seq 1).
+  const snap1 = computeSwarmReviewSnapshot(members as any, rowsOf(baseMsgs));
+  assert.equal(snap1.byMember.get('dev')?.state, undefined);
+  assert.equal(snap1.byMember.get('dev')?.lastResetSeq, 5);
+  assert.equal(snap1.byMember.get('ops')?.state, 'passed');
+  const members1 = members.map((m) => ({ ...m, ...(snap1.byMember.get(m.name) ? { review: snap1.byMember.get(m.name) } : {}) }));
+  const model1 = layout.buildSwarmFlowModel({ status: 'active', members: members1 as any, coordinatorStatus: 'idle' }, baseMsgs as any);
+  assert.deepEqual(model1.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 0,
+    notHandedOff: 1,
+  });
+  const devEdge1 = model1.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  assert.equal(devEdge1.state, 'pending');
+  assert.equal(devEdge1.latestSeq, undefined);
+
+  // Even without server lastResetSeq (messages replay fallback), result is identical.
+  const membersNoReset = members.map((m) => ({
+    ...m,
+    ...(m.name === 'ops' ? { review: { state: 'passed' as const, rejectCount: 0 } } : {}),
+  }));
+  const modelFallback = layout.buildSwarmFlowModel({ status: 'active', members: membersNoReset as any, coordinatorStatus: 'idle' }, baseMsgs as any);
+  assert.deepEqual(modelFallback.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 0,
+    notHandedOff: 1,
+  });
+
+  // 2) After dev hands off round 2 (seq 6 > 5): 1 passed, 1 waitingReview; edge points to seq 6.
+  const msgs2 = [...baseMsgs, makeMsg(6, 'dev', 'handoff', ['qa'], 'dev round 2 ready')];
+  const snap2 = computeSwarmReviewSnapshot(members as any, rowsOf(msgs2));
+  const members2 = members.map((m) => ({ ...m, ...(snap2.byMember.get(m.name) ? { review: snap2.byMember.get(m.name) } : {}) }));
+  const model2 = layout.buildSwarmFlowModel({ status: 'active', members: members2 as any, coordinatorStatus: 'idle' }, msgs2 as any);
+  assert.deepEqual(model2.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 1,
+    notHandedOff: 0,
+  });
+  const devEdge2 = model2.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  assert.equal(devEdge2.state, 'handed_off');
+  assert.equal(devEdge2.latestSeq, 6);
+});
+
+test('#1062: multiple verifiers rejecting same worker show per-verifier counts instead of cumulative total', async () => {
+  const { computeSwarmReviewSnapshot } = await import('../src/runtime/swarm/review-state.js');
+  const members = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier' }),
+    makeMember('qb', { role: 'verifier' }),
+  ];
+  const msgs = [
+    makeMsg(1, 'dev', 'handoff', ['qa'], 'v1'),
+    { ...makeMsg(2, 'qa', 'verdict', ['dev'], 'fix a'), verdict: 'fail' as const, reviewed: ['dev'] },
+    makeMsg(3, 'dev', 'handoff', ['qb'], 'v2'),
+    { ...makeMsg(4, 'qb', 'verdict', ['dev'], 'fix b'), verdict: 'fail' as const, reviewed: ['dev'] },
+  ];
+  const rows = msgs.map((m) => ({
+    seq: m.seq,
+    author: m.author,
+    kind: m.kind,
+    mentions_json: JSON.stringify(m.mentions),
+    verdict: (m as any).verdict ?? null,
+    reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+    body: m.body,
+  }));
+  const snap = computeSwarmReviewSnapshot(members as any, rows);
+  assert.equal(snap.totalRejectCount, 2);
+  assert.equal(snap.byMember.get('dev')?.rejectCount, 2);
+  assert.deepEqual(snap.byMember.get('dev')?.rejectCountByVerifier, { qa: 1, qb: 1 });
+
+  const decorated = members.map((m) => ({ ...m, ...(snap.byMember.get(m.name) ? { review: snap.byMember.get(m.name) } : {}) }));
+  const model = layout.buildSwarmFlowModel({ status: 'active', members: decorated as any, coordinatorStatus: 'idle' }, msgs as any);
+  const qaEdge = model.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  const qbEdge = model.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qb')!;
+  assert.equal(qaEdge.rejectCount, 1);
+  assert.equal(qaEdge.activeReject, undefined);
+  assert.equal(qbEdge.rejectCount, 1);
+  assert.equal(qbEdge.activeReject, true);
+  assert.equal(qbEdge.latestRejectSeq, 4);
+
+  // Partial history (qa verdict scrolled off): server rejectCountByVerifier still yields qa=1, qb=1.
+  const partialModel = layout.buildSwarmFlowModel(
+    { status: 'active', members: decorated as any, coordinatorStatus: 'idle' },
+    msgs.slice(2) as any,
+    { hasOlder: true },
+  );
+  assert.equal(partialModel.edges.find((e) => e.toLabel === 'qa')?.rejectCount, 1);
+  assert.equal(partialModel.edges.find((e) => e.toLabel === 'qb')?.rejectCount, 1);
+
+  // Legacy mock without rejectCountByVerifier must not bleed cumulative total onto qb.
+  const legacyMembers = members.map((m) =>
+    m.name === 'dev' ? { ...m, review: { state: 'rejected' as const, rejectCount: 2, lastVerdictSeq: 4, lastVerdictBy: 'qb' } } : m,
+  );
+  const legacyModel = layout.buildSwarmFlowModel({ status: 'active', members: legacyMembers as any, coordinatorStatus: 'idle' }, msgs as any);
+  assert.equal(legacyModel.edges.find((e) => e.toLabel === 'qa')?.rejectCount, 1);
+  assert.equal(legacyModel.edges.find((e) => e.toLabel === 'qb')?.rejectCount, 1);
+  assert.equal(legacyModel.edges.find((e) => e.toLabel === 'qb')?.activeReject, true);
+
+  // Same verifier rejecting twice keeps count=2 on that verifier edge.
+  const sameMsgs = [
+    ...msgs.slice(0, 2),
+    makeMsg(5, 'dev', 'handoff', ['qa'], 'v2'),
+    { ...makeMsg(6, 'qa', 'verdict', ['dev'], 'still broken'), verdict: 'fail' as const, reviewed: ['dev'] },
+  ];
+  const sameRows = sameMsgs.map((m) => ({
+    seq: m.seq,
+    author: m.author,
+    kind: m.kind,
+    mentions_json: JSON.stringify(m.mentions),
+    verdict: (m as any).verdict ?? null,
+    reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+    body: m.body,
+  }));
+  const sameSnap = computeSwarmReviewSnapshot(members as any, sameRows);
+  const sameMembers = members.map((m) => ({ ...m, ...(sameSnap.byMember.get(m.name) ? { review: sameSnap.byMember.get(m.name) } : {}) }));
+  const sameModel = layout.buildSwarmFlowModel({ status: 'active', members: sameMembers as any, coordinatorStatus: 'idle' }, sameMsgs as any);
+  assert.equal(sameModel.edges.find((e) => e.toLabel === 'qa')?.rejectCount, 2);
+  assert.equal(sameModel.edges.find((e) => e.toLabel === 'qa')?.activeReject, true);
+  assert.equal(sameModel.edges.find((e) => e.toLabel === 'qb')?.rejectCount, undefined);
+});

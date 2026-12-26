@@ -4,6 +4,24 @@ export function isActiveSwarmStatus(status: SwarmStatus): boolean {
   return status === 'active' || status === 'paused' || status === 'closing';
 }
 
+/** Pick whichever snapshot is fresher between cached detail and list summary. */
+export function pickFresherSwarmView(
+  detail: SwarmView | undefined,
+  summary: SwarmView | undefined,
+): SwarmView | undefined {
+  if (!detail) return summary;
+  if (!summary) return detail;
+  if (summary.updatedAt > detail.updatedAt) return summary;
+  if (
+    summary.updatedAt === detail.updatedAt &&
+    isActiveSwarmStatus(detail.status) &&
+    !isActiveSwarmStatus(summary.status)
+  ) {
+    return summary;
+  }
+  return detail;
+}
+
 export function countLoadedSwarms(list: readonly SwarmView[]): SwarmListCounts {
   let active = 0;
   for (const item of list) {
@@ -30,7 +48,8 @@ export function findOldestSwarm(rows: readonly SwarmView[], archivedOnly = false
 const SUMMARY_EQ_KEYS = [
   'updatedAt', 'status', 'pauseReason', 'title', 'goal', 'workDir', 'boardSeq', 'autoWakeCount', 'botMessageCount',
   'coordinatorStatus', 'coordinatorLastError', 'coordinatorWakeCount', 'coordinatorLastDeliveredSeq',
-  'coordinatorWorkConversationId', 'deadlineAt', 'closedAt', 'totalRejectCount',
+  'coordinatorWorkConversationId', 'coordinatorLastActivityAt', 'coordinatorHasActiveTool',
+  'deadlineAt', 'closedAt', 'totalRejectCount',
 ] as const;
 
 export function isSameSwarmSummary(a: SwarmView, b: SwarmView): boolean {

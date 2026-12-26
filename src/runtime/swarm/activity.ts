@@ -406,7 +406,7 @@ export function createSwarmActivitySubscriber(
 export interface SwarmActivityTrackerOptions {
   readonly throttleMs?: number;
   readonly lastActivityThrottleMs?: number;
-  readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => void;
+  readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => boolean | void;
   readonly onMemberHeartbeat?: (conversationId: string, heartbeat: SwarmMemberHeartbeat) => void;
 }
 
@@ -441,7 +441,7 @@ export class SwarmActivityTracker {
   private readonly heartbeats = new Map<string, TrackedHeartbeatEntry>();
   private readonly throttleMs: number;
   private readonly lastActivityThrottleMs: number;
-  private readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => void;
+  private readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => boolean | void;
   private readonly onMemberHeartbeat?: (conversationId: string, heartbeat: SwarmMemberHeartbeat) => void;
 
   constructor(options: SwarmActivityTrackerOptions = {}) {
@@ -531,17 +531,19 @@ export class SwarmActivityTracker {
     }
   }
 
-  private emitEntry(conversationId: string, entry: TrackedActivityEntry, now: () => number): void {
+  private emitEntry(conversationId: string, entry: TrackedActivityEntry, now: () => number): boolean {
     const nextKey = activityKey(entry.latest);
-    if (nextKey === entry.lastEmittedKey) return;
+    if (nextKey === entry.lastEmittedKey) return false;
     const snapshot = entry.latest ? { ...entry.latest } : undefined;
     entry.lastEmittedKey = nextKey;
     entry.lastEmittedActivity = snapshot;
     entry.lastEmittedAt = now();
+    if (!this.onMemberActivity) return false;
     try {
-      this.onMemberActivity?.(conversationId, snapshot ? { ...snapshot } : undefined);
+      return this.onMemberActivity(conversationId, snapshot ? { ...snapshot } : undefined) !== false;
     } catch {
       // 通知 UI 失败不能影响回合活动续期。
+      return false;
     }
   }
 
@@ -578,8 +580,7 @@ export class SwarmActivityTracker {
     const elapsed = ts - entry.lastEmittedAt;
     if (elapsed >= this.throttleMs) {
       this.clearTimer(entry);
-      this.emitEntry(conversationId, entry, now);
-      return true;
+      return this.emitEntry(conversationId, entry, now);
     }
     if (entry.timer === undefined) {
       const waitMs = Math.max(0, this.throttleMs - elapsed);

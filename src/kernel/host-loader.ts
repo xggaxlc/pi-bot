@@ -73,6 +73,7 @@ export interface KernelLoaderContext {
   readonly db: KernelPluginsDb;
   readonly clientBundler: KernelClientBundler;
   readonly records: Map<string, LoadedKernelPlugin>;
+  readonly importedPluginIds: Set<string>;
   readonly loadTimeoutMs: number;
   readonly disposeTimeoutMs: number;
   isStopping(): boolean;
@@ -232,6 +233,7 @@ export async function loadPluginFromDir(
   const importStartedAt = performance.now();
   try {
     registerKernelPluginRoot(realDir);
+    loader.importedPluginIds.add(manifest.id);
     const url = `${pathToFileURL(realEntry).href}?v=${loader.nextImportSeq()}`;
     const outcome = await withTimeout(import(url) as Promise<PluginModuleShape>, loader.loadTimeoutMs);
     if (outcome.timedOut) {
