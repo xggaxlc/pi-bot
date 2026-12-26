@@ -58,10 +58,3 @@ export function createFacadeProxy<T extends object>(
   };
   return new Proxy(raw, handler) as T;
 }
-
-export function assertAllowedEventName(pluginId: string, op: string, name: unknown): void {
-  const label = String(name);
-  if (label.startsWith('internal/')) {
-    throw new Error(`Kernel plugin '${pluginId}' cannot use internal event '${label}' (${op})`);
-  }
-}
