@@ -37,7 +37,7 @@ export const KERNEL_UI_SLOT_CATALOG: readonly KernelPluginSlotCatalogEntry[] = O
   {
     name: 'app.settings.tab',
     shape: 'keyed',
-    description: 'Mounted in SettingsModal as extra app-wide settings tabs (keyed by tab id; meta: { id, label }).',
+    description: 'Mounted in SettingsModal as extra app-wide settings tabs (keyed by tab id; meta: { id, label, group?: \'appearance\' | \'extensions\', icon?: ComponentType<{ className?: string }> }).',
     props: '{ activeBot: BotConfig | null; bots: BotConfig[] }',
   },
   {

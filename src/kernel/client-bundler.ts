@@ -42,6 +42,11 @@ const SHARED_SHIMS: Readonly<Record<string, string>> = {
   ),
   'react/jsx-runtime': buildSharedShim('react/jsx-runtime', ['jsx', 'jsxs', 'Fragment'], false),
   'react-dom': buildSharedShim('react-dom', ['createPortal', 'flushSync'], true),
+  'motion/react': buildSharedShim(
+    'motion/react',
+    ['motion', 'AnimatePresence', 'useReducedMotion', 'LayoutGroup', 'MotionConfig'],
+    false,
+  ),
   'pi-bot/client': buildSharedShim(
     'pi-bot/client',
     [
@@ -68,12 +73,17 @@ const SHARED_SHIMS: Readonly<Record<string, string>> = {
       'resolveSafeHttpUrl',
       'QrCode',
       'toolLabels',
+      'theme',
+      'motion',
+      'AnimatePresence',
+      'useReducedMotion',
+      'LayoutGroup',
     ],
     true,
   ),
 };
 
-const SHARED_MODULE_FILTER = /^(?:react|react\/jsx-runtime|react-dom|pi-bot\/client)$/;
+const SHARED_MODULE_FILTER = /^(?:react|react\/jsx-runtime|react-dom|motion\/react|pi-bot\/client)$/;
 
 function buildSharedShim(
   specifier: string,
@@ -328,7 +338,7 @@ export interface CompiledClientBundle {
  * In-process esbuild bundler for Cordis kernel plugin client entries.
  *
  * - Compiles `<pluginDir>/<manifest.clientEntry>` (TSX/TS/JSX/JS) into browser ESM.
- * - Rewrites shared host modules (`react`, `react/jsx-runtime`, `react-dom`, `pi-bot/client`)
+ * - Rewrites shared host modules (`react`, `react/jsx-runtime`, `react-dom`, `motion/react`, `pi-bot/client`)
  *   to read from `globalThis.__PI_BOT_MODULES__[...]`.
  * - Resolves bare npm packages strictly from `<pluginDir>/node_modules/` when present.
  * - Inlines plugin `.css` imports via `globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__`.

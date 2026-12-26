@@ -1,6 +1,13 @@
 import React from 'react';
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime';
 import ReactDOM from 'react-dom';
+import {
+  AnimatePresence,
+  LayoutGroup,
+  MotionConfig,
+  motion,
+  useReducedMotion,
+} from 'motion/react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { EntryTimestamp } from '../components/EntryTimestamp';
 import { Hint } from '../components/Tooltip';
@@ -11,6 +18,29 @@ import { api } from '../lib/api/client';
 import { copyText } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
 import { resolveSafeHttpUrl } from '../lib/safeUrl';
+import {
+  DEFAULT_THEME_PRESET,
+  SKIN_BOOT_STORAGE_KEY,
+  THEME_PRESET_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  applyThemePresetToDocument,
+  applyThemeToDocument,
+  getRegisteredThemePacks,
+  getStoredTheme,
+  getStoredThemePreset,
+  getThemePack,
+  persistThemeBootSnapshot,
+  registerThemePack,
+  resolveIsDark,
+  setStoredTheme,
+  setStoredThemePreset,
+  subscribeThemePacks,
+  useActiveThemePack,
+  useThemeMode,
+  useThemePack,
+  useThemePacks,
+  useThemePreset,
+} from '../lib/theme';
 import { usePresence } from '../lib/usePresence';
 import { cn } from '../lib/utils';
 import { useSlice } from '../store/useStore';
@@ -26,6 +56,34 @@ import { defineClientPlugin } from './defineClientPlugin';
 
 export { defineClientPlugin };
 
+/**
+ * 平台主题注册中心共享命名空间（供主题包插件通过 `import { theme } from 'pi-bot/client'`
+ * 或 `globalThis.__PI_BOT_THEME__` 使用同一份注册表状态，避免重复打包 theme 模块导致注册表分裂）。
+ */
+export const theme = {
+  registerThemePack,
+  getRegisteredThemePacks,
+  getThemePack,
+  subscribeThemePacks,
+  useThemePacks,
+  useActiveThemePack,
+  useThemePack,
+  getStoredThemePreset,
+  setStoredThemePreset,
+  useThemePreset,
+  applyThemeToDocument,
+  applyThemePresetToDocument,
+  persistThemeBootSnapshot,
+  getStoredTheme,
+  setStoredTheme,
+  useThemeMode,
+  resolveIsDark,
+  DEFAULT_THEME_PRESET,
+  THEME_STORAGE_KEY,
+  THEME_PRESET_STORAGE_KEY,
+  SKIN_BOOT_STORAGE_KEY,
+};
+
 export interface PlatformModules {
   react: typeof React & { default: typeof React };
   'react/jsx-runtime': {
@@ -34,6 +92,13 @@ export interface PlatformModules {
     Fragment: typeof Fragment;
   };
   'react-dom': typeof ReactDOM & { default: typeof ReactDOM };
+  'motion/react': {
+    motion: typeof motion;
+    AnimatePresence: typeof AnimatePresence;
+    useReducedMotion: typeof useReducedMotion;
+    LayoutGroup: typeof LayoutGroup;
+    MotionConfig: typeof MotionConfig;
+  };
   'pi-bot/client': {
     default: PiBotClientSdk;
   } & PiBotClientSdk;
@@ -63,11 +128,18 @@ export interface PiBotClientSdk {
   resolveSafeHttpUrl: typeof resolveSafeHttpUrl;
   QrCode: typeof QrCode;
   toolLabels: typeof toolLabelsRegistry;
+  theme: typeof theme;
+  motion: typeof motion;
+  AnimatePresence: typeof AnimatePresence;
+  useReducedMotion: typeof useReducedMotion;
+  LayoutGroup: typeof LayoutGroup;
 }
 
 declare global {
   // eslint-disable-next-line no-var
   var __PI_BOT_MODULES__: PlatformModules | undefined;
+  // eslint-disable-next-line no-var
+  var __PI_BOT_THEME__: typeof theme | undefined;
 }
 
 let cachedModules: PlatformModules | null = null;
@@ -97,12 +169,24 @@ export function createPlatformModules(): PlatformModules {
     resolveSafeHttpUrl,
     QrCode,
     toolLabels: toolLabelsRegistry,
+    theme,
+    motion,
+    AnimatePresence,
+    useReducedMotion,
+    LayoutGroup,
   };
 
   return {
     react: { ...React, default: React },
     'react/jsx-runtime': { jsx, jsxs, Fragment },
     'react-dom': { ...ReactDOM, default: ReactDOM },
+    'motion/react': {
+      motion,
+      AnimatePresence,
+      useReducedMotion,
+      LayoutGroup,
+      MotionConfig,
+    },
     'pi-bot/client': {
       default: sdk,
       ...sdk,
@@ -117,11 +201,15 @@ export function createPlatformModules(): PlatformModules {
 export function installPlatformModules(): PlatformModules {
   if (globalThis.__PI_BOT_MODULES__) {
     cachedModules = globalThis.__PI_BOT_MODULES__;
+    if (!globalThis.__PI_BOT_THEME__ && cachedModules['pi-bot/client']?.theme) {
+      globalThis.__PI_BOT_THEME__ = cachedModules['pi-bot/client'].theme;
+    }
     return cachedModules;
   }
   if (!cachedModules) {
     cachedModules = createPlatformModules();
   }
   globalThis.__PI_BOT_MODULES__ = cachedModules;
+  globalThis.__PI_BOT_THEME__ = theme;
   return cachedModules;
 }

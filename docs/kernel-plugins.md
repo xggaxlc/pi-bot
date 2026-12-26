@@ -186,7 +186,8 @@ const res = await ctx.channels.ingest({
 在 `plugin.json` 中声明 `"clientEntry": "client.tsx"` 即可启用全栈前端扩展。服务端通过 `KernelClientBundler`（esbuild，单 bundle 上限 `2 MiB`）按需编译为独立 ESM bundle（`GET /api/kernel-plugins/clients` 与 `GET /api/kernel-plugins/:id/client.js?h=<hash>`），并把以下模块重映射到宿主 `globalThis.__PI_BOT_MODULES__` 单例（插件无需打包 React）：
 
 - `react` / `react/jsx-runtime` / `react-dom`
-- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`）
+- `motion/react`（由宿主共享，不重复打包；导出 `motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`、`MotionConfig`）
+- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`、`motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`）
 
 ### 插件 CSS 打包与生命周期
 
@@ -210,7 +211,7 @@ const res = await ctx.channels.ingest({
 | `sidebar.section` | `list` | 侧栏扩展区（`{ activeBot, bots }`） |
 | `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
 | `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
-| `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，含 `{ id, label }`） |
+| `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，meta 含 `{ id, label, group?: 'appearance' \| 'extensions', icon?: ComponentType<{ className?: string }> }`） |
 | `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?, hasContent? }`） |
 | `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent? }`） |
 
