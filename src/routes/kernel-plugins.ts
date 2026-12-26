@@ -2,8 +2,14 @@ import type { Context as HonoContext, Hono } from 'hono';
 import { arr, bool, map, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
+import {
+  KernelPackageError,
+  MAX_PLUGIN_ZIP_BYTES,
+  MULTIPART_FRAME_SLACK_BYTES,
+  buildPluginExportZip,
+} from '../kernel/creator-package.js';
 import type { KernelPluginCreatorService, PluginKernel } from '../kernel/index.js';
-import { parseJsonBody } from './http.js';
+import { BodyTooLargeError, parseJsonBody, readMultipartFormWithLimit } from './http.js';
 
 const scopeSchema = obj(
   {
@@ -78,6 +84,7 @@ function creatorUnavailable(c: HonoContext) {
  * Management API and dynamic HTTP / Webhook proxy routes for Cordis Kernel Plugins.
  *
  * - Management API: `/api/kernel-plugins*` (authGuard + writeGuard + hostGuard protected)
+ * - `POST /api/kernel-plugins/import` accepts `multipart/form-data` (field `file`) under writeGuard's exact route allowlist
  * - Plugin API proxy: `/api/p/:pluginId` and `/api/p/:pluginId/*` (protected)
  * - Plugin webhook proxy: `/api/webhooks/p/:pluginId` and `/api/webhooks/p/:pluginId/*` (public ingress; plugin verifies signatures)
  */
@@ -149,6 +156,53 @@ export function registerKernelPlugins(
       return c.json(result);
     } catch (error) {
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
+    }
+  });
+
+  // Upload zip → static-validate into draft (zero plugin code execution). Apply stays on creator/apply.
+  app.post('/api/kernel-plugins/import', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    try {
+      const form = await readMultipartFormWithLimit(c, MAX_PLUGIN_ZIP_BYTES + MULTIPART_FRAME_SLACK_BYTES);
+      const uploaded = form.get('file');
+      if (!uploaded || typeof uploaded === 'string') {
+        return c.json({ ok: false, error: '缺少上传文件字段 file（需为 .zip 插件包）', code: 'bad_request' }, 400);
+      }
+      if (uploaded.size <= 0) {
+        return c.json({ ok: false, error: '上传的压缩包为空', code: 'bad_request' }, 400);
+      }
+      if (uploaded.size > MAX_PLUGIN_ZIP_BYTES) {
+        return c.json({ ok: false, error: '插件压缩包超过 4 MiB 大小上限', code: 'zip_too_large' }, 413);
+      }
+      const bytes = Buffer.from(await uploaded.arrayBuffer());
+      const result = await svc.importPackageZip(bytes);
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {
+        return c.json({ ok: false, error: '插件上传请求超过大小上限（压缩包最大 4 MiB）', code: 'zip_too_large' }, 413);
+      }
+      if (error instanceof KernelPackageError) {
+        return c.json({ ok: false, error: error.message, code: error.code }, error.status);
+      }
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_plugin_package' }, 400);
+    }
+  });
+
+  app.get('/api/kernel-plugins/:id/export', (c) => {
+    try {
+      const { zip, filename } = buildPluginExportZip(kernel, c.req.param('id'));
+      return c.body(new Uint8Array(zip), 200, {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Content-Length': String(zip.length),
+        'Cache-Control': 'no-store',
+      });
+    } catch (error) {
+      if (error instanceof KernelPackageError) {
+        return c.json({ ok: false, error: error.message, code: error.code }, error.status);
+      }
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'export_failed' }, 500);
     }
   });
 

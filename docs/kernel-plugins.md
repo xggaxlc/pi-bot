@@ -284,6 +284,8 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `POST /api/kernel-plugins/creator/save`：保存内核插件草稿。
 - `POST /api/kernel-plugins/creator/test`：测试/校验内核插件草稿（含前端 bundle 编译）。
 - `POST /api/kernel-plugins/creator/apply`：发布草稿并热重载（覆盖安装前自动备份，并保留既有 `node_modules`）。
+- `POST /api/kernel-plugins/import`：multipart 上传插件 zip（字段 `file`，压缩包 ≤ 4 MiB，源码文件 ≤ 64 个、单文件 ≤ 256 KiB、总大小 ≤ 2 MiB）；只写入草稿并做零执行静态校验（内置插件拒绝），前端确认后调 `creator/apply` 安装并启用。
+- `GET /api/kernel-plugins/:id/export`：把已安装的非内置插件打包为 zip 下载（不含 `node_modules`/`.git`，拒绝含符号链接的目录；内置插件返回 `builtin_protected`）。
 - `POST /api/kernel-plugins/:id/install-deps`：请求体 `{ allowScripts?: boolean }`，在插件目录执行 `npm install --omit=dev --no-audit --no-fund [--ignore-scripts]` 并热重载。
 - `GET /api/kernel-plugins/:id/backups`：返回 `{ id, backups: Array<{ id, stamp, version?, name? }> }`。
 - `POST /api/kernel-plugins/:id/rollback`：请求体 `{ stamp? }`，回滚到指定或最新备份并返回 `{ ok, id, restoredFrom?, plugin?, plugins?, services?, error? }`。

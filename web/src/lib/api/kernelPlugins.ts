@@ -1,11 +1,14 @@
 import type {
   ExtensionScope,
+  KernelCreatorApplyResult,
+  KernelCreatorImportPackageResult,
+  KernelCreatorTestResult,
   KernelPluginClientsResponse,
   KernelPluginsListResponse,
   KernelPluginView,
   KernelServiceSummary,
 } from '../../types';
-import { api } from './client';
+import { api, withErrorCode } from './client';
 
 export function fetchKernelPlugins(): Promise<KernelPluginsListResponse> {
   return api<KernelPluginsListResponse>('/api/kernel-plugins', { cache: 'no-store' });
@@ -151,4 +154,99 @@ export function installKernelPluginDeps(
     method: 'POST',
     body: options?.allowScripts ? { allowScripts: true } : {},
   });
+}
+
+export class KernelPluginApiError extends Error {
+  readonly code?: string;
+  readonly status: number;
+  readonly body?: unknown;
+  readonly errors: string[];
+
+  constructor(message: string, body: unknown, status: number) {
+    super(message);
+    this.name = 'KernelPluginApiError';
+    this.status = status;
+    this.body = body;
+    const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined;
+    if (typeof record?.code === 'string') this.code = record.code;
+    this.errors =
+      Array.isArray(record?.errors) && record.errors.length > 0
+        ? record.errors.filter((item): item is string => typeof item === 'string')
+        : [message];
+    withErrorCode(this, body, status);
+  }
+}
+
+async function readJsonOrNull(res: Response): Promise<unknown> {
+  try {
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+function errorMessageFromBody(body: unknown, status: number): string {
+  const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : undefined;
+  if (typeof record?.error === 'string' && record.error.trim()) return record.error;
+  if (Array.isArray(record?.errors) && record.errors.length > 0) return record.errors.join('; ');
+  return `HTTP ${status}`;
+}
+
+/** Upload zip into a draft. 200 returns `{ ok, draftSaved: true, ... }`; 400/413 throws KernelPluginApiError. */
+export async function importKernelPluginZip(file: File): Promise<KernelCreatorImportPackageResult> {
+  const form = new FormData();
+  form.append('file', file, file.name);
+  const res = await fetch('/api/kernel-plugins/import', { method: 'POST', body: form });
+  const body = await readJsonOrNull(res);
+  if (!res.ok) {
+    throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
+  }
+  return body as KernelCreatorImportPackageResult;
+}
+
+/** Publish draft. Non-2xx (including 400 validation / load failure) throws KernelPluginApiError carrying `errors`. */
+export async function applyKernelPluginDraft(input: {
+  id: string;
+  enable?: boolean;
+  discardDraft?: boolean;
+}): Promise<KernelCreatorApplyResult> {
+  const res = await fetch('/api/kernel-plugins/creator/apply', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  const body = await readJsonOrNull(res);
+  if (!res.ok) {
+    throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
+  }
+  return body as KernelCreatorApplyResult;
+}
+
+export function testKernelPluginDraft(input: {
+  id: string;
+  dryRunMount?: boolean;
+}): Promise<KernelCreatorTestResult> {
+  return api<KernelCreatorTestResult>('/api/kernel-plugins/creator/test', {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export interface KernelPluginExportFile {
+  blob: Blob;
+  filename: string;
+}
+
+export async function exportKernelPluginZip(id: string): Promise<KernelPluginExportFile> {
+  const res = await fetch(`/api/kernel-plugins/${encodeURIComponent(id)}/export`, { cache: 'no-store' });
+  if (!res.ok) {
+    const body = await readJsonOrNull(res);
+    throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
+  }
+  const blob = await res.blob();
+  const disposition = res.headers.get('Content-Disposition');
+  const matched = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition ?? '');
+  const fallback = `${id}-plugin.zip`;
+  const filename = matched?.[1]?.trim() || fallback;
+  return { blob, filename };
 }

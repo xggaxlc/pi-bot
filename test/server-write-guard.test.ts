@@ -183,6 +183,48 @@ test('发消息接口不再放行 multipart，仅扩展导入接口收 multipart
   assert.equal(elsewhere.status, 415);
 });
 
+test('内核插件 zip 导入接口精确放行 multipart，其它路由仍 415、跨 Origin 仍 403', async () => {
+  const sameOrigin = { origin: 'http://192.0.2.10:3210', host: '192.0.2.10:3210' };
+  const form = new FormData();
+  form.append('file', new Blob([Buffer.from('not-a-zip')], { type: 'application/zip' }), 'plugin.zip');
+
+  // Same-origin multipart passes writeGuard (reaches route handler -> 400 bad zip / manifest, never 415).
+  const res = await app.request('http://pi-bot.test/api/kernel-plugins/import', {
+    method: 'POST',
+    headers: sameOrigin,
+    body: form,
+  });
+  assert.notEqual(res.status, 415);
+  assert.notEqual(res.status, 403);
+  assert.equal(res.status, 400);
+  const json = (await res.json()) as { ok: boolean; code: string };
+  assert.equal(json.ok, false);
+  assert.equal(json.code, 'invalid_plugin_package');
+
+  // Exact match only: POST /api/kernel-plugins/import/extra and GET-ish neighbors stay 415 on multipart.
+  const sibling = await app.request('http://pi-bot.test/api/kernel-plugins/import/other', {
+    method: 'POST',
+    headers: sameOrigin,
+    body: form,
+  });
+  assert.equal(sibling.status, 415);
+  const creatorSave = await app.request('http://pi-bot.test/api/kernel-plugins/creator/save', {
+    method: 'POST',
+    headers: sameOrigin,
+    body: form,
+  });
+  assert.equal(creatorSave.status, 415);
+
+  // Cross-origin multipart on the import endpoint is still rejected with 403 forbidden_origin.
+  const evil = await app.request('http://pi-bot.test/api/kernel-plugins/import', {
+    method: 'POST',
+    headers: { ...sameOrigin, origin: 'https://evil.example' },
+    body: form,
+  });
+  assert.equal(evil.status, 403);
+  assert.equal(((await evil.json()) as { code: string }).code, 'forbidden_origin');
+});
+
 test('application/octet-stream 只在流式暂存上传接口放行，仍守 Origin 闸门', async () => {
   const bot = platform.store.createBot({ name: 'StreamUploader' });
   const sameOrigin = {

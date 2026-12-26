@@ -4,6 +4,7 @@ import { PATHS } from '../config.js';
 import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import type {
   KernelCreatorApplyResult,
+  KernelCreatorImportPackageResult,
   KernelCreatorInspectResult,
   KernelCreatorManageResult,
   KernelCreatorRollbackResult,
@@ -19,6 +20,7 @@ import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
+import { MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_TOTAL_DRAFT_BYTES, importDraftZip } from './creator-package.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -35,7 +37,7 @@ import {
   checkStaticDraftEntryExports,
   runDryRunInWorker,
 } from './creator-dry-run.js';
-import { MAX_DRAFT_FILE_BYTES, validateKernelPluginDirectory } from './creator-validate.js';
+import { validateKernelPluginDirectory } from './creator-validate.js';
 import type { PluginKernel } from './host.js';
 import {
   assertSafePluginId,
@@ -52,9 +54,7 @@ import {
 
 const log = createLogger('kernel-creator');
 
-export const MAX_DRAFT_FILES = 64;
-export const MAX_FILE_BYTES = MAX_DRAFT_FILE_BYTES;
-export const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
+export { MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_TOTAL_DRAFT_BYTES };
 export const MAX_READ_BYTES = 128 * 1024;
 export const MAX_BACKUPS_PER_PLUGIN = 5;
 export { DRY_RUN_TIMEOUT_MS };
@@ -721,24 +721,8 @@ export class KernelPluginCreatorService {
 
   // ── Internal helpers ───────────────────────────────────────────────────────
 
-  private checkManifestFile(dir: string, realDir: string, rel: string, label: string, errors: string[]): void {
-    if (hasSymlinkInRelativePath(dir, rel)) {
-      errors.push(`${label} must not be a symlink: ${rel}`);
-      return;
-    }
-    const candidate = path.resolve(dir, rel);
-    if (!fs.existsSync(candidate)) {
-      errors.push(`${label} not found: ${rel}`);
-      return;
-    }
-    const realTarget = fs.realpathSync(candidate);
-    if (!isInsidePluginDir(realDir, realTarget)) {
-      errors.push(`${label} escapes plugin directory: ${rel}`);
-      return;
-    }
-    const stat = fs.statSync(realTarget);
-    if (!stat.isFile()) errors.push(`${label} path is not a regular file: ${rel}`);
-    else if (stat.size > MAX_FILE_BYTES) errors.push(`${label} exceeds size limit (${MAX_FILE_BYTES} bytes): ${rel}`);
+  importPackageZip(zipBytes: Buffer): Promise<KernelCreatorImportPackageResult> {
+    return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => this.withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
   }
 
   private assertNotBuiltin(id: string, action: string): void {
