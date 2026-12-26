@@ -315,7 +315,7 @@ function createSettingsTab(controller: SkinController): React.FC {
               ariaLabel="助手回复样式"
               value={prefs.assistantBubble === null ? 'theme' : prefs.assistantBubble ? 'bubble' : 'plain'}
               options={[
-                { value: 'theme', label: '跟随' },
+                { value: 'theme', label: '默认' },
                 { value: 'bubble', label: '气泡卡片' },
                 { value: 'plain', label: '文档流' },
               ]}
@@ -368,15 +368,15 @@ function createSettingsTab(controller: SkinController): React.FC {
               <div className="pb-skins-row-label">头像图标风格</div>
               <div className="pb-skins-row-desc">
                 {controller.getBridgeMode()
-                  ? '通过平台原生 iconPack 生效（内置版完整支持）'
-                  : '旧版降级模式以 CSS 覆写头像容器'}
+                  ? '默认使用当前主题配套风格（原生 iconPack）'
+                  : '默认使用当前主题配套风格（CSS 兼容覆写）'}
               </div>
             </div>
             <Seg<IconSurfacePref>
               ariaLabel="头像图标风格"
               value={prefs.iconSurface}
               options={[
-                { value: 'theme', label: '跟随' },
+                { value: 'theme', label: '默认' },
                 { value: 'solid', label: '实底' },
                 { value: 'tinted-duotone', label: '双色' },
                 { value: 'mono-hairline', label: '线框' },
@@ -390,13 +390,13 @@ function createSettingsTab(controller: SkinController): React.FC {
           <div className="pb-skins-row">
             <div>
               <div className="pb-skins-row-label">头像容器形状</div>
-              <div className="pb-skins-row-desc">圆角方 / 超椭圆 / 正圆形</div>
+              <div className="pb-skins-row-desc">默认使用当前主题配套形状</div>
             </div>
             <Seg<IconShapePref>
               ariaLabel="头像容器形状"
               value={prefs.iconShape}
               options={[
-                { value: 'theme', label: '跟随' },
+                { value: 'theme', label: '默认' },
                 { value: 'rounded', label: '圆角方' },
                 { value: 'squircle', label: '超椭圆' },
                 { value: 'circle', label: '圆形' },
