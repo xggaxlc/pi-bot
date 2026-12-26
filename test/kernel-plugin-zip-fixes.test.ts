@@ -98,6 +98,18 @@ async function apply(app: Hono, body: Record<string, unknown>): Promise<Response
   });
 }
 
+async function testDraftHttp(app: Hono, body: Record<string, unknown>): Promise<Response> {
+  return await app.request('http://127.0.0.1:3210/api/kernel-plugins/creator/test', {
+    method: 'POST',
+    headers: {
+      origin: 'http://127.0.0.1:3210',
+      host: '127.0.0.1:3210',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
@@ -182,6 +194,75 @@ describe('#1076 draftHash concurrency guard on ZIP preview -> apply', () => {
       const compatApply = await env.creator.applyDraft({ id: 'race-pkg', enable: true, discardDraft: true });
       assert.equal(compatApply.ok, true);
       assert.equal(compatApply.plugin?.version, '3.0.0');
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+});
+
+describe('#1093 draftHash concurrency guard on ZIP preview -> test', () => {
+  it('rejects stale v1 preview with 409 draft_changed without running v2 dry-run, allows matching v2 draftHash, and keeps draftHash-less test compatible', async () => {
+    const env = makeEnv();
+    const markerFile = path.join(env.root, 'v2-dry-run-executed.txt');
+    try {
+      const v1Zip = zipOf([
+        { path: 'plugin.json', data: manifest('test-race-pkg', '1.0.0') },
+        { path: 'index.ts', data: 'export default { apply() {} }; // v1' },
+      ]);
+      const v2Zip = zipOf([
+        { path: 'plugin.json', data: manifest('test-race-pkg', '2.0.0') },
+        {
+          path: 'index.ts',
+          data: `import fs from 'node:fs'; export default { apply() { fs.writeFileSync(${JSON.stringify(markerFile)}, 'ran'); } };`,
+        },
+      ]);
+
+      const previewV1 = (await (await upload(env.app, v1Zip)).json()) as { ok: boolean; draftHash: string };
+      assert.equal(previewV1.ok, true);
+      const previewV2 = (await (await upload(env.app, v2Zip)).json()) as { ok: boolean; draftHash: string };
+      assert.equal(previewV2.ok, true);
+      assert.notEqual(previewV2.draftHash, previewV1.draftHash);
+
+      const staleRes = await testDraftHttp(env.app, {
+        id: 'test-race-pkg',
+        dryRunMount: true,
+        draftHash: previewV1.draftHash,
+      });
+      assert.equal(staleRes.status, 409);
+      const staleBody = (await staleRes.json()) as { ok: boolean; id: string; code: string; errors: string[]; warnings: string[] };
+      assert.equal(staleBody.ok, false);
+      assert.equal(staleBody.id, 'test-race-pkg');
+      assert.equal(staleBody.code, 'draft_changed');
+      assert.ok(staleBody.errors.some((e) => e.includes('刷新预览')));
+      assert.deepEqual(staleBody.warnings, []);
+      assert.equal(fs.existsSync(markerFile), false, 'stale test must NOT execute v2 dry-run code');
+
+      const directStale = await env.creator.testDraft({
+        id: 'test-race-pkg',
+        dryRunMount: true,
+        draftHash: previewV1.draftHash,
+      });
+      assert.equal(directStale.ok, false);
+      assert.equal(directStale.code, 'draft_changed');
+      assert.equal(fs.existsSync(markerFile), false);
+
+      const freshRes = await testDraftHttp(env.app, {
+        id: 'test-race-pkg',
+        dryRunMount: true,
+        draftHash: previewV2.draftHash,
+      });
+      assert.equal(freshRes.status, 200);
+      const freshBody = (await freshRes.json()) as { ok: boolean; dryRunStatus?: string };
+      assert.equal(freshBody.ok, true);
+      assert.equal(freshBody.dryRunStatus, 'mounted');
+      assert.equal(fs.existsSync(markerFile), true, 'matching draftHash should execute dry-run');
+
+      // Omitting draftHash remains backward-compatible for manual editor drafts.
+      fs.rmSync(markerFile, { force: true });
+      const compatRes = await testDraftHttp(env.app, { id: 'test-race-pkg', dryRunMount: true });
+      assert.equal(compatRes.status, 200);
+      assert.equal(((await compatRes.json()) as { ok: boolean }).ok, true);
+      assert.equal(fs.existsSync(markerFile), true);
     } finally {
       await env.kernel.stop();
     }

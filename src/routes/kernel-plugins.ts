@@ -61,6 +61,7 @@ const creatorTestSchema = obj(
     id: str(),
     dryRunMount: opt(bool()),
     config: opt(map(unknown())),
+    draftHash: opt(str()),
   },
   { open: false },
 );
@@ -132,7 +133,11 @@ export function registerKernelPlugins(
         id: body.id,
         dryRunMount: body.dryRunMount,
         config: body.config,
+        draftHash: body.draftHash,
       });
+      if (!result.ok && result.code === 'draft_changed') {
+        return c.json(result, 409);
+      }
       return c.json(result);
     } catch (error) {
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
