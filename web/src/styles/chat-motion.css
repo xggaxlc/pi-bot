@@ -2,7 +2,7 @@
  * 平台聊天与全局交互动效档位（`html[data-skin-motion="ios|calm|off"]`）：
  * - 未设置或 `ios`：iOS 风格弹性曲线（接近临界阻尼弹簧），轻量位移 + 淡入；
  * - `calm`：仅透明度淡入，零位移；
- * - `off`：完全无消息/折叠动画，全局过渡与弹层时长压到 60ms（保留极小非 0 时长，防 transitionend/animationend 监听卡死）。
+ * - `off`：消息与折叠动画直接关闭，弹层/抽屉/toast 等进出场动画压到 60ms（保留非 0 时长防监听卡死）；不碰 `animate-spin` / `animate-pulse` / 光标闪烁。
  *
  * 退场硬约束（`usePresence` 到点直接卸载 DOM）：
  * - DialogShell / CommandPalette / 多数弹窗：150ms；SettingsModelPicker 同理；
@@ -120,7 +120,12 @@ html[data-skin-motion='calm'] .pibot-collapse {
   transition: opacity 160ms ease-out;
 }
 
-/* off 档位：消息与折叠直接无动画；全局弹层/过渡压到 60ms（非 0） */
+/*
+ * off 档位：只作用于消息入场、折叠与平台进出场动画类（含 `data-[state=open]:animate-dialog-in`、
+ * `max-sm:animate-sheet-bottom`、`md:animate-in` 等带 variant 前缀的类名写法）。
+ * 绝不使用 `*` 通配符，也不改 `transition-duration` 全局值——确保 `.animate-spin`（loading 转圈）、
+ * `.animate-pulse`（骨架屏/状态点脉冲）、`.animate-ping` 与文本光标闪烁保持原速不被加速。
+ */
 html[data-skin-motion='off'] .chat-scroll-pane [data-animate-enter='true'] {
   animation: none !important;
 }
@@ -129,13 +134,29 @@ html[data-skin-motion='off'] .pibot-collapse {
   transition: none !important;
 }
 
-html[data-skin-motion='off'] *,
-html[data-skin-motion='off'] *::before,
-html[data-skin-motion='off'] *::after {
+html[data-skin-motion='off'] .animate-dialog-in,
+html[data-skin-motion='off'] .animate-dialog-out,
+html[data-skin-motion='off'] .animate-sheet-right,
+html[data-skin-motion='off'] .animate-sheet-right-out,
+html[data-skin-motion='off'] .animate-sheet-left,
+html[data-skin-motion='off'] .animate-sheet-left-out,
+html[data-skin-motion='off'] .animate-sheet-bottom,
+html[data-skin-motion='off'] .animate-sheet-bottom-out,
+html[data-skin-motion='off'] .animate-popover-in,
+html[data-skin-motion='off'] .animate-popover-out,
+html[data-skin-motion='off'] .animate-toast-in,
+html[data-skin-motion='off'] .animate-toast-out,
+html[data-skin-motion='off'] .animate-banner-in,
+html[data-skin-motion='off'] .animate-banner-out,
+html[data-skin-motion='off'] [class*='animate-in'],
+html[data-skin-motion='off'] [class*='animate-out'],
+html[data-skin-motion='off'] [class*='animate-dialog-'],
+html[data-skin-motion='off'] [class*='animate-sheet-'],
+html[data-skin-motion='off'] [class*='animate-popover-'],
+html[data-skin-motion='off'] [class*='animate-toast-'],
+html[data-skin-motion='off'] [class*='animate-banner-'] {
   animation-duration: 60ms !important;
   animation-delay: 0ms !important;
-  transition-duration: 60ms !important;
-  transition-delay: 0ms !important;
 }
 
 /* 点赞/复制反馈微动效：纯 CSS 驱动，无需改组件树，受档位统一控制 */

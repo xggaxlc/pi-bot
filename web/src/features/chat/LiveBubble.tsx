@@ -104,9 +104,9 @@ export const LiveBubble = React.memo(function LiveBubble({
       )}
 
       {showReplyStream && (
-        <div className={hideReplyHeader ? 'flex items-start py-0.5 pl-11' : 'flex items-start py-1 gap-3'}>
+        <div data-assistant-row="" data-turn-continuation={hideReplyHeader ? 'true' : undefined} className={hideReplyHeader ? 'flex items-start py-0.5 pl-11' : 'flex items-start py-1 gap-3'}>
           {!hideReplyHeader && (
-            <div className="mt-0.5 select-none shrink-0">
+            <div data-assistant-avatar="" className="mt-0.5 select-none shrink-0">
               <BotAvatarIcon
                 avatar={activeBot?.avatar}
                 name={activeBot?.name || 'Bot'}
@@ -115,7 +115,7 @@ export const LiveBubble = React.memo(function LiveBubble({
             </div>
           )}
 
-          <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
+          <div data-assistant-body="" className="flex-1 min-w-0 max-w-[760px] space-y-1">
             {!hideReplyHeader && (
               <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
                 <span className="font-semibold text-[var(--text-primary)]">

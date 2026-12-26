@@ -401,15 +401,15 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   if (!turnHeader) return groupBody;
 
   return (
-    <div className="flex items-start gap-3">
-      <div className="mt-0.5 select-none shrink-0">
+    <div data-assistant-row="" className="flex items-start gap-3">
+      <div data-assistant-avatar="" className="mt-0.5 select-none shrink-0">
         <BotAvatarIcon
           avatar={turnHeader.activeBot?.avatar}
           name={turnHeader.activeBot?.name || 'Bot'}
           size="md"
         />
       </div>
-      <div className="flex-1 min-w-0 max-w-[760px] space-y-1">
+      <div data-assistant-body="" className="flex-1 min-w-0 max-w-[760px] space-y-1">
         <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)] select-none">
           <span className="font-semibold text-[var(--text-primary)]">
             {turnHeader.activeBot?.name || t('chat.live.agentFallback')}

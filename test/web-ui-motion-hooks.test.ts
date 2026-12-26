@@ -167,6 +167,13 @@ test('chat-motion.css 三档契约与 usePresence 退场卸载时长严格对齐
   assert.ok(css.includes("html[data-skin-motion='calm']"));
   assert.ok(css.includes("html[data-skin-motion='off']"));
   assert.ok(css.includes("animation-duration: 60ms !important"));
+  const offBlock = cssRules.split('\n').filter((line) => line.includes("data-skin-motion='off'")).join('\n');
+  assert.equal(cssRules.includes("html[data-skin-motion='off'] *,"), false, 'off 档严禁使用 * 通配符压全局动画时长');
+  assert.equal(cssRules.includes("html[data-skin-motion='off'] * "), false, 'off 档严禁使用 * 通配符');
+  assert.equal(offBlock.includes('animate-spin'), false, 'off 档不得匹配 animate-spin');
+  assert.equal(offBlock.includes('animate-pulse'), false, 'off 档不得匹配 animate-pulse');
+  assert.equal(offBlock.includes('animate-ping'), false, 'off 档不得匹配 animate-ping');
+  assert.ok(cssRules.includes("[class*='animate-sheet-']") && cssRules.includes("[class*='animate-dialog-']"), 'off 档仍需覆盖带 variant 前缀的弹窗/抽屉类');
   assert.ok(css.includes('prefers-reduced-motion: reduce'));
 
   // 退场时长必须严格小于对应 usePresence 窗口：DialogShell 150ms / Sheet 170ms / CollapsibleContent 200ms
@@ -261,4 +268,62 @@ test('ChatArea / Composer / Sidebar 源文件已挂上目标根钩子且行数�
   const handoff = readWebSource('features/chat/handoff/HandoffDelegatorMessage.tsx');
   assert.ok(handoff.includes('data-handoff-bubble=""'));
   assert.ok(typeof HandoffDelegatorMessage !== 'undefined');
+});
+
+test('LiveBubble 流式气泡与 turnHeader 过程组头像行补齐与 MessageBubbleRow 同名钩子', async () => {
+  const { LiveBubble } = await importWeb<{ LiveBubble: any }>('features/chat/LiveBubble');
+
+  // 纯正文流式（无过程组、非连续）：行/头像/正文三件套齐备，与 MessageBubbleRow 一致
+  const plain = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '正在生成回复…',
+      activeBot: BOT,
+      allBots: [BOT],
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.ok(plain.includes('data-live-bubble=""'));
+  assert.ok(plain.includes('data-assistant-row=""'), `LiveBubble 缺 data-assistant-row: ${plain.slice(0, 400)}`);
+  assert.ok(plain.includes('data-assistant-avatar=""'));
+  assert.ok(plain.includes('data-assistant-body=""'));
+  assert.equal(plain.includes('data-animate-enter='), false, '流式气泡本体不播入场动画（落库成 MessageBubbleRow 时才播一次）');
+
+  // 连续流式（hideHeader=true）：data-turn-continuation="true"，无头像，正文钩子仍在
+  const cont = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '继续输出…',
+      hideHeader: true,
+      activeBot: BOT,
+      allBots: [BOT],
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  assert.ok(cont.includes('data-assistant-row=""'));
+  assert.ok(cont.includes('data-assistant-body=""'));
+  assert.equal(cont.includes('data-assistant-avatar='), false);
+  assert.ok(/data-assistant-row=""[^>]*data-turn-continuation="true"/.test(cont));
+
+  // 带流式工具过程组 + 流式正文：turnHeader 分支承载头像与正文列，也必须带同名三件套
+  const withTools = await renderUi(
+    h(LiveBubble, {
+      running: true,
+      partial: '工具跑完了，整理结果中…',
+      tools: [{ callId: 'c1', name: 'bash', status: 'done', output: 'ok' }],
+      activeBot: BOT,
+      allBots: [BOT],
+      showThinking: true,
+      showTools: true,
+      onSelectBot: () => {},
+    }),
+  );
+  const rowCount = withTools.split('data-assistant-row=""').length - 1;
+  assert.ok(rowCount >= 2, `带头像 turnHeader 与连续正文行都应带 data-assistant-row，实际 ${rowCount} 处`);
+  assert.ok(withTools.includes('data-assistant-avatar=""'), 'turnHeader 头像列需带 data-assistant-avatar');
+  assert.ok(withTools.includes('data-assistant-body=""'));
 });
