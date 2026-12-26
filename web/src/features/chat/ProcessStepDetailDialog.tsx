@@ -112,7 +112,8 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
       onOpenChange={onOpenChange}
       maxWidthClassName="max-w-4xl"
       contentClassName={MODAL_CONTENT_CLASS}
-      bodyClassName="p-0 flex flex-col bg-[var(--bg-surface)]"
+      bodyClassName="p-0 flex flex-col bg-[var(--bg-elevated)]"
+      footerClassName="bg-[var(--bg-elevated)]"
       title={
         <div className="flex items-center gap-2 min-w-0 flex-wrap">
           {isThinking ? (
@@ -140,7 +141,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
             : t('chat.stepDialog.toolSub')
       }
       subheader={
-        <div className="flex items-center justify-between gap-2 px-5 py-2 border-b border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_65%,var(--bg-surface))] flex-wrap">
+        <div className="flex items-center justify-between gap-2 px-5 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex-wrap">
           <div className="flex items-center gap-1.5">
             {hasMultiple && (
               <>
@@ -206,9 +207,9 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
         </div>
       }
     >
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain detail-scrollbar divide-y divide-[var(--border-subtle)]">
+      <div data-step-detail-body="" className="flex-1 min-h-0 overflow-y-auto overscroll-contain detail-scrollbar divide-y divide-[var(--border-subtle)]">
         {!isThinking && (hasToolArgsContent(resolvedArgs, item.toolArgsChars) || argsIncomplete) && (
-          <div className="bg-[color-mix(in_srgb,var(--bg-surface-2)_42%,var(--bg-surface))]">
+          <div className="bg-[var(--bg-elevated)]">
             <ToolInputSection
               toolName={item.toolName}
               toolArgs={resolvedArgs}
@@ -231,7 +232,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
         )}
 
         {!isThinking && item.nestedTools && item.nestedTools.length > 0 && (
-          <div className="px-4 py-3 bg-[var(--bg-surface)]">
+          <div className="px-4 py-3 bg-[var(--bg-elevated)]">
             <div className="text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">{t('chat.stepDialog.substepsHeader')}</div>
             <NestedToolsList nestedTools={item.nestedTools} compact={false} />
           </div>
@@ -279,7 +280,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
             {resolvedThinkingOrText.trim() ? (
               <pre
                 className={cn(
-                  'm-0 font-mono text-[12.5px] leading-[1.65] select-text rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-3 detail-scrollbar overscroll-contain',
+                  'm-0 font-mono text-[12.5px] leading-[1.65] select-text rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-3 detail-scrollbar overscroll-contain',
                   wrapOutput ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre overflow-x-auto',
                   item.failed && !isThinking ? 'text-rose-700 dark:text-rose-300' : 'text-[var(--text-primary)]',
                 )}

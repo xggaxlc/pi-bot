@@ -299,16 +299,18 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
           <button
             type="button"
             data-process-header=""
+            data-process-summary={singleItem ? undefined : ''}
             aria-expanded={open}
             onClick={() => setOpen((prev) => !prev)}
-            className={`group/step inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] hover:text-[var(--text-secondary)] hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_90%,transparent)] transition-colors cursor-pointer text-left`}
+            className={`group/step inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] ${singleItem ? 'bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_90%,transparent)]' : 'bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_55%,transparent)]'} hover:text-[var(--text-secondary)] transition-colors cursor-pointer text-left`}
           >
             {headerInner}
           </button>
         ) : (
           <div
             data-process-header=""
-            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] text-left`}
+            data-process-summary={singleItem ? undefined : ''}
+            className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] ${singleItem ? 'bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)]' : 'bg-transparent'} text-left`}
           >
             {headerInner}
           </div>
