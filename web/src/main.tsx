@@ -9,6 +9,7 @@ import { registerServiceWorker } from './lib/notifications';
 import './styles/theme-packs.css';
 import './styles/swarm-flow.css';
 import './index.css';
+import './styles/chat-motion.css';
 
 applyLocaleToDocument(getActiveLocale());
 

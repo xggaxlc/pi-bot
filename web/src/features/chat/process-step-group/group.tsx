@@ -298,6 +298,8 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         {singleHasExpandableBody ? (
           <button
             type="button"
+            data-process-header=""
+            aria-expanded={open}
             onClick={() => setOpen((prev) => !prev)}
             className={`group/step inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] hover:text-[var(--text-secondary)] hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_90%,transparent)] transition-colors cursor-pointer text-left`}
           >
@@ -305,6 +307,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
           </button>
         ) : (
           <div
+            data-process-header=""
             className={`inline-flex items-center gap-1.5 max-w-full min-w-0 py-0.5 px-2 ${flush ? '' : '-ml-2'} rounded-[var(--radius-sm)] text-[11.5px] text-[var(--text-muted)] bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)] text-left`}
           >
             {headerInner}
@@ -325,7 +328,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
 
       {singleHasExpandableBody && (
         <CollapsibleContent open={open} className="pt-1">
-          <div className="ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
+          <div data-process-track="" className="ml-1.5 pl-3 border-l border-[var(--border-strong)] max-w-2xl space-y-1.5">
             {isSingleTool ? (
               <SingleToolContent item={singleItem} open={open} onZoom={() => setZoomIndex(0)} />
             ) : isSingleThinking ? (

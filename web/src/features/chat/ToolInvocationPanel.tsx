@@ -357,6 +357,7 @@ export function ToolInputSection({
         )}
       </div>
       <div
+        data-tool-args-list=""
         className={cn(
           'rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)] select-text detail-scrollbar overscroll-contain',
           spacious ? 'max-h-[34dvh] overflow-auto' : 'max-h-36 overflow-auto',
@@ -440,6 +441,7 @@ export const ToolInvocationPanel: React.FC<ToolInvocationPanelProps> = ({
 
   return (
     <div
+      data-tool-panel=""
       className={cn(
         'min-w-0 overflow-hidden bg-[var(--bg-surface)] text-[var(--text-primary)]',
         embedded

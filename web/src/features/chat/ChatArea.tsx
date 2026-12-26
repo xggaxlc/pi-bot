@@ -31,6 +31,7 @@ import { useSlice } from '../../store/useStore';
 import { ChatInputBar, type ChatInputBarHandle } from './ChatInputBar';
 import type { TopicsPanelData } from '../sidebar/TopicList';
 import { Hint } from '../../components/Tooltip';
+import { ChatMotionButton } from './motion/MotionPrimitives';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
@@ -645,11 +646,11 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
             {chatBgJobs.modal}
 
             <div
-              ref={scroll.scrollContainerRef}
-              onScroll={handleChatScroll}
+              ref={scroll.scrollContainerRef} onScroll={handleChatScroll}
+              data-chat-scroll=""
               className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden chat-scroll-pane [overflow-anchor:none] px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
             >
-              <div className="chat-stream max-w-[780px] mx-auto w-full min-h-full">
+              <div data-chat-stream="" className="chat-stream max-w-[780px] mx-auto w-full min-h-full">
                 {transcriptView.kind === 'loading' ? (
                   <TranscriptLoadingState />
                 ) : transcriptView.kind === 'error' ? (
@@ -708,21 +709,18 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
 
             {scrollToBottomPresence.present && (
               <Hint label={t('chat.area.scrollBottom')}>
-                <button
-                  type="button"
+                <ChatMotionButton
+                  visible={scrollToBottomPresence.visible}
                   onClick={scroll.handleScrollToBottomClick}
                   aria-label={t('chat.area.scrollBottom')}
                   aria-hidden={!scrollToBottomPresence.visible || undefined}
                   tabIndex={!scrollToBottomPresence.visible ? -1 : undefined}
-                  className={`absolute bottom-3 right-3 sm:right-6 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[color-mix(in_srgb,var(--bg-elevated)_95%,transparent)] backdrop-blur-md border border-[var(--border-strong)] text-[var(--text-secondary)] shadow-md hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] active:scale-95 transition-[color,background-color,transform] duration-150 cursor-pointer select-none ${
-                    scrollToBottomPresence.visible ? 'animate-toast-in' : 'animate-toast-out pointer-events-none'
-                  }`}
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                   <span className="text-[11px] font-medium">
                     {formatScrollBottomLabel(scroll.unreadCount, Boolean(liveState?.running))}
                   </span>
-                </button>
+                </ChatMotionButton>
               </Hint>
             )}
           </div>

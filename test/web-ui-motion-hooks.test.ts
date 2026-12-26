@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+import {
+  h,
+  importWeb,
+  installSsrDialogPortal,
+  readWebSource,
+  renderUi,
+  webRoot,
+} from './helpers/web.js';
+
+installSsrDialogPortal();
+
+const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
+const { act, create } = requireFromWeb('react-test-renderer');
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+const { MessageBubbleRow } = await importWeb<{ MessageBubbleRow: any }>('features/chat/entry/MessageBubbleRow');
+const { CollapsibleTextBubble } = await importWeb<{ CollapsibleTextBubble: any }>('features/chat/entry/CollapsibleTextBubble');
+const { ProcessStepGroup } = await importWeb<{ ProcessStepGroup: any }>('features/chat/ProcessStepGroup');
+const { ToolExecutionCard } = await importWeb<{ ToolExecutionCard: any }>('features/chat/ToolExecutionCard');
+const { ToolInvocationPanel } = await importWeb<{ ToolInvocationPanel: any }>('features/chat/ToolInvocationPanel');
+const { RightTaskPanel } = await importWeb<{ RightTaskPanel: any }>('features/board/RightTaskPanel');
+const { SidebarBotRow } = await importWeb<{ SidebarBotRow: any }>('features/sidebar/SidebarBotRow');
+const { SidebarGroupRow } = await importWeb<{ SidebarGroupRow: any }>('features/sidebar/SidebarGroupRow');
+const { HandoffDelegatorMessage } = await importWeb<any>('features/chat/handoff/HandoffDelegatorMessage');
+const { ChatMotionButton, ChatMotionBox, useSkinMotion } = await importWeb<any>('features/chat/motion/MotionPrimitives');
+
+const BOT = { id: 'bot-ui', name: '动效 Bot', avatar: { color: '#123456', initials: 'M' } } as any;
+
+function rowProps(over: Record<string, unknown> = {}) {
+  return {
+    entry: { id: 'm1', conversationId: 'c1', kind: 'app.chat', role: 'assistant', text: '你好', ts: Date.now() - 3600_000 },
+    displayTs: Date.now() - 3600_000,
+    activeBot: BOT,
+    allBots: [BOT],
+    showThinking: true,
+    onSelectBot: () => {},
+    ...over,
+  };
+}
+
+test('助手行语义钩子与入场标记：历史不播动画，15 秒内实时消息才带 data-animate-enter', async () => {
+  const historical = await renderUi(h(MessageBubbleRow, rowProps()));
+  for (const hook of ['data-assistant-row=""', 'data-assistant-avatar=""', 'data-assistant-body=""', 'data-chat-entry="m1"']) {
+    assert.ok(historical.includes(hook), `历史助手行缺少 ${hook}: ${historical}`);
+  }
+  assert.equal(historical.includes('data-animate-enter='), false, '历史消息不得触发入场动画');
+  assert.ok(historical.includes('ml-9') === false, '非连续首行不挂 ml-9');
+
+  const liveHtml = await renderUi(h(MessageBubbleRow, rowProps({ entry: { ...rowProps().entry, ts: Date.now() - 1000 } })));
+  assert.ok(liveHtml.includes('data-animate-enter="true"'), '近 15 秒实时助手消息应带 data-animate-enter="true"');
+
+  const continuation = await renderUi(
+    h(MessageBubbleRow, rowProps({ hideHeader: true, entry: { ...rowProps().entry, ts: Date.now() } })),
+  );
+  assert.ok(continuation.includes('data-assistant-row=""'));
+  assert.ok(continuation.includes('ml-9'), '连续消息行保留原生 ml-9（移动端由插件按 data 钩子覆写）');
+  assert.equal(continuation.includes('data-assistant-avatar='), false, 'hideHeader 时不渲染头像');
+  assert.equal(continuation.includes('data-animate-enter='), false, 'turn 连续行不重复播入场动画');
+});
+
+test('用户行 / 用户气泡 / 工具卡 / 工具面板 / 过程组 / 侧栏 / 检查器语义钩子', async () => {
+  const userHtml = await renderUi(
+    h(MessageBubbleRow, rowProps({ entry: { ...rowProps().entry, role: 'user', text: '帮我查一下', ts: Date.now() } })),
+  );
+  assert.ok(userHtml.includes('data-user-row=""'));
+  assert.ok(userHtml.includes('data-user-bubble=""'));
+  assert.ok(userHtml.includes('data-animate-enter="true"'));
+
+  const directBubble = await renderUi(h(CollapsibleTextBubble, { text: 'hello', copyText: 'hello', animateEnter: false }));
+  assert.ok(directBubble.includes('data-user-bubble=""'));
+  assert.equal(directBubble.includes('data-animate-enter='), false);
+
+  const card = await renderUi(h(ToolExecutionCard, { toolName: 'bash', text: 'ok', status: 'success' }));
+  assert.ok(card.includes('data-tool-card=""/>') || card.includes('data-tool-card=""'));
+
+  const panel = await renderUi(
+    h(ToolInvocationPanel, { toolName: 'read', toolArgs: { path: '/tmp/a.ts', limit: 10 }, output: 'ok' }),
+  );
+  assert.ok(panel.includes('data-tool-panel=""'));
+  assert.ok(panel.includes('data-tool-args-list=""'));
+
+  const group = {
+    id: 'pg1',
+    items: [
+      { key: 't1', kind: 'tool', entryId: 'e1', toolName: 'bash', toolArgs: { command: 'ls' }, text: 'a', status: 'done' },
+      { key: 't2', kind: 'tool', entryId: 'e2', toolName: 'read', toolArgs: { path: 'a.ts' }, text: 'b', status: 'done' },
+    ],
+    toolCount: 2,
+    failedCount: 0,
+    toolLabels: ['bash', 'read'],
+    startSeq: 1,
+    endSeq: 2,
+  } as any;
+  const groupClosed = await renderUi(h(ProcessStepGroup, { group, defaultOpen: false }));
+  assert.ok(groupClosed.includes('data-process-group=""'));
+  assert.ok(groupClosed.includes('data-process-header=""'));
+  assert.ok(groupClosed.includes('aria-expanded="false"'));
+
+  const groupOpen = await renderUi(h(ProcessStepGroup, { group, defaultOpen: true }));
+  assert.ok(groupOpen.includes('data-process-track=""'));
+  assert.ok(groupOpen.includes('data-tool-step-row=""'));
+  assert.ok(groupOpen.includes('data-tool-step-toggle=""'));
+
+  const botRow = await renderUi(
+    h(SidebarBotRow, {
+      bot: { ...BOT, pinned: false, group: null, createdAt: 1, updatedAt: 1 },
+      isActive: true,
+      running: false,
+      unread: 0,
+      pendingApprovalsCount: 0,
+      botSchedules: [],
+      onSelect: () => {},
+      menuContent: null,
+    }),
+  );
+  assert.ok(botRow.includes('data-bot-item="bot-ui"'));
+  assert.ok(botRow.includes('data-active="true"'));
+
+  const groupRow = await renderUi(
+    h(SidebarGroupRow, {
+      group: { id: 'g1', name: '工作', pinned: false, createdAt: 1, updatedAt: 1 },
+      isCollapsed: false,
+      groupUnread: 0,
+      botCount: 1,
+      onToggleCollapse: () => {},
+      onTogglePin: () => {},
+      children: h('div', null, 'child'),
+    }),
+  );
+  assert.ok(groupRow.includes('data-group-root=""'), `分组根钩子缺失: ${groupRow.slice(0, 300)}`);
+  assert.ok(groupRow.includes('data-group-collapse=""'));
+  assert.ok(groupRow.includes('data-group-header="g1"'));
+
+  const handoffHtml = await renderUi(
+    h(HandoffDelegatorMessage, { text: '请执行方案 A', allBots: [BOT], delegatorName: '平台维护' }),
+  );
+  assert.ok(handoffHtml.includes('data-handoff-bubble=""'));
+  assert.ok(handoffHtml.includes('data-handoff-delegator="opener"'));
+
+  const inspector = await renderUi(
+    h(RightTaskPanel, { open: true, onClose: () => {}, tasks: [], allBots: [BOT], activeBot: BOT }),
+  );
+  assert.ok(inspector.includes('data-inspector-panel=""'));
+  assert.ok(inspector.includes('--inspector-w'));
+  assert.ok(inspector.includes('data-inspector-panel=""') && inspector.indexOf('data-inspector-panel=""') < inspector.indexOf('<aside') + 200);
+});
+
+test('chat-motion.css 三档契约与 usePresence 退场卸载时长严格对齐', () => {
+  const css = readWebSource('styles/chat-motion.css');
+  assert.ok(css.includes("@keyframes pb-row-in"));
+  assert.ok(css.includes("@keyframes pb-bubble-in"));
+  assert.ok(css.includes("@keyframes pb-fade-only"));
+
+  const fadeOnly = css.match(/@keyframes pb-fade-only\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert.ok(fadeOnly.includes('opacity: 0') && fadeOnly.includes('opacity: 1'));
+  assert.equal(fadeOnly.includes('transform'), false, 'pb-fade-only 不得含 transform');
+
+  const cssRules = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.equal(/animation[^;{}]*\bforwards\b/.test(cssRules), false, '严禁 forwards 残留 transform');
+  assert.equal(/animation[^;{}]*\bboth\b/.test(cssRules), false, '严禁 both 填充');
+
+  assert.ok(css.includes("html[data-skin-motion='calm']"));
+  assert.ok(css.includes("html[data-skin-motion='off']"));
+  assert.ok(css.includes("animation-duration: 60ms !important"));
+  assert.ok(css.includes('prefers-reduced-motion: reduce'));
+
+  // 退场时长必须严格小于对应 usePresence 窗口：DialogShell 150ms / Sheet 170ms / CollapsibleContent 200ms
+  assert.match(css, /\.animate-dialog-out\s*\{[^}]*animation-duration:\s*120ms/);
+  assert.match(css, /\.animate-sheet-bottom-out\s*\{[^}]*animation-duration:\s*120ms/);
+  assert.match(css, /\.animate-sheet-right-out,[\s\S]*?\.animate-sheet-left-out\s*\{[^}]*animation-duration:\s*140ms/);
+
+  const mainTs = readWebSource('main.tsx');
+  assert.ok(mainTs.includes("import './styles/chat-motion.css'"), 'main.tsx 应在 index.css 之后加载 chat-motion.css');
+});
+
+test('motion/react 组件：ChatMotionButton / ChatMotionBox 三档与退场时序（< 130ms / < 120ms）', () => {
+  const prevDoc = (globalThis as unknown as Record<string, unknown>).document;
+  const attrs = new Map<string, string>();
+  (globalThis as unknown as Record<string, unknown>).document = {
+    documentElement: { getAttribute: (k: string) => attrs.get(k) ?? null },
+  };
+  const sources: string[] = [];
+  let modeSeen = '';
+
+  let mountKey = 0;
+  function Probe({ kind, visible }: { kind: 'btn' | 'box'; visible: boolean }) {
+    modeSeen = useSkinMotion();
+    return kind === 'btn'
+      ? h(ChatMotionButton, { visible, 'data-test': 'btn' }, 'label')
+      : h(ChatMotionBox, { visible, 'data-test': 'box' }, 'label');
+  }
+
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    // ios 默认
+    act(() => { tree = create(h(Probe, { kind: 'btn', visible: true })); });
+    assert.equal(modeSeen, 'ios');
+    const findMotionBtn = () => tree!.root.findAll((n: any) => n.props?.['data-test'] === 'btn' && n.props.animate !== undefined)[0];
+    let el = findMotionBtn();
+    const hostBtn = tree!.root.findAllByType('button')[0];
+    assert.ok(String(hostBtn.props.className).includes('rounded-full'), 'motion.button 透传 className 到真实 button');
+    assert.deepEqual(el.props.animate, { opacity: 1, y: 0 });
+    assert.equal(el.props.transition.type, 'spring');
+
+    // 退场目标：110ms < usePresence(130) 的 130ms
+    act(() => { tree!.update(h(Probe, { kind: 'btn', visible: false })); });
+    el = findMotionBtn();
+    assert.ok(el.props.transition.duration <= 0.11, `按钮退场必须 ≤110ms，实际 ${el.props.transition.duration}`);
+    assert.equal(el.props.animate.opacity, 0);
+
+    // calm：仅淡入，animate 里无 y
+    attrs.set('data-skin-motion', 'calm');
+    act(() => { tree!.unmount(); });
+    act(() => { tree = create(h(Probe, { key: ++mountKey, kind: 'btn', visible: true })); });
+    assert.equal(modeSeen, 'calm');
+    el = findMotionBtn();
+    assert.equal('y' in el.props.animate, false, 'calm 档不得有位移动画');
+
+    // off：duration 0，无位移
+    attrs.set('data-skin-motion', 'off');
+    act(() => { tree!.unmount(); });
+    act(() => { tree = create(h(Probe, { key: ++mountKey, kind: 'btn', visible: false })); });
+    assert.equal(modeSeen, 'off');
+    el = findMotionBtn();
+    assert.equal(el.props.transition.duration, 0);
+
+    // Composer 拖入浮层：退场 ≤100ms < 120ms
+    attrs.delete('data-skin-motion');
+    act(() => { tree!.unmount(); });
+    act(() => { tree = create(h(Probe, { key: ++mountKey, kind: 'box', visible: false })); });
+    const box = tree!.root.findAll((n: any) => n.props?.['data-test'] === 'box' && n.props.transition !== undefined)[0];
+    assert.ok(box.props.transition.duration <= 0.1, `浮层退场必须 ≤100ms，实际 ${box.props.transition.duration}`);
+    assert.ok(sources.length === 0);
+  } finally {
+    if (tree) act(() => { tree!.unmount(); });
+    if (prevDoc === undefined) delete (globalThis as unknown as Record<string, unknown>).document;
+    else (globalThis as unknown as Record<string, unknown>).document = prevDoc;
+  }
+});
+
+test('ChatArea / Composer / Sidebar 源文件已挂上目标根钩子且行数未超基线', () => {
+  const chatArea = readWebSource('features/chat/ChatArea.tsx');
+  assert.ok(chatArea.includes('data-chat-scroll=""'));
+  assert.ok(chatArea.includes('data-chat-stream=""'));
+  assert.ok(chatArea.split('\n').length <= 951, 'ChatArea.tsx 不得超过 950 行基线');
+  assert.ok(chatArea.includes('ChatMotionButton'));
+
+  const composer = readWebSource('features/chat/Composer.tsx');
+  assert.ok(composer.includes('data-composer-box=""'));
+  assert.ok(composer.includes('data-composer-toolbar=""'));
+  assert.ok(composer.includes('ChatMotionBox'));
+
+  const sidebar = readWebSource('features/sidebar/Sidebar.tsx');
+  assert.ok(sidebar.includes('data-sidebar-root=""'));
+
+  const handoff = readWebSource('features/chat/handoff/HandoffDelegatorMessage.tsx');
+  assert.ok(handoff.includes('data-handoff-bubble=""'));
+  assert.ok(typeof HandoffDelegatorMessage !== 'undefined');
+});

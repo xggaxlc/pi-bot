@@ -14,6 +14,7 @@ import { writeDraft } from '../../lib/drafts';
 import { Upload } from 'lucide-react';
 import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';
+import { ChatMotionBox } from './motion/MotionPrimitives';
 import { ComposerAttachMenu } from './composer/ComposerAttachMenu';
 import { decideEnterKeyAction, isTouchDevice } from './composer/inputPolicy';
 import { useComposerText, type ComposerHandle } from './composer/useComposerText';
@@ -288,6 +289,7 @@ export const Composer: React.FC<ComposerProps> = ({
       {slashMenu}
 
       <div
+        data-composer-box=""
         className={`relative flex flex-col bg-[var(--bg-elevated)] rounded-[var(--radius-lg)] border transition-[border-color,box-shadow] p-2.5 ${
           dragging
             ? 'border-[var(--accent-brand)] ring-2 ring-[var(--accent-brand-soft)] shadow-md'
@@ -324,15 +326,10 @@ export const Composer: React.FC<ComposerProps> = ({
         }}
       >
         {draggingOverlay.present && (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-1 z-20 rounded-[var(--radius-md)] border-2 border-dashed border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] backdrop-blur-[1px] flex items-center justify-center gap-2 text-xs font-medium text-[var(--accent-brand-fill,var(--accent-brand))] transition-transform duration-150 ease-out ${
-              draggingOverlay.visible ? 'animate-in fade-in scale-100' : 'animate-out fade-out scale-[0.98]'
-            }`}
-          >
+          <ChatMotionBox visible={draggingOverlay.visible} aria-hidden="true">
             <Upload className="w-4 h-4" />
             <span>{t('chat.composer.dropToUpload')}</span>
-          </div>
+          </ChatMotionBox>
         )}
 
         {attachments}
@@ -359,7 +356,7 @@ export const Composer: React.FC<ComposerProps> = ({
           />
         </div>
 
-        <div className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)] mt-1 pl-1 gap-2">
+        <div data-composer-toolbar="" className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)] mt-1 pl-1 gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
             <ComposerAttachMenu draftKey={draftKey} onFiles={onFiles} onPickError={onPickError} />
             {modelSelector}

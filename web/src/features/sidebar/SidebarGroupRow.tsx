@@ -78,6 +78,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
   return (
     <div
       data-drop-group-id={group.id}
+      data-group-root=""
       data-drop-group-pinned={group.pinned ? 'true' : 'false'}
       className={cn(
         'rounded-[var(--radius-md)] border transition-colors motion-reduce:transition-none',
@@ -230,6 +231,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
 
       {present && (
         <div
+          data-group-collapse=""
           className={cn('pibot-collapse', !visible && 'pointer-events-none')}
           data-open={isOpenVisual ? 'true' : 'false'}
           aria-hidden={!visible || undefined}
