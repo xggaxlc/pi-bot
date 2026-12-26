@@ -7,6 +7,7 @@ import { loadMarkdownRuntime } from './lib/markdownRuntime';
 import { registerServiceWorker } from './lib/notifications';
 import './styles/swarm-flow.css';
 import './index.css';
+import './styles/chat-motion.css';
 
 applyLocaleToDocument(getActiveLocale());
 // 尽早接管 <html> 上的内联主题变量与主题包 <style>，清理由首屏脚本注入的临时 boot <style>。

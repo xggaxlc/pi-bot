@@ -132,7 +132,7 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
         <span className="tabular-nums shrink-0">{formatTime(timestamp)}</span>
       </div>
 
-      <div className="relative max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
+      <div data-handoff-bubble="" className="relative max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
         <div className="px-3.5 py-2.5 min-w-0 space-y-2">
           {attachmentList(attachments, entry, onOpenLightbox)}
           {content ? (

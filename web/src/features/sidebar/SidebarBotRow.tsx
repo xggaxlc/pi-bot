@@ -115,6 +115,8 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   return (
     <div
       data-bot-row={canDrag ? bot.id : undefined}
+      data-bot-item={bot.id}
+      data-active={isActive ? 'true' : 'false'}
       tabIndex={canDrag ? 0 : undefined}
       aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       onClick={onSelect}
