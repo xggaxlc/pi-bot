@@ -707,3 +707,138 @@ describe('#1041 KernelChannelService long externalMessageId / channelId', () => 
     assert.equal(nativeCalls.length, 6);
   });
 });
+
+describe('K2-K4 kernel channel security boundaries', () => {
+  it('K2: restricts plugin entry kinds to the plugin own namespace and requires registration for ingest', async () => {
+    const { service, nativeCalls } = makeHarness({ bots: [fakeBot({ id: 'bot-1' })] });
+
+    // Core / built-in kinds can never be registered by plugins.
+    for (const forbidden of ['pi.assistant', 'pi.user', 'pi.system', 'app.note', 'app.acp-reply', 'app.acp-tool', 'app.chat', 'app.kernel-channel-message', 'evil.kind']) {
+      assert.throws(() => service.registerEntryKind('plugin-a', forbidden, {}), `expected ${forbidden} to be rejected`);
+    }
+    // Other plugins' namespaces are rejected as well.
+    assert.throws(() => service.registerEntryKind('plugin-b', 'app.plugin-a-message', {}));
+    assert.throws(() => service.registerEntryKind('plugin-b', 'plugin.plugin-a.event', {}));
+
+    // Own namespace forms are accepted, including Feishu's app.feishu-message.
+    const offApp = service.registerEntryKind('plugin-a', 'app.plugin-a-message', { immutable: true });
+    const offPlugin = service.registerEntryKind('plugin-a', 'plugin.plugin-a.card.v1', {});
+    const offFeishu = service.registerEntryKind('feishu', 'app.feishu-message', {});
+
+    // Ingest requires an entryKind registered by the same plugin (except the default kernel channel kind).
+    const unregistered = await service.ingest({
+      pluginId: 'plugin-a',
+      channelId: 'chan-1',
+      botId: 'bot-1',
+      text: 'hi',
+      entryKind: 'plugin.plugin-a.unregistered',
+    });
+    assert.equal(unregistered.ok, false);
+    assert.equal(unregistered.code, 'invalid_entry_kind');
+    assert.equal(unregistered.error?.includes('not registered'), true);
+
+    const foreignOwner = await service.ingest({
+      pluginId: 'plugin-b',
+      channelId: 'chan-1',
+      botId: 'bot-1',
+      text: 'hi',
+      entryKind: 'app.plugin-a-message',
+    });
+    assert.equal(foreignOwner.ok, false);
+    assert.equal(foreignOwner.code, 'invalid_entry_kind');
+    assert.equal(foreignOwner.error?.includes('plugin-a'), true);
+
+    const ownerApp = await service.ingest({ pluginId: 'plugin-a', channelId: 'chan-1', botId: 'bot-1', text: 'a1', entryKind: 'app.plugin-a-message' });
+    const ownerPlugin = await service.ingest({ pluginId: 'plugin-a', channelId: 'chan-1', botId: 'bot-1', text: 'a2', entryKind: 'plugin.plugin-a.card.v1' });
+    const feishu = await service.ingest({ pluginId: 'feishu', channelId: 'feishu-group', botId: 'bot-1', text: 'f1', entryKind: 'app.feishu-message' });
+    const defaultKind = await service.ingest({ pluginId: 'plugin-b', channelId: 'chan-1', botId: 'bot-1', text: 'd1' });
+    for (const res of [ownerApp, ownerPlugin, feishu, defaultKind]) assert.equal(res.ok, true, res.error ?? '');
+    assert.deepEqual(
+      nativeCalls.map((c) => c.entry.kind),
+      ['app.plugin-a-message', 'plugin.plugin-a.card.v1', 'app.feishu-message', KERNEL_CHANNEL_ENTRY_KIND],
+    );
+    offApp();
+    offPlugin();
+    offFeishu();
+  });
+
+  it('K3: dispatches receipt handlers only for requestIds owned by the registering plugin prefix', async () => {
+    const service = new KernelChannelService();
+    const calls: string[] = [];
+    // plugin-a registers first with a blanket matcher; it must still never steal plugin-b's requestIds.
+    service.registerReceiptHandler('plugin-a', {
+      matchRequestId: () => true,
+      markWithdrawn: (rid) => calls.push(`a:mark:${rid}`),
+      clearWithdrawn: (rid) => calls.push(`a:clear:${rid}`),
+      recoverWithdrawn: async (rid) => {
+        calls.push(`a:recover:${rid}`);
+        return 'handled';
+      },
+    });
+    service.registerReceiptHandler('plugin-b', {
+      matchRequestId: (rid) => rid.startsWith('plugin-b:msg:'),
+      markWithdrawn: (rid) => calls.push(`b:mark:${rid}`),
+      clearWithdrawn: (rid) => calls.push(`b:clear:${rid}`),
+      recoverWithdrawn: async (rid) => {
+        calls.push(`b:recover:${rid}`);
+        return 'handled';
+      },
+    });
+
+    assert.equal(service.markWithdrawnReceipt('plugin-b:msg:1'), true);
+    assert.equal(service.clearWithdrawnReceipt('plugin-b:msg:1'), true);
+    assert.equal(await service.recoverWithdrawnReceipt('plugin-b:msg:1'), 'handled');
+    assert.deepEqual(calls, [
+      'b:mark:plugin-b:msg:1',
+      'b:clear:plugin-b:msg:1',
+      'b:recover:plugin-b:msg:1',
+    ]);
+
+    // Unowned requestIds do not match the wide matcher either.
+    assert.equal(service.markWithdrawnReceipt('other:1'), false);
+    assert.equal(service.clearWithdrawnReceipt('other:1'), false);
+    assert.equal(await service.recoverWithdrawnReceipt('other:1'), 'not_receipt');
+    assert.equal(calls.length, 3);
+
+    // A plugin's own prefix still routes to its own handler.
+    assert.equal(service.markWithdrawnReceipt('plugin-a:req'), true);
+    assert.equal(calls.at(-1), 'a:mark:plugin-a:req');
+  });
+
+  it('K4: submitNativeInput enforces entry-kind ownership for plugin calls while keeping default/legacy calls working', async () => {
+    const service = new KernelChannelService();
+    const submitted: string[] = [];
+    service.bindRuntime({
+      store: { getBot: () => fakeBot({ id: 'bot-1' }) },
+      ensureDmThread: async () => fakeConversation('dm-bot-1'),
+      sendNative: async () => {},
+      isEnabledForBot: () => true,
+      submitNativeInput: async (input) => {
+        submitted.push(input.entry.kind);
+      },
+    });
+    service.registerEntryKind('plugin-a', 'app.plugin-a-message', {});
+    const base = {
+      conversation: fakeConversation('dm-bot-1'),
+      conversationId: 'dm-bot-1',
+      requestId: 'req-1',
+      content: 'hello',
+    };
+
+    await assert.rejects(
+      () => service.submitNativeInput({ ...base, entry: { kind: 'app.feishu-message', data: {} } }, 'plugin-a'),
+      /cannot submit entry kind/,
+    );
+    await assert.rejects(
+      () => service.submitNativeInput({ ...base, entry: { kind: 'app.plugin-a-message', data: {} } }, 'plugin-b'),
+      /cannot submit entry kind/,
+    );
+    assert.equal(submitted.length, 0);
+
+    await service.submitNativeInput({ ...base, entry: { kind: 'app.plugin-a-message', data: {} } }, 'plugin-a');
+    await service.submitNativeInput({ ...base, entry: { kind: 'app.kernel-channel-message', data: {} } }, 'plugin-b');
+    // Legacy/unbound callers (no pluginId) keep the previous behavior.
+    await service.submitNativeInput({ ...base, entry: { kind: 'pi.assistant', data: {} } });
+    assert.deepEqual(submitted, ['app.plugin-a-message', KERNEL_CHANNEL_ENTRY_KIND, 'pi.assistant']);
+  });
+});

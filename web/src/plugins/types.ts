@@ -6,11 +6,13 @@ import type {
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
   LiveStateView,
+  ThreadAttachment,
   ThreadEntry,
 } from '../types';
 import type { UiLocale } from '../lib/i18n';
 import type { api } from '../lib/api/client';
 import type { ScopedCommandRegistry, ScopedPanelRegistry } from './workbenchRegistry';
+import type { ScopedToolLabelsRegistry } from './toolLabelsRegistry';
 
 export type { KernelPluginClientEntry, KernelPluginClientsResponse };
 
@@ -20,6 +22,8 @@ export interface EntryRendererSlotProps {
   entry: ThreadEntry;
   activeBot: BotConfig | null;
   allBots: BotConfig[];
+  displayTs: number;
+  onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
 }
 
 export interface InspectorSectionSlotProps {
@@ -37,14 +41,20 @@ export interface ChatOverlaySlotProps {
   conversationId?: string | null;
 }
 
+/** Plugin tab labels are either a fixed string or computed from the active UI locale. */
+export type PluginTabLabel = string | ((locale: UiLocale) => string);
+
 export interface BotSettingsTabMeta {
   id: string;
-  label: string;
-  shortLabel?: string;
+  label: PluginTabLabel;
+  shortLabel?: PluginTabLabel;
+  icon?: React.ComponentType<{ className?: string }>;
 }
 
 export interface BotSettingsTabSlotProps {
   bot: BotConfig | null;
+  active: boolean;
+  modalOpen: boolean;
 }
 
 export interface AppSettingsTabMeta {
@@ -215,6 +225,7 @@ export interface ClientPluginContext {
   slots: ScopedSlotRegistry;
   panels: ScopedPanelRegistry;
   commands: ScopedCommandRegistry;
+  toolLabels: ScopedToolLabelsRegistry;
   scope?: ExtensionScope;
   config: Record<string, unknown>;
   botConfigs: Record<string, Record<string, unknown>>;

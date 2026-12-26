@@ -14,6 +14,7 @@ import { StatusTag, ToolInvocationPanel, ToolStepIcon } from './ToolInvocationPa
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 import { CollapsibleContent } from './ProcessStepGroup';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 
 interface ToolExecutionCardProps {
   toolName?: string;
@@ -44,6 +45,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   status = 'success',
 }) => {
   const { t } = useI18n();
+  useToolLabelsVersion();
   const [open, setOpen] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [fetchedText, setFetchedText] = useState<string | null>(null);

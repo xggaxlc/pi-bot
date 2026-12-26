@@ -81,6 +81,7 @@ export interface KernelLoaderContext {
   nextAttemptSeq(): number;
   markUnsettledFiber(): void;
   hasUnsettledFiber(): boolean;
+  setPluginBuiltin?(pluginId: string, builtin: boolean): void;
   cleanupPluginResources(pluginId: string): void;
   computeMissingServices(record: LoadedKernelPlugin): string[];
 }
@@ -219,6 +220,8 @@ export async function loadPluginFromDir(
   loader.records.set(manifest.id, record);
 
   if (!reg.enabled) return;
+
+  loader.setPluginBuiltin?.(manifest.id, builtin);
 
   const attempt: PluginLoadAttempt = {
     id: manifest.id,

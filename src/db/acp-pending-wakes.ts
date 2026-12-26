@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../util/db.js';
-import { isFeishuSourceSubmitted, settleFeishuSource } from './feishu.js';
 
-export type AcpWakeSourceKind = 'webhook_batch' | 'followup' | 'secret_answer' | 'feishu';
+export type BuiltinAcpWakeSourceKind = 'webhook_batch' | 'followup' | 'secret_answer';
+export type AcpWakeSourceKind = string;
 
 export interface AcpPendingWakeRecord {
   id: number;
@@ -35,7 +35,7 @@ export interface InsertAcpPendingWakeInput {
 }
 
 function toWakeSourceKind(raw: unknown): AcpWakeSourceKind {
-  if (raw === 'followup' || raw === 'secret_answer' || raw === 'feishu') return raw;
+  if (typeof raw === 'string' && raw.trim()) return raw.trim();
   return 'webhook_batch';
 }
 
@@ -172,6 +172,7 @@ export function isAcpPendingWakeSourceActionable(
   db: DatabaseSync,
   sourceKind: AcpWakeSourceKind,
   sourceId: string,
+  onExternal?: (sourceKind: string, sourceId: string) => boolean,
 ): boolean {
   if (sourceKind === 'webhook_batch') {
     return (
@@ -181,7 +182,6 @@ export function isAcpPendingWakeSourceActionable(
       ).get(sourceId) !== undefined
     );
   }
-  if (sourceKind === 'feishu') return isFeishuSourceSubmitted(db, sourceId);
   if (sourceKind === 'followup') {
     return (
       cachedPrepare(
@@ -190,12 +190,16 @@ export function isAcpPendingWakeSourceActionable(
       ).get(sourceId) !== undefined
     );
   }
-  return (
-    cachedPrepare(
-      db,
-      "SELECT 1 FROM secret_requests WHERE id = ? AND status IN ('provided', 'declined') LIMIT 1",
-    ).get(sourceId) !== undefined
-  );
+  if (sourceKind === 'secret_answer') {
+    return (
+      cachedPrepare(
+        db,
+        "SELECT 1 FROM secret_requests WHERE id = ? AND status IN ('provided', 'declined') LIMIT 1",
+      ).get(sourceId) !== undefined
+    );
+  }
+  if (onExternal && onExternal(sourceKind, sourceId)) return true;
+  return false;
 }
 
 /**
@@ -259,6 +263,12 @@ export function settleCancelledOrFailedAcpPendingWake(
     at: number;
     disposition: 'cancel' | 'fail';
   },
+  onExternalSettle?: (
+    sourceKind: string,
+    sourceId: string,
+    disposition: 'cancel' | 'fail',
+    at: number,
+  ) => boolean | void,
 ): boolean {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -269,8 +279,6 @@ export function settleCancelledOrFailedAcpPendingWake(
         "UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE batch_id = ? AND status = 'processing'",
       ).run(input.at, input.reason.slice(0, 1000), input.sourceId);
       changed = Number(res.changes ?? 0) > 0;
-    } else if (input.sourceKind === 'feishu') {
-      changed = settleFeishuSource(db, input.sourceId, input.disposition === 'cancel' ? 'cancelled' : 'error', input.at);
     } else if (input.sourceKind === 'followup') {
       if (input.disposition === 'cancel') {
         const res = cachedPrepare(
@@ -285,6 +293,9 @@ export function settleCancelledOrFailedAcpPendingWake(
         ).run(input.at, input.reason.slice(0, 1000), input.sourceId);
         changed = Number(res.changes ?? 0) > 0;
       }
+    } else if (input.sourceKind !== 'secret_answer') {
+      const handled = onExternalSettle?.(input.sourceKind, input.sourceId, input.disposition, input.at);
+      if (typeof handled === 'boolean') changed = handled;
     }
     cachedPrepare(
       db,

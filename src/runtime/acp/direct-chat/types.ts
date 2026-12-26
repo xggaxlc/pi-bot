@@ -59,6 +59,7 @@ export interface AcpPendingWakeHooks {
   failOrCancel(input: AcpPendingWakeRef & { reason: string; at: number; disposition: 'cancel' | 'fail' }): void;
   recordError(conversationId: string, requestId: string, error: string): void;
   isSourceStillActionable(record: AcpPendingWakeRecord): boolean;
+  defaultDiscardDisposition?(sourceKind: AcpWakeSourceKind): 'cancel' | 'fail' | undefined;
   subscribe?(conversationId: string): void;
   refreshBeforeDispatch?(conversationId: string): Promise<void>;
 }
@@ -196,6 +197,11 @@ export interface AcpDirectChatRunnerDeps {
   onAcpTurnUsage?: (report: AcpTurnUsageReport) => void;
   pendingWakes?: AcpPendingWakeHooks;
   pendingWakeRetry?: { maxRetries?: number; baseDelayMs?: number };
+  isImmutableEntryKind?: (kind: string) => boolean;
+  isImmutableWakeSource?: (sourceKind: string) => boolean;
+  listPromptSections?: (
+    context: import('../../acp-platform-bridge.js').AcpBridgeSessionContext,
+  ) => import('../../../kernel/acp-registry.js').KernelAcpPromptSectionDescriptor[];
 }
 
 export interface AcpDirectSendInput {

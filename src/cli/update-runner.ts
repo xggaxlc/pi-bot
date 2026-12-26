@@ -407,6 +407,8 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
             const journal = `${target}${suffix}`;
             if (fs.existsSync(journal)) fs.renameSync(journal, `${journal}.rolled-back-${Date.now()}`);
           }
+          // Plugin databases live in a subdirectory (`plugin-data/feishu/feishu.db`); make sure it still exists.
+          fs.mkdirSync(path.dirname(target), { recursive: true });
           fs.copyFileSync(file.file, target);
           result.restored.push(target);
           notes.push(`已恢复 ${file.target}`);
@@ -442,13 +444,15 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
   if (result.ok) {
     result.message = `已回滚到 ${headBefore.slice(0, 7)}（原因：${reason}）。${notes.join('；')}`;
   } else {
-    const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+    // A backup file's flat name differs from its data-dir target (`plugin-data-feishu-feishu-<stamp>.db` vs
+    // `plugin-data/feishu/feishu.db`), so the manual steps show both sides of each copy.
+    const backupPairs = (report.backup?.files ?? []).map((file) => `${file.file} → ${path.join(dataDir, file.target)}`);
     const dbStep =
       params.restoreDatabases === false
         ? '② 数据库没有被改动，不需要恢复；'
         : `② 停服务后删除 ${dataDir} 下的 *-wal / *-shm，` +
-          (backupPaths.length > 0
-            ? `再用备份覆盖同名文件：${backupPaths.join(', ')}`
+          (backupPairs.length > 0
+            ? `再把备份文件复制回原位置：${backupPairs.join('，')}`
             : '（本次没有备份，无法恢复数据库）') +
           '；';
     const serviceStep =

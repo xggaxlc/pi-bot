@@ -8,7 +8,6 @@ import {
   normalizeStoredUserSlashCommand,
   parseExplicitUserSlashCommand,
   stripStoredUserSlashCommand,
-  type FeishuMessageEntryData,
   type MessageReply,
   type PromptPreviewView,
   type ThreadAttachment,
@@ -27,6 +26,12 @@ import {
 import type { AssistantMessageLike, DecodeTimingResolver } from './stream-timing.js';
 import { cleanCompactionSummary, cleanUserMessageText, extractText, extractThinking } from './live-view-text.js';
 
+import {
+  formatRegisteredPluginEntry,
+  type EntryKindProjectionView,
+  type EntryKindSpecView,
+} from './live-view-plugin-entry.js';
+export type { EntryKindProjectionView, EntryKindSpecView };
 export { cleanCompactionSummary, cleanUserMessageText, extractText, extractThinking } from './live-view-text.js';
 
 export {
@@ -159,6 +164,7 @@ export interface FormatThreadEntryDeps {
     calls: ReadonlyArray<{ callId: string; args?: Record<string, unknown> }>,
   ): void;
   resolveToolArgs?(conversationId: string, callId: string): Record<string, unknown> | undefined;
+  getEntryKindSpec?(kind: string): EntryKindSpecView | undefined;
 }
 
 /**
@@ -529,27 +535,6 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
           : '后台命令已结束';
     return { ...base, role: 'note', text: summary };
   }
-  if (record.kind === 'app.feishu-message') {
-    const data =
-      record.data && typeof record.data === 'object'
-        ? (record.data as { sender?: unknown; role?: unknown; text?: unknown; attachments?: unknown })
-        : {};
-    const attachments = deps.attachmentsFor(base.conversationId, id, data.attachments);
-    const sender = typeof data.sender === 'string' ? data.sender.trim() : '';
-    const body = typeof data.text === 'string' ? data.text : '';
-    const role = data.role === '主人' ? 'owner' : data.role === '成员' ? 'member' : undefined;
-    const feishu: FeishuMessageEntryData | undefined =
-      body.trim() || attachments
-        ? { sender, ...(role ? { role } : {}), text: body }
-        : undefined;
-    return {
-      ...base,
-      role: 'note',
-      text: `飞书 · ${String(data.sender ?? '')}：${String(data.text ?? '')}`,
-      ...(feishu ? { feishu } : {}),
-      ...(attachments ? { attachments } : {}),
-    };
-  }
   if (record.kind === 'app.webhook-event') {
     const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };
     const summary =
@@ -559,12 +544,7 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     return { ...base, role: 'note', text: summary };
   }
   if (record.kind === 'app.kernel-channel-message') {
-    const data = (record.data ?? {}) as { summary?: unknown; channelId?: unknown; senderName?: unknown };
-    const summary =
-      typeof data.summary === 'string' && data.summary.trim()
-        ? data.summary.trim()
-        : `[${String(data.channelId ?? 'channel')}] ${String(data.senderName ?? 'external')}`;
-    return { ...base, role: 'note', text: summary };
+    return formatRegisteredPluginEntry(base, id, record, deps.attachmentsFor, deps.getEntryKindSpec?.(record.kind), true);
   }
   if (record.kind === 'pi.compaction') {
     // A compaction summary is bookkeeping, not something the user said, so it must not render as a user
@@ -677,6 +657,12 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
       ...(text.trim() ? { replyable: true } : {}),
       ...(telemetry ? { telemetry } : {}),
     };
+  }
+  const pluginSpec = deps.getEntryKindSpec?.(record.kind);
+  if (pluginSpec) return formatRegisteredPluginEntry(base, id, record, deps.attachmentsFor, pluginSpec, false);
+  // Disabled or removed channel plugin: keep `app.<id>-message` entries as a safe note instead of dropping or exposing raw model text.
+  if (/^app\.[a-z][a-z0-9-]{1,47}-message$/.test(record.kind)) {
+    return formatRegisteredPluginEntry(base, id, record, deps.attachmentsFor, undefined, true);
   }
   const message = record.model?.[0] as { role: string; content?: unknown; toolName?: string } | undefined;
   if (!message) return undefined;

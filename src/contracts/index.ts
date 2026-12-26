@@ -6,7 +6,6 @@ export * from './changelog.js';
 export * from './environments.js';
 export * from './plugin-shared.js';
 export * from './external-mcp.js';
-export * from './feishu.js';
 export * from './followup.js';
 export * from './kernel-plugins.js';
 export * from './mcp.js';

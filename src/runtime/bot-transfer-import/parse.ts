@@ -1,8 +1,8 @@
 import {
-  BOT_TRANSFER_ENTRY_KINDS,
   BOT_TRANSFER_MAX_BOTS,
   BOT_TRANSFER_SCHEMA_VERSION,
   findSecretKey,
+  isAllowedTransferEntryKind,
   isEnvFileName,
 } from '../../contracts/bot-transfer.js';
 import type {
@@ -326,8 +326,8 @@ function parseBotContent(meta: BotTransferBotMeta, files: Map<string, BundleZipE
         problems.push(`会话 ${conversation.id} 有一条 entry 缺 kind`);
         break;
       }
-      // 只收 `toThreadEntry` 认识的 kind（m6）：手改的包不该往新 Bot 的历史里塞平台不认识的东西。
-      if (!BOT_TRANSFER_ENTRY_KINDS.includes(raw.kind)) {
+      // 只收 `toThreadEntry` 认识的 kind（m6）：含内置与插件注册的 `app.<id>-message` / `plugin.<id>.*`。
+      if (!isAllowedTransferEntryKind(raw.kind)) {
         throw new BotTransferError(
           'bad_schema',
           `会话 ${conversation.id} 里有一条 entry 的 kind 不认识：${raw.kind}（不是平台写过的条目）`,

@@ -21,7 +21,9 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService, pruneDailyDir } = await import(
   '../src/runtime/maintenance.js'
 );
-const { backupDatabases, backupStamp, verifyBackupFile } = await import('../src/cli/upgrade-guard.js');
+const { backupDatabases, backupStamp, discoverPluginDataTargets, verifyBackupFile } = await import(
+  '../src/cli/upgrade-guard.js'
+);
 const { TRASH_RETENTION_DAYS } = await import('../src/domain/trash.js');
 
 after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
@@ -99,6 +101,118 @@ test('跑一轮：三个库能通过 integrity_check，bots 归档里有 SOUL.md
   assert.equal(typeof state.at, 'number');
   assert.equal(service.lastBackup()?.ok, true);
   assert.ok(result.durationMs >= 0);
+});
+
+test('O1：plugin-data 下的插件数据库纳入每日与升级备份，文件名扁平、file.target 保持相对路径', async () => {
+  const dataDir = makeDataDir('plugin-data');
+  makeDb(path.join(dataDir, 'plugin-data', 'feishu', 'feishu.db'), 3);
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
+  const result = await service.runOnce({ force: true });
+
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.databases.length, 4, result.databases.map((file) => file.target).join(','));
+  const daily = result.databases.find((file) => file.target === 'plugin-data/feishu/feishu.db');
+  assert.ok(daily, '每日备份必须包含 plugin-data/feishu/feishu.db');
+  assert.equal(path.dirname(daily.file), dailyDir(dataDir), '备份文件要直接落在 daily/ 下（扁平文件名）');
+  assert.match(path.basename(daily.file), /^plugin-data-feishu-feishu-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z\.db$/);
+  assert.equal(verifyBackupFile(daily.file).ok, true);
+  const db = new DatabaseSync(daily.file, { readOnly: true });
+  try {
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n, 3);
+  } finally {
+    db.close();
+  }
+
+  // 升级备份同样覆盖，且 file.target 仍是相对 dataDir 的路径（回滚靠 path.join(dataDir, target) 还原）。
+  const upgrade = await backupDatabases({ dataDir, now: () => Date.parse('2026-11-11T10:20:30.123Z') });
+  const upgradePluginDb = upgrade.files.find((file) => file.target === 'plugin-data/feishu/feishu.db');
+  assert.ok(upgradePluginDb, '升级备份必须包含 plugin-data/feishu/feishu.db');
+  assert.equal(path.dirname(upgradePluginDb.file), path.join(dataDir, 'backups'));
+  assert.equal(verifyBackupFile(upgradePluginDb.file).ok, true);
+});
+
+test('O1：plugin-data 下的 .sqlite / .sqlite3 插件库也纳入备份（副本仍输出 .db，文件名扁平）', async () => {
+  const dataDir = makeDataDir('plugin-data-ext');
+  makeDb(path.join(dataDir, 'plugin-data', 'analytics', 'store.sqlite'), 2);
+  makeDb(path.join(dataDir, 'plugin-data', 'misc', 'cache.sqlite3'), 4);
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error);
+
+  for (const [target, base, rows] of [
+    ['plugin-data/analytics/store.sqlite', 'plugin-data-analytics-store', 2],
+    ['plugin-data/misc/cache.sqlite3', 'plugin-data-misc-cache', 4],
+  ] as const) {
+    const file = result.databases.find((entry) => entry.target === target);
+    assert.ok(file, `每日备份必须包含 ${target}`);
+    assert.equal(path.dirname(file.file), dailyDir(dataDir));
+    assert.match(path.basename(file.file), new RegExp(`^${base}-\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}-\\d{3}Z\\.db$`));
+    assert.equal(verifyBackupFile(file.file).ok, true);
+    const db = new DatabaseSync(file.file, { readOnly: true });
+    try {
+      assert.equal((db.prepare('SELECT COUNT(*) AS n FROM t').get() as { n: number }).n, rows);
+    } finally {
+      db.close();
+    }
+  }
+
+  const upgrade = await backupDatabases({ dataDir, now: () => Date.parse('2026-11-11T10:20:30.123Z') });
+  for (const target of ['plugin-data/analytics/store.sqlite', 'plugin-data/misc/cache.sqlite3']) {
+    const file = upgrade.files.find((entry) => entry.target === target);
+    assert.ok(file, `升级备份必须包含 ${target}`);
+    assert.equal(path.dirname(file.file), path.join(dataDir, 'backups'));
+    assert.ok(file.file.endsWith('.db'), `副本统一输出 .db: ${file.file}`);
+    assert.equal(verifyBackupFile(file.file).ok, true);
+  }
+});
+
+test('O1：plugin-data 下不是 SQLite 的 .db 被跳过（warn 不抛，不卡死升级/每日备份）', async () => {
+  const dataDir = makeDataDir('plugin-data-nonsqlite');
+  makeDb(path.join(dataDir, 'plugin-data', 'feishu', 'feishu.db'), 3);
+  fs.mkdirSync(path.join(dataDir, 'plugin-data', 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'plugin-data', 'notes', 'readme.db'), 'not a sqlite database at all');
+  fs.writeFileSync(path.join(dataDir, 'plugin-data', 'feishu', 'empty.db'), '');
+  assert.deepEqual(discoverPluginDataTargets(dataDir), ['plugin-data/feishu/feishu.db']);
+
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048 });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(result.databases.some((file) => file.target === 'plugin-data/feishu/feishu.db'));
+  for (const skipped of ['plugin-data/notes/readme.db', 'plugin-data/feishu/empty.db']) {
+    assert.equal(
+      result.databases.some((file) => file.target === skipped),
+      false,
+      `非 SQLite 文件不该被备份: ${skipped}`,
+    );
+  }
+
+  const upgrade = await backupDatabases({ dataDir, now: () => Date.parse('2026-11-11T10:20:30.123Z') });
+  assert.ok(upgrade.files.some((file) => file.target === 'plugin-data/feishu/feishu.db'));
+  assert.equal(
+    upgrade.files.some((file) => file.target === 'plugin-data/notes/readme.db' || file.target === 'plugin-data/feishu/empty.db'),
+    false,
+  );
+});
+
+test('O1：每日剪枝认扁平化的 plugin-data 备份名（按套一起删，不误剪新份）', () => {
+  const dir = path.join(ROOT, 'daily-plugin-prune');
+  fs.mkdirSync(dir, { recursive: true });
+  const now = Date.parse('2026-11-20T00:00:00.000Z');
+  const oldStamp = backupStamp(now - 8 * DAY);
+  const freshStamp = backupStamp(now - 1 * DAY);
+  for (const stamp of [oldStamp, freshStamp]) {
+    for (const base of ['plugin-data-feishu-feishu', 'bot']) {
+      fs.writeFileSync(path.join(dir, `${base}-${stamp}.db`), 'x');
+    }
+    fs.writeFileSync(path.join(dir, `bots-${stamp}.tar`), 'x');
+  }
+  const result = pruneDailyDir({ dir, keep: 7, keepDays: 7, now: () => now });
+  assert.equal(result.keptSets, 1);
+  assert.deepEqual(
+    result.removed.map((entry) => entry.file).sort(),
+    [`bot-${oldStamp}.db`, `bots-${oldStamp}.tar`, `plugin-data-feishu-feishu-${oldStamp}.db`].sort(),
+  );
+  assert.equal(fs.existsSync(path.join(dir, `plugin-data-feishu-feishu-${freshStamp}.db`)), true);
 });
 
 test('保留策略：按份数删最旧，删了什么、为什么都写在结果里', async () => {

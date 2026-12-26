@@ -95,4 +95,18 @@ export interface ConversationServiceDeps {
   onFollowUpChanged?: (botId: string, conversationId: string) => void;
   subscribe?: (conversationId: string) => () => void;
   refreshBeforeDispatch?: (conversationId: string) => Promise<void>;
+  /** Plugin wake source lookup (`KernelChannelService.getWakeSourceHandler`). */
+  getWakeSourceHandler?: (sourceKind: string) => {
+    isActionable(sourceId: string): boolean;
+    onSettle(sourceId: string, disposition: 'cancel' | 'fail', at: number): boolean | void;
+    onSwitchToNative?(sourceId: string): void;
+    defaultDiscardDisposition?: 'cancel' | 'fail';
+    immutable?: boolean;
+  } | undefined;
+  /** Returns true when a queued entry kind must reject queue edits. */
+  isImmutableEntryKind?: (kind: string) => boolean;
+  /** Returns true when a queued ACP wake sourceKind must reject queue edits. */
+  isImmutableWakeSource?: (sourceKind: string) => boolean;
+  /** Generic ACP prompt section lookup (`KernelAcpService.listPromptSectionsForContext`). */
+  listPromptSections?: (context: import('../acp-platform-bridge.js').AcpBridgeSessionContext) => import('../../kernel/acp-registry.js').KernelAcpPromptSectionDescriptor[];
 }

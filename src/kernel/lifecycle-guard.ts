@@ -1,11 +1,14 @@
 import { Context, type Fiber } from 'cordis';
 import type { DatabaseSync } from 'node:sqlite';
-import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestInput } from './channel-service.js';
+import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestInput, KernelEntryKindSpec, KernelPersistedAcpWakeInput, KernelReceiptHandler, KernelWakeSourceHandler } from './channel-service.js';
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelHarnessService, KernelExtensionRegistration } from './harness-registry.js';
-import type { KernelAcpService, KernelAcpToolRegistration } from './acp-registry.js';
+import type { KernelAcpPromptSectionRegistration, KernelAcpService, KernelAcpToolRegistration } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
+import type { KernelLifecycleService } from './lifecycle-service.js';
 import type { KernelStorageService } from './storage-service.js';
+import type { KernelUploadsService } from './uploads-service.js';
+import type { ApprovalsController } from '../runtime/approvals.js';
 import type { EventBus } from '../runtime/events.js';
 import type { Hono } from 'hono';
 
@@ -147,6 +150,7 @@ export function createGuardedPluginContext(options: {
               onBlocked('http.mountApi');
               return noop;
             }
+            assertOwnPluginId('http.mountApi', targetPluginId);
             return wrapDisposer(target.mountApi(targetPluginId, subApp), trackDisposer);
           };
         }
@@ -156,6 +160,7 @@ export function createGuardedPluginContext(options: {
               onBlocked('http.mountWebhook');
               return noop;
             }
+            assertOwnPluginId('http.mountWebhook', targetPluginId);
             return wrapDisposer(target.mountWebhook(targetPluginId, subApp), trackDisposer);
           };
         }
@@ -177,15 +182,44 @@ export function createGuardedPluginContext(options: {
       },
     });
 
+  const assertOwnPluginId = (op: string, targetPluginId: string): void => {
+    if (targetPluginId !== pluginId) {
+      throw new Error(`Kernel plugin '${pluginId}' cannot call ${op} for another plugin id ('${String(targetPluginId)}')`);
+    }
+  };
+
+  const rejectHostOnly = (op: string) => () => {
+    throw new Error(`Kernel plugin '${pluginId}' cannot call host-only method '${op}'`);
+  };
+
+  const HARNESS_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindRuntime']);
+  const ACP_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindVisibility']);
+  const CHANNELS_HOST_ONLY = new Set<PropertyKey>(['removePlugin', 'bindRuntime', 'handleConversationRunEnded']);
+  const LIFECYCLE_HOST_ONLY = new Set<PropertyKey>([
+    'removePlugin',
+    'bindRuntime',
+    'runBeforeResume',
+    'runReady',
+    'runBeforeStop',
+    'notifyBotPurged',
+    'runRetention',
+    'notifyConversationRunEnded',
+  ]);
+  const APPROVALS_HOST_ONLY = new Set<PropertyKey>(['removeRequesterPlugin']);
+
   const wrapHarness = (raw: KernelHarnessService): KernelHarnessService =>
     new Proxy(raw, {
       get(target, prop) {
+        if (HARNESS_HOST_ONLY.has(prop)) {
+          return rejectHostOnly(`harness.${String(prop)}`);
+        }
         if (prop === 'registerExtension') {
           return (input: KernelExtensionRegistration) => {
             if (!isActive()) {
               onBlocked('harness.registerExtension');
               return noop;
             }
+            assertOwnPluginId('harness.registerExtension', input.pluginId);
             return wrapDisposer(target.registerExtension(input), trackDisposer);
           };
         }
@@ -196,13 +230,34 @@ export function createGuardedPluginContext(options: {
   const wrapAcp = (raw: KernelAcpService): KernelAcpService =>
     new Proxy(raw, {
       get(target, prop) {
+        if (ACP_HOST_ONLY.has(prop)) {
+          return rejectHostOnly(`acp.${String(prop)}`);
+        }
         if (prop === 'registerTool') {
           return (input: KernelAcpToolRegistration) => {
             if (!isActive()) {
               onBlocked('acp.registerTool');
               return noop;
             }
+            assertOwnPluginId('acp.registerTool', input.pluginId);
             return wrapDisposer(target.registerTool(input), trackDisposer);
+          };
+        }
+        if (prop === 'registerPromptSection') {
+          return (input: KernelAcpPromptSectionRegistration) => {
+            if (!isActive()) {
+              onBlocked('acp.registerPromptSection');
+              return noop;
+            }
+            assertOwnPluginId('acp.registerPromptSection', input.pluginId);
+            const fenced: KernelAcpPromptSectionRegistration = {
+              ...input,
+              render: (context) => {
+                if (!isActive()) return undefined;
+                return input.render(context);
+              },
+            };
+            return wrapDisposer(target.registerPromptSection(fenced), trackDisposer);
           };
         }
         return bindFallbackProperty(target, prop);
@@ -212,13 +267,73 @@ export function createGuardedPluginContext(options: {
   const wrapChannels = (raw: KernelChannelService): KernelChannelService =>
     new Proxy(raw, {
       get(target, prop) {
+        if (CHANNELS_HOST_ONLY.has(prop)) {
+          return rejectHostOnly(`channels.${String(prop)}`);
+        }
         if (prop === 'registerAdapter') {
           return (targetPluginId: string, adapter: KernelChannelAdapter) => {
             if (!isActive()) {
               onBlocked('channels.registerAdapter');
               return noop;
             }
+            assertOwnPluginId('channels.registerAdapter', targetPluginId);
             return wrapDisposer(target.registerAdapter(targetPluginId, adapter), trackDisposer);
+          };
+        }
+        if (prop === 'registerWakeSource') {
+          return (targetPluginId: string, sourceKind: string, handler: KernelWakeSourceHandler) => {
+            if (!isActive()) {
+              onBlocked('channels.registerWakeSource');
+              return noop;
+            }
+            assertOwnPluginId('channels.registerWakeSource', targetPluginId);
+            return wrapDisposer(target.registerWakeSource(targetPluginId, sourceKind, handler), trackDisposer);
+          };
+        }
+        if (prop === 'enqueuePersistedAcpWake') {
+          return (targetPluginId: string, input: KernelPersistedAcpWakeInput) => {
+            if (!isActive()) {
+              onBlocked('channels.enqueuePersistedAcpWake');
+              return Promise.resolve();
+            }
+            assertOwnPluginId('channels.enqueuePersistedAcpWake', targetPluginId);
+            return target.enqueuePersistedAcpWake(targetPluginId, input);
+          };
+        }
+        if (prop === 'registerReceiptHandler') {
+          return (targetPluginId: string, handler: KernelReceiptHandler) => {
+            if (!isActive()) {
+              onBlocked('channels.registerReceiptHandler');
+              return noop;
+            }
+            assertOwnPluginId('channels.registerReceiptHandler', targetPluginId);
+            return wrapDisposer(target.registerReceiptHandler(targetPluginId, handler), trackDisposer);
+          };
+        }
+        if (prop === 'registerEntryKind') {
+          return (targetPluginId: string, kind: string, spec: KernelEntryKindSpec) => {
+            if (!isActive()) {
+              onBlocked('channels.registerEntryKind');
+              return noop;
+            }
+            assertOwnPluginId('channels.registerEntryKind', targetPluginId);
+            return wrapDisposer(target.registerEntryKind(targetPluginId, kind, spec), trackDisposer);
+          };
+        }
+        if (prop === 'submitNativeInput') {
+          return (input: Parameters<KernelChannelService['submitNativeInput']>[0]) => {
+            if (!isActive()) {
+              throw guardInactiveError('channels.submitNativeInput');
+            }
+            return target.submitNativeInput(input, pluginId);
+          };
+        }
+        if (prop === 'abortSubmission') {
+          return (submissionId: Parameters<KernelChannelService['abortSubmission']>[0]) => {
+            if (!isActive()) {
+              throw guardInactiveError('channels.abortSubmission');
+            }
+            return target.abortSubmission(submissionId);
           };
         }
         if (prop === 'ingest') {
@@ -231,6 +346,7 @@ export function createGuardedPluginContext(options: {
                 error: `Plugin '${pluginId}' attempt is no longer active`,
               });
             }
+            assertOwnPluginId('channels.ingest', input.pluginId);
             return target.ingest(input);
           };
         }
@@ -241,6 +357,86 @@ export function createGuardedPluginContext(options: {
               return Promise.resolve({ delivered: 0, errors: [] });
             }
             return target.notifyDelivery(channelId, reply);
+          };
+        }
+        return bindFallbackProperty(target, prop);
+      },
+    });
+
+  const wrapLifecycle = (raw: KernelLifecycleService): KernelLifecycleService =>
+    new Proxy(raw, {
+      get(target, prop) {
+        if (LIFECYCLE_HOST_ONLY.has(prop)) {
+          return rejectHostOnly(`lifecycle.${String(prop)}`);
+        }
+        if (
+          prop === 'onBeforeResume' ||
+          prop === 'onReady' ||
+          prop === 'onBeforeStop' ||
+          prop === 'onBotPurged' ||
+          prop === 'onRetention' ||
+          prop === 'onConversationRunEnded'
+        ) {
+          return (targetPluginId: string, fn: (...args: unknown[]) => unknown) => {
+            const op = `lifecycle.${prop}`;
+            if (!isActive()) {
+              onBlocked(op);
+              return noop;
+            }
+            assertOwnPluginId(op, targetPluginId);
+            const fenced = (...args: unknown[]) => {
+              if (!isActive()) return undefined;
+              return fn(...args);
+            };
+            const register = target[prop].bind(target) as (pid: string, cb: (...a: unknown[]) => unknown) => () => void;
+            return wrapDisposer(register(targetPluginId, fenced), trackDisposer);
+          };
+        }
+        if (prop === 'resetThread' || prop === 'subscribeConversation' || prop === 'refreshBeforeDispatch') {
+          return (...args: unknown[]) => {
+            if (!isActive()) {
+              throw guardInactiveError(`lifecycle.${prop}`);
+            }
+            return Reflect.apply(target[prop], target, args);
+          };
+        }
+        return bindFallbackProperty(target, prop);
+      },
+    });
+
+  const wrapUploads = (raw: KernelUploadsService): KernelUploadsService =>
+    new Proxy(raw, {
+      get(target, prop) {
+        if (prop === 'storeInboundAttachments' || prop === 'trashBotUploads' || prop === 'readOutboundFile') {
+          return (...args: unknown[]) => {
+            if (!isActive()) {
+              throw guardInactiveError(`uploads.${prop}`);
+            }
+            return Reflect.apply(target[prop], target, args);
+          };
+        }
+        return bindFallbackProperty(target, prop);
+      },
+    });
+
+  const wrapApprovals = (raw: ApprovalsController): ApprovalsController =>
+    new Proxy(raw, {
+      get(target, prop) {
+        if (APPROVALS_HOST_ONLY.has(prop)) {
+          return rejectHostOnly(`approvals.${String(prop)}`);
+        }
+        if (prop === 'registerRequesterResolver') {
+          return (targetPluginId: string, fn: Parameters<ApprovalsController['registerRequesterResolver']>[1]) => {
+            if (!isActive()) {
+              onBlocked('approvals.registerRequesterResolver');
+              return noop;
+            }
+            assertOwnPluginId('approvals.registerRequesterResolver', targetPluginId);
+            const fenced: typeof fn = (call) => {
+              if (!isActive()) return null;
+              return fn(call);
+            };
+            return wrapDisposer(target.registerRequesterResolver(targetPluginId, fenced), trackDisposer);
           };
         }
         return bindFallbackProperty(target, prop);
@@ -285,17 +481,75 @@ export function createGuardedPluginContext(options: {
           };
         }
         if (prop === 'publish') {
-          return (...args: Parameters<EventBus['publish']>) => {
+          return (event: Parameters<EventBus['publish']>[0]) => {
             if (!isActive()) {
               onBlocked('events.publish');
               return;
             }
-            return target.publish(...args);
+            if (!event || event.type !== 'plugin_event') {
+              throw new Error(
+                `Kernel plugin '${pluginId}' may only publish 'plugin_event' events (got '${String(event?.type)}')`,
+              );
+            }
+            const data = event.data;
+            if (!data || typeof data !== 'object' || data.pluginId !== pluginId) {
+              throw new Error(
+                `Kernel plugin '${pluginId}' cannot publish plugin_event for another plugin id ('${String(data?.pluginId)}')`,
+              );
+            }
+            return target.publish({
+              type: 'plugin_event',
+              data: {
+                pluginId,
+                topic: String(data.topic ?? ''),
+                ...(typeof data.botId === 'string' && data.botId.trim() ? { botId: data.botId.trim() } : {}),
+                payload: data.payload,
+              },
+            });
           };
         }
         return bindFallbackProperty(target, prop);
       },
     });
+
+  const GUARDED_SERVICE_PROPS = new Set<string>([
+    'http',
+    'harness',
+    'acp',
+    'channels',
+    'lifecycle',
+    'uploads',
+    'approvals',
+    'storage',
+    'events',
+  ]);
+
+  const buildFacade = (prop: string, raw: unknown): unknown =>
+    prop === 'http' ? wrapHttp(raw as KernelHttpService)
+      : prop === 'harness' ? wrapHarness(raw as KernelHarnessService)
+        : prop === 'acp' ? wrapAcp(raw as KernelAcpService)
+          : prop === 'channels' ? wrapChannels(raw as KernelChannelService)
+            : prop === 'lifecycle' ? wrapLifecycle(raw as KernelLifecycleService)
+              : prop === 'uploads' ? wrapUploads(raw as KernelUploadsService)
+                : prop === 'approvals' ? wrapApprovals(raw as ApprovalsController)
+                  : prop === 'storage' ? wrapStorage(raw as KernelStorageService)
+                    : wrapEvents(raw as EventBus);
+
+  const guardContext = (ctx: Context): Context =>
+    createGuardedPluginContext({ pluginId, pluginCtx: ctx, isActive, trackDisposer, onBlocked });
+
+  const facadeFor = (name: unknown): unknown => {
+    if (typeof name !== 'string') return undefined;
+    if (cachedFacades.has(name)) return cachedFacades.get(name);
+    if (!GUARDED_SERVICE_PROPS.has(name)) {
+      return (pluginCtx as unknown as { get(serviceName: string): unknown }).get(name);
+    }
+    const raw = Reflect.get(pluginCtx, name, pluginCtx);
+    if (!raw) return raw;
+    const facade = buildFacade(name, raw);
+    cachedFacades.set(name, facade);
+    return facade;
+  };
 
   const wrapCordisServices = (raw: Context[typeof Context.services]) =>
     new Proxy(raw, {
@@ -308,6 +562,18 @@ export function createGuardedPluginContext(options: {
             }
             const disposer = Reflect.apply(target.provide, target, args) as () => unknown;
             return wrapDisposer(disposer, trackDisposer);
+          };
+        }
+        if (prop === 'get') {
+          return (name: unknown) => facadeFor(name);
+        }
+        if (prop === 'set') {
+          return (name: unknown, value: unknown) => {
+            if (!isActive()) {
+              onBlocked('set');
+              return false;
+            }
+            return Reflect.apply(target.set, target, [name, value]);
           };
         }
         return bindFallbackProperty(target, prop);
@@ -326,18 +592,24 @@ export function createGuardedPluginContext(options: {
         cachedFacades.set(prop, facade);
         return facade;
       }
-      if (prop === 'http' || prop === 'harness' || prop === 'acp' || prop === 'channels' || prop === 'storage' || prop === 'events') {
-        const raw = Reflect.get(target, prop, target);
+      if (prop === Context.root) {
+        const raw = Reflect.get(target, prop, target) as Context | undefined;
         if (!raw) return raw;
-        const facade =
-          prop === 'http' ? wrapHttp(raw as KernelHttpService)
-            : prop === 'harness' ? wrapHarness(raw as KernelHarnessService)
-              : prop === 'acp' ? wrapAcp(raw as KernelAcpService)
-                : prop === 'channels' ? wrapChannels(raw as KernelChannelService)
-                  : prop === 'storage' ? wrapStorage(raw as KernelStorageService)
-                    : wrapEvents(raw as EventBus);
-        cachedFacades.set(prop, facade);
-        return facade;
+        const guardedRoot = guardContext(raw);
+        cachedFacades.set(prop, guardedRoot);
+        return guardedRoot;
+      }
+      if (prop === 'get') {
+        return (name: unknown) => facadeFor(name);
+      }
+      if (prop === 'extend' || prop === 'isolate' || prop === 'intercept') {
+        return (...args: unknown[]) => {
+          const method = Reflect.get(target, prop, target) as (...callArgs: unknown[]) => Context;
+          return guardContext(Reflect.apply(method, target, args));
+        };
+      }
+      if (typeof prop === 'string' && GUARDED_SERVICE_PROPS.has(prop)) {
+        return facadeFor(prop);
       }
       if (prop === 'provide') {
         return (...args: unknown[]) => {

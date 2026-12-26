@@ -30,13 +30,23 @@ export function hashApprovalArgs(args: Record<string, unknown>): string {
   return createHash('sha256').update(canonicalizeJson(args)).digest('hex');
 }
 
-/** `undefined` for older rows and for anything that is not exactly what `createApproval` writes. */
+/** `undefined` for older rows and for anything that does not satisfy the generic requester shape. */
 function toRequester(raw: unknown): ApprovalRequester | undefined {
   if (typeof raw !== 'string') return undefined;
   try {
-    const { source, name, role } = JSON.parse(raw) as Partial<ApprovalRequester>;
-    if (source !== 'feishu' || typeof name !== 'string' || (role !== 'owner' && role !== 'member')) return undefined;
-    return { source, name, role };
+    const parsed = JSON.parse(raw) as Partial<ApprovalRequester>;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    const { source, sourceLabel, name, role } = parsed;
+    if (typeof source !== 'string' || !source.trim()) return undefined;
+    if (typeof name !== 'string') return undefined;
+    if (role !== 'owner' && role !== 'member' && role !== 'external') return undefined;
+    if (sourceLabel !== undefined && typeof sourceLabel !== 'string') return undefined;
+    return {
+      source: source.trim(),
+      ...(sourceLabel !== undefined && sourceLabel.trim() ? { sourceLabel: sourceLabel.trim() } : {}),
+      name,
+      role,
+    };
   } catch {
     return undefined;
   }

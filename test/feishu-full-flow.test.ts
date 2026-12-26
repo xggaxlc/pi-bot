@@ -30,10 +30,18 @@ for (const stream of [process.stdout, process.stderr]) {
 
 const { app, platform } = await import('../src/server.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
-const { createLarkPlatformWith } = await import('../src/runtime/feishu/lark-platform.js');
-const { readFeishuSecret } = await import('../src/domain/feishu-secrets.js');
+const { createLarkPlatformWith } = await import('../kernel-plugins/feishu/server/lark-platform.js');
 const sdk = await import('@larksuiteoapi/node-sdk');
 await platform.ready;
+const feishuPlugin = platform.kernel.root.get('feishu' as never) as
+  | {
+      link: {
+        loader: unknown;
+        deps: { secrets: { read(botId: string): unknown; hasMetadata(botId: string): boolean } };
+      };
+    }
+  | undefined;
+if (!feishuPlugin) throw new Error('feishu kernel plugin is not active');
 
 type Sent = { replyTo?: string; chatId?: string; uuid: string; text: string };
 const sent: Sent[] = [];
@@ -85,7 +93,7 @@ http.defaults.adapter = async (config: { url?: string; method?: string; data?: u
   });
   return { ...answer(await res.json()), status: res.status };
 };
-(platform.feishuLink as unknown as { loader: unknown }).loader = async (deps: never) =>
+feishuPlugin.link.loader = async (deps: never) =>
   createLarkPlatformWith(deps, { loadSdk: async () => sdk, apiDomain: feishu.baseUrl });
 
 after(async () => {
@@ -123,7 +131,7 @@ for (const kind of ['native', 'acp'] as const) {
       assert.equal(put.status, 200);
     }
     const bot = platform.store.createBot((kind === 'native' ? { name: 'N', model: { provider: 'fake', modelId: 'fake-1' } } : { name: 'A', acpAgentId: 'fake' }) as never).id;
-    const base = `/api/bots/${bot}/feishu`;
+    const base = `/api/p/feishu/bots/${bot}`;
     const binding = async () => (await call('GET', base)).json.binding;
     sent.length = 0;
     confirmed = false;
@@ -184,7 +192,12 @@ for (const kind of ['native', 'acp'] as const) {
     assert.deepEqual((await call('DELETE', base)).json, { ok: true });
     await waitFor(() => socket().length === 0, 'connection closed');
     assert.deepEqual((await call('GET', base)).json, { binding: null });
-    assert.equal(readFeishuSecret(bot), undefined);
+    assert.equal(feishuPlugin.link.deps.secrets.read(bot), undefined);
+    assert.equal(feishuPlugin.link.deps.secrets.hasMetadata(bot), false);
+    const pluginSecretFile = path.join(w.data, 'secrets', 'plugins', 'feishu.json');
+    if (fs.existsSync(pluginSecretFile)) {
+      assert.equal(fs.readFileSync(pluginSecretFile, 'utf8').includes(SECRET_CANARY), false, 'plugin secret vault must not retain appSecret after unbind');
+    }
     for (const secret of [SECRET_CANARY, TOKEN_CANARY, 'dev_canary']) assert.ok(!printed.includes(secret), `log leaks ${secret}`);
   });
 }

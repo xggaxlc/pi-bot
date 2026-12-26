@@ -46,7 +46,6 @@ export const zhHansChatTools = {
   'chat.tool.cancelSubagent': "停止分身",
   'chat.tool.sendMessage': "向 Bot 发消息",
   'chat.tool.sendFile': "发送文件",
-  'chat.tool.feishuSend': "发到飞书群",
   'chat.tool.requestSecret': "请求安全凭据",
   'chat.tool.listSecrets': "查看已保存凭据",
   'chat.tool.reportToUser': "向用户汇报",

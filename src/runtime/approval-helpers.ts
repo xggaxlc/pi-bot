@@ -295,6 +295,16 @@ export interface SecretsRefusal {
 }
 
 /**
+ * Kernel tool path-arg lookup: a plain list of path-like arg keys, or the keys plus the tool's declared
+ * capability so a secrets hit keeps the tool's own capability (e.g. `bot.message`) instead of
+ * degrading to `fs.read.outside`.
+ */
+export type KernelToolPathLookup = (tool: string) =>
+  | readonly string[]
+  | { pathArgs?: readonly string[]; capability?: Capability }
+  | undefined;
+
+/**
  * 一条硬规则、两份候选源：文件工具看 `path` 参数，shell 工具看命令行。命中就返回 deny 的形状。
  *
  * 为什么 shell 也要算进来：`bash` 一直在硬规则之外 —— 策略 `allow`（含全局 `open`、后台 `auto_allow`）时
@@ -302,10 +312,26 @@ export interface SecretsRefusal {
  * 为什么仍然只用一个归属实现：候选五花八门，但「这个路径是不是凭据目录」必须只有一个答案，
  * 否则 `read` 拒、`bash` 放行这种漂移迟早重演。
  */
+function collectArgPathCandidates(args: Record<string, unknown>, keys: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === 'string' && val.trim() !== '') {
+      out.push(val);
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (typeof item === 'string' && item.trim() !== '') out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
 export function protectedSecretsRefusal(
   tool: string,
   args: Record<string, unknown>,
   root: string,
+  kernelToolPathArgs?: KernelToolPathLookup,
 ): SecretsRefusal | undefined {
   if (SHELL_TOOLS.has(tool)) {
     const hit = findProtectedSecretsInCommand(root, typeof args.command === 'string' ? args.command : '');
@@ -319,19 +345,31 @@ export function protectedSecretsRefusal(
     FS_READ_TOOLS.has(tool) ||
     FS_WRITE_TOOLS.has(tool) ||
     tool === 'send_file' ||
-    (tool === 'feishu_send' && typeof args.image === 'string' && args.image.trim() !== '') ||
     (tool === 'acp_run' && typeof args.cwd === 'string' && args.cwd.trim() !== '');
-  if (!covered) return undefined;
-  const rawPath = tool === 'acp_run' ? String(args.cwd) : tool === 'feishu_send' ? String(args.image) : typeof args.path === 'string' ? args.path : '.';
-  if (!isProtectedSecretsTarget(root, rawPath)) return undefined;
-  const capability: Capability = FS_WRITE_TOOLS.has(tool)
-    ? 'fs.write.outside'
-    : tool === 'send_file' || tool === 'feishu_send'
-      ? 'bot.message'
-      : tool === 'acp_run'
-        ? 'acp.delegate'
-        : 'fs.read.outside';
-  return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+  if (covered) {
+    const rawPath = tool === 'acp_run' ? String(args.cwd) : typeof args.path === 'string' ? args.path : '.';
+    if (isProtectedSecretsTarget(root, rawPath)) {
+      const capability: Capability = FS_WRITE_TOOLS.has(tool)
+        ? 'fs.write.outside'
+        : tool === 'send_file'
+          ? 'bot.message'
+          : tool === 'acp_run'
+            ? 'acp.delegate'
+            : 'fs.read.outside';
+      return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+    }
+  }
+  const lookup = kernelToolPathArgs?.(tool);
+  const info = lookup && !Array.isArray(lookup) ? (lookup as { pathArgs?: readonly string[]; capability?: Capability }) : undefined;
+  const dynamicKeys = lookup ? (Array.isArray(lookup) ? (lookup as readonly string[]) : info?.pathArgs) : undefined;
+  if (dynamicKeys && dynamicKeys.length > 0) {
+    for (const rawPath of collectArgPathCandidates(args, dynamicKeys)) {
+      if (isProtectedSecretsTarget(root, rawPath)) {
+        return { capability: info?.capability ?? 'fs.read.outside', refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
+      }
+    }
+  }
+  return undefined;
 }
 
 const log = createLogger('secrets-guard');

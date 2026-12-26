@@ -64,8 +64,11 @@ function findInMemoryWake(
   return run.queue.find((item) => item.deferredEntry?.requestId === requestId);
 }
 
-function defaultDiscardDisposition(sourceKind: AcpWakeSourceKind): 'cancel' | 'fail' {
-  return sourceKind === 'webhook_batch' ? 'fail' : 'cancel';
+function defaultDiscardDisposition(
+  sourceKind: AcpWakeSourceKind,
+  hooks?: { defaultDiscardDisposition?(kind: AcpWakeSourceKind): 'cancel' | 'fail' | undefined },
+): 'cancel' | 'fail' {
+  return hooks?.defaultDiscardDisposition?.(sourceKind) ?? (sourceKind === 'webhook_batch' ? 'fail' : 'cancel');
 }
 
 export function completePersistedWake(
@@ -98,7 +101,7 @@ export function discardPersistedWake(
       ...ref,
       reason,
       at: Date.now(),
-      disposition: disposition ?? defaultDiscardDisposition(ref.sourceKind),
+      disposition: disposition ?? defaultDiscardDisposition(ref.sourceKind, hooks),
     });
   } catch (error) {
     log.warn(`discarding ACP pending wake ${ref.sourceKind}:${ref.sourceId} failed:`, error);
@@ -120,7 +123,7 @@ export function recordPersistedWakeError(
         ...ref,
         reason: message || '对应的会话不存在',
         at: Date.now(),
-        disposition: defaultDiscardDisposition(ref.sourceKind),
+        disposition: defaultDiscardDisposition(ref.sourceKind, hooks),
       });
     } else {
       hooks.recordError(ref.conversationId, ref.requestId, message);
@@ -155,7 +158,7 @@ export function discardPendingWakeRetriesForConversation(
           ...scheduled.ref,
           reason,
           at: Date.now(),
-          disposition: defaultDiscardDisposition(scheduled.ref.sourceKind),
+          disposition: defaultDiscardDisposition(scheduled.ref.sourceKind, hooks),
         });
       } catch (error) {
         log.warn(`discarding retrying ACP wake ${scheduled.ref.sourceKind}:${scheduled.ref.sourceId} failed:`, error);
@@ -183,7 +186,7 @@ export function schedulePersistedWakeRetry(
         ...ref,
         reason: message || '对应的会话不存在',
         at: Date.now(),
-        disposition: defaultDiscardDisposition(ref.sourceKind),
+        disposition: defaultDiscardDisposition(ref.sourceKind, hooks),
       });
     } catch (hookError) {
       log.warn(`discarding ACP pending wake ${ref.sourceKind}:${ref.sourceId} failed:`, hookError);
@@ -330,7 +333,7 @@ export async function enqueuePersistedWake(
       ...ref,
       reason: '来源状态已变更，跳过投递',
       at: Date.now(),
-      disposition: defaultDiscardDisposition(ref.sourceKind),
+      disposition: defaultDiscardDisposition(ref.sourceKind, hooks),
     });
     return { conversationId: input.conversationId, submissionId: '', deduped: true };
   }
@@ -395,7 +398,7 @@ async function recoverOnePendingWake(
         ...ref,
         reason: '所属 Bot 不存在',
         at: now,
-        disposition: defaultDiscardDisposition(row.sourceKind),
+        disposition: defaultDiscardDisposition(row.sourceKind, hooks),
       });
       return 'settled';
     }
@@ -423,7 +426,7 @@ async function recoverOnePendingWake(
         ...ref,
         reason: '对应的会话不存在',
         at: now,
-        disposition: defaultDiscardDisposition(row.sourceKind),
+        disposition: defaultDiscardDisposition(row.sourceKind, hooks),
       });
       return 'settled';
     }
@@ -439,7 +442,7 @@ async function recoverOnePendingWake(
         ...ref,
         reason: '来源记录已结束或已删除',
         at: now,
-        disposition: defaultDiscardDisposition(row.sourceKind),
+        disposition: defaultDiscardDisposition(row.sourceKind, hooks),
       });
       return 'settled';
     }
@@ -488,7 +491,7 @@ async function recoverOnePendingWake(
         ...ref,
         reason: '来源记录已结束或已删除',
         at: Date.now(),
-        disposition: defaultDiscardDisposition(row.sourceKind),
+        disposition: defaultDiscardDisposition(row.sourceKind, hooks),
       });
       return 'settled';
     }

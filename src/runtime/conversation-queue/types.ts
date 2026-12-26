@@ -33,6 +33,8 @@ export interface ConversationQueueDeps {
   markWithdrawnReceipt?: (requestId: string) => void;
   /** abort 之后，把没被真正撤掉的（这一刻已经跑起来 / 已落地）意图撤掉。 */
   clearWithdrawnReceipt?: (requestId: string) => void;
+  /** Returns true when a queued entry kind must reject queue edits. */
+  isImmutableEntryKind?: (kind: string) => boolean;
 }
 
 /** 卡片答案 / 凭据回执 / 审批恢复：已在队内、排在旧队列之前时不应再整队撤一遍（D259）。 */

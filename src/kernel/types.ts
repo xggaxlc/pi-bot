@@ -8,8 +8,6 @@ import type { BrowserExtRelay } from '../runtime/browser-ext-relay.js';
 import type { CollabService } from '../runtime/collab-service.js';
 import type { ConversationService } from '../runtime/conversation-service.js';
 import type { EventBus } from '../runtime/events.js';
-import type { FeishuLink } from '../runtime/feishu/link.js';
-import type { FeishuService } from '../runtime/feishu/service.js';
 import type { FollowUpService } from '../runtime/followups.js';
 import type { ModelManager } from '../runtime/models.js';
 import type { SchedulerService } from '../runtime/scheduler.js';
@@ -21,9 +19,11 @@ import type { KernelAcpService } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
 import type { KernelHarnessService } from './harness-registry.js';
 import type { KernelHttpService } from './http-registry.js';
+import type { KernelLifecycleService } from './lifecycle-service.js';
 import type { KernelMediaService } from './media-service.js';
 import type { KernelSecretsService } from './secrets-vault.js';
 import type { KernelStorageService } from './storage-service.js';
+import type { KernelUploadsService } from './uploads-service.js';
 import type {
   KernelPluginView,
   KernelPluginsListResponse,
@@ -56,8 +56,8 @@ export interface KernelPluginHostApi {
 /**
  * Complete map of Pi-Bot core services exposed on the Cordis root `Context`.
  *
- * Plugins declare dependencies via `export const inject = ['swarms', 'feishu', ...]`
- * and receive typed access through `ctx.swarms`, `ctx.feishu`, etc.
+ * Plugins declare dependencies via `export const inject = ['swarms', ...]`
+ * and receive typed access through `ctx.swarms`, etc.
  */
 export interface PiBotCoreServices {
   store: DomainStore;
@@ -72,7 +72,6 @@ export interface PiBotCoreServices {
   scheduler: SchedulerService;
   followUps: FollowUpService;
   swarms: SwarmService;
-  feishu: { service: FeishuService; link: FeishuLink };
   webhooks: WebhookInboxService;
   browserExt: BrowserExtRelay;
   pluginServices: PluginServices;
@@ -80,9 +79,11 @@ export interface PiBotCoreServices {
   acp: KernelAcpService;
   channels: KernelChannelService;
   http: KernelHttpService;
+  lifecycle: KernelLifecycleService;
   media: KernelMediaService;
   secrets: KernelSecretsService;
   storage: KernelStorageService;
+  uploads: KernelUploadsService;
   plugins: KernelPluginHostApi;
   logger: (name: string) => ReturnType<typeof createLogger>;
 }
@@ -100,7 +101,6 @@ export interface CoreServicesBinding {
   scheduler: SchedulerService;
   followUps: FollowUpService;
   swarms: SwarmService;
-  feishu: { service: FeishuService; link: FeishuLink };
   webhooks: WebhookInboxService;
   browserExt: BrowserExtRelay;
 }

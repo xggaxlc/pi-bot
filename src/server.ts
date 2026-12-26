@@ -54,7 +54,6 @@ import { registerTemplates } from './routes/templates.js';
 import { registerThreads } from './routes/threads.js';
 import { registerTrash } from './routes/trash.js';
 import { registerWorkDecisions } from './routes/work-decisions.js';
-import { registerFeishu } from './routes/feishu.js';
 import { registerWebhooks } from './routes/webhooks.js';
 import { defaultAllowedHosts, hostGuard, parseAllowedHosts } from './routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
@@ -396,9 +395,6 @@ registerSwarms(app, platform);
 // ---------------------------------------------------------------- webhooks
 registerWebhooks(app, platform);
 
-// ------------------------------------------------------------------ feishu
-registerFeishu(app, platform);
-
 // --------------------------------------------------------- scheduled tasks
 registerSchedules(app, platform);
 
@@ -498,6 +494,9 @@ app.get('/api/events', async (c) => {
       // are buffered and replayed right after snapshot/delta (never dropped in the gap).
       unsubscribeEvents = platform.events.subscribe((event) => {
         if (closed) return;
+        // `plugin_event` is a server-side bus topic between kernel plugins: no browser client consumes it (the web
+        // app has no handler and plugin clients have no event-subscription API), so it is not forwarded over SSE.
+        if (event.type === 'plugin_event') return;
         // Global events go to every subscriber: one connection per tab carries this conversation *and* the
         // rest-of-app facts, so a page never needs a second EventSource (D45).
         if (botId && 'botId' in event.data && event.data.botId !== botId) return;

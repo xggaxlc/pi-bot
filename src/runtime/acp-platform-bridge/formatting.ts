@@ -1,5 +1,4 @@
 import type { ScheduledDelivery, ScheduledTask, ScheduledTaskRun } from '../../domain/types.js';
-import { FEISHU_SEND_TOOL } from '../../domain/feishu-send.js';
 import { BROWSER_EXT_DECLARED_TOOL_NAMES } from '../../plugins/browser-ext.js';
 import { SWARM_COORDINATOR_BLOCKED_TOOLS } from '../session-kind.js';
 import type { AcpBridgeSessionKind } from './types.js';
@@ -97,7 +96,6 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
     for (const name of FOLLOWUP_READ_TOOL_NAMES) allowed.add(name);
     allowed.add('skill_promote');
     allowed.add('platform');
-    allowed.add(FEISHU_SEND_TOOL);
     // 主对话保留 `report_to_user` 供 `kind: 'decision'` 挂决定卡；非 decision 会在服务端拒绝。
     for (const name of WORKER_ONLY_TOOL_NAMES) allowed.add(name);
   }
@@ -121,7 +119,6 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
     for (const name of FOLLOWUP_READ_TOOL_NAMES) allowed.add(name);
     allowed.add('skill_promote');
     allowed.add('platform');
-    allowed.add(FEISHU_SEND_TOOL);
   }
   if (sessionKind === 'swarm') {
     for (const name of SWARM_MEMBER_TOOL_NAMES) allowed.add(name);

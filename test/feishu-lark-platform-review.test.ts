@@ -1,14 +1,14 @@
 /**
- * Review regression tests for `src/runtime/feishu/lark-platform.ts` and `src/runtime/feishu/platform.ts`.
+ * Review regression tests for `kernel-plugins/feishu/server/lark-platform.ts` and `kernel-plugins/feishu/server/platform.ts`.
  * Uses only local fake HTTP/WS servers and in-process SDK adapters. Never contacts real Feishu.
  */
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import test from 'node:test';
 import type * as LarkSdk from '@larksuiteoapi/node-sdk';
-import { createLarkPlatformWith } from '../src/runtime/feishu/lark-platform.js';
-import { FeishuRegisterError, type FeishuConnectionProblem } from '../src/runtime/feishu/platform.js';
-import { FeishuSendRejected } from '../src/runtime/feishu/transport.js';
+import { createLarkPlatformWith } from '../kernel-plugins/feishu/server/lark-platform.js';
+import { FeishuRegisterError, type FeishuConnectionProblem } from '../kernel-plugins/feishu/server/platform.js';
+import { FeishuSendRejected } from '../kernel-plugins/feishu/server/transport.js';
 import {
   APP_ID,
   AUTH_URL_CANARY,
@@ -289,7 +289,7 @@ test('send: token-invalid codes clear cache and resend once with same uuid; repe
   }
 });
 
-test('connect: validates appId, reports terminal code with/without data, handles initial timeout and recovery, deduplicates state+problem', { timeout: 5_000 }, async () => {
+test('connect: validates appId, reports terminal code with/without data, handles initial timeout and recovery, deduplicates state+problem', { timeout: 10_000 }, async () => {
   const cap = captureConsole();
   let endpointMode: 'with_data' | 'without_data' | 'delay_then_ok' = 'with_data';
   const fake = await startFakeFeishu((req, res) => {
@@ -307,7 +307,7 @@ test('connect: validates appId, reports terminal code with/without data, handles
             data: { URL: fake.wsUrl, ClientConfig: { PingInterval: 120, ReconnectCount: -1, ReconnectInterval: 0.05, ReconnectNonce: 0 } },
           });
         }
-      }, 220).unref();
+      }, 450).unref();
     }
   });
   try {
@@ -335,12 +335,13 @@ test('connect: validates appId, reports terminal code with/without data, handles
     assert.equal(loaded, false, 'invalid appId must not load SDK');
 
     // 2. Non-zero endpoint code WITH data -> disconnected { terminal: true, code: 1000040345 }.
-    const platform = createLarkPlatformWith(
+    // Use generous connectTimeoutMs so loopback HTTP never races the timer under parallel CI load.
+    const platformError = createLarkPlatformWith(
       { credentials: credsLookup },
-      { apiDomain: fake.baseUrl, connectTimeoutMs: 100 },
+      { apiDomain: fake.baseUrl, connectTimeoutMs: 400 },
     );
     const events1: Array<{ state: string; problem?: FeishuConnectionProblem }> = [];
-    const conn1 = await platform.connect(CREDS, BOT_OPEN_ID, {
+    const conn1 = await platformError.connect(CREDS, BOT_OPEN_ID, {
       onMessage: async () => {},
       onGroupLost: async () => {},
       onState: (state, problem) => events1.push({ state, ...(problem ? { problem } : {}) }),
@@ -348,7 +349,7 @@ test('connect: validates appId, reports terminal code with/without data, handles
     await waitFor(() => events1.some((e) => e.state === 'disconnected' && e.problem?.terminal === true), 'terminal with data');
     assert.deepEqual(events1.at(-1), { state: 'disconnected', problem: { terminal: true, code: 1000040345 } });
     assertNoCanaries(events1, 'events1');
-    await new Promise((r) => setTimeout(r, 130));
+    await new Promise((r) => setTimeout(r, 450));
     assert.equal(events1.filter((e) => e.state === 'disconnected').length, 1, 'connect timer must be cleared on onError');
     await conn1.close();
     // close() must not overwrite terminal problem with bare disconnected.
@@ -357,7 +358,7 @@ test('connect: validates appId, reports terminal code with/without data, handles
     // 3. Non-zero endpoint code WITHOUT data -> disconnected { terminal: true, code: 1000040346 }.
     endpointMode = 'without_data';
     const events2: Array<{ state: string; problem?: FeishuConnectionProblem }> = [];
-    const conn2 = await platform.connect(CREDS, BOT_OPEN_ID, {
+    const conn2 = await platformError.connect(CREDS, BOT_OPEN_ID, {
       onMessage: async () => {},
       onGroupLost: async () => {},
       onState: (state, problem) => events2.push({ state, ...(problem ? { problem } : {}) }),
@@ -368,6 +369,10 @@ test('connect: validates appId, reports terminal code with/without data, handles
     await conn2.close();
 
     // 4. First connect timeout emits { terminal: false }, then SDK connecting later transitions back to connected.
+    const platform = createLarkPlatformWith(
+      { credentials: credsLookup },
+      { apiDomain: fake.baseUrl, connectTimeoutMs: 150 },
+    );
     endpointMode = 'delay_then_ok';
     const events3: Array<{ state: string; problem?: FeishuConnectionProblem }> = [];
     const conn3 = await platform.connect(CREDS, BOT_OPEN_ID, {

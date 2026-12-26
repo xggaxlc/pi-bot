@@ -447,7 +447,9 @@ export function collectAllSecretValuesForRedaction(): string[] {
       // ignore unreadable/corrupt file during defensive redaction scan
     }
   }
-  // Feishu app secrets (`_feishu/<botId>.json`, same vault format). The app id is not a secret.
+  // Legacy Feishu app secrets (`_feishu/<botId>.json`, same vault format): the migration keeps these files on disk
+  // for rollback safety and no longer uses them, so their APP_SECRET must still be redacted from output. The app id
+  // is not a secret.
   const feishuDir = path.join(PATHS.secrets, '_feishu');
   if (fs.existsSync(feishuDir)) {
     try {

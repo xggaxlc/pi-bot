@@ -8,9 +8,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
-import type { FeishuBindingRecord, FeishuMessageRecord } from '../src/db/feishu.js';
-import type { FeishuHookContext } from '../src/runtime/feishu/hooks.js';
-import type { FeishuChatInfo, FeishuTransport } from '../src/runtime/feishu/transport.js';
+import type { FeishuBindingRecord, FeishuMessageRecord } from '../kernel-plugins/feishu/server/db.js';
+import type { FeishuHookContext } from '../kernel-plugins/feishu/server/hooks.js';
+import type { FeishuChatInfo, FeishuTransport } from '../kernel-plugins/feishu/server/transport.js';
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-feishu-access-'));
 process.env.PI_BOT_DATA = data;
@@ -18,13 +18,23 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 
 const { app, platform } = await import('../src/server.js');
-const F = await import('../src/db/feishu.js');
-const { setFeishuAccessMode } = await import('../src/db/feishu-access.js');
-const { checkBeforeSubmit, FEISHU_GROUP_WARNING_TEXT, GROUP_CHECK_LIMITS, GROUP_CHECK_TTL_MS, isAllowed } = await import('../src/runtime/feishu/access.js');
-const { judgeFeishuMessage } = await import('../src/runtime/feishu/binding.js');
-const { FEISHU_LIMITS } = await import('../src/runtime/feishu/limits.js');
+const { KernelUploadsService } = await import('../src/kernel/uploads-service.js');
+const F = await import('../kernel-plugins/feishu/server/db.js');
+const { createFeishuSchema } = await import('../kernel-plugins/feishu/server/schema.js');
+const { createFeishuSecretStore } = await import('../kernel-plugins/feishu/server/secrets.js');
+const { setFeishuAccessMode } = await import('../kernel-plugins/feishu/server/db-access.js');
+const { checkBeforeSubmit, FEISHU_GROUP_WARNING_TEXT, GROUP_CHECK_LIMITS, GROUP_CHECK_TTL_MS, isAllowed } = await import('../kernel-plugins/feishu/server/access.js');
+const { judgeFeishuMessage } = await import('../kernel-plugins/feishu/server/binding.js');
+const { FEISHU_LIMITS } = await import('../kernel-plugins/feishu/server/limits.js');
+const { noopLogger } = await import('../kernel-plugins/feishu/server/types.js');
+
+const feishu = platform.kernel.root.get('feishu') as import('../kernel-plugins/feishu/index.js').FeishuPluginService;
+const feishuDb = new DatabaseSync(path.join(platform.kernel.storage.dataDir('feishu'), 'feishu.db'));
+const secretStore = createFeishuSecretStore(feishuDb, platform.kernel.secrets.scoped('feishu'));
+const uploads = new KernelUploadsService();
 
 after(async () => {
+  feishuDb.close();
   await platform.stop();
   fs.rmSync(data, { recursive: true, force: true });
 });
@@ -35,7 +45,7 @@ const BOT_ID_OPEN = 'ou_bot_full_secret_0000';
 
 function memoryDb(): DatabaseSync {
   const db = new DatabaseSync(':memory:');
-  F.createFeishuSchema(db);
+  createFeishuSchema(db);
   return db;
 }
 
@@ -96,6 +106,9 @@ function makeCtx(
   return {
     db,
     store: { getBot: () => undefined },
+    uploads,
+    media: { metadata: async () => ({}) },
+    log: noopLogger,
     limits: { ...FEISHU_LIMITS, ...opts.limits } as typeof FEISHU_LIMITS,
     now: opts.now ?? (() => 1_000),
     transport: opts.transport ?? (() => undefined),
@@ -406,19 +419,19 @@ test('setFeishuAccessMode CAS refuses waiting_group, stale epoch, new appId, and
 
 test('onMessage acknowledges without awaiting chatInfo group check', async () => {
   const botId = newBot('FastAck');
-  const db = platform.db.db;
+  const db = feishuDb;
   const binding = bind(db, botId, 'oc_ack');
   setFeishuAccessMode(db, binding, 'everyone', Date.now());
   let chatChecked = 0;
   let releaseChat!: () => void;
   const chatGate = new Promise<void>((res) => { releaseChat = res; });
-  platform.feishu.attachTransport(fakeTransport(async () => {
+  feishu.service.attachTransport(fakeTransport(async () => {
     chatChecked += 1;
     await chatGate;
-    return { external: false, chatStatus: 'normal', name: '群' };
+    return { external: false, chatStatus: 'normal', name: '内部群' };
   }));
 
-  const res = await platform.feishu.onMessage(botId, {
+  const res = await feishu.service.onMessage(botId, {
     messageId: 'om_fast_1',
     chatId: 'oc_ack',
     chatType: 'group',
@@ -434,12 +447,12 @@ test('onMessage acknowledges without awaiting chatInfo group check', async () =>
   // Release any background intake check before moving on.
   releaseChat();
   assert.ok(chatChecked <= 1);
-  platform.feishu.attachTransport(undefined);
+  feishu.service.attachTransport(undefined);
 });
 
-test('PUT /api/bots/:id/feishu/access: validation, 409 states, unbind race, owner change reset, and no full open_id', async () => {
+test('PUT /api/p/feishu/bots/:id/access: validation, 409 states, unbind race, owner change reset, and no full open_id', async () => {
   const botId = newBot('AccessRoute');
-  const db = platform.db.db;
+  const db = feishuDb;
   const responses: string[] = [];
   const call = async (method: string, url: string, body?: string | object) => {
     const res = await app.request(`http://localhost${url}`, {
@@ -454,70 +467,69 @@ test('PUT /api/bots/:id/feishu/access: validation, 409 states, unbind race, owne
   };
 
   // Unbound -> 409.
-  assert.equal((await call('PUT', `/api/bots/${botId}/feishu/access`, { mode: 'everyone' })).status, 409);
+  assert.equal((await call('PUT', `/api/p/feishu/bots/${botId}/access`, { mode: 'everyone' })).status, 409);
 
   // Unknown bot -> 404.
-  assert.equal((await call('PUT', '/api/bots/nobody/feishu/access', { mode: 'everyone' })).status, 404);
+  assert.equal((await call('PUT', '/api/p/feishu/bots/nobody/access', { mode: 'everyone' })).status, 404);
 
   // Waiting group -> 409.
   F.insertFeishuBinding(db, { botId, appId: 'cli_00000000000000a1', botOpenId: BOT_ID_OPEN, expectedOwnerOpenId: OWNER_ID, now: 1 });
-  const waitingRes = await call('PUT', `/api/bots/${botId}/feishu/access`, { mode: 'everyone' });
+  const waitingRes = await call('PUT', `/api/p/feishu/bots/${botId}/access`, { mode: 'everyone' });
   assert.equal(waitingRes.status, 409);
   assert.match(waitingRes.json.error, /先绑定群/);
 
   // Bind group -> invalid bodies return 400.
   F.activateFeishuBinding(db, botId, { openId: OWNER_ID, name: '甲' }, { id: 'oc_r1', name: '群1' }, 2);
   for (const bad of ['{bad', '', '{}', '[]', 'null', { mode: 'all' }, { mode: true }, { mode: 'everyone', extra: 1 }]) {
-    const r = await call('PUT', `/api/bots/${botId}/feishu/access`, bad);
+    const r = await call('PUT', `/api/p/feishu/bots/${botId}/access`, bad);
     assert.equal(r.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
     assert.match(r.json.error, /[\u4e00-\u9fa5]/);
   }
 
   // Turn ON and OFF.
-  const on = await call('PUT', `/api/bots/${botId}/feishu/access`, { mode: 'everyone' });
+  const on = await call('PUT', `/api/p/feishu/bots/${botId}/access`, { mode: 'everyone' });
   assert.equal(on.status, 200);
   assert.equal(on.json.binding.accessMode, 'everyone');
   assert.equal(F.getFeishuBinding(db, botId)!.accessMode, 'everyone');
 
   // When credentials are enabled on this host (and a loader is present), a group warning surfaces via binding.lastError.
-  const { writeFeishuSecret } = await import('../src/domain/feishu-secrets.js');
   const activeBinding = F.getFeishuBinding(db, botId)!;
-  const linkAny = platform.feishuLink as unknown as { loader?: unknown };
+  const linkAny = feishu.link as unknown as { loader?: unknown };
   const origLoader = linkAny.loader;
   linkAny.loader = async () => { throw new Error('unused'); };
   try {
-    writeFeishuSecret(botId, { appId: activeBinding.appId, appSecret: 'fake-secret', enabledOn: platform.feishuLink.here }, Date.now());
+    secretStore.write(botId, { appId: activeBinding.appId, appSecret: 'fake-secret', enabledOn: feishu.link.here }, Date.now());
     F.setFeishuWarning(db, activeBinding, 'group', FEISHU_GROUP_WARNING_TEXT.external_group);
-    const warnedState = await call('GET', `/api/bots/${botId}/feishu`);
+    const warnedState = await call('GET', `/api/p/feishu/bots/${botId}`);
     assert.equal(warnedState.json.binding.lastError, FEISHU_GROUP_WARNING_TEXT.external_group);
     F.setFeishuWarning(db, activeBinding, 'group', '');
-    const clearedState = await call('GET', `/api/bots/${botId}/feishu`);
+    const clearedState = await call('GET', `/api/p/feishu/bots/${botId}`);
     assert.equal(clearedState.json.binding.lastError, undefined);
   } finally {
     linkAny.loader = origLoader;
   }
 
   // Change owner resets access mode to owner (while waiting and after re-activating).
-  const rebind = await call('POST', `/api/bots/${botId}/feishu/rebind`, { changeOwner: true });
+  const rebind = await call('POST', `/api/p/feishu/bots/${botId}/rebind`, { changeOwner: true });
   assert.equal(rebind.status, 200);
   assert.equal(F.getFeishuBinding(db, botId)!.accessMode, 'owner');
   F.activateFeishuBinding(db, botId, { openId: 'ou_new_full_secret_9999', name: '乙' }, { id: 'oc_r2', name: '群2' }, 3);
-  const afterRebind = await call('GET', `/api/bots/${botId}/feishu`);
+  const afterRebind = await call('GET', `/api/p/feishu/bots/${botId}`);
   assert.equal(afterRebind.json.binding.accessMode, 'owner');
 
   // Unbind in progress -> 409 and nothing written.
-  const origBusy = platform.feishuLink.busy.bind(platform.feishuLink);
-  (platform.feishuLink as { busy: (id: string) => boolean }).busy = (id: string) => id === botId;
+  const origBusy = feishu.link.busy.bind(feishu.link);
+  (feishu.link as { busy: (id: string) => boolean }).busy = (id: string) => id === botId;
   try {
-    const busyRes = await call('PUT', `/api/bots/${botId}/feishu/access`, { mode: 'everyone' });
+    const busyRes = await call('PUT', `/api/p/feishu/bots/${botId}/access`, { mode: 'everyone' });
     assert.equal(busyRes.status, 409);
     assert.equal(F.getFeishuBinding(db, botId)!.accessMode, 'owner');
   } finally {
-    (platform.feishuLink as { busy: (id: string) => boolean }).busy = origBusy;
+    (feishu.link as { busy: (id: string) => boolean }).busy = origBusy;
   }
 
   // Unbound while request body is being parsed -> 409 and row stays gone.
-  const res = await app.request(`http://localhost/api/bots/${botId}/feishu/access`, {
+  const res = await app.request(`http://localhost/api/p/feishu/bots/${botId}/access`, {
     method: 'PUT',
     headers: { 'content-type': 'application/json' },
     body: new ReadableStream({

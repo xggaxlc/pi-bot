@@ -1,5 +1,3 @@
-import { FEISHU_SEND_TOOL } from '../../../domain/feishu-send.js';
-import { FEISHU_SEND_TEXT } from '../../feishu/outbox.js';
 import type { PluginServices } from '../../services.js';
 import {
   ASSIGNMENT_ASSIGN_REFUSAL,
@@ -39,7 +37,6 @@ import type {
 } from '../types.js';
 import { awaitBridgeToolApproval } from '../bridge-approval.js';
 import { isBrowserBridgeTool, runBrowserBridgeTool } from './browser.js';
-import { runFeishuSendTool } from './feishu.js';
 import { isFollowUpBridgeTool, runFollowUpBridgeTool } from './followups.js';
 import {
   isPlatformMcpBridgeTool,
@@ -47,7 +44,7 @@ import {
   runPlatformMcpListTool,
 } from './mcp.js';
 import { runMemoryFilesTool, runMemorySearchTool, runMemoryTool } from './memory.js';
-import { runReportToUserTool, runSendFileTool, runSendMessageTool } from './messaging.js';
+import { resolveAcpWorkspaceRoot, runReportToUserTool, runSendFileTool, runSendMessageTool } from './messaging.js';
 import { runPlatformAdminBridgeTool } from './platform-admin.js';
 import { RemoteBashHost, runEnvListTool, runListBotsTool } from './platform.js';
 import {
@@ -110,7 +107,6 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
       isError: true,
     };
   }
-  if (toolName === FEISHU_SEND_TOOL) return { text: FEISHU_SEND_TEXT.session, isError: true };
   if (toolName === 'skill_promote' && (sessionKind === 'swarm' || sessionKind === 'swarm_coordinator')) {
     return { text: SWARM_SKILL_PROMOTE_REFUSAL, isError: true };
   }
@@ -264,12 +260,19 @@ export async function dispatchBridgeTool(
   const allowed = allowedToolsForKind(context.sessionKind);
   if (!allowed.has(toolName)) {
     if (services.kernelAcpTools?.hasTool(toolName)) {
+      const dispatchContext: AcpBridgeSessionContext = context.resolveWorkspaceRoot
+        ? context
+        : {
+            ...context,
+            resolveWorkspaceRoot: () =>
+              resolveAcpWorkspaceRoot(services, bot, context.conversationId, deps.options.acpConfigPath),
+          };
       return await services.kernelAcpTools.dispatchTool({
-        context,
+        context: dispatchContext,
         toolName,
         args,
         approve: async (label) => {
-          const outcome = await awaitBridgeToolApproval({ deps, services, context, toolName, args, label });
+          const outcome = await awaitBridgeToolApproval({ deps, services, context: dispatchContext, toolName, args, label });
           if (!outcome.ok) return outcome;
           return {
             ok: true,
@@ -313,8 +316,6 @@ export async function dispatchBridgeTool(
       return await runMemorySearchTool(services, context.conversationId, args);
     case 'send_file':
       return await runSendFileTool(services, bot, context.conversationId, args, deps.options.acpConfigPath);
-    case FEISHU_SEND_TOOL:
-      return await runFeishuSendTool(deps, services, context, bot, args);
     case 'env_list':
       return runEnvListTool();
     case 'remote_bash':

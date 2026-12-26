@@ -44,8 +44,8 @@ export type ThreadDoc = {
   frozenExtensions?: string;
   /** ACP 直连智能体会话对应的外部 sessionId（可选）。 */
   acpSessionId?: string;
-  /** 当前 ACP 会话已经收到的飞书群说明（可选；未接入时无此键）。 */
-  acpFeishuPrompt?: string;
+  /** 当前 ACP 会话已经收到的动态插件提示词段快照（按 section id 索引；版本保持 1）。 */
+  acpPromptSnapshots?: Record<string, string>;
   /**
    * Which machine this conversation's tools run on (R-d, D169): an id from `environments.yaml`, or `''` to follow
    * the bot's `defaultEnv` (and then `local`). Set from the UI (W-r2), read at the next tool call — there is no tool

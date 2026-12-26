@@ -9,6 +9,7 @@ import { ProcessStepGroup } from '../ProcessStepGroup';
 import { HandoffTraceItem } from './HandoffTraceItem';
 import { formatTime, resolveExecutorDisplayBot } from './handoffDescribe';
 import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
+import { useToolLabelsVersion } from '../../../plugins';
 
 /**
  * 执行控制台的**完整会话时间线**：按会话自己的顺序画每一行 —— 上一轮（复用分身会话时的更早一轮）的委派方消息与
@@ -46,6 +47,8 @@ export const HandoffTimeline: React.FC<HandoffTimelineProps> = ({
   onOpenLightbox,
   onOpenImage,
 }) => {
+  // Rebuild the timeline view when a late-loaded plugin registers tool labels.
+  useToolLabelsVersion();
   const view =
     timelineView ?? buildHandoffTimelineView(rows, { showThinking, showTools });
   const headerBot = resolveExecutorDisplayBot(executorBot, executorName, subagent);

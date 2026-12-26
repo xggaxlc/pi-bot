@@ -18,6 +18,7 @@ import { MessageRenderer, parseMessageContent } from './MessageRenderer';
 import { mergeLiveProcessGroup, type ProcessGroupView } from '../../lib/processGroup';
 import { ProcessStepGroup } from './ProcessStepGroup';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 
 export interface LiveBubbleProps {
   /** 这一轮是否在跑。 */
@@ -68,6 +69,7 @@ export const LiveBubble = React.memo(function LiveBubble({
   onSelectBot,
 }: LiveBubbleProps) {
   const { t } = useI18n();
+  useToolLabelsVersion();
   if (!running || blockingCompaction) return null;
   if (waitingForUser) return <div role="status" className="pl-11 text-sm text-[var(--text-muted)]">{t('chat.live.waitingForUser')}</div>;
 

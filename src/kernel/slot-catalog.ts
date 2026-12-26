@@ -8,7 +8,7 @@ export const KERNEL_UI_SLOT_CATALOG: readonly KernelPluginSlotCatalogEntry[] = O
     name: 'entry.renderer',
     shape: 'keyed',
     description: 'Mounted in ChatEntryRow to render custom chat transcript entry kinds (keyed by entry.kind).',
-    props: '{ entry: ThreadEntry; activeBot: BotConfig | null; allBots: BotConfig[] }',
+    props: '{ entry: ThreadEntry; activeBot: BotConfig | null; allBots: BotConfig[]; displayTs: number; onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void }',
   },
   {
     name: 'inspector.section',
@@ -31,8 +31,8 @@ export const KERNEL_UI_SLOT_CATALOG: readonly KernelPluginSlotCatalogEntry[] = O
   {
     name: 'bot.settings.tab',
     shape: 'keyed',
-    description: 'Mounted in EditBotModal as extra bot configuration tabs (keyed by tab id; meta: { id, label, shortLabel? }).',
-    props: '{ bot: BotConfig | null }',
+    description: 'Mounted in EditBotModal as extra bot configuration tabs (keyed by tab id; meta: { id, label, shortLabel?, icon? }).',
+    props: '{ bot: BotConfig | null; active: boolean; modalOpen: boolean }',
   },
   {
     name: 'app.settings.tab',

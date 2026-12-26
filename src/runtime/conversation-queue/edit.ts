@@ -40,8 +40,16 @@ export async function editQueueItem(
         const inbox = await tx.doc(InboxDoc, cid);
         const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
         if (!item || !('content' in item)) return false;
-        // The sender label lives in the content: rewriting it would turn a labelled group message into anonymous text.
-        if (item.entry?.kind === 'app.feishu-message') return false;
+        // Labelled external channel entries stay immutable so rewriting cannot strip sender metadata.
+        const entryKind = item.entry?.kind;
+        const entryImmutable = (item.entry?.data as { immutable?: unknown } | undefined)?.immutable === true;
+        if (
+          entryImmutable ||
+          entryKind === 'app.kernel-channel-message' ||
+          (entryKind && this.deps.isImmutableEntryKind?.(entryKind))
+        ) {
+          return false;
+        }
 
         const shouldKeep = (name: string, storedName: string, url?: string): boolean =>
           shouldKeepQueuedImage(name, storedName, url, options);

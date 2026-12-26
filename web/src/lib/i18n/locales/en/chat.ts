@@ -313,8 +313,6 @@ export const enChat = {
   'chat.row.extDelegatePrefix': "Delegated to external agent: ",
   'chat.row.skillPrefix': "Invoked skill: ",
   'chat.row.you': "You",
-  'chat.row.feishuLabel': "Feishu",
-  'chat.row.feishuMemberBadge': "Member",
   'chat.row.justNow': "Just now",
   'chat.row.replyLabel': "Reply: ",
   'chat.row.collapse': "Collapse",

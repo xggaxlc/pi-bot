@@ -3,6 +3,13 @@ import type { BotConfig, ThreadKind } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { neutralizeProtocolTags, neutralizeSkillTags } from '../security/external-content.js';
 import { assertValidKernelToolName } from './loader-utils.js';
+import {
+  cloneToolMeta,
+  effectiveToolMeta,
+  resolveToolRisk,
+  type KernelToolActivityCategory,
+  type KernelToolMeta,
+} from './tool-meta.js';
 
 const log = createLogger('kernel-harness');
 
@@ -11,6 +18,8 @@ export interface KernelExtensionRegistration {
   extension: Extension;
   /** Per-tool risk classification. Any tool not explicitly `'read'` fails closed to `'write'`. */
   toolRisks?: Record<string, 'read' | 'write'>;
+  /** Optional declarative per-tool metadata (`capability` is only honored for built-in plugins). */
+  toolMeta?: Record<string, KernelToolMeta>;
   /** Install globally in `Registry` (e.g. durable task definitions) rather than selecting per bot. */
   global?: boolean;
   /** Optional filter restricting which thread kinds receive this extension (defaults to all). */
@@ -25,6 +34,12 @@ interface StoredRegistration extends KernelExtensionRegistration {
   installed: boolean;
 }
 
+interface IndexedTool {
+  pluginId: string;
+  risk: 'read' | 'write';
+  meta?: KernelToolMeta;
+}
+
 /**
  * Dynamic `pi-durable` extension registry for Cordis Kernel Plugins.
  *
@@ -37,7 +52,8 @@ export class KernelHarnessService {
   private reservedToolNames: ReadonlySet<string> = new Set();
   private readonly registrations = new Map<string, StoredRegistration[]>();
   private readonly extensionNames = new Map<string, string>();
-  private readonly toolIndex = new Map<string, { pluginId: string; risk: 'read' | 'write' }>();
+  private readonly toolIndex = new Map<string, IndexedTool>();
+  private readonly builtinPlugins = new Set<string>();
 
   bindRuntime(deps: {
     registry: Registry;
@@ -116,8 +132,9 @@ export class KernelHarnessService {
       this.extensionNames.set(extName, input.pluginId);
 
       for (const toolName of toolNames) {
-        const risk = input.toolRisks?.[toolName] === 'read' ? 'read' : 'write';
-        this.toolIndex.set(toolName, { pluginId: input.pluginId, risk });
+        const meta = cloneToolMeta(input.toolMeta?.[toolName]);
+        const risk = resolveToolRisk(input.toolRisks?.[toolName], meta?.risk);
+        this.toolIndex.set(toolName, { pluginId: input.pluginId, risk, meta });
       }
     } catch (error) {
       this.removeRecord(rec);
@@ -129,13 +146,24 @@ export class KernelHarnessService {
     };
   }
 
+  /**
+   * Mark whether a plugin is built-in. Only built-in plugins may map `toolMeta.capability` to a
+   * non-extension capability; third-party plugins remain fail-closed.
+   */
+  setPluginBuiltin(pluginId: string, builtin: boolean): void {
+    if (builtin) this.builtinPlugins.add(pluginId);
+    else this.builtinPlugins.delete(pluginId);
+  }
+
   removePlugin(pluginId: string): void {
     const list = this.registrations.get(pluginId);
-    if (!list) return;
-    for (const rec of list.slice()) {
-      this.removeRecord(rec);
+    if (list) {
+      for (const rec of list.slice()) {
+        this.removeRecord(rec);
+      }
+      this.registrations.delete(pluginId);
     }
-    this.registrations.delete(pluginId);
+    this.builtinPlugins.delete(pluginId);
   }
 
   private removeRecord(rec: StoredRegistration): void {
@@ -225,6 +253,26 @@ export class KernelHarnessService {
 
   toolRiskOf(toolName: string): 'read' | 'write' | undefined {
     return this.toolIndex.get(toolName)?.risk;
+  }
+
+  isBuiltinTool(toolName: string): boolean {
+    const entry = this.toolIndex.get(toolName);
+    return entry ? this.builtinPlugins.has(entry.pluginId) : false;
+  }
+
+  toolMetaOf(toolName: string): KernelToolMeta | undefined {
+    const entry = this.toolIndex.get(toolName);
+    if (!entry) return undefined;
+    return effectiveToolMeta(entry.meta, this.builtinPlugins.has(entry.pluginId));
+  }
+
+  toolPathArgsOf(toolName: string): readonly string[] | undefined {
+    const pathArgs = this.toolIndex.get(toolName)?.meta?.pathArgs;
+    return pathArgs && pathArgs.length > 0 ? pathArgs : undefined;
+  }
+
+  toolActivityCategoryOf(toolName: string): KernelToolActivityCategory | undefined {
+    return this.toolIndex.get(toolName)?.meta?.activityCategory;
   }
 
   toolsOf(pluginId: string): Array<{ name: string; risk: 'read' | 'write' }> {

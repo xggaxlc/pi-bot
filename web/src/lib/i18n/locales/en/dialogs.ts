@@ -93,7 +93,7 @@ export const enDialogs = {
   'dialogs.createBot.soulPlaceholder': 'Define Bot persona, goals, and guidelines (leave blank for default)',
 
   'dialogs.editBot.title': 'Edit Bot',
-  'dialogs.editBot.desc': 'Configure basic info, persona & memory, model & runtime, security & skills, and Feishu. ID cannot be changed.',
+  'dialogs.editBot.desc': 'Configure basic info, persona & memory, model & runtime, and security & skills. ID cannot be changed.',
   'dialogs.editBot.tabsAria': 'Edit Bot sections',
   'dialogs.editBot.loading': 'Loading…',
   'dialogs.editBot.tab.basic': 'Basic Info',
@@ -104,8 +104,6 @@ export const enDialogs = {
   'dialogs.editBot.tab.runtimeShort': 'Runtime',
   'dialogs.editBot.tab.security': 'Security & Skills',
   'dialogs.editBot.tab.securityShort': 'Security',
-  'dialogs.editBot.tab.feishu': 'Feishu',
-  'dialogs.editBot.tab.feishuShort': 'Feishu',
   'dialogs.editBot.unsavedOtherTabs': 'Other tabs have unsaved changes.',
   'dialogs.editBot.nameRequired': 'Name cannot be empty',
   'dialogs.editBot.concurrencyInvalid': 'Concurrency limit must be an integer between 1 and 16, or leave blank to follow global',

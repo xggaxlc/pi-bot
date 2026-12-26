@@ -1,3 +1,4 @@
+import { createLogger } from '../log.js';
 import { KNOWN_PLATFORM_TOOL_NAMES } from '../runtime/acp/tool-mapping.js';
 import type {
   AcpBridgeSessionContext,
@@ -6,6 +7,49 @@ import type {
   McpToolDef,
 } from '../runtime/acp-platform-bridge/types.js';
 import { assertValidKernelToolName } from './loader-utils.js';
+import {
+  cloneToolMeta,
+  effectiveToolMeta,
+  resolveToolRisk,
+  type KernelToolActivityCategory,
+  type KernelToolMeta,
+} from './tool-meta.js';
+
+const log = createLogger('kernel-acp');
+
+const ACP_PROMPT_SECTION_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const ACP_PROMPT_TAG_RE = /^[a-z][a-z0-9-]{0,63}$/;
+
+function assertValidPromptSectionId(pluginId: string, rawId: string): string {
+  if (typeof rawId !== 'string' || !rawId || rawId !== rawId.trim() || !ACP_PROMPT_SECTION_ID_RE.test(rawId)) {
+    throw new Error(
+      `Kernel plugin '${pluginId}' registered ACP prompt section with invalid id '${String(rawId)}'`,
+    );
+  }
+  return rawId;
+}
+
+function normalizePromptSectionTag(pluginId: string, sectionId: string, rawTag?: string): string {
+  if (rawTag !== undefined) {
+    if (typeof rawTag !== 'string' || !rawTag || rawTag !== rawTag.trim() || !ACP_PROMPT_TAG_RE.test(rawTag)) {
+      throw new Error(
+        `Kernel plugin '${pluginId}' registered ACP prompt section '${sectionId}' with invalid tag '${String(rawTag)}'`,
+      );
+    }
+    return rawTag;
+  }
+  const derived = sectionId
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!derived || !ACP_PROMPT_TAG_RE.test(derived)) {
+    throw new Error(
+      `Kernel plugin '${pluginId}' registered ACP prompt section '${sectionId}' without a valid derived tag`,
+    );
+  }
+  return derived;
+}
 
 export interface KernelAcpToolRegistration {
   pluginId: string;
@@ -16,12 +60,42 @@ export interface KernelAcpToolRegistration {
   risk?: 'read' | 'write';
   /** Defaults to `['dm']` when omitted. */
   sessionKinds?: readonly AcpBridgeSessionKind[];
+  /** Optional dynamic visibility predicate for `tools/list`. Throwing fails closed (hidden). */
+  isVisible?: (context: AcpBridgeSessionContext) => boolean;
+  /** Optional refusal text returned when invoked from a disallowed session kind. */
+  disallowedSessionMessage?: string;
+  /** Optional human-readable label passed to the approval card and refusal/timeout messages. */
+  approvalLabel?: string;
+  /** Optional declarative metadata (`capability` is only honored for built-in plugins). */
+  meta?: KernelToolMeta;
   execute: (args: Record<string, unknown>, context: AcpBridgeSessionContext) => Promise<BridgeToolResult>;
 }
 
-interface StoredAcpTool extends Omit<KernelAcpToolRegistration, 'sessionKinds'> {
+export interface KernelAcpPromptSectionRegistration {
+  pluginId: string;
+  id: string;
+  tag?: string;
+  sessionKinds?: readonly AcpBridgeSessionKind[];
+  render: (context: AcpBridgeSessionContext) => string | undefined | Promise<string | undefined>;
+  onClearedNotice?: string;
+}
+
+export interface KernelAcpPromptSectionDescriptor {
+  readonly pluginId: string;
+  readonly id: string;
+  readonly tag: string;
+  readonly render: (context: AcpBridgeSessionContext) => string | undefined | Promise<string | undefined>;
+  readonly onClearedNotice?: string;
+}
+
+interface StoredAcpTool extends Omit<KernelAcpToolRegistration, 'sessionKinds' | 'meta'> {
   risk: 'read' | 'write';
   sessionKinds: ReadonlySet<AcpBridgeSessionKind>;
+  meta?: KernelToolMeta;
+}
+
+interface StoredPromptSection extends KernelAcpPromptSectionDescriptor {
+  readonly sessionKinds?: ReadonlySet<AcpBridgeSessionKind>;
 }
 
 export interface KernelAcpApprovalOutcome {
@@ -31,18 +105,28 @@ export interface KernelAcpApprovalOutcome {
 }
 
 /**
- * Dynamic ACP Platform Bridge tool registry for Cordis Kernel Plugins.
+ * Dynamic ACP Platform Bridge tool and prompt-section registry for Cordis Kernel Plugins.
  *
- * Keeps zero runtime imports from `src/runtime/*`: approval evaluation is supplied
- * by the bridge dispatcher through `approveTool` so kernel tools always flow through
- * the unified `evaluateCall` / `extension.tool.{read,write}` gate and audit log.
+ * Approval evaluation is supplied by the bridge dispatcher through `approve` so kernel tools
+ * always flow through the unified `evaluateCall` gate and audit log.
  */
 export class KernelAcpService {
   private isEnabledForBot: (pluginId: string, botId: string) => boolean = () => true;
   private readonly tools = new Map<string, StoredAcpTool>();
+  private readonly promptSections = new Map<string, StoredPromptSection>();
+  private readonly builtinPlugins = new Set<string>();
 
   bindVisibility(isEnabledForBot: (pluginId: string, botId: string) => boolean): void {
     this.isEnabledForBot = isEnabledForBot;
+  }
+
+  /**
+   * Mark whether a plugin is built-in. Only built-in plugins may map `meta.capability` to a
+   * non-extension capability; third-party plugins remain fail-closed.
+   */
+  setPluginBuiltin(pluginId: string, builtin: boolean): void {
+    if (builtin) this.builtinPlugins.add(pluginId);
+    else this.builtinPlugins.delete(pluginId);
   }
 
   registerTool(input: KernelAcpToolRegistration): () => void {
@@ -54,10 +138,12 @@ export class KernelAcpService {
       );
     }
 
+    const meta = cloneToolMeta(input.meta);
     const stored: StoredAcpTool = {
       ...input,
       name,
-      risk: input.risk === 'read' ? 'read' : 'write',
+      risk: resolveToolRisk(input.risk, meta?.risk),
+      meta,
       sessionKinds: new Set<AcpBridgeSessionKind>(
         input.sessionKinds && input.sessionKinds.length > 0 ? input.sessionKinds : ['dm'],
       ),
@@ -71,12 +157,67 @@ export class KernelAcpService {
     };
   }
 
+  registerPromptSection(input: KernelAcpPromptSectionRegistration): () => void {
+    const id = assertValidPromptSectionId(input.pluginId, input.id);
+    const tag = normalizePromptSectionTag(input.pluginId, id, input.tag);
+    const existing = this.promptSections.get(id);
+    if (existing) {
+      throw new Error(
+        `Kernel plugin '${input.pluginId}' cannot register ACP prompt section '${id}': already registered by '${existing.pluginId}'`,
+      );
+    }
+    const onClearedNotice =
+      typeof input.onClearedNotice === 'string' && input.onClearedNotice.trim()
+        ? input.onClearedNotice.trim()
+        : undefined;
+    const stored: StoredPromptSection = {
+      pluginId: input.pluginId,
+      id,
+      tag,
+      render: input.render,
+      ...(onClearedNotice ? { onClearedNotice } : {}),
+      ...(input.sessionKinds && input.sessionKinds.length > 0
+        ? { sessionKinds: new Set<AcpBridgeSessionKind>(input.sessionKinds) }
+        : {}),
+    };
+    this.promptSections.set(id, stored);
+
+    return () => {
+      if (this.promptSections.get(id) === stored) {
+        this.promptSections.delete(id);
+      }
+    };
+  }
+
+  listPromptSectionsForContext(context: AcpBridgeSessionContext): KernelAcpPromptSectionDescriptor[] {
+    const out: KernelAcpPromptSectionDescriptor[] = [];
+    const sorted = [...this.promptSections.values()].sort((a, b) => a.id.localeCompare(b.id));
+    for (const sec of sorted) {
+      if (!this.isEnabledForBot(sec.pluginId, context.botId)) continue;
+      if (sec.sessionKinds && !sec.sessionKinds.has(context.sessionKind)) continue;
+      out.push({
+        pluginId: sec.pluginId,
+        id: sec.id,
+        tag: sec.tag,
+        render: sec.render,
+        ...(sec.onClearedNotice ? { onClearedNotice: sec.onClearedNotice } : {}),
+      });
+    }
+    return out;
+  }
+
   removePlugin(pluginId: string): void {
     for (const [name, tool] of Array.from(this.tools.entries())) {
       if (tool.pluginId === pluginId) {
         this.tools.delete(name);
       }
     }
+    for (const [id, section] of Array.from(this.promptSections.entries())) {
+      if (section.pluginId === pluginId) {
+        this.promptSections.delete(id);
+      }
+    }
+    this.builtinPlugins.delete(pluginId);
   }
 
   hasTool(toolName: string): boolean {
@@ -87,12 +228,48 @@ export class KernelAcpService {
     return this.tools.get(toolName)?.risk;
   }
 
+  isBuiltinTool(toolName: string): boolean {
+    const entry = this.tools.get(toolName);
+    return entry ? this.builtinPlugins.has(entry.pluginId) : false;
+  }
+
+  toolMetaOf(toolName: string): KernelToolMeta | undefined {
+    const entry = this.tools.get(toolName);
+    if (!entry) return undefined;
+    return effectiveToolMeta(entry.meta, this.builtinPlugins.has(entry.pluginId));
+  }
+
+  toolPathArgsOf(toolName: string): readonly string[] | undefined {
+    const pathArgs = this.tools.get(toolName)?.meta?.pathArgs;
+    return pathArgs && pathArgs.length > 0 ? pathArgs : undefined;
+  }
+
+  toolActivityCategoryOf(toolName: string): KernelToolActivityCategory | undefined {
+    return this.tools.get(toolName)?.meta?.activityCategory;
+  }
+
+  disallowedSessionMessageOf(toolName: string): string | undefined {
+    return this.tools.get(toolName)?.disallowedSessionMessage;
+  }
+
+  approvalLabelOf(toolName: string): string | undefined {
+    return this.tools.get(toolName)?.approvalLabel;
+  }
+
   listToolsForContext(context: AcpBridgeSessionContext): McpToolDef[] {
     const out: McpToolDef[] = [];
     const sorted = [...this.tools.values()].sort((a, b) => a.name.localeCompare(b.name));
     for (const tool of sorted) {
       if (!tool.sessionKinds.has(context.sessionKind)) continue;
       if (!this.isEnabledForBot(tool.pluginId, context.botId)) continue;
+      if (tool.isVisible) {
+        try {
+          if (!tool.isVisible(context)) continue;
+        } catch (error) {
+          log.warn(`kernel ACP tool '${tool.pluginId}/${tool.name}' isVisible threw; hiding tool`, error);
+          continue;
+        }
+      }
       out.push({
         name: tool.name,
         description: tool.description,
@@ -134,12 +311,12 @@ export class KernelAcpService {
     }
     if (!tool.sessionKinds.has(input.context.sessionKind)) {
       return {
-        text: `Error: 当前会话（${input.context.sessionKind}）不支持调用插件工具 ${tool.name}`,
+        text: tool.disallowedSessionMessage ?? `Error: 当前会话（${input.context.sessionKind}）不支持调用插件工具 ${tool.name}`,
         isError: true,
       };
     }
 
-    const label = `内核插件工具 ${tool.pluginId}/${tool.name}`;
+    const label = tool.approvalLabel ?? `内核插件工具 ${tool.pluginId}/${tool.name}`;
     const approved = await input.approve(label);
     if (!approved.ok) return approved.result;
 

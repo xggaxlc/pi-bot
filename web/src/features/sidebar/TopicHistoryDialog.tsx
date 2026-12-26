@@ -23,6 +23,7 @@ import { Button } from '../../ui/Button';
 import { MessageBubbleRow } from '../chat/entry/MessageBubbleRow';
 import { formatEntryTimestamp, isTopicHistoryVisible } from '../chat/entry/rowModel';
 import { ProcessStepGroup } from '../chat/ProcessStepGroup';
+import { useToolLabelsVersion } from '../../plugins';
 
 interface TopicHistoryDialogProps {
   open: boolean;
@@ -75,6 +76,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   const anchor = replyAnchor ?? anchorEntryId;
   const contentRef = useRef<HTMLDivElement>(null);
   const { t: translate, locale } = useI18n();
+  const toolLabelsVersion = useToolLabelsVersion();
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [prevCursor, setPrevCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -176,7 +178,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
   const startedAt = stampOf(topic?.startedAt);
   const processLayout = useMemo(
     () => buildFoldedProcessLayout(visible, { showThinking, showTools }),
-    [visible, showThinking, showTools, locale],
+    [visible, showThinking, showTools, locale, toolLabelsVersion],
   );
   const { present, visible: dialogVisible } = usePresence(open, 150);
   const handleSelectBot = onSelectBot ?? NOOP_SELECT_BOT;

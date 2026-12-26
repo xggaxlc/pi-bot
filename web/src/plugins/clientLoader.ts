@@ -3,6 +3,7 @@ import { api } from '../lib/api/client';
 import { fetchKernelPluginClients } from '../lib/api/kernelPlugins';
 import { isUnauthorizedError, onAuthRequired } from '../lib/auth';
 import { slotRegistry, type SlotRegistry } from './slotRegistry';
+import { toolLabelsRegistry, type ToolLabelsRegistry } from './toolLabelsRegistry';
 import {
   commandRegistry,
   panelRegistry,
@@ -90,6 +91,7 @@ export interface KernelClientPluginLoaderDeps {
   registry?: SlotRegistry;
   panelRegistry?: PanelRegistry;
   commandRegistry?: CommandRegistry;
+  toolLabelsRegistry?: ToolLabelsRegistry;
   installModules?: () => void | Promise<unknown>;
   apiClient?: ClientPluginApi;
   onError?: (pluginId: string, error: unknown) => void;
@@ -125,6 +127,7 @@ export class KernelClientPluginLoader {
   private readonly registry: SlotRegistry;
   private readonly panels: PanelRegistry;
   private readonly commands: CommandRegistry;
+  private readonly toolLabels: ToolLabelsRegistry;
   private readonly installModules: () => void | Promise<unknown>;
   private readonly apiClient: ClientPluginApi;
   private readonly onError: (pluginId: string, error: unknown) => void;
@@ -140,6 +143,7 @@ export class KernelClientPluginLoader {
     this.registry = deps.registry ?? slotRegistry;
     this.panels = deps.panelRegistry ?? panelRegistry;
     this.commands = deps.commandRegistry ?? commandRegistry;
+    this.toolLabels = deps.toolLabelsRegistry ?? toolLabelsRegistry;
     this.installModules = deps.installModules ?? defaultInstallModules;
     this.apiClient = deps.apiClient ?? api;
     this.onError =
@@ -264,6 +268,7 @@ export class KernelClientPluginLoader {
       this.registry.removePlugin(entry.id);
       this.panels.removePlugin(entry.id);
       this.commands.removePlugin(entry.id);
+      this.toolLabels.removePlugin(entry.id);
       clearPluginCss(entry.id);
     };
 
@@ -306,6 +311,7 @@ export class KernelClientPluginLoader {
         slots: this.registry.forPlugin(entry.id, entry.scope),
         panels: this.panels.forPlugin(entry.id, entry.scope),
         commands: this.commands.forPlugin(entry.id, entry.scope),
+        toolLabels: this.toolLabels.forPlugin(entry.id),
         scope: entry.scope ?? { scope: 'global' },
         config: entry.config ?? {},
         botConfigs: entry.botConfigs ?? {},

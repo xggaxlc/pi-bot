@@ -2,15 +2,14 @@ import React from 'react';
 import { Pencil } from 'lucide-react';
 import { useSlice } from '../store/useStore';
 import type { BotConfig } from '../types';
-import { useI18n } from '../lib/i18n';
-import { KeyedSlot, useKeyedSlotEntries } from '../plugins';
+import { useI18n, type UiLocale } from '../lib/i18n';
+import { KeyedSlot, useKeyedSlotEntries, type PluginTabLabel } from '../plugins';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
 import { BasicInfoTab } from '../features/bot-editor/BasicInfoTab';
 import { PersonaMemoryTab } from '../features/bot-editor/PersonaMemoryTab';
 import { RuntimeModelTab } from '../features/bot-editor/RuntimeModelTab';
 import { SecuritySkillsTab } from '../features/bot-editor/SecuritySkillsTab';
-import { FeishuTab } from '../features/feishu/FeishuTab';
 import {
   EDIT_BOT_TABS,
   type BotCodemodeChoice,
@@ -20,6 +19,16 @@ import {
 } from '../features/bot-editor/useEditBotForm';
 
 export { type BotCodemodeChoice, readBotCodemodeChoice, buildBotCodemodePluginsPatch };
+
+/** Plugin tab labels may depend on the active UI locale (e.g. Feishu: 飞书 / 飛書 / Feishu). */
+function resolvePluginTabLabel(
+  value: PluginTabLabel | undefined,
+  locale: UiLocale,
+  fallback: string,
+): string {
+  const resolved = typeof value === 'function' ? value(locale) : value;
+  return resolved || fallback;
+}
 
 interface EditBotModalProps {
   bot: BotConfig | null;
@@ -38,13 +47,16 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
   onOpenMemory,
   memoryRefreshSeq = 0,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const form = useEditBotForm({ bot, open, onOpenChange, onSaved, memoryRefreshSeq });
   const pluginTabs = useKeyedSlotEntries('bot.settings.tab', undefined, bot?.id);
   const pluginTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
   const [activePluginTabId, setActivePluginTabId] = React.useState<string | null>(null);
   const activePluginTab = activePluginTabId
-    ? pluginTabs.find((item) => item.key === activePluginTabId) ?? null
+    ? pluginTabs.find((item) => (item.key ?? item.meta?.id ?? item.id) === activePluginTabId) ?? null
+    : null;
+  const activePluginTabKey = activePluginTab
+    ? activePluginTab.key ?? activePluginTab.meta?.id ?? activePluginTab.id
     : null;
   React.useEffect(() => {
     if (!open) setActivePluginTabId(null);
@@ -139,9 +151,10 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             })}
             {pluginTabs.map((item, pluginIdx) => {
               const tabId = item.key ?? item.meta?.id ?? item.id;
-              const label = item.meta?.label || tabId;
-              const shortLabel = item.meta?.shortLabel || label;
-              const selected = activePluginTab?.key === tabId;
+              const label = resolvePluginTabLabel(item.meta?.label, locale, tabId);
+              const shortLabel = resolvePluginTabLabel(item.meta?.shortLabel, locale, label);
+              const Icon = item.meta?.icon;
+              const selected = activePluginTabKey === tabId;
               return (
                 <button
                   key={`plugin-${tabId}`}
@@ -162,6 +175,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent'
                   }`}
                 >
+                  {Icon && <Icon className="hidden sm:inline-block w-3.5 h-3.5 shrink-0" />}
                   <span className="sm:hidden truncate">{shortLabel}</span>
                   <span className="hidden sm:inline truncate">{label}</span>
                 </button>
@@ -171,7 +185,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         </div>
       }
       footer={
-        form.activeTab === 'feishu' || activePluginTab ? (
+        activePluginTab ? (
           <div className="w-full flex flex-wrap items-center justify-between gap-2">
             {form.isDirty ? (
               <p role="status" className="text-[11px] text-amber-700 dark:text-amber-300 leading-snug">
@@ -220,7 +234,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
         )
       }
     >
-      <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} hidden={form.activeTab === 'feishu' || Boolean(activePluginTab)} className={form.activeTab === 'feishu' || activePluginTab ? 'hidden' : 'text-xs pb-2'}>
+      <form id="edit-bot-form" noValidate onSubmit={form.handleSubmit} hidden={Boolean(activePluginTab)} className={activePluginTab ? 'hidden' : 'text-xs pb-2'}>
         {form.loading ? (
           <p className="py-12 text-center text-[var(--text-muted)]">{t('dialogs.editBot.loading')}</p>
         ) : (
@@ -296,27 +310,27 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
           </>
         )}
       </form>
-      <FeishuTab
-        key={bot?.id ?? 'none'}
-        active={form.activeTab === 'feishu' && !activePluginTab}
-        modalOpen={open}
-        botId={bot?.id ?? null}
-      />
-      {activePluginTab && (
-        <div
-          role="tabpanel"
-          id={`edit-bot-panel-plugin-${activePluginTab.key}`}
-          aria-labelledby={`edit-bot-tab-plugin-${activePluginTab.key}`}
-          className="text-xs pb-2"
-        >
-          <KeyedSlot
-            name="bot.settings.tab"
-            slotKey={activePluginTab.key}
-            botId={bot?.id}
-            slotProps={{ bot }}
-          />
-        </div>
-      )}
+      {pluginTabs.map((item) => {
+        const tabId = item.key ?? item.meta?.id ?? item.id;
+        const selected = activePluginTabKey === tabId;
+        return (
+          <div
+            key={`plugin-panel-${bot?.id ?? 'none'}-${tabId}`}
+            role="tabpanel"
+            id={`edit-bot-panel-plugin-${tabId}`}
+            aria-labelledby={`edit-bot-tab-plugin-${tabId}`}
+            hidden={!selected}
+            className={selected ? 'text-xs pb-2' : 'hidden'}
+          >
+            <KeyedSlot
+              name="bot.settings.tab"
+              slotKey={item.key ?? tabId}
+              botId={bot?.id}
+              slotProps={{ bot, active: selected, modalOpen: open }}
+            />
+          </div>
+        );
+      })}
     </DialogShell>
   );
 };

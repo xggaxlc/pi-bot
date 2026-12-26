@@ -5,7 +5,7 @@ import { PATHS, ensureDir } from '../../config.js';
 import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../../domain/trash.js';
 import type { TrashEntry } from '../../domain/trash.js';
 import { fsStamp, readJson, writeTextAtomic } from '../../util/files.js';
-import { backupDatabases } from '../../cli/upgrade-guard.js';
+import { backupDatabases, discoverPluginDataTargets } from '../../cli/upgrade-guard.js';
 import type { BackupFile } from '../../cli/upgrade-guard.js';
 import { uploadsGcPolicy, uploadsUsage } from '../../media/uploads-gc.js';
 import {
@@ -332,7 +332,7 @@ export class MaintenanceService {
       const backup = await (this.deps.backup ?? backupDatabases)({
         dataDir: this.dataDir,
         dir: this.dir,
-        targets: DAILY_BACKUP_TARGETS,
+        targets: [...DAILY_BACKUP_TARGETS, ...discoverPluginDataTargets(this.dataDir)],
         keep: DAILY_KEEP,
         // A half-written set must not occupy a retention slot in a directory nobody inspects.
         cleanupOnFailure: true,

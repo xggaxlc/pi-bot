@@ -36,7 +36,7 @@ const outId = (post: Post) => `om_out_${feishu.raw.indexOf(post) + 1}`;
 const ask = (kind: Kind) => (kind === 'native' ? 'NEED_APPROVAL' : 'ASK_PERMISSION_BASH');
 
 async function setAccess(h: Host, botId: string, mode: 'owner' | 'everyone'): Promise<void> {
-  const res = await h.call('api', { method: 'PUT', url: `/api/bots/${botId}/feishu/access`, body: { mode } });
+  const res = await h.call('api', { method: 'PUT', url: `/api/p/feishu/bots/${botId}/access`, body: { mode } });
   assert.equal(res.status, 200, JSON.stringify(res.data));
   assert.equal(res.data?.binding?.accessMode, mode);
 }
@@ -81,7 +81,7 @@ for (const kind of kinds) {
       'accepted',
     );
     const approval = await pendingApproval(h);
-    assert.deepEqual(approval.requestedBy, { source: 'feishu', name: '乙', role: 'member' });
+    assert.deepEqual(approval.requestedBy, { source: 'feishu', sourceLabel: '飞书群', name: '乙', role: 'member' });
 
     const decided = await h.call('api', { method: 'POST', url: `/api/approvals/${approval.id}/decide`, body: { decision: 'allow' } });
     assert.equal(decided.status, 200, JSON.stringify(decided.data));

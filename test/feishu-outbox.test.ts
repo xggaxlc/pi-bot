@@ -1,18 +1,29 @@
 /**
- * Unit and integration tests for Feishu proactive group sending (`feishu_send`, `outbox.ts`, `db/feishu-outbox.ts`).
+ * Unit and integration tests for Feishu proactive group sending (`feishu_send`, `outbox.ts`, `db-outbox.ts`).
  * Uses only a fake transport; never contacts real Feishu.
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import sharp from 'sharp';
 import { botHome, PATHS } from '../src/config.js';
-import { BotDb } from '../src/db.js';
-import {
+import { KernelAcpService } from '../src/kernel/acp-registry.js';
+import { KernelMediaService } from '../src/kernel/media-service.js';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
+import { KernelUploadsService } from '../src/kernel/uploads-service.js';
+import { AcpPlatformBridge } from '../src/runtime/acp-platform-bridge/bridge.js';
+import { dispatchBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/index.js';
+import { allowedToolsForKind } from '../src/runtime/acp-platform-bridge/formatting.js';
+
+installKernelModuleHooks();
+registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
+
+const {
   activateFeishuBinding,
   deleteFeishuBot,
   getFeishuBinding,
@@ -20,55 +31,63 @@ import {
   resetFeishuSendingOnBoot,
   startFeishuRebind,
   suspendFeishuBinding,
-} from '../src/db/feishu.js';
-import { claimFeishuOutbox, countRecentFeishuOutbox, getFeishuOutbox, updateFeishuOutbox } from '../src/db/feishu-outbox.js';
-import { feishuSendRelease, feishuSendVisible } from '../src/domain/feishu-send.js';
-import { createFeishuSendPlugin } from '../src/plugins/feishu-send.js';
-import { renderPrompt } from '../src/prompts/render.js';
-import { AcpPlatformBridge } from '../src/runtime/acp-platform-bridge/bridge.js';
-import { feishuSendToolDefinition } from '../src/runtime/acp-platform-bridge/tool-definitions/feishu.js';
-import { dispatchBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/index.js';
-import { allowedToolsForKind } from '../src/runtime/acp-platform-bridge/formatting.js';
-import { FEISHU_LIMITS, type FeishuLimits } from '../src/runtime/feishu/limits.js';
-import { renderFeishuReply } from '../src/runtime/feishu/reply.js';
-import type { FeishuHookContext } from '../src/runtime/feishu/hooks.js';
-import {
+} = await import('../kernel-plugins/feishu/server/db.js');
+const { createFeishuSchema } = await import('../kernel-plugins/feishu/server/schema.js');
+const { claimFeishuOutbox, countRecentFeishuOutbox, getFeishuOutbox, updateFeishuOutbox } = await import(
+  '../kernel-plugins/feishu/server/db-outbox.js'
+);
+const {
+  FEISHU_SEND_INPUT_SCHEMA,
+  FEISHU_SEND_TOOL,
+  FEISHU_SEND_TOOL_META,
+  feishuSendRelease,
+  feishuSendVisible,
+} = await import('../kernel-plugins/feishu/server/feishu-send-meta.js');
+const { FEISHU_SEND_TOOL_DESCRIPTION } = await import('../kernel-plugins/feishu/server/prompt.js');
+const { FEISHU_LIMITS } = await import('../kernel-plugins/feishu/server/limits.js');
+const { renderFeishuReply } = await import('../kernel-plugins/feishu/server/reply.js');
+const {
   FEISHU_OUTBOX_IMAGE_MAX_BYTES,
   FEISHU_OUTBOX_RATE_LIMIT,
   FEISHU_OUTBOX_RATE_WINDOW_MS,
   FEISHU_SEND_TEXT,
   sendToGroup,
-  type FeishuGroupSendInput,
-} from '../src/runtime/feishu/outbox.js';
-import {
-  FeishuScopeMissing,
-  FeishuSendRejected,
-  type FeishuOutgoing,
-  type FeishuTransport,
-} from '../src/runtime/feishu/transport.js';
+} = await import('../kernel-plugins/feishu/server/outbox.js');
+const { FeishuScopeMissing, FeishuSendRejected } = await import('../kernel-plugins/feishu/server/transport.js');
+const { noopLogger } = await import('../kernel-plugins/feishu/server/types.js');
+const { default: feishuPlugin } = await import('../kernel-plugins/feishu/index.js');
+
+type FeishuLimits = import('../kernel-plugins/feishu/server/limits.js').FeishuLimits;
+type FeishuHookContext = import('../kernel-plugins/feishu/server/hooks.js').FeishuHookContext;
+type FeishuGroupSendInput = import('../kernel-plugins/feishu/server/outbox.js').FeishuGroupSendInput;
+type FeishuOutgoing = import('../kernel-plugins/feishu/server/transport.js').FeishuOutgoing;
+type FeishuTransport = import('../kernel-plugins/feishu/server/transport.js').FeishuTransport;
+
+const uploads = new KernelUploadsService();
+const media = new KernelMediaService();
 
 function makeDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-outbox-test-'));
-  const botDb = new BotDb(path.join(dir, 'bot.db'));
+  const db = new DatabaseSync(path.join(dir, 'feishu.db'));
+  createFeishuSchema(db);
   return {
     dir,
-    botDb,
-    db: botDb.db,
+    db,
     close: () => {
-      botDb.close();
+      db.close();
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };
 }
 
-function bind(db: BotDb['db'], botId: string, chatId = 'oc_chat_1', now = 1_000, appId = `cli_${botId}`): void {
+function bind(db: DatabaseSync, botId: string, chatId = 'oc_chat_1', now = 1_000, appId = `cli_${botId}`): void {
   insertFeishuBinding(db, { botId, appId, botOpenId: 'ou_bot', expectedOwnerOpenId: 'ou_owner', now });
   activateFeishuBinding(db, botId, { openId: 'ou_owner', name: 'Owner' }, { id: chatId, name: 'Test Group' }, now + 1);
 }
 
 function makeFakeTransport(overrides: Partial<FeishuTransport> = {}) {
   const sent: FeishuOutgoing[] = [];
-  const uploads: Buffer[] = [];
+  const uploaded: Buffer[] = [];
   const transport: FeishuTransport = {
     chatInfo: async () => ({ name: 'Test Group', external: false, chatStatus: 'normal' }),
     memberName: async () => 'Owner',
@@ -80,16 +99,16 @@ function makeFakeTransport(overrides: Partial<FeishuTransport> = {}) {
       throw new Error('not used');
     },
     uploadImage: async ({ data }) => {
-      uploads.push(data);
-      return `img_key_${uploads.length}`;
+      uploaded.push(data);
+      return `img_key_${uploaded.length}`;
     },
     ...overrides,
   };
-  return { transport, sent, uploads };
+  return { transport, sent, uploads: uploaded };
 }
 
 function makeCtx(
-  db: BotDb['db'],
+  db: DatabaseSync,
   options: {
     now?: () => number;
     transport?: () => FeishuTransport | undefined;
@@ -101,6 +120,9 @@ function makeCtx(
   return {
     db,
     store: { getBot: (id) => ({ id, name: id, defaultEnv: 'local' } as never) },
+    uploads,
+    media,
+    log: noopLogger,
     limits,
     now: options.now ?? (() => 10_000),
     transport: options.transport ?? (() => undefined),
@@ -198,12 +220,10 @@ function makeFakeRemoteEnv(
 
 test('release flag is open, tool definition has no group arg, prompt warns against reply duplication', () => {
   assert.equal(feishuSendRelease.open, true);
-  const def = feishuSendToolDefinition();
-  assert.equal(def.name, 'feishu_send');
-  assert.deepEqual(Object.keys(def.inputSchema.properties as Record<string, unknown>).sort(), ['image', 'text']);
-  const prompt = renderPrompt('tools/feishu_send');
-  assert.match(prompt, /不要用|两遍/);
-  assert.match(prompt, /不确定.*不要自动重发/);
+  assert.equal(FEISHU_SEND_TOOL, 'feishu_send');
+  assert.deepEqual(Object.keys(FEISHU_SEND_INPUT_SCHEMA.properties as Record<string, unknown>).sort(), ['image', 'text']);
+  assert.match(FEISHU_SEND_TOOL_DESCRIPTION, /不要用|两遍/);
+  assert.match(FEISHU_SEND_TOOL_DESCRIPTION, /不确定.*不要自动重发/);
   for (const kind of ['assignment', 'subagent', 'swarm', 'swarm_coordinator'] as const) {
     assert.equal(allowedToolsForKind(kind).has('feishu_send'), false, kind);
   }
@@ -574,6 +594,85 @@ test('rate limit: 20 sends per 10 minutes per bot; resets after window; isolated
   assert.equal(afterWindow.ok, true);
 });
 
+function mountFeishuPluginTools(options: {
+  db: DatabaseSync;
+  dataDir: string;
+  getBot: (id: string) => unknown;
+  transport: FeishuTransport;
+}) {
+  const legacyDb = new DatabaseSync(':memory:');
+  const acpService = new KernelAcpService();
+  acpService.setPluginBuiltin('feishu', true);
+  let nativeTool: { execute: (args: any, api: any, ctx: any) => Promise<any> } | undefined;
+  let provided: { service: { attachTransport: (t: FeishuTransport) => void } } | undefined;
+  const noopDispose = () => () => {};
+  const ctx = {
+    logger: () => noopLogger,
+    storage: { openDb: () => options.db },
+    secrets: {
+      scoped: () => ({ get: () => undefined, set: () => ({ name: '', createdAt: 0, updatedAt: 0 }), delete: () => false, list: () => [] }),
+    },
+    db: { db: legacyDb },
+    lifecycle: {
+      dataDir: options.dataDir,
+      isTestMode: () => true,
+      listTrashBots: () => [],
+      subscribeConversation: () => {},
+      refreshBeforeDispatch: async () => {},
+      hasActiveAcpRun: () => false,
+      isConversationRecovering: () => false,
+      resetThread: async () => {},
+      harness: () => ({}),
+      onBeforeResume: noopDispose,
+      onReady: noopDispose,
+      onBeforeStop: noopDispose,
+      onBotPurged: noopDispose,
+      onRetention: noopDispose,
+      onConversationRunEnded: noopDispose,
+    },
+    store: { getBot: options.getBot },
+    uploads,
+    media,
+    conversations: { ensureDmThread: async () => { throw new Error('unused'); } },
+    channels: {
+      submitNativeInput: async () => { throw new Error('unused'); },
+      enqueuePersistedAcpWake: async () => { throw new Error('unused'); },
+      hasPersistedAcpWake: () => false,
+      inspectSubmission: async () => undefined,
+      readNativeOutcome: async () => undefined,
+      readAcpTurn: async () => undefined,
+      abortSubmission: async () => 'unused',
+      parkedOnApprovalSince: async () => undefined,
+      registerWakeSource: noopDispose,
+      registerReceiptHandler: noopDispose,
+      registerEntryKind: noopDispose,
+    },
+    http: { mountApi: noopDispose },
+    harness: {
+      registerExtension: (reg: { extension: { tools?: Array<{ name: string; execute: any }> } }) => {
+        const found = reg.extension.tools?.find((tool) => tool.name === FEISHU_SEND_TOOL);
+        if (found) nativeTool = found;
+        return () => {};
+      },
+    },
+    acp: {
+      registerPromptSection: noopDispose,
+      registerTool: (reg: Parameters<KernelAcpService['registerTool']>[0]) => acpService.registerTool(reg),
+    },
+    approvals: { registerRequesterResolver: noopDispose },
+    events: { subscribe: noopDispose },
+    provide: (_name: string, value: any) => {
+      provided = value;
+    },
+    effect: () => {},
+  };
+  feishuPlugin.apply(ctx as never);
+  assert.ok(nativeTool, 'plugin must register native feishu_send tool');
+  assert.ok(provided, 'plugin must provide feishu service');
+  provided.service.attachTransport(options.transport);
+  return { acpService, nativeTool, close: () => legacyDb.close() };
+}
+
 test('ACP bridge integration: tool list visibility, dm/routine allowed, subagent/task refused, root respected', async (t) => {
   const h = makeDb();
   t.after(h.close);
@@ -583,15 +682,21 @@ test('ACP bridge integration: tool list visibility, dm/routine allowed, subagent
   fs.writeFileSync(path.join(ws, 'acp.png'), await makePng(8, 8));
 
   const fake = makeFakeTransport();
-  const ctx = makeCtx(h.db, { transport: () => fake.transport });
+  const mounted = mountFeishuPluginTools({
+    db: h.db,
+    dataDir: h.dir,
+    getBot: (id: string) => ({ id, name: id, acpAgentId: 'codex' }),
+    transport: fake.transport,
+  });
+  t.after(mounted.close);
+
   let decision: 'allow' | 'deny' = 'allow';
   const services = {
-    db: h.botDb,
     store: {
       getBot: (id: string) => ({ id, name: id, acpAgentId: 'codex' }),
       resolveCwd: () => ws,
     },
-    feishuSend: (inp: FeishuGroupSendInput) => sendToGroup(ctx, inp),
+    kernelAcpTools: mounted.acpService,
     evaluateCall: async () => ({ decision, capability: 'bot.message', reason: 'test', ...(decision === 'deny' ? { refused: '策略拒绝' } : {}) }),
     whoIs: async () => ({ thread: { cwd: ws } }),
     listBots: () => [],
@@ -634,6 +739,7 @@ test('ACP bridge integration: tool list visibility, dm/routine allowed, subagent
   assert.equal(fake.uploads.length, 1);
   assert.equal(fake.sent.length, 3);
   assert.equal(botHome('bot-acp').length > 0, true);
+  assert.equal(FEISHU_SEND_TOOL_META.capability, 'bot.message');
 });
 
 test('native feishu_send plugin: dm/routine allowed, task/subagent/swarm refused, remote env enforced', async (t) => {
@@ -641,14 +747,15 @@ test('native feishu_send plugin: dm/routine allowed, task/subagent/swarm refused
   t.after(h.close);
   bind(h.db, 'bot-nat', 'oc_nat', 1_000, 'cli_nat');
   const fake = makeFakeTransport();
-  const ctx = makeCtx(h.db, { transport: () => fake.transport });
   let defaultEnv = 'local';
-  const services = {
-    store: { getBot: (id: string) => ({ id, name: id, defaultEnv }) },
-    feishuSend: (inp: FeishuGroupSendInput) => sendToGroup(ctx, inp),
-  };
-  const ext = createFeishuSendPlugin(services as never);
-  const tool = ext.tools[0]!;
+  const mounted = mountFeishuPluginTools({
+    db: h.db,
+    dataDir: h.dir,
+    getBot: (id: string) => ({ id, name: id, defaultEnv }),
+    transport: fake.transport,
+  });
+  t.after(mounted.close);
+  const tool = mounted.nativeTool;
   const run = async (
     thread: Record<string, unknown>,
     args: Record<string, unknown>,
@@ -698,12 +805,14 @@ test('native feishu_send plugin: the de-duplication key is the conversation and 
   t.after(h.close);
   bind(h.db, 'bot-key', 'oc_key', 1_000, 'cli_key');
   const fake = makeFakeTransport();
-  const ctx = makeCtx(h.db, { transport: () => fake.transport });
-  const services = {
-    store: { getBot: (id: string) => ({ id, name: id, defaultEnv: 'local' }) },
-    feishuSend: (inp: FeishuGroupSendInput) => sendToGroup(ctx, inp),
-  };
-  const tool = createFeishuSendPlugin(services as never).tools[0]!;
+  const mounted = mountFeishuPluginTools({
+    db: h.db,
+    dataDir: h.dir,
+    getBot: (id: string) => ({ id, name: id, defaultEnv: 'local' }),
+    transport: fake.transport,
+  });
+  t.after(mounted.close);
+  const tool = mounted.nativeTool;
   const run = async (conversationId: string, taskId: string, callId: string, text: string) =>
     await tool.execute(
       { text },
@@ -774,7 +883,6 @@ test('overlong proactive send is rejected before sending, recording, rate-limit,
   const dup = await sendToGroup(ctx, input({ botId: 'bot-len', requestId: 'len-dup', text: 'x'.repeat(19_980) + 'END' }));
   assert.deepEqual(dup, { ok: true, message: FEISHU_SEND_TEXT.duplicateSent });
 
-  const prompt = renderPrompt('tools/feishu_send');
-  assert.match(prompt, /5\s*段/);
-  assert.match(prompt, /4000/);
+  assert.match(FEISHU_SEND_TOOL_DESCRIPTION, /5\s*段/);
+  assert.match(FEISHU_SEND_TOOL_DESCRIPTION, /4000/);
 });

@@ -5,11 +5,14 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { neutralizeFeishuBody } from '../src/domain/feishu-prompt.js';
+import { installKernelModuleHooks } from '../src/kernel/module-hooks.js';
 import {
   bot, feishu, host, kinds, model, of, queued, release, running, say, sentRecorded, sleep, slow, until, world,
   type Host, type Kind, type Post,
 } from './helpers/feishu-e2e.js';
+
+installKernelModuleHooks();
+const { neutralizeFeishuBody } = await import('../kernel-plugins/feishu/server/prompt.js');
 
 const NAMES = JSON.stringify([['ou_owner', '甲'], ['ou_new', '乙']]);
 /** The fake Feishu endpoint returns `om_out_<call count>`, i.e. the 1-based position in `feishu.raw`. */

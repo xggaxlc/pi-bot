@@ -318,7 +318,15 @@ export function editQueueItem(
     if (!run) return false;
     const item = run.queue.find((entry) => entry.id === submissionId);
     if (!item) return false;
-    if (item.persistedWake?.sourceKind === 'feishu') return false;
+    const entryImmutable = (item.deferredEntry?.data as { immutable?: unknown } | undefined)?.immutable === true;
+    if (
+      entryImmutable ||
+      (item.persistedWake && this.deps.isImmutableWakeSource?.(item.persistedWake.sourceKind)) ||
+      item.deferredEntry?.kind === 'app.kernel-channel-message' ||
+      (item.deferredEntry?.kind && this.deps.isImmutableEntryKind?.(item.deferredEntry.kind))
+    ) {
+      return false;
+    }
 
     if (item.savedAttachments) {
       const kept = item.savedAttachments.filter(

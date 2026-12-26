@@ -1,0 +1,9 @@
+{
+  "name": "@pi-bot/plugin-feishu",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "1.78.0"
+  }
+}

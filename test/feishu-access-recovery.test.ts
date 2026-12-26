@@ -6,14 +6,14 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FEISHU_WORDS } from '../src/runtime/feishu/reply.js';
+import { FEISHU_WORDS } from '../kernel-plugins/feishu/server/reply.js';
 import {
   answered, bot, feishu, host, model, of, placed, row, say, sleep, until, world,
   type Host, type World,
 } from './helpers/feishu-e2e.js';
 
 async function setAccess(h: Host, botId: string, mode: 'owner' | 'everyone'): Promise<void> {
-  const res = await h.call('api', { method: 'PUT', url: `/api/bots/${botId}/feishu/access`, body: { mode } });
+  const res = await h.call('api', { method: 'PUT', url: `/api/p/feishu/bots/${botId}/access`, body: { mode } });
   assert.equal(res.status, 200, JSON.stringify(res.data));
 }
 
@@ -86,7 +86,7 @@ test('turning the access switch off during a retry drops the member message with
 
   assert.equal(await say(h, b, 't1', 'hi', 'ou_member'), 'accepted');
   await until(async () => (await h.call('lookups')) - before >= 1, 'first chatInfo attempt');
-  const off = await h.call('api', { method: 'PUT', url: `/api/bots/${b}/feishu/access`, body: { mode: 'owner' } });
+  const off = await h.call('api', { method: 'PUT', url: `/api/p/feishu/bots/${b}/access`, body: { mode: 'owner' } });
   assert.equal(off.status, 200);
   await until(async () => (await row(h, 't1'))?.status === 'dropped', 'dropped after the switch changed');
   await sleep(1_000);

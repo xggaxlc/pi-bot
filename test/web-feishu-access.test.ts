@@ -2,11 +2,13 @@
  * Frontend tests for Feishu access toggle (`FeishuAccessController`, `FeishuAccessSection`, i18n keys, `FeishuTab` wiring).
  */
 import assert from 'node:assert/strict';
+import path from 'node:path';
 import test from 'node:test';
 
+import { KernelClientBundler } from '../src/kernel/client-bundler.js';
 import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
 import { installMinimalDom, renderer } from './helpers/web-render.js';
-import type { FeishuState } from '../src/contracts/feishu.js';
+import type { FeishuState } from '../kernel-plugins/feishu/shared/types.js';
 
 installSsrDialogPortal();
 
@@ -14,11 +16,20 @@ const i18n = await importWeb<{
   setLocalePreference: (pref: 'auto' | 'zh-Hans' | 'zh-Hant' | 'en') => void;
   LOCALE_MESSAGES: Record<string, Record<string, string>>;
 }>('lib/i18n');
-
-const { FeishuAccessController } = await importWeb<{ FeishuAccessController: any }>('features/feishu/accessController');
-const { FeishuAccessSection } = await importWeb<{ FeishuAccessSection: any }>('features/feishu/FeishuAccessSection');
-const { FeishuController } = await importWeb<{ FeishuController: any }>('features/feishu/controller');
-const { FeishuTab } = await importWeb<{ FeishuTab: any }>('features/feishu/FeishuTab');
+const { installPlatformModules } = await importWeb<{ installPlatformModules: () => void }>('plugins/platformModules');
+installPlatformModules();
+(globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__ ??= () => {};
+const bundle = await new KernelClientBundler().bundle('feishu', path.resolve('kernel-plugins/feishu'), 'client.tsx');
+const feishuClient = (await import(
+  `data:text/javascript;base64,${Buffer.from(bundle.code, 'utf8').toString('base64')}`
+)) as {
+  FeishuAccessController: any;
+  FeishuAccessSection: any;
+  FeishuController: any;
+  FeishuTab: any;
+  FEISHU_LOCALE_MESSAGES: Record<string, Record<string, string>>;
+};
+const { FeishuAccessController, FeishuAccessSection, FeishuController, FeishuTab, FEISHU_LOCALE_MESSAGES } = feishuClient;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -112,12 +123,12 @@ test('i18n: all three locales define the exact access keys with agreed Chinese c
   ];
   for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
     for (const key of keys) {
-      assert.ok(i18n.LOCALE_MESSAGES[locale]?.[key], `missing ${key} in ${locale}`);
+      assert.ok(FEISHU_LOCALE_MESSAGES[locale]?.[key], `missing ${key} in ${locale}`);
     }
   }
-  assert.equal(i18n.LOCALE_MESSAGES['zh-Hans']['feishu.access.label'], '群成员都能 @ 机器人');
-  assert.equal(i18n.LOCALE_MESSAGES['zh-Hans']['feishu.access.confirm.desc'], CONFIRM_DESC);
-  assert.equal(i18n.LOCALE_MESSAGES['zh-Hans']['feishu.access.enabledNote'], ENABLED_NOTE);
+  assert.equal(FEISHU_LOCALE_MESSAGES['zh-Hans']['feishu.access.label'], '群成员都能 @ 机器人');
+  assert.equal(FEISHU_LOCALE_MESSAGES['zh-Hans']['feishu.access.confirm.desc'], CONFIRM_DESC);
+  assert.equal(FEISHU_LOCALE_MESSAGES['zh-Hans']['feishu.access.enabledNote'], ENABLED_NOTE);
 });
 
 test('controller: confirm before enable, direct disable, double-click guard, failure rollback, late response after bot switch', async () => {

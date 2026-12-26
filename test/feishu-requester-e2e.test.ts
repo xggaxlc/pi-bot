@@ -31,7 +31,7 @@ function ask(kind: 'native' | 'acp'): string {
 async function allowMembers(h: Host, botId: string): Promise<void> {
   const res = await h.call('api', {
     method: 'PUT',
-    url: `/api/bots/${botId}/feishu/access`,
+    url: `/api/p/feishu/bots/${botId}/access`,
     body: { mode: 'everyone' },
   });
   assert.equal(res.status, 200, JSON.stringify(res.data));
@@ -79,6 +79,7 @@ for (const kind of kinds) {
     const ownerCard = await pending(h);
     assert.deepEqual(ownerCard.requestedBy, {
       source: 'feishu',
+      sourceLabel: '飞书群',
       name: '甲',
       role: 'owner',
     });
@@ -95,6 +96,7 @@ for (const kind of kinds) {
     const memberCard = await pending(h, ownerCard.id);
     assert.deepEqual(memberCard.requestedBy, {
       source: 'feishu',
+      sourceLabel: '飞书群',
       name: '乙',
       role: 'member',
     });
@@ -130,6 +132,7 @@ for (const kind of kinds) {
     assert.equal(after.id, before.id);
     assert.deepEqual(after.requestedBy, {
       source: 'feishu',
+      sourceLabel: '飞书群',
       name: '甲',
       role: 'owner',
     });

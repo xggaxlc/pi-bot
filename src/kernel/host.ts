@@ -36,6 +36,7 @@ import {
   type LoadedKernelPlugin,
 } from './host-loader.js';
 import { KernelHttpService } from './http-registry.js';
+import { KernelLifecycleService } from './lifecycle-service.js';
 import { KernelMediaService } from './media-service.js';
 import {
   DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
@@ -54,6 +55,7 @@ import {
 } from './module-hooks.js';
 import { KernelSecretsService } from './secrets-vault.js';
 import { KernelStorageService } from './storage-service.js';
+import { KernelUploadsService } from './uploads-service.js';
 import type {
   CoreServicesBinding,
   KernelPluginHostApi,
@@ -79,6 +81,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly root: Context;
   readonly db: KernelPluginsDb;
   readonly http = new KernelHttpService();
+  readonly lifecycle = new KernelLifecycleService();
   readonly media = new KernelMediaService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
@@ -86,6 +89,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly clientBundler = new KernelClientBundler();
   readonly secrets = new KernelSecretsService();
   readonly storage: KernelStorageService;
+  readonly uploads = new KernelUploadsService();
 
   readonly pluginsDir: string;
   readonly builtinPluginsDir?: string;
@@ -138,6 +142,10 @@ export class PluginKernel implements KernelPluginHostApi {
         this.hasUnsettledFibers = true;
       },
       hasUnsettledFiber: () => this.hasUnsettledFibers,
+      setPluginBuiltin: (pluginId, builtin) => {
+        this.harness.setPluginBuiltin(pluginId, builtin);
+        this.acp.setPluginBuiltin(pluginId, builtin);
+      },
       cleanupPluginResources: (pluginId) => this.cleanupPluginResources(pluginId),
       computeMissingServices: (record) => this.computeMissingServices(record),
     };
@@ -147,12 +155,14 @@ export class PluginKernel implements KernelPluginHostApi {
 
     // Provide built-in kernel infrastructure services immediately.
     this.provideCore('http', this.http);
+    this.provideCore('lifecycle', this.lifecycle);
     this.provideCore('media', this.media);
     this.provideCore('harness', this.harness);
     this.provideCore('acp', this.acp);
     this.provideCore('channels', this.channels);
     this.provideCore('secrets', this.secrets);
     this.provideCore('storage', this.storage);
+    this.provideCore('uploads', this.uploads);
     this.provideCore('plugins', this);
     this.provideCore('logger', (name: string) => createLogger(`plugin:${name}`));
   }
@@ -558,6 +568,9 @@ export class PluginKernel implements KernelPluginHostApi {
     this.harness.removePlugin(pluginId);
     this.acp.removePlugin(pluginId);
     this.channels.removePlugin(pluginId);
+    this.lifecycle.removePlugin(pluginId);
+    const approvals = this.root.get('approvals' as never) as { removeRequesterPlugin?: (id: string) => void } | undefined;
+    approvals?.removeRequesterPlugin?.(pluginId);
     this.storage.closeForPlugin(pluginId);
   }
 

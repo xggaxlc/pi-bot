@@ -62,16 +62,12 @@ export interface RetentionDeps {
   unsubscribe(conversationId: string): void;
   applyUploadsRetention(options: { purge?: boolean }): Promise<UploadsRetentionResult>;
   deleteWebhookSecretsForBot?(botId: string): void;
-  /** Feishu binding, candidates and messages of a deleted bot. */
-  deleteFeishuForBot?(botId: string): void;
-  /** The same, for a bot whose time in the trash is over; the implementation leaves a bot that exists again alone. */
-  deleteFeishuForExpiredBot?(botId: string): void;
   deleteBackgroundJobsForBot?(botId: string, createdBefore?: number): Promise<number>;
   pruneBackgroundJobs?(): number;
-  /** Finished Feishu messages after 30 days, and expired bind candidates. */
-  pruneFeishu?(): number;
   clearTelemetryConversation?(conversationId: string): void;
   purgeBotPluginData?(botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }): void;
+  onBotPurged?(botId: string, reason: 'deleted' | 'trash_expired'): Promise<void> | void;
+  runPluginRetention?(): Promise<{ pruned: number; failures: Array<{ pluginId: string; error: string }> }>;
 }
 
 export class RetentionService {
@@ -130,7 +126,7 @@ export class RetentionService {
     await this.deps.deleteBackgroundJobsForBot?.(botId, options.createdBefore);
     if (options.createdBefore === undefined) {
       this.deps.deleteWebhookSecretsForBot?.(botId);
-      this.deps.deleteFeishuForBot?.(botId);
+      await this.deps.onBotPurged?.(botId, 'deleted');
     }
     this.deps.db.deleteWebhooksForBot(botId, options.createdBefore);
     this.deps.db.deleteAcpPendingWakesForBot(botId, options.createdBefore);
@@ -205,7 +201,7 @@ export class RetentionService {
           result.failures.push(`${entry.dirname}: ${purge.runtime.deferred.length} 个会话还有轮次在跑`);
           continue;
         }
-        this.deps.deleteFeishuForExpiredBot?.(entry.botId);
+        await this.deps.onBotPurged?.(entry.botId, 'trash_expired');
         result.purged += 1;
       } catch (error) {
         result.ok = false;
@@ -384,10 +380,15 @@ export class RetentionService {
     step('backgroundJobs', () => {
       bgJobs = this.deps.pruneBackgroundJobs?.() ?? 0;
     });
-    let feishuRows = 0;
-    step('feishu', () => {
-      feishuRows = this.deps.pruneFeishu?.() ?? 0;
-    });
+    let pluginRows = 0;
+    if (this.deps.runPluginRetention) {
+      const pluginRes = await this.deps.runPluginRetention();
+      pluginRows = pluginRes.pruned;
+      for (const failure of pluginRes.failures) {
+        result.ok = false;
+        result.failures.push(`plugin:${failure.pluginId}: ${failure.error}`);
+      }
+    }
     // P-e（D176）：工单 / 分身的回收站。异步（要先问 harness 哪些行还活着），所以不走上面的同步 `step`；
     // 它自己内部逐步隔离（备份失败不删、harness 读不到不搬），返回的失败并进同一份 `failures`。
     const workItems = await this.applyWorkItemRetention();
@@ -404,10 +405,10 @@ export class RetentionService {
       result.ok = false;
       result.failures.push(...uploads.failures);
     }
-    if (result.audit || result.approvals || scheduleRuns || bgJobs || feishuRows) {
+    if (result.audit || result.approvals || scheduleRuns || bgJobs || pluginRows) {
       log.info(
         `retention: pruned ${result.audit} audit row(s), ${result.approvals} approval(s), ` +
-          `${scheduleRuns} scheduled run(s), ${bgJobs} background job(s), ${feishuRows} feishu row(s)`,
+          `${scheduleRuns} scheduled run(s), ${bgJobs} background job(s), ${pluginRows} plugin row(s)`,
       );
     }
     return result;

@@ -32,8 +32,22 @@ export interface AcpPlatformPromptInput {
   threadTitle?: string;
   /** 当前 ACP 智能体探测到的可用模型列表（仅 `dm` 用于提示分身可选模型）。 */
   acpModels?: readonly AcpOptionChoiceView[];
-  /** 已接入飞书群时的群聊说明；空串或不传表示未接入。 */
-  feishuPrompt?: string;
+  /** 动态注册的 ACP 插件提示词段（tag 会再次校验/清洗，空正文跳过）。 */
+  extraSections?: ReadonlyArray<{ tag: string; text: string }>;
+}
+
+const SAFE_EXTRA_SECTION_TAG_RE = /^[a-z][a-z0-9-]{0,63}$/;
+
+function sanitizePromptSectionTag(rawTag: string): string | undefined {
+  if (typeof rawTag !== 'string') return undefined;
+  const trimmed = rawTag.trim().toLowerCase();
+  if (SAFE_EXTRA_SECTION_TAG_RE.test(trimmed)) return trimmed;
+  const cleaned = trimmed
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return SAFE_EXTRA_SECTION_TAG_RE.test(cleaned) ? cleaned : undefined;
 }
 
 export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): string {
@@ -50,7 +64,14 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     sections.push(`<persona>\n${soul}\n</persona>`);
   }
 
-  if (input.feishuPrompt) sections.push(`<feishu-group>\n${input.feishuPrompt}\n</feishu-group>`);
+  if (input.extraSections && input.extraSections.length > 0) {
+    for (const extra of input.extraSections) {
+      const tag = sanitizePromptSectionTag(extra.tag);
+      const body = typeof extra.text === 'string' ? extra.text.trim() : '';
+      if (!tag || !body) continue;
+      sections.push(`<${tag}>\n${body}\n</${tag}>`);
+    }
+  }
 
   const memoryGuide = renderPrompt('memory/guide', {
     memory: { replaceOnlyPct: CAPACITY_REPLACE_ONLY_PCT },

@@ -46,7 +46,6 @@ export const zhHantChatTools = {
   'chat.tool.cancelSubagent': "停止分身",
   'chat.tool.sendMessage': "向 Bot 發送訊息",
   'chat.tool.sendFile': "發送檔案",
-  'chat.tool.feishuSend': "傳到飛書群",
   'chat.tool.requestSecret': "請求安全憑證",
   'chat.tool.listSecrets': "檢視已儲存憑證",
   'chat.tool.reportToUser': "向使用者回報",

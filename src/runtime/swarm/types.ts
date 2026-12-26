@@ -146,6 +146,7 @@ export interface SwarmServiceDeps {
   stallTimeoutMs?: number;
   stallCheckIntervalMs?: number;
   disableStallMonitor?: boolean;
+  activityCategoryOf?: (toolName: string) => 'messaging' | 'file' | 'command' | undefined;
 }
 
 export interface CreateSwarmInput {

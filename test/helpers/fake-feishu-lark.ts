@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import zlib from 'node:zlib';
 import type * as LarkSdk from '@larksuiteoapi/node-sdk';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { FeishuCredentials } from '../../src/runtime/feishu/platform.js';
+import type { FeishuCredentials } from '../../kernel-plugins/feishu/server/platform.js';
 
 export const APP_ID = 'cli_0123456789abcdef';
 export const BOT_OPEN_ID = 'ou_bot_self';

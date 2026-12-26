@@ -86,7 +86,6 @@ const MESSAGING_TOOLS = new Set([
   'swarm_post',
   'send_message',
   'report_to_user',
-  'feishu_send',
 ]);
 
 const FILENAME_ARG_KEYS = [
@@ -343,9 +342,13 @@ export interface SwarmMemberHeartbeat {
   hasActiveTool: boolean;
 }
 
+export type ToolActivityCategory = 'messaging' | 'file' | 'command';
+export type ToolActivityCategoryLookup = (toolName: string) => ToolActivityCategory | undefined;
+
 export function extractSwarmMemberActivity(
   live: LiveStateView | undefined,
   at: number,
+  activityCategoryOf?: ToolActivityCategoryLookup,
 ): SwarmMemberActivity | null {
   if (!live || live.running !== true) return null;
   const tools = Array.isArray(live.tools) ? live.tools : [];
@@ -360,7 +363,9 @@ export function extractSwarmMemberActivity(
     }
   }
   if (activeTool) {
-    const name = normalizeToolName(activeTool.name ?? '');
+    const rawName = activeTool.name ?? '';
+    const trusted = extractTrustedPlatformToolName(rawName);
+    const name = normalizeToolName(rawName);
     if (FILE_READ_TOOLS.has(name)) {
       const label = extractSafeBasename(activeTool.args);
       return { kind: 'reading', ...(label ? { label } : {}), at };
@@ -380,6 +385,19 @@ export function extractSwarmMemberActivity(
     }
     if (MESSAGING_TOOLS.has(name)) {
       return { kind: 'messaging', at };
+    }
+    const dynamicCategory =
+      activityCategoryOf?.(trusted ?? rawName.trim()) ??
+      (trusted ? undefined : activityCategoryOf?.(name));
+    if (dynamicCategory === 'messaging') {
+      return { kind: 'messaging', at };
+    }
+    if (dynamicCategory === 'command') {
+      return { kind: classifyCommandKind(activeTool.args), at };
+    }
+    if (dynamicCategory === 'file') {
+      const label = extractSafeBasename(activeTool.args);
+      return { kind: 'editing', ...(label ? { label } : {}), at };
     }
     return null;
   }
@@ -408,6 +426,7 @@ export interface SwarmActivityTrackerOptions {
   readonly lastActivityThrottleMs?: number;
   readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => boolean | void;
   readonly onMemberHeartbeat?: (conversationId: string, heartbeat: SwarmMemberHeartbeat) => void;
+  readonly activityCategoryOf?: ToolActivityCategoryLookup;
 }
 
 interface TrackedActivityEntry {
@@ -443,6 +462,7 @@ export class SwarmActivityTracker {
   private readonly lastActivityThrottleMs: number;
   private readonly onMemberActivity?: (conversationId: string, activity: SwarmMemberActivity | undefined) => boolean | void;
   private readonly onMemberHeartbeat?: (conversationId: string, heartbeat: SwarmMemberHeartbeat) => void;
+  private readonly activityCategoryOf?: ToolActivityCategoryLookup;
 
   constructor(options: SwarmActivityTrackerOptions = {}) {
     this.throttleMs =
@@ -457,6 +477,7 @@ export class SwarmActivityTracker {
         : SWARM_LAST_ACTIVITY_PUSH_THROTTLE_MS;
     this.onMemberActivity = options.onMemberActivity;
     this.onMemberHeartbeat = options.onMemberHeartbeat;
+    this.activityCategoryOf = options.activityCategoryOf;
   }
 
   private clearTimer(entry: { timer?: ReturnType<typeof setTimeout> }): void {
@@ -549,7 +570,7 @@ export class SwarmActivityTracker {
 
   private recordLiveActivity(conversationId: string, live: LiveStateView, now: () => number): boolean {
     const ts = now();
-    const extracted = extractSwarmMemberActivity(live, ts) ?? undefined;
+    const extracted = extractSwarmMemberActivity(live, ts, this.activityCategoryOf) ?? undefined;
     let entry = this.entries.get(conversationId);
     if (!entry) {
       entry = { latest: undefined, lastEmittedActivity: undefined, lastEmittedKey: '', lastEmittedAt: -Infinity };

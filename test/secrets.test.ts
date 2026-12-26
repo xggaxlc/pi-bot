@@ -20,6 +20,7 @@ const {
   assertSafeBotId,
   botSecretsPath,
   buildRedactionNeedles,
+  collectAllSecretValuesForRedaction,
   createStreamRedactor,
   deleteBotSecret,
   deleteBotSecrets,
@@ -273,6 +274,32 @@ test('redaction handles exact, multiline, base64 (+newline), urlencoded, json-es
   const joined = pieces.join('');
   assert.ok(!joined.includes(simple));
   assert.equal(joined, `prefix-${REDACTED_MARKER}-suffix`);
+});
+
+test('redaction：保留在磁盘上的旧 secrets/_feishu/*.json 的 APP_SECRET 仍被收集脱敏（APP_ID 不是凭据）', () => {
+  const dir = path.join(PATHS.secrets, '_feishu');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'legacy-bot.json');
+  const appSecret = 'legacy-feishu-app-secret-0003';
+  const appId = 'cli_legacy_app_id_not_secret';
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      version: 1,
+      secrets: {
+        APP_ID: { value: appId, createdAt: 1, updatedAt: 1 },
+        APP_SECRET: { value: appSecret, createdAt: 1, updatedAt: 1 },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  try {
+    const values = collectAllSecretValuesForRedaction();
+    assert.ok(values.includes(appSecret), '旧 _feishu 凭据文件的 APP_SECRET 必须在脱敏值里');
+    assert.equal(values.includes(appId), false, 'APP_ID 不是凭据');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('bash tool injects bot secrets for the conversation environment, updates lastUsedAt, and redacts stdout/base64/errors/spill', async () => {

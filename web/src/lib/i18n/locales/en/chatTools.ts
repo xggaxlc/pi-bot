@@ -46,7 +46,6 @@ export const enChatTools = {
   'chat.tool.cancelSubagent': "Stop Subagent",
   'chat.tool.sendMessage': "Message Bot",
   'chat.tool.sendFile': "Send File",
-  'chat.tool.feishuSend': "Send to Feishu Group",
   'chat.tool.requestSecret': "Request Credential",
   'chat.tool.listSecrets': "List Credentials",
   'chat.tool.reportToUser': "Report to User",

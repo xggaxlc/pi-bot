@@ -96,7 +96,7 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.createBot.soulPlaceholder': '定義 Bot 的人設、目標與行為準則（留空則產生預設介紹）',
 
   'dialogs.editBot.title': '編輯 Bot',
-  'dialogs.editBot.desc': '依分區設定基礎資訊、人設記憶、模型執行、安全技能與飛書接入。ID 不可修改。',
+  'dialogs.editBot.desc': '依分區設定基礎資訊、人設記憶、模型執行與安全技能。ID 不可修改。',
   'dialogs.editBot.tabsAria': '編輯 Bot 分區',
   'dialogs.editBot.loading': '正在讀取…',
   'dialogs.editBot.tab.basic': '基礎資訊',
@@ -107,8 +107,6 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.editBot.tab.runtimeShort': '模型',
   'dialogs.editBot.tab.security': '安全與技能',
   'dialogs.editBot.tab.securityShort': '安全',
-  'dialogs.editBot.tab.feishu': '飛書',
-  'dialogs.editBot.tab.feishuShort': '飛書',
   'dialogs.editBot.unsavedOtherTabs': '其他分頁有未儲存的變更。',
   'dialogs.editBot.nameRequired': '名稱不能為空',
   'dialogs.editBot.concurrencyInvalid': '並行任務上限必須是 1 到 16 之間的整數，或留空跟隨全域',
