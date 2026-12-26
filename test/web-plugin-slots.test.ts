@@ -420,7 +420,9 @@ test('KernelClientPluginLoader: lazy installModules, diff/hot-reload/dispose, ex
 
 test('installPlatformModules exposes required host modules idempotently without lucide-react', () => {
   const prev = (globalThis as any).__PI_BOT_MODULES__;
+  const prevTheme = (globalThis as any).__PI_BOT_THEME__;
   delete (globalThis as any).__PI_BOT_MODULES__;
+  delete (globalThis as any).__PI_BOT_THEME__;
   try {
     const mod1 = installPlatformModules();
     const mod2 = installPlatformModules();
@@ -452,11 +454,20 @@ test('installPlatformModules exposes required host modules idempotently without 
     assert.equal(typeof sdk.useReducedMotion, 'function');
     assert.ok(mod1['motion/react'].LayoutGroup);
     assert.ok(mod1['motion/react'].MotionConfig);
+    assert.ok(sdk.theme, 'pi-bot/client sdk 应导出 theme 命名空间');
+    assert.equal(typeof sdk.theme.registerThemePack, 'function');
+    assert.equal(typeof sdk.theme.useThemePreset, 'function');
+    assert.equal(typeof sdk.theme.useThemeMode, 'function');
+    assert.equal((globalThis as any).__PI_BOT_THEME__, sdk.theme, '__PI_BOT_THEME__ 指向同一个 theme 对象实例');
+    const prevGlobalTheme = (globalThis as any).__PI_BOT_THEME__;
+    assert.equal(sdk.theme, prevGlobalTheme);
     // Sanity check standalone factory
     assert.ok(createPlatformModules()['pi-bot/client']);
   } finally {
     if (prev === undefined) delete (globalThis as any).__PI_BOT_MODULES__;
     else (globalThis as any).__PI_BOT_MODULES__ = prev;
+    if (prevTheme === undefined) delete (globalThis as any).__PI_BOT_THEME__;
+    else (globalThis as any).__PI_BOT_THEME__ = prevTheme;
   }
 });
 

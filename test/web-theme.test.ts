@@ -49,6 +49,7 @@ const themeMod = await importWeb<{
   THEME_PRESET_STORAGE_KEY: string;
   SKIN_BOOT_STORAGE_KEY: string;
   THEME_TOKENS_STORAGE_KEY: string;
+  UNREGISTERED_THEME_PACK_GRACE_MS: number;
   DEFAULT_THEME_PRESET: string;
   BASE_FALLBACK_THEME_PACK: ThemePack;
   BASE_THEME_PACK: ThemePack;
@@ -62,7 +63,7 @@ const themeMod = await importWeb<{
   isValidThemePreset: (value: unknown) => boolean;
   getStoredTheme: () => ThemeMode;
   setStoredTheme: (mode: ThemeMode) => boolean;
-  applyThemeToDocument: (mode: ThemeMode, systemDark?: boolean) => boolean;
+  applyThemeToDocument: (mode: ThemeMode, systemDark?: boolean, options?: { unregisteredGraceMs?: number }) => boolean;
   applyThemePresetToDocument: (preset: string, mode?: ThemeMode) => void;
   persistThemeBootSnapshot: (extraAttrs?: Record<string, string>, extraCss?: string) => void;
 }>('lib/theme');
@@ -953,4 +954,259 @@ test('SSR 安全：useThemePreset / useThemePack / useThemePacks 在无 window/d
   const html = await renderUi(h(Probe));
   assert.ok(html.includes('data-pack="base"'), `SSR 下默认回落 base，实际 ${html}`);
   assert.ok(html.includes('data-mode="auto"'));
+});
+
+test('首屏启动时序保护：主题插件未注册前 applyThemeToDocument 不清 boot 变量/样式/快照，注册后无缝接管并取消超时', async () => {
+  assert.equal(themeMod.UNREGISTERED_THEME_PACK_GRACE_MS, 2500, '默认未注册保护超时为 2500ms');
+
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+
+  const imessagePack: ThemePack = {
+    id: 'imessage',
+    label: '信息蓝',
+    description: 'iMessage 风格主题包',
+    light: {
+      ...themeMod.BASE_FALLBACK_THEME_PACK.light,
+      '--bg-canvas': '#e5f0ff',
+      '--radius-md': '18px',
+    },
+    dark: {
+      ...themeMod.BASE_FALLBACK_THEME_PACK.dark,
+      '--bg-canvas': '#081424',
+      '--radius-md': '18px',
+    },
+    bootCss: ':root[data-theme-preset="imessage"] .bubble { border-radius: 18px; }',
+    css: ':root[data-theme-preset="imessage"] .bubble { border-radius: 18px; background: var(--bg-user-bubble); }',
+  };
+
+  const savedSnapshot = {
+    v: 1,
+    skin: 'imessage',
+    light: { ...imessagePack.light },
+    dark: { ...imessagePack.dark },
+    dataAttrs: { 'data-theme-preset': 'imessage', 'data-skin-motion': 'lively' },
+    bootCss: imessagePack.bootCss,
+  };
+  const initialLs = {
+    'pibot:theme': 'auto',
+    'pibot:theme-preset': 'imessage',
+    'pibot:skin-boot': JSON.stringify(savedSnapshot),
+  };
+
+  // Step 1: 执行真实 web/index.html 首屏脚本，获得首帧写入的 root.style 与 <style id="pibot-theme-boot-css">
+  const bootLight = runBootScript(initialLs, false);
+  assert.equal(bootLight.styleProps['--bg-canvas'], '#e5f0ff');
+
+  const { doc, dataset, styleMap, elements } = createFakeDocument();
+  const { win, store } = createFakeWindow(initialLs);
+  // Transfer first-paint inline styles & boot style element into fake document.
+  for (const [k, v] of Object.entries(bootLight.styleProps)) {
+    doc.documentElement.style.setProperty(k, v);
+  }
+  for (const elInfo of bootLight.appendedStyles) {
+    const el = doc.createElement('style');
+    el.id = elInfo.id;
+    el.textContent = elInfo.textContent;
+    doc.head.appendChild(el);
+  }
+  (globalThis as any).__PI_BOT_BOOT_VARS__ = [...(bootLight.bootVars ?? [])];
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+
+  try {
+    // Step 2: main.tsx 启动调用 applyThemeToDocument（此时 imessage 主题插件尚未异步加载注册）
+    themeMod.applyThemeToDocument('auto');
+    assert.equal(styleMap.get('--bg-canvas'), '#e5f0ff', '插件未注册时不得删掉首屏 boot 变量');
+    assert.equal(styleMap.get('--radius-md'), '18px');
+    assert.equal(dataset.themePreset, 'imessage');
+    assert.ok(
+      elements.some((el) => el.id === 'pibot-theme-boot-css'),
+      '插件未注册时必须保留 #pibot-theme-boot-css 结构样式',
+    );
+    let persisted = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.ok(persisted.light && persisted.light['--bg-canvas'] === '#e5f0ff', '不得用 {} 覆盖已有快照');
+
+    // 明暗切换（插件尚未加载）：快照 light/dark 应跟随切换
+    themeMod.applyThemeToDocument('dark', true);
+    assert.equal(styleMap.get('--bg-canvas'), '#081424', '未注册期间切深色应按快照 dark 字典写入');
+    themeMod.applyThemeToDocument('auto', false);
+    assert.equal(styleMap.get('--bg-canvas'), '#e5f0ff', '切回浅色按快照 light 字典写入');
+
+    // Step 3: 主题插件异步加载完成并注册 —— 立即接管、挂载正式 <style>、移除 boot <style>、刷新快照
+    const dispose = themeMod.registerThemePack(imessagePack);
+    try {
+      assert.equal(styleMap.get('--bg-canvas'), '#e5f0ff');
+      const formal = elements.filter((el) => el.attrs['data-theme-pack-css'] === 'imessage');
+      assert.equal(formal.length, 1, '应挂载正式 <style data-theme-pack-css="imessage">');
+      assert.ok(formal[0]!.textContent.includes('background: var(--bg-user-bubble)'));
+      assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'), '正式 <style> 挂载后应移除临时 boot <style>');
+      persisted = JSON.parse(store.get('pibot:skin-boot')!);
+      assert.ok(Object.keys(persisted.light).length >= 62, '注册后快照 light 字典为完整非空 token');
+      assert.ok(Object.keys(persisted.dark).length >= 62, '注册后快照 dark 字典为完整非空 token');
+      assert.ok(persisted.bootCss.includes('border-radius: 18px'));
+
+      // 等待超过测试短宽限时间（默认 2500ms 计时器已取消），确认样式不会被定时器误清
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      assert.equal(styleMap.get('--bg-canvas'), '#e5f0ff', '成功注册后计时器已取消，后续不清理变量');
+      assert.equal(elements.filter((el) => el.attrs['data-theme-pack-css'] === 'imessage').length, 1);
+    } finally {
+      dispose();
+    }
+  } finally {
+    themeMod.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
+});
+
+test('未注册保护超时：插件一直不注册时，超时后清理孤儿内联变量与 boot <style>、清空快照并回落 base', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+  const snapshot = {
+    v: 1,
+    skin: 'never-installed-pack',
+    light: { ...themeMod.BASE_FALLBACK_THEME_PACK.light, '--bg-canvas': '#123456' },
+    dark: { ...themeMod.BASE_FALLBACK_THEME_PACK.dark, '--bg-canvas': '#654321' },
+    dataAttrs: { 'data-theme-preset': 'never-installed-pack' },
+    bootCss: '[data-theme-preset="never-installed-pack"] body { background: #123456; }',
+  };
+  const initialLs = {
+    'pibot:theme': 'light',
+    'pibot:theme-preset': 'never-installed-pack',
+    'pibot:skin-boot': JSON.stringify(snapshot),
+  };
+  const bootLight = runBootScript(initialLs, false);
+  const { doc, dataset, styleMap, elements } = createFakeDocument();
+  const { win, store } = createFakeWindow(initialLs);
+  for (const [k, v] of Object.entries(bootLight.styleProps)) doc.documentElement.style.setProperty(k, v);
+  for (const elInfo of bootLight.appendedStyles) {
+    const el = doc.createElement('style');
+    el.id = elInfo.id;
+    el.textContent = elInfo.textContent;
+    doc.head.appendChild(el);
+  }
+  (globalThis as any).__PI_BOT_BOOT_VARS__ = [...(bootLight.bootVars ?? [])];
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+
+  try {
+    // 模拟插件未加载：短宽限时间（40ms）
+    themeMod.applyThemeToDocument('light', false, { unregisteredGraceMs: 40 });
+    assert.equal(styleMap.get('--bg-canvas'), '#123456', '宽限期内仍保留首屏快照变量');
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(styleMap.has('--bg-canvas'), false, '超时后清理内联变量交给 :root 兜底');
+    assert.equal(styleMap.get('--bg-canvas') ?? '', '');
+    assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'), '超时后移除 boot <style>');
+    assert.equal(dataset.themePreset, 'never-installed-pack', '保留 preset id 属性以便日后装回插件可恢复');
+    const cleared = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.deepEqual(cleared.light, {}, '超时后快照变量被清空，下次刷新不再闪孤儿皮肤');
+    assert.deepEqual(cleared.dark, {});
+  } finally {
+    themeMod.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
+});
+
+test('主题切换取消兜底：未注册保护期内用户切回 base，不误触发迟到定时器清理新状态', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+  const snapshot = {
+    v: 1,
+    skin: 'slow-pack',
+    light: { '--bg-canvas': '#112233' },
+    dark: { '--bg-canvas': '#221133' },
+    dataAttrs: { 'data-theme-preset': 'slow-pack' },
+  };
+  const { doc, styleMap } = createFakeDocument();
+  const { win, store } = createFakeWindow({
+    'pibot:theme': 'light',
+    'pibot:theme-preset': 'slow-pack',
+    'pibot:skin-boot': JSON.stringify(snapshot),
+  });
+  doc.documentElement.style.setProperty('--bg-canvas', '#112233');
+  (globalThis as any).__PI_BOT_BOOT_VARS__ = ['--bg-canvas'];
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+
+  try {
+    themeMod.applyThemeToDocument('light', false, { unregisteredGraceMs: 30 });
+    assert.equal(styleMap.get('--bg-canvas'), '#112233');
+    // 用户在插件下载期间主动切回 base
+    themeMod.setStoredThemePreset('base');
+    assert.equal(styleMap.has('--bg-canvas'), false, '显式切回 base 立即清理内联变量');
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(store.get('pibot:theme-preset'), 'base');
+    assert.equal(styleMap.has('--bg-canvas'), false);
+  } finally {
+    themeMod.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
+});
+
+test('pi-bot/client 共享 theme 命名空间与 __PI_BOT_THEME__ 指向同一模块实例；data-skin-motion 首屏同步恢复', async () => {
+  const { createPlatformModules, installPlatformModules } = await importWeb<{
+    createPlatformModules: () => { 'pi-bot/client': { theme: Record<string, unknown> } };
+    installPlatformModules: () => { 'pi-bot/client': { theme: Record<string, unknown> } };
+  }>('plugins/platformModules');
+
+  const prevGlobalTheme = (globalThis as any).__PI_BOT_THEME__;
+  try {
+    const modules = createPlatformModules();
+    const sdkTheme = modules['pi-bot/client'].theme as Record<string, any>;
+    assert.equal(sdkTheme.registerThemePack, themeMod.registerThemePack, '插件拿到的 registerThemePack 与平台同一引用');
+    assert.equal(sdkTheme.setStoredThemePreset, themeMod.setStoredThemePreset);
+    assert.equal(sdkTheme.applyThemeToDocument, themeMod.applyThemeToDocument);
+    assert.equal(sdkTheme.persistThemeBootSnapshot, themeMod.persistThemeBootSnapshot);
+    assert.equal(sdkTheme.getRegisteredThemePacks, themeMod.getRegisteredThemePacks);
+
+    installPlatformModules();
+    assert.equal((globalThis as any).__PI_BOT_THEME__, sdkTheme, 'globalThis.__PI_BOT_THEME__ 与 pi-bot/client.theme 同一实例');
+  } finally {
+    if (prevGlobalTheme === undefined) delete (globalThis as any).__PI_BOT_THEME__;
+    else (globalThis as any).__PI_BOT_THEME__ = prevGlobalTheme;
+  }
+
+  // 首屏脚本支持 data-skin-motion 恢复
+  const bootRun = runBootScript({
+    'pibot:theme': 'light',
+    'pibot:theme-preset': 'imessage',
+    'pibot:skin-boot': JSON.stringify({
+      v: 1,
+      skin: 'imessage',
+      light: { '--bg-canvas': '#e5f0ff' },
+      dark: { '--bg-canvas': '#081424' },
+      dataAttrs: { 'data-skin-motion': 'reduced', 'data-pb-skin': 'imessage' },
+    }),
+  }, false);
+  assert.equal(bootRun.attrs['data-skin-motion'], 'reduced', '首屏脚本同步恢复 data-skin-motion');
+
+  // 持久化快照时也把 <html> 上的 data-skin-motion 收集进 dataAttrs
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const { doc, dataset } = createFakeDocument();
+  const { win, store } = createFakeWindow({ 'pibot:theme-preset': 'base' });
+  dataset.skinMotion = 'playful';
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+  try {
+    themeMod.persistThemeBootSnapshot();
+    const snap = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.equal(snap.dataAttrs['data-skin-motion'], 'playful');
+  } finally {
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+  }
 });

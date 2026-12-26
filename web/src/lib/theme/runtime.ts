@@ -15,12 +15,34 @@ export const THEME_COLOR_DARK = BASE_PALETTE_COMPAT.themeColorDark;
 export const DEFAULT_THEME_PRESET: ThemePresetId = 'base';
 export const THEME_PRESET_STORAGE_KEY = 'pibot:theme-preset';
 
-export const SKIN_BOOT_STORAGE_KEY = 'pibot:skin-boot';
-export const THEME_TOKENS_STORAGE_KEY = 'pibot:theme-tokens';
-export const SKIN_BOOT_CSS_STORAGE_KEY = 'pibot:skin-boot.css';
-export const SKIN_BOOT_STYLE_ID = 'pibot-theme-boot-css';
-export const SKIN_BOOT_MAX_BYTES = 40 * 1024;
-export const SKIN_BOOT_CSS_MAX_BYTES = 24 * 1024;
+export {
+  SKIN_BOOT_STORAGE_KEY,
+  THEME_TOKENS_STORAGE_KEY,
+  SKIN_BOOT_CSS_STORAGE_KEY,
+  SKIN_BOOT_STYLE_ID,
+  SKIN_BOOT_MAX_BYTES,
+  SKIN_BOOT_CSS_MAX_BYTES,
+  UNREGISTERED_THEME_PACK_GRACE_MS,
+} from './boot';
+
+import {
+  SKIN_BOOT_CSS_MAX_BYTES,
+  UNREGISTERED_THEME_PACK_GRACE_MS,
+  seedBootVarNames,
+  setInlineVar,
+  removeInlineVar,
+  removeTrackedInlineVars,
+  nonEmptyVars,
+  readStoredBootSnapshot,
+  hasSnapshotTokens,
+  snapshotMatchesPreset,
+  writeBootSnapshotToStorage,
+  clearBootSnapshotStorage,
+  buildPackStructuralCss,
+  upsertStyleElement,
+  removeBootStyleElement,
+  utf8ByteLength,
+} from './boot';
 
 export const BASE_FALLBACK_THEME_PACK: ThemePack = BASE_THEME_PACK;
 
@@ -61,19 +83,45 @@ let fallbackPreset: ThemePresetId = DEFAULT_THEME_PRESET;
 let presetStorageFailed = false;
 let globalListenersAttached = false;
 const appliedVarNames = new Set<string>();
-let bootVarNamesSeeded = false;
 let externalBootAttrs: Record<string, string> = {};
 let externalBootCss: string | undefined;
+let unregisteredGraceTimer: ReturnType<typeof setTimeout> | null = null;
+let unregisteredGracePreset: string | null = null;
 
-function seedBootVarNames(): void {
-  if (bootVarNamesSeeded) return;
-  bootVarNamesSeeded = true;
-  const g = globalThis as unknown as { __PI_BOT_BOOT_VARS__?: unknown };
-  if (Array.isArray(g.__PI_BOT_BOOT_VARS__)) {
-    for (const name of g.__PI_BOT_BOOT_VARS__) {
-      if (typeof name === 'string' && name.startsWith('--')) appliedVarNames.add(name);
-    }
+function clearUnregisteredGraceTimer(): void {
+  if (unregisteredGraceTimer !== null) {
+    clearTimeout(unregisteredGraceTimer);
+    unregisteredGraceTimer = null;
   }
+  unregisteredGracePreset = null;
+}
+
+function scheduleUnregisteredGraceTimer(preset: string, graceMs: number): void {
+  // Keep an existing timer for the same preset so repeated renders/media events don't extend the deadline forever.
+  if (unregisteredGraceTimer !== null && unregisteredGracePreset === preset) return;
+  clearUnregisteredGraceTimer();
+  if (typeof setTimeout !== 'function') return;
+  unregisteredGracePreset = preset;
+  unregisteredGraceTimer = setTimeout(() => {
+    unregisteredGraceTimer = null;
+    unregisteredGracePreset = null;
+    const currentPreset = getStoredThemePreset();
+    // Plugin registered in time, or user switched away: nothing to clean up.
+    if (currentPreset !== preset || getEffectiveEntry(currentPreset)) {
+      applyThemeToDocument(getStoredTheme(), getSystemPrefersDark());
+      return;
+    }
+    const root = getThemeDocumentRoot();
+    if (root) {
+      removeTrackedInlineVars(root, appliedVarNames);
+      syncThemePackStyle(undefined);
+      removeBootStyleElement();
+    }
+    clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+  }, Math.max(0, graceMs));
+  // Do not keep Node test / SSR processes alive because of a pending skin fallback timer.
+  const timerWithUnref = unregisteredGraceTimer as unknown as { unref?: () => void } | null;
+  if (timerWithUnref && typeof timerWithUnref.unref === 'function') timerWithUnref.unref();
 }
 
 function notifySubscribers(listeners: Set<() => void>): void {
@@ -152,6 +200,9 @@ export function registerThemePack(pack: ThemePack): () => void {
     registryStacks.set(normalizedPack.id, stack);
   }
   stack.push({ token, pack: normalizedPack });
+  if (normalizedPack.id === getStoredThemePreset()) {
+    clearUnregisteredGraceTimer();
+  }
   rebuildAndApplyAfterRegistryChange();
 
   let disposed = false;
@@ -164,6 +215,11 @@ export function registerThemePack(pack: ThemePack): () => void {
     if (idx === -1) return;
     currentStack.splice(idx, 1);
     if (currentStack.length === 0) registryStacks.delete(normalizedPack.id);
+    // 插件主动注销当前主题（如插件被停用/禁用）：立即放弃保护并清理该插件残留的内联变量与结构 CSS。
+    if (normalizedPack.id === getStoredThemePreset()) {
+      clearUnregisteredGraceTimer();
+      clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+    }
     rebuildAndApplyAfterRegistryChange();
   };
 }
@@ -246,16 +302,6 @@ function getThemeDocumentRoot(): HTMLElement | null {
   return root;
 }
 
-function setInlineVar(style: CSSStyleDeclaration, name: string, value: string): void {
-  if (typeof style.setProperty === 'function') style.setProperty(name, value);
-  else (style as unknown as Record<string, string>)[name] = value;
-}
-
-function removeInlineVar(style: CSSStyleDeclaration, name: string): void {
-  if (typeof style.removeProperty === 'function') style.removeProperty(name);
-  else delete (style as unknown as Record<string, string>)[name];
-}
-
 function pickThemeColor(vars: Record<string, string>, isDark: boolean): string {
   const raw = vars['--bg-canvas']?.trim();
   if (raw && (/^#[0-9a-fA-F]{3,8}$/.test(raw) || /^rgba?\(/.test(raw))) return raw;
@@ -270,59 +316,9 @@ function syncDocumentThemeColor(lightVars: Record<string, string>, darkVars: Rec
   }
 }
 
-function escapeAttrSelector(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
-function buildPackStructuralCss(pack: ThemePack): string {
-  const parts: string[] = [];
-  const ownCss = typeof pack.css === 'string' && pack.css.trim() ? pack.css.trim() : '';
-  if (ownCss) parts.push(ownCss);
-  if (pack.chrome?.cardTopAccent && !ownCss.includes('data-decision-surface')) {
-    parts.push(`:root[data-theme-preset="${escapeAttrSelector(pack.id)}"] [data-decision-surface] { border-top: 2px solid var(--accent-brand); }`);
-  }
-  return parts.join('\n');
-}
-
-function upsertStyleElement(attrs: Record<string, string>, content: string, id?: string): void {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
-  if (!document.head || typeof document.head.appendChild !== 'function') return;
-  const selector = id
-    ? `#${id}`
-    : `style[${Object.keys(attrs)[0]}="${escapeAttrSelector(Object.values(attrs)[0] ?? '')}"]`;
-  let el: HTMLStyleElement | null = null;
-  if (typeof document.querySelector === 'function') {
-    try {
-      el = document.querySelector(selector) as HTMLStyleElement | null;
-    } catch {
-      el = null;
-    }
-  }
-  if (!el) {
-    el = document.createElement('style');
-    if (id) el.id = id;
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    document.head.appendChild(el);
-  } else {
-    for (const [k, v] of Object.entries(attrs)) {
-      if (el.getAttribute(k) !== v) el.setAttribute(k, v);
-    }
-  }
-  if (el.textContent !== content) el.textContent = content;
-}
-
-function removeBootStyleElement(): void {
-  if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
-  const el = document.getElementById(SKIN_BOOT_STYLE_ID);
-  if (el && el.parentNode && typeof el.parentNode.removeChild === 'function') {
-    el.parentNode.removeChild(el);
-  }
-}
-
 function syncThemePackStyle(pack: ThemePack | undefined): void {
   if (typeof document === 'undefined' || !document.head || typeof document.head.appendChild !== 'function') return;
   const activeId = pack ? pack.id : '';
-  // Remove <style data-theme-pack-css="..."> belonging to other packs.
   if (typeof document.querySelectorAll === 'function') {
     try {
       const nodes = document.querySelectorAll('style[data-theme-pack-css]');
@@ -340,17 +336,10 @@ function syncThemePackStyle(pack: ThemePack | undefined): void {
   const cssText = buildPackStructuralCss(pack) || pack.bootCss || '';
   if (cssText) {
     upsertStyleElement({ 'data-theme-pack-css': pack.id }, cssText);
-    // Formal pack <style> is mounted: remove temporary first-paint <style> to avoid duplicates.
     removeBootStyleElement();
   } else {
-    // Pack has no CSS text of its own: remove leftover formal <style> and boot style.
     removeBootStyleElement();
   }
-}
-
-function utf8ByteLength(text: string): number {
-  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(text).length;
-  return text.length * 2;
 }
 
 /**
@@ -370,6 +359,12 @@ export function persistThemeBootSnapshot(
   const light = registeredPack ? resolvePackVars(registeredPack, 'light') : {};
   const dark = registeredPack ? resolvePackVars(registeredPack, 'dark') : {};
 
+  // 主题插件尚未注册时绝不把已有的非空快照覆盖成空 {}（保护刷新后插件下载期间的快照）。
+  if (!registeredPack && preset !== DEFAULT_THEME_PRESET) {
+    const existing = readStoredBootSnapshot();
+    if (hasSnapshotTokens(existing) && snapshotMatchesPreset(existing, preset)) return;
+  }
+
   const dataAttrs: Record<string, string> = {
     ...externalBootAttrs,
     'data-theme-preset': preset,
@@ -379,7 +374,7 @@ export function persistThemeBootSnapshot(
       if (!key || typeof value !== 'string') continue;
       const attr = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
       if (attr === 'data-theme' || attr === 'data-theme-preset') continue;
-      if (attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
+      if (attr === 'data-skin-motion' || attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
     }
   }
   if (extraAttrs) {
@@ -410,67 +405,99 @@ export function persistThemeBootSnapshot(
       ? candidateCss
       : undefined;
 
-  const snapshot: Record<string, unknown> = {
-    v: 1,
-    skin: dataAttrs['data-theme-preset'] ?? preset,
-    light,
-    dark,
-    dataAttrs,
-  };
-  if (bootCss) snapshot.bootCss = bootCss;
-  if (dataAttrs['data-pb-skin']) snapshot.dataPbSkin = dataAttrs['data-pb-skin'];
-
-  let serialized = JSON.stringify(snapshot);
-  if (utf8ByteLength(serialized) > SKIN_BOOT_MAX_BYTES) {
-    delete snapshot.bootCss;
-    serialized = JSON.stringify(snapshot);
-  }
-  if (utf8ByteLength(serialized) > SKIN_BOOT_MAX_BYTES) return;
-
-  try {
-    window.localStorage.setItem(SKIN_BOOT_STORAGE_KEY, serialized);
-    window.localStorage.setItem(THEME_TOKENS_STORAGE_KEY, serialized);
-    if (bootCss) window.localStorage.setItem(SKIN_BOOT_CSS_STORAGE_KEY, bootCss);
-    else window.localStorage.removeItem?.(SKIN_BOOT_CSS_STORAGE_KEY);
-  } catch {
-    // Quota or private-mode failure: runtime inline tokens still apply for this session.
-  }
+  writeBootSnapshotToStorage({ preset, light, dark, dataAttrs, bootCss });
 }
 
-export function applyThemeToDocument(mode: ThemeMode, systemDark?: boolean): boolean {
+export function applyThemeToDocument(
+  mode: ThemeMode,
+  systemDark?: boolean,
+  options?: { unregisteredGraceMs?: number },
+): boolean {
   const normalizedMode: ThemeMode = isValidThemeMode(mode) ? mode : 'auto';
   const isDark = resolveIsDark(normalizedMode, systemDark);
   const preset = getStoredThemePreset();
   const registeredPack = getEffectiveEntry(preset);
-  const pack = registeredPack ?? BASE_FALLBACK_THEME_PACK;
   const root = getThemeDocumentRoot();
   if (!root) return isDark;
 
-  seedBootVarNames();
+  seedBootVarNames(appliedVarNames);
   root.classList.toggle('dark', isDark);
   root.dataset.theme = normalizedMode;
   root.dataset.themePreset = preset;
   root.style.colorScheme = isDark ? 'dark' : 'light';
 
-  // 仅对已注册的 ThemePack 写内联变量；回落 base 兜底时清掉平台内联变量，交由 index.css :root/.dark 与外部 CSS 皮肤生效，
-  // 避免 62 个内联兜底变量压过第三方纯 CSS 皮肤插件。
-  const nextVars = registeredPack ? resolvePackVars(registeredPack, isDark ? 'dark' : 'light') : {};
-  for (const name of Array.from(appliedVarNames)) {
-    if (!(name in nextVars)) {
-      removeInlineVar(root.style, name);
-      appliedVarNames.delete(name);
+  const applyVars = (vars: Record<string, string>): void => {
+    for (const name of Array.from(appliedVarNames)) {
+      if (!(name in vars)) {
+        removeInlineVar(root.style, name);
+        appliedVarNames.delete(name);
+      }
     }
-  }
-  for (const [name, value] of Object.entries(nextVars)) {
-    setInlineVar(root.style, name, value);
-    appliedVarNames.add(name);
+    for (const [name, value] of Object.entries(vars)) {
+      setInlineVar(root.style, name, value);
+      appliedVarNames.add(name);
+    }
+  };
+
+  if (registeredPack) {
+    clearUnregisteredGraceTimer();
+    applyVars(resolvePackVars(registeredPack, isDark ? 'dark' : 'light'));
+    syncDocumentThemeColor(
+      resolvePackVars(registeredPack, 'light'),
+      resolvePackVars(registeredPack, 'dark'),
+      isDark,
+    );
+    syncThemePackStyle(registeredPack);
+    persistThemeBootSnapshot();
+    return isDark;
   }
 
-  const lightVars = resolvePackVars(pack, 'light');
-  const darkVars = resolvePackVars(pack, 'dark');
-  syncDocumentThemeColor(lightVars, darkVars, isDark);
-  syncThemePackStyle(registeredPack);
-  persistThemeBootSnapshot();
+  // preset 未注册且非 base：主题插件大概率仍在异步下载。
+  // 只要本地快照里有 token，就保住 <html> 内联变量与 #pibot-theme-boot-css 不清除、不覆盖快照，
+  // 避免 main.tsx 启动在 registerThemePack 之前把首帧皮肤删掉造成白/绿闪屏。
+  const storedSnapshot = preset !== DEFAULT_THEME_PRESET ? readStoredBootSnapshot() : null;
+  if (preset !== DEFAULT_THEME_PRESET && hasSnapshotTokens(storedSnapshot) && snapshotMatchesPreset(storedSnapshot, preset)) {
+    const snapLight = nonEmptyVars(storedSnapshot?.light);
+    const snapDark = nonEmptyVars(storedSnapshot?.dark);
+    const bag = isDark ? (Object.keys(snapDark).length ? snapDark : snapLight) : (Object.keys(snapLight).length ? snapLight : snapDark);
+    applyVars(bag);
+    syncDocumentThemeColor(snapLight, snapDark, isDark);
+    // Keep <style id="pibot-theme-boot-css"> and any plugin-mounted style until formal pack <style> replaces them.
+    persistThemeBootSnapshot();
+    scheduleUnregisteredGraceTimer(
+      preset,
+      options?.unregisteredGraceMs ?? UNREGISTERED_THEME_PACK_GRACE_MS,
+    );
+    return isDark;
+  }
+
+  // 无快照可用或显式 base：立即回落到 :root / .dark 样式表兜底，并启动/取消兜底计时。
+  if (preset !== DEFAULT_THEME_PRESET) {
+    applyVars({});
+    syncThemePackStyle(undefined);
+    removeBootStyleElement();
+    syncDocumentThemeColor(
+      resolvePackVars(BASE_FALLBACK_THEME_PACK, 'light'),
+      resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
+      isDark,
+    );
+    scheduleUnregisteredGraceTimer(
+      preset,
+      options?.unregisteredGraceMs ?? UNREGISTERED_THEME_PACK_GRACE_MS,
+    );
+    return isDark;
+  }
+
+  clearUnregisteredGraceTimer();
+  applyVars({});
+  syncThemePackStyle(undefined);
+  removeBootStyleElement();
+  syncDocumentThemeColor(
+    resolvePackVars(BASE_FALLBACK_THEME_PACK, 'light'),
+    resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
+    isDark,
+  );
+  clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
   return isDark;
 }
 

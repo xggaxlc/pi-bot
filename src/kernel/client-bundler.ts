@@ -73,6 +73,7 @@ const SHARED_SHIMS: Readonly<Record<string, string>> = {
       'resolveSafeHttpUrl',
       'QrCode',
       'toolLabels',
+      'theme',
       'motion',
       'AnimatePresence',
       'useReducedMotion',
