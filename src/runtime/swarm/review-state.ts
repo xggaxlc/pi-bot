@@ -23,6 +23,8 @@ interface ReviewMessageRow {
 interface WorkerAccumulator {
   state?: SwarmReviewState;
   rejectCount: number;
+  rejectCountByVerifier: Map<string, number>;
+  lastResetSeq?: number;
   lastVerdictSeq?: number;
   lastVerdictBy?: string;
   lastFailBy?: string;
@@ -54,7 +56,7 @@ export function computeSwarmReviewSnapshot(
     const key = m.name.trim().toLowerCase();
     byNameLower.set(key, m);
     if (m.role === 'verifier') verifierNames.add(key);
-    else workerAcc.set(key, { rejectCount: 0 });
+    else workerAcc.set(key, { rejectCount: 0, rejectCountByVerifier: new Map() });
   }
 
   for (const row of rows) {
@@ -74,6 +76,7 @@ export function computeSwarmReviewSnapshot(
         const acc = workerAcc.get(key);
         if (acc && acc.state === 'passed') {
           acc.state = undefined;
+          acc.lastResetSeq = Number(row.seq ?? 0);
         }
       }
       continue;
@@ -110,6 +113,9 @@ export function computeSwarmReviewSnapshot(
         if (!acc) continue;
         if (verdict === 'fail') {
           acc.rejectCount += 1;
+          if (authorKey) {
+            acc.rejectCountByVerifier.set(authorKey, (acc.rejectCountByVerifier.get(authorKey) ?? 0) + 1);
+          }
           acc.state = 'rejected';
           acc.lastVerdictSeq = seq;
           acc.lastVerdictBy = authorRaw;
@@ -142,10 +148,16 @@ export function computeSwarmReviewSnapshot(
     const acc = workerAcc.get(key);
     if (!acc) continue;
     totalRejectCount += acc.rejectCount;
-    if (acc.rejectCount > 0 || acc.state) {
+    if (acc.rejectCount > 0 || acc.state || acc.lastResetSeq !== undefined) {
+      const rejectCountByVerifier =
+        acc.rejectCountByVerifier.size > 0
+          ? Object.fromEntries(acc.rejectCountByVerifier.entries())
+          : undefined;
       byMember.set(m.name, {
         ...(acc.state ? { state: acc.state } : {}),
         rejectCount: acc.rejectCount,
+        ...(rejectCountByVerifier ? { rejectCountByVerifier } : {}),
+        ...(acc.lastResetSeq !== undefined ? { lastResetSeq: acc.lastResetSeq } : {}),
         ...(acc.lastVerdictSeq !== undefined ? { lastVerdictSeq: acc.lastVerdictSeq } : {}),
         ...(acc.lastVerdictBy ? { lastVerdictBy: acc.lastVerdictBy } : {}),
       });

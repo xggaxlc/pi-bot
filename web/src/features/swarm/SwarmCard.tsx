@@ -8,6 +8,7 @@ import {
   openSwarmDrawer,
   useSwarmSelector,
 } from '../../store/swarmStore';
+import { pickFresherSwarmView } from '../../store/swarmStoreHelpers';
 import { useI18n } from '../../lib/i18n';
 import { formatTime } from '../chat/handoff/handoffDescribe';
 import { SwarmCardMiniFlow } from './SwarmCardMiniFlow';
@@ -49,12 +50,15 @@ function lookupSwarm(
   byConversation: Record<string, SwarmView[]>,
   details: Record<string, SwarmDetailView>,
 ): SwarmView | undefined {
-  if (details[swarmId]) return details[swarmId];
+  let summary: SwarmView | undefined;
   for (const list of Object.values(byConversation)) {
     const found = list.find((item) => item.id === swarmId);
-    if (found) return found;
+    if (found) {
+      summary = found;
+      break;
+    }
   }
-  return undefined;
+  return pickFresherSwarmView(details[swarmId], summary);
 }
 
 export const SwarmCard: React.FC<{ entry: ThreadEntry }> = ({ entry }) => {

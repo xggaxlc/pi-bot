@@ -9,7 +9,6 @@ import {
   getCoordinatorLastDeliveredSeq,
   getLastSwarmMessageRow,
   getSwarmMemberRow,
-  getSwarmCoordinatorWakeSummary,
   getSwarmRow,
   hasQueuedWakeForMember,
   hasRunningWakeForMember,
@@ -21,7 +20,6 @@ import {
   recordSteeredSwarmMessage,
   setSwarmWakeRuntimeTaskId,
   settleSwarmWake,
-  toSwarmView,
   updateSwarmMemberStateRow,
   updateSwarmStatusRow,
 } from '../../db/swarms.js';
@@ -35,10 +33,9 @@ import {
   neutralizeAutoFallbackMarker,
   neutralizeSwarmBoardBody,
 } from './mentions.js';
-import { decorateSwarmMemberActivity, type SwarmCoordinatorModelFields } from './coordinator-model.js';
+import { buildRouterSwarmView, publishRouterSwarmEvent, type SwarmCoordinatorModelFields } from './coordinator-model.js';
 import { evaluateSwarmLoopBreaker, hasRecentLoopGuardNotice } from './loop-breaker.js';
 import { buildUnresolvedMentionHint, collectMembersUpdatedByMessage } from './post-side-effects.js';
-import { loadTotalRejectCount } from './review-state.js';
 import { validateAndResolveVerdict } from './verdict.js';
 import { parseRuntimeTaskId, reconcileSwarmOnBoot } from './router-reconcile.js';
 import { newWakeId, resolveCoordinatorTarget } from './router-utils.js';
@@ -63,7 +60,6 @@ import {
   MAX_BOARD_BODY_CHARS,
   MAX_FALLBACK_BODY_CHARS,
   allWorkersIdleText,
-  swarmViewEvent,
   type SwarmPostInput,
   type SwarmPostResult,
   type SwarmRouterCallbacks,
@@ -130,29 +126,15 @@ export class SwarmRouter {
   }
 
   viewOf(swarmId: string): SwarmView | undefined {
-    const row = getSwarmRow(this.deps.db.db, swarmId);
-    if (!row) return undefined;
-    const members = listSwarmMemberRows(this.deps.db.db, swarmId);
-    const coordinator = getSwarmCoordinatorWakeSummary(this.deps.db.db, swarmId);
-    const totalRejectCount = loadTotalRejectCount(this.deps.db.db, swarmId);
-    const coordHb = row.status === 'active' && coordinator.status === 'working' && row.coordinatorWorkConversationId
-      ? this.deps.memberHeartbeat?.(row.coordinatorWorkConversationId) : undefined;
-    return {
-      ...toSwarmView(row, members, coordinator),
-      ...this.deps.coordinatorModel?.(row.botId),
-      ...(totalRejectCount > 0 ? { totalRejectCount } : {}),
-      ...(coordHb ? { coordinatorLastActivityAt: coordHb.lastActivityAt, coordinatorHasActiveTool: coordHb.hasActiveTool } : {}),
-    };
+    return buildRouterSwarmView(this.deps, swarmId);
   }
 
-  publishEvent(swarmId: string, kind: 'updated' | 'member' | 'message', extra?: { member?: SwarmMemberView; message?: SwarmMessageView }): void {
-    const view = this.viewOf(swarmId);
-    if (!view) return;
-    const serverNow = this.now();
-    const decoratedExtra = extra?.member
-      ? { ...extra, serverNow, member: decorateSwarmMemberActivity(extra.member, view.status, this.deps.memberActivity, this.deps.memberHeartbeat) }
-      : { ...extra, serverNow };
-    this.deps.events.publish(swarmViewEvent(kind, view, decoratedExtra));
+  publishEvent(
+    swarmId: string,
+    kind: 'updated' | 'member' | 'message',
+    extra?: { member?: SwarmMemberView; message?: SwarmMessageView; derivedMember?: boolean },
+  ): void {
+    publishRouterSwarmEvent({ ...this.deps, now: () => this.now() }, swarmId, kind, extra);
   }
 
   /** 中断会话上的 ACP 回合（如果正在跑）。原生会话下为空操作，不抛错。 */
@@ -233,6 +215,7 @@ export class SwarmRouter {
           await writePauseDecisionCard(
             { db: this.deps.db, harness: () => this.deps.harness() },
             swarmId, paused.coordinatorConversationId, reason, at,
+            () => this.publishEvent(swarmId, 'updated'),
           );
         }
       });
@@ -244,6 +227,7 @@ export class SwarmRouter {
       await writePauseDecisionCard(
         { db: this.deps.db, harness: () => this.deps.harness() },
         swarmId, paused.coordinatorConversationId, reason, at,
+        () => this.publishEvent(swarmId, 'updated'),
       );
     }
     return this.viewOf(swarmId);
@@ -309,7 +293,7 @@ export class SwarmRouter {
     });
     this.publishEvent(swarm.id, 'message', { message });
     for (const updated of collectMembersUpdatedByMessage(this.deps.db.db, swarm.id, message)) {
-      this.publishEvent(swarm.id, 'member', { member: updated });
+      this.publishEvent(swarm.id, 'member', { member: updated, derivedMember: true });
     }
 
     const shouldChargeWakeBudget =

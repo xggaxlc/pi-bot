@@ -474,6 +474,7 @@ export const enSettingsIntegrations = {
   'kplug.installDeps': "Install deps",
   'kplug.installingDeps': "Installing deps…",
   'kplug.depsInstalled': "Installed dependencies and reloaded \"{id}\"",
+  'kplug.depsInstalledRestart': "Installed dependencies and reloaded entry for \"{id}\"; restart the service so upgraded dependencies take full effect",
   'kplug.depsInstallFail': "Failed to install dependencies",
   'kplug.depsReady': "Deps installed",
   'kplug.depsMissing': "Deps missing",

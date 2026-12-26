@@ -1932,3 +1932,114 @@ test('PR946 review: T1 service.checkStalls wires escalateSwarmStallToDm, B4 clos
   assert.equal(retryClose.ok, true);
   assert.equal(getSwarmRow(platform.db.db, b4bId)?.status, 'cancelled');
 });
+
+test('issue #1050: counts swcoord and swarm decision cards in DM snapshot, views, and live updated events', async () => {
+  const { writePauseDecisionCard } = await import('../src/runtime/swarm/router-notices.js');
+  const { botId, dm, swarmId } = await createSwarm('DecisionCount1050', noModel);
+  const workCid = await platform.swarms.ensureCoordinatorWorkConversation(swarmId);
+  const coordWorkId = `${SWARM_COORDINATOR_DECISION_WORK_PREFIX}${swarmId}`;
+
+  const updatedEvents: Array<{ kind: string; swarm: any }> = [];
+  const off = platform.events.subscribe((ev) => {
+    if (ev.type === 'swarm' && ev.data.swarmId === swarmId && ev.data.kind === 'updated') {
+      updatedEvents.push({ kind: ev.data.kind, swarm: ev.data.swarm });
+    }
+  });
+
+  try {
+    // Seed initial DM snapshot with 0 open decision cards.
+    const initialSnap = platform.swarms.activeDmAntiSplitBrainNote(dm);
+    assert.match(initialSnap, /\[进展快照\]/);
+    assert.equal(initialSnap.includes('未回答决定卡'), false);
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, undefined);
+    assert.equal((platform.swarms as any).router.viewOf(swarmId)?.openDecisionCount, undefined);
+
+    // 1) Hang coordinator decision card via real report_to_user path.
+    updatedEvents.length = 0;
+    const coordCard = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'Choose release mode',
+      kind: 'decision',
+      options: [
+        { label: 'Canary', description: 'Gradual rollout', recommended: true },
+        { label: 'Full', description: 'All at once' },
+      ],
+    });
+    assert.equal(coordCard.ok, true, coordCard.message);
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, 1);
+    assert.equal((platform.swarms as any).router.viewOf(swarmId)?.openDecisionCount, 1);
+    assert.equal(updatedEvents.at(-1)?.swarm.openDecisionCount, 1, 'hanging swcoord card must emit updated event with count 1');
+
+    const afterCoordSnap = platform.swarms.activeDmAntiSplitBrainNote(dm);
+    assert.match(afterCoordSnap, /\[进展快照\]/, 'signature must change when swcoord card opens');
+    assert.match(afterCoordSnap, /未回答决定卡：1 张/);
+
+    // 2) Also pause swarm and hang auto-pause card (swarm:<id>) -> total 2 open decision cards.
+    await platform.swarms.pauseSwarm(swarmId, 'auto_wake_limit');
+    updatedEvents.length = 0;
+    await writePauseDecisionCard(
+      { db: platform.db, harness: () => platform.harnessInstance },
+      swarmId,
+      dm,
+      'auto_wake_limit',
+      Date.now(),
+      () => (platform.swarms as any).router.publishEvent(swarmId, 'updated'),
+    );
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, 2);
+    assert.equal((platform.swarms as any).router.viewOf(swarmId)?.openDecisionCount, 2);
+    assert.equal(updatedEvents.at(-1)?.swarm.openDecisionCount, 2, 'hanging swarm pause card must emit updated event with count 2');
+
+    const bothSnap = platform.swarms.activeDmAntiSplitBrainNote(dm);
+    assert.match(bothSnap, /\[进展快照\]/);
+    assert.match(bothSnap, /未回答决定卡：2 张/);
+
+    // 3) Answer coordinator decision card -> drops from 2 to 1 and resends snapshot.
+    updatedEvents.length = 0;
+    const answered = await postDecision(coordWorkId, coordCard.progressId!, { optionId: 'o1' });
+    assert.equal(answered.status, 200);
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, 1);
+    assert.equal((platform.swarms as any).router.viewOf(swarmId)?.openDecisionCount, 1);
+    assert.equal(updatedEvents.at(-1)?.swarm.openDecisionCount, 1, 'answering swcoord card must emit updated event with count 1');
+
+    const afterAnswerSnap = platform.swarms.activeDmAntiSplitBrainNote(dm);
+    assert.match(afterAnswerSnap, /\[进展快照\]/, 'signature must change when swcoord card is answered');
+    assert.match(afterAnswerSnap, /未回答决定卡：1 张/);
+
+    // 4) Resume swarm (closes swarm: pause card) -> drops to 0 / omitted and resends snapshot.
+    updatedEvents.length = 0;
+    const resumed = await platform.swarms.resumeSwarm(swarmId, { resetBudget: true });
+    assert.equal(resumed.ok, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, undefined);
+    assert.equal((platform.swarms as any).router.viewOf(swarmId)?.openDecisionCount, undefined);
+    assert.ok(updatedEvents.length > 0, 'resuming and closing pause card must emit updated event');
+    assert.equal(updatedEvents.at(-1)?.swarm.openDecisionCount, undefined);
+
+    const afterResumeSnap = platform.swarms.activeDmAntiSplitBrainNote(dm);
+    assert.match(afterResumeSnap, /\[进展快照\]/);
+    assert.equal(afterResumeSnap.includes('未回答决定卡'), false);
+
+    // 5) Hang another swcoord card and close swarm terminally -> openDecisionCount must be omitted (0).
+    const coordCard2 = await platform.reportToUser({
+      fromBotId: botId,
+      conversationId: workCid,
+      text: 'Second decision before close',
+      kind: 'decision',
+      options: [
+        { label: 'Option A' },
+        { label: 'Option B' },
+      ],
+    });
+    assert.equal(coordCard2.ok, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, 1);
+
+    updatedEvents.length = 0;
+    const closed = await platform.swarms.closeSwarm({ swarmId, outcome: 'completed', notifyDm: false });
+    assert.equal(closed.ok, true);
+    assert.equal(platform.swarms.getSwarm(swarmId)?.openDecisionCount, undefined);
+    assert.equal((platform.swarms as any).router.viewOf(swarmId)?.openDecisionCount, undefined);
+    assert.equal(updatedEvents.at(-1)?.swarm.openDecisionCount, undefined);
+  } finally {
+    off();
+  }
+});

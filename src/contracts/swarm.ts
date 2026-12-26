@@ -31,6 +31,10 @@ export type SwarmReviewState = 'rejected' | 'pending_review' | 'passed';
 export interface SwarmMemberReviewSummary {
   state?: SwarmReviewState;
   rejectCount: number;
+  /** Per-verifier (lowercased author name) fail verdict counts targeting this worker. */
+  rejectCountByVerifier?: Record<string, number>;
+  /** Latest brief seq that cleared a prior `passed` state to start a new review round. */
+  lastResetSeq?: number;
   lastVerdictSeq?: number;
   lastVerdictBy?: string;
   /** For verifier members: structured verdict counts authored by this verifier. */
@@ -154,6 +158,8 @@ export interface SwarmView {
   coordinatorHasActiveTool?: boolean;
   /** 该 Swarm 累计被退回次数（各 worker 退回次数之和；为 0 时省略）。 */
   totalRejectCount?: number;
+  /** 该 Swarm 当前未回答的决定卡总数（含 `swarm:` 自动暂停卡与 `swcoord:` 协调者决定卡；为 0 或终态时省略）。 */
+  openDecisionCount?: number;
   title: string;
   goal: string;
   envId: string;

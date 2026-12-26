@@ -54,6 +54,9 @@ export const SwarmFlowDiagram: React.FC<{
   model: SwarmFlowModel;
   nowTick: number;
   hasOlder: boolean;
+  messagesLoaded?: boolean;
+  messagesError?: string;
+  onRetryMessages?: () => void;
   loadingOlder?: boolean;
   onLoadOlder?: () => void;
   onOpenMemberTranscript: (member: SwarmMemberView) => void;
@@ -64,6 +67,9 @@ export const SwarmFlowDiagram: React.FC<{
   model,
   nowTick,
   hasOlder,
+  messagesLoaded = true,
+  messagesError,
+  onRetryMessages,
   loadingOlder = false,
   onLoadOlder,
   onOpenMemberTranscript,
@@ -221,26 +227,53 @@ export const SwarmFlowDiagram: React.FC<{
         <span className="text-[11.5px] font-medium text-[var(--text-secondary)]">
           {t('swarm.flow.title')}
         </span>
-        {model.hasUnknownEdges && hasOlder && onLoadOlder && (
+        {!messagesLoaded && messagesError && onRetryMessages ? (
           <button
             type="button"
-            data-testid="swarm-flow-load-older"
-            disabled={loadingOlder}
-            onClick={onLoadOlder}
-            className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            data-testid="swarm-flow-retry-messages"
+            onClick={onRetryMessages}
+            className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 cursor-pointer whitespace-nowrap"
           >
-            {loadingOlder ? t('common.loading') : t('swarm.flow.loadOlderBtn')}
+            {t('swarm.action.retry')}
           </button>
+        ) : (
+          messagesLoaded && model.hasUnknownEdges && hasOlder && onLoadOlder && (
+            <button
+              type="button"
+              data-testid="swarm-flow-load-older"
+              disabled={loadingOlder}
+              onClick={onLoadOlder}
+              className="text-[11.5px] font-medium text-[var(--accent-brand)] hover:opacity-80 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+            >
+              {loadingOlder ? t('common.loading') : t('swarm.flow.loadOlderBtn')}
+            </button>
+          )
         )}
       </div>
 
-      {model.hasUnknownEdges && hasOlder && (
+      {!messagesLoaded && messagesError ? (
         <p
-          data-testid="swarm-flow-partial-hint"
+          data-testid="swarm-flow-messages-error"
+          className="text-[11px] leading-snug text-rose-600 dark:text-rose-400"
+        >
+          {t('swarm.flow.messagesLoadError')}
+        </p>
+      ) : !messagesLoaded ? (
+        <p
+          data-testid="swarm-flow-loading-hint"
           className="text-[11px] leading-snug text-[var(--text-muted)]"
         >
-          {t('swarm.flow.partialHint')}
+          {t('swarm.flow.messagesLoadingHint')}
         </p>
+      ) : (
+        model.hasUnknownEdges && hasOlder && (
+          <p
+            data-testid="swarm-flow-partial-hint"
+            className="text-[11px] leading-snug text-[var(--text-muted)]"
+          >
+            {t('swarm.flow.partialHint')}
+          </p>
+        )
       )}
 
       {/* Desktop: fixed columns worker -> verifier -> coordinator */}

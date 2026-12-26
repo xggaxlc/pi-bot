@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { h, importWeb, renderUi } from './helpers/web.js';
+import { installMinimalDom, renderElement } from './helpers/web-render.js';
+
+function textOfNode(node: any): string {
+  if (node == null || typeof node === 'boolean') return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOfNode).join('');
+  return (node.children ?? []).map(textOfNode).join('');
+}
+
+function renderClient(element: any): { text: string; json: string } {
+  const restoreDom = installMinimalDom();
+  let tree: ReturnType<typeof renderElement> | undefined;
+  try {
+    tree = renderElement(element);
+    const json = tree.json();
+    const parsed = JSON.parse(json);
+    return { text: textOfNode(parsed), json };
+  } finally {
+    tree?.unmount();
+    restoreDom();
+  }
+}
 
 const i18n = await importWeb<{ setLocalePreference: (pref: string) => string }>('lib/i18n');
 i18n.setLocalePreference('zh-Hans');
@@ -335,39 +357,49 @@ test('formatMemberActivityText and SwarmProgressTab render activity, verdict cou
   assert.equal(doneWithStagesHtml.includes('当前阶段'), false);
 
   // Headline progress ratio: with verifier, without verifier, and suppressed when hasOlder=true.
-  const progressWithVerifierHtml = await renderUi(
-    h(SwarmProgressTab, {
-      swarm: makeSwarm({
-        members: [
-          makeMember('api', { state: 'working' }),
-          makeMember('ui', { state: 'working' }),
-          makeMember('tests', { state: 'working' }),
-          makeMember('qa', { role: 'verifier', state: 'waiting' }),
-        ],
+  const fullStoreForRatio = await importWeb<typeof import('../web/src/store/swarmStore.js')>('store/swarmStore');
+  const prevFetchForRatio = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ messages: [] }), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch;
+  await fullStoreForRatio.fetchSwarmMessages('sw-1');
+  globalThis.fetch = prevFetchForRatio;
+  try {
+    const withVerifier = renderClient(
+      h(SwarmProgressTab, {
+        swarm: makeSwarm({
+          members: [
+            makeMember('api', { state: 'working' }),
+            makeMember('ui', { state: 'working' }),
+            makeMember('tests', { state: 'working' }),
+            makeMember('qa', { role: 'verifier', state: 'waiting' }),
+          ],
+        }),
+        messages: [makeMsg(1, 'api', 'handoff', ['qa']), makeMsg(2, 'ui', 'handoff', ['qa'])],
       }),
-      messages: [makeMsg(1, 'api', 'handoff', ['qa']), makeMsg(2, 'ui', 'handoff', ['qa'])],
-    }),
-  );
-  assert.match(progressWithVerifierHtml, /2\/3 已交给检查 · 3 人工作中/);
-  assert.match(progressWithVerifierHtml, /已交给 qa/);
-  assert.match(progressWithVerifierHtml, /查看 api 交接给 qa 的消息/);
-  assert.equal(progressWithVerifierHtml.includes('已通过'), false);
-  // Single verifier pending row for tests is omitted on mobile.
-  assert.equal(progressWithVerifierHtml.includes('还没交给 qa'), false);
+    );
+    assert.match(withVerifier.text, /2\/3 已交给检查 · 3 人工作中/);
+    assert.match(withVerifier.text, /已交给 qa/);
+    assert.match(withVerifier.json, /查看 api 交接给 qa 的消息/);
+    assert.equal(withVerifier.text.includes('已通过'), false);
+    // Single verifier pending row for tests is omitted on mobile.
+    assert.equal(withVerifier.text.includes('还没交给 qa'), false);
 
-  const progressNoVerifierHtml = await renderUi(
-    h(SwarmProgressTab, {
-      swarm: makeSwarm({
-        members: [
-          makeMember('w1', { state: 'working' }),
-          makeMember('w2', { state: 'waiting' }),
-          makeMember('w3', { state: 'waiting' }),
-        ],
+    const noVerifier = renderClient(
+      h(SwarmProgressTab, {
+        swarm: makeSwarm({
+          members: [
+            makeMember('w1', { state: 'working' }),
+            makeMember('w2', { state: 'waiting' }),
+            makeMember('w3', { state: 'waiting' }),
+          ],
+        }),
+        messages: [makeMsg(1, 'w1', 'update', ['coordinator'])],
       }),
-      messages: [makeMsg(1, 'w1', 'update', ['coordinator'])],
-    }),
-  );
-  assert.match(progressNoVerifierHtml, /1\/3 已交给协调者 · 1 人工作中/);
+    );
+    assert.match(noVerifier.text, /1\/3 已交给协调者 · 1 人工作中/);
+  } finally {
+    fullStoreForRatio.resetSwarmStoreForTest();
+  }
 
   // Coordinator failure status must not repeat "协调者 · 协调者失败".
   const coordFailHtml = await renderUi(
@@ -566,4 +598,298 @@ test('swarmStore avoids churning byConversation references on activity-only memb
   });
   assert.equal(swarmStore.getSwarmState().byConversation, beforeConvRef);
   swarmStore.resetSwarmStoreForTest();
+});
+
+test('issue #1050: deriveSwarmHeadline and SwarmProgressTab surface openDecisionCount', async () => {
+  const activeZero = layout.deriveSwarmHeadline(makeSwarm({ status: 'active', members: [makeMember('dev')] }) as any, []);
+  assert.equal(activeZero.needsAttention, false);
+  assert.equal((activeZero as any).openDecisionCount, 0);
+
+  const activeOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'active', openDecisionCount: 2, members: [makeMember('dev')] }) as any,
+    [],
+  );
+  assert.equal(activeOpen.kind, 'active');
+  assert.equal(activeOpen.needsAttention, true);
+  assert.equal((activeOpen as any).openDecisionCount, 2);
+
+  const closingOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'closing', openDecisionCount: 2, members: [] }) as any,
+    [],
+  );
+  assert.equal(closingOpen.kind, 'closing');
+  assert.equal(closingOpen.needsAttention, false);
+
+  const terminalOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'completed', openDecisionCount: 2, members: [] }) as any,
+    [],
+  );
+  assert.equal(terminalOpen.kind, 'completed');
+  assert.equal(terminalOpen.needsAttention, false);
+  assert.equal((terminalOpen as any).openDecisionCount, 0);
+
+  const pausedOpen = layout.deriveSwarmHeadline(
+    makeSwarm({ status: 'paused', pauseReason: 'user_paused', openDecisionCount: 1, members: [] }) as any,
+    [],
+  );
+  assert.equal(pausedOpen.kind, 'paused');
+  assert.equal(pausedOpen.needsAttention, true);
+
+  const openHtml = await renderUi(
+    h(SwarmProgressTab, {
+      swarm: makeSwarm({ status: 'active', openDecisionCount: 2, members: [makeMember('dev')] }),
+      messages: [],
+    }),
+  );
+  assert.match(openHtml, /需要处理/);
+  assert.match(openHtml, /2 张决定卡待回答/);
+});
+
+test('issue #1052: cross-role parent-child relationships are not marked as orphanParent', async () => {
+  const { buildMemberTree } = await importWeb<typeof import('../web/src/features/swarm/swarmDisplay.js')>(
+    'features/swarm/swarmDisplay',
+  );
+  const crossMembers = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier', parentName: 'dev', depth: 2 }),
+    makeMember('helper', { role: 'worker', parentName: 'qa', depth: 3 }),
+    makeMember('orphan', { role: 'worker', parentName: 'gone-parent', depth: 2 }),
+  ];
+  const crossModel = layout.buildSwarmFlowModel(makeSwarm({ members: crossMembers }) as any, []);
+  const qaItem = crossModel.verifiers.find((item) => item.member.name === 'qa');
+  const helperItem = crossModel.workers.find((item) => item.member.name === 'helper');
+  const orphanItem = crossModel.workers.find((item) => item.member.name === 'orphan');
+  assert.equal(qaItem?.indentDepth, 0);
+  assert.equal(qaItem?.orphanParent, undefined, 'worker -> verifier must not be orphan');
+  assert.equal(helperItem?.indentDepth, 0);
+  assert.equal(helperItem?.orphanParent, undefined, 'verifier -> worker must not be orphan');
+  assert.equal(orphanItem?.orphanParent, 'gone-parent', 'missing parent must remain orphan');
+
+  // Full member tree behavior remains unchanged (qa nests under dev, helper nests under qa).
+  const fullTree = buildMemberTree(crossMembers as any, 'active');
+  const devNode = fullTree.find((n) => n.member.name === 'dev');
+  assert.equal(devNode?.children[0]?.member.name, 'qa');
+  assert.equal(devNode?.children[0]?.children[0]?.member.name, 'helper');
+  assert.equal(fullTree.find((n) => n.member.name === 'orphan')?.orphanParent, 'gone-parent');
+});
+
+test('issue #1053: unknown message history shows unknown instead of 0/1 across loading, failure, SSE partial, retry, and empty history', async () => {
+  const fullStore = await importWeb<typeof import('../web/src/store/swarmStore.js')>('store/swarmStore');
+  const pairSwarm = makeSwarm({
+    id: 'sw-1053',
+    members: [makeMember('dev', { swarmId: 'sw-1053' }), makeMember('qa', { swarmId: 'sw-1053', role: 'verifier' })],
+  });
+  const directUnknown = layout.buildSwarmFlowModel(pairSwarm as any, [], { hasOlder: false, historyComplete: false } as any);
+  assert.equal(directUnknown.edges[0]?.state, 'unknown');
+  assert.equal(directUnknown.progress, null);
+  assert.equal(directUnknown.hasUnknownEdges, true);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    // 1) Loading (fetch not resolved yet).
+    fullStore.resetSwarmStoreForTest();
+    const loadingText = renderClient(h(SwarmProgressTab, { swarm: pairSwarm, messages: [] })).text;
+    assert.equal(loadingText.includes('0/1 已交给检查'), false, 'loading must not show 0/1');
+    assert.match(loadingText, /未加载|暂无法确认/);
+
+    // 2) Failed initial load (503, no messages).
+    globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'boom' }), { status: 503 })) as typeof fetch;
+    await fullStore.fetchSwarmMessages('sw-1053');
+    const failedText = renderClient(h(SwarmProgressTab, { swarm: pairSwarm, messages: [] })).text;
+    assert.equal(failedText.includes('0/1 已交给检查'), false, '503 failure must not show 0/1');
+    assert.match(failedText, /重试/);
+
+    // 3) Failed initial load with partial SSE message already in store.
+    fullStore.applySwarmEvent({
+      botId: 'b1',
+      conversationId: 'dm-1',
+      swarmId: 'sw-1053',
+      kind: 'message',
+      swarm: pairSwarm,
+      message: makeMsg(2, 'dev', 'update', ['qa'], 'hi'),
+    });
+    const sseMsgs = fullStore.getSwarmState().messagesBySwarm['sw-1053'] ?? [];
+    const failedWithSseText = renderClient(h(SwarmProgressTab, { swarm: pairSwarm, messages: sseMsgs })).text;
+    assert.equal(failedWithSseText.includes('0/1 已交给检查'), false, '503 + partial SSE must not show 0/1');
+    assert.match(failedWithSseText, /重试/);
+
+    // 4) Retry succeeds with real handoff -> shows 1/1.
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ messages: [makeMsg(1, 'dev', 'handoff', ['qa'], 'ready')] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await fullStore.fetchSwarmMessages('sw-1053');
+    const retriedMsgs = fullStore.getSwarmState().messagesBySwarm['sw-1053'] ?? [];
+    const retriedText = renderClient(h(SwarmProgressTab, { swarm: pairSwarm, messages: retriedMsgs })).text;
+    assert.match(retriedText, /1\/1 已交给检查/);
+
+    // 5) Complete empty history -> still shows 0/1.
+    fullStore.resetSwarmStoreForTest();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ messages: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })) as typeof fetch;
+    await fullStore.fetchSwarmMessages('sw-1053');
+    const emptyText = renderClient(h(SwarmProgressTab, { swarm: pairSwarm, messages: [] })).text;
+    assert.match(emptyText, /0\/1 已交给检查/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    fullStore.resetSwarmStoreForTest();
+  }
+});
+
+
+test('#1060: new brief after passed clears old handoff so flow shows 1 passed and 1 notHandedOff until re-handoff', async () => {
+  const { computeSwarmReviewSnapshot } = await import('../src/runtime/swarm/review-state.js');
+  const members = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('ops', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier' }),
+  ];
+  const baseMsgs = [
+    makeMsg(1, 'dev', 'handoff', ['qa'], 'dev round 1'),
+    makeMsg(2, 'ops', 'handoff', ['qa'], 'ops round 1'),
+    { ...makeMsg(3, 'qa', 'verdict', ['dev'], 'ok'), verdict: 'pass' as const, reviewed: ['dev'] },
+    { ...makeMsg(4, 'qa', 'verdict', ['ops'], 'ok'), verdict: 'pass' as const, reviewed: ['ops'] },
+    makeMsg(5, 'coordinator', 'brief', ['dev'], 'dev round 2 task'),
+  ];
+
+  const rowsOf = (msgs: typeof baseMsgs) =>
+    msgs.map((m) => ({
+      seq: m.seq,
+      author: m.author,
+      kind: m.kind,
+      mentions_json: JSON.stringify(m.mentions),
+      verdict: (m as any).verdict ?? null,
+      reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+      body: m.body,
+    }));
+
+  // 1) After new brief to dev (before dev re-hands-off): 1 passed, 1 notHandedOff; dev->qa edge is pending (no old seq 1).
+  const snap1 = computeSwarmReviewSnapshot(members as any, rowsOf(baseMsgs));
+  assert.equal(snap1.byMember.get('dev')?.state, undefined);
+  assert.equal(snap1.byMember.get('dev')?.lastResetSeq, 5);
+  assert.equal(snap1.byMember.get('ops')?.state, 'passed');
+  const members1 = members.map((m) => ({ ...m, ...(snap1.byMember.get(m.name) ? { review: snap1.byMember.get(m.name) } : {}) }));
+  const model1 = layout.buildSwarmFlowModel({ status: 'active', members: members1 as any, coordinatorStatus: 'idle' }, baseMsgs as any);
+  assert.deepEqual(model1.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 0,
+    notHandedOff: 1,
+  });
+  const devEdge1 = model1.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  assert.equal(devEdge1.state, 'pending');
+  assert.equal(devEdge1.latestSeq, undefined);
+
+  // Even without server lastResetSeq (messages replay fallback), result is identical.
+  const membersNoReset = members.map((m) => ({
+    ...m,
+    ...(m.name === 'ops' ? { review: { state: 'passed' as const, rejectCount: 0 } } : {}),
+  }));
+  const modelFallback = layout.buildSwarmFlowModel({ status: 'active', members: membersNoReset as any, coordinatorStatus: 'idle' }, baseMsgs as any);
+  assert.deepEqual(modelFallback.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 0,
+    notHandedOff: 1,
+  });
+
+  // 2) After dev hands off round 2 (seq 6 > 5): 1 passed, 1 waitingReview; edge points to seq 6.
+  const msgs2 = [...baseMsgs, makeMsg(6, 'dev', 'handoff', ['qa'], 'dev round 2 ready')];
+  const snap2 = computeSwarmReviewSnapshot(members as any, rowsOf(msgs2));
+  const members2 = members.map((m) => ({ ...m, ...(snap2.byMember.get(m.name) ? { review: snap2.byMember.get(m.name) } : {}) }));
+  const model2 = layout.buildSwarmFlowModel({ status: 'active', members: members2 as any, coordinatorStatus: 'idle' }, msgs2 as any);
+  assert.deepEqual(model2.progress?.reviewCounts, {
+    passed: 1,
+    rejected: 0,
+    pendingReview: 0,
+    waitingReview: 1,
+    notHandedOff: 0,
+  });
+  const devEdge2 = model2.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  assert.equal(devEdge2.state, 'handed_off');
+  assert.equal(devEdge2.latestSeq, 6);
+});
+
+test('#1062: multiple verifiers rejecting same worker show per-verifier counts instead of cumulative total', async () => {
+  const { computeSwarmReviewSnapshot } = await import('../src/runtime/swarm/review-state.js');
+  const members = [
+    makeMember('dev', { role: 'worker' }),
+    makeMember('qa', { role: 'verifier' }),
+    makeMember('qb', { role: 'verifier' }),
+  ];
+  const msgs = [
+    makeMsg(1, 'dev', 'handoff', ['qa'], 'v1'),
+    { ...makeMsg(2, 'qa', 'verdict', ['dev'], 'fix a'), verdict: 'fail' as const, reviewed: ['dev'] },
+    makeMsg(3, 'dev', 'handoff', ['qb'], 'v2'),
+    { ...makeMsg(4, 'qb', 'verdict', ['dev'], 'fix b'), verdict: 'fail' as const, reviewed: ['dev'] },
+  ];
+  const rows = msgs.map((m) => ({
+    seq: m.seq,
+    author: m.author,
+    kind: m.kind,
+    mentions_json: JSON.stringify(m.mentions),
+    verdict: (m as any).verdict ?? null,
+    reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+    body: m.body,
+  }));
+  const snap = computeSwarmReviewSnapshot(members as any, rows);
+  assert.equal(snap.totalRejectCount, 2);
+  assert.equal(snap.byMember.get('dev')?.rejectCount, 2);
+  assert.deepEqual(snap.byMember.get('dev')?.rejectCountByVerifier, { qa: 1, qb: 1 });
+
+  const decorated = members.map((m) => ({ ...m, ...(snap.byMember.get(m.name) ? { review: snap.byMember.get(m.name) } : {}) }));
+  const model = layout.buildSwarmFlowModel({ status: 'active', members: decorated as any, coordinatorStatus: 'idle' }, msgs as any);
+  const qaEdge = model.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qa')!;
+  const qbEdge = model.edges.find((e) => e.fromLabel === 'dev' && e.toLabel === 'qb')!;
+  assert.equal(qaEdge.rejectCount, 1);
+  assert.equal(qaEdge.activeReject, undefined);
+  assert.equal(qbEdge.rejectCount, 1);
+  assert.equal(qbEdge.activeReject, true);
+  assert.equal(qbEdge.latestRejectSeq, 4);
+
+  // Partial history (qa verdict scrolled off): server rejectCountByVerifier still yields qa=1, qb=1.
+  const partialModel = layout.buildSwarmFlowModel(
+    { status: 'active', members: decorated as any, coordinatorStatus: 'idle' },
+    msgs.slice(2) as any,
+    { hasOlder: true },
+  );
+  assert.equal(partialModel.edges.find((e) => e.toLabel === 'qa')?.rejectCount, 1);
+  assert.equal(partialModel.edges.find((e) => e.toLabel === 'qb')?.rejectCount, 1);
+
+  // Legacy mock without rejectCountByVerifier must not bleed cumulative total onto qb.
+  const legacyMembers = members.map((m) =>
+    m.name === 'dev' ? { ...m, review: { state: 'rejected' as const, rejectCount: 2, lastVerdictSeq: 4, lastVerdictBy: 'qb' } } : m,
+  );
+  const legacyModel = layout.buildSwarmFlowModel({ status: 'active', members: legacyMembers as any, coordinatorStatus: 'idle' }, msgs as any);
+  assert.equal(legacyModel.edges.find((e) => e.toLabel === 'qa')?.rejectCount, 1);
+  assert.equal(legacyModel.edges.find((e) => e.toLabel === 'qb')?.rejectCount, 1);
+  assert.equal(legacyModel.edges.find((e) => e.toLabel === 'qb')?.activeReject, true);
+
+  // Same verifier rejecting twice keeps count=2 on that verifier edge.
+  const sameMsgs = [
+    ...msgs.slice(0, 2),
+    makeMsg(5, 'dev', 'handoff', ['qa'], 'v2'),
+    { ...makeMsg(6, 'qa', 'verdict', ['dev'], 'still broken'), verdict: 'fail' as const, reviewed: ['dev'] },
+  ];
+  const sameRows = sameMsgs.map((m) => ({
+    seq: m.seq,
+    author: m.author,
+    kind: m.kind,
+    mentions_json: JSON.stringify(m.mentions),
+    verdict: (m as any).verdict ?? null,
+    reviewed_json: (m as any).reviewed ? JSON.stringify((m as any).reviewed) : null,
+    body: m.body,
+  }));
+  const sameSnap = computeSwarmReviewSnapshot(members as any, sameRows);
+  const sameMembers = members.map((m) => ({ ...m, ...(sameSnap.byMember.get(m.name) ? { review: sameSnap.byMember.get(m.name) } : {}) }));
+  const sameModel = layout.buildSwarmFlowModel({ status: 'active', members: sameMembers as any, coordinatorStatus: 'idle' }, sameMsgs as any);
+  assert.equal(sameModel.edges.find((e) => e.toLabel === 'qa')?.rejectCount, 2);
+  assert.equal(sameModel.edges.find((e) => e.toLabel === 'qa')?.activeReject, true);
+  assert.equal(sameModel.edges.find((e) => e.toLabel === 'qb')?.rejectCount, undefined);
 });

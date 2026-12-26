@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { SwarmMemberView, SwarmMessageView } from '../../contracts/swarm.js';
 import { listSwarmMemberRows } from '../../db/swarms.js';
-import { membersWithUpdatedSummary } from './member-summary.js';
+import { attachMemberSummaries, membersWithUpdatedSummary } from './member-summary.js';
 import { affectedReviewMemberNames, attachMemberReviews } from './review-state.js';
 
 /** Collect affected alive members whose summary or review state changed after a new board message. */
@@ -27,8 +27,14 @@ export function collectMembersUpdatedByMessage(
 
   const allMembers = listSwarmMemberRows(db, swarmId);
   const reviewAffectedNames = affectedReviewMemberNames(allMembers, message);
+  const missingSummaryMembers: SwarmMemberView[] = [];
   for (const m of allMembers) {
     if (m.state !== 'killed' && reviewAffectedNames.has(m.name) && !byName.has(m.name)) {
+      missingSummaryMembers.push(m);
+    }
+  }
+  if (missingSummaryMembers.length > 0) {
+    for (const m of attachMemberSummaries(db, swarmId, missingSummaryMembers)) {
       byName.set(m.name, m);
     }
   }

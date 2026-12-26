@@ -476,6 +476,7 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.installDeps': "安装依赖",
   'kplug.installingDeps': "正在安装依赖…",
   'kplug.depsInstalled': "已安装内核插件「{id}」的依赖并热重载",
+  'kplug.depsInstalledRestart': "已安装内核插件「{id}」的依赖并重载入口；已加载的旧依赖可能仍命中缓存，请重启服务使其完全生效",
   'kplug.depsInstallFail': "安装依赖失败",
   'kplug.depsReady': "依赖已安装",
   'kplug.depsMissing': "未安装依赖",

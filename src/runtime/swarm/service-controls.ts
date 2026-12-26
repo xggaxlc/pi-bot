@@ -20,6 +20,7 @@ import {
 import type { WorkDecisionAnswer } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
 import { buildSwarmView } from './coordinator-model.js';
+import { countOpenSwarmDecisions } from './decision-counts.js';
 import { loadTotalRejectCountsBySwarm } from './review-state.js';
 import { VERDICT_MEMBER_ONLY_ERROR } from './verdict.js';
 import { resolveSwarmBudgets } from './member-spawn.js';
@@ -91,7 +92,7 @@ export {
 const log = createLogger('swarm');
 
 /** 恢复成功后关闭 `swarm:<id>` 上仍 open 的决定卡（避免旧卡再次点击重置预算/空唤醒）。 */
-function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string): void {
+function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string): number {
   try {
     const closed = ctx.deps.db.closeOpenWorkDecisions(`swarm:${swarmId}`);
     for (const row of closed) {
@@ -105,15 +106,17 @@ function closeOpenSwarmDecisionCards(ctx: SwarmControlContext, swarmId: string):
         },
       });
     }
+    return closed.length;
   } catch (error) {
     log.warn(`closing open decision cards for ${swarmId} failed`, error);
+    return 0;
   }
 }
 
 /** 恢复成功后统一起效：重置协调者失败通知去重并关闭遗留决定卡。 */
-function finalizeSwarmResume(ctx: SwarmControlContext, swarmId: string): void {
+function finalizeSwarmResume(ctx: SwarmControlContext, swarmId: string): number {
   resetCoordinatorFailureNotice(swarmId);
-  closeOpenSwarmDecisionCards(ctx, swarmId);
+  return closeOpenSwarmDecisionCards(ctx, swarmId);
 }
 
 export async function postHumanSwarmMessage(
@@ -276,7 +279,7 @@ export async function resumeSwarmControl(
     }
     if (swarm.status === 'active') {
       // 幂等：已是 active 不再写系统消息、不重置预算/计数、不扩展截止时间；顺带关闭残留 open 决定卡。
-      finalizeSwarmResume(ctx, swarmId);
+      if (finalizeSwarmResume(ctx, swarmId) > 0) ctx.router.publishEvent(swarmId, 'updated');
       return { ok: true as const, message: 'Swarm正在运行中。' };
     }
     const at = ctx.now();
@@ -322,10 +325,11 @@ export async function resumeSwarmControl(
       body: resumeBody,
       now: at,
     });
+    const closedCount = finalizeSwarmResume(ctx, swarmId);
     ctx.router.publishEvent(swarmId, 'message', { message });
     // 暂停时会清掉 queued wake；若恢复后既无排队也无在跑唤醒，补排协调者唤醒避免静默卡死。
     ctx.router.enqueueCoordinatorWakeIfIdle(swarmId, message.seq, at);
-    finalizeSwarmResume(ctx, swarmId);
+    if (closedCount > 0) ctx.router.publishEvent(swarmId, 'updated');
     return {
       ok: true as const,
       message: resetParts.length > 0 ? `已恢复Swarm（${resetParts.join('、')}）。` : '已恢复Swarm。',
@@ -543,6 +547,7 @@ export function listSwarmsView(ctx: SwarmControlContext, filter: SwarmListFilter
   return rows.map((row) =>
     buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id), {
       totalRejectCount: rejectCounts.get(row.id) ?? 0,
+      openDecisionCount: countOpenSwarmDecisions(ctx.deps.db, row.id, row.status),
     }),
   );
 }
@@ -553,6 +558,7 @@ export function listSwarmsPagedView(ctx: SwarmControlContext, filter: SwarmListF
   const swarms = page.rows.map((row) =>
     buildSwarmView(ctx.deps, row, listSwarmMemberRows(ctx.deps.db.db, row.id), getSwarmCoordinatorWakeSummary(ctx.deps.db.db, row.id), {
       totalRejectCount: rejectCounts.get(row.id) ?? 0,
+      openDecisionCount: countOpenSwarmDecisions(ctx.deps.db, row.id, row.status),
     }),
   );
   return { swarms, nextCursor: page.nextCursor, counts: page.counts };

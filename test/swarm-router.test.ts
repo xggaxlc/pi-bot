@@ -2958,3 +2958,104 @@ test('Followup Commit 1: DAG non-cycling peers not blocked, cycle scoped to SCC,
   assert.equal(note.split('\n').length, 2, 'DM anti-split-brain note must remain exactly 2 lines');
   assert.doesNotMatch(note, /\u2028/);
 });
+
+test('issue #1051: publishEvent enriches member summary and review consistently across lifecycle', async () => {
+  const { buildSwarmDetailView } = await import('../src/runtime/swarm/coordinator-model.js');
+  const fakeNowStart = 1_700_005_000_000;
+  let fakeNow = fakeNowStart;
+  const events = new EventBus();
+  const { harness } = makeHarnessFixture();
+  const memberEvents: Array<any> = [];
+  events.subscribe((ev) => {
+    if (ev.type === 'swarm' && ev.data.swarmId === 'sw_enrich_1051' && ev.data.kind === 'member') {
+      memberEvents.push(ev.data.member);
+    }
+  });
+  const router = new SwarmRouter(
+    { db: botDb, events, harness: () => harness, now: () => fakeNow },
+    async () => '1',
+  );
+  seedSwarm('sw_enrich_1051', ['dev'], {}, fakeNow);
+  insertSwarmMemberRow(sql, {
+    swarmId: 'sw_enrich_1051',
+    name: 'qa',
+    botId: 'bot-r',
+    conversationId: String(nextConversationId++),
+    role: 'verifier',
+    now: fakeNow,
+  });
+
+  const detailDeps = {
+    db: botDb,
+    store: { getBot: () => undefined } as any,
+  };
+  const assertMatchesDetail = (memberEvent: any, label: string) => {
+    const row = getSwarmRow(sql, 'sw_enrich_1051')!;
+    const detail = buildSwarmDetailView(detailDeps, row);
+    const detailMember = detail.members.find((m) => m.name === memberEvent.name)!;
+    assert.ok(detailMember, `${label}: detail member must exist`);
+    assert.equal(memberEvent.summary, detailMember.summary, `${label}: summary must match detail`);
+    assert.deepEqual(memberEvent.review, detailMember.review, `${label}: review must match detail`);
+    assert.equal('derivedMember' in memberEvent, false, `${label}: internal flag must not leak`);
+  };
+
+  // 1) Dispatch brief with explicit title -> dev gets summary.
+  fakeNow += 100;
+  await router.postMessage(
+    { swarmId: 'sw_enrich_1051', author: 'coordinator', kind: 'brief', body: '@dev 任务：修复登录超时\n检查超时配置', mentions: ['dev'] },
+    { deferredRuntime: [] },
+  );
+  const dispatchEv = memberEvents.filter((m) => m.name === 'dev').at(-1);
+  assert.equal(dispatchEv?.summary, '修复登录超时');
+  assertMatchesDetail(dispatchEv, 'dispatch');
+
+  // 2) Settle turn with raw member row -> summary must NOT disappear.
+  fakeNow += 100;
+  const waitingRaw = updateSwarmMemberStateRow(sql, 'sw_enrich_1051', 'dev', { state: 'waiting', activeWakeId: '', now: fakeNow })!;
+  assert.equal(waitingRaw.summary, undefined, 'precondition: DB row lacks derived summary');
+  router.publishEvent('sw_enrich_1051', 'member', { member: waitingRaw });
+  const settleEv = memberEvents.filter((m) => m.name === 'dev').at(-1);
+  assert.equal(settleEv?.state, 'waiting');
+  assert.equal(settleEv?.summary, '修复登录超时');
+  assertMatchesDetail(settleEv, 'settle');
+
+  // 3) Verdict fail from qa -> post-side-effects member event must preserve BOTH summary and review.
+  fakeNow += 100;
+  await router.postMessage(
+    { swarmId: 'sw_enrich_1051', author: 'qa', kind: 'verdict', verdict: 'fail', reviewed: ['dev'], body: '@dev 缺少单测', mentions: ['dev'] },
+    { deferredRuntime: [] },
+  );
+  const verdictEv = memberEvents.filter((m) => m.name === 'dev').at(-1);
+  assert.equal(verdictEv?.summary, '修复登录超时');
+  assert.equal(verdictEv?.review?.state, 'rejected');
+  assert.equal(verdictEv?.review?.rejectCount, 1);
+  assertMatchesDetail(verdictEv, 'verdict');
+
+  // 4) Re-dispatch new brief -> summary updates to the new task title.
+  fakeNow += 100;
+  await router.postMessage(
+    { swarmId: 'sw_enrich_1051', author: 'coordinator', kind: 'brief', body: '@dev 任务：补回归测试', mentions: ['dev'] },
+    { deferredRuntime: [] },
+  );
+  const redispatchEv = memberEvents.filter((m) => m.name === 'dev').at(-1);
+  assert.equal(redispatchEv?.summary, '补回归测试');
+  assertMatchesDetail(redispatchEv, 'redispatch');
+
+  // 5) Stopped raw member row -> preserves updated summary and review.
+  fakeNow += 100;
+  const stoppedRaw = updateSwarmMemberStateRow(sql, 'sw_enrich_1051', 'dev', { state: 'stopped', error: 'timeout', now: fakeNow })!;
+  router.publishEvent('sw_enrich_1051', 'member', { member: stoppedRaw });
+  const stoppedEv = memberEvents.filter((m) => m.name === 'dev').at(-1);
+  assert.equal(stoppedEv?.summary, '补回归测试');
+  assert.equal(stoppedEv?.review?.rejectCount, 1);
+  assertMatchesDetail(stoppedEv, 'stopped');
+
+  // 6) Killed raw member row -> preserves updated summary and review.
+  fakeNow += 100;
+  const killedRaw = updateSwarmMemberStateRow(sql, 'sw_enrich_1051', 'dev', { state: 'killed', error: 'done', now: fakeNow })!;
+  router.publishEvent('sw_enrich_1051', 'member', { member: killedRaw });
+  const killedEv = memberEvents.filter((m) => m.name === 'dev').at(-1);
+  assert.equal(killedEv?.summary, '补回归测试');
+  assert.equal(killedEv?.review?.rejectCount, 1);
+  assertMatchesDetail(killedEv, 'killed');
+});

@@ -159,6 +159,7 @@ export async function writePauseDecisionCard(
   conversationId: string,
   reason: string,
   at: number,
+  onCreated?: () => void,
 ): Promise<void> {
   try {
     const harness = deps.harness();
@@ -204,6 +205,7 @@ export async function writePauseDecisionCard(
         createdAt: at,
       });
       deps.db.supersedeWorkDecisions(workId, progressId);
+      onCreated?.();
     }
   } catch (error) {
     log.warn(`writing swarm pause decision card failed for ${swarmId}`, error);

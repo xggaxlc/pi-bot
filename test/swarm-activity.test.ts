@@ -522,3 +522,133 @@ test('decorateSwarmMemberActivity & SwarmService: attaches only to working membe
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+
+test('#1061: standalone coordinator emits heartbeat when switching between thinking and tool execution with both production callbacks wired', async () => {
+  const { publishSwarmMemberActivity, publishSwarmMemberHeartbeat } = await import('../src/runtime/swarm/coordinator-model.js');
+  const { getSwarmByWorkConversation } = await import('../src/db/swarms.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-coord-hb-'));
+  const db = new BotDb(path.join(tmpDir, 'bot.db'));
+  let nowMs = 1_000_000;
+  const publishedKinds: Array<{ swarmId: string; kind: string; coordHb?: { at?: number; tool?: boolean } }> = [];
+  const fakeRouter = {
+    publishEvent(swarmId: string, kind: 'member' | 'updated') {
+      const hb = tracker.getHeartbeat('swc:sw-coord-hb');
+      publishedKinds.push({ swarmId, kind, coordHb: hb ? { at: hb.lastActivityAt, tool: hb.hasActiveTool } : undefined });
+    },
+  };
+  const tracker = new SwarmActivityTracker({
+    lastActivityThrottleMs: 30_000,
+    onMemberActivity: (cid, act) => publishSwarmMemberActivity({ db }, fakeRouter, cid, act),
+    onMemberHeartbeat: (cid, hb) =>
+      publishSwarmMemberHeartbeat({ db }, fakeRouter, cid, hb, (wcid) => getSwarmByWorkConversation(db.db, wcid)),
+  });
+
+  try {
+    insertSwarm(db.db, {
+      id: 'sw-coord-hb',
+      botId: 'bot-a',
+      coordinatorConversationId: 'dm-coord',
+      title: 'CoordHB',
+      goal: 'Coordinator heartbeat',
+      now: nowMs,
+    });
+    db.db.prepare("UPDATE swarms SET coordinator_work_conversation_id = ? WHERE id = ?").run('swc:sw-coord-hb', 'sw-coord-hb');
+
+    let listener: { onLive(s: LiveStateView): void; onEntries(e: never[]): void } | undefined;
+    const sub = tracker.wrap(
+      createSwarmActivitySubscriber((_cid, l) => {
+        listener = l;
+        return () => { listener = undefined; };
+      }),
+      () => nowMs,
+    );
+    const unsub = sub('swc:sw-coord-hb', () => {});
+
+    // 1) Initial thinking event must NOT be swallowed by publishSwarmMemberActivity returning void.
+    listener!.onLive(makeLive({ partialThinking: 'planning', tools: [] }));
+    assert.equal(publishedKinds.length, 1);
+    assert.equal(publishedKinds[0]!.kind, 'updated');
+    assert.deepEqual(publishedKinds[0]!.coordHb, { at: 1_000_000, tool: false });
+
+    // 2) Switch thinking -> running tool after 35s: must emit updated with hasActiveTool=true (10-min idle threshold).
+    nowMs = 1_035_000;
+    listener!.onLive(makeLive({ tools: [{ callId: 'c1', name: 'bash', status: 'running', args: { command: 'ls' } }] }));
+    assert.equal(publishedKinds.length, 2);
+    assert.deepEqual(publishedKinds[1]!.coordHb, { at: 1_035_000, tool: true });
+
+    // 3) Finish tool -> back to thinking after another 35s: must emit hasActiveTool=false (5-min threshold).
+    nowMs = 1_070_000;
+    listener!.onLive(makeLive({ partialThinking: 'done', tools: [{ callId: 'c1', name: 'bash', status: 'done' }] }));
+    assert.equal(publishedKinds.length, 3);
+    assert.deepEqual(publishedKinds[2]!.coordHb, { at: 1_070_000, tool: false });
+
+    unsub();
+    assert.equal(tracker.getHeartbeat('swc:sw-coord-hb'), undefined);
+  } finally {
+    tracker.stop();
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('#1061: coordinator tool start inside throttle window schedules trailing heartbeat instead of cancelling it', async () => {
+  const { publishSwarmMemberActivity, publishSwarmMemberHeartbeat } = await import('../src/runtime/swarm/coordinator-model.js');
+  const { getSwarmByWorkConversation } = await import('../src/db/swarms.js');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-coord-thr-'));
+  const db = new BotDb(path.join(tmpDir, 'bot.db'));
+  let nowMs = 2_000_000;
+  const pushed: Array<{ hasActiveTool: boolean; at: number }> = [];
+  const fakeRouter = {
+    publishEvent() {
+      const hb = tracker.getHeartbeat('swc:sw-coord-thr');
+      if (hb) pushed.push({ hasActiveTool: hb.hasActiveTool, at: hb.lastActivityAt });
+    },
+  };
+  const tracker = new SwarmActivityTracker({
+    throttleMs: 0,
+    lastActivityThrottleMs: 40,
+    onMemberActivity: (cid, act) => publishSwarmMemberActivity({ db }, fakeRouter, cid, act),
+    onMemberHeartbeat: (cid, hb) =>
+      publishSwarmMemberHeartbeat({ db }, fakeRouter, cid, hb, (wcid) => getSwarmByWorkConversation(db.db, wcid)),
+  });
+
+  try {
+    insertSwarm(db.db, {
+      id: 'sw-coord-thr',
+      botId: 'bot-a',
+      coordinatorConversationId: 'dm-thr',
+      title: 'CoordThr',
+      goal: 'Throttle flush',
+      now: nowMs,
+    });
+    db.db.prepare("UPDATE swarms SET coordinator_work_conversation_id = ? WHERE id = ?").run('swc:sw-coord-thr', 'sw-coord-thr');
+
+    let listener: { onLive(s: LiveStateView): void; onEntries(e: never[]): void } | undefined;
+    const unsub = tracker.wrap(
+      createSwarmActivitySubscriber((_cid, l) => {
+        listener = l;
+        return () => { listener = undefined; };
+      }),
+      () => nowMs,
+    )('swc:sw-coord-thr', () => {});
+
+    listener!.onLive(makeLive({ partialThinking: 'think', tools: [] }));
+    assert.deepEqual(pushed, [{ hasActiveTool: false, at: 2_000_000 }]);
+
+    nowMs = 2_000_005;
+    listener!.onLive(makeLive({ tools: [{ callId: 'c1', name: 'bash', status: 'running', args: { command: 'pwd' } }] }));
+    assert.equal(pushed.length, 1);
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(pushed, [
+      { hasActiveTool: false, at: 2_000_000 },
+      { hasActiveTool: true, at: 2_000_005 },
+    ]);
+    unsub();
+  } finally {
+    tracker.stop();
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

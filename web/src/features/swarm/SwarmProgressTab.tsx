@@ -60,6 +60,8 @@ export const SwarmProgressTab: React.FC<{
   messages?: SwarmMessageView[];
 }> = ({ swarm, messages = EMPTY_MESSAGES }) => {
   const { t } = useI18n();
+  const loadedInitial = useSwarmSelector((s) => s.loadedInitialBySwarm[swarm.id] === true);
+  const messagesError = useSwarmSelector((s) => s.messagesErrors[swarm.id]);
   const hasOlder = useSwarmSelector((s) => s.hasOlderBySwarm[swarm.id] === true);
   const loadingOlder = useSwarmSelector((s) => s.loadingOlderBySwarm[swarm.id] === true);
   const terminal = isSwarmTerminal(swarm.status);
@@ -91,8 +93,8 @@ export const SwarmProgressTab: React.FC<{
   const overviewGroups = swarm.overview?.groups ?? [];
   const headline = useMemo(() => deriveSwarmHeadline(swarm, messages), [swarm, messages]);
   const flowModel = useMemo(
-    () => buildSwarmFlowModel(swarm, messages, { hasOlder }),
-    [swarm, messages, hasOlder],
+    () => buildSwarmFlowModel(swarm, messages, { hasOlder, historyComplete: loadedInitial }),
+    [swarm, messages, hasOlder, loadedInitial],
   );
   const closeSummary = headline.closeSummary;
   const showOverviewSummary =
@@ -222,8 +224,13 @@ export const SwarmProgressTab: React.FC<{
       const base = t('swarm.flow.headlineClosing');
       return progressText ? `${base} · ${progressText}` : base;
     }
+    const decisionText =
+      headline.kind === 'active' && headline.openDecisionCount > 0
+        ? t('swarm.flow.headlineOpenDecisions', { count: headline.openDecisionCount })
+        : '';
     if (swarm.members.length === 0) {
-      return t('swarm.flow.headlineActiveEmpty');
+      const empty = t('swarm.flow.headlineActiveEmpty');
+      return decisionText ? `${empty} · ${decisionText}` : empty;
     }
     let base = '';
     if (progressText) {
@@ -240,9 +247,10 @@ export const SwarmProgressTab: React.FC<{
         waiting: swarm.memberCounts.waiting,
       });
     }
+    const withDecisions = decisionText ? `${base} · ${decisionText}` : base;
     return headline.stoppedNoErrorCount > 0
-      ? `${base} ${t('swarm.flow.headlineActiveStoppedNote', { count: headline.stoppedNoErrorCount })}`
-      : base;
+      ? `${withDecisions} ${t('swarm.flow.headlineActiveStoppedNote', { count: headline.stoppedNoErrorCount })}`
+      : withDecisions;
   };
 
   const hasHeavyActions =
@@ -357,7 +365,7 @@ export const SwarmProgressTab: React.FC<{
           className={`rounded-[var(--radius-lg)] border px-3.5 py-2.5 space-y-1.5 ${
             headline.kind === 'failed'
               ? 'border-amber-500/30 bg-amber-500/[0.06]'
-              : headline.kind === 'paused'
+              : headline.kind === 'paused' || headline.needsAttention
                 ? 'border-amber-500/35 bg-amber-500/[0.06]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
           }`}
@@ -499,6 +507,9 @@ export const SwarmProgressTab: React.FC<{
         model={flowModel}
         nowTick={nowTick}
         hasOlder={hasOlder}
+        messagesLoaded={loadedInitial}
+        messagesError={messagesError}
+        onRetryMessages={() => void fetchSwarmMessages(swarm.id)}
         loadingOlder={loadingOlder}
         onLoadOlder={() => void loadOlderSwarmMessages(swarm.id)}
         onOpenMemberTranscript={(member) => setViewingMemberName(member.name)}

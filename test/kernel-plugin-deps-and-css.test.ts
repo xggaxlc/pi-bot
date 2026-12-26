@@ -324,3 +324,135 @@ test('creator applyDraft and rollback preserve matching node_modules, and instal
   assert.equal(fs.existsSync(path.join(pluginsDir, 'nm-keep', 'node_modules', 'pkg-a', 'index.js')), true);
   assert.deepEqual(await (await app.request('/api/p/nm-keep/info')).json(), { ver: 'v1', pkg: 'installed-1' });
 });
+
+
+test('#1064: upgrading standalone ESM dep at same path reports restartRequired instead of claiming hot reload applied', async (t) => {
+  const { createExtensionsMgmtPlugin } = await import('../src/plugins/extensions-mgmt.js');
+  const root = makeTempDir('pi-bot-plugin-esm-upgrade-');
+  const pluginsDir = path.join(root, 'kernel-plugins');
+  const draftsDir = path.join(root, 'drafts');
+  const backupsDir = path.join(root, 'backups');
+  const trashDir = path.join(root, 'trash');
+  fs.mkdirSync(pluginsDir, { recursive: true });
+
+  const pluginId = 'esm-upgrade-demo';
+  const pluginDir = path.join(pluginsDir, pluginId);
+  const counterKey = '__piBotEsmUpgradeTest1064Loads';
+  (globalThis as Record<string, unknown>)[counterKey] = 0;
+
+  let depVersion = 1;
+  const depSource = (v: number) =>
+    `globalThis.${counterKey} = (globalThis.${counterKey} || 0) + 1; export const depVal = () => ${v}; export const loadCount = () => globalThis.${counterKey};`;
+  const entrySource = (v: number) => `
+    import { Hono, defineKernelPlugin } from 'pi-bot/kernel';
+    import { depVal, loadCount } from 'esm-reload-dep';
+    export default defineKernelPlugin({
+      inject: ['http'],
+      apply(ctx) {
+        const api = new Hono();
+        api.get('/ver', (c) => c.json({ entry: ${v}, dep: depVal(), loadCount: loadCount() }));
+        ctx.effect(() => ctx.http.mountApi('${pluginId}', api));
+      },
+    });
+  `;
+
+  writeFiles(pluginDir, {
+    'plugin.json': JSON.stringify({
+      id: pluginId,
+      name: 'ESM Upgrade Demo',
+      version: '1.0.0',
+      description: 'Tests ESM dependency cache behavior on installDeps',
+      entry: 'index.ts',
+      inject: ['http'],
+    }),
+    'package.json': JSON.stringify({
+      name: pluginId,
+      private: true,
+      type: 'module',
+      dependencies: { 'esm-reload-dep': '1.0.0' },
+    }),
+    'index.ts': entrySource(1),
+  });
+
+  const kernel = new PluginKernel({
+    pluginsDir,
+    dataDir: path.join(root, 'data'),
+    dbFile: path.join(root, 'kernel.db'),
+    safeMode: false,
+  });
+  const creator = new KernelPluginCreatorService({
+    kernel,
+    pluginsDir,
+    draftsDir,
+    backupsDir,
+    trashDir,
+    runNpm: async ({ cwd }) => {
+      writeFiles(cwd, {
+        'node_modules/esm-reload-dep/package.json': JSON.stringify({
+          name: 'esm-reload-dep',
+          version: `${depVersion}.0.0`,
+          type: 'module',
+          exports: './index.js',
+        }),
+        'node_modules/esm-reload-dep/index.js': depSource(depVersion),
+      });
+      return { code: 0, output: `installed v${depVersion}` };
+    },
+  });
+  await kernel.presetPluginState(pluginId, { enabled: true });
+  await kernel.start();
+  t.after(() => {
+    delete (globalThis as Record<string, unknown>)[counterKey];
+    return kernel.stop();
+  });
+
+  const app = new Hono();
+  registerKernelPlugins(app, { kernel, kernelCreator: creator });
+
+  // First-time installDeps (no prior node_modules) must NOT falsely flag restartRequired.
+  const firstInstall = await creator.installDeps(pluginId);
+  assert.equal(firstInstall.ok, true, firstInstall.error);
+  assert.equal(firstInstall.restartRequired, undefined);
+  assert.equal(firstInstall.warning, undefined);
+  assert.deepEqual(await (await app.request(`/api/p/${pluginId}/ver`)).json(), {
+    entry: 1,
+    dep: 1,
+    loadCount: 1,
+  });
+
+  // Upgrade standalone ESM dep to v2 at the exact same entry path and bump plugin entry to 2.
+  depVersion = 2;
+  writeFiles(pluginDir, {
+    'package.json': JSON.stringify({
+      name: pluginId,
+      private: true,
+      type: 'module',
+      dependencies: { 'esm-reload-dep': '2.0.0' },
+    }),
+    'index.ts': entrySource(2),
+  });
+
+  const upgraded = await creator.installDeps(pluginId);
+  assert.equal(upgraded.ok, true, upgraded.error);
+  assert.equal(upgraded.restartRequired, true);
+  assert.match(upgraded.warning ?? '', /restart/i);
+  // Same-process reload updates entry (1 -> 2), while same-URL ESM dependency remains cached at v1 (loadCount=1).
+  assert.deepEqual(await (await app.request(`/api/p/${pluginId}/ver`)).json(), {
+    entry: 2,
+    dep: 1,
+    loadCount: 1,
+  });
+
+  // ext_manage tool wrapper must preserve restartRequired and honestly instruct the user to restart.
+  const ext = createExtensionsMgmtPlugin({ kernelCreator: creator } as any);
+  const manageTool = ext.tools!.find((tool) => tool.name === 'ext_manage')!;
+  const toolRes = await manageTool.execute(
+    { kind: 'kernel', id: pluginId, installDeps: true },
+    { conversationId: 'dm-test' } as any,
+    {} as any,
+  );
+  assert.equal(toolRes.isError, undefined);
+  const receiptText = toolRes.output.map((c: any) => c.text ?? '').join('\n');
+  assert.match(receiptText, /重启/);
+  assert.equal(receiptText.includes('完成热重载'), false);
+});

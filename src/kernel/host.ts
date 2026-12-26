@@ -99,6 +99,7 @@ export class PluginKernel implements KernelPluginHostApi {
   private readonly onGlobalChange?: () => void;
 
   private readonly records = new Map<string, LoadedKernelPlugin>();
+  private readonly importedPluginIds = new Set<string>();
   private readonly coreServices = new Set<string>();
   private readonly loaderCtx: KernelLoaderContext;
   private opChain: Promise<unknown> = Promise.resolve();
@@ -131,6 +132,7 @@ export class PluginKernel implements KernelPluginHostApi {
       db: this.db,
       clientBundler: this.clientBundler,
       records: this.records,
+      importedPluginIds: this.importedPluginIds,
       loadTimeoutMs: this.loadTimeoutMs,
       disposeTimeoutMs: this.disposeTimeoutMs,
       isStopping: () => this.stopping,
@@ -351,6 +353,10 @@ export class PluginKernel implements KernelPluginHostApi {
 
     await settleAllPluginFibers(this.loaderCtx);
     if (this.started && !this.stopping) this.onGlobalChange?.();
+  }
+
+  hasImportedPlugin(id: string): boolean {
+    return this.importedPluginIds.has(id);
   }
 
   async reloadPlugin(id: string): Promise<KernelPluginView | undefined> {

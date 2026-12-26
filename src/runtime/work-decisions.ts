@@ -26,6 +26,7 @@ import { sessionKindOfTaskId } from './acp/direct-chat/shared.js';
 import { createLogger } from '../log.js';
 import { codePoints } from './collab-service.js';
 import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from './collab-service/report.js';
+import { parseSwarmIdFromDecisionWorkId } from './swarm/decision-counts.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 
@@ -57,6 +58,7 @@ export interface WorkDecisionsDeps {
   /** Swarm 协作房间状态与决定卡回调（自动暂停卡 `workId = swarm:<swarmId>`，协调者决定卡 `workId = swcoord:<swarmId>`）。 */
   swarmStatusOf?(swarmId: string): TaskStatus | undefined;
   onSwarmDecision?(swarmId: string, answer: WorkDecisionAnswer): Promise<{ ok: boolean; error?: string } | void>;
+  onSwarmDecisionChanged?(swarmId: string): void;
 }
 
 interface RawDecisionOption {
@@ -196,6 +198,7 @@ export class WorkDecisions {
       log.warn(`用户消息到达 ${parentConversationId} 后关闭决定卡失败`, error);
       return 0;
     }
+    const changedSwarms = new Set<string>();
     for (const row of closed) {
       this.deps.events.publish({
         type: 'decision_resolved',
@@ -206,6 +209,11 @@ export class WorkDecisions {
           closedReason: 'answered_by_text',
         },
       });
+      const swarmId = parseSwarmIdFromDecisionWorkId(row.workId);
+      if (swarmId) changedSwarms.add(swarmId);
+    }
+    for (const swarmId of changedSwarms) {
+      this.deps.onSwarmDecisionChanged?.(swarmId);
     }
     if (closed.length > 0) {
       log.info(`关闭 ${closed.length} 张决定卡：用户直接发了文字消息`);
@@ -397,6 +405,10 @@ export class WorkDecisions {
             answer: claimed.answer ?? answer,
           },
         });
+      }
+      if (claimed.status === 'inserted') {
+        const swarmId = parseSwarmIdFromDecisionWorkId(row.workId);
+        if (swarmId) this.deps.onSwarmDecisionChanged?.(swarmId);
       }
 
       return { status: 200, body: { answer: claimed.answer } };

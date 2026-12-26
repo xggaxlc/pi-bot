@@ -9,6 +9,7 @@ import {
   isActiveSwarmStatus,
   isSameSwarmSummary,
   mergeMessages,
+  pickFresherSwarmView,
   upsertMember,
   upsertMessage,
 } from './swarmStoreHelpers';
@@ -343,7 +344,9 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
     if (convReqSeq.get(conversationId) !== seq) return;
     const pending = pendingPage1Inserts.get(conversationId);
     const insertedIds = pending?.seq === seq ? pending.ids : undefined;
+    let staleDetailIds: string[] = [];
     setState((prev) => {
+      staleDetailIds = [];
       const existing = prev.byConversation[conversationId] ?? [];
       const existingMeta = prev.paginationByConversation[conversationId];
       const { merged, activeDelta: overlapActiveDelta, archivedDelta: overlapArchivedDelta } = mergeSwarmList(
@@ -394,9 +397,44 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
             return { total: Math.max(active + archived, res.counts.total + totalDelta), active, archived };
           })()
         : countLoadedSwarms(nextMerged);
+      const incomingById = new Map(res.swarms.map((item) => [item.id, item]));
+      let nextDetails = prev.details;
+      const staleIds = new Set<string>();
+      for (const incoming of res.swarms) {
+        const existingDetail = prev.details[incoming.id];
+        if (!existingDetail) continue;
+        const incomingNewer = incoming.updatedAt > existingDetail.updatedAt;
+        const statusChangedAtSameTs =
+          incoming.updatedAt === existingDetail.updatedAt && existingDetail.status !== incoming.status;
+        const becameTerminal =
+          isActiveSwarmStatus(existingDetail.status) && !isActiveSwarmStatus(incoming.status);
+        if (!incomingNewer && !statusChangedAtSameTs && !becameTerminal) continue;
+        const merged: SwarmDetailView = { ...existingDetail, ...incoming };
+        if (incoming.openDecisionCount === undefined) delete merged.openDecisionCount;
+        if (incoming.totalRejectCount === undefined) delete merged.totalRejectCount;
+        if (!isActiveSwarmStatus(incoming.status) || incoming.coordinatorStatus !== 'working') {
+          delete merged.coordinatorLastActivityAt;
+          delete merged.coordinatorHasActiveTool;
+        }
+        if (nextDetails === prev.details) nextDetails = { ...prev.details };
+        nextDetails[incoming.id] = merged;
+        if (incoming.id !== prev.activeDrawerSwarmId) staleIds.add(incoming.id);
+      }
+      for (const existingDetail of Object.values(prev.details)) {
+        if (
+          existingDetail.coordinatorConversationId === conversationId &&
+          isActiveSwarmStatus(existingDetail.status) &&
+          !incomingById.has(existingDetail.id) &&
+          existingDetail.id !== prev.activeDrawerSwarmId
+        ) {
+          staleIds.add(existingDetail.id);
+        }
+      }
+      staleDetailIds = [...staleIds];
       const nextCursor = keepExtraPages ? existingMeta!.nextCursor : (res.nextCursor ?? null);
       return {
         ...prev,
+        details: nextDetails,
         byConversation: {
           ...prev.byConversation,
           [conversationId]: nextMerged,
@@ -413,6 +451,9 @@ export async function fetchSwarmsForConversation(conversationId: string): Promis
         },
       };
     });
+    for (const id of staleDetailIds) {
+      void fetchSwarmDetail(id);
+    }
   } catch {
     // non-fatal background refresh
   } finally {
@@ -678,12 +719,21 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
     if (existingDetail && existingDetail.updatedAt <= payload.swarm.updatedAt) {
       const nextMembers = payload.member ? upsertMember(existingDetail.members, payload.member) : existingDetail.members;
       const sameSummary = payload.kind === 'member' && isSameSwarmSummary(existingDetail, payload.swarm);
-      const coordHbChanged =
-        payload.kind === 'updated' &&
-        (existingDetail.coordinatorLastActivityAt !== payload.swarm.coordinatorLastActivityAt ||
-          existingDetail.coordinatorHasActiveTool !== payload.swarm.coordinatorHasActiveTool);
-      if (!sameSummary || nextMembers !== existingDetail.members || coordHbChanged) {
-        const merged = sameSummary ? { ...existingDetail, members: nextMembers } : { ...existingDetail, ...payload.swarm, members: nextMembers };
+      if (!sameSummary || nextMembers !== existingDetail.members) {
+        const merged = sameSummary
+          ? { ...existingDetail, members: nextMembers }
+          : { ...existingDetail, ...payload.swarm, members: nextMembers };
+        if (!sameSummary) {
+          if (payload.swarm.openDecisionCount === undefined) {
+            delete merged.openDecisionCount;
+          }
+          if (payload.swarm.coordinatorLastActivityAt === undefined) {
+            delete merged.coordinatorLastActivityAt;
+          }
+          if (payload.swarm.coordinatorHasActiveTool === undefined) {
+            delete merged.coordinatorHasActiveTool;
+          }
+        }
         nextDetails = { ...prev.details, [payload.swarmId]: merged };
       }
     } else if (existingDetail && payload.member) {
@@ -714,13 +764,17 @@ export function applySwarmEvent(payload: SwarmEventPayload): void {
 
 export function findSwarmSummary(swarmId: string, conversationId?: string | null): SwarmView | undefined {
   const detail = state.details[swarmId];
-  if (detail) return detail;
+  let summary: SwarmView | undefined;
   if (conversationId) {
-    return state.byConversation[conversationId]?.find((item) => item.id === swarmId);
+    summary = state.byConversation[conversationId]?.find((item) => item.id === swarmId);
+  } else {
+    for (const list of Object.values(state.byConversation)) {
+      const hit = list.find((item) => item.id === swarmId);
+      if (hit) {
+        summary = hit;
+        break;
+      }
+    }
   }
-  for (const list of Object.values(state.byConversation)) {
-    const hit = list.find((item) => item.id === swarmId);
-    if (hit) return hit;
-  }
-  return undefined;
+  return pickFresherSwarmView(detail, summary);
 }
