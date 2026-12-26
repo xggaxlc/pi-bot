@@ -14,10 +14,12 @@ import {
 import { useI18n } from '../../../lib/i18n';
 import {
   applySavedSection,
+  createKeyedLatestGuard,
   isConfigDraftDirty,
   isScopeDraftDirty,
   mergeDraftSection,
   type DraftSection,
+  type KeyedLatestGuard,
 } from './kernelPluginDrafts';
 import { KernelServicesDrawer } from './KernelServicesDrawer';
 import { KernelPluginUploadButton } from './KernelPluginPackageActions';
@@ -70,6 +72,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     [],
   );
   const [backupsById, setBackupsById] = useState<Record<string, KernelPluginBackupItem[]>>({});
+  const [backupsLoadingById, setBackupsLoadingById] = useState<Record<string, boolean>>({});
+  const backupGuardRef = useRef<KeyedLatestGuard | null>(null);
+  const getBackupGuard = useCallback(() => {
+    if (!backupGuardRef.current) backupGuardRef.current = createKeyedLatestGuard();
+    return backupGuardRef.current;
+  }, []);
   const [uninstallTargetId, setUninstallTargetId] = useState<string | null>(null);
   const uninstallTarget = plugins.find((p) => p.id === uninstallTargetId && !p.builtin) ?? null;
 
@@ -112,15 +120,56 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     [],
   );
 
+  const clearBackupsLoading = useCallback((ids: readonly string[], tokens?: Map<string, number>) => {
+    const guard = getBackupGuard();
+    const toClear = ids.filter((id) => {
+      if (!tokens) return true;
+      const token = tokens.get(id);
+      return token !== undefined && guard.isLatest(id, token);
+    });
+    if (toClear.length === 0) return;
+    setBackupsLoadingById((prev) => {
+      let next: Record<string, boolean> | null = null;
+      for (const id of toClear) {
+        if (prev[id]) {
+          next ??= { ...prev };
+          delete next[id];
+        }
+      }
+      return next ?? prev;
+    });
+  }, [getBackupGuard]);
+
+  const invalidateBackups = useCallback((ids: readonly string[]) => {
+    if (ids.length === 0) return;
+    const guard = getBackupGuard();
+    for (const id of ids) guard.invalidate(id);
+    clearBackupsLoading(ids);
+  }, [clearBackupsLoading, getBackupGuard]);
+
   const loadBackups = useCallback(async (id: string) => {
+    const guard = getBackupGuard();
+    const token = guard.begin(id);
+    setBackupsLoadingById((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
     try {
       const res = await fetchKernelPluginBackups(id);
+      if (!guard.isLatest(id, token)) return;
       const list = Array.isArray(res) ? res : (res?.backups ?? []);
       setBackupsById((prev) => ({ ...prev, [id]: list }));
     } catch {
+      if (!guard.isLatest(id, token)) return;
       setBackupsById((prev) => ({ ...prev, [id]: [] }));
+    } finally {
+      if (guard.isLatest(id, token)) {
+        setBackupsLoadingById((prev) => {
+          if (!prev[id]) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+      }
     }
-  }, []);
+  }, [getBackupGuard]);
 
   const refreshExpandedBackups = useCallback(
     async (targetIds: readonly string[], list: readonly KernelPluginView[]) => {
@@ -137,21 +186,39 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const load = useCallback(
     async (options?: { refreshExpandedBackups?: boolean; targetId?: string }) => {
       setError(null);
+      const candidateBackupIds = options?.refreshExpandedBackups
+        ? (options.targetId ? [options.targetId] : Object.keys(expandedIdsRef.current)).filter(
+            (id) => Boolean(expandedIdsRef.current[id]),
+          )
+        : [];
+      const pendingBackupTokens = new Map<string, number>();
+      if (candidateBackupIds.length > 0) {
+        const guard = getBackupGuard();
+        for (const id of candidateBackupIds) pendingBackupTokens.set(id, guard.begin(id));
+        setBackupsLoadingById((prev) => {
+          const next = { ...prev };
+          for (const id of candidateBackupIds) next[id] = true;
+          return next;
+        });
+      }
       try {
         const res = await fetchKernelPlugins();
         const nextPlugins = res.plugins ?? [];
         applySnapshot(nextPlugins, res.services ?? [], Boolean(res.safeMode));
-        if (options?.refreshExpandedBackups) {
-          const ids = options.targetId ? [options.targetId] : Object.keys(expandedIdsRef.current);
-          await refreshExpandedBackups(ids, nextPlugins);
+        if (candidateBackupIds.length > 0) {
+          await refreshExpandedBackups(candidateBackupIds, nextPlugins);
+          clearBackupsLoading(candidateBackupIds, pendingBackupTokens);
         }
       } catch (err) {
+        if (candidateBackupIds.length > 0) {
+          clearBackupsLoading(candidateBackupIds, pendingBackupTokens);
+        }
         setError(err instanceof Error ? err.message : t('kplug.loadFail'));
       } finally {
         setLoading(false);
       }
     },
-    [applySnapshot, refreshExpandedBackups, t],
+    [applySnapshot, clearBackupsLoading, getBackupGuard, refreshExpandedBackups, t],
   );
 
   useEffect(() => {
@@ -332,6 +399,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           delete bases[id];
           return { drafts, bases };
         });
+        invalidateBackups([id]);
         setBackupsById((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -348,7 +416,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, services, t],
+    [applySnapshot, invalidateBackups, load, services, t],
   );
 
   const toggleExpand = (plugin: KernelPluginView) => {
@@ -449,6 +517,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
             scopeDraft={scopeDrafts[plugin.id] ?? plugin.scope}
             configDraft={configDrafts[plugin.id] ?? plugin.config}
             backups={backupsById[plugin.id] ?? []}
+            backupsLoading={Boolean(backupsLoadingById[plugin.id])}
             bots={bots}
             onToggleExpand={toggleExpand}
             onReload={(id) => void handleReloadOne(id)}
