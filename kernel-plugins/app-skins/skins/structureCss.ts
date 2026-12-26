@@ -86,8 +86,8 @@ export function buildStructureCss(scopeSelector: string, params: Partial<SkinStr
 
   const botRowActiveList = [
     "[data-bot-item][data-active='true']",
-    "[data-bot-item][class*='bg-[var(--bg-elevated)]']",
-    `${botRowLegacy}[class*='bg-[var(--bg-elevated)]']`,
+    "[data-bot-item].bg-\\[var\\(--bg-elevated\\)\\].shadow-xs",
+    `${botRowLegacy}.bg-\\[var\\(--bg-elevated\\)\\].shadow-xs`,
   ].flatMap((i) => [`${sidePrefix} ${i}`, `${sideLegacyPrefix} ${i}`]);
   const botRowActiveSelectors = botRowActiveList.join(', ');
 
@@ -951,10 +951,41 @@ ${sel([
   padding-top: 4px !important;
   margin-top: 2px !important;
 }
-${s} div.relative.flex.flex-col:has(> div > textarea#chat-input) button.rounded-full[class*='bg-'] {
+/* Composer action pills: only target the right-hand action group, never the model selector on the left. */
+${sel([
+  '[data-composer-toolbar] > div.flex-shrink-0 button.rounded-full:not(:disabled)',
+  '[data-composer-box] div.mt-1.border-t > div.flex-shrink-0 button.rounded-full:not(:disabled)',
+])} {
   background: var(--accent-brand-fill) !important;
   color: var(--accent-brand-fg) !important;
   border-radius: 999px !important;
+}
+${sel([
+  '[data-composer-toolbar] > div.flex-shrink-0 button.rounded-full:disabled',
+  '[data-composer-box] div.mt-1.border-t > div.flex-shrink-0 button.rounded-full:disabled',
+])} {
+  background: var(--bg-surface-2) !important;
+  color: var(--text-muted) !important;
+  opacity: 1 !important;
+  border-radius: 999px !important;
+}
+${sel([
+  '[data-composer-toolbar] > div.flex.items-center.gap-1\\.5 > button.rounded-full',
+  '[data-composer-box] div.mt-1.border-t > div.flex.items-center.gap-1\\.5 > button.rounded-full',
+])} {
+  background: var(--bg-surface-2) !important;
+  background-color: var(--bg-surface-2) !important;
+  color: var(--text-secondary) !important;
+  border: 1px solid var(--border-subtle) !important;
+  border-radius: 999px !important;
+  box-shadow: none !important;
+}
+${sel([
+  '[data-composer-toolbar] > div.flex.items-center.gap-1\\.5 > button.rounded-full:hover',
+  '[data-composer-box] div.mt-1.border-t > div.flex.items-center.gap-1\\.5 > button.rounded-full:hover',
+])} {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary) !important;
 }
 
 /* ---------- 8. Dialogs, drawers, menus, popovers, tooltips, toasts ---------- */
