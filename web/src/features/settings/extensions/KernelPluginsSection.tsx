@@ -359,7 +359,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   };
 
   return (
-    <section className="space-y-3 pt-4 mt-4 border-t border-[var(--border-subtle)]" data-kernel-plugins-section>
+    <section className="space-y-3" data-kernel-plugins-section>
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
         <div>
           <h3 className="text-sm font-semibold text-[var(--text-primary)] tracking-tight flex items-center gap-1.5">
