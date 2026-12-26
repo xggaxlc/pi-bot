@@ -91,6 +91,53 @@ test('kernelPluginPackage pure logic: error formatting prefers full errors[] fro
   );
   assert.equal(logic.shouldOfferDepsInstall({ ok: true, id: 'demo-pkg', plugin: { hasNodeModules: false } } as never, previewFixture({ hasDependencies: true }) as never), true);
   assert.equal(logic.shouldOfferDepsInstall({ ok: true, id: 'demo-pkg', plugin: { hasNodeModules: true } } as never, previewFixture({ hasDependencies: true }) as never), false);
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', plugin: { status: 'error', hasNodeModules: false } } as never,
+      previewFixture({ hasDependencies: true }) as never,
+    ),
+    true,
+  );
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', plugin: { status: 'error', hasPackageJson: true } } as never,
+      previewFixture({ hasDependencies: false }) as never,
+    ),
+    true,
+  );
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', errors: ['draft missing'] } as never,
+      previewFixture({ hasDependencies: true }) as never,
+    ),
+    false,
+  );
+
+  assert.equal(logic.isApplyLiveLoadFailure({ ok: false, plugin: { status: 'error' } }), true);
+  assert.equal(logic.isApplyLiveLoadFailure({ body: { ok: false, plugin: { status: 'error' } } }), true);
+  assert.equal(logic.isApplyLiveLoadFailure({ ok: false, errors: ['static error'] }), false);
+  assert.equal(logic.isApplyLiveLoadFailure({ ok: true, plugin: { status: 'active' } }), false);
+  assert.equal(logic.isApplyLiveLoadFailure(new Error('network error')), false);
+
+  assert.equal(logic.hasApplyBackup({ backupId: '2026-12-26-01' }), true);
+  assert.equal(logic.hasApplyBackup({ body: { backupId: 'b1' } }), true);
+  assert.equal(logic.hasApplyBackup({ body: { backupId: '' } }), false);
+  assert.equal(logic.hasApplyBackup({ body: { ok: false, plugin: { status: 'error' } } }), false);
+
+  const longOutput = `${'x'.repeat(700)}npm ERR! 404 Not Found`;
+  const formattedDepsErr = logic.describeInstallDepsError(
+    { message: 'HTTP 400', body: { ok: false, error: 'npm install failed with exit code 1', output: longOutput } },
+    'fallback',
+  );
+  assert.equal(formattedDepsErr[0], 'npm install failed with exit code 1');
+  assert.ok(formattedDepsErr[1]?.startsWith('…'), 'long output should be tail-truncated');
+  assert.ok(formattedDepsErr[1]?.includes('npm ERR! 404 Not Found'));
+
+  const plainDepsErr = logic.describeInstallDepsError(
+    { ok: false, error: 'deps boom', output: 'tail line' },
+    'fallback',
+  );
+  assert.deepEqual(plainDepsErr, ['deps boom', 'tail line']);
 
   const failTest = logic.testResultSummary({ ok: false, id: 'demo-pkg', errors: ['boom mount'], warnings: [] });
   assert.equal(failTest.ok, false);
@@ -195,9 +242,15 @@ test('KernelPluginsSection renders upload button, hides export for builtin, and 
   const prevCreate = URL.createObjectURL;
   const prevRevoke = URL.revokeObjectURL;
   let createdAnchor: any = null;
+  let clickCount = 0;
+  let removeCount = 0;
   g.document = {
     createElement: () => {
-      createdAnchor = { click() {}, remove() {}, style: {} };
+      createdAnchor = {
+        click() { clickCount += 1; },
+        remove() { removeCount += 1; },
+        style: {},
+      };
       return createdAnchor;
     },
     body: { appendChild() {} },
@@ -230,6 +283,10 @@ test('KernelPluginsSection renders upload button, hides export for builtin, and 
     await act(async () => { await demoExportBtn.props.onClick(); });
     const exportCall = calls.find((c) => c.url === '/api/kernel-plugins/demo-pkg/export');
     assert.ok(exportCall, 'export endpoint must be fetched');
+    assert.equal(createdAnchor?.download, 'demo-pkg-1.0.0.zip', 'export anchor download filename must match header');
+    assert.equal(createdAnchor?.href, 'blob:fake-url', 'export anchor href must point to object URL');
+    assert.equal(clickCount, 1, 'export anchor click must be triggered once');
+    assert.equal(removeCount, 1, 'export anchor must be removed after click');
 
     // Open upload modal.
     const uploadOpen = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-open'] !== undefined);
@@ -271,6 +328,9 @@ test('Upload modal hard-disables install when import returns ok:false static err
   setLocalePreference('zh-Hans');
 
   const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  let syncCalls = 0;
+  kernelClientPluginLoader.sync = async () => { syncCalls += 1; };
   let importShouldFailStatic = true;
   globalThis.fetch = (async (input: any, init?: any) => {
     const url = typeof input === 'string' ? input : input.url;
@@ -326,12 +386,201 @@ test('Upload modal hard-disables install when import returns ok:false static err
     applyBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-apply'] !== undefined);
     assert.equal(applyBtn.props.disabled, false);
     await act(async () => { await applyBtn.props.onClick(); });
+    const modalText = textOf(tree.toJSON());
     assert.ok(
-      textOf(tree.toJSON()).includes('plugin load failed: missing dep xyz'),
-      `expected full apply error text in modal, got: ${textOf(tree.toJSON())}`,
+      modalText.includes('plugin load failed: missing dep xyz'),
+      `expected full apply error text in modal, got: ${modalText}`,
     );
+    assert.ok(!modalText.includes('回滚'), `must not show rollback hint without backupId, got: ${modalText}`);
+    assert.equal(syncCalls, 1, 'client plugin loader sync must run on apply failure');
   } finally {
     await act(async () => { tree?.unmount(); });
     globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});
+
+test('Upload modal handles live load failure due to missing deps without rollback hint, supports retry/install, restartRequired, and backupId hint', async () => {
+  const { setLocalePreference } = await importWeb<typeof import('../web/src/lib/i18n')>('lib/i18n');
+  setLocalePreference('zh-Hans');
+
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  let syncCalls = 0;
+  let listCalls = 0;
+  let installDepsBodies: string[] = [];
+  let applyResponse: { status: number; body: Record<string, unknown> } = {
+    status: 400,
+    body: {
+      ok: false,
+      id: 'demo-pkg',
+      errors: ["Cannot find package 'left-pad' imported from index.ts"],
+      plugin: makePluginView('demo-pkg', {
+        status: 'error',
+        error: "Cannot find package 'left-pad' imported from index.ts",
+        hasPackageJson: true,
+        hasNodeModules: false,
+      }),
+    },
+  };
+  let installDepsResponse: { status: number; body: Record<string, unknown> } = {
+    status: 200,
+    body: {
+      ok: true,
+      id: 'demo-pkg',
+      plugin: makePluginView('demo-pkg', { status: 'active', hasPackageJson: true, hasNodeModules: true }),
+    },
+  };
+
+  kernelClientPluginLoader.sync = async () => { syncCalls += 1; };
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url === '/api/kernel-plugins' && method === 'GET') {
+      listCalls += 1;
+      return new Response(JSON.stringify({ plugins: [], services: [], safeMode: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/import' && method === 'POST') {
+      return new Response(
+        JSON.stringify(
+          previewFixture({
+            alreadyInstalled: false,
+            hasDependencies: true,
+            dependencies: { 'left-pad': '^1.3.0' },
+          }),
+        ),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url === '/api/kernel-plugins/creator/apply' && method === 'POST') {
+      return new Response(JSON.stringify(applyResponse.body), {
+        status: applyResponse.status,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/demo-pkg/install-deps' && method === 'POST') {
+      installDepsBodies.push(typeof init?.body === 'string' ? init.body : '');
+      return new Response(JSON.stringify(installDepsResponse.body), {
+        status: installDepsResponse.status,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+
+  const openAndApply = async (tree: any) => {
+    const uploadOpen = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-open'] !== undefined);
+    await act(async () => { uploadOpen.props.onClick(); });
+    const input = tree.root.findAllByType('input').find((i: any) => i.props['data-kernel-plugin-upload-input'] !== undefined);
+    await act(async () => {
+      await input.props.onChange({ target: { files: [new File(['x'], 'dep.zip')], value: 'dep.zip' } });
+    });
+    const applyBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-apply'] !== undefined);
+    assert.ok(applyBtn);
+    await act(async () => { await applyBtn.props.onClick(); });
+  };
+
+  let tree: any;
+  try {
+    await act(async () => { tree = create(h(KernelPluginsSection, { bots: [] })); });
+
+    // Case 1: first install (no backupId), live load error with deps -> offer install-deps, no rollback hint, sync called.
+    const listBefore1 = listCalls;
+    await openAndApply(tree);
+    let text = textOf(tree.toJSON());
+    assert.ok(text.includes("Cannot find package 'left-pad'"), `expected backend error, got: ${text}`);
+    assert.ok(text.includes('文件已安装，但因缺少依赖未能加载'), `expected deps guidance, got: ${text}`);
+    assert.ok(!text.includes('回滚'), `first install without backupId must NOT mention rollback, got: ${text}`);
+    assert.equal(syncCalls, 1, 'sync must run when apply returns 400 with plugin.status=error');
+    assert.equal(listCalls, listBefore1 + 1, 'parent list must refresh after apply failure');
+
+    let installBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-install-deps'] !== undefined);
+    assert.ok(installBtn, 'install-deps button must remain accessible on live load failure');
+    assert.ok(textOf(installBtn.props.children).includes('安装依赖（禁用脚本）'));
+
+    // Click install-deps when backend returns HTTP 400 with error + output -> display both, keep retry button, refresh parent & sync.
+    installDepsResponse = {
+      status: 400,
+      body: {
+        ok: false,
+        id: 'demo-pkg',
+        error: 'npm install failed with exit code 1',
+        output: 'npm ERR! 404 Not Found - GET https://registry.npmjs.org/left-pad',
+      },
+    };
+    const syncBeforeErr = syncCalls;
+    const listBeforeErr = listCalls;
+    await act(async () => { await installBtn.props.onClick(); });
+    text = textOf(tree.toJSON());
+    assert.deepEqual(JSON.parse(installDepsBodies[0] || 'null'), {}, 'install-deps must keep scripts disabled by default');
+    assert.ok(text.includes('npm install failed with exit code 1'), `expected install-deps error, got: ${text}`);
+    assert.ok(text.includes('npm ERR! 404 Not Found'), `expected output tail, got: ${text}`);
+    assert.equal(syncCalls, syncBeforeErr + 1, 'sync must run after install-deps failure');
+    assert.equal(listCalls, listBeforeErr + 1, 'parent list must refresh after install-deps failure');
+    installBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-install-deps'] !== undefined);
+    assert.ok(installBtn, 'retry install-deps button must remain visible after failure');
+
+    // Retry install-deps succeeds -> refresh parent, sync, show normal hot-reload success.
+    installDepsResponse = {
+      status: 200,
+      body: {
+        ok: true,
+        id: 'demo-pkg',
+        plugin: makePluginView('demo-pkg', { status: 'active', hasPackageJson: true, hasNodeModules: true }),
+      },
+    };
+    const syncBeforeOk = syncCalls;
+    const listBeforeOk = listCalls;
+    await act(async () => { await installBtn.props.onClick(); });
+    text = textOf(tree.toJSON());
+    assert.equal(syncCalls, syncBeforeOk + 1, 'sync must run after install-deps success');
+    assert.equal(listCalls, listBeforeOk + 1, 'parent list must refresh after install-deps success');
+    assert.ok(text.includes('依赖已安装并完成热重载'), `expected success notice, got: ${text}`);
+    assert.ok(!text.includes('请重启服务'), `must not show restart warning when restartRequired is false, got: ${text}`);
+
+    // Close modal, then Case 2: backupId present on 400 -> rollback hint shown; install-deps returns restartRequired: true.
+    const doneBtn = tree.root.findAllByType('button').find((b: any) => textOf(b.props.children) === '完成');
+    assert.ok(doneBtn);
+    await act(async () => { doneBtn.props.onClick(); });
+
+    applyResponse = {
+      status: 400,
+      body: {
+        ok: false,
+        id: 'demo-pkg',
+        backupId: '2026-12-26-01',
+        errors: ['Cannot find package after upgrade'],
+        plugin: makePluginView('demo-pkg', { status: 'error', hasPackageJson: true, hasNodeModules: true }),
+      },
+    };
+    const syncBeforeBackup = syncCalls;
+    await openAndApply(tree);
+    text = textOf(tree.toJSON());
+    assert.ok(text.includes('可在下方主列表展开该插件并点击「回滚」恢复备份'), `expected rollback hint when backupId exists, got: ${text}`);
+    assert.equal(syncCalls, syncBeforeBackup + 1, 'sync must run on overwrite apply failure');
+
+    installDepsResponse = {
+      status: 200,
+      body: {
+        ok: true,
+        id: 'demo-pkg',
+        restartRequired: true,
+        warning: 'previously loaded packages may remain cached',
+        plugin: makePluginView('demo-pkg', { status: 'active', hasPackageJson: true, hasNodeModules: true }),
+      },
+    };
+    installBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-install-deps'] !== undefined);
+    assert.ok(installBtn);
+    await act(async () => { await installBtn.props.onClick(); });
+    text = textOf(tree.toJSON());
+    assert.ok(text.includes('请重启服务使其完全生效'), `expected restartRequired notice, got: ${text}`);
+    assert.ok(!text.includes('依赖已安装并完成热重载'), `must not claim full hot-reload when restartRequired is true, got: ${text}`);
+  } finally {
+    await act(async () => { tree?.unmount(); });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
   }
 });

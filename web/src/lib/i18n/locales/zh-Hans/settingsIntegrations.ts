@@ -516,4 +516,6 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   "kplug.pkg.safeModeApplyHint": "当前处于安全模式（PI_BOT_SAFE_MODE=1）：允许把文件安装到磁盘，但插件代码不会加载运行，也不能试挂载。",
   "kplug.pkg.closeForNow": "稍后再装依赖",
   "kplug.pkg.applyRollbackHint": "插件文件已替换但加载异常，可在下方主列表展开该插件并点击「回滚」恢复备份。",
+  "kplug.pkg.appliedLoadFailedNeedDeps": "插件「{id}」的文件已安装，但因缺少依赖未能加载；安装依赖后会自动重新加载该插件。",
+  "kplug.pkg.installDepsAndReload": "安装依赖（禁用脚本）并重载",
 };

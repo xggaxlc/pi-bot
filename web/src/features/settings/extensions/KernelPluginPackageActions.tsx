@@ -15,7 +15,10 @@ import {
   canApplyPackage,
   canDryRunPackage,
   dependencyEntries,
+  describeInstallDepsError,
   describePackageError,
+  hasApplyBackup,
+  isApplyLiveLoadFailure,
   isPackageBusy,
   sanitizeZipDownloadName,
   saveBlobAsFile,
@@ -23,6 +26,16 @@ import {
   testResultSummary,
   type PackageModalPhase,
 } from './kernelPluginPackage';
+
+function syncClientPlugins(): void {
+  try {
+    void Promise.resolve(kernelClientPluginLoader.sync()).catch(() => {
+      // Never mask primary install/error feedback if client bundle sync fails.
+    });
+  } catch {
+    // Ignore synchronous mock/loader throws.
+  }
+}
 
 export const KernelPluginExportButton: React.FC<{ id: string; disabled?: boolean }> = ({ id, disabled }) => {
   const { t } = useI18n();
@@ -74,6 +87,8 @@ export const KernelPluginUploadButton: React.FC<{
   const [filesOpen, setFilesOpen] = useState(false);
   const [applyNotice, setApplyNotice] = useState<string | null>(null);
   const [applyDone, setApplyDone] = useState(false);
+  const [applyNeedsRestart, setApplyNeedsRestart] = useState(false);
+  const [depsPromptPhase, setDepsPromptPhase] = useState<'applied_need_deps' | 'apply_failed_deps'>('applied_need_deps');
 
   const resetAndOpen = () => {
     setPhase('idle');
@@ -83,6 +98,8 @@ export const KernelPluginUploadButton: React.FC<{
     setFilesOpen(false);
     setApplyNotice(null);
     setApplyDone(false);
+    setApplyNeedsRestart(false);
+    setDepsPromptPhase('applied_need_deps');
     setOpen(true);
   };
 
@@ -96,6 +113,8 @@ export const KernelPluginUploadButton: React.FC<{
     setTestOutcome(null);
     setApplyNotice(null);
     setApplyDone(false);
+    setApplyNeedsRestart(false);
+    setDepsPromptPhase('applied_need_deps');
     try {
       const result = await importKernelPluginZip(file);
       setPreview(result);
@@ -121,23 +140,56 @@ export const KernelPluginUploadButton: React.FC<{
     }
   };
 
+  const handleApplyFailure = async (
+    targetId: string,
+    payload: unknown,
+    messages: string[],
+  ) => {
+    // Always resync client bundles on failure so stale UI bundles from an overwritten plugin are cleared.
+    syncClientPlugins();
+    const msgs = [...messages];
+    if (hasApplyBackup(payload)) {
+      msgs.push(t('kplug.pkg.applyRollbackHint'));
+    }
+    setErrorMessages(msgs);
+    const applyBody =
+      payload && typeof payload === 'object' && 'body' in payload
+        ? (payload as { body?: unknown }).body
+        : payload;
+    if (
+      isApplyLiveLoadFailure(payload) &&
+      shouldOfferDepsInstall((applyBody ?? null) as Parameters<typeof shouldOfferDepsInstall>[0], preview)
+    ) {
+      setApplyNotice(t('kplug.pkg.appliedLoadFailedNeedDeps', { id: targetId }));
+      setDepsPromptPhase('apply_failed_deps');
+      setPhase('apply_failed_deps');
+    } else {
+      setPhase('preview');
+    }
+    await onInstalled();
+  };
+
   const handleApply = async () => {
     if (!preview || !canApplyPackage(preview, phase)) return;
     setPhase('applying');
     setErrorMessages([]);
     setApplyNotice(null);
+    setApplyNeedsRestart(false);
     try {
       const res = await applyKernelPluginDraft({ id: preview.id, enable: true, discardDraft: true });
       if (!res.ok) {
-        setErrorMessages(res.errors?.length ? res.errors : [t('kplug.pkg.applyFail')]);
-        setPhase('preview');
-        await onInstalled();
+        await handleApplyFailure(
+          preview.id,
+          res,
+          res.errors?.length ? res.errors : [t('kplug.pkg.applyFail')],
+        );
         return;
       }
-      void kernelClientPluginLoader.sync();
+      syncClientPlugins();
       await onInstalled();
       if (shouldOfferDepsInstall(res, preview)) {
         setApplyNotice(t('kplug.pkg.appliedNeedDeps', { id: preview.id }));
+        setDepsPromptPhase('applied_need_deps');
         setPhase('applied_need_deps');
       } else {
         setApplyNotice(
@@ -148,35 +200,41 @@ export const KernelPluginUploadButton: React.FC<{
         setApplyDone(true);
       }
     } catch (err) {
-      const msgs = describePackageError(err, t('kplug.pkg.applyFail'));
-      const errBody = (err as { body?: { plugin?: { status?: string } } } | null)?.body;
-      if (errBody?.plugin?.status === 'error' || errBody && 'backupId' in errBody) {
-        msgs.push(t('kplug.pkg.applyRollbackHint'));
-      }
-      setErrorMessages(msgs);
-      setPhase('preview');
-      await onInstalled();
+      await handleApplyFailure(preview.id, err, describePackageError(err, t('kplug.pkg.applyFail')));
     }
   };
 
   const handleInstallDeps = async () => {
-    if (!preview || phase !== 'applied_need_deps') return;
+    if (!preview || (phase !== 'applied_need_deps' && phase !== 'apply_failed_deps')) return;
+    const returnPhase = phase;
+    setDepsPromptPhase(returnPhase);
     setPhase('installing_deps');
     setErrorMessages([]);
+    setApplyNeedsRestart(false);
     try {
       const res = await installKernelPluginDeps(preview.id, { allowScripts: false });
-      if (!res.ok) {
-        setErrorMessages([res.error ?? t('kplug.depsInstallFail')]);
-        setPhase('applied_need_deps');
+      syncClientPlugins();
+      if (!res.ok || res.plugin?.status === 'error') {
+        const fallback = res.plugin?.error?.trim() || t('kplug.depsInstallFail');
+        setErrorMessages(describeInstallDepsError(res, fallback));
+        setPhase(returnPhase);
+        await onInstalled();
         return;
       }
-      void kernelClientPluginLoader.sync();
       await onInstalled();
-      setApplyNotice(t('kplug.pkg.depsReadyAfterInstall', { id: preview.id }));
+      const needsRestart = Boolean(res.restartRequired);
+      setApplyNeedsRestart(needsRestart);
+      setApplyNotice(
+        t(needsRestart ? 'kplug.depsInstalledRestart' : 'kplug.pkg.depsReadyAfterInstall', {
+          id: preview.id,
+        }),
+      );
       setApplyDone(true);
     } catch (err) {
-      setErrorMessages(describePackageError(err, t('kplug.depsInstallFail')));
-      setPhase('applied_need_deps');
+      syncClientPlugins();
+      setErrorMessages(describeInstallDepsError(err, t('kplug.depsInstallFail')));
+      setPhase(returnPhase);
+      await onInstalled();
     }
   };
 
@@ -186,6 +244,7 @@ export const KernelPluginUploadButton: React.FC<{
   const installingDeps = phase === 'installing_deps';
   const deps = preview ? dependencyEntries(preview) : [];
   const showApplyFooter = phase === 'preview' || phase === 'testing';
+  const showDepsFooter = phase === 'applied_need_deps' || phase === 'apply_failed_deps' || phase === 'installing_deps';
 
   return (
     <>
@@ -227,9 +286,9 @@ export const KernelPluginUploadButton: React.FC<{
                     onClick={() => setOpen(false)}
                     className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
                   >
-                    {phase === 'applied_need_deps' || phase === 'installing_deps' ? t('kplug.pkg.closeForNow') : t('kplug.cancel')}
+                    {showDepsFooter ? t('kplug.pkg.closeForNow') : t('kplug.cancel')}
                   </button>
-                  {(phase === 'applied_need_deps' || phase === 'installing_deps') && (
+                  {showDepsFooter && (
                     <button
                       type="button"
                       disabled={busy}
@@ -237,7 +296,11 @@ export const KernelPluginUploadButton: React.FC<{
                       data-kernel-plugin-upload-install-deps=""
                       className="px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand)] text-[var(--accent-brand-fg)] text-xs font-medium disabled:opacity-50 cursor-pointer"
                     >
-                      {installingDeps ? t('kplug.installingDeps') : t('kplug.pkg.installDepsNow')}
+                      {installingDeps
+                        ? t('kplug.installingDeps')
+                        : depsPromptPhase === 'apply_failed_deps'
+                          ? t('kplug.pkg.installDepsAndReload')
+                          : t('kplug.pkg.installDepsNow')}
                     </button>
                   )}
                   {showApplyFooter && (
@@ -405,7 +468,7 @@ export const KernelPluginUploadButton: React.FC<{
               <div
                 role="status"
                 className={`rounded-[var(--radius-md)] border px-3 py-2 ${
-                  applyDone
+                  applyDone && !applyNeedsRestart
                     ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                     : 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200'
                 }`}
