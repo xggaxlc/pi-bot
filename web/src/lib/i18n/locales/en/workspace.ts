@@ -51,6 +51,7 @@ export const enWorkspace = {
   'ws.approval.fromOwnerSource': "Triggered by the owner's {source} message",
   'ws.approval.fromMemberSource': "Triggered by {source} member {name}",
   'ws.approval.fromExternalSource': "Triggered by external {source} user {name}",
+  'ws.approval.legacySourceFeishu': "Feishu",
   'ws.approval.pending': "Pending",
   'ws.approval.cmdLabel': "Command: ",
   'ws.approval.permLabel': "Permission: ",

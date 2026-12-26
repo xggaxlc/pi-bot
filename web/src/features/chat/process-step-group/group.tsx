@@ -25,6 +25,7 @@ import {
   hasToolDetailContent,
 } from './details.js';
 import { useI18n } from '../../../lib/i18n';
+import { useToolLabelsVersion } from '../../../plugins';
 
 const STEP_PAGE_INITIAL = 50;
 const STEP_PAGE_STEP = 100;
@@ -65,6 +66,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   turnHeader,
 }) => {
   const { t } = useI18n();
+  useToolLabelsVersion();
   const [open, setOpen] = useState(defaultOpen);
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
   const [visibleCount, setVisibleCount] = useState(STEP_PAGE_INITIAL);

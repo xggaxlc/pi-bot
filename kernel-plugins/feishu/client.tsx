@@ -4,7 +4,7 @@ import './client/feishu.css';
 import { createFeishuAccessApi, createFeishuApiClient } from './client/api';
 import { FeishuTab } from './client/FeishuTab';
 import { FeishuMessageRow, type FeishuMessageRowProps } from './client/FeishuMessageRow';
-import { FEISHU_TOOL_LABELS } from './client/i18n';
+import { FEISHU_TOOL_LABELS, getFeishuCopy } from './client/i18n';
 import { MessageSquareIcon } from './client/icons';
 
 export { FeishuTab, type FeishuTabProps } from './client/FeishuTab';
@@ -98,8 +98,9 @@ export default defineClientPlugin({
     const offTab = ctx.slots.registerKeyed('bot.settings.tab', 'feishu', FeishuTabEntry, {
       meta: {
         id: 'feishu',
-        label: '飞书',
-        shortLabel: '飞书',
+        // Tab-bar copy follows the active UI locale (飞书 / 飛書 / Feishu).
+        label: (locale: string) => getFeishuCopy(locale).tabLabel,
+        shortLabel: (locale: string) => getFeishuCopy(locale).tabLabel,
         icon: MessageSquareIcon,
       },
     });

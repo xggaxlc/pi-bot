@@ -1,7 +1,15 @@
 import React from 'react';
 import { ApprovalRequest } from '../../types';
 import { ShieldAlert, Check, X, ShieldCheck, ChevronRight } from 'lucide-react';
-import { useI18n } from '../../lib/i18n';
+import { useI18n, type MessageKey } from '../../lib/i18n';
+
+/**
+ * Approval rows written before plugin-provided source labels only stored `source: 'feishu'`
+ * (no `sourceLabel`); map known legacy source ids to their localized display label.
+ */
+const LEGACY_SOURCE_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
+  feishu: 'ws.approval.legacySourceFeishu',
+};
 
 interface SafetyApprovalCardProps {
   approval: ApprovalRequest;
@@ -75,7 +83,9 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
 
   const requesterText = (() => {
     if (!requester) return null;
-    const sourceLabel = requester.sourceLabel?.trim() || requester.source.trim();
+    const rawSource = requester.source.trim();
+    const legacyKey = LEGACY_SOURCE_LABEL_KEYS[rawSource];
+    const sourceLabel = requester.sourceLabel?.trim() || (legacyKey ? t(legacyKey) : rawSource);
     if (requester.role === 'owner') {
       return t('ws.approval.fromOwnerSource', { source: sourceLabel });
     }

@@ -26,6 +26,7 @@ import {
   useCopyFeedback,
 } from '../ToolInvocationPanel';
 import { t as translate, useI18n } from '../../../lib/i18n';
+import { useToolLabelsVersion } from '../../../plugins';
 
 export function CollapsibleContent({
   open,
@@ -183,6 +184,7 @@ function useDeferredEntryField(params: {
 
 export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom: () => void }) {
   const { t } = useI18n();
+  useToolLabelsVersion();
   const [detailOpen, setDetailOpen] = useState(false);
   const hasDeferredText = typeof item.textChars === 'number' && Number.isFinite(item.textChars) && item.textChars > 0;
   const hasDeferredArgs = toolArgsNeedFetch(item.toolArgs, item.toolArgsChars, item.toolArgsTruncated);

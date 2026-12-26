@@ -27,6 +27,7 @@ import {
   useCopyFeedback,
 } from './ToolInvocationPanel';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 
 export interface ProcessStepDetailDialogProps {
   open: boolean;
@@ -49,6 +50,7 @@ export const ProcessStepDetailDialog: React.FC<ProcessStepDetailDialogProps> = (
   initialIndex = 0,
 }) => {
   const { t } = useI18n();
+  useToolLabelsVersion();
   const safeInitial = items.length > 0 ? Math.min(Math.max(0, initialIndex), items.length - 1) : 0;
   const [activeIndex, setActiveIndex] = useState(safeInitial);
   const [wrapOutput, setWrapOutput] = useState(true);

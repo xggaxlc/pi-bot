@@ -27,6 +27,7 @@ import { AttachmentList } from '../chat/AttachmentList';
 import { MessageRenderer } from '../chat/MessageRenderer';
 import { ProcessStepGroup } from '../chat/ProcessStepGroup';
 import { ToolExecutionCard } from '../chat/ToolExecutionCard';
+import { useToolLabelsVersion } from '../../plugins';
 
 export const TRANSCRIPT_PAGE_LIMIT = 100;
 
@@ -224,6 +225,7 @@ export const SwarmMemberTranscriptDialog: React.FC<SwarmMemberTranscriptDialogPr
     : `${coordinatorStatus ?? ''}|${coordinatorWakeCount ?? ''}|${coordinatorLastDeliveredSeq ?? ''}`;
 
   const { t, locale } = useI18n();
+  const toolLabelsVersion = useToolLabelsVersion();
   const [entries, setEntries] = useState<ThreadEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -401,7 +403,7 @@ export const SwarmMemberTranscriptDialog: React.FC<SwarmMemberTranscriptDialogPr
 
   const { visibleEntries, processLayout } = useMemo(
     () => buildTranscriptView(entries, conversationId),
-    [entries, conversationId, locale],
+    [entries, conversationId, locale, toolLabelsVersion],
   );
 
   return (

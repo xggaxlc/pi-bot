@@ -36,6 +36,7 @@ import { compactionHintText, pickCompactionHint } from '../../lib/compactionHint
 import { findUnreadDividerTarget } from '../../lib/unreadAnchor';
 import { AlertTriangle, Zap, X } from 'lucide-react';
 import { useI18n } from '../../lib/i18n';
+import { useToolLabelsVersion } from '../../plugins';
 
 /**
  * `describeBotMessage` / `shouldRenderChatEntry` 的实现搬到了 `ChatEntryRow`（W-c 第三刀：行要能单独 memo），
@@ -125,6 +126,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
   decisionAnswers: externalDecisionAnswers,
 }) => {
   const { t, locale } = useI18n();
+  const toolLabelsVersion = useToolLabelsVersion();
   const [expandedReports, setExpandedReports] = useState<Record<string, boolean>>({});
   const [expandedWorkCards, setExpandedWorkCards] = useState<Record<string, boolean>>({});
   /**
@@ -299,7 +301,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
       ...reportStacks.stacks.keys(),
     ]);
     return buildProcessGroupLayout(shownEntries, preHidden, { showThinking, showTools });
-  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools, locale]);
+  }, [shownEntries, workCards.hidden, workCards.anchors, reportStacks.folded, reportStacks.stacks, showThinking, showTools, locale, toolLabelsVersion]);
   /**
    * 行模型（W-c 第三刀）：哪一行画成什么，全在这个纯函数里算好 —— 父组件的 map 里只剩拼 props。
    * `entries` 是原始数组：派单折叠要看「上一条」，而补丁只换内容不增删，两个数组下标一一对应。

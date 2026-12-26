@@ -294,6 +294,27 @@ test('EditBotModal renders Feishu tab for both native Bot and ACP Bot', async ()
     assert.ok(html.includes('飞书'), `missing Feishu label for ${bot.id}`);
     assert.ok(html.includes(WARNING_ZH), `missing single-instance warning for ${bot.id}`);
   }
+
+  // Tab-bar copy follows the active UI locale instead of a hardcoded zh-Hans string.
+  const tabText = (html: string): string => {
+    const match = html.match(/id="edit-bot-tab-plugin-feishu"[^>]*>([\s\S]*?)<\/button>/);
+    assert.ok(match, 'missing feishu tab button');
+    return match[1]!.replace(/<[^>]+>/g, '').trim();
+  };
+  assert.equal(
+    tabText(await renderUi(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: nativeBot, onSaved: async () => {} }))),
+    '飞书飞书',
+  );
+
+  i18n.setLocalePreference('en');
+  const enHtml = await renderUi(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: nativeBot, onSaved: async () => {} }));
+  assert.equal(tabText(enHtml), 'FeishuFeishu');
+  assert.equal(enHtml.includes('>飞书<'), false, 'Chinese tab label must not leak into the English UI');
+
+  i18n.setLocalePreference('zh-Hant');
+  const hantHtml = await renderUi(h(EditBotModal, { open: true, onOpenChange: () => {}, bot: nativeBot, onSaved: async () => {} }));
+  assert.equal(tabText(hantHtml), '飛書飛書');
+  i18n.setLocalePreference('zh-Hans');
 });
 
 test('unbound state & load error retry: friendly copy only, no raw error, no polling', async () => {
