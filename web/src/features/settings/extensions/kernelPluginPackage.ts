@@ -111,12 +111,23 @@ export function describeInstallDepsError(errOrResult: unknown, fallback: string)
   return messages;
 }
 
+// Keep a static list here instead of importing node:module into the browser bundle.
+const NODE_BUILTIN_MODULES = new Set([
+  'assert', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants',
+  'crypto', 'dgram', 'diagnostics_channel', 'dns', 'domain', 'events', 'fs', 'http',
+  'http2', 'https', 'inspector', 'module', 'net', 'os', 'path', 'perf_hooks', 'process',
+  'punycode', 'querystring', 'readline', 'repl', 'stream', 'string_decoder', 'sys',
+  'timers', 'tls', 'trace_events', 'tty', 'url', 'util', 'v8', 'vm', 'wasi',
+  'worker_threads', 'zlib',
+]);
+
 function isBarePackageSpecifier(specifier: string): boolean {
   const trimmed = specifier.trim();
   if (!trimmed) return false;
   if (trimmed.startsWith('.') || trimmed.startsWith('/') || trimmed.startsWith('\\')) return false;
-  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return false;
-  if (/^(?:file|node|data|blob):/i.test(trimmed)) return false;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) return false;
+  const root = trimmed.split('/')[0] ?? '';
+  if (NODE_BUILTIN_MODULES.has(root)) return false;
   return true;
 }
 

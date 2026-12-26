@@ -411,6 +411,9 @@ test('#1080 UI avoids false missing-deps prompt when dayjs is declared but apply
     for (const errMsg of [
       "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './missing-local-file'",
       'No matching export in "client.tsx" for import "missing"',
+      "Cannot find module 'http://example.com/x'",
+      "Cannot find module 'bun:sqlite'",
+      "Cannot find module 'fs'",
     ]) {
       applyError = errMsg;
       await uploadAndClickApply(tree);

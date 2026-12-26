@@ -6,6 +6,8 @@ import path from 'node:path';
 import { Hono } from 'hono';
 import { KernelPluginCreatorService, PluginKernel } from '../src/kernel/index.js';
 import { MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES } from '../src/kernel/creator-package.js';
+import { validateKernelPluginDirectory, verifyPendingClientBundle } from '../src/kernel/creator-validate.js';
+import { KernelClientBundler } from '../src/kernel/client-bundler.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
 import { writeGuard } from '../src/routes/write-guard.js';
 import { createZip, readZip } from '../src/util/zip.js';
@@ -348,8 +350,18 @@ describe('#1078 standalone frontend npm dependencies during preview and install-
     }
   });
 
-  it('downgrades preview to pendingDepsClientBundle when matching live node_modules is incomplete/corrupted, while keeping hard errors fatal', async () => {
-    const env = makeEnv();
+  it('downgrades preview only when missing package roots are absent from reusable node_modules, fails applyDraft if carried bundle fails, and recovers via installDeps', async () => {
+    const env = makeEnv({
+      runNpm: async ({ cwd }) => {
+        const pkgDir = path.join(cwd, 'node_modules', 'dayjs');
+        const utcDir = path.join(pkgDir, 'plugin', 'utc');
+        fs.mkdirSync(utcDir, { recursive: true });
+        fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'dayjs', main: 'index.js', type: 'module' }));
+        fs.writeFileSync(path.join(pkgDir, 'index.js'), 'export default function dayjs() { return "ok"; }\n');
+        fs.writeFileSync(path.join(utcDir, 'index.js'), 'export default {};\n');
+        return { code: 0, output: 'installed' };
+      },
+    });
     try {
       const depsPkg = JSON.stringify({
         name: 'stale-nm-pkg',
@@ -373,9 +385,10 @@ describe('#1078 standalone frontend npm dependencies during preview and install-
         },
       ]);
 
-      // Case A: empty live node_modules directory.
+      // Case A: empty live node_modules directory (dayjs package root absent) -> preview downgrades.
       const emptyNmPreview = (await (await upload(env.app, v2Zip)).json()) as {
         ok: boolean;
+        draftHash: string;
         errors: string[];
         warnings: string[];
         pendingDepsClientBundle?: boolean;
@@ -385,23 +398,52 @@ describe('#1078 standalone frontend npm dependencies during preview and install-
       assert.deepEqual(emptyNmPreview.errors, []);
       assert.ok(emptyNmPreview.warnings.some((w) => w.includes('node_modules') && w.includes('dayjs')));
 
-      // Case B: old dayjs installed without requested subpath plugin/utc.
-      const dayjsDir = path.join(liveDir, 'node_modules', 'dayjs');
-      fs.mkdirSync(dayjsDir, { recursive: true });
-      fs.writeFileSync(path.join(dayjsDir, 'package.json'), JSON.stringify({ name: 'dayjs', main: 'index.js', type: 'module' }));
-      fs.writeFileSync(path.join(dayjsDir, 'index.js'), 'export default function dayjs() { return "old"; }\n');
-      const missingSubpathPreview = (await (await upload(env.app, v2Zip)).json()) as {
+      // Case A2: node_modules contains unrelated package only (dayjs package root still absent) -> preview downgrades.
+      const unrelatedDir = path.join(liveDir, 'node_modules', 'unrelated-pkg');
+      fs.mkdirSync(unrelatedDir, { recursive: true });
+      fs.writeFileSync(path.join(unrelatedDir, 'package.json'), JSON.stringify({ name: 'unrelated-pkg', main: 'index.js' }));
+      fs.writeFileSync(path.join(unrelatedDir, 'index.js'), 'export default 1;\n');
+      const missingPkgPreview = (await (await upload(env.app, v2Zip)).json()) as {
         ok: boolean;
+        draftHash: string;
         errors: string[];
         warnings: string[];
         pendingDepsClientBundle?: boolean;
       };
-      assert.equal(missingSubpathPreview.ok, true, JSON.stringify(missingSubpathPreview));
-      assert.equal(missingSubpathPreview.pendingDepsClientBundle, true);
-      assert.deepEqual(missingSubpathPreview.errors, []);
-      assert.ok(missingSubpathPreview.warnings.some((w) => w.includes('node_modules') && w.includes('dayjs')));
+      assert.equal(missingPkgPreview.ok, true, JSON.stringify(missingPkgPreview));
+      assert.equal(missingPkgPreview.pendingDepsClientBundle, true);
+      assert.deepEqual(missingPkgPreview.errors, []);
+      assert.ok(missingPkgPreview.warnings.some((w) => w.includes('node_modules') && w.includes('dayjs')));
 
-      // Case C: undeclared import or missing relative file with the same incomplete live node_modules stays hard failure.
+      // Double-insurance: applyDraft carries node_modules without running npm install, so it must fail loudly
+      // (code client_bundle_failed, keeping plugin for UI deps-install button) until installDeps restores dayjs.
+      const applyEmptyRes = await apply(env.app, { id: 'stale-nm-pkg', enable: true, discardDraft: true, draftHash: missingPkgPreview.draftHash });
+      assert.equal(applyEmptyRes.status, 400);
+      const applyEmptyBody = (await applyEmptyRes.json()) as { ok: boolean; code?: string; errors?: string[]; plugin?: { hasNodeModules?: boolean } };
+      assert.equal(applyEmptyBody.ok, false);
+      assert.equal(applyEmptyBody.code, 'client_bundle_failed');
+      assert.equal(applyEmptyBody.plugin?.hasNodeModules, true);
+      assert.ok(applyEmptyBody.errors?.some((e) => e.includes('dayjs')));
+      assert.equal(fs.existsSync(path.join(env.draftsDir, 'stale-nm-pkg')), true);
+
+      // Installing dependencies recovers cleanly and produces a valid client bundle.
+      const recovered = await env.creator.installDeps('stale-nm-pkg');
+      assert.equal(recovered.ok, true, JSON.stringify(recovered));
+      const recoveredBundle = await env.kernel.getClientBundle('stale-nm-pkg');
+      assert.ok(recoveredBundle && recoveredBundle.code.length > 0);
+
+      // Case B: dayjs package root EXISTS in liveDir/node_modules without subpath plugin/utc -> HARD FAILURE.
+      fs.rmSync(path.join(liveDir, 'node_modules', 'dayjs', 'plugin'), { recursive: true, force: true });
+      const missingSubpathPreview = (await (await upload(env.app, v2Zip)).json()) as {
+        ok: boolean;
+        errors: string[];
+        pendingDepsClientBundle?: boolean;
+      };
+      assert.equal(missingSubpathPreview.ok, false, JSON.stringify(missingSubpathPreview));
+      assert.equal(missingSubpathPreview.pendingDepsClientBundle, undefined);
+      assert.ok(missingSubpathPreview.errors.some((e) => e.includes('dayjs/plugin/utc')));
+
+      // Case C: undeclared import or missing relative file with the same live node_modules stays hard failure.
       for (const badClient of [
         "import dayjs from 'dayjs';\nimport evil from 'not-declared';\nexport default { apply() { void dayjs; void evil; } };",
         "import dayjs from 'dayjs';\nimport './missing-local';\nexport default { apply() { void dayjs; } };",
@@ -416,6 +458,107 @@ describe('#1078 standalone frontend npm dependencies during preview and install-
         assert.equal(badPreview.ok, false);
         assert.ok(badPreview.errors.length > 0);
       }
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('rejects nonexistent/unexported subpaths and missing named exports inside installed reusable node_modules packages', async () => {
+    const env = makeEnv();
+    try {
+      const depsPkg = JSON.stringify({
+        name: 'reusable-exports-pkg',
+        type: 'module',
+        dependencies: { lodash: '^4.17.21', dayjs: '^1.11.0' },
+      });
+      const liveDir = path.join(env.pluginsDir, 'reusable-exports-pkg');
+      const lodashDir = path.join(liveDir, 'node_modules', 'lodash');
+      fs.mkdirSync(lodashDir, { recursive: true });
+      fs.writeFileSync(path.join(liveDir, 'plugin.json'), manifest('reusable-exports-pkg', '1.0.0', { clientEntry: 'client.ts' }));
+      fs.writeFileSync(path.join(liveDir, 'package.json'), depsPkg);
+      fs.writeFileSync(path.join(liveDir, 'index.ts'), 'export default { apply() {} };');
+      fs.writeFileSync(path.join(liveDir, 'client.ts'), 'export default { apply() { return "live-v1"; } };');
+      fs.writeFileSync(
+        path.join(lodashDir, 'package.json'),
+        JSON.stringify({ name: 'lodash', version: '4.17.21', type: 'module', exports: { '.': './index.js' } }),
+      );
+      fs.writeFileSync(path.join(lodashDir, 'index.js'), 'export default { noop() {} };\n');
+
+      for (const bad of [
+        {
+          label: 'nonexistent subpath',
+          code: "import x from 'lodash/nonexistent-subpath';\nexport default { apply() { return x; } };",
+          expectRe: /lodash\/nonexistent-subpath/,
+        },
+        {
+          label: 'unexported private subpath',
+          code: "import x from 'lodash/private/internal';\nexport default { apply() { return x; } };",
+          expectRe: /lodash\/private\/internal/,
+        },
+        {
+          label: 'missing named export',
+          code: "import { missingNamed } from 'lodash';\nexport default { apply() { return missingNamed; } };",
+          expectRe: /No matching export|missingNamed/i,
+        },
+        {
+          label: 'mixed missing pkg root + installed pkg bad subpath',
+          code: "import dayjs from 'dayjs';\nimport x from 'lodash/nonexistent-subpath';\nexport default { apply() { return [dayjs, x]; } };",
+          expectRe: /lodash\/nonexistent-subpath/,
+        },
+      ]) {
+        const badZip = zipOf([
+          { path: 'plugin.json', data: manifest('reusable-exports-pkg', '2.0.0', { clientEntry: 'client.ts' }) },
+          { path: 'package.json', data: depsPkg },
+          { path: 'index.ts', data: 'export default { apply() {} };' },
+          { path: 'client.ts', data: bad.code },
+        ]);
+        const previewRes = await upload(env.app, badZip);
+        assert.equal(previewRes.status, 200, bad.label);
+        const preview = (await previewRes.json()) as {
+          ok: boolean;
+          draftHash: string;
+          errors: string[];
+          pendingDepsClientBundle?: boolean;
+        };
+        assert.equal(preview.ok, false, `${bad.label}: ${JSON.stringify(preview)}`);
+        assert.equal(preview.pendingDepsClientBundle, undefined, bad.label);
+        assert.ok(preview.errors.some((e) => bad.expectRe.test(e)), `${bad.label}: ${JSON.stringify(preview.errors)}`);
+
+        // Direct validator check matches HTTP preview.
+        const direct = await validateKernelPluginDirectory({
+          dir: path.join(env.draftsDir, 'reusable-exports-pkg'),
+          expectedId: 'reusable-exports-pkg',
+          pluginsDir: env.pluginsDir,
+          liveServices: new Set(),
+        });
+        assert.equal(direct.ok, false, bad.label);
+        assert.equal(direct.pendingDepsClientBundle, undefined, bad.label);
+
+        // applyDraft must also fail and leave liveDir untouched.
+        const applyRes = await apply(env.app, { id: 'reusable-exports-pkg', enable: true, draftHash: preview.draftHash });
+        assert.equal(applyRes.status, 400, bad.label);
+        const applyBody = (await applyRes.json()) as { ok: boolean; errors?: string[] };
+        assert.equal(applyBody.ok, false, bad.label);
+        assert.match(fs.readFileSync(path.join(liveDir, 'client.ts'), 'utf8'), /live-v1/);
+      }
+
+      // Direct double-insurance check: even if pendingDepsClientBundle were set, bundling against carried node_modules fails.
+      const bypassDir = path.join(env.draftsDir, 'reusable-exports-pkg');
+      fs.writeFileSync(path.join(bypassDir, 'client.ts'), "import x from 'lodash/nonexistent-subpath';\nexport default { apply() { return x; } };");
+      fs.cpSync(path.join(liveDir, 'node_modules'), path.join(bypassDir, 'node_modules'), { recursive: true });
+      const bundleErr = await verifyPendingClientBundle(
+        new KernelClientBundler(),
+        'reusable-exports-pkg',
+        bypassDir,
+        {
+          ok: true,
+          manifest: JSON.parse(manifest('reusable-exports-pkg', '2.0.0', { clientEntry: 'client.ts' })),
+          errors: [],
+          warnings: [],
+          pendingDepsClientBundle: true,
+        },
+      );
+      assert.match(bundleErr ?? '', /Client bundle failed:.*lodash\/nonexistent-subpath/);
     } finally {
       await env.kernel.stop();
     }
