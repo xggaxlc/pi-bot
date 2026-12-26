@@ -93,17 +93,31 @@ test('kernelPluginPackage pure logic: error formatting prefers full errors[] fro
   assert.equal(logic.shouldOfferDepsInstall({ ok: true, id: 'demo-pkg', plugin: { hasNodeModules: true } } as never, previewFixture({ hasDependencies: true }) as never), false);
   assert.equal(
     logic.shouldOfferDepsInstall(
-      { ok: false, id: 'demo-pkg', plugin: { status: 'error', hasNodeModules: false } } as never,
+      { ok: false, id: 'demo-pkg', errors: ["Cannot find package 'left-pad'"], plugin: { status: 'error', hasNodeModules: false } } as never,
       previewFixture({ hasDependencies: true }) as never,
     ),
     true,
   );
   assert.equal(
     logic.shouldOfferDepsInstall(
-      { ok: false, id: 'demo-pkg', plugin: { status: 'error', hasPackageJson: true } } as never,
+      { ok: false, id: 'demo-pkg', errors: ['ERR_MODULE_NOT_FOUND'], plugin: { status: 'error', hasPackageJson: true, hasDependencies: true } } as never,
       previewFixture({ hasDependencies: false }) as never,
     ),
     true,
+  );
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', errors: ['Plugin entry must export an apply(ctx, config) function'], plugin: { status: 'error', hasPackageJson: true, hasDependencies: false } } as never,
+      previewFixture({ hasDependencies: false }) as never,
+    ),
+    false,
+  );
+  assert.equal(
+    logic.shouldOfferDepsInstall(
+      { ok: false, id: 'demo-pkg', errors: ['Plugin entry must export an apply(ctx, config) function'], plugin: { status: 'error', hasPackageJson: true, hasDependencies: true } } as never,
+      previewFixture({ hasDependencies: true }) as never,
+    ),
+    false,
   );
   assert.equal(
     logic.shouldOfferDepsInstall(
@@ -112,6 +126,55 @@ test('kernelPluginPackage pure logic: error formatting prefers full errors[] fro
     ),
     false,
   );
+  // #1080 regression: plugins declaring dayjs must NOT be blamed on missing deps for local paths,
+  // missing named exports, generic "Could not resolve" prose, or node:/file: URLs.
+  const dayjsPreview = previewFixture({ hasDependencies: true, dependencies: { dayjs: '^1.11.0' } });
+  for (const errMsg of [
+    "Cannot find module './missing-local-file'",
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/abs/path/missing-local-file.js' imported from /abs/path/index.js",
+    "Cannot find module '../shared.js'",
+    "Cannot find module 'node:nonexistent'",
+    "Cannot find module 'file:///abs/path/local.js'",
+    "Cannot find module 'http://example.com/x'",
+    "Cannot find module 'https://example.com/x.js'",
+    "Cannot find module 'bun:sqlite'",
+    "Cannot find module 'deno:std'",
+    "Cannot find module 'fs'",
+    "Cannot find module 'fs/promises'",
+    "Cannot find module 'path'",
+    'Could not resolve "./missing-local-file"',
+    'Could not resolve host api.example.com',
+    'Failed to resolve import "./missing-local-file" from "client.tsx"',
+    "Cannot find export 'foo' in './client.tsx'",
+    'No matching export in "client.tsx" for import "missing"',
+    "The requested module 'dayjs' does not provide an export named 'missing'",
+  ]) {
+    assert.equal(
+      logic.shouldOfferDepsInstall(
+        { ok: false, id: 'demo-pkg', errors: [errMsg], plugin: { status: 'error', hasPackageJson: true, hasDependencies: true } } as never,
+        dayjsPreview as never,
+      ),
+      false,
+      `must not offer deps install for: ${errMsg}`,
+    );
+  }
+  for (const errMsg of [
+    "Cannot find package 'dayjs'",
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'dayjs' imported from /abs/path/index.js",
+    "Cannot find module 'dayjs/plugin/utc'",
+    'Could not resolve "dayjs"',
+    "Error [ERR_PACKAGE_PATH_NOT_EXPORTED]: Package subpath './plugin/foo' is not defined by \"exports\" in /app/node_modules/dayjs/package.json",
+    'Package subpath "./plugin/foo" is not defined by "exports"',
+  ]) {
+    assert.equal(
+      logic.shouldOfferDepsInstall(
+        { ok: false, id: 'demo-pkg', errors: [errMsg], plugin: { status: 'error', hasPackageJson: true, hasDependencies: true } } as never,
+        dayjsPreview as never,
+      ),
+      true,
+      `must offer deps install for: ${errMsg}`,
+    );
+  }
 
   assert.equal(logic.isApplyLiveLoadFailure({ ok: false, plugin: { status: 'error' } }), true);
   assert.equal(logic.isApplyLiveLoadFailure({ body: { ok: false, plugin: { status: 'error' } } }), true);

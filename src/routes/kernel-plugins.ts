@@ -72,6 +72,7 @@ const creatorApplySchema = obj(
     scope: opt(scopeSchema),
     config: opt(map(unknown())),
     discardDraft: opt(bool()),
+    draftHash: opt(str()),
   },
   { open: false },
 );
@@ -149,9 +150,10 @@ export function registerKernelPlugins(
         scope: body.scope as ExtensionScope | undefined,
         config: body.config,
         discardDraft: body.discardDraft,
+        draftHash: body.draftHash,
       });
       if (!result.ok) {
-        return c.json(result, 400);
+        return c.json(result, result.code === 'draft_changed' ? 409 : 400);
       }
       return c.json(result);
     } catch (error) {
@@ -186,6 +188,20 @@ export function registerKernelPlugins(
         return c.json({ ok: false, error: error.message, code: error.code }, error.status);
       }
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_plugin_package' }, 400);
+    }
+  });
+
+  app.get('/api/kernel-plugins/drafts/:id', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    try {
+      const preview = await svc.previewDraft(c.req.param('id'));
+      return c.json(preview);
+    } catch (error) {
+      if (error instanceof KernelPackageError) {
+        return c.json({ ok: false, error: error.message, code: error.code }, error.status);
+      }
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_request' }, 400);
     }
   });
 
@@ -278,12 +294,12 @@ export function registerKernelPlugins(
     try {
       const result = await svc.installDeps(id, { allowScripts: body.allowScripts });
       if (!result.ok) {
-        const isNotFound = /not installed|not found/i.test(result.error ?? '');
+        const isNotFound = result.code === 'not_found';
         return c.json(
           {
             ...result,
             error: result.error ?? '依赖安装失败',
-            code: isNotFound ? 'not_found' : 'install_deps_failed',
+            code: result.code ?? 'install_deps_failed',
             services: kernel.listServices(),
             plugins: kernel.listPlugins(),
           },

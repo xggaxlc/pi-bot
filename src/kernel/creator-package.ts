@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -23,6 +24,15 @@ import {
 export const MAX_DRAFT_FILES = 64;
 export const MAX_FILE_BYTES = MAX_DRAFT_FILE_BYTES;
 export const MAX_TOTAL_DRAFT_BYTES = 2 * 1024 * 1024;
+export const LOCKFILE_NAME = 'package-lock.json';
+/** Root package-lock.json gets 1 fixed slot outside MAX_DRAFT_FILES and its own 2 MiB ceiling. */
+export const MAX_LOCKFILE_BYTES = 2 * 1024 * 1024;
+export const DRAFT_COPY_OPTIONS = {
+  maxBytes: MAX_TOTAL_DRAFT_BYTES,
+  maxFiles: MAX_DRAFT_FILES,
+  maxFileBytes: MAX_FILE_BYTES,
+  exemptRootFile: { name: LOCKFILE_NAME, maxBytes: MAX_LOCKFILE_BYTES },
+} as const;
 
 /** Compressed zip upload cap (4 MiB); multipart framing gets an extra 64 KiB slack. */
 export const MAX_PLUGIN_ZIP_BYTES = 4 * 1024 * 1024;
@@ -31,11 +41,27 @@ export const MULTIPART_FRAME_SLACK_BYTES = 64 * 1024;
 const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 8 * 1024 * 1024;
 const MAX_ZIP_RAW_ENTRIES = 512;
 
+export function isRootLockfile(rel: string): boolean {
+  return rel === LOCKFILE_NAME;
+}
+
+export function computeDraftHash(dir: string): string {
+  const hash = crypto.createHash('sha256');
+  const files = listPluginFilesRecursive(dir);
+  for (const rel of files) {
+    const data = fs.readFileSync(path.join(dir, rel));
+    hash.update(`file:\0${rel}\0${data.byteLength}\0`);
+    hash.update(data);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
 export class KernelPackageError extends Error {
-  readonly status: 400 | 404 | 413;
+  readonly status: 400 | 404 | 409 | 413;
   readonly code: string;
 
-  constructor(status: 400 | 404 | 413, code: string, message: string) {
+  constructor(status: 400 | 404 | 409 | 413, code: string, message: string) {
     super(message);
     this.name = 'KernelPackageError';
     this.status = status;
@@ -148,7 +174,8 @@ function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
   // 4. Validate draft path, count, per-file and total byte limits BEFORE touching disk.
   const seen = new Set<string>();
   const entries: Array<{ path: string; data: Buffer }> = [];
-  let totalBytes = 0;
+  let sourceBytes = 0;
+  let sourceFileCount = 0;
   for (const entry of pool) {
     const rawPath = entry.path;
     if (
@@ -169,21 +196,36 @@ function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
       throw new KernelPackageError(400, 'invalid_plugin_package', `插件包内存在重复文件路径：${rel}`);
     }
     seen.add(rel);
-    if (entry.data.byteLength > MAX_FILE_BYTES) {
-      throw new KernelPackageError(
-        400,
-        'file_too_large',
-        `文件 ${rel} 大小 ${entry.data.byteLength} 字节超过单文件上限 ${MAX_FILE_BYTES} 字节（256 KiB）`,
-      );
-    }
-    totalBytes += entry.data.byteLength;
-    if (totalBytes > MAX_TOTAL_DRAFT_BYTES) {
-      throw new KernelPackageError(400, 'package_too_large', `插件源码总大小超过上限 ${MAX_TOTAL_DRAFT_BYTES} 字节（2 MiB）`);
+    if (isRootLockfile(rel)) {
+      if (entry.data.byteLength > MAX_LOCKFILE_BYTES) {
+        throw new KernelPackageError(
+          400,
+          'file_too_large',
+          `文件 ${rel} 大小 ${entry.data.byteLength} 字节超过 lock 文件上限 ${MAX_LOCKFILE_BYTES} 字节（2 MiB）`,
+        );
+      }
+    } else {
+      if (entry.data.byteLength > MAX_FILE_BYTES) {
+        throw new KernelPackageError(
+          400,
+          'file_too_large',
+          `文件 ${rel} 大小 ${entry.data.byteLength} 字节超过单文件上限 ${MAX_FILE_BYTES} 字节（256 KiB）`,
+        );
+      }
+      sourceBytes += entry.data.byteLength;
+      if (sourceBytes > MAX_TOTAL_DRAFT_BYTES) {
+        throw new KernelPackageError(400, 'package_too_large', `插件源码总大小超过上限 ${MAX_TOTAL_DRAFT_BYTES} 字节（2 MiB）`);
+      }
+      sourceFileCount += 1;
     }
     entries.push({ path: rel, data: entry.data });
   }
-  if (entries.length > MAX_DRAFT_FILES) {
-    throw new KernelPackageError(400, 'too_many_files', `插件文件数量 ${entries.length} 超过草稿上限 ${MAX_DRAFT_FILES} 个`);
+  if (sourceFileCount > MAX_DRAFT_FILES) {
+    throw new KernelPackageError(
+      400,
+      'too_many_files',
+      `插件源码文件数量 ${sourceFileCount} 超过草稿上限 ${MAX_DRAFT_FILES} 个（不含根级 ${LOCKFILE_NAME}）`,
+    );
   }
 
   const manifestEntry = entries.find((entry) => entry.path === 'plugin.json');
@@ -205,19 +247,7 @@ function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
   }
 
   const pkgEntry = entries.find((entry) => entry.path === 'package.json');
-  let dependencies: Record<string, string> | undefined;
-  let hasDevDependencies = false;
-  if (pkgEntry) {
-    try {
-      const pkg = JSON.parse(pkgEntry.data.toString('utf8')) as Record<string, unknown>;
-      dependencies = stringMap(pkg.dependencies);
-      const optDeps = stringMap(pkg.optionalDependencies);
-      if (optDeps) dependencies = { ...dependencies, ...optDeps };
-      hasDevDependencies = Boolean(stringMap(pkg.devDependencies));
-    } catch {
-      // package.json syntax errors surface during dependency install.
-    }
-  }
+  const { dependencies, hasDevDependencies } = parsePackageDepsBytes(pkgEntry?.data);
 
   return {
     id: validated.manifest.id,
@@ -230,6 +260,26 @@ function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
   };
 }
 
+function parsePackageDepsBytes(data: Buffer | undefined): {
+  dependencies?: Record<string, string>;
+  hasDevDependencies: boolean;
+} {
+  let dependencies: Record<string, string> | undefined;
+  let hasDevDependencies = false;
+  if (data) {
+    try {
+      const pkg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+      dependencies = stringMap(pkg.dependencies);
+      const optDeps = stringMap(pkg.optionalDependencies);
+      if (optDeps) dependencies = { ...dependencies, ...optDeps };
+      hasDevDependencies = Boolean(stringMap(pkg.devDependencies));
+    } catch {
+      // package.json syntax errors surface during dependency install.
+    }
+  }
+  return { ...(dependencies ? { dependencies } : {}), hasDevDependencies };
+}
+
 function readVersionField(dir: string): string | undefined {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')) as { version?: unknown };
@@ -238,6 +288,50 @@ function readVersionField(dir: string): string | undefined {
     // best effort
   }
   return undefined;
+}
+
+function buildPackagePreviewResult(input: {
+  kernel: PluginKernel;
+  id: string;
+  draftDir: string;
+  files: string[];
+  report: KernelPluginValidationReport;
+  manifestFallback?: KernelPluginManifest;
+  dependencies?: Record<string, string>;
+  hasDevDependencies: boolean;
+  extraWarnings?: string[];
+}): KernelCreatorImportPackageResult {
+  const { kernel, id, draftDir, files, report, manifestFallback, dependencies, hasDevDependencies, extraWarnings } = input;
+  const loc = kernel.getPluginLocation(id);
+  const installedVersion = loc && !loc.builtin ? readVersionField(loc.dir) : undefined;
+  const liveDir = path.join(kernel.getPluginsDir(), id);
+  const hasNodeModules = Boolean(
+    (loc && !loc.builtin && fs.existsSync(path.join(loc.dir, 'node_modules')))
+    || fs.existsSync(path.join(liveDir, 'node_modules')),
+  );
+  const hasDeps =
+    Boolean(dependencies && Object.keys(dependencies).length > 0) || hasDeclaredDependencies(draftDir);
+  const manifest = report.manifest ?? manifestFallback;
+  return {
+    ok: report.ok,
+    draftSaved: true,
+    draftHash: computeDraftHash(draftDir),
+    id,
+    files,
+    ...(manifest ? { manifest } : {}),
+    errors: report.errors,
+    warnings: [...(extraWarnings ?? []), ...report.warnings],
+    ...(report.missingServices ? { missingServices: report.missingServices } : {}),
+    ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
+    ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
+    ...(report.pendingDepsClientBundle ? { pendingDepsClientBundle: true } : {}),
+    alreadyInstalled: Boolean(loc && !loc.builtin),
+    ...(installedVersion ? { installedVersion } : {}),
+    hasDependencies: hasDeps,
+    ...(dependencies ? { dependencies } : {}),
+    hasDevDependencies,
+    hasNodeModules,
+  };
 }
 
 export async function importDraftZip(
@@ -274,35 +368,109 @@ export async function importDraftZip(
     }
 
     const report = await validateDirectory(draftDir, id);
-    const loc = kernel.getPluginLocation(id);
-    const installedVersion = loc && !loc.builtin ? readVersionField(loc.dir) : undefined;
-    const liveDir = path.join(kernel.getPluginsDir(), id);
-    const hasNodeModules = Boolean(
-      (loc && !loc.builtin && fs.existsSync(path.join(loc.dir, 'node_modules')))
-      || fs.existsSync(path.join(liveDir, 'node_modules')),
-    );
-    const hasDeps =
-      Boolean(prepared.dependencies && Object.keys(prepared.dependencies).length > 0) || hasDeclaredDependencies(draftDir);
-
-    return {
-      ok: report.ok,
-      draftSaved: true,
+    return buildPackagePreviewResult({
+      kernel,
       id,
+      draftDir,
       files: prepared.files,
-      manifest: report.manifest ?? prepared.manifest,
-      errors: report.errors,
-      warnings: [...prepared.warnings, ...report.warnings],
-      ...(report.missingServices ? { missingServices: report.missingServices } : {}),
-      ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
-      ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
-      alreadyInstalled: Boolean(loc && !loc.builtin),
-      ...(installedVersion ? { installedVersion } : {}),
-      hasDependencies: hasDeps,
-      ...(prepared.dependencies ? { dependencies: prepared.dependencies } : {}),
+      report,
+      manifestFallback: prepared.manifest,
+      dependencies: prepared.dependencies,
       hasDevDependencies: prepared.hasDevDependencies,
-      hasNodeModules,
-    };
+      extraWarnings: prepared.warnings,
+    });
   });
+}
+
+export async function buildDraftPreview(
+  kernel: PluginKernel,
+  draftsDir: string,
+  rawId: string,
+  runWithPluginLock: <T>(id: string, fn: () => Promise<T>) => Promise<T>,
+  validateDirectory: (dir: string, expectedId: string) => Promise<KernelPluginValidationReport>,
+): Promise<KernelCreatorImportPackageResult> {
+  let id: string;
+  try {
+    id = assertSafePluginId(rawId);
+  } catch {
+    throw new KernelPackageError(400, 'invalid_id', `非法插件 ID: ${rawId}`);
+  }
+  if (kernel.getPluginLocation(id)?.builtin) {
+    throw new KernelPackageError(400, 'builtin_protected', `内置插件 '${id}' 不支持草稿预览`);
+  }
+  return await runWithPluginLock(id, async () => {
+    const draftDir = path.join(draftsDir, id);
+    if (!fs.existsSync(draftDir) || fs.lstatSync(draftDir).isSymbolicLink() || !fs.statSync(draftDir).isDirectory()) {
+      throw new KernelPackageError(404, 'not_found', `插件 '${id}' 的草稿不存在或已被安装清理，请重新上传`);
+    }
+    const files = listPluginFilesRecursive(draftDir);
+    const pkgPath = path.join(draftDir, 'package.json');
+    const pkgBytes = fs.existsSync(pkgPath) && fs.lstatSync(pkgPath).isFile() ? fs.readFileSync(pkgPath) : undefined;
+    const { dependencies, hasDevDependencies } = parsePackageDepsBytes(pkgBytes);
+    const report = await validateDirectory(draftDir, id);
+    return buildPackagePreviewResult({
+      kernel,
+      id,
+      draftDir,
+      files,
+      report,
+      dependencies,
+      hasDevDependencies,
+    });
+  });
+}
+
+function validateExportEntries(entries: ReadonlyArray<{ path: string; data: Buffer }>): void {
+  if (entries.length > MAX_ZIP_RAW_ENTRIES) {
+    throw new KernelPackageError(400, 'too_many_files', `导出文件数 ${entries.length} 超过 ZIP 条目上限 ${MAX_ZIP_RAW_ENTRIES}`);
+  }
+  let sourceFileCount = 0;
+  let sourceBytes = 0;
+  let totalUncompressed = 0;
+  for (const entry of entries) {
+    const size = entry.data.byteLength;
+    totalUncompressed += size;
+    if (totalUncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new KernelPackageError(
+        400,
+        'zip_too_large',
+        `导出文件解压后总体积超过导入上限 ${MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES} 字节（8 MiB）`,
+      );
+    }
+    if (isRootLockfile(entry.path)) {
+      if (size > MAX_LOCKFILE_BYTES) {
+        throw new KernelPackageError(
+          400,
+          'file_too_large',
+          `导出文件 ${entry.path} 大小 ${size} 字节超过 lock 文件上限 ${MAX_LOCKFILE_BYTES} 字节（2 MiB）`,
+        );
+      }
+      continue;
+    }
+    if (size > MAX_FILE_BYTES) {
+      throw new KernelPackageError(
+        400,
+        'file_too_large',
+        `导出文件 ${entry.path} 大小 ${size} 字节超过单文件上限 ${MAX_FILE_BYTES} 字节（256 KiB）`,
+      );
+    }
+    sourceBytes += size;
+    if (sourceBytes > MAX_TOTAL_DRAFT_BYTES) {
+      throw new KernelPackageError(
+        400,
+        'package_too_large',
+        `导出源码总大小超过导入上限 ${MAX_TOTAL_DRAFT_BYTES} 字节（2 MiB）`,
+      );
+    }
+    sourceFileCount += 1;
+  }
+  if (sourceFileCount > MAX_DRAFT_FILES) {
+    throw new KernelPackageError(
+      400,
+      'too_many_files',
+      `导出源码文件数量 ${sourceFileCount} 超过导入上限 ${MAX_DRAFT_FILES} 个（不含根级 ${LOCKFILE_NAME}）`,
+    );
+  }
 }
 
 export function buildPluginExportZip(
@@ -328,7 +496,15 @@ export function buildPluginExportZip(
   }
   const files = listPluginFilesRecursive(loc.dir);
   const entries = files.map((rel) => ({ path: rel, data: fs.readFileSync(path.join(loc.dir, rel)) }));
+  validateExportEntries(entries);
   const zip = createZip(entries);
+  if (zip.length > MAX_PLUGIN_ZIP_BYTES) {
+    throw new KernelPackageError(
+      400,
+      'zip_too_large',
+      `导出的插件压缩包体积 ${zip.length} 字节超过导入上限 ${MAX_PLUGIN_ZIP_BYTES} 字节（4 MiB）`,
+    );
+  }
   const version = (readVersionField(loc.dir) ?? '0.0.0').replace(/[^A-Za-z0-9._-]/g, '_') || '0.0.0';
   return { zip, filename: `${id}-${version}.zip` };
 }

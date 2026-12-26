@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 import type { KernelPluginManifest, KernelPluginValidationReport } from '../contracts/kernel-plugins.js';
 import { KernelClientBundler } from './client-bundler.js';
-import { arePluginDepsMatching, hasDeclaredDependencies, isRegularDir } from './deps.js';
+import { arePluginDepsMatching, isRegularDir, readDeclaredDependencyNames } from './deps.js';
 import {
+  copyPluginDirectoryTree,
   errorText,
   findPluginSymlinksRecursive,
   hasSymlinkInRelativePath,
@@ -15,6 +17,75 @@ import { validateKernelPluginManifest } from './manifest.js';
 
 export const MAX_DRAFT_FILE_BYTES = 256 * 1024;
 const SYNTAX_CHECK_EXT_RE = /\.(?:ts|tsx|mts|js|mjs)$/i;
+const UNINSTALLED_BARE_IMPORT_RE = /^Unsupported bare import '([^']+)' in client plugin bundle$/;
+const UNRESOLVED_NODE_MODULES_PACKAGE_RE = /^Cannot resolve package '([^']+)' in plugin node_modules$/;
+
+function extractBarePackageName(specifier: string): string | null {
+  const parts = specifier.split('/');
+  if (!parts[0]) return null;
+  if (specifier.startsWith('@')) {
+    return parts[1] ? `${parts[0]}/${parts[1]}` : null;
+  }
+  return parts[0];
+}
+
+function isPackagePresentInNodeModules(liveDir: string, pkgName: string): boolean {
+  const parts = pkgName.split('/');
+  if (parts.length === 0 || parts.some((p) => !p || p === '.' || p === '..' || p.includes('\\') || p.includes('\0'))) {
+    return true;
+  }
+  return fs.existsSync(path.join(liveDir, 'node_modules', ...parts));
+}
+
+function extractMissingDeclaredBareImports(
+  error: unknown,
+  declaredDepNames: readonly string[],
+  options: { reusableLiveDir?: string } = {},
+): string[] | null {
+  const errs = (error as { errors?: Array<{ text?: string }> })?.errors;
+  if (!Array.isArray(errs) || errs.length === 0) return null;
+  const declared = new Set(declaredDepNames);
+  const missing = new Set<string>();
+  const allowReusable = Boolean(options.reusableLiveDir);
+  for (const entry of errs) {
+    const text = typeof entry?.text === 'string' ? entry.text.trim() : '';
+    const match =
+      UNINSTALLED_BARE_IMPORT_RE.exec(text)
+      ?? (allowReusable ? UNRESOLVED_NODE_MODULES_PACKAGE_RE.exec(text) : null);
+    if (!match) return null;
+    const pkgName = extractBarePackageName(match[1]!);
+    if (!pkgName || !declared.has(pkgName)) return null;
+    // Only downgrade when the package root directory itself is absent from liveDir/node_modules;
+    // subpath/exports/named-export errors inside an installed package stay hard failures because
+    // applyDraft carries matching node_modules verbatim without running npm install.
+    if (options.reusableLiveDir && isPackagePresentInNodeModules(options.reusableLiveDir, pkgName)) {
+      return null;
+    }
+    missing.add(pkgName);
+  }
+  if (missing.size === 0) return null;
+  return [...missing].sort();
+}
+
+async function bundleWithReusableNodeModules(
+  expectedId: string,
+  draftDir: string,
+  liveDir: string,
+  clientEntry: string,
+) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `pibot-client-check-${expectedId}-`));
+  try {
+    copyPluginDirectoryTree(draftDir, tmpDir);
+    fs.cpSync(path.join(liveDir, 'node_modules'), path.join(tmpDir, 'node_modules'), {
+      recursive: true,
+      verbatimSymlinks: true,
+      dereference: false,
+    });
+    return await new KernelClientBundler().bundle(expectedId, tmpDir, clientEntry);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
 
 function loaderForFile(rel: string): esbuild.Loader {
   if (/\.tsx$/i.test(rel)) return 'tsx';
@@ -74,6 +145,7 @@ export async function validateKernelPluginDirectory(options: {
   const missingServices: string[] = [];
   let clientBundleBytes: number | undefined;
   let clientBundleHash: string | undefined;
+  let pendingDepsClientBundle = false;
 
   if (!fs.existsSync(dir)) return { ok: false, errors: [`Plugin directory not found: ${dir}`], warnings };
   const dirStat = fs.lstatSync(dir);
@@ -142,6 +214,14 @@ export async function validateKernelPluginDirectory(options: {
     }
   }
 
+  const declaredDepNames = readDeclaredDependencyNames(dir);
+  const hasDeps = declaredDepNames.length > 0;
+  const hasDraftNodeModules = isRegularDir(path.join(dir, 'node_modules'));
+  const liveDir = path.join(pluginsDir, expectedId);
+  const reusableDeps = Boolean(
+    hasDeps && !hasDraftNodeModules && isRegularDir(path.join(liveDir, 'node_modules')) && arePluginDepsMatching(dir, liveDir),
+  );
+
   // Validate & trial-bundle clientEntry using a fresh throwaway bundler.
   if (manifest.clientEntry) {
     const beforeErrs = errors.length;
@@ -152,7 +232,34 @@ export async function validateKernelPluginDirectory(options: {
         clientBundleBytes = bundled.bytes;
         clientBundleHash = bundled.hash;
       } catch (error) {
-        errors.push(`Client bundle failed: ${formatEsbuildError(error)}`);
+        const missingDeclared =
+          hasDeps && !hasDraftNodeModules ? extractMissingDeclaredBareImports(error, declaredDepNames) : null;
+        if (missingDeclared && reusableDeps) {
+          try {
+            const bundled = await bundleWithReusableNodeModules(expectedId, dir, liveDir, manifest.clientEntry);
+            clientBundleBytes = bundled.bytes;
+            clientBundleHash = bundled.hash;
+          } catch (reusableError) {
+            const reusableMissing = extractMissingDeclaredBareImports(reusableError, declaredDepNames, {
+              reusableLiveDir: liveDir,
+            });
+            if (reusableMissing !== null) {
+              pendingDepsClientBundle = true;
+              warnings.push(
+                `Existing node_modules cache is incomplete or cannot resolve declared dependencies (${reusableMissing.join(', ')}); full client bundle validation will run after installing dependencies.`,
+              );
+            } else {
+              errors.push(`Client bundle failed: ${formatEsbuildError(reusableError)}`);
+            }
+          }
+        } else if (missingDeclared) {
+          pendingDepsClientBundle = true;
+          warnings.push(
+            `Frontend imports declared dependencies (${missingDeclared.join(', ')}) that are not installed yet; full client bundle validation will run after installing dependencies.`,
+          );
+        } else {
+          errors.push(`Client bundle failed: ${formatEsbuildError(error)}`);
+        }
       }
     }
   }
@@ -164,12 +271,8 @@ export async function validateKernelPluginDirectory(options: {
     }
   }
 
-  if (hasDeclaredDependencies(dir) && !isRegularDir(path.join(dir, 'node_modules'))) {
-    const liveDir = path.join(pluginsDir, expectedId);
-    const reusable = Boolean(isRegularDir(path.join(liveDir, 'node_modules')) && arePluginDepsMatching(dir, liveDir));
-    if (!reusable) {
-      warnings.push('package.json declares dependencies that are not installed yet; install them after applying.');
-    }
+  if (hasDeps && !hasDraftNodeModules && !reusableDeps) {
+    warnings.push('package.json declares dependencies that are not installed yet; install them after applying.');
   }
 
   return {
@@ -180,5 +283,23 @@ export async function validateKernelPluginDirectory(options: {
     ...(missingServices.length > 0 ? { missingServices } : {}),
     ...(clientBundleBytes !== undefined ? { clientBundleBytes } : {}),
     ...(clientBundleHash !== undefined ? { clientBundleHash } : {}),
+    ...(pendingDepsClientBundle ? { pendingDepsClientBundle: true } : {}),
   };
+}
+
+export async function verifyPendingClientBundle(
+  bundler: KernelClientBundler,
+  id: string,
+  bundleDir: string,
+  report: KernelPluginValidationReport,
+): Promise<string | undefined> {
+  if (!report.pendingDepsClientBundle || !report.manifest?.clientEntry) return undefined;
+  if (!isRegularDir(path.join(bundleDir, 'node_modules'))) return undefined;
+  try {
+    bundler.invalidate(id);
+    await bundler.bundle(id, bundleDir, report.manifest.clientEntry);
+    return undefined;
+  } catch (error) {
+    return `Client bundle failed: ${formatEsbuildError(error)}`;
+  }
 }

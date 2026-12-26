@@ -309,3 +309,27 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - **生命周期超时与隔离边界**：导入 + 挂载默认上限 10 秒，卸载/停止默认上限 5 秒（可通过 `KernelPluginOptions` 覆盖）。超时插件会被标为 `status: 'error'`，其迟到的返回、注册或清理不会覆盖或误删后续重载的新实例，且操作锁正常释放。超时**无法**救回同步死循环（如 `while (true)`）或插件进程内崩溃，此类情况请使用 `PI_BOT_SAFE_MODE=1` 逃生。
 - `PI_BOT_SAFE_MODE=1`：跳过所有内核插件（含内置插件），作为启动紧急逃生门。
 - 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。
+
+## 10. 升级说明
+
+### v0.44.0 飞书插件化升级说明（#1066 / #1081）
+
+> 说明：`CHANGELOG.md` 的已发布 `v0.44.0` 条目中提及「功能与接口保持不变」，此处补充精确口径：飞书**群聊业务功能**保持不变，但**网页管理 HTTP 接口路径**已随内置插件挂载规则迁移至 `/api/p/feishu/*`。已发布版本历史段落保持原样，以本节为准。
+
+- **保持不变**：飞书群绑定、消息收发、图片与引用、成员权限策略、主动发送及凭据在升级后首次启动时自动幂等迁移（`bot.db` 中的旧表保留作回滚保险）。
+- **已变更（HTTP 管理接口路径）**：所有管理端点仍受相同的登录态与写保护守卫约束，路径由旧核心 `/api/bots/:id/feishu*` 迁至内核插件前缀 `/api/p/feishu/bots/:id*`：
+
+| 旧路径（v0.43.0 及之前） | 新路径（v0.44.0 起） |
+| --- | --- |
+| `GET /api/bots/:id/feishu` | `GET /api/p/feishu/bots/:id` |
+| `POST /api/bots/:id/feishu/register` | `POST /api/p/feishu/bots/:id/register` |
+| `GET /api/bots/:id/feishu/register/:sid` | `GET /api/p/feishu/bots/:id/register/:sid` |
+| `DELETE /api/bots/:id/feishu/register/:sid` | `DELETE /api/p/feishu/bots/:id/register/:sid` |
+| `POST /api/bots/:id/feishu/candidates/:messageId/confirm` | `POST /api/p/feishu/bots/:id/candidates/:messageId/confirm` |
+| `DELETE /api/bots/:id/feishu/candidates/:messageId` | `DELETE /api/p/feishu/bots/:id/candidates/:messageId` |
+| `POST /api/bots/:id/feishu/rebind` | `POST /api/p/feishu/bots/:id/rebind` |
+| `POST /api/bots/:id/feishu/enable` | `POST /api/p/feishu/bots/:id/enable` |
+| `DELETE /api/bots/:id/feishu` | `DELETE /api/p/feishu/bots/:id` |
+| `PUT /api/bots/:id/feishu/access` | `PUT /api/p/feishu/bots/:id/access` |
+
+- **迁移方式**：若有外部脚本或自动化直接调用旧路径，请将请求前缀 `/api/bots/:id/feishu` 替换为 `/api/p/feishu/bots/:id`，请求方法、请求体与响应结构均与之前一致。

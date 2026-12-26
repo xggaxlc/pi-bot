@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, Cpu, RefreshCw } from 'lucide-react';
 import {
   fetchKernelPluginBackups,
@@ -46,6 +46,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const expandedIdsRef = useRef<Record<string, boolean>>({});
   const [scopeState, setScopeState] = useState<DraftSection<ExtensionScope>>({ drafts: {}, bases: {} });
   const [configState, setConfigState] = useState<DraftSection<Record<string, unknown>>>({ drafts: {}, bases: {} });
   const scopeDrafts = scopeState.drafts;
@@ -111,22 +112,6 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     [],
   );
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const res = await fetchKernelPlugins();
-      applySnapshot(res.plugins ?? [], res.services ?? [], Boolean(res.safeMode));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('kplug.loadFail'));
-    } finally {
-      setLoading(false);
-    }
-  }, [applySnapshot, t]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
   const loadBackups = useCallback(async (id: string) => {
     try {
       const res = await fetchKernelPluginBackups(id);
@@ -137,13 +122,51 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     }
   }, []);
 
+  const refreshExpandedBackups = useCallback(
+    async (targetIds: readonly string[], list: readonly KernelPluginView[]) => {
+      const toRefresh = targetIds.filter((id) => {
+        if (!expandedIdsRef.current[id]) return false;
+        const item = list.find((p) => p.id === id);
+        return Boolean(item && !item.builtin);
+      });
+      await Promise.all(toRefresh.map((id) => loadBackups(id)));
+    },
+    [loadBackups],
+  );
+
+  const load = useCallback(
+    async (options?: { refreshExpandedBackups?: boolean; targetId?: string }) => {
+      setError(null);
+      try {
+        const res = await fetchKernelPlugins();
+        const nextPlugins = res.plugins ?? [];
+        applySnapshot(nextPlugins, res.services ?? [], Boolean(res.safeMode));
+        if (options?.refreshExpandedBackups) {
+          const ids = options.targetId ? [options.targetId] : Object.keys(expandedIdsRef.current);
+          await refreshExpandedBackups(ids, nextPlugins);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : t('kplug.loadFail'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applySnapshot, refreshExpandedBackups, t],
+  );
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
   const handleReloadAll = useCallback(async () => {
     setReloading(true);
     setError(null);
     setNotice(null);
     try {
       const res = await reloadKernelPlugins();
-      applySnapshot(res.plugins ?? [], res.services ?? [], Boolean(res.safeMode));
+      const nextPlugins = res.plugins ?? [];
+      applySnapshot(nextPlugins, res.services ?? [], Boolean(res.safeMode));
+      await refreshExpandedBackups(Object.keys(expandedIdsRef.current), nextPlugins);
       void kernelClientPluginLoader.sync();
       setNotice(t('kplug.reloaded'));
     } catch (err) {
@@ -151,7 +174,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
     } finally {
       setReloading(false);
     }
-  }, [applySnapshot, t]);
+  }, [applySnapshot, refreshExpandedBackups, t]);
 
   const handleReloadOne = useCallback(
     async (id: string) => {
@@ -162,8 +185,9 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         const res = await reloadKernelPlugin(id);
         if (res.plugins) {
           applySnapshot(res.plugins, res.services ?? services);
+          await refreshExpandedBackups([id], res.plugins);
         } else {
-          await load();
+          await load({ refreshExpandedBackups: true, targetId: id });
         }
         void kernelClientPluginLoader.sync();
         setNotice(t('kplug.reloadedOne', { id }));
@@ -173,7 +197,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, services, t],
+    [applySnapshot, load, refreshExpandedBackups, services, t],
   );
 
   const handleUpdate = useCallback(
@@ -244,17 +268,31 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       try {
         const res = await installKernelPluginDeps(id);
         if (!res.ok) throw new Error(res.error ?? t('kplug.depsInstallFail'));
-        if (res.plugins) applySnapshot(res.plugins, res.services ?? services);
-        else await load();
+        if (res.plugins) {
+          applySnapshot(res.plugins, res.services ?? services);
+          await refreshExpandedBackups([id], res.plugins);
+        } else {
+          await load({ refreshExpandedBackups: true, targetId: id });
+        }
         void kernelClientPluginLoader.sync();
-        setNotice(t(res.restartRequired ? 'kplug.depsInstalledRestart' : 'kplug.depsInstalled', { id }));
+        const inSafeMode = Boolean(res.safeMode || res.reloaded === false || safeMode);
+        setNotice(
+          t(
+            inSafeMode
+              ? 'kplug.pkg.depsInstalledSafeMode'
+              : res.restartRequired
+                ? 'kplug.depsInstalledRestart'
+                : 'kplug.depsInstalled',
+            { id },
+          ),
+        );
       } catch (err) {
         setError(err instanceof Error ? err.message : t('kplug.depsInstallFail'));
       } finally {
         setBusyId(null);
       }
     },
-    [applySnapshot, load, services, t],
+    [applySnapshot, load, refreshExpandedBackups, safeMode, services, t],
   );
 
   const handleUninstall = useCallback(
@@ -272,6 +310,9 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         } else {
           await load();
         }
+        const nextExpanded = { ...expandedIdsRef.current };
+        delete nextExpanded[id];
+        expandedIdsRef.current = nextExpanded;
         setExpandedIds((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -312,6 +353,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
 
   const toggleExpand = (plugin: KernelPluginView) => {
     const nextOpen = !expandedIds[plugin.id];
+    expandedIdsRef.current = { ...expandedIdsRef.current, [plugin.id]: nextOpen };
     setExpandedIds((prev) => ({ ...prev, [plugin.id]: nextOpen }));
     if (nextOpen) {
       setScopeState((prev) =>
@@ -348,16 +390,16 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         </div>
 
         <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-          <KernelPluginUploadButton safeMode={safeMode} onInstalled={load} />
+          <KernelPluginUploadButton safeMode={safeMode} onInstalled={(targetId) => load({ refreshExpandedBackups: true, targetId })} />
           <button
-          type="button"
-          onClick={() => void handleReloadAll()}
-          disabled={reloading || loading}
-          className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors shrink-0 self-start sm:self-auto cursor-pointer"
-          title={reloading ? t('kplug.reloading') : t('kplug.rescan')}
-          aria-label={reloading ? t('kplug.reloading') : t('kplug.rescan')}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
+            type="button"
+            onClick={() => void handleReloadAll()}
+            disabled={reloading || loading}
+            className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+            title={reloading ? t('kplug.reloading') : t('kplug.rescan')}
+            aria-label={reloading ? t('kplug.reloading') : t('kplug.rescan')}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>

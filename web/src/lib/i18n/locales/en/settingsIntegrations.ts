@@ -517,4 +517,10 @@ export const enSettingsIntegrations = {
   "kplug.pkg.applyRollbackHint": "Plugin files were replaced but failed to load cleanly. Expand the plugin in the list below and click Rollback to restore the previous backup.",
   "kplug.pkg.appliedLoadFailedNeedDeps": "Files for plugin \"{id}\" were installed, but it failed to load due to missing dependencies. Installing dependencies will reload it automatically.",
   "kplug.pkg.installDepsAndReload": "Install deps (scripts disabled) & reload",
+  "kplug.pkg.appliedSafeMode": "Files for plugin \"{id}\" were installed. Safe mode is active, so the plugin has not been loaded; exit safe mode or restart to take effect.",
+  "kplug.pkg.appliedSafeModeWithBackup": "Files for plugin \"{id}\" were installed (previous version backed up as {backup}). Safe mode is active, so the plugin has not been loaded; exit safe mode or restart to take effect.",
+  "kplug.pkg.appliedNeedDepsSafeMode": "Files for plugin \"{id}\" were installed and still need npm dependencies. Safe mode is active, so the plugin has not been loaded; exit safe mode or restart to take effect.",
+  "kplug.pkg.depsInstalledSafeMode": "Dependencies for plugin \"{id}\" were installed. Safe mode is active, so the plugin has not been loaded; exit safe mode or restart to take effect.",
+  "kplug.pkg.draftChanged": "This plugin draft was updated by another upload or removed. Please re-upload and confirm before installing.",
+  "kplug.pkg.draftChangedRefreshed": "This plugin draft was updated by another upload. The preview has been refreshed to the latest version; please review and confirm again.",
 } as const;

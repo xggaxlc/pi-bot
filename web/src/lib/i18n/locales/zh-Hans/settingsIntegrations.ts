@@ -519,4 +519,10 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   "kplug.pkg.applyRollbackHint": "插件文件已替换但加载异常，可在下方主列表展开该插件并点击「回滚」恢复备份。",
   "kplug.pkg.appliedLoadFailedNeedDeps": "插件「{id}」的文件已安装，但因缺少依赖未能加载；安装依赖后会自动重新加载该插件。",
   "kplug.pkg.installDepsAndReload": "安装依赖（禁用脚本）并重载",
+  "kplug.pkg.appliedSafeMode": "插件「{id}」的文件已安装；当前处于安全模式，插件尚未加载，请退出安全模式或重启后生效。",
+  "kplug.pkg.appliedSafeModeWithBackup": "插件「{id}」的文件已安装（原版本已自动备份为 {backup}）；当前处于安全模式，插件尚未加载，请退出安全模式或重启后生效。",
+  "kplug.pkg.appliedNeedDepsSafeMode": "插件「{id}」的文件已安装，还需安装 npm 依赖；当前处于安全模式，插件尚未加载，请退出安全模式或重启后生效。",
+  "kplug.pkg.depsInstalledSafeMode": "插件「{id}」的依赖安装完成；当前处于安全模式，插件尚未加载，请退出安全模式或重启后生效。",
+  "kplug.pkg.draftChanged": "该插件草稿已被新的上传更新或已清理，请重新上传确认后再安装。",
+  "kplug.pkg.draftChangedRefreshed": "该插件草稿已被新的上传更新，已自动刷新为最新预览，请重新核对后再点击安装。",
 };

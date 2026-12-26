@@ -519,4 +519,10 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   "kplug.pkg.applyRollbackHint": "外掛檔案已替換但載入異常，可在下方主列表展開該外掛並點擊「回滾」恢復備份。",
   "kplug.pkg.appliedLoadFailedNeedDeps": "外掛「{id}」的檔案已安裝，但因缺少依賴未能載入；安裝依賴後會自動重新載入該外掛。",
   "kplug.pkg.installDepsAndReload": "安裝依賴（停用腳本）並重載",
+  "kplug.pkg.appliedSafeMode": "外掛「{id}」的檔案已安裝；目前處於安全模式，外掛尚未載入，請退出安全模式或重啟後生效。",
+  "kplug.pkg.appliedSafeModeWithBackup": "外掛「{id}」的檔案已安裝（原版本已自動備份為 {backup}）；目前處於安全模式，外掛尚未載入，請退出安全模式或重啟後生效。",
+  "kplug.pkg.appliedNeedDepsSafeMode": "外掛「{id}」的檔案已安裝，還需安裝 npm 依賴；目前處於安全模式，外掛尚未載入，請退出安全模式或重啟後生效。",
+  "kplug.pkg.depsInstalledSafeMode": "外掛「{id}」的依賴安裝完成；目前處於安全模式，外掛尚未載入，請退出安全模式或重啟後生效。",
+  "kplug.pkg.draftChanged": "該外掛草稿已被新的上傳更新或已清理，請重新上傳確認後再安裝。",
+  "kplug.pkg.draftChangedRefreshed": "該外掛草稿已被新的上傳更新，已自動重新整理為最新預覽，請重新核對後再點擊安裝。",
 };
