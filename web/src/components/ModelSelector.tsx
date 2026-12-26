@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronUp, ChevronRight, Cpu, SlidersHorizontal } from 'lucide-react';
 import { BotConfig, ModelInfo, ModelRef, ThinkingLevel } from '../types';
-import { modelKey, modelLabel, modelTag } from '../lib/modelIdentity';
+import { disambiguateModelItems, modelKey, modelLabel, modelTag } from '../lib/modelIdentity';
 import { buildMenuGroups } from '../lib/modelMenu';
 import { useSlice } from '../store/useStore';
 import { useI18n } from '../lib/i18n';
@@ -199,7 +199,8 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     id: group.provider,
     label: group.label,
     labelTitle: group.provider,
-    items: group.models.map((model): ModelPickerItem => {
+    items: disambiguateModelItems(
+      group.models.map((model): ModelPickerItem => {
       const key = modelKey(model);
       modelByKey.set(key, model);
       const isSelected = key === currentModelKey;
@@ -233,7 +234,9 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
             </div>
           ) : undefined,
       };
-    }),
+      }),
+      (item) => modelByKey.get(item.key)?.id ?? item.title ?? '',
+    ),
   }));
 
   const trigger = (
