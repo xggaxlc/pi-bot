@@ -14,9 +14,11 @@ import {
 } from '../src/kernel/plugin-trash.js';
 import { MaintenanceService } from '../src/runtime/maintenance.js';
 import { fsStamp } from '../src/util/files.js';
-import { enSettingsIntegrations as enSettings } from '../web/src/lib/i18n/locales/en/settingsIntegrations.js';
-import { zhHansSettingsIntegrations as zhHansSettings } from '../web/src/lib/i18n/locales/zh-Hans/settingsIntegrations.js';
-import { zhHantSettingsIntegrations as zhHantSettings } from '../web/src/lib/i18n/locales/zh-Hant/settingsIntegrations.js';
+import { importWeb } from './helpers/web.js';
+
+const { enSettingsIntegrations: enSettings } = await importWeb<{ enSettingsIntegrations: Record<string, string> }>('lib/i18n/locales/en/settingsIntegrations');
+const { zhHansSettingsIntegrations: zhHansSettings } = await importWeb<{ zhHansSettingsIntegrations: Record<string, string> }>('lib/i18n/locales/zh-Hans/settingsIntegrations');
+const { zhHantSettingsIntegrations: zhHantSettings } = await importWeb<{ zhHantSettingsIntegrations: Record<string, string> }>('lib/i18n/locales/zh-Hant/settingsIntegrations');
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
