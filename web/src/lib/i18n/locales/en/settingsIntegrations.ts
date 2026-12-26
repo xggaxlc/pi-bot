@@ -514,4 +514,6 @@ export const enSettingsIntegrations = {
   "kplug.pkg.safeModeApplyHint": "Safe mode (PI_BOT_SAFE_MODE=1) is active: files can be installed to disk, but plugins will not load or run.",
   "kplug.pkg.closeForNow": "Install deps later",
   "kplug.pkg.applyRollbackHint": "Plugin files were replaced but failed to load cleanly. Expand the plugin in the list below and click Rollback to restore the previous backup.",
+  "kplug.pkg.appliedLoadFailedNeedDeps": "Files for plugin \"{id}\" were installed, but it failed to load due to missing dependencies. Installing dependencies will reload it automatically.",
+  "kplug.pkg.installDepsAndReload": "Install deps (scripts disabled) & reload",
 } as const;

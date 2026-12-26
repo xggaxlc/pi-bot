@@ -125,10 +125,17 @@ function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
         '压缩包根目录（或唯一外层文件夹内）必须包含 plugin.json，且不能混放多个插件目录或其它根级文件',
       );
     }
-    const prefix = `${[...wrapperDirs][0]}/`;
-    const unwrapped = pool
-      .filter((entry) => entry.path.startsWith(prefix))
-      .map((entry) => ({ path: entry.path.slice(prefix.length), data: entry.data }));
+    const wrapperDir = [...wrapperDirs][0]!;
+    const prefix = `${wrapperDir}/`;
+    const extras = pool.filter((entry) => !entry.path.startsWith(prefix));
+    if (extras.length > 0) {
+      throw new KernelPackageError(
+        400,
+        'invalid_plugin_package',
+        `压缩包在唯一外层文件夹 ${wrapperDir}/ 之外还包含其它目录或文件（如 ${extras[0]!.path}），请仅打包该插件目录`,
+      );
+    }
+    const unwrapped = pool.map((entry) => ({ path: entry.path.slice(prefix.length), data: entry.data }));
     if (unwrapped.some((entry) => isProtectedTopDir(entry.path))) ignoredProtected = true;
     pool = unwrapped.filter((entry) => !isProtectedTopDir(entry.path));
   }

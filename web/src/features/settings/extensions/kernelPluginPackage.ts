@@ -11,6 +11,7 @@ export type PackageModalPhase =
   | 'testing'
   | 'applying'
   | 'applied_need_deps'
+  | 'apply_failed_deps'
   | 'installing_deps';
 
 /** Extract user-facing messages and field-level `errors` from any failed API call. */
@@ -63,13 +64,64 @@ export function dependencyEntries(preview: KernelCreatorImportPackageResult): Ar
   return Object.entries(preview.dependencies ?? {}).sort(([a], [b]) => a.localeCompare(b));
 }
 
+function extractApplyPayload(input: unknown): Partial<KernelCreatorApplyResult> | null {
+  if (!input || typeof input !== 'object') return null;
+  const record = input as { body?: unknown; plugin?: unknown; backupId?: unknown; ok?: unknown };
+  if (record.body && typeof record.body === 'object') {
+    return record.body as Partial<KernelCreatorApplyResult>;
+  }
+  return record as Partial<KernelCreatorApplyResult>;
+}
+
+/** True when applyDraft already swapped files into the live directory and failed during load/reload. */
+export function isApplyLiveLoadFailure(errOrResult: unknown): boolean {
+  const payload = extractApplyPayload(errOrResult);
+  return Boolean(payload && payload.ok !== true && payload.plugin && typeof payload.plugin === 'object');
+}
+
+/** True only when applyDraft returned a non-empty backupId that can actually be rolled back in the list. */
+export function hasApplyBackup(errOrResult: unknown): boolean {
+  const payload = extractApplyPayload(errOrResult);
+  return typeof payload?.backupId === 'string' && payload.backupId.trim().length > 0;
+}
+
+export function formatInstallDepsOutputTail(output: unknown, maxChars = 600): string | null {
+  if (typeof output !== 'string') return null;
+  const trimmed = output.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= maxChars) return trimmed;
+  return `…${trimmed.slice(trimmed.length - maxChars).trimStart()}`;
+}
+
+/** Format install-deps errors from either a thrown API error or a non-ok JSON result, keeping output tail. */
+export function describeInstallDepsError(errOrResult: unknown, fallback: string): string[] {
+  const record =
+    errOrResult && typeof errOrResult === 'object'
+      ? (errOrResult as { body?: unknown; error?: unknown; output?: unknown })
+      : null;
+  const messages =
+    record && !record.body && !(errOrResult instanceof Error) && typeof record.error === 'string' && record.error.trim()
+      ? [record.error]
+      : describePackageError(errOrResult, fallback);
+  const body = record?.body as { output?: unknown } | undefined;
+  const tail = formatInstallDepsOutputTail(body?.output ?? record?.output);
+  if (tail && !messages.some((m) => m.includes(tail))) {
+    messages.push(tail);
+  }
+  return messages;
+}
+
 export function shouldOfferDepsInstall(
-  applyResult: KernelCreatorApplyResult | null,
+  applyResult: Partial<KernelCreatorApplyResult> | null,
   preview: KernelCreatorImportPackageResult | null,
 ): boolean {
-  if (!applyResult?.ok || !preview?.hasDependencies) return false;
-  if (applyResult.plugin && applyResult.plugin.hasNodeModules) return false;
-  return true;
+  if (!applyResult) return false;
+  if (applyResult.ok) {
+    if (!preview?.hasDependencies) return false;
+    if (applyResult.plugin && applyResult.plugin.hasNodeModules) return false;
+    return true;
+  }
+  return isApplyLiveLoadFailure(applyResult) && Boolean(preview?.hasDependencies || applyResult.plugin?.hasPackageJson);
 }
 
 export function sanitizeZipDownloadName(name: string, fallbackId: string): string {

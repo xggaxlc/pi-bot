@@ -516,4 +516,6 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   "kplug.pkg.safeModeApplyHint": "目前處於安全模式（PI_BOT_SAFE_MODE=1）：允許把檔案安裝到磁碟，但外掛程式碼不會載入執行，也不能試掛載。",
   "kplug.pkg.closeForNow": "稍後再裝依賴",
   "kplug.pkg.applyRollbackHint": "外掛檔案已替換但載入異常，可在下方主列表展開該外掛並點擊「回滾」恢復備份。",
+  "kplug.pkg.appliedLoadFailedNeedDeps": "外掛「{id}」的檔案已安裝，但因缺少依賴未能載入；安裝依賴後會自動重新載入該外掛。",
+  "kplug.pkg.installDepsAndReload": "安裝依賴（停用腳本）並重載",
 };

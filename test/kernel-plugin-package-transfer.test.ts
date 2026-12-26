@@ -282,6 +282,13 @@ describe('kernel plugin zip import/export', () => {
           ],
         },
         {
+          label: 'wrapper plus sibling directory',
+          entries: [
+            { path: 'pkg/plugin.json', data: manifest('keep-draft') },
+            { path: 'other/file.txt', data: 'sibling' },
+          ],
+        },
+        {
           label: 'broken json',
           entries: [
             { path: 'plugin.json', data: '{ not json' },
