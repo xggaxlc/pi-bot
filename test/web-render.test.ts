@@ -230,8 +230,21 @@ test('系统便签（app.note / app.followup-wake / app.webhook-event）渲染�
   assert.equal(noteHtml.includes('协作任务'), false, '不再显示伪装的「协作任务」横幅');
   assert.equal(noteHtml.includes('<button'), false, '系统便签不可点击（不会弹出空白任务弹窗）');
 
-  const wakeHtml = await renderUi(list([entry({ kind: 'app.followup-wake', role: 'note', text: '跟进提醒：检查分身进展' })]));
-  assert.match(wakeHtml, /跟进提醒：检查分身进展/);
+  const wakeHtml = await renderUi(
+    list([
+      entry({
+        kind: 'app.followup-wake',
+        role: 'note',
+        text: '跟进提醒',
+        standalone: true,
+        followupNotice: { reason: '检查分身进展', followUpId: 'fu_1', at: T0 },
+      }),
+    ]),
+  );
+  assert.match(wakeHtml, /data-followup-notice=/);
+  assert.equal(wakeHtml.includes('data-thread-note'), false);
+  assert.match(wakeHtml, /跟进提醒已触发/);
+  assert.match(wakeHtml, /检查分身进展/);
   assert.equal(wakeHtml.includes('协作任务'), false);
   assert.equal(wakeHtml.includes('<button'), false);
 

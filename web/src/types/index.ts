@@ -52,6 +52,7 @@ export type {
   FetchModelsInput,
   FetchModelsResult,
   FollowUpEventPayload,
+  FollowUpNoticeEntryData,
   FollowUpRecord,
   FollowUpStatus,
   FollowUpView,

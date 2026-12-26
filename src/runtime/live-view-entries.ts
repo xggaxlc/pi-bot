@@ -2,6 +2,7 @@ import type { EntryRecord } from '@earendil-works/pi-durable';
 import { BOT_FILE_REMOVED_KIND, parseBotFileRemoved } from '../media/outbound-files.js';
 import type { WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
 import { conversationKey } from '../domain/conversation-id.js';
+import type { FollowUpNoticeEntryData } from '../contracts/followup.js';
 import type { SecretRequestView } from '../contracts/secrets.js';
 import type { SwarmNoticeEntryData } from '../contracts/swarm.js';
 import {
@@ -267,6 +268,25 @@ function resolveUserDisplay(
   return { text: cleaned };
 }
 
+function parseFollowUpNotice(raw: unknown, fallbackAt: number): FollowUpNoticeEntryData | undefined {
+  const data = (raw ?? {}) as { followUpId?: unknown; reason?: unknown; summary?: unknown; at?: unknown };
+  const rawReason =
+    typeof data.reason === 'string' && data.reason.trim()
+      ? data.reason.trim()
+      : typeof data.summary === 'string' && data.summary.trim()
+        ? data.summary.trim().replace(/^跟进提醒[：:]\s*/, '').trim()
+        : '';
+  if (!rawReason) return undefined;
+  const followUpId = typeof data.followUpId === 'string' && data.followUpId.trim() ? data.followUpId.trim() : undefined;
+  const at =
+    typeof data.at === 'number' && Number.isFinite(data.at) && data.at > 0
+      ? data.at
+      : Number.isFinite(fallbackAt) && fallbackAt > 0
+        ? fallbackAt
+        : undefined;
+  return { reason: rawReason, ...(followUpId ? { followUpId } : {}), ...(at !== undefined ? { at } : {}) };
+}
+
 function parseSwarmNotice(raw: unknown): SwarmNoticeEntryData | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const o = raw as Record<string, unknown>;
@@ -514,16 +534,9 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
     };
   }
   if (record.kind === 'app.followup-wake') {
-    const data = (record.data ?? {}) as { summary?: unknown; reason?: unknown; wake?: unknown };
-    const summary =
-      typeof data.summary === 'string' && data.summary.trim()
-        ? data.summary.trim()
-        : typeof data.reason === 'string' && data.reason.trim()
-          ? `跟进提醒：${data.reason.trim()}`
-          : '';
-    if (summary) return { ...base, role: 'note', text: summary };
-    if (data.wake === true) return undefined;
-    return undefined;
+    const followupNotice = parseFollowUpNotice(record.data, base.ts);
+    if (!followupNotice) return undefined;
+    return { ...base, role: 'note', text: '跟进提醒', standalone: true as const, followupNotice };
   }
   if (record.kind === 'app.bg-job-done') {
     const data = (record.data ?? {}) as { summary?: unknown; label?: unknown; status?: unknown };
