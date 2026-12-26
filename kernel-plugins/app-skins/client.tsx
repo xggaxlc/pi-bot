@@ -109,7 +109,7 @@ function MiniPreview({ preset, isDark, mobileFullWidth }: { preset: PresetSelect
   );
 }
 
-function Seg<T extends string>({
+function Seg<T extends string | number>({
   value,
   options,
   onChange,
@@ -121,7 +121,13 @@ function Seg<T extends string>({
   ariaLabel: string;
 }) {
   return (
-    <div className="pb-skins-seg" role="group" aria-label={ariaLabel}>
+    <div
+      className="pb-skins-seg"
+      data-count={options.length}
+      data-many={options.length >= 5 ? '1' : '0'}
+      role="group"
+      aria-label={ariaLabel}
+    >
       {options.map((o) => (
         <button
           key={o.value}
@@ -402,15 +408,15 @@ function createSettingsTab(controller: SkinController): React.FC {
           <div className="pb-skins-row">
             <div>
               <div className="pb-skins-row-label">正文字号</div>
-              <div className="pb-skins-row-desc">调整对话正文与 Markdown 字号密度</div>
+              <div className="pb-skins-row-desc">调整对话正文与 Markdown 字号密度（90% / 100% / 110%）</div>
             </div>
             <Seg<SkinPrefs['fontScale']>
               ariaLabel="正文字号"
               value={prefs.fontScale}
               options={[
-                { value: 90, label: '紧凑 90%' },
-                { value: 100, label: '标准 100%' },
-                { value: 110, label: '宽松 110%' },
+                { value: 90, label: '紧凑' },
+                { value: 100, label: '标准' },
+                { value: 110, label: '宽松' },
               ]}
               onChange={(v) => controller.update({ fontScale: v })}
             />
