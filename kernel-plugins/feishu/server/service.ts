@@ -171,6 +171,10 @@ export class FeishuService {
    */
   async start(): Promise<void> {
     this.started = true;
+    // A disable→enable or hot reload builds a fresh service without a process restart, so `dropStaleOnBoot`
+    // (registered on `onBeforeResume`, boot only) does not run again. Any row still marked `sending` belongs to a
+    // send promise that no longer exists: reset it here exactly like boot does (idempotent when boot already ran).
+    resetFeishuSendingOnBoot(this.deps.db);
     for (const b of listFeishuBindings(this.deps.db)) this.boundBots.add(b.botId);
     if (this.boundBots.size === 0) return;
     for (const botId of this.boundBots) {

@@ -407,6 +407,8 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
             const journal = `${target}${suffix}`;
             if (fs.existsSync(journal)) fs.renameSync(journal, `${journal}.rolled-back-${Date.now()}`);
           }
+          // Plugin databases live in a subdirectory (`plugin-data/feishu/feishu.db`); make sure it still exists.
+          fs.mkdirSync(path.dirname(target), { recursive: true });
           fs.copyFileSync(file.file, target);
           result.restored.push(target);
           notes.push(`已恢复 ${file.target}`);

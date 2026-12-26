@@ -2,9 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DAILY_KEEP, DAILY_KEEP_DAYS, DAY, log } from './constants.js';
 
-/** Every file the daily pass writes; `daily-state.json` and stray temp files are left alone by the pruner. */
+/**
+ * Every file the daily pass writes; `daily-state.json` and stray temp files are left alone by the pruner.
+ * Plugin databases are flattened into the backup directory (`plugin-data/feishu/feishu.db` →
+ * `plugin-data-feishu-feishu-<stamp>.db`), so they need their own prefix alternative here.
+ */
 const DAILY_FILE_RE =
-  /^(bot|memory|runtime|kernel-plugins|entry-telemetry|extensions|bots)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
+  /^(bot|memory|runtime|kernel-plugins|entry-telemetry|extensions|bots|plugin-data-[A-Za-z0-9._-]+)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-\d+)?\.(db|tar)$/;
 
 export interface DailyPruneResult {
   removed: Array<{ file: string; reason: string }>;

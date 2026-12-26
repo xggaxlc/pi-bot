@@ -11,6 +11,7 @@ import {
   lockfileFingerprints,
   readUpgradeNotes,
   readUpgradeReport,
+  resolveBackupTargets,
   resolveDataDir,
   writeUpgradeReport,
 } from '../upgrade-guard.js';
@@ -275,10 +276,10 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   // 步骤 2: 自动备份（VACUUM INTO，合并之前）
   // ----------------------------------------------------------------
   progress('backup', `备份数据库到 ${path.join(dataDir, 'backups')} (VACUUM INTO)...`);
-  const stateTargets = BACKUP_TARGETS.filter((target) => fs.existsSync(path.join(dataDir, target)));
+  const stateTargets = resolveBackupTargets(dataDir).filter((target) => fs.existsSync(path.join(dataDir, target)));
   if (!options.skipBackup) {
     if (stateTargets.length === 0) {
-      addStep('backup', true, `数据目录 ${dataDir} 里还没有数据库（${BACKUP_TARGETS.join(' / ')}），跳过备份`);
+      addStep('backup', true, `数据目录 ${dataDir} 里还没有数据库（${BACKUP_TARGETS.join(' / ')} 或 plugin-data/*/*.db），跳过备份`);
     } else {
       let backup: BackupReport | undefined;
       try {
@@ -737,7 +738,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
           false,
           `步骤 restart 守护进程重启失败: ${restartRes.message}\n` +
             `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}` +
-            `${codeOnly ? `（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 ${BACKUP_TARGETS.join(' / ')}）` : ''}` +
+            `${codeOnly ? `（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 ${(report.backup?.files ?? []).map((file) => file.target).join(' / ') || BACKUP_TARGETS.join(' / ')}）` : ''}` +
             `：${rolled.message}`,
         );
       }
