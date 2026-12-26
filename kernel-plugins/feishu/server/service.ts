@@ -116,6 +116,8 @@ export class FeishuService {
   private timer?: ReturnType<typeof setInterval>;
   private started = false;
   private stopping = false;
+  /** Boot's `dropStaleOnBoot` already ran for this instance, so `start()` must not reset `sending` rows again. */
+  private bootCleaned = false;
 
   private readonly deps: FeishuServiceDeps;
 
@@ -158,6 +160,9 @@ export class FeishuService {
    * inputs are withdrawn, before anything can run them. Without any binding this reads one table and returns.
    */
   async dropStaleOnBoot(): Promise<void> {
+    // Boot has done its stale-work pass on this instance. Whatever moves to `sending` between `onBeforeResume` and
+    // `onReady` is genuinely in flight; `start()` must not reset it again (that would send the message twice).
+    this.bootCleaned = true;
     const bindings = listFeishuBindings(this.deps.db);
     if (bindings.length === 0) return;
     resetFeishuSendingOnBoot(this.deps.db);
@@ -172,9 +177,11 @@ export class FeishuService {
   async start(): Promise<void> {
     this.started = true;
     // A disable→enable or hot reload builds a fresh service without a process restart, so `dropStaleOnBoot`
-    // (registered on `onBeforeResume`, boot only) does not run again. Any row still marked `sending` belongs to a
-    // send promise that no longer exists: reset it here exactly like boot does (idempotent when boot already ran).
-    resetFeishuSendingOnBoot(this.deps.db);
+    // (`onBeforeResume`, boot only) never ran for this instance. Any row still marked `sending` belongs to a send
+    // promise of the previous instance that no longer exists: reset it here exactly like boot does. At boot
+    // (`bootCleaned`) the stale rows were already reset before the harness resumed; resetting again here would
+    // clobber rows that legitimately moved to `sending` since (double-send).
+    if (!this.bootCleaned) resetFeishuSendingOnBoot(this.deps.db);
     for (const b of listFeishuBindings(this.deps.db)) this.boundBots.add(b.botId);
     if (this.boundBots.size === 0) return;
     for (const botId of this.boundBots) {

@@ -484,7 +484,7 @@ test('built-in feishu plugin supports load, disable, re-enable, and reload via P
   }
 });
 
-test('O4：插件禁用→启用 / 热重载时 start() 也复位残留的 sending 行（无需重启进程）', async () => {
+test('O4：热重载 / 重新启用（无进程重启）时 start() 复位残留 sending 行，且不破坏 boot 语义', async () => {
   const host = makeTestKernelHost({ builtinPluginsDir: path.resolve('kernel-plugins') });
   try {
     await host.kernel.start();
@@ -532,20 +532,26 @@ test('O4：插件禁用→启用 / 热重载时 start() 也复位残留的 sendi
       }
     };
 
-    // 禁用 → 残留 sending 行 → 重新启用（只走 onReady → start()，不是进程启动时的 onBeforeResume）。
+    // boot 语义：本实例已经过 dropStaleOnBoot（onBeforeResume），此后进入 sending 的在途行不能被 start() 再复位（会重发）。
+    const provided = host.kernel.root.get('feishu') as {
+      service: { dropStaleOnBoot(): Promise<void>; start(): Promise<void> };
+    };
+    await provided.service.dropStaleOnBoot();
+    seedSending();
+    await provided.service.start();
+    const inFlight = readStatuses();
+    assert.equal(inFlight.msg?.status, 'sending', 'boot 后 start() 不得复位在途 sending 行（会重发）');
+    assert.equal(inFlight.msg?.ambiguous, 0);
+    assert.equal(inFlight.out?.status, 'sending');
+
+    // 禁用→启用：新实例没有经过 onBeforeResume，start() 要像 boot 一样复位残留 sending 行。
     await host.kernel.updatePluginState('feishu', { enabled: false });
     seedSending();
     await host.kernel.updatePluginState('feishu', { enabled: true });
     await waitForReset();
 
-    // 热重载同样复位。
-    const db = new DatabaseSync(feishuDbFile);
-    try {
-      db.prepare("UPDATE feishu_messages SET status = 'sending', ambiguous = 0 WHERE message_id = 'om_o4'").run();
-      db.prepare("UPDATE feishu_outbox SET status = 'sending' WHERE request_id = 'req_o4'").run();
-    } finally {
-      db.close();
-    }
+    // 热重载：同样是新实例，start() 复位。
+    seedSending();
     await host.kernel.reloadPlugin('feishu');
     await waitForReset();
   } finally {
