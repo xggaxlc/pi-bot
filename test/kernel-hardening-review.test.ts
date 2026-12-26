@@ -77,7 +77,7 @@ test('hardening WS: malformed RSV1 frame and throwing handleProtocols never cras
   assert.notEqual(status, 101);
 });
 
-test('hardening guard: mountWs is fenced to own plugin id and active run; other mount surfaces keep existing id behavior', async () => {
+test('hardening guard: mountWs/mountApi/mountWebhook are fenced to own plugin id and active run', async () => {
   const root = makeTempDir('pi-bot-hardening-guard-');
   const kernel = new PluginKernel({
     pluginsDir: path.join(root, 'plugins'),
@@ -103,11 +103,16 @@ test('hardening guard: mountWs is fenced to own plugin id and active run; other 
       onBlocked: () => {},
     });
 
-    // mountWs (new in this PR) enforces own pluginId and active run.
+    // All HTTP mount surfaces enforce own pluginId and active run.
     assert.throws(() => guarded.http.mountWs('other-plugin', () => {}), /other-plugin|own-plugin|another plugin/i);
-    // Pre-existing mount/storage surfaces are not restricted by pluginId here (product decision).
-    const offApi = guarded.http.mountApi('other-plugin', new Hono());
-    offApi();
+    assert.throws(() => guarded.http.mountApi('other-plugin', new Hono()), /cannot call http\.mountApi for another plugin id/);
+    assert.throws(() => guarded.http.mountWebhook('other-plugin', new Hono()), /cannot call http\.mountWebhook for another plugin id/);
+    assert.equal(kernel.http.hasApi('other-plugin'), false);
+    assert.equal(kernel.http.hasWebhook('other-plugin'), false);
+    const ownApiOff = guarded.http.mountApi('own-plugin', new Hono());
+    assert.equal(kernel.http.hasApi('own-plugin'), true);
+    ownApiOff();
+    assert.equal(kernel.http.hasApi('own-plugin'), false);
 
     const ownOff = guarded.http.mountWs('own-plugin', () => {}, { path: '/owned' });
     assert.equal(kernel.http.hasWs('own-plugin'), true);

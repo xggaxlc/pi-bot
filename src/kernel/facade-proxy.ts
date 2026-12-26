@@ -19,12 +19,23 @@ export function bindPublicFacadeProperty<T extends object>(
   return value.bind(raw);
 }
 
+/** Mutation traps rejecting writes/defines/deletes/setPrototypeOf/preventExtensions on read-only proxies. */
+export const READ_ONLY_TRAPS = {
+  set: () => false,
+  defineProperty: () => false,
+  deleteProperty: () => false,
+  setPrototypeOf: () => false,
+  preventExtensions: () => false,
+  isExtensible: (target: unknown) => Reflect.isExtensible(target as object),
+};
+
 export function createFacadeProxy<T extends object>(
   raw: T,
   read: (target: T, prop: PropertyKey) => unknown,
   hidden?: ReadonlySet<PropertyKey>,
 ): T {
-  return new Proxy(raw, {
+  const handler: ProxyHandler<T> = {
+    ...READ_ONLY_TRAPS,
     get(target, prop) {
       if (typeof prop === 'symbol') return undefined;
       if (hidden?.has(prop)) return undefined;
@@ -44,5 +55,13 @@ export function createFacadeProxy<T extends object>(
     getPrototypeOf() {
       return Object.prototype;
     },
-  }) as T;
+  };
+  return new Proxy(raw, handler) as T;
+}
+
+export function assertAllowedEventName(pluginId: string, op: string, name: unknown): void {
+  const label = String(name);
+  if (label.startsWith('internal/')) {
+    throw new Error(`Kernel plugin '${pluginId}' cannot use internal event '${label}' (${op})`);
+  }
 }

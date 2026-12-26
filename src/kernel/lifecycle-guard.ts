@@ -4,7 +4,7 @@ import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestIn
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelHarnessService, KernelExtensionRegistration } from './harness-registry.js';
 import type { KernelPluginHostApi } from './types.js';
-import { bindPublicFacadeProperty, createFacadeProxy } from './facade-proxy.js';
+import { assertAllowedEventName, bindPublicFacadeProperty, createFacadeProxy, READ_ONLY_TRAPS } from './facade-proxy.js';
 import type { KernelAcpPromptSectionRegistration, KernelAcpService, KernelAcpToolRegistration } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
 import type { KernelLifecycleService } from './lifecycle-service.js';
@@ -144,6 +144,12 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
     return new Error(`Kernel plugin '${pluginId}' attempt is no longer active (${operation})`);
   };
 
+  const assertOwnPluginId = (op: string, targetPluginId: string): void => {
+    if (targetPluginId !== pluginId) {
+      throw new Error(`Kernel plugin '${pluginId}' cannot call ${op} for another plugin id ('${String(targetPluginId)}')`);
+    }
+  };
+
   const wrapHttp = (raw: KernelHttpService): KernelHttpService =>
     createFacadeProxy(raw, (target, prop) => {
       if (prop === 'mountApi') {
@@ -152,6 +158,7 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
             onBlocked('http.mountApi');
             return noop;
           }
+          assertOwnPluginId('http.mountApi', targetPluginId);
           return wrapDisposer(target.mountApi(targetPluginId, subApp), trackDisposer);
         };
       }
@@ -161,6 +168,7 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
             onBlocked('http.mountWebhook');
             return noop;
           }
+          assertOwnPluginId('http.mountWebhook', targetPluginId);
           return wrapDisposer(target.mountWebhook(targetPluginId, subApp), trackDisposer);
         };
       }
@@ -170,22 +178,12 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
             onBlocked('http.mountWs');
             return noop;
           }
-          if (targetPluginId !== pluginId) {
-            throw new Error(
-              `Kernel plugin '${pluginId}' cannot call http.mountWs for another plugin id ('${String(targetPluginId)}')`,
-            );
-          }
+          assertOwnPluginId('http.mountWs', targetPluginId);
           return wrapDisposer(target.mountWs(targetPluginId, handler, opts), trackDisposer);
         };
       }
       return bindPublicFacadeProperty(target, prop, FACADE_HIDDEN.http);
     });
-
-  const assertOwnPluginId = (op: string, targetPluginId: string): void => {
-    if (targetPluginId !== pluginId) {
-      throw new Error(`Kernel plugin '${pluginId}' cannot call ${op} for another plugin id ('${String(targetPluginId)}')`);
-    }
-  };
 
   const rejectHostOnly = (op: string) => () => {
     throw new Error(`Kernel plugin '${pluginId}' cannot call host-only method '${op}'`);
@@ -643,6 +641,7 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
 
   const wrapCordisServices = (raw: Context[typeof Context.services]) =>
     new Proxy(raw, {
+      ...(READ_ONLY_TRAPS as ProxyHandler<typeof raw>),
       get(target, prop) {
         if (prop === 'provide') {
           return (...args: unknown[]) =>
@@ -676,6 +675,7 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
     });
 
   const proxy = new Proxy(pluginCtx, {
+    ...(READ_ONLY_TRAPS as ProxyHandler<Context>),
     get(target, prop) {
       if (cachedFacades.has(prop)) {
         return cachedFacades.get(prop);
@@ -735,6 +735,7 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
       }
       if (prop === 'on' || prop === 'once') {
         return (name: unknown, listener: (...args: unknown[]) => unknown, opts?: unknown) => {
+          assertAllowedEventName(pluginId, String(prop), name);
           if (!isActive()) {
             onBlocked(String(prop));
             return noop;
@@ -749,6 +750,15 @@ function buildGuardedPluginContext(options: GuardedPluginContextOptions, provide
             [name, wrappedListener, opts],
           );
           return wrapDisposer(disposer, trackDisposer);
+        };
+      }
+      if (prop === 'emit' || prop === 'parallel' || prop === 'bail' || prop === 'serial' || prop === 'waterfall') {
+        return (...eventArgs: unknown[]) => {
+          const first = eventArgs[0];
+          const name = typeof first === 'object' || typeof first === 'function' ? eventArgs[1] : first;
+          assertAllowedEventName(pluginId, String(prop), name);
+          const method = Reflect.get(target, prop, target) as (...callArgs: unknown[]) => unknown;
+          return Reflect.apply(method, target, eventArgs);
         };
       }
       if (prop === 'set') {
