@@ -413,7 +413,7 @@ export function persistThemeBootSnapshot(
 export function applyThemeToDocument(
   mode: ThemeMode,
   systemDark?: boolean,
-  options?: { unregisteredGraceMs?: number },
+  options?: { unregisteredGraceMs?: number; persistSnapshot?: boolean },
 ): boolean {
   const normalizedMode: ThemeMode = isValidThemeMode(mode) ? mode : 'auto';
   const isDark = resolveIsDark(normalizedMode, systemDark);
@@ -450,7 +450,7 @@ export function applyThemeToDocument(
       isDark,
     );
     syncThemePackStyle(registeredPack);
-    persistThemeBootSnapshot();
+    if (options?.persistSnapshot !== false) persistThemeBootSnapshot();
     return isDark;
   }
 
@@ -465,7 +465,7 @@ export function applyThemeToDocument(
     applyVars(bag);
     syncDocumentThemeColor(snapLight, snapDark, isDark);
     // Keep <style id="pibot-theme-boot-css"> and any plugin-mounted style until formal pack <style> replaces them.
-    persistThemeBootSnapshot();
+    if (options?.persistSnapshot !== false) persistThemeBootSnapshot();
     scheduleUnregisteredGraceTimer(
       preset,
       options?.unregisteredGraceMs ?? UNREGISTERED_THEME_PACK_GRACE_MS,
@@ -499,7 +499,7 @@ export function applyThemeToDocument(
     resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
     isDark,
   );
-  clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+  if (options?.persistSnapshot !== false) clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
   return isDark;
 }
 
@@ -564,7 +564,7 @@ function handleStorageEvent(event: StorageEvent): void {
     presetStorageFailed = false;
   }
 
-  applyThemeToDocument(getStoredTheme(), getSystemPrefersDark());
+  applyThemeToDocument(getStoredTheme(), getSystemPrefersDark(), { persistSnapshot: event.key !== null });
   if (themeChanged) notifySubscribers(modeListeners);
   if (presetChanged) notifySubscribers(presetListeners);
 }

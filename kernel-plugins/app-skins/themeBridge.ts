@@ -40,7 +40,7 @@ export interface HostThemeBridge {
   setStoredThemePreset(id: string): void;
   getStoredTheme?(): ThemeMode;
   setStoredTheme?(mode: ThemeMode): void;
-  applyThemeToDocument?(mode: ThemeMode, systemDark?: boolean): boolean;
+  applyThemeToDocument?(mode: ThemeMode, systemDark?: boolean, options?: { unregisteredGraceMs?: number; persistSnapshot?: boolean }): boolean;
   persistThemeBootSnapshot?(extraAttrs?: Record<string, string>, extraCss?: string): void;
   useThemeMode?(): { mode: ThemeMode; isDark: boolean; setMode: (m: ThemeMode) => void };
   useThemePreset?(): { preset: string; setPreset: (id: string) => void };
@@ -354,14 +354,16 @@ export function createSkinController(config?: Record<string, unknown>) {
     }
   }
 
-  function applyModeToDom(m: ThemeMode): void {
+  function applyModeToDom(m: ThemeMode, persistStorage = true): void {
     mode = m;
-    try {
-      if (window.localStorage.getItem(THEME_MODE_KEY) !== m) {
-        window.localStorage.setItem(THEME_MODE_KEY, m);
+    if (persistStorage) {
+      try {
+        if (window.localStorage.getItem(THEME_MODE_KEY) !== m) {
+          window.localStorage.setItem(THEME_MODE_KEY, m);
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     const isDark = resolveIsDark(m);
     root.classList.toggle('dark', isDark);
@@ -371,7 +373,7 @@ export function createSkinController(config?: Record<string, unknown>) {
     root.style.colorScheme = isDark ? 'dark' : 'light';
   }
 
-  function applyAll(animate = true): void {
+  function applyAll(animate = true, persistStorage = true): void {
     if (disposed || typeof document === 'undefined' || !document.documentElement) return;
 
     // Late-detect bridge
@@ -405,18 +407,20 @@ export function createSkinController(config?: Record<string, unknown>) {
     if (bridge) {
       const hostMode = bridge.getStoredTheme ? bridge.getStoredTheme() : mode;
       mode = hostMode;
-      try {
-        if (window.localStorage.getItem(THEME_MODE_KEY) !== hostMode) {
-          window.localStorage.setItem(THEME_MODE_KEY, hostMode);
-        }
-      } catch { /* ignore */ }
+      if (persistStorage) {
+        try {
+          if (window.localStorage.getItem(THEME_MODE_KEY) !== hostMode) {
+            window.localStorage.setItem(THEME_MODE_KEY, hostMode);
+          }
+        } catch { /* ignore */ }
+      }
       // Refresh host externalBootAttrs before applyThemeToDocument persists the snapshot when preset is unchanged.
       const hostPresetBefore = bridge.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
-      if (hostPresetBefore === prefs.preset && bridge.persistThemeBootSnapshot) {
+      if (persistStorage && hostPresetBefore === prefs.preset && bridge.persistThemeBootSnapshot) {
         try { bridge.persistThemeBootSnapshot(snapshotExtraAttrs(prefs)); } catch { /* optional */ }
       }
       const isDark = typeof bridge.applyThemeToDocument === 'function'
-        ? bridge.applyThemeToDocument(hostMode)
+        ? bridge.applyThemeToDocument(hostMode, undefined, persistStorage ? undefined : { persistSnapshot: false })
         : resolveIsDark(hostMode);
       root.classList.toggle('dark', Boolean(isDark));
       internalDatasetWrite = true;
@@ -424,7 +428,7 @@ export function createSkinController(config?: Record<string, unknown>) {
       internalDatasetWrite = false;
       root.style.colorScheme = isDark ? 'dark' : 'light';
     } else {
-      applyModeToDom(mode);
+      applyModeToDom(mode, persistStorage);
     }
 
     // Legacy avatar CSS fallback attributes: ONLY set in legacy (no-bridge) mode.
@@ -461,9 +465,9 @@ export function createSkinController(config?: Record<string, unknown>) {
 
       // 2) Switch active preset via host API (`'base'` restores native platform)
       const hostCur = bridge.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
-      if (hostCur !== prefs.preset || root.dataset.themePreset !== prefs.preset) {
+      if ((persistStorage && hostCur !== prefs.preset) || root.dataset.themePreset !== prefs.preset) {
         try {
-          bridge.setStoredThemePreset(prefs.preset);
+          if (persistStorage) bridge.setStoredThemePreset(prefs.preset);
         } catch {
           internalDatasetWrite = true;
           root.dataset.themePreset = prefs.preset;
@@ -481,12 +485,14 @@ export function createSkinController(config?: Record<string, unknown>) {
       internalDatasetWrite = true;
       root.dataset.themePreset = prefs.preset;
       internalDatasetWrite = false;
-      try {
-        if (window.localStorage.getItem(THEME_PRESET_KEY) !== prefs.preset) {
-          window.localStorage.setItem(THEME_PRESET_KEY, prefs.preset);
+      if (persistStorage) {
+        try {
+          if (window.localStorage.getItem(THEME_PRESET_KEY) !== prefs.preset) {
+            window.localStorage.setItem(THEME_PRESET_KEY, prefs.preset);
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
       const tokens = getEffectiveTokens(prefs.preset, prefs.accent);
       if (isBase || !tokens) {
@@ -503,7 +509,7 @@ export function createSkinController(config?: Record<string, unknown>) {
       }
     }
 
-    persistBootSnapshot(prefs);
+    if (persistStorage) persistBootSnapshot(prefs);
     syncMetaThemeColor();
   }
 
@@ -666,9 +672,15 @@ export function createSkinController(config?: Record<string, unknown>) {
       return;
     }
     if (ev.key === null) {
-      prefs = defaultPrefs(config);
+      // Another tab called localStorage.clear(): reset plugin tuning and adopt host defaults
+      // without re-seeding cleared storage keys or snapshots.
+      const hostPreset = bridge?.getStoredThemePreset
+        ? bridge.getStoredThemePreset()
+        : (window.localStorage.getItem(THEME_PRESET_KEY) || 'base');
+      const nextPreset: SkinPrefs['preset'] = isThemePackId(hostPreset) || hostPreset === 'base' ? hostPreset : 'base';
+      prefs = { ...defaultPrefs(config), preset: nextPreset, assistantBubble: null };
       mode = bridge?.getStoredTheme ? bridge.getStoredTheme() : getStoredThemeMode();
-      applyAll(false);
+      applyAll(false, false);
       notify();
       return;
     }

@@ -597,3 +597,74 @@ test('#1092: two tabs with different fontScale converge without snapshot ping-po
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('#1092: cross-tab localStorage.clear() resets prefs without re-seeding cleared preference keys', async () => {
+  const { dir, file } = await bundleThemeBridgeToTemp();
+  try {
+    const bridgeMod = (await import(pathToFileURL(file).href)) as SkinControllerModule;
+    const runtimeMod = await importWeb<ThemeRuntimeModule>('lib/theme/runtime');
+    const store = new Map<string, string>([
+      [
+        STORAGE_KEY,
+        JSON.stringify({
+          preset: 'linear',
+          fontScale: 110,
+          iconShape: 'circle',
+        }),
+      ],
+      [runtimeMod.THEME_PRESET_STORAGE_KEY, 'linear'],
+      [runtimeMod.THEME_STORAGE_KEY, 'dark'],
+    ]);
+    const { win } = createMockWindow(store);
+    const { doc, root } = createFakeDom();
+
+    const controller = withDomGlobals(win, doc, runtimeMod, () =>
+      bridgeMod.createSkinController(),
+    );
+    try {
+      withDomGlobals(win, doc, runtimeMod, () => {
+        runtimeMod.setStoredThemePreset('linear');
+        runtimeMod.setStoredTheme('dark');
+        runtimeMod.applyThemeToDocument('dark');
+      });
+      assert.equal(controller.getPrefs().preset, 'linear');
+      assert.equal(controller.getPrefs().fontScale, 110);
+
+      // Simulate another tab calling localStorage.clear() -> storage event with key === null
+      store.clear();
+      assert.equal(store.size, 0);
+
+      withDomGlobals(win, doc, runtimeMod, () => {
+        win.dispatchEvent('storage', { key: null, newValue: null });
+      });
+
+      // User preference keys must stay cleared (never re-seeded by the storage listener).
+      assert.equal(store.has(STORAGE_KEY), false, 'plugin prefs key must stay cleared');
+      assert.equal(store.has(runtimeMod.THEME_PRESET_STORAGE_KEY), false, 'host preset key must stay cleared');
+      assert.equal(store.has(runtimeMod.THEME_STORAGE_KEY), false, 'host mode key must stay cleared');
+
+      assert.equal(controller.getPrefs().fontScale, 100, 'fontScale resets to default');
+      assert.equal(controller.getPrefs().preset, 'base', 'plugin preset resets to host base');
+      assert.equal(root.dataset.themePreset, 'base', 'DOM adopts host base preset');
+      assert.equal(root.dataset.theme, 'auto', 'DOM adopts default mode');
+
+      // Boot snapshot is a first-paint cache only: if regenerated it must hold base defaults
+      // (no stale fontScale 110) and must not trigger preference write-back on peer tabs.
+      const snapRaw = store.get(runtimeMod.SKIN_BOOT_STORAGE_KEY);
+      if (snapRaw) {
+        const snap = JSON.parse(snapRaw) as { skin?: string; dataAttrs?: Record<string, string> };
+        assert.equal(snap.skin, 'base');
+        assert.equal(snap.dataAttrs?.['data-skin-font-scale'], undefined);
+      }
+      const sizeBefore = store.size;
+      withDomGlobals(win, doc, runtimeMod, () => {
+        win.dispatchEvent('storage', { key: runtimeMod.SKIN_BOOT_STORAGE_KEY, newValue: snapRaw ?? null });
+      });
+      assert.equal(store.size, sizeBefore, 'snapshot storage event must not trigger preference write-back');
+    } finally {
+      withDomGlobals(win, doc, runtimeMod, () => controller.dispose());
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
