@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../../config.js';
 import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../../domain/trash.js';
+import { KERNEL_PLUGINS_TRASH_RETENTION_DAYS, pruneKernelPluginsTrash } from '../../kernel/plugin-trash.js';
 import type { TrashEntry } from '../../domain/trash.js';
 import { fsStamp, readJson, writeTextAtomic } from '../../util/files.js';
 import { backupDatabases, discoverPluginDataTargets } from '../../cli/upgrade-guard.js';
@@ -44,6 +45,7 @@ export interface DailyBackupResult {
   /** Files this run deleted, with the rule that condemned each one. */
   removed: Array<{ file: string; reason: string }>;
   trashRemoved: string[];
+  kernelPluginsTrashRemoved?: string[];
   /** P-e 后半：这一轮 uploads 的回收站扫描（`Platform.applyUploadsRetention` 的计数）。 */
   uploadsRetention?: { trashed: number; purged: number; deferred: number; ok: boolean };
   /** 这一轮消息性能指标保留扫描删掉的行数（`EntryTelemetryDb.pruneRetention`）。 */
@@ -271,6 +273,19 @@ export class MaintenanceService {
     }).removed;
   }
 
+  private sweepKernelPluginsTrash(now: number): string[] {
+    try {
+      return pruneKernelPluginsTrash({
+        dataDir: this.dataDir,
+        now: () => now,
+        retentionDays: KERNEL_PLUGINS_TRASH_RETENTION_DAYS,
+      }).removed;
+    } catch (error) {
+      log.warn('内核插件回收目录清理失败，这一轮跳过，下次再试', error);
+      return [];
+    }
+  }
+
   private nextDelay(): number {
     const state = this.lastBackup();
     if (!state) return 0;
@@ -351,6 +366,8 @@ export class MaintenanceService {
         }).removed,
       );
       result.trashRemoved = await this.sweepTrash(now);
+      const kplugTrashRemoved = this.sweepKernelPluginsTrash(now);
+      if (kplugTrashRemoved.length > 0) result.kernelPluginsTrashRemoved = kplugTrashRemoved;
       // entry telemetry 的 30 天保留期。只删行，与上面的目录回收站互不影响；
       // 失败只记一条警告——一条保留策略不该让每日备份这一轮变红。
       try {
@@ -432,6 +449,8 @@ export class MaintenanceService {
         result.removed.push(...pruned.removed);
         result.removed.push(...this.sweepArchiveTemps());
         result.trashRemoved = await this.sweepTrash(now);
+        const kplugTrashRemoved = this.sweepKernelPluginsTrash(now);
+        if (kplugTrashRemoved.length > 0) result.kernelPluginsTrashRemoved = kplugTrashRemoved;
       } catch (cleanupError) {
         log.warn('每日备份：失败后清理旧文件也失败了，下次再试', cleanupError);
       }

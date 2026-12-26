@@ -51,7 +51,7 @@ test('built-in kernel perf-metrics: discovery, protection, clone, client bundle,
   const pluginsDir = path.join(tmp, 'kernel-plugins');
   const draftsDir = path.join(tmp, 'kernel-plugin-drafts');
   const backupsDir = path.join(tmp, 'kernel-plugin-backups');
-  const trashDir = path.join(tmp, 'trash', 'kernel-plugins');
+  const trashDir = path.join(tmp, 'kernel-plugins-trash');
   const dbFile = path.join(tmp, 'kernel-plugins.db');
   const dataDir = path.join(tmp, 'plugin-data');
   fs.mkdirSync(pluginsDir, { recursive: true });

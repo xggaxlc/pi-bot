@@ -38,6 +38,7 @@ import {
   runDryRunInWorker,
 } from './creator-dry-run.js';
 import { validateKernelPluginDirectory, verifyPendingClientBundle } from './creator-validate.js';
+import { migrateLegacyKernelPluginsTrash } from './plugin-trash.js';
 import type { PluginKernel } from './host.js';
 import {
   assertSafePluginId,
@@ -98,6 +99,7 @@ export class KernelPluginCreatorService {
     this.draftsDir = options.draftsDir ?? PATHS.kernelPluginDrafts;
     this.backupsDir = options.backupsDir ?? PATHS.kernelPluginBackups;
     this.trashDir = options.trashDir ?? PATHS.kernelPluginsTrash;
+    if (options.trashDir === undefined) migrateLegacyKernelPluginsTrash();
     this.dryRunTimeoutMs = options.dryRunTimeoutMs ?? DRY_RUN_TIMEOUT_MS;
     this.npmInstallTimeoutMs = options.npmInstallTimeoutMs ?? DEFAULT_NPM_INSTALL_TIMEOUT_MS;
     this.runNpm = options.runNpm ?? defaultRunNpmInstall;
