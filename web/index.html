@@ -41,7 +41,7 @@
         // 首屏零闪烁：在首帧绘制前同步恢复上次生效主题包解析后的 CSS 变量、data 属性与关键结构 CSS。
         try {
           var rawBoot = localStorage.getItem('pibot:skin-boot') || localStorage.getItem('pibot:theme-tokens');
-          if (rawBoot && rawBoot.length <= 65536) {
+          if (rawBoot && rawBoot.length <= 196608) {
             var snap = JSON.parse(rawBoot);
             if (snap && typeof snap === 'object') {
               var bag = (isDark ? snap.dark : snap.light) || snap.tokens || null;
@@ -76,10 +76,10 @@
               if (typeof snap.dataPbSkin === 'string' && snap.dataPbSkin && !(attrs && attrs['data-pb-skin'])) {
                 root.setAttribute('data-pb-skin', snap.dataPbSkin);
               }
-              var cssText = typeof snap.bootCss === 'string' && snap.bootCss
-                ? snap.bootCss
+              var cssText = typeof snap.css === 'string' && snap.css
+                ? snap.css
                 : (localStorage.getItem('pibot:skin-boot.css') || '');
-              if (typeof cssText === 'string' && cssText.length > 0 && cssText.length <= 24576) {
+              if (typeof cssText === 'string' && cssText.length > 0 && cssText.length <= 98304) {
                 var head = document.head || (typeof document.getElementsByTagName === 'function' ? document.getElementsByTagName('head')[0] : null);
                 if (head && typeof head.appendChild === 'function' && typeof document.createElement === 'function') {
                   var styleEl = document.createElement('style');
@@ -135,9 +135,161 @@
         }
       })();
     </script>
+    <style id="pibot-boot-splash-style">
+      #pibot-boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bg-canvas, #f5f3ee);
+        color: var(--text-primary, #181715);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+        user-select: none;
+        opacity: 1;
+        transition: opacity 120ms ease-out;
+      }
+      html.dark #pibot-boot-splash {
+        background: var(--bg-canvas, #111110);
+        color: var(--text-primary, #f2f0ec);
+      }
+      #pibot-boot-splash.is-hiding {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #pibot-boot-splash .pb-splash-inner {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 16px;
+        padding: 0 24px;
+        text-align: center;
+      }
+      #pibot-boot-splash .pb-splash-logo-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #pibot-boot-splash .pb-splash-ping {
+        position: absolute;
+        inset: -8px;
+        border-radius: 9999px;
+        background: var(--accent-brand-soft, rgba(5, 150, 105, 0.11));
+        animation: pb-splash-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+      }
+      #pibot-boot-splash .pb-splash-card {
+        position: relative;
+        display: flex;
+        width: 48px;
+        height: 48px;
+        align-items: center;
+        justify-content: center;
+        border-radius: var(--radius-lg, 10px);
+        border: 1px solid var(--border-subtle, rgba(24, 23, 21, 0.085));
+        background: var(--bg-elevated, #ffffff);
+        box-shadow: var(--shadow-sm, 0 1px 3px rgba(24, 23, 21, 0.06));
+      }
+      html.dark #pibot-boot-splash .pb-splash-card {
+        border-color: var(--border-subtle, rgba(242, 240, 236, 0.09));
+        background: var(--bg-elevated, #252421);
+      }
+      #pibot-boot-splash .pb-splash-title {
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 20px;
+        letter-spacing: -0.025em;
+        color: var(--text-primary, #181715);
+      }
+      html.dark #pibot-boot-splash .pb-splash-title {
+        color: var(--text-primary, #f2f0ec);
+      }
+      #pibot-boot-splash .pb-splash-status {
+        margin-top: 4px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        font-size: 12px;
+        line-height: 16px;
+        color: var(--text-muted, #6c665e);
+      }
+      html.dark #pibot-boot-splash .pb-splash-status {
+        color: var(--text-muted, #958f86);
+      }
+      #pibot-boot-splash .pb-splash-spin {
+        width: 12px;
+        height: 12px;
+        border-radius: 9999px;
+        border: 1.5px solid var(--border-strong, rgba(24, 23, 21, 0.17));
+        border-top-color: var(--accent-brand, #059669);
+        animation: pb-splash-spin 0.8s linear infinite;
+      }
+      @keyframes pb-splash-spin {
+        to { transform: rotate(360deg); }
+      }
+      @keyframes pb-splash-ping {
+        75%, 100% { transform: scale(1.35); opacity: 0; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #pibot-boot-splash { transition: none; }
+        #pibot-boot-splash .pb-splash-ping { animation: none; opacity: 0.35; }
+      }
+    </style>
   </head>
   <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] antialiased font-sans overflow-hidden">
     <div id="root"></div>
+    <div id="pibot-boot-splash" role="status" aria-live="polite">
+      <div class="pb-splash-inner">
+        <div class="pb-splash-logo-wrap">
+          <span class="pb-splash-ping" aria-hidden="true"></span>
+          <div class="pb-splash-card">
+            <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" width="26" height="26" role="img" aria-label="Pi-Bot">
+              <defs>
+                <linearGradient id="pibot-splash-badge-grad" x1="20" y1="20" x2="80" y2="80" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="color-mix(in srgb, var(--accent-brand, #10b981) 80%, white)" />
+                  <stop offset="100%" stop-color="var(--accent-brand, #059669)" />
+                </linearGradient>
+                <linearGradient id="pibot-splash-badge-bg" x1="0" y1="0" x2="100" y2="100" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="var(--bg-code-header, #1f1e1b)" />
+                  <stop offset="100%" stop-color="var(--bg-code, #111110)" />
+                </linearGradient>
+              </defs>
+              <rect width="100" height="100" rx="24" fill="url(#pibot-splash-badge-bg)" />
+              <rect x="1" y="1" width="98" height="98" rx="23" stroke="var(--border-code, #33312c)" stroke-width="2" />
+              <line x1="50" y1="15" x2="50" y2="25" stroke="color-mix(in srgb, var(--accent-brand, #10b981) 85%, white)" stroke-width="4.5" stroke-linecap="round" />
+              <circle cx="50" cy="13" r="5" fill="color-mix(in srgb, var(--accent-brand, #34d399) 70%, white)" />
+              <circle cx="51.5" cy="11.5" r="1.8" fill="#ffffff" />
+              <path d="M 36 36 L 36 67 C 36 73 31 77 25 77 C 22 77 20 75 19 73" stroke="url(#pibot-splash-badge-grad)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+              <path d="M 64 36 L 64 74 C 64 76 65.5 77 67 77" stroke="url(#pibot-splash-badge-grad)" stroke-width="10" stroke-linecap="round" fill="none" />
+              <path d="M 21 35 C 21 29 27 25 34 25 L 70 25 C 76.5 25 81 29 81 34 C 81 39 76.5 41 70 41 L 33 41 C 26 41 21 38 21 35 Z" fill="url(#pibot-splash-badge-grad)" />
+              <circle cx="36" cy="51" r="5.5" fill="#ffffff" />
+              <circle cx="64" cy="51" r="5.5" fill="#ffffff" />
+              <circle cx="37.5" cy="50" r="2.2" fill="var(--accent-brand-fill, #047857)" />
+              <circle cx="65.5" cy="50" r="2.2" fill="var(--accent-brand-fill, #047857)" />
+              <path d="M 46 56 Q 50 60 54 56" stroke="color-mix(in srgb, var(--accent-brand, #34d399) 70%, white)" stroke-width="3" stroke-linecap="round" fill="none" />
+            </svg>
+          </div>
+        </div>
+        <div>
+          <div class="pb-splash-title">Pi-Bot</div>
+          <div class="pb-splash-status">
+            <span class="pb-splash-spin" aria-hidden="true"></span>
+            <span id="pibot-boot-splash-text">Loading workspace…</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var el = document.getElementById('pibot-boot-splash-text');
+        if (!el) return;
+        var lang = document.documentElement.lang;
+        if (lang === 'zh-Hans') el.textContent = '正在载入工作区…';
+        else if (lang === 'zh-Hant') el.textContent = '正在載入工作區…';
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

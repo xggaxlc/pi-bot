@@ -41,7 +41,7 @@ interface ThemePack {
   };
   chrome?: { cardTopAccent?: boolean };
   css?: string;
-  bootCss?: string;
+  css?: string;
 }
 
 const themeMod = await importWeb<{
@@ -49,6 +49,8 @@ const themeMod = await importWeb<{
   THEME_PRESET_STORAGE_KEY: string;
   SKIN_BOOT_STORAGE_KEY: string;
   THEME_TOKENS_STORAGE_KEY: string;
+  SKIN_BOOT_MAX_BYTES: number;
+  SKIN_BOOT_CSS_MAX_BYTES: number;
   UNREGISTERED_THEME_PACK_GRACE_MS: number;
   DEFAULT_THEME_PRESET: string;
   BASE_FALLBACK_THEME_PACK: ThemePack;
@@ -441,7 +443,6 @@ test('主题包注册中心：注册/重复 id 覆盖恢复/注销回退、订�
       light: { '--bg-canvas': '#101010', '--custom-only-a': 'yes-a', '--radius-md': '10px' },
       dark: { '--bg-canvas': '#000000', '--custom-only-a': 'yes-a-dark' },
       css: '[data-theme-preset="reg-a"] .pb-card { border-radius: 14px; }',
-      bootCss: '[data-theme-preset="reg-a"] body { background: #000000; }',
       iconPack: { surface: 'soft-card', shape: 'circle', solidFg: '#111111' },
     };
     const packB: ThemePack = {
@@ -505,7 +506,8 @@ test('主题包注册中心：注册/重复 id 覆盖恢复/注销回退、订�
     assert.equal(snap.light['--custom-only-a'], 'yes-a');
     assert.equal(snap.dark['--custom-only-a'], 'yes-a-dark');
     assert.equal(snap.dataAttrs['data-theme-preset'], 'reg-a');
-    assert.ok(snap.bootCss.includes('background: #000000'), 'bootCss 优先持久化到快照供首帧内联');
+    assert.equal(snap.css, packStyles[0]!.textContent, '快照 css 与正式 <style data-theme-pack-css> 字节级一致');
+    assert.equal(snap.bootCss, undefined, '不再写入旧 bootCss 字段');
 
     // chrome.cardTopAccent 未显式写 css 时自动生成 2px 顶条规则
     const offChrome = themeMod.registerThemePack({
@@ -579,7 +581,15 @@ test('主题包注册中心：注册/重复 id 覆盖恢复/注销回退、订�
   }
 });
 
-test('首屏快照体积保护与额外 data 属性：超大 bootCss 自动丢弃 CSS 保留 token，超长快照不抛错', () => {
+test('首屏快照体积保护与额外 data 属性：统一使用 css 字段，上限与 web/index.html 对齐，超限丢弃 CSS 保留 token', () => {
+  assert.equal(themeMod.SKIN_BOOT_MAX_BYTES, 192 * 1024);
+  assert.equal(themeMod.SKIN_BOOT_CSS_MAX_BYTES, 96 * 1024);
+  const indexHtml = fs.readFileSync(path.join(webRoot, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes(`rawBoot.length <= ${themeMod.SKIN_BOOT_MAX_BYTES}`), 'index.html rawBoot 上限需与 SKIN_BOOT_MAX_BYTES 一致');
+  assert.ok(indexHtml.includes(`cssText.length <= ${themeMod.SKIN_BOOT_CSS_MAX_BYTES}`), 'index.html cssText 上限需与 SKIN_BOOT_CSS_MAX_BYTES 一致');
+  assert.ok(!indexHtml.includes('snap.bootCss'), 'index.html 不再读取旧 bootCss 字段');
+  assert.ok(indexHtml.indexOf('id="pibot-boot-splash"') > indexHtml.indexOf('id="root"'), '静态 splash 位于 #root 之外');
+
   const prevWindow = (globalThis as any).window;
   const prevDocument = (globalThis as any).document;
   const { doc } = createFakeDocument();
@@ -592,12 +602,19 @@ test('首屏快照体积保护与额外 data 属性：超大 bootCss 自动丢�
     assert.equal(snap.dataAttrs['data-skin'], 'custom-skin');
     assert.equal(snap.dataAttrs['data-pb-density'], 'compact');
     assert.equal(snap.dataAttrs['data-pb-skin'], 'pb-legacy');
-    assert.equal(snap.bootCss, 'body { color: red; }');
+    assert.equal(snap.css, 'body { color: red; }');
+    assert.equal(snap.bootCss, undefined, '快照不再写入旧 bootCss 字段');
 
-    const hugeCss = `/* ${'x'.repeat(30 * 1024)} */`;
+    // Full minified skin CSS (~30KB, larger than the old 24KB cap) must be preserved in snapshot.
+    const mediumCss = `/* ${'x'.repeat(32 * 1024)} */`;
+    themeMod.persistThemeBootSnapshot(undefined, mediumCss);
+    snap = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.equal(snap.css, mediumCss, '32KB 完整主题 CSS 必须完整写入快照');
+
+    const hugeCss = `/* ${'x'.repeat(100 * 1024)} */`;
     themeMod.persistThemeBootSnapshot(undefined, hugeCss);
     snap = JSON.parse(store.get('pibot:skin-boot')!);
-    assert.equal(snap.bootCss, undefined, '超过 24KB 的 bootCss 不写入快照');
+    assert.equal(snap.css, undefined, '超过 96KB 的 css 不写入快照');
     assert.ok(snap.light && typeof snap.light === 'object', 'light 字典字段仍保留');
   } finally {
     (globalThis as any).window = prevWindow;
@@ -680,7 +697,7 @@ test('web/index.html 首屏脚本：无快照/有快照（light/dark）/损坏 J
     light: { '--bg-canvas': '#e8f0fe', '--radius-md': '18px', 'bad-name': 'red', '--evil': 'red; } body { display:none' },
     dark: { '--bg-canvas': '#101828', '--radius-md': '18px' },
     dataAttrs: { 'data-skin': 'imessage-ios', 'data-pb-skin': 'pb-imessage', 'data-theme': 'dark-should-ignore' },
-    bootCss: ':root[data-theme-preset="imessage"] .bubble { border-radius: 18px; }',
+    css: ':root[data-theme-preset="imessage"] .bubble { border-radius: 18px; }',
   };
   const lightRun = runBootScript({
     'pibot:theme': 'light',
@@ -715,9 +732,15 @@ test('web/index.html 首屏脚本：无快照/有快照（light/dark）/损坏 J
 
   // 3. 损坏 JSON / localStorage 抛异常 / 超大快照
   assert.doesNotThrow(() => runBootScript({ 'pibot:skin-boot': '{broken json' }, false));
-  assert.doesNotThrow(() => runBootScript({ 'pibot:skin-boot': JSON.stringify({ ...snap, bootCss: 'x'.repeat(30000) }) }, false));
-  const oversized = runBootScript({ 'pibot:skin-boot': JSON.stringify({ ...snap, bootCss: 'x'.repeat(30000) }) }, false);
-  assert.equal(oversized.appendedStyles.length, 0, '超过 24KB 的 bootCss 不插入首屏 style，但 token 仍写入');
+  // 32KB (> old 24KB cap, <= 96KB new cap) must inject cleanly on first paint.
+  const fullSkinCss = 'a{color:red}'.repeat(2700);
+  const fullRun = runBootScript({ 'pibot:skin-boot': JSON.stringify({ ...snap, css: fullSkinCss }) }, false);
+  assert.equal(fullRun.appendedStyles.length, 1, '32KB 完整主题 CSS 必须正常注入首屏 style');
+  assert.equal(fullRun.appendedStyles[0]!.textContent, fullSkinCss);
+
+  assert.doesNotThrow(() => runBootScript({ 'pibot:skin-boot': JSON.stringify({ ...snap, css: 'x'.repeat(100 * 1024) }) }, false));
+  const oversized = runBootScript({ 'pibot:skin-boot': JSON.stringify({ ...snap, css: 'x'.repeat(100 * 1024) }) }, false);
+  assert.equal(oversized.appendedStyles.length, 0, '超过 96KB 的 css 不插入首屏 style，但 token 仍写入');
   assert.equal(oversized.styleProps['--bg-canvas'], '#e8f0fe');
 });
 
@@ -956,8 +979,8 @@ test('SSR 安全：useThemePreset / useThemePack / useThemePacks 在无 window/d
   assert.ok(html.includes('data-mode="auto"'));
 });
 
-test('首屏启动时序保护：主题插件未注册前 applyThemeToDocument 不清 boot 变量/样式/快照，注册后无缝接管并取消超时', async () => {
-  assert.equal(themeMod.UNREGISTERED_THEME_PACK_GRACE_MS, 2500, '默认未注册保护超时为 2500ms');
+test('首屏启动时序保护：主题插件未注册前 applyThemeToDocument 不清 boot 变量/样式/快照，注册后先插正式 style 再移除 boot style 且字节级一致', async () => {
+  assert.equal(themeMod.UNREGISTERED_THEME_PACK_GRACE_MS, 3000, '默认未注册保护超时与 splash 上限对齐为 3000ms');
 
   const prevWindow = (globalThis as any).window;
   const prevDocument = (globalThis as any).document;
@@ -977,7 +1000,6 @@ test('首屏启动时序保护：主题插件未注册前 applyThemeToDocument �
       '--bg-canvas': '#081424',
       '--radius-md': '18px',
     },
-    bootCss: ':root[data-theme-preset="imessage"] .bubble { border-radius: 18px; }',
     css: ':root[data-theme-preset="imessage"] .bubble { border-radius: 18px; background: var(--bg-user-bubble); }',
   };
 
@@ -987,7 +1009,7 @@ test('首屏启动时序保护：主题插件未注册前 applyThemeToDocument �
     light: { ...imessagePack.light },
     dark: { ...imessagePack.dark },
     dataAttrs: { 'data-theme-preset': 'imessage', 'data-skin-motion': 'lively' },
-    bootCss: imessagePack.bootCss,
+    css: imessagePack.css,
   };
   const initialLs = {
     'pibot:theme': 'auto',
@@ -1040,12 +1062,12 @@ test('首屏启动时序保护：主题插件未注册前 applyThemeToDocument �
       assert.equal(styleMap.get('--bg-canvas'), '#e5f0ff');
       const formal = elements.filter((el) => el.attrs['data-theme-pack-css'] === 'imessage');
       assert.equal(formal.length, 1, '应挂载正式 <style data-theme-pack-css="imessage">');
-      assert.ok(formal[0]!.textContent.includes('background: var(--bg-user-bubble)'));
+      assert.equal(formal[0]!.textContent, bootLight.appendedStyles[0]!.textContent, '正式 <style> 与首屏 boot <style> 字节级一致');
       assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'), '正式 <style> 挂载后应移除临时 boot <style>');
       persisted = JSON.parse(store.get('pibot:skin-boot')!);
       assert.ok(Object.keys(persisted.light).length >= 62, '注册后快照 light 字典为完整非空 token');
       assert.ok(Object.keys(persisted.dark).length >= 62, '注册后快照 dark 字典为完整非空 token');
-      assert.ok(persisted.bootCss.includes('border-radius: 18px'));
+      assert.equal(persisted.css, formal[0]!.textContent, '快照 css 与正式 <style> 字节级一致');
 
       // 等待超过测试短宽限时间（默认 2500ms 计时器已取消），确认样式不会被定时器误清
       await new Promise((resolve) => setTimeout(resolve, 80));
@@ -1073,7 +1095,7 @@ test('未注册保护超时：插件一直不注册时，超时后清理孤儿�
     light: { ...themeMod.BASE_FALLBACK_THEME_PACK.light, '--bg-canvas': '#123456' },
     dark: { ...themeMod.BASE_FALLBACK_THEME_PACK.dark, '--bg-canvas': '#654321' },
     dataAttrs: { 'data-theme-preset': 'never-installed-pack' },
-    bootCss: '[data-theme-preset="never-installed-pack"] body { background: #123456; }',
+    css: '[data-theme-preset="never-installed-pack"] body { background: #123456; }',
   };
   const initialLs = {
     'pibot:theme': 'light',

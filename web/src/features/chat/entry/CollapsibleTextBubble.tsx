@@ -43,13 +43,20 @@ export const CollapsibleTextBubble: React.FC<CollapsibleTextBubbleProps> = ({
   const isCollapsed = collapsible && !expanded;
 
   return (
-    <div className="relative flex w-fit flex-col items-end min-w-0 max-w-[min(85%,600px)]">
-      <div data-user-bubble="" data-animate-enter={animateEnter ? 'true' : undefined} className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
+    <div
+      data-user-bubble-wrap=""
+      className="relative flex w-fit max-w-[var(--user-bubble-max-w,min(85%,600px))] flex-col items-end min-w-0"
+    >
+      <div
+        data-user-bubble=""
+        data-animate-enter={animateEnter ? 'true' : undefined}
+        className="relative min-w-0 max-w-full rounded-[var(--pb-user-bubble-radius,var(--radius-xl))] rounded-tr-[var(--pb-user-bubble-tail,var(--radius-xs))] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden"
+      >
         <div
           className={
             isCollapsed
-              ? 'w-max max-w-full px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
-              : 'w-max max-w-full px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+              ? 'px-[var(--user-bubble-px,1rem)] pt-[var(--user-bubble-py,0.625rem)] pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+              : 'px-[var(--user-bubble-px,1rem)] py-[var(--user-bubble-py,0.625rem)] whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
           }
         >
           {leading}
@@ -59,8 +66,8 @@ export const CollapsibleTextBubble: React.FC<CollapsibleTextBubbleProps> = ({
           <div
             className={
               isCollapsed
-                ? 'absolute inset-x-0 bottom-0 flex items-end justify-start px-4 pt-10 pb-2 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_95%,transparent)] to-transparent'
-                : 'flex items-center justify-start px-4 pb-2 pt-0.5'
+                ? 'absolute inset-x-0 bottom-0 flex items-end justify-start px-[var(--user-bubble-px,1rem)] pt-10 pb-2 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_95%,transparent)] to-transparent'
+                : 'flex items-center justify-start px-[var(--user-bubble-px,1rem)] pb-2 pt-0.5'
             }
           >
             <button

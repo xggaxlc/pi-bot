@@ -43,6 +43,7 @@ import { useThreadActions } from './useThreadActions';
 import { useBotActions } from './useBotActions';
 import { useScheduleActions } from './useScheduleActions';
 import { BootstrapErrorScreen, BootstrapLoadingScreen } from './AppScreens';
+import { useBootSplashGate } from './bootSplash';
 import { useAppChromeSlices, useAppSessionSlices } from './useAppSlices';
 import { ListSlot, useKernelPluginClients } from '../plugins';
 
@@ -136,7 +137,9 @@ export default function App() {
     bootstrapping,
     bootstrapError,
   } = useAppBootstrap(conversationId);
-  useKernelPluginClients({ enabled: !auth.required && !bootstrapping });
+  // Pre-fetch client plugins in parallel with /api/bootstrap once authenticated (never waits for bootstrap roundtrip).
+  useKernelPluginClients({ enabled: !auth.required });
+  useBootSplashGate({ bootstrapping, authRequired: auth.required, bootstrapError, hasBots: bots.length > 0 });
   const { refreshUnread, unreadHydrated, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
     activeBot,
     globalSettingsValues,

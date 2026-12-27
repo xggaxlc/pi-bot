@@ -129,7 +129,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
         className={
           displayText
             ? 'inline-flex items-center gap-1 max-w-full align-middle mr-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] px-2 py-px text-[12px] font-medium leading-[1.35] text-[var(--text-user-bubble,var(--text-primary))] select-none'
-            : 'inline-flex items-center gap-1.5 max-w-[min(85%,600px)] rounded-full border border-[var(--border-user-bubble,var(--border-subtle))] bg-[var(--bg-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] select-none'
+            : 'inline-flex items-center gap-1.5 max-w-[var(--user-bubble-max-w,min(85%,600px))] rounded-full border border-[var(--border-user-bubble,var(--border-subtle))] bg-[var(--bg-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] select-none'
         }
       >
         {slashCommand.kind === 'acp' ? (
@@ -153,7 +153,7 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
 
         {entry.reply && (
           <button type="button" disabled={!onLocateReply} onClick={() => onLocateReply?.(entry.reply!.entryId)}
-            className="max-w-[min(85%,600px)] truncate border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] rounded px-2 py-1 text-xs text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)]">
+            className="max-w-[var(--user-bubble-max-w,min(85%,600px))] truncate border-l-2 border-[var(--border-strong)] bg-[var(--bg-surface-2)] rounded px-2 py-1 text-xs text-[var(--text-secondary)] enabled:cursor-pointer enabled:hover:bg-[var(--bg-hover)]">
             {t('chat.row.replyLabel')}{entry.reply.preview}
           </button>
         )}
@@ -166,12 +166,12 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
             conversationId={entry.conversationId}
             deletable={false}
             onOpenLightbox={onOpenLightbox}
-            className="max-w-[min(85%,600px)] min-w-0"
+            className="max-w-[var(--user-bubble-max-w,min(85%,600px))] min-w-0"
           />
         )}
 
         {slashBadge && !displayText ? (
-          <div className="relative flex flex-col items-end max-w-[min(85%,600px)]">
+          <div className="relative flex flex-col items-end max-w-[var(--user-bubble-max-w,min(85%,600px))]">
             {slashBadge}
             <div className="msg-actions-float-user msg-actions-reveal transition-opacity">
               <MessageCopyButton text={copyText} isBot={false} />

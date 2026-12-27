@@ -329,7 +329,7 @@ test('LiveBubble 流式气泡与 turnHeader 过程组头像行补齐与 MessageB
 });
 
 test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 胶囊规则排除；弹窗参数表还原 --bg-surface', async () => {
-  const { buildBootCriticalCss, buildStructureCss } = await import(
+  const { buildStructureCss, minifySkinCss } = await import(
     '../kernel-plugins/app-skins/skins/structureCss.js'
   );
 
@@ -365,8 +365,8 @@ test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 
   assert.equal(singleHtml.includes('data-process-summary=""'), false, '单步条目保持原 L1 胶囊语义');
 
   const fullCss = buildStructureCss('html[data-theme-preset="imessage"]');
-  const bootCss = buildBootCriticalCss('imessage');
-  for (const [label, css] of [['buildStructureCss', fullCss], ['buildBootCriticalCss', bootCss]] as const) {
+  const minifiedCss = minifySkinCss(fullCss);
+  for (const [label, css] of [['buildStructureCss', fullCss], ['minifySkinCss', minifiedCss]] as const) {
     assert.ok(css.includes('[data-process-header]:not([data-process-summary])'), `${label} 胶囊规则需排除 [data-process-summary]`);
     assert.equal(/\[data-process-header\](?!:not\(\[data-process-summary\]\))/.test(css), false, `${label} 不得残留未排除 summary 的 [data-process-header] 选择器`);
     assert.ok(css.includes('[data-step-detail-body] [data-tool-args-list]'), `${label} 需还原弹窗参数列表底色`);
@@ -377,7 +377,7 @@ test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 
     'fullCss 需将弹窗参数列表还原为 var(--bg-surface)',
   );
   assert.ok(
-    /\[data-step-detail-body\] \[data-tool-args-list\]\{[^}]*background:var\(--bg-surface\)!important/.test(bootCss),
-    'bootCss 需将弹窗参数列表还原为 var(--bg-surface)',
+    /\[data-step-detail-body\] \[data-tool-args-list\]\{[^}]*background:var\(--bg-surface\)!important/.test(minifiedCss),
+    'minifiedCss 需将弹窗参数列表还原为 var(--bg-surface)',
   );
 });

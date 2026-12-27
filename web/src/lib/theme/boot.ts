@@ -4,16 +4,16 @@ export const SKIN_BOOT_STORAGE_KEY = 'pibot:skin-boot';
 export const THEME_TOKENS_STORAGE_KEY = 'pibot:theme-tokens';
 export const SKIN_BOOT_CSS_STORAGE_KEY = 'pibot:skin-boot.css';
 export const SKIN_BOOT_STYLE_ID = 'pibot-theme-boot-css';
-export const SKIN_BOOT_MAX_BYTES = 40 * 1024;
-export const SKIN_BOOT_CSS_MAX_BYTES = 24 * 1024;
-/** 主题插件异步加载期间保护首屏快照的最长宽限时间（毫秒）；超时仍未注册则回落平台兜底。 */
-export const UNREGISTERED_THEME_PACK_GRACE_MS = 2500;
+export const SKIN_BOOT_MAX_BYTES = 192 * 1024;
+export const SKIN_BOOT_CSS_MAX_BYTES = 96 * 1024;
+/** 主题插件异步加载期间保护首屏快照的最长宽限时间（毫秒）；与首屏启动 Splash 上限对齐，超时仍未注册则回落平台兜底。 */
+export const UNREGISTERED_THEME_PACK_GRACE_MS = 3000;
 
 export interface BootSnapshotShape {
   skin?: unknown;
   light?: Record<string, string>;
   dark?: Record<string, string>;
-  bootCss?: string;
+  css?: string;
   dataAttrs?: Record<string, string>;
 }
 
@@ -92,7 +92,7 @@ export function writeBootSnapshotToStorage(input: {
   light: Record<string, string>;
   dark: Record<string, string>;
   dataAttrs: Record<string, string>;
-  bootCss?: string;
+  css?: string;
 }): void {
   if (typeof window === 'undefined') return;
   const sortedDataAttrs: Record<string, string> = {};
@@ -106,12 +106,14 @@ export function writeBootSnapshotToStorage(input: {
     dark: input.dark,
     dataAttrs: sortedDataAttrs,
   };
-  if (input.bootCss) snapshot.bootCss = input.bootCss;
+  let storedCss = input.css;
+  if (storedCss) snapshot.css = storedCss;
   if (input.dataAttrs['data-pb-skin']) snapshot.dataPbSkin = input.dataAttrs['data-pb-skin'];
 
   let serialized = JSON.stringify(snapshot);
   if (utf8ByteLength(serialized) > SKIN_BOOT_MAX_BYTES) {
-    delete snapshot.bootCss;
+    delete snapshot.css;
+    storedCss = undefined;
     serialized = JSON.stringify(snapshot);
   }
   if (utf8ByteLength(serialized) > SKIN_BOOT_MAX_BYTES) return;
@@ -123,9 +125,9 @@ export function writeBootSnapshotToStorage(input: {
     if (window.localStorage.getItem(THEME_TOKENS_STORAGE_KEY) !== serialized) {
       window.localStorage.setItem(THEME_TOKENS_STORAGE_KEY, serialized);
     }
-    if (input.bootCss) {
-      if (window.localStorage.getItem(SKIN_BOOT_CSS_STORAGE_KEY) !== input.bootCss) {
-        window.localStorage.setItem(SKIN_BOOT_CSS_STORAGE_KEY, input.bootCss);
+    if (storedCss) {
+      if (window.localStorage.getItem(SKIN_BOOT_CSS_STORAGE_KEY) !== storedCss) {
+        window.localStorage.setItem(SKIN_BOOT_CSS_STORAGE_KEY, storedCss);
       }
     } else if (window.localStorage.getItem(SKIN_BOOT_CSS_STORAGE_KEY) != null) {
       window.localStorage.removeItem?.(SKIN_BOOT_CSS_STORAGE_KEY);

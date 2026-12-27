@@ -85,6 +85,24 @@ function computeStateKey(entry: KernelPluginClientEntry): string {
   });
 }
 
+export interface KernelClientPluginSyncState {
+  settled: boolean;
+  safeMode: boolean;
+  failed: boolean;
+  clientIds: readonly string[];
+  syncing: boolean;
+  seq: number;
+}
+
+const INITIAL_SYNC_STATE: KernelClientPluginSyncState = Object.freeze({
+  settled: false,
+  safeMode: false,
+  failed: false,
+  clientIds: Object.freeze([]),
+  syncing: false,
+  seq: 0,
+});
+
 export interface KernelClientPluginLoaderDeps {
   fetcher?: () => Promise<KernelPluginClientsResponse>;
   importer?: (bundleUrl: string) => Promise<ClientPluginModule>;
@@ -136,6 +154,8 @@ export class KernelClientPluginLoader {
   private inFlight: Promise<void> | null = null;
   private pendingResync = false;
   private generation = 0;
+  private syncState: KernelClientPluginSyncState = INITIAL_SYNC_STATE;
+  private syncListeners = new Set<() => void>();
 
   constructor(deps: KernelClientPluginLoaderDeps = {}) {
     this.fetcher = deps.fetcher ?? fetchKernelPluginClients;
@@ -162,13 +182,39 @@ export class KernelClientPluginLoader {
     return this.active.get(pluginId)?.hash;
   }
 
+  public getSyncState(): KernelClientPluginSyncState {
+    return this.syncState;
+  }
+
+  public subscribeSyncState(listener: () => void): () => void {
+    this.syncListeners.add(listener);
+    return () => {
+      this.syncListeners.delete(listener);
+    };
+  }
+
+  private setSyncState(next: KernelClientPluginSyncState): void {
+    this.syncState = Object.freeze(next);
+    for (const listener of Array.from(this.syncListeners)) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber error so loader keeps syncing.
+      }
+    }
+  }
+
   public sync(): Promise<void> {
     if (this.inFlight) {
       this.pendingResync = true;
       return this.inFlight;
     }
+    this.setSyncState({ ...this.syncState, syncing: true });
     this.inFlight = this.runSyncLoop().finally(() => {
       this.inFlight = null;
+      if (this.syncState.syncing) {
+        this.setSyncState({ ...this.syncState, syncing: false });
+      }
     });
     return this.inFlight;
   }
@@ -178,6 +224,9 @@ export class KernelClientPluginLoader {
     this.pendingResync = false;
     for (const pluginId of Array.from(this.active.keys())) {
       this.disposePlugin(pluginId);
+    }
+    if (this.syncState.syncing) {
+      this.setSyncState({ ...this.syncState, syncing: false });
     }
   }
 
@@ -195,12 +244,23 @@ export class KernelClientPluginLoader {
       payload = await this.fetcher();
     } catch (err) {
       this.onError('__loader__', err);
+      if (gen === this.generation && !isUnauthorizedError(err)) {
+        this.setSyncState({
+          settled: true,
+          safeMode: false,
+          failed: true,
+          clientIds: Object.freeze([]),
+          syncing: false,
+          seq: this.syncState.seq + 1,
+        });
+      }
       return;
     }
 
     if (gen !== this.generation) return;
 
-    const clients: KernelPluginClientEntry[] = payload.safeMode ? [] : payload.clients ?? [];
+    const safeMode = Boolean(payload.safeMode);
+    const clients: KernelPluginClientEntry[] = safeMode ? [] : payload.clients ?? [];
     const desired = new Map<string, KernelPluginClientEntry>();
     for (const entry of clients) {
       if (entry?.id) {
@@ -221,14 +281,36 @@ export class KernelClientPluginLoader {
       }
     }
 
+    const clientIds = Object.freeze([...desired.keys()]);
+
     // 2. Keep PLATFORM_MODULES lazy: do nothing when zero client plugins are active.
-    if (desired.size === 0) return;
+    if (desired.size === 0) {
+      this.setSyncState({
+        settled: true,
+        safeMode,
+        failed: false,
+        clientIds,
+        syncing: false,
+        seq: this.syncState.seq + 1,
+      });
+      return;
+    }
 
     ensurePluginCssRegistrar();
     try {
       await this.installModules();
     } catch (err) {
       this.onError('__platform_modules__', err);
+      if (gen === this.generation) {
+        this.setSyncState({
+          settled: true,
+          safeMode,
+          failed: true,
+          clientIds,
+          syncing: false,
+          seq: this.syncState.seq + 1,
+        });
+      }
       return;
     }
 
@@ -239,6 +321,17 @@ export class KernelClientPluginLoader {
       if (gen !== this.generation) return;
       if (this.active.has(entry.id)) continue;
       await this.loadPlugin(entry, gen);
+    }
+
+    if (gen === this.generation) {
+      this.setSyncState({
+        settled: true,
+        safeMode,
+        failed: false,
+        clientIds,
+        syncing: false,
+        seq: this.syncState.seq + 1,
+      });
     }
   }
 
