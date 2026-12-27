@@ -31,7 +31,7 @@ export function isBrowserExtLoopbackAddress(address: string | null | undefined):
   const normalized = normalizeBrowserExtPeerAddress(address);
   if (!normalized) return false;
   if (normalized === '::1' || /^(0:){7}1$/.test(normalized)) return true;
-  return /^127\./.test(normalized);
+  return normalized.startsWith('127.');
 }
 
 /** 由对端地址派生来源；没有地址时返回 undefined（未连接资产不展示来源）。 */

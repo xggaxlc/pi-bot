@@ -184,10 +184,15 @@ const SECRET_TOKEN_RES: readonly RegExp[] = [
 /** URL userinfo (`scheme://user:pass@host`)：整体折叠掉 user:pass，防止 API key 写在用户名位泄露。 */
 const URL_USERINFO_RE = /(\b[a-z][a-z0-9+.-]*:\/\/)([^/\s@:"'<>\\]+):([^/\s@"'<>\\]*)@/gi;
 /** ANSI/OSC/C0/C1 控制字符清洗（防终端转义干扰正则或伪造日志行）。 */
+// oxlint-disable-next-line eslint/no-control-regex -- ANSI/OSC/C0/C1 脱敏与清洗本就需要匹配控制字符
 const OSC_ESCAPE_RE = /(?:\u001b\]|\u009d)[^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c|$)/g;
+// oxlint-disable-next-line eslint/no-control-regex -- ANSI/OSC/C0/C1 脱敏与清洗本就需要匹配控制字符
 const CSI_ESCAPE_RE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
+// oxlint-disable-next-line eslint/no-control-regex -- ANSI/OSC/C0/C1 脱敏与清洗本就需要匹配控制字符
 const SINGLE_ESCAPE_RE = /\u001b[@-Z\\-_]|\u001b/g;
+// oxlint-disable-next-line eslint/no-control-regex -- ANSI/OSC/C0/C1 脱敏与清洗本就需要匹配控制字符
 const CONTROL_CHARS_ALL_RE = /[\u0000-\u001f\u007f-\u009f]+/g;
+// oxlint-disable-next-line eslint/no-control-regex -- ANSI/OSC/C0/C1 脱敏与清洗本就需要匹配控制字符
 const CONTROL_CHARS_KEEP_LF_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]+/g;
 /** stderr 前缀被截断后残留的超长 JWT / token 片段（仅在明确发生前缀截断时启用）。 */
 const TRUNCATED_PREFIX_JWT_OR_TOKEN_RE =
@@ -232,7 +237,7 @@ const JSON_CLI_SECRET_ARG_RE =
   /("--([A-Za-z0-9][A-Za-z0-9._-]{0,63})"\s*,\s*")((?:[^"\\]|\\.)+)("|$)/g;
 /** 命令行或 JSON 字符串里的 CLI 敏感参数：`--token <val>` / `--api-key=<val>`。 */
 const CLI_SECRET_FLAG_RE =
-  /(^|[\s"'(\[,{])(--([A-Za-z0-9][A-Za-z0-9._-]{0,63}))(=|\s+)(?:(\[已脱敏\])|"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"',;)\]}]+))/g;
+  /(^|[\s"'([,{])(--([A-Za-z0-9][A-Za-z0-9._-]{0,63}))(=|\s+)(?:(\[已脱敏\])|"((?:[^"\\]|\\.)+)"|'([^']+)'|([^\s"',;)\]}]+))/g;
 const CLI_FLAG_EQ_RE = /^(--([A-Za-z0-9][A-Za-z0-9._-]{0,63}))=(.+)$/s;
 const CLI_FLAG_NAME_RE = /^--([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/;
 const REDACTION_MARKERS: readonly string[] = [REDACTED, REDACTED_AUTH_URL];
@@ -315,7 +320,7 @@ function sanitizeJsonSecretsValue(
   try {
     if (Array.isArray(value)) {
       let changed = false;
-      const out = new Array<unknown>(value.length);
+      const out: unknown[] = Array.from({ length: value.length });
       for (let i = 0; i < value.length; i += 1) {
         const cur = value[i];
         if (typeof cur === 'string') {

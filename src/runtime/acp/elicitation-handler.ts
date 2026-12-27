@@ -24,6 +24,7 @@ function sanitizeLogField(value: string, maxLen: number): string {
   const head = value.length > maxLen + REDACT_TRUNCATION_MARGIN_CHARS
     ? value.slice(0, maxLen + REDACT_TRUNCATION_MARGIN_CHARS)
     : value;
+  // oxlint-disable-next-line eslint/no-control-regex -- 清洗日志字段中的控制字符防止日志注入
   const flat = head.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
   const redacted = redactSecretsInText(flat);
   return redacted.length > maxLen ? `${sliceRedactedHead(redacted, maxLen)}…` : redacted;

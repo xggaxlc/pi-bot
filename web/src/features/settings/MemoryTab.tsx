@@ -96,14 +96,6 @@ export function sortJournalByDayDesc(days: readonly MemoryJournalDayView[]): Mem
 }
 
 /** `src` 的人话。不认识的值原样显示 —— 宁可显示 `task/abc` 也不要显示「未知」。 */
-const SOURCE_LABELS: Record<string, string> = {
-  ui: '你（界面）',
-  tool: 'Bot 工具',
-  review: '后台提炼',
-  flush: '后台提炼',
-  dm: '和你的对话',
-};
-
 function sourceText(src?: string): string {
   const value = (src ?? '').trim();
   if (!value) return '—';

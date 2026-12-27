@@ -912,7 +912,7 @@ it('#1039: applyDraft preset failure does not overwrite concurrent registry conf
     const afterReg = kernel.db.getRegistry(id);
     assert.equal(afterReg?.config.base, 'keep');
     assert.equal(typeof afterReg?.config.concurrent, 'string');
-    assert.equal((afterReg?.config.concurrent as string).length, 70 * 1024, 'concurrent config write must not be overwritten by rollback');
+    assert.equal((afterReg!.config.concurrent as string).length, 70 * 1024, 'concurrent config write must not be overwritten by rollback');
     assert.equal(afterReg?.config.applyPatch, undefined, 'failed preset patch must not be written');
   } finally {
     await kernel.stop();

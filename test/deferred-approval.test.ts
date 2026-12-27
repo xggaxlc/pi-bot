@@ -991,7 +991,7 @@ test('new user message after codemode approval card hold starts a fresh run whil
       text: `NESTED_CODEMODE_BASH:printf held > ${JSON.stringify(markerHeld)}`,
     });
 
-    const pending = await waitFor(
+    await waitFor(
       () => platform.listApprovals('pending').find((a) => a.conversationId === convId),
       'held pending approval before new user turn',
     );

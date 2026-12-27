@@ -2,7 +2,7 @@ import React, { useState, useSyncExternalStore } from 'react';
 import { defineClientPlugin } from 'pi-bot/client';
 import './styles/panel.css';
 import { createSkinController, type SkinController } from './themeBridge';
-import { PACK_META, getPackMeta, isPresetSelection, type PresetSelection } from './skins/packs';
+import { PACK_META, getPackMeta, type PresetSelection } from './skins/packs';
 import { IMESSAGE_ACCENTS, type ImAccentId } from './skins/imessage';
 import type {
   IconShapePref,
