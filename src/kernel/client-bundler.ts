@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
+import { PI_BOT_CLIENT_EXPORTS } from '../contracts/kernel-client.js';
 
 export const MAX_CLIENT_BUNDLE_BYTES = 2 * 1024 * 1024;
 
@@ -47,40 +48,7 @@ const SHARED_SHIMS: Readonly<Record<string, string>> = {
     ['motion', 'AnimatePresence', 'useReducedMotion', 'LayoutGroup', 'MotionConfig'],
     false,
   ),
-  'pi-bot/client': buildSharedShim(
-    'pi-bot/client',
-    [
-      'slots',
-      'panels',
-      'commands',
-      'api',
-      'useSlice',
-      'useI18n',
-      'Button',
-      'Switch',
-      'ErrorBoundary',
-      'Hint',
-      'SegmentedControl',
-      'cn',
-      'copyText',
-      'usePresence',
-      'defineClientPlugin',
-      'Surface',
-      'ConfirmDialog',
-      'AttachmentList',
-      'CollapsibleTextBubble',
-      'EntryTimestamp',
-      'resolveSafeHttpUrl',
-      'QrCode',
-      'toolLabels',
-      'theme',
-      'motion',
-      'AnimatePresence',
-      'useReducedMotion',
-      'LayoutGroup',
-    ],
-    true,
-  ),
+  'pi-bot/client': buildSharedShim('pi-bot/client', PI_BOT_CLIENT_EXPORTS, true),
 };
 
 const SHARED_MODULE_FILTER = /^(?:react|react\/jsx-runtime|react-dom|motion\/react|pi-bot\/client)$/;
