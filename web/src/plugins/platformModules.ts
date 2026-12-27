@@ -14,6 +14,7 @@ import { Hint } from '../components/Tooltip';
 import { AttachmentList } from '../features/chat/AttachmentList';
 import { CollapsibleTextBubble } from '../features/chat/entry/CollapsibleTextBubble';
 import { ConfirmDialog } from '../features/dialogs/ConfirmDialog';
+import { ExternalMcpSection } from '../features/settings/ExternalMcpSection';
 import { api } from '../lib/api/client';
 import { copyText } from '../lib/clipboard';
 import { useI18n } from '../lib/i18n';
@@ -128,6 +129,7 @@ export interface PiBotClientSdk {
   EntryTimestamp: typeof EntryTimestamp;
   resolveSafeHttpUrl: typeof resolveSafeHttpUrl;
   QrCode: typeof QrCode;
+  ExternalMcpSection: typeof ExternalMcpSection;
   toolLabels: typeof toolLabelsRegistry;
   theme: typeof theme;
   motion: typeof motion;
@@ -175,6 +177,7 @@ export function createPlatformModules(): PlatformModules {
     EntryTimestamp,
     resolveSafeHttpUrl,
     QrCode,
+    ExternalMcpSection,
     toolLabels: toolLabelsRegistry,
     theme,
     motion,

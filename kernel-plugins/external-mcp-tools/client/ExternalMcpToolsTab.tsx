@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Switch, api, useI18n } from 'pi-bot/client';
+import { Button, ExternalMcpSection, Switch, api, useI18n } from 'pi-bot/client';
 import type {
   AllowedRootEntry,
   AllowedRootMode,
@@ -129,14 +129,19 @@ export const ExternalMcpToolsTab: React.FC = () => {
   return (
     <div className="pibot-ext-mcp-tools" data-testid="external-mcp-tools-tab">
       <div className="pibot-ext-mcp-tools-header">
-        <div>
-          <h2 className="pibot-ext-mcp-tools-title">{copy.title}</h2>
-          <p className="pibot-ext-mcp-tools-subtitle">{copy.subtitle}</p>
-        </div>
-        <Button size="sm" variant="secondary" onClick={() => void load()} disabled={loading || saving}>
+        <p className="pibot-ext-mcp-tools-subtitle pibot-ext-mcp-tools-text">{copy.subtitle}</p>
+        <Button
+          size="sm"
+          variant="secondary"
+          className="pibot-ext-mcp-tools-nowrap"
+          onClick={() => void load()}
+          disabled={loading || saving}
+        >
           {saving ? copy.saving : copy.refresh}
         </Button>
       </div>
+
+      <ExternalMcpSection collapsibleExamples />
 
       {error && (
         <div role="alert" className="pibot-ext-mcp-tools-error">
@@ -150,7 +155,7 @@ export const ExternalMcpToolsTab: React.FC = () => {
         <>
           <section className="pibot-ext-mcp-tools-card">
             <div className="pibot-ext-mcp-tools-row">
-              <div>
+              <div className="pibot-ext-mcp-tools-text">
                 <div className="pibot-ext-mcp-tools-row-wrap">
                   <strong>{copy.masterTitle}</strong>
                   <span
@@ -162,6 +167,7 @@ export const ExternalMcpToolsTab: React.FC = () => {
                 <p className="pibot-ext-mcp-tools-muted">{copy.masterDesc}</p>
               </div>
               <Switch
+                className="pibot-ext-mcp-tools-switch"
                 checked={settings.masterEnabled}
                 disabled={saving}
                 onCheckedChange={(checked) => void savePatch({ masterEnabled: checked })}
@@ -184,11 +190,11 @@ export const ExternalMcpToolsTab: React.FC = () => {
               <div className="pibot-ext-mcp-tools-group-list">
                 {settings.allowedRoots.map((root) => (
                   <div key={root.id} className="pibot-ext-mcp-tools-root-item">
-                    <div>
+                    <div className="pibot-ext-mcp-tools-text">
                       <div className="pibot-ext-mcp-tools-root-path">{root.path}</div>
                       {root.label && <p className="pibot-ext-mcp-tools-muted">{root.label}</p>}
                     </div>
-                    <div className="pibot-ext-mcp-tools-row-wrap">
+                    <div className="pibot-ext-mcp-tools-row-wrap pibot-ext-mcp-tools-nowrap">
                       <select
                         className="pibot-ext-mcp-tools-select"
                         value={root.mode}
@@ -244,12 +250,12 @@ export const ExternalMcpToolsTab: React.FC = () => {
           </section>
 
           <section className="pibot-ext-mcp-tools-card">
-            <div className="pibot-ext-mcp-tools-row">
-              <div>
+            <div className="pibot-ext-mcp-tools-row pibot-ext-mcp-tools-timeout-row">
+              <div className="pibot-ext-mcp-tools-text">
                 <strong>{copy.timeoutTitle}</strong>
                 <p className="pibot-ext-mcp-tools-muted">{copy.timeoutDesc}</p>
               </div>
-              <div className="pibot-ext-mcp-tools-row-wrap">
+              <div className="pibot-ext-mcp-tools-row-wrap pibot-ext-mcp-tools-nowrap">
                 <input
                   type="number"
                   min={5}
@@ -270,18 +276,34 @@ export const ExternalMcpToolsTab: React.FC = () => {
             <strong>{copy.toolsTitle}</strong>
             {(data?.groups ?? []).map((group) => {
               const items = toolsByGroup(group.id);
+              const allEnabled = items.length > 0 && items.every((tool) => settings.enabledTools[tool.name] === true);
+              const allDisabled = items.length > 0 && items.every((tool) => settings.enabledTools[tool.name] !== true);
               return (
-                <section key={group.id} className="pibot-ext-mcp-tools-card">
-                  <div className="pibot-ext-mcp-tools-row">
-                    <div>
+                <section key={group.id} className="pibot-ext-mcp-tools-card" data-testid={`external-mcp-group-${group.id}`}>
+                  <div className="pibot-ext-mcp-tools-row pibot-ext-mcp-tools-group-header">
+                    <div className="pibot-ext-mcp-tools-text">
                       <strong>{isEn ? group.labelEn : group.labelZh}</strong>
                       <p className="pibot-ext-mcp-tools-muted">{isEn ? group.descEn : group.descZh}</p>
                     </div>
-                    <div className="pibot-ext-mcp-tools-row-wrap">
-                      <Button size="xs" variant="outline" disabled={saving} onClick={() => handleToggleGroup(group.id, true)}>
+                    <div className="pibot-ext-mcp-tools-group-actions">
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        className="pibot-ext-mcp-tools-group-btn"
+                        disabled={saving || allEnabled}
+                        data-testid={`external-mcp-group-${group.id}-enable-all`}
+                        onClick={() => handleToggleGroup(group.id, true)}
+                      >
                         {copy.enableGroup}
                       </Button>
-                      <Button size="xs" variant="ghost" disabled={saving} onClick={() => handleToggleGroup(group.id, false)}>
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        className="pibot-ext-mcp-tools-group-btn"
+                        disabled={saving || allDisabled}
+                        data-testid={`external-mcp-group-${group.id}-disable-all`}
+                        onClick={() => handleToggleGroup(group.id, false)}
+                      >
                         {copy.disableGroup}
                       </Button>
                     </div>
@@ -292,7 +314,7 @@ export const ExternalMcpToolsTab: React.FC = () => {
                       const checked = settings.enabledTools[tool.name] === true;
                       return (
                         <div key={tool.name} className="pibot-ext-mcp-tools-tool-item">
-                          <div>
+                          <div className="pibot-ext-mcp-tools-text">
                             <div className="pibot-ext-mcp-tools-row-wrap">
                               <span className="pibot-ext-mcp-tools-tool-name">{tool.name}</span>
                               <span
@@ -309,6 +331,7 @@ export const ExternalMcpToolsTab: React.FC = () => {
                             <p className="pibot-ext-mcp-tools-muted">{isEn ? tool.descEn : tool.descZh}</p>
                           </div>
                           <Switch
+                            className="pibot-ext-mcp-tools-switch"
                             checked={checked}
                             disabled={saving}
                             onCheckedChange={(next) => handleToggleTool(tool.name, next)}

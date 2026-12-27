@@ -56,7 +56,7 @@ function safeAuditUrl(raw: string): string {
 }
 
 const disabledResult = (name: string): ExternalMcpToolResult => ({
-  text: `工具「${name}」当前未开放，请在「设置 → 外部 MCP 工具箱」启用总开关并勾选该工具。`,
+  text: `工具「${name}」当前未开放，请在「设置 → 外部 MCP 工具」启用总开关并勾选该工具。`,
   isError: true,
   auditDecision: 'deny',
   auditDetail: 'reason=tool_disabled',
@@ -103,7 +103,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
     const allowDefault = name === 'list_dir' || name === 'grep' || name === 'glob';
     register({
       name,
-      description: `${def.description}\n\n（受「外部 MCP 工具箱」白名单目录约束；未配置目录或越界路径会被拒绝。）`,
+      description: `${def.description}\n\n（受「外部 MCP 工具」白名单目录约束；未配置目录或越界路径会被拒绝。）`,
       inputSchema: def.inputSchema,
       execute: async (args) => {
         const settings = store.getSettings();

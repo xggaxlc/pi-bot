@@ -11,7 +11,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.loadFailed': '读取设置失败',
   'settings.retry': '重试',
 
-  'settings.group.appearance': '外观与通用',
+  'settings.group.appearance': '通用',
   'settings.group.models': '模型与算力',
   'settings.group.automation': '自动化与能力',
   'settings.group.env': '环境与安全',

@@ -82,7 +82,7 @@ export function resolveAndAuthorizePath(input: {
   if (roots.length === 0) {
     return {
       ok: false,
-      message: '尚未配置允许访问的本地目录，请先在「设置 → 外部 MCP 工具箱」添加白名单目录。',
+      message: '尚未配置允许访问的本地目录，请先在「设置 → 外部 MCP 工具」添加白名单目录。',
     };
   }
 
@@ -96,7 +96,7 @@ export function resolveAndAuthorizePath(input: {
   if (normalizedRoots.length === 0) {
     return {
       ok: false,
-      message: '当前白名单目录均无法安全解析，已拒绝访问。请在「设置 → 外部 MCP 工具箱」检查目录配置。',
+      message: '当前白名单目录均无法安全解析，已拒绝访问。请在「设置 → 外部 MCP 工具」检查目录配置。',
     };
   }
 

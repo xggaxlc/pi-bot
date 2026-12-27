@@ -6,6 +6,7 @@ import {
   MAX_ALLOWED_ROOTS,
   MAX_BASH_TIMEOUT_SEC,
   MIN_BASH_TIMEOUT_SEC,
+  createClosedSettings,
   createDefaultSettings,
 } from '../shared/catalog.js';
 import type { AllowedRootEntry, ExternalMcpToolsSettings } from '../shared/types.js';
@@ -28,13 +29,17 @@ export class ExternalMcpToolsStore {
   }
 
   getSettings(): ExternalMcpToolsSettings {
-    const row = this.db.prepare('SELECT value FROM kv WHERE key = ?').get(SETTINGS_KEY) as { value?: string } | undefined;
-    if (!row?.value) return createDefaultSettings();
+    const row = this.db.prepare('SELECT value FROM kv WHERE key = ?').get(SETTINGS_KEY) as { value?: unknown } | undefined;
+    if (!row) return createDefaultSettings();
+    if (typeof row.value !== 'string' || !row.value.trim()) return createClosedSettings();
     try {
-      const parsed = JSON.parse(row.value) as Partial<ExternalMcpToolsSettings>;
-      return this.normalizeStored(parsed);
+      const parsed = JSON.parse(row.value) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return createClosedSettings();
+      }
+      return this.normalizeStored(parsed as Record<string, unknown>);
     } catch {
-      return createDefaultSettings();
+      return createClosedSettings();
     }
   }
 
@@ -134,26 +139,33 @@ export class ExternalMcpToolsStore {
     return { ok: true, settings: next };
   }
 
-  private normalizeStored(raw: Partial<ExternalMcpToolsSettings>): ExternalMcpToolsSettings {
+  private normalizeStored(raw: Record<string, unknown>): ExternalMcpToolsSettings {
+    const hasMasterEnabled = typeof raw.masterEnabled === 'boolean';
+    const hasEnabledTools = Boolean(
+      raw.enabledTools && typeof raw.enabledTools === 'object' && !Array.isArray(raw.enabledTools),
+    );
+    if (!hasMasterEnabled || !hasEnabledTools) {
+      return createClosedSettings();
+    }
     const allowedRoots: AllowedRootEntry[] = [];
     if (Array.isArray(raw.allowedRoots)) {
       for (const item of raw.allowedRoots) {
-        if (!item || typeof item !== 'object' || typeof item.path !== 'string') continue;
-        const checked = validateAllowedRootPath(item.path);
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const entry = item as Record<string, unknown>;
+        if (typeof entry.path !== 'string') continue;
+        const checked = validateAllowedRootPath(entry.path);
         if (!checked.ok) continue;
         allowedRoots.push({
-          id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `root-${allowedRoots.length + 1}`,
+          id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `root-${allowedRoots.length + 1}`,
           path: checked.normalized,
-          mode: item.mode === 'rw' ? 'rw' : 'ro',
-          ...(typeof item.label === 'string' && item.label.trim() ? { label: item.label.trim() } : {}),
+          mode: entry.mode === 'rw' ? 'rw' : 'ro',
+          ...(typeof entry.label === 'string' && entry.label.trim() ? { label: entry.label.trim() } : {}),
         });
       }
     }
     const enabledTools: Record<string, boolean> = {};
-    if (raw.enabledTools && typeof raw.enabledTools === 'object') {
-      for (const [key, value] of Object.entries(raw.enabledTools)) {
-        if (KNOWN_EXTERNAL_MCP_TOOL_NAMES.has(key) && value === true) enabledTools[key] = true;
-      }
+    for (const [key, value] of Object.entries(raw.enabledTools as Record<string, unknown>)) {
+      if (KNOWN_EXTERNAL_MCP_TOOL_NAMES.has(key) && value === true) enabledTools[key] = true;
     }
     const rawTimeout = Number(raw.bashTimeoutSec);
     const bashTimeoutSec = Number.isFinite(rawTimeout)
