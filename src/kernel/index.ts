@@ -3,7 +3,15 @@ export {
   DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
   DEFAULT_KERNEL_LOAD_TIMEOUT_MS,
 } from './lifecycle-guard.js';
-export { KernelAcpService, type KernelAcpToolRegistration } from './acp-registry.js';
+export {
+  KernelAcpService,
+  type KernelAcpAgentRuntimeBinding,
+  type KernelAcpAgentView,
+  type KernelAcpRemoveAgentInput,
+  type KernelAcpRemoveAgentResult,
+  type KernelAcpToolRegistration,
+  type KernelAcpUpsertAgentInput,
+} from './acp-registry.js';
 export {
   KernelExternalMcpService,
   type ExternalMcpCallOutcome,

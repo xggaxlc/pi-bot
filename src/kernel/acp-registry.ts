@@ -1,5 +1,6 @@
 import { createLogger } from '../log.js';
 import { KNOWN_PLATFORM_TOOL_NAMES } from '../runtime/acp/tool-mapping.js';
+import type { AcpAgentInput, AcpAgentStatus } from '../contracts/acp.js';
 import type {
   AcpBridgeSessionContext,
   AcpBridgeSessionKind,
@@ -98,6 +99,30 @@ interface StoredPromptSection extends KernelAcpPromptSectionDescriptor {
   readonly sessionKinds?: ReadonlySet<AcpBridgeSessionKind>;
 }
 
+/** Safe ACP agent configuration/status view exposed to kernel plugins (`envKeys` only, never env values). */
+export type KernelAcpAgentView = AcpAgentStatus;
+
+export interface KernelAcpUpsertAgentInput {
+  pluginId: string;
+  id: string;
+  input: AcpAgentInput;
+}
+
+export interface KernelAcpRemoveAgentInput {
+  pluginId: string;
+  id: string;
+}
+
+export type KernelAcpRemoveAgentResult =
+  | { ok: true; deleted: boolean }
+  | { ok: false; code: 'bound_by_bots'; error: string; bots: Array<{ id: string; name: string }> };
+
+export interface KernelAcpAgentRuntimeBinding {
+  getAgent(id: string): KernelAcpAgentView | undefined;
+  upsertAgent(id: string, input: AcpAgentInput): KernelAcpAgentView;
+  removeAgent(id: string): Promise<KernelAcpRemoveAgentResult>;
+}
+
 export interface KernelAcpApprovalOutcome {
   ok: true;
   approvalSource: string;
@@ -112,12 +137,39 @@ export interface KernelAcpApprovalOutcome {
  */
 export class KernelAcpService {
   private isEnabledForBot: (pluginId: string, botId: string) => boolean = () => true;
+  private agentBinding?: KernelAcpAgentRuntimeBinding;
   private readonly tools = new Map<string, StoredAcpTool>();
   private readonly promptSections = new Map<string, StoredPromptSection>();
   private readonly builtinPlugins = new Set<string>();
 
   bindVisibility(isEnabledForBot: (pluginId: string, botId: string) => boolean): void {
     this.isEnabledForBot = isEnabledForBot;
+  }
+
+  bindAgents(binding: KernelAcpAgentRuntimeBinding): void {
+    this.agentBinding = binding;
+  }
+
+  private requireAgentBinding(): KernelAcpAgentRuntimeBinding {
+    if (!this.agentBinding) {
+      throw new Error('ACP agent management runtime is not bound');
+    }
+    return this.agentBinding;
+  }
+
+  getAgent(id: string): KernelAcpAgentView | undefined {
+    if (typeof id !== 'string') return undefined;
+    const trimmed = id.trim();
+    if (!trimmed) return undefined;
+    return this.requireAgentBinding().getAgent(trimmed);
+  }
+
+  upsertAgent(params: KernelAcpUpsertAgentInput): KernelAcpAgentView {
+    return this.requireAgentBinding().upsertAgent(params.id, params.input);
+  }
+
+  async removeAgent(params: KernelAcpRemoveAgentInput): Promise<KernelAcpRemoveAgentResult> {
+    return await this.requireAgentBinding().removeAgent(params.id);
   }
 
   /**

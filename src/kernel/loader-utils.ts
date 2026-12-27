@@ -523,6 +523,13 @@ export async function runKernelDryRunMount(options: {
     },
     registerPromptSection: () => () => {},
     listPromptSectionsForContext: () => [],
+    getAgent: () => undefined,
+    upsertAgent: () => {
+      throw new Error('acp.upsertAgent is unavailable during dry-run');
+    },
+    removeAgent: async () => {
+      throw new Error('acp.removeAgent is unavailable during dry-run');
+    },
   });
   tempCtx.provide('externalMcp', {
     registerTool: (reg: { name: string; risk?: 'read' | 'write' }) => {

@@ -29,6 +29,8 @@
     "feishu/**/*.ts",
     "feishu/**/*.tsx",
     "external-mcp-tools/**/*.ts",
-    "external-mcp-tools/**/*.tsx"
+    "external-mcp-tools/**/*.tsx",
+    "cc-remote/**/*.ts",
+    "cc-remote/**/*.tsx"
   ]
 }
