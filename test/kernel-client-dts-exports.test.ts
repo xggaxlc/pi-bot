@@ -11,7 +11,8 @@
  * function/class、带类型注解的本地 const、export default <Identifier>），其余任何 TS 语法一律抛错。
  * 第四轮再补白名单内的重名遮蔽面（`import type` 本地绑定、`export type` 别名、重复 `const`）同样 fail-closed；
  * 合后复审再补嵌套 module 块逃逸（`declare global { module 'pi-bot/client' { … } }` 等会被 TS binder 合并进
- * 目标模块，必须抛错）。
+ * 目标模块，必须抛错）；#1147 合后复审再补块外顶层语句（program.body 只允许目标 declare module 块）与
+ * 三斜线 `/// <reference …>` 指令。
  * 下面用合成源码钉死：正控（真实形态可解析、导出集合/块计数/default 类型正确）、注释诱饵不算导出、
  * 多块合并计数、各种非白名单语法与未支持接口成员必须抛错（不再静默跳过）。
  */
@@ -411,7 +412,7 @@ test('#1143 合后复审 P2 嵌套 module 块逃逸：嵌套/其它 module 声�
   for (const [label, source] of cases) {
     assert.throws(
       () => parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts'),
-      /oxc-parser|TSModuleDeclaration|嵌套|白名单/,
+      /TSModuleDeclaration|嵌套|白名单/,
       label,
     );
   }
@@ -498,4 +499,107 @@ test('#1143 第四轮 P2-2 export type 与 export interface 同名（无论先�
   export interface Props { open: boolean }
 `);
   assert.deepEqual({ ...ok.interfaceFields }, { Props: ['open'] });
+});
+
+test('#1147 合后复审 P2 块外顶层语句：program.body 只允许目标 declare module 块', () => {
+  const okBlock = `declare module 'pi-bot/client' { export const slots: unknown; }`;
+  const cases: Array<[string, string]> = [
+    ['块外 export const', `${okBlock}\nexport const sneakyOutsideBlock: () => string;`],
+    ['块外 export { … } from', `${okBlock}\nexport { useState as sneakyHookOutsideBlock } from "react";`],
+    ['块外 export default', `${okBlock}\nexport default wrongDefault;`],
+    ['块外 import type', `import type { X } from 'm';\n${okBlock}`],
+    ['块外 export type', `${okBlock}\nexport type TopLevelType = string;`],
+    ['块外 type', `${okBlock}\ntype TopLevelType = string;`],
+    ['块外 interface', `${okBlock}\ninterface TopLevelInterface { a: number }`],
+    ['块外 let', `${okBlock}\nlet topLevelLet: number;`],
+    ['块外 class', `${okBlock}\nclass TopLevelClass {}`],
+    ['块外 function', `${okBlock}\nfunction topLevelFn(): void;`],
+    ['块外 declare const', `${okBlock}\ndeclare const topLevelDeclare: number;`],
+  ];
+  for (const [label, source] of cases) {
+    assert.throws(
+      () => parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts'),
+      /不在 fail-closed 白名单内的顶层语句/,
+      label,
+    );
+  }
+  // 顶层非目标 TSModuleDeclaration（namespace / 其它 module）走 TSModuleDeclaration 分支
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(
+        `${okBlock}\nnamespace TopLevelNs { export const a: number; }`,
+        'pi-bot/client',
+        'sample.d.ts',
+      ),
+    /TSModuleDeclaration/,
+  );
+  // 顶层裸 module（无 declare）纵深校验拒绝
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(
+        `module 'pi-bot/client' { export const slots: unknown; }`,
+        'pi-bot/client',
+        'sample.d.ts',
+      ),
+    /必须是 declare module 形态/,
+  );
+});
+
+test('#1147 合后复审 P2 三斜线 /// <reference>：位置/大小写/分隔符/指令形式变体一律抛错', () => {
+  const okBlock = `declare module 'pi-bot/client' { export const slots: unknown; }`;
+  const directives = [
+    '/// <reference path="./sneaky.d.ts" />',
+    '/// <Reference path="./sneaky.d.ts" />',
+    '/// <REFERENCE path="./sneaky.d.ts" />',
+    '/// <ReFeReNcE path="./sneaky.d.ts" />',
+    '///<reference path="./sneaky.d.ts" />',
+    '///<Reference path="./sneaky.d.ts" />',
+    '///\t<reference path="./sneaky.d.ts" />',
+    '/// <reference types="node" />',
+    '/// <reference lib="es2022" />',
+    '/// <reference no-default-lib="true" />',
+  ];
+  for (const directive of directives) {
+    for (const [where, source] of [
+      ['文件头', `${directive}\n${okBlock}`],
+      ['文件尾', `${okBlock}\n${directive}`],
+    ] as const) {
+      assert.throws(
+        () => parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts'),
+        /三斜线/,
+        `${where} ${directive}`,
+      );
+    }
+  }
+  // shebang 前缀与 CR-only 行尾不影响识别
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(
+        `#!/usr/bin/env node\n/// <Reference path="./sneaky.d.ts" />\n${okBlock}`,
+        'pi-bot/client',
+        'sample.d.ts',
+      ),
+    /三斜线/,
+  );
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(
+        `${okBlock}\r/// <REFERENCE path="./sneaky.d.ts" />`,
+        'pi-bot/client',
+        'sample.d.ts',
+      ),
+    /三斜线/,
+  );
+});
+
+test('#1147 合后复审 P3 顶层 export 包装的 module 声明命中「嵌套的 module 块」分支', () => {
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(
+        `export declare module 'pi-bot/client' { export const a: string }`,
+        'pi-bot/client',
+        'sample.d.ts',
+      ),
+    /嵌套的 module 'pi-bot\/client' 块/,
+  );
 });

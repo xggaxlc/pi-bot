@@ -31,9 +31,15 @@
  *   与 export interface 同名（无论先后）或重复 `export type`、重复 `const`（含 `export const` 混用，不论顺序）
  *   一律抛错；
  * - 模块块识别递归扫描整棵 AST：只允许**顶层** `declare module '<specifier>'`；嵌套的
- *   `module '<specifier>' { … }`（写在 `declare global` / 其它 `declare module` / 目标块内）会被 TS binder
- *   合并进目标模块，一律抛错；其它任何 `TSModuleDeclaration`（`declare global`、`declare module 'other'`、
- *   `declare namespace`、点号 namespace 等）无论顶层还是嵌套一律抛错（PR #1143 合后复审 P2）。
+ *   `module '<specifier>' { … }`（写在 `declare global` / 其它 `declare module` / 目标块内 / export 包装内）
+ *   会被 TS binder 合并进目标模块，一律抛错；其它任何 `TSModuleDeclaration`（`declare global`、
+ *   `declare module 'other'`、`declare namespace`、点号 namespace 等）无论顶层还是嵌套一律抛错
+ *   （PR #1143 合后复审 P2）；
+ * - 块外顶层语句：`program.body` 只允许目标 `declare module '<specifier>'` 块（真实文件形态：
+ *   kind=module、declare=true）；块外任何其它顶层语句（export / export default / import / type /
+ *   interface / let / class / function / enum / 表达式 / 裸语句…）一律抛错（#1147 合后复审 P2）；
+ * - 三斜线 `/// <reference …>` 指令不进 AST 但能拉入外部声明合并进目标模块：入口按原始源码文本直接抛错
+ *   （大小写不敏感 `/i`：`/// <Reference …>` / `///<reference …>` / tab 分隔 / CR 行尾等变体一视同仁）。
  */
 import { parseSync } from 'oxc-parser';
 
@@ -262,11 +268,14 @@ function collectNamedExportDeclaration(
 }
 
 /**
- * 递归扫描整棵 program AST 找出所有 `TSModuleDeclaration`（PR #1143 合后复审 P2）：
- * - 只允许顶层 `declare module '<specifier>'`（string literal id）；嵌套的 `module '<specifier>' { … }`
- *   会被 TS binder 合并进目标模块（skipLibCheck 下 tsc 不报错但消费端能看到额外导出/字段），直接抛错；
+ * 递归扫描整棵 program AST 找出所有 `TSModuleDeclaration`（PR #1143 合后复审 P2 + #1147 合后复审 P2）：
+ * - 顶层只允许 `declare module '<specifier>'`（string literal id、kind module、declare true），
+ *   且 `program.body` 不允许任何其它顶层语句（块外 export/import/type/let/… 会改变文件模块形状并暴露给
+ *   消费者，skipLibCheck 下 tsc 不报错但运行时 shim 没有这些导出）；
+ * - 嵌套的 `module '<specifier>' { … }`（写在 `declare global` / 其它 `declare module` / 目标块内 /
+ *   顶层 export 包装里）会被 TS binder 合并进目标模块，一律抛错；
  * - 其它任何 `TSModuleDeclaration`（`declare global`、`declare module 'other'`、`declare namespace`、
- *   点号 namespace）无论顶层还是嵌套一律抛错（以前用 filter 跳过非匹配顶层块正是绕过面）。
+ *   点号 namespace）无论顶层还是嵌套一律抛错。
  */
 function collectModuleBlocks(
   programBody: AstNode[],
@@ -276,10 +285,10 @@ function collectModuleBlocks(
   const blocks: AstNode[] = [];
   let moduleBlockCount = 0;
 
-  const scan = (node: any, nested: boolean): void => {
+  const scanNestedStatements = (node: any): void => {
     if (!node || typeof node !== 'object') return;
     if (Array.isArray(node)) {
-      for (const child of node) scan(child, nested);
+      for (const child of node) scanNestedStatements(child);
       return;
     }
     if (typeof node.type !== 'string') return;
@@ -292,29 +301,50 @@ function collectModuleBlocks(
             `（只接受顶层 declare module '${specifier}'；declare global / 其它 module / namespace 一律不允许）`,
         );
       }
-      if (nested) {
-        throw new Error(
-          `${fileName} 出现嵌套的 module '${specifier}' 块（会被 TS 声明合并进目标模块，fail-closed）`,
-        );
-      }
-      moduleBlockCount += 1;
-      const block = node.body;
-      if (!block || block.type !== 'TSModuleBlock') {
-        throw new Error(
-          `${fileName} 的 declare module '${specifier}' 不是普通模块块（body=${block?.type ?? 'missing'}）`,
-        );
-      }
-      blocks.push(block);
-      // 匹配块的内部语句由白名单逐条校验（块内出现 TSModuleDeclaration 会以「不在白名单内的语句」被拒绝）。
-      return;
+      throw new Error(
+        `${fileName} 出现嵌套的 module '${specifier}' 块（会被 TS 声明合并进目标模块，fail-closed）`,
+      );
     }
     for (const key of Object.keys(node)) {
       if (key === 'type' || key === 'start' || key === 'end' || key === 'span') continue;
-      scan(node[key], true);
+      scanNestedStatements(node[key]);
     }
   };
 
-  for (const stmt of programBody) scan(stmt, false);
+  for (const stmt of programBody) {
+    if (stmt.type !== 'TSModuleDeclaration') {
+      // 块外顶层语句一律不允许；先递归看是否藏有 module 声明，以便给出更具体的「嵌套块」错误。
+      scanNestedStatements(stmt);
+      throw new Error(
+        `${fileName} 出现不在 fail-closed 白名单内的顶层语句 ${stmt.type}` +
+          `（declare module '${specifier}' 块外不允许任何其它顶层语句，fail-closed）`,
+      );
+    }
+    const id = stmt.id;
+    const isStringLiteral = id?.type === 'Literal' || id?.type === 'StringLiteral';
+    if (!isStringLiteral || id.value !== specifier) {
+      throw new Error(
+        `${fileName} 出现不在 fail-closed 白名单内的 TSModuleDeclaration` +
+          `（只接受顶层 declare module '${specifier}'；declare global / 其它 module / namespace 一律不允许）`,
+      );
+    }
+    if (stmt.kind !== 'module' || stmt.declare !== true) {
+      throw new Error(
+        `${fileName} 顶层 module '${specifier}' 必须是 declare module 形态` +
+          `（kind=${stmt.kind ?? 'missing'}, declare=${stmt.declare}，fail-closed）`,
+      );
+    }
+    moduleBlockCount += 1;
+    const block = stmt.body;
+    if (!block || block.type !== 'TSModuleBlock') {
+      throw new Error(
+        `${fileName} 的 declare module '${specifier}' 不是普通模块块（body=${block?.type ?? 'missing'}）`,
+      );
+    }
+    blocks.push(block);
+    // 匹配块的内部语句由白名单逐条校验（块内出现 TSModuleDeclaration 会以「不在白名单内的语句」被拒绝）。
+  }
+
   return { blocks, moduleBlockCount };
 }
 
@@ -324,6 +354,12 @@ export function parseAmbientModuleExports(
   fileName = 'ambient.d.ts',
   options: ParseAmbientModuleExportsOptions = {},
 ): AmbientModuleExports {
+  // 三斜线引用指令是注释、不进 AST，但可把其它 .d.ts 的 declare module 合并进目标模块（fail-closed 不支持）。
+  if (/\/\/\/\s*<reference\s/i.test(source)) {
+    throw new Error(
+      `${fileName} 含有三斜线 /// <reference …> 指令（可拉入外部声明合并进目标模块，fail-closed 不支持）`,
+    );
+  }
   const { program, errors } = parseSync(fileName, source);
   const fatal = (errors ?? []).filter((e: any) => (e?.severity ?? 'Error') === 'Error');
   if (fatal.length > 0) {
