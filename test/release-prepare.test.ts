@@ -601,7 +601,11 @@ test('复用 CI：一直 in_progress 到超时上限 → 非零退出、报超�
       PI_BOT_RELEASE_CI_POLL_SECONDS: '0.3',
     });
     assertCiRejected(ctx, res, /等待基线 CI 超时/);
-    assert.ok(res.durationMs >= 1500 && res.durationMs < 20000, `超时时长应在合理范围，实测 ${res.durationMs}ms`);
+    // 下限推导：脚本用 bash SECONDS 整秒计时（start_sec = floor(t0)，elapsed = floor(t) - floor(t0)），
+    // 超时判断为 poll_no > 0 且 elapsed >= 2。floor(t) - floor(t0) >= 2 最早在真实经过时间 > (2 - 1) = 1s 时
+    // 就可能成立（t0 小数部分趋近 1），与单次轮询步进（0.3s + 查询开销）对齐后退出，再加上 t0 之前的启动开销。
+    // 因此真实墙钟下界严格大于 1000ms（默认上限 1800s 时同样误差 < 1s）；上界仍远小于 20000ms。
+    assert.ok(res.durationMs >= 1000 && res.durationMs < 20000, `超时时长应在合理范围（整秒计时理论下界 >1000ms），实测 ${res.durationMs}ms`);
     const progressCount = (res.stdout.match(/仍在进行（status=/g) ?? []).length;
     assert.ok(progressCount >= 2, `超时前应多次打印进度，实际 ${progressCount} 次`);
   } finally {

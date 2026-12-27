@@ -32,6 +32,21 @@ import {
   withSdkAdapter,
 } from './helpers/fake-feishu-lark.js';
 
+/** 给没有内建超时的等待（handler 进入信号、conn.close、fake.close）加有界超时，超时时报出具体步骤名。 */
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`timed out after ${timeoutMs}ms waiting for: ${label}`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 test('importing lark-platform does not load @larksuiteoapi/node-sdk', () => {
   const source = fs.readFileSync('kernel-plugins/feishu/server/lark-platform.ts', 'utf8');
   assert.doesNotMatch(source, /^\s*import\s+(?!type\b).*@larksuiteoapi\/node-sdk/m, 'must not statically import SDK');
@@ -267,7 +282,7 @@ test('connect: configures WSClient timeouts/silent logger, avoids LarkChannel, a
     assert.equal(capturedWsParams?.autoReconnect, true);
     assert.equal(capturedWsParams?.loggerLevel, sdk.LoggerLevel.error);
 
-    await waitFor(() => states.includes('connected') && fake.sockets.length === 1, 'initial connect');
+    await waitFor(() => states.includes('connected') && fake.sockets.length === 1, 'initial connect: client state connected and 1 server ws socket', 5_000);
     const ws1 = fake.sockets[0]!;
 
     fake.sendEvent(ws1, 'om_slow', messageEvent({
@@ -278,7 +293,7 @@ test('connect: configures WSClient timeouts/silent logger, avoids LarkChannel, a
         { key: '@_user_2', id: { open_id: 'ou_alice' }, name: 'Alice' },
       ],
     }));
-    await firstEnteredP;
+    await withTimeout(firstEnteredP, 5_000, 'om_slow handler entered (firstEnteredP)');
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(fake.acks.length, 0, 'must not ack while onMessage is pending');
     releaseFirst();
@@ -308,7 +323,7 @@ test('connect: configures WSClient timeouts/silent logger, avoids LarkChannel, a
     ]);
 
     ws1.close();
-    await waitFor(() => fake.sockets.length >= 2 && states.filter((s) => s === 'connected').length >= 2, 'reconnect');
+    await waitFor(() => fake.sockets.length >= 2 && states.filter((s) => s === 'connected').length >= 2, 'reconnect: 2 server sockets and 2 connected states', 5_000);
     assert.ok(states.includes('disconnected'));
 
     const ws2 = fake.sockets[1]!;
@@ -369,19 +384,20 @@ test('connect: configures WSClient timeouts/silent logger, avoids LarkChannel, a
     assert.equal(byId.get('om_no_sender_id')?.senderOpenId, '');
 
     // Close waits for in-flight handlers, is idempotent, and suppresses further dispatches.
-    await Promise.all([conn.close(), conn.close()]);
-    await conn.close();
+    await withTimeout(Promise.all([conn.close(), conn.close()]), 10_000, 'parallel idempotent conn.close()');
+    await withTimeout(conn.close(), 10_000, 'repeated conn.close()');
     const countAfterClose = messages.length;
     assert.equal(states.at(-1), 'disconnected');
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(messages.length, countAfterClose);
     assertNoCanaries(cap.entries.join('\n'), 'console');
     } finally {
-      await conn?.close();
+      releaseFirst();
+      await withTimeout(conn?.close() ?? Promise.resolve(), 10_000, 'cleanup conn.close() after connect test');
     }
   } finally {
     cap.restore();
-    await fake.close();
+    await withTimeout(fake.close(), 10_000, 'fake.close() after connect test');
   }
 });
 
@@ -586,6 +602,7 @@ test('connect.close waits for in-flight handler and suppresses post-close dispat
     sendJson(res, 404, { code: 404, msg: 'not found' });
   });
   let conn: { close(): Promise<void> } | undefined;
+  let releaseInFlight: (() => void) | undefined;
   try {
     const platform = createLarkPlatformWith({ credentials: () => undefined }, { apiDomain: fake.baseUrl });
     assert.equal(await platform.memberName(APP_ID, CHAT_ID_CANARY, OPEN_ID_CANARY), '');
@@ -604,8 +621,8 @@ test('connect.close waits for in-flight handler and suppresses post-close dispat
 
     let entered!: () => void;
     const enteredP = new Promise<void>((r) => { entered = r; });
-    let release!: () => void;
-    const gate = new Promise<void>((r) => { release = r; });
+    const gate = new Promise<void>((r) => { releaseInFlight = r; });
+    const states: string[] = [];
     let finished = false;
     let received = 0;
 
@@ -617,23 +634,26 @@ test('connect.close waits for in-flight handler and suppresses post-close dispat
         finished = true;
       },
       onGroupLost: async () => {},
-      onState: () => {},
+      onState: (s) => states.push(s),
     });
-    await waitFor(() => fake.sockets.length === 1, 'ws connected');
+    // 服务端 fake.sockets.length === 1 只代表 TCP 升级完成；SDK 在 onReady(connected) 之前才由 communicate() 挂好
+    // ws 'message' 监听（ws.start 本身不等待握手完成）。必须同时等客户端 connected，否则事件帧可能在监听挂上前到达而丢失。
+    await waitFor(() => states.includes('connected') && fake.sockets.length === 1, 'close test: client state connected and 1 server ws socket', 5_000);
     fake.sendEvent(fake.sockets[0]!, 'om_inflight', messageEvent({ messageId: 'om_inflight', content: JSON.stringify({ text: 'hi' }) }));
-    await enteredP;
+    await withTimeout(enteredP, 5_000, 'om_inflight handler entered (enteredP)');
     let closeResolved = false;
     const closeP = conn.close().then(() => { closeResolved = true; });
     await new Promise((r) => setTimeout(r, 40));
     assert.equal(closeResolved, false, 'close must wait for in-flight handler');
-    release();
-    await closeP;
+    releaseInFlight?.();
+    await withTimeout(closeP, 10_000, 'conn.close() after releasing in-flight handler');
     assert.equal(finished, true);
     assert.equal(received, 1);
     assertNoCanaries(cap.entries.join('\n'), 'console');
   } finally {
-    await conn?.close();
+    releaseInFlight?.();
+    await withTimeout(conn?.close() ?? Promise.resolve(), 10_000, 'cleanup conn.close() after close test');
     cap.restore();
-    await fake.close();
+    await withTimeout(fake.close(), 10_000, 'fake.close() after close test');
   }
 });
