@@ -124,7 +124,9 @@ export class MemoryService {
     const bot = input.bot ?? (await this.deps.whoIs(input.conversationId!)).bot;
     const query = input.query.trim();
     if (!query) return '请给出检索关键词。';
-    const limit = Math.min(Math.max(input.limit ?? 8, 1), 30);
+    const rawLimit = input.limit ?? 8;
+    const normalizedLimit = Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 8;
+    const limit = Math.min(Math.max(normalizedLimit, 1), 30);
     const parts: string[] = [];
     let docHits = 0;
     let chunkHits = 0;
