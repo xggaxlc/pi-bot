@@ -1,19 +1,13 @@
-import { createLogger } from '../../log.js';
 import { MAX_SCREENSHOT_BASE64_CHARS } from '../../plugins/browser-ext.js';
+import { ACP_APPROVAL_WAIT_MS, awaitApprovalDecision, releaseConversationApprovals } from '../acp/approval-wait.js';
 import type { PluginServices } from '../services.js';
 import type { OneShotApprovalScope } from './approval-ticket.js';
-import { delayWithSignals } from './formatting.js';
 import type {
   AcpBridgeSessionContext,
   AcpPlatformBridgeOptions,
   BridgeToolContentBlock,
   BridgeToolResult,
 } from './types.js';
-
-const log = createLogger('acp-platform-bridge');
-
-export const ACP_APPROVAL_WAIT_MS = 5 * 60 * 1000;
-const ACP_APPROVAL_POLL_MS = 250;
 
 export interface BridgeApprovalDeps {
   getServices: () => PluginServices | undefined;
@@ -24,47 +18,6 @@ export interface BridgeApprovalDeps {
 }
 
 export type BridgeApprovalVerdict = Awaited<ReturnType<PluginServices['evaluateCall']>>;
-
-export function releaseConversationApprovals(services: PluginServices, conversationId: string): void {
-  if (typeof services.releaseApprovals === 'function') {
-    services.releaseApprovals(conversationId);
-    return;
-  }
-  try {
-    const released = services.db.releasePendingApprovalsForConversation(conversationId);
-    for (const row of released) {
-      services.events.publish({ type: 'approval_resolved', data: { id: row.id, status: row.status } });
-    }
-  } catch (error) {
-    log.warn(`releasing pending approvals of ${conversationId} failed:`, error);
-  }
-}
-
-async function waitForApprovalFallback(
-  services: PluginServices,
-  conversationId: string,
-  approvalId: string,
-  signal: AbortSignal | undefined,
-  waitMs: number,
-  isTurnAborted: () => boolean,
-): Promise<'allowed' | 'denied' | 'aborted' | 'timeout'> {
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    if (signal?.aborted || isTurnAborted()) {
-      releaseConversationApprovals(services, conversationId);
-      return 'aborted';
-    }
-    const row = services.db.getApproval(approvalId);
-    if (!row) return 'denied';
-    if (row.status === 'allowed') return 'allowed';
-    if (row.status === 'denied' || row.status === 'expired') return 'denied';
-    if (Date.now() >= deadline) {
-      releaseConversationApprovals(services, conversationId);
-      return 'timeout';
-    }
-    await delayWithSignals(ACP_APPROVAL_POLL_MS, signal);
-  }
-}
 
 export async function awaitBridgeToolApproval(input: {
   deps: BridgeApprovalDeps;
@@ -150,29 +103,13 @@ export async function awaitBridgeToolApproval(input: {
         }
         const waitMs = Math.max(10, deps.options.approvalWaitMs ?? ACP_APPROVAL_WAIT_MS);
         const signal = deps.getTurnAbort?.(context.conversationId);
-        let decision: 'allowed' | 'denied' | 'aborted' | 'timeout';
-        if (services.waitForApprovalDecision) {
-          const outcome = await services.waitForApprovalDecision(deferred.approval.id, {
-            signal,
-            timeoutMs: waitMs,
-          });
-          if (outcome.kind === 'decided') {
-            decision = outcome.approval.status === 'allowed' ? 'allowed' : 'denied';
-          } else {
-            releaseConversationApprovals(services, context.conversationId);
-            decision = outcome.kind;
-          }
-        } else {
-          decision = await waitForApprovalFallback(
-            services,
-            context.conversationId,
-            deferred.approval.id,
-            signal,
-            waitMs,
-            isTurnAborted,
-          );
-        }
-        if (decision === 'denied') {
+        const decision = await awaitApprovalDecision(services, deferred.approval.id, {
+          timeoutMs: waitMs,
+          conversationId: context.conversationId,
+          signals: [signal],
+          isAborted: isTurnAborted,
+        });
+        if (decision.status === 'denied') {
           return {
             ok: false,
             result: {
@@ -181,10 +118,10 @@ export async function awaitBridgeToolApproval(input: {
             },
           };
         }
-        if (decision === 'aborted' || isTurnAborted()) {
+        if (decision.status === 'aborted' || isTurnAborted()) {
           return { ok: false, result: abortedResult };
         }
-        if (decision === 'timeout') {
+        if (decision.status === 'timeout') {
           const minutes = Math.max(1, Math.round(waitMs / 60_000));
           return {
             ok: false,

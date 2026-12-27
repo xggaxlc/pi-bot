@@ -1749,7 +1749,7 @@ test('14. CodeBuddy DeferExecuteTool 权限闸安全解包、preset=open/alwaysA
   const realFollow = createAcpPermissionHandler({
     services: {
       ...realApprovals,
-      // Match PlatformServices' `waitForApprovalDecision` contract deterministically so Node 22 doesn't exit on `pollApprovalFallback`'s unref'd timer.
+      // Match PlatformServices' `waitForApprovalDecision` contract deterministically so Node 22 doesn't exit on `awaitApprovalDecision`'s unref'd fallback poll timer.
       waitForApprovalDecision: async () => ({ kind: 'timeout' as const }),
     } as any,
     botId: 'bot-cb',

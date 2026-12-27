@@ -9,6 +9,7 @@ import { resolveRemoteEnvironment } from '../../plugins/remote-tools.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 // secrets 硬规则统一走 ./tool-paths.js -> ../approval-helpers.js
 import type { PluginServices } from '../services.js';
+import { ACP_APPROVAL_WAIT_MS, awaitApprovalDecision } from './approval-wait.js';
 import {
   mergeShellFieldScans,
   unwrapDeferExecuteToolInput,
@@ -46,9 +47,6 @@ import {
   WRITE_LIKE_TOOL_KINDS,
   type ToolPathOwnership,
 } from './tool-paths.js';
-
-const DEFAULT_APPROVAL_WAIT_MS = 5 * 60 * 1000;
-const FALLBACK_POLL_MS = 250;
 
 const log = createLogger('acp-permission-gate');
 
@@ -515,34 +513,6 @@ function mapAcpPermissionToolCall(
   };
 }
 
-async function pollApprovalFallback(
-  services: PluginServices,
-  approvalId: string,
-  opts: { signal?: AbortSignal; timeoutMs: number },
-): Promise<'allowed' | 'denied' | 'aborted' | 'timeout'> {
-  const deadline = Date.now() + opts.timeoutMs;
-  for (;;) {
-    if (opts.signal?.aborted) return 'aborted';
-    const row = services.db.getApproval(approvalId);
-    if (!row || row.status === 'denied' || row.status === 'expired') return 'denied';
-    if (row.status === 'allowed') return 'allowed';
-    if (Date.now() >= deadline) return 'timeout';
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        opts.signal?.removeEventListener('abort', done);
-        resolve();
-      };
-      const timer = setTimeout(done, FALLBACK_POLL_MS);
-      timer.unref?.();
-      opts.signal?.addEventListener('abort', done, { once: true });
-    });
-  }
-}
-
 /**
  * Bridge ACP `session/request_permission` requests to pi-bot's security policy & `SafetyApprovalCard` popup.
  */
@@ -736,39 +706,18 @@ export function createAcpPermissionHandler(
     }
 
     const approval = deferred.approval;
-    const timeoutMs = Math.max(10, input.approvalWaitMs ?? DEFAULT_APPROVAL_WAIT_MS);
-    if (input.services.waitForApprovalDecision) {
-      const outcome = await input.services.waitForApprovalDecision(approval.id, {
-        signal: input.signal,
-        timeoutMs,
-      });
-      if (outcome.kind === 'decided') {
-        if (outcome.approval.status === 'allowed') {
-          if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
-          if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool, isKernelAcpTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
-          return selectAllowPermissionOutcome(options, Boolean(outcome.approval.remember));
-        }
-        return selectRejectPermissionOutcome(options);
-      }
-      input.services.releaseApprovals?.(input.conversationId);
-      if (outcome.kind === 'aborted') {
-        return { outcome: { outcome: 'cancelled' } };
-      }
-      return selectRejectPermissionOutcome(options);
-    }
-
-    const fallback = await pollApprovalFallback(input.services, approval.id, {
-      signal: input.signal,
+    const timeoutMs = Math.max(10, input.approvalWaitMs ?? ACP_APPROVAL_WAIT_MS);
+    const decision = await awaitApprovalDecision(input.services, approval.id, {
       timeoutMs,
+      conversationId: input.conversationId,
+      signals: [input.signal],
     });
-    if (fallback === 'allowed') {
+    if (decision.status === 'allowed') {
       if (input.signal?.aborted) return { outcome: { outcome: 'cancelled' } };
-      const latest = input.services.db.getApproval(approval.id);
       if (info.trustedPlatformTool && isOneShotApprovalPlatformTool(info.trustedPlatformTool, isKernelAcpTool)) input.onPlatformToolApproved?.(info.trustedPlatformTool, mapped.evalArgs, { approvalId: approval.id });
-      return selectAllowPermissionOutcome(options, Boolean(latest?.remember));
+      return selectAllowPermissionOutcome(options, decision.remember);
     }
-    input.services.releaseApprovals?.(input.conversationId);
-    if (fallback === 'aborted') {
+    if (decision.status === 'aborted') {
       return { outcome: { outcome: 'cancelled' } };
     }
     return selectRejectPermissionOutcome(options);

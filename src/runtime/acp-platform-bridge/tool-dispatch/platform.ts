@@ -1,17 +1,12 @@
 import crypto from 'node:crypto';
 import { BACKGROUND_CONTEXT, awaitWithContext, withAbortSignal } from '@earendil-works/chord/context';
-import { createLogger } from '../../../log.js';
+import { ACP_APPROVAL_WAIT_MS, awaitApprovalDecision, releaseConversationApprovals } from '../../acp/approval-wait.js';
 import { executeRemoteBash, formatEnvListText, resolveRemoteEnvironment } from '../../../plugins/remote-tools.js';
 import { wrapExternal } from '../../../security/external-content.js';
 import type { PluginServices } from '../../services.js';
 import { appendBoundedTail, delayWithSignals } from '../formatting.js';
 import type { AcpBridgeSessionContext, BridgeToolResult, HostedRemoteBashJob } from '../types.js';
 
-const log = createLogger('acp-platform-bridge');
-
-/** 审批卡等多久；超时按拒绝处理并撤回卡片（fail-closed，绝不“先跑后批”）。 */
-const ACP_APPROVAL_WAIT_MS = 5 * 60 * 1000;
-const ACP_APPROVAL_POLL_MS = 250;
 /** 外部 ACP 客户端单次 MCP 调用通常有 3 分钟超时；桥接等待最多 120 秒，超窗自动转托管返 jobId。 */
 export const DEFAULT_REMOTE_SYNC_WAIT_MS = 120 * 1000;
 const COMPLETED_REMOTE_JOB_TTL_MS = 10 * 60 * 1000;
@@ -360,7 +355,7 @@ export class RemoteBashHost {
       job.abortController.abort();
     }
     if (wasWaitingApproval && services) {
-      this.releaseApprovals(services, job.conversationId);
+      releaseConversationApprovals(services, job.conversationId);
     }
   }
 
@@ -417,64 +412,28 @@ export class RemoteBashHost {
     if (deferred.status === 'approved') return { status: 'approved' };
 
     const approval = deferred.approval;
-    const decision = await this.waitForApproval(
-      services,
-      context.conversationId,
-      approval.id,
-      jobAbortSignal,
-    );
-    if (decision === 'allowed') return { status: 'approved' };
-    if (decision === 'denied') {
+    const waitMs = Math.max(1, this.deps.getApprovalWaitMs() ?? ACP_APPROVAL_WAIT_MS);
+    const decision = await awaitApprovalDecision(services, approval.id, {
+      timeoutMs: waitMs,
+      conversationId: context.conversationId,
+      // remote_bash 这条路径一直按库轮询等审批（不依赖可选的 waitForApprovalDecision），保持原语义。
+      useServiceWaiter: false,
+      signals: () => [this.deps.getTurnAbort(context.conversationId), jobAbortSignal],
+    });
+    if (decision.status === 'allowed') return { status: 'approved' };
+    if (decision.status === 'denied') {
       return {
         status: 'refused',
         message: `用户拒绝了这次远程命令（${approval.capability}），命令没有执行。不要重试同一条命令，把要做什么写进回复里问用户。`,
       };
     }
-    if (decision === 'aborted') {
+    if (decision.status === 'aborted') {
       return { status: 'refused', message: '本轮已中止，等待审批的远程命令没有执行。' };
     }
-    const minutes = Math.max(1, Math.round((this.deps.getApprovalWaitMs() ?? ACP_APPROVAL_WAIT_MS) / 60_000));
+    const minutes = Math.max(1, Math.round(waitMs / 60_000));
     return {
       status: 'refused',
       message: `等待用户审批超过 ${minutes} 分钟，远程命令没有执行；审批卡已撤回。要跑就重新发起，等用户在场时确认。`,
     };
-  }
-
-  private async waitForApproval(
-    services: PluginServices,
-    conversationId: string,
-    approvalId: string,
-    jobAbortSignal?: AbortSignal,
-  ): Promise<'allowed' | 'denied' | 'aborted' | 'timeout'> {
-    const waitMs = Math.max(1, this.deps.getApprovalWaitMs() ?? ACP_APPROVAL_WAIT_MS);
-    const deadline = Date.now() + waitMs;
-    for (;;) {
-      const signal = this.deps.getTurnAbort(conversationId);
-      if (signal?.aborted || jobAbortSignal?.aborted) {
-        this.releaseApprovals(services, conversationId);
-        return 'aborted';
-      }
-      const row = services.db.getApproval(approvalId);
-      if (!row) return 'denied';
-      if (row.status === 'allowed') return 'allowed';
-      if (row.status === 'denied' || row.status === 'expired') return 'denied';
-      if (Date.now() >= deadline) {
-        this.releaseApprovals(services, conversationId);
-        return 'timeout';
-      }
-      await delayWithSignals(ACP_APPROVAL_POLL_MS, signal, jobAbortSignal);
-    }
-  }
-
-  /** 撤回这个会话里还挂着的审批卡（超时 / 中止）：之后再点“批准”是 409，而不是一条没人等的放行。 */
-  private releaseApprovals(services: PluginServices, conversationId: string): void {
-    try {
-      const released = services.db.releasePendingApprovalsForConversation(conversationId);
-      for (const row of released) {
-        services.events.publish({ type: 'approval_resolved', data: { id: row.id, status: row.status } });
-      }
-    } catch (error) {
-      log.warn(`releasing pending approvals of ${conversationId} failed:`, error);
-    }
   }
 }
