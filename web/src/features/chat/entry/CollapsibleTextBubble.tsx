@@ -43,13 +43,13 @@ export const CollapsibleTextBubble: React.FC<CollapsibleTextBubbleProps> = ({
   const isCollapsed = collapsible && !expanded;
 
   return (
-    <div className="relative flex flex-col items-end min-w-0 max-w-[min(85%,600px)]">
+    <div className="relative flex w-fit flex-col items-end min-w-0 max-w-[min(85%,600px)]">
       <div data-user-bubble="" data-animate-enter={animateEnter ? 'true' : undefined} className="relative min-w-0 max-w-full rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
         <div
           className={
             isCollapsed
-              ? 'px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words [overflow-wrap:anywhere] font-sans select-text'
-              : 'px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words [overflow-wrap:anywhere] font-sans select-text'
+              ? 'w-max max-w-full px-4 pt-2.5 pb-8 max-h-[168px] overflow-hidden whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
+              : 'w-max max-w-full px-4 py-2.5 whitespace-pre-wrap text-[14px] leading-[1.6] break-words font-sans select-text'
           }
         >
           {leading}
