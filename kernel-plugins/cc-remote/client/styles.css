@@ -1,0 +1,322 @@
+.pibot-cc-remote {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.pibot-cc-remote-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pibot-cc-remote-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pibot-cc-remote-subtitle {
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.pibot-cc-remote-card {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-lg, 10px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pibot-cc-remote-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pibot-cc-remote-section-head > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.pibot-cc-remote-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pibot-cc-remote-muted {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+  margin: 0;
+}
+
+.pibot-cc-remote-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pibot-cc-remote-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pibot-cc-remote-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-2, var(--bg-surface));
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.pibot-cc-remote-badge-ok {
+  color: color-mix(in srgb, #10b981 78%, var(--text-primary));
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.pibot-cc-remote-badge-warn {
+  color: color-mix(in srgb, #f59e0b 80%, var(--text-primary));
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.pibot-cc-remote-badge-err {
+  color: color-mix(in srgb, #ef4444 78%, var(--text-primary));
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.pibot-cc-remote-alert {
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.pibot-cc-remote-alert-err {
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+  color: color-mix(in srgb, #ef4444 78%, var(--text-primary));
+}
+
+.pibot-cc-remote-alert-warn {
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+  color: color-mix(in srgb, #f59e0b 80%, var(--text-primary));
+}
+
+.pibot-cc-remote-alert-ok {
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.1);
+  color: color-mix(in srgb, #10b981 78%, var(--text-primary));
+}
+
+.pibot-cc-remote-alert-info {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.pibot-cc-remote-kv {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 6px 10px;
+  font-size: 11.5px;
+  align-items: start;
+}
+
+.pibot-cc-remote-kv-label {
+  color: var(--text-muted);
+}
+
+.pibot-cc-remote-kv-value {
+  color: var(--text-primary);
+  min-width: 0;
+  word-break: break-all;
+}
+
+.pibot-cc-remote-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+.pibot-cc-remote-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pibot-cc-remote-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.pibot-cc-remote-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: var(--radius-md, 8px);
+  padding: 7px 10px;
+  font-size: 12px;
+  outline: none;
+  min-width: 0;
+}
+
+.pibot-cc-remote-input:focus {
+  border-color: var(--accent-brand);
+}
+
+.pibot-cc-remote-source-group {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pibot-cc-remote-source-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.pibot-cc-remote-source-btn-active {
+  border-color: var(--accent-brand);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.pibot-cc-remote-check {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.pibot-cc-remote-check input[type="checkbox"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.pibot-cc-remote-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.pibot-cc-remote-progress-bar {
+  height: 100%;
+  background: var(--accent-brand);
+  transition: width 0.15s ease;
+}
+
+.pibot-cc-remote-pre {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.pibot-cc-remote-cmd-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.pibot-cc-remote-cmd-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pibot-cc-remote-bot-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+@media (max-width: 640px) {
+  .pibot-cc-remote-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pibot-cc-remote-kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .pibot-cc-remote-kv-value {
+    margin-bottom: 6px;
+  }
+
+  .pibot-cc-remote-cmd-box {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pibot-cc-remote-actions > * {
+    flex: 1 1 auto;
+  }
+}

@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-builtin-ext-mcp-'));
+// realpath TMPDIR on macOS (/var -> /private/var) so audit cwd comparisons match kernel realpath.
+const testRoot = fs.realpathSync(
+  fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-builtin-ext-mcp-')),
+);
 const homeDir = path.join(testRoot, 'home');
 const dataDir = path.join(testRoot, 'data');
 const secretsDir = path.join(dataDir, 'secrets');
