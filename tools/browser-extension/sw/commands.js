@@ -1506,17 +1506,17 @@ async function dispatchKey(tab, spec) {
   }
 }
 
-async function dispatchHover(tab, x, y) {
-  await attachDebugger(tab.id);
+async function dispatchHover(tabId, x, y) {
+  await attachDebugger(tabId);
   try {
-    await chrome.debugger.sendCommand({ tabId: tab.id }, 'Input.dispatchMouseEvent', {
+    await chrome.debugger.sendCommand({ tabId }, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x,
       y,
       button: 'none',
     });
   } finally {
-    await detachDebugger(tab.id);
+    await detachDebugger(tabId);
   }
 }
 
@@ -1546,9 +1546,10 @@ async function cmdPress(params) {
 async function cmdHover(params) {
   const tab = await resolveTargetTab(params);
   const uid = params.uid;
-  const locator = await resolveLocator(tab, uid);
+  let locator = await resolveLocator(tab, uid);
   const at = await locateWithReanchor(tab, uid, locator);
-  const reanchored = at.locator.reanchored === true;
+  locator = at.locator;
+  const reanchored = locator.reanchored === true;
   const loc = at.loc;
   if (!loc || !loc.found) throw staleUidError(uid, at.re);
   if (loc.covered === true) throw extError('covered', describeCoveredError(uid, loc));
