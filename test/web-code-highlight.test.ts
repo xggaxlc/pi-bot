@@ -103,3 +103,19 @@ test('未注册语言：退化成纯文本，代码正文仍可见、没有 toke
   assert.doesNotMatch(html, /class="token"/, '未注册语言不该出现 Prism 的 token span');
   assert.match(html, /mermaid/, '块头仍然显示原始语言标签，用户能看出这是什么');
 });
+
+test('单行无语言标签的围栏代码块渲染为完整 CodeBlock（不再嵌套浅灰行内胶囊）', async () => {
+  const html = await renderUi(h(MessageRenderer, { content: 'Drive 内容：\n\n```\npibot-2026-12-20 ... 12-26（7 个）\n```\n' }));
+  assert.match(html, /data-code-block/, '单行无语言围栏代码必须走 CodeBlock');
+  assert.match(html, /pibot-2026-12-20/, '代码正文必须保留');
+  assert.doesNotMatch(html, /<pre[^>]*>\s*<code[^>]*bg-\[var\(--bg-surface-2\)\]/, '<pre> 内不得出现行内浅底胶囊 code');
+  // 外层不应再包裸 `<pre>` 产生双层边框/黑底缝
+  assert.doesNotMatch(html, /<pre[^>]*>\s*<div[^>]*data-code-block/, 'CodeBlock 外层不应再套一层裸 <pre>');
+});
+
+test('真正的行内代码（含带语言样式类或无空格短标识符）仍渲染为紧凑行内胶囊', async () => {
+  const html = await renderUi(h(MessageRenderer, { content: '输出 `done` 和 `copies=7`，单字母 `o` 不换行。' }));
+  assert.doesNotMatch(html, /data-code-block/, '行内代码不得渲染成大代码块');
+  const matches = html.match(/<code[^>]*bg-\[var\(--bg-surface-2\)\][^>]*>/g) || [];
+  assert.equal(matches.length, 3, '三个行内标识符都应有紧凑胶囊样式');
+});

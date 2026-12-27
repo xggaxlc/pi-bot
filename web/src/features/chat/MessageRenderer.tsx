@@ -542,6 +542,17 @@ const CodeBlock: React.FC<{ language: string; value: string }> = ({ language, va
  * `onSelectBot` is read through a live ref by the caller, so a fresh closure never invalidates the map and the
  * handler is never stale.
  */
+/** 拍平 Markdown 节点子树为纯文本（用于从 `<pre><code>` 提取代码块原文）。 */
+function flattenMarkdownText(children: React.ReactNode): string {
+  if (typeof children === 'string') return children;
+  if (typeof children === 'number') return String(children);
+  if (Array.isArray(children)) return children.map(flattenMarkdownText).join('');
+  if (React.isValidElement(children)) {
+    return flattenMarkdownText((children.props as { children?: React.ReactNode }).children);
+  }
+  return '';
+}
+
 function buildMarkdownComponents(
   allBots: BotConfig[],
   onSelectBot?: (botId: string) => void,
@@ -549,23 +560,23 @@ function buildMarkdownComponents(
 ): Components {
   const botsById = new Map(allBots.map((bot) => [bot.id, bot]));
   return {
-    // 代码块高亮与一键复制
-    code({ inline, className, children, ...props }: any) {
-      const match = /language-(\w+)/.exec(className || '');
-      const codeString = String(children).replace(/\n$/, '');
-      const hasMultipleLines = codeString.includes('\n');
-
-      // 只有明确指定语言或者有多行时才渲染全宽代码块，否则作为轻量紧凑代码块
-      if (!inline && (match || hasMultipleLines)) {
-        return <CodeBlock language={match ? match[1] : 'text'} value={codeString} />;
+    // 块级代码统一由 `pre` 接管：react-markdown v9 不再给 `code` 传 `inline`，
+    // 无语言标签的单行围栏代码块如果只按 className / 换行判断会被当成行内 `<code>`，
+    // 外面再套皮肤染黑的 `<pre>` 形成「黑盒里贴浅灰胶囊」。在这里直接渲染 CodeBlock（自带外框与复制按钮，不外包 `<pre>`）。
+    pre({ node: _node, children }: any) {
+      if (React.isValidElement(children)) {
+        const codeProps = children.props as { className?: string; children?: React.ReactNode };
+        const match = /language-([\w-]+)/.exec(codeProps.className || '');
+        const value = flattenMarkdownText(codeProps.children).replace(/\n$/, '');
+        return <CodeBlock language={match ? match[1] : 'text'} value={value} />;
       }
-
-      // 紧凑行内代码
+      return <pre>{children}</pre>;
+    },
+    // 真正的行内代码（块级 `<pre>` 已被上面的 `pre` 映射拦截，不会进入这里）。
+    // 不把 `node` 透传到 DOM，避免 React 收到非标准属性警告。
+    code({ node: _node, className: _className, children }: any) {
       return (
-        <code
-          className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] font-mono text-[0.875em] border border-[var(--border-subtle)] [overflow-wrap:anywhere]"
-          {...props}
-        >
+        <code className="px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-primary)] font-mono text-[0.875em] border border-[var(--border-subtle)] [overflow-wrap:anywhere]">
           {children}
         </code>
       );
