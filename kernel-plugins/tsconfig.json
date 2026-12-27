@@ -23,6 +23,10 @@
     "perf-metrics/**/*.ts",
     "perf-metrics/**/*.tsx",
     "app-skins/**/*.ts",
-    "app-skins/**/*.tsx"
+    "app-skins/**/*.tsx",
+    "desktop/**/*.ts",
+    "desktop/**/*.tsx",
+    "feishu/**/*.ts",
+    "feishu/**/*.tsx"
   ]
 }
