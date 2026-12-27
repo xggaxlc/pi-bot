@@ -305,7 +305,7 @@ function createSharedPlugin(pluginId: string, realDir: string, realEntry: string
           const contents = [
             `const __css = ${JSON.stringify(transformed.code)};`,
             `const __reg = globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__;`,
-            `if (typeof __reg === 'function') __reg(${JSON.stringify(pluginId)}, __css);`,
+            `if (typeof __reg === 'function') __reg(${JSON.stringify(pluginId)}, __css, import.meta.url);`,
             `export default __css;`,
           ].join('\n');
           return { contents, loader: 'js' };

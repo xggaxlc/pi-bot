@@ -21,15 +21,54 @@ import type {
 
 declare global {
   // eslint-disable-next-line no-var
-  var __PI_BOT_REGISTER_PLUGIN_CSS__: ((pluginId: string, css: string) => void) | undefined;
+  var __PI_BOT_REGISTER_PLUGIN_CSS__:
+    | ((pluginId: string, css: string, sourceUrl?: string) => void)
+    | undefined;
 }
 
 const pluginStyleElements = new Map<string, HTMLStyleElement[]>();
 const pluginCssCache = new Map<string, { bundleUrl: string; chunks: string[] }>();
 interface CssCapture {
+  owner: KernelClientPluginLoader;
   pluginId: string;
+  bundleUrl: string;
+  gen: number;
   chunks: string[];
-  onElement?: (el: HTMLStyleElement) => void;
+  isActive: () => boolean;
+  onElement: (el: HTMLStyleElement) => void;
+}
+
+function getBundleUrlBase(): string {
+  const loc =
+    typeof window !== 'undefined' && window.location
+      ? window.location
+      : typeof globalThis.location !== 'undefined' && globalThis.location
+        ? globalThis.location
+        : undefined;
+  if (loc) {
+    if (typeof loc.href === 'string' && loc.href) return loc.href;
+    if (typeof loc.origin === 'string' && loc.origin && loc.origin !== 'null') return loc.origin;
+  }
+  return 'http://example.invalid/';
+}
+
+function normalizeBundleModuleUrl(url: string): string {
+  try {
+    const parsed = new URL(url, getBundleUrlBase());
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Matches a CSS caller's `import.meta.url` against the active capture's `bundleUrl`.
+ * Keeps query string (`search`) because `host.ts` versions plugin bundles solely via `?h=<hash>`;
+ * strips only `hash` and resolves relative URLs against the current location.
+ */
+function sameBundleModuleUrl(a: string, b: string): boolean {
+  return normalizeBundleModuleUrl(a) === normalizeBundleModuleUrl(b);
 }
 
 let activeCssCapture: CssCapture | null = null;
@@ -49,13 +88,18 @@ function mountPluginCss(pluginId: string, css: string): HTMLStyleElement | null 
   return style;
 }
 
-function registerPluginCss(pluginId: string, css: string): void {
+function registerPluginCss(pluginId: string, css: string, sourceUrl?: string): void {
   if (!pluginId || !css) return;
-  const el = mountPluginCss(pluginId, css);
-  if (activeCssCapture && activeCssCapture.pluginId === pluginId) {
-    activeCssCapture.chunks.push(css);
-    if (el) activeCssCapture.onElement?.(el);
+  const capture = activeCssCapture;
+  if (!capture || capture.pluginId !== pluginId || !capture.isActive()) {
+    return;
   }
+  if (sourceUrl !== undefined && !sameBundleModuleUrl(sourceUrl, capture.bundleUrl)) {
+    return;
+  }
+  const el = mountPluginCss(pluginId, css);
+  capture.chunks.push(css);
+  if (el) capture.onElement(el);
 }
 
 function clearPluginCss(pluginId: string): void {
@@ -74,28 +118,18 @@ function clearPluginCss(pluginId: string): void {
   }
 }
 
-function pruneUnownedPluginCss(pluginId: string, owned: Set<HTMLStyleElement> | undefined): void {
-  const keep = owned && owned.size > 0 ? owned : null;
-  if (!keep) {
-    clearPluginCss(pluginId);
-    return;
-  }
+function removeOwnedPluginCss(pluginId: string, owned: Set<HTMLStyleElement>): void {
+  if (owned.size === 0) return;
   const list = pluginStyleElements.get(pluginId);
   if (list) {
-    const kept: HTMLStyleElement[] = [];
-    for (const el of list) {
-      if (keep.has(el)) kept.push(el);
-      else el.remove();
-    }
+    const kept = list.filter((el) => !owned.has(el));
     if (kept.length > 0) pluginStyleElements.set(pluginId, kept);
     else pluginStyleElements.delete(pluginId);
   }
-  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-    const escaped = pluginId.replace(/"/g, '\\"');
-    for (const el of document.querySelectorAll(`style[data-kernel-plugin-css="${escaped}"]`)) {
-      if (!keep.has(el as HTMLStyleElement)) el.remove();
-    }
+  for (const el of owned) {
+    el.remove();
   }
+  owned.clear();
 }
 
 function ensurePluginCssRegistrar(): void {
@@ -201,7 +235,6 @@ export class KernelClientPluginLoader {
   private readonly onError: (pluginId: string, error: unknown) => void;
 
   private active = new Map<string, ActiveClientPlugin>();
-  private ownedPluginCss = new Map<string, Set<HTMLStyleElement>>();
   private inFlightPluginIds = new Set<string>();
   private inFlight: Promise<void> | null = null;
   private inFlightGen = -1;
@@ -300,8 +333,12 @@ export class KernelClientPluginLoader {
   public disposeAll(): void {
     this.generation += 1;
     this.pendingResync = false;
+    if (activeCssCapture && activeCssCapture.owner === this) {
+      activeCssCapture = null;
+    }
     for (const pluginId of Array.from(this.active.keys())) {
       this.disposePlugin(pluginId);
+      clearPluginCss(pluginId);
     }
     for (const pluginId of Array.from(this.inFlightPluginIds)) {
       this.inFlightPluginIds.delete(pluginId);
@@ -309,11 +346,6 @@ export class KernelClientPluginLoader {
       this.panels.removePlugin(pluginId);
       this.commands.removePlugin(pluginId);
       this.toolLabels.removePlugin(pluginId);
-      this.ownedPluginCss.delete(pluginId);
-      clearPluginCss(pluginId);
-    }
-    for (const pluginId of Array.from(this.ownedPluginCss.keys())) {
-      this.ownedPluginCss.delete(pluginId);
       clearPluginCss(pluginId);
     }
     this.setSyncState({
@@ -463,6 +495,7 @@ export class KernelClientPluginLoader {
 
   private async loadPlugin(entry: KernelPluginClientEntry, gen: number): Promise<boolean> {
     const effectCleanups: Array<() => void> = [];
+    const ownedStyles = new Set<HTMLStyleElement>();
     let pluginDisposer: (() => void) | undefined;
     let disposed = false;
 
@@ -489,34 +522,32 @@ export class KernelClientPluginLoader {
         this.panels.removePlugin(entry.id);
         this.commands.removePlugin(entry.id);
         this.toolLabels.removePlugin(entry.id);
-        this.ownedPluginCss.delete(entry.id);
-        clearPluginCss(entry.id);
-      } else {
-        pruneUnownedPluginCss(entry.id, this.ownedPluginCss.get(entry.id));
       }
+      removeOwnedPluginCss(entry.id, ownedStyles);
     };
 
     const trackOwnedCss = (el: HTMLStyleElement): void => {
-      if (gen !== this.generation) return;
-      let set = this.ownedPluginCss.get(entry.id);
-      if (!set) {
-        set = new Set();
-        this.ownedPluginCss.set(entry.id, set);
-      }
-      set.add(el);
+      ownedStyles.add(el);
     };
 
     if (gen !== this.generation) return false;
     this.inFlightPluginIds.add(entry.id);
     try {
       ensurePluginCssRegistrar();
-      this.ownedPluginCss.delete(entry.id);
       clearPluginCss(entry.id);
       const cachedCss = pluginCssCache.get(entry.id);
       if (cachedCss && cachedCss.bundleUrl !== entry.bundleUrl) {
         pluginCssCache.delete(entry.id);
       }
-      const capture: CssCapture = { pluginId: entry.id, chunks: [], onElement: trackOwnedCss };
+      const capture: CssCapture = {
+        owner: this,
+        pluginId: entry.id,
+        bundleUrl: entry.bundleUrl,
+        gen,
+        chunks: [],
+        isActive: () => gen === this.generation && !disposed,
+        onElement: trackOwnedCss,
+      };
       activeCssCapture = capture;
       let mod: ClientPluginModule;
       try {
@@ -526,8 +557,8 @@ export class KernelClientPluginLoader {
           activeCssCapture = null;
         }
       }
-      if (gen !== this.generation) {
-        pruneUnownedPluginCss(entry.id, this.ownedPluginCss.get(entry.id));
+      if (gen !== this.generation || disposed) {
+        removeOwnedPluginCss(entry.id, ownedStyles);
         return false;
       }
       if (capture.chunks.length > 0) {
@@ -536,6 +567,10 @@ export class KernelClientPluginLoader {
         const reusable = pluginCssCache.get(entry.id);
         if (reusable && reusable.bundleUrl === entry.bundleUrl) {
           for (const css of reusable.chunks) {
+            if (gen !== this.generation || disposed) {
+              removeOwnedPluginCss(entry.id, ownedStyles);
+              return false;
+            }
             const el = mountPluginCss(entry.id, css);
             if (el) trackOwnedCss(el);
           }
@@ -602,7 +637,6 @@ export class KernelClientPluginLoader {
     const current = this.active.get(pluginId);
     if (!current) return;
     this.active.delete(pluginId);
-    this.ownedPluginCss.delete(pluginId);
     try {
       current.dispose();
     } catch (err) {

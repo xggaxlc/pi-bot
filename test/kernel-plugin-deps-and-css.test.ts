@@ -141,6 +141,7 @@ test('KernelClientBundler bundles local node_modules packages and CSS while bloc
   const bundler = new KernelClientBundler();
   const bundled = await bundler.bundle('ui-pkg-demo', pluginDir, 'client.tsx');
   assert.match(bundled.code, /__PI_BOT_REGISTER_PLUGIN_CSS__/);
+  assert.match(bundled.code, /__reg\(["']ui-pkg-demo["'],\s*__css,\s*import\.meta\.url\)/);
   assert.match(bundled.code, /demo-card/);
   assert.match(bundled.code, /__PI_BOT_MODULES__.*['"]react['"]/);
   assert.doesNotMatch(bundled.code, /from\s+["']mini-ui["']/);

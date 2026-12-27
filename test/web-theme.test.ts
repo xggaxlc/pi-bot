@@ -1128,14 +1128,16 @@ test('未注册保护超时：插件一直不注册时，超时后清理孤儿�
     assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'), '超时后移除 boot <style>');
     assert.equal(dataset.themePreset, 'base', '超时回落后 DOM data-theme-preset 应重置为实际生效的 base');
     assert.equal(store.get('pibot:theme-preset'), 'never-installed-pack', '保留 localStorage preset 键以便日后装回插件恢复');
-    assert.equal(
-      Object.keys(dataset).filter((k) => k.startsWith('skin') && k.length > 4).length,
-      0,
-      '超时回落后应清掉所有 data-skin-* 属性',
+    assert.equal(dataset.skinMotion, 'off', '超时回落后应显式置 data-skin-motion="off"，与显式 base 一致');
+    assert.deepEqual(
+      Object.keys(dataset).filter((k) => k.startsWith('skin') && k.length > 4),
+      ['skinMotion'],
+      '超时回落后除 skinMotion 外应清掉其余 data-skin-* 属性',
     );
     const cleared = JSON.parse(store.get('pibot:skin-boot')!);
     assert.deepEqual(cleared.light, {}, '超时后快照变量被清空，下次刷新不再闪孤儿皮肤');
     assert.deepEqual(cleared.dark, {});
+    assert.equal(cleared.dataAttrs?.['data-skin-motion'], 'off');
   } finally {
     themeMod.setStoredThemePreset('base');
     (globalThis as any).window = prevWindow;
@@ -1372,7 +1374,7 @@ test('settleThemeFallbackNow 立即取消宽限计时器、清理 DOM/属性/快
     assert.equal(dataset.themePreset, 'base');
     assert.equal(dataset.skinBubble, undefined);
     assert.equal(dataset.skinGlass, undefined);
-    assert.equal(dataset.skinMotion, undefined);
+    assert.equal(dataset.skinMotion, 'off');
     assert.equal(dataset.skinFontScale, undefined);
     assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'));
     assert.ok(!elements.some((el) => el.attrs['data-theme-pack-css']));
@@ -1380,11 +1382,13 @@ test('settleThemeFallbackNow 立即取消宽限计时器、清理 DOM/属性/快
     const cleared = JSON.parse(store.get('pibot:skin-boot')!);
     assert.equal(cleared.skin, 'base');
     assert.deepEqual(cleared.light, {});
+    assert.equal(cleared.dataAttrs?.['data-skin-motion'], 'off');
 
-    // 后续再次 applyThemeToDocument 与经过宽限时间后均保持 base，不跳变、不残留属性
+    // 后续再次 applyThemeToDocument 与经过宽限时间后均保持 base（且动效保持关闭），不跳变、不残留属性
     themeMod.applyThemeToDocument('light', false, { unregisteredGraceMs: 20 });
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.equal(dataset.themePreset, 'base');
+    assert.equal(dataset.skinMotion, 'off');
     assert.equal(dataset.skinBubble, undefined);
     assert.equal(styleMap.has('--bg-canvas'), false);
   } finally {
