@@ -363,7 +363,7 @@ export class BrowserExtRelay {
       }
       conn = open[0];
     }
-    const { assetId, label } = conn;
+    const { assetId } = conn;
     // 平台注入单点：scope/botLabel 只由 options（平台侧）写入 wire，模型经 params 自传的值在此被覆盖/剤除；assetId 只用于路由、永不下发。
     const wireParams: Record<string, unknown> = { ...params };
     if (options.scope !== undefined) wireParams.scope = options.scope;

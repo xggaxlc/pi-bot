@@ -41,7 +41,7 @@ export function ConnectedProviderAccountsList({
   onStart: (providerId: string, type: 'oauth' | 'api_key') => void;
   onRefreshDirect: () => void;
   onLogout: (providerId: string, confirmText: string, doneText: string) => void;
-}) {
+}): React.ReactElement {
   const { t } = useI18n();
   const visibleDirectModels = showAllDirectModels ? directModels : directModels.slice(0, 8);
 

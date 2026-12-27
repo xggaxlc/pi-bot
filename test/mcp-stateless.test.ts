@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import './helpers/hermetic-models.js';
-import { McpClient, McpError, type McpTransport } from '@earendil-works/pi-mcp';
+import { McpError, type McpTransport } from '@earendil-works/pi-mcp';
 import { McpOAuthAuthorizationRequiredError } from '@earendil-works/pi-mcp/oauth';
 import type { PlatformEvent } from '../src/runtime/events.js';
 import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';

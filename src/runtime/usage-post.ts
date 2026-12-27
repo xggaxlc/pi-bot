@@ -88,6 +88,7 @@ const USAGE_STATUS_WARNED = new Set<string>();
 const USAGE_STATUS_WARN_MAX = 1_000;
 
 function cleanLogField(value: string): string {
+  // oxlint-disable-next-line eslint/no-control-regex -- 日志字段清洗控制字符防止日志注入
   return value.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
 }
 

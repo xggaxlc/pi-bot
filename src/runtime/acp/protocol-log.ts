@@ -229,6 +229,7 @@ export function summarizeMessage(message: unknown): string {
     const variant = shortText(message.params.update.sessionUpdate, 64);
     if (variant) parts.push(`update=${variant}`);
   }
+  // oxlint-disable-next-line eslint/no-control-regex -- 协议日志行清洗控制字符防止伪造日志行
   return parts.join(' ').replace(/[\u0000-\u001f\u007f\r\n]+/g, ' ');
 }
 

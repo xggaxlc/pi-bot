@@ -63,7 +63,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     this.props.onReset?.();
   };
 
-  public render() {
+  public render(): React.ReactNode {
     if (this.state.hasError) {
       if (typeof this.props.fallback === 'function') {
         return this.props.fallback(this.state.error ?? new Error(t('dialogs.eb.unknownError')), this.reset);

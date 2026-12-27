@@ -146,7 +146,7 @@ export function balanceShards(files, shardTotal, timings = { defaultMs: DEFAULT_
     return diff !== 0 ? diff : (a < b ? -1 : a > b ? 1 : 0);
   });
   const buckets = Array.from({ length: shardTotal }, () => []);
-  const loads = new Array(shardTotal).fill(0);
+  const loads = Array.from({ length: shardTotal }, () => 0);
   for (const file of ordered) {
     let best = 0;
     for (let i = 1; i < shardTotal; i += 1) {
@@ -258,7 +258,7 @@ export function slowTestDomains(relFile) {
  *
  * @param {{ changedFiles: string[] | null, allFiles: string[], fastFiles: string[], slowFiles: string[], rootDir: string }} input
  */
-export function selectRelatedSlowTests({ changedFiles, allFiles, fastFiles, slowFiles, rootDir }) {
+export function selectRelatedSlowTests({ changedFiles, allFiles: _allFiles, fastFiles, slowFiles, rootDir }) {
   const slowSet = new Set(slowFiles);
   const selected = new Set();
   const reasons = [];

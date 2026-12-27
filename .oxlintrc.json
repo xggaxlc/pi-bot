@@ -1,7 +1,39 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "categories": {
-    "correctness": "warn"
+    "correctness": "error"
   },
-  "ignorePatterns": ["public/**", "web/public/**", "docs/**", "**/*.min.js"]
+  "rules": {
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "ignoreRestSiblings": true
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": [
+        "tools/browser-extension/sw/state.js"
+      ],
+      "rules": {
+        "no-unused-vars": [
+          "error",
+          {
+            "varsIgnorePattern": "^(_|appendFallbackUidMap$)",
+            "argsIgnorePattern": "^_",
+            "ignoreRestSiblings": true
+          }
+        ]
+      }
+    }
+  ],
+  "ignorePatterns": [
+    "public/**",
+    "web/public/**",
+    "docs/**",
+    "**/*.min.js"
+  ]
 }

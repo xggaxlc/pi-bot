@@ -36,7 +36,7 @@ export function ClearVisibleModels({
   onRequestClear,
   onPendingChange,
   onConfirmClear,
-}: ClearVisibleModelsProps) {
+}: ClearVisibleModelsProps): React.ReactElement {
   const { t } = useI18n();
   return (
     <>
@@ -96,7 +96,7 @@ export function buildVisibleModelItems(groupModels: readonly ModelInfo[]) {
  * 右侧仅在 `modelTag` 或组内消歧结果有值时显示徽标，
  * 避免同一自定义厂商下不同渠道前缀或裸 ID 的同名模型无法区分。
  */
-export function VisibleModelRow({ model, label, tag: tagOverride, checked, disabled, onChange }: VisibleModelRowProps) {
+export function VisibleModelRow({ model, label, tag: tagOverride, checked, disabled, onChange }: VisibleModelRowProps): React.ReactElement {
   const tag = modelTag(model);
   const displayTag = tagOverride ?? tag;
   const displayLabel = label ?? modelLabel(model);
@@ -122,7 +122,7 @@ export function VisibleModelRow({ model, label, tag: tagOverride, checked, disab
   );
 }
 
-export function ModelVisibilitySettings() {
+export function ModelVisibilitySettings(): React.ReactElement {
   const { t } = useI18n();
   const models = useSlice((state) => state.session.models);
   const saved = useSlice((state) => state.session.globalSettings[VISIBLE_MODELS_SETTING]);

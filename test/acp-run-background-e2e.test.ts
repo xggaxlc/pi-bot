@@ -212,7 +212,7 @@ const { app, platform } = await import('../src/server.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
 const { createAcpPlugin } = await import('../src/plugins/acp.js');
-const { h, importWeb } = await import('./helpers/web.js');
+const { importWeb } = await import('./helpers/web.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const fixturePath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/fake-acp-agent.mjs');

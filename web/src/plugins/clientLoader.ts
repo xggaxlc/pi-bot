@@ -182,7 +182,7 @@ function freezeClientConfigs(
   if (desired.size === 0) return EMPTY_CLIENT_CONFIGS;
   const out: Record<string, Readonly<Record<string, unknown>>> = {};
   for (const [id, entry] of desired.entries()) {
-    out[id] = Object.freeze({ ...(entry.config ?? {}) });
+    out[id] = Object.freeze({ ...entry.config });
   }
   return Object.freeze(out);
 }

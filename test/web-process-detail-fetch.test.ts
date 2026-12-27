@@ -168,6 +168,7 @@ test('P1-2: 负对照 —— 同一 miss 场景下若判据不看「已尝试过
   // 直接拿纯判据复现旧逻辑：不看 attempted（等价于修复前依赖两个 map 的写法），
   // 只要缓存里没有 args 就一直判定「还得拉」。这是 P1-1 为什么会红的对照面。
   let requests = 0;
+  // oxlint-disable-next-line eslint/no-unassigned-vars -- 负对照故意不赋值（恒为 undefined）来模拟缓存始终 miss
   let fetchedArgs: Record<string, unknown> | undefined;
   for (let round = 0; round < 12; round += 1) {
     const plan = planDetailFetch({

@@ -71,7 +71,7 @@ import type { SecretRequests } from './secret-requests.js';
 import type { PluginServices } from './services.js';
 import type { StopAll } from './stop-all.js';
 import { DecodeTimingStore } from './stream-timing.js';
-import { TOPIC_MAX_RECORDS, TRANSCRIPT_LIMIT, type ThreadQuery } from './thread-query.js';
+import { TRANSCRIPT_LIMIT, type ThreadQuery } from './thread-query.js';
 import type { ThreadService } from './threads.js';
 import type { UploadsRetentionResult, UploadsService } from './uploads-service.js';
 import type { UsagePost } from './usage-post.js';

@@ -2,7 +2,7 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, Puzzle, X } from 'lucide-react';
 import { useKeyedSlotEntries } from '../../plugins';
-import type { BotConfig, BotTemplateSummary, CompactionPolicy } from '../../types';
+import type { BotConfig, BotTemplateSummary } from '../../types';
 import { useI18n } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
@@ -22,10 +22,6 @@ interface SettingsModalProps {
   activeBot?: BotConfig | null;
   /** 过渡期保留：只在 `/api/bots` 取不到时兜底。 */
   allBots?: BotConfig[];
-  availableModels?: Array<{ id: string; name: string; provider: string }>;
-  compaction?: CompactionPolicy;
-  onSaveCompaction?: (policy: CompactionPolicy) => Promise<void>;
-  onUpdateBot?: (botId: string, patch: Partial<BotConfig>) => Promise<void>;
   /** 模板列表（`bootstrap.templates`）：由 App 传下来，删/改名后由 `onTemplatesChanged` 重拉。 */
   templates?: BotTemplateSummary[];
   onTemplatesChanged?: () => void | Promise<void>;

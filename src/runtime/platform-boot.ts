@@ -26,7 +26,6 @@ import { buildConversationEnv, resolveConversationEnvId } from './conversation-e
 import { AppThread } from '../domain/docs.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
-import { conversationIdOf } from '../domain/conversation-id.js';
 import type { ModelManager } from './models.js';
 import {
   acquireRuntimeLock,

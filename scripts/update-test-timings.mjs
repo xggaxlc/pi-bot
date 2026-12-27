@@ -35,7 +35,7 @@ export function parseLogTimings(text) {
 }
 
 export function mergeTimings(current, measured, defaultMsFallback = 2000) {
-  const files = { ...(current?.files ?? {}) };
+  const files = { ...current?.files };
   for (const [file, ms] of Object.entries(measured)) {
     if (Number.isFinite(ms) && ms > 0) files[file] = Math.round(ms);
   }
