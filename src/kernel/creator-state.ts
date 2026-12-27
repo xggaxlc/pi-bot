@@ -9,6 +9,7 @@ import {
   assertConfigSizeLimit,
   copyPluginDirectoryTree,
   errorText,
+  isInsidePluginDir,
   sanitizeConfigObject,
   swapDirectoryAtomic,
 } from './loader-utils.js';
@@ -116,6 +117,43 @@ export function computePresetPluginState(
   return { enabled, scope, config };
 }
 
+export function prunePluginBackups(
+  backupsDir: string,
+  id: string,
+  backups: readonly { stamp: string }[],
+  maxBackups: number,
+): void {
+  const extBackupsRoot = path.join(backupsDir, id);
+  for (const stale of backups.slice(maxBackups)) {
+    try {
+      fs.rmSync(path.join(extBackupsRoot, stale.stamp), { recursive: true, force: true });
+    } catch (error) {
+      log.warn(`Failed to prune stale kernel plugin backup ${id}/${stale.stamp}`, error);
+    }
+  }
+}
+
+export function discardPluginBackupIfOverCap(
+  backupsDir: string,
+  id: string,
+  backupId: string,
+  backupCount: number,
+  maxBackups: number,
+): void {
+  if (!backupId || backupId.includes('/') || backupId.includes('\\') || backupId === '.' || backupId === '..') {
+    return;
+  }
+  if (backupCount <= maxBackups) return;
+  const extBackupsRoot = path.join(backupsDir, id);
+  const dest = path.join(extBackupsRoot, backupId);
+  if (!isInsidePluginDir(extBackupsRoot, dest)) return;
+  try {
+    fs.rmSync(dest, { recursive: true, force: true });
+  } catch (error) {
+    log.warn(`Failed to discard transient kernel plugin backup ${id}/${backupId}`, error);
+  }
+}
+
 /** Restore a previously backed-up live directory into pluginsDir/id without pruning backups. */
 export function restoreLiveDirectoryFromBackup(
   backupsDir: string,
@@ -156,6 +194,7 @@ export async function swapPluginDirectorySafely(options: {
   liveDir: string;
   stagingDir: string;
   backupLiveDirectory: (liveDir: string) => string | undefined;
+  onBackupRestoreSucceeded?: (backupId: string) => void;
   afterSwap?: () => Promise<void>;
 }): Promise<string | undefined> {
   const { id, pluginsDir, backupsDir, liveDir, stagingDir } = options;
@@ -218,6 +257,13 @@ export async function swapPluginDirectorySafely(options: {
     const preservedAt = orphanedNmInHold ? holdNm : (orphanedNmInStaging ? stagedNm : undefined);
 
     if (!restoreFailed) {
+      if (backupId) {
+        try {
+          options.onBackupRestoreSucceeded?.(backupId);
+        } catch (cleanupErr) {
+          log.warn(`Failed to clean backup ${id}/${backupId} after swap rollback`, cleanupErr);
+        }
+      }
       fs.rmSync(stagingDir, { recursive: true, force: true });
       fs.rmSync(holdDir, { recursive: true, force: true });
       throw error;
