@@ -137,14 +137,21 @@ export function disambiguateModelItems<T extends ModelDisplayItem>(
     }
   }
 
-  for (const indices of findCollisions(next).values()) {
-    for (const idx of indices) {
-      const item = next[idx]!;
-      const id = getId(item);
-      if (id && item.meta !== id) {
-        next[idx] = { ...item, meta: id };
+  for (let round = 0; round <= next.length; round++) {
+    const collisions = findCollisions(next);
+    if (collisions.size === 0) break;
+    let changed = false;
+    for (const indices of collisions.values()) {
+      for (const idx of indices) {
+        const item = next[idx]!;
+        const id = getId(item);
+        if (id && item.meta !== id) {
+          next[idx] = { ...item, meta: id };
+          changed = true;
+        }
       }
     }
+    if (!changed) break;
   }
 
   return next;

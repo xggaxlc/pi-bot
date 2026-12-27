@@ -20,7 +20,7 @@ import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
-import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, checkDraftHashMismatch, computeDraftHash, importDraftZip, isRootLockfile } from './creator-package.js';
+import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile, testDraftLocked } from './creator-package.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -32,11 +32,7 @@ import {
   isRegularFile,
   type NpmInstallRunner,
 } from './deps.js';
-import {
-  DRY_RUN_TIMEOUT_MS,
-  checkStaticDraftEntryExports,
-  runDryRunInWorker,
-} from './creator-dry-run.js';
+import { DRY_RUN_TIMEOUT_MS } from './creator-dry-run.js';
 import { validateKernelPluginDirectory, verifyPendingClientBundle } from './creator-validate.js';
 import { migrateLegacyKernelPluginsTrash } from './plugin-trash.js';
 import type { PluginKernel } from './host.js';
@@ -333,70 +329,22 @@ export class KernelPluginCreatorService {
     });
   }
 
-  async testDraft(input: {
+  testDraft(input: {
     id: string;
     dryRunMount?: boolean;
     config?: Record<string, unknown>;
     draftHash?: string;
   }): Promise<KernelCreatorTestResult> {
-    const id = assertSafePluginId(input.id);
-    if (this.kernel.isSafeMode()) {
-      return {
-        ok: false,
-        id,
-        errors: ['安全模式（PI_BOT_SAFE_MODE=1）下禁止测试内核插件草稿'],
-        warnings: [],
-      };
-    }
-
-    const draftDir = path.join(this.draftsDir, id);
-    if (!fs.existsSync(draftDir)) {
-      return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`], warnings: [] };
-    }
-    const stale = checkDraftHashMismatch(id, draftDir, input.draftHash);
-    if (stale) return stale;
-
-    const report = await this.validateDirectory(draftDir, id);
-    if (!report.ok || !report.manifest) {
-      return {
-        ok: false,
-        id,
-        errors: report.errors,
-        warnings: report.warnings,
-        ...(report.manifest ? { manifest: report.manifest } : {}),
-        ...(report.missingServices ? { missingServices: report.missingServices } : {}),
-        ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
-        ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
-      };
-    }
-
-    const liveServiceNames = this.kernel.listServices().map((s) => s.name);
-
-    // Static export check (ZERO user code execution) when dryRunMount is not explicitly requested.
-    if (input.dryRunMount !== true) {
-      return await checkStaticDraftEntryExports({
-        id,
-        draftDir,
-        manifest: report.manifest,
-        liveServices: new Set(liveServiceNames),
-        warnings: report.warnings,
-        clientBundleBytes: report.clientBundleBytes,
-        clientBundleHash: report.clientBundleHash,
-      });
-    }
-
-    // Isolated worker dry-run mount with hard timeout and guaranteed tmpRoot cleanup.
-    return await runDryRunInWorker({
-      id,
-      draftDir,
-      manifest: report.manifest,
-      overrideConfig: input.config,
-      liveServices: liveServiceNames,
-      warnings: report.warnings,
-      timeoutMs: this.dryRunTimeoutMs,
-      clientBundleBytes: report.clientBundleBytes,
-      clientBundleHash: report.clientBundleHash,
-    });
+    return testDraftLocked(
+      {
+        kernel: this.kernel,
+        draftsDir: this.draftsDir,
+        dryRunTimeoutMs: this.dryRunTimeoutMs,
+        runWithPluginLock: (id, fn) => this.withPluginLock(id, fn),
+        validateDirectory: (d, i) => this.validateDirectory(d, i),
+      },
+      input,
+    );
   }
 
   async applyDraft(input: {
