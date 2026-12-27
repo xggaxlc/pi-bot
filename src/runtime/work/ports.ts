@@ -7,34 +7,35 @@ import { queryStaleRunningWork, reconcileBoardTaskRows, reconcileSubagentRunRows
 import { cancelBoardTask, listInitiatedWork, stopInitiatedWork, type StopAllBackgroundJob, type StopAllFailure, type StopAllInitiated, type StopHandlers } from '../work-stop-all.js';
 import { cancelSubagentRun, messageSubagentRun, spawnSubagentRun, steerSubagentRun } from '../work-subagent.js';
 import { ctx } from './shared.js';
-import type { WorkServiceInternal } from './internal.js';
+import type { WorkServiceState } from './internal.js';
+import { failDispatch } from './status.js';
 
 export function stopHandlers(
-  this: WorkServiceInternal,
+  state: WorkServiceState,
   onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void,
 ): StopHandlers {
   const selfHandlers: StopHandlers = {
     cancelTask: (arg: { taskId: string; reason: string; fromBotId: string }, seen: Set<string>) =>
-      cancelBoardTask(this.deps, selfHandlers, arg, seen),
+      cancelBoardTask(state.deps, selfHandlers, arg, seen),
     cancelSubagent: (arg: { runId: string; reason?: string; fromBotId?: string }) =>
-      cancelSubagentRun(this.deps, arg, onBackgroundJobsStopped),
+      cancelSubagentRun(state.deps, arg, onBackgroundJobsStopped),
     onBackgroundJobsStopped,
   };
   return selfHandlers;
 }
 
-export async function cancelTask(this: WorkServiceInternal,
+export async function cancelTask(state: WorkServiceState,
   input: { taskId: string; reason: string; fromBotId: string },
   seen: Set<string> = new Set(),
 ): Promise<{ ok: boolean; message: string }> {
-  return cancelBoardTask(this.deps, this.stopHandlers(), input, seen);
+  return cancelBoardTask(state.deps, stopHandlers(state), input, seen);
 }
 
-export function listInitiated(this: WorkServiceInternal, botId: string, conversationId: string): StopAllInitiated {
-  return listInitiatedWork(this.deps, botId, conversationId);
+export function listInitiated(state: WorkServiceState, botId: string, conversationId: string): StopAllInitiated {
+  return listInitiatedWork(state.deps, botId, conversationId);
 }
 
-export async function stopInitiated(this: WorkServiceInternal, input: {
+export async function stopInitiated(state: WorkServiceState, input: {
   botId: string;
   reason: string;
   tasks: BoardTask[];
@@ -43,11 +44,11 @@ export async function stopInitiated(this: WorkServiceInternal, input: {
   seenSubagents: Set<string>;
   onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void;
 }): Promise<{ failed: StopAllFailure[] }> {
-  return stopInitiatedWork(this.stopHandlers(input.onBackgroundJobsStopped), input);
+  return stopInitiatedWork(stopHandlers(state, input.onBackgroundJobsStopped), input);
 }
 
 /** Kept for direct unit-test coverage of the `ConversationBusy` fallback (`test/subagent-continue.test.ts`). */
-export function steerSubagent(this: WorkServiceInternal, input: {
+export function steerSubagent(state: WorkServiceState, input: {
   runId: string;
   conversationId?: string;
   conversation: Conversation;
@@ -62,11 +63,11 @@ export function steerSubagent(this: WorkServiceInternal, input: {
       (typeof (input.conversation as { id?: unknown }).id === 'number'
         ? String((input.conversation as { id: number }).id)
         : ''),
-    interruptQueueItem: this.deps.interruptQueueItem,
+    interruptQueueItem: state.deps.interruptQueueItem,
   });
 }
 
-export async function spawnSubagent(this: WorkServiceInternal, input: {
+export async function spawnSubagent(state: WorkServiceState, input: {
   conversationId: string;
   spec: string;
   title?: string;
@@ -77,51 +78,51 @@ export async function spawnSubagent(this: WorkServiceInternal, input: {
   thinkingLevel?: string;
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
   return spawnSubagentRun(
-    this.deps,
+    state.deps,
     {
       createRuntimeTask: (subagentInput, parentConversationId) =>
-        this.deps.harness().commit(async (tx) => {
-          const id = await tx.createTask(this.deps.workTask(), subagentInput, {
+        state.deps.harness().commit(async (tx) => {
+          const id = await tx.createTask(state.deps.workTask(), subagentInput, {
             ownership: { kind: 'conversation' },
             conversationId: conversationIdOf(parentConversationId),
             background: true,
           });
           return String(id);
         }, ctx),
-      failDispatch: (workId, error) => this.failDispatch(workId, error),
+      failDispatch: (workId, error) => failDispatch(state, workId, error),
     },
     input,
   );
 }
 
-export async function cancelSubagent(this: WorkServiceInternal, input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
-  return cancelSubagentRun(this.deps, input);
+export async function cancelSubagent(state: WorkServiceState, input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
+  return cancelSubagentRun(state.deps, input);
 }
 
-export async function messageSubagent(this: WorkServiceInternal, input: {
+export async function messageSubagent(state: WorkServiceState, input: {
   runId: string;
   text: string;
   mode?: 'steer' | 'followUp' | 'interrupt';
 }): Promise<{ ok: boolean; message: string; runId?: string }> {
-  return messageSubagentRun(this.deps, input);
+  return messageSubagentRun(state.deps, input);
 }
 
-export async function settleTasksOfDeletedBot(this: WorkServiceInternal, input: { botId: string; botName: string }): Promise<{ settled: number }> {
-  return settleTasksOfDeletedBotRuns(this.deps, (arg) => this.cancelSubagent(arg), input);
+export async function settleTasksOfDeletedBot(state: WorkServiceState, input: { botId: string; botName: string }): Promise<{ settled: number }> {
+  return settleTasksOfDeletedBotRuns(state.deps, (arg) => cancelSubagent(state, arg), input);
 }
 
-export async function reconcileBoardTasks(this: WorkServiceInternal): Promise<{ failed: number; skipped: number }> {
-  return reconcileBoardTaskRows(this.deps);
+export async function reconcileBoardTasks(state: WorkServiceState): Promise<{ failed: number; skipped: number }> {
+  return reconcileBoardTaskRows(state.deps);
 }
 
-export async function reconcileSubagentRuns(this: WorkServiceInternal): Promise<{ failed: number; skipped: number }> {
-  return reconcileSubagentRunRows(this.deps);
+export async function reconcileSubagentRuns(state: WorkServiceState): Promise<{ failed: number; skipped: number }> {
+  return reconcileSubagentRunRows(state.deps);
 }
 
-export async function staleRunningWork(this: WorkServiceInternal, options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
-  return queryStaleRunningWork(this.deps, options);
+export async function staleRunningWork(state: WorkServiceState, options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
+  return queryStaleRunningWork(state.deps, options);
 }
 
-export async function tasks(this: WorkServiceInternal, filter?: TaskQuery): Promise<BoardTask[]> {
-  return this.deps.db.listTasks({ ...filter, limit: filter?.limit ?? 500 });
+export async function tasks(state: WorkServiceState, filter?: TaskQuery): Promise<BoardTask[]> {
+  return state.deps.db.listTasks({ ...filter, limit: filter?.limit ?? 500 });
 }
