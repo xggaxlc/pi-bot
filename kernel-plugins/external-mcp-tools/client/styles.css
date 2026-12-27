@@ -23,7 +23,7 @@
 }
 
 .pibot-ext-mcp-tools-subtitle {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 11.5px;
   line-height: 1.5;
   color: var(--text-muted);
@@ -41,7 +41,7 @@
 
 .pibot-ext-mcp-tools-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
 }
@@ -51,6 +51,34 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.pibot-ext-mcp-tools-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.pibot-ext-mcp-tools-nowrap {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.pibot-ext-mcp-tools-switch {
+  flex-shrink: 0;
+}
+
+.pibot-ext-mcp-tools-group-actions {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.pibot-ext-mcp-tools-group-btn {
+  min-width: 52px;
+  white-space: nowrap;
 }
 
 .pibot-ext-mcp-tools-badge {
@@ -114,13 +142,15 @@
 }
 
 .pibot-ext-mcp-tools-input-path {
-  flex: 1 1 240px;
+  flex: 1 1 200px;
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
 }
 
 .pibot-ext-mcp-tools-input-label {
-  flex: 0 1 140px;
+  flex: 1 1 120px;
+  min-width: 0;
 }
 
 .pibot-ext-mcp-tools-input-num {
@@ -174,4 +204,46 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+@media (max-width: 480px) {
+  .pibot-ext-mcp-tools-header,
+  .pibot-ext-mcp-tools-group-header,
+  .pibot-ext-mcp-tools-timeout-row,
+  .pibot-ext-mcp-tools-root-item {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pibot-ext-mcp-tools-group-actions {
+    width: 100%;
+  }
+
+  .pibot-ext-mcp-tools-header .pibot-ext-mcp-tools-nowrap {
+    align-self: flex-start;
+  }
+}
+
+:is(.dark, :root.dark) .pibot-ext-mcp-tools-badge-active {
+  color: #34d399;
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(16, 185, 129, 0.16);
+}
+
+:is(.dark, :root.dark) .pibot-ext-mcp-tools-badge-write {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+:is(.dark, :root.dark) .pibot-ext-mcp-tools-error {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.35);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+:is(.dark, :root.dark) .pibot-ext-mcp-tools-warn {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(245, 158, 11, 0.14);
 }

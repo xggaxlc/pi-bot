@@ -6,7 +6,7 @@ import type { MessageKey, UiLocale } from '../../../lib/i18n';
 export type SettingsNavGroupId = SettingsGroupId | 'extensions';
 
 const GROUP_TITLES: Record<SettingsGroupId, { zh: string; hant: string; en: string }> = {
-  appearance: { zh: '外观与通用', hant: '外觀與通用', en: 'Appearance & General' },
+  appearance: { zh: '通用', hant: '通用', en: 'General' },
   models: { zh: '模型与运行', hant: '模型與運行', en: 'Models & Runtime' },
   automation: { zh: '能力与扩展', hant: '能力與擴充', en: 'Capabilities & Extensions' },
   env: { zh: '环境与安全', hant: '環境與安全', en: 'Hosts & Security' },
@@ -19,7 +19,7 @@ const GROUP_DESCS: Record<SettingsNavGroupId, { zh: string; hant: string; en: st
   automation: { zh: '技能、模板、定时任务与工具接入', hant: '技能、模板、定時任務與工具接入', en: 'Skills, templates, schedules & integrations' },
   env: { zh: '远程机器连接与命令安全策略', hant: '遠端機器連線與指令安全策略', en: 'Remote hosts & command security policy' },
   data: { zh: '存储备份、用量统计与批量迁移', hant: '儲存備份、用量統計與批次遷移', en: 'Storage, backups, usage & migration' },
-  extensions: { zh: '第三方插件提供的设置面板', hant: '第三方外掛提供的設定面板', en: 'Settings panels provided by plugins' },
+  extensions: { zh: '插件提供的设置面板', hant: '外掛提供的設定面板', en: 'Settings panels provided by plugins' },
 };
 
 const localeKey = (locale: UiLocale): 'zh' | 'hant' | 'en' =>
@@ -72,7 +72,19 @@ interface PluginSlotLike {
     label?: unknown;
     icon?: unknown;
     group?: unknown;
+    hostedSections?: unknown;
   } | null;
+}
+
+/** 检查是否已有活跃的 `app.settings.tab` 插件页在 meta.hostedSections 中声明承载了指定宿主区块。 */
+export function isSettingsSectionHosted(
+  entries: ReadonlyArray<{ meta?: { hostedSections?: unknown } | null }>,
+  sectionId: string,
+): boolean {
+  return entries.some((entry) => {
+    const hosted = entry.meta?.hostedSections;
+    return Array.isArray(hosted) && hosted.includes(sectionId);
+  });
 }
 
 const VALID_PLUGIN_GROUPS = new Set<string>([

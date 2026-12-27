@@ -9,7 +9,7 @@ export const enSettingsCore = {
   'settings.loadFailed': 'Failed to load settings',
   'settings.retry': 'Retry',
 
-  'settings.group.appearance': 'Appearance & General',
+  'settings.group.appearance': 'General',
   'settings.group.models': 'Models & Compute',
   'settings.group.automation': 'Automation & Tools',
   'settings.group.env': 'Hosts & Security',

@@ -82,7 +82,7 @@ test('插件 app.settings.tab 按 meta.group 归类：appearance 在通用后关
 
   assert.deepEqual(
     groups.map((g: any) => g.title),
-    ['外观与通用', '模型与运行', '能力与扩展', '环境与安全', '数据与用量', '功能扩展'],
+    ['通用', '模型与运行', '能力与扩展', '环境与安全', '数据与用量', '功能扩展'],
   );
   const appearanceLabels = groups[0].entries.map((e: any) => e.label);
   assert.deepEqual(appearanceLabels, ['通用', '主题与外观', '关于']);
@@ -543,4 +543,191 @@ test('#1095 desktop cross-group switch (builtin & plugin) syncs mobile header ti
     else (globalThis as any).localStorage = prevLocalStorage;
     globalThis.fetch = prevFetch;
   }
+});
+
+test('分组标题与说明文案：第一组改「通用」保留明暗说明，功能扩展说明去掉「第三方」，app-skins 与 external-mcp-tools 元信息正确', async () => {
+  const { getSettingsCopy, isSettingsSectionHosted } = await importWeb<any>('features/settings/modal/settingsNavigation');
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+
+  const copyZh = getSettingsCopy('zh-Hans');
+  const copyHant = getSettingsCopy('zh-Hant');
+  const copyEn = getSettingsCopy('en');
+  assert.equal(copyZh.groupTitle('appearance', ''), '通用');
+  assert.equal(copyHant.groupTitle('appearance', ''), '通用');
+  assert.equal(copyEn.groupTitle('appearance', ''), 'General');
+  assert.ok(copyZh.groupDesc('appearance').includes('明暗'));
+  assert.ok(copyHant.groupDesc('appearance').includes('明暗'));
+  assert.ok(copyEn.groupDesc('appearance').toLowerCase().includes('theme mode'));
+  assert.equal(copyZh.groupDesc('extensions'), '插件提供的设置面板');
+  assert.equal(copyHant.groupDesc('extensions'), '外掛提供的設定面板');
+  assert.equal(copyEn.groupDesc('extensions'), 'Settings panels provided by plugins');
+
+  for (const [locale, expected] of [
+    ['zh-Hans', '通用'],
+    ['zh-Hant', '通用'],
+    ['en', 'General'],
+  ] as const) {
+    const coreText = fsMod.readFileSync(
+      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsCore.ts`),
+      'utf8',
+    );
+    assert.ok(
+      coreText.includes(`'settings.group.appearance': '${expected}'`),
+      `${locale} settings.group.appearance must be ${expected}`,
+    );
+  }
+
+  assert.equal(isSettingsSectionHosted([], 'external-mcp'), false);
+  assert.equal(
+    isSettingsSectionHosted([{ meta: { hostedSections: ['other'] } }], 'external-mcp'),
+    false,
+  );
+  assert.equal(
+    isSettingsSectionHosted([{ meta: { hostedSections: ['external-mcp'] } }], 'external-mcp'),
+    true,
+  );
+
+  // Verify app-skins registers in extensions group with a custom palette icon (not Puzzle fallback)
+  const { createRequire } = await import('node:module');
+  const { webRoot } = await import('./helpers/web.js');
+  const reqFromWeb = createRequire(pathMod.join(webRoot, 'package.json'));
+  const { Puzzle } = reqFromWeb('lucide-react');
+  const { KernelClientBundler } = await import('../src/kernel/client-bundler.js');
+  const bundler = new KernelClientBundler();
+  const evalPluginMeta = async (pluginDir: string) => {
+    const compiled = await bundler.bundle(pathMod.basename(pluginDir), pathMod.resolve(pluginDir), 'client.tsx');
+    assert.ok(compiled, `${pluginDir} client bundle should compile`);
+    const registrations: Array<{ slot: string; key: string; meta: Record<string, any> }> = [];
+    const fakeReact = reqFromWeb('react');
+    const fakeJsx = reqFromWeb('react/jsx-runtime');
+    const fakeSdk = {
+      defineClientPlugin: (def: any) => def,
+      Button: () => null,
+      Switch: () => null,
+      ExternalMcpSection: () => null,
+      api: async () => ({}),
+      useI18n: () => ({ locale: 'zh-Hans', t: (k: string) => k }),
+      theme: {
+        DEFAULT_THEME_PRESET: 'imessage',
+        THEME_STORAGE_KEY: 't',
+        THEME_PRESET_STORAGE_KEY: 'tp',
+        SKIN_BOOT_STORAGE_KEY: 'sb',
+        registerThemePack: () => () => {},
+        getRegisteredThemePacks: () => [],
+        getThemePack: () => undefined,
+        subscribeThemePacks: () => () => {},
+        getStoredThemePreset: () => 'imessage',
+        setStoredThemePreset: () => {},
+        applyThemeToDocument: () => true,
+        applyThemePresetToDocument: () => {},
+        persistThemeBootSnapshot: () => {},
+        getStoredTheme: () => 'auto',
+        setStoredTheme: () => true,
+        resolveIsDark: () => false,
+      },
+    };
+    const prevModules = (globalThis as any).__PI_BOT_MODULES__;
+    const prevDocument = (globalThis as any).document;
+    const prevWindow = (globalThis as any).window;
+    const prevMutationObserver = (globalThis as any).MutationObserver;
+    (globalThis as any).MutationObserver = class {
+      observe() {}
+      disconnect() {}
+    };
+    const fakeEl = {
+      dataset: {} as Record<string, string>,
+      style: { setProperty: () => {}, removeProperty: () => {} },
+      setAttribute: () => {},
+      removeAttribute: () => {},
+      getAttribute: () => null,
+      hasAttribute: () => false,
+      classList: { contains: () => false, add: () => {}, remove: () => {}, toggle: () => false },
+      remove: () => {},
+    };
+    const fakeDoc = {
+      documentElement: fakeEl,
+      head: { appendChild: () => {}, querySelector: () => null },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ ...fakeEl }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    (globalThis as any).document = fakeDoc;
+    (globalThis as any).window = {
+      document: fakeDoc,
+      matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    };
+    (globalThis as any).__PI_BOT_MODULES__ = {
+      react: { ...fakeReact, default: fakeReact },
+      'react/jsx-runtime': fakeJsx,
+      'pi-bot/client': { default: fakeSdk, ...fakeSdk },
+    };
+    try {
+      const dataUrl = `data:text/javascript;base64,${Buffer.from(compiled.code, 'utf8').toString('base64')}`;
+      const mod = await import(dataUrl);
+      const plugin = mod.default ?? mod;
+      const cleanups: Array<() => void> = [];
+      const ret = plugin.apply({
+        pluginId: pathMod.basename(pluginDir),
+        config: {},
+        botConfigs: {},
+        effect: (fn: () => unknown) => {
+          const off = fn();
+          if (typeof off === 'function') cleanups.push(off as () => void);
+        },
+        commands: { register: () => () => {} },
+        panels: { register: () => () => {} },
+        toolLabels: { register: () => () => {} },
+        slots: {
+          registerList: () => () => {},
+          registerSingle: () => () => {},
+          registerChain: () => () => {},
+          registerKeyed: (slot: string, key: string, _comp: unknown, opts?: { meta?: Record<string, any> }) => {
+            registrations.push({ slot, key, meta: opts?.meta ?? {} });
+            return () => {};
+          },
+        },
+      });
+      if (typeof ret === 'function') cleanups.push(ret);
+      for (const off of cleanups) off();
+    } finally {
+      if (prevModules === undefined) delete (globalThis as any).__PI_BOT_MODULES__;
+      else (globalThis as any).__PI_BOT_MODULES__ = prevModules;
+      if (prevDocument === undefined) delete (globalThis as any).document;
+      else (globalThis as any).document = prevDocument;
+      if (prevWindow === undefined) delete (globalThis as any).window;
+      else (globalThis as any).window = prevWindow;
+      if (prevMutationObserver === undefined) delete (globalThis as any).MutationObserver;
+      else (globalThis as any).MutationObserver = prevMutationObserver;
+    }
+    return registrations;
+  };
+
+  const skinRegs = await evalPluginMeta('kernel-plugins/app-skins');
+  const skinTab = skinRegs.find((r) => r.slot === 'app.settings.tab' && r.key === 'app-skins');
+  assert.ok(skinTab, 'app-skins must register app.settings.tab');
+  assert.equal(skinTab.meta.group, 'extensions');
+  const normalizedSkins = normalizePluginTab(
+    { key: skinTab.key, id: 's1', meta: skinTab.meta },
+    TAB_GROUPS[0].icon,
+    'zh-Hans',
+  );
+  assert.equal(normalizedSkins.group, 'extensions');
+  assert.equal(normalizedSkins.icon, skinTab.meta.icon);
+  assert.notEqual(normalizedSkins.icon, Puzzle, 'app-skins must preserve its palette icon, not Puzzle');
+  const iconHtml = await renderUi(h(normalizedSkins.icon, { className: 'w-4 h-4' }));
+  assert.ok(iconHtml.includes('M12 2C6.5 2'), 'app-skins icon should render the palette SVG');
+
+  const mcpRegs = await evalPluginMeta('kernel-plugins/external-mcp-tools');
+  const mcpTab = mcpRegs.find((r) => r.slot === 'app.settings.tab' && r.key === 'external-mcp-tools');
+  assert.ok(mcpTab, 'external-mcp-tools must register app.settings.tab');
+  assert.deepEqual(mcpTab.meta.hostedSections, ['external-mcp']);
+  assert.equal(normalizePluginTab({ key: mcpTab.key, id: 'm1', meta: mcpTab.meta }, TAB_GROUPS[0].icon, 'zh-Hans').label, '外部 MCP 工具');
+  assert.equal(normalizePluginTab({ key: mcpTab.key, id: 'm1', meta: mcpTab.meta }, TAB_GROUPS[0].icon, 'en').label, 'External MCP Tools');
 });

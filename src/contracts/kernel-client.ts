@@ -32,6 +32,7 @@ export const PI_BOT_CLIENT_EXPORTS = [
   'EntryTimestamp',
   'resolveSafeHttpUrl',
   'QrCode',
+  'ExternalMcpSection',
   'toolLabels',
   'theme',
   'motion',
