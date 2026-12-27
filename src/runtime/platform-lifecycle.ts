@@ -33,6 +33,7 @@ const ctx = BACKGROUND_CONTEXT;
  * 这些步骤要读写 Platform 的私有字段；类的私有成员只在类体内可见，所以这里经一个宽松视图访问，
  * 对外仍只通过 `Platform.start()` / `Platform.stop()` 调用。
  */
+// 生命周期内部桥接有意访问 Platform 的私有成员（friend 模块），故保留宽松索引签名，不收紧成 Pick<Platform, …>。
 type PlatformInternals = Record<string, any>;
 
 export { migrateLegacyPerfMetricsState };
@@ -42,8 +43,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.runtimeLock = await acquirePlatformLock();
   bootWorkItems(p.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
   await p.models.init();
-  p.extensions = buildExtensions(p.buildServices());
-  p.services = p.buildServices();
+  const services = p.buildServices();
+  p.extensions = buildExtensions(services);
+  p.services = services;
   await initMcp();
 
   p.registry = createPluginRegistry(p.extensions);
