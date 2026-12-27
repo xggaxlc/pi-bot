@@ -2,7 +2,8 @@
 #
 # pre-commit：跑快检（typecheck + lint + 直接相关测试子集，上限 25 个文件），通常 5–30 秒。
 #
-# 全量门禁（`npm run check` + `npm run test:empty-home`）只在 CI 与正式发版前跑一次；
+# 全量测试门禁由 CI 跑（master push 在全新空 HOME 下跑全量）；正式发版默认由 release-prepare.sh 复用基线 master CI，
+# 仅显式传 `--full-gate` 时才在发版本机跑三条全量门禁；
 # 本地单次提交不再因命中热点文件而默默回退到 490+ 文件的全量测试。
 # 选测规则见 scripts/select-affected-tests.mjs，这里只是薄壳。
 #
