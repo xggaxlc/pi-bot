@@ -6,6 +6,8 @@ import type { CcRemoteCopy } from './i18n';
 export interface DoctorSectionProps {
   copy: CcRemoteCopy;
   doctorResult: DoctorResult | null;
+  doctorTargetLabel?: string;
+  doctorStale?: boolean;
   authCmd: string;
   copiedKey: string;
   onCopy: (key: string, text: string) => void;
@@ -14,6 +16,8 @@ export interface DoctorSectionProps {
 export const DoctorSection: React.FC<DoctorSectionProps> = ({
   copy,
   doctorResult,
+  doctorTargetLabel,
+  doctorStale,
   authCmd,
   copiedKey,
   onCopy,
@@ -42,6 +46,22 @@ export const DoctorSection: React.FC<DoctorSectionProps> = ({
         <p className="pibot-cc-remote-muted">{copy.doctorEmpty}</p>
       ) : (
         <>
+          {doctorTargetLabel && (
+            <div className="pibot-cc-remote-muted" data-testid="cc-remote-doctor-target">
+              {copy.doctorTargetLabel.replace('{target}', doctorTargetLabel)}
+            </div>
+          )}
+
+          {doctorStale && doctorTargetLabel && (
+            <div
+              className="pibot-cc-remote-alert pibot-cc-remote-alert-warn"
+              role="status"
+              data-testid="cc-remote-doctor-stale"
+            >
+              {copy.doctorStaleWarning.replace('{target}', doctorTargetLabel)}
+            </div>
+          )}
+
           <div
             className={`pibot-cc-remote-alert ${doctorResult.ok ? 'pibot-cc-remote-alert-ok' : 'pibot-cc-remote-alert-err'}`}
           >
