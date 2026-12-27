@@ -420,7 +420,7 @@ interface AttemptRecord {
 }
 
 interface CaseResult {
-  case: PromptEvalCase;
+  case: AnyCase;
   verdict: 'pass' | 'fail';
   reason?: string;
   /** 用了第几次才算完（1 = 一次过）。 */
