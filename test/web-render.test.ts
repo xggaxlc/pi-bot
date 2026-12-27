@@ -661,5 +661,6 @@ test('纯图片消息（无文本 + 附件）渲染正常：不冒出 < /event> 
 
   // 3. 消息行容器与附件容器带 min-w-0 max-w-full 防溢出约束
   assert.match(html, /class="[^"]*group flex flex-col items-end gap-1\.5 min-w-0 max-w-full[^"]*"/, '用户消息行容器带 min-w-0 max-w-full');
-  assert.match(html, /class="[^"]*min-w-0 max-w-full max-w-\[min\(85%,600px\)\] min-w-0[^"]*"/, 'AttachmentList 外层容器带 min-w-0');
+  assert.match(html, /class="[^"]*min-w-0[^"]*"/, 'AttachmentList 外层容器带 min-w-0');
+  assert.match(html, /class="[^"]*max-w-\[var\(--user-bubble-max-w,min\(85%,600px\)\)\][^"]*"/, 'AttachmentList 外层容器带统一最大宽度上限');
 });
