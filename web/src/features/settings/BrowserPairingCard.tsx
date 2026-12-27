@@ -45,7 +45,7 @@ function versionHintClass(state: BrowserExtVersionState): string {
   return `${base} text-[var(--text-muted)]`;
 }
 
-export function BrowserPairingCard() {
+export function BrowserPairingCard(): React.ReactElement {
   const { t, locale } = useI18n();
   const [assets, setAssets] = useState<BrowserAsset[]>([]);
   const [loading, setLoading] = useState(true);

@@ -36,7 +36,7 @@ import {
 
 export { ProviderAuthEvent, ProviderAuthPrompt, SubscriptionAuthGrid };
 
-export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promise<void> }) {
+export function ProviderAccounts({ onChanged }: { onChanged?: () => void | Promise<void> }): React.ReactElement {
   const { t } = useI18n();
   const auth = useAuthState();
   const [metadataRevision, setMetadataRevision] = useState(0);

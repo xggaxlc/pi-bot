@@ -25,7 +25,7 @@ function initialEndpoint(): string {
  * 设置 → MCP 服务里的「外部接入（MCP）」分区：展示 OAuth 2.1 接入地址、Claude Code / Codex 配置示例，
  * 以及已授权的外部 OAuth 客户端列表（支持查看授权时间并随时撤销）。
  */
-export function ExternalMcpSection() {
+export function ExternalMcpSection(): React.ReactElement {
   const { t, locale } = useI18n();
   const [clients, setClients] = useState<ExternalMcpOAuthClientView[]>([]);
   const [loading, setLoading] = useState(true);
