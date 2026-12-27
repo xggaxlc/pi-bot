@@ -970,3 +970,264 @@ test('settleThemeFallbackNow and explicit base keep data-skin-motion="off" acros
     else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
   }
 });
+
+function createStorageDeniedWindow() {
+  const win: Record<string, unknown> = {
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const throwDenied = () => {
+    throw new DOMException('denied', 'SecurityError');
+  };
+  Object.defineProperty(win, 'localStorage', { get: throwDenied, configurable: true });
+  Object.defineProperty(win, 'sessionStorage', { get: throwDenied, configurable: true });
+  return win;
+}
+
+function createThemeResetFixture() {
+  const store = new Map<string, string>();
+  const styleMap = new Map<string, string>();
+  const dataset: Record<string, string> = {};
+  const root = {
+    dataset,
+    classList: { toggle: () => {} },
+    style: {
+      colorScheme: '',
+      setProperty: (k: string, v: string) => { styleMap.set(k, v); },
+      removeProperty: (k: string) => { styleMap.delete(k); },
+    },
+    getAttributeNames: () => [],
+    removeAttribute: () => {},
+    setAttribute: () => {},
+  };
+  const doc = {
+    documentElement: root,
+    head: { appendChild: () => {} },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  };
+  const win = {
+    localStorage: {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => { store.set(k, String(v)); },
+      removeItem: (k: string) => { store.delete(k); },
+    },
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  return { win, doc, dataset };
+}
+
+test('resolveBootThemeTarget: localStorage 属性 getter 抛 SecurityError 或 getStoredPreset 抛错时安全回退', async () => {
+  const { resolveBootThemeTarget } = await importWeb<BootSplashModule>('app/bootSplash');
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = createStorageDeniedWindow();
+  try {
+    assert.deepEqual(resolveBootThemeTarget(), {
+      preset: 'imessage',
+      explicit: false,
+      source: 'app-skins-default',
+    });
+    assert.deepEqual(
+      resolveBootThemeTarget(
+        undefined,
+        undefined,
+        makeSyncState({ clientConfigs: { 'app-skins': { defaultSkin: 'macos' } } }),
+      ),
+      { preset: 'macos', explicit: false, source: 'server-default' },
+    );
+    assert.deepEqual(
+      resolveBootThemeTarget(undefined, () => {
+        throw new DOMException('denied', 'SecurityError');
+      }),
+      { preset: 'imessage', explicit: false, source: 'app-skins-default' },
+    );
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
+
+test('bootSplash: localStorage 属性 getter 抛 SecurityError 时冷启动序列不中断且 authRequired 可立即移除遮罩', async () => {
+  const i18n = await importWeb<{
+    getActiveLocale: () => string;
+    applyLocaleToDocument: (locale: string) => void;
+  }>('lib/i18n');
+  const theme = await importWeb<{
+    getStoredTheme: () => string;
+    applyThemeToDocument: (mode: string) => boolean;
+    setStoredTheme: (mode: string) => boolean;
+    setStoredThemePreset: (preset: string) => void;
+  }>('lib/theme');
+  const { createBootSplashController } = await importWeb<BootSplashModule>('app/bootSplash');
+
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+  const themeFx = createThemeResetFixture();
+  const splashFx = createSplashDomFixture();
+  const timers = createManualTimers();
+  const reasons: string[] = [];
+
+  (globalThis as any).window = createStorageDeniedWindow();
+  (globalThis as any).document = {
+    ...themeFx.doc,
+    getElementById: splashFx.doc.getElementById,
+  };
+  try {
+    assert.doesNotThrow(() => {
+      i18n.applyLocaleToDocument(i18n.getActiveLocale());
+      theme.applyThemeToDocument(theme.getStoredTheme());
+    });
+    assert.equal(themeFx.dataset.theme, 'auto');
+    assert.equal(themeFx.dataset.themePreset, 'base');
+
+    const ctrl = createBootSplashController({
+      doc: splashFx.doc,
+      win: (globalThis as any).window,
+      maxWaitMs: 3000,
+      fadeMs: 0,
+      subscribeThemePacks: () => () => {},
+      getSyncState: () => makeSyncState({ syncing: true }),
+      subscribeSyncState: () => () => {},
+      onDismiss: (r: string) => reasons.push(r),
+      raf: timers.raf,
+      setTimeoutFn: timers.setTimeoutFn,
+      clearTimeoutFn: timers.clearTimeoutFn,
+    });
+    ctrl.startTimer();
+    ctrl.evaluate({ bootstrapping: false, authRequired: true, bootstrapError: null, hasBots: false });
+    assert.equal(ctrl.isDone(), true);
+    assert.deepEqual(reasons, ['auth-required']);
+    assert.equal(splashFx.elements.has('pibot-boot-splash'), false);
+    assert.equal(splashFx.elements.has('pibot-boot-splash-style'), false);
+  } finally {
+    (globalThis as any).window = themeFx.win;
+    (globalThis as any).document = themeFx.doc;
+    theme.setStoredTheme('auto');
+    theme.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
+});
+
+test('bootSplash: localStorage 属性 getter 抛 SecurityError 时超时仍会移除遮罩（含 fallback 依赖异常兜底）', async () => {
+  const theme = await importWeb<{
+    setStoredTheme: (mode: string) => boolean;
+    setStoredThemePreset: (preset: string) => void;
+  }>('lib/theme');
+  const { createBootSplashController } = await importWeb<BootSplashModule>('app/bootSplash');
+
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+  const themeFx = createThemeResetFixture();
+
+  (globalThis as any).window = createStorageDeniedWindow();
+  (globalThis as any).document = themeFx.doc;
+  try {
+    // 1. 注入 spy：确认走完 fallback-settled + dismiss:timeout 并移除遮罩。
+    {
+      const fx = createSplashDomFixture();
+      const timers = createManualTimers();
+      const events: string[] = [];
+      const warnings: string[] = [];
+      const ctrl = createBootSplashController({
+        doc: fx.doc,
+        win: (globalThis as any).window,
+        maxWaitMs: 3000,
+        fadeMs: 0,
+        getThemePack: () => undefined,
+        subscribeThemePacks: () => () => {},
+        getSyncState: () => makeSyncState({ syncing: true }),
+        subscribeSyncState: () => () => {},
+        settleThemeFallback: () => events.push('fallback-settled'),
+        onDismiss: (r: string) => events.push(`dismiss:${r}`),
+        raf: timers.raf,
+        setTimeoutFn: timers.setTimeoutFn,
+        clearTimeoutFn: timers.clearTimeoutFn,
+        warn: (msg: string) => warnings.push(msg),
+      });
+      ctrl.startTimer();
+      assert.doesNotThrow(() => timers.advanceBy(3000));
+      assert.equal(ctrl.isDone(), true);
+      assert.equal(warnings.length, 1);
+      assert.deepEqual(events, ['fallback-settled', 'dismiss:timeout']);
+      assert.equal(fx.elements.has('pibot-boot-splash'), false);
+      assert.equal(fx.elements.has('pibot-boot-splash-style'), false);
+    }
+
+    // 2. 使用真实默认 settleThemeFallbackNow（不传 mock），超时同样不抛且移除遮罩。
+    {
+      const fx = createSplashDomFixture();
+      const timers = createManualTimers();
+      const warnings: string[] = [];
+      const ctrl = createBootSplashController({
+        doc: fx.doc,
+        win: (globalThis as any).window,
+        maxWaitMs: 3000,
+        fadeMs: 0,
+        subscribeThemePacks: () => () => {},
+        getSyncState: () => makeSyncState({ syncing: true }),
+        subscribeSyncState: () => () => {},
+        raf: timers.raf,
+        setTimeoutFn: timers.setTimeoutFn,
+        clearTimeoutFn: timers.clearTimeoutFn,
+        warn: (msg: string) => warnings.push(msg),
+      });
+      ctrl.startTimer();
+      assert.doesNotThrow(() => timers.advanceBy(3000));
+      assert.equal(ctrl.isDone(), true);
+      assert.equal(warnings.length, 1);
+      assert.equal(fx.elements.has('pibot-boot-splash'), false);
+      assert.equal(fx.elements.has('pibot-boot-splash-style'), false);
+    }
+
+    // 3. 即使 getStoredPreset 与 settleThemeFallback 本身抛错，超时仍移除遮罩。
+    {
+      const fx = createSplashDomFixture();
+      const timers = createManualTimers();
+      const reasons: string[] = [];
+      const ctrl = createBootSplashController({
+        doc: fx.doc,
+        win: (globalThis as any).window,
+        maxWaitMs: 3000,
+        fadeMs: 0,
+        getStoredPreset: () => {
+          throw new DOMException('denied', 'SecurityError');
+        },
+        settleThemeFallback: () => {
+          throw new DOMException('denied', 'SecurityError');
+        },
+        getThemePack: () => undefined,
+        subscribeThemePacks: () => () => {},
+        getSyncState: () => makeSyncState({ syncing: true }),
+        subscribeSyncState: () => () => {},
+        onDismiss: (r: string) => reasons.push(r),
+        raf: timers.raf,
+        setTimeoutFn: timers.setTimeoutFn,
+        clearTimeoutFn: timers.clearTimeoutFn,
+        warn: () => {},
+      });
+      ctrl.startTimer();
+      assert.doesNotThrow(() => timers.advanceBy(3000));
+      assert.equal(ctrl.isDone(), true);
+      assert.deepEqual(reasons, ['timeout']);
+      assert.equal(fx.elements.has('pibot-boot-splash'), false);
+      assert.equal(fx.elements.has('pibot-boot-splash-style'), false);
+    }
+  } finally {
+    (globalThis as any).window = themeFx.win;
+    (globalThis as any).document = themeFx.doc;
+    theme.setStoredTheme('auto');
+    theme.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
+});
