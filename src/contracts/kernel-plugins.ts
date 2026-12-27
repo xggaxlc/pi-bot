@@ -26,6 +26,8 @@ export interface KernelPluginManifest {
   configSchema?: ExtensionConfigField[];
   /** Optional per-Bot configuration fields editable per Bot. */
   botConfigSchema?: ExtensionConfigField[];
+  /** Optional initial enabled state for built-in plugins (defaults to true; non-builtin plugins always default to false). */
+  defaultEnabled?: boolean;
 }
 
 export interface KernelPluginRegisteredTool {
@@ -33,6 +35,7 @@ export interface KernelPluginRegisteredTool {
   risk: 'read' | 'write';
   native: boolean;
   acp: boolean;
+  externalMcp?: boolean;
 }
 
 export interface KernelPluginRegisteredRoute {
@@ -204,7 +207,7 @@ export interface KernelCreatorTestResult {
   dryRunStatus?: 'mounted' | 'pending' | 'failed';
   dryRunSkippedReason?: string;
   registeredRoutes?: KernelPluginRegisteredRoute[];
-  registeredTools?: Array<{ name: string; risk: 'read' | 'write'; native: boolean; acp: boolean }>;
+  registeredTools?: Array<{ name: string; risk: 'read' | 'write'; native: boolean; acp: boolean; externalMcp?: boolean }>;
   registeredChannels?: string[];
   registeredExtensions?: number;
 }

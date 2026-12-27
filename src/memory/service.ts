@@ -103,21 +103,25 @@ export class MemoryService {
     return this.deps.memory.read(input.scope, bot);
   }
 
-  async searchMemory(input: {
-    conversationId: string;
-    query: string;
-    scope: 'all' | 'memory' | 'conversations';
-    limit?: number;
-    /** Only hits newer than this (epoch ms), from `memory_search`'s `since`. */
-    since?: number;
-    /**
-     * Who asked: the `memory_search` tool or the UI's `/api/memory-search`. Recorded in the audit row, because
-     * "did the bot check memory before dispatching" is only answerable if a bot's own search is distinguishable
-     * from a user poking the search box (D47). Required — a default would mislabel one of the two callers.
-     */
-    via: 'tool' | 'http';
-  }): Promise<string> {
-    const { bot } = await this.deps.whoIs(input.conversationId);
+  async searchMemory(
+    input: (
+      | { conversationId: string; bot?: BotConfig }
+      | { bot: BotConfig; conversationId?: string }
+    ) & {
+      query: string;
+      scope: 'all' | 'memory' | 'conversations';
+      limit?: number;
+      /** Only hits newer than this (epoch ms), from `memory_search`'s `since`. */
+      since?: number;
+      /**
+       * Who asked: the `memory_search` tool or the UI's `/api/memory-search`. Recorded in the audit row, because
+       * "did the bot check memory before dispatching" is only answerable if a bot's own search is distinguishable
+       * from a user poking the search box (D47). Required — a default would mislabel one of the two callers.
+       */
+      via: 'tool' | 'http';
+    },
+  ): Promise<string> {
+    const bot = input.bot ?? (await this.deps.whoIs(input.conversationId!)).bot;
     const query = input.query.trim();
     if (!query) return '请给出检索关键词。';
     const limit = Math.min(Math.max(input.limit ?? 8, 1), 30);
@@ -147,7 +151,7 @@ export class MemoryService {
       after: '',
       actor: bot.id,
       source: `memory_search via=${input.via} hits=${docHits + chunkHits} docs=${docHits} chunks=${chunkHits} scope=${input.scope}`,
-      conversationId: input.conversationId,
+      conversationId: input.conversationId ?? null,
     });
 
     if (parts.length > 0) return parts.join('\n\n');

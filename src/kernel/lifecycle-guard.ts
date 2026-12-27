@@ -5,6 +5,7 @@ import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestIn
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelHarnessService, KernelExtensionRegistration } from './harness-registry.js';
 import type { KernelAcpPromptSectionRegistration, KernelAcpService, KernelAcpToolRegistration } from './acp-registry.js';
+import type { KernelExternalMcpService, KernelExternalMcpToolRegistration } from './external-mcp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
 import type { KernelLifecycleService } from './lifecycle-service.js';
 import type { KernelStorageService } from './storage-service.js';
@@ -177,6 +178,7 @@ export function createGuardedPluginContext(options: {
 
   const HARNESS_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindRuntime']);
   const ACP_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindVisibility']);
+  const EXTERNAL_MCP_HOST_ONLY = new Set<PropertyKey>(['removePlugin']);
   const CHANNELS_HOST_ONLY = new Set<PropertyKey>(['removePlugin', 'bindRuntime', 'handleConversationRunEnded']);
   const LIFECYCLE_HOST_ONLY = new Set<PropertyKey>([
     'removePlugin',
@@ -241,6 +243,43 @@ export function createGuardedPluginContext(options: {
               },
             };
             return wrapDisposer(target.registerPromptSection(fenced), trackDisposer);
+          };
+        }
+        return bindFallbackProperty(target, prop);
+      },
+    });
+
+  const wrapExternalMcp = (raw: KernelExternalMcpService): KernelExternalMcpService =>
+    new Proxy(raw, {
+      get(target, prop) {
+        if (EXTERNAL_MCP_HOST_ONLY.has(prop)) {
+          return rejectHostOnly(`externalMcp.${String(prop)}`);
+        }
+        if (prop === 'registerTool') {
+          return (input: KernelExternalMcpToolRegistration) => {
+            if (!isActive()) {
+              onBlocked('externalMcp.registerTool');
+              return noop;
+            }
+            assertOwnPluginId('externalMcp.registerTool', input.pluginId);
+            const fenced: KernelExternalMcpToolRegistration = {
+              ...input,
+              ...(input.isVisible
+                ? {
+                    isVisible: (ctx) => {
+                      if (!isActive()) return false;
+                      return input.isVisible!(ctx);
+                    },
+                  }
+                : {}),
+              execute: (args, ctx) => {
+                if (!isActive()) {
+                  return Promise.reject(guardInactiveError('externalMcp.execute'));
+                }
+                return input.execute(args, ctx);
+              },
+            };
+            return wrapDisposer(target.registerTool(fenced), trackDisposer);
           };
         }
         return bindFallbackProperty(target, prop);
@@ -499,6 +538,7 @@ export function createGuardedPluginContext(options: {
     'http',
     'harness',
     'acp',
+    'externalMcp',
     'channels',
     'lifecycle',
     'uploads',
@@ -511,12 +551,13 @@ export function createGuardedPluginContext(options: {
     prop === 'http' ? wrapHttp(raw as KernelHttpService)
       : prop === 'harness' ? wrapHarness(raw as KernelHarnessService)
         : prop === 'acp' ? wrapAcp(raw as KernelAcpService)
-          : prop === 'channels' ? wrapChannels(raw as KernelChannelService)
-            : prop === 'lifecycle' ? wrapLifecycle(raw as KernelLifecycleService)
-              : prop === 'uploads' ? wrapUploads(raw as KernelUploadsService)
-                : prop === 'approvals' ? wrapApprovals(raw as ApprovalsController)
-                  : prop === 'storage' ? wrapStorage(raw as KernelStorageService)
-                    : wrapEvents(raw as EventBus);
+          : prop === 'externalMcp' ? wrapExternalMcp(raw as KernelExternalMcpService)
+            : prop === 'channels' ? wrapChannels(raw as KernelChannelService)
+              : prop === 'lifecycle' ? wrapLifecycle(raw as KernelLifecycleService)
+                : prop === 'uploads' ? wrapUploads(raw as KernelUploadsService)
+                  : prop === 'approvals' ? wrapApprovals(raw as ApprovalsController)
+                    : prop === 'storage' ? wrapStorage(raw as KernelStorageService)
+                      : wrapEvents(raw as EventBus);
 
   const guardContext = (ctx: Context): Context =>
     createGuardedPluginContext({ pluginId, pluginCtx: ctx, isActive, trackDisposer, onBlocked });

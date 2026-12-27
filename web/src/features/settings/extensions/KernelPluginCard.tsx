@@ -197,7 +197,8 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
                   >
                     {tool.name} ({tool.risk}
                     {tool.native ? ' · native' : ''}
-                    {tool.acp ? ' · acp' : ''})
+                    {tool.acp ? ' · acp' : ''}
+                    {tool.externalMcp ? ' · mcp' : ''})
                   </span>
                 ))}
               </div>

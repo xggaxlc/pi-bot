@@ -32,6 +32,8 @@ Pi-Bot 内置基于 **[Cordis](https://github.com/cordiverse/cordis)** 的同进
 }
 ```
 
+可选字段 `"defaultEnabled": false` 仅对**内置插件**生效，用于在首次发现时默认保持停用；非内置插件首次发现始终默认停用（忽略 `defaultEnabled`）。
+
 ## 2. 零样板导入：`pi-bot/kernel`
 
 微内核通过 Node 24 原生 `module.registerHooks` 自动把以下包解析到宿主单例，插件目录**不需要**重复安装依赖：
@@ -112,6 +114,7 @@ export default defineKernelPlugin({
 | `pluginServices` | 与内置插件一致的 `PluginServices` 视图 |
 | `harness` | 动态挂/卸 `pi-durable` `Extension`（支持 `matchThread` 按 Bot / 会话过滤、`toolMeta` 声明内置工具元数据与 `global` 持久任务） |
 | `acp` | 动态注册 ACP 桥接工具（支持 `isVisible`、`meta`、`disallowedSessionMessage`、`approvalLabel`）与动态提示词段 `registerPromptSection`（含 `onClearedNotice`） |
+| `externalMcp` | 向入站 `POST /mcp`（OAuth 2.1）动态注册扩展工具（支持 `annotations`、`isVisible` 动态过滤与自动审计；禁止覆盖 8 个内置保留工具名，卸载/超时自动清理） |
 | `http` | 动态挂载 `/api/p/:id/*`、`/api/webhooks/p/:id/*` 与 WebSocket `/api/p/:id<path>` |
 | `lifecycle` | 宿主生命周期与运行时原语：`onBeforeResume` / `onReady` / `onBeforeStop` / `onBotPurged` / `onRetention` / `onConversationRunEnded` 与 `dataDir`、`resetThread`、`harness`、`subscribeConversation` 等 |
 | `media` | 宿主原生 `sharp` 图片处理（`encodeRaw`、`transcode`、`metadata`），插件无需自带原生二进制 |
@@ -252,12 +255,13 @@ export default defineClientPlugin({
 
 ## 7. 内置插件与全栈参考插件示例
 
-仓库内置四个正式插件与一个全栈参考骨架：
+仓库内置五个正式插件与一个全栈参考骨架：
 
 - **内置插件 `perf-metrics`**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
 - **内置插件 `desktop`**：[`kernel-plugins/desktop/`](../kernel-plugins/desktop/) — 远程「电脑桌面」全栈微内核插件（原硬编码 `src/runtime/desktop`、`src/routes/desktop.ts`、`web/src/features/desktop` 与 `pi-bot desktop` CLI 子命令及 `doctor` 检查已移除）。仅复用通用原语：`ctx.http.mountApi`（`/api/p/desktop`）、`ctx.http.mountWs`（`/api/p/desktop/ws`）、`ctx.media`（WebP 编码）、`ctx.storage`、`ctx.panels`（`WorkspacePanelDock`）、`client.tsx` 与独立 `client/desktop.css`，无任何桌面专属宿主后门。
 - **内置插件 `feishu`**：[`kernel-plugins/feishu/`](../kernel-plugins/feishu/) — 飞书群接入全栈微内核插件（原硬编码 `src/runtime/feishu/`、`src/routes/feishu*.ts`、`src/db/feishu*.ts`、`src/domain/feishu-*.ts`、`web/src/features/feishu/`、`prompts/*/feishu*` 等已全部移除，`BOT_DB_SCHEMA_VERSION` 升至 `25`）。仅通过通用原语（`lifecycle`、`uploads`、`channels`、`acp`、`harness`、`approvals.registerRequesterResolver`、`http.mountApi('/api/p/feishu')`、`storage.openDb('feishu', 'feishu.db')`、`secrets.scoped('feishu')`、`bot.settings.tab`、`entry.renderer`、`toolLabels`、`QrCode`）运行并动态 `provide('feishu')`；首次启动自动幂等只读迁移旧版 `bot.db` 的 `feishu_*` 表（保留原表作回滚保险）与 `secrets/_feishu/*.json`。`@larksuiteoapi/node-sdk` 保留在根 `package.json`，确保内置插件开箱即用、无需手动 `install-deps`。
 - **内置插件 `app-skins`（主题与外观中心）**：[`kernel-plugins/app-skins/`](../kernel-plugins/app-skins/) — 统一管理浅色/深色与 8 套精选主题（气泡对话、极速工作台、原生桌面 + 5 套改良经典主题），共享 App 结构骨架、移动端全宽排版、三级工具区与全局弹窗控件一致性、首屏零闪烁。服务端入口 `index.ts` 零副作用、零服务依赖；前端 `clientEntry`（`client.tsx`）仅依赖 `react`、`pi-bot/client`、相对模块与 CSS，注册 `app.settings.tab` 主题设置页、`chat.overlay` 悬浮换肤胶囊与 `ctx.commands` 主题切换命令，支持 `defaultSkin` 与 `showSwitcher` 配置（内置，可停用/配置，不可卸载）。
+- **内置插件 `external-mcp-tools`（外部 MCP 工具箱）**：[`kernel-plugins/external-mcp-tools/`](../kernel-plugins/external-mcp-tools/) — 声明 `"defaultEnabled": false` 默认停用；启用后通过 `ctx.externalMcp` 向入站 `POST /mcp` 按需暴露最多 19 个复用平台既有实现的工具（本地读写/搜索、无 Bot secrets 的本机 `bash`、远程 SSH、浏览器扩展、技能、只读记忆检索与外部 MCP 代理），提供 `ctx.http.mountApi('/api/p/external-mcp-tools')` 管理接口、`ctx.storage.openDb` 配置持久化与 `app.settings.tab` 设置页（支持总开关、`ro`/`rw` 目录白名单与单工具开关，硬拒绝 `secrets/**` 与 `auth.password`）。
 - **全栈参考骨架**：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
 
 - `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
@@ -306,7 +310,7 @@ Bot 侧精简开发速查见 [`skills/plugin-author/references/kernel-plugins.md
 - `POST /api/kernel-plugins/:id/reload`：单插件热重载，返回 `{ ok: true, plugin, services, plugins? }`（前端在缺少 `plugins` 时会自动回拉全量快照以刷新级联依赖状态）。
 - `POST /api/kernel-plugins/:id/install-deps`：安装插件独立 `package.json` 中的生产依赖并热重载。
 - `PUT /api/kernel-plugins/:id/state`：启停、按 Bot scope（`global` / `selected` / `off`）、全局/单 Bot 配置（`botId` + `botConfig`），返回 `{ ok: true, plugin, services, plugins? }`。
-- **发现与启停默认值**：启动、全量重载与单插件重载发现没有注册记录的非内置插件时，默认登记为停用且不执行其任何代码（含 `import`）；内置插件首次仍默认启用；已有注册记录保持原启停状态；经审批的 `ext_apply` 首次安装未传 `enable` 时默认启用，显式 `enable: false` 则停用，覆盖安装沿用原状态。
+- **发现与启停默认值**：启动、全量重载与单插件重载发现没有注册记录的非内置插件时，默认登记为停用且不执行其任何代码（含 `import`）；内置插件首次默认启用（清单声明 `"defaultEnabled": false` 的除外）；已有注册记录保持原启停状态；经审批的 `ext_apply` 首次安装未传 `enable` 时默认启用，显式 `enable: false` 则停用，覆盖安装沿用原状态。
 - **生命周期超时与隔离边界**：导入 + 挂载默认上限 10 秒，卸载/停止默认上限 5 秒（可通过 `KernelPluginOptions` 覆盖）。超时插件会被标为 `status: 'error'`，其迟到的返回、注册或清理不会覆盖或误删后续重载的新实例，且操作锁正常释放。超时**无法**救回同步死循环（如 `while (true)`）或插件进程内崩溃，此类情况请使用 `PI_BOT_SAFE_MODE=1` 逃生。
 - `PI_BOT_SAFE_MODE=1`：跳过所有内核插件（含内置插件），作为启动紧急逃生门。
 - 安全边界见 [trust-model.md](./trust-model.md)：同进程插件受用户自身权限约束，不是 OS 沙箱；工具风险未显式声明 `'read'` 一律 fail-closed 为 `'extension.tool.write'`，凭据库位于受保护的 `${PI_BOT_DATA}/secrets/plugins/` 下。

@@ -384,6 +384,7 @@ const DRY_RUN_STUB_SERVICES = new Set([
   'media',
   'harness',
   'acp',
+  'externalMcp',
   'channels',
   'uploads',
   'events',
@@ -453,18 +454,24 @@ export async function runKernelDryRunMount(options: {
   const storage = new KernelStorageService(path.join(tmpRoot, 'storage'));
   const tempCtx = new Context();
   const registeredRoutes: KernelPluginRegisteredRoute[] = [];
-  const registeredToolsMap = new Map<string, { name: string; risk: 'read' | 'write'; native: boolean; acp: boolean }>();
+  const registeredToolsMap = new Map<string, { name: string; risk: 'read' | 'write'; native: boolean; acp: boolean; externalMcp?: boolean }>();
   const registeredChannels: string[] = [];
   let registeredExtensions = 0;
 
-  const recordTool = (name: string, risk: 'read' | 'write' | undefined, kind: 'native' | 'acp') => {
+  const recordTool = (name: string, risk: 'read' | 'write' | undefined, kind: 'native' | 'acp' | 'externalMcp') => {
     const resolvedRisk = risk === 'read' ? 'read' : 'write';
     const existing = registeredToolsMap.get(name);
     if (existing) {
       existing[kind] = true;
       if (resolvedRisk === 'write') existing.risk = 'write';
     } else {
-      registeredToolsMap.set(name, { name, risk: resolvedRisk, native: kind === 'native', acp: kind === 'acp' });
+      registeredToolsMap.set(name, {
+        name,
+        risk: resolvedRisk,
+        native: kind === 'native',
+        acp: kind === 'acp',
+        ...(kind === 'externalMcp' ? { externalMcp: true } : {}),
+      });
     }
   };
 
@@ -516,6 +523,16 @@ export async function runKernelDryRunMount(options: {
     },
     registerPromptSection: () => () => {},
     listPromptSectionsForContext: () => [],
+  });
+  tempCtx.provide('externalMcp', {
+    registerTool: (reg: { name: string; risk?: 'read' | 'write' }) => {
+      recordTool(reg.name, reg.risk, 'externalMcp');
+      return () => {};
+    },
+    hasTool: () => false,
+    toolsOf: () => [],
+    listToolDefinitions: () => [],
+    callTool: async () => ({ found: false as const }),
   });
   tempCtx.provide('channels', {
     registerAdapter: (_pid: string, adapter: { channelId: string }) => {

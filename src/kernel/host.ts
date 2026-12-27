@@ -22,6 +22,7 @@ import { createLogger } from '../log.js';
 import type { PluginServices } from '../runtime/services.js';
 import { KernelAcpService } from './acp-registry.js';
 import { KernelChannelService } from './channel-service.js';
+import { KernelExternalMcpService } from './external-mcp-registry.js';
 import { KernelClientBundler } from './client-bundler.js';
 import {
   cordisServiceProviderFiberName,
@@ -90,6 +91,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly media = new KernelMediaService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
+  readonly externalMcp = new KernelExternalMcpService();
   readonly channels = new KernelChannelService();
   readonly clientBundler = new KernelClientBundler();
   readonly secrets = new KernelSecretsService();
@@ -166,6 +168,7 @@ export class PluginKernel implements KernelPluginHostApi {
     this.provideCore('media', this.media);
     this.provideCore('harness', this.harness);
     this.provideCore('acp', this.acp);
+    this.provideCore('externalMcp', this.externalMcp);
     this.provideCore('channels', this.channels);
     this.provideCore('secrets', this.secrets);
     this.provideCore('storage', this.storage);
@@ -675,6 +678,7 @@ export class PluginKernel implements KernelPluginHostApi {
     this.http.removePlugin(pluginId);
     this.harness.removePlugin(pluginId);
     this.acp.removePlugin(pluginId);
+    this.externalMcp.removePlugin(pluginId);
     this.channels.removePlugin(pluginId);
     this.lifecycle.removePlugin(pluginId);
     const approvals = this.root.get('approvals' as never) as { removeRequesterPlugin?: (id: string) => void } | undefined;
@@ -691,7 +695,7 @@ export class PluginKernel implements KernelPluginHostApi {
   }
 
   private collectRegisteredTools(pluginId: string): KernelPluginView['registeredTools'] {
-    const byName = new Map<string, { name: string; risk: 'read' | 'write'; native: boolean; acp: boolean }>();
+    const byName = new Map<string, { name: string; risk: 'read' | 'write'; native: boolean; acp: boolean; externalMcp?: boolean }>();
     for (const t of this.harness.toolsOf(pluginId)) {
       byName.set(t.name, { name: t.name, risk: t.risk, native: true, acp: false });
     }
@@ -702,6 +706,15 @@ export class PluginKernel implements KernelPluginHostApi {
         if (t.risk === 'write') existing.risk = 'write';
       } else {
         byName.set(t.name, { name: t.name, risk: t.risk, native: false, acp: true });
+      }
+    }
+    for (const t of this.externalMcp.toolsOf(pluginId)) {
+      const existing = byName.get(t.name);
+      if (existing) {
+        existing.externalMcp = true;
+        if (t.risk === 'write') existing.risk = 'write';
+      } else {
+        byName.set(t.name, { name: t.name, risk: t.risk, native: false, acp: false, externalMcp: true });
       }
     }
     return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));

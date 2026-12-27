@@ -236,7 +236,7 @@ async function validateAuthorizeParams(
   }
 
   const expectedResource = `${origin}/mcp`;
-  const normalizedResource = normalizeMcpResourceUrl(input.resource);
+  const normalizedResource = input.resource.trim() ? normalizeMcpResourceUrl(input.resource) : expectedResource;
   if (!normalizedResource || normalizedResource !== expectedResource) {
     return redirectErr('invalid_target', `resource must equal ${expectedResource}`);
   }

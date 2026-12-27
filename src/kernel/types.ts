@@ -17,6 +17,7 @@ import type { WebhookInboxService } from '../runtime/webhooks.js';
 import type { WorkService } from '../runtime/work.js';
 import type { KernelAcpService } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
+import type { KernelExternalMcpService } from './external-mcp-registry.js';
 import type { KernelHarnessService } from './harness-registry.js';
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelLifecycleService } from './lifecycle-service.js';
@@ -77,6 +78,7 @@ export interface PiBotCoreServices {
   pluginServices: PluginServices;
   harness: KernelHarnessService;
   acp: KernelAcpService;
+  externalMcp: KernelExternalMcpService;
   channels: KernelChannelService;
   http: KernelHttpService;
   lifecycle: KernelLifecycleService;
