@@ -9,7 +9,7 @@ import type { BeginEditQueueItemResult, QueuedEditAnchor, ReinsertQueueItemResul
 import type { QueueEditDraftDoc } from '../../domain/docs.js';
 import type { QueuedInput, ConversationQueueDeps, WithdrawPredicate } from './types.js';
 import { ConversationMutex } from './mutex.js';
-import type { ConversationQueueInternal } from './internal.js';
+import type { ConversationQueueState } from './internal.js';
 
 import {
   isInterrupting as isInterruptingImpl,
@@ -45,8 +45,19 @@ import {
   requeueWithdrawnTracked as requeueWithdrawnTrackedImpl,
 } from './promote.js';
 
-/** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。 */
+/** 会话队列操作（steer / interrupt / edit / cancel）与 abort 后的队列恢复（D118）。搬出的实现函数经显式 {@link ConversationQueueState} 取得依赖与计数。 */
 export class ConversationQueue {
+  private readonly state: ConversationQueueState;
+
+  constructor(deps: ConversationQueueDeps) {
+    this.state = {
+      promoteMutex: this.promoteMutex,
+      activeInterrupts: this.activeInterrupts,
+      activeRecoveries: this.activeRecoveries,
+      deps,
+    };
+  }
+
   private readonly promoteMutex = new ConversationMutex();
 
   /**
@@ -59,34 +70,32 @@ export class ConversationQueue {
   /** 正在执行「abort → 队列撤回恢复」的会话计数：保护窗口内巡检跳过该会话，防止并发误判 exhausted（D258）。 */
   private readonly activeRecoveries = new Map<string, number>();
 
-  constructor(private readonly deps: ConversationQueueDeps) {}
-
   isInterrupting(conversationId: string): boolean {
-    return isInterruptingImpl.call(this as unknown as ConversationQueueInternal, conversationId);
+    return isInterruptingImpl(this.state, conversationId);
   }
 
   isRecovering(conversationId: string): boolean {
-    return isRecoveringImpl.call(this as unknown as ConversationQueueInternal, conversationId);
+    return isRecoveringImpl(this.state, conversationId);
   }
 
   async runWithRecovery<T>(conversationId: string, fn: () => Promise<T>): Promise<T> {
-    return runWithRecoveryImpl.call(this as unknown as ConversationQueueInternal, conversationId, fn) as Promise<T>;
+    return runWithRecoveryImpl(this.state, conversationId, fn) as Promise<T>;
   }
 
   private bumpInterrupt(conversationId: string, delta: 1 | -1): void {
-    return bumpInterruptImpl.call(this as unknown as ConversationQueueInternal, conversationId, delta);
+    return bumpInterruptImpl(this.state, conversationId, delta);
   }
 
   private bumpRecovery(conversationId: string, delta: 1 | -1): void {
-    return bumpRecoveryImpl.call(this as unknown as ConversationQueueInternal, conversationId, delta);
+    return bumpRecoveryImpl(this.state, conversationId, delta);
   }
 
   async snapshotQueuedInputs(conversationId: string): Promise<QueuedInput[]> {
-    return snapshotQueuedInputsImpl.call(this as unknown as ConversationQueueInternal, conversationId);
+    return snapshotQueuedInputsImpl(this.state, conversationId);
   }
 
   async withdrawnQueuedItems<T extends { id: string }>(items: T[]): Promise<T[]> {
-    return withdrawnQueuedItemsImpl.call(this as unknown as ConversationQueueInternal, items) as Promise<T[]>;
+    return withdrawnQueuedItemsImpl(this.state, items) as Promise<T[]>;
   }
 
   async abortWithQueueRecovery(
@@ -94,7 +103,7 @@ export class ConversationQueue {
     conversationId: string,
     options: { queued?: QueuedInput[] } = {},
   ): Promise<{ interrupted: BoardTask[]; withdrawn: QueuedInput[] }> {
-    return abortWithQueueRecoveryImpl.call(this as unknown as ConversationQueueInternal, conversation, conversationId, options);
+    return abortWithQueueRecoveryImpl(this.state, conversation, conversationId, options);
   }
 
   async requeueWithdrawn(
@@ -103,7 +112,7 @@ export class ConversationQueue {
     context: Context,
     progress?: { requeuedUserMessages: number; requeueFailed: boolean },
   ): Promise<void> {
-    return requeueWithdrawnImpl.call(this as unknown as ConversationQueueInternal, conversation, items, context, progress);
+    return requeueWithdrawnImpl(this.state, conversation, items, context, progress);
   }
 
   private async submitRequeued(
@@ -112,11 +121,11 @@ export class ConversationQueue {
     whenBusy: 'steer' | 'followUp',
     context: Context,
   ): Promise<void> {
-    return submitRequeuedImpl.call(this as unknown as ConversationQueueInternal, conversation, item, whenBusy, context);
+    return submitRequeuedImpl(this.state, conversation, item, whenBusy, context);
   }
 
   async queuedUserMessageCount(conversationId: string): Promise<number> {
-    return queuedUserMessageCountImpl.call(this as unknown as ConversationQueueInternal, conversationId);
+    return queuedUserMessageCountImpl(this.state, conversationId);
   }
 
   async noteInterruptedHandoffs(
@@ -124,15 +133,15 @@ export class ConversationQueue {
     interrupted: BoardTask[],
     context: Context,
   ): Promise<void> {
-    return noteInterruptedHandoffsImpl.call(this as unknown as ConversationQueueInternal, conversation, interrupted, context);
+    return noteInterruptedHandoffsImpl(this.state, conversation, interrupted, context);
   }
 
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return steerQueueItemImpl.call(this as unknown as ConversationQueueInternal, conversationId, submissionId);
+    return steerQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return interruptQueueItemImpl.call(this as unknown as ConversationQueueInternal, conversationId, submissionId);
+    return interruptQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   async editQueueItem(
@@ -141,7 +150,7 @@ export class ConversationQueue {
     text: string,
     options?: { removeImageNames?: string[]; removeImageUrls?: string[]; keepImageUrls?: string[] },
   ): Promise<boolean> {
-    return editQueueItemImpl.call(this as unknown as ConversationQueueInternal, conversationId, submissionId, text, options);
+    return editQueueItemImpl(this.state, conversationId, submissionId, text, options);
   }
 
   async beginEditQueueItem(
@@ -149,18 +158,18 @@ export class ConversationQueue {
     submissionId: string,
     botId: string,
   ): Promise<BeginEditQueueItemResult> {
-    return beginEditQueueItemImpl.call(this as unknown as ConversationQueueInternal, conversationId, submissionId, botId);
+    return beginEditQueueItemImpl(this.state, conversationId, submissionId, botId);
   }
 
   private async releaseStaleQueueEditDraft(
     conversationId: string,
     draft: QueueEditDraftDoc,
   ): Promise<void> {
-    return releaseStaleQueueEditDraftImpl.call(this as unknown as ConversationQueueInternal, conversationId, draft);
+    return releaseStaleQueueEditDraftImpl(this.state, conversationId, draft);
   }
 
   async discardQueueEditDraft(conversationId: string): Promise<boolean> {
-    return discardQueueEditDraftImpl.call(this as unknown as ConversationQueueInternal, conversationId);
+    return discardQueueEditDraftImpl(this.state, conversationId);
   }
 
   async reinsertQueueItem(
@@ -176,7 +185,7 @@ export class ConversationQueue {
       onlyIfBusy?: boolean;
     } = {},
   ): Promise<ReinsertQueueItemResult> {
-    return reinsertQueueItemImpl.call(this as unknown as ConversationQueueInternal, conversation, conversationId, draft, options);
+    return reinsertQueueItemImpl(this.state, conversation, conversationId, draft, options);
   }
 
   private async insertEditedAtAnchor(
@@ -192,11 +201,11 @@ export class ConversationQueue {
       onlyIfBusy?: boolean;
     } = {},
   ): Promise<ReinsertQueueItemResult> {
-    return insertEditedAtAnchorImpl.call(this as unknown as ConversationQueueInternal, conversation, conversationId, draft, options);
+    return insertEditedAtAnchorImpl(this.state, conversation, conversationId, draft, options);
   }
 
   async cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return cancelQueueItemImpl.call(this as unknown as ConversationQueueInternal, conversationId, submissionId);
+    return cancelQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   async promoteThenSubmit(
@@ -205,7 +214,7 @@ export class ConversationQueue {
     submitPriority: () => Promise<void>,
     options: { shouldWithdraw?: WithdrawPredicate } = {},
   ): Promise<void> {
-    return promoteThenSubmitImpl.call(this as unknown as ConversationQueueInternal, conversation, conversationId, submitPriority, options);
+    return promoteThenSubmitImpl(this.state, conversation, conversationId, submitPriority, options);
   }
 
   async promoteExistingSubmission(
@@ -214,11 +223,11 @@ export class ConversationQueue {
     submissionId: string,
     options: { shouldWithdraw?: WithdrawPredicate } = {},
   ): Promise<void> {
-    return promoteExistingSubmissionImpl.call(this as unknown as ConversationQueueInternal, conversation, conversationId, submissionId, options);
+    return promoteExistingSubmissionImpl(this.state, conversation, conversationId, submissionId, options);
   }
 
   private async withdrawCurrentInbox(conversation: Conversation, conversationId: string, items: QueuedInput[]): Promise<QueuedInput[]> {
-    return withdrawCurrentInboxImpl.call(this as unknown as ConversationQueueInternal, conversation, conversationId, items);
+    return withdrawCurrentInboxImpl(this.state, conversation, conversationId, items);
   }
 
   private async requeueWithdrawnTracked(
@@ -226,6 +235,6 @@ export class ConversationQueue {
     items: QueuedInput[],
     context: Context,
   ): Promise<void> {
-    return requeueWithdrawnTrackedImpl.call(this as unknown as ConversationQueueInternal, conversation, items, context);
+    return requeueWithdrawnTrackedImpl(this.state, conversation, items, context);
   }
 }
