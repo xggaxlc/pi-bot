@@ -21,6 +21,8 @@ const { app, platform } = await import('../src/server.js');
 const SCRIPT = fileURLToPath(new URL('../web/scripts/precompress.mjs', import.meta.url));
 /** 真实接线（`compress()` / `precompressed` 挂在哪、注册在哪个位置）用源码断言锁住。 */
 const SERVER_SOURCE = fileURLToPath(new URL('../src/server.ts', import.meta.url));
+/** `/api/events` 处理器本体（`registerEvents(app, platform)`），由 server.ts 挂在 `compress()` 之后。 */
+const EVENTS_SOURCE = fileURLToPath(new URL('../src/routes/events.ts', import.meta.url));
 
 const tmpDirs: string[] = [];
 const tmpDir = (prefix: string): string => {
@@ -177,12 +179,15 @@ test('GET /api/events（SSE）不压缩：compress() 挂在 /api/* 上也不碰�
   assert.equal(json.headers.get('content-encoding'), 'gzip');
 
   // 真实接线：注册顺序错了（compress 在路由之后）SSE 就会绕过中间件，所以顺序也是被测行为。
+  // 路由本体在 `src/routes/events.ts` 的 `registerEvents(app, platform)` 里，server.ts 只负责把它挂在 compress() 之后。
   const source = fs.readFileSync(SERVER_SOURCE, 'utf8');
   const compressAt = source.indexOf("app.use('/api/*', compress())");
-  const eventsAt = source.indexOf("app.get('/api/events'");
+  const eventsAt = source.indexOf('\nregisterEvents(app, platform);');
   assert.ok(compressAt > -1, 'server.ts 必须挂 app.use(\'/api/*\', compress())');
-  assert.ok(eventsAt > -1, 'server.ts 里应当还有 /api/events');
-  assert.ok(compressAt < eventsAt, 'compress() 必须在 /api/events 之前注册，否则 SSE 路由先匹配、中间件根本不跑');
+  assert.ok(eventsAt > -1, 'server.ts 里应当调 registerEvents(app, platform) 注册 /api/events');
+  assert.ok(compressAt < eventsAt, 'compress() 必须在 registerEvents 之前注册，否则 SSE 路由先匹配、中间件根本不跑');
+  const eventsSource = fs.readFileSync(EVENTS_SOURCE, 'utf8');
+  assert.match(eventsSource, /app\.get\('\/api\/events'/, 'src/routes/events.ts 里应当注册 GET /api/events');
 });
 
 test('/api/* 走 compress()：大 JSON 响应被 gzip 且可解压回原文，并带 Vary', async () => {
