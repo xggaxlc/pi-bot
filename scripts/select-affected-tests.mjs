@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 本地快检与 pre-commit 的「选测」逻辑：从本次改动挑出最相关的测试文件。
 //
-// 背景：全量门禁（`npm run check` + `npm run test:empty-home`）只在 CI 与发版准备时跑一次；
+// 背景：全量测试门禁由 CI 跑（master push 在全新空 HOME 下跑全量）；正式发版默认由 release-prepare.sh 复用基线 CI，
+// 仅显式 `--full-gate` 才在发版本机跑三条全量门禁；
 // 日常开发、pre-commit 与提 PR 前通过 `npm run check:fast` 兜住「静态检查 + 与改动直接相关的测试」，
 // 默认不再因命中共享文件或未命中而回退成跑 490+ 个全量测试文件（需强制全量时传 `--allow-full` 或 `PI_CHECK_FULL=1`）。
 //

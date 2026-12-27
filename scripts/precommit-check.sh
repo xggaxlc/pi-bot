@@ -2,7 +2,8 @@
 #
 # pre-commit 快检：只兜「我改的这坨没炸」（typecheck + lint + 直接相关测试子集）。
 #
-# 全量门禁（`npm run check` + `npm run test:empty-home`）仅在 CI 与正式发版前跑一次；
+# 全量测试门禁由 CI 跑（master push 在全新空 HOME 下跑全量）；正式发版默认复用基线 master CI（release-prepare.sh），
+# 仅 `--full-gate` 才在发版本机跑三条全量门禁；
 # 日常开发与本地提交默认**绝不**因热点文件静默回退到 490+ 文件的全量测试。
 # 如确需在本地强制全量，可设环境变量 `PI_CHECK_FULL=1`。
 # 逃生口：`git commit --no-verify`。
