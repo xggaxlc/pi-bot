@@ -364,9 +364,12 @@ export async function spawnAndInitializeProcess(
               ? scope.requestId
               : '-';
           const msg = typeof scope?.message === 'string' ? scope.message : '';
+          // oxlint-disable-next-line eslint/no-control-regex -- 日志字段清洗控制字符防止日志注入
           const summary = redactSecretsInText(msg).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim().slice(0, 160);
           log.warn(
+            // oxlint-disable-next-line eslint/no-control-regex -- 日志字段清洗控制字符防止伪造日志行
             `ACP agent "${agentLabel.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ').trim()}" 在无人值守会话（${(policy.sessionKind ?? 'unknown').replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ')}）请求 elicitation，` +
+            // oxlint-disable-next-line eslint/no-control-regex -- sessionId 清洗控制字符防止日志注入
             `已自动拒绝并跳过提问：sessionId=${sid.replace(/[\u0000-\u001f\u007f\s]+/g, ' ').slice(0, 64)} message=${summary}`,
           );
           return { action: 'decline' as const };

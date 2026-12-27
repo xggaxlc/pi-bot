@@ -556,7 +556,7 @@ test('PUT/GET /api/providers round-trips maxTokens, preserves/clears safely, and
     }),
   });
   assert.equal(invalidRes.status, 500);
-  assert.equal((readModelsJson(modelsJsonPath).providers?.['max-tokens-probe'] as any).models[0].maxTokens, 384000);
+  assert.equal((readModelsJson(modelsJsonPath).providers!['max-tokens-probe'] as any).models[0].maxTokens, 384000);
 
   // Explicit null clears maxTokens from models.json.
   const clearRes = await app.request('/api/providers/max-tokens-probe', {
@@ -569,7 +569,7 @@ test('PUT/GET /api/providers round-trips maxTokens, preserves/clears safely, and
   assert.equal(clearRes.status, 200);
   const cleared = (await clearRes.json()) as any;
   assert.equal(cleared.models[0].maxTokens, undefined);
-  assert.equal('maxTokens' in (readModelsJson(modelsJsonPath).providers?.['max-tokens-probe'] as any).models[0], false);
+  assert.equal('maxTokens' in (readModelsJson(modelsJsonPath).providers!['max-tokens-probe'] as any).models[0], false);
 });
 
 // The extractor must survive a broken upstream: a field that is present but unusable (`""`, `0`, `-1`) used

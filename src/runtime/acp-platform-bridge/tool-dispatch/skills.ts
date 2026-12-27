@@ -2,7 +2,6 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import type { BotConfig } from '../../../domain/types.js';
 import { createSkillsPlugin } from '../../../plugins/skills.js';
-import type { PluginServices } from '../../services.js';
 import { SWARM_SKILL_PROMOTE_REFUSAL } from '../../session-kind.js';
 import { awaitBridgeToolApproval, toBridgeToolResult, type BridgeApprovalDeps } from '../bridge-approval.js';
 import type { AcpBridgeSessionContext, BridgeToolResult } from '../types.js';
