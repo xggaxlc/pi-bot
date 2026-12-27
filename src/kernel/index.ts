@@ -9,6 +9,9 @@ export {
   type KernelAcpAgentView,
   type KernelAcpRemoveAgentInput,
   type KernelAcpRemoveAgentResult,
+  type KernelAcpRunAgentCommandEnvPatch,
+  type KernelAcpRunAgentCommandInput,
+  type KernelAcpRunAgentCommandResult,
   type KernelAcpToolRegistration,
   type KernelAcpUpsertAgentInput,
 } from './acp-registry.js';

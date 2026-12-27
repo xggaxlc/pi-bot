@@ -15,7 +15,7 @@ export function createCcRemoteApi(service: CcRemoteService): Hono {
   api.post('/install', (c) => {
     const res = service.startInstall();
     if (!res.ok) {
-      const code = res.code === 'already_installing' ? 409 : 400;
+      const code = res.code === 'already_installing' || res.code === 'save_in_progress' ? 409 : 400;
       return c.json(res, code);
     }
     return c.json(res, 202);
@@ -74,7 +74,10 @@ export function createCcRemoteApi(service: CcRemoteService): Hono {
     const version = c.req.query('version');
     const res = service.removeBinary(version);
     if (!res.ok) {
-      const status = res.code === 'binary_in_use' || res.code === 'installing' ? 409 : 400;
+      const status =
+        res.code === 'binary_in_use' || res.code === 'installing' || res.code === 'save_in_progress'
+          ? 409
+          : 400;
       return c.json({ ok: false, code: res.code, error: res.error }, status);
     }
     return c.json({ ok: true, deleted: res.deleted, status: service.getStatus() });

@@ -73,6 +73,9 @@ export type {
   KernelAcpPromptSectionRegistration,
   KernelAcpRemoveAgentInput,
   KernelAcpRemoveAgentResult,
+  KernelAcpRunAgentCommandEnvPatch,
+  KernelAcpRunAgentCommandInput,
+  KernelAcpRunAgentCommandResult,
   KernelAcpToolRegistration,
   KernelAcpUpsertAgentInput,
 } from './acp-registry.js';

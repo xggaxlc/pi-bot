@@ -594,11 +594,6 @@ export const CcRemoteTab: React.FC = () => {
                 >
                   {copy.doctorCategories[doctorResult.category]} ({doctorResult.durationMs}ms)
                 </div>
-                {doctorResult.sshCommandKeepNote && (
-                  <div className="pibot-cc-remote-alert pibot-cc-remote-alert-warn">
-                    {copy.doctorKeepSshNote}
-                  </div>
-                )}
                 <div className="pibot-cc-remote-muted pibot-cc-remote-mono">{doctorResult.commandSummary}</div>
                 <pre className="pibot-cc-remote-pre">{doctorResult.output}</pre>
               </>

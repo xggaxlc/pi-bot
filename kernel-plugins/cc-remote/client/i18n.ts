@@ -81,7 +81,6 @@ export interface CcRemoteCopy {
   doctorOk: string;
   doctorFail: string;
   doctorCategories: Record<DoctorCategory, string>;
-  doctorKeepSshNote: string;
   authNotePrefix: string;
   authNoteCmdLabel: string;
   // Section 4: Engine status
@@ -203,7 +202,6 @@ const ZH: CcRemoteCopy = {
     timeout: '自检超时（60 秒）',
     unknown: '自检失败，请查看下方输出',
   },
-  doctorKeepSshNote: '检测到已有 CC_REMOTE_SSH，但内核不回显环境变量值，本次自检未携带旧值。若自定义了端口或跳板机，请在上方重新填写后再自检或保存。',
   authNotePrefix: '说明：doctor 通过并不一定能证明远端 Claude 已登录。若运行时提示未登录，请在本机终端执行：',
   authNoteCmdLabel: '登录命令',
   engineTitle: '4. 引擎状态',
@@ -324,7 +322,6 @@ const EN: CcRemoteCopy = {
     timeout: 'Doctor timed out (60s)',
     unknown: 'Doctor failed; see output below',
   },
-  doctorKeepSshNote: 'Existing CC_REMOTE_SSH is hidden by the kernel and was not replayed for this doctor check. Re-enter it above if you need custom ports or jump flags.',
   authNotePrefix: 'Note: doctor passing does not prove remote Claude is signed in. If sessions report missing auth, run:',
   authNoteCmdLabel: 'Login command',
   engineTitle: '4. Engine Status',

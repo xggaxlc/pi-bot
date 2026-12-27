@@ -39,11 +39,11 @@ export interface InstallerOptions {
 
 export type StartInstallResult =
   | { ok: true; job: InstallJobState }
-  | { ok: false; code: 'already_installing' | 'unsupported_platform'; error: string; job: InstallJobState };
+  | { ok: false; code: 'already_installing' | 'save_in_progress' | 'unsupported_platform'; error: string; job: InstallJobState };
 
 export type RemoveBinaryResult =
   | { ok: true; deleted: boolean }
-  | { ok: false; code: 'invalid_version' | 'installing' | 'binary_in_use' | 'error'; error: string };
+  | { ok: false; code: 'invalid_version' | 'installing' | 'save_in_progress' | 'binary_in_use' | 'error'; error: string };
 
 function isPathInsideDir(parent: string, target: string): boolean {
   const rel = path.relative(path.resolve(parent), path.resolve(target));
@@ -348,11 +348,12 @@ export class CcRemoteInstaller {
   }
 
   cancelInstall(): { cancelled: boolean; job: InstallJobState } {
-    if (!this.activeAbort) {
+    if (!this.activeAbort || !this.job.cancelable) {
       return { cancelled: false, job: this.getJobState() };
     }
     this.activeCancelledByUser = true;
     this.activeAbort.abort();
+    this.job = { ...this.job, cancelable: false };
     return { cancelled: true, job: this.getJobState() };
   }
 
@@ -443,6 +444,11 @@ export class CcRemoteInstaller {
       await closeWriteStream(writeStream);
       writeStream = undefined;
 
+      if (abortController.signal.aborted) {
+        throw new Error(this.activeTimedOut ? '下载超时' : '下载已取消');
+      }
+
+      // From here to completion there is no await: cancel can no longer be accepted once cancelable=false.
       this.job = { ...this.job, phase: 'verifying', bytesDownloaded, cancelable: false };
       const actualSha = hash.digest('hex').toLowerCase();
       const expectedSha = asset.sha256.toLowerCase();

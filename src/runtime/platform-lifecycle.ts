@@ -16,6 +16,7 @@ import {
   upsertAcpAgent,
 } from './acp-manager.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
+import { getAcpAgentConfigRevision, runAcpAgentCommand } from './acp/agent-command-runner.js';
 import {
   acquirePlatformLock,
   collectReservedToolNames,
@@ -133,6 +134,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
   });
   p.kernel.acp.bindAgents({
     getAgent: (id: string) => listAcpAgentsStatus().find((agent) => agent.id === id),
+    getAgentRevision: (id: string) => getAcpAgentConfigRevision(id),
+    runAgentCommand: (input: import('../kernel/acp-registry.js').KernelAcpRunAgentCommandInput) =>
+      runAcpAgentCommand(input),
     upsertAgent: (id: string, input: import('../contracts/acp.js').AcpAgentInput) => {
       if (!isValidAcpAgentId(id)) {
         throw new AcpConfigValidationError(

@@ -70,7 +70,6 @@ export interface DoctorResult {
   output: string;
   authLoginHint: string;
   durationMs: number;
-  sshCommandKeepNote?: boolean;
 }
 
 export type HealthWarningCode =

@@ -1,69 +1,25 @@
-import { spawn, type ChildProcess } from 'node:child_process';
-import { CC_REMOTE_DOCTOR_TIMEOUT_MS } from '../shared/constants.js';
+import type { KernelAcpRunAgentCommandInput } from 'pi-bot/kernel';
+import {
+  CC_REMOTE_AGENT_ID,
+  CC_REMOTE_DOCTOR_TIMEOUT_MS,
+  CC_REMOTE_PLUGIN_ID,
+} from '../shared/constants.js';
 import type { DoctorCategory, DoctorResult, SshCommandAction } from '../shared/types.js';
 import { redactOutput } from './sanitize.js';
 
-const MAX_CAPTURE_BYTES = 64 * 1024;
-const KILL_GRACE_MS = 2_000;
-
-export type SpawnDoctorFn = (
-  command: string,
-  args: readonly string[],
-  options: {
-    env: NodeJS.ProcessEnv;
-    shell: false;
-    windowsHide: true;
-    detached: boolean;
-    stdio: ['ignore', 'pipe', 'pipe'];
-  },
-) => ChildProcess;
+export type RunAgentCommandFn = (
+  input: KernelAcpRunAgentCommandInput,
+) => Promise<import('pi-bot/kernel').KernelAcpRunAgentCommandResult>;
 
 export interface RunDoctorInput {
   command: string;
   host: string;
   sshCommandAction: SshCommandAction;
   sshCommand?: string;
-  existingHasSshCommand?: boolean;
   timeoutMs?: number;
-  baseEnv?: NodeJS.ProcessEnv;
-  spawnFn?: SpawnDoctorFn;
+  /** Host-controlled executor (`ctx.acp.runAgentCommand`); merges saved agent env + overrides and redacts values. */
+  runCommand: RunAgentCommandFn;
   now?: () => number;
-}
-
-function isPlatformOnlyEnvKey(key: string): boolean {
-  const upper = key.toUpperCase();
-  return (
-    upper === 'PI_BOT_DATA' ||
-    upper.startsWith('PI_BOT_') ||
-    upper === 'PI_MODELS_PATH' ||
-    upper === 'PI_ACP_CONFIG_PATH' ||
-    upper === 'PI_MCP_CONFIG_PATH'
-  );
-}
-
-function buildDoctorEnv(
-  baseEnv: NodeJS.ProcessEnv,
-  action: SshCommandAction,
-  sshCommand?: string,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (!isPlatformOnlyEnvKey(key) && value !== undefined) {
-      env[key] = value;
-    }
-  }
-  if (action === 'set' && sshCommand) {
-    env.CC_REMOTE_SSH = sshCommand;
-  } else if (action === 'clear') {
-    delete env.CC_REMOTE_SSH;
-  }
-  return env;
-}
-
-function appendBounded(buf: string, chunk: Buffer | string): string {
-  if (buf.length >= MAX_CAPTURE_BYTES) return buf;
-  const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-  return (buf + text).slice(0, MAX_CAPTURE_BYTES);
 }
 
 function quoteForDisplay(token: string): string {
@@ -110,34 +66,43 @@ function classifyFailure(output: string, timedOut: boolean, spawnCode?: string):
   return 'unknown';
 }
 
-function killChildTree(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (process.platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
-    try {
-      process.kill(-child.pid, signal);
-      return;
-    } catch {
-      // fall back to direct child kill
-    }
-  }
-  try {
-    child.kill(signal);
-  } catch {
-    // already exited
-  }
-}
-
+/**
+ * Runs `cc-remote --host <host> doctor` through the host's controlled agent-command primitive.
+ * The host replays the saved engine's env plus this draft's set/clear overlay and redacts env values
+ * from captured output, so `keep` checks the exact env the saved engine will run with.
+ */
 export async function runCcRemoteDoctor(input: RunDoctorInput): Promise<DoctorResult> {
   const now = input.now ?? (() => Date.now());
   const started = now();
   const timeoutMs = input.timeoutMs ?? CC_REMOTE_DOCTOR_TIMEOUT_MS;
-  const spawnFn: SpawnDoctorFn =
-    input.spawnFn ??
-    ((command, args, opts) => spawn(command, [...args], opts));
 
-  const args = ['--host', input.host, 'doctor'] as const;
-  const env = buildDoctorEnv(input.baseEnv ?? process.env, input.sshCommandAction, input.sshCommand);
-  const sshCommandKeepNote =
-    input.sshCommandAction === 'keep' && Boolean(input.existingHasSshCommand) && !env.CC_REMOTE_SSH;
+  const args = ['--host', input.host, 'doctor'];
+  const envPatch =
+    input.sshCommandAction === 'set' && input.sshCommand !== undefined
+      ? { set: { CC_REMOTE_SSH: input.sshCommand } }
+      : input.sshCommandAction === 'clear'
+        ? { unset: ['CC_REMOTE_SSH'] }
+        : undefined;
+
+  const res = await input.runCommand({
+    pluginId: CC_REMOTE_PLUGIN_ID,
+    agentId: CC_REMOTE_AGENT_ID,
+    command: input.command,
+    args,
+    ...(envPatch ? { env: envPatch } : {}),
+    timeoutMs,
+  });
+
+  const timeoutNote = res.timedOut
+    ? `自检超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`
+    : '';
+  const combined = [res.stdout.trim(), res.stderr.trim(), timeoutNote, res.spawnError?.message?.trim() ?? '']
+    .filter(Boolean)
+    .join('\n');
+  const ok = !res.timedOut && !res.spawnError && res.exitCode === 0;
+  const category: DoctorCategory = ok
+    ? 'ok'
+    : classifyFailure(combined, res.timedOut, res.spawnError?.code);
   const commandSummary = [
     quoteForDisplay(input.command),
     '--host',
@@ -147,79 +112,14 @@ export async function runCcRemoteDoctor(input: RunDoctorInput): Promise<DoctorRe
   ].join(' ');
   const authLoginHint = `${quoteForDisplay(input.command)} --host ${input.host} --cli auth login`;
 
-  return await new Promise<DoctorResult>((resolve) => {
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-    let timedOut = false;
-    let spawnErrorCode: string | undefined;
-    let killGraceTimer: ReturnType<typeof setTimeout> | undefined;
-
-    const finish = (exitCode: number | null, fallbackError?: string) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (killGraceTimer) clearTimeout(killGraceTimer);
-
-      const combined = [stdout.trim(), stderr.trim(), fallbackError?.trim() ?? '']
-        .filter(Boolean)
-        .join('\n');
-      const ok = !timedOut && !spawnErrorCode && exitCode === 0;
-      const category: DoctorCategory = ok
-        ? 'ok'
-        : classifyFailure(combined, timedOut, spawnErrorCode);
-
-      resolve({
-        ok,
-        category,
-        exitCode,
-        timedOut,
-        commandSummary,
-        output: redactOutput(combined || (ok ? 'ok' : '')),
-        authLoginHint,
-        durationMs: Math.max(0, now() - started),
-        ...(sshCommandKeepNote ? { sshCommandKeepNote: true } : {}),
-      });
-    };
-
-    let child: ChildProcess;
-    try {
-      child = spawnFn(input.command, args, {
-        env,
-        shell: false,
-        windowsHide: true,
-        detached: process.platform !== 'win32',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (err) {
-      spawnErrorCode = (err as NodeJS.ErrnoException)?.code ?? 'ENOENT';
-      finish(null, err instanceof Error ? err.message : String(err));
-      return;
-    }
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killChildTree(child, 'SIGTERM');
-      killGraceTimer = setTimeout(() => {
-        killChildTree(child, 'SIGKILL');
-        finish(null, `自检超时（超过 ${Math.round(timeoutMs / 1000)} 秒）`);
-      }, KILL_GRACE_MS);
-      killGraceTimer.unref?.();
-    }, timeoutMs);
-    timer.unref?.();
-
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      stdout = appendBounded(stdout, chunk);
-    });
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      stderr = appendBounded(stderr, chunk);
-    });
-    child.once('error', (err: NodeJS.ErrnoException) => {
-      spawnErrorCode = err.code ?? 'ENOENT';
-      finish(null, err.message);
-    });
-    child.once('close', (code) => {
-      finish(code, timedOut ? `自检超时（超过 ${Math.round(timeoutMs / 1000)} 秒）` : undefined);
-    });
-  });
+  return {
+    ok,
+    category,
+    exitCode: res.exitCode,
+    timedOut: res.timedOut,
+    commandSummary,
+    output: redactOutput(combined || (ok ? 'ok' : '')),
+    authLoginHint,
+    durationMs: Math.max(0, now() - started),
+  };
 }

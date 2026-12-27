@@ -121,6 +121,7 @@ test/kernel-acp-agent-config.test.ts
 test/kernel-acp-parity.test.ts
 test/kernel-builtin-cc-remote.test.ts
 test/kernel-builtin-external-mcp-tools.test.ts
+test/kernel-cc-remote-preflight-concurrency.test.ts
 test/kernel-lifecycle-channels.test.ts
 test/kernel-plugin-trash.test.ts
 test/kernel-plugins.test.ts

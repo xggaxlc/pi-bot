@@ -1,4 +1,9 @@
-import type { AcpAgentInput, KernelAcpAgentView } from 'pi-bot/kernel';
+import type {
+  AcpAgentInput,
+  KernelAcpAgentView,
+  KernelAcpRunAgentCommandInput,
+  KernelAcpRunAgentCommandResult,
+} from 'pi-bot/kernel';
 import {
   CC_REMOTE_AGENT_ID,
   CC_REMOTE_DOCTOR_TIMEOUT_MS,
@@ -14,7 +19,7 @@ import type {
   PlatformInfo,
   ProgramSource,
 } from '../shared/types.js';
-import { runCcRemoteDoctor, type SpawnDoctorFn } from './doctor.js';
+import { runCcRemoteDoctor } from './doctor.js';
 import { evaluateHealthWarnings } from './health.js';
 import {
   CcRemoteInstaller,
@@ -32,6 +37,8 @@ import {
 
 export interface CcRemoteAcpFacade {
   getAgent(id: string): KernelAcpAgentView | undefined;
+  getAgentRevision(id: string): string | undefined;
+  runAgentCommand(input: KernelAcpRunAgentCommandInput): Promise<KernelAcpRunAgentCommandResult>;
   upsertAgent(params: { pluginId: string; id: string; input: AcpAgentInput }): KernelAcpAgentView;
   removeAgent(params: {
     pluginId: string;
@@ -51,7 +58,6 @@ export interface CcRemoteServiceOptions {
   baseUrl?: string;
   assets?: Readonly<Record<string, CcRemoteAssetSpec>>;
   fetchFn?: FetchLike;
-  spawnDoctor?: SpawnDoctorFn;
   doctorTimeoutMs?: number;
   downloadTimeoutMs?: number;
   maxDownloadBytes?: number;
@@ -75,7 +81,7 @@ export class CcRemoteService {
   readonly releaseUrl: string;
   readonly platform: PlatformInfo;
   private readonly acp: CcRemoteAcpFacade;
-  private readonly spawnDoctor?: SpawnDoctorFn;
+  private saveInFlight = false;
   private readonly doctorTimeoutMs: number;
   private readonly now?: () => number;
   private readonly onLog: (level: 'info' | 'warn' | 'error', msg: string) => void;
@@ -86,7 +92,6 @@ export class CcRemoteService {
     this.releaseUrl = `https://github.com/beansmile/cc-remote/releases/tag/${this.pinnedVersion}`;
     this.platform = opts.platform ?? detectHostPlatform({ assets: opts.assets });
     this.acp = opts.acp;
-    this.spawnDoctor = opts.spawnDoctor;
     this.doctorTimeoutMs = opts.doctorTimeoutMs ?? CC_REMOTE_DOCTOR_TIMEOUT_MS;
     this.now = opts.now;
     this.onLog = opts.onLog ?? (() => {});
@@ -175,6 +180,14 @@ export class CcRemoteService {
   }
 
   startInstall(): StartInstallResult {
+    if (this.saveInFlight) {
+      return {
+        ok: false,
+        code: 'save_in_progress',
+        error: '正在保存配置并自检，暂时不能安装或重装程序。',
+        job: this.installer.getJobState(),
+      };
+    }
     return this.installer.startInstall();
   }
 
@@ -216,6 +229,19 @@ export class CcRemoteService {
     return { ok: true, command: installed.binaryPath };
   }
 
+  private runPreflightDoctor(req: NormalizedConfigRequest, command: string): Promise<DoctorResult> {
+    // Single doctor path shared by standalone "run doctor" and pre-save preflight.
+    return runCcRemoteDoctor({
+      command,
+      host: req.host,
+      sshCommandAction: req.sshCommandAction,
+      sshCommand: req.sshCommand,
+      timeoutMs: this.doctorTimeoutMs,
+      runCommand: (input) => this.acp.runAgentCommand(input),
+      ...(this.now ? { now: this.now } : {}),
+    });
+  }
+
   async runDoctor(rawBody: unknown): Promise<{ ok: true; doctor: DoctorResult } | ServiceError> {
     const parsed = normalizeConfigRequest(rawBody);
     if (!parsed.ok) {
@@ -224,86 +250,117 @@ export class CcRemoteService {
     const cmdRes = this.resolveCommandForConfig(parsed.value);
     if (!cmdRes.ok) return cmdRes;
 
-    const existing = this.acp.getAgent(CC_REMOTE_AGENT_ID);
-    const doctor = await runCcRemoteDoctor({
-      command: cmdRes.command,
-      host: parsed.value.host,
-      sshCommandAction: parsed.value.sshCommandAction,
-      sshCommand: parsed.value.sshCommand,
-      existingHasSshCommand: Boolean(existing?.envKeys?.includes('CC_REMOTE_SSH')),
-      timeoutMs: this.doctorTimeoutMs,
-      spawnFn: this.spawnDoctor,
-      now: this.now,
-    });
+    const doctor = await this.runPreflightDoctor(parsed.value, cmdRes.command);
     return { ok: true, doctor };
   }
 
   async saveConfig(
     rawBody: unknown,
   ): Promise<{ ok: true; agent: CcRemoteAgentView; doctor: DoctorResult; status: CcRemoteStatusResponse } | ServiceError> {
+    if (this.saveInFlight) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'save_in_progress',
+        error: '已有配置保存正在进行中，请等待完成后再试。',
+      };
+    }
     const parsed = normalizeConfigRequest(rawBody);
     if (!parsed.ok) {
       return { ok: false, status: 400, code: 'invalid_input', error: parsed.error };
     }
-    const req = parsed.value;
-    const cmdRes = this.resolveCommandForConfig(req);
-    if (!cmdRes.ok) return cmdRes;
-
-    const existing = this.acp.getAgent(CC_REMOTE_AGENT_ID);
-    // Server-side preflight gate: never touch acp.json if doctor fails.
-    const doctor = await runCcRemoteDoctor({
-      command: cmdRes.command,
-      host: req.host,
-      sshCommandAction: req.sshCommandAction,
-      sshCommand: req.sshCommand,
-      existingHasSshCommand: Boolean(existing?.envKeys?.includes('CC_REMOTE_SSH')),
-      timeoutMs: this.doctorTimeoutMs,
-      spawnFn: this.spawnDoctor,
-      now: this.now,
-    });
-    if (!doctor.ok) {
+    if (this.installer.isInstalling()) {
       return {
         ok: false,
-        status: 422,
-        code: `doctor_${doctor.category}`,
-        error: '自检未通过，未修改现有引擎配置。',
-        doctor,
+        status: 409,
+        code: 'install_in_progress',
+        error: '程序正在安装或重装，请等待安装完成后再保存配置。',
       };
     }
 
-    const args = buildCcRemoteArgs(existing?.args ?? [], req.host);
-    const input: AcpAgentInput = {
-      command: cmdRes.command,
-      args,
-      ...(req.sshCommandAction === 'set' ? { env: { CC_REMOTE_SSH: req.sshCommand! } } : {}),
-      ...(req.sshCommandAction === 'clear' ? { unsetEnvKeys: ['CC_REMOTE_SSH'] } : {}),
-      // Create defaults only; existing entries keep name, description, permissionMode,
-      // timeoutSec, enabled, cwd, defaultModel, defaultThinkingLevel, other args, and other env.
-      ...(!existing
-        ? {
-            name: 'cc-remote',
-            permissionMode: 'follow_policy' as const,
-            enabled: true,
-          }
-        : {}),
-    };
+    this.saveInFlight = true;
+    try {
+      const req = parsed.value;
+      const cmdRes = this.resolveCommandForConfig(req);
+      if (!cmdRes.ok) return cmdRes;
 
-    const saved = this.acp.upsertAgent({
-      pluginId: CC_REMOTE_PLUGIN_ID,
-      id: CC_REMOTE_AGENT_ID,
-      input,
-    });
-    const status = this.getStatus();
-    return { ok: true, agent: this.toAgentView(saved)!, doctor, status };
+      const revisionBefore = this.acp.getAgentRevision(CC_REMOTE_AGENT_ID);
+      // Server-side preflight gate: never touch acp.json if doctor fails.
+      const doctor = await this.runPreflightDoctor(req, cmdRes.command);
+      if (!doctor.ok) {
+        return {
+          ok: false,
+          status: 422,
+          code: `doctor_${doctor.category}`,
+          error: '自检未通过，未修改现有引擎配置。',
+          doctor,
+        };
+      }
+
+      // Optimistic concurrency: reject if the target engine changed during doctor (including
+      // create/delete or env value changes). Keep everything from revision check through
+      // upsertAgent strictly synchronous (no await) so nothing can interleave before the write.
+      if (this.acp.getAgentRevision(CC_REMOTE_AGENT_ID) !== revisionBefore) {
+        return {
+          ok: false,
+          status: 409,
+          code: 'config_changed',
+          error: '自检期间 cc-remote 引擎配置已被修改，本次未写入。请刷新页面确认最新配置后重试。',
+        };
+      }
+
+      const existing = this.acp.getAgent(CC_REMOTE_AGENT_ID);
+      const args = buildCcRemoteArgs(existing?.args ?? [], req.host);
+      const input: AcpAgentInput = {
+        command: cmdRes.command,
+        args,
+        ...(req.sshCommandAction === 'set' ? { env: { CC_REMOTE_SSH: req.sshCommand! } } : {}),
+        ...(req.sshCommandAction === 'clear' ? { unsetEnvKeys: ['CC_REMOTE_SSH'] } : {}),
+        // Create defaults only; existing entries keep name, description, permissionMode,
+        // timeoutSec, enabled, cwd, defaultModel, defaultThinkingLevel, other args, and other env.
+        ...(!existing
+          ? {
+              name: 'cc-remote',
+              permissionMode: 'follow_policy' as const,
+              enabled: true,
+            }
+          : {}),
+      };
+
+      const saved = this.acp.upsertAgent({
+        pluginId: CC_REMOTE_PLUGIN_ID,
+        id: CC_REMOTE_AGENT_ID,
+        input,
+      });
+      const status = this.getStatus();
+      return { ok: true, agent: this.toAgentView(saved)!, doctor, status };
+    } finally {
+      this.saveInFlight = false;
+    }
   }
 
   removeBinary(version?: string): RemoveBinaryResult {
+    if (this.saveInFlight) {
+      return {
+        ok: false,
+        code: 'save_in_progress',
+        error: '正在保存配置并自检，暂时不能删除程序文件。',
+      };
+    }
     const targetVersion = version?.trim() || this.pinnedVersion;
     const rawAgent = this.acp.getAgent(CC_REMOTE_AGENT_ID);
     return this.installer.removeInstalledVersion(targetVersion, rawAgent?.command);
   }
 
   async removeAgent(): Promise<{ ok: true; deleted: boolean; status: CcRemoteStatusResponse } | ServiceError> {
+    if (this.saveInFlight) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'save_in_progress',
+        error: '正在保存配置并自检，暂时不能移除引擎。',
+      };
+    }
     const res = await this.acp.removeAgent({
       pluginId: CC_REMOTE_PLUGIN_ID,
       id: CC_REMOTE_AGENT_ID,

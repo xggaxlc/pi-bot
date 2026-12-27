@@ -117,10 +117,37 @@ export type KernelAcpRemoveAgentResult =
   | { ok: true; deleted: boolean }
   | { ok: false; code: 'bound_by_bots'; error: string; bots: Array<{ id: string; name: string }> };
 
+export interface KernelAcpRunAgentCommandEnvPatch {
+  set?: Record<string, string>;
+  unset?: readonly string[];
+}
+
+export interface KernelAcpRunAgentCommandInput {
+  pluginId: string;
+  agentId: string;
+  command: string;
+  args?: readonly string[];
+  /** Overrides applied on top of the target agent's saved `env` (host filters platform-only keys). */
+  env?: KernelAcpRunAgentCommandEnvPatch;
+  timeoutMs?: number;
+}
+
+export interface KernelAcpRunAgentCommandResult {
+  exitCode: number | null;
+  signal: string | null;
+  timedOut: boolean;
+  spawnError?: { code?: string; message: string };
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+}
+
 export interface KernelAcpAgentRuntimeBinding {
   getAgent(id: string): KernelAcpAgentView | undefined;
+  getAgentRevision(id: string): string | undefined;
   upsertAgent(id: string, input: AcpAgentInput): KernelAcpAgentView;
   removeAgent(id: string): Promise<KernelAcpRemoveAgentResult>;
+  runAgentCommand(input: KernelAcpRunAgentCommandInput): Promise<KernelAcpRunAgentCommandResult>;
 }
 
 export interface KernelAcpApprovalOutcome {
@@ -162,6 +189,17 @@ export class KernelAcpService {
     const trimmed = id.trim();
     if (!trimmed) return undefined;
     return this.requireAgentBinding().getAgent(trimmed);
+  }
+
+  getAgentRevision(id: string): string | undefined {
+    if (typeof id !== 'string') return undefined;
+    const trimmed = id.trim();
+    if (!trimmed) return undefined;
+    return this.requireAgentBinding().getAgentRevision(trimmed);
+  }
+
+  async runAgentCommand(input: KernelAcpRunAgentCommandInput): Promise<KernelAcpRunAgentCommandResult> {
+    return await this.requireAgentBinding().runAgentCommand(input);
   }
 
   upsertAgent(params: KernelAcpUpsertAgentInput): KernelAcpAgentView {

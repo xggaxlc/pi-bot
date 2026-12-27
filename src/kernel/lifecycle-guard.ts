@@ -7,6 +7,7 @@ import type { KernelHarnessService, KernelExtensionRegistration } from './harnes
 import type {
   KernelAcpPromptSectionRegistration,
   KernelAcpRemoveAgentInput,
+  KernelAcpRunAgentCommandInput,
   KernelAcpService,
   KernelAcpToolRegistration,
   KernelAcpUpsertAgentInput,
@@ -249,6 +250,23 @@ export function createGuardedPluginContext(options: {
               },
             };
             return wrapDisposer(target.registerPromptSection(fenced), trackDisposer);
+          };
+        }
+        if (prop === 'getAgentRevision') {
+          return (id: string) => {
+            if (!isActive()) {
+              throw guardInactiveError('acp.getAgentRevision');
+            }
+            return target.getAgentRevision(id);
+          };
+        }
+        if (prop === 'runAgentCommand') {
+          return async (input: KernelAcpRunAgentCommandInput) => {
+            if (!isActive()) {
+              throw guardInactiveError('acp.runAgentCommand');
+            }
+            assertOwnPluginId('acp.runAgentCommand', input.pluginId);
+            return await target.runAgentCommand(input);
           };
         }
         if (prop === 'upsertAgent') {

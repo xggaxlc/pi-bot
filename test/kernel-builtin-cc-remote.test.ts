@@ -1,12 +1,10 @@
 import './helpers/hermetic-models.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { Hono } from 'hono';
 
@@ -40,6 +38,7 @@ const {
   saveAcpConfig,
 } = await import('../src/domain/acp-config.js');
 const { listAcpAgentsStatus, removeAcpAgent, upsertAcpAgent } = await import('../src/runtime/acp-manager.js');
+const { getAcpAgentConfigRevision, runAcpAgentCommand } = await import('../src/runtime/acp/agent-command-runner.js');
 const { discoverPluginDataTargets } = await import('../src/cli/upgrade-backup.js');
 const { detectHostPlatform } = await import('../kernel-plugins/cc-remote/server/platform.js');
 const { CcRemoteInstaller } = await import('../kernel-plugins/cc-remote/server/installer.js');
@@ -65,40 +64,19 @@ function listTmpFiles(dir: string): string[] {
   return out;
 }
 
-function createFakeChild(opts: {
+interface FakeDoctorPlan {
   stdout?: string;
   stderr?: string;
   exitCode?: number;
   spawnError?: NodeJS.ErrnoException;
   hang?: boolean;
-}) {
-  const child = new EventEmitter() as any;
-  child.pid = 999999;
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
-  child.kill = () => {
-    setImmediate(() => child.emit('close', null));
-    return true;
-  };
-  setImmediate(() => {
-    if (opts.spawnError) {
-      child.emit('error', opts.spawnError);
-      return;
-    }
-    if (opts.stdout) child.stdout.write(opts.stdout);
-    if (opts.stderr) child.stderr.write(opts.stderr);
-    child.stdout.end();
-    child.stderr.end();
-    if (!opts.hang) {
-      child.emit('close', opts.exitCode ?? 0);
-    }
-  });
-  return child;
 }
 
 function createTestAcpBinding(bots: Array<{ id: string; name: string; acpAgentId?: string }>) {
   return {
     getAgent: (id: string) => listAcpAgentsStatus(acpPath).find((a) => a.id === id),
+    getAgentRevision: (id: string) => getAcpAgentConfigRevision(id),
+    runAgentCommand: (input: any) => runAcpAgentCommand(input),
     upsertAgent: (id: string, input: any) => {
       if (!isValidAcpAgentId(id)) {
         throw new AcpConfigValidationError('invalid agent id');
@@ -356,9 +334,9 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
 
   const bots: Array<{ id: string; name: string; acpAgentId?: string }> = [];
   let spawnCalls = 0;
-  let lastSpawnEnv: NodeJS.ProcessEnv | undefined;
+  let lastRunInput: any;
   let lastSpawnArgs: readonly string[] | undefined;
-  let nextDoctor: Parameters<typeof createFakeChild>[0] = { stdout: 'cc-remote 0.2.1\nok\n', exitCode: 0 };
+  let nextDoctor: FakeDoctorPlan = { stdout: 'cc-remote 0.2.1\nok\n', exitCode: 0 };
 
   const binding = createTestAcpBinding(bots);
   const service = new CcRemoteService({
@@ -366,18 +344,40 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
     pluginVersion: '0.1.0',
     acp: {
       getAgent: (id) => binding.getAgent(id),
+      getAgentRevision: (id) => binding.getAgentRevision(id),
       upsertAgent: (params) => binding.upsertAgent(params.id, params.input),
       removeAgent: (params) => binding.removeAgent(params.id),
+      runAgentCommand: async (input) => {
+        spawnCalls += 1;
+        lastSpawnArgs = input.args ?? [];
+        lastRunInput = input;
+        if (nextDoctor.spawnError) {
+          return {
+            exitCode: null,
+            signal: null,
+            timedOut: false,
+            spawnError: { code: nextDoctor.spawnError.code, message: nextDoctor.spawnError.message },
+            stdout: '',
+            stderr: '',
+            durationMs: 1,
+          };
+        }
+        if (nextDoctor.hang) {
+          return { exitCode: null, signal: null, timedOut: true, stdout: '', stderr: '', durationMs: 50 };
+        }
+        return {
+          exitCode: nextDoctor.exitCode ?? 0,
+          signal: null,
+          timedOut: false,
+          stdout: nextDoctor.stdout ?? '',
+          stderr: nextDoctor.stderr ?? '',
+          durationMs: 1,
+        };
+      },
     },
     platform,
     assets,
     doctorTimeoutMs: 250,
-    spawnDoctor: (_cmd, args, opts) => {
-      spawnCalls += 1;
-      lastSpawnArgs = args;
-      lastSpawnEnv = opts.env;
-      return createFakeChild(nextDoctor);
-    },
   });
   const api = new Hono();
   api.route('/api/p/cc-remote', createCcRemoteApi(service));
@@ -425,7 +425,7 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
   assert.equal(okJson.doctor.output.includes('sk-ant-secret1234567890abcdef'), false, 'doctor output must be redacted');
   assert.equal(okJson.doctor.output.includes('[已脱敏]'), true);
   assert.deepEqual(lastSpawnArgs, ['--host', 'devbox', 'doctor']);
-  assert.equal(lastSpawnEnv?.CC_REMOTE_SSH, 'ssh -p 2222');
+  assert.equal(lastRunInput?.env?.set?.CC_REMOTE_SSH, 'ssh -p 2222');
 
   const createdCfg = loadAcpConfig(acpPath).acpAgents?.['cc-remote'];
   assert.ok(createdCfg);
@@ -477,7 +477,8 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
     body: JSON.stringify({ host: 'newhost', source: 'managed', sshCommandAction: 'keep' }),
   });
   assert.equal(keepUpdate.status, 200);
-  assert.equal((await keepUpdate.json() as any).doctor.sshCommandKeepNote, true);
+  const keepJson = (await keepUpdate.json()) as { doctor: Record<string, unknown> };
+  assert.equal('sshCommandKeepNote' in keepJson.doctor, false);
   let after = loadAcpConfig(acpPath).acpAgents?.['cc-remote'];
   assert.ok(after);
   assert.equal(after.name, 'Custom CC Remote Name');
