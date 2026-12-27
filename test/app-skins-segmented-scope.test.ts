@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  buildBootCriticalCss,
   buildStructureCss,
+  minifySkinCss,
 } from '../kernel-plugins/app-skins/skins/structureCss.js';
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 
@@ -11,7 +11,7 @@ const BARE_RADIOGROUP_RE = /\[role=['"]?radiogroup['"]?\]/;
 
 test('app-skins CSS scopes segmented styles to [data-ui="segmented-control"] instead of bare [role="radiogroup"]', () => {
   const fullCss = buildStructureCss('html[data-theme-preset="imessage"]');
-  const bootCss = buildBootCriticalCss('imessage');
+  const minifiedCss = minifySkinCss(fullCss);
 
   assert.equal(
     BARE_RADIOGROUP_RE.test(fullCss),
@@ -19,9 +19,9 @@ test('app-skins CSS scopes segmented styles to [data-ui="segmented-control"] ins
     'buildStructureCss must not emit bare [role="radiogroup"] selectors',
   );
   assert.equal(
-    BARE_RADIOGROUP_RE.test(bootCss),
+    BARE_RADIOGROUP_RE.test(minifiedCss),
     false,
-    'buildBootCriticalCss must not emit bare [role="radiogroup"] selectors',
+    'minifySkinCss(buildStructureCss) must not emit bare [role="radiogroup"] selectors',
   );
 
   assert.match(

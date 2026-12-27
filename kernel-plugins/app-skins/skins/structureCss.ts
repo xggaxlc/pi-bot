@@ -1,14 +1,15 @@
 /**
  * Shared App structural skeleton CSS — ONE generator for all 8 theme packs.
- * Scoped to `scopeSelector` (e.g. `html[data-theme-preset="imessage"]`).
+ * Scoped to `scopeSelector` (e.g. `[data-theme-preset="imessage"]` or `html[data-theme-preset="imessage"]`).
  *
  * Selector discipline:
- * - New line-D semantic data hooks + legacy v0.44.0 class-structure fallbacks side-by-side.
+ * - Target semantic `data-*` hooks (no fuzzy `[class*='bg-[var(--bg-user-bubble)]']` or duplicated class-guessing fallbacks).
+ * - Layout geometry (max-width, width, padding) of user/handoff bubbles belongs to the React components via CSS vars
+ *   (`--user-bubble-max-w`, `--handoff-bubble-max-w`, `--user-bubble-px`, `--user-bubble-py`).
  * - Never `[class*='border-t']` (would match `border-transparent`); use `.border-t` exact class token.
- * - Never apply 999px to parameter containers (`div.divide-y`, `[data-tool-args-list]`, `<pre>`, panels).
- * - Assistant bubbles ONLY under `.chat-scroll-pane` / `[data-chat-scroll]` (never modal `.chat-stream`).
- * - Motion: this file ONLY sets no motion rules on platform `.animate-*` / `.pibot-collapse` / message rows
- *   (line D's `web/src/styles/chat-motion.css` owns `data-skin-motion` animations). Only color cross-fade on preset switch.
+ * - Never apply 999px to parameter containers (`[data-tool-args-list]`, `<pre>`, panels).
+ * - Assistant bubbles ONLY under `.chat-scroll-pane` (never modal `.chat-stream`).
+ * - Motion: `web/src/styles/chat-motion.css` owns `data-skin-motion` animations. Only color cross-fade on preset switch.
  */
 
 export interface SkinStructureParams {
@@ -63,120 +64,24 @@ export function buildStructureCss(scopeSelector: string, params: Partial<SkinStr
     ...params,
   };
 
-  const s = scopeSelector; // e.g. html[data-theme-preset="imessage"]
-  const sel = (arr: string[]) => arr.map((x) => `${s} ${x}`).join(', ');
-  const darkSel = (arr: string[]) => arr.map((x) => `${s}.dark ${x}`).join(',\n');
-
-  const sidePrefix = `${s} [data-sidebar-root]`;
-  const sideLegacyPrefix = `${s} aside[class*='w-[272px]']`;
-  const sideSel = (inner: string[]) =>
-    inner
-      .flatMap((i) => [`${sidePrefix} ${i}`, `${sideLegacyPrefix} ${i}`])
-      .join(', ');
-
-  // Legacy SidebarBotRow root: `<div className="group relative w-full flex items-center justify-between rounded-[var(--radius-md)] ...">`
-  // Note: canDrag=true also has data-bot-row; canDrag=false has NO data-bot-row. Group header has data-group-header.
-  const botRowLegacy =
-    "div.group.relative.w-full.flex.items-center.justify-between.rounded-\\[var\\(--radius-md\\)\\]:not([data-group-header])";
-  const botRowSelectors = [
-    '[data-bot-item]',
-    "div[data-drop-bot-id] > div.group",
-    botRowLegacy,
-  ].map((i) => `${sidePrefix} ${i}, ${sideLegacyPrefix} ${i}`).join(', ');
-
-  const botRowActiveList = [
-    "[data-bot-item][data-active='true']",
-    "[data-bot-item].bg-\\[var\\(--bg-elevated\\)\\].shadow-xs",
-    `${botRowLegacy}.bg-\\[var\\(--bg-elevated\\)\\].shadow-xs`,
-  ].flatMap((i) => [`${sidePrefix} ${i}`, `${sideLegacyPrefix} ${i}`]);
-  const botRowActiveSelectors = botRowActiveList.join(', ');
-
-  const composerBox = sel([
-    '[data-composer-box]',
-    "div.relative.flex.flex-col.bg-\\[var\\(--bg-elevated\\)\\]:has(> div > textarea#chat-input)",
-    "div.relative.flex.flex-col:has(> div > textarea#chat-input)",
-  ]);
-
-  const handoffBoxInner = [
-    '[data-handoff-bubble=""]',
-    "[data-handoff-delegator] [class*='bg-[var(--bg-user-bubble)]']",
-  ];
-  const handoffBox = sel(handoffBoxInner);
-  const userBubble = sel([
-    '[data-user-bubble]',
-    ".chat-scroll-pane [class*='bg-[var(--bg-user-bubble)]']",
-    "[data-chat-scroll] [class*='bg-[var(--bg-user-bubble)]']",
-  ]);
-
-  const mainProseScoped = sel([
-    '.chat-scroll-pane .prose',
-    '[data-chat-scroll] .prose',
-  ]);
-
-  const l1Pill = sel([
-    '[data-process-header]:not([data-process-summary])',
-    "[data-process-group] > div:first-of-type > button.group\\/step:not([data-process-summary])",
-    "[data-process-group] > div:first-of-type > div.inline-flex:not([data-process-summary])",
-  ]);
-
-  const l2Row = sel([
-    '[data-tool-step-toggle]',
-    '[data-tool-step-row] > div.relative > button.flex-1',
-    "[data-process-group] button.flex-1:has(> span.truncate)",
-    "[data-process-group] div.pl-3 button.w-full",
-  ]);
-  const l2Hover = sel([
-    '[data-tool-step-toggle]:hover',
-    '[data-tool-step-row] > div.relative > button.flex-1:hover',
-    "[data-process-group] button.flex-1:has(> span.truncate):hover",
-    "[data-process-group] div.pl-3 button.w-full:hover",
-  ]);
-
-  const l2Dot = sel([
-    '[data-tool-step-row] > div.relative > span.absolute.rounded-full',
-    "[data-process-group] [data-process-track] span.absolute.rounded-full",
-    "[data-process-group] div.border-l span.absolute.rounded-full",
-  ]);
-
-  const l2DotTrack = sel([
-    '.chat-scroll-pane [data-process-group] [data-process-track] span.absolute.rounded-full',
-    '[data-chat-scroll] [data-process-group] [data-process-track] span.absolute.rounded-full',
-    '[data-tool-step-row] > div.relative > span.absolute.rounded-full',
-  ]);
-
-  const l3Card = sel([
-    '[data-tool-panel]',
-    "[data-process-group] div.min-w-0.overflow-hidden.bg-\\[var\\(--bg-surface\\)\\]",
-    "[data-process-group] div.rounded-\\[var\\(--radius-md\\)\\].border.overflow-hidden.bg-\\[var\\(--bg-surface\\)\\]",
-  ]);
-
-  const toolCardBody = sel([
-    '[data-tool-card] > div',
-    '.chat-scroll-pane div.my-1\\.5.w-full.max-w-2xl > div',
-  ]);
-
-  const kvList = sel([
-    '[data-tool-args-list]',
-    '[data-process-group] div.divide-y',
-    '.chat-scroll-pane div.my-1\\.5.w-full.max-w-2xl div.divide-y',
-  ]);
-
-  const kvRow = sel([
-    '[data-tool-args-list] > div',
-    '[data-process-group] div.divide-y > div.px-2\\.5',
-    '.chat-scroll-pane div.my-1\\.5.w-full.max-w-2xl div.divide-y > div.px-2\\.5',
-  ]);
-
-  const l3Code = sel([
-    '[data-process-group] div.font-mono.px-2\\.5.py-1\\.5',
-    '[data-process-group] pre.m-0.rounded-\\[var\\(--radius-sm\\)\\]',
-    '.chat-scroll-pane div.my-1\\.5.w-full.max-w-2xl div.font-mono.px-2\\.5.py-1\\.5',
-    '.chat-scroll-pane div.my-1\\.5.w-full.max-w-2xl pre.m-0.rounded-\\[var\\(--radius-sm\\)\\]',
-  ]);
-
-  // Track line: line-D `[data-process-track]` or legacy `div.ml-1.5.pl-3.border-l` inside process group
-  const trackLine = sel(['[data-process-track]', "[data-process-group] div.ml-1\\.5.pl-3.border-l"]);
-  const trackLineMain = sel(['.chat-scroll-pane [data-process-track]', '.chat-scroll-pane [data-process-group] div.ml-1\\.5.pl-3.border-l']);
+  const s = scopeSelector;
+  const side = `${s} [data-sidebar-root]`;
+  const sideSel = (inner: string[]) => inner.map((i) => `${side} ${i}`).join(', ');
+  const botRow = `${side} [data-bot-item]`;
+  const botRowActive = `${side} [data-bot-item][data-active='true']`;
+  const composerBox = `${s} [data-composer-box]`;
+  const userBubble = `${s} [data-user-bubble]`;
+  const handoffBubble = `${s} [data-handoff-bubble=""]`;
+  const mainProse = `${s} .chat-scroll-pane .prose`;
+  const l1Pill = `${s} [data-process-header]:not([data-process-summary])`;
+  const l2Row = `${s} [data-tool-step-toggle]`;
+  const l2Dot = `${s} [data-tool-step-row] > div.relative > span.absolute.rounded-full`;
+  const l2DotTrack = `${s} .chat-scroll-pane [data-process-group] [data-process-track] span.absolute.rounded-full`;
+  const l3Card = `${s} [data-tool-panel], ${s} [data-tool-card] > div`;
+  const kvList = `${s} [data-tool-args-list]`;
+  const kvRow = `${s} [data-tool-args-list] > div`;
+  const l3Code = `${s} [data-process-group] div.font-mono.px-2\\.5.py-1\\.5, ${s} [data-process-group] pre.m-0.rounded-\\[var\\(--radius-sm\\)\\]`;
+  const trackLine = `${s} [data-process-track]`;
 
   return `/* ===== Pi-Bot App Structure Skeleton (${s}) ===== */
 ${s} {
@@ -208,24 +113,21 @@ ${s} {
 }
 
 /* ---------- 1. Left sidebar ---------- */
-${s} [data-sidebar-root],
-${s} aside[class*='w-[272px]'] {
+${side} {
   background-color: var(--bg-sidebar) !important;
   border-right-color: var(--border-subtle) !important;
   color: var(--text-primary) !important;
 }
 ${
   p.glassSidebar
-    ? `${s}[data-skin-glass='on'] [data-sidebar-root],
-${s}[data-skin-glass='on'] aside[class*='w-[272px]'] {
+    ? `${s}[data-skin-glass='on'] [data-sidebar-root] {
   background-color: color-mix(in srgb, var(--bg-sidebar) 90%, transparent) !important;
   backdrop-filter: blur(24px) saturate(170%);
   -webkit-backdrop-filter: blur(24px) saturate(170%);
 }`
     : ''
 }
-${s}[data-skin-glass='off'] [data-sidebar-root],
-${s}[data-skin-glass='off'] aside[class*='w-[272px]'] {
+${s}[data-skin-glass='off'] [data-sidebar-root] {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -237,7 +139,7 @@ ${sideSel(["input[type='text']", "input[type='search']", "input:not([type='check
   box-shadow: none !important;
   color: var(--text-primary) !important;
 }
-${sideSel(['input:focus'])} {
+${side} input:focus {
   background: var(--bg-elevated) !important;
   border-color: var(--accent-brand) !important;
   box-shadow: 0 0 0 3px var(--accent-brand-soft) !important;
@@ -272,27 +174,23 @@ ${sideSel([
   line-height: 1.35 !important;
   color: var(--text-muted) !important;
 }
-${sideSel(['[data-group-header]:hover'])} {
+${side} [data-group-header]:hover {
   background: var(--bg-hover) !important;
   color: var(--text-primary) !important;
 }
 
-${botRowSelectors} {
+${botRow} {
   border-radius: var(--radius-md) !important;
   border-color: transparent !important;
   box-shadow: none !important;
   margin-bottom: 2px;
   color: var(--text-secondary) !important;
 }
-${sideSel([
-  `${botRowLegacy}:hover`,
-  "div.group.w-full.justify-between.rounded-\\[var\\(--radius-md\\)\\][class*='hover:bg']:hover",
-  "[data-bot-item]:hover",
-])} {
+${botRow}:hover {
   background: var(--bg-hover) !important;
   color: var(--text-primary) !important;
 }
-${botRowActiveSelectors} {
+${botRowActive} {
   background: var(--pb-side-active-bg) !important;
   color: var(--text-primary) !important;
   border-color: ${p.activeRail ? 'transparent' : 'var(--border-subtle)'} !important;
@@ -300,8 +198,8 @@ ${botRowActiveSelectors} {
 }
 ${
   p.activeRail
-    ? `${botRowSelectors} { position: relative !important; }
-${botRowActiveList.map((x) => `${x}::before`).join(', ')} {
+    ? `${botRow} { position: relative !important; }
+${botRowActive}::before {
   content: '' !important;
   position: absolute !important;
   left: 0 !important;
@@ -315,11 +213,11 @@ ${botRowActiveList.map((x) => `${x}::before`).join(', ')} {
 }
 
 /* Sidebar footer + ThemeSwitcher */
-${sideSel(['div.p-2\\.5.border-t'])} {
+${side} div.p-2\\.5.border-t {
   border-top-color: var(--border-subtle) !important;
   background: transparent !important;
 }
-${sideSel(['button[data-theme-mode]'])} {
+${side} button[data-theme-mode] {
   height: 30px !important;
   min-height: 30px !important;
   border-radius: var(--radius-sm) !important;
@@ -330,11 +228,11 @@ ${sideSel(['button[data-theme-mode]'])} {
   padding: 0 9px !important;
   font-size: 11.5px !important;
 }
-${sideSel(['button[data-theme-mode]:hover'])} {
+${side} button[data-theme-mode]:hover {
   background: var(--bg-hover) !important;
   color: var(--text-primary) !important;
 }
-${sideSel(['div.p-2\\.5 button.p-1\\.5'])} {
+${side} div.p-2\\.5 button.p-1\\.5 {
   height: 30px !important;
   width: 30px !important;
   border-radius: var(--radius-sm) !important;
@@ -344,16 +242,12 @@ ${sideSel(['div.p-2\\.5 button.p-1\\.5'])} {
 }
 
 /* Collapsed rail (md:w-[68px]) */
-${s} [data-sidebar-root] > div.flex-1.flex-col.items-center button.relative.p-1\\.5,
-${s} aside[class*='w-[272px]'] > div.flex-1.flex-col.items-center button.relative.p-1\\.5,
-${s} aside.md\\:w-\\[68px\\] button.relative.p-1\\.5 {
+${side} > div.flex-1.flex-col.items-center button.relative.p-1\\.5 {
   border-radius: var(--radius-md) !important;
   border-color: transparent !important;
   box-shadow: none !important;
 }
-${s} [data-sidebar-root] > div.flex-1.flex-col.items-center button.bg-\\[var\\(--bg-elevated\\)\\],
-${s} aside[class*='w-[272px]'] > div.flex-1.flex-col.items-center button.bg-\\[var\\(--bg-elevated\\)\\],
-${s} aside.md\\:w-\\[68px\\] button.bg-\\[var\\(--bg-elevated\\)\\] {
+${side} > div.flex-1.flex-col.items-center button.bg-\\[var\\(--bg-elevated\\)\\] {
   background: var(--pb-side-active-bg) !important;
   border-color: ${p.activeRail ? 'var(--accent-brand)' : 'var(--border-subtle)'} !important;
   box-shadow: var(--shadow-xs) !important;
@@ -379,15 +273,11 @@ ${s} header.h-12 button {
 
 /* ---------- 3. User bubbles, handoff delegator, assistant bubbles ---------- */
 ${userBubble},
-${s} [data-handoff-delegator] [data-handoff-bubble=""],
-${s} [data-handoff-delegator] > div.bg-\\[var\\(--bg-user-bubble\\)\\],
-${s} [data-handoff-delegator] div[class*='bg-[var(--bg-user-bubble)]'],
-${s} [data-handoff-bubble=""],
-${s} [role='dialog'] [data-handoff-bubble=""] {
+${handoffBubble} {
   background-color: var(--bg-user-bubble) !important;
   color: var(--text-user-bubble) !important;
   /* Remap text tokens inside user/handoff bubbles so nested MessageRenderer / .prose / links / buttons
-     (which use text-[var(--text-primary)] / --text-secondary / --text-muted / --accent-brand) never render dark-on-purple. */
+     never render dark-on-purple. Geometry (max-width, width, padding) stays owned by components. */
   --text-primary: var(--text-user-bubble);
   --text-secondary: var(--text-user-bubble);
   --text-muted: var(--text-user-bubble);
@@ -396,117 +286,72 @@ ${s} [role='dialog'] [data-handoff-bubble=""] {
   --border-subtle: color-mix(in srgb, var(--text-user-bubble) 22%, transparent);
   border-color: var(--border-user-bubble) !important;
   border-radius: var(--pb-user-bubble-radius) !important;
-  border-top-left-radius: var(--pb-user-bubble-radius) !important;
-  border-bottom-left-radius: var(--pb-user-bubble-radius) !important;
-  border-bottom-right-radius: var(--pb-user-bubble-radius) !important;
   border-top-right-radius: var(--pb-user-bubble-tail) !important;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06) !important;
 }
 
 /* Secondary labels / expand buttons inside user bubble inherit readable user-bubble text color */
-${s} [data-handoff-delegator] [data-handoff-bubble=""] button,
-${s} [data-handoff-delegator] [data-handoff-bubble=""] button span,
-${s} [data-handoff-delegator] div[class*='bg-[var(--bg-user-bubble)]'] button,
-${s} [data-handoff-delegator] div[class*='bg-[var(--bg-user-bubble)]'] button span,
-${s} [data-user-bubble] button,
-${s} [data-user-bubble] button span,
-${s} .chat-scroll-pane [class*='bg-[var(--bg-user-bubble)]'] button {
+${handoffBubble} button,
+${handoffBubble} button span,
+${userBubble} button,
+${userBubble} button span,
+${handoffBubble} .text-\\[var\\(--accent-brand\\)\\],
+${handoffBubble} .text-\\[var\\(--text-secondary\\)\\],
+${handoffBubble} .text-\\[var\\(--text-muted\\)\\] {
   color: var(--text-user-bubble) !important;
   opacity: 1 !important;
 }
-${s} [data-handoff-bubble=""] .text-\\[var\\(--accent-brand\\)\\],
-${s} [data-handoff-bubble=""] .text-\\[var\\(--text-secondary\\)\\],
-${s} [data-handoff-bubble=""] .text-\\[var\\(--text-muted\\)\\] {
-  color: var(--text-user-bubble) !important;
-}
 
-/* Inline code, blockquote, badges & expand-button strip inside user/handoff bubbles stay on bubble palette */
-${handoffBoxInner.map((x) => `${s} ${x} :not(pre) > code`).join(', ')},
-${s} [data-user-bubble] :not(pre) > code {
+/* Inline code, blockquote & expand-button strip inside user/handoff bubbles stay on bubble palette */
+${handoffBubble} :not(pre) > code,
+${userBubble} :not(pre) > code {
   background-color: transparent !important;
   color: var(--text-user-bubble) !important;
   border: 0 !important;
 }
-${handoffBoxInner.map((x) => `${s} ${x} blockquote`).join(', ')},
-${s} [data-user-bubble] blockquote {
+${handoffBubble} blockquote,
+${userBubble} blockquote {
   background-color: transparent !important;
   border-left-color: currentColor !important;
   color: var(--text-user-bubble) !important;
 }
-${handoffBoxInner.map((x) => `${s} ${x} > div:has(> button[aria-expanded])`).join(', ')},
-${handoffBoxInner.map((x) => `${s} ${x} button[aria-expanded]`).join(', ')} {
+${handoffBubble} > div:has(> button[aria-expanded]),
+${handoffBubble} button[aria-expanded] {
   background-color: var(--bg-user-bubble) !important;
   position: relative !important;
   z-index: 1 !important;
 }
 
-/* Legacy (v0.44.0) fallback: handoff bubble inline elements & prose neutralize via class selector too */
-${handoffBox} .prose,
-${s} [data-handoff-bubble=""] .prose {
-  background: transparent !important;
-  background-color: transparent !important;
-  padding: 0 !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-  width: auto !important;
-  color: var(--text-user-bubble) !important;
-}
-${handoffBox} .prose :where(p, li, h1, h2, h3, h4, strong, em, ul, ol, span:not([class*="bg-"])) {
-  color: var(--text-user-bubble) !important;
-}
-${handoffBox} .prose > pre {
-  background-color: rgba(0, 0, 0, 0.18) !important;
-  border-color: color-mix(in srgb, var(--text-user-bubble) 25%, transparent) !important;
-  color: var(--text-user-bubble) !important;
-}
-
-/* CRITICAL: handoff delegator .prose must NEVER be styled as an assistant bubble (no purple-wraps-white).
-   Neutralize inside any user bubble AND any dialog .chat-stream. */
-${s} [data-handoff-bubble=""] .prose,
-${s} [data-user-bubble] .prose,
-${s} .chat-scroll-pane [class*='bg-[var(--bg-user-bubble)]'] .prose,
-${s} [role='dialog'] .chat-stream .prose,
-${s} [role='dialog'] .prose {
-  background: transparent !important;
-  background-color: transparent !important;
-  padding: 0 !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  border-radius: 0 !important;
-  width: auto !important;
-  color: inherit !important;
-}
-${s} [data-handoff-bubble=""] .prose :where(p, li, h1, h2, h3, h4, strong, em, span, ul, ol):not([data-code-block] *) {
+${handoffBubble} .prose :where(p, li, h1, h2, h3, h4, strong, em, span, ul, ol):not([data-code-block] *) {
   color: inherit !important;
   background: transparent !important;
 }
-${s} [data-handoff-bubble=""] .prose a {
+${handoffBubble} .prose a {
   color: inherit !important;
   text-decoration: underline !important;
 }
-${s} [data-handoff-bubble=""] .prose :not(pre) > code {
+${handoffBubble} .prose :not(pre) > code {
   background: rgba(128, 128, 128, 0.22) !important;
   color: inherit !important;
   border: 0 !important;
   border-radius: var(--radius-xs) !important;
   padding: 0.1rem 0.32rem !important;
 }
-${s} [data-handoff-bubble=""] .prose [data-code-block],
-${s} [data-handoff-bubble=""] .prose > pre {
+${handoffBubble} .prose [data-code-block],
+${handoffBubble} .prose > pre {
   background: var(--bg-code) !important;
   color: var(--text-code) !important;
   border: 1px solid var(--border-code) !important;
   border-radius: var(--radius-md) !important;
   margin: 0.55rem 0 !important;
 }
-${s} [data-handoff-bubble=""] .prose > pre:has(> [data-code-block]) {
+${handoffBubble} .prose > pre:has(> [data-code-block]) {
   background: transparent !important;
   border: 0 !important;
   margin: 0 !important;
 }
-${s} [data-handoff-bubble=""] .prose [data-code-block] pre,
-${s} [data-handoff-bubble=""] .prose > pre:not(:has(> [data-code-block])) {
+${handoffBubble} .prose [data-code-block] pre,
+${handoffBubble} .prose > pre:not(:has(> [data-code-block])) {
   background: var(--bg-code) !important;
   color: var(--text-code) !important;
   border: 0 !important;
@@ -514,25 +359,19 @@ ${s} [data-handoff-bubble=""] .prose > pre:not(:has(> [data-code-block])) {
   padding: 0.7rem 0.85rem !important;
   margin: 0 !important;
 }
-${s} [data-handoff-bubble=""] .prose [data-code-block] pre code,
-${s} [data-handoff-bubble=""] .prose > pre code {
+${handoffBubble} .prose [data-code-block] pre code,
+${handoffBubble} .prose > pre code {
   background: transparent !important;
   color: var(--text-code) !important;
 }
 
 /* Assistant bubble mode (main chat scroll container ONLY) */
-${s}[data-skin-bubble='on'] .chat-scroll-pane [data-assistant-body] .prose,
-${s}[data-skin-bubble='on'] [data-chat-scroll] [data-assistant-body] .prose,
-${s}[data-skin-bubble='on'] .chat-scroll-pane [data-chat-entry] > div.flex-1 .prose,
-${s}[data-skin-bubble='on'] [data-chat-scroll] [data-chat-entry] > div.flex-1 .prose {
+${s}[data-skin-bubble='on'] .chat-scroll-pane [data-assistant-body] .prose {
   background: var(--bg-elevated) !important;
   color: var(--text-primary) !important;
   padding: 12px 16px !important;
   border-radius: var(--pb-assistant-bubble-radius) !important;
   border-top-left-radius: var(--pb-assistant-bubble-tail) !important;
-  border-top-right-radius: var(--pb-assistant-bubble-radius) !important;
-  border-bottom-left-radius: var(--pb-assistant-bubble-radius) !important;
-  border-bottom-right-radius: var(--pb-assistant-bubble-radius) !important;
   border: 1px solid var(--border-subtle) !important;
   box-shadow: var(--shadow-xs) !important;
   width: fit-content !important;
@@ -541,14 +380,10 @@ ${s}[data-skin-bubble='on'] [data-chat-scroll] [data-chat-entry] > div.flex-1 .p
   line-height: 1.62 !important;
 }
 
-/* Explicit bubble OFF & non-assistant contexts — higher specificity + later order win */
+/* Explicit bubble OFF & non-assistant contexts — neutralize .prose so cards/dialogs never get wrapped */
 ${s}[data-skin-bubble='off'] .chat-scroll-pane [data-assistant-body] .prose,
-${s}[data-skin-bubble='off'] [data-chat-scroll] [data-assistant-body] .prose,
-${s}[data-skin-bubble='off'] .chat-scroll-pane [data-chat-entry] > div.flex-1 .prose,
-${s}[data-skin-bubble='off'] [data-chat-scroll] [data-chat-entry] > div.flex-1 .prose,
-${s} [data-handoff-bubble=""] .prose,
-${s} [data-user-bubble] .prose,
-${s} [class*='bg-[var(--bg-user-bubble)]'] .prose,
+${handoffBubble} .prose,
+${userBubble} .prose,
 ${s} [data-decision-surface] .prose,
 ${s} [data-work-card] .prose,
 ${s} [data-work-progress] .prose,
@@ -557,9 +392,7 @@ ${s} [data-workspace-card] .prose,
 ${s} [data-tool-panel] .prose,
 ${s} [data-process-group] .prose,
 ${s} [role='dialog'] .prose,
-${s} [role='menu'] .prose,
-${s} [data-decision-surface][data-decision-surface] .prose,
-${s} [data-work-card][data-work-card] .prose {
+${s} [role='menu'] .prose {
   background: transparent !important;
   background-color: transparent !important;
   padding: 0 !important;
@@ -572,74 +405,53 @@ ${s} [data-work-card][data-work-card] .prose {
 }
 
 /* User/handoff delegator inner prose inherits bubble text color */
-${s} [data-handoff-bubble=""] .prose,
-${s} [data-user-bubble] .prose,
-${s} [class*='bg-[var(--bg-user-bubble)]'] .prose,
+${handoffBubble} .prose,
+${userBubble} .prose,
 ${s}[data-skin-bubble='off'] [data-handoff-bubble=""] .prose {
   color: inherit !important;
 }
 
 /* Code blocks, inline code, tables, blockquotes in main chat */
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} :not(pre) > code`)
-  .join(',\n')} {
+${mainProse} :not(pre) > code {
   background: var(--bg-surface-2) !important;
   color: var(--text-primary) !important;
   border: 1px solid var(--border-subtle) !important;
   border-radius: var(--radius-xs) !important;
   padding: 0.12rem 0.34rem !important;
 }
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} [data-code-block]`)
-  .join(',\n')} {
+${mainProse} [data-code-block] {
   border-radius: var(--radius-md) !important;
   border: 1px solid var(--border-code) !important;
   background: var(--bg-code) !important;
   color: var(--text-code) !important;
   overflow: hidden !important;
 }
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} > pre`)
-  .join(',\n')} {
+${mainProse} > pre {
   border-radius: var(--radius-md) !important;
   background: var(--bg-code) !important;
   color: var(--text-code) !important;
 }
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} > pre:has(> [data-code-block])`)
-  .join(',\n')} {
+${mainProse} > pre:has(> [data-code-block]) {
   background: transparent !important;
   margin: 0 !important;
   border: 0 !important;
   padding: 0 !important;
 }
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} blockquote`)
-  .join(',\n')} {
+${mainProse} blockquote {
   border-left: 2.5px solid var(--accent-brand) !important;
   background: var(--bg-surface-2) !important;
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0 !important;
   padding: 6px 12px !important;
   color: var(--text-secondary) !important;
 }
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} div:has(> div > table), ${x} div[class*='overflow-hidden']:has(table)`)
-  .join(',\n')} {
+${mainProse} div:has(> div > table),
+${mainProse} div[class*='overflow-hidden']:has(table) {
   border-radius: var(--radius-md) !important;
   border: 1px solid var(--border-subtle) !important;
   background: var(--bg-surface) !important;
   max-width: 100% !important;
 }
-${mainProseScoped
-  .split(', ')
-  .map((x) => `${x} th`)
-  .join(',\n')} {
+${mainProse} th {
   background: var(--bg-surface-2) !important;
   color: var(--text-primary) !important;
 }
@@ -656,45 +468,23 @@ ${s} [data-thread-note] > span {
 
 /* ---------- 4. Mobile layout & full-width assistant mode ---------- */
 @media (max-width: 767px) {
-  /* Narrow the huge pl-11 left-column offsets (44px) across process groups & cards */
   ${s} .chat-scroll-pane .chat-stream .pl-11,
-  ${s} [data-chat-scroll] [data-chat-stream] .pl-11,
   ${s} .chat-scroll-pane [data-process-group].pl-11 {
     padding-left: 4px !important;
   }
   ${s} .chat-scroll-pane [data-process-group] {
     padding-right: 0 !important;
   }
-  ${trackLineMain} {
+  ${s} .chat-scroll-pane [data-process-track] {
     margin-left: 2px !important;
     padding-left: 10px !important;
     max-width: 100% !important;
   }
-  /* User bubble max width 88% on phones */
-  ${s} .chat-scroll-pane [data-user-bubble],
-  ${s} .chat-scroll-pane div.max-w-\\[min\\(85\\%\\,600px\\)\\] {
-    max-width: 88% !important;
-  }
-}
-
-/* Mobile full-width mode: data-skin-mobile-full='1' (default ON for all 8 themes).
-   Hides assistant avatar (line-D hook + legacy mt-0.5 wrapper in MessageBubbleRow / LiveBubble / ProcessStepGroup turnHeader),
-   removes ml-9 / pl-11 continuation indents and gaps so streaming & settled bodies share the EXACT same left edge and width. */
-@media (max-width: 767px) {
-  ${s}[data-skin-mobile-full='1'] [data-assistant-avatar],
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .msg-row-hover > div.mt-0\\.5.shrink-0,
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] .msg-row-hover > div.mt-0\\.5.shrink-0,
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane div.flex.items-start.gap-3 > div.mt-0\\.5.select-none.shrink-0,
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] div.flex.items-start.gap-3 > div.mt-0\\.5.select-none.shrink-0 {
+  ${s}[data-skin-mobile-full='1'] [data-assistant-avatar] {
     display: none !important;
   }
-
   ${s}[data-skin-mobile-full='1'] [data-assistant-row],
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .msg-row-hover,
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] .msg-row-hover,
   ${s}[data-skin-mobile-full='1'] [data-live-bubble],
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane div.flex.items-start.gap-3:has(> div.mt-0\\.5.select-none.shrink-0),
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] div.flex.items-start.gap-3:has(> div.mt-0\\.5.select-none.shrink-0),
   ${s}[data-skin-mobile-full='1'] [data-live-bubble] div.flex.items-start.py-0\\.5.pl-11,
   ${s}[data-skin-mobile-full='1'] [data-live-bubble] div.flex.items-start.py-1.gap-3 {
     margin-left: 0 !important;
@@ -703,40 +493,28 @@ ${s} [data-thread-note] > span {
     padding-right: 0 !important;
     gap: 0 !important;
   }
-
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .ml-9:not(button):not([data-process-group]),
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] .ml-9:not(button):not([data-process-group]) {
+  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .ml-9:not(button):not([data-process-group]) {
     margin-left: 0 !important;
   }
-
-  /* Process group inside assistant row when avatar hidden: outer pl-11 already 4px above; align flush with body text */
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .chat-stream [data-process-group].pl-11,
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] [data-process-group] {
+  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .chat-stream [data-process-group].pl-11 {
     padding-left: 0 !important;
     margin-left: 0 !important;
   }
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane [data-process-group] [data-process-track],
-  ${s}[data-skin-mobile-full='1'] [data-chat-scroll] [data-process-track] {
+  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane [data-process-group] [data-process-track] {
     margin-left: 2px !important;
     padding-left: 10px !important;
   }
-}
-
-/* When mobileFullWidth is OFF: keep avatar, only slightly tighter 32px continuation indent */
-@media (max-width: 767px) {
   ${s}[data-skin-mobile-full='0'] .chat-scroll-pane [data-assistant-row].ml-9,
   ${s}[data-skin-mobile-full='0'] .chat-scroll-pane [data-turn-continuation='true'].ml-9 {
     margin-left: 32px !important;
   }
 }
 
-${s}[data-skin-font-scale='90'] .chat-scroll-pane .prose,
-${s}[data-skin-font-scale='90'] [data-chat-scroll] .prose {
+${s}[data-skin-font-scale='90'] .chat-scroll-pane .prose {
   font-size: 0.875rem !important;
   line-height: 1.6 !important;
 }
-${s}[data-skin-font-scale='110'] .chat-scroll-pane .prose,
-${s}[data-skin-font-scale='110'] [data-chat-scroll] .prose {
+${s}[data-skin-font-scale='110'] .chat-scroll-pane .prose {
   font-size: 1.03125rem !important;
   line-height: 1.68 !important;
 }
@@ -772,10 +550,7 @@ ${l1Pill} {
   cursor: pointer;
   box-sizing: border-box !important;
 }
-${l1Pill
-  .split(', ')
-  .map((x) => `${x}:hover`)
-  .join(',\n')} {
+${l1Pill}:hover {
   background: var(--pb-l1-bg-hover) !important;
   color: var(--text-primary) !important;
 }
@@ -803,7 +578,7 @@ ${l2Row} {
   margin: 0 !important;
   font-size: 12px !important;
 }
-${l2Hover} {
+${l2Row}:hover {
   background: var(--bg-hover) !important;
 }
 ${s} [data-process-group] .pibot-collapse-inner .min-w-0.pl-3 > div.relative > button.h-6 {
@@ -818,11 +593,6 @@ ${l2Dot} {
   border-color: var(--bg-surface) !important;
   box-sizing: border-box !important;
 }
-/* Dot centers sit on the track's left border center:
-   cssLeft = -(trackPaddingLeft + rowPaddingLeft + dotWidth/2 + trackBorderLeftWidth/2).
-   Desktop track pl=12px, row pl-3=12px, dot=6px, track border=1px -> -(12+12+3+0.5) = -27.5px.
-   Mobile track pl=10px (both mobileFullWidth on & off), row pl-3=12px -> -(10+12+3+0.5) = -25.5px.
-   High-specificity selectors placed after Section 4 media queries so mobile is never overridden. */
 ${l2DotTrack} {
   left: -27.5px !important;
 }
@@ -832,26 +602,23 @@ ${l2DotTrack} {
   }
 }
 
-${l3Card},
-${toolCardBody} {
+${l3Card} {
   border-radius: var(--pb-l3-radius) !important;
   border: 1px solid var(--border-subtle) !important;
   background: var(--pb-l3-bg) !important;
   box-shadow: var(--shadow-xs) !important;
   overflow: hidden !important;
 }
-${sel(['[data-tool-panel] > div:first-child', '[data-process-group] div.min-w-0.overflow-hidden.bg-\\[var\\(--bg-surface\\)\\] > div:first-child'])} {
+${s} [data-tool-panel] > div:first-child {
   background: color-mix(in srgb, var(--pb-kv-bg) 45%, var(--pb-l3-bg)) !important;
   border-bottom-color: var(--border-subtle) !important;
   padding: 6px 11px !important;
 }
-${s} [data-tool-panel] > div.bg-\\[color-mix\\(in_srgb\\,var\\(--bg-surface-2\\)_42\\%\\,var\\(--bg-surface\\)\\)\\],
-${s} [data-process-group] div.bg-\\[color-mix\\(in_srgb\\,var\\(--bg-surface-2\\)_42\\%\\,var\\(--bg-surface\\)\\)\\] {
+${s} [data-tool-panel] > div.bg-\\[color-mix\\(in_srgb\\,var\\(--bg-surface-2\\)_42\\%\\,var\\(--bg-surface\\)\\)\\] {
   background: var(--pb-l3-bg) !important;
   border-bottom-color: var(--border-subtle) !important;
 }
-${s} [data-tool-panel] > div.px-3.py-2.bg-\\[var\\(--bg-surface\\)\\],
-${s} [data-process-group] div.px-3.py-2.bg-\\[var\\(--bg-surface\\)\\] {
+${s} [data-tool-panel] > div.px-3.py-2.bg-\\[var\\(--bg-surface\\)\\] {
   background: var(--pb-l3-bg) !important;
 }
 ${kvList} {
@@ -869,18 +636,15 @@ ${kvRow} {
   border-top-color: var(--border-subtle) !important;
   background: transparent !important;
 }
-${kvRow.split(', ').map((x) => `${x} > span:first-child`).join(', ')} {
+${kvRow} > span:first-child {
   min-width: 56px !important;
   font-size: 11px !important;
   color: var(--text-muted) !important;
 }
-${kvRow.split(', ').map((x) => `${x} > span.min-w-0`).join(', ')} {
+${kvRow} > span.min-w-0 {
   color: var(--text-primary) !important;
 }
-${kvRow
-  .split(', ')
-  .map((x) => `${x}:first-child`)
-  .join(',\n')} {
+${kvRow}:first-child {
   border-top-width: 0 !important;
 }
 ${s} [data-step-detail-body] [data-tool-args-list] {
@@ -918,7 +682,6 @@ ${s} [data-process-group] span[class*='rounded-[var(--radius-xs)]'] {
 /* ---------- 6. perf-metrics badges & message footer ---------- */
 ${s} [data-ext-footer-badge='perf-metrics'] {
   background: rgba(120, 120, 128, 0.11) !important;
-  background-color: rgba(120, 120, 128, 0.11) !important;
   border-color: transparent !important;
   color: var(--text-secondary) !important;
   border-radius: var(--radius-xs) !important;
@@ -927,7 +690,7 @@ ${s} [data-ext-footer-badge='perf-metrics'] {
   line-height: 1.2 !important;
   box-shadow: none !important;
 }
-${darkSel(["[data-ext-footer-badge='perf-metrics']"])} {
+${s}.dark [data-ext-footer-badge='perf-metrics'] {
   background: rgba(120, 120, 128, 0.2) !important;
 }
 ${s} [data-ext-footer-badge='perf-metrics'] span.font-medium {
@@ -953,10 +716,7 @@ ${composerBox} {
   box-shadow: var(--shadow-sm) !important;
   padding: 6px 10px !important;
 }
-${composerBox
-  .split(', ')
-  .map((x) => `${x}:focus-within`)
-  .join(',\n')} {
+${composerBox}:focus-within {
   border-color: var(--accent-brand) !important;
   box-shadow: 0 0 0 3px var(--accent-brand-soft), var(--shadow-sm) !important;
 }
@@ -966,49 +726,31 @@ ${s} #chat-input {
   box-shadow: none !important;
   outline: none !important;
 }
-${sel([
-  '[data-composer-toolbar]',
-  'div.relative.flex.flex-col:has(> div > textarea#chat-input) div.mt-1.border-t',
-  'div.relative.flex.flex-col:has(> div > textarea#chat-input) div.pt-1\\.5.border-t',
-])} {
+${s} [data-composer-toolbar] {
   border-top: ${p.composerToolbarBorder} !important;
   border-top-color: ${p.composerToolbarBorder === 'transparent' ? 'transparent' : 'var(--border-subtle)'} !important;
   padding-top: 4px !important;
   margin-top: 2px !important;
 }
-/* Composer action pills: only target the right-hand action group, never the model selector on the left. */
-${sel([
-  '[data-composer-toolbar] > div.flex-shrink-0 button.rounded-full:not(:disabled)',
-  '[data-composer-box] div.mt-1.border-t > div.flex-shrink-0 button.rounded-full:not(:disabled)',
-])} {
+${s} [data-composer-toolbar] > div.flex-shrink-0 button.rounded-full:not(:disabled) {
   background: var(--accent-brand-fill) !important;
   color: var(--accent-brand-fg) !important;
   border-radius: 999px !important;
 }
-${sel([
-  '[data-composer-toolbar] > div.flex-shrink-0 button.rounded-full:disabled',
-  '[data-composer-box] div.mt-1.border-t > div.flex-shrink-0 button.rounded-full:disabled',
-])} {
+${s} [data-composer-toolbar] > div.flex-shrink-0 button.rounded-full:disabled {
   background: var(--bg-surface-2) !important;
   color: var(--text-muted) !important;
   opacity: 1 !important;
   border-radius: 999px !important;
 }
-${sel([
-  '[data-composer-toolbar] > div.flex.items-center.gap-1\\.5 > button.rounded-full',
-  '[data-composer-box] div.mt-1.border-t > div.flex.items-center.gap-1\\.5 > button.rounded-full',
-])} {
+${s} [data-composer-toolbar] > div.flex.items-center.gap-1\\.5 > button.rounded-full {
   background: var(--bg-surface-2) !important;
-  background-color: var(--bg-surface-2) !important;
   color: var(--text-secondary) !important;
   border: 1px solid var(--border-subtle) !important;
   border-radius: 999px !important;
   box-shadow: none !important;
 }
-${sel([
-  '[data-composer-toolbar] > div.flex.items-center.gap-1\\.5 > button.rounded-full:hover',
-  '[data-composer-box] div.mt-1.border-t > div.flex.items-center.gap-1\\.5 > button.rounded-full:hover',
-])} {
+${s} [data-composer-toolbar] > div.flex.items-center.gap-1\\.5 > button.rounded-full:hover {
   background: var(--bg-hover) !important;
   color: var(--text-primary) !important;
 }
@@ -1024,7 +766,6 @@ ${s} [role='dialog'] {
 ${s} [role='dialog'] > div.border-b {
   border-bottom-color: var(--border-subtle) !important;
 }
-
 ${s} [role='menu'],
 ${s} [role='listbox'],
 ${s} [data-radix-popper-content-wrapper] > div:not([role='tooltip']):not([class*='bg-[var(--bg-tooltip)]']),
@@ -1046,21 +787,16 @@ ${s} [role='option'][data-highlighted],
 ${s} [role='option'][aria-selected='true'] {
   background-color: var(--bg-hover) !important;
 }
-
 ${s} [role='tooltip'],
 ${s} [class*='bg-[var(--bg-tooltip)]'] {
   background: var(--bg-tooltip) !important;
-  background-color: var(--bg-tooltip) !important;
   color: var(--text-tooltip) !important;
   border-radius: var(--radius-sm) !important;
   box-shadow: var(--shadow-md) !important;
 }
-
 ${s} [data-ui^='vscode-open-'],
 ${s} .animate-toast-in[role='status'],
-${s} .animate-toast-in[role='alert'],
-${s} .fixed.bottom-4[role='status'],
-${s} .fixed.bottom-4[role='alert'] {
+${s} .animate-toast-in[role='alert'] {
   border-radius: var(--radius-lg) !important;
   background: var(--bg-elevated) !important;
   border: 1px solid var(--border-subtle) !important;
@@ -1094,7 +830,6 @@ ${s} [data-decision-input] {
   border-color: var(--border-subtle) !important;
   border-radius: var(--radius-sm) !important;
 }
-
 ${s} button[role='switch'] {
   border-radius: 999px !important;
 }
@@ -1108,7 +843,6 @@ ${s} button[role='switch'] > span {
   background-color: #ffffff !important;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2) !important;
 }
-
 ${s} [data-ui='segmented-control'] {
   border-radius: var(--radius-md) !important;
   background-color: var(--bg-surface-2) !important;
@@ -1123,7 +857,6 @@ ${s} [data-ui='segmented-control'] > button[role='radio'][aria-checked='true'] {
   box-shadow: var(--shadow-xs) !important;
   border-color: var(--border-subtle) !important;
 }
-
 ${s} button[class*='bg-[var(--accent-brand-fill)]']:not(.rounded-full),
 ${s} button.bg-primary:not(.rounded-full) {
   border-radius: var(--radius-md) !important;
@@ -1147,20 +880,16 @@ ${
 }`
     : ''
 }
-
-${s} [data-inspector-panel],
-${s} aside[style*='--inspector-w'] {
+${s} [data-inspector-panel] {
   background-color: var(--bg-sidebar) !important;
   border-left-color: var(--border-subtle) !important;
   color: var(--text-primary) !important;
 }
-${s} aside[style*='--inspector-w'] .bg-\\[var\\(--bg-elevated\\)\\],
 ${s} [data-inspector-panel] .bg-\\[var\\(--bg-elevated\\)\\] {
   border-color: var(--border-subtle) !important;
   border-radius: var(--radius-md) !important;
   background-color: var(--bg-elevated) !important;
 }
-
 ${s} [role='dialog'] .chat-stream {
   background-color: color-mix(in srgb, var(--bg-canvas) 55%, transparent) !important;
 }
@@ -1168,7 +897,6 @@ ${s} [data-handoff-spec-badge] {
   background-color: var(--bg-surface-2) !important;
   color: var(--text-secondary) !important;
 }
-
 ${
   p.compactDensity
     ? `${s} .chat-scroll-pane .prose { letter-spacing: -0.006em; }
@@ -1178,9 +906,8 @@ ${s} .chat-scroll-pane .chat-stream > :not([hidden]) ~ :not([hidden]) { margin-t
 `;
 }
 
-/** Avatar iconPack & shape overrides — injected once via plugin stylesheet (panel.css side) or appended per active pack. */
+/** Avatar iconPack & shape overrides — injected only in legacy (no-bridge) mode. */
 export function buildAvatarIconCss(scopeRoot = 'html'): string {
-  // `scopeRoot` is the root scope attribute chain on <html> (e.g. 'html[data-theme-preset="x"]' or 'html')
   const rootSel = scopeRoot;
   const a = '[data-avatar-surface]';
   const all = `${rootSel} ${a}`;
@@ -1238,90 +965,145 @@ ${rootSel}[data-icon-shape='squircle'] ${all}:not([data-avatar-shape='circle']) 
 `;
 }
 
-export function minifySkinCss(css: string): string {
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*([{}:;,>+~])\s*/g, '$1')
-    .replace(/;}/g, '}')
-    .replace(/html\[data-theme-preset=/g, ':root[data-theme-preset=')
-    .trim();
-}
-
 /**
- * First-paint critical CSS subset — deliberately compact (target <20KB).
- * Platform SKIN_BOOT_CSS_MAX_BYTES = 24KB; `index.html` inline boot script injects this before React mounts.
- * Scope uses `[data-theme-preset="<id>"]` (without `html`) since index.html sets that attribute synchronously.
- * Includes the bubble / L1-L2-L3 / handoff-delegator / composer / sidebar critical rules; full long-tail rules
- * (dialogs, menus, tooltips, forms, inspector) live in `pack.css` and apply the moment the bundle registers packs.
+ * Lossless CSS minifier:
+ * - Strips comments outside strings (preserves escape sequences and string literals verbatim).
+ * - Preserves descendant combinator space before pseudo-classes/elements (e.g. `div :not(pre)`, `.prose :where(...)`).
+ * - Preserves spaces around `+`/`-` inside `calc()` / `min()` / `max()` / `clamp()` and around `@media ... and (...)`.
+ * - Removes `;` immediately before `}` and collapses redundant whitespace around `{`, `}`, `;`, `,`, `>`, `~`.
  */
-export function buildBootCriticalCss(presetId: string, params: Partial<SkinStructureParams> = {}): string {
-  const p: SkinStructureParams = {
-    glassSidebar: true,
-    activeRail: false,
-    sideActiveBg: 'var(--bg-elevated)',
-    sideActiveShadow: 'var(--shadow-xs)',
-    searchBg: 'var(--bg-surface-2)',
-    composerRadius: 'var(--radius-lg)',
-    composerToolbarBorder: '1px solid var(--border-subtle)',
-    userBubbleRadius: 'var(--radius-xl)',
-    userBubbleTail: 'var(--radius-xs)',
-    assistantBubbleRadius: 'var(--radius-lg)',
-    assistantBubbleTail: 'var(--radius-xs)',
-    dialogRadius: 'var(--radius-xl)',
-    l1Bg: 'rgba(120, 120, 128, 0.11)',
-    l1HoverBg: 'rgba(120, 120, 128, 0.17)',
-    l3Bg: 'var(--bg-elevated)',
-    kvBg: 'var(--bg-surface-2)',
-    kvRadius: '8px',
-    l3Radius: 'var(--radius-lg)',
-    cardTopAccent: false,
-    compactDensity: false,
-    cardBg: 'var(--bg-elevated)',
-    fontScale: 100,
-    ...params,
+export function minifySkinCss(css: string): string {
+  const len = css.length;
+  let out = '';
+  let quote: string | null = null;
+  let bracketDepth = 0;
+  let parenDepth = 0;
+  let pendingSpace = false;
+  let prelude = '';
+  const modeStack: Array<'rules' | 'decls'> = [];
+
+  const currentMode = (): 'rules' | 'decls' => modeStack[modeStack.length - 1] ?? 'rules';
+
+  const canDropSpaceBetween = (prev: string, next: string, mode: 'rules' | 'decls'): boolean => {
+    if (!prev || !next) return true;
+    // Preserve attribute selector contents verbatim.
+    if (bracketDepth > 0) return false;
+    // Always safe to drop spaces around block/statement punctuation and commas.
+    if (next === '{' || next === '}' || next === ';' || next === ',') return true;
+    if (prev === '{' || prev === '}' || prev === ';' || prev === ',') return true;
+    if (mode === 'decls') {
+      // Only strip spaces around `:` or before `!important` at declaration top-level (not inside calc()/url() parens).
+      if (parenDepth === 0 && (prev === ':' || next === ':' || next === '!')) return true;
+      // Drop space right before closing paren (never around + or -).
+      if (next === ')') return true;
+      return false;
+    }
+    // Rules/selector mode: NEVER strip space before `:` (descendant combinator before :not/:where/:is/etc.).
+    // Also preserve space between `@media ... and (` or `not (` or `or (`.
+    if (next === '>' || next === '~' || prev === '>' || prev === '~') return true;
+    if (prev === '(' && (next === '>' || next === '~')) return true;
+    if (next === ')') return true;
+    return false;
   };
-  const s = `[data-theme-preset="${presetId}"]`;
-  const r = (sel: string, body: string) => `${s} ${sel}{${body.replace(/\s+/g, ' ').replace(/:\s/g, ':').replace(/;\s/g, ';')}}`;
-  const side = '[data-sidebar-root],aside[class*="w-[272px]"]';
-  const sub = (inner: string) => inner.split(',').map((x) => `${side} ${x.trim()}`).map((x) => `${s} ${x}`).join(',');
-  const chat = '.chat-scroll-pane,[data-chat-scroll]';
-  const proseSel = `${chat.split(',').map((c) => `${s} ${c} .prose`).join(',')}`;
 
-  const parts = [
-    r('', `--pb-composer-radius:${p.composerRadius};--pb-user-bubble-radius:${p.userBubbleRadius};--pb-user-bubble-tail:${p.userBubbleTail};--pb-assistant-bubble-radius:${p.assistantBubbleRadius};--pb-assistant-bubble-tail:${p.assistantBubbleTail};--pb-l1-bg:${p.l1Bg};--pb-l1-bg-hover:${p.l1HoverBg};--pb-l3-bg:${p.l3Bg};--pb-kv-bg:${p.kvBg};--pb-kv-radius:${p.kvRadius};--pb-l3-radius:${p.l3Radius};--pb-side-active-bg:${p.sideActiveBg};--pb-side-active-shadow:${p.sideActiveShadow};--pb-search-bg:${p.searchBg}`),
-    `${side.split(',').map((c) => `${s} ${c}`).join(',')}{${`background:${p.glassSidebar ? 'color-mix(in srgb,var(--bg-sidebar) 84%,transparent)' : 'var(--bg-sidebar)'} !important;border-color:var(--border-subtle)!important;box-shadow:none!important`.replace(/:/g, ':')}}`,
-    p.glassSidebar ? sub('') .split(',') .slice(0, 1).map(() => `${s} [data-sidebar-root][data-skin-glass='on'],${s} aside[class*='w-[272px]']{backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%)}`).join('') : '',
-    `${sub('input[type="text"],input[type="search"],input:not([type="checkbox"]):not([type="radio"])')}{border-radius:var(--radius-md)!important;background:var(--pb-search-bg)!important;border:1px solid transparent!important;box-shadow:none!important;color:var(--text-primary)!important}`,
-    `${sub('[data-group-header],[data-group-root],[data-drop-group-id]')}{border-top:0!important;background:transparent!important;box-shadow:none!important}`,
-    `${sub('[data-group-header]')}{border-radius:var(--radius-sm)!important;padding:5px 8px!important;margin:8px 4px 3px!important;font-size:11px!important;font-weight:600!important;color:var(--text-muted)!important}`,
-    `${sub('div.group.w-full.rounded-\\[var\\(--radius-md\\)\\]:not([data-group-header]),[data-bot-item]')}{border-radius:var(--radius-md)!important;color:var(--text-secondary)!important}`,
-    `${sub('div.group.w-full.rounded-\\[var\\(--radius-md\\)\\][class*="bg-[var(--bg-elevated)]"],[data-bot-item][data-active="true"]')}{background:var(--pb-side-active-bg)!important;color:var(--text-primary)!important;border-color:${p.activeRail ? 'transparent' : 'var(--border-subtle)'}!important;box-shadow:var(--pb-side-active-shadow)!important}`,
-    // User bubble
-    `${s} [data-user-bubble],${s} [data-user-bubble] .prose,${s} [class*="bg-[var(--bg-user-bubble)]"],${s} [data-handoff-bubble=""]{background-color:var(--bg-user-bubble)!important;color:var(--text-user-bubble)!important;--text-primary:var(--text-user-bubble);--text-secondary:var(--text-user-bubble);--text-muted:var(--text-user-bubble);border-radius:var(--pb-user-bubble-radius)!important;border-top-left-radius:var(--pb-user-bubble-radius)!important;border-bottom-left-radius:var(--pb-user-bubble-radius)!important;border-bottom-right-radius:var(--pb-user-bubble-radius)!important;border-top-right-radius:var(--pb-user-bubble-tail)!important}`,
-    // Assistant bubble (on) + off neutral
-    `${s}[data-skin-bubble="on"] .chat-scroll-pane [data-assistant-body] .prose,${s}[data-skin-bubble="on"] [data-chat-scroll] [data-assistant-body] .prose,${s}[data-skin-bubble="on"] .chat-scroll-pane [data-chat-entry] > div.flex-1 .prose,${s}[data-skin-bubble="on"] [data-chat-scroll] [data-chat-entry] > div.flex-1 .prose{background:var(--bg-elevated)!important;color:var(--text-primary)!important;padding:12px 16px!important;border-radius:var(--pb-assistant-bubble-radius)!important;border-top-left-radius:var(--pb-assistant-bubble-tail)!important;border:1px solid var(--border-subtle)!important;box-shadow:var(--shadow-xs)!important;width:fit-content!important;max-width:100%!important;line-height:1.62!important}`,
-    `${s}[data-skin-bubble="off"] .chat-scroll-pane .chat-stream .prose,${s}[data-skin-bubble="off"] [data-chat-scroll] .prose{background:transparent!important;padding:0!important;border:0!important;box-shadow:none!important;width:auto!important;max-width:100%!important;color:var(--text-primary)!important}`,
-    // Delegator & dialog neutralize (critical — prevent purple-wraps-white on first paint too)
-    `${s} [data-handoff-bubble=""] .prose,${s} [data-user-bubble] .prose,${s} [data-decision-surface] .prose,${s} [data-work-card] .prose,${s} [role="dialog"] .prose{background:transparent!important;background-color:transparent!important;padding:0!important;border:0!important;box-shadow:none!important;border-radius:0!important;width:auto!important;color:var(--text-primary)!important}${s} [data-handoff-bubble=""] .prose,${s} [data-handoff-bubble=""] .prose,${s} [data-user-bubble] .prose{color:var(--text-user-bubble)!important}`,
-    `${s} [class*="bg-[var(--bg-user-bubble)]"] :not(pre)>code{background:transparent!important;color:var(--text-user-bubble)!important}` +
-    `${s} [data-handoff-bubble=""] button,${s} [data-handoff-bubble=""] button,${s} [data-user-bubble] button,${s} [data-handoff-bubble=""] span{color:var(--text-user-bubble)!important;opacity:1!important}`,
-    // L1 pill, L2 transparent rows, L3 cards & kv (never 999px)
-    `${s} [data-process-header]:not([data-process-summary]),${s} [data-process-group]>div:first-of-type>button.group\/step:not([data-process-summary]){border-radius:999px!important;padding:4px 11px!important;background:var(--pb-l1-bg)!important;border:1px solid transparent!important;box-shadow:none!important;font-size:11.5px!important;color:var(--text-secondary)!important;max-width:100%!important}`,
-    `${s} [data-tool-step-toggle],${s} [data-tool-step-row]>div.relative>button.flex-1,${s} [data-process-group] button.flex-1:has(>span.truncate){background:transparent!important;border:0!important;border-radius:var(--radius-sm)!important;box-shadow:none!important;padding:4px 6px!important}`,
-    `${s} [data-process-track]{border-left-color:color-mix(in srgb,var(--text-muted) 42%,transparent)!important}${s} [data-process-group] [data-process-track] span.absolute.rounded-full{width:6px!important;height:6px!important;left:-27.5px!important;border-width:1px!important;border-color:var(--bg-surface)!important;box-sizing:border-box!important}`,
-    `${s} [data-tool-panel],${s} [data-tool-card]>div,${s} [data-process-group] div.rounded-\\[var\\(--radius-md\\)\\].border.overflow-hidden{border-radius:var(--pb-l3-radius)!important;background:var(--pb-l3-bg)!important;border:1px solid var(--border-subtle)!important;overflow:hidden!important}`,
-    `${s} [data-tool-args-list],${s} [data-process-group] div.divide-y,${s} [data-process-group] pre{border-radius:var(--pb-kv-radius)!important;background:var(--pb-kv-bg)!important}`,
-    `${s} [data-step-detail-body] [data-tool-args-list]{border-radius:var(--radius-sm)!important;background:var(--bg-surface)!important;border:1px solid var(--border-subtle)!important}`,
-    // Composer
-    `${s} [data-composer-box],${s} div.relative.flex.flex-col:has(>div>textarea#chat-input){border-radius:var(--pb-composer-radius)!important;background:var(--bg-elevated)!important;border:1px solid var(--border-subtle)!important;box-shadow:var(--shadow-sm)!important}`,
-    `${s} textarea#chat-input{scrollbar-width:none!important;background:transparent!important;border:0!important;box-shadow:none!important}`,
-    // Decision card
-    `${s} [data-decision-surface]{border-radius:var(--radius-lg)!important;background-color:${p.cardBg}!important;border-color:var(--border-subtle)!important;box-shadow:var(--shadow-xs)!important}`,
-    ...(p.cardTopAccent ? [`${s} [data-decision-surface]{border-top:2px solid var(--accent-brand)!important}`] : []),
-    // Mobile full-width
-    `@media (max-width:767px){${s}[data-skin-mobile-full="1"] [data-assistant-avatar],${s}[data-skin-mobile-full="1"] .msg-row-hover>div.mt-0\\.5.shrink-0{display:none!important}${s}[data-skin-mobile-full="1"] [data-assistant-row],${s}[data-skin-mobile-full="1"] .msg-row-hover{margin-left:0!important;padding-left:0!important;gap:0!important}}@media (max-width:767px){${s} [data-process-track]{margin-left:2px!important;padding-left:10px!important}${s} [data-process-group] [data-process-track] span.absolute.rounded-full{left:-25.5px!important}}`,
-  ].filter(Boolean);
+  for (let i = 0; i < len; i += 1) {
+    const ch = css[i]!;
+    const next = i + 1 < len ? css[i + 1]! : '';
 
-  return minifySkinCss(parts.join(''));
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && next) {
+        out += next;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < len && !(css[i] === '*' && css[i + 1] === '/')) i += 1;
+      i += 1;
+      // Treat removed comment as whitespace when followed by whitespace or separating two word/value tokens.
+      const prevChar = out[out.length - 1] ?? '';
+      const nextChar = i + 1 < len ? css[i + 1]! : '';
+      if (out.length > 0 && nextChar && (/\s/.test(nextChar) || (/[a-zA-Z0-9_%)-]/.test(prevChar) && /[a-zA-Z0-9_(#.-]/.test(nextChar)))) {
+        pendingSpace = true;
+      }
+      continue;
+    }
+
+    if (ch === '\\' && next) {
+      if (pendingSpace) {
+        const prev = out[out.length - 1] ?? '';
+        if (!canDropSpaceBetween(prev, ch, currentMode())) out += ' ';
+        pendingSpace = false;
+      }
+      out += ch + next;
+      if (currentMode() === 'rules') prelude += ch + next;
+      i += 1;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      pendingSpace = true;
+      continue;
+    }
+
+    if (pendingSpace) {
+      const prev = out[out.length - 1] ?? '';
+      if (!canDropSpaceBetween(prev, ch, currentMode())) {
+        out += ' ';
+        if (currentMode() === 'rules') prelude += ' ';
+      }
+      pendingSpace = false;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      if (currentMode() === 'rules') prelude += ch;
+      continue;
+    }
+
+    if (ch === '[') bracketDepth += 1;
+    else if (ch === ']' && bracketDepth > 0) bracketDepth -= 1;
+    else if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+
+    if (ch === '{') {
+      const header = prelude.trimStart().toLowerCase();
+      const nestedRules =
+        header.startsWith('@media') ||
+        header.startsWith('@supports') ||
+        header.startsWith('@layer') ||
+        header.startsWith('@container') ||
+        header.startsWith('@document') ||
+        header.startsWith('@keyframes') ||
+        header.startsWith('@-webkit-keyframes');
+      modeStack.push(nestedRules ? 'rules' : 'decls');
+      prelude = '';
+      out += ch;
+      continue;
+    }
+
+    if (ch === '}') {
+      if (out.endsWith(';')) out = out.slice(0, -1);
+      modeStack.pop();
+      prelude = '';
+      out += ch;
+      continue;
+    }
+
+    if (ch === ';' && currentMode() === 'rules') {
+      prelude = '';
+    } else if (currentMode() === 'rules') {
+      prelude += ch;
+    }
+
+    out += ch;
+  }
+
+  return out.trim();
 }

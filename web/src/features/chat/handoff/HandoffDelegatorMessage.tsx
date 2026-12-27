@@ -132,42 +132,50 @@ export const HandoffDelegatorMessage: React.FC<HandoffDelegatorMessageProps> = (
         <span className="tabular-nums shrink-0">{formatTime(timestamp)}</span>
       </div>
 
-      <div data-handoff-bubble="" className="relative max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden">
-        <div className="px-3.5 py-2.5 min-w-0 space-y-2">
-          {attachmentList(attachments, entry, onOpenLightbox)}
-          {content ? (
-            <div
-              ref={bodyRef}
-              data-handoff-delegator-body
-              className="text-[14px] leading-[1.6] min-w-0 break-words [overflow-wrap:anywhere] overflow-hidden"
-              // 真实高度上限：`line-clamp` 夹不住 markdown 的块级内容（D124）。
-              style={collapsible && !expanded ? { maxHeight: SPEC_COLLAPSED_MAX_PX } : undefined}
-            >
-              <MessageRenderer content={content} allBots={allBots} onSelectBot={onOpenBot} onOpenImage={onOpenImage} />
-            </div>
-          ) : null}
-        </div>
-
-        {collapsible && !expanded && overflows && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_75%,transparent)] to-transparent"
-          />
-        )}
-
-        {collapsible && specToggleVisible(overflows) && (
-          <div className="flex justify-end px-3.5 pb-1.5">
-            <button
-              type="button"
-              onClick={() => setExpanded((prev) => !prev)}
-              aria-expanded={expanded}
-              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
-            >
-              <span>{expanded ? t('chat.handoff.collapseSpec') : t('chat.handoff.expandSpec')}</span>
-              <ChevronDown className={`w-3 h-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
-            </button>
+      <div
+        data-handoff-bubble-wrap=""
+        className="relative flex w-fit max-w-[var(--handoff-bubble-max-w,min(92%,600px))] flex-col items-end min-w-0"
+      >
+        <div
+          data-handoff-bubble=""
+          className="relative min-w-0 max-w-full rounded-[var(--pb-user-bubble-radius,var(--radius-xl))] rounded-tr-[var(--pb-user-bubble-tail,var(--radius-xs))] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden"
+        >
+          <div className="px-3.5 py-2.5 min-w-0 space-y-2">
+            {attachmentList(attachments, entry, onOpenLightbox)}
+            {content ? (
+              <div
+                ref={bodyRef}
+                data-handoff-delegator-body
+                className="text-[14px] leading-[1.6] min-w-0 break-words overflow-hidden"
+                // 真实高度上限：`line-clamp` 夹不住 markdown 的块级内容（D124）。
+                style={collapsible && !expanded ? { maxHeight: SPEC_COLLAPSED_MAX_PX } : undefined}
+              >
+                <MessageRenderer content={content} allBots={allBots} onSelectBot={onOpenBot} onOpenImage={onOpenImage} />
+              </div>
+            ) : null}
           </div>
-        )}
+
+          {collapsible && !expanded && overflows && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--bg-user-bubble)] via-[color-mix(in_srgb,var(--bg-user-bubble)_75%,transparent)] to-transparent"
+            />
+          )}
+
+          {collapsible && specToggleVisible(overflows) && (
+            <div className="flex justify-end px-3.5 pb-1.5">
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                aria-expanded={expanded}
+                className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer select-none"
+              >
+                <span>{expanded ? t('chat.handoff.collapseSpec') : t('chat.handoff.expandSpec')}</span>
+                <ChevronDown className={`w-3 h-3 transition-transform ${expanded ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -191,9 +199,17 @@ export const HandoffPendingDelegatorMessage: React.FC<{
       <span className="text-[10px] shrink-0">·</span>
       <span className="tabular-nums shrink-0">{formatTime(ts)}</span>
     </div>
-    <div className="max-w-[min(92%,600px)] min-w-0 rounded-[var(--radius-xl)] rounded-tr-[var(--radius-xs)] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden opacity-90">
-      <div className="px-3.5 py-2.5 text-[14px] leading-[1.6] min-w-0 break-words [overflow-wrap:anywhere]">
-        <MessageRenderer content={text} allBots={allBots} onSelectBot={onOpenBot} onOpenImage={onOpenImage} />
+    <div
+      data-handoff-bubble-wrap=""
+      className="relative flex w-fit max-w-[var(--handoff-bubble-max-w,min(92%,600px))] flex-col items-end min-w-0"
+    >
+      <div
+        data-handoff-bubble=""
+        className="relative min-w-0 max-w-full rounded-[var(--pb-user-bubble-radius,var(--radius-xl))] rounded-tr-[var(--pb-user-bubble-tail,var(--radius-xs))] bg-[var(--bg-user-bubble)] text-[var(--text-user-bubble,var(--text-primary))] border border-[var(--border-user-bubble,var(--border-subtle))] shadow-xs overflow-hidden opacity-90"
+      >
+        <div className="px-3.5 py-2.5 text-[14px] leading-[1.6] min-w-0 break-words">
+          <MessageRenderer content={text} allBots={allBots} onSelectBot={onOpenBot} onOpenImage={onOpenImage} />
+        </div>
       </div>
     </div>
   </div>

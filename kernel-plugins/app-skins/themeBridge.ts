@@ -1,5 +1,5 @@
 import * as pbClient from 'pi-bot/client';
-import { buildAvatarIconCss, buildBootCriticalCss, buildStructureCss } from './skins/structureCss';
+import { buildAvatarIconCss, buildStructureCss } from './skins/structureCss';
 import {
   PACK_META,
   buildOneThemePack,
@@ -292,7 +292,7 @@ export function createSkinController(config?: Record<string, unknown>) {
   function persistBootSnapshot(p: SkinPrefs): void {
     const attrs = snapshotExtraAttrs(p);
     if (bridge) {
-      // Line A host owns light/dark tokens, pack css & bootCss in localStorage['pibot:skin-boot'].
+      // Line A host owns light/dark tokens & unified pack css in localStorage['pibot:skin-boot'].
       // Pass extraAttrs so host records our tuning data-* attributes into snapshot.dataAttrs and reuses them later.
       try {
         bridge.persistThemeBootSnapshot?.(attrs);
@@ -312,7 +312,7 @@ export function createSkinController(config?: Record<string, unknown>) {
 
   function writeFallbackSnapshot(p: SkinPrefs, attrs: Record<string, string>): void {
     const tokens = getEffectiveTokens(p.preset, p.accent);
-    const bootCss = p.preset === 'base' ? '' : buildBootCriticalCss(p.preset);
+    const css = p.preset === 'base' ? '' : (buildOneThemePack(p.preset, { accent: p.accent, legacyAvatarCss: false }).css ?? '');
     const snap: Record<string, unknown> = {
       v: 1,
       skin: p.preset,
@@ -322,18 +322,18 @@ export function createSkinController(config?: Record<string, unknown>) {
       dataAttrs: attrs,
       attrs,
     };
-    if (bootCss) snap.bootCss = bootCss;
+    if (css) snap.css = css;
     try {
       const json = JSON.stringify(snap);
       if (window.localStorage.getItem(SKIN_BOOT_KEY) !== json) {
         window.localStorage.setItem(SKIN_BOOT_KEY, json);
       }
-      if (json.length < 40000 && window.localStorage.getItem('pibot:theme-tokens') !== json) {
+      if (json.length < 192 * 1024 && window.localStorage.getItem('pibot:theme-tokens') !== json) {
         window.localStorage.setItem('pibot:theme-tokens', json);
       }
-      if (bootCss) {
-        if (window.localStorage.getItem('pibot:skin-boot.css') !== bootCss) {
-          window.localStorage.setItem('pibot:skin-boot.css', bootCss);
+      if (css) {
+        if (window.localStorage.getItem('pibot:skin-boot.css') !== css) {
+          window.localStorage.setItem('pibot:skin-boot.css', css);
         }
       } else if (window.localStorage.getItem('pibot:skin-boot.css') != null) {
         window.localStorage.removeItem('pibot:skin-boot.css');
@@ -399,7 +399,7 @@ export function createSkinController(config?: Record<string, unknown>) {
       setRootAttr('data-skin-bubble', effectiveBubble(prefs) ? 'on' : 'off');
       setRootAttr('data-skin-mobile-full', prefs.mobileFullWidth ? '1' : '0');
       setRootAttr('data-skin-glass', prefs.glass ? 'on' : 'off');
-      setRootAttr('data-skin-font-scale', String(prefs.fontScale));
+      setRootAttr('data-skin-font-scale', prefs.fontScale === 100 ? null : String(prefs.fontScale));
     }
     setRootAttr('data-skin-motion', isBase ? 'off' : prefs.motion);
 

@@ -30,6 +30,7 @@ export {
   kernelClientPluginLoader,
   useKernelPluginClients,
   type KernelClientPluginLoaderDeps,
+  type KernelClientPluginSyncState,
 } from './clientLoader';
 export {
   CommandRegistry,

@@ -84,7 +84,7 @@ let presetStorageFailed = false;
 let globalListenersAttached = false;
 const appliedVarNames = new Set<string>();
 let externalBootAttrs: Record<string, string> = {};
-let externalBootCss: string | undefined;
+let externalFallbackCss: string | undefined;
 let unregisteredGraceTimer: ReturnType<typeof setTimeout> | null = null;
 let unregisteredGracePreset: string | null = null;
 
@@ -316,30 +316,34 @@ function syncDocumentThemeColor(lightVars: Record<string, string>, darkVars: Rec
   }
 }
 
+function pruneOtherPackStyles(activeId: string): void {
+  if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+  try {
+    const nodes = document.querySelectorAll('style[data-theme-pack-css]');
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i] as HTMLStyleElement;
+      if (node.getAttribute('data-theme-pack-css') !== activeId && node.parentNode) {
+        node.parentNode.removeChild(node);
+      }
+    }
+  } catch {
+    // Minimal DOM stubs without querySelectorAll support can skip pruning.
+  }
+}
+
 function syncThemePackStyle(pack: ThemePack | undefined): void {
   if (typeof document === 'undefined' || !document.head || typeof document.head.appendChild !== 'function') return;
-  const activeId = pack ? pack.id : '';
-  if (typeof document.querySelectorAll === 'function') {
-    try {
-      const nodes = document.querySelectorAll('style[data-theme-pack-css]');
-      for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i] as HTMLStyleElement;
-        if (node.getAttribute('data-theme-pack-css') !== activeId && node.parentNode) {
-          node.parentNode.removeChild(node);
-        }
-      }
-    } catch {
-      // Minimal DOM stubs without querySelectorAll support can skip pruning.
-    }
+  if (!pack) {
+    pruneOtherPackStyles('');
+    return;
   }
-  if (!pack) return;
-  const cssText = buildPackStructuralCss(pack) || pack.bootCss || '';
+  const cssText = buildPackStructuralCss(pack);
+  // Insert/update the formal pack <style> FIRST so <head> always contains valid skin CSS before removing old nodes.
   if (cssText) {
     upsertStyleElement({ 'data-theme-pack-css': pack.id }, cssText);
-    removeBootStyleElement();
-  } else {
-    removeBootStyleElement();
   }
+  pruneOtherPackStyles(pack.id);
+  removeBootStyleElement();
 }
 
 /**
@@ -374,7 +378,7 @@ export function persistThemeBootSnapshot(
       if (!key || typeof value !== 'string') continue;
       const attr = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
       if (attr === 'data-theme' || attr === 'data-theme-preset' || attr === 'data-pb-transitioning') continue;
-      if (attr === 'data-skin-motion' || attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
+      if (attr.startsWith('data-skin-') || attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
     }
   }
   if (extraAttrs) {
@@ -396,18 +400,19 @@ export function persistThemeBootSnapshot(
     }
   }
   if (extraCss !== undefined) {
-    externalBootCss = extraCss || undefined;
+    externalFallbackCss = extraCss || undefined;
   }
 
-  const candidateCss = [pack.bootCss, buildPackStructuralCss(pack), externalBootCss].find(
+  // Always prefer the pack's single CSS source so first-paint boot CSS is byte-identical to <style data-theme-pack-css>.
+  const candidateCss = [buildPackStructuralCss(pack), externalFallbackCss].find(
     (item): item is string => typeof item === 'string' && item.trim().length > 0,
   ) ?? '';
-  const bootCss =
+  const css =
     candidateCss.length > 0 && utf8ByteLength(candidateCss) <= SKIN_BOOT_CSS_MAX_BYTES
       ? candidateCss
       : undefined;
 
-  writeBootSnapshotToStorage({ preset, light, dark, dataAttrs, bootCss });
+  writeBootSnapshotToStorage({ preset, light, dark, dataAttrs, css });
 }
 
 export function applyThemeToDocument(
@@ -529,7 +534,7 @@ export function setStoredTheme(mode: ThemeMode): boolean {
 export function setStoredThemePreset(preset: ThemePresetId): void {
   const normalized: ThemePresetId = isValidThemePreset(preset) ? preset.trim() : DEFAULT_THEME_PRESET;
   if (normalized !== fallbackPreset) {
-    externalBootCss = undefined;
+    externalFallbackCss = undefined;
     externalBootAttrs = {};
   }
   fallbackPreset = normalized;

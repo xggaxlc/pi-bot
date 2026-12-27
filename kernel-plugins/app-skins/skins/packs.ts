@@ -2,7 +2,7 @@ import { IMESSAGE_TOKENS, IMESSAGE_ACCENTS, type ImAccentId } from './imessage';
 import { LINEAR_TOKENS } from './linear';
 import { MACOS_TOKENS } from './macos';
 import { CLASSIC_TOKENS, type ClassicId } from './classic5';
-import { buildAvatarIconCss, buildBootCriticalCss, buildStructureCss, type SkinStructureParams } from './structureCss';
+import { buildAvatarIconCss, buildStructureCss, minifySkinCss, type SkinStructureParams } from './structureCss';
 
 export interface ThemeIconPackConfig {
   surface: 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
@@ -24,7 +24,6 @@ export interface ThemePack {
   iconPack?: ThemeIconPackConfig;
   chrome?: { cardTopAccent?: boolean };
   css?: string;
-  bootCss?: string;
 }
 
 export type SkinPresetId =
@@ -405,12 +404,12 @@ export function mergeIconPack(d: PackDef, opts: BuildPackOptions): ThemeIconPack
 export function buildOneThemePack(id: SkinPresetId, opts: BuildPackOptions = {}): ThemePack {
   const d = PACK_DEFS.find((item) => item.id === id)!;
   const tokens = getEffectiveTokens(id, opts.accent ?? 'blue') ?? d.tokens;
-  const scope = `html[data-theme-preset="${id}"]`;
+  const scope = `[data-theme-preset="${id}"]`;
   const params: Partial<SkinStructureParams> = { ...d.params };
-  let css = buildStructureCss(scope, params);
-  if (opts.legacyAvatarCss) css += buildAvatarIconCss('html');
-  // bootCss: compact first-paint critical CSS (well under platform 24KB limit; <=40KB snapshot with light/dark).
-  const bootCss = buildBootCriticalCss(id, params);
+  let rawCss = buildStructureCss(scope, params);
+  if (opts.legacyAvatarCss) rawCss += buildAvatarIconCss('html');
+  // Single minified CSS source of truth used both for runtime <style data-theme-pack-css> and first-paint boot snapshot.
+  const css = minifySkinCss(rawCss);
   const iconPack = mergeIconPack(d, opts);
   const pack: ThemePack = {
     id: d.id,
@@ -421,7 +420,6 @@ export function buildOneThemePack(id: SkinPresetId, opts: BuildPackOptions = {})
     dark: tokens.dark,
     iconPack,
     css,
-    bootCss,
   };
   if (d.params.cardTopAccent) pack.chrome = { cardTopAccent: true };
   return pack;
@@ -435,8 +433,6 @@ export function createThemePacks(opts: BuildPackOptions = {}): ThemePack[] {
 export function buildPackCss(id: SkinPresetId, opts: BuildPackOptions = {}): string {
   return buildOneThemePack(id, opts).css ?? '';
 }
-
-export { buildBootCriticalCss };
 
 export function isClassicId(id: string): id is ClassicId {
   return (['warm-neutral', 'cool-slate', 'ocean-indigo', 'plum-violet', 'air-editorial'] as const).includes(id as ClassicId);

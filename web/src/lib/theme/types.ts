@@ -54,10 +54,8 @@ export interface ThemePack {
   radii?: ThemeRadiiConfig;
   iconPack?: ThemeIconPackConfig;
   chrome?: ThemeChromeConfig;
-  /** 该主题附带的结构 CSS，以 <style data-theme-pack-css="<id>"> 注入并在切换/注销时清理 */
+  /** 该主题附带的结构 CSS（唯一真相源），同时用于运行期 <style data-theme-pack-css="<id>"> 与首屏快照 */
   css?: string;
-  /** 首屏关键结构 CSS（<=24KB），随首屏快照持久化到 localStorage 的 bootCss 字段实现零闪烁 */
-  bootCss?: string;
 }
 
 export interface LegacyThemePresetPalette {

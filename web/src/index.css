@@ -161,6 +161,21 @@
     --ring: 160 84% 39%;
   }
 
+  html {
+    --user-bubble-max-w: min(85%, 600px);
+    --handoff-bubble-max-w: min(92%, 600px);
+    --user-bubble-px: 1rem;
+    --user-bubble-py: 0.625rem;
+    --pb-user-bubble-radius: var(--radius-xl);
+    --pb-user-bubble-tail: var(--radius-xs);
+  }
+
+  @media (max-width: 767px) {
+    html {
+      --user-bubble-max-w: min(88%, 600px);
+    }
+  }
+
   html,
   body {
     overscroll-behavior: none;

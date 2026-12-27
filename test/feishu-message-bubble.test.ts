@@ -571,23 +571,42 @@ test('i18n renders Feishu label and member badge across zh-Hans, zh-Hant, and en
   resetLocaleStateForTests();
 });
 
-test('CollapsibleTextBubble avoids overflow-wrap:anywhere so short words never wrap last character', () => {
+test('User and handoff bubble layout contract: single outer max-width cap via CSS var, no skin width/padding overrides or fuzzy selectors', async () => {
   setLocale('zh-Hans');
   const { rendered, cleanup } = renderWithDom(
-    h(CollapsibleTextBubble, { text: 'hello', copyText: 'hello' }),
+    h(CollapsibleTextBubble, { text: '继续', copyText: '继续' }),
   );
   try {
     const root = rendered.root;
+    const wrap = root.find((n: any) => n.props?.['data-user-bubble-wrap'] !== undefined);
     const bubble = root.find((n: any) => n.props?.['data-user-bubble'] !== undefined);
-    const outer = bubble.parent;
     const inner = bubble.children[0];
-    assert.ok(String(outer?.props?.className).includes('w-fit'), 'outer wrapper should size to content via w-fit');
-    assert.ok(String(outer?.props?.className).includes('max-w-[min(85%,600px)]'), 'outer keeps 85%/600px max width cap');
-    const innerCls = String(inner.props.className);
-    assert.ok(!innerCls.includes('overflow-wrap:anywhere'), 'inner text must not override break-words with overflow-wrap:anywhere');
-    assert.ok(innerCls.includes('break-words'), 'inner text keeps break-words for long URLs/tokens');
-    assert.ok(innerCls.includes('w-max') && innerCls.includes('max-w-full'), 'inner text measures full natural line capped by bubble width');
+    const wrapCls = String(wrap?.props?.className);
+    const bubbleCls = String(bubble?.props?.className);
+    const innerCls = String(inner?.props?.className);
+
+    assert.ok(wrapCls.includes('w-fit'), 'outer wrap sizes to content via w-fit');
+    assert.ok(wrapCls.includes('max-w-[var(--user-bubble-max-w,min(85%,600px))]'), 'outer wrap holds single max-width cap via --user-bubble-max-w');
+    assert.ok(bubbleCls.includes('max-w-full'), 'inner bubble fills up to 100% of outer wrap');
+    assert.ok(!bubbleCls.includes('88%') && !bubbleCls.includes('85%'), 'inner bubble must not apply a second percentage max-width cap');
+    assert.ok(bubbleCls.includes('--pb-user-bubble-radius') && bubbleCls.includes('--pb-user-bubble-tail'), 'bubble reads skin radius tokens');
+    assert.ok(!innerCls.includes('w-max'), 'inner text avoids circular w-max inside w-fit');
+    assert.ok(!innerCls.includes('overflow-wrap:anywhere'), 'inner text avoids overflow-wrap:anywhere');
+    assert.ok(innerCls.includes('whitespace-pre-wrap') && innerCls.includes('break-words'), 'inner text preserves newlines and breaks long tokens');
   } finally {
     cleanup();
+  }
+
+  // Skin CSS across all 8 presets must not override bubble geometry or use fuzzy bg-user-bubble selectors.
+  const { createThemePacks } = await import('../kernel-plugins/app-skins/skins/packs.js');
+  for (const pack of createThemePacks()) {
+    const css = pack.css ?? '';
+    assert.ok(!css.includes("bg-[var(--bg-user-bubble)]"), `${pack.id}: must not contain fuzzy bg-user-bubble class selector`);
+    assert.ok(!css.includes('88%'), `${pack.id}: must not force 88% max-width in skin CSS`);
+    assert.ok(!css.includes('div.max-w-\\[min\\(85\\%\\,600px\\)\\]'), `${pack.id}: must not target Tailwind max-w class string`);
+    const bubbleBlockMatch = css.match(/\[data-user-bubble\],\[data-theme-preset="[^"]+"\] \[data-handoff-bubble=""\]\{([^}]*)\}/);
+    assert.ok(bubbleBlockMatch, `${pack.id}: expected combined user/handoff bubble style rule`);
+    const decls = bubbleBlockMatch[1]!;
+    assert.ok(!/(?:^|;)(?:max-width|width|padding):/.test(decls), `${pack.id}: bubble rule must not override geometry (${decls})`);
   }
 });
