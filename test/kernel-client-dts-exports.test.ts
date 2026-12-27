@@ -545,12 +545,37 @@ test('#1147 合后复审 P2 块外顶层语句：program.body 只允许目标 de
   );
 });
 
-test('#1147 合后复审 P2 三斜线 /// <reference>：文件头/尾出现一律抛错', () => {
+test('#1147 合后复审 P2 三斜线 /// <reference>：位置/大小写/分隔符/指令形式变体一律抛错', () => {
   const okBlock = `declare module 'pi-bot/client' { export const slots: unknown; }`;
+  const directives = [
+    '/// <reference path="./sneaky.d.ts" />',
+    '/// <Reference path="./sneaky.d.ts" />',
+    '/// <REFERENCE path="./sneaky.d.ts" />',
+    '/// <ReFeReNcE path="./sneaky.d.ts" />',
+    '///<reference path="./sneaky.d.ts" />',
+    '///<Reference path="./sneaky.d.ts" />',
+    '///\t<reference path="./sneaky.d.ts" />',
+    '/// <reference types="node" />',
+    '/// <reference lib="es2022" />',
+    '/// <reference no-default-lib="true" />',
+  ];
+  for (const directive of directives) {
+    for (const [where, source] of [
+      ['文件头', `${directive}\n${okBlock}`],
+      ['文件尾', `${okBlock}\n${directive}`],
+    ] as const) {
+      assert.throws(
+        () => parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts'),
+        /三斜线/,
+        `${where} ${directive}`,
+      );
+    }
+  }
+  // shebang 前缀与 CR-only 行尾不影响识别
   assert.throws(
     () =>
       parseAmbientModuleExports(
-        `/// <reference path="./sneaky.d.ts" />\n${okBlock}`,
+        `#!/usr/bin/env node\n/// <Reference path="./sneaky.d.ts" />\n${okBlock}`,
         'pi-bot/client',
         'sample.d.ts',
       ),
@@ -559,7 +584,7 @@ test('#1147 合后复审 P2 三斜线 /// <reference>：文件头/尾出现一�
   assert.throws(
     () =>
       parseAmbientModuleExports(
-        `${okBlock}\n/// <reference path="./sneaky.d.ts" />`,
+        `${okBlock}\r/// <REFERENCE path="./sneaky.d.ts" />`,
         'pi-bot/client',
         'sample.d.ts',
       ),

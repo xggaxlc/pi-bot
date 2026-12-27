@@ -38,7 +38,8 @@
  * - 块外顶层语句：`program.body` 只允许目标 `declare module '<specifier>'` 块（真实文件形态：
  *   kind=module、declare=true）；块外任何其它顶层语句（export / export default / import / type /
  *   interface / let / class / function / enum / 表达式 / 裸语句…）一律抛错（#1147 合后复审 P2）；
- * - 三斜线 `/// <reference …>` 指令不进 AST 但能拉入外部声明合并进目标模块：入口按原始源码文本直接抛错。
+ * - 三斜线 `/// <reference …>` 指令不进 AST 但能拉入外部声明合并进目标模块：入口按原始源码文本直接抛错
+ *   （大小写不敏感 `/i`：`/// <Reference …>` / `///<reference …>` / tab 分隔 / CR 行尾等变体一视同仁）。
  */
 import { parseSync } from 'oxc-parser';
 
@@ -354,7 +355,7 @@ export function parseAmbientModuleExports(
   options: ParseAmbientModuleExportsOptions = {},
 ): AmbientModuleExports {
   // 三斜线引用指令是注释、不进 AST，但可把其它 .d.ts 的 declare module 合并进目标模块（fail-closed 不支持）。
-  if (/\/\/\/\s*<reference\s/.test(source)) {
+  if (/\/\/\/\s*<reference\s/i.test(source)) {
     throw new Error(
       `${fileName} 含有三斜线 /// <reference …> 指令（可拉入外部声明合并进目标模块，fail-closed 不支持）`,
     );
