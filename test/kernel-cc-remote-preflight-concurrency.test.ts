@@ -106,7 +106,8 @@ function makeProbeScript(ctrlPath: string): string {
     '  cwd: process.cwd(),',
     '  args: process.argv.slice(2),',
     '};',
-    'if (ctrl.dumpPath) fs.writeFileSync(ctrl.dumpPath, JSON.stringify(info));',
+    'if (info.args.includes("doctor") && ctrl.dumpPath) fs.writeFileSync(ctrl.dumpPath, JSON.stringify(info));',
+    'if (info.args.includes("auth") && ctrl.authDumpPath) fs.writeFileSync(ctrl.authDumpPath, JSON.stringify(info));',
     'process.stdout.write("doctor: CC_REMOTE_SSH=" + (info.ssh ?? "") + " CUSTOM_KEEP=" + (info.custom ?? "") + " SHORT_ENV=" + (info.short ?? "") + "\\n");',
     'process.stderr.write("secret line SECRET_SAVED=" + (info.secret ?? "") + "\\n");',
     'const fail = ctrl.failSsh || (ctrl.requireSsh !== undefined && info.ssh !== ctrl.requireSsh);',
@@ -221,7 +222,8 @@ test('cc-remote keep/set/clear doctor uses real saved env and overrides; redacts
     onLog: (_level, msg) => logs.push(msg),
   });
   const dumpPath = path.join(dir, 'dump.json');
-  fs.writeFileSync(ctrlPath, JSON.stringify({ dumpPath, requireSsh: savedSsh }));
+  const authDumpPath = path.join(dir, 'auth-dump.json');
+  fs.writeFileSync(ctrlPath, JSON.stringify({ dumpPath, authDumpPath, requireSsh: savedSsh }));
 
   // 1. Standalone doctor with keep must replay saved CC_REMOTE_SSH (script fails unless exact match).
   const docKeepRes = await call('POST', '/doctor', { host: 'newhost', source: 'managed', sshCommandAction: 'keep' });
@@ -254,6 +256,10 @@ test('cc-remote keep/set/clear doctor uses real saved env and overrides; redacts
   assert.equal(keepDump.short, '1');
   assert.equal(keepDump.platformInject, null, 'platform-only env key must be filtered even from agent env');
   assert.deepEqual(keepDump.args, ['--host', 'newhost', 'doctor']);
+  const keepAuthDump = JSON.parse(fs.readFileSync(authDumpPath, 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(keepAuthDump.args, ['--host', 'newhost', '--cli', 'auth', 'status']);
+  assert.equal(keepAuthDump.ssh, savedSsh);
+  assert.equal(keepAuthDump.custom, savedCustom);
   assert.equal(fs.realpathSync(String(keepDump.cwd)), fs.realpathSync(workDir), 'doctor cwd matches engine cwd');
 
   const afterKeep = loadAcpConfig(acpPath).acpAgents?.['cc-remote'];
@@ -266,7 +272,7 @@ test('cc-remote keep/set/clear doctor uses real saved env and overrides; redacts
 
   // 3. set: overrides CC_REMOTE_SSH for both doctor child and saved config; other env kept.
   const newSsh = 'ssh -p 3333 -J jump2 newuser@target2';
-  fs.writeFileSync(ctrlPath, JSON.stringify({ dumpPath, requireSsh: newSsh }));
+  fs.writeFileSync(ctrlPath, JSON.stringify({ dumpPath, authDumpPath, requireSsh: newSsh }));
   const setRes = await call('PUT', '/config', {
     host: 'sethost',
     source: 'managed',
@@ -281,16 +287,24 @@ test('cc-remote keep/set/clear doctor uses real saved env and overrides; redacts
   const setDump = JSON.parse(fs.readFileSync(dumpPath, 'utf8')) as Record<string, unknown>;
   assert.equal(setDump.ssh, newSsh);
   assert.equal(setDump.custom, savedCustom);
+  const setAuthDump = JSON.parse(fs.readFileSync(authDumpPath, 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(setAuthDump.args, ['--host', 'sethost', '--cli', 'auth', 'status']);
+  assert.equal(setAuthDump.ssh, newSsh);
+  assert.equal(setAuthDump.custom, savedCustom);
   assert.equal(loadAcpConfig(acpPath).acpAgents?.['cc-remote']?.env?.CC_REMOTE_SSH, newSsh);
 
   // 4. clear: CC_REMOTE_SSH unset in child and removed from acp.json; other env preserved.
-  fs.writeFileSync(ctrlPath, JSON.stringify({ dumpPath }));
+  fs.writeFileSync(ctrlPath, JSON.stringify({ dumpPath, authDumpPath }));
   const clearRes = await call('PUT', '/config', { host: 'clearhost', source: 'managed', sshCommandAction: 'clear' });
   assert.equal(clearRes.status, 200);
   await clearRes.json();
   const clearDump = JSON.parse(fs.readFileSync(dumpPath, 'utf8')) as Record<string, unknown>;
   assert.equal(clearDump.ssh, null);
   assert.equal(clearDump.custom, savedCustom);
+  const clearAuthDump = JSON.parse(fs.readFileSync(authDumpPath, 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(clearAuthDump.args, ['--host', 'clearhost', '--cli', 'auth', 'status']);
+  assert.equal(clearAuthDump.ssh, null);
+  assert.equal(clearAuthDump.custom, savedCustom);
   const afterClear = loadAcpConfig(acpPath).acpAgents?.['cc-remote'];
   assert.ok(afterClear?.env);
   assert.equal('CC_REMOTE_SSH' in afterClear.env, false);

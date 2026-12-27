@@ -6,6 +6,7 @@ import type {
   ProgramSource,
   SshCommandAction,
 } from '../shared/types';
+import { DoctorSection } from './DoctorSection';
 import { getCopy } from './i18n';
 
 const API_BASE = '/api/p/cc-remote';
@@ -570,45 +571,13 @@ export const CcRemoteTab: React.FC = () => {
           </section>
 
           {/* Section 3: Doctor result */}
-          <section className="pibot-cc-remote-card" data-testid="cc-remote-section-doctor">
-            <div className="pibot-cc-remote-section-head">
-              <div>
-                <h3 className="pibot-cc-remote-section-title">{copy.doctorTitle}</h3>
-                <p className="pibot-cc-remote-muted">{copy.doctorDesc}</p>
-              </div>
-              {doctorResult && (
-                <span
-                  className={`pibot-cc-remote-badge ${doctorResult.ok ? 'pibot-cc-remote-badge-ok' : 'pibot-cc-remote-badge-err'}`}
-                >
-                  {doctorResult.ok ? copy.doctorOk : copy.doctorFail}
-                </span>
-              )}
-            </div>
-
-            {!doctorResult ? (
-              <p className="pibot-cc-remote-muted">{copy.doctorEmpty}</p>
-            ) : (
-              <>
-                <div
-                  className={`pibot-cc-remote-alert ${doctorResult.ok ? 'pibot-cc-remote-alert-ok' : 'pibot-cc-remote-alert-err'}`}
-                >
-                  {copy.doctorCategories[doctorResult.category]} ({doctorResult.durationMs}ms)
-                </div>
-                <div className="pibot-cc-remote-muted pibot-cc-remote-mono">{doctorResult.commandSummary}</div>
-                <pre className="pibot-cc-remote-pre">{doctorResult.output}</pre>
-              </>
-            )}
-
-            <div className="pibot-cc-remote-field">
-              <p className="pibot-cc-remote-muted">{copy.authNotePrefix}</p>
-              <div className="pibot-cc-remote-cmd-box">
-                <span className="pibot-cc-remote-cmd-text">{authCmd}</span>
-                <Button size="xs" variant="outline" onClick={() => void handleCopy('auth', authCmd)}>
-                  {copiedKey === 'auth' ? copy.copied : copy.copy}
-                </Button>
-              </div>
-            </div>
-          </section>
+          <DoctorSection
+            copy={copy}
+            doctorResult={doctorResult}
+            authCmd={authCmd}
+            copiedKey={copiedKey}
+            onCopy={(key, text) => void handleCopy(key, text)}
+          />
 
           {/* Section 4: Engine status */}
           <section className="pibot-cc-remote-card" data-testid="cc-remote-section-engine">

@@ -5,7 +5,8 @@ export const CC_REMOTE_VERSION = 'v0.2.1-beansmile.1';
 export const CC_REMOTE_RELEASE_BASE_URL =
   `https://github.com/${CC_REMOTE_REPO}/releases/download/${CC_REMOTE_VERSION}`;
 
-export const CC_REMOTE_DOCTOR_TIMEOUT_MS = 60_000;
+export const CC_REMOTE_DOCTOR_TIMEOUT_MS = 45_000;
+export const CC_REMOTE_AUTH_STATUS_TIMEOUT_MS = 10_000;
 export const CC_REMOTE_INSTALL_TIMEOUT_MS = 10 * 60_000;
 export const CC_REMOTE_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 export const CC_REMOTE_MAX_OUTPUT_CHARS = 16 * 1024;
