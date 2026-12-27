@@ -5,7 +5,7 @@ import { createThreadIndexSchema } from '../db/thread-index.js';
 import { createDmTopicsSchema } from './dm-topics-index.js';
 import { createUsageSchema } from './usage-ledger.js';
 import { createSwarmsSchema } from './swarms.js';
-import { createReceiptOutboxSchema } from '../runtime/receipt-outbox-store.js';
+import { createReceiptOutboxSchema } from './receipt-outbox/index.js';
 import { createAcpPendingWakesSchema } from './acp-pending-wakes.js';
 
 const log = createLogger('db');

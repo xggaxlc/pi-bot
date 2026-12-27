@@ -512,7 +512,7 @@ export function createSkinController(config?: Record<string, unknown>) {
         }
       }
       const tokens = getEffectiveTokens(prefs.preset, prefs.accent);
-      if (isBase || !tokens) {
+      if (prefs.preset === 'base' || !tokens) {
         clearInlineTokensLegacy();
         ensureLegacyStyle('');
       } else {
