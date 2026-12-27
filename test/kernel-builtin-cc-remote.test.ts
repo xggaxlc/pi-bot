@@ -336,6 +336,7 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
   let spawnCalls = 0;
   let lastRunInput: any;
   let lastSpawnArgs: readonly string[] | undefined;
+  const allSpawnArgs: Array<readonly string[]> = [];
   let nextDoctor: FakeDoctorPlan = { stdout: 'cc-remote 0.2.1\nok\n', exitCode: 0 };
 
   const binding = createTestAcpBinding(bots);
@@ -349,7 +350,9 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
       removeAgent: (params) => binding.removeAgent(params.id),
       runAgentCommand: async (input) => {
         spawnCalls += 1;
-        lastSpawnArgs = input.args ?? [];
+        const args = input.args ?? [];
+        allSpawnArgs.push(args);
+        if (args.includes('doctor')) lastSpawnArgs = args;
         lastRunInput = input;
         if (nextDoctor.spawnError) {
           return {
@@ -425,6 +428,7 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
   assert.equal(okJson.doctor.output.includes('sk-ant-secret1234567890abcdef'), false, 'doctor output must be redacted');
   assert.equal(okJson.doctor.output.includes('[已脱敏]'), true);
   assert.deepEqual(lastSpawnArgs, ['--host', 'devbox', 'doctor']);
+  assert.deepEqual(allSpawnArgs.slice(-2), [['--host', 'devbox', 'doctor'], ['--host', 'devbox', '--cli', 'auth', 'status']]);
   assert.equal(lastRunInput?.env?.set?.CC_REMOTE_SSH, 'ssh -p 2222');
 
   const createdCfg = loadAcpConfig(acpPath).acpAgents?.['cc-remote'];
