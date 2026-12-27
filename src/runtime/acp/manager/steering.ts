@@ -2,7 +2,7 @@ import type { ContentBlock } from '@agentclientprotocol/sdk/unstable';
 import { ACP_STEERING_METHOD } from '../protocol-options.js';
 import { runWithTimeout } from '../turn-watchdog.js';
 import { log } from './shared.js';
-import type { AcpClientManagerInternal } from './internal.js';
+import type { AcpClientManagerState } from './internal.js';
 
 // Short timeout keeps fallback responsive, though an inherent at-least-once window remains if the
 // agent accepted the steer right before cancellation arrived.
@@ -28,8 +28,8 @@ function isSteeringAcceptedResponse(response: unknown): boolean {
 }
 
 /** Whether the cached agent metadata advertises mid-turn `_session/steering` support. */
-export function supportsAgentSteering(this: AcpClientManagerInternal, agentId: string): boolean {
-  return this.statusCache.get(agentId)?.supportsSteering === true;
+export function supportsAgentSteering(state: AcpClientManagerState, agentId: string): boolean {
+  return state.statusCache.get(agentId)?.supportsSteering === true;
 }
 
 /**
@@ -38,12 +38,12 @@ export function supportsAgentSteering(this: AcpClientManagerInternal, agentId: s
  * non-injected outcome / rejects the steer request so callers can fall back to queuing as `followUp`.
  */
 export async function steerSession(
-  this: AcpClientManagerInternal,
+  state: AcpClientManagerState,
   input: AcpSteerSessionInput,
 ): Promise<boolean> {
   if (input.signal?.aborted) return false;
-  const key = this.pool.warmKey(input.agentId, input.sessionId, input.sessionScope);
-  const entry = this.pool.get(key);
+  const key = state.pool.warmKey(input.agentId, input.sessionId, input.sessionScope);
+  const entry = state.pool.get(key);
   if (
     !entry ||
     !entry.supportsSteering ||

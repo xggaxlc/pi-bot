@@ -33,7 +33,7 @@ import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
 } from './types.js';
-import type { AcpClientManagerInternal } from './internal.js';
+import type { AcpClientManagerState } from './internal.js';
 import {
   getCachedAuthMethods as getCachedAuthMethodsImpl,
   getCachedTerminalEnv as getCachedTerminalEnvImpl,
@@ -69,6 +69,7 @@ import {
 } from './steering.js';
 
 export class AcpClientManager {
+  private readonly state: AcpClientManagerState;
   private readonly now: () => number;
   private readonly probeTimeoutMs: number;
   private readonly sessionCreateTimeoutMs: number;
@@ -101,14 +102,28 @@ export class AcpClientManager {
     this.clientVersion = options.clientVersion ?? '1.0.0';
     this.statusCache = new AcpStatusCache(this.now);
     this.pool = new WarmSessionPool(idleTtlMs, maxWarmSessions, this.now);
+    this.state = {
+      now: this.now,
+      probeTimeoutMs: this.probeTimeoutMs,
+      sessionCreateTimeoutMs: this.sessionCreateTimeoutMs,
+      sessionLoadTimeoutMs: this.sessionLoadTimeoutMs,
+      sessionLoadSlowHintMs: this.sessionLoadSlowHintMs,
+      promptIdleTimeoutMs: this.promptIdleTimeoutMs,
+      maxTurnWallClockMs: this.maxTurnWallClockMs,
+      clientVersion: this.clientVersion,
+      statusCache: this.statusCache,
+      pool: this.pool,
+      inFlightProbes: this.inFlightProbes,
+      inFlightUsage: this.inFlightUsage,
+    };
   }
 
   getCachedAuthMethods(agentId: string): AcpAuthMethodView[] {
-    return getCachedAuthMethodsImpl.call(this as unknown as AcpClientManagerInternal, agentId);
+    return getCachedAuthMethodsImpl(this.state, agentId);
   }
 
   getCachedTerminalEnv(agentId: string, methodId: string): Record<string, string> | undefined {
-    return getCachedTerminalEnvImpl.call(this as unknown as AcpClientManagerInternal, agentId, methodId);
+    return getCachedTerminalEnvImpl(this.state, agentId, methodId);
   }
 
   async spawnAndInitialize(
@@ -124,42 +139,42 @@ export class AcpClientManager {
       timeoutMs?: number;
     } = {},
   ): Promise<SpawnedConnection> {
-    return spawnAndInitializeImpl.call(this as unknown as AcpClientManagerInternal, config, options);
+    return spawnAndInitializeImpl(this.state, config, options);
   }
 
   async discoverAuthMethods(
     id: string,
     customPath?: string,
   ): Promise<{ config: AcpAgentConfig; authMethods: AcpAuthMethodView[]; supportsLogout: boolean }> {
-    return discoverAuthMethodsImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return discoverAuthMethodsImpl(this.state, id, customPath);
   }
 
   async probeAgent(id: string, customPath?: string): Promise<AcpAgentStatus> {
-    return probeAgentImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return probeAgentImpl(this.state, id, customPath);
   }
 
   fetchUsage(id: string, customPath?: string): Promise<AcpUsageView> {
-    return fetchUsageImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return fetchUsageImpl(this.state, id, customPath);
   }
 
   private async fetchUsageOnce(id: string, customPath?: string): Promise<AcpUsageView> {
-    return fetchUsageOnceImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return fetchUsageOnceImpl(this.state, id, customPath);
   }
 
   private async probeAgentOnce(id: string, customPath?: string): Promise<AcpAgentStatus> {
-    return probeAgentOnceImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return probeAgentOnceImpl(this.state, id, customPath);
   }
 
   async logoutAgent(id: string, customPath?: string): Promise<AcpAgentStatus> {
-    return logoutAgentImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return logoutAgentImpl(this.state, id, customPath);
   }
 
   listStatuses(customPath?: string): AcpAgentStatus[] {
-    return listStatusesImpl.call(this as unknown as AcpClientManagerInternal, customPath);
+    return listStatusesImpl(this.state, customPath);
   }
 
   upsertAgent(id: string, input: AcpAgentInput, customPath?: string): AcpAgentStatus {
-    return upsertAgentImpl.call(this as unknown as AcpClientManagerInternal, id, input, customPath);
+    return upsertAgentImpl(this.state, id, input, customPath);
   }
 
   async setAgentEnabled(
@@ -167,50 +182,50 @@ export class AcpClientManager {
     enabled: boolean,
     customPath?: string,
   ): Promise<AcpAgentStatus | undefined> {
-    return setAgentEnabledImpl.call(this as unknown as AcpClientManagerInternal, id, enabled, customPath);
+    return setAgentEnabledImpl(this.state, id, enabled, customPath);
   }
 
   async removeAgent(id: string, customPath?: string): Promise<boolean> {
-    return removeAgentImpl.call(this as unknown as AcpClientManagerInternal, id, customPath);
+    return removeAgentImpl(this.state, id, customPath);
   }
 
   async evictSession(agentId: string, sessionId: string, sessionScope?: string): Promise<void> {
-    return evictSessionImpl.call(this as unknown as AcpClientManagerInternal, agentId, sessionId, sessionScope);
+    return evictSessionImpl(this.state, agentId, sessionId, sessionScope);
   }
 
   async closeSessionsForAgent(agentId: string): Promise<void> {
-    return closeSessionsForAgentImpl.call(this as unknown as AcpClientManagerInternal, agentId);
+    return closeSessionsForAgentImpl(this.state, agentId);
   }
 
   /** 还活着且 cwd 在这个目录里的热会话。删 Bot 前先看是谁占着（规格 §3.2）。 */
   sessionsUnderDir(dir: string): WarmSessionProcess[] {
-    return sessionsUnderDirImpl.call(this as unknown as AcpClientManagerInternal, dir);
+    return sessionsUnderDirImpl(this.state, dir);
   }
 
   /** 关掉 cwd 在这个目录里的会话，返回关掉的数量。 */
   async closeSessionsUnderDir(dir: string): Promise<number> {
-    return await closeSessionsUnderDirImpl.call(this as unknown as AcpClientManagerInternal, dir);
+    return await closeSessionsUnderDirImpl(this.state, dir);
   }
 
   async closeAll(): Promise<void> {
-    return closeAllImpl.call(this as unknown as AcpClientManagerInternal);
+    return closeAllImpl(this.state);
   }
 
   async runPrompt(input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
-    return runPromptImpl.call(this as unknown as AcpClientManagerInternal, input);
+    return runPromptImpl(this.state, input);
   }
 
   supportsSteering(agentId: string): boolean {
-    return supportsAgentSteeringImpl.call(this as unknown as AcpClientManagerInternal, agentId);
+    return supportsAgentSteeringImpl(this.state, agentId);
   }
 
   async steerSession(input: AcpSteerSessionInput): Promise<boolean> {
-    return steerSessionImpl.call(this as unknown as AcpClientManagerInternal, input);
+    return steerSessionImpl(this.state, input);
   }
 
   /** Readable `session/new` / `session/load` failures: the raw AbortError told the user nothing. */
   private sessionCreateFailed(agentId: string, op: 'session/new' | 'session/load', error: unknown): Error {
-    return sessionCreateFailedImpl.call(this as unknown as AcpClientManagerInternal, agentId, op, error);
+    return sessionCreateFailedImpl(this.state, agentId, op, error);
   }
 
   /** Learn the session config schema (model / thought_level ids + choices) with a throwaway `session/new`. */
@@ -218,7 +233,7 @@ export class AcpClientManager {
     spawned: SpawnedConnection,
     cwd: string,
   ): Promise<ParsedConfigChoices | undefined> {
-    return learnSessionConfigImpl.call(this as unknown as AcpClientManagerInternal, spawned, cwd);
+    return learnSessionConfigImpl(this.state, spawned, cwd);
   }
 
   private async executePromptTurn(
@@ -227,7 +242,7 @@ export class AcpClientManager {
     input: AcpRunPromptInput,
     timeoutSec: number,
   ): Promise<AcpRunPromptResult> {
-    return executePromptTurnImpl.call(this as unknown as AcpClientManagerInternal, entry, config, input, timeoutSec);
+    return executePromptTurnImpl(this.state, entry, config, input, timeoutSec);
   }
 }
 
