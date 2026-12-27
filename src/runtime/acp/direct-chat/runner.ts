@@ -31,7 +31,7 @@ import type {
   AcpWorkerTurnInput,
   AcpWorkerTurnOutcome,
 } from './types.js';
-import type { AcpDirectChatRunnerInternal } from './internal.js';
+import type { AcpDirectChatRunnerState } from './internal.js';
 import {
   resolveWorkingDir as resolveWorkingDirImpl,
   readStoredSessionId as readStoredSessionIdImpl,
@@ -82,13 +82,13 @@ import {
 } from './turns.js';
 
 export class AcpDirectChatRunner {
+  private readonly state: AcpDirectChatRunnerState;
   private readonly manager: AcpClientManager;
   private readonly bridge?: AcpPlatformBridge;
   private readonly runs = new Map<string, ActiveDirectConversation>();
   private readonly sessionIds = new Map<string, string>();
   private readonly wakeRetryAttempts = new Map<string, number>();
   private readonly wakeRetryTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; ref: AcpPendingWakeRef }>();
-  private disposed = false;
   private readonly projector: AcpStreamProjector;
   private readonly unhookCleanup: () => void;
 
@@ -114,6 +114,18 @@ export class AcpDirectChatRunner {
         void this.abortAll();
       },
     });
+    this.state = {
+      deps,
+      manager: this.manager,
+      ...(this.bridge ? { bridge: this.bridge } : {}),
+      runs: this.runs,
+      sessionIds: this.sessionIds,
+      wakeRetryAttempts: this.wakeRetryAttempts,
+      wakeRetryTimers: this.wakeRetryTimers,
+      disposed: false,
+      projector: this.projector,
+      unhookCleanup: this.unhookCleanup,
+    };
   }
 
   /**
@@ -125,31 +137,31 @@ export class AcpDirectChatRunner {
    * 不存在 / 不是目录也直接报错，不做「悄悄换成工作区」的降级。
    */
   private resolveWorkingDir(bot: BotConfig, agentId: string, cwdOverride?: string): string {
-    return resolveWorkingDirImpl.call(this as unknown as AcpDirectChatRunnerInternal, bot, agentId, cwdOverride);
+    return resolveWorkingDirImpl(this.state, bot, agentId, cwdOverride);
   }
 
   private async readStoredSessionId(conversationId: string): Promise<string | undefined> {
-    return readStoredSessionIdImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId);
+    return readStoredSessionIdImpl(this.state, conversationId);
   }
 
   private async persistSessionId(conversationId: string, sessionId: string | undefined): Promise<void> {
-    return persistSessionIdImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, sessionId);
+    return persistSessionIdImpl(this.state, conversationId, sessionId);
   }
 
   getLiveState(conversationId: string): LiveStateView | undefined {
-    return getLiveStateImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId);
+    return getLiveStateImpl(this.state, conversationId);
   }
 
   hasActiveRun(conversationId: string): boolean {
-    return hasActiveRunImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId);
+    return hasActiveRunImpl(this.state, conversationId);
   }
 
   hasQueueItem(conversationId: string, submissionId: string): boolean {
-    return hasQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId);
+    return hasQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   queuedUserMessageCount(conversationId: string): number {
-    return queuedUserMessageCountImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId);
+    return queuedUserMessageCountImpl(this.state, conversationId);
   }
 
   private async trySteerActiveTurn(
@@ -157,33 +169,33 @@ export class AcpDirectChatRunner {
     run: ActiveDirectConversation,
     item: PendingDirectMessage,
   ): Promise<boolean> {
-    return trySteerActiveTurnImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, run, item);
+    return trySteerActiveTurnImpl(this.state, conversationId, run, item);
   }
 
   private async trySteerDirectInput(
     conversationId: string,
     item: PendingDirectMessage,
   ): Promise<'steered' | 'cancelled' | 'fallback'> {
-    return trySteerDirectInputImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, item);
+    return trySteerDirectInputImpl(this.state, conversationId, item);
   }
 
   /** Inject queued item via `_session/steering` when supported and a turn is active; otherwise return `false`. */
   async steerQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return steerQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId);
+    return steerQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   async beginEditQueueItem(conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
-    return beginEditQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId);
+    return beginEditQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   async reinsertEditedMessage(
     input: AcpDirectSendInput & { anchor?: QueuedEditAnchor; onlyIfBusy?: boolean },
   ): Promise<ReinsertQueueItemResult> {
-    return reinsertEditedMessageImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+    return reinsertEditedMessageImpl(this.state, input);
   }
 
   cancelQueueItem(conversationId: string, submissionId: string): boolean {
-    return cancelQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId);
+    return cancelQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   editQueueItem(
@@ -192,7 +204,7 @@ export class AcpDirectChatRunner {
     text: string,
     options?: QueueImageFilterOptions,
   ): boolean {
-    return editQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId, text, options);
+    return editQueueItemImpl(this.state, conversationId, submissionId, text, options);
   }
 
   private syncDeferredEntry(
@@ -200,11 +212,11 @@ export class AcpDirectChatRunner {
     text: string,
     attachments?: ThreadAttachment[],
   ): void {
-    return syncDeferredEntryImpl.call(this as unknown as AcpDirectChatRunnerInternal, item, text, attachments);
+    return syncDeferredEntryImpl(this.state, item, text, attachments);
   }
 
   async interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean> {
-    return interruptQueueItemImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, submissionId);
+    return interruptQueueItemImpl(this.state, conversationId, submissionId);
   }
 
   private enqueueTurn(
@@ -216,77 +228,77 @@ export class AcpDirectChatRunner {
     sessionKind: AcpBridgeSessionKind,
     taskId?: string,
   ): ActiveDirectConversation {
-    return enqueueTurnImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversation, conversationId, bot, item, mode, sessionKind, taskId);
+    return enqueueTurnImpl(this.state, conversation, conversationId, bot, item, mode, sessionKind, taskId);
   }
 
   async sendMessage(
     input: AcpDirectSendInput,
   ): Promise<{ conversationId: string; submissionId: string; interruptedTasks: number }> {
-    return sendMessageImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+    return sendMessageImpl(this.state, input);
   }
 
   enqueueSystemInput(input: AcpSystemInput): { conversationId: string; submissionId: string } {
-    return enqueueSystemInputImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+    return enqueueSystemInputImpl(this.state, input);
   }
 
   private completePersistedWake(ref: AcpPendingWakeRef, at?: number): void {
-    completePersistedWakeImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref, at);
+    completePersistedWakeImpl(this.state, ref, at);
   }
 
   private discardPersistedWake(item: PendingDirectMessage, reason: string, disposition?: 'cancel' | 'fail'): void {
-    discardPersistedWakeImpl.call(this as unknown as AcpDirectChatRunnerInternal, item, reason, disposition);
+    discardPersistedWakeImpl(this.state, item, reason, disposition);
   }
 
   private recordPersistedWakeError(ref: AcpPendingWakeRef, error: unknown): void {
-    recordPersistedWakeErrorImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref, error);
+    recordPersistedWakeErrorImpl(this.state, ref, error);
   }
 
   private handlePersistedWakeWriteError(run: ActiveDirectConversation, item: PendingDirectMessage, error: unknown, retryOnFailure: boolean): void {
-    handlePersistedWakeWriteErrorImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item, error, retryOnFailure);
+    handlePersistedWakeWriteErrorImpl(this.state, run, item, error, retryOnFailure);
   }
 
   private schedulePersistedWakeRetry(ref: AcpPendingWakeRef, error: unknown): void {
-    schedulePersistedWakeRetryImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref, error);
+    schedulePersistedWakeRetryImpl(this.state, ref, error);
   }
 
   private clearWakeRetryTimersOnly(): void {
-    clearWakeRetryTimersOnlyImpl.call(this as unknown as AcpDirectChatRunnerInternal);
+    clearWakeRetryTimersOnlyImpl(this.state);
   }
 
   private discardPendingWakeRetriesForConversation(conversationId: string, reason: string): void {
-    discardPendingWakeRetriesForConversationImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, reason);
+    discardPendingWakeRetriesForConversationImpl(this.state, conversationId, reason);
   }
 
   private isPersistedWakeActionable(ref: AcpPendingWakeRef): boolean {
-    return isPersistedWakeActionableImpl.call(this as unknown as AcpDirectChatRunnerInternal, ref);
+    return isPersistedWakeActionableImpl(this.state, ref);
   }
 
   async enqueuePersistedWake(
     input: AcpPersistedWakeInput,
   ): Promise<{ conversationId: string; submissionId: string; deduped?: boolean }> {
-    return enqueuePersistedWakeImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+    return enqueuePersistedWakeImpl(this.state, input);
   }
 
   async recoverPendingWakes(): Promise<{ recovered: number; deduped: number; settled: number; failed: number }> {
-    return recoverPendingWakesImpl.call(this as unknown as AcpDirectChatRunnerInternal);
+    return recoverPendingWakesImpl(this.state);
   }
 
   async deliverSystemInput(
     input: AcpSystemInput,
   ): Promise<{ conversationId: string; submissionId: string; delivery: 'steered' | 'queued' | 'interrupted' | 'cancelled' }> {
-    return deliverSystemInputImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+    return deliverSystemInputImpl(this.state, input);
   }
 
   async runWorkerTurn(input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
-    return runWorkerTurnImpl.call(this as unknown as AcpDirectChatRunnerInternal, input);
+    return runWorkerTurnImpl(this.state, input);
   }
 
   private resolveTurnWaiters(run: ActiveDirectConversation): void {
-    return resolveTurnWaitersImpl.call(this as unknown as AcpDirectChatRunnerInternal, run);
+    return resolveTurnWaitersImpl(this.state, run);
   }
 
   private async drainLoop(conversationId: string, run: ActiveDirectConversation): Promise<void> {
-    return drainLoopImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, run);
+    return drainLoopImpl(this.state, conversationId, run);
   }
 
   private async writeDeferredEntry(
@@ -294,18 +306,14 @@ export class AcpDirectChatRunner {
     item: PendingDirectMessage,
     retryOnFailure?: boolean,
   ): Promise<void> {
-    return writeDeferredEntryImpl.call(this as unknown as AcpDirectChatRunnerInternal, run, item, retryOnFailure);
+    return writeDeferredEntryImpl(this.state, run, item, retryOnFailure);
   }
 
   private async recordCancelledNote(
     run: ActiveDirectConversation,
     returnText?: string,
   ): Promise<DirectTurnResult> {
-    return recordCancelledNoteImpl.call(
-      this as unknown as AcpDirectChatRunnerInternal,
-      run,
-      returnText,
-    );
+    return recordCancelledNoteImpl(this.state, run, returnText);
   }
 
   private async executeOneTurn(
@@ -314,22 +322,22 @@ export class AcpDirectChatRunner {
     item: PendingDirectMessage,
     abortController: AbortController,
   ): Promise<DirectTurnResult> {
-    return executeOneTurnImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, run, item, abortController);
+    return executeOneTurnImpl(this.state, conversationId, run, item, abortController);
   }
 
   async abort(conversationId: string, options?: AcpAbortOptions): Promise<void> {
-    return abortImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, options);
+    return abortImpl(this.state, conversationId, options);
   }
 
   async resetSession(conversationId: string, bot: BotConfig): Promise<void> {
-    return resetSessionImpl.call(this as unknown as AcpDirectChatRunnerInternal, conversationId, bot);
+    return resetSessionImpl(this.state, conversationId, bot);
   }
 
   async abortAll(): Promise<void> {
-    return abortAllImpl.call(this as unknown as AcpDirectChatRunnerInternal);
+    return abortAllImpl(this.state);
   }
 
   dispose(): void {
-    return disposeImpl.call(this as unknown as AcpDirectChatRunnerInternal);
+    return disposeImpl(this.state);
   }
 }
