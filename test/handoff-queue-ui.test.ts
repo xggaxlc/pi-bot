@@ -697,3 +697,23 @@ test('分身控制台 POST /api/subagents/:id/message 参数校验、拒绝条�
   assert.match(doneBody.error, /已结束/);
 });
 
+test('排队行窄屏布局：状态与操作按钮组在 sm 以下独占第二行右对齐，正文保留整行宽度', async () => {
+  const html = await renderUi(
+    h(
+      TooltipProvider,
+      null,
+      h(QueuedMessageRow, {
+        item: { id: 'q-mobile-1', text: '这个黑色底色的地方样式很奇怪', mode: 'followUp', origin: 'user' },
+        allBots: [],
+        onSteerQueue: async () => {},
+        onInterruptQueue: async () => {},
+        onCancelQueue: async () => {},
+        onStartEdit: async () => {},
+        onSaveEdit: async () => {},
+      }),
+    ),
+  );
+  assert.match(html, /flex flex-wrap items-center[^"]*sm:flex-nowrap/, '外层容器在窄屏允许换行、sm 起恢复单行');
+  assert.match(html, /flex-1 min-w-0/, '正文区域仍为弹性伸缩且不被右侧按钮挤压');
+  assert.match(html, /flex w-full items-center justify-end[^"]*ml-auto sm:w-auto/, '窄屏下右侧按钮组独占一行靠右、桌面恢复原宽');
+});
