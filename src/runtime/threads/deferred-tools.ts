@@ -2,7 +2,7 @@
 
 import { AgentDoc } from '@earendil-works/pi-durable';
 import { conversationIdOf } from '../../domain/conversation-id.js';
-import type { ThreadServiceInternal } from './internal.js';
+import type { ThreadServiceState } from './internal.js';
 
 /**
  * 只删名单里的名字：`remove` 原样留着，压缩开始之后才 `tool_search` 载入的工具（不在名单里）
@@ -11,13 +11,13 @@ import type { ThreadServiceInternal } from './internal.js';
  * 这里只是一次普通的文档提交。
  */
 export async function clearLoadedDeferredTools(
-  this: ThreadServiceInternal,
+  state: ThreadServiceState,
   conversationId: string,
   names: readonly string[],
 ): Promise<void> {
   if (names.length === 0) return;
   const drop = new Set(names);
-  await this.harness.commit(async (tx) => {
+  await state.harness.commit(async (tx) => {
     const agent = await tx.doc(AgentDoc, conversationIdOf(conversationId));
     const modelTools = agent.modelTools;
     if (Array.isArray(modelTools)) {
@@ -30,5 +30,5 @@ export async function clearLoadedDeferredTools(
       const add = modelTools.add.filter((name) => !drop.has(name));
       agent.modelTools = modelTools.remove?.length ? { remove: [...modelTools.remove], add } : { add };
     }
-  }, this.background);
+  }, state.background);
 }

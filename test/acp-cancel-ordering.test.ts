@@ -15,6 +15,7 @@ process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { AcpClientError, AcpClientManager } = await import('../src/runtime/acp-manager.js');
+const { executePromptTurn } = await import('../src/runtime/acp/manager/prompt.js');
 const { waitForOrTimeout, createCancelDispatcher } = await import(
   '../src/runtime/acp/cancel-dispatch.js'
 );
@@ -346,7 +347,7 @@ test('Slice B1: agent.request 同步抛错时不白等 1s、不补发 cancel，�
       },
     },
   };
-  const fakeManager = {
+  const fakeState = {
     probeTimeoutMs: 5000,
     promptIdleTimeoutMs: 5000,
     maxTurnWallClockMs: 5000,
@@ -363,11 +364,11 @@ test('Slice B1: agent.request 同步抛错时不白等 1s、不补发 cancel，�
   const started = Date.now();
   await assert.rejects(
     () =>
-      (manager as unknown as { executePromptTurn: (...args: unknown[]) => Promise<unknown> }).executePromptTurn.call(
-        fakeManager,
-        fakeEntry,
-        { name: 'Cancel Order Agent', command: process.execPath, args: [], cwd: workspaceDir },
-        { agentId: 'cancel-order-agent', prompt: 'hi', cwd: workspaceDir, signal: controller.signal },
+      executePromptTurn(
+        fakeState as never,
+        fakeEntry as never,
+        { name: 'Cancel Order Agent', command: process.execPath, args: [], cwd: workspaceDir } as never,
+        { agentId: 'cancel-order-agent', prompt: 'hi', cwd: workspaceDir, signal: controller.signal } as never,
         30,
       ),
     (err: unknown) => err instanceof AcpClientError && err.code === 'cancelled',

@@ -38,7 +38,7 @@ import {
   type ParsedConfigChoices,
 } from '../protocol-options.js';
 import { runWithTimeout } from '../turn-watchdog.js';
-import type { AcpClientManagerInternal } from './internal.js';
+import type { AcpClientManagerState } from './internal.js';
 
 const MAX_MODELS_THINKING_PROBE = 24;
 const PER_MODEL_PROBE_TIMEOUT_MS = 3000;
@@ -92,16 +92,16 @@ async function probeModelsThinkingLevels(
   });
 }
 
-export function getCachedAuthMethods(this: AcpClientManagerInternal, agentId: string): AcpAuthMethodView[] {
-    return this.statusCache.getCachedAuthMethods(agentId);
+export function getCachedAuthMethods(state: AcpClientManagerState, agentId: string): AcpAuthMethodView[] {
+    return state.statusCache.getCachedAuthMethods(agentId);
   }
 
-export function getCachedTerminalEnv(this: AcpClientManagerInternal, agentId: string, methodId: string): Record<string, string> | undefined {
-    return this.statusCache.getCachedTerminalEnv(agentId, methodId);
+export function getCachedTerminalEnv(state: AcpClientManagerState, agentId: string, methodId: string): Record<string, string> | undefined {
+    return state.statusCache.getCachedTerminalEnv(agentId, methodId);
   }
 
 export async function spawnAndInitialize(
-    this: AcpClientManagerInternal,
+    state: AcpClientManagerState,
     config: AcpAgentConfig,
     options: {
       cwd?: string;
@@ -120,12 +120,12 @@ export async function spawnAndInitialize(
   ): Promise<SpawnedConnection> {
     return await spawnAndInitializeProcess(config, {
       ...options,
-      clientVersion: this.clientVersion,
+      clientVersion: state.clientVersion,
     });
   }
 
 export async function discoverAuthMethods(
-    this: AcpClientManagerInternal,
+    state: AcpClientManagerState,
     id: string,
     customPath?: string,
   ): Promise<{ config: AcpAgentConfig; authMethods: AcpAuthMethodView[]; supportsLogout: boolean }> {
@@ -134,16 +134,16 @@ export async function discoverAuthMethods(
     if (!config) {
       throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
     }
-    const spawned = await this.spawnAndInitialize(config, {
+    const spawned = await spawnAndInitialize(state, config, {
       permissionMode: 'deny_all',
-      timeoutMs: this.probeTimeoutMs,
+      timeoutMs: state.probeTimeoutMs,
     });
     try {
       const mapped = mapAuthMethods(spawned.init.authMethods);
       const authMethods = mapped.views;
       const supportsLogout = Boolean(spawned.init.agentCapabilities?.auth?.logout);
-      const prev = this.statusCache.get(id);
-      this.statusCache.set(id, {
+      const prev = state.statusCache.get(id);
+      state.statusCache.set(id, {
         connected: true,
         authenticated: prev?.authenticated ?? 'unknown',
         needsAuth: prev?.needsAuth ?? false,
@@ -164,7 +164,7 @@ export async function discoverAuthMethods(
         ...(supportsSteering(spawned.init) ? { supportsSteering: true } : {}),
         models: prev?.models ?? [],
         thinkingLevels: prev?.thinkingLevels ?? [],
-        lastCheckedAt: this.now(),
+        lastCheckedAt: state.now(),
       });
       return { config, authMethods, supportsLogout };
     } finally {
@@ -172,38 +172,38 @@ export async function discoverAuthMethods(
     }
   }
 
-export async function probeAgent(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpAgentStatus> {
+export async function probeAgent(state: AcpClientManagerState, id: string, customPath?: string): Promise<AcpAgentStatus> {
     const probeKey = `${customPath ?? ''}::${id}`;
-    const existing = this.inFlightProbes.get(probeKey);
+    const existing = state.inFlightProbes.get(probeKey);
     if (existing) return existing;
 
-    const pending = this.probeAgentOnce(id, customPath).finally(() => {
-      if (this.inFlightProbes.get(probeKey) === pending) {
-        this.inFlightProbes.delete(probeKey);
+    const pending = probeAgentOnce(state, id, customPath).finally(() => {
+      if (state.inFlightProbes.get(probeKey) === pending) {
+        state.inFlightProbes.delete(probeKey);
       }
       // An explicit probe is a user-visible action: make its cache write durable before answering, instead of waiting
       // for the 500ms coalescing window (the chatty in-run updates are what the batching is for).
       flushAcpProbeCache();
     });
-    this.inFlightProbes.set(probeKey, pending);
+    state.inFlightProbes.set(probeKey, pending);
     return pending;
   }
 
-export function fetchUsage(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpUsageView> {
+export function fetchUsage(state: AcpClientManagerState, id: string, customPath?: string): Promise<AcpUsageView> {
     const usageKey = `${customPath ?? ''}::${id}`;
-    const existing = this.inFlightUsage.get(usageKey);
+    const existing = state.inFlightUsage.get(usageKey);
     if (existing) return existing;
 
-    const pending = this.fetchUsageOnce(id, customPath).finally(() => {
-      if (this.inFlightUsage.get(usageKey) === pending) {
-        this.inFlightUsage.delete(usageKey);
+    const pending = fetchUsageOnce(state, id, customPath).finally(() => {
+      if (state.inFlightUsage.get(usageKey) === pending) {
+        state.inFlightUsage.delete(usageKey);
       }
     });
-    this.inFlightUsage.set(usageKey, pending);
+    state.inFlightUsage.set(usageKey, pending);
     return pending;
   }
 
-export async function fetchUsageOnce(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpUsageView> {
+export async function fetchUsageOnce(state: AcpClientManagerState, id: string, customPath?: string): Promise<AcpUsageView> {
     const file = loadAcpConfig(customPath);
     const config = file.acpAgents?.[id];
     if (!config) {
@@ -213,10 +213,10 @@ export async function fetchUsageOnce(this: AcpClientManagerInternal, id: string,
       throw new AcpClientError('disabled', `ACP 智能体 "${id}" 已停用`);
     }
 
-    return await runUsageCliCommand(id, config, this.probeTimeoutMs, this.now);
+    return await runUsageCliCommand(id, config, state.probeTimeoutMs, state.now);
   }
 
-export async function probeAgentOnce(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpAgentStatus> {
+export async function probeAgentOnce(state: AcpClientManagerState, id: string, customPath?: string): Promise<AcpAgentStatus> {
     const file = loadAcpConfig(customPath);
     const config = file.acpAgents?.[id];
     if (!config) {
@@ -227,23 +227,23 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
         connected: false,
         authenticated: 'unknown',
         needsAuth: false,
-        authMethods: this.statusCache.get(id)?.authMethods ?? [],
-        supportsLogout: this.statusCache.get(id)?.supportsLogout ?? false,
-        supportsLoadSession: this.statusCache.get(id)?.supportsLoadSession ?? false,
-        supportsCloseSession: this.statusCache.get(id)?.supportsCloseSession ?? false,
+        authMethods: state.statusCache.get(id)?.authMethods ?? [],
+        supportsLogout: state.statusCache.get(id)?.supportsLogout ?? false,
+        supportsLoadSession: state.statusCache.get(id)?.supportsLoadSession ?? false,
+        supportsCloseSession: state.statusCache.get(id)?.supportsCloseSession ?? false,
         models: [],
         thinkingLevels: [],
-        lastCheckedAt: this.now(),
+        lastCheckedAt: state.now(),
       };
-      this.statusCache.set(id, disabledSummary);
+      state.statusCache.set(id, disabledSummary);
       return buildStatusView(id, config, disabledSummary);
     }
 
     let spawned: SpawnedConnection | undefined;
     try {
-      spawned = await this.spawnAndInitialize(config, {
+      spawned = await spawnAndInitialize(state, config, {
         permissionMode: 'deny_all',
-        timeoutMs: this.probeTimeoutMs,
+        timeoutMs: state.probeTimeoutMs,
       });
       const init = spawned.init;
       const mapped = mapAuthMethods(init.authMethods);
@@ -262,7 +262,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
 
       const cwd = resolveWorkingDir(config.cwd);
       try {
-        const sessionRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+        const sessionRes = await runWithTimeout(state.probeTimeoutMs, (signal) =>
           spawned!.connection.agent.request(
             AGENT_METHODS.session_new,
             { cwd, mcpServers: [] },
@@ -274,7 +274,7 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           spawned.connection,
           sessionRes.sessionId,
           parsed,
-          this.probeTimeoutMs,
+          state.probeTimeoutMs,
         );
         if (supportsCloseSession) {
           try {
@@ -299,9 +299,9 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           ...(parsed.currentModel ? { initialModel: parsed.currentModel } : {}),
           models,
           thinkingLevels: parsed.thinkingLevels,
-          lastCheckedAt: this.now(),
+          lastCheckedAt: state.now(),
         };
-        this.statusCache.setAndPersist(id, summary, customPath);
+        state.statusCache.setAndPersist(id, summary, customPath);
         return buildStatusView(id, config, summary);
       } catch (sessionError) {
         if (isAuthRequiredError(sessionError)) {
@@ -319,9 +319,9 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
             models: [],
             thinkingLevels: [],
             error: ACP_AUTH_REQUIRED_MESSAGE,
-            lastCheckedAt: this.now(),
+            lastCheckedAt: state.now(),
           };
-          this.statusCache.setAndPersist(id, summary, customPath);
+          state.statusCache.setAndPersist(id, summary, customPath);
           return buildStatusView(id, config, summary);
         }
         const summary: ProbeSummary = {
@@ -338,13 +338,13 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
           models: [],
           thinkingLevels: [],
           error: errorMessageOf(sessionError),
-          lastCheckedAt: this.now(),
+          lastCheckedAt: state.now(),
         };
-        this.statusCache.set(id, summary);
+        state.statusCache.set(id, summary);
         return buildStatusView(id, config, summary);
       }
     } catch (error) {
-      const prev = this.statusCache.get(id);
+      const prev = state.statusCache.get(id);
       const summary: ProbeSummary = {
         connected: false,
         authenticated: 'unknown',
@@ -357,9 +357,9 @@ export async function probeAgentOnce(this: AcpClientManagerInternal, id: string,
         models: [],
         thinkingLevels: [],
         error: errorMessageOf(error),
-        lastCheckedAt: this.now(),
+        lastCheckedAt: state.now(),
       };
-      this.statusCache.set(id, summary);
+      state.statusCache.set(id, summary);
       return buildStatusView(id, config, summary);
     } finally {
       if (spawned) {

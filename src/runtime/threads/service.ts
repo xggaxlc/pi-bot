@@ -32,7 +32,7 @@ import {
 import { log } from './shared.js';
 import { toThreadModelRef, sameModel } from './types.js';
 import type { ThreadInit, ThreadSummary } from './types.js';
-import type { ThreadServiceInternal } from './internal.js';
+import type { ThreadServiceState } from './internal.js';
 
 import {
   fallbackActive as fallbackActiveImpl,
@@ -80,6 +80,8 @@ import { setThreadAgentOverrides as setThreadAgentOverridesImpl } from './overri
  * the `app.thread` document in sync so prompt sections and tools know who is speaking.
  */
 export class ThreadService {
+  private readonly state: ThreadServiceState;
+
   constructor(
     private readonly harness: Harness,
     private readonly store: DomainStore,
@@ -109,7 +111,30 @@ export class ThreadService {
       runtimeExtensionsForThread?(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[];
       renderFrozenPromptForBot(botId: string): string;
     },
-  ) {}
+  ) {
+    this.state = {
+      harness: this.harness,
+      store: this.store,
+      memory: this.memory,
+      extensions: this.extensions,
+      known: this.known,
+      defaultModel: this.defaultModel,
+      supportedThinkingLevels: this.supportedThinkingLevels,
+      clampThinkingLevel: this.clampThinkingLevel,
+      resolveModel: this.resolveModel,
+      referencedTaskConversations: this.referencedTaskConversations,
+      db: this.db,
+      userExtensions: this.userExtensions,
+      botIds: this.botIds,
+      fallbackMarks: this.fallbackMarks,
+      warnedFallback: this.warnedFallback,
+      dmInflight: this.dmInflight,
+      background: this.background,
+      // Thunks kept on the class: call through `this` so an instance monkey patch still takes effect.
+      liveFacts: (bot) => this.liveFacts(bot),
+      ensureAgentChange: (conversationId) => this.ensureAgentChange(conversationId),
+    };
+  }
 
   /**
    * `conversationId → botId`, filled by every `threads()` read so a synchronous caller can resolve a
@@ -129,19 +154,19 @@ export class ThreadService {
   private readonly warnedFallback = new Set<string>();
 
   fallbackActive(botId: string): boolean {
-    return fallbackActiveImpl.call(this as unknown as ThreadServiceInternal, botId);
+    return fallbackActiveImpl(this.state, botId);
   }
 
   private fallbackRef(bot: BotConfig): ModelRef | undefined {
-    return fallbackRefImpl.call(this as unknown as ThreadServiceInternal, bot);
+    return fallbackRefImpl(this.state, bot);
   }
 
   private async lastModelError(conversationId: string): Promise<string | undefined> {
-    return lastModelErrorImpl.call(this as unknown as ThreadServiceInternal, conversationId);
+    return lastModelErrorImpl(this.state, conversationId);
   }
 
   private async hasSuccessfulAssistant(conversationId: string): Promise<boolean> {
-    return hasSuccessfulAssistantImpl.call(this as unknown as ThreadServiceInternal, conversationId);
+    return hasSuccessfulAssistantImpl(this.state, conversationId);
   }
 
   private async modelChoiceFor(
@@ -149,15 +174,15 @@ export class ThreadService {
     conversationId: string,
     storedModel: ModelRef | undefined,
   ): Promise<{ model: ModelRef | undefined; useFallback: boolean; switched: boolean }> {
-    return modelChoiceForImpl.call(this as unknown as ThreadServiceInternal, bot, conversationId, storedModel);
+    return modelChoiceForImpl(this.state, bot, conversationId, storedModel);
   }
 
   extensionsFor(bot: BotConfig): Extension[] {
-    return extensionsForImpl.call(this as unknown as ThreadServiceInternal, bot);
+    return extensionsForImpl(this.state, bot);
   }
 
   extensionsForThread(bot: BotConfig, thread: { kind: ThreadKind; taskId?: string }): Extension[] {
-    return extensionsForThreadImpl.call(this as unknown as ThreadServiceInternal, bot, thread);
+    return extensionsForThreadImpl(this.state, bot, thread);
   }
 
   /**
@@ -193,7 +218,7 @@ export class ThreadService {
     /** 可选的会话级工作目录覆写（如 Swarm worktree）。 */
     cwdOverride?: string,
   ): AgentChange {
-    return agentChangeForImpl.call(this as unknown as ThreadServiceInternal, bot, thread, facts, model, thinkingLevel, cwdOverride);
+    return agentChangeForImpl(this.state, bot, thread, facts, model, thinkingLevel, cwdOverride);
   }
 
   instructionsFor(
@@ -205,23 +230,23 @@ export class ThreadService {
     /** The frozen prompt facts; read live only when a caller has none (a freeze point). */
     facts: PromptFacts = this.liveFacts(bot),
   ): string {
-    return instructionsForImpl.call(this as unknown as ThreadServiceInternal, bot, thread, extensions, cwd, facts);
+    return instructionsForImpl(this.state, bot, thread, extensions, cwd, facts);
   }
 
   async applyThread(tx: Tx, conversationId: ConversationId, init: ThreadInit): Promise<ThreadSummary> {
-    return applyThreadImpl.call(this as unknown as ThreadServiceInternal, tx, conversationId, init);
+    return applyThreadImpl(this.state, tx, conversationId, init);
   }
 
   recordThread(row: ThreadSummary): void {
-    return recordThreadImpl.call(this as unknown as ThreadServiceInternal, row);
+    return recordThreadImpl(this.state, row);
   }
 
   async forgetThreads(conversationKeys: readonly string[], at: number): Promise<{ entries: number; rows: number }> {
-    return forgetThreadsImpl.call(this as unknown as ThreadServiceInternal, conversationKeys, at);
+    return forgetThreadsImpl(this.state, conversationKeys, at);
   }
 
   async reconcileThreadIndex(): Promise<{ entries: number; changed: number }> {
-    return reconcileThreadIndexImpl.call(this as unknown as ThreadServiceInternal);
+    return reconcileThreadIndexImpl(this.state);
   }
 
   /**
@@ -372,62 +397,62 @@ export class ThreadService {
   private readonly dmInflight = new Map<string, Promise<Conversation>>();
 
   async ensureDmThread(botId: string): Promise<Conversation> {
-    return ensureDmThreadImpl.call(this as unknown as ThreadServiceInternal, botId);
+    return ensureDmThreadImpl(this.state, botId);
   }
 
   private async openDmThread(botId: string): Promise<Conversation> {
-    return openDmThreadImpl.call(this as unknown as ThreadServiceInternal, botId);
+    return openDmThreadImpl(this.state, botId);
   }
 
   async archiveDuplicateDmThreads(): Promise<{ archived: number }> {
-    return archiveDuplicateDmThreadsImpl.call(this as unknown as ThreadServiceInternal);
+    return archiveDuplicateDmThreadsImpl(this.state);
   }
 
   async threads(): Promise<ThreadSummary[]> {
-    return threadsImpl.call(this as unknown as ThreadServiceInternal);
+    return threadsImpl(this.state);
   }
 
   async thread(conversationId: string): Promise<ThreadSummary | undefined> {
-    return threadImpl.call(this as unknown as ThreadServiceInternal, conversationId);
+    return threadImpl(this.state, conversationId);
   }
 
   async dmThread(botId: string): Promise<ThreadSummary | undefined> {
-    return dmThreadImpl.call(this as unknown as ThreadServiceInternal, botId);
+    return dmThreadImpl(this.state, botId);
   }
 
   botIdOf(conversationId: string): string | undefined {
-    return botIdOfImpl.call(this as unknown as ThreadServiceInternal, conversationId);
+    return botIdOfImpl(this.state, conversationId);
   }
 
   async backfillThreadDocs(): Promise<{ written: number }> {
-    return backfillThreadDocsImpl.call(this as unknown as ThreadServiceInternal);
+    return backfillThreadDocsImpl(this.state);
   }
 
   async markArchived(conversationId: string, archived: boolean): Promise<void> {
-    return markArchivedImpl.call(this as unknown as ThreadServiceInternal, conversationId, archived);
+    return markArchivedImpl(this.state, conversationId, archived);
   }
 
   async hideLegacyTaskThreads(): Promise<{ hidden: number }> {
-    return hideLegacyTaskThreadsImpl.call(this as unknown as ThreadServiceInternal);
+    return hideLegacyTaskThreadsImpl(this.state);
   }
 
   async refreshMemory(conversationId: string): Promise<void> {
-    return refreshMemoryImpl.call(this as unknown as ThreadServiceInternal, conversationId);
+    return refreshMemoryImpl(this.state, conversationId);
   }
 
   async clearLoadedDeferredTools(conversationId: string, names: readonly string[]): Promise<void> {
-    return clearLoadedDeferredToolsImpl.call(this as unknown as ThreadServiceInternal, conversationId, names);
+    return clearLoadedDeferredToolsImpl(this.state, conversationId, names);
   }
 
   private async freezeSkillIndex(tx: Tx, conversationId: ConversationId, botId: string): Promise<void> {
-    return freezeSkillIndexImpl.call(this as unknown as ThreadServiceInternal, tx, conversationId, botId);
+    return freezeSkillIndexImpl(this.state, tx, conversationId, botId);
   }
 
   async setThreadAgentOverrides(
     conversationId: string,
     overrides: { model?: ModelRef; modelName?: string; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
   ): Promise<{ model?: ModelRef; thinkingLevel?: ThinkingLevel }> {
-    return setThreadAgentOverridesImpl.call(this as unknown as ThreadServiceInternal, conversationId, overrides);
+    return setThreadAgentOverridesImpl(this.state, conversationId, overrides);
   }
 
   /** `BACKGROUND_CONTEXT`: nothing we open is cancellable by a request. */
