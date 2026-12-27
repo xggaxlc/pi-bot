@@ -61,6 +61,8 @@ export type DoctorCategory =
   | 'timeout'
   | 'unknown';
 
+export type AuthStatus = 'logged_in' | 'logged_out' | 'unknown';
+
 export interface DoctorResult {
   ok: boolean;
   category: DoctorCategory;
@@ -70,6 +72,7 @@ export interface DoctorResult {
   output: string;
   authLoginHint: string;
   durationMs: number;
+  authStatus?: AuthStatus;
 }
 
 export type HealthWarningCode =

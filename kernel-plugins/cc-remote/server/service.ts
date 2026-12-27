@@ -6,6 +6,7 @@ import type {
 } from 'pi-bot/kernel';
 import {
   CC_REMOTE_AGENT_ID,
+  CC_REMOTE_AUTH_STATUS_TIMEOUT_MS,
   CC_REMOTE_DOCTOR_TIMEOUT_MS,
   CC_REMOTE_PLUGIN_ID,
   CC_REMOTE_RELEASE_BASE_URL,
@@ -59,6 +60,7 @@ export interface CcRemoteServiceOptions {
   assets?: Readonly<Record<string, CcRemoteAssetSpec>>;
   fetchFn?: FetchLike;
   doctorTimeoutMs?: number;
+  authStatusTimeoutMs?: number;
   downloadTimeoutMs?: number;
   maxDownloadBytes?: number;
   now?: () => number;
@@ -83,6 +85,7 @@ export class CcRemoteService {
   private readonly acp: CcRemoteAcpFacade;
   private saveInFlight = false;
   private readonly doctorTimeoutMs: number;
+  private readonly authStatusTimeoutMs: number;
   private readonly now?: () => number;
   private readonly onLog: (level: 'info' | 'warn' | 'error', msg: string) => void;
 
@@ -93,6 +96,7 @@ export class CcRemoteService {
     this.platform = opts.platform ?? detectHostPlatform({ assets: opts.assets });
     this.acp = opts.acp;
     this.doctorTimeoutMs = opts.doctorTimeoutMs ?? CC_REMOTE_DOCTOR_TIMEOUT_MS;
+    this.authStatusTimeoutMs = opts.authStatusTimeoutMs ?? CC_REMOTE_AUTH_STATUS_TIMEOUT_MS;
     this.now = opts.now;
     this.onLog = opts.onLog ?? (() => {});
     this.installer = new CcRemoteInstaller({
@@ -237,6 +241,7 @@ export class CcRemoteService {
       sshCommandAction: req.sshCommandAction,
       sshCommand: req.sshCommand,
       timeoutMs: this.doctorTimeoutMs,
+      authStatusTimeoutMs: this.authStatusTimeoutMs,
       runCommand: (input) => this.acp.runAgentCommand(input),
       ...(this.now ? { now: this.now } : {}),
     });
@@ -285,7 +290,8 @@ export class CcRemoteService {
       if (!cmdRes.ok) return cmdRes;
 
       const revisionBefore = this.acp.getAgentRevision(CC_REMOTE_AGENT_ID);
-      // Server-side preflight gate: never touch acp.json if doctor fails.
+      // Server-side preflight gate: runs doctor (and read-only auth status if doctor passes).
+      // Never touch acp.json if doctor fails.
       const doctor = await this.runPreflightDoctor(req, cmdRes.command);
       if (!doctor.ok) {
         return {
@@ -297,7 +303,7 @@ export class CcRemoteService {
         };
       }
 
-      // Optimistic concurrency: reject if the target engine changed during doctor (including
+      // Optimistic concurrency: reject if the target engine changed during doctor or auth status (including
       // create/delete or env value changes). Keep everything from revision check through
       // upsertAgent strictly synchronous (no await) so nothing can interleave before the write.
       if (this.acp.getAgentRevision(CC_REMOTE_AGENT_ID) !== revisionBefore) {

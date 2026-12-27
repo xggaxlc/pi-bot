@@ -81,8 +81,10 @@ export interface CcRemoteCopy {
   doctorOk: string;
   doctorFail: string;
   doctorCategories: Record<DoctorCategory, string>;
-  authNotePrefix: string;
-  authNoteCmdLabel: string;
+  authStatusLoggedIn: string;
+  authStatusLoggedOut: string;
+  authStatusUnknown: string;
+  authStatusUnknownCmdNote: string;
   // Section 4: Engine status
   engineTitle: string;
   engineDesc: string;
@@ -181,7 +183,7 @@ const ZH: CcRemoteCopy = {
   saveBtn: '保存并切换',
   savingBtn: '检查并保存…',
   saveConfirmTitle: '确认检查并切换 cc-remote 配置？',
-  saveConfirmDesc: '保存前服务端会先运行 cc-remote doctor（超时 60 秒）；自检失败不会改动现有配置。保存成功后会关闭该引擎当前正在运行的会话（现有 ACP 更新行为）。',
+  saveConfirmDesc: '保存前服务端会先运行 cc-remote doctor（超时 45 秒），通过后再检查登录状态（超时 10 秒，合计不超过 55 秒）；自检失败不会改动现有配置。登录状态仅作提示，不阻止保存。保存成功后会关闭该引擎当前正在运行的会话（现有 ACP 更新行为）。',
   saveConfirmBtn: '开始检查并保存',
   cancelBtn: '取消',
   saveSuccess: '自检通过，已更新 cc-remote 引擎配置。',
@@ -189,7 +191,7 @@ const ZH: CcRemoteCopy = {
   doctorFailed: '自检请求失败',
   managedNotReady: '请先安装并确认托管版程序状态正常，或切换为自定义路径。',
   doctorTitle: '3. 自检结果',
-  doctorDesc: '使用待保存的配置执行 cc-remote --host <host> doctor（超时 60 秒，输出已脱敏）。',
+  doctorDesc: '使用待保存的配置执行 cc-remote --host <host> doctor（超时 45 秒，输出已脱敏），通过后再执行 --cli auth status（超时 10 秒，仅返回登录状态，不回传原始输出）。',
   doctorEmpty: '尚未运行自检。点击上方「运行自检」或「保存并切换」查看结果。',
   doctorOk: '通过',
   doctorFail: '失败',
@@ -199,11 +201,13 @@ const ZH: CcRemoteCopy = {
     ssh_failed: 'SSH 连接失败',
     claude_missing: '远端未找到 claude 命令',
     claude_outdated: '远端 claude 版本过低，请先在远端执行 claude update',
-    timeout: '自检超时（60 秒）',
+    timeout: '自检超时（45 秒）',
     unknown: '自检失败，请查看下方输出',
   },
-  authNotePrefix: '说明：doctor 通过并不一定能证明远端 Claude 已登录。若运行时提示未登录，请在本机终端执行：',
-  authNoteCmdLabel: '登录命令',
+  authStatusLoggedIn: '远端 Claude 已登录',
+  authStatusLoggedOut: '远端 Claude 尚未登录。若使用 API key 或第三方服务认证可忽略；否则请在本机终端执行以下命令登录后重试：',
+  authStatusUnknown: '未能确认远端 Claude 登录状态（可能为旧版 cc-remote、检查超时或输出无法解析）。这不影响自检通过或保存。',
+  authStatusUnknownCmdNote: '若运行时提示未登录，再在本机终端执行：',
   engineTitle: '4. 引擎状态',
   engineDesc: '来自 acp.json 的当前 cc-remote 引擎配置（环境变量仅展示键名，不回显值）。',
   engineAbsent: '尚未在 acp.json 中创建 cc-remote 引擎条目。',
@@ -301,7 +305,7 @@ const EN: CcRemoteCopy = {
   saveBtn: 'Save & switch',
   savingBtn: 'Checking & saving…',
   saveConfirmTitle: 'Check and switch cc-remote config?',
-  saveConfirmDesc: 'The server runs cc-remote doctor first (60s timeout); if it fails, your existing config stays untouched. On success, active sessions for cc-remote will be closed (existing ACP upsert behavior).',
+  saveConfirmDesc: 'The server runs cc-remote doctor first (45s timeout), then checks remote login status if doctor passes (10s timeout; up to 55s total). If doctor fails, your existing config stays untouched. Login status is informational only and never blocks saving. On success, active sessions for cc-remote will be closed (existing ACP upsert behavior).',
   saveConfirmBtn: 'Check & save',
   cancelBtn: 'Cancel',
   saveSuccess: 'Doctor passed and cc-remote config was saved.',
@@ -309,7 +313,7 @@ const EN: CcRemoteCopy = {
   doctorFailed: 'Doctor request failed',
   managedNotReady: 'Install a healthy managed binary first, or switch to a custom path.',
   doctorTitle: '3. Doctor Result',
-  doctorDesc: 'Runs cc-remote --host <host> doctor with the draft settings (60s timeout, output redacted).',
+  doctorDesc: 'Runs cc-remote --host <host> doctor with the draft settings (45s timeout, output redacted), then runs --cli auth status if doctor passes (10s timeout; only the login state is returned).',
   doctorEmpty: 'No check run yet. Click "Run doctor" or "Save & switch" above.',
   doctorOk: 'Passed',
   doctorFail: 'Failed',
@@ -319,11 +323,13 @@ const EN: CcRemoteCopy = {
     ssh_failed: 'SSH connection failed',
     claude_missing: 'Remote claude command not found',
     claude_outdated: 'Remote claude version is too old; run claude update on the host',
-    timeout: 'Doctor timed out (60s)',
+    timeout: 'Doctor timed out (45s)',
     unknown: 'Doctor failed; see output below',
   },
-  authNotePrefix: 'Note: doctor passing does not prove remote Claude is signed in. If sessions report missing auth, run:',
-  authNoteCmdLabel: 'Login command',
+  authStatusLoggedIn: 'Remote Claude is logged in',
+  authStatusLoggedOut: 'Remote Claude is not logged in. You can ignore this if you use an API key or third-party auth; otherwise run the command below in your local terminal:',
+  authStatusUnknown: 'Could not confirm remote Claude login status (older cc-remote, timeout, or unparseable output). This does not affect doctor pass or saving.',
+  authStatusUnknownCmdNote: 'Only if sessions report missing auth, run:',
   engineTitle: '4. Engine Status',
   engineDesc: 'Current cc-remote entry in acp.json (env keys only; values are never exposed).',
   engineAbsent: 'No cc-remote entry exists in acp.json yet.',
