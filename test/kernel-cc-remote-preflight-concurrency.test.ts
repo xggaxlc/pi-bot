@@ -555,17 +555,22 @@ test('single-flight save and mutual exclusion with install/delete/remove; lock r
   const ctrlPath = path.join(ctrlDir, 'ctrl.json');
   fs.writeFileSync(ctrlPath, JSON.stringify({ failSsh: true }));
   seedManagedBinary(ctrlDir, `#!${process.execPath}\n${makeProbeScript(ctrlPath)}`);
-  const failSvc = makeService({ dataDir: ctrlDir, doctorTimeoutMs: 200 });
+  // Same service instance (lock lives on the instance): 3s doctor timeout leaves room for Node cold start
+  // under load; outer withDeadline budgets exceed inner timeouts + runner kill grace (2s) so inner timeouts fire first.
+  const failSvc = makeService({ dataDir: ctrlDir, doctorTimeoutMs: 3_000 });
   const beforeFailBytes = fs.readFileSync(acpPath);
   const failSave = await failSvc.service.saveConfig({ host: 'willfail', source: 'managed' });
   assert.equal(failSave.ok, false);
-  if (!failSave.ok) assert.equal(failSave.status, 422);
+  if (!failSave.ok) {
+    assert.equal(failSave.status, 422);
+    assert.equal(failSave.code, 'doctor_ssh_failed');
+  }
   assert.deepEqual(fs.readFileSync(acpPath), beforeFailBytes);
 
   fs.writeFileSync(ctrlPath, JSON.stringify({ sleepMs: 30_000 }));
   const timeoutSave = await withDeadline(
     failSvc.service.saveConfig({ host: 'willtimeout', source: 'managed' }),
-    5_000,
+    15_000,
     'timeout save',
   );
   assert.equal(timeoutSave.ok, false);
@@ -578,7 +583,7 @@ test('single-flight save and mutual exclusion with install/delete/remove; lock r
   fs.writeFileSync(ctrlPath, JSON.stringify({}));
   const afterFail = await withDeadline(
     failSvc.service.saveConfig({ host: 'recovered', source: 'managed' }),
-    5_000,
+    20_000,
     'post-failure save',
   );
   assert.equal(afterFail.ok, true, afterFail.ok ? '' : JSON.stringify(afterFail));
