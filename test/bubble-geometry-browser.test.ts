@@ -219,8 +219,8 @@ test('Real Chrome CSSOM: minifySkinCss matches original CSSRule list for all 8 p
     const script = [
       '(() => {',
       '  const samples = ' + JSON.stringify(samples) + ';',
-      // JS 字符串里 '\s' 求值本来就是 's'，去掉冗余转义后内嵌脚本文本逐字节不变
-      '  const norm = (s) => s.replace(/s+/g, " ").replace(/s*([{},;>~])s*/g, "$1").trim();',
+      // TS 字符串里写双反斜杠，内嵌脚本文本里才是正则 \s（原先只写单个反斜杠导致变成了匹配字母 s）
+      '  const norm = (s) => s.replace(/\\s+/g, " ").replace(/\\s*([{},;>~])\\s*/g, "$1").trim();',
       '  const serializeRules = (rules) => Array.from(rules).map((r) => {',
       '    if (r.cssRules) {',
       '      return {',
