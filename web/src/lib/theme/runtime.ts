@@ -87,6 +87,7 @@ let externalBootAttrs: Record<string, string> = {};
 let externalFallbackCss: string | undefined;
 let unregisteredGraceTimer: ReturnType<typeof setTimeout> | null = null;
 let unregisteredGracePreset: string | null = null;
+let fallbackSettledPreset: string | null = null;
 
 function clearUnregisteredGraceTimer(): void {
   if (unregisteredGraceTimer !== null) {
@@ -94,6 +95,59 @@ function clearUnregisteredGraceTimer(): void {
     unregisteredGraceTimer = null;
   }
   unregisteredGracePreset = null;
+}
+
+function clearSkinDatasetAttrs(root: HTMLElement): void {
+  const attrsToRemove = new Set<string>();
+  if (root.dataset) {
+    for (const key of Object.keys(root.dataset)) {
+      if (key.startsWith('skin') && key.length > 4 && key[4] === key[4]!.toUpperCase()) {
+        const attr = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
+        if (attr.startsWith('data-skin-')) attrsToRemove.add(attr);
+      }
+    }
+  }
+  if (typeof root.getAttributeNames === 'function') {
+    for (const attr of root.getAttributeNames()) {
+      if (attr.startsWith('data-skin-')) attrsToRemove.add(attr);
+    }
+  }
+  for (const attr of attrsToRemove) {
+    if (typeof root.removeAttribute === 'function') {
+      root.removeAttribute(attr);
+    } else if (root.dataset) {
+      const dsKey = attr.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      delete root.dataset[dsKey];
+    }
+  }
+}
+
+/**
+ * 立即落地最终回落态（不等宽限计时器）：
+ * 取消未注册宽限计时器、移除内联快照变量与临时/包样式表、重置 data-theme-preset 为 'base'、
+ * 清除所有 data-skin-* 属性，并同步清空启动快照（保留 localStorage preset 键以便插件恢复）。
+ */
+export function settleThemeFallbackNow(): void {
+  clearUnregisteredGraceTimer();
+  const currentPreset = getStoredThemePreset();
+  fallbackSettledPreset = currentPreset !== DEFAULT_THEME_PRESET ? currentPreset : null;
+  externalBootAttrs = {};
+  externalFallbackCss = undefined;
+  const isDark = resolveIsDark(getStoredTheme(), getSystemPrefersDark());
+  const root = getThemeDocumentRoot();
+  if (root) {
+    removeTrackedInlineVars(root, appliedVarNames);
+    syncThemePackStyle(undefined);
+    removeBootStyleElement();
+    root.dataset.themePreset = DEFAULT_THEME_PRESET;
+    clearSkinDatasetAttrs(root);
+    syncDocumentThemeColor(
+      resolvePackVars(BASE_FALLBACK_THEME_PACK, 'light'),
+      resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
+      isDark,
+    );
+  }
+  clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
 }
 
 function scheduleUnregisteredGraceTimer(preset: string, graceMs: number): void {
@@ -111,13 +165,7 @@ function scheduleUnregisteredGraceTimer(preset: string, graceMs: number): void {
       applyThemeToDocument(getStoredTheme(), getSystemPrefersDark());
       return;
     }
-    const root = getThemeDocumentRoot();
-    if (root) {
-      removeTrackedInlineVars(root, appliedVarNames);
-      syncThemePackStyle(undefined);
-      removeBootStyleElement();
-    }
-    clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+    settleThemeFallbackNow();
   }, Math.max(0, graceMs));
   // Do not keep Node test / SSR processes alive because of a pending skin fallback timer.
   const timerWithUnref = unregisteredGraceTimer as unknown as { unref?: () => void } | null;
@@ -200,6 +248,9 @@ export function registerThemePack(pack: ThemePack): () => void {
     registryStacks.set(normalizedPack.id, stack);
   }
   stack.push({ token, pack: normalizedPack });
+  if (normalizedPack.id === fallbackSettledPreset) {
+    fallbackSettledPreset = null;
+  }
   if (normalizedPack.id === getStoredThemePreset()) {
     clearUnregisteredGraceTimer();
   }
@@ -275,6 +326,17 @@ export function getStoredTheme(): ThemeMode {
     return storageFailed ? fallbackMode : 'auto';
   } catch {
     return fallbackMode;
+  }
+}
+
+export function hasExplicitStoredThemePreset(
+  storage?: Pick<Storage, 'getItem'> | null,
+): boolean {
+  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  try {
+    return isValidThemePreset(store?.getItem(THEME_PRESET_STORAGE_KEY));
+  } catch {
+    return false;
   }
 }
 
@@ -427,10 +489,12 @@ export function applyThemeToDocument(
   const root = getThemeDocumentRoot();
   if (!root) return isDark;
 
+  const isFallbackSettled =
+    !registeredPack && preset !== DEFAULT_THEME_PRESET && fallbackSettledPreset === preset;
   seedBootVarNames(appliedVarNames);
   root.classList.toggle('dark', isDark);
   root.dataset.theme = normalizedMode;
-  root.dataset.themePreset = preset;
+  root.dataset.themePreset = isFallbackSettled ? DEFAULT_THEME_PRESET : preset;
   root.style.colorScheme = isDark ? 'dark' : 'light';
 
   const applyVars = (vars: Record<string, string>): void => {
@@ -456,6 +520,21 @@ export function applyThemeToDocument(
     );
     syncThemePackStyle(registeredPack);
     if (options?.persistSnapshot !== false) persistThemeBootSnapshot();
+    return isDark;
+  }
+
+  // 已确认回落（如 safeMode / 插件缺失 / 超时）后，后续渲染与媒体事件保持干净 base 态，不再重启宽限计时器。
+  if (isFallbackSettled) {
+    clearUnregisteredGraceTimer();
+    clearSkinDatasetAttrs(root);
+    applyVars({});
+    syncThemePackStyle(undefined);
+    removeBootStyleElement();
+    syncDocumentThemeColor(
+      resolvePackVars(BASE_FALLBACK_THEME_PACK, 'light'),
+      resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
+      isDark,
+    );
     return isDark;
   }
 
@@ -504,7 +583,13 @@ export function applyThemeToDocument(
     resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
     isDark,
   );
-  if (options?.persistSnapshot !== false) clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+  if (options?.persistSnapshot !== false) {
+    // 仅当用户显式选择了 base（而非本地缺键的默认回落）时才清理快照，防止首装脚本覆盖已有非 base 快照。
+    const isExplicitBase = presetStorageFailed || hasExplicitStoredThemePreset();
+    if (isExplicitBase) {
+      clearBootSnapshotStorage(DEFAULT_THEME_PRESET);
+    }
+  }
   return isDark;
 }
 
@@ -537,6 +622,7 @@ export function setStoredThemePreset(preset: ThemePresetId): void {
     externalFallbackCss = undefined;
     externalBootAttrs = {};
   }
+  fallbackSettledPreset = null;
   fallbackPreset = normalized;
   presetStorageFailed = false;
   if (typeof window !== 'undefined') {
@@ -564,9 +650,12 @@ function handleStorageEvent(event: StorageEvent): void {
     fallbackMode = 'auto';
     storageFailed = false;
   }
-  if (presetChanged && event.newValue === null) {
-    fallbackPreset = DEFAULT_THEME_PRESET;
-    presetStorageFailed = false;
+  if (presetChanged) {
+    fallbackSettledPreset = null;
+    if (event.newValue === null) {
+      fallbackPreset = DEFAULT_THEME_PRESET;
+      presetStorageFailed = false;
+    }
   }
 
   applyThemeToDocument(getStoredTheme(), getSystemPrefersDark(), { persistSnapshot: event.key !== null });

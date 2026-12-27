@@ -966,12 +966,43 @@ ${rootSel}[data-icon-shape='squircle'] ${all}:not([data-avatar-shape='circle']) 
 }
 
 /**
- * Lossless CSS minifier:
- * - Strips comments outside strings (preserves escape sequences and string literals verbatim).
+ * Conservative, semantics-preserving CSS minifier shared by live <style data-theme-pack-css>
+ * and localStorage first-paint boot snapshots (single serialized source of truth).
+ * - Preserves `url(...)` tokens verbatim (unquoted or quoted, case-insensitive) without comment/whitespace/brace parsing.
+ * - Strips comments outside strings and `url(...)` as zero characters (preserving any surrounding whitespace tokens).
+ * - Guards `modeStack` switches and trailing `;` stripping when inside `(...)` or `[...]`.
+ * - Recognizes rule-container at-rules (incl. `@scope`, `@starting-style`, `@nest`, `@keyframes`) and keeps unknown block
+ *   at-rules conservatively in `rules` mode so descendant selector spaces are never corrupted.
  * - Preserves descendant combinator space before pseudo-classes/elements (e.g. `div :not(pre)`, `.prose :where(...)`).
  * - Preserves spaces around `+`/`-` inside `calc()` / `min()` / `max()` / `clamp()` and around `@media ... and (...)`.
- * - Removes `;` immediately before `}` and collapses redundant whitespace around `{`, `}`, `;`, `,`, `>`, `~`.
  */
+const RULE_CONTAINER_AT_RULES = new Set([
+  'media',
+  'supports',
+  'container',
+  'layer',
+  'scope',
+  'starting-style',
+  'document',
+  '-moz-document',
+  '-webkit-document',
+  'nest',
+  'keyframes',
+  '-webkit-keyframes',
+  '-moz-keyframes',
+  '-o-keyframes',
+]);
+
+const DECL_ONLY_AT_RULES = new Set([
+  'font-face',
+  'property',
+  'counter-style',
+  'font-palette-values',
+  'position-try',
+  'color-profile',
+  'view-transition',
+]);
+
 export function minifySkinCss(css: string): string {
   const len = css.length;
   let out = '';
@@ -988,11 +1019,13 @@ export function minifySkinCss(css: string): string {
     if (!prev || !next) return true;
     // Preserve attribute selector contents verbatim.
     if (bracketDepth > 0) return false;
-    // Always safe to drop spaces around block/statement punctuation and commas.
-    if (next === '{' || next === '}' || next === ';' || next === ',') return true;
-    if (prev === '{' || prev === '}' || prev === ';' || prev === ',') return true;
+    // Only drop spaces around block/statement punctuation outside parens/brackets.
+    if (parenDepth === 0 && (next === '{' || next === '}' || next === ';' || prev === '{' || prev === '}' || prev === ';')) {
+      return true;
+    }
+    if (next === ',' || prev === ',') return true;
     if (mode === 'decls') {
-      // Only strip spaces around `:` or before `!important` at declaration top-level (not inside calc()/url() parens).
+      // Only strip spaces around `:` or before `!important` at declaration top-level (not inside calc()/parens).
       if (parenDepth === 0 && (prev === ':' || next === ':' || next === '!')) return true;
       // Drop space right before closing paren (never around + or -).
       if (next === ')') return true;
@@ -1006,14 +1039,26 @@ export function minifySkinCss(css: string): string {
     return false;
   };
 
+  const flushPendingSpace = (nextChar: string): void => {
+    if (!pendingSpace) return;
+    const prev = out[out.length - 1] ?? '';
+    if (!canDropSpaceBetween(prev, nextChar, currentMode())) {
+      out += ' ';
+      if (currentMode() === 'rules') prelude += ' ';
+    }
+    pendingSpace = false;
+  };
+
   for (let i = 0; i < len; i += 1) {
     const ch = css[i]!;
     const next = i + 1 < len ? css[i + 1]! : '';
 
     if (quote) {
       out += ch;
+      if (currentMode() === 'rules') prelude += ch;
       if (ch === '\\' && next) {
         out += next;
+        if (currentMode() === 'rules') prelude += next;
         i += 1;
         continue;
       }
@@ -1021,25 +1066,16 @@ export function minifySkinCss(css: string): string {
       continue;
     }
 
+    // CSS comments outside strings and url(...) strip as zero characters (surrounding whitespace tokens remain intact).
     if (ch === '/' && next === '*') {
       i += 2;
       while (i < len && !(css[i] === '*' && css[i + 1] === '/')) i += 1;
       i += 1;
-      // Treat removed comment as whitespace when followed by whitespace or separating two word/value tokens.
-      const prevChar = out[out.length - 1] ?? '';
-      const nextChar = i + 1 < len ? css[i + 1]! : '';
-      if (out.length > 0 && nextChar && (/\s/.test(nextChar) || (/[a-zA-Z0-9_%)-]/.test(prevChar) && /[a-zA-Z0-9_(#.-]/.test(nextChar)))) {
-        pendingSpace = true;
-      }
       continue;
     }
 
     if (ch === '\\' && next) {
-      if (pendingSpace) {
-        const prev = out[out.length - 1] ?? '';
-        if (!canDropSpaceBetween(prev, ch, currentMode())) out += ' ';
-        pendingSpace = false;
-      }
+      flushPendingSpace(ch);
       out += ch + next;
       if (currentMode() === 'rules') prelude += ch + next;
       i += 1;
@@ -1051,14 +1087,56 @@ export function minifySkinCss(css: string): string {
       continue;
     }
 
-    if (pendingSpace) {
-      const prev = out[out.length - 1] ?? '';
-      if (!canDropSpaceBetween(prev, ch, currentMode())) {
-        out += ' ';
-        if (currentMode() === 'rules') prelude += ' ';
+    // Opaque url(...) token (case-insensitive, valid ident start): copy verbatim until matching unescaped ')'.
+    if (
+      (ch === 'u' || ch === 'U') &&
+      i + 3 < len &&
+      css.slice(i, i + 3).toLowerCase() === 'url' &&
+      css[i + 3] === '('
+    ) {
+      const prevRaw = i > 0 ? css[i - 1]! : '';
+      if (!prevRaw || (!/[a-zA-Z0-9_-]/.test(prevRaw) && prevRaw !== '\\')) {
+        flushPendingSpace(ch);
+        let token = css.slice(i, i + 4);
+        let j = i + 4;
+        let urlQuote: string | null = null;
+        while (j < len) {
+          const uch = css[j]!;
+          const unext = j + 1 < len ? css[j + 1]! : '';
+          token += uch;
+          if (urlQuote) {
+            if (uch === '\\' && unext) {
+              token += unext;
+              j += 2;
+              continue;
+            }
+            if (uch === urlQuote) urlQuote = null;
+            j += 1;
+            continue;
+          }
+          if (uch === '"' || uch === "'") {
+            urlQuote = uch;
+            j += 1;
+            continue;
+          }
+          if (uch === '\\' && unext) {
+            token += unext;
+            j += 2;
+            continue;
+          }
+          if (uch === ')') {
+            break;
+          }
+          j += 1;
+        }
+        out += token;
+        if (currentMode() === 'rules') prelude += token;
+        i = j;
+        continue;
       }
-      pendingSpace = false;
     }
+
+    flushPendingSpace(ch);
 
     if (ch === '"' || ch === "'") {
       quote = ch;
@@ -1072,23 +1150,24 @@ export function minifySkinCss(css: string): string {
     else if (ch === '(') parenDepth += 1;
     else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
 
-    if (ch === '{') {
-      const header = prelude.trimStart().toLowerCase();
-      const nestedRules =
-        header.startsWith('@media') ||
-        header.startsWith('@supports') ||
-        header.startsWith('@layer') ||
-        header.startsWith('@container') ||
-        header.startsWith('@document') ||
-        header.startsWith('@keyframes') ||
-        header.startsWith('@-webkit-keyframes');
-      modeStack.push(nestedRules ? 'rules' : 'decls');
+    const inGroup = parenDepth > 0 || bracketDepth > 0;
+    if (!inGroup && ch === '{') {
+      const trimmed = prelude.trimStart();
+      let nextMode: 'rules' | 'decls' = 'decls';
+      if (trimmed.startsWith('@')) {
+        const atMatch = trimmed.match(/^@([a-zA-Z0-9_-]+)/);
+        const atName = atMatch ? atMatch[1]!.toLowerCase() : '';
+        if (RULE_CONTAINER_AT_RULES.has(atName) || !DECL_ONLY_AT_RULES.has(atName)) {
+          nextMode = 'rules';
+        }
+      }
+      modeStack.push(nextMode);
       prelude = '';
       out += ch;
       continue;
     }
 
-    if (ch === '}') {
+    if (!inGroup && ch === '}') {
       if (out.endsWith(';')) out = out.slice(0, -1);
       modeStack.pop();
       prelude = '';
@@ -1096,7 +1175,7 @@ export function minifySkinCss(css: string): string {
       continue;
     }
 
-    if (ch === ';' && currentMode() === 'rules') {
+    if (!inGroup && ch === ';' && currentMode() === 'rules') {
       prelude = '';
     } else if (currentMode() === 'rules') {
       prelude += ch;

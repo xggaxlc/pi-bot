@@ -604,9 +604,22 @@ test('User and handoff bubble layout contract: single outer max-width cap via CS
     assert.ok(!css.includes("bg-[var(--bg-user-bubble)]"), `${pack.id}: must not contain fuzzy bg-user-bubble class selector`);
     assert.ok(!css.includes('88%'), `${pack.id}: must not force 88% max-width in skin CSS`);
     assert.ok(!css.includes('div.max-w-\\[min\\(85\\%\\,600px\\)\\]'), `${pack.id}: must not target Tailwind max-w class string`);
-    const bubbleBlockMatch = css.match(/\[data-user-bubble\],\[data-theme-preset="[^"]+"\] \[data-handoff-bubble=""\]\{([^}]*)\}/);
-    assert.ok(bubbleBlockMatch, `${pack.id}: expected combined user/handoff bubble style rule`);
-    const decls = bubbleBlockMatch[1]!;
-    assert.ok(!/(?:^|;)(?:max-width|width|padding):/.test(decls), `${pack.id}: bubble rule must not override geometry (${decls})`);
+    const ruleRegex = /([^{}]+)\{([^{}]*)\}/g;
+    let matchedBubbleRule = false;
+    let match: RegExpExecArray | null;
+    while ((match = ruleRegex.exec(css)) !== null) {
+      const selectors = match[1]!.split(',').map((s) => s.trim());
+      const targetsBubble = selectors.some(
+        (s) => /\[data-user-bubble\]$/.test(s) || /\[data-handoff-bubble=""\]$/.test(s),
+      );
+      if (!targetsBubble) continue;
+      matchedBubbleRule = true;
+      const decls = match[2]!;
+      assert.ok(
+        !/(?:^|;)\s*(?:max-width|width|padding)\s*:/.test(decls),
+        `${pack.id}: bubble rule "${match[1]!.trim()}" must not override geometry (${decls})`,
+      );
+    }
+    assert.ok(matchedBubbleRule, `${pack.id}: expected at least one user/handoff bubble style rule`);
   }
 });

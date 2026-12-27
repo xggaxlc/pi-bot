@@ -97,6 +97,7 @@ export function createSkinController(config?: Record<string, unknown>) {
 
   let disposed = false;
   let internalDatasetWrite = false;
+  let applyingInternally = false;
   let transitionTimer: ReturnType<typeof setTimeout> | null = null;
   let modeApplyTimer: ReturnType<typeof setTimeout> | null = null;
   let bridgePollTimer: ReturnType<typeof setInterval> | null = null;
@@ -154,14 +155,17 @@ export function createSkinController(config?: Record<string, unknown>) {
     p.iconShape === 'theme' ? null : p.iconShape;
 
   function snapshotExtraAttrs(p: SkinPrefs): Record<string, string> {
+    const isBase = p.preset === 'base';
     const attrs: Record<string, string> = {
       'data-theme-preset': p.preset,
-      'data-skin-bubble': effectiveBubble(p) ? 'on' : 'off',
-      'data-skin-mobile-full': p.preset === 'base' ? '0' : p.mobileFullWidth ? '1' : '0',
-      'data-skin-glass': p.glass ? 'on' : 'off',
-      'data-skin-motion': p.preset === 'base' ? 'off' : p.motion,
+      'data-skin-motion': isBase ? 'off' : p.motion,
     };
-    if (p.fontScale !== 100) attrs['data-skin-font-scale'] = String(p.fontScale);
+    if (!isBase) {
+      attrs['data-skin-bubble'] = effectiveBubble(p) ? 'on' : 'off';
+      attrs['data-skin-mobile-full'] = p.mobileFullWidth ? '1' : '0';
+      attrs['data-skin-glass'] = p.glass ? 'on' : 'off';
+      if (p.fontScale !== 100) attrs['data-skin-font-scale'] = String(p.fontScale);
+    }
     const surf = iconOverrideSurface(p);
     const shape = iconOverrideShape(p);
     if (surf) attrs['data-icon-surface'] = surf;
@@ -419,9 +423,15 @@ export function createSkinController(config?: Record<string, unknown>) {
       if (persistStorage && hostPresetBefore === prefs.preset && bridge.persistThemeBootSnapshot) {
         try { bridge.persistThemeBootSnapshot(snapshotExtraAttrs(prefs)); } catch { /* optional */ }
       }
-      const isDark = typeof bridge.applyThemeToDocument === 'function'
-        ? bridge.applyThemeToDocument(hostMode, undefined, persistStorage ? undefined : { persistSnapshot: false })
-        : resolveIsDark(hostMode);
+      applyingInternally = true;
+      let isDark: boolean;
+      try {
+        isDark = typeof bridge.applyThemeToDocument === 'function'
+          ? bridge.applyThemeToDocument(hostMode, undefined, persistStorage ? undefined : { persistSnapshot: false })
+          : resolveIsDark(hostMode);
+      } finally {
+        applyingInternally = false;
+      }
       root.classList.toggle('dark', Boolean(isDark));
       internalDatasetWrite = true;
       root.dataset.theme = hostMode;
@@ -456,29 +466,36 @@ export function createSkinController(config?: Record<string, unknown>) {
 
     if (bridge) {
       // Bridge mode: platform owns inline tokens, `<style data-theme-pack-css>`, and preset attr.
-      // Never write root.style tokens or duplicate pack CSS styles in bridge mode.
-      ensureLegacyStyle('');
-      if (!packsRegistered) registerBasePacksOnBridge(bridge);
+      // Guard synchronous registration/override/preset sync against self-triggered subscribeThemePacks callbacks
+      // (building all 8 packs can exceed 80ms on slow CPUs, which previously let host default 'base' overwrite prefs.preset).
+      applyingInternally = true;
+      try {
+        ensureLegacyStyle('');
+        if (!packsRegistered) registerBasePacksOnBridge(bridge);
 
-      // 1) Ensure preset tokens/iconPack overrides are stacked on bridge BEFORE switching active preset
-      syncBridgePackOverrides(bridge, prefs);
+        // 1) Ensure preset tokens/iconPack overrides are stacked on bridge BEFORE switching active preset
+        syncBridgePackOverrides(bridge, prefs);
 
-      // 2) Switch active preset via host API (`'base'` restores native platform)
-      const hostCur = bridge.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
-      if ((persistStorage && hostCur !== prefs.preset) || root.dataset.themePreset !== prefs.preset) {
-        try {
-          if (persistStorage) bridge.setStoredThemePreset(prefs.preset);
-        } catch {
+        // 2) Switch active preset via host API (`'base'` restores native platform)
+        const hostCur = bridge.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
+        if ((persistStorage && hostCur !== prefs.preset) || root.dataset.themePreset !== prefs.preset) {
+          try {
+            if (persistStorage) bridge.setStoredThemePreset(prefs.preset);
+          } catch {
+            internalDatasetWrite = true;
+            root.dataset.themePreset = prefs.preset;
+            internalDatasetWrite = false;
+          }
+        }
+        // Fallback guard if minimal bridge did not set dataset/theme-pack-css
+        if (root.dataset.themePreset !== prefs.preset) {
           internalDatasetWrite = true;
           root.dataset.themePreset = prefs.preset;
           internalDatasetWrite = false;
         }
-      }
-      // Fallback guard if minimal bridge did not set dataset/theme-pack-css
-      if (root.dataset.themePreset !== prefs.preset) {
-        internalDatasetWrite = true;
-        root.dataset.themePreset = prefs.preset;
-        internalDatasetWrite = false;
+      } finally {
+        applyingInternally = false;
+        suppressObserverUntil = Date.now() + 80;
       }
     } else {
       // Legacy self-contained mode: plugin owns inline tokens + ONE active <style>
@@ -588,7 +605,7 @@ export function createSkinController(config?: Record<string, unknown>) {
     if (!bridge) return;
     if (typeof bridge.subscribeThemePacks === 'function') {
       const off = bridge.subscribeThemePacks(() => {
-        if (disposed) return;
+        if (disposed || applyingInternally) return;
         const hp = bridge?.getStoredThemePreset ? bridge.getStoredThemePreset() : '';
         const hm = bridge?.getStoredTheme ? bridge.getStoredTheme() : mode;
         let changed = false;
@@ -609,7 +626,7 @@ export function createSkinController(config?: Record<string, unknown>) {
   }
 
   const observer = new MutationObserver((muts) => {
-    if (internalDatasetWrite || disposed) return;
+    if (internalDatasetWrite || applyingInternally || disposed) return;
     let classChanged = false;
     for (const m of muts) {
       if (m.type !== 'attributes') continue;
