@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { buildOneThemePack } from '../kernel-plugins/app-skins/skins/packs.js';
+import { buildOneThemePack, createThemePacks } from '../kernel-plugins/app-skins/skins/packs.js';
+import { buildStructureCss, minifySkinCss } from '../kernel-plugins/app-skins/skins/structureCss.js';
 import { findChromium, launchChromium, tempDir } from './helpers/cdp.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
@@ -166,6 +167,102 @@ test('Real Chrome geometry: CollapsibleTextBubble keeps short text single-line a
         assert.ok(row.lineCount >= 2, `vp=${vp.width} long-${i}: expected wrapped multi-line text, got ${row.lineCount}`);
       }
     }
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    fs.rmSync(workDir, { recursive: true, force: true });
+    if (prevEnvChrome === undefined) delete process.env.PI_BOT_TEST_CHROME;
+    else process.env.PI_BOT_TEST_CHROME = prevEnvChrome;
+  }
+});
+
+test('Real Chrome CSSOM: minifySkinCss matches original CSSRule list for all 8 packs, overrides, and edge cases', {
+  skip: CHROME_BINARY ? false : 'No Chromium / Chrome found (set PI_BOT_TEST_CHROME or CHROME_PATH)',
+}, async () => {
+  const prevEnvChrome = process.env.PI_BOT_TEST_CHROME;
+  if (!process.env.PI_BOT_TEST_CHROME && CHROME_BINARY) process.env.PI_BOT_TEST_CHROME = CHROME_BINARY;
+
+  const workDir = tempDir('pibot-css-equiv-');
+  const htmlFile = path.join(workDir, 'index.html');
+  let browser: Awaited<ReturnType<typeof launchChromium>> | null = null;
+  try {
+    const packs = createThemePacks();
+    const samples: Array<{ name: string; raw: string; min: string }> = packs.map((pack) => {
+      const raw = buildStructureCss(`html[data-theme-preset="${pack.id}"]`);
+      return { name: `pack:${pack.id}`, raw, min: minifySkinCss(raw) };
+    });
+    const customIm = buildOneThemePack('imessage', {
+      accent: 'orange',
+      iconSurface: 'circle',
+      iconShape: 'squircle',
+    });
+    samples.push({
+      name: 'pack:imessage-custom',
+      raw: customIm.css ?? '',
+      min: minifySkinCss(customIm.css ?? ''),
+    });
+    const edgeCssList: Array<[string, string]> = [
+      ['edge:comment-selector', 'div/*x*/.cls{color:red}'],
+      ['edge:url-comment', '.a{background:url(data:image/svg+xml;utf8,a/*b);color:blue}'],
+      ['edge:url-braces', '.a{background:url(data:image/svg+xml;utf8,a{b;c:d;});color:blue}'],
+      ['edge:scope', '@scope (.card) to (.footer) { div .child { color: red; } }'],
+      ['edge:starting-style', '@starting-style { div .box { opacity: 0; } }'],
+    ];
+    for (const [name, raw] of edgeCssList) {
+      samples.push({ name, raw, min: minifySkinCss(raw) });
+    }
+
+    fs.writeFileSync(htmlFile, '<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body></body></html>', 'utf8');
+    browser = await launchChromium({ userDataDir: path.join(workDir, 'profile') });
+    const page = await browser.newPage();
+    await page.navigate(pathToFileURL(htmlFile).href);
+
+    const script = [
+      '(() => {',
+      '  const samples = ' + JSON.stringify(samples) + ';',
+      '  const norm = (s) => s.replace(/\s+/g, " ").replace(/\s*([{},;>~])\s*/g, "$1").trim();',
+      '  const serializeRules = (rules) => Array.from(rules).map((r) => {',
+      '    if (r.cssRules) {',
+      '      return {',
+      '        type: r.constructor.name,',
+      '        header: norm(r.conditionText || r.name || r.cssText.split("{")[0] || ""),',
+      '        children: serializeRules(r.cssRules),',
+      '      };',
+      '    }',
+      '    return {',
+      '      type: r.constructor.name,',
+      '      selector: r.selectorText ? norm(r.selectorText) : "",',
+      '      cssText: norm(r.cssText),',
+      '    };',
+      '  });',
+      '  const parse = (cssText) => {',
+      '    const sheet = new CSSStyleSheet();',
+      '    sheet.replaceSync(cssText);',
+      '    return serializeRules(sheet.cssRules);',
+      '  };',
+      '  return samples.map(({ name, raw, min }) => {',
+      '    const a = parse(raw);',
+      '    const b = parse(min);',
+      '    const aj = JSON.stringify(a);',
+      '    const bj = JSON.stringify(b);',
+      '    if (aj !== bj) {',
+      '      const maxLen = Math.max(a.length, b.length);',
+      '      let diff = "len " + a.length + " vs " + b.length;',
+      '      for (let i = 0; i < maxLen; i += 1) {',
+      '        if (JSON.stringify(a[i]) !== JSON.stringify(b[i])) {',
+      '          diff = "rule[" + i + "] raw=" + JSON.stringify(a[i]) + " min=" + JSON.stringify(b[i]);',
+      '          break;',
+      '        }',
+      '      }',
+      '      return { name, ok: false, reason: diff };',
+      '    }',
+      '    return { name, ok: true };',
+      '  });',
+      '})()',
+    ].join('\n');
+
+    const results = await page.evaluate<Array<{ name: string; ok: boolean; reason?: string }>>(script);
+    const failed = results.filter((r) => !r.ok);
+    assert.deepEqual(failed, [], `CSSOM mismatch: ${JSON.stringify(failed, null, 2)}`);
   } finally {
     if (browser) await browser.close().catch(() => {});
     fs.rmSync(workDir, { recursive: true, force: true });

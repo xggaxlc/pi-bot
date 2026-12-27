@@ -26,10 +26,16 @@ declare global {
 
 const pluginStyleElements = new Map<string, HTMLStyleElement[]>();
 const pluginCssCache = new Map<string, { bundleUrl: string; chunks: string[] }>();
-let activeCssCapture: { pluginId: string; chunks: string[] } | null = null;
+interface CssCapture {
+  pluginId: string;
+  chunks: string[];
+  onElement?: (el: HTMLStyleElement) => void;
+}
 
-function mountPluginCss(pluginId: string, css: string): void {
-  if (!pluginId || !css || typeof document === 'undefined' || !document.head) return;
+let activeCssCapture: CssCapture | null = null;
+
+function mountPluginCss(pluginId: string, css: string): HTMLStyleElement | null {
+  if (!pluginId || !css || typeof document === 'undefined' || !document.head) return null;
   const style = document.createElement('style');
   style.setAttribute('data-kernel-plugin-css', pluginId);
   style.textContent = css;
@@ -40,14 +46,16 @@ function mountPluginCss(pluginId: string, css: string): void {
     pluginStyleElements.set(pluginId, list);
   }
   list.push(style);
+  return style;
 }
 
 function registerPluginCss(pluginId: string, css: string): void {
   if (!pluginId || !css) return;
+  const el = mountPluginCss(pluginId, css);
   if (activeCssCapture && activeCssCapture.pluginId === pluginId) {
     activeCssCapture.chunks.push(css);
+    if (el) activeCssCapture.onElement?.(el);
   }
-  mountPluginCss(pluginId, css);
 }
 
 function clearPluginCss(pluginId: string): void {
@@ -62,6 +70,30 @@ function clearPluginCss(pluginId: string): void {
     const escaped = pluginId.replace(/"/g, '\\"');
     for (const el of document.querySelectorAll(`style[data-kernel-plugin-css="${escaped}"]`)) {
       el.remove();
+    }
+  }
+}
+
+function pruneUnownedPluginCss(pluginId: string, owned: Set<HTMLStyleElement> | undefined): void {
+  const keep = owned && owned.size > 0 ? owned : null;
+  if (!keep) {
+    clearPluginCss(pluginId);
+    return;
+  }
+  const list = pluginStyleElements.get(pluginId);
+  if (list) {
+    const kept: HTMLStyleElement[] = [];
+    for (const el of list) {
+      if (keep.has(el)) kept.push(el);
+      else el.remove();
+    }
+    if (kept.length > 0) pluginStyleElements.set(pluginId, kept);
+    else pluginStyleElements.delete(pluginId);
+  }
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    const escaped = pluginId.replace(/"/g, '\\"');
+    for (const el of document.querySelectorAll(`style[data-kernel-plugin-css="${escaped}"]`)) {
+      if (!keep.has(el as HTMLStyleElement)) el.remove();
     }
   }
 }
@@ -89,19 +121,37 @@ export interface KernelClientPluginSyncState {
   settled: boolean;
   safeMode: boolean;
   failed: boolean;
+  failedIds: readonly string[];
   clientIds: readonly string[];
+  clientConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   syncing: boolean;
   seq: number;
 }
+
+const EMPTY_STRING_ARRAY: readonly string[] = Object.freeze([]);
+const EMPTY_CLIENT_CONFIGS: Readonly<Record<string, Readonly<Record<string, unknown>>>> = Object.freeze({});
 
 const INITIAL_SYNC_STATE: KernelClientPluginSyncState = Object.freeze({
   settled: false,
   safeMode: false,
   failed: false,
-  clientIds: Object.freeze([]),
+  failedIds: EMPTY_STRING_ARRAY,
+  clientIds: EMPTY_STRING_ARRAY,
+  clientConfigs: EMPTY_CLIENT_CONFIGS,
   syncing: false,
   seq: 0,
 });
+
+function freezeClientConfigs(
+  desired: Map<string, KernelPluginClientEntry>,
+): Readonly<Record<string, Readonly<Record<string, unknown>>>> {
+  if (desired.size === 0) return EMPTY_CLIENT_CONFIGS;
+  const out: Record<string, Readonly<Record<string, unknown>>> = {};
+  for (const [id, entry] of desired.entries()) {
+    out[id] = Object.freeze({ ...(entry.config ?? {}) });
+  }
+  return Object.freeze(out);
+}
 
 export interface KernelClientPluginLoaderDeps {
   fetcher?: () => Promise<KernelPluginClientsResponse>;
@@ -151,7 +201,10 @@ export class KernelClientPluginLoader {
   private readonly onError: (pluginId: string, error: unknown) => void;
 
   private active = new Map<string, ActiveClientPlugin>();
+  private ownedPluginCss = new Map<string, Set<HTMLStyleElement>>();
+  private inFlightPluginIds = new Set<string>();
   private inFlight: Promise<void> | null = null;
+  private inFlightGen = -1;
   private pendingResync = false;
   private generation = 0;
   private syncState: KernelClientPluginSyncState = INITIAL_SYNC_STATE;
@@ -205,18 +258,43 @@ export class KernelClientPluginLoader {
   }
 
   public sync(): Promise<void> {
-    if (this.inFlight) {
+    if (this.inFlight && this.inFlightGen === this.generation) {
       this.pendingResync = true;
+      if (!this.syncState.syncing || this.syncState.settled) {
+        this.setSyncState({
+          ...this.syncState,
+          syncing: true,
+          settled: false,
+          seq: this.syncState.seq + 1,
+        });
+      }
       return this.inFlight;
     }
-    this.setSyncState({ ...this.syncState, syncing: true });
-    this.inFlight = this.runSyncLoop().finally(() => {
-      this.inFlight = null;
-      if (this.syncState.syncing) {
-        this.setSyncState({ ...this.syncState, syncing: false });
+    const gen = this.generation;
+    this.pendingResync = false;
+    this.setSyncState({
+      ...this.syncState,
+      syncing: true,
+      settled: false,
+      seq: this.syncState.seq + 1,
+    });
+    let loopPromise!: Promise<void>;
+    loopPromise = this.runSyncLoop(gen).finally(() => {
+      if (this.inFlight === loopPromise) {
+        this.inFlight = null;
+        this.inFlightGen = -1;
+      }
+      if (gen === this.generation && this.syncState.syncing) {
+        this.setSyncState({
+          ...this.syncState,
+          syncing: false,
+          seq: this.syncState.seq + 1,
+        });
       }
     });
-    return this.inFlight;
+    this.inFlight = loopPromise;
+    this.inFlightGen = gen;
+    return loopPromise;
   }
 
   public disposeAll(): void {
@@ -225,39 +303,71 @@ export class KernelClientPluginLoader {
     for (const pluginId of Array.from(this.active.keys())) {
       this.disposePlugin(pluginId);
     }
-    if (this.syncState.syncing) {
-      this.setSyncState({ ...this.syncState, syncing: false });
+    for (const pluginId of Array.from(this.inFlightPluginIds)) {
+      this.inFlightPluginIds.delete(pluginId);
+      this.registry.removePlugin(pluginId);
+      this.panels.removePlugin(pluginId);
+      this.commands.removePlugin(pluginId);
+      this.toolLabels.removePlugin(pluginId);
+      this.ownedPluginCss.delete(pluginId);
+      clearPluginCss(pluginId);
+    }
+    for (const pluginId of Array.from(this.ownedPluginCss.keys())) {
+      this.ownedPluginCss.delete(pluginId);
+      clearPluginCss(pluginId);
+    }
+    this.setSyncState({
+      settled: false,
+      safeMode: false,
+      failed: false,
+      failedIds: EMPTY_STRING_ARRAY,
+      clientIds: EMPTY_STRING_ARRAY,
+      clientConfigs: EMPTY_CLIENT_CONFIGS,
+      syncing: false,
+      seq: this.syncState.seq + 1,
+    });
+  }
+
+  private async runSyncLoop(gen: number): Promise<void> {
+    let finalState: Omit<KernelClientPluginSyncState, 'seq'> | null = null;
+    do {
+      if (gen !== this.generation) return;
+      this.pendingResync = false;
+      const outcome = await this.syncOnce(gen);
+      if (gen !== this.generation) return;
+      finalState = outcome;
+    } while (this.pendingResync && gen === this.generation);
+
+    if (gen === this.generation && finalState) {
+      this.setSyncState({
+        ...finalState,
+        syncing: false,
+        seq: this.syncState.seq + 1,
+      });
     }
   }
 
-  private async runSyncLoop(): Promise<void> {
-    do {
-      this.pendingResync = false;
-      await this.syncOnce();
-    } while (this.pendingResync);
-  }
-
-  private async syncOnce(): Promise<void> {
-    const gen = this.generation;
+  private async syncOnce(gen: number): Promise<Omit<KernelClientPluginSyncState, 'seq'> | null> {
     let payload: KernelPluginClientsResponse;
     try {
       payload = await this.fetcher();
     } catch (err) {
       this.onError('__loader__', err);
-      if (gen === this.generation && !isUnauthorizedError(err)) {
-        this.setSyncState({
-          settled: true,
-          safeMode: false,
-          failed: true,
-          clientIds: Object.freeze([]),
-          syncing: false,
-          seq: this.syncState.seq + 1,
-        });
+      if (gen !== this.generation || isUnauthorizedError(err)) {
+        return null;
       }
-      return;
+      return {
+        settled: true,
+        safeMode: false,
+        failed: true,
+        failedIds: EMPTY_STRING_ARRAY,
+        clientIds: EMPTY_STRING_ARRAY,
+        clientConfigs: EMPTY_CLIENT_CONFIGS,
+        syncing: false,
+      };
     }
 
-    if (gen !== this.generation) return;
+    if (gen !== this.generation) return null;
 
     const safeMode = Boolean(payload.safeMode);
     const clients: KernelPluginClientEntry[] = safeMode ? [] : payload.clients ?? [];
@@ -282,18 +392,32 @@ export class KernelClientPluginLoader {
     }
 
     const clientIds = Object.freeze([...desired.keys()]);
+    const clientConfigs = freezeClientConfigs(desired);
+
+    // Expose fetched clientIds & configs while keeping syncing=true / settled=false so gates see server defaults immediately.
+    if (desired.size > 0 && gen === this.generation) {
+      this.setSyncState({
+        ...this.syncState,
+        safeMode,
+        clientIds,
+        clientConfigs,
+        syncing: true,
+        settled: false,
+        seq: this.syncState.seq + 1,
+      });
+    }
 
     // 2. Keep PLATFORM_MODULES lazy: do nothing when zero client plugins are active.
     if (desired.size === 0) {
-      this.setSyncState({
+      return {
         settled: true,
         safeMode,
         failed: false,
+        failedIds: EMPTY_STRING_ARRAY,
         clientIds,
+        clientConfigs,
         syncing: false,
-        seq: this.syncState.seq + 1,
-      });
-      return;
+      };
     }
 
     ensurePluginCssRegistrar();
@@ -301,41 +425,43 @@ export class KernelClientPluginLoader {
       await this.installModules();
     } catch (err) {
       this.onError('__platform_modules__', err);
-      if (gen === this.generation) {
-        this.setSyncState({
-          settled: true,
-          safeMode,
-          failed: true,
-          clientIds,
-          syncing: false,
-          seq: this.syncState.seq + 1,
-        });
-      }
-      return;
-    }
-
-    if (gen !== this.generation) return;
-
-    // 3. Load newly added or changed plugins.
-    for (const entry of desired.values()) {
-      if (gen !== this.generation) return;
-      if (this.active.has(entry.id)) continue;
-      await this.loadPlugin(entry, gen);
-    }
-
-    if (gen === this.generation) {
-      this.setSyncState({
+      if (gen !== this.generation) return null;
+      return {
         settled: true,
         safeMode,
-        failed: false,
+        failed: true,
+        failedIds: EMPTY_STRING_ARRAY,
         clientIds,
+        clientConfigs,
         syncing: false,
-        seq: this.syncState.seq + 1,
-      });
+      };
     }
+
+    if (gen !== this.generation) return null;
+
+    // 3. Load newly added or changed plugins.
+    const failedIds: string[] = [];
+    for (const entry of desired.values()) {
+      if (gen !== this.generation) return null;
+      if (this.active.has(entry.id)) continue;
+      const ok = await this.loadPlugin(entry, gen);
+      if (gen !== this.generation) return null;
+      if (!ok) failedIds.push(entry.id);
+    }
+
+    const frozenFailedIds = failedIds.length > 0 ? Object.freeze(failedIds) : EMPTY_STRING_ARRAY;
+    return {
+      settled: true,
+      safeMode,
+      failed: failedIds.length > 0,
+      failedIds: frozenFailedIds,
+      clientIds,
+      clientConfigs,
+      syncing: false,
+    };
   }
 
-  private async loadPlugin(entry: KernelPluginClientEntry, gen: number): Promise<void> {
+  private async loadPlugin(entry: KernelPluginClientEntry, gen: number): Promise<boolean> {
     const effectCleanups: Array<() => void> = [];
     let pluginDisposer: (() => void) | undefined;
     let disposed = false;
@@ -358,21 +484,39 @@ export class KernelClientPluginLoader {
         }
       }
       effectCleanups.length = 0;
-      this.registry.removePlugin(entry.id);
-      this.panels.removePlugin(entry.id);
-      this.commands.removePlugin(entry.id);
-      this.toolLabels.removePlugin(entry.id);
-      clearPluginCss(entry.id);
+      if (gen === this.generation) {
+        this.registry.removePlugin(entry.id);
+        this.panels.removePlugin(entry.id);
+        this.commands.removePlugin(entry.id);
+        this.toolLabels.removePlugin(entry.id);
+        this.ownedPluginCss.delete(entry.id);
+        clearPluginCss(entry.id);
+      } else {
+        pruneUnownedPluginCss(entry.id, this.ownedPluginCss.get(entry.id));
+      }
     };
 
+    const trackOwnedCss = (el: HTMLStyleElement): void => {
+      if (gen !== this.generation) return;
+      let set = this.ownedPluginCss.get(entry.id);
+      if (!set) {
+        set = new Set();
+        this.ownedPluginCss.set(entry.id, set);
+      }
+      set.add(el);
+    };
+
+    if (gen !== this.generation) return false;
+    this.inFlightPluginIds.add(entry.id);
     try {
       ensurePluginCssRegistrar();
+      this.ownedPluginCss.delete(entry.id);
       clearPluginCss(entry.id);
       const cachedCss = pluginCssCache.get(entry.id);
       if (cachedCss && cachedCss.bundleUrl !== entry.bundleUrl) {
         pluginCssCache.delete(entry.id);
       }
-      const capture = { pluginId: entry.id, chunks: [] as string[] };
+      const capture: CssCapture = { pluginId: entry.id, chunks: [], onElement: trackOwnedCss };
       activeCssCapture = capture;
       let mod: ClientPluginModule;
       try {
@@ -382,19 +526,20 @@ export class KernelClientPluginLoader {
           activeCssCapture = null;
         }
       }
+      if (gen !== this.generation) {
+        pruneUnownedPluginCss(entry.id, this.ownedPluginCss.get(entry.id));
+        return false;
+      }
       if (capture.chunks.length > 0) {
         pluginCssCache.set(entry.id, { bundleUrl: entry.bundleUrl, chunks: capture.chunks });
       } else {
         const reusable = pluginCssCache.get(entry.id);
         if (reusable && reusable.bundleUrl === entry.bundleUrl) {
           for (const css of reusable.chunks) {
-            mountPluginCss(entry.id, css);
+            const el = mountPluginCss(entry.id, css);
+            if (el) trackOwnedCss(el);
           }
         }
-      }
-      if (gen !== this.generation) {
-        clearPluginCss(entry.id);
-        return;
       }
 
       const apply = resolvePluginApply(mod, entry.id);
@@ -432,7 +577,7 @@ export class KernelClientPluginLoader {
 
       if (gen !== this.generation) {
         runCleanup();
-        return;
+        return false;
       }
 
       this.active.set(entry.id, {
@@ -441,9 +586,15 @@ export class KernelClientPluginLoader {
         stateKey,
         dispose: runCleanup,
       });
+      return true;
     } catch (err) {
       runCleanup();
       this.onError(entry.id, err);
+      return false;
+    } finally {
+      if (gen === this.generation) {
+        this.inFlightPluginIds.delete(entry.id);
+      }
     }
   }
 
@@ -451,6 +602,7 @@ export class KernelClientPluginLoader {
     const current = this.active.get(pluginId);
     if (!current) return;
     this.active.delete(pluginId);
+    this.ownedPluginCss.delete(pluginId);
     try {
       current.dispose();
     } catch (err) {

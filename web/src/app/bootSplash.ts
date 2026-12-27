@@ -4,6 +4,7 @@ import {
   THEME_PRESET_STORAGE_KEY,
   getStoredThemePreset,
   getThemePack,
+  settleThemeFallbackNow,
   subscribeThemePacks,
   type ThemePack,
 } from '../lib/theme';
@@ -13,7 +14,38 @@ export const BOOT_SPLASH_ID = 'pibot-boot-splash';
 export const BOOT_SPLASH_STYLE_ID = 'pibot-boot-splash-style';
 export const BOOT_SPLASH_MAX_WAIT_MS = 3000;
 export const BOOT_SPLASH_FADE_MS = 120;
+export const APP_SKINS_PLUGIN_ID = 'app-skins';
+/** Must stay aligned with `kernel-plugins/app-skins/prefs.ts` DEFAULT_SKIN_PRESET. */
+export const DEFAULT_APP_SKIN_PRESET = 'imessage';
+/** Must stay aligned with `['base', ...THEME_IDS]` in `kernel-plugins/app-skins/skins/packs.ts`. */
+export const APP_SKINS_PRESET_IDS: readonly string[] = Object.freeze([
+  'base',
+  'imessage',
+  'linear',
+  'macos',
+  'warm-neutral',
+  'cool-slate',
+  'ocean-indigo',
+  'plum-violet',
+  'air-editorial',
+]);
 const APP_SKINS_PREFS_KEY = 'pibot:app-skins:prefs';
+
+function isKnownAppSkinPreset(value: unknown): value is string {
+  return typeof value === 'string' && APP_SKINS_PRESET_IDS.includes(value);
+}
+
+function normalizePreset(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed.slice(0, 128) : null;
+}
+
+export interface BootThemeTarget {
+  preset: string;
+  explicit: boolean;
+  source: 'theme-preset' | 'app-skins-prefs' | 'boot-snapshot' | 'server-default' | 'runtime' | 'app-skins-default';
+}
 
 export interface BootSplashGateState {
   bootstrapping: boolean;
@@ -21,6 +53,15 @@ export interface BootSplashGateState {
   bootstrapError: string | null;
   hasBots: boolean;
 }
+
+export type BootSplashDismissReason =
+  | 'auth-required'
+  | 'bootstrap-error'
+  | 'base'
+  | 'theme-ready'
+  | 'safe-mode'
+  | 'sync-settled-missing'
+  | 'timeout';
 
 export interface BootSplashDeps {
   doc?: Document | null;
@@ -33,11 +74,68 @@ export interface BootSplashDeps {
   subscribeThemePacks?: (listener: () => void) => () => void;
   getSyncState?: () => KernelClientPluginSyncState;
   subscribeSyncState?: (listener: () => void) => () => void;
+  settleThemeFallback?: () => void;
+  onDismiss?: (reason: BootSplashDismissReason) => void;
   raf?: (cb: () => void) => unknown;
   setTimeoutFn?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void;
   warn?: (msg: string) => void;
   prefersReducedMotion?: () => boolean;
+}
+
+function readServerDefaultAppSkin(syncState?: KernelClientPluginSyncState | null): string | null {
+  const cfg = syncState?.clientConfigs?.[APP_SKINS_PLUGIN_ID];
+  if (!cfg || typeof cfg !== 'object') return null;
+  const candidate = normalizePreset(cfg.defaultSkin ?? cfg.defaultPreset);
+  return isKnownAppSkinPreset(candidate) ? candidate : null;
+}
+
+/**
+ * Resolve target cold-boot theme AND distinguish explicit user selection (which may release on `base`)
+ * from default fallback on fresh install / cleared localStorage (which waits for app-skins defaultSkin / 'imessage').
+ */
+export function resolveBootThemeTarget(
+  storage?: Pick<Storage, 'getItem'> | null,
+  getStoredPreset: () => string = getStoredThemePreset,
+  syncState?: KernelClientPluginSyncState | null,
+): BootThemeTarget {
+  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+  try {
+    const explicitPreset = normalizePreset(store?.getItem(THEME_PRESET_STORAGE_KEY));
+    if (explicitPreset) {
+      return { preset: explicitPreset, explicit: true, source: 'theme-preset' };
+    }
+    const rawPrefs = store?.getItem(APP_SKINS_PREFS_KEY);
+    if (rawPrefs) {
+      const prefs = JSON.parse(rawPrefs) as { preset?: unknown } | null;
+      const prefPreset = normalizePreset(prefs?.preset);
+      if (prefPreset) {
+        return { preset: prefPreset, explicit: true, source: 'app-skins-prefs' };
+      }
+    }
+    const rawBoot = store?.getItem(SKIN_BOOT_STORAGE_KEY);
+    if (rawBoot) {
+      const snap = JSON.parse(rawBoot) as { skin?: unknown; preset?: unknown } | null;
+      const bootPreset = normalizePreset(snap?.skin ?? snap?.preset);
+      if (bootPreset && bootPreset !== 'base') {
+        return { preset: bootPreset, explicit: false, source: 'boot-snapshot' };
+      }
+    }
+  } catch {
+    // Storage unavailable or malformed: fall through to server/default app-skin preset.
+  }
+
+  const serverDefault = readServerDefaultAppSkin(syncState);
+  if (serverDefault) {
+    return { preset: serverDefault, explicit: false, source: 'server-default' };
+  }
+
+  const runtimePreset = normalizePreset(getStoredPreset());
+  if (runtimePreset && runtimePreset !== 'base') {
+    return { preset: runtimePreset, explicit: false, source: 'runtime' };
+  }
+
+  return { preset: DEFAULT_APP_SKIN_PRESET, explicit: false, source: 'app-skins-default' };
 }
 
 /**
@@ -46,41 +144,10 @@ export interface BootSplashDeps {
 export function resolveTargetBootPreset(
   storage?: Pick<Storage, 'getItem'> | null,
   getStoredPreset: () => string = getStoredThemePreset,
+  syncState?: KernelClientPluginSyncState | null,
 ): string {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
-  try {
-    const explicitPreset = store?.getItem(THEME_PRESET_STORAGE_KEY);
-    if (typeof explicitPreset === 'string' && explicitPreset.trim()) {
-      return explicitPreset.trim().slice(0, 128);
-    }
-    const rawPrefs = store?.getItem(APP_SKINS_PREFS_KEY);
-    if (rawPrefs) {
-      const prefs = JSON.parse(rawPrefs) as { preset?: unknown } | null;
-      if (prefs && typeof prefs.preset === 'string' && prefs.preset.trim()) {
-        return prefs.preset.trim().slice(0, 128);
-      }
-    }
-    const rawBoot = store?.getItem(SKIN_BOOT_STORAGE_KEY);
-    if (rawBoot) {
-      const snap = JSON.parse(rawBoot) as { skin?: unknown } | null;
-      if (snap && typeof snap.skin === 'string' && snap.skin.trim()) {
-        return snap.skin.trim().slice(0, 128);
-      }
-    }
-  } catch {
-    // Storage unavailable or malformed: fall back to runtime stored preset.
-  }
-  return getStoredPreset();
+  return resolveBootThemeTarget(storage, getStoredPreset, syncState).preset;
 }
-
-export type BootSplashDismissReason =
-  | 'auth-required'
-  | 'bootstrap-error'
-  | 'base'
-  | 'theme-ready'
-  | 'safe-mode'
-  | 'sync-settled-missing'
-  | 'timeout';
 
 export interface BootSplashController {
   startTimer(): void;
@@ -88,6 +155,13 @@ export interface BootSplashController {
   isDone(): boolean;
   dispose(): void;
 }
+
+const FALLBACK_SETTLE_REASONS: ReadonlySet<BootSplashDismissReason> = new Set([
+  'safe-mode',
+  'sync-settled-missing',
+  'bootstrap-error',
+  'timeout',
+]);
 
 /**
  * Controls the static cold-start splash overlay (`#pibot-boot-splash`) placed outside `#root`.
@@ -102,6 +176,7 @@ export function createBootSplashController(deps: BootSplashDeps = {}): BootSplas
   const subPacks = deps.subscribeThemePacks ?? subscribeThemePacks;
   const readSync = deps.getSyncState ?? (() => kernelClientPluginLoader.getSyncState());
   const subSync = deps.subscribeSyncState ?? ((fn: () => void) => kernelClientPluginLoader.subscribeSyncState(fn));
+  const settleFallback = deps.settleThemeFallback ?? settleThemeFallbackNow;
   const setTimer = deps.setTimeoutFn ?? ((cb: () => void, ms: number) => setTimeout(cb, ms));
   const clearTimer = deps.clearTimeoutFn ?? ((id: ReturnType<typeof setTimeout>) => clearTimeout(id));
   const warn = deps.warn ?? ((msg: string) => console.warn(msg));
@@ -176,6 +251,14 @@ export function createBootSplashController(deps: BootSplashDeps = {}): BootSplas
     done = true;
     cleanupSubscriptions();
 
+    if (FALLBACK_SETTLE_REASONS.has(reason)) {
+      const target = resolveBootThemeTarget(deps.storage, deps.getStoredPreset, readSync());
+      if (target.preset !== 'base' && !lookupPack(target.preset)) {
+        settleFallback();
+      }
+    }
+    deps.onDismiss?.(reason);
+
     const el = getSplashEl();
     if (!el) return;
 
@@ -227,16 +310,18 @@ export function createBootSplashController(deps: BootSplashDeps = {}): BootSplas
       dismiss('bootstrap-error');
       return;
     }
-    const targetPreset = resolveTargetBootPreset(deps.storage, deps.getStoredPreset);
-    if (targetPreset === 'base') {
-      dismiss('base');
+    const syncState = readSync();
+    const target = resolveBootThemeTarget(deps.storage, deps.getStoredPreset, syncState);
+    if (target.preset === 'base') {
+      if (target.explicit || (syncState.settled && !syncState.syncing)) {
+        dismiss('base');
+      }
       return;
     }
-    if (lookupPack(targetPreset)) {
+    if (lookupPack(target.preset)) {
       dismiss('theme-ready');
       return;
     }
-    const syncState = readSync();
     if (syncState.settled && !syncState.syncing) {
       dismiss(syncState.safeMode ? 'safe-mode' : 'sync-settled-missing');
     }

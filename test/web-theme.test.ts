@@ -41,7 +41,6 @@ interface ThemePack {
   };
   chrome?: { cardTopAccent?: boolean };
   css?: string;
-  css?: string;
 }
 
 const themeMod = await importWeb<{
@@ -65,7 +64,9 @@ const themeMod = await importWeb<{
   isValidThemePreset: (value: unknown) => boolean;
   getStoredTheme: () => ThemeMode;
   setStoredTheme: (mode: ThemeMode) => boolean;
-  applyThemeToDocument: (mode: ThemeMode, systemDark?: boolean, options?: { unregisteredGraceMs?: number }) => boolean;
+  hasExplicitStoredThemePreset: (storage?: Pick<Storage, 'getItem'> | null) => boolean;
+  settleThemeFallbackNow: () => void;
+  applyThemeToDocument: (mode: ThemeMode, systemDark?: boolean, options?: { unregisteredGraceMs?: number; persistSnapshot?: boolean }) => boolean;
   applyThemePresetToDocument: (preset: string, mode?: ThemeMode) => void;
   persistThemeBootSnapshot: (extraAttrs?: Record<string, string>, extraCss?: string) => void;
 }>('lib/theme');
@@ -1125,7 +1126,13 @@ test('未注册保护超时：插件一直不注册时，超时后清理孤儿�
     assert.equal(styleMap.has('--bg-canvas'), false, '超时后清理内联变量交给 :root 兜底');
     assert.equal(styleMap.get('--bg-canvas') ?? '', '');
     assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'), '超时后移除 boot <style>');
-    assert.equal(dataset.themePreset, 'never-installed-pack', '保留 preset id 属性以便日后装回插件可恢复');
+    assert.equal(dataset.themePreset, 'base', '超时回落后 DOM data-theme-preset 应重置为实际生效的 base');
+    assert.equal(store.get('pibot:theme-preset'), 'never-installed-pack', '保留 localStorage preset 键以便日后装回插件恢复');
+    assert.equal(
+      Object.keys(dataset).filter((k) => k.startsWith('skin') && k.length > 4).length,
+      0,
+      '超时回落后应清掉所有 data-skin-* 属性',
+    );
     const cleared = JSON.parse(store.get('pibot:skin-boot')!);
     assert.deepEqual(cleared.light, {}, '超时后快照变量被清空，下次刷新不再闪孤儿皮肤');
     assert.deepEqual(cleared.dark, {});
@@ -1272,4 +1279,119 @@ test('GeneralTab 只保留外观明暗切换、CommandPalette 只保留明暗三
   assert.ok(paletteHtml.includes('role="dialog"'));
   assert.ok(paletteHtml.includes('data-palette-index'), 'CommandPalette 正常渲染命令列表');
   assert.ok(!paletteHtml.includes('主题风格：'), 'CommandPalette 不再内置主题风格命令（由主题插件 ctx.commands.register 注册）');
+});
+
+test('hasExplicitStoredThemePreset 与非显式 base 快照保护：缺键回落不覆盖非 base 快照，显式 base 正常清理', () => {
+  const makeStore = (entries: Record<string, string>) => {
+    const map = new Map(Object.entries(entries));
+    return { getItem: (k: string) => (map.has(k) ? map.get(k)! : null) };
+  };
+  assert.equal(themeMod.hasExplicitStoredThemePreset(makeStore({})), false);
+  assert.equal(themeMod.hasExplicitStoredThemePreset(makeStore({ 'pibot:theme-preset': '   ' })), false);
+  assert.equal(themeMod.hasExplicitStoredThemePreset(makeStore({ 'pibot:theme-preset': 'base' })), true);
+  assert.equal(themeMod.hasExplicitStoredThemePreset(makeStore({ 'pibot:theme-preset': 'imessage' })), true);
+
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const nonBaseSnap = JSON.stringify({
+    v: 1,
+    skin: 'imessage',
+    light: { '--bg-canvas': '#ddeeff' },
+    dark: { '--bg-canvas': '#112233' },
+    dataAttrs: { 'data-theme-preset': 'imessage', 'data-skin-bubble': 'on' },
+    css: '[data-theme-preset="imessage"] body { color: blue; }',
+  });
+  const { doc } = createFakeDocument();
+  const { win, store } = createFakeWindow({ 'pibot:skin-boot': nonBaseSnap });
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+  try {
+    // 缺键默认回落 base 时，不得覆盖已存在的非 base pibot:skin-boot 快照
+    themeMod.applyThemeToDocument('light', false);
+    assert.equal(store.get('pibot:skin-boot'), nonBaseSnap);
+
+    // 完全空存储时，也不得写入空的 skin:'base' 污染首装快照键
+    store.delete('pibot:skin-boot');
+    themeMod.applyThemeToDocument('light', false);
+    assert.equal(store.has('pibot:skin-boot'), false);
+
+    // 显式选择 base 时，正常清理快照
+    store.set('pibot:skin-boot', nonBaseSnap);
+    store.set('pibot:theme-preset', 'base');
+    themeMod.applyThemeToDocument('light', false);
+    const cleared = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.equal(cleared.skin, 'base');
+    assert.deepEqual(cleared.light, {});
+  } finally {
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+  }
+});
+
+test('settleThemeFallbackNow 立即取消宽限计时器、清理 DOM/属性/快照，且后续渲染不再重启跳变', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+  const snap = {
+    v: 1,
+    skin: 'missing-pack',
+    light: { '--bg-canvas': '#abcdef' },
+    dark: { '--bg-canvas': '#123456' },
+    dataAttrs: { 'data-theme-preset': 'missing-pack', 'data-skin-bubble': 'on', 'data-skin-glass': 'on' },
+    css: '[data-theme-preset="missing-pack"] body { background: #abcdef; }',
+  };
+  const { doc, dataset, styleMap, elements } = createFakeDocument();
+  const { win, store } = createFakeWindow({
+    'pibot:theme': 'light',
+    'pibot:theme-preset': 'missing-pack',
+    'pibot:skin-boot': JSON.stringify(snap),
+  });
+  dataset.themePreset = 'missing-pack';
+  dataset.skinBubble = 'on';
+  dataset.skinGlass = 'on';
+  dataset.skinMotion = 'ios';
+  dataset.skinFontScale = '110';
+  doc.documentElement.style.setProperty('--bg-canvas', '#abcdef');
+  const bootEl = doc.createElement('style');
+  bootEl.id = 'pibot-theme-boot-css';
+  bootEl.textContent = snap.css;
+  doc.head.appendChild(bootEl);
+  const packEl = doc.createElement('style');
+  packEl.setAttribute('data-theme-pack-css', 'missing-pack');
+  packEl.textContent = snap.css;
+  doc.head.appendChild(packEl);
+  (globalThis as any).__PI_BOT_BOOT_VARS__ = ['--bg-canvas'];
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+  try {
+    themeMod.applyThemeToDocument('light', false, { unregisteredGraceMs: 40 });
+    assert.equal(styleMap.get('--bg-canvas'), '#abcdef');
+
+    themeMod.settleThemeFallbackNow();
+    assert.equal(styleMap.has('--bg-canvas'), false);
+    assert.equal(dataset.themePreset, 'base');
+    assert.equal(dataset.skinBubble, undefined);
+    assert.equal(dataset.skinGlass, undefined);
+    assert.equal(dataset.skinMotion, undefined);
+    assert.equal(dataset.skinFontScale, undefined);
+    assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'));
+    assert.ok(!elements.some((el) => el.attrs['data-theme-pack-css']));
+    assert.equal(store.get('pibot:theme-preset'), 'missing-pack', '保留 preset 键供下次恢复');
+    const cleared = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.equal(cleared.skin, 'base');
+    assert.deepEqual(cleared.light, {});
+
+    // 后续再次 applyThemeToDocument 与经过宽限时间后均保持 base，不跳变、不残留属性
+    themeMod.applyThemeToDocument('light', false, { unregisteredGraceMs: 20 });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(dataset.themePreset, 'base');
+    assert.equal(dataset.skinBubble, undefined);
+    assert.equal(styleMap.has('--bg-canvas'), false);
+  } finally {
+    themeMod.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
 });

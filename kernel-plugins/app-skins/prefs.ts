@@ -1,4 +1,4 @@
-import { isPresetSelection, type PresetSelection } from './skins/packs';
+import { isPresetSelection, type PresetSelection, type SkinPresetId } from './skins/packs';
 import type { ImAccentId } from './skins/imessage';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
@@ -36,9 +36,11 @@ export const ICON_SURFACES: readonly IconSurfacePref[] = ['theme', 'solid', 'tin
 export const ICON_SHAPES: readonly IconShapePref[] = ['theme', 'rounded', 'squircle', 'circle'];
 export const FONT_SCALES: readonly FontScale[] = [90, 100, 110];
 
+export const DEFAULT_SKIN_PRESET: SkinPresetId = 'imessage';
+
 export function defaultPrefs(config?: Record<string, unknown>): SkinPrefs {
   const cfgPreset = config?.defaultSkin ?? config?.defaultPreset;
-  const preset: PresetSelection = isPresetSelection(cfgPreset) ? cfgPreset : 'imessage';
+  const preset: PresetSelection = isPresetSelection(cfgPreset) ? cfgPreset : DEFAULT_SKIN_PRESET;
   const accent = ACCENT_IDS.includes(config?.defaultAccent as ImAccentId)
     ? (config?.defaultAccent as ImAccentId)
     : 'blue';

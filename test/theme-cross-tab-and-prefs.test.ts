@@ -654,6 +654,9 @@ test('#1092: cross-tab localStorage.clear() resets prefs without re-seeding clea
       if (snapRaw) {
         const snap = JSON.parse(snapRaw) as { skin?: string; dataAttrs?: Record<string, string> };
         assert.equal(snap.skin, 'base');
+        assert.equal(snap.dataAttrs?.['data-skin-bubble'], undefined);
+        assert.equal(snap.dataAttrs?.['data-skin-mobile-full'], undefined);
+        assert.equal(snap.dataAttrs?.['data-skin-glass'], undefined);
         assert.equal(snap.dataAttrs?.['data-skin-font-scale'], undefined);
       }
       const sizeBefore = store.size;
