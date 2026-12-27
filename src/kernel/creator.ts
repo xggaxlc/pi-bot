@@ -19,7 +19,14 @@ import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { realpathIfExists } from '../domain/path-normalize.js';
 import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
-import { computePresetPluginState, swapPluginDirectorySafely } from './creator-state.js';
+import {
+  cloneRegistryRow,
+  computePresetPluginState,
+  restoreApplyDraftStateAfterFailure,
+  restoreLiveDirectoryKeepingNodeModules,
+  swapPluginDirectorySafely,
+} from './creator-state.js';
+import { withPluginLock } from './plugin-locks.js';
 import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile, testDraftLocked } from './creator-package.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
@@ -87,7 +94,6 @@ export class KernelPluginCreatorService {
   private readonly npmInstallTimeoutMs: number;
   private readonly runNpm: NpmInstallRunner;
   private readonly now: () => number;
-  private readonly pluginLocks = new Map<string, Promise<unknown>>();
 
   constructor(options: KernelPluginCreatorOptions) {
     this.kernel = options.kernel;
@@ -100,17 +106,6 @@ export class KernelPluginCreatorService {
     this.npmInstallTimeoutMs = options.npmInstallTimeoutMs ?? DEFAULT_NPM_INSTALL_TIMEOUT_MS;
     this.runNpm = options.runNpm ?? defaultRunNpmInstall;
     this.now = options.now ?? (() => Date.now());
-  }
-
-  private withPluginLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.pluginLocks.get(id) ?? Promise.resolve();
-    const next = prev.then(fn, fn);
-    const tail = next.then(() => undefined, () => undefined);
-    this.pluginLocks.set(id, tail);
-    void tail.finally(() => {
-      if (this.pluginLocks.get(id) === tail) this.pluginLocks.delete(id);
-    });
-    return next;
   }
 
   catalog(): KernelPluginCatalogResponse {
@@ -244,7 +239,7 @@ export class KernelPluginCreatorService {
     replaceAll?: boolean;
   }): Promise<KernelCreatorSaveResult> {
     const id = assertSafePluginId(input.id);
-    return await this.withPluginLock(id, async () => {
+    return await withPluginLock(id, async () => {
       this.assertNotBuiltin(id, 'modify draft for');
 
       fs.mkdirSync(this.draftsDir, { recursive: true });
@@ -340,7 +335,7 @@ export class KernelPluginCreatorService {
         kernel: this.kernel,
         draftsDir: this.draftsDir,
         dryRunTimeoutMs: this.dryRunTimeoutMs,
-        runWithPluginLock: (id, fn) => this.withPluginLock(id, fn),
+        runWithPluginLock: (id, fn) => withPluginLock(id, fn),
         validateDirectory: (d, i) => this.validateDirectory(d, i),
       },
       input,
@@ -351,7 +346,7 @@ export class KernelPluginCreatorService {
     id: string; enable?: boolean; scope?: ExtensionScope; config?: Record<string, unknown>; discardDraft?: boolean; draftHash?: string;
   }): Promise<KernelCreatorApplyResult> {
     const id = assertSafePluginId(input.id);
-    return await this.withPluginLock(id, async () => {
+    return await withPluginLock(id, async () => {
       this.assertNotBuiltin(id, 'overwrite');
       const draftDir = path.join(this.draftsDir, id);
       if (!fs.existsSync(draftDir)) return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
@@ -367,7 +362,7 @@ export class KernelPluginCreatorService {
         Object.entries({ enabled: input.enable, scope: input.scope, config: input.config })
           .filter(([, v]) => v !== undefined),
       );
-      const prevRegistry = this.kernel.db.getRegistry(id);
+      const prevRegistry = cloneRegistryRow(this.kernel.db.getRegistry(id));
       // Pre-check merged config size before touching live code, backups, or registry state.
       computePresetPluginState(id, prevRegistry, presetPatch);
 
@@ -375,6 +370,8 @@ export class KernelPluginCreatorService {
       const liveDir = path.join(this.pluginsDir, id);
       const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
       let backupId: string | undefined;
+      let presetApplied = false;
+      let reloadedPlugin: KernelCreatorApplyResult['plugin'];
       try {
         copyPluginDirectoryTree(draftDir, stagingDir, DRAFT_COPY_OPTIONS);
         backupId = await swapPluginDirectorySafely({
@@ -385,28 +382,24 @@ export class KernelPluginCreatorService {
           stagingDir,
           backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
           afterSwap: async () => {
-            // Always run under the kernel lock so first-time installs default to enabled
+            // Runs while holding the per-plugin lock so first-time installs default to enabled
             // while overwrites without explicit patch keep their existing registry state.
-            await this.kernel.presetPluginState(id, presetPatch);
+            await this.kernel.presetPluginStateUnlocked(id, presetPatch);
+            presetApplied = true;
+            // Reload inside the swap failure boundary: if it throws, swapPluginDirectorySafely
+            // restores the previous live directory (and its node_modules) before rethrowing.
+            reloadedPlugin = await this.kernel.reloadPluginUnlocked(id);
           },
         });
       } catch (error) {
         // Do NOT rmSync(stagingDir) here: swapPluginDirectorySafely cleans staging when safe and
         // intentionally preserves it (with node_modules) when the last dependency copy is inside.
-        // presetPluginState only writes at its final upsert; on throw it wrote nothing,
-        // so keep any registry row (including concurrent updates) unless this was a first install.
-        if (!prevRegistry && this.kernel.db.getRegistry(id)) {
-          try {
-            this.kernel.db.deletePluginData(id);
-          } catch (cleanupErr) {
-            log.warn(`Failed to clean first-install registry row after applyDraft failure for ${id}`, cleanupErr);
-          }
-        }
+        await restoreApplyDraftStateAfterFailure(this.kernel, id, prevRegistry, presetApplied);
         throw error;
       }
 
       const safeMode = this.kernel.isSafeMode();
-      const plugin = await this.kernel.reloadPlugin(id);
+      const plugin = reloadedPlugin;
       const reloaded = !safeMode && Boolean(plugin);
       const failed = plugin?.status === 'error';
       const bundleError = !failed
@@ -431,7 +424,7 @@ export class KernelPluginCreatorService {
 
   async rollback(rawId: string, stamp?: string): Promise<KernelCreatorRollbackResult> {
     const id = assertSafePluginId(rawId);
-    return await this.withPluginLock(id, async () => {
+    return await withPluginLock(id, async () => {
       this.assertNotBuiltin(id, 'rollback');
       const backups = this.listBackups(id);
       if (backups.length === 0) return { ok: false, id, error: `No backups found for kernel plugin '${id}'` };
@@ -483,24 +476,49 @@ export class KernelPluginCreatorService {
           stagingDir,
           backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
           afterSwap: async () => {
-            reloadedPlugin = await this.kernel.reloadPlugin(id);
+            reloadedPlugin = await this.kernel.reloadPluginUnlocked(id);
           },
         });
       } catch (error) {
         // swapPluginDirectorySafely already cleaned staging or preserved it if it holds the only node_modules.
         try {
-          await this.kernel.reloadPlugin(id);
+          await this.kernel.reloadPluginUnlocked(id);
         } catch {
           // best-effort reload of restored previous live version
         }
         return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
       }
 
-      const plugin = reloadedPlugin ?? (await this.kernel.reloadPlugin(id));
+      const plugin = reloadedPlugin ?? (await this.kernel.reloadPluginUnlocked(id));
       if (plugin?.status === 'error') {
-        const hint = depsMatch
-          ? ''
-          : 'Dependencies changed in this backup and do not match the previous node_modules; run install-deps to install matching dependencies and recover. ';
+        // A backup whose declared dependencies match the previous live install (or that declares
+        // none at all) failed to load: treat it as a corrupt backup and put the previous live
+        // directory back instead of leaving a broken plugin in live. When declared dependencies
+        // differ, keep the restored backup so install-deps can recover it in place.
+        if (depsMatch || !backupDeclaresDeps) {
+          const backupError = plugin.error ?? 'Restored plugin failed to load';
+          let previousPlugin: KernelCreatorRollbackResult['plugin'];
+          let restoreError: unknown;
+          try {
+            restoreLiveDirectoryKeepingNodeModules(this.backupsDir, this.pluginsDir, id, backupId);
+            previousPlugin = await this.kernel.reloadPluginUnlocked(id);
+          } catch (error) {
+            restoreError = error;
+          }
+          const previousNote = restoreError
+            ? `Previous live version could not be restored: ${errorText(restoreError)}`
+            : previousPlugin?.status === 'error'
+              ? `Previous live version was restored but also fails to load: ${previousPlugin.error ?? backupError}`
+              : 'Previous live version was restored and reloaded.';
+          return {
+            ok: false,
+            id,
+            ...(backupId ? { backupId } : {}),
+            ...(previousPlugin ? { plugin: previousPlugin } : {}),
+            error: `Backup '${chosen!.stamp}' failed to load after rollback (${backupError}). ${previousNote}`,
+          };
+        }
+        const hint = 'Dependencies changed in this backup and do not match the previous node_modules; run install-deps to install matching dependencies and recover. ';
         return {
           ok: false,
           id,
@@ -530,7 +548,7 @@ export class KernelPluginCreatorService {
     options?: { allowScripts?: boolean; timeoutMs?: number },
   ): Promise<KernelPluginInstallDepsResult> {
     const id = assertSafePluginId(rawId);
-    return await this.withPluginLock(id, () => this.installDepsUnlocked(id, options));
+    return await withPluginLock(id, () => this.installDepsUnlocked(id, options));
   }
 
   private async installDepsUnlocked(
@@ -594,7 +612,7 @@ export class KernelPluginCreatorService {
     }
     this.kernel.clientBundler.invalidate(id);
     const safeMode = this.kernel.isSafeMode();
-    const plugin = await this.kernel.reloadPlugin(id);
+    const plugin = await this.kernel.reloadPluginUnlocked(id);
     const reloaded = !safeMode && Boolean(plugin);
     const failed = plugin?.status === 'error';
     if (!failed && !safeMode && plugin?.clientEntry) {
@@ -632,14 +650,14 @@ export class KernelPluginCreatorService {
     uninstall?: boolean;
   }): Promise<KernelCreatorManageResult & { trashPath?: string; output?: string }> {
     const id = assertSafePluginId(input.id);
-    return await this.withPluginLock(id, async () => {
+    return await withPluginLock(id, async () => {
       if (input.uninstall) {
         this.assertNotBuiltin(id, 'uninstall');
         const liveDir = path.join(this.pluginsDir, id);
         if (!this.kernel.getPluginLocation(id) && !fs.existsSync(liveDir)) {
           return { ok: false, id, error: `Kernel plugin '${id}' is not installed` };
         }
-        await this.kernel.removePlugin(id);
+        await this.kernel.removePluginUnlocked(id);
         let trashPath: string | undefined;
         if (fs.existsSync(liveDir)) {
           const nowMs = this.now();
@@ -677,7 +695,7 @@ export class KernelPluginCreatorService {
         const plugin = this.kernel.getPlugin(id);
         return { ok: true, id, ...(plugin ? { plugin } : {}), ...installMeta };
       }
-      const plugin = await this.kernel.updatePluginState(id, {
+      const plugin = await this.kernel.updatePluginStateUnlocked(id, {
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
         ...(input.scope !== undefined ? { scope: input.scope } : {}),
         ...(input.config !== undefined ? { config: input.config } : {}),
@@ -692,10 +710,10 @@ export class KernelPluginCreatorService {
   // ── Internal helpers ───────────────────────────────────────────────────────
 
   importPackageZip(zipBytes: Buffer): Promise<KernelCreatorImportPackageResult> {
-    return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => this.withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
+    return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
   }
   previewDraft(rawId: string): Promise<KernelCreatorImportPackageResult> {
-    return buildDraftPreview(this.kernel, this.draftsDir, rawId, (id, fn) => this.withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
+    return buildDraftPreview(this.kernel, this.draftsDir, rawId, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
   }
 
   private assertNotBuiltin(id: string, action: string): void {

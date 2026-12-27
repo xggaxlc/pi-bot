@@ -513,7 +513,7 @@ test('K4 (#43): when restoration fails and no node_modules exist, error omits pr
     }
     return origRename(src, dest);
   }) as typeof fs.renameSync);
-  t.mock.method(env.kernel, 'presetPluginState', async () => {
+  t.mock.method(env.kernel, 'presetPluginStateUnlocked', async () => {
     throw new Error('simulated preset failure');
   });
 

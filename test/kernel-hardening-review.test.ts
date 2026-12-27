@@ -170,12 +170,12 @@ test('hardening creator: failed applyDraft preset restore does not delete existi
   assert.equal(saved.ok, true, saved.errors.join('; '));
 
   // Inject presetPluginState failure after code swap.
-  const origPreset = kernel.presetPluginState.bind(kernel);
-  (kernel as unknown as { presetPluginState: unknown }).presetPluginState = async () => {
+  const origPreset = kernel.presetPluginStateUnlocked.bind(kernel);
+  (kernel as unknown as { presetPluginStateUnlocked: unknown }).presetPluginStateUnlocked = async () => {
     throw new Error('simulated db failure during preset');
   };
   await assert.rejects(() => creator.applyDraft({ id: 'nm-safe' }), /simulated db failure/);
-  (kernel as unknown as { presetPluginState: unknown }).presetPluginState = origPreset;
+  (kernel as unknown as { presetPluginStateUnlocked: unknown }).presetPluginStateUnlocked = origPreset;
 
   assert.equal(JSON.parse(fs.readFileSync(path.join(liveDir, 'plugin.json'), 'utf8')).version, '1.0.0');
   assert.equal(
