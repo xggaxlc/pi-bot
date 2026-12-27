@@ -7,7 +7,10 @@ import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot
 import { PI_BOT_CLIENT_EXPORTS } from '../src/contracts/kernel-client.js';
 import * as contractsBarrel from '../src/contracts/index.js';
 import { renderer } from './helpers/web-render.js';
-import { parseAmbientModuleExports } from './helpers/dts-module-exports.js';
+import {
+  assertNoOtherAmbientModuleDeclarations,
+  parseAmbientModuleExports,
+} from './helpers/dts-module-exports.js';
 
 installSsrDialogPortal();
 
@@ -618,6 +621,11 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   // 5) kernel-plugins/types/pi-bot-client.d.ts 的值导出（运行时具名导出）必须与契约一致。
   //    用 AST 解析（不用正则切片）：注释/字符串里的假声明不算数；多个同名 declare module 块会被
   //    TS 声明合并，必须全部收出来并断言只允许一块（见 test/helpers/dts-module-exports.ts）。
+  assertNoOtherAmbientModuleDeclarations(
+    path.join(repoRoot, 'kernel-plugins'),
+    'types/pi-bot-client.d.ts',
+    'pi-bot/client',
+  );
   const dtsPath = path.join(repoRoot, 'kernel-plugins', 'types', 'pi-bot-client.d.ts');
   const dts = parseAmbientModuleExports(fs.readFileSync(dtsPath, 'utf8'), 'pi-bot/client', dtsPath, {
     // 真实 d.ts 里 React Props 等接口带 extends 但与被测 default 导出无关，只对 PiBotClientSdk 严格 fail-closed。

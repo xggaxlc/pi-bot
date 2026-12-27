@@ -557,4 +557,117 @@ describe('Kernel creator rollback hardening (applyDraft / rollback / locks / .nm
     assert.equal(env.kernel.getPlugin(id), undefined);
     assert.equal(fs.existsSync(path.join(env.pluginsDir, id)), false);
   });
+
+  it('#1148: rollback load failure with full 5 backups keeps all original backups (including oldest target) and lets the target be retried', async (t) => {
+    const env = makeEnv();
+    await env.kernel.start();
+    t.after(() => env.kernel.stop());
+    const id = 'kh-rollback-full-oldest-fail';
+
+    for (const version of ['1.0.0', '2.0.0', '3.0.0', '4.0.0', '5.0.0', '6.0.0']) {
+      await saveVersion(env, id, version, { 'marker.txt': `v${version}` });
+      const applied = await withTimeout(env.creator.applyDraft({ id }), 12000, `applyDraft ${version}`);
+      assert.equal(applied.ok, true, (applied.errors ?? []).join('; '));
+    }
+
+    const backupsBefore = env.creator.listBackups(id);
+    assert.equal(backupsBefore.length, 5);
+    assert.deepEqual(backupsBefore.map((b) => b.version), ['5.0.0', '4.0.0', '3.0.0', '2.0.0', '1.0.0']);
+    const stampsBefore = backupsBefore.map((b) => b.stamp);
+    const oldest = backupsBefore.at(-1)!;
+    const oldestDir = path.join(env.backupsDir, id, oldest.stamp);
+    const origEntry = fs.readFileSync(path.join(oldestDir, 'index.ts'), 'utf8');
+    const corruptEntry = "throw new Error('full-cap oldest backup boom');\nexport default { apply() {} };\n";
+    fs.writeFileSync(path.join(oldestDir, 'index.ts'), corruptEntry, 'utf8');
+
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const rolled = await withTimeout(env.creator.rollback(id, oldest.stamp), 15000, `rollback oldest fail #${attempt}`);
+      assert.equal(rolled.ok, false);
+      assert.match(rolled.error ?? '', /full-cap oldest backup boom/);
+      assert.match(rolled.error ?? '', /Previous live version was restored and reloaded/);
+      assert.equal(JSON.parse(fs.readFileSync(path.join(env.pluginsDir, id, 'plugin.json'), 'utf8')).version, '6.0.0');
+      assert.equal(fs.readFileSync(path.join(env.pluginsDir, id, 'marker.txt'), 'utf8'), 'v6.0.0');
+      assert.equal(env.kernel.getPlugin(id)?.version, '6.0.0');
+      assert.equal(env.kernel.getPlugin(id)?.status, 'active');
+      assert.equal(fs.existsSync(oldestDir), true);
+      assert.equal(fs.readFileSync(path.join(oldestDir, 'index.ts'), 'utf8'), corruptEntry);
+      assert.deepEqual(env.creator.listBackups(id).map((b) => b.stamp), stampsBefore);
+      assert.deepEqual(env.creator.listBackups(id).map((b) => b.version), ['5.0.0', '4.0.0', '3.0.0', '2.0.0', '1.0.0']);
+      assert.deepEqual(dotEntries(env.pluginsDir), []);
+    }
+
+    // Repairing the oldest backup and retrying with the exact same stamp succeeds and then rotates normally.
+    fs.writeFileSync(path.join(oldestDir, 'index.ts'), origEntry, 'utf8');
+    const retried = await withTimeout(env.creator.rollback(id, oldest.stamp), 15000, 'rollback oldest retry success');
+    assert.equal(retried.ok, true, retried.error);
+    assert.equal(retried.restoredFrom, oldest.stamp);
+    assert.equal(env.kernel.getPlugin(id)?.version, '1.0.0');
+    assert.equal(env.kernel.getPlugin(id)?.status, 'active');
+    const afterSuccess = env.creator.listBackups(id);
+    assert.equal(afterSuccess.length, 5);
+    assert.deepEqual(afterSuccess.map((b) => b.version), ['6.0.0', '5.0.0', '4.0.0', '3.0.0', '2.0.0']);
+  });
+
+  it('#1148: repeated failed rollbacks to a corrupt backup never evict other backups (full 5-cap and 4-backup cases)', async (t) => {
+    const env = makeEnv();
+    await env.kernel.start();
+    t.after(() => env.kernel.stop());
+
+    // Full 5 backups [V5..V1], live V6: 5 consecutive failures against V5 leave [V5..V1] untouched.
+    const fullId = 'kh-rollback-repeat-fail-full';
+    for (const version of ['1.0.0', '2.0.0', '3.0.0', '4.0.0', '5.0.0', '6.0.0']) {
+      await saveVersion(env, fullId, version);
+      const applied = await withTimeout(env.creator.applyDraft({ id: fullId }), 12000, `applyDraft ${fullId} ${version}`);
+      assert.equal(applied.ok, true, (applied.errors ?? []).join('; '));
+    }
+    const fullBefore = env.creator.listBackups(fullId);
+    const fullStampsBefore = fullBefore.map((b) => b.stamp);
+    const v5Backup = fullBefore[0]!;
+    fs.writeFileSync(
+      path.join(env.backupsDir, fullId, v5Backup.stamp, 'index.ts'),
+      "throw new Error('corrupt v5 repeat fail');\nexport default { apply() {} };\n",
+      'utf8',
+    );
+    for (let i = 1; i <= 5; i += 1) {
+      const rolled = await withTimeout(env.creator.rollback(fullId, v5Backup.stamp), 15000, `repeat fail full #${i}`);
+      assert.equal(rolled.ok, false);
+      assert.match(rolled.error ?? '', /corrupt v5 repeat fail/);
+      assert.equal(env.kernel.getPlugin(fullId)?.version, '6.0.0');
+      assert.equal(env.kernel.getPlugin(fullId)?.status, 'active');
+      assert.deepEqual(env.creator.listBackups(fullId).map((b) => b.stamp), fullStampsBefore);
+      assert.deepEqual(env.creator.listBackups(fullId).map((b) => b.version), ['5.0.0', '4.0.0', '3.0.0', '2.0.0', '1.0.0']);
+    }
+
+    // 4 backups [V4..V1], live V5: 1st failure keeps routine V5 backup (5 total), later failures keep all 5 intact.
+    const fourId = 'kh-rollback-repeat-fail-four';
+    for (const version of ['1.0.0', '2.0.0', '3.0.0', '4.0.0', '5.0.0']) {
+      await saveVersion(env, fourId, version);
+      const applied = await withTimeout(env.creator.applyDraft({ id: fourId }), 12000, `applyDraft ${fourId} ${version}`);
+      assert.equal(applied.ok, true, (applied.errors ?? []).join('; '));
+    }
+    const fourBefore = env.creator.listBackups(fourId);
+    assert.equal(fourBefore.length, 4);
+    const v4Backup = fourBefore[0]!;
+    fs.writeFileSync(
+      path.join(env.backupsDir, fourId, v4Backup.stamp, 'index.ts'),
+      "throw new Error('corrupt v4 repeat fail');\nexport default { apply() {} };\n",
+      'utf8',
+    );
+    const first = await withTimeout(env.creator.rollback(fourId, v4Backup.stamp), 15000, 'repeat fail four #1');
+    assert.equal(first.ok, false);
+    const afterFirst = env.creator.listBackups(fourId);
+    assert.equal(afterFirst.length, 5);
+    assert.deepEqual(afterFirst.map((b) => b.version), ['5.0.0', '4.0.0', '3.0.0', '2.0.0', '1.0.0']);
+    const stampsAfterFirst = afterFirst.map((b) => b.stamp);
+
+    for (let i = 2; i <= 4; i += 1) {
+      const rolled = await withTimeout(env.creator.rollback(fourId, v4Backup.stamp), 15000, `repeat fail four #${i}`);
+      assert.equal(rolled.ok, false);
+      assert.equal(env.kernel.getPlugin(fourId)?.version, '5.0.0');
+      assert.equal(env.kernel.getPlugin(fourId)?.status, 'active');
+      assert.deepEqual(env.creator.listBackups(fourId).map((b) => b.stamp), stampsAfterFirst);
+      assert.deepEqual(env.creator.listBackups(fourId).map((b) => b.version), ['5.0.0', '4.0.0', '3.0.0', '2.0.0', '1.0.0']);
+    }
+    assert.deepEqual(dotEntries(env.pluginsDir), []);
+  });
 });

@@ -12,7 +12,7 @@
  * PR #1143 第三轮（Gemini 复核）起改为**严格白名单（fail-closed）**，不再手工模拟 TS 类型/值空间：
  * `declare module '<specifier>'` 块内只接受真实 `kernel-plugins/types/pi-bot-client.d.ts` 使用的语句形态，
  * 其余任何 TS 语法一律抛错——
- * - 只允许 `import type …`（`stmt.importKind === 'type'`；非 type 的 import 抛错）；
+ * - 只允许 `import type …`（`stmt.importKind === 'type'`；非 type 的 import 抛错），且来源须在白名单内（当前仅 `'react'`）；
  * - 只允许带 declaration、无 specifiers、无 source 的 `export`，且声明仅限：
  *   `export interface`（收集 interfaceFields，不计入 namedExports）、`export type`、
  *   `export const x: T;`（简单标识符 + 类型注解）、`export function`（.d.ts 里解析为 TSDeclareFunction，
@@ -41,7 +41,12 @@
  * - 三斜线 `/// <reference …>` 指令不进 AST 但能拉入外部声明合并进目标模块：入口按原始源码文本直接抛错
  *   （大小写不敏感 `/i`：`/// <Reference …>` / `///<reference …>` / tab 分隔 / CR 行尾等变体一视同仁）。
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { parseSync } from 'oxc-parser';
+
+/** 真实 kernel-plugins/types/pi-bot-client.d.ts 唯一合法的 `import type` 来源（第 12 行）。 */
+const ALLOWED_IMPORT_TYPE_SOURCES = new Set(['react']);
 
 type AstNode = { type: string; [key: string]: any };
 
@@ -403,6 +408,19 @@ export function parseAmbientModuleExports(
               `${fileName} 不允许非 type-only 的 import（fail-closed 白名单只接受 import type …）`,
             );
           }
+          const sourceNode = stmt.source as AstNode | undefined;
+          const sourceValue =
+            sourceNode &&
+            (sourceNode.type === 'Literal' || sourceNode.type === 'StringLiteral') &&
+            typeof sourceNode.value === 'string'
+              ? sourceNode.value
+              : undefined;
+          if (sourceValue === undefined || !ALLOWED_IMPORT_TYPE_SOURCES.has(sourceValue)) {
+            throw new Error(
+              `${fileName} 的 import type 来源 ${JSON.stringify(sourceValue ?? null)} 不在白名单内` +
+                `（fail-closed；仅允许 ${[...ALLOWED_IMPORT_TYPE_SOURCES].sort().join(', ')}）`,
+            );
+          }
           for (const spec of stmt.specifiers ?? []) {
             const { local: localBinding } = spec as { local?: AstNode };
             const localName = localBinding?.name;
@@ -477,4 +495,93 @@ export function parseAmbientModuleExports(
   }
 
   return { namedExports, hasDefaultExport, moduleBlockCount, interfaceFields, defaultTypeName };
+}
+
+function hasAmbientModuleDeclaration(node: any, specifier: string): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) {
+    return node.some((child) => hasAmbientModuleDeclaration(child, specifier));
+  }
+  if (typeof node.type !== 'string') return false;
+  if (node.type === 'TSModuleDeclaration') {
+    const id = node.id;
+    const isStringLiteral = id?.type === 'Literal' || id?.type === 'StringLiteral';
+    if (isStringLiteral && id.value === specifier) {
+      return true;
+    }
+  }
+  for (const key of Object.keys(node)) {
+    if (key === 'type' || key === 'start' || key === 'end' || key === 'span') continue;
+    if (hasAmbientModuleDeclaration(node[key], specifier)) return true;
+  }
+  return false;
+}
+
+/**
+ * 扫描 `rootDir` 下所有 `.d.ts`（含 `.d.mts` / `.d.cts` 与子目录），断言除
+ * `allowedRelativePath` 外没有其它文件声明 `module '<specifier>'`（含嵌套块与三斜线引用，fail-closed）。
+ * 防止在 `kernel-plugins/` 下新增 `.d.ts` 通过 TS 声明合并绕过五方一致性校验。
+ */
+export function assertNoOtherAmbientModuleDeclarations(
+  rootDir: string,
+  allowedRelativePath: string,
+  specifier: string,
+): void {
+  const normalizedAllowed = allowedRelativePath.replace(/\\/g, '/');
+  const violations: string[] = [];
+  const visitedDirs = new Set<string>();
+
+  const walk = (dir: string): void => {
+    const realDir = fs.realpathSync(dir);
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
+
+    const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const fullPath = path.join(dir, entry.name);
+      const rel = path.relative(rootDir, fullPath).replace(/\\/g, '/');
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch (err) {
+        if (/\.d\.[cm]?ts$/i.test(entry.name)) {
+          violations.push(`${rel} 无法读取（fail-closed）：${String(err)}`);
+        }
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(fullPath);
+        continue;
+      }
+      if (!stat.isFile() || !/\.d\.[cm]?ts$/i.test(entry.name)) continue;
+      if (rel === normalizedAllowed) continue;
+
+      const source = fs.readFileSync(fullPath, 'utf8');
+      if (/\/\/\/\s*<reference\s/i.test(source)) {
+        violations.push(
+          `${rel} 含有三斜线 /// <reference …> 指令（可能拉入外部声明合并进 '${specifier}'，fail-closed）`,
+        );
+        continue;
+      }
+      const { program, errors } = parseSync(fullPath, source);
+      const fatal = (errors ?? []).filter((e: any) => (e?.severity ?? 'Error') === 'Error');
+      if (fatal.length > 0) {
+        const first: any = fatal[0];
+        violations.push(`${rel} 解析失败（共 ${fatal.length} 条，fail-closed）：${first.message}`);
+        continue;
+      }
+      if (hasAmbientModuleDeclaration(program, specifier)) {
+        violations.push(
+          `${rel} 声明了 module '${specifier}'（会与 ${normalizedAllowed} 发生 TS 声明合并，fail-closed）`,
+        );
+      }
+    }
+  };
+
+  walk(rootDir);
+  if (violations.length > 0) {
+    throw new Error(
+      `${rootDir} 发现可能绕过 '${specifier}' 声明守卫的额外类型文件：\n- ${violations.join('\n- ')}`,
+    );
+  }
 }
