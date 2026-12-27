@@ -271,7 +271,8 @@ test('repo manifests: real --check-partition passes and fast+slow equals full te
     'test/feishu-flow-acp-queue.test.ts',
     'test/feishu-send-retry.test.ts',
     'test/feishu-send-timeouts.test.ts',
-    'test/feishu-rebind-native.test.ts',
+    'test/feishu-rebind-native-switch.test.ts',
+    'test/feishu-rebind-native-queue.test.ts',
     'test/feishu-rebind-acp-queue.test.ts',
   ]) {
     assert.ok(r.slowFiles.includes(splitFile), `expected ${splitFile} in slow`);

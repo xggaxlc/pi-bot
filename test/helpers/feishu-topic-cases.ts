@@ -1,10 +1,10 @@
 /**
- * Feishu step 1, end to end: the new topic for a new owner does not open. The group and the web are told, the retries
- * slow down, nothing runs early, and a bot in the trash is left alone until it is back. Feishu is a local fake.
+ * Shared test-case bodies split out of `test/feishu-topic.test.ts` so CI can run them in parallel.
+ * Assertions are verbatim from the original file; positive retry/overdue waits poll `until()` instead of fixed sleeps.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bot, feishu, host, kinds, model, of, placed, row, say, sleep, until, world, type Host, type Kind, type World } from './helpers/feishu-e2e.js';
+import { bot, feishu, host, model, of, placed, row, say, sleep, until, world, type Host, type Kind, type World } from './feishu-e2e.js';
 
 const NAMES = JSON.stringify([['ou_owner', '甲'], ['ou_new', '乙']]);
 const OVERDUE = '新主人的话题还没开好，消息会先排着，正在重试。';
@@ -50,7 +50,7 @@ async function ranOnce(h: Host, b: string, kind: Kind, id: string) {
   }
 }
 
-for (const kind of kinds) {
+export function registerFeishuTopicTests(kind: Kind) {
   test(`${kind}: a topic that keeps failing: slower retries, one log line, a word on the web and in the group; then the message runs once`, async () => {
     const w = world();
     const { h, b } = await takenOver(w, kind, 'fail');
@@ -63,12 +63,16 @@ for (const kind of kinds) {
     for (const wait of [2, 4, 8, 16, 32, 60, 60]) {
       await advance(h, wait * 1000 - 700);
       assert.equal(await h.call('resets'), tries, `no retry before ${wait} s`);
-      await advance(h, 700);
+      await h.call('advance', { ms: 700 });
       tries += 1;
+      await until(async () => (await h.call('resets')) >= tries, `a retry after ${wait} s`);
       assert.equal(await h.call('resets'), tries, `a retry after ${wait} s`);
       elapsed += wait;
-      if (elapsed < 25) assert.equal(await lastError(h, b), '', `${elapsed} s: too early to alarm anybody`);
-      if (elapsed > 30) assert.equal(await lastError(h, b), OVERDUE, `${elapsed} s`);
+      if (elapsed < 25) {
+        await sleep(150);
+        assert.equal(await lastError(h, b), '', `${elapsed} s: too early to alarm anybody`);
+      }
+      if (elapsed > 30) await until(async () => (await lastError(h, b)) === OVERDUE, `${elapsed} s`);
     }
     assert.equal(warnings(h), 1, 'the same failure is logged once');
     assert.deepEqual(replies('a1'), [QUEUED], 'told once');

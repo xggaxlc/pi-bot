@@ -58,7 +58,17 @@ const db = (feishu as unknown as { deps: { db: typeof platform.db.db } }).deps.d
 const botDb = platform.db.db;
 let skew = 0;
 (feishu as any).now = () => Date.now() + skew;
+// `feishu.start()` already armed the interval with default `tickMs` (5000 ms) when bindings existed on boot;
+// clear and re-arm so restarted hosts actually poll at the test tick interval instead of waiting 5 s per tick.
+const rearmTick = () => {
+  const s = feishu as unknown as { timer?: ReturnType<typeof setInterval>; arm?: () => void };
+  if (!s.timer) return;
+  clearInterval(s.timer);
+  s.timer = undefined;
+  s.arm?.();
+};
 Object.assign(feishu.limits, { tickMs: 25 });
+rearmTick();
 
 const names = new Map<string, string>(JSON.parse(process.env.NAMES ?? '[["ou_owner","甲"]]'));
 const chats = new Map<string, unknown>(Object.entries(JSON.parse(process.env.CHATS ?? '{}')));
@@ -306,7 +316,11 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
     skew += a.ms;
     return true;
   },
-  limits: async (a) => Object.assign(feishu.limits, FEISHU_LIMITS, { tickMs: 25 }, a),
+  limits: async (a) => {
+    const next = Object.assign(feishu.limits, FEISHU_LIMITS, { tickMs: 25 }, a);
+    rearmTick();
+    return next;
+  },
   webSend: async (a) => {
     await platform.sendUserMessage({ botId: a.botId, threadId: await dmId(a.botId), text: a.text, ...(a.mode ? { mode: a.mode } : {}) });
     return true;

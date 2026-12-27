@@ -1,18 +1,17 @@
 /**
- * Feishu task F, end to end through a real platform process (native and ACP): a quote of the bot's own reply,
- * of a later part of a long reply, of a message sent on its own, of somebody else's message, and after an owner
- * change. Feishu is a local fake; nothing leaves the machine.
+ * Shared test-case bodies split out of `test/feishu-quote-e2e.test.ts` so CI can run them in parallel.
+ * Case bodies and assertions are verbatim from the original file.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installKernelModuleHooks } from '../src/kernel/module-hooks.js';
+import { installKernelModuleHooks } from '../../src/kernel/module-hooks.js';
 import {
-  bot, feishu, host, kinds, model, of, queued, release, running, say, sentRecorded, sleep, slow, until, world,
+  bot, feishu, host, model, of, queued, release, running, say, sentRecorded, sleep, slow, until, world,
   type Host, type Kind, type Post,
-} from './helpers/feishu-e2e.js';
+} from './feishu-e2e.js';
 
 installKernelModuleHooks();
-const { neutralizeFeishuBody } = await import('../kernel-plugins/feishu/server/prompt.js');
+const { neutralizeFeishuBody } = await import('../../kernel-plugins/feishu/server/prompt.js');
 
 const NAMES = JSON.stringify([['ou_owner', '甲'], ['ou_new', '乙']]);
 /** The fake Feishu endpoint returns `om_out_<call count>`, i.e. the 1-based position in `feishu.raw`. */
@@ -28,7 +27,7 @@ const seen = (kind: Kind, id: string) =>
   kind === 'native' ? model.lastUserTexts.at(-1)! : of(id)[0]!.markdown;
 const quoted = (prompt: string) => prompt.match(/<feishu-quote>\n([\s\S]*?)\n<\/feishu-quote>/)?.[1];
 
-for (const kind of kinds) {
+export function registerFeishuQuoteTests(kind: Kind) {
   test(`${kind}: quoting an ordinary reply shows its text in a separate quote block`, async () => {
     const w = world();
     const h = await host(w);

@@ -9,7 +9,7 @@ import {
   running, say, sleep, slow, told, until, world, type Kind,
 } from './feishu-e2e.js';
 
-export function registerFeishuFlowBasicTests(kind: Kind) {
+export function registerFeishuFlowDeliveryTests(kind: Kind) {
   test(`${kind}: one message, one reply call; duplicate delivery ignored; webhook inbox untouched`, async () => {
     const w = world();
     const h = await host(w);
@@ -74,7 +74,9 @@ export function registerFeishuFlowBasicTests(kind: Kind) {
     answered('d2', ['d1']);
     await h.stop();
   });
+}
 
+export function registerFeishuFlowApprovalTests(kind: Kind) {
   for (const decision of ['deny', 'allow'] as const) {
     test(`${kind}: approval parks the reply until it is decided (${decision}); after 2 minutes the group is told once`, async () => {
       const w = world();
@@ -134,42 +136,12 @@ export function registerFeishuFlowBasicTests(kind: Kind) {
   });
 }
 
-export function registerFeishuFlowQueueTests(kind: Kind) {
-  test(`${kind}: the two minutes count from the approval, not from the message`, async () => {
-    const w = world();
-    const h = await host(w);
-    const b = await bot(h, w, kind, { permissionMode: 'follow_policy' });
-    await say(h, b, 'w1', kind === 'native' ? 'HOLD NEED_APPROVAL' : 'DELAY_MS:1500 ASK_PERMISSION_BASH');
-    await running(h, 'w1', kind, b);
-    // The turn worked for a while before it needed an approval.
-    await h.call('shiftSubmitted', { id: 'w1', ms: 10 * 60_000 });
-    release();
-    await pendingApproval(h);
-    await sleep(500);
-    assert.equal(feishu.raw.length, 0, 'just parked');
-    await h.call('advance', { ms: 2 * 60_000 + 1_000 });
-    await until(() => feishu.raw.length === 1, 'notice');
-    assert.equal(feishu.raw[0]!.markdown, '这条要等主人在网页上审批后才能继续。');
-    await h.stop();
-  });
+export function registerFeishuFlowBasicTests(kind: Kind) {
+  registerFeishuFlowDeliveryTests(kind);
+  registerFeishuFlowApprovalTests(kind);
+}
 
-  test(`${kind}: an approval that is not this message's own causes no notice`, async () => {
-    const w = world();
-    const h = await host(w);
-    const b = await bot(h, w, kind);
-    await h.call('strayApproval', { botId: b });
-    await say(h, b, 'x1', slow(kind, 2500));
-    await running(h, 'x1', kind, b);
-    await h.call('advance', { ms: 3 * 60_000 });
-    await sleep(500);
-    assert.equal(feishu.raw.length, 0, JSON.stringify(feishu.raw));
-    release();
-    await until(() => feishu.raw.length === 1, 'reply');
-    answered('x1');
-    await h.stop();
-  });
-
-  for (const restart of [false, true]) {
+function registerFeishuFlowQueueEditCancelTests(kind: Kind, restart: boolean) {
     test(`${kind}: cancelling a queued message on the web settles it for good${restart ? ' (SIGKILL right after)' : ''}`, async () => {
       const w = world();
       let h = await host(w);
@@ -228,5 +200,51 @@ export function registerFeishuFlowQueueTests(kind: Kind) {
       else assert.match(of('h2')[0]!.markdown, /sender="甲" role="主人"/);
       await h.stop();
     });
-  }
+}
+
+export function registerFeishuFlowQueueNonCrashTests(kind: Kind) {
+  test(`${kind}: the two minutes count from the approval, not from the message`, async () => {
+    const w = world();
+    const h = await host(w);
+    const b = await bot(h, w, kind, { permissionMode: 'follow_policy' });
+    await say(h, b, 'w1', kind === 'native' ? 'HOLD NEED_APPROVAL' : 'DELAY_MS:1500 ASK_PERMISSION_BASH');
+    await running(h, 'w1', kind, b);
+    // The turn worked for a while before it needed an approval.
+    await h.call('shiftSubmitted', { id: 'w1', ms: 10 * 60_000 });
+    release();
+    await pendingApproval(h);
+    await sleep(500);
+    assert.equal(feishu.raw.length, 0, 'just parked');
+    await h.call('advance', { ms: 2 * 60_000 + 1_000 });
+    await until(() => feishu.raw.length === 1, 'notice');
+    assert.equal(feishu.raw[0]!.markdown, '这条要等主人在网页上审批后才能继续。');
+    await h.stop();
+  });
+
+  test(`${kind}: an approval that is not this message's own causes no notice`, async () => {
+    const w = world();
+    const h = await host(w);
+    const b = await bot(h, w, kind);
+    await h.call('strayApproval', { botId: b });
+    await say(h, b, 'x1', slow(kind, 2500));
+    await running(h, 'x1', kind, b);
+    await h.call('advance', { ms: 3 * 60_000 });
+    await sleep(500);
+    assert.equal(feishu.raw.length, 0, JSON.stringify(feishu.raw));
+    release();
+    await until(() => feishu.raw.length === 1, 'reply');
+    answered('x1');
+    await h.stop();
+  });
+
+  registerFeishuFlowQueueEditCancelTests(kind, false);
+}
+
+export function registerFeishuFlowQueueCrashTests(kind: Kind) {
+  registerFeishuFlowQueueEditCancelTests(kind, true);
+}
+
+export function registerFeishuFlowQueueTests(kind: Kind) {
+  registerFeishuFlowQueueNonCrashTests(kind);
+  registerFeishuFlowQueueCrashTests(kind);
 }

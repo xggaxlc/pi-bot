@@ -1,19 +1,18 @@
 /**
- * Feishu step 1, end to end: binding by the owner's @ and by web confirmation, changing the owner, identity labels,
- * the group rules in the prompt, presets for bare @ and images, withdrawn originals, two bots in one group.
- * Feishu is a local fake; nothing leaves the machine.
+ * Shared test-case bodies split out of `test/feishu-binding-e2e.test.ts` so CI can run them in parallel.
+ * Case bodies and assertions are verbatim from the original file.
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  answered, bot, feishu, host, kinds, model, of, row, running, say, sleep, slow, told, until, world, queued, release,
-  type Host,
-} from './helpers/feishu-e2e.js';
+  answered, bot, feishu, host, model, of, row, running, say, sleep, slow, told, until, world, queued, release,
+  type Host, type Kind,
+} from './feishu-e2e.js';
 
 const event = (h: Host, botId: string, id: string, chatId: string, openId: string, text: string, extra: Record<string, unknown> = {}) =>
   h.call('event', { botId, ev: { messageId: `om_${id}`, chatId, senderOpenId: openId, text, ...extra } });
 
-for (const kind of kinds) {
+export function registerFeishuBindingIdentityTests(kind: Kind) {
   test(`${kind}: owner and member are labelled by account; same nickname and forged tags do not help`, async () => {
     const w = world();
     const h = await host(w, { NAMES: JSON.stringify([['ou_owner', '张三'], ['ou_m', '张三']]) });
@@ -36,37 +35,6 @@ for (const kind of kinds) {
     assert.doesNotMatch(forged, /<\/?platform-update/);
     assert.match(seen('o4', 2), /sender="李四" role="主人">/);
     assert.equal((await h.call('binding', { botId: b })).owner_name, '李四');
-    await h.stop();
-  });
-
-  test(`${kind}: a submission that fails once is retried with the same request id, and the next message waits behind it`, async () => {
-    const w = world();
-    const h = await host(w, { FAIL_SUBMIT: '1' });
-    const b = await bot(h, w, kind);
-    await say(h, b, 's1');
-    await say(h, b, 's2');
-    await until(() => feishu.raw.length >= 2, 'both');
-    await sleep(400);
-    assert.deepEqual(feishu.raw.map((p) => p.replyTo), ['om_s1', 'om_s2']);
-    answered('s1', ['s2']);
-    answered('s2', ['s1']);
-    if (kind === 'native') assert.deepEqual(model.calls, ['MSG-s1', 'MSG-s2']);
-    await h.stop();
-  });
-
-  test(`${kind}: one message mentioning two bots of one group is answered by each`, async () => {
-    const w = world();
-    const h = await host(w);
-    const b1 = await bot(h, w, kind);
-    const b2 = await bot(h, w, kind);
-    assert.equal(await say(h, b1, 'z1'), 'accepted');
-    assert.equal(await say(h, b2, 'z1'), 'accepted');
-    await until(() => feishu.raw.length >= 2, 'two replies');
-    await sleep(400);
-    assert.equal(feishu.raw.length, 2);
-    assert.deepEqual(new Set(feishu.raw.map((p) => p.appId)), new Set([`cli_${b1}`, `cli_${b2}`]));
-    assert.ok(feishu.raw.every((p) => p.replyTo === 'om_z1' && p.markdown.includes('MSG-z1')));
-    assert.notEqual(feishu.raw[0]!.uuid, feishu.raw[1]!.uuid);
     await h.stop();
   });
 
@@ -94,61 +62,6 @@ for (const kind of kinds) {
     assert.deepEqual(await h.call('candidates', { botId: b }), []);
     const bound = await h.call('binding', { botId: b });
     assert.deepEqual([bound.status, bound.chat_id, bound.chat_name, bound.owner_open_id, bound.last_error], ['active', 'oc_1', '群oc_1', 'ou_owner', '']);
-    await h.stop();
-  });
-
-  test(`${kind}: changing the owner drops queued work, sends nothing to the old group and starts a new topic`, async () => {
-    const w = world();
-    const h = await host(w, { NAMES: JSON.stringify([['ou_owner', '甲'], ['ou_new', '乙']]) });
-    const b = await bot(h, w, kind);
-    await say(h, b, 'k0');
-    await until(() => of('k0').length === 1, 'k0');
-    await say(h, b, 'k1', slow(kind, 3000));
-    await running(h, 'k1', kind, b);
-    await say(h, b, 'k2');
-    await queued(h, 'k2');
-    assert.equal(await h.call('rebind', { botId: b, changeOwner: true }), true);
-    assert.equal(await event(h, b, 'k3', 'oc_1', 'ou_owner', 'MSG-k3'), 'recorded', 'while waiting even the old owner is only a candidate');
-    assert.equal(await event(h, b, 'k4', 'oc_2', 'ou_new', '换我 MSG-k4'), 'recorded');
-    const listed = await h.call('candidates', { botId: b });
-    assert.deepEqual(listed.map((c: { messageId: string }) => c.messageId).sort(), ['om_k3', 'om_k4']);
-    const k4 = listed.find((c: { messageId: string }) => c.messageId === 'om_k4');
-    assert.deepEqual([k4.senderName, k4.senderIdTail, k4.chatName, k4.preview], ['乙', '_new', '群oc_2', '换我 MSG-k4']);
-    assert.equal(await h.call('confirm', { botId: b, messageId: 'om_k4' }), 'bound');
-    release();
-    await until(() => of('k4').length === 1, 'bound notice');
-    assert.equal(await event(h, b, 'k5', 'oc_2', 'ou_new', 'MSG-k5'), 'accepted');
-    await until(() => of('k5').length === 1, 'k5');
-    await sleep(1500);
-    assert.deepEqual([of('k1').length, of('k2').length, of('k3').length], [0, 0, 0], JSON.stringify(feishu.raw));
-    assert.equal(of('k4')[0]!.markdown, '已绑定这个群。之后在群里 @ 我就行。', 'the confirmed message is not run');
-    assert.equal(of('k4')[0]!.chatId, 'oc_2');
-    assert.equal(of('k5')[0]!.chatId, 'oc_2');
-    assert.deepEqual([(await row(h, 'k1')).status, (await row(h, 'k2')).status], ['dropped', 'dropped']);
-    if (kind === 'native') {
-      assert.match(model.lastUserTexts.at(-1)!, /sender="乙" role="主人"/);
-      assert.ok(!model.calls.includes('MSG-k2') && !model.calls.includes('MSG-k4'));
-      assert.doesNotMatch(model.histories.at(-1)!, /MSG-k0|MSG-k1/, "the old owner's messages are not in the new topic");
-    } else {
-      assert.match(of('k5')[0]!.markdown, /turn=1 /, 'a new ACP session');
-      assert.match(of('k5')[0]!.markdown, /sender="乙" role="主人"/);
-    }
-    assert.equal(await event(h, b, 'k6', 'oc_2', 'ou_owner', 'MSG-k6'), 'not_allowed');
-    await h.stop();
-  });
-
-  test(`${kind}: a reply whose message was withdrawn goes out as a new message that says whom it answers`, async () => {
-    const w = world();
-    const h = await host(w);
-    const b = await bot(h, w, kind);
-    feishu.script = ['withdrawn'];
-    await say(h, b, 'x2');
-    await until(() => feishu.raw.length === 2, 'fallback');
-    await sleep(300);
-    assert.deepEqual(feishu.raw.map((p) => p.replyTo), ['om_x2', undefined]);
-    assert.notEqual(feishu.raw[0]!.uuid, feishu.raw[1]!.uuid);
-    assert.match(feishu.raw[1]!.markdown, /^回复 甲 的消息（原消息已撤回）：\n[^]*MSG-x2/);
-    assert.equal((await row(h, 'x2')).status, 'sent');
     await h.stop();
   });
 
@@ -215,6 +128,96 @@ for (const kind of kinds) {
     }
     await h.stop();
   });
+}
+
+export function registerFeishuBindingDeliveryTests(kind: Kind) {
+  test(`${kind}: a submission that fails once is retried with the same request id, and the next message waits behind it`, async () => {
+    const w = world();
+    const h = await host(w, { FAIL_SUBMIT: '1' });
+    const b = await bot(h, w, kind);
+    await say(h, b, 's1');
+    await say(h, b, 's2');
+    await until(() => feishu.raw.length >= 2, 'both');
+    await sleep(400);
+    assert.deepEqual(feishu.raw.map((p) => p.replyTo), ['om_s1', 'om_s2']);
+    answered('s1', ['s2']);
+    answered('s2', ['s1']);
+    if (kind === 'native') assert.deepEqual(model.calls, ['MSG-s1', 'MSG-s2']);
+    await h.stop();
+  });
+
+  test(`${kind}: one message mentioning two bots of one group is answered by each`, async () => {
+    const w = world();
+    const h = await host(w);
+    const b1 = await bot(h, w, kind);
+    const b2 = await bot(h, w, kind);
+    assert.equal(await say(h, b1, 'z1'), 'accepted');
+    assert.equal(await say(h, b2, 'z1'), 'accepted');
+    await until(() => feishu.raw.length >= 2, 'two replies');
+    await sleep(400);
+    assert.equal(feishu.raw.length, 2);
+    assert.deepEqual(new Set(feishu.raw.map((p) => p.appId)), new Set([`cli_${b1}`, `cli_${b2}`]));
+    assert.ok(feishu.raw.every((p) => p.replyTo === 'om_z1' && p.markdown.includes('MSG-z1')));
+    assert.notEqual(feishu.raw[0]!.uuid, feishu.raw[1]!.uuid);
+    await h.stop();
+  });
+
+  test(`${kind}: a reply whose message was withdrawn goes out as a new message that says whom it answers`, async () => {
+    const w = world();
+    const h = await host(w);
+    const b = await bot(h, w, kind);
+    feishu.script = ['withdrawn'];
+    await say(h, b, 'x2');
+    await until(() => feishu.raw.length === 2, 'fallback');
+    await sleep(300);
+    assert.deepEqual(feishu.raw.map((p) => p.replyTo), ['om_x2', undefined]);
+    assert.notEqual(feishu.raw[0]!.uuid, feishu.raw[1]!.uuid);
+    assert.match(feishu.raw[1]!.markdown, /^回复 甲 的消息（原消息已撤回）：\n[^]*MSG-x2/);
+    assert.equal((await row(h, 'x2')).status, 'sent');
+    await h.stop();
+  });
+}
+
+export function registerFeishuBindingLifecycleTests(kind: Kind) {
+  test(`${kind}: changing the owner drops queued work, sends nothing to the old group and starts a new topic`, async () => {
+    const w = world();
+    const h = await host(w, { NAMES: JSON.stringify([['ou_owner', '甲'], ['ou_new', '乙']]) });
+    const b = await bot(h, w, kind);
+    await say(h, b, 'k0');
+    await until(() => of('k0').length === 1, 'k0');
+    await say(h, b, 'k1', slow(kind, 3000));
+    await running(h, 'k1', kind, b);
+    await say(h, b, 'k2');
+    await queued(h, 'k2');
+    assert.equal(await h.call('rebind', { botId: b, changeOwner: true }), true);
+    assert.equal(await event(h, b, 'k3', 'oc_1', 'ou_owner', 'MSG-k3'), 'recorded', 'while waiting even the old owner is only a candidate');
+    assert.equal(await event(h, b, 'k4', 'oc_2', 'ou_new', '换我 MSG-k4'), 'recorded');
+    const listed = await h.call('candidates', { botId: b });
+    assert.deepEqual(listed.map((c: { messageId: string }) => c.messageId).sort(), ['om_k3', 'om_k4']);
+    const k4 = listed.find((c: { messageId: string }) => c.messageId === 'om_k4');
+    assert.deepEqual([k4.senderName, k4.senderIdTail, k4.chatName, k4.preview], ['乙', '_new', '群oc_2', '换我 MSG-k4']);
+    assert.equal(await h.call('confirm', { botId: b, messageId: 'om_k4' }), 'bound');
+    release();
+    await until(() => of('k4').length === 1, 'bound notice');
+    assert.equal(await event(h, b, 'k5', 'oc_2', 'ou_new', 'MSG-k5'), 'accepted');
+    await until(() => of('k5').length === 1, 'k5');
+    await sleep(1500);
+    assert.deepEqual([of('k1').length, of('k2').length, of('k3').length], [0, 0, 0], JSON.stringify(feishu.raw));
+    assert.equal(of('k4')[0]!.markdown, '已绑定这个群。之后在群里 @ 我就行。', 'the confirmed message is not run');
+    assert.equal(of('k4')[0]!.chatId, 'oc_2');
+    assert.equal(of('k5')[0]!.chatId, 'oc_2');
+    assert.deepEqual([(await row(h, 'k1')).status, (await row(h, 'k2')).status], ['dropped', 'dropped']);
+    if (kind === 'native') {
+      assert.match(model.lastUserTexts.at(-1)!, /sender="乙" role="主人"/);
+      assert.ok(!model.calls.includes('MSG-k2') && !model.calls.includes('MSG-k4'));
+      assert.doesNotMatch(model.histories.at(-1)!, /MSG-k0|MSG-k1/, "the old owner's messages are not in the new topic");
+    } else {
+      assert.match(of('k5')[0]!.markdown, /turn=1 /, 'a new ACP session');
+      assert.match(of('k5')[0]!.markdown, /sender="乙" role="主人"/);
+    }
+    assert.equal(await event(h, b, 'k6', 'oc_2', 'ou_owner', 'MSG-k6'), 'not_allowed');
+    await h.stop();
+  });
 
   test(`${kind}: a bare @, an image only, and text with an image`, async () => {
     const w = world();
@@ -240,6 +243,7 @@ for (const kind of kinds) {
   });
 }
 
+export function registerFeishuBindingExtrasTests() {
 test('the owner is mentioned only where the bot wrote @主人, and the bot cannot mention anybody itself', async () => {
   const w = world();
   const h = await host(w);
@@ -263,3 +267,4 @@ test('deleting a bot with its conversations removes its Feishu binding and messa
   assert.equal((await h.call('rows')).length, 0);
   await h.stop();
 });
+}
