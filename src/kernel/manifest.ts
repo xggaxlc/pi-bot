@@ -156,6 +156,12 @@ export function validateKernelPluginManifest(
   const provides = validateServiceList(raw.provides, 'provides', errors);
   const configSchema = validateConfigSchema(raw.configSchema, 'configSchema', errors);
   const botConfigSchema = validateConfigSchema(raw.botConfigSchema, 'botConfigSchema', errors);
+  const defaultEnabled =
+    raw.defaultEnabled !== undefined
+      ? typeof raw.defaultEnabled === 'boolean'
+        ? raw.defaultEnabled
+        : (errors.push('defaultEnabled must be a boolean'), undefined)
+      : undefined;
 
   if (errors.length > 0 || !entry) {
     return { ok: false, errors };
@@ -174,6 +180,7 @@ export function validateKernelPluginManifest(
       ...(provides && provides.length > 0 ? { provides } : {}),
       ...(configSchema ? { configSchema } : {}),
       ...(botConfigSchema ? { botConfigSchema } : {}),
+      ...(defaultEnabled !== undefined ? { defaultEnabled } : {}),
     },
   };
 }

@@ -5,6 +5,16 @@ export {
 } from './lifecycle-guard.js';
 export { KernelAcpService, type KernelAcpToolRegistration } from './acp-registry.js';
 export {
+  KernelExternalMcpService,
+  type ExternalMcpCallOutcome,
+  type ExternalMcpContentBlock,
+  type ExternalMcpToolAnnotations,
+  type ExternalMcpToolCallContext,
+  type ExternalMcpToolDefinition,
+  type ExternalMcpToolResult,
+  type KernelExternalMcpToolRegistration,
+} from './external-mcp-registry.js';
+export {
   KERNEL_CHANNEL_ENTRY_KIND,
   KernelChannelService,
   type KernelChannelAdapter,

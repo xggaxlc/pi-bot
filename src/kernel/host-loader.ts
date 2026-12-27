@@ -206,8 +206,9 @@ export async function loadPluginFromDir(
     return;
   }
 
-  // Newly discovered non-builtin plugins stay disabled until explicitly enabled; built-ins default on.
-  const reg = loader.db.getRegistry(manifest.id) ?? loader.db.upsertRegistry({ pluginId: manifest.id, enabled: builtin });
+  // Newly discovered non-builtin plugins stay disabled until explicitly enabled; built-ins respect manifest.defaultEnabled (default true).
+  const defaultEnabled = builtin && manifest.defaultEnabled !== false;
+  const reg = loader.db.getRegistry(manifest.id) ?? loader.db.upsertRegistry({ pluginId: manifest.id, enabled: defaultEnabled });
   const record: LoadedKernelPlugin = {
     id: manifest.id,
     dir: pluginDir,

@@ -20,6 +20,7 @@
 | 飞书主动发群 | `feishu_send` 没有群参数，只能发到当前绑定的群；仅主对话和定时任务可用，任务/分身/Swarm 一律拒绝；经插件声明的 `toolMeta`（`capability: 'bot.message'`、`pathArgs: ['image']`、`describeApproval`）复用与 `send_file` 相同的策略、审批和 `secrets/` 硬拒绝规则；图片走 `ctx.uploads.readOutboundFile` 同一套路径校验（越界、软链、密钥、类型、10 MB/尺寸上限，支持远程机器）、同一次调用按 `requestId`（会话 + 工具任务）去重、每个 Bot 每 10 分钟最多 20 次；结果如实回报“已发送 / 没发 / 不确定”，不确定时提示不要自动重发；正文 `<at` 中和并复用长文本分段 | `kernel-plugins/feishu/server/outbox.ts`、`lark-upload.ts`、`db-outbox.ts`、`feishu-send-meta.ts` |
 | 审批卡上的发起人 | 只在主对话里、且能确定当前这一轮由哪条插件渠道消息触发时显示（插件经 `ctx.approvals.registerRequesterResolver` 注册解析器，原生按当前 run 的输入和工具调用核对，ACP 按当前轮的记录回溯，拿不准一律不显示）；创建审批时写入 `approvals.requested_by`（含 `sourceLabel`），昵称经清洗，之后改昵称或重启不影响旧卡；**只用于显示，不参与任何审批判定**；网页消息触发和任务/分身不显示 | `kernel-plugins/feishu/server/requester.ts`、`src/runtime/approval-requester-chain.ts`、`web/src/features/board/SafetyApprovalCard.tsx` |
 | 出站外部 MCP 原生下发边界 | 仅当 `effectiveRules(policy, bot.security).rules.network === 'allow'`（`standard` / `open` 默认）且未设 `PI_BOT_ACP_EXTERNAL_MCP=0` 时，才向外部 ACP 智能体原生下发非 OAuth 外部 MCP，并在会话绑定指纹时落一条仅含服务名的审计（不含凭据/URL secret）；`network` 为 `ask` / `deny`（如 `strict` 或 Bot 覆写）时禁止原生下发，仅保留平台桥接走 `platform_mcp_call` 代理（受 `network` 审批、`backgroundApproval`、审计与 `wrapLlmBlocks` 管控）。OAuth 服务一律不下发 | `src/runtime/acp/external-mcp-servers.ts`、`src/runtime/acp/direct-chat/mcp-servers.ts` |
+| 入站外部 MCP 插件工具（`POST /mcp`） | 仅接受 OAuth 2.1 授权签发的令牌；内置插件 `external-mcp-tools` 三层默认全关（`defaultEnabled: false` → `masterEnabled: false` → 单工具默认关）。文件工具严格走 `ro`/`rw` 白名单、内核顺序符号链接解析、校验后绝对路径 `auth.targetPath` 传入（防 `~`/`@` 二次展开）并无条件硬拒绝 `${PI_BOT_DATA}/secrets/**` 与 `auth.password`；每次调用写入脱敏 `db.audit`，区分策略 `deny` 与已执行 `allow`（`outcome=ok\|error`） | `src/kernel/external-mcp-registry.ts`、`src/runtime/external-mcp-plugin-dispatch.ts`、`kernel-plugins/external-mcp-tools/server/path-guard.ts`、`kernel-plugins/external-mcp-tools/server/tools.ts` |
 
 ## 2. 我们不防什么
 
@@ -34,6 +35,7 @@
 | 远端机器上的文件 | 非本机会话里 secrets 守卫直接返回「什么都不挡」，审批里的 secrets 硬规则也带「本地会话」前置 | `src/plugins/coding/secrets-guard.ts` 的 `envId !== 'node:local'` 分支；`evaluateCall` 里 `remote === undefined` |
 | 你自己点错 | 审批卡就是人工判断；点了「允许」之后没有第二道闸 | —— |
 | 飞书群成员诱导 Bot 做敏感操作 | 主人权限最高、成员要做敏感操作须先请主人在群里确认，这些**只写在系统提示词里，靠 Bot 自己把关，不是硬拦截**：打开“群成员都能 @ 机器人”后平台不按发言人限制工具或能力（只有主人与成员的 `role` 标注和提示词）。模型照样可能被说服；它能读到的文件和资料可能被发到群里，凭据也可能被诱导读出，所以打开前网页有确认。Bot 的回复、`feishu_send` 发出的内容和图片，群里每个人都看得到 | `kernel-plugins/feishu/server/prompt.ts` |
+| 入站外部 MCP 开启高危工具后的调用（`bash` / `remote_bash` / 浏览器写 / 外部 MCP 代理） | 这些工具**不进入 Bot 安全预设与逐次审批卡**；一旦手动开启三层开关，已授权的外部客户端调用时直接执行。开启 `bash` 等于交出当前系统用户的全部权限：`rw` 白名单只决定起始工作目录（`cwd`），不限制命令本身可访问的范围；字面凭据路径扫描挡不住 `cd`、变量拼接或脚本读取白名单外文件和凭据 | `kernel-plugins/external-mcp-tools/server/tools.ts`、`kernel-plugins/external-mcp-tools/client/i18n.ts` |
 
 ## 3. 真正的边界在哪
 
@@ -55,6 +57,8 @@
 | `deny` | 照常问你 | 一律拒 | 恒拒 |
 
 飞书群消息进的是 Bot 的**主对话**，所以按「主对话」那一列：需要审批时照常在网页上问你，群里只收到一句「这条要等主人在网页上审批后才能继续」，在群里回复不算审批。平台原有的策略、审批和三态对飞书消息**一律不变**，没有为飞书另开审批通道。通过飞书消息触发的审批，卡片上会写明发起人（主人 / 某位群成员），**这只用于显示**，不影响是否需要审批。
+
+入站外部 MCP（`POST /mcp`）没有绑定的 Bot 或用户对话会话，因此扩展工具**不走** Bot 安全预设与逐次审批卡。真正的边界是 **OAuth 2.1 授权同意 + 三层默认关闭开关（插件启用 → 总开关 → 单工具开关）+ 设置页显式风险提示 + `db.audit` 脱敏审计**；其中文件工具严格受白名单与 `secrets/` 硬拒绝约束，而 `bash` 开启后即代表当前系统用户的全部权限。
 
 三态**只改写「ask」那一档**：策略里显式 `allow` / `deny` 的判定在任何会话里都一样。默认值见 `DEFAULT_SECURITY`（`src/domain/security.ts`）。
 

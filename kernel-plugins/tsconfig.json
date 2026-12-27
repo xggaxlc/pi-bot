@@ -27,6 +27,8 @@
     "desktop/**/*.ts",
     "desktop/**/*.tsx",
     "feishu/**/*.ts",
-    "feishu/**/*.tsx"
+    "feishu/**/*.tsx",
+    "external-mcp-tools/**/*.ts",
+    "external-mcp-tools/**/*.tsx"
   ]
 }

@@ -9,6 +9,12 @@ import {
   DEFAULT_MCP_RATE_LIMIT_PER_MINUTE,
   WaiterGate,
 } from './external-mcp-limits.js';
+import type { KernelExternalMcpService } from '../kernel/external-mcp-registry.js';
+import {
+  dispatchPluginExternalMcpTool,
+  listAllExternalMcpTools,
+  type ExternalMcpAuditWriter,
+} from './external-mcp-plugin-dispatch.js';
 
 /**
  * 外部 MCP 客户端（Claude Code / Codex 等）的标准 MCP 服务端入口。
@@ -67,7 +73,7 @@ export interface ExternalMcpPlatform {
     getBot(botId: string): BotConfig | undefined;
     listGroups(): Array<{ id: string; name: string }>;
   };
-  db: {
+  db: ExternalMcpAuditWriter & {
     getTask(taskId: string): BoardTask | undefined;
     listTasks(filter: {
       botId?: string;
@@ -75,6 +81,7 @@ export interface ExternalMcpPlatform {
       limit?: number;
     }): BoardTask[];
   };
+  readonly kernel?: { readonly externalMcp?: KernelExternalMcpService };
   events: { subscribe(listener: (event: { type: string; data: unknown }) => void): () => void };
   sendExternalBotMessage(input: { toBotId: string; text: string }): Promise<{ ok: boolean; message: string }>;
   assignExternalTask(input: {
@@ -109,6 +116,8 @@ export interface ExternalMcpOptions {
   /** POST /mcp 按 clientId 的令牌桶：容量与每分钟补充量；burst <= 0 关闭限流。 */
   rateLimitBurst?: number;
   rateLimitPerMinute?: number;
+  /** 可选注入插件外部 MCP 工具注册表（测试用；默认取 `platform.kernel?.externalMcp`）。 */
+  externalMcpTools?: KernelExternalMcpService;
 }
 
 /** 每个 POST /mcp 请求的调用方上下文（service 是单例，不能存到实例上）。 */
@@ -227,11 +236,13 @@ export class ExternalMcpService {
   };
   private readonly waiters: WaiterGate;
   private readonly rateLimiter: ClientRateLimiter;
+  private readonly injectedExternalMcp?: KernelExternalMcpService;
 
   constructor(
     private readonly platform: ExternalMcpPlatform,
     options: ExternalMcpOptions = {},
   ) {
+    this.injectedExternalMcp = options.externalMcpTools;
     this.opts = {
       assignWaitMs: Math.max(
         1,
@@ -375,7 +386,8 @@ export class ExternalMcpService {
         return { jsonrpc: '2.0', id, result: {} };
       }
       if (method === 'tools/list') {
-        return { jsonrpc: '2.0', id, result: { tools: buildExternalMcpToolDefinitions() } };
+        const tools = listAllExternalMcpTools(this.injectedExternalMcp ?? this.platform.kernel?.externalMcp, scope);
+        return { jsonrpc: '2.0', id, result: { tools } };
       }
       if (method === 'tools/call') {
         const result = await this.handleToolCall(params, scope);
@@ -407,6 +419,14 @@ export class ExternalMcpService {
     if (name === 'wait_task') return await this.handleWaitTask(args, scope);
     if (name === 'cancel_task') return await this.handleCancelTask(args, scope);
     if (name === 'message_task') return await this.handleMessageTask(args, scope);
+    const pluginCall = await dispatchPluginExternalMcpTool({
+      registry: this.injectedExternalMcp ?? this.platform.kernel?.externalMcp,
+      db: this.platform.db,
+      name,
+      args,
+      scope,
+    });
+    if (pluginCall.found) return pluginCall.result;
     return textResult(`未知工具：${name}`, true);
   }
 

@@ -40,11 +40,46 @@ export { isRoutineWorkerSession } from '../runtime/session-kind.js';
 export { KERNEL_CHANNEL_ENTRY_KIND } from './channel-service.js';
 export { OutboundFileError } from './uploads-service.js';
 
+export {
+  callPlatformMcpTool,
+  executeRemoteBash,
+  expandToolPath,
+  formatEnvListText,
+  getBrowserExtToolDefinitions,
+  getCodingToolDefinitions,
+  isPathInside,
+  isProtectedSecretsTarget,
+  listPlatformMcpTools,
+  listSkillsForExternalMcp,
+  readSkillForExternalMcp,
+  realpathIfExists,
+  resolveCanonicalPath,
+  resolveCanonicalPathChecked,
+  resolveCanonicalToolPath,
+  runBrowserExtTool,
+  runCodingTool,
+  runLocalBash,
+  samePath,
+  scanShellPathCandidates,
+  type CanonicalPathCheck,
+  type CodingToolName,
+} from './external-mcp-host-tools.js';
+
 export type {
   KernelAcpPromptSectionDescriptor,
   KernelAcpPromptSectionRegistration,
   KernelAcpToolRegistration,
 } from './acp-registry.js';
+export type {
+  ExternalMcpCallOutcome,
+  ExternalMcpContentBlock,
+  ExternalMcpToolAnnotations,
+  ExternalMcpToolCallContext,
+  ExternalMcpToolDefinition,
+  ExternalMcpToolResult,
+  KernelExternalMcpService,
+  KernelExternalMcpToolRegistration,
+} from './external-mcp-registry.js';
 export type {
   KernelChannelAdapter,
   KernelChannelDelivery,

@@ -13,6 +13,18 @@ export const EXTERNAL_MCP_SOURCE_ID = 'external:mcp';
 export const EXTERNAL_MCP_SOURCE_NAME = '外部接入';
 export const EXTERNAL_MCP_OAUTH_SCOPE = 'mcp:tools';
 
+/** Reserved tool names owned by the core external MCP server (`/mcp`). Plugins cannot shadow them. */
+export const BUILTIN_EXTERNAL_MCP_TOOL_NAMES = [
+  'list_bots',
+  'get_bot',
+  'send_message',
+  'assign_task',
+  'get_task',
+  'wait_task',
+  'cancel_task',
+  'message_task',
+] as const;
+
 const EXTERNAL_MCP_CLIENT_PREFIX = `${EXTERNAL_MCP_SOURCE_ID}:`;
 
 export function isExternalMcpSourceId(value: unknown): value is string {

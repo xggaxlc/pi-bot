@@ -1,0 +1,21 @@
+{
+  "id": "external-mcp-tools",
+  "name": "外部 MCP 工具箱",
+  "version": "0.1.0",
+  "description": "向外部 MCP 接入（/mcp，如 Gemini App / Claude Code / Codex）按需开放本机文件读写检索、命令执行、远程 SSH、浏览器与平台知识工具。默认停用，启用后需配置目录白名单与单工具开关。",
+  "defaultEnabled": false,
+  "entry": "index.ts",
+  "clientEntry": "client.tsx",
+  "inject": [
+    "externalMcp",
+    "http",
+    "storage",
+    "store",
+    "db",
+    "memory",
+    "browserExt",
+    "pluginServices",
+    "lifecycle",
+    "logger"
+  ]
+}

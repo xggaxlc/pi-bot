@@ -245,7 +245,8 @@ async function issueOAuthToken(clientName: string): Promise<{ clientId: string; 
   return { clientId: client.client_id, accessToken: tokens.access_token };
 }
 
-test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传统立即返回/等待/失败/超时/取消/并发与未知任务', async () => {
+test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传统立即返回/等待/失败/超时/取消/并发与未知任务', () =>
+  withEventLoopRef(async () => {
   assert.equal(DEFAULT_EXTERNAL_ASSIGN_WAIT_MS, 30_000);
   const stub = stubPlatform();
   const service = new ExternalMcpService(stub.platform, { assignWaitMs: 20, now: () => 1_700_000_000_000 });
@@ -391,7 +392,7 @@ test('服务层：list_bots / send_message 参数与未知 Bot、assign_task 传
     assert.equal(missing.result.isError, true);
     assert.match(missing.result.content[0].text, /没有任务 t999/);
   }
-});
+  }));
 
 test('服务层：get_bot 详细资料与 message_task 追加/改需求/模式/外部来源限制', async () => {
   const stub = stubPlatform();
