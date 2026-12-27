@@ -131,7 +131,7 @@ test('message_task: ACP deliverAcpTaskMessage 返回 cancelled 时返回 ok:fals
     completedAt: null,
   } as Parameters<typeof platform.db.upsertTask>[0]);
   let submitted = false;
-  const fakeWork = {
+  const fakeState = {
     deps: {
       db: platform.db,
       store: platform.store,
@@ -139,8 +139,9 @@ test('message_task: ACP deliverAcpTaskMessage 返回 cancelled 时返回 ok:fals
       threads: { ensureAgentChange: async () => {} },
       deliverAcpTaskMessage: async () => 'cancelled' as const,
     },
+    taskDriver: new Map<string, string>(),
   };
-  const res = await messageTask.call(fakeWork as never, {
+  const res = await messageTask(fakeState as never, {
     taskId: id,
     text: '取消插话测试',
     mode: 'steer',

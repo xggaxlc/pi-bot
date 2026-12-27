@@ -30,10 +30,10 @@ import {
 } from '../session-kind.js';
 import { log, ctx, positiveNumberSetting, submissionStatusOf } from './shared.js';
 import { ROUTINE_MESSAGE_TASK_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
-import type { WorkServiceInternal } from './internal.js';
+import type { WorkServiceState } from './internal.js';
 import { isTaskParty } from './task-party.js';
 
-export async function messageTask(this: WorkServiceInternal, input: {
+export async function messageTask(state: WorkServiceState, input: {
   taskId: string;
   text: string;
   mode?: 'steer' | 'followUp' | 'interrupt';
@@ -49,7 +49,7 @@ export async function messageTask(this: WorkServiceInternal, input: {
   // the tool-round cap — either starts work that outlives the run. Same gate as `assignTask`, checked before the
   // task is even looked up, so nothing is written. The DM a routine wakes is not `sched:` and is unaffected.
   if (input.fromConversationId) {
-    const { thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
+    const { thread: fromThread } = await state.deps.whoIs(input.fromConversationId);
     if (isRoutineWorkerSession(fromThread)) {
       return { ok: false, message: ROUTINE_MESSAGE_TASK_REFUSAL };
     }
@@ -66,10 +66,10 @@ export async function messageTask(this: WorkServiceInternal, input: {
       return { ok: false, message: SWARM_COORDINATOR_MESSAGE_TASK_REFUSAL };
     }
   }
-  const task = this.deps.db.getTask(input.taskId);
+  const task = state.deps.db.getTask(input.taskId);
   if (!task) {
     const asSubagent =
-      this.deps.db.getSubagent(input.taskId) ?? this.deps.db.subagentByConversation(input.taskId);
+      state.deps.db.getSubagent(input.taskId) ?? state.deps.db.subagentByConversation(input.taskId);
     if (asSubagent) {
       const sameOwner =
         asSubagent.botId === input.fromBotId &&
@@ -100,7 +100,7 @@ export async function messageTask(this: WorkServiceInternal, input: {
     // only entry. The tool name stays `message_task` (D133) and the allowlist is exactly this column. Mode and text
     // are ignored on purpose: a continue starts no user message, so the text must not be submitted as an `input`.
     if (task.status === 'failed' && task.failureReason === TURN_LIMIT_REASON) {
-      const resumed = await this.continueTask({ taskId: task.id, fromBotId: input.fromBotId });
+      const resumed = await continueTask(state, { taskId: task.id, fromBotId: input.fromBotId });
       if (!resumed.ok) return { ok: false, message: resumed.message };
       return {
         ok: true,
@@ -123,15 +123,15 @@ export async function messageTask(this: WorkServiceInternal, input: {
   if (!execConversation) {
     return { ok: false, message: `任务 #${task.id} 的任务会话还没建好，稍后再试。` };
   }
-  const conversation = await this.deps.harness().conversation(conversationIdOf(execConversation), ctx);
+  const conversation = await state.deps.harness().conversation(conversationIdOf(execConversation), ctx);
   if (!conversation) return { ok: false, message: '任务会话不存在' };
-  await this.deps.threads.ensureAgentChange(execConversation);
+  await state.deps.threads.ensureAgentChange(execConversation);
   const isUser = input.source === 'user';
   const text = isUser
     ? buildUserModelText(input.text)
     : renderPrompt('events/append', { task: { id: task.id }, text: neutralizeIdentityPrefixes(input.text) });
 
-  const executor = this.deps.store.getBot(task.toBotId);
+  const executor = state.deps.store.getBot(task.toBotId);
   if (executor?.acpAgentId?.trim()) {
     const mode = requestedMode;
     const reqId = changeRequestId(task.id, randomUUID());
@@ -149,8 +149,8 @@ export async function messageTask(this: WorkServiceInternal, input: {
           },
         };
     let delivery: 'steered' | 'queued' | 'interrupted' | 'cancelled' | void = undefined;
-    if (this.deps.deliverAcpTaskMessage) {
-      delivery = await this.deps.deliverAcpTaskMessage({
+    if (state.deps.deliverAcpTaskMessage) {
+      delivery = await state.deps.deliverAcpTaskMessage({
         conversation,
         conversationId: execConversation,
         bot: executor,
@@ -197,14 +197,14 @@ export async function messageTask(this: WorkServiceInternal, input: {
   const mode: 'steer' | 'followUp' = requestedMode === 'steer' ? 'steer' : 'followUp';
   let handoff: 'aborted' | 'already_placed' | 'settled' | 'not_found' = 'not_found';
   if (interruptRequested) {
-    handoff = await withdrawAssignmentHandoff(this.deps, execConversation, task.id, true);
+    handoff = await withdrawAssignmentHandoff(state.deps, execConversation, task.id, true);
   } else {
-    await this.deps.refreshBeforeDispatch(execConversation);
+    await state.deps.refreshBeforeDispatch(execConversation);
   }
 
   const token = randomUUID();
-  const change = await this.admitChange(conversation, execConversation, input, token, mode, ctx, text);
-  this.recordPendingChange(task.id, token);
+  const change = await admitChange(state, conversation, execConversation, input, token, mode, ctx, text);
+  recordPendingChange(state, task.id, token);
 
   const interruptRound = interruptRequested && handoff !== 'aborted';
   let interrupted = false;
@@ -212,7 +212,7 @@ export async function messageTask(this: WorkServiceInternal, input: {
   if (interruptRound) {
     const status = await submissionStatusOf(change.submission, ctx);
     if (status === 'queued') {
-      interrupted = await this.deps.interruptQueueItem(execConversation, String(change.submission.id));
+      interrupted = await state.deps.interruptQueueItem(execConversation, String(change.submission.id));
     } else if (status === 'placed' || status === 'done' || status === undefined) {
       immediate = true;
     }
@@ -267,11 +267,11 @@ export async function messageTask(this: WorkServiceInternal, input: {
  *    `background: true` like the original assignment. No new session, no new board row, no new tool; the same
  *    `work_items` row keeps going. `markStarted` 在 `createTask` 返回后补回 `runtime_task_id`（窄写，不写事件）。
  */
-export async function continueTask(this: WorkServiceInternal, input: {
+export async function continueTask(state: WorkServiceState, input: {
   taskId: string;
   fromBotId?: string;
 }): Promise<{ ok: boolean; message: string; already?: boolean; round?: number }> {
-  const task = this.deps.db.getTask(input.taskId);
+  const task = state.deps.db.getTask(input.taskId);
   if (!task) return { ok: false, message: `没有任务 ${input.taskId}` };
   if (task.status === 'running') {
     return {
@@ -285,7 +285,7 @@ export async function continueTask(this: WorkServiceInternal, input: {
     return { ok: false, message: `任务 #${task.id} 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。` };
   }
   const settings = resolveSettings(task.toBotId).values;
-  const runningCount = this.deps.db.countRunning(task.toBotId);
+  const runningCount = state.deps.db.countRunning(task.toBotId);
   const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   if (runningCount >= limit) {
     return {
@@ -294,7 +294,7 @@ export async function continueTask(this: WorkServiceInternal, input: {
     };
   }
   // 抢占只有这一处写口：`apply(failed→running)`（CAS + `continue:<round>` 事件同一个 SAVEPOINT）。
-  const claim = applyWorkStatus(this.deps.db.db, { workId: task.id, from: 'failed', to: 'running', now: Date.now() });
+  const claim = applyWorkStatus(state.deps.db.db, { workId: task.id, from: 'failed', to: 'running', now: Date.now() });
   if (!claim.applied) {
     if (claim.rejection?.status === 'running') {
       return {
@@ -307,20 +307,20 @@ export async function continueTask(this: WorkServiceInternal, input: {
     return { ok: false, message: `任务 #${task.id} 不是可继续的失败（只有轮次上限和供应商报错可以接着跑）。` };
   }
   const round = Number(claim.row?.resume_round ?? 0);
-  const running = this.deps.db.getTask(task.id) ?? task;
-  this.deps.events.publish({ type: 'task', data: running });
+  const running = state.deps.db.getTask(task.id) ?? task;
+  state.deps.events.publish({ type: 'task', data: running });
 
   const session = running.taskConversationId;
   const dm = running.conversationId;
   if (!session || !dm) {
-    revertContinueRow(this.deps, running);
+    revertContinueRow(state.deps, running);
     return { ok: false, message: `任务 #${task.id} 没有任务会话，无法继续。` };
   }
   const conversationId = conversationIdOf(session);
   const requestId = taskContinueRequestId(task.id, round);
   let admitted = false;
   try {
-    const conversation = await this.deps.harness().conversation(conversationId, ctx);
+    const conversation = await state.deps.harness().conversation(conversationId, ctx);
     if (conversation) {
       await conversation.submit({ type: 'continue', requestId }, ctx);
       admitted = true;
@@ -331,12 +331,12 @@ export async function continueTask(this: WorkServiceInternal, input: {
   }
   if (!admitted) {
     // A submit that lost a race, or one admitted before a restart: the ledger is the authority (D42).
-    admitted = await this.deps.harness()
+    admitted = await state.deps.harness()
       .commit(async (tx) => (await tx.submissionByRequest(conversationId, requestId)) !== undefined, ctx)
       .catch(() => false);
   }
   if (!admitted) {
-    revertContinueRow(this.deps, running);
+    revertContinueRow(state.deps, running);
     return { ok: false, message: `任务 #${task.id} 的任务会话不在或正忙，这次没有继续；原因还在，可以再点一次。` };
   }
 
@@ -360,8 +360,8 @@ export async function continueTask(this: WorkServiceInternal, input: {
     timeoutMin,
   };
   try {
-    const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
-      const id = await tx.createTask(this.deps.workTask(), resumeInput, {
+    const runtimeTaskId = await state.deps.harness().commit(async (tx) => {
+      const id = await tx.createTask(state.deps.workTask(), resumeInput, {
         // Same shape as the original dispatch: the wall clock restarts here, and the run may outlive the
         // delegator's window (D131).
         ownership: { kind: 'conversation' },
@@ -371,11 +371,11 @@ export async function continueTask(this: WorkServiceInternal, input: {
       return String(id);
     }, ctx);
     // `runtime_task_id` 在 `failed→running` 那一格被清空，这里补回来：只写这一列，不改 `status`、不写事件。
-    if (!markStarted(this.deps.db.db, running.id, runtimeTaskId, Date.now())) {
+    if (!markStarted(state.deps.db.db, running.id, runtimeTaskId, Date.now())) {
       log.warn(`marking the resume task ${runtimeTaskId} on ${running.id} failed: the column was already set`);
     }
-    const next = this.deps.db.getTask(running.id) ?? running;
-    this.deps.events.publish({ type: 'task', data: next });
+    const next = state.deps.db.getTask(running.id) ?? running;
+    state.deps.events.publish({ type: 'task', data: next });
     // `provider_error` 是「恢复后再试一次」，不能说成「从工具结果接着跑」（D263 §2.3 的文案表）。`turn_limit`
     // 这句一字不改：它是 D146 的原文案，测试与卡片都按它钉的。
     const retrying = task.failureReason === PROVIDER_ERROR_REASON;
@@ -389,17 +389,17 @@ export async function continueTask(this: WorkServiceInternal, input: {
   } catch (error) {
     log.warn(`creating the resume task for ${task.id} (round ${round}) failed`, error);
     try {
-      const conv = await this.deps.harness().conversation(conversationId, ctx);
+      const conv = await state.deps.harness().conversation(conversationId, ctx);
       await conv?.abort(ctx);
     } catch (abortError) {
       log.warn(`aborting continued session ${session} after createTask failure failed`, abortError);
     }
-    revertContinueRow(this.deps, running);
+    revertContinueRow(state.deps, running);
     return { ok: false, message: `任务 #${task.id} 的继续没建起来：${errorMessage(error)}` };
   }
 }
 
-export async function admitChange(this: WorkServiceInternal,
+export async function admitChange(state: WorkServiceState,
   conversation: Conversation,
   execConversation: string,
   input: { taskId: string; text: string; fromBotId: string; source?: 'bot' | 'user' },
@@ -409,9 +409,9 @@ export async function admitChange(this: WorkServiceInternal,
   content?: string,
 ): Promise<FoldedChange> {
   const conversationId = conversationIdOf(execConversation);
-  const previousToken = this.deps.db.pendingChange(input.taskId);
+  const previousToken = state.deps.db.pendingChange(input.taskId);
   const previousId = previousToken
-    ? await this.deps.harness().commit(async (tx) => {
+    ? await state.deps.harness().commit(async (tx) => {
         const record = await tx.submissionByRequest(conversationId, changeRequestId(input.taskId, previousToken));
         // 已经被用户从队列撤回（unanswered）的上一版不再当成待折叠或已执行过的前版。
         return record && record.status !== 'unanswered' ? record.id : undefined;
@@ -420,18 +420,18 @@ export async function admitChange(this: WorkServiceInternal,
   return foldChange({
     hasPrevious: previousId !== undefined,
     submit: () =>
-      this.admitTaskMessage(conversation, input, mode, context, {
+      admitTaskMessage(state, conversation, input, mode, context, {
         requestId: changeRequestId(input.taskId, token),
         ...(content === undefined ? {} : { content }),
       }),
     abortPrevious: () =>
       previousId !== undefined
-        ? this.deps.harness().abortSubmission(previousId, context, conversationId)
+        ? state.deps.harness().abortSubmission(previousId, context, conversationId)
         : Promise.resolve('not_found' as const),
   });
 }
 
-export async function admitTaskMessage(this: WorkServiceInternal,
+export async function admitTaskMessage(state: WorkServiceState,
   conversation: Conversation,
   input: { taskId: string; text: string; fromBotId: string; source?: 'bot' | 'user' },
   mode: 'steer' | 'followUp',
@@ -446,7 +446,7 @@ export async function admitTaskMessage(this: WorkServiceInternal,
           kind: 'app.bot-message',
           data: {
             from: input.fromBotId,
-            to: this.deps.db.getTask(input.taskId)?.toBotId ?? '',
+            to: state.deps.db.getTask(input.taskId)?.toBotId ?? '',
             text: input.text,
             direction: 'request',
             taskId: input.taskId,
@@ -472,10 +472,10 @@ export async function admitTaskMessage(this: WorkServiceInternal,
   }
 }
 
-export function recordPendingChange(this: WorkServiceInternal, taskId: string, token: string): void {
-  const board = this.deps.db.getTask(taskId);
+export function recordPendingChange(state: WorkServiceState, taskId: string, token: string): void {
+  const board = state.deps.db.getTask(taskId);
   if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
-  this.deps.db.setPendingChange(taskId, token);
-  const next = this.deps.db.getTask(taskId);
-  if (next) this.deps.events.publish({ type: 'task', data: next });
+  state.deps.db.setPendingChange(taskId, token);
+  const next = state.deps.db.getTask(taskId);
+  if (next) state.deps.events.publish({ type: 'task', data: next });
 }

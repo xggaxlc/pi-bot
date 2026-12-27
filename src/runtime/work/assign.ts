@@ -23,14 +23,15 @@ import {
 } from '../session-kind.js';
 import { log, ctx, positiveNumberSetting } from './shared.js';
 import { ROUTINE_ASSIGN_REFUSAL, TERMINAL_TASK_STATUSES } from './types.js';
-import type { WorkServiceInternal } from './internal.js';
+import type { WorkServiceState } from './internal.js';
+import { failDispatch, noteProgress } from './status.js';
 
-export function markTaskDriver(this: WorkServiceInternal, conversationId: string, taskId: string): void {
-  this.taskDriver.set(conversationId, taskId);
+export function markTaskDriver(state: WorkServiceState, conversationId: string, taskId: string): void {
+  state.taskDriver.set(conversationId, taskId);
 }
 
-export function clearTaskDriver(this: WorkServiceInternal, conversationId: string, taskId: string): void {
-  if (this.taskDriver.get(conversationId) === taskId) this.taskDriver.delete(conversationId);
+export function clearTaskDriver(state: WorkServiceState, conversationId: string, taskId: string): void {
+  if (state.taskDriver.get(conversationId) === taskId) state.taskDriver.delete(conversationId);
 }
 
 /**
@@ -40,13 +41,13 @@ export function clearTaskDriver(this: WorkServiceInternal, conversationId: strin
  * session is this conversation → 0, i.e. depth 1 for a user-driven conversation. The lookup is one indexed row
  * (D136): it runs on every dispatch, and it used to read a 500-row page and filter it in JS.
  */
-export function dispatchDepth(this: WorkServiceInternal, fromConversationId: string): number {
-  const registered = this.taskDriver.get(fromConversationId);
-  const registeredTask = registered ? this.deps.db.getTask(registered) : undefined;
+export function dispatchDepth(state: WorkServiceState, fromConversationId: string): number {
+  const registered = state.taskDriver.get(fromConversationId);
+  const registeredTask = registered ? state.deps.db.getTask(registered) : undefined;
   const live = registeredTask && !TERMINAL_TASK_STATUSES.includes(registeredTask.status) ? registeredTask : undefined;
   const driver =
     live ??
-    this.deps.db.listTasks({
+    state.deps.db.listTasks({
       status: ['queued', 'running'],
       executionConversationId: fromConversationId,
       limit: 1,
@@ -72,7 +73,7 @@ interface DispatchAssignmentInput {
  * 建看板行、起 `app.work` 任务；Bot→Bot 与外部 MCP 两条入口共用这一段落库与派发逻辑。
  */
 async function dispatchAssignment(
-  this: WorkServiceInternal,
+  state: WorkServiceState,
   input: DispatchAssignmentInput,
 ): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
   const settings = resolveSettings(input.target.id).values;
@@ -81,7 +82,7 @@ async function dispatchAssignment(
   const taskId = `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
   const now = Date.now();
   const isAcpTarget = Boolean(target.acpAgentId?.trim());
-  const models = this.deps.models;
+  const models = state.deps.models;
   const effectiveModel = isAcpTarget ? undefined : (target.model ?? models?.defaultModelRef());
   const supported = models
     ? (ref: ModelRef | string | undefined) => models.supportedThinkingLevels(ref)
@@ -119,8 +120,8 @@ async function dispatchAssignment(
     updatedAt: now,
     completedAt: null,
   };
-  this.deps.db.upsertTask(board);
-  this.deps.events.publish({ type: 'task', data: board });
+  state.deps.db.upsertTask(board);
+  state.deps.events.publish({ type: 'task', data: board });
 
   // G4b-wire：工单首轮从 `app.assignment` 换到 `app.work`（`open → run → drain → report`）。
   // 字段对照见 c1g-g4b-plan.md §1.5 第一张表；depth / priority 不进 input（`open` 从行上读）。
@@ -136,8 +137,8 @@ async function dispatchAssignment(
   };
 
   try {
-    const runtimeTaskId = await this.deps.harness().commit(async (tx) => {
-      const id = await tx.createTask(this.deps.workTask(), workInput, {
+    const runtimeTaskId = await state.deps.harness().commit(async (tx) => {
+      const id = await tx.createTask(state.deps.workTask(), workInput, {
         // Background on purpose: aborting the delegator's dm must not kill the work order (D131).
         ownership: { kind: 'conversation' },
         conversationId: conversationIdOf(
@@ -151,20 +152,20 @@ async function dispatchAssignment(
     // `runtime_task_id` 得现在写（窄写、只这一列）：`open` 在建会话时抛错的话行还停在 `queued`，
     // 没有 harness id 就既 abort 不了、`reconcile` 也认不出，只能永远挂着。
     log.info(`assignment ${taskId}: runtime task ${runtimeTaskId}`);
-    if (!markStarted(this.deps.db.db, taskId, runtimeTaskId, Date.now())) {
+    if (!markStarted(state.deps.db.db, taskId, runtimeTaskId, Date.now())) {
       log.warn(`marking the runtime task ${runtimeTaskId} on ${taskId} failed: the column was already set`);
     }
-    this.noteProgress(taskId, '已派发，正在开任务会话');
+    noteProgress(state, taskId, '已派发，正在开任务会话');
   } catch (error) {
     const msg = errorMessage(error);
-    this.failDispatch(taskId, msg);
+    failDispatch(state, taskId, msg);
     return { ok: false, message: `派发失败：${msg}` };
   }
 
   if (input.external !== true) {
-    const delegator = await this.deps.harness().conversation(conversationIdOf(fromConversationId), ctx);
+    const delegator = await state.deps.harness().conversation(conversationIdOf(fromConversationId), ctx);
     const cardAt = Date.now();
-    const cardStatus = this.deps.db.getTask(taskId)?.status ?? 'queued';
+    const cardStatus = state.deps.db.getTask(taskId)?.status ?? 'queued';
     await delegator?.submit(
       {
         type: 'write',
@@ -207,7 +208,7 @@ async function dispatchAssignment(
             task: { id: taskId, title: input.title },
             target: { id: target.id },
           }),
-    task: this.deps.db.getTask(taskId),
+    task: state.deps.db.getTask(taskId),
   };
 }
 
@@ -215,7 +216,7 @@ function concurrencyRefusal(targetId: string, running: number, limit: number): {
   return { ok: false, message: `${targetId} 已经有 ${running} 个任务在跑（并发上限 ${limit}）。稍后再派，或先取消一个。` };
 }
 
-export async function assignTask(this: WorkServiceInternal, input: {
+export async function assignTask(state: WorkServiceState, input: {
   fromConversationId: string;
   toBotId: string;
   title: string;
@@ -223,7 +224,7 @@ export async function assignTask(this: WorkServiceInternal, input: {
   priority?: BoardTask['priority'];
   fromTool?: boolean;
 }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
-  const { bot: fromBot, thread: fromThread } = await this.deps.whoIs(input.fromConversationId);
+  const { bot: fromBot, thread: fromThread } = await state.deps.whoIs(input.fromConversationId);
   // D230 (supersedes D121's allowance): a routine run's worker session (`sched:` — the main run and the `watch`
   // check alike) never dispatches. Both routine kinds (D227) must finish inside their own slot; a child task
   // would outlive the run and overlap the next trigger. Same gate and same wording as `spawnSubagentRun`.
@@ -246,16 +247,16 @@ export async function assignTask(this: WorkServiceInternal, input: {
   if (isSwarmCoordinatorSession(fromThread)) {
     return { ok: false, message: SWARM_COORDINATOR_ASSIGN_REFUSAL };
   }
-  const target = this.deps.store.getBot(input.toBotId);
+  const target = state.deps.store.getBot(input.toBotId);
   if (!target) {
-    const candidates = this.deps.store.listBots().map((bot) => bot.id);
+    const candidates = state.deps.store.listBots().map((bot) => bot.id);
     return { ok: false, message: `未知 Bot「${input.toBotId}」。可用：${candidates.join(', ')}` };
   }
   if (target.id === fromBot.id) return { ok: false, message: '不能把任务派给自己。' };
   if (!input.title.trim() || !input.spec.trim()) return { ok: false, message: 'title 和 spec 不能为空。' };
 
   const settings = resolveSettings(target.id).values;
-  const depth = this.dispatchDepth(input.fromConversationId);
+  const depth = dispatchDepth(state, input.fromConversationId);
   const maxDepth = configuredInt(
     settings,
     'runtime.maxDepth',
@@ -267,18 +268,18 @@ export async function assignTask(this: WorkServiceInternal, input: {
   }
   let executorDmId: string | null = null;
   try {
-    const targetDm = await this.deps.ensureDmThread(target.id);
+    const targetDm = await state.deps.ensureDmThread(target.id);
     executorDmId = String(targetDm.id);
-    await this.deps.refreshBeforeDispatch(String(targetDm.id));
+    await state.deps.refreshBeforeDispatch(String(targetDm.id));
   } catch (error) {
     log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
   }
 
-  const running = this.deps.db.countRunning(target.id);
+  const running = state.deps.db.countRunning(target.id);
   const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   if (running >= limit) return concurrencyRefusal(target.id, running, limit);
 
-  return await dispatchAssignment.call(this, {
+  return await dispatchAssignment(state, {
     fromBotId: fromBot.id,
     fromConversationId: input.fromConversationId,
     target,
@@ -295,7 +296,7 @@ export async function assignTask(this: WorkServiceInternal, input: {
  * 外部 MCP 接入派单：来源固定为「外部接入」，没有派单方 Bot / 会话。
  * depth 固定为 1；目标 Bot 的并发上限与任务超时照旧生效。
  */
-export async function assignExternalTask(this: WorkServiceInternal, input: {
+export async function assignExternalTask(state: WorkServiceState, input: {
   toBotId: string;
   title: string;
   spec: string;
@@ -305,9 +306,9 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
 }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
   const clientId = typeof input.clientId === 'string' ? input.clientId.trim() : '';
   if (!clientId) return { ok: false, message: '缺少外部接入客户端标识，拒绝建单。' };
-  const target = this.deps.store.getBot(input.toBotId);
+  const target = state.deps.store.getBot(input.toBotId);
   if (!target) {
-    const candidates = this.deps.store.listBots().map((bot) => bot.id);
+    const candidates = state.deps.store.listBots().map((bot) => bot.id);
     return { ok: false, message: `未知 Bot「${input.toBotId}」。可用：${candidates.join(', ')}` };
   }
   if (!input.title.trim() || !input.spec.trim()) return { ok: false, message: 'title 和 spec 不能为空。' };
@@ -315,7 +316,7 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
   const settings = resolveSettings(target.id).values;
   let executorDmId: string;
   try {
-    const targetDm = await this.deps.ensureDmThread(target.id);
+    const targetDm = await state.deps.ensureDmThread(target.id);
     executorDmId = String(targetDm.id);
   } catch (error) {
     const msg = errorMessage(error);
@@ -323,16 +324,16 @@ export async function assignExternalTask(this: WorkServiceInternal, input: {
     return { ok: false, message: `准备目标会话失败：${msg}` };
   }
   try {
-    await this.deps.refreshBeforeDispatch(executorDmId);
+    await state.deps.refreshBeforeDispatch(executorDmId);
   } catch (error) {
     log.warn(`refreshing ${target.id}'s memory before dispatch failed`, error);
   }
 
-  const running = this.deps.db.countRunning(target.id);
+  const running = state.deps.db.countRunning(target.id);
   const limit = configuredInt(settings, 'runtime.concurrency', DEFAULT_BOT_CONCURRENCY, 1);
   if (running >= limit) return concurrencyRefusal(target.id, running, limit);
 
-  return await dispatchAssignment.call(this, {
+  return await dispatchAssignment(state, {
     fromBotId: externalMcpSourceIdForClient(clientId),
     fromConversationId: '',
     target,

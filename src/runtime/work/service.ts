@@ -9,11 +9,11 @@ import type { BoardTask, SubagentRun, TaskStatus } from '../../domain/types.js';
 import type { FoldedChange } from '../change-fold.js';
 import type { StaleRunningReport } from '../stale-work.js';
 import type { StopAllBackgroundJob, StopAllFailure, StopAllInitiated } from '../work-stop-all.js';
-import type { WorkServiceInternal } from './internal.js';
+import type { WorkServiceState } from './internal.js';
 import type { WorkDeps } from './types.js';
 
 export class WorkService {
-  constructor(private readonly deps: WorkDeps) {}
+  private readonly state: WorkServiceState;
 
   /**
    * conversationId → board task id, one slot (D36 depth).
@@ -22,16 +22,20 @@ export class WorkService {
    */
   private readonly taskDriver = new Map<string, string>();
 
+  constructor(private readonly deps: WorkDeps) {
+    this.state = { deps, taskDriver: this.taskDriver };
+  }
+
   markTaskDriver(conversationId: string, taskId: string): void {
-    return markTaskDriverImpl.call(this as unknown as WorkServiceInternal, conversationId, taskId);
+    return markTaskDriverImpl(this.state, conversationId, taskId);
   }
 
   clearTaskDriver(conversationId: string, taskId: string): void {
-    return clearTaskDriverImpl.call(this as unknown as WorkServiceInternal, conversationId, taskId);
+    return clearTaskDriverImpl(this.state, conversationId, taskId);
   }
 
   dispatchDepth(fromConversationId: string): number {
-    return dispatchDepthImpl.call(this as unknown as WorkServiceInternal, fromConversationId);
+    return dispatchDepthImpl(this.state, fromConversationId);
   }
 
   async assignTask(input: {
@@ -42,7 +46,7 @@ export class WorkService {
     priority?: BoardTask['priority'];
     fromTool?: boolean;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
-    return assignTaskImpl.call(this as unknown as WorkServiceInternal, input);
+    return assignTaskImpl(this.state, input);
   }
 
   async assignExternalTask(input: {
@@ -52,7 +56,7 @@ export class WorkService {
     priority?: BoardTask['priority'];
     clientId: string;
   }): Promise<{ ok: boolean; message: string; task?: BoardTask }> {
-    return assignExternalTaskImpl.call(this as unknown as WorkServiceInternal, input);
+    return assignExternalTaskImpl(this.state, input);
   }
 
   async messageTask(input: {
@@ -65,14 +69,14 @@ export class WorkService {
     /** 区分人工控制台插话与 Bot 调工具追加要求；默认按 Bot 处理以兼容现有调用方。 */
     source?: 'bot' | 'user';
   }): Promise<{ ok: boolean; message: string }> {
-    return messageTaskImpl.call(this as unknown as WorkServiceInternal, input);
+    return messageTaskImpl(this.state, input);
   }
 
   async continueTask(input: {
     taskId: string;
     fromBotId?: string;
   }): Promise<{ ok: boolean; message: string; already?: boolean; round?: number }> {
-    return continueTaskImpl.call(this as unknown as WorkServiceInternal, input);
+    return continueTaskImpl(this.state, input);
   }
 
   private async admitChange(
@@ -84,7 +88,7 @@ export class WorkService {
     context: Context,
     content?: string,
   ): Promise<FoldedChange> {
-    return admitChangeImpl.call(this as unknown as WorkServiceInternal, conversation, execConversation, input, token, mode, context, content);
+    return admitChangeImpl(this.state, conversation, execConversation, input, token, mode, context, content);
   }
 
   private async admitTaskMessage(
@@ -94,26 +98,26 @@ export class WorkService {
     context: Context,
     options: { requestId?: string; content?: string } = {},
   ): Promise<{ submission: Submission; used: 'steer' | 'followUp' }> {
-    return admitTaskMessageImpl.call(this as unknown as WorkServiceInternal, conversation, input, mode, context, options);
+    return admitTaskMessageImpl(this.state, conversation, input, mode, context, options);
   }
 
   private recordPendingChange(taskId: string, token: string): void {
-    return recordPendingChangeImpl.call(this as unknown as WorkServiceInternal, taskId, token);
+    return recordPendingChangeImpl(this.state, taskId, token);
   }
 
   private stopHandlers(onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void) {
-    return stopHandlersImpl.call(this as unknown as WorkServiceInternal, onBackgroundJobsStopped);
+    return stopHandlersImpl(this.state, onBackgroundJobsStopped);
   }
 
   async cancelTask(
     input: { taskId: string; reason: string; fromBotId: string },
     seen: Set<string> = new Set(),
   ): Promise<{ ok: boolean; message: string }> {
-    return cancelTaskImpl.call(this as unknown as WorkServiceInternal, input, seen);
+    return cancelTaskImpl(this.state, input, seen);
   }
 
   listInitiated(botId: string, conversationId: string): StopAllInitiated {
-    return listInitiatedImpl.call(this as unknown as WorkServiceInternal, botId, conversationId);
+    return listInitiatedImpl(this.state, botId, conversationId);
   }
 
   async stopInitiated(input: {
@@ -125,31 +129,31 @@ export class WorkService {
     seenSubagents: Set<string>;
     onBackgroundJobsStopped?: (jobs: StopAllBackgroundJob[]) => void;
   }): Promise<{ failed: StopAllFailure[] }> {
-    return stopInitiatedImpl.call(this as unknown as WorkServiceInternal, input);
+    return stopInitiatedImpl(this.state, input);
   }
 
   private publishTaskUpdate(task: BoardTask, notify = false): BoardTask {
-    return publishTaskUpdateImpl.call(this as unknown as WorkServiceInternal, task, notify);
+    return publishTaskUpdateImpl(this.state, task, notify);
   }
 
   updateTaskProgress(taskId: string, progress: string): void {
-    return updateTaskProgressImpl.call(this as unknown as WorkServiceInternal, taskId, progress);
+    return updateTaskProgressImpl(this.state, taskId, progress);
   }
 
   private noteProgress(taskId: string, progress: string): void {
-    return noteProgressImpl.call(this as unknown as WorkServiceInternal, taskId, progress);
+    return noteProgressImpl(this.state, taskId, progress);
   }
 
   private failDispatch(taskId: string, error: string): void {
-    return failDispatchImpl.call(this as unknown as WorkServiceInternal, taskId, error);
+    return failDispatchImpl(this.state, taskId, error);
   }
 
   markInterrupted(taskId: string): BoardTask | undefined {
-    return markInterruptedImpl.call(this as unknown as WorkServiceInternal, taskId);
+    return markInterruptedImpl(this.state, taskId);
   }
 
   markRunning(taskId: string, input: { conversationId: string; taskConversationId?: string }): void {
-    return markRunningImpl.call(this as unknown as WorkServiceInternal, taskId, input);
+    return markRunningImpl(this.state, taskId, input);
   }
 
   markSettled(
@@ -172,15 +176,15 @@ export class WorkService {
       errorText?: string;
     },
   ): void {
-    return markSettledImpl.call(this as unknown as WorkServiceInternal, taskId, input);
+    return markSettledImpl(this.state, taskId, input);
   }
 
   markCancelled(taskId: string): void {
-    return markCancelledImpl.call(this as unknown as WorkServiceInternal, taskId);
+    return markCancelledImpl(this.state, taskId);
   }
 
   markFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void {
-    return markFailedImpl.call(this as unknown as WorkServiceInternal, taskId, phase, error);
+    return markFailedImpl(this.state, taskId, phase, error);
   }
 
   private steerSubagent(input: {
@@ -191,7 +195,7 @@ export class WorkService {
     text: string;
     mode?: 'steer' | 'followUp' | 'interrupt';
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
-    return steerSubagentImpl.call(this as unknown as WorkServiceInternal, input);
+    return steerSubagentImpl(this.state, input);
   }
 
   async spawnSubagent(input: {
@@ -204,11 +208,11 @@ export class WorkService {
     model?: string;
     thinkingLevel?: string;
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
-    return spawnSubagentImpl.call(this as unknown as WorkServiceInternal, input);
+    return spawnSubagentImpl(this.state, input);
   }
 
   async cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }> {
-    return cancelSubagentImpl.call(this as unknown as WorkServiceInternal, input);
+    return cancelSubagentImpl(this.state, input);
   }
 
   async messageSubagent(input: {
@@ -216,26 +220,26 @@ export class WorkService {
     text: string;
     mode?: 'steer' | 'followUp' | 'interrupt';
   }): Promise<{ ok: boolean; message: string; runId?: string }> {
-    return messageSubagentImpl.call(this as unknown as WorkServiceInternal, input);
+    return messageSubagentImpl(this.state, input);
   }
 
   async settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }> {
-    return settleTasksOfDeletedBotImpl.call(this as unknown as WorkServiceInternal, input);
+    return settleTasksOfDeletedBotImpl(this.state, input);
   }
 
   async reconcileBoardTasks(): Promise<{ failed: number; skipped: number }> {
-    return reconcileBoardTasksImpl.call(this as unknown as WorkServiceInternal);
+    return reconcileBoardTasksImpl(this.state);
   }
 
   async reconcileSubagentRuns(): Promise<{ failed: number; skipped: number }> {
-    return reconcileSubagentRunsImpl.call(this as unknown as WorkServiceInternal);
+    return reconcileSubagentRunsImpl(this.state);
   }
 
   async staleRunningWork(options: { now?: number; minAgeMs?: number; limit?: number } = {}): Promise<StaleRunningReport> {
-    return staleRunningWorkImpl.call(this as unknown as WorkServiceInternal, options);
+    return staleRunningWorkImpl(this.state, options);
   }
 
   async tasks(filter?: TaskQuery): Promise<BoardTask[]> {
-    return tasksImpl.call(this as unknown as WorkServiceInternal, filter);
+    return tasksImpl(this.state, filter);
   }
 }
