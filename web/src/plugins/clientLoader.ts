@@ -3,12 +3,18 @@ import { api } from '../lib/api/client';
 import { fetchKernelPluginClients } from '../lib/api/kernelPlugins';
 import { isUnauthorizedError, onAuthRequired } from '../lib/auth';
 import { slotRegistry, type SlotRegistry } from './slotRegistry';
-import { toolLabelsRegistry, type ToolLabelsRegistry } from './toolLabelsRegistry';
+import {
+  toolLabelsRegistry,
+  type ScopedToolLabelsRegistry,
+  type ToolLabelsRegistry,
+} from './toolLabelsRegistry';
 import {
   commandRegistry,
   panelRegistry,
   type CommandRegistry,
   type PanelRegistry,
+  type ScopedCommandRegistry,
+  type ScopedPanelRegistry,
 } from './workbenchRegistry';
 import type {
   ClientPluginApi,
@@ -17,124 +23,22 @@ import type {
   ClientPluginModule,
   KernelPluginClientEntry,
   KernelPluginClientsResponse,
+  ScopedSlotRegistry,
 } from './types';
 
-declare global {
-  // eslint-disable-next-line no-var
-  var __PI_BOT_REGISTER_PLUGIN_CSS__:
-    | ((pluginId: string, css: string, sourceUrl?: string) => void)
-    | undefined;
-}
-
-const pluginStyleElements = new Map<string, HTMLStyleElement[]>();
-const pluginCssCache = new Map<string, { bundleUrl: string; chunks: string[] }>();
-interface CssCapture {
-  owner: KernelClientPluginLoader;
-  pluginId: string;
-  bundleUrl: string;
-  gen: number;
-  chunks: string[];
-  isActive: () => boolean;
-  onElement: (el: HTMLStyleElement) => void;
-}
-
-function getBundleUrlBase(): string {
-  const loc =
-    typeof window !== 'undefined' && window.location
-      ? window.location
-      : typeof globalThis.location !== 'undefined' && globalThis.location
-        ? globalThis.location
-        : undefined;
-  if (loc) {
-    if (typeof loc.href === 'string' && loc.href) return loc.href;
-    if (typeof loc.origin === 'string' && loc.origin && loc.origin !== 'null') return loc.origin;
-  }
-  return 'http://example.invalid/';
-}
-
-function normalizeBundleModuleUrl(url: string): string {
-  try {
-    const parsed = new URL(url, getBundleUrlBase());
-    parsed.hash = '';
-    return parsed.href;
-  } catch {
-    return url;
-  }
-}
-
-/**
- * Matches a CSS caller's `import.meta.url` against the active capture's `bundleUrl`.
- * Keeps query string (`search`) because `host.ts` versions plugin bundles solely via `?h=<hash>`;
- * strips only `hash` and resolves relative URLs against the current location.
- */
-function sameBundleModuleUrl(a: string, b: string): boolean {
-  return normalizeBundleModuleUrl(a) === normalizeBundleModuleUrl(b);
-}
-
-let activeCssCapture: CssCapture | null = null;
-
-function mountPluginCss(pluginId: string, css: string): HTMLStyleElement | null {
-  if (!pluginId || !css || typeof document === 'undefined' || !document.head) return null;
-  const style = document.createElement('style');
-  style.setAttribute('data-kernel-plugin-css', pluginId);
-  style.textContent = css;
-  document.head.appendChild(style);
-  let list = pluginStyleElements.get(pluginId);
-  if (!list) {
-    list = [];
-    pluginStyleElements.set(pluginId, list);
-  }
-  list.push(style);
-  return style;
-}
-
-function registerPluginCss(pluginId: string, css: string, sourceUrl?: string): void {
-  if (!pluginId || !css) return;
-  const capture = activeCssCapture;
-  if (!capture || capture.pluginId !== pluginId || !capture.isActive()) {
-    return;
-  }
-  if (sourceUrl !== undefined && !sameBundleModuleUrl(sourceUrl, capture.bundleUrl)) {
-    return;
-  }
-  const el = mountPluginCss(pluginId, css);
-  capture.chunks.push(css);
-  if (el) capture.onElement(el);
-}
-
-function clearPluginCss(pluginId: string): void {
-  const list = pluginStyleElements.get(pluginId);
-  if (list) {
-    pluginStyleElements.delete(pluginId);
-    for (const el of list) {
-      el.remove();
-    }
-  }
-  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-    const escaped = pluginId.replace(/"/g, '\\"');
-    for (const el of document.querySelectorAll(`style[data-kernel-plugin-css="${escaped}"]`)) {
-      el.remove();
-    }
-  }
-}
-
-function removeOwnedPluginCss(pluginId: string, owned: Set<HTMLStyleElement>): void {
-  if (owned.size === 0) return;
-  const list = pluginStyleElements.get(pluginId);
-  if (list) {
-    const kept = list.filter((el) => !owned.has(el));
-    if (kept.length > 0) pluginStyleElements.set(pluginId, kept);
-    else pluginStyleElements.delete(pluginId);
-  }
-  for (const el of owned) {
-    el.remove();
-  }
-  owned.clear();
-}
-
-function ensurePluginCssRegistrar(): void {
-  globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__ = registerPluginCss;
-}
+import {
+  beginPluginCssCapture,
+  clearPluginCss,
+  commitPluginCssCache,
+  ensurePluginCssRegistrar,
+  flushPluginCssCaptureToCache,
+  getPluginCssCacheEntry,
+  mountPluginCss,
+  normalizeBundleModuleUrl,
+  releaseActivePluginCssCaptureForOwner,
+  removeOwnedPluginCss,
+  type PluginCssCapture,
+} from './clientPluginCss';
 
 interface ActiveClientPlugin {
   hash: string;
@@ -235,6 +139,7 @@ export class KernelClientPluginLoader {
   private readonly onError: (pluginId: string, error: unknown) => void;
 
   private active = new Map<string, ActiveClientPlugin>();
+  private loadTokens = new Map<string, object>();
   private inFlightPluginIds = new Set<string>();
   private inFlight: Promise<void> | null = null;
   private inFlightGen = -1;
@@ -333,15 +238,14 @@ export class KernelClientPluginLoader {
   public disposeAll(): void {
     this.generation += 1;
     this.pendingResync = false;
-    if (activeCssCapture && activeCssCapture.owner === this) {
-      activeCssCapture = null;
-    }
+    releaseActivePluginCssCaptureForOwner(this);
     for (const pluginId of Array.from(this.active.keys())) {
       this.disposePlugin(pluginId);
       clearPluginCss(pluginId);
     }
     for (const pluginId of Array.from(this.inFlightPluginIds)) {
       this.inFlightPluginIds.delete(pluginId);
+      this.loadTokens.delete(pluginId);
       this.registry.removePlugin(pluginId);
       this.panels.removePlugin(pluginId);
       this.commands.removePlugin(pluginId);
@@ -495,9 +399,31 @@ export class KernelClientPluginLoader {
 
   private async loadPlugin(entry: KernelPluginClientEntry, gen: number): Promise<boolean> {
     const effectCleanups: Array<() => void> = [];
+    const registrationCleanups: Array<() => void> = [];
     const ownedStyles = new Set<HTMLStyleElement>();
+    const loadToken = {};
     let pluginDisposer: (() => void) | undefined;
     let disposed = false;
+
+    const isCurrentLoad = (): boolean =>
+      !disposed && gen === this.generation && this.loadTokens.get(entry.id) === loadToken;
+
+    const trackRegistrationCleanup = (cleanup: unknown): (() => void) => {
+      if (typeof cleanup !== 'function') {
+        return () => {};
+      }
+      const off = cleanup as () => void;
+      if (!isCurrentLoad()) {
+        try {
+          off();
+        } catch (err) {
+          this.onError(entry.id, err);
+        }
+        return () => {};
+      }
+      registrationCleanups.push(off);
+      return off;
+    };
 
     const runCleanup = () => {
       if (disposed) return;
@@ -517,7 +443,19 @@ export class KernelClientPluginLoader {
         }
       }
       effectCleanups.length = 0;
-      if (gen === this.generation) {
+      for (let i = registrationCleanups.length - 1; i >= 0; i -= 1) {
+        try {
+          registrationCleanups[i]!();
+        } catch (err) {
+          this.onError(entry.id, err);
+        }
+      }
+      registrationCleanups.length = 0;
+      // Only remove by pluginId when this load still owns the plugin slot; otherwise
+      // per-registration disposers above have already cleared this load's entries without
+      // touching a newer generation's registrations.
+      if (this.loadTokens.get(entry.id) === loadToken) {
+        this.loadTokens.delete(entry.id);
         this.registry.removePlugin(entry.id);
         this.panels.removePlugin(entry.id);
         this.commands.removePlugin(entry.id);
@@ -532,59 +470,106 @@ export class KernelClientPluginLoader {
 
     if (gen !== this.generation) return false;
     this.inFlightPluginIds.add(entry.id);
+    this.loadTokens.set(entry.id, loadToken);
     try {
       ensurePluginCssRegistrar();
       clearPluginCss(entry.id);
-      const cachedCss = pluginCssCache.get(entry.id);
-      if (cachedCss && cachedCss.bundleUrl !== entry.bundleUrl) {
-        pluginCssCache.delete(entry.id);
-      }
-      const capture: CssCapture = {
+      const normBundleUrl = normalizeBundleModuleUrl(entry.bundleUrl);
+      const capture: PluginCssCapture = {
         owner: this,
         pluginId: entry.id,
         bundleUrl: entry.bundleUrl,
+        normalizedBundleUrl: normBundleUrl,
         gen,
         chunks: [],
-        isActive: () => gen === this.generation && !disposed,
+        sourceMatchedChunks: [],
+        isActive: isCurrentLoad,
         onElement: trackOwnedCss,
       };
-      activeCssCapture = capture;
+      const endCapture = beginPluginCssCapture(capture);
       let mod: ClientPluginModule;
       try {
         mod = await this.importer(entry.bundleUrl);
       } finally {
-        if (activeCssCapture === capture) {
-          activeCssCapture = null;
-        }
-      }
-      if (gen !== this.generation || disposed) {
-        removeOwnedPluginCss(entry.id, ownedStyles);
-        return false;
+        endCapture();
       }
       if (capture.chunks.length > 0) {
-        pluginCssCache.set(entry.id, { bundleUrl: entry.bundleUrl, chunks: capture.chunks });
+        if (isCurrentLoad()) {
+          commitPluginCssCache(entry.id, normBundleUrl, capture.chunks);
+        } else {
+          flushPluginCssCaptureToCache(capture, true);
+        }
       } else {
-        const reusable = pluginCssCache.get(entry.id);
-        if (reusable && reusable.bundleUrl === entry.bundleUrl) {
-          for (const css of reusable.chunks) {
-            if (gen !== this.generation || disposed) {
-              removeOwnedPluginCss(entry.id, ownedStyles);
-              return false;
+        const reusable = getPluginCssCacheEntry(entry.id, normBundleUrl);
+        if (reusable && reusable.chunks.length > 0) {
+          reusable.committed = true;
+          if (isCurrentLoad()) {
+            for (const css of reusable.chunks) {
+              if (!isCurrentLoad()) {
+                runCleanup();
+                return false;
+              }
+              const el = mountPluginCss(entry.id, css);
+              if (el) trackOwnedCss(el);
             }
-            const el = mountPluginCss(entry.id, css);
-            if (el) trackOwnedCss(el);
           }
         }
+      }
+      if (!isCurrentLoad()) {
+        runCleanup();
+        return false;
       }
 
       const apply = resolvePluginApply(mod, entry.id);
       const stateKey = computeStateKey(entry);
+      const rawSlots = this.registry.forPlugin(entry.id, entry.scope);
+      const rawPanels = this.panels.forPlugin(entry.id, entry.scope);
+      const rawCommands = this.commands.forPlugin(entry.id, entry.scope);
+      const rawToolLabels = this.toolLabels.forPlugin(entry.id);
+      const slots: ScopedSlotRegistry = {
+        ...rawSlots,
+        register: (options) =>
+          isCurrentLoad() ? trackRegistrationCleanup(rawSlots.register(options)) : () => {},
+        registerSingle: (slot, component, options) =>
+          isCurrentLoad()
+            ? trackRegistrationCleanup(rawSlots.registerSingle(slot, component, options))
+            : () => {},
+        registerList: (slot, component, options) =>
+          isCurrentLoad()
+            ? trackRegistrationCleanup(rawSlots.registerList(slot, component, options))
+            : () => {},
+        registerKeyed: (slot, key, component, options) =>
+          isCurrentLoad()
+            ? trackRegistrationCleanup(rawSlots.registerKeyed(slot, key, component, options))
+            : () => {},
+        registerChain: (slot, component, options) =>
+          isCurrentLoad()
+            ? trackRegistrationCleanup(rawSlots.registerChain(slot, component, options))
+            : () => {},
+      };
+      const panels: ScopedPanelRegistry = {
+        ...rawPanels,
+        register: (panel) =>
+          isCurrentLoad() ? trackRegistrationCleanup(rawPanels.register(panel)) : () => {},
+      };
+      const commands: ScopedCommandRegistry = {
+        ...rawCommands,
+        register: (command) =>
+          isCurrentLoad() ? trackRegistrationCleanup(rawCommands.register(command)) : () => {},
+      };
+      const toolLabels: ScopedToolLabelsRegistry = {
+        ...rawToolLabels,
+        register: (toolName, labels) =>
+          isCurrentLoad()
+            ? trackRegistrationCleanup(rawToolLabels.register(toolName, labels))
+            : () => {},
+      };
       const ctx: ClientPluginContext = {
         pluginId: entry.id,
-        slots: this.registry.forPlugin(entry.id, entry.scope),
-        panels: this.panels.forPlugin(entry.id, entry.scope),
-        commands: this.commands.forPlugin(entry.id, entry.scope),
-        toolLabels: this.toolLabels.forPlugin(entry.id),
+        slots,
+        panels,
+        commands,
+        toolLabels,
         scope: entry.scope ?? { scope: 'global' },
         config: entry.config ?? {},
         botConfigs: entry.botConfigs ?? {},
@@ -610,7 +595,7 @@ export class KernelClientPluginLoader {
         pluginDisposer = returned;
       }
 
-      if (gen !== this.generation) {
+      if (!isCurrentLoad()) {
         runCleanup();
         return false;
       }

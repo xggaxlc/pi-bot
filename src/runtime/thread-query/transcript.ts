@@ -10,8 +10,9 @@ import {
   TRANSCRIPT_PAGE,
   TRANSCRIPT_PAGE_MAX,
 } from './constants.js';
+import { cursorBeyond, entriesPage, warmPrecedingToolCallsIfNeeded } from './entries.js';
 import { ctx, log } from './internal.js';
-import type { ThreadQueryInternal, TopicMark } from './internal.js';
+import type { ThreadQueryState, TopicMark } from './internal.js';
 import type { TranscriptPage } from './types.js';
 
 /**
@@ -123,8 +124,8 @@ function countDisplayUnits(
   return count;
 }
 
-export async function transcript(this: ThreadQueryInternal, conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
-  return (await this.transcriptWindow(conversationId, limit)).entries;
+export async function transcript(state: ThreadQueryState, conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
+  return (await transcriptWindow(state, conversationId, limit)).entries;
 }
 
 /**
@@ -140,12 +141,12 @@ export async function transcript(this: ThreadQueryInternal, conversationId: stri
  * contradict D25's "no scrolling across topics": topics are still separate, only long ones are windowed.
  */
 export async function transcriptWindow(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversationId: string,
   limit = TRANSCRIPT_LIMIT,
   options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
 ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }> {
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return { entries: [], truncated: false, resumeCursor: null };
 
   const unit = options?.unit ?? 'entry';
@@ -165,14 +166,14 @@ export async function transcriptWindow(
   // Hard cap: 50 pages × 200 = 10,000 records. Only a topic longer than that is cut by it; nothing older
   // than the topic boundary is scanned anyway, because the scan stops as soon as the reset is seen.
   for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-    const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
+    const chunk = await entriesPage(state, conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
     // 会话不在库里了（见 `entriesPage` 的注释）：没有正文可返回。
     if (!chunk) return { entries: [], truncated: false, resumeCursor: null };
     const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
     // The reset starts this topic and belongs to it; everything older is another topic.
     const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
     newestFirst.push(...take);
-    counted += countDisplayUnits(this.live, take, unit);
+    counted += countDisplayUnits(state.live, take, unit);
     if (resetAt >= 0) {
       boundaryFound = true;
       resume = null;
@@ -192,12 +193,12 @@ export async function transcriptWindow(
   // Warm the deletion index **before** mapping (D115): a tombstone (`app.bot-file-removed`) is appended after the
   // entry it removes, so mapping in display order on a cold process would render the deleted attachment once
   // before the tombstone was ever read. Two passes over an in-memory array, no extra IO.
-  this.live.warmAttachmentTombstones(newestFirst);
+  state.live.warmAttachmentTombstones(newestFirst);
   const rawChronological = [...newestFirst].reverse();
-  this.live.warmToolCalls(rawChronological);
-  await this.warmPrecedingToolCallsIfNeeded(conversation, rawChronological);
+  state.live.warmToolCalls(rawChronological);
+  await warmPrecedingToolCallsIfNeeded(state, conversation, rawChronological);
   const entries = rawChronological
-    .map((record) => this.live.toThreadEntry(record))
+    .map((record) => state.live.toThreadEntry(record))
     .filter((entry): entry is ThreadEntry => entry !== undefined);
 
   if (options?.sliceBySeq) {
@@ -256,11 +257,11 @@ export async function transcriptWindow(
  * dropped: whatever a page is cut at comes back on the next one.
  */
 export async function transcriptPage(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversationId: string,
   options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' },
 ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return { ok: false, reason: 'conversation' };
 
   const cursorAfter =
@@ -268,10 +269,10 @@ export async function transcriptPage(
       ? Math.trunc(options.cursor.after)
       : null;
   if (cursorAfter !== null && cursorAfter > 0) {
-    const mark = await this.topicMark(conversation, conversationId);
+    const mark = await topicMark(state, conversation, conversationId);
     // 会话已删（`null`）：沿用旧行为，不给更早的页。拿不准（水位没扫到游标那么深）时**放行** —— 见
     // {@link topicMark}：宁可让一次迟到的旧游标多翻一页，也不能把合法游标判成过期把历史锁死。
-    if (mark === null || this.resetsSince(mark, cursorAfter) === 'yes') {
+    if (mark === null || resetsSince(state, mark, cursorAfter) === 'yes') {
       return { ok: true, page: { entries: [], nextCursor: null } };
     }
   }
@@ -288,13 +289,13 @@ export async function transcriptPage(
   // （稀疏记录下最多 50 轮 × 最多 1 万条 → 每请求约 25 万次 `toThreadEntry`：附件解析、决定卡投影）。
   let counted = 0;
   for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-    const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
+    const chunk = await entriesPage(state, conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
     if (!chunk) return { ok: false, reason: 'conversation' };
     const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
     // The reset **starts** this topic and belongs to it; everything older is another execution (D25).
     const take = resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items;
     scanned.push(...take);
-    counted += countDisplayUnits(this.live, take, unit);
+    counted += countDisplayUnits(state.live, take, unit);
     if (resetAt >= 0) {
       reachedStart = true;
       resume = null;
@@ -311,12 +312,12 @@ export async function transcriptPage(
   }
 
   // Same warming order as `transcriptWindow` (D115): tombstones before mapping, never after.
-  this.live.warmAttachmentTombstones(scanned);
+  state.live.warmAttachmentTombstones(scanned);
   const rawChronological = [...scanned].reverse();
-  this.live.warmToolCalls(rawChronological);
-  await this.warmPrecedingToolCallsIfNeeded(conversation, rawChronological);
+  state.live.warmToolCalls(rawChronological);
+  await warmPrecedingToolCallsIfNeeded(state, conversation, rawChronological);
   const chronological = rawChronological
-    .map((record) => this.live.toThreadEntry(record))
+    .map((record) => state.live.toThreadEntry(record))
     .filter((entry): entry is ThreadEntry => entry !== undefined);
   // 先按原始时间序切一页，再重排显示序，避免 `anchorSeq` 前移把压缩分隔条挤进被裁掉的前半段而漏页。
   const { sliced, cut } =
@@ -343,7 +344,7 @@ export async function transcriptPage(
           ? null
           : !cut && resume
             ? resume
-            : await this.cursorBeyond(conversation, 'descending', entryIdOf(String(oldestSeq))),
+            : await cursorBeyond(state, conversation, 'descending', entryIdOf(String(oldestSeq))),
     },
   };
 }
@@ -358,10 +359,10 @@ export async function transcriptPage(
  * 上限同 `topicMark`：分隔线落在最新 10,000 条原始记录之外时答 `0` —— 那种长度的话题里，客户端翻得到的
  * 窗口本来也全在当前话题之内。
  */
-export async function topicStartSeq(this: ThreadQueryInternal, conversationId: string): Promise<number | null> {
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+export async function topicStartSeq(state: ThreadQueryState, conversationId: string): Promise<number | null> {
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return null;
-  const mark = await this.topicMark(conversation, conversationId);
+  const mark = await topicMark(state, conversation, conversationId);
   return mark === null ? null : mark.newestReset;
 }
 
@@ -390,34 +391,34 @@ export async function topicStartSeq(this: ThreadQueryInternal, conversationId: s
  * card beats an instruction borrowed from another execution.
  */
 export async function specEntry(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversationId: string,
   boardTaskId?: string,
   requestedConversationId?: string,
 ): Promise<ThreadEntry | null> {
   const cacheKey = `${conversationId}\u0000${boardTaskId ?? ''}`;
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) {
-    this.evictSpecCacheForConversation(conversationId);
+    evictSpecCacheForConversation(state, conversationId);
     return null;
   }
-  const cached = this.specCache.get(cacheKey);
+  const cached = state.specCache.get(cacheKey);
   if (cached) {
-    const mark = await this.topicMark(conversation, conversationId);
+    const mark = await topicMark(state, conversation, conversationId);
     // 只有**确知**游标之后没有新的 `pi.reset` 才认缓存；拿不准时按「重置过」处理 —— 重扫一遍能给出当前话题的
     // 正确首条指令，比留一张旧话题的 Spec 卡安全。
-    if (mark !== null && this.resetsSince(mark, cached.checkedSeq + 1) === 'no') {
+    if (mark !== null && resetsSince(state, mark, cached.checkedSeq + 1) === 'no') {
       if (mark.scannedTo > cached.checkedSeq) cached.checkedSeq = mark.scannedTo;
       return cached.entry;
     }
-    this.evictSpecCacheForConversation(conversationId);
+    evictSpecCacheForConversation(state, conversationId);
   }
   let candidate: ThreadEntry | null = null;
   let own: ThreadEntry | null = null;
   let cursor: Cursor | undefined;
   let latestSeq = 0;
   for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-    const chunk = await this.entriesPage(conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
+    const chunk = await entriesPage(state, conversation, { order: 'descending' }, TRANSCRIPT_PAGE, cursor);
     if (!chunk) return null;
     if (page === 0 && chunk.items[0]) {
       latestSeq = Number(chunk.items[0].id) || 0;
@@ -425,7 +426,7 @@ export async function specEntry(
     const resetAt = chunk.items.findIndex((record) => record.kind === 'pi.reset');
     for (const record of resetAt >= 0 ? chunk.items.slice(0, resetAt + 1) : chunk.items) {
       if (!isInstructionRecord(record)) continue;
-      const entry = this.live.toThreadEntry(record);
+      const entry = state.live.toThreadEntry(record);
       // Scanning backwards, every hit is older than the last: the final hit is the first instruction.
       if (entry && isInstructionEntry(entry)) {
         candidate = entry;
@@ -448,7 +449,7 @@ export async function specEntry(
         requestedConversationId !== undefined &&
         requestedConversationId !== conversationId;
       const found = own ?? (claimedByOther || fellBack ? null : candidate);
-      if (found) this.rememberSpec(cacheKey, found, Math.max(latestSeq, found.seq));
+      if (found) rememberSpec(state, cacheKey, found, Math.max(latestSeq, found.seq));
       return found;
     }
     cursor = chunk.next;
@@ -466,7 +467,7 @@ export async function specEntry(
  * 两个调用方拿不准时的取舍相反：`transcriptPage` 当成 `no`（不能让一个合法游标把历史锁死），
  * `specEntry` 当成 `yes`（宁可重扫一遍，也不留一张旧话题的 Spec 卡）。
  */
-export function resetsSince(this: ThreadQueryInternal, mark: TopicMark, minSeq: number): 'yes' | 'no' | 'unknown' {
+export function resetsSince(state: ThreadQueryState, mark: TopicMark, minSeq: number): 'yes' | 'no' | 'unknown' {
   const from = Math.max(1, Math.trunc(minSeq));
   if (mark.newestReset >= from) return 'yes';
   if (from >= mark.floor) return 'no';
@@ -487,10 +488,10 @@ export function resetsSince(this: ThreadQueryInternal, mark: TopicMark, minSeq: 
  * 安全性不靠这一处：`transcriptPage` 自己往更早扫时遇到 `pi.reset` 会停，客户端的 `applyEarlierPage` 也会
  * 丢弃早于话题起点的迟到分页。
  */
-export async function topicMark(this: ThreadQueryInternal, conversation: Conversation, conversationId: string): Promise<TopicMark | null> {
-  const cached = this.topicMarks.get(conversationId);
+export async function topicMark(state: ThreadQueryState, conversation: Conversation, conversationId: string): Promise<TopicMark | null> {
+  const cached = state.topicMarks.get(conversationId);
   // 只读最新一条：两次轮询之间没有新记录时，这就是全部代价。
-  const head = await this.entriesPage(conversation, { order: 'descending' }, 1, undefined);
+  const head = await entriesPage(state, conversation, { order: 'descending' }, 1, undefined);
   if (!head) return null;
   const headSeq = Number(head.items[0]?.id) || 0;
   let scannedTo = cached?.scannedTo ?? 0;
@@ -502,7 +503,8 @@ export async function topicMark(this: ThreadQueryInternal, conversation: Convers
   let foundReset = 0;
   let lowest = scannedTo + 1;
   for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-    const chunk = await this.entriesPage(
+    const chunk = await entriesPage(
+      state,
       conversation,
       { order: 'descending', minEntryId: entryIdOf(String(scannedTo + 1)) },
       TRANSCRIPT_PAGE,
@@ -536,26 +538,26 @@ export async function topicMark(this: ThreadQueryInternal, conversation: Convers
         'the region below it is left unscanned, so no new topic boundary is assumed there',
     );
   }
-  this.topicMarks.set(conversationId, { scannedTo: headSeq, floor, newestReset });
-  if (this.topicMarks.size > TOPIC_MARK_MAX) this.topicMarks.clear();
+  state.topicMarks.set(conversationId, { scannedTo: headSeq, floor, newestReset });
+  if (state.topicMarks.size > TOPIC_MARK_MAX) state.topicMarks.clear();
   return { scannedTo: headSeq, floor, newestReset };
 }
 
-export function evictSpecCacheForConversation(this: ThreadQueryInternal, conversationId: string): void {
+export function evictSpecCacheForConversation(state: ThreadQueryState, conversationId: string): void {
   const prefix = `${conversationId}\u0000`;
-  for (const key of this.specCache.keys()) {
-    if (key.startsWith(prefix)) this.specCache.delete(key);
+  for (const key of state.specCache.keys()) {
+    if (key.startsWith(prefix)) state.specCache.delete(key);
   }
 }
 
-export function rememberSpec(this: ThreadQueryInternal, cacheKey: string, entry: ThreadEntry, checkedSeq: number): void {
-  if (this.specCache.size >= SPEC_CACHE_MAX) this.specCache.clear();
-  this.specCache.set(cacheKey, { entry, checkedSeq });
+export function rememberSpec(state: ThreadQueryState, cacheKey: string, entry: ThreadEntry, checkedSeq: number): void {
+  if (state.specCache.size >= SPEC_CACHE_MAX) state.specCache.clear();
+  state.specCache.set(cacheKey, { entry, checkedSeq });
 }
 
 /** How many of these records would survive `toThreadEntry` — the count `limit` is compared against. */
-export function countDisplayable(this: ThreadQueryInternal, records: readonly EntryRecord[]): number {
+export function countDisplayable(state: ThreadQueryState, records: readonly EntryRecord[]): number {
   let count = 0;
-  for (const record of records) if (this.live.toThreadEntry(record) !== undefined) count += 1;
+  for (const record of records) if (state.live.toThreadEntry(record) !== undefined) count += 1;
   return count;
 }

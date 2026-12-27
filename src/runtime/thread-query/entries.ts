@@ -2,7 +2,7 @@ import type { Conversation, Cursor, EntryId, EntryRecord } from '@earendil-works
 import { conversationIdOf, conversationKey, entryIdOf } from '../../domain/conversation-id.js';
 import { isUnknownConversation } from '../delete-cascade.js';
 import { ctx } from './internal.js';
-import type { ThreadQueryInternal } from './internal.js';
+import type { ThreadQueryState } from './internal.js';
 
 /**
  * 读一页 entries；**会话已经不在库里**时给 `undefined`（R-17 段 2 / D204），别的错误照旧抛。
@@ -14,7 +14,7 @@ import type { ThreadQueryInternal } from './internal.js';
  * 这不是吞错：会话不存在与「没有条目」在显示层是同一件事，而**别的**错误（拿不到库、超时）继续抛。
  */
 export async function entriesPage(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversation: Conversation,
   query: Parameters<Conversation['entries']>[0],
   limit: number,
@@ -29,10 +29,10 @@ export async function entriesPage(
 }
 
 /** The cursor that continues **older** than `entryId`, for starting the page before a known window. */
-export async function cursorBefore(this: ThreadQueryInternal, conversationId: string, entryId: string): Promise<Cursor | null> {
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+export async function cursorBefore(state: ThreadQueryState, conversationId: string, entryId: string): Promise<Cursor | null> {
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return null;
-  return await this.cursorBeyond(conversation, 'descending', entryIdOf(entryId));
+  return await cursorBeyond(state, conversation, 'descending', entryIdOf(entryId));
 }
 
 /**
@@ -40,7 +40,7 @@ export async function cursorBefore(this: ThreadQueryInternal, conversationId: st
  * boundary itself plus its continuation, so callers never need to know the storage cursor's shape.
  */
 export async function cursorBeyond(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversation: Conversation,
   order: 'ascending' | 'descending',
   boundary: EntryId,
@@ -60,7 +60,7 @@ export async function cursorBeyond(
  * `toThreadEntry` still resolves `toolArgs`.
  */
 export async function warmPrecedingToolCallsIfNeeded(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversation: Conversation,
   chronological: readonly EntryRecord[],
 ): Promise<void> {
@@ -73,17 +73,17 @@ export async function warmPrecedingToolCallsIfNeeded(
     if (msg.role === 'assistant') break;
     if (msg.role === 'toolResult') {
       const callId = typeof msg.toolCallId === 'string' ? msg.toolCallId : '';
-      if (callId && !this.live.hasToolCall(cid, callId)) {
+      if (callId && !state.live.hasToolCall(cid, callId)) {
         missing = true;
         break;
       }
     }
   }
   if (!missing) return;
-  const lookbackCursor = await this.cursorBeyond(conversation, 'descending', chronological[0].id);
+  const lookbackCursor = await cursorBeyond(state, conversation, 'descending', chronological[0].id);
   if (!lookbackCursor) return;
-  const older = await this.entriesPage(conversation, { order: 'descending' }, 50, lookbackCursor);
+  const older = await entriesPage(state, conversation, { order: 'descending' }, 50, lookbackCursor);
   if (older && older.items.length > 0) {
-    this.live.warmToolCalls(older.items);
+    state.live.warmToolCalls(older.items);
   }
 }

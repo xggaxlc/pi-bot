@@ -2,12 +2,10 @@ import type { ReceiptOutboxRow } from './receipt-outbox-store.js';
 import type { ReceiptRecord } from './delivery-confirm.js';
 import { nextReceiptCheckAt, RECEIPT_GIVE_UP_MS } from './delivery-sweep.js';
 import { receiptAttemptRequestId } from './work-ids.js';
+import { migrationWatchEligible } from '../db/receipt-outbox/schema.js';
 
-const LEGACY_WATCH_MS = 24 * 60 * 60_000;
-
-export function migrationWatchEligible(createdAt: number, now: number) {
-  return createdAt + LEGACY_WATCH_MS >= now;
-}
+/** 已随存储层下沉到 `src/db/receipt-outbox/schema.ts`；此处保留 re-export 兼容既有引用。 */
+export { migrationWatchEligible };
 type Phase = 'pending' | 'delivered' | 'waived' | 'migration_watch' | 'observing' | 'closed';
 type Snapshot = Pick<ReceiptOutboxRow, 'status' | 'createdAt' | 'nextCheckAt' | 'legacyCopies'>;
 
