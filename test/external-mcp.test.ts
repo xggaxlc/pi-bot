@@ -1012,7 +1012,7 @@ test('协议与工单边界：initialize 回退版本、batch 上限 100、非�
   // 5) assignExternalTask：ensureDmThread 失败时直接返回失败，不得写 conversationId=0 半残任务
   const { assignExternalTask } = await import('../src/runtime/work/assign.js');
   const upserted: any[] = [];
-  const brokenWork: any = {
+  const brokenState: any = {
     deps: {
       store: { getBot: () => ({ id: 'dev', name: '开发' }) },
       ensureDmThread: async () => {
@@ -1024,8 +1024,9 @@ test('协议与工单边界：initialize 回退版本、batch 上限 100、非�
         upsertTask: (row: any) => upserted.push(row),
       },
     },
+    taskDriver: new Map<string, string>(),
   };
-  const res = await assignExternalTask.call(brokenWork, {
+  const res = await assignExternalTask(brokenState, {
     clientId: 'direct-client',
     toBotId: 'dev',
     title: '失败任务',

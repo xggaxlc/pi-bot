@@ -104,9 +104,9 @@ test('G4b-wire 换的四处：work.ts 三处 + routine-service.ts 一处都指�
   const routineService = source('src/runtime/routine-service.ts');
 
   assert.equal(
-    (work.match(/tx\.createTask\(this\.deps\.workTask\(\),/g) ?? []).length,
+    (work.match(/tx\.createTask\(state\.deps\.workTask\(\),/g) ?? []).length,
     3,
-    'work 模块的三处 createTask（工单首轮 / 续跑 / 分身）都要指向 this.deps.workTask()',
+    'work 模块的三处 createTask（工单首轮 / 续跑 / 分身）都要指向 state.deps.workTask()',
   );
   for (const old of ['assignmentTask', 'assignmentResumeTask', 'subagentTask']) {
     assert.equal(work.includes(old), false, `work.ts 不应再包含已退休的 ${old}`);
