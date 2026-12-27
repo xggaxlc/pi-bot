@@ -640,4 +640,15 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
     true,
     'kernel-plugins/types/pi-bot-client.d.ts 必须声明 export default（client-bundler 生成 export default __mod.default ?? __mod，运行时 default 是 SDK 命名空间对象）',
   );
+  const sdkFields = dts.interfaceFields.PiBotClientSdk;
+  assert.ok(
+    sdkFields,
+    'kernel-plugins/types/pi-bot-client.d.ts 必须声明 export interface PiBotClientSdk（default 导出的 SDK 形状）',
+  );
+  assert.equal(new Set(sdkFields).size, sdkFields.length, 'PiBotClientSdk 不得重复声明同名字段');
+  assert.deepEqual(
+    [...sdkFields].sort(),
+    [...contractExports].sort(),
+    'PiBotClientSdk 字段必须与 PI_BOT_CLIENT_EXPORTS 一致（default 导出的 SDK 对象不得漏/多）',
+  );
 });
