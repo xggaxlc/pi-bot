@@ -466,6 +466,8 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.cfg.save': "儲存設定",
   'kplug.uiBundle': "UI",
   'kplug.rollback': "回復",
+  'kplug.rollbackStaleHint': "備份清單重新整理失敗，請重新整理重試後再回復",
+  'kplug.retryBackups': "重試",
   'kplug.rolledBack': "已將核心外掛「{id}」回復至 {stamp}",
   'kplug.uninstall': "解除安裝",
   'kplug.uninstallDesc': "確定解除安裝外掛「{name}」（{id}@{version}）嗎？將停止該外掛運行並清除其註冊與設定記錄，plugin-data 獨立資料目錄會保留；外掛檔案會備份保留 7 天後自動清理。",
