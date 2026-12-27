@@ -464,6 +464,8 @@ export const enSettingsIntegrations = {
   'kplug.cfg.save': "Save config",
   'kplug.uiBundle': "UI",
   'kplug.rollback': "Rollback",
+  'kplug.rollbackStaleHint': "Backup list failed to refresh; retry before rolling back",
+  'kplug.retryBackups': "Retry",
   'kplug.rolledBack': "Rolled back kernel plugin \"{id}\" to {stamp}",
   'kplug.uninstall': "Uninstall",
   'kplug.uninstallDesc': "Uninstall plugin \"{name}\" ({id}@{version})? This stops the plugin and removes its registry and configuration records. Its plugin-data directory is kept, and plugin files are backed up for 7 days before automatic cleanup.",

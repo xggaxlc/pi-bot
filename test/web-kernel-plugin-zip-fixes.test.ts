@@ -707,3 +707,224 @@ test('#1094 late backup response (success or failure) never overwrites newer rol
     kernelClientPluginLoader.sync = prevSync;
   }
 });
+
+test('#1103 overwrite install with failing list refresh disables stale rollback target until retry succeeds', async () => {
+  setLocalePreference('zh-Hans');
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  kernelClientPluginLoader.sync = async () => {};
+
+  let pluginVersion = '2.0.0';
+  let failListRefresh = false;
+  let backupList = [{ id: 'demo-pkg', stamp: '2026-12-26-v1', version: '1.0.0' }];
+  const rollbackStamps: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url === '/api/kernel-plugins' && method === 'GET') {
+      if (failListRefresh) {
+        return new Response(JSON.stringify({ error: 'list refresh failed' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ plugins: [makePluginView('demo-pkg', { version: pluginVersion })], services: [], safeMode: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/demo-pkg/backups' && method === 'GET') {
+      return new Response(JSON.stringify({ id: 'demo-pkg', backups: backupList }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/import' && method === 'POST') {
+      return new Response(JSON.stringify(previewFixture({
+        alreadyInstalled: true,
+        installedVersion: '2.0.0',
+        manifest: { id: 'demo-pkg', name: 'Demo', version: '3.0.0', description: 'v3', entry: 'index.ts' },
+      })), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/creator/apply' && method === 'POST') {
+      pluginVersion = '3.0.0';
+      backupList = [
+        { id: 'demo-pkg', stamp: '2026-12-27-v2', version: '2.0.0' },
+        { id: 'demo-pkg', stamp: '2026-12-26-v1', version: '1.0.0' },
+      ];
+      failListRefresh = true;
+      return new Response(JSON.stringify({ ok: true, id: 'demo-pkg', reloaded: true, backupId: '2026-12-27-v2' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/demo-pkg/rollback' && method === 'POST') {
+      rollbackStamps.push((JSON.parse(init?.body as string) as { stamp: string }).stamp);
+      return new Response(JSON.stringify({ ok: true, id: 'demo-pkg', restoredFrom: rollbackStamps[rollbackStamps.length - 1], plugins: [makePluginView('demo-pkg', { version: '2.0.0' })], services: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await act(async () => { tree = create(h(KernelPluginsSection, { bots: [] })); });
+    const expandBtn = tree.root.findAllByType('button').find((b: any) => textOf(b).includes('demo-pkg@2.0.0'));
+    await act(async () => { await expandBtn.props.onClick(); });
+
+    let rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.equal(rollbackBtn.props.disabled, false);
+    assert.equal(rollbackBtn.props.title, '2026-12-26-v1');
+
+    // Overwrite install v3 succeeds, next GET /api/kernel-plugins fails.
+    const openBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-open'] !== undefined);
+    await act(async () => { openBtn.props.onClick(); });
+    const fileInput = tree.root.findByProps({ 'data-kernel-plugin-upload-input': '' });
+    await act(async () => {
+      await fileInput.props.onChange({
+        target: { files: [new File([new Uint8Array([1, 2, 3])], 'demo.zip', { type: 'application/zip' })], value: 'demo.zip' },
+      });
+    });
+    const applyBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-apply'] !== undefined);
+    await act(async () => { await applyBtn.props.onClick(); });
+    const doneBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '完成');
+    await act(async () => { doneBtn.props.onClick(); });
+
+    assert.ok(textOf(tree.toJSON()).includes('list refresh failed'));
+    rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.ok(rollbackBtn, 'rollback button stays visible in disabled state');
+    assert.equal(rollbackBtn.props.disabled, true, 'stale rollback target must stay disabled after list refresh failure');
+    assert.equal(rollbackBtn.props.title, '备份列表刷新失败，请刷新重试后再回滚');
+    await act(async () => { await rollbackBtn.props.onClick(); });
+    assert.deepEqual(rollbackStamps, [], 'guarded onClick must never submit stale v1 backup stamp');
+
+    const bannerRetryBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugins-retry'] !== undefined);
+    const cardRetryBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-retry-backups'] === 'demo-pkg');
+    assert.ok(bannerRetryBtn, 'error banner must expose retry button');
+    assert.ok(cardRetryBtn, 'stale card must expose retry button');
+
+    // Retry succeeds -> list updates to v3 and rollback targets v2.
+    failListRefresh = false;
+    await act(async () => { await bannerRetryBtn.props.onClick(); });
+    assert.ok(textOf(tree.toJSON()).includes('demo-pkg@3.0.0'));
+    assert.ok(!textOf(tree.toJSON()).includes('list refresh failed'));
+    rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.equal(rollbackBtn.props.disabled, false);
+    assert.equal(rollbackBtn.props.title, '2026-12-27-v2');
+    await act(async () => { await rollbackBtn.props.onClick(); });
+    assert.deepEqual(rollbackStamps, ['2026-12-27-v2']);
+  } finally {
+    await act(async () => { tree?.unmount(); });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});
+
+test('#1103 backup fetch failure after overwrite install disables stale rollback until card retry succeeds', async () => {
+  setLocalePreference('zh-Hans');
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  kernelClientPluginLoader.sync = async () => {};
+
+  let pluginVersion = '2.0.0';
+  let failBackups = false;
+  let backupList = [{ id: 'demo-pkg', stamp: '2026-12-26-v1', version: '1.0.0' }];
+  const rollbackStamps: string[] = [];
+
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (url === '/api/kernel-plugins' && method === 'GET') {
+      return new Response(JSON.stringify({ plugins: [makePluginView('demo-pkg', { version: pluginVersion })], services: [], safeMode: false }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/demo-pkg/backups' && method === 'GET') {
+      if (failBackups) {
+        return new Response(JSON.stringify({ error: 'backup fetch failed' }), {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ id: 'demo-pkg', backups: backupList }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/import' && method === 'POST') {
+      return new Response(JSON.stringify(previewFixture({
+        alreadyInstalled: true,
+        installedVersion: '2.0.0',
+        manifest: { id: 'demo-pkg', name: 'Demo', version: '3.0.0', description: 'v3', entry: 'index.ts' },
+      })), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/creator/apply' && method === 'POST') {
+      pluginVersion = '3.0.0';
+      backupList = [{ id: 'demo-pkg', stamp: '2026-12-27-v2', version: '2.0.0' }];
+      failBackups = true;
+      return new Response(JSON.stringify({ ok: true, id: 'demo-pkg', reloaded: true, backupId: '2026-12-27-v2' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (url === '/api/kernel-plugins/demo-pkg/rollback' && method === 'POST') {
+      rollbackStamps.push((JSON.parse(init?.body as string) as { stamp: string }).stamp);
+      return new Response(JSON.stringify({ ok: true, id: 'demo-pkg', restoredFrom: rollbackStamps[rollbackStamps.length - 1], plugins: [makePluginView('demo-pkg', { version: '2.0.0' })], services: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await act(async () => { tree = create(h(KernelPluginsSection, { bots: [] })); });
+    const expandBtn = tree.root.findAllByType('button').find((b: any) => textOf(b).includes('demo-pkg@2.0.0'));
+    await act(async () => { await expandBtn.props.onClick(); });
+
+    const openBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-open'] !== undefined);
+    await act(async () => { openBtn.props.onClick(); });
+    const fileInput = tree.root.findByProps({ 'data-kernel-plugin-upload-input': '' });
+    await act(async () => {
+      await fileInput.props.onChange({
+        target: { files: [new File([new Uint8Array([1, 2, 3])], 'demo.zip', { type: 'application/zip' })], value: 'demo.zip' },
+      });
+    });
+    const applyBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-upload-apply'] !== undefined);
+    await act(async () => { await applyBtn.props.onClick(); });
+    const doneBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '完成');
+    await act(async () => { doneBtn.props.onClick(); });
+
+    let rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.equal(rollbackBtn.props.disabled, true);
+    assert.equal(rollbackBtn.props.title, '备份列表刷新失败，请刷新重试后再回滚');
+    await act(async () => { await rollbackBtn.props.onClick(); });
+    assert.deepEqual(rollbackStamps, []);
+
+    failBackups = false;
+    const cardRetryBtn = tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-retry-backups'] === 'demo-pkg');
+    assert.ok(cardRetryBtn);
+    await act(async () => { await cardRetryBtn.props.onClick(); });
+
+    rollbackBtn = tree.root.findAllByType('button').find((b: any) => textOf(b) === '回滚');
+    assert.equal(rollbackBtn.props.disabled, false);
+    assert.equal(rollbackBtn.props.title, '2026-12-27-v2');
+    await act(async () => { await rollbackBtn.props.onClick(); });
+    assert.deepEqual(rollbackStamps, ['2026-12-27-v2']);
+  } finally {
+    await act(async () => { tree?.unmount(); });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});

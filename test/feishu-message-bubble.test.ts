@@ -570,3 +570,24 @@ test('i18n renders Feishu label and member badge across zh-Hans, zh-Hant, and en
   }
   resetLocaleStateForTests();
 });
+
+test('CollapsibleTextBubble avoids overflow-wrap:anywhere so short words never wrap last character', () => {
+  setLocale('zh-Hans');
+  const { rendered, cleanup } = renderWithDom(
+    h(CollapsibleTextBubble, { text: 'hello', copyText: 'hello' }),
+  );
+  try {
+    const root = rendered.root;
+    const bubble = root.find((n: any) => n.props?.['data-user-bubble'] !== undefined);
+    const outer = bubble.parent;
+    const inner = bubble.children[0];
+    assert.ok(String(outer?.props?.className).includes('w-fit'), 'outer wrapper should size to content via w-fit');
+    assert.ok(String(outer?.props?.className).includes('max-w-[min(85%,600px)]'), 'outer keeps 85%/600px max width cap');
+    const innerCls = String(inner.props.className);
+    assert.ok(!innerCls.includes('overflow-wrap:anywhere'), 'inner text must not override break-words with overflow-wrap:anywhere');
+    assert.ok(innerCls.includes('break-words'), 'inner text keeps break-words for long URLs/tokens');
+    assert.ok(innerCls.includes('w-max') && innerCls.includes('max-w-full'), 'inner text measures full natural line capped by bubble width');
+  } finally {
+    cleanup();
+  }
+});

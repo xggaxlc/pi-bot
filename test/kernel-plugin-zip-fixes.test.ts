@@ -840,3 +840,144 @@ describe('#1080 hasDependencies accuracy and safeMode reload reporting', () => {
     }
   });
 });
+
+describe('#1104 testDraft serialization prevents TOCTOU draft swap', () => {
+  it('serializes concurrent importDraftZip behind in-flight static testDraft so v1 manifest never checks v2 entry', async () => {
+    const env = makeEnv();
+    try {
+      const v1Zip = zipOf([
+        { path: 'plugin.json', data: manifest('toctou-pkg', '1.0.0') },
+        { path: 'index.ts', data: 'export const notAnEntry = 1;' },
+      ]);
+      const v2Zip = zipOf([
+        { path: 'plugin.json', data: manifest('toctou-pkg', '2.0.0') },
+        { path: 'index.ts', data: 'export default { apply() {} };' },
+      ]);
+
+      const previewV1 = (await (await upload(env.app, v1Zip)).json()) as { ok: boolean; draftHash: string };
+      assert.equal(previewV1.ok, true);
+
+      let enteredValidate!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => { enteredValidate = resolve; });
+      let releaseValidate!: () => void;
+      const gatePromise = new Promise<void>((resolve) => { releaseValidate = resolve; });
+
+      const origValidate = env.creator.validateDirectory.bind(env.creator);
+      let pausedOnce = false;
+      env.creator.validateDirectory = async (dir, expectedId) => {
+        if (!pausedOnce) {
+          pausedOnce = true;
+          enteredValidate();
+          await gatePromise;
+        }
+        return await origValidate(dir, expectedId);
+      };
+
+      const testPromise = env.creator.testDraft({
+        id: 'toctou-pkg',
+        dryRunMount: false,
+        draftHash: previewV1.draftHash,
+      });
+      await enteredPromise;
+
+      let uploadSettled = false;
+      const uploadPromise = upload(env.app, v2Zip).then((res) => {
+        uploadSettled = true;
+        return res;
+      });
+      await new Promise((r) => setTimeout(r, 50));
+
+      const diskManifest = JSON.parse(
+        fs.readFileSync(path.join(env.draftsDir, 'toctou-pkg', 'plugin.json'), 'utf8'),
+      ) as { version: string };
+      assert.equal(uploadSettled, false, 'concurrent upload must wait for in-flight testDraft lock');
+      assert.equal(diskManifest.version, '1.0.0', 'draft directory must stay at v1 during v1 testDraft');
+
+      releaseValidate();
+      const [testRes, uploadRes] = await Promise.all([testPromise, uploadPromise]);
+      assert.equal(testRes.ok, false, 'v1 static test must fail on v1 missing export instead of passing on v2');
+      assert.equal(testRes.manifest?.version, '1.0.0');
+      assert.ok(testRes.errors.some((e) => /export/i.test(e)), JSON.stringify(testRes.errors));
+
+      assert.equal(uploadRes.status, 200);
+      const previewV2 = (await uploadRes.json()) as { ok: boolean; draftHash: string; manifest?: { version: string } };
+      assert.equal(previewV2.ok, true);
+      assert.equal(previewV2.manifest?.version, '2.0.0');
+
+      const v2Test = await env.creator.testDraft({
+        id: 'toctou-pkg',
+        dryRunMount: false,
+        draftHash: previewV2.draftHash,
+      });
+      assert.equal(v2Test.ok, true);
+      assert.equal(v2Test.manifest?.version, '2.0.0');
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('releases lock cleanly if validateDirectory throws and flags missing draft with code draft_changed only when draftHash is passed', async () => {
+    const env = makeEnv();
+    try {
+      const missingWithHash = await testDraftHttp(env.app, { id: 'missing-pkg', draftHash: 'abc123' });
+      assert.equal(missingWithHash.status, 409);
+      const missingWithHashBody = (await missingWithHash.json()) as { ok: boolean; code?: string; errors: string[] };
+      assert.equal(missingWithHashBody.ok, false);
+      assert.equal(missingWithHashBody.code, 'draft_changed');
+      assert.match(missingWithHashBody.errors[0] ?? '', /Draft directory not found/);
+
+      const missingNoHash = await testDraftHttp(env.app, { id: 'missing-pkg' });
+      assert.equal(missingNoHash.status, 200);
+      const missingNoHashBody = (await missingNoHash.json()) as { ok: boolean; code?: string; errors: string[] };
+      assert.equal(missingNoHashBody.ok, false);
+      assert.equal(missingNoHashBody.code, undefined);
+      assert.match(missingNoHashBody.errors[0] ?? '', /Draft directory not found/);
+
+      const v1Zip = zipOf([
+        { path: 'plugin.json', data: manifest('lock-recover-pkg', '1.0.0') },
+        { path: 'index.ts', data: 'export default { apply() {} };' },
+      ]);
+      const v2Zip = zipOf([
+        { path: 'plugin.json', data: manifest('lock-recover-pkg', '2.0.0') },
+        { path: 'index.ts', data: 'export default { apply() {} };' },
+      ]);
+      const previewV1 = (await (await upload(env.app, v1Zip)).json()) as { ok: boolean; draftHash: string };
+      assert.equal(previewV1.ok, true);
+
+      let enteredValidate!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => { enteredValidate = resolve; });
+      let releaseValidate!: () => void;
+      const gatePromise = new Promise<void>((resolve) => { releaseValidate = resolve; });
+
+      const origValidate = env.creator.validateDirectory.bind(env.creator);
+      let throwOnce = true;
+      env.creator.validateDirectory = async (dir, expectedId) => {
+        if (throwOnce) {
+          throwOnce = false;
+          enteredValidate();
+          await gatePromise;
+          throw new Error('simulated validation failure');
+        }
+        return await origValidate(dir, expectedId);
+      };
+
+      const failingTest = env.creator.testDraft({ id: 'lock-recover-pkg', dryRunMount: false, draftHash: previewV1.draftHash });
+      await enteredPromise;
+      const queuedUpload = upload(env.app, v2Zip);
+      await new Promise((r) => setTimeout(r, 30));
+      releaseValidate();
+
+      await assert.rejects(() => failingTest, /simulated validation failure/);
+      const uploadRes = await queuedUpload;
+      assert.equal(uploadRes.status, 200);
+      const previewV2 = (await uploadRes.json()) as { ok: boolean; draftHash: string };
+      assert.equal(previewV2.ok, true);
+
+      const okRes = await env.creator.testDraft({ id: 'lock-recover-pkg', dryRunMount: false, draftHash: previewV2.draftHash });
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.manifest?.version, '2.0.0');
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+});
