@@ -202,6 +202,7 @@ test/secrets-guard-scope.test.ts
 test/secrets-ui.test.ts
 test/secrets.test.ts
 test/security.test.ts
+test/select-affected-tests.test.ts
 test/server-auth.test.ts
 test/server-hardening.test.ts
 test/server-host-guard.test.ts

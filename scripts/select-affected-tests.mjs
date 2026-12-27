@@ -80,18 +80,60 @@ export function isHotspotFile(file) {
   return false;
 }
 
+// 泛 basename：不能拿裸 index/service/state 等词去匹配测试文件名主干（否则 service.ts 误选一堆无关 *-service 测试）。
+const GENERIC_STEMS = new Set([
+  'index',
+  'service',
+  'state',
+  'utils',
+  'util',
+  'types',
+  'type',
+  'constants',
+  'common',
+  'helper',
+  'helpers',
+  'core',
+  'base',
+  'main',
+  'plugin',
+  'manifest',
+]);
+
+function fileStem(file) {
+  return path.posix.basename(file).replace(/\.[^.]+$/, '');
+}
+
+function isGenericStem(file) {
+  return GENERIC_STEMS.has(fileStem(file).toLowerCase());
+}
+
 /** `src/domain/scheduler.ts` → ['domain/scheduler']；`.../x/index.ts` 再加一条去尾变体。
- *  同时剥掉 `test/` 前缀，让 `test/helpers/x.ts` → `helpers/x`，从而匹配 `./helpers/x.js` 反向引用。 */
+ *  同时剥掉 `test/` 前缀，让 `test/helpers/x.ts` → `helpers/x`，从而匹配 `./helpers/x.js` 反向引用。
+ *  若剥完只剩裸泛词（如 `src/main.ts` → `main`）则保留前缀（`src/main`），避免匹配无关文本。 */
 export function moduleFragments(file) {
   const withoutExt = file.replace(/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/, '');
   const fragments = [];
   const push = (candidate) => {
-    const fragment = candidate.replace(/^(src|web\/src|test)\//, '');
+    const stripped = candidate.replace(/^(src|web\/src|test)\//, '');
+    const fragment = !stripped.includes('/') && GENERIC_STEMS.has(stripped.toLowerCase()) ? candidate : stripped;
     if (fragment && !fragments.includes(fragment)) fragments.push(fragment);
   };
   push(withoutExt);
   push(withoutExt.replace(/\/index$/, ''));
+  // 扩展代码常在测试里以 `path.join(extDir, 'sw/commands.js')` 引用，额外给出扩展内相对路径片段。
+  const extRel = /^tools\/browser-extension\/(.+)$/.exec(withoutExt);
+  if (extRel && extRel[1].includes('/')) push(extRel[1]);
   return fragments;
+}
+
+function loadSlowTestSet(rootDir) {
+  try {
+    const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'scripts', 'test-tiers.json'), 'utf8'));
+    return new Set(Array.isArray(manifest.slow) ? manifest.slow : []);
+  } catch {
+    return new Set();
+  }
 }
 
 function escapeRegExp(text) {
@@ -138,6 +180,16 @@ function invariantTestsFor(changedFiles, testFileSet) {
     ) {
       addIfPresent('test/select-affected-tests.test.ts');
     }
+    // 核心测试基建脚本的显式对应测试（即使某脚本被改名/包装导致路径字符串未直接出现在测试里也能选中）。
+    const SCRIPT_TEST_MAP = {
+      'scripts/select-affected-tests.mjs': ['test/select-affected-tests.test.ts'],
+      'scripts/run-test-tier.mjs': ['test/test-tier-lib.test.ts'],
+      'scripts/test-tier-lib.mjs': ['test/test-tier-lib.test.ts'],
+      'scripts/update-test-timings.mjs': ['test/test-tier-lib.test.ts'],
+      'scripts/test-pool.mjs': ['test/test-pool.test.ts'],
+      'scripts/check-fast.mjs': ['test/check-fast-invocation.test.ts', 'test/select-affected-tests.test.ts'],
+    };
+    for (const rel of SCRIPT_TEST_MAP[file] || []) addIfPresent(rel);
   }
   return [...hits];
 }
@@ -213,14 +265,22 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
     return contents.get(file);
   };
 
-  const matchChangedSubset = (files) => {
-    // 规则 a：反向引用（路径边界匹配，防止 `db` 误匹配 `feedback` 等无关词）
-    // 除 src/ 与 web/src/ 外，test/helpers/ 下的公共文件也要按反向引用选中引用它的测试。
+  const slowTestSet = loadSlowTestSet(rootDir);
+  // 本地快检预算有限：同等相关性下快测试排在慢测试前面，避免慢测试占满 MAX_FAST_TESTS 把快测试挤掉。
+  const preferFastThenAlpha = (list) =>
+    [...list].sort((a, b) => Number(slowTestSet.has(a)) - Number(slowTestSet.has(b)) || (a < b ? -1 : a > b ? 1 : 0));
+
+  const REVERSE_REF_PREFIXES = ['src/', 'web/src/', 'test/helpers/', 'scripts/', 'kernel-plugins/', 'tools/'];
+
+  const matchReverseRefs = (files) => {
     for (const file of files) {
-      if (!file.startsWith('src/') && !file.startsWith('web/src/') && !file.startsWith('test/helpers/')) {
-        continue;
+      if (!REVERSE_REF_PREFIXES.some((prefix) => file.startsWith(prefix))) continue;
+      let fragments = moduleFragments(file);
+      if (isGenericStem(file)) {
+        // 泛 basename 只用含上级目录的路径型 fragment，杜绝裸 service/state/index 命中正文单词。
+        fragments = fragments.filter((fragment) => fragment.includes('/'));
       }
-      const matchers = moduleFragments(file).map((fragment) => ({
+      const matchers = fragments.map((fragment) => ({
         fragment,
         regex: buildFragmentMatcher(fragment),
       }));
@@ -231,10 +291,56 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
         if (hit) addSelected(testFile, `引用 ${hit.fragment}`);
       }
     }
+  };
 
-    // 规则 b：名字相近（改动文件主干以词边界出现在测试文件名里）
+  const matchDomainRules = (files) => {
     for (const file of files) {
-      const stem = path.posix.basename(file).replace(/\.[^.]+$/, '');
+      // tools/browser-extension/：扩展目录下任何改动都优先覆盖全部 browser-ext-* 测试（全是快测试）。
+      if (file.startsWith('tools/browser-extension/')) {
+        for (const testFile of testFiles) {
+          if (testFile.startsWith('test/browser-ext-')) {
+            addSelected(testFile, '浏览器扩展域映射');
+          }
+        }
+        continue;
+      }
+
+      // kernel-plugins/<id>/：引用该插件目录的测试 + 测试文件名含插件 id（词边界）的测试。
+      const pluginMatch = /^kernel-plugins\/([^/]+)\//.exec(file);
+      if (pluginMatch) {
+        const pluginId = pluginMatch[1].toLowerCase();
+        const idPattern = new RegExp(`(^|[^a-z0-9])${escapeRegExp(pluginId)}([^a-z0-9]|$)`);
+        // 先收集候选并按「引用该插件目录的测试 + 快测试优先」排序，保证截断时核心测试不被挤掉。
+        const candidates = [];
+        for (const testFile of testFiles) {
+          if (selected.has(testFile)) continue;
+          const body = readTest(testFile);
+          const byRef = buildFragmentMatcher(`kernel-plugins/${pluginMatch[1]}`).test(body);
+          const byName = idPattern.test(testStem(testFile).toLowerCase());
+          if (byRef || byName) candidates.push(testFile);
+        }
+        for (const testFile of preferFastThenAlpha(candidates)) {
+          addSelected(testFile, `内核插件域 ${pluginMatch[1]}`);
+        }
+
+        // app-skins 额外纳入文件名含 skin(s)/theme(s) 的主题/皮肤测试（词边界匹配，不扫正文防误伤）。
+        if (pluginMatch[1] === 'app-skins') {
+          const skinThemeRe = /(^|[^a-z0-9])(?:skins?|themes?)([^a-z0-9]|$)/;
+          for (const testFile of testFiles) {
+            if (!selected.has(testFile) && skinThemeRe.test(testStem(testFile).toLowerCase())) {
+              addSelected(testFile, 'app-skins 主题/皮肤域映射');
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const matchNameStems = (files) => {
+    // 规则 b：名字相近（改动文件主干以词边界出现在测试文件名里）；泛 basename 禁用裸词主干匹配。
+    for (const file of files) {
+      if (isGenericStem(file)) continue;
+      const stem = fileStem(file);
       if (stem.length < 3) continue;
       const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegExp(stem.toLowerCase())}([^a-z0-9]|$)`);
       for (const testFile of testFiles) {
@@ -246,10 +352,16 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
     }
   };
 
-  // 3. 先按非热点改动选，再按热点改动补（受 maxTests 限制时确保非热点改动不被挤掉）
+  // 3. 先按非热点改动选，再按热点改动补（受 maxTests 限制时确保非热点改动不被挤掉）。
+  // 每批内部按「具体文件反向引用 → 域映射 → 非泛词文件名相近」排序，截断时优先保住直接相关测试。
   const regularFiles = changed.filter((file) => !isHotspotFile(file));
-  matchChangedSubset(regularFiles);
-  matchChangedSubset(hotspots);
+  const runBatch = (batch) => {
+    matchReverseRefs(batch);
+    matchDomainRules(batch);
+    matchNameStems(batch);
+  };
+  runBatch(regularFiles);
+  runBatch(hotspots);
 
   if (ordered.length === 0) {
     return {
@@ -259,9 +371,24 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
     };
   }
 
-  const totalMatched = ordered.length;
+  // 截断优先级：直接改动的测试 > 不变量守卫 > 反向引用该文件的测试 > 域/名字映射；同档内快测试优先于慢测试。
+  const priorityOf = (testFile) => {
+    const source = sources.get(testFile) || '';
+    if (source === '本文件被改动') return 0;
+    if (source === '命中不变量守卫') return 1;
+    if (source.startsWith('引用 ')) return 2;
+    return 3;
+  };
+  const ranked = [...ordered].sort(
+    (a, b) =>
+      priorityOf(a) - priorityOf(b) ||
+      Number(slowTestSet.has(a)) - Number(slowTestSet.has(b)) ||
+      (a < b ? -1 : a > b ? 1 : 0),
+  );
+
+  const totalMatched = ranked.length;
   const truncated = totalMatched > maxTests;
-  const tests = (truncated ? ordered.slice(0, maxTests) : ordered).sort();
+  const tests = (truncated ? ranked.slice(0, maxTests) : ranked).sort();
 
   return {
     mode: 'subset',
