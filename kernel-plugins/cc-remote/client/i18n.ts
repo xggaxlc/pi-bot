@@ -71,6 +71,8 @@ export interface CcRemoteCopy {
   saveConfirmBtn: string;
   cancelBtn: string;
   saveSuccess: string;
+  saveSuccessKeptDraft: string;
+  refreshKeptDraft: string;
   saveFailed: string;
   doctorFailed: string;
   managedNotReady: string;
@@ -78,6 +80,10 @@ export interface CcRemoteCopy {
   doctorTitle: string;
   doctorDesc: string;
   doctorEmpty: string;
+  doctorTargetLabel: string;
+  doctorTargetSshSet: string;
+  doctorTargetSshClear: string;
+  doctorStaleWarning: string;
   doctorOk: string;
   doctorFail: string;
   doctorCategories: Record<DoctorCategory, string>;
@@ -187,12 +193,18 @@ const ZH: CcRemoteCopy = {
   saveConfirmBtn: '开始检查并保存',
   cancelBtn: '取消',
   saveSuccess: '自检通过，已更新 cc-remote 引擎配置。',
+  saveSuccessKeptDraft: '已保存提交时的配置（{host}）；保存期间的新编辑已保留，尚未保存。',
+  refreshKeptDraft: '已刷新最新状态并同步未修改字段；检测到未保存的本地编辑，已保留未覆盖。',
   saveFailed: '保存失败',
   doctorFailed: '自检请求失败',
   managedNotReady: '请先安装并确认托管版程序状态正常，或切换为自定义路径。',
   doctorTitle: '3. 自检结果',
   doctorDesc: '使用待保存的配置执行 cc-remote --host <host> doctor（超时 45 秒，输出已脱敏），通过后再执行 --cli auth status（超时 10 秒，仅返回登录状态，不回传原始输出）。',
   doctorEmpty: '尚未运行自检。点击上方「运行自检」或「保存并切换」查看结果。',
+  doctorTargetLabel: '自检目标：{target}',
+  doctorTargetSshSet: '含未保存 SSH 命令',
+  doctorTargetSshClear: '清空 SSH 命令',
+  doctorStaleWarning: '当前表单与该自检结果不一致（结果对应「{target}」），请重新运行自检。',
   doctorOk: '通过',
   doctorFail: '失败',
   doctorCategories: {
@@ -309,12 +321,18 @@ const EN: CcRemoteCopy = {
   saveConfirmBtn: 'Check & save',
   cancelBtn: 'Cancel',
   saveSuccess: 'Doctor passed and cc-remote config was saved.',
+  saveSuccessKeptDraft: 'Saved the submitted config ({host}); edits made while saving were kept and are not saved yet.',
+  refreshKeptDraft: 'Refreshed status and synced unmodified fields. Unsaved local edits were kept.',
   saveFailed: 'Failed to save config',
   doctorFailed: 'Doctor request failed',
   managedNotReady: 'Install a healthy managed binary first, or switch to a custom path.',
   doctorTitle: '3. Doctor Result',
   doctorDesc: 'Runs cc-remote --host <host> doctor with the draft settings (45s timeout, output redacted), then runs --cli auth status if doctor passes (10s timeout; only the login state is returned).',
   doctorEmpty: 'No check run yet. Click "Run doctor" or "Save & switch" above.',
+  doctorTargetLabel: 'Checked target: {target}',
+  doctorTargetSshSet: 'unsaved SSH command',
+  doctorTargetSshClear: 'clear SSH command',
+  doctorStaleWarning: 'Current draft differs from this check (results are for "{target}"). Run doctor again.',
   doctorOk: 'Passed',
   doctorFail: 'Failed',
   doctorCategories: {

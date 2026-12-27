@@ -199,6 +199,12 @@
   border-color: var(--accent-brand);
 }
 
+.pibot-cc-remote-input:disabled,
+.pibot-cc-remote-source-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .pibot-cc-remote-source-group {
   display: flex;
   gap: 8px;

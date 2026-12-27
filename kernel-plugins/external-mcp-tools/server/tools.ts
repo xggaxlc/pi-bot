@@ -351,7 +351,14 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
           enum: ['all', 'memory', 'conversations'],
           description: '搜索范围，默认 all。',
         },
-        limit: { type: 'number', description: '返回条数上限（1–30），默认 8。' },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 30,
+          default: 8,
+          description:
+            '每类来源（记忆文件、历史会话）各自返回的条数上限（整数 1–30），默认 8；scope="all" 时最多返回 2×limit 条。',
+        },
       },
       required: ['botId', 'query'],
     },
@@ -377,7 +384,23 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
       }
       const scope =
         args.scope === 'memory' || args.scope === 'conversations' ? args.scope : 'all';
-      const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? args.limit : undefined;
+      let limit: number | undefined;
+      if (args.limit !== undefined) {
+        if (
+          typeof args.limit !== 'number' ||
+          !Number.isInteger(args.limit) ||
+          args.limit < 1 ||
+          args.limit > 30
+        ) {
+          return {
+            text: 'limit 必须是 1–30 之间的整数。',
+            isError: true,
+            auditDecision: 'deny',
+            auditDetail: `botId=${bot.id} scope=${scope} reason=invalid_args`,
+          };
+        }
+        limit = args.limit;
+      }
       const text = await ctx.memory.service.searchMemory({
         bot,
         query,

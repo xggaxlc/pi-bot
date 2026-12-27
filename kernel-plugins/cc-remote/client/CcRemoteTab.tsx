@@ -35,6 +35,102 @@ function extractApiError(err: unknown, fallback: string): string {
   return fallback;
 }
 
+interface DraftValues {
+  source: ProgramSource;
+  customCommand: string;
+  host: string;
+  sshCommand: string;
+  clearSsh: boolean;
+}
+
+const EMPTY_DRAFT: DraftValues = {
+  source: 'managed',
+  customCommand: '',
+  host: '',
+  sshCommand: '',
+  clearSsh: false,
+};
+
+function draftFromStatus(res: CcRemoteStatusResponse): DraftValues {
+  if (res.agent) {
+    return {
+      source: res.agent.source,
+      customCommand: res.agent.source === 'custom' ? res.agent.command : '',
+      host: res.agent.parsedHost,
+      sshCommand: '',
+      clearSsh: false,
+    };
+  }
+  return {
+    source: res.platform.supported ? 'managed' : 'custom',
+    customCommand: '',
+    host: '',
+    sshCommand: '',
+    clearSsh: false,
+  };
+}
+
+function normalizeDoctorTarget(draft: DraftValues): DraftValues {
+  return {
+    source: draft.source,
+    customCommand: draft.source === 'custom' ? draft.customCommand.trim() : '',
+    host: draft.host,
+    sshCommand: draft.clearSsh ? '' : draft.sshCommand.trim(),
+    clearSsh: draft.clearSsh,
+  };
+}
+
+function targetsEqual(a: DraftValues, b: DraftValues): boolean {
+  return (
+    a.source === b.source &&
+    a.customCommand === b.customCommand &&
+    a.host === b.host &&
+    a.sshCommand === b.sshCommand &&
+    a.clearSsh === b.clearSsh
+  );
+}
+
+function mergeDraftWithStatus(
+  res: CcRemoteStatusResponse,
+  current: DraftValues,
+  prevBaseline: DraftValues,
+): { merged: DraftValues; nextBaseline: DraftValues; keptDirty: boolean } {
+  const nextBaseline = draftFromStatus(res);
+  const sourcePairDirty =
+    current.source !== prevBaseline.source || current.customCommand !== prevBaseline.customCommand;
+  const hostDirty = current.host !== prevBaseline.host;
+  const sshPairDirty =
+    current.sshCommand !== prevBaseline.sshCommand || current.clearSsh !== prevBaseline.clearSsh;
+  const hasServerSsh = Boolean(res.agent?.hasSshCommand);
+  const merged: DraftValues = {
+    source: sourcePairDirty ? current.source : nextBaseline.source,
+    customCommand: sourcePairDirty ? current.customCommand : nextBaseline.customCommand,
+    host: hostDirty ? current.host : nextBaseline.host,
+    sshCommand: sshPairDirty ? current.sshCommand : nextBaseline.sshCommand,
+    clearSsh: !hasServerSsh ? false : sshPairDirty ? current.clearSsh : nextBaseline.clearSsh,
+  };
+  const sshKept =
+    current.sshCommand !== prevBaseline.sshCommand ||
+    (hasServerSsh && current.clearSsh !== prevBaseline.clearSsh);
+  return { merged, nextBaseline, keptDirty: sourcePairDirty || hostDirty || sshKept };
+}
+
+function formatDoctorTargetLabel(
+  target: DraftValues,
+  sshSetNote: string,
+  sshClearNote: string,
+): string {
+  const base =
+    target.source === 'custom' && target.customCommand
+      ? `${target.host} (${target.customCommand})`
+      : target.host;
+  if (target.clearSsh) return `${base} [${sshClearNote}]`;
+  if (target.sshCommand) return `${base} [${sshSetNote}]`;
+  return base;
+}
+
+type StatusLoadMode = 'init' | 'poll' | 'manual' | 'sync';
+
 export const CcRemoteTab: React.FC = () => {
   const { locale } = useI18n();
   const copy = useMemo(() => getCopy(locale), [locale]);
@@ -43,16 +139,28 @@ export const CcRemoteTab: React.FC = () => {
   const [status, setStatus] = useState<CcRemoteStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [boundBots, setBoundBots] = useState<Array<{ id: string; name: string }>>([]);
 
-  // Draft form state
-  const [source, setSource] = useState<ProgramSource>('managed');
-  const [customCommand, setCustomCommand] = useState('');
-  const [host, setHost] = useState('');
-  const [sshCommand, setSshCommand] = useState('');
-  const [clearSsh, setClearSsh] = useState(false);
+  // Draft form state (draftRef stays synchronously up to date for async callbacks).
+  const draftRef = useRef<DraftValues>(EMPTY_DRAFT);
+  const baselineRef = useRef<DraftValues | null>(null);
   const initializedRef = useRef(false);
+  const statusReqSeqRef = useRef(0);
+  const doctorReqSeqRef = useRef(0);
+  const [draft, setDraft] = useState<DraftValues>(EMPTY_DRAFT);
+  const { source, customCommand, host, sshCommand, clearSsh } = draft;
+
+  const replaceDraft = useCallback((next: DraftValues) => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+
+  const updateDraft = useCallback((patch: Partial<DraftValues>) => {
+    const next = { ...draftRef.current, ...patch };
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
 
   // Operations
   const [doctorBusy, setDoctorBusy] = useState(false);
@@ -60,6 +168,7 @@ export const CcRemoteTab: React.FC = () => {
   const [removingBinary, setRemovingBinary] = useState(false);
   const [removingAgent, setRemovingAgent] = useState(false);
   const [doctorResult, setDoctorResult] = useState<DoctorResult | null>(null);
+  const [doctorTarget, setDoctorTarget] = useState<DraftValues | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
 
   // Confirm dialogs
@@ -67,38 +176,59 @@ export const CcRemoteTab: React.FC = () => {
   const [deleteBinaryConfirmOpen, setDeleteBinaryConfirmOpen] = useState(false);
   const [removeAgentConfirmOpen, setRemoveAgentConfirmOpen] = useState(false);
 
-  const hydrateDraft = useCallback((res: CcRemoteStatusResponse) => {
-    if (res.agent) {
-      setSource(res.agent.source);
-      setCustomCommand(res.agent.source === 'custom' ? res.agent.command : '');
-      setHost(res.agent.parsedHost);
-    } else {
-      setSource(res.platform.supported ? 'managed' : 'custom');
-    }
-    setSshCommand('');
-    setClearSsh(false);
-  }, []);
-
-  const loadStatus = useCallback(async (syncDraft = false) => {
-    try {
-      const res = await api<CcRemoteStatusResponse>(`${API_BASE}/status`, { cache: 'no-store' });
-      setStatus(res);
-      setLoadError('');
-      if (!initializedRef.current || syncDraft) {
+  const syncDraftFromStatus = useCallback(
+    (res: CcRemoteStatusResponse, prevBase?: DraftValues): boolean => {
+      if (!initializedRef.current || !baselineRef.current) {
+        const nextBaseline = draftFromStatus(res);
         initializedRef.current = true;
-        hydrateDraft(res);
+        baselineRef.current = nextBaseline;
+        replaceDraft(nextBaseline);
+        return false;
       }
-      return res;
-    } catch (err) {
-      setLoadError(extractApiError(err, copy.loadError));
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, [copy.loadError, hydrateDraft]);
+      const { merged, nextBaseline, keptDirty } = mergeDraftWithStatus(
+        res,
+        draftRef.current,
+        prevBase ?? baselineRef.current,
+      );
+      baselineRef.current = nextBaseline;
+      replaceDraft(merged);
+      return keptDirty;
+    },
+    [replaceDraft],
+  );
+
+  const loadStatus = useCallback(
+    async (mode: StatusLoadMode = 'init', syncBase?: DraftValues) => {
+      const reqSeq = ++statusReqSeqRef.current;
+      try {
+        const res = await api<CcRemoteStatusResponse>(`${API_BASE}/status`, { cache: 'no-store' });
+        if (reqSeq !== statusReqSeqRef.current) return null;
+        setStatus(res);
+        setLoadError('');
+        if (mode === 'init') {
+          if (!initializedRef.current) syncDraftFromStatus(res);
+        } else if (mode === 'manual' || mode === 'sync') {
+          const keptDirty = syncDraftFromStatus(res, syncBase);
+          if (mode === 'manual' && keptDirty) {
+            setNotice({ kind: 'warn', text: copy.refreshKeptDraft });
+          }
+          return { res, keptDirty };
+        }
+        return { res, keptDirty: false };
+      } catch (err) {
+        if (reqSeq === statusReqSeqRef.current) {
+          setLoadError(extractApiError(err, copy.loadError));
+        }
+        return null;
+      } finally {
+        if (reqSeq === statusReqSeqRef.current) setLoading(false);
+      }
+    },
+    [copy.loadError, copy.refreshKeptDraft, syncDraftFromStatus],
+  );
 
   useEffect(() => {
-    void loadStatus(false);
+    void loadStatus('init');
   }, [loadStatus]);
 
   // Poll install progress while a download/verify/install job is active.
@@ -106,7 +236,7 @@ export const CcRemoteTab: React.FC = () => {
   useEffect(() => {
     if (!installing) return;
     const timer = setInterval(() => {
-      void loadStatus(false);
+      void loadStatus('poll');
     }, 500);
     return () => clearInterval(timer);
   }, [installing, loadStatus]);
@@ -124,31 +254,34 @@ export const CcRemoteTab: React.FC = () => {
     status?.installed?.exists && status.installed.executable && !status.installed.platformMismatch,
   );
 
-  const buildConfigPayload = useCallback(() => {
-    let sshCommandAction: SshCommandAction;
-    if (clearSsh) {
-      sshCommandAction = 'clear';
-    } else if (sshCommand.trim()) {
-      sshCommandAction = 'set';
-    } else if (hasExistingSsh) {
-      sshCommandAction = 'keep';
-    } else {
-      sshCommandAction = 'clear';
-    }
-    return {
-      host,
-      source,
-      ...(source === 'custom' ? { customCommand: customCommand.trim() } : {}),
-      sshCommandAction,
-      ...(sshCommandAction === 'set' ? { sshCommand: sshCommand.trim() } : {}),
-    };
-  }, [clearSsh, customCommand, hasExistingSsh, host, source, sshCommand]);
+  const buildConfigPayload = useCallback(
+    (snapshot: DraftValues = draftRef.current) => {
+      let sshCommandAction: SshCommandAction;
+      if (snapshot.clearSsh) {
+        sshCommandAction = 'clear';
+      } else if (snapshot.sshCommand.trim()) {
+        sshCommandAction = 'set';
+      } else if (hasExistingSsh) {
+        sshCommandAction = 'keep';
+      } else {
+        sshCommandAction = 'clear';
+      }
+      return {
+        host: snapshot.host,
+        source: snapshot.source,
+        ...(snapshot.source === 'custom' ? { customCommand: snapshot.customCommand.trim() } : {}),
+        sshCommandAction,
+        ...(sshCommandAction === 'set' ? { sshCommand: snapshot.sshCommand.trim() } : {}),
+      };
+    },
+    [hasExistingSsh],
+  );
 
   const handleInstall = async () => {
     setNotice(null);
     try {
       await api(`${API_BASE}/install`, { method: 'POST' });
-      await loadStatus(false);
+      await loadStatus('poll');
     } catch (err) {
       setNotice({ kind: 'err', text: extractApiError(err, copy.installPhases.error) });
     }
@@ -157,7 +290,7 @@ export const CcRemoteTab: React.FC = () => {
   const handleCancelInstall = async () => {
     try {
       await api(`${API_BASE}/install/cancel`, { method: 'POST' });
-      await loadStatus(false);
+      await loadStatus('poll');
     } catch (err) {
       setNotice({ kind: 'err', text: extractApiError(err, copy.loadError) });
     }
@@ -172,8 +305,12 @@ export const CcRemoteTab: React.FC = () => {
         `${API_BASE}/binary?version=${encodeURIComponent(status.installed.version)}`,
         { method: 'DELETE' },
       );
-      if (data.status) setStatus(data.status);
-      else await loadStatus(false);
+      if (data.status) {
+        statusReqSeqRef.current += 1;
+        setStatus(data.status);
+      } else {
+        await loadStatus('poll');
+      }
     } catch (err) {
       setNotice({ kind: 'err', text: extractApiError(err, copy.deleteBinaryFailed) });
     } finally {
@@ -184,21 +321,30 @@ export const CcRemoteTab: React.FC = () => {
 
   const handleDoctor = async () => {
     if (hostValidationError) return;
-    if (source === 'managed' && !managedReady) {
+    const submittedDraft: DraftValues = { ...draftRef.current };
+    const submittedTarget = normalizeDoctorTarget(submittedDraft);
+    if (submittedDraft.source === 'managed' && !managedReady) {
       setNotice({ kind: 'err', text: copy.managedNotReady });
       return;
     }
+    const doctorSeq = ++doctorReqSeqRef.current;
     setDoctorBusy(true);
     setNotice(null);
     try {
       const data = await api<{ ok?: boolean; doctor?: DoctorResult }>(`${API_BASE}/doctor`, {
         method: 'POST',
-        body: buildConfigPayload(),
+        body: buildConfigPayload(submittedDraft),
       });
-      if (data.doctor) setDoctorResult(data.doctor);
+      if (data.doctor && doctorSeq === doctorReqSeqRef.current) {
+        setDoctorResult(data.doctor);
+        setDoctorTarget(submittedTarget);
+      }
     } catch (err) {
       const body = (err as ApiErrorLike | null)?.body;
-      if (body?.doctor) setDoctorResult(body.doctor);
+      if (body?.doctor && doctorSeq === doctorReqSeqRef.current) {
+        setDoctorResult(body.doctor);
+        setDoctorTarget(submittedTarget);
+      }
       setNotice({ kind: 'err', text: extractApiError(err, copy.doctorFailed) });
     } finally {
       setDoctorBusy(false);
@@ -206,6 +352,10 @@ export const CcRemoteTab: React.FC = () => {
   };
 
   const handleSaveConfirmed = async () => {
+    const submittedDraft: DraftValues = { ...draftRef.current };
+    const submittedTarget = normalizeDoctorTarget(submittedDraft);
+    const savedDoctorTarget: DraftValues = { ...submittedTarget, sshCommand: '', clearSsh: false };
+    const doctorSeq = ++doctorReqSeqRef.current;
     setSaveConfirmOpen(false);
     setSaving(true);
     setNotice(null);
@@ -217,17 +367,36 @@ export const CcRemoteTab: React.FC = () => {
         status?: CcRemoteStatusResponse;
       }>(`${API_BASE}/config`, {
         method: 'PUT',
-        body: buildConfigPayload(),
+        body: buildConfigPayload(submittedDraft),
       });
-      if (data.doctor) setDoctorResult(data.doctor);
-      if (data.status) setStatus(data.status);
-      else await loadStatus(false);
-      setSshCommand('');
-      setClearSsh(false);
-      setNotice({ kind: 'ok', text: copy.saveSuccess });
+      if (data.doctor && doctorSeq === doctorReqSeqRef.current) {
+        setDoctorResult(data.doctor);
+        setDoctorTarget(savedDoctorTarget);
+      }
+      let keptDirty = false;
+      if (data.status) {
+        statusReqSeqRef.current += 1;
+        setStatus(data.status);
+        keptDirty = syncDraftFromStatus(data.status, submittedDraft);
+      } else {
+        const loaded = await loadStatus('sync', submittedDraft);
+        keptDirty = loaded?.keptDirty ?? false;
+      }
+      if (keptDirty) {
+        const savedHost = data.status?.agent?.parsedHost ?? submittedDraft.host;
+        setNotice({
+          kind: 'warn',
+          text: copy.saveSuccessKeptDraft.replace('{host}', savedHost),
+        });
+      } else {
+        setNotice({ kind: 'ok', text: copy.saveSuccess });
+      }
     } catch (err) {
       const body = (err as ApiErrorLike | null)?.body;
-      if (body?.doctor) setDoctorResult(body.doctor);
+      if (body?.doctor && doctorSeq === doctorReqSeqRef.current) {
+        setDoctorResult(body.doctor);
+        setDoctorTarget(submittedTarget);
+      }
       setNotice({ kind: 'err', text: extractApiError(err, copy.saveFailed) });
     } finally {
       setSaving(false);
@@ -243,8 +412,13 @@ export const CcRemoteTab: React.FC = () => {
       const data = await api<{ ok?: boolean; status?: CcRemoteStatusResponse }>(`${API_BASE}/agent`, {
         method: 'DELETE',
       });
-      if (data.status) setStatus(data.status);
-      else await loadStatus(false);
+      if (data.status) {
+        statusReqSeqRef.current += 1;
+        setStatus(data.status);
+        syncDraftFromStatus(data.status);
+      } else {
+        await loadStatus('sync');
+      }
       setNotice({ kind: 'ok', text: copy.engineRemoved });
     } catch (err) {
       const body = (err as ApiErrorLike | null)?.body;
@@ -271,7 +445,13 @@ export const CcRemoteTab: React.FC = () => {
       : 0;
 
   const canRunDraft = !hostValidationError && (source === 'custom' ? Boolean(customCommand.trim()) : managedReady);
+  const draftLocked = saving || doctorBusy;
   const authCmd = doctorResult?.authLoginHint || status?.authLoginCmdHint || 'cc-remote --host <host> --cli auth login';
+  const currentTarget = normalizeDoctorTarget(draft);
+  const doctorStale = Boolean(doctorResult && doctorTarget && !targetsEqual(currentTarget, doctorTarget));
+  const doctorTargetLabel = doctorTarget
+    ? formatDoctorTargetLabel(doctorTarget, copy.doctorTargetSshSet, copy.doctorTargetSshClear)
+    : undefined;
 
   return (
     <div className="pibot-cc-remote" data-testid="cc-remote-tab">
@@ -280,7 +460,7 @@ export const CcRemoteTab: React.FC = () => {
           <h2 className="pibot-cc-remote-title">{copy.title}</h2>
           <p className="pibot-cc-remote-subtitle">{copy.subtitle}</p>
         </div>
-        <Button size="sm" variant="secondary" disabled={loading} onClick={() => void loadStatus(false)}>
+        <Button size="sm" variant="secondary" disabled={loading || saving} onClick={() => void loadStatus('manual')}>
           {copy.refresh}
         </Button>
       </div>
@@ -293,7 +473,13 @@ export const CcRemoteTab: React.FC = () => {
 
       {notice && (
         <div
-          className={`pibot-cc-remote-alert ${notice.kind === 'ok' ? 'pibot-cc-remote-alert-ok' : 'pibot-cc-remote-alert-err'}`}
+          className={`pibot-cc-remote-alert ${
+            notice.kind === 'ok'
+              ? 'pibot-cc-remote-alert-ok'
+              : notice.kind === 'warn'
+                ? 'pibot-cc-remote-alert-warn'
+                : 'pibot-cc-remote-alert-err'
+          }`}
           role={notice.kind === 'err' ? 'alert' : 'status'}
         >
           <div>{notice.text}</div>
@@ -458,8 +644,9 @@ export const CcRemoteTab: React.FC = () => {
                   type="button"
                   role="radio"
                   aria-checked={source === 'managed'}
+                  disabled={draftLocked}
                   className={`pibot-cc-remote-source-btn ${source === 'managed' ? 'pibot-cc-remote-source-btn-active' : ''}`}
-                  onClick={() => setSource('managed')}
+                  onClick={() => updateDraft({ source: 'managed' })}
                 >
                   {copy.sourceManaged}
                 </button>
@@ -467,8 +654,9 @@ export const CcRemoteTab: React.FC = () => {
                   type="button"
                   role="radio"
                   aria-checked={source === 'custom'}
+                  disabled={draftLocked}
                   className={`pibot-cc-remote-source-btn ${source === 'custom' ? 'pibot-cc-remote-source-btn-active' : ''}`}
-                  onClick={() => setSource('custom')}
+                  onClick={() => updateDraft({ source: 'custom' })}
                 >
                   {copy.sourceCustom}
                 </button>
@@ -484,9 +672,10 @@ export const CcRemoteTab: React.FC = () => {
                   id="cc-remote-custom-path"
                   type="text"
                   className="pibot-cc-remote-input pibot-cc-remote-mono"
+                  disabled={draftLocked}
                   placeholder={copy.customPathPlaceholder}
                   value={customCommand}
-                  onChange={(e) => setCustomCommand(e.target.value)}
+                  onChange={(e) => updateDraft({ customCommand: e.target.value })}
                 />
                 <span className="pibot-cc-remote-muted">{copy.customPathHint}</span>
               </div>
@@ -500,9 +689,10 @@ export const CcRemoteTab: React.FC = () => {
                 id="cc-remote-host"
                 type="text"
                 className="pibot-cc-remote-input pibot-cc-remote-mono"
+                disabled={draftLocked}
                 placeholder={copy.hostPlaceholder}
                 value={host}
-                onChange={(e) => setHost(e.target.value)}
+                onChange={(e) => updateDraft({ host: e.target.value })}
               />
               {host && hostValidationError ? (
                 <span className="pibot-cc-remote-alert pibot-cc-remote-alert-err">{hostValidationError}</span>
@@ -524,10 +714,10 @@ export const CcRemoteTab: React.FC = () => {
                 id="cc-remote-ssh-cmd"
                 type="text"
                 className="pibot-cc-remote-input pibot-cc-remote-mono"
-                disabled={clearSsh}
+                disabled={clearSsh || draftLocked}
                 placeholder={hasExistingSsh ? copy.sshCmdPlaceholderKeep : copy.sshCmdPlaceholderNew}
                 value={sshCommand}
-                onChange={(e) => setSshCommand(e.target.value)}
+                onChange={(e) => updateDraft({ sshCommand: e.target.value })}
               />
               <span className="pibot-cc-remote-muted">
                 {hasExistingSsh ? copy.sshCmdHintExisting : copy.sshCmdHintNew}
@@ -536,10 +726,14 @@ export const CcRemoteTab: React.FC = () => {
                 <label className="pibot-cc-remote-check">
                   <input
                     type="checkbox"
+                    disabled={draftLocked}
                     checked={clearSsh}
                     onChange={(e) => {
-                      setClearSsh(e.target.checked);
-                      if (e.target.checked) setSshCommand('');
+                      updateDraft(
+                        e.target.checked
+                          ? { clearSsh: true, sshCommand: '' }
+                          : { clearSsh: false },
+                      );
                     }}
                   />
                   <span>
@@ -574,6 +768,8 @@ export const CcRemoteTab: React.FC = () => {
           <DoctorSection
             copy={copy}
             doctorResult={doctorResult}
+            doctorTargetLabel={doctorTargetLabel}
+            doctorStale={doctorStale}
             authCmd={authCmd}
             copiedKey={copiedKey}
             onCopy={(key, text) => void handleCopy(key, text)}
