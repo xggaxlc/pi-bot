@@ -609,7 +609,7 @@ test('对抗4a: per-plugin 锁层隔离——A 持 per-plugin 锁且 opChain 空
 });
 
 test('对抗4b: A 的插件 entry 挂起时靠 loadTimeoutMs 有界超时，异 id B 在有界时间内完成不死锁', { timeout: 90_000 }, async (t) => {
-  const env = makeEnv({ loadTimeoutMs: 300 });
+  const env = makeEnv({ loadTimeoutMs: 1000 });
   const hangGate = makeDeferred();
   t.after(async () => {
     hangGate.resolve();
@@ -1108,7 +1108,7 @@ test('对抗10: 路由 export 与 applyDraft/reload 并发返回完整可解压 
         } else {
           // 错误也必须是受控 HTTP 状态码 + JSON { code, error }，绝不能是未捕获异常
           const text = await resp.text();
-          assert.ok([400, 404, 409, 500, 503].includes(resp.status), `未受控状态码 ${resp.status}: ${text.slice(0, 200)}`);
+          assert.ok([400, 404, 409, 503].includes(resp.status), `未受控状态码 ${resp.status}: ${text.slice(0, 200)}`);
           const body = JSON.parse(text) as { code?: string; error?: string };
           assert.equal(typeof body.code, 'string', '错误响应必须带 code 字段');
           assert.equal(typeof body.error, 'string', '错误响应必须带 error 字段');

@@ -383,7 +383,7 @@ export class PluginKernel implements KernelPluginHostApi {
    * and unexpected throws are logged and skipped).
    */
   private async reloadAllPlugins(): Promise<void> {
-    if (this.safeMode) return;
+    if (this.safeMode || this.stopping) return;
     installKernelModuleHooks();
     this.clientBundler.clear();
 
@@ -395,6 +395,7 @@ export class PluginKernel implements KernelPluginHostApi {
       if (discovered.has(id)) continue;
       await withPluginLock(id, () =>
         this.withLock(async () => {
+          if (this.stopping) return;
           const record = this.records.get(id);
           if (!record) return;
           try {
@@ -416,6 +417,7 @@ export class PluginKernel implements KernelPluginHostApi {
       try {
         await withPluginLock(id, () =>
           this.withLock(async () => {
+            if (this.stopping) return;
             const existing = this.records.get(id);
             if (existing) {
               try {
@@ -439,6 +441,7 @@ export class PluginKernel implements KernelPluginHostApi {
     }
 
     await this.withLock(async () => {
+      if (this.stopping) return;
       await settleAllPluginFibers(this.loaderCtx);
       if (this.started && !this.stopping) this.onGlobalChange?.();
     });
@@ -459,6 +462,8 @@ export class PluginKernel implements KernelPluginHostApi {
   /** @internal Caller MUST already hold `withPluginLock(id)` for this `id`. */
   async reloadPluginUnlocked(id: string): Promise<KernelPluginView | undefined> {
     return await this.withLock(async () => {
+      // While stopping, storage/db may already be closed: skip instead of mounting against them.
+      if (this.stopping) return undefined;
       if (this.safeMode) return this.getPlugin(id);
       installKernelModuleHooks();
       this.clientBundler.invalidate(id);

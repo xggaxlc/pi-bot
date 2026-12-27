@@ -153,16 +153,23 @@ export class KernelPluginsDb {
    *
    * `prev` must be a non-null snapshot row (`getRegistry()` returns `undefined` when absent).
    * Callers must branch on presence: pass a non-null snapshot here, or call `deleteRegistry(id)`
-   * when there was no prior registry row. Throws when `prev` is null/undefined or malformed.
+   * when there was no prior registry row. Throws when `prev` is null/undefined, malformed, or its
+   * `installedAt`/`updatedAt` timestamps are not finite numbers.
    */
   restoreRegistry(prev: KernelPluginRegistryRow): void {
     if (!prev || typeof prev !== 'object' || typeof prev.pluginId !== 'string' || prev.pluginId.length === 0) {
       throw new Error('restoreRegistry requires a non-null registry snapshot row');
     }
-    const scope = normalizeExtensionScope(prev.scope);
-    const config = prev.config ?? {};
     const installedAt = prev.installedAt;
     const updatedAt = prev.updatedAt;
+    if (
+      typeof installedAt !== 'number' || !Number.isFinite(installedAt)
+      || typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)
+    ) {
+      throw new Error('restoreRegistry requires finite installedAt/updatedAt timestamps');
+    }
+    const scope = normalizeExtensionScope(prev.scope);
+    const config = prev.config ?? {};
 
     cachedPrepare(
       this.db,

@@ -438,4 +438,60 @@ describe('host per-plugin lock hardening', () => {
       await withTimeout(kernel.stop(), 8000, 'kernel.stop()');
     }
   });
+
+  it('full reload() skips remaining plugins and writes nothing once stop() lands mid-pass', async () => {
+    const env = makeKernelEnv();
+    const { kernel, pluginsDir } = env;
+    const gateA = makeGate('stop-mid-aa');
+    const gateB = makeGate('stop-mid-zz');
+    writePlugin(
+      pluginsDir,
+      { id: 'aa-gated', name: 'AA Gated', version: '1.0.0', description: 'Stop mid-pass A', entry: 'index.ts' },
+      gatedEntry(gateA.key),
+    );
+    writePlugin(
+      pluginsDir,
+      { id: 'zz-later', name: 'ZZ Later', version: '1.0.0', description: 'Stop mid-pass Z', entry: 'index.ts' },
+      gatedEntry(gateB.key),
+    );
+    let stopped = false;
+    try {
+      await kernel.presetPluginState('aa-gated', { enabled: true, config: { keep: 'aa' } });
+      await kernel.presetPluginState('zz-later', { enabled: true, config: { keep: 'zz' } });
+      await withTimeout(kernel.start(), 8000, 'kernel.start()');
+      assert.equal(gateA.state.entered, 1);
+      assert.equal(gateB.state.entered, 1);
+
+      const hold = deferred<void>();
+      gateA.state.hold = hold.promise;
+      let reloadSettled = false;
+      const reloadP = kernel.reload().then(() => {
+        reloadSettled = true;
+      });
+      reloadP.catch(() => undefined);
+      await waitFor(() => gateA.state.entered >= 2, 3000, 'full reload re-mounted aa-gated');
+
+      const stopP = kernel.stop();
+      stopped = true;
+      stopP.catch(() => undefined);
+      await sleepTicks(8);
+      assert.equal(reloadSettled, false, 'reload must stay in flight while the plugin mount is held');
+
+      hold.resolve();
+      await withTimeout(Promise.all([reloadP, stopP]), 10_000, 'full reload + stop() mid-pass');
+
+      assert.equal(gateB.state.entered, 1, 'plugins after the stop point must not be loaded');
+      assert.deepEqual(kernel.db.getRegistry('zz-later')?.config, { keep: 'zz' }, 'registry must not be written after stop');
+
+      // Post-stop reload entry points are inert no-ops (no closed-DB exceptions, no re-mounts).
+      await withTimeout(kernel.reload(), 5000, 'reload() after stop');
+      const afterStopReload = await withTimeout(kernel.reloadPlugin('aa-gated'), 5000, 'reloadPlugin() after stop');
+      assert.equal(afterStopReload, undefined);
+      assert.equal(gateA.state.entered, 2, 'no plugin mounts after stop()');
+      assert.equal(gateB.state.entered, 1);
+      assert.equal(pendingPluginLockCount(), 0);
+    } finally {
+      if (!stopped) await withTimeout(kernel.stop(), 8000, 'kernel.stop()').catch(() => undefined);
+    }
+  });
 });

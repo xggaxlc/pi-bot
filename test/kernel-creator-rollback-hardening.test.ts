@@ -301,6 +301,101 @@ describe('Kernel creator rollback hardening (applyDraft / rollback / locks / .nm
     assert.deepEqual(dotEntries(env.pluginsDir), []);
   });
 
+  it('rollback to a corrupt backup with no declared deps preserves healthy live node_modules', async (t) => {
+    const env = makeEnv();
+    await env.kernel.start();
+    t.after(() => env.kernel.stop());
+    const id = 'kh-rollback-bad-backup-nodecl-deps';
+
+    await saveVersion(env, id, '1.0.0', { 'marker.txt': 'v1' });
+    const applied1 = await withTimeout(env.creator.applyDraft({ id }), 12000, 'applyDraft v1');
+    assert.equal(applied1.ok, true, (applied1.errors ?? []).join('; '));
+
+    const pkgJson = JSON.stringify({ name: id, private: true, dependencies: { 'pkg-a': '1.0.0' } });
+    await saveVersion(env, id, '2.0.0', { 'marker.txt': 'v2', 'package.json': pkgJson });
+    const applied2 = await withTimeout(env.creator.applyDraft({ id }), 12000, 'applyDraft v2');
+    assert.equal(applied2.ok, true, (applied2.errors ?? []).join('; '));
+    writeFiles(path.join(env.pluginsDir, id, 'node_modules/pkg-a'), {
+      'package.json': JSON.stringify({ name: 'pkg-a', version: '1.0.0' }),
+      'index.js': "module.exports = { v: 'healthy' };",
+    });
+    assert.equal(env.kernel.getPlugin(id)?.status, 'active');
+
+    const target = env.creator.listBackups(id).find((b) => b.version === '1.0.0');
+    assert.ok(target, 'v1 backup without declared deps must exist');
+    const targetDir = path.join(env.backupsDir, id, target.stamp);
+    assert.equal(fs.existsSync(path.join(targetDir, 'package.json')), false);
+    fs.writeFileSync(
+      path.join(targetDir, 'index.ts'),
+      "throw new Error('corrupt v1 backup import failure');\nexport default { apply() {} };\n",
+      'utf8',
+    );
+
+    const rolled = await withTimeout(env.creator.rollback(id, target.stamp), 15000, 'rollback corrupt backup (no declared deps)');
+    assert.equal(rolled.ok, false, 'rollback to a failing backup must fail');
+    assert.match(rolled.error ?? '', /failed to load after rollback/);
+    assert.match(rolled.error ?? '', /corrupt v1 backup import failure/);
+    assert.match(rolled.error ?? '', /Previous live version was restored and reloaded/);
+
+    assert.equal(JSON.parse(fs.readFileSync(path.join(env.pluginsDir, id, 'plugin.json'), 'utf8')).version, '2.0.0');
+    assert.equal(fs.readFileSync(path.join(env.pluginsDir, id, 'marker.txt'), 'utf8'), 'v2');
+    assert.equal(
+      fs.readFileSync(path.join(env.pluginsDir, id, 'node_modules/pkg-a/index.js'), 'utf8'),
+      "module.exports = { v: 'healthy' };",
+      'healthy live node_modules must not be deleted by a failed rollback to a no-deps backup',
+    );
+    assert.equal(env.kernel.getPlugin(id)?.status, 'active');
+
+    const reloaded = await withTimeout(env.kernel.reloadPlugin(id), 12000, 'reloadPlugin after failed rollback');
+    assert.equal(reloaded?.version, '2.0.0');
+    assert.equal(reloaded?.status, 'active');
+
+    assert.equal(fs.existsSync(targetDir), true, 'target backup directory must not be deleted');
+    assert.ok(env.creator.listBackups(id).some((b) => b.stamp === target.stamp), 'target backup must remain listed');
+    assert.deepEqual(dotEntries(env.pluginsDir), [], 'no .nm-hold-* / staging residue after failed rollback');
+  });
+
+  it('rollback to a corrupt backup with no previous live dir removes the failed copy and leaves no ghost error record', async (t) => {
+    const env = makeEnv();
+    await env.kernel.start();
+    t.after(() => env.kernel.stop());
+    const id = 'kh-rollback-no-live-ghost';
+
+    await saveVersion(env, id, '1.0.0', { 'marker.txt': 'v1' });
+    const applied1 = await withTimeout(env.creator.applyDraft({ id }), 12000, 'applyDraft v1');
+    assert.equal(applied1.ok, true, (applied1.errors ?? []).join('; '));
+    await saveVersion(env, id, '2.0.0', { 'marker.txt': 'v2' });
+    const applied2 = await withTimeout(env.creator.applyDraft({ id }), 12000, 'applyDraft v2');
+    assert.equal(applied2.ok, true, (applied2.errors ?? []).join('; '));
+
+    const target = env.creator.listBackups(id).find((b) => b.version === '1.0.0');
+    assert.ok(target, 'v1 backup must exist');
+    const targetDir = path.join(env.backupsDir, id, target.stamp);
+    assert.equal(fs.existsSync(path.join(targetDir, 'package.json')), false);
+    fs.writeFileSync(
+      path.join(targetDir, 'index.ts'),
+      "throw new Error('corrupt backup without live dir');\nexport default { apply() {} };\n",
+      'utf8',
+    );
+
+    // Remove the live directory before rollback so only backups remain.
+    fs.rmSync(path.join(env.pluginsDir, id), { recursive: true, force: true });
+
+    const rolled = await withTimeout(env.creator.rollback(id, target.stamp), 15000, 'rollback without previous live dir');
+    assert.equal(rolled.ok, false);
+    assert.match(rolled.error ?? '', /failed to load after rollback/);
+    assert.match(rolled.error ?? '', /corrupt backup without live dir/);
+    assert.match(rolled.error ?? '', /No previous live version/);
+
+    assert.equal(fs.existsSync(path.join(env.pluginsDir, id)), false, 'failed backup copy must be removed from live');
+    assert.equal(env.kernel.getPlugin(id), undefined, 'no ghost in-memory error record');
+    assert.equal(env.kernel.listPlugins().some((p) => p.id === id), false, 'listPlugins must not expose a ghost record');
+    assert.equal(env.kernel.getPluginLocation(id), undefined);
+    assert.ok(env.kernel.db.getRegistry(id), 'registry row must be left untouched in DB');
+    assert.equal(fs.existsSync(targetDir), true, 'target backup directory must remain');
+    assert.deepEqual(dotEntries(env.pluginsDir), [], 'no .nm-hold-* / staging residue');
+  });
+
   it('rollback to a corrupt backup reports honestly when the previous live version is also broken', async (t) => {
     const env = makeEnv();
     await env.kernel.start();

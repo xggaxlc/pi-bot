@@ -38,6 +38,19 @@ export function cloneRegistryRow(row: KernelPluginRegistryRow | undefined): Kern
 }
 
 /**
+ * Internal signal thrown from `swapPluginDirectorySafely`'s `afterSwap` callback when the restored
+ * backup loaded with `status: 'error'` and a previous live directory existed. Letting it propagate
+ * through the swap failure boundary makes swapPluginDirectorySafely restore the previous live code
+ * (and `.nm-hold-*` node_modules) before the rollback catch reports it.
+ */
+export class RollbackRestoreSignal extends Error {
+  constructor(readonly backupError: string) {
+    super(`backup failed to load after rollback: ${backupError}`);
+    this.name = 'RollbackRestoreSignal';
+  }
+}
+
+/**
  * Restore registry + host in-memory state after applyDraft failed inside the swap boundary.
  * swapPluginDirectorySafely has already restored the previous live directory (and its
  * node_modules) at this point. Never throws: callers rethrow the original error.

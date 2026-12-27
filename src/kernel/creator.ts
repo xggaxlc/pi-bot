@@ -23,7 +23,7 @@ import {
   cloneRegistryRow,
   computePresetPluginState,
   restoreApplyDraftStateAfterFailure,
-  restoreLiveDirectoryKeepingNodeModules,
+  RollbackRestoreSignal,
   swapPluginDirectorySafely,
 } from './creator-state.js';
 import { withPluginLock } from './plugin-locks.js';
@@ -457,6 +457,7 @@ export class KernelPluginCreatorService {
       }
 
       const liveDir = path.join(this.pluginsDir, id);
+      const hadLiveDir = fs.existsSync(liveDir);
       const depsMatch = arePluginDepsMatching(liveDir, backupDir);
       // Compute before backup pruning: backing up live may evict the chosen oldest backup directory.
       const backupDeclaresDeps = hasDeclaredDependencies(backupDir);
@@ -477,9 +478,33 @@ export class KernelPluginCreatorService {
           backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
           afterSwap: async () => {
             reloadedPlugin = await this.kernel.reloadPluginUnlocked(id);
+            if (hadLiveDir && reloadedPlugin?.status === 'error' && (depsMatch || !backupDeclaresDeps)) {
+              throw new RollbackRestoreSignal(reloadedPlugin.error ?? 'Restored plugin failed to load');
+            }
           },
         });
       } catch (error) {
+        if (error instanceof RollbackRestoreSignal) {
+          const backupError = error.backupError;
+          let previousPlugin: KernelCreatorRollbackResult['plugin'];
+          let reloadError: unknown;
+          try {
+            previousPlugin = await this.kernel.reloadPluginUnlocked(id);
+          } catch (reloadErr) {
+            reloadError = reloadErr;
+          }
+          const previousNote = reloadError
+            ? `Previous live version could not be restored: ${errorText(reloadError)}`
+            : previousPlugin?.status === 'error'
+              ? `Previous live version was restored but also fails to load: ${previousPlugin.error ?? backupError}`
+              : 'Previous live version was restored and reloaded.';
+          return {
+            ok: false,
+            id,
+            ...(previousPlugin ? { plugin: previousPlugin } : {}),
+            error: `Backup '${chosen!.stamp}' failed to load after rollback (${backupError}). ${previousNote}`,
+          };
+        }
         // swapPluginDirectorySafely already cleaned staging or preserved it if it holds the only node_modules.
         try {
           await this.kernel.reloadPluginUnlocked(id);
@@ -492,30 +517,18 @@ export class KernelPluginCreatorService {
       const plugin = reloadedPlugin ?? (await this.kernel.reloadPluginUnlocked(id));
       if (plugin?.status === 'error') {
         // A backup whose declared dependencies match the previous live install (or that declares
-        // none at all) failed to load: treat it as a corrupt backup and put the previous live
-        // directory back instead of leaving a broken plugin in live. When declared dependencies
-        // differ, keep the restored backup so install-deps can recover it in place.
+        // none at all) failed to load: treat it as a corrupt backup instead of leaving a broken
+        // plugin in live. When a previous live dir existed, afterSwap already threw
+        // RollbackRestoreSignal (restored by swapPluginDirectorySafely), so only the
+        // no-previous-live case remains here.
         if (depsMatch || !backupDeclaresDeps) {
           const backupError = plugin.error ?? 'Restored plugin failed to load';
-          let previousPlugin: KernelCreatorRollbackResult['plugin'];
-          let restoreError: unknown;
-          try {
-            restoreLiveDirectoryKeepingNodeModules(this.backupsDir, this.pluginsDir, id, backupId);
-            previousPlugin = await this.kernel.reloadPluginUnlocked(id);
-          } catch (error) {
-            restoreError = error;
-          }
-          const previousNote = restoreError
-            ? `Previous live version could not be restored: ${errorText(restoreError)}`
-            : previousPlugin?.status === 'error'
-              ? `Previous live version was restored but also fails to load: ${previousPlugin.error ?? backupError}`
-              : 'Previous live version was restored and reloaded.';
+          fs.rmSync(liveDir, { recursive: true, force: true });
+          await this.kernel.discardPluginRecordUnlocked(id);
           return {
             ok: false,
             id,
-            ...(backupId ? { backupId } : {}),
-            ...(previousPlugin ? { plugin: previousPlugin } : {}),
-            error: `Backup '${chosen!.stamp}' failed to load after rollback (${backupError}). ${previousNote}`,
+            error: `Backup '${chosen!.stamp}' failed to load after rollback (${backupError}). No previous live version was present; the failed backup was removed from live.`,
           };
         }
         const hint = 'Dependencies changed in this backup and do not match the previous node_modules; run install-deps to install matching dependencies and recover. ';

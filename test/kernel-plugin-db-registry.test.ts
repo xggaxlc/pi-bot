@@ -188,3 +188,27 @@ test('restoreRegistry throws on a null/undefined snapshot (caller must branch: d
   assert.throws(() => db.restoreRegistry(null as unknown as KernelPluginRegistryRow), /snapshot/);
   assert.throws(() => db.restoreRegistry({} as unknown as KernelPluginRegistryRow), /snapshot/);
 });
+
+test('restoreRegistry rejects non-finite installedAt/updatedAt timestamps', (t) => {
+  const dir = makeTempDbDir(t);
+  const db = new KernelPluginsDb(path.join(dir, 'kernel-plugins.db'));
+  t.after(() => db.close());
+
+  db.upsertRegistry({ pluginId: 'bad-ts-plugin', now: 1_700_000_400_000 });
+  const snapshot = db.getRegistry('bad-ts-plugin');
+  assert.ok(snapshot);
+  for (const patch of [
+    { installedAt: Number.NaN },
+    { updatedAt: Number.NaN },
+    { installedAt: Number.POSITIVE_INFINITY },
+    { updatedAt: Number.NEGATIVE_INFINITY },
+    { installedAt: '1700000000000' as unknown as number },
+  ]) {
+    assert.throws(
+      () => db.restoreRegistry({ ...snapshot, ...patch }),
+      /finite installedAt\/updatedAt/,
+    );
+  }
+  db.restoreRegistry(snapshot);
+  assert.deepEqual(db.getRegistry('bad-ts-plugin'), snapshot);
+});
