@@ -39,6 +39,11 @@ jobs:
         run: npm ci
         working-directory: web
 
+      # check:static 含 check:rg，要求系统 ripgrep >= 14；ubuntu-latest(24.04) 的 ripgrep 是 14.1.x，
+      # 但 runner 上没预装，写法与 test job 一致。
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep
+
       # 部署事实扫描：真实主机名 / 个人家目录部署路径 / 真实内网地址不许入库。
       # 通用正则在脚本里；具体名字可放仓库 secret DEPLOY_FACT_TERMS（逗号分隔），不设就只跑通用规则。
       - name: Deploy facts check
@@ -57,30 +62,16 @@ jobs:
       - name: Browser extension version guard
         run: npm run check:browser-ext-version
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      # oxlint：全仓 0.2 秒。categories.correctness 已设为 error 且存量 0 warning 0 error，触发 correctness 问题即退出码非 0 拦截。
-      - name: Lint (oxlint)
-        run: npm run lint
-
-      # 架构守卫：值循环 / 跨层导入 / 单文件行数棘轮。只依赖根 node_modules（oxc-parser）与
-      # scripts/check-arch-baseline.json，不需要先构建前端。
-      - name: Architecture guard (check:arch)
-        run: npm run check:arch
-
-      # 与本地 pre-push 跑同一个脚本：web typecheck + vite build 到 /tmp（不写 public/）
-      - name: Web typecheck and build (check:web)
-        run: npm run check:web
+      # 统一静态门禁：与本地同一条命令，含 check:browser-ext-version / check:arch /
+      # check:deploy-facts（无 secret 词表时只走通用规则）/ check:pi-durable-patch /
+      # check:pi-env-patch / check:rg / typecheck / check:web / lint /
+      # check:docs-links / check:test-partition。原先拆开的 Typecheck、Lint、Architecture guard、
+      # Web typecheck and build、Docs links check、Test partition check 都由它覆盖。
+      - name: Static checks (check:static)
+        run: npm run check:static
 
       - name: Prompt snapshot check
         run: npm run prompt:snapshot
-
-      - name: Docs links check
-        run: node scripts/check-docs-links.mjs
-
-      - name: Test partition check
-        run: node scripts/run-test-tier.mjs --check-partition
 
   test:
     name: test (${{ matrix.shard }})
@@ -99,7 +90,7 @@ jobs:
           fetch-depth: 0
 
       # coding-search-tools 用例的前置检查要求 rg >= 14；ubuntu-latest(24.04) 的 ripgrep 是 14.1.x，
-      # 但 runner 上没预装。只有 test job 跑这些用例，static-checks 不用装。
+      # 但 runner 上没预装。test job 的这些用例和 static-checks 的 check:static（含 check:rg）都要用。
       - name: Install ripgrep
         run: sudo apt-get update && sudo apt-get install -y ripgrep
 
