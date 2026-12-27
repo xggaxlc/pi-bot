@@ -466,6 +466,8 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'kplug.cfg.save': "保存配置",
   'kplug.uiBundle': "UI",
   'kplug.rollback': "回滚",
+  'kplug.rollbackStaleHint': "备份列表刷新失败，请刷新重试后再回滚",
+  'kplug.retryBackups': "重试",
   'kplug.rolledBack': "已将内核插件「{id}」回滚至 {stamp}",
   'kplug.uninstall': "卸载",
   'kplug.uninstallDesc': "确定卸载插件「{name}」（{id}@{version}）吗？将停止该插件运行并清除其注册与配置记录，plugin-data 独立数据目录会保留；插件文件会备份保留 7 天后自动清理。",
