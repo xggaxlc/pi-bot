@@ -26,7 +26,10 @@
  *   记入 `defaultTypeName`；`any` / 非简单类型 / 未声明的名字 → undefined，由调用方断言拒绝）；
  *   表达式 / class / function / interface / type 默认导出、多个 `export default` 一律抛错；
  * - 接口字段收集：`strictInterfaces`（默认全部 `export interface`）带 `extends` 抛错；索引签名 / 调用签名 /
- *   构造签名 / 非字面量计算属性键 / 无法取名的成员 / 严格接口的只写 setter 成员一律抛错。
+ *   构造签名 / 非字面量计算属性键 / 无法取名的成员 / 严格接口的只写 setter 成员一律抛错；
+ * - 重名遮蔽 fail-closed：`import type` 本地绑定与 export interface / strictInterfaces 同名、`export type`
+ *   与 export interface 同名（无论先后）或重复 `export type`、重复 `const`（含 `export const` 混用，不论顺序）
+ *   一律抛错。
  */
 import { parseSync } from 'oxc-parser';
 
@@ -107,6 +110,13 @@ function describeHeritageClause(heritage: AstNode): string {
   return expr?.type ?? 'unknown';
 }
 
+/** 非计算属性键或字面量计算属性键才算可静态取名；计算属性 Identifier 等无法静态核对。 */
+function hasStaticMemberKey(member: AstNode): boolean {
+  if (member.computed !== true) return true;
+  const keyType = member.key?.type;
+  return keyType === 'Literal' || keyType === 'StringLiteral';
+}
+
 function collectInterfaceFields(decl: AstNode, ctx: InterfaceCollectionContext): void {
   const name = decl.id?.name;
   if (typeof name !== 'string' || name.length === 0) {
@@ -124,7 +134,7 @@ function collectInterfaceFields(decl: AstNode, ctx: InterfaceCollectionContext):
   // 同时有 get/set 访问器的属性是普通可读字段（getter 已计入）；只有只写 setter 才算无法核对的成员。
   const getterNames = new Set<string>();
   for (const member of members) {
-    if (member.type === 'TSMethodSignature' && member.kind === 'get') {
+    if (member.type === 'TSMethodSignature' && member.kind === 'get' && hasStaticMemberKey(member)) {
       const getterName = staticNameOf(member.key);
       if (typeof getterName === 'string') getterNames.add(getterName);
     }
@@ -136,14 +146,11 @@ function collectInterfaceFields(decl: AstNode, ctx: InterfaceCollectionContext):
         `${ctx.fileName} 的接口 ${name} 含未支持的成员类型 ${member.type}（索引/调用/构造签名无法静态核对字段集合，fail-closed）`,
       );
     }
-    if (member.computed === true) {
-      const keyType = member.key?.type;
-      if (keyType !== 'Literal' && keyType !== 'StringLiteral') {
-        throw new Error(
-          `${ctx.fileName} 的接口 ${name} 含计算属性键成员（${keyType ?? 'missing'}），` +
-            '无法静态核对字段名（fail-closed）',
-        );
-      }
+    if (!hasStaticMemberKey(member)) {
+      throw new Error(
+        `${ctx.fileName} 的接口 ${name} 含计算属性键成员（${member.key?.type ?? 'missing'}），` +
+          '无法静态核对字段名（fail-closed）',
+      );
     }
     const keyName = staticNameOf(member.key);
     if (typeof keyName !== 'string' || keyName.length === 0) {
@@ -167,6 +174,7 @@ function collectInterfaceFields(decl: AstNode, ctx: InterfaceCollectionContext):
 function registerTypedConstDeclaration(
   decl: AstNode,
   variableTypeNames: Map<string, string>,
+  seenConstNames: Set<string>,
   fileName: string,
 ): string[] {
   if (decl.declare === true) {
@@ -178,6 +186,11 @@ function registerTypedConstDeclaration(
   const names: string[] = [];
   for (const declarator of decl.declarations ?? []) {
     const name = requireIdentifierName(declarator.id, fileName, 'const 声明绑定');
+    // TS 同名 const 声明在 skipLibCheck 下的取舍不确定（实测取首声明），直接 fail-closed 拒绝。
+    if (seenConstNames.has(name)) {
+      throw new Error(`${fileName} 出现重复的 const 声明 ${name}（同名 const 语义不确定，fail-closed）`);
+    }
+    seenConstNames.add(name);
     const annotation = declarator.id?.typeAnnotation;
     if (!annotation || annotation.type !== 'TSTypeAnnotation') {
       throw new Error(`${fileName} 的 const ${name} 必须带类型注解（fail-closed 白名单）`);
@@ -187,7 +200,6 @@ function registerTypedConstDeclaration(
     }
     const typeName = simpleTypeReferenceName(annotation.typeAnnotation);
     if (typeof typeName === 'string') variableTypeNames.set(name, typeName);
-    else variableTypeNames.delete(name); // 重复声明：后一条覆盖前一条，不残留旧类型名
     names.push(name);
   }
   return names;
@@ -198,6 +210,8 @@ function collectNamedExportDeclaration(
   fileName: string,
   interfaceCtx: InterfaceCollectionContext,
   variableTypeNames: Map<string, string>,
+  seenConstNames: Set<string>,
+  typeAliasNames: Set<string>,
   namedExports: string[],
 ): void {
   if ((stmt.specifiers ?? []).length > 0 || stmt.source != null) {
@@ -217,11 +231,16 @@ function collectNamedExportDeclaration(
     case 'TSInterfaceDeclaration':
       collectInterfaceFields(decl, interfaceCtx);
       return;
-    case 'TSTypeAliasDeclaration':
-      requireIdentifierName(decl.id, fileName, 'export type 声明');
+    case 'TSTypeAliasDeclaration': {
+      const aliasName = requireIdentifierName(decl.id, fileName, 'export type 声明');
+      if (typeAliasNames.has(aliasName)) {
+        throw new Error(`${fileName} 出现重复的 export type ${aliasName}（fail-closed）`);
+      }
+      typeAliasNames.add(aliasName);
       return;
+    }
     case 'VariableDeclaration':
-      namedExports.push(...registerTypedConstDeclaration(decl, variableTypeNames, fileName));
+      namedExports.push(...registerTypedConstDeclaration(decl, variableTypeNames, seenConstNames, fileName));
       return;
     case 'FunctionDeclaration':
     case 'TSDeclareFunction':
@@ -258,6 +277,9 @@ export function parseAmbientModuleExports(
   // 原型置空：接口名若是 `constructor` / `__proto__` 等也不会污染或命中 Object.prototype。
   const interfaceFields: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   const variableTypeNames = new Map<string, string>();
+  const seenConstNames = new Set<string>();
+  const typeAliasNames = new Set<string>();
+  const importTypeLocalNames: string[] = [];
   let hasDefaultExport = false;
   let defaultTypeName: string | undefined;
   let defaultExportDeclared = false;
@@ -301,10 +323,23 @@ export function parseAmbientModuleExports(
               `${fileName} 不允许非 type-only 的 import（fail-closed 白名单只接受 import type …）`,
             );
           }
+          for (const spec of stmt.specifiers ?? []) {
+            const { local: localBinding } = spec as { local?: AstNode };
+            const localName = localBinding?.name;
+            if (typeof localName === 'string' && localName.length > 0) importTypeLocalNames.push(localName);
+          }
           break;
         }
         case 'ExportNamedDeclaration':
-          collectNamedExportDeclaration(stmt, fileName, interfaceCtx, variableTypeNames, namedExports);
+          collectNamedExportDeclaration(
+            stmt,
+            fileName,
+            interfaceCtx,
+            variableTypeNames,
+            seenConstNames,
+            typeAliasNames,
+            namedExports,
+          );
           break;
         case 'ExportDefaultDeclaration': {
           const decl = stmt.declaration;
@@ -322,7 +357,7 @@ export function parseAmbientModuleExports(
           break;
         }
         case 'VariableDeclaration':
-          registerTypedConstDeclaration(stmt, variableTypeNames, fileName);
+          registerTypedConstDeclaration(stmt, variableTypeNames, seenConstNames, fileName);
           break;
         default:
           throw new Error(
@@ -334,6 +369,22 @@ export function parseAmbientModuleExports(
   }
 
   if (defaultBinding !== undefined) defaultTypeName = variableTypeNames.get(defaultBinding);
+
+  const isExportInterfaceName = (name: string) => Object.prototype.hasOwnProperty.call(interfaceFields, name);
+  // 本地 import type 绑定与导出接口/严格接口同名会遮蔽消费端类型（skipLibCheck 下 tsc 不报错），fail-closed。
+  for (const name of importTypeLocalNames) {
+    if (isExportInterfaceName(name) || (strictInterfaces !== null && strictInterfaces.has(name))) {
+      throw new Error(
+        `${fileName} 的 import type 本地绑定 ${name} 与 export interface / strictInterfaces 同名（类型遮蔽，fail-closed）`,
+      );
+    }
+  }
+  // export type 与 export interface 同名（无论先后）同样会遮蔽；重复 export type 直接拒绝。
+  for (const name of typeAliasNames) {
+    if (isExportInterfaceName(name)) {
+      throw new Error(`${fileName} 的 export type ${name} 与 export interface 同名（类型遮蔽，fail-closed）`);
+    }
+  }
 
   if (strictInterfaces) {
     for (const name of strictInterfaces) {

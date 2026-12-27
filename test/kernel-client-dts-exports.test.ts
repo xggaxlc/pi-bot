@@ -9,6 +9,7 @@
  * PR #1143 第三轮起改为**严格白名单（fail-closed）**：`declare module` 块内只接受真实
  * `kernel-plugins/types/pi-bot-client.d.ts` 使用的语句形态（import type、export interface/type/const/
  * function/class、带类型注解的本地 const、export default <Identifier>），其余任何 TS 语法一律抛错。
+ * 第四轮再补白名单内的重名遮蔽面（`import type` 本地绑定、`export type` 别名、重复 `const`）同样 fail-closed。
  * 下面用合成源码钉死：正控（真实形态可解析、导出集合/块计数/default 类型正确）、注释诱饵不算导出、
  * 多块合并计数、各种非白名单语法与未支持接口成员必须抛错（不再静默跳过）。
  */
@@ -125,13 +126,36 @@ test('P2-2 假绿形态被拒：错误类型字面量 / any / 泛型 / qualified
   }
 });
 
-test('P3 重复 const 声明：后一声明覆盖前一声明（不残留过期类型名）', () => {
-  const parsed = parseOrThrow(`
+test('#1143 第四轮 P2-3 重复 const 声明：无论顺序/是否 export 混用一律抛错（合法 const+function 重复保留）', () => {
+  assert.throws(
+    () =>
+      parseOrThrow(`
   const client: PiBotClientSdk;
   const client: { wrong: number };
   export default client;
-`);
-  assert.equal(parsed.defaultTypeName, undefined);
+`),
+    /重复的 const 声明 client/,
+  );
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  const client: { wrong: number };
+  const client: PiBotClientSdk;
+  export default client;
+`),
+    /重复的 const 声明 client/,
+  );
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  export const slots: unknown;
+  const slots: unknown;
+`),
+    /重复的 const 声明 slots/,
+  );
+  // 不同声明类别（export const + export function）同名仍合法，由调用方去重断言处理（见末尾用例）
+  const legal = parseOrThrow(`export const slots: unknown; export function slots(): void;`);
+  assert.deepEqual(legal.namedExports, ['slots', 'slots']);
 });
 
 test('export default 只允许 <Identifier>：表达式 / class / function / interface / 多 default 一律抛错', () => {
@@ -360,4 +384,68 @@ declare namespace piBotClient { const ignored: unknown; }
 test('重复声明保留重复项，供调用方断言去重', () => {
   const parsed = parseOrThrow(`export const slots: unknown; export function slots(): void;`);
   assert.deepEqual(parsed.namedExports, ['slots', 'slots']);
+});
+
+test('#1143 第四轮 P2-1 import type 本地名与 export interface / strictInterfaces 同名：抛错（含正控）', () => {
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  import type { MotionProps as PiBotClientSdk } from 'motion/react';
+  export interface PiBotClientSdk { slots: unknown }
+`),
+    /import type 本地绑定 PiBotClientSdk/,
+  );
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  export interface PiBotClientSdk { slots: unknown }
+  import type * as PiBotClientSdk from 'motion/react';
+`),
+    /import type 本地绑定 PiBotClientSdk/,
+  );
+  assert.throws(
+    () =>
+      parseOrThrow(
+        `import type { Other as PiBotClientSdk } from 'm'; export interface Other2 { a: number }`,
+        { strictInterfaces: ['PiBotClientSdk'] },
+      ),
+    /import type 本地绑定 PiBotClientSdk/,
+  );
+  const ok = parseOrThrow(`
+  import type * as React from 'react';
+  export class ErrorBoundary extends React.Component {}
+`);
+  assert.deepEqual(ok.namedExports, ['ErrorBoundary']);
+});
+
+test('#1143 第四轮 P2-2 export type 与 export interface 同名（无论先后）或重复 export type：抛错（含正控）', () => {
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  export type PiBotClientSdk = { wrong: number };
+  export interface PiBotClientSdk { slots: unknown }
+`),
+    /export type PiBotClientSdk 与 export interface 同名/,
+  );
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  export interface PiBotClientSdk { slots: unknown }
+  export type PiBotClientSdk = { wrong: number };
+`),
+    /export type PiBotClientSdk 与 export interface 同名/,
+  );
+  assert.throws(
+    () =>
+      parseOrThrow(`
+  export type Alias = string;
+  export type Alias = number;
+`),
+    /重复的 export type Alias/,
+  );
+  const ok = parseOrThrow(`
+  export type Mode = 'a' | 'b';
+  export interface Props { open: boolean }
+`);
+  assert.deepEqual({ ...ok.interfaceFields }, { Props: ['open'] });
 });
