@@ -706,3 +706,328 @@ test('#1116: unrequested sourceUrl and late 2-arg CSS calls never enter DOM or c
   assert.deepEqual(dom.liveCssFor(id), ['.legit-v1{color:teal}']);
   loader.disposeAll();
 });
+
+test('#1150: immediate same-URL reload mid-split preserves both CSS chunks in order without duplication', async (t) => {
+  const dom = installFakeStyleDom(t);
+
+  for (const oldReturnsFirst of [false, true]) {
+    dom.styles.length = 0;
+    const regs = makeRegistries();
+    const id = oldReturnsFirst ? 'css-split-immediate-old-first' : 'css-split-immediate-new-first';
+    const entry = makeClientEntry(id, 'v1');
+    const fullUrl = `http://localhost:3210${entry.bundleUrl}`;
+    const dFirstChunk = makeDeferred();
+    const dSecondImport = makeDeferred();
+    const dFinish = makeDeferred();
+    const dNewReturn = makeDeferred();
+    let modulePromise: Promise<{ default: (ctx: any) => void }> | null = null;
+    let importCalls = 0;
+    let evalCount = 0;
+
+    const loader = new KernelClientPluginLoader({
+      registry: regs.slots,
+      panelRegistry: regs.panels,
+      commandRegistry: regs.commands,
+      toolLabelsRegistry: regs.toolLabels,
+      installModules: () => {},
+      onError: (pluginId: string, err: unknown) => {
+        throw new Error(`Unexpected error for ${pluginId}: ${String(err)}`);
+      },
+      fetcher: async () => ({ safeMode: false, clients: [entry] }),
+      importer: () => {
+        importCalls += 1;
+        const callNo = importCalls;
+        if (callNo === 2) dSecondImport.resolve();
+        if (!modulePromise) {
+          modulePromise = (async () => {
+            evalCount += 1;
+            globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.split-a{color:red}', fullUrl);
+            dFirstChunk.resolve();
+            await dFinish.promise;
+            globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.split-b{padding:4px}', fullUrl);
+            return {
+              default(ctx: any) {
+                ctx.slots.registerList('message.footer', DummyComp, { order: 1 });
+              },
+            };
+          })();
+        }
+        if (oldReturnsFirst && callNo === 2) {
+          return modulePromise.then(async (mod) => {
+            await dNewReturn.promise;
+            return mod;
+          });
+        }
+        return modulePromise;
+      },
+    });
+
+    const p0 = loader.sync();
+    await dFirstChunk.promise;
+    assert.deepEqual(dom.liveCssFor(id), ['.split-a{color:red}']);
+
+    // Interrupt after the first chunk mounts and immediately reload the same URL before the old import finishes.
+    loader.disposeAll();
+    assert.deepEqual(dom.liveCssFor(id), []);
+    const p1 = loader.sync();
+    await dSecondImport.promise;
+
+    dFinish.resolve();
+    if (oldReturnsFirst) {
+      await p0;
+      dNewReturn.resolve();
+    }
+    await Promise.all([p0, p1]);
+
+    assert.equal(evalCount, 1);
+    assert.deepEqual(loader.getActiveIds(), [id]);
+    assert.equal(regs.slots.getList('message.footer').length, 1);
+    assert.deepEqual(dom.liveCssFor(id), ['.split-a{color:red}', '.split-b{padding:4px}']);
+
+    // Next reload from ESM cache keeps both chunks in original order without duplication.
+    loader.disposeAll();
+    assert.deepEqual(dom.liveCssFor(id), []);
+    await loader.sync();
+    assert.deepEqual(loader.getActiveIds(), [id]);
+    assert.equal(regs.slots.getList('message.footer').length, 1);
+    assert.deepEqual(dom.liveCssFor(id), ['.split-a{color:red}', '.split-b{padding:4px}']);
+
+    loader.disposeAll();
+    assert.deepEqual(dom.liveCssFor(id), []);
+  }
+});
+
+test('#1150: three-segment split across two immediate reloads and synthetic re-evaluation stay ordered and deduplicated', async (t) => {
+  const dom = installFakeStyleDom(t);
+  const regs = makeRegistries();
+  const id = 'css-split-three-seg';
+  const entry = makeClientEntry(id, 'v1');
+  const fullUrl = `http://localhost:3210${entry.bundleUrl}`;
+  const dSeg1 = makeDeferred();
+  const dSeg2 = makeDeferred();
+  const dImport2 = makeDeferred();
+  const dImport3 = makeDeferred();
+  const dRelease1 = makeDeferred();
+  const dRelease2 = makeDeferred();
+  let modulePromise: Promise<{ default: (ctx: any) => void }> | null = null;
+  let importCalls = 0;
+  let forceReeval = false;
+
+  const loader = new KernelClientPluginLoader({
+    registry: regs.slots,
+    panelRegistry: regs.panels,
+    commandRegistry: regs.commands,
+    toolLabelsRegistry: regs.toolLabels,
+    installModules: () => {},
+    onError: (pluginId: string, err: unknown) => {
+      throw new Error(`Unexpected error for ${pluginId}: ${String(err)}`);
+    },
+    fetcher: async () => ({ safeMode: false, clients: [entry] }),
+    importer: () => {
+      importCalls += 1;
+      if (importCalls === 2) dImport2.resolve();
+      if (importCalls === 3) dImport3.resolve();
+      if (forceReeval) {
+        return (async () => {
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.seg-1{margin:1px}', fullUrl);
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.seg-2{margin:2px}', fullUrl);
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.seg-3{margin:3px}', fullUrl);
+          return {
+            default(ctx: any) {
+              ctx.slots.registerList('message.footer', DummyComp, { order: 1 });
+            },
+          };
+        })();
+      }
+      if (!modulePromise) {
+        modulePromise = (async () => {
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.seg-1{margin:1px}', fullUrl);
+          dSeg1.resolve();
+          await dRelease1.promise;
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.seg-2{margin:2px}', fullUrl);
+          dSeg2.resolve();
+          await dRelease2.promise;
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.seg-3{margin:3px}', fullUrl);
+          return {
+            default(ctx: any) {
+              ctx.slots.registerList('message.footer', DummyComp, { order: 1 });
+            },
+          };
+        })();
+      }
+      return modulePromise;
+    },
+  });
+
+  const p0 = loader.sync();
+  await dSeg1.promise;
+  loader.disposeAll();
+  const p1 = loader.sync();
+  await dImport2.promise;
+  dRelease1.resolve();
+  await dSeg2.promise;
+  loader.disposeAll();
+  const p2 = loader.sync();
+  await dImport3.promise;
+  dRelease2.resolve();
+  await Promise.all([p0, p1, p2]);
+
+  assert.deepEqual(loader.getActiveIds(), [id]);
+  assert.equal(regs.slots.getList('message.footer').length, 1);
+  assert.deepEqual(dom.liveCssFor(id), ['.seg-1{margin:1px}', '.seg-2{margin:2px}', '.seg-3{margin:3px}']);
+
+  // Reload from ESM cache.
+  loader.disposeAll();
+  await loader.sync();
+  assert.deepEqual(dom.liveCssFor(id), ['.seg-1{margin:1px}', '.seg-2{margin:2px}', '.seg-3{margin:3px}']);
+
+  // Synthetic full re-evaluation after cache is committed must replace rather than duplicate.
+  forceReeval = true;
+  loader.disposeAll();
+  await loader.sync();
+  assert.deepEqual(dom.liveCssFor(id), ['.seg-1{margin:1px}', '.seg-2{margin:2px}', '.seg-3{margin:3px}']);
+  loader.disposeAll();
+});
+
+test('#1136: interrupted 2-arg CSS recovers in order without duplication on same-URL reload', async (t) => {
+  const dom = installFakeStyleDom(t);
+
+  await t.test('stale interrupted load settles before same-URL ESM cache-hit reload', async () => {
+    dom.styles.length = 0;
+    const id = 'css-2arg-interrupted-seq';
+    const entry = makeClientEntry(id, 'v1');
+    const dFirstChunks = makeDeferred();
+    const dFinish = makeDeferred();
+    let evalCount = 0;
+    let modulePromise: Promise<{ default: () => void }> | null = null;
+
+    const loader = new KernelClientPluginLoader({
+      installModules: () => {},
+      onError: (pluginId: string, err: unknown) => {
+        throw new Error(`Unexpected error for ${pluginId}: ${String(err)}`);
+      },
+      fetcher: async () => ({ safeMode: false, clients: [entry] }),
+      importer: () => {
+        if (!modulePromise) {
+          modulePromise = (async () => {
+            evalCount += 1;
+            globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.two-arg-1{color:red}');
+            globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.two-arg-2{margin:0}');
+            dFirstChunks.resolve();
+            await dFinish.promise;
+            return { default: () => {} };
+          })();
+        }
+        return modulePromise;
+      },
+    });
+
+    const p0 = loader.sync();
+    await dFirstChunks.promise;
+    assert.deepEqual(dom.liveCssFor(id), ['.two-arg-1{color:red}', '.two-arg-2{margin:0}']);
+
+    // Interrupt while p0 is in-flight so isCurrentLoad() turns false, then let p0 settle stale.
+    loader.disposeAll();
+    assert.deepEqual(dom.liveCssFor(id), []);
+    dFinish.resolve();
+    await p0;
+    assert.deepEqual(loader.getActiveIds(), []);
+    assert.deepEqual(dom.liveCssFor(id), []);
+
+    // Same-URL reload hits ESM cache: both 2-arg chunks must recover in order without duplication.
+    await loader.sync();
+    assert.equal(evalCount, 1);
+    assert.deepEqual(loader.getActiveIds(), [id]);
+    assert.deepEqual(dom.liveCssFor(id), ['.two-arg-1{color:red}', '.two-arg-2{margin:0}']);
+
+    // Subsequent disposeAll + reload stays ordered and deduplicated.
+    loader.disposeAll();
+    assert.deepEqual(dom.liveCssFor(id), []);
+    await loader.sync();
+    assert.equal(evalCount, 1);
+    assert.deepEqual(dom.liveCssFor(id), ['.two-arg-1{color:red}', '.two-arg-2{margin:0}']);
+    loader.disposeAll();
+  });
+
+  await t.test('immediate same-URL reload mid-split merges flushed 2-arg prefix ahead of new chunks', async () => {
+    for (const oldReturnsFirst of [false, true]) {
+      dom.styles.length = 0;
+      const regs = makeRegistries();
+      const id = oldReturnsFirst ? 'css-2arg-split-old-first' : 'css-2arg-split-new-first';
+      const entry = makeClientEntry(id, 'v1');
+      const dFirstChunk = makeDeferred();
+      const dSecondImport = makeDeferred();
+      const dFinish = makeDeferred();
+      const dNewReturn = makeDeferred();
+      let modulePromise: Promise<{ default: (ctx: any) => void }> | null = null;
+      let importCalls = 0;
+      let evalCount = 0;
+
+      const loader = new KernelClientPluginLoader({
+        registry: regs.slots,
+        panelRegistry: regs.panels,
+        commandRegistry: regs.commands,
+        toolLabelsRegistry: regs.toolLabels,
+        installModules: () => {},
+        onError: (pluginId: string, err: unknown) => {
+          throw new Error(`Unexpected error for ${pluginId}: ${String(err)}`);
+        },
+        fetcher: async () => ({ safeMode: false, clients: [entry] }),
+        importer: () => {
+          importCalls += 1;
+          const callNo = importCalls;
+          if (callNo === 2) dSecondImport.resolve();
+          if (!modulePromise) {
+            modulePromise = (async () => {
+              evalCount += 1;
+              globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.two-arg-a{color:red}');
+              dFirstChunk.resolve();
+              await dFinish.promise;
+              globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.two-arg-b{padding:4px}');
+              return {
+                default(ctx: any) {
+                  ctx.slots.registerList('message.footer', DummyComp, { order: 1 });
+                },
+              };
+            })();
+          }
+          if (oldReturnsFirst && callNo === 2) {
+            return modulePromise.then(async (mod) => {
+              await dNewReturn.promise;
+              return mod;
+            });
+          }
+          return modulePromise;
+        },
+      });
+
+      const p0 = loader.sync();
+      await dFirstChunk.promise;
+      assert.deepEqual(dom.liveCssFor(id), ['.two-arg-a{color:red}']);
+
+      loader.disposeAll();
+      assert.deepEqual(dom.liveCssFor(id), []);
+      const p1 = loader.sync();
+      await dSecondImport.promise;
+
+      dFinish.resolve();
+      if (oldReturnsFirst) {
+        await p0;
+        dNewReturn.resolve();
+      }
+      await Promise.all([p0, p1]);
+
+      assert.equal(evalCount, 1);
+      assert.deepEqual(loader.getActiveIds(), [id]);
+      assert.equal(regs.slots.getList('message.footer').length, 1);
+      assert.deepEqual(dom.liveCssFor(id), ['.two-arg-a{color:red}', '.two-arg-b{padding:4px}']);
+
+      loader.disposeAll();
+      assert.deepEqual(dom.liveCssFor(id), []);
+      await loader.sync();
+      assert.equal(evalCount, 1);
+      assert.deepEqual(dom.liveCssFor(id), ['.two-arg-a{color:red}', '.two-arg-b{padding:4px}']);
+      loader.disposeAll();
+    }
+  });
+});

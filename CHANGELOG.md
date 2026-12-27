@@ -1,5 +1,50 @@
 
 
+## v0.45.5 — 2026-12-27
+
+### 更新内容
+- 修复 Swarm 详情面板打开时背景遮罩没有模糊、与其它弹窗不一致的问题；同时让全局轻量模糊遮罩档位真正生效
+- 内核插件写门禁加固：写入操作按插件独立加锁并纳入路由校验，草稿应用与回滚更精确；启动阶段仅构建一次插件服务实例，内核与扩展共用同一份
+- 修复内核插件备份满额时回滚到旧备份失败会丢失目标备份的问题；修复全量重载期间并发卸载另一插件后，已卸载插件又以报错记录出现在列表里的问题
+- 修复客户端插件全部卸载后仍残留界面注册项、重载时样式丢失或混入的问题；修复分段样式首段加载后中断并立即同地址重载时只剩后半段样式的问题
+- 修复浏览器禁止本地存储时启动页面停在 Loading 的问题；修复导出备份遇到 401 未跳转登录的问题
+- 修复浏览器扩展悬停命令参数错误导致悬停失败的问题（浏览器扩展需更新至 0.3.3）
+- 内部：pi-bot/client 契约导出收敛为单一常量、ACP 审批等待共享统一、/api/events 抽离路由、receipt-outbox 存储层迁回 src/db、work_items SQL 下沉与工具参数单源、7 个服务显式 state 拆解、kernel-plugins 开启 tsc 类型检查与 d.ts 守卫加固等
+- fix(browser-ext): 修复 hover 命令传参错误导致悬停失败 (#1118)
+- chore(scripts): 为 scripts 下 TypeScript 脚本接入类型检查 (#1119)
+- chore(lint): 将 oxlint correctness 升级为 error 并清零存量告警 (#1120)
+- fix(web): 补全共享契约导出并修复导出备份 401 未跳登录 (#1121)
+- fix(scripts): 补齐本地选测对插件扩展与脚本的域映射 (#1122)
+- chore(web): 开启 tsconfig noUnused 检查并清理无用声明 (#1123)
+- chore(ci): check:static 纳入 docs-links 与测试分区，CI static-checks 统一跑 check:static (#1124)
+- fix(runtime): 启动只构建一次 PluginServices，extensions 与内核共用同一实例 (#1125)
+- chore(arch): 将 server.ts 纳入禁引 cli 守卫并收紧行数基线 (#1126)
+- docs: 同步开发与插件文档口径并清理重复解析器自测 (#1127)
+- fix(kernel): 加固内核插件写门禁（按插件锁/路由纳管）与 applyDraft/rollback 精确回滚 (#1128)
+- refactor(contracts): 将 pi-bot/client 导出清单收敛为单一契约常量 (#1129)
+- refactor(acp): 合并审批等待轮询为共享 awaitApprovalDecision (#1130)
+- refactor(routes): 将 /api/events 从 server.ts 抽到 routes/events.ts (#1131)
+- chore: 清理死代码与多余测试参数 (#1132)
+- chore(types): 为 kernel-plugins 开启 tsc 类型检查（独立类型桥，覆盖全部 4 个内置插件） (#1133)
+- refactor(db): 将 receipt-outbox 存储层迁回 src/db (#1134)
+- fix(web): 本地存储被禁时启动不再卡在 Loading (#1114) (#1135)
+- fix(web): 修复客户端插件卸载残留注册与重载 CSS 丢失/混入 (#1115, #1116) (#1136)
+- refactor(thread-query): 用显式 state 拆解 ThreadQueryInternal，去掉 as unknown as 强转 (#1137)
+- refactor(conversation-queue): 用显式 state 拆解 ConversationQueueInternal，去掉 as unknown as 强转 (#1138)
+- refactor(work): 用显式 state 拆解 WorkServiceInternal，去掉 as unknown as 强转 (#1139)
+- fix(test): 五方一致性测试改用 AST 解析并补齐 pi-bot/client 默认导出类型 (#1140)
+- refactor(threads): 用显式 state 拆解 ThreadServiceInternal，去掉 as unknown as 强转 (#1141)
+- refactor(acp-manager): 用显式 state 拆解 AcpClientManagerInternal，去掉 as unknown as 强转 (#1142)
+- test(kernel-client): 加固 pi-bot/client d.ts 守卫（P2-1/2/3） (#1143)
+- refactor(conversation-service): 用显式 state 拆解 ConversationServiceInternal，去掉 as unknown as 强转 (#1144)
+- refactor(acp-direct-chat): 用显式 state 拆解 AcpDirectChatRunnerInternal，去掉 as unknown as 强转 (#1145)
+- refactor: 波 2 收尾批（D2 work_items SQL 下沉 + G1 工具参数单源 + F ACP 投递窄口） (#1146)
+- test(kernel-client): d.ts 守卫递归扫描 module 块并拒绝嵌套块逃逸 (#1147)
+- test(kernel-client): d.ts 守卫拒绝块外顶层语句与三斜线引用（#1147 合后复审 P2 跟修） (#1152)
+- fix(web): 统一弹窗遮罩模糊（SwarmDrawer 用 backdrop-blur-sm + 补 tailwind backdropBlur.xs） (#1153)
+- fix: 修 #1148/#1149/#1150（内核回滚满额备份、全量重载并发卸载、客户端分段 CSS 立即重载） (#1154)
+- fix/test: 跟修复审低成本的 3 条 P2（2-arg CSS、work-status 守卫、d.ts 守卫残余） (#1155)
+
 ## v0.45.4 — 2026-12-27
 
 ### 更新内容

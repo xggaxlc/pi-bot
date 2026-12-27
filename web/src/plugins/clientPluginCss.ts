@@ -10,6 +10,7 @@ const MAX_CACHED_CSS_URLS_PER_PLUGIN = 16;
 export interface CachedPluginCssEntry {
   chunks: string[];
   committed: boolean;
+  latestCaptureId?: number;
 }
 
 export interface PluginCssCapture {
@@ -18,8 +19,9 @@ export interface PluginCssCapture {
   bundleUrl: string;
   normalizedBundleUrl: string;
   gen: number;
+  captureId?: number;
   chunks: string[];
-  sourceMatchedChunks: string[];
+  flushedChunkCount?: number;
   isActive: () => boolean;
   onElement: (el: HTMLStyleElement) => void;
 }
@@ -30,6 +32,7 @@ const pluginStyleElements = new Map<string, HTMLStyleElement[]>();
 const pluginCssCache = new Map<string, Map<string, CachedPluginCssEntry>>();
 
 let activeCssCapture: PluginCssCapture | null = null;
+let nextCaptureId = 0;
 
 function getBundleUrlBase(): string {
   const loc =
@@ -87,33 +90,47 @@ export function getOrCreatePluginCssCacheEntry(
   return created;
 }
 
-export function commitPluginCssCache(
-  pluginId: string,
-  normalizedUrl: string,
-  chunks: readonly string[],
-): void {
-  const entry = getOrCreatePluginCssCacheEntry(pluginId, normalizedUrl);
-  entry.chunks = [...chunks];
+export function commitPluginCssCapture(
+  capture: PluginCssCapture,
+): { chunks: string[]; hadPrefix: boolean } {
+  const entry = getOrCreatePluginCssCacheEntry(capture.pluginId, capture.normalizedBundleUrl);
+  // Keep chunks buffered from an earlier interrupted evaluation of the same URL (e.g. a
+  // top-level await split across disposeAll() + immediate reload) ahead of the newly captured tail.
+  const flushed = capture.flushedChunkCount ?? 0;
+  const unflushed = flushed > 0 ? capture.chunks.slice(flushed) : capture.chunks;
+  const hadPrefix = !entry.committed && entry.chunks.length > 0;
+  const merged = hadPrefix ? [...entry.chunks, ...unflushed] : [...capture.chunks];
+  entry.chunks = merged;
   entry.committed = true;
+  entry.latestCaptureId = undefined;
+  capture.flushedChunkCount = capture.chunks.length;
+  return { chunks: merged, hadPrefix };
 }
 
 export function flushPluginCssCaptureToCache(capture: PluginCssCapture, commit = false): void {
   const existing = getPluginCssCacheEntry(capture.pluginId, capture.normalizedBundleUrl);
   if (!existing || existing.committed) {
-    capture.sourceMatchedChunks.length = 0;
+    capture.flushedChunkCount = capture.chunks.length;
     return;
   }
-  if (capture.sourceMatchedChunks.length > 0) {
-    existing.chunks.push(...capture.sourceMatchedChunks);
-    capture.sourceMatchedChunks.length = 0;
+  const flushed = capture.flushedChunkCount ?? 0;
+  if (capture.chunks.length > flushed) {
+    existing.chunks.push(...capture.chunks.slice(flushed));
+    capture.flushedChunkCount = capture.chunks.length;
   }
-  if (commit && existing.chunks.length > 0) {
+  // Only the latest capture for this URL may finalize committed=true so an older interrupted
+  // load finishing while a same-URL reload is still active cannot seal the cache prematurely.
+  if (commit && existing.chunks.length > 0 && existing.latestCaptureId === capture.captureId) {
     existing.committed = true;
+    existing.latestCaptureId = undefined;
   }
 }
 
 export function beginPluginCssCapture(capture: PluginCssCapture): () => void {
-  getOrCreatePluginCssCacheEntry(capture.pluginId, capture.normalizedBundleUrl);
+  const entry = getOrCreatePluginCssCacheEntry(capture.pluginId, capture.normalizedBundleUrl);
+  nextCaptureId += 1;
+  capture.captureId = nextCaptureId;
+  entry.latestCaptureId = nextCaptureId;
   activeCssCapture = capture;
   return () => {
     if (activeCssCapture === capture) {
@@ -156,9 +173,6 @@ function registerPluginCss(pluginId: string, css: string, sourceUrl?: string): v
   ) {
     const el = mountPluginCss(pluginId, css);
     capture.chunks.push(css);
-    if (normalizedSource !== undefined) {
-      capture.sourceMatchedChunks.push(css);
-    }
     if (el) capture.onElement(el);
     return;
   }
