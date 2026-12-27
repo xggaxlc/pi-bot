@@ -105,6 +105,9 @@ export default {
         sm: 'var(--radius-sm)',
         xs: 'var(--radius-xs)',
       },
+      backdropBlur: {
+        xs: '2px',
+      },
     },
   },
   plugins: [],
