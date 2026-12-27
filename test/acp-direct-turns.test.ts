@@ -532,7 +532,7 @@ test('abortAcpIfActive(clearQueue:true)：清空排队项并结算 cancelled，�
   await new Promise((r) => setTimeout(r, 20));
   const second = runner.runWorkerTurn(workerInput(conversation, cid, { modelPrompt: 'second', timeoutMs: 10_000 }));
   await new Promise((r) => setTimeout(r, 10));
-  await abortAcpIfActive.call({ acpDirect: runner } as never, cid, { clearQueue: true });
+  await abortAcpIfActive({ acpDirect: runner } as never, cid, { clearQueue: true });
   const [firstOutcome, secondOutcome] = await Promise.all([first, second]);
   assert.equal(sawAbort, true);
   assert.equal(firstOutcome.status, 'cancelled');

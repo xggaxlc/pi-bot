@@ -7,12 +7,14 @@ import type { ThreadDoc, TodosDoc } from '../../domain/docs.js';
 import { isUnknownConversation } from '../delete-cascade.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { countsAsUnread, parkedOnSleepingTool } from '../live-view.js';
-import type { IndexEntryOutcome, LiveStateView, ThreadEntry, ThreadListener } from '../live-view.js';
+import type { LiveStateView, ThreadEntry, ThreadListener } from '../live-view.js';
 import { TRANSCRIPT_LIMIT } from '../thread-query.js';
 import type { HistoryPage, TopicsPageResult, TopicsResult, TranscriptPage } from '../thread-query.js';
 import type { PendingQueueEditView } from '../../contracts/thread.js';
 import { log, ctx } from './shared.js';
-import type { ConversationServiceInternal } from './internal.js';
+import type { ConversationServiceState } from './internal.js';
+import { startCommitObserver } from './commit-observer.js';
+import { liveFrom, indexEntry } from './live.js';
 import type { ThreadSubscription } from './types.js';
 
 // ------------------------------------------------------------- transcript
@@ -20,8 +22,8 @@ import type { ThreadSubscription } from './types.js';
  * The active context only. A reset or a compaction moves the head, so earlier entries stay in
  * storage and in the recall index, but they are not this topic anymore.
  */
-export async function transcript(this: ConversationServiceInternal, conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
-  return this.deps.threadQuery.transcript(conversationId, limit);
+export async function transcript(state: ConversationServiceState, conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
+  return state.deps.threadQuery.transcript(conversationId, limit);
 }
 
 /**
@@ -37,12 +39,12 @@ export async function transcript(this: ConversationServiceInternal, conversation
  * contradict D25's "no scrolling across topics": topics are still separate, only long ones are windowed.
  */
 export async function transcriptWindow(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   limit = TRANSCRIPT_LIMIT,
   options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
 ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }> {
-  return this.deps.threadQuery.transcriptWindow(conversationId, limit, options);
+  return state.deps.threadQuery.transcriptWindow(conversationId, limit, options);
 }
 
 /**
@@ -52,8 +54,8 @@ export async function transcriptWindow(
  * `taskConversationId` was backfilled from the dm shows that dm's current topic. Subagent ids are
  * resolved the same way when they are not board rows.
  */
-export async function transcriptForTask(this: ConversationServiceInternal, conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
-  return this.transcript(this.taskConversationId(conversationId, boardTaskId), limit);
+export async function transcriptForTask(state: ConversationServiceState, conversationId: string, boardTaskId: string, limit = 200): Promise<ThreadEntry[]> {
+  return transcript(state, taskConversationId(state, conversationId, boardTaskId), limit);
 }
 
 /**
@@ -63,20 +65,20 @@ export async function transcriptForTask(this: ConversationServiceInternal, conve
  * different views (first page, older pages, the Spec entry) and all three have to look at the **same**
  * conversation: the work session, else the subagent's own session, else the executor's dm.
  */
-export function taskConversationId(this: ConversationServiceInternal, conversationId: string, boardTaskId: string): string {
-  const board = this.deps.db.getTask(boardTaskId);
+export function taskConversationId(state: ConversationServiceState, conversationId: string, boardTaskId: string): string {
+  const board = state.deps.db.getTask(boardTaskId);
   if (board) return executionConversationId(board) || conversationId;
-  const run = this.deps.db.getSubagent(boardTaskId);
+  const run = state.deps.db.getSubagent(boardTaskId);
   return run?.subagentConversationId || conversationId;
 }
 
 /** One page of a task's execution trace, toward older steps (the console's "load earlier"). */
 export async function transcriptPage(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' },
 ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
-  return this.deps.threadQuery.transcriptPage(conversationId, options);
+  return state.deps.threadQuery.transcriptPage(conversationId, options);
 }
 
 /**
@@ -85,8 +87,8 @@ export async function transcriptPage(
  * 执行控制台的两个读口（首屏 / 更早一页）都带上它：`entries` 窗口只有 200 条，重置分隔线滑出窗口之后，
  * 客户端拿不到任何「换了话题」的证据（#485）。见 `ThreadQuery.topicStartSeq`。
  */
-export async function topicStartSeq(this: ConversationServiceInternal, conversationId: string): Promise<number | null> {
-  return await this.deps.threadQuery.topicStartSeq(conversationId);
+export async function topicStartSeq(state: ConversationServiceState, conversationId: string): Promise<number | null> {
+  return await state.deps.threadQuery.topicStartSeq(conversationId);
 }
 
 /** The first instruction an execution received, read independently of any window (the Spec card). */
@@ -97,13 +99,13 @@ export async function topicStartSeq(this: ConversationServiceInternal, conversat
  * the conversation actually resolved to decide whether a missing own instruction may fall back to the topic's
  * oldest one (see `ThreadQuery.specEntry`).
  */
-export async function specEntry(this: ConversationServiceInternal, conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null> {
-  return this.deps.threadQuery.specEntry(conversationId, boardTaskId, requestedConversationId);
+export async function specEntry(state: ConversationServiceState, conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null> {
+  return state.deps.threadQuery.specEntry(conversationId, boardTaskId, requestedConversationId);
 }
 
 /** Cursor for the page **older** than `entryId`; `null` when nothing is older. */
-export async function cursorBefore(this: ConversationServiceInternal, conversationId: string, entryId: string): Promise<Cursor | null> {
-  return this.deps.threadQuery.cursorBefore(conversationId, entryId);
+export async function cursorBefore(state: ConversationServiceState, conversationId: string, entryId: string): Promise<Cursor | null> {
+  return state.deps.threadQuery.cursorBefore(conversationId, entryId);
 }
 
 /**
@@ -121,11 +123,11 @@ export async function cursorBefore(this: ConversationServiceInternal, conversati
  * on, instead of being shown the tail of the topic before it.
  */
 export async function historyPage(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } },
 ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
-  return this.deps.threadQuery.historyPage(conversationId, options);
+  return state.deps.threadQuery.historyPage(conversationId, options);
 }
 
 /**
@@ -143,38 +145,38 @@ export async function historyPage(
  * - the scan reads **newest first** and stops at `TOPIC_MAX_RECORDS`: what falls off is the oldest
  *   history, never the tail the user is looking at, so `isCurrent` stays correct when `truncated`.
  */
-export async function topics(this: ConversationServiceInternal, conversationId: string, maxRecords?: number): Promise<TopicsResult> {
-  return this.deps.threadQuery.topics(conversationId, maxRecords);
+export async function topics(state: ConversationServiceState, conversationId: string, maxRecords?: number): Promise<TopicsResult> {
+  return state.deps.threadQuery.topics(conversationId, maxRecords);
 }
 
 /** Newest-first page of {@link topics} — the sidebar's read (see `ThreadQuery.topicsPage`). */
 export async function topicsPage(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {},
 ): Promise<TopicsPageResult> {
-  return this.deps.threadQuery.topicsPage(conversationId, options);
+  return state.deps.threadQuery.topicsPage(conversationId, options);
 }
 
-export async function liveState(this: ConversationServiceInternal, conversationId: string): Promise<LiveStateView> {
+export async function liveState(state: ConversationServiceState, conversationId: string): Promise<LiveStateView> {
   // 编辑中的排队消息（N1）对 Pi 与 ACP 两种会话都是同一份留底：它是「重新打开会话 → 回填输入框」的唯一来源。
-  const pendingQueueEdit = await this.pendingQueueEditOf(conversationId);
-  const acpLive = this.acpDirect.getLiveState(conversationId);
+  const pendingQueueEdit = await pendingQueueEditOf(state, conversationId);
+  const acpLive = state.acpDirect.getLiveState(conversationId);
   if (acpLive) return { ...acpLive, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
   const cid = conversationIdOf(conversationId);
-  const conversation = await this.deps.harness().conversation(cid, ctx);
+  const conversation = await state.deps.harness().conversation(cid, ctx);
   if (!conversation) {
     return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
   }
   // R-17 段 2（D204）：被「连同对话一起删」清掉的会话，本进程缓存里可能还有记录（见
   // `isUnknownConversation`），`watch` 会抛 `Unknown conversation` —— 那是「没有这条会话」，给空状态；
   // 别的错误照旧抛。
-  const todosDoc = await this.deps.harness().snapshot(AppTodos, cid, ctx).catch(() => undefined);
+  const todosDoc = await state.deps.harness().snapshot(AppTodos, cid, ctx).catch(() => undefined);
   try {
     const watch = await conversation.watch(ctx);
-    const state = this.liveFrom(watch.value, todosDoc);
+    const liveView = liveFrom(state, watch.value, todosDoc);
     await watch.stop();
-    return { ...state, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
+    return { ...liveView, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
   } catch (error) {
     if (!isUnknownConversation(error)) throw error;
     return { conversationId, running: false, partial: '', partialThinking: '', tools: [], compactions: [], compactionFailure: null };
@@ -185,9 +187,9 @@ export async function liveState(this: ConversationServiceInternal, conversationI
  * 服务端留底的「正在编辑」状态（N1）：读 `app.queue-edit`，附件按文件是否还在过滤。
  * 读失败按「没有留底」处理——留底是恢复用的额外信息，不能让它把会话打开流程打挂。
  */
-export async function pendingQueueEditOf(this: ConversationServiceInternal, conversationId: string): Promise<PendingQueueEditView | undefined> {
+export async function pendingQueueEditOf(state: ConversationServiceState, conversationId: string): Promise<PendingQueueEditView | undefined> {
   try {
-    const doc = await readQueueEditDraft(this.deps.harness, conversationId);
+    const doc = await readQueueEditDraft(state.deps.harness, conversationId);
     return pendingQueueEditView(doc, (attachments) => visibleAttachments(attachments));
   } catch (error) {
     log.warn(`reading the pending queue edit of ${conversationId} failed`, error);
@@ -196,17 +198,17 @@ export async function pendingQueueEditOf(this: ConversationServiceInternal, conv
 }
 
 /** Detach from a conversation's view, stopping its watch and clearing subscriptions. */
-export function unsubscribe(this: ConversationServiceInternal, conversationId: string): void {
-  const existing = this.deps.subscriptions.get(conversationId);
+export function unsubscribe(state: ConversationServiceState, conversationId: string): void {
+  const existing = state.deps.subscriptions.get(conversationId);
   if (existing) {
     existing.stop();
   }
 }
 
 /** Attach to a conversation's view: entry appends, live state, and the recall index. */
-export function subscribe(this: ConversationServiceInternal, conversationId: string, listener?: ThreadListener): () => void {
-  this.startCommitObserver();
-  const existing = this.deps.subscriptions.get(conversationId);
+export function subscribe(state: ConversationServiceState, conversationId: string, listener?: ThreadListener): () => void {
+  startCommitObserver(state);
+  const existing = state.deps.subscriptions.get(conversationId);
   if (existing) {
     if (listener) existing.listeners.add(listener);
     else existing.pinned = true;
@@ -258,15 +260,15 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
     if (lastRunning === next) return;
     const threadDoc = view?.docs['app.thread'] as ThreadDoc | undefined;
     const docBotId = typeof threadDoc?.botId === 'string' && threadDoc.botId ? threadDoc.botId : undefined;
-    if (docBotId) this.deps.live.rememberBot(conversationId, docBotId);
-    const ownerBotId = docBotId ?? this.deps.live.peekBotId(conversationId);
+    if (docBotId) state.deps.live.rememberBot(conversationId, docBotId);
+    const ownerBotId = docBotId ?? state.deps.live.peekBotId(conversationId);
     if (running && !ownerBotId) return;
     lastRunning = next;
-    const prevObserved = this.observedRunning.get(conversationId) ?? 'idle';
-    if (next !== 'idle') this.observedRunning.set(conversationId, next);
-    else this.observedRunning.delete(conversationId);
-    if (prevObserved === next && this.commitObserverDetach) return;
-    this.deps.onLiveRunningChange?.(conversationId, ownerBotId, running, waiting);
+    const prevObserved = state.observedRunning.get(conversationId) ?? 'idle';
+    if (next !== 'idle') state.observedRunning.set(conversationId, next);
+    else state.observedRunning.delete(conversationId);
+    if (prevObserved === next && state.commitObserverDetach) return;
+    state.deps.onLiveRunningChange?.(conversationId, ownerBotId, running, waiting);
   };
 
   let currentTodos: TodosDoc | undefined;
@@ -275,7 +277,7 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
 
   const pushLive = () => {
     if (!lastWatchValue) return;
-    const live = this.acpDirect.getLiveState(conversationId) ?? this.liveFrom(lastWatchValue, currentTodos);
+    const live = state.acpDirect.getLiveState(conversationId) ?? liveFrom(state, lastWatchValue, currentTodos);
     reportRunning(live.running, lastWatchValue, live.waitingForUser);
     for (const target of listeners) {
       try {
@@ -287,16 +289,16 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
   };
 
   const processWatchEntries = (records: readonly EntryRecord[]) => {
-    this.deps.live.warmToolCalls(records);
+    state.deps.live.warmToolCalls(records);
     const appended: ThreadEntry[] = [];
     for (const record of records) {
       const id = String(record.id);
       if (isSeen(id)) continue;
       markSeen(id);
-      if (!this.commitObserverDetach) {
-        this.indexEntry(conversationId, record);
+      if (!state.commitObserverDetach) {
+        indexEntry(state, conversationId, record);
       }
-      const entry = this.deps.live.toThreadEntry(record);
+      const entry = state.deps.live.toThreadEntry(record);
       if (entry) appended.push(entry);
     }
     if (appended.length > 0) {
@@ -307,8 +309,8 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
           log.warn(`thread entries listener failed for ${conversationId}`, error);
         }
       }
-      if (!this.commitObserverDetach && appended.some((entry) => countsAsUnread(entry))) {
-        this.deps.onUnreadAppended(conversationId);
+      if (!state.commitObserverDetach && appended.some((entry) => countsAsUnread(entry))) {
+        state.deps.onUnreadAppended(conversationId);
       }
     }
   };
@@ -331,16 +333,16 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
       stopped = true;
       // When the global commit observer is active, closing an SSE-only watch must NOT falsely flip a still-running
       // conversation to idle — `observeCommits` will report `running: false` once `pi.live.run` actually clears.
-      if (!this.commitObserverDetach) {
+      if (!state.commitObserverDetach) {
         reportRunning(false);
       }
       void watchHandle?.stop();
-      if (this.deps.subscriptions.get(conversationId) === subscription) {
-        this.deps.subscriptions.delete(conversationId);
+      if (state.deps.subscriptions.get(conversationId) === subscription) {
+        state.deps.subscriptions.delete(conversationId);
       }
     },
   };
-  this.deps.subscriptions.set(conversationId, subscription);
+  state.deps.subscriptions.set(conversationId, subscription);
 
   // Opening a subscription awaits storage; a rejection here used to be an unhandled rejection (which ends
   // the process on Node >= 15) and left the entry in `subscriptions` with no watch, so every later
@@ -348,11 +350,11 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
   void (async () => {
     try {
       const [conversation, initialTodos] = await Promise.all([
-        this.deps.harness().conversation(conversationIdOf(conversationId), ctx),
-        this.deps.harness().snapshot(AppTodos, conversationIdOf(conversationId), ctx).catch(() => undefined),
+        state.deps.harness().conversation(conversationIdOf(conversationId), ctx),
+        state.deps.harness().snapshot(AppTodos, conversationIdOf(conversationId), ctx).catch(() => undefined),
       ]);
       if (!conversation) {
-        if (this.deps.subscriptions.get(conversationId) === subscription) this.deps.subscriptions.delete(conversationId);
+        if (state.deps.subscriptions.get(conversationId) === subscription) state.deps.subscriptions.delete(conversationId);
         return;
       }
       if (!todosChangedByObserver) {
@@ -362,8 +364,8 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
       const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);
       for (const record of page.items) {
         markSeen(String(record.id));
-        if (!this.commitObserverDetach) {
-          this.indexEntry(conversationId, record);
+        if (!state.commitObserverDetach) {
+          indexEntry(state, conversationId, record);
         }
       }
       const watch = await conversation.watch(ctx, { min: 50, max: 200 });
@@ -389,9 +391,9 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
       });
     } catch (error) {
       log.warn(`thread subscription failed for ${conversationId}`, error);
-      if (!this.commitObserverDetach) reportRunning(false);
+      if (!state.commitObserverDetach) reportRunning(false);
       // Only drop the entry this attempt created: a later `subscribe()` may already have replaced it.
-      if (this.deps.subscriptions.get(conversationId) === subscription) this.deps.subscriptions.delete(conversationId);
+      if (state.deps.subscriptions.get(conversationId) === subscription) state.deps.subscriptions.delete(conversationId);
       try {
         await watchHandle?.stop();
       } catch (stopError) {
@@ -407,10 +409,4 @@ export function subscribe(this: ConversationServiceInternal, conversationId: str
   };
 }
 
-export function liveFrom(this: ConversationServiceInternal, view: ConversationView, todosDoc?: TodosDoc): LiveStateView {
-  return this.deps.live.liveFrom(view, todosDoc);
-}
-
-export function indexEntry(this: ConversationServiceInternal, conversationId: string, record: EntryRecord): IndexEntryOutcome {
-  return this.deps.live.indexEntry(conversationId, record);
-}
+export { liveFrom, indexEntry } from './live.js';

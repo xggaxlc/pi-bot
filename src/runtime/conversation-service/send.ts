@@ -30,7 +30,10 @@ import { NoModelConfiguredError } from '../models.js';
 import type { MessageReply } from '../../contracts/thread.js';
 import { log, ctx } from './shared.js';
 import { InvalidMessageReplyError, ThreadBotMismatchError } from './types.js';
-import type { ConversationServiceInternal } from './internal.js';
+import type { ConversationServiceState } from './internal.js';
+import { startCommitObserver } from './commit-observer.js';
+import { abortWithQueueRecovery, noteInterruptedHandoffs, requeueWithdrawn } from './queue-recovery.js';
+import { thread } from './threads.js';
 
 function normalizeClientSubmissionId(raw: string | undefined): string | undefined {
   const trimmed = raw?.trim();
@@ -40,7 +43,7 @@ function normalizeClientSubmissionId(raw: string | undefined): string | undefine
 
 // ---------------------------------------------------------------- inputs
 /** Submit user input and return immediately; the answer arrives through events. */
-export async function sendUserMessage(this: ConversationServiceInternal, input: {
+export async function sendUserMessage(state: ConversationServiceState, input: {
   botId: string;
   text: string;
   mode?: 'steer' | 'followUp' | 'interrupt';
@@ -58,38 +61,38 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
     // configured used to accept the message and fail later inside the run with an English provider error, which
     // is neither actionable nor visible at send time. `bot.model` still wins, so a bot pinned to a catalog id with
     // no `models.json` keeps working exactly as before.
-    const bot = this.deps.store.getBot(input.botId);
+    const bot = state.deps.store.getBot(input.botId);
     const isAcpDirect = Boolean(bot?.acpAgentId);
-    if (bot && !isAcpDirect && !bot.model && !this.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
+    if (bot && !isAcpDirect && !bot.model && !state.deps.models.defaultModelRef()) throw new NoModelConfiguredError();
     // P0：`threadId` 必须属于这只 Bot。以前只校验了回复目标，于是拿别人的 threadId 也能把一句话投进别人的会话
     // （ACP 会话里连工具身份都是那个会话的），前端不改也能做到。
     if (input.threadId !== undefined) {
-      const owner = await this.deps.threads.thread(input.threadId);
+      const owner = await state.deps.threads.thread(input.threadId);
       if (!owner || owner.botId !== input.botId) throw new ThreadBotMismatchError();
     }
-    if (input.replyToEntryId !== undefined && (!input.threadId || (await this.thread(input.threadId))?.botId !== input.botId)) {
+    if (input.replyToEntryId !== undefined && (!input.threadId || (await thread(state, input.threadId))?.botId !== input.botId)) {
       throw new InvalidMessageReplyError();
     }
     const conversation = input.threadId
-      ? await this.deps.harness().conversation(conversationIdOf(input.threadId), ctx)
-      : await this.deps.threads.ensureDmThread(input.botId);
+      ? await state.deps.harness().conversation(conversationIdOf(input.threadId), ctx)
+      : await state.deps.threads.ensureDmThread(input.botId);
     if (!conversation) throw new Error(`会话不存在: ${input.threadId}`);
     const conversationId = conversationKey(conversation.id);
     return await runWithLogContext({ conversationId }, async () => {
       let reply: MessageReply | undefined;
       if (input.replyToEntryId !== undefined) {
-        const history = await this.deps.threadQuery.historyPage(conversationId, { limit: 1, around: input.replyToEntryId });
+        const history = await state.deps.threadQuery.historyPage(conversationId, { limit: 1, around: input.replyToEntryId });
         const target = history.ok ? history.page.entries[0] : undefined;
         if (!target?.replyable || target.id !== input.replyToEntryId) throw new InvalidMessageReplyError();
         reply = { entryId: target.id, preview: target.text.trim().slice(0, 2000) };
       }
-      this.deps.live.rememberBot(conversationId, input.botId);
-      this.startCommitObserver();
+      state.deps.live.rememberBot(conversationId, input.botId);
+      startCommitObserver(state);
       // A dm handed out by `ensureDmThread` already synced; a thread opened by id did not.
-      if (input.threadId) await this.deps.threads.ensureAgentChange(conversationId);
+      if (input.threadId) await state.deps.threads.ensureAgentChange(conversationId);
       if (!isAcpDirect) {
         // Check the effective thread model, not a mutable global selection or only bot.model.
-        await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
+        await state.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
       }
       // No memory refresh here on purpose (D47). The snapshot is what the provider's prompt cache keys on, so
       // re-freezing it on every user message threw that cache away for nothing: a memory the bot just wrote is
@@ -100,8 +103,8 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       // drops anything still queued, so those items are put back behind the new message.
       // A tool waiting on approval never goes idle, so those prompts are declined as abort starts.
       const clientSubmissionId = normalizeClientSubmissionId(input.clientSubmissionId);
-      const activeSwarmNote = !isAcpDirect ? this.deps.activeSwarmDmNote?.(conversationId) || '' : '';
-      const prepared = await this.prepareUserInput(
+      const activeSwarmNote = !isAcpDirect ? state.deps.activeSwarmDmNote?.(conversationId) || '' : '';
+      const prepared = await prepareUserInput(state, 
         input.botId,
         input.text,
         input.files ?? [],
@@ -117,9 +120,9 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       );
 
       if (isAcpDirect && bot) {
-        const acpSwarmNote = this.deps.activeSwarmDmNote?.(conversationId) || '';
-        return await this.acpDirect.sendMessage({
-          ...this.buildAcpDirectSendInput(conversation, conversationId, bot, input.text, prepared, reply, acpSwarmNote),
+        const acpSwarmNote = state.deps.activeSwarmDmNote?.(conversationId) || '';
+        return await state.acpDirect.sendMessage({
+          ...buildAcpDirectSendInput(state, conversation, conversationId, bot, input.text, prepared, reply, acpSwarmNote),
           mode: input.mode,
           ...(clientSubmissionId ? { clientSubmissionId } : {}),
         });
@@ -128,8 +131,8 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
       if (input.mode === 'interrupt') {
         // Stop the run and recover whatever the abort dropped (D118). The new text goes first, the recovered
         // items behind it, in their original order.
-        return await this.queue.runWithRecovery(conversationId, async () => {
-          const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
+        return await state.queue.runWithRecovery(conversationId, async () => {
+          const { interrupted, withdrawn } = await abortWithQueueRecovery(state, conversation, conversationId);
           const submission = await conversation.submit(
             {
               type: 'input',
@@ -139,8 +142,8 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
             },
             ctx,
           );
-          await this.requeueWithdrawn(conversation, withdrawn, ctx);
-          await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+          await requeueWithdrawn(state, conversation, withdrawn, ctx);
+          await noteInterruptedHandoffs(state, conversation, interrupted, ctx);
           return { conversationId, submissionId: String(submission.id), interruptedTasks: interrupted.length };
         });
       }
@@ -160,7 +163,7 @@ export async function sendUserMessage(this: ConversationServiceInternal, input: 
 }
 
 export function buildAcpDirectSendInput(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversation: Conversation,
   conversationId: string,
   bot: BotConfig,
@@ -201,7 +204,7 @@ export function buildAcpDirectSendInput(
     prepared.savedPaths.length > 0
       ? `\n\n附件本地路径：\n${prepared.savedPaths.map((filePath) => `- ${filePath}`).join('\n')}`
       : '';
-  const activeSwarmNote = activeSwarmNoteOverride !== undefined ? activeSwarmNoteOverride : (this.deps.activeSwarmDmNote?.(conversationId) || '');
+  const activeSwarmNote = activeSwarmNoteOverride !== undefined ? activeSwarmNoteOverride : (state.deps.activeSwarmDmNote?.(conversationId) || '');
   const effectiveText = prepared.expandedText !== undefined ? prepared.expandedText : text.trim();
   const modelPrompt = `${activeSwarmNote ? `${activeSwarmNote}\n\n` : ''}${reply ? replyContext(reply) : ''}${effectiveText}${attachmentsNote}`;
   return {
@@ -219,7 +222,7 @@ export function buildAcpDirectSendInput(
 }
 
 export async function prepareUserInput(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   botId: string,
   text: string,
   files: IncomingFile[],
