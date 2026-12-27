@@ -139,59 +139,6 @@ export function restoreLiveDirectoryFromBackup(
 }
 
 /**
- * Restore `liveDir` to the code stored in backup `backupId` while keeping the live
- * `node_modules` directory intact: backups exclude node_modules, so it is moved aside into a
- * private `.nm-hold-*` dir and put back after the swap. Never deletes the only remaining copy
- * of node_modules; on failure the hold dir is kept and its path reported in the error.
- */
-export function restoreLiveDirectoryKeepingNodeModules(
-  backupsDir: string,
-  pluginsDir: string,
-  id: string,
-  backupId: string | undefined,
-): void {
-  const liveDir = path.join(pluginsDir, id);
-  const liveNm = path.join(liveDir, 'node_modules');
-  let holdDir: string | undefined;
-  let holdNm: string | undefined;
-  if (isRegularDir(liveNm)) {
-    holdDir = fs.mkdtempSync(path.join(pluginsDir, `.nm-hold-${id}-`));
-    holdNm = path.join(holdDir, 'node_modules');
-    fs.renameSync(liveNm, holdNm);
-  }
-  try {
-    restoreLiveDirectoryFromBackup(backupsDir, pluginsDir, id, backupId);
-  } catch (error) {
-    let restoredNm = false;
-    if (holdNm && isRegularDir(holdNm) && isRegularDir(liveDir) && !fs.existsSync(liveNm)) {
-      try {
-        fs.renameSync(holdNm, liveNm);
-        restoredNm = true;
-      } catch {
-        restoredNm = false;
-      }
-    }
-    if (holdDir && restoredNm) {
-      fs.rmSync(holdDir, { recursive: true, force: true });
-      throw error;
-    }
-    if (holdDir && holdNm) {
-      throw new Error(`${errorText(error)} (previous node_modules preserved at ${holdNm})`);
-    }
-    throw error;
-  }
-  if (holdNm && isRegularDir(holdNm)) {
-    if (isRegularDir(liveDir) && !fs.existsSync(liveNm)) {
-      fs.renameSync(holdNm, liveNm);
-    } else {
-      // Never delete the last copy of node_modules: keep the hold dir when liveDir is gone.
-      throw new Error(`Previous node_modules preserved at ${holdNm}`);
-    }
-  }
-  if (holdDir) fs.rmSync(holdDir, { recursive: true, force: true });
-}
-
-/**
  * Atomically swaps a staged plugin directory into `liveDir` (calling optional `afterSwap` inside
  * the failure boundary) while guaranteeing the original `node_modules` survives any failure:
  * - backs up live and swaps AFTER moving original node_modules into a separate hold dir

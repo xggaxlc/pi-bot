@@ -164,7 +164,7 @@ test('打开设置-关于真的落在「关于」（D126 顺手修的既有 bug�
   installSsrDialogPortal();
   const { SettingsModal } = await importWeb<{ SettingsModal: any }>('features/settings/SettingsModal');
   const aboutHtml = await renderUi(
-    h(SettingsModal, { open: true, onOpenChange: () => {}, initialTab: 'about', allBots: [], availableModels: [] }),
+    h(SettingsModal, { open: true, onOpenChange: () => {}, initialTab: 'about', allBots: [] }),
   );
   assert.ok(aboutHtml.includes('正在加载关于…') || aboutHtml.includes('关于'), 'initialTab="about" 必须停在关于页签');
   assert.ok(!aboutHtml.includes('读取设置中…'), 'about 页签不应落回 general 的加载态');
