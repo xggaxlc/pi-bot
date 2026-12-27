@@ -136,6 +136,57 @@ export class KernelPluginsDb {
     cachedPrepare(this.db, 'DELETE FROM kernel_plugin_bot_config WHERE plugin_id = ?').run(pluginId);
   }
 
+  /**
+   * Delete only the `kernel_plugin_registry` row for `pluginId` (and its write-through cache entry).
+   * Unlike `deletePluginData`, never touches `kernel_plugin_bot_config` or any other data.
+   * Idempotent when the row does not exist.
+   */
+  deleteRegistry(pluginId: string): void {
+    cachedPrepare(this.db, 'DELETE FROM kernel_plugin_registry WHERE plugin_id = ?').run(pluginId);
+    this.registryCache.delete(pluginId);
+  }
+
+  /**
+   * Restore (upsert) a single `kernel_plugin_registry` row from a prior `getRegistry()` snapshot,
+   * preserving `enabled`, `scope`, `config`, `installedAt`, and `updatedAt` exactly (using the same
+   * serialization as `upsertRegistry`). Never touches `kernel_plugin_bot_config`.
+   *
+   * `prev` must be a non-null snapshot row (`getRegistry()` returns `undefined` when absent).
+   * Callers must branch on presence: pass a non-null snapshot here, or call `deleteRegistry(id)`
+   * when there was no prior registry row. Throws when `prev` is null/undefined or malformed.
+   */
+  restoreRegistry(prev: KernelPluginRegistryRow): void {
+    if (!prev || typeof prev !== 'object' || typeof prev.pluginId !== 'string' || prev.pluginId.length === 0) {
+      throw new Error('restoreRegistry requires a non-null registry snapshot row');
+    }
+    const scope = normalizeExtensionScope(prev.scope);
+    const config = prev.config ?? {};
+    const installedAt = prev.installedAt;
+    const updatedAt = prev.updatedAt;
+
+    cachedPrepare(
+      this.db,
+      `INSERT INTO kernel_plugin_registry (plugin_id, enabled, scope_json, config_json, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(plugin_id) DO UPDATE SET
+         enabled = excluded.enabled,
+         scope_json = excluded.scope_json,
+         config_json = excluded.config_json,
+         installed_at = excluded.installed_at,
+         updated_at = excluded.updated_at`,
+    ).run(prev.pluginId, prev.enabled ? 1 : 0, JSON.stringify(scope), JSON.stringify(config), installedAt, updatedAt);
+
+    const row: KernelPluginRegistryRow = {
+      pluginId: prev.pluginId,
+      enabled: prev.enabled,
+      scope,
+      config,
+      installedAt,
+      updatedAt,
+    };
+    this.registryCache.set(prev.pluginId, row);
+  }
+
   getBotConfig(pluginId: string, botId: string): Record<string, unknown> | undefined {
     const row = cachedPrepare(
       this.db,
