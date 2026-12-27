@@ -1,11 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../../log.js';
 import { cachedPrepare } from '../../util/db.js';
-import { migrationWatchEligible } from '../receipt-lifecycle.js';
-import { RECEIPT_RETRY_SUFFIX, receiptRetryRequestId, reportBatchRequestId } from '../work-ids.js';
+import { RECEIPT_RETRY_SUFFIX, receiptRetryRequestId, reportBatchRequestId } from '../receipt-ids.js';
 import { receiptIdForWorkItem } from './enqueue.js';
 import { loadWorkIdsByReceiptIds, mapReceiptRow, type RawReceiptRow } from './internal.js';
-import { createReceiptOutboxSchema } from './schema.js';
+import { createReceiptOutboxSchema, migrationWatchEligible } from './schema.js';
 import type {
   LegacyCopiesPayload,
   LegacyMigrationResult,

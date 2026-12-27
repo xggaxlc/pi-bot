@@ -23,6 +23,7 @@ export {
   OUTBOX_QUERY_CHUNK_SIZE,
   RECEIPT_LATE_LANDING_WATCH_MS,
   createReceiptOutboxSchema,
+  migrationWatchEligible,
 } from './schema.js';
 export { enqueueReceipt, receiptIdForWorkItem } from './enqueue.js';
 export {
