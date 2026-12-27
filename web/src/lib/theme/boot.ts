@@ -142,7 +142,7 @@ export function clearBootSnapshotStorage(defaultPresetId: string): void {
     preset: defaultPresetId,
     light: {},
     dark: {},
-    dataAttrs: {},
+    dataAttrs: defaultPresetId === 'base' ? { 'data-skin-motion': 'off' } : {},
   });
 }
 

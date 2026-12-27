@@ -122,10 +122,18 @@ function clearSkinDatasetAttrs(root: HTMLElement): void {
   }
 }
 
+function setSkinMotionOff(root: HTMLElement): void {
+  if (root.dataset) {
+    root.dataset.skinMotion = 'off';
+  } else if (typeof root.setAttribute === 'function') {
+    root.setAttribute('data-skin-motion', 'off');
+  }
+}
+
 /**
  * 立即落地最终回落态（不等宽限计时器）：
  * 取消未注册宽限计时器、移除内联快照变量与临时/包样式表、重置 data-theme-preset 为 'base'、
- * 清除所有 data-skin-* 属性，并同步清空启动快照（保留 localStorage preset 键以便插件恢复）。
+ * 清除其余 data-skin-* 属性并显式置 data-skin-motion="off"，同时清空启动快照（保留 localStorage preset 键以便插件恢复）。
  */
 export function settleThemeFallbackNow(): void {
   clearUnregisteredGraceTimer();
@@ -141,6 +149,7 @@ export function settleThemeFallbackNow(): void {
     removeBootStyleElement();
     root.dataset.themePreset = DEFAULT_THEME_PRESET;
     clearSkinDatasetAttrs(root);
+    setSkinMotionOff(root);
     syncDocumentThemeColor(
       resolvePackVars(BASE_FALLBACK_THEME_PACK, 'light'),
       resolvePackVars(BASE_FALLBACK_THEME_PACK, 'dark'),
@@ -523,10 +532,11 @@ export function applyThemeToDocument(
     return isDark;
   }
 
-  // 已确认回落（如 safeMode / 插件缺失 / 超时）后，后续渲染与媒体事件保持干净 base 态，不再重启宽限计时器。
+  // 已确认回落（如 safeMode / 插件缺失 / 超时）后，后续渲染与媒体事件保持干净 base 态（动效保持关闭），不再重启宽限计时器。
   if (isFallbackSettled) {
     clearUnregisteredGraceTimer();
     clearSkinDatasetAttrs(root);
+    setSkinMotionOff(root);
     applyVars({});
     syncThemePackStyle(undefined);
     removeBootStyleElement();

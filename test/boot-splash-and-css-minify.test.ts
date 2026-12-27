@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { DEFAULT_SKIN_PRESET } from '../kernel-plugins/app-skins/prefs.js';
 import { THEME_IDS, createThemePacks, buildOneThemePack } from '../kernel-plugins/app-skins/skins/packs.js';
@@ -776,5 +778,195 @@ test('KernelClientPluginLoader syncState: safeMode, fetch error, pendingResync c
     assert.equal(loader.getSyncState().failed, true);
     assert.deepEqual(loader.getSyncState().failedIds, ['bad-import', 'no-apply', 'throw-apply']);
     assert.deepEqual(loader.getActiveIds(), ['good']);
+  }
+});
+
+test('settleThemeFallbackNow and explicit base keep data-skin-motion="off" across live DOM and cold boot snapshot', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+
+  const themeRuntime = await importWeb<{
+    settleThemeFallbackNow: () => void;
+    applyThemeToDocument: (mode: 'light' | 'dark' | 'auto', systemDark?: boolean, opts?: { unregisteredGraceMs?: number }) => boolean;
+    setStoredThemePreset: (preset: string) => void;
+  }>('lib/theme/runtime');
+
+  const store = new Map<string, string>([
+    ['pibot:theme', 'light'],
+    ['pibot:theme-preset', 'missing-pack'],
+    [
+      'pibot:skin-boot',
+      JSON.stringify({
+        v: 1,
+        skin: 'missing-pack',
+        light: { '--bg-canvas': '#abcdef' },
+        dark: { '--bg-canvas': '#123456' },
+        dataAttrs: {
+          'data-theme-preset': 'missing-pack',
+          'data-skin-bubble': 'on',
+          'data-skin-glass': 'on',
+          'data-skin-mobile-full': '1',
+          'data-skin-motion': 'ios',
+        },
+        css: ':root[data-theme-preset="missing-pack"] body { color: red; }',
+      }),
+    ],
+  ]);
+
+  const dataset: Record<string, string> = {
+    themePreset: 'missing-pack',
+    skinBubble: 'on',
+    skinGlass: 'on',
+    skinMobileFull: '1',
+    skinMotion: 'ios',
+    skinFontScale: '110',
+  };
+  const styleProps = new Map<string, string>();
+  const elements: Array<{
+    id: string;
+    textContent: string;
+    attrs: Record<string, string>;
+    parentNode: { removeChild: (el: any) => void } | null;
+    setAttribute: (k: string, v: string) => void;
+    getAttribute: (k: string) => string | null;
+  }> = [];
+
+  const root = {
+    dataset,
+    style: {
+      colorScheme: '',
+      setProperty: (k: string, v: string) => styleProps.set(k, v),
+      removeProperty: (k: string) => styleProps.delete(k),
+      getPropertyValue: (k: string) => styleProps.get(k) ?? '',
+    },
+    classList: { toggle: () => false, contains: () => false },
+    setAttribute: (k: string, v: string) => {
+      if (k.startsWith('data-')) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_m, ch) => ch.toUpperCase());
+        dataset[camel] = v;
+      }
+    },
+    removeAttribute: (k: string) => {
+      if (k.startsWith('data-')) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_m, ch) => ch.toUpperCase());
+        delete dataset[camel];
+      }
+    },
+    getAttributeNames: () =>
+      Object.keys(dataset).map((key) => `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`),
+  };
+
+  const doc = {
+    documentElement: root,
+    head: {
+      appendChild: (el: any) => {
+        el.parentNode = {
+          removeChild: (child: any) => {
+            const idx = elements.indexOf(child);
+            if (idx >= 0) elements.splice(idx, 1);
+          },
+        };
+        elements.push(el);
+        return el;
+      },
+    },
+    createElement: () => {
+      const el = {
+        id: '',
+        textContent: '',
+        attrs: {} as Record<string, string>,
+        parentNode: null as { removeChild: (child: any) => void } | null,
+        setAttribute(k: string, v: string) {
+          el.attrs[k] = v;
+          if (k === 'id') el.id = v;
+        },
+        getAttribute(k: string) {
+          return k in el.attrs ? el.attrs[k]! : null;
+        },
+      };
+      return el;
+    },
+    getElementById: (id: string) => elements.find((el) => el.id === id) ?? null,
+    querySelector: (sel: string) => {
+      if (sel === 'meta[name="theme-color"]') return { setAttribute: () => {} };
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+
+  const win = {
+    localStorage: {
+      getItem: (k: string) => (store.has(k) ? store.get(k)! : null),
+      setItem: (k: string, v: string) => { store.set(k, String(v)); },
+      removeItem: (k: string) => { store.delete(k); },
+    },
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  (globalThis as any).__PI_BOT_BOOT_VARS__ = ['--bg-canvas'];
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+
+  try {
+    themeRuntime.settleThemeFallbackNow();
+    assert.equal(dataset.themePreset, 'base');
+    assert.equal(dataset.skinMotion, 'off');
+    assert.equal(dataset.skinBubble, undefined);
+    assert.equal(dataset.skinGlass, undefined);
+    assert.equal(dataset.skinMobileFull, undefined);
+    assert.equal(dataset.skinFontScale, undefined);
+
+    const fallbackSnap = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.equal(fallbackSnap.skin, 'base');
+    assert.equal(fallbackSnap.dataAttrs?.['data-skin-motion'], 'off');
+
+    // Re-applying after fallback settled must preserve data-skin-motion="off".
+    themeRuntime.applyThemeToDocument('light', false, { unregisteredGraceMs: 20 });
+    assert.equal(dataset.themePreset, 'base');
+    assert.equal(dataset.skinMotion, 'off');
+    assert.equal(dataset.skinBubble, undefined);
+
+    // Cold boot inline script from web/index.html must restore data-skin-motion="off" from the fallback snapshot.
+    const indexHtml = fs.readFileSync(path.resolve(process.cwd(), 'web/index.html'), 'utf8');
+    const scriptMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
+    assert.ok(scriptMatch, 'web/index.html must contain inline boot script');
+    const bootAttrs: Record<string, string> = {};
+    const bootRoot = {
+      dataset: {} as Record<string, string>,
+      classList: { toggle: () => {} },
+      style: { colorScheme: '', setProperty: () => {} },
+      setAttribute: (k: string, v: string) => { bootAttrs[k] = v; },
+    };
+    const bootDoc = {
+      documentElement: bootRoot,
+      head: { appendChild: () => {} },
+      createElement: () => ({ id: '', textContent: '' }),
+      querySelector: () => ({ setAttribute: () => {} }),
+      getElementsByTagName: () => [],
+    };
+    const bootStore = new Map(store);
+    const bootLocalStorage = {
+      getItem: (k: string) => (bootStore.has(k) ? bootStore.get(k)! : null),
+      setItem: (k: string, v: string) => { bootStore.set(k, String(v)); },
+    };
+    const bootFn = new Function('window', 'document', 'localStorage', 'navigator', scriptMatch[1]!);
+    bootFn({ matchMedia: () => ({ matches: false }) }, bootDoc, bootLocalStorage, { languages: ['zh-CN'] });
+    assert.equal(bootAttrs['data-skin-motion'], 'off');
+
+    // Explicit base preset snapshot must also carry data-skin-motion="off".
+    store.set('pibot:theme-preset', 'base');
+    themeRuntime.applyThemeToDocument('light', false);
+    const explicitBaseSnap = JSON.parse(store.get('pibot:skin-boot')!);
+    assert.equal(explicitBaseSnap.skin, 'base');
+    assert.equal(explicitBaseSnap.dataAttrs?.['data-skin-motion'], 'off');
+  } finally {
+    themeRuntime.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
   }
 });
