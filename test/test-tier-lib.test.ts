@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parse as parseYaml } from 'yaml';
 import {
   balanceShards,
   parseShardSpec,
@@ -258,8 +259,10 @@ test('update-test-timings: parses runner log lines, merges JSON and syncs slow-o
   assert.ok(manifestJson.split('\n').length < 200);
 });
 
-test('repo manifests: real --check-partition passes and fast+slow equals full test file list', () => {
-  const r = verifyPartitions(process.cwd(), 3);
+test('repo manifests: real --check-partition passes (default 6 shards) and fast+slow equals full test file list', () => {
+  const cliOut = execFileSync('node', ['scripts/run-test-tier.mjs', '--check-partition'], { encoding: 'utf8' });
+  assert.match(cliOut, /shards\(6\)=\d+\/\d+\/\d+\/\d+\/\d+\/\d+/, `--check-partition 默认应为 6 组：${cliOut}`);
+  const r = verifyPartitions(process.cwd());
   assert.equal(r.allFiles.length, r.fastFiles.length + r.slowFiles.length);
   assert.ok(r.slowFiles.length > 0 && r.fastFiles.length > 0);
   assert.ok(r.allFiles.includes('test/receipt-state-exhaustive.test.ts'));
@@ -279,22 +282,46 @@ test('repo manifests: real --check-partition passes and fast+slow equals full te
   }
 });
 
-test('repo CLI: --pr-files on CI workflow or unknown file selects all slow tests; feishu domain PR selects only related slow on 3 shards', () => {
-  const expectedAll = verifyPartitions(process.cwd(), 3).allFiles.length;
+test('repo CLI: --pr-files on CI workflow or unknown file selects all slow tests; feishu domain PR selects only related slow on 6 shards', () => {
+  const expectedAll = verifyPartitions(process.cwd(), 6).allFiles.length;
   for (const file of ['.github/workflows/ci.yml', 'Dockerfile', 'bin/pi-bot.js', 'vite.config.ts']) {
     const out = execFileSync('node', ['scripts/run-test-tier.mjs', `--pr-files=${file}`, '--list'], { encoding: 'utf8' })
       .trim().split('\n').filter(Boolean);
     assert.equal(out.length, expectedAll, `${file} should select full suite`);
   }
 
-  const shards = ['1/3', '2/3', '3/3'].map((sh) =>
+  const shards = ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'].map((sh) =>
     execFileSync('node', ['scripts/run-test-tier.mjs', `--pr-files=src/runtime/feishu/lark-send.ts`, `--shard=${sh}`, '--list'], { encoding: 'utf8' })
       .trim().split('\n').filter(Boolean),
   );
+  assert.ok(shards.every((s) => s.length > 0), '6 shards must all be non-empty');
   const union = new Set(shards.flat());
   assert.equal(shards.reduce((n, s) => n + s.length, 0), union.size, 'shards must be disjoint');
   assert.ok(union.has('test/feishu-restart-native-lifecycle.test.ts'), 'feishu slow test included for feishu change');
   assert.ok(union.has('test/test-tier-lib.test.ts'), 'fast tests always included on PR');
+});
+
+test('ci.yml: 6-shard matrix with fail-fast=false, always() test-gate, and identical sha256-pinned ripgrep steps', () => {
+  const doc = parseYaml(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
+  assert.deepEqual(doc.jobs.test.strategy.matrix.shard, ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']);
+  assert.equal(doc.jobs.test.strategy['fail-fast'], false, 'fail-fast=false keeps other shards running so test-gate observes real results');
+  assert.equal(doc.jobs.test['continue-on-error'], undefined, 'continue-on-error must stay unset');
+
+  const gate = doc.jobs['test-gate'];
+  assert.ok(gate, 'ci.yml 缺固定名称 test-gate job');
+  assert.equal(gate.name, 'test-gate');
+  assert.equal(gate.if, 'always()');
+  const needs = Array.isArray(gate.needs) ? gate.needs : [gate.needs];
+  assert.ok(needs.includes('test'), 'test-gate 必须依赖 test 全部分组');
+
+  const pickRg = (job: string) => doc.jobs[job].steps.filter((s: { name?: string }) => s.name === 'Restore ripgrep cache' || s.name === 'Install ripgrep');
+  const staticRg = pickRg('static-checks');
+  const testRg = pickRg('test');
+  assert.equal(staticRg.length, 2);
+  assert.deepEqual(testRg, staticRg, 'static-checks 与 test 的 ripgrep 缓存/安装 step 写法必须完全一致');
+  assert.match(testRg[1].env.RG_SHA256, /^[0-9a-f]{64}$/);
+  assert.ok(testRg[1].run.includes('sha256sum -c -'), 'ripgrep 安装必须校验 SHA-256');
+  assert.ok(!testRg[1].run.includes('apt-get'), 'ripgrep 不再每次 apt-get 现装');
 });
 
 test('parseArgs: --files and timeout options parse and reject conflicting selection flags', () => {

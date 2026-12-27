@@ -101,7 +101,7 @@ function loadManifest(rootDir) {
   return readJsonFile(path.join(rootDir, 'scripts', 'test-tiers.json'));
 }
 
-export function verifyPartitions(rootDir, shardTotal = 3) {
+export function verifyPartitions(rootDir, shardTotal = 6) {
   const allFiles = listAllTestFiles(rootDir);
   if (allFiles.length === 0) throw new Error('No test files discovered under test/');
 
@@ -132,7 +132,7 @@ function runMain() {
   const opts = parseArgs(process.argv.slice(2));
 
   if (opts.checkPartition) {
-    verifyPartitions(root, opts.shardSpec?.total ?? 3);
+    verifyPartitions(root, opts.shardSpec?.total ?? 6);
     return;
   }
 

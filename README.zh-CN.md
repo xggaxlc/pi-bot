@@ -280,7 +280,7 @@ pi-bot/
 | `npm run check:deploy-facts` | 扫描跟踪文件，若出现真实主机名、个人家目录路径或私网地址则报错。 |
 | `npm run check` | 运行以上全部静态检查与全量测试。提 PR 前请先通过此门禁。 |
 
-`.github/workflows/ci.yml` 在 GitHub Actions 中运行相同的静态检查以及三分片测试矩阵（测试在全新空 `HOME`、独立 `PI_BOT_DATA` 与 `PI_BOT_TEST=1` 下运行）；本地等价全量门禁为 `npm run check`。`scripts/release-prepare.sh` 默认复用基线 master push CI，仅显式 `--full-gate` 才在本机跑三条全量门禁。
+`.github/workflows/ci.yml` 在 GitHub Actions 中运行相同的静态检查、六分片测试矩阵（`test (1/6..6/6)`）与固定名称汇总门禁 `test-gate`（`if: always()`，任一分组失败、取消或跳过都会失败；分支保护只需 `static-checks` 与 `test-gate`）。ripgrep（>= 14，固定版本并校验 SHA-256）走 `actions/cache` 缓存，不再每次 `apt-get` 现装。测试在全新空 `HOME`、独立 `PI_BOT_DATA` 与 `PI_BOT_TEST=1` 下运行；本地等价全量门禁为 `npm run check`。`scripts/release-prepare.sh` 默认按基线 master push CI 整个 run 的 `conclusion` 复用结果，仅显式 `--full-gate` 才在本机跑三条全量门禁。
 
 其他常用命令：
 
