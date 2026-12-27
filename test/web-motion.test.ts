@@ -562,6 +562,7 @@ test('usePresenceValue keeps an external-store subscription live across open/clo
   const getSnapshot = () => value;
   const setValue = (next: { id: string } | null) => {
     value = next;
+    // oxlint-disable-next-line unicorn/no-useless-spread -- 先快照监听器集合，避免回调内退订/增订影响本轮通知
     for (const listener of [...listeners]) listener();
   };
 

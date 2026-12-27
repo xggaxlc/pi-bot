@@ -161,7 +161,7 @@ export async function runTestPool(options) {
           if (tail.trim()) logError(`--- last output of ${file} before global timeout ---\n${tail}`);
         }
         killAllActive();
-        for (const info of [...active.values()]) {
+        for (const info of active.values()) {
           setTimeout(() => info.forceFinish?.(), 3000);
         }
       }, totalTimeoutMs)

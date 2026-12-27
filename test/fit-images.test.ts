@@ -429,7 +429,7 @@ test('extensionsFor puts fit-images after user feature extensions', () => {
   assert.deepEqual(bare.extensionsFor({ id: 'b1', name: 'B1', plugins: {} } as never).map((e) => e.name), ['coding']);
 });
 
-test('extensionsForThread keeps fit-images last for routine/swarm worker/coordinator sessions', async (t) => {
+test('extensionsForThread keeps fit-images last for routine/swarm worker/coordinator sessions', async () => {
   const { extensionsFor, extensionsForThread, SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } = await import(
     '../src/runtime/threads/extensions.js'
   );

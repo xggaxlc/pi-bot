@@ -73,26 +73,6 @@ const acpDispatch = (taskId: string, title: string, toBotId = PEER.id) =>
     toolArgs: { to: toBotId, title, spec: 'spec' },
   });
 
-const handoffRecordTask = (text: string): any => ({
-  id: 'handoff',
-  title: '工作记录',
-  spec: text,
-  priority: 'normal',
-  status: 'completed',
-  fromBotId: '',
-  fromConversationId: '',
-  toBotId: '',
-  conversationId: null,
-  runtimeTaskId: null,
-  depth: 1,
-  progress: '',
-  result: '',
-  error: '',
-  createdAt: T0,
-  updatedAt: T0,
-  completedAt: null,
-});
-
 const dialogProps = (task: any) => ({
   open: true,
   onOpenChange: () => {},

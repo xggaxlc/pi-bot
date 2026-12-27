@@ -610,7 +610,7 @@ test('User and handoff bubble layout contract: single outer max-width cap via CS
     while ((match = ruleRegex.exec(css)) !== null) {
       const selectors = match[1]!.split(',').map((s) => s.trim());
       const targetsBubble = selectors.some(
-        (s) => /\[data-user-bubble\]$/.test(s) || /\[data-handoff-bubble=""\]$/.test(s),
+        (s) => s.endsWith('[data-user-bubble]') || s.endsWith('[data-handoff-bubble=""]'),
       );
       if (!targetsBubble) continue;
       matchedBubbleRule = true;

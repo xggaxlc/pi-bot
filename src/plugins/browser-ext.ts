@@ -7,7 +7,6 @@ import { wrapExternal } from '../security/external-content.js';
 import { prepareBrowserUploadFile } from '../runtime/browser-ext-upload.js';
 import {
   MAX_PAGE_TEXT_CHARS,
-  asRecord,
   asString,
   errorResult,
   formatActResult,

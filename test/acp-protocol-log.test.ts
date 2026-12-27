@@ -767,6 +767,7 @@ test('Slice B1: ANSI/OSC/C0/C1 清洗 + stderr 前缀切断后的超长 JWT 片�
     await new Response(piped).text();
   });
   for (const line of lines) {
+    // oxlint-disable-next-line eslint/no-control-regex -- 断言日志行不含控制字符，本就需要匹配控制字符
     assert.equal(/[\u0000-\u001f\u007f-\u009f]/.test(line), false, `日志行残留控制字符: ${JSON.stringify(line)}`);
   }
 

@@ -76,7 +76,7 @@ test('isPathInside：win32 先归一化 `.` 与 `..`（目录外的写法骗不�
   assert.equal(isPathInside('/w/bots/x/', '/w/bots/x', 'linux'), true);
 });
 
-test('isPathInside：win32 去掉 `\\?\` / `\??\` 命名空间前缀后再比较（#905 顺手 P2-2）', () => {
+test('isPathInside：win32 去掉 `\\?` / `??` 命名空间前缀后再比较（#905 顺手 P2-2）', () => {
   assert.equal(isPathInside(DIR, `\\\\?\\${DIR}\\home`, 'win32'), true);
   assert.equal(isPathInside(DIR, `\\??\\${DIR}\\home`, 'win32'), true);
   assert.equal(isPathInside(`\\\\?\\${DIR}`, `\\\\?\\${DIR}\\home`, 'win32'), true);
@@ -86,7 +86,7 @@ test('isPathInside：win32 去掉 `\\?\` / `\??\` 命名空间前缀后再比较
   assert.equal(
     isPathInside('\\\\srv\\share\\bots\\demo', '\\\\?\\UNC\\srv\\share\\bots\\demo\\home', 'win32'),
     true,
-    '`\\?\UNC\` 前缀还原成 UNC 路径比较',
+    '`\\?UNC` 前缀还原成 UNC 路径比较',
   );
 });
 
