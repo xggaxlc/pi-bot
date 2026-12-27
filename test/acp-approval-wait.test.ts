@@ -375,3 +375,58 @@ test('releaseConversationApprovals：优先 services.releaseApprovals；缺省�
     ),
   );
 });
+
+test('releaseConversationApprovals：services.releaseApprovals 抛错时不抛并继续 db + 事件兜底', () => {
+  const published: unknown[] = [];
+  assert.doesNotThrow(() =>
+    releaseConversationApprovals(
+      makeServices({
+        releaseApprovals: () => {
+          throw new Error('sqlite busy');
+        },
+        events: { publish: (event: unknown) => published.push(event) },
+        db: {
+          releasePendingApprovalsForConversation: () => [{ id: 'ap-9', status: 'expired' }],
+        },
+      }),
+      CONVERSATION_ID,
+    ),
+  );
+  assert.deepEqual(published, [{ type: 'approval_resolved', data: { id: 'ap-9', status: 'expired' } }]);
+
+  // 首选与兜底都抛：仍然不向调用方抛
+  assert.doesNotThrow(() =>
+    releaseConversationApprovals(
+      makeServices({
+        releaseApprovals: () => {
+          throw new Error('primary boom');
+        },
+        events: { publish: () => {} },
+        db: {
+          releasePendingApprovalsForConversation: () => {
+            throw new Error('fallback boom');
+          },
+        },
+      }),
+      CONVERSATION_ID,
+    ),
+  );
+});
+
+test('awaitApprovalDecision：没有 conversationId（未传或空串）时超时不调用撤回、不抛', async () => {
+  for (const conversationId of [undefined, '']) {
+    let releaseCalls = 0;
+    const services = makeServices({
+      waitForApprovalDecision: async () => ({ kind: 'timeout' as const }),
+      releaseApprovals: () => {
+        releaseCalls += 1;
+      },
+    });
+    const decision = await awaitApprovalDecision(services, APPROVAL_ID, {
+      timeoutMs: 10,
+      ...(conversationId === undefined ? {} : { conversationId }),
+    });
+    assert.deepEqual(decision, { status: 'timeout' });
+    assert.equal(releaseCalls, 0, `conversationId=${JSON.stringify(conversationId)} 不该撤回`);
+  }
+});

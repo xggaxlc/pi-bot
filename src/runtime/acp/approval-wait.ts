@@ -28,15 +28,20 @@ export interface AwaitApprovalDecisionOptions {
   isAborted?: () => boolean;
   /** 是否允许走 `services.waitForApprovalDecision`（默认 true）；`false` 时始终按库轮询。 */
   useServiceWaiter?: boolean;
-  /** 中止 / 超时后的撤回方式；省略时走 {@link releaseConversationApprovals}。 */
-  release?: (conversationId: string) => void;
 }
 
-/** 撤回会话里还挂着的待定审批卡：优先 `services.releaseApprovals`，没有就落到库 + 事件总线。 */
+/**
+ * 撤回会话里还挂着的待定审批卡：优先 `services.releaseApprovals`；它缺省或抛错都落到库 + 事件总线兜底。
+ * 整条路径不向调用方抛错（失败只记 warn）：调用方是中止/超时收口与 abortJob 的批量清理循环。
+ */
 export function releaseConversationApprovals(services: PluginServices, conversationId: string): void {
   if (typeof services.releaseApprovals === 'function') {
-    services.releaseApprovals(conversationId);
-    return;
+    try {
+      services.releaseApprovals(conversationId);
+      return;
+    } catch (error) {
+      log.warn(`services.releaseApprovals(${conversationId}) failed, falling back to db release:`, error);
+    }
   }
   try {
     if (typeof services.db?.releasePendingApprovalsForConversation !== 'function') return;
@@ -94,8 +99,7 @@ export async function awaitApprovalDecision(
   const release = (): void => {
     const conversationId = opts.conversationId;
     if (!conversationId) return;
-    if (opts.release) opts.release(conversationId);
-    else releaseConversationApprovals(services, conversationId);
+    releaseConversationApprovals(services, conversationId);
   };
 
   if (opts.useServiceWaiter !== false && typeof services.waitForApprovalDecision === 'function') {
