@@ -97,7 +97,8 @@ function mergeDraftWithStatus(
 ): { merged: DraftValues; nextBaseline: DraftValues; keptDirty: boolean } {
   const nextBaseline = draftFromStatus(res);
   const sourcePairDirty =
-    current.source !== prevBaseline.source || current.customCommand !== prevBaseline.customCommand;
+    current.source !== prevBaseline.source ||
+    (current.source === 'custom' && current.customCommand !== prevBaseline.customCommand);
   const hostDirty = current.host !== prevBaseline.host;
   const sshPairDirty =
     current.sshCommand !== prevBaseline.sshCommand || current.clearSsh !== prevBaseline.clearSsh;
@@ -134,6 +135,8 @@ type StatusLoadMode = 'init' | 'poll' | 'manual' | 'sync';
 export const CcRemoteTab: React.FC = () => {
   const { locale } = useI18n();
   const copy = useMemo(() => getCopy(locale), [locale]);
+  const copyRef = useRef(copy);
+  copyRef.current = copy;
   const isEn = locale === 'en';
 
   const [status, setStatus] = useState<CcRemoteStatusResponse | null>(null);
@@ -147,6 +150,7 @@ export const CcRemoteTab: React.FC = () => {
   const baselineRef = useRef<DraftValues | null>(null);
   const initializedRef = useRef(false);
   const statusReqSeqRef = useRef(0);
+  const draftSyncSeqRef = useRef(0);
   const doctorReqSeqRef = useRef(0);
   const [draft, setDraft] = useState<DraftValues>(EMPTY_DRAFT);
   const { source, customCommand, host, sshCommand, clearSsh } = draft;
@@ -200,31 +204,47 @@ export const CcRemoteTab: React.FC = () => {
   const loadStatus = useCallback(
     async (mode: StatusLoadMode = 'init', syncBase?: DraftValues) => {
       const reqSeq = ++statusReqSeqRef.current;
+      const shouldSyncDraft =
+        mode === 'manual' ||
+        mode === 'sync' ||
+        (mode === 'init' && !initializedRef.current);
+      const draftSeq = shouldSyncDraft ? ++draftSyncSeqRef.current : null;
       try {
         const res = await api<CcRemoteStatusResponse>(`${API_BASE}/status`, { cache: 'no-store' });
-        if (reqSeq !== statusReqSeqRef.current) return null;
-        setStatus(res);
-        setLoadError('');
-        if (mode === 'init') {
-          if (!initializedRef.current) syncDraftFromStatus(res);
-        } else if (mode === 'manual' || mode === 'sync') {
+        const isLatestStatus = reqSeq === statusReqSeqRef.current;
+        const isLatestDraft = draftSeq !== null && draftSeq === draftSyncSeqRef.current;
+        if (!isLatestStatus && !isLatestDraft) return null;
+        if (isLatestStatus) {
+          setStatus(res);
+          setLoadError('');
+        }
+        if (isLatestDraft) {
+          if (mode === 'init') {
+            if (!initializedRef.current) syncDraftFromStatus(res);
+            return { res, keptDirty: false };
+          }
           const keptDirty = syncDraftFromStatus(res, syncBase);
-          if (mode === 'manual' && keptDirty) {
-            setNotice({ kind: 'warn', text: copy.refreshKeptDraft });
+          if (mode === 'manual') {
+            setBoundBots((prev) => (prev.length > 0 ? [] : prev));
+            if (keptDirty) {
+              setNotice({ kind: 'warn', text: copyRef.current.refreshKeptDraft });
+            } else {
+              setNotice((prev) => (prev?.kind === 'err' ? null : prev));
+            }
           }
           return { res, keptDirty };
         }
         return { res, keptDirty: false };
       } catch (err) {
         if (reqSeq === statusReqSeqRef.current) {
-          setLoadError(extractApiError(err, copy.loadError));
+          setLoadError(extractApiError(err, copyRef.current.loadError));
         }
         return null;
       } finally {
         if (reqSeq === statusReqSeqRef.current) setLoading(false);
       }
     },
-    [copy.loadError, copy.refreshKeptDraft, syncDraftFromStatus],
+    [syncDraftFromStatus],
   );
 
   useEffect(() => {
@@ -356,6 +376,7 @@ export const CcRemoteTab: React.FC = () => {
     const submittedTarget = normalizeDoctorTarget(submittedDraft);
     const savedDoctorTarget: DraftValues = { ...submittedTarget, sshCommand: '', clearSsh: false };
     const doctorSeq = ++doctorReqSeqRef.current;
+    draftSyncSeqRef.current += 1;
     setSaveConfirmOpen(false);
     setSaving(true);
     setNotice(null);
@@ -376,6 +397,7 @@ export const CcRemoteTab: React.FC = () => {
       let keptDirty = false;
       if (data.status) {
         statusReqSeqRef.current += 1;
+        draftSyncSeqRef.current += 1;
         setStatus(data.status);
         keptDirty = syncDraftFromStatus(data.status, submittedDraft);
       } else {
@@ -414,6 +436,7 @@ export const CcRemoteTab: React.FC = () => {
       });
       if (data.status) {
         statusReqSeqRef.current += 1;
+        draftSyncSeqRef.current += 1;
         setStatus(data.status);
         syncDraftFromStatus(data.status);
       } else {

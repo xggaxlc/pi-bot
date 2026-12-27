@@ -46,7 +46,18 @@ function makeDeferred<T>() {
 
 function makeStatus(
   host: string,
-  opts?: { source?: 'managed' | 'custom'; command?: string; hasSshCommand?: boolean },
+  opts?: {
+    source?: 'managed' | 'custom';
+    command?: string;
+    hasSshCommand?: boolean;
+    installJob?: {
+      phase: 'idle' | 'downloading' | 'verifying' | 'installing' | 'done' | 'error' | 'cancelled';
+      version: string;
+      bytesDownloaded: number;
+      totalBytes?: number;
+      cancelable: boolean;
+    };
+  },
 ) {
   const source = opts?.source ?? 'managed';
   const command = opts?.command ?? '/opt/cc-remote/cc-remote';
@@ -78,7 +89,7 @@ function makeStatus(
       inUseByAgent: source === 'managed',
     },
     installedVersions: [],
-    installJob: { phase: 'idle', version: CC_REMOTE_VERSION, bytesDownloaded: 0, cancelable: false },
+    installJob: opts?.installJob ?? { phase: 'idle', version: CC_REMOTE_VERSION, bytesDownloaded: 0, cancelable: false },
     agent: {
       id: 'cc-remote',
       name: 'cc-remote',
@@ -358,7 +369,7 @@ test('CcRemoteTab: 409 conflict then manual Refresh syncs unmodified draft and a
   assert.equal(putBodies[0]?.host, 'alpha');
   assert.equal(tree.root.findAllByProps({ role: 'alert' }).length > 0, true);
 
-  // Click manual Refresh -> both Engine status and unedited form must sync to beta.
+  // Click manual Refresh -> both Engine status and unedited form must sync to beta, and 409 alert clears.
   await act(async () => {
     findButton(tree, '刷新').props.onClick();
   });
@@ -367,6 +378,7 @@ test('CcRemoteTab: 409 conflict then manual Refresh syncs unmodified draft and a
   assert.match(collectText(tree.root.findByProps({ 'data-testid': 'cc-remote-section-engine' })), /beta/);
   assert.equal(hostInput(tree).props.value, 'beta');
   assert.equal(tree.root.findByProps({ id: 'cc-remote-custom-path' }).props.value, '/usr/local/bin/cc-remote-beta');
+  assert.equal(tree.root.findAllByProps({ role: 'alert' }).length, 0, 'expected 409 error alert to clear after clean manual refresh');
 
   // Re-saving submits beta instead of overwriting beta back to alpha.
   await triggerSaveAndConfirm(tree);
@@ -375,6 +387,24 @@ test('CcRemoteTab: 409 conflict then manual Refresh syncs unmodified draft and a
   assert.equal(putBodies[1]?.source, 'custom');
   assert.equal(putBodies[1]?.customCommand, '/usr/local/bin/cc-remote-beta');
   assert.equal(putBodies[1]?.sshCommandAction, 'keep');
+  assert.ok(
+    tree.root.findAllByProps({ role: 'status' }).some((n: any) =>
+      String(n.props.className).includes('pibot-cc-remote-alert-ok'),
+    ),
+    'expected green success notice after save',
+  );
+
+  // Clean manual refresh must not wipe out a fresh success notice.
+  await act(async () => {
+    findButton(tree, '刷新').props.onClick();
+  });
+  await flushUi();
+  assert.ok(
+    tree.root.findAllByProps({ role: 'status' }).some((n: any) =>
+      String(n.props.className).includes('pibot-cc-remote-alert-ok'),
+    ),
+    'expected clean manual refresh to preserve fresh success notice',
+  );
 
   await act(async () => {
     tree.unmount();
@@ -500,6 +530,238 @@ test('CcRemoteTab: ignores out-of-order status responses and flags stale doctor 
   assert.equal(hostInput(tree).props.value, 'other-host');
   assert.match(collectText(tree.root.findByProps({ 'data-testid': 'cc-remote-doctor-target' })), /fresh-host/);
   assert.equal(tree.root.findAllByProps({ 'data-testid': 'cc-remote-doctor-stale' }).length, 1);
+
+  await act(async () => {
+    tree.unmount();
+  });
+});
+
+test('CcRemoteTab: install poll during in-flight manual Refresh does not drop draft sync', async (t) => {
+  const CcRemoteTab = await loadCcRemoteTab();
+  i18n.setLocalePreference('zh-Hans');
+
+  const downloadingJob = {
+    phase: 'downloading' as const,
+    version: CC_REMOTE_VERSION,
+    bytesDownloaded: 256,
+    totalBytes: 1024,
+    cancelable: true,
+  };
+  let statusCall = 0;
+  const manualDeferred = makeDeferred<Response>();
+  const pollSeen = makeDeferred<void>();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.endsWith('/status')) {
+      statusCall += 1;
+      if (statusCall === 1) return jsonResponse(makeStatus('alpha', { installJob: downloadingJob }));
+      if (statusCall === 2) return manualDeferred.promise;
+      pollSeen.resolve();
+      return jsonResponse(makeStatus('beta', { installJob: downloadingJob }));
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  let tree: any;
+  await act(async () => {
+    tree = create(h(CcRemoteTab));
+  });
+  await flushUi();
+
+  assert.equal(hostInput(tree).props.value, 'alpha');
+
+  // Edit SSH locally so we also verify dirty edits survive and trigger keptDirty warning.
+  await act(async () => {
+    sshInput(tree).props.onChange({ target: { value: 'ssh -p 2201' } });
+  });
+
+  // Start manual refresh and hold its response until the 500ms install poll returns beta.
+  await act(async () => {
+    findButton(tree, '刷新').props.onClick();
+  });
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      pollSeen.promise,
+      new Promise((_, reject) => {
+        pollTimer = setTimeout(() => reject(new Error('install poll did not fire in time')), 5000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(pollTimer);
+  }
+  await flushUi();
+
+  // Poll updates engine status to beta without mutating draft.
+  assert.match(collectText(tree.root.findByProps({ 'data-testid': 'cc-remote-section-engine' })), /beta/);
+  assert.equal(hostInput(tree).props.value, 'alpha');
+
+  // Releasing manual refresh must sync unmodified host to beta while keeping dirty SSH edit + warning.
+  await act(async () => {
+    manualDeferred.resolve(jsonResponse(makeStatus('beta', { installJob: downloadingJob })));
+  });
+  await flushUi();
+
+  assert.equal(hostInput(tree).props.value, 'beta');
+  assert.equal(sshInput(tree).props.value, 'ssh -p 2201');
+  const warnNotice = tree.root.findAllByProps({ role: 'status' }).find((n: any) =>
+    String(n.props.className).includes('pibot-cc-remote-alert-warn'),
+  );
+  assert.ok(warnNotice, 'expected keptDirty warning notice after manual refresh completes behind poll');
+
+  await act(async () => {
+    tree.unmount();
+  });
+});
+
+test('CcRemoteTab: switching language during in-flight manual Refresh does not trigger init or drop draft sync', async (t) => {
+  const CcRemoteTab = await loadCcRemoteTab();
+  i18n.setLocalePreference('zh-Hans');
+
+  let statusCall = 0;
+  const manualDeferred = makeDeferred<Response>();
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.endsWith('/status')) {
+      statusCall += 1;
+      if (statusCall === 1) return jsonResponse(makeStatus('alpha'));
+      if (statusCall === 2) return manualDeferred.promise;
+      return jsonResponse(makeStatus('beta'));
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  let tree: any;
+  await act(async () => {
+    tree = create(h(CcRemoteTab));
+  });
+  await flushUi();
+
+  assert.equal(hostInput(tree).props.value, 'alpha');
+
+  await act(async () => {
+    sshInput(tree).props.onChange({ target: { value: 'ssh -p 2202' } });
+  });
+
+  // Start manual refresh (call #2) and hold it while switching language to English.
+  await act(async () => {
+    findButton(tree, '刷新').props.onClick();
+  });
+  const callsBeforeLocaleSwitch = statusCall;
+
+  await act(async () => {
+    i18n.setLocalePreference('en');
+  });
+  await flushUi();
+
+  assert.equal(statusCall, callsBeforeLocaleSwitch, 'language switch must not re-fire init /status request');
+  assert.ok(findButton(tree, 'Refresh'), 'expected UI labels to update to English');
+  assert.equal(hostInput(tree).props.value, 'alpha');
+
+  // Releasing manual refresh must sync unmodified host to beta, keep dirty SSH edit, and use English notice copy.
+  await act(async () => {
+    manualDeferred.resolve(jsonResponse(makeStatus('beta')));
+  });
+  await flushUi();
+
+  assert.equal(hostInput(tree).props.value, 'beta');
+  assert.equal(sshInput(tree).props.value, 'ssh -p 2202');
+  const warnNotice = tree.root.findAllByProps({ role: 'status' }).find((n: any) =>
+    String(n.props.className).includes('pibot-cc-remote-alert-warn'),
+  );
+  assert.ok(warnNotice, 'expected keptDirty warning notice after manual refresh completes post locale switch');
+  assert.match(collectText(warnNotice), /Unsaved local edits were kept/);
+
+  await act(async () => {
+    tree.unmount();
+  });
+});
+
+test('CcRemoteTab: hidden customCommand draft does not flag dirty when source is managed', async (t) => {
+  const CcRemoteTab = await loadCcRemoteTab();
+  i18n.setLocalePreference('zh-Hans');
+
+  let serverStatus = makeStatus('alpha', { source: 'managed' });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    if (url.endsWith('/status')) return jsonResponse(serverStatus);
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  let tree: any;
+  await act(async () => {
+    tree = create(h(CcRemoteTab));
+  });
+  await flushUi();
+
+  const radios = () => tree.root.findAllByProps({ role: 'radio' });
+  // managed -> custom (type path) -> managed
+  await act(async () => {
+    radios()[1].props.onClick();
+  });
+  await act(async () => {
+    tree.root.findByProps({ id: 'cc-remote-custom-path' }).props.onChange({
+      target: { value: '/tmp/ignored-custom' },
+    });
+  });
+  await act(async () => {
+    radios()[0].props.onClick();
+  });
+
+  // Server updates host alpha -> beta (still managed); manual Refresh must not report keptDirty.
+  serverStatus = makeStatus('beta', { source: 'managed' });
+  await act(async () => {
+    findButton(tree, '刷新').props.onClick();
+  });
+  await flushUi();
+
+  assert.equal(hostInput(tree).props.value, 'beta');
+  assert.equal(
+    tree.root.findAllByProps({ role: 'status' }).some((n: any) =>
+      String(n.props.className).includes('pibot-cc-remote-alert-warn'),
+    ),
+    false,
+    'expected no keptDirty warning for hidden customCommand in managed mode',
+  );
+
+  // Toggling back to custom confirms the stale hidden value was cleared to baseline.
+  await act(async () => {
+    radios()[1].props.onClick();
+  });
+  assert.equal(tree.root.findByProps({ id: 'cc-remote-custom-path' }).props.value, '');
+
+  // Staying on custom with an active edit must still keep it and warn.
+  await act(async () => {
+    tree.root.findByProps({ id: 'cc-remote-custom-path' }).props.onChange({
+      target: { value: '/tmp/active-custom' },
+    });
+  });
+  serverStatus = makeStatus('gamma', { source: 'managed' });
+  await act(async () => {
+    findButton(tree, '刷新').props.onClick();
+  });
+  await flushUi();
+
+  assert.equal(hostInput(tree).props.value, 'gamma');
+  assert.equal(tree.root.findByProps({ id: 'cc-remote-custom-path' }).props.value, '/tmp/active-custom');
+  assert.ok(
+    tree.root.findAllByProps({ role: 'status' }).some((n: any) =>
+      String(n.props.className).includes('pibot-cc-remote-alert-warn'),
+    ),
+    'expected keptDirty warning when custom path is edited in custom mode',
+  );
 
   await act(async () => {
     tree.unmount();
