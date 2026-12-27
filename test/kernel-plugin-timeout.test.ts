@@ -884,12 +884,12 @@ it('#1039: applyDraft preset failure does not overwrite concurrent registry conf
 
     await saveSizedDraft(creator, id, '2.0.0', { 'marker.txt': 'v2-code' });
 
-    const origPreset = kernel.presetPluginState.bind(kernel);
+    const origPreset = kernel.presetPluginStateUnlocked.bind(kernel);
     let concurrentWritten = false;
-    kernel.presetPluginState = async (pluginId, patch) => {
+    kernel.presetPluginStateUnlocked = async (pluginId, patch) => {
       if (!concurrentWritten) {
         concurrentWritten = true;
-        const updated = await kernel.updatePluginState(pluginId, { config: { concurrent: 'c'.repeat(70 * 1024) } });
+        const updated = await kernel.updatePluginStateUnlocked(pluginId, { config: { concurrent: 'c'.repeat(70 * 1024) } });
         assert.ok(updated, 'concurrent updatePluginState should succeed');
       }
       return await origPreset(pluginId, patch);
@@ -901,7 +901,7 @@ it('#1039: applyDraft preset failure does not overwrite concurrent registry conf
         /max JSON size/,
       );
     } finally {
-      kernel.presetPluginState = origPreset;
+      kernel.presetPluginStateUnlocked = origPreset;
     }
 
     assert.equal(concurrentWritten, true);

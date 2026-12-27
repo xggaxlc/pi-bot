@@ -1,5 +1,6 @@
 import { Context, type Fiber } from 'cordis';
 import type { DatabaseSync } from 'node:sqlite';
+import { releaseCordisFiberProvisions } from './cordis-compat.js';
 import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestInput, KernelEntryKindSpec, KernelPersistedAcpWakeInput, KernelReceiptHandler, KernelWakeSourceHandler } from './channel-service.js';
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelHarnessService, KernelExtensionRegistration } from './harness-registry.js';
@@ -74,31 +75,13 @@ export function runDisposerSafely(
   }
 }
 
-interface InternalProvisionImpl {
-  name: string;
-  isolate: symbol;
-  release?: () => void;
-}
-
 /**
  * Defensively remove any Cordis service provisions still held by a timed-out fiber
  * (e.g. from `new Service(ctx, name)` before `Service.init()` hung) so a subsequent
  * reload of the same plugin is not blocked by a stale service entry.
  */
 export function cleanupAttemptProvisions(root: Context, fiber: Fiber | undefined): void {
-  if (!fiber) return;
-  const store = root[Context.services].store as Record<symbol, InternalProvisionImpl | undefined>;
-  const provisions = (fiber as unknown as { _provisions?: Set<InternalProvisionImpl> })._provisions;
-  if (!provisions || provisions.size === 0) return;
-
-  for (const impl of Array.from(provisions)) {
-    if (store[impl.isolate] === impl) {
-      delete store[impl.isolate];
-      root.isolate(impl.name, impl.isolate)[Context.services].notify([impl.name]);
-    }
-    impl.release?.();
-    provisions.delete(impl);
-  }
+  releaseCordisFiberProvisions(root, fiber);
 }
 
 const noop = () => {};
