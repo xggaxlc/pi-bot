@@ -276,6 +276,41 @@ test('src/routes.ts 与 src/runtime.ts 根文件依赖 src/cli → 红（现在�
   assert.match(result.output, /src\/runtime\.ts -> src\/cli\/upgrade\.ts/);
 });
 
+test('src/server.ts 根文件依赖 src/cli → 红（server 也纳入禁引 cli 守卫）', () => {
+  const tree = {
+    ...cleanTree(),
+    'src/cli/upgrade.ts': ['export const upgrade = 1;'],
+  };
+  const baseline = writeBaselineFor(tree);
+  const withServer = {
+    ...tree,
+    'src/server.ts': ["import { upgrade } from './cli/upgrade.js';", 'export const server = upgrade;'],
+  };
+
+  const result = runGuard({ ...withServer, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(result.status, 1, `src/server.ts 的 cli 依赖必须红：\n${result.output}`);
+  assert.match(result.output, /src\/server\.ts -> src\/cli\/upgrade\.ts/);
+  assert.match(result.output, /src\/routes \/ src\/runtime \/ src\/server 不得依赖 src\/cli/);
+});
+
+test('src/server.ts 依赖 src/cli/git-executable.ts 仍绿（allow 白名单保留）', () => {
+  const tree = {
+    ...cleanTree(),
+    'src/cli/git-executable.ts': ['export function resolveGitExecutable() { return "git"; }'],
+  };
+  const baseline = writeBaselineFor(tree);
+  const withServer = {
+    ...tree,
+    'src/server.ts': [
+      "import { resolveGitExecutable } from './cli/git-executable.js';",
+      'export const server = resolveGitExecutable;',
+    ],
+  };
+
+  const result = runGuard({ ...withServer, 'scripts/check-arch-baseline.json': `${JSON.stringify(baseline, null, 2)}\n` });
+  assert.equal(result.status, 0, `git-executable 白名单应放行：\n${result.output}`);
+});
+
 /**
  * 同名目录遮蔽：`lib/api.ts` 与 `lib/api/`（里面还有 `index.ts`）并存时，`import '../lib/api'` 必须落到
  * `lib/api.ts`。
