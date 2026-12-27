@@ -12,7 +12,7 @@ import { useI18n } from '../lib/i18n';
 import { PiBotLogo } from '../components/PiBotLogo';
 
 /** 首屏载入：进场那圈 ping + 转圈 + 「正在载入工作区…」。`aria-live="polite"` 让读屏知道页面在等数据。 */
-export function BootstrapLoadingScreen() {
+export function BootstrapLoadingScreen(): React.ReactElement {
   const { t } = useI18n();
   return (
     <div
@@ -47,7 +47,7 @@ export function BootstrapLoadingScreen() {
 }
 
 /** 连不上工作区：一句原因 + 「重新连接」。`error` 就是 `useAppBootstrap` 交回来的那句话，不在这里改写。 */
-export function BootstrapErrorScreen({ error, onRetry }: { error: string; onRetry: () => void }) {
+export function BootstrapErrorScreen({ error, onRetry }: { error: string; onRetry: () => void }): React.ReactElement {
   const { t } = useI18n();
   return (
     <div className="flex h-full h-[100dvh] w-full items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans px-6">

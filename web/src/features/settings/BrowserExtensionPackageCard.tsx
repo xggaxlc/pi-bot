@@ -19,7 +19,7 @@ const btnClass =
  * 浏览器扩展安装包：给任意机器（包括没有平台服务器文件系统的远程机器）下载当前
  * 部署版本的 zip；下载端点走平台登录鉴权。同机用户仍可复制本机目录路径直接加载。
  */
-export function BrowserExtensionPackageCard() {
+export function BrowserExtensionPackageCard(): React.ReactElement {
   const { t } = useI18n();
   const [packageInfo, setPackageInfo] = useState<PackageInfo | undefined>(undefined);
   const [packageError, setPackageError] = useState('');

@@ -1,6 +1,6 @@
 import { McpElicitationModal } from '../components/McpElicitationModal';
 import { SwarmOverlay } from '../features/swarm/SwarmOverlay';
-import React, { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import { ChatArea } from '../features/chat/ChatArea';
@@ -64,12 +64,12 @@ const MemoryManagerModal = lazy(() =>
   import('../features/dialogs/MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
 );
 
-export default function App() {
+export default function App(): React.ReactElement {
   const bots = useSlice((state) => state.session.bots);
   // 只有 `bots` 与粗粒度 `isLiveRunning` 留在 App 里：这两条订阅各被一条接线守卫按源码钉住
   // （`test/web-transfer-import.test.ts` / `test/web-render-isolation.test.ts`），搬走等于让守卫失效。
   const {
-    groups, availableModels, botStatuses, activeBotId, systemVersion, compaction, globalSettingsValues,
+    groups, availableModels, botStatuses, activeBotId, systemVersion, globalSettingsValues,
     templates, acpAgents, conversationId, topics, topicsTruncated, topicsLoading,
     topicsError, topicsCursor, topicsTotal, topicsLoadingMore, topicsQuery, entries,
     transcriptTruncated, entriesCursor, topicSeq, transcript,
@@ -415,10 +415,6 @@ export default function App() {
                 onTabChange={setSettingsTab}
                 activeBot={activeBot}
                 allBots={bots}
-                availableModels={availableModels}
-                compaction={compaction}
-                onSaveCompaction={threadActions.handleSaveCompaction}
-                onUpdateBot={botActions.handleUpdateBot}
                 templates={templates}
                 onTemplatesChanged={loadBootstrap}
                 onProvidersChanged={loadBootstrap}
