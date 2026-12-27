@@ -21,7 +21,9 @@ import type {
 
 declare global {
   // eslint-disable-next-line no-var
-  var __PI_BOT_REGISTER_PLUGIN_CSS__: ((pluginId: string, css: string) => void) | undefined;
+  var __PI_BOT_REGISTER_PLUGIN_CSS__:
+    | ((pluginId: string, css: string, sourceUrl?: string) => void)
+    | undefined;
 }
 
 const pluginStyleElements = new Map<string, HTMLStyleElement[]>();
@@ -29,10 +31,44 @@ const pluginCssCache = new Map<string, { bundleUrl: string; chunks: string[] }>(
 interface CssCapture {
   owner: KernelClientPluginLoader;
   pluginId: string;
+  bundleUrl: string;
   gen: number;
   chunks: string[];
   isActive: () => boolean;
   onElement: (el: HTMLStyleElement) => void;
+}
+
+function getBundleUrlBase(): string {
+  const loc =
+    typeof window !== 'undefined' && window.location
+      ? window.location
+      : typeof globalThis.location !== 'undefined' && globalThis.location
+        ? globalThis.location
+        : undefined;
+  if (loc) {
+    if (typeof loc.href === 'string' && loc.href) return loc.href;
+    if (typeof loc.origin === 'string' && loc.origin && loc.origin !== 'null') return loc.origin;
+  }
+  return 'http://example.invalid/';
+}
+
+function normalizeBundleModuleUrl(url: string): string {
+  try {
+    const parsed = new URL(url, getBundleUrlBase());
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Matches a CSS caller's `import.meta.url` against the active capture's `bundleUrl`.
+ * Keeps query string (`search`) because `host.ts` versions plugin bundles solely via `?h=<hash>`;
+ * strips only `hash` and resolves relative URLs against the current location.
+ */
+function sameBundleModuleUrl(a: string, b: string): boolean {
+  return normalizeBundleModuleUrl(a) === normalizeBundleModuleUrl(b);
 }
 
 let activeCssCapture: CssCapture | null = null;
@@ -52,10 +88,13 @@ function mountPluginCss(pluginId: string, css: string): HTMLStyleElement | null 
   return style;
 }
 
-function registerPluginCss(pluginId: string, css: string): void {
+function registerPluginCss(pluginId: string, css: string, sourceUrl?: string): void {
   if (!pluginId || !css) return;
   const capture = activeCssCapture;
   if (!capture || capture.pluginId !== pluginId || !capture.isActive()) {
+    return;
+  }
+  if (sourceUrl !== undefined && !sameBundleModuleUrl(sourceUrl, capture.bundleUrl)) {
     return;
   }
   const el = mountPluginCss(pluginId, css);
@@ -503,6 +542,7 @@ export class KernelClientPluginLoader {
       const capture: CssCapture = {
         owner: this,
         pluginId: entry.id,
+        bundleUrl: entry.bundleUrl,
         gen,
         chunks: [],
         isActive: () => gen === this.generation && !disposed,

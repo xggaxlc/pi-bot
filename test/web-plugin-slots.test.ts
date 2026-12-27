@@ -1121,6 +1121,207 @@ test('KernelClientPluginLoader CSS generation ownership: drops late CSS, protect
   }
 });
 
+test('KernelClientPluginLoader: drops late CSS registration with mismatched sourceUrl while keeping query versions distinct and 2-arg calls compatible', async (t) => {
+  const prevDocument = (globalThis as any).document;
+  const prevWindow = (globalThis as any).window;
+  const styles: any[] = [];
+  const createStyleEl = () => {
+    const el: any = {
+      textContent: '',
+      attrs: {} as Record<string, string>,
+      removed: false,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      remove() {
+        this.removed = true;
+      },
+    };
+    return el;
+  };
+
+  (globalThis as any).window = {
+    location: {
+      origin: 'http://localhost:3210',
+      href: 'http://localhost:3210/chat',
+    },
+  };
+  (globalThis as any).document = {
+    head: {
+      appendChild(el: any) {
+        if (!styles.includes(el)) styles.push(el);
+        return el;
+      },
+    },
+    createElement: createStyleEl,
+    querySelectorAll: (sel: string) => {
+      const m = /data-kernel-plugin-css="([^"]+)"/.exec(sel);
+      if (!m) return [];
+      return styles.filter((s) => !s.removed && s.attrs['data-kernel-plugin-css'] === m[1]);
+    },
+  };
+  t.after(() => {
+    if (prevDocument === undefined) delete (globalThis as any).document;
+    else (globalThis as any).document = prevDocument;
+    if (prevWindow === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWindow;
+  });
+
+  const liveCssFor = (pluginId: string) =>
+    styles
+      .filter((s) => !s.removed && s.attrs['data-kernel-plugin-css'] === pluginId)
+      .map((s) => s.textContent);
+
+  const makeDeferred = <T = void>() => {
+    let resolve!: (value: T | PromiseLike<T>) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  // Sub-case 1: gen0 module body runs while gen1 importer is parked (activeCssCapture is gen1).
+  // Same pathname with different ?h= query, different pathname, and different origin must all be dropped;
+  // gen1 with matching origin+path+query (even with #hash) succeeds and is the only entry cached.
+  {
+    styles.length = 0;
+    const id = 'css-source-url-race';
+    const d0ImportEntered = makeDeferred();
+    const d0Import = makeDeferred();
+    const d1ImportEntered = makeDeferred();
+    const d1Import = makeDeferred();
+    let currentHash = 'h0';
+    let currentUrl = `/api/kernel-plugins/${id}/client.js?h=h0`;
+    let currentConfig: Record<string, unknown> = { step: 1 };
+    const evaluatedUrls = new Set<string>();
+
+    const loader = new KernelClientPluginLoader({
+      fetcher: async () => ({
+        safeMode: false,
+        clients: [
+          {
+            id,
+            name: id,
+            version: '1.0.0',
+            clientEntry: 'client.tsx',
+            bundleHash: currentHash,
+            bundleUrl: currentUrl,
+            scope: { scope: 'global' },
+            config: currentConfig,
+            botConfigs: {},
+          },
+        ],
+      }),
+      installModules: () => {},
+      onError: () => {},
+      importer: async (url: string) => {
+        if (url.endsWith('h=h0')) {
+          d0ImportEntered.resolve();
+          await d0Import.promise;
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(
+            id,
+            '.old-from-h0{color:red}',
+            `http://localhost:3210/api/kernel-plugins/${id}/client.js?h=h0`,
+          );
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(
+            id,
+            '.wrong-path{color:brown}',
+            'http://localhost:3210/api/kernel-plugins/other/client.js?h=h1',
+          );
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(
+            id,
+            '.wrong-origin{color:gray}',
+            `https://evil.example/api/kernel-plugins/${id}/client.js?h=h1`,
+          );
+          return { default: () => {} };
+        }
+        if (!evaluatedUrls.has(url)) {
+          evaluatedUrls.add(url);
+          d1ImportEntered.resolve();
+          await d1Import.promise;
+          globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(
+            id,
+            '.new-from-h1{color:green}',
+            `http://localhost:3210/api/kernel-plugins/${id}/client.js?h=h1#frag`,
+          );
+        }
+        return { default: () => {} };
+      },
+    });
+
+    const p0 = loader.sync();
+    await d0ImportEntered.promise;
+
+    loader.disposeAll();
+    currentHash = 'h1';
+    currentUrl = `/api/kernel-plugins/${id}/client.js?h=h1`;
+    const p1 = loader.sync();
+    await d1ImportEntered.promise;
+
+    // activeCssCapture is now gen1; release gen0 so its module body executes right now.
+    d0Import.resolve();
+    await p0;
+    assert.deepEqual(liveCssFor(id), [], 'stale gen0 sourceUrl must be dropped even while gen1 capture is active');
+
+    d1Import.resolve();
+    await p1;
+    assert.deepEqual(liveCssFor(id), ['.new-from-h1{color:green}']);
+
+    // Config-only re-sync reuses pluginCssCache without re-evaluating module: stale CSS must stay absent.
+    currentConfig = { step: 2 };
+    await loader.sync();
+    assert.deepEqual(liveCssFor(id), ['.new-from-h1{color:green}']);
+
+    loader.disposeAll();
+    assert.deepEqual(liveCssFor(id), []);
+  }
+
+  // Sub-case 2: query version mismatch (?v=1 vs ?v=2) rejected; hash-normalized match and bare 2-arg call accepted.
+  {
+    styles.length = 0;
+    const id = 'css-source-url-compat';
+    const loader = new KernelClientPluginLoader({
+      fetcher: async () => ({
+        safeMode: false,
+        clients: [
+          {
+            id,
+            name: id,
+            version: '1.0.0',
+            clientEntry: 'client.tsx',
+            bundleHash: 'h2',
+            bundleUrl: '/bundle.js?v=2',
+            scope: { scope: 'global' },
+            config: {},
+            botConfigs: {},
+          },
+        ],
+      }),
+      installModules: () => {},
+      onError: () => {},
+      importer: async () => {
+        globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(
+          id,
+          '.stale-v1{color:red}',
+          'http://localhost:3210/bundle.js?v=1',
+        );
+        globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(
+          id,
+          '.matched-v2{color:blue}',
+          'http://localhost:3210/bundle.js?v=2#section',
+        );
+        globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__?.(id, '.compat-2arg{display:flex}');
+        return { default: () => {} };
+      },
+    });
+
+    await loader.sync();
+    assert.deepEqual(liveCssFor(id), ['.matched-v2{color:blue}', '.compat-2arg{display:flex}']);
+    loader.disposeAll();
+    assert.deepEqual(liveCssFor(id), []);
+  }
+});
+
 // ------------------------------------------------------------------ helpers
 
 function renderComponentTreeWithFakeHooks(fn: () => any): any {

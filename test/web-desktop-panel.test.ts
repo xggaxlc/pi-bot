@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import type { DesktopStatus } from '../kernel-plugins/desktop/shared/types.js';
 import { KernelClientBundler } from '../src/kernel/client-bundler.js';
@@ -255,6 +256,7 @@ test('desktop plugin bundle: mounts CSS, registers panel in header/palette/dock,
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-desktop-bundle-test-'));
   const bundleFile = path.join(tmpDir, 'desktop-client.mjs');
   fs.writeFileSync(bundleFile, compiled.code, 'utf8');
+  const bundleFileUrl = pathToFileURL(fs.realpathSync(bundleFile)).href;
 
   installPlatformModules();
 
@@ -265,7 +267,7 @@ test('desktop plugin bundle: mounts CSS, registers panel in header/palette/dock,
       version: '1.0.0',
       clientEntry: 'client.tsx',
       bundleHash: compiled.hash,
-      bundleUrl: `/api/kernel-plugins/desktop/client.js?h=${compiled.hash}`,
+      bundleUrl: bundleFileUrl,
       scope: { scope: 'global' },
       config: { defaultQuality: 'auto' },
       botConfigs: {},
@@ -276,7 +278,7 @@ test('desktop plugin bundle: mounts CSS, registers panel in header/palette/dock,
     commandRegistry,
     installModules: () => installPlatformModules(),
     fetcher: async () => ({ clients, safeMode: false }),
-    importer: async () => await import(`file://${bundleFile}`),
+    importer: async () => await import(bundleFileUrl),
   });
 
   t.after(() => {
