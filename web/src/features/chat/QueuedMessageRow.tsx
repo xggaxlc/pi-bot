@@ -233,7 +233,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
   const queueLead = queuedRowLead(item, fromName);
 
   const row = (
-    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs">
+    <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 shadow-xs flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs sm:flex-nowrap">
       {shownImages.length > 0 && (
         <div className="flex items-center gap-1 flex-shrink-0">
           {shownImages.map((image, imageIndex) => (
@@ -313,7 +313,8 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
         </Hint>
       )}
 
-      <div className="flex items-center gap-1 shrink-0">
+      {/* 手机窄屏下正文占满第一行，状态与操作按钮整体换到第二行右对齐，避免「排队中/编辑/干预/打断/×」把正文挤成只剩两三个字；桌面（sm+）恢复单行 */}
+      <div className="flex w-full items-center justify-end gap-1 ml-auto sm:w-auto sm:shrink-0">
         {isSteerMode ? (
           <span
             title={allowFullActions ? t('chat.queue.steerHint') : undefined}

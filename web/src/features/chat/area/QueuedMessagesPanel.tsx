@@ -19,15 +19,17 @@ export const QueuedRowSkeleton: React.FC<{ text?: string }> = ({ text }) => {
   const { t } = useI18n();
   return (
   <div
-    className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1.5 shadow-xs flex items-center gap-2 text-xs animate-pulse"
+    className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1.5 shadow-xs flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs sm:flex-nowrap animate-pulse"
     aria-hidden="true"
   >
     <div className="flex-1 min-w-0 px-1 py-0.5 text-xs text-[var(--text-primary)] leading-relaxed truncate">
       {text?.trim() ? text : '\u00a0'}
     </div>
-    <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-elevated)] text-[var(--text-muted)] rounded-full text-[11px] whitespace-nowrap shrink-0">
-      {t('chat.queue.queuedTag')}
-    </span>
+    <div className="flex w-full items-center justify-end ml-auto sm:w-auto sm:shrink-0">
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-[var(--bg-elevated)] text-[var(--text-muted)] rounded-full text-[11px] whitespace-nowrap shrink-0">
+        {t('chat.queue.queuedTag')}
+      </span>
+    </div>
   </div>
 );
 };
