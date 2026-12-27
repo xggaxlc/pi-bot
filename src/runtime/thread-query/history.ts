@@ -9,8 +9,10 @@ import {
   TRANSCRIPT_MAX_PAGES,
   TRANSCRIPT_PAGE,
 } from './constants.js';
+import { cursorBeyond, entriesPage, warmPrecedingToolCallsIfNeeded } from './entries.js';
 import { ctx } from './internal.js';
-import type { ThreadQueryInternal } from './internal.js';
+import type { ThreadQueryState } from './internal.js';
+import { countDisplayable } from './transcript.js';
 import type { HistoryPage } from './types.js';
 
 /**
@@ -28,11 +30,11 @@ import type { HistoryPage } from './types.js';
  * on, instead of being shown the tail of the topic before it.
  */
 export async function historyPage(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversationId: string,
   options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } },
 ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return { ok: false, reason: 'conversation' };
 
   if (options.range) {
@@ -50,7 +52,8 @@ export async function historyPage(
     let displayable = 0;
     let reachedEnd = false;
     for (let page = 0; page < TRANSCRIPT_MAX_PAGES; page += 1) {
-      const chunk = await this.entriesPage(
+      const chunk = await entriesPage(
+        state,
         conversation,
         {
           order: 'ascending',
@@ -62,7 +65,7 @@ export async function historyPage(
       );
       if (!chunk) return { ok: false, reason: 'conversation' };
       rawChronological.push(...chunk.items);
-      displayable += this.countDisplayable(chunk.items);
+      displayable += countDisplayable(state, chunk.items);
       if (!chunk.next) {
         reachedEnd = true;
         break;
@@ -73,11 +76,11 @@ export async function historyPage(
     if (rawChronological.length === 0) {
       return { ok: true, page: { entries: [], nextCursor: null, prevCursor: null } };
     }
-    this.live.warmAttachmentTombstones(rawChronological);
-    this.live.warmToolCalls(rawChronological);
-    await this.warmPrecedingToolCallsIfNeeded(conversation, rawChronological);
+    state.live.warmAttachmentTombstones(rawChronological);
+    state.live.warmToolCalls(rawChronological);
+    await warmPrecedingToolCallsIfNeeded(state, conversation, rawChronological);
     const mapped = rawChronological
-      .map((record) => this.live.toThreadEntry(record))
+      .map((record) => state.live.toThreadEntry(record))
       .filter((entry): entry is ThreadEntry => entry !== undefined && entry.seq >= fromSeq && entry.seq <= toSeq);
     const hasMoreInMapped = mapped.length > rangeLimit;
     const sliced = hasMoreInMapped ? mapped.slice(0, rangeLimit) : mapped;
@@ -109,7 +112,8 @@ export async function historyPage(
     anchor !== undefined ? 'ascending' : options.cursor?.order === 'ascending' ? 'ascending' : 'descending';
   const cursor = anchor === undefined ? options.cursor : undefined;
 
-  const page = await this.entriesPage(
+  const page = await entriesPage(
+    state,
     conversation,
     anchor === undefined ? { order } : { order, minEntryId: anchor },
     limit,
@@ -127,19 +131,19 @@ export async function historyPage(
   const chronological = order === 'descending' ? [...records].reverse() : [...records];
   const oldest = chronological[0];
   const newest = chronological[chronological.length - 1];
-  this.live.warmAttachmentTombstones(records);
-  this.live.warmToolCalls(chronological);
-  await this.warmPrecedingToolCallsIfNeeded(conversation, chronological);
+  state.live.warmAttachmentTombstones(records);
+  state.live.warmToolCalls(chronological);
+  await warmPrecedingToolCallsIfNeeded(state, conversation, chronological);
   return {
     ok: true,
     page: {
       entries: chronological
-        .map((record) => this.live.toThreadEntry(record))
+        .map((record) => state.live.toThreadEntry(record))
         .filter((entry): entry is ThreadEntry => entry !== undefined),
       // The scan's own `next` points one way; the other side is derived from a one-entry probe on this
       // page's boundary, so a cursor is never assembled by hand.
-      nextCursor: order === 'descending' ? page.next ?? null : await this.cursorBeyond(conversation, 'descending', oldest.id),
-      prevCursor: order === 'ascending' ? page.next ?? null : await this.cursorBeyond(conversation, 'ascending', newest.id),
+      nextCursor: order === 'descending' ? page.next ?? null : await cursorBeyond(state, conversation, 'descending', oldest.id),
+      prevCursor: order === 'ascending' ? page.next ?? null : await cursorBeyond(state, conversation, 'ascending', newest.id),
     },
   };
 }
