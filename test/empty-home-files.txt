@@ -266,6 +266,7 @@ test/turn-limit.test.ts
 test/unread-activity.test.ts
 test/update-git-locale.test.ts
 test/update-status-cache.test.ts
+test/update-status-nonblocking.test.ts
 test/update-target.test.ts
 test/upgrade-by-release-tag.test.ts
 test/upgrade-deps.test.ts

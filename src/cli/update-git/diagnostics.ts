@@ -6,7 +6,7 @@
 const MISSING_REMOTE_REF_PATTERNS = [/couldn't find remote ref/i, /remote ref does not exist/i];
 
 /** 进程里根本没有 git：这不是网络问题，也不是分支问题，要单独说人话。 */
-const GIT_MISSING_PATTERNS = [/spawnSync git ENOENT/i, /^git: (?:command )?not found$/im];
+const GIT_MISSING_PATTERNS = [/spawn(?:Sync)? git ENOENT/i, /^git: (?:command )?not found$/im];
 
 /** 这些报错才是真的连不上：域名/端口/鉴权/仓库路径不对。 */
 const UNREACHABLE_PATTERNS = [
