@@ -1,5 +1,6 @@
 /**
- * `test/helpers/dts-module-exports.ts` 的回归测试（#1133 合后复审的 2 个 P2 + PR #1140 review 的 fail-closed 收紧）。
+ * `test/helpers/dts-module-exports.ts` 的回归测试（#1133 合后复审的 2 个 P2 + PR #1140 review 的 fail-closed 收紧
+ * + #1140 合后复审的 P2-1/2/3）。
  *
  * 五方一致性测试第 5 方曾经用正则 + `indexOf('\n}')` 扫 `pi-bot-client.d.ts`，复审实测有两个假绿：
  * 1. 把真声明 `export const LayoutGroup` 挪进块注释，正则照样扫到 → 测试仍 8/8 绿；
@@ -9,6 +10,11 @@
  * 后续 review 又发现 helper 的静默跳过面：`export { … }` / `export *` / `export =` / `export as namespace` /
  * `export default interface` 都能绕过核对。这里用合成源码钉死全部行为：注释/字符串不算导出、多个同名块
  * 必须能数出来并合并收集、`export default` 单独记录、无法静态核对的导出形态一律抛错（fail-closed）。
+ *
+ * #1140 合后复审又实测出 3 个 P2 假绿面，本文件同时钉死：
+ * - P2-1：本地 interface/type alias 经 `export { X }` / `export { X as default }` 被当成运行时值导出；
+ * - P2-2：`export default` 只核存在性，没核实际绑定的类型（错误类型 / any / class default 都能过）；
+ * - P2-3：`collectInterfaceFields` 静默跳过 `extends` 继承成员与索引/调用/构造签名。
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -106,6 +112,7 @@ test('export default 值形态：匿名/具名 class、function、表达式与�
     hasDefaultExport: true,
     moduleBlockCount: 1,
     interfaceFields: {},
+    defaultTypeName: undefined,
   });
   for (const snippet of [
     `export default function (): void;`,
@@ -242,4 +249,143 @@ declare namespace piBotClient { const ignored: unknown; }
   const parsed = parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts');
   assert.equal(parsed.moduleBlockCount, 1);
   assert.deepEqual(parsed.namedExports, ['slots']);
+});
+
+test('P2-1 本地纯类型导出：interface/type alias 经 export { … } 按 type-only 跳过（不计 namedExports / 不置 default）', () => {
+  const source = `declare module 'pi-bot/client' {
+  interface LocalOnly { a: number }
+  type LayoutGroup = (props: any) => any;
+  interface Button { fake: true }
+  export { LocalOnly as default };
+  export { Button };
+  export { LayoutGroup };
+}`;
+  const parsed = parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts');
+  assert.deepEqual(parsed.namedExports, []);
+  assert.equal(
+    parsed.hasDefaultExport,
+    false,
+    '本地 interface 作为 default 是纯类型默认导出，没有运行时 default',
+  );
+  assert.equal(parsed.defaultTypeName, undefined);
+});
+
+test('P2-1 正控：同名有值声明（const）或 import 绑定时 export { X } 仍按值导出计入', () => {
+  const source = `declare module 'pi-bot/client' {
+  interface Dual { a: number }
+  export const Dual: unknown;
+  export { Dual };
+  import { Imported } from 'm';
+  interface Imported { b: number }
+  export { Imported };
+}`;
+  const parsed = parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts');
+  assert.deepEqual(parsed.namedExports, ['Dual', 'Dual', 'Imported']);
+});
+
+test('P2-1 export default 直接指向本地纯类型：抛错（没有运行时默认导出）', () => {
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(
+        `declare module 'pi-bot/client' { interface LocalOnly { a: number } export default LocalOnly; }`,
+        'pi-bot/client',
+        'sample.d.ts',
+      ),
+    /export default 指向本地纯类型 LocalOnly/,
+  );
+});
+
+test('P2-2 defaultTypeName：export default client / export { client as default } 回溯简单类型注解', () => {
+  const direct = `declare module 'pi-bot/client' {
+  export const slots: unknown;
+  export interface PiBotClientSdk { slots: typeof slots }
+  const client: PiBotClientSdk;
+  export default client;
+}`;
+  const parsedDirect = parseAmbientModuleExports(direct, 'pi-bot/client', 'sample.d.ts');
+  assert.equal(parsedDirect.hasDefaultExport, true);
+  assert.equal(parsedDirect.defaultTypeName, 'PiBotClientSdk');
+
+  const alias = `declare module 'pi-bot/client' {
+  const client: PiBotClientSdk;
+  export { client as default };
+}`;
+  const parsedAlias = parseAmbientModuleExports(alias, 'pi-bot/client', 'sample.d.ts');
+  assert.equal(parsedAlias.hasDefaultExport, true);
+  assert.equal(parsedAlias.defaultTypeName, 'PiBotClientSdk');
+});
+
+test('P2-2 假绿形态被拒：错误默认类型 / any / 无注解 / class default / 非简单类型引用都拿不到 PiBotClientSdk', () => {
+  const cases: Array<[string, string]> = [
+    [
+      '错误类型字面量',
+      `declare module 'pi-bot/client' { const client: { totallyWrongDefault: number }; export default client; }`,
+    ],
+    ['any', `declare module 'pi-bot/client' { const client: any; export default client; }`],
+    ['无类型注解', `declare module 'pi-bot/client' { const client = 1; export default client; }`],
+    ['class default', `declare module 'pi-bot/client' { export default class CompletelyDifferent {} }`],
+    [
+      '带泛型实参的 TSTypeReference',
+      `declare module 'pi-bot/client' { const client: Promise<PiBotClientSdk>; export default client; }`,
+    ],
+    [
+      'qualified name TSTypeReference',
+      `declare module 'pi-bot/client' { const client: Ns.PiBotClientSdk; export default client; }`,
+    ],
+    ['表达式 default', `declare module 'pi-bot/client' { export default 42; }`],
+  ];
+  for (const [label, source] of cases) {
+    const parsed = parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts');
+    assert.equal(parsed.hasDefaultExport, true, label);
+    assert.equal(parsed.defaultTypeName, undefined, `${label} 的 defaultTypeName 必须为 undefined`);
+  }
+});
+
+test('P2-3 接口 extends 继承子句：默认严格模式下抛错（继承成员无法静态计入 interfaceFields）', () => {
+  const source = `declare module 'pi-bot/client' {
+  interface ExtraInherited { extra: number }
+  export interface PiBotClientSdk extends ExtraInherited { slots: unknown }
+}`;
+  assert.throws(
+    () => parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts'),
+    /接口 PiBotClientSdk 带 extends 继承子句（ExtraInherited）/,
+  );
+});
+
+test('P2-3 接口索引/调用/构造签名：抛错而不是静默跳过', () => {
+  for (const snippet of [
+    `export interface PiBotClientSdk { slots: unknown; [key: string]: any }`,
+    `export interface PiBotClientSdk { slots: unknown; (): void }`,
+    `export interface PiBotClientSdk { slots: unknown; new (): object }`,
+  ]) {
+    assert.throws(
+      () =>
+        parseAmbientModuleExports(
+          `declare module 'pi-bot/client' { ${snippet} }`,
+          'pi-bot/client',
+          'sample.d.ts',
+        ),
+      /未支持的成员类型/,
+      snippet,
+    );
+  }
+});
+
+test('P2-3 strictInterfaces 限定：非严格接口允许 extends（只收自身字段），指定接口不存在也抛错', () => {
+  const source = `declare module 'pi-bot/client' {
+  interface ExtraInherited { extra: number }
+  export interface FancyProps extends ExtraInherited { own: number }
+  export interface PiBotClientSdk { slots: unknown }
+}`;
+  const parsed = parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts', {
+    strictInterfaces: ['PiBotClientSdk'],
+  });
+  assert.deepEqual(parsed.interfaceFields, { FancyProps: ['own'], PiBotClientSdk: ['slots'] });
+  assert.throws(
+    () =>
+      parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts', {
+        strictInterfaces: ['MissingInterface'],
+      }),
+    /严格接口 MissingInterface 未声明为 export interface/,
+  );
 });
