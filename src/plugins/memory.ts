@@ -1,5 +1,5 @@
 import { CompactionTask, defineExtension, defineTool, hook, section } from '@earendil-works/pi-durable';
-import { num, obj, opt, str } from '@earendil-works/pi-schema';
+import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 import { formatFrozenMemoryNote, parseBoundedCount, parseUndoEventId } from '../memory/ledger.js';
@@ -8,6 +8,7 @@ import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
+import { memoryFilesToolParameters, memorySearchToolParameters, memoryToolParameters } from '../runtime/tool-params/memory.js';
 import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 
 /**
@@ -30,14 +31,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const memoryTool = defineTool({
     name: 'memory',
     description: renderPrompt('tools/memory'),
-    parameters: obj({
-      action: str({ description: 'view 列条目；add 新增；replace 替换；remove 删除；history 看写入账本；undo 撤销一条。' }),
-      scope: opt(str({ description: 'user 全部 Bot 共享，bot 只自己可见；默认 bot。' })),
-      content: opt(str({ description: '要写进去的事实，一条一个，短而具体。' })),
-      oldText: opt(str({ description: 'replace / remove 用来定位旧条目的片段，必须在条目里唯一。' })),
-      limit: opt(num({ description: 'history 看最近几条账本，默认 30。' })),
-      eventId: opt(num({ description: 'undo 要撤销的账本编号，来自 history 的 #号。' })),
-    }),
+    parameters: memoryToolParameters(),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as { action?: string; scope?: string; content?: string; oldText?: string; limit?: number; eventId?: number };
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
@@ -91,16 +85,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const memoryFiles = defineTool({
     name: 'memory_files',
     description: renderPrompt('tools/memory_files'),
-    parameters: obj({
-      command: str({ description: 'view 读；create 新建；str_replace 替换；insert 插入；delete 删除；rename 改名。' }),
-      scope: opt(str({ description: 'user 或 bot，默认 bot。' })),
-      path: str({ description: '主题文件名，如 topics/pi-bot-web.md。' }),
-      oldText: opt(str({ description: 'str_replace 要替换掉的原文。' })),
-      newText: opt(str({ description: 'str_replace / insert 写入的新文本。' })),
-      insertLine: opt(str({ description: 'insert：新内容插在这一行之后。' })),
-      newPath: opt(str({ description: 'rename 的新文件名。' })),
-      fileText: opt(str({ description: 'create 的正文。' })),
-    }),
+    parameters: memoryFilesToolParameters(),
     execute: async (rawArgs, api, ctx) => {
       const args = rawArgs as Record<string, string | undefined>;
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
@@ -165,12 +150,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const memorySearch = defineTool({
     name: 'memory_search',
     description: renderPrompt('tools/memory_search'),
-    parameters: obj({
-      query: str({ description: '要检索的内容，自然语言问题也行。' }),
-      scope: opt(str({ description: 'all / conversations / memory，默认 all。' })),
-      limit: opt(str({ description: '最多几条，默认 8。' })),
-      since: opt(str({ description: '只看这之后更新的：ISO 日期或毫秒时间戳。' })),
-    }),
+    parameters: memorySearchToolParameters(),
     execute: async (rawArgs, api) => {
       const args = rawArgs as { query?: string; scope?: string; limit?: string; since?: string };
       const scope = args.scope === 'conversations' || args.scope === 'memory' ? args.scope : 'all';

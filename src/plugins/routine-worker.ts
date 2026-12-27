@@ -1,6 +1,6 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
-import { bool, obj, str } from '@earendil-works/pi-schema';
 import { renderPrompt } from '../prompts/render.js';
+import { routineCompleteParameters } from '../runtime/tool-params/routines.js';
 import { AppThread } from '../domain/docs.js';
 import { ROUTINE_COMPLETE_TOOL, ROUTINE_WORKER_EXTENSION } from '../runtime/routine-outcome.js';
 import { isRoutineWorkerSession } from '../runtime/session-kind.js';
@@ -26,10 +26,7 @@ export function createRoutineWorkerPlugin() {
   const routineComplete = defineTool({
     name: ROUTINE_COMPLETE_TOOL,
     description: renderPrompt('tools/routine_complete'),
-    parameters: obj({
-      notify: bool({ description: 'true = 有需要用户知道或处理的问题，送到主对话由主对话处理；false = 没事，不找人。' }),
-      summary: str({ description: '一两句结论，写进执行记录；notify 为 true 时也是送到主对话的正文。' }),
-    }),
+    parameters: routineCompleteParameters(),
     execute: async (rawArgs, api, ctx): Promise<ToolResult> => {
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       const inScheduledWorker = thread?.kind === 'task' && isRoutineWorkerSession(thread);
