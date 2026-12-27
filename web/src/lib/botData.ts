@@ -19,7 +19,7 @@
  * 列表本身可能不全：服务端扫描有上限 / 超时，超过就把 `truncated` 标 true（409 body 里带上来）。前端不重新扫，
  * 只把这句话交给界面说清楚 —— 「没列出来」不等于「没占用」。
  */
-import { api } from './api';
+import { api, withErrorCode } from './api';
 import { t, type MessageKey } from './i18n';
 import type { TranslationParams } from './i18n';
 
@@ -393,13 +393,22 @@ export async function exportBotZip(botId: string, sink: DownloadSink = domDownlo
   const response = await fetch(exportBotPath(botId));
   if (!response.ok) {
     let message = t('dialogs.botData.exportHttpError', { status: response.status });
+    let body: unknown;
     try {
-      const body = (await response.json()) as { error?: unknown };
-      if (typeof body?.error === 'string' && body.error.trim()) message = body.error;
+      body = await response.json();
+      if (
+        body &&
+        typeof body === 'object' &&
+        'error' in body &&
+        typeof (body as { error?: unknown }).error === 'string' &&
+        (body as { error: string }).error.trim()
+      ) {
+        message = (body as { error: string }).error;
+      }
     } catch {
       // 不是 JSON（网关的错误页）：用上面那句带状态码的人话，不吞掉这次失败。
     }
-    throw new Error(message);
+    throw withErrorCode(new Error(message), body, response.status);
   }
   const fromHeader = exportFileName(response.headers?.get?.('content-disposition') ?? null);
   const blob = await response.blob();
