@@ -11,6 +11,7 @@ import type { KernelPluginsDb } from '../db/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import type { KernelClientBundler } from './client-bundler.js';
+import { onCordisFiberStatus, wrapCordisFiberDispose } from './cordis-compat.js';
 import { isRegularDir } from './deps.js';
 import {
   cleanupAttemptProvisions,
@@ -351,7 +352,7 @@ export async function loadPluginFromDir(
     record.fiber = fiber;
     attempt.fiber = fiber;
     let unwatched = false;
-    const rawUnwatch = loader.root[Context.components].on('status', (changedFiber) => {
+    const rawUnwatch = onCordisFiberStatus(loader.root, (changedFiber) => {
       if (changedFiber !== fiber || !isCurrentAttempt(loader, attempt)) return;
       const snap = fiber.snapshot;
       if (snap.state === 'ACTIVE') {
@@ -377,13 +378,11 @@ export async function loadPluginFromDir(
       rawUnwatch();
     };
     attempt.unwatch = unwatch;
-    const prevDispose = fiber.dispose;
-    const disposeFiber = async () => {
+    const disposeFiber = wrapCordisFiberDispose(fiber, (previousDispose) => async () => {
       unwatch();
-      await prevDispose();
-    };
+      await previousDispose();
+    });
     attempt.disposeFiber = disposeFiber;
-    Object.defineProperty(fiber, 'dispose', { configurable: true, value: disposeFiber });
   } catch (error) {
     attempt.cancelled = true;
     record.status = 'error';

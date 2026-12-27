@@ -9,6 +9,7 @@ import {
   buildPluginExportZip,
 } from '../kernel/creator-package.js';
 import type { KernelPluginCreatorService, PluginKernel } from '../kernel/index.js';
+import { withPluginLock } from '../kernel/plugin-locks.js';
 import { BodyTooLargeError, parseJsonBody, readMultipartFormWithLimit } from './http.js';
 
 const scopeSchema = obj(
@@ -210,9 +211,13 @@ export function registerKernelPlugins(
     }
   });
 
-  app.get('/api/kernel-plugins/:id/export', (c) => {
+  // Export reads every file in the live plugin directory: hold the shared per-plugin lock so a
+  // concurrent creator swap/reload/rollback cannot race the reader into a half-replaced tree.
+  // HTTP status codes, JSON fields and error format are unchanged.
+  app.get('/api/kernel-plugins/:id/export', async (c) => {
     try {
-      const { zip, filename } = buildPluginExportZip(kernel, c.req.param('id'));
+      const id = c.req.param('id');
+      const { zip, filename } = await withPluginLock(id, async () => buildPluginExportZip(kernel, id));
       return c.body(new Uint8Array(zip), 200, {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="${filename}"`,
