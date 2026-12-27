@@ -9,19 +9,20 @@
  * 这里用 `oxc-parser` 只看真正的语句节点，并把**所有**同名模块块都收集出来：
  * 具名值导出按合并后的集合返回，块数由调用方断言（只允许一块）。
  *
- * fail-closed（PR #1140 review + 合后复审 P2-1/2/3）：凡是静态核对不了 / 运行时 shim 表达不了的
- * 导出形态一律抛错或显式记录，绝不静默跳过——
+ * fail-closed（PR #1140 review + 合后复审 P2-1/2/3 + PR #1143 Gemini review 的 4 个 P2 绕过面）：
+ * 凡是静态核对不了 / 运行时 shim 表达不了的导出形态一律抛错或显式记录，绝不静默跳过——
  * - `export { … }` / `export { … } from '…'` 按导出的名字计入具名导出（别名取导出名），
  *   导出名为 `default` 时置 `hasDefaultExport`；type-only(`export type { … }` / `export { type X }`) 跳过；
- * - 无 source 的 `export { X }` 指向块内本地纯类型（interface / type alias，且没有同名值声明或 import 绑定）时，
- *   TS 语义就是纯类型导出：不计入 namedExports、不置 hasDefaultExport（P2-1）；
+ * - 无 source 的 `export { X }` 指向块内本地纯类型（interface / type alias / `import type` / 纯类型 namespace，
+ *   且没有同名值声明）时，TS 语义就是纯类型导出：不计入 namedExports、不置 hasDefaultExport（P2-1）；
  * - 非 type-only 的 `export *`（含 `export * as ns`）抛错（运行期 shim 不导出这些名字）；
  * - `export =`、`export as namespace` 抛错；
- * - `export default` 必须是值声明，`export default interface` 等纯类型默认导出抛错；
- *   `export default client` / `export { client as default }` 会回溯块内 `const client: T` 的简单类型注解
- *   记入 `defaultTypeName`（`any` / 无注解 / 非简单标识符 / class|function|表达式 → undefined，调用方据此拒绝，P2-2）；
- * - 接口字段收集：严格接口带 `extends` 继承子句抛错；索引签名 / 调用签名 / 构造签名 / 无法取名的成员
- *   对所有被收集接口一律抛错（不再静默跳过，P2-3）。
+ * - `export default` 必须是值声明，`export default interface` 等纯类型默认导出抛错，出现多个 `export default` 抛错；
+ *   `export default client` / `export { client as default }` 会回溯块内（后声明覆盖前声明）`const client: T`
+ *   的简单类型注解记入 `defaultTypeName`（`any` / 无注解 / 非简单标识符 / class|function|表达式 → undefined，调用方据此拒绝，P2-2）；
+ * - 接口字段收集：严格接口带 `extends` 继承子句抛错；索引签名 / 调用签名 / 构造签名 / 非字面量计算属性键 /
+ *   无法取名的成员 / 严格接口的只写 setter 成员一律抛错（不再静默跳过，P2-3）；
+ * - 非导出 interface 与 export interface 同名（TS 声明合并会改变导出形状）抛错（PR #1143 review P2）。
  */
 import { parseSync } from 'oxc-parser';
 
@@ -52,7 +53,8 @@ export interface ParseAmbientModuleExportsOptions {
    * 被列为严格的接口若带 `extends` 继承子句 → 抛错（继承来的成员无法静态计入 interfaceFields）。
    * 真实 `pi-bot-client.d.ts` 里 React Props 等接口带 extends 但与被测 default 导出无关，
    * 五方测试只把 `PiBotClientSdk` 列为严格接口；未列出的接口只收集自身声明的字段。
-   * 未支持成员（索引/调用/构造签名等）与无法取名的成员对所有被收集接口都抛错。
+   * 未支持成员（索引/调用/构造签名、非字面量计算键、无法取名成员、严格接口的只写 setter）对所有被收集接口都抛错。
+   * 显式传空数组（`[]`）会静默关闭全部 extends 核对 → 直接抛错。
    */
   strictInterfaces?: readonly string[];
 }
@@ -132,6 +134,8 @@ interface InterfaceCollectionContext {
   interfaceFields: Record<string, string[]>;
   /** null = 全部接口严格核对 extends（默认）。 */
   strictInterfaces: ReadonlySet<string> | null;
+  /** 非导出 interface 声明：与 export interface 同名时会通过 TS 声明合并污染导出形状。 */
+  nonExportedInterfaces: AstNode[];
 }
 
 function describeHeritageClause(heritage: AstNode): string {
@@ -165,10 +169,24 @@ function collectInterfaceFields(decl: AstNode, ctx: InterfaceCollectionContext):
         `${ctx.fileName} 的接口 ${name} 含未支持的成员类型 ${member.type}（索引/调用/构造签名无法静态核对字段集合，fail-closed）`,
       );
     }
+    if (member.computed === true) {
+      const keyType = member.key?.type;
+      if (keyType !== 'Literal' && keyType !== 'StringLiteral') {
+        throw new Error(
+          `${ctx.fileName} 的接口 ${name} 含计算属性键成员（${keyType ?? 'missing'}），` +
+            '无法静态核对字段名（fail-closed）',
+        );
+      }
+    }
     const keyName = staticNameOf(member.key);
     if (typeof keyName !== 'string' || keyName.length === 0) {
       throw new Error(
         `${ctx.fileName} 的接口 ${name} 含无法静态取名的成员（${member.key?.type ?? 'missing'}），fail-closed`,
+      );
+    }
+    if (strict && member.type === 'TSMethodSignature' && member.kind === 'set') {
+      throw new Error(
+        `${ctx.fileName} 的接口 ${name} 含只写 setter 成员 ${keyName}（严格接口无法核对可读字段，fail-closed）`,
       );
     }
     fields.push(keyName);
@@ -177,14 +195,58 @@ function collectInterfaceFields(decl: AstNode, ctx: InterfaceCollectionContext):
 
 function registerVariableDeclarations(decl: AstNode, scope: ModuleBlockScope, fileName: string): void {
   for (const declarator of decl.declarations ?? []) {
-    for (const name of collectBindingNames(declarator.id, fileName)) {
-      scope.valueBoundNames.add(name);
-    }
+    const names = collectBindingNames(declarator.id, fileName);
+    for (const name of names) scope.valueBoundNames.add(name);
     if (declarator.id?.type === 'Identifier') {
       const typeName = annotatedTypeNameOf(declarator.id);
-      if (typeof typeName === 'string') scope.variableTypeNames.set(declarator.id.name, typeName);
+      if (typeof typeName === 'string') {
+        scope.variableTypeNames.set(declarator.id.name, typeName);
+        continue;
+      }
     }
+    // 后声明覆盖前声明：没有简单类型注解（或解构绑定）时清掉旧记录，不能让重复 const 残留过期类型名。
+    for (const name of names) scope.variableTypeNames.delete(name);
   }
+}
+
+/** namespace 内是否有明确的值声明（const/function/class/enum/import=…）；纯 interface/type namespace 是 type-only。 */
+function statementDeclaresNamespaceValue(stmt: AstNode): boolean {
+  switch (stmt.type) {
+    case 'EmptyStatement':
+    case 'TSInterfaceDeclaration':
+    case 'TSTypeAliasDeclaration':
+      return false;
+    case 'ExportNamedDeclaration':
+    case 'ExportDefaultDeclaration': {
+      const decl = stmt.declaration;
+      return decl ? statementDeclaresNamespaceValue(decl) : false;
+    }
+    case 'ImportDeclaration': {
+      if (stmt.importKind === 'type') return false;
+      return (stmt.specifiers ?? []).some((spec: AstNode) => spec?.importKind !== 'type');
+    }
+    case 'TSImportEqualsDeclaration':
+      return stmt.importKind !== 'type';
+    case 'VariableDeclaration':
+    case 'FunctionDeclaration':
+    case 'TSDeclareFunction':
+    case 'ClassDeclaration':
+    case 'TSEnumDeclaration':
+      return true;
+    case 'TSModuleDeclaration': {
+      const id = stmt.id;
+      return id?.type === 'Identifier' && namespaceHasValueMembers(stmt);
+    }
+    default:
+      return false;
+  }
+}
+
+function namespaceHasValueMembers(decl: AstNode): boolean {
+  let body = decl.body;
+  while (body && body.type === 'TSModuleDeclaration') body = body.body;
+  if (!body || body.type !== 'TSModuleBlock') return false;
+  return (body.body ?? []).some((stmt: AstNode) => statementDeclaresNamespaceValue(stmt));
 }
 
 function registerDeclaration(
@@ -199,6 +261,7 @@ function registerDeclaration(
       const name = decl.id?.name;
       if (typeof name === 'string' && name.length > 0) scope.typeOnlyNames.add(name);
       if (exported) collectInterfaceFields(decl, interfaceCtx);
+      else interfaceCtx.nonExportedInterfaces.push(decl);
       return;
     }
     case 'TSTypeAliasDeclaration': {
@@ -219,12 +282,17 @@ function registerDeclaration(
     }
     case 'TSModuleDeclaration': {
       const id = decl.id;
-      if (id?.type === 'Identifier' && typeof id.name === 'string') scope.valueBoundNames.add(id.name);
+      if (id?.type !== 'Identifier' || typeof id.name !== 'string' || id.name.length === 0) return;
+      // 纯类型 namespace（只含 interface/type 成员）没有运行时对象，按 type-only 登记。
+      if (namespaceHasValueMembers(decl)) scope.valueBoundNames.add(id.name);
+      else scope.typeOnlyNames.add(id.name);
       return;
     }
     case 'TSImportEqualsDeclaration': {
       const id = decl.id;
-      if (id?.type === 'Identifier' && typeof id.name === 'string') scope.valueBoundNames.add(id.name);
+      if (id?.type !== 'Identifier' || typeof id.name !== 'string' || id.name.length === 0) return;
+      if (decl.importKind === 'type') scope.typeOnlyNames.add(id.name);
+      else scope.valueBoundNames.add(id.name);
       return;
     }
     default:
@@ -253,9 +321,13 @@ function registerStatementDeclarations(
       return;
     }
     case 'ImportDeclaration': {
+      const stmtTypeOnly = stmt.importKind === 'type';
       for (const spec of stmt.specifiers ?? []) {
         const localName = spec?.local?.name;
-        if (typeof localName === 'string' && localName.length > 0) scope.valueBoundNames.add(localName);
+        if (typeof localName !== 'string' || localName.length === 0) continue;
+        // `import type { X }` / `import { type X }` 的绑定没有运行时值，归入纯类型名（P2-1 import type 绕过面）。
+        if (stmtTypeOnly || spec?.importKind === 'type') scope.typeOnlyNames.add(localName);
+        else scope.valueBoundNames.add(localName);
       }
       return;
     }
@@ -286,9 +358,11 @@ export function parseAmbientModuleExports(
   }
 
   const namedExports: string[] = [];
-  const interfaceFields: Record<string, string[]> = {};
+  // 原型置空：接口名若是 `constructor` / `__proto__` 等也不会污染或命中 Object.prototype。
+  const interfaceFields: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
   let hasDefaultExport = false;
   let defaultTypeName: string | undefined;
+  let defaultExportDeclared = false;
   let moduleBlockCount = 0;
 
   const blocks: AstNode[] = [];
@@ -309,8 +383,19 @@ export function parseAmbientModuleExports(
     blocks.push(block);
   }
 
-  const strictInterfaces = options.strictInterfaces ? new Set(options.strictInterfaces) : null;
-  const interfaceCtx: InterfaceCollectionContext = { fileName, interfaceFields, strictInterfaces };
+  const strictInterfaces =
+    options.strictInterfaces === undefined ? null : new Set(options.strictInterfaces);
+  if (strictInterfaces !== null && strictInterfaces.size === 0) {
+    throw new Error(
+      `${fileName} 的 strictInterfaces 不能是空数组（会静默关闭全部 extends 核对，fail-closed）`,
+    );
+  }
+  const interfaceCtx: InterfaceCollectionContext = {
+    fileName,
+    interfaceFields,
+    strictInterfaces,
+    nonExportedInterfaces: [],
+  };
   const scope: ModuleBlockScope = {
     valueBoundNames: new Set(),
     typeOnlyNames: new Set(),
@@ -321,6 +406,23 @@ export function parseAmbientModuleExports(
   for (const block of blocks) {
     for (const stmt of block.body as AstNode[]) {
       registerStatementDeclarations(stmt, scope, fileName, interfaceCtx);
+    }
+  }
+
+  // 非导出 interface 若与 export interface 同名（TS 声明合并会改变导出形状）或命中严格名单，直接抛错。
+  for (const decl of interfaceCtx.nonExportedInterfaces) {
+    const name = decl.id?.name;
+    if (typeof name !== 'string' || name.length === 0) continue;
+    const mergesWithExport = Object.prototype.hasOwnProperty.call(interfaceFields, name);
+    const strictlyChecked = strictInterfaces !== null && strictInterfaces.has(name);
+    if (mergesWithExport || strictlyChecked) {
+      throw new Error(
+        `${fileName} 存在非导出 interface ${name}` +
+          (mergesWithExport
+            ? '与 export interface 同名（TS 声明合并会改变导出形状）'
+            : '命中严格接口名单') +
+          '，无法保证导出接口形状未被本地声明污染（fail-closed）',
+      );
     }
   }
 
@@ -345,7 +447,12 @@ export function parseAmbientModuleExports(
             `${fileName} 的 export default 必须是值声明，不能是纯类型 ${decl.type}（没有运行时默认导出）`,
           );
         }
+        if (defaultExportDeclared) {
+          throw new Error(`${fileName} 出现多个 export default（TS 只允许一个默认导出，fail-closed）`);
+        }
+        defaultExportDeclared = true;
         hasDefaultExport = true;
+        defaultTypeName = undefined;
         if (decl.type === 'Identifier' && typeof decl.name === 'string') {
           if (isLocalTypeOnlyBinding(decl.name, scope)) {
             throw new Error(`${fileName} 的 export default 指向本地纯类型 ${decl.name}（没有运行时默认导出）`);
@@ -398,6 +505,10 @@ export function parseAmbientModuleExports(
             throw new Error(`${fileName} 的导出说明符缺少导出名`);
           }
           if (name === 'default') {
+            if (defaultExportDeclared) {
+              throw new Error(`${fileName} 出现多个 export default（TS 只允许一个默认导出，fail-closed）`);
+            }
+            defaultExportDeclared = true;
             hasDefaultExport = true;
             defaultTypeName =
               !stmt.source && typeof localName === 'string'
