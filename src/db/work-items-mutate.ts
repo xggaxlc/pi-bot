@@ -22,6 +22,7 @@
  */
 import type { DatabaseSync } from 'node:sqlite';
 import type { BoardTask, ModelRef, ScheduledTaskRun, SubagentRun, ThinkingLevel } from '../domain/types.js';
+import type { WorkItemStatus } from './work-items-map.js';
 import type { WorkItemRow } from './work-items-read.js';
 import { cachedPrepare } from '../util/db.js';
 
@@ -546,4 +547,20 @@ export function pruneRoutineRows(db: DatabaseSync, keepPerSchedule: number): num
     removed += Number(skippedPool.run(id, id, keep).changes ?? 0);
   }
   return removed;
+}
+
+/**
+ * 定时运行收尾的窄写：只补 `turns` / `cost` 两列（`applyWorkStatus` 不接受这两列，§2.3 第 7 步）。
+ *
+ * D2 从 `src/runtime/routine-settle.ts` 搬来：SQL 文本、参数顺序与 plain `db.prepare` 的用法逐字保留；
+ * 不 `SET status`（状态是 `apply` 的活）。`deleteAfterRun` 已经把运行行删掉时 0 行，无害。
+ */
+export function updateRoutineRunStats(
+  db: DatabaseSync,
+  input: { turns: number | null; cost: number | null; runId: string; status: WorkItemStatus },
+): void {
+  db.prepare(
+    `UPDATE work_items SET turns = COALESCE(?, turns), cost = COALESCE(?, cost)
+               WHERE id = ? AND kind = 'routine_run' AND status = ?`,
+  ).run(input.turns, input.cost, input.runId, input.status);
 }
