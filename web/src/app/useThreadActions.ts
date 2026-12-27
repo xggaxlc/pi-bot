@@ -11,7 +11,6 @@ import { store } from '../store/state';
 import type {
   ApprovalRequest,
   BeginEditQueueItemResult,
-  CompactionPolicy,
   EditableQueuedMessage,
   MessageReply,
   QueuedEditAnchor,
@@ -22,7 +21,6 @@ import type {
 } from '../types';
 import {
   releaseTempMedia,
-  setCompaction,
   setConversationId,
   setEntries,
   setEntriesCursor,
@@ -362,14 +360,6 @@ export function useThreadActions(params: {
     [conversationId],
   );
 
-  const handleSaveCompaction = useCallback(async (policy: CompactionPolicy) => {
-    const saved = await api<{ compaction: CompactionPolicy }>('/api/settings', {
-      method: 'PUT',
-      body: { compaction: policy },
-    });
-    setCompaction(saved.compaction);
-  }, []);
-
   const handleResetThread = useCallback(async (options?: { swarmAction?: 'pause' | 'cancel' }) => {
     if (!conversationId) return;
     const preResetWatermark = transcriptWatermark(store.get().threads.entries);
@@ -488,7 +478,6 @@ export function useThreadActions(params: {
     handleReinsertQueue,
     handleEditQueue,
     handleInterruptQueue,
-    handleSaveCompaction,
     handleResetThread,
     handleAbortThread,
     handleDecideApproval,
