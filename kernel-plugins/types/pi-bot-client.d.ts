@@ -15,7 +15,7 @@ declare module 'pi-bot/client' {
 
   export type UiLocale = 'zh-Hans' | 'zh-Hant' | 'en';
   export type TranslationParams = Record<string, string | number>;
-  export type ExtensionScopeMode = 'global' | 'bots' | 'deny';
+  export type ExtensionScopeMode = 'global' | 'selected' | 'off';
 
   export interface ExtensionScope {
     scope: ExtensionScopeMode;
@@ -23,11 +23,51 @@ declare module 'pi-bot/client' {
     deny?: string[];
   }
 
+  export type BotShape = 'squircle' | 'hexagon' | 'circle' | 'cloud' | 'triangle' | 'star';
+  export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+  export interface BotAvatar {
+    shape?: BotShape;
+    icon?: string;
+    color: string;
+  }
+
+  export interface ModelRef {
+    provider: string;
+    modelId: string;
+  }
+
+  export interface PluginOverride {
+    add?: string[];
+    remove?: string[];
+    config?: Record<string, Record<string, unknown>>;
+  }
+
   export interface BotConfig {
     id: string;
     name: string;
-    title?: string;
-    [key: string]: unknown;
+    title: string;
+    avatar: BotAvatar;
+    model?: ModelRef;
+    fallbackModel?: string;
+    thinkingLevel?: ThinkingLevel;
+    acpAgentId?: string;
+    acpModel?: string;
+    acpModelPin?: unknown;
+    acpThinkingLevel?: string;
+    group?: string | null;
+    plugins?: PluginOverride;
+    security?: Record<string, unknown>;
+    overrides?: Record<string, unknown>;
+    defaultEnv?: string;
+    maxDepth?: number;
+    pinned?: boolean;
+    locked?: boolean;
+    sortOrder?: number;
+    pinnedOrder?: number;
+    createdAt: number;
+    updatedAt: number;
+    hidden?: boolean;
   }
 
   export interface ThreadAttachment {
@@ -55,29 +95,107 @@ declare module 'pi-bot/client' {
     conversationId: string;
     running: boolean;
     waitingForUser?: boolean;
-    partial?: string;
+    partial: string;
     partialThinking?: string;
     statusHint?: string;
     failure?: string;
+    tools: {
+      callId: string;
+      name: string;
+      status: string;
+      output?: string;
+      args?: Record<string, unknown>;
+      argsTruncated?: boolean;
+      argsChars?: number;
+      entryId?: string;
+    }[];
+    turns?: number;
+    maxTurns?: number;
+    contextTokens?: number;
+    contextWindow?: number;
     cacheReadTokens?: number;
-    cacheHitRatio?: number | null;
+    cacheHitRatio?: number;
     ttftMs?: number;
     tokensPerSecond?: number;
-    toolCallCount?: number;
-    [key: string]: unknown;
+    model?: ModelRef;
+    thinkingLevel?: ThinkingLevel;
+    nestedTools?: unknown[];
+    queue?: unknown[];
+    pendingQueueEdit?: unknown;
+    compactions?: unknown[];
+    compactionFailure?: unknown | null;
+    todos?: unknown[];
+    followUps?: unknown[];
+    backgroundJobs?: unknown[];
   }
 
   export interface ThreadEntry {
+    reply?: unknown;
+    replyable?: true;
     id: string;
-    conversationId?: string;
-    kind?: string;
-    role?: string;
-    ts?: number;
-    displayTs?: number;
-    text?: string;
+    conversationId: string;
+    kind: string;
+    role:
+      | 'user'
+      | 'assistant'
+      | 'tool'
+      | 'note'
+      | 'system'
+      | 'bot-message'
+      | 'task-card'
+      | 'scheduled-report'
+      | 'divider'
+      | 'bot-file'
+      | 'work-progress'
+      | 'secret-request'
+      | 'workspace-card'
+      | 'swarm-card'
+      | 'swarm-wake'
+      | 'process-summary';
+    text: string;
+    slashCommand?: unknown;
+    toolName?: string;
+    toolArgs?: Record<string, unknown>;
+    toolArgsChars?: number;
+    toolArgsTruncated?: boolean;
+    toolArgsPreview?: Record<string, unknown>;
+    isDispatch?: boolean;
+    ts: number;
+    seq: number;
+    taskId?: string;
+    failed?: boolean;
+    title?: string;
+    nestedCalls?: unknown[];
+    durationMs?: number;
+    startedAt?: number;
+    anchorSeq?: number;
+    from?: string;
+    to?: string;
+    direction?: 'request' | 'reply';
+    handoff?: boolean;
+    notice?: 'worker-round' | 'subagent-done' | 'work-batch';
+    roundStatus?: 'done' | 'unanswered' | 'cancelled';
+    status?: string;
+    cardDirection?: 'inbound' | 'outbound';
+    phase?: string;
+    summary?: string;
+    scheduleId?: string;
+    runId?: string;
+    scheduleSummary?: string;
+    trigger?: 'scheduled' | 'manual';
+    workerConversationId?: string;
+    runAt?: number;
+    error?: string;
     attachments?: ThreadAttachment[];
+    truncated?: boolean;
+    allowCustom?: boolean;
+    multiSelect?: boolean;
+    pluginData?: Record<string, unknown>;
+    standalone?: true;
     telemetry?: EntryTelemetry;
-    [key: string]: unknown;
+    thinking?: string;
+    thinkingChars?: number;
+    textChars?: number;
   }
 
   // ---- registries ----
@@ -118,6 +236,126 @@ declare module 'pi-bot/client' {
     meta?: M;
   }
 
+  export interface EntryRendererSlotProps {
+    entry: ThreadEntry;
+    activeBot: BotConfig | null;
+    allBots: BotConfig[];
+    displayTs: number;
+    onOpenLightbox?: (options: { entryId?: string; images?: ThreadAttachment[]; index: number }) => void;
+  }
+
+  export interface InspectorSectionSlotProps {
+    activeBot: BotConfig | null;
+    conversationId?: string | null;
+  }
+
+  export interface SidebarSectionSlotProps {
+    activeBot: BotConfig | null;
+    bots: BotConfig[];
+  }
+
+  export interface ChatOverlaySlotProps {
+    activeBot: BotConfig | null;
+    conversationId?: string | null;
+  }
+
+  export type PluginTabLabel = string | ((locale: UiLocale) => string);
+
+  export interface BotSettingsTabMeta {
+    id: string;
+    label: PluginTabLabel;
+    shortLabel?: PluginTabLabel;
+    icon?: React.ComponentType<{ className?: string }>;
+  }
+
+  export interface BotSettingsTabSlotProps {
+    bot: BotConfig | null;
+    active: boolean;
+    modalOpen: boolean;
+  }
+
+  export interface AppSettingsTabMeta {
+    id: string;
+    label: string;
+    group?: 'appearance' | 'extensions';
+    icon?: React.ComponentType<{ className?: string }>;
+  }
+
+  export interface AppSettingsTabSlotProps {
+    activeBot: BotConfig | null;
+    bots: BotConfig[];
+  }
+
+  export interface RuntimeMetricsSlotProps {
+    liveState: LiveStateView | null;
+    botId: string | null;
+    isAcpBot: boolean;
+  }
+
+  export interface RuntimeMetricsSlotMeta {
+    summarize?: (liveState: LiveStateView | null, locale: UiLocale) => string[];
+    hasContent?: (liveState: LiveStateView | null) => boolean;
+  }
+
+  export interface MessageFooterSlotPluginProps {
+    entry: ThreadEntry;
+    botId: string | null;
+    telemetry?: EntryTelemetry;
+  }
+
+  export interface MessageFooterSlotMeta {
+    hasContent?: (telemetry: EntryTelemetry | undefined, entry: ThreadEntry) => boolean;
+  }
+
+  export interface CoreSlotSchemaMap {
+    'entry.renderer': {
+      shape: 'keyed';
+      props: EntryRendererSlotProps;
+      meta: Record<string, unknown>;
+    };
+    'inspector.section': {
+      shape: 'list';
+      props: InspectorSectionSlotProps;
+      meta: Record<string, unknown>;
+    };
+    'sidebar.section': {
+      shape: 'list';
+      props: SidebarSectionSlotProps;
+      meta: Record<string, unknown>;
+    };
+    'chat.overlay': {
+      shape: 'list';
+      props: ChatOverlaySlotProps;
+      meta: Record<string, unknown>;
+    };
+    'bot.settings.tab': {
+      shape: 'keyed';
+      props: BotSettingsTabSlotProps;
+      meta: BotSettingsTabMeta;
+    };
+    'app.settings.tab': {
+      shape: 'keyed';
+      props: AppSettingsTabSlotProps;
+      meta: AppSettingsTabMeta;
+    };
+    'runtime.metrics': {
+      shape: 'list';
+      props: RuntimeMetricsSlotProps;
+      meta: RuntimeMetricsSlotMeta;
+    };
+    'message.footer': {
+      shape: 'list';
+      props: MessageFooterSlotPluginProps;
+      meta: MessageFooterSlotMeta;
+    };
+  }
+
+  export type CoreSlotName = keyof CoreSlotSchemaMap;
+
+  export type ChainSlotProps<P> = P & {
+    next: () => React.ReactNode;
+  };
+
   export interface ScopedSlotRegistry {
     register<P = any, M = Record<string, unknown>>(options: SlotRegistrationOptions<P, M>): () => void;
     registerSingle<P = any, M = Record<string, unknown>>(
@@ -138,14 +376,27 @@ declare module 'pi-bot/client' {
     ): () => void;
     registerChain<P = any, M = Record<string, unknown>>(
       slot: string,
-      component: React.ComponentType<P & { next: () => React.ReactNode }>,
+      component: React.ComponentType<ChainSlotProps<P>>,
       options?: SlotHelperOptions<M>,
     ): () => void;
+    getSingle<K extends CoreSlotName>(
+      slot: K,
+    ): SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']> | undefined;
     getSingle<P = any, M = Record<string, unknown>>(slot: string): SlotEntry<P, M> | undefined;
+    getList<K extends CoreSlotName>(
+      slot: K,
+    ): readonly SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']>[];
     getList<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<P, M>[];
+    getKeyed<K extends CoreSlotName>(
+      slot: K,
+      key: string,
+    ): SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']> | undefined;
     getKeyed<P = any, M = Record<string, unknown>>(slot: string, key: string): SlotEntry<P, M> | undefined;
+    getKeyedEntries<K extends CoreSlotName>(
+      slot: K,
+    ): readonly SlotEntry<CoreSlotSchemaMap[K]['props'], CoreSlotSchemaMap[K]['meta']>[];
     getKeyedEntries<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<P, M>[];
-    getChain<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<P & { next: () => React.ReactNode }, M>[];
+    getChain<P = any, M = Record<string, unknown>>(slot: string): readonly SlotEntry<ChainSlotProps<P>, M>[];
     subscribe(listener: () => void): () => void;
     getVersion(): number;
   }
@@ -264,7 +515,17 @@ declare module 'pi-bot/client' {
     tDynamic: (key: string, fallback: string, params?: TranslationParams) => string;
   };
 
-  export function cn(...inputs: Array<string | false | null | undefined>): string;
+  export type ClassValue =
+    | ClassValue[]
+    | Record<string, unknown>
+    | string
+    | number
+    | bigint
+    | null
+    | boolean
+    | undefined;
+
+  export function cn(...inputs: ClassValue[]): string;
 
   export function copyText(text: string): Promise<boolean>;
 
@@ -339,7 +600,9 @@ declare module 'pi-bot/client' {
     className?: string;
   }
 
-  export class ErrorBoundary extends React.Component<ErrorBoundaryProps> {}
+  export class ErrorBoundary extends React.Component<ErrorBoundaryProps> {
+    reset: () => void;
+  }
 
   export interface HintProps {
     label: React.ReactNode;
@@ -444,29 +707,85 @@ declare module 'pi-bot/client' {
 
   // ---- theme bridge ----
 
-  export interface ThemePackLike {
+  export type ThemeMode = 'auto' | 'light' | 'dark';
+  export type ThemePresetId = string;
+  export type ThemeBotIconSurface =
+    | 'solid'
+    | 'tinted-duotone'
+    | 'mono-hairline'
+    | 'soft-card'
+    | 'circle';
+  export type ThemeAvatarShape = 'squircle' | 'rounded' | 'circle';
+
+  export interface ThemeIconPackConfig {
+    surface: ThemeBotIconSurface;
+    shape?: ThemeAvatarShape;
+    solidFg?: string;
+    strokeScale?: number;
+    duotoneFillOpacity?: number;
+  }
+
+  export interface ThemeChromeConfig {
+    cardTopAccent?: boolean;
+  }
+
+  export interface ThemeRadiiConfig {
+    xs?: string;
+    sm?: string;
+    md?: string;
+    lg?: string;
+    xl?: string;
+    '2xl'?: string;
+  }
+
+  export interface ThemePackSwatch {
+    light: string;
+    dark: string;
+    accent: string;
+  }
+
+  export interface ThemePack {
     id: string;
-    [key: string]: unknown;
+    label: string;
+    description: string;
+    swatch?: ThemePackSwatch;
+    light: Record<string, string>;
+    dark: Record<string, string>;
+    radii?: ThemeRadiiConfig;
+    iconPack?: ThemeIconPackConfig;
+    chrome?: ThemeChromeConfig;
+    css?: string;
+  }
+
+  export interface UseThemeModeResult {
+    mode: ThemeMode;
+    isDark: boolean;
+    setMode: (next: ThemeMode) => void;
+    cycleMode: () => void;
   }
 
   export interface ThemeApi {
-    registerThemePack(pack: ThemePackLike): () => void;
-    getRegisteredThemePacks(): readonly ThemePackLike[];
-    getThemePack(id?: string): ThemePackLike | undefined;
+    registerThemePack(pack: ThemePack): () => void;
+    getRegisteredThemePacks(): readonly ThemePack[];
+    getThemePack(id?: string): ThemePack | undefined;
     subscribeThemePacks(listener: () => void): () => void;
-    useThemePacks(): readonly ThemePackLike[];
-    useActiveThemePack(): ThemePackLike | undefined;
-    useThemePack(): ThemePackLike;
+    useThemePacks(): readonly ThemePack[];
+    useActiveThemePack(): ThemePack | undefined;
+    useThemePack(): ThemePack;
     getStoredThemePreset(): string;
-    setStoredThemePreset(id: string): void;
+    setStoredThemePreset(id: ThemePresetId): void;
     useThemePreset(): { preset: string; setPreset: (next: string) => void };
-    applyThemeToDocument(mode: 'light' | 'dark' | 'system', systemDark?: boolean, options?: unknown): boolean;
-    applyThemePresetToDocument(preset: string, mode?: 'light' | 'dark' | 'system'): void;
+    applyThemeToDocument(
+      mode: ThemeMode,
+      systemDark?: boolean,
+      options?: { unregisteredGraceMs?: number; persistSnapshot?: boolean },
+    ): boolean;
+    applyThemePresetToDocument(preset: ThemePresetId, mode?: ThemeMode): void;
     persistThemeBootSnapshot(extraAttrs?: Record<string, string>, extraCss?: string): void;
-    getStoredTheme(): 'light' | 'dark' | 'system';
-    setStoredTheme(mode: 'light' | 'dark' | 'system'): boolean;
-    useThemeMode(): { mode: 'light' | 'dark' | 'system'; isDark: boolean; setMode: (mode: 'light' | 'dark' | 'system') => void };
-    resolveIsDark(mode: 'light' | 'dark' | 'system', systemDark?: boolean): boolean;
+    getStoredTheme(): ThemeMode;
+    setStoredTheme(mode: ThemeMode): boolean;
+    useThemeMode(): UseThemeModeResult;
+    resolveIsDark(mode: ThemeMode, systemDark?: boolean): boolean;
     DEFAULT_THEME_PRESET: string;
     THEME_STORAGE_KEY: string;
     THEME_PRESET_STORAGE_KEY: string;

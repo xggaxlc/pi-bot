@@ -621,7 +621,10 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   );
   const dtsModuleStart = dtsSource.indexOf("declare module 'pi-bot/client'");
   assert.ok(dtsModuleStart >= 0, 'pi-bot-client.d.ts 缺少 declare module \'pi-bot/client\'');
-  const dtsModuleBody = dtsSource.slice(dtsModuleStart);
+  // 只取该 ambient module 自己的顶层闭合块，避免后续同文件追加其它 declare module 被误扫。
+  const dtsModuleEnd = dtsSource.indexOf('\n}', dtsModuleStart);
+  assert.ok(dtsModuleEnd > dtsModuleStart, 'pi-bot-client.d.ts 的 declare module \'pi-bot/client\' 未闭合');
+  const dtsModuleBody = dtsSource.slice(dtsModuleStart, dtsModuleEnd + 2);
   const dtsExports = Array.from(
     dtsModuleBody.matchAll(/^\s*export\s+(?:declare\s+)?(?:const|let|var|function|class|enum)\s+([A-Za-z_$][\w$]*)/gm),
     (m) => m[1]!,
