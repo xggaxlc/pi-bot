@@ -20,6 +20,7 @@ interface KernelPluginCardProps {
   configDraft: Record<string, unknown>;
   backups: KernelPluginBackupItem[];
   backupsLoading?: boolean;
+  backupsStale?: boolean;
   bots: BotConfig[];
   onToggleExpand: (plugin: KernelPluginView) => void;
   onReload: (id: string) => void;
@@ -29,6 +30,7 @@ interface KernelPluginCardProps {
   ) => void;
   onInstallDeps: (id: string) => void;
   onRollback: (id: string, stamp?: string) => void;
+  onRetryBackups?: (id: string) => void;
   onRequestUninstall: (plugin: KernelPluginView) => void;
   onScopeDraftChange: (id: string, next: ExtensionScope) => void;
   onConfigDraftChange: (id: string, next: Record<string, unknown>) => void;
@@ -57,12 +59,14 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
   configDraft,
   backups,
   backupsLoading = false,
+  backupsStale = false,
   bots,
   onToggleExpand,
   onReload,
   onUpdate,
   onInstallDeps,
   onRollback,
+  onRetryBackups,
   onRequestUninstall,
   onScopeDraftChange,
   onConfigDraftChange,
@@ -329,16 +333,39 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
                 </button>
               )}
               {backups.length > 0 && (
-                <button
-                  type="button"
-                  disabled={busy || backupsLoading}
-                  onClick={() => onRollback(plugin.id, backups[0]?.stamp)}
-                  title={backupsLoading ? undefined : backups[0]?.stamp}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                  <span>{t('kplug.rollback')}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={busy || backupsLoading || backupsStale}
+                    onClick={() => {
+                      if (backupsLoading || backupsStale) return;
+                      onRollback(plugin.id, backups[0]?.stamp);
+                    }}
+                    title={
+                      backupsLoading
+                        ? undefined
+                        : backupsStale
+                          ? t('kplug.rollbackStaleHint')
+                          : backups[0]?.stamp
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{t('kplug.rollback')}</span>
+                  </button>
+                  {backupsStale && !backupsLoading && onRetryBackups && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onRetryBackups(plugin.id)}
+                      data-kernel-plugin-retry-backups={plugin.id}
+                      title={t('kplug.rollbackStaleHint')}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <span>{t('kplug.retryBackups')}</span>
+                    </button>
+                  )}
+                </>
               )}
               <button
                 type="button"

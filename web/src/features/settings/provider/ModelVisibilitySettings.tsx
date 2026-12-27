@@ -5,7 +5,7 @@ import { setGlobalSettingsValues } from '../../../app/appStore';
 import { api } from '../../../lib/api';
 import { t as translate, useI18n } from '../../../lib/i18n';
 import { groupModelOptions } from '../../../lib/modelGroups';
-import { modelLabel, modelTag } from '../../../lib/modelIdentity';
+import { disambiguateModelItems, modelLabel, modelTag } from '../../../lib/modelIdentity';
 import { useSlice } from '../../../store/useStore';
 import type { ModelInfo, SettingsPayload } from '../../../types';
 import { Button } from '../../../ui/Button';
@@ -56,20 +56,50 @@ export function ClearVisibleModels({
 
 interface VisibleModelRowProps {
   model: Pick<ModelInfo, 'id' | 'name'>;
+  label?: string;
+  tag?: string;
   checked: boolean;
   disabled?: boolean;
   onChange: (checked: boolean) => void;
 }
 
 /**
+ * Build per-group display items for the visibility checklist using the same collision
+ * disambiguation as `ModelSelector`, while preserving the full `modelVisibilityKey` for saving.
+ */
+export function buildVisibleModelItems(groupModels: readonly ModelInfo[]) {
+  const modelByKey = new Map<string, ModelInfo>();
+  const items = disambiguateModelItems(
+    groupModels.map((model) => {
+      const key = modelVisibilityKey(model);
+      modelByKey.set(key, model);
+      return {
+        key,
+        label: modelLabel(model),
+        meta: modelTag(model),
+      };
+    }),
+    (item) => modelByKey.get(item.key)?.id ?? '',
+  );
+  return items.map((item) => ({
+    key: item.key,
+    model: modelByKey.get(item.key)!,
+    label: item.label,
+    tag: item.meta,
+  }));
+}
+
+/**
  * 勾选列表中的单个模型行。
  *
  * 与聊天窗口 ModelSelector 保持一致：主文本用去前缀后的 `modelLabel`，
- * 右侧仅在 `modelTag` 有值（id 带渠道前缀且名称尚未包含）时显示渠道前缀徽标，
- * 避免同一自定义厂商下不同渠道前缀的同名模型无法区分。
+ * 右侧仅在 `modelTag` 或组内消歧结果有值时显示徽标，
+ * 避免同一自定义厂商下不同渠道前缀或裸 ID 的同名模型无法区分。
  */
-export function VisibleModelRow({ model, checked, disabled, onChange }: VisibleModelRowProps) {
+export function VisibleModelRow({ model, label, tag: tagOverride, checked, disabled, onChange }: VisibleModelRowProps) {
   const tag = modelTag(model);
+  const displayTag = tagOverride ?? tag;
+  const displayLabel = label ?? modelLabel(model);
   return (
     <label className="flex min-w-0 cursor-pointer items-center gap-2 rounded px-2 py-1.5 hover:bg-[var(--bg-hover)]" title={model.id}>
       <input
@@ -79,13 +109,13 @@ export function VisibleModelRow({ model, checked, disabled, onChange }: VisibleM
         disabled={disabled}
         onChange={(event) => onChange(event.target.checked)}
       />
-      <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">{modelLabel(model)}</span>
-      {tag && (
+      <span className="min-w-0 flex-1 truncate text-[var(--text-primary)]">{displayLabel}</span>
+      {displayTag && (
         <span
-          title={tag}
+          title={displayTag}
           className="ml-auto max-w-[120px] shrink-0 truncate whitespace-nowrap rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]"
         >
-          {tag}
+          {displayTag}
         </span>
       )}
     </label>
@@ -191,18 +221,17 @@ export function ModelVisibilitySettings() {
           {groups.map((group) => (
             <fieldset key={group.provider} className="min-w-0">
               <legend title={group.provider} className="px-2 py-1 font-semibold text-[var(--text-muted)]">{group.label}</legend>
-              {group.models.map((model) => {
-                const key = modelVisibilityKey(model);
-                return (
-                  <VisibleModelRow
-                    key={key}
-                    model={model}
-                    checked={selected === null || selected.has(key)}
-                    disabled={saving}
-                    onChange={(checked) => toggle(key, checked)}
-                  />
-                );
-              })}
+              {buildVisibleModelItems(group.models).map(({ key, model, label, tag }) => (
+                <VisibleModelRow
+                  key={key}
+                  model={model}
+                  label={label}
+                  tag={tag}
+                  checked={selected === null || selected.has(key)}
+                  disabled={saving}
+                  onChange={(checked) => toggle(key, checked)}
+                />
+              ))}
             </fieldset>
           ))}
         </div>

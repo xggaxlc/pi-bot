@@ -3,11 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   KernelCreatorImportPackageResult,
+  KernelCreatorTestResult,
   KernelPluginManifest,
   KernelPluginValidationReport,
 } from '../contracts/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { createZip, readZip } from '../util/zip.js';
+import { checkStaticDraftEntryExports, runDryRunInWorker } from './creator-dry-run.js';
 import { MAX_DRAFT_FILE_BYTES } from './creator-validate.js';
 import { hasDeclaredDependencies } from './deps.js';
 import { validateKernelPluginManifest } from './manifest.js';
@@ -395,6 +397,89 @@ export async function importDraftZip(
       dependencies: prepared.dependencies,
       hasDevDependencies: prepared.hasDevDependencies,
       extraWarnings: prepared.warnings,
+    });
+  });
+}
+
+export async function testDraftLocked(
+  deps: {
+    kernel: PluginKernel;
+    draftsDir: string;
+    dryRunTimeoutMs: number;
+    runWithPluginLock: <T>(id: string, fn: () => Promise<T>) => Promise<T>;
+    validateDirectory: (dir: string, expectedId: string) => Promise<KernelPluginValidationReport>;
+  },
+  input: {
+    id: string;
+    dryRunMount?: boolean;
+    config?: Record<string, unknown>;
+    draftHash?: string;
+  },
+): Promise<KernelCreatorTestResult> {
+  const id = assertSafePluginId(input.id);
+  if (deps.kernel.isSafeMode()) {
+    return {
+      ok: false,
+      id,
+      errors: ['安全模式（PI_BOT_SAFE_MODE=1）下禁止测试内核插件草稿'],
+      warnings: [],
+    };
+  }
+
+  return await deps.runWithPluginLock(id, async () => {
+    const draftDir = path.join(deps.draftsDir, id);
+    if (!fs.existsSync(draftDir)) {
+      return {
+        ok: false,
+        id,
+        ...(input.draftHash !== undefined ? { code: 'draft_changed' as const } : {}),
+        errors: [`Draft directory not found for kernel plugin '${id}'`],
+        warnings: [],
+      };
+    }
+    const stale = checkDraftHashMismatch(id, draftDir, input.draftHash);
+    if (stale) return stale;
+
+    const report = await deps.validateDirectory(draftDir, id);
+    if (!report.ok || !report.manifest) {
+      return {
+        ok: false,
+        id,
+        errors: report.errors,
+        warnings: report.warnings,
+        ...(report.manifest ? { manifest: report.manifest } : {}),
+        ...(report.missingServices ? { missingServices: report.missingServices } : {}),
+        ...(report.clientBundleBytes !== undefined ? { clientBundleBytes: report.clientBundleBytes } : {}),
+        ...(report.clientBundleHash !== undefined ? { clientBundleHash: report.clientBundleHash } : {}),
+      };
+    }
+
+    const liveServiceNames = deps.kernel.listServices().map((s) => s.name);
+
+    // Static export check (ZERO user code execution) when dryRunMount is not explicitly requested.
+    if (input.dryRunMount !== true) {
+      return await checkStaticDraftEntryExports({
+        id,
+        draftDir,
+        manifest: report.manifest,
+        liveServices: new Set(liveServiceNames),
+        warnings: report.warnings,
+        clientBundleBytes: report.clientBundleBytes,
+        clientBundleHash: report.clientBundleHash,
+      });
+    }
+
+    // Isolated worker dry-run mount with hard timeout and guaranteed tmpRoot cleanup.
+    return await runDryRunInWorker({
+      id,
+      draftDir,
+      manifest: report.manifest,
+      overrideConfig: input.config,
+      liveServices: liveServiceNames,
+      warnings: report.warnings,
+      timeoutMs: deps.dryRunTimeoutMs,
+      clientBundleBytes: report.clientBundleBytes,
+      clientBundleHash: report.clientBundleHash,
     });
   });
 }
