@@ -7,6 +7,7 @@ import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot
 import { PI_BOT_CLIENT_EXPORTS } from '../src/contracts/kernel-client.js';
 import * as contractsBarrel from '../src/contracts/index.js';
 import { renderer } from './helpers/web-render.js';
+import { parseAmbientModuleExports } from './helpers/dts-module-exports.js';
 
 installSsrDialogPortal();
 
@@ -615,24 +616,28 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   );
 
   // 5) kernel-plugins/types/pi-bot-client.d.ts 的值导出（运行时具名导出）必须与契约一致。
-  const dtsSource = fs.readFileSync(
-    path.join(repoRoot, 'kernel-plugins', 'types', 'pi-bot-client.d.ts'),
-    'utf8',
+  //    用 AST 解析（不用正则切片）：注释/字符串里的假声明不算数；多个同名 declare module 块会被
+  //    TS 声明合并，必须全部收出来并断言只允许一块（见 test/helpers/dts-module-exports.ts）。
+  const dtsPath = path.join(repoRoot, 'kernel-plugins', 'types', 'pi-bot-client.d.ts');
+  const dts = parseAmbientModuleExports(fs.readFileSync(dtsPath, 'utf8'), 'pi-bot/client', dtsPath);
+  assert.equal(
+    dts.moduleBlockCount,
+    1,
+    "kernel-plugins/types/pi-bot-client.d.ts 必须且只能有一个 declare module 'pi-bot/client' 块（多个同名块会被 TS 声明合并，绕开导出清单核对）",
   );
-  const dtsModuleStart = dtsSource.indexOf("declare module 'pi-bot/client'");
-  assert.ok(dtsModuleStart >= 0, 'pi-bot-client.d.ts 缺少 declare module \'pi-bot/client\'');
-  // 只取该 ambient module 自己的顶层闭合块，避免后续同文件追加其它 declare module 被误扫。
-  const dtsModuleEnd = dtsSource.indexOf('\n}', dtsModuleStart);
-  assert.ok(dtsModuleEnd > dtsModuleStart, 'pi-bot-client.d.ts 的 declare module \'pi-bot/client\' 未闭合');
-  const dtsModuleBody = dtsSource.slice(dtsModuleStart, dtsModuleEnd + 2);
-  const dtsExports = Array.from(
-    dtsModuleBody.matchAll(/^\s*export\s+(?:declare\s+)?(?:const|let|var|function|class|enum)\s+([A-Za-z_$][\w$]*)/gm),
-    (m) => m[1]!,
+  assert.equal(
+    new Set(dts.namedExports).size,
+    dts.namedExports.length,
+    'pi-bot-client.d.ts 不得重复声明同名导出',
   );
-  assert.equal(new Set(dtsExports).size, dtsExports.length, 'pi-bot-client.d.ts 不得重复声明同名导出');
   assert.deepEqual(
-    [...dtsExports].sort(),
+    [...dts.namedExports].sort(),
     [...contractExports].sort(),
     'kernel-plugins/types/pi-bot-client.d.ts 的导出名单必须与 PI_BOT_CLIENT_EXPORTS 一致',
+  );
+  assert.equal(
+    dts.hasDefaultExport,
+    true,
+    'kernel-plugins/types/pi-bot-client.d.ts 必须声明 export default（client-bundler 生成 export default __mod.default ?? __mod，运行时 default 是 SDK 命名空间对象）',
   );
 });
