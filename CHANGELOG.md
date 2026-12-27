@@ -1,5 +1,19 @@
 
 
+## v0.46.1 — 2026-12-28
+
+### 更新内容
+
+- 修复 cc-remote 插件保存期间的新输入被清空、自检结果显示旧目标、冲突后手动刷新仍展示旧表单的问题；手动刷新现在同步未修改的字段、保留本地编辑并给出提示
+- 修复 cc-remote 插件在安装轮询或切换语言时，手动刷新结果被并发请求顶掉、旧错误提示不消失、隐藏路径被误报未保存编辑的问题
+- 修复外部 MCP 工具箱 memory_search 的 limit 说明与实际条数不一致：每类来源各自最多返回整数 1–30 条（scope 为 all 时最多 2 倍），小数或越界参数直接给出明确提示，不再报数据库错误
+- 开发侧：CI 测试改为 6 个分片并新增汇总检查、缓存固定版本 ripgrep；放宽一处冷启动测试超时
+
+- ci(test): 6 test shards, always() test-gate summary job, cached sha256-pinned ripgrep (#1162)
+- test(cc-remote): widen preflight lock-release doctor timeout for cold start (#1163)
+- fix(kernel-plugins): 修 #1164 cc-remote 草稿同步 + #1165 memory_search limit 契约 (#1166)
+- fix(cc-remote): isolate draft sync seq, clear stale errors, ignore hidden customCommand (#1167)
+
 ## v0.46.0 — 2026-12-27
 
 ### 更新内容
