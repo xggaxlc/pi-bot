@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
-import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
+import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
+import { PI_BOT_CLIENT_EXPORTS } from '../src/contracts/kernel-client.js';
+import * as contractsBarrel from '../src/contracts/index.js';
 import { renderer } from './helpers/web-render.js';
 
 installSsrDialogPortal();
@@ -516,21 +518,67 @@ test('已渲染的工具标签订阅 toolLabelsRegistry：插件晚注册后无�
   }
 });
 
-test('platformModules.ts and src/kernel/client-bundler.ts export exact same pi-bot/client keys', () => {
-  const bundlerSource = fs.readFileSync(
-    path.resolve('src/kernel/client-bundler.ts'),
+test('pi-bot/client 导出清单四方一致：contracts 常量 = client-bundler = platformModules 运行时 = docs 名单', () => {
+  // 1) 单一事实来源：src/contracts/kernel-client.ts（纯常量、无 import）。
+  const contractExports = [...PI_BOT_CLIENT_EXPORTS];
+  assert.strictEqual(
+    contractsBarrel.PI_BOT_CLIENT_EXPORTS,
+    PI_BOT_CLIENT_EXPORTS,
+    'src/contracts/index.ts 必须 re-export 同一个 PI_BOT_CLIENT_EXPORTS 引用',
+  );
+  assert.equal(new Set(contractExports).size, contractExports.length, 'PI_BOT_CLIENT_EXPORTS 不得有重复项');
+  const contractSource = fs.readFileSync(
+    path.join(repoRoot, 'src', 'contracts', 'kernel-client.ts'),
     'utf8',
   );
-  const match = bundlerSource.match(
-    /'pi-bot\/client':\s*buildSharedShim\(\s*'pi-bot\/client',\s*\[([\s\S]*?)\],\s*true,\s*\)/,
+  assert.equal(
+    /^\s*import\s/m.test(contractSource),
+    false,
+    'src/contracts/kernel-client.ts 必须保持纯常量契约（无 import）',
   );
-  assert.ok(match, 'Could not locate pi-bot/client shim export list in client-bundler.ts');
-  const shimExports = Array.from(match[1]!.matchAll(/'([^']+)'/g), (m) => m[1]!);
 
+  // 2) src/kernel/client-bundler.ts 必须直接引用契约常量，不许再手写一份清单。
+  const bundlerSource = fs.readFileSync(
+    path.join(repoRoot, 'src', 'kernel', 'client-bundler.ts'),
+    'utf8',
+  );
+  const shimCall = bundlerSource.match(
+    /'pi-bot\/client':\s*buildSharedShim\(\s*'pi-bot\/client',\s*([\s\S]*?),\s*true,?\s*\)/,
+  );
+  assert.ok(shimCall, 'Could not locate pi-bot/client shim export list in client-bundler.ts');
+  const shimArg = shimCall[1]!.trim();
+  assert.match(
+    shimArg,
+    /^(?:PI_BOT_CLIENT_EXPORTS|\[\s*\.\.\.PI_BOT_CLIENT_EXPORTS\s*\])$/,
+    `client-bundler 的 pi-bot/client shim 必须直接使用 PI_BOT_CLIENT_EXPORTS，实际为：${shimArg}`,
+  );
+  assert.match(
+    bundlerSource,
+    /import\s*\{[^}]*\bPI_BOT_CLIENT_EXPORTS\b[^}]*\}\s*from\s*['"]\.\.\/contracts\/kernel-client\.js['"]/,
+    'client-bundler 应从 ../contracts/kernel-client.js 引入 PI_BOT_CLIENT_EXPORTS',
+  );
+  const bundlerExports = [...PI_BOT_CLIENT_EXPORTS];
+
+  // 3) 运行时：createPlatformModules()['pi-bot/client'] 的 keys 必须等于契约名单 + default。
   const modules = createPlatformModules();
-  const sdkKeys = Object.keys(modules['pi-bot/client']).filter((k) => k !== 'default');
-
-  assert.deepEqual([...shimExports].sort(), [...sdkKeys].sort());
+  const clientModule = modules['pi-bot/client'];
+  const runtimeKeys = Object.keys(clientModule).sort();
+  assert.deepEqual(
+    runtimeKeys,
+    [...contractExports, 'default'].sort(),
+    'createPlatformModules() 的 pi-bot/client keys 必须与契约名单一致（含 default）',
+  );
+  const sdkKeys = Object.keys(clientModule).filter((k) => k !== 'default');
+  const sdk = clientModule.default;
+  assert.ok(sdk, 'pi-bot/client 必须导出 default');
+  assert.deepEqual(
+    Object.keys(sdk).sort(),
+    [...contractExports].sort(),
+    'pi-bot/client 的 default sdk 对象 keys 必须与契约名单一致',
+  );
+  for (const name of contractExports) {
+    assert.notEqual(clientModule[name], undefined, `${name} value must be defined`);
+  }
   for (const name of [
     'Surface',
     'ConfirmDialog',
@@ -542,7 +590,27 @@ test('platformModules.ts and src/kernel/client-bundler.ts export exact same pi-b
     'toolLabels',
   ]) {
     assert.ok(sdkKeys.includes(name), `missing ${name} in platformModules`);
-    assert.ok(shimExports.includes(name), `missing ${name} in client-bundler shim`);
-    assert.notEqual(modules['pi-bot/client'][name], undefined, `${name} value must be defined`);
+    assert.ok(bundlerExports.includes(name), `missing ${name} in client-bundler shim`);
+    assert.notEqual(clientModule[name], undefined, `${name} value must be defined`);
   }
+
+  // 4) docs/kernel-plugins.md 第 5 节的导出名单与契约一致（容忍反引号/顿号/逗号等排版差异）。
+  const docsSource = fs.readFileSync(path.join(repoRoot, 'docs', 'kernel-plugins.md'), 'utf8');
+  const docLine = docsSource
+    .split(/\r?\n/)
+    .find((line) => /^\s*[-*]\s+`pi-bot\/client`\s*[（(]?\s*导出/.test(line));
+  assert.ok(docLine, 'docs/kernel-plugins.md 找不到 pi-bot/client 导出名单');
+  const afterExport = docLine.slice(docLine.indexOf('导出') + '导出'.length);
+  const closing = Math.max(afterExport.lastIndexOf('）'), afterExport.lastIndexOf(')'));
+  const listText = closing >= 0 ? afterExport.slice(0, closing) : afterExport;
+  const backticked = Array.from(listText.matchAll(/`([^`]+)`/g), (m) => m[1]!.trim());
+  const docExports = (backticked.length > 0
+    ? backticked
+    : listText.split(/[、,，]/).map((part) => part.trim().replace(/^[`'"]+|[`'"]+$/g, ''))
+  ).filter((name) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name));
+  assert.deepEqual(
+    [...docExports].sort(),
+    [...contractExports].sort(),
+    'docs/kernel-plugins.md 的 pi-bot/client 导出名单必须与契约一致',
+  );
 });
