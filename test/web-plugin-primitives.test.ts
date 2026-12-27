@@ -518,7 +518,7 @@ test('已渲染的工具标签订阅 toolLabelsRegistry：插件晚注册后无�
   }
 });
 
-test('pi-bot/client 导出清单四方一致：contracts 常量 = client-bundler = platformModules 运行时 = docs 名单', () => {
+test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler = platformModules 运行时 = docs 名单 = kernel-plugins 类型桥', () => {
   // 1) 单一事实来源：src/contracts/kernel-client.ts（纯常量、无 import）。
   const contractExports = [...PI_BOT_CLIENT_EXPORTS];
   assert.strictEqual(
@@ -612,5 +612,24 @@ test('pi-bot/client 导出清单四方一致：contracts 常量 = client-bundler
     [...docExports].sort(),
     [...contractExports].sort(),
     'docs/kernel-plugins.md 的 pi-bot/client 导出名单必须与契约一致',
+  );
+
+  // 5) kernel-plugins/types/pi-bot-client.d.ts 的值导出（运行时具名导出）必须与契约一致。
+  const dtsSource = fs.readFileSync(
+    path.join(repoRoot, 'kernel-plugins', 'types', 'pi-bot-client.d.ts'),
+    'utf8',
+  );
+  const dtsModuleStart = dtsSource.indexOf("declare module 'pi-bot/client'");
+  assert.ok(dtsModuleStart >= 0, 'pi-bot-client.d.ts 缺少 declare module \'pi-bot/client\'');
+  const dtsModuleBody = dtsSource.slice(dtsModuleStart);
+  const dtsExports = Array.from(
+    dtsModuleBody.matchAll(/^\s*export\s+(?:declare\s+)?(?:const|let|var|function|class|enum)\s+([A-Za-z_$][\w$]*)/gm),
+    (m) => m[1]!,
+  );
+  assert.equal(new Set(dtsExports).size, dtsExports.length, 'pi-bot-client.d.ts 不得重复声明同名导出');
+  assert.deepEqual(
+    [...dtsExports].sort(),
+    [...contractExports].sort(),
+    'kernel-plugins/types/pi-bot-client.d.ts 的导出名单必须与 PI_BOT_CLIENT_EXPORTS 一致',
   );
 });

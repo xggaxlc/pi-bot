@@ -392,7 +392,7 @@ export function mergeIconPack(d: PackDef, opts: BuildPackOptions): ThemeIconPack
     // When user overrides surface explicitly, platform resets strokeScale to 1 via surfaceOverride semantics;
     // keep duotoneFillOpacity reasonable.
     if (opts.iconSurface === 'solid') base.solidFg = '#ffffff';
-    else if (base.solidFg && opts.iconSurface !== 'solid') delete base.solidFg;
+    else if (base.solidFg) delete base.solidFg;
   }
   if (opts.iconShape) {
     base.shape = opts.iconShape;
