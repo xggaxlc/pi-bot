@@ -1,7 +1,6 @@
 import child_process from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   isStableReleaseTag,
   joinChangelogRange,
@@ -79,37 +78,7 @@ export interface UpdateCheckResult {
   unpublishedMaster?: UnpublishedMasterInfo;
 }
 
-/**
- * Locate the root of the pi-bot repository.
- */
-export function findRepoRoot(startDir?: string): string {
-  if (startDir && fs.existsSync(startDir)) {
-    return path.resolve(startDir);
-  }
-  if (process.env.PI_BOT_REPO_ROOT && fs.existsSync(process.env.PI_BOT_REPO_ROOT)) {
-    return path.resolve(process.env.PI_BOT_REPO_ROOT);
-  }
-  try {
-    const currentFile = fileURLToPath(import.meta.url);
-    let dir = path.dirname(currentFile);
-    while (dir && dir !== path.dirname(dir)) {
-      if (fs.existsSync(path.join(dir, '.git'))) {
-        return dir;
-      }
-      dir = path.dirname(dir);
-    }
-    dir = path.dirname(currentFile);
-    while (dir && dir !== path.dirname(dir)) {
-      if (fs.existsSync(path.join(dir, 'package.json'))) {
-        return dir;
-      }
-      dir = path.dirname(dir);
-    }
-  } catch {
-    // fallback to cwd
-  }
-  return process.cwd();
-}
+export { findRepoRoot } from '../../util/runtime-info.js';
 
 /**
  * Synchronous git command runner with timeout and error handling.

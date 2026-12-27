@@ -15,7 +15,7 @@
  *    按 vite 习惯写 import 的人拿到的环不能因为「不是相对路径」而消失；`.d.ts` 也必须能命中，一个纯类型
  *    边界文件不该把门禁变红。
  * 2. **禁止的跨层导入**（`src/db → src/runtime`、`src/runtime → plugins/{external-content,net-guard}`、
- *    `src/routes|src/runtime → src/cli`）。这三条现在**都有存量违规**，所以走基线登记：基线里有的照旧，
+ *    `src/routes|src/runtime|src/server → src/cli`）。这三条现在**都有存量违规**，所以走基线登记：基线里有的照旧，
  *    新增一条就红；修掉一条却忘了从基线里划掉，也红（否则守卫留着一个洞，以后可以悄悄还回来）。
  * 3. **单文件行数棘轮**。已在基线里的文件不许再长，不在基线里的文件不许新增超过 {@link MAX_LINES} 行。
  *    掉到阈值以下的行数条目算过时，必须划掉。
@@ -82,8 +82,8 @@ const IMPORT_RULES = [
   },
   {
     id: 'no-cli-from-server',
-    title: 'src/routes / src/runtime 不得依赖 src/cli',
-    from: [/^src\/routes(?:\.ts$|\/)/, /^src\/runtime(?:\.ts$|\/)/],
+    title: 'src/routes / src/runtime / src/server 不得依赖 src/cli',
+    from: [/^src\/routes(?:\.ts$|\/)/, /^src\/runtime(?:\.ts$|\/)/, /^src\/server(?:\.ts$|\/)/],
     to: [/^src\/cli(?:\.ts$|\/)/],
     allow: [/^src\/cli\/git-executable\.ts$/],
     why: 'cli 是进程外壳（命令、升级、daemon）。服务端反向依赖它，就没法在不带 CLI 的环境里跑服务。'
