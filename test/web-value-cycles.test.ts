@@ -12,19 +12,22 @@
  * 「缓存 → auth」一条边，环消失。
  *
  * 本文件钉住两件事：
- * 1. **依赖图里没有值循环**（SCC 全为单点）。只看运行期边：`import type` 编译后擦除、`import()` 调用时才求值，
- *    两者都不参与模块初始化顺序，所以不算值边 —— 这也正是与 madge 的差异：它把两种边都当静态依赖，
- *    于是把 `markdownRuntime ↔ markdownRuntimeImpl`（纯 type + 动态 import）误报成环。
- * 2. **锁屏仍然真的清缓存**：观察者注册是个反向依赖，最容易的回归就是「注册漏了一半」，所以每条缓存各自
- *    塞一份数据，`markAuthRequired()` 之后必须全空。
+ * 1. **`web/src` 依赖图里没有运行期值循环**（SCC 全为单点），且 `lib/auth.ts` 不 import 三个缓存模块
+ *    （避免 `auth → subagentsFetch → api → api/client → auth` 环复活）。只看运行期边：`import type` 编译后擦除、
+ *    `import()` 调用时才求值，两者都不参与模块初始化顺序，所以不算值边 —— 这也正是与 madge 的差异：
+ *    它把两种边都当静态依赖，于是把 `markdownRuntime ↔ markdownRuntimeImpl`（纯 type + 动态 import）误报成环。
+ * 2. **锁屏/退出登录仍然真的清缓存**：观察者注册是个反向依赖，最容易的回归就是「注册漏了一半」，所以每条缓存
+ *    各自塞一份数据，`markAuthRequired()` 之后必须全空；`onAuthRequired` 注册的清理回调也必须可注销。
+ *
+ * 旧解析器「同名目录遮蔽同名桶文件」的回归（`lib/api.ts` 旁边就是 `lib/api/`）已由 `test/check-arch.test.ts`
+ * 针对正式守卫 `scripts/check-arch.mjs` 覆盖，这里不再重复自测解析器。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { listWebSources, parseText, parseWebSource, walk } from './helpers/web-ast.js';
+import { listWebSources, parseWebSource, walk } from './helpers/web-ast.js';
 import { importWeb, webSrcRoot } from './helpers/web.js';
 
 /** 样式表和其他非模块。文件确实存在，但不是值图里的节点。 */
@@ -190,42 +193,6 @@ test('web/src 没有运行期值循环（import type 与动态 import 不算边�
   }
 });
 
-test('同名目录不算模块：auth → api → api/client → auth 这种环必须被抓住', () => {
-  // 真实仓库里 `lib/api.ts` 旁边就有 `lib/api/`。旧解析器用 existsSync，`./api` 先命中目录，
-  // 桶文件掉出图外，下面这个环会报 cycles=0。这里把那一幕缩成一个临时目录。
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-value-cycle-'));
-  try {
-    fs.mkdirSync(path.join(root, 'api'));
-    fs.writeFileSync(path.join(root, 'auth.css'), 'body{}\n');
-    fs.writeFileSync(
-      path.join(root, 'auth.ts'),
-      "import { api } from './api';\nimport './auth.css';\nexport const auth = api;\n",
-    );
-    fs.writeFileSync(
-      path.join(root, 'api.ts'),
-      "export { client } from './api/client';\nexport const api = 1;\n",
-    );
-    fs.writeFileSync(
-      path.join(root, 'api/client.ts'),
-      "import { auth } from '../auth';\nexport const client = auth;\n",
-    );
-
-    const files = ['auth.ts', 'api.ts', 'api/client.ts'];
-    const graph = new Map<string, string[]>();
-    for (const relPath of files) {
-      const text = fs.readFileSync(path.join(root, relPath), 'utf8');
-      graph.set(relPath, collectValueEdges(parseText(relPath, text).program, relPath, root));
-    }
-
-    assert.deepEqual(danglingEdges(graph), [], '夹具图的每条边两端都必须是模块文件');
-    assert.deepEqual(graph.get('auth.ts'), ['api.ts'], './api 必须落到 api.ts；auth.css 不是值边');
-    const cycles = stronglyConnectedComponents(graph);
-    assert.deepEqual(cycles, [['api.ts', 'api/client.ts', 'auth.ts']]);
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test('锁屏 / 退出登录仍然清空全部内存缓存（onAuthRequired 的注册没漏）', async () => {
   const auth = await importWeb<{
     markAuthRequired: () => void;
@@ -257,15 +224,20 @@ test('锁屏 / 退出登录仍然清空全部内存缓存（onAuthRequired 的�
 
   auth.resetAuthState();
 
-  // 观察者本身可注销（测试与将来可能的动态卸载用）。
+  // 观察者本身可注销（测试与将来可能的动态卸载用）；off() 放 finally，断言失败也不泄漏回调。
   const calls: string[] = [];
   const off = auth.onAuthRequired(() => calls.push('hit'));
-  auth.markAuthRequired();
-  assert.deepEqual(calls, ['hit'], '注册的清理函数必须在锁屏时被调用');
-  off();
-  auth.resetAuthState();
-  auth.markAuthRequired();
-  assert.deepEqual(calls, ['hit'], '注销之后不该再被调用');
+  try {
+    auth.markAuthRequired();
+    assert.deepEqual(calls, ['hit'], '注册的清理函数必须在锁屏时被调用');
+    off();
+    auth.resetAuthState();
+    auth.markAuthRequired();
+    assert.deepEqual(calls, ['hit'], '注销之后不该再被调用');
+  } finally {
+    off();
+    auth.resetAuthState();
+  }
 
   // `clearSubagentInflightCache` 仍是可用的公开出口（测试与 store 复位在用）。
   assert.equal(typeof subagents.clearSubagentInflightCache, 'function');

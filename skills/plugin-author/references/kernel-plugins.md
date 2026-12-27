@@ -38,9 +38,9 @@
 
 ## 3. 前端 UI、CSS、工作台原语与 8 个插槽（`client.tsx` / `pi-bot/client`）
 
-服务端通过 `esbuild` 按需编译 `clientEntry`（`tsconfigRaw: '{}'`，上限 `2 MiB`），宿主单例重映射 `react`、`react/jsx-runtime`、`react-dom`、`pi-bot/client`，其余包支持从插件自身 `node_modules`（带 containment 校验）与相对路径打包，并支持 `import './foo.css'`（自动注入/复用/清理 `<style data-kernel-plugin-css="<id>">`）。
+服务端通过 `esbuild` 按需编译 `clientEntry`（`tsconfigRaw: '{}'`，上限 `2 MiB`），宿主单例重映射 `react`、`react/jsx-runtime`、`react-dom`、`motion/react`、`pi-bot/client`，其余包支持从插件自身 `node_modules`（带 containment 校验）与相对路径打包，并支持 `import './foo.css'`（自动注入/复用/清理 `<style data-kernel-plugin-css="<id>">`）。
 
-`pi-bot/client` 导出：`slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`。
+`pi-bot/client` 导出：`slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`、`theme`、`motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`。
 
 - **`ctx.panels`**（渲染于通用 `WorkspacePanelDock`）：`register` / `list` / `open` / `close` / `toggle` / `isOpen` / `getOpenIds` / `subscribe` / `getVersion`，可声明 `showInHeader` 与 `showInCommandPalette` 自动接入顶栏按钮与命令面板。
 - **`ctx.commands`**：`register` / `list` / `subscribe` / `getVersion`，注册操作到 `CommandPalette`。
@@ -66,7 +66,7 @@
 - **先落库后挂载**：`ext_apply` 会在调用 `reloadPlugin` 前先写入 `enable` / `scope` / `config`，所以 `enable: false` 不会误执行 `apply()`。
 - **多文件热重载**：`module-hooks.ts` 会把 `?v=` / `?creatorTest=` 查询参数透传到同插件根目录内的相对导入（并拦截跨插件目录逃逸）。
 - **`scope` 全链路生效**：`scope: 'off'` 时服务端 `GET /api/kernel-plugins/clients` 与 `/client.js` 直接跳过；`selected` / `deny` 在前端按 `botId` 过滤；配置/scope 变更时 `KernelClientPluginLoader` 会自动 re-apply 并复用缓存 CSS。
-- **认证与逃生门**：浏览器锁屏/登出自动 `disposeAll()`；`PI_BOT_SAFE_MODE=1` 跳过全部内核插件（含内置插件 `perf-metrics`、`desktop`、`feishu`）并禁止 `testDraft`。
+- **认证与逃生门**：浏览器锁屏/登出自动 `disposeAll()`；`PI_BOT_SAFE_MODE=1` 跳过全部内核插件（含内置插件 `perf-metrics`、`desktop`、`feishu`、`app-skins`）并禁止 `testDraft`。
 - **零执行与隔离试挂**：`ext_inspect` / `ext_save` 与默认 `ext_test` 均不执行用户 JS/TS（仅 `esbuild` 静态校验）；`ext_test({ dryRunMount: true })` 在带 10s 超时的独立 `node:worker_threads` Worker 中运行。
 - **进程内写工具审批**：第三方内核插件写工具（非内置且 capability 不是 `extension.tool.read`）在 `RiskClassifier` 中标记 `sensitiveTarget: true`，`standard + autoMode` 不会静默自动放行；内置内核工具不盖此标记，但所有内核工具的 `pathArgs` 敏感路径照常扫描。同一工具同时注册在 `harness` 与 `acp` 时按 fail-closed 合并（任一为 `write` 即为 `write`，一致按各自解析后的 risk 判定）。
 

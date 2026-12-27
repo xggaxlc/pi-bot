@@ -15,7 +15,7 @@ Pi-Bot 插件统一为 **Cordis 内核插件**（v1 子进程功能扩展已下�
 1. **命名空间与工具风险**：`ctx.harness.registerExtension` 的 `extension.name` 必须为 `kernel:<id>` 或 `kernel:<id>:*`，禁止覆盖内置扩展（如 `security`）或与核心/保留工具重名。工具未显式声明 `risk: 'read'` 一律 fail-closed 为 `'write'`（且 `standard + autoMode` 不会自动放行进程内写工具）。
 2. **凭据与隔离存储**：凭据使用 `ctx.secrets.scoped(id)`（`${PI_BOT_DATA}/secrets/plugins/<id>.json`，`0o600`，自动纳入输出脱敏），绝不向工具输出、HTTP 响应或日志泄露明文；持久数据使用 `ctx.storage.openDb(id)`（隔离 WAL SQLite）。
 3. **Webhook 与副作用回收**：公开 Webhook（`/api/webhooks/p/<id>/*`）绕过浏览器鉴权，插件必须自行验签；所有副作用（路由、扩展、ACP 工具、渠道适配器、事件订阅、定时器）一律挂 `ctx.effect(() => disposer)`，确保热重载/卸载自动清理。
-4. **前端 `client.tsx` 约束**：仅可导入 `react`、`react/jsx-runtime`、`react-dom`、`pi-bot/client` 与相对路径（禁裸外部依赖、打包上限 512 KiB）。必须用 `ctx.slots.registerList / registerKeyed / registerSingle / registerChain`（自动绑定 `pluginId` 与 Bot `scope`），清理务必写成 **`ctx.effect(() => off)`**——绝不要直接传 `ctx.effect(off)`（`ctx.effect` 会立即同步执行回调）。
+4. **前端 `client.tsx` 约束**：仅可导入 `react`、`react/jsx-runtime`、`react-dom`、`motion/react`、`pi-bot/client` 与相对路径（禁裸外部依赖、打包上限 2 MiB）。必须用 `ctx.slots.registerList / registerKeyed / registerSingle / registerChain`（自动绑定 `pluginId` 与 Bot `scope`），清理务必写成 **`ctx.effect(() => off)`**——绝不要直接传 `ctx.effect(off)`（`ctx.effect` 会立即同步执行回调）。
 
 ## Creator Mode 工作流（`kind` 可省略或传 `"kernel"`）
 
