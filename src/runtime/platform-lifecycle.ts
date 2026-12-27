@@ -3,8 +3,20 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { PATHS } from '../config.js';
 import { closeCodemodeSandbox } from '../plugins/codemode.js';
 import { buildExtensions } from '../plugins/index.js';
-import { closeAllAcpClients } from './acp-manager.js';
+import {
+  AcpConfigValidationError,
+  findBotsBoundToAcpAgent,
+  formatBoundAcpBotsError,
+  isValidAcpAgentId,
+} from '../domain/acp-config.js';
+import {
+  closeAllAcpClients,
+  listAcpAgentsStatus,
+  removeAcpAgent,
+  upsertAcpAgent,
+} from './acp-manager.js';
 import { closeAllMcpClients, initMcp } from './mcp-manager.js';
+import { getAcpAgentConfigRevision, runAcpAgentCommand } from './acp/agent-command-runner.js';
 import {
   acquirePlatformLock,
   collectReservedToolNames,
@@ -119,6 +131,40 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.kernel.bindHarnessRuntime({
     registry: p.registry,
     reservedToolNames: collectReservedToolNames(p.extensions),
+  });
+  p.kernel.acp.bindAgents({
+    getAgent: (id: string) => listAcpAgentsStatus().find((agent) => agent.id === id),
+    getAgentRevision: (id: string) => getAcpAgentConfigRevision(id),
+    runAgentCommand: (input: import('../kernel/acp-registry.js').KernelAcpRunAgentCommandInput) =>
+      runAcpAgentCommand(input),
+    upsertAgent: (id: string, input: import('../contracts/acp.js').AcpAgentInput) => {
+      if (!isValidAcpAgentId(id)) {
+        throw new AcpConfigValidationError(
+          '无效的 ACP 智能体 ID，只允许英文字母、数字、点、下划线与连字符（最多 64 位）',
+        );
+      }
+      const agent = upsertAcpAgent(id, input);
+      p.markGlobal('settings');
+      return agent;
+    },
+    removeAgent: async (id: string) => {
+      const targetId = typeof id === 'string' ? id.trim() : '';
+      if (!targetId) {
+        throw new AcpConfigValidationError('智能体 ID 不能为空');
+      }
+      const boundBots = findBotsBoundToAcpAgent(p.store.listBots(), targetId);
+      if (boundBots.length > 0) {
+        return {
+          ok: false,
+          code: 'bound_by_bots',
+          error: formatBoundAcpBotsError(targetId, boundBots),
+          bots: boundBots,
+        };
+      }
+      const deleted = await removeAcpAgent(targetId);
+      if (deleted) p.markGlobal('settings');
+      return { ok: true, deleted };
+    },
   });
   p.kernel.bindPluginServices(p.services);
   p.kernel.lifecycle.bindRuntime({

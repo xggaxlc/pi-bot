@@ -59,6 +59,28 @@ export function isValidAcpAgentId(id: string): boolean {
   return VALID_ACP_AGENT_ID_RE.test(id);
 }
 
+export interface BoundAcpBotRef {
+  id: string;
+  name: string;
+}
+
+/** Finds bots whose direct `acpAgentId` binding points at `agentId`. */
+export function findBotsBoundToAcpAgent(
+  bots: readonly { id: string; name: string; acpAgentId?: string | null }[],
+  agentId: string,
+): BoundAcpBotRef[] {
+  return bots
+    .filter((bot) => bot.acpAgentId?.trim() === agentId)
+    .map((bot) => ({ id: bot.id, name: bot.name }));
+}
+
+/** Formats the refusal message shared by HTTP routes and kernel plugin calls when removing a bound ACP agent. */
+export function formatBoundAcpBotsError(agentId: string, boundBots: readonly BoundAcpBotRef[]): string {
+  return `ACP 智能体 "${agentId}" 仍被 ${boundBots.length} 个智能体直连使用：${boundBots
+    .map((bot) => bot.name)
+    .join('、')}。请先在对应智能体的设置里解除绑定，再删除。`;
+}
+
 /** Resolves path to `acp.json`, respecting `PI_ACP_CONFIG_PATH` override. */
 export function resolveAcpConfigPath(): string {
   if (process.env.PI_ACP_CONFIG_PATH?.trim()) {

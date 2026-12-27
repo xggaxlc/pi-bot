@@ -586,7 +586,7 @@ test('verifier-1 regressions: host-only blocks, own-id fencing, immutable ingest
 
   for (const [svc, methods] of [
     ['harness', ['setPluginBuiltin', 'removePlugin', 'bindRuntime']],
-    ['acp', ['setPluginBuiltin', 'removePlugin', 'bindVisibility']],
+    ['acp', ['setPluginBuiltin', 'removePlugin', 'bindVisibility', 'bindAgents']],
     ['channels', ['removePlugin', 'bindRuntime', 'handleConversationRunEnded']],
     ['lifecycle', ['removePlugin', 'bindRuntime', 'runBeforeResume', 'runReady', 'runBeforeStop', 'notifyBotPurged', 'runRetention', 'notifyConversationRunEnded']],
     ['approvals', ['removeRequesterPlugin']],

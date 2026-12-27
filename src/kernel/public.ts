@@ -65,10 +65,19 @@ export {
   type CodingToolName,
 } from './external-mcp-host-tools.js';
 
+export type { AcpAgentInput, AcpAgentStatus, AcpPermissionMode } from '../contracts/acp.js';
 export type {
+  KernelAcpAgentRuntimeBinding,
+  KernelAcpAgentView,
   KernelAcpPromptSectionDescriptor,
   KernelAcpPromptSectionRegistration,
+  KernelAcpRemoveAgentInput,
+  KernelAcpRemoveAgentResult,
+  KernelAcpRunAgentCommandEnvPatch,
+  KernelAcpRunAgentCommandInput,
+  KernelAcpRunAgentCommandResult,
   KernelAcpToolRegistration,
+  KernelAcpUpsertAgentInput,
 } from './acp-registry.js';
 export type {
   ExternalMcpCallOutcome,

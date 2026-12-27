@@ -4,7 +4,14 @@ import { releaseCordisFiberProvisions } from './cordis-compat.js';
 import type { KernelChannelAdapter, KernelChannelDelivery, KernelChannelIngestInput, KernelEntryKindSpec, KernelPersistedAcpWakeInput, KernelReceiptHandler, KernelWakeSourceHandler } from './channel-service.js';
 import type { KernelHttpService } from './http-registry.js';
 import type { KernelHarnessService, KernelExtensionRegistration } from './harness-registry.js';
-import type { KernelAcpPromptSectionRegistration, KernelAcpService, KernelAcpToolRegistration } from './acp-registry.js';
+import type {
+  KernelAcpPromptSectionRegistration,
+  KernelAcpRemoveAgentInput,
+  KernelAcpRunAgentCommandInput,
+  KernelAcpService,
+  KernelAcpToolRegistration,
+  KernelAcpUpsertAgentInput,
+} from './acp-registry.js';
 import type { KernelExternalMcpService, KernelExternalMcpToolRegistration } from './external-mcp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
 import type { KernelLifecycleService } from './lifecycle-service.js';
@@ -177,7 +184,7 @@ export function createGuardedPluginContext(options: {
   };
 
   const HARNESS_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindRuntime']);
-  const ACP_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindVisibility']);
+  const ACP_HOST_ONLY = new Set<PropertyKey>(['setPluginBuiltin', 'removePlugin', 'bindVisibility', 'bindAgents']);
   const EXTERNAL_MCP_HOST_ONLY = new Set<PropertyKey>(['removePlugin']);
   const CHANNELS_HOST_ONLY = new Set<PropertyKey>(['removePlugin', 'bindRuntime', 'handleConversationRunEnded']);
   const LIFECYCLE_HOST_ONLY = new Set<PropertyKey>([
@@ -243,6 +250,45 @@ export function createGuardedPluginContext(options: {
               },
             };
             return wrapDisposer(target.registerPromptSection(fenced), trackDisposer);
+          };
+        }
+        if (prop === 'getAgentRevision') {
+          return (id: string) => {
+            if (!isActive()) {
+              throw guardInactiveError('acp.getAgentRevision');
+            }
+            return target.getAgentRevision(id);
+          };
+        }
+        if (prop === 'runAgentCommand') {
+          return async (input: KernelAcpRunAgentCommandInput) => {
+            if (!isActive()) {
+              throw guardInactiveError('acp.runAgentCommand');
+            }
+            assertOwnPluginId('acp.runAgentCommand', input.pluginId);
+            return await target.runAgentCommand(input);
+          };
+        }
+        if (prop === 'upsertAgent') {
+          return (input: KernelAcpUpsertAgentInput) => {
+            if (!isActive()) {
+              throw guardInactiveError('acp.upsertAgent');
+            }
+            assertOwnPluginId('acp.upsertAgent', input.pluginId);
+            return target.upsertAgent(input);
+          };
+        }
+        if (prop === 'removeAgent') {
+          return (input: KernelAcpRemoveAgentInput) => {
+            if (!isActive()) {
+              return Promise.reject(guardInactiveError('acp.removeAgent'));
+            }
+            try {
+              assertOwnPluginId('acp.removeAgent', input.pluginId);
+            } catch (err) {
+              return Promise.reject(err);
+            }
+            return target.removeAgent(input);
           };
         }
         return bindFallbackProperty(target, prop);
