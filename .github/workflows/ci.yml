@@ -184,13 +184,6 @@ jobs:
       # 不加 job 级 if / paths-ignore：保证每次都有 test (1/6..6/6) 与 test-gate 结果，方便固定分支保护项。
       # 只在跑测试这一步切到全新空 HOME 与独立 PI_BOT_DATA（与 test:empty-home:all 口径一致），
       # 上面的 npm ci 与 setup-node 缓存仍用 runner 默认 HOME，不受空 HOME 影响。
-      # TEMP-VERIFY-TEST-GATE: fail only shard 1/6 to prove test-gate turns red; reverted immediately after proof.
-      - name: TEMP fail shard 1/6 for test-gate verification
-        if: matrix.shard == '1/6'
-        run: |
-          echo "TEMP intentional failure on test (1/6) to verify test-gate fails"
-          exit 1
-
       - name: Run test shard ${{ matrix.shard }}
         env:
           PR_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
