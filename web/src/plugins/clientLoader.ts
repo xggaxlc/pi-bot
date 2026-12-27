@@ -29,7 +29,7 @@ import type {
 import {
   beginPluginCssCapture,
   clearPluginCss,
-  commitPluginCssCache,
+  commitPluginCssCapture,
   ensurePluginCssRegistrar,
   flushPluginCssCaptureToCache,
   getPluginCssCacheEntry,
@@ -495,15 +495,27 @@ export class KernelClientPluginLoader {
       }
       if (capture.chunks.length > 0) {
         if (isCurrentLoad()) {
-          commitPluginCssCache(entry.id, normBundleUrl, capture.chunks);
+          const committed = commitPluginCssCapture(capture);
+          if (committed.hadPrefix) {
+            removeOwnedPluginCss(entry.id, ownedStyles);
+            for (const css of committed.chunks) {
+              if (!isCurrentLoad()) {
+                runCleanup();
+                return false;
+              }
+              const el = mountPluginCss(entry.id, css);
+              if (el) trackOwnedCss(el);
+            }
+          }
         } else {
           flushPluginCssCaptureToCache(capture, true);
         }
       } else {
         const reusable = getPluginCssCacheEntry(entry.id, normBundleUrl);
-        if (reusable && reusable.chunks.length > 0) {
-          reusable.committed = true;
-          if (isCurrentLoad()) {
+        if (isCurrentLoad()) {
+          if (reusable && reusable.chunks.length > 0) {
+            reusable.committed = true;
+            reusable.latestCaptureId = undefined;
             for (const css of reusable.chunks) {
               if (!isCurrentLoad()) {
                 runCleanup();
@@ -513,6 +525,8 @@ export class KernelClientPluginLoader {
               if (el) trackOwnedCss(el);
             }
           }
+        } else {
+          flushPluginCssCaptureToCache(capture, true);
         }
       }
       if (!isCurrentLoad()) {

@@ -351,6 +351,16 @@ export class PluginKernel implements KernelPluginHostApi {
     await this.reloadAllPlugins();
   }
 
+  private resolveDiscoveredPluginEntry(id: string): { dir: string; builtin: boolean } | undefined {
+    if (this.builtinPluginsDir && fs.existsSync(path.join(this.builtinPluginsDir, id, 'plugin.json'))) {
+      return { dir: path.join(this.builtinPluginsDir, id), builtin: true };
+    }
+    if (fs.existsSync(path.join(this.pluginsDir, id, 'plugin.json'))) {
+      return { dir: path.join(this.pluginsDir, id), builtin: false };
+    }
+    return undefined;
+  }
+
   private discoverPluginEntries(): Map<string, { dir: string; builtin: boolean }> {
     const discovered = new Map<string, { dir: string; builtin: boolean }>();
     const scanRoot = (rootDir: string | undefined, builtin: boolean) => {
@@ -396,6 +406,8 @@ export class PluginKernel implements KernelPluginHostApi {
       await withPluginLock(id, () =>
         this.withLock(async () => {
           if (this.stopping) return;
+          // Re-check under the per-plugin lock so a plugin added after discovery is not dropped.
+          if (this.resolveDiscoveredPluginEntry(id)) return;
           const record = this.records.get(id);
           if (!record) return;
           try {
@@ -411,14 +423,32 @@ export class PluginKernel implements KernelPluginHostApi {
       });
     }
 
-    // 2. Sorted discovered plugins: each id independently locked, disposed and loaded fresh.
-    const sortedEntries = [...discovered.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-    for (const [id, info] of sortedEntries) {
+    // 2. Sorted discovered plugins: each id independently locked, re-checked on disk, disposed and loaded fresh.
+    const discoveredIds = [...discovered.keys()].sort((a, b) => a.localeCompare(b));
+    for (const id of discoveredIds) {
       try {
         await withPluginLock(id, () =>
           this.withLock(async () => {
             if (this.stopping) return;
+            const current = this.resolveDiscoveredPluginEntry(id);
             const existing = this.records.get(id);
+            if (!current) {
+              if (existing) {
+                try {
+                  await disposePluginRecord(
+                    this.loaderCtx,
+                    existing,
+                    true,
+                    performance.now() + this.disposeTimeoutMs,
+                  );
+                } catch (error) {
+                  log.warn(`kernel plugin '${id}' dispose error during full reload`, error);
+                }
+                if (existing.realDir) unregisterKernelPluginRoot(existing.realDir);
+                this.records.delete(id);
+              }
+              return;
+            }
             if (existing) {
               try {
                 await disposePluginRecord(
@@ -431,7 +461,7 @@ export class PluginKernel implements KernelPluginHostApi {
                 log.warn(`kernel plugin '${id}' dispose error before full reload`, error);
               }
             }
-            await loadPluginFromDir(this.loaderCtx, info.dir, id, info.builtin);
+            await loadPluginFromDir(this.loaderCtx, current.dir, id, current.builtin);
             await settleAllPluginFibers(this.loaderCtx);
           }),
         );

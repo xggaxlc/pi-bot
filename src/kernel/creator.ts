@@ -17,11 +17,12 @@ import type {
 } from '../contracts/kernel-plugins.js';
 import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
 import { realpathIfExists } from '../domain/path-normalize.js';
-import { createLogger } from '../log.js';
 import { fsStamp } from '../util/files.js';
 import {
   cloneRegistryRow,
   computePresetPluginState,
+  discardPluginBackupIfOverCap,
+  prunePluginBackups,
   restoreApplyDraftStateAfterFailure,
   RollbackRestoreSignal,
   swapPluginDirectorySafely,
@@ -55,8 +56,6 @@ import {
   normalizeRelativeFilePath,
   swapDirectoryAtomic,
 } from './loader-utils.js';
-
-const log = createLogger('kernel-creator');
 
 export { MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_TOTAL_DRAFT_BYTES };
 export const MAX_READ_BYTES = 128 * 1024;
@@ -475,7 +474,10 @@ export class KernelPluginCreatorService {
           backupsDir: this.backupsDir,
           liveDir,
           stagingDir,
-          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
+          // Defer pruning until the restored plugin loads so a failed rollback when backups are full
+          // cannot evict the selected backup or other historical versions.
+          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target, { prune: false }),
+          onBackupRestoreSucceeded: (createdBackupId) => discardPluginBackupIfOverCap(this.backupsDir, id, createdBackupId, this.listBackups(id).length, MAX_BACKUPS_PER_PLUGIN),
           afterSwap: async () => {
             reloadedPlugin = await this.kernel.reloadPluginUnlocked(id);
             if (hadLiveDir && reloadedPlugin?.status === 'error' && (depsMatch || !backupDeclaresDeps)) {
@@ -514,6 +516,7 @@ export class KernelPluginCreatorService {
         return { ok: false, id, error: `Rollback failed: ${errorText(error)}` };
       }
 
+      if (backupId) prunePluginBackups(this.backupsDir, id, this.listBackups(id), MAX_BACKUPS_PER_PLUGIN);
       const plugin = reloadedPlugin ?? (await this.kernel.reloadPluginUnlocked(id));
       if (plugin?.status === 'error') {
         // A backup whose declared dependencies match the previous live install (or that declares
@@ -747,7 +750,7 @@ export class KernelPluginCreatorService {
     }
   }
 
-  private backupLiveDirectory(id: string, liveDir: string): string | undefined {
+  private backupLiveDirectory(id: string, liveDir: string, options?: { prune?: boolean }): string | undefined {
     if (!fs.existsSync(liveDir)) return undefined;
     const extBackupsRoot = path.join(this.backupsDir, id);
     fs.mkdirSync(extBackupsRoot, { recursive: true });
@@ -765,12 +768,8 @@ export class KernelPluginCreatorService {
       fs.rmSync(staging, { recursive: true, force: true });
       throw error;
     }
-    for (const stale of this.listBackups(id).slice(MAX_BACKUPS_PER_PLUGIN)) {
-      try {
-        fs.rmSync(path.join(extBackupsRoot, stale.stamp), { recursive: true, force: true });
-      } catch (error) {
-        log.warn(`Failed to prune stale kernel plugin backup ${id}/${stale.stamp}`, error);
-      }
+    if (options?.prune !== false) {
+      prunePluginBackups(this.backupsDir, id, this.listBackups(id), MAX_BACKUPS_PER_PLUGIN);
     }
     return stamp;
   }

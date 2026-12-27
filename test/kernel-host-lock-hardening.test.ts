@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { PluginKernel } from '../src/kernel/index.js';
+import { KernelPluginCreatorService, PluginKernel } from '../src/kernel/index.js';
 import { pendingPluginLockCount, withPluginLock } from '../src/kernel/plugin-locks.js';
 
 const tempDirs: string[] = [];
@@ -492,6 +492,143 @@ describe('host per-plugin lock hardening', () => {
       assert.equal(pendingPluginLockCount(), 0);
     } finally {
       if (!stopped) await withTimeout(kernel.stop(), 8000, 'kernel.stop()').catch(() => undefined);
+    }
+  });
+
+  it('#1149: uninstalling demo while alpha disposes during full reload leaves no ENOENT ghost record or location', async () => {
+    const env = makeKernelEnv({ disposeTimeoutMs: 5000 });
+    const { root, kernel, pluginsDir } = env;
+    const creator = new KernelPluginCreatorService({
+      kernel,
+      pluginsDir,
+      draftsDir: path.join(root, 'drafts'),
+      backupsDir: path.join(root, 'backups'),
+      trashDir: path.join(root, 'trash'),
+    });
+
+    const disposeKey = `__piBotHostReloadUninstall_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const disposeHold = deferred<void>();
+    const disposeGate = { entered: false, hold: disposeHold.promise };
+    (globalThis as Record<string, unknown>)[disposeKey] = disposeGate;
+    globalKeys.push(disposeKey);
+
+    writePlugin(
+      pluginsDir,
+      { id: 'alpha', name: 'Alpha', version: '1.0.0', description: 'Async dispose gate', entry: 'index.ts' },
+      `
+export default {
+  apply() {
+    return () => {
+      const g = globalThis[${JSON.stringify(disposeKey)}];
+      if (g && g.hold) {
+        const p = g.hold;
+        g.hold = undefined;
+        g.entered = true;
+        return p;
+      }
+    };
+  },
+};
+`,
+    );
+    writePlugin(
+      pluginsDir,
+      { id: 'demo', name: 'Demo', version: '1.0.0', description: 'Uninstalled mid-reload', entry: 'index.ts' },
+      `export default { apply() {} };`,
+    );
+
+    try {
+      await kernel.presetPluginState('alpha', { enabled: true });
+      await kernel.presetPluginState('demo', { enabled: true });
+      await withTimeout(kernel.start(), 8000, 'kernel.start()');
+      assert.deepEqual(kernel.listPlugins().map((p) => p.id), ['alpha', 'demo']);
+
+      // Trigger full reload; wait until alpha enters async dispose (so discovery already scanned demo).
+      const reloadP = kernel.reload();
+      await waitFor(() => disposeGate.entered, 5000, 'alpha entered async dispose during full reload');
+
+      // Start uninstall while alpha holds the host opChain: creator.manage acquires demo's per-plugin
+      // lock immediately and waits behind alpha, so it is guaranteed to finish uninstalling demo
+      // (removing record + moving dir to trash) before full reload enters demo's lock.
+      const uninstallP = creator.manage({ id: 'demo', uninstall: true });
+      await sleepTicks(6);
+      disposeHold.resolve();
+      const [uninstalled] = await withTimeout(
+        Promise.all([uninstallP, reloadP]),
+        8000,
+        'uninstall demo during full reload',
+      );
+      assert.equal(uninstalled.ok, true, uninstalled.error);
+      assert.equal(uninstalled.uninstalled, true);
+      assert.equal(fs.existsSync(path.join(pluginsDir, 'demo')), false);
+
+      assert.equal(kernel.getPlugin('demo'), undefined, 'uninstalled demo must not reappear as an error record');
+      assert.equal(kernel.getPluginLocation('demo'), undefined, 'uninstalled demo location must be cleared');
+      assert.deepEqual(kernel.listPlugins().map((p) => p.id), ['alpha']);
+      assert.equal(kernel.getPlugin('alpha')?.status, 'active');
+      assert.equal(pendingPluginLockCount(), 0);
+    } finally {
+      disposeHold.resolve();
+      await withTimeout(kernel.stop(), 8000, 'kernel.stop()');
+    }
+  });
+
+  it('#1149: removing a scanned plugin directory directly during full reload drops its record without ENOENT', async () => {
+    const env = makeKernelEnv({ disposeTimeoutMs: 5000 });
+    const { kernel, pluginsDir } = env;
+
+    const disposeKey = `__piBotHostReloadRmDir_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const disposeHold = deferred<void>();
+    const disposeGate = { entered: false, hold: disposeHold.promise };
+    (globalThis as Record<string, unknown>)[disposeKey] = disposeGate;
+    globalKeys.push(disposeKey);
+
+    writePlugin(
+      pluginsDir,
+      { id: 'alpha', name: 'Alpha', version: '1.0.0', description: 'Async dispose gate', entry: 'index.ts' },
+      `
+export default {
+  apply() {
+    return () => {
+      const g = globalThis[${JSON.stringify(disposeKey)}];
+      if (g && g.hold) {
+        const p = g.hold;
+        g.hold = undefined;
+        g.entered = true;
+        return p;
+      }
+    };
+  },
+};
+`,
+    );
+    writePlugin(
+      pluginsDir,
+      { id: 'demo', name: 'Demo', version: '1.0.0', description: 'Deleted on disk mid-reload', entry: 'index.ts' },
+      `export default { apply() {} };`,
+    );
+
+    try {
+      await kernel.presetPluginState('alpha', { enabled: true });
+      await kernel.presetPluginState('demo', { enabled: true });
+      await withTimeout(kernel.start(), 8000, 'kernel.start()');
+      assert.deepEqual(kernel.listPlugins().map((p) => p.id), ['alpha', 'demo']);
+
+      const reloadP = kernel.reload();
+      await waitFor(() => disposeGate.entered, 5000, 'alpha entered async dispose during full reload');
+      fs.rmSync(path.join(pluginsDir, 'demo'), { recursive: true, force: true });
+
+      disposeHold.resolve();
+      await withTimeout(reloadP, 8000, 'full reload after demo dir removal');
+
+      assert.equal(kernel.getPlugin('demo'), undefined);
+      assert.equal(kernel.getPluginLocation('demo'), undefined);
+      assert.deepEqual(kernel.listPlugins().map((p) => p.id), ['alpha']);
+      assert.equal(kernel.getPlugin('alpha')?.status, 'active');
+      assert.equal(pendingPluginLockCount(), 0);
+    } finally {
+      disposeHold.resolve();
+      await withTimeout(kernel.stop(), 8000, 'kernel.stop()');
     }
   });
 });
