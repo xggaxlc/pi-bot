@@ -280,7 +280,7 @@ HTTP requests enter through Hono routes and pass into the durable runtime layer,
 | `npm run check:deploy-facts` | Fail if real hostnames, personal home paths, or private IPs appear in tracked files. |
 | `npm run check` | Run all static checks plus the full test suite. Run this before opening a PR. |
 
-`.github/workflows/ci.yml` runs the same static checks plus a three-shard test matrix on GitHub Actions. Test shards run with a fresh empty `HOME` and an isolated `PI_BOT_DATA` (`PI_BOT_TEST=1`). Locally, `npm run check` is the equivalent full gate; `scripts/release-prepare.sh` reuses the baseline `master` push CI by default and only runs the full local gates with `--full-gate`.
+`.github/workflows/ci.yml` runs the same static checks plus a six-shard test matrix (`test (1/6..6/6)`) and a fixed `test-gate` summary job on GitHub Actions. `test-gate` has `if: always()` and fails if any test shard fails, is cancelled, or is skipped; branch protection only needs `static-checks` and `test-gate`. ripgrep (>= 14, pinned version with SHA-256 verification) is cached via `actions/cache` instead of `apt-get` on every run. Test shards run with a fresh empty `HOME` and an isolated `PI_BOT_DATA` (`PI_BOT_TEST=1`). Locally, `npm run check` is the equivalent full gate; `scripts/release-prepare.sh` reuses the baseline `master` push CI by default (judging the whole run's `conclusion`) and only runs the full local gates with `--full-gate`.
 
 Other useful commands:
 

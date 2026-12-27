@@ -180,7 +180,7 @@ export function verifyShardBuckets(files, buckets, label = 'shard') {
 /** Parse `--shard=i/N` into { index, total } (index 0-based). */
 export function parseShardSpec(spec) {
   const match = /^(\d+)\/(\d+)$/.exec(spec);
-  if (!match) throw new Error(`Invalid --shard=${spec} (expected i/N, e.g. 1/3)`);
+  if (!match) throw new Error(`Invalid --shard=${spec} (expected i/N, e.g. 1/6)`);
   const total = Number(match[2]);
   const num = Number(match[1]);
   if (total < 1 || num < 1 || num > total) {

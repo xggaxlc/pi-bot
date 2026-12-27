@@ -39,10 +39,45 @@ jobs:
         run: npm ci
         working-directory: web
 
-      # check:static 含 check:rg，要求系统 ripgrep >= 14；ubuntu-latest(24.04) 的 ripgrep 是 14.1.x，
-      # 但 runner 上没预装，写法与 test job 一致。
+      # check:static 含 check:rg，要求 ripgrep >= 14；固定 16.0.0 缓存 + SHA-256 校验，与 test job 写法一致。
+      - name: Restore ripgrep cache
+        id: rg-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ripgrep-cache
+          key: ripgrep-16.0.0-1-amd64-deb-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+        shell: bash
+        env:
+          RG_DEB: ripgrep_16.0.0-1_amd64.deb
+          RG_SHA256: 85805ba7789271983505acf690c9d9dcc53219e71cff87311e84e64cd1632939
+          RG_CACHE_HIT: ${{ steps.rg-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache_dir="$RUNNER_TEMP/ripgrep-cache"
+          mkdir -p "$cache_dir"
+          deb="$cache_dir/$RG_DEB"
+          if [ ! -f "$deb" ]; then
+            url="https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$RG_DEB"
+            echo "[ripgrep] download (cache-hit=${RG_CACHE_HIT}): $url"
+            if ! curl -fL --retry 3 --connect-timeout 15 --max-time 120 -o "$deb.tmp" "$url"; then
+              rm -f "$deb.tmp"
+              echo "::error::ripgrep download failed: $url" >&2
+              exit 1
+            fi
+            mv "$deb.tmp" "$deb"
+          else
+            echo "[ripgrep] using cached deb (cache-hit=${RG_CACHE_HIT}): $deb"
+          fi
+          if ! echo "$RG_SHA256  $deb" | sha256sum -c -; then
+            rm -f "$deb"
+            echo "::error::ripgrep SHA-256 mismatch (expected $RG_SHA256): $deb" >&2
+            exit 1
+          fi
+          sudo dpkg -i "$deb"
+          hash -r
+          rg --version
 
       # 部署事实扫描：真实主机名 / 个人家目录部署路径 / 真实内网地址不许入库。
       # 通用正则在脚本里；具体名字可放仓库 secret DEPLOY_FACT_TERMS（逗号分隔），不设就只跑通用规则。
@@ -81,7 +116,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/3', '2/3', '3/3']
+        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -89,10 +124,45 @@ jobs:
           # PR 选相关慢测试需要相对 base 做 merge-base diff；失败时脚本会保守跑全量。
           fetch-depth: 0
 
-      # coding-search-tools 用例的前置检查要求 rg >= 14；ubuntu-latest(24.04) 的 ripgrep 是 14.1.x，
-      # 但 runner 上没预装。test job 的这些用例和 static-checks 的 check:static（含 check:rg）都要用。
+      # coding-search-tools 用例与 static-checks 的 check:rg 都要求 rg >= 14；与 static-checks job 写法一致。
+      - name: Restore ripgrep cache
+        id: rg-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ripgrep-cache
+          key: ripgrep-16.0.0-1-amd64-deb-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+        shell: bash
+        env:
+          RG_DEB: ripgrep_16.0.0-1_amd64.deb
+          RG_SHA256: 85805ba7789271983505acf690c9d9dcc53219e71cff87311e84e64cd1632939
+          RG_CACHE_HIT: ${{ steps.rg-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          cache_dir="$RUNNER_TEMP/ripgrep-cache"
+          mkdir -p "$cache_dir"
+          deb="$cache_dir/$RG_DEB"
+          if [ ! -f "$deb" ]; then
+            url="https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/$RG_DEB"
+            echo "[ripgrep] download (cache-hit=${RG_CACHE_HIT}): $url"
+            if ! curl -fL --retry 3 --connect-timeout 15 --max-time 120 -o "$deb.tmp" "$url"; then
+              rm -f "$deb.tmp"
+              echo "::error::ripgrep download failed: $url" >&2
+              exit 1
+            fi
+            mv "$deb.tmp" "$deb"
+          else
+            echo "[ripgrep] using cached deb (cache-hit=${RG_CACHE_HIT}): $deb"
+          fi
+          if ! echo "$RG_SHA256  $deb" | sha256sum -c -; then
+            rm -f "$deb"
+            echo "::error::ripgrep SHA-256 mismatch (expected $RG_SHA256): $deb" >&2
+            exit 1
+          fi
+          sudo dpkg -i "$deb"
+          hash -r
+          rg --version
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -111,7 +181,7 @@ jobs:
         working-directory: web
 
       # PR 跑全部快测试 + 保守相关性挑选的慢测试；push 到 master 跑全量（快 + 全部慢）。
-      # 不加 job 级 if / paths-ignore：保证分支保护要求的 test (1/3..3/3) 每次都有结果。
+      # 不加 job 级 if / paths-ignore：保证每次都有 test (1/6..6/6) 与 test-gate 结果，方便固定分支保护项。
       # 只在跑测试这一步切到全新空 HOME 与独立 PI_BOT_DATA（与 test:empty-home:all 口径一致），
       # 上面的 npm ci 与 setup-node 缓存仍用 runner 默认 HOME，不受空 HOME 影响。
       - name: Run test shard ${{ matrix.shard }}
@@ -127,3 +197,25 @@ jobs:
           else
             node scripts/run-test-tier.mjs --tier=all --shard=${{ matrix.shard }}
           fi
+
+  # 固定名称汇总门禁：依赖全部 test 分组，if: always() 保证分组失败/取消/跳过时本 job 仍会执行。
+  # matrix job 的 needs.test.result 只有全部分组成功才是 success；任何一组失败、取消或跳过都非零退出。
+  # 分支保护只需要求 static-checks 和 test-gate，以后改分组数无需再改分支保护设置。
+  test-gate:
+    name: test-gate
+    runs-on: ubuntu-latest
+    if: always()
+    needs: [test]
+    timeout-minutes: 5
+    steps:
+      - name: Verify all test shards succeeded
+        shell: bash
+        env:
+          TEST_MATRIX_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "needs.test.result=${TEST_MATRIX_RESULT}"
+          if [ "$TEST_MATRIX_RESULT" != "success" ]; then
+            echo "::error::test-gate failed: test matrix result is '${TEST_MATRIX_RESULT}', expected 'success' (any shard failure, cancellation, or skip fails this gate)" >&2
+            exit 1
+          fi
+          echo "test-gate passed: all test shards succeeded"
