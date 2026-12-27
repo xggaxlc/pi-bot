@@ -11,6 +11,7 @@ import {
 } from '../changelog-notes.js';
 import { resolveGitExecutable } from '../git-executable.js';
 
+import type { AsyncGitRunner, GitCommandResult } from './async-git.js';
 import { describeFetchFailure } from './diagnostics.js';
 
 export interface CheckUpdateOptions {
@@ -25,6 +26,8 @@ export interface CheckUpdateOptions {
    * `vX.Y.Z` = that stable tag.
    */
   target?: string;
+  /** Test seam for injecting an asynchronous git runner into `checkUpdate()`. */
+  execGitAsync?: AsyncGitRunner;
 }
 
 export interface UnpublishedMasterInfo {
@@ -192,6 +195,12 @@ export function validateUpdateRef(kind: 'remote' | 'branch', value: string): str
   return `--${kind} 的值不是合法的${label}：${value}（${rule.why}）`;
 }
 
+export function formatUpdateAncestryError(targetLabel: string): string {
+  return `无法安全快进更新到 ${targetLabel}：当前 HEAD 含目标未包含的提交，或无法确认提交祖先关系。` +
+    '已保留当前代码，未执行合并或重启。请维护者核对部署分支及其 upstream，确认包含现有定制的已审核目标；' +
+    'detached HEAD 或无 upstream 时默认检查最新稳定发版 tag。不要在生产直接 merge、rebase 或 reset。';
+}
+
 export function updateAncestryError(
   dir: string,
   targetLabel: string,
@@ -200,9 +209,7 @@ export function updateAncestryError(
 ): string | undefined {
   const result = git(['merge-base', '--is-ancestor', 'HEAD', ref], { cwd: dir });
   if (result.code === 0) return undefined;
-  return `无法安全快进更新到 ${targetLabel}：当前 HEAD 含目标未包含的提交，或无法确认提交祖先关系。` +
-    '已保留当前代码，未执行合并或重启。请维护者核对部署分支及其 upstream，确认包含现有定制的已审核目标；' +
-    'detached HEAD 或无 upstream 时默认检查最新稳定发版 tag。不要在生产直接 merge、rebase 或 reset。';
+  return formatUpdateAncestryError(targetLabel);
 }
 
 /** Full commit hash of `dir`, or `''` when it is not a git tree. */
@@ -240,7 +247,7 @@ export interface ResolvedUpgradeTarget {
 }
 
 const DEFAULT_REMOTE = 'origin';
-const DEFAULT_MASTER_BRANCH = 'master';
+export const DEFAULT_MASTER_BRANCH = 'master';
 
 /**
  * Validate `--target` / POST body: only `latest`, `master`, or a stable `vMAJOR.MINOR.PATCH` tag.
@@ -252,6 +259,27 @@ export function validateUpgradeTarget(value: string): string | undefined {
   return `升级目标不合法：${value}（只允许 latest、master，或已存在的稳定发版 tag vMAJOR.MINOR.PATCH）`;
 }
 
+export function parsePackageVersionJson(raw: string, fallback: string): string {
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    return typeof parsed.version === 'string' ? parsed.version : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function readPackageJsonVersionFallback(targetDir: string): string {
+  try {
+    const pkgPath = path.join(targetDir, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      return parsePackageVersionJson(fs.readFileSync(pkgPath, 'utf8'), '0.1.0');
+    }
+  } catch {
+    // ignore
+  }
+  return '0.1.0';
+}
+
 function readPackageVersionAtRef(
   dir: string,
   ref: string,
@@ -260,12 +288,7 @@ function readPackageVersionAtRef(
 ): string {
   const showPkg = git(['show', `${ref}:package.json`], { cwd: dir });
   if (showPkg.code !== 0 || !showPkg.stdout) return fallback;
-  try {
-    const parsed = JSON.parse(showPkg.stdout) as { version?: unknown };
-    return typeof parsed.version === 'string' ? parsed.version : fallback;
-  } catch {
-    return fallback;
-  }
+  return parsePackageVersionJson(showPkg.stdout, fallback);
 }
 
 /** Parse a `git ls-remote --tags` line into a tag name. Peels (`^{}`) and non-tag lines are ignored. */
@@ -279,6 +302,18 @@ export function remoteTagNameFromLsRemoteLine(line: string): string | undefined 
  * Stable `vMAJOR.MINOR.PATCH` tags that still exist on `remote`, newest first.
  * Local-only tags are ignored. Does not delete local tags (no `--prune-tags`).
  */
+export function parseStableTagsFromLsRemote(stdout: string): string[] {
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const line of (stdout || '').split('\n')) {
+    const name = remoteTagNameFromLsRemoteLine(line);
+    if (!name || !isStableReleaseTag(name) || seen.has(name)) continue;
+    seen.add(name);
+    tags.push(name);
+  }
+  return sortStableReleaseTagsNewestFirst(tags);
+}
+
 export function listRemoteStableReleaseTags(
   dir: string,
   remote: string,
@@ -290,15 +325,7 @@ export function listRemoteStableReleaseTags(
     const failure = describeFetchFailure(res.stderr || res.stdout, remote, 'tags');
     return { error: failure.message };
   }
-  const tags: string[] = [];
-  const seen = new Set<string>();
-  for (const line of (res.stdout || '').split('\n')) {
-    const name = remoteTagNameFromLsRemoteLine(line);
-    if (!name || !isStableReleaseTag(name) || seen.has(name)) continue;
-    seen.add(name);
-    tags.push(name);
-  }
-  return sortStableReleaseTagsNewestFirst(tags);
+  return parseStableTagsFromLsRemote(res.stdout);
 }
 
 export function latestRemoteStableReleaseTag(
@@ -329,17 +356,10 @@ export function latestStableReleaseTag(dir: string, git: typeof execGit = execGi
  * Pick the stable tag checkUpdate / runUpgrade will merge.
  * `pinned` is an explicit `--target vX.Y.Z`; otherwise the newest remote stable tag is used.
  */
-export function resolveRemoteStableTargetTag(
-  dir: string,
-  remote: string,
+export function selectRemoteStableTargetTag(
+  tags: string[],
   pinned: string | undefined,
-  git: typeof execGit = execGit,
-  timeoutMs?: number,
 ): { tag: string; latestTag: string | undefined } | { error: string } {
-  const tags = listRemoteStableReleaseTags(dir, remote, git, timeoutMs);
-  if ('error' in tags) {
-    return { error: `无法列出远端 tag：${tags.error}` };
-  }
   const latestTag = tags[0];
   if (pinned) {
     if (!tags.includes(pinned)) {
@@ -355,6 +375,20 @@ export function resolveRemoteStableTargetTag(
     };
   }
   return { tag: latestTag, latestTag };
+}
+
+export function resolveRemoteStableTargetTag(
+  dir: string,
+  remote: string,
+  pinned: string | undefined,
+  git: typeof execGit = execGit,
+  timeoutMs?: number,
+): { tag: string; latestTag: string | undefined } | { error: string } {
+  const tags = listRemoteStableReleaseTags(dir, remote, git, timeoutMs);
+  if ('error' in tags) {
+    return { error: `无法列出远端 tag：${tags.error}` };
+  }
+  return selectRemoteStableTargetTag(tags, pinned);
 }
 
 export interface RefInspection {
@@ -424,17 +458,37 @@ export function inspectFetchedTarget(
   // A shallow clone can hide the common ancestor; complete history once before calling it diverged.
   const unshallow = git(['fetch', '--unshallow', ...target.fetchArgs], { cwd: dir, timeout: 30000 });
   if (unshallow.code !== 0) {
-    const detail = (unshallow.stderr || unshallow.stdout || '')
-      .split('\n')
-      .map((line) => line.trim())
-      .find((line) => line && !line.startsWith('hint:'));
-    return {
-      error:
-        `无法安全快进更新到 ${target.label}：本地 Git 历史不完整，自动补全失败（${detail || '未知错误'}）。` +
-        '已保留当前代码，未执行合并或重启。',
-    };
+    return { error: formatUnshallowFailure(target.label, unshallow) };
   }
   return inspectUpdateRef(dir, target.ref, target.label, currentVersion, git);
+}
+
+export function formatUnshallowFailure(label: string, unshallow: GitCommandResult): string {
+  const detail = (unshallow.stderr || unshallow.stdout || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .find((line) => line && !line.startsWith('hint:'));
+  return (
+    `无法安全快进更新到 ${label}：本地 Git 历史不完整，自动补全失败（${detail || '未知错误'}）。` +
+    '已保留当前代码，未执行合并或重启。'
+  );
+}
+
+export function parseChangelogOutput(
+  stdout: string,
+  currentVersion: string,
+  targetVersion: string,
+): { changelogText: string; changelog: string[] } {
+  const changelogText = joinChangelogRange(stdout, currentVersion, targetVersion);
+  return {
+    changelogText,
+    changelog: changelogText ? changelogText.split('\n') : [],
+  };
+}
+
+export function parseLogLines(stdout: string): { changelogText: string; changelog: string[] } {
+  const changelog = stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+  return { changelog, changelogText: changelog.join('\n') };
 }
 
 export function readChangelogForRef(
@@ -448,24 +502,10 @@ export function readChangelogForRef(
   if (shown.code !== 0 || !shown.stdout) {
     return { changelogText: '', changelog: [] };
   }
-  const changelogText = joinChangelogRange(shown.stdout, currentVersion, targetVersion);
-  return {
-    changelogText,
-    changelog: changelogText ? changelogText.split('\n') : [],
-  };
+  return parseChangelogOutput(shown.stdout, currentVersion, targetVersion);
 }
 
-function inspectUnpublishedMaster(
-  dir: string,
-  remote: string,
-  currentVersion: string,
-  git: typeof execGit,
-): UnpublishedMasterInfo | undefined {
-  const ref = `${remote}/${DEFAULT_MASTER_BRANCH}`;
-  const exists = git(['rev-parse', '--verify', '--quiet', ref], { cwd: dir });
-  if (exists.code !== 0) return undefined;
-  const inspection = inspectUpdateRef(dir, ref, ref, currentVersion, git);
-  if ('error' in inspection) return undefined;
+export function buildUnpublishedMasterInfo(inspection: RefInspection): UnpublishedMasterInfo {
   return {
     available: !inspection.ancestryError && inspection.headIsAncestor && !inspection.equal && inspection.commitsBehind > 0,
     commitsBehind: inspection.commitsBehind,
@@ -535,7 +575,7 @@ export function resolveUpgradePullTarget(
   };
 }
 
-function emptyCheck(
+export function emptyCheck(
   currentVersion: string,
   currentCommit: string,
   currentCommitMessage: string,
@@ -564,6 +604,11 @@ function emptyCheck(
  * 「该版本没有更新说明」，顶部「当前版本」也会报成一个从没发布过的号。
  * `git describe` 只看得见从 HEAD 可达的 tag，所以「HEAD 已经包含这一版」天然成立。
  */
+export function parseCurrentReleaseTag(stdout: string): string | undefined {
+  const tag = stdout.split('\n')[0]?.trim() ?? '';
+  return isStableReleaseTag(tag) ? normalizeVersion(tag) : undefined;
+}
+
 export function currentReleaseTagVersion(dir: string, git: typeof execGit = execGit): string | undefined {
   // `--exclude 'v*-*'` 让 pre-release（v1.2.3-rc.1）不参与「最近 tag」的挑选，否则它会顶掉真正的上一个发版。
   const res = git(['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*', '--exclude', 'v*-*', 'HEAD'], {
@@ -571,8 +616,7 @@ export function currentReleaseTagVersion(dir: string, git: typeof execGit = exec
     timeout: 10000,
   });
   if (res.code !== 0 || !res.stdout) return undefined;
-  const tag = res.stdout.split('\n')[0]?.trim() ?? '';
-  return isStableReleaseTag(tag) ? normalizeVersion(tag) : undefined;
+  return parseCurrentReleaseTag(res.stdout);
 }
 
 /**
@@ -585,182 +629,6 @@ export function noUpdateNotice(channel: 'stable' | 'branch', label: string): str
   return channel === 'stable'
     ? `已是最新发版 ${label}（当前还含未发布提交）`
     : `已是最新 ${label}（当前还含未发布提交）`;
-}
-
-/** Check for updates against the same target used by runUpgrade. */
-export async function checkUpdate(options: CheckUpdateOptions = {}): Promise<UpdateCheckResult> {
-  const targetDir = findRepoRoot(options.targetDir);
-  const timeoutMs = options.timeoutMs ?? 10000;
-
-  // 工作树 `package.json` 只是兜底：定制部署常把版本号改在工作树里，拿它当「当前版本」
-  // 会同时污染顶部显示与 CHANGELOG 区间起点（见 currentReleaseTagVersion 的注释）。
-  let packageJsonVersion = '0.1.0';
-  try {
-    const pkgPath = path.join(targetDir, 'package.json');
-    if (fs.existsSync(pkgPath)) {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-      if (typeof pkg.version === 'string') packageJsonVersion = pkg.version;
-    }
-  } catch {
-    // ignore
-  }
-  const currentVersion = currentReleaseTagVersion(targetDir) ?? packageJsonVersion;
-
-  const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
-  if (!isGitRepo) {
-    return {
-      currentVersion,
-      currentCommit: 'unknown',
-      currentCommitMessage: '',
-      latestVersion: currentVersion,
-      latestCommit: 'unknown',
-      latestCommitMessage: '',
-      hasUpdate: false,
-      commitsBehind: 0,
-      changelog: [],
-      isGitRepo: false,
-      error: '当前运行环境非 Git 仓库，无法通过 Git 进行增量更新',
-    };
-  }
-
-  const headRev = execGit(['rev-parse', '--short', 'HEAD'], { cwd: targetDir });
-  const currentCommit = headRev.code === 0 && headRev.stdout ? headRev.stdout : 'unknown';
-  const headLog = execGit(['log', '-1', '--format=%s'], { cwd: targetDir });
-  const currentCommitMessage = headLog.code === 0 ? headLog.stdout : '';
-
-  const resolved = resolveUpgradePullTarget(targetDir, options);
-  if ('error' in resolved) {
-    return emptyCheck(currentVersion, currentCommit, currentCommitMessage, { error: `检查更新失败: ${resolved.error}` });
-  }
-
-  const fetchRes = execGit(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: timeoutMs });
-  if (fetchRes.code !== 0) {
-    const failure = describeFetchFailure(
-      fetchRes.stderr || fetchRes.stdout,
-      resolved.remote,
-      resolved.branch ?? (resolved.kind === 'latest' || resolved.kind === 'tag' ? 'tags' : DEFAULT_MASTER_BRANCH),
-    );
-    return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
-      channel: resolved.kind === 'branch' || resolved.kind === 'master' ? 'branch' : 'stable',
-      targetRef: resolved.label,
-      error: `检查更新失败: ${failure.message}`,
-    });
-  }
-
-  if (resolved.kind === 'latest' || resolved.kind === 'tag') {
-    const pinned = resolved.kind === 'tag' ? resolved.mergeRef : undefined;
-    const selected = resolveRemoteStableTargetTag(targetDir, resolved.remote, pinned, execGit, timeoutMs);
-    if ('error' in selected) {
-      return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
-        channel: 'stable',
-        latestTag: null,
-        targetRef: pinned,
-        error: `检查更新失败: ${selected.error}`,
-      });
-    }
-    const targetTag = selected.tag;
-    const latestTag = selected.latestTag;
-
-    const inspection = inspectFetchedTarget(
-      targetDir,
-      { ref: targetTag, label: targetTag, remote: resolved.remote, branch: resolved.branch, fetchArgs: resolved.fetchArgs },
-      currentVersion,
-      execGit,
-    );
-    if ('error' in inspection) {
-      return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
-        channel: 'stable',
-        latestTag: latestTag ?? null,
-        targetRef: targetTag,
-        error: `检查更新失败: ${inspection.error}`,
-      });
-    }
-
-    const aheadOfLatestRelease = inspection.refIsAncestor && !inspection.equal;
-    const targetVersion = normalizeVersion(inspection.version || targetTag);
-    const { changelogText, changelog } = readChangelogForRef(
-      targetDir,
-      targetTag,
-      currentVersion,
-      targetVersion,
-      execGit,
-    );
-    // Never treat "same version, master has more commits" as an update.
-    const hasUpdate = !inspection.ancestryError && inspection.headIsAncestor && !inspection.equal && inspection.commitsBehind > 0;
-
-    return {
-      currentVersion,
-      currentCommit,
-      currentCommitMessage,
-      latestVersion: targetVersion,
-      latestCommit: inspection.shortCommit,
-      latestCommitMessage: inspection.commitMessage,
-      hasUpdate,
-      error: inspection.ancestryError && !aheadOfLatestRelease ? inspection.ancestryError : undefined,
-      commitsBehind: hasUpdate ? inspection.commitsBehind : 0,
-      changelog: hasUpdate ? changelog : [],
-      changelogText: hasUpdate ? changelogText : undefined,
-      isGitRepo: true,
-      channel: 'stable',
-      targetRef: targetTag,
-      latestTag: latestTag ?? null,
-      aheadOfLatestRelease,
-      aheadOfTarget: aheadOfLatestRelease,
-      notice: aheadOfLatestRelease ? noUpdateNotice('stable', targetTag) : undefined,
-      unpublishedMaster: inspectUnpublishedMaster(targetDir, resolved.remote, currentVersion, execGit),
-    };
-  }
-
-  // Branch / master path: follow FETCH_HEAD (same as the historical lightweight fetch).
-  const remoteTarget = 'FETCH_HEAD';
-  const inspection = inspectFetchedTarget(
-    targetDir,
-    { ref: remoteTarget, label: resolved.label, remote: resolved.remote, branch: resolved.branch, fetchArgs: resolved.fetchArgs },
-    currentVersion,
-    execGit,
-  );
-  if ('error' in inspection) {
-    return emptyCheck(currentVersion, currentCommit, currentCommitMessage, {
-      channel: 'branch',
-      targetRef: resolved.label,
-      error: `检查更新失败: ${inspection.error}`,
-    });
-  }
-  const targetVersion = inspection.version;
-  const notes = readChangelogForRef(targetDir, remoteTarget, currentVersion, targetVersion, execGit);
-  let changelog = notes.changelog;
-  let changelogText = notes.changelogText;
-  if (changelog.length === 0 && inspection.commitsBehind > 0) {
-    const logRes = execGit(['log', '--format=%h %s', '-n', '20', `HEAD..${remoteTarget}`], { cwd: targetDir });
-    if (logRes.code === 0 && logRes.stdout) {
-      changelog = logRes.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
-      changelogText = changelog.join('\n');
-    }
-  }
-  // HEAD 超前分支尖（部署带着未发布提交）：`git merge --ff-only` 本来无事可做，不构成风险，
-  // `runUpgrade()` 在这里返回 ok:true，所以「检查更新」不能报「无法安全快进」——同一输入给两个答案，
-  // 脚本只会按先看到的那个误判失败。真分叉（两边各有独有提交）仍然报错。
-  const aheadOfTarget = inspection.refIsAncestor && !inspection.headIsAncestor;
-  const ancestryError = inspection.ancestryError && !aheadOfTarget ? inspection.ancestryError : undefined;
-  const hasUpdate = !inspection.ancestryError && inspection.commitsBehind > 0;
-  return {
-    currentVersion,
-    currentCommit,
-    currentCommitMessage,
-    latestVersion: targetVersion,
-    latestCommit: inspection.shortCommit,
-    latestCommitMessage: inspection.commitMessage,
-    hasUpdate,
-    error: ancestryError,
-    commitsBehind: inspection.commitsBehind,
-    changelog: hasUpdate ? changelog : [],
-    changelogText: hasUpdate ? changelogText : undefined,
-    isGitRepo: true,
-    channel: 'branch',
-    targetRef: resolved.label,
-    aheadOfTarget,
-    notice: !ancestryError && aheadOfTarget ? noUpdateNotice('branch', resolved.label) : undefined,
-  };
 }
 
 export {

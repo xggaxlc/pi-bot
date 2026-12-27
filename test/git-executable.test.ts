@@ -180,6 +180,14 @@ test('spawnSync git ENOENT 被翻成人话，且归类为 git-missing', () => {
   assert.doesNotMatch(failure.message, /spawnSync/);
 });
 
+test('spawn git ENOENT（异步检查更新）同样被翻成人话，且归类为 git-missing', () => {
+  const failure = describeFetchFailure('spawn git ENOENT', 'origin', 'tags');
+  assert.equal(failure.reason, 'git-missing');
+  assert.match(failure.message, /找不到 git 命令/);
+  assert.match(failure.message, /PI_BOT_GIT/);
+  assert.doesNotMatch(failure.message, /ENOENT/);
+});
+
 test('decodeConsoleOutput：纯 ASCII 输出原样返回（英文系统的 437 / 1252 不受影响）', () => {
   const ascii = Buffer.from('    Path    REG_SZ    C:\\tools\\Git\\cmd\r\n', 'utf8');
   assert.equal(decodeConsoleOutput(ascii), ascii.toString('utf8'));

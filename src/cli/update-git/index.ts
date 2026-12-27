@@ -1,6 +1,13 @@
+export {
+  execGitAsync,
+  spawnGitAsync,
+  type AsyncGitRunner,
+  type GitCommandOptions,
+  type GitCommandResult,
+} from './async-git.js';
+export { checkUpdate } from './check-async.js';
 export { describeDirtyTree, describeFetchFailure, type FetchFailure } from './diagnostics.js';
 export {
-  checkUpdate,
   currentReleaseTagVersion,
   execGit,
   findRepoRoot,
