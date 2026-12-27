@@ -21,7 +21,7 @@ export interface PluginCssCapture {
   gen: number;
   captureId?: number;
   chunks: string[];
-  sourceMatchedChunks: string[];
+  flushedChunkCount?: number;
   isActive: () => boolean;
   onElement: (el: HTMLStyleElement) => void;
 }
@@ -96,24 +96,27 @@ export function commitPluginCssCapture(
   const entry = getOrCreatePluginCssCacheEntry(capture.pluginId, capture.normalizedBundleUrl);
   // Keep chunks buffered from an earlier interrupted evaluation of the same URL (e.g. a
   // top-level await split across disposeAll() + immediate reload) ahead of the newly captured tail.
+  const flushed = capture.flushedChunkCount ?? 0;
+  const unflushed = flushed > 0 ? capture.chunks.slice(flushed) : capture.chunks;
   const hadPrefix = !entry.committed && entry.chunks.length > 0;
-  const merged = hadPrefix ? [...entry.chunks, ...capture.chunks] : [...capture.chunks];
+  const merged = hadPrefix ? [...entry.chunks, ...unflushed] : [...capture.chunks];
   entry.chunks = merged;
   entry.committed = true;
   entry.latestCaptureId = undefined;
-  capture.sourceMatchedChunks.length = 0;
+  capture.flushedChunkCount = capture.chunks.length;
   return { chunks: merged, hadPrefix };
 }
 
 export function flushPluginCssCaptureToCache(capture: PluginCssCapture, commit = false): void {
   const existing = getPluginCssCacheEntry(capture.pluginId, capture.normalizedBundleUrl);
   if (!existing || existing.committed) {
-    capture.sourceMatchedChunks.length = 0;
+    capture.flushedChunkCount = capture.chunks.length;
     return;
   }
-  if (capture.sourceMatchedChunks.length > 0) {
-    existing.chunks.push(...capture.sourceMatchedChunks);
-    capture.sourceMatchedChunks.length = 0;
+  const flushed = capture.flushedChunkCount ?? 0;
+  if (capture.chunks.length > flushed) {
+    existing.chunks.push(...capture.chunks.slice(flushed));
+    capture.flushedChunkCount = capture.chunks.length;
   }
   // Only the latest capture for this URL may finalize committed=true so an older interrupted
   // load finishing while a same-URL reload is still active cannot seal the cache prematurely.
@@ -170,9 +173,6 @@ function registerPluginCss(pluginId: string, css: string, sourceUrl?: string): v
   ) {
     const el = mountPluginCss(pluginId, css);
     capture.chunks.push(css);
-    if (normalizedSource !== undefined) {
-      capture.sourceMatchedChunks.push(css);
-    }
     if (el) capture.onElement(el);
     return;
   }

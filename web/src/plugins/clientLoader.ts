@@ -482,7 +482,6 @@ export class KernelClientPluginLoader {
         normalizedBundleUrl: normBundleUrl,
         gen,
         chunks: [],
-        sourceMatchedChunks: [],
         isActive: isCurrentLoad,
         onElement: trackOwnedCss,
       };

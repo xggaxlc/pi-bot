@@ -17,9 +17,15 @@
  * 多块合并计数、各种非白名单语法与未支持接口成员必须抛错（不再静默跳过）。
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import { parseAmbientModuleExports } from './helpers/dts-module-exports.js';
+import {
+  assertNoOtherAmbientModuleDeclarations,
+  parseAmbientModuleExports,
+} from './helpers/dts-module-exports.js';
 
 const NORMAL = `
 declare module 'pi-bot/client' {
@@ -441,7 +447,7 @@ test('#1143 第四轮 P2-1 import type 本地名与 export interface / strictInt
   assert.throws(
     () =>
       parseOrThrow(`
-  import type { MotionProps as PiBotClientSdk } from 'motion/react';
+  import type { ComponentType as PiBotClientSdk } from 'react';
   export interface PiBotClientSdk { slots: unknown }
 `),
     /import type 本地绑定 PiBotClientSdk/,
@@ -450,14 +456,14 @@ test('#1143 第四轮 P2-1 import type 本地名与 export interface / strictInt
     () =>
       parseOrThrow(`
   export interface PiBotClientSdk { slots: unknown }
-  import type * as PiBotClientSdk from 'motion/react';
+  import type * as PiBotClientSdk from 'react';
 `),
     /import type 本地绑定 PiBotClientSdk/,
   );
   assert.throws(
     () =>
       parseOrThrow(
-        `import type { Other as PiBotClientSdk } from 'm'; export interface Other2 { a: number }`,
+        `import type { Other as PiBotClientSdk } from 'react'; export interface Other2 { a: number }`,
         { strictInterfaces: ['PiBotClientSdk'] },
       ),
     /import type 本地绑定 PiBotClientSdk/,
@@ -602,4 +608,85 @@ test('#1147 合后复审 P3 顶层 export 包装的 module 声明命中「嵌套
       ),
     /嵌套的 module 'pi-bot\/client' 块/,
   );
+});
+
+test('P2-10 import type 来源白名单：仅允许 react，其它来源一律抛错', () => {
+  const ok = parseOrThrow(`import type * as React from 'react'; export const x: React.ReactNode;`);
+  assert.deepEqual(ok.namedExports, ['x']);
+
+  for (const src of ['motion/react', 'react/jsx-runtime', 'other-pkg', './local']) {
+    assert.throws(
+      () => parseOrThrow(`import type { Foo } from '${src}';`),
+      /import type 来源 .* 不在白名单内/,
+      src,
+    );
+  }
+});
+
+test('P2-10 跨文件 .d.ts 声明合并扫描：放行白名单与非目标声明，拒绝额外 declare module / 嵌套块 / 三斜线 / 语法错误', (t) => {
+  const makeDir = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-dts-guard-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.mkdirSync(path.join(dir, 'types'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'types', 'pi-bot-client.d.ts'),
+      `declare module 'pi-bot/client' { export const slots: unknown; }\n`,
+    );
+    fs.writeFileSync(
+      path.join(dir, 'ambient.d.ts'),
+      `// declare module 'pi-bot/client' { export const commentLure: string; }\ndeclare module '*.css';\n`,
+    );
+    return dir;
+  };
+
+  // Positive control: only target file + unrelated ambient.d.ts + comment lure.
+  assert.doesNotThrow(() =>
+    assertNoOtherAmbientModuleDeclarations(makeDir(), 'types/pi-bot-client.d.ts', 'pi-bot/client'),
+  );
+
+  // Negative cases: each must fail closed.
+  const cases: Array<[string, string, string, RegExp]> = [
+    [
+      'types/extra.d.ts 声明单引号 pi-bot/client',
+      'types/extra.d.ts',
+      `declare module 'pi-bot/client' { export const sneak: string; }\n`,
+      /types\/extra\.d\.ts.*声明了 module 'pi-bot\/client'/,
+    ],
+    [
+      '子目录双引号声明合并',
+      'sub/merge.d.ts',
+      `declare module "pi-bot/client" { export interface PiBotClientSdk { extra: true } }\n`,
+      /sub\/merge\.d\.ts.*声明了 module 'pi-bot\/client'/,
+    ],
+    [
+      '嵌套在其它 declare module 内的 module 块',
+      'types/wrapped.d.ts',
+      `declare module 'other' { module 'pi-bot/client' { export const sneak: string; } }\n`,
+      /types\/wrapped\.d\.ts.*声明了 module 'pi-bot\/client'/,
+    ],
+    [
+      '三斜线引用拉入外部声明',
+      'types/ref.d.ts',
+      `/// <reference path="./outside.d.ts" />\n`,
+      /types\/ref\.d\.ts.*三斜线/,
+    ],
+    [
+      '损坏语法 fail-closed',
+      'types/broken.d.ts',
+      `declare module 'pi-bot/client' {\n`,
+      /types\/broken\.d\.ts.*解析失败/,
+    ],
+  ];
+
+  for (const [label, relPath, content, pattern] of cases) {
+    const dir = makeDir();
+    const target = path.join(dir, relPath);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, content);
+    assert.throws(
+      () => assertNoOtherAmbientModuleDeclarations(dir, 'types/pi-bot-client.d.ts', 'pi-bot/client'),
+      pattern,
+      label,
+    );
+  }
 });

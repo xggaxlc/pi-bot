@@ -593,11 +593,19 @@ test('createWorkItemEventsSchema 幂等（第二遍不报错、行还在）', ()
 });
 
 test('写口不发通知、不投卡片、不拼 request id（G1 只写库）', () => {
-  const source = fs.readFileSync(new URL('../src/runtime/work-status.ts', import.meta.url), 'utf8');
-  // 注释里点了名（「这些是 G3 的注入点」），所以只看代码。
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  for (const banned of ['report:', 'report-cancel:', 'report-batch:', 'deliverTerminal', 'deliverCancel', 'notifyRoutine', '.submit(']) {
-    assert.equal(code.includes(banned), false, `work-status.ts 的代码里不该出现 ${banned}`);
+  const targets = [
+    '../src/runtime/work-status.ts',
+    '../src/db/work-items-status.ts',
+    '../src/db/work-items-schema.ts',
+  ];
+  const banned = ['report:', 'report-cancel:', 'report-batch:', 'deliverTerminal', 'deliverCancel', 'notifyRoutine', '.submit('];
+  for (const rel of targets) {
+    const source = fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+    // 注释里点了名（「这些是 G3 的注入点」），所以只看代码。
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    for (const token of banned) {
+      assert.equal(code.includes(token), false, `${rel} 的代码里不该出现 ${token}`);
+    }
   }
 });
 
