@@ -103,3 +103,21 @@ test('#1097: ModelSelector runs disambiguateModelItems per group', () => {
   assert.match(source, /items:\s*disambiguateModelItems\(/);
   assert.match(source, /title:\s*model\.id/);
 });
+
+test('#1105: iterates full-id promotion to resolve chained meta collisions (x/y, x/w, x/y/z)', () => {
+  const models = [
+    { provider: 'p', id: 'x/y', name: 'Foo' },
+    { provider: 'p', id: 'x/w', name: 'Foo' },
+    { provider: 'p', id: 'x/y/z', name: 'Foo' },
+  ];
+  const resolved = disambiguateModelItems(toItems(models), (item) => item.id);
+  assert.equal(new Set(displayPairs(resolved)).size, 3);
+  assert.deepEqual(
+    resolved.map((item) => ({ id: item.id, label: item.label, meta: item.meta })),
+    [
+      { id: 'x/y', label: 'Foo', meta: 'x/y' },
+      { id: 'x/w', label: 'Foo', meta: 'x/w' },
+      { id: 'x/y/z', label: 'Foo', meta: 'x/y/z' },
+    ],
+  );
+});

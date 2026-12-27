@@ -22,6 +22,12 @@ installSsrDialogPortal();
 const visibility = await importWeb<{
   ClearVisibleModels: any;
   VisibleModelRow: any;
+  buildVisibleModelItems: (groupModels: ReadonlyArray<{ provider: string; id: string; name?: string }>) => Array<{
+    key: string;
+    model: { provider: string; id: string; name?: string };
+    label: string;
+    tag?: string;
+  }>;
   CLEAR_ALL_TITLE: string;
   CLEAR_ALL_DESCRIPTION: string;
   CLEAR_ALL_CONFIRM_TEXT: string;
@@ -128,4 +134,53 @@ test('同厂商下不同渠道前缀的同名模型各自渲染对应渠道徽�
   }));
   assert.match(bareIdHtml, />GPT-4o<\/span>/);
   assert.ok(!bareIdHtml.includes('font-mono'), '裸 id 模型不应渲染渠道徽标');
+});
+
+test('#1105: ModelVisibilitySettings uses disambiguateModelItems via buildVisibleModelItems per group', () => {
+  const source = readWebSource('features/settings/provider/ModelVisibilitySettings.tsx');
+  assert.match(source, /import \{[^}]*\bdisambiguateModelItems\b[^}]*\} from ['"]\.\.\/\.\.\/\.\.\/lib\/modelIdentity['"]/);
+  assert.match(source, /buildVisibleModelItems\(group\.models\)/);
+  assert.match(source, /label=\{label\}/);
+  assert.match(source, /tag=\{tag\}/);
+});
+
+test('#1105: same-group grok/grok-4.7, grok-4.7, cpa/grok-4.7 render distinct labels/badges while preserving full keys', async () => {
+  const groupModels = [
+    { provider: 'magpie-local', id: 'grok/grok-4.7', name: 'Grok 4.7' },
+    { provider: 'magpie-local', id: 'grok-4.7', name: 'Grok 4.7' },
+    { provider: 'magpie-local', id: 'cpa/grok-4.7', name: 'Grok 4.7' },
+    { provider: 'magpie-local', id: 'workbuddy/kimi-k3.2-flash', name: 'Kimi K3.2 Flash' },
+  ];
+  const items = visibility.buildVisibleModelItems(groupModels);
+  assert.deepEqual(
+    items.map((item) => ({ id: item.model.id, label: item.label, tag: item.tag })),
+    [
+      { id: 'grok/grok-4.7', label: 'Grok 4.7', tag: 'grok' },
+      { id: 'grok-4.7', label: 'Grok 4.7', tag: undefined },
+      { id: 'cpa/grok-4.7', label: 'Grok 4.7', tag: 'cpa' },
+      { id: 'workbuddy/kimi-k3.2-flash', label: 'Kimi K3.2 Flash', tag: 'workbuddy' },
+    ],
+  );
+  assert.equal(new Set(items.map((item) => item.key)).size, 4);
+  assert.ok(items[0]!.key.includes('grok/grok-4.7'));
+  assert.ok(items[1]!.key.includes('grok-4.7'));
+  assert.ok(items[2]!.key.includes('cpa/grok-4.7'));
+
+  const rendered = await Promise.all(
+    items.slice(0, 3).map((item) =>
+      renderUi(h(visibility.VisibleModelRow, {
+        model: item.model,
+        label: item.label,
+        tag: item.tag,
+        checked: true,
+        onChange: noop,
+      })),
+    ),
+  );
+  assert.match(rendered[0]!, /title="grok\/grok-4\.7"/);
+  assert.match(rendered[0]!, /title="grok"[^>]*>grok<\/span>/);
+  assert.match(rendered[1]!, /title="grok-4\.7"/);
+  assert.ok(!rendered[1]!.includes('font-mono'), 'bare id row should keep no badge when prefix distinguishes siblings');
+  assert.match(rendered[2]!, /title="cpa\/grok-4\.7"/);
+  assert.match(rendered[2]!, /title="cpa"[^>]*>cpa<\/span>/);
 });
