@@ -2,6 +2,8 @@ import type { Hono } from 'hono';
 import { arr, bool, map, num, obj, opt, str } from '@earendil-works/pi-schema';
 import {
   AcpConfigValidationError,
+  findBotsBoundToAcpAgent,
+  formatBoundAcpBotsError,
   isValidAcpAgentId,
 } from '../domain/acp-config.js';
 import type { AcpAgentInput } from '../contracts/acp.js';
@@ -110,16 +112,11 @@ export function registerAcp(app: Hono, platform: Platform): void {
     if (!id) return c.json({ error: '智能体 ID 不能为空' }, 400);
     // Deleting an agent that a bot still drives directly would leave that bot pointing at nothing: every message to it
     // would fail with "未找到 ACP 智能体". Refuse and name the bots instead of cascading silently.
-    const boundBots = platform.store
-      .listBots()
-      .filter((bot) => bot.acpAgentId?.trim() === id)
-      .map((bot) => ({ id: bot.id, name: bot.name }));
+    const boundBots = findBotsBoundToAcpAgent(platform.store.listBots(), id);
     if (boundBots.length > 0) {
       return c.json(
         {
-          error: `ACP 智能体 "${id}" 仍被 ${boundBots.length} 个智能体直连使用：${boundBots
-            .map((bot) => bot.name)
-            .join('、')}。请先在对应智能体的设置里解除绑定，再删除。`,
+          error: formatBoundAcpBotsError(id, boundBots),
           bots: boundBots,
         },
         409,
