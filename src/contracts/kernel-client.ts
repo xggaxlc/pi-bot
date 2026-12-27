@@ -1,0 +1,42 @@
+/**
+ * `pi-bot/client` 共享模块的具名导出清单（单一事实来源）。
+ *
+ * 以下位置必须与这里保持一致：
+ * - `src/kernel/client-bundler.ts`：`buildSharedShim('pi-bot/client', ...)` 生成共享 shim 的导出；
+ * - `web/src/plugins/platformModules.ts`：`PiBotClientSdk` 与 `createPlatformModules()` 的运行时对象；
+ * - `docs/kernel-plugins.md` 第 5 节的导出名单。
+ *
+ * 纯常量契约模块（无 import、无运行时依赖），可同时被服务端与 `web/src` 引用。
+ */
+export const PI_BOT_CLIENT_EXPORTS = [
+  'slots',
+  'panels',
+  'commands',
+  'api',
+  'useSlice',
+  'useI18n',
+  'Button',
+  'Switch',
+  'ErrorBoundary',
+  'Hint',
+  'SegmentedControl',
+  'cn',
+  'copyText',
+  'usePresence',
+  'defineClientPlugin',
+  'Surface',
+  'ConfirmDialog',
+  'AttachmentList',
+  'CollapsibleTextBubble',
+  'EntryTimestamp',
+  'resolveSafeHttpUrl',
+  'QrCode',
+  'toolLabels',
+  'theme',
+  'motion',
+  'AnimatePresence',
+  'useReducedMotion',
+  'LayoutGroup',
+] as const;
+
+export type PiBotClientExport = (typeof PI_BOT_CLIENT_EXPORTS)[number];

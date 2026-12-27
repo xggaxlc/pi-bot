@@ -53,6 +53,7 @@ import { slotRegistry } from './slotRegistry';
 import { toolLabelsRegistry } from './toolLabelsRegistry';
 import { commandRegistry, panelRegistry } from './workbenchRegistry';
 import { defineClientPlugin } from './defineClientPlugin';
+import type { PiBotClientExport } from '../../../src/contracts/kernel-client.js';
 
 export { defineClientPlugin };
 
@@ -101,7 +102,7 @@ export interface PlatformModules {
   };
   'pi-bot/client': {
     default: PiBotClientSdk;
-  } & PiBotClientSdk;
+  } & PiBotClientSdkComplete;
 }
 
 export interface PiBotClientSdk {
@@ -134,6 +135,12 @@ export interface PiBotClientSdk {
   useReducedMotion: typeof useReducedMotion;
   LayoutGroup: typeof LayoutGroup;
 }
+
+// 编译期守卫：若契约（src/contracts/kernel-client.ts）新增导出而 PiBotClientSdk 漏声明，
+// MissingPiBotClientSdkExports 非 never，Record<..., never> 会要求对应 never 字段，
+// 使 PlatformModules / createPlatformModules 编译失败；正常时等价于 PiBotClientSdk。
+type MissingPiBotClientSdkExports = Exclude<PiBotClientExport, keyof PiBotClientSdk>;
+type PiBotClientSdkComplete = PiBotClientSdk & Record<MissingPiBotClientSdkExports, never>;
 
 declare global {
   // eslint-disable-next-line no-var

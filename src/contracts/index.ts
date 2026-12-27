@@ -10,6 +10,7 @@ export * from './environments.js';
 export * from './plugin-shared.js';
 export * from './external-mcp.js';
 export * from './followup.js';
+export * from './kernel-client.js';
 export * from './kernel-plugins.js';
 export * from './mcp.js';
 export * from './memory.js';
