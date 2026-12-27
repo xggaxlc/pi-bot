@@ -17,6 +17,8 @@ import {
   upsertMcpSecret,
 } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
+import { useKeyedSlotEntries } from '../../plugins';
+import { isSettingsSectionHosted } from './modal/settingsNavigation';
 import type { McpServerStatus, SecretMeta } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditMcpModal } from './EditMcpModal';
@@ -50,6 +52,8 @@ export interface McpTabViewProps {
   secretsLoading?: boolean;
   onSaveSecret?: (input: { name: string; value: string; label?: string }) => Promise<void>;
   onDeleteSecret?: (name: string) => Promise<void>;
+  /** 当活跃的插件设置页已声明承载 external-mcp 区块时置为 false，避免两处重复显示。 */
+  showExternalMcpSection?: boolean;
 }
 
 export const McpTabView: React.FC<McpTabViewProps> = ({
@@ -75,6 +79,7 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
   secretsLoading = false,
   onSaveSecret,
   onDeleteSecret,
+  showExternalMcpSection = true,
 }) => {
   const { t } = useI18n();
   return (
@@ -194,13 +199,15 @@ export const McpTabView: React.FC<McpTabViewProps> = ({
       onDeleteSecret={onDeleteSecret}
     />
 
-    <ExternalMcpSection />
+    {showExternalMcpSection && <ExternalMcpSection />}
   </div>
   );
 };
 
 export const McpTab: React.FC = () => {
   const { t } = useI18n();
+  const appSettingsTabs = useKeyedSlotEntries('app.settings.tab');
+  const showExternalMcpSection = !isSettingsSectionHosted(appSettingsTabs, 'external-mcp');
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [secrets, setSecrets] = useState<SecretMeta[]>([]);
   const [loading, setLoading] = useState(true);
@@ -401,6 +408,7 @@ export const McpTab: React.FC = () => {
         secretsLoading={secretsLoading}
         onSaveSecret={handleSaveSecret}
         onDeleteSecret={handleDeleteSecret}
+        showExternalMcpSection={showExternalMcpSection}
       />
 
       {/* Edit/Create Modal */}

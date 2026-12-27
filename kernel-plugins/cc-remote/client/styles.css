@@ -283,6 +283,11 @@
   min-width: 0;
 }
 
+.pibot-cc-remote-cmd-box-secondary {
+  border-style: dashed;
+  color: var(--text-secondary);
+}
+
 .pibot-cc-remote-cmd-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;

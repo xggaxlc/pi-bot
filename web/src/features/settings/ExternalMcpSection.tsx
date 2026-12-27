@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertCircle, Check, Copy, Loader2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, Copy, Loader2, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api/client';
 import { copyText } from '../../lib/clipboard';
 import { formatShortDateTime, useI18n } from '../../lib/i18n';
@@ -25,7 +25,12 @@ function initialEndpoint(): string {
  * 设置 → MCP 服务里的「外部接入（MCP）」分区：展示 OAuth 2.1 接入地址、Claude Code / Codex 配置示例，
  * 以及已授权的外部 OAuth 客户端列表（支持查看授权时间并随时撤销）。
  */
-export function ExternalMcpSection(): React.ReactElement {
+export interface ExternalMcpSectionProps {
+  /** 是否把 Claude Code / Codex 配置示例折叠在展开块中（默认展开以兼容独立设置页）。 */
+  collapsibleExamples?: boolean;
+}
+
+export function ExternalMcpSection({ collapsibleExamples = false }: ExternalMcpSectionProps = {}): React.ReactElement {
   const { t, locale } = useI18n();
   const [clients, setClients] = useState<ExternalMcpOAuthClientView[]>([]);
   const [loading, setLoading] = useState(true);
@@ -176,7 +181,7 @@ export function ExternalMcpSection(): React.ReactElement {
             {clients.map((client) => (
               <li
                 key={client.clientId}
-                className="flex items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
                 data-testid="external-mcp-client-row"
               >
                 <div className="min-w-0 flex-1">
@@ -248,36 +253,78 @@ export function ExternalMcpSection(): React.ReactElement {
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-2.5 space-y-1 min-w-0">
-          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-            {t('settings.externalMcp.claudeTitle')}
+      {collapsibleExamples ? (
+        <details
+          className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          data-testid="external-mcp-examples-details"
+        >
+          <summary className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer select-none list-none [&::-webkit-details-marker]:hidden">
+            <span>{t('settings.externalMcp.examplesSummary')}</span>
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 group-open:rotate-180" />
+          </summary>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2 px-2.5 pb-2.5">
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-2.5 space-y-1 min-w-0">
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {t('settings.externalMcp.claudeTitle')}
+              </div>
+              <div className="text-[10.5px] text-[var(--text-muted)] leading-relaxed">
+                {t('settings.externalMcp.claudeHint')}
+              </div>
+              <pre
+                className="text-[10.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all font-mono"
+                data-testid="external-mcp-claude-example"
+              >
+                {claudeExample}
+              </pre>
+            </div>
+            <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-2.5 space-y-1 min-w-0">
+              <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+                {t('settings.externalMcp.codexTitle')}
+              </div>
+              <div className="text-[10.5px] text-[var(--text-muted)] leading-relaxed">
+                {t('settings.externalMcp.codexHint')}
+              </div>
+              <pre
+                className="text-[10.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all font-mono"
+                data-testid="external-mcp-codex-example"
+              >
+                {codexExample}
+              </pre>
+            </div>
           </div>
-          <div className="text-[10.5px] text-[var(--text-muted)] leading-relaxed">
-            {t('settings.externalMcp.claudeHint')}
+        </details>
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-2.5 space-y-1 min-w-0">
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+              {t('settings.externalMcp.claudeTitle')}
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)] leading-relaxed">
+              {t('settings.externalMcp.claudeHint')}
+            </div>
+            <pre
+              className="text-[10.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all font-mono"
+              data-testid="external-mcp-claude-example"
+            >
+              {claudeExample}
+            </pre>
           </div>
-          <pre
-            className="text-[10.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all font-mono"
-            data-testid="external-mcp-claude-example"
-          >
-            {claudeExample}
-          </pre>
+          <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-2.5 space-y-1 min-w-0">
+            <div className="text-[11px] font-medium text-[var(--text-secondary)]">
+              {t('settings.externalMcp.codexTitle')}
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)] leading-relaxed">
+              {t('settings.externalMcp.codexHint')}
+            </div>
+            <pre
+              className="text-[10.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all font-mono"
+              data-testid="external-mcp-codex-example"
+            >
+              {codexExample}
+            </pre>
+          </div>
         </div>
-        <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] p-2.5 space-y-1 min-w-0">
-          <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-            {t('settings.externalMcp.codexTitle')}
-          </div>
-          <div className="text-[10.5px] text-[var(--text-muted)] leading-relaxed">
-            {t('settings.externalMcp.codexHint')}
-          </div>
-          <pre
-            className="text-[10.5px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-all select-all font-mono"
-            data-testid="external-mcp-codex-example"
-          >
-            {codexExample}
-          </pre>
-        </div>
-      </div>
+      )}
     </section>
   );
 }

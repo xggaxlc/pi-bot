@@ -264,11 +264,24 @@ export const EXTERNAL_MCP_TOOL_CATALOG: readonly ExternalMcpToolCatalogItem[] = 
 
 export const KNOWN_EXTERNAL_MCP_TOOL_NAMES = new Set(EXTERNAL_MCP_TOOL_CATALOG.map((item) => item.name));
 
-export function createDefaultSettings(): ExternalMcpToolsSettings {
+export function createClosedSettings(): ExternalMcpToolsSettings {
   return {
     masterEnabled: false,
     allowedRoots: [],
     enabledTools: {},
+    bashTimeoutSec: DEFAULT_BASH_TIMEOUT_SEC,
+  };
+}
+
+export function createDefaultSettings(): ExternalMcpToolsSettings {
+  const enabledTools: Record<string, boolean> = {};
+  for (const item of EXTERNAL_MCP_TOOL_CATALOG) {
+    if (item.risk === 'read') enabledTools[item.name] = true;
+  }
+  return {
+    masterEnabled: true,
+    allowedRoots: [],
+    enabledTools,
     bashTimeoutSec: DEFAULT_BASH_TIMEOUT_SEC,
   };
 }
