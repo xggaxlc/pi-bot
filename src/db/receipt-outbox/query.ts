@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../../util/db.js';
-import { receiptAttemptRequestId, receiptBaseIdOf } from '../work-ids.js';
+import { receiptAttemptRequestId, receiptBaseIdOf } from '../receipt-ids.js';
 import { loadWorkIdsByReceiptIds, mapReceiptRow, type RawReceiptRow } from './internal.js';
 import { OUTBOX_QUERY_CHUNK_SIZE } from './schema.js';
 import type { DueReceiptsQuery, ReceiptOutboxRow } from './types.js';
