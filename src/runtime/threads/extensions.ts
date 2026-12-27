@@ -6,7 +6,7 @@ import type { BotConfig, ThreadKind } from '../../domain/types.js';
 import { FIT_IMAGES_EXTENSION } from '../../plugins/fit-images.js';
 import { ROUTINE_WORKER_EXTENSION } from '../routine-outcome.js';
 import { isRoutineWorkerSession, isSwarmCoordinatorSession, isSwarmMemberSession } from '../session-kind.js';
-import type { ThreadServiceInternal } from './internal.js';
+import type { ThreadServiceState } from './internal.js';
 
 export const SWARM_WORKER_EXTENSION = 'swarm-worker';
 export const SWARM_COORDINATOR_EXTENSION = 'swarm-coordinator';
@@ -25,18 +25,18 @@ function appendBeforeFitImages(extensions: Extension[], extra: Extension | undef
  * 靠的就是 `runtime.hooks.each` 按 `agent.extensions` 数组顺序执行；排在它前面的扩展仍能看到原始图片。
  * 内核插件的 `afterTool` 也会追加 / 改写图片，所以它不能只排在内置插件末尾。
  */
-export function extensionsFor(this: ThreadServiceInternal, bot: BotConfig): Extension[] {
-    const ids = resolvePluginIds({ bot, known: this.known });
-    const builtIn = ids
-      .map((id) => this.extensions.get(id))
-      .filter((extension): extension is Extension => extension !== undefined);
-    const userExts = this.userExtensions?.runtimeExtensionsForBot(bot.id) ?? [];
-    const all = userExts.length > 0 ? [...builtIn, ...userExts] : builtIn;
-    const fitImages = this.extensions.get(FIT_IMAGES_EXTENSION);
-    if (!fitImages) return all;
-    // 已在末尾就原样返回（避免每次都重建数组）。
-    return all[all.length - 1] === fitImages ? all : [...all.filter((ext) => ext !== fitImages), fitImages];
-  }
+export function extensionsFor(state: ThreadServiceState, bot: BotConfig): Extension[] {
+  const ids = resolvePluginIds({ bot, known: state.known });
+  const builtIn = ids
+    .map((id) => state.extensions.get(id))
+    .filter((extension): extension is Extension => extension !== undefined);
+  const userExts = state.userExtensions?.runtimeExtensionsForBot(bot.id) ?? [];
+  const all = userExts.length > 0 ? [...builtIn, ...userExts] : builtIn;
+  const fitImages = state.extensions.get(FIT_IMAGES_EXTENSION);
+  if (!fitImages) return all;
+  // 已在末尾就原样返回（避免每次都重建数组）。
+  return all[all.length - 1] === fitImages ? all : [...all.filter((ext) => ext !== fitImages), fitImages];
+}
 
 /**
  * 某一只会话的扩展（D220）：Bot 的插件选择。
@@ -50,30 +50,30 @@ export function extensionsFor(this: ThreadServiceInternal, bot: BotConfig): Exte
  * 插件可通过 `matchThread` 在 `runtimeExtensionsForThread` 中按会话类型与条件动态挂载扩展。
  */
 export function extensionsForThread(
-  this: ThreadServiceInternal,
+  state: ThreadServiceState,
   bot: BotConfig,
   thread: { kind: ThreadKind; taskId?: string },
 ): Extension[] {
-    const extensions = this.extensionsFor(bot);
-    const kernelThreadExts = this.userExtensions?.runtimeExtensionsForThread?.(bot, thread) ?? [];
-    const appendKernel = (list: Extension[]) => {
-      let next = list;
-      for (const extra of kernelThreadExts) {
-        if (!next.includes(extra)) next = appendBeforeFitImages(next, extra);
-      }
-      return next;
-    };
-    if (thread.kind === 'dm') return appendKernel(extensions);
-    const withoutSwarm = extensions.filter((ext) => ext.name !== 'swarm');
-    if (thread.kind !== 'task') return appendKernel(withoutSwarm);
-    if (isRoutineWorkerSession(thread)) {
-      return appendKernel(appendBeforeFitImages(withoutSwarm, this.extensions.get(ROUTINE_WORKER_EXTENSION)));
+  const extensions = extensionsFor(state, bot);
+  const kernelThreadExts = state.userExtensions?.runtimeExtensionsForThread?.(bot, thread) ?? [];
+  const appendKernel = (list: Extension[]) => {
+    let next = list;
+    for (const extra of kernelThreadExts) {
+      if (!next.includes(extra)) next = appendBeforeFitImages(next, extra);
     }
-    if (isSwarmMemberSession(thread)) {
-      return appendKernel(appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_WORKER_EXTENSION)));
-    }
-    if (isSwarmCoordinatorSession(thread)) {
-      return appendKernel(appendBeforeFitImages(withoutSwarm, this.extensions.get(SWARM_COORDINATOR_EXTENSION)));
-    }
-    return appendKernel(withoutSwarm);
+    return next;
+  };
+  if (thread.kind === 'dm') return appendKernel(extensions);
+  const withoutSwarm = extensions.filter((ext) => ext.name !== 'swarm');
+  if (thread.kind !== 'task') return appendKernel(withoutSwarm);
+  if (isRoutineWorkerSession(thread)) {
+    return appendKernel(appendBeforeFitImages(withoutSwarm, state.extensions.get(ROUTINE_WORKER_EXTENSION)));
   }
+  if (isSwarmMemberSession(thread)) {
+    return appendKernel(appendBeforeFitImages(withoutSwarm, state.extensions.get(SWARM_WORKER_EXTENSION)));
+  }
+  if (isSwarmCoordinatorSession(thread)) {
+    return appendKernel(appendBeforeFitImages(withoutSwarm, state.extensions.get(SWARM_COORDINATOR_EXTENSION)));
+  }
+  return appendKernel(withoutSwarm);
+}
