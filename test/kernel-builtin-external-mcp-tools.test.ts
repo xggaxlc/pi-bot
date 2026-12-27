@@ -16,16 +16,21 @@ const rwDir = path.join(testRoot, 'rw-root');
 const outsideDir = path.join(testRoot, 'outside');
 
 fs.mkdirSync(homeDir, { recursive: true });
+fs.mkdirSync(path.join(homeDir, '.ssh'), { recursive: true });
+fs.mkdirSync(path.join(homeDir, '.pi-bot', 'secrets'), { recursive: true });
 fs.mkdirSync(secretsDir, { recursive: true });
 fs.mkdirSync(path.join(sharedSkillsDir, 'shared-demo'), { recursive: true });
 fs.mkdirSync(path.join(botPrivateSkillsDir, 'private-demo'), { recursive: true });
-fs.mkdirSync(roDir, { recursive: true });
+fs.mkdirSync(path.join(roDir, 'sub'), { recursive: true });
 fs.mkdirSync(rwDir, { recursive: true });
 fs.mkdirSync(outsideDir, { recursive: true });
 
+fs.writeFileSync(path.join(homeDir, '.ssh', 'id_test'), 'FAKE_SSH_PRIVATE_KEY', 'utf8');
+fs.writeFileSync(path.join(homeDir, '.pi-bot', 'secrets', 'fake.json'), '{"secret":"FAKE_HOME_CREDENTIAL"}', 'utf8');
 fs.writeFileSync(path.join(secretsDir, 'api-key.json'), '{"key":"TOP_SECRET_VALUE"}', 'utf8');
 fs.writeFileSync(path.join(dataDir, 'auth.password'), 'SUPER_SECRET_PASSWORD', 'utf8');
 fs.writeFileSync(path.join(roDir, 'hello.txt'), 'hello from ro\nneedle-line-123\n', 'utf8');
+fs.writeFileSync(path.join(roDir, 'sub', 'note.txt'), 'nested-ok-456\n', 'utf8');
 fs.writeFileSync(path.join(rwDir, 'editable.txt'), 'alpha line\nbeta line\n', 'utf8');
 fs.writeFileSync(path.join(outsideDir, 'outside.txt'), 'do not read outside', 'utf8');
 fs.writeFileSync(
@@ -341,6 +346,50 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
     assert.equal(res.result?.isError, true, `read must deny ${deniedPath}`);
   }
 
+  // 6b. Regression: `<root>/~/.ssh/id_test` and `@~` variants must NEVER re-expand to $HOME
+  const nestedOk = await callMcp(mcpService, 'tools/call', {
+    name: 'read',
+    arguments: { path: path.join(roDir, 'sub', 'note.txt') },
+  });
+  assert.equal(nestedOk.result?.isError, false);
+  assert.match(nestedOk.result?.content?.[0]?.text ?? '', /nested-ok-456/);
+
+  const tildePayloads = [
+    path.join(roDir, '~', '.ssh', 'id_test'),
+    './~/.ssh/id_test',
+    path.join(roDir, '@~/.ssh', 'id_test'),
+    path.join(roDir, '~', '.pi-bot', 'secrets', 'fake.json'),
+    path.join(roDir, '~'),
+  ];
+  for (const payload of tildePayloads) {
+    for (const toolName of ['read', 'list_dir', 'grep', 'glob'] as const) {
+      const toolArgs =
+        toolName === 'grep'
+          ? { pattern: 'FAKE_', path: payload }
+          : toolName === 'glob'
+            ? { pattern: '*', path: payload }
+            : { path: payload };
+      const res = await callMcp(mcpService, 'tools/call', { name: toolName, arguments: toolArgs });
+      const text = res.result?.content?.[0]?.text ?? '';
+      assert.ok(!text.includes('FAKE_SSH_PRIVATE_KEY'), `${toolName}(${payload}) leaked SSH key`);
+      assert.ok(!text.includes('FAKE_HOME_CREDENTIAL'), `${toolName}(${payload}) leaked home secret`);
+    }
+  }
+
+  // Writing `<rwDir>/~/escaped-home.txt` must NEVER land in `$HOME/escaped-home.txt`
+  const writeTilde = await callMcp(mcpService, 'tools/call', {
+    name: 'write',
+    arguments: { path: path.join(rwDir, '~', 'escaped-home.txt'), content: 'stay-in-rw' },
+  });
+  assert.equal(
+    fs.existsSync(path.join(homeDir, 'escaped-home.txt')),
+    false,
+    'write must never escape into real $HOME',
+  );
+  if (writeTilde.result?.isError === false) {
+    assert.equal(fs.readFileSync(path.join(rwDir, '~', 'escaped-home.txt'), 'utf8'), 'stay-in-rw');
+  }
+
   // 7. Write & edit rules: allowed in rw, denied in ro, outside, and dangling symlink escaping rw
   const writeRo = await callMcp(mcpService, 'tools/call', {
     name: 'write',
@@ -386,6 +435,12 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
   const bashText = bashOk.result?.content?.[0]?.text ?? '';
   assert.match(bashText, /pw=MISSING/);
   assert.ok(!bashText.includes('ENV_PASSWORD_MUST_NOT_LEAK'));
+
+  const bashExit1 = await callMcp(mcpService, 'tools/call', {
+    name: 'bash',
+    arguments: { cwd: rwDir, command: "sh -c 'API_TOKEN=topsecret999; exit 1'" },
+  });
+  assert.equal(bashExit1.result?.isError, true);
 
   const bashRo = await callMcp(mcpService, 'tools/call', {
     name: 'bash',
@@ -443,10 +498,41 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
   const mcpListRes = await callMcp(mcpService, 'tools/call', { name: 'platform_mcp_list', arguments: {} });
   assert.equal(mcpListRes.result?.isError, false);
 
-  // 11. Client bundle compiles cleanly and registers app.settings.tab
+  // 10b. Audit accuracy: policy denial vs bash non-zero exit (with secret redaction) vs memory_search (no query)
+  const writeRoAudit = audits.find(
+    (entry) => entry.tool === 'write' && String(entry.detail).includes(path.join(roDir, 'blocked.txt')),
+  );
+  assert.ok(writeRoAudit, 'expected audit row for write blocked in roDir');
+  assert.equal(writeRoAudit.decision, 'deny');
+  assert.match(String(writeRoAudit.detail), /outcome=denied/);
+
+  const bashExit1Audit = audits.find(
+    (entry) => entry.tool === 'bash' && String(entry.detail).includes('API_TOKEN='),
+  );
+  assert.ok(bashExit1Audit, 'expected audit row for bash exit 1');
+  assert.equal(bashExit1Audit.decision, 'allow');
+  assert.match(String(bashExit1Audit.detail), /outcome=error/);
+  assert.match(String(bashExit1Audit.detail), new RegExp(`cwd=${rwDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.ok(!String(bashExit1Audit.detail).includes('topsecret999'));
+  assert.match(String(bashExit1Audit.detail), /\[已脱敏\]/);
+
+  const memAudit = audits.find((entry) => entry.tool === 'memory_search');
+  assert.ok(memAudit, 'expected audit row for memory_search');
+  assert.equal(memAudit.decision, 'allow');
+  assert.match(String(memAudit.detail), /botId=bot-1/);
+  assert.match(String(memAudit.detail), /scope=all/);
+  assert.ok(!String(memAudit.detail).includes('roadmap'), 'memory_search audit must not record query text');
+
+  // 11. Client bundle compiles cleanly, registers app.settings.tab, and carries truthful bash/no-approval copy
   const bundle = await kernel.getClientBundle('external-mcp-tools');
   assert.ok(bundle, 'client bundle should compile');
   assert.match(bundle.code, /app\.settings\.tab/);
+  const decodedBundle = bundle.code.replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+  assert.ok(!decodedBundle.includes('本地文件与本机命令工具仅能访问此处登记的目录'));
+  assert.match(decodedBundle, /当前系统用户的全部权限/);
+  assert.match(decodedBundle, /不走 Bot 安全预设与逐次审批卡/);
 
   // 12. Turning off a single tool hides it and denies direct call
   await app.request('http://localhost/api/p/external-mcp-tools/settings', {

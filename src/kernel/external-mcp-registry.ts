@@ -28,6 +28,10 @@ export interface ExternalMcpToolResult {
   content?: ExternalMcpContentBlock[];
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
+  /** Policy decision for `db.audit` (`'deny'` for policy/guard rejections; defaults to `'allow'` when executed). */
+  auditDecision?: 'allow' | 'deny';
+  /** Optional non-sensitive target summary appended to `db.audit.detail` (stripped before returning over MCP). */
+  auditDetail?: string;
 }
 
 export interface ExternalMcpToolDefinition {
@@ -182,6 +186,7 @@ export class KernelExternalMcpService {
         result: {
           text: `Kernel external MCP tool error (${tool.pluginId}/${tool.name}): ${message}`,
           isError: true,
+          auditDecision: 'allow',
         },
       };
     }

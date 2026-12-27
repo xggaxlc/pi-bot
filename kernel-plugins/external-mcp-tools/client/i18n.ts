@@ -17,6 +17,7 @@ export interface ExternalMcpToolsCopy {
   rootsDesc: string;
   rootsEmpty: string;
   secretsNotice: string;
+  noApprovalNotice: string;
   rootPathPlaceholder: string;
   rootLabelPlaceholder: string;
   modeRo: string;
@@ -50,9 +51,10 @@ const ZH: ExternalMcpToolsCopy = {
   saveError: '保存失败',
   loadError: '加载设置失败',
   rootsTitle: '允许访问的本地目录白名单',
-  rootsDesc: '本地文件与本机命令工具仅能访问此处登记的目录；白名单为空时一律拒绝执行。',
+  rootsDesc: '白名单对本地文件工具（list_dir / read / grep / glob / write / edit）严格限制访问范围；对本机 bash 仅决定起始工作目录（cwd），不限制命令本身可访问的范围。白名单为空时一律拒绝执行。',
   rootsEmpty: '尚未配置任何允许目录。添加目录后再开启文件读写或 bash 工具。',
-  secretsNotice: '安全底线：无论白名单如何配置，secrets/ 与 auth.password 始终硬拒绝，且每次调用都会写入平台审计日志。',
+  secretsNotice: '安全边界：文件工具对 secrets/ 与 auth.password 始终硬拒绝；但开启 bash 等于交出当前系统用户的全部权限（白名单只决定起始目录，字面凭据路径扫描无法拦住 cd / 变量拼接等绕过）。每次调用都会写入平台审计日志。',
+  noApprovalNotice: '风险提示：外部 MCP 工具不走 Bot 安全预设与逐次审批卡。一旦开启插件、总开关与对应工具开关，已授权的外部客户端调用时将直接执行；开启 bash 等同交出当前系统用户全部权限，开启 remote_bash / browser_* / platform_mcp_call 也会直接操作对应远端、浏览器或外部 MCP 服务。',
   rootPathPlaceholder: '输入绝对路径，例如 /Users/me/projects/notes',
   rootLabelPlaceholder: '备注名称（可选）',
   modeRo: '只读 (ro)',
@@ -86,9 +88,10 @@ const EN: ExternalMcpToolsCopy = {
   saveError: 'Failed to save',
   loadError: 'Failed to load settings',
   rootsTitle: 'Allowed Local Directories',
-  rootsDesc: 'Local file and shell tools can only access directories listed here. An empty allowlist denies all access.',
+  rootsDesc: 'Strictly confines local file tools (list_dir / read / grep / glob / write / edit) to these roots. For local bash, roots only choose the starting working directory (cwd) and do not sandbox the command. An empty allowlist denies local file/shell calls.',
   rootsEmpty: 'No allowed directories configured yet. Add one before enabling file or bash tools.',
-  secretsNotice: 'Hard boundary: secrets/ and auth.password are always denied regardless of allowlist rules, and every call is audited.',
+  secretsNotice: 'Security boundary: file tools unconditionally deny secrets/ and auth.password; however, enabling bash grants the full permissions of the current OS user (roots only choose the initial cwd, and literal secret-path scanning cannot stop cd/variable bypasses). Every call is recorded in the audit log.',
+  noApprovalNotice: 'Risk warning: External MCP tools bypass Bot security presets and per-call approval cards. Once the plugin, master switch, and tool switches are enabled, authorized clients execute them directly without prompts. Enabling bash grants the full OS user’s permissions; remote_bash, browser_*, and platform_mcp_call act directly on their targets.',
   rootPathPlaceholder: 'Absolute path, e.g. /Users/me/projects/notes',
   rootLabelPlaceholder: 'Label (optional)',
   modeRo: 'Read-only (ro)',

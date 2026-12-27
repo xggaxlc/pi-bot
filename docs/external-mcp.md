@@ -117,9 +117,9 @@ url = "https://<host>/mcp"
 
 ### 插件扩展与内置「外部 MCP 工具箱」
 
-- **内核原语 `ctx.externalMcp.registerTool`**：允许 Cordis 内核插件向入站 `POST /mcp` 动态注册额外工具（详见 [kernel-plugins.md](./kernel-plugins.md)）。支持 MCP `annotations`、`isVisible` 动态过滤（`tools/list` 过滤且 `tools/call` 仍再次校验）、`text` / `image` 内容块返回以及每次调用自动写入 `db.audit` 审计记录（不含敏感内容）。核心禁止插件覆盖上述 8 个内置保留工具名；插件卸载或超时会自动清理已注册工具。
-- **内置插件 `external-mcp-tools`**：位于 [`kernel-plugins/external-mcp-tools/`](../kernel-plugins/external-mcp-tools/)，声明 `"defaultEnabled": false`（默认停用）。即便用户在「设置 → 内核插件」启用该插件后，插件内部总开关仍默认为关闭、白名单目录为空、全部 19 个工具默认为关闭，需在「设置 → 外部 MCP 工具箱」显式添加白名单目录并逐项开启。
-  - **目录白名单与安全边界**：支持按目录配置 `ro`（只读）或 `rw`（可读写）模式，使用内核顺序符号链接解析（遇 `EACCES`/`ELOOP` 等不可判定路径 fail-closed），并无条件硬拒绝 `${PI_BOT_DATA}/secrets/**` 与 `auth.password`。
+- **内核原语 `ctx.externalMcp.registerTool`**：允许 Cordis 内核插件向入站 `POST /mcp` 动态注册额外工具（详见 [kernel-plugins.md](./kernel-plugins.md)）。支持 MCP `annotations`、`isVisible` 动态过滤（`tools/list` 过滤且 `tools/call` 仍再次校验）、`text` / `image` 内容块返回以及每次调用自动写入脱敏 `db.audit` 审计记录（区分策略拒绝 `deny` 与已执行 `allow` + `outcome=ok|error`）。核心禁止插件覆盖上述 8 个内置保留工具名；插件卸载或超时会自动清理已注册工具。
+- **内置插件 `external-mcp-tools`**：位于 [`kernel-plugins/external-mcp-tools/`](../kernel-plugins/external-mcp-tools/)，声明 `"defaultEnabled": false`（默认停用）。即便用户在「设置 → 内核插件」启用该插件后，插件内部总开关仍默认为关闭、白名单目录为空、全部 19 个工具默认为关闭，需在「设置 → 外部 MCP 工具箱」显式添加白名单目录并逐项开启。这些工具**不走 Bot 安全预设与逐次审批卡**，边界见 [trust-model.md](./trust-model.md)。
+  - **目录白名单与安全边界**：文件工具支持按目录配置 `ro`（只读）或 `rw`（可读写）模式，使用内核顺序符号链接解析（遇 `EACCES`/`ELOOP` 等不可判定路径 fail-closed），校验后直接传绝对路径 `auth.targetPath`（避免 `~`/`@` 二次展开），并无条件硬拒绝 `${PI_BOT_DATA}/secrets/**` 与 `auth.password`；但开启本机 `bash` 等于交出当前系统用户的全部权限（`rw` 白名单只决定起始 `cwd`，字面凭据路径扫描无法拦住 `cd` / 变量拼接等绕过）。
   - **复用平台既有实现（零重复逻辑）**：直接复用 `coding` 文件与搜索工具（`list_dir`、`read`、`grep`、`glob`、`write`、`edit`）、本机 `bash`（基于 `pi-durable` `createBashTool`，不注入 Bot secrets 并剔除 `PI_BOT_PASSWORD`）、远程 SSH 工具（`env_list`、`remote_bash`）、浏览器扩展工具（`browser_snapshot`、`browser_read`、`browser_screenshot`、`browser_navigate`、`browser_act`）、技能读取（`skill_list`、`skill_read`）、只读记忆检索（`memory_search`）与平台外部 MCP 代理（`platform_mcp_list`、`platform_mcp_call`）。
 
 ## 5. 出站：外部 MCP 原生下发边界

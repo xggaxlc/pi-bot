@@ -3,7 +3,28 @@ import type {
   ExternalMcpToolResult,
   KernelExternalMcpService,
 } from '../kernel/external-mcp-registry.js';
+import { redactSecretsInText, sliceRedactedHead } from './acp/output-sanitize.js';
 import { buildExternalMcpToolDefinitions } from './external-mcp-tools.js';
+
+const SHELL_SECRET_ASSIGN_RE =
+  /(^|[\s;])([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS|PWD|CRED|AUTH)[A-Z0-9_]*)=('[^']*'|"[^"]*"|[^\s;'"]+)/gi;
+const MAX_AUDIT_DETAIL_CHARS = 240;
+
+function sanitizeAuditDetail(raw: string | undefined): string {
+  if (!raw) return '';
+  // Strip control characters and collapse newlines/whitespace into single spaces.
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    cleaned += code < 0x20 || code === 0x7f ? ' ' : raw[i]!;
+  }
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  cleaned = cleaned.replace(SHELL_SECRET_ASSIGN_RE, '$1$2=[已脱敏]');
+  cleaned = redactSecretsInText(cleaned);
+  if (cleaned.length <= MAX_AUDIT_DETAIL_CHARS) return cleaned;
+  return `${sliceRedactedHead(cleaned, MAX_AUDIT_DETAIL_CHARS)}…`;
+}
 
 export interface ExternalMcpAuditWriter {
   audit?(entry: {
@@ -91,6 +112,10 @@ export async function dispatchPluginExternalMcpTool(input: {
   if (!outcome.found) return { found: false };
 
   const callResult = normalizePluginResult(outcome.result);
+  const decision: 'allow' | 'deny' = outcome.result.auditDecision === 'deny' ? 'deny' : 'allow';
+  const outcomeTag = decision === 'deny' ? 'denied' : callResult.isError ? 'error' : 'ok';
+  const targetDetail = sanitizeAuditDetail(outcome.result.auditDetail);
+  const detail = `external-mcp plugin=${outcome.pluginId} client=${input.scope.clientId} outcome=${outcomeTag}${targetDetail ? ` ${targetDetail}` : ''}`;
   try {
     input.db.audit?.({
       botId: input.scope.sourceId,
@@ -98,8 +123,8 @@ export async function dispatchPluginExternalMcpTool(input: {
       taskId: null,
       tool: input.name,
       capability: outcome.risk === 'read' ? 'extension.tool.read' : 'extension.tool.write',
-      decision: callResult.isError ? 'deny' : 'allow',
-      detail: `external-mcp plugin=${outcome.pluginId} client=${input.scope.clientId}`,
+      decision,
+      detail,
     });
   } catch {
     // Audit write failures must not obscure the tool result.

@@ -169,6 +169,7 @@ export const ExternalMcpToolsTab: React.FC = () => {
               />
             </div>
             <p className="pibot-ext-mcp-tools-muted">{copy.syncNote}</p>
+            <div className="pibot-ext-mcp-tools-warn">{copy.noApprovalNotice}</div>
           </section>
 
           <section className="pibot-ext-mcp-tools-card">

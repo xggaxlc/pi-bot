@@ -353,10 +353,37 @@ test('ExternalMcpService merges built-in + visible plugin tools, supports image 
   registry.registerTool({
     pluginId: 'demo',
     name: 'demo_fail',
-    description: 'fails',
+    description: 'denied by policy',
     inputSchema: { type: 'object', properties: {} },
     risk: 'write',
-    execute: async () => ({ text: 'denied by policy', isError: true }),
+    execute: async () => ({
+      text: 'denied by policy',
+      isError: true,
+      auditDecision: 'deny',
+      auditDetail: 'path=/blocked/file reason=policy API_TOKEN=secret123',
+    }),
+  });
+  registry.registerTool({
+    pluginId: 'demo',
+    name: 'demo_runtime_err',
+    description: 'runtime error after execution',
+    inputSchema: { type: 'object', properties: {} },
+    risk: 'write',
+    execute: async () => ({
+      text: 'exit code 1',
+      isError: true,
+      auditDetail: 'cmd="API_KEY=topsecret999 false"',
+    }),
+  });
+  registry.registerTool({
+    pluginId: 'demo',
+    name: 'demo_throw',
+    description: 'throws after execution',
+    inputSchema: { type: 'object', properties: {} },
+    risk: 'read',
+    execute: async () => {
+      throw new Error('boom runtime');
+    },
   });
 
   const service = new ExternalMcpService(createStubPlatform({ externalMcp: registry, audits }), {
@@ -372,7 +399,7 @@ test('ExternalMcpService merges built-in + visible plugin tools, supports image 
   assert.equal(listRes.status, 200);
   const tools = ((listRes.body as { result: { tools: Array<{ name: string; annotations?: Record<string, unknown> }> } }).result
     .tools);
-  assert.equal(tools.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length + 2);
+  assert.equal(tools.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length + 4);
   const demoImg = tools.find((item) => item.name === 'demo_image');
   assert.deepEqual(demoImg?.annotations, { readOnlyHint: true, title: 'Demo Image' });
 
@@ -399,17 +426,50 @@ test('ExternalMcpService merges built-in + visible plugin tools, supports image 
     undefined,
     reqCtx,
   );
-  const failResult = (failCall.body as { result: { isError: boolean } }).result;
+  const failResult = (failCall.body as { result: Record<string, unknown> }).result;
   assert.equal(failResult.isError, true);
+  assert.equal('auditDecision' in failResult, false, 'auditDecision must not leak onto MCP wire');
+  assert.equal('auditDetail' in failResult, false, 'auditDetail must not leak onto MCP wire');
 
-  assert.equal(audits.length, 2);
+  const runtimeErrCall = await service.handlePayload(
+    { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'demo_runtime_err', arguments: {} } },
+    undefined,
+    reqCtx,
+  );
+  const runtimeErrResult = (runtimeErrCall.body as { result: Record<string, unknown> }).result;
+  assert.equal(runtimeErrResult.isError, true);
+  assert.equal('auditDetail' in runtimeErrResult, false);
+
+  const throwCall = await service.handlePayload(
+    { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'demo_throw', arguments: {} } },
+    undefined,
+    reqCtx,
+  );
+  assert.equal((throwCall.body as { result: { isError: boolean } }).result.isError, true);
+
+  assert.equal(audits.length, 4);
   assert.equal(audits[0]?.tool, 'demo_image');
   assert.equal(audits[0]?.capability, 'extension.tool.read');
   assert.equal(audits[0]?.decision, 'allow');
+  assert.match(String(audits[0]?.detail), /outcome=ok/);
   assert.ok(!JSON.stringify(audits[0]).includes('secret-arg-not-in-audit'));
+
   assert.equal(audits[1]?.tool, 'demo_fail');
   assert.equal(audits[1]?.capability, 'extension.tool.write');
   assert.equal(audits[1]?.decision, 'deny');
+  assert.match(String(audits[1]?.detail), /outcome=denied/);
+  assert.match(String(audits[1]?.detail), /path=\/blocked\/file/);
+  assert.ok(!String(audits[1]?.detail).includes('secret123'));
+
+  assert.equal(audits[2]?.tool, 'demo_runtime_err');
+  assert.equal(audits[2]?.decision, 'allow');
+  assert.match(String(audits[2]?.detail), /outcome=error/);
+  assert.ok(!String(audits[2]?.detail).includes('topsecret999'));
+  assert.match(String(audits[2]?.detail), /\[已脱敏\]/);
+
+  assert.equal(audits[3]?.tool, 'demo_throw');
+  assert.equal(audits[3]?.decision, 'allow');
+  assert.match(String(audits[3]?.detail), /outcome=error/);
 
   // When hidden, tools/list omits it and tools/call returns unknown tool text error
   allowSecretTool = false;
