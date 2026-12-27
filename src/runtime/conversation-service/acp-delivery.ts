@@ -1,7 +1,7 @@
 import type { AcpPendingWakeHooks, AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { ConversationServiceDeps } from './types.js';
-import type { ConversationServiceInternal } from './internal.js';
+import type { ConversationServiceState } from './internal.js';
 
 function readEntryString(data: unknown, key: string): string | undefined {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
@@ -60,44 +60,44 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
 }
 
 export function deliverAcpWorkAnswer(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'origin' | 'mode' | 'sessionKind'> & { sessionKind: AcpBridgeSessionKind },
 ): void {
-  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system' });
+  state.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system' });
 }
 
-export function deliverAcpBotMessage(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
-  this.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'dm' });
+export function deliverAcpBotMessage(state: ConversationServiceState, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
+  state.acpDirect.enqueueSystemInput({ ...input, origin: 'bot', sessionKind: 'dm' });
 }
 
-export function deliverAcpReceipt(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
-  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+export function deliverAcpReceipt(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+  state.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
 export async function deliverAcpTaskMessage(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
 ): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
-  const res = await this.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
+  const res = await state.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'assignment' });
   return res.delivery;
 }
 
 export async function deliverAcpSubagentMessage(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
 ): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
-  const res = await this.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
+  const res = await state.acpDirect.deliverSystemInput({ ...input, origin: input.origin ?? 'bot', sessionKind: 'subagent' });
   return res.delivery;
 }
 
-export function deliverAcpRoutineWake(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
-  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+export function deliverAcpRoutineWake(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
+  state.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
-export async function deliverAcpSecretAnswer(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
+export async function deliverAcpSecretAnswer(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
   const sourceId = readEntryString(input.deferredEntry?.data, 'requestId');
   if (sourceId && input.deferredEntry?.requestId) {
-    await this.acpDirect.enqueuePersistedWake({
+    await state.acpDirect.enqueuePersistedWake({
       ...input,
       mode: 'followUp',
       origin: 'system',
@@ -107,24 +107,24 @@ export async function deliverAcpSecretAnswer(this: ConversationServiceInternal, 
     });
     return;
   }
-  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+  state.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
 const disposedRunners = new WeakSet<object>();
 
 export function deliverAcpKernelChannelMessage(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>,
 ): { accepted: boolean } {
-  if (disposedRunners.has(this.acpDirect)) return { accepted: false };
-  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+  if (disposedRunners.has(state.acpDirect)) return { accepted: false };
+  state.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
   return { accepted: true };
 }
 
-export async function deliverAcpWebhookBatch(this: ConversationServiceInternal, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
+export async function deliverAcpWebhookBatch(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
   const sourceId = readEntryString(input.deferredEntry?.data, 'batchId');
   if (sourceId && input.deferredEntry?.requestId) {
-    await this.acpDirect.enqueuePersistedWake({
+    await state.acpDirect.enqueuePersistedWake({
       ...input,
       mode: 'followUp',
       origin: 'system',
@@ -134,15 +134,15 @@ export async function deliverAcpWebhookBatch(this: ConversationServiceInternal, 
     });
     return;
   }
-  this.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
+  state.acpDirect.enqueueSystemInput({ ...input, mode: 'followUp', origin: 'system', sessionKind: 'dm' });
 }
 
 export async function deliverAcpPersistedWake(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string },
 ): Promise<void> {
   const { sourceKind, sourceId, sessionKind, ...rest } = input;
-  await this.acpDirect.enqueuePersistedWake({
+  await state.acpDirect.enqueuePersistedWake({
     ...rest,
     mode: 'followUp',
     origin: 'system',
@@ -153,12 +153,12 @@ export async function deliverAcpPersistedWake(
 }
 
 export async function deliverAcpFollowUpWake(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
 ): Promise<void> {
   const sourceId = readEntryString(input.deferredEntry?.data, 'followUpId');
   if (sourceId && input.deferredEntry?.requestId) {
-    await this.acpDirect.enqueuePersistedWake({
+    await state.acpDirect.enqueuePersistedWake({
       ...input,
       mode: 'followUp',
       origin: 'system',
@@ -168,7 +168,7 @@ export async function deliverAcpFollowUpWake(
     });
     return;
   }
-  this.acpDirect.enqueueSystemInput({
+  state.acpDirect.enqueueSystemInput({
     ...input,
     mode: 'followUp',
     origin: 'system',
@@ -177,31 +177,31 @@ export async function deliverAcpFollowUpWake(
 }
 
 export async function recoverAcpPendingWakes(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
 ): Promise<{ recovered: number; deduped: number; settled: number; failed: number }> {
-  return await this.acpDirect.recoverPendingWakes();
+  return await state.acpDirect.recoverPendingWakes();
 }
 
-export async function stopAcpForShutdown(this: ConversationServiceInternal): Promise<void> {
-  disposedRunners.add(this.acpDirect);
-  await this.acpDirect.abortAll();
-  this.acpDirect.dispose();
+export async function stopAcpForShutdown(state: ConversationServiceState): Promise<void> {
+  disposedRunners.add(state.acpDirect);
+  await state.acpDirect.abortAll();
+  state.acpDirect.dispose();
 }
 
-export async function runAcpWorkerTurn(this: ConversationServiceInternal, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
-  return await this.acpDirect.runWorkerTurn(input);
+export async function runAcpWorkerTurn(state: ConversationServiceState, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
+  return await state.acpDirect.runWorkerTurn(input);
 }
 
 export async function abortAcpIfActive(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   options?: { clearQueue?: boolean },
 ): Promise<void> {
-  if (this.acpDirect.hasActiveRun(conversationId)) {
-    await this.acpDirect.abort(conversationId, options);
+  if (state.acpDirect.hasActiveRun(conversationId)) {
+    await state.acpDirect.abort(conversationId, options);
   }
 }
 
-export function hasActiveAcpRun(this: ConversationServiceInternal, conversationId: string): boolean {
-  return this.acpDirect.hasActiveRun(conversationId);
+export function hasActiveAcpRun(state: ConversationServiceState, conversationId: string): boolean {
+  return state.acpDirect.hasActiveRun(conversationId);
 }

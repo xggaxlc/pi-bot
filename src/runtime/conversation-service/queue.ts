@@ -1,7 +1,5 @@
-import type { Context } from '@earendil-works/chord/context';
 import type { Conversation } from '@earendil-works/pi-durable';
 import type { ExistingAttachmentRef } from '../../media/inbound-attachments.js';
-import type { BoardTask } from '../../domain/types.js';
 import { runWithLogContext } from '../../log.js';
 import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from '../conversation-queue.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
@@ -14,166 +12,138 @@ import type {
 } from '../../contracts/thread.js';
 import { ctx } from './shared.js';
 import { InvalidMessageReplyError } from './types.js';
-import type { ConversationServiceInternal } from './internal.js';
-
-export async function abortWithQueueRecovery(
-  this: ConversationServiceInternal,
-  conversation: Conversation,
-  conversationId: string,
-  options: { queued?: QueuedInput[] } = {},
-): Promise<{ interrupted: BoardTask[]; withdrawn: QueuedInput[] }> {
-  if (this.acpDirect.hasActiveRun(conversationId)) {
-    await this.acpDirect.abort(conversationId);
-    return { interrupted: [], withdrawn: [] };
-  }
-  return this.queue.abortWithQueueRecovery(conversation, conversationId, options);
-}
-
-export async function requeueWithdrawn(
-  this: ConversationServiceInternal,
-  conversation: Conversation,
-  items: QueuedInput[],
-  context: Context,
-  progress?: { requeuedUserMessages: number; requeueFailed: boolean },
-): Promise<void> {
-  return this.queue.requeueWithdrawn(conversation, items, context, progress);
-}
+import type { ConversationServiceState } from './internal.js';
+import { startCommitObserver } from './commit-observer.js';
+import { abortWithQueueRecovery, noteInterruptedHandoffs, requeueWithdrawn } from './queue-recovery.js';
+import { buildAcpDirectSendInput, prepareUserInput } from './send.js';
+import { listThreads, thread } from './threads.js';
 
 /**
  * Whether `conversationId` is this bot's **dm** — the only entry point 「全部停止」 accepts (C1-c). A pure read:
  * `ensureDmThread` would create an empty dm just to answer "no", and nothing is written before validation.
  */
-export async function isBotDm(this: ConversationServiceInternal, botId: string, conversationId: string): Promise<boolean> {
+export async function isBotDm(state: ConversationServiceState, botId: string, conversationId: string): Promise<boolean> {
   if (!conversationId) return false;
-  const threads = await this.listThreads(botId);
+  const threads = await listThreads(state, botId);
   return threads.some((thread) => thread.conversationId === conversationId);
 }
 
 /** Queued `app.chat` inputs — the user's own messages. Hand-offs, replies and `message_task` are not counted. */
-export async function queuedUserMessageCount(this: ConversationServiceInternal, conversationId: string): Promise<number> {
-  return this.acpDirect.queuedUserMessageCount(conversationId) + (await this.queue.queuedUserMessageCount(conversationId));
+export async function queuedUserMessageCount(state: ConversationServiceState, conversationId: string): Promise<number> {
+  return state.acpDirect.queuedUserMessageCount(conversationId) + (await state.queue.queuedUserMessageCount(conversationId));
 }
 
 /** A display-only `app.note` — the same shape `noteInterruptedHandoffs` uses: visible in the chat, never an input. */
-export async function writeSystemNote(this: ConversationServiceInternal, conversation: Conversation, text: string): Promise<void> {
+export async function writeSystemNote(state: ConversationServiceState, conversation: Conversation, text: string): Promise<void> {
   await conversation.submit(
     { type: 'write', entry: { kind: 'app.note', data: { text, level: 'warn', at: Date.now() } } },
     ctx,
   );
 }
 
-export async function abortThread(this: ConversationServiceInternal, conversationId: string): Promise<void> {
+export async function abortThread(state: ConversationServiceState, conversationId: string): Promise<void> {
   // R-15（D205）：停这一轮写出的日志带会话；`botId` 由线程缓存顺手带上（没有就不写空串）。
-  return await runWithLogContext({ conversationId, botId: this.deps.threads.botIdOf(conversationId) }, async () => {
-    if (this.acpDirect.hasActiveRun(conversationId)) {
-      await this.acpDirect.abort(conversationId);
+  return await runWithLogContext({ conversationId, botId: state.deps.threads.botIdOf(conversationId) }, async () => {
+    if (state.acpDirect.hasActiveRun(conversationId)) {
+      await state.acpDirect.abort(conversationId);
       return;
     }
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return;
     // The stop button stops the current round only. Queued hand-offs are closed (D42) and every other queued
     // message is put back — a stop must not swallow a reply the user is waiting for (D118).
-    await this.queue.runWithRecovery(conversationId, async () => {
-      const { interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId);
-      await this.requeueWithdrawn(conversation, withdrawn, ctx);
-      await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+    await state.queue.runWithRecovery(conversationId, async () => {
+      const { interrupted, withdrawn } = await abortWithQueueRecovery(state, conversation, conversationId);
+      await requeueWithdrawn(state, conversation, withdrawn, ctx);
+      await noteInterruptedHandoffs(state, conversation, interrupted, ctx);
     });
   });
 }
 
-export async function noteInterruptedHandoffs(
-  this: ConversationServiceInternal,
-  conversation: Conversation,
-  interrupted: BoardTask[],
-  context: Context,
-): Promise<void> {
-  return this.queue.noteInterruptedHandoffs(conversation, interrupted, context);
+export function isInterruptingQueue(state: ConversationServiceState, conversationId: string): boolean {
+  return state.queue.isInterrupting(conversationId);
 }
 
-export function isInterruptingQueue(this: ConversationServiceInternal, conversationId: string): boolean {
-  return this.queue.isInterrupting(conversationId);
+export function isRecovering(state: ConversationServiceState, conversationId: string): boolean {
+  return state.queue.isRecovering(conversationId);
 }
 
-export function isRecovering(this: ConversationServiceInternal, conversationId: string): boolean {
-  return this.queue.isRecovering(conversationId);
+export async function runWithRecovery<T>(state: ConversationServiceState, conversationId: string, fn: () => Promise<T>): Promise<T> {
+  return state.queue.runWithRecovery(conversationId, fn);
 }
 
-export async function runWithRecovery<T>(this: ConversationServiceInternal, conversationId: string, fn: () => Promise<T>): Promise<T> {
-  return this.queue.runWithRecovery(conversationId, fn);
-}
-
-export async function snapshotQueuedInputs(this: ConversationServiceInternal, conversationId: string): Promise<QueuedInput[]> {
-  return this.queue.snapshotQueuedInputs(conversationId);
+export async function snapshotQueuedInputs(state: ConversationServiceState, conversationId: string): Promise<QueuedInput[]> {
+  return state.queue.snapshotQueuedInputs(conversationId);
 }
 
 export async function promoteThenSubmit(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   submitPriority: () => Promise<void>,
   options: { shouldWithdraw?: WithdrawPredicate } = {},
 ): Promise<void> {
-  const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+  const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) {
     await submitPriority();
     return;
   }
-  await this.queue.promoteThenSubmit(conversation, conversationId, submitPriority, options);
+  await state.queue.promoteThenSubmit(conversation, conversationId, submitPriority, options);
 }
 
 export async function promoteExistingSubmission(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   submissionId: string,
   options: { shouldWithdraw?: WithdrawPredicate } = {},
 ): Promise<void> {
-  const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+  const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return;
-  await this.queue.promoteExistingSubmission(conversation, conversationId, submissionId, options);
+  await state.queue.promoteExistingSubmission(conversation, conversationId, submissionId, options);
 }
 
-export function isAcpQueueId(this: ConversationServiceInternal, conversationId: string, submissionId: string): boolean {
-  return submissionId.startsWith('acp-') || this.acpDirect.hasQueueItem(conversationId, submissionId);
+export function isAcpQueueId(state: ConversationServiceState, conversationId: string, submissionId: string): boolean {
+  return submissionId.startsWith('acp-') || state.acpDirect.hasQueueItem(conversationId, submissionId);
 }
 
-export async function steerQueueItem(this: ConversationServiceInternal, conversationId: string, submissionId: string): Promise<boolean> {
-  if (this.isAcpQueueId(conversationId, submissionId)) {
-    return this.acpDirect.steerQueueItem(conversationId, submissionId);
+export async function steerQueueItem(state: ConversationServiceState, conversationId: string, submissionId: string): Promise<boolean> {
+  if (isAcpQueueId(state, conversationId, submissionId)) {
+    return state.acpDirect.steerQueueItem(conversationId, submissionId);
   }
-  return this.queue.steerQueueItem(conversationId, submissionId);
+  return state.queue.steerQueueItem(conversationId, submissionId);
 }
 
-export async function interruptQueueItem(this: ConversationServiceInternal, conversationId: string, submissionId: string): Promise<boolean> {
-  if (this.isAcpQueueId(conversationId, submissionId)) {
-    return await this.acpDirect.interruptQueueItem(conversationId, submissionId);
+export async function interruptQueueItem(state: ConversationServiceState, conversationId: string, submissionId: string): Promise<boolean> {
+  if (isAcpQueueId(state, conversationId, submissionId)) {
+    return await state.acpDirect.interruptQueueItem(conversationId, submissionId);
   }
-  return this.queue.interruptQueueItem(conversationId, submissionId);
+  return state.queue.interruptQueueItem(conversationId, submissionId);
 }
 
 export async function editQueueItem(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   submissionId: string,
   text: string,
   options?: QueueImageFilterOptions,
 ): Promise<boolean> {
-  if (this.isAcpQueueId(conversationId, submissionId)) {
-    return this.acpDirect.editQueueItem(conversationId, submissionId, text, options);
+  if (isAcpQueueId(state, conversationId, submissionId)) {
+    return state.acpDirect.editQueueItem(conversationId, submissionId, text, options);
   }
-  return this.queue.editQueueItem(conversationId, submissionId, text, options);
+  return state.queue.editQueueItem(conversationId, submissionId, text, options);
 }
 
-export async function beginEditQueueItem(this: ConversationServiceInternal, conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
-  if (this.isAcpQueueId(conversationId, submissionId)) {
-    return this.acpDirect.beginEditQueueItem(conversationId, submissionId);
+export async function beginEditQueueItem(state: ConversationServiceState, conversationId: string, submissionId: string): Promise<BeginEditQueueItemResult> {
+  if (isAcpQueueId(state, conversationId, submissionId)) {
+    return state.acpDirect.beginEditQueueItem(conversationId, submissionId);
   }
   const botId =
-    this.deps.threads.botIdOf(conversationId) ||
-    (await this.thread(conversationId))?.botId ||
+    state.deps.threads.botIdOf(conversationId) ||
+    (await thread(state, conversationId))?.botId ||
     '';
-  return await this.queue.beginEditQueueItem(conversationId, submissionId, botId);
+  return await state.queue.beginEditQueueItem(conversationId, submissionId, botId);
 }
 
-export async function reinsertQueueItem(this: ConversationServiceInternal, input: {
+export async function reinsertQueueItem(state: ConversationServiceState, input: {
   conversationId: string;
   text: string;
   mode?: 'steer' | 'followUp';
@@ -183,23 +153,23 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
   anchor?: QueuedEditAnchor;
   onlyIfBusy?: boolean;
 }): Promise<ReinsertQueueItemResult> {
-  const owner = await this.thread(input.conversationId);
+  const owner = await thread(state, input.conversationId);
   if (!owner) throw new Error(`会话不存在: ${input.conversationId}`);
   const botId = owner.botId;
-  const bot = this.deps.store.getBot(botId);
+  const bot = state.deps.store.getBot(botId);
   if (!bot) throw new Error(`Bot 不存在: ${botId}`);
   const isAcpDirect = Boolean(bot.acpAgentId);
-  if (!isAcpDirect && !bot.model && !this.deps.models.defaultModelRef()) {
+  if (!isAcpDirect && !bot.model && !state.deps.models.defaultModelRef()) {
     throw new NoModelConfiguredError();
   }
 
-  const conversation = await this.deps.harness().conversation(conversationIdOf(input.conversationId), ctx);
+  const conversation = await state.deps.harness().conversation(conversationIdOf(input.conversationId), ctx);
   if (!conversation) throw new Error(`会话不存在: ${input.conversationId}`);
 
   return await runWithLogContext({ botId, conversationId: input.conversationId }, async () => {
     let reply: MessageReply | undefined;
     if (input.replyToEntryId !== undefined) {
-      const history = await this.deps.threadQuery.historyPage(input.conversationId, {
+      const history = await state.deps.threadQuery.historyPage(input.conversationId, {
         limit: 1,
         around: input.replyToEntryId,
       });
@@ -207,15 +177,15 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
       if (!target?.replyable || target.id !== input.replyToEntryId) throw new InvalidMessageReplyError();
       reply = { entryId: target.id, preview: target.text.trim().slice(0, 2000) };
     }
-    this.deps.live.rememberBot(input.conversationId, botId);
-    this.startCommitObserver();
-    await this.deps.threads.ensureAgentChange(input.conversationId);
+    state.deps.live.rememberBot(input.conversationId, botId);
+    startCommitObserver(state);
+    await state.deps.threads.ensureAgentChange(input.conversationId);
     if (!isAcpDirect) {
-      await this.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
+      await state.deps.models.assertSubscriptionAvailable((await conversation.agent(ctx)).model);
     }
 
-    const activeSwarmNote = !isAcpDirect ? this.deps.activeSwarmDmNote?.(input.conversationId) || '' : '';
-    const prepared = await this.prepareUserInput(
+    const activeSwarmNote = !isAcpDirect ? state.deps.activeSwarmDmNote?.(input.conversationId) || '' : '';
+    const prepared = await prepareUserInput(state, 
       botId,
       input.text,
       [],
@@ -230,18 +200,18 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
     );
 
     if (isAcpDirect) {
-      const acpSwarmNote = this.deps.activeSwarmDmNote?.(input.conversationId) || '';
-      const result = await this.acpDirect.reinsertEditedMessage({
-        ...this.buildAcpDirectSendInput(conversation, input.conversationId, bot, input.text, prepared, reply, acpSwarmNote),
+      const acpSwarmNote = state.deps.activeSwarmDmNote?.(input.conversationId) || '';
+      const result = await state.acpDirect.reinsertEditedMessage({
+        ...buildAcpDirectSendInput(state, conversation, input.conversationId, bot, input.text, prepared, reply, acpSwarmNote),
         anchor: input.anchor,
         onlyIfBusy: input.onlyIfBusy,
       });
       // 消息已经回到队列（或已开跑）：留底到此为止（N1）。只在拒绝时保留，等用户决定保留/放弃。
-      if (result.state !== 'idle_rejected') await this.clearQueueEditDraft(input.conversationId);
+      if (result.state !== 'idle_rejected') await clearQueueEditDraft(state, input.conversationId);
       return result;
     }
 
-    return await this.queue.reinsertQueueItem(
+    return await state.queue.reinsertQueueItem(
       conversation,
       input.conversationId,
       {
@@ -257,17 +227,19 @@ export async function reinsertQueueItem(this: ConversationServiceInternal, input
   });
 }
 
-export async function cancelQueueItem(this: ConversationServiceInternal, conversationId: string, submissionId: string): Promise<boolean> {
-  if (this.isAcpQueueId(conversationId, submissionId)) {
-    return this.acpDirect.cancelQueueItem(conversationId, submissionId);
+export async function cancelQueueItem(state: ConversationServiceState, conversationId: string, submissionId: string): Promise<boolean> {
+  if (isAcpQueueId(state, conversationId, submissionId)) {
+    return state.acpDirect.cancelQueueItem(conversationId, submissionId);
   }
-  return this.queue.cancelQueueItem(conversationId, submissionId);
+  return state.queue.cancelQueueItem(conversationId, submissionId);
 }
 
 /**
  * 用户明确「不再放回队列」（保留在输入框 / 放弃）时清掉编辑留底（N1）。
  * 不清的话下次打开会话会把这条消息再恢复一次，跟用户已经决定的事打架。
  */
-export async function clearQueueEditDraft(this: ConversationServiceInternal, conversationId: string): Promise<boolean> {
-  return await this.queue.discardQueueEditDraft(conversationId);
+export async function clearQueueEditDraft(state: ConversationServiceState, conversationId: string): Promise<boolean> {
+  return await state.queue.discardQueueEditDraft(conversationId);
 }
+
+export { abortWithQueueRecovery, noteInterruptedHandoffs, requeueWithdrawn } from './queue-recovery.js';
