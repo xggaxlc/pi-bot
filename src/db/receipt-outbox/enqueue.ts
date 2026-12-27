@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../../util/db.js';
-import { reportRequestId, scheduledReportRequestId, subagentReportRequestId } from '../work-ids.js';
+import { reportRequestId, scheduledReportRequestId, subagentReportRequestId } from '../receipt-ids.js';
 import { withSavepoint } from './internal.js';
 import type { EnqueueReceiptInput } from './types.js';
 

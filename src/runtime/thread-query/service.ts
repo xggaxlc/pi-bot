@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { DmTopicRow } from '../dm-topics-index.js';
 import type { createLiveView, ThreadEntry } from '../live-view.js';
 import { TRANSCRIPT_LIMIT } from './constants.js';
-import type { ThreadQueryInternal, TopicMark } from './internal.js';
+import type { ThreadQueryState, TopicMark } from './internal.js';
 import type { HistoryPage, Topic, TopicsPageResult, TopicsResult, TranscriptPage } from './types.js';
 import {
   cursorBefore as cursorBeforeImpl,
@@ -36,17 +36,22 @@ import {
  * The read half of the thread model (D127): the current topic window, raw-history paging and the topic list.
  *
  * Built by `Platform` with the same `live` view it uses, and with a lazy `harness` getter because the harness
- * only exists after `start()` (same shape as `WorkService`). No state of its own.
+ * only exists after `start()` (same shape as `WorkService`). The moved-out functions receive the deps and
+ * maps below through a {@link ThreadQueryState} object instead of running with the instance as `this`.
  */
 export class ThreadQuery {
-  private readonly harness: () => Harness;
-  private readonly live: ReturnType<typeof createLiveView>;
-  private readonly db?: DatabaseSync;
+  private readonly state: ThreadQueryState;
 
   constructor(deps: { harness: () => Harness; live: ReturnType<typeof createLiveView>; db?: DatabaseSync }) {
-    this.harness = deps.harness;
-    this.live = deps.live;
-    this.db = deps.db;
+    this.state = {
+      harness: deps.harness,
+      live: deps.live,
+      db: deps.db,
+      specCache: this.specCache,
+      topicMarks: this.topicMarks,
+      topicSyncInflight: this.topicSyncInflight,
+      memTopicState: this.memTopicState,
+    };
   }
 
   private readonly specCache = new Map<string, { entry: ThreadEntry; checkedSeq: number }>();
@@ -65,11 +70,11 @@ export class ThreadQuery {
     limit: number,
     cursor: Cursor | undefined,
   ): Promise<Awaited<ReturnType<Conversation['entries']>> | undefined> {
-    return entriesPageImpl.call(this as unknown as ThreadQueryInternal, conversation, query, limit, cursor);
+    return entriesPageImpl(this.state, conversation, query, limit, cursor);
   }
 
   async transcript(conversationId: string, limit = TRANSCRIPT_LIMIT): Promise<ThreadEntry[]> {
-    return transcriptImpl.call(this as unknown as ThreadQueryInternal, conversationId, limit);
+    return transcriptImpl(this.state, conversationId, limit);
   }
 
   async transcriptWindow(
@@ -77,18 +82,18 @@ export class ThreadQuery {
     limit = TRANSCRIPT_LIMIT,
     options?: { sliceBySeq?: boolean; unit?: 'entry' | 'visible' },
   ): Promise<{ entries: ThreadEntry[]; truncated: boolean; resumeCursor?: Cursor | null; cut?: boolean }> {
-    return transcriptWindowImpl.call(this as unknown as ThreadQueryInternal, conversationId, limit, options);
+    return transcriptWindowImpl(this.state, conversationId, limit, options);
   }
 
   async transcriptPage(
     conversationId: string,
     options: { limit: number; cursor?: Cursor; unit?: 'entry' | 'visible' },
   ): Promise<{ ok: true; page: TranscriptPage } | { ok: false; reason: 'conversation' }> {
-    return transcriptPageImpl.call(this as unknown as ThreadQueryInternal, conversationId, options);
+    return transcriptPageImpl(this.state, conversationId, options);
   }
 
   async topicStartSeq(conversationId: string): Promise<number | null> {
-    return topicStartSeqImpl.call(this as unknown as ThreadQueryInternal, conversationId);
+    return topicStartSeqImpl(this.state, conversationId);
   }
 
   async specEntry(
@@ -96,8 +101,8 @@ export class ThreadQuery {
     boardTaskId?: string,
     requestedConversationId?: string,
   ): Promise<ThreadEntry | null> {
-    return specEntryImpl.call(
-      this as unknown as ThreadQueryInternal,
+    return specEntryImpl(
+      this.state,
       conversationId,
       boardTaskId,
       requestedConversationId,
@@ -105,34 +110,34 @@ export class ThreadQuery {
   }
 
   private resetsSince(mark: TopicMark, minSeq: number): 'yes' | 'no' | 'unknown' {
-    return resetsSinceImpl.call(this as unknown as ThreadQueryInternal, mark, minSeq);
+    return resetsSinceImpl(this.state, mark, minSeq);
   }
 
   private async topicMark(conversation: Conversation, conversationId: string): Promise<TopicMark | null> {
-    return topicMarkImpl.call(this as unknown as ThreadQueryInternal, conversation, conversationId);
+    return topicMarkImpl(this.state, conversation, conversationId);
   }
 
   private evictSpecCacheForConversation(conversationId: string): void {
-    return evictSpecCacheForConversationImpl.call(this as unknown as ThreadQueryInternal, conversationId);
+    return evictSpecCacheForConversationImpl(this.state, conversationId);
   }
 
   private rememberSpec(cacheKey: string, entry: ThreadEntry, checkedSeq: number): void {
-    return rememberSpecImpl.call(this as unknown as ThreadQueryInternal, cacheKey, entry, checkedSeq);
+    return rememberSpecImpl(this.state, cacheKey, entry, checkedSeq);
   }
 
   async cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null> {
-    return cursorBeforeImpl.call(this as unknown as ThreadQueryInternal, conversationId, entryId);
+    return cursorBeforeImpl(this.state, conversationId, entryId);
   }
 
   private countDisplayable(records: readonly EntryRecord[]): number {
-    return countDisplayableImpl.call(this as unknown as ThreadQueryInternal, records);
+    return countDisplayableImpl(this.state, records);
   }
 
   async historyPage(
     conversationId: string,
     options: { limit: number; cursor?: Cursor; around?: string; range?: { fromSeq: number; toSeq: number } },
   ): Promise<{ ok: true; page: HistoryPage } | { ok: false; reason: 'conversation' | 'entry' }> {
-    return historyPageImpl.call(this as unknown as ThreadQueryInternal, conversationId, options);
+    return historyPageImpl(this.state, conversationId, options);
   }
 
   private async cursorBeyond(
@@ -140,33 +145,33 @@ export class ThreadQuery {
     order: 'ascending' | 'descending',
     boundary: EntryId,
   ): Promise<Cursor | null> {
-    return cursorBeyondImpl.call(this as unknown as ThreadQueryInternal, conversation, order, boundary);
+    return cursorBeyondImpl(this.state, conversation, order, boundary);
   }
 
   private async warmPrecedingToolCallsIfNeeded(
     conversation: Conversation,
     chronological: readonly EntryRecord[],
   ): Promise<void> {
-    return warmPrecedingToolCallsIfNeededImpl.call(this as unknown as ThreadQueryInternal, conversation, chronological);
+    return warmPrecedingToolCallsIfNeededImpl(this.state, conversation, chronological);
   }
 
   async topics(conversationId: string, maxRecords?: number): Promise<TopicsResult> {
-    return topicsImpl.call(this as unknown as ThreadQueryInternal, conversationId, maxRecords);
+    return topicsImpl(this.state, conversationId, maxRecords);
   }
 
   async topicsPage(
     conversationId: string,
     options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {},
   ): Promise<TopicsPageResult> {
-    return topicsPageImpl.call(this as unknown as ThreadQueryInternal, conversationId, options);
+    return topicsPageImpl(this.state, conversationId, options);
   }
 
   async syncDmTopics(conversationId: string): Promise<boolean> {
-    return syncDmTopicsImpl.call(this as unknown as ThreadQueryInternal, conversationId);
+    return syncDmTopicsImpl(this.state, conversationId);
   }
 
   private async runSyncDmTopics(conversationId: string): Promise<boolean> {
-    return runSyncDmTopicsImpl.call(this as unknown as ThreadQueryInternal, conversationId);
+    return runSyncDmTopicsImpl(this.state, conversationId);
   }
 
   private async scanTopics(
@@ -174,6 +179,6 @@ export class ThreadQuery {
     conversationId: string,
     maxRecords: number,
   ): Promise<{ topics: Topic[]; truncated: boolean } | undefined> {
-    return scanTopicsImpl.call(this as unknown as ThreadQueryInternal, conversation, conversationId, maxRecords);
+    return scanTopicsImpl(this.state, conversation, conversationId, maxRecords);
   }
 }

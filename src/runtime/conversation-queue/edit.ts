@@ -22,11 +22,14 @@ import { clearQueueEditDraft, readQueueEditDraft, writeQueueEditDraft } from '..
 import type { QueueEditDraftDoc } from '../../domain/docs.js';
 import { ctx, log } from './shared.js';
 import { keepAttachmentNote, shouldKeepQueuedImage, isPriorityAnswerItem } from './types.js';
-import type { ConversationQueueInternal } from './internal.js';
+import type { ConversationQueueState } from './internal.js';
+import { snapshotQueuedInputs } from './recovery.js';
+import { cancelQueueItem } from './reorder.js';
+import { withdrawCurrentInbox, requeueWithdrawnTracked } from './promote.js';
 
 /** Rewrite a queued input that has not been placed yet. Placed entries stay immutable. */
 export async function editQueueItem(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversationId: string,
   submissionId: string,
   text: string,
@@ -36,7 +39,7 @@ export async function editQueueItem(
     if (!next) return false;
     const cid = conversationIdOf(conversationId);
     return (
-      (await this.deps.harness().commit(async (tx) => {
+      (await state.deps.harness().commit(async (tx) => {
         const inbox = await tx.doc(InboxDoc, cid);
         const item = inbox.items.find((entry: { id: unknown }) => String(entry.id) === String(submissionId));
         if (!item || !('content' in item)) return false;
@@ -46,7 +49,7 @@ export async function editQueueItem(
         if (
           entryImmutable ||
           entryKind === 'app.kernel-channel-message' ||
-          (entryKind && this.deps.isImmutableEntryKind?.(entryKind))
+          (entryKind && state.deps.isImmutableEntryKind?.(entryKind))
         ) {
           return false;
         }
@@ -174,20 +177,20 @@ export async function editQueueItem(
  * 保存 / 取消时由 `reinsertQueueItem` / `discardQueueEditDraft` 清掉。
  */
 export async function beginEditQueueItem(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversationId: string,
   submissionId: string,
   botId: string,
 ): Promise<BeginEditQueueItemResult> {
-    return await this.promoteMutex.run(conversationId, async () => {
+    return await state.promoteMutex.run(conversationId, async () => {
       // 上一条留底还没结清时，先把那条消息**无损**放回队列：另一次 begin-edit 不能把上一条编辑中的消息吃掉。
-      const previous = await readQueueEditDraft(this.deps.harness, conversationId);
+      const previous = await readQueueEditDraft(state.deps.harness, conversationId);
       if (previous && previous.submissionId !== String(submissionId)) {
-        await this.releaseStaleQueueEditDraft(conversationId, previous);
+        await releaseStaleQueueEditDraft(state, conversationId, previous);
       }
 
       const cid = conversationIdOf(conversationId);
-      const inbox = await this.deps.harness().snapshot(InboxDoc, cid, ctx);
+      const inbox = await state.deps.harness().snapshot(InboxDoc, cid, ctx);
       const visibleItems = (inbox?.items ?? []).filter(
         (entry) =>
           entry &&
@@ -199,7 +202,7 @@ export async function beginEditQueueItem(
       const numericId = Number(submissionId);
       if (idx < 0) {
         if (Number.isSafeInteger(numericId) && numericId > 0) {
-          const handle = await this.deps.harness().submission(numericId as SubmissionId, ctx);
+          const handle = await state.deps.harness().submission(numericId as SubmissionId, ctx);
           const record = await handle?.status(ctx);
           if (record && (record.status === 'placed' || record.status === 'done')) {
             return { ok: false, reason: 'already_placed' };
@@ -234,7 +237,7 @@ export async function beginEditQueueItem(
           : undefined;
       const mode: 'steer' | 'followUp' = target.mode === 'steer' ? 'steer' : 'followUp';
 
-      await writeQueueEditDraft(this.deps.harness, conversationId, {
+      await writeQueueEditDraft(state.deps.harness, conversationId, {
         submissionId: String(submissionId),
         text,
         mode,
@@ -255,12 +258,12 @@ export async function beginEditQueueItem(
         },
       });
 
-      const withdrawn = await this.cancelQueueItem(conversationId, submissionId);
+      const withdrawn = await cancelQueueItem(state, conversationId, submissionId);
       if (!withdrawn) {
         // 撤出失败：留底跟着作废，否则会凭空多出一份“待恢复”的记录。
-        await clearQueueEditDraft(this.deps.harness, conversationId);
+        await clearQueueEditDraft(state.deps.harness, conversationId);
         if (Number.isSafeInteger(numericId) && numericId > 0) {
-          const handle = await this.deps.harness().submission(numericId as SubmissionId, ctx);
+          const handle = await state.deps.harness().submission(numericId as SubmissionId, ctx);
           const record = await handle?.status(ctx);
           if (record && (record.status === 'placed' || record.status === 'done')) {
             return { ok: false, reason: 'already_placed' };
@@ -290,18 +293,19 @@ export async function beginEditQueueItem(
  * 只能重交原样的 inbox 项；拿不到快照（更早版本写的留底）时至少留着文本让前端恢复，不静默丢。
  */
 export async function releaseStaleQueueEditDraft(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversationId: string,
   draft: QueueEditDraftDoc,
 ): Promise<void> {
     const stored = draft.item;
     if (stored && stored.content !== undefined) {
-      const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+      const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
       if (conversation) {
         try {
           // 走同一条「按锚点插回原位」的路径，而不是 submit 到队尾：它在编辑期间也可能被新消息挤到后面，
           // 用户看到的顺序不该因为「另一次编辑」而变。
-          await this.insertEditedAtAnchor(
+          await insertEditedAtAnchor(
+            state,
             conversation,
             conversationId,
             {
@@ -316,15 +320,15 @@ export async function releaseStaleQueueEditDraft(
         }
       }
     }
-    await clearQueueEditDraft(this.deps.harness, conversationId);
+    await clearQueueEditDraft(state.deps.harness, conversationId);
   }
 
 /**
  * 用户明确「不再放回队列」（保留在输入框 / 放弃）时清掉服务端留底（N1）。
  * 返回清之前有没有留底。
  */
-export async function discardQueueEditDraft(this: ConversationQueueInternal, conversationId: string): Promise<boolean> {
-    return await clearQueueEditDraft(this.deps.harness, conversationId);
+export async function discardQueueEditDraft(state: ConversationQueueState, conversationId: string): Promise<boolean> {
+    return await clearQueueEditDraft(state.deps.harness, conversationId);
   }
 
 /**
@@ -332,7 +336,7 @@ export async function discardQueueEditDraft(this: ConversationQueueInternal, con
  * 若会话在编辑期间已变空闲且 `onlyIfBusy !== true`，则直接作为新消息开始运行。
  */
 export async function reinsertQueueItem(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversation: Conversation,
   conversationId: string,
   draft: {
@@ -345,8 +349,8 @@ export async function reinsertQueueItem(
       onlyIfBusy?: boolean;
     } = {},
 ): Promise<ReinsertQueueItemResult> {
-    return await this.promoteMutex.run(conversationId, () =>
-      this.insertEditedAtAnchor(conversation, conversationId, draft, options),
+    return await state.promoteMutex.run(conversationId, () =>
+      insertEditedAtAnchor(state, conversation, conversationId, draft, options),
     );
   }
 
@@ -355,7 +359,7 @@ export async function reinsertQueueItem(
  * 「顶掉上一份留底、把它放回队列」也要走同一条插入路径，不能自己 `submit` 到队尾。
  */
 export async function insertEditedAtAnchor(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversation: Conversation,
   conversationId: string,
   draft: {
@@ -368,12 +372,12 @@ export async function insertEditedAtAnchor(
       onlyIfBusy?: boolean;
     } = {},
 ): Promise<ReinsertQueueItemResult> {
-    const queued = await this.snapshotQueuedInputs(conversationId);
+    const queued = await snapshotQueuedInputs(state, conversationId);
     // 「是否空闲」的唯一判据：没在跑 **并且** 队列是空的。队列里还有消息时会话并不空（底座会把它们
     // 一起放行、开一轮），前端也不能拿 `running` 自己预判（N7）。
     let runningAtCheck = false;
     if (options.onlyIfBusy) {
-      const live = await this.deps.liveState(conversationId);
+      const live = await state.deps.liveState(conversationId);
       if (!live.running && queued.length === 0) {
         return { ok: true, state: 'idle_rejected', conversationId };
       }
@@ -418,7 +422,7 @@ export async function insertEditedAtAnchor(
         : [];
 
     const leftover =
-      toMove.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toMove) : [];
+      toMove.length > 0 ? await withdrawCurrentInbox(state, conversation, conversationId, toMove) : [];
 
     let submission: Submission;
     try {
@@ -434,7 +438,7 @@ export async function insertEditedAtAnchor(
       );
     } catch (error) {
       if (leftover.length > 0) {
-        await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+        await requeueWithdrawnTracked(state, conversation, leftover, ctx);
       }
       if (error instanceof ConversationIdle) {
         return { ok: true, state: 'idle_rejected', conversationId };
@@ -443,16 +447,16 @@ export async function insertEditedAtAnchor(
     }
 
     const statusRecord = await submission.status(ctx);
-    const state: 'queued' | 'started' = statusRecord.status === 'queued' ? 'queued' : 'started';
+    const reinsertState: 'queued' | 'started' = statusRecord.status === 'queued' ? 'queued' : 'started';
     // 消息已经回到队列（或已开跑）：留底到此为止，否则重开会话会把它再恢复一份出来（N1）。
-    await clearQueueEditDraft(this.deps.harness, conversationId);
+    await clearQueueEditDraft(state.deps.harness, conversationId);
     if (leftover.length > 0) {
-      await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+      await requeueWithdrawnTracked(state, conversation, leftover, ctx);
     }
 
     return {
       ok: true,
-      state,
+      state: reinsertState,
       conversationId,
       submissionId: String(submission.id),
       mode: draft.mode,

@@ -1,8 +1,5 @@
 {
   "imports": {
-    "src/db/schema.ts -> src/runtime/receipt-outbox-store.ts": [
-      "value"
-    ],
     "src/routes/system-changelog.ts -> src/cli/changelog-notes.ts": [
       "value"
     ],

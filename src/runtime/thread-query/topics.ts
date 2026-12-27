@@ -13,8 +13,9 @@ import {
   type DmTopicRow,
 } from '../dm-topics-index.js';
 import { TOPIC_LIST_DEFAULT, TOPIC_LIST_MAX, TOPIC_PAGE } from './constants.js';
+import { entriesPage } from './entries.js';
 import { ctx, log } from './internal.js';
-import type { ThreadQueryInternal } from './internal.js';
+import type { ThreadQueryState } from './internal.js';
 import type { Topic, TopicsPageResult, TopicsResult } from './types.js';
 
 /** Sidebar preview: one line, at most 40 characters (D27). */
@@ -26,20 +27,20 @@ const clipPreview = (text: string): string => text.replace(/\s+/g, ' ').trim().s
  * 默认走 `bot.db` 持久化增量索引（`dm_topics` + `dm_topic_state`）：每次只从上次 `scanned_seq + 1` 增量续扫，
  * 零写入时仅 seek 最新 1 条 entry。显式传了 `maxRecords` 时（如测试扫描上限），保留受限降序扫路径。
  */
-export async function topics(this: ThreadQueryInternal, conversationId: string, maxRecords?: number): Promise<TopicsResult> {
+export async function topics(state: ThreadQueryState, conversationId: string, maxRecords?: number): Promise<TopicsResult> {
   if (maxRecords !== undefined) {
-    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return { ok: false, reason: 'conversation' };
-    const built = await this.scanTopics(conversation, conversationId, maxRecords);
+    const built = await scanTopics(state, conversation, conversationId, maxRecords);
     if (built === undefined) return { ok: false, reason: 'conversation' };
     return { ok: true, topics: built.topics, truncated: built.truncated };
   }
-  const synced = await this.syncDmTopics(conversationId);
+  const synced = await syncDmTopics(state, conversationId);
   if (!synced) return { ok: false, reason: 'conversation' };
-  if (this.db) {
-    return { ok: true, topics: listAllDmTopics(this.db, conversationId), truncated: false };
+  if (state.db) {
+    return { ok: true, topics: listAllDmTopics(state.db, conversationId), truncated: false };
   }
-  const rows = this.memTopicState.get(conversationId)?.rows ?? [];
+  const rows = state.memTopicState.get(conversationId)?.rows ?? [];
   const maxIndex = rows.length > 0 ? rows[rows.length - 1]!.topicIndex : 0;
   return {
     ok: true,
@@ -60,16 +61,16 @@ export async function topics(this: ThreadQueryInternal, conversationId: string, 
  * One page of the topic list, **newest first** ({@link TopicsPage}), optionally filtered by keyword or `#index`.
  */
 export async function topicsPage(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversationId: string,
   options: { limit?: number; cursor?: string; maxRecords?: number; q?: string } = {},
 ): Promise<TopicsPageResult> {
   const limit = Math.min(Math.max(options.limit ?? TOPIC_LIST_DEFAULT, 1), TOPIC_LIST_MAX);
   const before = decodeTopicsCursor(options.cursor);
   if (options.maxRecords !== undefined) {
-    const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+    const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return { ok: false, reason: 'conversation' };
-    const built = await this.scanTopics(conversation, conversationId, options.maxRecords);
+    const built = await scanTopics(state, conversation, conversationId, options.maxRecords);
     if (built === undefined) return { ok: false, reason: 'conversation' };
     const needle = options.q?.trim().toLowerCase() ?? '';
     const idxMatch = needle && /^#?(\d+)$/.test(needle) ? Number.parseInt(needle.replace(/^#/, ''), 10) : null;
@@ -95,12 +96,12 @@ export async function topicsPage(
     };
   }
 
-  const synced = await this.syncDmTopics(conversationId);
+  const synced = await syncDmTopics(state, conversationId);
   if (!synced) return { ok: false, reason: 'conversation' };
-  if (this.db) {
+  if (state.db) {
     return {
       ok: true,
-      page: queryDmTopicsPage(this.db, {
+      page: queryDmTopicsPage(state.db, {
         conversationId,
         limit,
         beforeIndex: before,
@@ -108,7 +109,7 @@ export async function topicsPage(
       }),
     };
   }
-  const rows = this.memTopicState.get(conversationId)?.rows ?? [];
+  const rows = state.memTopicState.get(conversationId)?.rows ?? [];
   return {
     ok: true,
     page: filterAndPageMemoryTopics(rows, {
@@ -124,34 +125,34 @@ export async function topicsPage(
  * - 无新增记录时只 seek 头部 1 条即返回；
  * - 有新增记录时仅正序扫描 `(scannedSeq, 最新]` 并原地折叠更新尾段与新增段。
  */
-export async function syncDmTopics(this: ThreadQueryInternal, conversationId: string): Promise<boolean> {
-  const inflight = this.topicSyncInflight.get(conversationId);
+export async function syncDmTopics(state: ThreadQueryState, conversationId: string): Promise<boolean> {
+  const inflight = state.topicSyncInflight.get(conversationId);
   if (inflight) return inflight;
-  const job = this.runSyncDmTopics(conversationId).finally(() => {
-    if (this.topicSyncInflight.get(conversationId) === job) {
-      this.topicSyncInflight.delete(conversationId);
+  const job = runSyncDmTopics(state, conversationId).finally(() => {
+    if (state.topicSyncInflight.get(conversationId) === job) {
+      state.topicSyncInflight.delete(conversationId);
     }
   });
-  this.topicSyncInflight.set(conversationId, job);
+  state.topicSyncInflight.set(conversationId, job);
   return job;
 }
 
-export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId: string): Promise<boolean> {
-  const conversation = await this.harness().conversation(conversationIdOf(conversationId), ctx);
+export async function runSyncDmTopics(state: ThreadQueryState, conversationId: string): Promise<boolean> {
+  const conversation = await state.harness().conversation(conversationIdOf(conversationId), ctx);
   if (!conversation) return false;
 
-  const head = await this.entriesPage(conversation, { order: 'descending' }, 1, undefined);
+  const head = await entriesPage(state, conversation, { order: 'descending' }, 1, undefined);
   if (!head) return false;
   const headSeq = Number(head.items[0]?.id) || 0;
 
-  let scannedSeq = this.db
-    ? (getDmTopicState(this.db, conversationId)?.scannedSeq ?? 0)
-    : (this.memTopicState.get(conversationId)?.scannedSeq ?? 0);
+  let scannedSeq = state.db
+    ? (getDmTopicState(state.db, conversationId)?.scannedSeq ?? 0)
+    : (state.memTopicState.get(conversationId)?.scannedSeq ?? 0);
 
   if (headSeq === 0) {
     if (scannedSeq > 0) {
-      if (this.db) {
-        applyDmTopicUpdates(this.db, {
+      if (state.db) {
+        applyDmTopicUpdates(state.db, {
           conversationId,
           scannedSeq: 0,
           rows: [],
@@ -159,7 +160,7 @@ export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId:
           now: Date.now(),
         });
       } else {
-        this.memTopicState.set(conversationId, { scannedSeq: 0, rows: [] });
+        state.memTopicState.set(conversationId, { scannedSeq: 0, rows: [] });
       }
     }
     return true;
@@ -173,10 +174,10 @@ export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId:
     resetAll = true;
     scannedSeq = 0;
   } else if (scannedSeq > 0) {
-    if (this.db) {
-      tail = getTailDmTopic(this.db, conversationId);
+    if (state.db) {
+      tail = getTailDmTopic(state.db, conversationId);
     } else {
-      const memRows = this.memTopicState.get(conversationId)?.rows;
+      const memRows = state.memTopicState.get(conversationId)?.rows;
       tail = memRows && memRows.length > 0 ? memRows[memRows.length - 1] : undefined;
     }
   }
@@ -191,13 +192,13 @@ export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId:
       cursor === undefined && scannedSeq > 0
         ? { order: 'ascending' as const, minEntryId: entryIdOf(String(scannedSeq + 1)) }
         : { order: 'ascending' as const };
-    const chunk = await this.entriesPage(conversation, query, TOPIC_PAGE, cursor);
+    const chunk = await entriesPage(state, conversation, query, TOPIC_PAGE, cursor);
     if (!chunk) return false;
     if (chunk.items.length > 0) {
       const folded = foldRecordsIntoDmTopics(
         currentTail,
         chunk.items,
-        (record) => this.live.toThreadEntry(record),
+        (record) => state.live.toThreadEntry(record),
       );
       currentTail = folded.tail;
       if (folded.maxSeq > maxSeq) maxSeq = folded.maxSeq;
@@ -211,8 +212,8 @@ export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId:
 
   const touched = [...touchedByIndex.values()].sort((a, b) => a.topicIndex - b.topicIndex);
   const nextScannedSeq = Math.max(maxSeq, headSeq);
-  if (this.db) {
-    applyDmTopicUpdates(this.db, {
+  if (state.db) {
+    applyDmTopicUpdates(state.db, {
       conversationId,
       scannedSeq: nextScannedSeq,
       rows: touched,
@@ -220,10 +221,10 @@ export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId:
       now: Date.now(),
     });
   } else {
-    const prevRows = resetAll ? [] : [...(this.memTopicState.get(conversationId)?.rows ?? [])];
+    const prevRows = resetAll ? [] : [...(state.memTopicState.get(conversationId)?.rows ?? [])];
     const byIndex = new Map<number, DmTopicRow>(prevRows.map((row) => [row.topicIndex, row]));
     for (const row of touched) byIndex.set(row.topicIndex, row);
-    this.memTopicState.set(conversationId, {
+    state.memTopicState.set(conversationId, {
       scannedSeq: nextScannedSeq,
       rows: [...byIndex.values()].sort((a, b) => a.topicIndex - b.topicIndex),
     });
@@ -233,7 +234,7 @@ export async function runSyncDmTopics(this: ThreadQueryInternal, conversationId:
 
 /** The scan itself: walk the raw history newest-first and cut it at `pi.reset` (used when `maxRecords` is pinned). */
 export async function scanTopics(
-  this: ThreadQueryInternal,
+  state: ThreadQueryState,
   conversation: Conversation,
   conversationId: string,
   maxRecords: number,
@@ -259,12 +260,12 @@ export async function scanTopics(
   for (;;) {
     const remaining = maxRecords - scanned;
     if (remaining <= 0) break;
-    const chunk = await this.entriesPage(conversation, { order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor);
+    const chunk = await entriesPage(state, conversation, { order: 'descending' }, Math.min(TOPIC_PAGE, remaining), cursor);
     if (!chunk) return undefined;
     for (const record of chunk.items) {
       scanned += 1;
       const id = String(record.id);
-      const entry = this.live.toThreadEntry(record);
+      const entry = state.live.toThreadEntry(record);
       if (!current) current = { firstId: id, entryCount: 0, startedAt: null, hasContent: false };
       if (record.kind === 'pi.reset') {
         // A reset heads the segment it opens, so going backwards it is the last entry of the segment

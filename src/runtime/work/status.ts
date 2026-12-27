@@ -4,23 +4,23 @@ import { UNKNOWN_REASON, failureCopy } from '../turn-limit.js';
 import { setWorkItemProgress } from '../work-items-mutate.js';
 import { applyWorkStatus, type WorkStatusTransition } from '../work-status.js';
 import { TERMINAL_TASK_STATUSES } from './types.js';
-import type { WorkServiceInternal } from './internal.js';
+import type { WorkServiceState } from './internal.js';
 
 /**
  * Persist a board row mutation, broadcast the task event, and (for lifecycle changes) notify the sidebar.
  * R-07（D198）：影响到的侧栏行 = 执行方（它那一行在跑）+ 派单方（它等回执 / 等你处理）。
  */
-export function publishTaskUpdate(this: WorkServiceInternal, task: BoardTask, notify = false): BoardTask {
-  const next = this.deps.db.upsertTask(task);
-  this.deps.events.publish({ type: 'task', data: next });
-  if (notify) this.deps.noteActivity([next.toBotId, next.fromBotId]);
+export function publishTaskUpdate(state: WorkServiceState, task: BoardTask, notify = false): BoardTask {
+  const next = state.deps.db.upsertTask(task);
+  state.deps.events.publish({ type: 'task', data: next });
+  if (notify) state.deps.noteActivity([next.toBotId, next.fromBotId]);
   return next;
 }
 
-export function updateTaskProgress(this: WorkServiceInternal, taskId: string, progress: string): void {
-  const task = this.deps.db.getTask(taskId);
+export function updateTaskProgress(state: WorkServiceState, taskId: string, progress: string): void {
+  const task = state.deps.db.getTask(taskId);
   if (!task) return;
-  this.publishTaskUpdate({ ...task, progress, updatedAt: Date.now() });
+  publishTaskUpdate(state, { ...task, progress, updatedAt: Date.now() });
 }
 
 /**
@@ -30,17 +30,17 @@ export function updateTaskProgress(this: WorkServiceInternal, taskId: string, pr
  * `updateTaskProgress` 是整行 `upsert`（读→写），在「`open` 刚把行翻成 `running`」的窗口里调它会把
  * `queued` 写回去——所以派发后的那句进度文案走这条单列 UPDATE。
  */
-export function noteProgress(this: WorkServiceInternal, taskId: string, progress: string): void {
-  if (!setWorkItemProgress(this.deps.db.db, taskId, progress, Date.now())) return;
-  const task = this.deps.db.getTask(taskId);
-  if (task) this.deps.events.publish({ type: 'task', data: task });
+export function noteProgress(state: WorkServiceState, taskId: string, progress: string): void {
+  if (!setWorkItemProgress(state.deps.db.db, taskId, progress, Date.now())) return;
+  const task = state.deps.db.getTask(taskId);
+  if (task) state.deps.events.publish({ type: 'task', data: task });
 }
 
 /**
  * 派发没建起任务：行还停在 `queued`（`open` 没进来过）就 `queued→failed`；`open` 抢先把它翻成 `running`
  * 就再试 `running→failed`（与 `work-task.ts` 的 `failOpen` 同一条）。行已是别的终态则不动。
  */
-export function failDispatch(this: WorkServiceInternal, taskId: string, error: string): void {
+export function failDispatch(state: WorkServiceState, taskId: string, error: string): void {
   const base: Omit<WorkStatusTransition, 'from'> = {
     workId: taskId,
     to: 'failed',
@@ -48,24 +48,24 @@ export function failDispatch(this: WorkServiceInternal, taskId: string, error: s
     error,
     failureReason: UNKNOWN_REASON,
   };
-  const outcome = applyWorkStatus(this.deps.db.db, { ...base, from: 'queued' });
+  const outcome = applyWorkStatus(state.deps.db.db, { ...base, from: 'queued' });
   if (!outcome.applied && outcome.rejection?.status === 'running') {
-    applyWorkStatus(this.deps.db.db, { ...base, from: 'running' });
+    applyWorkStatus(state.deps.db.db, { ...base, from: 'running' });
   }
-  const task = this.deps.db.getTask(taskId);
+  const task = state.deps.db.getTask(taskId);
   if (task) {
-    this.deps.events.publish({ type: 'task', data: task });
+    state.deps.events.publish({ type: 'task', data: task });
     return;
   }
-  const subagent = this.deps.db.getSubagent(taskId);
-  if (subagent) this.deps.events.publish({ type: 'subagent', data: subagent });
+  const subagent = state.deps.db.getSubagent(taskId);
+  if (subagent) state.deps.events.publish({ type: 'subagent', data: subagent });
 }
 
-export function markInterrupted(this: WorkServiceInternal, taskId: string): BoardTask | undefined {
-  const task = this.deps.db.getTask(taskId);
+export function markInterrupted(state: WorkServiceState, taskId: string): BoardTask | undefined {
+  const task = state.deps.db.getTask(taskId);
   if (!task) return undefined;
   const now = Date.now();
-  return this.publishTaskUpdate({
+  return publishTaskUpdate(state, {
     ...task,
     status: 'failed',
     progress: '用户打断：派发已被撤回，任务未执行',
@@ -76,10 +76,10 @@ export function markInterrupted(this: WorkServiceInternal, taskId: string): Boar
 }
 
 /** `open` finished: record the executor dm and the work-order session. */
-export function markRunning(this: WorkServiceInternal, taskId: string, input: { conversationId: string; taskConversationId?: string }): void {
-  const board = this.deps.db.getTask(taskId);
+export function markRunning(state: WorkServiceState, taskId: string, input: { conversationId: string; taskConversationId?: string }): void {
+  const board = state.deps.db.getTask(taskId);
   if (!board) return;
-  this.publishTaskUpdate(
+  publishTaskUpdate(state, 
     {
       ...board,
       conversationId: input.conversationId,
@@ -90,7 +90,7 @@ export function markRunning(this: WorkServiceInternal, taskId: string, input: { 
   );
 }
 
-export function markSettled(this: WorkServiceInternal,
+export function markSettled(state: WorkServiceState,
   taskId: string,
   input: {
     status: TaskStatus;
@@ -110,7 +110,7 @@ export function markSettled(this: WorkServiceInternal,
     errorText?: string;
   },
 ): void {
-  const existing = this.deps.db.getTask(taskId);
+  const existing = state.deps.db.getTask(taskId);
   if (!existing || TERMINAL_TASK_STATUSES.includes(existing.status)) return;
   // The named branches rewrite both lines; the plain and timeout branches keep their existing defaults
   // verbatim (the timeout sentence belongs to the work order, not to D136's bash timeout).
@@ -140,7 +140,7 @@ export function markSettled(this: WorkServiceInternal,
         ? input.error || existing.error || '任务执行超时'
         : existing.error);
   const now = Date.now();
-  this.publishTaskUpdate(
+  publishTaskUpdate(state, 
     {
       ...existing,
       status: input.status,
@@ -157,13 +157,13 @@ export function markSettled(this: WorkServiceInternal,
 }
 
 /** The `abort` phase. A row `cancelTask` already annotated keeps its progress. */
-export function markCancelled(this: WorkServiceInternal, taskId: string): void {
-  const board = this.deps.db.getTask(taskId);
+export function markCancelled(state: WorkServiceState, taskId: string): void {
+  const board = state.deps.db.getTask(taskId);
   if (!board) return;
   if (TERMINAL_TASK_STATUSES.includes(board.status) && board.status !== 'cancelled') return;
   const specific = board.status === 'cancelled' && board.progress.trim() !== '';
   const now = Date.now();
-  this.publishTaskUpdate(
+  publishTaskUpdate(state, 
     {
       ...board,
       status: 'cancelled',
@@ -175,11 +175,11 @@ export function markCancelled(this: WorkServiceInternal, taskId: string): void {
   );
 }
 
-export function markFailed(this: WorkServiceInternal, taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void {
-  const board = this.deps.db.getTask(taskId);
+export function markFailed(state: WorkServiceState, taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void {
+  const board = state.deps.db.getTask(taskId);
   if (!board || TERMINAL_TASK_STATUSES.includes(board.status)) return;
   const now = Date.now();
-  this.publishTaskUpdate(
+  publishTaskUpdate(state, 
     {
       ...board,
       status: 'failed',

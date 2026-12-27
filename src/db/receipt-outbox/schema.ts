@@ -18,6 +18,14 @@ export const OUTBOX_QUERY_CHUNK_SIZE = 500;
  */
 export const RECEIPT_LATE_LANDING_WATCH_MS = 10 * 60_000;
 
+/** 迁移期的 24 小时观察窗（#511）：升级前判死的行可能第二天开机才补上一次核对。 */
+const LEGACY_WATCH_MS = 24 * 60 * 60_000;
+
+/** `createdAt` 落在这个 24 小时迁移观察窗内才允许按 `migration_watch` 继续观察。 */
+export function migrationWatchEligible(createdAt: number, now: number): boolean {
+  return createdAt + LEGACY_WATCH_MS >= now;
+}
+
 const RECEIPTS_DDL = `
   CREATE TABLE IF NOT EXISTS receipts (
     id TEXT PRIMARY KEY,
