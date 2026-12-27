@@ -563,16 +563,24 @@ test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败�
     cancelRequested: false, clearQueueRequested: false, clearEpoch: 0, roundSettlements: [],
     holdCount: 0, idleWatchdogWakers: new Set(), partial: '', partialThinking: '', toolOrder: [],
     toolsById: new Map(), turnSettledResolvers: [],
+    conversation: { submit: async () => { throw new Error('disk busy'); } },
   };
-  const fakeRunner = {
+  const fakeState = {
     runs: new Map([['c-w', fakeRun]]),
     manager: { steerSession: async () => { steerStarted.release(); await steerGate.promise; return true; } },
     projector: { emitNow: () => {} },
-    writeDeferredEntry: async () => { throw new Error('disk busy'); },
-    discardPersistedWake: (_item: unknown, reason: string, disposition?: string) => { discarded.push({ reason, disposition }); },
+    wakeRetryTimers: new Map(),
+    wakeRetryAttempts: new Map(),
+    disposed: false,
+    deps: {
+      pendingWakes: {
+        failOrCancel: (arg: { reason: string; disposition?: string }) => { discarded.push({ reason: arg.reason, disposition: arg.disposition }); },
+        recordError: () => {},
+      },
+    },
   };
   const steeredOk = await (async () => {
-    const pSteer = trySteerActiveTurnImpl.call(fakeRunner as never, 'c-w', fakeRun as never, fakeItem as never);
+    const pSteer = trySteerActiveTurnImpl(fakeState as never, 'c-w', fakeRun as never, fakeItem as never);
     await steerStarted.promise;
     steerGate.release();
     return await pSteer;
@@ -582,18 +590,36 @@ test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败�
   assert.equal(discarded[0]?.disposition, 'fail');
   assert.match(discarded[0]!.reason, /disk busy/);
 
-  // Unit: steerQueueItem cancel branch defense-in-depth calls discardPersistedWake even if entry guard bypassed
+  // Unit: steerQueueItem cancel branch (clearEpoch 在 steer 期间变化) 不把消息塞回队列且仍保底 discardPersistedWake
   const cancelDiscarded: string[] = [];
-  const bypassItem = { ...fakeItem, origin: 'user' as const, persistedWake: undefined as unknown as typeof wakeRef };
+  let bypassWakeReads = 0;
+  const bypassItem = {
+    ...fakeItem,
+    origin: 'user' as const,
+    // 入口 guard 先读一次 persistedWake（真实路径带 wake 的项本来会被挡住，这里模拟守卫被绕过）；
+    // 取消分支里的 discardPersistedWake 再读时返回真实 ref，以便观察这次保底丢弃。
+    get persistedWake() {
+      bypassWakeReads += 1;
+      return bypassWakeReads === 1 ? undefined : wakeRef;
+    },
+  };
   const cancelRun = { ...fakeRun, queue: [bypassItem], clearEpoch: 0, clearQueueRequested: false };
-  const cancelRunner = {
+  const cancelState = {
     runs: new Map([['c-w', cancelRun]]),
     projector: { emitNow: () => {} },
-    trySteerActiveTurn: async () => { cancelRun.clearEpoch = 1; return false; },
-    discardPersistedWake: (_item: unknown, reason: string) => { cancelDiscarded.push(reason); },
+    manager: { steerSession: async () => { cancelRun.clearEpoch = 1; return false; } },
+    wakeRetryTimers: new Map(),
+    wakeRetryAttempts: new Map(),
+    disposed: false,
+    deps: {
+      pendingWakes: {
+        failOrCancel: (arg: { reason: string }) => { cancelDiscarded.push(arg.reason); },
+      },
+    },
   };
-  const resCancel = await steerQueueItemImpl.call(cancelRunner as never, 'c-w', 'acp-sys-1');
+  const resCancel = await steerQueueItemImpl(cancelState as never, 'c-w', 'acp-sys-1');
   assert.equal(resCancel, false);
+  assert.equal(cancelRun.queue.length, 0, '取消分支不得把消息塞回队列');
   assert.equal(cancelDiscarded.length, 1, '取消分支必须保底调用 discardPersistedWake');
 });
 

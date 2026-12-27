@@ -21,7 +21,7 @@ import {
 import { renderPrompt } from '../src/prompts/render.js';
 import { buildAcpPlatformSystemPrompt } from '../src/runtime/acp-platform-prompt.js';
 import { reinsertQueueItem } from '../src/runtime/conversation-service/queue.js';
-import { buildAcpDirectSendInput, prepareUserInput, sendUserMessage } from '../src/runtime/conversation-service/send.js';
+import { sendUserMessage } from '../src/runtime/conversation-service/send.js';
 import { EventBus } from '../src/runtime/events.js';
 import {
   DM_PROGRESS_FORCE_RESEND_AFTER,
@@ -372,27 +372,24 @@ test('ConversationService native & ACP DM evaluate activeSwarmDmNote exactly onc
         return { id: 1 };
       },
     };
-    const fakeSelf: any = {
+    const fakeState: any = {
       deps: {
         store: { getBot: () => bot },
         models: { assertSubscriptionAvailable: async () => {}, defaultModelRef: () => 'fake/m' },
         threads: {
-          thread: async () => ({ botId: bot.id }),
+          thread: async () => ({ kind: 'dm', botId: bot.id }),
           ensureDmThread: async () => conv,
           ensureAgentChange: async () => {},
         },
-        harness: () => ({ conversation: async () => conv }),
+        harness: () => ({ conversation: async () => conv, observeCommits: () => ({ detach: () => {} }) }),
         live: { rememberBot: () => {} },
         activeSwarmDmNote: (cid: string) => {
           calls.push(cid);
           return `[Swarm 运行中] 进展快照 #${calls.length}`;
         },
       },
-      thread: async () => ({ botId: bot.id }),
-      startCommitObserver: () => {},
-      clearQueueEditDraft: async () => {},
-      prepareUserInput,
-      buildAcpDirectSendInput,
+      commitObserverDetach: undefined,
+      observedRunning: new Map(),
       acpDirect: {
         sendMessage: async (input: Record<string, unknown>) => {
           acpSent.push(input);
@@ -408,14 +405,15 @@ test('ConversationService native & ACP DM evaluate activeSwarmDmNote exactly onc
           nativeReinserted.push({ args });
           return { state: 'queued' };
         },
+        discardQueueEditDraft: async () => true,
       },
     };
-    return { fakeSelf, calls, submitted, acpSent, acpReinserted, nativeReinserted };
+    return { fakeState, calls, submitted, acpSent, acpReinserted, nativeReinserted };
   };
 
   // Native DM send
   const native = makeFakeService(false);
-  await sendUserMessage.call(native.fakeSelf, { botId: 'bot-native', text: '现在进度如何？' });
+  await sendUserMessage(native.fakeState, { botId: 'bot-native', text: '现在进度如何？' });
   assert.equal(native.calls.length, 1, 'native DM must call activeSwarmDmNote once');
   const nativeEntry = (native.submitted[0]!.entry as { data: { text: string } }).data;
   assert.equal(nativeEntry.text, '现在进度如何？', 'user bubble must not include snapshot');
@@ -423,14 +421,14 @@ test('ConversationService native & ACP DM evaluate activeSwarmDmNote exactly onc
 
   // ACP DM send
   const acp = makeFakeService(true);
-  await sendUserMessage.call(acp.fakeSelf, { botId: 'bot-acp', text: '现在进度如何？' });
+  await sendUserMessage(acp.fakeState, { botId: 'bot-acp', text: '现在进度如何？' });
   assert.equal(acp.calls.length, 1, 'ACP DM must call activeSwarmDmNote exactly once (no double call)');
   assert.equal((acp.acpSent[0]!.displayEntry as { text: string }).text, '现在进度如何？');
   assert.equal(acp.acpSent[0]!.displayText, '现在进度如何？');
   assert.match(String(acp.acpSent[0]!.modelPrompt), /进展快照 #1/);
 
   // ACP DM queue edit reinsert
-  await reinsertQueueItem.call(acp.fakeSelf, { conversationId: 'dm-123', text: '改一下', anchor: { kind: 'head' } });
+  await reinsertQueueItem(acp.fakeState, { conversationId: 'dm-123', text: '改一下', anchor: { kind: 'head' } });
   assert.equal(acp.calls.length, 2, 'ACP edit-reinsert must call activeSwarmDmNote exactly once');
   assert.match(String(acp.acpReinserted[0]!.modelPrompt), /进展快照 #2/);
   assert.equal((acp.acpReinserted[0]!.displayEntry as { text: string }).text, '改一下');

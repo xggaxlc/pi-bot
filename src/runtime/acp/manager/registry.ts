@@ -22,20 +22,21 @@ import {
   closeAllCleanupHooks,
   runHooks,
 } from './shared.js';
-import type { AcpClientManagerInternal } from './internal.js';
+import { probeAgent, spawnAndInitialize } from './probe.js';
+import type { AcpClientManagerState } from './internal.js';
 
-export async function logoutAgent(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<AcpAgentStatus> {
+export async function logoutAgent(state: AcpClientManagerState, id: string, customPath?: string): Promise<AcpAgentStatus> {
     const file = loadAcpConfig(customPath);
     const config = file.acpAgents?.[id];
     if (!config) {
       throw new AcpClientError('not_found', `ACP 智能体 "${id}" 不存在`);
     }
-    await this.closeSessionsForAgent(id);
+    await closeSessionsForAgent(state, id);
 
-    const spawned = await this.spawnAndInitialize(config, { timeoutMs: this.probeTimeoutMs });
+    const spawned = await spawnAndInitialize(state, config, { timeoutMs: state.probeTimeoutMs });
     try {
       if (spawned.init.agentCapabilities?.auth?.logout) {
-        await runWithTimeout(this.probeTimeoutMs, (signal) =>
+        await runWithTimeout(state.probeTimeoutMs, (signal) =>
           spawned.connection.agent.request(
             AGENT_METHODS.logout,
             {},
@@ -46,30 +47,30 @@ export async function logoutAgent(this: AcpClientManagerInternal, id: string, cu
     } finally {
       await spawned.close();
     }
-    this.statusCache.deleteAndPurge(id, customPath);
-    return await this.probeAgent(id, customPath);
+    state.statusCache.deleteAndPurge(id, customPath);
+    return await probeAgent(state, id, customPath);
   }
 
-export function listStatuses(this: AcpClientManagerInternal, customPath?: string): AcpAgentStatus[] {
+export function listStatuses(state: AcpClientManagerState, customPath?: string): AcpAgentStatus[] {
     const file = loadAcpConfig(customPath);
     const agents = file.acpAgents ?? {};
-    return this.statusCache.listStatuses(agents, customPath);
+    return state.statusCache.listStatuses(agents, customPath);
   }
 
-export function upsertAgent(this: AcpClientManagerInternal, id: string, input: AcpAgentInput, customPath?: string): AcpAgentStatus {
+export function upsertAgent(state: AcpClientManagerState, id: string, input: AcpAgentInput, customPath?: string): AcpAgentStatus {
     const file = loadAcpConfig(customPath);
     const agents = { ...file.acpAgents };
     const existing = agents[id];
     const normalized = normalizeAcpAgentInput(input, existing);
     agents[id] = normalized;
     saveAcpConfig({ ...file, acpAgents: agents }, customPath);
-    this.statusCache.deleteAndPurge(id, customPath);
-    void this.closeSessionsForAgent(id);
+    state.statusCache.deleteAndPurge(id, customPath);
+    void closeSessionsForAgent(state, id);
     return buildStatusView(id, normalized);
   }
 
 export async function setAgentEnabled(
-    this: AcpClientManagerInternal,
+    state: AcpClientManagerState,
     id: string,
     enabled: boolean,
     customPath?: string,
@@ -83,43 +84,43 @@ export async function setAgentEnabled(
     saveAcpConfig({ ...file, acpAgents: agents }, customPath);
     if (!enabled) {
       runHooks(disableCleanupHooks, id);
-      await this.closeSessionsForAgent(id);
+      await closeSessionsForAgent(state, id);
     }
-    this.statusCache.deleteAndPurge(id, customPath);
+    state.statusCache.deleteAndPurge(id, customPath);
     return buildStatusView(id, updated);
   }
 
-export async function removeAgent(this: AcpClientManagerInternal, id: string, customPath?: string): Promise<boolean> {
+export async function removeAgent(state: AcpClientManagerState, id: string, customPath?: string): Promise<boolean> {
     const file = loadAcpConfig(customPath);
     const agents = { ...file.acpAgents };
     if (!agents[id]) return false;
     delete agents[id];
     saveAcpConfig({ ...file, acpAgents: agents }, customPath);
     runHooks(removeCleanupHooks, id);
-    this.statusCache.deleteAndPurge(id, customPath);
-    await this.closeSessionsForAgent(id);
+    state.statusCache.deleteAndPurge(id, customPath);
+    await closeSessionsForAgent(state, id);
     return true;
   }
 
-export async function evictSession(this: AcpClientManagerInternal, agentId: string, sessionId: string, sessionScope?: string): Promise<void> {
-    await this.pool.evictSession(agentId, sessionId, sessionScope);
+export async function evictSession(state: AcpClientManagerState, agentId: string, sessionId: string, sessionScope?: string): Promise<void> {
+    await state.pool.evictSession(agentId, sessionId, sessionScope);
   }
 
-export async function closeSessionsForAgent(this: AcpClientManagerInternal, agentId: string): Promise<void> {
-    await this.pool.closeSessionsForAgent(agentId);
+export async function closeSessionsForAgent(state: AcpClientManagerState, agentId: string): Promise<void> {
+    await state.pool.closeSessionsForAgent(agentId);
   }
 
 /** 还活着且 cwd 在这个目录里的会话（删 Bot 目录前先看是谁占着，规格 §3.2）。 */
-export function sessionsUnderDir(this: AcpClientManagerInternal, dir: string): WarmSessionProcess[] {
-    return this.pool.sessionsUnderDir(dir);
+export function sessionsUnderDir(state: AcpClientManagerState, dir: string): WarmSessionProcess[] {
+    return state.pool.sessionsUnderDir(dir);
   }
 
 /** 关掉 cwd 在这个目录里的会话，返回关闭的数量。 */
-export async function closeSessionsUnderDir(this: AcpClientManagerInternal, dir: string): Promise<number> {
-    return await this.pool.closeSessionsUnderDir(dir);
+export async function closeSessionsUnderDir(state: AcpClientManagerState, dir: string): Promise<number> {
+    return await state.pool.closeSessionsUnderDir(dir);
   }
 
-export async function closeAll(this: AcpClientManagerInternal): Promise<void> {
+export async function closeAll(state: AcpClientManagerState): Promise<void> {
     for (const hook of closeAllCleanupHooks) {
       try {
         hook();
@@ -127,7 +128,7 @@ export async function closeAll(this: AcpClientManagerInternal): Promise<void> {
         // ignore
       }
     }
-    await this.pool.closeAll();
-    this.statusCache.clear();
+    await state.pool.closeAll();
+    state.statusCache.clear();
     flushAcpProbeCache();
   }

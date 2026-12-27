@@ -7,7 +7,8 @@ import { conversationIdOf, conversationKey, entryIdOf } from '../../domain/conve
 import { countsAsUnread, INDEX_QUEUE_BACKPRESSURE, lastEntryUsage, parkedOnSleepingTool, promptTokensOf } from '../live-view.js';
 import { noteCompactionPlaced } from '../deferred-tool-clear.js';
 import { log, ctx } from './shared.js';
-import type { ConversationServiceInternal } from './internal.js';
+import type { ConversationServiceState } from './internal.js';
+import { indexEntry } from './live.js';
 
 /** One boot-seed page: seeding always pages **ascending** from the oldest un-scanned entry, full history in scope. */
 const SEED_PAGE_SIZE = 200;
@@ -25,10 +26,10 @@ const SEED_CALL_BUDGET_MS = 15;
  * Drives recall indexing, unread activity notifications, `bot_status` (`pi.live.run`),
  * and subscribed `app.todos` / cold-start entry delivery without pinning per-thread `watch()` handles.
  */
-export function startCommitObserver(this: ConversationServiceInternal): void {
-  if (this.commitObserverDetach) return;
+export function startCommitObserver(state: ConversationServiceState): void {
+  if (state.commitObserverDetach) return;
   try {
-    const handle = this.deps.harness().observeCommits({
+    const handle = state.deps.harness().observeCommits({
       advance: (publication) => {
         // Pass 1: learn `app.thread.botId` before handling `pi.live` or `entry` in the same commit
         // (`CommitPublication.changes` has unspecified order). Every handler is guarded because an
@@ -43,7 +44,7 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
             ) {
               const botId = (change.value as { botId?: unknown }).botId;
               if (typeof botId === 'string' && botId) {
-                this.deps.live.rememberBot(conversationKey(change.conversationId), botId);
+                state.deps.live.rememberBot(conversationKey(change.conversationId), botId);
               }
             }
           } catch (error) {
@@ -57,7 +58,7 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
             if (change.type === 'document' && change.conversationId !== undefined) {
               const cid = conversationKey(change.conversationId);
               if (change.record?.kind === 'app.todos') {
-                const sub = this.deps.subscriptions.get(cid);
+                const sub = state.deps.subscriptions.get(cid);
                 if (sub?.onTodosChanged) {
                   const todosDoc = change.kind === 'change' ? (change.value as unknown as TodosDoc) : undefined;
                   sub.onTodosChanged(todosDoc);
@@ -65,18 +66,18 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
               } else if (change.record?.kind === 'pi.live') {
                 const liveVal = change.kind === 'change' ? (change.value as LiveState | undefined) : undefined;
                 const run = liveVal?.run;
-                const botId = this.deps.live.peekBotId(cid);
-                const prev = this.observedRunning.get(cid);
+                const botId = state.deps.live.peekBotId(cid);
+                const prev = state.observedRunning.get(cid);
                 if (run) {
                   const waitingOnTool = parkedOnSleepingTool(liveVal);
                   const next = run.afterRun || waitingOnTool ? 'waiting' : 'running';
                   if (botId && prev !== next) {
-                    this.observedRunning.set(cid, next);
-                    this.deps.onLiveRunningChange?.(cid, botId, true, next === 'waiting');
+                    state.observedRunning.set(cid, next);
+                    state.deps.onLiveRunningChange?.(cid, botId, true, next === 'waiting');
                   }
                 } else if (prev) {
-                  this.observedRunning.delete(cid);
-                  this.deps.onLiveRunningChange?.(cid, botId, false);
+                  state.observedRunning.delete(cid);
+                  state.deps.onLiveRunningChange?.(cid, botId, false);
                 }
               } else if (change.record?.kind === 'pi.agent' && change.kind === 'change') {
                 const agentVal = change.value as { model?: unknown; thinkingLevel?: unknown } | undefined;
@@ -96,7 +97,7 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
                     ? (rawThinking as ThinkingLevel)
                     : undefined;
                 if (model || thinkingLevel) {
-                  this.deps.onConversationAgentConfig?.(cid, { model, thinkingLevel });
+                  state.deps.onConversationAgentConfig?.(cid, { model, thinkingLevel });
                 }
               }
               continue;
@@ -109,18 +110,18 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
               // （拒绝/失败/无可压缩）时条目根本不存在，这里就不会触发。
               if (record.kind === 'pi.compaction' && typeof record.head === 'number') {
                 noteCompactionPlaced(cid, record.head);
-                this.deps.onConversationCompacted?.(cid);
+                state.deps.onConversationCompacted?.(cid);
               }
-              this.indexEntry(cid, record);
+              indexEntry(state, cid, record);
               const tokens = promptTokensOf(lastEntryUsage([record]));
               if (tokens > 0) {
-                this.deps.onConversationContextTokens?.(cid, tokens);
+                state.deps.onConversationContextTokens?.(cid, tokens);
               }
-              const entry = this.deps.live.toThreadEntry(record);
+              const entry = state.deps.live.toThreadEntry(record);
               if (entry && countsAsUnread(entry)) {
-                this.deps.onUnreadAppended(cid);
+                state.deps.onUnreadAppended(cid);
               }
-              const sub = this.deps.subscriptions.get(cid);
+              const sub = state.deps.subscriptions.get(cid);
               if (sub?.onCommitEntry) {
                 sub.onCommitEntry(record);
               }
@@ -131,20 +132,20 @@ export function startCommitObserver(this: ConversationServiceInternal): void {
         }
       },
       end: () => {
-        this.commitObserverDetach = undefined;
-        this.observedRunning.clear();
+        state.commitObserverDetach = undefined;
+        state.observedRunning.clear();
       },
     });
-    this.commitObserverDetach = handle.detach;
+    state.commitObserverDetach = handle.detach;
   } catch (error) {
     log.warn('failed to observe commits', error);
   }
 }
 
-export function stopCommitObserver(this: ConversationServiceInternal): void {
-  this.commitObserverDetach?.();
-  this.commitObserverDetach = undefined;
-  this.observedRunning.clear();
+export function stopCommitObserver(state: ConversationServiceState): void {
+  state.commitObserverDetach?.();
+  state.commitObserverDetach = undefined;
+  state.observedRunning.clear();
 }
 
 /**
@@ -157,7 +158,7 @@ export function stopCommitObserver(this: ConversationServiceInternal): void {
  * must wait for `memoryIndexQueue` to empty, yield, and call again — the next call resumes from the watermark.
  */
 export async function seedThreadIndex(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   memoryDb: {
     indexedEntries(conversationId: string): ReadonlySet<string>;
@@ -166,7 +167,7 @@ export async function seedThreadIndex(
   },
 ): Promise<'scanned' | 'skipped' | 'more'> {
   try {
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return 'skipped';
     const seedHead = memoryDb.recallSeedHead(conversationId);
     // Both first seed and incremental catch-up walk **ascending** from the oldest un-scanned entry. A descending
@@ -204,7 +205,7 @@ export async function seedThreadIndex(
           if (!blocked) safeHead = id;
           continue;
         }
-        if (this.indexEntry(conversationId, record) === 'queued') {
+        if (indexEntry(state, conversationId, record) === 'queued') {
           queued += 1;
           blocked = true;
           continue;
@@ -219,7 +220,7 @@ export async function seedThreadIndex(
         return blocked ? 'more' : 'scanned';
       }
       const overBudget =
-        this.deps.live.indexQueueStats().pending >= SEED_QUEUE_BUDGET && queued > 0;
+        state.deps.live.indexQueueStats().pending >= SEED_QUEUE_BUDGET && queued > 0;
       if (overBudget || pages >= SEED_MAX_PAGES_PER_CALL || performance.now() - startedAt >= SEED_CALL_BUDGET_MS) {
         return 'more';
       }
@@ -240,11 +241,11 @@ export async function seedThreadIndex(
  * is `undefined`; any other failure propagates so the caller can retry the pass on the next boot.
  */
 export async function oldestEntryId(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
 ): Promise<number | undefined> {
   try {
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return undefined;
     const page = await conversation.entries({ order: 'ascending' }, 1, undefined, ctx);
     const id = Number(page.items[0]?.id);

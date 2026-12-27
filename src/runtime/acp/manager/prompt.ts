@@ -58,7 +58,8 @@ import {
 } from '../usage-normalize.js';
 import { selectSessionModel } from './model-selection.js';
 import { log, SESSION_LOAD_SLOW_MESSAGE, withSlowStatusHint } from './shared.js';
-import type { AcpClientManagerInternal } from './internal.js';
+import { spawnAndInitialize } from './probe.js';
+import type { AcpClientManagerState } from './internal.js';
 import type {
   AcpRunPromptInput,
   AcpRunPromptResult,
@@ -66,7 +67,7 @@ import type {
   AcpTurnTokenUsage,
 } from './types.js';
 
-export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
+export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromptInput): Promise<AcpRunPromptResult> {
     const file = loadAcpConfig(input.customPath);
     const config = file.acpAgents?.[input.agentId];
     if (!config) {
@@ -80,25 +81,25 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     const timeoutSec = resolvePromptTimeoutSec(input.timeoutSec, config.timeoutSec);
     input.onActivity?.();
     const existingWarm = input.sessionId
-      ? this.pool.get(this.pool.warmKey(input.agentId, input.sessionId, input.sessionScope))
+      ? state.pool.get(state.pool.warmKey(input.agentId, input.sessionId, input.sessionScope))
       : undefined;
 
-    if (existingWarm && this.pool.isReusable(existingWarm, cwd)) {
+    if (existingWarm && state.pool.isReusable(existingWarm, cwd)) {
       input.onSessionId?.(input.sessionId!);
-      return await this.pool.enqueue(existingWarm, () =>
-        this.executePromptTurn(existingWarm, config, input, timeoutSec),
+      return await state.pool.enqueue(existingWarm, () =>
+        executePromptTurn(state, existingWarm, config, input, timeoutSec),
       );
     }
 
     if (existingWarm) {
-      await this.pool.evictWarmSession(existingWarm.key);
+      await state.pool.evictWarmSession(existingWarm.key);
     }
 
     let entryRef: WarmSessionEntry | undefined;
     const spawnOptions: Omit<Parameters<typeof spawnAndInitializeProcess>[1], 'clientVersion'> = {
       cwd,
       signal: input.signal,
-      timeoutMs: this.probeTimeoutMs,
+      timeoutMs: state.probeTimeoutMs,
       onUpdate: (notification) => {
         entryRef?.activeListener?.(notification);
       },
@@ -128,7 +129,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         sessionKind: entryRef?.activeSessionKind ?? input.sessionKind,
       }),
     };
-    const spawned = await this.spawnAndInitialize(config, spawnOptions).catch((error: unknown) => {
+    const spawned = await spawnAndInitialize(state, config, spawnOptions).catch((error: unknown) => {
       // A caller abort during `initialize` is wrapped as `runtime` by the process pool; it is a cancel, not a fault.
       if (input.signal?.aborted) {
         throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
@@ -160,10 +161,10 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         }
         const loadParams = buildLoadSessionRequest(input.sessionId!, cwd, mcpServers, spawned.init);
         const loaded = await withSlowStatusHint(
-          this.sessionLoadSlowHintMs,
+          state.sessionLoadSlowHintMs,
           SESSION_LOAD_SLOW_MESSAGE,
           input.onStatusHint,
-          () => runWithTimeout(this.sessionLoadTimeoutMs, (signal) => {
+          () => runWithTimeout(state.sessionLoadTimeoutMs, (signal) => {
             const merged = input.signal ? AbortSignal.any([signal, input.signal]) : signal;
             return spawned.connection.agent.request(
               AGENT_METHODS.session_load,
@@ -177,7 +178,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           if (input.signal?.aborted) {
             throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
           }
-          throw this.sessionCreateFailed(input.agentId, 'session/load', error);
+          throw sessionCreateFailed(state, input.agentId, 'session/load', error);
         });
         sessionId = input.sessionId;
         knownSessionId = sessionId;
@@ -188,10 +189,10 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           // `session/load` 的 `configOptions` 在协议上是可选的：CLI 不回它时，我们既不知道配置项 id，也不知道
           // 可选值，用户选的模型/思考等级就会**静默失效**。开一条一次性 session 把 schema 学回来（同一个进程
           // 的同一份 schema），学不到就把缓存里的可选值用上并明说一句。
-          parsed = (await this.learnSessionConfig(spawned, cwd)) ?? {
+          parsed = (await learnSessionConfig(state, spawned, cwd)) ?? {
             ...parsed,
-            models: this.statusCache.get(input.agentId)?.models ?? parsed.models,
-            thinkingLevels: this.statusCache.get(input.agentId)?.thinkingLevels ?? parsed.thinkingLevels,
+            models: state.statusCache.get(input.agentId)?.models ?? parsed.models,
+            thinkingLevels: state.statusCache.get(input.agentId)?.thinkingLevels ?? parsed.thinkingLevels,
           };
           if (parsed.modelConfigId === undefined && parsed.thinkingConfigId === undefined) {
             log.warn(
@@ -202,7 +203,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
       } else {
         const built = buildNewSessionRequest(cwd, mcpServers, spawned.init, input.systemPromptAppend);
         pendingSystemPromptFallback = built.pendingSystemPromptFallback;
-        const created = await runWithTimeout(this.sessionCreateTimeoutMs, (signal) => {
+        const created = await runWithTimeout(state.sessionCreateTimeoutMs, (signal) => {
           const merged = input.signal ? AbortSignal.any([signal, input.signal]) : signal;
           return spawned.connection.agent.request(
             AGENT_METHODS.session_new,
@@ -213,7 +214,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           if (input.signal?.aborted) {
             throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消', { cause: error });
           }
-          throw this.sessionCreateFailed(input.agentId, 'session/new', error);
+          throw sessionCreateFailed(state, input.agentId, 'session/new', error);
         });
         sessionId = created.sessionId;
         knownSessionId = sessionId;
@@ -228,7 +229,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         throw new AcpClientError('cancelled', 'ACP 智能体执行在建立会话阶段被取消');
       }
 
-      const key = this.pool.warmKey(input.agentId, sessionId, input.sessionScope);
+      const key = state.pool.warmKey(input.agentId, sessionId, input.sessionScope);
       const entry: WarmSessionEntry = {
         key,
         agentId: input.agentId,
@@ -249,14 +250,14 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
         appliedThinkingLevel: parsed.currentThinkingLevel,
         supportsCloseSession, supportsSteering: supportsSteering(spawned.init),
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
-        lastUsedAt: this.now(),
+        lastUsedAt: state.now(),
         tail: Promise.resolve(),
         permissionMode: config.permissionMode ?? 'follow_policy',
       };
       entryRef = entry;
-      await this.pool.register(key, entry);
+      await state.pool.register(key, entry);
 
-      this.statusCache.syncFromSession(
+      state.statusCache.syncFromSession(
         input.agentId,
         spawned.init,
         parsed,
@@ -266,15 +267,15 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
       );
 
       // Cap the number of live external CLIs before this one starts a turn.
-      await this.pool.enforceWarmSessionLimit(key);
+      await state.pool.enforceWarmSessionLimit(key);
       input.onActivity?.();
-      return await this.pool.enqueue(entry, () =>
-        this.executePromptTurn(entry, config, input, timeoutSec),
+      return await state.pool.enqueue(entry, () =>
+        executePromptTurn(state, entry, config, input, timeoutSec),
       );
     } catch (error) {
       await spawned.close();
       if (isAuthRequiredError(error)) {
-        const prev = this.statusCache.get(input.agentId);
+        const prev = state.statusCache.get(input.agentId);
         const mapped = mapAuthMethods(spawned.init.authMethods);
         const authSummary: ProbeSummary = {
           connected: true,
@@ -291,9 +292,9 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
           models: [],
           thinkingLevels: [],
           error: ACP_AUTH_REQUIRED_MESSAGE,
-          lastCheckedAt: this.now(),
+          lastCheckedAt: state.now(),
         };
-        this.statusCache.setAndPersist(input.agentId, authSummary, input.customPath);
+        state.statusCache.setAndPersist(input.agentId, authSummary, input.customPath);
         const existingPartial = error instanceof AcpClientError ? error.partial : undefined;
         const partial: AcpTimeoutPartialProgress | undefined =
           existingPartial || knownSessionId
@@ -330,7 +331,7 @@ export async function runPrompt(this: AcpClientManagerInternal, input: AcpRunPro
     }
   }
 
-export function sessionCreateFailed(this: AcpClientManagerInternal, agentId: string, op: 'session/new' | 'session/load', error: unknown): Error {
+export function sessionCreateFailed(state: AcpClientManagerState, agentId: string, op: 'session/new' | 'session/load', error: unknown): Error {
     const label = op === 'session/load' ? '恢复会话' : '创建会话';
     if (error instanceof AcpClientError) return error;
     const name = (error as { name?: unknown } | null)?.name;
@@ -339,7 +340,7 @@ export function sessionCreateFailed(this: AcpClientManagerInternal, agentId: str
       name === 'AbortError' ||
       name === 'TimeoutError' ||
       /abort|cancel|timed? ?out/i.test(message);
-    const timeoutMs = op === 'session/load' ? this.sessionLoadTimeoutMs : this.sessionCreateTimeoutMs;
+    const timeoutMs = op === 'session/load' ? state.sessionLoadTimeoutMs : state.sessionCreateTimeoutMs;
     const seconds = Math.round(timeoutMs / 1000);
     if (aborted) {
       const detail = op === 'session/load'
@@ -353,13 +354,13 @@ export function sessionCreateFailed(this: AcpClientManagerInternal, agentId: str
   }
 
 export async function learnSessionConfig(
-    this: AcpClientManagerInternal,
+    state: AcpClientManagerState,
     spawned: SpawnedConnection,
     cwd: string,
   ): Promise<ParsedConfigChoices | undefined> {
     let created: { sessionId: string; configOptions?: SessionConfigOption[] | null } | undefined;
     try {
-      created = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+      created = await runWithTimeout(state.probeTimeoutMs, (signal) =>
         spawned.connection.agent.request(
           AGENT_METHODS.session_new,
           { cwd, mcpServers: [] },
@@ -386,7 +387,7 @@ export async function learnSessionConfig(
   }
 
 export async function executePromptTurn(
-    this: AcpClientManagerInternal,
+    state: AcpClientManagerState,
     entry: WarmSessionEntry,
     config: AcpAgentConfig,
     input: AcpRunPromptInput,
@@ -403,7 +404,7 @@ export async function executePromptTurn(
     const targetModel = selection.targetModel;
     if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel && !input.signal?.aborted) {
       try {
-        const modelRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+        const modelRes = await runWithTimeout(state.probeTimeoutMs, (signal) =>
           entry.connection.agent.request(
             AGENT_METHODS.session_set_config_option,
             { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: targetModel },
@@ -418,7 +419,7 @@ export async function executePromptTurn(
           if (updated.models.length > 0) entry.models = updated.models;
           entry.appliedModel = updated.currentModel ?? targetModel;
           entry.appliedThinkingLevel = updated.currentThinkingLevel;
-          this.statusCache.syncFromSession(entry.agentId, entry.init, updated, undefined, undefined, entry.customPath);
+          state.statusCache.syncFromSession(entry.agentId, entry.init, updated, undefined, undefined, entry.customPath);
         } else {
           entry.appliedModel = targetModel;
         }
@@ -453,7 +454,7 @@ export async function executePromptTurn(
           );
         }
         try {
-          const thinkRes = await runWithTimeout(this.probeTimeoutMs, (signal) =>
+          const thinkRes = await runWithTimeout(state.probeTimeoutMs, (signal) =>
             entry.connection.agent.request(
               AGENT_METHODS.session_set_config_option,
               { sessionId: entry.sessionId, configId: entry.thinkingConfigId!, value: effectiveThinking },
@@ -496,8 +497,8 @@ export async function executePromptTurn(
     const unconsumedUpdates: UnconsumedUpdateTally = new Map();
 
     const { effectiveIdleTimeoutMs, maxWallClockMs } = resolveTurnWatchdogBounds({
-      promptIdleTimeoutMs: this.promptIdleTimeoutMs, inputIdleTimeoutMs: input.idleTimeoutMs, timeoutSec,
-      maxWallClockSec: input.maxWallClockSec, disableIdleWatchdog: input.disableIdleWatchdog, maxTurnWallClockMs: this.maxTurnWallClockMs,
+      promptIdleTimeoutMs: state.promptIdleTimeoutMs, inputIdleTimeoutMs: input.idleTimeoutMs, timeoutSec,
+      maxWallClockSec: input.maxWallClockSec, disableIdleWatchdog: input.disableIdleWatchdog, maxTurnWallClockMs: state.maxTurnWallClockMs,
     });
     const watchdog = createTurnTimeoutWatchdog(effectiveIdleTimeoutMs, maxWallClockMs);
     const unbindActivity = input.bindActivity?.(watchdog);
@@ -612,7 +613,7 @@ export async function executePromptTurn(
         if (parsed.currentThinkingLevel !== undefined) {
           entry.appliedThinkingLevel = parsed.currentThinkingLevel;
         }
-        this.statusCache.syncFromSession(entry.agentId, entry.init, parsed, undefined, undefined, entry.customPath);
+        state.statusCache.syncFromSession(entry.agentId, entry.init, parsed, undefined, undefined, entry.customPath);
       } else {
         // A3：收口——所有未处理变体（plan / current_mode_update / available_commands_update / 未来新增）
         // 以前在这里静默丢弃，出问题时什么都查不到。现在按变体去重留痕 + 投递 notice。
@@ -691,7 +692,7 @@ export async function executePromptTurn(
       markPromptDispatched();
       const response = await promptPromise;
 
-      this.pool.armIdleTimer(entry);
+      state.pool.armIdleTimer(entry);
       const thinking = thinkingChunks.join('');
       const promptResult = normalizeAcpPromptTokenUsage(response);
       const hasPromptUsage = promptResult.usage !== undefined;
@@ -736,7 +737,7 @@ export async function executePromptTurn(
       // `session/cancel` 还没出写队列就被丢掉，agent 会继续把这一轮跑完——“停止”看上去没生效。
       if (promptSent) await waitForOrTimeout(cancelDispatcher.settled(), CANCEL_SETTLE_WAIT_MS);
       else { suppressCancel = true; markPromptDispatched(); }
-      await this.pool.evictWarmSession(entry.key);
+      await state.pool.evictWarmSession(entry.key);
       const partialOf = (reason: 'wall_clock' | 'idle' | 'cancelled' | 'auth_required' | 'runtime') => ({
         sessionId: entry.sessionId,
         reason,

@@ -619,7 +619,10 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   //    用 AST 解析（不用正则切片）：注释/字符串里的假声明不算数；多个同名 declare module 块会被
   //    TS 声明合并，必须全部收出来并断言只允许一块（见 test/helpers/dts-module-exports.ts）。
   const dtsPath = path.join(repoRoot, 'kernel-plugins', 'types', 'pi-bot-client.d.ts');
-  const dts = parseAmbientModuleExports(fs.readFileSync(dtsPath, 'utf8'), 'pi-bot/client', dtsPath);
+  const dts = parseAmbientModuleExports(fs.readFileSync(dtsPath, 'utf8'), 'pi-bot/client', dtsPath, {
+    // 真实 d.ts 里 React Props 等接口带 extends 但与被测 default 导出无关，只对 PiBotClientSdk 严格 fail-closed。
+    strictInterfaces: ['PiBotClientSdk'],
+  });
   assert.equal(
     dts.moduleBlockCount,
     1,
@@ -639,6 +642,11 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
     dts.hasDefaultExport,
     true,
     'kernel-plugins/types/pi-bot-client.d.ts 必须声明 export default（client-bundler 生成 export default __mod.default ?? __mod，运行时 default 是 SDK 命名空间对象）',
+  );
+  assert.equal(
+    dts.defaultTypeName,
+    'PiBotClientSdk',
+    'kernel-plugins/types/pi-bot-client.d.ts 的 export default 必须绑定到 PiBotClientSdk 类型（不能是错误类型 / any / class 等）',
   );
   const sdkFields = dts.interfaceFields.PiBotClientSdk;
   assert.ok(
