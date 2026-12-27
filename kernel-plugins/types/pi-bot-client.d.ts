@@ -43,6 +43,38 @@ declare module 'pi-bot/client' {
     config?: Record<string, Record<string, unknown>>;
   }
 
+  /** 与 `src/contracts/acp-model-identity.ts` 的 `AcpModelPin` 一致：选中 ACP 模型时的显示名 + id 绑定。 */
+  export interface AcpModelPin {
+    agentId: string;
+    id: string;
+    name: string;
+  }
+
+  export type SecurityPreset = 'strict' | 'standard' | 'open';
+  export type Decision = 'allow' | 'ask' | 'deny';
+  export type Capability =
+    | 'fs.read.inside'
+    | 'fs.read.outside'
+    | 'fs.write.inside'
+    | 'fs.write.outside'
+    | 'shell'
+    | 'shell.dangerous'
+    | 'network'
+    | 'bot.message'
+    | 'memory.write.user'
+    | 'platform.write'
+    | 'acp.delegate'
+    | 'skill.promote'
+    | 'extension.manage'
+    | 'extension.tool.read'
+    | 'extension.tool.write';
+
+  /** 与 `src/contracts/settings.ts` 的 `SecurityOverride` 一致：Bot 自己覆写 preset / 能力策略。 */
+  export interface SecurityOverride {
+    preset?: SecurityPreset;
+    rules?: Partial<Record<Capability, Decision>>;
+  }
+
   export interface BotConfig {
     id: string;
     name: string;
@@ -53,11 +85,11 @@ declare module 'pi-bot/client' {
     thinkingLevel?: ThinkingLevel;
     acpAgentId?: string;
     acpModel?: string;
-    acpModelPin?: unknown;
+    acpModelPin?: AcpModelPin;
     acpThinkingLevel?: string;
     group?: string | null;
     plugins?: PluginOverride;
-    security?: Record<string, unknown>;
+    security?: SecurityOverride;
     overrides?: Record<string, unknown>;
     defaultEnv?: string;
     maxDepth?: number;
@@ -600,7 +632,14 @@ declare module 'pi-bot/client' {
     className?: string;
   }
 
-  export class ErrorBoundary extends React.Component<ErrorBoundaryProps> {
+  export interface ErrorBoundaryState {
+    hasError: boolean;
+    error: Error | null;
+    showDetails: boolean;
+  }
+
+  export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
+    state: ErrorBoundaryState;
     reset: () => void;
   }
 
@@ -800,4 +839,45 @@ declare module 'pi-bot/client' {
   export const AnimatePresence: (typeof import('motion/react'))['AnimatePresence'];
   export const useReducedMotion: (typeof import('motion/react'))['useReducedMotion'];
   export const LayoutGroup: (typeof import('motion/react'))['LayoutGroup'];
+
+  // ---- default export ----
+
+  /**
+   * 命名空间对象（包含全部具名导出）。`client-bundler` 生成的 shim 是
+   * `export default __mod.default ?? __mod`；运行时 `createPlatformModules()['pi-bot/client'].default`
+   * 就是包含所有具名导出的 SDK 对象（同 `web/src/plugins/platformModules.ts` 的 `PiBotClientSdk`）。
+   */
+  export interface PiBotClientSdk {
+    slots: typeof slots;
+    panels: typeof panels;
+    commands: typeof commands;
+    api: typeof api;
+    useSlice: typeof useSlice;
+    useI18n: typeof useI18n;
+    Button: typeof Button;
+    Switch: typeof Switch;
+    ErrorBoundary: typeof ErrorBoundary;
+    Hint: typeof Hint;
+    SegmentedControl: typeof SegmentedControl;
+    cn: typeof cn;
+    copyText: typeof copyText;
+    usePresence: typeof usePresence;
+    defineClientPlugin: typeof defineClientPlugin;
+    Surface: typeof Surface;
+    ConfirmDialog: typeof ConfirmDialog;
+    AttachmentList: typeof AttachmentList;
+    CollapsibleTextBubble: typeof CollapsibleTextBubble;
+    EntryTimestamp: typeof EntryTimestamp;
+    resolveSafeHttpUrl: typeof resolveSafeHttpUrl;
+    QrCode: typeof QrCode;
+    toolLabels: typeof toolLabels;
+    theme: typeof theme;
+    motion: typeof motion;
+    AnimatePresence: typeof AnimatePresence;
+    useReducedMotion: typeof useReducedMotion;
+    LayoutGroup: typeof LayoutGroup;
+  }
+
+  const client: PiBotClientSdk;
+  export default client;
 }
