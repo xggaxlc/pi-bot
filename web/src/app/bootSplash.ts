@@ -99,8 +99,8 @@ export function resolveBootThemeTarget(
   getStoredPreset: () => string = getStoredThemePreset,
   syncState?: KernelClientPluginSyncState | null,
 ): BootThemeTarget {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
     const explicitPreset = normalizePreset(store?.getItem(THEME_PRESET_STORAGE_KEY));
     if (explicitPreset) {
       return { preset: explicitPreset, explicit: true, source: 'theme-preset' };
@@ -130,9 +130,13 @@ export function resolveBootThemeTarget(
     return { preset: serverDefault, explicit: false, source: 'server-default' };
   }
 
-  const runtimePreset = normalizePreset(getStoredPreset());
-  if (runtimePreset && runtimePreset !== 'base') {
-    return { preset: runtimePreset, explicit: false, source: 'runtime' };
+  try {
+    const runtimePreset = normalizePreset(getStoredPreset());
+    if (runtimePreset && runtimePreset !== 'base') {
+      return { preset: runtimePreset, explicit: false, source: 'runtime' };
+    }
+  } catch {
+    // Runtime preset lookup failed: fall back to default app-skin preset.
   }
 
   return { preset: DEFAULT_APP_SKIN_PRESET, explicit: false, source: 'app-skins-default' };
@@ -252,9 +256,13 @@ export function createBootSplashController(deps: BootSplashDeps = {}): BootSplas
     cleanupSubscriptions();
 
     if (FALLBACK_SETTLE_REASONS.has(reason)) {
-      const target = resolveBootThemeTarget(deps.storage, deps.getStoredPreset, readSync());
-      if (target.preset !== 'base' && !lookupPack(target.preset)) {
-        settleFallback();
+      try {
+        const target = resolveBootThemeTarget(deps.storage, deps.getStoredPreset, readSync());
+        if (target.preset !== 'base' && !lookupPack(target.preset)) {
+          settleFallback();
+        }
+      } catch {
+        // Theme fallback resolution must never block dismissing the boot splash.
       }
     }
     deps.onDismiss?.(reason);

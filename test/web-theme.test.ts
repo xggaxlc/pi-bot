@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 
 import { h, importWeb, installSsrDialogPortal, react, readWebSource, renderUi, repoRoot, webRoot } from './helpers/web.js';
 import { renderElement } from './helpers/web-render.js';
@@ -1398,4 +1399,99 @@ test('settleThemeFallbackNow 立即取消宽限计时器、清理 DOM/属性/快
     if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
     else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
   }
+});
+
+test('localStorage 属性 getter 抛 SecurityError 时，主题读写、快照保护与回落均不抛错且内存态仍可用', () => {
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const prevBootVars = (globalThis as any).__PI_BOT_BOOT_VARS__;
+  const { doc, dataset, elements } = createFakeDocument();
+  const win: Record<string, unknown> = {
+    matchMedia: () => ({ matches: false }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const throwDenied = () => {
+    throw new DOMException('denied', 'SecurityError');
+  };
+  Object.defineProperty(win, 'localStorage', { get: throwDenied, configurable: true });
+  Object.defineProperty(win, 'sessionStorage', { get: throwDenied, configurable: true });
+
+  const bootEl = doc.createElement('style');
+  bootEl.id = 'pibot-theme-boot-css';
+  bootEl.textContent = ':root { --x: 1; }';
+  doc.head.appendChild(bootEl);
+
+  // 前序用例可能把模块内 fallbackMode 留在 'light'；先用可写假存储归位，再模拟存储被禁的冷启动。
+  (globalThis as any).window = createFakeWindow({}).win;
+  (globalThis as any).document = doc;
+  themeMod.setStoredTheme('auto');
+  themeMod.setStoredThemePreset('base');
+
+  (globalThis as any).window = win;
+  try {
+    assert.equal(themeMod.getStoredTheme(), 'auto');
+    assert.equal(themeMod.getStoredThemePreset(), 'base');
+    assert.equal(themeMod.hasExplicitStoredThemePreset(), false);
+    assert.doesNotThrow(() => themeMod.applyThemeToDocument(themeMod.getStoredTheme()));
+    assert.equal(dataset.theme, 'auto');
+    assert.equal(dataset.themePreset, 'base');
+
+    // 写入被拒时内存态仍生效，后续读取与回落都不抛错。
+    assert.equal(themeMod.setStoredTheme('dark'), true);
+    assert.equal(themeMod.getStoredTheme(), 'dark');
+    assert.doesNotThrow(() => themeMod.setStoredThemePreset('in-memory-pack'));
+    assert.equal(themeMod.getStoredThemePreset(), 'in-memory-pack');
+    assert.doesNotThrow(() => themeMod.settleThemeFallbackNow());
+    assert.equal(dataset.themePreset, 'base');
+    assert.equal(dataset.skinMotion, 'off');
+    assert.ok(!elements.some((el) => el.id === 'pibot-theme-boot-css'));
+  } finally {
+    const reset = createFakeWindow({});
+    (globalThis as any).window = reset.win;
+    themeMod.setStoredTheme('auto');
+    themeMod.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+    if (prevBootVars === undefined) delete (globalThis as any).__PI_BOT_BOOT_VARS__;
+    else (globalThis as any).__PI_BOT_BOOT_VARS__ = prevBootVars;
+  }
+});
+
+test('web/index.html 首屏脚本：localStorage 属性 getter 抛 SecurityError 时不抛错且回落默认主题与语言', () => {
+  const html = fs.readFileSync(path.join(webRoot, 'index.html'), 'utf8');
+  const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'web/index.html 必须包含首屏内联脚本');
+  const meta = { content: '', setAttribute(k: string, v: string) { if (k === 'content') this.content = v; } };
+  const root = {
+    lang: 'en',
+    dataset: {} as Record<string, string>,
+    classList: { toggle: () => {} },
+    style: { colorScheme: '', setProperty: () => {} },
+    setAttribute: () => {},
+  };
+  const doc = {
+    documentElement: root,
+    head: { appendChild: () => {} },
+    createElement: () => ({ id: '', textContent: '' }),
+    querySelector: (sel: string) => (sel === 'meta[name="theme-color"]' ? meta : null),
+    getElementsByTagName: () => [],
+  };
+  const sandbox: Record<string, unknown> = {
+    document: doc,
+    navigator: { languages: ['zh-CN'] },
+    matchMedia: () => ({ matches: false }),
+  };
+  sandbox.window = sandbox;
+  Object.defineProperty(sandbox, 'localStorage', {
+    get() {
+      throw new DOMException('denied', 'SecurityError');
+    },
+    configurable: true,
+  });
+  assert.doesNotThrow(() => vm.runInNewContext(scriptMatch[1]!, sandbox));
+  assert.equal(root.dataset.theme, 'auto');
+  assert.equal(root.dataset.themePreset, 'base');
+  assert.equal(root.lang, 'zh-Hans');
+  assert.equal(meta.content, '#f5f3ee');
 });

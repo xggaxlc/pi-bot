@@ -1,0 +1,32 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["node"],
+    "paths": {
+      "pi-bot/kernel": ["../src/kernel/public.ts"],
+      "pi-bot/client": ["./types/pi-bot-client.d.ts"],
+      "react": ["../web/node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["../web/node_modules/@types/react/jsx-runtime.d.ts"],
+      "react/jsx-dev-runtime": ["../web/node_modules/@types/react/jsx-dev-runtime.d.ts"],
+      "react-dom": ["../web/node_modules/@types/react-dom/index.d.ts"],
+      "react-dom/client": ["../web/node_modules/@types/react-dom/client.d.ts"],
+      "motion/react": ["../web/node_modules/motion/dist/react.d.ts"]
+    }
+  },
+  "include": [
+    "ambient.d.ts",
+    "types/**/*.d.ts",
+    "perf-metrics/**/*.ts",
+    "perf-metrics/**/*.tsx",
+    "app-skins/**/*.ts",
+    "app-skins/**/*.tsx",
+    "desktop/**/*.ts",
+    "desktop/**/*.tsx",
+    "feishu/**/*.ts",
+    "feishu/**/*.tsx"
+  ]
+}

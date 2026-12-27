@@ -341,8 +341,8 @@ export function getStoredTheme(): ThemeMode {
 export function hasExplicitStoredThemePreset(
   storage?: Pick<Storage, 'getItem'> | null,
 ): boolean {
-  const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
   try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
     return isValidThemePreset(store?.getItem(THEME_PRESET_STORAGE_KEY));
   } catch {
     return false;
