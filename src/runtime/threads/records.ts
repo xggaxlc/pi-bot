@@ -13,7 +13,7 @@ import {
 } from '../../db/thread-index.js';
 import { log } from './shared.js';
 import type { ThreadSummary } from './types.js';
-import type { ThreadServiceInternal } from './internal.js';
+import type { ThreadServiceState } from './internal.js';
 
 /**
  * 把刚提交的一条线程写进 `bot.db` 的 `thread_index`（P-b / D178）。**必须在写它的那次 commit 落地之后调**：
@@ -22,13 +22,13 @@ import type { ThreadServiceInternal } from './internal.js';
  * 失败只 warn：提交已经成功，抛错等于告诉调用方「线程没建成」；表缺行由下一次启动的
  * {@link reconcileThreadIndex} 用文档补。
  */
-export function recordThread(this: ThreadServiceInternal, row: ThreadSummary): void {
-    try {
-      upsertThreadIndexRows(this.db, [row]);
-    } catch (error) {
-      log.warn(`writing thread ${row.conversationId} to thread_index failed`, error);
-    }
+export function recordThread(state: ThreadServiceState, row: ThreadSummary): void {
+  try {
+    upsertThreadIndexRows(state.db, [row]);
+  } catch (error) {
+    log.warn(`writing thread ${row.conversationId} to thread_index failed`, error);
   }
+}
 
 /**
  * R-17 段 2（D204）：删 Bot 时勾了「连同对话一起删」，把这几条线程从**两份**索引里摘掉。
@@ -42,23 +42,23 @@ export function recordThread(this: ThreadServiceInternal, row: ThreadSummary): v
  *   「补回表里」那一步即使发生也抹不掉它——同 id 重建仍然不会接回旧对话（这是本段的核心验收）。
  */
 export async function forgetThreads(
-  this: ThreadServiceInternal,
+  state: ThreadServiceState,
   conversationKeys: readonly string[],
   at: number,
 ): Promise<{ entries: number; rows: number }> {
-    if (conversationKeys.length === 0) return { entries: 0, rows: 0 };
-    const keys = new Set(conversationKeys);
-    let entries = 0;
-    await this.harness.commit(async (tx) => {
-      const index = await tx.doc(AppThreadIndex);
-      for (const key of keys) {
-        if (index.threads[key] === undefined) continue;
-        delete index.threads[key];
-        entries += 1;
-      }
-    }, this.background);
-    return { entries, rows: markThreadIndexPurged(this.db, [...keys], at) };
-  }
+  if (conversationKeys.length === 0) return { entries: 0, rows: 0 };
+  const keys = new Set(conversationKeys);
+  let entries = 0;
+  await state.harness.commit(async (tx) => {
+    const index = await tx.doc(AppThreadIndex);
+    for (const key of keys) {
+      if (index.threads[key] === undefined) continue;
+      delete index.threads[key];
+      entries += 1;
+    }
+  }, state.background);
+  return { entries, rows: markThreadIndexPurged(state.db, [...keys], at) };
+}
 
 /**
  * 启动补齐：把 `app.thread-index` 文档（写路径仍然在每次 commit 里更新它）同步进 SQL 表。
@@ -67,54 +67,54 @@ export async function forgetThreads(
  * 修的是两步写之间的崩溃窗口（缺行 / `archived` 落后）。见 `thread-index.ts` 文件头第 3 条：这里 upsert、
  * 不删行。
  */
-export async function reconcileThreadIndex(this: ThreadServiceInternal): Promise<{ entries: number; changed: number }> {
-    const index = await this.harness.snapshot(AppThreadIndex, this.background);
-    const rows: ThreadSummary[] = Object.values(index?.threads ?? {}).map((entry) => ({
-      conversationId: entry.conversationId,
-      botId: entry.botId,
-      kind: entry.kind as ThreadKind,
-      taskId: entry.taskId ?? '',
-      title: entry.title ?? '',
-      depth: entry.depth ?? 0,
-      createdAt: entry.createdAt ?? 0,
-      archived: entry.archived === true,
-    }));
-    const changed = upsertThreadIndexRows(this.db, rows);
-    return { entries: rows.length, changed };
-  }
+export async function reconcileThreadIndex(state: ThreadServiceState): Promise<{ entries: number; changed: number }> {
+  const index = await state.harness.snapshot(AppThreadIndex, state.background);
+  const rows: ThreadSummary[] = Object.values(index?.threads ?? {}).map((entry) => ({
+    conversationId: entry.conversationId,
+    botId: entry.botId,
+    kind: entry.kind as ThreadKind,
+    taskId: entry.taskId ?? '',
+    title: entry.title ?? '',
+    depth: entry.depth ?? 0,
+    createdAt: entry.createdAt ?? 0,
+    archived: entry.archived === true,
+  }));
+  const changed = upsertThreadIndexRows(state.db, rows);
+  return { entries: rows.length, changed };
+}
 
 /** Every thread this process knows, newest first. P-b（D178）：读 `bot.db` 的 `thread_index`，不再快照文档。 */
-export async function threads(this: ThreadServiceInternal): Promise<ThreadSummary[]> {
-    const entries = threadIndexRows(this.db);
-    this.botIds.clear();
-    for (const entry of entries) this.botIds.set(entry.conversationId, entry.botId);
-    return entries;
-  }
+export async function threads(state: ThreadServiceState): Promise<ThreadSummary[]> {
+  const entries = threadIndexRows(state.db);
+  state.botIds.clear();
+  for (const entry of entries) state.botIds.set(entry.conversationId, entry.botId);
+  return entries;
+}
 
 /** One thread by primary key — the `GET /api/threads/:id` path, once per request. */
-export async function thread(this: ThreadServiceInternal, conversationId: string): Promise<ThreadSummary | undefined> {
-    return threadIndexRow(this.db, conversationId);
-  }
+export async function thread(state: ThreadServiceState, conversationId: string): Promise<ThreadSummary | undefined> {
+  return threadIndexRow(state.db, conversationId);
+}
 
 /**
  * The bot's live dm row **without creating one** (R-07 / D198): an `activity` event fired by a work-order status
  * change needs that bot's unread row, and the bot may never have talked. Same pick as {@link openDmThread} — of
  * the live dms, the oldest (duplicates are archived at boot, so in practice there is exactly one).
  */
-export async function dmThread(this: ThreadServiceInternal, botId: string): Promise<ThreadSummary | undefined> {
-    const [existing] = threadIndexRows(this.db, { botId, kind: 'dm', archived: false }).sort(
-      (a, b) => a.createdAt - b.createdAt,
-    );
-    return existing;
-  }
+export async function dmThread(state: ThreadServiceState, botId: string): Promise<ThreadSummary | undefined> {
+  const [existing] = threadIndexRows(state.db, { botId, kind: 'dm', archived: false }).sort(
+    (a, b) => a.createdAt - b.createdAt,
+  );
+  return existing;
+}
 
 /**
  * The owning bot of a thread, read synchronously from the cache `threads()` fills. `undefined` until the
  * index has been read once (or when the conversation is not in it) — callers must treat that as unknown.
  */
-export function botIdOf(this: ThreadServiceInternal, conversationId: string): string | undefined {
-    return this.botIds.get(conversationId) || undefined;
-  }
+export function botIdOf(state: ThreadServiceState, conversationId: string): string | undefined {
+  return state.botIds.get(conversationId) || undefined;
+}
 
 /**
  * Conversations created before the `conversationCreated` hook existed have no `app.thread` doc, so
@@ -125,50 +125,50 @@ export function botIdOf(this: ThreadServiceInternal, conversationId: string): st
  * not know is skipped (nothing to write). The agent state is left alone on purpose — reconfiguring it here
  * would change an old conversation's model at boot.
  */
-export async function backfillThreadDocs(this: ThreadServiceInternal): Promise<{ written: number }> {
-    const threads = await this.threads();
-    const missing: ThreadSummary[] = [];
-    for (const entry of threads) {
-      if (!entry.botId) continue;
-      const doc = await this.harness.snapshot(AppThread, conversationIdOf(entry.conversationId), this.background);
-      if (doc?.botId) continue;
-      missing.push(entry);
+export async function backfillThreadDocs(state: ThreadServiceState): Promise<{ written: number }> {
+  const rows = await threads(state);
+  const missing: ThreadSummary[] = [];
+  for (const entry of rows) {
+    if (!entry.botId) continue;
+    const doc = await state.harness.snapshot(AppThread, conversationIdOf(entry.conversationId), state.background);
+    if (doc?.botId) continue;
+    missing.push(entry);
+  }
+  if (missing.length === 0) return { written: 0 };
+
+  const written = await state.harness.commit(async (tx) => {
+    let count = 0;
+    for (const entry of missing) {
+      const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
+      if (doc.botId) continue;
+      const bot = state.store.getBot(entry.botId);
+      if (!bot) continue;
+      doc.botId = bot.id;
+      doc.kind = entry.kind;
+      doc.taskId = entry.taskId ?? '';
+      doc.title = entry.title || bot.name;
+      doc.depth = entry.depth ?? 0;
+      doc.createdAt = entry.createdAt || Date.now();
+      doc.archived = entry.archived ?? false;
+      count += 1;
     }
-    if (missing.length === 0) return { written: 0 };
-
-    const written = await this.harness.commit(async (tx) => {
-      let count = 0;
-      for (const entry of missing) {
-        const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
-        if (doc.botId) continue;
-        const bot = this.store.getBot(entry.botId);
-        if (!bot) continue;
-        doc.botId = bot.id;
-        doc.kind = entry.kind;
-        doc.taskId = entry.taskId ?? '';
-        doc.title = entry.title || bot.name;
-        doc.depth = entry.depth ?? 0;
-        doc.createdAt = entry.createdAt || Date.now();
-        doc.archived = entry.archived ?? false;
-        count += 1;
-      }
-      return count;
-    }, this.background);
-    return { written };
-  }
+    return count;
+  }, state.background);
+  return { written };
+}
 
 
-export async function markArchived(this: ThreadServiceInternal, conversationId: string, archived: boolean): Promise<void> {
-    await this.harness.commit(async (tx) => {
-      const index = await tx.doc(AppThreadIndex);
-      const entry = index.threads[conversationId];
-      if (entry) entry.archived = archived;
-      const doc = await tx.doc(AppThread, conversationIdOf(conversationId));
-      doc.archived = archived;
-    }, this.background);
-    // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回来。
-    setThreadIndexArchived(this.db, [conversationId], archived);
-  }
+export async function markArchived(state: ThreadServiceState, conversationId: string, archived: boolean): Promise<void> {
+  await state.harness.commit(async (tx) => {
+    const index = await tx.doc(AppThreadIndex);
+    const entry = index.threads[conversationId];
+    if (entry) entry.archived = archived;
+    const doc = await tx.doc(AppThread, conversationIdOf(conversationId));
+    doc.archived = archived;
+  }, state.background);
+  // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回来。
+  setThreadIndexArchived(state.db, [conversationId], archived);
+}
 
 /**
  * Hide the **unreferenced** legacy task-owned threads plus everything archived: M1 moved work into each bot's dm,
@@ -184,44 +184,44 @@ export async function markArchived(this: ThreadServiceInternal, conversationId: 
  *
  * Idempotent: the second call finds no archivable `kind: 'task'` entry and returns `{ hidden: 0 }`.
  */
-export async function hideLegacyTaskThreads(this: ThreadServiceInternal): Promise<{ hidden: number }> {
-    const referenced = this.referencedTaskConversations();
-    // P-b（D178）：候选行从 `thread_index` 里读（`WHERE kind = 'task'`），不再快照整份索引再在 JS 里过滤。
-    const legacy = threadIndexRows(this.db, { kind: 'task' }).filter(
-      (entry) => !referenced.has(entry.conversationId),
-    );
-    if (legacy.length === 0) return { hidden: 0 };
+export async function hideLegacyTaskThreads(state: ThreadServiceState): Promise<{ hidden: number }> {
+  const referenced = state.referencedTaskConversations();
+  // P-b（D178）：候选行从 `thread_index` 里读（`WHERE kind = 'task'`），不再快照整份索引再在 JS 里过滤。
+  const legacy = threadIndexRows(state.db, { kind: 'task' }).filter(
+    (entry) => !referenced.has(entry.conversationId),
+  );
+  if (legacy.length === 0) return { hidden: 0 };
 
-    // Removing the entries is the part that must stick, so it gets its own commit. Only `kind: 'task'`
-    // reaches this list, never a dm.
-    const hidden = await this.harness.commit(async (tx) => {
-      const doc = await tx.doc(AppThreadIndex);
-      let removed = 0;
-      for (const entry of legacy) {
-        if (!doc.threads[entry.conversationId]) continue;
-        delete doc.threads[entry.conversationId];
-        removed += 1;
-      }
-      return removed;
-    }, this.background);
-    // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `hideLegacyTaskThreads()`（先 reconcile）会再
-    // 看到这些行并把它们清掉——孤儿行只可能是 `kind = 'task'`，在侧栏与 `botIdOf()` 上都不可见。
-    if (hidden > 0) deleteThreadIndexRows(this.db, legacy.map((entry) => entry.conversationId));
-
-    // Archiving is a courtesy for anyone reading the docs directly; a failure here must not undo the
-    // index removal, so it is a separate commit with its own guard.
-    if (hidden > 0) {
-      try {
-        await this.harness.commit(async (tx) => {
-          for (const entry of legacy) {
-            const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
-            doc.archived = true;
-          }
-        }, this.background);
-      } catch {
-        // Ignored on purpose: the threads are already hidden from every list and lookup.
-      }
+  // Removing the entries is the part that must stick, so it gets its own commit. Only `kind: 'task'`
+  // reaches this list, never a dm.
+  const hidden = await state.harness.commit(async (tx) => {
+    const doc = await tx.doc(AppThreadIndex);
+    let removed = 0;
+    for (const entry of legacy) {
+      if (!doc.threads[entry.conversationId]) continue;
+      delete doc.threads[entry.conversationId];
+      removed += 1;
     }
+    return removed;
+  }, state.background);
+  // 文档提交之后再写表（P-b）：两步之间崩溃，下一次启动的 `hideLegacyTaskThreads()`（先 reconcile）会再
+  // 看到这些行并把它们清掉——孤儿行只可能是 `kind = 'task'`，在侧栏与 `botIdOf()` 上都不可见。
+  if (hidden > 0) deleteThreadIndexRows(state.db, legacy.map((entry) => entry.conversationId));
 
-    return { hidden };
+  // Archiving is a courtesy for anyone reading the docs directly; a failure here must not undo the
+  // index removal, so it is a separate commit with its own guard.
+  if (hidden > 0) {
+    try {
+      await state.harness.commit(async (tx) => {
+        for (const entry of legacy) {
+          const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
+          doc.archived = true;
+        }
+      }, state.background);
+    } catch {
+      // Ignored on purpose: the threads are already hidden from every list and lookup.
+    }
   }
+
+  return { hidden };
+}
