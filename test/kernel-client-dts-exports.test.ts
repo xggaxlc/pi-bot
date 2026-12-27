@@ -9,7 +9,9 @@
  * PR #1143 第三轮起改为**严格白名单（fail-closed）**：`declare module` 块内只接受真实
  * `kernel-plugins/types/pi-bot-client.d.ts` 使用的语句形态（import type、export interface/type/const/
  * function/class、带类型注解的本地 const、export default <Identifier>），其余任何 TS 语法一律抛错。
- * 第四轮再补白名单内的重名遮蔽面（`import type` 本地绑定、`export type` 别名、重复 `const`）同样 fail-closed。
+ * 第四轮再补白名单内的重名遮蔽面（`import type` 本地绑定、`export type` 别名、重复 `const`）同样 fail-closed；
+ * 合后复审再补嵌套 module 块逃逸（`declare global { module 'pi-bot/client' { … } }` 等会被 TS binder 合并进
+ * 目标模块，必须抛错）。
  * 下面用合成源码钉死：正控（真实形态可解析、导出集合/块计数/default 类型正确）、注释诱饵不算导出、
  * 多块合并计数、各种非白名单语法与未支持接口成员必须抛错（不再静默跳过）。
  */
@@ -369,16 +371,64 @@ test('strictInterfaces 限定：非严格接口允许 extends（只收自身字�
   );
 });
 
-test('只统计目标 specifier 的 string literal 模块块，其它 declare module / namespace 不影响', () => {
-  const source = `
-declare module 'react' { const anything: unknown; export { nope }; }
-declare module 'pi-bot/client' { export const slots: unknown; }
-declare module 'pi-bot/client/sub' { export const nope: unknown; }
-declare namespace piBotClient { const ignored: unknown; }
-`;
-  const parsed = parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts');
-  assert.equal(parsed.moduleBlockCount, 1);
-  assert.deepEqual(parsed.namedExports, ['slots']);
+test('顶层非目标/非 string literal 的 TSModuleDeclaration 一律抛错（fail-closed，不再静默跳过）', () => {
+  const okBlock = `declare module 'pi-bot/client' { export const slots: unknown; }`;
+  for (const other of [
+    `declare module 'react' { export const anything: unknown; }`,
+    `declare module "pi-bot/client/sub" { export const nope: unknown; }`,
+    `declare namespace piBotClient { const ignored: unknown; }`,
+  ]) {
+    assert.throws(
+      () => parseAmbientModuleExports(`${okBlock}\n${other}`, 'pi-bot/client', 'sample.d.ts'),
+      /TSModuleDeclaration/,
+      other,
+    );
+  }
+});
+
+test('#1143 合后复审 P2 嵌套 module 块逃逸：嵌套/其它 module 声明一律抛错（含接口合并变异）', () => {
+  const base = `declare module 'pi-bot/client' { export const slots: unknown; }`;
+  const cases: Array<[string, string]> = [
+    [
+      'declare global 内嵌 module（sneaky 值导出）',
+      `${base}\ndeclare global { module 'pi-bot/client' { export const sneakyRuntimeMissing: () => string; } }`,
+    ],
+    [
+      '其它 declare module 内嵌 module（sneaky 值导出）',
+      `${base}\ndeclare module 'other' { module 'pi-bot/client' { export const sneakyRuntimeMissing: () => string; } }`,
+    ],
+    [
+      '其它 declare module 内嵌 module（sneaky 接口字段）',
+      `${base}\ndeclare module 'other' { module 'pi-bot/client' { export interface PiBotClientSdk { extraFieldFromNested: 'yes' } } }`,
+    ],
+    ['顶层 declare module other（空块）', `${base}\ndeclare module 'other' {}`],
+    [
+      '目标块内嵌 module',
+      `declare module 'pi-bot/client' { export const slots: unknown; module 'pi-bot/client' { export const sneaky: () => string; } }`,
+    ],
+    ['declare global 单独出现', `declare global { interface Window { extra: string } }\n${base}`],
+  ];
+  for (const [label, source] of cases) {
+    assert.throws(
+      () => parseAmbientModuleExports(source, 'pi-bot/client', 'sample.d.ts'),
+      /oxc-parser|TSModuleDeclaration|嵌套|白名单/,
+      label,
+    );
+  }
+});
+
+test('#1143 合后复审 P3 显式 strictInterfaces 下 extends 同样抛错', () => {
+  assert.throws(
+    () =>
+      parseOrThrow(
+        `
+  export interface Extra { extra: number }
+  export interface PiBotClientSdk extends Extra { slots: unknown }
+`,
+        { strictInterfaces: ['PiBotClientSdk'] },
+      ),
+    /接口 PiBotClientSdk 带 extends 继承子句（Extra）/,
+  );
 });
 
 test('重复声明保留重复项，供调用方断言去重', () => {

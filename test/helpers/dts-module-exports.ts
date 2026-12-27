@@ -29,7 +29,11 @@
  *   构造签名 / 非字面量计算属性键 / 无法取名的成员 / 严格接口的只写 setter 成员一律抛错；
  * - 重名遮蔽 fail-closed：`import type` 本地绑定与 export interface / strictInterfaces 同名、`export type`
  *   与 export interface 同名（无论先后）或重复 `export type`、重复 `const`（含 `export const` 混用，不论顺序）
- *   一律抛错。
+ *   一律抛错；
+ * - 模块块识别递归扫描整棵 AST：只允许**顶层** `declare module '<specifier>'`；嵌套的
+ *   `module '<specifier>' { … }`（写在 `declare global` / 其它 `declare module` / 目标块内）会被 TS binder
+ *   合并进目标模块，一律抛错；其它任何 `TSModuleDeclaration`（`declare global`、`declare module 'other'`、
+ *   `declare namespace`、点号 namespace 等）无论顶层还是嵌套一律抛错（PR #1143 合后复审 P2）。
  */
 import { parseSync } from 'oxc-parser';
 
@@ -257,6 +261,63 @@ function collectNamedExportDeclaration(
   }
 }
 
+/**
+ * 递归扫描整棵 program AST 找出所有 `TSModuleDeclaration`（PR #1143 合后复审 P2）：
+ * - 只允许顶层 `declare module '<specifier>'`（string literal id）；嵌套的 `module '<specifier>' { … }`
+ *   会被 TS binder 合并进目标模块（skipLibCheck 下 tsc 不报错但消费端能看到额外导出/字段），直接抛错；
+ * - 其它任何 `TSModuleDeclaration`（`declare global`、`declare module 'other'`、`declare namespace`、
+ *   点号 namespace）无论顶层还是嵌套一律抛错（以前用 filter 跳过非匹配顶层块正是绕过面）。
+ */
+function collectModuleBlocks(
+  programBody: AstNode[],
+  specifier: string,
+  fileName: string,
+): { blocks: AstNode[]; moduleBlockCount: number } {
+  const blocks: AstNode[] = [];
+  let moduleBlockCount = 0;
+
+  const scan = (node: any, nested: boolean): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const child of node) scan(child, nested);
+      return;
+    }
+    if (typeof node.type !== 'string') return;
+    if (node.type === 'TSModuleDeclaration') {
+      const id = node.id;
+      const isStringLiteral = id?.type === 'Literal' || id?.type === 'StringLiteral';
+      if (!isStringLiteral || id.value !== specifier) {
+        throw new Error(
+          `${fileName} 出现不在 fail-closed 白名单内的 TSModuleDeclaration` +
+            `（只接受顶层 declare module '${specifier}'；declare global / 其它 module / namespace 一律不允许）`,
+        );
+      }
+      if (nested) {
+        throw new Error(
+          `${fileName} 出现嵌套的 module '${specifier}' 块（会被 TS 声明合并进目标模块，fail-closed）`,
+        );
+      }
+      moduleBlockCount += 1;
+      const block = node.body;
+      if (!block || block.type !== 'TSModuleBlock') {
+        throw new Error(
+          `${fileName} 的 declare module '${specifier}' 不是普通模块块（body=${block?.type ?? 'missing'}）`,
+        );
+      }
+      blocks.push(block);
+      // 匹配块的内部语句由白名单逐条校验（块内出现 TSModuleDeclaration 会以「不在白名单内的语句」被拒绝）。
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'type' || key === 'start' || key === 'end' || key === 'span') continue;
+      scan(node[key], true);
+    }
+  };
+
+  for (const stmt of programBody) scan(stmt, false);
+  return { blocks, moduleBlockCount };
+}
+
 export function parseAmbientModuleExports(
   source: string,
   specifier: string,
@@ -284,25 +345,8 @@ export function parseAmbientModuleExports(
   let defaultTypeName: string | undefined;
   let defaultExportDeclared = false;
   let defaultBinding: string | undefined;
-  let moduleBlockCount = 0;
 
-  const blocks: AstNode[] = [];
-  for (const node of program.body as AstNode[]) {
-    if (node.type !== 'TSModuleDeclaration') continue;
-    const id = node.id;
-    // 只认 string literal 的 `declare module '…'`（单/双引号都归一为同一个字符串值），
-    // 不认 `declare namespace` / identifier 写法。
-    if (id?.type !== 'Literal' && id?.type !== 'StringLiteral') continue;
-    if (id.value !== specifier) continue;
-    moduleBlockCount += 1;
-    const block = node.body;
-    if (!block || block.type !== 'TSModuleBlock') {
-      throw new Error(
-        `${fileName} 的 declare module '${specifier}' 不是普通模块块（body=${block?.type ?? 'missing'}）`,
-      );
-    }
-    blocks.push(block);
-  }
+  const { blocks, moduleBlockCount } = collectModuleBlocks(program.body as AstNode[], specifier, fileName);
 
   const strictInterfaces =
     options.strictInterfaces === undefined ? null : new Set(options.strictInterfaces);
