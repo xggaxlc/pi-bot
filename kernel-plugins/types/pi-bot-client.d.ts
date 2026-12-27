@@ -308,9 +308,10 @@ declare module 'pi-bot/client' {
 
   export interface AppSettingsTabMeta {
     id: string;
-    label: string;
+    label: PluginTabLabel;
     group?: 'appearance' | 'extensions';
     icon?: React.ComponentType<{ className?: string }>;
+    hostedSections?: readonly string[];
   }
 
   export interface AppSettingsTabSlotProps {
@@ -831,6 +832,12 @@ declare module 'pi-bot/client' {
     SKIN_BOOT_STORAGE_KEY: string;
   }
 
+  export interface ExternalMcpSectionProps {
+    collapsibleExamples?: boolean;
+  }
+
+  export const ExternalMcpSection: React.ComponentType<ExternalMcpSectionProps>;
+
   export const theme: ThemeApi;
 
   // ---- motion/re-exports ----
@@ -870,6 +877,7 @@ declare module 'pi-bot/client' {
     EntryTimestamp: typeof EntryTimestamp;
     resolveSafeHttpUrl: typeof resolveSafeHttpUrl;
     QrCode: typeof QrCode;
+    ExternalMcpSection: typeof ExternalMcpSection;
     toolLabels: typeof toolLabels;
     theme: typeof theme;
     motion: typeof motion;

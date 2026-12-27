@@ -68,10 +68,10 @@ export interface TabGroupMeta {
 export const TAB_GROUPS: TabGroupMeta[] = [
   {
     id: 'appearance',
-    title: '外观与通用',
+    title: '通用',
     titleKey: 'settings.group.appearance',
     descKey: 'settings.groupDesc.appearance',
-    descFallback: '外观明暗、语言、通知与平台偏好',
+    descFallback: '明暗、语言、通知与默认偏好',
     icon: Palette,
     tabIds: ['general', 'about'],
   },

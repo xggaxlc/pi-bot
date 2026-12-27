@@ -11,7 +11,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.loadFailed': '讀取設定失敗',
   'settings.retry': '重試',
 
-  'settings.group.appearance': '外觀與通用',
+  'settings.group.appearance': '通用',
   'settings.group.models': '模型與算力',
   'settings.group.automation': '自動化與能力',
   'settings.group.env': '環境與安全',

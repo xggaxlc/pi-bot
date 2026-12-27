@@ -254,7 +254,8 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
   const initialList = await callMcp(mcpService, 'tools/list');
   assert.equal(initialList.result?.tools?.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length);
 
-  // 2. Enabling plugin keeps masterEnabled false and all 19 tools off
+  // 2. Enabling plugin with no saved record enables master switch + 12 read tools from catalog;
+  //    7 write tools remain hidden and rejected, and allowedRoots stays empty (local fs tools still deny).
   await kernel.updatePluginState('external-mcp-tools', { enabled: true });
   assert.equal(kernel.getPlugin('external-mcp-tools')?.status, 'active');
 
@@ -262,15 +263,32 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
   assert.equal(getRes.status, 200);
   const getBody = (await getRes.json()) as {
     settings: { masterEnabled: boolean; allowedRoots: unknown[]; enabledTools: Record<string, boolean> };
-    tools: Array<{ name: string }>;
+    tools: Array<{ name: string; risk: 'read' | 'write' }>;
   };
-  assert.equal(getBody.settings.masterEnabled, false);
+  assert.equal(getBody.settings.masterEnabled, true);
   assert.deepEqual(getBody.settings.allowedRoots, []);
-  assert.deepEqual(getBody.settings.enabledTools, {});
   assert.equal(getBody.tools.length, ALL_19_TOOLS.length);
+  const expectedReadTools = getBody.tools.filter((item) => item.risk === 'read').map((item) => item.name).sort();
+  const expectedWriteTools = getBody.tools.filter((item) => item.risk === 'write').map((item) => item.name).sort();
+  assert.equal(expectedReadTools.length, 12);
+  assert.equal(expectedWriteTools.length, 7);
+  assert.deepEqual(Object.keys(getBody.settings.enabledTools).sort(), expectedReadTools);
 
   const afterEnableList = await callMcp(mcpService, 'tools/list');
-  assert.equal(afterEnableList.result?.tools?.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length);
+  const afterEnableNames = (afterEnableList.result?.tools ?? []).map((item) => item.name);
+  assert.equal(afterEnableNames.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length + expectedReadTools.length);
+  for (const readName of expectedReadTools) {
+    assert.ok(afterEnableNames.includes(readName), `default-enabled read tool missing: ${readName}`);
+  }
+  for (const writeName of expectedWriteTools) {
+    assert.equal(afterEnableNames.includes(writeName), false, `default-off write tool must be hidden: ${writeName}`);
+    const deniedWrite = await callMcp(mcpService, 'tools/call', { name: writeName, arguments: {} });
+    assert.equal(deniedWrite.result?.isError, true, `default-off write tool must reject call: ${writeName}`);
+    assert.match(deniedWrite.result?.content?.[0]?.text ?? '', /未知工具/);
+  }
+  const fsDeniedEmptyRoots = await callMcp(mcpService, 'tools/call', { name: 'list_dir', arguments: { path: roDir } });
+  assert.equal(fsDeniedEmptyRoots.result?.isError, true, 'file tools must stay denied while allowedRoots is empty');
+  assert.match(fsDeniedEmptyRoots.result?.content?.[0]?.text ?? '', /尚未配置允许访问的本地目录/);
 
   // 3. Settings API validation rejects relative paths, ~user, and protected secrets paths
   for (const badRoot of ['foo/bar', '~foo', secretsDir, path.join(dataDir, 'auth.password')]) {
@@ -534,6 +552,12 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
     String.fromCharCode(Number.parseInt(hex, 16)),
   );
   assert.ok(!decodedBundle.includes('本地文件与本机命令工具仅能访问此处登记的目录'));
+  assert.ok(!decodedBundle.includes('外部 MCP 工具箱'));
+  assert.ok(!decodedBundle.includes('默认关闭）'));
+  assert.match(decodedBundle, /hostedSections/);
+  assert.match(decodedBundle, /external-mcp/);
+  assert.match(decodedBundle, /ExternalMcpSection/);
+  assert.match(decodedBundle, /默认就能读取浏览器当前页面/);
   assert.match(decodedBundle, /当前系统用户的全部权限/);
   assert.match(decodedBundle, /不走 Bot 安全预设与逐次审批卡/);
 
@@ -574,4 +598,89 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
   const disabledList = await callMcp(mcpService, 'tools/list');
   assert.equal(disabledList.result?.tools?.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length);
   assert.ok(audits.length > 0);
+});
+
+test('ExternalMcpToolsStore: defaults for missing row, preserves saved rows, fails closed on corrupt or incomplete rows', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { ExternalMcpToolsStore } = await import('../kernel-plugins/external-mcp-tools/server/store.js');
+  const { EXTERNAL_MCP_TOOL_CATALOG } = await import('../kernel-plugins/external-mcp-tools/shared/catalog.js');
+
+  const expectedRead = EXTERNAL_MCP_TOOL_CATALOG.filter((t) => t.risk === 'read').map((t) => t.name).sort();
+  const expectedWrite = EXTERNAL_MCP_TOOL_CATALOG.filter((t) => t.risk === 'write').map((t) => t.name);
+  assert.equal(expectedRead.length, 12);
+  assert.equal(expectedWrite.length, 7);
+
+  const db = new DatabaseSync(':memory:');
+  const store = new ExternalMcpToolsStore(db);
+
+  // 1. Missing row => masterEnabled true, 12 read tools on, 7 write tools off, roots empty
+  const fresh = store.getSettings();
+  assert.equal(fresh.masterEnabled, true);
+  assert.deepEqual(fresh.allowedRoots, []);
+  assert.deepEqual(Object.keys(fresh.enabledTools).sort(), expectedRead);
+  for (const w of expectedWrite) {
+    assert.equal(store.isToolEnabled(w), false, `write tool must be off by default: ${w}`);
+  }
+  for (const r of expectedRead) {
+    assert.equal(store.isToolEnabled(r), true, `read tool must be on by default: ${r}`);
+  }
+
+  // 2. Saved all-off row => preserved unchanged (no migration, nothing auto-enabled)
+  db.prepare('INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)').run(
+    'settings',
+    JSON.stringify({ masterEnabled: false, allowedRoots: [], enabledTools: {}, bashTimeoutSec: 25 }),
+    Date.now(),
+  );
+  const allOff = store.getSettings();
+  assert.equal(allOff.masterEnabled, false);
+  assert.deepEqual(allOff.enabledTools, {});
+  assert.equal(allOff.bashTimeoutSec, 25);
+  assert.equal(store.isToolEnabled('read'), false);
+
+  // 3. Saved partial row => preserved unchanged (does not turn on other 11 read tools)
+  db.prepare('INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)').run(
+    'settings',
+    JSON.stringify({ masterEnabled: true, allowedRoots: [], enabledTools: { read: true }, bashTimeoutSec: 30 }),
+    Date.now(),
+  );
+  const partial = store.getSettings();
+  assert.equal(partial.masterEnabled, true);
+  assert.deepEqual(partial.enabledTools, { read: true });
+  assert.equal(store.isToolEnabled('read'), true);
+  assert.equal(store.isToolEnabled('browser_read'), false);
+
+  // 4. Corrupt or incomplete rows => always fail closed
+  const badValues = [
+    '{not json',
+    '',
+    '   ',
+    'null',
+    '[]',
+    '123',
+    '"hello"',
+    JSON.stringify({ allowedRoots: [], enabledTools: { read: true, bash: true } }), // missing masterEnabled
+    JSON.stringify({ masterEnabled: 'true', enabledTools: { read: true } }), // wrong type masterEnabled
+    JSON.stringify({ masterEnabled: true }), // missing enabledTools
+    JSON.stringify({ masterEnabled: true, enabledTools: null }), // null enabledTools
+    JSON.stringify({ masterEnabled: true, enabledTools: ['read'] }), // array enabledTools
+  ];
+  for (const bad of badValues) {
+    db.prepare('INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)').run('settings', bad, Date.now());
+    const res = store.getSettings();
+    assert.equal(res.masterEnabled, false, `corrupt/incomplete must disable masterEnabled: ${bad}`);
+    assert.deepEqual(res.enabledTools, {}, `corrupt/incomplete must clear enabledTools: ${bad}`);
+    assert.equal(store.isToolEnabled('read'), false, `read must be disabled for bad row: ${bad}`);
+    assert.equal(store.isToolEnabled('bash'), false, `bash must be disabled for bad row: ${bad}`);
+  }
+
+  // 5. Updating masterEnabled over a corrupt row must NOT re-enable the 12 default read tools
+  db.prepare('INSERT OR REPLACE INTO kv (key, value, updated_at) VALUES (?, ?, ?)').run('settings', '{broken', Date.now());
+  const saved = store.saveSettings({ masterEnabled: true });
+  assert.equal(saved.ok, true);
+  if (saved.ok) {
+    assert.equal(saved.settings.masterEnabled, true);
+    assert.deepEqual(saved.settings.enabledTools, {});
+  }
+
+  db.close();
 });
