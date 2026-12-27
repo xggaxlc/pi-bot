@@ -9,19 +9,19 @@ Pi-Bot 内置基于 **[Cordis](https://github.com/cordiverse/cordis)** 的同进
 将插件放在 `${PI_BOT_DATA}/kernel-plugins/<plugin-id>/`（默认 `~/.pi-bot/kernel-plugins/<plugin-id>/`）：
 
 ```text
-~/.pi-bot/kernel-plugins/feishu-swarm/
+~/.pi-bot/kernel-plugins/feishu-swarm-bridge/
   plugin.json
   index.ts        # Node 24 原生支持 .ts / .mts / .mjs / .js
 ```
 
 ```json
 {
-  "id": "feishu-swarm",
+  "id": "feishu-swarm-bridge",
   "name": "Feishu Swarm Bridge",
   "version": "1.0.0",
   "description": "将 Swarm 协作状态同步到飞书群并开放双栖工具",
   "entry": "index.ts",
-  "inject": ["feishu", "swarms", "http", "harness", "acp", "secrets", "storage"],
+  "inject": ["feishu", "swarms", "http", "harness", "acp", "channels", "secrets", "storage", "events"],
   "provides": [],
   "configSchema": [
     { "key": "notifyPrefix", "label": "消息前缀", "type": "string", "default": "[Swarm]" }
@@ -43,11 +43,11 @@ Pi-Bot 内置基于 **[Cordis](https://github.com/cordiverse/cordis)** 的同进
 import { Hono, defineExtension, defineKernelPlugin, defineTool, obj } from 'pi-bot/kernel';
 
 export default defineKernelPlugin({
-  inject: ['feishu', 'swarms', 'http', 'harness', 'acp', 'secrets', 'storage', 'events'],
+  inject: ['feishu', 'swarms', 'http', 'harness', 'acp', 'channels', 'secrets', 'storage', 'events'],
   apply(ctx, config) {
-    const db = ctx.storage.openDb('feishu-swarm');
-    const secrets = ctx.secrets.scoped('feishu-swarm');
-    const log = ctx.logger('feishu-swarm');
+    const db = ctx.storage.openDb('feishu-swarm-bridge');
+    const secrets = ctx.secrets.scoped('feishu-swarm-bridge');
+    const log = ctx.logger('feishu-swarm-bridge');
 
     // 1. 订阅平台事件（随插件卸载自动清理）
     const offEvent = ctx.events.subscribe((event) => {
@@ -55,19 +55,19 @@ export default defineKernelPlugin({
     });
     ctx.effect(() => offEvent);
 
-    // 2. 挂载受保护 API（/api/p/feishu-swarm/*）
+    // 2. 挂载受保护 API（/api/p/feishu-swarm-bridge/*）
     const api = new Hono();
     api.get('/status', (c) => c.json({ prefix: config.notifyPrefix, secrets: secrets.list().length }));
-    ctx.effect(() => ctx.http.mountApi('feishu-swarm', api));
+    ctx.effect(() => ctx.http.mountApi('feishu-swarm-bridge', api));
 
-    // 3. 挂载公开 Webhook（/api/webhooks/p/feishu-swarm/*，需插件自行验签）
+    // 3. 挂载公开 Webhook（/api/webhooks/p/feishu-swarm-bridge/*，需插件自行验签）
     const hookApp = new Hono();
     hookApp.post('/callback', async (c) => c.json({ ok: true }));
-    ctx.effect(() => ctx.http.mountWebhook('feishu-swarm', hookApp));
+    ctx.effect(() => ctx.http.mountWebhook('feishu-swarm-bridge', hookApp));
 
     // 4. 注册 pi-durable 扩展（支持 tools / sections / hooks / wraps / tasks / namespaces）
     const ext = defineExtension({
-      name: 'kernel:feishu-swarm',
+      name: 'kernel:feishu-swarm-bridge',
       tools: [
         defineTool({
           name: 'feishu_swarm_status',
@@ -79,7 +79,7 @@ export default defineKernelPlugin({
     });
     ctx.effect(() =>
       ctx.harness.registerExtension({
-        pluginId: 'feishu-swarm',
+        pluginId: 'feishu-swarm-bridge',
         extension: ext,
         toolRisks: { feishu_swarm_status: 'read' }, // 未声明或非 'read' 一律 fail-closed 为 'write'
       }),
@@ -88,7 +88,7 @@ export default defineKernelPlugin({
     // 5. 注册 ACP 外部智能体桥接工具（复用统一 evaluateCall 审批与审计）
     ctx.effect(() =>
       ctx.acp.registerTool({
-        pluginId: 'feishu-swarm',
+        pluginId: 'feishu-swarm-bridge',
         name: 'feishu_swarm_status',
         description: '查看当前 Swarm 房间数量',
         inputSchema: { type: 'object', properties: {} },
@@ -187,7 +187,7 @@ const res = await ctx.channels.ingest({
 
 - `react` / `react/jsx-runtime` / `react-dom`
 - `motion/react`（由宿主共享，不重复打包；导出 `motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`、`MotionConfig`）
-- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`、`motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`）
+- `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`toolLabels`、`theme`、`motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`）
 
 ### 插件 CSS 打包与生命周期
 
@@ -252,11 +252,12 @@ export default defineClientPlugin({
 
 ## 7. 内置插件与全栈参考插件示例
 
-仓库内置三个正式插件与一个全栈参考骨架：
+仓库内置四个正式插件与一个全栈参考骨架：
 
 - **内置插件 `perf-metrics`**：[`kernel-plugins/perf-metrics/`](../kernel-plugins/perf-metrics/) — 运行性能指标（已从旧版 v1 `extensions/perf-metrics/` 迁移至 Cordis 微内核），通过 `runtime.metrics` 与 `message.footer` 插槽展示缓存命中率、首字耗时（TTFT）、输出速度（TPS）与可选的工具调用次数（只读内置，可停用/配置，不可卸载）。
 - **内置插件 `desktop`**：[`kernel-plugins/desktop/`](../kernel-plugins/desktop/) — 远程「电脑桌面」全栈微内核插件（原硬编码 `src/runtime/desktop`、`src/routes/desktop.ts`、`web/src/features/desktop` 与 `pi-bot desktop` CLI 子命令及 `doctor` 检查已移除）。仅复用通用原语：`ctx.http.mountApi`（`/api/p/desktop`）、`ctx.http.mountWs`（`/api/p/desktop/ws`）、`ctx.media`（WebP 编码）、`ctx.storage`、`ctx.panels`（`WorkspacePanelDock`）、`client.tsx` 与独立 `client/desktop.css`，无任何桌面专属宿主后门。
 - **内置插件 `feishu`**：[`kernel-plugins/feishu/`](../kernel-plugins/feishu/) — 飞书群接入全栈微内核插件（原硬编码 `src/runtime/feishu/`、`src/routes/feishu*.ts`、`src/db/feishu*.ts`、`src/domain/feishu-*.ts`、`web/src/features/feishu/`、`prompts/*/feishu*` 等已全部移除，`BOT_DB_SCHEMA_VERSION` 升至 `25`）。仅通过通用原语（`lifecycle`、`uploads`、`channels`、`acp`、`harness`、`approvals.registerRequesterResolver`、`http.mountApi('/api/p/feishu')`、`storage.openDb('feishu', 'feishu.db')`、`secrets.scoped('feishu')`、`bot.settings.tab`、`entry.renderer`、`toolLabels`、`QrCode`）运行并动态 `provide('feishu')`；首次启动自动幂等只读迁移旧版 `bot.db` 的 `feishu_*` 表（保留原表作回滚保险）与 `secrets/_feishu/*.json`。`@larksuiteoapi/node-sdk` 保留在根 `package.json`，确保内置插件开箱即用、无需手动 `install-deps`。
+- **内置插件 `app-skins`（主题与外观中心）**：[`kernel-plugins/app-skins/`](../kernel-plugins/app-skins/) — 统一管理浅色/深色与 8 套精选主题（气泡对话、极速工作台、原生桌面 + 5 套改良经典主题），共享 App 结构骨架、移动端全宽排版、三级工具区与全局弹窗控件一致性、首屏零闪烁。服务端入口 `index.ts` 零副作用、零服务依赖；前端 `clientEntry`（`client.tsx`）仅依赖 `react`、`pi-bot/client`、相对模块与 CSS，注册 `app.settings.tab` 主题设置页、`chat.overlay` 悬浮换肤胶囊与 `ctx.commands` 主题切换命令，支持 `defaultSkin` 与 `showSwitcher` 配置（内置，可停用/配置，不可卸载）。
 - **全栈参考骨架**：[`examples/kernel-plugins/feishu-swarm-bridge/`](../examples/kernel-plugins/feishu-swarm-bridge/)：
 
 - `plugin.json`：声明 `entry: "index.ts"`、`clientEntry: "client.tsx"`、`inject`（含 `channels`）、`configSchema` 与 `botConfigSchema`。
