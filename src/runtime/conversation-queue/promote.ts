@@ -7,7 +7,8 @@ import { isHandoffRequest } from '../work-ids.js';
 import { ctx, log } from './shared.js';
 import { isEmptyContent, isPriorityAnswerItem } from './types.js';
 import type { QueuedInput, WithdrawPredicate } from './types.js';
-import type { ConversationQueueInternal } from './internal.js';
+import type { ConversationQueueState } from './internal.js';
+import { runWithRecovery, snapshotQueuedInputs, submitRequeued, withdrawnQueuedItems } from './recovery.js';
 
 /**
  * D259：在会话仍被卡片 hold 住时，先撤掉当前 inbox 里需要让路的 followUp，提交优先 input，再按原序放回。
@@ -16,17 +17,17 @@ import type { ConversationQueueInternal } from './internal.js';
  * 不走 `abortWithQueueRecovery`：那会 `conversation.abort()` 拆掉 hold，还会 `releaseApprovals`。
  */
 export async function promoteThenSubmit(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversation: Conversation,
   conversationId: string,
   submitPriority: () => Promise<void>,
   options: { shouldWithdraw?: WithdrawPredicate } = {},
 ): Promise<void> {
-    await this.promoteMutex.run(conversationId, async () => {
-      const queued = await this.snapshotQueuedInputs(conversationId);
+    await state.promoteMutex.run(conversationId, async () => {
+      const queued = await snapshotQueuedInputs(state, conversationId);
       const shouldWithdraw = options.shouldWithdraw ?? ((item) => !isPriorityAnswerItem(item));
       const toWithdraw = queued.filter((item) => shouldWithdraw(item) && !isHandoffRequest(item.requestId));
-      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toWithdraw) : [];
+      const leftover = toWithdraw.length > 0 ? await withdrawCurrentInbox(state, conversation, conversationId, toWithdraw) : [];
       let submitError: unknown;
       try {
         await submitPriority();
@@ -34,7 +35,7 @@ export async function promoteThenSubmit(
         submitError = error;
       }
       try {
-        await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+        await requeueWithdrawnTracked(state, conversation, leftover, ctx);
       } catch (requeueError) {
         if (submitError === undefined) submitError = requeueError;
         else log.warn(`requeue after promote failed in ${conversationId}`, requeueError);
@@ -48,14 +49,14 @@ export async function promoteThenSubmit(
  * 若它已经在目标位置，不撤队。
  */
 export async function promoteExistingSubmission(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversation: Conversation,
   conversationId: string,
   submissionId: string,
   options: { shouldWithdraw?: WithdrawPredicate } = {},
 ): Promise<void> {
-    await this.promoteMutex.run(conversationId, async () => {
-      const queued = await this.snapshotQueuedInputs(conversationId);
+    await state.promoteMutex.run(conversationId, async () => {
+      const queued = await snapshotQueuedInputs(state, conversationId);
       const priority = queued.find((item) => String(item.id) === String(submissionId));
       if (!priority) return;
       const shouldWithdraw = options.shouldWithdraw ?? ((item) => !isPriorityAnswerItem(item));
@@ -67,14 +68,14 @@ export async function promoteExistingSubmission(
       const toWithdraw = queued.filter(
         (item) => String(item.id) !== String(submissionId) && shouldWithdraw(item) && !isHandoffRequest(item.requestId),
       );
-      const leftover = toWithdraw.length > 0 ? await this.withdrawCurrentInbox(conversation, conversationId, toWithdraw) : [];
+      const leftover = toWithdraw.length > 0 ? await withdrawCurrentInbox(state, conversation, conversationId, toWithdraw) : [];
       let submitError: unknown;
       try {
-        await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+        await requeueWithdrawnTracked(state, conversation, leftover, ctx);
       } catch (error) {
         submitError = error;
         try {
-          await this.requeueWithdrawnTracked(conversation, leftover, ctx);
+          await requeueWithdrawnTracked(state, conversation, leftover, ctx);
         } catch (requeueError) {
           log.warn(`requeue after promote failed in ${conversationId}`, requeueError);
         }
@@ -89,36 +90,36 @@ export async function promoteExistingSubmission(
  * 整段包在 `runWithRecovery` 里，避免巡检在崩溃窗口把回执判死。
  */
 export async function withdrawCurrentInbox(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversation: Conversation,
   conversationId: string,
   items: QueuedInput[],
 ): Promise<QueuedInput[]> {
     if (items.length === 0) return [];
-    return this.runWithRecovery(conversationId, async () => {
+    return runWithRecovery(state, conversationId, async () => {
       const cid = conversationIdOf(conversationId);
       for (const item of items) {
-        if (item.requestId !== undefined && item.requestId !== '') this.deps.markWithdrawnReceipt?.(item.requestId);
+        if (item.requestId !== undefined && item.requestId !== '') state.deps.markWithdrawnReceipt?.(item.requestId);
       }
       let abortError: unknown;
       try {
         for (const item of items) {
           const numericId = Number(item.id);
           if (!Number.isSafeInteger(numericId) || numericId <= 0) continue;
-          await this.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
+          await state.deps.harness().abortSubmission(numericId as SubmissionId, ctx, cid);
         }
       } catch (error) {
         abortError = error;
       }
-      const withdrawn = await this.withdrawnQueuedItems(items);
+      const withdrawn = await withdrawnQueuedItems(state, items);
       for (const item of items) {
         if (item.requestId === undefined || item.requestId === '') continue;
         if (withdrawn.includes(item)) continue;
-        this.deps.clearWithdrawnReceipt?.(item.requestId);
+        state.deps.clearWithdrawnReceipt?.(item.requestId);
       }
       if (abortError !== undefined) {
         try {
-          await this.requeueWithdrawnTracked(conversation, withdrawn, ctx);
+          await requeueWithdrawnTracked(state, conversation, withdrawn, ctx);
         } catch (error) {
           log.warn(`requeue after partial withdrawal failed in ${conversationId}`, error);
         }
@@ -132,7 +133,7 @@ export async function withdrawCurrentInbox(
  * 按序重交；每成功一条就从 `items` 里去掉，失败时调用方仍拿得到还没放回的条目。
  */
 export async function requeueWithdrawnTracked(
-  this: ConversationQueueInternal,
+  state: ConversationQueueState,
   conversation: Conversation,
   items: QueuedInput[],
   context: Context,
@@ -143,7 +144,7 @@ export async function requeueWithdrawnTracked(
         items.shift();
         continue;
       }
-      await this.submitRequeued(conversation, item, item.mode, context);
+      await submitRequeued(state, conversation, item, item.mode, context);
       items.shift();
     }
   }
