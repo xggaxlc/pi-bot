@@ -604,7 +604,7 @@ test('native and ACP prompts align on DM snapshot usage, direct handoff, paralle
 
     const skill = fs.readFileSync(path.join(process.cwd(), 'skills/swarm/SKILL.md'), 'utf8');
     assert.match(skill, /已转达，会在当前这轮结束后调整/);
-    assert.match(skill, /\`pause\` → \`resume\` → \`swarm_post\` @coordinator/);
+    assert.match(skill, /`pause` → `resume` → `swarm_post` @coordinator/);
     assert.match(skill, /对协调者和 ACP 成员只会排队/);
     assert.equal(skill.includes('紧急叫停或改向用'), false);
 

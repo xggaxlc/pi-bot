@@ -22,12 +22,6 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-park-data-'));
 process.env.PI_BOT_DATA = data;
 
 const { isToolPark, withToolDiagnostic } = await import('../src/plugins/coding/tool-park.js');
-const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
-const { NodeExecutionEnv } = await import('@earendil-works/pi-durable/env/node');
-const { writeTool, readTool } = await import('../src/plugins/coding/file-tools.js');
-
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-park-work-'));
-const env = new NodeExecutionEnv({ cwd: dir });
 
 /** 一个形状合法的最小 park（`parkError()` 允许的那两种之一）。 */
 const sleepPark = { kind: 'sleep' as const, until: Date.now() + 1000 };

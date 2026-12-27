@@ -51,9 +51,6 @@ export const EMPTY_USAGE_FILTERS: UsageFilters = { from: '', to: '', botId: '' }
 
 type RangePreset = '1d' | '7d' | '14d' | '30d' | 'custom';
 
-/** 表格列（顺序即显示顺序）。合计行同一套列，只是第一列写「合计」。 */
-const COLUMNS = ['日期', '总计', '输入', '输出', '缓存读', '缓存写', '调用次数', '缓存命中率'] as const;
-
 const HEAD_CLASS = 'px-2.5 py-2 font-medium whitespace-nowrap';
 const NUM_CELL = 'px-2.5 py-1.5 text-right tabular-nums whitespace-nowrap';
 const FILTER_INPUT =

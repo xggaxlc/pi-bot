@@ -20,11 +20,10 @@ const { resolveNextTopicId, cutTopicEntries } = await importWeb<
 const bootstrapSource = readWebSource('app/useAppBootstrap.ts');
 
 // `appendTopics` 写的是真 store；这里注入一个最小 seam，让测试跑**真实实现**而不是复刻一份逻辑。
-const { store, actions, writeTopics, readTopics } = await (async () => {
+const { store, writeTopics, readTopics } = await (async () => {
   const stateModule = await importWeb<any>('store/state');
   return {
     store: stateModule.store,
-    actions: stateModule.actions,
     readTopics: () => stateModule.store.get().threads.topics as Topic[],
     writeTopics: (next: Topic[]) => stateModule.actions.threads((threads: any) => ({ ...threads, topics: next })),
   };

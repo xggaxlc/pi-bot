@@ -19,7 +19,6 @@ import {
   SEQUENCES_PER_ROOT,
   T0,
   assertStateSet,
-  checkAbsorbing,
   checkInvariants,
   cloneSim,
   db,

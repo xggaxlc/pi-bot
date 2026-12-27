@@ -65,6 +65,7 @@ interface PreviewState {
 }
 
 function cleanLogToken(raw: string, max = 120): string {
+  // oxlint-disable-next-line eslint/no-control-regex -- 日志字段清洗控制字符防止日志注入
   const flat = redactSecretsInText(raw).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
   return flat.length > max ? sliceRedactedHead(flat, max) : flat;
 }
@@ -231,6 +232,7 @@ export function summarizeUnconsumedUpdate(update: unknown): string {
       state.out = '[unstringifiable]';
     }
   }
+  // oxlint-disable-next-line eslint/no-control-regex -- 日志摘要清洗控制字符防止伪造日志行
   const redacted = redactSecretsInText(state.out).replace(/[\u0000-\u001f\u007f\r\n]+/g, ' ');
   if (redacted.length > UNCONSUMED_SUMMARY_MAX_CHARS) {
     return `${sliceRedactedHead(redacted, UNCONSUMED_SUMMARY_MAX_CHARS)}…(共 ${redacted.length} 字符)`;

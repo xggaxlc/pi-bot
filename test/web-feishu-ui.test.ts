@@ -170,6 +170,7 @@ function createFakeVisibilityDoc(initial: 'visible' | 'hidden' = 'visible') {
     listenerCount: () => listeners.size,
     setState(next: 'visible' | 'hidden') {
       state = next;
+      // oxlint-disable-next-line unicorn/no-useless-spread -- 先快照监听器集合，避免回调内退订/增订影响本轮通知
       for (const fn of [...listeners]) fn();
     },
   };

@@ -28,6 +28,7 @@ function isDocumentHidden(): boolean {
 
 function notifyAll(): void {
   const now = getServerNow();
+  // oxlint-disable-next-line unicorn/no-useless-spread -- 先快照监听器集合，避免回调内退订/增订影响本轮通知
   for (const listener of [...listeners]) {
     listener(now);
   }

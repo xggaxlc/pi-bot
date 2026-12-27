@@ -419,7 +419,7 @@ export const ACTIONS: readonly Action[] = [
   'toggle_withdraw_failure',
 ];
 
-const ACTION_DOC: Record<Action, string> = {
+export const ACTION_DOC: Record<Action, string> = {
   initial: '终态首交（底座忙 → queued）',
   sweep: '巡检一拍（pending 扫描 + 迟到落地观察窗口两臂）',
   flush: '强制清仓所有 pending',

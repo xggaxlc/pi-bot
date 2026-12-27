@@ -9,7 +9,7 @@ import test from 'node:test';
 import { FEISHU_WORDS } from '../kernel-plugins/feishu/server/reply.js';
 import {
   answered, bot, feishu, host, model, of, placed, row, say, sleep, until, world,
-  type Host, type World,
+  type Host,
 } from './helpers/feishu-e2e.js';
 
 async function setAccess(h: Host, botId: string, mode: 'owner' | 'everyone'): Promise<void> {
