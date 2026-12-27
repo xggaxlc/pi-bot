@@ -1,11 +1,16 @@
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { ToolRegistration } from '@earendil-works/pi-durable';
-import { bool, obj, opt, str } from '@earendil-works/pi-schema';
 import { scheduledDeliveryOf, type ScheduledContext, type ScheduledDelivery, type ScheduledTask, type ScheduledTaskRun } from '../domain/types.js';
 import { AppThread } from '../domain/docs.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { renderPrompt } from '../prompts/render.js';
+import {
+  routineCreateParameters,
+  routineIdParameters,
+  routineListParameters,
+  routineUpdateParameters,
+} from '../runtime/tool-params/routines.js';
 import {
   SWARM_COORDINATOR_ROUTINE_REFUSAL,
   SWARM_ROUTINE_REFUSAL,
@@ -161,9 +166,6 @@ function requiredId(rawArgs: unknown): { id: string } | { error: ToolResult } {
   };
 }
 
-/** 除 `routine_list` / `routine_create` 之外的工具都只有这一个参数，抽出来免得 7 份 schema 各写一遍。 */
-const idParameters = () => obj({ id: str({ description: '定时任务 id（routine_list 可以查）' }) });
-
 /**
  * 定时计划（routine）的全部工具。S-g 把旧的单入口 `schedule_task`（`action` 参数分派）拆成 9 个同名步骤的工具，
  * 与旧 action 一一对应，一个能力都不丢：
@@ -185,7 +187,7 @@ export function createSchedulePlugin(services: PluginServices) {
   const routineList = defineTool({
     name: 'routine_list',
     description: renderPrompt('tools/routine_list'),
-    parameters: obj({}),
+    parameters: routineListParameters(),
     execute: async (_rawArgs, api) => {
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const list = services.listScheduledTasks(bot.id);
@@ -212,19 +214,7 @@ export function createSchedulePlugin(services: PluginServices) {
     // S-g：除 `routine_list` 外全部延迟（P-d），模型先 `tool_search` 载入。
     deferred: true,
     description: renderPrompt('tools/routine_create'),
-    parameters: obj({
-      title: str({ description: '定时任务的标题，一句话说明要做什么' }),
-      prompt: str({ description: '每次触发时发给执行会话的完整指令' }),
-      kind: opt(str({ description: 'cron / every / at / watch；不传时按给的时间字段推断' })),
-      cronExpr: opt(str({ description: 'kind=cron：5 段 cron 表达式，如 "0 9 * * 1-5"' })),
-      every: opt(str({ description: 'kind=every / watch：固定间隔，如 "30m"、"2h"' })),
-      at: opt(str({ description: 'kind=at：一次性触发时间，ISO 时间或 "in 30m"' })),
-      timezone: opt(str({ description: 'IANA 时区，默认取平台设置的时区' })),
-      enabled: opt(bool({ description: '创建后是否立即启用，默认启用' })),
-      deleteAfterRun: opt(bool({ description: 'kind=at：跑完自动删除这个定时任务' })),
-      context: opt(str({ description: '运行上下文：fresh（默认，每次新会话）/ continue（复用上一次的执行会话）' })),
-      deliver: opt(str({ description: '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）' })),
-    }),
+    parameters: routineCreateParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_create', api, ctx);
       if (refused) return refused;
@@ -288,19 +278,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_update',
     deferred: true,
     description: renderPrompt('tools/routine_update'),
-    parameters: obj({
-      id: str({ description: '定时任务 id（routine_list 可以查）' }),
-      title: opt(str({ description: '新的标题' })),
-      prompt: opt(str({ description: '新的触发指令' })),
-      kind: opt(str({ description: '新的调度类型：cron / every / at / watch' })),
-      cronExpr: opt(str({ description: 'kind=cron：新的 5 段 cron 表达式' })),
-      every: opt(str({ description: 'kind=every / watch：新的固定间隔，如 "30m"' })),
-      at: opt(str({ description: 'kind=at：新的一次性触发时间' })),
-      timezone: opt(str({ description: '新的 IANA 时区' })),
-      enabled: opt(bool({ description: 'true 启用 / false 暂停' })),
-      deleteAfterRun: opt(bool({ description: 'kind=at：跑完是否自动删除' })),
-      deliver: opt(str({ description: '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）' })),
-    }),
+    parameters: routineUpdateParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_update', api, ctx);
       if (refused) return refused;
@@ -355,7 +333,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_pause',
     deferred: true,
     description: renderPrompt('tools/routine_pause'),
-    parameters: idParameters(),
+    parameters: routineIdParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_pause', api, ctx);
       if (refused) return refused;
@@ -379,7 +357,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_resume',
     deferred: true,
     description: renderPrompt('tools/routine_resume'),
-    parameters: idParameters(),
+    parameters: routineIdParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_resume', api, ctx);
       if (refused) return refused;
@@ -406,7 +384,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_delete',
     deferred: true,
     description: renderPrompt('tools/routine_delete'),
-    parameters: idParameters(),
+    parameters: routineIdParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_delete', api, ctx);
       if (refused) return refused;
@@ -428,7 +406,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_run_now',
     deferred: true,
     description: renderPrompt('tools/routine_run_now'),
-    parameters: idParameters(),
+    parameters: routineIdParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_run_now', api, ctx);
       if (refused) return refused;
@@ -455,7 +433,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_cancel_run',
     deferred: true,
     description: renderPrompt('tools/routine_cancel_run'),
-    parameters: idParameters(),
+    parameters: routineIdParameters(),
     execute: async (rawArgs, api, ctx) => {
       const refused = await refuseInRoutineWorker('routine_cancel_run', api, ctx);
       if (refused) return refused;
@@ -477,7 +455,7 @@ export function createSchedulePlugin(services: PluginServices) {
     name: 'routine_history',
     deferred: true,
     description: renderPrompt('tools/routine_history'),
-    parameters: idParameters(),
+    parameters: routineIdParameters(),
     execute: async (rawArgs, api) => {
       const picked = requiredId(rawArgs);
       if ('error' in picked) return picked.error;

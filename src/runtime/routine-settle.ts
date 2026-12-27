@@ -37,6 +37,7 @@
  * timer），失败只打日志，不影响返回值。
  */
 import type { BotDb } from '../db.js';
+import { updateRoutineRunStats } from '../db/work-items-mutate.js';
 import { computeNextRunAt, type ScheduleSpec } from '../domain/cron.js';
 import type { ScheduledDelivery, ScheduledRunStatus, ScheduledTask } from '../domain/types.js';
 import { createLogger } from '../log.js';
@@ -183,12 +184,12 @@ export async function settleRoutine(
         // 运行行的 `turns` / `cost`：`apply` 不接受这两列（§2.3 第 7 步）。窄 UPDATE，不 `SET status`——
         // 状态是 `apply` 的活。`deleteAfterRun` 已经把运行行删掉时这里 0 行，无害。
         if (info.turns !== undefined || info.cost !== undefined) {
-          db.db
-            .prepare(
-              `UPDATE work_items SET turns = COALESCE(?, turns), cost = COALESCE(?, cost)
-               WHERE id = ? AND kind = 'routine_run' AND status = ?`,
-            )
-            .run(info.turns ?? null, info.cost ?? null, info.runId, info.status);
+          updateRoutineRunStats(db.db, {
+            turns: info.turns ?? null,
+            cost: info.cost ?? null,
+            runId: info.runId,
+            status: info.status,
+          });
         }
       }
     }
