@@ -12,47 +12,49 @@ import type { TodoItemView } from '../../contracts/thread.js';
 import { applyTodoUpdate, normalizeTodoItems } from '../todos.js';
 import type { TodoUpdateAction } from '../todos.js';
 import { log, ctx } from './shared.js';
-import type { ConversationServiceInternal } from './internal.js';
+import type { ConversationServiceState } from './internal.js';
+import { abortWithQueueRecovery, noteInterruptedHandoffs, requeueWithdrawn } from './queue-recovery.js';
+import { liveState } from './transcript.js';
 
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
 
-export async function whoIs(this: ConversationServiceInternal, conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
-  const thread = await this.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
+export async function whoIs(state: ConversationServiceState, conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
+  const thread = await state.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
   let botId = thread?.botId ?? '';
   if (!botId) {
     // P-b（D178）：索引那一条改走主键点查，不再为了一个 botId 快照整份索引。
-    const indexed = await this.deps.threads.thread(conversationId);
+    const indexed = await state.deps.threads.thread(conversationId);
     botId = indexed?.botId ?? '';
     if (!botId) {
       // Fallback: resolve the conversation through the board, then private subagents, then cron runs. Three
       // indexed lookups instead of reading a page of each table and scanning it in JS (D136).
-      const task = this.deps.db.taskByConversation(conversationId);
+      const task = state.deps.db.taskByConversation(conversationId);
       if (task?.toBotId) {
         botId = task.toBotId;
       } else {
-        const subagent = this.deps.db.subagentByConversation(conversationId);
+        const subagent = state.deps.db.subagentByConversation(conversationId);
         if (subagent?.botId) {
           botId = subagent.botId;
         } else {
-          const matchingRun = this.deps.db.scheduledRunByWorkerConversation(conversationId);
+          const matchingRun = state.deps.db.scheduledRunByWorkerConversation(conversationId);
           if (matchingRun?.botId) botId = matchingRun.botId;
         }
       }
     }
   }
-  const bot = this.deps.store.getBot(botId);
+  const bot = state.deps.store.getBot(botId);
   if (!bot) throw new Error(`会话 ${conversationId} 不属于任何已知 Bot`);
   return { bot, thread };
 }
 
-export async function initThread(this: ConversationServiceInternal, tx: Tx, conversationId: ConversationId, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
-  await this.deps.threads.applyThread(tx, conversationId, init);
+export async function initThread(state: ConversationServiceState, tx: Tx, conversationId: ConversationId, init: { botId: string; kind: 'dm' | 'task' | 'group'; title: string; taskId?: string; depth?: number }): Promise<void> {
+  await state.deps.threads.applyThread(tx, conversationId, init);
 }
 
-export async function ensureDmThread(this: ConversationServiceInternal, botId: string): Promise<Conversation> {
-  return this.deps.threads.ensureDmThread(botId);
+export async function ensureDmThread(state: ConversationServiceState, botId: string): Promise<Conversation> {
+  return state.deps.threads.ensureDmThread(botId);
 }
 
 /**
@@ -65,7 +67,7 @@ export async function ensureDmThread(this: ConversationServiceInternal, botId: s
  * - a replay finds the existing child by `ownerTaskId` instead of creating a second one — `open` may rerun after a
  *   crash at any point.
  */
-export async function createTaskWorkerConversation(this: ConversationServiceInternal, input: {
+export async function createTaskWorkerConversation(state: ConversationServiceState, input: {
   botId: string;
   boardTaskId: string;
   title: string;
@@ -77,26 +79,26 @@ export async function createTaskWorkerConversation(this: ConversationServiceInte
   modelName?: string;
   thinkingLevel?: ThinkingLevel;
 }): Promise<{ conversationId: string; created: boolean }> {
-  if (!(await this.deps.harness().getTask(input.runtimeTaskId, ctx))) {
+  if (!(await state.deps.harness().getTask(input.runtimeTaskId, ctx))) {
     throw new Error(`任务 ${String(input.runtimeTaskId)} 不存在：执行会话的 owner 必须是 harness 任务 id`);
   }
-  const bot = this.deps.store.requireBot(input.botId);
+  const bot = state.deps.store.requireBot(input.botId);
 
   // A replay after a crash must find the child it already created; a deliberate `fresh` round must not.
   const existing = input.fresh
     ? undefined
-    : await this.deps.harness().commit(
+    : await state.deps.harness().commit(
         async (tx) => (await tx.scanConversations({ ownerTaskId: input.runtimeTaskId }, 1)).items[0]?.id,
         ctx,
       );
   if (existing !== undefined) return { conversationId: conversationKey(existing), created: false };
 
   let written: ThreadSummary | undefined;
-  const conversation = await this.deps.harness().createConversation(
+  const conversation = await state.deps.harness().createConversation(
     {
       ownership: { kind: 'task', taskId: input.runtimeTaskId },
       init: async (tx, id) => {
-        written = await this.deps.threads.applyThread(tx, id, {
+        written = await state.deps.threads.applyThread(tx, id, {
           botId: bot.id,
           kind: 'task',
           title: input.title,
@@ -112,7 +114,7 @@ export async function createTaskWorkerConversation(this: ConversationServiceInte
     ctx,
   );
   // 文档提交成功之后才写表（P-b）：两步之间崩溃，下一次启动的 `reconcileThreadIndex()` 用文档补回。
-  if (written) this.deps.threads.recordThread(written);
+  if (written) state.deps.threads.recordThread(written);
   return { conversationId: conversationKey(conversation.id), created: true };
 }
 
@@ -120,10 +122,10 @@ export async function createTaskWorkerConversation(this: ConversationServiceInte
  * Threads the UI lists: **dms only**. A task's worker conversation (P1) stays in the index — the task detail reads
  * it and `botIdOf()` resolves through it — but it must never appear as a window in the sidebar (D53).
  */
-export async function listThreads(this: ConversationServiceInternal, botId?: string) {
+export async function listThreads(state: ConversationServiceState, botId?: string) {
   // P-b（D178）：`WHERE kind = 'dm'` 在 SQL 里（不是快照后 JS 过滤）：不带 `botId` 时也只返回 DM，那 310 条
   // task 线程不会再一次被推进响应。
-  return threadIndexRows(this.deps.db.db, botId ? { kind: 'dm', botId } : { kind: 'dm' });
+  return threadIndexRows(state.deps.db.db, botId ? { kind: 'dm', botId } : { kind: 'dm' });
 }
 
 /**
@@ -133,8 +135,8 @@ export async function listThreads(this: ConversationServiceInternal, botId?: str
  * **dms only**, because that is exactly what the route got before (`listThreads()` filters `kind === 'dm'`): a task's
  * worker conversation must stay out of the sidebar (D53), and the field has always been `undefined` for it.
  */
-export async function thread(this: ConversationServiceInternal, conversationId: string) {
-  const row = await this.deps.threads.thread(conversationId);
+export async function thread(state: ConversationServiceState, conversationId: string) {
+  const row = await state.deps.threads.thread(conversationId);
   return row?.kind === 'dm' ? row : undefined;
 }
 
@@ -150,9 +152,9 @@ export async function thread(this: ConversationServiceInternal, conversationId: 
  * `limit` replies. A single answer can leave dozens of thinking/tool entries in its wake, so a fixed
  * "newest N entries" window would count almost nothing.
  */
-export async function dmActivities(this: ConversationServiceInternal, limit = 30): Promise<DmActivity[]> {
-  const threads = (await this.listThreads()).filter((thread) => !thread.archived);
-  return await Promise.all(threads.map((thread) => this.dmActivity(thread.conversationId, thread.botId, limit)));
+export async function dmActivities(state: ConversationServiceState, limit = 30): Promise<DmActivity[]> {
+  const threads = (await listThreads(state, )).filter((thread) => !thread.archived);
+  return await Promise.all(threads.map((thread) => dmActivity(state, thread.conversationId, thread.botId, limit)));
 }
 
 /**
@@ -161,17 +163,17 @@ export async function dmActivities(this: ConversationServiceInternal, limit = 30
  *
  * `botId` comes from the caller — the event path already knows it, so this never enumerates the whole index.
  */
-export async function dmActivity(this: ConversationServiceInternal, conversationId: string, botId: string, limit = 30): Promise<DmActivity> {
+export async function dmActivity(state: ConversationServiceState, conversationId: string, botId: string, limit = 30): Promise<DmActivity> {
   const activity: DmActivity = { botId, conversationId, latestSeq: 0, recentSeqs: [] };
   try {
-    const conversation = await this.deps.harness().conversation(conversationIdOf(conversationId), ctx);
+    const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return activity;
     const seqs: number[] = [];
     let cursor: Cursor | undefined;
     for (let page = 0; page < UNREAD_SCAN_PAGES && seqs.length < limit; page += 1) {
       const chunk = await conversation.entries({ order: 'descending' }, UNREAD_SCAN_PAGE, cursor, ctx);
       for (const record of chunk.items) {
-        if (!countsAsUnread(this.deps.live.toThreadEntry(record))) continue;
+        if (!countsAsUnread(state.deps.live.toThreadEntry(record))) continue;
         seqs.push(Number(record.id));
         if (seqs.length >= limit) break;
       }
@@ -187,26 +189,26 @@ export async function dmActivity(this: ConversationServiceInternal, conversation
   return activity;
 }
 
-export async function archiveThread(this: ConversationServiceInternal, conversationId: string, archived: boolean): Promise<void> {
-  await this.deps.threads.markArchived(conversationId, archived);
+export async function archiveThread(state: ConversationServiceState, conversationId: string, archived: boolean): Promise<void> {
+  await state.deps.threads.markArchived(conversationId, archived);
 }
 
 /**
  * Start a new context. The memory snapshot is refreshed in the same step, because a reset is one
  * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
  */
-export async function resetThread(this: ConversationServiceInternal, conversationId: string, handoff?: string): Promise<void> {
-  const botId = this.deps.threads.botIdOf(conversationId);
-  const bot = botId ? this.deps.store.getBot(botId) : undefined;
+export async function resetThread(state: ConversationServiceState, conversationId: string, handoff?: string): Promise<void> {
+  const botId = state.deps.threads.botIdOf(conversationId);
+  const bot = botId ? state.deps.store.getBot(botId) : undefined;
   if (bot?.acpAgentId) {
-    await this.acpDirect.resetSession(conversationId, bot);
-    this.deps.live.clearConversationUsage(conversationId);
+    await state.acpDirect.resetSession(conversationId, bot);
+    state.deps.live.clearConversationUsage(conversationId);
   }
   // M-e: while the transcript still exists, distil what this dm is worth keeping (enqueued, not awaited).
-  await this.deps.enqueueDmDistill(conversationId, 'reset');
-  await this.deps.threads.refreshMemory(conversationId);
+  await state.deps.enqueueDmDistill(conversationId, 'reset');
+  await state.deps.threads.refreshMemory(conversationId);
   const cid = conversationIdOf(conversationId);
-  const conversation = await this.deps.harness().conversation(cid, ctx);
+  const conversation = await state.deps.harness().conversation(cid, ctx);
   if (!conversation) throw new Error(`会话不存在: ${conversationId}`);
   // 正跑着开新话题必须先停、再清：否则排队的 reset 要等这一轮结束才落，这一轮的 tool_search
   // 返回后 endToolRound 会先 addTools 把延迟工具写回、再应用 reset，清掉的 add 会被写回来。
@@ -219,12 +221,12 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
   // 起来，reset 又变回排队，刚才那个洞就还在。
   let interrupted: BoardTask[] = [];
   let withdrawn: QueuedInput[] = [];
-  if (!bot?.acpAgentId && (await this.liveState(conversationId)).running) {
-    ({ interrupted, withdrawn } = await this.abortWithQueueRecovery(conversation, conversationId));
+  if (!bot?.acpAgentId && (await liveState(state, conversationId)).running) {
+    ({ interrupted, withdrawn } = await abortWithQueueRecovery(state, conversation, conversationId));
   }
   await conversation.reset(handoff?.trim() ? handoff : undefined, ctx);
   // 新话题开始时清空上一话题残留的待办清单，并让 commit observer 实时通知前端隐藏面板。
-  await this.deps.harness().commit(async (tx) => {
+  await state.deps.harness().commit(async (tx) => {
     const doc = await tx.doc(AppTodos, cid);
     if (Array.isArray(doc.items) && doc.items.length > 0) {
       doc.items = [];
@@ -240,26 +242,26 @@ export async function resetThread(this: ConversationServiceInternal, conversatio
   }, ctx);
   // reset 已落上、add 已清完，这时才把撤下来的排队消息放回去（顺序见上面停这一轮的注释）。
   if (withdrawn.length > 0 || interrupted.length > 0) {
-    await this.requeueWithdrawn(conversation, withdrawn, ctx);
-    await this.noteInterruptedHandoffs(conversation, interrupted, ctx);
+    await requeueWithdrawn(state, conversation, withdrawn, ctx);
+    await noteInterruptedHandoffs(state, conversation, interrupted, ctx);
   }
-  this.deps.onConversationReset?.(conversationId);
+  state.deps.onConversationReset?.(conversationId);
 }
 
 /**
  * 供前端待办面板直接切换、删除或清空当前会话待办。
  */
 export async function updateTodos(
-  this: ConversationServiceInternal,
+  state: ConversationServiceState,
   conversationId: string,
   input: { action: TodoUpdateAction; id?: string },
 ): Promise<{ ok: true; todos: TodoItemView[] } | { ok: false; status: 404 | 400; code: string; message: string }> {
   const cid = conversationIdOf(conversationId);
-  const conversation = await this.deps.harness().conversation(cid, ctx);
+  const conversation = await state.deps.harness().conversation(cid, ctx);
   if (!conversation) {
     return { ok: false, status: 404, code: 'conversation_not_found', message: `会话不存在: ${conversationId}` };
   }
-  const result = await this.deps.harness().commit(async (tx) => {
+  const result = await state.deps.harness().commit(async (tx) => {
     const doc = await tx.doc(AppTodos, cid);
     const current = normalizeTodoItems(doc.items);
     const res = applyTodoUpdate(current, { action: input.action, id: input.id });
