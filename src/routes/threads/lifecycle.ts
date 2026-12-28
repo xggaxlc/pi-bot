@@ -12,7 +12,7 @@ export function registerThreadLifecycle(app: Hono, platform: Platform): void {
     return c.json({ ok: true });
   });
 
-  /** Start a new context; the memory snapshot is refreshed in the same step (design §4.1). */
+  /** Start a new context; the memory snapshot is refreshed in the same step. */
   app.post('/api/threads/:conversationId/reset', async (c) => {
     const body = await parseJsonBody(c, resetThreadSchema, { fallback: {} });
     try {

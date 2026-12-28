@@ -49,7 +49,7 @@ import {
  * Order is significant three times over:
  *
  * 1. **Prompt sections** render in extension order (pi-durable: `agent.extensions` order → their
- *    sections). The design (memory_design.md §4.2) wants `identity`'s L0 instructions first, then the
+ *    sections). Ordering puts `identity`'s L0 instructions first, then the
  *    memory sections, and only then the capability plugins' sections — so `memory` sits right after
  *    `identity` instead of at the end where it used to be.
  * 2. **Tools**: a later extension's tool with the same name replaces an earlier one. No two plugins

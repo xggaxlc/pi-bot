@@ -48,7 +48,7 @@ export function createIndexQueue(deps: LiveViewDeps, linked: Projection) {
         }
       }
       if (!entry || entry.role === 'secret-request' || record.kind === 'app.ext-card') return 'skipped';
-      // Design §7.1: tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
+      // Tool results are indexed too, truncated to 2,000 characters and tagged `tool`;
       // thinking is never indexed. `toThreadEntry` already dropped the model's reasoning blocks.
       const text =
         entry.role === 'tool'
@@ -62,7 +62,7 @@ export function createIndexQueue(deps: LiveViewDeps, linked: Projection) {
       // LIKE fallback in `MemoryDb.searchChunks` (the trigram index needs three characters), and a longer query
       // that contains the short text matches it too.
       if (!text.trim()) return 'skipped';
-      // Design §7.1 also wants compaction summaries searchable, so they get their own kind.
+      // Compaction summaries are also searchable, so they get their own kind.
       const kind = record.kind === 'pi.compaction' ? 'summary' : entry.role;
       const botId = this.botIdOf(conversationId);
       this.pushIndexChunk({

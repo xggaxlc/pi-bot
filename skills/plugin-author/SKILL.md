@@ -27,5 +27,5 @@ Pi-Bot 插件统一为 **Cordis 内核插件**（v1 子进程功能扩展已下�
 
 ## 参考文档
 
-- [references/kernel-plugins.md](references/kernel-plugins.md) — 完整 `ctx.*` 服务清单、8 个 UI 插槽、安全与并发约束及 HTTP 管理端点
+- [references/kernel-plugins.md](references/kernel-plugins.md) — 唯一正本：`ctx.*` 服务、8 个 UI 插槽、启停默认值/超时/隔离边界及 HTTP 管理端点
 - [references/examples.md](references/examples.md) — 可直接改用的纯 UI 与全栈 Cordis 内核插件骨架

@@ -598,12 +598,15 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
     assert.notEqual(clientModule[name], undefined, `${name} value must be defined`);
   }
 
-  // 4) docs/kernel-plugins.md 第 5 节的导出名单与契约一致（容忍反引号/顿号/逗号等排版差异）。
-  const docsSource = fs.readFileSync(path.join(repoRoot, 'docs', 'kernel-plugins.md'), 'utf8');
+  // 4) skills/plugin-author/references/kernel-plugins.md 第 3 节的导出名单与契约一致（容忍反引号/顿号/逗号等排版差异）。
+  const docsSource = fs.readFileSync(
+    path.join(repoRoot, 'skills', 'plugin-author', 'references', 'kernel-plugins.md'),
+    'utf8',
+  );
   const docLine = docsSource
     .split(/\r?\n/)
     .find((line) => /^\s*[-*]\s+`pi-bot\/client`\s*[（(]?\s*导出/.test(line));
-  assert.ok(docLine, 'docs/kernel-plugins.md 找不到 pi-bot/client 导出名单');
+  assert.ok(docLine, 'skills/plugin-author/references/kernel-plugins.md 找不到 pi-bot/client 导出名单');
   const afterExport = docLine.slice(docLine.indexOf('导出') + '导出'.length);
   const closing = Math.max(afterExport.lastIndexOf('）'), afterExport.lastIndexOf(')'));
   const listText = closing >= 0 ? afterExport.slice(0, closing) : afterExport;
@@ -615,7 +618,7 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   assert.deepEqual(
     [...docExports].sort(),
     [...contractExports].sort(),
-    'docs/kernel-plugins.md 的 pi-bot/client 导出名单必须与契约一致',
+    'skills/plugin-author/references/kernel-plugins.md 的 pi-bot/client 导出名单必须与契约一致',
   );
 
   // 5) kernel-plugins/types/pi-bot-client.d.ts 的值导出（运行时具名导出）必须与契约一致。

@@ -440,7 +440,7 @@ app.use('/*', async (c, next) => {
 // dist/serve-static.mjs:100-113），按 Accept-Encoding 优先 br、其次 zstd、最后 gzip，命中时带 `Vary: Accept-Encoding`。
 app.use('/*', serveStatic({ root: './public', precompressed: true }));
 
-// 提示词自检（T-d，08-spec-prompt-move §2.7）：名单上的 `prompts/*.md` 必须都在、剥换行后非空，缺一个就抛。
+// 提示词自检：名单上的 `prompts/*.md` 必须都在、剥换行后非空，缺一个就抛。
 // 挂在 listen 之前（不是 try/catch 后继续），`import './server.ts'` 的测试也会跑到；进程宁可非 0 起不来，
 // 也不要带着一段空提示词安静地跑。
 assertPrompts();

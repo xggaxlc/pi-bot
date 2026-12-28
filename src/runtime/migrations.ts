@@ -79,7 +79,7 @@ export function createMigrations(deps: MigrationsDeps) {
     store: deps.store,
 
   /**
-   * One-time disk cleanup for data written during the `team` era (DECISIONS D22/D24). Every rewritten file
+   * One-time disk cleanup for data written during the `team` era. Every rewritten file
    * is copied into `backup/` first; nothing is merged and no old key is kept as a fallback:
    *
    *   - `groups.yaml`: the `teams:` section is gone (a group is only a sidebar folder now).
@@ -164,7 +164,7 @@ export function createMigrations(deps: MigrationsDeps) {
   },
 
   /**
-   * The `teams/` tree is dead data (DECISIONS D22/D24). Copy it into `backup/teams-<timestamp>/` and delete
+   * The `teams/` tree is dead data. Copy it into `backup/teams-<timestamp>/` and delete
    * it; the contents are never read or merged. Idempotent (no directory, nothing to do) and never fatal.
    * The path is built here because `PATHS.teams` is gone: nothing else may point at it any more.
    */

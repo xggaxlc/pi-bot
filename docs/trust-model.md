@@ -6,24 +6,24 @@
 
 ## 1. 我们在保护什么
 
-| 保护 | 做什么 | 在哪 |
+| 保护 | 保护什么与边界 | 在哪 |
 | --- | --- | --- |
-| 防误操作 | 默认档 `standard` 下：写工作区外 **deny**、读工作区外 **ask**、危险 shell 命令 **ask** | `src/domain/security.ts` 的 `SECURITY_PRESETS` 与 `analyzeShellRisk` |
-| 防凭据被读出 | 隔离凭据目录 `${PI_BOT_DATA}/secrets`（0700）与 `auth.password` 是**硬规则**：在算 capability 之前直接拒，`open` 档和后台会话也不豁免。文件工具看 `path` 参数；shell 看命令行里扫出来的路径候选，**只有确定命中才拦**：明确写出的路径经变量/引号/花括号/反斜杠/`..`/软链规范化后落在凭据目录内（含锚定在凭据目录内的通配符，如 `<data>/secrets/*`）；只靠通配符可能碰到的（`/**`、`~/**`、`<data>/*`、`<data>/secr*` 等）、花括号展开溢出、扫描预算截断等**无法确认的形态一律放行**并只记日志（归属判定与文件工具同一套） | `src/runtime/approval-helpers.ts` 的 `protectedSecretsRefusal`（`evaluateCall` 开头调用）；`src/domain/shell-secrets-scan.ts`；`src/plugins/coding/secrets-guard.ts` |
-| 防无人值守时被自动点「允许」 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档 | `src/runtime/approval-helpers.ts` 的 `applyBackgroundApprovalPolicy` |
-| 防外部智能体乱动文件 | ACP 发起的权限请求先算路径归属（realpath 规范化），**算不清就拒**；可选的 `workspace_edits` 自动放行档有硬限制：仅限原生 `edit`/`delete`/`move`（映射后 `evalTool === 'write'` 且无 `forceAsk`）、禁止平台工具/MCP 包装/解包 deferred 工具及任何 shell 信号、全部目标 realpath 后须落在 `cwd` 内、且 `cwd` 不得为根目录/家目录/数据目录及其祖先（`isBroadWorkspaceRoot`），且排除受保护 Git 路径（`.git/hooks/**`、`.git/config`/`config.*`、`.git/info/**`、`.gitmodules` 及 `.git` 文件本身），策略 `deny` 仍优先并写审计；命中受保护 Git 路径强制走审批/无人值守拒绝，其余一律退回 `follow_policy` | `src/runtime/acp/permission-gate.ts`（`unknown` → deny）；`src/runtime/acp/tool-paths.ts` |
-| 外部智能体管理 Bot / 分组 | ACP 会话经平台桥接使用 `platform` 工具：读动作直接可用；`bots.create/update/clone`、`groups.create/update` 走同一条 `platform.write` 策略、审批与后台三态（ACP 智能体自身的 `permissionMode: auto_allow` 不能跳过）；`bots.delete` / `groups.delete` 是**硬拒绝**，`open` 档和已批准的审批都不豁免；Swarm 成员与协调者会话整个工具不可用。调用者身份只取自会话绑定的 Bot，`security` 不是可写字段 | `src/runtime/acp-platform-bridge/tool-dispatch/platform-admin.ts`；白名单在 `tool-definitions/platform-admin.ts` |
-| 事后能查 | 每次自动放行 / 拒绝都落一条审计 | `db.audit`（`evaluateCall` 各分支） |
-| 飞书群里谁能使唤 Bot | 只有**已绑定的那一个群**里、@ 了本机器人、发送者是真人的消息才进来（按飞书 `open_id` 判定，昵称不算）。默认只认主人；主人在网页打开“群成员都能 @ 机器人”后才放行群里所有真人（机器人永远不算），换群或换主人后开关自动回到关闭。非主人的消息在收到时和提交给 Bot 之前各判一次，提交前还要确认群仍是内部群（确认是内部群或外部群的结果缓存 10 分钟；读不到会在同一次检查里短暂重试，最多 3 次、总时长不超过 10 秒，仍失败则不执行并在群里回一句固定提示、不调用模型，失败结果最多缓存 30 秒；还没连上飞书时消息保持 `received` 等重试，排队超时照旧生效；变成外部群则不执行也不回复，只在设置页写明原因，主人不受影响）。关掉开关后其他成员排队的消息撤回并标 `dropped`，已在跑的那一轮允许跑完；保存开关走 `PUT /api/p/feishu/bots/:id/access`，只收 `{ mode }`。绑定只能由扫码返回的预期主人在群里 @ 一次完成，或由已登录网页的人从候选里确认；外部群、读不到群信息一律不绑；别的群一律忽略且不影响绑定。换群、换主人、被移出群或解绑后，旧绑定下排队的消息不再执行，已在执行的那一轮不再往群里发；换了主人会先开新话题，开好之前不执行新主人的消息 | `kernel-plugins/feishu/server/binding.ts` 的 `judgeFeishuMessage` / `feishuChatRefusal`；`kernel-plugins/feishu/server/access.ts` 的 `isAllowed` / `checkBeforeSubmit`；`kernel-plugins/feishu/server/routes.ts` |
-| 飞书群消息的身份标注 | 每条群消息包成 `<event kind="feishu_message" sender="昵称" role="…">`，`role` 只有「主人」「成员」两种，只由 `open_id` 得出；正文里所有标签开头都被打断，伪造不了 `<event>`、`<platform-update>` 等边界；昵称去掉引号、尖括号、控制字符并截短 | `kernel-plugins/feishu/server/prompt.ts` |
-| 飞书群里的图片与引用 | 事件里只存 `image_key`，提交前才下载（`im.messageResource.get`，每条最多 8 张、每张最多 20 MB，边下边计数、超限即断，失败最多 3 次且合计 30 秒）；按内容识别类型后经 `ctx.uploads` 存入该 Bot 的上传目录，结果落 `feishu.db` 的 `saved_images`，重启/重试不重复下载；取不到的只告诉 Bot“有 N 张没有取到”，缺权限时在设置页提示所需 scope。引用只看平台自己记下的、当前绑定（Bot + 群 + 绑定编号）30 天内发过的消息（`feishu_sent`，不调用飞书读消息接口）；找到的放进单独引用块、最多 1000 字并同样打断标签、注明不算主人的要求，找不到的只说读不到内容 | `kernel-plugins/feishu/server/media-in.ts`、`lark-download.ts`、`images.ts`、`quote.ts`、`db-sent.ts` |
-| 飞书主动发群 | `feishu_send` 没有群参数，只能发到当前绑定的群；仅主对话和定时任务可用，任务/分身/Swarm 一律拒绝；经插件声明的 `toolMeta`（`capability: 'bot.message'`、`pathArgs: ['image']`、`describeApproval`）复用与 `send_file` 相同的策略、审批和 `secrets/` 硬拒绝规则；图片走 `ctx.uploads.readOutboundFile` 同一套路径校验（越界、软链、密钥、类型、10 MB/尺寸上限，支持远程机器）、同一次调用按 `requestId`（会话 + 工具任务）去重、每个 Bot 每 10 分钟最多 20 次；结果如实回报“已发送 / 没发 / 不确定”，不确定时提示不要自动重发；正文 `<at` 中和并复用长文本分段 | `kernel-plugins/feishu/server/outbox.ts`、`lark-upload.ts`、`db-outbox.ts`、`feishu-send-meta.ts` |
-| 审批卡上的发起人 | 只在主对话里、且能确定当前这一轮由哪条插件渠道消息触发时显示（插件经 `ctx.approvals.registerRequesterResolver` 注册解析器，原生按当前 run 的输入和工具调用核对，ACP 按当前轮的记录回溯，拿不准一律不显示）；创建审批时写入 `approvals.requested_by`（含 `sourceLabel`），昵称经清洗，之后改昵称或重启不影响旧卡；**只用于显示，不参与任何审批判定**；网页消息触发和任务/分身不显示 | `kernel-plugins/feishu/server/requester.ts`、`src/runtime/approval-requester-chain.ts`、`web/src/features/board/SafetyApprovalCard.tsx` |
-| 出站外部 MCP 原生下发边界 | 仅当 `effectiveRules(policy, bot.security).rules.network === 'allow'`（`standard` / `open` 默认）且未设 `PI_BOT_ACP_EXTERNAL_MCP=0` 时，才向外部 ACP 智能体原生下发非 OAuth 外部 MCP，并在会话绑定指纹时落一条仅含服务名的审计（不含凭据/URL secret）；`network` 为 `ask` / `deny`（如 `strict` 或 Bot 覆写）时禁止原生下发，仅保留平台桥接走 `platform_mcp_call` 代理（受 `network` 审批、`backgroundApproval`、审计与 `wrapLlmBlocks` 管控）。OAuth 服务一律不下发 | `src/runtime/acp/external-mcp-servers.ts`、`src/runtime/acp/direct-chat/mcp-servers.ts` |
-| 外部智能体直连的 MCP 工具（`mcp__<server>__<tool>`） | 名称干净（无包装、无 shell 信号、无仿冒平台服务名）的直连调用发起权限请求时，按 `shell` 策略裁决：`allow`（含 `open` 档）自动放行、不弹审批，与原生命令一致；这是有意行为，不要改回无条件审批。服务名缺失或非法的包装调用仍强制审批 | `src/runtime/acp/permission-gate.ts` 的 `isCleanDirectExternalMcp` 分支 |
-| 浏览器工具（`browser_*`）的开放范围 | 平台桥接的 6 种会话（主对话、任务、分身、定时、Swarm 成员、Swarm 协调者）都可用；写操作走平台审批，后台会话跟随 `backgroundApproval`（定时任务见 §3）。已连接的浏览器由所有 Bot 共用，**不按 Bot 隔离**；工具在 `tools/list` 里全量常驻，不做按需加载。以上均为有意取舍 | `src/runtime/acp-platform-bridge/formatting.ts` 的 `COMMON_TOOL_NAMES`；`src/runtime/acp-platform-bridge/tool-dispatch/browser.ts` |
-| 入站外部 MCP 插件工具（`POST /mcp`） | 仅接受 OAuth 2.1 授权签发的令牌；内置插件 `external-mcp-tools` 本身默认停用（`defaultEnabled: false`）；启用后若无保存记录，总开关与目录中 12 个 `risk: 'read'` 只读工具默认开启（已授权客户端默认可读取浏览器当前页面、技能、Bot 记忆与历史对话；目录白名单默认为空，本地文件工具在添加目录前仍一律拒绝），7 个 `risk: 'write'` 写入类工具默认关闭需逐个开启。已保存设置保持原样不迁移；记录存在但损坏或缺少 `masterEnabled` / `enabledTools` 字段时按关闭处理。文件工具严格走 `ro`/`rw` 白名单、内核顺序符号链接解析、校验后绝对路径 `auth.targetPath` 传入（防 `~`/`@` 二次展开）并无条件硬拒绝 `${PI_BOT_DATA}/secrets/**` 与 `auth.password`；每次调用写入脱敏 `db.audit`，区分策略 `deny` 与已执行 `allow`（`outcome=ok\|error`） | `src/kernel/external-mcp-registry.ts`、`src/runtime/external-mcp-plugin-dispatch.ts`、`kernel-plugins/external-mcp-tools/server/path-guard.ts`、`kernel-plugins/external-mcp-tools/server/tools.ts` |
-| 内核插件配置 ACP 引擎与 `cc-remote` 安装 | `ctx.acp.getAgent(id)` 只返回 `envKeys` 不返回环境变量值；`getAgentRevision` 只返回含 env 值的配置哈希；`upsertAgent`/`removeAgent` 复用现有 `acp.json` 校验与 Bot 绑定拒绝，`bindAgents` 列入宿主专属，写方法校验自身 `pluginId` 并拦截失效实例迟到写入；dry-run 桩不写入 `acp.json`。`runAgentCommand` 在宿主侧合并 env 并执行（复用 `buildAcpChildEnv` 过滤平台私有 `PI_BOT_*`/`PI_ACP_CONFIG_PATH` 等键，不另造过滤规则），cwd 取 `resolveWorkingDir(config.cwd)`，`shell: false`、进程组超时强杀、输出各限长 64K 字符；env 值不交给插件或前端，返回前把已保存 env 与 `env.set` 的值按原文遮掉（<4 字符短值不遮）；校验自身 `pluginId`、拦截失活实例（rejected Promise），dry-run 桩拒绝执行且不启动子进程。`cc-remote` 默认停用（`defaultEnabled: false`），只从写死的 release 版本与 SHA-256 流式下载、原子换入（失败/取消清理临时文件，关闭写流后复查取消信号、不可取消时如实报 `cancelled:false`），子进程用参数数组且拒绝 `-` 开头或含空白/换行的主机值；单独自检与保存前自检同一路径且 `keep` 携带已保存 env（含 `CC_REMOTE_SSH`），自检输出脱敏；`doctor` 通过后再用同一程序、主机与 env 覆盖跑只读 `--cli auth status`（10s 超时），仅解析布尔值 `loggedIn` 并只返回 `logged_in`/`logged_out`/`unknown` 三态，丢弃原始输出不回传前端、不写日志、不进错误信息；保存前在全部异步检查结束后无 `await` 同步复核配置指纹（含 env 值变化）不一致返回 409 不写文件，单保存锁与保存期间禁安装/重装/删程序/移除引擎（409） | `src/kernel/acp-registry.ts`、`src/kernel/lifecycle-guard.ts`、`src/runtime/acp/agent-command-runner.ts`、`kernel-plugins/cc-remote/server/` |
+| 防误操作 | 默认 `standard` 档：写工作区外 deny、读工作区外 ask、危险 shell 命令 ask | `src/domain/security.ts` |
+| 防凭据被读出 | `${PI_BOT_DATA}/secrets` 与 `auth.password` 是**硬规则**：算 capability 前直接拒，`open` 档和后台会话也不豁免；shell 只拦明确能确定命中凭据目录的路径，无法确认的通配/溢出/截断形态放行并记日志 | `src/runtime/approval-helpers.ts`、`src/domain/shell-secrets-scan.ts`、`src/plugins/coding/secrets-guard.ts` |
+| 防无人值守误放行 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档（见 §3） | `src/runtime/approval-helpers.ts` |
+| 防外部智能体乱动文件 | ACP 权限请求先 realpath 算路径归属，算不清就拒；`workspace_edits` 仅放行工作区内原生 `edit`/`delete`/`move`，拒宽根目录、受保护 Git 路径、平台/MCP 包装与 shell 信号，`deny` 仍优先并写审计 | `src/runtime/acp/permission-gate.ts`、`src/runtime/acp/tool-paths.ts` |
+| 外部智能体管理 Bot / 分组 | `platform` 读动作直用；写动作走统一 `platform.write` 策略、审批与后台三态（ACP `auto_allow` 不能跳过）；`bots.delete` / `groups.delete` 硬拒（`open` 与已批审批都不豁免）；Swarm 成员与协调者不可用；身份只取会话绑定 Bot，`security` 不可写 | `src/runtime/acp-platform-bridge/tool-dispatch/platform-admin.ts`、`tool-definitions/platform-admin.ts` |
+| 事后能查 | 每次自动放行 / 拒绝均写审计 | `db.audit`（`evaluateCall`） |
+| 飞书群准入与绑定 | 只接已绑定群内 @ 本机器人的真人消息（按 `open_id` 判定，默认仅主人，打开开关后放行群内真人且换群/换主人归位）；非主人收发前双判并校验仍为内部群（读不到拒执行）；绑定仅认预期主人或已登录网页确认，换群/换主人/解绑后旧队列与旧轮不再执行/发群 | `kernel-plugins/feishu/server/binding.ts`、`access.ts`、`routes.ts` |
+| 飞书群消息身份标注 | 群消息包为带 `role`（仅主人/成员，由 `open_id` 得出）的边界块，正文打断标签边界、昵称清洗 | `kernel-plugins/feishu/server/prompt.ts` |
+| 飞书群图片与引用 | 图片经 `ctx.uploads` 存 Bot 上传目录且失败如实告知；引用只看平台自存的当前绑定近期已发消息（不调读消息接口），包入独立块并注明不算主人要求 | `kernel-plugins/feishu/server/media-in.ts`、`quote.ts`、`db-sent.ts` |
+| 飞书主动发群 | `feishu_send` 仅能发当前绑定群、仅主对话与定时可用（任务/分身/Swarm 拒）；复用 `bot.message` 策略、审批与 `secrets/` 硬拒；图片走 `readOutboundFile` 校验并限流去重，状态如实回报（不确定不自动重发） | `kernel-plugins/feishu/server/outbox.ts`、`feishu-send-meta.ts` |
+| 审批卡发起人 | 仅主对话能确定由插件渠道消息触发时写入并显示（拿不准不显示）；**只用于显示，不参与任何审批判定** | `kernel-plugins/feishu/server/requester.ts`、`src/runtime/approval-requester-chain.ts`、`web/src/features/board/SafetyApprovalCard.tsx` |
+| 出站外部 MCP 原生下发 | 仅 `network === 'allow'` 且未设 `PI_BOT_ACP_EXTERNAL_MCP=0` 时原生下发非 OAuth 服务（审计仅记服务名）；`ask`/`deny` 禁止原生下发，改走桥接 `platform_mcp_call`（受审批、后台三态与 `wrapLlmBlocks` 管控）；OAuth 一律不下发 | `src/runtime/acp/external-mcp-servers.ts`、`src/runtime/acp/direct-chat/mcp-servers.ts` |
+| 外部智能体直连的 MCP 工具 | 名称干净的 `mcp__<server>__<tool>` 按 `shell` 策略裁决，`allow`（含 `open` 档）自动放行是有意行为，勿改回无条件审批；包装/非法/仿冒仍强制审批 | `src/runtime/acp/permission-gate.ts` |
+| 浏览器工具（`browser_*`）开放范围 | 平台桥接 6 种会话都可用；写操作走平台审批，后台会话跟随 `backgroundApproval`（定时见 §3）。已连接浏览器由所有 Bot 共用、**不按 Bot 隔离**；`tools/list` 全量常驻，不做按需加载（均为有意取舍） | `src/runtime/acp-platform-bridge/formatting.ts`、`tool-dispatch/browser.ts` |
+| 入站外部 MCP 插件工具（`POST /mcp`） | 仅接受 OAuth 2.1 令牌；`external-mcp-tools` 插件默认停用，启用后读工具默认开、写工具默认关、目录白名单默认空（损坏或缺字段 fail-closed）；文件工具严走 `ro`/`rw` 白名单、顺序符号链接解析与 `secrets/`、`auth.password` 硬拒；每次调用写脱敏审计 | `src/kernel/external-mcp-registry.ts`、`src/runtime/external-mcp-plugin-dispatch.ts`、`kernel-plugins/external-mcp-tools/server/` |
+| 内核插件配置 ACP 引擎与 `cc-remote` | 读接口只返 `envKeys`/配置哈希不返 env 值，写接口校验 `pluginId` 并拦失活与 dry-run，`bindAgents` 属宿主专属；`runAgentCommand` 复用 `buildAcpChildEnv`、`shell: false`、进程组强杀、输出限长与原文脱敏（`<4` 字符短值不遮）。`cc-remote` 默认停用、固定 release + SHA-256 校验、参数数组防选项注入、自检复用同一路径并仅返登录三态不漏原始输出、保存前同步复核指纹并加互斥锁 | `src/kernel/acp-registry.ts`、`src/kernel/lifecycle-guard.ts`、`src/runtime/acp/agent-command-runner.ts`、`kernel-plugins/cc-remote/server/` |
 
 ## 2. 我们不防什么
 
@@ -45,11 +45,7 @@
 
 **跑在谁的身份下**：启动进程的那个用户，不 setuid、不降权，也没有 namespace / 容器。
 
-**能读到什么**：这个用户能读的一切，只有两个例外 ——（a）`${PI_BOT_DATA}/secrets/**`，（b）`${PI_BOT_DATA}/auth.password`。
-而且这两条例外只对**本地会话**、且只对带文件路径的工具生效（`read`/`list_dir`/`grep`/`glob`/`write`/`edit`/`send_file`/`acp_run`
-的 cwd）。
-`bash` 拿的是**注入进环境的**凭据（那是它的功能），所以「bash 能不能读到凭据」不靠上面这条路径规则；
-不过命令里**字面写出**且能确定落在凭据目录的路径会被扫出来硬拒（`domain/shell-secrets-scan.ts`：只靠通配符可能碰到的、花括号展开溢出、扫描预算截断等拿不准的形态放行并只记日志；变量拼接、`$(...)`、程序自己读文件都能绕过，见 §2）。默认还不许写工作区外（`standard` 档 `fs.write.outside: deny`）。
+**能读到什么**：这个用户能读的一切，例外只有本地会话下带文件路径的工具对 `${PI_BOT_DATA}/secrets/**` 与 `${PI_BOT_DATA}/auth.password` 的硬拒；`bash` 主动注入环境凭据，只对字面确定命中凭据目录的路径做硬拒（见 §2）。
 
 **审批卡是谁在点**：你，在网页上。审批单落在 `bot.db`，也可以被 defer 到平台统一处理。
 后台会话的三态（全局设置里的 `backgroundApproval`，默认 `auto_allow`）：
@@ -60,35 +56,23 @@
 | `ask` | 照常问你 | 照常弹卡等人点；没人看就停在那一步 | 恒拒 |
 | `deny` | 照常问你 | 一律拒 | 恒拒 |
 
-飞书群消息进的是 Bot 的**主对话**，所以按「主对话」那一列：需要审批时照常在网页上问你，群里只收到一句「这条要等主人在网页上审批后才能继续」，在群里回复不算审批。平台原有的策略、审批和三态对飞书消息**一律不变**，没有为飞书另开审批通道。通过飞书消息触发的审批，卡片上会写明发起人（主人 / 某位群成员），**这只用于显示**，不影响是否需要审批。
-
-入站外部 MCP（`POST /mcp`）没有绑定的 Bot 或用户对话会话，因此扩展工具**不走** Bot 安全预设与逐次审批卡。真正的边界是 **OAuth 2.1 授权同意 + 三层开关（插件默认停用；启用后总开关与只读工具默认开启，写入类工具默认关闭）+ 设置页显式风险提示 + `db.audit` 脱敏审计**；其中文件工具严格受白名单与 `secrets/` 硬拒绝约束，而 `bash` 开启后即代表当前系统用户的全部权限。
+飞书群消息进 Bot **主对话**，按「主对话」列执行（群里回复不算审批，网页审批卡上的发起人只作显示）。入站外部 MCP（`POST /mcp`）无绑定会话，不走 Bot 预设与逐次审批卡，边界是 OAuth 2.1 授权 + 三层开关 + 风险提示 + `db.audit` 脱敏审计。
 
 三态**只改写「ask」那一档**：策略里显式 `allow` / `deny` 的判定在任何会话里都一样。默认值见 `DEFAULT_SECURITY`（`src/domain/security.ts`）。
 
 ## 4. 给使用者的三条建议
 
-1. **别把生产凭据放进 Bot 的 secrets。** 放进去就意味着「它的每条命令都能用」，而输出脱敏不保证认得出所有形态。
-   临时给一次、给只读的、给能随时吊销的。
-2. **后台会话按「已经在自动放行」评估，定时任务更严。** 这里只说**原本需要审批**的那一档操作（`standard` 档下读工作区外、危险 shell 命令等；策略里显式 `allow` / `deny` 的在任何会话都一样）：
-   - 默认 `auto_allow` 下，分身（含任务、Swarm 成员）要读工作区外的文件不会停下来问你，只会留下一条审计；
-     不能接受就把后台策略改成 `ask` / `deny`。
-   - 定时任务无人值守：同一档操作**一律拒绝**（`auto_allow` / `ask` / `deny` 三个取值下都是恒拒，见上表），
-     要让定时任务能做某件事，得在策略里显式 `allow`。
-3. **跨机器时看清「会话绑在哪台」。** `bash` 会把凭据注入到**会话绑定的那台机器**的进程环境（本机或它选中的远程机）；
-   `remote_bash` 去**别的**机器时不会带上它们。但远端那台机器上这个账号能做什么，就是它的边界 —— 它不继承本机的任何限制。
+1. **别把生产凭据放进 Bot 的 secrets。** 放进去就意味着「它的每条命令都能用」，而输出脱敏不保证认得出所有形态。临时给一次、给只读的、给能随时吊销的。
+2. **后台会话按「已经在自动放行」评估，定时任务更严。** 对原本需要审批的操作，默认 `auto_allow` 下任务/分身/Swarm 会自动放行并记审计；定时任务在三个取值下都是恒拒，需要就显式 `allow`。
+3. **跨机器时看清「会话绑在哪台」。** `bash` 会把凭据注入会话绑定的机器；`remote_bash` 去别的机器时不带它们，但远端账号本身的权限就是边界。
 
 ## 5. 给开发者的红线
 
 新增一个「自动放行」档、或新增一条走文件/命令的路径之前，必须能回答这四个问题：
 
-1. **路径判定走 `src/domain/path-normalize.ts` 了吗？** realpath 规范化 + 大小写折叠 + `path.relative` 包含，
-   三样缺一不可；别处不许按 `process.platform` 分支路径语义（文件头写明了为什么）。
-2. **失败是 fail closed 吗？** 「算不出归属」必须是 deny（`tool-paths.ts` 的 `unknown`）；
-   「读不到会话元数据」必须是不注入凭据（`shell.ts` 的 `matchesRuntimeEnv`）。
+1. **路径判定走 `src/domain/path-normalize.ts` 了吗？** realpath 规范化 + 大小写折叠 + `path.relative` 包含，三样缺一不可；别处不许按 `process.platform` 分支路径语义（文件头写明了为什么）。
+2. **失败是 fail closed 吗？** 「算不出归属」必须是 deny（`tool-paths.ts` 的 `unknown`）；「读不到会话元数据」必须是不注入凭据（`shell.ts` 的 `matchesRuntimeEnv`）。
 3. **有审计吗？** 自动放行必须写一条 `db.audit`，否则事后无法回答「谁在什么时候放过了什么」。
-4. **能被 `open` 档或后台会话绕开吗？** 会的话，就得写成**不可豁免的硬规则** —— 像 secrets 目录那样，
-   放在算 capability 之前，且不受 `backgroundApproval` 影响。
+4. **能被 `open` 档或后台会话绕开吗？** 会的话，就得写成**不可豁免的硬规则** —— 像 secrets 目录那样，放在算 capability 之前，且不受 `backgroundApproval` 影响。
 
-判定顺序本身就是规矩（`evaluateCall`）：**硬规则 → capability → 预设/覆盖 → 后台三态 → 审计**。
-新入口接进这条链，不要绕开它另判一遍。
+判定顺序本身就是规矩（`evaluateCall`）：**硬规则 → capability → 预设/覆盖 → 后台三态 → 审计**。新入口接进这条链，不要绕开它另判一遍。

@@ -41,7 +41,7 @@ export function agentChangeFor(
 
 /**
  * Prompt facts: who this bot is, who else exists, where it works, and what this thread is. Identity and
- * tone come from SOUL. Every bot is a peer of every other bot (see DECISIONS D21/D22).
+ * tone come from SOUL. Every bot is a peer of every other bot.
  */
 export function instructionsFor(
   state: ThreadServiceState,

@@ -14,7 +14,7 @@ import { CAPACITY_REPLACE_ONLY_PCT } from '../contracts/memory.js';
 /**
  * Rules for when to write and when not to; fixed text, part of every prompt.
  *
- * The text lives in `prompts/memory/guide.md` (T-d, 08-spec-prompt-move §1.1 #4) and is loaded
+ * The text lives in `prompts/memory/guide.md` and is loaded
  * through `renderPrompt`:固定句不再埋在 TS 里，改措辞只动 md。
  *
  * The file carries **no tag of its own**: `section('memory-guide', …)` below already wraps it as
@@ -197,7 +197,7 @@ export function createMemoryPlugin(services: PluginServices) {
 
   // ------------------------------------------------------------- sections
   /**
-   * One L1 section. Two injection modes (design §4.1):
+   * One L1 section. Two injection modes:
    * - `frozen` (default): render `app.memory.snapshot`. It is **not** frozen for the whole conversation —
    *   it is re-frozen when the prompt changes anyway (reset, compaction, a settings/persona change, the
    *   user editing memory) and before a dispatch (D37), and **never** on an ordinary user message (D47).
@@ -229,7 +229,7 @@ export function createMemoryPlugin(services: PluginServices) {
   const botMemorySection = memorySection('bot');
 
   /**
-   * Compaction is one of the moments the prompt changes anyway (design §4.1), so it is the right
+   * Compaction is one of the moments the prompt changes anyway, so it is the right
    * time to re-freeze the snapshot. A threshold compaction the bot's own line has not reached is
    * declined here; the harness fires at the earliest line of any bot. Overflow still compacts.
    */

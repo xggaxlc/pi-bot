@@ -273,7 +273,7 @@ export function createSkillsPlugin(services: PluginServices) {
    * was created or last re-frozen (`domain/skills-index.ts`), and a skill added to the disk since then does **not**
    * appear here — `skill_list` does, which is the way to ask for the current list. It lives in this plugin (not in
    * `identity`) so the rendered prompt order is L0 instructions → memory → capability plugins → skill index last,
-   * which is what memory_design.md §4.2 / architecture §5 prescribe.
+   * preserving that intended prompt order.
    */
   const skillsIndex = section('skills', async (input, ctx) => {
     const doc = await input.read.snapshot(AppSkills, input.conversationId, ctx);

@@ -53,12 +53,7 @@ test('生产构建（web/package.json 的 build）保留 precompress 且不再�
 });
 
 test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定路径（并发会互删的那个坑）', () => {
-  const docs = [
-    'AGENTS.md',
-    path.join('docs', 'ops', 'dev-workflow.md'),
-    path.join('docs', 'architecture', 'backend-structure.md'),
-    path.join('docs', 'architecture', 'pitfalls.md'),
-  ];
+  const docs = ['AGENTS.md'];
   for (const doc of docs) {
     const full = path.join(repoRoot, doc);
     if (!fs.existsSync(full)) continue;
@@ -69,14 +64,5 @@ test('文档不再把 /tmp/pi-bot-web-check 写成“产物就在这”的固定
       /(?:产物|落|写入|输出)[^\n]{0,12}`?\/tmp\/pi-bot-web-check(?![\w-])/,
       `${doc} 还在说产物落在固定路径 /tmp/pi-bot-web-check`,
     );
-  }
-  for (const doc of [
-    path.join('docs', 'ops', 'dev-workflow.md'),
-    path.join('docs', 'architecture', 'backend-structure.md'),
-  ]) {
-    const full = path.join(repoRoot, doc);
-    if (!fs.existsSync(full)) continue;
-    const source = fs.readFileSync(full, 'utf8');
-    assert.match(source, /check-web\.mjs|mkdtemp/, `${doc} 应当指向 check:web 的唯一临时目录（check-web.mjs / mkdtemp）`);
   }
 });

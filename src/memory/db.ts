@@ -119,7 +119,7 @@ export class MemoryDb {
       );
     `);
 
-    // `team` scope is gone (DECISIONS D22): the recall index no longer needs a team column, and the
+    // `team` scope is gone: the recall index no longer needs a team column, and the
     // proposal queue has no meaning without team memory. Both are dropped, not kept empty.
     this.db.exec('DROP TABLE IF EXISTS memory_proposals');
     try {
@@ -317,7 +317,7 @@ export class MemoryDb {
   }
 
   /**
-   * LIKE fallback for the trigram tokenizer (design §7.3): a query token shorter than three
+   * LIKE fallback for the trigram tokenizer: a query token shorter than three
    * characters makes `MATCH` return no rows rather than throw, so "登录" would silently find
    * nothing. Up to three whitespace-separated tokens are AND-ed; SQL stays literal and parameterized.
    */
