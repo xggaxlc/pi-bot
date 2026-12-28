@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { t, useI18n } from '../lib/i18n';
+import { BlankSecretNotice } from './BlankSecretNotice';
 import { SecretInput } from './SecretInput';
 import { deleteBotSecret, listBotSecrets, putBotSecret } from '../lib/api';
 import type { SecretMeta } from '../types';
@@ -63,7 +64,7 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
 
   const handleSave = async () => {
     const key = nameDraft.trim().toUpperCase();
-    if (!key || !valueDraft.trim() || saving) return;
+    if (!key || !valueDraft || saving) return;
     setSaving(true);
     setError('');
     setNotice('');
@@ -230,13 +231,14 @@ export const BotSecretsSection: React.FC<BotSecretsSectionProps> = ({ botId, act
           <button
             type="button"
             onClick={handleSave}
-            disabled={saving || !nameDraft.trim() || !valueDraft.trim()}
+            disabled={saving || !nameDraft.trim() || !valueDraft}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] text-[var(--accent-brand-fg)] text-xs font-medium hover:opacity-90 disabled:opacity-50 shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             {saving ? t('common.saving') : t('dialogs.secrets.saveBtn')}
           </button>
         </div>
+        <BlankSecretNotice value={valueDraft} />
       </div>
     </section>
   );

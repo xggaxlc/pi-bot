@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Ban, Check, KeyRound, Laptop, Lock, Server } from 'lucide-react';
+import { BlankSecretNotice } from '../../components/BlankSecretNotice';
 import { SecretInput } from '../../components/SecretInput';
 import { Button } from '../../ui/Button';
 import { submitSecretRequest } from '../../lib/api';
@@ -123,7 +124,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (pending || !value.trim()) return;
+    if (pending || !value) return;
     const secretPayload = value;
     setPending(true);
     setError('');
@@ -253,6 +254,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               className="w-full h-10 px-3.5 pr-10 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] !font-mono text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] outline-none transition-all focus-visible:border-[var(--accent-brand)] focus-visible:ring-2 focus-visible:ring-primary/25"
               toggleClassName="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
             />
+            <BlankSecretNotice value={value} />
             <p className="flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
               <Lock className="w-3 h-3 mt-0.5 text-[var(--accent-brand)] shrink-0" />
               <span>{t('chat.secret.hint')}</span>
@@ -280,7 +282,7 @@ export const SecretRequestCard: React.FC<SecretRequestCardProps> = ({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={pending || !value.trim()}
+              disabled={pending || !value}
             >
               {pending ? t('chat.secret.submitting') : t('chat.secret.submit')}
             </Button>

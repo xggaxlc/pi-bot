@@ -225,6 +225,7 @@ export const enDialogs = {
   'dialogs.secretInput.hideWithLabel': 'Hide {label}',
   'dialogs.secretInput.showWithLabel': 'Show {label}',
   'dialogs.secretInput.defaultAria': 'Credential',
+  'dialogs.secretInput.blankNotice': 'Only spaces: this can be saved, but it will not be masked in command output.',
   'dialogs.secretInput.hide': 'Hide',
   'dialogs.secretInput.show': 'Show',
 

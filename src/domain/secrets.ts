@@ -263,7 +263,7 @@ export function listBotSecrets(botId: string): SecretMeta[] {
 }
 
 export function validateSecretValue(value: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.trim().length === 0) {
+  if (typeof value !== 'string' || value.length === 0) {
     throw new SecretValidationError('凭据值不能为空');
   }
   if (value.length < MIN_SECRET_VALUE_LEN) {
@@ -534,11 +534,13 @@ function wrapColumns(text: string, width: number, eol = '\n'): string {
  * - base64 (`value` and `value + "\n"`), 64/76-col wrapped base64, unpadded base64, base64url (>= 6 chars)
  * - URL-encoded (`encodeURIComponent` / `encodeURI`, >= 6 chars)
  * - JSON string escaped form (>= 4 chars)
+ *
+ * Whitespace-only candidates are skipped: masking every run of spaces would destroy indentation in all output.
  */
 export function buildRedactionNeedles(values: readonly string[]): string[] {
   const needles = new Set<string>();
   const add = (candidate: string, minLen: number) => {
-    if (candidate.length >= minLen) needles.add(candidate);
+    if (candidate.length >= minLen && candidate.trim() !== '') needles.add(candidate);
   };
 
   for (const raw of values) {
