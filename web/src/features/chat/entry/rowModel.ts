@@ -402,10 +402,9 @@ const KNOWN_TASK_STATUSES: BoardTask['status'][] = [
 
 export { getProgressLabel, PROGRESS_LABEL };
 
-export const asTaskStatus = (value?: string): BoardTask['status'] =>
-  KNOWN_TASK_STATUSES.includes(value as BoardTask['status'])
-    ? (value as BoardTask['status'])
-    : 'queued';
+/** 不认识或缺失的状态如实返回 `undefined`，由调用方留空，不拿「排队中」兜底（D189）。 */
+export const asTaskStatus = (value?: string): BoardTask['status'] | undefined =>
+  KNOWN_TASK_STATUSES.find((status) => status === value);
 
 export function describeBotMessage(
   entry: ThreadEntry,

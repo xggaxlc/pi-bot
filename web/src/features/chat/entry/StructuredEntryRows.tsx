@@ -225,7 +225,8 @@ export const TaskCardEntryRow: React.FC<{
                   title,
                   spec: '',
                   priority: 'normal',
-                  status: asTaskStatus(entry.status),
+                  // 状态可能未知：如实留空，详情会按 id 自己取（D189）。
+                  status: asTaskStatus(entry.status) as BoardTask['status'],
                   fromBotId: entry.from || '',
                   fromConversationId: entry.conversationId,
                   toBotId: entry.to || targetBot?.id || '',
