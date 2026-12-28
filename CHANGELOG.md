@@ -1,5 +1,15 @@
 
 
+## v0.47.0 — 2026-12-28
+
+### 更新内容
+
+- **「主题与外观」「cc-remote 远端智能体」「外部 MCP 工具」「电脑桌面」改为全局插件**：卡片不再显示智能体范围，只保留启停开关；插件清单新增可选字段 `platformWide`。
+- **插件范围与配置界面修复**：修复插件范围选「指定智能体」后设置里的插件页签消失的问题；统一插件配置的下拉框和输入框样式。
+- **修复 Swarm 抽屉遮罩**：修复启用外观皮肤插件时，打开 Swarm 抽屉左侧整片实心灰、看不到聊天的问题。
+- fix(kernel-plugins): add platformWide flag, fix settings tab scope, align config controls (#1170)
+- fix(web): move SwarmDrawer dialog role to aside panel so backdrop stays translucent (#1171)
+
 ## v0.46.2 — 2026-12-28
 
 ### 更新内容
