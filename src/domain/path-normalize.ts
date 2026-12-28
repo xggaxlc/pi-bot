@@ -441,7 +441,7 @@ export function resolveCanonicalPathChecked(target: string, depth = 0): Canonica
  * Only `workspace_edits` automates on the answer, which is exactly the case where that difference matters.
  */
 export function resolveCanonicalToolPath(cwd: string, rawPath: string): CanonicalPathCheck {
-  const normalized = normalizeToolPath(rawPath);
+  const normalized = stripLocalToolPathPrefix(rawPath);
   if (normalized === '~') return resolveCanonicalPathChecked(os.homedir());
   if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
     const home = resolveCanonicalPathChecked(os.homedir());
@@ -482,22 +482,33 @@ export function isInside(root: string, target: string, realpath: PathResolver): 
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
-/** Mirrors `@earendil-works/pi-durable`'s `normalizeToolPath` so approval checks see the exact same path. */
+/**
+ * Strip a single leading `@` attachment prefix used by local file tools while preserving Unicode spaces verbatim.
+ */
+export function stripLocalToolPathPrefix(rawPath: string): string {
+  return rawPath.startsWith('@') ? rawPath.slice(1) : rawPath;
+}
+
+/**
+ * Legacy mirror of `@earendil-works/pi-durable`'s `normalizeToolPath` (folds Unicode spaces to ASCII space and strips
+ * a leading `@`). Used when matching what upstream file tools pass to `env.absolutePath`, never for resolving real paths.
+ */
 export function normalizeToolPath(rawPath: string): string {
   const normalized = rawPath.replace(UNICODE_SPACES_RE, ' ');
   return normalized.startsWith('@') ? normalized.slice(1) : normalized;
 }
 
 /**
- * The path a file tool will actually touch, expanded the way `pi-durable` expands it: `~` is the **host** home
- * directory (`os.homedir()`), `file://` URLs are decoded, relative paths resolve against the workspace.
+ * The path a local file tool will actually touch: strips a single leading `@`, preserves Unicode spaces verbatim,
+ * expands `~` as the **host** home directory (`os.homedir()`), decodes `file://` URLs, and resolves relative paths
+ * against the workspace.
  *
  * `~` deliberately does not follow the shell's `HOME` (which P6 points at the workspace): the tools themselves expand
  * `~` with `os.homedir()`, so judging anything else here would approve one path and run another. The bash prompt says
  * so, and cross-tool paths should be relative or absolute.
  */
 export function expandToolPath(cwd: string, rawPath: string): string {
-  let normalized = normalizeToolPath(rawPath);
+  let normalized = stripLocalToolPathPrefix(rawPath);
   if (normalized === '~') {
     normalized = os.homedir();
   } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
@@ -512,16 +523,18 @@ export function expandToolPath(cwd: string, rawPath: string): string {
   return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
 }
 
-/** Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath). */
+/**
+ * Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath).
+ * Preserves Unicode spaces and leading `@` verbatim so approval and execution refer to the exact remote path.
+ */
 export function resolveRemoteFsScope(scopeRoot: string, rawPath?: string): { target: string; inWorkspace: boolean } {
-  const normalizedArg = rawPath ? normalizeToolPath(rawPath) : undefined;
-  if (normalizedArg === '~' || normalizedArg?.startsWith('~/')) {
-    return { target: normalizedArg, inWorkspace: false };
+  if (rawPath === '~' || rawPath?.startsWith('~/')) {
+    return { target: rawPath, inWorkspace: false };
   }
   if (!scopeRoot.startsWith('/')) {
-    return { target: normalizedArg ?? scopeRoot, inWorkspace: false };
+    return { target: rawPath ?? scopeRoot, inWorkspace: false };
   }
-  const target = normalizedArg ? path.posix.resolve(scopeRoot, normalizedArg) : path.posix.resolve(scopeRoot);
+  const target = rawPath ? path.posix.resolve(scopeRoot, rawPath) : path.posix.resolve(scopeRoot);
   return { target, inWorkspace: isPosixPathInside(scopeRoot, target) };
 }
 

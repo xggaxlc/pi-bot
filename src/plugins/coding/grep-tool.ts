@@ -513,7 +513,7 @@ export async function executeGrepWithOptions(
     return { output: [{ type: 'text' as const, text: 'Error: pattern cannot be empty' }], isError: true };
   }
 
-  const target = normalizeArgPath(args.path);
+  const target = normalizeArgPath(args.path, { stripAt: env.id === 'node:local' });
   const effectiveLimit =
     typeof args.limit === 'number' && Number.isFinite(args.limit)
       ? Math.min(Math.max(Math.floor(args.limit), 1), MAX_GREP_LIMIT)

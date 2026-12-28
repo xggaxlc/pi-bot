@@ -30,9 +30,9 @@ export function truncateHeadByBytes(
   return { content: kept.join('\n'), truncated: false };
 }
 
-export function normalizeArgPath(rawPath?: string): string {
+export function normalizeArgPath(rawPath?: string, options?: { stripAt?: boolean }): string {
   if (!rawPath) return '.';
-  const stripped = rawPath.startsWith('@') ? rawPath.slice(1) : rawPath;
+  const stripped = options?.stripAt !== false && rawPath.startsWith('@') ? rawPath.slice(1) : rawPath;
   return stripped || '.';
 }
 
@@ -340,7 +340,7 @@ export async function executeGlobWithOptions(
     return { output: [{ type: 'text' as const, text: 'Error: pattern cannot be empty' }], isError: true };
   }
 
-  const target = normalizeArgPath(args.path);
+  const target = normalizeArgPath(args.path, { stripAt: env.id === 'node:local' });
   const effectiveLimit =
     typeof args.limit === 'number' && Number.isFinite(args.limit)
       ? Math.min(Math.max(Math.floor(args.limit), 1), MAX_GLOB_LIMIT)

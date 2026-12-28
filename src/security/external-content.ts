@@ -45,9 +45,9 @@ export interface ExternalWrapOptions {
  */
 export function sanitizeXmlAttr(value: string): string {
   return value
-    .replace(/["'<>\r\n\t]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/["'<>\r\n\t\u2028\u2029]/g, ' ')
+    .replace(/[ \f\v]+/g, ' ')
+    .replace(/^ +| +$/g, '')
     .slice(0, ATTR_VALUE_MAX);
 }
 

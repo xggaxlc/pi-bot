@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { BinaryReader, ExecutionEnv, FileInfo, LineScan } from '@earendil-works/pi-durable/env';
 import { FileError } from '@earendil-works/pi-durable/env';
-import { normalizeToolPath, samePath } from '../../domain/path-normalize.js';
+import { samePath } from '../../domain/path-normalize.js';
 import {
   bomEncoding,
   decodeTextBytes,
@@ -9,6 +9,7 @@ import {
   legacyEncoding,
   type DecodedText,
 } from '../../domain/text-encoding.js';
+import { prepareToolPathArg, withEnv, withExactToolPathEnv } from './tool-path-resolve.js';
 import { withToolDiagnostic } from './tool-park.js';
 
 /**
@@ -62,6 +63,8 @@ async function headBytes(env: ExecutionEnv, target: string, context: Context): P
  */
 export interface LegacyTextOptions {
   legacy?: string | null;
+  /** Pre-resolved exact absolute path (avoids a second `env.absolutePath` round-trip when the caller already resolved it). */
+  resolvedAbs?: string;
 }
 
 async function probeLegacyText(
@@ -72,28 +75,30 @@ async function probeLegacyText(
   options: LegacyTextOptions = {},
 ): Promise<LegacyProbe> {
   if (!env || typeof env.readBinaryFile !== 'function') return { kind: 'skip' };
-  // The upstream tool runs `normalizeToolPath` (strip a leading `@`, NBSP → space) before it touches the file, so the
-  // probe must look at the same path. Without this, `edit @e.txt` probed a file named `@e.txt` (not found → `skip`), the
-  // tool then rewrote the real `e.txt` through the UTF-8 path, and every GBK byte became U+FFFD.
-  const target = normalizeToolPath(rawPath);
+  // Resolve without folding Unicode spaces (and only strip leading `@` on local envs) so the probe sees the exact
+  // file that `withExactToolPathEnv` forces upstream `read`/`edit` to open.
+  let targetAbs = options.resolvedAbs;
+  if (targetAbs === undefined) {
+    const absRes = await env.absolutePath(prepareToolPathArg(env, rawPath), context);
+    if (absRes.ok === false) return { kind: 'skip' };
+    targetAbs = absRes.value;
+  }
   // Only two kinds of file can need this module: one whose decode may fall back to the legacy code page (Windows), and
   // one that declares UTF-16 with a BOM. Four bytes answer the second question, and on POSIX they are all an ordinary
   // UTF-8 file ever costs — `read`/`edit` are hot paths, and the whole-file probe used to read every file twice.
   const legacy = options.legacy === undefined ? legacyEncoding() : (options.legacy ?? undefined);
-  const bom = bomEncoding((await headBytes(env, target, context)) ?? new Uint8Array());
+  const bom = bomEncoding((await headBytes(env, targetAbs, context)) ?? new Uint8Array());
   if (legacy === undefined && (bom === undefined || bom.encoding === 'utf-8')) return { kind: 'skip' };
-  const info = await env.fileInfo(target, context);
+  const info = await env.fileInfo(targetAbs, context);
   if (info.ok === false || info.value.kind !== 'file') return { kind: 'skip' };
   if (info.value.size === 0 || info.value.size > maxBytes) return { kind: 'skip' };
-  const abs = await env.absolutePath(target, context);
-  if (abs.ok === false) return { kind: 'skip' };
-  const bytes = await env.readBinaryFile(target, context);
+  const bytes = await env.readBinaryFile(targetAbs, context);
   if (bytes.ok === false) return { kind: 'skip' };
   const decoded = decodeTextBytes(bytes.value, { legacy: legacy ?? null });
   if (!decoded) return { kind: 'binary' };
   if (decoded.lossy) return { kind: 'lossy' };
   if (decoded.pureUtf8) return { kind: 'skip' };
-  return { kind: 'text', abs: abs.value, decoded };
+  return { kind: 'text', abs: targetAbs, decoded };
 }
 
 /** Line geometry of a UTF-8 buffer, in the shape `read`'s `scanLines` reports it. */
@@ -160,17 +165,6 @@ class MemoryTextReader implements BinaryReader {
   async close(): Promise<void> {
     // Nothing to release: the bytes came from `readBinaryFile`.
   }
-}
-
-/** The caller's `api` with only `env` swapped; every other member (diagnostic, output, snapshot, …) passes through. */
-function withEnv<T extends { env?: ExecutionEnv }>(api: T, env: ExecutionEnv): T {
-  return new Proxy(api, {
-    get(target, prop, receiver) {
-      if (prop === 'env') return env;
-      const value = Reflect.get(target, prop, receiver);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
 }
 
 /** `read` sees the transcoded text as a file: same offsets, same line scan, same truncation, no byte of GBK. */
@@ -258,7 +252,7 @@ export async function executeReadWithLegacyText<Args extends { path: string }>(
   const probe = await probeLegacyText(api.env, args.path, ctx, MAX_READ_BYTES, options);
   if (probe.kind !== 'text') return undefined;
   const buffer = new TextEncoder().encode(probe.decoded.text);
-  const env = withReader(api.env!, probe.abs, buffer);
+  const env = withExactToolPathEnv(withReader(api.env!, probe.abs, buffer), probe.abs, args.path);
   const result = await upstream.execute(args, withEnv(api, env) as never, ctx);
   const mixed = probe.decoded.mixed ? '（混合编码：UTF-8 行仍是 UTF-8）' : '';
   // A BOM is not "the system code page": saying so on a Linux box that met a UTF-16 file would be wrong.
@@ -298,7 +292,11 @@ export async function executeEditWithLegacyText<Args extends { path: string }>(
       `Could not edit file: ${args.path}. It mixes UTF-8 and ${probe.decoded.encoding} lines; rewriting it would corrupt one of them. Convert it to a single encoding first.`,
     );
   }
-  const env = withEncodingWriter(api.env!, probe.abs, probe.decoded.text, probe.decoded.encoding, probe.decoded.bom);
+  const env = withExactToolPathEnv(
+    withEncodingWriter(api.env!, probe.abs, probe.decoded.text, probe.decoded.encoding, probe.decoded.bom),
+    probe.abs,
+    args.path,
+  );
   const result = await upstream.execute(args, withEnv(api, env) as never, ctx);
   return withToolDiagnostic(result, {
     severity: 'info',
