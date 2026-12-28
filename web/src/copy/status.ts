@@ -21,7 +21,7 @@ export function workStatusLabel(status: WorkStatus): string {
     case 'timeout':
       return t('status.timeout');
     default:
-      return t('status.running');
+      return '';
   }
 }
 
