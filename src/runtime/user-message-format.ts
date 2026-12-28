@@ -27,6 +27,14 @@ export function buildUserModelText(
   return `${renderPrompt('events/user-prefix', { message: clock })}\n${safeText}\n</event>`;
 }
 
+/**
+ * ACP 任务 / 分身会话的插话正文：末尾附一句「答完继续干」。这类会话一轮正常结束就按完成结算，
+ * 不提醒的话，回答一句进度就会被当成最终交付。只用于模型侧文本，界面显示走原文。
+ */
+export function withInterjectionNote(modelText: string, label: '任务' | '分身任务'): string {
+  return `${modelText}\n${renderPrompt('events/interjection-note', { work: { label } })}`;
+}
+
 /** 构造人工插话写入会话的 `app.chat` entry，与主对话用户消息保持同一形态。 */
 export function buildUserChatEntry(text: string, at = Date.now()): { kind: 'app.chat'; data: { [key: string]: JsonValue } } {
   return {

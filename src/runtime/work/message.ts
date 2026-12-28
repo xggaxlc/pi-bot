@@ -6,7 +6,7 @@ import { DEFAULTS } from '../../config.js';
 import { isResumableFailureReason } from '../../contracts/work.js';
 import { DEFAULT_BOT_CONCURRENCY, resolveSettings } from '../../domain/settings.js';
 import { renderPrompt } from '../../prompts/render.js';
-import { buildUserChatEntry, buildUserModelText } from '../user-message-format.js';
+import { buildUserChatEntry, buildUserModelText, withInterjectionNote } from '../user-message-format.js';
 import { foldChange, type FoldedChange } from '../change-fold.js';
 import { errorMessage } from '../errors.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
@@ -154,7 +154,7 @@ export async function messageTask(state: WorkServiceState, input: {
         conversation,
         conversationId: execConversation,
         bot: executor,
-        modelPrompt: text,
+        modelPrompt: withInterjectionNote(text, '任务'),
         displayText: input.text,
         mode,
         fromBotId: input.fromBotId,

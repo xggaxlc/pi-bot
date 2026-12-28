@@ -19,7 +19,7 @@ import { markStarted } from './work-status.js';
 import { configuredInt, tryAbortTask } from './work-reconcile.js';
 import type { WorkTaskInput } from './work-task.js';
 import { neutralizeIdentityPrefixes } from '../security/external-content.js';
-import { buildUserChatEntry, buildUserModelText } from './user-message-format.js';
+import { buildUserChatEntry, buildUserModelText, withInterjectionNote } from './user-message-format.js';
 import { submissionStatusOf } from './work/shared.js';
 import {
   ASSIGNMENT_SPAWN_REFUSAL,
@@ -212,7 +212,7 @@ export async function steerSubagentRun(input: {
       conversation: input.conversation,
       conversationId: input.acp.conversationId,
       bot: input.acp.bot,
-      modelPrompt: modelContent,
+      modelPrompt: withInterjectionNote(modelContent, '分身任务'),
       displayText: input.text,
       mode: requestedMode,
       fromBotId: input.botId,
