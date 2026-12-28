@@ -14,7 +14,7 @@
 | 防外部智能体乱动文件 | ACP 权限请求先 realpath 算路径归属，算不清就拒；`workspace_edits` 仅放行工作区内原生 `edit`/`delete`/`move`，拒宽根目录、受保护 Git 路径、平台/MCP 包装与 shell 信号，`deny` 仍优先并写审计 | `src/runtime/acp/permission-gate.ts`、`src/runtime/acp/tool-paths.ts` |
 | 外部智能体管理 Bot / 分组 | `platform` 读动作直用；写动作走统一 `platform.write` 策略、审批与后台三态（ACP `auto_allow` 不能跳过）；`bots.delete` / `groups.delete` 硬拒（`open` 与已批审批都不豁免）；Swarm 成员与协调者不可用；身份只取会话绑定 Bot，`security` 不可写 | `src/runtime/acp-platform-bridge/tool-dispatch/platform-admin.ts`、`tool-definitions/platform-admin.ts` |
 | 事后能查 | 每次自动放行 / 拒绝均写审计 | `db.audit`（`evaluateCall`） |
-| 飞书群准入与绑定 | 只接已绑定群内 @ 本机器人的真人消息（按 `open_id` 判定，默认仅主人，打开开关后放行群内真人且换群/换主人归位）；非主人收发前双判并校验仍为内部群（读不到拒执行）；绑定仅认预期主人或已登录网页确认，换群/换主人/解绑后旧队列与旧轮不再执行/发群 | `kernel-plugins/feishu/server/binding.ts`、`access.ts`、`routes.ts` |
+| 飞书群准入与绑定 | 只接已绑定群内 @ 本机器人的真人消息（按 `open_id` 判定，默认仅主人，打开开关后放行群内真人且换群/换主人归位）；非主人消息在收到时和提交给 Bot 前各判一次并校验仍为内部群（读不到拒执行）；绑定仅认预期主人或已登录网页确认，换群/换主人/解绑后，排队消息不再执行，已在跑的那一轮不再往群里发；仅关闭开关时，已在跑的那一轮允许跑完 | `kernel-plugins/feishu/server/binding.ts`、`access.ts`、`routes.ts` |
 | 飞书群消息身份标注 | 群消息包为带 `role`（仅主人/成员，由 `open_id` 得出）的边界块，正文打断标签边界、昵称清洗 | `kernel-plugins/feishu/server/prompt.ts` |
 | 飞书群图片与引用 | 图片经 `ctx.uploads` 存 Bot 上传目录且失败如实告知；引用只看平台自存的当前绑定近期已发消息（不调读消息接口），包入独立块并注明不算主人要求 | `kernel-plugins/feishu/server/media-in.ts`、`quote.ts`、`db-sent.ts` |
 | 飞书主动发群 | `feishu_send` 仅能发当前绑定群、仅主对话与定时可用（任务/分身/Swarm 拒）；复用 `bot.message` 策略、审批与 `secrets/` 硬拒；图片走 `readOutboundFile` 校验并限流去重，状态如实回报（不确定不自动重发） | `kernel-plugins/feishu/server/outbox.ts`、`feishu-send-meta.ts` |
