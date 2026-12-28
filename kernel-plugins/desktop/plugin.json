@@ -3,6 +3,7 @@
   "name": "电脑桌面",
   "version": "1.0.0",
   "description": "内置远程桌面（Linux Xvnc / x11vnc 主桌面共享，macOS 屏幕共享），通过 WebSocket 推送 WebP 脏矩形帧并回传键鼠事件。",
+  "platformWide": true,
   "entry": "index.ts",
   "clientEntry": "client.tsx",
   "inject": ["http", "media", "storage"],

@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronDown, ChevronRight, Package, RotateCcw, Trash2 } from 'lucide-react';
+import { Select } from '../../../ui/Select';
 import { Switch } from '../../../ui/Switch';
 import { useI18n } from '../../../lib/i18n';
 import type { KernelPluginBackupItem } from '../../../lib/api';
@@ -35,6 +36,9 @@ interface KernelPluginCardProps {
   onScopeDraftChange: (id: string, next: ExtensionScope) => void;
   onConfigDraftChange: (id: string, next: Record<string, unknown>) => void;
 }
+
+const configInputClass =
+  'w-full h-9 px-3 py-1.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] text-[var(--text-primary)] outline-none hover:border-[var(--border-strong)] focus:border-[var(--accent-brand)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] transition-colors duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] disabled:opacity-60 disabled:cursor-not-allowed';
 
 function statusPillClass(status: KernelPluginStatus): string {
   switch (status) {
@@ -221,54 +225,66 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
             </div>
           )}
 
-          <KernelPluginScopeEditor
-            scopeDraft={scopeDraft}
-            bots={bots}
-            busy={busy}
-            onChangeDraft={(next) => onScopeDraftChange(plugin.id, next)}
-            onSave={(next) => onUpdate(plugin.id, { scope: next })}
-          />
+          {!plugin.platformWide && (
+            <KernelPluginScopeEditor
+              scopeDraft={scopeDraft}
+              bots={bots}
+              busy={busy}
+              onChangeDraft={(next) => onScopeDraftChange(plugin.id, next)}
+              onSave={(next) => onUpdate(plugin.id, { scope: next })}
+            />
+          )}
 
           {plugin.configSchema && plugin.configSchema.length > 0 && (
             <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
               <div className="font-medium text-[var(--text-secondary)]">{t('kplug.cfg.title')}</div>
               {plugin.configSchema.map((field) => {
                 const val = configDraft[field.key];
+                const fieldId = `kplug-${plugin.id}-cfg-${field.key}`;
+                const descId = field.description ? `${fieldId}-desc` : undefined;
                 return (
                   <div key={field.key} className="space-y-1">
-                    <label className="block text-[11px] text-[var(--text-primary)]">{field.label}</label>
+                    <label htmlFor={fieldId} className="block text-[11px] text-[var(--text-primary)]">
+                      {field.label}
+                    </label>
                     {field.description && (
-                      <p className="text-[10.5px] text-[var(--text-muted)] leading-snug">{field.description}</p>
+                      <p id={descId} className="text-[10.5px] text-[var(--text-muted)] leading-snug">
+                        {field.description}
+                      </p>
                     )}
                     {field.type === 'boolean' ? (
                       <Switch
+                        id={fieldId}
                         checked={Boolean(val)}
                         onCheckedChange={(checked) =>
                           onConfigDraftChange(plugin.id, { ...configDraft, [field.key]: checked })
                         }
                       />
                     ) : field.type === 'select' ? (
-                      <select
+                      <Select
+                        id={fieldId}
                         value={String(val ?? '')}
+                        aria-describedby={descId}
                         onChange={(e) =>
                           onConfigDraftChange(plugin.id, { ...configDraft, [field.key]: e.target.value })
                         }
-                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
                       >
                         {(field.options ?? []).map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.label}
                           </option>
                         ))}
-                      </select>
+                      </Select>
                     ) : (
                       <input
+                        id={fieldId}
                         type={field.type === 'number' ? 'number' : 'text'}
                         value={val === undefined || val === null ? '' : String(val)}
+                        aria-describedby={descId}
                         onChange={(e) =>
                           onConfigDraftChange(plugin.id, { ...configDraft, [field.key]: e.target.value })
                         }
-                        className="w-full rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px]"
+                        className={configInputClass}
                       />
                     )}
                   </div>

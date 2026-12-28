@@ -11,13 +11,16 @@ import type {
   SlotShape,
 } from './types';
 
+const PLATFORM_WIDE_SLOTS: ReadonlySet<string> = new Set(['app.settings.tab']);
+
 export function isSlotEntryEnabledForBot(
-  entry: Pick<SlotEntry, 'scope'>,
+  entry: Pick<SlotEntry, 'scope'> & { slot?: string },
   botId?: string | null,
 ): boolean {
   const scope = entry.scope;
   if (!scope) return true;
   if (scope.scope === 'off') return false;
+  if (entry.slot && PLATFORM_WIDE_SLOTS.has(entry.slot)) return true;
   if (botId && Array.isArray(scope.deny) && scope.deny.includes(botId)) return false;
   if (scope.scope === 'selected') {
     return Boolean(botId && Array.isArray(scope.bots) && scope.bots.includes(botId));

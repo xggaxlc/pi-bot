@@ -162,6 +162,12 @@ export function validateKernelPluginManifest(
         ? raw.defaultEnabled
         : (errors.push('defaultEnabled must be a boolean'), undefined)
       : undefined;
+  const platformWide =
+    raw.platformWide !== undefined
+      ? typeof raw.platformWide === 'boolean'
+        ? raw.platformWide
+        : (errors.push('platformWide must be a boolean'), undefined)
+      : undefined;
 
   if (errors.length > 0 || !entry) {
     return { ok: false, errors };
@@ -181,6 +187,7 @@ export function validateKernelPluginManifest(
       ...(configSchema ? { configSchema } : {}),
       ...(botConfigSchema ? { botConfigSchema } : {}),
       ...(defaultEnabled !== undefined ? { defaultEnabled } : {}),
+      ...(platformWide !== undefined ? { platformWide } : {}),
     },
   };
 }
