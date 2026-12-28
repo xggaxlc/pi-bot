@@ -1,5 +1,16 @@
 
 
+## v0.46.2 — 2026-12-28
+
+### 更新内容
+
+- 向正在运行的 ACP 外部智能体任务或分身插话后，会提示它「答完继续干」，减少刚回答完插话就被误标为完成的情况（平台完成判定本身未改动，尚未用真实 ACP 分身实测）
+- 修复聊天中工具步骤的圆点位置，使其居中压在竖线上
+- 设置页分组调整：「扩展管理」与各插件的设置页统一归入「功能扩展」组，原「能力与扩展」改名为「能力与接入」
+
+- fix(work): tell ACP task/subagent sessions to keep working after an interjection (#1168)
+- fix(ui): center step dots on the track line and group extension settings together (#1169)
+
 ## v0.46.1 — 2026-12-28
 
 ### 更新内容
