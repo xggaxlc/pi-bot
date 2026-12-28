@@ -195,7 +195,7 @@ export async function archiveThread(state: ConversationServiceState, conversatio
 
 /**
  * Start a new context. The memory snapshot is refreshed in the same step, because a reset is one
- * of the moments where the prompt changes anyway (design §4.1) — so refreshing costs no cache hit.
+ * of the moments where the prompt changes anyway — so refreshing costs no cache hit.
  */
 export async function resetThread(state: ConversationServiceState, conversationId: string, handoff?: string): Promise<void> {
   const botId = state.deps.threads.botIdOf(conversationId);

@@ -3,14 +3,14 @@ import type { BotConfig } from '../domain/types.js';
 import type { MemoryLimits } from './store.js';
 import { MEMORY_LIMITS } from './store.js';
 
-/** `off` / `review` / `flush` / `both`; consumed by the background review tasks (design §5.3). */
+/** `off` / `review` / `flush` / `both`; consumed by the background review tasks. */
 export type AutoReviewMode = 'off' | 'review' | 'flush' | 'both';
 
 /**
  * `frozen`: the sections render `app.memory.snapshot`, so the system prompt is stable for the whole
  * conversation and provider prompt caches keep hitting.
  * `live`: the sections read the files on every request, so a write is visible on the next turn at
- * the cost of invalidating the prompt cache. Design §4.1.
+ * the cost of invalidating the prompt cache.
  */
 export type MemoryInjection = 'frozen' | 'live';
 
@@ -22,11 +22,11 @@ export interface MemoryConfig {
   reviewEvery: number;
   /** `null`: use each bot's own model; otherwise one model for every review/flush task. */
   reviewModel: { provider: string; modelId: string } | null;
-  /** Reserved for an external `MemoryProvider` (design §8); `null` = built-in file memory only. */
+  /** Reserved for an external `MemoryProvider`; `null` = built-in file memory only. */
   provider: string | null;
 }
 
-/** Defaults from design §10.1 / §3.2. */
+/** Default memory configuration. */
 export const DEFAULT_MEMORY_CONFIG: MemoryConfig = {
   injection: 'frozen',
   limits: MEMORY_LIMITS,
@@ -69,7 +69,7 @@ function coerceModel(raw: unknown): MemoryConfig['reviewModel'] {
 
 /**
  * One bot's memory config: `data/plugins.json` → `memory.config`, then the bot's own
- * `plugins.config.memory` override (design §10.1). Read on every call so a hand edit takes effect
+ * `plugins.config.memory` override. Read on every call so a hand edit takes effect
  * without a restart.
  */
 export function resolveMemoryConfig(bot: BotConfig): MemoryConfig {

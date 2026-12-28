@@ -28,7 +28,6 @@ import { parseSync } from 'oxc-parser';
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SNAPSHOTS = path.join(REPO_ROOT, 'test/__snapshots__/prompts');
 const TERMS_JSON = path.join(REPO_ROOT, 'src/prompts/forbidden-terms.json');
-const GLOSSARY = path.join(REPO_ROOT, 'docs/architecture/prompts.md');
 const FIXTURE_SECTIONS = new Set(['soul', 'workspace-rules', 'user-profile', 'skills']);
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-terms-home-'));
@@ -64,25 +63,6 @@ function readForbidden(): Forbidden[] {
         : new RegExp(escaped, 'g');
     return { word, instead, pattern };
   });
-}
-
-if (fs.existsSync(GLOSSARY)) {
-  // Keep the old optional glossary synced if it comes back.
-  const text = fs.readFileSync(GLOSSARY, 'utf-8');
-  const start = text.indexOf('## 禁用写法');
-  if (start >= 0) {
-    const end = text.indexOf('\n## ', start + 1);
-    const table = text.slice(start, end < 0 ? undefined : end);
-    const docWords = new Set<string>();
-    for (const line of table.split('\n')) {
-      const cells = line.split('|').map((cell) => cell.trim());
-      if (cells.length >= 5 && cells[3]!.startsWith('是')) docWords.add(cells[1]!);
-    }
-    const jsonWords = new Set((JSON.parse(fs.readFileSync(TERMS_JSON, 'utf-8')) as { word: string }[]).map((x) => x.word));
-    for (const w of docWords) {
-      assert.ok(jsonWords.has(w), `旧术语表 md 中的禁用词 ${w} 未同步到 src/prompts/forbidden-terms.json`);
-    }
-  }
 }
 
 const FORBIDDEN = readForbidden();

@@ -5,7 +5,7 @@
  * - `src/kernel/client-bundler.ts`：`buildSharedShim('pi-bot/client', ...)` 生成共享 shim 的导出；
  * - `web/src/plugins/platformModules.ts`：`PiBotClientSdk` 与 `createPlatformModules()` 的运行时对象；
  * - `kernel-plugins/types/pi-bot-client.d.ts`：内核插件客户端类型桥的 ambient 声明；
- * - `docs/kernel-plugins.md` 第 5 节的导出名单。
+ * - `skills/plugin-author/references/kernel-plugins.md` 第 3 节的导出名单。
  *
  * 纯常量契约模块（无 import、无运行时依赖），可同时被服务端与 `web/src` 引用。
  */

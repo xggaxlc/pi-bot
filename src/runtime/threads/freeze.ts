@@ -62,7 +62,7 @@ export async function refreshMemory(state: ThreadServiceState, conversationId: s
     threadDoc.frozenAcp = facts.acp ?? '';
     threadDoc.frozenExtensions = facts.extensions ?? '';
     threadDoc.frozenAt = Date.now();
-    // A reset / compaction / settings change is one of the moments the prompt changes anyway (design §4.1), so
+    // A reset / compaction / settings change is one of the moments the prompt changes anyway, so
     // this is where a skill added to the disk reaches the prompt (K-f). Nothing else re-renders it.
     await freezeSkillIndex(state, tx, conversationIdOf(conversationId), bot.id);
   }, state.background);
