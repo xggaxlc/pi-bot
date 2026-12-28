@@ -44,7 +44,7 @@
 - `pi-bot/client`（导出 `slots`、`panels`、`commands`、`api`、`useSlice`、`useI18n`、`Button`、`Switch`、`ErrorBoundary`、`Hint`、`SegmentedControl`、`cn`、`copyText`、`usePresence`、`defineClientPlugin`、`Surface`、`ConfirmDialog`、`AttachmentList`、`CollapsibleTextBubble`、`EntryTimestamp`、`resolveSafeHttpUrl`、`QrCode`、`ExternalMcpSection`、`toolLabels`、`theme`、`motion`、`AnimatePresence`、`useReducedMotion`、`LayoutGroup`）
 - **`defineClientPlugin({ apply(ctx) })`**（`web/src/plugins/types.ts`）：`ctx` 成员为 `{ pluginId, slots, panels, commands, toolLabels, scope?, config, botConfigs, api, effect }`。
 - **`ctx.slots`**：4 个注册方法 `registerSingle(slot, comp, opts?)`、`registerList(slot, comp, opts?)`、`registerKeyed(slot, key, comp, opts?)`、`registerChain(slot, comp, opts?)`（另含通用 `register(opts)`、`getSingle`/`getList`/`getKeyed`/`getKeyedEntries`/`getChain`、`subscribe`、`getVersion`）；`opts?: { pluginId?, scope?, priority?, order?, meta? }`。
-- **`ctx.panels`**（渲染于通用 `WorkspacePanelDock`）：`register({ id, title, openLabel?, closeLabel?, description?, keywords?, icon, component, defaultWidth?, minWidth?, maxWidthRatio?, showInHeader?, showInCommandPalette?, order?, errorTitle? }): () => void`；另有 `open(id)`、`close(id)`、`toggle(id)`、`isOpen(id)`、`getOpenIds()`、`list()`、`subscribe(fn)`、`getVersion()`。
+- **`ctx.panels`**（渲染于通用 `WorkspacePanelDock`）：`register({ id, title, openLabel?, closeLabel?, description?, keywords?, icon, component, defaultWidth?, minWidth?, maxWidthRatio?, showInHeader?, showInCommandPalette?, order?, errorTitle? }): () => void`（`component` props：`{ open, visible, fullscreen, onClose, onToggleFullscreen, activeBot, conversationId }`，见 `web/src/plugins/workbenchRegistry.ts`）；另有 `open(id)`、`close(id)`、`toggle(id)`、`isOpen(id)`、`getOpenIds()`、`list()`、`subscribe(fn)`、`getVersion()`。
 - **`ctx.commands`**（接入 `CommandPalette`）：`register({ id, label, description?, keywords?, section?: 'actions' | 'navigation', icon?, order?, when?: ({ activeBot }) => boolean, run: () => void }): () => void`；另有 `list()`、`subscribe(fn)`、`getVersion()`。
 - **`ctx.toolLabels`**：`register(toolName, labels: Partial<Record<'zh-Hans' | 'zh-Hant' | 'en', string>>): () => void`、`get(toolName, locale?)`、`subscribe(fn)`、`getVersion()`。
 
@@ -60,6 +60,13 @@
 | `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent? }`；须实现 `meta.hasContent`，避免渲染空底栏） |
 
 > 务必经 **`ctx.slots` / `ctx.panels` / `ctx.commands` / `ctx.toolLabels`** 注册（而非全局单例），以自动绑定 `pluginId`、Bot `scope` 与卸载清理。清理函数必须写成 **`ctx.effect(() => off)`**，绝不要写成 `ctx.effect(off)`。样式优先用宿主 CSS 变量（`var(--bg-surface)`、`var(--border-subtle)`、`var(--text-primary)`、`color-mix(...)`），避免在未知变量上用 Tailwind `/NN` 透明度后缀。
+
+### 主题包注册（`theme`）
+
+- **入口**（从 `'pi-bot/client'` 导入 `theme`，避免重复打包导致注册表分裂；源码 `web/src/lib/theme/{types,runtime,boot,tokens}.ts`）：`theme.registerThemePack(pack: ThemePack): () => void`、`theme.persistThemeBootSnapshot(extraAttrs?: Record<string, string>, extraCss?: string): void`、`theme.setStoredThemePreset(id)` / `theme.useThemePacks()` / `theme.useActiveThemePack()` / `theme.useThemePack()`（另见 `web/src/plugins/platformModules.ts`）；卸载同样走 `ctx.effect(() => off)`。
+- **`ThemePack`**：`{ id: string, label: string, description: string, swatch?: { light: string, dark: string, accent: string }, light: Record<string, string>, dark: Record<string, string>, radii?: { xs?, sm?, md?, lg?, xl?, '2xl'? }, iconPack?: { surface: 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle', shape?: 'squircle' | 'rounded' | 'circle', solidFg?, strokeScale?, duotoneFillOpacity? }, chrome?: { cardTopAccent?: boolean }, css?: string }`。
+- **作用域与结构 CSS**：`pack.css`（及 `chrome.cardTopAccent` 自动顶条规则）挂单个 `<style data-theme-pack-css="<id>">`，选择器一律以 `[data-theme-preset="<id>"]`（深色叠 `:root.dark[data-theme-preset="<id>"]`）限定；不要高特异性覆写整段 `box-shadow` 盖掉 `ring-*` / `focus-visible:ring-*`。
+- **首屏快照与上限**（`web/src/lib/theme/boot.ts`）：快照存 `localStorage['pibot:skin-boot']`（镜像 `pibot:theme-tokens`，CSS 镜像 `pibot:skin-boot.css`），结构 CSS 字段名为 `css`（不再写入旧 `bootCss`）；`SKIN_BOOT_MAX_BYTES = 192 * 1024`（192 KiB）、`SKIN_BOOT_CSS_MAX_BYTES = 96 * 1024`（96 KiB）、未注册主题异步加载宽限 `UNREGISTERED_THEME_PACK_GRACE_MS = 3000`（ms）。主动注销当前主题立即清快照回落 `base`。HSL 桥接变量未显式提供时由 `resolvePackVars` 自动推导；`data-skin` / `data-skin-*` / `data-pb-*`（不含 `data-pb-transitioning`）随快照恢复。设计规则与对比度要求见 [DESIGN.md](../../../DESIGN.md)。
 
 ## 4. 启停默认值、超时、依赖与安全边界
 
