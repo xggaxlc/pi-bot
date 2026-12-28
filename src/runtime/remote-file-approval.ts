@@ -3,6 +3,7 @@ import { resolveRemoteEnvironment, type RemoteEnvironmentConfig } from '../domai
 import { normalizeToolPath, resolveRemoteFsScope } from '../domain/path-normalize.js';
 import type { Capability } from '../domain/security.js';
 import { matchSensitivePath } from '../domain/sensitive-path.js';
+import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import type { Decision } from './approval-helpers.js';
 
 export const REMOTE_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
@@ -80,7 +81,7 @@ export function precheckRemoteFileCall(
       ok: false,
       ...(rawMachine ? { machine: rawMachine } : {}),
       capability: outsideCap,
-      reason: error instanceof Error ? error.message : String(error),
+      reason: neutralizeIdentityPrefixes(error instanceof Error ? error.message : String(error)),
     };
   }
 
@@ -90,7 +91,7 @@ export function precheckRemoteFileCall(
       ok: false,
       machine: envConfig.id,
       capability: outsideCap,
-      reason: `远程机器 "${envConfig.id}" 的工作目录 cwd（${String(scopeRoot || '')}）不是 POSIX 绝对路径，远程文件工具仅支持以 "/" 开头的 POSIX 工作目录。`,
+      reason: `远程机器 "${neutralizeIdentityPrefixes(envConfig.id)}" 的工作目录 cwd（${neutralizeIdentityPrefixes(String(scopeRoot || ''))}）不是 POSIX 绝对路径，远程文件工具仅支持以 "/" 开头的 POSIX 工作目录。`,
     };
   }
 
@@ -114,7 +115,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: insideCap,
-        reason: `策略禁止访问远程敏感路径（${rootSensitive.label}）：[ssh:${envConfig.id}] ${target}`,
+        reason: `策略禁止访问远程敏感路径（${rootSensitive.label}）：[ssh:${neutralizeIdentityPrefixes(envConfig.id)}] ${neutralizeIdentityPrefixes(target)}`,
       };
     }
   } else if (typeof rawPath !== 'string') {
@@ -139,7 +140,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `已拒绝：远程文件工具不支持 "~" 路径（避免被展开成本机家目录），请填写相对工作目录 "${scopeRoot}" 的路径或远端 POSIX 绝对路径。`,
+        reason: `已拒绝：远程文件工具不支持 "~" 路径（避免被展开成本机家目录），请填写相对工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
       };
     }
     if (/^file:/i.test(normalizedArg)) {
@@ -147,7 +148,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `已拒绝：远程文件工具不支持 file:// URI，请填写相对工作目录 "${scopeRoot}" 的路径或远端 POSIX 绝对路径。`,
+        reason: `已拒绝：远程文件工具不支持 file:// URI，请填写相对工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
       };
     }
     const scope = resolveRemoteFsScope(scopeRoot, rawPath);
@@ -157,7 +158,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `已拒绝：路径越界。远程文件工具仅允许访问机器 "${envConfig.id}" 登记的工作目录 "${scopeRoot}" 之内的文件（收到：${rawPath}）。`,
+        reason: `已拒绝：路径越界。远程文件工具仅允许访问机器 "${neutralizeIdentityPrefixes(envConfig.id)}" 登记的工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 之内的文件（收到：${neutralizeIdentityPrefixes(rawPath)}）。`,
       };
     }
     const sensitive = matchSensitivePath(normalizedArg) ?? matchSensitivePath(target);
@@ -166,7 +167,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: insideCap,
-        reason: `策略禁止访问远程敏感路径（${sensitive.label}）：[ssh:${envConfig.id}] ${target}`,
+        reason: `策略禁止访问远程敏感路径（${sensitive.label}）：[ssh:${neutralizeIdentityPrefixes(envConfig.id)}] ${neutralizeIdentityPrefixes(target)}`,
       };
     }
   }

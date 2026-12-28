@@ -4,7 +4,7 @@ import { defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { isPosixPathInside } from '../domain/path-normalize.js';
-import { matchSensitivePath, REMOTE_SENSITIVE_RG_SKIP_GLOBS } from '../domain/sensitive-path.js';
+import { matchRemoteSensitivePath, REMOTE_SENSITIVE_RG_SKIP_GLOBS } from '../domain/sensitive-path.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   isRemoteFileTool,
@@ -28,6 +28,7 @@ import { executeEditWithOptions } from './coding/file-tools.js';
 import { executeGlobWithOptions } from './coding/glob-tool.js';
 import { executeGrepWithOptions } from './coding/grep-tool.js';
 import { createRemoteSensitiveGuard } from './coding/secrets-guard.js';
+import { sanitizeRemoteGrepStderr } from './remote-grep-stderr.js';
 
 export {
   isRemoteFileTool,
@@ -35,6 +36,7 @@ export {
   REMOTE_FILE_TOOL_NAMES,
   REMOTE_READ_TOOL_NAMES,
   REMOTE_WRITE_TOOL_NAMES,
+  sanitizeRemoteGrepStderr,
   type RemoteFileToolName,
 };
 
@@ -43,190 +45,18 @@ export const ACP_REMOTE_FILE_MAX_BYTES = 50 * 1024;
 
 const MAX_CANONICAL_DEPTH = 64;
 
-const PATH_ERROR_REASON_SOURCE =
-  '(?:Permission denied|No such file|Is a directory|Not a directory|Too many levels|Invalid argument|File name too long|Input\\/output error|Operation not permitted|Access is denied|.*\\(os error\\s+\\d+\\))';
-const PATH_ERROR_REASON_RE = new RegExp(`^${PATH_ERROR_REASON_SOURCE}`, 'i');
-const INVALID_PATH_REASON_RE = new RegExp(`^(?:denied\\b|${PATH_ERROR_REASON_SOURCE})`, 'i');
-const NON_PATH_CANDIDATE_RE = /^(?:warning:|error:|error\s+parsing\s+)/i;
-const RG_REGEX_ERROR_START_RE = /^(?:rg:\s+)?regex parse error:/i;
-const RG_GLOB_ERROR_START_RE = /^rg:\s+error parsing glob\s+'/i;
-const RG_GLOB_ERROR_SINGLE_RE = new RegExp(
-  `^rg:\\s+error parsing glob\\s+'.+':\\s+(?!${PATH_ERROR_REASON_SOURCE}).+$`,
-  'i',
-);
-const RG_GLOB_ERROR_CLOSE_RE = new RegExp(`':\\s+(?!${PATH_ERROR_REASON_SOURCE}).+$`, 'i');
-const RG_GLOB_ERROR_OS_ERROR_RE = new RegExp(`^rg:\\s+error parsing glob\\s+'.+':\\s+${PATH_ERROR_REASON_SOURCE}`, 'i');
-const RG_CALLER_DIAGNOSTIC_RE =
-  /^rg:\s+(?:unrecognized flag|error parsing flag|invalid value|unexpected argument|found argument|the argument|a value is required for|missing value for)\b/i;
-const RG_IO_ERROR_PREFIX_RE = /^rg:\s+IO error for operation on\s+/i;
-const RG_INVALID_PATH_PREFIX_RE = /^rg:\s+invalid path\s+/i;
-const RG_PREFIX_RE = /^rg:\s+/i;
-const QUOTED_SEGMENT_RE = /'([^']+)'|"([^"]+)"|`([^`]+)`/g;
-
-function isSensitivePathCandidate(raw: string): boolean {
-  const cleaned = raw.trim().replace(/^['"`(]+|['"`),.;:]+$/g, '');
-  if (!cleaned) return false;
-  return matchSensitivePath(cleaned) !== undefined;
-}
-
-function hasPathErrorReasonAfterLastColon(line: string): boolean {
-  const idx = line.lastIndexOf(':');
-  if (idx === -1) return false;
-  const afterColon = line.slice(idx + 1);
-  if (!/^\s/.test(afterColon)) return false;
-  return PATH_ERROR_REASON_RE.test(afterColon.trimStart());
-}
-
-function isCallerDiagnosticLine(line: string): boolean {
-  if (RG_GLOB_ERROR_SINGLE_RE.test(line)) return true;
-  if (!RG_CALLER_DIAGNOSTIC_RE.test(line)) return false;
-  return !hasPathErrorReasonAfterLastColon(line);
-}
-
-function matchesPrefixedSensitivePathError(body: string, reasonRe: RegExp): boolean {
-  let idx = body.indexOf(':');
-  while (idx !== -1) {
-    const afterColon = body.slice(idx + 1);
-    if (/^\s/.test(afterColon)) {
-      const candidate = body.slice(0, idx);
-      const reason = afterColon.trimStart();
-      if (!NON_PATH_CANDIDATE_RE.test(candidate.trim()) && reasonRe.test(reason) && isSensitivePathCandidate(candidate)) {
-        return true;
-      }
-    }
-    idx = body.indexOf(':', idx + 1);
-  }
-  return false;
-}
-
-function isConfirmedSensitivePathError(line: string): boolean {
-  const ioMatch = RG_IO_ERROR_PREFIX_RE.exec(line);
-  if (ioMatch && matchesPrefixedSensitivePathError(line.slice(ioMatch[0].length), PATH_ERROR_REASON_RE)) {
-    return true;
-  }
-  const invalidPathMatch = RG_INVALID_PATH_PREFIX_RE.exec(line);
-  if (invalidPathMatch && matchesPrefixedSensitivePathError(line.slice(invalidPathMatch[0].length), INVALID_PATH_REASON_RE)) {
-    return true;
-  }
-  const rgMatch = RG_PREFIX_RE.exec(line);
-  if (rgMatch) {
-    return matchesPrefixedSensitivePathError(line.slice(rgMatch[0].length), PATH_ERROR_REASON_RE);
-  }
-  return matchesPrefixedSensitivePathError(line, PATH_ERROR_REASON_RE);
-}
-
-function lineMightReferenceSensitivePath(line: string): boolean {
-  if (isSensitivePathCandidate(line)) return true;
-  for (const match of line.matchAll(QUOTED_SEGMENT_RE)) {
-    const quoted = match[1] ?? match[2] ?? match[3];
-    if (quoted && isSensitivePathCandidate(quoted)) return true;
-  }
-  const body = line.replace(RG_PREFIX_RE, '');
-  let idx = body.indexOf(':');
-  while (idx !== -1) {
-    if (/^\s/.test(body.slice(idx + 1)) && isSensitivePathCandidate(body.slice(0, idx))) {
-      return true;
-    }
-    idx = body.indexOf(':', idx + 1);
-  }
-  for (const token of line.split(/\s+/)) {
-    if (isSensitivePathCandidate(token)) return true;
-  }
-  return false;
-}
-
-/**
- * Strips confirmed sensitive-path access error lines from remote `rg` stderr while preserving
- * caller diagnostics (glob/regex/flag parse errors) and non-sensitive errors.
- * Returns `undefined` ONLY when every non-empty stderr line was a confirmed sensitive-path
- * access error; returns `''` when uncertain sensitive-looking lines were redacted or stderr
- * had no remaining content so callers still fail closed with `isError: true`.
- */
-export function sanitizeRemoteGrepStderr(stderr: string): string | undefined {
-  const lines = stderr.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  const kept: string[] = [];
-  let droppedSensitivePathError = false;
-  let droppedUncertain = false;
-  let inRegexErrorBlock = false;
-  let inRegexFence = false;
-  let inGlobErrorBlock = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (inGlobErrorBlock) {
-      kept.push(line);
-      if (RG_GLOB_ERROR_CLOSE_RE.test(trimmed)) inGlobErrorBlock = false;
-      continue;
-    }
-    if (!trimmed) {
-      if (kept.length > 0 && inRegexErrorBlock) kept.push(line);
-      continue;
-    }
-    if (RG_REGEX_ERROR_START_RE.test(trimmed)) {
-      inRegexErrorBlock = true;
-      inRegexFence = false;
-      kept.push(line);
-      continue;
-    }
-    if (inRegexErrorBlock) {
-      if (/^~+$/.test(trimmed)) {
-        inRegexFence = !inRegexFence;
-        kept.push(line);
-        continue;
-      }
-      if (inRegexFence) {
-        if (RG_PREFIX_RE.test(line)) {
-          inRegexFence = false;
-          inRegexErrorBlock = false;
-        } else {
-          kept.push(line);
-          continue;
-        }
-      } else if (/^\s/.test(line) || /^\d+:/.test(trimmed) || /^\^+$/.test(trimmed) || /^error:/i.test(trimmed)) {
-        kept.push(line);
-        continue;
-      } else {
-        inRegexErrorBlock = false;
-      }
-    }
-    if (isCallerDiagnosticLine(trimmed)) {
-      kept.push(line);
-      continue;
-    }
-    if (RG_GLOB_ERROR_START_RE.test(trimmed) && !RG_GLOB_ERROR_OS_ERROR_RE.test(trimmed)) {
-      inGlobErrorBlock = true;
-      kept.push(line);
-      continue;
-    }
-    if (isConfirmedSensitivePathError(trimmed)) {
-      droppedSensitivePathError = true;
-      continue;
-    }
-    if (lineMightReferenceSensitivePath(trimmed)) {
-      droppedUncertain = true;
-      continue;
-    }
-    kept.push(line);
-  }
-
-  while (kept.length > 0 && !kept.at(-1)!.trim()) kept.pop();
-  const result = kept.join('\n').trim();
-  if (!result) {
-    return droppedSensitivePathError && !droppedUncertain ? undefined : '';
-  }
-  return result;
-}
-
 function formatRemotePathError(
   machineId: string,
   targetLabel: string,
   error: { code: string; message?: string },
 ): string {
+  const safeMachine = neutralizeIdentityPrefixes(machineId);
+  const safeTarget = neutralizeIdentityPrefixes(targetLabel);
   const detail = error.message ? ` — ${neutralizeIdentityPrefixes(error.message)}` : '';
   if (error.code === 'unknown') {
-    return `连接远程机器 "${machineId}" 失败，无法访问远端路径 "${targetLabel}"（错误：${error.code}${detail}）。`;
+    return `连接远程机器 "${safeMachine}" 失败，无法访问远端路径 "${safeTarget}"（错误：${error.code}${detail}）。`;
   }
-  return `无法访问远端路径 "${targetLabel}"（机器 "${machineId}"，错误：${error.code}${detail}）。`;
+  return `无法访问远端路径 "${safeTarget}"（机器 "${safeMachine}"，错误：${error.code}${detail}）。`;
 }
 
 function isExternalWrappedTool(toolName: RemoteFileToolName): toolName is 'remote_read' | 'remote_grep' | 'remote_glob' {
@@ -285,7 +115,7 @@ export async function verifyRemoteCanonicalTarget(
   if (!canonicalRoot.startsWith('/')) {
     return {
       ok: false,
-      reason: `已拒绝：远程工作目录 "${scopeRoot}" 解析出的真实路径 "${neutralizeIdentityPrefixes(canonicalRoot)}" 不是 POSIX 绝对路径。`,
+      reason: `已拒绝：远程工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 解析出的真实路径 "${neutralizeIdentityPrefixes(canonicalRoot)}" 不是 POSIX 绝对路径。`,
     };
   }
 
@@ -313,12 +143,12 @@ export async function verifyRemoteCanonicalTarget(
       if (info.value.kind === 'symlink') {
         return {
           ok: false,
-          reason: `已拒绝：远端路径 "${current}" 是悬空软链，无法确认真实位置（机器 "${machineId}"）。`,
+          reason: `已拒绝：远端路径 "${neutralizeIdentityPrefixes(current)}" 是悬空软链，无法确认真实位置（机器 "${neutralizeIdentityPrefixes(machineId)}"）。`,
         };
       }
       return {
         ok: false,
-        reason: `已拒绝：远端路径 "${current}" 状态变化无法确认真实位置（机器 "${machineId}"）。`,
+        reason: `已拒绝：远端路径 "${neutralizeIdentityPrefixes(current)}" 状态变化无法确认真实位置（机器 "${neutralizeIdentityPrefixes(machineId)}"）。`,
       };
     }
     if (info.error.code !== 'not_found') {
@@ -331,7 +161,7 @@ export async function verifyRemoteCanonicalTarget(
     if (current === '/') {
       return {
         ok: false,
-        reason: `已拒绝：远端路径 "${target}" 找不到已存在的上级目录（机器 "${machineId}"）。`,
+        reason: `已拒绝：远端路径 "${neutralizeIdentityPrefixes(target)}" 找不到已存在的上级目录（机器 "${neutralizeIdentityPrefixes(machineId)}"）。`,
       };
     }
     tails.unshift(path.posix.basename(current));
@@ -339,7 +169,7 @@ export async function verifyRemoteCanonicalTarget(
     if (parent === current) {
       return {
         ok: false,
-        reason: `已拒绝：无法向上解析远端路径 "${target}"（机器 "${machineId}"）。`,
+        reason: `已拒绝：无法向上解析远端路径 "${neutralizeIdentityPrefixes(target)}"（机器 "${neutralizeIdentityPrefixes(machineId)}"）。`,
       };
     }
     current = parent;
@@ -348,20 +178,20 @@ export async function verifyRemoteCanonicalTarget(
   if (!canonicalTarget || !canonicalTarget.startsWith('/')) {
     return {
       ok: false,
-      reason: `已拒绝：远端路径 "${target}" 解析超出层级上限或不是 POSIX 绝对路径（机器 "${machineId}"）。`,
+      reason: `已拒绝：远端路径 "${neutralizeIdentityPrefixes(target)}" 解析超出层级上限或不是 POSIX 绝对路径（机器 "${neutralizeIdentityPrefixes(machineId)}"）。`,
     };
   }
   if (!isPosixPathInside(canonicalRoot, canonicalTarget)) {
     return {
       ok: false,
-      reason: `已拒绝：远端真实路径越界（可能经软链跳出工作目录）。机器 "${machineId}" 仅允许 "${canonicalRoot}" 之内。`,
+      reason: `已拒绝：远端真实路径越界（可能经软链跳出工作目录）。机器 "${neutralizeIdentityPrefixes(machineId)}" 仅允许 "${neutralizeIdentityPrefixes(canonicalRoot)}" 之内。`,
     };
   }
-  const sensitive = matchSensitivePath(canonicalTarget);
+  const sensitive = matchRemoteSensitivePath(canonicalTarget);
   if (sensitive) {
     return {
       ok: false,
-      reason: `策略禁止访问远程敏感路径（${sensitive.label}，解析后命中）：[ssh:${machineId}] ${canonicalTarget}`,
+      reason: `策略禁止访问远程敏感路径（${sensitive.label}，解析后命中）：[ssh:${neutralizeIdentityPrefixes(machineId)}] ${neutralizeIdentityPrefixes(canonicalTarget)}`,
     };
   }
   return { ok: true, canonicalRoot, canonicalTarget };
@@ -393,7 +223,7 @@ function appendDiagnostics(
   ];
   for (const diag of allDiags) {
     if (diag && typeof diag.message === 'string' && diag.message.trim()) {
-      const msg = diag.message.trim();
+      const msg = neutralizeIdentityPrefixes(diag.message.trim());
       if (!diagLines.includes(msg)) diagLines.push(msg);
     }
   }
@@ -401,7 +231,7 @@ function appendDiagnostics(
   return [...blocks, { type: 'text', text: diagLines.join('\n') }];
 }
 
-function wrapAndBoundResult(input: {
+export function wrapAndBoundResult(input: {
   toolName: RemoteFileToolName;
   machineId: string;
   canonicalTarget: string;
@@ -531,7 +361,7 @@ export async function executeRemoteFileTool(
       output: [
         {
           type: 'text',
-          text: `无法连接到远程机器 "${checked.envConfig.id}"：${error instanceof Error ? error.message : String(error)}`,
+          text: `无法连接到远程机器 "${neutralizeIdentityPrefixes(checked.envConfig.id)}"：${neutralizeIdentityPrefixes(error instanceof Error ? error.message : String(error))}`,
         },
       ],
       isError: true,

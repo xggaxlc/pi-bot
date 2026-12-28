@@ -1,3 +1,7 @@
+import path from 'node:path';
+import { PATHS } from '../config.js';
+import { isPosixPathInside, realpathIfExists } from './path-normalize.js';
+
 /**
  * Sensitive file/path matching rules shared between `RiskClassifier`,
  * and remote file tool guards (`createRemoteSensitiveGuard`).
@@ -59,4 +63,37 @@ export function matchSensitivePath(candidate: string): { label: string; reason: 
     }
   }
   return undefined;
+}
+
+const HOST_SECRETS_LABEL = 'pi-bot secrets (host PI_BOT_DATA)';
+
+/**
+ * Builds a matcher for the host's exact `PATHS.secrets` POSIX root (and its realpath when present)
+ * so custom `PI_BOT_DATA` vaults are protected without blanket-banning every project `secrets/` dir.
+ */
+export function createHostSecretsPathMatcher(): (candidate: string) => { label: string; reason: string } | undefined {
+  const resolved = path.resolve(PATHS.secrets);
+  const real = realpathIfExists(resolved);
+  const roots = [...new Set([resolved, ...(real ? [real] : [])])]
+    .map((root) => root.replace(/\\/g, '/'))
+    .filter((root) => root.startsWith('/'));
+  if (roots.length === 0) return () => undefined;
+  return (candidate: string) => {
+    const cleaned = candidate.replace(/\\/g, '/');
+    if (!cleaned.startsWith('/')) return undefined;
+    for (const root of roots) {
+      if (isPosixPathInside(root, cleaned)) {
+        return { label: HOST_SECRETS_LABEL, reason: `${HOST_SECRETS_LABEL}: ${candidate}` };
+      }
+    }
+    return undefined;
+  };
+}
+
+/**
+ * Remote execution-time sensitive path check: combines shared `SENSITIVE_PATH_RULES` with the
+ * host's exact `PATHS.secrets` POSIX path and subpaths (for custom `PI_BOT_DATA`).
+ */
+export function matchRemoteSensitivePath(candidate: string): { label: string; reason: string } | undefined {
+  return matchSensitivePath(candidate) ?? createHostSecretsPathMatcher()(candidate);
 }
