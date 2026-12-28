@@ -2,7 +2,8 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import type { RemoteExecutionEnv } from '@earendil-works/pi-env';
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { loadEnvironments, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import { loadEnvironments, resolveRemoteEnvironment, type RemoteEnvironmentConfig } from '../domain/environments.js';
+import { createRemoteFileTools } from './remote-files.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
@@ -10,46 +11,7 @@ import { wrapExternal } from '../security/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 
-function formatMachineCandidates(envs: Record<string, RemoteEnvironmentConfig>): {
-  candidateList: string;
-  first: string;
-} {
-  const candidates = Object.keys(envs);
-  return {
-    candidateList: candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）',
-    first: candidates[0] ?? 'dev-vps',
-  };
-}
-
-function looksLikeShellCommand(value: string): boolean {
-  return /[\s/\\;\n|]|&&/.test(value);
-}
-
-export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
-  const envs = loadEnvironments();
-  if (!machine || !machine.trim()) {
-    const { candidateList, first } = formatMachineCandidates(envs);
-    throw new Error(
-      `参数错误：machine 不能为空，请指定远程机器 ID。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
-    );
-  }
-  const env = envs[machine];
-  if (!env) {
-    const { candidateList, first } = formatMachineCandidates(envs);
-    if (looksLikeShellCommand(machine)) {
-      const normalized = machine.trim().replace(/\s+/g, ' ');
-      const preview = normalized.length > 60 ? `${normalized.slice(0, 57)}...` : normalized;
-      throw new Error(
-        `参数错误：machine="${preview}" 看起来像 Shell 命令，而不是远程机器 ID。请把机器 ID 填在 machine，命令填在 command。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
-      );
-    }
-    throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
-  }
-  if (env.enabled === false) {
-    throw new Error(`远程机器环境 "${machine}" 已停用`);
-  }
-  return env;
-}
+export { resolveRemoteEnvironment };
 
 export function formatEnvListText(): string {
   const envs = Object.values(loadEnvironments());
@@ -379,9 +341,12 @@ export function createRemoteTools(services: PluginServices) {
     },
   });
 
+  const fileTools = createRemoteFileTools(services);
+
   return {
     envList,
     remoteBash,
+    ...fileTools,
   };
 }
 
@@ -392,6 +357,11 @@ export function createRemoteToolsPlugin(services: PluginServices) {
     tools: [
       tools.envList,
       tools.remoteBash,
+      tools.remoteRead,
+      tools.remoteEdit,
+      tools.remoteWrite,
+      tools.remoteGrep,
+      tools.remoteGlob,
     ],
   });
 }

@@ -48,6 +48,7 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       hasIdentityFile: Boolean(env.identityFile),
       enabled: env.enabled !== false,
       ...(env.readOnly === true ? { readOnly: true } : {}),
+      allowFileWrite: env.allowFileWrite !== false,
       ...(env.protectedPaths?.length ? { protectedPaths: env.protectedPaths } : {}),
       // 人工核对过的指纹记录（D139）：只用于展示“已核对”与接受时间，可靠性仍以 known_hosts 为准。
       ...(env.hostKey ? { hostKey: env.hostKey } : {}),
@@ -68,9 +69,32 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     const id = c.req.param('id');
     const body = (await parseJsonBody(c, upsertEnvironmentSchema, { fallback: {} })) as Partial<RemoteEnvironmentConfig>;
     const existing = getEnvironment(id);
+    const hasField = (key: string) => {
+      const value = (body as Record<string, unknown>)[key];
+      return Object.hasOwn(body, key) && value !== undefined && value !== null;
+    };
+    const hasAllowFileWrite = hasField('allowFileWrite');
+    const hasReadOnly = hasField('readOnly');
+    const hasProtectedPaths = hasField('protectedPaths');
+    const { allowFileWrite: _aw, readOnly: _ro, protectedPaths: _pp, ...restBody } = body;
     const candidate = {
       ...(existing?.identityFile ? { identityFile: existing.identityFile } : {}),
-      ...body,
+      ...restBody,
+      ...(hasAllowFileWrite
+        ? { allowFileWrite: body.allowFileWrite }
+        : existing?.allowFileWrite === false
+          ? { allowFileWrite: false }
+          : {}),
+      ...(hasReadOnly
+        ? { readOnly: body.readOnly }
+        : existing?.readOnly === true
+          ? { readOnly: true }
+          : {}),
+      ...(hasProtectedPaths
+        ? { protectedPaths: body.protectedPaths }
+        : existing?.protectedPaths?.length
+          ? { protectedPaths: existing.protectedPaths }
+          : {}),
       id,
     };
     try {

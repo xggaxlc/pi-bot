@@ -133,6 +133,18 @@ export interface CollectedToolPaths {
   truncated: boolean;
 }
 
+export interface ExemptRecordPathField {
+  /** Exact object reference whose own `key` property is exempted from scanning (never copies or sibling keys). */
+  record: Record<string, unknown>;
+  key: string;
+}
+
+export interface CollectToolPathStringsOptions {
+  exemptPathField?: ExemptRecordPathField;
+  /** Ownership-only exemption for a remote file tool echoing the exact same remote `args.path` inside `locations`. */
+  exemptLocationExact?: string;
+}
+
 /**
  * Every string in the call that sits under a path-shaped key, **as the tool spelled it** (not yet resolved).
  *
@@ -142,6 +154,7 @@ export interface CollectedToolPaths {
 export function collectToolPathStrings(
   rawInput: Record<string, unknown> | undefined,
   locations: Array<{ path?: string | null }> | null | undefined,
+  options?: CollectToolPathStringsOptions,
 ): CollectedToolPaths {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -167,6 +180,9 @@ export function collectToolPathStrings(
     if (depth > PATH_SCAN_MAX_DEPTH || visited.has(rec)) return;
     visited.add(rec);
     for (const key of PATH_SCAN_KEYS) {
+      if (options?.exemptPathField && rec === options.exemptPathField.record && key === options.exemptPathField.key) {
+        continue;
+      }
       push(rec[key]);
     }
     for (const arrayKey of PATH_SCAN_ARRAY_KEYS) {
@@ -184,7 +200,12 @@ export function collectToolPathStrings(
     scanRecord(rawInput, 0);
   }
   if (Array.isArray(locations)) {
-    for (const loc of locations) push(loc?.path);
+    for (const loc of locations) {
+      if (options?.exemptLocationExact !== undefined && loc?.path === options.exemptLocationExact) {
+        continue;
+      }
+      push(loc?.path);
+    }
   }
   return { paths: out, truncated };
 }
@@ -206,6 +227,7 @@ export function extractPaths(
 export function collectSecretsCheckCandidates(
   rawInput: unknown,
   locations: Array<{ path?: string | null }> | null | undefined,
+  options?: { exemptPathField?: ExemptRecordPathField },
 ): string[] {
   const out: string[] = [];
   const seen = new Set<object>();
@@ -233,7 +255,11 @@ export function collectSecretsCheckCandidates(
       }
       return;
     }
-    for (const v of Object.values(value as Record<string, unknown>)) {
+    const rec = value as Record<string, unknown>;
+    for (const [k, v] of Object.entries(rec)) {
+      if (options?.exemptPathField && rec === options.exemptPathField.record && k === options.exemptPathField.key) {
+        continue;
+      }
       walk(v, depth + 1);
       if (out.length >= SECRETS_SCAN_MAX_STRINGS) break;
     }

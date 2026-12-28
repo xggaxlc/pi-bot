@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { isPathInside, realpathIfExists, resolveCanonicalPath, samePath } from '../../domain/path-normalize.js';
+import { createHostSecretsPathMatcher, matchSensitivePath } from '../../domain/sensitive-path.js';
 
 export interface SecretsGuard {
   isHiddenAbs: (absPath: string) => boolean;
@@ -20,6 +21,30 @@ export interface SecretsGuard {
  */
 export function tryRealpath(target: string): string {
   return realpathIfExists(target) ?? resolveCanonicalPath(target);
+}
+
+/**
+ * Sensitive-path guard dedicated to the explicit `remote_*` file tools.
+ * Kept separate from `createSecretsGuard(envId)` so session-bound remote environments
+ * retain their existing `grep` / `glob` / `list_dir` behaviour.
+ */
+export function createRemoteSensitiveGuard(): SecretsGuard {
+  const normalizePosix = (value: string) => value.replace(/\\/g, '/');
+  const matchHostSecrets = createHostSecretsPathMatcher();
+  const isHiddenRemote = (candidate: string): boolean => {
+    const normalized = normalizePosix(candidate);
+    return matchSensitivePath(normalized) !== undefined || matchHostSecrets(normalized) !== undefined;
+  };
+  return {
+    isHiddenAbs: (absPath: string) => isHiddenRemote(absPath),
+    isHiddenEntry: (absDir: string, entryName: string) =>
+      isHiddenRemote(path.posix.join(normalizePosix(absDir), normalizePosix(entryName))) ||
+      isHiddenRemote(entryName),
+    isHiddenRel: (absRoot: string, relPath: string) => {
+      const rel = normalizePosix(relPath);
+      return isHiddenRemote(rel) || isHiddenRemote(path.posix.resolve(normalizePosix(absRoot), rel));
+    },
+  };
 }
 
 export async function createSecretsGuard(envId: string): Promise<SecretsGuard> {

@@ -322,12 +322,12 @@ function extractFailedOldText(args: unknown, errorMessage: string): string | und
   return undefined;
 }
 
-async function buildEditMismatchHint(
+async function buildEditMismatchMatch(
   env: ExecutionEnv,
   rawPath: string,
   oldText: string,
   ctx: Parameters<typeof upstreamEdit.execute>[2],
-): Promise<string | undefined> {
+): Promise<ClosestSnippetMatch | undefined> {
   try {
     const normalizedPath = normalizeToolPath(rawPath);
     const absRes = await env.absolutePath(normalizedPath, ctx);
@@ -337,11 +337,42 @@ async function buildEditMismatchHint(
     if (info.value.size > EDIT_FUZZY_MAX_FILE_BYTES) return undefined;
     const readRes = await env.readTextFile(absPath, ctx);
     if (!readRes.ok) return undefined;
-    const match = findClosestSnippet(readRes.value, oldText);
-    if (!match) return undefined;
-    return `最接近的位置（第 ${match.startLine}–${match.endLine} 行，请核对缩进与上下文后重试）：\n${match.snippet}`;
+    return findClosestSnippet(readRes.value, oldText);
   } catch {
     return undefined;
+  }
+}
+
+export interface EditExecuteOptions {
+  formatMismatchError?: (baseMessage: string, match: ClosestSnippetMatch) => string;
+}
+
+export async function executeEditWithOptions(
+  args: Parameters<typeof upstreamEdit.execute>[0],
+  api: Parameters<typeof upstreamEdit.execute>[1],
+  ctx: Parameters<typeof upstreamEdit.execute>[2],
+  options?: EditExecuteOptions,
+) {
+  try {
+    // Non-UTF-8 text: edit the decoded text and write it back in its own encoding, or refuse explicitly. The pre-fix
+    // path read the file as lossy UTF-8 and rewrote every Chinese character as U+FFFD as soon as oldText matched.
+    const legacy = await executeEditWithLegacyText(upstreamEdit, args, api, ctx);
+    if (legacy !== undefined) return legacy as Awaited<ReturnType<typeof upstreamEdit.execute>>;
+    return await upstreamEdit.execute(args, api, ctx);
+  } catch (error) {
+    if (error instanceof Error && api.env && EDIT_NOT_FOUND_PATTERN.test(error.message)) {
+      const failedOldText = extractFailedOldText(args, error.message);
+      if (failedOldText) {
+        const match = await buildEditMismatchMatch(api.env, args.path, failedOldText, ctx);
+        if (match) {
+          const formatted = options?.formatMismatchError
+            ? options.formatMismatchError(error.message, match)
+            : `${error.message}\n\n最接近的位置（第 ${match.startLine}–${match.endLine} 行，请核对缩进与上下文后重试）：\n${match.snippet}`;
+          throw new Error(formatted, { cause: error });
+        }
+      }
+    }
+    throw error;
   }
 }
 
@@ -365,26 +396,7 @@ export const editTool: typeof upstreamEdit = {
     },
     { open: true },
   ),
-  execute: async (args, api, ctx) => {
-    try {
-      // Non-UTF-8 text: edit the decoded text and write it back in its own encoding, or refuse explicitly. The pre-fix
-      // path read the file as lossy UTF-8 and rewrote every Chinese character as U+FFFD as soon as oldText matched.
-      const legacy = await executeEditWithLegacyText(upstreamEdit, args, api, ctx);
-      if (legacy !== undefined) return legacy as Awaited<ReturnType<typeof upstreamEdit.execute>>;
-      return await upstreamEdit.execute(args, api, ctx);
-    } catch (error) {
-      if (error instanceof Error && api.env && EDIT_NOT_FOUND_PATTERN.test(error.message)) {
-        const failedOldText = extractFailedOldText(args, error.message);
-        if (failedOldText) {
-          const hint = await buildEditMismatchHint(api.env, args.path, failedOldText, ctx);
-          if (hint) {
-            throw new Error(`${error.message}\n\n${hint}`, { cause: error });
-          }
-        }
-      }
-      throw error;
-    }
-  },
+  execute: async (args, api, ctx) => executeEditWithOptions(args, api, ctx),
 };
 
 interface ListArgs {

@@ -86,7 +86,7 @@
 - swarm (builtin): Swarm 多成员编排：主对话明确要求或 /skill 调用时 create，独立协调者会话（swc:<swarmId>）驱动，按块并行、直接交接、复用成员与受控分裂，最终验收 close。
 </skills>
 
-=== system · instructions（5371 字符）===
+=== system · instructions（5442 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -122,7 +122,7 @@ Swarm 板面循环由独立协调者会话处理，不用逐条复述；常规�
 - 定时任务：routine_create / routine_update / routine_pause / routine_resume / routine_delete / routine_run_now / routine_cancel_run / routine_history
 - 提醒与跟进：followup_set/followup_cancel/followup_list（设置、取消与查看当前对话的定时跟进提醒）
 - 后台命令：bg_job_list/bg_job_logs/bg_job_stop（查看后台命令状态、读取输出日志或终止后台命令）
-- 远程机器执行：env_list
+- 远程机器执行：env_list / remote_read / remote_edit / remote_write / remote_grep / remote_glob
 - 记忆与知识：session_read
 - 沟通与投递：share_workspace / list_secrets / list_bots
 - 技能扩展：skill_list / skill_save / skill_promote

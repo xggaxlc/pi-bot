@@ -104,6 +104,11 @@ export function validateEnvironmentConfig(config: unknown): asserts config is Re
     throw new Error('只读标记 (readOnly) 必须是布尔值');
   }
 
+  // allowFileWrite
+  if (c.allowFileWrite !== undefined && c.allowFileWrite !== null && typeof c.allowFileWrite !== 'boolean') {
+    throw new Error('允许远程文件写入开关 (allowFileWrite) 必须是布尔值');
+  }
+
   // protectedPaths
   if (c.protectedPaths !== undefined && c.protectedPaths !== null) {
     if (!Array.isArray(c.protectedPaths)) {
@@ -279,6 +284,7 @@ function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
     identityFile: item.identityFile ? String(item.identityFile) : undefined,
     enabled: item.enabled !== false,
     ...(item.readOnly === true ? { readOnly: true } : {}),
+    ...(item.allowFileWrite === false ? { allowFileWrite: false } : {}),
     ...(protectedPaths ? { protectedPaths } : {}),
     ...(hostKey ? { hostKey } : {}),
   };
@@ -309,7 +315,48 @@ export function listEnvironments(): RemoteEnvironmentConfig[] {
 
 export function getEnvironment(id: string): RemoteEnvironmentConfig | undefined {
   const all = loadEnvironments();
-  return all[id];
+  return Object.hasOwn(all, id) ? all[id] : undefined;
+}
+
+function formatMachineCandidates(envs: Record<string, RemoteEnvironmentConfig>): {
+  candidateList: string;
+  first: string;
+} {
+  const candidates = Object.keys(envs);
+  return {
+    candidateList: candidates.length > 0 ? candidates.join(', ') : '（暂无已配置的远程机器）',
+    first: candidates[0] ?? 'dev-vps',
+  };
+}
+
+function looksLikeShellCommand(value: string): boolean {
+  return /[\s/\\;\n|]|&&/.test(value);
+}
+
+export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConfig {
+  const envs = loadEnvironments();
+  if (!machine || !machine.trim()) {
+    const { candidateList, first } = formatMachineCandidates(envs);
+    throw new Error(
+      `参数错误：machine 不能为空，请指定远程机器 ID。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
+    );
+  }
+  const env = Object.hasOwn(envs, machine) ? envs[machine] : undefined;
+  if (!env) {
+    const { candidateList, first } = formatMachineCandidates(envs);
+    if (looksLikeShellCommand(machine)) {
+      const normalized = machine.trim().replace(/\s+/g, ' ');
+      const preview = normalized.length > 60 ? `${normalized.slice(0, 57)}...` : normalized;
+      throw new Error(
+        `参数错误：machine="${preview}" 看起来像 Shell 命令，而不是远程机器 ID。请把机器 ID 填在 machine，命令填在 command。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
+      );
+    }
+    throw new Error(`未找到远程机器环境 "${machine}"。当前已配置的可用候选机器：${candidateList}`);
+  }
+  if (env.enabled === false) {
+    throw new Error(`远程机器环境 "${machine}" 已停用`);
+  }
+  return env;
 }
 
 export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnvironmentConfig {
@@ -326,6 +373,7 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
     identityFile: config.identityFile ? String(config.identityFile) : undefined,
     enabled: config.enabled !== false,
     ...(config.readOnly === true ? { readOnly: true } : {}),
+    ...(config.allowFileWrite === false ? { allowFileWrite: false } : {}),
     ...(normalizeProtectedPaths(config.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(config.protectedPaths) } : {}),
     // 指纹记录只由 `recordEnvironmentHostKey` 写：保存机器配置（PUT）不能把别人的核对结果改成“已核对”。
     ...(all[config.id]?.hostKey ? { hostKey: all[config.id].hostKey } : {}),
@@ -337,7 +385,7 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
 
 export function deleteEnvironment(id: string): boolean {
   const all = loadEnvironments();
-  if (!all[id]) {
+  if (!Object.hasOwn(all, id)) {
     return false;
   }
   delete all[id];

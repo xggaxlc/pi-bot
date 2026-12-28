@@ -17,6 +17,7 @@ import {
 import { getSshConfig, upsertEnvironment } from '../../lib/api';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
+import { Switch } from '../../ui/Switch';
 import type {
   RemoteEnvironment,
   RemoteEnvironmentInput,
@@ -73,6 +74,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
   const [user, setUser] = useState('');
   const [identityFile, setIdentityFile] = useState('');
   const [cwd, setCwd] = useState('');
+  const [allowFileWrite, setAllowFileWrite] = useState(true);
 
   const [error, setError] = useState<LocalizedText | null>(null);
   const [saving, setSaving] = useState(false);
@@ -100,6 +102,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
       setUser(environment.user || '');
       setIdentityFile('');
       setCwd(environment.cwd || '');
+      setAllowFileWrite(environment.allowFileWrite !== false);
     } else {
       setId('');
       setName('');
@@ -109,6 +112,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
       setUser('root');
       setIdentityFile('');
       setCwd('/root');
+      setAllowFileWrite(true);
       setImportedNotice(null);
 
       // 新增模式下拉取本机 SSH Config
@@ -227,6 +231,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
       user: trimmedUser,
       cwd: trimmedCwd,
       enabled: isCreate ? true : (environment?.enabled ?? true),
+      allowFileWrite,
     };
 
     if (trimmedIdentityFile) {
@@ -597,6 +602,26 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
                   <span className="text-[10px] text-[var(--text-muted)] mt-1 block">
                     {t('env.edit.keyHint')}
                   </span>
+                </div>
+
+                {/* 允许远程文件写入开关 */}
+                <div className="flex items-start justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+                  <div className="min-w-0 space-y-0.5">
+                    <label
+                      htmlFor="env-allow-file-write"
+                      className="block text-[11px] font-medium text-[var(--text-secondary)] cursor-pointer"
+                    >
+                      {t('env.edit.allowFileWriteLabel')}
+                    </label>
+                    <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">
+                      {t('env.edit.allowFileWriteHint')}
+                    </p>
+                  </div>
+                  <Switch
+                    id="env-allow-file-write"
+                    checked={allowFileWrite}
+                    onCheckedChange={setAllowFileWrite}
+                  />
                 </div>
               </div>
 

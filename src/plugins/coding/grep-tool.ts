@@ -238,6 +238,8 @@ async function runRgGrep(params: {
   collector: GrepCollector;
   state: GrepState;
   ctx: Context;
+  extraRgSkipGlobs?: readonly string[];
+  formatRgError?: (stderr: string, exitCode: number) => string | undefined;
 }): Promise<{ usedRg: boolean; errorText?: string }> {
   const {
     env,
@@ -253,6 +255,8 @@ async function runRgGrep(params: {
     collector,
     state,
     ctx,
+    extraRgSkipGlobs,
+    formatRgError,
   } = params;
 
   if (typeof env.exec !== 'function') return { usedRg: false };
@@ -268,7 +272,7 @@ async function runRgGrep(params: {
         rgArgs.push('--glob', normalizedGlob);
       }
     }
-    rgArgs.push(...buildRgSkipGlobs(env.id, true));
+    rgArgs.push(...buildRgSkipGlobs(env.id, true), ...(extraRgSkipGlobs ?? []));
   }
   rgArgs.push('--', args.pattern, isDirectory ? '.' : target);
 
@@ -367,6 +371,10 @@ async function runRgGrep(params: {
       }
       if (execRes.value.exitCode !== 127) {
         if (state.matchCount > 0) return { usedRg: true };
+        if (formatRgError) {
+          const formatted = formatRgError(stderrBuf, execRes.value.exitCode);
+          return formatted === undefined ? { usedRg: true } : { usedRg: true, errorText: formatted };
+        }
         return {
           usedRg: true,
           errorText: `Error: ${stderrBuf.trim() || `rg exited with code ${execRes.value.exitCode}`}`,
@@ -486,6 +494,129 @@ async function runJsGrepFallback(params: {
   return undefined;
 }
 
+export interface GrepExecuteOptions {
+  secretsGuard?: SecretsGuard;
+  extraRgSkipGlobs?: readonly string[];
+  formatRgError?: (stderr: string, exitCode: number) => string | undefined;
+}
+
+export async function executeGrepWithOptions(
+  rawArgs: unknown,
+  api: { env?: ExecutionEnv },
+  ctx: Context,
+  options?: GrepExecuteOptions,
+) {
+  const args = rawArgs as GrepArgs;
+  const env = api.env;
+  if (!env) return { output: [{ type: 'text' as const, text: 'Error: no execution environment' }], isError: true };
+  if (!args.pattern) {
+    return { output: [{ type: 'text' as const, text: 'Error: pattern cannot be empty' }], isError: true };
+  }
+
+  const target = normalizeArgPath(args.path);
+  const effectiveLimit =
+    typeof args.limit === 'number' && Number.isFinite(args.limit)
+      ? Math.min(Math.max(Math.floor(args.limit), 1), MAX_GREP_LIMIT)
+      : DEFAULT_GREP_LIMIT;
+  const effectiveContext =
+    typeof args.context === 'number' && Number.isFinite(args.context)
+      ? Math.min(Math.max(Math.floor(args.context), 0), MAX_GREP_CONTEXT)
+      : 0;
+
+  const info = await env.fileInfo(target, ctx);
+  if (!info.ok) {
+    return { output: [{ type: 'text' as const, text: `Error: ${target}: ${info.error.code}` }], isError: true };
+  }
+
+  let isDirectory = info.value.kind === 'directory';
+  if (info.value.kind === 'symlink') {
+    const dirProbe = await env.listDir(target, ctx);
+    if (dirProbe.ok) isDirectory = true;
+  }
+
+  const absRes = await env.absolutePath(target, ctx);
+  const absTarget = absRes.ok ? absRes.value : target;
+  const secretsGuard = options?.secretsGuard ?? (await createSecretsGuard(env.id));
+  if (secretsGuard.isHiddenAbs(absTarget)) {
+    return { output: [{ type: 'text' as const, text: 'Error: permission_denied' }], isError: true };
+  }
+
+  const globMatcher = args.glob ? compileGlobMatcher(args.glob) : () => true;
+  const singleFileDisplay = path.posix.basename(target.replace(/\\/g, '/')) || target;
+  const collector = createGrepCollector(effectiveContext);
+  const state: GrepState = { matchCount: 0, matchLimitReached: false };
+
+  const common = {
+    env,
+    args,
+    target,
+    absTarget,
+    isDirectory,
+    singleFileDisplay,
+    effectiveContext,
+    effectiveLimit,
+    secretsGuard,
+    globMatcher,
+    collector,
+    state,
+    ctx,
+    extraRgSkipGlobs: options?.extraRgSkipGlobs,
+    formatRgError: options?.formatRgError,
+  };
+
+  // 1. Fast path via ripgrep (--json)
+  const rgOutcome = await runRgGrep(common);
+  if (rgOutcome.errorText) {
+    return { output: [{ type: 'text' as const, text: rgOutcome.errorText }], isError: true };
+  }
+
+  // 2. 降级兜底：纯 ExecutionEnv JS 逐行检索（未装 rg 时不解析 .gitignore，结果集更大）
+  if (!rgOutcome.usedRg) {
+    const jsError = await runJsGrepFallback(common);
+    if (jsError) {
+      return { output: [{ type: 'text' as const, text: jsError }], isError: true };
+    }
+  }
+
+  if (state.matchCount === 0) {
+    return {
+      output: [{ type: 'text' as const, text: 'No matches found' }],
+      details: { count: 0 },
+    };
+  }
+
+  const truncation = truncateHeadByBytes(collector.outputLines);
+  let text = truncation.content;
+  const notices: string[] = [];
+  if (state.matchLimitReached) {
+    notices.push(`${effectiveLimit} matches limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`);
+  }
+  if (truncation.truncated) {
+    notices.push('50KB limit reached');
+  }
+  if (collector.linesTruncated) {
+    notices.push(`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`);
+  }
+  // Explicit, not silent: ripgrep searches bytes/UTF-8, so a non-ASCII pattern cannot match a GBK/Big5 file. `read`
+  // transcodes such files (see `domain/text-encoding.ts`); `grep`'s fast path does not, and says so.
+  if (rgOutcome.usedRg && legacyEncoding() !== undefined && hasNonAscii(args.pattern)) {
+    notices.push('非 UTF-8 文件（GBK 等）里的非 ASCII 内容不会被检索到：用 read 打开，或先转成 UTF-8');
+  }
+  if (notices.length > 0) {
+    text += `\n\n[${notices.join('. ')}]`;
+  }
+
+  return {
+    output: [{ type: 'text' as const, text }],
+    details: {
+      count: state.matchCount,
+      ...(state.matchLimitReached ? { matchLimitReached: effectiveLimit } : {}),
+      ...(truncation.truncated ? { truncated: true } : {}),
+      ...(collector.linesTruncated ? { linesTruncated: true } : {}),
+    },
+  };
+}
+
 export const grepTool = defineTool({
   name: 'grep',
   description: renderPrompt('tools/grep'),
@@ -498,113 +629,5 @@ export const grepTool = defineTool({
     context: opt(num({ description: '每个命中行前后额外显示的上下文行数，默认 0（上限 20）。' })),
     limit: opt(num({ description: '最多返回的命中条数，默认 100（上限 500）。' })),
   }),
-  execute: async (rawArgs, api, ctx) => {
-    const args = rawArgs as GrepArgs;
-    const env = api.env;
-    if (!env) return { output: [{ type: 'text' as const, text: 'Error: no execution environment' }], isError: true };
-    if (!args.pattern) {
-      return { output: [{ type: 'text' as const, text: 'Error: pattern cannot be empty' }], isError: true };
-    }
-
-    const target = normalizeArgPath(args.path);
-    const effectiveLimit =
-      typeof args.limit === 'number' && Number.isFinite(args.limit)
-        ? Math.min(Math.max(Math.floor(args.limit), 1), MAX_GREP_LIMIT)
-        : DEFAULT_GREP_LIMIT;
-    const effectiveContext =
-      typeof args.context === 'number' && Number.isFinite(args.context)
-        ? Math.min(Math.max(Math.floor(args.context), 0), MAX_GREP_CONTEXT)
-        : 0;
-
-    const info = await env.fileInfo(target, ctx);
-    if (!info.ok) {
-      return { output: [{ type: 'text' as const, text: `Error: ${target}: ${info.error.code}` }], isError: true };
-    }
-
-    let isDirectory = info.value.kind === 'directory';
-    if (info.value.kind === 'symlink') {
-      const dirProbe = await env.listDir(target, ctx);
-      if (dirProbe.ok) isDirectory = true;
-    }
-
-    const absRes = await env.absolutePath(target, ctx);
-    const absTarget = absRes.ok ? absRes.value : target;
-    const secretsGuard = await createSecretsGuard(env.id);
-    if (secretsGuard.isHiddenAbs(absTarget)) {
-      return { output: [{ type: 'text' as const, text: 'Error: permission_denied' }], isError: true };
-    }
-
-    const globMatcher = args.glob ? compileGlobMatcher(args.glob) : () => true;
-    const singleFileDisplay = path.posix.basename(target.replace(/\\/g, '/')) || target;
-    const collector = createGrepCollector(effectiveContext);
-    const state: GrepState = { matchCount: 0, matchLimitReached: false };
-
-    const common = {
-      env,
-      args,
-      target,
-      absTarget,
-      isDirectory,
-      singleFileDisplay,
-      effectiveContext,
-      effectiveLimit,
-      secretsGuard,
-      globMatcher,
-      collector,
-      state,
-      ctx,
-    };
-
-    // 1. Fast path via ripgrep (--json)
-    const rgOutcome = await runRgGrep(common);
-    if (rgOutcome.errorText) {
-      return { output: [{ type: 'text' as const, text: rgOutcome.errorText }], isError: true };
-    }
-
-    // 2. 降级兜底：纯 ExecutionEnv JS 逐行检索（未装 rg 时不解析 .gitignore，结果集更大）
-    if (!rgOutcome.usedRg) {
-      const jsError = await runJsGrepFallback(common);
-      if (jsError) {
-        return { output: [{ type: 'text' as const, text: jsError }], isError: true };
-      }
-    }
-
-    if (state.matchCount === 0) {
-      return {
-        output: [{ type: 'text' as const, text: 'No matches found' }],
-        details: { count: 0 },
-      };
-    }
-
-    const truncation = truncateHeadByBytes(collector.outputLines);
-    let text = truncation.content;
-    const notices: string[] = [];
-    if (state.matchLimitReached) {
-      notices.push(`${effectiveLimit} matches limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`);
-    }
-    if (truncation.truncated) {
-      notices.push('50KB limit reached');
-    }
-    if (collector.linesTruncated) {
-      notices.push(`Some lines truncated to ${GREP_MAX_LINE_LENGTH} chars. Use read tool to see full lines`);
-    }
-    // Explicit, not silent: ripgrep searches bytes/UTF-8, so a non-ASCII pattern cannot match a GBK/Big5 file. `read`
-    // transcodes such files (see `domain/text-encoding.ts`); `grep`'s fast path does not, and says so.
-    if (rgOutcome.usedRg && legacyEncoding() !== undefined && hasNonAscii(args.pattern)) {
-      notices.push('非 UTF-8 文件（GBK 等）里的非 ASCII 内容不会被检索到：用 read 打开，或先转成 UTF-8');
-    }
-    if (notices.length > 0) {
-      text += `\n\n[${notices.join('. ')}]`;
-    }
-
-    return {
-      output: [{ type: 'text' as const, text }],
-      details: {
-        count: state.matchCount,
-        ...(state.matchLimitReached ? { matchLimitReached: effectiveLimit } : {}),
-        ...(truncation.truncated ? { truncated: true } : {}),
-        ...(collector.linesTruncated ? { linesTruncated: true } : {}),
-      },
-    };
-  },
+  execute: async (rawArgs, api, ctx) => executeGrepWithOptions(rawArgs, api, ctx),
 });

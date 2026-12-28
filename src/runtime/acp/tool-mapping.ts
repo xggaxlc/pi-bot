@@ -1,5 +1,6 @@
 import { BROWSER_EXT_DECLARED_TOOL_NAMES } from '../../plugins/browser-ext.js';
 import { BROWSER_WRITE_TOOLS } from '../browser-approval.js';
+import { REMOTE_FILE_TOOL_NAMES } from '../remote-file-approval.js';
 import {
   isDeferExecuteToolWrapper,
   unwrapDeferExecuteToolInput,
@@ -18,6 +19,7 @@ export function isOneShotApprovalPlatformTool(
 ): boolean {
   return (
     BROWSER_WRITE_TOOLS.has(toolName) ||
+    REMOTE_FILE_TOOL_NAMES.has(toolName) ||
     EXTRA_ONE_SHOT_PLATFORM_TOOLS.has(toolName) ||
     Boolean(isKernelAcpTool?.(toolName))
   );
@@ -30,6 +32,11 @@ export const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'send_file',
   'env_list',
   'remote_bash',
+  'remote_read',
+  'remote_edit',
+  'remote_write',
+  'remote_grep',
+  'remote_glob',
   'list_bots',
   'list_tasks',
   'send_message',

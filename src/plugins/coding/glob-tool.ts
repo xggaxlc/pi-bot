@@ -248,6 +248,7 @@ async function runRgFiles(
   secretsGuard: SecretsGuard,
   effectiveLimit: number,
   ctx: Context,
+  extraRgSkipGlobs?: readonly string[],
 ): Promise<{ ok: true; matches: string[] | undefined } | { ok: false; error: 'aborted' }> {
   if (typeof env.exec !== 'function') return { ok: true, matches: undefined };
 
@@ -259,7 +260,7 @@ async function runRgFiles(
   if (normalizedGlob && !normalizedGlob.startsWith('!')) {
     rgArgs.push('--glob', normalizedGlob);
   }
-  rgArgs.push(...buildRgSkipGlobs(env.id, true));
+  rgArgs.push(...buildRgSkipGlobs(env.id, true), ...(extraRgSkipGlobs ?? []));
 
   const pushLine = (rawLine: string) => {
     const rel = toPosixRelPath(rawLine.trim());
@@ -321,6 +322,129 @@ interface GlobArgs {
   limit?: number;
 }
 
+export interface GlobExecuteOptions {
+  secretsGuard?: SecretsGuard;
+  extraRgSkipGlobs?: readonly string[];
+}
+
+export async function executeGlobWithOptions(
+  rawArgs: unknown,
+  api: { env?: ExecutionEnv },
+  ctx: Context,
+  options?: GlobExecuteOptions,
+) {
+  const args = rawArgs as GlobArgs;
+  const env = api.env;
+  if (!env) return { output: [{ type: 'text' as const, text: 'Error: no execution environment' }], isError: true };
+  if (!args.pattern || !args.pattern.trim()) {
+    return { output: [{ type: 'text' as const, text: 'Error: pattern cannot be empty' }], isError: true };
+  }
+
+  const target = normalizeArgPath(args.path);
+  const effectiveLimit =
+    typeof args.limit === 'number' && Number.isFinite(args.limit)
+      ? Math.min(Math.max(Math.floor(args.limit), 1), MAX_GLOB_LIMIT)
+      : DEFAULT_GLOB_LIMIT;
+
+  const info = await env.fileInfo(target, ctx);
+  if (!info.ok) {
+    return { output: [{ type: 'text' as const, text: `Error: ${target}: ${info.error.code}` }], isError: true };
+  }
+  if (info.value.kind !== 'directory') {
+    return { output: [{ type: 'text' as const, text: `Error: ${target} is not a directory` }], isError: true };
+  }
+
+  const absRes = await env.absolutePath(target, ctx);
+  const absTarget = absRes.ok ? absRes.value : target;
+  const secretsGuard = options?.secretsGuard ?? (await createSecretsGuard(env.id));
+  if (secretsGuard.isHiddenAbs(absTarget)) {
+    return { output: [{ type: 'text' as const, text: 'Error: permission_denied' }], isError: true };
+  }
+
+  const matcher = compileGlobMatcher(args.pattern);
+  const normalizedGlob = normalizeGlobPattern(args.pattern);
+  let results: string[] | undefined;
+
+  // 1. Native listFiles (RemoteExecutionEnv / LocalExecutionEnv)
+  if (typeof env.listFiles === 'function') {
+    const listed = await env.listFiles(
+      target,
+      {
+        hidden: true,
+        gitignore: true,
+        exclude: [...DEFAULT_SKIP_DIRS],
+        maxEntries: MAX_WALK_ENTRIES,
+      },
+      ctx,
+    );
+    if (listed.ok) {
+      results = [];
+      for (const entry of listed.value.entries) {
+        if (entry.kind !== 'file') continue;
+        const rel = toPosixRelPath(entry.path);
+        if (!rel || secretsGuard.isHiddenRel(absTarget, rel)) continue;
+        if (!matcher(rel)) continue;
+        results.push(rel);
+        if (results.length > effectiveLimit) break;
+      }
+    } else if (listed.error.code === 'aborted') {
+      return { output: [{ type: 'text' as const, text: 'Error: aborted' }], isError: true };
+    }
+  }
+
+  // 2. Fast path via ripgrep (--files)
+  if (results === undefined) {
+    const rgRes = await runRgFiles(env, absTarget, normalizedGlob, matcher, secretsGuard, effectiveLimit, ctx, options?.extraRgSkipGlobs);
+    if (!rgRes.ok) {
+      return { output: [{ type: 'text' as const, text: 'Error: aborted' }], isError: true };
+    }
+    results = rgRes.matches;
+  }
+
+  // 3. 降级兜底：纯 ExecutionEnv.listDir 遍历（未装 rg 时不解析 .gitignore，结果集更大）
+  if (results === undefined) {
+    results = [];
+    await walkFilesWithListDir(env, target, absTarget, secretsGuard, ctx, (relPosix) => {
+      if (matcher(relPosix)) {
+        results!.push(relPosix);
+        if (results!.length > effectiveLimit) return false;
+      }
+      return true;
+    });
+  }
+
+  if (results.length === 0) {
+    return {
+      output: [{ type: 'text' as const, text: 'No files found matching pattern' }],
+      details: { count: 0 },
+    };
+  }
+
+  const resultLimitReached = results.length > effectiveLimit;
+  const limited = results.slice(0, effectiveLimit).sort((a, b) => a.localeCompare(b));
+  const truncation = truncateHeadByBytes(limited);
+  let text = truncation.content;
+  const notices: string[] = [];
+  if (resultLimitReached) {
+    notices.push(`${effectiveLimit} results limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`);
+  }
+  if (truncation.truncated) {
+    notices.push('50KB limit reached');
+  }
+  if (notices.length > 0) {
+    text += `\n\n[${notices.join('. ')}]`;
+  }
+
+  return {
+    output: [{ type: 'text' as const, text }],
+    details: {
+      count: limited.length,
+      ...(resultLimitReached ? { resultLimitReached: effectiveLimit } : {}),
+      ...(truncation.truncated ? { truncated: true } : {}),
+    },
+  };
+}
+
 export const globTool = defineTool({
   name: 'glob',
   description: renderPrompt('tools/glob'),
@@ -329,116 +453,5 @@ export const globTool = defineTool({
     path: opt(str({ description: '要搜索的目录路径，默认当前工作目录。' })),
     limit: opt(num({ description: '最多返回的结果条数，默认 200（上限 2000）。' })),
   }),
-  execute: async (rawArgs, api, ctx) => {
-    const args = rawArgs as GlobArgs;
-    const env = api.env;
-    if (!env) return { output: [{ type: 'text' as const, text: 'Error: no execution environment' }], isError: true };
-    if (!args.pattern || !args.pattern.trim()) {
-      return { output: [{ type: 'text' as const, text: 'Error: pattern cannot be empty' }], isError: true };
-    }
-
-    const target = normalizeArgPath(args.path);
-    const effectiveLimit =
-      typeof args.limit === 'number' && Number.isFinite(args.limit)
-        ? Math.min(Math.max(Math.floor(args.limit), 1), MAX_GLOB_LIMIT)
-        : DEFAULT_GLOB_LIMIT;
-
-    const info = await env.fileInfo(target, ctx);
-    if (!info.ok) {
-      return { output: [{ type: 'text' as const, text: `Error: ${target}: ${info.error.code}` }], isError: true };
-    }
-    if (info.value.kind !== 'directory') {
-      return { output: [{ type: 'text' as const, text: `Error: ${target} is not a directory` }], isError: true };
-    }
-
-    const absRes = await env.absolutePath(target, ctx);
-    const absTarget = absRes.ok ? absRes.value : target;
-    const secretsGuard = await createSecretsGuard(env.id);
-    if (secretsGuard.isHiddenAbs(absTarget)) {
-      return { output: [{ type: 'text' as const, text: 'Error: permission_denied' }], isError: true };
-    }
-
-    const matcher = compileGlobMatcher(args.pattern);
-    const normalizedGlob = normalizeGlobPattern(args.pattern);
-    let results: string[] | undefined;
-
-    // 1. Native listFiles (RemoteExecutionEnv / LocalExecutionEnv)
-    if (typeof env.listFiles === 'function') {
-      const listed = await env.listFiles(
-        target,
-        {
-          hidden: true,
-          gitignore: true,
-          exclude: [...DEFAULT_SKIP_DIRS],
-          maxEntries: MAX_WALK_ENTRIES,
-        },
-        ctx,
-      );
-      if (listed.ok) {
-        results = [];
-        for (const entry of listed.value.entries) {
-          if (entry.kind !== 'file') continue;
-          const rel = toPosixRelPath(entry.path);
-          if (!rel || secretsGuard.isHiddenRel(absTarget, rel)) continue;
-          if (!matcher(rel)) continue;
-          results.push(rel);
-          if (results.length > effectiveLimit) break;
-        }
-      } else if (listed.error.code === 'aborted') {
-        return { output: [{ type: 'text' as const, text: 'Error: aborted' }], isError: true };
-      }
-    }
-
-    // 2. Fast path via ripgrep (--files)
-    if (results === undefined) {
-      const rgRes = await runRgFiles(env, absTarget, normalizedGlob, matcher, secretsGuard, effectiveLimit, ctx);
-      if (!rgRes.ok) {
-        return { output: [{ type: 'text' as const, text: 'Error: aborted' }], isError: true };
-      }
-      results = rgRes.matches;
-    }
-
-    // 3. 降级兜底：纯 ExecutionEnv.listDir 遍历（未装 rg 时不解析 .gitignore，结果集更大）
-    if (results === undefined) {
-      results = [];
-      await walkFilesWithListDir(env, target, absTarget, secretsGuard, ctx, (relPosix) => {
-        if (matcher(relPosix)) {
-          results!.push(relPosix);
-          if (results!.length > effectiveLimit) return false;
-        }
-        return true;
-      });
-    }
-
-    if (results.length === 0) {
-      return {
-        output: [{ type: 'text' as const, text: 'No files found matching pattern' }],
-        details: { count: 0 },
-      };
-    }
-
-    const resultLimitReached = results.length > effectiveLimit;
-    const limited = results.slice(0, effectiveLimit).sort((a, b) => a.localeCompare(b));
-    const truncation = truncateHeadByBytes(limited);
-    let text = truncation.content;
-    const notices: string[] = [];
-    if (resultLimitReached) {
-      notices.push(`${effectiveLimit} results limit reached. Use limit=${effectiveLimit * 2} for more, or refine pattern`);
-    }
-    if (truncation.truncated) {
-      notices.push('50KB limit reached');
-    }
-    if (notices.length > 0) {
-      text += `\n\n[${notices.join('. ')}]`;
-    }
-
-    return {
-      output: [{ type: 'text' as const, text }],
-      details: {
-        count: limited.length,
-        ...(resultLimitReached ? { resultLimitReached: effectiveLimit } : {}),
-        ...(truncation.truncated ? { truncated: true } : {}),
-      },
-    };
-  },
+  execute: async (rawArgs, api, ctx) => executeGlobWithOptions(rawArgs, api, ctx),
 });

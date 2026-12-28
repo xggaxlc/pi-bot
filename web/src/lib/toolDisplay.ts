@@ -118,6 +118,9 @@ const FILE_SUMMARY_TOOL_NAMES = new Set([
   'read_file',
   'write',
   'edit',
+  'remote_read',
+  'remote_write',
+  'remote_edit',
   'list_dir',
   'acp_delete',
   'acp_move',
@@ -159,14 +162,18 @@ export function getToolInputSummary(
   if (toolName && FILE_SUMMARY_TOOL_NAMES.has(toolName) && typeof toolArgs.path === 'string') {
     const pathText = singleLineClip(toolArgs.path, 64);
     if (!pathText) return '';
+    const machine = typeof toolArgs.machine === 'string' && toolArgs.machine.trim() ? toolArgs.machine.trim() : '';
+    const prefix = machine ? `@${machine} ` : '';
     const offset = typeof toolArgs.offset === 'number' && Number.isFinite(toolArgs.offset) ? toolArgs.offset : undefined;
-    return offset !== undefined ? `${pathText}:L${offset}` : pathText;
+    return offset !== undefined ? `${prefix}${pathText}:L${offset}` : `${prefix}${pathText}`;
   }
 
-  if ((toolName === 'grep' || toolName === 'glob') && typeof toolArgs.pattern === 'string') {
+  if ((toolName === 'grep' || toolName === 'glob' || toolName === 'remote_grep' || toolName === 'remote_glob') && typeof toolArgs.pattern === 'string') {
     const pat = singleLineClip(toolArgs.pattern, 44);
+    const machine = typeof toolArgs.machine === 'string' && toolArgs.machine.trim() ? toolArgs.machine.trim() : '';
+    const prefix = machine ? `@${machine} ` : '';
     const scope = typeof toolArgs.path === 'string' && toolArgs.path.trim() ? ` · ${singleLineClip(toolArgs.path, 28)}` : '';
-    return pat ? `${pat}${scope}` : '';
+    return pat ? `${prefix}${pat}${scope}` : '';
   }
 
   if (toolName === 'codemode' && typeof toolArgs.code === 'string') {
@@ -301,7 +308,7 @@ export function formatToolInputView(
     };
   }
 
-  if (toolName === 'write' && typeof toolArgs.content === 'string') {
+  if ((toolName === 'write' || toolName === 'remote_write') && typeof toolArgs.content === 'string') {
     const filePath = typeof toolArgs.path === 'string' ? toolArgs.path : undefined;
     const extras: Array<{ key: string; value: string }> = [];
     for (const [key, val] of Object.entries(toolArgs)) {

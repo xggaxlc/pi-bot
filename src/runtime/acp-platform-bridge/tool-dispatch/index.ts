@@ -47,6 +47,7 @@ import { runMemoryFilesTool, runMemorySearchTool, runMemoryTool } from './memory
 import { resolveAcpWorkspaceRoot, runReportToUserTool, runSendFileTool, runSendMessageTool } from './messaging.js';
 import { runPlatformAdminBridgeTool } from './platform-admin.js';
 import { RemoteBashHost, runEnvListTool, runListBotsTool } from './platform.js';
+import { isRemoteFileBridgeTool, runRemoteFileBridgeTool } from './remote-files.js';
 import {
   runListSecretsTool,
   runRequestSecretTool,
@@ -286,6 +287,9 @@ export async function dispatchBridgeTool(
     return refuseDisallowedTool(context.sessionKind, toolName);
   }
 
+  if (isRemoteFileBridgeTool(toolName)) {
+    return await runRemoteFileBridgeTool(deps, context, bot, toolName, args);
+  }
   if (isBrowserBridgeTool(toolName)) {
     return await runBrowserBridgeTool(deps, context, bot, toolName, args);
   }
