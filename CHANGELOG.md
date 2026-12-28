@@ -1,5 +1,19 @@
 
 
+## v0.48.1 — 2026-12-28
+
+### 更新内容
+
+- **放宽远程机器文件工具（`remote_read` / `remote_grep` / `remote_glob` / `remote_edit` / `remote_write`）限制**：
+  - 不再限制在默认目录内：工作目录（`cwd`）只是默认目录，相对路径仍从它开始解析；绝对路径、`..` 跳出目录、指向目录外的软链接现在都可以访问。
+  - 移除了机器设置里的「允许远程文件写入」开关：添加机器后即可读写，**以前关闭过写入开关的机器升级后会变成可写**（在配置里写过的 `allowFileWrite: false` 会被静默忽略；标记为「只读」的机器仍然拒写）。
+  - 敏感文件名单收窄：现在只拦截确定存密钥的文件（SSH 私钥、GPG 私钥、`.git-credentials`、`.netrc`、`.aws/credentials`、`/etc/shadow` 等）；`.env`、`.npmrc`、`*.pem`、`*.key` 等文件不再拦截。SSH 私钥在 `.ssh/` 目录内同时拦截常见后缀变体，其他目录只认四个标准私钥文件名。
+  - 拒绝原因更明确：外部智能体（ACP）会话里，远程文件工具被拒绝时会显示真实的拒绝原因，不再统一提示「用户拒绝了权限」。
+  - 安全提醒：远程文件工具属于防误操作保护，不是系统沙箱；敏感内容建议用机器上的文件权限控制。
+- **修复全局插件覆盖安装未启用的问题**：覆盖安装「全局插件」（`platformWide`）时尊重显式传入的启用参数，不再被旧的「停用」范围覆盖导致插件安装后仍处于停用状态。
+- fix(kernel): respect explicit enable when overwriting platformWide plugins (#1181)
+- fix(remote-files): relax cwd boundary, remove allowFileWrite, narrow secret list (#1182)
+
 ## v0.48.0 — 2026-12-28
 
 ### 更新内容
