@@ -40,16 +40,18 @@ export interface RemoteFileSecretRule {
   readonly match: (cleanedPosixPath: string) => string | undefined;
 }
 
-const SSH_PRIVATE_KEY_SEGMENT_RE = /^id_(?:rsa|ed25519|ecdsa|dsa)(?:[._-].*)?$/i;
+const SSH_PRIVATE_KEY_EXACT_RE = /^id_(?:rsa|ed25519|ecdsa|dsa)$/i;
+const SSH_PRIVATE_KEY_VARIANT_RE = /^id_(?:rsa|ed25519|ecdsa|dsa)(?:[._-].*)?$/i;
 
 function matchSshPrivateKeySegment(cleaned: string): string | undefined {
-  for (const segment of cleaned.split('/')) {
-    if (!segment) continue;
-    if (SSH_PRIVATE_KEY_SEGMENT_RE.test(segment) && !segment.toLowerCase().endsWith('.pub')) {
-      return segment;
-    }
-  }
-  return undefined;
+  const normalized = path.posix.normalize(cleaned);
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length === 0) return undefined;
+  const fileName = segments[segments.length - 1]!;
+  if (fileName.toLowerCase().endsWith('.pub')) return undefined;
+  const insideSshDir = segments.slice(0, -1).some((segment) => segment.toLowerCase() === '.ssh');
+  const pattern = insideSshDir ? SSH_PRIVATE_KEY_VARIANT_RE : SSH_PRIVATE_KEY_EXACT_RE;
+  return pattern.test(fileName) ? fileName : undefined;
 }
 
 /**
@@ -111,8 +113,9 @@ export const REMOTE_FILE_SECRET_RULES: readonly RemoteFileSecretRule[] = [
 /**
  * Ripgrep `--glob` exclusion arguments for `remote_grep` / `remote_glob`.
  * Excludes only exact secret files/directories that cannot shadow allowed files (e.g. `*.pub` variants,
- * `.ssh/config`, `.env`, `.aws/config`); suffix variants like `id_ed25519_work` and `id_rsa.bak` are filtered
- * by `createRemoteSensitiveGuard` and `sanitizeRemoteGrepStderr` so `id_ed25519_work.pub` and `id_rsa.pub` stay searchable.
+ * `.ssh/config`, `.env`, `.aws/config`, `id_rsa.bak` outside `.ssh/`); suffix variants inside `.ssh/`
+ * (e.g. `.ssh/id_ed25519_work`, `.ssh/id_rsa.bak`) are filtered by `createRemoteSensitiveGuard` and
+ * `sanitizeRemoteGrepStderr` so `id_ed25519_work.pub` and `id_rsa.pub` stay searchable.
  */
 export const REMOTE_FILE_SECRET_RG_SKIP_GLOBS: readonly string[] = [
   '--glob', '!.gnupg/private-keys-v1.d',

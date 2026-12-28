@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,6 +221,10 @@ test('远程文件密钥名单逐项拒绝并说明原因，放行名单逐项�
     { p: '.ssh/id_ed25519_work', reasonRe: /SSH 私钥/ },
     { p: '.ssh/id_rsa-prod', reasonRe: /SSH 私钥/ },
     { p: '.ssh/id_ecdsa.bak', reasonRe: /SSH 私钥/ },
+    { p: '.ssh/sub/id_ed25519_work', reasonRe: /SSH 私钥/ },
+    { p: '.ssh/sub/id_rsa.bak', reasonRe: /SSH 私钥/ },
+    { p: 'id_rsa', reasonRe: /SSH 私钥/ },
+    { p: 'backup/id_ed25519', reasonRe: /SSH 私钥/ },
     { p: '.gnupg/private-keys-v1.d/ABC.key', reasonRe: /GPG 私钥目录/ },
     { p: '.gnupg/secring.gpg', reasonRe: /GPG 私钥环/ },
     { p: '.git-credentials', reasonRe: /Git 凭据文件/ },
@@ -265,6 +270,15 @@ test('远程文件密钥名单逐项拒绝并说明原因，放行名单逐项�
     '.ssh/id_rsa.pub',
     '.ssh/id_ed25519.pub',
     '.ssh/id_ed25519_work.pub',
+    '.ssh/sub/id_rsa.pub',
+    '/src/id_rsa_parser.ts',
+    '/src/id_rsa_tools/readme.md',
+    '/src/id_rsa.test.ts',
+    '/backup/id_rsa.bak',
+    'src/id_rsa_parser.ts',
+    'src/id_rsa_tools/readme.md',
+    'src/id_rsa.test.ts',
+    'backup/id_rsa.bak',
   ];
 
   for (const rel of allowedList) {
@@ -306,8 +320,12 @@ test('远程文件密钥名单逐项拒绝并说明原因，放行名单逐项�
     }
   }
 
+  assert.equal(matchRemoteFileSecretPath('.ssh/id_rsa_tools/readme.md'), undefined);
+  assert.equal(precheckRemoteFileCall('remote_read', { machine: 'mock-dev', path: '.ssh/id_rsa_tools/readme.md' }).ok, true);
+
   // 软链指向 cwd 外的私钥仍被 verifyRemoteCanonicalTarget 拒绝并写明原因
-  const outsideKey = path.join(outsideDir, 'id_ed25519_work');
+  const outsideKey = path.join(outsideDir, '.ssh', 'id_ed25519_work');
+  fs.mkdirSync(path.dirname(outsideKey), { recursive: true });
   fs.writeFileSync(outsideKey, 'PRIVATE_KEY_BODY\n', 'utf8');
   const linkToKey = path.join(remoteCwd, 'looks-harmless.txt');
   fs.symlinkSync(outsideKey, linkToKey);
@@ -484,4 +502,151 @@ test('ACP permission-gate 仅放行可信远程文件 precheck 拒绝至桥层�
   } finally {
     await bridge.dispose();
   }
+});
+
+test('以 .ssh 为搜索根时相对路径私钥不漏内容与 stderr，公钥与 config 正常返回', async () => {
+  const sshDir = path.join(remoteCwd, '.ssh');
+  const sshSubDir = path.join(sshDir, 'sub');
+  fs.mkdirSync(sshSubDir, { recursive: true });
+  fs.writeFileSync(path.join(sshDir, 'id_ed25519_work'), 'SSH_ROOT_SECRET_WORK\n', 'utf8');
+  fs.writeFileSync(path.join(sshSubDir, 'id_rsa.bak'), 'SSH_ROOT_SECRET_BAK\n', 'utf8');
+  fs.writeFileSync(path.join(sshDir, 'id_ed25519_work.pub'), 'SSH_ROOT_ALLOW_PUB\n', 'utf8');
+  fs.writeFileSync(path.join(sshDir, 'config'), 'SSH_ROOT_ALLOW_CONFIG\n', 'utf8');
+
+  const tools = createRemoteTools(services);
+  const trapApi = { env: makeTrapLocalEnv() } as never;
+
+  // sanitizeRemoteGrepStderr 结合搜索根过滤相对名，但不误伤非 .ssh 根目录与 .pub
+  assert.equal(sanitizeRemoteGrepStderr('rg: ./id_ed25519_work: Permission denied (os error 13)', sshDir), undefined);
+  assert.equal(sanitizeRemoteGrepStderr('rg: id_ed25519_work: Permission denied (os error 13)', sshDir), undefined);
+  assert.equal(sanitizeRemoteGrepStderr('rg: sub/id_rsa.bak: Permission denied (os error 13)', sshDir), undefined);
+  assert.equal(sanitizeRemoteGrepStderr("rg: warning: failed to open 'id_ed25519_work'", sshDir), '');
+  assert.equal(
+    sanitizeRemoteGrepStderr('rg: ./id_ed25519_work.pub: Permission denied (os error 13)', sshDir),
+    'rg: ./id_ed25519_work.pub: Permission denied (os error 13)',
+  );
+  assert.equal(
+    sanitizeRemoteGrepStderr('rg: ./id_ed25519_work: Permission denied (os error 13)', remoteCwd),
+    'rg: ./id_ed25519_work: Permission denied (os error 13)',
+  );
+
+  for (const mode of [{}, { disableListFiles: true }, { disableListFiles: true, disableExec: true }]) {
+    services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) =>
+      wrapAsRemoteEnv(new NodeExecutionEnv({ cwd: cfg.cwd }), `pi-env:${cfg.id}`, mode);
+    for (const searchPath of ['.ssh', sshDir]) {
+      const grepText = textOf(await tools.remoteGrep.execute({ machine: 'mock-dev', pattern: 'SSH_ROOT_', path: searchPath }, trapApi, BACKGROUND_CONTEXT as never));
+      assert.equal(grepText.includes('SSH_ROOT_SECRET_WORK'), false, `grep leaked work key (${searchPath}): ${grepText}`);
+      assert.equal(grepText.includes('SSH_ROOT_SECRET_BAK'), false, `grep leaked sub bak key (${searchPath}): ${grepText}`);
+      assert.equal(grepText.includes('id_ed25519_work\n'), false, `grep leaked work key path (${searchPath}): ${grepText}`);
+      assert.equal(grepText.includes('id_rsa.bak'), false, `grep leaked sub bak path (${searchPath}): ${grepText}`);
+      assert.match(grepText, /SSH_ROOT_ALLOW_PUB/, searchPath);
+      assert.match(grepText, /SSH_ROOT_ALLOW_CONFIG/, searchPath);
+
+      const globText = textOf(await tools.remoteGlob.execute({ machine: 'mock-dev', pattern: '**/*', path: searchPath }, trapApi, BACKGROUND_CONTEXT as never));
+      assert.equal(/(?:^|\/)id_ed25519_work$/m.test(globText.replace(/<[^>]+>/g, '')), false, `glob leaked work key (${searchPath}): ${globText}`);
+      assert.equal(globText.includes('id_rsa.bak'), false, `glob leaked sub bak key (${searchPath}): ${globText}`);
+      assert.match(globText, /id_ed25519_work\.pub/, searchPath);
+      assert.match(globText, /config/, searchPath);
+    }
+  }
+
+  // 真实 rg chmod 000（非 root）：以 .ssh 为搜索根时 stderr 只有 ./id_ed25519_work，必须被隐藏
+  if (!(typeof process.getuid === 'function' && process.getuid() === 0)) {
+    let hasRg = true;
+    try {
+      execFileSync('rg', ['--version'], { stdio: 'ignore' });
+    } catch {
+      hasRg = false;
+    }
+    if (hasRg) {
+      const lockedKey = path.join(sshDir, 'id_ed25519_work');
+      fs.chmodSync(lockedKey, 0o000);
+      let rawStderr = '';
+      services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) => {
+        const base = new NodeExecutionEnv({ cwd: cfg.cwd });
+        const wrapped = wrapAsRemoteEnv(base, `pi-env:${cfg.id}`, { disableListFiles: true });
+        const origExec = wrapped.exec!.bind(wrapped);
+        return {
+          ...wrapped,
+          exec: async (cmdArgs: string[], execOpts: any, execCtx: any) =>
+            origExec(
+              cmdArgs,
+              {
+                ...execOpts,
+                onOutput: (chunk: string, octx: any, info: any) => {
+                  if (cmdArgs[0] === 'rg' && info?.stream === 'stderr') rawStderr += chunk;
+                  execOpts?.onOutput?.(chunk, octx, info);
+                },
+              },
+              execCtx,
+            ),
+        } as unknown as ExecutionEnv;
+      };
+      try {
+        const res = await tools.remoteGrep.execute({ machine: 'mock-dev', pattern: 'NO_MATCH_SSH_ROOT_999', path: '.ssh' }, trapApi, BACKGROUND_CONTEXT as never);
+        assert.match(rawStderr, /id_ed25519_work/, `前置条件：rg stderr 必须含 id_ed25519_work，实际：${rawStderr}`);
+        assert.equal(res.isError, undefined, textOf(res));
+        assert.equal(textOf(res).includes('id_ed25519_work'), false, `stderr leaked work key: ${textOf(res)}`);
+      } finally {
+        try { fs.chmodSync(lockedKey, 0o600); } catch {}
+      }
+    }
+  }
+});
+
+test('默认 cwd 不存在时绝对路径读写编辑搜索仍成功，相对路径按实际目标自然报错', async () => {
+  const missingCwd = path.join(testDir, 'missing-cwd-does-not-exist');
+  fs.rmSync(missingCwd, { recursive: true, force: true });
+  saveEnvironments({
+    'mock-missing-cwd': {
+      id: 'mock-missing-cwd',
+      name: 'Mock Missing CWD',
+      description: 'Missing default cwd',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'ubuntu',
+      cwd: missingCwd,
+      enabled: true,
+    },
+  });
+
+  const absTarget = path.join(outsideDir, 'missing-cwd-write.txt');
+  const env = wrapAsRemoteEnv(new NodeExecutionEnv({ cwd: missingCwd }), 'pi-env:mock-missing-cwd');
+  const canon = await verifyRemoteCanonicalTarget(env, 'mock-missing-cwd', missingCwd, absTarget, BACKGROUND_CONTEXT as never);
+  assert.equal(canon.ok, true, canon.ok ? '' : canon.reason);
+  assert.equal(canon.canonicalTarget, absTarget);
+  assert.equal('canonicalRoot' in canon, false);
+
+  const tools = createRemoteTools(services);
+  const trapApi = { env: makeTrapLocalEnv() } as never;
+
+  const writeRes = await tools.remoteWrite.execute({ machine: 'mock-missing-cwd', path: absTarget, content: 'MISSING_CWD_OK\n' }, trapApi, BACKGROUND_CONTEXT as never);
+  assert.equal(writeRes.isError, undefined, textOf(writeRes));
+  const editRes = await tools.remoteEdit.execute({ machine: 'mock-missing-cwd', path: absTarget, edits: [{ oldText: 'MISSING_CWD_OK', newText: 'MISSING_CWD_EDITED' }] }, trapApi, BACKGROUND_CONTEXT as never);
+  assert.equal(editRes.isError, undefined, textOf(editRes));
+  const readRes = await tools.remoteRead.execute({ machine: 'mock-missing-cwd', path: absTarget }, trapApi, BACKGROUND_CONTEXT as never);
+  assert.equal(readRes.isError, undefined, textOf(readRes));
+  assert.match(textOf(readRes), /MISSING_CWD_EDITED/);
+
+  // 绝对目录搜索（listFiles / rg / js-fallback）与绝对单文件 grep（rg 因 cwd 缺失失败后退回 js fallback）
+  for (const mode of [{}, { disableListFiles: true }, { disableListFiles: true, disableExec: true }]) {
+    services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) =>
+      wrapAsRemoteEnv(new NodeExecutionEnv({ cwd: cfg.cwd }), `pi-env:${cfg.id}`, mode);
+    const grepDirRes = await tools.remoteGrep.execute({ machine: 'mock-missing-cwd', pattern: 'MISSING_CWD_EDITED', path: outsideDir }, trapApi, BACKGROUND_CONTEXT as never);
+    assert.equal(grepDirRes.isError, undefined, textOf(grepDirRes));
+    assert.match(textOf(grepDirRes), /MISSING_CWD_EDITED/);
+    const globDirRes = await tools.remoteGlob.execute({ machine: 'mock-missing-cwd', pattern: 'missing-cwd-*.txt', path: outsideDir }, trapApi, BACKGROUND_CONTEXT as never);
+    assert.equal(globDirRes.isError, undefined, textOf(globDirRes));
+    assert.match(textOf(globDirRes), /missing-cwd-write\.txt/);
+  }
+  services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) =>
+    wrapAsRemoteEnv(new NodeExecutionEnv({ cwd: cfg.cwd }), `pi-env:${cfg.id}`, { disableListFiles: true });
+  const grepFileRes = await tools.remoteGrep.execute({ machine: 'mock-missing-cwd', pattern: 'MISSING_CWD_EDITED', path: absTarget }, trapApi, BACKGROUND_CONTEXT as never);
+  assert.equal(grepFileRes.isError, undefined, textOf(grepFileRes));
+  assert.match(textOf(grepFileRes), /MISSING_CWD_EDITED/);
+
+  // 相对路径按实际目标自然报错
+  const relReadRes = await tools.remoteRead.execute({ machine: 'mock-missing-cwd', path: 'hello.txt' }, trapApi, BACKGROUND_CONTEXT as never);
+  assert.equal(relReadRes.isError, true);
+  assert.match(textOf(relReadRes), /not_found|ENOENT/i);
 });

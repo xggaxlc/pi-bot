@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { createHostSecretsPathMatcher, matchRemoteFileSecretPath } from '../domain/sensitive-path.js';
 
 const PATH_ERROR_REASON_SOURCE =
@@ -22,12 +23,20 @@ const QUOTED_SEGMENT_RE = /'([^']+)'|"([^"]+)"|`([^`]+)`/g;
 
 type SensitiveMatcher = (raw: string) => boolean;
 
-function createSensitivePathCandidateChecker(): SensitiveMatcher {
+function createSensitivePathCandidateChecker(searchRoot?: string): SensitiveMatcher {
   const matchHostSecrets = createHostSecretsPathMatcher();
+  const normalizedRoot = searchRoot ? searchRoot.replace(/\\/g, '/') : undefined;
   return (raw: string): boolean => {
     const cleaned = raw.trim().replace(/^['"`(]+|['"`),.;:]+$/g, '');
     if (!cleaned) return false;
-    return matchRemoteFileSecretPath(cleaned, matchHostSecrets) !== undefined;
+    const posix = cleaned.replace(/\\/g, '/');
+    if (matchRemoteFileSecretPath(posix, matchHostSecrets) !== undefined) {
+      return true;
+    }
+    if (normalizedRoot && !posix.startsWith('/') && !/^~(?:\/|$)/.test(posix)) {
+      return matchRemoteFileSecretPath(path.posix.resolve(normalizedRoot, posix), matchHostSecrets) !== undefined;
+    }
+    return false;
   };
 }
 
@@ -115,8 +124,8 @@ function lineMightReferenceSensitivePath(line: string, isSensitivePathCandidate:
  * access error; returns `''` when uncertain sensitive-looking lines were redacted or stderr
  * had no remaining content so callers still fail closed with `isError: true`.
  */
-export function sanitizeRemoteGrepStderr(stderr: string): string | undefined {
-  const isSensitivePathCandidate = createSensitivePathCandidateChecker();
+export function sanitizeRemoteGrepStderr(stderr: string, searchRoot?: string): string | undefined {
+  const isSensitivePathCandidate = createSensitivePathCandidateChecker(searchRoot);
   const lines = stderr.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const kept: string[] = [];
   let droppedSensitivePathError = false;

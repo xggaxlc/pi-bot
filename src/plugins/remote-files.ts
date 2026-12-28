@@ -103,25 +103,10 @@ function truncateTextByBytes(text: string, maxBytes: number): {
 export async function verifyRemoteCanonicalTarget(
   env: ExecutionEnv,
   machineId: string,
-  scopeRoot: string,
+  _scopeRoot: string,
   target: string,
   ctx: Context,
-): Promise<{ ok: true; canonicalRoot: string; canonicalTarget: string } | { ok: false; reason: string }> {
-  const rootRes = await env.canonicalPath(scopeRoot, ctx);
-  if (!rootRes.ok) {
-    return {
-      ok: false,
-      reason: formatRemotePathError(machineId, scopeRoot, rootRes.error),
-    };
-  }
-  const canonicalRoot = rootRes.value;
-  if (!canonicalRoot.startsWith('/')) {
-    return {
-      ok: false,
-      reason: `已拒绝：远程工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 解析出的真实路径 "${neutralizeIdentityPrefixes(canonicalRoot)}" 不是 POSIX 绝对路径。`,
-    };
-  }
-
+): Promise<{ ok: true; canonicalTarget: string } | { ok: false; reason: string }> {
   let current = target;
   const tails: string[] = [];
   let canonicalTarget: string | undefined;
@@ -196,7 +181,7 @@ export async function verifyRemoteCanonicalTarget(
       ),
     };
   }
-  return { ok: true, canonicalRoot, canonicalTarget };
+  return { ok: true, canonicalTarget };
 }
 
 function collectBlocks(raw: ToolExecutionResult): LlmBlock[] {
@@ -425,7 +410,7 @@ export async function executeRemoteFileTool(
           secretsGuard: createRemoteSensitiveGuard(),
           extraRgSkipGlobs: REMOTE_FILE_SECRET_RG_SKIP_GLOBS,
           formatRgError: (stderr, exitCode) => {
-            const sanitized = sanitizeRemoteGrepStderr(stderr);
+            const sanitized = sanitizeRemoteGrepStderr(stderr, canonical.canonicalTarget);
             if (sanitized === undefined) return undefined;
             if (!sanitized) return `Error: rg exited with code ${exitCode}`;
             errorAlreadyFormatted = true;
