@@ -3,6 +3,7 @@ import path from 'node:path';
 import { PATHS } from '../config.js';
 import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
+import { BROWSER_WRITE_TOOLS, summarizeBrowserActSteps } from './browser-approval.js';
 import { getEnvironment } from '../domain/environments.js';
 import {
   POSIX_BACKSLASH_ESCAPE,
@@ -538,4 +539,96 @@ export function isProtectedSecretsTarget(cwd: string, rawPath: string): boolean 
     }
   }
   return false;
+}
+
+const PLATFORM_WRITE_ACTIONS = new Set([
+  'bots.create',
+  'bots.update',
+  'bots.delete',
+  'bots.clone',
+  'groups.create',
+  'groups.update',
+  'groups.delete',
+]);
+
+const PLATFORM_BOT_UPDATE_FIELDS = [
+  'name',
+  'title',
+  'soul',
+  'group',
+  'model',
+  'fallbackModel',
+  'thinkingLevel',
+  'defaultEnv',
+  'maxDepth',
+  'plugins',
+  'pinned',
+] as const;
+
+export function resolvePlatformCapability(
+  args: Record<string, unknown>,
+): { capability: Capability | undefined; reason: string } {
+  const action = String(args.action ?? '').trim().toLowerCase();
+  if (!PLATFORM_WRITE_ACTIONS.has(action)) {
+    return { capability: undefined, reason: '' };
+  }
+  const targetId = String(args.id ?? '').trim();
+  const targetName = String(args.name ?? '').trim();
+  if (action === 'bots.delete') {
+    return {
+      capability: 'platform.write',
+      reason: targetId
+        ? `平台写入操作：bots.delete（删除智能体 ${targetId}，移入回收站）`
+        : '平台写入操作：bots.delete',
+    };
+  }
+  if (action === 'bots.update') {
+    const patchFields = PLATFORM_BOT_UPDATE_FIELDS.filter((key) => args[key] !== undefined);
+    const parts: string[] = [];
+    if (targetId) parts.push(targetId);
+    if (patchFields.length > 0) parts.push(`修改 ${patchFields.join('、')}`);
+    const detail = parts.join('，');
+    return {
+      capability: 'platform.write',
+      reason: detail ? `平台写入操作：bots.update（${detail}）` : '平台写入操作：bots.update',
+    };
+  }
+  const detail = targetId || targetName;
+  return {
+    capability: 'platform.write',
+    reason: detail ? `平台写入操作：${action}（${detail}）` : `平台写入操作：${action}`,
+  };
+}
+
+export function resolveBrowserWriteCapability(
+  tool: string,
+  args: Record<string, unknown>,
+): { capability: Capability; reason: string } | undefined {
+  if (!BROWSER_WRITE_TOOLS.has(tool)) return undefined;
+  const uid = typeof args.uid === 'string' ? args.uid : '';
+  const url = typeof args.url === 'string' ? args.url : '';
+  const fileBase = typeof args.filePath === 'string' ? args.filePath.split(/[\\/]/).pop() || '' : '';
+  const tabId = typeof args.tabId === 'number' ? String(args.tabId) : '';
+  const hasCoords =
+    typeof args.x === 'number' && Number.isFinite(args.x) && typeof args.y === 'number' && Number.isFinite(args.y);
+  const detail =
+    tool === 'browser_act'
+      ? summarizeBrowserActSteps(args.steps)
+      : tool === 'browser_navigate'
+        ? `导航到 ${url}`
+        : tool === 'browser_upload'
+          ? `上传 ${fileBase}`
+          : tool === 'browser_close'
+            ? tabId
+              ? `标签页 ${tabId}`
+              : '本对话工作标签页'
+            : uid
+              ? `元素 ${uid}`
+              : tool === 'browser_click' && hasCoords
+                ? `坐标 (${args.x}, ${args.y})`
+                : '';
+  return {
+    capability: 'extension.tool.write',
+    reason: `浏览器写操作：${tool}${detail ? `（${detail}）` : ''}`,
+  };
 }

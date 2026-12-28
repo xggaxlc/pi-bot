@@ -4,7 +4,6 @@ import { defineTool } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { num, obj, opt, str } from '@earendil-works/pi-schema';
 import { renderPrompt } from '../../prompts/render.js';
-import { REMOTE_SENSITIVE_RG_SKIP_GLOBS } from '../../domain/sensitive-path.js';
 import { createSecretsGuard, type SecretsGuard } from './secrets-guard.js';
 
 export const DEFAULT_SKIP_DIRS = new Set(['node_modules', '.git', '.cache', '.next', 'target', '.pi']);
@@ -196,8 +195,6 @@ export function buildRgSkipGlobs(envId: string, hideSecrets: boolean): string[] 
   }
   if (hideSecrets && envId === 'node:local') {
     args.push('--glob', '!secrets', '--glob', '!secrets/**', '--glob', '!auth.password');
-  } else if (hideSecrets) {
-    args.push(...REMOTE_SENSITIVE_RG_SKIP_GLOBS);
   }
   return args;
 }
@@ -251,6 +248,7 @@ async function runRgFiles(
   secretsGuard: SecretsGuard,
   effectiveLimit: number,
   ctx: Context,
+  extraRgSkipGlobs?: readonly string[],
 ): Promise<{ ok: true; matches: string[] | undefined } | { ok: false; error: 'aborted' }> {
   if (typeof env.exec !== 'function') return { ok: true, matches: undefined };
 
@@ -262,7 +260,7 @@ async function runRgFiles(
   if (normalizedGlob && !normalizedGlob.startsWith('!')) {
     rgArgs.push('--glob', normalizedGlob);
   }
-  rgArgs.push(...buildRgSkipGlobs(env.id, true));
+  rgArgs.push(...buildRgSkipGlobs(env.id, true), ...(extraRgSkipGlobs ?? []));
 
   const pushLine = (rawLine: string) => {
     const rel = toPosixRelPath(rawLine.trim());
@@ -324,15 +322,17 @@ interface GlobArgs {
   limit?: number;
 }
 
-export const globTool = defineTool({
-  name: 'glob',
-  description: renderPrompt('tools/glob'),
-  parameters: obj({
-    pattern: str({ description: '文件名或路径通配模式，如 "*.ts"、"src/**/*.test.ts"、"*.{json,yaml}"。' }),
-    path: opt(str({ description: '要搜索的目录路径，默认当前工作目录。' })),
-    limit: opt(num({ description: '最多返回的结果条数，默认 200（上限 2000）。' })),
-  }),
-  execute: async (rawArgs, api, ctx) => {
+export interface GlobExecuteOptions {
+  secretsGuard?: SecretsGuard;
+  extraRgSkipGlobs?: readonly string[];
+}
+
+export async function executeGlobWithOptions(
+  rawArgs: unknown,
+  api: { env?: ExecutionEnv },
+  ctx: Context,
+  options?: GlobExecuteOptions,
+) {
     const args = rawArgs as GlobArgs;
     const env = api.env;
     if (!env) return { output: [{ type: 'text' as const, text: 'Error: no execution environment' }], isError: true };
@@ -356,7 +356,7 @@ export const globTool = defineTool({
 
     const absRes = await env.absolutePath(target, ctx);
     const absTarget = absRes.ok ? absRes.value : target;
-    const secretsGuard = await createSecretsGuard(env.id);
+    const secretsGuard = options?.secretsGuard ?? (await createSecretsGuard(env.id));
     if (secretsGuard.isHiddenAbs(absTarget)) {
       return { output: [{ type: 'text' as const, text: 'Error: permission_denied' }], isError: true };
     }
@@ -394,7 +394,7 @@ export const globTool = defineTool({
 
     // 2. Fast path via ripgrep (--files)
     if (results === undefined) {
-      const rgRes = await runRgFiles(env, absTarget, normalizedGlob, matcher, secretsGuard, effectiveLimit, ctx);
+      const rgRes = await runRgFiles(env, absTarget, normalizedGlob, matcher, secretsGuard, effectiveLimit, ctx, options?.extraRgSkipGlobs);
       if (!rgRes.ok) {
         return { output: [{ type: 'text' as const, text: 'Error: aborted' }], isError: true };
       }
@@ -443,5 +443,15 @@ export const globTool = defineTool({
         ...(truncation.truncated ? { truncated: true } : {}),
       },
     };
-  },
+}
+
+export const globTool = defineTool({
+  name: 'glob',
+  description: renderPrompt('tools/glob'),
+  parameters: obj({
+    pattern: str({ description: '文件名或路径通配模式，如 "*.ts"、"src/**/*.test.ts"、"*.{json,yaml}"。' }),
+    path: opt(str({ description: '要搜索的目录路径，默认当前工作目录。' })),
+    limit: opt(num({ description: '最多返回的结果条数，默认 200（上限 2000）。' })),
+  }),
+  execute: async (rawArgs, api, ctx) => executeGlobWithOptions(rawArgs, api, ctx),
 });

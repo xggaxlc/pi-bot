@@ -19,6 +19,7 @@ export type ExternalSource =
   | 'mcp'
   | 'remote_bash'
   | 'remote_read'
+  | 'remote_edit'
   | 'remote_grep'
   | 'remote_glob'
   | 'webhook'

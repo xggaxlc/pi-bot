@@ -69,11 +69,16 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     const id = c.req.param('id');
     const body = (await parseJsonBody(c, upsertEnvironmentSchema, { fallback: {} })) as Partial<RemoteEnvironmentConfig>;
     const existing = getEnvironment(id);
-    const hasAllowFileWrite =
-      Object.prototype.hasOwnProperty.call(body, 'allowFileWrite') && body.allowFileWrite !== undefined;
+    const hasField = (key: string) =>
+      Object.hasOwn(body, key) && (body as Record<string, unknown>)[key] !== undefined;
+    const hasAllowFileWrite = hasField('allowFileWrite');
+    const hasReadOnly = hasField('readOnly');
+    const hasProtectedPaths = hasField('protectedPaths');
     const candidate = {
       ...(existing?.identityFile ? { identityFile: existing.identityFile } : {}),
       ...(existing?.allowFileWrite === false && !hasAllowFileWrite ? { allowFileWrite: false } : {}),
+      ...(existing?.readOnly === true && !hasReadOnly ? { readOnly: true } : {}),
+      ...(existing?.protectedPaths?.length && !hasProtectedPaths ? { protectedPaths: existing.protectedPaths } : {}),
       ...body,
       id,
     };

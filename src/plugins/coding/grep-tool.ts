@@ -238,6 +238,8 @@ async function runRgGrep(params: {
   collector: GrepCollector;
   state: GrepState;
   ctx: Context;
+  extraRgSkipGlobs?: readonly string[];
+  formatRgError?: (stderr: string, exitCode: number) => string | undefined;
 }): Promise<{ usedRg: boolean; errorText?: string }> {
   const {
     env,
@@ -253,6 +255,8 @@ async function runRgGrep(params: {
     collector,
     state,
     ctx,
+    extraRgSkipGlobs,
+    formatRgError,
   } = params;
 
   if (typeof env.exec !== 'function') return { usedRg: false };
@@ -268,7 +272,7 @@ async function runRgGrep(params: {
         rgArgs.push('--glob', normalizedGlob);
       }
     }
-    rgArgs.push(...buildRgSkipGlobs(env.id, true));
+    rgArgs.push(...buildRgSkipGlobs(env.id, true), ...(extraRgSkipGlobs ?? []));
   }
   rgArgs.push('--', args.pattern, isDirectory ? '.' : target);
 
@@ -367,6 +371,10 @@ async function runRgGrep(params: {
       }
       if (execRes.value.exitCode !== 127) {
         if (state.matchCount > 0) return { usedRg: true };
+        if (formatRgError) {
+          const formatted = formatRgError(stderrBuf, execRes.value.exitCode);
+          return formatted === undefined ? { usedRg: true } : { usedRg: true, errorText: formatted };
+        }
         return {
           usedRg: true,
           errorText: `Error: ${stderrBuf.trim() || `rg exited with code ${execRes.value.exitCode}`}`,
@@ -486,19 +494,18 @@ async function runJsGrepFallback(params: {
   return undefined;
 }
 
-export const grepTool = defineTool({
-  name: 'grep',
-  description: renderPrompt('tools/grep'),
-  parameters: obj({
-    pattern: str({ description: '要搜索的正则表达式或纯文本。' }),
-    path: opt(str({ description: '要搜索的目录或文件路径，默认当前工作目录。' })),
-    glob: opt(str({ description: '按通配模式过滤文件，如 "*.ts" 或 "src/**/*.spec.ts"。' })),
-    ignoreCase: opt(bool({ description: '是否忽略大小写，默认 false。' })),
-    literal: opt(bool({ description: '是否将 pattern 视为纯文本字面量，默认 false。' })),
-    context: opt(num({ description: '每个命中行前后额外显示的上下文行数，默认 0（上限 20）。' })),
-    limit: opt(num({ description: '最多返回的命中条数，默认 100（上限 500）。' })),
-  }),
-  execute: async (rawArgs, api, ctx) => {
+export interface GrepExecuteOptions {
+  secretsGuard?: SecretsGuard;
+  extraRgSkipGlobs?: readonly string[];
+  formatRgError?: (stderr: string, exitCode: number) => string | undefined;
+}
+
+export async function executeGrepWithOptions(
+  rawArgs: unknown,
+  api: { env?: ExecutionEnv },
+  ctx: Context,
+  options?: GrepExecuteOptions,
+) {
     const args = rawArgs as GrepArgs;
     const env = api.env;
     if (!env) return { output: [{ type: 'text' as const, text: 'Error: no execution environment' }], isError: true };
@@ -529,7 +536,7 @@ export const grepTool = defineTool({
 
     const absRes = await env.absolutePath(target, ctx);
     const absTarget = absRes.ok ? absRes.value : target;
-    const secretsGuard = await createSecretsGuard(env.id);
+    const secretsGuard = options?.secretsGuard ?? (await createSecretsGuard(env.id));
     if (secretsGuard.isHiddenAbs(absTarget)) {
       return { output: [{ type: 'text' as const, text: 'Error: permission_denied' }], isError: true };
     }
@@ -553,6 +560,8 @@ export const grepTool = defineTool({
       collector,
       state,
       ctx,
+      extraRgSkipGlobs: options?.extraRgSkipGlobs,
+      formatRgError: options?.formatRgError,
     };
 
     // 1. Fast path via ripgrep (--json)
@@ -606,5 +615,19 @@ export const grepTool = defineTool({
         ...(collector.linesTruncated ? { linesTruncated: true } : {}),
       },
     };
-  },
+}
+
+export const grepTool = defineTool({
+  name: 'grep',
+  description: renderPrompt('tools/grep'),
+  parameters: obj({
+    pattern: str({ description: '要搜索的正则表达式或纯文本。' }),
+    path: opt(str({ description: '要搜索的目录或文件路径，默认当前工作目录。' })),
+    glob: opt(str({ description: '按通配模式过滤文件，如 "*.ts" 或 "src/**/*.spec.ts"。' })),
+    ignoreCase: opt(bool({ description: '是否忽略大小写，默认 false。' })),
+    literal: opt(bool({ description: '是否将 pattern 视为纯文本字面量，默认 false。' })),
+    context: opt(num({ description: '每个命中行前后额外显示的上下文行数，默认 0（上限 20）。' })),
+    limit: opt(num({ description: '最多返回的命中条数，默认 100（上限 500）。' })),
+  }),
+  execute: async (rawArgs, api, ctx) => executeGrepWithOptions(rawArgs, api, ctx),
 });

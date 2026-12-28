@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { BROWSER_WRITE_TOOLS, summarizeBrowserActSteps } from './browser-approval.js';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import { LiveDoc, defineSignal, type Conversation, type Harness, type SubmissionDraft, type TaskId } from '@earendil-works/pi-durable';
@@ -17,7 +16,27 @@ import { conversationIdOf } from '../domain/conversation-id.js';
 import type { KernelToolMeta } from '../kernel/tool-meta.js';
 import { createRequesterResolverChain, resolveKernelToolCapability, type ApprovalRequesterResolver } from './approval-requester-chain.js';
 import { evaluateRemoteFilePrecheck, isRemoteFileTool, remoteFileCapabilityOf } from './remote-file-approval.js';
-import { applyBackgroundApprovalPolicy, approvalSessionKindLabel, approvalSessionKindOf, enrichApproval, formatApprovalResumePrompt, FS_READ_TOOLS, FS_WRITE_TOOLS, SHELL_TOOLS, isProtectedSecretsTarget, protectedSecretsRefusal, remoteApprovalScope, resolveApprovalSource, resolveDeferredAutoAllowDetail, precheckSkillPromote, type Decision, type KernelToolPathLookup, type RemoteApprovalScope } from './approval-helpers.js';
+import {
+  applyBackgroundApprovalPolicy,
+  approvalSessionKindLabel,
+  approvalSessionKindOf,
+  enrichApproval,
+  formatApprovalResumePrompt,
+  FS_READ_TOOLS,
+  FS_WRITE_TOOLS,
+  SHELL_TOOLS,
+  isProtectedSecretsTarget,
+  protectedSecretsRefusal,
+  remoteApprovalScope,
+  resolveApprovalSource,
+  resolveBrowserWriteCapability,
+  resolveDeferredAutoAllowDetail,
+  resolvePlatformCapability,
+  precheckSkillPromote,
+  type Decision,
+  type KernelToolPathLookup,
+  type RemoteApprovalScope,
+} from './approval-helpers.js';
 
 export { isProtectedSecretsTarget, remoteApprovalScope, type Decision, type RemoteApprovalScope };
 
@@ -484,7 +503,15 @@ export function createApprovals(deps: ApprovalsDeps) {
       // shell 没有 `path` 参数，候选来自命令行扫描 —— 这条以前完全漏了（`bash: cat ~/.pi-bot/secrets/xxx`）。
       const remoteFileRefusal = evaluateRemoteFilePrecheck(input.tool, input.args);
       if (remoteFileRefusal) {
-        this.db.audit({ botId: bot.id, conversationId: input.conversationId, taskId: input.taskId, tool: input.tool, capability: remoteFileRefusal.capability, decision: 'deny', detail: remoteFileRefusal.refused ?? remoteFileRefusal.reason });
+        this.db.audit({
+          botId: bot.id,
+          conversationId: input.conversationId,
+          taskId: input.taskId,
+          tool: input.tool,
+          capability: remoteFileRefusal.capability,
+          decision: 'deny',
+          detail: remoteFileRefusal.refused ?? remoteFileRefusal.reason,
+        });
         return remoteFileRefusal;
       }
       let hostCwd: string | undefined;
@@ -653,49 +680,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
 
       if (tool === 'platform') {
-        const action = String(args.action ?? '').trim().toLowerCase();
-        const writeActions = new Set([
-          'bots.create',
-          'bots.update',
-          'bots.delete',
-          'bots.clone',
-          'groups.create',
-          'groups.update',
-          'groups.delete',
-        ]);
-        if (writeActions.has(action)) {
-          const targetId = String(args.id ?? '').trim();
-          const targetName = String(args.name ?? '').trim();
-          if (action === 'bots.delete') {
-            return {
-              capability: 'platform.write',
-              reason: targetId
-                ? `平台写入操作：bots.delete（删除智能体 ${targetId}，移入回收站）`
-                : '平台写入操作：bots.delete',
-            };
-          }
-          if (action === 'bots.update') {
-            const knownFields = [
-              'name', 'title', 'soul', 'group', 'model', 'fallbackModel',
-              'thinkingLevel', 'defaultEnv', 'maxDepth', 'plugins', 'pinned',
-            ];
-            const patchFields = knownFields.filter((key) => (args as Record<string, unknown>)[key] !== undefined);
-            const parts: string[] = [];
-            if (targetId) parts.push(targetId);
-            if (patchFields.length > 0) parts.push(`修改 ${patchFields.join('、')}`);
-            const detail = parts.join('，');
-            return {
-              capability: 'platform.write',
-              reason: detail ? `平台写入操作：bots.update（${detail}）` : '平台写入操作：bots.update',
-            };
-          }
-          const detail = targetId || targetName;
-          return {
-            capability: 'platform.write',
-            reason: detail ? `平台写入操作：${action}（${detail}）` : `平台写入操作：${action}`,
-          };
-        }
-        return { capability: undefined, reason: '' };
+        return resolvePlatformCapability(args);
       }
 
       if (tool === 'ext_test' || tool === 'ext_apply' || tool === 'ext_manage') {
@@ -709,34 +694,8 @@ export function createApprovals(deps: ApprovalsDeps) {
       // 浏览器写操作（click/fill/navigate/upload/close）：挂到既有 `extension.tool.write` 分类上，
       // 跟着预设走——standard 问、open 放行、strict 拒绝，不另发明一套确认机制。
       // 只读类（snapshot/read/scroll/screenshot）不进任何分类，直接放行（见函数末尾的 undefined）。
-      if (BROWSER_WRITE_TOOLS.has(tool)) {
-        const uid = typeof args.uid === 'string' ? args.uid : '';
-        const url = typeof args.url === 'string' ? args.url : '';
-        const fileBase = typeof args.filePath === 'string' ? args.filePath.split(/[\\/]/).pop() || '' : '';
-        const tabId = typeof args.tabId === 'number' ? String(args.tabId) : '';
-        const hasCoords =
-          typeof args.x === 'number' && Number.isFinite(args.x) && typeof args.y === 'number' && Number.isFinite(args.y);
-        const detail =
-          tool === 'browser_act'
-            ? summarizeBrowserActSteps(args.steps)
-            : tool === 'browser_navigate'
-              ? `导航到 ${url}`
-              : tool === 'browser_upload'
-                ? `上传 ${fileBase}`
-                : tool === 'browser_close'
-                  ? tabId
-                    ? `标签页 ${tabId}`
-                    : '本对话工作标签页'
-                  : uid
-                    ? `元素 ${uid}`
-                    : tool === 'browser_click' && hasCoords
-                      ? `坐标 (${args.x}, ${args.y})`
-                      : '';
-        return {
-          capability: 'extension.tool.write',
-          reason: `浏览器写操作：${tool}${detail ? `（${detail}）` : ''}`,
-        };
-      }
+      const browserWriteCap = resolveBrowserWriteCapability(tool, args);
+      if (browserWriteCap) return browserWriteCap;
 
       if (deps.isKernelTool?.(tool)) {
         return resolveKernelToolCapability(tool, args, {

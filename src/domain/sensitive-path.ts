@@ -1,6 +1,6 @@
 /**
  * Sensitive file/path matching rules shared between `RiskClassifier`,
- * remote file tool guards, and non-local `createSecretsGuard`.
+ * and remote file tool guards (`createRemoteSensitiveGuard`).
  */
 export interface SensitivePathRule {
   readonly label: string;

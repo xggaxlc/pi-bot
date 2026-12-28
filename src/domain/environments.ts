@@ -315,7 +315,7 @@ export function listEnvironments(): RemoteEnvironmentConfig[] {
 
 export function getEnvironment(id: string): RemoteEnvironmentConfig | undefined {
   const all = loadEnvironments();
-  return all[id];
+  return Object.hasOwn(all, id) ? all[id] : undefined;
 }
 
 function formatMachineCandidates(envs: Record<string, RemoteEnvironmentConfig>): {
@@ -341,7 +341,7 @@ export function resolveRemoteEnvironment(machine: string): RemoteEnvironmentConf
       `参数错误：machine 不能为空，请指定远程机器 ID。当前可用机器：${candidateList}（示例：remote_bash(machine="${first}", command="...")）。`,
     );
   }
-  const env = envs[machine];
+  const env = Object.hasOwn(envs, machine) ? envs[machine] : undefined;
   if (!env) {
     const { candidateList, first } = formatMachineCandidates(envs);
     if (looksLikeShellCommand(machine)) {
@@ -385,7 +385,7 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
 
 export function deleteEnvironment(id: string): boolean {
   const all = loadEnvironments();
-  if (!all[id]) {
+  if (!Object.hasOwn(all, id)) {
     return false;
   }
   delete all[id];

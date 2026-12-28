@@ -4,14 +4,14 @@ import type { RemoteExecutionEnv } from '@earendil-works/pi-env';
 import { bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { loadEnvironments, resolveRemoteEnvironment, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { createRemoteFileTools } from './remote-files.js';
-
-export { resolveRemoteEnvironment };
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
 import { wrapExternal } from '../security/external-content.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
+
+export { resolveRemoteEnvironment };
 
 export function formatEnvListText(): string {
   const envs = Object.values(loadEnvironments());

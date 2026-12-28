@@ -4,7 +4,7 @@ import { defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
 import { isPosixPathInside } from '../domain/path-normalize.js';
-import { matchSensitivePath } from '../domain/sensitive-path.js';
+import { matchSensitivePath, REMOTE_SENSITIVE_RG_SKIP_GLOBS } from '../domain/sensitive-path.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   isRemoteFileTool,
@@ -17,12 +17,17 @@ import {
 } from '../runtime/remote-file-approval.js';
 import type { PluginServices } from '../runtime/services.js';
 import {
+  neutralizeIdentityPrefixes,
   wrapExternal,
   wrapLlmBlocks,
   type ExternalSource,
   type LlmBlock,
 } from '../security/external-content.js';
 import { codingTools } from './coding.js';
+import { executeEditWithOptions } from './coding/file-tools.js';
+import { executeGlobWithOptions } from './coding/glob-tool.js';
+import { executeGrepWithOptions } from './coding/grep-tool.js';
+import { createRemoteSensitiveGuard } from './coding/secrets-guard.js';
 
 export {
   isRemoteFileTool,
@@ -38,13 +43,87 @@ export const ACP_REMOTE_FILE_MAX_BYTES = 50 * 1024;
 
 const MAX_CANONICAL_DEPTH = 64;
 
-const LOCAL_TOOL_MAP = {
-  remote_read: codingTools.readTool,
-  remote_edit: codingTools.editTool,
-  remote_write: codingTools.writeTool,
-  remote_grep: codingTools.grepTool,
-  remote_glob: codingTools.globTool,
-} as const;
+const RG_REGEX_ERROR_START_RE = /^(?:rg:\s+)?regex parse error:/i;
+const RG_IO_ERROR_RE = /^rg:\s+IO error for operation on\s+(.+?):\s+/i;
+const RG_PATH_ERROR_RE =
+  /^rg:\s+(.+?):\s+(?:Permission denied|No such file|Is a directory|Not a directory|Too many levels|Invalid argument|File name too long|Input\/output error|Operation not permitted|Access is denied|.*\(os error\s+\d+\))/i;
+const GENERIC_PATH_ERROR_RE =
+  /^(.+?):\s+(?:Permission denied|No such file|Is a directory|Not a directory|Too many levels|Invalid argument|File name too long|Input\/output error|Operation not permitted|Access is denied|.*\(os error\s+\d+\))/i;
+const RG_COLON_LINE_RE = /^rg:\s+(.+?):\s+/i;
+
+function isSensitiveErrorCandidate(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^['"`(]+|['"`),.;:]+$/g, '');
+  if (!cleaned) return false;
+  return matchSensitivePath(cleaned) !== undefined;
+}
+
+function lineReferencesSensitivePath(line: string): boolean {
+  for (const re of [RG_IO_ERROR_RE, RG_PATH_ERROR_RE, GENERIC_PATH_ERROR_RE, RG_COLON_LINE_RE]) {
+    const match = re.exec(line);
+    if (match?.[1] && isSensitiveErrorCandidate(match[1])) return true;
+  }
+  for (const token of line.split(/\s+/)) {
+    if (isSensitiveErrorCandidate(token)) return true;
+  }
+  return false;
+}
+
+/**
+ * Strips stderr lines referencing sensitive paths from remote `rg` output while keeping
+ * useful diagnostics such as regex parse errors and non-sensitive file errors.
+ * Returns `undefined` when every non-empty stderr line was a dropped sensitive-path error.
+ */
+export function sanitizeRemoteGrepStderr(stderr: string): string | undefined {
+  const lines = stderr.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const kept: string[] = [];
+  let droppedSensitive = false;
+  let inRegexErrorBlock = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (kept.length > 0 && inRegexErrorBlock) kept.push(line);
+      continue;
+    }
+    if (RG_REGEX_ERROR_START_RE.test(trimmed)) {
+      inRegexErrorBlock = true;
+      kept.push(line);
+      continue;
+    }
+    if (inRegexErrorBlock) {
+      if (RG_IO_ERROR_RE.test(trimmed) || RG_PATH_ERROR_RE.test(trimmed)) {
+        inRegexErrorBlock = false;
+      } else if (/^\s/.test(line) || /^\^+$/.test(trimmed) || /^error:/i.test(trimmed) || /^~+$/.test(trimmed)) {
+        kept.push(line);
+        continue;
+      } else {
+        inRegexErrorBlock = false;
+      }
+    }
+    if (lineReferencesSensitivePath(trimmed)) {
+      droppedSensitive = true;
+      continue;
+    }
+    kept.push(line);
+  }
+
+  while (kept.length > 0 && !kept.at(-1)!.trim()) kept.pop();
+  const result = kept.join('\n').trim();
+  if (!result) return droppedSensitive ? undefined : '';
+  return result;
+}
+
+function formatRemotePathError(
+  machineId: string,
+  targetLabel: string,
+  error: { code: string; message?: string },
+): string {
+  const detail = error.message ? ` — ${neutralizeIdentityPrefixes(error.message)}` : '';
+  if (error.code === 'unknown') {
+    return `连接远程机器 "${machineId}" 失败，无法访问远端路径 "${targetLabel}"（错误：${error.code}${detail}）。`;
+  }
+  return `无法访问远端路径 "${targetLabel}"（机器 "${machineId}"，错误：${error.code}${detail}）。`;
+}
 
 function isExternalWrappedTool(toolName: RemoteFileToolName): toolName is 'remote_read' | 'remote_grep' | 'remote_glob' {
   return toolName === 'remote_read' || toolName === 'remote_grep' || toolName === 'remote_glob';
@@ -95,14 +174,14 @@ export async function verifyRemoteCanonicalTarget(
   if (!rootRes.ok) {
     return {
       ok: false,
-      reason: `已拒绝：无法解析远程工作目录 "${scopeRoot}"（机器 "${machineId}"，错误：${rootRes.error.code}${rootRes.error.message ? ` — ${rootRes.error.message}` : ''}）。`,
+      reason: formatRemotePathError(machineId, scopeRoot, rootRes.error),
     };
   }
   const canonicalRoot = rootRes.value;
   if (!canonicalRoot.startsWith('/')) {
     return {
       ok: false,
-      reason: `已拒绝：远程工作目录 "${scopeRoot}" 解析出的真实路径 "${canonicalRoot}" 不是 POSIX 绝对路径。`,
+      reason: `已拒绝：远程工作目录 "${scopeRoot}" 解析出的真实路径 "${neutralizeIdentityPrefixes(canonicalRoot)}" 不是 POSIX 绝对路径。`,
     };
   }
 
@@ -119,7 +198,7 @@ export async function verifyRemoteCanonicalTarget(
     if (res.error.code !== 'not_found') {
       return {
         ok: false,
-        reason: `已拒绝：无法解析远端路径 "${current}" 的真实位置（机器 "${machineId}"，错误：${res.error.code}${res.error.message ? ` — ${res.error.message}` : ''}）。`,
+        reason: formatRemotePathError(machineId, current, res.error),
       };
     }
 
@@ -141,7 +220,7 @@ export async function verifyRemoteCanonicalTarget(
     if (info.error.code !== 'not_found') {
       return {
         ok: false,
-        reason: `已拒绝：无法检查远端路径 "${current}"（机器 "${machineId}"，错误：${info.error.code}${info.error.message ? ` — ${info.error.message}` : ''}）。`,
+        reason: formatRemotePathError(machineId, current, info.error),
       };
     }
 
@@ -225,17 +304,32 @@ function wrapAndBoundResult(input: {
   raw: ToolExecutionResult;
   extraDiagnostics?: ReadonlyArray<{ message?: unknown }>;
   maxOutputBytes?: number;
+  errorAlreadyFormatted?: boolean;
 }): ToolExecutionResult {
-  const { toolName, machineId, canonicalTarget, raw, extraDiagnostics = [], maxOutputBytes } = input;
+  const {
+    toolName,
+    machineId,
+    canonicalTarget,
+    raw,
+    extraDiagnostics = [],
+    maxOutputBytes,
+    errorAlreadyFormatted = false,
+  } = input;
   const baseBlocks = collectBlocks(raw);
   const withDiags = appendDiagnostics(baseBlocks, raw, extraDiagnostics);
   const effectiveBlocks: LlmBlock[] = withDiags.length > 0 ? withDiags : [{ type: 'text', text: '' }];
 
   if (raw.isError) {
-    if (maxOutputBytes === undefined) {
+    if (errorAlreadyFormatted) {
       return { output: effectiveBlocks, isError: true, ...(raw.details !== undefined ? { details: raw.details } : {}) };
     }
-    const textJoined = effectiveBlocks
+    const safeBlocks: LlmBlock[] = effectiveBlocks.map((b) =>
+      b.type === 'text' ? { type: 'text', text: neutralizeIdentityPrefixes(b.text) } : b,
+    );
+    if (maxOutputBytes === undefined) {
+      return { output: safeBlocks, isError: true, ...(raw.details !== undefined ? { details: raw.details } : {}) };
+    }
+    const textJoined = safeBlocks
       .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
       .map((b) => b.text)
       .join('\n');
@@ -247,13 +341,16 @@ function wrapAndBoundResult(input: {
   }
 
   if (!isExternalWrappedTool(toolName)) {
+    const safeBlocks: LlmBlock[] = effectiveBlocks.map((b) =>
+      b.type === 'text' ? { type: 'text', text: neutralizeIdentityPrefixes(b.text) } : b,
+    );
     if (maxOutputBytes === undefined) {
-      return { output: effectiveBlocks, ...(raw.details !== undefined ? { details: raw.details } : {}) };
+      return { output: safeBlocks, ...(raw.details !== undefined ? { details: raw.details } : {}) };
     }
     let remaining = maxOutputBytes;
     const bounded: LlmBlock[] = [];
     let truncatedNote = '';
-    for (const block of effectiveBlocks) {
+    for (const block of safeBlocks) {
       if (block.type !== 'text') {
         bounded.push(block);
         continue;
@@ -354,7 +451,6 @@ export async function executeRemoteFileTool(
     path: canonical.canonicalTarget,
   };
 
-  const localTool = LOCAL_TOOL_MAP[toolName];
   const collectedDiagnostics: Array<{ message?: unknown }> = [];
   const api = {
     env: remoteEnv,
@@ -369,8 +465,58 @@ export async function executeRemoteFileTool(
     },
   };
 
+  let errorAlreadyFormatted = false;
+  const runUnderlying = async (): Promise<ToolExecutionResult> => {
+    switch (toolName) {
+      case 'remote_read':
+        return (await codingTools.readTool.execute(localArgs as never, api as never, ctx as never)) as ToolExecutionResult;
+      case 'remote_write':
+        return (await codingTools.writeTool.execute(localArgs as never, api as never, ctx as never)) as ToolExecutionResult;
+      case 'remote_edit':
+        return (await executeEditWithOptions(localArgs as never, api as never, ctx as never, {
+          formatMismatchError: (baseMessage, match) => {
+            errorAlreadyFormatted = true;
+            const safeBase = neutralizeIdentityPrefixes(baseMessage);
+            const wrappedSnippet = wrapExternal(match.snippet, {
+              source: 'remote_edit',
+              attrs: { machine: checked.envConfig.id, path: canonical.canonicalTarget },
+            });
+            return `${safeBase}\n\n最接近的位置（第 ${match.startLine}–${match.endLine} 行，请核对缩进与上下文后重试）：\n${wrappedSnippet}`;
+          },
+        })) as ToolExecutionResult;
+      case 'remote_grep':
+        return (await executeGrepWithOptions(localArgs, api, ctx, {
+          secretsGuard: createRemoteSensitiveGuard(),
+          extraRgSkipGlobs: REMOTE_SENSITIVE_RG_SKIP_GLOBS,
+          formatRgError: (stderr, exitCode) => {
+            const sanitized = sanitizeRemoteGrepStderr(stderr);
+            if (sanitized === undefined) return undefined;
+            if (!sanitized) return `Error: rg exited with code ${exitCode}`;
+            errorAlreadyFormatted = true;
+            const clipped =
+              maxOutputBytes !== undefined
+                ? truncateTextByBytes(sanitized, maxOutputBytes)
+                : { text: sanitized, truncated: false, totalBytes: 0, keptBytes: 0, omittedBytes: 0 };
+            const wrapped = wrapExternal(clipped.text, {
+              source: 'remote_grep',
+              attrs: { machine: checked.envConfig.id, path: canonical.canonicalTarget },
+            });
+            const note = clipped.truncated
+              ? `\n\n[远端错误输出已截断：共 ${clipped.totalBytes} 字节，保留 ${clipped.keptBytes} 字节，省略 ${clipped.omittedBytes} 字节]`
+              : '';
+            return `Error:\n${wrapped}${note}`;
+          },
+        })) as ToolExecutionResult;
+      case 'remote_glob':
+        return (await executeGlobWithOptions(localArgs, api, ctx, {
+          secretsGuard: createRemoteSensitiveGuard(),
+          extraRgSkipGlobs: REMOTE_SENSITIVE_RG_SKIP_GLOBS,
+        })) as ToolExecutionResult;
+    }
+  };
+
   try {
-    const raw = (await localTool.execute(localArgs as never, api as never, ctx as never)) as ToolExecutionResult;
+    const raw = await runUnderlying();
     return wrapAndBoundResult({
       toolName,
       machineId: checked.envConfig.id,
@@ -378,9 +524,11 @@ export async function executeRemoteFileTool(
       raw,
       extraDiagnostics: collectedDiagnostics,
       maxOutputBytes,
+      errorAlreadyFormatted,
     });
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    const msg = errorAlreadyFormatted ? rawMsg : neutralizeIdentityPrefixes(rawMsg);
     return {
       output: [{ type: 'text', text: msg }],
       isError: true,
