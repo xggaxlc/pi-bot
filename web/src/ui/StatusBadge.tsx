@@ -46,7 +46,7 @@ const TONES: Record<WorkStatus, Tone> = {
 
 export interface StatusBadgeProps {
   /**
-   * 缺省（`undefined`）= **不知道状态**：本组件渲染 `null`，绝不拿「进行中」兜底（D189）。
+   * 缺省（`undefined`）或未知值 = **不知道状态**：本组件渲染 `null`，绝不拿「进行中」兜底（D189）。
    */
   status?: BoardTask['status'];
   className?: string;
@@ -56,8 +56,8 @@ export interface StatusBadgeProps {
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, className = '', hint }) => {
   // 不知道状态就别画：说白了比编一个「进行中」好（D189）。
-  if (!status) return null;
-  const tone = TONES[status] ?? TONES.running;
+  const tone = status ? TONES[status] : undefined;
+  if (!status || !tone) return null;
   return (
     <span
       className={`inline-flex items-center gap-1 shrink-0 whitespace-nowrap rounded-[var(--radius-sm)] border px-1.5 py-0.5 text-[10.5px] font-medium leading-none ${tone.pill} ${className}`}
