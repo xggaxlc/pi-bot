@@ -9,6 +9,7 @@ const { INITIAL_STATE, resetStore } = await importWeb<{
   resetStore: (initial?: Record<string, unknown>) => void;
 }>('store/state');
 const swarmStore = await importWeb<{
+  getSwarmState: () => { activeDrawerSwarmId: string | null };
   openSwarmDrawer: (swarmId: string) => void;
   closeSwarmDrawer: () => void;
   applySwarmEvent: (payload: Record<string, unknown>) => void;
@@ -341,12 +342,20 @@ test('SwarmDrawer shows pause reason and remaining budget, supports close summar
   }) as typeof fetch;
 
   swarmStore.openSwarmDrawer('sw-ux');
-  const mockDrawerEl = { focus() {}, contains: () => false, getClientRects: () => [], querySelectorAll: () => [] };
+  const focused: string[] = [];
+  const firstBtn = { name: 'first', getAttribute: () => null, getClientRects: () => [{ width: 10, height: 10 }], focus() { focused.push('first'); } };
+  const lastBtn = { name: 'last', getAttribute: () => null, getClientRects: () => [{ width: 10, height: 10 }], focus() { focused.push('last'); } };
+  const mockDrawerEl = {
+    focus() {},
+    contains: (el: unknown) => el === firstBtn || el === lastBtn,
+    getClientRects: () => [{ width: 860, height: 800 }],
+    querySelectorAll: () => [firstBtn, lastBtn],
+  };
   (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   let rawTree: any;
   await renderer.act(async () => {
     rawTree = (renderer.create as any)(h(SwarmDrawer, { availableModels: MODELS }), {
-      createNodeMock: (el: any) => (el?.props?.role === 'dialog' ? mockDrawerEl : { focus() {}, contains: () => false, getClientRects: () => [], querySelectorAll: () => [] }),
+      createNodeMock: (el: any) => (el?.type === 'aside' ? mockDrawerEl : { focus() {}, contains: () => false, getClientRects: () => [], querySelectorAll: () => [] }),
     });
   });
   const tree = { root: rawTree.root, unmount: () => renderer.act(() => rawTree.unmount()) };
@@ -355,6 +364,19 @@ test('SwarmDrawer shows pause reason and remaining budget, supports close summar
       await Promise.resolve();
       await Promise.resolve();
     });
+
+    // role="dialog" belongs on the right-side <aside> panel, never on the full-screen fixed wrapper
+    // (app-skins paints an opaque --bg-elevated background onto every [role="dialog"]).
+    const outerWrapper = tree.root.find(
+      (n: any) => n.type === 'div' && typeof n.props?.className === 'string' && n.props.className.includes('fixed inset-0'),
+    );
+    assert.equal(outerWrapper.props.role, undefined);
+    assert.equal(outerWrapper.props['aria-modal'], undefined);
+    assert.equal(outerWrapper.props['aria-label'], undefined);
+    const drawerAside = outerWrapper.find((n: any) => n.type === 'aside');
+    assert.equal(drawerAside.props.role, 'dialog');
+    assert.equal(drawerAside.props['aria-modal'], 'true');
+    assert.equal(drawerAside.props['aria-label'], 'Swarm');
     const pauseBadge = tree.root.find((n: any) => n.props?.['data-testid'] === 'swarm-pause-reason');
     assert.match(allText(pauseBadge), /已达成员发言上限/);
 
@@ -397,9 +419,10 @@ test('SwarmDrawer shows pause reason and remaining budget, supports close summar
     assert.ok(closeReq);
     assert.deepEqual(closeReq.body, { outcome: 'completed', summary: 'All checks passed' });
 
-    // Esc key is ignored when another dialog is stacked above SwarmDrawer
+    // Esc and Tab are ignored when another dialog is stacked above SwarmDrawer
     let nestedPrevented = false;
     (globalThis.document as any).querySelectorAll = () => [mockDrawerEl, { other: true }];
+    (globalThis.document as any).activeElement = lastBtn;
     await renderer.act(async () => {
       for (const fn of listeners.get('keydown') ?? []) {
         fn({
@@ -409,9 +432,53 @@ test('SwarmDrawer shows pause reason and remaining budget, supports close summar
             nestedPrevented = true;
           },
         });
+        fn({
+          key: 'Tab',
+          shiftKey: false,
+          defaultPrevented: false,
+          preventDefault() {
+            nestedPrevented = true;
+          },
+        });
       }
     });
     assert.equal(nestedPrevented, false);
+    assert.deepEqual(focused, []);
+    assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, 'sw-ux');
+
+    // Tab focus wrap works inside the aside panel when topmost
+    (globalThis.document as any).querySelectorAll = () => [mockDrawerEl];
+    let tabForwardPrevented = false;
+    (globalThis.document as any).activeElement = lastBtn;
+    await renderer.act(async () => {
+      for (const fn of listeners.get('keydown') ?? []) {
+        fn({
+          key: 'Tab',
+          shiftKey: false,
+          defaultPrevented: false,
+          preventDefault() {
+            tabForwardPrevented = true;
+          },
+        });
+      }
+    });
+    let tabBackPrevented = false;
+    (globalThis.document as any).activeElement = firstBtn;
+    await renderer.act(async () => {
+      for (const fn of listeners.get('keydown') ?? []) {
+        fn({
+          key: 'Tab',
+          shiftKey: true,
+          defaultPrevented: false,
+          preventDefault() {
+            tabBackPrevented = true;
+          },
+        });
+      }
+    });
+    assert.equal(tabForwardPrevented, true);
+    assert.equal(tabBackPrevented, true);
+    assert.deepEqual(focused, ['first', 'last']);
 
     // Esc key closes drawer when topmost dialog
     let prevented = false;
@@ -428,6 +495,7 @@ test('SwarmDrawer shows pause reason and remaining budget, supports close summar
       }
     });
     assert.equal(prevented, true);
+    assert.equal(swarmStore.getSwarmState().activeDrawerSwarmId, null);
   } finally {
     tree.unmount();
     restoreDom();
