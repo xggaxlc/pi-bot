@@ -131,13 +131,17 @@ test('message_task: ACP deliverAcpTaskMessage 返回 cancelled 时返回 ok:fals
     completedAt: null,
   } as Parameters<typeof platform.db.upsertTask>[0]);
   let submitted = false;
+  let modelPrompt = '';
   const fakeState = {
     deps: {
       db: platform.db,
       store: platform.store,
       harness: () => ({ conversation: async () => ({ submit: async () => { submitted = true; } }) }),
       threads: { ensureAgentChange: async () => {} },
-      deliverAcpTaskMessage: async () => 'cancelled' as const,
+      deliverAcpTaskMessage: async (input: { modelPrompt: string }) => {
+        modelPrompt = input.modelPrompt;
+        return 'cancelled' as const;
+      },
     },
     taskDriver: new Map<string, string>(),
   };
@@ -150,4 +154,5 @@ test('message_task: ACP deliverAcpTaskMessage 返回 cancelled 时返回 ok:fals
   assert.equal(res.ok, false);
   assert.match(res.message, /已取消，未排队到新回合/);
   assert.equal(submitted, false);
+  assert.match(modelPrompt, /取消插话测试[\s\S]*<note>[\s\S]*不代表任务已完成/);
 });

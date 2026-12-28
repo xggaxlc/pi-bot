@@ -893,3 +893,32 @@ test('steerSubagentRun: ACP deliver 返回 cancelled 时返回 ok:false（user �
   assert.equal(botRes.runId, 'sa-cancel-bot');
   assert.match(botRes.message, /这次插话已取消/);
 });
+
+test('steerSubagentRun: ACP 插话的模型正文附「答完继续干」提示，界面原文不变', async () => {
+  const alpha = bot('NOTE-ALPHA');
+  for (const source of ['user', 'bot'] as const) {
+    const sent: Array<{ modelPrompt: string; displayText: string; deferredEntry?: unknown }> = [];
+    const res = await steerSubagentRun({
+      runId: `sa-note-${source}`,
+      conversation: {} as never,
+      botId: alpha.id,
+      text: '什么进度了？',
+      mode: 'steer',
+      source,
+      acp: {
+        conversationId: 'c-sa-note',
+        bot: alpha,
+        hasActiveRun: () => true,
+        deliver: async (input) => {
+          sent.push(input);
+          return 'steered';
+        },
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!.modelPrompt, /什么进度了？[\s\S]*<note>[\s\S]*不代表分身任务已完成[\s\S]*<\/note>$/);
+    assert.equal(sent[0]!.displayText, '什么进度了？');
+    assert.doesNotMatch(JSON.stringify(sent[0]!.deferredEntry), /<note>/);
+  }
+});
