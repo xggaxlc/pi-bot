@@ -11,7 +11,7 @@
 | 防误操作 | 默认 `standard` 档：写工作区外 deny、读工作区外 ask、危险 shell 命令 ask | `src/domain/security.ts` |
 | 防凭据被读出 | `${PI_BOT_DATA}/secrets` 与 `auth.password` 是**硬规则**：算 capability 前直接拒，`open` 档和后台会话也不豁免；shell 只拦明确能确定命中凭据目录的路径，无法确认的通配/溢出/截断形态放行并记日志 | `src/runtime/approval-helpers.ts`、`src/domain/shell-secrets-scan.ts`、`src/plugins/coding/secrets-guard.ts` |
 | 防无人值守误放行 | 后台会话（任务 / 分身 / Swarm / 定时）按 `backgroundApproval` 三态改写「需要审批」那一档（见 §3） | `src/runtime/approval-helpers.ts` |
-| 远程文件工具防误操作 | `remote_read/edit/write/grep/glob` 限登记的 `cwd` 内、拒敏感路径、写操作默认开启 `allowFileWrite`、可显式设为 `false` 关闭（`readOnly: true` 仍拒写）；这只是防误操作，`remote_bash` 仍可改该 SSH 账号能改的任何文件 | `src/runtime/remote-file-approval.ts`、`src/plugins/remote-files.ts` |
+| 远程文件工具防误操作 | `remote_read/edit/write/grep/glob` 以登记的 `cwd` 为默认目录（不作访问边界），添加远程机器即可读写（`readOnly: true` 仍拒写），仅拒确定存密钥/私钥的文件（与 `RiskClassifier` 的宽泛敏感名单分开；`.ssh` 只拒私钥）；这只是防误操作，`remote_bash` 仍可改该 SSH 账号能改的任何文件 | `src/runtime/remote-file-approval.ts`、`src/plugins/remote-files.ts`、`src/domain/sensitive-path.ts` |
 | 防外部智能体乱动文件 | ACP 权限请求先 realpath 算路径归属，算不清就拒；`workspace_edits` 仅放行工作区内原生 `edit`/`delete`/`move`，拒宽根目录、受保护 Git 路径、平台/MCP 包装与 shell 信号，`deny` 仍优先并写审计 | `src/runtime/acp/permission-gate.ts`、`src/runtime/acp/tool-paths.ts` |
 | 外部智能体管理 Bot / 分组 | `platform` 读动作直用；写动作走统一 `platform.write` 策略、审批与后台三态（ACP `auto_allow` 不能跳过）；`bots.delete` / `groups.delete` 硬拒（`open` 与已批审批都不豁免）；Swarm 成员与协调者不可用；身份只取会话绑定 Bot，`security` 不可写 | `src/runtime/acp-platform-bridge/tool-dispatch/platform-admin.ts`、`tool-definitions/platform-admin.ts` |
 | 事后能查 | 每次自动放行 / 拒绝均写审计 | `db.audit`（`evaluateCall`） |

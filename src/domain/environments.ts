@@ -104,11 +104,6 @@ export function validateEnvironmentConfig(config: unknown): asserts config is Re
     throw new Error('只读标记 (readOnly) 必须是布尔值');
   }
 
-  // allowFileWrite
-  if (c.allowFileWrite !== undefined && c.allowFileWrite !== null && typeof c.allowFileWrite !== 'boolean') {
-    throw new Error('允许远程文件写入开关 (allowFileWrite) 必须是布尔值');
-  }
-
   // protectedPaths
   if (c.protectedPaths !== undefined && c.protectedPaths !== null) {
     if (!Array.isArray(c.protectedPaths)) {
@@ -284,7 +279,6 @@ function normalizeEnvironment(item: unknown): RemoteEnvironmentConfig {
     identityFile: item.identityFile ? String(item.identityFile) : undefined,
     enabled: item.enabled !== false,
     ...(item.readOnly === true ? { readOnly: true } : {}),
-    ...(item.allowFileWrite === false ? { allowFileWrite: false } : {}),
     ...(protectedPaths ? { protectedPaths } : {}),
     ...(hostKey ? { hostKey } : {}),
   };
@@ -373,7 +367,6 @@ export function upsertEnvironment(config: RemoteEnvironmentConfig): RemoteEnviro
     identityFile: config.identityFile ? String(config.identityFile) : undefined,
     enabled: config.enabled !== false,
     ...(config.readOnly === true ? { readOnly: true } : {}),
-    ...(config.allowFileWrite === false ? { allowFileWrite: false } : {}),
     ...(normalizeProtectedPaths(config.protectedPaths) ? { protectedPaths: normalizeProtectedPaths(config.protectedPaths) } : {}),
     // 指纹记录只由 `recordEnvironmentHostKey` 写：保存机器配置（PUT）不能把别人的核对结果改成“已核对”。
     ...(all[config.id]?.hostKey ? { hostKey: all[config.id].hostKey } : {}),

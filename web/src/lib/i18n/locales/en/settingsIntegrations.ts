@@ -239,8 +239,6 @@ export const enSettingsIntegrations = {
   'env.edit.keySetPh': 'Key configured (leave blank to keep, or enter new path)',
   'env.edit.keyEmptyPh': 'Optional, ~/.ssh/id_rsa or absolute path',
   'env.edit.keyHint': 'Private key path on server host; defaults to ssh-agent/SSH defaults if blank',
-  'env.edit.allowFileWriteLabel': 'Allow remote file writes',
-  'env.edit.allowFileWriteHint': 'On by default. Only gates remote_edit and remote_write; does not restrict remote_bash. Still denied if readOnly is set.',
   'env.edit.saveAdd': 'Save & Add',
   'env.edit.saveEdit': 'Save Settings',
   'mcp.tab.title': 'Model Context Protocol (MCP) Servers',

@@ -2,7 +2,10 @@ import path from 'node:path';
 import { resolveRemoteEnvironment, type RemoteEnvironmentConfig } from '../domain/environments.js';
 import { normalizeToolPath, resolveRemoteFsScope } from '../domain/path-normalize.js';
 import type { Capability } from '../domain/security.js';
-import { matchSensitivePath } from '../domain/sensitive-path.js';
+import {
+  formatRemoteFileSecretRefusal,
+  matchRemoteFileSecretPath,
+} from '../domain/sensitive-path.js';
 import { neutralizeIdentityPrefixes } from '../security/external-content.js';
 import type { Decision } from './approval-helpers.js';
 
@@ -55,10 +58,6 @@ export type RemoteFilePrecheckResult =
       reason: string;
     };
 
-export function remoteFileWriteDisabledMessage(machineId: string, toolName: RemoteFileToolName): string {
-  return `远程机器 "${machineId}" 已关闭远程文件写入，已拒绝 ${toolName}。请在「设置 → 远程机器 → 编辑」中打开「允许远程文件写入」开关（仅管控 remote_edit / remote_write，不限制 remote_bash）。`;
-}
-
 /**
  * Shared lexical and policy precheck for `remote_read` / `remote_edit` / `remote_write` /
  * `remote_grep` / `remote_glob`. Called by both `evaluateCall` (deny before raising any
@@ -105,17 +104,21 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `参数错误：${toolName} 的 path 不能为空，请填写相对工作目录或工作区内的远端绝对路径。`,
+        reason: `参数错误：${toolName} 的 path 不能为空，请填写相对默认工作目录或远端 POSIX 绝对路径。`,
       };
     }
     target = path.posix.resolve(scopeRoot);
-    const rootSensitive = matchSensitivePath(target);
-    if (rootSensitive) {
+    const rootSecret = matchRemoteFileSecretPath(target);
+    if (rootSecret) {
       return {
         ok: false,
         machine: envConfig.id,
         capability: insideCap,
-        reason: `策略禁止访问远程敏感路径（${rootSensitive.label}）：[ssh:${neutralizeIdentityPrefixes(envConfig.id)}] ${neutralizeIdentityPrefixes(target)}`,
+        reason: formatRemoteFileSecretRefusal(
+          { ...rootSecret, displayName: neutralizeIdentityPrefixes(rootSecret.displayName) },
+          neutralizeIdentityPrefixes(envConfig.id),
+          neutralizeIdentityPrefixes(target),
+        ),
       };
     }
   } else if (typeof rawPath !== 'string') {
@@ -131,7 +134,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `参数错误：path 包含非法空字节，已拒绝访问 [ssh:${envConfig.id}]。`,
+        reason: `参数错误：path 包含非法空字节，已拒绝访问 [ssh:${neutralizeIdentityPrefixes(envConfig.id)}]。`,
       };
     }
     const normalizedArg = normalizeToolPath(rawPath);
@@ -140,7 +143,7 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `已拒绝：远程文件工具不支持 "~" 路径（避免被展开成本机家目录），请填写相对工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
+        reason: `已拒绝：远程文件工具不支持 "~" 路径（避免被展开成本机家目录），请填写相对默认工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
       };
     }
     if (/^file:/i.test(normalizedArg)) {
@@ -148,47 +151,33 @@ export function precheckRemoteFileCall(
         ok: false,
         machine: envConfig.id,
         capability: outsideCap,
-        reason: `已拒绝：远程文件工具不支持 file:// URI，请填写相对工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
+        reason: `已拒绝：远程文件工具不支持 file:// URI，请填写相对默认工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
       };
     }
     const scope = resolveRemoteFsScope(scopeRoot, rawPath);
     target = scope.target;
-    if (!scope.inWorkspace) {
-      return {
-        ok: false,
-        machine: envConfig.id,
-        capability: outsideCap,
-        reason: `已拒绝：路径越界。远程文件工具仅允许访问机器 "${neutralizeIdentityPrefixes(envConfig.id)}" 登记的工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 之内的文件（收到：${neutralizeIdentityPrefixes(rawPath)}）。`,
-      };
-    }
-    const sensitive = matchSensitivePath(normalizedArg) ?? matchSensitivePath(target);
-    if (sensitive) {
+    const secret = matchRemoteFileSecretPath(target);
+    if (secret) {
       return {
         ok: false,
         machine: envConfig.id,
         capability: insideCap,
-        reason: `策略禁止访问远程敏感路径（${sensitive.label}）：[ssh:${neutralizeIdentityPrefixes(envConfig.id)}] ${neutralizeIdentityPrefixes(target)}`,
+        reason: formatRemoteFileSecretRefusal(
+          { ...secret, displayName: neutralizeIdentityPrefixes(secret.displayName) },
+          neutralizeIdentityPrefixes(envConfig.id),
+          neutralizeIdentityPrefixes(target),
+        ),
       };
     }
   }
 
-  if (isWrite) {
-    if (envConfig.readOnly === true) {
-      return {
-        ok: false,
-        machine: envConfig.id,
-        capability: insideCap,
-        reason: `已拒绝：远程机器 "${envConfig.id}" 已标记为只读（readOnly），不允许执行 ${toolName}。`,
-      };
-    }
-    if (envConfig.allowFileWrite === false) {
-      return {
-        ok: false,
-        machine: envConfig.id,
-        capability: insideCap,
-        reason: remoteFileWriteDisabledMessage(envConfig.id, toolName),
-      };
-    }
+  if (isWrite && envConfig.readOnly === true) {
+    return {
+      ok: false,
+      machine: envConfig.id,
+      capability: insideCap,
+      reason: `已拒绝：远程机器 "${neutralizeIdentityPrefixes(envConfig.id)}" 已标记为只读（readOnly），不允许执行 ${toolName}。`,
+    };
   }
 
   return {
@@ -202,7 +191,7 @@ export function precheckRemoteFileCall(
 
 /**
  * Early `deny` decision for `evaluateCall`: returns a hard refusal (no approval card) when the
- * remote file call fails lexical containment, sensitive-path, machine, or write-switch checks.
+ * remote file call fails secret-list, parameter, machine, or readOnly checks.
  */
 export function evaluateRemoteFilePrecheck(
   tool: string,
@@ -220,8 +209,43 @@ export function evaluateRemoteFilePrecheck(
 }
 
 /**
- * Maps a valid remote file tool call to `fs.read.inside` / `fs.write.inside` anchored at the
- * remote machine's registered `cwd` (never the conversation workspace).
+ * Only let ACP `permission-gate` forward a `deny` to the platform MCP bridge when it is a
+ * trusted, non-title-only, shell-free remote file call rejected by `precheckRemoteFileCall`
+ * itself so the bridge returns the real refusal reason instead of a bare "User refused permission".
+ */
+export function shouldPassRemoteFilePrecheckToBridge(input: {
+  trustedPlatformTool: string | undefined;
+  trustedPlatformToolFromTitleOnly: boolean;
+  unexpectedPlatformShell: boolean;
+  hasNonPlatformShellSignal: boolean;
+  hasWrapperShellAnomaly: boolean;
+  isUnwrappedDeferred: boolean;
+  forceAsk: boolean;
+  evalTool: string;
+  evalArgs: Record<string, unknown>;
+  verdictRefused: string | undefined;
+}): boolean {
+  if (
+    !input.trustedPlatformTool ||
+    !isRemoteFileTool(input.trustedPlatformTool) ||
+    input.trustedPlatformToolFromTitleOnly ||
+    input.unexpectedPlatformShell ||
+    input.hasNonPlatformShellSignal ||
+    input.hasWrapperShellAnomaly ||
+    input.isUnwrappedDeferred ||
+    input.forceAsk ||
+    input.evalTool !== input.trustedPlatformTool ||
+    !input.verdictRefused
+  ) {
+    return false;
+  }
+  const checked = precheckRemoteFileCall(input.trustedPlatformTool, input.evalArgs);
+  return !checked.ok && checked.reason === input.verdictRefused;
+}
+
+/**
+ * Maps a valid remote file tool call to `fs.read.inside` / `fs.write.inside` regardless of
+ * whether the target is inside or outside the machine's default `cwd` (`cwd` is not a boundary).
  */
 export function remoteFileCapabilityOf(
   tool: string,
@@ -235,6 +259,6 @@ export function remoteFileCapabilityOf(
   const capability: Capability = checked.isWrite ? 'fs.write.inside' : 'fs.read.inside';
   return {
     capability,
-    reason: `[ssh:${checked.envConfig.id}] ${tool} ${checked.target}（工作区内）`,
+    reason: `[ssh:${checked.envConfig.id}] ${tool} ${checked.target}`,
   };
 }
