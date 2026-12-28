@@ -37,6 +37,7 @@ import {
   disposePluginRecord,
   disposeRootFiberBounded,
   loadPluginFromDir,
+  readPluginManifestPlatformWide,
   settleAllPluginFibers,
   type KernelLoaderContext,
   type LoadedKernelPlugin,
@@ -234,8 +235,9 @@ export class PluginKernel implements KernelPluginHostApi {
   async presetPluginState(
     id: string,
     patch: { enabled?: boolean; scope?: ExtensionScope; config?: Record<string, unknown> },
+    options?: { platformWide?: boolean },
   ): Promise<void> {
-    await withPluginLock(id, () => this.presetPluginStateUnlocked(id, patch));
+    await withPluginLock(id, () => this.presetPluginStateUnlocked(id, patch, options));
   }
 
   /**
@@ -245,10 +247,13 @@ export class PluginKernel implements KernelPluginHostApi {
   async presetPluginStateUnlocked(
     id: string,
     patch: { enabled?: boolean; scope?: ExtensionScope; config?: Record<string, unknown> },
+    options?: { platformWide?: boolean },
   ): Promise<void> {
     await this.withLock(async () => {
       if (!EXTENSION_ID_RE.test(id)) throw new Error(`Invalid kernel plugin id: '${id}'`);
-      const next = computePresetPluginState(id, this.db.getRegistry(id), patch);
+      const loc = options?.platformWide === undefined ? this.getPluginLocation(id) : undefined;
+      const platformWide = options?.platformWide ?? (loc ? readPluginManifestPlatformWide(loc.dir, id) : false);
+      const next = computePresetPluginState(id, this.db.getRegistry(id), patch, { platformWide });
       if (!next) return;
       this.db.upsertRegistry({ pluginId: id, enabled: next.enabled, scope: next.scope, config: next.config });
     });

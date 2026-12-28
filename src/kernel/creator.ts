@@ -361,9 +361,10 @@ export class KernelPluginCreatorService {
         Object.entries({ enabled: input.enable, scope: input.scope, config: input.config })
           .filter(([, v]) => v !== undefined),
       );
+      const platformWide = report.manifest?.platformWide === true;
       const prevRegistry = cloneRegistryRow(this.kernel.db.getRegistry(id));
-      // Pre-check merged config size before touching live code, backups, or registry state.
-      computePresetPluginState(id, prevRegistry, presetPatch);
+      // Pre-check merged state/config size against the staged manifest before touching disk.
+      computePresetPluginState(id, prevRegistry, presetPatch, { platformWide });
 
       fs.mkdirSync(this.pluginsDir, { recursive: true });
       const liveDir = path.join(this.pluginsDir, id);
@@ -383,7 +384,7 @@ export class KernelPluginCreatorService {
           afterSwap: async () => {
             // Runs while holding the per-plugin lock so first-time installs default to enabled
             // while overwrites without explicit patch keep their existing registry state.
-            await this.kernel.presetPluginStateUnlocked(id, presetPatch);
+            await this.kernel.presetPluginStateUnlocked(id, presetPatch, { platformWide });
             presetApplied = true;
             // Reload inside the swap failure boundary: if it throws, swapPluginDirectorySafely
             // restores the previous live directory (and its node_modules) before rethrowing.

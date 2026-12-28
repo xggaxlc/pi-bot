@@ -23,7 +23,9 @@ import {
 import {
   errorText,
   extractPluginEntry,
+  hasSymlinkInRelativePath,
   invokePluginComponent,
+  isInsidePluginDir,
   resolveConfigDefaults,
   resolveContainedPluginEntry,
   type PluginModuleShape,
@@ -162,6 +164,21 @@ function failAttemptWithTimeout(
     });
   }
   log.error(`kernel plugin '${attempt.id}' timed out: ${message}`);
+}
+
+/** Read and validate `platformWide` from a plugin directory's `plugin.json` without trusting stale in-memory records. */
+export function readPluginManifestPlatformWide(pluginDir: string, expectedId: string): boolean {
+  if (hasSymlinkInRelativePath(pluginDir, 'plugin.json')) return false;
+  const manifestFile = path.join(pluginDir, 'plugin.json');
+  try {
+    const realDir = fs.realpathSync(pluginDir);
+    const realManifest = fs.realpathSync(manifestFile);
+    if (!isInsidePluginDir(realDir, realManifest) || !fs.statSync(realManifest).isFile()) return false;
+    const validated = validateKernelPluginManifest(JSON.parse(fs.readFileSync(realManifest, 'utf8')));
+    return validated.ok && validated.manifest.id === expectedId && validated.manifest.platformWide === true;
+  } catch {
+    return false;
+  }
 }
 
 export async function loadPluginFromDir(
