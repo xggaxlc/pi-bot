@@ -1,6 +1,6 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronLeft, Puzzle, X } from 'lucide-react';
+import { ChevronLeft, X } from 'lucide-react';
 import { useKeyedSlotEntries } from '../../plugins';
 import type { BotConfig, BotTemplateSummary } from '../../types';
 import { useI18n } from '../../lib/i18n';
@@ -113,8 +113,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         plugins: normalizedPlugins,
         dirtyTabs: form.dirtyTabs,
         t,
-        extensionsTitle: t('settings.tab.extensions'),
-        extensionsIcon: Puzzle,
         locale,
       }),
     [normalizedPlugins, form.dirtyTabs, t, locale],

@@ -37,7 +37,7 @@ export const TABS: Array<{
   { id: 'environments', label: '远程机器', labelKey: 'settings.tab.environments', icon: Server },
   { id: 'mcp', label: 'MCP 服务', labelKey: 'settings.tab.mcp', icon: Boxes },
   { id: 'acp', label: 'ACP 智能体', labelKey: 'settings.tab.acp', icon: Bot },
-  { id: 'extensions', label: '功能扩展', labelKey: 'settings.tab.extensions', icon: Puzzle },
+  { id: 'extensions', label: '扩展管理', labelKey: 'settings.tab.extensions', icon: Puzzle },
   { id: 'browser', label: '浏览器', labelKey: 'settings.tab.browser', icon: Globe },
   { id: 'context', label: '上下文', labelKey: 'settings.tab.context', icon: Gauge },
   { id: 'limits', label: '运行限制', labelKey: 'settings.tab.limits', icon: Timer },
@@ -52,7 +52,7 @@ export const TABS: Array<{
   { id: 'about', label: '关于', labelKey: 'settings.tab.about', icon: Info },
 ];
 
-export type SettingsGroupId = 'appearance' | 'models' | 'automation' | 'env' | 'data';
+export type SettingsGroupId = 'appearance' | 'models' | 'automation' | 'env' | 'data' | 'extensions';
 
 export interface TabGroupMeta {
   id: SettingsGroupId;
@@ -64,7 +64,7 @@ export interface TabGroupMeta {
   tabIds: TabId[];
 }
 
-/** 5 个一级分类：18 个内置页签 id 不变，hash 路由与草稿/保存状态机完全兼容。 */
+/** 6 个一级分类：18 个内置页签 id 不变，hash 路由与草稿/保存状态机完全兼容。 */
 export const TAB_GROUPS: TabGroupMeta[] = [
   {
     id: 'appearance',
@@ -86,12 +86,12 @@ export const TAB_GROUPS: TabGroupMeta[] = [
   },
   {
     id: 'automation',
-    title: '能力与扩展',
+    title: '能力与接入',
     titleKey: 'settings.group.automation',
     descKey: 'settings.groupDesc.automation',
     descFallback: '技能、模板、定时任务与外部工具接入',
     icon: Layers,
-    tabIds: ['skills', 'templates', 'schedule', 'extensions', 'mcp', 'acp', 'browser'],
+    tabIds: ['skills', 'templates', 'schedule', 'mcp', 'acp', 'browser'],
   },
   {
     id: 'env',
@@ -110,6 +110,15 @@ export const TAB_GROUPS: TabGroupMeta[] = [
     descFallback: '附件存储、备份回收站、用量统计与批量迁移',
     icon: Database,
     tabIds: ['data', 'usage', 'transfer'],
+  },
+  {
+    id: 'extensions',
+    title: '功能扩展',
+    titleKey: 'settings.group.extensions',
+    descKey: 'settings.groupDesc.extensions',
+    descFallback: '扩展的安装启停与各扩展的设置',
+    icon: Puzzle,
+    tabIds: ['extensions'],
   },
 ];
 

@@ -1,6 +1,6 @@
 /**
  * 设置导航重构守卫：
- * - TAB_GROUPS 5 个分组，外观组内置 general+about；模型与运行含 providers/context/limits/swarm
+ * - TAB_GROUPS 6 个分组，外观组内置 general+about；模型与运行含 providers/context/limits/swarm
  * - app.settings.tab 的 meta.group='appearance' 插在「通用」后、「关于」前（带 icon）；未声明 group 的进末尾「功能扩展」组
  * - 手机端第一屏是分组列表（MobileSettingsHome），详情页同级切换 ≤4 用 SegmentedControl、>4 用网格，均无横向滚动类
  */
@@ -49,11 +49,11 @@ const t = (key: string) => {
   return found ? found.label : key;
 };
 
-test('TAB_GROUPS 收敛为 5 个均衡分组，外观组内置通用与关于', () => {
-  assert.equal(TAB_GROUPS.length, 5);
+test('TAB_GROUPS 收敛为 6 个分组，外观组内置通用与关于', () => {
+  assert.equal(TAB_GROUPS.length, 6);
   assert.deepEqual(
     TAB_GROUPS.map((g: any) => g.id),
-    ['appearance', 'models', 'automation', 'env', 'data'],
+    ['appearance', 'models', 'automation', 'env', 'data', 'extensions'],
   );
   assert.deepEqual(TAB_GROUPS[0].tabIds, ['general', 'about']);
   assert.deepEqual(TAB_GROUPS[1].tabIds, ['providers', 'context', 'limits', 'swarm']);
@@ -75,21 +75,20 @@ test('插件 app.settings.tab 按 meta.group 归类：appearance 在通用后关
     plugins: [other, skins],
     dirtyTabs: new Set(['limits']),
     t: t as any,
-    extensionsTitle: '功能扩展',
-    extensionsIcon: TAB_GROUPS[2].icon,
     locale: 'zh-Hans',
   });
 
   assert.deepEqual(
     groups.map((g: any) => g.title),
-    ['通用', '模型与运行', '能力与扩展', '环境与安全', '数据与用量', '功能扩展'],
+    ['通用', '模型与运行', '能力与接入', '环境与安全', '数据与用量', '功能扩展'],
   );
   const appearanceLabels = groups[0].entries.map((e: any) => e.label);
   assert.deepEqual(appearanceLabels, ['通用', '主题与外观', '关于']);
   assert.equal(groups[0].entries[1].icon, skins.icon, '插件入口带图标（默认外观组图标或 meta.icon）');
   assert.deepEqual(
     groups[5].entries.map((e: any) => e.label),
-    ['旧插件面板'],
+    ['扩展管理', '旧插件面板'],
+    '扩展管理与插件设置页同组，管理页在前',
   );
   assert.equal(groups[1].dirty, true, 'limits 草稿未保存时模型与运行分组带未保存标记');
   assert.equal(groups[0].dirty, false);
@@ -102,8 +101,6 @@ test('手机第一屏分组列表与详情页切换器均无横向滚动类', as
     plugins: [],
     dirtyTabs: new Set(),
     t: t as any,
-    extensionsTitle: '功能扩展',
-    extensionsIcon: TAB_GROUPS[2].icon,
     locale: 'zh-Hans',
   });
 
@@ -275,7 +272,7 @@ test('手机端切换分组详情不被 initialTab 回声弹回列表，外部�
     assert.equal(lastTabChange, 'about', '分段切换器切到关于');
     assert.equal(isHomeVisible(), false, '切到关于后仍在详情页');
 
-    // 3) 连续切换：模型与运行（落在 context）→ 返回 → 能力与扩展 → 返回 → 数据与用量
+    // 3) 连续切换：模型与运行（落在 context）→ 返回 → 能力与接入 → 返回 → 数据与用量
     const openGroupThenCheck = async (groupId: string, expectedTab: string) => {
       await renderer.act(async () => {
         const b = findButtonByText('返回');
@@ -369,8 +366,6 @@ test('#1095 findGroupIdForEntry resolves builtin tabs, grouped plugin tabs, and 
     plugins: [other, skins],
     dirtyTabs: new Set(),
     t: t as any,
-    extensionsTitle: '功能扩展',
-    extensionsIcon: TAB_GROUPS[2].icon,
     locale: 'zh-Hans',
   });
   assert.equal(findGroupIdForEntry(groups, { key: 'security' }), 'env');
@@ -518,13 +513,13 @@ test('#1095 desktop cross-group switch (builtin & plugin) syncs mobile header ti
     assert.equal(checkedMobileRadioText(), '主题与外观', 'mobile segmented control must highlight grouped plugin');
     assert.deepEqual(mobileRadioTexts(), ['通用', '主题与外观', '关于']);
 
-    // Cross-group desktop sidebar click to ungrouped plugin tab (extensions group, 1 item -> no switcher)
+    // Cross-group desktop sidebar click to ungrouped plugin tab (extensions group, manager page + plugin page)
     await renderer.act(async () => {
       byTestId('settings-nav-plugin:legacy-panel')?.props.onClick();
       await new Promise((r) => setTimeout(r, 20));
     });
     assert.equal(mobileHeaderTitle(), '旧插件面板', 'mobile header title must sync to extensions plugin');
-    assert.deepEqual(mobileRadioTexts(), [], 'single-item extensions group hides segmented switcher');
+    assert.deepEqual(mobileRadioTexts(), ['扩展管理', '旧插件面板'], 'extensions group lists manager page and plugin pages');
 
     // Cross-group back to builtin tab 'data' from plugin tab
     await renderer.act(async () => {
@@ -559,9 +554,9 @@ test('分组标题与说明文案：第一组改「通用」保留明暗说明�
   assert.ok(copyZh.groupDesc('appearance').includes('明暗'));
   assert.ok(copyHant.groupDesc('appearance').includes('明暗'));
   assert.ok(copyEn.groupDesc('appearance').toLowerCase().includes('theme mode'));
-  assert.equal(copyZh.groupDesc('extensions'), '插件提供的设置面板');
-  assert.equal(copyHant.groupDesc('extensions'), '外掛提供的設定面板');
-  assert.equal(copyEn.groupDesc('extensions'), 'Settings panels provided by plugins');
+  assert.equal(copyZh.groupDesc('extensions'), '扩展的安装启停与各扩展的设置');
+  assert.equal(copyHant.groupDesc('extensions'), '擴充的安裝啟停與各擴充的設定');
+  assert.equal(copyEn.groupDesc('extensions'), 'Manage extensions and their settings');
 
   for (const [locale, expected] of [
     ['zh-Hans', '通用'],
