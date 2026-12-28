@@ -228,6 +228,7 @@ export const zhHansDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.secretInput.hideWithLabel': '隐藏{label}',
   'dialogs.secretInput.showWithLabel': '显示{label}',
   'dialogs.secretInput.defaultAria': '凭据',
+  'dialogs.secretInput.blankNotice': '内容全是空格：可以保存，但命令输出里不会打码。',
   'dialogs.secretInput.hide': '隐藏',
   'dialogs.secretInput.show': '显示',
 
