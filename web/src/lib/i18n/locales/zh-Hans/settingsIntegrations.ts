@@ -241,8 +241,6 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'env.edit.keySetPh': '已配置私钥（留空保持不变，填写新路径覆盖）',
   'env.edit.keyEmptyPh': '可选，支持 ~/.ssh/id_rsa 或绝对路径',
   'env.edit.keyHint': '服务端主机上的私钥文件路径，若省略则尝试通过 SSH 默认凭据或 ssh-agent 认证',
-  'env.edit.allowFileWriteLabel': '允许远程文件写入',
-  'env.edit.allowFileWriteHint': '默认开启。仅管控远程文件工具（remote_edit / remote_write），不限制 remote_bash；若机器标记为只读（readOnly）仍拒绝写入。',
   'env.edit.saveAdd': '保存并添加',
   'env.edit.saveEdit': '保存设置',
   'mcp.tab.title': '模型上下文协议 (MCP) 服务',

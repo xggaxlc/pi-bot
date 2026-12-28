@@ -3,8 +3,11 @@ import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context'
 import { defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { isPosixPathInside } from '../domain/path-normalize.js';
-import { matchRemoteSensitivePath, REMOTE_SENSITIVE_RG_SKIP_GLOBS } from '../domain/sensitive-path.js';
+import {
+  formatRemoteFileSecretRefusal,
+  matchRemoteFileSecretPath,
+  REMOTE_FILE_SECRET_RG_SKIP_GLOBS,
+} from '../domain/sensitive-path.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   isRemoteFileTool,
@@ -181,17 +184,16 @@ export async function verifyRemoteCanonicalTarget(
       reason: `已拒绝：远端路径 "${neutralizeIdentityPrefixes(target)}" 解析超出层级上限或不是 POSIX 绝对路径（机器 "${neutralizeIdentityPrefixes(machineId)}"）。`,
     };
   }
-  if (!isPosixPathInside(canonicalRoot, canonicalTarget)) {
+  const secret = matchRemoteFileSecretPath(canonicalTarget);
+  if (secret) {
     return {
       ok: false,
-      reason: `已拒绝：远端真实路径越界（可能经软链跳出工作目录）。机器 "${neutralizeIdentityPrefixes(machineId)}" 仅允许 "${neutralizeIdentityPrefixes(canonicalRoot)}" 之内。`,
-    };
-  }
-  const sensitive = matchRemoteSensitivePath(canonicalTarget);
-  if (sensitive) {
-    return {
-      ok: false,
-      reason: `策略禁止访问远程敏感路径（${sensitive.label}，解析后命中）：[ssh:${neutralizeIdentityPrefixes(machineId)}] ${neutralizeIdentityPrefixes(canonicalTarget)}`,
+      reason: formatRemoteFileSecretRefusal(
+        { ...secret, displayName: neutralizeIdentityPrefixes(secret.displayName) },
+        neutralizeIdentityPrefixes(machineId),
+        neutralizeIdentityPrefixes(canonicalTarget),
+        '（解析后命中）',
+      ),
     };
   }
   return { ok: true, canonicalRoot, canonicalTarget };
@@ -421,7 +423,7 @@ export async function executeRemoteFileTool(
       case 'remote_grep':
         return (await executeGrepWithOptions(localArgs, api, ctx, {
           secretsGuard: createRemoteSensitiveGuard(),
-          extraRgSkipGlobs: REMOTE_SENSITIVE_RG_SKIP_GLOBS,
+          extraRgSkipGlobs: REMOTE_FILE_SECRET_RG_SKIP_GLOBS,
           formatRgError: (stderr, exitCode) => {
             const sanitized = sanitizeRemoteGrepStderr(stderr);
             if (sanitized === undefined) return undefined;
@@ -444,7 +446,7 @@ export async function executeRemoteFileTool(
       case 'remote_glob':
         return (await executeGlobWithOptions(localArgs, api, ctx, {
           secretsGuard: createRemoteSensitiveGuard(),
-          extraRgSkipGlobs: REMOTE_SENSITIVE_RG_SKIP_GLOBS,
+          extraRgSkipGlobs: REMOTE_FILE_SECRET_RG_SKIP_GLOBS,
         })) as ToolExecutionResult;
     }
   };
@@ -478,7 +480,7 @@ export function createRemoteFileTools(services: PluginServices) {
     parameters: obj(
       {
         machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
-        path: str({ description: '远端文件路径，相对该机器 cwd 或 cwd 内的绝对路径（不支持 ~ / file://）。' }),
+        path: str({ description: '远端文件路径，相对该机器默认 cwd 或远端 POSIX 绝对路径（不支持 ~ / file://）。' }),
         offset: opt(num({ description: '从第几行开始读，从 1 数。' })),
         limit: opt(num({ description: '最多读几行；省略读到 2000 行或 50KB 为止。' })),
       },
@@ -500,7 +502,7 @@ export function createRemoteFileTools(services: PluginServices) {
     parameters: obj(
       {
         machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
-        path: str({ description: '远端文件路径，相对该机器 cwd 或 cwd 内的绝对路径（不支持 ~ / file://）。' }),
+        path: str({ description: '远端文件路径，相对该机器默认 cwd 或远端 POSIX 绝对路径（不支持 ~ / file://）。' }),
         edits: arr(
           obj(
             {
@@ -530,7 +532,7 @@ export function createRemoteFileTools(services: PluginServices) {
     parameters: obj(
       {
         machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
-        path: str({ description: '远端文件路径，相对该机器 cwd 或 cwd 内的绝对路径（不支持 ~ / file://）。' }),
+        path: str({ description: '远端文件路径，相对该机器默认 cwd 或远端 POSIX 绝对路径（不支持 ~ / file://）。' }),
         content: str({ description: '要写入的完整文件内容。' }),
       },
       { open: true },
@@ -551,7 +553,7 @@ export function createRemoteFileTools(services: PluginServices) {
     parameters: obj({
       machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
       pattern: str({ description: '要搜索的正则表达式或纯文本。' }),
-      path: opt(str({ description: '要搜索的远端目录或文件路径，默认该机器 cwd。' })),
+      path: opt(str({ description: '要搜索的远端目录或文件路径，默认该机器 cwd，也支持绝对路径或 ../。' })),
       glob: opt(str({ description: '按通配模式过滤文件，如 "*.ts" 或 "src/**/*.spec.ts"。' })),
       ignoreCase: opt(bool({ description: '是否忽略大小写，默认 false。' })),
       literal: opt(bool({ description: '是否将 pattern 视为纯文本字面量，默认 false。' })),
@@ -574,7 +576,7 @@ export function createRemoteFileTools(services: PluginServices) {
     parameters: obj({
       machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
       pattern: str({ description: '文件名或路径通配模式，如 "*.ts"、"src/**/*.test.ts"、"*.{json,yaml}"。' }),
-      path: opt(str({ description: '要搜索的远端目录路径，默认该机器 cwd。' })),
+      path: opt(str({ description: '要搜索的远端目录路径，默认该机器 cwd，也支持绝对路径或 ../。' })),
       limit: opt(num({ description: '最多返回的结果条数，默认 200（上限 2000）。' })),
     }),
     execute: async (rawArgs, _api, ctx) =>

@@ -1,4 +1,4 @@
-import { createHostSecretsPathMatcher, matchSensitivePath } from '../domain/sensitive-path.js';
+import { createHostSecretsPathMatcher, matchRemoteFileSecretPath } from '../domain/sensitive-path.js';
 
 const PATH_ERROR_REASON_SOURCE =
   '(?:Permission denied|No such file|Is a directory|Not a directory|Too many levels|Invalid argument|File name too long|Input\\/output error|Operation not permitted|Access is denied|.*\\(os error\\s+\\d+\\))';
@@ -27,7 +27,7 @@ function createSensitivePathCandidateChecker(): SensitiveMatcher {
   return (raw: string): boolean => {
     const cleaned = raw.trim().replace(/^['"`(]+|['"`),.;:]+$/g, '');
     if (!cleaned) return false;
-    return matchSensitivePath(cleaned) !== undefined || matchHostSecrets(cleaned) !== undefined;
+    return matchRemoteFileSecretPath(cleaned, matchHostSecrets) !== undefined;
   };
 }
 
@@ -82,19 +82,26 @@ function isConfirmedSensitivePathError(line: string, isSensitivePathCandidate: S
 }
 
 function lineMightReferenceSensitivePath(line: string, isSensitivePathCandidate: SensitiveMatcher): boolean {
-  if (isSensitivePathCandidate(line)) return true;
   for (const match of line.matchAll(QUOTED_SEGMENT_RE)) {
     const quoted = match[1] ?? match[2] ?? match[3];
     if (quoted && isSensitivePathCandidate(quoted)) return true;
   }
   const body = line.replace(RG_PREFIX_RE, '');
+  let sawPathReasonSplit = false;
   let idx = body.indexOf(':');
   while (idx !== -1) {
-    if (/^\s/.test(body.slice(idx + 1)) && isSensitivePathCandidate(body.slice(0, idx))) {
-      return true;
+    if (/^\s/.test(body.slice(idx + 1))) {
+      const candidate = body.slice(0, idx);
+      if (!NON_PATH_CANDIDATE_RE.test(candidate.trim())) {
+        sawPathReasonSplit = true;
+        if (isSensitivePathCandidate(candidate)) return true;
+      }
     }
     idx = body.indexOf(':', idx + 1);
   }
+  // Avoid testing a whole `path: reason` line as one segment (otherwise `id_rsa.pub: Permission denied`
+  // fails the trailing `.pub` exemption because of the appended error text).
+  if (!sawPathReasonSplit && isSensitivePathCandidate(line)) return true;
   for (const token of line.split(/\s+/)) {
     if (isSensitivePathCandidate(token)) return true;
   }

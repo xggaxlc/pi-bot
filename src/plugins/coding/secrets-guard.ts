@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { isPathInside, realpathIfExists, resolveCanonicalPath, samePath } from '../../domain/path-normalize.js';
-import { createHostSecretsPathMatcher, matchSensitivePath } from '../../domain/sensitive-path.js';
+import { createHostSecretsPathMatcher, matchRemoteFileSecretPath } from '../../domain/sensitive-path.js';
 
 export interface SecretsGuard {
   isHiddenAbs: (absPath: string) => boolean;
@@ -33,7 +33,7 @@ export function createRemoteSensitiveGuard(): SecretsGuard {
   const matchHostSecrets = createHostSecretsPathMatcher();
   const isHiddenRemote = (candidate: string): boolean => {
     const normalized = normalizePosix(candidate);
-    return matchSensitivePath(normalized) !== undefined || matchHostSecrets(normalized) !== undefined;
+    return matchRemoteFileSecretPath(normalized, matchHostSecrets) !== undefined;
   };
   return {
     isHiddenAbs: (absPath: string) => isHiddenRemote(absPath),

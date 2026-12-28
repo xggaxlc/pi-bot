@@ -6,7 +6,7 @@ import type { AcpPermissionMode } from '../../contracts/acp.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
 import { resolveRemoteEnvironment } from '../../domain/environments.js';
-import { isRemoteFileTool } from '../remote-file-approval.js';
+import { isRemoteFileTool, shouldPassRemoteFilePrecheckToBridge } from '../remote-file-approval.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 // secrets 硬规则统一走 ./tool-paths.js -> ../approval-helpers.js
 import type { PluginServices } from '../services.js';
@@ -668,6 +668,13 @@ export function createAcpPermissionHandler(
 
     // 策略 deny 永远优先：workspace_edits 只是把「本来要问你」的 cwd 内编辑直接放行，不覆盖显式拒绝。
     if (verdict.decision === 'deny') {
+      const allowOnce = !input.background && shouldPassRemoteFilePrecheckToBridge({
+        trustedPlatformTool: info.trustedPlatformTool, trustedPlatformToolFromTitleOnly: info.trustedPlatformToolFromTitleOnly,
+        unexpectedPlatformShell: info.unexpectedPlatformShell, hasNonPlatformShellSignal: info.hasNonPlatformShellSignal,
+        hasWrapperShellAnomaly: info.hasWrapperShellAnomaly, isUnwrappedDeferred: Boolean(info.unwrappedDeferred),
+        forceAsk: Boolean(mapped.forceAsk), evalTool: mapped.evalTool, evalArgs: mapped.evalArgs, verdictRefused: verdict.refused,
+      }) ? options.find((opt) => opt.kind === 'allow_once') : undefined;
+      if (allowOnce) return { outcome: { outcome: 'selected', optionId: allowOnce.optionId } };
       await Promise.resolve(input.onPolicyDeny?.(mapped.displayTool));
       return selectRejectPermissionOutcome(options);
     }

@@ -39,8 +39,6 @@ export interface RemoteEnvironmentConfig {
   enabled?: boolean;
   /** 标记为只读环境时，Swarm 禁止在此开启或添加成员。 */
   readOnly?: boolean;
-  /** 允许 remote_edit / remote_write 修改该机器 cwd 内文件（默认开；仅显式 false 时拒绝，不限制 remote_bash）。 */
-  allowFileWrite?: boolean;
   /** 环境配置保留字段：受保护的绝对路径前缀列表（受管 worktree 移除后当前不参与 Swarm 校验）。 */
   protectedPaths?: string[];
   hostKey?: EnvironmentHostKeyRecord;
@@ -57,7 +55,6 @@ export interface RemoteEnvironment {
   hasIdentityFile: boolean;
   enabled: boolean;
   readOnly?: boolean;
-  allowFileWrite?: boolean;
   protectedPaths?: string[];
   /** 人工核对并接受过的主机密钥记录（D138）；可靠性仍以服务端 known_hosts 为准 */
   hostKey?: EnvironmentHostKeyRecord;
@@ -73,7 +70,6 @@ export interface RemoteEnvironmentInput {
   identityFile?: string;
   enabled?: boolean;
   readOnly?: boolean;
-  allowFileWrite?: boolean;
   protectedPaths?: string[];
 }
 
