@@ -1409,3 +1409,306 @@ test('11. remote_edit 相近片段包 untrusted_data 并中和伪造标签，本
     assert.throws(() => resolveRemoteEnvironment(protoKey), /未找到远程机器环境/);
   }
 });
+
+test('12. remote_grep：坏 glob 含敏感词、多行坏正则、含空格敏感路径与未知诊断均正确处理', async (t) => {
+  try {
+    execFileSync('rg', ['--version'], { stdio: 'ignore' });
+  } catch {
+    t.skip('ripgrep (rg) is not installed');
+    return;
+  }
+
+  const tools = createRemoteTools(services);
+  const trapApi = { env: makeTrapLocalEnv() } as never;
+  services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) => {
+    const base = new NodeExecutionEnv({ cwd: cfg.cwd });
+    return wrapAsRemoteEnv(base, `pi-env:${cfg.id}`, { disableListFiles: true });
+  };
+
+  // 1) 4 个含敏感词 token 的坏 glob 均须 isError: true 且保留 error parsing glob 与边界
+  for (const badGlob of ['{ts, .env', '[a .env', '{ts, .npmrc', '[config .pem']) {
+    const res = await tools.remoteGrep.execute(
+      { machine: 'mock-dev', pattern: 'foo', glob: badGlob },
+      trapApi,
+      BACKGROUND_CONTEXT as never,
+    );
+    assert.equal(res.isError, true, `坏 glob ${JSON.stringify(badGlob)} 必须报错，实际: ${textOf(res)}`);
+    const txt = textOf(res);
+    assert.ok(txt.startsWith('Error:'), `坏 glob ${JSON.stringify(badGlob)} 应以 Error: 开头: ${txt}`);
+    assert.match(txt, /error parsing glob/i, `坏 glob ${JSON.stringify(badGlob)} 应保留 error parsing glob: ${txt}`);
+    assert.ok(txt.includes(badGlob), `坏 glob ${JSON.stringify(badGlob)} 应保留原始模式: ${txt}`);
+    assert.match(txt, /<untrusted_data source="remote_grep"/, txt);
+    assert.ok(txt.endsWith('</untrusted_data>'), txt);
+  }
+
+  // 多行坏 glob
+  const multiGlob = await tools.remoteGrep.execute(
+    { machine: 'mock-dev', pattern: 'foo', glob: 'a\n.env\n[' },
+    trapApi,
+    BACKGROUND_CONTEXT as never,
+  );
+  assert.equal(multiGlob.isError, true, textOf(multiGlob));
+  const multiGlobText = textOf(multiGlob);
+  assert.match(multiGlobText, /error parsing glob/i, multiGlobText);
+  assert.ok(multiGlobText.includes('\n.env\n'), `多行坏 glob 不得删掉中间 .env 行: ${multiGlobText}`);
+  assert.match(multiGlobText, /unclosed character class/i, multiGlobText);
+
+  // 2) 多行坏正则回显完整（含中间 .env 行及伪造 rg 路径错误行）
+  const multiRe = await tools.remoteGrep.execute(
+    { machine: 'mock-dev', pattern: 'foo\n.env\n[' },
+    trapApi,
+    BACKGROUND_CONTEXT as never,
+  );
+  assert.equal(multiRe.isError, true, textOf(multiRe));
+  const multiReText = textOf(multiRe);
+  assert.ok(multiReText.includes('1: (?:foo'), multiReText);
+  assert.ok(multiReText.includes('2: .env'), `多行坏正则不得删掉中间 .env 行: ${multiReText}`);
+  assert.ok(multiReText.includes('3: [)'), multiReText);
+  assert.match(multiReText, /unclosed character class/i, multiReText);
+  assert.match(multiReText, /<untrusted_data source="remote_grep"/, multiReText);
+  assert.ok(multiReText.endsWith('</untrusted_data>'), multiReText);
+
+  const multiReFakeRg = await tools.remoteGrep.execute(
+    { machine: 'mock-dev', pattern: 'foo\nrg: ./.env: Permission denied (os error 13)\n[' },
+    trapApi,
+    BACKGROUND_CONTEXT as never,
+  );
+  assert.equal(multiReFakeRg.isError, true, textOf(multiReFakeRg));
+  assert.ok(textOf(multiReFakeRg).includes('2: rg: ./.env: Permission denied (os error 13)'), textOf(multiReFakeRg));
+
+  // 3) 敏感路径访问错误 vs 坏 glob vs 拿不准的行（含带空格目录与文件名）
+  assert.equal(sanitizeRemoteGrepStderr('rg: ./my dir/.env.production: Permission denied (os error 13)'), undefined);
+  assert.equal(sanitizeRemoteGrepStderr('rg: ./my: dir/.env.production: custom failure (os error 13)'), undefined);
+  assert.equal(sanitizeRemoteGrepStderr('rg: IO error for operation on ./my dir/.ssh/id_rsa: Permission denied (os error 13)'), undefined);
+  assert.equal(sanitizeRemoteGrepStderr('rg: ./my dir/server key.pem: Permission denied (os error 13)'), undefined);
+  assert.equal(sanitizeRemoteGrepStderr('rg: ./my dir/.env.production: Permission denied (os error 13)\n\n'), undefined);
+
+  assert.equal(
+    sanitizeRemoteGrepStderr(
+      "rg: ./my secrets/.env.production: Permission denied (os error 13)\nrg: error parsing glob '{ts, .env': unclosed alternate group; missing '}'",
+    ),
+    "rg: error parsing glob '{ts, .env': unclosed alternate group; missing '}'",
+  );
+  assert.equal(
+    sanitizeRemoteGrepStderr('rg: error parsing flag --max-count: value is not a valid number: invalid digit found in string'),
+    'rg: error parsing flag --max-count: value is not a valid number: invalid digit found in string',
+  );
+  assert.equal(
+    sanitizeRemoteGrepStderr('rg: unrecognized flag --foo=.env'),
+    'rg: unrecognized flag --foo=.env',
+  );
+  assert.equal(
+    sanitizeRemoteGrepStderr("rg: error parsing glob '[a .env (os error 13)': unclosed character class; missing ']'"),
+    "rg: error parsing glob '[a .env (os error 13)': unclosed character class; missing ']'",
+  );
+  assert.equal(
+    sanitizeRemoteGrepStderr("rg: error parsing glob '{a: Permission denied, .env': unclosed alternate group; missing '}'"),
+    "rg: error parsing glob '{a: Permission denied, .env': unclosed alternate group; missing '}'",
+  );
+
+  // 拿不准的行：必须返回 ''（而非 undefined），以便报错且不泄露路径
+  for (const uncertain of [
+    'rg: ./my dir/.env.production: unexpected failure',
+    "rg: warning: failed to open './my dir/server key.pem'",
+    'rg: warning: skipping ./my dir/.npmrc',
+    'rg: ./my dir/.env.production: Permission denied (os error 13)\nrg: warning: skipping ./other dir/.npmrc',
+    'rg: error: something went wrong with ./.env',
+    'rg: warning: cannot read ./.env (os error 13)',
+    "rg: error parsing glob './.env.production': Permission denied (os error 13)",
+  ]) {
+    assert.equal(
+      sanitizeRemoteGrepStderr(uncertain),
+      '',
+      `拿不准的行不得返回 undefined 或泄露内容: ${JSON.stringify(uncertain)}`,
+    );
+  }
+
+  // 端到端：模拟 rg 退出码 2 且 stderr 为拿不准的含敏感路径行 -> 隐藏路径并 isError: true
+  services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) => {
+    const base = new NodeExecutionEnv({ cwd: cfg.cwd });
+    const wrapped = wrapAsRemoteEnv(base, `pi-env:${cfg.id}`, { disableListFiles: true });
+    return {
+      ...wrapped,
+      exec: async (cmdArgs: string[], execOpts: any) => {
+        if (cmdArgs[0] === 'rg') {
+          execOpts?.onOutput?.('rg: ./secret dir/.env.production: unexpected failure\n', BACKGROUND_CONTEXT, { stream: 'stderr' });
+          return { ok: true, value: { exitCode: 2, stdout: '', stderr: '' } };
+        }
+        return { ok: true, value: { exitCode: 1, stdout: '', stderr: '' } };
+      },
+    } as unknown as ExecutionEnv;
+  };
+  const uncertainRes = await tools.remoteGrep.execute(
+    { machine: 'mock-dev', pattern: 'foo' },
+    trapApi,
+    BACKGROUND_CONTEXT as never,
+  );
+  assert.equal(uncertainRes.isError, true, textOf(uncertainRes));
+  assert.equal(textOf(uncertainRes), 'Error: rg exited with code 2');
+  assert.equal(textOf(uncertainRes).includes('.env.production'), false);
+  assert.equal(textOf(uncertainRes).includes('secret dir'), false);
+
+  // 真实含空格敏感目录 chmod 000（非 root 时验证）
+  if (!(typeof process.getuid === 'function' && process.getuid() === 0)) {
+    const spacedDir = path.join(remoteCwd, 'dir with space');
+    const spacedEnv = path.join(spacedDir, '.env.production');
+    fs.mkdirSync(spacedDir, { recursive: true });
+    writeFileSync(spacedEnv, 'SECRET=SPACE\n', 'utf8');
+    fs.chmodSync(spacedEnv, 0o000);
+    let rawStderr = '';
+    let rgExitCode: number | undefined;
+    services.environmentsPool.getRemoteExecutionEnv = (cfg: { id: string; cwd: string }) => {
+      const base = new NodeExecutionEnv({ cwd: cfg.cwd });
+      const wrapped = wrapAsRemoteEnv(base, `pi-env:${cfg.id}`, { disableListFiles: true });
+      const origExec = wrapped.exec!.bind(wrapped);
+      return {
+        ...wrapped,
+        exec: async (cmdArgs: string[], execOpts: any, execCtx: any) => {
+          const res = await origExec(
+            cmdArgs,
+            {
+              ...execOpts,
+              onOutput: (chunk: string, octx: any, info: any) => {
+                if (cmdArgs[0] === 'rg' && info?.stream === 'stderr') rawStderr += chunk;
+                execOpts?.onOutput?.(chunk, octx, info);
+              },
+            },
+            execCtx,
+          );
+          if (cmdArgs[0] === 'rg' && res.ok) rgExitCode = res.value.exitCode;
+          return res;
+        },
+      } as unknown as ExecutionEnv;
+    };
+    try {
+      const permRes = await tools.remoteGrep.execute(
+        { machine: 'mock-dev', pattern: 'NO_MATCH_SENTINEL_8888' },
+        trapApi,
+        BACKGROUND_CONTEXT as never,
+      );
+      assert.equal(rgExitCode, 2);
+      assert.match(rawStderr, /dir with space\/\.env\.production/);
+      assert.equal(permRes.isError, undefined, textOf(permRes));
+      assert.equal(textOf(permRes).includes('.env.production'), false);
+      assert.equal(textOf(permRes).includes('dir with space'), false);
+
+      const globWithLocked = await tools.remoteGrep.execute(
+        { machine: 'mock-dev', pattern: 'foo', glob: '{ts, .env' },
+        trapApi,
+        BACKGROUND_CONTEXT as never,
+      );
+      assert.equal(globWithLocked.isError, true, textOf(globWithLocked));
+      assert.match(textOf(globWithLocked), /error parsing glob/i);
+      assert.equal(textOf(globWithLocked).includes('.env.production'), false);
+      assert.equal(textOf(globWithLocked).includes('dir with space'), false);
+    } finally {
+      try { fs.chmodSync(spacedEnv, 0o600); } catch {}
+    }
+  }
+});
+
+test('13. PUT /api/environments/:id 传 null 时按未传处理，保留 readOnly / protectedPaths / allowFileWrite', async () => {
+  const tools = createRemoteTools(services);
+  const trapApi = { env: makeTrapLocalEnv() } as never;
+  saveEnvironments({
+    ...loadEnvironments(),
+    'ro-null-keep': {
+      id: 'ro-null-keep',
+      name: 'RO Null Keep',
+      description: 'keep on null',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'ubuntu',
+      cwd: remoteCwd,
+      enabled: true,
+      readOnly: true,
+      allowFileWrite: false,
+      protectedPaths: ['/srv/keep', '/etc/app'],
+    },
+    'ro-null-none': {
+      id: 'ro-null-none',
+      name: 'RO Null None',
+      description: 'unset fields',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'ubuntu',
+      cwd: remoteCwd,
+      enabled: true,
+    },
+  });
+
+  const allNullRes = await app.request('/api/environments/ro-null-keep', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'RO Null Keep',
+      description: 'keep on null',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'ubuntu',
+      cwd: remoteCwd,
+      enabled: true,
+      readOnly: null,
+      protectedPaths: null,
+      allowFileWrite: null,
+    }),
+  });
+  assert.equal(allNullRes.status, 200);
+  const kept = (await allNullRes.json()) as any;
+  assert.equal(kept.readOnly, true, 'readOnly: null 必须保留原值 true');
+  assert.equal(kept.allowFileWrite, false, 'allowFileWrite: null 必须保留原值 false');
+  assert.deepEqual(kept.protectedPaths, ['/srv/keep', '/etc/app'], 'protectedPaths: null 必须保留原值');
+
+  const writeBlocked = await tools.remoteWrite.execute(
+    { machine: 'ro-null-keep', path: 'blocked-null.txt', content: 'NO' },
+    trapApi,
+    BACKGROUND_CONTEXT as never,
+  );
+  assert.equal(writeBlocked.isError, true);
+  assert.match(textOf(writeBlocked), /readOnly|只读/);
+  assert.equal(fs.existsSync(path.join(remoteCwd, 'blocked-null.txt')), false);
+
+  const partialNullRes = await app.request('/api/environments/ro-null-keep', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'RO Null Keep',
+      description: 'partial null',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'ubuntu',
+      cwd: remoteCwd,
+      enabled: true,
+      readOnly: null,
+      protectedPaths: ['/srv/new'],
+      allowFileWrite: null,
+    }),
+  });
+  assert.equal(partialNullRes.status, 200);
+  const partial = (await partialNullRes.json()) as any;
+  assert.equal(partial.readOnly, true);
+  assert.equal(partial.allowFileWrite, false);
+  assert.deepEqual(partial.protectedPaths, ['/srv/new']);
+
+  const noneNullRes = await app.request('/api/environments/ro-null-none', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'RO Null None',
+      description: 'unset fields',
+      host: '127.0.0.1',
+      port: 2222,
+      user: 'ubuntu',
+      cwd: remoteCwd,
+      enabled: true,
+      readOnly: null,
+      protectedPaths: null,
+      allowFileWrite: null,
+    }),
+  });
+  assert.equal(noneNullRes.status, 200);
+  const noneSaved = (await noneNullRes.json()) as any;
+  assert.equal(noneSaved.readOnly, undefined);
+  assert.equal(noneSaved.protectedPaths, undefined);
+  assert.equal(noneSaved.allowFileWrite, true);
+});
