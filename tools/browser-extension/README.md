@@ -32,7 +32,7 @@
 
 ## 跨工具约束与已知限制
 
-工具共 18 个：`browser_snapshot`、`browser_find`、`browser_select`、`browser_click`、`browser_fill`、`browser_upload`、`browser_read`、`browser_scroll`、`browser_navigate`、`browser_close`、`browser_screenshot`、`browser_wait`、`browser_act`、`browser_network`、`browser_network_detail`、`browser_har`、`browser_emulate`、`browser_eval`（仅开启 `browser.allowEval` 时注册；先 `tool_search` 再调）。
+`browser_eval` 仅在开启 `browser.allowEval` 时注册。
 
 - **多浏览器**：`assetId` 填名称（忽略大小写与首尾空白，兼容旧 ID）；重名或未找到时只列已连接名称，不暴露内部 ID。
 - **uid 与查找**：uid 仅当次快照有效，失效先按 role + 可访问名 + DOM 路径重锚（唯一命中才用并标注），否则报 `stale_uid`；`browser_find` 不接受 CSS/XPath。
@@ -55,7 +55,7 @@
 
 敏感信息单一开关：设置 → 浏览器 → 「显示完整敏感信息」（`browser.revealSensitive`），默认关闭。
 
-- **关闭**：`NET_SENSITIVE_HEADERS` 9 个标准敏感头（`Authorization`、`Proxy-Authorization`、`Cookie`、`Set-Cookie`、`X-Api-Key`、`X-Auth-Token`、`X-Access-Token`、`X-CSRF-Token`、`X-XSRF-Token`）显示 `[已隐藏]`。URL/query、请求体与响应体**仍是明文**（不做猜测打码，也不截断 URL）。
+- **关闭**：标准敏感头（`Authorization`、`Cookie` 等，完整名单见 `lib/net-logic.js` 的 `NET_SENSITIVE_HEADERS`）显示 `[已隐藏]`。URL/query、请求体与响应体**仍是明文**（不做猜测打码，也不截断 URL）。
 - **打开**：原样返回并进入对话记录，HAR 附「本文件包含明文凭据，请勿分享」；Bot 可在自身机器复现重发请求，**建议用完即关**。
 - 切换仅影响之后取数；头信息仅存浏览器内存、不落盘、跨标签页隔离，按取数时开关决定是否打码。无论开关均不读 cookie 库（不调 `Network.getAllCookies` / `Storage.getCookies`），不篡改请求/响应。
 
