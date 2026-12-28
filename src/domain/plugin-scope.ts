@@ -27,6 +27,41 @@ export function normalizeExtensionScope(raw: unknown): ExtensionScope {
   };
 }
 
+export interface NormalizedPlatformWideState {
+  enabled: boolean;
+  scope: ExtensionScope;
+  changed: boolean;
+}
+
+/**
+ * Normalize persisted/patched state for platformWide plugins:
+ * - scope is always `{ scope: 'global' }` (stripping `selected`, `off`, `bots`, and `deny`)
+ * - `off` disables the plugin unless `explicitEnabled` is provided
+ * - `selected` / `deny` keep `enabled` unchanged
+ */
+export function normalizePlatformWidePluginState(
+  enabled: boolean,
+  scope: ExtensionScope,
+  explicitEnabled?: boolean,
+): NormalizedPlatformWideState {
+  const normalizedScope = normalizeExtensionScope(scope);
+  const hasExtras =
+    Boolean(normalizedScope.bots && normalizedScope.bots.length > 0)
+    || Boolean(normalizedScope.deny && normalizedScope.deny.length > 0);
+  const scopeNeedsChange = normalizedScope.scope !== 'global' || hasExtras;
+  const nextEnabled =
+    explicitEnabled !== undefined
+      ? explicitEnabled
+      : normalizedScope.scope === 'off'
+        ? false
+        : enabled;
+  return {
+    enabled: nextEnabled,
+    scope: defaultExtensionScope(),
+    changed: scopeNeedsChange || nextEnabled !== enabled,
+  };
+}
+
 export function isExtensionEnabledForBot(enabled: boolean, scope: ExtensionScope, botId: string): boolean {
   if (!enabled) return false;
   if (scope.scope === 'off') return false;

@@ -17,6 +17,7 @@ import {
   EXTENSION_ID_RE,
   isExtensionEnabledForBot,
   normalizeExtensionScope,
+  normalizePlatformWidePluginState,
 } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import type { PluginServices } from '../runtime/services.js';
@@ -528,8 +529,14 @@ export class PluginKernel implements KernelPluginHostApi {
       if (!record || !record.manifest) return undefined;
 
       const current = this.db.getRegistry(id) ?? this.db.upsertRegistry({ pluginId: id, enabled: record.builtin });
-      const nextEnabled = patch.enabled ?? current.enabled;
-      const nextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current.scope;
+      const rawNextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current.scope;
+      let nextEnabled = patch.enabled ?? current.enabled;
+      let nextScope = rawNextScope;
+      if (record.manifest.platformWide) {
+        const normalized = normalizePlatformWidePluginState(current.enabled, rawNextScope, patch.enabled);
+        nextEnabled = normalized.enabled;
+        nextScope = normalized.scope;
+      }
       const nextConfig = patch.config
         ? { ...sanitizeConfigObject(current.config), ...sanitizeConfigObject(patch.config) }
         : current.config;
@@ -552,7 +559,7 @@ export class PluginKernel implements KernelPluginHostApi {
         record.status = 'disabled';
         record.missingServices = [];
         record.error = undefined;
-      } else if (patch.enabled === true || patch.config !== undefined) {
+      } else if (patch.enabled === true || !current.enabled || patch.config !== undefined) {
         await disposePluginRecord(this.loaderCtx, record, true);
         if (this.started && !this.stopping && !this.safeMode) {
           await loadPluginFromDir(this.loaderCtx, record.dir, id, record.builtin);
@@ -603,6 +610,7 @@ export class PluginKernel implements KernelPluginHostApi {
       ...(manifest?.clientEntry ? { clientEntry: manifest.clientEntry } : {}),
       ...(clientBundleHash ? { clientBundleHash } : {}),
       ...(record.builtin ? { builtin: true } : {}),
+      ...(manifest?.platformWide ? { platformWide: true } : {}),
       enabled,
       scope,
       config,

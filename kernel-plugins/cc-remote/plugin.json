@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "安装、配置并自检 cc-remote ACP 智能体程序（模型在 SSH 远端 Claude Code 上运行，文件与命令在本机执行）。默认停用，启用本身不会下载程序或修改 acp.json。",
   "defaultEnabled": false,
+  "platformWide": true,
   "entry": "index.ts",
   "clientEntry": "client.tsx",
   "inject": ["acp", "http", "storage", "logger"]

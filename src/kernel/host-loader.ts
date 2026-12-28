@@ -8,7 +8,7 @@ import type {
 } from '../contracts/kernel-plugins.js';
 import type { ExtensionConfigField } from '../contracts/plugin-shared.js';
 import type { KernelPluginsDb } from '../db/kernel-plugins.js';
-import { EXTENSION_ID_RE } from '../domain/plugin-scope.js';
+import { EXTENSION_ID_RE, normalizePlatformWidePluginState } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import type { KernelClientBundler } from './client-bundler.js';
 import { onCordisFiberStatus, wrapCordisFiberDispose } from './cordis-compat.js';
@@ -208,7 +208,21 @@ export async function loadPluginFromDir(
 
   // Newly discovered non-builtin plugins stay disabled until explicitly enabled; built-ins respect manifest.defaultEnabled (default true).
   const defaultEnabled = builtin && manifest.defaultEnabled !== false;
-  const reg = loader.db.getRegistry(manifest.id) ?? loader.db.upsertRegistry({ pluginId: manifest.id, enabled: defaultEnabled });
+  let reg = loader.db.getRegistry(manifest.id) ?? loader.db.upsertRegistry({ pluginId: manifest.id, enabled: defaultEnabled });
+  if (manifest.platformWide) {
+    const normalized = normalizePlatformWidePluginState(reg.enabled, reg.scope);
+    if (normalized.changed) {
+      log.info(
+        `kernel plugin '${manifest.id}' platformWide scope normalized from '${reg.scope.scope}' to 'global' (enabled=${normalized.enabled})`,
+      );
+      reg = loader.db.upsertRegistry({
+        pluginId: manifest.id,
+        enabled: normalized.enabled,
+        scope: normalized.scope,
+        config: reg.config,
+      });
+    }
+  }
   const record: LoadedKernelPlugin = {
     id: manifest.id,
     dir: pluginDir,
