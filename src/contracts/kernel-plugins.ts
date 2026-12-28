@@ -28,6 +28,8 @@ export interface KernelPluginManifest {
   botConfigSchema?: ExtensionConfigField[];
   /** Optional initial enabled state for built-in plugins (defaults to true; non-builtin plugins always default to false). */
   defaultEnabled?: boolean;
+  /** Platform-wide plugin: scope is normalized to global and bot-level scope editing is hidden. */
+  platformWide?: boolean;
 }
 
 export interface KernelPluginRegisteredTool {
@@ -52,6 +54,7 @@ export interface KernelPluginView {
   clientEntry?: string;
   clientBundleHash?: string;
   builtin?: boolean;
+  platformWide?: boolean;
   enabled: boolean;
   scope: ExtensionScope;
   config: Record<string, unknown>;

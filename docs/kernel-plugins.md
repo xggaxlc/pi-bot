@@ -32,7 +32,9 @@ Pi-Bot 内置基于 **[Cordis](https://github.com/cordiverse/cordis)** 的同进
 }
 ```
 
-可选字段 `"defaultEnabled": false` 仅对**内置插件**生效，用于在首次发现时默认保持停用；非内置插件首次发现始终默认停用（忽略 `defaultEnabled`）。
+可选字段：
+- `"defaultEnabled": false` 仅对**内置插件**生效，用于在首次发现时默认保持停用；非内置插件首次发现始终默认停用（忽略 `defaultEnabled`）。
+- `"platformWide": true` 声明插件为**平台级**（不按智能体区分范围）。声明后：加载与更新均会把范围归一为 `{ "scope": "global" }`（清除 `selected` / `bots` / `deny`，保留 `enabled` 与配置）；若原先范围是 `off` 则保持/转为停用（`enabled: false`），除非更新请求同时显式传入 `enabled`；插件卡片不渲染范围编辑器，仅保留右上角启停开关。缺省或为 `false` 时范围行为不变。
 
 ## 2. 零样板导入：`pi-bot/kernel`
 
@@ -214,7 +216,7 @@ const res = await ctx.channels.ingest({
 | `sidebar.section` | `list` | 侧栏扩展区（`{ activeBot, bots }`） |
 | `chat.overlay` | `list` | 主聊天区浮层（`{ activeBot, conversationId }`） |
 | `bot.settings.tab` | `keyed`（按 Tab id） | 编辑 Bot 弹窗附加标签页（`{ bot }`，含 `{ id, label, shortLabel? }`） |
-| `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（`{ activeBot, bots }`，meta 含 `{ id, label, group?: 'appearance' \| 'extensions', icon?: ComponentType<{ className?: string }> }`） |
+| `app.settings.tab` | `keyed`（按 Tab id） | 应用设置弹窗附加标签页（平台级插槽，不按 `bots`/`deny` 过滤，仅 `off` 隐藏；`{ activeBot, bots }`，meta 含 `{ id, label, group?: 'appearance' \| 'extensions', icon?: ComponentType<{ className?: string }> }`） |
 | `runtime.metrics` | `list` | 工作台「运行状态」指标卡区（`{ liveState, botId, isAcpBot }`，`meta?: { summarize?, hasContent? }`） |
 | `message.footer` | `list` | 助手回复气泡底栏标签区（`{ entry, botId, telemetry? }`，`meta?: { hasContent? }`） |
 

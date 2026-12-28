@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "向外部 MCP 接入（/mcp，如 Gemini App / Claude Code / Codex）开放平台工具。插件本身默认停用；启用后总开关与只读工具默认开启（可读取浏览器当前页面、技能、Bot 记忆与历史对话；本地文件工具在添加目录白名单前仍一律拒绝），写入类工具默认关闭需逐个开启。",
   "defaultEnabled": false,
+  "platformWide": true,
   "entry": "index.ts",
   "clientEntry": "client.tsx",
   "inject": [

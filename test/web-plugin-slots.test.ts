@@ -708,6 +708,59 @@ test('SlotRegistry & Slot components enforce bot scope (off, selected, deny, glo
     h(KeyedSlot, { name: 'entry.renderer', slotKey: 'k.shared', botId: 'bot-a', registry: reg }),
   );
   assert.match(keyedA, /LOW_GLOBAL/);
+
+  // app.settings.tab is platform-level: ignores bots/deny even without botId, but still hides off
+  assert.equal(isSlotEntryEnabledForBot({ slot: 'app.settings.tab', scope: { scope: 'selected', bots: ['bot-a'] } }, undefined), true);
+  assert.equal(isSlotEntryEnabledForBot({ slot: 'app.settings.tab', scope: { scope: 'selected', bots: [] } }, undefined), true);
+  assert.equal(isSlotEntryEnabledForBot({ slot: 'app.settings.tab', scope: { scope: 'selected', bots: ['bot-a'], deny: ['bot-a'] } }, 'bot-a'), true);
+  assert.equal(isSlotEntryEnabledForBot({ slot: 'app.settings.tab', scope: { scope: 'global', deny: ['bot-a'] } }, 'bot-a'), true);
+  assert.equal(isSlotEntryEnabledForBot({ slot: 'app.settings.tab', scope: { scope: 'off' } }, undefined), false);
+  assert.equal(isSlotEntryEnabledForBot({ slot: 'app.settings.tab', scope: { scope: 'off' } }, 'bot-a'), false);
+
+  for (const botSlot of ['bot.settings.tab', 'message.footer', 'runtime.metrics', 'chat.overlay'] as const) {
+    assert.equal(isSlotEntryEnabledForBot({ slot: botSlot, scope: { scope: 'selected', bots: ['bot-a'] } }, undefined), false);
+    assert.equal(isSlotEntryEnabledForBot({ slot: botSlot, scope: { scope: 'selected', bots: ['bot-a'] } }, 'bot-b'), false);
+    assert.equal(isSlotEntryEnabledForBot({ slot: botSlot, scope: { scope: 'selected', bots: ['bot-a'] } }, 'bot-a'), true);
+    assert.equal(isSlotEntryEnabledForBot({ slot: botSlot, scope: { scope: 'global', deny: ['bot-a'] } }, 'bot-a'), false);
+  }
+
+  const settingsReg = new SlotRegistry();
+  settingsReg.forPlugin('ext-selected', { scope: 'selected', bots: ['bot-a'] }).registerKeyed(
+    'app.settings.tab',
+    'ext-selected',
+    () => h('span', null, 'EXT_SELECTED_TAB'),
+    { meta: { id: 'ext-selected', label: 'Selected Tab' } },
+  );
+  settingsReg.forPlugin('ext-deny', { scope: 'global', deny: ['bot-a'] }).registerKeyed(
+    'app.settings.tab',
+    'ext-deny',
+    () => h('span', null, 'EXT_DENY_TAB'),
+    { meta: { id: 'ext-deny', label: 'Deny Tab' } },
+  );
+  settingsReg.forPlugin('ext-off', { scope: 'off' }).registerKeyed(
+    'app.settings.tab',
+    'ext-off',
+    () => h('span', null, 'EXT_OFF_TAB'),
+    { meta: { id: 'ext-off', label: 'Off Tab' } },
+  );
+  const { useKeyedSlotEntries } = await importWeb<any>('plugins/Slot');
+  const TabListProbe = () => {
+    const entries = useKeyedSlotEntries('app.settings.tab', settingsReg);
+    return h('div', null, entries.map((e: any) => e.key).join(','));
+  };
+  const tabListHtml = await renderUi(h(TabListProbe));
+  assert.match(tabListHtml, /ext-selected/);
+  assert.match(tabListHtml, /ext-deny/);
+  assert.doesNotMatch(tabListHtml, /ext-off/);
+
+  const selectedTabContent = await renderUi(
+    h(KeyedSlot, { name: 'app.settings.tab', slotKey: 'ext-selected', registry: settingsReg }),
+  );
+  assert.match(selectedTabContent, /EXT_SELECTED_TAB/);
+  const offTabContent = await renderUi(
+    h(KeyedSlot, { name: 'app.settings.tab', slotKey: 'ext-off', registry: settingsReg }),
+  );
+  assert.equal(offTabContent, '');
   const keyedB = await renderUi(
     h(KeyedSlot, { name: 'entry.renderer', slotKey: 'k.shared', botId: 'bot-b', registry: reg }),
   );
