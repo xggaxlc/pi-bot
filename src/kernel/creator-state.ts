@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import type { KernelPluginRegistryRow } from '../db/kernel-plugins.js';
-import { normalizeExtensionScope } from '../domain/plugin-scope.js';
+import { defaultExtensionScope, normalizeExtensionScope, normalizePlatformWidePluginState } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import { arePluginDepsMatching, isRegularDir } from './deps.js';
 import {
@@ -105,11 +105,31 @@ export function computePresetPluginState(
   id: string,
   current: { enabled: boolean; scope?: ExtensionScope; config: Record<string, unknown> } | undefined,
   patch: PresetPluginStatePatch,
+  options?: { platformWide?: boolean },
 ): { enabled: boolean; scope: ExtensionScope | undefined; config: Record<string, unknown> } | undefined {
   const hasPatch = patch.enabled !== undefined || patch.scope !== undefined || patch.config !== undefined;
-  if (current && !hasPatch) return undefined;
-  const enabled = patch.enabled ?? current?.enabled ?? true;
-  const scope = patch.scope ? normalizeExtensionScope(patch.scope) : current?.scope;
+  const platformWide = options?.platformWide === true;
+  if (current && !hasPatch) {
+    if (!platformWide) return undefined;
+    const normalized = normalizePlatformWidePluginState(
+      current.enabled,
+      current.scope ?? defaultExtensionScope(),
+    );
+    if (!normalized.changed) return undefined;
+    return { enabled: normalized.enabled, scope: normalized.scope, config: current.config };
+  }
+  const rawNextScope = patch.scope ? normalizeExtensionScope(patch.scope) : current?.scope;
+  let enabled = patch.enabled ?? current?.enabled ?? true;
+  let scope = rawNextScope;
+  if (platformWide) {
+    const normalized = normalizePlatformWidePluginState(
+      current?.enabled ?? true,
+      rawNextScope ?? defaultExtensionScope(),
+      patch.enabled,
+    );
+    enabled = normalized.enabled;
+    scope = normalized.scope;
+  }
   const config = patch.config
     ? { ...sanitizeConfigObject(current?.config ?? {}), ...sanitizeConfigObject(patch.config) }
     : (current?.config ?? {});
