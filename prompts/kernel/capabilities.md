@@ -28,6 +28,8 @@
 ## 远程机器执行
 - env_list：列出已接入的远程服务器环境
 - remote_bash：在远程服务器执行 shell 命令
+- remote_read/remote_edit/remote_write：在远程服务器登记的 cwd 内读写与编辑文件（默认可写，可按机器关闭）
+- remote_grep/remote_glob：在远程服务器登记的 cwd 内搜索内容与按模式找文件
 ## 脚本编排
 - codemode：在沙箱内用 JS 批量编排工具与 MCP 调用（亦可调用 models 分类与出图），减少多轮往返
 ## 记忆与知识

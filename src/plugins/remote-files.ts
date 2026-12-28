@@ -1,0 +1,514 @@
+import path from 'node:path';
+import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import { defineTool, type ToolExecutionResult } from '@earendil-works/pi-durable';
+import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { arr, bool, num, obj, opt, str } from '@earendil-works/pi-schema';
+import { isPosixPathInside } from '../domain/path-normalize.js';
+import { matchSensitivePath } from '../domain/sensitive-path.js';
+import { renderPrompt } from '../prompts/render.js';
+import {
+  isRemoteFileTool,
+  precheckRemoteFileCall,
+  REMOTE_FILE_TOOL_LIST,
+  REMOTE_FILE_TOOL_NAMES,
+  REMOTE_READ_TOOL_NAMES,
+  REMOTE_WRITE_TOOL_NAMES,
+  type RemoteFileToolName,
+} from '../runtime/remote-file-approval.js';
+import type { PluginServices } from '../runtime/services.js';
+import {
+  wrapExternal,
+  wrapLlmBlocks,
+  type ExternalSource,
+  type LlmBlock,
+} from '../security/external-content.js';
+import { codingTools } from './coding.js';
+
+export {
+  isRemoteFileTool,
+  REMOTE_FILE_TOOL_LIST,
+  REMOTE_FILE_TOOL_NAMES,
+  REMOTE_READ_TOOL_NAMES,
+  REMOTE_WRITE_TOOL_NAMES,
+  type RemoteFileToolName,
+};
+
+/** ACP 桥单次远程文件工具返回文本上限（50KB，与上游 read/grep/glob 截断口径对齐）。 */
+export const ACP_REMOTE_FILE_MAX_BYTES = 50 * 1024;
+
+const MAX_CANONICAL_DEPTH = 64;
+
+const LOCAL_TOOL_MAP = {
+  remote_read: codingTools.readTool,
+  remote_edit: codingTools.editTool,
+  remote_write: codingTools.writeTool,
+  remote_grep: codingTools.grepTool,
+  remote_glob: codingTools.globTool,
+} as const;
+
+function isExternalWrappedTool(toolName: RemoteFileToolName): toolName is 'remote_read' | 'remote_grep' | 'remote_glob' {
+  return toolName === 'remote_read' || toolName === 'remote_grep' || toolName === 'remote_glob';
+}
+
+function takeHeadBytes(text: string, maxBytes: number): string {
+  const buf = Buffer.from(text, 'utf8');
+  if (buf.length <= maxBytes) return text;
+  const cut = buf.subarray(0, maxBytes).toString('utf8');
+  return cut.endsWith('\uFFFD') ? cut.slice(0, -1) : cut;
+}
+
+function truncateTextByBytes(text: string, maxBytes: number): {
+  text: string;
+  truncated: boolean;
+  totalBytes: number;
+  keptBytes: number;
+  omittedBytes: number;
+} {
+  const totalBytes = Buffer.byteLength(text, 'utf8');
+  if (totalBytes <= maxBytes) {
+    return { text, truncated: false, totalBytes, keptBytes: totalBytes, omittedBytes: 0 };
+  }
+  const clipped = takeHeadBytes(text, Math.max(0, maxBytes));
+  const keptBytes = Buffer.byteLength(clipped, 'utf8');
+  return {
+    text: clipped,
+    truncated: true,
+    totalBytes,
+    keptBytes,
+    omittedBytes: Math.max(0, totalBytes - keptBytes),
+  };
+}
+
+/**
+ * Resolves the real POSIX path on the remote machine via `env.canonicalPath`.
+ * Missing leaf targets walk up to the nearest existing ancestor; dangling symlinks or
+ * any error other than `not_found` fail closed.
+ */
+export async function verifyRemoteCanonicalTarget(
+  env: ExecutionEnv,
+  machineId: string,
+  scopeRoot: string,
+  target: string,
+  ctx: Context,
+): Promise<{ ok: true; canonicalRoot: string; canonicalTarget: string } | { ok: false; reason: string }> {
+  const rootRes = await env.canonicalPath(scopeRoot, ctx);
+  if (!rootRes.ok) {
+    return {
+      ok: false,
+      reason: `已拒绝：无法解析远程工作目录 "${scopeRoot}"（机器 "${machineId}"，错误：${rootRes.error.code}${rootRes.error.message ? ` — ${rootRes.error.message}` : ''}）。`,
+    };
+  }
+  const canonicalRoot = rootRes.value;
+  if (!canonicalRoot.startsWith('/')) {
+    return {
+      ok: false,
+      reason: `已拒绝：远程工作目录 "${scopeRoot}" 解析出的真实路径 "${canonicalRoot}" 不是 POSIX 绝对路径。`,
+    };
+  }
+
+  let current = target;
+  const tails: string[] = [];
+  let canonicalTarget: string | undefined;
+
+  for (let depth = 0; depth < MAX_CANONICAL_DEPTH; depth += 1) {
+    const res = await env.canonicalPath(current, ctx);
+    if (res.ok) {
+      canonicalTarget = tails.length > 0 ? path.posix.join(res.value, ...tails) : res.value;
+      break;
+    }
+    if (res.error.code !== 'not_found') {
+      return {
+        ok: false,
+        reason: `已拒绝：无法解析远端路径 "${current}" 的真实位置（机器 "${machineId}"，错误：${res.error.code}${res.error.message ? ` — ${res.error.message}` : ''}）。`,
+      };
+    }
+
+    // `realpath` answers `not_found` for dangling symlinks too; inspect with lstat so writes
+    // cannot follow a dangling link outside the workspace or into a sensitive file.
+    const info = await env.fileInfo(current, ctx);
+    if (info.ok) {
+      if (info.value.kind === 'symlink') {
+        return {
+          ok: false,
+          reason: `已拒绝：远端路径 "${current}" 是悬空软链，无法确认真实位置（机器 "${machineId}"）。`,
+        };
+      }
+      return {
+        ok: false,
+        reason: `已拒绝：远端路径 "${current}" 状态变化无法确认真实位置（机器 "${machineId}"）。`,
+      };
+    }
+    if (info.error.code !== 'not_found') {
+      return {
+        ok: false,
+        reason: `已拒绝：无法检查远端路径 "${current}"（机器 "${machineId}"，错误：${info.error.code}${info.error.message ? ` — ${info.error.message}` : ''}）。`,
+      };
+    }
+
+    if (current === '/') {
+      return {
+        ok: false,
+        reason: `已拒绝：远端路径 "${target}" 找不到已存在的上级目录（机器 "${machineId}"）。`,
+      };
+    }
+    tails.unshift(path.posix.basename(current));
+    const parent = path.posix.dirname(current);
+    if (parent === current) {
+      return {
+        ok: false,
+        reason: `已拒绝：无法向上解析远端路径 "${target}"（机器 "${machineId}"）。`,
+      };
+    }
+    current = parent;
+  }
+
+  if (!canonicalTarget || !canonicalTarget.startsWith('/')) {
+    return {
+      ok: false,
+      reason: `已拒绝：远端路径 "${target}" 解析超出层级上限或不是 POSIX 绝对路径（机器 "${machineId}"）。`,
+    };
+  }
+  if (!isPosixPathInside(canonicalRoot, canonicalTarget)) {
+    return {
+      ok: false,
+      reason: `已拒绝：远端真实路径越界（可能经软链跳出工作目录）。机器 "${machineId}" 仅允许 "${canonicalRoot}" 之内。`,
+    };
+  }
+  const sensitive = matchSensitivePath(canonicalTarget);
+  if (sensitive) {
+    return {
+      ok: false,
+      reason: `策略禁止访问远程敏感路径（${sensitive.label}，解析后命中）：[ssh:${machineId}] ${canonicalTarget}`,
+    };
+  }
+  return { ok: true, canonicalRoot, canonicalTarget };
+}
+
+function collectBlocks(raw: ToolExecutionResult): LlmBlock[] {
+  const blocks: LlmBlock[] = [];
+  if (Array.isArray(raw.output)) {
+    for (const part of raw.output) {
+      if (part.type === 'text' && typeof part.text === 'string') {
+        blocks.push({ type: 'text', text: part.text });
+      } else if (part.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') {
+        blocks.push({ type: 'image', data: part.data, mimeType: part.mimeType });
+      }
+    }
+  }
+  return blocks;
+}
+
+function appendDiagnostics(
+  blocks: LlmBlock[],
+  raw: ToolExecutionResult,
+  extraDiagnostics: ReadonlyArray<{ message?: unknown }> = [],
+): LlmBlock[] {
+  const diagLines: string[] = [];
+  const allDiags = [
+    ...extraDiagnostics,
+    ...(Array.isArray(raw.diagnostics) ? raw.diagnostics : []),
+  ];
+  for (const diag of allDiags) {
+    if (diag && typeof diag.message === 'string' && diag.message.trim()) {
+      const msg = diag.message.trim();
+      if (!diagLines.includes(msg)) diagLines.push(msg);
+    }
+  }
+  if (diagLines.length === 0) return blocks;
+  return [...blocks, { type: 'text', text: diagLines.join('\n') }];
+}
+
+function wrapAndBoundResult(input: {
+  toolName: RemoteFileToolName;
+  machineId: string;
+  canonicalTarget: string;
+  raw: ToolExecutionResult;
+  extraDiagnostics?: ReadonlyArray<{ message?: unknown }>;
+  maxOutputBytes?: number;
+}): ToolExecutionResult {
+  const { toolName, machineId, canonicalTarget, raw, extraDiagnostics = [], maxOutputBytes } = input;
+  const baseBlocks = collectBlocks(raw);
+  const withDiags = appendDiagnostics(baseBlocks, raw, extraDiagnostics);
+  const effectiveBlocks: LlmBlock[] = withDiags.length > 0 ? withDiags : [{ type: 'text', text: '' }];
+
+  if (raw.isError) {
+    if (maxOutputBytes === undefined) {
+      return { output: effectiveBlocks, isError: true, ...(raw.details !== undefined ? { details: raw.details } : {}) };
+    }
+    const textJoined = effectiveBlocks
+      .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
+      .map((b) => b.text)
+      .join('\n');
+    const clipped = truncateTextByBytes(textJoined, maxOutputBytes);
+    const outText = clipped.truncated
+      ? `${clipped.text}\n\n[远端错误输出已截断：共 ${clipped.totalBytes} 字节，保留 ${clipped.keptBytes} 字节，省略 ${clipped.omittedBytes} 字节]`
+      : clipped.text;
+    return { output: [{ type: 'text', text: outText }], isError: true };
+  }
+
+  if (!isExternalWrappedTool(toolName)) {
+    if (maxOutputBytes === undefined) {
+      return { output: effectiveBlocks, ...(raw.details !== undefined ? { details: raw.details } : {}) };
+    }
+    let remaining = maxOutputBytes;
+    const bounded: LlmBlock[] = [];
+    let truncatedNote = '';
+    for (const block of effectiveBlocks) {
+      if (block.type !== 'text') {
+        bounded.push(block);
+        continue;
+      }
+      const res = truncateTextByBytes(block.text, remaining);
+      remaining = Math.max(0, remaining - res.keptBytes);
+      bounded.push({ type: 'text', text: res.text });
+      if (res.truncated) {
+        truncatedNote = `[远端输出已截断：共 ${res.totalBytes} 字节，正文只保留 ${res.keptBytes} 字节，省略 ${res.omittedBytes} 字节]`;
+        break;
+      }
+    }
+    if (truncatedNote) bounded.push({ type: 'text', text: truncatedNote });
+    return { output: bounded, ...(raw.details !== undefined ? { details: raw.details } : {}) };
+  }
+
+  const wrapOpts = {
+    source: toolName as ExternalSource,
+    attrs: { machine: machineId, path: canonicalTarget },
+  };
+  const hasNonText = effectiveBlocks.some((b) => b.type !== 'text');
+  if (hasNonText) {
+    // Keep non-text image blocks alongside wrapped text blocks; emit an explicit notice first.
+    const wrapped = wrapLlmBlocks(baseBlocks, wrapOpts);
+    const diagBlocks = appendDiagnostics([], raw, extraDiagnostics);
+    return {
+      output: [...wrapped, ...diagBlocks],
+      ...(raw.details !== undefined ? { details: raw.details } : {}),
+    };
+  }
+
+  const bodyText = baseBlocks.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+  const diagLines = appendDiagnostics([], raw, extraDiagnostics).map((b) => (b.type === 'text' ? b.text : '')).filter(Boolean);
+  const truncation =
+    maxOutputBytes !== undefined
+      ? truncateTextByBytes(bodyText, maxOutputBytes)
+      : { text: bodyText, truncated: false, totalBytes: 0, keptBytes: 0, omittedBytes: 0 };
+  const wrappedBody = wrapExternal(truncation.text, wrapOpts);
+  const outsideNotes = [
+    ...diagLines,
+    ...(truncation.truncated
+      ? [`[远端输出已截断：共 ${truncation.totalBytes} 字节，正文只保留 ${truncation.keptBytes} 字节，省略 ${truncation.omittedBytes} 字节]`]
+      : []),
+  ];
+  const finalText = outsideNotes.length > 0 ? `${wrappedBody}\n\n${outsideNotes.join('\n')}` : wrappedBody;
+  return {
+    output: [{ type: 'text', text: finalText }],
+    ...(raw.details !== undefined ? { details: raw.details } : {}),
+  };
+}
+
+export interface ExecuteRemoteFileToolOptions {
+  services: PluginServices;
+  toolName: RemoteFileToolName;
+  args: Record<string, unknown>;
+  ctx?: Context;
+  maxOutputBytes?: number;
+}
+
+export async function executeRemoteFileTool(
+  options: ExecuteRemoteFileToolOptions,
+): Promise<ToolExecutionResult> {
+  const { services, toolName, args, ctx = BACKGROUND_CONTEXT, maxOutputBytes } = options;
+  const checked = precheckRemoteFileCall(toolName, args);
+  if (!checked.ok) {
+    return { output: [{ type: 'text', text: checked.reason }], isError: true };
+  }
+
+  let remoteEnv: ExecutionEnv;
+  try {
+    remoteEnv = services.environmentsPool.getRemoteExecutionEnv(checked.envConfig);
+  } catch (error) {
+    return {
+      output: [
+        {
+          type: 'text',
+          text: `无法连接到远程机器 "${checked.envConfig.id}"：${error instanceof Error ? error.message : String(error)}`,
+        },
+      ],
+      isError: true,
+    };
+  }
+
+  const canonical = await verifyRemoteCanonicalTarget(
+    remoteEnv,
+    checked.envConfig.id,
+    checked.scopeRoot,
+    checked.target,
+    ctx,
+  );
+  if (!canonical.ok) {
+    return { output: [{ type: 'text', text: canonical.reason }], isError: true };
+  }
+
+  const { machine: _machine, path: _rawPath, ...restArgs } = args;
+  const localArgs: Record<string, unknown> = {
+    ...restArgs,
+    path: canonical.canonicalTarget,
+  };
+
+  const localTool = LOCAL_TOOL_MAP[toolName];
+  const collectedDiagnostics: Array<{ message?: unknown }> = [];
+  const api = {
+    env: remoteEnv,
+    agent: async () => ({ model: undefined }),
+    models: undefined,
+    output: () => {},
+    retainedOutput: () => ({ text: '', truncated: false }),
+    diagnostic: (diag: unknown) => {
+      if (diag && typeof diag === 'object') {
+        collectedDiagnostics.push(diag as { message?: unknown });
+      }
+    },
+  };
+
+  try {
+    const raw = (await localTool.execute(localArgs as never, api as never, ctx as never)) as ToolExecutionResult;
+    return wrapAndBoundResult({
+      toolName,
+      machineId: checked.envConfig.id,
+      canonicalTarget: canonical.canonicalTarget,
+      raw,
+      extraDiagnostics: collectedDiagnostics,
+      maxOutputBytes,
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    return {
+      output: [{ type: 'text', text: msg }],
+      isError: true,
+    };
+  }
+}
+
+export function createRemoteFileTools(services: PluginServices) {
+  const remoteRead = defineTool({
+    name: 'remote_read',
+    description: renderPrompt('tools/remote_read'),
+    deferred: true,
+    parameters: obj(
+      {
+        machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
+        path: str({ description: '远端文件路径，相对该机器 cwd 或 cwd 内的绝对路径（不支持 ~ / file://）。' }),
+        offset: opt(num({ description: '从第几行开始读，从 1 数。' })),
+        limit: opt(num({ description: '最多读几行；省略读到 2000 行或 50KB 为止。' })),
+      },
+      { open: true },
+    ),
+    execute: async (rawArgs, _api, ctx) =>
+      executeRemoteFileTool({
+        services,
+        toolName: 'remote_read',
+        args: rawArgs as Record<string, unknown>,
+        ctx,
+      }),
+  });
+
+  const remoteEdit = defineTool({
+    name: 'remote_edit',
+    description: renderPrompt('tools/remote_edit'),
+    deferred: true,
+    parameters: obj(
+      {
+        machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
+        path: str({ description: '远端文件路径，相对该机器 cwd 或 cwd 内的绝对路径（不支持 ~ / file://）。' }),
+        edits: arr(
+          obj(
+            {
+              oldText: str({ description: '要被替换掉的原文，必须在原文件里唯一。' }),
+              newText: str({ description: '替换成的新文本。' }),
+            },
+            { open: true },
+          ),
+          { description: '一处或多处替换，都对着原文件匹配，不要交叠或嵌套；相邻的改动合并成一次。' },
+        ),
+      },
+      { open: true },
+    ),
+    execute: async (rawArgs, _api, ctx) =>
+      executeRemoteFileTool({
+        services,
+        toolName: 'remote_edit',
+        args: rawArgs as Record<string, unknown>,
+        ctx,
+      }),
+  });
+
+  const remoteWrite = defineTool({
+    name: 'remote_write',
+    description: renderPrompt('tools/remote_write'),
+    deferred: true,
+    parameters: obj(
+      {
+        machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
+        path: str({ description: '远端文件路径，相对该机器 cwd 或 cwd 内的绝对路径（不支持 ~ / file://）。' }),
+        content: str({ description: '要写入的完整文件内容。' }),
+      },
+      { open: true },
+    ),
+    execute: async (rawArgs, _api, ctx) =>
+      executeRemoteFileTool({
+        services,
+        toolName: 'remote_write',
+        args: rawArgs as Record<string, unknown>,
+        ctx,
+      }),
+  });
+
+  const remoteGrep = defineTool({
+    name: 'remote_grep',
+    description: renderPrompt('tools/remote_grep'),
+    deferred: true,
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
+      pattern: str({ description: '要搜索的正则表达式或纯文本。' }),
+      path: opt(str({ description: '要搜索的远端目录或文件路径，默认该机器 cwd。' })),
+      glob: opt(str({ description: '按通配模式过滤文件，如 "*.ts" 或 "src/**/*.spec.ts"。' })),
+      ignoreCase: opt(bool({ description: '是否忽略大小写，默认 false。' })),
+      literal: opt(bool({ description: '是否将 pattern 视为纯文本字面量，默认 false。' })),
+      context: opt(num({ description: '每个命中行前后额外显示的上下文行数，默认 0（上限 20）。' })),
+      limit: opt(num({ description: '最多返回的命中条数，默认 100（上限 500）。' })),
+    }),
+    execute: async (rawArgs, _api, ctx) =>
+      executeRemoteFileTool({
+        services,
+        toolName: 'remote_grep',
+        args: rawArgs as Record<string, unknown>,
+        ctx,
+      }),
+  });
+
+  const remoteGlob = defineTool({
+    name: 'remote_glob',
+    description: renderPrompt('tools/remote_glob'),
+    deferred: true,
+    parameters: obj({
+      machine: str({ description: '目标远程机器 ID（如 dev-vps）' }),
+      pattern: str({ description: '文件名或路径通配模式，如 "*.ts"、"src/**/*.test.ts"、"*.{json,yaml}"。' }),
+      path: opt(str({ description: '要搜索的远端目录路径，默认该机器 cwd。' })),
+      limit: opt(num({ description: '最多返回的结果条数，默认 200（上限 2000）。' })),
+    }),
+    execute: async (rawArgs, _api, ctx) =>
+      executeRemoteFileTool({
+        services,
+        toolName: 'remote_glob',
+        args: rawArgs as Record<string, unknown>,
+        ctx,
+      }),
+  });
+
+  return {
+    remoteRead,
+    remoteEdit,
+    remoteWrite,
+    remoteGrep,
+    remoteGlob,
+  };
+}

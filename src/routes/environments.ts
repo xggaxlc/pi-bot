@@ -48,6 +48,7 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
       hasIdentityFile: Boolean(env.identityFile),
       enabled: env.enabled !== false,
       ...(env.readOnly === true ? { readOnly: true } : {}),
+      allowFileWrite: env.allowFileWrite !== false,
       ...(env.protectedPaths?.length ? { protectedPaths: env.protectedPaths } : {}),
       // 人工核对过的指纹记录（D139）：只用于展示“已核对”与接受时间，可靠性仍以 known_hosts 为准。
       ...(env.hostKey ? { hostKey: env.hostKey } : {}),
@@ -68,8 +69,11 @@ export function registerEnvironments(app: Hono, platform: Platform): void {
     const id = c.req.param('id');
     const body = (await parseJsonBody(c, upsertEnvironmentSchema, { fallback: {} })) as Partial<RemoteEnvironmentConfig>;
     const existing = getEnvironment(id);
+    const hasAllowFileWrite =
+      Object.prototype.hasOwnProperty.call(body, 'allowFileWrite') && body.allowFileWrite !== undefined;
     const candidate = {
       ...(existing?.identityFile ? { identityFile: existing.identityFile } : {}),
+      ...(existing?.allowFileWrite === false && !hasAllowFileWrite ? { allowFileWrite: false } : {}),
       ...body,
       id,
     };

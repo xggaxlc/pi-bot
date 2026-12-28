@@ -5,7 +5,8 @@ import type {
 import type { AcpPermissionMode } from '../../contracts/acp.js';
 import { loadAcpConfig } from '../../domain/acp-config.js';
 import { createLogger } from '../../log.js';
-import { resolveRemoteEnvironment } from '../../plugins/remote-tools.js';
+import { resolveRemoteEnvironment } from '../../domain/environments.js';
+import { isRemoteFileTool } from '../remote-file-approval.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 // secrets 硬规则统一走 ./tool-paths.js -> ../approval-helpers.js
 import type { PluginServices } from '../services.js';
@@ -81,6 +82,27 @@ function trustedRemoteBashCommand(info: PermissionToolInfo): string | undefined 
     return undefined;
   }
   return command;
+}
+
+/**
+ * A genuine, trusted remote file tool call carries paths on another machine, so host path ownership
+ * and host secrets checks must not inspect them. Only accept trusted platform tool names with no
+ * unexpected shell fields targeting a configured and enabled machine; `evaluateCall` still checks
+ * remote scope, sensitive rules, and the write switch.
+ */
+function trustedRemoteFileToolArgs(info: PermissionToolInfo): Record<string, unknown> | undefined {
+  if (!info.trustedPlatformTool || !isRemoteFileTool(info.trustedPlatformTool) || info.unexpectedPlatformShell) {
+    return undefined;
+  }
+  const args = info.unwrappedMcp?.arguments ?? info.rawInput;
+  const machine = args?.machine;
+  if (typeof machine !== 'string') return undefined;
+  try {
+    resolveRemoteEnvironment(machine.trim());
+  } catch {
+    return undefined;
+  }
+  return args;
 }
 
 async function resolveSecretsCheckRoots(input: AcpPermissionGateInput): Promise<string[]> {
@@ -535,19 +557,25 @@ export function createAcpPermissionHandler(
       typeof params.toolCall?.toolCallId === 'string' && params.toolCall.toolCallId.trim()
         ? params.toolCall.toolCallId.trim()
         : undefined;
+    const remoteFileArgs = trustedRemoteFileToolArgs(info);
     // 目标路径的归属（cwd 内/外、是否命中 secrets、是否越界）一律按 realpath 规范化后的结果判断：
-    // 软链接绕一圈、悬空链接、大小写/短名差异都不会再骗过下面的规则。
-    const declaredPaths = collectToolPathStrings(info.rawInput, params.toolCall?.locations);
-    const ownership = resolveToolPathOwnership(input.cwd, declaredPaths.paths, {
-      truncated: declaredPaths.truncated,
-    });
+    // 软链接绕一圈、悬空链接、大小写/短名差异都不会再骗过下面的规则。可信远程文件工具的路径属于远端机器，不套本机归属。
+    const ownership =
+      remoteFileArgs !== undefined
+        ? undefined
+        : (() => {
+            const declaredPaths = collectToolPathStrings(info.rawInput, params.toolCall?.locations);
+            return resolveToolPathOwnership(input.cwd, declaredPaths.paths, {
+              truncated: declaredPaths.truncated,
+            });
+          })();
     let mappedCache: MappedToolCall | undefined;
     const getMapped = (): MappedToolCall =>
       (mappedCache ??= mapAcpPermissionToolCall(input.agentId, input.cwd, params, info, ownership, isKernelAcpTool));
 
     // 算不清就不批：realpath 被 EACCES/ELOOP 挡住、路径中段不是目录、连根都不存在……都算「无法确定归属」，
     // 一律拒绝并留一条 warn，先于按模式放行（auto_allow 也不例外）。
-    if (ownership.status === 'unknown') {
+    if (ownership?.status === 'unknown') {
       const capability = WRITE_LIKE_TOOL_KINDS.has(info.effectiveKind) ? 'fs.write.outside' : 'fs.read.outside';
       log.warn(`ACP 工具目标路径无法判定归属（${ownership.reason}），已拒绝：${ownership.raw}`, {
         agentId: input.agentId,
@@ -562,25 +590,27 @@ export function createAcpPermissionHandler(
 
     // 隔离凭据目录是不可豁免的硬规则：先于按模式放行，auto_allow / read_only / deny_all 也一律拒绝并审计。
     // 同时扫结构化/兜底路径和 shell 命令文本，并以 input.cwd + 会话 threadCwd 为基准（命中任一即拒）。
-    const candidatePaths = new Set([
-      ...ownership.paths,
-      ...collectSecretsCheckCandidates(params.toolCall?.rawInput, params.toolCall?.locations),
-    ]);
-    const remoteCommand = trustedRemoteBashCommand(info);
-    const shellCommands = collectShellCommands(info).filter(
-      (cmd) => remoteCommand === undefined || cmd !== remoteCommand.trim(),
-    );
-    if (remoteCommand !== undefined) {
-      candidatePaths.delete(remoteCommand);
-      candidatePaths.delete(remoteCommand.trim());
-    }
-    if (candidatePaths.size > 0 || shellCommands.length > 0) {
-      const secretsRoots = await resolveSecretsCheckRoots(input);
-      const secretsHit = findProtectedSecretsHit(secretsRoots, candidatePaths, shellCommands);
-      if (secretsHit) {
-        auditGate(`acp:${input.agentId}`, secretsHit.capability, 'deny', secretsHit.detail);
-        await Promise.resolve(input.onPolicyDeny?.(getMapped().displayTool));
-        return selectRejectPermissionOutcome(options);
+    if (remoteFileArgs === undefined) {
+      const candidatePaths = new Set([
+        ...(ownership?.paths ?? []),
+        ...collectSecretsCheckCandidates(params.toolCall?.rawInput, params.toolCall?.locations),
+      ]);
+      const remoteCommand = trustedRemoteBashCommand(info);
+      const shellCommands = collectShellCommands(info).filter(
+        (cmd) => remoteCommand === undefined || cmd !== remoteCommand.trim(),
+      );
+      if (remoteCommand !== undefined) {
+        candidatePaths.delete(remoteCommand);
+        candidatePaths.delete(remoteCommand.trim());
+      }
+      if (candidatePaths.size > 0 || shellCommands.length > 0) {
+        const secretsRoots = await resolveSecretsCheckRoots(input);
+        const secretsHit = findProtectedSecretsHit(secretsRoots, candidatePaths, shellCommands);
+        if (secretsHit) {
+          auditGate(`acp:${input.agentId}`, secretsHit.capability, 'deny', secretsHit.detail);
+          await Promise.resolve(input.onPolicyDeny?.(getMapped().displayTool));
+          return selectRejectPermissionOutcome(options);
+        }
       }
     }
 
@@ -622,7 +652,7 @@ export function createAcpPermissionHandler(
     }
     // `workspace_edits`：只对「原生编辑类工具 + 目标都在窄 cwd 内 + 非受保护 Git 路径 + 无未识别越界路径」自动放行。
     let blockedDangerousGit = false;
-    if (mode === 'workspace_edits' && mapped.evalTool === 'write' && !mapped.forceAsk) {
+    if (mode === 'workspace_edits' && mapped.evalTool === 'write' && !mapped.forceAsk && ownership !== undefined) {
       const guard = evaluateWorkspaceEditGuard({
         cwd: input.cwd,
         effectiveKind: info.effectiveKind,

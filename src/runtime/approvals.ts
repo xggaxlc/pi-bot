@@ -16,23 +16,8 @@ import type { EventBus } from './events.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { KernelToolMeta } from '../kernel/tool-meta.js';
 import { createRequesterResolverChain, resolveKernelToolCapability, type ApprovalRequesterResolver } from './approval-requester-chain.js';
-import {
-  applyBackgroundApprovalPolicy,
-  approvalSessionKindLabel,
-  approvalSessionKindOf,
-  enrichApproval,
-  formatApprovalResumePrompt,
-  FS_READ_TOOLS,
-  FS_WRITE_TOOLS,
-  SHELL_TOOLS,
-  isProtectedSecretsTarget,
-  protectedSecretsRefusal,
-  remoteApprovalScope,
-  resolveApprovalSource,
-  resolveDeferredAutoAllowDetail,
-  precheckSkillPromote,
-  type Decision, type KernelToolPathLookup, type RemoteApprovalScope,
-} from './approval-helpers.js';
+import { evaluateRemoteFilePrecheck, isRemoteFileTool, remoteFileCapabilityOf } from './remote-file-approval.js';
+import { applyBackgroundApprovalPolicy, approvalSessionKindLabel, approvalSessionKindOf, enrichApproval, formatApprovalResumePrompt, FS_READ_TOOLS, FS_WRITE_TOOLS, SHELL_TOOLS, isProtectedSecretsTarget, protectedSecretsRefusal, remoteApprovalScope, resolveApprovalSource, resolveDeferredAutoAllowDetail, precheckSkillPromote, type Decision, type KernelToolPathLookup, type RemoteApprovalScope } from './approval-helpers.js';
 
 export { isProtectedSecretsTarget, remoteApprovalScope, type Decision, type RemoteApprovalScope };
 
@@ -497,9 +482,14 @@ export function createApprovals(deps: ApprovalsDeps) {
       // 隔离凭据目录（`${PI_BOT_DATA}/secrets` 与 `auth.password`）对文件工具**和 shell 命令**永远不可访问：
       // 全局 open、后台会话 auto_allow 都不例外，而且是 deny 不是 ask（判定与消息见 `approval-helpers`）。
       // shell 没有 `path` 参数，候选来自命令行扫描 —— 这条以前完全漏了（`bash: cat ~/.pi-bot/secrets/xxx`）。
+      const remoteFileRefusal = evaluateRemoteFilePrecheck(input.tool, input.args);
+      if (remoteFileRefusal) {
+        this.db.audit({ botId: bot.id, conversationId: input.conversationId, taskId: input.taskId, tool: input.tool, capability: remoteFileRefusal.capability, decision: 'deny', detail: remoteFileRefusal.refused ?? remoteFileRefusal.reason });
+        return remoteFileRefusal;
+      }
       let hostCwd: string | undefined;
       const getHostCwd = () => (hostCwd ??= this.store.resolveCwd(bot));
-      if (remote === undefined || input.tool === 'secret_bash') {
+      if ((!isRemoteFileTool(input.tool) && remote === undefined) || input.tool === 'secret_bash') {
         const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, input.tool === 'secret_bash' ? getHostCwd() : (threadCwd ?? getHostCwd()), deps.kernelToolPathArgs);
         if (secretsRefusal) {
           this.db.audit({
@@ -581,6 +571,8 @@ export function createApprovals(deps: ApprovalsDeps) {
       remote?: RemoteApprovalScope,
       hostRoot?: string,
     ): { capability: Capability | undefined; reason: string } {
+      const remoteFileCap = remoteFileCapabilityOf(tool, args);
+      if (remoteFileCap) return remoteFileCap;
       const pathArg = typeof args.path === 'string' ? args.path : undefined;
       const scopeRoot = remote === undefined ? root : remote.cwd ?? '';
       const scopeTag = remote === undefined ? '' : `[ssh:${remote.id}] `;

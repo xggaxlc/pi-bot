@@ -5,6 +5,7 @@ import {
   analyzeShellRisk,
   normalizeShellForRisk,
 } from '../domain/security.js';
+import { SENSITIVE_PATH_RULES, matchSensitivePath } from '../domain/sensitive-path.js';
 import type { DomainStore } from '../domain/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import {
@@ -65,17 +66,7 @@ export interface RiskClassifyResult {
 
 export const DEFAULT_CLASSIFIER_TIMEOUT_MS = 8_000;
 
-const SENSITIVE_PATH_RULES: Array<{ label: string; re: RegExp }> = [
-  { label: 'SSH private key or config', re: /(?:^|[\\/])\.ssh(?:[\\/]|$)|\bid_(?:rsa|ed25519|ecdsa|dsa)\b/i },
-  { label: 'system shadow/sudoers file', re: /^\/etc\/(?:shadow|gshadow|sudoers(?:\.d\/.*)?)$/i },
-  { label: 'cloud credentials (.aws/.kube/.gnupg)', re: /(?:^|[\\/])\.(?:aws|gnupg|kube)(?:[\\/]|$)/i },
-  { label: 'package/net credentials (.netrc/.npmrc)', re: /(?:^|[\\/])\.(?:netrc|npmrc|pypirc|docker\/config\.json)$/i },
-  {
-    label: 'environment secret file (.env)',
-    re: /(?:^|[\\/])\.env(?:\.(?!example$|sample$|template$)[a-z0-9._-]+)?$/i,
-  },
-  { label: 'private key/certificate material', re: /\.(?:pem|key|p12|pfx)$/i },
-];
+export { SENSITIVE_PATH_RULES };
 
 const SHELL_SENSITIVE_READ_RE =
   /(?:~\/\.ssh|\/\.ssh\/|\/etc\/shadow\b|\/etc\/sudoers(?:\.d)?\b|~\/\.aws\/credentials|\/\.aws\/credentials|~\/\.gnupg|\/\.gnupg\/|~\/\.kube\/config|\/\.kube\/config|\/\.netrc\b|\/\.npmrc\b|\bid_rsa\b|\bid_ed25519\b|(?:^|[\s/'"])\.env(?:\.(?!example\b|sample\b|template\b)[a-z0-9._-]+)?(?:\s|$|['";|&>]))/i;
@@ -120,13 +111,10 @@ function extractPathsForKeys(args: unknown, keys: readonly string[]): string[] {
 function scanSensitivePaths(candidates: readonly string[], reasons: string[]): boolean {
   let matched = false;
   for (const candidate of candidates) {
-    const cleaned = candidate.replace(/^~(?=\/|$)/, '/HOME');
-    for (const rule of SENSITIVE_PATH_RULES) {
-      if (rule.re.test(cleaned)) {
-        matched = true;
-        reasons.push(`${rule.label}: ${candidate}`);
-        break;
-      }
+    const hit = matchSensitivePath(candidate);
+    if (hit) {
+      matched = true;
+      reasons.push(hit.reason);
     }
   }
   return matched;

@@ -10,6 +10,7 @@ import {
 } from './messaging.js';
 import { buildPlatformAdminToolDefinitions } from './platform-admin.js';
 import { buildPlatformToolDefinitions } from './platform.js';
+import { buildRemoteFileToolDefinitions } from './remote-files.js';
 import { buildRoutineToolDefinitions } from './routines.js';
 import { buildSecretsToolDefinitions } from './secrets.js';
 import { buildSkillsToolDefinitions } from './skills.js';
@@ -48,5 +49,6 @@ export function buildToolDefinitions(
     ...buildFollowUpToolDefinitions(),
     ...buildPlatformMcpToolDefinitions(),
     ...buildPlatformAdminToolDefinitions(),
+    ...buildRemoteFileToolDefinitions(),
   ];
 }

@@ -125,17 +125,18 @@ test('remote-tools plugin registration and tool definitions', () => {
   assert.ok(plugin, 'buildExtensions 必须包含 remote-tools 扩展');
   assert.equal(plugin.name, 'remote-tools');
 
-  // 3. R-e（D178）：四个 remote 文件工具删了，`remote_bash` 与 `env_list` 留下
+  // 3. 远程工具集：env_list / remote_bash + 5 个薄包装文件工具（均 deferred）；remote_list_dir 仍不添加
   const toolNames = plugin!.tools.map((t: any) => t.name);
-  assert.deepEqual(remoteFileToolsIn(toolNames), [], 'R-e 之后这四个工具不许再出现在注册表里');
-  assert.ok(toolNames.includes('remote_bash'));
-  assert.ok(toolNames.includes('env_list'));
+  assert.deepEqual(remoteFileToolsIn(toolNames), [], 'remote_list_dir 不得出现在注册表里');
+  for (const name of ['env_list', 'remote_bash', 'remote_read', 'remote_edit', 'remote_write', 'remote_grep', 'remote_glob']) {
+    assert.ok(toolNames.includes(name), `missing ${name}`);
+  }
 });
 
-/** R-e（D178）删掉的四个工具。名字留在这里，是为了让「不许再长回来」有一条可执行的判据。 */
-const REMOVED_REMOTE_FILE_TOOLS = ['remote_read', 'remote_write', 'remote_edit', 'remote_list_dir'];
+/** 仍明确不添加的远程目录列举工具。 */
+const REMOVED_REMOTE_FILE_TOOLS = ['remote_list_dir'];
 
-/** 判据：给定一份工具名清单，报出里面还活着的 remote 文件工具。 */
+/** 判据：给定一份工具名清单，报出里面不应该出现的 remote 文件工具。 */
 function remoteFileToolsIn(names: readonly string[]): string[] {
   return REMOVED_REMOTE_FILE_TOOLS.filter((name) => names.includes(name));
 }
@@ -150,23 +151,24 @@ function registeredToolNames(): string[] {
   return names;
 }
 
-test('R-e：全平台注册的工具集里没有 4 个 remote 文件工具，remote_bash 仍在', () => {
+test('全平台注册的工具集包含 5 个远程文件工具与 remote_bash，不包含 remote_list_dir', () => {
   const names = registeredToolNames();
-  assert.ok(names.includes('remote_bash'), 'remote_bash 留下：它仍是临时去另一台机器的入口');
-  assert.deepEqual(remoteFileToolsIn(names), [], `这四个已经被 R-e 删掉，注册表里不该再有：${remoteFileToolsIn(names).join(', ')}`);
+  for (const name of ['remote_bash', 'remote_read', 'remote_edit', 'remote_write', 'remote_grep', 'remote_glob']) {
+    assert.ok(names.includes(name), `missing ${name}`);
+  }
+  assert.deepEqual(remoteFileToolsIn(names), [], `不应存在：${remoteFileToolsIn(names).join(', ')}`);
 });
 
-test('R-e 正控：把 remote_read 塞回注册表，上一条用例的判据必须挂', () => {
+test('正控：把 remote_list_dir 塞回注册表，上一条用例的判据必须挂', () => {
   const extensions = (platform as unknown as { extensions: Map<string, { tools?: { name: string }[] }> }).extensions;
   const remoteTools = extensions.get('remote-tools')!;
   const before = remoteTools.tools!;
-  // 只塞一个假工具进去：判据必须当场报出来，否则上一条「没有」可能只是因为判据自己坏了（读不到注册表、名字对不上）。
-  remoteTools.tools = [...before, { name: 'remote_read' } as any];
+  remoteTools.tools = [...before, { name: 'remote_list_dir' } as any];
   try {
     assert.deepEqual(
       remoteFileToolsIn(registeredToolNames()),
-      ['remote_read'],
-      '正控失败：塞回 remote_read 却没被逮到，说明那条判据是假的',
+      ['remote_list_dir'],
+      '正控失败：塞回 remote_list_dir 却没被逮到',
     );
   } finally {
     remoteTools.tools = before;

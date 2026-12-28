@@ -241,6 +241,8 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   'env.edit.keySetPh': '已設定私鑰（留空維持不變，輸入新路徑覆寫）',
   'env.edit.keyEmptyPh': '選填，支援 ~/.ssh/id_rsa 或絕對路徑',
   'env.edit.keyHint': '服務端主機上的私鑰檔案路徑；若省略則嘗試透過 SSH 預設憑證或 ssh-agent 認證',
+  'env.edit.allowFileWriteLabel': '允許遠端檔案寫入',
+  'env.edit.allowFileWriteHint': '預設開啟。僅管控遠端檔案工具（remote_edit / remote_write），不限制 remote_bash；若機器標記為唯讀（readOnly）仍拒絕寫入。',
   'env.edit.saveAdd': '儲存並新增',
   'env.edit.saveEdit': '儲存設定',
   'mcp.tab.title': '模型上下文協定 (MCP) 服務',
