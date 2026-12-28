@@ -105,6 +105,10 @@ test('用户行 / 用户气泡 / 工具卡 / 工具面板 / 过程组 / 侧栏 /
   assert.ok(groupOpen.includes('data-process-track=""'));
   assert.ok(groupOpen.includes('data-tool-step-row=""'));
   assert.ok(groupOpen.includes('data-tool-step-toggle=""'));
+  // 竖线 1px（圆心 0.5）；轨道 pl-3 + 行 pl-3 后定位原点在 1+12+12=25px。圆点须奇数宽、整数偏移且圆心同在 0.5。
+  const dot = groupOpen.match(/left-\[(-?[\d.]+)px\][^"]*w-\[(\d+)px\]/);
+  assert.ok(dot, '步骤圆点用显式像素定位');
+  assert.equal(25 + Number(dot[1]) + Number(dot[2]) / 2, 0.5, '圆点圆心压在竖线中线上');
 
   const botRow = await renderUi(
     h(SidebarBotRow, {

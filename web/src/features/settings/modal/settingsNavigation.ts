@@ -3,14 +3,15 @@ import { Puzzle } from 'lucide-react';
 import { TAB_GROUPS, TABS, type SettingsGroupId, type TabId } from './tabs';
 import type { MessageKey, UiLocale } from '../../../lib/i18n';
 
-export type SettingsNavGroupId = SettingsGroupId | 'extensions';
+export type SettingsNavGroupId = SettingsGroupId;
 
 const GROUP_TITLES: Record<SettingsGroupId, { zh: string; hant: string; en: string }> = {
   appearance: { zh: '通用', hant: '通用', en: 'General' },
   models: { zh: '模型与运行', hant: '模型與運行', en: 'Models & Runtime' },
-  automation: { zh: '能力与扩展', hant: '能力與擴充', en: 'Capabilities & Extensions' },
+  automation: { zh: '能力与接入', hant: '能力與接入', en: 'Capabilities & Integrations' },
   env: { zh: '环境与安全', hant: '環境與安全', en: 'Hosts & Security' },
   data: { zh: '数据与用量', hant: '資料與用量', en: 'Data & Usage' },
+  extensions: { zh: '功能扩展', hant: '功能擴充', en: 'Extensions' },
 };
 
 const GROUP_DESCS: Record<SettingsNavGroupId, { zh: string; hant: string; en: string }> = {
@@ -19,7 +20,7 @@ const GROUP_DESCS: Record<SettingsNavGroupId, { zh: string; hant: string; en: st
   automation: { zh: '技能、模板、定时任务与工具接入', hant: '技能、模板、定時任務與工具接入', en: 'Skills, templates, schedules & integrations' },
   env: { zh: '远程机器连接与命令安全策略', hant: '遠端機器連線與指令安全策略', en: 'Remote hosts & command security policy' },
   data: { zh: '存储备份、用量统计与批量迁移', hant: '儲存備份、用量統計與批次遷移', en: 'Storage, backups, usage & migration' },
-  extensions: { zh: '插件提供的设置面板', hant: '外掛提供的設定面板', en: 'Settings panels provided by plugins' },
+  extensions: { zh: '扩展的安装启停与各扩展的设置', hant: '擴充的安裝啟停與各擴充的設定', en: 'Manage extensions and their settings' },
 };
 
 const localeKey = (locale: UiLocale): 'zh' | 'hant' | 'en' =>
@@ -125,9 +126,9 @@ export function normalizePluginTab(
 
 /**
  * 统一的设置导航模型（桌面侧栏与手机两级列表共用）：
- * - 内置 18 个 tab 按 `TAB_GROUPS` 5 个分组；
+ * - 内置 18 个 tab 按 `TAB_GROUPS` 6 个分组；
  * - `meta.group === 'appearance'` 的插件放在外观组「通用」后、「关于」前；
- * - 未声明 `meta.group`（或声明为 `extensions`）的插件收进末尾「功能扩展」组，桌面/手机一致。
+ * - 未声明 `meta.group`（或声明为 `extensions`）的插件收进末尾「功能扩展」组，排在内置「扩展管理」之后，桌面/手机一致。
  */
 export function buildSettingsNavGroups(input: {
   groups: typeof TAB_GROUPS;
@@ -135,13 +136,11 @@ export function buildSettingsNavGroups(input: {
   plugins: PluginTabNavItem[];
   dirtyTabs: Set<TabId>;
   t: (key: MessageKey) => string;
-  extensionsTitle: string;
-  extensionsIcon: React.ComponentType<{ className?: string }>;
   locale?: UiLocale;
 }): SettingsNavGroup[] {
   const copy = getSettingsCopy(input.locale ?? 'zh-Hans');
   const tabById = new Map(input.tabs.map((tab) => [tab.id, tab]));
-  const groups: SettingsNavGroup[] = input.groups.map((group) => {
+  return input.groups.map((group) => {
     const entries: SettingsNavEntry[] = [];
     for (const id of group.tabIds) {
       const meta = tabById.get(id);
@@ -188,26 +187,6 @@ export function buildSettingsNavGroups(input: {
       entries,
     };
   });
-
-  const extPlugins = input.plugins.filter((p) => p.group === 'extensions');
-  if (extPlugins.length > 0) {
-    groups.push({
-      id: 'extensions',
-      title: input.extensionsTitle,
-      desc: copy.groupDesc('extensions'),
-      icon: input.extensionsIcon,
-      dirty: false,
-      entries: extPlugins.map((p) => ({
-        key: `plugin:${p.key}`,
-        kind: 'plugin' as const,
-        label: p.label,
-        icon: p.icon,
-        dirty: false,
-        pluginKey: p.key,
-      })),
-    });
-  }
-  return groups;
 }
 
 /** 根据导航条目查找其所属分组 id（内置 tab 与插件 tab 通用）。 */

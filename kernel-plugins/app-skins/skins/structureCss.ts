@@ -585,20 +585,21 @@ ${s} [data-process-group] .pibot-collapse-inner .min-w-0.pl-3 > div.relative > b
   background: transparent !important;
   border-radius: var(--radius-xs) !important;
 }
+/* 竖线 1px 宽：圆点用奇数宽 + 整数偏移，圆心才能在 1 倍屏上正好压住线。 */
 ${l2Dot} {
-  width: 6px !important;
-  height: 6px !important;
-  left: -27.5px !important;
+  width: 7px !important;
+  height: 7px !important;
+  left: -28px !important;
   border-width: 1px !important;
   border-color: var(--bg-surface) !important;
   box-sizing: border-box !important;
 }
 ${l2DotTrack} {
-  left: -27.5px !important;
+  left: -28px !important;
 }
 @media (max-width: 767px) {
   ${l2DotTrack} {
-    left: -25.5px !important;
+    left: -26px !important;
   }
 }
 

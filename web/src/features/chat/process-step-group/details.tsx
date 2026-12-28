@@ -223,7 +223,7 @@ export function ToolDetailRow({ item, onZoom }: { item: ProcessGroupItem; onZoom
       <div className="relative flex items-center gap-1 min-w-0">
         <span
           aria-hidden="true"
-          className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${dotColor}`}
+          className={`absolute left-[-28px] top-1/2 -translate-y-1/2 w-[7px] h-[7px] rounded-full border border-[var(--bg-surface)] ${dotColor}`}
         />
         {canToggleDetail ? (
           <>
@@ -616,7 +616,7 @@ export function ThinkingDetailRow({ item, onZoom }: { item: ProcessGroupItem; on
       <div className="relative flex items-center gap-1 min-w-0">
         <span
           aria-hidden="true"
-          className={`absolute left-[-5px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full border border-[var(--bg-surface)] ${
+          className={`absolute left-[-28px] top-1/2 -translate-y-1/2 w-[7px] h-[7px] rounded-full border border-[var(--bg-surface)] ${
             isRunning ? 'bg-amber-500 animate-pulse' : 'bg-amber-500/80'
           }`}
         />
