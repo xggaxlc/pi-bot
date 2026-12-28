@@ -433,6 +433,26 @@ export function resolveCanonicalPathChecked(target: string, depth = 0): Canonica
 }
 
 /**
+ * Decode a `file://` URL prefix.
+ *
+ * Platform env tools (`@earendil-works/pi-durable`'s `NodeExecutionEnv` and `@earendil-works/pi-env`'s
+ * `RemoteExecutionEnv`) only match lowercase `startsWith('file://')`, so `expandToolPath` and `resolveRemoteFsScope`
+ * keep `caseInsensitive` false to match execution verbatim. External ACP agents may parse URI schemes
+ * case-insensitively (RFC 3986), so `resolveCanonicalToolPath` opts into `caseInsensitive: true` to stay fail-closed
+ * (see `test/acp-permission-canonical.test.ts`). Malformed URLs always stay as raw strings to be resolved as ordinary
+ * paths.
+ */
+function decodeFileUrlPrefix(rawPath: string, options?: { windows?: boolean; caseInsensitive?: boolean }): string {
+  const isFileUrl = options?.caseInsensitive ? /^file:\/\//i.test(rawPath) : rawPath.startsWith('file://');
+  if (!isFileUrl) return rawPath;
+  try {
+    return fileURLToPath(rawPath, options?.windows === undefined ? undefined : { windows: options.windows });
+  } catch {
+    return rawPath;
+  }
+}
+
+/**
  * Canonical path of a path **as an external tool spelled it** (`~`, `file://`, relative to `cwd`), resolved the way
  * the kernel would: `..` walks out of whatever the segments in front of it really pointed at.
  *
@@ -449,17 +469,11 @@ export function resolveCanonicalToolPath(cwd: string, rawPath: string): Canonica
     const rest = normalized.slice(2);
     return rest ? resolveCanonicalPathChecked(`${home.path}${path.sep}${rest}`) : home;
   }
-  if (/^file:\/\//i.test(normalized)) {
-    try {
-      return resolveCanonicalPathChecked(fileURLToPath(normalized));
-    } catch {
-      // malformed file URI: fall through and treat it as a plain path, like `expandToolPath` does
-    }
-  }
-  if (path.isAbsolute(normalized)) return resolveCanonicalPathChecked(normalized);
+  const decoded = decodeFileUrlPrefix(normalized, { caseInsensitive: true });
+  if (path.isAbsolute(decoded)) return resolveCanonicalPathChecked(decoded);
   const base = resolveCanonicalPathChecked(cwd);
   if (!base.ok) return base;
-  return resolveCanonicalPathChecked(`${base.path}${path.sep}${normalized}`);
+  return resolveCanonicalPathChecked(`${base.path}${path.sep}${decoded}`);
 }
 
 /**
@@ -513,19 +527,16 @@ export function expandToolPath(cwd: string, rawPath: string): string {
     normalized = os.homedir();
   } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
     normalized = path.join(os.homedir(), normalized.slice(2));
-  } else if (/^file:\/\//i.test(normalized)) {
-    try {
-      normalized = fileURLToPath(normalized);
-    } catch {
-      // keep raw path on malformed file URI
-    }
+  } else {
+    normalized = decodeFileUrlPrefix(normalized);
   }
   return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
 }
 
 /**
  * Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath).
- * Preserves Unicode spaces and leading `@` verbatim so approval and execution refer to the exact remote path.
+ * Preserves Unicode spaces and leading `@` verbatim, and decodes lowercase `file://` URLs with the same helper as
+ * local path resolution so approval and execution refer to the exact remote path.
  */
 export function resolveRemoteFsScope(scopeRoot: string, rawPath?: string): { target: string; inWorkspace: boolean } {
   if (rawPath === '~' || rawPath?.startsWith('~/')) {
@@ -534,7 +545,8 @@ export function resolveRemoteFsScope(scopeRoot: string, rawPath?: string): { tar
   if (!scopeRoot.startsWith('/')) {
     return { target: rawPath ?? scopeRoot, inWorkspace: false };
   }
-  const target = rawPath ? path.posix.resolve(scopeRoot, rawPath) : path.posix.resolve(scopeRoot);
+  const normalized = rawPath ? decodeFileUrlPrefix(rawPath, { windows: false }) : undefined;
+  const target = normalized ? path.posix.resolve(scopeRoot, normalized) : path.posix.resolve(scopeRoot);
   return { target, inWorkspace: isPosixPathInside(scopeRoot, target) };
 }
 

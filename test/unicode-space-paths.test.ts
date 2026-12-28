@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, beforeEach } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
+import { getOrThrow, type ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { createEditTool, createReadTool } from '@earendil-works/pi-durable/tools';
 import { Connection, RemoteExecutionEnv, localDaemon } from '@earendil-works/pi-env';
@@ -35,6 +36,7 @@ const { expandToolPath, resolveCanonicalToolPath, resolveRemoteFsScope } = await
 );
 const { createRemoteTools } = await import('../src/plugins/remote-tools.js');
 const { readTool, writeTool, editTool } = await import('../src/plugins/coding/file-tools.js');
+const { resolveExactToolPath } = await import('../src/plugins/coding/tool-path-resolve.js');
 const { grepTool } = await import('../src/plugins/coding/grep-tool.js');
 const { globTool } = await import('../src/plugins/coding/glob-tool.js');
 const { executeEditWithLegacyText, executeReadWithLegacyText } = await import(
@@ -638,4 +640,105 @@ test('session-bound remote env read/write/edit/grep/glob match resolveRemoteFsSc
     { id: 'box-fw', cwd: fullwidthDir },
   );
   assert.ok(cap.reason.includes(path.join(fullwidthDir, '@sess.txt')), cap.reason);
+});
+
+test('PR #1184 review: session-bound remote env file:// URLs match resolveRemoteFsScope (no workspace escape)', async () => {
+  const outsideDir = path.join(testDir, 'outside');
+  fs.rmSync(outsideDir, { recursive: true, force: true });
+  fs.mkdirSync(outsideDir, { recursive: true });
+  const outsideFile = path.join(outsideDir, 'outside-only.txt');
+  const writtenOutside = path.join(outsideDir, 'written-outside.txt');
+  fs.writeFileSync(outsideFile, 'OUTSIDE_CONTENT_LEAKED\n', 'utf8');
+
+  const remoteEnv = wrapAsRemoteEnv(new NodeExecutionEnv({ cwd: fullwidthDir }), 'pi-env:box-fw');
+  const api = apiFor(remoteEnv);
+  const remoteScope = { id: 'box-fw', cwd: fullwidthDir };
+
+  const outsideFileUrl = `file://${outsideFile}`;
+  const outsideWriteUrl = `file://${writtenOutside}`;
+  const encodedTraversalUrl = `${pathToFileURL(fullwidthDir).href}/%2e%2e/%2e%2e/outside/outside-only.txt`;
+
+  for (const url of [outsideFileUrl, pathToFileURL(outsideFile).href, encodedTraversalUrl]) {
+    const expectedAbs = await resolveExactToolPath(remoteEnv, url, BACKGROUND_CONTEXT as never);
+    assert.equal(expectedAbs, outsideFile);
+
+    const readCap = approvals.capabilityOf('read', { path: url }, localWorkspace, localWorkspace, [], remoteScope);
+    assert.equal(readCap.capability, 'fs.read.outside', `${url}: ${readCap.reason}`);
+    assert.equal(readCap.reason, `[ssh:box-fw] read ${expectedAbs}（工作区外）`);
+
+    const editCap = approvals.capabilityOf('edit', { path: url }, localWorkspace, localWorkspace, [], remoteScope);
+    assert.equal(editCap.capability, 'fs.write.outside', `${url}: ${editCap.reason}`);
+    assert.equal(editCap.reason, `[ssh:box-fw] edit ${expectedAbs}（工作区外）`);
+
+    const grepCap = approvals.capabilityOf('grep', { path: url, pattern: 'LEAKED' }, localWorkspace, localWorkspace, [], remoteScope);
+    assert.equal(grepCap.capability, 'fs.read.outside', `${url}: ${grepCap.reason}`);
+    assert.equal(grepCap.reason, `[ssh:box-fw] grep ${expectedAbs}（工作区外）`);
+
+    const remoteReadCap = remoteFileCapabilityOf('remote_read', { machine: 'box-fw', path: url });
+    assert.equal(remoteReadCap?.capability, 'fs.read.outside', `${url}: ${remoteReadCap?.reason}`);
+  }
+
+  const expectedWriteAbs = await resolveExactToolPath(remoteEnv, outsideWriteUrl, BACKGROUND_CONTEXT as never);
+  assert.equal(expectedWriteAbs, writtenOutside);
+  const writeCap = approvals.capabilityOf('write', { path: outsideWriteUrl, content: 'x' }, localWorkspace, localWorkspace, [], remoteScope);
+  assert.equal(writeCap.capability, 'fs.write.outside', writeCap.reason);
+  assert.equal(writeCap.reason, `[ssh:box-fw] write ${expectedWriteAbs}（工作区外）`);
+
+  const remoteWriteCap = remoteFileCapabilityOf('remote_write', { machine: 'box-fw', path: outsideWriteUrl, content: 'x' });
+  assert.equal(remoteWriteCap?.capability, 'fs.write.outside', remoteWriteCap?.reason);
+
+  const outsideDirUrl = pathToFileURL(outsideDir).href;
+  const expectedDirAbs = await resolveExactToolPath(remoteEnv, outsideDirUrl, BACKGROUND_CONTEXT as never);
+  const globCap = approvals.capabilityOf('glob', { path: outsideDirUrl, pattern: '*.txt' }, localWorkspace, localWorkspace, [], remoteScope);
+  assert.equal(globCap.capability, 'fs.read.outside', globCap.reason);
+  assert.equal(globCap.reason, `[ssh:box-fw] glob ${expectedDirAbs}（工作区外）`);
+
+  // file:// pointing INSIDE the remote workspace (raw and percent-encoded U+3000) stays inside and readable
+  const insideFile = path.join(fullwidthDir, 'notes.txt');
+  for (const insideUrl of [`file://${insideFile}`, pathToFileURL(insideFile).href]) {
+    const expectedInsideAbs = await resolveExactToolPath(remoteEnv, insideUrl, BACKGROUND_CONTEXT as never);
+    assert.equal(expectedInsideAbs, insideFile);
+
+    const insideCap = approvals.capabilityOf('read', { path: insideUrl }, localWorkspace, localWorkspace, [], remoteScope);
+    assert.equal(insideCap.capability, 'fs.read.inside', `${insideUrl}: ${insideCap.reason}`);
+    assert.equal(insideCap.reason, `[ssh:box-fw] read ${expectedInsideAbs}（工作区内）`);
+
+    const readRes = await readTool.execute({ path: insideUrl }, api, BACKGROUND_CONTEXT as never);
+    assert.match(textOf(readRes), /FULLWIDTH/);
+  }
+
+  // Remote ~ stays conservatively marked outside (never expanded to host os.homedir())
+  assert.deepEqual(resolveRemoteFsScope(fullwidthDir, '~'), { target: '~', inWorkspace: false });
+  assert.deepEqual(resolveRemoteFsScope(fullwidthDir, '~/notes.txt'), { target: '~/notes.txt', inWorkspace: false });
+});
+
+test('PR #1184 review: FILE:// uppercase scheme and malformed file:// match env.absolutePath', async () => {
+  const localEnv = new NodeExecutionEnv({ cwd: fullwidthDir });
+  const remoteEnv = wrapAsRemoteEnv(new NodeExecutionEnv({ cwd: fullwidthDir }), 'pi-env:box-fw');
+
+  const upperPath = 'FILE:///tmp/upper.txt';
+  const expectedLocalUpper = getOrThrow(await localEnv.absolutePath(upperPath, BACKGROUND_CONTEXT as never));
+  assert.equal(expectedLocalUpper, path.resolve(fullwidthDir, upperPath));
+  assert.equal(expandToolPath(fullwidthDir, upperPath), expectedLocalUpper);
+
+  // External ACP canonicalisation stays fail-closed (case-insensitive scheme) to catch agents that honour RFC 3986.
+  const canonicalUpper = resolveCanonicalToolPath(fullwidthDir, upperPath);
+  assert.equal(canonicalUpper.ok, true);
+  if (canonicalUpper.ok) {
+    assert.equal(canonicalUpper.path, path.join(fs.realpathSync.native('/tmp'), 'upper.txt'));
+  }
+
+  const expectedRemoteUpper = getOrThrow(await remoteEnv.absolutePath(upperPath, BACKGROUND_CONTEXT as never));
+  const remoteUpperScope = resolveRemoteFsScope(fullwidthDir, upperPath);
+  assert.equal(remoteUpperScope.target, expectedRemoteUpper);
+  assert.equal(remoteUpperScope.inWorkspace, true);
+
+  const malformed = 'file://%zz';
+  const expectedRemoteMalformed = getOrThrow(await remoteEnv.absolutePath(malformed, BACKGROUND_CONTEXT as never));
+  const remoteMalformedScope = resolveRemoteFsScope(fullwidthDir, malformed);
+  assert.equal(remoteMalformedScope.target, expectedRemoteMalformed);
+  assert.equal(remoteMalformedScope.inWorkspace, true);
+
+  const expectedLocalMalformed = getOrThrow(await localEnv.absolutePath(malformed, BACKGROUND_CONTEXT as never));
+  assert.equal(expandToolPath(fullwidthDir, malformed), expectedLocalMalformed);
 });
