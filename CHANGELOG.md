@@ -1,5 +1,17 @@
 
 
+## v0.48.0 — 2026-12-28
+
+### 更新内容
+
+- **新增 5 个远程机器文件工具**：`remote_read`（读文件）、`remote_grep`（搜内容）、`remote_glob`（找文件）、`remote_edit`（局部改）、`remote_write`（写文件），原生 Bot 和外部 ACP Bot 都能使用。工具默认收起，可通过 `tool_search` 找到。
+  - 仅限访问该机器在设置里登记的工作目录（`cwd`）内的文件，`..` 越界、软链接跳出和敏感文件（私钥、`.env`、凭据目录等）都会被拒绝。
+  - 机器设置新增「允许远程文件写入」开关（默认开启，只管 `remote_edit` / `remote_write`；标记为「只读」的机器始终拒写）。这是防误操作保护，不是沙箱，`remote_bash` 仍可修改对应账号有权限的任何文件。
+  - 升级提醒：默认安全策略下，「工作区内读写」属于放行档，定时任务等后台会话与本地写文件一样可以直接调用这两个写工具；如需限制，可在机器上关闭「允许远程文件写入」或设为「只读」，或在 Bot 安全规则里把 `fs.write.inside` 改为需审批/拒绝。
+- **修复任务卡状态显示**：聊天里的任务卡遇到缺失或不认识的状态时，不再误显示为「排队中」，而是不画状态徽标。
+- feat(remote): add 5 remote file tools wrapping codingTools (#1180)
+- fix(web): stop showing unknown task card statuses as queued (#1178)
+
 ## v0.47.1 — 2026-12-28
 
 ### 更新内容
