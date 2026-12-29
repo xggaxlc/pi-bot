@@ -19,7 +19,15 @@ import { Platform } from './runtime/platform.js';
 import { listAcpAgentsStatus } from './runtime/acp-manager.js';
 import { registerAcp } from './routes/acp.js';
 import { registerApprovals } from './routes/approvals.js';
-import { authGuard, isAuthEnabled, registerAuth } from './routes/auth.js';
+import {
+  AUTH_RATE_LIMIT_MAX_FAILURES,
+  AUTH_RATE_LIMIT_WINDOW_MS,
+  authGuard,
+  canViewHealthDetails,
+  createLoginRateLimiter,
+  isAuthEnabled,
+  registerAuth,
+} from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBotTransfer } from './routes/bot-transfer.js';
 import { registerBrowserExt } from './routes/browser-ext.js';
@@ -51,6 +59,7 @@ import { registerWorkDecisions } from './routes/work-decisions.js';
 import { defaultAllowedHosts, hostGuard, parseAllowedHosts } from './routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } from './routes/ws-guard.js';
+import { attachUpgradeDispatcher } from './runtime/upgrade-dispatcher.js';
 import { loadCompactionSettings } from './domain/compaction.js';
 import { resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
@@ -80,6 +89,17 @@ app.onError((err, c) => {
   return c.json({ error: '服务器内部错误，请稍后重试', code: 'internal_error' }, 500);
 });
 
+// 基础安全响应头：仅在路由尚未设置同名响应头时补充，避免覆盖 `/oauth/authorize` 的 `DENY` 或上传路由的头。
+app.use('*', async (c, next) => {
+  await next();
+  if (c.res && !c.res.headers.has('X-Content-Type-Options')) {
+    c.header('X-Content-Type-Options', 'nosniff');
+  }
+  if (c.res && !c.res.headers.has('X-Frame-Options')) {
+    c.header('X-Frame-Options', 'SAMEORIGIN');
+  }
+});
+
 // Host 白名单（G-1a，D185）：同样在所有路由之前。DNS rebinding 的攻击页 `Origin` 与 `Host` 是同一个攻击者域名，
 // 写请求闸门看不出异常、GET 更是完全不经它 —— 只有「Host 必须是本机自己的名字」这一条挡得住，命中不了 → 421。
 // 默认集合 = 本机 hostname / FQDN / `<短名>.local` / localhost，IP 字面量一律放行；`/health` 与 `/healthz` 豁免
@@ -94,7 +114,9 @@ app.use('*', writeGuard({ allowedOrigins }));
 
 // 单密码访问闸门：未配置 PI_BOT_PASSWORD（及 auth.password）时完全透明放行；配置后保护所有 /api/*（除 /api/auth/*），
 // 登录态通过 365 天签名 Cookie + 24 小时滑动续期保持，服务重启或升级不掉线。
-app.use('*', authGuard());
+// 共享同一限流器实例：登录、扩展配对、改密、Bearer 与非回环 /health 鉴权共享失败桶。
+const authRateLimiter = createLoginRateLimiter(AUTH_RATE_LIMIT_WINDOW_MS, AUTH_RATE_LIMIT_MAX_FAILURES);
+app.use('*', authGuard({ rateLimiter: authRateLimiter }));
 if (isAuthEnabled()) {
   log.info('密码鉴权：已启用（单密码模式，Cookie 有效期 365 天并支持滑动续期）');
 }
@@ -197,6 +219,7 @@ const healthProbes: HealthProbes = {
 
 // ---------------------------------------------------------------- bootstrap
 registerAuth(app, {
+  rateLimiter: authRateLimiter,
   browserPair: (instanceId, label, baseLabel) =>
     platform.browserExt.issueBrowserLoginToken(instanceId, label, baseLabel),
 });
@@ -407,14 +430,20 @@ registerKernelPlugins(app, platform);
 registerBrowserExt(app, { relay: platform.browserExt });
 
 // 外部 MCP 接入：OAuth 2.1 授权服务器（/.well-known/*、/register、/oauth/*、/api/external-mcp/clients*）与 POST /mcp 资源服务端。
-registerExternalMcp(app, platform);
+registerExternalMcp(app, platform, { auth: { rateLimiter: authRateLimiter } });
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
 // --------------------------------------------------------------------- SSE
 registerEvents(app, platform);
 
-app.route('/', createHealthRouter({ probes: healthProbes }));
+app.route(
+  '/',
+  createHealthRouter({
+    probes: healthProbes,
+    canViewDetails: (c) => canViewHealthDetails(c, { rateLimiter: authRateLimiter }),
+  }),
+);
 
 app.use('/*', async (c, next) => {
   await next();
@@ -442,14 +471,17 @@ app.use('/*', serveStatic({ root: './public', precompressed: true }));
 assertPrompts();
 
 const port = DEFAULTS.port;
+const hostname = process.env.PI_BOT_HOST?.trim() || undefined;
 let httpServer: ReturnType<typeof serve> | undefined;
+let detachUpgrade: (() => void) | undefined;
 let browserExtWsClose: (() => Promise<void>) | undefined;
 let kernelWsClose: (() => Promise<void>) | undefined;
 // In-process tests import this module and drive `app.request()` directly; listening would try to bind the
 // live instance's port. Production never sets this.
 if (!process.env.PI_BOT_NO_SERVE) {
-  httpServer = serve({ fetch: app.fetch, port }, () => {
-    log.info(`listening on http://localhost:${port} (data: ${PATHS.data})`);
+  const displayHost = hostname ? (hostname.includes(':') ? `[${hostname}]` : hostname) : 'localhost';
+  httpServer = serve({ fetch: app.fetch, port, ...(hostname ? { hostname } : {}) }, () => {
+    log.info(`listening on http://${displayHost}:${port} (data: ${PATHS.data})`);
   });
   // Allow 500 MB streaming uploads over slower/remote links without Node's default 5-minute requestTimeout
   // cutting off `/api/bots/:id/uploads/stage`, while preserving the 5-minute body timeout for every other route.
@@ -477,11 +509,22 @@ if (!process.env.PI_BOT_NO_SERVE) {
     req.once('close', clear);
     res.once('close', clear);
   });
-  browserExtWsClose = platform.browserExt.attach(httpServer);
-  kernelWsClose = platform.kernel.http.attachUpgradeServer(httpServer, {
-    verifyUpgrade: (req) => verifyWebSocketUpgradeRequest(req, { allowedHosts: extraAllowedHosts, allowedOrigins }),
+  const browserExtUpgrade = platform.browserExt.createUpgradeHandler();
+  const kernelUpgrade = platform.kernel.http.createUpgradeHandler({
+    verifyUpgrade: (req) =>
+      verifyWebSocketUpgradeRequest(req, {
+        allowedHosts: extraAllowedHosts,
+        allowedOrigins,
+        rateLimiter: authRateLimiter,
+      }),
     verifyHostOnly: (req) => verifyWebSocketHostOnly(req, { allowedHosts: extraAllowedHosts }),
   });
+  browserExtWsClose = browserExtUpgrade.close;
+  kernelWsClose = kernelUpgrade.close;
+  detachUpgrade = attachUpgradeDispatcher(httpServer, [
+    browserExtUpgrade.handleUpgrade,
+    kernelUpgrade.handleUpgrade,
+  ]);
 }
 
 export { app, platform, maintenance };
@@ -490,6 +533,7 @@ const stopAll = async () => {
   maintenance.stop();
   staleWork.stop();
   alarmAudit.stop();
+  detachUpgrade?.();
   httpServer?.close();
   await kernelWsClose?.();
   await browserExtWsClose?.();

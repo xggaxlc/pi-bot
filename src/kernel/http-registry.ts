@@ -264,20 +264,27 @@ export class KernelHttpService {
     return { entry: best, subPath };
   }
 
-  attachUpgradeServer(
-    server: KernelWsUpgradeServerLike,
+  createUpgradeHandler(
     options: KernelWsAttachOptions = {},
-  ): () => Promise<void> {
-    const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-      let url: URL;
-      try {
-        url = new URL(req.url || '/', 'http://localhost');
-      } catch {
-        socket.destroy();
-        return;
-      }
+  ): {
+    handleUpgrade: (
+      req: IncomingMessage,
+      socket: Duplex,
+      head: Buffer,
+      url: URL,
+      onEstablished?: () => void,
+    ) => boolean;
+    close: () => Promise<void>;
+  } {
+    const handleUpgrade = (
+      req: IncomingMessage,
+      socket: Duplex,
+      head: Buffer,
+      url: URL,
+      onEstablished?: () => void,
+    ): boolean => {
       const match = PLUGIN_WS_PATH_RE.exec(url.pathname);
-      if (!match) return;
+      if (!match) return false;
 
       // Attach an error handler to the raw TCP socket immediately on matched plugin paths:
       // writeUpgradeJsonError or handleUpgrade may write to a socket the client already reset
@@ -292,7 +299,7 @@ export class KernelHttpService {
           error: `插件 WebSocket 未挂载或已停用: ${pluginId}${restPath}`,
           code: 'plugin_ws_not_found',
         });
-        return;
+        return true;
       }
 
       const { entry, subPath } = found;
@@ -302,14 +309,14 @@ export class KernelHttpService {
           const guard = verifier(req);
           if (!guard.ok) {
             writeUpgradeJsonError(socket, guard.status, guard.statusText, guard.body);
-            return;
+            return true;
           }
         } catch {
           writeUpgradeJsonError(socket, 500, 'Internal Server Error', {
             error: 'WebSocket upgrade guard failed',
             code: 'plugin_ws_guard_error',
           });
-          return;
+          return true;
         }
       }
 
@@ -317,6 +324,7 @@ export class KernelHttpService {
       // as an uncaughtException that would terminate the whole host process.
       try {
         entry.wss.handleUpgrade(req, socket, head, (ws) => {
+        onEstablished?.();
         // ws emits 'error' before 'close' on malformed frames / payload overflow; without a listener
         // Node's EventEmitter would throw uncaughtException and crash the host.
         ws.on('error', () => {});
@@ -362,16 +370,10 @@ export class KernelHttpService {
           // ignore socket teardown errors
         }
       }
+      return true;
     };
 
-    server.on('upgrade', onUpgrade);
-
-    return async () => {
-      if (typeof server.off === 'function') {
-        server.off('upgrade', onUpgrade);
-      } else if (typeof server.removeListener === 'function') {
-        server.removeListener('upgrade', onUpgrade);
-      }
+    const close = async () => {
       const closePromises: Array<Promise<void>> = [];
       for (const byPath of this.wsMounts.values()) {
         for (const entry of byPath.values()) {
@@ -397,6 +399,36 @@ export class KernelHttpService {
         }
       }
       await Promise.all(closePromises);
+    };
+
+    return { handleUpgrade, close };
+  }
+
+  attachUpgradeServer(
+    server: KernelWsUpgradeServerLike,
+    options: KernelWsAttachOptions = {},
+  ): () => Promise<void> {
+    const { handleUpgrade, close } = this.createUpgradeHandler(options);
+    const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      let url: URL;
+      try {
+        url = new URL(req.url || '/', 'http://localhost');
+      } catch {
+        socket.destroy();
+        return;
+      }
+      handleUpgrade(req, socket, head, url);
+    };
+
+    server.on('upgrade', onUpgrade);
+
+    return async () => {
+      if (typeof server.off === 'function') {
+        server.off('upgrade', onUpgrade);
+      } else if (typeof server.removeListener === 'function') {
+        server.removeListener('upgrade', onUpgrade);
+      }
+      await close();
     };
   }
 

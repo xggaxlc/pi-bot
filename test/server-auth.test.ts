@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import type http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
@@ -17,7 +18,9 @@ const {
   AUTH_EXEMPT_API_PATHS,
   AUTH_MAX_AGE_SEC,
   authGuard,
+  createLoginRateLimiter,
   createSessionToken,
+  hashPassword,
   isAuthEnabled,
   parseCookieValue,
   registerAuth,
@@ -26,6 +29,8 @@ const {
   verifyPassword,
   verifySessionToken,
 } = await import('../src/routes/auth.js');
+const { verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.js');
+const { defaultBrowserSessions } = await import('../src/runtime/browser-sessions.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
 
 after(async () => {
@@ -284,6 +289,397 @@ test('登录防暴力破解：同一 IP 连续失败超限返回 429 too_many_at
   });
   assert.equal(blockedRes.status, 429);
   assert.equal(((await blockedRes.json()) as { code: string }).code, 'too_many_attempts');
+});
+
+test('Bearer 鉴权失败限流与审计日志：超限 429 且不再触发 scrypt，纯 Cookie 请求不受误伤', async () => {
+  const cryptoMod = (await import('node:crypto')).default;
+  const { hashPassword } = await import('../src/routes/auth.js');
+  const realPassword = 'correct-bearer-password-123';
+  const hashed = hashPassword(realPassword);
+  const secret = 'bearer-rate-limit-secret';
+  const nowMs = 1_700_000_000_000;
+
+  const mini = new Hono();
+  const authOpts = {
+    password: () => hashed,
+    secret: () => secret,
+    now: () => nowMs,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxFailures: 3,
+  };
+  mini.use('*', authGuard(authOpts));
+  registerAuth(mini, authOpts);
+  mini.get('/api/bots', (c) => c.json({ ok: true }));
+
+  // 先正常登录获取有效 Cookie，用于证明 Bearer 触发 429 后不误伤纯 Cookie 请求
+  const loginRes = await mini.request(
+    'http://localhost/api/auth/login',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: realPassword }),
+    },
+    { incoming: { socket: { remoteAddress: '198.51.100.20' } } } as never,
+  );
+  assert.equal(loginRes.status, 200);
+  const cookieToken = extractSessionCookieValue(loginRes.headers.get('set-cookie'));
+
+  const wrongBearer = 'super-secret-wrong-guess-token';
+  const originalScryptSync = cryptoMod.scryptSync;
+  const originalStderrWrite = process.stderr.write.bind(process.stderr);
+  let scryptCalls = 0;
+  const warnings: string[] = [];
+
+  cryptoMod.scryptSync = ((...args: Parameters<typeof cryptoMod.scryptSync>) => {
+    scryptCalls += 1;
+    return originalScryptSync(...args);
+  }) as typeof cryptoMod.scryptSync;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    warnings.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    const conn = { incoming: { socket: { remoteAddress: '203.0.113.55' } } } as never;
+    const cookieConn = { incoming: { socket: { remoteAddress: '203.0.113.55' } } } as never;
+
+    for (let i = 0; i < 3; i += 1) {
+      const res = await mini.request(
+        'http://localhost/api/bots',
+        { headers: { authorization: `Bearer ${wrongBearer}-${i}` } },
+        conn,
+      );
+      assert.equal(res.status, 401);
+      assert.equal(((await res.json()) as { code: string }).code, 'unauthorized');
+    }
+    assert.equal(scryptCalls, 3, '前 3 次失败各执行一次 scrypt');
+    assert.equal(
+      warnings.some((line) => line.includes('Bearer 鉴权失败') && line.includes('203.0.113.55')),
+      true,
+      '应记录 Bearer 失败来源 IP 告警日志',
+    );
+    assert.equal(
+      warnings.some((line) => line.includes(wrongBearer)),
+      false,
+      '严禁在日志中记录 Bearer token 明文',
+    );
+
+    // 第 4 次（错误 Bearer）与第 5 次（正确 Bearer）都必须直接 429，且不再执行 scrypt
+    const blockedWrong = await mini.request(
+      'http://localhost/api/bots',
+      { headers: { authorization: `Bearer ${wrongBearer}-4` } },
+      conn,
+    );
+    assert.equal(blockedWrong.status, 429);
+    assert.equal(((await blockedWrong.json()) as { code: string }).code, 'too_many_attempts');
+    assert.equal(blockedWrong.headers.get('retry-after'), '60');
+
+    const blockedRight = await mini.request(
+      'http://localhost/api/bots',
+      { headers: { authorization: `Bearer ${realPassword}` } },
+      conn,
+    );
+    assert.equal(blockedRight.status, 429);
+    assert.equal(scryptCalls, 3, '命中 429 后不得再执行 scryptSync');
+
+    // 同源 IP 不带 Bearer 头的纯 Cookie 请求不被前置限流误伤
+    const cookieRes = await mini.request(
+      'http://localhost/api/bots',
+      { headers: { cookie: `${AUTH_COOKIE_NAME}=${cookieToken}` } },
+      cookieConn,
+    );
+    assert.equal(cookieRes.status, 200);
+
+    // 无 Cookie 也无 Bearer 的普通未登录请求仍返回 401 而非 429
+    const anonRes = await mini.request('http://localhost/api/bots', {}, cookieConn);
+    assert.equal(anonRes.status, 401);
+
+    // 登录接口与 authGuard 共享同一个选项对象，同一 IP 的登录尝试也已被限流
+    const loginBlocked = await mini.request(
+      'http://localhost/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password: realPassword }),
+      },
+      conn,
+    );
+    assert.equal(loginBlocked.status, 429);
+    assert.equal(scryptCalls, 3);
+  } finally {
+    cryptoMod.scryptSync = originalScryptSync;
+    process.stderr.write = originalStderrWrite;
+  }
+});
+
+test('/api/auth/status、password-status、POST /api/auth/password 的 Bearer 鉴权共享限流且不误伤纯 Cookie', async () => {
+  const cryptoMod = (await import('node:crypto')).default;
+  const realPassword = 'route-rate-limit-password';
+  const storedHash = hashPassword(realPassword);
+  const pwFile = path.join(data, 'auth.password');
+  const prevEnvPassword = process.env.PI_BOT_PASSWORD;
+  delete process.env.PI_BOT_PASSWORD;
+  fs.writeFileSync(pwFile, `${storedHash}\n`, 'utf8');
+
+  const secret = 'auth-bypass-test-secret-0123456789';
+  const nowMs = 1_700_000_000_000;
+  const sharedLimiter = createLoginRateLimiter(60_000, 3);
+  const authOpts = {
+    secret: () => secret,
+    now: () => nowMs,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxFailures: 3,
+    rateLimiter: sharedLimiter,
+  };
+
+  // 故意不挂 authGuard，验证三个路由自身直接调用统一 helper 完成 Bearer 限流
+  const mini = new Hono();
+  registerAuth(mini, authOpts);
+
+  const cookieToken = createSessionToken({ password: storedHash, secret, nowMs, maxAgeSec: 3600 });
+  const verified = verifySessionToken(cookieToken, { password: storedHash, secret, nowMs });
+  assert.ok(verified.sessionId && verified.expiresAtSec);
+  defaultBrowserSessions().register(verified.sessionId, verified.expiresAtSec, Math.floor(nowMs / 1000));
+
+  const wrongBearer = 'status-bypass-secret-guess';
+  const originalScryptSync = cryptoMod.scryptSync;
+  const originalStderrWrite = process.stderr.write.bind(process.stderr);
+  let scryptCalls = 0;
+  const warnings: string[] = [];
+
+  cryptoMod.scryptSync = ((...args: Parameters<typeof cryptoMod.scryptSync>) => {
+    scryptCalls += 1;
+    return originalScryptSync(...args);
+  }) as typeof cryptoMod.scryptSync;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    warnings.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    const attackerConn = { incoming: { socket: { remoteAddress: '203.0.113.71' } } } as never;
+
+    for (let i = 0; i < 3; i += 1) {
+      const res = await mini.request(
+        'http://localhost/api/auth/status',
+        { headers: { authorization: `Bearer ${wrongBearer}-${i}` } },
+        attackerConn,
+      );
+      assert.equal(res.status, 200);
+      assert.deepEqual(await res.json(), { enabled: true, authenticated: false });
+    }
+    assert.equal(scryptCalls, 3, '前 3 次 /api/auth/status 错误 Bearer 各执行一次 scryptSync');
+    assert.equal(
+      warnings.some((line) => line.includes('Bearer 鉴权失败') && line.includes('203.0.113.71')),
+      true,
+      '应记录 Bearer 失败来源 IP 告警日志',
+    );
+    assert.equal(
+      warnings.some((line) => line.includes(wrongBearer)),
+      false,
+      '严禁在日志中记录 Bearer token 明文',
+    );
+
+    // 第 4 次打 /api/auth/status（错误与正确 Bearer）直接 429 且不再执行 scryptSync
+    const statusBlocked = await mini.request(
+      'http://localhost/api/auth/status',
+      { headers: { authorization: `Bearer ${realPassword}` } },
+      attackerConn,
+    );
+    assert.equal(statusBlocked.status, 429);
+    assert.equal(((await statusBlocked.json()) as { code: string }).code, 'too_many_attempts');
+    assert.equal(statusBlocked.headers.get('retry-after'), '60');
+
+    // 同一 IP 的 /api/auth/password-status 与 POST /api/auth/password 开头 Bearer 路径同样直接 429
+    const pwStatusBlocked = await mini.request(
+      'http://localhost/api/auth/password-status',
+      { headers: { authorization: `Bearer ${realPassword}` } },
+      attackerConn,
+    );
+    assert.equal(pwStatusBlocked.status, 429);
+    assert.equal(((await pwStatusBlocked.json()) as { code: string }).code, 'too_many_attempts');
+    assert.equal(pwStatusBlocked.headers.get('retry-after'), '60');
+
+    const pwPostBlocked = await mini.request(
+      'http://localhost/api/auth/password',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${realPassword}`,
+        },
+        body: JSON.stringify({ currentPassword: realPassword, newPassword: 'new-strong-password-123' }),
+      },
+      attackerConn,
+    );
+    assert.equal(pwPostBlocked.status, 429);
+    assert.equal(((await pwPostBlocked.json()) as { code: string }).code, 'too_many_attempts');
+    assert.equal(pwPostBlocked.headers.get('retry-after'), '60');
+    assert.equal(scryptCalls, 3, '所有接口命中 429 后不得再执行 scryptSync');
+
+    // 同 IP 携带正确 Cookie（无 Bearer）不受 Bearer 限流桶影响
+    const statusCookie = await mini.request(
+      'http://localhost/api/auth/status',
+      { headers: { cookie: `${AUTH_COOKIE_NAME}=${cookieToken}` } },
+      attackerConn,
+    );
+    assert.equal(statusCookie.status, 200);
+    assert.deepEqual(await statusCookie.json(), { enabled: true, authenticated: true });
+
+    const pwStatusCookie = await mini.request(
+      'http://localhost/api/auth/password-status',
+      { headers: { cookie: `${AUTH_COOKIE_NAME}=${cookieToken}` } },
+      attackerConn,
+    );
+    assert.equal(pwStatusCookie.status, 200);
+    assert.deepEqual(await pwStatusCookie.json(), {
+      enabled: true,
+      source: 'file',
+      hashed: true,
+      canSet: false,
+      canChange: true,
+    });
+  } finally {
+    cryptoMod.scryptSync = originalScryptSync;
+    process.stderr.write = originalStderrWrite;
+    fs.rmSync(pwFile, { force: true });
+    if (prevEnvPassword !== undefined) process.env.PI_BOT_PASSWORD = prevEnvPassword;
+  }
+});
+
+test('verifyWebSocketUpgradeRequest：Bearer 鉴权共享限流、429 拒握手、反代 XFF 口径与纯 Cookie 豁免', async () => {
+  const cryptoMod = (await import('node:crypto')).default;
+  const realPassword = 'ws-rate-limit-password';
+  const storedHash = hashPassword(realPassword);
+  const secret = 'ws-rate-limit-secret-0123456789';
+  const nowMs = 1_700_000_000_000;
+  const sharedLimiter = createLoginRateLimiter(60_000, 3);
+  const cookieToken = createSessionToken({ password: storedHash, secret, nowMs, maxAgeSec: 3600 });
+  const verified = verifySessionToken(cookieToken, { password: storedHash, secret, nowMs });
+  assert.ok(verified.sessionId && verified.expiresAtSec);
+  defaultBrowserSessions().register(verified.sessionId, verified.expiresAtSec, Math.floor(nowMs / 1000));
+
+  const wsOpts = {
+    defaultHosts: ['localhost'],
+    password: storedHash,
+    secret,
+    now: () => nowMs,
+    rateLimiter: sharedLimiter,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxFailures: 3,
+  };
+  const makeReq = (remoteAddress: string, headers: Record<string, string> = {}) =>
+    ({
+      headers: { host: 'localhost:3210', origin: 'http://localhost:3210', ...headers },
+      socket: { remoteAddress },
+    }) as unknown as http.IncomingMessage;
+
+  const wrongBearer = 'ws-wrong-secret-token';
+  const originalScryptSync = cryptoMod.scryptSync;
+  const originalStderrWrite = process.stderr.write.bind(process.stderr);
+  let scryptCalls = 0;
+  const warnings: string[] = [];
+
+  cryptoMod.scryptSync = ((...args: Parameters<typeof cryptoMod.scryptSync>) => {
+    scryptCalls += 1;
+    return originalScryptSync(...args);
+  }) as typeof cryptoMod.scryptSync;
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    warnings.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+    return true;
+  }) as typeof process.stderr.write;
+
+  try {
+    for (let i = 0; i < 3; i += 1) {
+      const res = verifyWebSocketUpgradeRequest(
+        makeReq('203.0.113.88', {
+          authorization: `Bearer ${wrongBearer}-${i}`,
+          // 非回环对端伪造 XFF 必须被忽略
+          'x-forwarded-for': '127.0.0.1',
+        }),
+        wsOpts,
+      );
+      assert.equal(res.ok, false);
+      if (!res.ok) assert.equal(res.status, 401);
+    }
+    assert.equal(scryptCalls, 3);
+    assert.equal(
+      warnings.some((line) => line.includes('Bearer 鉴权失败') && line.includes('203.0.113.88')),
+      true,
+    );
+    assert.equal(
+      warnings.some((line) => line.includes(wrongBearer)),
+      false,
+    );
+
+    const blocked = verifyWebSocketUpgradeRequest(
+      makeReq('203.0.113.88', { authorization: `Bearer ${realPassword}` }),
+      wsOpts,
+    );
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.status, 429);
+      assert.equal(blocked.statusText, 'Too Many Requests');
+      assert.equal(blocked.body.code, 'too_many_attempts');
+    }
+    assert.equal(scryptCalls, 3, 'WS 命中 429 后不得再执行 scryptSync');
+
+    // 不带 Authorization 头的 WS 请求仍返回 401
+    const anon = verifyWebSocketUpgradeRequest(makeReq('203.0.113.88'), wsOpts);
+    assert.equal(anon.ok, false);
+    if (!anon.ok) assert.equal(anon.status, 401);
+
+    // 同一 IP 携带正确 Cookie（无 Bearer）仍放行
+    assert.deepEqual(
+      verifyWebSocketUpgradeRequest(
+        makeReq('203.0.113.88', { cookie: `${AUTH_COOKIE_NAME}=${cookieToken}` }),
+        wsOpts,
+      ),
+      { ok: true },
+    );
+
+    // 回环反代应按 x-forwarded-for 首段归桶，并与直连同 IP 共享限流
+    const mini = new Hono();
+    registerAuth(mini, {
+      password: storedHash,
+      secret,
+      now: () => nowMs,
+      rateLimiter: sharedLimiter,
+      rateLimitWindowMs: 60_000,
+      rateLimitMaxFailures: 3,
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const res = verifyWebSocketUpgradeRequest(
+        makeReq('::ffff:127.0.0.1', {
+          authorization: `Bearer ${wrongBearer}-p-${i}`,
+          'x-forwarded-for': '198.51.100.77, 10.0.0.1',
+        }),
+        wsOpts,
+      );
+      assert.equal(res.ok, false);
+      if (!res.ok) assert.equal(res.status, 401);
+    }
+    const httpCrossBlocked = await mini.request(
+      'http://localhost/api/auth/status',
+      { headers: { authorization: `Bearer ${realPassword}` } },
+      { incoming: { socket: { remoteAddress: '198.51.100.77' } } } as never,
+    );
+    assert.equal(httpCrossBlocked.status, 429);
+    assert.equal(scryptCalls, 6, '跨 WS 与 HTTP 共享桶命中 429 后不得再执行 scryptSync');
+  } finally {
+    cryptoMod.scryptSync = originalScryptSync;
+    process.stderr.write = originalStderrWrite;
+  }
+});
+
+test('全局安全响应头：默认补 nosniff 与 SAMEORIGIN，不覆盖 /oauth/authorize 的 DENY', async () => {
+  const apiRes = await app.request('http://localhost/api/auth/status');
+  assert.equal(apiRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(apiRes.headers.get('x-frame-options'), 'SAMEORIGIN');
+
+  const oauthRes = await app.request('http://localhost/oauth/authorize');
+  assert.equal(oauthRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(oauthRes.headers.get('x-frame-options'), 'DENY');
 });
 
 test('实例签名密钥与 <PI_BOT_DATA>/auth.password 文件配置权限及加签校验', () => {

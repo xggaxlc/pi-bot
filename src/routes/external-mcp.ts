@@ -5,10 +5,12 @@ import { EXTERNAL_MCP_OAUTH_SCOPE } from '../contracts/external-mcp.js';
 import { createLogger } from '../log.js';
 import {
   AUTH_RENEW_AFTER_SEC,
-  authenticateHeaders,
+  authenticateWithRateLimit,
   createLoginRateLimiter,
+  resolveAuthRateLimiter,
   resolveConfiguredPassword,
   resolveInstanceSecret,
+  retryAfterSeconds,
   type AuthOptions,
 } from '../runtime/auth-service.js';
 import {
@@ -136,13 +138,17 @@ function isBrowserAuthenticated(c: Context, auth?: AuthOptions): boolean {
   const password = resolveConfiguredPassword(auth?.password);
   if (!password) return true;
   const nowMs = (auth?.now ?? Date.now)();
-  const result = authenticateHeaders({
+  // OAuth consent routes are browser Cookie-only; Bearer password headers are intentionally ignored here.
+  const result = authenticateWithRateLimit({
     cookieHeader: c.req.header('cookie'),
+    ipKey: clientIpKey(c),
     password,
     secret: resolveInstanceSecret(auth?.secret),
     nowMs,
     renewAfterSec: auth?.renewAfterSec ?? AUTH_RENEW_AFTER_SEC,
     sessions: auth?.sessions,
+    rateLimiter: resolveAuthRateLimiter(auth),
+    retryAfterSec: retryAfterSeconds(auth),
   });
   return result.authenticated;
 }
