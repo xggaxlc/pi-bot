@@ -608,10 +608,11 @@ export class ModelManager {
     if (typeof ref === 'string') {
       const trimmed = ref.trim();
       if (!trimmed) return undefined;
-      const exact = (model: Model<Api>) =>
-        `${model.provider}/${model.id}` === trimmed || model.id === trimmed;
+      // Match full `provider/id` before bare `id` so another provider's colliding model id cannot shadow it.
+      const full = (model: Model<Api>) => `${model.provider}/${model.id}` === trimmed;
+      const bare = (model: Model<Api>) => model.id === trimmed;
       const suffix = (model: Model<Api>) => model.id.endsWith(`/${trimmed}`);
-      return chat.find(exact) ?? chat.find(suffix);
+      return chat.find(full) ?? chat.find(bare) ?? chat.find(suffix);
     }
     return (
       this.runtime.getModel(ref.provider, ref.modelId) ??
@@ -643,7 +644,10 @@ export class ModelManager {
       const trimmed = ref.trim();
       if (!trimmed) return undefined;
       const all = this.runtime?.getAllModels() ?? [];
-      const exact = all.find((m) => `${m.provider}/${m.id}` === trimmed || m.id === trimmed);
+      // Match full `provider/id` before bare `id` so another provider's colliding model id cannot shadow it.
+      const exact =
+        all.find((m) => `${m.provider}/${m.id}` === trimmed) ??
+        all.find((m) => m.id === trimmed);
       return exact ? { provider: exact.provider, modelId: exact.id } : undefined;
     }
     const found = this.runtime?.getAllModels().find((model) => model.provider === ref.provider && model.id === ref.modelId);

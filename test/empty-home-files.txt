@@ -156,6 +156,7 @@ test/memory-tool-params.test.ts
 test/memory-write-notices.test.ts
 test/message-task-party.test.ts
 test/migrations.test.ts
+test/model-ref-resolve.test.ts
 test/model-visibility.test.ts
 test/model-vision-input.test.ts
 test/models-hermetic.test.ts
