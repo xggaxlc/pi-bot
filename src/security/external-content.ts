@@ -41,13 +41,14 @@ export interface ExternalWrapOptions {
 
 /**
  * 属性值里不能出现引号（会提前闭合属性）、换行（会把一行提示拆成两行）、尖括号（会伪造标签）。
- * 全部换成一个空格再压掉重复空白。
+ * 只把 `" ' < > \r \n \t \u2028 \u2029` 换成 ASCII 空格，压缩连续 ASCII 空格/`\f`/`\v` 并去掉首尾 ASCII 空格；
+ * 保留 `U+3000`/`U+00A0` 等 Unicode 空格字符以忠实反映文件路径。
  */
 export function sanitizeXmlAttr(value: string): string {
   return value
-    .replace(/["'<>\r\n\t]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/["'<>\r\n\t\u2028\u2029]/g, ' ')
+    .replace(/[ \f\v]+/g, ' ')
+    .replace(/^ +| +$/g, '')
     .slice(0, ATTR_VALUE_MAX);
 }
 
