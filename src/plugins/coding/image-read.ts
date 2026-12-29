@@ -6,6 +6,7 @@ import {
   type ImageProcessor,
 } from '@earendil-works/pi-durable/tools';
 import { detectExtendedImageMimeType, prepareImageForModel } from '../../media/image-process.js';
+import { resolveExactToolPath } from './tool-path-resolve.js';
 
 export const sharpImageProcessor: ImageProcessor = {
   prepare: prepareImageForModel,
@@ -33,8 +34,7 @@ export async function readExtendedImage(
   ctx: Parameters<ReadExecute>[2],
 ): Promise<ReturnType<ReadExecute>> {
   const env = api.env!;
-  const normalized = rawPath.startsWith('@') ? rawPath.slice(1) : rawPath;
-  const absolutePath = unwrapEnv(await env.absolutePath(normalized, ctx));
+  const absolutePath = await resolveExactToolPath(env, rawPath, ctx);
   const reader = unwrapEnv(await env.openBinaryReader(absolutePath, undefined, ctx));
   try {
     const info = unwrapEnv(await reader.info(ctx));
