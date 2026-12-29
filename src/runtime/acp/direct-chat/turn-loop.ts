@@ -121,6 +121,10 @@ export async function drainLoop(state: AcpDirectChatRunnerState, conversationId:
         run.statusHint = undefined;
         run.toolOrder = [];
         run.toolsById.clear();
+        // Reset per-turn usage so queued turns never inherit the previous turn's values;
+        // live view keeps displaying the prior reading via projector.lastUsageByConversation.
+        run.contextTokens = undefined;
+        run.contextWindow = undefined;
         run.routineCompletion = undefined;
         const abortController = new AbortController();
         run.currentAbort = abortController;

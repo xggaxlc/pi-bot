@@ -1154,6 +1154,447 @@ test('issue #1203: 两轮会话第二轮自行中止/失败后，经真实 Harne
   }
 });
 
+test('issue #1214: 同一工单会话连续排队回合未上报用量时，失败/取消/成功尾条不沿用上一轮上下文用量且实时视图不闪空', async () => {
+  const bot = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x', acpModel: 'model-1' };
+  const store = {
+    getBot: (id: string) => (id === bot.id ? bot : undefined),
+    resolveCwd: () => workspace,
+    listBots: () => [bot],
+    readSoul: () => '',
+    readMemory: () => '',
+  } as never;
+
+  const harness = await Harness.open(
+    new MemoryStorage(),
+    { models: () => ({}) as never, registry: createRegistry() },
+    BACKGROUND_CONTEXT,
+  );
+
+  const openSession = async (taskId: string) => {
+    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+    const conversationId = String(conv.id);
+    const cid = conversationIdOf(conversationId);
+    await harness.commit(async (tx) => {
+      const doc = await tx.doc(AppThread, cid);
+      doc.botId = bot.id;
+      doc.taskId = taskId;
+      doc.kind = 'task';
+    }, BACKGROUND_CONTEXT);
+    return { conv, conversationId };
+  };
+
+  const reloadLive = async (conv: Awaited<ReturnType<typeof harness.createConversation>>) => {
+    const watch = await conv.watch(BACKGROUND_CONTEXT);
+    try {
+      const threadDoc = await harness.snapshot(AppThread, conversationIdOf(String(conv.id)), BACKGROUND_CONTEXT);
+      const projection = createProjection(
+        {
+          store,
+          models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
+          threads: { botIdOf: () => undefined },
+          memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
+        } as never,
+        createAttachmentTombstoneCache(),
+        createToolCallArgsCache(),
+      );
+      return {
+        entries: watch.value.entries.map((e) => ({ kind: e.kind, data: (e.data ?? {}) as Record<string, unknown> })),
+        live: projection.liveFrom({
+          ...watch.value,
+          docs: { ...watch.value.docs, ...(threadDoc ? { 'app.thread': threadDoc } : {}) },
+        }),
+      };
+    } finally {
+      await watch.stop();
+    }
+  };
+
+  const deferred = () => {
+    let resolve!: () => void;
+    const promise = new Promise<void>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  };
+
+  const waitAbort = (signal?: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      if (signal?.aborted) resolve();
+      else signal?.addEventListener('abort', () => resolve(), { once: true });
+    });
+
+  const makeHarnessRunner = (
+    runPrompt: (options: {
+      signal?: AbortSignal;
+      prompt: string;
+      sessionId?: string;
+      onUpdate?: (ev: unknown) => void;
+    }) => Promise<unknown>,
+    liveEvents: LiveStateView[],
+    contextTokenUpdates: number[] = [],
+  ) =>
+    new AcpDirectChatRunner({
+      harness: () => harness,
+      store,
+      manager: { runPrompt } as never,
+      onLiveUpdate: (_cid, _botId, live) => {
+        liveEvents.push(live);
+      },
+      onConversationContextTokens: (_cid, tokens) => {
+        contextTokenUpdates.push(tokens);
+      },
+    });
+
+  try {
+    // 1) 主复现：第 1 轮流式上报 140/2048 正常完成；第 2 轮排队后未上报任何用量即抛错
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      let liveDuringTurn2: LiveStateView | undefined;
+      let turn2LiveStartIdx = 0;
+      const { conv, conversationId } = await openSession('t1214-err-no-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-err', text: 'first ok', stopReason: 'end_turn' };
+        }
+        liveDuringTurn2 = runner.getLiveState(conversationId);
+        throw new AcpClientError('runtime', 'turn 2 failed');
+      }, liveEvents);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-err-no-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-err-no-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        turn2LiveStartIdx = liveEvents.length;
+        releaseTurn1.resolve();
+        const [r1, r2] = await Promise.all([p1, p2]);
+        assert.equal(r1.status, 'failed');
+        assert.equal(r2.status, 'failed');
+        assert.match(r2.error ?? '', /turn 2 failed/);
+
+        assert.equal(liveDuringTurn2?.contextTokens, 140, '第 2 轮运行时实时视图仍保留缓存用量');
+        assert.equal(liveDuringTurn2?.contextWindow, 2048);
+        assert.ok(
+          liveEvents.slice(turn2LiveStartIdx).every((lv) => lv.contextTokens === 140 && lv.contextWindow === 2048),
+          '清空 run 字段后，第 2 轮开始及结束的实时推送都不应闪空',
+        );
+
+        const reloaded = await reloadLive(conv);
+        const replies = reloaded.entries.filter((e) => e.kind === 'app.acp-reply');
+        assert.equal(replies.length, 2);
+        assert.equal(replies[0]!.data.contextTokens, 140);
+        assert.equal(replies[0]!.data.contextWindow, 2048);
+        assert.equal(replies[1]!.data.text, '');
+        assert.equal(replies[1]!.data.error, 'turn 2 failed');
+        assert.equal(replies[1]!.data.agentId, 'agent-x');
+        assert.equal(typeof replies[1]!.data.at, 'number');
+        assert.equal('contextTokens' in replies[1]!.data, false, '未上报用量的失败尾条不得写入上一轮 contextTokens');
+        assert.equal('contextWindow' in replies[1]!.data, false, '未上报用量的失败尾条不得写入上一轮 contextWindow');
+        assert.equal(reloaded.live.contextTokens, 140, '重读应跳过无用量的失败尾条回到第 1 轮 140');
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 2) 对照：第 2 轮上报 351/2048 再抛错 → 仍持久化本轮 351/2048
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      const { conv, conversationId } = await openSession('t1214-err-with-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-err-u', text: 'first ok', stopReason: 'end_turn' };
+        }
+        options.onUpdate?.({ type: 'usage', used: 351, size: 2048 });
+        throw new AcpClientError('runtime', 'turn 2 boom');
+      }, liveEvents);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-err-with-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-err-with-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        releaseTurn1.resolve();
+        const [, r2] = await Promise.all([p1, p2]);
+        assert.equal(r2.status, 'failed');
+
+        const reloaded = await reloadLive(conv);
+        const replies = reloaded.entries.filter((e) => e.kind === 'app.acp-reply');
+        assert.equal(replies.length, 2);
+        assert.equal(replies[1]!.data.contextTokens, 351);
+        assert.equal(replies[1]!.data.contextWindow, 2048);
+        assert.equal(reloaded.live.contextTokens, 351);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 3a) 对照：第 2 轮有部分输出但未上报用量，被用户停止 → 取消尾条不含上一轮用量，实时视图不闪空
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      const turn2Started = deferred();
+      let turn2LiveStartIdx = 0;
+      const { conv, conversationId } = await openSession('t1214-cancel-partial-no-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-cp', text: 'first ok', stopReason: 'end_turn' };
+        }
+        options.onUpdate?.({ type: 'text', text: '停止前' });
+        turn2Started.resolve();
+        await waitAbort(options.signal);
+        throw new AcpClientError('cancelled', 'cancelled');
+      }, liveEvents);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-cancel-partial-no-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-cancel-partial-no-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        turn2LiveStartIdx = liveEvents.length;
+        releaseTurn1.resolve();
+        await turn2Started.promise;
+        await runner.abort(conversationId);
+        const [, r2] = await Promise.all([p1, p2]);
+        assert.equal(r2.status, 'cancelled');
+        assert.ok(liveEvents.slice(turn2LiveStartIdx).every((lv) => lv.contextTokens === 140 && lv.contextWindow === 2048));
+
+        const reloaded = await reloadLive(conv);
+        const replies = reloaded.entries.filter((e) => e.kind === 'app.acp-reply');
+        assert.equal(replies.length, 2);
+        assert.equal(replies[1]!.data.stopReason, 'cancelled');
+        assert.equal(replies[1]!.data.text, '停止前');
+        assert.equal('contextTokens' in replies[1]!.data, false);
+        assert.equal('contextWindow' in replies[1]!.data, false);
+        assert.equal(reloaded.live.contextTokens, 140);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 3b) 对照：第 2 轮无产出也未上报用量，被用户停止 → 不补写带上一轮用量的空 cancelled reply，仅写 app.note
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      const turn2Started = deferred();
+      const { conv, conversationId } = await openSession('t1214-cancel-empty-no-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-ce', text: 'first ok', stopReason: 'end_turn' };
+        }
+        turn2Started.resolve();
+        await waitAbort(options.signal);
+        throw new AcpClientError('cancelled', 'cancelled');
+      }, liveEvents);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-cancel-empty-no-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-cancel-empty-no-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        releaseTurn1.resolve();
+        await turn2Started.promise;
+        await runner.abort(conversationId);
+        const [, r2] = await Promise.all([p1, p2]);
+        assert.equal(r2.status, 'cancelled');
+
+        const reloaded = await reloadLive(conv);
+        const replies = reloaded.entries.filter((e) => e.kind === 'app.acp-reply');
+        assert.equal(replies.length, 1, '无产出且无本轮用量的取消不应凭上一轮用量补写 app.acp-reply');
+        assert.ok(reloaded.entries.some((e) => e.kind === 'app.note' && e.data.turnCancelled === true));
+        assert.equal(reloaded.live.contextTokens, 140);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 3c) 对照：第 2 轮未上报用量被 interrupt 打断 → 取消尾条不含上一轮用量；第 3 轮上报 400/2048 正常落盘
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      const turn2Started = deferred();
+      const { conv, conversationId } = await openSession('t1214-interrupt-no-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-int', text: 'first ok', stopReason: 'end_turn' };
+        }
+        if (turn === 2) {
+          options.onUpdate?.({ type: 'text', text: '被打断' });
+          turn2Started.resolve();
+          await waitAbort(options.signal);
+          return { sessionId: 'sess-1214-int', text: '被打断', stopReason: 'cancelled' };
+        }
+        return { sessionId: 'sess-1214-int', text: '插话完成', stopReason: 'end_turn', usage: { used: 400, size: 2048 } };
+      }, liveEvents);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-interrupt-no-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-interrupt-no-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        releaseTurn1.resolve();
+        await turn2Started.promise;
+        await runner.deliverSystemInput({
+          conversation: conv as never,
+          conversationId,
+          bot: bot as never,
+          modelPrompt: '插话',
+          displayText: '插话',
+          origin: 'user',
+          mode: 'interrupt',
+          sessionKind: 'assignment',
+        });
+        const [, r2] = await Promise.all([p1, p2]);
+        assert.equal(r2.status, 'completed');
+        assert.equal(r2.text, '插话完成');
+
+        const reloaded = await reloadLive(conv);
+        const turn2Reply = reloaded.entries.find((e) => e.kind === 'app.acp-reply' && e.data.stopReason === 'cancelled');
+        assert.ok(turn2Reply);
+        assert.equal('contextTokens' in turn2Reply.data, false);
+        assert.equal('contextWindow' in turn2Reply.data, false);
+        assert.equal(reloaded.live.contextTokens, 400);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 4) 对照：第 2 轮上报 351/2048 后被用户停止 → 取消尾条持久化本轮 351/2048
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      const turn2Started = deferred();
+      const { conv, conversationId } = await openSession('t1214-cancel-with-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-cu', text: 'first ok', stopReason: 'end_turn' };
+        }
+        options.onUpdate?.({ type: 'text', text: '停止前' });
+        options.onUpdate?.({ type: 'usage', used: 351, size: 2048 });
+        turn2Started.resolve();
+        await waitAbort(options.signal);
+        throw new AcpClientError('cancelled', 'cancelled');
+      }, liveEvents);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-cancel-with-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-cancel-with-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        releaseTurn1.resolve();
+        await turn2Started.promise;
+        await runner.abort(conversationId);
+        const [, r2] = await Promise.all([p1, p2]);
+        assert.equal(r2.status, 'cancelled');
+
+        const reloaded = await reloadLive(conv);
+        const replies = reloaded.entries.filter((e) => e.kind === 'app.acp-reply');
+        assert.equal(replies.length, 2);
+        assert.equal(replies[1]!.data.stopReason, 'cancelled');
+        assert.equal(replies[1]!.data.contextTokens, 351);
+        assert.equal(replies[1]!.data.contextWindow, 2048);
+        assert.equal(reloaded.live.contextTokens, 351);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 5) 对照：第 2 轮成功但未上报流式用量且 result.usage 为空 → 成功尾条不沿用上一轮用量，重读回退第 1 轮，实时视图不闪空
+    {
+      let turn = 0;
+      const liveEvents: LiveStateView[] = [];
+      const contextTokenUpdates: number[] = [];
+      const turn1Started = deferred();
+      const releaseTurn1 = deferred();
+      let turn2LiveStartIdx = 0;
+      let turn2UsageStartIdx = 0;
+      const { conv, conversationId } = await openSession('t1214-success-no-usage');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 140, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: 'first ok' });
+          turn1Started.resolve();
+          await releaseTurn1.promise;
+          return { sessionId: 'sess-1214-ok', text: 'first ok', stopReason: 'end_turn' };
+        }
+        turn2UsageStartIdx = contextTokenUpdates.length;
+        options.onUpdate?.({ type: 'text', text: 'second ok' });
+        return { sessionId: 'sess-1214-ok', text: 'second ok', stopReason: 'end_turn' };
+      }, liveEvents, contextTokenUpdates);
+      try {
+        const p1 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-success-no-usage', modelPrompt: 'turn 1' }));
+        await turn1Started.promise;
+        const p2 = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 't1214-success-no-usage', modelPrompt: 'turn 2' }));
+        assert.equal(runner.getLiveState(conversationId)?.queue?.length, 1);
+        turn2LiveStartIdx = liveEvents.length;
+        releaseTurn1.resolve();
+        const [, r2] = await Promise.all([p1, p2]);
+        assert.equal(r2.status, 'completed');
+        assert.equal(r2.text, 'second ok');
+        assert.deepEqual(contextTokenUpdates.slice(turn2UsageStartIdx), [], '第 2 轮无新用量时不应再次回写上一轮 140');
+        assert.ok(liveEvents.slice(turn2LiveStartIdx).every((lv) => lv.contextTokens === 140 && lv.contextWindow === 2048));
+
+        const reloaded = await reloadLive(conv);
+        const replies = reloaded.entries.filter((e) => e.kind === 'app.acp-reply');
+        assert.equal(replies.length, 2);
+        assert.equal(replies[1]!.data.text, 'second ok');
+        assert.equal('contextTokens' in replies[1]!.data, false);
+        assert.equal('contextWindow' in replies[1]!.data, false);
+        assert.equal(reloaded.live.contextTokens, 140);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
+  }
+});
+
 test('runPrompt resolve stopReason:cancelled（非抛错）仍走 finalizeCancelled，不误判 completed，并保留 #967 尾条语义', async () => {
   // a) 多段已 flush + 工具终态 + 无尾部 partial + result.usage -> cancelled + 空正文 stopReason:cancelled 尾条
   {
