@@ -39,5 +39,10 @@ export function createWebhooksSchema(db: DatabaseSync): void {
       WHERE external_event_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_webhook_events_pending
       ON webhook_events(bot_id, status, created_at);
+
+    CREATE TABLE IF NOT EXISTS webhook_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
 }
