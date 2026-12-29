@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ScheduledTask } from '../../../types';
 import { resolveInitialInspectorOpen } from '../../../lib/inspectorDefault';
 
@@ -97,26 +97,60 @@ export function scrollToInspectorSection(options: ScrollToInspectorSectionOption
   return { promise, cancel: () => settle(false) };
 }
 
+const inspectorPanelListeners = new Set<() => void>();
+let sharedRightPanelOpen: boolean | undefined;
+
+function readInitialRightPanelOpen(): boolean {
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : undefined;
+  try {
+    return resolveInitialInspectorOpen(localStorage.getItem('pi-right-inspector-open'), viewportWidth);
+  } catch {
+    return resolveInitialInspectorOpen(null, viewportWidth);
+  }
+}
+
+export function getRightPanelOpen(): boolean {
+  if (sharedRightPanelOpen === undefined) {
+    sharedRightPanelOpen = readInitialRightPanelOpen();
+  }
+  return sharedRightPanelOpen;
+}
+
+export function setRightPanelOpenShared(next: boolean): void {
+  sharedRightPanelOpen = next;
+  try {
+    localStorage.setItem('pi-right-inspector-open', String(next));
+  } catch {
+    // ignore
+  }
+  for (const listener of inspectorPanelListeners) listener();
+}
+
+export function toggleRightPanelOpenShared(): void {
+  setRightPanelOpenShared(!getRightPanelOpen());
+}
+
+export function useRightPanelOpen(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      inspectorPanelListeners.add(listener);
+      return () => {
+        inspectorPanelListeners.delete(listener);
+      };
+    },
+    getRightPanelOpen,
+    () => false,
+  );
+}
+
 /**
  * 右侧工作台面板开关与定时任务弹窗的目标状态管理。
  * PC 端默认展开、移动端默认收起，用户手动开关过按 `localStorage` 记忆。
  */
 export function useInspectorPanel(focusSchedulesSeq: number) {
-  const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() => {
-    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : undefined;
-    try {
-      return resolveInitialInspectorOpen(localStorage.getItem('pi-right-inspector-open'), viewportWidth);
-    } catch {
-      return resolveInitialInspectorOpen(null, viewportWidth);
-    }
-  });
+  const rightPanelOpen = useRightPanelOpen();
   const updateRightPanelOpen = useCallback((next: boolean) => {
-    setRightPanelOpen(next);
-    try {
-      localStorage.setItem('pi-right-inspector-open', String(next));
-    } catch {
-      // ignore
-    }
+    setRightPanelOpenShared(next);
   }, []);
 
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);

@@ -21,6 +21,7 @@ import {
   VSCODE_OPEN_NOTICE_MS,
 } from '../lib/api';
 import { useAuthState } from '../lib/auth';
+import { toggleRightPanelOpenShared, useRightPanelOpen } from '../features/chat/area/useInspectorPanel';
 import { usePresence, usePresenceValue } from '../lib/usePresence';
 import { useHashRoute } from './useHashRoute';
 import { useI18n } from '../lib/i18n';
@@ -43,6 +44,7 @@ import { useThreadActions } from './useThreadActions';
 import { useBotActions } from './useBotActions';
 import { useScheduleActions } from './useScheduleActions';
 import { BootstrapErrorScreen, BootstrapLoadingScreen } from './AppScreens';
+import { AppActionNotice } from './AppActionNotice';
 import { useBootSplashGate } from './bootSplash';
 import { useAppChromeSlices, useAppSessionSlices } from './useAppSlices';
 import { ListSlot, useKernelPluginClients } from '../plugins';
@@ -110,6 +112,26 @@ export default function App(): React.ReactElement {
   const vscodeOpenNotice = vscodeOpenNoticePresence.value;
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);
+  const [sidebarDesktopCollapsed, setSidebarDesktopCollapsed] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem('pibot:sidebar-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const rightPanelOpen = useRightPanelOpen();
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncViewport = () => setIsMobileViewport(window.innerWidth < 768);
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
   const auth = useAuthState();
@@ -174,6 +196,29 @@ export default function App(): React.ReactElement {
   }, []);
   const handleOpenProviders = useCallback(() => setSettingsTab('providers'), []);
   const handleOpenCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
+  const handleToggleDesktopSidebar = useCallback(() => {
+    setSidebarDesktopCollapsed((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('pibot:sidebar-collapsed', next ? '1' : '0');
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      return next;
+    });
+  }, []);
+  const handleToggleSidebar = useCallback(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setMobileMenuOpen(!store.get().ui.mobileMenuOpen);
+      return;
+    }
+    handleToggleDesktopSidebar();
+  }, [handleToggleDesktopSidebar]);
+  const handleToggleInspector = useCallback(() => {
+    toggleRightPanelOpenShared();
+  }, []);
   const handleCreateBotOpen = useCallback(() => setCreateBotOpen(true), []);
   const handleCreateGroupOpen = useCallback(() => setCreateGroupOpen(true), []);
   const handleEditBot = useCallback((bot: BotConfig) => setEditingBot(bot), []);
@@ -339,6 +384,8 @@ export default function App(): React.ReactElement {
           schedules={schedules}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={handleCloseMobile}
+          desktopCollapsed={sidebarDesktopCollapsed}
+          onToggleDesktopCollapse={handleToggleDesktopSidebar}
           onSelectBot={handleSelectBot}
           onOpenSchedulesForBot={handleOpenSchedulesForBot}
           onOpenSettings={handleOpenSettings}
@@ -523,6 +570,10 @@ export default function App(): React.ReactElement {
           onCreateBot={() => setCreateBotOpen(true)}
           onCreateGroup={() => setCreateGroupOpen(true)}
           onOpenInVscode={handleOpenInVscode}
+          onToggleSidebar={handleToggleSidebar}
+          sidebarOpen={isMobileViewport ? mobileMenuOpen : !sidebarDesktopCollapsed}
+          onToggleInspector={settingsOpen ? undefined : handleToggleInspector}
+          inspectorOpen={rightPanelOpen}
         />
 
         {/* 命令面板「在 VS Code 中打开」的就近提示：成功 1.5s / 失败 6s，固定底部、不进布局，层级低于命令面板与弹窗（z-50） */}
@@ -550,6 +601,7 @@ export default function App(): React.ReactElement {
             </button>
           </div>
         ) : null}
+        <AppActionNotice stacked={Boolean(vscodeOpenNotice)} />
         <McpElicitationModal />
         <SwarmOverlay conversationId={conversationId} availableModels={availableModels} />
         <ListSlot name="chat.overlay" botId={activeBot?.id} slotProps={{ activeBot, conversationId }} />

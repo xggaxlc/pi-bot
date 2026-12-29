@@ -2,8 +2,10 @@ import { useCallback, useRef } from 'react';
 import { api, renameGroup, reorderBots, reorderGroups } from '../lib/api';
 import { avatarDiffers } from '../lib/avatar';
 import { deleteBot } from '../lib/botData';
+import { t } from '../lib/i18n';
 import { clearBoardCollaborations, store } from '../store/state';
 import type { BotAvatar, BotConfig, BotGroup, ReorderBotsRequest, ReorderGroupsRequest } from '../types';
+import { reportActionError } from './actionNoticeStore';
 import {
   setActiveBotId,
   setBots,
@@ -86,9 +88,10 @@ async function runOptimisticReorder<T>(params: {
       if (params.confirmedRef.current) {
         params.apply(params.confirmedRef.current);
       }
-      await params.reload();
+      await params.reload().catch(() => {});
     }
     console.error(params.errorLabel, err);
+    reportActionError(params.errorLabel, err);
   }
 }
 
@@ -155,6 +158,7 @@ export function useBotActions(params: {
         await loadBootstrap();
       } catch (err: unknown) {
         console.error(`删除分组失败:`, err);
+        reportActionError(t('app.action.deleteGroupFailed'), err);
       }
     },
     [loadBootstrap],
@@ -169,6 +173,7 @@ export function useBotActions(params: {
       setBots((prev) => prev.map((bot) => (bot.id === botId ? { ...bot, locked: updated.locked } : bot)));
     } catch (err: unknown) {
       console.error('切换智能体锁定失败:', err);
+      reportActionError(t('app.action.toggleLockFailed'), err);
     }
   }, []);
 
@@ -182,6 +187,7 @@ export function useBotActions(params: {
         await loadBootstrap();
       } catch (err: unknown) {
         console.error(`移动失败:`, err);
+        reportActionError(t('app.action.moveBotFailed'), err);
       }
     },
     [loadBootstrap],
@@ -197,6 +203,7 @@ export function useBotActions(params: {
         await loadBootstrap();
       } catch (err: unknown) {
         console.error('切换 Bot 置顶失败:', err);
+        reportActionError(t('app.action.toggleBotPinFailed'), err);
       }
     },
     [loadBootstrap],
@@ -212,6 +219,7 @@ export function useBotActions(params: {
         await loadBootstrap();
       } catch (err: unknown) {
         console.error('切换分组置顶失败:', err);
+        reportActionError(t('app.action.toggleGroupPinFailed'), err);
       }
     },
     [loadBootstrap],
@@ -230,6 +238,7 @@ export function useBotActions(params: {
         }
       } catch (err: unknown) {
         console.error(`克隆失败:`, err);
+        reportActionError(t('app.action.cloneBotFailed'), err);
       }
     },
     [loadBootstrap],
@@ -268,6 +277,7 @@ export function useBotActions(params: {
       );
     } catch (err: unknown) {
       console.error(`更新设置失败:`, err);
+      reportActionError(t('app.action.updateBotFailed'), err);
     }
   }, []);
 
@@ -285,7 +295,7 @@ export function useBotActions(params: {
           return res?.bots;
         },
         reload: loadBootstrap,
-        errorLabel: '调整智能体顺序失败:',
+        errorLabel: t('app.action.reorderBotsFailed'),
       });
     },
     [loadBootstrap],
@@ -305,7 +315,7 @@ export function useBotActions(params: {
           return res?.groups;
         },
         reload: loadBootstrap,
-        errorLabel: '调整分组顺序失败:',
+        errorLabel: t('app.action.reorderGroupsFailed'),
       });
     },
     [loadBootstrap],

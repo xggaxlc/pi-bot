@@ -20,6 +20,7 @@ import {
   setActiveBotId,
   setMobileMenuOpen,
 } from './appStore';
+import { markSseReconnecting, resetSseConnectionState } from './sseConnectionStore';
 import { handleApproval, handleApprovalResolved, handleSubagent, handleTask } from './events/boardHandlers';
 import { handleDecisionResolved, handleSecretResolved } from './events/entryHandlers';
 import {
@@ -94,7 +95,10 @@ export function useAppEvents({
       eventSourceRef.current = null;
     }
 
-    if (!conversationId || authRequired) return;
+    if (!conversationId || authRequired) {
+      if (authRequired) resetSseConnectionState();
+      return;
+    }
 
     const url = `/api/events?conversationId=${encodeURIComponent(conversationId)}`;
 
@@ -148,6 +152,7 @@ export function useAppEvents({
       void probeAuthRequired()
         .then((required) => {
           if (!required || live.disposed) return;
+          resetSseConnectionState();
           clearRetryTimer();
           clearHeartbeatTimer();
           if (live.currentEs) {
@@ -258,6 +263,7 @@ export function useAppEvents({
 
     const connect = (isReconnect: boolean) => {
       if (live.disposed || getAuthState().required) return;
+      if (isReconnect) markSseReconnecting();
       clearRetryTimer();
       if (live.currentEs) {
         live.currentEs.close();

@@ -227,6 +227,7 @@ export const enChat = {
   'chat.header.openBotsHint': "Open agent list",
   'chat.header.openSidebarAria': "Open sidebar",
   'chat.header.selectBot': "Select an agent",
+  'chat.header.reconnecting': "Reconnecting…",
   'chat.header.otherUnreadHint': "{count} unread in other agents · switch from sidebar",
   'chat.header.otherUnreadAria': "{count} unread in other agents",
   'chat.header.unreadCount': "{count} unread",
