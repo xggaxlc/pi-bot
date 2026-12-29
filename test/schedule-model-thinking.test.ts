@@ -101,11 +101,24 @@ function writeModelsJson(includeModelB: boolean): void {
 
 writeModelsJson(true);
 
+const { DatabaseSync } = await import('node:sqlite');
 const { app, platform } = await import('../src/server.js');
+const { BotDb } = await import('../src/db.js');
+const { BOT_DB_SCHEMA_VERSION, migrateBotDb } = await import('../src/db/schema.js');
+const { workRuntimeMetaOf } = await import('../src/db/work-items-read.js');
 const { AppThread } = await import('../src/domain/docs.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { setRoutineAwaitSliceMsForTest } = await import('../src/runtime/work-task.js');
-const { resolveRoutineExecutionModel } = await import('../src/runtime/routine-model.js');
+const {
+  resolveRoutineExecutionModel,
+  resolveRoutineScheduleOverrides,
+} = await import('../src/runtime/routine-model.js');
+const { RoutineTaskDefinition } = await import('../src/runtime/routine-task.js');
+const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
+const {
+  applySessionModelOverride,
+  assertStrictRequestedModel,
+} = await import('../src/runtime/acp/manager/model-selection.js');
 const { createSchedulePlugin } = await import('../src/plugins/schedule.js');
 const {
   runRoutineCreateTool,
@@ -636,10 +649,10 @@ test('5. AI 工具（原生 schedule 插件 + ACP 桥接）：创建/更新/清�
   assert.equal(platform.db.listScheduledTasks({ botId: nativeBotId }).length, 1);
 });
 
-test('6. ACP Bot 定时任务覆盖模型与思考档；不可用 ACP 模型报 invalid_model 且不抹掉 continue 会话', async () => {
-  clearInFlightSlots();
-  const agentId = 'fake-acp-mod';
-  const putAcp = await apiJson('PUT', `/api/acp/${encodeURIComponent(agentId)}`, {
+let fakeAcpModReady = false;
+async function ensureFakeAcpMod(): Promise<void> {
+  if (fakeAcpModReady) return;
+  const putAcp = await apiJson('PUT', '/api/acp/fake-acp-mod', {
     name: 'Agent Mod',
     description: 'Fake ACP Agent',
     command: process.execPath,
@@ -647,7 +660,14 @@ test('6. ACP Bot 定时任务覆盖模型与思考档；不可用 ACP 模型报 
     cwd: workspaceDir,
   });
   assert.equal(putAcp.status, 200);
-  await probeAcpAgent(agentId);
+  await probeAcpAgent('fake-acp-mod');
+  fakeAcpModReady = true;
+}
+
+test('6. ACP Bot 定时任务覆盖模型与思考档；不可用 ACP 模型报 invalid_model 且不抹掉 continue 会话', async () => {
+  clearInFlightSlots();
+  const agentId = 'fake-acp-mod';
+  await ensureFakeAcpMod();
 
   const acpBotRes = await apiJson('POST', '/api/bots', { name: 'ACP-Model-Bot', acpAgentId: agentId });
   assert.equal(acpBotRes.status, 200);
@@ -737,3 +757,367 @@ test('6. ACP Bot 定时任务覆盖模型与思考档；不可用 ACP 模型报 
     );
   }, 'DM failure card for unavailable ACP model');
 });
+
+test('7. v25 -> v26 bot.db 迁移幂等、旧行不 emit undefined 键且忽略非法 thinking_level / 孤立 modelName', () => {
+  const migDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-sched-mig26-'));
+  const dbPath = path.join(migDir, 'legacy.db');
+  const raw = new DatabaseSync(dbPath);
+  try {
+    migrateBotDb(raw);
+    raw.exec('ALTER TABLE scheduled_tasks DROP COLUMN model_provider');
+    raw.exec('ALTER TABLE scheduled_tasks DROP COLUMN model_id');
+    raw.exec('ALTER TABLE scheduled_tasks DROP COLUMN model_name');
+    raw.exec('ALTER TABLE scheduled_tasks DROP COLUMN thinking_level');
+    raw.exec('PRAGMA user_version = 25');
+    raw.prepare(
+      `INSERT INTO scheduled_tasks (
+         id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
+         enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id,
+         next_run_at, last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
+         created_by, created_at, updated_at
+       ) VALUES ('st_leg', 'bot-1', 'Legacy', 'Ping', 'every', '', 60000, NULL, 'UTC',
+         1, 0, 'card', 'fresh', NULL, NULL, NULL,
+         1000, NULL, NULL, '', '', 0, 0, 'user', 10, 10)`,
+    ).run();
+
+    migrateBotDb(raw);
+    migrateBotDb(raw);
+    const uv = (raw.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+    assert.equal(uv, BOT_DB_SCHEMA_VERSION);
+  } finally {
+    raw.close();
+  }
+
+  const reopened = new BotDb(dbPath);
+  try {
+    const leg = reopened.getScheduledTask('st_leg')!;
+    assert.equal('model' in leg, false);
+    assert.equal('modelName' in leg, false);
+    assert.equal('thinkingLevel' in leg, false);
+
+    reopened.db
+      .prepare("UPDATE scheduled_tasks SET model_provider = NULL, model_id = NULL, model_name = 'Orphan', thinking_level = 'ultra' WHERE id = 'st_leg'")
+      .run();
+    const bad = reopened.getScheduledTask('st_leg')!;
+    assert.equal('model' in bad, false);
+    assert.equal('modelName' in bad, false);
+    assert.equal('thinkingLevel' in bad, false);
+
+    // workRuntimeMetaOf 同样不输出无 model 时的孤立 modelName
+    const meta = workRuntimeMetaOf(JSON.stringify({ modelName: 'Orphan', thinkingLevel: 'high' }));
+    assert.equal(meta.model, undefined);
+    assert.equal(meta.modelName, undefined);
+    assert.equal(meta.thinkingLevel, 'high');
+  } finally {
+    reopened.close();
+    fs.rmSync(migDir, { recursive: true, force: true });
+  }
+});
+
+test('8. watch 检查在同一 app.routine 任务上第 2 轮使用 fresh: true 开新会话并固化检查模型元数据', async () => {
+  clearInFlightSlots();
+  const { botId } = await newNativeBot('WatchFreshBot', MODEL_A, 'medium');
+  const created = await apiJson('POST', '/api/schedules', {
+    botId,
+    title: 'Watch连续两轮',
+    prompt: '检查变更',
+    kind: 'watch',
+    every: '10m',
+    enabled: true,
+    deliver: 'card',
+    timezone: 'UTC',
+    model: MODEL_A,
+    thinkingLevel: 'low',
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  const scheduleId = created.data.id as string;
+
+  try {
+    const freshFlags: Array<boolean | undefined> = [];
+    const modelsSeen: Array<string | undefined> = [];
+    const commits: any[] = [];
+    let seq = 0;
+
+    const def = new RoutineTaskDefinition({
+      db: platform.db,
+      store: platform.store,
+      harness: () => platform.harnessInstance,
+      now: () => 1_700_000_000_000,
+      publish: () => {},
+      timeoutMinFor: () => 5,
+      shortId: (p) => `${p}_${++seq}`,
+      shouldDeliverRunResult: () => false,
+      launchRun: async () => ({ ok: false, message: 'unused' }),
+      writeRestartMiss: () => false,
+      recordOverlapSkip: () => {},
+      specOf: (s) => ({ kind: s.kind, cronExpr: s.cronExpr, everyMs: s.everyMs, atMs: s.atMs, timezone: s.timezone }),
+      deliverRunResult: async () => {},
+      renderRoutineExecutionPrompt: (input) => input.prompt,
+      createTaskWorkerConversation: async (input) => {
+        freshFlags.push(input.fresh);
+        modelsSeen.push(input.model?.modelId);
+        return { conversationId: `${1000 + ++seq}`, created: true };
+      },
+      resolveExecutionModel: (s) =>
+        resolveRoutineExecutionModel({ bot: platform.store.requireBot(s.botId), schedule: s, models: platform.models }),
+      liveFailure: async () => undefined,
+    });
+
+    const makeRuntime = () => ({
+      taskId: 999 as any,
+      commit: async (fn: any) => {
+        const res = fn();
+        if (res) commits.push(res);
+      },
+      sleepUntil: async (until: number, cp: any) => {
+        commits.push({ status: 'sleeping', until, checkpoint: cp });
+      },
+      conversation: async () => ({
+        submit: async () => {},
+      }),
+    });
+
+    const schedule1 = platform.db.getScheduledTask(scheduleId)!;
+    await def.task.definition.phases.check(
+      {
+        input: { scheduleId },
+        state: {
+          checkpoint: {
+            phase: 'check',
+            slot: 1000,
+            dueAt: 2000,
+            checkRunId: `sr_check_${scheduleId}_1000`,
+            conversationId: null,
+            submitted: false,
+            startedAt: 1_700_000_000_000,
+            deadlineAt: 1_700_000_300_000,
+          },
+        },
+      } as any,
+      makeRuntime() as any,
+      ctx,
+    );
+    assert.deepEqual(freshFlags, [true]);
+    assert.deepEqual(modelsSeen, ['model-a']);
+    assert.equal(commits.at(-1)?.checkpoint?.model?.modelId, 'model-a');
+
+    // 第 2 轮在同一任务上更换模型为 model-b
+    await apiJson('PATCH', `/api/schedules/${encodeURIComponent(scheduleId)}`, { model: MODEL_B });
+    await def.task.definition.phases.check(
+      {
+        input: { scheduleId },
+        state: {
+          checkpoint: {
+            phase: 'check',
+            slot: 2000,
+            dueAt: 3000,
+            checkRunId: `sr_check_${scheduleId}_2000`,
+            conversationId: null,
+            submitted: false,
+            startedAt: 1_700_000_000_000,
+            deadlineAt: 1_700_000_300_000,
+          },
+        },
+      } as any,
+      makeRuntime() as any,
+      ctx,
+    );
+    assert.deepEqual(freshFlags, [true, true]);
+    assert.deepEqual(modelsSeen, ['model-a', 'model-b']);
+    assert.equal(commits.at(-1)?.checkpoint?.model?.modelId, 'model-b');
+    assert.equal(schedule1.id, scheduleId);
+  } finally {
+    await apiJson('DELETE', `/api/schedules/${encodeURIComponent(scheduleId)}`);
+  }
+});
+
+test('9. ACP 裸模型 ID 与原生无推理模型撞名时：findModel 返回 undefined 且 setThreadAgentOverrides 不误钳 thinkingLevel', async () => {
+  await ensureFakeAcpMod();
+  const prevModels = fs.readFileSync(modelsFile, 'utf8');
+  const parsed = JSON.parse(prevModels);
+  parsed.providers.fake.models.push({
+    id: 'gemini-4-hydrogen',
+    name: 'Fake Hydrogen NoThink',
+    reasoning: false,
+    contextWindow: 100000,
+    maxTokens: 1024,
+  });
+  fs.writeFileSync(modelsFile, JSON.stringify(parsed));
+  await platform.models.reload();
+
+  try {
+    assert.equal(
+      platform.models.findModel({ provider: 'acp:fake-acp-mod', modelId: 'gemini-4-hydrogen' }),
+      undefined,
+      'acp: 模型不得回退匹配同名原生模型',
+    );
+    assert.equal(
+      platform.models.findModel('acp:fake-acp-mod/gemini-4-hydrogen'),
+      undefined,
+    );
+
+    const botRes = await apiJson('POST', '/api/bots', { name: 'AcpCollideBot', acpAgentId: 'fake-acp-mod' });
+    assert.equal(botRes.status, 200);
+    const botId = botRes.data.id as string;
+    const dm = await platform.ensureDmThread(botId);
+
+    const written = await platform.threads.setThreadAgentOverrides(String(dm.id), {
+      model: { provider: 'acp:fake-acp-mod', modelId: 'gemini-4-hydrogen' },
+      thinkingLevel: 'high',
+    });
+    assert.equal(written.thinkingLevel, 'high');
+    const threadDoc = await platform.harnessInstance.snapshot(AppThread, dm.id, ctx);
+    assert.equal(threadDoc?.thinkingLevel, 'high', 'ACP 会话 thinkingLevel 不得被同名原生无推理模型钳成 off');
+    assert.deepEqual(threadDoc?.model, { provider: 'acp:fake-acp-mod', modelId: 'gemini-4-hydrogen' });
+  } finally {
+    fs.writeFileSync(modelsFile, prevModels);
+    await platform.models.reload();
+  }
+});
+
+test('10. ACP continue 清空覆盖回落智能体默认；strictModel 在 !modelConfigId 下报错且重装 idleTimer', async () => {
+  const resolved = resolveTurnAcpModelAndThinking({
+    sessionKind: 'routine',
+    agentId: 'fake-acp-mod',
+    bot: {},
+    threadDoc: undefined,
+    acpStatus: {
+      models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      defaultModel: 'gemini-4-neon',
+      defaultThinkingLevel: 'medium',
+    },
+  });
+  assert.equal(resolved.acpModel, 'gemini-4-neon');
+  assert.equal(resolved.acpThinkingLevel, 'medium');
+
+  assert.throws(
+    () =>
+      assertStrictRequestedModel(
+        {
+          agentId: 'no-switch',
+          models: [],
+          initialModel: 'default-model',
+          appliedModel: 'default-model',
+          modelConfigId: undefined,
+        },
+        'other-model',
+        undefined,
+      ),
+    (err: unknown) => err instanceof AcpClientError && err.code === 'invalid_model',
+  );
+
+  let idleArmed = 0;
+  const fakeEntry: any = {
+    agentId: 'fake-acp-mod',
+    sessionId: 'sess-1',
+    models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+    initialModel: 'gemini-4-neon',
+    appliedModel: 'gemini-4-neon',
+    modelConfigId: 'model',
+    connection: { agent: { request: async () => ({}) } },
+  };
+  await assert.rejects(
+    () =>
+      applySessionModelOverride(
+        {
+          probeTimeoutMs: 1000,
+          pool: { armIdleTimer: () => { idleArmed += 1; } },
+          statusCache: { syncFromSession: () => {} },
+        } as any,
+        fakeEntry,
+        { name: 'Fake', command: 'node' } as any,
+        {
+          agentId: 'fake-acp-mod',
+          prompt: 'x',
+          cwd: workspaceDir,
+          model: 'missing-model',
+          strictModel: true,
+        },
+      ),
+    (err: unknown) => err instanceof AcpClientError && err.code === 'invalid_model',
+  );
+  assert.equal(idleArmed, 1, '抛出 invalid_model 前必须重装 idleTimer，防止子进程泄漏');
+});
+
+test('11. HTTP 路由非法类型返回 400、ACP 桥接拒绝非法参数类型、routine-model 边界校验与文案', async () => {
+  await ensureFakeAcpMod();
+  const { botId } = await newNativeBot('ValidationBot', MODEL_PLAIN, 'off');
+
+  const badHttpModel = await apiJson('POST', '/api/schedules', {
+    botId,
+    title: 'Bad model',
+    prompt: 'Ping',
+    kind: 'every',
+    every: '10m',
+    model: 123,
+  });
+  assert.equal(badHttpModel.status, 400);
+
+  const badHttpThinking = await apiJson('POST', '/api/schedules', {
+    botId,
+    title: 'Bad thinking',
+    prompt: 'Ping',
+    kind: 'every',
+    every: '10m',
+    thinkingLevel: 42,
+  });
+  assert.equal(badHttpThinking.status, 400);
+
+  // 原生 Bot 跟随无推理模型且显式指定 high，保存期同样钳制为 off
+  const bot = platform.store.requireBot(botId);
+  const clampedFollow = resolveRoutineScheduleOverrides({
+    bot,
+    models: platform.models,
+    patch: { thinkingLevel: 'high' },
+  });
+  assert.equal(clampedFollow.ok, true);
+  if (clampedFollow.ok) assert.equal(clampedFollow.thinkingLevel, 'off');
+
+  // patch.model 未传时忽略孤立 patch.modelName
+  const nameGuardBotRes = await apiJson('POST', '/api/bots', { name: 'NameGuardAcp', acpAgentId: 'fake-acp-mod' });
+  assert.equal(nameGuardBotRes.status, 200);
+  const ignoreName = resolveRoutineScheduleOverrides({
+    bot: platform.store.requireBot(nameGuardBotRes.data.id),
+    models: platform.models,
+    existing: { model: { provider: 'acp:fake-acp-mod', modelId: 'gemini-4-neon' }, modelName: 'Gemini 4 Neon' },
+    patch: { thinkingLevel: 'high', modelName: 'Spoofed Name' },
+  });
+  assert.equal(ignoreName.ok, true);
+  if (ignoreName.ok) assert.equal(ignoreName.modelName, 'Gemini 4 Neon');
+
+  const prefixGuardBotRes = await apiJson('POST', '/api/bots', { name: 'PrefixGuardAcp', acpAgentId: 'fake-acp-mod' });
+  assert.equal(prefixGuardBotRes.status, 200);
+  const acpBot = platform.store.requireBot(prefixGuardBotRes.data.id);
+  const crossAgent = resolveRoutineScheduleOverrides({
+    bot: acpBot,
+    models: platform.models,
+    patch: { model: 'acp:other-agent/foo' },
+  });
+  assert.equal(crossAgent.ok, false);
+  if (!crossAgent.ok) {
+    assert.match(crossAgent.message, /定时任务/);
+    assert.equal(crossAgent.message.includes('分身'), false);
+  }
+  const barePrefix = resolveRoutineScheduleOverrides({
+    bot: acpBot,
+    models: platform.models,
+    patch: { model: 'acp:fake-acp-mod' },
+  });
+  assert.equal(barePrefix.ok, false);
+
+  const services = (platform as any).services;
+  const badBridgeCreate = await runRoutineCreateTool(services, acpBot, {
+    title: 'Bad bridge',
+    prompt: 'Ping',
+    every: '10m',
+    model: 123,
+  });
+  assert.equal(badBridgeCreate.isError, true);
+
+  const badBridgeThinking = await runRoutineUpdateTool(services, acpBot, {
+    id: 'st_any',
+    thinkingLevel: 42,
+  });
+  assert.equal(badBridgeThinking.isError, true);
+});
+

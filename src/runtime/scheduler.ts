@@ -91,6 +91,7 @@ export interface SchedulerDeps {
     title: string;
     depth: number;
     runtimeTaskId: TaskId;
+    fresh?: boolean;
     model?: ModelRef;
     modelName?: string;
     thinkingLevel?: ThinkingLevel;
@@ -182,6 +183,7 @@ export class SchedulerService {
       routineTask: () => gateway.routineTask,
       settleWorkRun: (info) => gateway.settleWorkRun(info),
       notifyOwningBot: (info, ctx) => gateway.delivery.notifyOwningBot(info, ctx),
+      deliverRunResult: (info, ctx) => gateway.delivery.deliverRunResult(info, ctx),
       now: () => gateway.now(),
       publish: (botId, schedule, deletedId) => gateway.publish(botId, schedule, deletedId),
       timeoutMinFor: (botId) => gateway.timeoutMinFor(botId),

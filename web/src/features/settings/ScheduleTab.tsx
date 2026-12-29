@@ -12,6 +12,7 @@ import {
 import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleTab';
 import type { BotAvatar, ScheduledTask } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { formatThinkingLabel } from '../../lib/modelThinking';
 import { useI18n } from '../../lib/i18n';
 
 /**
@@ -234,7 +235,7 @@ const ScheduleRow: React.FC<{
             {(plan.model || plan.thinkingLevel) && (
               <span className="rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                 {plan.model ? plan.modelName || `${plan.model.provider}/${plan.model.modelId}` : t('ws.sched.modelFollowBot')}
-                {plan.thinkingLevel ? ` · ${plan.thinkingLevel}` : ''}
+                {plan.thinkingLevel ? ` · ${formatThinkingLabel(plan.thinkingLevel)}` : ''}
               </span>
             )}
           </div>

@@ -67,7 +67,7 @@ export function releaseWatchCheckSlot(
 export async function settleWatchCheck(
   deps: Pick<
     RoutineTaskDeps,
-    'db' | 'now' | 'shortId' | 'shouldDeliverRunResult' | 'deliverRunResult' | 'launchRun'
+    'db' | 'now' | 'publish' | 'shortId' | 'shouldDeliverRunResult' | 'deliverRunResult' | 'launchRun'
   >,
   schedule: ScheduledTask,
   cp: Extract<RoutineCheckpoint, { phase: 'check' }>,
@@ -102,6 +102,17 @@ export async function settleWatchCheck(
   releaseWatchCheckSlot(deps.db, schedule.id, cp.checkRunId);
 
   if (outcome.status !== 'completed') {
+    const latest = deps.db.getScheduledTask(schedule.id);
+    if (latest) {
+      const updated = deps.db.upsertScheduledTask({
+        ...latest,
+        lastRunAt: now,
+        lastStatus: 'failed',
+        lastError: outcome.error,
+        updatedAt: now,
+      });
+      deps.publish(updated.botId, updated);
+    }
     // 检查抛错 / 超时 / 指定模型不可用：走**现有失败投递**（卡片 + 可能叫醒），不当作静默。
     await deps.deliverRunResult(
       {

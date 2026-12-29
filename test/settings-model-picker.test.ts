@@ -22,10 +22,27 @@ for (const [value, expected] of [['', '自动选择（推荐）'], ['other/gpt-5
  *
  * 负对照：把调用改回 `option('', '自动选择（推荐）', '留空，由系统选择可用模型', '')`，本用例变红。
  */
+test('settings picker renders custom autoLabel when value is empty', async () => {
+  const html = await renderUi(
+    h(SettingsModelPicker, {
+      id: 'sched-model',
+      label: '执行模型',
+      models,
+      value: '',
+      autoLabel: '跟随 Bot 默认（GPT 5）',
+      autoHint: '跟随所属 Bot 当前默认模型',
+      onChange: () => assert.fail('render must not mutate settings'),
+    }),
+  );
+  assert.ok(html.includes('跟随 Bot 默认（GPT 5）'));
+});
+
 test('「自动选择」那一行有显式 React key，写回的值仍是空串', () => {
   assert.equal(AUTO_MODEL_OPTION_KEY, '__auto__');
   assert.equal(AUTO_MODEL_OPTION_VALUE, '');
   const source = readWebSource('components/SettingsModelPicker.tsx');
   assert.ok(!/option\(''/.test(source), '「自动选择」的 React key 不许再用空串');
-  assert.match(source, /option\(AUTO_MODEL_OPTION_KEY, (?:'自动选择（推荐）'|t\('dialogs\.settingsModelPicker\.auto'\)), (?:'留空，由系统选择可用模型'|t\('dialogs\.settingsModelPicker\.autoHint'\)), AUTO_MODEL_OPTION_VALUE\)/);
+  assert.match(source, /resolvedAutoLabel = autoLabel \?\? t\('dialogs\.settingsModelPicker\.auto'\)/);
+  assert.match(source, /resolvedAutoHint = autoHint \?\? t\('dialogs\.settingsModelPicker\.autoHint'\)/);
+  assert.match(source, /option\(AUTO_MODEL_OPTION_KEY, resolvedAutoLabel, resolvedAutoHint, AUTO_MODEL_OPTION_VALUE\)/);
 });

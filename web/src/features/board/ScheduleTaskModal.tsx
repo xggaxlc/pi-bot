@@ -61,15 +61,21 @@ function msToEveryShorthand(ms: number | null | undefined): string {
   return `${Math.max(1, Math.round(ms / 60_000))}m`;
 }
 
-function scheduleModelValueOf(schedule: ScheduledTask | null | undefined, isAcpBot: boolean): string {
+function scheduleModelValueOf(
+  schedule: ScheduledTask | null | undefined,
+  acpAgentId: string,
+): string {
   if (!schedule?.model) return '';
-  return isAcpBot
+  return acpAgentId && schedule.model.provider === `acp:${acpAgentId}`
     ? schedule.model.modelId
     : `${schedule.model.provider}/${schedule.model.modelId}`;
 }
 
-function scheduleModelNameOf(schedule: ScheduledTask | null | undefined, isAcpBot: boolean): string {
-  if (!schedule?.model || !isAcpBot) return '';
+function scheduleModelNameOf(
+  schedule: ScheduledTask | null | undefined,
+  acpAgentId: string,
+): string {
+  if (!schedule?.model || !acpAgentId || schedule.model.provider !== `acp:${acpAgentId}`) return '';
   return schedule.modelName ?? '';
 }
 
@@ -83,7 +89,8 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
 }) => {
   const { t } = useI18n();
   const fallbackTz = defaultTimezone || browserTimezone();
-  const isAcpBot = Boolean(bot?.acpAgentId?.trim());
+  const acpAgentId = bot?.acpAgentId?.trim() || '';
+  const isAcpBot = Boolean(acpAgentId);
 
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<ScheduleKind>('cron');
@@ -128,8 +135,8 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       setDeleteAfterRun(editingSchedule.deleteAfterRun);
       // 已有计划显示它自己的送达方式（D220：旧计划不迁移，仍是 `card` / `wake`）。
       setDeliver(normalizeScheduleDeliver(editingSchedule.deliver));
-      setModelValue(scheduleModelValueOf(editingSchedule, isAcpBot));
-      setModelName(scheduleModelNameOf(editingSchedule, isAcpBot));
+      setModelValue(scheduleModelValueOf(editingSchedule, acpAgentId));
+      setModelName(scheduleModelNameOf(editingSchedule, acpAgentId));
       setThinkingLevel(editingSchedule.thinkingLevel ?? '');
     } else {
       setTitle('');
@@ -146,7 +153,14 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       setModelName('');
       setThinkingLevel('');
     }
-  }, [open, editingSchedule, fallbackTz, isAcpBot]);
+  }, [open, editingSchedule, fallbackTz, acpAgentId]);
+
+  const acpProviderMismatch = Boolean(
+    isAcpBot &&
+      editingSchedule?.model &&
+      editingSchedule.model.provider !== `acp:${acpAgentId}` &&
+      modelValue === scheduleModelValueOf(editingSchedule, acpAgentId),
+  );
 
   const showFieldError = (field: string) => submitted || Boolean(touched[field]);
   const titleError = !title.trim() ? t('ws.schedForm.errTitle') : '';
@@ -194,7 +208,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
     const parsedModel: ModelRef | string | null = !modelValue
       ? null
       : isAcpBot
-        ? { provider: `acp:${bot.acpAgentId!.trim()}`, modelId: modelValue }
+        ? { provider: `acp:${acpAgentId}`, modelId: modelValue }
         : (() => {
             const slash = modelValue.indexOf('/');
             return slash > 0
@@ -203,8 +217,8 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
           })();
 
     if (editingSchedule) {
-      const initialModelValue = scheduleModelValueOf(editingSchedule, isAcpBot);
-      const initialModelName = scheduleModelNameOf(editingSchedule, isAcpBot);
+      const initialModelValue = scheduleModelValueOf(editingSchedule, acpAgentId);
+      const initialModelName = scheduleModelNameOf(editingSchedule, acpAgentId);
       if (modelValue !== initialModelValue || (isAcpBot && modelName !== initialModelName)) {
         if (!modelValue) {
           payload.model = null;
@@ -528,6 +542,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
           modelValue={modelValue}
           modelName={modelName}
           thinkingValue={thinkingLevel}
+          providerMismatch={acpProviderMismatch}
           disabled={saving}
           onModelChange={(val, name) => {
             setModelValue(val);

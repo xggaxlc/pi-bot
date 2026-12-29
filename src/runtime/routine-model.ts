@@ -177,6 +177,23 @@ export function resolveRoutineScheduleOverrides(params: {
       let candidateRaw: string;
       if (typeof patch.model === 'string') {
         candidateRaw = patch.model.trim();
+        if (candidateRaw.toLowerCase().startsWith('acp:')) {
+          const slash = candidateRaw.indexOf('/');
+          if (slash <= 4 || !candidateRaw.slice(slash + 1).trim()) {
+            return {
+              ok: false,
+              message: `ACP 模型「${candidateRaw}」格式无效，应为「acp:<智能体 ID>/<模型 ID>」或直接传入模型 ID。`,
+            };
+          }
+          const prefixAgent = candidateRaw.slice(4, slash);
+          if (prefixAgent !== agentId) {
+            return {
+              ok: false,
+              message: `外部 ACP 智能体「${agentId}」的定时任务只能在当前智能体内选择模型，不能跨智能体指定「${candidateRaw}」。`,
+            };
+          }
+          candidateRaw = candidateRaw.slice(slash + 1).trim();
+        }
       } else {
         const provider = patch.model.provider.trim();
         const modelId = patch.model.modelId.trim();
@@ -257,8 +274,6 @@ export function resolveRoutineScheduleOverrides(params: {
       nextModel = resolved.model;
       nextModelName = undefined;
     }
-  } else if (nextModel && requestedModelName && agentId) {
-    nextModelName = requestedModelName;
   }
 
   let nextThinking: ThinkingLevel | undefined = existing?.thinkingLevel;
@@ -279,8 +294,9 @@ export function resolveRoutineScheduleOverrides(params: {
       const acpStatus = listAcpAgentsStatus(customAcpPath).find((a) => a.id === agentId);
       const availableModels = acpStatus?.models ?? [];
       const base = resolveAcpBotModelAndThinking(bot, acpStatus);
-      const targetModelId = nextModel?.modelId ?? base.model.modelId;
-      const targetModelName = nextModel ? nextModelName : pinnedAcpModelName(bot);
+      const matchesCurrentAgent = nextModel?.provider === `acp:${agentId}`;
+      const targetModelId = matchesCurrentAgent ? nextModel!.modelId : base.model.modelId;
+      const targetModelName = matchesCurrentAgent ? nextModelName : pinnedAcpModelName(bot);
       const checked = checkAcpThinkingForTarget({
         agentId,
         targetModelId,
@@ -292,8 +308,11 @@ export function resolveRoutineScheduleOverrides(params: {
       });
       if (!checked.ok) return checked;
       nextThinking = checked.thinkingLevel;
-    } else if (nextModel && models) {
-      nextThinking = models.clampThinkingLevel(nextModel, nextThinking);
+    } else if (models) {
+      const clampTarget = nextModel ?? bot.model ?? models.defaultModelRef();
+      if (clampTarget) {
+        nextThinking = models.clampThinkingLevel(clampTarget, nextThinking);
+      }
     }
   }
 

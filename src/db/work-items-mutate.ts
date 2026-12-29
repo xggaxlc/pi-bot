@@ -251,6 +251,10 @@ export function patchWorkRuntimeMeta(
     assignments.push("'$.model', json(?)");
     params.push(JSON.stringify(model));
   }
+  if (typeof patch.modelName === 'string' && patch.modelName.trim()) {
+    assignments.push("'$.modelName', ?");
+    params.push(patch.modelName.trim());
+  }
   if (patch.thinkingLevel) {
     assignments.push("'$.thinkingLevel', ?");
     params.push(patch.thinkingLevel);

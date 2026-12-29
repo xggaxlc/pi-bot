@@ -25,6 +25,48 @@ export function runRoutineListTool(services: PluginServices, bot: BotConfig): Br
   };
 }
 
+function parseBridgeModelArg(
+  raw: unknown,
+  allowNull: boolean,
+): { ok: true; value: string | { provider: string; modelId: string } | null | undefined } | { ok: false; message: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (raw === null) {
+    return allowNull
+      ? { ok: true, value: null }
+      : { ok: false, message: '参数 model 类型无效，请传入模型 ID 字符串或 { provider, modelId } 对象。' };
+  }
+  if (typeof raw === 'string') return { ok: true, value: raw };
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const { provider, modelId } = raw as { provider?: unknown; modelId?: unknown };
+    if (typeof provider === 'string' && typeof modelId === 'string') {
+      return { ok: true, value: { provider, modelId } };
+    }
+  }
+  return {
+    ok: false,
+    message: allowNull
+      ? '参数 model 类型无效，请传入模型 ID 字符串、{ provider, modelId } 对象或 null/空串。'
+      : '参数 model 类型无效，请传入模型 ID 字符串或 { provider, modelId } 对象。',
+  };
+}
+
+function parseBridgeThinkingArg(
+  raw: unknown,
+  allowNull: boolean,
+): { ok: true; value: string | null | undefined } | { ok: false; message: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (raw === null) {
+    return allowNull
+      ? { ok: true, value: null }
+      : { ok: false, message: '参数 thinkingLevel 必须为字符串。' };
+  }
+  if (typeof raw === 'string') return { ok: true, value: raw };
+  return {
+    ok: false,
+    message: allowNull ? '参数 thinkingLevel 必须为字符串或 null。' : '参数 thinkingLevel 必须为字符串。',
+  };
+}
+
 export async function runRoutineCreateTool(
   services: PluginServices,
   bot: BotConfig,
@@ -32,8 +74,12 @@ export async function runRoutineCreateTool(
 ): Promise<BridgeToolResult> {
   const context = args.context === 'fresh' || args.context === 'continue' ? (args.context as ScheduledContext) : undefined;
   const deliver = scheduledDeliveryOf(typeof args.deliver === 'string' ? args.deliver : undefined);
-  const model = typeof args.model === 'string' ? args.model : undefined;
-  const thinkingLevel = typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined;
+  const parsedModel = parseBridgeModelArg(args.model, false);
+  if (!parsedModel.ok) return { text: `创建定时任务失败：${parsedModel.message}`, isError: true };
+  const parsedThinking = parseBridgeThinkingArg(args.thinkingLevel, false);
+  if (!parsedThinking.ok) return { text: `创建定时任务失败：${parsedThinking.message}`, isError: true };
+  const model = parsedModel.value;
+  const thinkingLevel = parsedThinking.value;
   const res = await services.createScheduledTask({
     botId: bot.id,
     title: typeof args.title === 'string' ? args.title : '',
@@ -76,9 +122,12 @@ export async function runRoutineUpdateTool(
     return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
   }
   const deliver = scheduledDeliveryOf(typeof args.deliver === 'string' ? args.deliver : undefined);
-  const model = typeof args.model === 'string' || args.model === null ? args.model : undefined;
-  const thinkingLevel =
-    typeof args.thinkingLevel === 'string' || args.thinkingLevel === null ? args.thinkingLevel : undefined;
+  const parsedModel = parseBridgeModelArg(args.model, true);
+  if (!parsedModel.ok) return { text: `更新失败：${parsedModel.message}`, isError: true };
+  const parsedThinking = parseBridgeThinkingArg(args.thinkingLevel, true);
+  if (!parsedThinking.ok) return { text: `更新失败：${parsedThinking.message}`, isError: true };
+  const model = parsedModel.value;
+  const thinkingLevel = parsedThinking.value;
   const res = await services.updateScheduledTask(
     id,
     {

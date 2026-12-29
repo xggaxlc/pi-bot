@@ -220,7 +220,6 @@ export const zhHansWorkspace = {
   'ws.schedForm.modelResetBtn': "恢复跟随 Bot 默认",
   'ws.schedForm.modelLabel': "执行模型",
   'ws.schedForm.thinkingLabel': "思考等级",
-  'ws.schedForm.followBot': "跟随 Bot 默认",
   'ws.schedForm.followBotWith': "跟随 Bot 默认（{value}）",
   'ws.schedForm.followBotAutoHint': "留空时随该 Bot 当前模型动态切换；仅影响后台定时执行。",
   'ws.schedForm.modelHint': "仅作用于后台定时执行（不影响主对话）。指定的模型若后续不可用，执行会报错提醒，不会静默回退。",

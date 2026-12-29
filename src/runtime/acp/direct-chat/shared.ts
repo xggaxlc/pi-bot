@@ -144,7 +144,12 @@ export function resolveTurnAcpModelAndThinking(params: {
   agentId: string;
   bot: { acpModel?: string; acpModelPin?: AcpModelPin; acpThinkingLevel?: string };
   threadDoc?: { model?: { provider?: string; modelId?: string }; modelName?: string; thinkingLevel?: string };
-  acpStatus?: { models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }> };
+  acpStatus?: {
+    models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }>;
+    defaultModel?: string;
+    initialModel?: string;
+    defaultThinkingLevel?: string;
+  };
 }): {
   acpModel?: string;
   acpModelName?: string;
@@ -169,7 +174,17 @@ export function resolveTurnAcpModelAndThinking(params: {
     threadModelId && typeof threadDoc?.modelName === 'string' && threadDoc.modelName.trim()
       ? threadDoc.modelName.trim()
       : undefined;
-  const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;
+  const routineFallbackModel =
+    sessionKind === 'routine'
+      ? acpStatus?.defaultModel?.trim() || acpStatus?.initialModel?.trim() || undefined
+      : undefined;
+  const routineFallbackThinking =
+    sessionKind === 'routine'
+      ? acpStatus?.defaultThinkingLevel?.trim() || undefined
+      : undefined;
+  const acpModel = useThreadOverride
+    ? (threadModelId ?? bot.acpModel ?? routineFallbackModel)
+    : bot.acpModel;
   // 会话单独指定的模型不归 Bot 的绑定管：用覆写时记下的名字（旧文档没有则只按 id）。
   const acpModelName = threadModelId
     ? threadModelName
@@ -182,7 +197,7 @@ export function resolveTurnAcpModelAndThinking(params: {
     targetModelMeta.thinkingLevels.length === 0;
   const acpThinkingLevel =
     useThreadOverride
-      ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
+      ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel ?? routineFallbackThinking))
       : bot.acpThinkingLevel;
   return {
     acpModel,

@@ -60,6 +60,8 @@ export interface RoutineServiceDeps {
   settleWorkRun: (info: RoutineSettleInput) => Promise<RoutineSettleResult>;
   /** 失败投递（`RoutineDelivery.notifyOwningBot`）：启动对账收口用。 */
   notifyOwningBot: (info: ScheduledRunDelivery, ctx: Context) => Promise<void>;
+  /** 经静默/防刷屏与 journal 的完整投递入口（不可用模型失败告警复用）。 */
+  deliverRunResult?: (info: ScheduledRunDelivery, ctx: Context) => Promise<void>;
   now: () => number;
   publish: (botId: string, schedule?: ScheduledTask, deletedId?: string) => void;
   timeoutMinFor: (botId: string) => number;
@@ -154,6 +156,9 @@ export class RoutineService {
         }, bgCtx),
       settleWorkRun: (info) => deps.settleWorkRun(info),
       notifyOwningBot: (info, ctx) => deps.notifyOwningBot(info, ctx),
+      deliverRunResult: deps.deliverRunResult
+        ? (info, ctx) => deps.deliverRunResult!(info, ctx)
+        : undefined,
       now: () => deps.now(),
       publish: (botId, schedule, deletedId) => deps.publish(botId, schedule, deletedId),
       timeoutMinFor: (botId) => deps.timeoutMinFor(botId),

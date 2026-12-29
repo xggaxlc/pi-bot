@@ -47,7 +47,7 @@ export async function setThreadAgentOverrides(
     overrides.inheritBotThinking && overrides.thinkingLevel === undefined && !shouldClearThinking,
   );
 
-  const needsBotLookup = shouldClearModel || shouldInheritBotThinking;
+  const needsBotLookup = shouldClearModel || shouldInheritBotThinking || overrides.thinkingLevel !== undefined;
   const currentDoc = needsBotLookup ? await state.harness.snapshot(AppThread, cid, state.background) : undefined;
   const bot = currentDoc?.botId ? state.store.getBot(currentDoc.botId) : undefined;
   const isAcpBot = Boolean(bot?.acpAgentId?.trim());
@@ -78,6 +78,9 @@ export async function setThreadAgentOverrides(
     }
   }
 
+  const isAcpTarget =
+    isAcpBot || Boolean(effectiveModelForClamp?.provider.trim().toLowerCase().startsWith('acp:'));
+
   let nextThinking: ThinkingLevel | undefined;
   let clearAgentThinking = false;
   if (shouldClearThinking) {
@@ -97,10 +100,13 @@ export async function setThreadAgentOverrides(
     // 没传档位时沿用会话当前档：换到一个档位更少的模型时它必须被重钳，否则 `pi.agent.thinkingLevel`
     // 写着这个模型根本不支持的档，界面上「实际用的档」又得靠第二套推算。
     // 显式要求 `clearThinkingLevel` 且未传新档位时，删除 `app.thread.thinkingLevel`，不再沿用旧档。
+    // ACP 目标已在 routine-model / work-subagent-model 按智能体支持档位校验过，不走原生模型钳制。
     const requestedThinking = overrides.thinkingLevel ?? currentAgent?.thinkingLevel;
     nextThinking =
       requestedThinking !== undefined
-        ? state.clampThinkingLevel(effectiveModelForClamp, requestedThinking)
+        ? isAcpTarget
+          ? requestedThinking
+          : state.clampThinkingLevel(effectiveModelForClamp, requestedThinking)
         : undefined;
   }
 

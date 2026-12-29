@@ -220,7 +220,6 @@ export const enWorkspace = {
   'ws.schedForm.modelResetBtn': "Reset to Bot default",
   'ws.schedForm.modelLabel': "Model",
   'ws.schedForm.thinkingLabel': "Thinking level",
-  'ws.schedForm.followBot': "Follow Bot default",
   'ws.schedForm.followBotWith': "Follow Bot default ({value})",
   'ws.schedForm.followBotAutoHint': "Follows the Bot's current model dynamically; applies only to background runs.",
   'ws.schedForm.modelHint': "Applies only to background scheduled runs (not the main DM). Unavailable pinned models fail with an alert rather than falling back silently.",

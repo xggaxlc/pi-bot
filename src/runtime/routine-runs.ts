@@ -32,6 +32,7 @@ export interface RoutineRunsDeps {
   createWorkTask: (conversationId: ConversationId, runInput: WorkTaskInput) => Promise<string>;
   settleWorkRun: (info: RoutineSettleInput) => Promise<RoutineSettleResult>;
   notifyOwningBot: (info: ScheduledRunDelivery, ctx: Context) => Promise<void>;
+  deliverRunResult?: (info: ScheduledRunDelivery, ctx: Context) => Promise<void>;
   now: () => number;
   publish: (botId: string, schedule?: ScheduledTask, deletedId?: string) => void;
   timeoutMinFor: (botId: string) => number;
@@ -228,7 +229,7 @@ export class RoutineRuns {
         result: '',
         error: resolvedModel.message,
       });
-      await this.deps.notifyOwningBot(
+      await (this.deps.deliverRunResult ?? this.deps.notifyOwningBot)(
         {
           scheduleId: schedule.id,
           runId,

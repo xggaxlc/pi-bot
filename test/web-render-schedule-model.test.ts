@@ -5,9 +5,31 @@ import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js
 
 installSsrDialogPortal();
 
-const { ScheduleModelField, formatScheduleModelSummary } = await importWeb<{
+const {
+  ScheduleModelField,
+  formatScheduleModelSummary,
+  normalizeAcpThinkingOptions,
+  reconcileAcpThinkingOnModelChange,
+  reconcileNativeThinkingOnModelChange,
+} = await importWeb<{
   ScheduleModelField: any;
   formatScheduleModelSummary: (target: any, t: any) => string;
+  normalizeAcpThinkingOptions: (options: any[]) => { id: string; label: string }[];
+  reconcileAcpThinkingOnModelChange: (
+    nextId: string,
+    nextName: string,
+    currentThinking: string,
+    botBaseModelId: string,
+    botPinnedName: string | undefined,
+    acpModels: any[],
+    agentThinkingLevels: any[],
+  ) => string;
+  reconcileNativeThinkingOnModelChange: (
+    nextRef: string,
+    currentThinking: string,
+    botModelInfo: any,
+    availableModels: any[],
+  ) => string;
 }>('features/board/ScheduleModelField');
 
 const { ScheduleDetailModal } = await importWeb<{
@@ -130,7 +152,7 @@ function makeSchedule(over: Record<string, unknown> = {}): any {
   };
 }
 
-test('ScheduleModelField: 原生 Bot 跟随默认、显式覆盖、无推理模型禁用思考与不可用警告', async () => {
+test('ScheduleModelField: 原生 Bot 跟随默认、显式覆盖、无推理模型禁用思考、直接 legend 子节点与不可用 ARIA', async () => {
   const followHtml = await renderUi(
     h(ScheduleModelField, {
       bot: NATIVE_BOT,
@@ -143,6 +165,7 @@ test('ScheduleModelField: 原生 Bot 跟随默认、显式覆盖、无推理模�
       onThinkingChange: () => {},
     }),
   );
+  assert.match(followHtml, /<fieldset[^>]*><legend class="sr-only">执行模型与思考等级<\/legend>/);
   assert.match(followHtml, /执行模型/);
   assert.match(followHtml, /跟随 Bot 默认（Model Alpha · fake）/);
   assert.match(followHtml, /跟随 Bot 默认（Medium）/);
@@ -164,7 +187,7 @@ test('ScheduleModelField: 原生 Bot 跟随默认、显式覆盖、无推理模�
   assert.match(overrideHtml, /恢复跟随 Bot 默认/);
   assert.match(overrideHtml, /Plain Model · fake/);
   assert.match(overrideHtml, /当前模型不支持调节思考等级/);
-  assert.match(overrideHtml, /<select[^>]*id="sched-thinking-native"[^>]*disabled=""/);
+  assert.match(overrideHtml, /<select[^>]*name="thinkingLevel"[^>]*disabled=""/);
 
   const missingHtml = await renderUi(
     h(ScheduleModelField, {
@@ -181,9 +204,10 @@ test('ScheduleModelField: 原生 Bot 跟随默认、显式覆盖、无推理模�
   assert.match(missingHtml, /role="status"/);
   assert.match(missingHtml, /fake\/removed-model/);
   assert.match(missingHtml, /不可用/);
+  assert.match(missingHtml, /<button[^>]*aria-invalid="true"[^>]*aria-describedby="[^"]+"[^>]*>/);
 });
 
-test('ScheduleModelField: ACP Bot 模型下拉、不支持思考的模型与不可用警告', async () => {
+test('ScheduleModelField: ACP Bot 模型下拉、不支持思考的模型、不可用警告与 providerMismatch', async () => {
   const acpHtml = await renderUi(
     h(ScheduleModelField, {
       bot: ACP_BOT,
@@ -196,7 +220,8 @@ test('ScheduleModelField: ACP Bot 模型下拉、不支持思考的模型与不�
       onThinkingChange: () => {},
     }),
   );
-  assert.match(acpHtml, /id="sched-model-acp"/);
+  assert.match(acpHtml, /<fieldset[^>]*><legend class="sr-only">执行模型与思考等级<\/legend>/);
+  assert.match(acpHtml, /<select[^>]*name="model"/);
   assert.match(acpHtml, /Gemini 4 Neon \(gemini-4-neon\)/);
   assert.match(acpHtml, /value="high"[^>]*selected=""/);
   assert.equal(acpHtml.includes('role="status"'), false);
@@ -213,7 +238,7 @@ test('ScheduleModelField: ACP Bot 模型下拉、不支持思考的模型与不�
       onThinkingChange: () => {},
     }),
   );
-  assert.match(noThinkHtml, /<select[^>]*id="sched-thinking-acp"[^>]*disabled=""/);
+  assert.match(noThinkHtml, /<select[^>]*name="thinkingLevel"[^>]*disabled=""/);
   assert.match(noThinkHtml, /当前模型不支持调节思考等级/);
 
   const unavailableAcpHtml = await renderUi(
@@ -231,6 +256,76 @@ test('ScheduleModelField: ACP Bot 模型下拉、不支持思考的模型与不�
   assert.match(unavailableAcpHtml, /role="status"/);
   assert.match(unavailableAcpHtml, /aria-invalid="true"/);
   assert.match(unavailableAcpHtml, /Ghost Model/);
+
+  // 即使 acpModels 为空，providerMismatch 也必须报不可用警告
+  const mismatchHtml = await renderUi(
+    h(ScheduleModelField, {
+      bot: ACP_BOT,
+      modelValue: 'fake/model-a',
+      modelName: '',
+      thinkingValue: '',
+      providerMismatch: true,
+      availableModels: NATIVE_MODELS,
+      acpAgents: [{ ...ACP_AGENTS[0], models: [] }],
+      onModelChange: () => {},
+      onThinkingChange: () => {},
+    }),
+  );
+  assert.match(mismatchHtml, /role="status"/);
+  assert.match(mismatchHtml, /aria-invalid="true"/);
+  assert.match(mismatchHtml, /fake\/model-a/);
+});
+
+test('ScheduleModelField 纯函数：思考选项归一化与切回跟随 Bot 默认时对齐/清空', () => {
+  assert.deepEqual(
+    normalizeAcpThinkingOptions([
+      { id: 'High', name: 'High' },
+      { id: 'high', name: 'Duplicate' },
+      { id: 'ultra', name: 'Ultra' },
+      { id: 'low', name: '' },
+    ]),
+    [
+      { id: 'high', label: 'High' },
+      { id: 'low', label: 'low' },
+    ],
+  );
+
+  assert.equal(
+    reconcileNativeThinkingOnModelChange('', 'high', NATIVE_MODELS[1], NATIVE_MODELS),
+    '',
+    '切回无推理 Bot 默认模型时必须清空思考等级',
+  );
+  assert.equal(
+    reconcileNativeThinkingOnModelChange('', 'max', NATIVE_MODELS[0], NATIVE_MODELS),
+    'high',
+    '切回支持范围更窄的 Bot 默认模型时必须钳制思考等级',
+  );
+
+  assert.equal(
+    reconcileAcpThinkingOnModelChange(
+      '',
+      '',
+      'xhigh',
+      'gemini-4-neon',
+      'Gemini 4 Neon',
+      ACP_AGENTS[0].models,
+      ACP_AGENTS[0].thinkingLevels,
+    ),
+    '',
+    'ACP 切回 Bot 默认模型时若当前思考等级不被支持必须清空',
+  );
+  assert.equal(
+    reconcileAcpThinkingOnModelChange(
+      '',
+      '',
+      'high',
+      'gemini-4-neon',
+      'Gemini 4 Neon',
+      ACP_AGENTS[0].models,
+      ACP_AGENTS[0].thinkingLevels,
+    ),
+    'high',
+  );
 });
 
 test('formatScheduleModelSummary 与 ScheduleDetailModal 展示默认与覆盖模型', async () => {
@@ -292,7 +387,7 @@ test('ScheduleTableView 与 ScheduleRunsDialog 展示模型与思考等级标签
       bots: [NATIVE_BOT],
     }),
   );
-  assert.match(tableHtml, /fake\/model-a · high/);
+  assert.match(tableHtml, /fake\/model-a · High/);
 
   const runsHtml = await renderUi(
     h(ScheduleRunsDialog, {

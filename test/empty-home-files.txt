@@ -201,6 +201,7 @@ test/routine-settle.test.ts
 test/routine-timeout-restart.test.ts
 test/runtime-hardening.test.ts
 test/schedule-context.test.ts
+test/schedule-model-thinking.test.ts
 test/scheduler-alarm-health.test.ts
 test/scheduler-cards.test.ts
 test/scheduler-concurrency.test.ts

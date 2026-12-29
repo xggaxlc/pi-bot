@@ -394,7 +394,7 @@ export function workRuntimeMetaOf(meta: unknown): WorkRuntimeMeta {
   }
   const rawModelName = obj.modelName;
   const modelName =
-    typeof rawModelName === 'string' && rawModelName.trim() ? rawModelName.trim() : undefined;
+    model && typeof rawModelName === 'string' && rawModelName.trim() ? rawModelName.trim() : undefined;
   const rawThinking = obj.thinkingLevel;
   const thinkingLevel =
     typeof rawThinking === 'string' && Object.hasOwn(VALID_THINKING_LEVELS, rawThinking)

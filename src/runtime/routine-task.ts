@@ -80,6 +80,7 @@ export interface RoutineTaskDeps {
     title: string;
     depth: number;
     runtimeTaskId: TaskId;
+    fresh?: boolean;
     model?: ModelRef;
     modelName?: string;
     thinkingLevel?: ThinkingLevel;
@@ -185,6 +186,9 @@ export type RoutineCheckpoint =
       submitted: boolean;
       startedAt: number;
       deadlineAt: number;
+      model?: { provider: string; modelId: string };
+      modelName?: string;
+      thinkingLevel?: ThinkingLevel;
     };
 
 export type RoutineTask = Task<RoutineInput, RoutineCheckpoint, object, object>;
@@ -309,8 +313,7 @@ export class RoutineTaskDefinition {
             } else {
               const launched = await this.deps.launchRun(schedule, 'scheduled', now);
               if (launched.ok === false) {
-                // 这一档已经被人认领（手动触发 / 崩溃重放）：不再 `createTask`，睡到下一档。
-                log.info(`routine ${taskId}: slot ${slot} of ${scheduleId} was already claimed`);
+                log.info(`routine ${taskId}: slot ${slot} of ${scheduleId} did not start (${launched.message})`);
               }
             }
 
@@ -356,7 +359,7 @@ export class RoutineTaskDefinition {
          * 结束的三种去向：
          * - `routine_complete({ notify: false })`，或没调收尾工具且正文为空 → 回 `wait`，**不创建主运行**
          *   （这一档历史里只多一行检查，`summary` 记在那一行）；
-         * - `notify: true`，或没调收尾工具但有正文，且主运行不在跑 → 创建主运行（会话是独立的，不是这只短会话）；
+         * - `notify: true` 或没调收尾工具但有正文，且主运行不在跑 → 创建主运行（会话是独立的，不是这只短会话）；
          * - 抛错 / 超时 → **现有失败投递**，不当作静默。
          */
         check: async (task, runtime, ctx) => {
@@ -400,11 +403,26 @@ export class RoutineTaskDefinition {
             this.deps.db.setCheckRunId(scheduleId, cp.checkRunId);
           }
 
+          const storedCpMeta =
+            cp.model || cp.modelName || cp.thinkingLevel !== undefined
+              ? {
+                  ...(cp.model ? { model: cp.model } : {}),
+                  ...(cp.model && cp.modelName ? { modelName: cp.modelName } : {}),
+                  ...(cp.thinkingLevel !== undefined ? { thinkingLevel: cp.thinkingLevel } : {}),
+                }
+              : undefined;
+
           if (this.deps.now() >= cp.deadlineAt) {
+            const timeoutMeta = storedCpMeta ?? watchCheckModelMetaOf(schedule, undefined);
             await this.settleWatchCheck(
               schedule,
               cp,
-              { status: 'failed', result: '', error: `检查超时（${this.deps.timeoutMinFor(schedule.botId)} 分钟内没跑完）` },
+              {
+                status: 'failed',
+                result: '',
+                error: `检查超时（${this.deps.timeoutMinFor(schedule.botId)} 分钟内没跑完）`,
+                ...timeoutMeta,
+              },
               ctx,
             );
             await backToWait();
@@ -414,7 +432,9 @@ export class RoutineTaskDefinition {
           const isAcpWatch = Boolean(this.deps.isAcpBot?.(schedule.botId) && this.deps.runAcpWatchCheck);
           const conversationId = cp.conversationId;
           const resolvedCheckModel =
-            !cp.submitted && this.deps.resolveExecutionModel ? this.deps.resolveExecutionModel(schedule) : undefined;
+            !cp.submitted && conversationId === null && this.deps.resolveExecutionModel
+              ? this.deps.resolveExecutionModel(schedule)
+              : undefined;
           if (resolvedCheckModel && !resolvedCheckModel.ok) {
             await this.settleWatchCheck(
               schedule,
@@ -430,7 +450,7 @@ export class RoutineTaskDefinition {
             await backToWait();
             return;
           }
-          const checkMeta = watchCheckModelMetaOf(schedule, resolvedCheckModel);
+          const checkMeta = storedCpMeta ?? watchCheckModelMetaOf(schedule, resolvedCheckModel);
           const workerModelArgs = watchCheckWorkerModelArgs(resolvedCheckModel);
           if (isAcpWatch) {
             if (conversationId !== null && cp.submitted) {
@@ -451,15 +471,21 @@ export class RoutineTaskDefinition {
                 title: `[检查] ${schedule.title}`,
                 depth: 1,
                 runtimeTaskId: runtime.taskId,
+                fresh: true,
                 ...workerModelArgs,
               });
               opened = created.conversationId;
             }
+            const openedCp: Extract<RoutineCheckpoint, { phase: 'check' }> = {
+              ...cp,
+              conversationId: opened,
+              ...checkMeta,
+            };
             const worker = await runtime.conversation(conversationIdOf(opened), ctx);
             if (!worker) {
               await this.settleWatchCheck(
                 schedule,
-                { ...cp, conversationId: opened },
+                openedCp,
                 { status: 'failed', result: '', error: `检查会话 ${opened} 不存在`, ...checkMeta },
                 ctx,
               );
@@ -485,8 +511,7 @@ export class RoutineTaskDefinition {
               ctx,
             );
             const nextCp: Extract<RoutineCheckpoint, { phase: 'check' }> = {
-              ...cp,
-              conversationId: opened,
+              ...openedCp,
               submitted: true,
             };
             await runtime.commit(() => ({ status: 'running' as const, checkpoint: nextCp }), ctx);
@@ -554,18 +579,16 @@ export class RoutineTaskDefinition {
               return undefined;
             }, ctx);
             if (record === undefined) {
-              const settledMeta = watchCheckModelMetaOf(schedule, this.deps.resolveExecutionModel?.(schedule));
               await this.settleWatchCheck(
                 schedule,
                 cp,
-                { status: 'failed', result: '', error: `检查会话 ${conversationId} 里找不到这次检查的记录`, ...settledMeta },
+                { status: 'failed', result: '', error: `检查会话 ${conversationId} 里找不到这次检查的记录`, ...checkMeta },
                 ctx,
               );
               await backToWait();
               return;
             }
             if (record.status === 'done' || record.status === 'unanswered') {
-              const settledMeta = watchCheckModelMetaOf(schedule, this.deps.resolveExecutionModel?.(schedule));
               const failure = await this.deps.liveFailure(conversationId);
               const ok = record.status === 'done' && !failure;
               // D220：这次检查（input → 答案）里调过 `routine_complete` 就以它为准，不读正文。
@@ -582,7 +605,7 @@ export class RoutineTaskDefinition {
                 schedule,
                 cp,
                 ok
-                  ? { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}), ...settledMeta }
+                  ? { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}), ...checkMeta }
                   : {
                       status: 'failed',
                       result: '',
@@ -590,7 +613,7 @@ export class RoutineTaskDefinition {
                         record.status === 'unanswered'
                           ? `检查未完成：${String(record.reason)}${failure ? `（${failure}）` : ''}`
                           : failure || '检查执行失败',
-                      ...settledMeta,
+                      ...checkMeta,
                     },
                 ctx,
               );
@@ -604,6 +627,7 @@ export class RoutineTaskDefinition {
 
           // 建短会话 + 提交。会话是 `kind='task'`：`listThreads()` 只列 dm，所以它永远不进侧栏。
           let opened = conversationId;
+          let openedCp: Extract<RoutineCheckpoint, { phase: 'check' }> = { ...cp, ...checkMeta };
           if (opened === null) {
             const created = await this.deps.createTaskWorkerConversation({
               botId: schedule.botId,
@@ -611,15 +635,18 @@ export class RoutineTaskDefinition {
               title: `[检查] ${schedule.title}`,
               depth: 1,
               runtimeTaskId: runtime.taskId,
+              fresh: true,
               ...workerModelArgs,
             });
             opened = created.conversationId;
+            openedCp = { ...openedCp, conversationId: opened };
+            await runtime.commit(() => ({ status: 'running' as const, checkpoint: openedCp }), ctx);
           }
           const worker = await runtime.conversation(conversationIdOf(opened), ctx);
           if (!worker) {
             await this.settleWatchCheck(
               schedule,
-              { ...cp, conversationId: opened },
+              openedCp,
               { status: 'failed', result: '', error: `检查会话 ${opened} 不存在`, ...checkMeta },
               ctx,
             );
@@ -647,11 +674,11 @@ export class RoutineTaskDefinition {
               },
               ctx,
             );
-            // 提交标记与 `conversationId` 一起落盘：重放看到 `submitted` 就不再交第二次。
-            await runtime.commit(() => ({ status: 'running' as const, checkpoint: { ...cp, conversationId: opened, submitted: true } }), ctx);
+            // 提交标记与 `conversationId`、执行模型元数据一起落盘：重放看到 `submitted` 就不再交第二次。
+            await runtime.commit(() => ({ status: 'running' as const, checkpoint: { ...openedCp, submitted: true } }), ctx);
             return;
           }
-          await runtime.sleepUntil(this.deps.now() + WATCH_CHECK_SLICE_MS, { ...cp, conversationId: opened }, ctx);
+          await runtime.sleepUntil(this.deps.now() + WATCH_CHECK_SLICE_MS, openedCp, ctx);
         },
       },
 

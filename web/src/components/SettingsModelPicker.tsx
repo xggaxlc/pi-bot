@@ -28,6 +28,8 @@ interface Props {
   disabled?: boolean;
   autoLabel?: string;
   autoHint?: string;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
   onChange: (value: string) => void;
 }
 
@@ -40,6 +42,8 @@ export function SettingsModelPicker({
   disabled,
   autoLabel,
   autoHint,
+  ariaInvalid,
+  ariaDescribedBy,
   onChange,
 }: Props) {
   const { t } = useI18n();
@@ -76,6 +80,7 @@ export function SettingsModelPicker({
   return <Dialog.Root open={visible} onOpenChange={setOpen}>
     <Dialog.Trigger asChild>
       <button id={id} type="button" disabled={disabled} aria-label={`${label}：${summary}`}
+        aria-invalid={ariaInvalid ? 'true' : undefined} aria-describedby={ariaDescribedBy}
         className="w-full min-h-9 flex items-center gap-2 text-left px-3 py-2 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)] focus-visible:outline focus-visible:outline-2 disabled:opacity-60">
         <span className="truncate flex-1">{summary}</span><ChevronDown aria-hidden="true" className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${open ? 'rotate-180' : ''}`} />
       </button>

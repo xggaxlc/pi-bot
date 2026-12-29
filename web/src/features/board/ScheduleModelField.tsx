@@ -1,10 +1,16 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { AlertTriangle, ChevronDown } from 'lucide-react';
 import { matchAcpModel, pinnedAcpModelName } from '../../../../src/contracts/acp-model-identity.js';
 import type { AcpAgentStatus, AcpOptionChoiceView, BotConfig, ModelInfo, ThinkingLevel } from '../../types';
 import { SettingsModelPicker } from '../../components/SettingsModelPicker';
 import { useSlice } from '../../store/useStore';
-import { clampToModel, formatThinkingLabel, getThinkingLabel, thinkingLevelsOf } from '../../lib/modelThinking';
+import {
+  THINKING_ORDER,
+  clampToModel,
+  formatThinkingLabel,
+  getThinkingLabel,
+  thinkingLevelsOf,
+} from '../../lib/modelThinking';
 import { useI18n } from '../../lib/i18n';
 
 export interface ScheduleModelSummaryTarget {
@@ -32,14 +38,98 @@ export function formatScheduleModelSummary(
   return t('ws.sched.modelFollowBot');
 }
 
+const VALID_THINKING_SET = new Set<string>(THINKING_ORDER);
+
+/** 过滤并归一化 ACP 思考选项为后端接受的小写 ThinkingLevel，按 id 去重。 */
+export function normalizeAcpThinkingOptions(
+  options: readonly AcpOptionChoiceView[],
+): { id: ThinkingLevel; label: string }[] {
+  const seen = new Set<ThinkingLevel>();
+  const out: { id: ThinkingLevel; label: string }[] = [];
+  for (const opt of options) {
+    const normalized = opt.id.trim().toLowerCase();
+    if (!VALID_THINKING_SET.has(normalized)) continue;
+    const id = normalized as ThinkingLevel;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const label = opt.name && opt.name.trim() ? opt.name.trim() : opt.id;
+    out.push({ id, label });
+  }
+  return out;
+}
+
+function isUnsupportedNativeThinking(modelInfo: ModelInfo | undefined): boolean {
+  if (!modelInfo) return false;
+  const levels = thinkingLevelsOf(modelInfo);
+  return levels.length <= 1 && (levels.length === 0 || levels[0] === 'off');
+}
+
+/** 原生模型切换（含切回「跟随 Bot 默认」）时对齐或清空不兼容的思考等级。 */
+export function reconcileNativeThinkingOnModelChange(
+  nextRef: string,
+  currentThinking: ThinkingLevel | '',
+  botModelInfo: ModelInfo | undefined,
+  availableModels: readonly ModelInfo[],
+): ThinkingLevel | '' {
+  if (!currentThinking) return '';
+  const targetInfo = nextRef
+    ? availableModels.find((m) => `${m.provider}/${m.id}` === nextRef)
+    : botModelInfo;
+  if (isUnsupportedNativeThinking(targetInfo)) return '';
+  const nextLevels = thinkingLevelsOf(targetInfo);
+  if (nextLevels.length > 0 && !nextLevels.includes(currentThinking)) {
+    return clampToModel(currentThinking, nextLevels);
+  }
+  return currentThinking;
+}
+
+function acpThinkingOptionsOf(
+  targetModelId: string,
+  targetModelName: string | undefined,
+  models: readonly AcpOptionChoiceView[],
+  agentThinkingLevels: readonly AcpOptionChoiceView[],
+): { levels: { id: ThinkingLevel; label: string }[]; knownEmpty: boolean } {
+  const matched = targetModelId ? matchAcpModel(models, targetModelId, targetModelName) : undefined;
+  const entry = matched ? models.find((m) => m.id === matched.id) : undefined;
+  if (entry?.thinkingLevels !== undefined) {
+    if (entry.thinkingLevels.length === 0) return { levels: [], knownEmpty: true };
+    const normalized = normalizeAcpThinkingOptions(entry.thinkingLevels);
+    return { levels: normalized, knownEmpty: normalized.length === 0 };
+  }
+  return { levels: normalizeAcpThinkingOptions(agentThinkingLevels), knownEmpty: false };
+}
+
+/** ACP 模型切换（含切回「跟随 Bot 默认」）时清空不再兼容的思考等级。 */
+export function reconcileAcpThinkingOnModelChange(
+  nextId: string,
+  nextName: string,
+  currentThinking: ThinkingLevel | '',
+  botBaseModelId: string,
+  botPinnedName: string | undefined,
+  acpModels: readonly AcpOptionChoiceView[],
+  agentThinkingLevels: readonly AcpOptionChoiceView[],
+): ThinkingLevel | '' {
+  if (!currentThinking) return '';
+  const targetId = nextId || botBaseModelId;
+  const targetName = nextId ? (nextName || undefined) : botPinnedName;
+  const nextMeta = acpThinkingOptionsOf(targetId, targetName, acpModels, agentThinkingLevels);
+  if (nextMeta.knownEmpty) return '';
+  if (nextMeta.levels.length > 0 && !nextMeta.levels.some((opt) => opt.id === currentThinking)) {
+    return '';
+  }
+  return currentThinking;
+}
+
 export interface ScheduleModelFieldProps {
   bot: BotConfig | null;
-  /** 原生为 `provider/modelId`；ACP 为 `modelId`；空串表示跟随 Bot 默认。 */
+  /** 原生为 `provider/modelId`；ACP 为 `modelId`（若与当前智能体 provider 不匹配则保留完整 `provider/modelId`）；空串表示跟随 Bot 默认。 */
   modelValue: string;
   /** ACP 选定时的显示名；原生为空串。 */
   modelName: string;
   /** 空串表示跟随 Bot 默认。 */
   thinkingValue: ThinkingLevel | '';
+  /** 当前编辑的 modelValue 与 Bot 绑定的 ACP 智能体 provider 不匹配（如切引擎/换绑智能体）。 */
+  providerMismatch?: boolean;
   onModelChange: (nextValue: string, nextName: string) => void;
   onThinkingChange: (next: ThinkingLevel | '') => void;
   /** 可选覆盖（供 SSR 单测无 store 时注入）。 */
@@ -51,25 +141,12 @@ export interface ScheduleModelFieldProps {
 const SELECT_CLASS =
   'w-full min-h-9 appearance-none rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 pr-8 text-xs text-[var(--text-primary)] outline-none hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
 
-function acpThinkingOptionsOf(
-  targetModelId: string,
-  targetModelName: string | undefined,
-  models: readonly AcpOptionChoiceView[],
-  agentThinkingLevels: readonly AcpOptionChoiceView[],
-): { levels: readonly AcpOptionChoiceView[]; knownEmpty: boolean } {
-  const matched = targetModelId ? matchAcpModel(models, targetModelId, targetModelName) : undefined;
-  const entry = matched ? models.find((m) => m.id === matched.id) : undefined;
-  if (entry?.thinkingLevels !== undefined) {
-    return { levels: entry.thinkingLevels, knownEmpty: entry.thinkingLevels.length === 0 };
-  }
-  return { levels: agentThinkingLevels, knownEmpty: false };
-}
-
 export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
   bot,
   modelValue,
   modelName,
   thinkingValue,
+  providerMismatch = false,
   onModelChange,
   onThinkingChange,
   availableModels: modelsProp,
@@ -77,6 +154,7 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
   disabled = false,
 }) => {
   const { t } = useI18n();
+  const baseId = useId();
   const storeModels = useSlice((state) => state.session.models);
   const storeAcpAgents = useSlice((state) => state.session.acpAgents);
   const availableModels = modelsProp ?? storeModels;
@@ -86,8 +164,10 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
 
   const hasOverride = Boolean(modelValue || thinkingValue);
   const acpAgentId = bot.acpAgentId?.trim() || '';
-  const hintId = 'sched-model-hint';
-  const warningId = 'sched-model-warning';
+  const modelInputId = `${baseId}-model`;
+  const thinkingInputId = `${baseId}-thinking`;
+  const hintId = `${baseId}-hint`;
+  const warningId = `${baseId}-warning`;
 
   const handleReset = () => {
     onModelChange('', '');
@@ -106,12 +186,17 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
       bot.acpModel?.trim() ||
       t('common.auto');
 
-    const matchedOverride = modelValue ? matchAcpModel(acpModels, modelValue, modelName || undefined) : undefined;
-    const isUnavailable = Boolean(modelValue) && acpModels.length > 0 && (!matchedOverride || !matchedOverride.exact);
-    const unavailableDisplay = modelName || modelValue;
+    const matchedOverride =
+      modelValue && !providerMismatch
+        ? matchAcpModel(acpModels, modelValue, modelName || undefined)
+        : undefined;
+    const isUnavailable =
+      providerMismatch ||
+      (Boolean(modelValue) && acpModels.length > 0 && (!matchedOverride || !matchedOverride.exact));
+    const unavailableDisplay = providerMismatch ? modelValue : modelName || modelValue;
 
-    const effectiveModelId = modelValue ? (matchedOverride?.id ?? modelValue) : botBaseModelId;
-    const effectiveModelName = modelValue ? (modelName || undefined) : botPinnedName;
+    const effectiveModelId = modelValue && !providerMismatch ? (matchedOverride?.id ?? modelValue) : botBaseModelId;
+    const effectiveModelName = modelValue && !providerMismatch ? (modelName || undefined) : botPinnedName;
     const { levels: thinkingOptions, knownEmpty } = acpThinkingOptionsOf(
       effectiveModelId,
       effectiveModelName,
@@ -120,40 +205,37 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
     );
 
     const botThinkingLabel = bot.acpThinkingLevel?.trim() || t('common.auto');
-    const selectedSelectValue = modelValue ? (matchedOverride?.exact ? matchedOverride.id : modelValue) : '';
+    const selectedSelectValue = modelValue
+      ? !providerMismatch && matchedOverride?.exact
+        ? matchedOverride.id
+        : modelValue
+      : '';
 
     const handleAcpModelSelect = (nextId: string) => {
-      if (!nextId) {
-        onModelChange('', '');
-        const nextThinkingMeta = acpThinkingOptionsOf(botBaseModelId, botPinnedName, acpModels, agentThinkingLevels);
-        if (nextThinkingMeta.knownEmpty && thinkingValue) {
-          onThinkingChange('');
-        }
-        return;
-      }
-      const picked = acpModels.find((m) => m.id === nextId);
+      const picked = nextId ? acpModels.find((m) => m.id === nextId) : undefined;
       const nextName = picked?.name?.trim() || '';
       onModelChange(nextId, nextName);
-      const nextThinkingMeta = acpThinkingOptionsOf(nextId, nextName || undefined, acpModels, agentThinkingLevels);
-      if (nextThinkingMeta.knownEmpty && thinkingValue) {
-        onThinkingChange('');
-      } else if (
-        thinkingValue &&
-        nextThinkingMeta.levels.length > 0 &&
-        !nextThinkingMeta.levels.some((opt) => opt.id.toLowerCase() === thinkingValue.toLowerCase())
-      ) {
-        onThinkingChange('');
-      }
+      const nextThinking = reconcileAcpThinkingOnModelChange(
+        nextId,
+        nextName,
+        thinkingValue,
+        botBaseModelId,
+        botPinnedName,
+        acpModels,
+        agentThinkingLevels,
+      );
+      if (nextThinking !== thinkingValue) onThinkingChange(nextThinking);
     };
 
     const describedBy = isUnavailable ? `${warningId} ${hintId}` : hintId;
 
     return (
       <fieldset className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+        <legend className="sr-only">{t('ws.schedForm.modelLegend')}</legend>
         <div className="flex items-center justify-between gap-2">
-          <legend className="text-xs font-medium text-[var(--text-secondary)]">
+          <span aria-hidden="true" className="text-xs font-medium text-[var(--text-secondary)]">
             {t('ws.schedForm.modelLegend')}
-          </legend>
+          </span>
           {hasOverride && (
             <button
               type="button"
@@ -168,12 +250,12 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
-            <label htmlFor="sched-model-acp" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+            <label htmlFor={modelInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
               {t('ws.schedForm.modelLabel')}
             </label>
             <div className="relative">
               <select
-                id="sched-model-acp"
+                id={modelInputId}
                 name="model"
                 value={selectedSelectValue}
                 disabled={disabled}
@@ -188,7 +270,7 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
                     {t('ws.schedForm.modelUnavailableOpt', { model: unavailableDisplay })}
                   </option>
                 )}
-                {modelValue && !matchedOverride && acpModels.length === 0 && (
+                {modelValue && !providerMismatch && !matchedOverride && acpModels.length === 0 && (
                   <option value={modelValue}>{unavailableDisplay}</option>
                 )}
                 {acpModels.map((m) => (
@@ -202,12 +284,12 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
           </div>
 
           <div>
-            <label htmlFor="sched-thinking-acp" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+            <label htmlFor={thinkingInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
               {t('ws.schedForm.thinkingLabel')}
             </label>
             <div className="relative">
               <select
-                id="sched-thinking-acp"
+                id={thinkingInputId}
                 name="thinkingLevel"
                 value={knownEmpty ? '' : thinkingValue}
                 disabled={disabled || knownEmpty}
@@ -223,7 +305,7 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
                 {!knownEmpty &&
                   thinkingOptions.map((opt) => (
                     <option key={opt.id} value={opt.id}>
-                      {opt.name && opt.name !== opt.id ? opt.name : opt.id}
+                      {opt.label}
                     </option>
                   ))}
               </select>
@@ -269,37 +351,32 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
   const isUnavailable = Boolean(modelValue) && !selectedModelInfo;
   const effectiveModelInfo = modelValue ? selectedModelInfo : botModelInfo;
   const supportedLevels = thinkingLevelsOf(effectiveModelInfo);
-  const thinkingUnsupported =
-    effectiveModelInfo !== undefined &&
-    supportedLevels.length <= 1 &&
-    (supportedLevels.length === 0 || supportedLevels[0] === 'off');
+  const thinkingUnsupported = isUnsupportedNativeThinking(effectiveModelInfo);
 
   const botThinkingLabel = bot.thinkingLevel
     ? formatThinkingLabel(bot.thinkingLevel)
     : t('common.auto');
 
+  const describedBy = isUnavailable ? `${warningId} ${hintId}` : hintId;
+
   const handleNativeModelChange = (nextRef: string) => {
     onModelChange(nextRef, '');
-    if (!nextRef) return;
-    const nextInfo = availableModels.find((m) => `${m.provider}/${m.id}` === nextRef);
-    const nextLevels = thinkingLevelsOf(nextInfo);
-    const nextUnsupported =
-      nextInfo !== undefined &&
-      nextLevels.length <= 1 &&
-      (nextLevels.length === 0 || nextLevels[0] === 'off');
-    if (nextUnsupported && thinkingValue) {
-      onThinkingChange('');
-    } else if (thinkingValue && nextLevels.length > 0 && !nextLevels.includes(thinkingValue)) {
-      onThinkingChange(clampToModel(thinkingValue, nextLevels));
-    }
+    const nextThinking = reconcileNativeThinkingOnModelChange(
+      nextRef,
+      thinkingValue,
+      botModelInfo,
+      availableModels,
+    );
+    if (nextThinking !== thinkingValue) onThinkingChange(nextThinking);
   };
 
   return (
     <fieldset className="space-y-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
+      <legend className="sr-only">{t('ws.schedForm.modelLegend')}</legend>
       <div className="flex items-center justify-between gap-2">
-        <legend className="text-xs font-medium text-[var(--text-secondary)]">
+        <span aria-hidden="true" className="text-xs font-medium text-[var(--text-secondary)]">
           {t('ws.schedForm.modelLegend')}
-        </legend>
+        </span>
         {hasOverride && (
           <button
             type="button"
@@ -314,28 +391,30 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
-          <label htmlFor="sched-model-native" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+          <label htmlFor={modelInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
             {t('ws.schedForm.modelLabel')}
           </label>
           <SettingsModelPicker
-            id="sched-model-native"
+            id={modelInputId}
             label={t('ws.schedForm.modelLabel')}
             value={modelValue}
             models={[...availableModels]}
             disabled={disabled}
             autoLabel={t('ws.schedForm.followBotWith', { value: botModelLabel })}
             autoHint={t('ws.schedForm.followBotAutoHint')}
+            ariaInvalid={isUnavailable}
+            ariaDescribedBy={describedBy}
             onChange={handleNativeModelChange}
           />
         </div>
 
         <div>
-          <label htmlFor="sched-thinking-native" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
+          <label htmlFor={thinkingInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
             {t('ws.schedForm.thinkingLabel')}
           </label>
           <div className="relative">
             <select
-              id="sched-thinking-native"
+              id={thinkingInputId}
               name="thinkingLevel"
               value={thinkingUnsupported ? '' : thinkingValue}
               disabled={disabled || thinkingUnsupported}

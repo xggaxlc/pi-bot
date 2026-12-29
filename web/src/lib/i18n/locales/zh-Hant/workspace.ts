@@ -220,7 +220,6 @@ export const zhHantWorkspace = {
   'ws.schedForm.modelResetBtn': "恢復跟隨 Bot 預設",
   'ws.schedForm.modelLabel': "執行模型",
   'ws.schedForm.thinkingLabel': "思考等級",
-  'ws.schedForm.followBot': "跟隨 Bot 預設",
   'ws.schedForm.followBotWith': "跟隨 Bot 預設（{value}）",
   'ws.schedForm.followBotAutoHint': "留空時隨該 Bot 目前模型動態切換；僅影響背景排程執行。",
   'ws.schedForm.modelHint': "僅作用於背景排程執行（不影響主對話）。指定的模型若後續不可用，執行會報錯提醒，不會靜默回退。",
