@@ -433,6 +433,26 @@ export function resolveCanonicalPathChecked(target: string, depth = 0): Canonica
 }
 
 /**
+ * Decode a `file://` URL prefix.
+ *
+ * Platform env tools (`@earendil-works/pi-durable`'s `NodeExecutionEnv` and `@earendil-works/pi-env`'s
+ * `RemoteExecutionEnv`) only match lowercase `startsWith('file://')`, so `expandToolPath` and `resolveRemoteFsScope`
+ * keep `caseInsensitive` false to match execution verbatim. External ACP agents may parse URI schemes
+ * case-insensitively (RFC 3986), so `resolveCanonicalToolPath` opts into `caseInsensitive: true` to stay fail-closed
+ * (see `test/acp-permission-canonical.test.ts`). Malformed URLs always stay as raw strings to be resolved as ordinary
+ * paths.
+ */
+function decodeFileUrlPrefix(rawPath: string, options?: { windows?: boolean; caseInsensitive?: boolean }): string {
+  const isFileUrl = options?.caseInsensitive ? /^file:\/\//i.test(rawPath) : rawPath.startsWith('file://');
+  if (!isFileUrl) return rawPath;
+  try {
+    return fileURLToPath(rawPath, options?.windows === undefined ? undefined : { windows: options.windows });
+  } catch {
+    return rawPath;
+  }
+}
+
+/**
  * Canonical path of a path **as an external tool spelled it** (`~`, `file://`, relative to `cwd`), resolved the way
  * the kernel would: `..` walks out of whatever the segments in front of it really pointed at.
  *
@@ -441,7 +461,7 @@ export function resolveCanonicalPathChecked(target: string, depth = 0): Canonica
  * Only `workspace_edits` automates on the answer, which is exactly the case where that difference matters.
  */
 export function resolveCanonicalToolPath(cwd: string, rawPath: string): CanonicalPathCheck {
-  const normalized = normalizeToolPath(rawPath);
+  const normalized = stripLocalToolPathPrefix(rawPath);
   if (normalized === '~') return resolveCanonicalPathChecked(os.homedir());
   if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
     const home = resolveCanonicalPathChecked(os.homedir());
@@ -449,17 +469,11 @@ export function resolveCanonicalToolPath(cwd: string, rawPath: string): Canonica
     const rest = normalized.slice(2);
     return rest ? resolveCanonicalPathChecked(`${home.path}${path.sep}${rest}`) : home;
   }
-  if (/^file:\/\//i.test(normalized)) {
-    try {
-      return resolveCanonicalPathChecked(fileURLToPath(normalized));
-    } catch {
-      // malformed file URI: fall through and treat it as a plain path, like `expandToolPath` does
-    }
-  }
-  if (path.isAbsolute(normalized)) return resolveCanonicalPathChecked(normalized);
+  const decoded = decodeFileUrlPrefix(normalized, { caseInsensitive: true });
+  if (path.isAbsolute(decoded)) return resolveCanonicalPathChecked(decoded);
   const base = resolveCanonicalPathChecked(cwd);
   if (!base.ok) return base;
-  return resolveCanonicalPathChecked(`${base.path}${path.sep}${normalized}`);
+  return resolveCanonicalPathChecked(`${base.path}${path.sep}${decoded}`);
 }
 
 /**
@@ -482,46 +496,57 @@ export function isInside(root: string, target: string, realpath: PathResolver): 
 
 const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
-/** Mirrors `@earendil-works/pi-durable`'s `normalizeToolPath` so approval checks see the exact same path. */
+/**
+ * Strip a single leading `@` attachment prefix used by local file tools while preserving Unicode spaces verbatim.
+ */
+export function stripLocalToolPathPrefix(rawPath: string): string {
+  return rawPath.startsWith('@') ? rawPath.slice(1) : rawPath;
+}
+
+/**
+ * Legacy mirror of `@earendil-works/pi-durable`'s `normalizeToolPath` (folds Unicode spaces to ASCII space and strips
+ * a leading `@`). Used when matching what upstream file tools pass to `env.absolutePath`, never for resolving real paths.
+ */
 export function normalizeToolPath(rawPath: string): string {
   const normalized = rawPath.replace(UNICODE_SPACES_RE, ' ');
   return normalized.startsWith('@') ? normalized.slice(1) : normalized;
 }
 
 /**
- * The path a file tool will actually touch, expanded the way `pi-durable` expands it: `~` is the **host** home
- * directory (`os.homedir()`), `file://` URLs are decoded, relative paths resolve against the workspace.
+ * The path a local file tool will actually touch: strips a single leading `@`, preserves Unicode spaces verbatim,
+ * expands `~` as the **host** home directory (`os.homedir()`), decodes `file://` URLs, and resolves relative paths
+ * against the workspace.
  *
  * `~` deliberately does not follow the shell's `HOME` (which P6 points at the workspace): the tools themselves expand
  * `~` with `os.homedir()`, so judging anything else here would approve one path and run another. The bash prompt says
  * so, and cross-tool paths should be relative or absolute.
  */
 export function expandToolPath(cwd: string, rawPath: string): string {
-  let normalized = normalizeToolPath(rawPath);
+  let normalized = stripLocalToolPathPrefix(rawPath);
   if (normalized === '~') {
     normalized = os.homedir();
   } else if (normalized.startsWith('~/') || (process.platform === 'win32' && normalized.startsWith(`~${BS}`))) {
     normalized = path.join(os.homedir(), normalized.slice(2));
-  } else if (/^file:\/\//i.test(normalized)) {
-    try {
-      normalized = fileURLToPath(normalized);
-    } catch {
-      // keep raw path on malformed file URI
-    }
+  } else {
+    normalized = decodeFileUrlPrefix(normalized);
   }
   return path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(cwd, normalized);
 }
 
-/** Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath). */
+/**
+ * Pure POSIX containment resolution for remote SSH file tools (never touches host path/realpath).
+ * Preserves Unicode spaces and leading `@` verbatim, and decodes lowercase `file://` URLs with the same helper as
+ * local path resolution so approval and execution refer to the exact remote path.
+ */
 export function resolveRemoteFsScope(scopeRoot: string, rawPath?: string): { target: string; inWorkspace: boolean } {
-  const normalizedArg = rawPath ? normalizeToolPath(rawPath) : undefined;
-  if (normalizedArg === '~' || normalizedArg?.startsWith('~/')) {
-    return { target: normalizedArg, inWorkspace: false };
+  if (rawPath === '~' || rawPath?.startsWith('~/')) {
+    return { target: rawPath, inWorkspace: false };
   }
   if (!scopeRoot.startsWith('/')) {
-    return { target: normalizedArg ?? scopeRoot, inWorkspace: false };
+    return { target: rawPath ?? scopeRoot, inWorkspace: false };
   }
-  const target = normalizedArg ? path.posix.resolve(scopeRoot, normalizedArg) : path.posix.resolve(scopeRoot);
+  const normalized = rawPath ? decodeFileUrlPrefix(rawPath, { windows: false }) : undefined;
+  const target = normalized ? path.posix.resolve(scopeRoot, normalized) : path.posix.resolve(scopeRoot);
   return { target, inWorkspace: isPosixPathInside(scopeRoot, target) };
 }
 

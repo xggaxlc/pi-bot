@@ -45,7 +45,7 @@ const OVER_LIMIT: Record<string, { limit: number; reason: string }> = {
   bash: {
     limit: 128,
     reason:
-      'PR #779 后台命令托管：需同时保留「合并输出 / 留最后 400 行 / 16KB / read·glob·grep·list_dir / 改文件用 edit」旧语义，并点名 background / waitSec / daemon 三个后台参数；压到 90 必须删掉其中一条硬约束',
+      'PR #779 后台命令托管 + 首尾截断：需同时保留「合并输出 / 超 400 行 / 16KB 留首尾 / read·glob·grep·list_dir / 改文件不要用它，用 edit」语义，并点名 background / waitSec / daemon 三个后台参数与「转后台托管」；压到 90 必须删掉其中一条硬约束',
   },
   remote_bash: {
     limit: 132,
