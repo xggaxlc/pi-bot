@@ -125,7 +125,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13852 字符；下面是格式化后的同一份）===
+=== tools（25 个，紧凑 JSON 13857 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -460,7 +460,7 @@
     "type": "function",
     "function": {
       "name": "bash",
-      "description": "在当前工作目录跑 shell，返回合并输出（超 400 行 / 16KB 留首尾）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。长耗时可用 background/waitSec/daemon 转后台。",
+      "description": "在当前工作目录跑 shell，返回合并输出（超 400 行 / 16KB留首尾）。读找搜列用 read/glob/grep/list_dir；改文件不要用它，用 edit。长耗时可用 background / waitSec / daemon 转后台托管。",
       "parameters": {
         "type": "object",
         "properties": {

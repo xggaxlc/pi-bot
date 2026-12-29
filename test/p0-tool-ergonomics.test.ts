@@ -486,7 +486,7 @@ test('prompts reflect tightened limits, tool priorities, and parallel read-only 
   const readMd = (rel: string) => fs.readFileSync(path.resolve(rel), 'utf8');
   assert.match(readMd('prompts/tools/bash.md'), /400 行 \/ 16KB/);
   assert.match(readMd('prompts/tools/bash.md'), /read\/glob\/grep\/list_dir/);
-  assert.match(readMd('prompts/tools/bash.md'), /超 400 行 \/ 16KB 留首尾/);
+  assert.match(readMd('prompts/tools/bash.md'), /超 400 行 \/ 16KB留首尾/);
   assert.match(readMd('prompts/tools/bash.md'), /改文件不要用它，用 edit/);
   assert.match(readMd('prompts/tools/remote_bash.md'), /返回合并的 stdout\/stderr/);
   assert.match(readMd('prompts/tools/remote_bash.md'), /远程 shell 不带 Bot 凭据，需要时用会话绑定的 bash/);

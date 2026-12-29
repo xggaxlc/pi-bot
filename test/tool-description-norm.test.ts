@@ -43,9 +43,9 @@ const OVER_LIMIT: Record<string, { limit: number; reason: string }> = {
       '规格 §2.4 在 D260 后实为 108：要同时装下「什么时候用」「任务会话 / 分身会话 / 定时执行里不要调用」「spec 必须自包含」和唯一被允许的行为句（说完就停）；压到 90 必须删掉规格要求保留的一条',
   },
   bash: {
-    limit: 123,
+    limit: 128,
     reason:
-      'PR #779 后台命令托管 + 首尾截断：需同时保留「合并输出 / 超 400 行 / 16KB 留首尾 / read·glob·grep·list_dir / 改文件不要用它，用 edit」语义，并点名 background / waitSec / daemon 三个后台参数；压到 90 必须删掉其中一条硬约束',
+      'PR #779 后台命令托管 + 首尾截断：需同时保留「合并输出 / 超 400 行 / 16KB 留首尾 / read·glob·grep·list_dir / 改文件不要用它，用 edit」语义，并点名 background / waitSec / daemon 三个后台参数与「转后台托管」；压到 90 必须删掉其中一条硬约束',
   },
   remote_bash: {
     limit: 132,

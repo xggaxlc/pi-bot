@@ -25,6 +25,15 @@ const { REDACTED_MARKER } = await import('../src/domain/secrets.js');
 const { createShellBashTool, createShellPlugin, BASH_OUTPUT_MAX_BYTES, BASH_OUTPUT_MAX_LINES } = await import(
   '../src/plugins/shell.js'
 );
+const {
+  createStreamMeter,
+  liveBashCallCountForTests,
+  registerBashCall,
+  forgetBashCall,
+  scheduleBashCallAfterToolCleanup,
+  setBashCallAfterToolGraceMsForTests,
+  exceedsBashLimits,
+} = await import('../src/plugins/bash-head-tail.js');
 
 const ctx = { abortSignal: new AbortController().signal } as never;
 
@@ -56,6 +65,7 @@ function cleanupOwnedSpills(): void {
 }
 
 after(() => {
+  setBashCallAfterToolGraceMsForTests(undefined);
   cleanupOwnedSpills();
   fs.rmSync(data, { recursive: true, force: true });
 });
@@ -473,6 +483,7 @@ test('bash head+tail: direct execute timeout still throws Error with timeoutText
 });
 
 test('bash head+tail: Harness timeout (>16KB before timeout) model result has head, tail, path and timeout error', async () => {
+  assert.equal(liveBashCallCountForTests(), 0, 'state table must start empty');
   const r = await runBashInHarness(
     {
       timeout: 1,
@@ -485,12 +496,15 @@ test('bash head+tail: Harness timeout (>16KB before timeout) model result has he
     r.diagnostics.some((d) => d.code === 'tool_error' && d.message.includes('超时 1s，已终止进程组')),
     `timeout diagnostic must be kept, got ${JSON.stringify(r.diagnostics)}`,
   );
+  // Baseline timeout results carry no structuredOutput (and must NOT fabricate exitCode).
+  assert.ok(!r.fullText.includes('"exitCode":1'), 'timeout must not fabricate exitCode=1');
   const pathMatch = r.fullText.match(/(?:\/tmp\/[^\s\n'"]*pi-output-[^\s\n'"]*\.log)/);
   assert.ok(pathMatch, `timeout body must include the spill file path, got tail of body: ${r.body.slice(-500)}`);
   const spillPath = trackSpill(pathMatch![1] ?? pathMatch![0])!;
   assert.ok(fs.existsSync(spillPath), 'timeout spill file must exist');
   assertHeadTailBody(r.body, 'TIMEOUT_HEAD_MARK', pathMatch![0], spillPath, 'harness timeout');
   assert.match(r.body, /:q{30}/, 'tail of timed-out output must be present');
+  assert.equal(liveBashCallCountForTests(), 0, 'state table must be empty after afterTool consumes it');
 });
 
 test('bash head+tail: Harness abort after >16KB keeps head, tail, path, isError and aborted diagnostic', async () => {
@@ -503,6 +517,7 @@ test('bash head+tail: Harness abort after >16KB keeps head, tail, path, isError 
   );
   assert.equal(r.isError, true, 'aborted result must keep isError=true');
   assert.ok(r.diagnostics.some((d) => d.code === 'aborted'), 'aborted diagnostic must be preserved');
+  assert.equal(liveBashCallCountForTests(), 0, 'abort must leave live bash state table empty');
   assertHeadTailBody(r.body, 'ABORT_HEAD_MARK', 'ABORT_TAIL_MARK', r.fullText.match(/(?:\/tmp\/[^\s\n'"]*pi-output-[^\s\n'"]*\.log)/)?.[0] ?? '', 'abort');
   const spillPath = trackSpill(r.fullText.match(/(?:\/tmp\/[^\s\n'"]*pi-output-[^\s\n'"]*\.log)/)?.[0])!;
   assert.ok(fs.existsSync(spillPath), 'abort spill file must be retained on disk');
@@ -602,6 +617,170 @@ test('bash head+tail: Harness abort of a nested bash call exposes head+tail+path
     } finally {
       await harness.close(BACKGROUND_CONTEXT);
     }
+  } finally {
+    delete process.env.PI_BOT_PASSWORD;
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------- lifecycle grace & edge cases
+
+test('bash head+tail: command running LONGER than afterTool grace window still keeps head+tail+path on timeout and abort (no mid-run cleanup)', async () => {
+  const shortGraceMs = 80;
+  setBashCallAfterToolGraceMsForTests(shortGraceMs);
+  try {
+    // 1) Timeout after ~1000ms >> 80ms grace window: state must still be intact when afterTool runs.
+    assert.equal(liveBashCallCountForTests(), 0);
+    const t1 = await runBashInHarness(
+      {
+        timeout: 1,
+        command: nodeCmd("console.log('LONG_TIMEOUT_HEAD'); for (let i=1;i<=600;i++) console.log('L'+i+'_'+'x'.repeat(40)); console.log('LONG_TIMEOUT_END'); setInterval(() => {}, 1000);"),
+      },
+      undefined,
+    );
+    assert.equal(t1.isError, true, 'long timeout isError=true');
+    assert.ok(!t1.fullText.includes('"exitCode":1'), 'must not synthesize exitCode on timeout');
+    assert.ok(t1.body.includes('LONG_TIMEOUT_HEAD') && t1.body.includes('LONG_TIMEOUT_END'), `timeout after >grace window must keep head+tail, got end: ${t1.body.slice(-200)}`);
+    const sp1 = t1.fullText.match(/\/tmp\/[^\s\n'"]*pi-output-[^\s\n'"]*\.log/)?.[0];
+    assert.ok(sp1 && t1.body.includes(sp1) && fs.existsSync(trackSpill(sp1)!), 'timeout after >grace window must keep spill path');
+    assert.equal(liveBashCallCountForTests(), 0, 'state table must be empty after timeout settles');
+
+    // 2) Abort after ~500ms >> 80ms grace window: state must still be intact when afterTool runs.
+    const t2 = await runBashInHarness(
+      {
+        timeout: 60,
+        command: nodeCmd("console.log('LONG_ABORT_HEAD'); for (let i=1;i<=600;i++) console.log('M'+i+'_'+'y'.repeat(40)); console.log('LONG_ABORT_END'); setInterval(() => {}, 1000);"),
+      },
+      500,
+    );
+    assert.equal(t2.isError, true, 'long abort isError=true');
+    assert.ok(t2.diagnostics.some((d) => d.code === 'aborted'), 'aborted diagnostic preserved');
+    assert.ok(t2.body.includes('LONG_ABORT_HEAD') && t2.body.includes('LONG_ABORT_END'), `abort after >grace window must keep head+tail, got end: ${t2.body.slice(-200)}`);
+    const sp2 = t2.fullText.match(/\/tmp\/[^\s\n'"]*pi-output-[^\s\n'"]*\.log/)?.[0];
+    assert.ok(sp2 && t2.body.includes(sp2) && fs.existsSync(trackSpill(sp2)!), 'abort after >grace window must keep spill path');
+    assert.equal(liveBashCallCountForTests(), 0, 'state table must be empty after abort settles');
+  } finally {
+    setBashCallAfterToolGraceMsForTests(undefined);
+  }
+});
+
+test('bash call state registry: NO timer is created while command runs; safety timer runs ONLY after explicit post-throw scheduling', () => {
+  const originalSetTimeout = globalThis.setTimeout;
+  let scheduled = 0;
+  const fakeTimers: Array<() => void> = [];
+  globalThis.setTimeout = ((fn: () => void) => {
+    scheduled += 1;
+    fakeTimers.push(fn);
+    return { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  const taskId = 'fake-grace-task-1';
+  try {
+    const dummyState: never = {} as never;
+    registerBashCall(taskId, dummyState);
+    assert.equal(scheduled, 0, 'registerBashCall must NEVER start a cleanup timer while command is running');
+    assert.equal(liveBashCallCountForTests(), 1);
+    // Even advancing hypothetical time cannot drop a running call because no timer exists for it.
+    for (const f of fakeTimers) f();
+    assert.equal(liveBashCallCountForTests(), 1, 'running call state must survive indefinitely');
+
+    // Normal return forgets immediately with no timer.
+    forgetBashCall(taskId);
+    assert.equal(liveBashCallCountForTests(), 0);
+    assert.equal(scheduled, 0, 'forgetBashCall must not start a timer');
+
+    // Post-throw scheduling starts exactly one safety timer that eventually removes leftover state.
+    registerBashCall(taskId, dummyState);
+    assert.equal(scheduled, 0);
+    scheduleBashCallAfterToolCleanup(taskId, 10_000);
+    assert.equal(scheduled, 1, 'only scheduleBashCallAfterToolCleanup may schedule a safety timer');
+    assert.equal(liveBashCallCountForTests(), 1);
+    for (const f of fakeTimers.splice(0)) f();
+    assert.equal(liveBashCallCountForTests(), 0, 'safety timer cleans leftover state if afterTool never runs');
+
+    // forgetBashCall cancels a pending safety timer (no leak, no double delete).
+    registerBashCall(taskId, dummyState);
+    scheduleBashCallAfterToolCleanup(taskId, 10_000);
+    assert.equal(scheduled, 2);
+    forgetBashCall(taskId);
+    assert.equal(liveBashCallCountForTests(), 0);
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    forgetBashCall(taskId);
+  }
+});
+
+test('bash head+tail: rawMeter counts raw bytes on Uint8Array chunks without UTF-8 replacement-char inflation', () => {
+  const m = createStreamMeter();
+  // Encode Chinese text and split each 3-byte char across chunk boundaries.
+  const full = '中文字符边界测试'.repeat(100);
+  const bytes = Buffer.from(full, 'utf8');
+  for (let i = 0; i < bytes.length; i += 2) {
+    m.push(new Uint8Array(bytes.subarray(i, i + 2)));
+  }
+  const snap = m.snapshot();
+  assert.equal(snap.bytes, bytes.byteLength, `byte count must be exact ${bytes.byteLength}, got ${snap.bytes}`);
+  assert.equal(exceedsBashLimits(snap), false);
+
+  // Raw bytes just over 16KB with trailing multibyte char split across chunks are still counted exactly.
+  const m2 = createStreamMeter();
+  const raw = Buffer.concat([Buffer.from('a'.repeat(16382)), Buffer.from('中', 'utf8')]);
+  m2.push(new Uint8Array(raw.subarray(0, 16384)));
+  m2.push(new Uint8Array(raw.subarray(16384)));
+  assert.equal(m2.snapshot().bytes, 16385);
+  assert.equal(exceedsBashLimits(m2.snapshot()), true, '16385 raw bytes exceeds 16KB by exactly 1 byte');
+});
+
+test('bash head+tail: raw output <=16KB but redacted placeholders push it over 16KB: no spill file, body keeps head+tail, note never claims file lost', async () => {
+  // Raw is 6784 bytes (well under 16KB), redaction expands each 4-char secret to 10-char [REDACTED] -> 16768 bytes.
+  const shortSecret = 'q9w8';
+  process.env.PI_BOT_PASSWORD = shortSecret;
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ht-redexp-'));
+  try {
+    const env = new NodeExecutionEnv({ cwd });
+    const tool = createShellBashTool();
+    const { api, modelText } = createBoundedBashApi(env);
+    const js = `const line = ${JSON.stringify(shortSecret)}.repeat(13) + '\\n'; process.stdout.write(line.repeat(128));`;
+    const res = (await tool.execute({ command: nodeCmd(js) }, api, ctx)) as ExecResult;
+    const body = res.structuredOutput?.output ?? modelText(res);
+    assert.ok(!body.includes(shortSecret), 'body must not leak the secret');
+    assert.equal(res.structuredOutput?.fullOutputPath, undefined, 'no spill file should exist when raw output was <=16KB');
+    assert.ok(!res.diagnostics?.some((d) => d.code === 'full_output'), 'no full_output diagnostic when no spill file');
+    assert.ok(res.structuredOutput?.truncated === true, 'body is a head+tail truncation of redacted text');
+    assert.ok(Buffer.byteLength(body, 'utf8') <= BASH_OUTPUT_MAX_BYTES, 'body within 16KB');
+    assert.ok(body.includes('q9w8'.slice(0, 0) + REDACTED_MARKER.repeat(3)), 'head from start kept');
+    assert.ok(body.includes(REDACTED_MARKER + '\n') || body.trimEnd().endsWith(REDACTED_MARKER), 'tail from end kept');
+    assert.ok(!body.includes('路径已隐藏') && !body.includes('未能安全保留'), `note must NOT claim a file failed to be saved when no file was ever created: ${body.match(/…（[^）]+）…/)?.[0]}`);
+    assert.ok(!body.includes('省略 0B'), 'note must never say 省略 0B');
+    assert.equal(liveBashCallCountForTests(), 0);
+  } finally {
+    delete process.env.PI_BOT_PASSWORD;
+    fs.rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test('bash head+tail: raw output >16KB but redacted text fits within 16KB: spill file kept and body shows COMPLETE redacted content without fake omission', async () => {
+  // Raw 28356 bytes (151 lines) -> redacted ~14856 bytes (151 lines), which fits under 16KB / 400 lines.
+  const longSecret = 'mySecretTokenValue12';
+  process.env.PI_BOT_PASSWORD = longSecret;
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ht-redshrink-'));
+  try {
+    const env = new NodeExecutionEnv({ cwd });
+    const tool = createShellBashTool();
+    const { api, modelText } = createBoundedBashApi(env);
+    const js = `const line = (${JSON.stringify(longSecret)} + ' ').repeat(9).trimEnd() + '\\n'; process.stdout.write(line.repeat(150) + 'END_SHRINK_OK\\n');`;
+    const res = (await tool.execute({ command: nodeCmd(js) }, api, ctx)) as ExecResult;
+    const body = res.structuredOutput?.output ?? modelText(res);
+    const spillPath = spillPathOf(res);
+    assert.ok(fs.existsSync(spillPath), 'spill file exists for >16KB raw output');
+    trackSpill(spillPath);
+    assert.ok(!body.includes(longSecret) && !body.includes('省略'), `body must be complete redacted text with no omission note, got mid: ${body.slice(100, 260)}`);
+    assert.ok(!body.includes('省略 0'), 'must never print 省略 0B / 0 行');
+    assert.ok(body.trimEnd().endsWith('END_SHRINK_OK'), 'tail end marker present');
+    assert.equal(body.trim().split('\n').length, 151, 'all 151 redacted lines present in body');
+    assert.equal(res.structuredOutput?.truncated, false, 'truncated=false because nothing was omitted from body');
+    assert.equal(res.structuredOutput?.fullOutputPath, spillPath, 'fullOutputPath still points to spill file');
+    assert.ok(body.includes(REDACTED_MARKER), 'secret replaced with redaction marker');
+    assert.equal(liveBashCallCountForTests(), 0);
   } finally {
     delete process.env.PI_BOT_PASSWORD;
     fs.rmSync(cwd, { recursive: true, force: true });

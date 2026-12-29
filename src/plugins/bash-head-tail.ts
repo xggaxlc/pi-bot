@@ -1,16 +1,4 @@
-/**
- * `bash` head+tail retention for outputs that exceed 16KB / 400 lines (used by `src/plugins/shell.ts`).
- *
- * Spill file redaction stays in `shell.ts` (`redactOneSpillFile` / `redactRemoteSpillFile` / `finalizeSpills` /
- * `stripFailedSpillPaths`). This module only:
- *   1. wraps `api.env.exec` to spill at 16KB / 400 lines (strictly greater-than, so exact limits never create files);
- *   2. after `finalizeSpills()` has redacted a spill file, reads head (~4KB) and tail (~12KB) via `env`
- *      (`openBinaryReader` on both `NodeExecutionEnv` and `RemoteExecutionEnv`; text fallback for simple fakes);
- *   3. composes `head + omission note (bytes/lines omitted + path) + tail` within 16KB and 400 lines on UTF-8
- *      character boundaries (never introducing U+FFFD from our own cuts);
- *   4. provides `createShellAfterToolHook()` to attach head+tail+path to `bash` results that `execute()` never returned
- *      normally (timeout throws; abort settles from slot after `execute` threw).
- */
+/** `bash` head+tail retention for outputs that exceed 16KB / 400 lines (used by `src/plugins/shell.ts`). */
 import { boundOutput } from '@earendil-works/chord/output';
 import { withoutAbortSignal, type Context } from '@earendil-works/chord/context';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
@@ -39,27 +27,54 @@ export interface BashCallState {
   getRedactedTail: () => string;
   /** Remote spill redaction already reads the full text on remote: reuse it (already redacted) instead of re-reading. */
   preRedactedTexts?: ReadonlyMap<string, string>;
-  preAssembled?: { body: string; fullOutputPath?: string };
+  preAssembled?: AssembledBashBody;
   meter: { snapshot(): BashMeterSnapshot };
   redactValue: <T>(value: T, needles: readonly string[]) => T;
 }
 
 /** Live states for `bash` calls currently inside `execute()` (keyed by `api.taskId`). */
 const liveCallStates = new Map<string, BashCallState>();
+const liveCallCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Grace period for afterTool to consume a thrown bash call's state. Injected via setBashCallAfterToolGraceMsForTests. */
+let bashCallAfterToolGraceMs = 30_000;
 
+export function setBashCallAfterToolGraceMsForTests(ms: number | undefined): void {
+  bashCallAfterToolGraceMs = ms ?? 30_000;
+}
+
+export function liveBashCallCountForTests(): number {
+  return liveCallStates.size;
+}
+
+/** Register a running bash call. NO timer runs while `execute()` is running: a command that runs for minutes and then times out or aborts must still have its state available to `afterTool`. */
 export function registerBashCall(taskId: string | undefined, state: BashCallState): void {
   if (!taskId) return;
+  forgetBashCall(taskId);
   liveCallStates.set(taskId, state);
-  // Safety net: direct `execute()` timeouts intentionally keep state for `afterTool` within the same tick, and
-  // `afterTool` / non-abort returns delete it. If no `afterTool` runs, drop it after a short grace period.
-  const timer = setTimeout(() => {
-    if (liveCallStates.get(taskId) === state) liveCallStates.delete(taskId);
-  }, 5_000);
-  timer.unref?.();
 }
 
 export function forgetBashCall(taskId: string | undefined): void {
-  if (taskId) liveCallStates.delete(taskId);
+  if (!taskId) return;
+  liveCallStates.delete(taskId);
+  const timer = liveCallCleanupTimers.get(taskId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    liveCallCleanupTimers.delete(taskId);
+  }
+}
+
+/** Called ONLY from `catch` when a thrown call leaves state for `afterTool`. Schedules a safety-net cleanup so state cannot leak if `afterTool` never runs (e.g. direct `execute()` calls outside Harness). */
+export function scheduleBashCallAfterToolCleanup(taskId: string | undefined, graceMs?: number): void {
+  if (!taskId || !liveCallStates.has(taskId)) return;
+  const existing = liveCallCleanupTimers.get(taskId);
+  if (existing !== undefined) clearTimeout(existing);
+  const ms = Math.max(0, graceMs ?? bashCallAfterToolGraceMs);
+  const timer = setTimeout(() => {
+    liveCallCleanupTimers.delete(taskId);
+    liveCallStates.delete(taskId);
+  }, ms);
+  timer.unref?.();
+  liveCallCleanupTimers.set(taskId, timer);
 }
 
 export function createStreamMeter() {
@@ -68,12 +83,24 @@ export function createStreamMeter() {
   let sawAny = false;
   let endedWithNewline = true;
   return {
-    push(text: string) {
-      if (!text) return;
+    push(chunk: string | Uint8Array) {
+      if (typeof chunk !== 'string') {
+        // Count raw bytes and 0x0a directly on binary chunks: decoding per chunk would turn split multibyte
+        // sequences into U+FFFD (3 bytes each) and overcount byte length.
+        if (chunk.byteLength === 0) return;
+        sawAny = true;
+        bytes += chunk.byteLength;
+        for (let i = 0; i < chunk.byteLength; i += 1) {
+          if (chunk[i] === 0x0a) newlines += 1;
+        }
+        endedWithNewline = chunk[chunk.byteLength - 1] === 0x0a;
+        return;
+      }
+      if (!chunk) return;
       sawAny = true;
-      bytes += Buffer.byteLength(text, 'utf8');
-      for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) newlines += 1;
-      endedWithNewline = text.endsWith('\n');
+      bytes += Buffer.byteLength(chunk, 'utf8');
+      for (let i = chunk.indexOf('\n'); i !== -1; i = chunk.indexOf('\n', i + 1)) newlines += 1;
+      endedWithNewline = chunk.endsWith('\n');
     },
     snapshot(): BashMeterSnapshot {
       return {
@@ -194,10 +221,7 @@ function lineCountOf(text: string): number {
   return text.endsWith('\n') ? n : n + 1;
 }
 
-/**
- * Compose `head + note + tail` within 16KB / 400 lines. Never cuts through the omission note (only shrinks head or
- * tail budgets if a pathological path makes the note itself large). Uses `boundOutput` (UTF-8-safe line cuts).
- */
+/** Compose `head + note + tail` within 16KB / 400 lines. Never cuts through the omission note (only shrinks head or tail budgets if a pathological path makes the note itself large). Uses `boundOutput` (UTF-8-safe line cuts). */
 export function composeHeadTailBody(input: {
   headText: string;
   tailText: string;
@@ -241,11 +265,12 @@ export function composeHeadTailBody(input: {
     const omittedBytes = Math.max(0, input.totalBytes - (headB + tailB));
     const omittedLines = Math.max(0, totalLines - lineCountOf(head) - lineCountOf(tail));
 
+    const omitSummary = omittedBytes > 0 || omittedLines > 0 ? `中间省略 ${formatSize(omittedBytes)} / ${omittedLines} 行` : '首尾相接处之外无额外省略';
     const note = input.spillPath
-      ? `…（中间省略 ${formatSize(omittedBytes)} / ${omittedLines} 行；完整输出文件：${input.spillPath}）…`
+      ? `…（${omitSummary}；完整输出文件：${input.spillPath}）…`
       : input.pathHidden
-        ? `…（中间省略 ${formatSize(omittedBytes)} / ${omittedLines} 行；完整输出文件未能安全保留，路径已隐藏）…`
-        : `…（中间省略 ${formatSize(omittedBytes)} / ${omittedLines} 行）…`;
+        ? `…（${omitSummary}；完整输出文件未能安全保留，路径已隐藏）…`
+        : `…（${omitSummary}）…`;
 
     const sep1 = head.length > 0 && !head.endsWith('\n') ? '\n' : '';
     const sep2 = tail.length > 0 && !tail.startsWith('\n') ? '\n' : '';
@@ -295,45 +320,105 @@ export function composeHeadTailBody(input: {
 }
 
 /** Build head+tail body text and matching `fullOutputPath` from kept (already redacted) spill file or redacted stream. */
+export interface AssembledBashBody {
+  body: string;
+  fullOutputPath?: string;
+  failed: boolean;
+  /** True when the redacted output fits within limits and is shown in full in `body` (no omission). */
+  complete: boolean;
+  /** True when a spill file existed but could not be safely retained (deleted, path hidden). */
+  fileFailed: boolean;
+}
+
 export async function assembleHeadTail(
   state: BashCallState,
   options: { keptSpillPath: string | undefined; failedSpillPaths: ReadonlySet<string> },
-): Promise<{ body: string; fullOutputPath?: string; failed: boolean }> {
+): Promise<AssembledBashBody> {
   const redact = (s: string) => state.redactValue(s, state.needles());
   state.flushRedactor();
   const { keptSpillPath, failedSpillPaths } = options;
-  const fileFailed = keptSpillPath !== undefined && failedSpillPaths.has(keptSpillPath);
+  const fileFailed =
+    failedSpillPaths.size > 0 ||
+    (keptSpillPath !== undefined && failedSpillPaths.has(keptSpillPath));
 
-  if (keptSpillPath && !fileFailed) {
+  if (keptSpillPath && !failedSpillPaths.has(keptSpillPath)) {
+    const safePath = redact(keptSpillPath);
+    const hasPath = safePath.length > 0 && !safePath.includes('[REDACTED]');
     const pre = state.preRedactedTexts?.get(keptSpillPath);
-    const parts = pre !== undefined
-      ? {
-          headText: pre.slice(0, HEAD_BUDGET_BYTES * 2),
-          tailText: pre.slice(-TAIL_BUDGET_BYTES * 2),
-          totalBytes: Buffer.byteLength(pre, 'utf8'),
-          totalNewlines: pre.length === 0 ? 0 : pre.split('\n').length - 1,
-          endedWithNewline: pre.endsWith('\n'),
-        }
-      : await readRedactedFileParts(state.env, keptSpillPath, state.context);
-    if (parts) {
-      const safePath = redact(keptSpillPath);
-      const hasPath = safePath.length > 0 && !safePath.includes('[REDACTED]');
-      const body = redact(
-        composeHeadTailBody({
-          headText: parts.headText,
-          tailText: parts.tailText,
-          totalBytes: parts.totalBytes,
-          totalNewlines: parts.totalNewlines,
-          endedWithNewline: parts.endedWithNewline,
+    // If the file is small enough to fit, read it in full (at most one full read on remote when `pre` was absent).
+    if (pre !== undefined) {
+      const preSnap = measureText(pre);
+      if (!exceedsBashLimits(preSnap)) {
+        return {
+          body: redact(pre),
+          ...(hasPath ? { fullOutputPath: safePath } : {}),
+          failed: false,
+          complete: true,
+          fileFailed: false,
+        };
+      }
+      const parts = {
+        headText: pre.slice(0, HEAD_BUDGET_BYTES * READ_OVERSCAN),
+        tailText: pre.slice(-TAIL_BUDGET_BYTES * READ_OVERSCAN),
+        totalBytes: preSnap.bytes,
+        totalNewlines: preSnap.newlines,
+        endedWithNewline: preSnap.endedWithNewline,
+      };
+      return {
+        body: redact(composeHeadTailBody({
+          ...parts,
           ...(hasPath ? { spillPath: safePath } : { pathHidden: true }),
-        }),
-      );
-      return { body, ...(hasPath ? { fullOutputPath: safePath } : {}), failed: false };
+        })),
+        ...(hasPath ? { fullOutputPath: safePath } : {}),
+        failed: false,
+        complete: false,
+        fileFailed: false,
+      };
+    }
+
+    const size = await readSpillFileSize(state.env, keptSpillPath, state.context);
+    if (size !== undefined && size <= MAX_FULL_INLINE_BYTES) {
+      const full = await readFullTextFile(state.env, keptSpillPath, state.context);
+      if (full !== undefined) {
+        const fullSnap = measureText(full);
+        if (!exceedsBashLimits(fullSnap)) {
+          const body = redact(full);
+          // Guard once more after redact() in case extra placeholders changed length.
+          if (!exceedsBashLimits(measureText(body))) {
+            return {
+              body,
+              ...(hasPath ? { fullOutputPath: safePath } : {}),
+              failed: false,
+              complete: true,
+              fileFailed: false,
+            };
+          }
+        }
+      }
+    }
+
+    const parts = await readRedactedFileParts(state.env, keptSpillPath, state.context);
+    if (parts) {
+      const body = redact(composeHeadTailBody({
+        ...parts,
+        ...(hasPath ? { spillPath: safePath } : { pathHidden: true }),
+      }));
+      return {
+        body,
+        ...(hasPath ? { fullOutputPath: safePath } : {}),
+        failed: false,
+        complete: false,
+        fileFailed: false,
+      };
     }
   }
 
+  // Fallback: assemble from the in-memory redacted stream head/tail buffers.
+  // `pathHidden` is ONLY set when a spill file actually failed retention; when there was never a spill file
+  // (e.g. raw stream was within limits and only redaction placeholders expanded it), the note mentions NO file path
+  // and does NOT claim a file failed to be saved.
   const meter = state.meter.snapshot();
-  const safePath = keptSpillPath && !fileFailed ? redact(keptSpillPath) : undefined;
+  const safePath = keptSpillPath && !failedSpillPaths.has(keptSpillPath) ? redact(keptSpillPath) : undefined;
   const hasPath = Boolean(safePath && !safePath.includes('[REDACTED]'));
   const body = redact(
     composeHeadTailBody({
@@ -342,14 +427,110 @@ export async function assembleHeadTail(
       totalBytes: meter.bytes,
       totalNewlines: meter.newlines,
       endedWithNewline: meter.endedWithNewline,
-      ...(hasPath && safePath ? { spillPath: safePath } : { pathHidden: true }),
+      ...(hasPath && safePath ? { spillPath: safePath } : fileFailed ? { pathHidden: true } : {}),
     }),
   );
   return {
     body,
     ...(hasPath && safePath ? { fullOutputPath: safePath } : {}),
-    failed: fileFailed || failedSpillPaths.size > 0,
+    failed: fileFailed,
+    complete: false,
+    fileFailed,
   };
+}
+
+const MAX_FULL_INLINE_BYTES = 96 * 1024;
+
+function measureText(text: string): BashMeterSnapshot {
+  const newlines = text.length === 0 ? 0 : text.split('\n').length - 1;
+  const endedWithNewline = text.endsWith('\n');
+  return {
+    bytes: Buffer.byteLength(text, 'utf8'),
+    newlines,
+    lines: text.length === 0 ? 0 : newlines + (endedWithNewline ? 0 : 1),
+    endedWithNewline,
+  };
+}
+
+async function readSpillFileSize(env: ExecutionEnv, spillPath: string, parent: Context): Promise<number | undefined> {
+  const ctx = withoutAbortSignal(parent);
+  try {
+    if (typeof env.openBinaryReader === 'function') {
+      const opened = await env.openBinaryReader(spillPath, { noFollow: true }, ctx);
+      if (!opened.ok) return undefined;
+      try {
+        const info = await opened.value.info(ctx);
+        return info.ok && info.value.kind === 'file' ? info.value.size : undefined;
+      } finally {
+        await opened.value.close(ctx).catch(() => undefined);
+      }
+    }
+    if (typeof env.fileInfo === 'function') {
+      const info = await env.fileInfo(spillPath, ctx);
+      return info.ok && info.value.kind === 'file' ? info.value.size : undefined;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+async function readFullTextFile(env: ExecutionEnv, spillPath: string, parent: Context): Promise<string | undefined> {
+  const ctx = withoutAbortSignal(parent);
+  try {
+    if (typeof env.readTextFile === 'function') {
+      const read = await env.readTextFile(spillPath, ctx);
+      return read.ok ? read.value : undefined;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+/** Human-accurate truncation message matching whether a spill file exists, failed, or never existed. */
+export function truncationNotice(input: { fullOutputPath?: string; fileFailed: boolean; complete: boolean }): { severity: 'info' | 'warn'; message: string } {
+  if (input.fullOutputPath && input.complete) {
+    return {
+      severity: 'info',
+      message: '[原始输出超过 400 行 / 16KB 已落盘，脱敏后未超限，正文已完整展示全部内容]',
+    };
+  }
+  if (input.fullOutputPath) {
+    return {
+      severity: 'info',
+      message: '[输出超过 400 行 / 16KB，正文保留首尾，完整内容见输出文件]',
+    };
+  }
+  if (input.fileFailed) {
+    return {
+      severity: 'warn',
+      message: '[输出超过 400 行 / 16KB，正文保留首尾；完整输出文件未能安全保留（路径已隐藏），请用管道过滤或重定向到新文件后分段查看]',
+    };
+  }
+  return {
+    severity: 'info',
+    message: '[输出在脱敏后超过 400 行 / 16KB，正文保留首尾（未生成完整输出文件）]',
+  };
+}
+
+/** For a thrown bash error (timeout / abort / other) whose output exceeded limits: cache the assembled head+tail on `state` for `afterTool` and return the error message with the head+tail appended (for direct `execute()` callers). */
+export async function attachHeadTailToThrownError(
+  state: BashCallState,
+  failedSpillPaths: ReadonlySet<string>,
+  baseRedactedMessage: string,
+): Promise<string> {
+  const keptCandidates = [...state.spillPaths].filter((p) => !failedSpillPaths.has(p));
+  const assembled = await assembleHeadTail(state, {
+    keptSpillPath: keptCandidates.at(-1),
+    failedSpillPaths,
+  });
+  state.preAssembled = assembled;
+  return assembled.body
+    ? baseRedactedMessage
+      ? `${baseRedactedMessage}\n\n${assembled.body}`
+      : assembled.body
+    : baseRedactedMessage;
 }
 
 function stripUndefinedFields(obj: Record<string, unknown>): Record<string, unknown> {
@@ -413,10 +594,7 @@ function redactedDiagnostics(
   return out;
 }
 
-/**
- * Post-process a normal `execute` result (exit 0 or non-zero exit) once spills are finalized and redacted.
- * Returns explicit `output` so Harness shows head+tail (not the retained 16KB tail slot).
- */
+/** Post-process a normal `execute` result (exit 0 or non-zero exit) once spills are finalized and redacted. Returns explicit `output` so Harness shows head+tail (not the retained 16KB tail slot). */
 export async function attachHeadTailToResult(
   res: Record<string, unknown>,
   state: BashCallState,
@@ -443,21 +621,16 @@ export async function attachHeadTailToResult(
     failedSpillPaths,
     redact,
   );
-  diags.push({
-    severity: failedSpillPaths.size > 0 && !assembled.fullOutputPath ? 'warn' : 'info',
-    code: 'output_truncated',
-    message:
-      failedSpillPaths.size > 0 && !assembled.fullOutputPath
-        ? '[输出已截断（超过 400 行 / 16KB），正文保留首尾；完整输出文件未能安全保留（路径已隐藏），请用管道过滤或重定向到新文件后分段查看]'
-        : '[输出已截断（超过 400 行 / 16KB），正文保留首尾与完整输出文件路径]',
-  });
+  const notice = truncationNotice(assembled);
+  diags.push({ severity: notice.severity, code: 'output_truncated', message: notice.message });
 
   const st = sanitized.structuredOutput as Record<string, unknown> | undefined;
   const nextSt = st
     ? stripUndefinedFields({
         ...st,
         output: assembled.body,
-        truncated: true,
+        // `truncated` keeps upstream's "was output omitted from body" meaning: false when complete content is shown.
+        truncated: !assembled.complete,
         ...(assembled.fullOutputPath ? { fullOutputPath: assembled.fullOutputPath } : {}),
       })
     : undefined;
@@ -470,14 +643,7 @@ export async function attachHeadTailToResult(
   });
 }
 
-/**
- * `afterTool` hook for bash results where `execute()` did not return a normal result:
- * - timeout: `execute()` threw (`UPSTREAM_TIMEOUT`); Harness turns it into `{ isError: true, diagnostics: [tool_error] }`
- *   and then runs `finalResult` (keeps valid `structuredOutput`).
- * - abort / interruption: `execute()` threw on abort; scheduler's abort handler settles from slot with `aborted`
- *   diagnostic and calls `afterHarnessResult` (which drops `structuredOutput` by platform contract).
- * Both `isError` and error/abort diagnostics are left untouched.
- */
+/** `afterTool` hook for bash results where `execute()` did not return a normal result: - timeout: `execute()` threw (`UPSTREAM_TIMEOUT`); Harness turns it into `{ isError: true, diagnostics: [tool_error] }` and then runs `finalResult` (keeps valid `structuredOutput`). - abort / interruption: `execute()` threw on abort; scheduler's abort handler settles from slot with `aborted` diagnostic and calls `afterHarnessResult` (which drops `structuredOutput` by platform contract). Both `isError` and error/abort diagnostics are left untouched. */
 export function createShellAfterToolHook(): HookRegistration {
   return hook(ToolTask, {
     afterTool: async (call, result, api, context) => {
@@ -485,11 +651,13 @@ export function createShellAfterToolHook(): HookRegistration {
       const taskId = String(api.taskId);
       const state = liveCallStates.get(taskId);
       if (!state) return undefined;
-      // A normal `execute` return removes itself in `finally`; reaching here means `execute` threw (timeout/abort)
-      // OR settled with `output` omitted (not our path).
+      // Reaching here means `execute` threw (timeout/abort/other). Normal returns already called forgetBashCall.
       forgetBashCall(taskId);
 
+      state.flushRedactor();
       const meterSnap = state.meter.snapshot();
+      // Only rewrite when the actual output exceeded limits or a spill file exists. `state.spillPaths` having entries
+      // proves `spillPaths` was reported (which upstream only does on >16KB / >400 lines).
       if (state.spillPaths.size === 0 && !exceedsBashLimits(meterSnap)) {
         return undefined;
       }
@@ -522,29 +690,17 @@ export function createShellAfterToolHook(): HookRegistration {
         failedSpillPaths,
         redact,
       );
-      if (assembled.fullOutputPath) {
-        const already = mergedDiags.some((d) => d.code === 'full_output' && d.message.includes(assembled.fullOutputPath!));
-        if (!already) {
-          mergedDiags.push({ severity: 'info', code: 'full_output', message: `Full output: ${assembled.fullOutputPath}` });
-        }
-        mergedDiags.push({
-          severity: 'info',
-          code: 'output_truncated',
-          message: '[输出已截断（超过 400 行 / 16KB），正文保留首尾与完整输出文件路径]',
-        });
-      } else {
-        mergedDiags.push({
-          severity: 'warn',
-          code: 'output_truncated',
-          message: '[输出已截断（超过 400 行 / 16KB），正文保留首尾；完整输出文件未能安全保留（路径已隐藏），请用管道过滤或重定向到新文件后分段查看]',
-        });
-      }
+      const notice = truncationNotice(assembled);
+      mergedDiags.push({ severity: notice.severity, code: 'output_truncated', message: notice.message });
 
       const body = assembled.body || redact(slotTail);
-      const isSlotBuilt = (result.diagnostics ?? []).some((d) => d.code === 'aborted' || d.code === 'interrupted' || d.code === 'abandoned');
-      // Slot-built results pass through Harness's `afterHarnessResult`, which strips `structuredOutput`. Put the
-      // head+tail and path into `details` and the existing error diagnostic's message (without changing its code,
-      // severity, count or `isError`) so nested callers / `codemode` still receive the path.
+      const isSlotBuilt = (result.diagnostics ?? []).some(
+        (d) => d.code === 'aborted' || d.code === 'interrupted' || d.code === 'abandoned',
+      );
+      // Baseline for thrown timeout / abort has NO structuredOutput (codemode reads `details` via nestedResult and
+      // error diagnostic messages). Do not fabricate an `exitCode`: put head+tail and path in `output` and `details`.
+      // For slot-built results, afterHarnessResult drops structuredOutput anyway; also append the path to the
+      // existing error diagnostic message so codemode's rejection message names the file.
       const diagList = isSlotBuilt && assembled.fullOutputPath
         ? (() => {
             let appended = false;
@@ -557,23 +713,25 @@ export function createShellAfterToolHook(): HookRegistration {
             });
           })()
         : mergedDiags;
+
+      const details = (result.details && typeof result.details === 'object' ? result.details : {}) as Record<string, unknown>;
       const next: Record<string, unknown> = {
         ...result,
         output: [{ type: 'text', text: body }],
-        diagnostics: diagList,
-        ...(isSlotBuilt
-          ? { details: { output: body, ...(assembled.fullOutputPath ? { fullOutputPath: assembled.fullOutputPath } : {}) } }
-          : {}),
-      };
-      // For slot-built results (`afterHarnessResult`) `structuredOutput` is stripped by Harness anyway; for a thrown
-      // timeout (`finalResult` → `nestedResult`), keeping valid `structuredOutput` gives scripts the full head+tail
-      // text and `fullOutputPath` (schema fields `output`/`truncated`/`exitCode`/`fullOutputPath` all valid).
-      if (!isSlotBuilt) {
-        next.structuredOutput = {
+        details: {
+          ...details,
           output: body,
-          truncated: true,
           ...(assembled.fullOutputPath ? { fullOutputPath: assembled.fullOutputPath } : {}),
-          exitCode: 1,
+        },
+        diagnostics: diagList,
+      };
+      // Never synthesize structuredOutput when baseline has none (timeout/abort carry none); preserve exitCode etc.
+      if (result.structuredOutput && typeof result.structuredOutput === 'object') {
+        next.structuredOutput = {
+          ...(result.structuredOutput as Record<string, unknown>),
+          output: body,
+          truncated: !assembled.complete,
+          ...(assembled.fullOutputPath ? { fullOutputPath: assembled.fullOutputPath } : {}),
         };
       } else {
         delete next.structuredOutput;
@@ -581,4 +739,53 @@ export function createShellAfterToolHook(): HookRegistration {
       return next;
     },
   });
+}
+
+/** Handle state retention and message decoration for a thrown `bash` call (timeout / abort / other error). */
+export async function handleThrownBashCall(input: {
+  taskId: string | undefined;
+  state: BashCallState;
+  failedSpillPaths: ReadonlySet<string>;
+  baseRedactedMessage: string;
+  rawSnapshot: BashMeterSnapshot;
+  redactedSnapshot: BashMeterSnapshot;
+  keepStateForAfterTool: boolean;
+  rawMessageChanged: boolean;
+}): Promise<{ message: string; changed: boolean; hasHeadTail: boolean }> {
+  const { state, taskId, failedSpillPaths } = input;
+  const spillReported = state.spillPaths.size > 0;
+  const exceeded =
+    exceedsBashLimits(input.rawSnapshot) ||
+    exceedsBashLimits(input.redactedSnapshot) ||
+    spillReported;
+
+  if (!exceeded) {
+    forgetBashCall(taskId);
+    return {
+      message: input.baseRedactedMessage,
+      changed: input.rawMessageChanged || failedSpillPaths.size > 0,
+      hasHeadTail: false,
+    };
+  }
+
+  let message = input.baseRedactedMessage;
+  let hasHeadTail = false;
+  try {
+    message = await attachHeadTailToThrownError(state, failedSpillPaths, input.baseRedactedMessage);
+    hasHeadTail = Boolean(state.preAssembled?.body);
+  } catch {
+    // Fall back to the base redacted message.
+  }
+
+  if (input.keepStateForAfterTool && taskId !== undefined) {
+    scheduleBashCallAfterToolCleanup(taskId);
+  } else {
+    forgetBashCall(taskId);
+  }
+
+  return {
+    message,
+    changed: input.rawMessageChanged || failedSpillPaths.size > 0 || message !== input.baseRedactedMessage,
+    hasHeadTail,
+  };
 }

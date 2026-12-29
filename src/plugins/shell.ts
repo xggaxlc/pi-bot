@@ -23,12 +23,12 @@ import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from '.
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
-  assembleHeadTail,
   attachHeadTailToResult,
   createShellAfterToolHook,
   createStreamMeter,
   exceedsBashLimits,
   forgetBashCall,
+  handleThrownBashCall,
   registerBashCall,
   wrapBashEnvForSpill,
   type BashCallState,
@@ -541,11 +541,12 @@ export function createShellBashTool(
       let streamRedactor: ReturnType<typeof createStreamRedactor> | undefined;
       const meter = createStreamMeter();
       const rawMeter = createStreamMeter();
+      const textDecoder = new TextDecoder('utf-8');
       let redactedHead = '';
       let redactedTail = '';
       const getRedactor = () => {
         if (!streamRedactor) {
-          streamRedactor = createStreamRedactor(needles, (chunk) => {
+          streamRedactor = createStreamRedactor(needles, (chunk: string) => {
             meter.push(chunk);
             if (redactedHead.length < 16384) redactedHead = (redactedHead + chunk).slice(0, 16384);
             redactedTail = (redactedTail + chunk).slice(-32768);
@@ -562,9 +563,9 @@ export function createShellBashTool(
           if (prop === 'outputWindow') return undefined;
           if (prop === 'output') {
             return (chunk: string | Uint8Array) => {
-              rawMeter.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
-              const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
-              getRedactor().push(text);
+              rawMeter.push(chunk);
+              const text = typeof chunk === 'string' ? chunk : textDecoder.decode(chunk, { stream: true });
+              if (text) getRedactor().push(text);
             };
           }
           if (prop === 'retainedOutput') {
@@ -671,8 +672,12 @@ export function createShellBashTool(
           spillPaths.add(structured.fullOutputPath);
         }
         const failedSpillPaths = await finalizeSpills();
+        // Overflow if the actual raw output or the redacted stream exceeds limits, or a spill path was reported.
+        // `finalizeSpills` already flushed the stream redactor so `meter` reflects the full redacted stream.
         const isOverflowed =
-          exceedsBashLimits(rawMeter.snapshot()) || exceedsBashLimits(meter.snapshot());
+          exceedsBashLimits(rawMeter.snapshot()) ||
+          exceedsBashLimits(meter.snapshot()) ||
+          spillPaths.size > 0;
         if (isOverflowed) {
           forgetBashCall(taskId);
           return (await attachHeadTailToResult(
@@ -705,58 +710,37 @@ export function createShellBashTool(
         }
         return redacted;
       } catch (error) {
-        // 仅错误对象上有路径时（无 diagnostic / 无成功 structured），仍须收割后再脱敏删除。
         const harvested = spillPathFromThrown(error);
         if (harvested) spillPaths.add(harvested);
         const failedSpillPaths = await finalizeSpills({ allowAbortedContext: true });
-        if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
-          // Keep state for afterTool so Harness timeout results can still surface head+tail and file path.
-          throw new Error(timeoutText(seconds));
-        }
+        const isTimeout = error instanceof Error && UPSTREAM_TIMEOUT.test(error.message);
         const isAbortError =
           context.abortSignal?.aborted === true ||
           (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
-        if (!isAbortError || taskId === undefined) forgetBashCall(taskId);
-        const rawMessage =
-          error instanceof Error
+        const rawMessage = isTimeout
+          ? timeoutText(seconds)
+          : error instanceof Error
             ? error.message
             : error && typeof error === 'object' && 'message' in error
               ? String((error as { message: unknown }).message ?? '')
               : String(error ?? '');
         let redactedMsg = redactWithNeedles(rawMessage, needles);
-        for (const spillPath of failedSpillPaths) {
+        for (const spillPath of [...failedSpillPaths, ...(harvested ? [harvested] : [])]) {
           redactedMsg = redactedMsg.split(spillPath).join(REDACTED_MARKER);
         }
-        if (harvested) {
-          redactedMsg = redactedMsg.split(harvested).join(REDACTED_MARKER);
-        }
-        // 重建 Error：仅当消息发生脱敏、存在失败 spill、错误携带 spillPath 或超限需要附首尾时改动消息，
-        // 并保留原错误的原型、name、code、cause；普通未超限错误原样抛出，保留原始实例、堆栈与语义。
-        // Timeout/abort thrown errors that produced more than 16KB / 400 lines: also cache assembled head+tail for
-        // `afterTool` so Harness model-visible `output` gets head+tail+path.
-        let messageToThrow = redactedMsg;
-        const exceedsLimits = exceedsBashLimits(rawMeter.snapshot()) || exceedsBashLimits(meter.snapshot());
-        if (exceedsLimits) {
-          try {
-            const keptCandidates = [...spillPaths].filter((p) => !failedSpillPaths.has(p));
-            const assembled = await assembleHeadTail(
-              bashCallState,
-              { keptSpillPath: keptCandidates.at(-1), failedSpillPaths },
-            );
-            bashCallState.preAssembled = assembled;
-            // Keep state registered for `afterTool` on abort so Harness results get head+tail as `output`.
-            if (!isAbortError) forgetBashCall(taskId);
-            if (assembled.body) messageToThrow = redactedMsg ? `${redactedMsg}\n\n${assembled.body}` : assembled.body;
-          } catch {
-            if (!isAbortError) forgetBashCall(taskId);
-            // Fall back to redacted error message only.
-          }
-        }
-        if (harvested || failedSpillPaths.size > 0 || messageToThrow !== rawMessage) {
-          const isAbort =
-            context.abortSignal?.aborted === true ||
-            (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
-          const safeErr = new Error(messageToThrow || (isAbort ? 'aborted' : 'Command failed'));
+        const outcome = await handleThrownBashCall({
+          taskId,
+          state: bashCallState,
+          failedSpillPaths,
+          baseRedactedMessage: redactedMsg,
+          rawSnapshot: rawMeter.snapshot(),
+          redactedSnapshot: meter.snapshot(),
+          keepStateForAfterTool: isTimeout || isAbortError,
+          rawMessageChanged: rawMessage !== redactedMsg,
+        });
+        if (isTimeout) throw new Error(outcome.message);
+        if (outcome.changed) {
+          const safeErr = new Error(outcome.message || (isAbortError ? 'aborted' : 'Command failed'));
           if (error && typeof error === 'object') {
             Object.setPrototypeOf(safeErr, Object.getPrototypeOf(error));
             if (typeof (error as Error).name === 'string') safeErr.name = (error as Error).name;
