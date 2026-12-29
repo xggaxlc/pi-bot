@@ -676,8 +676,7 @@ export function createShellBashTool(
         // `finalizeSpills` already flushed the stream redactor so `meter` reflects the full redacted stream.
         const isOverflowed =
           exceedsBashLimits(rawMeter.snapshot()) ||
-          exceedsBashLimits(meter.snapshot()) ||
-          spillPaths.size > 0;
+          exceedsBashLimits(meter.snapshot());
         if (isOverflowed) {
           forgetBashCall(taskId);
           return (await attachHeadTailToResult(
@@ -735,12 +734,12 @@ export function createShellBashTool(
           baseRedactedMessage: redactedMsg,
           rawSnapshot: rawMeter.snapshot(),
           redactedSnapshot: meter.snapshot(),
-          keepStateForAfterTool: isTimeout || isAbortError,
           rawMessageChanged: rawMessage !== redactedMsg,
         });
         if (isTimeout) throw new Error(outcome.message);
-        if (outcome.changed) {
-          const safeErr = new Error(outcome.message || (isAbortError ? 'aborted' : 'Command failed'));
+        if (outcome.changed || harvested !== undefined) {
+          const msg = harvested ? outcome.message.split(harvested).join(REDACTED_MARKER) : outcome.message;
+          const safeErr = new Error(msg || (isAbortError ? 'aborted' : 'Command failed'));
           if (error && typeof error === 'object') {
             Object.setPrototypeOf(safeErr, Object.getPrototypeOf(error));
             if (typeof (error as Error).name === 'string') safeErr.name = (error as Error).name;

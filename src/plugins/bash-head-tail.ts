@@ -345,18 +345,24 @@ export async function assembleHeadTail(
     const safePath = redact(keptSpillPath);
     const hasPath = safePath.length > 0 && !safePath.includes('[REDACTED]');
     const pre = state.preRedactedTexts?.get(keptSpillPath);
-    // If the file is small enough to fit, read it in full (at most one full read on remote when `pre` was absent).
+    const fullCandidate = pre ?? await readSmallSpillFile(state.env, keptSpillPath, state.context);
+    if (fullCandidate !== undefined) {
+      const snap = measureText(fullCandidate);
+      if (!exceedsBashLimits(snap)) {
+        const body = redact(fullCandidate);
+        if (!exceedsBashLimits(measureText(body))) {
+          return {
+            body,
+            ...(hasPath ? { fullOutputPath: safePath } : {}),
+            failed: false,
+            complete: true,
+            fileFailed: false,
+          };
+        }
+      }
+    }
     if (pre !== undefined) {
       const preSnap = measureText(pre);
-      if (!exceedsBashLimits(preSnap)) {
-        return {
-          body: redact(pre),
-          ...(hasPath ? { fullOutputPath: safePath } : {}),
-          failed: false,
-          complete: true,
-          fileFailed: false,
-        };
-      }
       const parts = {
         headText: pre.slice(0, HEAD_BUDGET_BYTES * READ_OVERSCAN),
         tailText: pre.slice(-TAIL_BUDGET_BYTES * READ_OVERSCAN),
@@ -374,27 +380,6 @@ export async function assembleHeadTail(
         complete: false,
         fileFailed: false,
       };
-    }
-
-    const size = await readSpillFileSize(state.env, keptSpillPath, state.context);
-    if (size !== undefined && size <= MAX_FULL_INLINE_BYTES) {
-      const full = await readFullTextFile(state.env, keptSpillPath, state.context);
-      if (full !== undefined) {
-        const fullSnap = measureText(full);
-        if (!exceedsBashLimits(fullSnap)) {
-          const body = redact(full);
-          // Guard once more after redact() in case extra placeholders changed length.
-          if (!exceedsBashLimits(measureText(body))) {
-            return {
-              body,
-              ...(hasPath ? { fullOutputPath: safePath } : {}),
-              failed: false,
-              complete: true,
-              fileFailed: false,
-            };
-          }
-        }
-      }
     }
 
     const parts = await readRedactedFileParts(state.env, keptSpillPath, state.context);
@@ -439,7 +424,7 @@ export async function assembleHeadTail(
   };
 }
 
-const MAX_FULL_INLINE_BYTES = 96 * 1024;
+const MAX_SMALL_FILE_BYTES = 16 * 1024;
 
 function measureText(text: string): BashMeterSnapshot {
   const newlines = text.length === 0 ? 0 : text.split('\n').length - 1;
@@ -452,7 +437,8 @@ function measureText(text: string): BashMeterSnapshot {
   };
 }
 
-async function readSpillFileSize(env: ExecutionEnv, spillPath: string, parent: Context): Promise<number | undefined> {
+/** Read a spill file in full ONLY when it is <=16KB (local fs via openBinaryReader, or fallback readTextFile). */
+async function readSmallSpillFile(env: ExecutionEnv, spillPath: string, parent: Context): Promise<string | undefined> {
   const ctx = withoutAbortSignal(parent);
   try {
     if (typeof env.openBinaryReader === 'function') {
@@ -460,25 +446,17 @@ async function readSpillFileSize(env: ExecutionEnv, spillPath: string, parent: C
       if (!opened.ok) return undefined;
       try {
         const info = await opened.value.info(ctx);
-        return info.ok && info.value.kind === 'file' ? info.value.size : undefined;
+        if (!info.ok || info.value.kind !== 'file' || info.value.size > MAX_SMALL_FILE_BYTES) return undefined;
+        const read = await opened.value.read(0, info.value.size, ctx);
+        return read.ok ? Buffer.from(read.value).toString('utf8') : undefined;
       } finally {
         await opened.value.close(ctx).catch(() => undefined);
       }
     }
-    if (typeof env.fileInfo === 'function') {
+    // Envs without openBinaryReader (e.g. simple test doubles): only read if fileInfo confirms small size.
+    if (typeof env.fileInfo === 'function' && typeof env.readTextFile === 'function') {
       const info = await env.fileInfo(spillPath, ctx);
-      return info.ok && info.value.kind === 'file' ? info.value.size : undefined;
-    }
-  } catch {
-    // ignore
-  }
-  return undefined;
-}
-
-async function readFullTextFile(env: ExecutionEnv, spillPath: string, parent: Context): Promise<string | undefined> {
-  const ctx = withoutAbortSignal(parent);
-  try {
-    if (typeof env.readTextFile === 'function') {
+      if (!info.ok || info.value.kind !== 'file' || info.value.size > MAX_SMALL_FILE_BYTES) return undefined;
       const read = await env.readTextFile(spillPath, ctx);
       return read.ok ? read.value : undefined;
     }
@@ -749,43 +727,37 @@ export async function handleThrownBashCall(input: {
   baseRedactedMessage: string;
   rawSnapshot: BashMeterSnapshot;
   redactedSnapshot: BashMeterSnapshot;
-  keepStateForAfterTool: boolean;
   rawMessageChanged: boolean;
-}): Promise<{ message: string; changed: boolean; hasHeadTail: boolean }> {
+}): Promise<{ message: string; changed: boolean }> {
   const { state, taskId, failedSpillPaths } = input;
-  const spillReported = state.spillPaths.size > 0;
+  // Overflow is determined strictly by actual stream size (raw or redacted) exceeding 16KB / 400 lines.
+  // A reported spillPath alone (e.g. a tiny 128-byte remote test spill) is NOT overflow and must not trigger head+tail.
   const exceeded =
     exceedsBashLimits(input.rawSnapshot) ||
-    exceedsBashLimits(input.redactedSnapshot) ||
-    spillReported;
+    exceedsBashLimits(input.redactedSnapshot);
 
   if (!exceeded) {
     forgetBashCall(taskId);
     return {
       message: input.baseRedactedMessage,
       changed: input.rawMessageChanged || failedSpillPaths.size > 0,
-      hasHeadTail: false,
     };
   }
 
-  let message = input.baseRedactedMessage;
-  let hasHeadTail = false;
-  try {
-    message = await attachHeadTailToThrownError(state, failedSpillPaths, input.baseRedactedMessage);
-    hasHeadTail = Boolean(state.preAssembled?.body);
-  } catch {
-    // Fall back to the base redacted message.
-  }
-
-  if (input.keepStateForAfterTool && taskId !== undefined) {
-    scheduleBashCallAfterToolCleanup(taskId);
-  } else {
-    forgetBashCall(taskId);
-  }
+  // Keep the thrown Error's message SHORT (just the redacted reason, with failed spill paths stripped).
+  // Head+tail and path are assembled here into state.preAssembled and placed by `afterTool` into `output`/`details`
+  // (`tool_error` diagnostic keeps only `baseRedactedMessage`).
+  // State is kept ONLY here (after execute() is already throwing) with a grace-period safety-net timer so it cannot
+  // leak even if afterTool never runs. A direct execute() caller that gets no afterTool already has `execute()`'s
+  // short error message; its safety timer cleans up state without leaking.
+  state.preAssembled = await assembleHeadTail(state, {
+    keptSpillPath: [...state.spillPaths].filter((p) => !failedSpillPaths.has(p)).at(-1),
+    failedSpillPaths,
+  });
+  scheduleBashCallAfterToolCleanup(taskId);
 
   return {
-    message,
-    changed: input.rawMessageChanged || failedSpillPaths.size > 0 || message !== input.baseRedactedMessage,
-    hasHeadTail,
+    message: input.baseRedactedMessage,
+    changed: input.rawMessageChanged || failedSpillPaths.size > 0,
   };
 }

@@ -209,7 +209,7 @@ function makeScriptedModels(command: { command: string; timeout?: number }): Mod
   } as unknown as Models;
 }
 
-async function runBashInHarness(command: { command: string; timeout?: number }, abortAfterMs?: number) {
+async function runBashInHarness(command: { command: string; timeout?: number }, abortAfterMs?: number, envFactory?: (cwd: string) => unknown) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ht-cwd-'));
   const shellExt = createShellPlugin();
   const registry = createRegistry();
@@ -219,7 +219,7 @@ async function runBashInHarness(command: { command: string; timeout?: number }, 
     {
       models: makeScriptedModels(command),
       registry,
-      env: () => new NodeExecutionEnv({ cwd }),
+      env: () => (envFactory ? envFactory(cwd) : new NodeExecutionEnv({ cwd })),
     } as never,
     BACKGROUND_CONTEXT,
   );
@@ -787,6 +787,57 @@ test('bash head+tail: raw output >16KB but redacted text fits within 16KB: spill
   }
 });
 
+test('bash head+tail: non-timeout/non-abort exec failure (code unknown, >16KB, spill file) via Harness keeps short tool_error message and puts head+tail+path in body', async () => {
+  const spillDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ht-ssherr-'));
+  const spillFile = path.join(spillDir, 'pi-output-ssherr-sim.log');
+  const fakeEnv: any = {
+    id: 'pi-env:fake-ssh-box',
+    cwd: data,
+    exec: async (_command: string, opts: any, ctx: any) => {
+      // Simulate remote ssh session dropping after producing >16KB of output.
+      // Write a real local spill file (created by our test, tracked & cleaned) as the spill content on that machine.
+      const head = 'ERR_REAL_HEAD\n';
+      const lines = Array.from({ length: 1600 }, (_, i) => `line_${i}_` + 'z'.repeat(12)).join('\n');
+      const tail = 'ERR_REAL_TAIL\n';
+      const full = head + lines + '\n' + tail;
+      fs.writeFileSync(spillFile, full);
+      const chunkSize = 8192;
+      for (let off = 0; off < full.length; off += chunkSize) {
+        opts.onOutput(full.slice(off, off + chunkSize), ctx, { skipped: { bytes: 0, lines: 0 } });
+      }
+      const err = Object.assign(new Error('SSH connection closed unexpectedly'), { code: 'unknown', spillPath: spillFile });
+      return { ok: false, error: err };
+    },
+    fileInfo: async (_p: string) => ({
+      ok: true,
+      value: { name: path.basename(spillFile), path: spillFile, kind: 'file', size: fs.statSync(spillFile).size, mtimeMs: 1 },
+    }),
+    readTextFile: async (_p: string) => ({ ok: true, value: fs.readFileSync(spillFile, 'utf8') }),
+  };
+  trackSpill(spillFile);
+  assert.equal(liveBashCallCountForTests(), 0, 'state table starts empty');
+  try {
+    const r = await runBashInHarness({ command: 'ssh remote-big', timeout: 60 }, undefined, () => fakeEnv);
+    assert.equal(r.isError, true, 'isError must be true');
+    const toolErr = r.diagnostics.find((d) => d.code === 'tool_error');
+    assert.ok(toolErr, `expected tool_error diagnostic, got ${JSON.stringify(r.diagnostics)}`);
+    assert.ok(toolErr!.message.includes('SSH connection closed unexpectedly'), `tool_error must keep original error text, got: ${toolErr!.message.slice(0, 200)}`);
+    assert.ok(toolErr!.message.length < 200, `tool_error message must stay short (only error reason), got length ${toolErr!.message.length}`);
+    assert.ok(!toolErr!.message.includes('ERR_REAL_HEAD') && !toolErr!.message.includes('line_800_'), 'tool_error must NOT contain body lines');
+    // Body (<harness>) must hold head + tail + spill path and stay within limits.
+    assert.ok(r.body.includes('ERR_REAL_HEAD'), 'body before <harness> must keep ERR_REAL_HEAD');
+    assert.ok(r.body.includes('ERR_REAL_TAIL'), 'body before <harness> must keep ERR_REAL_TAIL');
+    assert.ok(r.body.includes(spillFile) || r.fullText.includes(spillFile), 'spill path must be visible in body/harness info');
+    assertWithinLimits(r.body, 'harness ssh error body');
+    assert.ok(Buffer.byteLength(r.body, 'utf8') < BASH_OUTPUT_MAX_BYTES, 'body before <harness> fits under 16KB');
+    assert.ok(!r.fullText.includes('"exitCode"'), 'no fabricated exitCode in error result');
+    assert.equal(liveBashCallCountForTests(), 0, 'live state table must be empty after Harness settles');
+  } finally {
+    fs.rmSync(spillDir, { recursive: true, force: true });
+    cleanupOwnedSpills();
+  }
+});
+
 // ------------------------------------------------------------------ UTF-8 boundaries
 
 test('bash head+tail: Chinese multibyte characters at cut boundaries are never split into U+FFFD', async () => {
@@ -1021,67 +1072,56 @@ test('bash head+tail: small remote output creates no file and stays byte-identic
   assert.equal(files.has(remoteSpill), false);
 });
 
-test('bash head+tail: remote session aborted after >16KB still redacts remote file and surfaces head, tail and path', async () => {
-  // Simulate a pi-env remote environment: streams via onOutput, writes spill to a "remote" file accessed ONLY via
-  // env methods (id != node:local so shell.ts never touches it with local fs), returns aborted error with spillPath.
+test('bash head+tail: remote session abort via real Harness (pi-env style remote) redacts remote file and model body keeps head, tail and path', async () => {
   const secret = 'NestedAbortSecret_998877665544';
   process.env.PI_BOT_PASSWORD = secret;
-  const backing = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-remote-abort-'));
-  const remotePath = '/remote/srv/pi-output-sim.log';
-  const backingFile = path.join(backing, 'spill.log');
-  const written: string[] = [];
-  let readViaEnv = 0;
+  const backing = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-remote-h-abort-'));
+  const spillFile = path.join(backing, 'pi-output-sim-abort.log');
+  const remotePath = spillFile;
+  trackSpill(remotePath);
   const remoteEnv: any = {
-    id: 'pi-env:remote-abort-sim',
+    id: 'pi-env:remote-harness-abort-sim',
     cwd: backing,
-    exec: async (_cmd: string, opts: any, _ctx: any) => {
-      const head = `REMOTE_ABORT_HEAD\n${secret}\n`;
-      const mid = Array.from({ length: 1600 }, (_, i) => `RA_${i}_` + 'm'.repeat(12)).join('\n') + '\n';
-      const tail = `REMOTE_ABORT_TAIL`;
-      fs.writeFileSync(backingFile, head + mid + tail);
-      const skipped = { bytes: 0, lines: 0 };
-      opts.onOutput(head + mid, undefined, { skipped });
-      opts.onOutput(tail, undefined, { skipped });
+    exec: async (_cmd: string, opts: any, ctx: any) => {
+      const head = `REMOTE_H_ABORT_HEAD\n${secret}\n`;
+      const mid = Array.from({ length: 1800 }, (_, i) => `RH_${i}_` + 'm'.repeat(12)).join('\n') + '\n';
+      const tail = 'REMOTE_H_ABORT_TAIL';
+      fs.writeFileSync(spillFile, head + mid + tail);
+      opts.onOutput(head + mid, ctx, { skipped: { bytes: 0, lines: 0 } });
+      // Keep running until abort signal fires (like a long-running remote shell command).
+      await new Promise<void>((resolve) => {
+        if (ctx?.abortSignal?.aborted) return resolve();
+        ctx?.abortSignal?.addEventListener('abort', () => resolve(), { once: true });
+        setTimeout(resolve, 5000).unref?.();
+      });
+      opts.onOutput(tail, ctx, { skipped: { bytes: 0, lines: 0 } });
+      fs.appendFileSync(spillFile, tail);
       return { ok: false, error: { code: 'aborted', message: 'aborted', spillPath: remotePath } };
     },
-    fileInfo: async () => ({ ok: true, value: { name: 'pi-output-sim.log', path: remotePath, kind: 'file', size: fs.statSync(backingFile).size, mtimeMs: 1 } }),
-    readTextFile: async () => {
-      readViaEnv += 1;
-      return { ok: true, value: fs.readFileSync(backingFile, 'utf8') };
-    },
-    writeFile: async (p: string, content: string) => {
-      written.push(p);
-      fs.writeFileSync(backingFile, content);
+    fileInfo: async () => ({ ok: true, value: { name: path.basename(spillFile), path: remotePath, kind: 'file', size: fs.statSync(spillFile).size, mtimeMs: 1 } }),
+    readTextFile: async () => ({ ok: true, value: fs.readFileSync(spillFile, 'utf8') }),
+    writeFile: async (_p: string, content: string) => {
+      fs.writeFileSync(spillFile, content);
       return { ok: true, value: undefined };
     },
     renameFile: async () => ({ ok: true, value: undefined }),
     remove: async () => ({ ok: true, value: undefined }),
   };
+  assert.equal(liveBashCallCountForTests(), 0);
   try {
-    const tool = createShellBashTool();
-    const { api } = createBoundedBashApi(remoteEnv);
-    // Simulate Harness call whose abortSignal is already aborted (or aborts during exec).
-    const ctrl = new AbortController();
-    ctrl.abort();
-    let thrown: (Error & { code?: string }) | undefined;
-    try {
-      await tool.execute({ command: 'remote-big' }, { ...api }, { abortSignal: ctrl.signal });
-    } catch (e) {
-      thrown = e as Error & { code?: string };
-    }
-    assert.ok(thrown, 'aborted remote execute must still throw (error type unchanged)');
-    assert.equal(thrown.code, 'aborted', 'original error code `aborted` must stay');
-    assert.equal(thrown.message.startsWith('aborted\n'), true, `original message kept as prefix, got: ${JSON.stringify(thrown.message.slice(0, 120))}`);
-    assert.ok(readViaEnv >= 1, 'remote spill must be read via env, not local fs');
-    const remoteFileText = fs.readFileSync(backingFile, 'utf8');
-    assert.ok(!remoteFileText.includes(secret), 'remote spill file must be redacted after abort');
-    const body = thrown.message;
-    assert.ok(body.includes('REMOTE_ABORT_HEAD') && body.includes('REMOTE_ABORT_TAIL'), `remote abort thrown message must keep head+tail, got end: ${JSON.stringify(body.slice(-300))}`);
-    assert.ok(body.includes(remotePath), `remote abort thrown message must include remote spill path, got end: ${JSON.stringify(body.slice(-300))}`);
-    assert.ok(!body.includes(secret), 'body must not contain secret');
+    const r = await runBashInHarness({ command: 'remote-slow', timeout: 60 }, 400, () => remoteEnv);
+    assert.equal(r.isError, true, 'aborted remote Harness result isError=true');
+    assert.ok(r.diagnostics.some((d) => d.code === 'aborted'), 'aborted diagnostic kept');
+    assert.ok(r.body.includes('REMOTE_H_ABORT_HEAD') && r.body.includes('REMOTE_H_ABORT_TAIL'), `model body before <harness> must keep head+tail, got tail: ${r.body.slice(-200)}`);
+    assert.ok(r.body.includes(remotePath) || r.fullText.includes(remotePath), 'remote spill path surfaced');
+    assert.ok(!r.fullText.includes(secret), 'secret must not appear anywhere in model-visible result');
+    const diskText = fs.readFileSync(spillFile, 'utf8');
+    assert.ok(!diskText.includes(secret), 'remote spill file redacted on abort');
+    assert.equal(liveBashCallCountForTests(), 0, 'state table empty after abort');
   } finally {
     delete process.env.PI_BOT_PASSWORD;
     fs.rmSync(backing, { recursive: true, force: true });
+    cleanupOwnedSpills();
   }
 });
 
