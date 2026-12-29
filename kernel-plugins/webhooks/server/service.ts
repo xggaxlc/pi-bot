@@ -32,6 +32,7 @@ import {
   touchWebhookEndpointLastEvent,
   updateWebhookEndpoint,
   updateWebhookEndpointSecret,
+  webhookSecretKey,
 } from './db.js';
 import { formatWebhookBatchPrompt, summarizeWebhookEvent } from './prompt.js';
 
@@ -115,10 +116,6 @@ function safeHexEqual(leftHex: string, rightHex: string): boolean {
   const a = Buffer.from(leftHex.toLowerCase(), 'utf8');
   const b = Buffer.from(rightHex.toLowerCase(), 'utf8');
   return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
-}
-
-function secretKeyOf(endpointId: string): string {
-  return `ep.${endpointId}`;
 }
 
 function normalizeSource(raw: string | undefined): string {
@@ -260,7 +257,7 @@ export class WebhookInboxService {
 
     const id = `wh_${randomBytes(12).toString('hex')}`;
     const now = this.now();
-    this.deps.secrets.set(secretKeyOf(id), secret, `Webhook: ${name}`.slice(0, 64));
+    this.deps.secrets.set(webhookSecretKey(id), secret, `Webhook: ${name}`.slice(0, 64));
 
     let record: WebhookEndpointRecord;
     try {
@@ -276,7 +273,7 @@ export class WebhookInboxService {
       });
     } catch (error) {
       try {
-        this.deps.secrets.delete(secretKeyOf(id));
+        this.deps.secrets.delete(webhookSecretKey(id));
       } catch {
         // ignore rollback cleanup failure
       }
@@ -331,7 +328,7 @@ export class WebhookInboxService {
       updatedAt: this.now(),
     });
     if (!updated) return undefined;
-    this.deps.secrets.set(secretKeyOf(endpointId), secret, `Webhook: ${existing.name}`.slice(0, 64));
+    this.deps.secrets.set(webhookSecretKey(endpointId), secret, `Webhook: ${existing.name}`.slice(0, 64));
     return { endpoint: toWebhookEndpointView(updated), secret };
   }
 
@@ -341,7 +338,7 @@ export class WebhookInboxService {
     const deleted = deleteWebhookEndpoint(this.deps.db, endpointId);
     if (deleted) {
       try {
-        this.deps.secrets.delete(secretKeyOf(endpointId));
+        this.deps.secrets.delete(webhookSecretKey(endpointId));
       } catch (error) {
         this.deps.log.warn(`failed to delete webhook secret for ${endpointId}:`, error);
       }
@@ -357,7 +354,7 @@ export class WebhookInboxService {
     const endpoints = listWebhookEndpoints(this.deps.db, botId);
     for (const ep of endpoints) {
       try {
-        this.deps.secrets.delete(secretKeyOf(ep.id));
+        this.deps.secrets.delete(webhookSecretKey(ep.id));
       } catch (error) {
         this.deps.log.warn(`failed to delete webhook secret for bot ${botId} endpoint ${ep.id}:`, error);
       }
@@ -545,7 +542,7 @@ export class WebhookInboxService {
       if (!match) {
         return { ok: false, message: 'Webhook 签名格式无效（需要 sha256=<hex>）' };
       }
-      const signingSecret = this.deps.secrets.get(secretKeyOf(endpoint.id));
+      const signingSecret = this.deps.secrets.get(webhookSecretKey(endpoint.id));
       if (!signingSecret) {
         return { ok: false, message: 'Webhook HMAC 密钥不可用' };
       }
@@ -598,6 +595,8 @@ export class WebhookInboxService {
         markPendingWebhooksFailedForBot(this.deps.db, botId, '所属 Bot 不存在', this.now());
         break;
       }
+      // Keep events queued for bots outside the plugin scope (e.g. migrated ones); the next event or start picks them up.
+      if (!this.deps.isEnabledForBot(botId)) break;
 
       let batch: { batchId: string; events: WebhookEventRecord[] } | undefined;
       try {
