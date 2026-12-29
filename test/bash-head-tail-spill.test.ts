@@ -377,6 +377,34 @@ test('bash head+tail: exactly 400 lines and exactly 16KB are NOT spilled and sta
 
 // ------------------------------------------------------------------ non-zero exit, timeout, abort
 
+test('bash head+tail: non-overflowing outputs leave zero new files and zero new directories in TMPDIR', async () => {
+  const fakeTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ht-tmpdir-check-'));
+  const prevTmp = process.env.TMPDIR;
+  process.env.TMPDIR = fakeTmp;
+  try {
+    const tool = createShellBashTool();
+    const env = new NodeExecutionEnv({ cwd: data });
+    const cases = [
+      "process.stdout.write('')",
+      "console.log('small output')",
+      `process.stdout.write(${JSON.stringify('x'.repeat(16384))})`,
+      `process.stdout.write(${JSON.stringify(Array.from({ length: 400 }, (_, i) => `l${i}`).join('\n') + '\n')})`,
+    ];
+    for (const js of cases) {
+      const { api, modelText } = createBoundedBashApi(env);
+      const res = (await tool.execute({ command: nodeCmd(js) }, api, ctx)) as ExecResult;
+      assert.equal(res.structuredOutput?.truncated, false);
+      assert.equal(res.structuredOutput?.fullOutputPath, undefined);
+      assert.equal(res.structuredOutput?.output, modelText(res));
+    }
+    assert.deepEqual(fs.readdirSync(fakeTmp), [], 'TMPDIR must remain completely empty (no files, no empty tmp-* directories)');
+  } finally {
+    if (prevTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = prevTmp;
+    fs.rmSync(fakeTmp, { recursive: true, force: true });
+  }
+});
+
 test('bash head+tail: non-zero exit keeps head, tail, path, exitCode, isError and exit_code diagnostic', async () => {
   const tool = createShellBashTool();
   const env = new NodeExecutionEnv({ cwd: data });
