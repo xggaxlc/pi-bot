@@ -492,25 +492,6 @@ export function truncationNotice(input: { fullOutputPath?: string; fileFailed: b
   };
 }
 
-/** For a thrown bash error (timeout / abort / other) whose output exceeded limits: cache the assembled head+tail on `state` for `afterTool` and return the error message with the head+tail appended (for direct `execute()` callers). */
-export async function attachHeadTailToThrownError(
-  state: BashCallState,
-  failedSpillPaths: ReadonlySet<string>,
-  baseRedactedMessage: string,
-): Promise<string> {
-  const keptCandidates = [...state.spillPaths].filter((p) => !failedSpillPaths.has(p));
-  const assembled = await assembleHeadTail(state, {
-    keptSpillPath: keptCandidates.at(-1),
-    failedSpillPaths,
-  });
-  state.preAssembled = assembled;
-  return assembled.body
-    ? baseRedactedMessage
-      ? `${baseRedactedMessage}\n\n${assembled.body}`
-      : assembled.body
-    : baseRedactedMessage;
-}
-
 function stripUndefinedFields(obj: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {

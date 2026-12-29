@@ -672,7 +672,7 @@ export function createShellBashTool(
           spillPaths.add(structured.fullOutputPath);
         }
         const failedSpillPaths = await finalizeSpills();
-        // Overflow if the actual raw output or the redacted stream exceeds limits, or a spill path was reported.
+        // Overflow if the actual raw output or the redacted stream exceeds limits.
         // `finalizeSpills` already flushed the stream redactor so `meter` reflects the full redacted stream.
         const isOverflowed =
           exceedsBashLimits(rawMeter.snapshot()) ||
