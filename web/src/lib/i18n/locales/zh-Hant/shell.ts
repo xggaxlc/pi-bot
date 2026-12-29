@@ -27,6 +27,17 @@ export const zhHantShell: Record<keyof typeof enShell, string> = {
   'app.thread.reinsertFailed': '放回佇列失敗',
   'app.thread.interruptSent': '該訊息可能已在執行或已送出',
 
+  'app.action.deleteGroupFailed': '刪除分組失敗',
+  'app.action.toggleLockFailed': '切換智能體鎖定失敗',
+  'app.action.moveBotFailed': '移動智能體失敗',
+  'app.action.toggleBotPinFailed': '切換置頂失敗',
+  'app.action.toggleGroupPinFailed': '切換分組置頂失敗',
+  'app.action.cloneBotFailed': '複製智能體失敗',
+  'app.action.updateBotFailed': '更新設定失敗',
+  'app.action.reorderBotsFailed': '調整智能體順序失敗',
+  'app.action.reorderGroupsFailed': '調整分組順序失敗',
+  'app.action.abortFailed': '停止目前執行失敗',
+
   'auth.required': '請輸入存取密碼',
   'auth.tooManyAttempts': '密碼嘗試次數過多，請稍後再試',
   'auth.wrongPassword': '密碼錯誤，請重試',

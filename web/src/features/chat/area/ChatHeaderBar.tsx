@@ -17,7 +17,29 @@ import {
   Zap,
 } from 'lucide-react';
 import { useI18n } from '../../../lib/i18n';
+import { useSseReconnecting } from '../../../app/sseConnectionStore';
 import { resolvePluginText, usePluginPanels } from '../../../plugins/workbenchRegistry';
+
+const SseReconnectingHeaderHint: React.FC = () => {
+  const { t } = useI18n();
+  const reconnecting = useSseReconnecting();
+  if (!reconnecting) return null;
+  const label = t('chat.header.reconnecting');
+  return (
+    <Hint label={label}>
+      <span
+        role="status"
+        aria-live="polite"
+        aria-label={label}
+        data-sse-status="reconnecting"
+        className="inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap rounded-full border border-amber-500/25 bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium leading-none text-amber-800 dark:text-amber-300"
+      >
+        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500 animate-pulse" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    </Hint>
+  );
+};
 
 export interface ChatHeaderBarProps {
   activeBot: BotConfig | null;
@@ -105,6 +127,8 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       <span className="font-semibold text-[13px] tracking-tight text-[var(--text-primary)] truncate max-w-[140px] sm:max-w-none">
         {activeBot?.name || t('chat.header.selectBot')}
       </span>
+
+      <SseReconnectingHeaderHint />
 
       <TranscriptSyncHeaderHint
         syncing={transcriptSyncing}

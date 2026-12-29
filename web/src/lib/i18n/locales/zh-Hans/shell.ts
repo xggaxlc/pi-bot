@@ -27,6 +27,17 @@ export const zhHansShell: Record<keyof typeof enShell, string> = {
   'app.thread.reinsertFailed': '放回队列失败',
   'app.thread.interruptSent': '该消息可能已在执行或已发出',
 
+  'app.action.deleteGroupFailed': '删除分组失败',
+  'app.action.toggleLockFailed': '切换智能体锁定失败',
+  'app.action.moveBotFailed': '移动智能体失败',
+  'app.action.toggleBotPinFailed': '切换置顶失败',
+  'app.action.toggleGroupPinFailed': '切换分组置顶失败',
+  'app.action.cloneBotFailed': '克隆智能体失败',
+  'app.action.updateBotFailed': '更新设置失败',
+  'app.action.reorderBotsFailed': '调整智能体顺序失败',
+  'app.action.reorderGroupsFailed': '调整分组顺序失败',
+  'app.action.abortFailed': '停止当前运行失败',
+
   'auth.required': '请输入访问密码',
   'auth.tooManyAttempts': '密码尝试次数过多，请稍后再试',
   'auth.wrongPassword': '密码错误，请重试',

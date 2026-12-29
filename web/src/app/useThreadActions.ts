@@ -29,6 +29,7 @@ import {
   setTranscriptTruncated,
 } from './appStore';
 import { claimTempQueueItem, createClientSubmissionId, noteClaimedQueueSubmission } from './appEventHelpers';
+import { reportActionError } from './actionNoticeStore';
 import { writeApprovalIncrement } from './boardSnapshot';
 import { refreshTasksAndApprovals } from './useAppBootstrap';
 
@@ -394,6 +395,7 @@ export function useThreadActions(params: {
       });
     } catch (err: unknown) {
       console.error('Abort thread failed:', err);
+      reportActionError(t('app.action.abortFailed'), err);
     }
   }, [conversationId]);
 

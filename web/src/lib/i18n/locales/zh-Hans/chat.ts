@@ -227,6 +227,7 @@ export const zhHansChat = {
   'chat.header.openBotsHint': "打开智能体列表",
   'chat.header.openSidebarAria': "打开侧边栏",
   'chat.header.selectBot': "选择一个智能体",
+  'chat.header.reconnecting': "重连中…",
   'chat.header.otherUnreadHint': "其他智能体还有 {count} 条未读 · 在侧栏切过去看",
   'chat.header.otherUnreadAria': "其他智能体 {count} 条未读",
   'chat.header.unreadCount': "{count} 条未读",

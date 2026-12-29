@@ -25,6 +25,17 @@ export const enShell = {
   'app.thread.reinsertFailed': 'Failed to return message to queue',
   'app.thread.interruptSent': 'Message may already be running or sent',
 
+  'app.action.deleteGroupFailed': 'Failed to delete group',
+  'app.action.toggleLockFailed': 'Failed to update Bot lock',
+  'app.action.moveBotFailed': 'Failed to move Bot',
+  'app.action.toggleBotPinFailed': 'Failed to update Bot pin',
+  'app.action.toggleGroupPinFailed': 'Failed to update group pin',
+  'app.action.cloneBotFailed': 'Failed to clone Bot',
+  'app.action.updateBotFailed': 'Failed to update Bot settings',
+  'app.action.reorderBotsFailed': 'Failed to reorder Bots',
+  'app.action.reorderGroupsFailed': 'Failed to reorder groups',
+  'app.action.abortFailed': 'Failed to stop current run',
+
   'auth.required': 'Please enter password',
   'auth.tooManyAttempts': 'Too many attempts. Try again later',
   'auth.wrongPassword': 'Incorrect password. Try again',

@@ -20,6 +20,7 @@ import { resolveNextTopicId } from '../../../lib/topicBoundary';
 import { isActiveSwarmStatus, useSwarmSelector, type SwarmState } from '../../../store/swarmStore';
 import type { TopicsPanelData } from '../../sidebar/TopicList';
 import { t as translate } from '../../../lib/i18n';
+import { reportActionError } from '../../../app/actionNoticeStore';
 
 export function hasActiveSwarmForResetState(s: SwarmState, conversationId?: string | null): boolean {
   if (!conversationId) return false;
@@ -181,9 +182,10 @@ export function useChatAreaController({
     }
     const cid = liveState?.conversationId || entries[0]?.conversationId;
     if (cid) {
-      await api(`/api/threads/${encodeURIComponent(cid)}/abort`, { method: 'POST' }).catch((err) =>
-        console.error('Abort thread failed:', err)
-      );
+      await api(`/api/threads/${encodeURIComponent(cid)}/abort`, { method: 'POST' }).catch((err) => {
+        console.error('Abort thread failed:', err);
+        reportActionError(translate('app.action.abortFailed'), err);
+      });
     }
   }, [onAbortThread, liveState?.conversationId, entries]);
 
