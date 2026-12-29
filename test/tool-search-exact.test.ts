@@ -105,7 +105,13 @@ const provider = http.createServer((req, res) => {
     }
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const firstUser = textOf(messages.find((m) => m.role === 'user')?.content);
-    const key = firstUser.includes('EXACT-HARNESS-1') ? 'EXACT-HARNESS-1' : 'background';
+    const key = firstUser.includes('EXACT-HARNESS-1')
+      ? 'EXACT-HARNESS-1'
+      : firstUser.includes('CASE-HARNESS-FWD')
+        ? 'CASE-HARNESS-FWD'
+        : firstUser.includes('CASE-HARNESS-REV')
+          ? 'CASE-HARNESS-REV'
+          : 'background';
     const index = (counts.get(key) ?? 0) + 1;
     counts.set(key, index);
     captured.push({
@@ -124,6 +130,22 @@ const provider = http.createServer((req, res) => {
     if (key === 'EXACT-HARNESS-1' && index === 2) {
       // 第二次搜索同一个名字：此时它已在工具表里，不该再重载，也不该顺手把别的模糊匹配工具挂进来。
       toolCall(res, 'tool_search', { query: 'web_fetch' });
+      return;
+    }
+    if (key === 'CASE-HARNESS-FWD' && index === 1) {
+      toolCall(res, 'tool_search', { query: 'mcp_demo_Data_Sync' });
+      return;
+    }
+    if (key === 'CASE-HARNESS-FWD' && index === 2) {
+      toolCall(res, 'tool_search', { query: 'mcp_demo_data_sync' });
+      return;
+    }
+    if (key === 'CASE-HARNESS-REV' && index === 1) {
+      toolCall(res, 'tool_search', { query: 'mcp_demo_data_sync' });
+      return;
+    }
+    if (key === 'CASE-HARNESS-REV' && index === 2) {
+      toolCall(res, 'tool_search', { query: 'mcp_demo_Data_Sync' });
       return;
     }
     answer(res, '好。');
@@ -151,6 +173,7 @@ process.env.PI_MODELS_PATH = path.join(home, '.pi', 'agent', 'models.json');
 
 const { platform } = await import('../src/server.js');
 const { buildExtensions, TOOL_SEARCH_TRUNCATED_HINT } = await import('../src/plugins/index.js');
+const { mcpTools, sanitizeMcpToolName } = await import('../src/plugins/mcp.js');
 
 const extensions = buildExtensions(platform);
 const ctx = BACKGROUND_CONTEXT;
@@ -341,4 +364,119 @@ test('真 harness：tool_search(web_fetch) 下一轮请求只新增 web_fetch，
   const modelTools = doc?.modelTools;
   const addList = Array.isArray(modelTools) ? modelTools : (modelTools?.add ?? []);
   assert.deepEqual([...addList].sort(), ['web_fetch']);
+});
+
+test('tool_search 同名大小写变体：已加载变体不得遮住延迟列表里的精确匹配 (#1194)', async () => {
+  const upperName = sanitizeMcpToolName('demo', 'Data_Sync');
+  const lowerName = sanitizeMcpToolName('demo', 'data_sync');
+  assert.equal(upperName, 'mcp_demo_Data_Sync');
+  assert.equal(lowerName, 'mcp_demo_data_sync');
+  const upper = { ...stubTool(upperName, 'sync upper payload'), deferred: true };
+  const lower = { ...stubTool(lowerName, 'sync lower payload'), deferred: true };
+
+  // 1) 两个工具都未加载时，精确搜索仍正确区分
+  const bothDeferred = fakeApi({ tools: [toolSearch, bash], deferred: [upper, lower, browserNetwork] });
+  const pickUpper = await toolSearch.execute({ query: upperName }, bothDeferred, ctx);
+  assert.deepEqual(loadedOf(pickUpper), [upperName]);
+  assert.deepEqual(pickUpper.control?.addTools, [upperName]);
+  const pickLower = await toolSearch.execute({ query: lowerName }, bothDeferred, ctx);
+  assert.deepEqual(loadedOf(pickLower), [lowerName]);
+  assert.deepEqual(pickLower.control?.addTools, [lowerName]);
+
+  // 2) 先加载 mcp_demo_Data_Sync，再精确搜 mcp_demo_data_sync → 必须载入后者，不能被前者遮住
+  const upperOfferedApi = fakeApi({ tools: [toolSearch, bash, upper], deferred: [lower, browserNetwork] });
+  const loadLower = await toolSearch.execute({ query: lowerName }, upperOfferedApi, ctx);
+  assert.deepEqual(loadedOf(loadLower), [lowerName], '已加载 Data_Sync 不应遮住延迟的 data_sync');
+  assert.deepEqual(loadLower.control?.addTools, [lowerName]);
+  assert.match(textResult(loadLower), /Loaded 1 tool\./);
+  assert.match(textResult(loadLower), /^- mcp_demo_data_sync: sync lower payload$/m);
+
+  // 再精确搜已加载的 mcp_demo_Data_Sync → 提示已在工具表，不重复载入也不载入 data_sync
+  const repeatUpper = await toolSearch.execute({ query: upperName }, upperOfferedApi, ctx);
+  assert.equal(repeatUpper.control, undefined);
+  assert.deepEqual(loadedOf(repeatUpper), []);
+  assert.match(textResult(repeatUpper), /未找到新的延迟工具，但以下工具已在当前可用工具列表中，可直接调用（无需 tool_search）：/);
+  assert.match(textResult(repeatUpper), /^- mcp_demo_Data_Sync: /m);
+  assert.equal(textResult(repeatUpper).includes(`- ${lowerName}:`), false);
+
+  // 3) 逆序：先加载 mcp_demo_data_sync，再精确搜 mcp_demo_Data_Sync → 必须载入前者
+  const lowerOfferedApi = fakeApi({ tools: [toolSearch, bash, lower], deferred: [upper, browserNetwork] });
+  const loadUpper = await toolSearch.execute({ query: upperName }, lowerOfferedApi, ctx);
+  assert.deepEqual(loadedOf(loadUpper), [upperName], '已加载 data_sync 不应遮住延迟的 Data_Sync');
+  assert.deepEqual(loadUpper.control?.addTools, [upperName]);
+  assert.match(textResult(loadUpper), /Loaded 1 tool\./);
+  assert.match(textResult(loadUpper), /^- mcp_demo_Data_Sync: sync upper payload$/m);
+
+  // 4) 跨列表歧义（查询大小写与两处都不同）→ 不应误报「未找到新的延迟工具」，应回退上游路径载入剩余延迟工具
+  const crossAmbiguous = await toolSearch.execute({ query: 'MCP_DEMO_DATA_SYNC' }, upperOfferedApi, ctx);
+  assert.deepEqual(loadedOf(crossAmbiguous), [lowerName], '跨列表无精确匹配时应回退上游路径');
+  assert.deepEqual(crossAmbiguous.control?.addTools, [lowerName]);
+
+  // 5) 仅存在大小写不同且已在工具表里的那一个时，原有「已在工具表」提示行为不变
+  const onlyUpperOffered = fakeApi({ tools: [toolSearch, bash, upper], deferred: [browserNetwork] });
+  const ciOnlyOffered = await toolSearch.execute({ query: lowerName }, onlyUpperOffered, ctx);
+  assert.equal(ciOnlyOffered.control, undefined);
+  assert.deepEqual(loadedOf(ciOnlyOffered), []);
+  assert.match(textResult(ciOnlyOffered), /已在当前可用工具列表中，可直接调用/);
+  assert.match(textResult(ciOnlyOffered), /^- mcp_demo_Data_Sync: /m);
+});
+
+test('真 harness：先加载 mcp_demo_Data_Sync 再搜 mcp_demo_data_sync（及逆序）均能加入工具表 (#1194)', async () => {
+  const upperName = sanitizeMcpToolName('demo', 'Data_Sync');
+  const lowerName = sanitizeMcpToolName('demo', 'data_sync');
+  const upper = { ...stubTool(upperName, 'sync upper payload'), deferred: true };
+  const lower = { ...stubTool(lowerName, 'sync lower payload'), deferred: true };
+  const prevLen = mcpTools.length;
+  mcpTools.push(upper, lower);
+  try {
+    const runCase = async (key: 'CASE-HARNESS-FWD' | 'CASE-HARNESS-REV', first: string, second: string) => {
+      const bot = platform.store.createBot({
+        name: `CaseHarness-${key}`,
+        model: { provider: 'fake', modelId: 'fake-exact' },
+      });
+      const dm = await platform.ensureDmThread(bot.id);
+      const conversationId = String(dm.id);
+      const handle = await platform.harnessInstance.conversation(dm.id, ctx);
+      assert.ok(handle);
+
+      await handle.submit({ type: 'input', content: `${key} 依次载入两个大小写变体` }, ctx);
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline) {
+        const state = await platform.liveState(conversationId);
+        if (!state.running && captured.filter((c) => c.key === key).length >= 3) break;
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+
+      const reqs = captured.filter((c) => c.key === key).slice(0, 3);
+      assert.equal(reqs.length, 3, `${key}: 应当发生三轮模型请求`);
+      const [r1, r2, r3] = reqs;
+      assert.equal(r1.tools.includes(first), false, `${key}: 初始请求不应含 ${first}`);
+      assert.equal(r1.tools.includes(second), false, `${key}: 初始请求不应含 ${second}`);
+
+      assert.deepEqual(
+        r2.tools.filter((name) => !r1.tools.includes(name)),
+        [first],
+        `${key}: 第 1 次精确搜索后只应新增 ${first}`,
+      );
+      assert.deepEqual(
+        r3.tools.filter((name) => !r2.tools.includes(name)),
+        [second],
+        `${key}: 第 2 次精确搜索后应新增 ${second}（不被已加载的 ${first} 遮住）`,
+      );
+      assert.ok(
+        r3.toolMessages.some((m) => m.includes(`Loaded 1 tool.`) && m.includes(`- ${second}:`)),
+        `${key}: 第 2 次搜索工具回执应载入 ${second}: ${JSON.stringify(r3.toolMessages)}`,
+      );
+
+      const doc = await platform.harnessInstance.snapshot(AgentDoc, dm.id, ctx);
+      const modelTools = doc?.modelTools;
+      const addList = Array.isArray(modelTools) ? modelTools : (modelTools?.add ?? []);
+      assert.deepEqual([...addList].sort(), [lowerName, upperName].sort());
+    };
+
+    await runCase('CASE-HARNESS-FWD', upperName, lowerName);
+    await runCase('CASE-HARNESS-REV', lowerName, upperName);
+  } finally {
+    mcpTools.splice(prevLen);
+  }
 });
