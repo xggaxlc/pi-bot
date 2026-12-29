@@ -215,6 +215,7 @@ test/server-auth.test.ts
 test/server-hardening.test.ts
 test/server-host-guard.test.ts
 test/server-write-guard.test.ts
+test/session-tool-removal.test.ts
 test/settings-compaction-override.test.ts
 test/settings-thinking.test.ts
 test/settings-tools.test.ts

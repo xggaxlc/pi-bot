@@ -1,6 +1,12 @@
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../prompts/render.js';
-import { SWARM_COORDINATOR_BLOCKED_TOOLS } from './session-kind.js';
+import {
+  SWARM_COORDINATOR_BLOCKED_TOOLS,
+  isRoutineWorkerSession,
+  isSwarmCoordinatorSession,
+  isSwarmMemberSession,
+  isTaskOrSubagentSession,
+} from './session-kind.js';
 
 export interface ToolCapabilityItem {
   /** Single tool name or multiple tool names grouped together (e.g. ['read', 'write', 'edit']) */
@@ -88,8 +94,10 @@ export function rigidBehaviorGuidelines(dataDir: string): string {
 
 /** 某一类会话对能力清单的改写：去掉在那里一定会被拒的工具，或换一句更准确的说明。 */
 export interface CapabilityView {
-  /** 不进清单的工具名（请求体里仍可能有它，但在这类会话里调用必被拒）。 */
+  /** 不进能力清单的工具名；其中不在 `hideOnly` 里的也会从请求体工具表移除（见 `removedToolNamesForView`）。 */
   omit?: ReadonlySet<string>;
+  /** `omit` 里只在提示词清单隐藏、仍保留在工具表 / 延迟候选里的工具名（如有参数或条件才拒的工具）。 */
+  hideOnly?: ReadonlySet<string>;
   /** 按工具名替换说明（只对单工具条目生效）。 */
   summaries?: Readonly<Record<string, string>>;
 }
@@ -136,13 +144,16 @@ export const ROUTINE_SESSION_CAPABILITY_VIEW: CapabilityView = {
     'swarm_read',
     'swarm_status',
   ]),
+  // extensions-mgmt.ts 的 guardSession 只拒 sw: / swc:；sched: 的 ext_* 仅部分受审批约束，不是必被拒 → 只隐藏不移除。
+  hideOnly: new Set(['ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage']),
   summaries: { routine_list: renderPrompt('kernel/capabilities-routine-list') },
 };
 
 /**
  * 工单会话与分身会话的能力清单（D260）：只去掉**代码里确实会拒**的协作工具，别的不动。
  *
- * 清单省略不等于从请求体移除，调用仍必被拒（与定时会话同一取舍，见 D230.3）。
+ * 清单省略的工具同时经 `AgentChange.tools.remove` 从请求体移除（omit 减去 hideOnly），执行期守卫原样保留。
+ * 旧取舍 D230.3（只在清单省略、工具留在请求体里）已由「直接从请求体移除必被拒工具」取代。
  *
  * - `spawn_subagent` / `assign_task` / `send_message` / `message_task`：工单与分身里一律拒；
  * - `stop_all_work` / `share_workspace`：已在非主对话拒绝（`bot-comm.ts` / `workspace-share.ts`）。
@@ -215,6 +226,29 @@ export const SWARM_MEMBER_CAPABILITY_VIEW: CapabilityView = {
     'skill_promote',
   ]),
 };
+
+/** 按会话身份选出与 `buildThreadInstructions` 完全一致的能力视图。 */
+export function capabilityViewForThread(thread: { kind: string; taskId?: string }): CapabilityView | undefined {
+  if (thread.kind === 'dm') return DM_SESSION_CAPABILITY_VIEW;
+  if (thread.kind !== 'task') return undefined;
+  if (isRoutineWorkerSession(thread)) return ROUTINE_SESSION_CAPABILITY_VIEW;
+  if (isSwarmMemberSession(thread)) return SWARM_MEMBER_CAPABILITY_VIEW;
+  if (isSwarmCoordinatorSession(thread)) return SWARM_COORDINATOR_CAPABILITY_VIEW;
+  if (isTaskOrSubagentSession(thread)) return TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW;
+  return undefined;
+}
+
+/** 从工具表真正移除的名字：`omit` 减去 `hideOnly`，排序去重（唯一来源是 `omit`，不另写名单）。 */
+export function removedToolNamesForView(view: CapabilityView | undefined): string[] {
+  if (!view?.omit || view.omit.size === 0) return [];
+  const hideOnly = view.hideOnly;
+  return [...view.omit].filter((name) => !hideOnly?.has(name)).sort();
+}
+
+/** 某类会话需要从请求体工具表移除的名字（主对话返回 `[]`）。 */
+export function removedToolNamesForThread(thread: { kind: string; taskId?: string }): string[] {
+  return removedToolNamesForView(capabilityViewForThread(thread));
+}
 
 /**
  * Generate structured capability prompt lines based on available extensions and tools.

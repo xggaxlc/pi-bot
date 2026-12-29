@@ -73,7 +73,7 @@
 (48/2500 字符)
 </user-profile>
 
-=== system · skills（810 字符）===
+=== system · skills（702 字符）===
 <skills>
 可用技能（会话快照，不含隐藏技能；任务匹配某技能时先 skill_read 读全文或附属文件再按步骤做，新增或漏掉的请先 `tool_search` 技能列表）：
 用户用 `/skill:<name>` 显式调用技能时，输入里会出现 `<skill name="…">` 块——那是用户本轮要求你执行的技能指令，必须遵循并动手（不是背景资料）；先一句话说明将按该技能执行，再按它的步骤做。
@@ -82,7 +82,6 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 - fast-coding (builtin): 单兵快速编码与排障工作流：修改 1–3 个文件、定位单点 Bug 或补回归测试前先读；需多模块并行改用 subagent-coding。
 - plugin-author (builtin): Pi-Bot 插件开发指南：开发、测试与热部署 Cordis 全栈内核插件（服务组合、双栖工具、路由、渠道与 UI 插槽）。
-- subagent-coding (builtin): 分身协同与并行编码工作流：拆多线开发、隔离调研或独立审校调 spawn_subagent 前先读；只在主对话可用（任务/分身/定时/Swarm 会话禁用）。
 - swarm (builtin): Swarm 多成员编排：主对话明确要求或 /skill 调用时 create，独立协调者会话（swc:<swarmId>）驱动，按块并行、直接交接、复用成员与受控分裂，最终验收 close。
 </skills>
 
@@ -152,7 +151,7 @@
 </guidelines>
 </instructions>
 
-=== tools（25 个，紧凑 JSON 13857 字符；下面是格式化后的同一份）===
+=== tools（21 个，紧凑 JSON 11657 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -667,101 +666,6 @@
   {
     "type": "function",
     "function": {
-      "name": "assign_task",
-      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。任务会话和分身会话里不能用，自己把活做完；定时任务的剩下交主对话。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "to": {
-            "type": "string",
-            "description": "目标 Bot id，先 tool_search 查 Bot 列表。"
-          },
-          "title": {
-            "type": "string",
-            "description": "一句话标题。"
-          },
-          "spec": {
-            "type": "string",
-            "description": "任务书，必须自包含：要什么、验收标准、相关路径；对方看不到当前会话。"
-          },
-          "priority": {
-            "type": "string",
-            "description": "low / normal / high，默认 normal。"
-          }
-        },
-        "required": [
-          "to",
-          "title",
-          "spec"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "stop_all_work",
-      "description": "停掉本 Bot 发起的全部任务与分身，含它们的下游。只在主对话里、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string",
-            "description": "可选，记下来的停止原因。"
-          }
-        },
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "spawn_subagent",
-      "description": "开私有分身并立刻返回，跑完回到本会话。任务会话、分身会话和定时任务里不能调用；spec 必须自包含。插话默认直接打断当前轮，温和传 steer/followUp。调用后对用户说“已转到后台，完成后会回来”，然后停止。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "spec": {
-            "type": "string",
-            "description": "自包含的任务说明或追加要求：目标、现状、相关文件；分身看不到当前会话。"
-          },
-          "title": {
-            "type": "string",
-            "description": "一句话标题，显示在工作卡上。"
-          },
-          "done": {
-            "type": "string",
-            "description": "做完的判据，写给分身看。"
-          },
-          "continueId": {
-            "type": "string",
-            "description": "向运行中分身插话（默认打断当前轮立即处理，可配 mode 选 steer/followUp），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。"
-          },
-          "mode": {
-            "type": "string",
-            "description": "仅运行中插话生效：interrupt 打断当前轮并立即处理（默认）；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。"
-          },
-          "model": {
-            "type": "string",
-            "description": "可选，指定分身使用的模型（如 provider/modelId 或模型 id）；省略则继承当前 Bot 的模型。"
-          },
-          "thinkingLevel": {
-            "type": "string",
-            "description": "可选，思考等级：off / minimal / low / medium / high / xhigh / max；省略则继承当前 Bot 的思考等级。"
-          }
-        },
-        "required": [
-          "spec"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "list_tasks",
       "description": "列本 Bot 的任务；传 botId 可查指定 Bot 的（跨 Bot 查询，只在确实需要时用）。按 status 过滤能看哪些在跑、已完成或卡住。",
       "parameters": {
@@ -795,35 +699,6 @@
         },
         "required": [
           "taskId"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "send_message",
-      "description": "给另一个 Bot 的主对话发一条单向消息，两边各留一份。知会、提问或移交一次说清。任务会话和分身会话里不能用。收到同伴答复或完成告知后，不要再客套或追评，避免来回互发。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "to": {
-            "type": "string",
-            "description": "目标 Bot id。"
-          },
-          "text": {
-            "type": "string",
-            "description": "消息正文。"
-          },
-          "mode": {
-            "type": "string",
-            "description": "steer 立刻改计划，followUp 等这一轮结束；默认 steer。"
-          }
-        },
-        "required": [
-          "to",
-          "text"
         ],
         "additionalProperties": false
       }
