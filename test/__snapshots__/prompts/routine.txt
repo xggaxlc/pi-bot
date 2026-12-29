@@ -73,7 +73,7 @@
 (48/2500 字符)
 </user-profile>
 
-=== system · skills（810 字符）===
+=== system · skills（702 字符）===
 <skills>
 可用技能（会话快照，不含隐藏技能；任务匹配某技能时先 skill_read 读全文或附属文件再按步骤做，新增或漏掉的请先 `tool_search` 技能列表）：
 用户用 `/skill:<name>` 显式调用技能时，输入里会出现 `<skill name="…">` 块——那是用户本轮要求你执行的技能指令，必须遵循并动手（不是背景资料）；先一句话说明将按该技能执行，再按它的步骤做。
@@ -82,11 +82,10 @@
 - snapshot-long (agents): 一个描述写得比较长的技能，用来验证技能索引里的描述截断（INDEX_DESCRIPTION_LIMIT）不会悄悄变化，也让这一段有稳定的长度可以进预算对账。
 - fast-coding (builtin): 单兵快速编码与排障工作流：修改 1–3 个文件、定位单点 Bug 或补回归测试前先读；需多模块并行改用 subagent-coding。
 - plugin-author (builtin): Pi-Bot 插件开发指南：开发、测试与热部署 Cordis 全栈内核插件（服务组合、双栖工具、路由、渠道与 UI 插槽）。
-- subagent-coding (builtin): 分身协同与并行编码工作流：拆多线开发、隔离调研或独立审校调 spawn_subagent 前先读；只在主对话可用（任务/分身/定时/Swarm 会话禁用）。
 - swarm (builtin): Swarm 多成员编排：主对话明确要求或 /skill 调用时 create，独立协调者会话（swc:<swarmId>）驱动，按块并行、直接交接、复用成员与受控分裂，最终验收 close。
 </skills>
 
-=== system · instructions（4304 字符）===
+=== system · instructions（4088 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -131,9 +130,9 @@
 - 要让用户看到图、视频或文件（截图、录屏、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（主对话、任务会话或定时任务的执行会话）。
 - 投递成功后才能在回复里说「上图 / 附件 / 截图见上」；工具报错就是没发出去（会话里什么都没有），先解决原因或如实告诉用户，不要说已经发了。
 ## 凭据与密钥
-- 禁止让用户在聊天里发送密码、API Key 或 Token 明文；需要凭据时调用 request_secret，把用途和落盘影响等说明直接填进卡片 reason（≤ 500 字），弹卡后就地收尾等待提交，不要在聊天正文复述或再补一句。
+- 禁止让用户在聊天里发送密码、API Key 或 Token 明文；需要凭据时把用途和所需变量名写进本次结果里说明。
 - 查已有凭据名先 `tool_search`（关键词 `secret` 或 `凭据`）；已保存的凭据会在本对话的 `bash` 执行时注入为 `$KEY_NAME` 环境变量（跟随会话执行环境：本机或远程机器），直接使用，切勿打印或查看明文。
-- 边界：request_secret 仅在主对话或群聊可用（分身、任务会话、定时任务中无法弹窗，缺少凭据时请在结果中写明所需变量名）；只注入当前对话绑定的执行环境，不注入 `remote_bash` 指向的其它机器。
+- 边界：缺少凭据时请在结果中写明所需变量名；凭据只注入当前对话绑定的执行环境，不注入其它远程机器的执行环境。
 </capabilities>
 <environment>
 当前工作目录：<DATA>/bots/<BOT_DEV>/home
@@ -142,7 +141,6 @@
 平台所有合法能力均通过上述工具提供。工具列表里没有的能力，先 `tool_search`（名字或用途）；查到的从下一轮可用。没有结果就告诉用户做不到，不要编调用。可以读平台源码来搞清楚行为（读源码或工作区规则的折叠章节优先用 read，少用 bash）；但不要私自修改系统数据目录（`<DATA>` 下的 Bot 配置、记忆、runtime 数据库），除非用户明确要求。涉及敏感操作或工作区外路径时受平台安全策略约束：被策略拒绝的操作不要试图绕过，触发审批挂起时停止重试并简短告知用户等待确认。已知路径读/搜/列目录优先用 read/grep/glob/list_dir，少用 bash 跑 cat/sed/grep；无依赖的只读工具调用尽量同一轮并发发出。
 工具参数照 schema 逐项填：字段名原样抄，必填项一个都不能少 —— `todo_update` 写 `complete` 不是 `completed`，`action` 不给就是缺参。
 记忆的替换与删除靠 `oldText` 定位原文，没有 `newText`，也不是 snake_case 的 `old_text`。
-`report_to_user` 只传 `text` 与 `kind`：选项写 `options`，连问写 `questions`，不要自造 `question`，更不要把选项和 `text` 混着编。
 调远程机器一律带 `machine`（机器 id）：缺了平台不会猜，也不会退回本机执行。
 ## 对话对象
 - 每条输入消息外层的 `<event kind="...">` 标签标明来源：只有 `kind="user_message"`（`sender="human_user"`）是真实用户本人发言；`kind="task_spec"` 是同伴 Bot 派给你的任务，交付可供对方转述的技术结论；`kind="task_append"` 是任务执行中派单方追加的要求；`kind="bot_message"` 是同伴的单向传话；`kind="work_receipt"` / `kind="work_batch"` 是你派出的任务或分身送回的回执；`kind="routine_wake"` 是你自己的定时任务送来的结果；`kind="followup_wake"` 是预定跟进提醒；`kind="webhook_inbox"` 是外部 Webhook 收件箱；`kind="external_message"` 是外部经 MCP 传来的单向消息；`kind="task_card"` 是主对话里已收发任务的简短知情记录，仅作上下文感知，除非后续对话需要否则不要主动读取详情；`kind="swarm_closed"` / `kind="swarm_stalled"` 是后台 Swarm 收口或疑似停滞时的自动通知回执。
@@ -153,7 +151,7 @@
 </guidelines>
 </instructions>
 
-=== tools（26 个，紧凑 JSON 14307 字符；下面是格式化后的同一份）===
+=== tools（21 个，紧凑 JSON 10147 字符；下面是格式化后的同一份）===
 [
   {
     "type": "function",
@@ -668,101 +666,6 @@
   {
     "type": "function",
     "function": {
-      "name": "assign_task",
-      "description": "派一个任务给另一个 Bot，在它自己的窗口里跑完并自动回执；派完立刻返回，结果会回到这个会话。任务会话和分身会话里不能用，自己把活做完；定时任务的剩下交主对话。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "to": {
-            "type": "string",
-            "description": "目标 Bot id，先 tool_search 查 Bot 列表。"
-          },
-          "title": {
-            "type": "string",
-            "description": "一句话标题。"
-          },
-          "spec": {
-            "type": "string",
-            "description": "任务书，必须自包含：要什么、验收标准、相关路径；对方看不到当前会话。"
-          },
-          "priority": {
-            "type": "string",
-            "description": "low / normal / high，默认 normal。"
-          }
-        },
-        "required": [
-          "to",
-          "title",
-          "spec"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "stop_all_work",
-      "description": "停掉本 Bot 发起的全部任务与分身，含它们的下游。只在主对话里、用户要求全部停止时用；不停定时任务，不停别人派来的，不可撤销。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "reason": {
-            "type": "string",
-            "description": "可选，记下来的停止原因。"
-          }
-        },
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "spawn_subagent",
-      "description": "开私有分身并立刻返回，跑完回到本会话。任务会话、分身会话和定时任务里不能调用；spec 必须自包含。插话默认直接打断当前轮，温和传 steer/followUp。调用后对用户说“已转到后台，完成后会回来”，然后停止。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "spec": {
-            "type": "string",
-            "description": "自包含的任务说明或追加要求：目标、现状、相关文件；分身看不到当前会话。"
-          },
-          "title": {
-            "type": "string",
-            "description": "一句话标题，显示在工作卡上。"
-          },
-          "done": {
-            "type": "string",
-            "description": "做完的判据，写给分身看。"
-          },
-          "continueId": {
-            "type": "string",
-            "description": "向运行中分身插话（默认打断当前轮立即处理，可配 mode 选 steer/followUp），或把已结束（完成/失败/超时/取消）的分身在原分身会话里重新拉起接着做下一轮；填该分身最新一轮的 runId（sa…），优先续用而非重开。"
-          },
-          "mode": {
-            "type": "string",
-            "description": "仅运行中插话生效：interrupt 打断当前轮并立即处理（默认）；steer 在下一个工具边界改计划；followUp 等这一轮结束再说。"
-          },
-          "model": {
-            "type": "string",
-            "description": "可选，指定分身使用的模型（如 provider/modelId 或模型 id）；省略则继承当前 Bot 的模型。"
-          },
-          "thinkingLevel": {
-            "type": "string",
-            "description": "可选，思考等级：off / minimal / low / medium / high / xhigh / max；省略则继承当前 Bot 的思考等级。"
-          }
-        },
-        "required": [
-          "spec"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "list_tasks",
       "description": "列本 Bot 的任务；传 botId 可查指定 Bot 的（跨 Bot 查询，只在确实需要时用）。按 status 过滤能看哪些在跑、已完成或卡住。",
       "parameters": {
@@ -849,152 +752,6 @@
         },
         "required": [
           "path"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "report_to_user",
-      "description": "主对话与 Swarm 协调者工作会话仅限挂决定卡（kind:'decision'，其它会拒）；任务/分身可报进展/阻塞/结果或挂决定卡（text 最多 500 字）。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string",
-            "description": "进展概要或决定卡问题概要，最多 500 字（长背景先发在普通回复里）。"
-          },
-          "kind": {
-            "type": "string",
-            "description": "progress（任务/分身默认）/ result / decision（主对话与协调者工作会话只用此项）/ blocked / plan_change。"
-          },
-          "options": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "description": "可选选项 id。"
-                },
-                "label": {
-                  "type": "string",
-                  "description": "选项标题，最多 40 字。"
-                },
-                "description": {
-                  "type": "string",
-                  "description": "可选的简短补充说明，最多 120 字。"
-                },
-                "recommended": {
-                  "type": "boolean",
-                  "description": "是否推荐，最多一个 true。"
-                }
-              },
-              "required": [
-                "label"
-              ],
-              "additionalProperties": false
-            },
-            "description": "decision 用的 2–4 个选项，每项 { label, description?, recommended? }，最多一个 recommended。"
-          },
-          "multiSelect": {
-            "type": "boolean",
-            "description": "仅 kind 为 decision 时可用；为 true 时允许用户多选。"
-          },
-          "questions": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string",
-                  "description": "可选问题 id（如 q1）。"
-                },
-                "prompt": {
-                  "type": "string",
-                  "description": "这一题的问题正文，最多 500 字。"
-                },
-                "options": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "properties": {
-                      "id": {
-                        "type": "string",
-                        "description": "可选选项 id。"
-                      },
-                      "label": {
-                        "type": "string",
-                        "description": "选项标题，最多 40 字。"
-                      },
-                      "description": {
-                        "type": "string",
-                        "description": "可选的简短补充说明，最多 120 字。"
-                      },
-                      "recommended": {
-                        "type": "boolean",
-                        "description": "是否推荐，最多一个 true。"
-                      }
-                    },
-                    "required": [
-                      "label"
-                    ],
-                    "additionalProperties": false
-                  },
-                  "description": "该题的 2–4 个选项。"
-                },
-                "multiSelect": {
-                  "type": "boolean",
-                  "description": "该题是否允许用户多选。"
-                }
-              },
-              "required": [
-                "prompt",
-                "options"
-              ],
-              "additionalProperties": false
-            },
-            "description": "decision 一次提 1–4 个相关问题；传入 questions 时不要再传顶层 options 或 multiSelect。"
-          },
-          "level": {
-            "type": "string",
-            "description": "已废弃，传了也会被忽略。"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "additionalProperties": false
-      }
-    }
-  },
-  {
-    "type": "function",
-    "function": {
-      "name": "request_secret",
-      "description": "弹凭据卡收密码或密钥，存隔离库并注入本对话 bash（本机或远程执行环境）。原因填 reason，弹卡后即止；查已有凭据可通过 tool_search 搜 secret。",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "name": {
-            "type": "string",
-            "description": "注入本对话 bash 的环境变量名（跟随会话执行环境：本机或远程机器；大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）。"
-          },
-          "label": {
-            "type": "string",
-            "description": "卡片展示的凭据标题（最多 120 字符，例如「GitHub Personal Access Token」）。"
-          },
-          "reason": {
-            "type": "string",
-            "description": "向用户说清为什么需要该凭据、用途及落盘等必要影响（≤ 500 字，直接在卡片内展示）。"
-          }
-        },
-        "required": [
-          "name",
-          "label",
-          "reason"
         ],
         "additionalProperties": false
       }

@@ -141,9 +141,17 @@ test('system 里点过名的工具，除「需要先 tool_search 才可用」索
 });
 
 test('延迟的那一档不在快照的请求体里（32 个），常驻的那一档在，且延迟清单在索引中点名（D241）', async () => {
-  const { ROUTINE_SESSION_CAPABILITY_VIEW, TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW } = await import(
+  const { removedToolNamesForThread, ROUTINE_SESSION_CAPABILITY_VIEW, TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW } = await import(
     '../src/runtime/capabilities.js'
   );
+  // 各快照场景对应的会话身份（与 scripts/prompt-snapshot.ts 的场景构造一致），用于算实际移除集（omit 减去 hideOnly）。
+  const scenarioThread: Record<(typeof SCENARIOS)[number], { kind: string; taskId?: string }> = {
+    'assistant-dm': { kind: 'dm' },
+    'dev-dm': { kind: 'dm' },
+    subagent: { kind: 'task', taskId: 'sa-snapshot' },
+    'work-order': { kind: 'task', taskId: 'task-snapshot' },
+    routine: { kind: 'task', taskId: 'sched:snapshot' },
+  };
   const deferred = [
     'routine_create',
     'routine_update',
@@ -219,8 +227,10 @@ test('延迟的那一档不在快照的请求体里（32 个），常驻的那�
         assert.ok(mentions(deferredIndex, name), `${scenario}: ${name} 必须在延迟工具索引中点名供模型发现（D241）`);
       }
     }
+    // 常驻工具中已被本会话真正移除的必须不在请求体 offered；其余常驻工具仍必须在 offered（不放宽非移除项）。
+    const removedForScenario = new Set(removedToolNamesForThread(scenarioThread[scenario]));
     for (const name of resident) {
-      assert.ok(offered.has(name), `${scenario}: ${name} 必须常驻`);
+      assert.equal(offered.has(name), !removedForScenario.has(name), `${scenario}: ${name} 常驻/移除状态不符`);
     }
     // 延迟工具没有独立入口：提示词里必须留着那句「先 tool_search」。
     assert.ok(system.includes('先 `tool_search`'), `${scenario}: 少了那句「列表里没有的先 tool_search」`);

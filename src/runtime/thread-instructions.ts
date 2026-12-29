@@ -1,4 +1,4 @@
-import type { AgentChange, Extension } from '@earendil-works/pi-durable';
+import type { AgentChange, Extension, ToolRegistration } from '@earendil-works/pi-durable';
 import { DEFAULTS, PATHS } from '../config.js';
 import type { AcpConfigFile } from '../contracts/acp.js';
 import type { McpConfigFile } from '../contracts/mcp.js';
@@ -7,12 +7,9 @@ import { resolveSettings } from '../domain/settings.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../domain/types.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
-  DM_SESSION_CAPABILITY_VIEW,
-  ROUTINE_SESSION_CAPABILITY_VIEW,
-  SWARM_COORDINATOR_CAPABILITY_VIEW,
-  SWARM_MEMBER_CAPABILITY_VIEW,
-  TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW,
   type CapabilityView,
+  capabilityViewForThread,
+  removedToolNamesForView,
   renderCapabilityPrompt,
   rigidBehaviorGuidelines,
 } from './capabilities.js';
@@ -21,7 +18,6 @@ import {
   isSubagentSession,
   isSwarmCoordinatorSession,
   isSwarmMemberSession,
-  isTaskOrSubagentSession,
 } from './session-kind.js';
 
 /**
@@ -190,21 +186,11 @@ export function buildThreadInstructions(params: {
   const { bot, thread, extensions, cwd, facts } = params;
   const blocks: string[] = [];
 
+  const capabilityView = capabilityViewForThread(thread);
+  const removed = new Set(removedToolNamesForView(capabilityView));
   const routineSession = thread.kind === 'task' && isRoutineWorkerSession(thread);
   const swarmMemberSession = thread.kind === 'task' && isSwarmMemberSession(thread);
   const swarmCoordinatorSession = thread.kind === 'task' && isSwarmCoordinatorSession(thread);
-  const taskOrSubagentSession = thread.kind === 'task' && isTaskOrSubagentSession(thread);
-  const capabilityView = routineSession
-    ? ROUTINE_SESSION_CAPABILITY_VIEW
-    : swarmMemberSession
-      ? SWARM_MEMBER_CAPABILITY_VIEW
-      : swarmCoordinatorSession
-        ? SWARM_COORDINATOR_CAPABILITY_VIEW
-        : taskOrSubagentSession
-          ? TASK_OR_SUBAGENT_SESSION_CAPABILITY_VIEW
-          : thread.kind === 'dm'
-            ? DM_SESSION_CAPABILITY_VIEW
-            : undefined;
 
   const identityParts = [renderPrompt('kernel/identity', { bot: { name: bot.name, id: bot.id } })];
   if (facts.peers && shouldIncludePeers(thread, extensions, capabilityView)) identityParts.push(facts.peers);
@@ -247,7 +233,7 @@ export function buildThreadInstructions(params: {
     capabilityParts.push(renderPrompt('kernel/send-file'));
   }
   if (extensions.some((ext) => (ext.tools ?? []).some((tool) => tool?.name === 'request_secret'))) {
-    capabilityParts.push(renderPrompt('kernel/secrets'));
+    capabilityParts.push(renderPrompt(removed.has('request_secret') ? 'kernel/secrets-no-request' : 'kernel/secrets'));
   }
   // `share_workspace` 只在主对话写得出来（任务 / 分身 / 定时执行会话里必被拒），所以它的规则也只在这里出现：
   // 在那些会话里加一段用不上的规则，等于每一轮都白付一次预算。
@@ -271,7 +257,7 @@ export function buildThreadInstructions(params: {
     guidelineParts.push(rigidBehaviorGuidelines(PATHS.data));
     // 参数纪律紧跟在「先 `tool_search`」那句后面：同一件事的两半，读规则时按调用顺序看到。只在真的挂了工具
     // （`capabilityPrompt` 非空）时才渲染，没有工具的会话不为它付预算。
-    guidelineParts.push(renderPrompt('kernel/tool-args'));
+    guidelineParts.push(renderPrompt(removed.has('report_to_user') ? 'kernel/tool-args-no-report' : 'kernel/tool-args'));
   }
   guidelineParts.push(renderPrompt('kernel/conversation'));
   blocks.push(wrapXml('guidelines', guidelineParts));
@@ -296,12 +282,22 @@ export function buildAgentChange(params: {
 }): AgentChange {
   const { bot, thread, extensions, cwd, facts, model, thinkingLevel, supportedThinkingLevels, clampThinkingLevel } =
     params;
+  const removeNames = removedToolNamesForView(capabilityViewForThread(thread));
+  // `configure` 只取 ToolRegistration.name 存成字符串名单；传对象是因为 AgentChange.tools 的 TS 类型是 ToolRegistration。
+  // 未在本会话扩展里注册的延迟工具用同名占位对象即可（filterTools 只按 name 匹配）。
+  const byName = new Map<string, ToolRegistration>();
+  for (const ext of extensions) {
+    for (const tool of ext.tools ?? []) byName.set(tool.name, tool);
+  }
   return {
     model,
     // 思考档按**真正要用的那个模型**重钳（G-8）：备用模型的上限比主模型低时（比如只到 `medium`），
     // 写进 `pi.agent` 的必须是钳过的值，不是 `bot.yaml` 里那个主模型才支持的档。
     thinkingLevel: effectiveThinkingLevel(bot, model, supportedThinkingLevels, clampThinkingLevel, thinkingLevel),
     extensions,
+    ...(removeNames.length > 0
+      ? { tools: { remove: removeNames.map((name) => byName.get(name) ?? ({ name } as ToolRegistration)) } }
+      : {}),
     cwd,
     maxTurns: maxTurnsForBot(bot),
     instructions: buildThreadInstructions({ bot, thread, extensions, cwd, facts }),

@@ -264,6 +264,75 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
       async execute(rawArgs, api, context) {
         const args = (rawArgs ?? {}) as { query?: string; limit?: unknown };
         const limit = clampToolSearchLimit(args.limit);
+        const query = typeof args.query === 'string' ? args.query.trim() : '';
+
+        // 精确名快路径：query 去空白后唯一命中某个延迟工具名（先比大小写完全一致，再比不分大小写唯一）时
+        // 只载入这 1 个，避免上游 BM25 把名字相近的一串延迟工具一起塞进 modelTools.add。
+        // 已在当前工具表里的名字保持原有「已在工具表」提示，不重复载入，也不误挂别的模糊匹配。
+        // 读不到 agent（api.agent 抛错）或匹配有歧义时一律回退上游原路径，不改变默认 8 / 上限 12。
+        let prefetchedAgent: Awaited<ReturnType<typeof api.agent>> | undefined;
+        if (query) {
+          try {
+            prefetchedAgent = await api.agent(context);
+          } catch {
+            prefetchedAgent = undefined;
+          }
+          if (prefetchedAgent) {
+            const offered = (prefetchedAgent.tools ?? []).filter((candidate) => candidate.name !== tool.name);
+            const needleLower = query.toLowerCase();
+            const offeredCi = offered.filter((candidate) => candidate.name.toLowerCase() === needleLower);
+            const offeredExact = offeredCi.filter((candidate) => candidate.name === query);
+            const offeredPick =
+              offeredExact.length === 1
+                ? offeredExact[0]
+                : offeredExact.length === 0 && offeredCi.length === 1
+                  ? offeredCi[0]
+                  : undefined;
+            if (offeredPick) {
+              // 复用原有 matchOfferedTools 提示文案与列表格式（例如 query='bash' 同时提示 bash 与 remote_bash），
+              // 但不走上游 BM25，因此不会把别的模糊匹配延迟工具加进工具表。
+              const matches = matchOfferedTools(query, offered, limit);
+              if (matches.length > 0) {
+                const lines = matches.map((m) => `- ${m.name}: ${m.firstLine}`).join('\n');
+                const parts = [
+                  `未找到新的延迟工具，但以下工具已在当前可用工具列表中，可直接调用（无需 tool_search）：\n${lines}`,
+                ];
+                if (WEB_SEARCH_QUERY_RE.test(query)) parts.push(WEB_SEARCH_HINT);
+                return {
+                  output: [{ type: 'text' as const, text: parts.join('\n\n') }],
+                  details: { loaded: [] as string[] },
+                };
+              }
+            }
+
+            const deferredCi = (prefetchedAgent.deferred ?? []).filter(
+              (candidate) => candidate.name.toLowerCase() === needleLower,
+            );
+            const deferredExact = deferredCi.filter((candidate) => candidate.name === query);
+            const deferredPick =
+              deferredCi.length === 1
+                ? deferredCi[0]
+                : deferredExact.length === 1
+                  ? deferredExact[0]
+                  : undefined;
+            if (deferredPick) {
+              const firstLine = String(deferredPick.description ?? '')
+                .trim()
+                .split(/\r?\n/)[0];
+              return {
+                output: [
+                  {
+                    type: 'text' as const,
+                    text: `Loaded 1 tool. They are available from your next call:\n- ${deferredPick.name}: ${firstLine}`,
+                  },
+                ],
+                details: { loaded: [deferredPick.name] },
+                control: { addTools: [deferredPick.name] },
+              };
+            }
+          }
+        }
+
         const result = await tool.execute({ ...args, limit } as never, api, context);
         if ('kind' in result) return result;
         if (result.isError) return result;
@@ -277,11 +346,10 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
           };
         }
 
-        const query = String(args.query ?? '').trim();
         // `api.agent` 会抛错：拿不到当前可用工具列表时保留上游返回，别让一条本来成功的 `result` 跟着丢掉。
         let agent: Awaited<ReturnType<typeof api.agent>> | undefined;
         try {
-          agent = await api.agent(context);
+          agent = prefetchedAgent ?? (await api.agent(context));
         } catch {
           return result;
         }

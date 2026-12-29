@@ -8,6 +8,7 @@ import { renderSkillIndex } from '../../domain/skills-index.js';
 import { log } from './shared.js';
 import { toThreadModelRef, sameModel } from './types.js';
 import { fallbackRef } from './fallback.js';
+import { removedToolNamesForThread } from '../capabilities.js';
 import { agentChangeFor } from './prompt.js';
 import { thread } from './records.js';
 import type { ThreadServiceState } from './internal.js';
@@ -80,9 +81,20 @@ export async function freezeSkillIndex(state: ThreadServiceState, tx: Tx, conver
     log.warn(`skills index for ${botId} could not be rendered, keeping the previous snapshot: ${rendered.reason}`);
     return;
   }
+  const threadDoc = await tx.doc(AppThread, conversationId);
+  const withoutSpawnSubagent = removedToolNamesForThread(threadDoc).includes('spawn_subagent');
+  const text = withoutSpawnSubagent
+    ? rendered.index.text
+        .split('\n')
+        .filter((line) => !line.startsWith('- subagent-coding ('))
+        .join('\n')
+    : rendered.index.text;
   const doc = await tx.doc(AppSkills, conversationId);
-  doc.text = rendered.index.text;
-  doc.count = rendered.index.count;
+  doc.text = text;
+  // 去掉 subagent-coding 整行时同步重算技能条数（前两行是固定说明，不是 `- ` 技能行）。
+  doc.count = withoutSpawnSubagent && text !== rendered.index.text
+    ? text.split('\n').filter((line) => line.startsWith('- ')).length
+    : rendered.index.count;
   doc.namesOnly = rendered.index.namesOnly;
   doc.takenAt = Date.now();
 }
