@@ -280,6 +280,7 @@ registerKernelPluginRoot(path.resolve('kernel-plugins/webhooks'));
 const { createWebhooksSchema } = await import('../kernel-plugins/webhooks/server/schema.js');
 const { migrateLegacyWebhooksState } = await import('../kernel-plugins/webhooks/server/migrate.js');
 const { webhookSecretKey } = await import('../kernel-plugins/webhooks/server/db.js');
+const { WebhookInboxService } = await import('../kernel-plugins/webhooks/server/service.js');
 
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
 
@@ -761,6 +762,72 @@ test('临时性凭据写入失败时保留 secrets_pending 并支持下次启动
     pluginDb.prepare("SELECT value FROM webhook_meta WHERE key = 'migrated_legacy_v1'").get()?.value,
     '1',
   );
+});
+
+test('插件只对部分 Bot 启用时，未启用 Bot 的迁入事件保持 pending，启用后再投递', async () => {
+  const legacyDb = new DatabaseSync(':memory:');
+  createLegacyWebhookTables(legacyDb);
+  for (const botId of ['bot-on', 'bot-off', 'bot-off-acp']) {
+    legacyDb
+      .prepare(
+        `INSERT INTO webhook_endpoints (id, bot_id, name, source, secret_hash, created_at, updated_at)
+         VALUES (?, ?, 'Ep', 'generic', ?, 100, 100)`,
+      )
+      .run(`wh_${botId}`, botId, sha256Hex(`whsec_${botId}_0123456789`));
+    legacyDb
+      .prepare(
+        `INSERT INTO webhook_events (id, bot_id, endpoint_id, source, payload_json, created_at)
+         VALUES (?, ?, ?, 'generic', '{"ok":true}', 150)`,
+      )
+      .run(`whev_${botId}`, botId, `wh_${botId}`);
+  }
+  const pluginDb = new DatabaseSync(':memory:');
+  createWebhooksSchema(pluginDb);
+  const { scoped } = makeMemorySecrets();
+  const migrated = migrateLegacyWebhooksState({ webhooksDb: pluginDb, legacyBotDb: legacyDb, secrets: scoped });
+  assert.equal(migrated.migratedPendingEvents, 3);
+
+  const enabledBots = new Set(['bot-on']);
+  const delivered: string[] = [];
+  const startService = async () => {
+    const service = new WebhookInboxService({
+      db: pluginDb,
+      secrets: scoped,
+      getBot: (id) => ({ id, ...(id === 'bot-off-acp' ? { acpAgentId: 'acp' } : {}) }),
+      isEnabledForBot: (id) => enabledBots.has(id),
+      ensureDmThread: async (id) => ({ id: `dm-${id}` }) as never,
+      subscribe: () => {},
+      refreshBeforeDispatch: async () => {},
+      submitNativeInput: async (input) => {
+        delivered.push(input.conversationId);
+      },
+      inspectSubmission: async () => undefined,
+      // Same contract as KernelChannelService.enqueuePersistedAcpWake.
+      enqueuePersistedAcpWake: async (input) => {
+        if (!enabledBots.has(input.bot.id)) throw new Error('plugin not enabled for bot');
+        delivered.push(input.conversationId);
+      },
+      hasPersistedAcpWake: () => false,
+      log: { info() {}, warn() {} },
+    });
+    service.start();
+    for (const id of ['bot-on', 'bot-off', 'bot-off-acp']) await service.drainBotNow(id);
+    await service.stop();
+  };
+  const statusOf = (botId: string) =>
+    pluginDb.prepare('SELECT status FROM webhook_events WHERE id = ?').get(`whev_${botId}`)?.status;
+
+  await startService();
+  assert.deepEqual(delivered, ['dm-bot-on']);
+  assert.equal(statusOf('bot-on'), 'processed');
+  assert.equal(statusOf('bot-off'), 'pending');
+  assert.equal(statusOf('bot-off-acp'), 'pending');
+
+  enabledBots.add('bot-off').add('bot-off-acp');
+  await startService();
+  assert.deepEqual([...delivered].sort(), ['dm-bot-off', 'dm-bot-off-acp', 'dm-bot-on']);
+  assert.equal(statusOf('bot-off'), 'processed');
+  assert.equal(statusOf('bot-off-acp'), 'processed');
 });
 
 test('插件升级前已处于启用状态时，首次启动 apply 自动完成迁移', async () => {

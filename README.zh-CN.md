@@ -326,7 +326,7 @@ npm run bot doctor                      # 检查 Node.js 版本、sharp、数据
 自 v0.49.0 起，Webhook 收件箱已迁为默认停用的内置内核插件 `webhooks`（独立存储于 `plugin-data/webhooks/webhooks.db` 与 `secrets/plugins/webhooks.json`）。在界面启用插件（若升级前已启用则在首次启动时自动触发）：当 `webhooks.db` 内尚无端点且核心 `bot.db` 仍存在非空旧 `webhook_endpoints` 表时，插件会执行一次幂等迁移：
 - 将旧端点逐条迁入 `webhooks.db`（保留 ID、所属 Bot、名称、来源、启用状态、时间戳、`last_event_at`、`secret_hash` 与 `secret_prefix`，并将事件过滤 `events` 置为 `[]` 表示接收全部事件）。
 - 在校验 `sha256` 与 `secret_hash` 一致后，将 `<PI_BOT_DATA>/webhook-secrets.json` 中匹配的 HMAC 密钥迁入 `secrets/plugins/webhooks.json`（`0600`）。若旧文件缺失、不可读、为符号链接、损坏或某条密钥缺失/不匹配，端点记录仍会迁入（令牌鉴权不受影响，如需 HMAC 验签可在界面轮换密钥）。
-- 将旧 `bot.db` `webhook_events` 表中状态为 `pending` 的待处理事件一并迁入 `webhooks.db` 并在启动后自动投递；`processing`（在途）以及 `processed` / `failed`（历史）事件**不会**迁入，以避免重复投递或混入历史记录。
+- 将旧 `bot.db` `webhook_events` 表中状态为 `pending` 的待处理事件一并迁入 `webhooks.db` 并在启动后自动投递（插件未对其启用的 Bot，事件保持 `pending`，启用后随该 Bot 的下一个事件或插件下次启动投递）；`processing`（在途）以及 `processed` / `failed`（历史）事件**不会**迁入，以避免重复投递或混入历史记录。
 - 旧 `bot.db` 表与 `<PI_BOT_DATA>/webhook-secrets.json` 不会被修改或删除。
 - 若 `webhooks.db` 已有端点或 `webhook_meta` 已标记迁移完成则自动跳过；失败只记告警日志不阻塞启动，临时性读写失败会在下次启动重试。
 

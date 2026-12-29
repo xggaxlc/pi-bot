@@ -595,6 +595,8 @@ export class WebhookInboxService {
         markPendingWebhooksFailedForBot(this.deps.db, botId, '所属 Bot 不存在', this.now());
         break;
       }
+      // Keep events queued for bots outside the plugin scope (e.g. migrated ones); the next event or start picks them up.
+      if (!this.deps.isEnabledForBot(botId)) break;
 
       let batch: { batchId: string; events: WebhookEventRecord[] } | undefined;
       try {
