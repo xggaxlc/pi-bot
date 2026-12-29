@@ -1,5 +1,15 @@
 
 
+## v0.51.1 — 2026-12-29
+
+### 更新内容
+
+- **手机端弹窗左侧对齐**：任务/分身详情弹窗与历史话题弹窗在手机上，续行内容不再比标题缩进错位，左右对齐一致。
+- **内置 cc-remote 升级到 v0.2.1-beansmile.2**：内置远程连接程序更新到新版（六个平台的二进制及 SHA-256 校验值同步更新）。
+- **cc-remote 升级后需手动生效**：升级平台后，要在 cc-remote 设置页点「安装」，再点「保存并切换」，新版 cc-remote 才会生效。
+- fix(ui): align continuation rows in handoff and topic history dialogs on mobile (#1212)
+- chore(cc-remote): pin managed binary to v0.2.1-beansmile.2 (#1213)
+
 ## v0.51.0 — 2026-12-29
 
 ### 更新内容
