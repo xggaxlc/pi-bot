@@ -52,8 +52,9 @@ const log = createLogger('db');
  * - 24: widen partial index `idx_swarm_messages_review` to include `update` for rejected-to-pending_review transitions.
  * - 25: move `feishu_*` tables out of `bot.db` into `kernel-plugins/feishu`'s plugin database `feishu.db` (legacy tables left untouched for rollback safety).
  * - 26: add nullable `model_provider`, `model_id`, `model_name`, and `thinking_level` columns to `scheduled_tasks` for per-schedule execution overrides.
+ * - 27: move webhook inbox tables into built-in `webhooks` kernel plugin (`webhooks.db`).
  */
-export const BOT_DB_SCHEMA_VERSION = 26;
+export const BOT_DB_SCHEMA_VERSION = 27;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -390,44 +391,6 @@ export function migrateBotDb(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_follow_ups_status_fire ON follow_ups(status, fire_at);
     CREATE INDEX IF NOT EXISTS idx_follow_ups_conv ON follow_ups(conversation_id, status, fire_at);
     CREATE INDEX IF NOT EXISTS idx_follow_ups_bot ON follow_ups(bot_id, created_at);
-
-    -- 外部 Webhook 端点配置（密钥哈希与元数据）。
-    CREATE TABLE IF NOT EXISTS webhook_endpoints (
-      id TEXT PRIMARY KEY,
-      bot_id TEXT NOT NULL,
-      name TEXT NOT NULL DEFAULT '',
-      source TEXT NOT NULL DEFAULT 'generic',
-      secret_hash TEXT NOT NULL,
-      secret_prefix TEXT NOT NULL DEFAULT '',
-      enabled INTEGER NOT NULL DEFAULT 1,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL,
-      last_event_at INTEGER
-    );
-    CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_bot ON webhook_endpoints(bot_id, created_at);
-
-    -- 外部 Webhook 事件收件箱（202 快速入库 + 幂等去重 + 后台串行批处理）。
-    CREATE TABLE IF NOT EXISTS webhook_events (
-      id TEXT PRIMARY KEY,
-      bot_id TEXT NOT NULL,
-      endpoint_id TEXT NOT NULL,
-      source TEXT NOT NULL,
-      external_event_id TEXT,
-      event_type TEXT NOT NULL DEFAULT '',
-      headers_json TEXT NOT NULL DEFAULT '{}',
-      payload_json TEXT NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending',
-      batch_id TEXT,
-      attempts INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL,
-      processed_at INTEGER,
-      error TEXT NOT NULL DEFAULT ''
-    );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_dedup
-      ON webhook_events(bot_id, source, external_event_id)
-      WHERE external_event_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_webhook_events_pending
-      ON webhook_events(bot_id, status, created_at);
 
     -- 平台托管的启动后执行（bash / remote_bash / acp_run 的 background / waitSec 模式）。
     CREATE TABLE IF NOT EXISTS background_jobs (

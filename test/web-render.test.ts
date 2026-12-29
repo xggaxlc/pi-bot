@@ -223,7 +223,7 @@ test('报告块（`[任务 #]` 交付报告）：默认折叠 —— 标题在�
   assert.equal(html.includes('正文第一段'), false, '折叠态不渲染报告正文（点开才渲染 MessageRenderer）');
 });
 
-test('系统便签（app.note / app.followup-wake / app.webhook-event）渲染正文，不再伪装成可点击的「协作任务」横幅', async () => {
+test('系统便签（app.note / app.followup-wake / app.webhooks-message）渲染正文，不再伪装成可点击的「协作任务」横幅', async () => {
   const noteHtml = await renderUi(list([entry({ kind: 'app.note', role: 'note', text: '主模型不可用，这个会话用 openai/gpt-5。' })]));
   assert.match(noteHtml, /role="note"/);
   assert.match(noteHtml, /主模型不可用，这个会话用 openai\/gpt-5。/);

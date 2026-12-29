@@ -17,7 +17,10 @@ export function createAcpPendingWakeHooks(deps: ConversationServiceDeps): AcpPen
     },
     listPending: () => deps.db.listAcpPendingWakes(),
     complete: (input) => {
-      const changed = deps.db.completeAcpPendingWake(input);
+      const changed = deps.db.completeAcpPendingWake(input, (sourceKind, sourceId, at) => {
+        const handler = deps.getWakeSourceHandler?.(sourceKind);
+        return handler?.onComplete?.(sourceId, at);
+      });
       if (changed && input.sourceKind === 'followup') {
         deps.onFollowUpChanged?.(input.botId, input.conversationId);
       }

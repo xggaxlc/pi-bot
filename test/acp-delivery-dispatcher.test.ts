@@ -10,7 +10,6 @@ import {
   deliverAcpSecretAnswer,
   deliverAcpSubagentMessage,
   deliverAcpTaskMessage,
-  deliverAcpWebhookBatch,
   deliverAcpWorkAnswer,
   stopAcpForShutdown,
 } from '../src/runtime/conversation-service/acp-delivery.js';
@@ -109,7 +108,7 @@ test('ACP 投递路由表：task/subagent 走 deliverSystemInput、origin 默认
   assert.equal(calls.persisted.length, 0);
 });
 
-test('ACP 投递路由表：secret/webhook/followup 唤醒源命中、未命中与 trim 语义', async () => {
+test('ACP 投递路由表：secret/followup 唤醒源命中、未命中与 trim 语义', async () => {
   const { state, calls } = makeState();
 
   const secretHit = {
@@ -127,17 +126,6 @@ test('ACP 投递路由表：secret/webhook/followup 唤醒源命中、未命中�
   await deliverAcpSecretAnswer(state, secretHit);
   await deliverAcpSecretAnswer(state, secretBlank);
   await deliverAcpSecretAnswer(state, secretNoRequestId);
-
-  const webhookHit = {
-    ...baseInput,
-    deferredEntry: { kind: 'app.webhook-event', requestId: 'webhook-req:1', data: { batchId: ' batch-1 ' } },
-  };
-  const webhookNonString = {
-    ...baseInput,
-    deferredEntry: { kind: 'app.webhook-event', requestId: 'webhook-req:2', data: { batchId: 42 } },
-  };
-  await deliverAcpWebhookBatch(state, webhookHit);
-  await deliverAcpWebhookBatch(state, webhookNonString);
 
   const followUpHit = {
     ...baseInput,
@@ -159,14 +147,12 @@ test('ACP 投递路由表：secret/webhook/followup 唤醒源命中、未命中�
 
   assert.deepEqual(calls.persisted, [
     { ...secretHit, mode: 'followUp', origin: 'system', sessionKind: 'dm', sourceKind: 'secret_answer', sourceId: 'secret-1' },
-    { ...webhookHit, mode: 'followUp', origin: 'system', sessionKind: 'dm', sourceKind: 'webhook_batch', sourceId: 'batch-1' },
     { ...followUpHit, mode: 'followUp', origin: 'system', sessionKind: 'assignment', sourceKind: 'followup', sourceId: 'followup-1' },
     { ...followUpHitDefaultDm, mode: 'followUp', origin: 'system', sessionKind: 'dm', sourceKind: 'followup', sourceId: 'followup-2' },
   ]);
   assert.deepEqual(calls.enqueued, [
     { ...secretBlank, mode: 'followUp', origin: 'system', sessionKind: 'dm' },
     { ...secretNoRequestId, mode: 'followUp', origin: 'system', sessionKind: 'dm' },
-    { ...webhookNonString, mode: 'followUp', origin: 'system', sessionKind: 'dm' },
     { ...followUpMiss, mode: 'followUp', origin: 'system', sessionKind: 'subagent' },
   ]);
 });

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../util/db.js';
 
-export type BuiltinAcpWakeSourceKind = 'webhook_batch' | 'followup' | 'secret_answer';
+export type BuiltinAcpWakeSourceKind = 'followup' | 'secret_answer';
 export type AcpWakeSourceKind = string;
 
 export interface AcpPendingWakeRecord {
@@ -36,7 +36,7 @@ export interface InsertAcpPendingWakeInput {
 
 function toWakeSourceKind(raw: unknown): AcpWakeSourceKind {
   if (typeof raw === 'string' && raw.trim()) return raw.trim();
-  return 'webhook_batch';
+  return '';
 }
 
 function toAcpPendingWake(row: Record<string, unknown>): AcpPendingWakeRecord {
@@ -174,14 +174,6 @@ export function isAcpPendingWakeSourceActionable(
   sourceId: string,
   onExternal?: (sourceKind: string, sourceId: string) => boolean,
 ): boolean {
-  if (sourceKind === 'webhook_batch') {
-    return (
-      cachedPrepare(
-        db,
-        "SELECT 1 FROM webhook_events WHERE batch_id = ? AND status = 'processing' LIMIT 1",
-      ).get(sourceId) !== undefined
-    );
-  }
   if (sourceKind === 'followup') {
     return (
       cachedPrepare(
@@ -215,22 +207,20 @@ export function completeAcpPendingWake(
     sourceId: string;
     at: number;
   },
+  onExternalComplete?: (sourceKind: string, sourceId: string, at: number) => boolean | void,
 ): boolean {
   db.exec('BEGIN IMMEDIATE');
   try {
     let changed = false;
-    if (input.sourceKind === 'webhook_batch') {
-      const res = cachedPrepare(
-        db,
-        "UPDATE webhook_events SET status = 'processed', processed_at = ?, error = '' WHERE batch_id = ? AND status = 'processing'",
-      ).run(input.at, input.sourceId);
-      changed = Number(res.changes ?? 0) > 0;
-    } else if (input.sourceKind === 'followup') {
+    if (input.sourceKind === 'followup') {
       const res = cachedPrepare(
         db,
         "UPDATE follow_ups SET status = 'fired', fired_at = ? WHERE id = ? AND status = 'pending'",
       ).run(input.at, input.sourceId);
       changed = Number(res.changes ?? 0) > 0;
+    } else if (input.sourceKind !== 'secret_answer') {
+      const handled = onExternalComplete?.(input.sourceKind, input.sourceId, input.at);
+      if (typeof handled === 'boolean') changed = handled;
     }
     cachedPrepare(
       db,
@@ -273,13 +263,7 @@ export function settleCancelledOrFailedAcpPendingWake(
   db.exec('BEGIN IMMEDIATE');
   try {
     let changed = false;
-    if (input.sourceKind === 'webhook_batch') {
-      const res = cachedPrepare(
-        db,
-        "UPDATE webhook_events SET status = 'failed', processed_at = ?, error = ? WHERE batch_id = ? AND status = 'processing'",
-      ).run(input.at, input.reason.slice(0, 1000), input.sourceId);
-      changed = Number(res.changes ?? 0) > 0;
-    } else if (input.sourceKind === 'followup') {
+    if (input.sourceKind === 'followup') {
       if (input.disposition === 'cancel') {
         const res = cachedPrepare(
           db,

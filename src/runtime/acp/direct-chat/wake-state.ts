@@ -60,7 +60,7 @@ export function defaultDiscardDisposition(
   sourceKind: AcpWakeSourceKind,
   hooks?: { defaultDiscardDisposition?(kind: AcpWakeSourceKind): 'cancel' | 'fail' | undefined },
 ): 'cancel' | 'fail' {
-  return hooks?.defaultDiscardDisposition?.(sourceKind) ?? (sourceKind === 'webhook_batch' ? 'fail' : 'cancel');
+  return hooks?.defaultDiscardDisposition?.(sourceKind) ?? 'cancel';
 }
 
 export function completePersistedWake(

@@ -13,7 +13,6 @@ import type { ModelManager } from '../runtime/models.js';
 import type { SchedulerService } from '../runtime/scheduler.js';
 import type { PluginServices } from '../runtime/services.js';
 import type { SwarmService } from '../runtime/swarm/service.js';
-import type { WebhookInboxService } from '../runtime/webhooks.js';
 import type { WorkService } from '../runtime/work.js';
 import type { KernelAcpService } from './acp-registry.js';
 import type { KernelChannelService } from './channel-service.js';
@@ -73,7 +72,6 @@ export interface PiBotCoreServices {
   scheduler: SchedulerService;
   followUps: FollowUpService;
   swarms: SwarmService;
-  webhooks: WebhookInboxService;
   browserExt: BrowserExtRelay;
   pluginServices: PluginServices;
   harness: KernelHarnessService;
@@ -103,7 +101,6 @@ export interface CoreServicesBinding {
   scheduler: SchedulerService;
   followUps: FollowUpService;
   swarms: SwarmService;
-  webhooks: WebhookInboxService;
   browserExt: BrowserExtRelay;
 }
 

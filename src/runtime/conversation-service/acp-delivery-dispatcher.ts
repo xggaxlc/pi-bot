@@ -22,7 +22,6 @@ export type AcpDeliveryKind =
   | 'routineWake'
   | 'secretAnswer'
   | 'kernelChannelMessage'
-  | 'webhookBatch'
   | 'persistedWake'
   | 'followUpWake';
 
@@ -76,11 +75,6 @@ export const ACP_DELIVERY_ROUTES: Readonly<Record<AcpDeliveryKind, AcpDeliveryRo
     origin: 'system',
     sessionKind: 'dm',
     guardDisposed: true,
-  },
-  webhookBatch: {
-    channel: 'wake',
-    sessionKind: 'dm',
-    deferredWake: { sourceField: 'batchId', sourceKind: 'webhook_batch' },
   },
   persistedWake: { channel: 'wake', sessionKind: 'input-default-dm', directWake: true },
   followUpWake: {
@@ -228,7 +222,7 @@ export function dispatchAcpDelivery(
 ): Promise<AcpDeliveryOutcome>;
 export function dispatchAcpDelivery(
   state: ConversationServiceState,
-  kind: 'secretAnswer' | 'webhookBatch',
+  kind: 'secretAnswer',
   input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>,
 ): Promise<void>;
 export function dispatchAcpDelivery(

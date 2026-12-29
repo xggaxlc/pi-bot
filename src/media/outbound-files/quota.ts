@@ -47,7 +47,6 @@ const ROUND_INPUT_KINDS: ReadonlySet<string> = new Set([
   'app.bg-job-done',
   'app.followup-wake',
   'app.secret-answer',
-  'app.webhook-event',
   'app.approval-resume',
   'app.ext-action-reply',
   // Native compactions carry a model user message and stop the scan there; keep that for the no-model shape.

@@ -51,7 +51,7 @@ test('isHiddenInternalEntry matches internal resume and scheduled wake entries o
   assert.equal(isHiddenInternalEntry({ kind: 'app.chat' }), false);
   assert.equal(isHiddenInternalEntry({ kind: 'app.bot-message' }), false);
   assert.equal(isHiddenInternalEntry({ kind: 'app.followup-wake' }), false);
-  assert.equal(isHiddenInternalEntry({ kind: 'app.webhook-event' }), false);
+  assert.equal(isHiddenInternalEntry({ kind: 'app.webhooks-message' }), false);
   assert.equal(isHiddenInternalEntry({ kind: 'app.scheduled-report', data: { wake: false } }), false);
   assert.equal(isHiddenInternalEntry({ kind: 'app.scheduled-report', data: {} }), false);
 });
@@ -113,7 +113,7 @@ test('liveFrom filters hidden internal entries out of live.queue while preservin
       id: 9,
       mode: 'followUp',
       content: 'Webhook 事件内容',
-      entry: { kind: 'app.webhook-event', data: { summary: '收到 Webhook 事件' } },
+      entry: { kind: 'app.webhooks-message', data: { summary: '收到 Webhook 事件' } },
     },
     {
       id: 10,

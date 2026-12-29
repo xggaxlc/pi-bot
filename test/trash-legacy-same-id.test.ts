@@ -75,8 +75,6 @@ interface SideFixtureIds {
   secretReqId: string;
   followUpId: string;
   bgJobId: string;
-  webhookEndpointId: string;
-  webhookEventId: string;
   wakeRequestId: string;
   swarmId: string;
   swarmMemberConvId: string;
@@ -94,8 +92,6 @@ function seedSideRows(botId: string, dmId: string, createdAt: number): SideFixtu
     secretReqId: `sr-${tag}`,
     followUpId: `fu-${tag}`,
     bgJobId: `bg-${tag}`,
-    webhookEndpointId: `wh-ep-${tag}`,
-    webhookEventId: `wh-ev-${tag}`,
     wakeRequestId: `wake-${tag}`,
     swarmId: `sw-${tag}`,
     swarmMemberConvId: `sw-mem-${tag}`,
@@ -124,17 +120,9 @@ function seedSideRows(botId: string, dmId: string, createdAt: number): SideFixtu
      VALUES (?, ?, ?, 'shell', 'echo ok', 'exited', '', ?, ?)`,
   ).run(ids.bgJobId, botId, dmId, createdAt, createdAt);
   db.prepare(
-    `INSERT INTO webhook_endpoints (id, bot_id, name, source, secret_hash, secret_prefix, enabled, created_at, updated_at)
-     VALUES (?, ?, 'legacy-ep', 'generic', 'hash', 'wh_', 1, ?, ?)`,
-  ).run(ids.webhookEndpointId, botId, createdAt, createdAt);
-  db.prepare(
-    `INSERT INTO webhook_events (id, bot_id, endpoint_id, source, external_event_id, event_type, headers_json, payload_json, status, created_at)
-     VALUES (?, ?, ?, 'generic', ?, 'push', '{}', '{}', 'pending', ?)`,
-  ).run(ids.webhookEventId, botId, ids.webhookEndpointId, `ext-${tag}`, createdAt);
-  db.prepare(
     `INSERT INTO acp_pending_wakes (bot_id, conversation_id, request_id, source_kind, source_id, session_kind, model_prompt, display_text, entry_kind, entry_data_json, created_at)
-     VALUES (?, ?, ?, 'webhook_batch', ?, 'dm', 'prompt', 'display', 'app.chat', '{}', ?)`,
-  ).run(botId, dmId, ids.wakeRequestId, ids.webhookEventId, createdAt);
+     VALUES (?, ?, ?, 'followup', ?, 'dm', 'prompt', 'display', 'app.chat', '{}', ?)`,
+  ).run(botId, dmId, ids.wakeRequestId, ids.followUpId, createdAt);
   db.prepare(
     `INSERT INTO swarms (id, bot_id, coordinator_conversation_id, title, goal, status, created_at, updated_at)
      VALUES (?, ?, ?, 'legacy-swarm', 'keep me', 'completed', ?, ?)`,
@@ -168,8 +156,6 @@ function assertSideRowsPresence(ids: SideFixtureIds, expectPresent: boolean, exp
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM secret_requests WHERE id = ?', ids.secretReqId), expected, 'secret_requests');
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM follow_ups WHERE id = ?', ids.followUpId), expected, 'follow_ups');
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM background_jobs WHERE id = ?', ids.bgJobId), expected, 'background_jobs');
-  assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM webhook_endpoints WHERE id = ?', ids.webhookEndpointId), expected, 'webhook_endpoints');
-  assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM webhook_events WHERE id = ?', ids.webhookEventId), expected, 'webhook_events');
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM acp_pending_wakes WHERE request_id = ?', ids.wakeRequestId), expected, 'acp_pending_wakes');
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM swarms WHERE id = ?', ids.swarmId), expected, 'swarms');
   assert.equal(countRows(db, 'SELECT COUNT(*) AS n FROM swarm_members WHERE swarm_id = ?', ids.swarmId), expected, 'swarm_members');

@@ -20,13 +20,10 @@ import * as schedulesRepo from './db/schedules.js';
 import * as secretRequestsRepo from './db/secret-requests.js';
 import * as followUpsRepo from './db/followups.js';
 import * as backgroundJobsRepo from './db/background-jobs.js';
-import * as webhooksRepo from './db/webhooks.js';
 import * as swarmsRepo from './db/swarms.js';
 import type { BackgroundJobRecord, BackgroundJobStatus } from './contracts/background-jobs.js';
 import type { FollowUpRecord, FollowUpStatus } from './contracts/followup.js';
-import type { WebhookEndpointRecord, WebhookEventRecord, WebhookEventStatus } from './contracts/webhooks.js';
 import type { InsertFollowUpInput } from './db/followups.js';
-import type { InsertWebhookEndpointInput, InsertWebhookEventInput, InsertWebhookEventResult } from './db/webhooks.js';
 import type { SecretRequestRecord } from './contracts/secrets.js';
 import type { InsertSecretRequestInput, ResolveSecretRequestResult } from './db/secret-requests.js';
 import * as acpPendingWakesRepo from './db/acp-pending-wakes.js';
@@ -251,21 +248,7 @@ export class BotDb {
   getWorkItemLifecycleForSession(conversationId: string, workItemId?: string): { id: string; kind: string; status: string } | undefined { return backgroundJobsRepo.getWorkItemLifecycleForSession(this.db, conversationId, workItemId); }
   pruneFinishedBackgroundJobs(olderThanMs: number): { count: number; logPaths: string[] } { return backgroundJobsRepo.pruneFinishedBackgroundJobs(this.db, olderThanMs); }
 
-  // ------------------------------------------------------- webhooks
-  insertWebhookEndpoint(input: InsertWebhookEndpointInput): WebhookEndpointRecord { return webhooksRepo.insertWebhookEndpoint(this.db, input); }
-  getWebhookEndpoint(id: string): WebhookEndpointRecord | undefined { return webhooksRepo.getWebhookEndpoint(this.db, id); }
-  listWebhookEndpoints(botId?: string): WebhookEndpointRecord[] { return webhooksRepo.listWebhookEndpoints(this.db, botId); }
-  updateWebhookEndpoint(id: string, patch: { name?: string; source?: string; enabled?: boolean; updatedAt: number }): WebhookEndpointRecord | undefined { return webhooksRepo.updateWebhookEndpoint(this.db, id, patch); }
-  touchWebhookEndpointLastEvent(id: string, at: number): void { webhooksRepo.touchWebhookEndpointLastEvent(this.db, id, at); }
-  deleteWebhookEndpoint(id: string): boolean { return webhooksRepo.deleteWebhookEndpoint(this.db, id); }
-  insertWebhookEvent(input: InsertWebhookEventInput): InsertWebhookEventResult { return webhooksRepo.insertWebhookEvent(this.db, input); }
-  listWebhookEvents(botId: string, options: { status?: WebhookEventStatus; limit?: number } = {}): WebhookEventRecord[] { return webhooksRepo.listWebhookEvents(this.db, botId, options); }
-  listBotsWithPendingWebhooks(): string[] { return webhooksRepo.listBotsWithPendingWebhooks(this.db); }
-  claimWebhookBatch(botId: string, newBatchId: string, limit = 10): { batchId: string; events: WebhookEventRecord[] } | undefined { return webhooksRepo.claimWebhookBatch(this.db, botId, newBatchId, limit); }
-  markWebhookBatchProcessed(batchId: string, processedAt: number): number { return webhooksRepo.markWebhookBatchProcessed(this.db, batchId, processedAt); }
-  markWebhookBatchFailed(batchId: string, error: string, processedAt: number): number { return webhooksRepo.markWebhookBatchFailed(this.db, batchId, error, processedAt); }
-  markPendingWebhooksFailedForBot(botId: string, error: string, at: number): number { return webhooksRepo.markPendingWebhooksFailedForBot(this.db, botId, error, at); }
-  deleteWebhooksForBot(botId: string, createdBefore?: number): number { return webhooksRepo.deleteWebhooksForBot(this.db, botId, createdBefore); }
+  // ------------------------------------------------------- acp pending wakes
   insertAcpPendingWake(input: InsertAcpPendingWakeInput): boolean { return acpPendingWakesRepo.insertAcpPendingWake(this.db, input); }
   listAcpPendingWakes(): AcpPendingWakeRecord[] { return acpPendingWakesRepo.listAcpPendingWakes(this.db); }
   hasAcpPendingWake(sourceKind: AcpWakeSourceKind, sourceId: string): boolean { return acpPendingWakesRepo.hasAcpPendingWake(this.db, sourceKind, sourceId); }
@@ -273,7 +256,7 @@ export class BotDb {
   deleteAcpPendingWakesForBot(botId: string, createdBefore?: number): number { return acpPendingWakesRepo.deleteAcpPendingWakesForBot(this.db, botId, createdBefore); }
   recordAcpPendingWakeError(conversationId: string, requestId: string, error: string): void { acpPendingWakesRepo.recordAcpPendingWakeError(this.db, conversationId, requestId, error); }
   isAcpPendingWakeSourceActionable(sourceKind: AcpWakeSourceKind, sourceId: string, onExternal?: (sourceKind: string, sourceId: string) => boolean): boolean { return acpPendingWakesRepo.isAcpPendingWakeSourceActionable(this.db, sourceKind, sourceId, onExternal); }
-  completeAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; at: number }): boolean { return acpPendingWakesRepo.completeAcpPendingWake(this.db, input); }
+  completeAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; at: number }, onExternalComplete?: (sourceKind: string, sourceId: string, at: number) => boolean | void): boolean { return acpPendingWakesRepo.completeAcpPendingWake(this.db, input, onExternalComplete); }
   settleCancelledOrFailedAcpPendingWake(input: { conversationId: string; requestId: string; sourceKind: AcpWakeSourceKind; sourceId: string; reason: string; at: number; disposition: 'cancel' | 'fail' }, onExternalSettle?: (sourceKind: string, sourceId: string, disposition: 'cancel' | 'fail', at: number) => boolean | void): boolean { return acpPendingWakesRepo.settleCancelledOrFailedAcpPendingWake(this.db, input, onExternalSettle); }
   deleteSwarmsForBot(botId: string, createdBefore?: number): number { return swarmsRepo.deleteSwarmsForBot(this.db, botId, createdBefore); }
 }

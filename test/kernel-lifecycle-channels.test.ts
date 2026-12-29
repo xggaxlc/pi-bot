@@ -19,6 +19,7 @@ const { KernelAcpService } = await import('../src/kernel/acp-registry.js');
 const { migrateBotDb } = await import('../src/db/schema.js');
 const { createApproval, getApproval } = await import('../src/db/approvals.js');
 const {
+  completeAcpPendingWake,
   insertAcpPendingWake,
   isAcpPendingWakeSourceActionable,
   listAcpPendingWakes,
@@ -257,16 +258,21 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
   assert.equal(channels.isImmutableEntryKind(KERNEL_CHANNEL_ENTRY_KIND), true);
 
   // Reject reserved built-ins & protected kinds
-  assert.throws(() => channels.registerWakeSource('plug-a', 'webhook_batch', { isActionable: () => true, onSettle: () => {} }));
+  assert.throws(() => channels.registerWakeSource('plug-a', 'followup', { isActionable: () => true, onSettle: () => {} }));
   assert.throws(() => channels.registerEntryKind('plug-a', 'app.chat', { immutable: true }));
   assert.throws(() => channels.registerEntryKind('plug-a', KERNEL_CHANNEL_ENTRY_KIND, { immutable: false }));
 
   // Wake source registration + DB persistence + acp-delivery delegation
+  const completedCalls: string[] = [];
   const settledCalls: string[] = [];
   const switchCalls: string[] = [];
   let actionable = true;
   channels.registerWakeSource('plug-a', 'custom_chat', {
     isActionable: () => actionable,
+    onComplete: (sourceId, at) => {
+      completedCalls.push(`${sourceId}:${at}`);
+      return true;
+    },
     onSettle: (sourceId, disposition) => {
       settledCalls.push(`${sourceId}:${disposition}`);
       return true;
@@ -304,7 +310,8 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
       db,
       insertAcpPendingWake: (i: unknown) => insertAcpPendingWake(db, i as never),
       listAcpPendingWakes: () => listAcpPendingWakes(db),
-      completeAcpPendingWake: () => true,
+      completeAcpPendingWake: (i: Parameters<typeof completeAcpPendingWake>[1], cb: Parameters<typeof completeAcpPendingWake>[2]) =>
+        completeAcpPendingWake(db, i, cb),
       settleCancelledOrFailedAcpPendingWake: (i: Parameters<typeof settleCancelledOrFailedAcpPendingWake>[1], cb: Parameters<typeof settleCancelledOrFailedAcpPendingWake>[2]) =>
         settleCancelledOrFailedAcpPendingWake(db, i, cb),
       recordAcpPendingWakeError: () => {},
@@ -315,6 +322,8 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
     getWakeSourceHandler: (k: string) => channels.getWakeSourceHandler(k),
   } as never);
   assert.equal(hooks.defaultDiscardDisposition?.('custom_chat'), 'fail');
+  hooks.complete({ conversationId: '10', requestId: 'req-1', sourceKind: 'custom_chat', sourceId: 'src-done', botId: 'b1', at: 42 });
+  assert.deepEqual(completedCalls, ['src-done:42']);
   hooks.failOrCancel({ conversationId: '10', requestId: 'req-1', sourceKind: 'custom_chat', sourceId: 'src-1', botId: 'b1', reason: 'test', at: 5, disposition: 'fail' });
   assert.deepEqual(switchCalls, ['src-1']);
   assert.deepEqual(settledCalls, ['src-1:fail']);

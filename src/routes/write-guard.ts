@@ -19,9 +19,6 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 import { PLUGIN_WEBHOOK_PATH } from '../runtime/auth-service.js';
 
-/** Authenticated external webhook ingress: carries no browser cookies/same-origin headers; verified by secret/HMAC inside handler. */
-export const WEBHOOK_INGRESS_ROUTE = /^\/api\/webhooks\/in\/[^/]+$/;
-
 /** 收 multipart 的写接口：方法 + 路径。新增上传接口在这里登记，不要放宽成全局。 */
 const MULTIPART_ROUTES: Array<{ method: string; path: RegExp }> = [
   // Bot 批量导入的预览：上传迁移包（zip）。提交是 JSON，不在这里。
@@ -141,7 +138,6 @@ export function writeGuard(options: WriteGuardOptions = {}): MiddlewareHandler {
   return async (c, next) => {
     const method = c.req.method.toUpperCase();
     if (SAFE_METHODS.has(method)) return next();
-    if (method === 'POST' && WEBHOOK_INGRESS_ROUTE.test(c.req.path)) return next();
     if (PLUGIN_WEBHOOK_PATH.test(c.req.path)) return next();
 
     const host = c.req.header('host') ?? new URL(c.req.url).host;

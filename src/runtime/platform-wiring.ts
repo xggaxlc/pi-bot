@@ -47,7 +47,6 @@ import {
   recordDirectModelCallUsage,
   type UsagePost,
 } from './usage-post.js';
-import { WebhookInboxService } from './webhooks.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
 import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
@@ -142,7 +141,6 @@ export interface PlatformCollaborators {
   readonly swarms: SwarmService;
   readonly backgroundJobs: BackgroundJobService;
   readonly browserExt: BrowserExtRelay;
-  readonly webhooks: WebhookInboxService;
   readonly collab: CollabService;
   readonly memoryService: MemoryService;
   readonly scheduler: SchedulerService;
@@ -494,14 +492,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     },
   });
   const browserExt = new BrowserExtRelay({ tokensFile: PATHS.browserExtTokens });
-  const webhooks = new WebhookInboxService({
-    db: host.db,
-    store: host.store,
-    ensureDmThread: host.ensureDmThread,
-    subscribe: host.subscribe,
-    refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
-    deliverAcpWebhookBatch: (input) => conversations.deliverAcpWebhookBatch(input),
-  });
   collab = new CollabService({
     db: host.db,
     store: host.store,
@@ -718,7 +708,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     threads: host.threads,
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
-    deleteWebhookSecretsForBot: (botId) => webhooks.deleteSecretsForBot(botId),
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),
     pruneBackgroundJobs: () => backgroundJobs.pruneFinished(),
     clearTelemetryConversation: host.clearTelemetryConversation,
@@ -745,7 +734,6 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     swarms,
     backgroundJobs,
     browserExt,
-    webhooks,
     collab,
     memoryService,
     scheduler,

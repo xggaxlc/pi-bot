@@ -15,9 +15,9 @@ async function waitFor(predicate: () => boolean | Promise<boolean>, what: string
 test('P2-3 & P2-4: 恢复调用 subscribe/refreshBeforeDispatch；writeDeferredEntry 与恢复失败退避重试至成功或 failed 终态', async () => {
   const events: string[] = [];
   const makeWake = (id: string) => ({
-    id: 1, botId: 'b-r', conversationId: '101', requestId: `whbatch:${id}`,
-    sourceKind: 'webhook_batch' as const, sourceId: id, sessionKind: 'dm',
-    modelPrompt: `prompt-${id}`, displayText: `disp-${id}`, entryKind: 'app.webhook-event',
+    id: 1, botId: 'b-r', conversationId: '101', requestId: `wake:${id}`,
+    sourceKind: 'custom_batch' as const, sourceId: id, sessionKind: 'dm',
+    modelPrompt: `prompt-${id}`, displayText: `disp-${id}`, entryKind: 'app.webhooks-message',
     entryDataJson: JSON.stringify({ batchId: id }), createdAt: 1, lastError: '',
   });
   const makeHarness = (onConv?: () => Promise<unknown>) => () => ({
@@ -95,6 +95,7 @@ test('P2-3 & P2-4: 恢复调用 subscribe/refreshBeforeDispatch；writeDeferredE
       failOrCancel: (input) => { failDisp = input.disposition; pending2 = []; },
       recordError: () => { errors2 += 1; },
       isSourceStillActionable: () => true,
+      defaultDiscardDisposition: () => 'fail',
     },
   });
   try {
@@ -156,6 +157,7 @@ test('P2-3 & P2-4: 恢复调用 subscribe/refreshBeforeDispatch；writeDeferredE
       failOrCancel: (input) => { discarded4 = input.disposition; pending4 = []; },
       recordError: () => {},
       isSourceStillActionable: () => true,
+      defaultDiscardDisposition: () => 'fail',
     },
   });
   try {
