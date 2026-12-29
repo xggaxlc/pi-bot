@@ -23,7 +23,24 @@ const { REMOTE_OUTPUT_MAX_BYTES, executeRemoteBash } = await import('../src/plug
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { editTool, findClosestSnippet } = await import('../src/plugins/coding/file-tools.js');
 
+const ownedSpillFiles = new Set<string>();
+const cleanupOwnedSpills = () => {
+  for (const file of ownedSpillFiles) {
+    try {
+      fs.rmSync(file, { force: true });
+      const dir = path.dirname(file);
+      if (path.dirname(dir) === os.tmpdir() && path.basename(dir).startsWith('tmp-') && fs.readdirSync(dir).length === 0) {
+        fs.rmdirSync(dir);
+      }
+    } catch {
+      // ignore best-effort temp cleanup
+    }
+  }
+  ownedSpillFiles.clear();
+};
+
 after(async () => {
+  cleanupOwnedSpills();
   await platform.stop();
   fs.rmSync(data, { recursive: true, force: true });
 });
@@ -68,7 +85,7 @@ test('bash: outputLimits clamps at 400 lines / 16KB and appends diagnostic when 
 
   const env = new NodeExecutionEnv({ cwd: data });
 
-  // 1a. > 400 lines (500 short lines, < 16KB) -> truncated to last 400 lines, no spill file, diagnostic note present.
+  // 1a. > 400 lines (500 short lines, < 16KB) -> spills to a full file and keeps head + omission note + tail.
   const apiLines = createBoundedBashApi(env, { retain: 'tail', maxLines: BASH_OUTPUT_MAX_LINES, maxBytes: BASH_OUTPUT_MAX_BYTES });
   const resLines = (await (tool as any).execute(
     { command: 'node -e "for (let i = 1; i <= 500; i++) console.log(\'line-\' + i);"' },
@@ -80,17 +97,22 @@ test('bash: outputLimits clamps at 400 lines / 16KB and appends diagnostic when 
   };
   assert.equal(resLines.structuredOutput.exitCode, 0);
   assert.equal(resLines.structuredOutput.truncated, true);
-  assert.equal(resLines.structuredOutput.fullOutputPath, undefined);
-  const keptLines = resLines.structuredOutput.output.trimEnd().split('\n');
-  assert.equal(keptLines.length, 400);
-  assert.equal(keptLines[0], 'line-101');
-  assert.equal(keptLines.at(-1), 'line-500');
+  assert.ok(typeof resLines.structuredOutput.fullOutputPath === 'string');
+  const spillFileLines = fs.readFileSync(resLines.structuredOutput.fullOutputPath!, 'utf8').trimEnd().split('\n');
+  assert.equal(spillFileLines.length, 500);
+  assert.equal(spillFileLines[0], 'line-1');
+  assert.equal(spillFileLines.at(-1), 'line-500');
+  ownedSpillFiles.add(resLines.structuredOutput.fullOutputPath!);
+  cleanupOwnedSpills();
+  assert.ok(resLines.structuredOutput.output.includes('line-1\n'), 'body keeps the very first line');
+  assert.ok(resLines.structuredOutput.output.trimEnd().endsWith('line-500'), 'body keeps the very last line');
+  assert.ok(resLines.structuredOutput.output.includes(resLines.structuredOutput.fullOutputPath!), 'body names the full output file');
   assert.ok(
     resLines.diagnostics?.some((d) => d.message.includes('400 行 / 16KB')),
     `expected truncation diagnostic note, got: ${JSON.stringify(resLines.diagnostics)}`,
   );
 
-  // 1b. ~24KB output (between 16KB and 50KB, < 400 lines) -> truncated to <= 16KB, diagnostic note present.
+  // 1b. ~24KB output (between 16KB and 50KB, < 400 lines) -> spills full file, body keeps head (<=16KB total).
   const apiBytes = createBoundedBashApi(env, { retain: 'tail', maxLines: BASH_OUTPUT_MAX_LINES, maxBytes: BASH_OUTPUT_MAX_BYTES });
   const resBytes = (await (tool as any).execute(
     { command: 'node -e "for (let i = 1; i <= 120; i++) console.log(String(i).padStart(3, \'0\') + \'-\' + \'x\'.repeat(200));"' },
@@ -101,10 +123,12 @@ test('bash: outputLimits clamps at 400 lines / 16KB and appends diagnostic when 
     diagnostics?: Array<{ code?: string; message: string }>;
   };
   assert.equal(resBytes.structuredOutput.truncated, true);
-  assert.equal(resBytes.structuredOutput.fullOutputPath, undefined);
+  assert.ok(typeof resBytes.structuredOutput.fullOutputPath === 'string');
+  ownedSpillFiles.add(resBytes.structuredOutput.fullOutputPath!);
+  cleanupOwnedSpills();
   assert.ok(Buffer.byteLength(resBytes.structuredOutput.output, 'utf8') <= BASH_OUTPUT_MAX_BYTES);
   assert.ok(resBytes.structuredOutput.output.includes('120-'));
-  assert.ok(!resBytes.structuredOutput.output.includes('001-'));
+  assert.ok(resBytes.structuredOutput.output.includes('001-'), 'head of a 24KB output is no longer dropped');
   assert.ok(resBytes.diagnostics?.some((d) => d.message.includes('400 行 / 16KB')));
 
   // 1c. Small output -> not truncated, no output_truncated diagnostic.
@@ -462,7 +486,7 @@ test('prompts reflect tightened limits, tool priorities, and parallel read-only 
   const readMd = (rel: string) => fs.readFileSync(path.resolve(rel), 'utf8');
   assert.match(readMd('prompts/tools/bash.md'), /400 行 \/ 16KB/);
   assert.match(readMd('prompts/tools/bash.md'), /read\/glob\/grep\/list_dir/);
-  assert.match(readMd('prompts/tools/bash.md'), /返回合并输出（只留最后 400 行 \/ 16KB）/);
+  assert.match(readMd('prompts/tools/bash.md'), /超 400 行 \/ 16KB留首尾/);
   assert.match(readMd('prompts/tools/bash.md'), /改文件不要用它，用 edit/);
   assert.match(readMd('prompts/tools/remote_bash.md'), /返回合并的 stdout\/stderr/);
   assert.match(readMd('prompts/tools/remote_bash.md'), /远程 shell 不带 Bot 凭据，需要时用会话绑定的 bash/);

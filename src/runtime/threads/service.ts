@@ -330,10 +330,24 @@ export class ThreadService {
         ? !sameModel(current?.model, threadModel)
         : current?.model !== undefined && !sameModel(current.model, change.model);
       const thinkingStale = threadThinking !== undefined && current?.thinkingLevel !== change.thinkingLevel;
+      // AgentChange.tools 落盘后存为 `{ remove: string[] }`。只比规范化排序后的名单：
+      // - 目标没有移除集（主对话）时 change.tools 为 undefined，永不判 toolsStale、绝不写 `{ remove: [] }`；
+      // - 存量非主对话 tools 缺失或名单不一致时补写一次，第二轮相等即不再写。
+      const storedRemove = current?.tools && !Array.isArray(current.tools) ? [...current.tools.remove].sort() : undefined;
+      const nextRemove =
+        change.tools != null && 'remove' in change.tools
+          ? change.tools.remove.map((tool) => tool.name).sort()
+          : undefined;
+      const toolsStale =
+        nextRemove !== undefined &&
+        (storedRemove === undefined ||
+          storedRemove.length !== nextRemove.length ||
+          storedRemove.some((name, idx) => name !== nextRemove[idx]));
       const expected = {
         cwd: change.cwd,
         maxTurns: change.maxTurns,
         instructions: change.instructions,
+        ...(toolsStale && change.tools !== undefined ? { tools: change.tools } : {}),
         ...(extensionsStale ? { extensions: change.extensions } : {}),
         ...(threadModel && modelStale ? { model: threadModel } : {}),
         ...(threadThinking !== undefined && thinkingStale ? { thinkingLevel: change.thinkingLevel } : {}),
@@ -353,13 +367,14 @@ export class ThreadService {
         !extensionsStale &&
         !modelStale &&
         !thinkingStale &&
+        !toolsStale &&
         !choice.switched &&
         frozen &&
         !skillsMissing
       ) {
         return false;
       }
-      // 没走备用模型的会话交的仍是今天的三个字段（`expected`）：一个字节都不变，模型不碰。
+      // 没走备用模型的会话交的仍是 expected：一个字节都不变，模型不碰（change 全量本身已带 tools）。
       const write = choice.useFallback ? change : expected;
       await this.harness.commit(async (tx) => {
         await configure(tx, conversationIdOf(conversationId), write);
@@ -379,7 +394,11 @@ export class ThreadService {
           threadDoc.frozenExtensions = facts.extensions ?? '';
           threadDoc.frozenAt = Date.now();
         }
-        if (skillsMissing) await this.freezeSkillIndex(tx, conversationIdOf(conversationId), botId);
+        // 与首次补写非空 tools.remove 在同一次提交里重冻技能索引一次（让 subagent-coding 行同步消失）；
+        // 移除集为空的会话（如主对话）不因此触发重冻。第二轮起 toolsStale=false，不再重冻。
+        const hasNonEmptyRemoval =
+          toolsStale && change.tools != null && 'remove' in change.tools && change.tools.remove.length > 0;
+        if (skillsMissing || hasNonEmptyRemoval) await this.freezeSkillIndex(tx, conversationIdOf(conversationId), botId);
       }, this.background);
       return true;
     } catch (error) {

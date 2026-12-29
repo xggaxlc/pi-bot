@@ -278,9 +278,11 @@ test('cron worker 调 assign_task：被拒（D230），不建看板行、不开�
   const workerCid = run.workerConversationId!;
   assert.ok(workerCid, 'a scheduled run always gets its own worker conversation');
   const workerTexts = await textsOf(workerCid);
+  // assign_task 已从定时执行会话的工具表移除（omit 非 hideOnly），模型直调由 harness 返回 tool_unavailable；
+  // 执行期 assignTask 守卫原样保留（见 test/session-tool-removal-lifecycle.test.ts）。
   assert.ok(
-    workerTexts.some((text) => text.includes('定时任务的执行会话里不能派任务') && text.includes('routine_complete')),
-    `the refusal points at routine_complete: ${JSON.stringify(workerTexts.slice(-4))}`,
+    workerTexts.some((text) => text.includes('Tool assign_task is not available')),
+    `assign_task is removed from the routine tool table: ${JSON.stringify(workerTexts.slice(-4))}`,
   );
 
   // Refused before anything is written: no board row from either side, the child never got a model request.
@@ -405,9 +407,10 @@ test('cron worker 调 message_task：被拒（D231），轮次上限停住的任
   const run = runsOf(scheduleId)[0]!;
   assert.equal(run.status, 'completed');
   const workerTexts = await textsOf(run.workerConversationId!);
+  // message_task 是延迟工具：tool_search 搜不回它（不在 agent.deferred），直调仍返回 tool_unavailable。
   assert.ok(
-    workerTexts.some((text) => text.includes('定时任务的执行会话里不能给已有任务补话') && text.includes('routine_complete')),
-    `the refusal points at routine_complete: ${JSON.stringify(workerTexts.slice(-4))}`,
+    workerTexts.some((text) => text.includes('Tool message_task is not available')),
+    `message_task is removed and cannot be loaded back by tool_search: ${JSON.stringify(workerTexts.slice(-4))}`,
   );
 
   // Refused before anything is written: the row is still the stopped one, no round was claimed.
@@ -489,10 +492,10 @@ test('cron worker 调 spawn_subagent：被拒，不建分身、不建看板行�
   const run = runsOf(scheduleId)[0]!;
   const workerCid = run.workerConversationId!;
   const workerTexts = await textsOf(workerCid);
-  const refusal = workerTexts.find((text) => text.includes('定时任务的执行会话里不能开分身'));
+  const refusal = workerTexts.find((text) => text.includes('Tool spawn_subagent is not available'));
   assert.ok(
     refusal,
-    `a cron worker cannot open a subagent: ${JSON.stringify(workerTexts.slice(-4))}`,
+    `spawn_subagent is removed from a cron worker's tool table: ${JSON.stringify(workerTexts.slice(-4))}`,
   );
 
   const rows = platform.db.listTasks({ botId: owner.id, limit: 500 });
@@ -556,7 +559,7 @@ test('同一 schedule 连续两次触发：run / worker 会话各自独立，派
   for (const cid of [firstRun.workerConversationId!, secondRun.workerConversationId!]) {
     const texts = await textsOf(cid);
     assert.equal(texts.filter((text) => text.includes('<event kind="routine_trigger"')).length, 1, 'its own execution prompt only');
-    assert.equal(texts.filter((text) => text.includes('定时任务的执行会话里不能派任务')).length, 1);
+    assert.equal(texts.filter((text) => text.includes('Tool assign_task is not available')).length, 1);
   }
 });
 
