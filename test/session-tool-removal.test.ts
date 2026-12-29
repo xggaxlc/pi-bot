@@ -236,7 +236,7 @@ test('非 DM 各类会话非索引提示词与技能索引不点名未提供的�
     const offered = new Set(namesOf((await agentOf(cid)).tools));
     for (const name of registered) {
       if (offered.has(name)) continue;
-      if (kind === 'sw' || kind === 'swc') continue; // sw/sw c 角色段按 #33.4 原样保留，不在快照场景里
+      if (kind === 'sw' || kind === 'swc') continue; // sw: / swc: 角色段原样保留，不在快照场景里
       assert.equal(
         new RegExp(`(?<![A-Za-z0-9_])${name}(?![A-Za-z0-9_])`).test(clean),
         false,
