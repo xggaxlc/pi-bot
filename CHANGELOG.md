@@ -1,5 +1,24 @@
 
 
+## v0.49.0 — 2026-12-29
+
+### 更新内容
+
+- **定时任务支持单独指定模型与思考等级**：新建或编辑定时任务时可以给它单独选模型和思考档位（不选则继续跟随 Bot 默认）；外部 ACP Bot 的定时任务同样支持指定模型与档位。指定的模型下线或凭据失效时，任务不会悄悄换回别的模型执行，而是明确提醒并跳过本次执行，方便你调整模型或恢复跟随默认。
+- **命令行长输出自动保存完整内容并保留首尾**：命令输出超过长度上限时，不再只保留最后一段，而是同时保留开头与结尾，并把完整输出保存到系统临时目录供随时读取。
+- **「Webhook 收件箱」改为内置插件（默认关闭）**：Webhook 收件箱从核心内置功能迁移为内置插件「Webhook 收件箱」，默认关闭。不用 Webhook 的 Bot 不再挂载相关接口和页面入口；开启后可在对应 Bot 的设置页里创建和管理接入地址、轮换密钥、查看最近事件。外部 ACP Bot 收到一批 Webhook 事件处理完后会自动接着处理下一批。
+- **修复分身失败只显示「没有产出文本」**：子分身执行失败时，改为显示真实失败原因（如模型渠道鉴权失败、额度耗尽等），不再统一兜底为「没有产出文本」。
+- **改进外部智能体（ACP）执行记录**：外部 ACP Bot 调用工具失败时会如实标记为失败并保留完整输出，不再把工具名或错误信息丢失、改写。
+- **精简工具加载并避免误调必被拒的工具**：通过 `tool_search` 按精确名称查找工具时只加载匹配的那一个工具；定时任务、分身等会话会自动从可用工具表中移除在该场景下必定被拒绝的工具，减少无效调用。
+- **修复路径含全角空格时文件工具读写错位**：修复工作目录或路径包含全角空格（或部分特殊空格）时，远端搜索、读取、写入、编辑指向不同目录、以及写入提示路径与实际落盘位置不一致的问题（关联 #1183）。
+- feat(bash): save full output and keep both ends when truncated (#1188)
+- feat(schedule): 支持定时任务独立配置模型与思考等级 (#1186)
+- feat(webhooks): migrate webhook inbox into default-disabled built-in kernel plugin (#1191)
+- fix(files): 修复路径含全角空格时远端搜索与读写错位 (#1183) (#1184)
+- fix(work): show the real failure reason for failed subagents (#1185)
+- fix(acp): record external tool failures, output and names accurately (#1187)
+- fix(tools): load exact tool matches only and remove refused tools per session (#1189)
+
 ## v0.48.1 — 2026-12-28
 
 ### 更新内容
