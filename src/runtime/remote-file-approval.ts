@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { resolveRemoteEnvironment, type RemoteEnvironmentConfig } from '../domain/environments.js';
-import { normalizeToolPath, resolveRemoteFsScope } from '../domain/path-normalize.js';
+import { resolveRemoteFsScope } from '../domain/path-normalize.js';
 import type { Capability } from '../domain/security.js';
 import {
   formatRemoteFileSecretRefusal,
@@ -137,8 +137,7 @@ export function precheckRemoteFileCall(
         reason: `参数错误：path 包含非法空字节，已拒绝访问 [ssh:${neutralizeIdentityPrefixes(envConfig.id)}]。`,
       };
     }
-    const normalizedArg = normalizeToolPath(rawPath);
-    if (normalizedArg === '~' || normalizedArg.startsWith('~/')) {
+    if (rawPath === '~' || rawPath.startsWith('~/')) {
       return {
         ok: false,
         machine: envConfig.id,
@@ -146,7 +145,7 @@ export function precheckRemoteFileCall(
         reason: `已拒绝：远程文件工具不支持 "~" 路径（避免被展开成本机家目录），请填写相对默认工作目录 "${neutralizeIdentityPrefixes(scopeRoot)}" 的路径或远端 POSIX 绝对路径。`,
       };
     }
-    if (/^file:/i.test(normalizedArg)) {
+    if (/^file:/i.test(rawPath)) {
       return {
         ok: false,
         machine: envConfig.id,

@@ -3,11 +3,12 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { createEditTool, createReadTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { arr, num, obj, opt, str } from '@earendil-works/pi-schema';
-import { CASE_VARIANT_PROBE_FS, normalizeToolPath } from '../../domain/path-normalize.js';
+import { CASE_VARIANT_PROBE_FS } from '../../domain/path-normalize.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { getExtendedImageMime, readExtendedImage, sharpImageProcessor } from './image-read.js';
 import { createSecretsGuard } from './secrets-guard.js';
 import { executeEditWithLegacyText, executeReadWithLegacyText } from './legacy-text.js';
+import { resolveExactToolPath, withExactToolPathApi } from './tool-path-resolve.js';
 import { withToolDiagnostic } from './tool-park.js';
 
 /**
@@ -38,11 +39,13 @@ export const readTool: typeof upstreamRead = {
     if (extMime && args.offset === undefined && args.limit === undefined && api.env) {
       return readExtendedImage(args.path, extMime, api, ctx);
     }
+    if (!api.env) return upstreamRead.execute(args, api, ctx);
     // Non-UTF-8 text (GBK/Big5/…): hand the upstream tool a UTF-8 view of the file, so offset/limit and truncation keep
-    // the exact semantics they always had. Ordinary UTF-8 files skip this and run the untouched upstream tool.
-    const legacy = await executeReadWithLegacyText(upstreamRead, args, api, ctx);
+    // the exact semantics they always had. Ordinary UTF-8 files skip this and run the upstream tool with exact path.
+    const abs = await resolveExactToolPath(api.env, args.path, ctx);
+    const legacy = await executeReadWithLegacyText(upstreamRead, args, api, ctx, { resolvedAbs: abs });
     if (legacy !== undefined) return legacy as Awaited<ReturnType<typeof upstreamRead.execute>>;
-    return upstreamRead.execute(args, api, ctx);
+    return upstreamRead.execute(args, withExactToolPathApi(api, abs, args.path), ctx);
   },
 };
 
@@ -59,14 +62,12 @@ const upstreamWrite = createWriteTool();
  */
 async function caseVariantWarning(
   env: ExecutionEnv | undefined,
-  rawPath: string,
+  absPath: string,
   ctx: Parameters<typeof upstreamWrite.execute>[2],
 ): Promise<string | undefined> {
   if (!env || !CASE_VARIANT_PROBE_FS) return undefined;
-  const abs = await env.absolutePath(rawPath, ctx);
-  if (abs.ok === false) return undefined;
-  const parent = path.dirname(abs.value);
-  const base = path.basename(abs.value);
+  const parent = path.dirname(absPath);
+  const base = path.basename(absPath);
   // `exists()` cannot tell the two apart on a case-insensitive filesystem (it answers true for both spellings), so the
   // directory listing is the only source of the real name on disk.
   const listing = await env.listDir(parent, ctx);
@@ -88,8 +89,10 @@ export const writeTool: typeof upstreamWrite = {
     { open: true },
   ),
   execute: async (args, api, ctx) => {
-    const warning = await caseVariantWarning(api.env, args.path, ctx);
-    const result = await upstreamWrite.execute(args, api, ctx);
+    if (!api.env) return upstreamWrite.execute(args, api, ctx);
+    const abs = await resolveExactToolPath(api.env, args.path, ctx);
+    const warning = await caseVariantWarning(api.env, abs, ctx);
+    const result = await upstreamWrite.execute(args, withExactToolPathApi(api, abs, args.path), ctx);
     if (!warning) return result;
     return withToolDiagnostic(result, {
       severity: 'warn',
@@ -324,14 +327,11 @@ function extractFailedOldText(args: unknown, errorMessage: string): string | und
 
 async function buildEditMismatchMatch(
   env: ExecutionEnv,
-  rawPath: string,
+  absPath: string,
   oldText: string,
   ctx: Parameters<typeof upstreamEdit.execute>[2],
 ): Promise<ClosestSnippetMatch | undefined> {
   try {
-    const normalizedPath = normalizeToolPath(rawPath);
-    const absRes = await env.absolutePath(normalizedPath, ctx);
-    const absPath = absRes.ok ? absRes.value : normalizedPath;
     const info = await env.fileInfo(absPath, ctx);
     if (!info.ok || (info.value.kind !== 'file' && info.value.kind !== 'symlink')) return undefined;
     if (info.value.size > EDIT_FUZZY_MAX_FILE_BYTES) return undefined;
@@ -353,17 +353,21 @@ export async function executeEditWithOptions(
   ctx: Parameters<typeof upstreamEdit.execute>[2],
   options?: EditExecuteOptions,
 ) {
+  let resolvedAbs: string | undefined;
   try {
+    if (!api.env) return await upstreamEdit.execute(args, api, ctx);
+    resolvedAbs = await resolveExactToolPath(api.env, args.path, ctx);
     // Non-UTF-8 text: edit the decoded text and write it back in its own encoding, or refuse explicitly. The pre-fix
     // path read the file as lossy UTF-8 and rewrote every Chinese character as U+FFFD as soon as oldText matched.
-    const legacy = await executeEditWithLegacyText(upstreamEdit, args, api, ctx);
+    const legacy = await executeEditWithLegacyText(upstreamEdit, args, api, ctx, { resolvedAbs });
     if (legacy !== undefined) return legacy as Awaited<ReturnType<typeof upstreamEdit.execute>>;
-    return await upstreamEdit.execute(args, api, ctx);
+    return await upstreamEdit.execute(args, withExactToolPathApi(api, resolvedAbs, args.path), ctx);
   } catch (error) {
     if (error instanceof Error && api.env && EDIT_NOT_FOUND_PATTERN.test(error.message)) {
       const failedOldText = extractFailedOldText(args, error.message);
       if (failedOldText) {
-        const match = await buildEditMismatchMatch(api.env, args.path, failedOldText, ctx);
+        const targetAbs = resolvedAbs ?? (await resolveExactToolPath(api.env, args.path, ctx));
+        const match = await buildEditMismatchMatch(api.env, targetAbs, failedOldText, ctx);
         if (match) {
           const formatted = options?.formatMismatchError
             ? options.formatMismatchError(error.message, match)
