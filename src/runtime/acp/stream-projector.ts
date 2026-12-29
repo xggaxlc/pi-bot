@@ -334,6 +334,7 @@ export class AcpStreamProjector {
       this.emitNow(conversationId, run);
     } else if (ev.type === 'tool_call_update') {
       if (hooks?.shouldSkipToolEvent?.(ev.callId)) return;
+      onFirstChunk?.();
       hooks?.beforeToolEvent?.(conversationId, run, ev);
       const existing = run.toolsById.get(ev.callId);
       const mappedName = mapAcpToolKindToRegisteredName(ev.kind, ev.name, ev.title, ev.rawInput);
