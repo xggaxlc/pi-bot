@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
+import { forwardedClientAddress, isLoopbackAddress } from '../util/client-address.js';
 import { BrowserSessions, defaultBrowserSessions } from './browser-sessions.js';
+
+export { isLoopbackAddress };
 
 const log = createLogger('auth');
 
@@ -655,20 +658,11 @@ export function createLoginRateLimiter(windowMs: number, maxFailures: number): L
   };
 }
 
-/** 回环地址（含 IPv4-mapped IPv6）：只有这种对端才可能是本机反代。 */
-export function isLoopbackAddress(address: string): boolean {
-  const normalized = address.toLowerCase();
-  if (normalized === '::1' || normalized === 'localhost') return true;
-  if (normalized.startsWith('::ffff:')) return isLoopbackAddress(normalized.slice('::ffff:'.length));
-  return normalized.startsWith('127.');
-}
-
-/** 以 socket 对端地址为准生成限流桶键，仅回环反代采信 `x-forwarded-for` 首段。 */
+/** 以 socket 对端地址为准生成限流桶键，仅回环反代采信 `x-forwarded-for`（取法见 `forwardedClientAddress`）。 */
 export function clientIpKeyFromAddress(remote: string | undefined, forwardedForHeader: string | undefined): string {
   if (!remote) return 'local';
   if (!isLoopbackAddress(remote)) return remote;
-  const forwarded = forwardedForHeader?.split(',')[0]?.trim();
-  return forwarded || remote;
+  return forwardedClientAddress(forwardedForHeader) ?? remote;
 }
 
 export function clientIpKeyFromIncoming(req: {
@@ -678,7 +672,7 @@ export function clientIpKeyFromIncoming(req: {
   const rawRemote = req.socket?.remoteAddress;
   const remote = typeof rawRemote === 'string' && rawRemote ? rawRemote : undefined;
   const rawXff = req.headers['x-forwarded-for'];
-  const forwardedFor = Array.isArray(rawXff) ? rawXff[0] : rawXff;
+  const forwardedFor = Array.isArray(rawXff) ? rawXff.join(',') : rawXff;
   return clientIpKeyFromAddress(remote, typeof forwardedFor === 'string' ? forwardedFor : undefined);
 }
 

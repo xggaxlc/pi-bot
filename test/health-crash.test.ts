@@ -425,6 +425,20 @@ test('/health 与 /healthz：非回环未认证只返回 { status: "ok" }，回�
   );
   assert.deepEqual(await proxiedPublicRes.json(), { status: 'ok' });
 
+  // 客户端自报 127.0.0.1、反代再追加真实地址：不得冒充本机（自定义与默认判定都要挡住）
+  const defaultMini = new Hono();
+  defaultMini.route('/', createHealthRouter());
+  for (const target of [mini, defaultMini]) {
+    for (const xff of ['127.0.0.1, 203.0.113.10', '127.0.0.1, 203.0.113.10, 127.0.0.1']) {
+      const res = await target.request(
+        'http://x/health',
+        { headers: { 'x-forwarded-for': xff } },
+        { incoming: { socket: { remoteAddress: '127.0.0.1' } } } as never,
+      );
+      assert.deepEqual(await res.json(), { status: 'ok' }, xff);
+    }
+  }
+
   // 回环直连（127.0.0.1 / ::1 / ::ffff:127.0.0.1）保留完整详情
   for (const addr of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
     const res = await mini.request(

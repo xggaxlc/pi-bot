@@ -65,8 +65,18 @@ export function getRuntimeLock(dataDir: string): LockStatus {
   }
 }
 
+/**
+ * 本机探活该连哪个主机：服务用 `PI_BOT_HOST` 只监听某个地址时，回环上没人应答，升级会误判失败并回滚。
+ * 未设置或监听全部地址时仍走 `127.0.0.1`。
+ */
+export function healthProbeHost(listenHost = process.env.PI_BOT_HOST): string {
+  const host = listenHost?.trim();
+  if (!host || host === '0.0.0.0' || host === '::') return '127.0.0.1';
+  return host.includes(':') ? `[${host}]` : host;
+}
+
 export async function checkHttpHealth(port: number, timeoutMs = 2000): Promise<HealthCheckResult> {
-  const url = `http://127.0.0.1:${port}/health`;
+  const url = `http://${healthProbeHost()}:${port}/health`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 

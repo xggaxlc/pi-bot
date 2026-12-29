@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { HEALTH_STALE_WORK_ITEMS, STALE_RUNNING_MIN_AGE_MS } from './runtime/stale-work.js';
+import { forwardedClientAddress, isLoopbackAddress } from './util/client-address.js';
 
 /**
  * One database probe result. `issue` is a category, never SQLite's own message: a raw error can contain the
@@ -347,20 +348,13 @@ export function schedulesSection(
  *   - `/health?deep=1` is the operator view: the same body, but a failed check is 503 so a load balancer or a
  *     monitoring system sees it without parsing.
  */
-function isLoopbackIp(raw: string): boolean {
-  const normalized = raw.toLowerCase();
-  if (normalized === '::1' || normalized === 'localhost') return true;
-  if (normalized.startsWith('::ffff:')) return isLoopbackIp(normalized.slice('::ffff:'.length));
-  return normalized.startsWith('127.');
-}
-
 function defaultCanViewDetails(c: Context): boolean {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
   const remote = env?.incoming?.socket?.remoteAddress;
   if (!remote) return true;
-  if (!isLoopbackIp(remote)) return false;
-  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  return !forwarded || isLoopbackIp(forwarded);
+  if (!isLoopbackAddress(remote)) return false;
+  const forwarded = forwardedClientAddress(c.req.header('x-forwarded-for'));
+  return !forwarded || isLoopbackAddress(forwarded);
 }
 
 export function createHealthRouter(options: HealthOptions = {}): Hono {

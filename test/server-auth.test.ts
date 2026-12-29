@@ -638,7 +638,7 @@ test('verifyWebSocketUpgradeRequest：Bearer 鉴权共享限流、429 拒握手�
       { ok: true },
     );
 
-    // 回环反代应按 x-forwarded-for 首段归桶，并与直连同 IP 共享限流
+    // 回环反代应按 x-forwarded-for 最右侧的非回环地址归桶（左侧由客户端自报，每次换一个也不能换桶），并与直连同 IP 共享限流
     const mini = new Hono();
     registerAuth(mini, {
       password: storedHash,
@@ -652,7 +652,7 @@ test('verifyWebSocketUpgradeRequest：Bearer 鉴权共享限流、429 拒握手�
       const res = verifyWebSocketUpgradeRequest(
         makeReq('::ffff:127.0.0.1', {
           authorization: `Bearer ${wrongBearer}-p-${i}`,
-          'x-forwarded-for': '198.51.100.77, 10.0.0.1',
+          'x-forwarded-for': `10.0.0.${i}, 198.51.100.77`,
         }),
         wsOpts,
       );
