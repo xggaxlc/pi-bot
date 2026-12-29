@@ -1157,3 +1157,171 @@ test('12. 定时任务明确选了 id 为 default 的 ACP 模型时照用并严�
   assert.equal(followBot.acpModel, 'opus');
   assert.equal(hasExplicitAcpThreadModel('routine', agentId, {}), false);
 });
+
+test('13. 结构化模型引用严格按 provider+modelId 匹配，不回退裸 ID 或跨供应商 (#1193)', async () => {
+  const prevModels = fs.readFileSync(modelsFile, 'utf8');
+  const slashModel = { provider: 'fake', modelId: 'origin/alpha' };
+  const createdIds: string[] = [];
+
+  try {
+    fs.writeFileSync(
+      modelsFile,
+      JSON.stringify({
+        providers: {
+          fake: {
+            name: 'Fake',
+            baseUrl: `http://127.0.0.1:${port}/v1`,
+            api: 'openai-completions',
+            apiKey: 'test-key',
+            models: [
+              {
+                id: 'origin/alpha',
+                name: 'Slash Model',
+                reasoning: true,
+                contextWindow: 100000,
+                maxTokens: 1024,
+              },
+            ],
+          },
+        },
+      }),
+    );
+    await platform.models.reload();
+
+    const { botId } = await newNativeBot('StrictRefBot', slashModel, 'medium');
+    const beforeCount = platform.db.listScheduledTasks({ botId }).length;
+
+    // 1. 创建时显式传 { provider: 'origin', modelId: 'alpha' } 必须拒绝，不得静默改存成 fake/origin/alpha
+    const crossProviderCreate = await apiJson('POST', '/api/schedules', {
+      botId,
+      title: '跨供应商拒绝',
+      prompt: 'Ping',
+      kind: 'every',
+      every: '10m',
+      enabled: false,
+      model: { provider: 'origin', modelId: 'alpha' },
+    });
+    assert.equal(crossProviderCreate.status, 400, JSON.stringify(crossProviderCreate.data));
+    assert.match(String(crossProviderCreate.data?.error ?? ''), /origin\/alpha/);
+    assert.match(String(crossProviderCreate.data?.error ?? ''), /不在已配置的模型目录里/);
+    assert.equal(platform.db.listScheduledTasks({ botId }).length, beforeCount);
+
+    // 2. 对照：不存在的 other/alpha 同样返回 400
+    const unknownCreate = await apiJson('POST', '/api/schedules', {
+      botId,
+      title: '未知组合拒绝',
+      prompt: 'Ping',
+      kind: 'every',
+      every: '10m',
+      enabled: false,
+      model: { provider: 'other', modelId: 'alpha' },
+    });
+    assert.equal(unknownCreate.status, 400, JSON.stringify(unknownCreate.data));
+    assert.match(String(unknownCreate.data?.error ?? ''), /other\/alpha/);
+
+    // 3. 显式传精确匹配 { provider: 'fake', modelId: 'origin/alpha' } 可接受
+    const exactCreate = await apiJson('POST', '/api/schedules', {
+      botId,
+      title: '精确组合',
+      prompt: 'Ping',
+      kind: 'every',
+      every: '10m',
+      enabled: false,
+      model: slashModel,
+    });
+    assert.equal(exactCreate.status, 200, JSON.stringify(exactCreate.data));
+    const scheduleId = exactCreate.data.id as string;
+    createdIds.push(scheduleId);
+    assert.deepEqual(exactCreate.data.model, slashModel);
+
+    // 4. 更新时显式传 { provider: 'origin', modelId: 'alpha' } 必须返回 400 且不改动已存模型
+    const crossProviderPatch = await apiJson('PATCH', `/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      model: { provider: 'origin', modelId: 'alpha' },
+    });
+    assert.equal(crossProviderPatch.status, 400, JSON.stringify(crossProviderPatch.data));
+    assert.match(String(crossProviderPatch.data?.error ?? ''), /origin\/alpha/);
+    assert.deepEqual(platform.db.getScheduledTask(scheduleId)?.model, slashModel);
+
+    // 5. 更新时对照 other/alpha 仍返回 400 且不改动已存模型
+    const unknownPatch = await apiJson('PATCH', `/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      model: { provider: 'other', modelId: 'alpha' },
+    });
+    assert.equal(unknownPatch.status, 400, JSON.stringify(unknownPatch.data));
+    assert.deepEqual(platform.db.getScheduledTask(scheduleId)?.model, slashModel);
+
+    // 6. 字符串形式保留原有语义：唯一裸 ID 'origin/alpha' 仍解析为 fake/origin/alpha
+    const stringCreate = await apiJson('POST', '/api/schedules', {
+      botId,
+      title: '字符串裸ID保留',
+      prompt: 'Ping',
+      kind: 'every',
+      every: '10m',
+      enabled: false,
+      model: 'origin/alpha',
+    });
+    assert.equal(stringCreate.status, 200, JSON.stringify(stringCreate.data));
+    createdIds.push(stringCreate.data.id as string);
+    assert.deepEqual(stringCreate.data.model, slashModel);
+
+    const stringPatch = await apiJson('PATCH', `/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      model: 'origin/alpha',
+    });
+    assert.equal(stringPatch.status, 200, JSON.stringify(stringPatch.data));
+    assert.deepEqual(stringPatch.data.model, slashModel);
+    assert.deepEqual(platform.db.getScheduledTask(scheduleId)?.model, slashModel);
+
+    // 7. 同拼写不同切分（fake + origin/alpha vs fake/origin + alpha）必须各自精确命中
+    fs.writeFileSync(
+      modelsFile,
+      JSON.stringify({
+        providers: {
+          fake: {
+            name: 'Fake',
+            baseUrl: `http://127.0.0.1:${port}/v1`,
+            api: 'openai-completions',
+            apiKey: 'test-key',
+            models: [
+              { id: 'origin/alpha', name: 'Fake Slash', reasoning: true, contextWindow: 100000, maxTokens: 1024 },
+            ],
+          },
+          'fake/origin': {
+            name: 'FakeOrigin',
+            baseUrl: `http://127.0.0.1:${port}/v1`,
+            api: 'openai-completions',
+            apiKey: 'test-key',
+            models: [
+              { id: 'alpha', name: 'Slash Provider', reasoning: true, contextWindow: 100000, maxTokens: 1024 },
+            ],
+          },
+        },
+      }),
+    );
+    await platform.models.reload();
+    const splitPatch = await apiJson('PATCH', `/api/schedules/${encodeURIComponent(scheduleId)}`, {
+      model: { provider: 'fake/origin', modelId: 'alpha' },
+    });
+    assert.equal(splitPatch.status, 200, JSON.stringify(splitPatch.data));
+    assert.deepEqual(splitPatch.data.model, { provider: 'fake/origin', modelId: 'alpha' });
+  } finally {
+    for (const id of createdIds) {
+      await apiJson('DELETE', `/api/schedules/${encodeURIComponent(id)}`);
+    }
+    fs.writeFileSync(modelsFile, prevModels);
+    await platform.models.reload();
+  }
+
+  // 8. 恢复常规目录后，正常结构化引用 { provider: 'fake', modelId: 'model-a' } 可接受
+  const { botId: normalBotId } = await newNativeBot('NormalRefBot', MODEL_B, 'medium');
+  const normalCreate = await apiJson('POST', '/api/schedules', {
+    botId: normalBotId,
+    title: '常规精确引用',
+    prompt: 'Ping',
+    kind: 'every',
+    every: '10m',
+    enabled: false,
+    model: MODEL_A,
+  });
+  assert.equal(normalCreate.status, 200, JSON.stringify(normalCreate.data));
+  assert.deepEqual(normalCreate.data.model, MODEL_A);
+  await apiJson('DELETE', `/api/schedules/${encodeURIComponent(normalCreate.data.id as string)}`);
+});
