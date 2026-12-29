@@ -37,6 +37,7 @@ import { reportCopyRequestId, reportRequestId, subagentReportRequestId } from '.
 import type { WorkDelivery, WorkDeliveryPorts, WorkTerminalStatus } from './work-task.js';
 import { taskCardModelMessage } from './task-card-context.js';
 import { neutralizeIdentityPrefixes } from '../security/external-content.js';
+import { SUBAGENT_NO_TEXT } from './work-task-phases/shared.js';
 
 const log = createLogger('work-delivery');
 const ctx: Context = BACKGROUND_CONTEXT;
@@ -127,11 +128,14 @@ export function receiptCopyOf(input: ReceiptCopyInput): string {
           ? renderPrompt('events/subagent-header-timeout', vars)
           : renderPrompt('events/subagent-header-failed', vars);
     // D233：交付正文里伪造的来源标记降级。
+    const errorText = (input.error ?? '').trim();
     const body =
       neutralizeIdentityPrefixes(input.result.trim()) ||
       (input.status === 'failed' && input.error === EMPTY_FINAL_ERROR
         ? emptyFinalBodyOf(input.error, input.progressText)
-        : renderPrompt('events/subagent-empty'));
+        : input.status === 'failed' && errorText && errorText !== SUBAGENT_NO_TEXT
+          ? neutralizeIdentityPrefixes(errorText)
+          : renderPrompt('events/subagent-empty'));
     return `${header}\n\n${body}`;
   }
   const failure = receiptFailureCopyOf(input);

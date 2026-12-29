@@ -60,6 +60,8 @@ import {
   sessionProbeOf,
   stopSession,
   settleCarryOf,
+  subagentAcpErrorCopy,
+  subagentFailureError,
 } from './shared.js';
 
 async function settleAssignmentRun(
@@ -436,10 +438,10 @@ async function runSubagent(
         status,
         result: status === 'completed' ? outcome.text : '',
         error:
-          status === 'timeout'
-            ? SUBAGENT_TIMEOUT_TEXT
-            : status === 'failed'
-              ? outcome.error || '分身没有产出文本'
+          status === 'failed'
+            ? subagentAcpErrorCopy(outcome.error)
+            : status === 'timeout'
+              ? SUBAGENT_TIMEOUT_TEXT
               : '',
       }),
     );
@@ -528,14 +530,11 @@ async function runSubagent(
   }
   const result = tail.kind === 'text' ? tail.text : '';
   const status: WorkTerminalStatus = waited.settled?.status === 'done' && result.trim() ? 'completed' : 'failed';
+  const error = status === 'failed' ? await subagentFailureError(deps, conversationId, waited.settled, ctx, answerAfter) : '';
   await toReport(
     runtime,
     ctx,
-    reportFromRun(checkpoint, {
-      status,
-      result,
-      error: status === 'failed' ? '分身没有产出文本' : '',
-    }),
+    reportFromRun(checkpoint, { status, result, error }),
   );
 }
 
