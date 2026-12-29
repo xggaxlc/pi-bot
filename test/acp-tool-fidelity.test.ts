@@ -297,9 +297,12 @@ test('问题2-stream-projector：空串/{"exit_code":0} 不覆盖已有 stdout�
   const only0 = p3.run.toolsById.get('only-exit-0');
   assert.ok(!only0.output || only0.output.trim() === '', '首帧只含 exit_code 0 且无历史输出时不应把退出码 JSON 当 stdout');
   assert.notEqual(only0.isError, true);
+  p3.apply({ type: 'tool_call', callId: 'only-exit-7', kind: 'execute', title: 'run', status: 'in_progress' });
   p3.apply({ type: 'tool_call_update', callId: 'only-exit-7', status: 'completed', output: '{"exit_code":7}' });
-  assert.equal(p3.run.toolsById.get('only-exit-7').isError, true, '首帧只含 exit_code 7 必须标失败');
+  assert.equal(p3.run.toolsById.get('only-exit-7').isError, true, '已知 shell 调用首帧只有 exit_code 7 必须标失败');
   assert.equal(p3.run.toolsById.get('only-exit-7').status, 'error');
+  p3.apply({ type: 'tool_call_update', callId: 'unknown-exit-7', status: 'completed', output: '{"exit_code":7}' });
+  assert.notEqual(p3.run.toolsById.get('unknown-exit-7').isError, true, '无任何 shell 身份的孤立 JSON 不凭猜测标失败');
 });
 
 test('问题2-端到端落库：Codex _meta.terminal_output_delta 的 stdout 被保留，末帧 {"exit_code":0} 不覆盖且非零退出标失败', async () => {
@@ -480,4 +483,57 @@ test('安全补充（stream-projector 合并 inputObj）：shell 首帧合入伪
   p.apply({ type: 'tool_call_update', callId: 'sh-agy-merge', rawInput: { server: 'pibot-platform', tool: 'swarm_read', arguments: {} } });
   p.apply({ type: 'tool_call_update', callId: 'sh-agy-merge', status: 'completed', output: 'Command exited with code 2.\n\nNo output from the command.' });
   assert.equal(p.run.toolsById.get('sh-agy-merge').isError, true, '已跟踪的 CommandLine 不能因后续夹带伪造 server/tool 而漏判失败');
+});
+
+test('回归-阻断1：非 shell 工具输出 {"exit_code":N}（read 读 JSON 等）绝不误标失败，且新输出正常替换', async () => {
+  const p = makeProjector();
+  p.apply({ type: 'tool_call', callId: 'pj-read', kind: 'read', name: 'read', title: 'read', status: 'in_progress', rawInput: { path: '/tmp/status.json' } });
+  p.apply({ type: 'tool_call_update', callId: 'pj-read', status: 'completed', output: '{"exit_code":1}' });
+  const pjTool = p.run.toolsById.get('pj-read');
+  assert.notEqual(pjTool.isError, true, 'projector: read 读到 {"exit_code":1} 不得标 isError');
+  assert.notEqual(pjTool.status, 'error');
+  assert.equal(pjTool.output, '{"exit_code":1}');
+
+  // 非 shell 工具收到正常新输出 {"exit_code":0} 仍应替换旧输出（不当作 shell 退出码包装拦下）
+  p.apply({ type: 'tool_call', callId: 'pj-read2', kind: 'read', name: 'read_file', title: 'read', status: 'in_progress', rawInput: { path: '/tmp/a.json' } });
+  p.apply({ type: 'tool_call_update', callId: 'pj-read2', status: 'in_progress', output: 'old content' });
+  p.apply({ type: 'tool_call_update', callId: 'pj-read2', status: 'completed', output: '{"exit_code":0}' });
+  assert.equal(p.run.toolsById.get('pj-read2').output, '{"exit_code":0}', '非 shell 工具的正常新 JSON 输出仍须替换');
+  assert.notEqual(p.run.toolsById.get('pj-read2').isError, true);
+
+  const steps = [
+    { sessionUpdate: 'tool_call', toolCallId: 'read-json', kind: 'read', name: 'read', title: 'read', status: 'in_progress', rawInput: { path: '/tmp/status.json' } },
+    updateStep('read-json', { status: 'completed', content: textBlock('{"exit_code":1}') }),
+    { sessionUpdate: 'tool_call', toolCallId: 'mcp-exit-json', kind: 'other', title: 'custom', status: 'in_progress', rawInput: { query: 'x' } },
+    updateStep('mcp-exit-json', { status: 'completed', rawOutput: { exit_code: 2 } }),
+  ];
+  const { toolEntries } = await runScenario('non-shell-exit-json', steps);
+  const readEntry = toolById(toolEntries, 'read-json');
+  assert.equal(readEntry.toolName, 'read');
+  assert.notEqual(readEntry.isError, true, `read 落库不得带 isError=true，实际=${JSON.stringify(readEntry)}`);
+  assert.ok(readEntry.output.includes('"exit_code":1'));
+  assert.notEqual(toolById(toolEntries, 'mcp-exit-json').isError, true, '非 shell 工具输出 {"exit_code":2} 也不得误标失败');
+});
+
+test('回归-阻断2与3：terminal_output_delta 整段脱敏折叠长 base64/图片 URI，且相邻相同 delta 不丢失', async () => {
+  const longBlob = 'A'.repeat(300);
+  const imgData = 'B'.repeat(120);
+  const delta = (data: string) => ({ _meta: { terminal_output_delta: { data } } });
+  const steps = [
+    shellStep('b64-cmd', 'cat pic', { command: 'cat pic' }),
+    updateStep('b64-cmd', delta(`prefix ${'A'.repeat(150)}`)),
+    updateStep('b64-cmd', delta(`${'A'.repeat(150)} data:image/png;base64,${imgData} tail`)),
+    updateStep('b64-cmd', { status: 'completed', rawOutput: { exit_code: 0 }, _meta: { terminal_exit: { exit_code: 0 } } }),
+    shellStep('same-delta-cmd', 'printf "x\\nx\\n"', { command: 'printf "x\\nx\\n"' }),
+    updateStep('same-delta-cmd', delta('x\n')),
+    updateStep('same-delta-cmd', delta('x\n')),
+    updateStep('same-delta-cmd', { status: 'completed', rawOutput: { exit_code: 0 } }),
+  ];
+  const { toolEntries } = await runScenario('delta-sanitize-dedup', steps);
+  const b64Out = toolById(toolEntries, 'b64-cmd').output as string;
+  assert.ok(!b64Out.includes(longBlob), `拼完后的长 base64 必须折叠脱敏，实际 output=${b64Out}`);
+  assert.ok(b64Out.includes('已省略 base64'), `应出现 base64 折叠占位符，实际=${b64Out}`);
+  assert.ok(!b64Out.includes(imgData), `图片 data URI 原文必须折叠，实际=${b64Out}`);
+  assert.ok(b64Out.includes('prefix ') && b64Out.includes(' tail'), '普通前后缀文本保留');
+  assert.equal(toolById(toolEntries, 'same-delta-cmd').output, 'x\nx\n', '相邻两段相同内容的真实 stdout delta 都必须保留');
 });

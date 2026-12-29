@@ -1,3 +1,4 @@
+import { sanitizeToolOutputString } from './output-sanitize.js';
 import { extractToolUpdateOutput } from './protocol-options.js';
 
 type ToolStreamEvent =
@@ -139,10 +140,15 @@ export function parseExitCodeOnlyOutput(text: string | undefined): number | unde
 /**
  * 已有非空输出时，空串或「只含退出码的包装」不覆盖；正常的新非空输出照旧替换（不拼接）。
  */
-export function shouldReplaceToolOutput(existing: string | undefined, incoming: string | undefined): boolean {
+export function shouldReplaceToolOutput(
+  existing: string | undefined,
+  incoming: string | undefined,
+  isShell: boolean,
+): boolean {
   if (incoming === undefined) return false;
   if (existing !== undefined && existing.length > 0) {
-    if (incoming.trim() === '' || parseExitCodeOnlyOutput(incoming) !== undefined) return false;
+    if (incoming.trim() === '') return false;
+    if (isShell && parseExitCodeOnlyOutput(incoming) !== undefined) return false;
   }
   return true;
 }
@@ -184,11 +190,10 @@ export function shellTerminalFailure(signals: {
 }): boolean {
   if (signals.status === 'failed') return true;
   if (signals.status !== 'completed') return false;
-  const exitCode = parseExitCodeOnlyOutput(signals.output);
-  if (exitCode !== undefined && exitCode !== 0) return true;
   if (!isShellToolCall(signals)) return false;
   const agyCode = parseAntigravityShellExitCode(signals.output);
-  return agyCode !== undefined && agyCode !== 0;
+  const exitCode = parseExitCodeOnlyOutput(signals.output);
+  return (agyCode !== undefined && agyCode !== 0) || (exitCode !== undefined && exitCode !== 0);
 }
 
 interface TrackedShellCall {
@@ -197,7 +202,6 @@ interface TrackedShellCall {
   shellishInput: boolean;
   mcpish: boolean;
   stdout: string;
-  lastDelta?: string;
   lastNonEmptyOutput?: string;
 }
 
@@ -222,15 +226,12 @@ export function createToolResultFidelityTracker() {
       shellishInput,
       mcpish,
       stdout: prev?.stdout ?? '',
-      ...(prev?.lastDelta !== undefined ? { lastDelta: prev.lastDelta } : {}),
       ...(prev?.lastNonEmptyOutput !== undefined ? { lastNonEmptyOutput: prev.lastNonEmptyOutput } : {}),
     };
     const meta = extractTerminalMeta(update._meta);
     if (meta.delta !== undefined) {
-      if (!(next.stdout.length > 0 && meta.delta === next.lastDelta)) {
-        next.stdout += meta.delta;
-      }
-      next.lastDelta = meta.delta;
+      // terminal_output_delta 是增量流：按到达顺序追加，不能按字符串相等去重（连续两行相同输出很常见）
+      next.stdout += meta.delta;
     } else if (meta.snapshot !== undefined && meta.snapshot.length >= next.stdout.length) {
       next.stdout = meta.snapshot;
     }
@@ -274,7 +275,9 @@ export function createToolResultFidelityTracker() {
     const isEmptyText = output !== undefined && output.trim() === '';
     if (output === undefined || isEmptyText || exitOnlyCode !== undefined) {
       if (shell && call.stdout.length > 0) {
-        output = call.stdout;
+        // 在拼完的整段 stdout 上做一次脱敏折叠（与 extractToolUpdateOutput 字符串路径一致），
+        // 既避免跨 chunk 边界漏折叠 base64，也不改变未含敏感数据时的原文。
+        output = sanitizeToolOutputString(call.stdout);
       } else if (shell && exitOnlyCode === 0 && status !== 'failed') {
         // exit_code=0 纯退出码包装且无历史 stdout：不当作命令正文
         output = undefined;

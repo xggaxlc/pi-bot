@@ -377,7 +377,21 @@ export class AcpStreamProjector {
             existing.toolName = updatedName;
           }
         }
-        if (ev.output !== undefined && shouldReplaceToolOutput(existing.output, ev.output)) {
+        if (
+          ev.output !== undefined &&
+          shouldReplaceToolOutput(
+            existing.output,
+            ev.output,
+            isShellToolCall({
+              kind: ev.kind,
+              name: ev.name,
+              rawName: existing.rawName,
+              toolName: existing.toolName,
+              rawInput: ev.rawInput,
+              inputObj: existing.inputObj,
+            }),
+          )
+        ) {
           existing.output = ev.output;
         }
         if (ev.isError) existing.isError = true;
