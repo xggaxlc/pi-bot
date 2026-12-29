@@ -22,6 +22,36 @@ function parseRequestedThinkingLevel(
   return { ok: true, value: normalized as ThinkingLevel };
 }
 
+function formatMissingConfiguredModel(
+  catalog: ReadonlyArray<{ provider: string; id: string }>,
+  label: string,
+): { ok: false; message: string } {
+  if (catalog.length === 0) {
+    return { ok: false, message: `当前没有已配置的可用模型，无法指定「${label}」。` };
+  }
+  const preview = catalog
+    .slice(0, 6)
+    .map((m) => `${m.provider}/${m.id}`)
+    .join('、');
+  const suffix = catalog.length > 6 ? ` 等共 ${catalog.length} 个` : '';
+  return { ok: false, message: `模型「${label}」不在已配置的模型目录里。可用模型：${preview}${suffix}。` };
+}
+
+/** 按 `provider` 与 `modelId` 严格双字段匹配已配置模型，不做字符串拼接或裸 id 回退。 */
+export function resolveConfiguredModelRef(
+  models: ModelManager | undefined,
+  ref: ModelRef,
+): { ok: true; model: ModelRef } | { ok: false; message: string } {
+  const label = `${ref.provider}/${ref.modelId}`;
+  if (!models) {
+    return { ok: false, message: `模型目录未就绪，无法指定模型「${label}」。` };
+  }
+  const catalog = models.list();
+  const exact = catalog.find((m) => m.provider === ref.provider && m.id === ref.modelId);
+  if (exact) return { ok: true, model: { provider: exact.provider, modelId: exact.id } };
+  return formatMissingConfiguredModel(catalog, label);
+}
+
 /** 从已配置的模型目录里解析分身指定的 `model`（支持 `provider/modelId` 或唯一裸 id）。 */
 export function resolveConfiguredSubagentModel(
   models: ModelManager | undefined,
@@ -42,15 +72,7 @@ export function resolveConfiguredSubagentModel(
     const candidates = byId.map((m) => `${m.provider}/${m.id}`).join('、');
     return { ok: false, message: `模型「${raw}」在多个提供商下都存在（${candidates}），请改用 provider/modelId 指定。` };
   }
-  if (catalog.length === 0) {
-    return { ok: false, message: `当前没有已配置的可用模型，无法指定「${raw}」。` };
-  }
-  const preview = catalog
-    .slice(0, 6)
-    .map((m) => `${m.provider}/${m.id}`)
-    .join('、');
-  const suffix = catalog.length > 6 ? ` 等共 ${catalog.length} 个` : '';
-  return { ok: false, message: `模型「${raw}」不在已配置的模型目录里。可用模型：${preview}${suffix}。` };
+  return formatMissingConfiguredModel(catalog, raw);
 }
 
 function formatAcpModelChoicesPreview(models: readonly AcpOptionChoiceView[]): string {
