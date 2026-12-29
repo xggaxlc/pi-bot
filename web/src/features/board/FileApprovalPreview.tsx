@@ -325,7 +325,7 @@ export const FileApprovalPreview: React.FC<{ view: FileApprovalView }> = ({ view
             <button
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
-              className="flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+              className="flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
             >
               {expanded ? (
                 <>
@@ -408,7 +408,7 @@ export const FileApprovalPreview: React.FC<{ view: FileApprovalView }> = ({ view
                 className={hunkIdx > 0 ? 'border-t border-[var(--border-subtle)]' : undefined}
               >
                 {editHunks.length > 1 && (
-                  <div className="bg-[var(--bg-surface-2)]/50 px-3 py-1 text-[10.5px] text-[var(--text-muted)] font-sans">
+                  <div className="bg-[color-mix(in_srgb,var(--bg-surface-2)_50%,transparent)] px-3 py-1 text-[10.5px] text-[var(--text-muted)] font-sans">
                     {t('ws.approval.editHunkIndex', { index: hunkIdx + 1, total: editHunks.length })}
                   </div>
                 )}
@@ -449,7 +449,7 @@ export const FileApprovalPreview: React.FC<{ view: FileApprovalView }> = ({ view
           <button
             type="button"
             onClick={() => setExpanded((prev) => !prev)}
-            className="flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-2)]/60 px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
+            className="flex w-full items-center justify-center gap-1 border-t border-[var(--border-subtle)] bg-[color-mix(in_srgb,var(--bg-surface-2)_60%,transparent)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer transition-colors"
           >
             {expanded ? (
               <>
