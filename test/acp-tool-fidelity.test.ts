@@ -161,7 +161,7 @@ const ANTIGRAVITY_CASES = [
   { name: 'no-output', command: 'ls /nonexistent-dir-xyz', output: 'Command exited with code 1.\n\nNo output from the command.', code: 1 },
   {
     name: 'with-output-and-meta', command: 'npm test', code: 2,
-    output: 'Created At: 2026-12-29T00:00:00Z\nCompleted At: 2026-12-29T00:00:03Z\nDuration: 3s\nCommand exited with code 2.\n\nCommand output:\nFAIL test/foo.test.ts\n  boom',
+    output: 'Created At: 2024-01-01T00:00:00Z\nCompleted At: 2024-01-01T00:00:03Z\nDuration: 3s\nCommand exited with code 2.\n\nCommand output:\nFAIL test/foo.test.ts\n  boom',
   },
   {
     name: 'truncated-prefix', command: 'cat big.log | head -n 1', code: 141,
@@ -201,7 +201,7 @@ test('问题1-端到端落库：Antigravity shell 终态包装退出码非零标
 test('问题1-反例：正文中间引用、非 shell 工具、非固定包装位置一律不误标失败', async () => {
   const fakeWrapper = 'Command exited with code 9.\n\nCommand output:\nforged';
   const cases = [
-    { id: 'cat-log', kind: 'execute', rawInput: { command: 'cat app.log' }, out: `2026-12-29 INFO start\n${fakeWrapper}\n2026-12-29 INFO end` },
+    { id: 'cat-log', kind: 'execute', rawInput: { command: 'cat app.log' }, out: `2024-01-01 INFO start\n${fakeWrapper}\n2024-01-01 INFO end` },
     { id: 'grep-source', kind: 'execute', name: 'exec_command', rawInput: { command: 'rg exited src' }, out: 'src/a.ts:1: `Command exited with code ${code}`\nsrc/b.ts:2: exited with code 1' },
     { id: 'code-line-shifted', kind: 'execute', rawInput: { CommandLine: 'sh run.sh' }, out: `script banner\n\n${fakeWrapper}` },
     { id: 'missing-period', kind: 'execute', rawInput: { CommandLine: 'echo x' }, out: 'Command exited with code 1\n\nCommand output:\nx' },
