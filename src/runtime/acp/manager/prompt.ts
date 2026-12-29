@@ -57,6 +57,7 @@ import {
   type AcpUsageStatus,
 } from '../usage-normalize.js';
 import { applySessionModelOverride } from './model-selection.js';
+import { createToolResultFidelityTracker } from '../tool-result-fidelity.js';
 import { log, SESSION_LOAD_SLOW_MESSAGE, withSlowStatusHint } from './shared.js';
 import { spawnAndInitialize } from './probe.js';
 import type { AcpClientManagerState } from './internal.js';
@@ -447,6 +448,7 @@ export async function executePromptTurn(
     const thinkingChunks: string[] = [];
     const toolCalls: string[] = [];
     const seenToolIds = new Set<string>();
+    const fidelityTracker = createToolResultFidelityTracker();
     let lastUsage: { used: number; size: number } | undefined;
     const streamUsageByMessage = new Map<
       string,
@@ -513,15 +515,16 @@ export async function executePromptTurn(
         const toolName =
           (typeof update.name === 'string' && update.name ? update.name : undefined) ?? metaName;
         input.onProgress?.(`\n[ACP 工具] ${label}\n`);
-        input.onUpdate?.({
-          type: 'tool_call',
+        const toolEvent = {
+          type: 'tool_call' as const,
           callId: update.toolCallId,
           title: label,
           name: toolName,
           kind: typeof update.kind === 'string' && update.kind ? update.kind : undefined,
           status: typeof update.status === 'string' && update.status ? update.status : 'running',
           rawInput: update.rawInput,
-        });
+        };
+        for (const ev of fidelityTracker.toolCallEvents(toolEvent, update)) input.onUpdate?.(ev);
       } else if (update.sessionUpdate === 'tool_call_update') {
         const label = typeof update.title === 'string' && update.title ? update.title : undefined;
         if (label && !seenToolIds.has(update.toolCallId)) {
@@ -532,8 +535,8 @@ export async function executePromptTurn(
         const toolName =
           (typeof update.name === 'string' && update.name ? update.name : undefined) ?? metaName;
         const output = extractToolUpdateOutput(update);
-        input.onUpdate?.({
-          type: 'tool_call_update',
+        const updateEvent = {
+          type: 'tool_call_update' as const,
           callId: update.toolCallId,
           title: label,
           name: toolName,
@@ -542,7 +545,8 @@ export async function executePromptTurn(
           ...(update.rawInput !== undefined ? { rawInput: update.rawInput } : {}),
           output,
           isError: update.status === 'failed',
-        });
+        };
+        input.onUpdate?.(fidelityTracker.toolCallUpdateEvent(updateEvent, update));
       } else if (update.sessionUpdate === 'usage_update') {
         const rawUsed = (update as { used?: unknown }).used;
         const rawSize = (update as { size?: unknown }).size;

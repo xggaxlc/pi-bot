@@ -248,6 +248,7 @@ test/swarm-acp.test.ts
 test/swarm-coordinator-session.test.ts
 test/swarm-idle-timeout.test.ts
 test/swarm-lifecycle.test.ts
+test/swarm-model-switch-wake.test.ts
 test/swarm-plugin.test.ts
 test/swarm-routes.test.ts
 test/task-card-context.test.ts

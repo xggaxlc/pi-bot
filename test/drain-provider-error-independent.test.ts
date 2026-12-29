@@ -17,7 +17,7 @@
  *    B5 续跑轮 afterEntryId 挡住上一轮留在会话里的 `stopReason:'error'`；
  *    B6 run（续跑轮）被打断 → drain checkpoint 带 afterEntryId；首轮不带；
  *    B7 run→drain 串联：旧轮 429 不误判本轮；本轮新 429 用新原文；
- *    B8 回归：墙钟超时优先；分身 drain 不走 provider_error；未打断的 model_error 仍 provider_error。
+ *    B8 回归：墙钟超时优先；分身 drain 不发明 provider_error（error 带原文）；未打断的 model_error 仍 provider_error。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -791,7 +791,7 @@ test('B8 回归：drain 墙钟超时优先；分身 drain 不走 provider_error�
   assert.notEqual(timedOut.report.failureReason, 'provider_error');
   assert.equal('errorText' in timedOut.report, false);
 
-  // 2) 分身 drain：不变，仍是「分身没有产出文本」failed，不发明 provider_error。
+  // 2) 分身 drain：error 带本轮供应商原文，但不发明 provider_error failureReason（不进可续跑集合、不改回执合并）。
   const subagent = await drainReport({
     input: {
       workId: 'sa-indep-897',
@@ -810,7 +810,7 @@ test('B8 回归：drain 墙钟超时优先；分身 drain 不走 provider_error�
     entries: () => [errorEntry(10, '429 subagent')],
   });
   assert.equal(subagent.report.status, 'failed');
-  assert.equal(subagent.report.error, '分身没有产出文本');
+  assert.equal(subagent.report.error, '模型服务出错：429 subagent');
   assert.notEqual(subagent.report.failureReason, 'provider_error');
   assert.equal('errorText' in subagent.report, false);
 
