@@ -19,14 +19,19 @@ import {
 import type { DomainStore } from '../domain/store.js';
 import {
   scheduledDeliveryOf,
+  type BotConfig,
+  type ModelRef,
   type ScheduledContext,
   type ScheduledDelivery,
   type ScheduledTask,
   type ScheduledTaskRun,
+  type ThinkingLevel,
 } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { errorMessage } from './errors.js';
+import type { ModelManager } from './models.js';
 import { RoutineAlarms, type AlarmAuditItem, type AlarmAuditReport } from './routine-alarms.js';
+import { resolveRoutineScheduleOverrides } from './routine-model.js';
 import { RoutineRuns, shortId } from './routine-runs.js';
 import type { RoutineSettleInput, RoutineSettleResult } from './routine-settle.js';
 import { MAX_CONCURRENT_SCHEDULED_RUNS, type RoutineTask } from './routine-task.js';
@@ -43,6 +48,8 @@ const bgCtx = BACKGROUND_CONTEXT;
 export interface RoutineServiceDeps {
   db: BotDb;
   store: DomainStore;
+  models?: ModelManager;
+  customAcpPath?: string;
   harness: () => Harness;
   ensureDmThread: (botId: string) => Promise<Conversation>;
   /** `app.work`（G4b-wire 起定时运行跑在它上面）。每次 `createTask` 现取：定义由 `Platform.start()` 建出来。 */
@@ -73,6 +80,12 @@ export interface CreateScheduledTaskInput extends ScheduleDraft {
   context?: ScheduledContext;
   /** 送达方式（D220）。不传 / 不认识 = `if_needed`（新计划的缺省）。 */
   deliver?: ScheduledDelivery;
+  /** 可选的模型覆写（`null` / 空串 / 缺省 = 跟随所属 Bot 当前模型）。 */
+  model?: ModelRef | string | null;
+  /** ACP 模型选定时的显示名。 */
+  modelName?: string | null;
+  /** 可选的思考等级覆写（`null` / 空串 / 缺省 = 跟随所属 Bot 当前思考等级）。 */
+  thinkingLevel?: ThinkingLevel | string | null;
 }
 
 export interface UpdateScheduledTaskPatch extends ScheduleDraft {
@@ -82,6 +95,12 @@ export interface UpdateScheduledTaskPatch extends ScheduleDraft {
   deleteAfterRun?: boolean;
   /** 送达方式（D220）：传了合法值才改，不传 / 不认识就保持原值（已有计划不迁移）。 */
   deliver?: ScheduledDelivery;
+  /** 可选的模型覆写（传 `null` 或空串清空并恢复跟随 Bot 默认；`undefined` 保持原值不重校验）。 */
+  model?: ModelRef | string | null;
+  /** ACP 模型选定时的显示名。 */
+  modelName?: string | null;
+  /** 可选的思考等级覆写（传 `null` 或空串清空并恢复跟随 Bot 默认；`undefined` 保持原值）。 */
+  thinkingLevel?: ThinkingLevel | string | null;
   // 这里**没有** `context`，是有意的（S-e / D181）：创建之外的路子不许把现有计划翻成 `continue`。
   // 路由把请求体 cast 成这个类型，所以线上就算带着 `context` 也进不到 `update()` 的写口。
 }
@@ -110,6 +129,15 @@ export class RoutineService {
     this.runs = new RoutineRuns({
       get db() {
         return deps.db;
+      },
+      get store() {
+        return deps.store;
+      },
+      get models() {
+        return deps.models;
+      },
+      get customAcpPath() {
+        return deps.customAcpPath;
       },
       harness: () => deps.harness(),
       get ensureDmThread() {
@@ -184,6 +212,18 @@ export class RoutineService {
 
     const enabled = input.enabled !== false;
     const nextRunAt = enabled ? computeNextRunAt(spec, now) : null;
+    const overrideRes = resolveRoutineScheduleOverrides({
+      bot,
+      models: this.deps.models,
+      customAcpPath: this.deps.customAcpPath,
+      patch: {
+        model: input.model,
+        modelName: input.modelName,
+        thinkingLevel: input.thinkingLevel,
+      },
+    });
+    if (overrideRes.ok === false) return { ok: false, message: overrideRes.message };
+
     const schedule = this.deps.db.upsertScheduledTask({
       id: shortId('st'),
       botId: bot.id,
@@ -201,6 +241,9 @@ export class RoutineService {
       deliver: scheduledDeliveryOf(input.deliver) ?? 'if_needed',
       // 只有创建能定上下文（S-e / D181）：不传 / 传别的 = `fresh`，只有字面量 `'continue'` 才复用 routine 会话。
       context: input.context === 'continue' ? 'continue' : 'fresh',
+      model: overrideRes.model,
+      modelName: overrideRes.modelName,
+      thinkingLevel: overrideRes.thinkingLevel,
       runningRunId: null,
       runtimeTaskId: null,
       // 闹钟由 `start()` / `resume` 的 `ensureRoutines()` 建，`create()` 不在这里建（`createTask` 是异步的）。
@@ -301,6 +344,33 @@ export class RoutineService {
       }
     }
 
+    let nextModel = existing.model;
+    let nextModelName = existing.modelName;
+    let nextThinking = existing.thinkingLevel;
+    if (patch.model !== undefined || patch.thinkingLevel !== undefined) {
+      const ownerBot = this.deps.store.getBot(existing.botId);
+      if (!ownerBot) return { ok: false, message: `未知 Bot「${existing.botId}」` };
+      const overrideRes = resolveRoutineScheduleOverrides({
+        bot: ownerBot,
+        models: this.deps.models,
+        customAcpPath: this.deps.customAcpPath,
+        existing: {
+          model: existing.model,
+          modelName: existing.modelName,
+          thinkingLevel: existing.thinkingLevel,
+        },
+        patch: {
+          model: patch.model,
+          modelName: patch.modelName,
+          thinkingLevel: patch.thinkingLevel,
+        },
+      });
+      if (overrideRes.ok === false) return { ok: false, message: overrideRes.message };
+      nextModel = overrideRes.model;
+      nextModelName = overrideRes.modelName;
+      nextThinking = overrideRes.thinkingLevel;
+    }
+
     // S-e（D181）：**创建之外的路径不许把现有计划翻成 `continue`**。`update` / `resume`（= `update(id, {enabled:true})`）
     // / `PATCH /api/schedules/:id` / `routine_update` 的 update 全部走到这一行，所以守卫只要一行：
     // `context` 只从盘上那一行来，`patch` 上带着什么值都不读。
@@ -315,6 +385,9 @@ export class RoutineService {
       prompt,
       context,
       deliver,
+      model: nextModel,
+      modelName: nextModelName,
+      thinkingLevel: nextThinking,
       kind: spec.kind,
       cronExpr: spec.cronExpr,
       everyMs: spec.everyMs,
@@ -473,13 +546,14 @@ export class RoutineService {
         message: `当前已有 ${MAX_CONCURRENT_SCHEDULED_RUNS} 个定时任务在跑，这次没有启动。`,
       };
     }
-    if (!this.deps.store.getBot(existing.botId)) {
+    const bot = this.deps.store.getBot(existing.botId);
+    if (!bot) {
       return { ok: false, message: `所属 Bot「${existing.botId}」不存在` };
     }
 
     // 手动「立即运行」不碰正在睡的闹钟（S-d）：它那一档由 `running_run_id` 与唯一索引挡住重叠，
     // 下一次醒来会发现「上一次还在跑」而记一行 `overlap`。
-    const launched = await this.launchRun(existing, 'manual', this.deps.now());
+    const launched = await this.launchRun(existing, 'manual', this.deps.now(), { bot });
     if (launched.ok === false) return launched;
     return launched;
   }
@@ -500,7 +574,7 @@ export class RoutineService {
     schedule: ScheduledTask,
     trigger: 'scheduled' | 'manual',
     nowMs: number,
-    options: { slot?: number } = {},
+    options: { slot?: number; bot?: BotConfig } = {},
   ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
     return this.runs.launchRun(schedule, trigger, nowMs, options);
   }

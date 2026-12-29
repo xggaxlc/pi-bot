@@ -163,6 +163,12 @@ export async function openRoutine(
     kind: 'routine_run',
     title: `[定时] ${input.title}`,
     runtimeTaskId: runtime.taskId,
+    ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.model !== undefined && input.modelName ? { modelName: input.modelName } : {}),
+    ...(input.clearModel ? { clearModel: true } : {}),
+    ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+    ...(input.clearThinkingLevel ? { clearThinkingLevel: true } : {}),
+    ...(input.inheritBotThinking ? { inheritBotThinking: true } : {}),
   });
 
   deps.stampOpenColumns({

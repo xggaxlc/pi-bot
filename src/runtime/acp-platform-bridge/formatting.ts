@@ -173,6 +173,21 @@ export function deliverText(deliver: ScheduledDelivery): string {
   return '只送卡片';
 }
 
+export function formatRoutineModelText(target: {
+  model?: { provider: string; modelId: string };
+  modelName?: string;
+  thinkingLevel?: string;
+}): string {
+  const modelLabel = target.model
+    ? target.modelName || `${target.model.provider}/${target.model.modelId}`
+    : '';
+  const thinkingLabel = target.thinkingLevel ? `思考：${target.thinkingLevel}` : '';
+  if (modelLabel && thinkingLabel) return `${modelLabel}（${thinkingLabel}）`;
+  if (modelLabel) return modelLabel;
+  if (thinkingLabel) return `跟随 Bot 模型（${thinkingLabel}）`;
+  return '跟随 Bot 默认';
+}
+
 export function formatScheduleLine(task: ScheduledTask): string {
   const state = task.runningRunId
     ? '执行中'
@@ -194,9 +209,11 @@ export function formatScheduleLine(task: ScheduledTask): string {
   const lastStr = task.lastRunAt
     ? `${formatTs(task.lastRunAt, task.timezone)} (${task.lastStatus ?? '未知'})`
     : '从未执行';
+  const modelMeta =
+    task.model || task.thinkingLevel ? ` · 模型：${formatRoutineModelText(task)}` : '';
   return [
     `- **${task.title}** (\`${task.id}\`) [${state}]`,
-    `  计划：${task.scheduleSummary} · ${rawSpec} · 送达：${deliverText(task.deliver)}`,
+    `  计划：${task.scheduleSummary} · ${rawSpec} · 送达：${deliverText(task.deliver)}${modelMeta}`,
     `  下次触发：${nextStr} ｜ 上次执行：${lastStr}（累计 ${task.runCount} 次）`,
     `  指令摘要：${task.prompt.replace(/\s+/g, ' ').slice(0, 120)}${task.prompt.length > 120 ? '…' : ''}`,
   ].join('\n');
@@ -222,7 +239,8 @@ export function formatRunLine(run: ScheduledTaskRun, tz?: string): string {
         ? run.result
         : run.error || run.result;
   const summary = rawSummary.replace(/\s+/g, ' ').slice(0, 140);
-  return `- \`${run.id}\` [${statusText}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.scheduledAt ?? run.startedAt, tz)} · ${notified}${summary ? `\n  摘要：${summary}` : ''}`;
+  const modelMeta = run.model || run.thinkingLevel ? ` · 模型：${formatRoutineModelText(run)}` : '';
+  return `- \`${run.id}\` [${statusText}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.scheduledAt ?? run.startedAt, tz)} · ${notified}${modelMeta}${summary ? `\n  摘要：${summary}` : ''}`;
 }
 
 export function requiredScheduleId(args: Record<string, unknown>): string | undefined {

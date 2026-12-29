@@ -7,6 +7,7 @@ import type { RoutineCompletion } from '../../routine-outcome.js';
 import type { PluginServices } from '../../services.js';
 import {
   deliverText,
+  formatRoutineModelText,
   formatRunLine,
   formatScheduleLine,
   formatTs,
@@ -31,6 +32,8 @@ export async function runRoutineCreateTool(
 ): Promise<BridgeToolResult> {
   const context = args.context === 'fresh' || args.context === 'continue' ? (args.context as ScheduledContext) : undefined;
   const deliver = scheduledDeliveryOf(typeof args.deliver === 'string' ? args.deliver : undefined);
+  const model = typeof args.model === 'string' ? args.model : undefined;
+  const thinkingLevel = typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined;
   const res = await services.createScheduledTask({
     botId: bot.id,
     title: typeof args.title === 'string' ? args.title : '',
@@ -44,6 +47,8 @@ export async function runRoutineCreateTool(
     deleteAfterRun: typeof args.deleteAfterRun === 'boolean' ? args.deleteAfterRun : undefined,
     ...(context ? { context } : {}),
     ...(deliver ? { deliver } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     createdBy: 'bot',
   });
   if (res.ok === false) {
@@ -56,7 +61,8 @@ export async function runRoutineCreateTool(
       `- 计划：${s.scheduleSummary}（时区：${s.timezone}）\n` +
       `- 状态：${s.enabled ? '已启用' : '已暂停'}\n` +
       `- 下次执行：${formatTs(s.nextRunAt, s.timezone)}\n` +
-      `- 送达：${deliverText(s.deliver)}`,
+      `- 送达：${deliverText(s.deliver)}\n` +
+      `- 模型：${formatRoutineModelText(s)}`,
   };
 }
 
@@ -70,6 +76,9 @@ export async function runRoutineUpdateTool(
     return { text: '这个工具需要提供定时任务 id（可先用 routine_list 查看当前 Bot 的定时任务）。', isError: true };
   }
   const deliver = scheduledDeliveryOf(typeof args.deliver === 'string' ? args.deliver : undefined);
+  const model = typeof args.model === 'string' || args.model === null ? args.model : undefined;
+  const thinkingLevel =
+    typeof args.thinkingLevel === 'string' || args.thinkingLevel === null ? args.thinkingLevel : undefined;
   const res = await services.updateScheduledTask(
     id,
     {
@@ -83,6 +92,8 @@ export async function runRoutineUpdateTool(
       enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
       deleteAfterRun: typeof args.deleteAfterRun === 'boolean' ? args.deleteAfterRun : undefined,
       ...(deliver ? { deliver } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     },
     bot.id,
   );
@@ -91,7 +102,7 @@ export async function runRoutineUpdateTool(
   }
   const s = res.schedule;
   return {
-    text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}，送达：${deliverText(s.deliver)}。`,
+    text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}，送达：${deliverText(s.deliver)}，模型：${formatRoutineModelText(s)}。`,
   };
 }
 

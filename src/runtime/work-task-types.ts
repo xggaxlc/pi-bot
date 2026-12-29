@@ -58,14 +58,18 @@ export interface WorkTaskInput {
   parentConversationId?: string;
   /** 续用轮：上一轮的分身会话，`open` 复用而不新建。 */
   reusedConversationId?: string;
-  /** 分身指定模型（缺席继承 Bot 默认模型）。 */
+  /** 分身或定时任务指定模型（缺席继承 Bot 默认模型）。 */
   model?: ModelRef;
   /** ACP 模型选定时的显示名（与 `model` 一起写入会话覆写）。 */
   modelName?: string;
-  /** 分身指定思考等级（缺席继承 Bot 默认思考等级，按目标模型钳位）。 */
+  /** 定时任务 `continue` 复用会话切回「跟随 Bot 默认」时，显式清除 `app.thread.model` 并同步回 Bot 模型。 */
+  clearModel?: boolean;
+  /** 分身或定时任务指定思考等级（缺席继承 Bot 默认思考等级，按目标模型钳位）。 */
   thinkingLevel?: ThinkingLevel;
-  /** 分身续用切换到不支持思考等级的模型时，显式清除 `app.thread.thinkingLevel`。 */
+  /** 分身或 ACP 定时任务切换到不支持思考等级的模型时，显式清除 `app.thread.thinkingLevel` 与 `pi.agent.thinkingLevel`。 */
   clearThinkingLevel?: boolean;
+  /** 定时任务 `continue` 复用会话切回「跟随 Bot 默认思考等级」时，清除 `app.thread.thinkingLevel` 并同步 Bot 当前思考等级。 */
+  inheritBotThinking?: boolean;
 }
 
 /**
@@ -226,15 +230,20 @@ export interface WorkTaskDeps {
     runtimeTaskId: TaskId<WorkTaskResult>;
     model?: ModelRef;
     modelName?: string;
+    clearModel?: boolean;
     thinkingLevel?: ThinkingLevel;
+    clearThinkingLevel?: boolean;
+    inheritBotThinking?: boolean;
   }): Promise<{ conversationId: string }>;
-  /** 分身 `continueId` 续用已有会话且指定了模型 / 思考等级时，同步写回 `app.thread` 与 `pi.agent`。 */
+  /** 分身 `continueId` 或定时任务 `continue` 续用已有会话且需同步模型 / 思考等级时，写回 `app.thread` 与 `pi.agent`。 */
   reconfigureWorker?(input: {
     conversationId: string;
     model?: ModelRef;
     modelName?: string;
+    clearModel?: boolean;
     thinkingLevel?: ThinkingLevel;
     clearThinkingLevel?: boolean;
+    inheritBotThinking?: boolean;
   }): Promise<void>;
   /** 工单 `open` 的执行方 dm：inbound 卡投在这里，checkpoint 也存它。 */
   ensureDm?(botId: string): Promise<{ conversationId: string }>;

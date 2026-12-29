@@ -122,9 +122,21 @@ export function dataRoot(): string {
   return realpathOrResolved(PATHS.data);
 }
 
+export function hasExplicitAcpThreadModel(
+  agentId: string,
+  threadDoc?: { model?: { provider?: string; modelId?: string } },
+): boolean {
+  return (
+    threadDoc?.model?.provider === `acp:${agentId}` &&
+    typeof threadDoc.model.modelId === 'string' &&
+    Boolean(threadDoc.model.modelId.trim()) &&
+    threadDoc.model.modelId.trim() !== 'default'
+  );
+}
+
 /**
  * 解析本轮 ACP 执行使用的模型与思考等级：
- * - `subagent` 与 `swarm` 成员会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
+ * - `subagent`、`swarm` 成员与 `routine` 定时执行会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
  * - 若目标模型探测到的 `thinkingLevels` 显式为空数组（不支持思考等级），不回退到 Bot 的 `acpThinkingLevel`。
  */
 export function resolveTurnAcpModelAndThinking(params: {
@@ -133,16 +145,18 @@ export function resolveTurnAcpModelAndThinking(params: {
   bot: { acpModel?: string; acpModelPin?: AcpModelPin; acpThinkingLevel?: string };
   threadDoc?: { model?: { provider?: string; modelId?: string }; modelName?: string; thinkingLevel?: string };
   acpStatus?: { models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }> };
-}): { acpModel?: string; acpModelName?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
+}): {
+  acpModel?: string;
+  acpModelName?: string;
+  acpThinkingLevel?: string;
+  noThinkingSupported: boolean;
+} {
   const { sessionKind, agentId, bot, threadDoc, acpStatus } = params;
-  const useThreadOverride = sessionKind === 'subagent' || sessionKind === 'swarm';
+  const useThreadOverride =
+    sessionKind === 'subagent' || sessionKind === 'swarm' || sessionKind === 'routine';
   const threadModelId =
-    useThreadOverride &&
-    threadDoc?.model?.provider === `acp:${agentId}` &&
-    typeof threadDoc.model.modelId === 'string' &&
-    threadDoc.model.modelId.trim() &&
-    threadDoc.model.modelId.trim() !== 'default'
-      ? threadDoc.model.modelId.trim()
+    useThreadOverride && hasExplicitAcpThreadModel(agentId, threadDoc)
+      ? threadDoc!.model!.modelId!.trim()
       : undefined;
   const threadThinking =
     useThreadOverride &&
@@ -170,5 +184,10 @@ export function resolveTurnAcpModelAndThinking(params: {
     useThreadOverride
       ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
       : bot.acpThinkingLevel;
-  return { acpModel, ...(acpModelName ? { acpModelName } : {}), acpThinkingLevel, noThinkingSupported };
+  return {
+    acpModel,
+    ...(acpModelName ? { acpModelName } : {}),
+    acpThinkingLevel,
+    noThinkingSupported,
+  };
 }

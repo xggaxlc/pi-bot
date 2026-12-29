@@ -36,6 +36,21 @@ function formatInterval(task: ScheduledTask): string {
   return `${Math.max(1, Math.round((task.everyMs ?? 0) / 60_000))} 分钟`;
 }
 
+function modelText(target: {
+  model?: { provider: string; modelId: string };
+  modelName?: string;
+  thinkingLevel?: string;
+}): string {
+  const modelLabel = target.model
+    ? target.modelName || `${target.model.provider}/${target.model.modelId}`
+    : '';
+  const thinkingLabel = target.thinkingLevel ? `思考：${target.thinkingLevel}` : '';
+  if (modelLabel && thinkingLabel) return `${modelLabel}（${thinkingLabel}）`;
+  if (modelLabel) return modelLabel;
+  if (thinkingLabel) return `跟随 Bot 模型（${thinkingLabel}）`;
+  return '跟随 Bot 默认';
+}
+
 function formatScheduleLine(task: ScheduledTask): string {
   // S-f：检查（`checkRunId`）和主运行（`runningRunId`）是两条路，都可以同时在飞。展示上分得开，
   // 判「这一只没在跑」时也别只看一列。
@@ -58,9 +73,11 @@ function formatScheduleLine(task: ScheduledTask): string {
   const lastStr = task.lastRunAt
     ? `${formatTs(task.lastRunAt, task.timezone)} (${task.lastStatus ?? '未知'})`
     : '从未执行';
+  const modelMeta =
+    task.model || task.thinkingLevel ? ` · 模型：${modelText(task)}` : '';
   return [
     `- **${task.title}** (\`${task.id}\`) [${state}]`,
-    `  计划：${task.scheduleSummary} · ${rawSpec} · 送达：${deliverText(task.deliver)}`,
+    `  计划：${task.scheduleSummary} · ${rawSpec} · 送达：${deliverText(task.deliver)}${modelMeta}`,
     `  下次触发：${nextStr} ｜ 上次执行：${lastStr}（累计 ${task.runCount} 次）`,
     `  指令摘要：${task.prompt.replace(/\s+/g, ' ').slice(0, 120)}${task.prompt.length > 120 ? '…' : ''}`,
   ].join('\n');
@@ -101,7 +118,8 @@ function formatRunLine(run: ScheduledTaskRun, tz?: string): string {
   )
     .replace(/\s+/g, ' ')
     .slice(0, 140);
-  return `- \`${run.id}\` [${statusText}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.scheduledAt ?? run.startedAt, tz)} · ${notified}${summary ? `\n  摘要：${summary}` : ''}`;
+  const modelMeta = run.model || run.thinkingLevel ? ` · 模型：${modelText(run)}` : '';
+  return `- \`${run.id}\` [${statusText}] (${run.trigger === 'manual' ? '手动' : '计划'}) 开始：${formatTs(run.scheduledAt ?? run.startedAt, tz)} · ${notified}${modelMeta}${summary ? `\n  摘要：${summary}` : ''}`;
 }
 
 type ToolResult = {
@@ -230,6 +248,8 @@ export function createSchedulePlugin(services: PluginServices) {
         deleteAfterRun?: boolean;
         context?: string;
         deliver?: string;
+        model?: string;
+        thinkingLevel?: string;
       };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const res = await services.createScheduledTask({
@@ -248,6 +268,8 @@ export function createSchedulePlugin(services: PluginServices) {
           ? { context: args.context satisfies ScheduledContext }
           : {}),
         ...(scheduledDeliveryOf(args.deliver) ? { deliver: scheduledDeliveryOf(args.deliver) } : {}),
+        ...(args.model !== undefined ? { model: args.model } : {}),
+        ...(args.thinkingLevel !== undefined ? { thinkingLevel: args.thinkingLevel } : {}),
         createdBy: 'bot',
       });
       if (res.ok === false) {
@@ -266,7 +288,8 @@ export function createSchedulePlugin(services: PluginServices) {
               `- 计划：${s.scheduleSummary}（时区：${s.timezone}）\n` +
               `- 状态：${s.enabled ? '已启用' : '已暂停'}\n` +
               `- 下次执行：${formatTs(s.nextRunAt, s.timezone)}\n` +
-              `- 送达：${deliverText(s.deliver)}`,
+              `- 送达：${deliverText(s.deliver)}\n` +
+              `- 模型：${modelText(s)}`,
           },
         ],
         details: { scheduleId: s.id, title: s.title },
@@ -295,6 +318,8 @@ export function createSchedulePlugin(services: PluginServices) {
         enabled?: boolean;
         deleteAfterRun?: boolean;
         deliver?: string;
+        model?: string | null;
+        thinkingLevel?: string | null;
       };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
       const res = await services.updateScheduledTask(
@@ -310,6 +335,8 @@ export function createSchedulePlugin(services: PluginServices) {
           enabled: args.enabled,
           deleteAfterRun: args.deleteAfterRun,
           ...(scheduledDeliveryOf(args.deliver) ? { deliver: scheduledDeliveryOf(args.deliver) } : {}),
+          ...(args.model !== undefined ? { model: args.model } : {}),
+          ...(args.thinkingLevel !== undefined ? { thinkingLevel: args.thinkingLevel } : {}),
         },
         bot.id,
       );
@@ -321,7 +348,7 @@ export function createSchedulePlugin(services: PluginServices) {
         output: [
           {
             type: 'text' as const,
-            text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}，送达：${deliverText(s.deliver)}。`,
+            text: `已更新定时任务「${s.title}」（\`${s.id}\`）：${s.scheduleSummary}，状态：${s.enabled ? '启用中' : '已暂停'}，下次执行：${formatTs(s.nextRunAt, s.timezone)}，送达：${deliverText(s.deliver)}，模型：${modelText(s)}。`,
           },
         ],
         details: { scheduleId: s.id, title: s.title },

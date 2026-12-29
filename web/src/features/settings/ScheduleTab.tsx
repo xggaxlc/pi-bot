@@ -231,6 +231,12 @@ const ScheduleRow: React.FC<{
               <span className="font-mono text-[10px] text-[var(--text-muted)]">{plan.cronExpr}</span>
             )}
             <span className="text-[10px] text-[var(--text-muted)]">{scheduleDeliverLabel(plan.deliver)}</span>
+            {(plan.model || plan.thinkingLevel) && (
+              <span className="rounded bg-[var(--bg-surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                {plan.model ? plan.modelName || `${plan.model.provider}/${plan.model.modelId}` : t('ws.sched.modelFollowBot')}
+                {plan.thinkingLevel ? ` · ${plan.thinkingLevel}` : ''}
+              </span>
+            )}
           </div>
         </div>
         <span

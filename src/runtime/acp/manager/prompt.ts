@@ -56,7 +56,12 @@ import {
   worseAcpUsageStatus,
   type AcpUsageStatus,
 } from '../usage-normalize.js';
-import { selectSessionModel } from './model-selection.js';
+import {
+  assertStrictModelApplied,
+  assertStrictRequestedModel,
+  selectSessionModel,
+  strictModelSwitchError,
+} from './model-selection.js';
 import { log, SESSION_LOAD_SLOW_MESSAGE, withSlowStatusHint } from './shared.js';
 import { spawnAndInitialize } from './probe.js';
 import type { AcpClientManagerState } from './internal.js';
@@ -399,8 +404,12 @@ export async function executePromptTurn(
     }
 
     const requestedModel = input.model?.trim() || config.defaultModel?.trim();
+    const requestedModelName = input.model?.trim() ? input.modelName : undefined;
+    if (input.strictModel && !input.signal?.aborted) {
+      assertStrictRequestedModel(entry, requestedModel, requestedModelName);
+    }
     // 名字只认调用方给的：缓存里的名字来自别的会话，拿来匹配会把热会话切到另一个模型。
-    const selection = selectSessionModel(entry, requestedModel, input.model?.trim() ? input.modelName : undefined);
+    const selection = selectSessionModel(entry, requestedModel, requestedModelName);
     const targetModel = selection.targetModel;
     if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel && !input.signal?.aborted) {
       try {
@@ -426,6 +435,8 @@ export async function executePromptTurn(
       } catch (error) {
         if (input.signal?.aborted) {
           // Aborted while applying config: proceed straight to the cancel-ordered prompt path.
+        } else if (input.strictModel) {
+          throw strictModelSwitchError(entry.agentId, requestedModel, requestedModelName, error);
         } else log.warn(
           `ACP agent "${entry.agentId}" rejected model "${targetModel}" (keeping "${
             entry.appliedModel ?? entry.initialModel ?? 'session default'
@@ -435,7 +446,11 @@ export async function executePromptTurn(
       }
     }
 
-    if (!input.signal?.aborted) input.onModelResolved?.(selection.fallbackFrom(entry.appliedModel ?? entry.initialModel));
+    const fallback = selection.fallbackFrom(entry.appliedModel ?? entry.initialModel);
+    if (!input.signal?.aborted) {
+      if (input.strictModel) assertStrictModelApplied(entry.agentId, fallback);
+      input.onModelResolved?.(fallback);
+    }
 
     const supportsThinking = Boolean(entry.thinkingConfigId && entry.thinkingLevels.length > 0);
     const requestedThinking = supportsThinking

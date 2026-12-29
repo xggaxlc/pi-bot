@@ -1,4 +1,4 @@
-import type { ScheduleKind, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../../types';
+import type { ModelRef, ScheduleKind, ScheduledTask, ScheduledTaskRun, ThinkingLevel, ThreadEntry } from '../../types';
 import { api } from './client';
 
 export interface ScheduleDraftPayload {
@@ -16,6 +16,12 @@ export interface ScheduleDraftPayload {
   deleteAfterRun?: boolean;
   /** D220：送达方式（三档）。创建不传 = `if_needed`；编辑不传 = 不改。 */
   deliver?: 'card' | 'wake' | 'if_needed';
+  /** 可选模型覆写；传 `null` 清除并恢复跟随 Bot 默认。 */
+  model?: ModelRef | string | null;
+  /** ACP 模型选定时的显示名；传 `null` 清除。 */
+  modelName?: string | null;
+  /** 可选思考等级覆写；传 `null` 清除并恢复跟随 Bot 默认。 */
+  thinkingLevel?: ThinkingLevel | null;
 }
 
 /** `GET /api/schedules`：跨 Bot 的一张总表（R-09）；传 `botId` 就只有那一个 Bot 的。 */

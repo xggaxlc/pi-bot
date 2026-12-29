@@ -2,12 +2,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { describeSchedule } from '../domain/cron.js';
 import {
   scheduledDeliveryOf,
+  type ModelRef,
   type ScheduleKind,
   type ScheduledContext,
   type ScheduledDelivery,
   type ScheduledRunStatus,
   type ScheduledTask,
   type ScheduledTaskRun,
+  type ThinkingLevel,
 } from '../domain/types.js';
 import { readRoutineRun, type WorkItemRow } from './work-items-read.js';
 import {
@@ -19,6 +21,28 @@ import {
   upsertRoutineRow,
 } from './work-items-mutate.js';
 import { cachedPrepare } from '../util/db.js';
+
+const VALID_THINKING_LEVELS = {
+  off: true,
+  minimal: true,
+  low: true,
+  medium: true,
+  high: true,
+  xhigh: true,
+  max: true,
+} as const satisfies Record<ThinkingLevel, true>;
+
+function parseScheduledModel(row: Record<string, unknown>): ModelRef | undefined {
+  const provider = typeof row.model_provider === 'string' ? row.model_provider.trim() : '';
+  const modelId = typeof row.model_id === 'string' ? row.model_id.trim() : '';
+  return provider && modelId ? { provider, modelId } : undefined;
+}
+
+function parseScheduledThinking(raw: unknown): ThinkingLevel | undefined {
+  return typeof raw === 'string' && Object.hasOwn(VALID_THINKING_LEVELS, raw)
+    ? (raw as ThinkingLevel)
+    : undefined;
+}
 
 /**
  * How many terminal runs **per pool** one scheduled task keeps (`pruneScheduledTaskRuns`): real runs
@@ -36,6 +60,10 @@ export function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
   const everyMs = row.every_ms === null || row.every_ms === undefined ? null : Number(row.every_ms);
   const atMs = row.at_ms === null || row.at_ms === undefined ? null : Number(row.at_ms);
   const timezone = String(row.timezone ?? 'UTC');
+  const model = parseScheduledModel(row);
+  const rawModelName = typeof row.model_name === 'string' ? row.model_name.trim() : '';
+  const modelName = model && rawModelName ? rawModelName : undefined;
+  const thinkingLevel = parseScheduledThinking(row.thinking_level);
   return {
     id: String(row.id),
     botId: String(row.bot_id),
@@ -71,6 +99,9 @@ export function toScheduledTask(row: Record<string, unknown>): ScheduledTask {
     deliver: scheduledDeliveryOf(String(row.deliver ?? '')) ?? 'wake',
     // 同一条口径（S-e / D181）：只有字面量 `continue` 才是继续，其余一律 `fresh`。
     context: String(row.context ?? '') === 'continue' ? 'continue' : 'fresh',
+    ...(model ? { model } : {}),
+    ...(modelName ? { modelName } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
   };
 }
 
@@ -115,11 +146,18 @@ export interface ScheduledTaskRunFilter {
  * `'wake'` + `'fresh'`，与这两列不存在时每一行的含义完全一致。只有 `SchedulerService.create()` 显式传值。
  */
 export function upsertScheduledTask(db: DatabaseSync, task: UpsertScheduledTaskInput): ScheduledTask {
+  const modelProvider = task.model?.provider?.trim() || null;
+  const modelId = task.model?.modelId?.trim() || null;
+  const hasModel = Boolean(modelProvider && modelId);
+  const modelName = hasModel && task.modelName?.trim() ? task.modelName.trim() : null;
+  const thinkingLevel = task.thinkingLevel ? parseScheduledThinking(task.thinkingLevel) ?? null : null;
+
   cachedPrepare(db, `INSERT INTO scheduled_tasks (
        id, bot_id, title, prompt, schedule_kind, cron_expr, every_ms, at_ms, timezone,
-       enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, check_run_id, next_run_at,
+       enabled, delete_after_run, deliver, context, running_run_id, runtime_task_id, routine_task_id, check_run_id,
+       model_provider, model_id, model_name, thinking_level, next_run_at,
        last_run_at, last_status, last_result, last_error, run_count, consecutive_failures,
-       created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        title = excluded.title,
        prompt = excluded.prompt,
@@ -136,6 +174,10 @@ export function upsertScheduledTask(db: DatabaseSync, task: UpsertScheduledTaskI
        runtime_task_id = excluded.runtime_task_id,
        routine_task_id = excluded.routine_task_id,
        check_run_id = excluded.check_run_id,
+       model_provider = excluded.model_provider,
+       model_id = excluded.model_id,
+       model_name = excluded.model_name,
+       thinking_level = excluded.thinking_level,
        next_run_at = excluded.next_run_at,
        last_run_at = excluded.last_run_at,
        last_status = excluded.last_status,
@@ -163,6 +205,10 @@ export function upsertScheduledTask(db: DatabaseSync, task: UpsertScheduledTaskI
     task.runtimeTaskId ?? null,
     task.routineTaskId ?? null,
     task.checkRunId ?? null,
+    hasModel ? modelProvider : null,
+    hasModel ? modelId : null,
+    modelName,
+    thinkingLevel,
     task.nextRunAt ?? null,
     task.lastRunAt ?? null,
     task.lastStatus ?? null,

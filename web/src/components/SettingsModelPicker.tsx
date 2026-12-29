@@ -26,11 +26,22 @@ interface Props {
   value: string;
   models: SettingsModelOption[];
   disabled?: boolean;
+  autoLabel?: string;
+  autoHint?: string;
   onChange: (value: string) => void;
 }
 
 /** Settings intentionally offers the full catalog, independent of chat-menu visibility. */
-export function SettingsModelPicker({ id, label, value, models, disabled, onChange }: Props) {
+export function SettingsModelPicker({
+  id,
+  label,
+  value,
+  models,
+  disabled,
+  autoLabel,
+  autoHint,
+  onChange,
+}: Props) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -43,7 +54,9 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
   const options = models.map((model) => ({ ...model, name: model.name || model.id }));
   const groups = groupModelOptions(options, query);
   const selected = options.find((model) => `${model.provider}/${model.id}` === value);
-  const summary = !value ? t('dialogs.settingsModelPicker.auto') : selected
+  const resolvedAutoLabel = autoLabel ?? t('dialogs.settingsModelPicker.auto');
+  const resolvedAutoHint = autoHint ?? t('dialogs.settingsModelPicker.autoHint');
+  const summary = !value ? resolvedAutoLabel : selected
     ? `${selected.name} · ${selected.provider}` : `${value}${t('dialogs.settingsModelPicker.unavailableSuffix')}`;
   const select = (next: string) => { onChange(next); setOpen(false); };
   /**
@@ -89,7 +102,7 @@ export function SettingsModelPicker({ id, label, value, models, disabled, onChan
               className="w-full h-10 pl-9 pr-3 rounded-[var(--radius-md)] bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs outline-none focus:border-[var(--border-strong)]" />
           </div>
           <div role="radiogroup" aria-label={label} className="overflow-y-auto overscroll-contain min-h-0 max-h-[55dvh] space-y-2">
-            {option(AUTO_MODEL_OPTION_KEY, t('dialogs.settingsModelPicker.auto'), t('dialogs.settingsModelPicker.autoHint'), AUTO_MODEL_OPTION_VALUE)}
+            {option(AUTO_MODEL_OPTION_KEY, resolvedAutoLabel, resolvedAutoHint, AUTO_MODEL_OPTION_VALUE)}
             {value && !selected && option(value, value, t('dialogs.settingsModelPicker.unavailableHint'))}
             {groups.map((group) => <fieldset key={group.provider} className="border-t border-[var(--border-subtle)] pt-2">
               <legend title={group.provider} className="px-2 text-[11px] font-semibold text-[var(--text-muted)]">{group.label} · {group.models.length}</legend>

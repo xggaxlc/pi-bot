@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CalendarClock, Clock, Repeat, Timer } from 'lucide-react';
-import type { BotConfig, ScheduleKind, ScheduledTask } from '../../types';
+import type { BotConfig, ModelRef, ScheduleKind, ScheduledTask, ThinkingLevel } from '../../types';
 import type { ScheduleDraftPayload } from '../../lib/api';
 import {
   DEFAULT_SCHEDULE_DELIVER,
@@ -13,6 +13,7 @@ import { DialogShell } from '../../ui/DialogShell';
 import { Button } from '../../ui/Button';
 import { Switch } from '../../ui/Switch';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
+import { ScheduleModelField } from './ScheduleModelField';
 
 interface ScheduleTaskModalProps {
   open: boolean;
@@ -60,6 +61,18 @@ function msToEveryShorthand(ms: number | null | undefined): string {
   return `${Math.max(1, Math.round(ms / 60_000))}m`;
 }
 
+function scheduleModelValueOf(schedule: ScheduledTask | null | undefined, isAcpBot: boolean): string {
+  if (!schedule?.model) return '';
+  return isAcpBot
+    ? schedule.model.modelId
+    : `${schedule.model.provider}/${schedule.model.modelId}`;
+}
+
+function scheduleModelNameOf(schedule: ScheduledTask | null | undefined, isAcpBot: boolean): string {
+  if (!schedule?.model || !isAcpBot) return '';
+  return schedule.modelName ?? '';
+}
+
 export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   open,
   onOpenChange,
@@ -70,6 +83,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
 }) => {
   const { t } = useI18n();
   const fallbackTz = defaultTimezone || browserTimezone();
+  const isAcpBot = Boolean(bot?.acpAgentId?.trim());
 
   const [title, setTitle] = useState('');
   const [kind, setKind] = useState<ScheduleKind>('cron');
@@ -81,6 +95,9 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
   const [enabled, setEnabled] = useState(true);
   const [deleteAfterRun, setDeleteAfterRun] = useState(false);
   const [deliver, setDeliver] = useState<ScheduleDeliver>(DEFAULT_SCHEDULE_DELIVER);
+  const [modelValue, setModelValue] = useState('');
+  const [modelName, setModelName] = useState('');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | ''>('');
 
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [submitted, setSubmitted] = useState(false);
@@ -111,6 +128,9 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       setDeleteAfterRun(editingSchedule.deleteAfterRun);
       // 已有计划显示它自己的送达方式（D220：旧计划不迁移，仍是 `card` / `wake`）。
       setDeliver(normalizeScheduleDeliver(editingSchedule.deliver));
+      setModelValue(scheduleModelValueOf(editingSchedule, isAcpBot));
+      setModelName(scheduleModelNameOf(editingSchedule, isAcpBot));
+      setThinkingLevel(editingSchedule.thinkingLevel ?? '');
     } else {
       setTitle('');
       setKind('cron');
@@ -122,8 +142,11 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       setEnabled(true);
       setDeleteAfterRun(false);
       setDeliver(DEFAULT_SCHEDULE_DELIVER);
+      setModelValue('');
+      setModelName('');
+      setThinkingLevel('');
     }
-  }, [open, editingSchedule, fallbackTz]);
+  }, [open, editingSchedule, fallbackTz, isAcpBot]);
 
   const showFieldError = (field: string) => submitted || Boolean(touched[field]);
   const titleError = !title.trim() ? t('ws.schedForm.errTitle') : '';
@@ -167,6 +190,42 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
       deleteAfterRun: kind === 'at' ? deleteAfterRun : false,
       deliver,
     };
+
+    const parsedModel: ModelRef | string | null = !modelValue
+      ? null
+      : isAcpBot
+        ? { provider: `acp:${bot.acpAgentId!.trim()}`, modelId: modelValue }
+        : (() => {
+            const slash = modelValue.indexOf('/');
+            return slash > 0
+              ? { provider: modelValue.slice(0, slash), modelId: modelValue.slice(slash + 1) }
+              : modelValue;
+          })();
+
+    if (editingSchedule) {
+      const initialModelValue = scheduleModelValueOf(editingSchedule, isAcpBot);
+      const initialModelName = scheduleModelNameOf(editingSchedule, isAcpBot);
+      if (modelValue !== initialModelValue || (isAcpBot && modelName !== initialModelName)) {
+        if (!modelValue) {
+          payload.model = null;
+          payload.modelName = null;
+        } else {
+          payload.model = parsedModel;
+          if (isAcpBot) payload.modelName = modelName || null;
+        }
+      }
+      if ((thinkingLevel || '') !== (editingSchedule.thinkingLevel || '')) {
+        payload.thinkingLevel = thinkingLevel || null;
+      }
+    } else {
+      if (parsedModel !== null) {
+        payload.model = parsedModel;
+        if (isAcpBot && modelName) payload.modelName = modelName;
+      }
+      if (thinkingLevel) {
+        payload.thinkingLevel = thinkingLevel;
+      }
+    }
 
     if (kind === 'cron') {
       payload.cronExpr = cronExpr.trim();
@@ -462,6 +521,20 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
             <p className="text-[11px] text-rose-600 dark:text-rose-400 mt-1">{promptError}</p>
           )}
         </div>
+
+        {/* 模型与思考等级覆盖 */}
+        <ScheduleModelField
+          bot={bot}
+          modelValue={modelValue}
+          modelName={modelName}
+          thinkingValue={thinkingLevel}
+          disabled={saving}
+          onModelChange={(val, name) => {
+            setModelValue(val);
+            setModelName(name);
+          }}
+          onThinkingChange={setThinkingLevel}
+        />
 
         {/* 送达方式（D220 三档）：新建缺省「有问题才通知」，已有计划显示它自己的那一档。 */}
         <fieldset>

@@ -3,8 +3,11 @@ import { randomBytes } from 'node:crypto';
 import type { Conversation, ConversationId, Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import { computeNextRunAt, describeSchedule, type ScheduleSpec } from '../domain/cron.js';
-import type { ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { DomainStore } from '../domain/store.js';
+import type { BotConfig, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import { createLogger } from '../log.js';
+import type { ModelManager } from './models.js';
+import { resolveRoutineExecutionModel } from './routine-model.js';
 import { applyWorkStatus } from './work-status.js';
 import type { RoutineSettleInput, RoutineSettleResult } from './routine-settle.js';
 import { RESTART_CATCHUP_GRACE_MS } from './routine-task.js';
@@ -21,6 +24,9 @@ export function shortId(prefix: string): string {
 
 export interface RoutineRunsDeps {
   db: BotDb;
+  store?: DomainStore;
+  models?: ModelManager;
+  customAcpPath?: string;
   harness: () => Harness;
   ensureDmThread: (botId: string) => Promise<Conversation>;
   createWorkTask: (conversationId: ConversationId, runInput: WorkTaskInput) => Promise<string>;
@@ -140,7 +146,7 @@ export class RoutineRuns {
     schedule: ScheduledTask,
     trigger: 'scheduled' | 'manual',
     nowMs: number,
-    options: { slot?: number } = {},
+    options: { slot?: number; bot?: BotConfig } = {},
   ): Promise<{ ok: true; schedule: ScheduledTask; run: ScheduledTaskRun } | { ok: false; message: string }> {
     const spec = this.specOf(schedule);
     const scheduleSummary = describeSchedule(spec);
@@ -163,6 +169,20 @@ export class RoutineRuns {
       }
     }
 
+    const ownerBot = options.bot ?? this.deps.store?.getBot(schedule.botId);
+    const resolvedModel = ownerBot
+      ? resolveRoutineExecutionModel({
+          bot: ownerBot,
+          schedule,
+          models: this.deps.models,
+          customAcpPath: this.deps.customAcpPath,
+        })
+      : undefined;
+
+    const metaModel = resolvedModel?.ok ? resolvedModel.model : schedule.model;
+    const metaModelName = resolvedModel?.ok ? resolvedModel.modelName : schedule.modelName;
+    const metaThinking = resolvedModel?.ok ? resolvedModel.thinkingLevel : schedule.thinkingLevel;
+
     const run: ScheduledTaskRun = {
       id: runId,
       scheduleId: schedule.id,
@@ -177,6 +197,9 @@ export class RoutineRuns {
       error: '',
       notifiedAt: null,
       scheduledAt,
+      ...(metaModel ? { model: metaModel } : {}),
+      ...(metaModel && metaModelName ? { modelName: metaModelName } : {}),
+      ...(metaThinking !== undefined ? { thinkingLevel: metaThinking } : {}),
     };
 
     // 插 `running` 行 + 推进 `next_run_at` + 拿 `running_run_id` 是一步（BEGIN IMMEDIATE）。撞上同一槽位 = 这个
@@ -187,6 +210,41 @@ export class RoutineRuns {
     }
     const lockedSchedule = claim.schedule;
     this.deps.publish(lockedSchedule.botId, lockedSchedule);
+
+    if (resolvedModel && !resolvedModel.ok) {
+      applyWorkStatus(this.deps.db.db, {
+        workId: runId,
+        from: 'running',
+        to: 'failed',
+        now: nowMs,
+        error: resolvedModel.message,
+        failureReason: UNKNOWN_REASON,
+      });
+      await this.deps.settleWorkRun({
+        scheduleId: schedule.id,
+        runId,
+        status: 'failed',
+        trigger,
+        result: '',
+        error: resolvedModel.message,
+      });
+      await this.deps.notifyOwningBot(
+        {
+          scheduleId: schedule.id,
+          runId,
+          botId: schedule.botId,
+          title: schedule.title,
+          scheduleSummary,
+          trigger,
+          workerConversationId: '',
+          status: 'failed',
+          result: '',
+          error: resolvedModel.message,
+        },
+        bgCtx,
+      );
+      return { ok: false, message: resolvedModel.message };
+    }
 
     try {
       const dm = await this.deps.ensureDmThread(schedule.botId);
@@ -205,6 +263,16 @@ export class RoutineRuns {
         timezone: schedule.timezone,
         trigger,
         timeoutMin,
+        ...(resolvedModel?.ok && resolvedModel.sessionModel ? { model: resolvedModel.sessionModel } : {}),
+        ...(resolvedModel?.ok && resolvedModel.sessionModel && resolvedModel.sessionModelName
+          ? { modelName: resolvedModel.sessionModelName }
+          : {}),
+        ...(resolvedModel?.ok && resolvedModel.clearSessionModel ? { clearModel: true } : {}),
+        ...(resolvedModel?.ok && resolvedModel.sessionThinkingLevel !== undefined
+          ? { thinkingLevel: resolvedModel.sessionThinkingLevel }
+          : {}),
+        ...(resolvedModel?.ok && resolvedModel.clearSessionThinkingLevel ? { clearThinkingLevel: true } : {}),
+        ...(resolvedModel?.ok && resolvedModel.inheritBotThinking ? { inheritBotThinking: true } : {}),
       };
       const runtimeTaskId = await this.deps.createWorkTask(dm.id, runInput);
 

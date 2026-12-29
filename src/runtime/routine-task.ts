@@ -25,10 +25,18 @@ import {
 import type { BotDb } from '../db.js';
 import { computeNextRunAt, type ScheduleSpec } from '../domain/cron.js';
 import type { DomainStore } from '../domain/store.js';
-import type { ScheduledRunStatus, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { ModelRef, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
+import type { RoutineExecutionModelResult } from './routine-model.js';
+import {
+  releaseWatchCheckSlot,
+  settleWatchCheck as runSettleWatchCheck,
+  watchCheckModelMetaOf,
+  watchCheckWorkerModelArgs,
+  type WatchCheckOutcome,
+} from './routine-watch-check.js';
 import { readFirstAssistantAnswer } from './session-probe.js';
 import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';
 
@@ -72,7 +80,12 @@ export interface RoutineTaskDeps {
     title: string;
     depth: number;
     runtimeTaskId: TaskId;
+    model?: ModelRef;
+    modelName?: string;
+    thinkingLevel?: ThinkingLevel;
   }) => Promise<{ conversationId: string; created: boolean }>;
+  /** 运行期解析模型与思考等级覆写（注入以保持本文件无业务模块值导入环）。 */
+  resolveExecutionModel?: (schedule: ScheduledTask) => RoutineExecutionModelResult;
   liveFailure: (conversationId: string) => Promise<string | undefined>;
   isAcpBot?: (botId: string) => boolean;
   abortConversation?: (conversationId: string) => Promise<void>;
@@ -400,12 +413,31 @@ export class RoutineTaskDefinition {
 
           const isAcpWatch = Boolean(this.deps.isAcpBot?.(schedule.botId) && this.deps.runAcpWatchCheck);
           const conversationId = cp.conversationId;
+          const resolvedCheckModel =
+            !cp.submitted && this.deps.resolveExecutionModel ? this.deps.resolveExecutionModel(schedule) : undefined;
+          if (resolvedCheckModel && !resolvedCheckModel.ok) {
+            await this.settleWatchCheck(
+              schedule,
+              cp,
+              {
+                status: 'failed',
+                result: '',
+                error: resolvedCheckModel.message,
+                ...watchCheckModelMetaOf(schedule, undefined),
+              },
+              ctx,
+            );
+            await backToWait();
+            return;
+          }
+          const checkMeta = watchCheckModelMetaOf(schedule, resolvedCheckModel);
+          const workerModelArgs = watchCheckWorkerModelArgs(resolvedCheckModel);
           if (isAcpWatch) {
             if (conversationId !== null && cp.submitted) {
               await this.settleWatchCheck(
                 schedule,
                 cp,
-                { status: 'failed', result: '', error: '检查执行因服务重启中断' },
+                { status: 'failed', result: '', error: '检查执行因服务重启中断', ...checkMeta },
                 ctx,
               );
               await backToWait();
@@ -419,6 +451,7 @@ export class RoutineTaskDefinition {
                 title: `[检查] ${schedule.title}`,
                 depth: 1,
                 runtimeTaskId: runtime.taskId,
+                ...workerModelArgs,
               });
               opened = created.conversationId;
             }
@@ -427,7 +460,7 @@ export class RoutineTaskDefinition {
               await this.settleWatchCheck(
                 schedule,
                 { ...cp, conversationId: opened },
-                { status: 'failed', result: '', error: `检查会话 ${opened} 不存在` },
+                { status: 'failed', result: '', error: `检查会话 ${opened} 不存在`, ...checkMeta },
                 ctx,
               );
               await backToWait();
@@ -475,7 +508,12 @@ export class RoutineTaskDefinition {
               await this.settleWatchCheck(
                 schedule,
                 nextCp,
-                { status: 'failed', result: '', error: `检查超时（${this.deps.timeoutMinFor(schedule.botId)} 分钟内没跑完）` },
+                {
+                  status: 'failed',
+                  result: '',
+                  error: `检查超时（${this.deps.timeoutMinFor(schedule.botId)} 分钟内没跑完）`,
+                  ...checkMeta,
+                },
                 ctx,
               );
               await backToWait();
@@ -485,7 +523,7 @@ export class RoutineTaskDefinition {
               await this.settleWatchCheck(
                 schedule,
                 nextCp,
-                { status: 'failed', result: '', error: outcome.error || '检查执行失败' },
+                { status: 'failed', result: '', error: outcome.error || '检查执行失败', ...checkMeta },
                 ctx,
               );
               await backToWait();
@@ -496,7 +534,13 @@ export class RoutineTaskDefinition {
             await this.settleWatchCheck(
               schedule,
               nextCp,
-              { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}) },
+              {
+                status: 'completed',
+                result,
+                error: '',
+                ...(completion ? { notify: completion.notify } : {}),
+                ...checkMeta,
+              },
               ctx,
             );
             await backToWait();
@@ -510,11 +554,18 @@ export class RoutineTaskDefinition {
               return undefined;
             }, ctx);
             if (record === undefined) {
-              await this.settleWatchCheck(schedule, cp, { status: 'failed', result: '', error: `检查会话 ${conversationId} 里找不到这次检查的记录` }, ctx);
+              const settledMeta = watchCheckModelMetaOf(schedule, this.deps.resolveExecutionModel?.(schedule));
+              await this.settleWatchCheck(
+                schedule,
+                cp,
+                { status: 'failed', result: '', error: `检查会话 ${conversationId} 里找不到这次检查的记录`, ...settledMeta },
+                ctx,
+              );
               await backToWait();
               return;
             }
             if (record.status === 'done' || record.status === 'unanswered') {
+              const settledMeta = watchCheckModelMetaOf(schedule, this.deps.resolveExecutionModel?.(schedule));
               const failure = await this.deps.liveFailure(conversationId);
               const ok = record.status === 'done' && !failure;
               // D220：这次检查（input → 答案）里调过 `routine_complete` 就以它为准，不读正文。
@@ -531,7 +582,7 @@ export class RoutineTaskDefinition {
                 schedule,
                 cp,
                 ok
-                  ? { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}) }
+                  ? { status: 'completed', result, error: '', ...(completion ? { notify: completion.notify } : {}), ...settledMeta }
                   : {
                       status: 'failed',
                       result: '',
@@ -539,6 +590,7 @@ export class RoutineTaskDefinition {
                         record.status === 'unanswered'
                           ? `检查未完成：${String(record.reason)}${failure ? `（${failure}）` : ''}`
                           : failure || '检查执行失败',
+                      ...settledMeta,
                     },
                 ctx,
               );
@@ -559,6 +611,7 @@ export class RoutineTaskDefinition {
               title: `[检查] ${schedule.title}`,
               depth: 1,
               runtimeTaskId: runtime.taskId,
+              ...workerModelArgs,
             });
             opened = created.conversationId;
           }
@@ -567,7 +620,7 @@ export class RoutineTaskDefinition {
             await this.settleWatchCheck(
               schedule,
               { ...cp, conversationId: opened },
-              { status: 'failed', result: '', error: `检查会话 ${opened} 不存在` },
+              { status: 'failed', result: '', error: `检查会话 ${opened} 不存在`, ...checkMeta },
               ctx,
             );
             await backToWait();
@@ -634,8 +687,7 @@ export class RoutineTaskDefinition {
 
   /** 放掉检查占的那个名额（只放自己的：列里已经换成别人就不动）。 */
   private releaseCheckSlot(scheduleId: string, checkRunId: string): void {
-    const row = this.deps.db.getScheduledTask(scheduleId);
-    if (row && (row.checkRunId ?? null) === checkRunId) this.deps.db.setCheckRunId(scheduleId, null);
+    releaseWatchCheckSlot(this.deps.db, scheduleId, checkRunId);
   }
 
   /** 所属 Bot 被删了：自动停用（旧 `tick` / `wait` 同一个行为，不建子任务）。 */
@@ -683,110 +735,13 @@ export class RoutineTaskDefinition {
     );
   }
 
-  /**
-   * 一次检查的收尾（S-f / D182）：写检查行 → 放名额 → （失败就投递 / 有内容就开主运行）。
-   *
-   * **判定不新写一套**：`shouldDeliverRunResult`（D220）——`notify: false` 或「没调收尾工具且正文为空」不开主运行；
-   * `notify: true` 或「没调收尾工具但有正文」开主运行。不解析句子，`[SILENT]` 也只是普通正文。
-   */
+  /** 一次检查的收尾（S-f / D182）：实现见 `routine-watch-check.ts`。 */
   private async settleWatchCheck(
     schedule: ScheduledTask,
     cp: Extract<RoutineCheckpoint, { phase: 'check' }>,
-    outcome: { status: 'completed' | 'failed'; result: string; error: string; notify?: boolean },
+    outcome: WatchCheckOutcome,
     ctx: Context,
   ): Promise<void> {
-    const now = this.deps.now();
-    // 检查行：`scheduledAt: null`。槽位留给主运行——同一个 `(schedule_id, scheduled_at)` 不能两行，
-    // 否则“检查说有内容”之后主运行永远认领不到这一档。确定性 id 让重放只是 UPDATE 同一行。
-    this.deps.db.upsertScheduledTaskRun({
-      id: cp.checkRunId,
-      scheduleId: schedule.id,
-      botId: schedule.botId,
-      trigger: 'scheduled',
-      status: outcome.status,
-      workerConversationId: cp.conversationId,
-      runtimeTaskId: null,
-      startedAt: cp.startedAt,
-      completedAt: now,
-      result: outcome.result,
-      error: outcome.error,
-      notifiedAt: null,
-      scheduledAt: null,
-    });
-    // 先放名额：下面要开的主运行需要有位子。
-    this.releaseCheckSlot(schedule.id, cp.checkRunId);
-
-    if (outcome.status !== 'completed') {
-      // 检查抛错 / 超时：走**现有失败投递**（卡片 + 可能叫醒），不当作静默。
-      await this.deps.deliverRunResult(
-        {
-          scheduleId: schedule.id,
-          runId: cp.checkRunId,
-          botId: schedule.botId,
-          title: schedule.title,
-          scheduleSummary: schedule.scheduleSummary,
-          trigger: 'scheduled',
-          workerConversationId: cp.conversationId ?? '',
-          status: 'failed',
-          result: '',
-          error: outcome.error,
-        },
-        ctx,
-      );
-      log.info(`watch check ${cp.checkRunId} of ${schedule.id} failed: ${outcome.error}`);
-      return;
-    }
-
-    // D220：`notify` 记在检查行上（`upsertScheduledTaskRun` 永不改 `meta`，走窄写口）。
-    if (outcome.notify !== undefined) this.deps.db.setScheduledRunNotify(cp.checkRunId, outcome.notify);
-
-    // `notify: false` / 没调收尾工具且正文为空 = 不找人：回到等待，**不创建主运行**。`summary` 照样记在检查行上。
-    if (!this.deps.shouldDeliverRunResult('completed', outcome.result, outcome.notify)) {
-      this.deps.db.upsertScheduledTaskRun({
-        id: cp.checkRunId,
-        scheduleId: schedule.id,
-        botId: schedule.botId,
-        trigger: 'scheduled',
-        status: 'completed',
-        workerConversationId: cp.conversationId,
-        runtimeTaskId: null,
-        startedAt: cp.startedAt,
-        completedAt: now,
-        result: outcome.result,
-        error: '',
-        notifiedAt: null,
-        scheduledAt: null,
-      });
-      log.info(`watch check ${cp.checkRunId} of ${schedule.id} found nothing`);
-      return;
-    }
-
-    const fresh = this.deps.db.getScheduledTask(schedule.id);
-    if (!fresh || !fresh.enabled) return;
-    if (fresh.runningRunId) {
-      // 主运行还在跑（S-f 第 3 条）：检查照跑了，但**不再开主运行**，记一行 `skipped`（沿用 `overlap` 口径）。
-      const recorded = this.deps.db.insertScheduledTaskRunIfSlotFree({
-        id: this.deps.shortId('sr'),
-        scheduleId: schedule.id,
-        botId: schedule.botId,
-        trigger: 'scheduled',
-        status: 'skipped',
-        workerConversationId: null,
-        runtimeTaskId: null,
-        startedAt: now,
-        completedAt: now,
-        result: '',
-        error: '',
-        notifiedAt: null,
-        scheduledAt: cp.slot,
-        skipReason: 'overlap',
-      });
-      if (recorded) log.info(`watch check ${cp.checkRunId} of ${schedule.id}: slot ${cp.slot} skipped (main run still running)`);
-      return;
-    }
-    const launched = await this.deps.launchRun(fresh, 'scheduled', now, { slot: cp.slot });
-    if (launched.ok === false) {
-      log.info(`watch check ${cp.checkRunId} of ${schedule.id}: slot ${cp.slot} already claimed (${launched.message})`);
-    }
+    await runSettleWatchCheck(this.deps, schedule, cp, outcome, ctx);
   }
 }

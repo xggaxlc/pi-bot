@@ -18,13 +18,15 @@ import { DEFAULTS } from '../config.js';
 import type { BotDb } from '../db.js';
 import { resolveSettings } from '../domain/settings.js';
 import type { DomainStore } from '../domain/store.js';
-import type { BotConfig, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import type { BotConfig, ModelRef, ScheduledTask, ScheduledTaskRun, ThinkingLevel } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
+import type { ModelManager } from './models.js';
 import type { RoutineCompletion } from './routine-outcome.js';
 import { RoutineDelivery } from './routine-delivery.js';
 import type { ScheduledRunDelivery } from './routine-delivery.js';
 import { shouldDeliverRunResult } from './routine-delivery.js';
+import { resolveRoutineExecutionModel } from './routine-model.js';
 import { RoutineService, shortId } from './routine-service.js';
 import type {
   AlarmAuditReport,
@@ -73,6 +75,8 @@ export interface SchedulerDeps {
   db: BotDb;
   store: DomainStore;
   events: EventBus;
+  models?: ModelManager;
+  customAcpPath?: string;
   harness: () => Harness;
   ensureDmThread: (botId: string) => Promise<Conversation>;
   ensureHome: (botId: string) => string;
@@ -87,6 +91,9 @@ export interface SchedulerDeps {
     title: string;
     depth: number;
     runtimeTaskId: TaskId;
+    model?: ModelRef;
+    modelName?: string;
+    thinkingLevel?: ThinkingLevel;
   }) => Promise<{ conversationId: string; created: boolean }>;
   abortConversation: (conversationId: string) => Promise<void>;
   /**
@@ -155,6 +162,12 @@ export class SchedulerService {
       get store() {
         return gateway.deps.store;
       },
+      get models() {
+        return gateway.deps.models;
+      },
+      get customAcpPath() {
+        return gateway.deps.customAcpPath;
+      },
       get ensureDmThread() {
         return gateway.deps.ensureDmThread;
       },
@@ -207,6 +220,16 @@ export class SchedulerService {
       specOf: (schedule) => gateway.service.specOf(schedule),
       deliverRunResult: (info, ctx) => gateway.delivery.deliverRunResult(info, ctx),
       renderRoutineExecutionPrompt,
+      resolveExecutionModel: (schedule) => {
+        const bot = gateway.deps.store.getBot(schedule.botId);
+        if (!bot) return { ok: false, message: `所属 Bot「${schedule.botId}」不存在` };
+        return resolveRoutineExecutionModel({
+          bot,
+          schedule,
+          models: gateway.deps.models,
+          customAcpPath: gateway.deps.customAcpPath,
+        });
+      },
     }).task;
   }
 

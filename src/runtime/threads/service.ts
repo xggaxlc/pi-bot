@@ -450,7 +450,14 @@ export class ThreadService {
 
   async setThreadAgentOverrides(
     conversationId: string,
-    overrides: { model?: ModelRef; modelName?: string; thinkingLevel?: ThinkingLevel; clearThinkingLevel?: boolean },
+    overrides: {
+      model?: ModelRef;
+      modelName?: string;
+      clearModel?: boolean;
+      thinkingLevel?: ThinkingLevel;
+      clearThinkingLevel?: boolean;
+      inheritBotThinking?: boolean;
+    },
   ): Promise<{ model?: ModelRef; thinkingLevel?: ThinkingLevel }> {
     return setThreadAgentOverridesImpl(this.state, conversationId, overrides);
   }

@@ -10,6 +10,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Cpu,
   Play,
   RefreshCw,
   Terminal,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { BotConfig, ScheduledRunStatus, ScheduledTask, ScheduledTaskRun, ThreadEntry } from '../../types';
 import { getScheduleRunEntries, listScheduleRuns } from '../../lib/api';
+import { formatThinkingLabel } from '../../lib/modelThinking';
 import { skipReasonLabel } from '../../lib/scheduleRun';
 import {
   formatRunDateTime,
@@ -490,6 +492,18 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                               {selectedRun.turns} {t('ws.sched.turnsUnit')}
                             </span>
                           ) : null}
+                          {(selectedRun.model || selectedRun.thinkingLevel) && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)] font-mono max-w-full min-w-0">
+                              <Cpu className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {selectedRun.modelName?.trim() ||
+                                  (selectedRun.model
+                                    ? `${selectedRun.model.provider}/${selectedRun.model.modelId}`
+                                    : t('ws.sched.modelFollowBot'))}
+                                {selectedRun.thinkingLevel ? ` · ${formatThinkingLabel(selectedRun.thinkingLevel)}` : ''}
+                              </span>
+                            </span>
+                          )}
                         </div>
                         {selectedRun.notifiedAt ? (
                           <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full tabular-nums whitespace-nowrap shrink-0">

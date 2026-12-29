@@ -271,6 +271,17 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                               <span>{t('ws.schedSec.botCreatedBadge')}</span>
                             </span>
                           )}
+                          {(schedule.model || schedule.thinkingLevel) && (
+                            <span
+                              title={schedule.model ? schedule.modelName || `${schedule.model.provider}/${schedule.model.modelId}` : t('ws.sched.modelFollowBot')}
+                              className="inline-flex items-center px-1 py-0.5 rounded bg-[var(--bg-surface-2)] font-mono text-[9.5px] text-[var(--text-secondary)] shrink-0 max-w-[110px] truncate"
+                            >
+                              {schedule.model
+                                ? schedule.modelName || schedule.model.modelId
+                                : schedule.thinkingLevel}
+                              {schedule.model && schedule.thinkingLevel ? ` · ${schedule.thinkingLevel}` : ''}
+                            </span>
+                          )}
                         </div>
 
                         <div className="shrink-0">

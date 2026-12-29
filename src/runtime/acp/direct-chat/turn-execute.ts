@@ -14,6 +14,7 @@ import { resolveAcpBotModelAndThinking } from '../protocol-options.js';
 import { classifyAcpUsage } from '../usage-normalize.js';
 import {
   ctx,
+  hasExplicitAcpThreadModel,
   log,
   sessionKindOfThread,
   resolveTurnAcpModelAndThinking,
@@ -248,6 +249,7 @@ export async function executeOneTurn(
         onStatusHint: (hint) => state.projector.setStatusHint(conversationId, run, hint),
         model: turnAcp.acpModel,
         ...(turnAcp.acpModelName ? { modelName: turnAcp.acpModelName } : {}),
+        ...(session.sessionKind === 'routine' && hasExplicitAcpThreadModel(agentId, threadDoc) ? { strictModel: true } : {}),
         onModelResolved: (fallback) => void writeModelFallbackNote(conversationId, run, fallback),
         thinkingLevel: turnAcp.acpThinkingLevel,
         ...(item.maxWallClockSec ? { maxWallClockSec: item.maxWallClockSec } : {}),
