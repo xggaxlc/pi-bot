@@ -126,14 +126,16 @@ export function toolSearchTruncationHint(loadedCount: number): string | null {
 
 /**
  * Match already-offered resident tools by query tokens and substring against tool name and description
- * (case-insensitive), returning up to `limit` best matches in score order.
+ * (case-insensitive), preferring an exact case-sensitive name match before score and original order,
+ * and returning up to `limit` best matches.
  */
 export function matchOfferedTools(
   query: string,
   offered: readonly Pick<ToolRegistration, 'name' | 'description'>[],
   limit = 8,
 ): Array<{ name: string; firstLine: string }> {
-  const needle = query.trim().toLowerCase();
+  const queryTrimmed = query.trim();
+  const needle = queryTrimmed.toLowerCase();
   if (!needle || limit <= 0) return [];
   const tokens = [
     ...new Set(
@@ -144,7 +146,7 @@ export function matchOfferedTools(
     ),
   ];
 
-  const scored: Array<{ name: string; firstLine: string; score: number; index: number }> = [];
+  const scored: Array<{ name: string; firstLine: string; exactCase: boolean; score: number; index: number }> = [];
   for (let index = 0; index < offered.length; index += 1) {
     const tool = offered[index]!;
     const nameLower = tool.name.toLowerCase();
@@ -160,10 +162,10 @@ export function matchOfferedTools(
     }
     if (score > 0) {
       const firstLine = desc.trim().split(/\r?\n/)[0]?.trim() ?? '';
-      scored.push({ name: tool.name, firstLine, score, index });
+      scored.push({ name: tool.name, firstLine, exactCase: tool.name === queryTrimmed, score, index });
     }
   }
-  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  scored.sort((a, b) => Number(b.exactCase) - Number(a.exactCase) || b.score - a.score || a.index - b.index);
   return scored.slice(0, limit).map(({ name, firstLine }) => ({ name, firstLine }));
 }
 
