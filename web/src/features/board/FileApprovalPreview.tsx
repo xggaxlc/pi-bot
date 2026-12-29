@@ -235,6 +235,70 @@ function clipSingleLine(text: string): string {
   return text.length > PREVIEW_CHAR_LIMIT ? `${text.slice(0, PREVIEW_CHAR_LIMIT)}…` : text;
 }
 
+const WHITESPACE_ONLY_RE = /^\s+$/;
+type TranslateFn = ReturnType<typeof useI18n>['t'];
+
+function formatWhitespaceSymbols(text: string): string {
+  let out = '';
+  for (const ch of text) {
+    if (ch === ' ') out += '␣';
+    else if (ch === '\t') out += '⇥';
+    else if (ch === '\r') out += '\\r';
+    else out += `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`;
+  }
+  return out;
+}
+
+function describeWhitespaceLine(rawLine: string, t: TranslateFn): string {
+  let spaces = 0;
+  let tabs = 0;
+  let others = 0;
+  for (const ch of rawLine) {
+    if (ch === ' ') spaces += 1;
+    else if (ch === '\t') tabs += 1;
+    else others += 1;
+  }
+  const parts: string[] = [];
+  if (spaces === 1) parts.push(t('ws.approval.wsSpaceOne'));
+  else if (spaces > 1) parts.push(t('ws.approval.wsSpaces', { count: spaces }));
+  if (tabs === 1) parts.push(t('ws.approval.wsTabOne'));
+  else if (tabs > 1) parts.push(t('ws.approval.wsTabs', { count: tabs }));
+  if (others === 1) parts.push(t('ws.approval.wsOtherOne'));
+  else if (others > 1) parts.push(t('ws.approval.wsOtherChars', { count: others }));
+  return t('ws.approval.whitespaceOnlyLine', { detail: parts.join(' · ') });
+}
+
+function renderLineContent(
+  rawLine: string,
+  displayLine: string,
+  truncated: boolean,
+  t: TranslateFn,
+): React.ReactNode {
+  if (rawLine === '') {
+    return <span className="min-w-0 flex-1" data-line-kind="empty" />;
+  }
+  if (WHITESPACE_ONLY_RE.test(rawLine)) {
+    const clippedBody = truncated ? displayLine.slice(0, -1) : displayLine;
+    const symbols = `${formatWhitespaceSymbols(clippedBody)}${truncated ? '…' : ''}`;
+    const label = describeWhitespaceLine(rawLine, t);
+    return (
+      <span
+        className="min-w-0 flex-1"
+        data-line-kind="whitespace"
+        title={label}
+      >
+        <span aria-hidden="true" className="select-none opacity-65">
+          {symbols}
+        </span>
+        <span className="ml-2 select-none whitespace-nowrap font-sans text-[10px] opacity-60">
+          {label}
+        </span>
+      </span>
+    );
+  }
+  return <span className="min-w-0 flex-1">{displayLine}</span>;
+}
+
 const ROW_STYLES: Record<DiffRow['kind'], { row: string; gutter: string; marker: string }> = {
   remove: {
     row: 'bg-rose-500/10 text-rose-900 dark:bg-rose-500/20 dark:text-rose-200',
@@ -307,18 +371,18 @@ export const FileApprovalPreview: React.FC<{ view: FileApprovalView }> = ({ view
                 expanded ? 'max-h-[60vh]' : 'max-h-[36vh]'
               }`}
             >
-              {shownLines.map((line, idx) => (
-                <div key={idx} className="flex px-3 whitespace-pre-wrap break-all">
-                  <span className="mr-3 inline-block w-7 shrink-0 select-none text-right tabular-nums text-[var(--text-muted)]">
-                    {idx + 1}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    {!expanded && sliced?.truncatedByChars && idx === shownLines.length - 1
-                      ? clipSingleLine(line)
-                      : line || ' '}
-                  </span>
-                </div>
-              ))}
+              {shownLines.map((line, idx) => {
+                const isTruncated = !expanded && Boolean(sliced?.truncatedByChars) && idx === shownLines.length - 1;
+                const displayLine = isTruncated ? clipSingleLine(line) : line;
+                return (
+                  <div key={idx} className="flex px-3 whitespace-pre-wrap break-all">
+                    <span className="mr-3 inline-block w-7 shrink-0 select-none text-right tabular-nums text-[var(--text-muted)]">
+                      {idx + 1}
+                    </span>
+                    {renderLineContent(line, displayLine, displayLine !== line, t)}
+                  </div>
+                );
+              })}
             </pre>
           )}
           {foldable && (
@@ -434,7 +498,7 @@ export const FileApprovalPreview: React.FC<{ view: FileApprovalView }> = ({ view
                           <span className={`mr-2 inline-block w-3 shrink-0 select-none text-center font-semibold ${style.gutter}`}>
                             {style.marker}
                           </span>
-                          <span className="min-w-0 flex-1">{text || ' '}</span>
+                          {renderLineContent(row.text, text, text !== row.text, t)}
                         </div>
                       );
                     })}

@@ -322,6 +322,16 @@ The frontend is a build artifact served from `public/`: run `npm run build:web` 
 **Providers fail to connect or no models appear.**
 Open **Settings → Providers** and click **Test** on your provider, or verify `~/.pi/agent/models.json` (or `$PI_MODELS_PATH`). Note that Anthropic uses `https://api.anthropic.com` (without `/v1`), while OpenAI-compatible endpoints (Ollama, vLLM, OneAPI) should use `"api": "openai-completions"`.
 
+**I upgraded from v0.48.x and my old Webhook endpoints disappeared. How do I restore them?**
+Starting in v0.49.0, Webhook Inbox moved out of core into the default-disabled built-in `webhooks` kernel plugin (`plugin-data/webhooks/webhooks.db` and `secrets/plugins/webhooks.json`). Enable the plugin in the UI (or restart if it is already enabled): on its first initialization, when `webhooks.db` has no endpoints yet and legacy `bot.db` still has `webhook_endpoints` rows, the plugin runs a one-time idempotent migration that:
+- Copies legacy endpoints into `webhooks.db` (preserving ID, bot, name, source, enabled state, timestamps, `last_event_at`, `secret_hash`, and `secret_prefix`, with `events` set to `[]` to receive all events).
+- Copies matching HMAC secrets from `<PI_BOT_DATA>/webhook-secrets.json` into `secrets/plugins/webhooks.json` (`0600`) after verifying `sha256` matches `secret_hash`. If the legacy file is missing, unreadable, a symlink, corrupt, or has a mismatched entry, the endpoint is still migrated (token auth keeps working; rotate its secret in the UI to restore HMAC signing).
+- Copies legacy `pending` events from `bot.db`'s `webhook_events` table into `webhooks.db` so they are delivered automatically on startup (events of bots the plugin is not enabled for stay `pending`; after enabling such a bot they are delivered with its next event or plugin start); historical `processed` / `failed` rows and in-flight `processing` rows are not migrated (to avoid history churn or duplicate delivery).
+- Leaves the legacy `bot.db` tables and `<PI_BOT_DATA>/webhook-secrets.json` completely untouched.
+- Skips migration if `webhooks.db` already has endpoints or the migration marker (`webhook_meta`) is complete. Failures log warnings without blocking startup; transient DB/file/secret write errors retry on the next start.
+
+The legacy core ingress route `/api/webhooks/in/<id>` was removed when moving to the plugin—update external senders to `/api/webhooks/p/webhooks/in/<id>` (same endpoint ID and secret).
+
 **Where does my data live?**
 `~/.pi-bot` unless `PI_BOT_DATA` is set. It contains the SQLite databases, every Bot, memory files, uploads, backups, and trash. Copying this directory gives you a full backup.
 

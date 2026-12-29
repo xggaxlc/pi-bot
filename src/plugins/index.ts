@@ -279,15 +279,30 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
           }
           if (prefetchedAgent) {
             const offered = (prefetchedAgent.tools ?? []).filter((candidate) => candidate.name !== tool.name);
+            const deferred = prefetchedAgent.deferred ?? [];
             const needleLower = query.toLowerCase();
             const offeredCi = offered.filter((candidate) => candidate.name.toLowerCase() === needleLower);
             const offeredExact = offeredCi.filter((candidate) => candidate.name === query);
-            const offeredPick =
-              offeredExact.length === 1
-                ? offeredExact[0]
-                : offeredExact.length === 0 && offeredCi.length === 1
-                  ? offeredCi[0]
-                  : undefined;
+            const deferredCi = deferred.filter((candidate) => candidate.name.toLowerCase() === needleLower);
+            const deferredExact = deferredCi.filter((candidate) => candidate.name === query);
+
+            // 先在 offered 与 deferred 两份列表里找大小写完全相等的唯一匹配；
+            // 精确匹配均无果、且两份列表合起来仅命中一个大小写变体时，才退回忽略大小写的唯一匹配。
+            // 否则（精确重名、多变体或跨列表大小写冲突）回退上游默认路径，避免已加载变体遮住延迟目标。
+            let offeredPick: (typeof offered)[number] | undefined;
+            let deferredPick: (typeof deferred)[number] | undefined;
+            if (offeredExact.length === 1 && deferredExact.length === 0) {
+              offeredPick = offeredExact[0];
+            } else if (deferredExact.length === 1 && offeredExact.length === 0) {
+              deferredPick = deferredExact[0];
+            } else if (offeredExact.length === 0 && deferredExact.length === 0) {
+              if (offeredCi.length === 1 && deferredCi.length === 0) {
+                offeredPick = offeredCi[0];
+              } else if (deferredCi.length === 1 && offeredCi.length === 0) {
+                deferredPick = deferredCi[0];
+              }
+            }
+
             if (offeredPick) {
               // 复用原有 matchOfferedTools 提示文案与列表格式（例如 query='bash' 同时提示 bash 与 remote_bash），
               // 但不走上游 BM25，因此不会把别的模糊匹配延迟工具加进工具表。
@@ -305,16 +320,6 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
               }
             }
 
-            const deferredCi = (prefetchedAgent.deferred ?? []).filter(
-              (candidate) => candidate.name.toLowerCase() === needleLower,
-            );
-            const deferredExact = deferredCi.filter((candidate) => candidate.name === query);
-            const deferredPick =
-              deferredCi.length === 1
-                ? deferredCi[0]
-                : deferredExact.length === 1
-                  ? deferredExact[0]
-                  : undefined;
             if (deferredPick) {
               const firstLine = String(deferredPick.description ?? '')
                 .trim()
