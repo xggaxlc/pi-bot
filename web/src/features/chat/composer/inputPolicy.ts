@@ -1,33 +1,25 @@
+const MOBILE_TOUCH_UA_RE = /Android|iPhone|iPad|iPod|HarmonyOS|OpenHarmony/i;
+
 /**
- * 检测当前运行环境是否为触摸设备（如移动端手机、平板）。
- * 依据标准 Web API：
- * 1. window 中存在 ontouchstart
- * 2. navigator.maxTouchPoints > 0
- * 3. 匹配媒体查询 (pointer: coarse)
+ * 检测当前运行环境是否为移动/触摸主导设备（如手机、平板）。
+ * 仅依据主指针 `(pointer: coarse)` 或移动操作系统 UA，
+ * 避免把带触摸屏的桌面笔记本（`maxTouchPoints > 0` 或存在 `ontouchstart`，但 `(pointer: fine)`）误判为手机。
  */
 export function isTouchDevice(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  return (
-    'ontouchstart' in window ||
-    (typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 0) ||
-    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches)
-  );
-}
-
-const MOBILE_ATTACH_UA_RE = /Android|iPhone|iPad|iPod|HarmonyOS|OpenHarmony/i;
-
-/**
- * 判断是否应为输入区 `+` 按钮展示移动端来源菜单（选择文件 / 选择图片 / 拍照）。
- * 与 `isTouchDevice()` 不同，这里只看 `(pointer: coarse)` 或移动操作系统 UA，
- * 避免把带触摸屏的桌面笔记本（`maxTouchPoints > 0` 且 `(pointer: fine)`）误切成两步菜单。
- */
-export function shouldUseMobileAttachMenu(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
   if (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
     return true;
   }
   const ua = typeof navigator.userAgent === 'string' ? navigator.userAgent : '';
-  return MOBILE_ATTACH_UA_RE.test(ua);
+  return MOBILE_TOUCH_UA_RE.test(ua);
+}
+
+/**
+ * 判断是否应为输入区 `+` 按钮展示移动端来源菜单（选择文件 / 选择图片 / 拍照）。
+ * 与 `isTouchDevice()` 共用同一判据（`(pointer: coarse)` 或移动操作系统 UA），避免两处口径漂移。
+ */
+export function shouldUseMobileAttachMenu(): boolean {
+  return isTouchDevice();
 }
 
 export type ComposerActionState =

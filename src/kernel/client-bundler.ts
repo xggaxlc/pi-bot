@@ -348,6 +348,7 @@ export class KernelClientBundler {
     const result = await esbuild.build({
       entryPoints: [realEntry],
       bundle: true,
+      minify: true,
       write: false,
       format: 'esm',
       platform: 'browser',

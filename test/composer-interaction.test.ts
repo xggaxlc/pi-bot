@@ -4,11 +4,23 @@ import { importWeb, readWebSource } from './helpers/web.js';
 
 const {
   isTouchDevice,
+  shouldUseMobileAttachMenu,
   getComposerActionState,
   decideEnterKeyAction,
 } = await importWeb('features/chat/Composer');
 
-test('isTouchDevice: detects touch environments and falls back safely', () => {
+const makeMatchMedia = (coarse: boolean) => (query: string) => ({
+  matches: coarse && query === '(pointer: coarse)',
+  media: query,
+  onchange: null,
+  addListener: () => {},
+  removeListener: () => {},
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  dispatchEvent: () => false,
+});
+
+test('isTouchDevice: matches coarse pointer or mobile UA and shares logic with shouldUseMobileAttachMenu', () => {
   const origWindow = globalThis.window;
   const origNavigator = globalThis.navigator;
 
@@ -19,61 +31,80 @@ test('isTouchDevice: detects touch environments and falls back safely', () => {
     // @ts-expect-error test-only teardown
     delete globalThis.navigator;
     assert.equal(isTouchDevice(), false, 'Missing window/navigator must safely return false');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
 
-    // 2. 模拟标准桌面端浏览器（无触控支持）
+    // 2. 普通桌面浏览器（fine 指针、maxTouchPoints=0、桌面 UA）
     // @ts-expect-error mock window
-    globalThis.window = {
-      matchMedia: (query: string) => ({
-        matches: false,
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
-    };
+    globalThis.window = { matchMedia: makeMatchMedia(false) };
     // @ts-expect-error mock navigator
-    globalThis.navigator = { maxTouchPoints: 0 };
+    globalThis.navigator = {
+      maxTouchPoints: 0,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/537.36',
+    };
     assert.equal(isTouchDevice(), false, 'Desktop with 0 maxTouchPoints and fine pointer must return false');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
 
-    // 3. 移动端特性 A: window.ontouchstart 存在
+    // 3. 触屏笔记本：Windows 桌面 UA + fine 指针 + maxTouchPoints > 0 + ontouchstart
     // @ts-expect-error mock ontouchstart
     globalThis.window.ontouchstart = null;
-    assert.equal(isTouchDevice(), true, 'Window with ontouchstart must return true');
+    // @ts-expect-error mock navigator
+    globalThis.navigator = {
+      maxTouchPoints: 10,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/135.0.0.0',
+    };
+    assert.equal(
+      isTouchDevice(),
+      false,
+      'Touchscreen laptop with fine pointer and desktop UA must return false',
+    );
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
     // @ts-expect-error cleanup
     delete globalThis.window.ontouchstart;
 
-    // 4. 移动端特性 B: navigator.maxTouchPoints > 0 (如 iPadOS, 触摸屏笔记本等)
-    // @ts-expect-error mock maxTouchPoints
-    globalThis.navigator = { maxTouchPoints: 5 };
-    assert.equal(isTouchDevice(), true, 'navigator.maxTouchPoints > 0 must return true');
+    // 4. 仅有 maxTouchPoints > 0 且无 coarse/移动 UA（桌面触屏场景）
+    // @ts-expect-error mock navigator
+    globalThis.navigator = { maxTouchPoints: 5, userAgent: '' };
+    assert.equal(isTouchDevice(), false, 'maxTouchPoints > 0 without coarse pointer or mobile UA must return false');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
 
-    // 5. 移动端特性 C: CSS 媒体查询 pointer: coarse
-    // @ts-expect-error mock maxTouchPoints
-    globalThis.navigator = { maxTouchPoints: 0 };
+    // 5. 使用桌面 UA 的 iPad（coarse 指针）
     // @ts-expect-error mock coarse pointer
-    globalThis.window = {
-      matchMedia: (query: string) => ({
-        matches: query === '(pointer: coarse)',
-        media: query,
-        onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        dispatchEvent: () => false,
-      }),
+    globalThis.window = { matchMedia: makeMatchMedia(true) };
+    // @ts-expect-error mock navigator
+    globalThis.navigator = {
+      maxTouchPoints: 5,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15',
     };
-    assert.equal(isTouchDevice(), true, 'pointer: coarse must return true');
+    assert.equal(isTouchDevice(), true, 'iPad with desktop UA and coarse pointer must return true');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
 
-    // 6. 防御性回退：matchMedia 不是函数且 maxTouchPoints 为负数/未定义
+    // 6. Android（即使 matchMedia 返回 fine 指针仍识别移动 UA）
+    // @ts-expect-error mock fine pointer
+    globalThis.window = { matchMedia: makeMatchMedia(false) };
+    // @ts-expect-error mock navigator
+    globalThis.navigator = {
+      maxTouchPoints: 5,
+      userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/135.0.0.0 Mobile Safari/537.36',
+    };
+    assert.equal(isTouchDevice(), true, 'Android UA must return true');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
+
+    // 7. iPhone（即使 matchMedia 返回 fine 指针仍识别移动 UA）
+    // @ts-expect-error mock navigator
+    globalThis.navigator = {
+      maxTouchPoints: 5,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+    };
+    assert.equal(isTouchDevice(), true, 'iPhone UA must return true');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
+
+    // 8. 防御性回退：matchMedia 不是函数且 maxTouchPoints/userAgent 畸形
     // @ts-expect-error mock weird window
     globalThis.window = {};
     // @ts-expect-error mock weird navigator
-    globalThis.navigator = { maxTouchPoints: -1 };
+    globalThis.navigator = { maxTouchPoints: -1, userAgent: 123 };
     assert.equal(isTouchDevice(), false, 'Malformed navigator/window properties must return false');
+    assert.equal(shouldUseMobileAttachMenu(), isTouchDevice());
   } finally {
     // 恢复全局环境
     if (origWindow !== undefined) {

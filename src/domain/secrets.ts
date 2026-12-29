@@ -91,6 +91,8 @@ export const BLOCKED_SECRET_PREFIXES: readonly string[] = [
 export const MIN_SECRET_VALUE_LEN = 4;
 export const MAX_SECRET_VALUE_BYTES = 64 * 1024;
 export const MAX_SECRET_LABEL_LEN = 120;
+/** Minimum interval between persisting `lastUsedAt` updates for a bot secret vault. */
+export const SECRET_LAST_USED_FLUSH_MS = 5 * 60 * 1000;
 
 export const REDACTED_MARKER = '[REDACTED]';
 
@@ -407,8 +409,10 @@ export function resolveBotSecretsForExecution(
     if (!check.ok || !rec.value) continue;
     env[key] = rec.value;
     values.push(rec.value);
-    rec.lastUsedAt = now;
-    touched = true;
+    if (rec.lastUsedAt === undefined || now - rec.lastUsedAt >= SECRET_LAST_USED_FLUSH_MS) {
+      rec.lastUsedAt = now;
+      touched = true;
+    }
   }
   if (touched) {
     try {

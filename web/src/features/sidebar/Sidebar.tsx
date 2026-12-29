@@ -393,6 +393,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             runningBotIds={runningBotIds}
             botStatuses={botStatuses}
             unreadByBot={unreadByBot}
+            pendingApprovalsByBotId={pendingApprovalsByBotId}
             onSelectBot={onSelectBot}
           />
         ) : (

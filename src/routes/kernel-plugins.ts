@@ -245,9 +245,14 @@ export function registerKernelPlugins(
       if (!bundle) {
         return c.json({ error: `内核插件客户端入口不存在或未启用: ${id}`, code: 'not_found' }, 404);
       }
+      const requestedHash = c.req.query('h');
+      const cacheControl =
+        requestedHash && requestedHash === bundle.hash
+          ? 'private, max-age=31536000, immutable'
+          : 'no-store';
       return c.body(bundle.code, 200, {
         'Content-Type': 'application/javascript; charset=utf-8',
-        'Cache-Control': 'no-store',
+        'Cache-Control': cacheControl,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

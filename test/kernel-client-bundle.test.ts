@@ -156,11 +156,22 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
       const jsRes = await app.request(entry.bundleUrl);
       assert.equal(jsRes.status, 200);
       assert.equal(jsRes.headers.get('content-type'), 'application/javascript; charset=utf-8');
-      assert.equal(jsRes.headers.get('cache-control'), 'no-store');
+      assert.equal(jsRes.headers.get('cache-control'), 'private, max-age=31536000, immutable');
       const code = await jsRes.text();
 
       const expectedHash = crypto.createHash('sha256').update(code).digest('hex').slice(0, 12);
       assert.equal(expectedHash, entry.bundleHash);
+
+      // Missing, empty, or mismatched `?h=` must stay `no-store`.
+      for (const uncachedUrl of [
+        '/api/kernel-plugins/ui-demo/client.js',
+        '/api/kernel-plugins/ui-demo/client.js?h=',
+        '/api/kernel-plugins/ui-demo/client.js?h=000000000000',
+      ]) {
+        const res = await app.request(uncachedUrl);
+        assert.equal(res.status, 200, uncachedUrl);
+        assert.equal(res.headers.get('cache-control'), 'no-store', uncachedUrl);
+      }
 
       // Verify shared shim rewrites (no raw bare imports remain).
       assert.match(code, /__PI_BOT_MODULES__.*['"]react['"]/);
@@ -310,11 +321,87 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
       assert.match(second.code, /v2-updated/);
       assert.equal(kernel.getPlugin('cache-demo')?.clientBundleHash, second.hash);
 
+      // Stale hash returns no-store; current hash returns private immutable.
+      const app = new Hono();
+      registerKernelPlugins(app, { kernel });
+      const staleRes = await app.request(`/api/kernel-plugins/cache-demo/client.js?h=${first.hash}`);
+      assert.equal(staleRes.status, 200);
+      assert.equal(staleRes.headers.get('cache-control'), 'no-store');
+      const freshRes = await app.request(`/api/kernel-plugins/cache-demo/client.js?h=${second.hash}`);
+      assert.equal(freshRes.status, 200);
+      assert.equal(freshRes.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+
       // clear() drops cache entries.
       kernel.clientBundler.clear();
       assert.equal(kernel.clientBundler.getCachedHash('cache-demo'), undefined);
     } finally {
       await kernel.stop();
+    }
+  });
+
+  it('minifies JS output, hashes the minified bytes, and preserves CSS registration with import.meta.url', async () => {
+    const root = makeTempDir('pi-bot-client-minify-');
+    const dir = writePlugin(
+      root,
+      {
+        id: 'minify-demo',
+        name: 'Minify Demo',
+        version: '1.0.0',
+        entry: 'index.ts',
+        clientEntry: 'client.ts',
+      },
+      {
+        'index.ts': `export default { apply() {} };`,
+        'style.css': `.minify-demo { color: red; padding: 8px; }`,
+        'client.ts': [
+          `import './style.css';`,
+          `// VERBOSE_COMMENT_MUST_BE_STRIPPED`,
+          `export function computeGreeting(veryLongParameterName: string) {`,
+          `  const anotherVerboseLocalVariable = 'hello:' + veryLongParameterName;`,
+          `  return anotherVerboseLocalVariable;`,
+          `}`,
+          `export default { apply() { return computeGreeting('ok'); } };`,
+        ].join('\n'),
+      },
+    );
+
+    const bundler = new KernelClientBundler();
+    const bundled = await bundler.bundle('minify-demo', dir, 'client.ts');
+    assert.ok(!bundled.code.includes('VERBOSE_COMMENT_MUST_BE_STRIPPED'), 'comments must be minified away');
+    assert.ok(!bundled.code.includes('anotherVerboseLocalVariable'), 'local identifiers must be minified');
+    assert.ok(bundled.code.includes('__PI_BOT_REGISTER_PLUGIN_CSS__'), 'CSS registrar global must survive minification');
+    assert.ok(bundled.code.includes('import.meta.url'), 'import.meta.url must survive minification');
+    assert.equal(
+      crypto.createHash('sha256').update(bundled.code).digest('hex').slice(0, 12),
+      bundled.hash,
+      'bundle hash must match final minified output',
+    );
+
+    const captured: Array<{ pluginId: string; css: string; sourceUrl?: string }> = [];
+    const prevReg = (globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__;
+    (globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__ = (
+      pluginId: string,
+      css: string,
+      sourceUrl?: string,
+    ) => {
+      captured.push({ pluginId, css, sourceUrl });
+    };
+    try {
+      const outFile = path.join(root, 'minified-css.mjs');
+      fs.writeFileSync(outFile, bundled.code, 'utf8');
+      const expectedUrl = `${pathToFileURL(outFile).href}?t=1`;
+      const mod = (await import(expectedUrl)) as { default: { apply: () => string } };
+      assert.equal(mod.default.apply(), 'hello:ok');
+      assert.equal(captured.length, 1);
+      assert.equal(captured[0]!.pluginId, 'minify-demo');
+      assert.ok(captured[0]!.css.includes('color:red'));
+      assert.equal(captured[0]!.sourceUrl, expectedUrl);
+    } finally {
+      if (prevReg === undefined) {
+        delete (globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__;
+      } else {
+        (globalThis as Record<string, unknown>).__PI_BOT_REGISTER_PLUGIN_CSS__ = prevReg;
+      }
     }
   });
 
