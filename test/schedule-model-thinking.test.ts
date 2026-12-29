@@ -114,7 +114,7 @@ const {
   resolveRoutineScheduleOverrides,
 } = await import('../src/runtime/routine-model.js');
 const { RoutineTaskDefinition } = await import('../src/runtime/routine-task.js');
-const { resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
+const { hasExplicitAcpThreadModel, resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
 const {
   applySessionModelOverride,
   assertStrictRequestedModel,
@@ -1121,3 +1121,31 @@ test('11. HTTP 路由非法类型返回 400、ACP 桥接拒绝非法参数类型
   assert.equal(badBridgeThinking.isError, true);
 });
 
+
+test('12. 定时任务明确选了 id 为 default 的 ACP 模型时照用并严格校验，分身占位 default 仍跟随 Bot', () => {
+  const agentId = 'fake-acp-mod';
+  const params = {
+    agentId,
+    bot: { acpModel: 'opus' },
+    threadDoc: { model: { provider: `acp:${agentId}`, modelId: 'default' }, modelName: 'Default (recommended)' },
+    acpStatus: {
+      models: [
+        { id: 'default', name: 'Default (recommended)' },
+        { id: 'opus', name: 'Opus 5.6' },
+      ],
+    },
+  };
+  const routine = resolveTurnAcpModelAndThinking({ ...params, sessionKind: 'routine' });
+  assert.equal(routine.acpModel, 'default');
+  assert.equal(routine.acpModelName, 'Default (recommended)');
+  assert.equal(hasExplicitAcpThreadModel('routine', agentId, params.threadDoc), true, '进入 strictModel');
+
+  for (const sessionKind of ['subagent', 'swarm'] as const) {
+    assert.equal(resolveTurnAcpModelAndThinking({ ...params, sessionKind }).acpModel, 'opus');
+    assert.equal(hasExplicitAcpThreadModel(sessionKind, agentId, params.threadDoc), false);
+  }
+  // 没指定模型的定时任务仍跟随 Bot。
+  const followBot = resolveTurnAcpModelAndThinking({ ...params, sessionKind: 'routine', threadDoc: {} });
+  assert.equal(followBot.acpModel, 'opus');
+  assert.equal(hasExplicitAcpThreadModel('routine', agentId, {}), false);
+});

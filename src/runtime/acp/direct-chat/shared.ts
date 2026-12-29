@@ -122,7 +122,12 @@ export function dataRoot(): string {
   return realpathOrResolved(PATHS.data);
 }
 
+/**
+ * 会话文档里是否指定了模型。分身 / swarm 成员会把继承来的占位 `'default'` 写进文档，不算指定；
+ * 定时任务只在用户选了模型时才写，`'default'` 就是智能体列表里的那一项，必须照用。
+ */
 export function hasExplicitAcpThreadModel(
+  sessionKind: AcpBridgeSessionKind,
   agentId: string,
   threadDoc?: { model?: { provider?: string; modelId?: string } },
 ): boolean {
@@ -130,13 +135,13 @@ export function hasExplicitAcpThreadModel(
     threadDoc?.model?.provider === `acp:${agentId}` &&
     typeof threadDoc.model.modelId === 'string' &&
     Boolean(threadDoc.model.modelId.trim()) &&
-    threadDoc.model.modelId.trim() !== 'default'
+    (sessionKind === 'routine' || threadDoc.model.modelId.trim() !== 'default')
   );
 }
 
 /**
  * 解析本轮 ACP 执行使用的模型与思考等级：
- * - `subagent`、`swarm` 成员与 `routine` 定时执行会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
+ * - `subagent`、`swarm` 成员与 `routine` 定时执行会话优先读取 `app.thread` 里的覆写（见 `hasExplicitAcpThreadModel`）；
  * - 若目标模型探测到的 `thinkingLevels` 显式为空数组（不支持思考等级），不回退到 Bot 的 `acpThinkingLevel`。
  */
 export function resolveTurnAcpModelAndThinking(params: {
@@ -160,7 +165,7 @@ export function resolveTurnAcpModelAndThinking(params: {
   const useThreadOverride =
     sessionKind === 'subagent' || sessionKind === 'swarm' || sessionKind === 'routine';
   const threadModelId =
-    useThreadOverride && hasExplicitAcpThreadModel(agentId, threadDoc)
+    useThreadOverride && hasExplicitAcpThreadModel(sessionKind, agentId, threadDoc)
       ? threadDoc!.model!.modelId!.trim()
       : undefined;
   const threadThinking =
