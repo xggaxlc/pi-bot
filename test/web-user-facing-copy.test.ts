@@ -159,5 +159,18 @@ test('安全审批卡：无 onDecide 时禁用按钮；命令卡默认折叠详�
     createdAt: 1_800_000_000_000,
   };
   const writeHtml = await renderUi(h(SafetyApprovalCard, { approval: writeApproval, botName: '豆见', onDecide: async () => {} }));
-  assert.equal(/<details[^>]*\bopen\b/.test(writeHtml), true, '非命令类工具参数全在 args 里，必须默认展开');
+  assert.ok(writeHtml.includes('/etc/hosts') && writeHtml.includes('写入内容'), '文件写入应显示路径和写入内容预览');
+  assert.equal(/<details[^>]*\bopen\b/.test(writeHtml), false, '文件写入无额外参数时不再展开整段 JSON');
+
+  const otherApproval = {
+    id: 'ap-3',
+    botId: 'bot-0a1b',
+    tool: 'mcp_call',
+    capability: 'mcp.call',
+    args: { server: 'demo', tool: 'fetch', url: 'https://example.com' },
+    reason: '外部工具调用',
+    createdAt: 1_800_000_000_000,
+  };
+  const otherHtml = await renderUi(h(SafetyApprovalCard, { approval: otherApproval, botName: '豆见', onDecide: async () => {} }));
+  assert.equal(/<details[^>]*\bopen\b/.test(otherHtml), true, '非命令/非文件类工具参数全在 args 里，必须默认展开');
 });

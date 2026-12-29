@@ -492,13 +492,14 @@ export async function killMemberControl(
         const targetReason = isRoot
           ? trimmedReason
           : `父成员 ${member.name} 已终止（级联终止）`;
-        plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, target.name, at));
+        const targetTaskIds = ctx.router.collectRunningWakeAbortsForMember(swarm.id, target.name, at);
         ctx.deps.releaseApprovals?.(target.conversationId);
         await ctx.deps.cancelFollowUpsForConversation?.(target.conversationId).catch(() => {});
         plan.backgroundJobStops?.push({ conversationId: target.conversationId, reason: targetReason || '成员已终止' });
         plan.members.push({
           conversationId: target.conversationId,
           abortConversation: true,
+          ...(targetTaskIds.length > 0 ? { runtimeTaskIds: targetTaskIds } : {}),
           memberName: target.name,
           logAbortError: true,
         });
