@@ -3,15 +3,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { Harness, createRegistry } from '@earendil-works/pi-durable';
+import { MemoryStorage } from '@earendil-works/pi-durable/storage/memory';
 import type { LiveStateView } from '../src/contracts/thread.js';
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-interleaved-data-'));
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-acp-interleaved-ws-'));
 process.env.PI_BOT_DATA = data;
 
+const { AppThread } = await import('../src/domain/docs.js');
+const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
 const { AcpClientError } = await import('../src/runtime/acp-manager.js');
-const { countsAsUnread, formatThreadEntry, lastAcpReplyUsage } = await import('../src/runtime/live-view-entries.js');
+const { countsAsUnread, createAttachmentTombstoneCache, formatThreadEntry, lastAcpReplyUsage } = await import('../src/runtime/live-view-entries.js');
+const { createToolCallArgsCache } = await import('../src/runtime/live-view-entry-helpers.js');
+const { createProjection } = await import('../src/runtime/live-view/projection.js');
 const { createIndexQueue } = await import('../src/runtime/live-view/index-queue.js');
 const { projectClientThreadEntry } = await import('../src/runtime/client-entry.js');
 
@@ -847,6 +854,303 @@ test('智能体自行 stopReason:cancelled（平台没收到停止请求）：�
     const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-self-cancel-routine'));
     assert.equal(outcome.status, 'cancelled');
     runner.dispose();
+  }
+});
+
+test('issue #1203: 两轮会话第二轮自行中止/失败后，经真实 Harness 落库与全新 createProjection().liveFrom() 重读仍保留 326/2048', async () => {
+  const bot = { id: 'bot-a', name: 'A', acpAgentId: 'agent-x', acpModel: 'model-1' };
+  const store = {
+    getBot: (id: string) => (id === bot.id ? bot : undefined),
+    resolveCwd: () => workspace,
+    listBots: () => [bot],
+    readSoul: () => '',
+    readMemory: () => '',
+  } as never;
+
+  const harness = await Harness.open(
+    new MemoryStorage(),
+    { models: () => ({}) as never, registry: createRegistry() },
+    BACKGROUND_CONTEXT,
+  );
+
+  const openSession = async (taskId: string) => {
+    const conv = await harness.createConversation({ ownership: { kind: 'ownerless' } }, BACKGROUND_CONTEXT);
+    const conversationId = String(conv.id);
+    const cid = conversationIdOf(conversationId);
+    await harness.commit(async (tx) => {
+      const doc = await tx.doc(AppThread, cid);
+      doc.botId = bot.id;
+      doc.taskId = taskId;
+      doc.kind = taskId ? 'task' : 'dm';
+    }, BACKGROUND_CONTEXT);
+    return { conv, conversationId };
+  };
+
+  const reloadLive = async (conv: Awaited<ReturnType<typeof harness.createConversation>>) => {
+    const watch = await conv.watch(BACKGROUND_CONTEXT);
+    try {
+      const threadDoc = await harness.snapshot(AppThread, conversationIdOf(String(conv.id)), BACKGROUND_CONTEXT);
+      const projection = createProjection(
+        {
+          store,
+          models: { contextWindow: () => undefined, defaultModelRef: () => 'none/none' },
+          threads: { botIdOf: () => undefined },
+          memoryDb: { indexChunk: () => {}, indexChunksBatch: () => {} },
+        } as never,
+        createAttachmentTombstoneCache(),
+        createToolCallArgsCache(),
+      );
+      return {
+        entries: watch.value.entries.map((e) => ({ kind: e.kind, data: (e.data ?? {}) as Record<string, unknown> })),
+        live: projection.liveFrom({
+          ...watch.value,
+          docs: { ...watch.value.docs, ...(threadDoc ? { 'app.thread': threadDoc } : {}) },
+        }),
+      };
+    } finally {
+      await watch.stop();
+    }
+  };
+
+  const makeHarnessRunner = (
+    runPrompt: (options: {
+      signal?: AbortSignal;
+      prompt: string;
+      sessionId?: string;
+      onUpdate?: (ev: unknown) => void;
+    }) => Promise<unknown>,
+  ) =>
+    new AcpDirectChatRunner({
+      harness: () => harness,
+      store,
+      manager: { runPrompt } as never,
+      onLiveUpdate: () => {},
+    });
+
+  try {
+    // 1) assignment 会话：第 1 轮 100/2048 正常结束；第 2 轮输出正文并上报 326/2048 后无原因自行中止
+    {
+      let turn = 0;
+      const { conv, conversationId } = await openSession('tabort1');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'usage', used: 100, size: 2048 });
+          options.onUpdate?.({ type: 'text', text: '第一轮完成' });
+          return { sessionId: 'sess-1203-a', text: '第一轮完成', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        options.onUpdate?.({ type: 'text', text: '第二轮做到一半' });
+        options.onUpdate?.({ type: 'usage', used: 326, size: 2048 });
+        return { sessionId: 'sess-1203-a', text: '第二轮做到一半', stopReason: 'cancelled', usage: { used: 326, size: 2048 } };
+      });
+      try {
+        const first = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tabort1' }));
+        assert.equal(first.status, 'completed');
+        assert.equal((await reloadLive(conv)).live.contextTokens, 100);
+        assert.equal((await reloadLive(conv)).live.contextWindow, 2048);
+
+        const second = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tabort1' }));
+        assert.equal(second.status, 'failed');
+        assert.match(second.error ?? '', /智能体自行中止.*不是用户取消/);
+
+        const reloaded = await reloadLive(conv);
+        assert.ok(reloaded.entries.some((e) => e.kind === 'app.acp-reply' && e.data.text === '第二轮做到一半'));
+        const tail = reloaded.entries[reloaded.entries.length - 1]!;
+        assert.equal(tail.kind, 'app.acp-reply');
+        assert.match(String(tail.data.error), /不是用户取消/);
+        assert.equal(reloaded.live.contextTokens, 326);
+        assert.equal(reloaded.live.contextWindow, 2048);
+        assert.equal(tail.data.contextTokens, 326);
+        assert.equal(tail.data.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 2) subagent 会话：第 2 轮仅流式上报 326/2048（result 不带 usage，走 fallbackUsage）后无原因自行中止
+    {
+      let turn = 0;
+      const { conv, conversationId } = await openSession('saabort1');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          options.onUpdate?.({ type: 'text', text: '分身第一轮' });
+          return { sessionId: 'sess-1203-sa', text: '分身第一轮', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        options.onUpdate?.({ type: 'text', text: '分身第二轮做到一半' });
+        options.onUpdate?.({ type: 'usage', used: 326, size: 2048 });
+        return { sessionId: 'sess-1203-sa', text: '分身第二轮做到一半', stopReason: 'cancelled' };
+      });
+      try {
+        const first = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'subagent', taskId: 'saabort1' }));
+        assert.equal(first.status, 'completed');
+        const second = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'subagent', taskId: 'saabort1' }));
+        assert.equal(second.status, 'failed');
+        assert.match(second.error ?? '', /智能体自行中止.*不是用户取消/);
+
+        const reloaded = await reloadLive(conv);
+        assert.equal(reloaded.live.contextTokens, 326);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 3) 对照：定时任务与 DM 无原因自行中止仍按 cancelled 结算并保留 326/2048
+    for (const [taskId, sessionKind] of [['sched:self1203', 'routine'], ['', 'dm']] as const) {
+      let turn = 0;
+      const { conv, conversationId } = await openSession(taskId);
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          return { sessionId: `sess-1203-${sessionKind}`, text: 't1', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        options.onUpdate?.({ type: 'text', text: 't2-cancel' });
+        options.onUpdate?.({ type: 'usage', used: 326, size: 2048 });
+        return { sessionId: `sess-1203-${sessionKind}`, text: 't2-cancel', stopReason: 'cancelled', usage: { used: 326, size: 2048 } };
+      });
+      try {
+        const first = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind, ...(taskId ? { taskId } : {}) }));
+        assert.equal(first.status, 'completed');
+        const second = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind, ...(taskId ? { taskId } : {}) }));
+        assert.equal(second.status, 'cancelled');
+        const reloaded = await reloadLive(conv);
+        assert.equal(reloaded.live.contextTokens, 326);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 4) 对照：assignment 上用户主动停止与插话打断仍按 cancelled 结算并保留 326/2048
+    {
+      let turn = 0;
+      const { conv, conversationId } = await openSession('tstop1203');
+      const ac = new AbortController();
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          return { sessionId: 'sess-1203-stop', text: 't1', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        options.onUpdate?.({ type: 'text', text: '停止前' });
+        options.onUpdate?.({ type: 'usage', used: 326, size: 2048 });
+        ac.abort();
+        return { sessionId: 'sess-1203-stop', text: '停止前', stopReason: 'cancelled', usage: { used: 326, size: 2048 } };
+      });
+      try {
+        const first = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tstop1203' }));
+        assert.equal(first.status, 'completed');
+        const second = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tstop1203', signal: ac.signal }));
+        assert.equal(second.status, 'cancelled');
+        const reloaded = await reloadLive(conv);
+        assert.equal(reloaded.live.contextTokens, 326);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+    {
+      let turn = 0;
+      let turn2Started!: () => void;
+      const turn2Ready = new Promise<void>((resolve) => {
+        turn2Started = resolve;
+      });
+      const { conv, conversationId } = await openSession('tintr1203');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          return { sessionId: 'sess-1203-intr', text: 't1', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        if (turn === 2) {
+          options.onUpdate?.({ type: 'text', text: '插话前' });
+          options.onUpdate?.({ type: 'usage', used: 326, size: 2048 });
+          turn2Started();
+          await new Promise<void>((resolve) => {
+            if (options.signal?.aborted) resolve();
+            else options.signal?.addEventListener('abort', () => resolve(), { once: true });
+          });
+          return { sessionId: 'sess-1203-intr', text: '插话前', stopReason: 'cancelled', usage: { used: 326, size: 2048 } };
+        }
+        return { sessionId: 'sess-1203-intr', text: '插话后完成', stopReason: 'end_turn', usage: { used: 400, size: 2048 } };
+      });
+      try {
+        const first = await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tintr1203' }));
+        assert.equal(first.status, 'completed');
+        const turn2Promise = runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tintr1203' }));
+        await turn2Ready;
+        await runner.deliverSystemInput({
+          conversation: conv as never,
+          conversationId,
+          bot: bot as never,
+          modelPrompt: '插话',
+          displayText: '插话',
+          origin: 'user',
+          mode: 'interrupt',
+          sessionKind: 'assignment',
+        });
+        const settled = await turn2Promise;
+        assert.equal(settled.status, 'completed');
+        assert.equal(settled.text, '插话后完成');
+        const reloaded = await reloadLive(conv);
+        const turn2Reply = reloaded.entries.find((e) => e.kind === 'app.acp-reply' && e.data.stopReason === 'cancelled');
+        assert.ok(turn2Reply, '被插话打断的回合仍应记 stopReason:cancelled 而不是失败');
+        assert.equal(turn2Reply.data.error, undefined);
+        assert.equal(turn2Reply.data.contextTokens, 326);
+        assert.equal(turn2Reply.data.contextWindow, 2048);
+        assert.equal(reloaded.live.contextTokens, 400);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+
+    // 5) 其余 finalizeError 路径：最后工具失败直接结束、runPrompt 抛错，也保留本轮已上报的 326/2048
+    {
+      let turn = 0;
+      const { conv, conversationId } = await openSession('ttoolfail1203');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          return { sessionId: 'sess-1203-tf', text: 't1', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        options.onUpdate?.({ type: 'tool_call', callId: 'F', title: 'Run', status: 'in_progress' });
+        options.onUpdate?.({ type: 'tool_call_update', callId: 'F', status: 'failed', output: 'boom' });
+        return { sessionId: 'sess-1203-tf', text: '', stopReason: 'end_turn', usage: { used: 326, size: 2048 } };
+      });
+      try {
+        assert.equal((await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'ttoolfail1203' }))).status, 'completed');
+        assert.equal((await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'ttoolfail1203' }))).status, 'failed');
+        const reloaded = await reloadLive(conv);
+        assert.equal(reloaded.live.contextTokens, 326);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+    {
+      let turn = 0;
+      const { conv, conversationId } = await openSession('tthrow1203');
+      const runner = makeHarnessRunner(async (options) => {
+        turn += 1;
+        if (turn === 1) {
+          return { sessionId: 'sess-1203-throw', text: 't1', stopReason: 'end_turn', usage: { used: 100, size: 2048 } };
+        }
+        options.onUpdate?.({ type: 'text', text: '报错前' });
+        options.onUpdate?.({ type: 'usage', used: 326, size: 2048 });
+        throw new AcpClientError('runtime', 'agent died');
+      });
+      try {
+        assert.equal((await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tthrow1203' }))).status, 'completed');
+        assert.equal((await runner.runWorkerTurn(workerInput(conv as never, conversationId, { sessionKind: 'assignment', taskId: 'tthrow1203' }))).status, 'failed');
+        const reloaded = await reloadLive(conv);
+        assert.equal(reloaded.live.contextTokens, 326);
+        assert.equal(reloaded.live.contextWindow, 2048);
+      } finally {
+        runner.dispose();
+      }
+    }
+  } finally {
+    await harness.close(BACKGROUND_CONTEXT);
   }
 });
 
