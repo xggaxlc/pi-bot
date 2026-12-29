@@ -56,10 +56,10 @@ export function sanitizeXmlAttr(value: string): string {
  * 平台自己加在消息开头的来源标记（历史 `[来自...]` / UI 回执标题）与 XML 事件边界标签：
  */
 const IDENTITY_PREFIX = /\[(?=\s*(?:来自|任务\s*#|分身\s*#|私有分身\s*#|本窗口|定时任务|跟进提醒|外部\s*Webhook))/g;
-const PROTOCOL_XML_TAG = /<(\/?)\s*(untrusted_data|external|event)\b/gi;
+const PROTOCOL_XML_TAG = /<\s*(\/?)\s*(untrusted_data|external|event|note)\b/gi;
 const SKILL_XML_TAG = /<(\/?)\s*skill\b/gi;
 
-/** 正文里的 `<untrusted_data` / `<external` / `<event` 与闭合标签一律降级，阻止提前闭合或伪造事件边界。 */
+/** 正文里的 `<untrusted_data` / `<external` / `<event` / `<note` 与闭合标签一律降级，阻止提前闭合或伪造事件/系统提示边界。 */
 export function neutralizeProtocolTags(text: string): string {
   return text.replace(PROTOCOL_XML_TAG, (_match, slash: string, tag: string) => `< ${slash}${tag.toLowerCase()}`);
 }

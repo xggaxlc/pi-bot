@@ -284,6 +284,7 @@ test/update-status-nonblocking.test.ts
 test/update-target.test.ts
 test/upgrade-by-release-tag.test.ts
 test/upgrade-deps.test.ts
+test/upgrade-dispatcher.test.ts
 test/upgrade-guard.test.ts
 test/upgrade-interrupt.test.ts
 test/upgrade-readiness-and-copy.test.ts

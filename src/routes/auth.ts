@@ -42,6 +42,7 @@ import {
   type AuthenticateHeadersParams,
   type AuthenticateHeadersResult,
   type AuthOptions,
+  type LoginRateLimiter,
   type NewPasswordValidation,
   type PasswordSource,
   type PasswordSourceInfo,
@@ -65,6 +66,7 @@ export {
   AUTH_PASSWORD_MIN_LENGTH,
   authenticateHeaders,
   authPasswordFile,
+  createLoginRateLimiter,
   createSessionToken,
   formatClearSessionCookie,
   formatSessionCookie,
@@ -86,6 +88,7 @@ export {
   type AuthenticateHeadersParams,
   type AuthenticateHeadersResult,
   type AuthOptions,
+  type LoginRateLimiter,
   type NewPasswordValidation,
   type PasswordSource,
   type PasswordSourceInfo,
@@ -205,6 +208,30 @@ export function isTrustedProxy(c: Context): boolean {
   return remote !== undefined && isLoopbackAddress(remote);
 }
 
+const sharedOptionLimiters = new WeakMap<AuthOptions, LoginRateLimiter>();
+
+function resolveRateLimiter(options: AuthOptions): LoginRateLimiter {
+  if (options.rateLimiter) return options.rateLimiter;
+  const existing = sharedOptionLimiters.get(options);
+  if (existing) return existing;
+  const created = createLoginRateLimiter(
+    options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+    options.rateLimitMaxFailures ?? AUTH_RATE_LIMIT_MAX_FAILURES,
+  );
+  sharedOptionLimiters.set(options, created);
+  return created;
+}
+
+function hasNonEmptyBearerToken(authorizationHeader: string | undefined): boolean {
+  if (typeof authorizationHeader !== 'string' || !/^bearer\s+/i.test(authorizationHeader)) return false;
+  return authorizationHeader.replace(/^bearer\s+/i, '').trim().length > 0;
+}
+
+function retryAfterSeconds(options: AuthOptions): number {
+  const windowMs = options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS;
+  return Math.max(1, Math.ceil(windowMs / 1000));
+}
+
 export function clientIpKey(c: Context): string {
   const remote = remoteAddress(c);
   if (!remote) return 'local';
@@ -214,15 +241,68 @@ export function clientIpKey(c: Context): string {
 }
 
 /**
+ * 判断调用方是否为本机回环直连（或本机反代转来的回环客户端）。
+ * 无 TCP socket（进程内 `app.request()` 单元测试）视为本机。
+ */
+export function isLoopbackCaller(c: Context): boolean {
+  const remote = remoteAddress(c);
+  if (!remote) return true;
+  if (!isLoopbackAddress(remote)) return false;
+  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  return !forwarded || isLoopbackAddress(forwarded);
+}
+
+/**
+ * 判断请求是否可查看 `/health` 与 `/healthz` 完整内部详情：
+ * 1. 本机回环来源直接允许；
+ * 2. 非回环来源必须通过正常登录认证（未启用密码时也只返回脱敏 `{ status: 'ok' }`）；
+ * 3. 若非回环请求带了非空 Bearer 头，同样走共享限流器与失败审计，避免 `/health` 成为 scrypt 旁路。
+ */
+export function canViewHealthDetails(c: Context, options: AuthOptions = {}): boolean {
+  if (isLoopbackCaller(c)) return true;
+  const password = resolveConfiguredPassword(options.password);
+  if (!password) return false;
+  const nowMs = (options.now ?? Date.now)();
+  const hasBearer = hasNonEmptyBearerToken(c.req.header('authorization'));
+  const rateLimiter = resolveRateLimiter(options);
+  const ipKey = clientIpKey(c);
+  if (hasBearer && rateLimiter.isLimited(ipKey, nowMs)) {
+    log.warn(`Bearer 鉴权尝试次数过多（来源：${ipKey}）`);
+    return false;
+  }
+  const result = authenticateRequest(c, {
+    password,
+    secret: resolveInstanceSecret(options.secret),
+    nowMs,
+    renewAfterSec: options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC,
+    sessions: options.sessions,
+  });
+  if (!result.authenticated) {
+    if (hasBearer) {
+      rateLimiter.recordFailure(ipKey, nowMs);
+      log.warn(`Bearer 鉴权失败（来源：${ipKey}）`);
+    }
+    return false;
+  }
+  if (hasBearer && !result.sessionId) {
+    rateLimiter.clear(ipKey);
+  }
+  return true;
+}
+
+/**
  * 访问密码闸门：
  * - 未配置 `PI_BOT_PASSWORD`（且无 `<PI_BOT_DATA>/auth.password`）时完全透明放行；
  * - 配置后拦截所有 `/api/*`（除 `/api/auth/*`），静态资源与 `/health` 放行以承载登录页与升级探活；
- * - 校验通过且签发超过 24 小时时自动下发新 Cookie 顺延 365 天（滑动续期）。
+ * - 校验通过且签发超过 24 小时时自动下发新 Cookie 顺延 365 天（滑动续期）；
+ * - 携带非空 `Authorization: Bearer` 头时先过登录限流器并在失败时记失败与告警日志（绝不记录 token 明文），
+ *   无 Bearer 头的普通 Cookie 用户不受此限流检查影响。
  */
 export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
   const nowFn = options.now ?? Date.now;
   const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
   const renewAfterSec = options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
+  const rateLimiter = resolveRateLimiter(options);
 
   return async (c, next) => {
     if (!isProtectedApiPath(c.req.path)) return next();
@@ -230,15 +310,31 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
     const password = resolveConfiguredPassword(options.password);
     if (!password) return next();
 
-    const secret = resolveInstanceSecret(options.secret);
     const nowMs = nowFn();
+    const hasBearer = hasNonEmptyBearerToken(c.req.header('authorization'));
+    const ipKey = hasBearer ? clientIpKey(c) : '';
+    if (hasBearer && rateLimiter.isLimited(ipKey, nowMs)) {
+      log.warn(`Bearer 鉴权尝试次数过多（来源：${ipKey}）`);
+      c.header('Retry-After', String(retryAfterSeconds(options)));
+      return c.json({ error: '密码尝试次数过多，请稍后再试', code: 'too_many_attempts' }, 429);
+    }
+
+    const secret = resolveInstanceSecret(options.secret);
     const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec, sessions: options.sessions });
 
     if (!result.authenticated) {
+      if (hasBearer) {
+        rateLimiter.recordFailure(ipKey, nowMs);
+        log.warn(`Bearer 鉴权失败（来源：${ipKey}）`);
+      }
       if (result.hadInvalidCookie) {
         c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
       }
       return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
+    }
+
+    if (hasBearer && !result.sessionId) {
+      rateLimiter.clear(ipKey);
     }
 
     if (result.shouldRenewCookie && c.req.path !== '/api/events') {
@@ -269,10 +365,7 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
   const nowFn = options.now ?? Date.now;
   const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
   const renewAfterSec = options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
-  const rateLimiter = createLoginRateLimiter(
-    options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
-    options.rateLimitMaxFailures ?? AUTH_RATE_LIMIT_MAX_FAILURES,
-  );
+  const rateLimiter = resolveRateLimiter(options);
 
   app.get('/api/auth/status', (c) => {
     const password = resolveConfiguredPassword(options.password);

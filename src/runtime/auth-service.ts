@@ -43,6 +43,8 @@ export interface AuthOptions {
   rateLimitWindowMs?: number;
   /** 窗口内允许的最大连续失败次数，默认 10 次。 */
   rateLimitMaxFailures?: number;
+  /** Optional shared rate limiter instance (e.g. shared between `authGuard` and `registerAuth`). */
+  rateLimiter?: LoginRateLimiter;
   /**
    * 浏览器扩展「登录换令牌」的签发钩子：按扩展 instanceId 复用/新建资产并返回新 token。
    * `label` 是弹窗里的浏览器名称，`baseLabel` 是扩展本地记录的上次同步名（三态改名用）。
@@ -619,7 +621,13 @@ export function renewBrowserCookie(
   return createSessionToken({ ...params, sessionId: result.sessionId });
 }
 
-export function createLoginRateLimiter(windowMs: number, maxFailures: number) {
+export type LoginRateLimiter = {
+  isLimited(key: string, nowMs: number): boolean;
+  recordFailure(key: string, nowMs: number): void;
+  clear(key: string): void;
+};
+
+export function createLoginRateLimiter(windowMs: number, maxFailures: number): LoginRateLimiter {
   const failureBuckets = new Map<string, number[]>();
 
   const prune = (key: string, nowMs: number): number[] => {

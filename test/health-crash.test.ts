@@ -351,3 +351,141 @@ test('createGracefulShutdown: 超时先触发 exit(1)，后续 stop 完成不再
   assert.deepEqual(exits, [1], 'exit must only be invoked once');
 });
 
+test('/health 与 /healthz：非回环未认证只返回 { status: "ok" }，回环与已认证保留详情', async () => {
+  const { Hono } = await import('hono');
+  const { AUTH_COOKIE_NAME, canViewHealthDetails, createSessionToken, registerAuth, verifySessionToken } =
+    await import('../src/routes/auth.js');
+  const { defaultBrowserSessions } = await import('../src/runtime/browser-sessions.js');
+
+  let dbProbeCalls = 0;
+  const password = 'health-secret-password';
+  const secret = 'health-test-secret-0123456789';
+  const nowMs = Date.now();
+  const authOpts = {
+    password: () => password,
+    secret: () => secret,
+    now: () => nowMs,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxFailures: 2,
+  };
+  const token = createSessionToken({ password, secret, nowMs, maxAgeSec: 3600 });
+  const verified = verifySessionToken(token, { password, secret, nowMs });
+  assert.ok(verified.sessionId && verified.expiresAtSec);
+  defaultBrowserSessions().register(verified.sessionId, verified.expiresAtSec, Math.floor(nowMs / 1000));
+
+  const mini = new Hono();
+  registerAuth(mini, authOpts);
+  mini.route(
+    '/',
+    createHealthRouter({
+      version: '9.9.9',
+      probes: {
+        db: () => {
+          dbProbeCalls += 1;
+          return BAD_DB;
+        },
+        scheduler: () => 'down',
+        inFlight: () => 7,
+        backup: () => ({ at: 1_700_000_000_000, ok: false }),
+        migrations: () => ({ ok: false, version: 1, pending: ['legacy-config'], failed: [] }),
+        schedules: () => ({
+          checkedAt: nowMs,
+          total: 2,
+          withoutAlarm: 1,
+          unknown: 0,
+          items: [{ id: 's-1', botId: 'bot-secret', title: '内部巡检标题', nextRunAt: nowMs + 60_000 }],
+        }),
+      },
+      canViewDetails: (c) => canViewHealthDetails(c, authOpts),
+    }),
+  );
+
+  // 非回环匿名（含 ?deep=1 与 /healthz）：200 + application/json + 仅 { status: "ok" }，不执行 DB 探针
+  for (const url of ['http://x/health', 'http://x/healthz', 'http://x/health?deep=1']) {
+    const res = await mini.request(url, {}, { incoming: { socket: { remoteAddress: '203.0.113.10' } } } as never);
+    assert.equal(res.status, 200, url);
+    assert.match(res.headers.get('content-type') ?? '', /^application\/json\b/i);
+    assert.deepEqual(await res.json(), { status: 'ok' }, url);
+  }
+  assert.equal(dbProbeCalls, 0, '非回环匿名请求不应触发内部 DB 探针');
+
+  // 非回环伪造 x-forwarded-for: 127.0.0.1 依然脱敏
+  const spoofedRes = await mini.request(
+    'http://x/health',
+    { headers: { 'x-forwarded-for': '127.0.0.1' } },
+    { incoming: { socket: { remoteAddress: '203.0.113.10' } } } as never,
+  );
+  assert.deepEqual(await spoofedRes.json(), { status: 'ok' });
+
+  // 本机回环反代转发的公网客户 IP（x-forwarded-for: 203.0.113.10）也脱敏
+  const proxiedPublicRes = await mini.request(
+    'http://x/health',
+    { headers: { 'x-forwarded-for': '203.0.113.10' } },
+    { incoming: { socket: { remoteAddress: '127.0.0.1' } } } as never,
+  );
+  assert.deepEqual(await proxiedPublicRes.json(), { status: 'ok' });
+
+  // 回环直连（127.0.0.1 / ::1 / ::ffff:127.0.0.1）保留完整详情
+  for (const addr of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+    const res = await mini.request(
+      'http://x/health',
+      {},
+      { incoming: { socket: { remoteAddress: addr } } } as never,
+    );
+    assert.equal(res.status, 200, addr);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.version, '9.9.9', addr);
+    assert.ok(body.migrations && body.tasks && body.schedules && body.backup, addr);
+  }
+
+  // 非回环携带有效 Cookie 或 Bearer 保留完整详情
+  const cookieRes = await mini.request(
+    'http://x/health',
+    { headers: { cookie: `${AUTH_COOKIE_NAME}=${token}` } },
+    { incoming: { socket: { remoteAddress: '203.0.113.10' } } } as never,
+  );
+  assert.equal(((await cookieRes.json()) as Record<string, unknown>).version, '9.9.9');
+
+  const bearerRes = await mini.request(
+    'http://x/health',
+    { headers: { authorization: `Bearer ${password}` } },
+    { incoming: { socket: { remoteAddress: '203.0.113.10' } } } as never,
+  );
+  assert.equal(((await bearerRes.json()) as Record<string, unknown>).version, '9.9.9');
+
+  // 未启用密码时，非回环未认证依然脱敏
+  const noAuthRouter = createHealthRouter({
+    version: '9.9.9',
+    canViewDetails: (c) => canViewHealthDetails(c, { password: () => undefined }),
+  });
+  const noAuthRemote = await noAuthRouter.request(
+    'http://x/health',
+    {},
+    { incoming: { socket: { remoteAddress: '203.0.113.10' } } } as never,
+  );
+  assert.deepEqual(await noAuthRemote.json(), { status: 'ok' });
+
+  // 非回环 /health 的错误 Bearer 同样受共享限流器限制（避免成为 scrypt 旁路）
+  const wrongConn = { incoming: { socket: { remoteAddress: '203.0.113.99' } } } as never;
+  const stderrOrig = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const bad = await mini.request('http://x/health', { headers: { authorization: 'Bearer wrong' } }, wrongConn);
+      assert.deepEqual(await bad.json(), { status: 'ok' });
+    }
+    const loginBlocked = await mini.request(
+      'http://x/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ password }),
+      },
+      wrongConn,
+    );
+    assert.equal(loginBlocked.status, 429);
+  } finally {
+    process.stderr.write = stderrOrig;
+  }
+});
+

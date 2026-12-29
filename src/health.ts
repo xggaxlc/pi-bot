@@ -180,6 +180,12 @@ export interface HealthOptions {
   probes?: HealthProbes;
   /** How long a database probe result is reused. Defaults to `HEALTH_DB_PROBE_TTL_MS`. */
   dbProbeTtlMs?: number;
+  /**
+   * Optional predicate controlling whether the caller receives full diagnostic details.
+   * When it returns `false`, `/health` and `/healthz` return `{ status: "ok" }` (HTTP 200) without
+   * version, migrations, tasks, schedules, or backup metadata.
+   */
+  canViewDetails?: (c: Context) => boolean;
 }
 
 const FALLBACK_VERSION = '0.0.0';
@@ -341,6 +347,22 @@ export function schedulesSection(
  *   - `/health?deep=1` is the operator view: the same body, but a failed check is 503 so a load balancer or a
  *     monitoring system sees it without parsing.
  */
+function isLoopbackIp(raw: string): boolean {
+  const normalized = raw.toLowerCase();
+  if (normalized === '::1' || normalized === 'localhost') return true;
+  if (normalized.startsWith('::ffff:')) return isLoopbackIp(normalized.slice('::ffff:'.length));
+  return normalized.startsWith('127.');
+}
+
+function defaultCanViewDetails(c: Context): boolean {
+  const env = c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined;
+  const remote = env?.incoming?.socket?.remoteAddress;
+  if (!remote) return true;
+  if (!isLoopbackIp(remote)) return false;
+  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  return !forwarded || isLoopbackIp(forwarded);
+}
+
 export function createHealthRouter(options: HealthOptions = {}): Hono {
   const router = new Hono();
   const now = options.now ?? Date.now;
@@ -348,8 +370,12 @@ export function createHealthRouter(options: HealthOptions = {}): Hono {
     ? cachedDbProbe(options.probes.db, options.dbProbeTtlMs ?? HEALTH_DB_PROBE_TTL_MS, now)
     : undefined;
   const probes: HealthProbes = { ...options.probes, db };
+  const allowDetails = options.canViewDetails ?? defaultCanViewDetails;
 
   const handler = async (c: Context, deep: boolean) => {
+    if (!allowDetails(c)) {
+      return c.json({ status: 'ok' }, 200);
+    }
     const status = getHealthStatus({ ...options, deep, probes });
     const httpStatus = deep && status.status !== 'ok' ? 503 : 200;
     return c.json(status, httpStatus as 200 | 503);

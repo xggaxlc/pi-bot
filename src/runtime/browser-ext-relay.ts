@@ -420,8 +420,17 @@ export class BrowserExtRelay {
     });
   }
 
-  /** 把 `/api/ext/ws` 的 upgrade 接到这台 http server 上；返回 close（摘监听并断开全部连接）。 */
-  attach(server: BrowserExtUpgradeServerLike): () => Promise<void> {
+  /** 创建 `/api/ext/ws` 的 upgrade 处理函数，供中央 dispatcher 注册；返回 close。 */
+  createUpgradeHandler(): {
+    handleUpgrade: (
+      req: IncomingMessage,
+      socket: Duplex,
+      head: Buffer,
+      url: URL,
+      onEstablished?: () => void,
+    ) => boolean;
+    close: () => Promise<void>;
+  } {
     const wss = new WebSocketServer({
       noServer: true,
       // 浏览器请求了子协议而服务端不回显会直接失败：选中并回显 `pibot.token.` 那一项。
@@ -434,15 +443,16 @@ export class BrowserExtRelay {
     });
     this.wss = wss;
 
-    const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-      let url: URL;
-      try {
-        url = new URL(req.url || '/', 'http://localhost');
-      } catch {
-        socket.destroy();
-        return;
-      }
-      if (url.pathname !== BROWSER_EXT_WS_PATH) return;
+    const handleUpgrade = (
+      req: IncomingMessage,
+      socket: Duplex,
+      head: Buffer,
+      url: URL,
+      onEstablished?: () => void,
+    ): boolean => {
+      if (url.pathname !== BROWSER_EXT_WS_PATH) return false;
+
+      socket.on('error', () => {});
 
       // 令牌只从子协议取；查询参数（含历史遗留的 token 参数）不参与校验。
       const token = browserExtTokenFromProtocols(req.headers['sec-websocket-protocol']);
@@ -454,10 +464,11 @@ export class BrowserExtRelay {
           error: verdict.message,
           code: verdict.code,
         });
-        return;
+        return true;
       }
 
       wss.handleUpgrade(req, socket, head, (ws) => {
+        onEstablished?.();
         this.registerConnection(
           ws,
           verdict.assetId,
@@ -465,6 +476,25 @@ export class BrowserExtRelay {
           normalizeBrowserExtPeerAddress(req.socket.remoteAddress),
         );
       });
+      return true;
+    };
+
+    return { handleUpgrade, close: () => this.close() };
+  }
+
+  /** 把 `/api/ext/ws` 的 upgrade 接到这台 http server 上；返回 close（摘监听并断开全部连接）。 */
+  attach(server: BrowserExtUpgradeServerLike): () => Promise<void> {
+    const { handleUpgrade, close } = this.createUpgradeHandler();
+
+    const onUpgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      let url: URL;
+      try {
+        url = new URL(req.url || '/', 'http://localhost');
+      } catch {
+        socket.destroy();
+        return;
+      }
+      handleUpgrade(req, socket, head, url);
     };
 
     server.on('upgrade', onUpgrade);
@@ -472,7 +502,7 @@ export class BrowserExtRelay {
     return async () => {
       if (typeof server.off === 'function') server.off('upgrade', onUpgrade);
       else if (typeof server.removeListener === 'function') server.removeListener('upgrade', onUpgrade);
-      await this.close();
+      await close();
     };
   }
 

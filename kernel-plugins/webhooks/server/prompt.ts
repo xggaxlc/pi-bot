@@ -9,7 +9,9 @@ const MAX_PAYLOAD_TEXT_CHARS = 16_000;
 const MAX_SUMMARY_CHARS = 220;
 
 export function sanitizeInlineLabel(value: string): string {
-  return neutralizeIdentityPrefixes(value.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim());
+  return neutralizeIdentityPrefixes(value.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim())
+    .replace(/</g, '＜')
+    .replace(/>/g, '＞');
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -114,7 +116,8 @@ export function formatWebhookBatchPrompt(events: readonly WebhookEventRecord[]):
   const items = events.map((ev, index) => {
     const source = sanitizeInlineLabel(ev.source);
     const eventType = ev.eventType ? sanitizeInlineLabel(ev.eventType) : 'event';
-    const extId = ev.externalEventId ? ` · externalId=${sanitizeInlineLabel(ev.externalEventId)}` : '';
+    const safeExternalId = ev.externalEventId ? ev.externalEventId.replace(/[^\w.-]/g, '') : '';
+    const extId = safeExternalId ? ` · externalId=${safeExternalId}` : '';
     const summaryLine = ev.summary ? `\n摘要：${sanitizeInlineLabel(ev.summary)}` : '';
     const wrappedPayload = wrapExternal(formatPayloadForModel(ev.payloadJson), {
       source: 'webhook',
@@ -122,7 +125,7 @@ export function formatWebhookBatchPrompt(events: readonly WebhookEventRecord[]):
         eventId: ev.id,
         webhookSource: ev.source,
         eventType: ev.eventType || undefined,
-        externalEventId: ev.externalEventId || undefined,
+        externalEventId: safeExternalId || undefined,
       },
     });
     return `### 事件 ${index + 1}（${source} · ${eventType}${extId}）${summaryLine}\n${wrappedPayload}`;
