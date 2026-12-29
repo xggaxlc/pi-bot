@@ -55,7 +55,6 @@ if (!feishuTransportUrl) throw new Error('failed to capture loaded feishu transp
 const { FeishuScopeMissing, FeishuSendRejected } = (await import(feishuTransportUrl)) as typeof import('../../kernel-plugins/feishu/server/transport.js');
 const feishu: FeishuService = feishuPlugin.service;
 const db = (feishu as unknown as { deps: { db: typeof platform.db.db } }).deps.db;
-const botDb = platform.db.db;
 let skew = 0;
 (feishu as any).now = () => Date.now() + skew;
 // `feishu.start()` already armed the interval with default `tickMs` (5000 ms) when bindings existed on boot;
@@ -311,7 +310,6 @@ const commands: Record<string, (a: Args) => Promise<unknown>> = {
   rows: async () => db.prepare('SELECT * FROM feishu_messages ORDER BY seq').all(),
   sent: async () => db.prepare('SELECT message_id, text FROM feishu_sent ORDER BY created_at').all(),
   binding: async (a) => db.prepare('SELECT * FROM feishu_bindings WHERE bot_id = ?').get(a.botId) ?? null,
-  webhookRows: async () => (botDb.prepare('SELECT count(*) AS n FROM webhook_events').get() as { n: number }).n,
   advance: async (a) => {
     skew += a.ms;
     return true;

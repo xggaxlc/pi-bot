@@ -339,6 +339,13 @@ export function claimWebhookBatch(
   }
 }
 
+export function botIdOfWebhookBatch(db: DatabaseSync, batchId: string): string | undefined {
+  const row = db
+    .prepare('SELECT bot_id FROM webhook_events WHERE batch_id = ? LIMIT 1')
+    .get(batchId) as { bot_id?: string } | undefined;
+  return row?.bot_id ? String(row.bot_id) : undefined;
+}
+
 export function hasProcessingBatch(db: DatabaseSync, batchId: string): boolean {
   const row = db
     .prepare("SELECT 1 FROM webhook_events WHERE batch_id = ? AND status = 'processing' LIMIT 1")

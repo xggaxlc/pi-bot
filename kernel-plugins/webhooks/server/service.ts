@@ -13,6 +13,7 @@ import type {
   WebhookEventView,
 } from '../shared/types.js';
 import {
+  botIdOfWebhookBatch,
   claimWebhookBatch,
   deleteWebhookEndpoint,
   deleteWebhooksForBot,
@@ -374,21 +375,32 @@ export class WebhookInboxService {
   }
 
   completeBatch(batchId: string, at: number): boolean {
-    return markWebhookBatchProcessed(this.deps.db, batchId, at) > 0;
+    const changed = markWebhookBatchProcessed(this.deps.db, batchId, at) > 0;
+    if (changed) this.drainNextAfter(batchId);
+    return changed;
   }
 
   settleBatch(batchId: string, disposition: 'cancel' | 'fail', at: number): boolean {
     const reason = disposition === 'cancel' ? '唤醒已取消' : 'ACP 唤醒投递失败';
-    return markWebhookBatchFailed(this.deps.db, batchId, reason, at) > 0;
+    const changed = markWebhookBatchFailed(this.deps.db, batchId, reason, at) > 0;
+    if (changed) this.drainNextAfter(batchId);
+    return changed;
+  }
+
+  /**
+   * ACP 批次在途时 `drainBotLoop` 会停下，期间到达的事件留在 `pending`；批次收口后必须接着取，否则要等下一个事件或重启。
+   * 收口回调跑在 `bot.db` 的事务里，此时唤醒行也还没删，所以推迟到事务结束后再取。
+   */
+  private drainNextAfter(batchId: string): void {
+    const botId = botIdOfWebhookBatch(this.deps.db, batchId);
+    if (botId) queueMicrotask(() => this.triggerDrain(botId));
   }
 
   switchBatchToNative(batchId: string): void {
-    const row = this.deps.db
-      .prepare('SELECT bot_id FROM webhook_events WHERE batch_id = ? LIMIT 1')
-      .get(batchId) as { bot_id?: string } | undefined;
+    const botId = botIdOfWebhookBatch(this.deps.db, batchId);
     const changed = requeueWebhookBatch(this.deps.db, batchId);
-    if (changed > 0 && row?.bot_id) {
-      this.triggerDrain(String(row.bot_id));
+    if (changed > 0 && botId) {
+      this.triggerDrain(botId);
     }
   }
 
@@ -631,6 +643,8 @@ export class WebhookInboxService {
       sources: uniqueSources,
       summary: displaySummary,
       at: this.now(),
+      // 标记为一轮的起点：ACP 会话按它重新计算每轮可发文件数。
+      wake: true,
     };
 
     const bot = this.deps.getBot(botId);
