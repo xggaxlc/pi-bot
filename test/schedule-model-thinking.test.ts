@@ -195,6 +195,10 @@ async function newNativeBot(name: string, model = MODEL_A, thinkingLevel: 'low' 
   return { botId: bot.id, dmCid: String(dm.id) };
 }
 
+/**
+ * 跑一轮并收集期间打到 provider 的请求。计划须用 `deliver: 'card'`：默认的 `if_needed` 会叫醒主对话，
+ * 主对话按 Bot 自己的模型回应，这条请求落在窗口内就会被误当成定时任务的请求。
+ */
 async function runManualAndWait(scheduleId: string) {
   const before = platform.db.listScheduledTaskRuns({ scheduleId }).length;
   const reqStart = recordedRequests.length;
@@ -273,6 +277,7 @@ test('2. 原生覆盖模型与思考等级、DM 隔离、仅覆盖思考等级�
     kind: 'every',
     every: '10m',
     enabled: false,
+    deliver: 'card',
     timezone: 'UTC',
     model: MODEL_B,
     thinkingLevel: 'low',
@@ -315,6 +320,7 @@ test('2. 原生覆盖模型与思考等级、DM 隔离、仅覆盖思考等级�
     kind: 'every',
     every: '10m',
     enabled: false,
+    deliver: 'card',
     timezone: 'UTC',
     thinkingLevel: 'low',
   });
@@ -332,6 +338,7 @@ test('2. 原生覆盖模型与思考等级、DM 隔离、仅覆盖思考等级�
     kind: 'every',
     every: '10m',
     enabled: false,
+    deliver: 'card',
     timezone: 'UTC',
     model: MODEL_PLAIN,
     thinkingLevel: 'high',
@@ -352,6 +359,7 @@ test('3. context=continue 复用同一会话：切换模型/思考档与恢复�
     kind: 'every',
     every: '10m',
     enabled: false,
+    deliver: 'card',
     timezone: 'UTC',
     context: 'continue',
     model: MODEL_B,
