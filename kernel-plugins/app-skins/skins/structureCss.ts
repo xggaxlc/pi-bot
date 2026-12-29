@@ -493,10 +493,13 @@ ${s} [data-thread-note] > span {
     padding-right: 0 !important;
     gap: 0 !important;
   }
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .ml-9:not(button):not([data-process-group]) {
+  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .ml-9:not(button):not([data-process-group]),
+  ${s}[data-skin-mobile-full='1'] [role='dialog'] .chat-stream .ml-9:not(button):not([data-process-group]) {
     margin-left: 0 !important;
   }
-  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .chat-stream [data-process-group].pl-11 {
+  ${s}[data-skin-mobile-full='1'] .chat-scroll-pane .chat-stream [data-process-group].pl-11,
+  ${s}[data-skin-mobile-full='1'] [role='dialog'] .chat-stream [data-process-group].pl-11,
+  ${s}[data-skin-mobile-full='1'] [role='dialog'] .chat-stream > [role='status'].pl-11 {
     padding-left: 0 !important;
     margin-left: 0 !important;
   }
