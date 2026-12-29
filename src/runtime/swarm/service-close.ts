@@ -166,7 +166,7 @@ export async function closeSwarmControl(
         await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
         bgJobStops.push({ conversationId: workConversationId, reason: 'Swarm已结束' });
         if (input.excludeMember !== 'coordinator') {
-          plan.members.push({ conversationId: workConversationId, abortConversation: true });
+          plan.members.push({ conversationId: workConversationId, abortConversation: true, isCoordinator: true });
         }
       }
 

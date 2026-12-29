@@ -2,6 +2,7 @@ import React from 'react';
 import { ApprovalRequest } from '../../types';
 import { ShieldAlert, Check, X, ShieldCheck, ChevronRight } from 'lucide-react';
 import { useI18n, type MessageKey } from '../../lib/i18n';
+import { FileApprovalPreview, parseFileApprovalArgs } from './FileApprovalPreview';
 
 /**
  * Approval rows written before plugin-provided source labels only stored `source: 'feishu'`
@@ -53,12 +54,21 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
   const evalScript =
     approval.tool === 'browser_eval' && typeof approval.args?.script === 'string' ? approval.args.script : null;
 
-  // 参数详情不再重复整段脚本：脚本已在上方完整展示，这里只留 tabId 等其余参数。
+  const fileView = React.useMemo(
+    () => parseFileApprovalArgs(approval.tool, approval.args),
+    [approval.tool, approval.args],
+  );
+  const hasFileExtras = fileView !== null && Object.keys(fileView.extraArgs).length > 0;
+
+  // 参数详情不再重复整段脚本或已结构化展示的文件内容；若有额外未知参数，默认展开确保不隐藏任何影响审批判断的字段。
   // 只折叠不省略挡不住撑爆——折叠的 <details> 内容仍在 DOM 里，整页高度照样被长脚本拉爆。
   const paramsDetailArgs =
-    evalScript !== null && approval.args && typeof approval.args === 'object'
-      ? Object.fromEntries(Object.entries(approval.args).filter(([key]) => key !== 'script'))
-      : approval.args;
+    fileView !== null
+      ? fileView.extraArgs
+      : evalScript !== null && approval.args && typeof approval.args === 'object'
+        ? Object.fromEntries(Object.entries(approval.args).filter(([key]) => key !== 'script'))
+        : approval.args;
+  const showParamsDetail = fileView === null || hasFileExtras;
 
   const sourceBadge =
     approval.source?.kind === 'subagent'
@@ -152,6 +162,9 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
         )}
       </div>
 
+      {/* 文件写入/编辑：显示文件路径（远程带机器名）与写入内容/改动对比，不整段 JSON.stringify */}
+      {fileView !== null && <FileApprovalPreview view={fileView} />}
+
       {/* 页面内执行脚本：脚本完整展示且限高滚动，不截断——没有长度上限，看不完就在框里滚 */}
       {evalScript !== null && (
         <div className="space-y-1">
@@ -163,21 +176,24 @@ export const SafetyApprovalCard: React.FC<SafetyApprovalCardProps> = ({
       )}
 
       {/* 详细参数：已有命令展示时默认折叠；browser_eval 脚本已单独展示、详情里也不重复脚本，默认折叠；
-          非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
-      <details
-        open={!command && evalScript === null}
-        className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
-      >
-        <summary className="cursor-pointer select-none list-none flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] marker:content-none [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" aria-hidden="true" />
-          <span>{t('ws.approval.paramsDetail')}</span>
-        </summary>
-        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] px-3 pb-3 overflow-x-auto text-[11.5px] font-mono select-text">
-          <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all leading-normal pt-2">
-            {JSON.stringify(paramsDetailArgs, null, 2)}
-          </pre>
-        </div>
-      </details>
+          文件操作无额外参数时不再重复整段 JSON，有额外参数时默认展开以免隐藏影响审批判断的字段；
+          其余非命令类工具目标路径/URL全在 args 里，默认展开供核查 */}
+      {showParamsDetail && (
+        <details
+          open={hasFileExtras || (!command && evalScript === null)}
+          className="group rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+        >
+          <summary className="cursor-pointer select-none list-none flex items-center gap-1.5 px-3 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] marker:content-none [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] transition-transform group-open:rotate-90 shrink-0" aria-hidden="true" />
+            <span>{t('ws.approval.paramsDetail')}</span>
+          </summary>
+          <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code,#191816)] text-[var(--text-code,#e7e5e4)] px-3 pb-3 overflow-x-auto text-[11.5px] font-mono select-text">
+            <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all leading-normal pt-2">
+              {JSON.stringify(paramsDetailArgs, null, 2)}
+            </pre>
+          </div>
+        </details>
+      )}
 
       {/* 底部审批操作按钮群 */}
       <div className="flex flex-wrap items-center gap-2 pt-0.5">

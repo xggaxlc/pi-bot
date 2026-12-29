@@ -24,6 +24,7 @@ export interface SwarmRuntimeAbortPlan {
     conversationId: string;
     abortConversation: boolean;
     memberName?: string;
+    isCoordinator?: boolean;
     logAbortError?: boolean;
     restoreStopped?: { swarmId: string; memberName: string; at: number; publish: boolean };
   }>;
@@ -86,7 +87,7 @@ export async function prepareSwarmAbortActiveWork(
     await hooks.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
     // 真正中止工作会话里正在跑的回合（含 swcoord 决定卡回答直接唤醒的回合）；协调者工具内自暂停保持豁免。
     if (exclude !== 'coordinator') {
-      plan.members.push({ conversationId: workConversationId, abortConversation: true });
+      plan.members.push({ conversationId: workConversationId, abortConversation: true, isCoordinator: true });
       if (bgReason) plan.backgroundJobStops?.push({ conversationId: workConversationId, reason: bgReason });
     }
   }
@@ -164,39 +165,95 @@ export async function executeSwarmRuntimeAbortPlan(
       log.warn(`aborting swarm wake task ${taskId} failed`, error);
     }
   }
-  for (const target of plan.members) {
+
+  // 按会话分组后台作业停止项，保证每个成员内部严格「先停对话、再停后台任务」，且避免重复停止。
+  const bgStopsByConversation = new Map<string, Array<{ conversationId: string; reason: string }>>();
+  for (const bg of plan.backgroundJobStops ?? []) {
+    const existing = bgStopsByConversation.get(bg.conversationId);
+    if (existing) existing.push(bg);
+    else bgStopsByConversation.set(bg.conversationId, [bg]);
+  }
+
+  const stopBgJobs = async (conversationId: string): Promise<void> => {
+    const stops = bgStopsByConversation.get(conversationId);
+    if (!stops) return;
+    bgStopsByConversation.delete(conversationId);
+    for (const bg of stops) {
+      try {
+        await host.stopBackgroundJobsForConversation?.(bg.conversationId, bg.reason);
+      } catch (error) {
+        log.warn(`stopping background jobs for swarm conversation ${bg.conversationId} failed`, error);
+      }
+    }
+  };
+
+  const stopTarget = async (target: SwarmRuntimeAbortPlan['members'][number]): Promise<void> => {
     // 无条件清成员 ACP 队列（abortAcpIfActive O(1)），兜住状态短暂不一致残留的排队 wake；不碰协调者 DM。
     await host.abortAcpRun(target.conversationId);
-    if (!target.abortConversation) continue;
-    try {
-      const conv = await harness.conversation(conversationIdOf(target.conversationId), bgCtx);
-      await conv?.abort(bgCtx);
-    } catch (error) {
-      if (target.logAbortError) {
-        log.warn(`aborting killed swarm member ${target.memberName ?? target.conversationId} conversation failed`, error);
+    if (target.abortConversation) {
+      try {
+        const conv = await harness.conversation(conversationIdOf(target.conversationId), bgCtx);
+        await conv?.abort(bgCtx);
+      } catch (error) {
+        if (target.logAbortError) {
+          log.warn(`aborting killed swarm member ${target.memberName ?? target.conversationId} conversation failed`, error);
+        }
+      }
+      const restore = target.restoreStopped;
+      if (restore) {
+        // turn-task may have written waiting during abortTask; keep the paused/closed member stopped,
+        // but never overwrite a concurrent kill or a fresh wake started by resume.
+        const fresh = getSwarmMemberRow(host.db, restore.swarmId, restore.memberName);
+        if (fresh && fresh.state === 'waiting') {
+          const updated = updateSwarmMemberStateRow(host.db, restore.swarmId, restore.memberName, {
+            state: 'stopped',
+            activeWakeId: '',
+            now: restore.at,
+          });
+          if (updated && restore.publish) host.onMemberStopped?.(restore.swarmId, updated);
+        }
       }
     }
-    const restore = target.restoreStopped;
-    if (restore) {
-      // turn-task may have written waiting during abortTask; keep the paused/closed member stopped,
-      // but never overwrite a concurrent kill or a fresh wake started by resume.
-      const fresh = getSwarmMemberRow(host.db, restore.swarmId, restore.memberName);
-      if (fresh && fresh.state === 'waiting') {
-        const updated = updateSwarmMemberStateRow(host.db, restore.swarmId, restore.memberName, {
-          state: 'stopped',
-          activeWakeId: '',
-          now: restore.at,
-        });
-        if (updated && restore.publish) host.onMemberStopped?.(restore.swarmId, updated);
+    // 先中止活跃回合再停后台作业，避免等待作业退出期间回合又拉起新作业；且全部在锁外执行，失败只记 warn。
+    await stopBgJobs(target.conversationId);
+  };
+
+  // 按连续段执行：协调者保持在原相对位置串行执行；相邻的普通成员并发停止，单个失败或卡慢不阻塞其他成员。
+  let hasFirstError = false;
+  let firstError: unknown;
+  const captureError = (error: unknown) => {
+    if (!hasFirstError) {
+      hasFirstError = true;
+      firstError = error;
+    }
+  };
+
+  let idx = 0;
+  while (idx < plan.members.length) {
+    const current = plan.members[idx]!;
+    if (current.isCoordinator) {
+      try {
+        await stopTarget(current);
+      } catch (error) {
+        captureError(error);
       }
+      idx += 1;
+      continue;
+    }
+    const batch: SwarmRuntimeAbortPlan['members'] = [];
+    while (idx < plan.members.length && !plan.members[idx]!.isCoordinator) {
+      batch.push(plan.members[idx]!);
+      idx += 1;
+    }
+    const settled = await Promise.allSettled(batch.map((target) => stopTarget(target)));
+    for (const outcome of settled) {
+      if (outcome.status === 'rejected') captureError(outcome.reason);
     }
   }
-  // 先中止活跃回合再停后台作业，避免等待作业退出期间回合又拉起新作业；且全部在锁外执行，失败只记 warn。
-  for (const bg of plan.backgroundJobStops ?? []) {
-    try {
-      await host.stopBackgroundJobsForConversation?.(bg.conversationId, bg.reason);
-    } catch (error) {
-      log.warn(`stopping background jobs for swarm conversation ${bg.conversationId} failed`, error);
-    }
+
+  for (const remainingConversationId of bgStopsByConversation.keys()) {
+    await stopBgJobs(remainingConversationId);
   }
+
+  if (hasFirstError) throw firstError;
 }
