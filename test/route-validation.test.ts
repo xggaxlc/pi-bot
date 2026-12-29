@@ -723,3 +723,191 @@ test('POST /api/bots and PATCH /api/bots/:id strictly validate object model refs
   assert.equal(patchEmptyRes.status, 200);
   assert.equal(platform.store.getBot(createdValid.id)?.model, undefined);
 });
+
+test('POST /api/bots validates and persists string/object fallbackModel refs (#1215)', async () => {
+  const getBotJson = async (id: string) => {
+    const res = await app.request(`http://localhost/api/bots/${id}`);
+    assert.equal(res.status, 200);
+    return (await res.json()) as { id: string; name: string; fallbackModel?: unknown };
+  };
+
+  // POST: omitting fallbackModel keeps it absent
+  const omitRes = await jsonReq('/api/bots', 'POST', { name: 'FbOmit', id: 'fb-omit-bot' });
+  assert.equal(omitRes.status, 200);
+  assert.equal((await getBotJson('fb-omit-bot')).fallbackModel, undefined);
+
+  // POST: string fallbackModel is trimmed and persisted (including unknown strings, matching saveBot semantics)
+  const postStrRes = await jsonReq('/api/bots', 'POST', {
+    name: 'FbPostStr',
+    id: 'fb-post-str-bot',
+    fallbackModel: '  pi-test/test-reasoning  ',
+  });
+  assert.equal(postStrRes.status, 200);
+  assert.equal((await getBotJson('fb-post-str-bot')).fallbackModel, 'pi-test/test-reasoning');
+
+  const postUnknownStrRes = await jsonReq('/api/bots', 'POST', {
+    name: 'FbPostUnknownStr',
+    id: 'fb-post-unknown-str-bot',
+    fallbackModel: 'nope/x',
+  });
+  assert.equal(postUnknownStrRes.status, 200);
+  assert.equal((await getBotJson('fb-post-unknown-str-bot')).fallbackModel, 'nope/x');
+
+  // POST: null / empty / whitespace strings leave fallbackModel unset
+  for (const [idx, emptyVal] of ([null, '', '   '] as const).entries()) {
+    const id = `fb-post-empty-${idx}`;
+    const res = await jsonReq('/api/bots', 'POST', { name: `FbEmpty${idx}`, id, fallbackModel: emptyVal });
+    assert.equal(res.status, 200);
+    assert.equal((await getBotJson(id)).fallbackModel, undefined);
+  }
+
+  // POST: valid catalog object converts to provider/modelId and strips extra fields
+  const postObjRes = await jsonReq('/api/bots', 'POST', {
+    name: 'FbPostObj',
+    id: 'fb-post-obj-bot',
+    fallbackModel: { provider: 'pi-test', modelId: 'test-plain', extraField: 'ignored' },
+  });
+  assert.equal(postObjRes.status, 200);
+  assert.equal((await getBotJson('fb-post-obj-bot')).fallbackModel, 'pi-test/test-plain');
+
+  // POST: template creation also accepts valid object fallbackModel
+  const postTplObjRes = await jsonReq('/api/bots', 'POST', {
+    name: 'FbTplObj',
+    id: 'fb-tpl-obj-bot',
+    template: 'dev',
+    fallbackModel: { provider: 'pi-test', modelId: 'test-reasoning' },
+  });
+  assert.equal(postTplObjRes.status, 200);
+  assert.equal((await getBotJson('fb-tpl-obj-bot')).fallbackModel, 'pi-test/test-reasoning');
+
+  // POST: invalid/missing object fallbackModel returns 400 and does not persist (plain & template)
+  const invalidCases = [
+    { id: 'fb-bad-both', fallbackModel: { provider: 'nope', modelId: 'x' }, label: 'nope/x' },
+    { id: 'fb-bad-id', fallbackModel: { provider: 'pi-test', modelId: 'no-such-model' }, label: 'pi-test/no-such-model' },
+    {
+      id: 'fb-bad-provider',
+      fallbackModel: { provider: 'wrong-provider', modelId: 'test-reasoning' },
+      label: 'wrong-provider/test-reasoning',
+    },
+  ];
+  for (const tc of invalidCases) {
+    const res = await jsonReq('/api/bots', 'POST', { name: tc.id, id: tc.id, fallbackModel: tc.fallbackModel });
+    assert.equal(res.status, 400, `expected 400 for POST fallbackModel ${tc.label}`);
+    const payload = (await res.json()) as { error: string };
+    assert.match(payload.error, new RegExp(`模型「${tc.label}」不在已配置的模型目录里。可用模型：`));
+    assert.equal(platform.store.getBot(tc.id), undefined);
+  }
+  const badTplRes = await jsonReq('/api/bots', 'POST', {
+    name: 'FbBadTpl',
+    id: 'fb-bad-tpl-bot',
+    template: 'dev',
+    fallbackModel: { provider: 'nope', modelId: 'x' },
+  });
+  assert.equal(badTplRes.status, 400);
+  assert.equal(platform.store.getBot('fb-bad-tpl-bot'), undefined);
+
+  // Malformed objects / non-string scalars are rejected on POST without creating a bot
+  for (const fallbackModel of [{ provider: 'pi-test' }, { modelId: 'test-reasoning' }, { provider: '', modelId: '' }, 123]) {
+    const label = JSON.stringify(fallbackModel);
+    const created = await jsonReq('/api/bots', 'POST', { name: 'FbBadShape', id: 'fb-bad-shape-bot', fallbackModel });
+    assert.equal(created.status, 400, `expected 400 for POST fallbackModel ${label}`);
+    assert.equal(platform.store.getBot('fb-bad-shape-bot'), undefined);
+  }
+});
+
+test('PATCH /api/bots/:id validates and converts object fallbackModel refs without silently clearing (#1215)', async () => {
+  const getBotJson = async (id: string) => {
+    const res = await app.request(`http://localhost/api/bots/${id}`);
+    assert.equal(res.status, 200);
+    return (await res.json()) as { id: string; name: string; fallbackModel?: unknown };
+  };
+
+  // Seed fallbackModel as string, then update with valid object ref -> 200 and still set as string
+  const botId = 'fb-patch-bot';
+  const createRes = await jsonReq('/api/bots', 'POST', { name: 'FbPatch', id: botId });
+  assert.equal(createRes.status, 200);
+  const seedRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', {
+    fallbackModel: 'pi-test/test-reasoning',
+    memory: 'original fallback memory',
+  });
+  assert.equal(seedRes.status, 200);
+  assert.equal((await getBotJson(botId)).fallbackModel, 'pi-test/test-reasoning');
+
+  const patchSameObjRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', {
+    fallbackModel: { provider: 'pi-test', modelId: 'test-reasoning', extraField: 'ignored' },
+  });
+  assert.equal(patchSameObjRes.status, 200);
+  assert.equal(((await patchSameObjRes.json()) as { fallbackModel?: unknown }).fallbackModel, 'pi-test/test-reasoning');
+  assert.equal((await getBotJson(botId)).fallbackModel, 'pi-test/test-reasoning');
+
+  const patchOtherObjRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', {
+    fallbackModel: { provider: 'pi-test', modelId: 'test-plain' },
+  });
+  assert.equal(patchOtherObjRes.status, 200);
+  assert.equal((await getBotJson(botId)).fallbackModel, 'pi-test/test-plain');
+
+  // Restore to test-reasoning for rejection & preservation checks
+  assert.equal(
+    (await jsonReq(`/api/bots/${botId}`, 'PATCH', { fallbackModel: 'pi-test/test-reasoning' })).status,
+    200,
+  );
+  const originalSoul = platform.store.readSoul(botId);
+  const readMemoryText = () => platform.memory.read('bot', platform.store.getBot(botId)!).text;
+  const originalMemory = readMemoryText();
+
+  // Missing provider/model objects return 400 and leave fallbackModel, soul, and memory intact
+  const invalidCases = [
+    { fallbackModel: { provider: 'nope', modelId: 'x' }, label: 'nope/x' },
+    { fallbackModel: { provider: 'pi-test', modelId: 'no-such-model' }, label: 'pi-test/no-such-model' },
+    { fallbackModel: { provider: 'wrong-provider', modelId: 'test-reasoning' }, label: 'wrong-provider/test-reasoning' },
+  ];
+  for (const tc of invalidCases) {
+    const res = await jsonReq(`/api/bots/${botId}`, 'PATCH', {
+      fallbackModel: tc.fallbackModel,
+      soul: 'should-not-write',
+      memory: 'should-not-write',
+    });
+    assert.equal(res.status, 400, `expected 400 for PATCH fallbackModel ${tc.label}`);
+    const payload = (await res.json()) as { error: string };
+    assert.match(payload.error, new RegExp(`模型「${tc.label}」不在已配置的模型目录里。可用模型：`));
+    assert.equal((await getBotJson(botId)).fallbackModel, 'pi-test/test-reasoning');
+    assert.equal(platform.store.readSoul(botId), originalSoul);
+    assert.equal(readMemoryText(), originalMemory);
+  }
+
+  // Malformed objects / non-string scalars are rejected without modifying state
+  for (const fallbackModel of [{ provider: 'pi-test' }, { modelId: 'test-reasoning' }, { provider: '', modelId: '' }, 123]) {
+    const label = JSON.stringify(fallbackModel);
+    const patched = await jsonReq(`/api/bots/${botId}`, 'PATCH', { fallbackModel });
+    assert.equal(patched.status, 400, `expected 400 for PATCH fallbackModel ${label}`);
+    assert.equal((await getBotJson(botId)).fallbackModel, 'pi-test/test-reasoning');
+  }
+
+  // Omitting fallbackModel preserves it; string fallbackModel preserves trimming / existing string behavior
+  const patchOtherFieldRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', { name: 'FbPatchRenamed' });
+  assert.equal(patchOtherFieldRes.status, 200);
+  const afterRename = await getBotJson(botId);
+  assert.equal(afterRename.name, 'FbPatchRenamed');
+  assert.equal(afterRename.fallbackModel, 'pi-test/test-reasoning');
+
+  const patchTrimmedStrRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', {
+    fallbackModel: '  pi-test/test-plain  ',
+  });
+  assert.equal(patchTrimmedStrRes.status, 200);
+  assert.equal((await getBotJson(botId)).fallbackModel, 'pi-test/test-plain');
+
+  const patchUnknownStrRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', { fallbackModel: 'nope/x' });
+  assert.equal(patchUnknownStrRes.status, 200);
+  assert.equal((await getBotJson(botId)).fallbackModel, 'nope/x');
+
+  // null, empty string, and whitespace string still clear fallbackModel
+  for (const clearVal of [null, '', '   '] as const) {
+    assert.equal(
+      (await jsonReq(`/api/bots/${botId}`, 'PATCH', { fallbackModel: 'pi-test/test-reasoning' })).status,
+      200,
+    );
+    const clearRes = await jsonReq(`/api/bots/${botId}`, 'PATCH', { fallbackModel: clearVal });
+    assert.equal(clearRes.status, 200, `expected 200 for clearing with ${JSON.stringify(clearVal)}`);
+    assert.equal((await getBotJson(botId)).fallbackModel, undefined);
+  }
+});
