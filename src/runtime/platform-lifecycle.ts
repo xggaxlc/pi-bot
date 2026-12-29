@@ -20,6 +20,7 @@ import { getAcpAgentConfigRevision, runAcpAgentCommand } from './acp/agent-comma
 import {
   acquirePlatformLock,
   collectReservedToolNames,
+  createBootTimer,
   createPlatformThreads,
   createPluginRegistry,
   createTaskDefinitions,
@@ -52,50 +53,57 @@ export { migrateLegacyPerfMetricsState };
 
 export async function startPlatform(platform: Platform): Promise<void> {
   const p = platform as unknown as PlatformInternals;
-  p.runtimeLock = await acquirePlatformLock();
-  bootWorkItems(p.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) });
-  await p.models.init();
-  const services = p.buildServices();
-  p.extensions = buildExtensions(services);
-  p.services = services;
-  await initMcp();
-
-  p.registry = createPluginRegistry(p.extensions);
-  const tasks = createTaskDefinitions({
-    db: p.db,
-    store: p.store,
-    memory: p.memory,
-    memoryDb: p.memoryDb,
-    models: p.models,
-    harness: () => p.harness,
+  const timer = createBootTimer();
+  p.runtimeLock = await timer.timeAsync('lock', () => acquirePlatformLock());
+  timer.time('workItems', () => bootWorkItems(p.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) }));
+  await timer.timeAsync('models.init', () => p.models.init());
+  timer.time('extensions', () => {
+    const services = p.buildServices();
+    p.extensions = buildExtensions(services);
+    p.services = services;
   });
-  p.memoryDistillTask = tasks.memoryDistillTask;
-  p.dmDistillTask = tasks.dmDistillTask;
-  p.workTask = p.workRuntime.buildWorkTask();
-  installTaskDefinitions(p.registry, [
-    p.memoryDistillTask,
-    p.dmDistillTask,
-    p.workTask,
-    p.scheduler.routineTask,
-    p.cardHold.task,
-  ]);
-  installFollowUpTask(p.registry, p.followUps.followUpTask);
-  installSwarmTurnTask(p.registry, p.swarms.turnTask);
+  await timer.timeAsync('initMcp', () => initMcp());
 
-  p.storage = await openNodeSqliteStorage(PATHS.runtimeDb);
-  p.harness = await openPlatformHarness(
-    p.storage,
-    {
-      models: p.models,
-      registry: p.registry,
+  timer.time('registry', () => {
+    p.registry = createPluginRegistry(p.extensions);
+    const tasks = createTaskDefinitions({
+      db: p.db,
       store: p.store,
-      events: p.events,
-      environmentsPool: p.environmentsPool,
-      threads: () => p.threads,
-      compactionSettings: () => p.compaction.compactionSettings(),
-      decodeTiming: p.decodeTiming,
-    },
-    ctx,
+      memory: p.memory,
+      memoryDb: p.memoryDb,
+      models: p.models,
+      harness: () => p.harness,
+    });
+    p.memoryDistillTask = tasks.memoryDistillTask;
+    p.dmDistillTask = tasks.dmDistillTask;
+    p.workTask = p.workRuntime.buildWorkTask();
+    installTaskDefinitions(p.registry, [
+      p.memoryDistillTask,
+      p.dmDistillTask,
+      p.workTask,
+      p.scheduler.routineTask,
+      p.cardHold.task,
+    ]);
+    installFollowUpTask(p.registry, p.followUps.followUpTask);
+    installSwarmTurnTask(p.registry, p.swarms.turnTask);
+  });
+
+  p.storage = await timer.timeAsync('openRuntimeDb', () => openNodeSqliteStorage(PATHS.runtimeDb));
+  p.harness = await timer.timeAsync('openHarness', () =>
+    openPlatformHarness(
+      p.storage,
+      {
+        models: p.models,
+        registry: p.registry,
+        store: p.store,
+        events: p.events,
+        environmentsPool: p.environmentsPool,
+        threads: () => p.threads,
+        compactionSettings: () => p.compaction.compactionSettings(),
+        decodeTiming: p.decodeTiming,
+      },
+      ctx,
+    ),
   );
   p.threads = createPlatformThreads({
     harness: p.harness,
@@ -111,8 +119,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
     },
   });
   // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
-  await p.threads.threads();
-  p.kernel.bindCoreServices({
+  await timer.timeAsync('threads.prime', () => p.threads.threads());
+  timer.time('kernel.bind', () => {
+    p.kernel.bindCoreServices({
     store: p.store,
     db: p.db,
     events: p.events,
@@ -235,18 +244,21 @@ export async function startPlatform(platform: Platform): Promise<void> {
     extractAssistantText: entryAssistantText,
     isEnabledForBot: (pluginId: string, botId: string) => p.kernel.isEnabledForBot(pluginId, botId),
   });
+  });
   // Warn if legacy v1 extensions remain on disk (never loaded or deleted), and migrate perf-metrics settings read-only.
-  warnLegacyV1Extensions(PATHS.data);
-  if (migrateLegacyPerfMetricsState(PATHS.data, p.kernel.db)) {
-    log.info('migrated legacy perf-metrics settings from extensions.db to kernel-plugins.db');
-  }
+  timer.time('legacyExt', () => {
+    warnLegacyV1Extensions(PATHS.data);
+    if (migrateLegacyPerfMetricsState(PATHS.data, p.kernel.db)) {
+      log.info('migrated legacy perf-metrics settings from extensions.db to kernel-plugins.db');
+    }
+  });
   // Start kernel plugins BEFORE harness.resume() so durable tasks registered by plugins are known on resume.
-  await p.kernel.start();
+  await timer.timeAsync('kernel.start', () => p.kernel.start());
   p.conversations.startCommitObserver();
   // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
-  await p.backgroundJobs.reconcileStaleOnBoot();
-  await p.kernel.lifecycle.runBeforeResume();
-  p.harness.resume();
+  await timer.timeAsync('bg.reconcileStale', () => p.backgroundJobs.reconcileStaleOnBoot());
+  await timer.timeAsync('kernel.beforeResume', () => p.kernel.lifecycle.runBeforeResume());
+  timer.time('harness.resume', () => p.harness.resume());
   await runBootRepairs({
     threads: p.threads,
     db: p.db,
@@ -256,21 +268,22 @@ export async function startPlatform(platform: Platform): Promise<void> {
     migrateLegacyTeamsDir: () => p.migrations.migrateLegacyTeamsDir(),
     migrateLegacyWorkspaces: () => p.migrations.migrateLegacyWorkspacesToHome(),
     reindexThreads: () => p.reindexThreads(),
+    timer,
   });
-  await p.collab.reconcileBoardTasks();
-  await p.collab.reconcileSubagentRuns();
-  await p.scheduler.reconcileScheduledTasks();
-  await p.followUps.reconcileFollowUps();
-  await p.conversations.recoverAcpPendingWakes();
-  await p.swarms.reconcileOnBoot();
-  await p.backgroundJobs.deliverBootInterruptions();
-  await p.applyRetention();
-  p.scheduler.start();
-  await p.kernel.lifecycle.runReady();
+  await timer.timeAsync('reconcileBoardTasks', () => p.collab.reconcileBoardTasks());
+  await timer.timeAsync('reconcileSubagentRuns', () => p.collab.reconcileSubagentRuns());
+  await timer.timeAsync('reconcileScheduledTasks', () => p.scheduler.reconcileScheduledTasks());
+  await timer.timeAsync('reconcileFollowUps', () => p.followUps.reconcileFollowUps());
+  await timer.timeAsync('recoverAcpPendingWakes', () => p.conversations.recoverAcpPendingWakes());
+  await timer.timeAsync('swarms.reconcileOnBoot', () => p.swarms.reconcileOnBoot());
+  await timer.timeAsync('bg.deliverInterruptions', () => p.backgroundJobs.deliverBootInterruptions());
+  await timer.timeAsync('applyRetention', () => p.applyRetention());
+  timer.time('scheduler.start', () => p.scheduler.start());
+  await timer.timeAsync('kernel.runReady', () => p.kernel.lifecycle.runReady());
   // 升级首启的最后一道保险：这里抛出去就是「不 listen、`/health` 挂」。对账内部已逐行兜住，
   // 外面再包一层，保证任何异常都只是日志 + 下次启动重试，绝不影响启动。
   try {
-    await p.workRuntime.reconcileLegacyReceipts();
+    await timer.timeAsync('reconcileLegacyReceipts', () => p.workRuntime.reconcileLegacyReceipts());
   } catch (error) {
     log.warn('升级遗留回执对账失败，剩余行留待下次启动重试', error);
   }
@@ -282,6 +295,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
     log.error('harness failed', end.error);
     recoverFromStorageFailure(end.error);
   });
+  log.info(timer.formatSummary());
   log.info('platform ready');
 }
 

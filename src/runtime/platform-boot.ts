@@ -275,6 +275,63 @@ export function createPlatformThreads(deps: {
   );
 }
 
+export interface BootTimer {
+  time<T>(name: string, fn: () => T): T;
+  timeAsync<T>(name: string, fn: () => Promise<T>): Promise<T>;
+  totalMs(): number;
+  formatSummary(minMs?: number): string;
+}
+
+/** Collect per-step durations during startup without altering control flow or error propagation. */
+export function createBootTimer(now: () => number = () => performance.now()): BootTimer {
+  const startedAt = now();
+  const entries: Array<{ name: string; ms: number }> = [];
+  const record = (name: string, start: number) => {
+    entries.push({ name, ms: Math.max(0, now() - start) });
+  };
+  return {
+    time<T>(name: string, fn: () => T): T {
+      const start = now();
+      try {
+        return fn();
+      } finally {
+        record(name, start);
+      }
+    },
+    async timeAsync<T>(name: string, fn: () => Promise<T>): Promise<T> {
+      const start = now();
+      try {
+        return await fn();
+      } finally {
+        record(name, start);
+      }
+    },
+    totalMs(): number {
+      return Math.max(0, Math.round(now() - startedAt));
+    },
+    formatSummary(minMs = 1): string {
+      const total = Math.max(0, Math.round(now() - startedAt));
+      const shown: string[] = [];
+      let omitted = 0;
+      let omittedMs = 0;
+      for (const entry of entries) {
+        if (entry.ms >= minMs) {
+          shown.push(`${entry.name}=${Math.round(entry.ms)}ms`);
+        } else {
+          omitted += 1;
+          omittedMs += entry.ms;
+        }
+      }
+      if (omitted > 0) {
+        shown.push(`other(${omitted})=${Math.round(omittedMs)}ms`);
+      }
+      return shown.length > 0
+        ? `boot timing: total=${total}ms (${shown.join(', ')})`
+        : `boot timing: total=${total}ms`;
+    },
+  };
+}
+
 /**
  * The one-time repairs that run on every start, between the thread directory and the reconciliation. Each step is
  * best-effort and logs its own failure: none of them may keep the platform from starting.
@@ -288,12 +345,16 @@ export async function runBootRepairs(deps: {
   migrateLegacyTeamsDir: () => void;
   migrateLegacyWorkspaces: () => void;
   reindexThreads: () => Promise<void>;
+  timer?: BootTimer;
 }): Promise<void> {
+  const timer = deps.timer ?? createBootTimer();
   // P-b：先把 `bot.db` 的 `thread_index` 跟文档对齐一次（老库第一次升上来就是在这里灌全量），再跑下面两个
   // 依赖它的清理：`hideLegacyTaskThreads()` 与 `archiveDuplicateDmThreads()` 现在都读表。一次快照 336 行
   // 元数据，不扫 entries；失败不致命——下面的 `threads()` 读不到行只会让侧栏少东西，抛出会连进程都起不来。
   try {
-    const { entries, changed } = await deps.threads.reconcileThreadIndex();
+    const { entries, changed } = await timer.timeAsync('repair.reconcileThreadIndex', () =>
+      deps.threads.reconcileThreadIndex(),
+    );
     log.info(`thread_index reconciled: ${entries} entry(s), ${changed} row(s) written`);
   } catch (error) {
     log.warn('reconciling thread_index from app.thread-index failed', error);
@@ -304,18 +365,22 @@ export async function runBootRepairs(deps: {
   // entries. Drop them before `reindexThreads()` subscribes to them. Never fatal: a failure here must not
   // keep the platform from starting.
   try {
-    const { hidden } = await deps.threads.hideLegacyTaskThreads();
+    const { hidden } = await timer.timeAsync('repair.hideLegacyTaskThreads', () =>
+      deps.threads.hideLegacyTaskThreads(),
+    );
     if (hidden > 0) log.info(`hid ${hidden} legacy task thread(s) from the thread index`);
   } catch (error) {
     log.warn('hiding legacy task threads failed', error);
   }
-  deps.migrateLegacyConfig();
-  deps.migrateLegacyTeamsDir();
+  timer.time('repair.migrateLegacyConfig', () => deps.migrateLegacyConfig());
+  timer.time('repair.migrateLegacyTeamsDir', () => deps.migrateLegacyTeamsDir());
   // Workspaces are retired: an old `workspace:` value in `bot.yaml` is backed up and set to null (files untouched).
-  deps.migrateLegacyWorkspaces();
+  timer.time('repair.migrateLegacyWorkspaces', () => deps.migrateLegacyWorkspaces());
   // A bot may have two dms from the pre-mutex race (B3): keep the oldest live one, archive the rest.
   try {
-    const { archived } = await deps.threads.archiveDuplicateDmThreads();
+    const { archived } = await timer.timeAsync('repair.archiveDuplicateDmThreads', () =>
+      deps.threads.archiveDuplicateDmThreads(),
+    );
     if (archived > 0) log.info(`archived ${archived} duplicate dm thread(s)`);
   } catch (error) {
     log.warn('archiving duplicate dm threads failed', error);
@@ -323,8 +388,10 @@ export async function runBootRepairs(deps: {
   // Chunks indexed before their conversation's bot was known carry `bot_id = ''` and are invisible to
   // `searchChunks`, which filters by bot. Fill them in once, from the thread index.
   try {
-    const { updated, unresolved } = deps.memoryDb.backfillMissingBotIds(
-      (conversationId) => threadIndexBotId(deps.db.db, conversationId) ?? deps.threads.botIdOf(conversationId),
+    const { updated, unresolved } = timer.time('repair.backfillMissingBotIds', () =>
+      deps.memoryDb.backfillMissingBotIds(
+        (conversationId) => threadIndexBotId(deps.db.db, conversationId) ?? deps.threads.botIdOf(conversationId),
+      ),
     );
     if (updated > 0) log.info(`backfilled chunks.bot_id for ${updated} conversation(s)`);
     if (unresolved > 0) log.warn(`${unresolved} conversation(s) with chunks have no known bot; left without one`);
@@ -335,13 +402,18 @@ export async function runBootRepairs(deps: {
   // context window stayed unknown (no ring in the UI). Write the identity from the thread index once.
   // Best-effort: a failure here must not keep the platform from starting.
   try {
-    const { written } = await deps.threads.backfillThreadDocs();
-    if (written > 0) log.info(`backfilled app.thread for ${written} conversation(s)`);
+    const { written, skipped } = await timer.timeAsync('repair.backfillThreadDocs', () =>
+      deps.threads.backfillThreadDocs(),
+    );
+    if (written > 0 || skipped > 0) {
+      const suffix = skipped > 0 ? `, skipped ${skipped} missing` : '';
+      log.info(`backfilled app.thread for ${written} conversation(s)${suffix}`);
+    }
   } catch (error) {
     log.warn('backfilling thread docs failed', error);
   }
-  deps.memory.reindex();
-  deps.memoryDb.rebuildIndexesIfNeeded();
+  timer.time('repair.memory.reindex', () => deps.memory.reindex());
+  timer.time('repair.rebuildIndexesIfNeeded', () => deps.memoryDb.rebuildIndexesIfNeeded());
   // Not awaited, exactly as before the move: subscribing is observation, not readiness.
   void deps.reindexThreads();
 }

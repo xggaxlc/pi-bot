@@ -39,6 +39,7 @@ test/background-jobs.test.ts
 test/backup-vacuum-child.test.ts
 test/bash-timeout.test.ts
 test/board-abort-progress.test.ts
+test/boot-backfill-and-timing.test.ts
 test/bot-approval-mode.test.ts
 test/bot-concurrency-setting.test.ts
 test/bot-create-id.test.ts
