@@ -222,6 +222,7 @@ export class AcpTurnTranscript {
       const { title, output } = this.lastFailedTool;
       return this.finalizeError(
         `智能体在「${title}」失败后直接结束，没有给出结果：${output.slice(0, 200)}`,
+        usage,
       );
     }
     const accumulatedText = this.fullText();
@@ -324,13 +325,19 @@ export class AcpTurnTranscript {
   }
 
   /** 智能体自行中止：先把还没落盘的工具和正文按中断保留，再写失败原因。 */
-  async finalizeAgentAbort(message: string): Promise<DirectTurnResult> {
+  async finalizeAgentAbort(
+    message: string,
+    usage?: { used: number; size: number },
+  ): Promise<DirectTurnResult> {
     this.flushRemainingTools(Date.now(), true);
     this.flushTextSegment();
-    return this.finalizeError(message);
+    return this.finalizeError(message, usage);
   }
 
-  async finalizeError(message: string): Promise<DirectTurnResult> {
+  async finalizeError(
+    message: string,
+    usage?: { used: number; size: number },
+  ): Promise<DirectTurnResult> {
     const now = Date.now();
     this.flushRemainingTools(now, true);
     this.run.partial = '';
@@ -352,6 +359,7 @@ export class AcpTurnTranscript {
         text: '',
         error: errorMessage,
         agentId: this.agentId,
+        ...(usage ? { contextTokens: usage.used, contextWindow: usage.size } : {}),
         at: now,
       },
     });
