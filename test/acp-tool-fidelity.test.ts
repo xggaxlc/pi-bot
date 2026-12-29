@@ -15,6 +15,7 @@ const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
 const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
 const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+const { createToolResultFidelityTracker } = await import('../src/runtime/acp/tool-result-fidelity.js');
 
 const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');
 const mockAgentPath = path.join(testDir, 'mock-agent.mjs');
@@ -536,4 +537,112 @@ test('回归-阻断2与3：terminal_output_delta 整段脱敏折叠长 base64/�
   assert.ok(!b64Out.includes(imgData), `图片 data URI 原文必须折叠，实际=${b64Out}`);
   assert.ok(b64Out.includes('prefix ') && b64Out.includes(' tail'), '普通前后缀文本保留');
   assert.equal(toolById(toolEntries, 'same-delta-cmd').output, 'x\nx\n', '相邻两段相同内容的真实 stdout delta 都必须保留');
+});
+
+test('#29-1：非终态 delta 帧事件不下发 output，终态帧恰好带一次完整结果', async () => {
+  const tracker = createToolResultFidelityTracker();
+  const call = (over: Record<string, unknown>) => tracker.toolCallUpdateEvent(
+    { type: 'tool_call_update', callId: 'inc-1', ...over } as any,
+    { toolCallId: 'inc-1', ...over } as any,
+  );
+  tracker.toolCallEvents(
+    { type: 'tool_call', callId: 'inc-1', title: 'run', kind: 'execute', status: 'in_progress', rawInput: { command: 'run' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'inc-1', kind: 'execute', status: 'in_progress', rawInput: { command: 'run' } } as any,
+  );
+  const parts = ['alpha ', 'beta ', 'gamma'];
+  for (const text of parts) {
+    const ev = call({ status: 'in_progress', _meta: { terminal_output_delta: { terminal_id: 'inc-1', data: text } } });
+    assert.equal(ev.output, undefined, `非终态 delta 帧不得下发累积 output，实际 output=${JSON.stringify(ev.output)}`);
+  }
+  const fin = call({ status: 'completed', rawOutput: { exit_code: 0 } });
+  assert.equal(fin.output, 'alpha beta gamma', '终态帧应恰好给出一次完整 stdout');
+
+  const steps = [
+    shellStep('delta-e2e', 'run-delta', { command: 'run-delta' }),
+    updateStep('delta-e2e', { _meta: { terminal_output_delta: { terminal_id: 'delta-e2e', data: 'part-1|' } } }),
+    updateStep('delta-e2e', { _meta: { terminal_output_delta: { terminal_id: 'delta-e2e', data: 'part-2' } } }),
+    updateStep('delta-e2e', { status: 'completed', rawOutput: { exit_code: 0 } }),
+  ];
+  const { toolEntries } = await runScenario('delta-e2e-inc', steps);
+  assert.equal(toolById(toolEntries, 'delta-e2e').output, 'part-1|part-2');
+});
+
+test('#29-2：4MB / 1000 块大输出与 terminal_output 快照均限制为头 4K + 尾 12K，所有事件输出总量有界', () => {
+  const buildRun = (callId: string) => {
+    const tracker = createToolResultFidelityTracker();
+    tracker.toolCallEvents(
+      { type: 'tool_call', callId, title: 'big', kind: 'execute', status: 'in_progress', rawInput: { command: 'big' } },
+      { sessionUpdate: 'tool_call', toolCallId: callId, kind: 'execute', status: 'in_progress', rawInput: { command: 'big' } } as any,
+    );
+    const lastMarker = 'END_OF_STREAM_MARKER_999';
+    let sumOutputChars = 0;
+    let emittedNonEmpty = 0;
+    let finalOut = '';
+    for (let i = 0; i < 1000; i += 1) {
+      const suffix = i === 999 ? lastMarker : 'x'.repeat(100);
+      const chunk = (`chunk-${i}:` + 'log-line-payload '.repeat(240) + suffix).slice(0, 4050) + suffix;
+      const isLast = i === 999;
+      const ev = tracker.toolCallUpdateEvent(
+        { type: 'tool_call_update', callId, status: isLast ? 'completed' : 'in_progress' } as any,
+        {
+          sessionUpdate: 'tool_call_update', toolCallId: callId, status: isLast ? 'completed' : 'in_progress',
+          ...(isLast ? { rawOutput: { exit_code: 0 } } : {}),
+          _meta: { terminal_output_delta: { terminal_id: callId, data: chunk } },
+        } as any,
+      );
+      if (ev.output) {
+        sumOutputChars += ev.output.length;
+        emittedNonEmpty += 1;
+        finalOut = ev.output;
+      }
+    }
+    return { sumOutputChars, emittedNonEmpty, finalOut, tracker };
+  };
+  const { sumOutputChars, emittedNonEmpty, finalOut, tracker } = buildRun('big-1');
+  assert.equal(emittedNonEmpty, 1, '1000 块中只有终态帧下发一次非空 output');
+  assert.ok(sumOutputChars < 25_000, `所有事件 output 总长度必须有上限，实际累计=${sumOutputChars}`);
+  assert.ok(finalOut.length < 20_000, `终态输出长度必须有上限（约 4K+12K），实际=${finalOut.length}`);
+  assert.ok(finalOut.startsWith('chunk-0:'), `终态输出应保留开头，实际前缀=${finalOut.slice(0, 40)}`);
+  assert.ok(finalOut.endsWith('END_OF_STREAM_MARKER_999'), `终态输出应保留结尾，实际后缀=${finalOut.slice(-40)}`);
+  assert.ok(finalOut.includes('省略'), '超出部分应有省略说明');
+
+  const snapText = 'snap head line '.repeat(600) + 'body '.repeat(8_000_000) + 'snap tail line '.repeat(800);
+  tracker.toolCallEvents(
+    { type: 'tool_call', callId: 'snap-1', title: 'snap', kind: 'execute', status: 'in_progress', rawInput: { command: 'snap' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'snap-1', kind: 'execute', status: 'in_progress', rawInput: { command: 'snap' } } as any,
+  );
+  const snapEv = tracker.toolCallUpdateEvent(
+    { type: 'tool_call_update', callId: 'snap-1', status: 'completed' } as any,
+    { sessionUpdate: 'tool_call_update', toolCallId: 'snap-1', status: 'completed', _meta: { terminal_output: { terminal_id: 'snap-1', data: snapText } } } as any,
+  );
+  const snapOut = snapEv.output ?? '';
+  assert.ok(snapOut.length > 0 && snapOut.length < 20_000, `快照输出长度应有上限，实际=${snapOut.length}`);
+  assert.ok(snapOut.startsWith('snap head line ') && snapOut.endsWith('snap tail line '), '快照应保留首尾内容');
+  assert.ok(snapOut.includes('省略'), '快照超出部分也应有省略说明');
+});
+
+test('#29-3：中文与 emoji 跨头尾截断边界不出现乱码（无 U+FFFD、无落单代理项）', () => {
+  const tracker = createToolResultFidelityTracker();
+  tracker.toolCallEvents(
+    { type: 'tool_call', callId: 'zh-1', title: 'zh', kind: 'execute', status: 'in_progress', rawInput: { command: 'zh' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'zh-1', kind: 'execute', status: 'in_progress', rawInput: { command: 'zh' } } as any,
+  );
+  const full = '开头甲'.repeat(100) + '中文与😀emoji混排🚀测试🎉'.repeat(2000) + '结尾乙'.repeat(100);
+  let out = '';
+  for (let i = 0; i < full.length; i += 997) {
+    const piece = full.slice(i, i + 997);
+    const isLast = i + 997 >= full.length;
+    const ev = tracker.toolCallUpdateEvent(
+      { type: 'tool_call_update', callId: 'zh-1', status: isLast ? 'completed' : 'in_progress' } as any,
+      {
+        sessionUpdate: 'tool_call_update', toolCallId: 'zh-1', status: isLast ? 'completed' : 'in_progress',
+        _meta: { terminal_output_delta: { terminal_id: 'zh-1', data: piece } },
+      } as any,
+    );
+    if (ev.output) out = ev.output;
+  }
+  assert.ok(out.length > 0 && out.length < 20_000, `中文长输出截断后长度应有上限，实际=${out.length}`);
+  assert.ok(out.includes('开头甲') && out.includes('结尾乙'), '首尾中文必须完整保留');
+  assert.ok(!out.includes('\uFFFD'), '输出不得出现 U+FFFD 替换乱码');
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), false, '输出不得含落单的 UTF-16 代理项');
 });

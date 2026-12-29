@@ -157,10 +157,11 @@ interface TerminalMetaInfo {
   delta?: string;
   snapshot?: string;
   exitCode?: number;
+  hasExit: boolean;
 }
 
 function extractTerminalMeta(meta: unknown): TerminalMetaInfo {
-  if (!isPlainObject(meta)) return {};
+  if (!isPlainObject(meta)) return { hasExit: false };
   const deltaObj = isPlainObject(meta.terminal_output_delta) ? meta.terminal_output_delta : undefined;
   const snapshotObj = isPlainObject(meta.terminal_output) ? meta.terminal_output : undefined;
   const exitObj = isPlainObject(meta.terminal_exit) ? meta.terminal_exit : undefined;
@@ -172,6 +173,7 @@ function extractTerminalMeta(meta: unknown): TerminalMetaInfo {
         ? Number(rawExit.trim())
         : undefined;
   return {
+    hasExit: Boolean(exitObj),
     ...(deltaObj && typeof deltaObj.data === 'string' ? { delta: deltaObj.data } : {}),
     ...(snapshotObj && typeof snapshotObj.data === 'string' ? { snapshot: snapshotObj.data } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
@@ -196,12 +198,92 @@ export function shellTerminalFailure(signals: {
   return (agyCode !== undefined && agyCode !== 0) || (exitCode !== undefined && exitCode !== 0);
 }
 
+// 仅作用于新增的 terminal_output_delta / terminal_output 累积：开头 4K + 结尾 12K 字符。
+const STDOUT_HEAD_LIMIT = 4096;
+const STDOUT_TAIL_LIMIT = 12 * 1024;
+const STDOUT_KEEP_LIMIT = STDOUT_HEAD_LIMIT + STDOUT_TAIL_LIMIT;
+
+function takeHeadChars(text: string, maxChars: number): string {
+  const out = text.slice(0, maxChars);
+  if (!out) return out;
+  const last = out.charCodeAt(out.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? out.slice(0, -1) : out;
+}
+
+function takeTailChars(text: string, maxChars: number): string {
+  const out = text.slice(Math.max(0, text.length - maxChars));
+  if (!out) return out;
+  const first = out.charCodeAt(0);
+  return first >= 0xdc00 && first <= 0xdfff ? out.slice(1) : out;
+}
+
+/** O(1) 摊销的有界 stdout 累积器：未超出时保留原始分片逐字还原，超出后只留固定大小的头尾。 */
+class BoundedStdout {
+  private parts: string[] = [];
+  private head = '';
+  private tail = '';
+  private overflowed = false;
+  private hasContent = false;
+  private totalChars = 0;
+
+  appendDelta(chunk: string): void {
+    if (!chunk) return;
+    this.totalChars += chunk.length;
+    this.hasContent = true;
+    if (!this.overflowed) {
+      this.parts.push(chunk);
+      if (this.totalChars > STDOUT_KEEP_LIMIT) this.compact();
+      return;
+    }
+    this.tail += chunk;
+    if (this.tail.length > STDOUT_TAIL_LIMIT * 2) {
+      this.tail = takeTailChars(this.tail, STDOUT_TAIL_LIMIT);
+    }
+  }
+
+  setSnapshot(snapshot: string): void {
+    this.parts = [];
+    this.totalChars = snapshot.length;
+    this.hasContent = true;
+    if (snapshot.length <= STDOUT_KEEP_LIMIT) {
+      this.head = '';
+      this.tail = '';
+      this.overflowed = false;
+      this.parts.push(snapshot);
+    } else {
+      this.head = takeHeadChars(snapshot, STDOUT_HEAD_LIMIT);
+      this.tail = takeTailChars(snapshot, STDOUT_TAIL_LIMIT);
+      this.overflowed = true;
+    }
+  }
+
+  hasStdout(): boolean {
+    return this.hasContent;
+  }
+
+  materialize(): string {
+    if (!this.overflowed) return this.parts.join('');
+    const tail = takeTailChars(this.tail, STDOUT_TAIL_LIMIT);
+    const omitted = this.totalChars - this.head.length - tail.length;
+    if (omitted <= 0) return `${this.head}${tail}`;
+    return `${this.head}\n\n…[中间省略 ${omitted} 个字符]…\n\n${tail}`;
+  }
+
+  private compact(): void {
+    const full = this.parts.join('');
+    this.parts = [];
+    this.head = takeHeadChars(full, STDOUT_HEAD_LIMIT);
+    this.tail = takeTailChars(full.slice(this.head.length), STDOUT_TAIL_LIMIT);
+    this.overflowed = true;
+  }
+}
+
 interface TrackedShellCall {
   kind?: string;
   name?: string;
   shellishInput: boolean;
   mcpish: boolean;
-  stdout: string;
+  stdout: BoundedStdout;
   lastNonEmptyOutput?: string;
 }
 
@@ -225,15 +307,15 @@ export function createToolResultFidelityTracker() {
       ...(name ? { name } : {}),
       shellishInput,
       mcpish,
-      stdout: prev?.stdout ?? '',
+      stdout: prev?.stdout ?? new BoundedStdout(),
       ...(prev?.lastNonEmptyOutput !== undefined ? { lastNonEmptyOutput: prev.lastNonEmptyOutput } : {}),
     };
     const meta = extractTerminalMeta(update._meta);
     if (meta.delta !== undefined) {
       // terminal_output_delta 是增量流：按到达顺序追加，不能按字符串相等去重（连续两行相同输出很常见）
-      next.stdout += meta.delta;
-    } else if (meta.snapshot !== undefined && meta.snapshot.length >= next.stdout.length) {
-      next.stdout = meta.snapshot;
+      next.stdout.appendDelta(meta.delta);
+    } else if (meta.snapshot !== undefined) {
+      next.stdout.setSnapshot(meta.snapshot);
     }
     calls.set(update.toolCallId, next);
     return next;
@@ -242,11 +324,12 @@ export function createToolResultFidelityTracker() {
   const evaluate = (
     call: TrackedShellCall,
     update: RawToolUpdate,
-    metaExitCode: number | undefined,
+    meta: TerminalMetaInfo,
     extracted: string | undefined,
   ): { output: string | undefined; isError: boolean } => {
     const status = nonEmptyString(update.status);
     const isTerminal = status === 'completed' || status === 'failed';
+    const canFlushStdout = isTerminal || meta.hasExit;
     const shell = !call.mcpish &&
       isShellToolCall({
         kind: call.kind,
@@ -255,7 +338,7 @@ export function createToolResultFidelityTracker() {
       });
 
     let nonZeroExit = false;
-    if (shell && (isTerminal || metaExitCode !== undefined)) {
+    if (shell && canFlushStdout) {
       const agyCode = parseAntigravityShellExitCode(extracted);
       const wrapperCode = parseExitCodeOnlyOutput(extracted);
       const rawObj = isPlainObject(update.rawOutput) ? update.rawOutput : undefined;
@@ -264,7 +347,7 @@ export function createToolResultFidelityTracker() {
           ? Number(rawObj.exit_code)
           : undefined;
       nonZeroExit =
-        (metaExitCode !== undefined && metaExitCode !== 0) ||
+        (meta.exitCode !== undefined && meta.exitCode !== 0) ||
         (agyCode !== undefined && agyCode !== 0) ||
         (wrapperCode !== undefined && wrapperCode !== 0) ||
         (rawObjCode !== undefined && Number.isFinite(rawObjCode) && rawObjCode !== 0);
@@ -273,19 +356,18 @@ export function createToolResultFidelityTracker() {
     let output = extracted;
     const exitOnlyCode = output !== undefined ? parseExitCodeOnlyOutput(output) : undefined;
     const isEmptyText = output !== undefined && output.trim() === '';
-    if (output === undefined || isEmptyText || exitOnlyCode !== undefined) {
-      if (shell && call.stdout.length > 0) {
-        // 在拼完的整段 stdout 上做一次脱敏折叠（与 extractToolUpdateOutput 字符串路径一致），
-        // 既避免跨 chunk 边界漏折叠 base64，也不改变未含敏感数据时的原文。
-        output = sanitizeToolOutputString(call.stdout);
+    // 非终态且不带 terminal_exit 的帧只累积增量，绝不把累积 stdout 拼进 output 下发。
+    if (canFlushStdout && (output === undefined || isEmptyText || exitOnlyCode !== undefined)) {
+      if (shell && call.stdout.hasStdout()) {
+        // 有界（头 4K + 尾 12K）拼完后统一脱敏一次（与 extractToolUpdateOutput 字符串路径一致）。
+        output = sanitizeToolOutputString(call.stdout.materialize());
       } else if (shell && exitOnlyCode === 0 && status !== 'failed') {
-        // exit_code=0 纯退出码包装且无历史 stdout：不当作命令正文
         output = undefined;
       } else if (shell && (isEmptyText || exitOnlyCode !== undefined) && call.lastNonEmptyOutput) {
         output = call.lastNonEmptyOutput;
       }
     }
-    if (output !== undefined && output.trim() !== '' && parseExitCodeOnlyOutput(output) === undefined) {
+    if (canFlushStdout && output !== undefined && output.trim() !== '' && parseExitCodeOnlyOutput(output) === undefined) {
       call.lastNonEmptyOutput = output;
     }
 
@@ -299,17 +381,17 @@ export function createToolResultFidelityTracker() {
       const meta = extractTerminalMeta(update._meta);
       const status = nonEmptyString(update.status);
       const isTerminal = status === 'completed' || status === 'failed';
-      if (!isTerminal && update.rawOutput === undefined && meta.delta === undefined) return [base];
+      if (!isTerminal && update.rawOutput === undefined && !meta.hasExit) return [base];
 
       const extracted = extractToolUpdateOutput(update);
-      const result = evaluate(call, update, meta.exitCode, extracted);
+      const result = evaluate(call, update, meta, extracted);
       if (isTerminal) calls.delete(update.toolCallId);
       if (base.type !== 'tool_call') return [base];
 
       const needsUpdateEvent =
         (result.isError && status !== 'failed') ||
         (result.output !== undefined && result.output !== extracted) ||
-        (result.output === undefined && extracted !== undefined && isExitCodeWrapperText(extracted) && call.stdout === '');
+        (result.output === undefined && extracted !== undefined && isExitCodeWrapperText(extracted) && !call.stdout.hasStdout());
       if (!needsUpdateEvent) return [base];
       const updateEvent: ToolCallUpdateStreamEvent = {
         type: 'tool_call_update',
@@ -328,12 +410,19 @@ export function createToolResultFidelityTracker() {
     toolCallUpdateEvent(base: ToolCallUpdateStreamEvent, update: RawToolUpdate): ToolCallUpdateStreamEvent {
       const call = track(update);
       const meta = extractTerminalMeta(update._meta);
-      const result = evaluate(call, update, meta.exitCode, base.output);
+      const result = evaluate(call, update, meta, base.output);
       const status = nonEmptyString(update.status);
-      if (status === 'completed' || status === 'failed') calls.delete(update.toolCallId);
+      if (status === 'completed' || status === 'failed') {
+        calls.delete(update.toolCallId);
+        return {
+          ...base,
+          ...(result.output !== undefined ? { output: result.output } : {}),
+          isError: result.isError,
+        };
+      }
       return {
         ...base,
-        ...(result.output !== undefined ? { output: result.output } : base.output !== undefined ? { output: base.output } : {}),
+        ...(result.output !== undefined ? { output: result.output } : {}),
         isError: result.isError,
       };
     },
