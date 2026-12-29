@@ -28,7 +28,7 @@ import type {
 import type { AcpDirectChatRunnerState } from './internal.js';
 import { AcpTurnTranscript } from './transcript.js';
 import { legacyAcpPromptSectionFallback, syncRunnerAcpPromptSections } from './prompt-sections-sync.js';
-import { writePolicyDenyNote } from './policy-deny-note.js';
+import { agentAbortFailure, writePolicyDenyNote } from './policy-deny-note.js';
 import { resolveWorkingDir, readStoredSessionId, persistSessionId } from './session-state.js';
 
 const IDLE_TIMEOUT_MANAGER_MARGIN_MS = 10_000;
@@ -159,7 +159,8 @@ export async function executeOneTurn(
       }
     }
 
-    let policyDenyNotified = false;
+    let policyDeny: { tool: string; reason?: string } | undefined;
+    let approvalDenied = false;
     const rawPermissionHandler = services
       ? createAcpPermissionHandler({
           services,
@@ -170,11 +171,13 @@ export async function executeOneTurn(
           sessionKind: session.sessionKind,
           customAcpPath: state.deps.customAcpPath,
           signal: abortController.signal,
-          onPolicyDeny: (displayTool) => {
-            if (policyDenyNotified) return;
-            policyDenyNotified = true;
-            return writePolicyDenyNote(run, displayTool);
+          onPolicyDeny: (displayTool, reason) => {
+            const notified = policyDeny !== undefined;
+            // 以最后一次拦截为准：智能体中止前最近的那次才是原因。
+            policyDeny = { tool: displayTool, ...(reason ? { reason } : {}) };
+            if (!notified) return writePolicyDenyNote(run, displayTool);
           },
+          onApprovalDenied: () => { approvalDenied = true; },
           onPlatformToolApproved: (tool, args, meta) => state.bridge?.recordOneShotApproval({ conversationId, botId: bot.id, agentId, approvalId: meta?.approvalId }, tool, args),
         })
       : undefined;
@@ -366,7 +369,12 @@ export async function executeOneTurn(
       if (usage) {
         state.projector.recordUsage(conversationId, usage.used, usage.size);
       }
-      if (result.stopReason === 'cancelled' || run.cancelRequested || abortController.signal.aborted) {
+      const stopRequested = run.cancelRequested || abortController.signal.aborted;
+      if (result.stopReason === 'cancelled' && !stopRequested) {
+        const failure = agentAbortFailure({ policyDeny, approvalDenied, sessionKind: session.sessionKind });
+        if (failure) return await transcript.finalizeAgentAbort(failure);
+      }
+      if (result.stopReason === 'cancelled' || stopRequested) {
         return await finalizeTurnCancelled(usage);
       }
       const perTurnTokenUsage =

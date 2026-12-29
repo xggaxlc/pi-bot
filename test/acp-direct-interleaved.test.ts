@@ -58,6 +58,7 @@ function makeRunner(
   options: {
     onLiveUpdate?: (conversationId: string, botId: string, live: LiveStateView) => void;
     storedSessionId?: string;
+    threadTaskId?: string;
     bot?: Record<string, unknown>;
   } = {},
 ) {
@@ -65,6 +66,7 @@ function makeRunner(
   const threadDoc: Record<string, unknown> = options.storedSessionId
     ? { acpSessionId: options.storedSessionId }
     : {};
+  if (options.threadTaskId) threadDoc.taskId = options.threadTaskId;
   const manager = { runPrompt } as never;
   const store = {
     getBot: (id: string) => (id === bot.id ? bot : undefined),
@@ -816,6 +818,34 @@ test('中间段写入失败不静默吞掉：success/cancelled 均暴露写失�
     assert.match(outcome.error ?? '', /agent died/);
     assert.match(outcome.error ?? '', /disk full/);
     assert.match(String(entries[entries.length - 1]?.data.error ?? ''), /disk full/);
+    runner.dispose();
+  }
+});
+
+test('智能体自行 stopReason:cancelled（平台没收到停止请求）：任务会话记失败并保留已有正文，定时任务仍按取消', async () => {
+  const selfCancel = async (options: { onUpdate?: (ev: unknown) => void }) => {
+    options.onUpdate?.({ type: 'tool_call', callId: 'A', title: 'Step', status: 'in_progress' });
+    options.onUpdate?.({ type: 'text', text: '做到一半' });
+    return { sessionId: 'sess-self-cancel', text: '做到一半', stopReason: 'cancelled', toolCalls: ['Step'] };
+  };
+  {
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(selfCancel, { threadTaskId: 'tself1' });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-self-cancel-task'));
+    assert.equal(outcome.status, 'failed');
+    assert.match(outcome.error ?? '', /智能体自行中止.*不是用户取消/);
+    assert.ok(entries.some((e) => e.kind === 'app.acp-reply' && e.data.text === '做到一半'), '已有正文不能丢');
+    assert.ok(entries.some((e) => e.kind === 'app.acp-tool' && e.data.isError === true));
+    const tail = entries[entries.length - 1]!;
+    assert.match(String(tail.data.error), /不是用户取消/);
+    assert.equal(entries.some((e) => e.data.stopReason === 'cancelled'), false);
+    runner.dispose();
+  }
+  {
+    const { conversation } = fakeConversation();
+    const runner = makeRunner(selfCancel, { threadTaskId: 'sched:self1' });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-self-cancel-routine'));
+    assert.equal(outcome.status, 'cancelled');
     runner.dispose();
   }
 });
