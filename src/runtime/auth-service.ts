@@ -43,7 +43,7 @@ export interface AuthOptions {
   rateLimitWindowMs?: number;
   /** 窗口内允许的最大连续失败次数，默认 10 次。 */
   rateLimitMaxFailures?: number;
-  /** Optional shared rate limiter instance (e.g. shared between `authGuard` and `registerAuth`). */
+  /** Optional shared rate limiter instance (e.g. shared across HTTP auth routes, `authGuard`, `/health`, and WS upgrades). */
   rateLimiter?: LoginRateLimiter;
   /**
    * 浏览器扩展「登录换令牌」的签发钩子：按扩展 instanceId 复用/新建资产并返回新 token。
@@ -653,4 +653,116 @@ export function createLoginRateLimiter(windowMs: number, maxFailures: number): L
       failureBuckets.delete(key);
     },
   };
+}
+
+/** 回环地址（含 IPv4-mapped IPv6）：只有这种对端才可能是本机反代。 */
+export function isLoopbackAddress(address: string): boolean {
+  const normalized = address.toLowerCase();
+  if (normalized === '::1' || normalized === 'localhost') return true;
+  if (normalized.startsWith('::ffff:')) return isLoopbackAddress(normalized.slice('::ffff:'.length));
+  return normalized.startsWith('127.');
+}
+
+/** 以 socket 对端地址为准生成限流桶键，仅回环反代采信 `x-forwarded-for` 首段。 */
+export function clientIpKeyFromAddress(remote: string | undefined, forwardedForHeader: string | undefined): string {
+  if (!remote) return 'local';
+  if (!isLoopbackAddress(remote)) return remote;
+  const forwarded = forwardedForHeader?.split(',')[0]?.trim();
+  return forwarded || remote;
+}
+
+export function clientIpKeyFromIncoming(req: {
+  headers: Record<string, string | string[] | undefined>;
+  socket?: { remoteAddress?: string | undefined } | null;
+}): string {
+  const rawRemote = req.socket?.remoteAddress;
+  const remote = typeof rawRemote === 'string' && rawRemote ? rawRemote : undefined;
+  const rawXff = req.headers['x-forwarded-for'];
+  const forwardedFor = Array.isArray(rawXff) ? rawXff[0] : rawXff;
+  return clientIpKeyFromAddress(remote, typeof forwardedFor === 'string' ? forwardedFor : undefined);
+}
+
+export function hasNonEmptyBearerToken(authorizationHeader: string | undefined): boolean {
+  if (typeof authorizationHeader !== 'string' || !/^bearer\s+/i.test(authorizationHeader)) return false;
+  return authorizationHeader.replace(/^bearer\s+/i, '').trim().length > 0;
+}
+
+export function retryAfterSeconds(options: Pick<AuthOptions, 'rateLimitWindowMs'> = {}): number {
+  const windowMs = options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS;
+  return Math.max(1, Math.ceil(windowMs / 1000));
+}
+
+const sharedOptionLimiters = new WeakMap<AuthOptions, LoginRateLimiter>();
+const defaultAuthRateLimiter = createLoginRateLimiter(AUTH_RATE_LIMIT_WINDOW_MS, AUTH_RATE_LIMIT_MAX_FAILURES);
+
+export function resolveAuthRateLimiter(options: AuthOptions = {}): LoginRateLimiter {
+  if (options.rateLimiter) return options.rateLimiter;
+  if (options.rateLimitWindowMs !== undefined || options.rateLimitMaxFailures !== undefined) {
+    const existing = sharedOptionLimiters.get(options);
+    if (existing) return existing;
+    const created = createLoginRateLimiter(
+      options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
+      options.rateLimitMaxFailures ?? AUTH_RATE_LIMIT_MAX_FAILURES,
+    );
+    sharedOptionLimiters.set(options, created);
+    return created;
+  }
+  return defaultAuthRateLimiter;
+}
+
+export interface AuthenticateWithRateLimitParams extends AuthenticateHeadersParams {
+  ipKey: string;
+  rateLimiter: LoginRateLimiter;
+  retryAfterSec?: number;
+}
+
+export type AuthenticateWithRateLimitResult =
+  | (AuthenticateHeadersResult & { rateLimited: false })
+  | {
+      authenticated: false;
+      shouldRenewCookie: false;
+      hadInvalidCookie: false;
+      rateLimited: true;
+      retryAfterSec: number;
+    };
+
+/**
+ * 统一鉴权入口：仅当请求携带非空 `Authorization: Bearer <token>` 时触发限流检查与失败计数，
+ * 纯 Cookie 请求不受 Bearer 限流桶影响。失败告警仅记录来源 IP，绝不记录 token 明文。
+ */
+export function authenticateWithRateLimit(
+  params: AuthenticateWithRateLimitParams,
+): AuthenticateWithRateLimitResult {
+  const nowMs = params.nowMs ?? Date.now();
+  const hasBearer = hasNonEmptyBearerToken(params.authorizationHeader);
+  if (hasBearer && params.rateLimiter.isLimited(params.ipKey, nowMs)) {
+    log.warn(`Bearer 鉴权尝试次数过多（来源：${params.ipKey}）`);
+    return {
+      authenticated: false,
+      shouldRenewCookie: false,
+      hadInvalidCookie: false,
+      rateLimited: true,
+      retryAfterSec: params.retryAfterSec ?? retryAfterSeconds(),
+    };
+  }
+  const result = authenticateHeaders({
+    sessions: params.sessions,
+    cookieHeader: params.cookieHeader,
+    authorizationHeader: params.authorizationHeader,
+    password: params.password,
+    secret: params.secret,
+    nowMs,
+    renewAfterSec: params.renewAfterSec,
+  });
+  if (!result.authenticated) {
+    if (hasBearer) {
+      params.rateLimiter.recordFailure(params.ipKey, nowMs);
+      log.warn(`Bearer 鉴权失败（来源：${params.ipKey}）`);
+    }
+    return { ...result, rateLimited: false };
+  }
+  if (hasBearer && !result.sessionId) {
+    params.rateLimiter.clear(params.ipKey);
+  }
+  return { ...result, rateLimited: false };
 }

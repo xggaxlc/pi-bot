@@ -17,21 +17,28 @@ import {
   AUTH_PASSWORD_MAX_LENGTH,
   AUTH_PASSWORD_MIN_LENGTH,
   authenticateHeaders,
+  authenticateWithRateLimit,
   authPasswordFile,
+  clientIpKeyFromAddress,
+  clientIpKeyFromIncoming,
   createLoginRateLimiter,
   createSessionToken,
   formatClearSessionCookie,
   formatSessionCookie,
+  hasNonEmptyBearerToken,
   hashPassword,
   isAuthEnabled,
   isHashedCredential,
+  isLoopbackAddress,
   isProtectedApiPath,
   parseCookieValue,
   readPasswordFile,
   renewBrowserCookie,
+  resolveAuthRateLimiter,
   resolveConfiguredPassword,
   resolveInstanceSecret,
   resolvePasswordSource,
+  retryAfterSeconds,
   validateNewPassword,
   verifyCredential,
   verifyHashedPassword,
@@ -41,6 +48,8 @@ import {
   writePasswordHash,
   type AuthenticateHeadersParams,
   type AuthenticateHeadersResult,
+  type AuthenticateWithRateLimitParams,
+  type AuthenticateWithRateLimitResult,
   type AuthOptions,
   type LoginRateLimiter,
   type NewPasswordValidation,
@@ -65,19 +74,26 @@ export {
   AUTH_PASSWORD_MAX_LENGTH,
   AUTH_PASSWORD_MIN_LENGTH,
   authenticateHeaders,
+  authenticateWithRateLimit,
   authPasswordFile,
+  clientIpKeyFromAddress,
+  clientIpKeyFromIncoming,
   createLoginRateLimiter,
   createSessionToken,
   formatClearSessionCookie,
   formatSessionCookie,
+  hasNonEmptyBearerToken,
   hashPassword,
   isAuthEnabled,
   isHashedCredential,
+  isLoopbackAddress,
   parseCookieValue,
   readPasswordFile,
+  resolveAuthRateLimiter,
   resolveConfiguredPassword,
   resolveInstanceSecret,
   resolvePasswordSource,
+  retryAfterSeconds,
   validateNewPassword,
   verifyCredential,
   verifyHashedPassword,
@@ -87,6 +103,8 @@ export {
   writePasswordHash,
   type AuthenticateHeadersParams,
   type AuthenticateHeadersResult,
+  type AuthenticateWithRateLimitParams,
+  type AuthenticateWithRateLimitResult,
   type AuthOptions,
   type LoginRateLimiter,
   type NewPasswordValidation,
@@ -164,13 +182,21 @@ function authenticateRequest(
     nowMs: number;
     renewAfterSec: number;
     sessions?: BrowserSessions;
+    rateLimiter: LoginRateLimiter;
+    retryAfterSec: number;
   },
-): AuthenticateHeadersResult {
-  return authenticateHeaders({
+): AuthenticateWithRateLimitResult {
+  return authenticateWithRateLimit({
     cookieHeader: c.req.header('cookie'),
     authorizationHeader: c.req.header('authorization'),
+    ipKey: clientIpKey(c),
     ...params,
   });
+}
+
+function tooManyAttemptsResponse(c: Context, retryAfterSec: number) {
+  c.header('Retry-After', String(retryAfterSec));
+  return c.json({ error: '密码尝试次数过多，请稍后再试', code: 'too_many_attempts' }, 429);
 }
 
 /**
@@ -183,14 +209,6 @@ export function remoteAddress(c: Context): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** 回环地址（含 IPv4-mapped IPv6）：只有这种对端才可能是本机反代。 */
-export function isLoopbackAddress(address: string): boolean {
-  const normalized = address.toLowerCase();
-  if (normalized === '::1' || normalized === 'localhost') return true;
-  if (normalized.startsWith('::ffff:')) return isLoopbackAddress(normalized.slice('::ffff:'.length));
-  return normalized.startsWith('127.');
 }
 
 /**
@@ -208,36 +226,8 @@ export function isTrustedProxy(c: Context): boolean {
   return remote !== undefined && isLoopbackAddress(remote);
 }
 
-const sharedOptionLimiters = new WeakMap<AuthOptions, LoginRateLimiter>();
-
-function resolveRateLimiter(options: AuthOptions): LoginRateLimiter {
-  if (options.rateLimiter) return options.rateLimiter;
-  const existing = sharedOptionLimiters.get(options);
-  if (existing) return existing;
-  const created = createLoginRateLimiter(
-    options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS,
-    options.rateLimitMaxFailures ?? AUTH_RATE_LIMIT_MAX_FAILURES,
-  );
-  sharedOptionLimiters.set(options, created);
-  return created;
-}
-
-function hasNonEmptyBearerToken(authorizationHeader: string | undefined): boolean {
-  if (typeof authorizationHeader !== 'string' || !/^bearer\s+/i.test(authorizationHeader)) return false;
-  return authorizationHeader.replace(/^bearer\s+/i, '').trim().length > 0;
-}
-
-function retryAfterSeconds(options: AuthOptions): number {
-  const windowMs = options.rateLimitWindowMs ?? AUTH_RATE_LIMIT_WINDOW_MS;
-  return Math.max(1, Math.ceil(windowMs / 1000));
-}
-
 export function clientIpKey(c: Context): string {
-  const remote = remoteAddress(c);
-  if (!remote) return 'local';
-  if (!isLoopbackAddress(remote)) return remote;
-  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  return forwarded || remote;
+  return clientIpKeyFromAddress(remoteAddress(c), c.req.header('x-forwarded-for'));
 }
 
 /**
@@ -262,32 +252,16 @@ export function canViewHealthDetails(c: Context, options: AuthOptions = {}): boo
   if (isLoopbackCaller(c)) return true;
   const password = resolveConfiguredPassword(options.password);
   if (!password) return false;
-  const nowMs = (options.now ?? Date.now)();
-  const hasBearer = hasNonEmptyBearerToken(c.req.header('authorization'));
-  const rateLimiter = resolveRateLimiter(options);
-  const ipKey = clientIpKey(c);
-  if (hasBearer && rateLimiter.isLimited(ipKey, nowMs)) {
-    log.warn(`Bearer 鉴权尝试次数过多（来源：${ipKey}）`);
-    return false;
-  }
   const result = authenticateRequest(c, {
     password,
     secret: resolveInstanceSecret(options.secret),
-    nowMs,
+    nowMs: (options.now ?? Date.now)(),
     renewAfterSec: options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC,
     sessions: options.sessions,
+    rateLimiter: resolveAuthRateLimiter(options),
+    retryAfterSec: retryAfterSeconds(options),
   });
-  if (!result.authenticated) {
-    if (hasBearer) {
-      rateLimiter.recordFailure(ipKey, nowMs);
-      log.warn(`Bearer 鉴权失败（来源：${ipKey}）`);
-    }
-    return false;
-  }
-  if (hasBearer && !result.sessionId) {
-    rateLimiter.clear(ipKey);
-  }
-  return true;
+  return result.authenticated;
 }
 
 /**
@@ -302,7 +276,8 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
   const nowFn = options.now ?? Date.now;
   const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
   const renewAfterSec = options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
-  const rateLimiter = resolveRateLimiter(options);
+  const rateLimiter = resolveAuthRateLimiter(options);
+  const retryAfterSec = retryAfterSeconds(options);
 
   return async (c, next) => {
     if (!isProtectedApiPath(c.req.path)) return next();
@@ -311,30 +286,26 @@ export function authGuard(options: AuthOptions = {}): MiddlewareHandler {
     if (!password) return next();
 
     const nowMs = nowFn();
-    const hasBearer = hasNonEmptyBearerToken(c.req.header('authorization'));
-    const ipKey = hasBearer ? clientIpKey(c) : '';
-    if (hasBearer && rateLimiter.isLimited(ipKey, nowMs)) {
-      log.warn(`Bearer 鉴权尝试次数过多（来源：${ipKey}）`);
-      c.header('Retry-After', String(retryAfterSeconds(options)));
-      return c.json({ error: '密码尝试次数过多，请稍后再试', code: 'too_many_attempts' }, 429);
+    const secret = resolveInstanceSecret(options.secret);
+    const result = authenticateRequest(c, {
+      password,
+      secret,
+      nowMs,
+      renewAfterSec,
+      sessions: options.sessions,
+      rateLimiter,
+      retryAfterSec,
+    });
+
+    if (result.rateLimited) {
+      return tooManyAttemptsResponse(c, result.retryAfterSec);
     }
 
-    const secret = resolveInstanceSecret(options.secret);
-    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec, sessions: options.sessions });
-
     if (!result.authenticated) {
-      if (hasBearer) {
-        rateLimiter.recordFailure(ipKey, nowMs);
-        log.warn(`Bearer 鉴权失败（来源：${ipKey}）`);
-      }
       if (result.hadInvalidCookie) {
         c.header('Set-Cookie', formatClearSessionCookie({ secure: isSecureRequest(c) }), { append: true });
       }
       return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
-    }
-
-    if (hasBearer && !result.sessionId) {
-      rateLimiter.clear(ipKey);
     }
 
     if (result.shouldRenewCookie && c.req.path !== '/api/events') {
@@ -365,7 +336,8 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
   const nowFn = options.now ?? Date.now;
   const maxAgeSec = options.maxAgeSec ?? AUTH_MAX_AGE_SEC;
   const renewAfterSec = options.renewAfterSec ?? AUTH_RENEW_AFTER_SEC;
-  const rateLimiter = resolveRateLimiter(options);
+  const rateLimiter = resolveAuthRateLimiter(options);
+  const retryAfterSec = retryAfterSeconds(options);
 
   app.get('/api/auth/status', (c) => {
     const password = resolveConfiguredPassword(options.password);
@@ -374,7 +346,18 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
     }
     const secret = resolveInstanceSecret(options.secret);
     const nowMs = nowFn();
-    const result = authenticateRequest(c, { password, secret, nowMs, renewAfterSec, sessions: options.sessions });
+    const result = authenticateRequest(c, {
+      password,
+      secret,
+      nowMs,
+      renewAfterSec,
+      sessions: options.sessions,
+      rateLimiter,
+      retryAfterSec,
+    });
+    if (result.rateLimited) {
+      return tooManyAttemptsResponse(c, result.retryAfterSec);
+    }
     if (result.authenticated && result.shouldRenewCookie) {
       const refreshed = renewBrowserCookie(result, { password, secret, nowMs, maxAgeSec }, options.sessions);
       if (!refreshed) {
@@ -519,7 +502,12 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
       nowMs: nowFn(),
       renewAfterSec,
       sessions: options.sessions,
+      rateLimiter,
+      retryAfterSec,
     });
+    if (result.rateLimited) {
+      return tooManyAttemptsResponse(c, result.retryAfterSec);
+    }
     if (!result.authenticated) {
       return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
     }
@@ -558,7 +546,12 @@ export function registerAuth(app: Hono, options: AuthOptions = {}): void {
         nowMs,
         renewAfterSec,
         sessions: options.sessions,
+        rateLimiter,
+        retryAfterSec,
       });
+      if (result.rateLimited) {
+        return tooManyAttemptsResponse(c, result.retryAfterSec);
+      }
       if (!result.authenticated) {
         return c.json({ error: '需要输入访问密码后继续', code: 'unauthorized' }, 401);
       }

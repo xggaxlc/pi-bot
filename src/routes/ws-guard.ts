@@ -1,7 +1,15 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
-import { authenticateHeaders, resolveConfiguredPassword, resolveInstanceSecret } from './auth.js';
+import {
+  authenticateWithRateLimit,
+  clientIpKeyFromIncoming,
+  resolveAuthRateLimiter,
+  resolveConfiguredPassword,
+  resolveInstanceSecret,
+  retryAfterSeconds,
+  type LoginRateLimiter,
+} from '../runtime/auth-service.js';
 import { defaultAllowedHosts, toAllowedHostSet, verifyHostHeader } from './host-guard.js';
 import { isOriginAllowed, toAllowedOriginSet } from './write-guard.js';
 
@@ -14,6 +22,10 @@ export interface WsUpgradeGuardOptions {
   now?: () => number;
   /** Server-side browser session registry; defaults to the process store, never implicitly skipped. */
   sessions?: BrowserSessions;
+  /** Shared Bearer rate limiter (must match HTTP auth routes in production). */
+  rateLimiter?: LoginRateLimiter;
+  rateLimitWindowMs?: number;
+  rateLimitMaxFailures?: number;
 }
 
 export type WsUpgradeGuardResult =
@@ -75,14 +87,28 @@ export function verifyWebSocketUpgradeRequest(
   const password = resolveConfiguredPassword(options.password);
   if (password) {
     const secret = resolveInstanceSecret(options.secret);
-    const authResult = authenticateHeaders({
+    const authResult = authenticateWithRateLimit({
       cookieHeader: req.headers.cookie,
       authorizationHeader: typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+      ipKey: clientIpKeyFromIncoming(req),
       password,
       secret,
       nowMs: options.now?.(),
       sessions: options.sessions ?? defaultBrowserSessions(),
+      rateLimiter: resolveAuthRateLimiter(options),
+      retryAfterSec: retryAfterSeconds(options),
     });
+    if (authResult.rateLimited) {
+      return {
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+        body: {
+          error: '密码尝试次数过多，请稍后再试',
+          code: 'too_many_attempts',
+        },
+      };
+    }
     if (!authResult.authenticated) {
       return {
         ok: false,

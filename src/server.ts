@@ -430,7 +430,7 @@ registerKernelPlugins(app, platform);
 registerBrowserExt(app, { relay: platform.browserExt });
 
 // 外部 MCP 接入：OAuth 2.1 授权服务器（/.well-known/*、/register、/oauth/*、/api/external-mcp/clients*）与 POST /mcp 资源服务端。
-registerExternalMcp(app, platform);
+registerExternalMcp(app, platform, { auth: { rateLimiter: authRateLimiter } });
 
 // /api/security 属于设置屏，随 registerSettings 注册（src/routes/settings.ts）
 
@@ -511,7 +511,12 @@ if (!process.env.PI_BOT_NO_SERVE) {
   });
   const browserExtUpgrade = platform.browserExt.createUpgradeHandler();
   const kernelUpgrade = platform.kernel.http.createUpgradeHandler({
-    verifyUpgrade: (req) => verifyWebSocketUpgradeRequest(req, { allowedHosts: extraAllowedHosts, allowedOrigins }),
+    verifyUpgrade: (req) =>
+      verifyWebSocketUpgradeRequest(req, {
+        allowedHosts: extraAllowedHosts,
+        allowedOrigins,
+        rateLimiter: authRateLimiter,
+      }),
     verifyHostOnly: (req) => verifyWebSocketHostOnly(req, { allowedHosts: extraAllowedHosts }),
   });
   browserExtWsClose = browserExtUpgrade.close;
