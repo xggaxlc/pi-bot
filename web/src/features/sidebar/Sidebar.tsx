@@ -90,6 +90,8 @@ interface SidebarProps {
   schedules?: ScheduledTask[];
   mobileOpen?: boolean;
   onCloseMobile?: () => void;
+  desktopCollapsed?: boolean;
+  onToggleDesktopCollapse?: () => void;
   onSelectBot: (botId: string) => void;
   onOpenSchedulesForBot?: (botId: string) => void;
   onOpenSettings: (tab?: SettingsTab) => void;
@@ -129,6 +131,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   schedules = EMPTY_SCHEDULES,
   mobileOpen = false,
   onCloseMobile,
+  desktopCollapsed: desktopCollapsedProp,
+  onToggleDesktopCollapse: onToggleDesktopCollapseProp,
   onSelectBot,
   onOpenSchedulesForBot,
   onOpenSettings,
@@ -173,7 +177,8 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const groupToRename = groupToRenamePresence.value;
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [desktopCollapsed, setDesktopCollapsed] = useState(false);
+  const [internalDesktopCollapsed, setInternalDesktopCollapsed] = useState(false);
+  const desktopCollapsed = desktopCollapsedProp ?? internalDesktopCollapsed;
   const { t } = useI18n();
   const notif = useNotificationSettings();
 
@@ -198,18 +203,22 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   };
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (desktopCollapsedProp !== undefined || typeof window === 'undefined') return;
     try {
       if (window.localStorage.getItem(SIDEBAR_COLLAPSE_STORAGE_KEY) === '1') {
-        setDesktopCollapsed(true);
+        setInternalDesktopCollapsed(true);
       }
     } catch {
       // Ignore storage errors
     }
-  }, []);
+  }, [desktopCollapsedProp]);
 
   const toggleDesktopCollapse = () => {
-    setDesktopCollapsed((prev) => {
+    if (onToggleDesktopCollapseProp) {
+      onToggleDesktopCollapseProp();
+      return;
+    }
+    setInternalDesktopCollapsed((prev) => {
       const next = !prev;
       if (typeof window !== 'undefined') {
         try {

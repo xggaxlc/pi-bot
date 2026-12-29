@@ -9,6 +9,7 @@ import {
   setBotStatuses,
   writeSchedules,
 } from '../appStore';
+import { markSseConnected, markSseReconnecting } from '../sseConnectionStore';
 import type { ScheduledTask, SwarmEventPayload } from '../../types';
 import type { EventScope, SseCtx } from './types';
 
@@ -111,6 +112,7 @@ export function handleConnected(e: MessageEvent, ctx: SseCtx, scope: EventScope)
         touchActivity();
         ctx.live.retryAttempt = 0;
         clearRetryTimer();
+        markSseConnected();
         const first = !scope.sawConnected;
         scope.sawConnected = true;
         void catchUpTranscriptRef.current(conversationId);
@@ -160,6 +162,7 @@ export function handleError(_e: Event, ctx: SseCtx, scope: EventScope): void {
         scope.es.close();
         if (ctx.live.currentEs === scope.es) ctx.live.currentEs = null;
         if (ctx.eventSourceRef.current === scope.es) ctx.eventSourceRef.current = null;
+        markSseReconnecting();
         ctx.scheduleClosedRetry();
       }
 
