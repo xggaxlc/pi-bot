@@ -202,7 +202,7 @@ test('a failed withdrawal restores previously withdrawn inputs without retractin
 test('promoteThenSubmit puts withdrawn items back when submitPriority throws, and does not drop the old queue', async () => {
   const world = new FakeInbox();
   world.enqueue('QUEUED_FOLLOWUP');
-  world.enqueue('WEBHOOK_EVENT', { requestId: 'hook:1', kind: 'app.webhook-event' });
+  world.enqueue('WEBHOOK_EVENT', { requestId: 'hook:1', kind: 'app.webhooks-message' });
   const queue = world.queue();
   const conversation = world.conversation();
   world.failSubmit = 'ANSWER';

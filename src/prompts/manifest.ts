@@ -175,8 +175,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/browser_eval',
   // 外部智能体后台任务的完成通知（按 kind 区分文案）
   'events/bg-acp-job-done',
-  // 外部 Webhook 收件箱批量投递提示
-  'events/webhook-inbox',
   // 功能扩展自建与管理延迟工具
   'tools/ext_inspect',
   'tools/ext_save',

@@ -49,10 +49,6 @@ export function deliverAcpKernelChannelMessage(
   return dispatchAcpDelivery(state, 'kernelChannelMessage', input);
 }
 
-export async function deliverAcpWebhookBatch(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
-  await dispatchAcpDelivery(state, 'webhookBatch', input);
-}
-
 export async function deliverAcpPersistedWake(
   state: ConversationServiceState,
   input: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string },

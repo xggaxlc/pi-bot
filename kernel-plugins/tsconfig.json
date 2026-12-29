@@ -31,6 +31,8 @@
     "external-mcp-tools/**/*.ts",
     "external-mcp-tools/**/*.tsx",
     "cc-remote/**/*.ts",
-    "cc-remote/**/*.tsx"
+    "cc-remote/**/*.tsx",
+    "webhooks/**/*.ts",
+    "webhooks/**/*.tsx"
   ]
 }

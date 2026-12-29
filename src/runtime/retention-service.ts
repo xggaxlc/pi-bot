@@ -61,7 +61,6 @@ export interface RetentionDeps {
   /** 摘订阅（`ConversationService.unsubscribe`）：删正文之前要先停 watch。 */
   unsubscribe(conversationId: string): void;
   applyUploadsRetention(options: { purge?: boolean }): Promise<UploadsRetentionResult>;
-  deleteWebhookSecretsForBot?(botId: string): void;
   deleteBackgroundJobsForBot?(botId: string, createdBefore?: number): Promise<number>;
   pruneBackgroundJobs?(): number;
   clearTelemetryConversation?(conversationId: string): void;
@@ -125,10 +124,8 @@ export class RetentionService {
     this.deps.db.deleteFollowUpsForBot(botId, options.createdBefore);
     await this.deps.deleteBackgroundJobsForBot?.(botId, options.createdBefore);
     if (options.createdBefore === undefined) {
-      this.deps.deleteWebhookSecretsForBot?.(botId);
       await this.deps.onBotPurged?.(botId, 'deleted');
     }
-    this.deps.db.deleteWebhooksForBot(botId, options.createdBefore);
     this.deps.db.deleteAcpPendingWakesForBot(botId, options.createdBefore);
     this.deps.db.deleteSwarmsForBot(botId, options.createdBefore);
     if (runtime.conversationIds.length > 0 || threads.rows > 0) {

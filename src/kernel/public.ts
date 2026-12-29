@@ -29,8 +29,10 @@ export { arr, bool, map, num, obj, oneOf, opt, str, unknown } from '@earendil-wo
 export { Hono } from 'hono';
 
 export {
+  neutralizeIdentityPrefixes,
   neutralizeProtocolTags,
   neutralizeSkillTags,
+  sanitizeXmlAttr,
   wrapExternal,
 } from '../security/external-content.js';
 export { AppThread } from '../domain/docs.js';

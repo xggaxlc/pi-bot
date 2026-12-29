@@ -1,10 +1,22 @@
 export type WebhookEventStatus = 'pending' | 'processing' | 'processed' | 'failed';
 
+export type WebhookSource = 'github' | 'generic' | (string & {});
+
+export const GITHUB_COMMON_EVENTS = [
+  'pull_request',
+  'issues',
+  'issue_comment',
+  'pull_request_review',
+  'pull_request_review_comment',
+  'push',
+] as const;
+
 export interface WebhookEndpointRecord {
   id: string;
   botId: string;
   name: string;
   source: string;
+  events: string[];
   secretHash: string;
   secretPrefix: string;
   enabled: boolean;
@@ -18,6 +30,7 @@ export interface WebhookEndpointView {
   botId: string;
   name: string;
   source: string;
+  events: string[];
   secretPrefix: string;
   enabled: boolean;
   url: string;
@@ -33,6 +46,7 @@ export interface WebhookEventRecord {
   source: string;
   externalEventId: string | null;
   eventType: string;
+  summary: string;
   headersJson: string;
   payloadJson: string;
   status: WebhookEventStatus;
@@ -50,6 +64,7 @@ export interface WebhookEventView {
   source: string;
   externalEventId: string | null;
   eventType: string;
+  summary: string;
   status: WebhookEventStatus;
   batchId: string | null;
   attempts: number;

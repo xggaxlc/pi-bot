@@ -98,6 +98,7 @@ export interface ConversationServiceDeps {
   /** Plugin wake source lookup (`KernelChannelService.getWakeSourceHandler`). */
   getWakeSourceHandler?: (sourceKind: string) => {
     isActionable(sourceId: string): boolean;
+    onComplete?(sourceId: string, at: number): boolean | void;
     onSettle(sourceId: string, disposition: 'cancel' | 'fail', at: number): boolean | void;
     onSwitchToNative?(sourceId: string): void;
     defaultDiscardDisposition?: 'cancel' | 'fail';

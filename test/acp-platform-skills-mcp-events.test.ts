@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-acp-hp-'));
@@ -22,7 +23,9 @@ const { buildAcpPlatformSystemPrompt } = await import('../src/runtime/acp-platfo
 const { dispatchBridgeTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/index.js');
 const { OneShotApprovalStore } = await import('../src/runtime/acp-platform-bridge/approval-ticket.js');
 const { allowedToolsForKind } = await import('../src/runtime/acp-platform-bridge/formatting.js');
-const { WebhookInboxService } = await import('../src/runtime/webhooks.js');
+const { WEBHOOK_ENTRY_KIND, WebhookInboxService, webhookBatchRequestId } = await import('../kernel-plugins/webhooks/server/service.js');
+const { createWebhooksSchema } = await import('../kernel-plugins/webhooks/server/schema.js');
+const { roundUsage } = await import('../src/media/outbound-files/quota.js');
 const { FollowUpService } = await import('../src/runtime/followups.js');
 const { McpClientManager } = await import('../src/runtime/mcp-manager/client.js');
 const { prepareUserInput, buildAcpDirectSendInput } = await import('../src/runtime/conversation-service/send.js');
@@ -185,49 +188,118 @@ test('1. Skills：skill_* 桥接工具、skill_promote 审批/Swarm 拒绝、系
   db.close();
 });
 
-test('2. Webhooks：ACP Bot 走 deliverAcpWebhookBatch 且同 batchId 幂等不重复唤醒', async () => {
-  const db = new BotDb(path.join(dataDir, 'webhooks.db'));
-  const store = new DomainStore();
-  const bot = store.createBot({ id: 'acp-wh-bot', name: 'WH ACP', acpAgentId: 'claude-remote' });
+/** 只替换外部依赖的 Webhook 收件箱：`wakes` 是已持久化、还没被外部智能体接走的唤醒。 */
+function createAcpWebhookInbox(botId: string) {
+  const db = new DatabaseSync(':memory:');
+  createWebhooksSchema(db);
   const dm = createFakeConversation('dm-wh');
-  const wakes: Array<{ modelPrompt: string; displayText: string; deferredEntry?: { kind: string; requestId?: string; data: unknown } }> = [];
-
+  const secrets = new Map<string, string>();
+  const wakes = new Set<string>();
+  const sent: Array<{ sourceId: string; modelPrompt: string; entry?: { kind: string; data: unknown } }> = [];
+  const written = new Set<string>();
   const svc = new WebhookInboxService({
     db,
-    store,
+    secrets: {
+      get: (key: string) => secrets.get(key),
+      set: (key: string, value: string) => void secrets.set(key, value),
+      delete: (key: string) => secrets.delete(key),
+    } as never,
+    getBot: () => ({ id: botId, acpAgentId: 'claude-remote' }),
+    isEnabledForBot: () => true,
     ensureDmThread: async () => dm as never,
-    subscribe: () => () => {},
+    subscribe: () => {},
     refreshBeforeDispatch: async () => {},
-    secretsFile: path.join(tmpRoot, 'wh-secrets.json'),
-    deliverAcpWebhookBatch: (input) => {
-      wakes.push({
-        modelPrompt: input.modelPrompt,
-        displayText: input.displayText,
-        deferredEntry: input.deferredEntry,
-      });
+    submitNativeInput: (async () => assert.fail('ACP Bot 不应走原生 input')) as never,
+    inspectSubmission: (async (_cid: string, requestId: string) =>
+      written.has(requestId) ? { rec: { entry: 1 } } : undefined) as never,
+    enqueuePersistedAcpWake: async (input) => {
+      wakes.add(input.sourceId);
+      sent.push({ sourceId: input.sourceId, modelPrompt: input.modelPrompt, entry: input.deferredEntry });
     },
+    hasPersistedAcpWake: (_kind, sourceId) => wakes.has(sourceId),
+    log: { info: () => {}, warn: () => {} },
   });
+  const { endpoint, secret } = svc.createEndpoint({ botId, name: 'GH', source: 'github' });
+  const ingest = (deliveryId: string) => {
+    const res = svc.ingestWebhook({
+      endpointId: endpoint.id,
+      rawBody: JSON.stringify({ action: 'opened' }),
+      headers: { authorization: `Bearer ${secret}`, 'x-github-event': 'issues', 'x-github-delivery': deliveryId },
+    });
+    assert.equal(res.status, 202);
+  };
+  /** 与平台一致：同步回调里先收口批次，再删唤醒行。 */
+  const finish = (sourceId: string, how: 'complete' | 'fail') => {
+    if (how === 'complete') svc.completeBatch(sourceId, Date.now());
+    else svc.settleBatch(sourceId, 'fail', Date.now());
+    wakes.delete(sourceId);
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  return { db, dm, svc, sent, written, wakes, ingest, finish, settle };
+}
 
-  const { endpoint, secret } = svc.createEndpoint({ botId: bot.id, name: 'GH', source: 'github' });
-  const ingest = svc.ingestWebhook({
-    endpointId: endpoint.id,
-    rawBody: JSON.stringify({ action: 'opened' }),
-    headers: { authorization: `Bearer ${secret}`, 'x-github-event': 'issues', 'x-github-delivery': 'd-1' },
-  });
-  assert.equal(ingest.status, 202);
-  await svc.drainBotNow(bot.id);
+test('2. Webhooks：ACP Bot 走持久化唤醒，且同 batchId 幂等不重复唤醒', async () => {
+  const inbox = createAcpWebhookInbox('acp-wh-bot');
+  inbox.ingest('d-1');
+  await inbox.svc.drainBotNow('acp-wh-bot');
 
-  assert.equal(wakes.length, 1);
-  assert.match(wakes[0]!.modelPrompt, /opened/);
-  assert.equal(wakes[0]!.deferredEntry?.kind, 'app.webhook-event');
-  assert.equal(dm.submits.length, 0, 'ACP 分支应通过 deferredEntry 交付，不提前 write 或写原生 input');
+  assert.equal(inbox.sent.length, 1);
+  assert.match(inbox.sent[0]!.modelPrompt, /opened/);
+  assert.equal(inbox.sent[0]!.entry?.kind, WEBHOOK_ENTRY_KIND);
+  assert.equal(inbox.dm.submits.length, 0, 'ACP 分支应通过 deferredEntry 交付，不提前 write 或写原生 input');
 
   // 重复 drain 不重复唤醒
-  await svc.drainBotNow(bot.id);
-  assert.equal(wakes.length, 1);
+  await inbox.svc.drainBotNow('acp-wh-bot');
+  assert.equal(inbox.sent.length, 1);
 
-  db.close();
+  // 唤醒行没了、但会话里已有这一批的记录：只收口，不再唤醒
+  inbox.written.add(webhookBatchRequestId(inbox.sent[0]!.sourceId));
+  inbox.wakes.clear();
+  await inbox.svc.drainBotNow('acp-wh-bot');
+  assert.equal(inbox.sent.length, 1);
+  assert.equal(inbox.svc.listEvents('acp-wh-bot')[0]!.status, 'processed');
+
+  // 外部智能体会话没有 model 消息，靠这条记录切断上一轮的发文件额度
+  const file = { kind: 'app.bot-file', data: { attachments: [] } };
+  const usage = roundUsage([file, { kind: WEBHOOK_ENTRY_KIND, data: inbox.sent[0]!.entry!.data }, file] as never);
+  assert.equal(usage.stopped, true);
+  assert.equal(usage.count, 1);
+
+  await inbox.svc.stop();
+  inbox.db.close();
 });
+
+for (const how of ['complete', 'fail'] as const) {
+  test(`2b. Webhooks：ACP 批次在途时到达的事件，在该批次 ${how} 后自动接着投递`, async () => {
+    const inbox = createAcpWebhookInbox('acp-wh-bot');
+    inbox.ingest('d-0');
+    await inbox.settle();
+    assert.equal(inbox.sent.length, 1);
+
+    // 在途期间到达 12 条，超过单批 10 条的上限
+    for (let i = 1; i <= 12; i += 1) inbox.ingest(`d-${i}`);
+    await inbox.settle();
+    assert.equal(inbox.sent.length, 1, '在途批次未收口前不重复唤醒');
+
+    inbox.finish(inbox.sent[0]!.sourceId, how);
+    await inbox.settle();
+    assert.equal(inbox.sent.length, 2, '收口后应自动取下一批，不等新事件或重启');
+
+    inbox.finish(inbox.sent[1]!.sourceId, how);
+    await inbox.settle();
+    assert.equal(inbox.sent.length, 3, '超过单批上限的剩余事件也要取完');
+
+    inbox.finish(inbox.sent[2]!.sourceId, how);
+    await inbox.settle();
+    assert.equal(inbox.sent.length, 3);
+    const statuses = inbox.svc.listEvents('acp-wh-bot').map((e) => e.status);
+    assert.equal(statuses.length, 13);
+    assert.ok(statuses.every((s) => s === (how === 'complete' ? 'processed' : 'failed')));
+
+    await inbox.svc.stop();
+    inbox.db.close();
+  });
+}
 
 test('3. FollowUps：各会话权限矩阵 + ACP Bot 到点唤醒幂等', async () => {
   const db = new BotDb(path.join(dataDir, 'followups.db'));

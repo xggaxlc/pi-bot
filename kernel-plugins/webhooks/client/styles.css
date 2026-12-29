@@ -1,0 +1,204 @@
+.pibot-webhooks {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.pibot-webhooks-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pibot-webhooks-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pibot-webhooks-muted {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.pibot-webhooks-card {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  border-radius: var(--radius-lg, 10px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pibot-webhooks-banner {
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+  border-radius: var(--radius-lg, 10px);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pibot-webhooks-error {
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+  color: #dc2626;
+  border-radius: var(--radius-md, 8px);
+  padding: 8px 10px;
+  font-size: 11.5px;
+}
+
+.pibot-webhooks-grid {
+  display: grid;
+  grid-template-columns: 1fr 130px;
+  gap: 8px;
+}
+
+@media (max-width: 520px) {
+  .pibot-webhooks-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.pibot-webhooks-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pibot-webhooks-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.pibot-webhooks-input,
+.pibot-webhooks-select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface, var(--bg-elevated));
+  color: var(--text-primary);
+  border-radius: var(--radius-md, 8px);
+  padding: 6px 9px;
+  font-size: 12px;
+  outline: none;
+}
+
+.pibot-webhooks-input:focus,
+.pibot-webhooks-select:focus {
+  border-color: var(--accent, var(--text-primary));
+}
+
+.pibot-webhooks-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pibot-webhooks-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface, transparent);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.pibot-webhooks-chip[data-selected='true'] {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.pibot-webhooks-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pibot-webhooks-row-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pibot-webhooks-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface, rgba(127, 127, 127, 0.08));
+  border: 1px solid var(--border-subtle);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pibot-webhooks-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+
+.pibot-webhooks-badge--processed {
+  color: #047857;
+  border-color: rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.pibot-webhooks-badge--failed {
+  color: #b91c1c;
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.pibot-webhooks-badge--pending,
+.pibot-webhooks-badge--processing {
+  color: var(--text-muted);
+  background: var(--bg-surface, rgba(127, 127, 127, 0.08));
+}
+
+.pibot-webhooks-event {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pibot-webhooks-event:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.pibot-webhooks-endpoint {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pibot-webhooks-endpoint:first-child {
+  border-top: none;
+  padding-top: 0;
+}

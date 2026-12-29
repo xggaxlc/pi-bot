@@ -548,14 +548,6 @@ export function formatThreadEntry(record: EntryRecord, deps: FormatThreadEntryDe
           : '后台命令已结束';
     return { ...base, role: 'note', text: summary };
   }
-  if (record.kind === 'app.webhook-event') {
-    const data = (record.data ?? {}) as { summary?: unknown; count?: unknown };
-    const summary =
-      typeof data.summary === 'string' && data.summary.trim()
-        ? data.summary.trim()
-        : `收到 ${typeof data.count === 'number' ? data.count : 1} 条 Webhook 事件`;
-    return { ...base, role: 'note', text: summary };
-  }
   if (record.kind === 'app.kernel-channel-message') {
     return formatRegisteredPluginEntry(base, id, record, deps.attachmentsFor, deps.getEntryKindSpec?.(record.kind), true);
   }

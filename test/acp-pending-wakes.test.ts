@@ -24,8 +24,24 @@ const { registerThreadLifecycle } = await import('../src/routes/threads/lifecycl
 const { registerThreadQueue } = await import('../src/routes/threads/queue.js');
 const { steerQueueItem: steerQueueItemImpl, trySteerActiveTurn: trySteerActiveTurnImpl } = await import('../src/runtime/acp/direct-chat/queue.js');
 const { resolveBotSecretsForExecution } = await import('../src/domain/secrets.js');
-const { webhookBatchRequestId, followUpWakeRequestId } = await import('../src/runtime/work-ids.js');
+const { followUpWakeRequestId } = await import('../src/runtime/work-ids.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+const { insertWebhookEvent } = await import('../kernel-plugins/webhooks/server/db.js');
+const {
+  WEBHOOK_ENTRY_KIND,
+  WEBHOOK_WAKE_SOURCE_KIND,
+  webhookBatchRequestId,
+} = await import('../kernel-plugins/webhooks/server/service.js');
+
+function webhooksOf(p: InstanceType<typeof Platform>) {
+  const svc = (p.kernel.root as { webhooks?: { service: import('../kernel-plugins/webhooks/server/service.js').WebhookInboxService } }).webhooks?.service;
+  assert.ok(svc, 'webhooks plugin service must be active');
+  return svc;
+}
+
+function webhooksDbOf(p: InstanceType<typeof Platform>) {
+  return p.kernel.storage.openDb('webhooks', 'webhooks.db');
+}
 
 const origRunPrompt = globalAcpManager.runPrompt.bind(globalAcpManager);
 const origSteerSession = globalAcpManager.steerSession.bind(globalAcpManager);
@@ -85,6 +101,7 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
   // --- Platform instance 1: hang turn 1 and enqueue webhook + followup + secret answer ---
   const p1 = new Platform();
   await p1.start();
+  await p1.kernel.updatePluginState('webhooks', { enabled: true });
 
   let botId = '';
   let dmId = '';
@@ -104,15 +121,15 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     await turn1Started.promise;
 
     // 1. Webhook
-    const { endpoint, secret } = p1.webhooks.createEndpoint({ botId: bot.id, name: 'GH', source: 'github' });
-    const whRes = p1.webhooks.ingestWebhook({
+    const { endpoint, secret } = webhooksOf(p1).createEndpoint({ botId: bot.id, name: 'GH', source: 'github' });
+    const whRes = webhooksOf(p1).ingestWebhook({
       endpointId: endpoint.id,
       rawBody: JSON.stringify({ action: 'opened', marker: 'wh-979-marker' }),
       headers: { authorization: `Bearer ${secret}`, 'x-github-event': 'issues', 'x-github-delivery': 'wh-deliv-979' },
     });
     assert.equal(whRes.status, 202);
     webhookEventId = whRes.body.eventId!;
-    await p1.webhooks.drainBotNow(bot.id);
+    await webhooksOf(p1).drainBotNow(bot.id);
 
     // 2. Follow-up
     const fuRes = await p1.followUps.scheduleFollowUp({
@@ -147,7 +164,7 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     const pendingBeforeRestart = p1.db.listAcpPendingWakes();
     assert.deepEqual(
       pendingBeforeRestart.map((r) => r.sourceKind),
-      ['webhook_batch', 'followup', 'secret_answer'],
+      [WEBHOOK_WAKE_SOURCE_KIND, 'followup', 'secret_answer'],
     );
     assert.equal(
       JSON.stringify(pendingBeforeRestart).includes(SECRET_VALUE),
@@ -158,14 +175,14 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     assert.equal((live.queue ?? []).length, 3, '三条唤醒应处于内存队列中');
 
     // Verify source statuses are honest before transcript entry lands.
-    const whBefore = p1.db.listWebhookEvents(bot.id).find((e) => e.id === webhookEventId);
+    const whBefore = webhooksOf(p1).listEvents(bot.id).find((e) => e.id === webhookEventId);
     assert.equal(whBefore?.status, 'processing', '入 transcript 前 webhook 不得显示 processed');
     assert.equal(p1.db.getFollowUp(followUpId)?.status, 'pending', '入 transcript 前 followup 不得显示 fired');
     assert.equal(p1.db.getSecretRequest(secretReqId)?.status, 'provided');
 
     // None of the wake entries are in transcript yet.
     const txBefore = await p1.transcript(dmId, 200);
-    assert.equal(txBefore.filter((e) => e.kind === 'app.webhook-event').length, 0);
+    assert.equal(txBefore.filter((e) => e.kind === WEBHOOK_ENTRY_KIND).length, 0);
     assert.equal(txBefore.filter((e) => e.kind === 'app.followup-wake').length, 0);
     assert.equal(txBefore.filter((e) => e.kind === 'app.secret-answer').length, 0);
   } finally {
@@ -193,13 +210,13 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     assert.match(prompts2[2]!, /WAKE_TOKEN_979/);
     assert.equal(prompts2[2]!.includes(SECRET_VALUE), false, '恢复后的凭据回执不得包含明文');
 
-    const whAfter = p2.db.listWebhookEvents(botId).find((e) => e.id === webhookEventId);
+    const whAfter = webhooksOf(p2).listEvents(botId).find((e) => e.id === webhookEventId);
     assert.equal(whAfter?.status, 'processed');
     assert.equal(p2.db.getFollowUp(followUpId)?.status, 'fired');
     assert.equal(p2.db.getSecretRequest(secretReqId)?.status, 'provided');
 
     const txAfter = await p2.transcript(dmId, 200);
-    assert.equal(txAfter.filter((e) => e.kind === 'app.webhook-event').length, 1);
+    assert.equal(txAfter.filter((e) => e.kind === WEBHOOK_ENTRY_KIND).length, 1);
     assert.equal(txAfter.filter((e) => e.kind === 'app.followup-wake').length, 1);
     const dm2 = await p2.ensureDmThread(botId);
     const secEntry = await dm2.commit(async (tx) => tx.submissionByRequest(dm2.id, `secret-req:${secretReqId}`), BACKGROUND_CONTEXT);
@@ -220,34 +237,36 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
   try {
     const stats3 = await p3.conversations.recoverAcpPendingWakes();
     assert.deepEqual(stats3, { recovered: 0, deduped: 0, settled: 0, failed: 0 });
-    await p3.webhooks.drainBotNow(botId);
+    await webhooksOf(p3).drainBotNow(botId);
     await flushEventLoop();
     assert.equal(p3.conversations.hasActiveAcpRun(dmId), false);
     assert.equal(prompts3.length, 0, '再次重启不得重复执行');
     assert.equal(p3.db.listAcpPendingWakes().length, 0);
 
     // --- Idempotency when transcript entry already exists ---
-    const whDup = p3.db.insertWebhookEvent({
+    const whDb3 = webhooksDbOf(p3);
+    const whDup = insertWebhookEvent(whDb3, {
       id: 'whev_already_written',
       botId,
       endpointId: 'ep_x',
       source: 'github',
       externalEventId: 'ext-already',
       eventType: 'push',
+      summary: 'dup',
       headersJson: '{}',
       payloadJson: '{}',
       createdAt: Date.now(),
     });
     assert.equal(whDup.inserted, true);
     const batchDupId = 'whbatch_already_written';
-    p3.db.db.prepare("UPDATE webhook_events SET status = 'processing', batch_id = ? WHERE id = ?").run(batchDupId, 'whev_already_written');
+    whDb3.prepare("UPDATE webhook_events SET status = 'processing', batch_id = ? WHERE id = ?").run(batchDupId, 'whev_already_written');
     const dupReqId = webhookBatchRequestId(batchDupId);
     const dm3 = await p3.ensureDmThread(botId);
     await dm3.submit(
       {
         type: 'write',
         requestId: dupReqId,
-        entry: { kind: 'app.webhook-event', data: { batchId: batchDupId, count: 1, sources: ['github'], summary: 'dup', at: Date.now() } },
+        entry: { kind: WEBHOOK_ENTRY_KIND, data: { batchId: batchDupId, count: 1, sources: ['github'], summary: 'dup', at: Date.now() } },
       },
       BACKGROUND_CONTEXT,
     );
@@ -255,12 +274,12 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
       botId,
       conversationId: dmId,
       requestId: dupReqId,
-      sourceKind: 'webhook_batch',
+      sourceKind: WEBHOOK_WAKE_SOURCE_KIND,
       sourceId: batchDupId,
       sessionKind: 'dm',
       modelPrompt: 'dup-prompt',
       displayText: 'dup',
-      entryKind: 'app.webhook-event',
+      entryKind: WEBHOOK_ENTRY_KIND,
       entryDataJson: JSON.stringify({ batchId: batchDupId, count: 1, sources: ['github'], summary: 'dup', at: Date.now() }),
       createdAt: Date.now(),
     });
@@ -268,7 +287,7 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     assert.equal(dedupStats.deduped, 1);
     assert.equal(prompts3.length, 0, 'transcript 已有 entry 时不得重跑');
     assert.equal(p3.db.listAcpPendingWakes().length, 0);
-    assert.equal(p3.db.listWebhookEvents(botId).find((e) => e.id === 'whev_already_written')?.status, 'processed');
+    assert.equal(webhooksOf(p3).listEvents(botId).find((e) => e.id === 'whev_already_written')?.status, 'processed');
 
     // --- Unrecoverable wakes (deleted bot & deleted conversation) settle terminal, never processed/fired ---
     const followUpEvents: Array<{ conversationId: string }> = [];
@@ -276,28 +295,29 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
       if (ev.type === 'followup') followUpEvents.push({ conversationId: ev.data.conversationId });
     });
     try {
-      p3.db.insertWebhookEvent({
+      insertWebhookEvent(whDb3, {
         id: 'whev_missing_bot',
         botId: 'bot-deleted-979',
         endpointId: 'ep_del',
         source: 'github',
         externalEventId: 'ext-del',
         eventType: 'push',
+        summary: 'del',
         headersJson: '{}',
         payloadJson: '{}',
         createdAt: Date.now(),
       });
-      p3.db.db.prepare("UPDATE webhook_events SET status = 'processing', batch_id = ? WHERE id = ?").run('whbatch_del', 'whev_missing_bot');
+      whDb3.prepare("UPDATE webhook_events SET status = 'processing', batch_id = ? WHERE id = ?").run('whbatch_del', 'whev_missing_bot');
       p3.db.insertAcpPendingWake({
         botId: 'bot-deleted-979',
         conversationId: '999999',
         requestId: webhookBatchRequestId('whbatch_del'),
-        sourceKind: 'webhook_batch',
+        sourceKind: WEBHOOK_WAKE_SOURCE_KIND,
         sourceId: 'whbatch_del',
         sessionKind: 'dm',
         modelPrompt: 'del-wh',
         displayText: 'del-wh',
-        entryKind: 'app.webhook-event',
+        entryKind: WEBHOOK_ENTRY_KIND,
         entryDataJson: '{}',
         createdAt: Date.now(),
       });
@@ -327,7 +347,7 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
       const unrecStats = await p3.conversations.recoverAcpPendingWakes();
       assert.equal(unrecStats.settled, 2);
       assert.equal(p3.db.listAcpPendingWakes().length, 0);
-      assert.equal(p3.db.listWebhookEvents('bot-deleted-979').find((e) => e.id === 'whev_missing_bot')?.status, 'failed');
+      assert.equal(webhooksOf(p3).listEvents('bot-deleted-979').find((e) => e.id === 'whev_missing_bot')?.status, 'failed');
       assert.equal(p3.db.getFollowUp('fu_missing_conv')?.status, 'cancelled');
       assert.ok(followUpEvents.some((e) => e.conversationId === '999999'), 'followup 取消应触发 emitChanged');
     } finally {
@@ -367,15 +387,15 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     await p4.sendUserMessage({ botId: bot.id, threadId: dmId, text: 'hold-for-clear' });
     await clearTurnStarted.promise;
 
-    const { endpoint: ep2, secret: sec2 } = p4.webhooks.createEndpoint({ botId: bot.id, name: 'GH2', source: 'github' });
-    const wh = p4.webhooks.ingestWebhook({
+    const { endpoint: ep2, secret: sec2 } = webhooksOf(p4).createEndpoint({ botId: bot.id, name: 'GH2', source: 'github' });
+    const wh = webhooksOf(p4).ingestWebhook({
       endpointId: ep2.id,
       rawBody: JSON.stringify({ action: 'closed', marker: 'wh-clear-979' }),
       headers: { authorization: `Bearer ${sec2}`, 'x-github-event': 'issues', 'x-github-delivery': 'wh-clear-979' },
     });
     assert.equal(wh.status, 202);
     clearedWebhookId = wh.body.eventId!;
-    await p4.webhooks.drainBotNow(bot.id);
+    await webhooksOf(p4).drainBotNow(bot.id);
 
     const fu = await p4.followUps.scheduleFollowUp({
       botId: bot.id,
@@ -393,7 +413,7 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
     clearTurnGate.release();
 
     assert.equal(p4.db.listAcpPendingWakes().length, 0, 'clearQueue 后应删除待执行唤醒记录');
-    assert.equal(p4.db.listWebhookEvents(bot.id).find((e) => e.id === clearedWebhookId)?.status, 'failed');
+    assert.equal(webhooksOf(p4).listEvents(bot.id).find((e) => e.id === clearedWebhookId)?.status, 'failed');
     assert.equal(p4.db.getFollowUp(clearedFollowUpId)?.status, 'cancelled');
   } finally {
     clearTurnGate.release();
@@ -410,7 +430,7 @@ test('#979: 排队中的 Webhook / 跟进提醒 / 凭据回答重启后继续交
   try {
     const stats5 = await p5.conversations.recoverAcpPendingWakes();
     assert.deepEqual(stats5, { recovered: 0, deduped: 0, settled: 0, failed: 0 });
-    await p5.webhooks.drainBotNow(botId);
+    await webhooksOf(p5).drainBotNow(botId);
     await flushEventLoop();
     assert.equal(p5.conversations.hasActiveAcpRun(dmId), false);
     assert.equal(p5Prompts.length, 0, 'clearQueue 取消的唤醒重启后不得复活');
@@ -521,14 +541,14 @@ test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败�
     await p.sendUserMessage({ botId: bot.id, threadId: dmId, text: 'hold-p2-1' });
     await turn1Started.promise;
 
-    const { endpoint, secret } = p.webhooks.createEndpoint({ botId: bot.id, name: 'WH', source: 'github' });
-    const wh = p.webhooks.ingestWebhook({
+    const { endpoint, secret } = webhooksOf(p).createEndpoint({ botId: bot.id, name: 'WH', source: 'github' });
+    const wh = webhooksOf(p).ingestWebhook({
       endpointId: endpoint.id,
       rawBody: JSON.stringify({ marker: 'wh-p2-1' }),
       headers: { authorization: `Bearer ${secret}`, 'x-github-event': 'push', 'x-github-delivery': 'deliv-p2-1' },
     });
     assert.equal(wh.status, 202);
-    await p.webhooks.drainBotNow(bot.id);
+    await webhooksOf(p).drainBotNow(bot.id);
 
     const live = await p.liveState(dmId);
     const wakeQueueId = live.queue?.[0]?.id;
@@ -542,7 +562,7 @@ test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败�
 
     turn1Gate.release();
     await waitFor(() => p.db.listAcpPendingWakes().length === 0 && prompts.length === 2, 'webhook wake runs normally');
-    assert.equal(p.db.listWebhookEvents(bot.id).find((e) => e.id === wh.body.eventId)?.status, 'processed');
+    assert.equal(webhooksOf(p).listEvents(bot.id).find((e) => e.id === wh.body.eventId)?.status, 'processed');
   } finally {
     turn1Gate.release();
     await p.stop();
@@ -552,10 +572,10 @@ test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败�
   const discarded: Array<{ reason: string; disposition?: string }> = [];
   const steerStarted = createLatch();
   const steerGate = createLatch();
-  const wakeRef = { conversationId: 'c-w', requestId: 'req-w', sourceKind: 'webhook_batch' as const, sourceId: 'wb-1', botId: 'b-1' };
+  const wakeRef = { conversationId: 'c-w', requestId: 'req-w', sourceKind: WEBHOOK_WAKE_SOURCE_KIND, sourceId: 'wb-1', botId: 'b-1' };
   const fakeItem = {
     id: 'acp-sys-1', modelPrompt: 'p', mode: 'followUp' as const, displayText: 'p', origin: 'system' as const,
-    deferredEntry: { kind: 'app.webhook-event', requestId: 'req-w', data: {} },
+    deferredEntry: { kind: WEBHOOK_ENTRY_KIND, requestId: 'req-w', data: {} },
     persistedWake: wakeRef,
   };
   const fakeRun = {
@@ -576,6 +596,7 @@ test('P2-1: HTTP steer 拒绝 system wake；trySteerActiveTurn 写 entry 失败�
       pendingWakes: {
         failOrCancel: (arg: { reason: string; disposition?: string }) => { discarded.push({ reason: arg.reason, disposition: arg.disposition }); },
         recordError: () => {},
+        defaultDiscardDisposition: () => 'fail',
       },
     },
   };

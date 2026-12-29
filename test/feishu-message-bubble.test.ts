@@ -488,7 +488,7 @@ test('Feishu entries are never collapsed or folded, while plain system notes sta
   const systemNote = {
     id: 'n1',
     conversationId: '1',
-    kind: 'app.webhook-event',
+    kind: 'app.webhooks-message',
     role: 'note',
     text: '收到 1 条 Webhook 事件',
     ts: SAMPLE_TS,

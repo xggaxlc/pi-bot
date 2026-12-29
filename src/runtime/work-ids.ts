@@ -179,10 +179,6 @@ export const subagentEmptyContinueRequestId = (runId: string): string =>
 export const FOLLOWUP_WAKE_PREFIX = 'followup:';
 export const followUpWakeRequestId = (followUpId: string): string => `${FOLLOWUP_WAKE_PREFIX}${followUpId}`;
 
-/** `webhook-batch:<batchId>` — deterministic wake input for one drained webhook inbox batch. */
-export const WEBHOOK_BATCH_PREFIX = 'webhook-batch:';
-export const webhookBatchRequestId = (batchId: string): string => `${WEBHOOK_BATCH_PREFIX}${batchId}`;
-
 /** `bg-job-done:<jobId>` — deterministic wake input for a finished managed background shell job. */
 export const BG_JOB_DONE_PREFIX = 'bg-job-done:';
 export const bgJobDoneRequestId = (jobId: string): string => `${BG_JOB_DONE_PREFIX}${jobId}`;

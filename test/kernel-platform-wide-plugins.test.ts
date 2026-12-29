@@ -115,7 +115,7 @@ test('normalizePlatformWidePluginState normalizes selected, deny, off, global an
 
 test('built-in manifests mark exactly the four platformWide plugins', () => {
   const expectedTrue = ['app-skins', 'cc-remote', 'external-mcp-tools', 'desktop'];
-  const expectedUnset = ['feishu', 'perf-metrics'];
+  const expectedUnset = ['feishu', 'perf-metrics', 'webhooks'];
 
   for (const id of expectedTrue) {
     const raw = JSON.parse(fs.readFileSync(path.join(REPO_BUILTIN_KERNEL_PLUGINS_DIR, id, 'plugin.json'), 'utf8'));

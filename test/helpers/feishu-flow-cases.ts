@@ -22,7 +22,9 @@ export function registerFeishuFlowDeliveryTests(kind: Kind) {
     answered('a1');
     const [call] = feishu.raw;
     assert.deepEqual([call!.appId, call!.chatId, call!.replyTo], [`cli_${b}`, 'oc_1', 'om_a1']);
-    assert.equal(await h.call('webhookRows'), 0);
+    const entries = (await h.call('entries', { botId: b })) as Array<{ kind: string }>;
+    assert.ok(entries.length > 0);
+    assert.equal(entries.filter((e) => e.kind === 'app.webhooks-message').length, 0);
     assert.equal((await row(h, 'a1')).status, 'sent');
     await h.stop();
   });

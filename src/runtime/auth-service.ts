@@ -23,7 +23,6 @@ export const AUTH_EXEMPT_API_PATHS: ReadonlySet<string> = new Set([
   '/api/auth/browser-pair',
 ]);
 
-const WEBHOOK_INGRESS_PATH = /^\/api\/webhooks\/in\/[^/]+$/;
 /** External webhook / OAuth callback ingress for Cordis kernel plugins (plugin owns signature verification). */
 export const PLUGIN_WEBHOOK_PATH = /^\/api\/webhooks\/p\/[a-z][a-z0-9-]{1,47}(?:\/.*)?$/;
 
@@ -530,7 +529,6 @@ export function formatClearSessionCookie(options: { secure?: boolean } = {}): st
 export function isProtectedApiPath(pathname: string): boolean {
   if (pathname !== '/api' && !pathname.startsWith('/api/')) return false;
   if (AUTH_EXEMPT_API_PATHS.has(pathname)) return false;
-  if (WEBHOOK_INGRESS_PATH.test(pathname)) return false;
   if (PLUGIN_WEBHOOK_PATH.test(pathname)) return false;
   return true;
 }

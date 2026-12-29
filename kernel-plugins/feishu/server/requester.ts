@@ -66,7 +66,7 @@ const ACP_TURN_INPUTS = new Set([
   'app.work-answer',
   'app.secret-answer',
   'app.ext-action-reply',
-  'app.webhook-event',
+  'app.webhooks-message',
   'app.bg-job-done',
 ]);
 

@@ -1,0 +1,21 @@
+{
+  "id": "webhooks",
+  "name": "Webhook 收件箱",
+  "version": "1.0.0",
+  "description": "为单个 Bot 创建 Webhook 接入地址，支持 GitHub 签名校验与事件过滤、通用 JSON 推送及 Bot 设置页管理。默认停用，适合有公网地址的环境。",
+  "defaultEnabled": false,
+  "entry": "index.ts",
+  "clientEntry": "client.tsx",
+  "inject": [
+    "store",
+    "conversations",
+    "http",
+    "channels",
+    "secrets",
+    "storage",
+    "lifecycle",
+    "plugins",
+    "logger"
+  ],
+  "provides": ["webhooks"]
+}
