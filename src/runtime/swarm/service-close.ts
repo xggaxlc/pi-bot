@@ -124,13 +124,14 @@ export async function closeSwarmControl(
       const plan: SwarmRuntimeAbortPlan = { runtimeTaskIds: [], members: [] };
       const bgJobStops: Array<{ conversationId: string; reason: string }> = [];
       runtimePlan = plan;
-      if (input.excludeMember !== 'coordinator') {
-        plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, 'coordinator', at));
-      }
+      const coordTaskIds =
+        input.excludeMember !== 'coordinator'
+          ? ctx.router.collectRunningWakeAbortsForMember(swarm.id, 'coordinator', at)
+          : [];
 
       for (const member of listSwarmMemberRows(ctx.deps.db.db, swarm.id)) {
         if (input.excludeMember && member.name === input.excludeMember) continue;
-        plan.runtimeTaskIds.push(...ctx.router.collectRunningWakeAbortsForMember(swarm.id, member.name, at));
+        const memberTaskIds = ctx.router.collectRunningWakeAbortsForMember(swarm.id, member.name, at);
         try {
           ctx.deps.releaseApprovals?.(member.conversationId);
         } catch (error) {
@@ -143,6 +144,7 @@ export async function closeSwarmControl(
         plan.members.push({
           conversationId: member.conversationId,
           abortConversation,
+          ...(memberTaskIds.length > 0 ? { runtimeTaskIds: memberTaskIds } : {}),
           ...(abortConversation
             ? { restoreStopped: { swarmId: swarm.id, memberName: member.name, at, publish: false } }
             : {}),
@@ -166,8 +168,15 @@ export async function closeSwarmControl(
         await ctx.deps.cancelFollowUpsForConversation?.(workConversationId).catch(() => {});
         bgJobStops.push({ conversationId: workConversationId, reason: 'Swarm已结束' });
         if (input.excludeMember !== 'coordinator') {
-          plan.members.push({ conversationId: workConversationId, abortConversation: true, isCoordinator: true });
+          plan.members.push({
+            conversationId: workConversationId,
+            abortConversation: true,
+            isCoordinator: true,
+            ...(coordTaskIds.length > 0 ? { runtimeTaskIds: coordTaskIds } : {}),
+          });
         }
+      } else if (coordTaskIds.length > 0) {
+        plan.runtimeTaskIds.push(...coordTaskIds);
       }
 
       ctx.monitor.clearSwarm(swarm.id);
