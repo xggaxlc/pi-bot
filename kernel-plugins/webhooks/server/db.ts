@@ -5,6 +5,10 @@ import type {
   WebhookEventStatus,
 } from '../shared/types.js';
 
+export function webhookSecretKey(endpointId: string): string {
+  return `ep.${endpointId}`;
+}
+
 function parseEventsJson(raw: unknown): string[] {
   if (typeof raw !== 'string' || !raw.trim()) return [];
   try {

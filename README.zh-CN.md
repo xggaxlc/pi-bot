@@ -322,6 +322,16 @@ npm run bot doctor                      # 检查 Node.js 版本、sharp、数据
 **模型厂商连不通或界面里没有可用模型。**
 打开 **平台设置 → 模型厂商** 点击对应厂商上的 **测试**，或检查 `~/.pi/agent/models.json`（及 `PI_MODELS_PATH`）。注意 Anthropic 的 `baseUrl` 应为 `https://api.anthropic.com`（不带 `/v1`）；OpenAI 兼容端点（Ollama、vLLM、OneAPI）请将 `"api"` 设为 `"openai-completions"`。
 
+**从 v0.48.x 升级后找不到旧 Webhook 端点怎么办？**
+自 v0.49.0 起，Webhook 收件箱已迁为默认停用的内置内核插件 `webhooks`（独立存储于 `plugin-data/webhooks/webhooks.db` 与 `secrets/plugins/webhooks.json`）。在界面启用插件（若升级前已启用则在首次启动时自动触发）：当 `webhooks.db` 内尚无端点且核心 `bot.db` 仍存在非空旧 `webhook_endpoints` 表时，插件会执行一次幂等迁移：
+- 将旧端点逐条迁入 `webhooks.db`（保留 ID、所属 Bot、名称、来源、启用状态、时间戳、`last_event_at`、`secret_hash` 与 `secret_prefix`，并将事件过滤 `events` 置为 `[]` 表示接收全部事件）。
+- 在校验 `sha256` 与 `secret_hash` 一致后，将 `<PI_BOT_DATA>/webhook-secrets.json` 中匹配的 HMAC 密钥迁入 `secrets/plugins/webhooks.json`（`0600`）。若旧文件缺失、不可读、为符号链接、损坏或某条密钥缺失/不匹配，端点记录仍会迁入（令牌鉴权不受影响，如需 HMAC 验签可在界面轮换密钥）。
+- 将旧 `bot.db` `webhook_events` 表中状态为 `pending` 的待处理事件一并迁入 `webhooks.db` 并在启动后自动投递；`processing`（在途）以及 `processed` / `failed`（历史）事件**不会**迁入，以避免重复投递或混入历史记录。
+- 旧 `bot.db` 表与 `<PI_BOT_DATA>/webhook-secrets.json` 不会被修改或删除。
+- 若 `webhooks.db` 已有端点或 `webhook_meta` 已标记迁移完成则自动跳过；失败只记告警日志不阻塞启动，临时性读写失败会在下次启动重试。
+
+旧版核心入口 `/api/webhooks/in/<id>` 已随插件化移除；请将外部发送方的回调地址改为 `/api/webhooks/p/webhooks/in/<id>`（沿用原端点 ID 与密钥）。
+
 **数据存在哪里？**
 默认在 `~/.pi-bot`（可通过 `PI_BOT_DATA` 修改）。数据库、所有 Bot、记忆文件、上传附件、备份与回收站均位于该目录，完整复制它即可完成实例备份。
 

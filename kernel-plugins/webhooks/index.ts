@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { defineKernelPlugin, type Context } from 'pi-bot/kernel';
+import { migrateLegacyWebhooksState } from './server/migrate.js';
 import { createWebhooksApi, createWebhooksIngress } from './server/routes.js';
 import { createWebhooksSchema } from './server/schema.js';
 import {
@@ -16,6 +18,7 @@ export default defineKernelPlugin({
   name: WEBHOOKS_PLUGIN_ID,
   inject: [
     'store',
+    'db',
     'conversations',
     'http',
     'channels',
@@ -30,9 +33,36 @@ export default defineKernelPlugin({
     const db = ctx.storage.openDb(WEBHOOKS_PLUGIN_ID, 'webhooks.db');
     createWebhooksSchema(db);
 
+    const scopedSecrets = ctx.secrets.scoped(WEBHOOKS_PLUGIN_ID);
+    try {
+      const migration = migrateLegacyWebhooksState({
+        webhooksDb: db,
+        legacyBotDb: ctx.db.db,
+        secrets: scopedSecrets,
+        legacySecretsFile: path.join(ctx.lifecycle.dataDir, 'webhook-secrets.json'),
+        log,
+      });
+      if (
+        !migration.skipped &&
+        (migration.migratedEndpoints > 0 ||
+          migration.migratedPendingEvents > 0 ||
+          migration.migratedSecrets > 0 ||
+          migration.warnings > 0 ||
+          migration.retryPending)
+      ) {
+        log.info(
+          migration.retryPending
+            ? `webhooks legacy migration incomplete (will retry on next start): endpoints=${migration.migratedEndpoints} pendingEvents=${migration.migratedPendingEvents} secrets=${migration.migratedSecrets} warnings=${migration.warnings}`
+            : `webhooks legacy migration completed: endpoints=${migration.migratedEndpoints} pendingEvents=${migration.migratedPendingEvents} secrets=${migration.migratedSecrets} warnings=${migration.warnings}`,
+        );
+      }
+    } catch (error) {
+      log.warn(`webhooks legacy migration failed (continuing startup): ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     const service = new WebhookInboxService({
       db,
-      secrets: ctx.secrets.scoped(WEBHOOKS_PLUGIN_ID),
+      secrets: scopedSecrets,
       getBot: (botId) => ctx.store.getBot(botId),
       isEnabledForBot: (botId) => ctx.plugins.isEnabledForBot(WEBHOOKS_PLUGIN_ID, botId),
       ensureDmThread: (botId) => ctx.conversations.ensureDmThread(botId),
