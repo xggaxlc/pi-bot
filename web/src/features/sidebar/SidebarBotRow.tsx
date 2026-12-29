@@ -60,8 +60,25 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   const rawAcpAgentId = bot.acpAgentId?.trim() ?? '';
   const acpLabel = formatAcpSidebarLabel(rawAcpAgentId);
 
-  // 右侧至多保留 1 个最高优先级徽标：未读 > 待审批 > 定时任务
+  // 右侧至多保留 1 个最高优先级徽标：待审批 > 未读 > 定时任务；显示待审批时把未读数放进 title / aria-label
+  const pendingApprovalLabel = t('sidebar.row.pendingApproval');
+  const pendingApprovalHint = unread > 0 ? `${pendingApprovalLabel} · ${unreadLabel}` : pendingApprovalLabel;
+
   const renderRightBadge = () => {
+    if (pendingApprovalsCount > 0) {
+      return (
+        <span
+          role="status"
+          aria-label={pendingApprovalHint}
+          title={pendingApprovalHint}
+          className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold border border-amber-500/25 animate-pulse"
+        >
+          <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
+          <span>{pendingApprovalLabel}</span>
+        </span>
+      );
+    }
+
     if (unread > 0) {
       return (
         <span
@@ -71,15 +88,6 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
           className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[18px] text-center tabular-nums shrink-0 shadow-xs"
         >
           {formatUnreadCount(unread)}
-        </span>
-      );
-    }
-
-    if (pendingApprovalsCount > 0) {
-      return (
-        <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold border border-amber-500/25 animate-pulse">
-          <ShieldAlert className="w-2.5 h-2.5 shrink-0" />
-          <span>{t('sidebar.row.pendingApproval')}</span>
         </span>
       );
     }
