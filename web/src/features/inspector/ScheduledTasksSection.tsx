@@ -5,6 +5,7 @@ import {
   CalendarClock,
   CheckCircle2,
   ChevronRight,
+  Cpu,
   History,
   Pause,
   Pencil,
@@ -13,7 +14,7 @@ import {
   Square,
   Trash2,
 } from 'lucide-react';
-import type { BotConfig, ScheduledTask } from '../../types';
+import type { AcpAgentStatus, BotConfig, ModelInfo, ScheduledTask } from '../../types';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { Hint } from '../../components/Tooltip';
 import {
@@ -21,8 +22,11 @@ import {
   formatShortScheduleTime,
   resolveScheduleVisualState,
 } from '../board/scheduleCardHelpers';
-import { formatScheduleModelSummary } from '../board/ScheduleModelField';
-import { formatThinkingLabel } from '../../lib/modelThinking';
+import {
+  formatResolvedScheduleModel,
+  resolveScheduleEffectiveModel,
+} from '../board/ScheduleModelField';
+import { useSlice } from '../../store/useStore';
 import { InspectorSection } from './InspectorSection';
 import { useI18n } from '../../lib/i18n';
 
@@ -31,6 +35,10 @@ interface ScheduledTasksSectionProps {
   activeBot: BotConfig | null;
   defaultOpen?: boolean;
   focusSchedulesSeq?: number;
+  /** 可选覆盖（供 SSR 单测无 store 时注入）。 */
+  availableModels?: readonly ModelInfo[];
+  acpAgents?: readonly AcpAgentStatus[];
+  globalDefaultModel?: string | null;
   onCreateClick: () => void;
   onViewClick?: (schedule: ScheduledTask) => void;
   onEditClick: (schedule: ScheduledTask) => void;
@@ -46,6 +54,9 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   activeBot,
   defaultOpen = false,
   focusSchedulesSeq = 0,
+  availableModels: modelsProp,
+  acpAgents: acpAgentsProp,
+  globalDefaultModel: globalDefaultProp,
   onCreateClick,
   onViewClick,
   onEditClick,
@@ -56,6 +67,17 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
   onDelete,
 }) => {
   const { t } = useI18n();
+  const storeModels = useSlice((state) => state.session.models);
+  const storeAcpAgents = useSlice((state) => state.session.acpAgents);
+  const rawGlobalDefault = useSlice((state) => state.session.globalSettings['model.default']);
+  const availableModels = modelsProp ?? storeModels;
+  const acpAgents = acpAgentsProp ?? storeAcpAgents;
+  const globalDefaultModel =
+    globalDefaultProp !== undefined
+      ? globalDefaultProp
+      : typeof rawGlobalDefault === 'string'
+        ? rawGlobalDefault
+        : undefined;
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyId, setBusyId] = useState<string | null>(null);
   /** 卡片上按钮（启停 / 立即运行 / 中止）失败的原因，就近显示在那张卡上（同设置页 `ScheduleTab` 的 `actionError`）。 */
@@ -222,6 +244,14 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                 const hasFailure =
                   (schedule.lastStatus === 'failed' || schedule.lastStatus === 'timeout') &&
                   Boolean(schedule.lastError);
+                const resolvedModel = resolveScheduleEffectiveModel({
+                  schedule,
+                  bot: activeBot,
+                  availableModels,
+                  acpAgents,
+                  globalDefaultModel,
+                });
+                const modelDisplay = formatResolvedScheduleModel(resolvedModel, t);
 
                 return (
                   <div
@@ -271,19 +301,6 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             >
                               <Bot className="w-2.5 h-2.5" />
                               <span>{t('ws.schedSec.botCreatedBadge')}</span>
-                            </span>
-                          )}
-                          {(schedule.model || schedule.thinkingLevel) && (
-                            <span
-                              title={formatScheduleModelSummary(schedule, t)}
-                              className="inline-flex items-center px-1 py-0.5 rounded bg-[var(--bg-surface-2)] font-mono text-[9.5px] text-[var(--text-secondary)] shrink-0 max-w-[110px] truncate"
-                            >
-                              {schedule.model
-                                ? schedule.modelName || schedule.model.modelId
-                                : formatThinkingLabel(schedule.thinkingLevel!)}
-                              {schedule.model && schedule.thinkingLevel
-                                ? ` · ${formatThinkingLabel(schedule.thinkingLevel)}`
-                                : ''}
                             </span>
                           )}
                         </div>
@@ -336,7 +353,59 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                         )}
                       </div>
 
-                      {/* 第三行：精简摘要（失败原因优先，否则上次结果 + 累计次数） */}
+                      {/* 第三行：生效模型 + 思考等级 + 来源标注 */}
+                      <div
+                        data-schedule-model-row={schedule.id}
+                        title={modelDisplay.tooltip}
+                        className="flex items-center justify-between gap-1.5 min-w-0 text-[10px] leading-snug"
+                      >
+                        <div className="min-w-0 flex-1 flex items-center gap-1 overflow-hidden">
+                          <Cpu
+                            aria-hidden="true"
+                            className={`w-2.5 h-2.5 shrink-0 ${
+                              resolvedModel.hasOverride
+                                ? 'text-[var(--text-secondary)]'
+                                : 'text-[var(--text-muted)] opacity-75'
+                            }`}
+                          />
+                          <span
+                            data-schedule-model-text=""
+                            className={`min-w-0 truncate font-mono ${
+                              resolvedModel.hasOverride
+                                ? 'text-[var(--text-secondary)]'
+                                : 'text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {modelDisplay.baseModelLabel}
+                          </span>
+                          {modelDisplay.thinkingLabel && (
+                            <span
+                              data-schedule-model-thinking=""
+                              className={`shrink-0 whitespace-nowrap font-mono ${
+                                resolvedModel.hasOverride
+                                  ? 'text-[var(--text-secondary)]'
+                                  : 'text-[var(--text-muted)]'
+                              }`}
+                            >
+                              {`· ${modelDisplay.thinkingLabel}`}
+                            </span>
+                          )}
+                        </div>
+                        {modelDisplay.sourceTag && (
+                          <span
+                            data-schedule-model-tag=""
+                            className={`shrink-0 whitespace-nowrap rounded px-1 py-0.5 text-[9.5px] leading-none ${
+                              resolvedModel.hasOverride
+                                ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] text-[var(--text-secondary)]'
+                                : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {modelDisplay.sourceTag}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* 第四行：精简摘要（失败原因优先，否则上次结果 + 累计次数） */}
                       {hasFailure ? (
                         <p className="text-[10.5px] text-rose-700 dark:text-rose-300 truncate">
                           {schedule.lastError}

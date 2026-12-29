@@ -220,6 +220,13 @@ export const enWorkspacePanels = {
   'ws.schedSec.runningAt': "{time} running",
   'ws.schedSec.lastTriggeredRange': "Next run: {countdown} ({time})",
   'ws.schedSec.runningInlineSpaced': " · Running",
+  'ws.schedSec.modelFollowGlobal': "Follow global default",
+  'ws.schedSec.modelTagPinned': "Pinned",
+  'ws.schedSec.modelTagFollowBot': "Bot default",
+  'ws.schedSec.modelTagFollowGlobal': "Global",
+  'ws.schedSec.modelTitlePinnedModel': "Model pinned by task",
+  'ws.schedSec.modelTitlePinnedThinkingBot': "Thinking pinned by task · Model follows Bot default",
+  'ws.schedSec.modelTitlePinnedThinkingGlobal': "Thinking pinned by task · Model follows global default",
   'ws.subagent.subtitleWithBot': "{name}'s parallel sub-tasks",
   'ws.subagent.subtitleAnon': "Parallel sub-tasks",
 } as const;
