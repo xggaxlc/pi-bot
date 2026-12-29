@@ -1109,7 +1109,7 @@ test('工具被平台规则拦截后智能体自行中止：记失败并带原�
           toolCall: { toolCallId: 'tc-1', kind: 'execute', rawInput: { command: 'echo hi' } },
         });
         assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
-        return { text: '', sessionId: 's1', stopReason: 'cancelled' };
+        return { text: '', sessionId: 's1', stopReason: 'cancelled', usage: { used: 326, size: 2048 } };
       },
       { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
       {},
@@ -1127,7 +1127,11 @@ test('工具被平台规则拦截后智能体自行中止：记失败并带原�
   const denied = await run('c-deny-then-cancel', { decision: 'deny', capability: 'shell', reason: '测试规则不允许。' });
   assert.equal(denied.outcome.status, 'failed');
   assert.match(denied.outcome.error ?? '', /平台安全规则拦截了工具调用（bash）：测试规则不允许。智能体随后中止了本轮，不是用户取消/);
+  assert.equal(denied.entries[denied.entries.length - 1]?.data.contextTokens, 326);
+  assert.equal(denied.entries[denied.entries.length - 1]?.data.contextWindow, 2048);
 
   const refused = await run('c-user-deny-then-cancel', { decision: 'ask', capability: 'shell', reason: '要问' }, 'denied');
   assert.equal(refused.outcome.status, 'cancelled');
+  assert.equal(refused.entries[refused.entries.length - 1]?.data.contextTokens, 326);
+  assert.equal(refused.entries[refused.entries.length - 1]?.data.contextWindow, 2048);
 });

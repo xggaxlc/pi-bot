@@ -372,7 +372,7 @@ export async function executeOneTurn(
       const stopRequested = run.cancelRequested || abortController.signal.aborted;
       if (result.stopReason === 'cancelled' && !stopRequested) {
         const failure = agentAbortFailure({ policyDeny, approvalDenied, sessionKind: session.sessionKind });
-        if (failure) return await transcript.finalizeAgentAbort(failure);
+        if (failure) return await transcript.finalizeAgentAbort(failure, usage);
       }
       if (result.stopReason === 'cancelled' || stopRequested) {
         return await finalizeTurnCancelled(usage);
@@ -398,7 +398,7 @@ export async function executeOneTurn(
       }
 
       const message = error instanceof Error ? error.message : String(error);
-      return await transcript.finalizeError(message);
+      return await transcript.finalizeError(message, fallbackUsage(run));
     } finally {
       await persistChain;
       state.projector.setStatusHint(conversationId, run, undefined);
