@@ -273,6 +273,7 @@ test/trash-id-and-race.test.ts
 test/trash-legacy-same-id.test.ts
 test/trash.test.ts
 test/turn-limit.test.ts
+test/unicode-space-paths.test.ts
 test/unread-activity.test.ts
 test/update-git-locale.test.ts
 test/update-status-cache.test.ts
