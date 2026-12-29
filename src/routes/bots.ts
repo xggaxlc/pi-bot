@@ -19,6 +19,7 @@ import { botDirLockers, DIR_LOCKERS_KILL_UNSUPPORTED_MESSAGE } from '../runtime/
 import { InvalidKillPidsError } from '../runtime/delete-lockers/types.js';
 import { buildBotExport, exportFileName } from '../runtime/bot-export.js';
 import type { BotPurgeResult } from '../runtime/delete-cascade.js';
+import { resolveConfiguredModelRef } from '../runtime/work-subagent-model.js';
 import { createZip } from '../util/zip.js';
 import { createLogger } from '../log.js';
 import { parseJsonBody, reorderFailure, templateFailure } from './http.js';
@@ -200,11 +201,21 @@ export function registerBots(app: Hono, platform: Platform): void {
         : undefined;
     const id = typeof body.id === 'string' ? (body.id.trim() || body.id) : undefined;
     try {
-      const resolvedModel = acpAgentId
-        ? undefined
-        : body.model
-          ? (typeof body.model === 'string' ? platform.models.resolve(body.model) : body.model)
-          : platform.models.defaultModelRef();
+      let resolvedModel: BotConfig['model'];
+      if (acpAgentId) {
+        resolvedModel = undefined;
+      } else if (typeof body.model === 'string') {
+        resolvedModel = body.model ? platform.models.resolve(body.model) : platform.models.defaultModelRef();
+      } else if (body.model) {
+        const checked = resolveConfiguredModelRef(platform.models, {
+          provider: body.model.provider,
+          modelId: body.model.modelId,
+        });
+        if (!checked.ok) return c.json({ error: checked.message }, 400);
+        resolvedModel = checked.model;
+      } else {
+        resolvedModel = platform.models.defaultModelRef();
+      }
       const template = typeof body.template === 'string' && body.template.trim() ? body.template.trim() : undefined;
       const bot = template
         ? platform.store.createBotFromTemplate(template, {
@@ -343,7 +354,16 @@ export function registerBots(app: Hono, platform: Platform): void {
     if (model === null || model === '') {
       resolvedModel = undefined;
     } else if (model !== undefined) {
-      resolvedModel = typeof model === 'string' ? platform.models.resolve(model) : model;
+      if (typeof model === 'string') {
+        resolvedModel = platform.models.resolve(model);
+      } else {
+        const checked = resolveConfiguredModelRef(platform.models, {
+          provider: model.provider,
+          modelId: model.modelId,
+        });
+        if (!checked.ok) return c.json({ error: checked.message }, 400);
+        resolvedModel = checked.model;
+      }
     }
     if (typeof memory === 'string') {
       const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, {

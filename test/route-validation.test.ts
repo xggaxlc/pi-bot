@@ -229,12 +229,14 @@ test('route schemas validate invalid payloads while keeping pinned domain copy, 
 
   // 换模型：真实 DTO 是 `{provider, modelId}`（`ModelRef`，见 `src/contracts/bot.ts`、`bot.yaml`）。
   // 回归点：这张 schema 曾把字段写成 `id`，于是 UI 每次换模型都被判 400（`ModelSelector` 发的是 modelId）。
-  const patchBotModel = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', { model: { provider: 'pi-test', modelId: '1' } });
+  const patchBotModel = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', {
+    model: { provider: 'pi-test', modelId: 'test-plain' },
+  });
   assert.equal(patchBotModel.status, 200);
   const botAfterModel = (await (await app.request(`http://localhost/api/bots/${bot.id}`)).json()) as {
     model?: { provider: string; modelId: string };
   };
-  assert.deepEqual(botAfterModel.model, { provider: 'pi-test', modelId: '1' });
+  assert.deepEqual(botAfterModel.model, { provider: 'pi-test', modelId: 'test-plain' });
 
   // 错的形状（`{provider, id}`）必须被拒，不能静默写进 `bot.yaml`
   const patchBotModelWrongShape = await jsonReq(`/api/bots/${bot.id}`, 'PATCH', {
@@ -572,4 +574,152 @@ test('POST /api/bots normalizes explicit null optional fields while still reject
     const res = await jsonReq('/api/bots', 'POST', badBody);
     assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(badBody)}`);
   }
+});
+
+test('POST /api/bots and PATCH /api/bots/:id strictly validate object model refs against the catalog', async () => {
+  // POST: valid catalog object succeeds and strips extra fields
+  const createValidRes = await jsonReq('/api/bots', 'POST', {
+    name: 'ValidModelBot',
+    id: 'valid-model-bot',
+    model: { provider: 'pi-test', modelId: 'test-plain', extraField: 'ignored' },
+  });
+  assert.equal(createValidRes.status, 200);
+  const createdValid = (await createValidRes.json()) as { id: string; model?: { provider: string; modelId: string } };
+  assert.deepEqual(createdValid.model, { provider: 'pi-test', modelId: 'test-plain' });
+  assert.deepEqual(platform.store.getBot(createdValid.id)?.model, { provider: 'pi-test', modelId: 'test-plain' });
+
+  // POST: missing model objects return 400 with #1193-style message and do not persist
+  const invalidCases = [
+    { id: 'bad-model-both', model: { provider: 'nope', modelId: 'x' }, label: 'nope/x' },
+    { id: 'bad-model-id', model: { provider: 'pi-test', modelId: 'no-such-model' }, label: 'pi-test/no-such-model' },
+    { id: 'bad-model-provider', model: { provider: 'wrong-provider', modelId: 'test-plain' }, label: 'wrong-provider/test-plain' },
+  ];
+  for (const tc of invalidCases) {
+    const res = await jsonReq('/api/bots', 'POST', { name: `Invalid ${tc.id}`, id: tc.id, model: tc.model });
+    assert.equal(res.status, 400, `expected 400 for ${tc.label}`);
+    const payload = (await res.json()) as { error: string };
+    assert.match(payload.error, new RegExp(`模型「${tc.label}」不在已配置的模型目录里。可用模型：`));
+    assert.match(payload.error, /pi-test\/test-plain/);
+    assert.equal(platform.store.getBot(tc.id), undefined, `${tc.id} must not be persisted`);
+  }
+
+  // POST: template creation also rejects unknown object model before persisting
+  const badTplRes = await jsonReq('/api/bots', 'POST', {
+    name: 'BadTplModelBot',
+    id: 'bad-tpl-model-bot',
+    template: 'dev',
+    model: { provider: 'nope', modelId: 'x' },
+  });
+  assert.equal(badTplRes.status, 400);
+  assert.equal(platform.store.getBot('bad-tpl-model-bot'), undefined);
+
+  // POST: unknown string keeps existing behavior (200, resolves to undefined)
+  const createUnknownStrRes = await jsonReq('/api/bots', 'POST', {
+    name: 'UnknownStrModelBot',
+    id: 'unknown-str-model-bot',
+    model: 'nope/x',
+  });
+  assert.equal(createUnknownStrRes.status, 200);
+  const createdUnknownStr = (await createUnknownStrRes.json()) as { id: string; model?: unknown };
+  assert.equal(createdUnknownStr.model, undefined);
+
+  // POST: null model keeps existing default behavior
+  const createNullRes = await jsonReq('/api/bots', 'POST', {
+    name: 'NullModelBot',
+    id: 'null-model-bot',
+    model: null,
+  });
+  assert.equal(createNullRes.status, 200);
+  const createdNull = (await createNullRes.json()) as { model?: { provider: string; modelId: string } };
+  assert.deepEqual(createdNull.model, platform.models.defaultModelRef());
+
+  // POST: ACP Bot ignores object model
+  const acpPutRes = await jsonReq('/api/acp/model-ref-test-acp', 'PUT', {
+    name: 'ModelRefTestAcp',
+    command: process.execPath,
+    args: ['-e', ''],
+    cwd: data,
+  });
+  assert.equal(acpPutRes.status, 200);
+  const createAcpRes = await jsonReq('/api/bots', 'POST', {
+    name: 'AcpIgnoreModelBot',
+    id: 'acp-ignore-model-bot',
+    acpAgentId: 'model-ref-test-acp',
+    model: { provider: 'nope', modelId: 'x' },
+  });
+  assert.equal(createAcpRes.status, 200);
+  const createdAcp = (await createAcpRes.json()) as { acpAgentId?: string; model?: unknown };
+  assert.equal(createdAcp.acpAgentId, 'model-ref-test-acp');
+  assert.equal(createdAcp.model, undefined);
+
+  // PATCH: valid catalog object updates and strips extra fields
+  const patchValidRes = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', {
+    model: { provider: 'pi-test', modelId: 'test-reasoning', extraField: 'ignored' },
+  });
+  assert.equal(patchValidRes.status, 200);
+  assert.deepEqual(platform.store.getBot(createdValid.id)?.model, {
+    provider: 'pi-test',
+    modelId: 'test-reasoning',
+  });
+
+  // PATCH: missing model objects return 400 and leave stored model and soul intact
+  const originalSoul = platform.store.readSoul(createdValid.id);
+  const readMemoryText = () => platform.memory.read('bot', platform.store.getBot(createdValid.id)!).text;
+  const seedMemoryRes = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { memory: 'original memory' });
+  assert.equal(seedMemoryRes.status, 200);
+  const originalMemory = readMemoryText();
+  assert.match(originalMemory, /original memory/);
+  for (const tc of invalidCases) {
+    const res = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', {
+      model: tc.model,
+      soul: 'should-not-write',
+      memory: 'should-not-write',
+    });
+    assert.equal(res.status, 400, `expected 400 for PATCH ${tc.label}`);
+    const payload = (await res.json()) as { error: string };
+    assert.match(payload.error, new RegExp(`模型「${tc.label}」不在已配置的模型目录里。可用模型：`));
+    assert.deepEqual(platform.store.getBot(createdValid.id)?.model, {
+      provider: 'pi-test',
+      modelId: 'test-reasoning',
+    });
+    assert.equal(platform.store.readSoul(createdValid.id), originalSoul);
+    assert.equal(readMemoryText(), originalMemory);
+  }
+
+  // Malformed objects (missing field, empty strings) are client errors on both routes and leave no trace
+  const malformedModels = [{ provider: 'pi-test' }, { modelId: 'test-plain' }, { provider: '', modelId: '' }];
+  for (const model of malformedModels) {
+    const label = JSON.stringify(model);
+    const created = await jsonReq('/api/bots', 'POST', { name: 'Malformed', id: 'malformed-model-bot', model });
+    assert.equal(created.status, 400, `expected 400 for POST ${label}`);
+    assert.equal(platform.store.getBot('malformed-model-bot'), undefined);
+    const patched = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { model });
+    assert.equal(patched.status, 400, `expected 400 for PATCH ${label}`);
+    assert.deepEqual(platform.store.getBot(createdValid.id)?.model, {
+      provider: 'pi-test',
+      modelId: 'test-reasoning',
+    });
+  }
+
+  // PATCH: unknown string keeps existing behavior (200, resolves to undefined)
+  const patchUnknownStrRes = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { model: 'nope/x' });
+  assert.equal(patchUnknownStrRes.status, 200);
+  assert.equal(platform.store.getBot(createdValid.id)?.model, undefined);
+
+  // PATCH: null and empty string still clear model
+  const restoreForNull = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', {
+    model: { provider: 'pi-test', modelId: 'test-plain' },
+  });
+  assert.equal(restoreForNull.status, 200);
+  const patchNullRes = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { model: null });
+  assert.equal(patchNullRes.status, 200);
+  assert.equal(platform.store.getBot(createdValid.id)?.model, undefined);
+
+  const restoreForEmpty = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', {
+    model: { provider: 'pi-test', modelId: 'test-plain' },
+  });
+  assert.equal(restoreForEmpty.status, 200);
+  const patchEmptyRes = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { model: '' });
+  assert.equal(patchEmptyRes.status, 200);
+  assert.equal(platform.store.getBot(createdValid.id)?.model, undefined);
 });
