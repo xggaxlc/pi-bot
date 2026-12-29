@@ -286,15 +286,11 @@ function renderLineContent(
         className="min-w-0 flex-1"
         data-line-kind="whitespace"
         title={label}
-        aria-label={label}
       >
         <span aria-hidden="true" className="select-none opacity-65">
           {symbols}
         </span>
-        <span
-          aria-hidden="true"
-          className="ml-2 select-none whitespace-nowrap font-sans text-[10px] opacity-60"
-        >
+        <span className="ml-2 select-none whitespace-nowrap font-sans text-[10px] opacity-60">
           {label}
         </span>
       </span>

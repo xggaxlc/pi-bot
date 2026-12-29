@@ -235,7 +235,11 @@ test('SafetyApprovalCard：edit diff 区分空行与单空格行（正反方向 
     assert.ok(fwdRows[2]!.html.includes('data-line-kind="whitespace"'), '正向新增行应标识为纯空白行');
     assert.ok(fwdRows[2]!.html.includes('␣'), '单空格行应显示可见标记 ␣');
     assert.ok(fwdRows[2]!.html.includes('title="仅含空白（1 个空格）"'), '单空格行应提供 title 说明');
-    assert.ok(fwdRows[2]!.html.includes('aria-label="仅含空白（1 个空格）"'), '单空格行应提供 aria-label 说明');
+    assert.match(
+      fwdRows[2]!.html,
+      /<span(?![^>]*aria-hidden)[^>]*>仅含空白（1 个空格）<\/span>/,
+      '单空格行的说明应是读屏可读的正文，不能 aria-hidden',
+    );
 
     const revRows = extractDiffRows(revHtml);
     assert.deepEqual(
@@ -505,7 +509,8 @@ test('Real Chrome readability: 文件审批空行与纯空白行在桌面/手机
     ]) {
       await page.setViewport(vp.width, vp.height, vp.mobile);
       await page.navigate(pathToFileURL(htmlFile).href);
-      await page.waitFor('document.readyState === "complete"');
+      // 等最后一个用例节点出现：只等 readyState 会把浏览器错误页也当成加载成功。
+      await page.waitFor(`document.readyState === "complete" && document.querySelector('[data-case="dark-fwd"] [data-line-kind]')`);
 
       const report = await page.evaluate<{
         pageOverflow: boolean;
