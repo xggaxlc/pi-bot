@@ -1087,3 +1087,47 @@ test('主对话：平台安全规则拒绝 ACP 工具调用时在对话里写提
     runner.dispose();
   }
 });
+
+test('工具被平台规则拦截后智能体自行中止：记失败并带原因；用户在审批卡点拒绝后中止仍算取消', async () => {
+  const run = async (conversationId: string, verdict: Record<string, unknown>, approvalStatus?: string) => {
+    const { conversation, entries } = fakeConversation();
+    const services = {
+      db: { audit: () => {}, getApproval: () => ({ id: 'ap-1', status: approvalStatus }) },
+      evaluateCall: async () => verdict,
+      requestApproval: async () => false,
+      deferApproval: async () => ({ status: 'pending', approval: { id: 'ap-1' } }),
+    };
+    const runner = makeRunner(
+      async (options) => {
+        const handler = (options as unknown as { onPermissionRequest: (params: unknown) => Promise<unknown> }).onPermissionRequest;
+        const res = await handler({
+          sessionId: 's1',
+          options: [
+            { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+          ],
+          toolCall: { toolCallId: 'tc-1', kind: 'execute', rawInput: { command: 'echo hi' } },
+        });
+        assert.deepEqual(res, { outcome: { outcome: 'selected', optionId: 'reject' } });
+        return { text: '', sessionId: 's1', stopReason: 'cancelled' };
+      },
+      { id: 'bot-a', name: 'A', acpAgentId: 'agent-x' },
+      {},
+      { services: () => services },
+    );
+    const bridge = (runner as unknown as { bridge?: { getOrCreateSessionServers: () => Promise<unknown> } }).bridge;
+    if (bridge) bridge.getOrCreateSessionServers = async () => undefined as never;
+    try {
+      return { outcome: await runner.runWorkerTurn(workerInput(conversation, conversationId)), entries };
+    } finally {
+      runner.dispose();
+    }
+  };
+
+  const denied = await run('c-deny-then-cancel', { decision: 'deny', capability: 'shell', reason: '测试规则不允许。' });
+  assert.equal(denied.outcome.status, 'failed');
+  assert.match(denied.outcome.error ?? '', /平台安全规则拦截了工具调用（bash）：测试规则不允许。智能体随后中止了本轮，不是用户取消/);
+
+  const refused = await run('c-user-deny-then-cancel', { decision: 'ask', capability: 'shell', reason: '要问' }, 'denied');
+  assert.equal(refused.outcome.status, 'cancelled');
+});

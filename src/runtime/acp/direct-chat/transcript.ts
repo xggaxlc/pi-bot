@@ -323,6 +323,13 @@ export class AcpTurnTranscript {
     return { ok: false, text: fullText, cancelled: true };
   }
 
+  /** 智能体自行中止：先把还没落盘的工具和正文按中断保留，再写失败原因。 */
+  async finalizeAgentAbort(message: string): Promise<DirectTurnResult> {
+    this.flushRemainingTools(Date.now(), true);
+    this.flushTextSegment();
+    return this.finalizeError(message);
+  }
+
   async finalizeError(message: string): Promise<DirectTurnResult> {
     const now = Date.now();
     this.flushRemainingTools(now, true);

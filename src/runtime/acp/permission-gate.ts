@@ -159,7 +159,9 @@ export interface AcpPermissionGateInput {
    * Kept apart from `onBackgroundDeny`: a policy denial is not "nobody is watching", and logging it as such lies.
    * May return a Promise; the gate awaits it before answering the agent so a conversation notice finishes writing.
    */
-  onPolicyDeny?: (displayTool: string) => void | Promise<void>;
+  onPolicyDeny?: (displayTool: string, reason?: string) => void | Promise<void>;
+  /** Called when the approval card was denied (not timed out / aborted), so a follow-up agent abort stays a user decision. */
+  onApprovalDenied?: () => void;
   /** Called only after interactive user approval succeeds for a trusted platform MCP tool. */
   onPlatformToolApproved?: (tool: string, args: Record<string, unknown>, meta?: { approvalId?: string }) => void;
 }
@@ -671,11 +673,11 @@ export function createAcpPermissionHandler(
       const allowOnce = !input.background && shouldPassRemoteFilePrecheckToBridge({
         trustedPlatformTool: info.trustedPlatformTool, trustedPlatformToolFromTitleOnly: info.trustedPlatformToolFromTitleOnly,
         unexpectedPlatformShell: info.unexpectedPlatformShell, hasNonPlatformShellSignal: info.hasNonPlatformShellSignal,
-        hasWrapperShellAnomaly: info.hasWrapperShellAnomaly, isUnwrappedDeferred: Boolean(info.unwrappedDeferred),
+        hasWrapperShellAnomaly: info.hasWrapperShellAnomaly,
         forceAsk: Boolean(mapped.forceAsk), evalTool: mapped.evalTool, evalArgs: mapped.evalArgs, verdictRefused: verdict.refused,
       }) ? options.find((opt) => opt.kind === 'allow_once') : undefined;
       if (allowOnce) return { outcome: { outcome: 'selected', optionId: allowOnce.optionId } };
-      await Promise.resolve(input.onPolicyDeny?.(mapped.displayTool));
+      await Promise.resolve(input.onPolicyDeny?.(mapped.displayTool, verdict.refused ?? verdict.reason));
       return selectRejectPermissionOutcome(options);
     }
     // `workspace_edits`：只对「原生编辑类工具 + 目标都在窄 cwd 内 + 非受保护 Git 路径 + 无未识别越界路径」自动放行。
@@ -778,6 +780,7 @@ export function createAcpPermissionHandler(
     if (decision.status === 'aborted') {
       return { outcome: { outcome: 'cancelled' } };
     }
+    if (decision.status === 'denied') input.onApprovalDenied?.();
     return selectRejectPermissionOutcome(options);
   };
 }
