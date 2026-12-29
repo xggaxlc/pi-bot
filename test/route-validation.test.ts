@@ -664,10 +664,16 @@ test('POST /api/bots and PATCH /api/bots/:id strictly validate object model refs
 
   // PATCH: missing model objects return 400 and leave stored model and soul intact
   const originalSoul = platform.store.readSoul(createdValid.id);
+  const readMemoryText = () => platform.memory.read('bot', platform.store.getBot(createdValid.id)!).text;
+  const seedMemoryRes = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { memory: 'original memory' });
+  assert.equal(seedMemoryRes.status, 200);
+  const originalMemory = readMemoryText();
+  assert.match(originalMemory, /original memory/);
   for (const tc of invalidCases) {
     const res = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', {
       model: tc.model,
       soul: 'should-not-write',
+      memory: 'should-not-write',
     });
     assert.equal(res.status, 400, `expected 400 for PATCH ${tc.label}`);
     const payload = (await res.json()) as { error: string };
@@ -677,6 +683,22 @@ test('POST /api/bots and PATCH /api/bots/:id strictly validate object model refs
       modelId: 'test-reasoning',
     });
     assert.equal(platform.store.readSoul(createdValid.id), originalSoul);
+    assert.equal(readMemoryText(), originalMemory);
+  }
+
+  // Malformed objects (missing field, empty strings) are client errors on both routes and leave no trace
+  const malformedModels = [{ provider: 'pi-test' }, { modelId: 'test-plain' }, { provider: '', modelId: '' }];
+  for (const model of malformedModels) {
+    const label = JSON.stringify(model);
+    const created = await jsonReq('/api/bots', 'POST', { name: 'Malformed', id: 'malformed-model-bot', model });
+    assert.equal(created.status, 400, `expected 400 for POST ${label}`);
+    assert.equal(platform.store.getBot('malformed-model-bot'), undefined);
+    const patched = await jsonReq(`/api/bots/${createdValid.id}`, 'PATCH', { model });
+    assert.equal(patched.status, 400, `expected 400 for PATCH ${label}`);
+    assert.deepEqual(platform.store.getBot(createdValid.id)?.model, {
+      provider: 'pi-test',
+      modelId: 'test-reasoning',
+    });
   }
 
   // PATCH: unknown string keeps existing behavior (200, resolves to undefined)
