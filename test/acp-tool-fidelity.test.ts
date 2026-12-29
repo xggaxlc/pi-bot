@@ -539,7 +539,7 @@ test('回归-阻断2与3：terminal_output_delta 整段脱敏折叠长 base64/�
   assert.equal(toolById(toolEntries, 'same-delta-cmd').output, 'x\nx\n', '相邻两段相同内容的真实 stdout delta 都必须保留');
 });
 
-test('#29-1：非终态 delta 帧事件不下发 output，终态帧恰好带一次完整结果', async () => {
+test('输出上限-1：非终态 delta 帧事件不下发 output，终态帧恰好带一次完整结果', async () => {
   const tracker = createToolResultFidelityTracker();
   const call = (over: Record<string, unknown>) => tracker.toolCallUpdateEvent(
     { type: 'tool_call_update', callId: 'inc-1', ...over } as any,
@@ -567,7 +567,7 @@ test('#29-1：非终态 delta 帧事件不下发 output，终态帧恰好带一�
   assert.equal(toolById(toolEntries, 'delta-e2e').output, 'part-1|part-2');
 });
 
-test('#29-2：4MB / 1000 块大输出与 terminal_output 快照均限制为头 4K + 尾 12K，所有事件输出总量有界', () => {
+test('输出上限-2：4MB / 1000 块大输出与 terminal_output 快照均限制为头 4K + 尾 12K，所有事件输出总量有界', () => {
   const buildRun = (callId: string) => {
     const tracker = createToolResultFidelityTracker();
     tracker.toolCallEvents(
@@ -621,7 +621,7 @@ test('#29-2：4MB / 1000 块大输出与 terminal_output 快照均限制为头 4
   assert.ok(snapOut.includes('省略'), '快照超出部分也应有省略说明');
 });
 
-test('#29-3：中文与 emoji 跨头尾截断边界不出现乱码（无 U+FFFD、无落单代理项）', () => {
+test('输出上限-3：中文与 emoji 跨头尾截断边界不出现乱码（无 U+FFFD、无落单代理项）', () => {
   const tracker = createToolResultFidelityTracker();
   tracker.toolCallEvents(
     { type: 'tool_call', callId: 'zh-1', title: 'zh', kind: 'execute', status: 'in_progress', rawInput: { command: 'zh' } },
