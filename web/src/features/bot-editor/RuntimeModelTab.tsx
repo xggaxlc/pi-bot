@@ -2,13 +2,14 @@ import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useI18n } from '../../lib/i18n';
 import { FallbackModelField } from '../../components/FallbackModelField';
-import type { BotConfig } from '../../types';
+import type { BotConfig, ModelInfo } from '../../types';
 import { Surface } from '../../ui/Surface';
 import { BOT_CONCURRENCY_MAX, BOT_CONCURRENCY_MIN, type BotCodemodeChoice } from './useEditBotForm';
 
 interface RuntimeModelTabProps {
   active: boolean;
   bot: BotConfig | null;
+  models?: readonly ModelInfo[];
   globalModel: string;
   fallbackDraft: string;
   fallbackError: string;
@@ -32,6 +33,7 @@ interface RuntimeModelTabProps {
 export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
   active,
   bot,
+  models,
   globalModel,
   fallbackDraft,
   fallbackError,
@@ -85,6 +87,7 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
 
         <FallbackModelField
           value={fallbackDraft}
+          models={models}
           error={fallbackError}
           onChange={onFallbackChange}
         />

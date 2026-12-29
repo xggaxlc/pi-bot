@@ -386,15 +386,20 @@ test('saveBotFromEditor: settings 为 null 时跳过设置 PUT，只 PATCH + 回
   assert.deepEqual(ops, ['patchBot', 'readBot']);
 });
 
-test('RuntimeModelTab: 设置读取失败时展示提示（#1002）', async () => {
+test('RuntimeModelTab: 设置读取失败时展示提示（#1002），备用模型按目录分组下拉且 ACP 分支隐藏', async () => {
   const { RuntimeModelTab } = await importWeb<{ RuntimeModelTab: any }>('features/bot-editor/RuntimeModelTab');
   const { t } = await importWeb<{ t: (key: string) => string }>('lib/i18n');
+  const models = [
+    { provider: 'openai', id: 'gpt-4o-mini', name: 'GPT-4o mini', thinkingLevels: ['off', 'low', 'medium'] },
+    { provider: 'anthropic', id: 'claude-3-5-sonnet', name: 'Claude 3.5 Sonnet', thinkingLevels: ['off', 'low', 'medium', 'high'] },
+  ];
   const html = await renderUi(
     h(RuntimeModelTab, {
       active: true,
       bot: { id: 'bot-a', name: 'A' },
+      models,
       globalModel: '',
-      fallbackDraft: '',
+      fallbackDraft: 'openai/gpt-4o-mini',
       fallbackError: '',
       onFallbackChange: () => {},
       concurrencyDraft: '',
@@ -414,6 +419,35 @@ test('RuntimeModelTab: 设置读取失败时展示提示（#1002）', async () =
   );
   assert.ok(html.includes('role="status"'), '设置读取失败应有状态提示');
   assert.ok(html.includes(t('dialogs.botEditor.settingsLoadFailed')));
+  assert.match(html, /<select[^>]*id="edit-bot-fallback-model"/, '备用模型应渲染为 select');
+  assert.ok(html.includes('<optgroup label="OpenAI API">'));
+  assert.match(html, /<option value="openai\/gpt-4o-mini"[^>]*selected=""/);
+
+  const acpHtml = await renderUi(
+    h(RuntimeModelTab, {
+      active: true,
+      bot: { id: 'bot-acp', name: 'ACP', acpAgentId: 'codex' },
+      models,
+      globalModel: '',
+      fallbackDraft: '',
+      fallbackError: '',
+      onFallbackChange: () => {},
+      concurrencyDraft: '',
+      onConcurrencyChange: () => {},
+      settingsLoadFailed: false,
+      globalConcurrency: 6,
+      globalShowThinking: true,
+      showThinkingDraft: 'inherit',
+      onShowThinkingChange: () => {},
+      globalShowTools: false,
+      showToolsDraft: 'inherit',
+      onShowToolsChange: () => {},
+      globalCodemodeEnabled: false,
+      codemodeDraft: 'inherit',
+      onCodemodeChange: () => {},
+    }),
+  );
+  assert.equal(acpHtml.includes('id="edit-bot-fallback-model"'), false, 'ACP Bot 不应展示原生备用模型选择');
 });
 
 test('useEditBotForm: concurrency constants match backend settings spec', () => {

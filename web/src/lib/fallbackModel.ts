@@ -25,7 +25,7 @@ export const FALLBACK_MODEL_EXAMPLE = 'home/opencode-go/deepseek-v4.1-flash';
 export const FALLBACK_MODEL_HINTS: readonly string[] = [
   '只在新会话里生效：主模型服务不可用时（比如一直返回 503），新开的会话改用它；已经在聊的对话不会中途换模型。',
   '额度用完、鉴权失败不会切：换一个模型救不了这两种情况，先把主模型的额度或密钥修好。',
-  `填 provider/modelId，例如 ${FALLBACK_MODEL_EXAMPLE}。留空 = 不启用备用模型。`,
+  '从列表选择备用模型；选「不启用」表示关闭。',
 ];
 
 /**
@@ -139,6 +139,6 @@ export function getFallbackModelHints(): readonly string[] {
   return [
     t('dialogs.fallback.hint1'),
     t('dialogs.fallback.hint2'),
-    t('dialogs.fallback.hint3', { example: FALLBACK_MODEL_EXAMPLE }),
+    t('dialogs.fallback.hint3'),
   ];
 }
