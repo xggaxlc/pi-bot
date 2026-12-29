@@ -806,3 +806,22 @@ test('回归-#1195-端到端：首帧即 completed/failed 落库与 formatThread
     assert.equal(singleProj.toolName, twoProj.toolName, `${singleId} 与 ${twoId} 展示 toolName 应一致`);
   }
 });
+
+test('回归-#1195-首字耗时：首帧即终态且带正文的工具仍触发 onFirstChunk', () => {
+  const tracker = createToolResultFidelityTracker();
+  const projector = new AcpStreamProjector({ onLiveUpdate: () => {}, isCurrentRun: () => true });
+  const run = {
+    botId: 'bot-1', queue: [], partial: '', partialThinking: '',
+    toolOrder: [] as string[], toolsById: new Map<string, any>(),
+  };
+  let firstChunks = 0;
+  const events = tracker.toolCallEvents(
+    { type: 'tool_call', callId: 'ff-ttft', title: 'echo OK', status: 'completed' },
+    { sessionUpdate: 'tool_call', toolCallId: 'ff-ttft', status: 'completed', content: textBlock('OK') },
+  );
+  for (const ev of events) {
+    projector.applyUpdate('conv-1', run as any, ev as any, () => { firstChunks += 1; });
+  }
+  assert.equal(run.toolsById.get('ff-ttft')?.output, 'OK');
+  assert.equal(firstChunks, 1, '本轮首个事件是终态工具时必须记首字时间');
+});
