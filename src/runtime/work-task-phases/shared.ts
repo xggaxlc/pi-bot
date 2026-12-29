@@ -11,7 +11,9 @@ import {
   PROVIDER_ERROR_REASON,
   TURN_LIMIT_REASON,
   UNKNOWN_REASON,
+  failureCopy,
   parseTurnLimitTurns,
+  truncateFailureText,
 } from '../turn-limit.js';
 import {
   timeoutMsOf,
@@ -51,6 +53,7 @@ export const WORK_DRAIN_POLL_MS = 2_000;
 export const TASK_FAILED_NO_RESULT = '运行未产出结果';
 export const TASK_TIMEOUT_TEXT = '任务执行超时';
 export const SUBAGENT_TIMEOUT_TEXT = '分身执行超时';
+export const SUBAGENT_NO_TEXT = '分身没有产出文本';
 export const EMPTY_FINAL_CONTINUE_PROMPT = '上一轮没有给出结果，请继续；已完成就写出结论。';
 export { EMPTY_FINAL_ERROR };
 
@@ -224,6 +227,43 @@ export function terminalWriteOf(workId: string, checkpoint: ReportCheckpoint, at
     default:
       return { ...base, error: checkpoint.error, failureReason: checkpoint.failureReason || UNKNOWN_REASON };
   }
+}
+
+/**
+ * 分身失败时的 `error` 文案：复用工单的 `settleCarryOf` / `failureCopy`（带 `after` 下界），
+ * 但**只返回文案字符串**，不把 `failureReason` / `errorText` 写进分身 checkpoint 或账本。
+ */
+export async function subagentFailureError(
+  deps: WorkTaskDeps,
+  conversationId: string,
+  settled: SettledSubmissionRecord | undefined,
+  ctx: Context,
+  answerAfter?: EntryId,
+): Promise<string> {
+  const carry = await settleCarryOf(deps, conversationId, settled, ctx, answerAfter);
+  if (carry.failureReason === TURN_LIMIT_REASON) {
+    const maxTurns = await deps.maxTurnsOf?.(conversationId);
+    return failureCopy({ ...carry, maxTurns })?.error ?? SUBAGENT_NO_TEXT;
+  }
+  if (carry.failureReason === PROVIDER_ERROR_REASON) {
+    return failureCopy(carry)?.error ?? SUBAGENT_NO_TEXT;
+  }
+  return SUBAGENT_NO_TEXT;
+}
+
+/** `drain` 已经读到的本轮供应商原文 → 与工单同源的 `error` 文案；无原文时用分身原兜底。 */
+export function subagentProviderErrorCopy(providerError: string): string {
+  if (!providerError) return SUBAGENT_NO_TEXT;
+  return failureCopy({ failureReason: PROVIDER_ERROR_REASON, errorText: providerError })?.error ?? SUBAGENT_NO_TEXT;
+}
+
+/**
+ * ACP 分身失败的 `outcome.error` 文案：ACP 错误不一定是模型供应商错误（也可能是超时或运行时异常），
+ * 不套「模型服务出错：」前缀，只按 `failureCopy` 的截断口径折叠空白并限到 `FAILURE_TEXT_LIMIT`。
+ */
+export function subagentAcpErrorCopy(error: string | undefined): string {
+  const text = (error ?? '').trim();
+  return text ? truncateFailureText(text) : SUBAGENT_NO_TEXT;
 }
 
 /** 收尾：写 harness 终态。 */

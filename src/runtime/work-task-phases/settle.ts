@@ -34,6 +34,7 @@ import {
   reportFromRun,
   sessionProbeOf,
   stopSession,
+  subagentProviderErrorCopy,
   terminalWriteOf,
   finish,
   deliveryOf,
@@ -199,7 +200,7 @@ async function drainSubagent(
     reportFromRun(checkpoint, {
       status,
       result,
-      error: status === 'failed' ? '分身没有产出文本' : '',
+      error: status === 'failed' ? subagentProviderErrorCopy(providerError) : '',
     }),
   );
 }
