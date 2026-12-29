@@ -172,7 +172,7 @@ fs.writeFileSync(
 process.env.PI_MODELS_PATH = path.join(home, '.pi', 'agent', 'models.json');
 
 const { platform } = await import('../src/server.js');
-const { buildExtensions, TOOL_SEARCH_TRUNCATED_HINT } = await import('../src/plugins/index.js');
+const { buildExtensions, matchOfferedTools, TOOL_SEARCH_TRUNCATED_HINT } = await import('../src/plugins/index.js');
 const { mcpTools, sanitizeMcpToolName } = await import('../src/plugins/mcp.js');
 
 const extensions = buildExtensions(platform);
@@ -478,5 +478,73 @@ test('真 harness：先加载 mcp_demo_Data_Sync 再搜 mcp_demo_data_sync（及
     await runCase('CASE-HARNESS-REV', lowerName, upperName);
   } finally {
     mcpTools.splice(prevLen);
+  }
+});
+
+test('matchOfferedTools：大小写完全相等的候选优先于仅忽略大小写变体 (#1216)', () => {
+  const upperName = sanitizeMcpToolName('demo', 'Data_Sync');
+  const lowerName = sanitizeMcpToolName('demo', 'data_sync');
+  const upper = stubTool(upperName, `sync upper payload (alias of ${lowerName})`);
+  const lower = stubTool(lowerName, 'sync lower payload');
+
+  // 即使前者在顺序和 description 关键词加分上都占优，精确大小写匹配也必须排第一并在 limit=1 时命中。
+  assert.deepEqual(matchOfferedTools(lowerName, [upper, lower], 1), [
+    { name: lowerName, firstLine: 'sync lower payload' },
+  ]);
+  assert.deepEqual(matchOfferedTools(`  ${lowerName}  `, [upper, lower], 1), [
+    { name: lowerName, firstLine: 'sync lower payload' },
+  ]);
+
+  // 交换顺序并查询另一精确名。
+  assert.deepEqual(matchOfferedTools(upperName, [lower, upper], 1), [
+    { name: upperName, firstLine: `sync upper payload (alias of ${lowerName})` },
+  ]);
+
+  // 无精确大小写匹配时保留原有按分数和原顺序排序（upper 因 description 命中更高分；同分时靠前优先）。
+  const upperPlain = stubTool(upperName, 'sync upper payload');
+  assert.deepEqual(matchOfferedTools('MCP_DEMO_DATA_SYNC', [upperPlain, lower], 1), [
+    { name: upperName, firstLine: 'sync upper payload' },
+  ]);
+  assert.deepEqual(matchOfferedTools('MCP_DEMO_DATA_SYNC', [lower, upperPlain], 1), [
+    { name: lowerName, firstLine: 'sync lower payload' },
+  ]);
+});
+
+test('tool_search 两个大小写变体均已加载时，精确搜索 limit=1 只提示大小写完全相等的工具 (#1216)', async () => {
+  const upperName = sanitizeMcpToolName('demo', 'Data_Sync');
+  const lowerName = sanitizeMcpToolName('demo', 'data_sync');
+  const upper = stubTool(upperName, 'sync upper payload');
+  const lower = stubTool(lowerName, 'sync lower payload');
+
+  const bulletLines = (text: string) => text.split('\n').filter((line) => line.startsWith('- '));
+
+  for (const [label, offeredVariants] of [
+    ['[upper, lower]', [upper, lower]],
+    ['[lower, upper]', [lower, upper]],
+  ] as const) {
+    const api = fakeApi({ tools: [toolSearch, bash, ...offeredVariants], deferred: [browserNetwork] });
+
+    for (const [query, other] of [
+      [lowerName, upperName],
+      [upperName, lowerName],
+    ] as const) {
+      const res = await toolSearch.execute({ query, limit: 1 }, api, ctx);
+      assert.equal(res.control, undefined, `${label} query=${query}: 已加载工具不得返回 control`);
+      assert.deepEqual(loadedOf(res), [], `${label} query=${query}: 不得载入新工具`);
+      const text = textResult(res);
+      assert.match(text, /未找到新的延迟工具，但以下工具已在当前可用工具列表中，可直接调用（无需 tool_search）：/);
+      const bullets = bulletLines(text);
+      assert.equal(bullets.length, 1, `${label} query=${query} limit=1 只应提示 1 个工具，实际：${JSON.stringify(bullets)}`);
+      assert.ok(bullets[0].startsWith(`- ${query}: `), `${label} query=${query} 应命中精确项，实际：${bullets[0]}`);
+      assert.equal(text.includes(`- ${other}:`), false, `${label} query=${query} 不得提示错误变体 ${other}`);
+    }
+
+    // 不传 limit 时精确项也应排在首位。
+    const defaultRes = await toolSearch.execute({ query: lowerName }, api, ctx);
+    const defaultBullets = bulletLines(textResult(defaultRes));
+    assert.ok(
+      defaultBullets[0]?.startsWith(`- ${lowerName}: `),
+      `${label} 默认 limit 首条应为精确项 ${lowerName}，实际：${JSON.stringify(defaultBullets)}`,
+    );
   }
 });
