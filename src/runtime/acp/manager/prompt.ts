@@ -56,8 +56,8 @@ import {
   worseAcpUsageStatus,
   type AcpUsageStatus,
 } from '../usage-normalize.js';
+import { applySessionModelOverride } from './model-selection.js';
 import { createToolResultFidelityTracker } from '../tool-result-fidelity.js';
-import { selectSessionModel } from './model-selection.js';
 import { log, SESSION_LOAD_SLOW_MESSAGE, withSlowStatusHint } from './shared.js';
 import { spawnAndInitialize } from './probe.js';
 import type { AcpClientManagerState } from './internal.js';
@@ -399,44 +399,7 @@ export async function executePromptTurn(
       entry.idleTimer = undefined;
     }
 
-    const requestedModel = input.model?.trim() || config.defaultModel?.trim();
-    // 名字只认调用方给的：缓存里的名字来自别的会话，拿来匹配会把热会话切到另一个模型。
-    const selection = selectSessionModel(entry, requestedModel, input.model?.trim() ? input.modelName : undefined);
-    const targetModel = selection.targetModel;
-    if (targetModel && entry.modelConfigId && targetModel !== entry.appliedModel && !input.signal?.aborted) {
-      try {
-        const modelRes = await runWithTimeout(state.probeTimeoutMs, (signal) =>
-          entry.connection.agent.request(
-            AGENT_METHODS.session_set_config_option,
-            { sessionId: entry.sessionId, configId: entry.modelConfigId!, value: targetModel },
-            { cancellationSignal: input.signal ? AbortSignal.any([signal, input.signal]) : signal, stopWaitingOnCancel: true },
-          ),
-        );
-        if (Array.isArray(modelRes?.configOptions)) {
-          const updated = parseConfigOptions(modelRes.configOptions);
-          entry.modelConfigId = updated.modelConfigId ?? entry.modelConfigId;
-          entry.thinkingConfigId = updated.thinkingConfigId;
-          entry.thinkingLevels = updated.thinkingLevels;
-          if (updated.models.length > 0) entry.models = updated.models;
-          entry.appliedModel = updated.currentModel ?? targetModel;
-          entry.appliedThinkingLevel = updated.currentThinkingLevel;
-          state.statusCache.syncFromSession(entry.agentId, entry.init, updated, undefined, undefined, entry.customPath);
-        } else {
-          entry.appliedModel = targetModel;
-        }
-      } catch (error) {
-        if (input.signal?.aborted) {
-          // Aborted while applying config: proceed straight to the cancel-ordered prompt path.
-        } else log.warn(
-          `ACP agent "${entry.agentId}" rejected model "${targetModel}" (keeping "${
-            entry.appliedModel ?? entry.initialModel ?? 'session default'
-          }"):`,
-          error,
-        );
-      }
-    }
-
-    if (!input.signal?.aborted) input.onModelResolved?.(selection.fallbackFrom(entry.appliedModel ?? entry.initialModel));
+    const { targetModel, requestedModel } = await applySessionModelOverride(state, entry, config, input);
 
     const supportsThinking = Boolean(entry.thinkingConfigId && entry.thinkingLevels.length > 0);
     const requestedThinking = supportsThinking

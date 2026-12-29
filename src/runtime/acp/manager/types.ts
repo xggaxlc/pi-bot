@@ -50,6 +50,8 @@ export interface AcpRunPromptInput {
   modelName?: string;
   /** 每轮选定模型后调用一次；`undefined` 表示用上了所选模型。 */
   onModelResolved?: (fallback: AcpModelFallback | undefined) => void;
+  /** 为 true 时，指定模型不可用或切换被拒将直接抛 `AcpClientError('invalid_model')`，不静默回退。 */
+  strictModel?: boolean;
   thinkingLevel?: string;
   timeoutSec?: number;
   maxWallClockSec?: number;

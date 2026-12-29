@@ -123,8 +123,25 @@ export function dataRoot(): string {
 }
 
 /**
+ * 会话文档里是否指定了模型。分身 / swarm 成员会把继承来的占位 `'default'` 写进文档，不算指定；
+ * 定时任务只在用户选了模型时才写，`'default'` 就是智能体列表里的那一项，必须照用。
+ */
+export function hasExplicitAcpThreadModel(
+  sessionKind: AcpBridgeSessionKind,
+  agentId: string,
+  threadDoc?: { model?: { provider?: string; modelId?: string } },
+): boolean {
+  return (
+    threadDoc?.model?.provider === `acp:${agentId}` &&
+    typeof threadDoc.model.modelId === 'string' &&
+    Boolean(threadDoc.model.modelId.trim()) &&
+    (sessionKind === 'routine' || threadDoc.model.modelId.trim() !== 'default')
+  );
+}
+
+/**
  * 解析本轮 ACP 执行使用的模型与思考等级：
- * - `subagent` 与 `swarm` 成员会话优先读取 `app.thread` 里的覆写（`provider === acp:<agentId>` 且非 `'default'`）；
+ * - `subagent`、`swarm` 成员与 `routine` 定时执行会话优先读取 `app.thread` 里的覆写（见 `hasExplicitAcpThreadModel`）；
  * - 若目标模型探测到的 `thinkingLevels` 显式为空数组（不支持思考等级），不回退到 Bot 的 `acpThinkingLevel`。
  */
 export function resolveTurnAcpModelAndThinking(params: {
@@ -132,17 +149,24 @@ export function resolveTurnAcpModelAndThinking(params: {
   agentId: string;
   bot: { acpModel?: string; acpModelPin?: AcpModelPin; acpThinkingLevel?: string };
   threadDoc?: { model?: { provider?: string; modelId?: string }; modelName?: string; thinkingLevel?: string };
-  acpStatus?: { models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }> };
-}): { acpModel?: string; acpModelName?: string; acpThinkingLevel?: string; noThinkingSupported: boolean } {
+  acpStatus?: {
+    models?: ReadonlyArray<{ id: string; name?: string; thinkingLevels?: ReadonlyArray<unknown> }>;
+    defaultModel?: string;
+    initialModel?: string;
+    defaultThinkingLevel?: string;
+  };
+}): {
+  acpModel?: string;
+  acpModelName?: string;
+  acpThinkingLevel?: string;
+  noThinkingSupported: boolean;
+} {
   const { sessionKind, agentId, bot, threadDoc, acpStatus } = params;
-  const useThreadOverride = sessionKind === 'subagent' || sessionKind === 'swarm';
+  const useThreadOverride =
+    sessionKind === 'subagent' || sessionKind === 'swarm' || sessionKind === 'routine';
   const threadModelId =
-    useThreadOverride &&
-    threadDoc?.model?.provider === `acp:${agentId}` &&
-    typeof threadDoc.model.modelId === 'string' &&
-    threadDoc.model.modelId.trim() &&
-    threadDoc.model.modelId.trim() !== 'default'
-      ? threadDoc.model.modelId.trim()
+    useThreadOverride && hasExplicitAcpThreadModel(sessionKind, agentId, threadDoc)
+      ? threadDoc!.model!.modelId!.trim()
       : undefined;
   const threadThinking =
     useThreadOverride &&
@@ -155,7 +179,17 @@ export function resolveTurnAcpModelAndThinking(params: {
     threadModelId && typeof threadDoc?.modelName === 'string' && threadDoc.modelName.trim()
       ? threadDoc.modelName.trim()
       : undefined;
-  const acpModel = useThreadOverride ? (threadModelId ?? bot.acpModel) : bot.acpModel;
+  const routineFallbackModel =
+    sessionKind === 'routine'
+      ? acpStatus?.defaultModel?.trim() || acpStatus?.initialModel?.trim() || undefined
+      : undefined;
+  const routineFallbackThinking =
+    sessionKind === 'routine'
+      ? acpStatus?.defaultThinkingLevel?.trim() || undefined
+      : undefined;
+  const acpModel = useThreadOverride
+    ? (threadModelId ?? bot.acpModel ?? routineFallbackModel)
+    : bot.acpModel;
   // 会话单独指定的模型不归 Bot 的绑定管：用覆写时记下的名字（旧文档没有则只按 id）。
   const acpModelName = threadModelId
     ? threadModelName
@@ -168,7 +202,12 @@ export function resolveTurnAcpModelAndThinking(params: {
     targetModelMeta.thinkingLevels.length === 0;
   const acpThinkingLevel =
     useThreadOverride
-      ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel))
+      ? (noThinkingSupported ? undefined : (threadThinking ?? bot.acpThinkingLevel ?? routineFallbackThinking))
       : bot.acpThinkingLevel;
-  return { acpModel, ...(acpModelName ? { acpModelName } : {}), acpThinkingLevel, noThinkingSupported };
+  return {
+    acpModel,
+    ...(acpModelName ? { acpModelName } : {}),
+    acpThinkingLevel,
+    noThinkingSupported,
+  };
 }

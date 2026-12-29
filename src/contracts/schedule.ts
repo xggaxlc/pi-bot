@@ -1,3 +1,5 @@
+import type { ModelRef, ThinkingLevel } from './bot.js';
+
 /**
  * `watch`（S-f / D182）：时钟与 `every` 同形（`everyMs` = 每 N 分钟一次），语义不同——到点先跑一次**检查**，
  * 检查没内容就把这一档吞掉、不创建主运行。N 就存在这一行上，不进全局 `settings.yaml`。
@@ -123,6 +125,12 @@ export interface ScheduledTask {
   deliver: ScheduledDelivery;
   /** Run context (S-e / D181). Every row written before the column existed reads as `fresh`. */
   context: ScheduledContext;
+  /** 可选的模型覆写（缺席 = 跟随所属 Bot 当前模型）。 */
+  model?: ModelRef;
+  /** ACP 模型选中时的显示名（仅与 `model` 一起使用）。 */
+  modelName?: string;
+  /** 可选的思考等级覆写（缺席 = 跟随所属 Bot 当前思考等级）。 */
+  thinkingLevel?: ThinkingLevel;
 }
 
 /** Execution history row for one trigger of a `ScheduledTask` (`scheduled_task_runs`). */
@@ -152,6 +160,12 @@ export interface ScheduledTaskRun {
   skipReason?: ScheduledRunSkipReason | null;
   /** Set once the wake-up `input` was accepted by the DM (only ever on a `wake` delivery, or via the follow endpoint). */
   wokenAt?: number | null;
+  /** 本次运行实际使用的模型（或失败时计划指定的模型）。 */
+  model?: ModelRef;
+  /** 本次运行对应的 ACP 模型显示名。 */
+  modelName?: string;
+  /** 本次运行实际使用的思考等级。 */
+  thinkingLevel?: ThinkingLevel;
   /**
    * D220：`routine_complete` 的 `notify`（`meta.notify`）。只在模型调过收尾工具时出现；缺席 = 没调，投递按正文空不空。
    */

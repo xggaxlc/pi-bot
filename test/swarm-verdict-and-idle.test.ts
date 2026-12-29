@@ -275,7 +275,7 @@ test('v22 -> v23 migration adds nullable verdict/reviewed_json idempotently and 
     migrateBotDb(db);
     const uv = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
     assert.equal(uv, BOT_DB_SCHEMA_VERSION);
-    assert.equal(BOT_DB_SCHEMA_VERSION, 25);
+    assert.ok(BOT_DB_SCHEMA_VERSION >= 25);
 
     const rows = listSwarmMessageRows(db, 'sw_leg');
     assert.equal(rows.length, 1);

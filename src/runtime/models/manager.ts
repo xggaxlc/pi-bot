@@ -598,6 +598,12 @@ export class ModelManager {
    */
   findModel(ref: ModelRef | string | undefined): Model<Api> | undefined {
     if (!this.runtime || !ref) return undefined;
+    if (
+      (typeof ref === 'string' && ref.trim().toLowerCase().startsWith('acp:')) ||
+      (typeof ref === 'object' && ref.provider?.trim().toLowerCase().startsWith('acp:'))
+    ) {
+      return undefined;
+    }
     const chat = this.runtime.getModels();
     if (typeof ref === 'string') {
       const trimmed = ref.trim();

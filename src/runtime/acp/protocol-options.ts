@@ -41,7 +41,7 @@ export interface AcpTimeoutPartialProgress {
 }
 
 export class AcpClientError extends Error {
-  readonly code: 'not_found' | 'disabled' | 'auth_required' | 'timeout' | 'cancelled' | 'runtime';
+  readonly code: 'not_found' | 'disabled' | 'auth_required' | 'timeout' | 'cancelled' | 'invalid_model' | 'runtime';
   readonly partial?: AcpTimeoutPartialProgress;
 
   constructor(

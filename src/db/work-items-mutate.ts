@@ -251,6 +251,10 @@ export function patchWorkRuntimeMeta(
     assignments.push("'$.model', json(?)");
     params.push(JSON.stringify(model));
   }
+  if (typeof patch.modelName === 'string' && patch.modelName.trim()) {
+    assignments.push("'$.modelName', ?");
+    params.push(patch.modelName.trim());
+  }
   if (patch.thinkingLevel) {
     assignments.push("'$.thinkingLevel', ?");
     params.push(patch.thinkingLevel);
@@ -408,6 +412,19 @@ export function upsertRoutineRow(db: DatabaseSync, run: ScheduledTaskRun): boole
  * 两条语句的列顺序必须一致；各拄一遍不会报错，只会把值写错列（如把 `started_at` 写进 `delivered_at`）。
  * `updated_at` 对运行行是**派生的**：`COALESCE(completed_at, started_at)`（见 `upsertRoutineRow`）。
  */
+function routineRowMetaJson(run: ScheduledTaskRun): string {
+  const payload: Record<string, unknown> = { trigger: routineTrigger(run.trigger) };
+  const model = validModelRef(run.model);
+  if (model) {
+    payload.model = model;
+    if (typeof run.modelName === 'string' && run.modelName.trim()) {
+      payload.modelName = run.modelName.trim();
+    }
+  }
+  if (run.thinkingLevel) payload.thinkingLevel = run.thinkingLevel;
+  return JSON.stringify(payload);
+}
+
 function routineRowValues(run: ScheduledTaskRun): (string | number | null)[] {
   const startedAt = intOrNull(run.startedAt);
   const completedAt = intOrNull(run.completedAt);
@@ -429,7 +446,7 @@ function routineRowValues(run: ScheduledTaskRun): (string | number | null)[] {
     startedAt,
     completedAt ?? startedAt,
     completedAt,
-    JSON.stringify({ trigger: routineTrigger(run.trigger) }),
+    routineRowMetaJson(run),
     intOrNull(run.scheduledAt),
     textOrNull(run.skipReason),
     intOrNull(run.wokenAt),

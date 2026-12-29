@@ -4,6 +4,18 @@ import { bool, obj, opt, str, type Schema } from '@earendil-works/pi-schema';
 export const ROUTINE_DELIVER_DESCRIPTION =
   '送达方式：if_needed（默认，有问题才通知：没事主对话零消息，有事送卡片并叫醒你跟进）/ wake（每次有结果都送卡片并叫醒）/ card（只送卡片，不叫醒）';
 
+const ROUTINE_MODEL_CREATE_DESC =
+  '可选：仅覆写本定时任务后台执行模型，不传则跟随 Bot 当前模型。原生 Bot 传 provider/modelId 或唯一模型 id；ACP Bot 传 <modelId> 或 acp:<agentId>/<modelId>（不可跨引擎）';
+
+const ROUTINE_MODEL_UPDATE_DESC =
+  '可选：新的后台执行模型（原生 provider/modelId 或唯一 id；ACP <modelId> 或 acp:<agentId>/<modelId>）。传空串 "" 可清除覆写、恢复跟随 Bot 当前模型';
+
+const ROUTINE_THINKING_CREATE_DESC =
+  '可选：仅覆写本定时任务后台执行思考等级（off / minimal / low / medium / high / xhigh / max），不传则跟随 Bot 当前等级';
+
+const ROUTINE_THINKING_UPDATE_DESC =
+  '可选：新的思考等级（off / minimal / low / medium / high / xhigh / max）。传空串 "" 可清除覆写、恢复跟随 Bot 当前等级';
+
 export function routineListParameters(): Schema {
   return obj({});
 }
@@ -21,6 +33,8 @@ export function routineCreateParameters(): Schema {
     deleteAfterRun: opt(bool({ description: 'kind=at：跑完自动删除这个定时任务' })),
     context: opt(str({ description: '运行上下文：fresh（默认，每次新会话）/ continue（复用上一次的执行会话）' })),
     deliver: opt(str({ description: ROUTINE_DELIVER_DESCRIPTION })),
+    model: opt(str({ description: ROUTINE_MODEL_CREATE_DESC })),
+    thinkingLevel: opt(str({ description: ROUTINE_THINKING_CREATE_DESC })),
   });
 }
 
@@ -45,6 +59,8 @@ export function routineUpdateParameters(options: RoutineUpdateParameterOptions =
     enabled: opt(bool({ description: 'true 启用 / false 暂停' })),
     deleteAfterRun: opt(bool({ description: 'kind=at：跑完是否自动删除' })),
     deliver: opt(str({ description: options.deliverDescription ?? ROUTINE_DELIVER_DESCRIPTION })),
+    model: opt(str({ description: ROUTINE_MODEL_UPDATE_DESC })),
+    thinkingLevel: opt(str({ description: ROUTINE_THINKING_UPDATE_DESC })),
   });
 }
 

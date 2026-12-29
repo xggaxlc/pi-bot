@@ -122,7 +122,6 @@ test('移除集为空的会话（主对话）：不写 tools、不触发技能�
 
   const dmChange = platform.threadService.agentChangeFor(
     botConfig,
-  createTaskThread,
     { kind: 'dm', title: botConfig.name, depth: 0 },
     { peers: '', remote: '' },
   );

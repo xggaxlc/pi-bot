@@ -23,6 +23,9 @@ const createScheduleSchema = obj(
     deleteAfterRun: opt(bool()),
     context: opt(oneOf(['fresh', 'continue'] as const)),
     deliver: opt(oneOf(['card', 'wake', 'if_needed'] as const)),
+    model: opt(nullable(union([str(), obj({ provider: str(), modelId: str() })]))),
+    modelName: opt(nullable(str())),
+    thinkingLevel: opt(nullable(str())),
   },
   { open: true },
 );
@@ -43,6 +46,9 @@ const updateScheduleSchema = obj(
     deliver: opt(oneOf(['card', 'wake', 'if_needed'] as const)),
     // S-e / D181：更新时允许传 context，由 service 静默忽略。
     context: opt(unknown()),
+    model: opt(nullable(union([str(), obj({ provider: str(), modelId: str() })]))),
+    modelName: opt(nullable(str())),
+    thinkingLevel: opt(nullable(str())),
   },
   { open: true },
 );
@@ -78,6 +84,9 @@ export function registerSchedules(app: Hono, platform: Platform): void {
       // S-e / D181：只有创建能定上下文；`continue` 才复用上一轮的 routine 会话。
       context: body.context,
       deliver: body.deliver,
+      model: body.model,
+      modelName: body.modelName,
+      thinkingLevel: body.thinkingLevel,
       createdBy: 'user',
     });
     if (result.ok === false) return c.json({ error: result.message }, 400);

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Cpu,
   History,
   Pause,
   Pencil,
@@ -26,6 +27,7 @@ import {
   formatShortScheduleTime,
   resolveScheduleVisualState,
 } from './scheduleCardHelpers';
+import { formatScheduleModelSummary } from './ScheduleModelField';
 import { useDetailNow } from './useDetailNow';
 import { useI18n } from '../../lib/i18n';
 
@@ -376,6 +378,16 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
             <div className="font-medium text-[var(--text-primary)] tabular-nums">{lastStatusText}</div>
             <div className="text-[10.5px] text-[var(--text-muted)] tabular-nums">
               {t('ws.sched.totalRuns', { count: schedule.runCount })}
+            </div>
+          </div>
+
+          <div className="space-y-0.5 min-w-0 sm:col-span-2">
+            <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
+              <Cpu className="w-3 h-3 shrink-0" />
+              <span>{t('ws.sched.modelLabel')}</span>
+            </div>
+            <div className="font-medium text-[var(--text-primary)] break-words">
+              {formatScheduleModelSummary(schedule, t)}
             </div>
           </div>
         </section>

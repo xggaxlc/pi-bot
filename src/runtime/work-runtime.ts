@@ -88,8 +88,10 @@ export interface WorkRuntimeDeps {
     conversationId: string;
     model?: import('../domain/types.js').ModelRef;
     modelName?: string;
+    clearModel?: boolean;
     thinkingLevel?: import('../domain/types.js').ThinkingLevel;
     clearThinkingLevel?: boolean;
+    inheritBotThinking?: boolean;
   }): Promise<void>;
   archiveThread(conversationId: string, archived: boolean): Promise<void>;
   releaseApprovals(conversationId: string): void;
@@ -279,7 +281,19 @@ export class WorkRuntime {
         return outcome;
       },
       stampOpenColumns: (columns) => stampOpenColumns(this.deps.db.db, columns),
-      createWorker: async ({ botId, workId, kind, title, runtimeTaskId, model, modelName, thinkingLevel }) => {
+      createWorker: async ({
+        botId,
+        workId,
+        kind,
+        title,
+        runtimeTaskId,
+        model,
+        modelName,
+        clearModel,
+        thinkingLevel,
+        clearThinkingLevel,
+        inheritBotThinking,
+      }) => {
         // 工单的 depth 从行上读（`assignment.ts` 的 `boardTask?.depth ?? 1`）；定时运行 / 分身的行不在
         // `getTask` 的 kind 里，拿不到就是 1（与 `subagent.ts` 的 `depth: 1`、`sched:` 的 `depth: 1` 同值）。
         // 定时运行沿用旧形状：`taskId` 是 `sched:<scheduleId>`（`app.work` 的 routine `open` 已把标题渲染成
@@ -296,7 +310,26 @@ export class WorkRuntime {
         const schedule = run ? this.deps.db.getScheduledTask(run.scheduleId) : undefined;
         if (schedule && schedule.context === 'continue') {
           const reused = await this.reuseRoutineConversation(schedule.id);
-          if (reused !== undefined) return { conversationId: reused };
+          if (reused !== undefined) {
+            if (
+              model !== undefined ||
+              clearModel ||
+              thinkingLevel !== undefined ||
+              clearThinkingLevel ||
+              inheritBotThinking
+            ) {
+              await this.deps.reconfigureWorker?.({
+                conversationId: reused,
+                ...(model !== undefined ? { model } : {}),
+                ...(model !== undefined && modelName ? { modelName } : {}),
+                ...(clearModel ? { clearModel: true } : {}),
+                ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+                ...(clearThinkingLevel ? { clearThinkingLevel: true } : {}),
+                ...(inheritBotThinking ? { inheritBotThinking: true } : {}),
+              });
+            }
+            return { conversationId: reused };
+          }
         }
         const created = await this.deps.createTaskWorkerConversation({
           botId,

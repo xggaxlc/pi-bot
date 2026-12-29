@@ -21,6 +21,8 @@ import {
   formatShortScheduleTime,
   resolveScheduleVisualState,
 } from '../board/scheduleCardHelpers';
+import { formatScheduleModelSummary } from '../board/ScheduleModelField';
+import { formatThinkingLabel } from '../../lib/modelThinking';
 import { InspectorSection } from './InspectorSection';
 import { useI18n } from '../../lib/i18n';
 
@@ -269,6 +271,19 @@ export const ScheduledTasksSection: React.FC<ScheduledTasksSectionProps> = ({
                             >
                               <Bot className="w-2.5 h-2.5" />
                               <span>{t('ws.schedSec.botCreatedBadge')}</span>
+                            </span>
+                          )}
+                          {(schedule.model || schedule.thinkingLevel) && (
+                            <span
+                              title={formatScheduleModelSummary(schedule, t)}
+                              className="inline-flex items-center px-1 py-0.5 rounded bg-[var(--bg-surface-2)] font-mono text-[9.5px] text-[var(--text-secondary)] shrink-0 max-w-[110px] truncate"
+                            >
+                              {schedule.model
+                                ? schedule.modelName || schedule.model.modelId
+                                : formatThinkingLabel(schedule.thinkingLevel!)}
+                              {schedule.model && schedule.thinkingLevel
+                                ? ` · ${formatThinkingLabel(schedule.thinkingLevel)}`
+                                : ''}
                             </span>
                           )}
                         </div>

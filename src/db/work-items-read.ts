@@ -309,6 +309,7 @@ export function readSubagent(row: WorkItemRow): SubagentRun {
  * `wokenAt` 是 §3.1 的三列，A 未合时列不在，读成 `null`。
  */
 export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRun & { title: string } {
+  const { model, modelName, thinkingLevel } = workRuntimeMetaOf(row.meta);
   return {
     title: textOf(title) || textOf(row.title),
     id: textOf(row.id),
@@ -328,6 +329,9 @@ export function readRoutineRun(row: WorkItemRow, title: string): ScheduledTaskRu
     scheduledAt: optionalInt(row.scheduled_at),
     skipReason: skipReasonOf(row.skip_reason),
     wokenAt: optionalInt(row.woken_at),
+    ...(model ? { model } : {}),
+    ...(modelName ? { modelName } : {}),
+    ...(thinkingLevel ? { thinkingLevel } : {}),
     ...routineMetaOf(row.meta),
   };
 }
@@ -390,7 +394,7 @@ export function workRuntimeMetaOf(meta: unknown): WorkRuntimeMeta {
   }
   const rawModelName = obj.modelName;
   const modelName =
-    typeof rawModelName === 'string' && rawModelName.trim() ? rawModelName.trim() : undefined;
+    model && typeof rawModelName === 'string' && rawModelName.trim() ? rawModelName.trim() : undefined;
   const rawThinking = obj.thinkingLevel;
   const thinkingLevel =
     typeof rawThinking === 'string' && Object.hasOwn(VALID_THINKING_LEVELS, rawThinking)

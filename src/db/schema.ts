@@ -51,8 +51,9 @@ const log = createLogger('db');
  * - 23: add nullable `swarm_messages.verdict` and `swarm_messages.reviewed_json` columns plus partial review index.
  * - 24: widen partial index `idx_swarm_messages_review` to include `update` for rejected-to-pending_review transitions.
  * - 25: move `feishu_*` tables out of `bot.db` into `kernel-plugins/feishu`'s plugin database `feishu.db` (legacy tables left untouched for rollback safety).
+ * - 26: add nullable `model_provider`, `model_id`, `model_name`, and `thinking_level` columns to `scheduled_tasks` for per-schedule execution overrides.
  */
-export const BOT_DB_SCHEMA_VERSION = 25;
+export const BOT_DB_SCHEMA_VERSION = 26;
 
 /**
  * 定时任务的结果投递与槽位列（S-a / S-b，D151）。
@@ -88,6 +89,19 @@ function migrateScheduledDelivery(db: DatabaseSync): void {
   if (!taskColumns.has('check_run_id')) {
     db.exec('ALTER TABLE scheduled_tasks ADD COLUMN check_run_id TEXT');
     log.info('added scheduled_tasks.check_run_id');
+  }
+  // v26：单计划可选模型/思考等级覆写；全部可空，NULL = 跟随所属 Bot 当前默认。
+  const modelCols: Array<[string, string]> = [
+    ['model_provider', 'TEXT'],
+    ['model_id', 'TEXT'],
+    ['model_name', 'TEXT'],
+    ['thinking_level', 'TEXT'],
+  ];
+  for (const [col, def] of modelCols) {
+    if (!taskColumns.has(col)) {
+      db.exec(`ALTER TABLE scheduled_tasks ADD COLUMN ${col} ${def}`);
+      log.info(`added scheduled_tasks.${col}`);
+    }
   }
 }
 
@@ -289,6 +303,11 @@ export function migrateBotDb(db: DatabaseSync): void {
       routine_task_id TEXT,
       -- 正在跑的那一次检查（S-f / D182）。列新增之前写下的行全是 NULL = 从来不跑检查。
       check_run_id TEXT,
+      -- v26：单计划可选模型/思考等级覆写；全部可空，NULL = 跟随所属 Bot 当前默认。
+      model_provider TEXT,
+      model_id TEXT,
+      model_name TEXT,
+      thinking_level TEXT,
       next_run_at INTEGER,
       last_run_at INTEGER,
       last_status TEXT,
