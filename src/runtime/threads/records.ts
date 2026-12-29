@@ -122,10 +122,13 @@ export function botIdOf(state: ThreadServiceState, conversationId: string): stri
  * thread index for the ones that are missing it.
  *
  * Idempotent and additive: an existing doc with a `botId` is never touched, and a thread the index does
- * not know is skipped (nothing to write). The agent state is left alone on purpose — reconfiguring it here
- * would change an old conversation's model at boot.
+ * not know is skipped (nothing to write). Conversations that no longer exist in `runtime.db` are skipped
+ * (counted in `skipped`) without deleting their `thread_index` rows; real storage errors still throw.
+ * The agent state is left alone on purpose — reconfiguring it here would change an old conversation's model at boot.
  */
-export async function backfillThreadDocs(state: ThreadServiceState): Promise<{ written: number }> {
+export async function backfillThreadDocs(
+  state: ThreadServiceState,
+): Promise<{ written: number; skipped: number }> {
   const rows = await threads(state);
   const missing: ThreadSummary[] = [];
   for (const entry of rows) {
@@ -134,12 +137,20 @@ export async function backfillThreadDocs(state: ThreadServiceState): Promise<{ w
     if (doc?.botId) continue;
     missing.push(entry);
   }
-  if (missing.length === 0) return { written: 0 };
+  if (missing.length === 0) return { written: 0, skipped: 0 };
 
-  const written = await state.harness.commit(async (tx) => {
-    let count = 0;
+  return state.harness.commit(async (tx) => {
+    let written = 0;
+    let skipped = 0;
     for (const entry of missing) {
-      const doc = await tx.doc(AppThread, conversationIdOf(entry.conversationId));
+      const conversationId = conversationIdOf(entry.conversationId);
+      // Check existence inside the commit so missing rows do not roll back the whole batch,
+      // while genuine storage errors from `conversation()` / `doc()` propagate untouched.
+      if ((await tx.conversation(conversationId)) === undefined) {
+        skipped += 1;
+        continue;
+      }
+      const doc = await tx.doc(AppThread, conversationId);
       if (doc.botId) continue;
       const bot = state.store.getBot(entry.botId);
       if (!bot) continue;
@@ -150,11 +161,10 @@ export async function backfillThreadDocs(state: ThreadServiceState): Promise<{ w
       doc.depth = entry.depth ?? 0;
       doc.createdAt = entry.createdAt || Date.now();
       doc.archived = entry.archived ?? false;
-      count += 1;
+      written += 1;
     }
-    return count;
+    return { written, skipped };
   }, state.background);
-  return { written };
 }
 
 

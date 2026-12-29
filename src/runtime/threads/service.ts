@@ -443,7 +443,7 @@ export class ThreadService {
     return botIdOfImpl(this.state, conversationId);
   }
 
-  async backfillThreadDocs(): Promise<{ written: number }> {
+  async backfillThreadDocs(): Promise<{ written: number; skipped: number }> {
     return backfillThreadDocsImpl(this.state);
   }
 
