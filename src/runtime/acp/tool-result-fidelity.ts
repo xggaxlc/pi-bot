@@ -375,7 +375,7 @@ export function createToolResultFidelityTracker() {
   };
 
   return {
-    /** 将原始 `tool_call` 转成 1 个或 2 个流事件（首帧即终态且需补 output/isError 时发 `tool_call_update` 以便落库拿到完整结果）。 */
+    /** 将原始 `tool_call` 转成 `tool_call` 或终态 `tool_call_update`（首帧即终态且带可见正文或需补 output/isError 时走 update 以便落库保留完整结果）。 */
     toolCallEvents(base: ToolStreamEvent, update: RawToolUpdate): ToolStreamEvent[] {
       const call = track(update);
       const meta = extractTerminalMeta(update._meta);
@@ -391,7 +391,8 @@ export function createToolResultFidelityTracker() {
       const needsUpdateEvent =
         (result.isError && status !== 'failed') ||
         (result.output !== undefined && result.output !== extracted) ||
-        (result.output === undefined && extracted !== undefined && isExitCodeWrapperText(extracted) && !call.stdout.hasStdout());
+        (result.output === undefined && extracted !== undefined && isExitCodeWrapperText(extracted) && !call.stdout.hasStdout()) ||
+        (isTerminal && result.output !== undefined && result.output.trim() !== '');
       if (!needsUpdateEvent) return [base];
       const updateEvent: ToolCallUpdateStreamEvent = {
         type: 'tool_call_update',

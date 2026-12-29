@@ -646,3 +646,163 @@ test('输出上限-3：中文与 emoji 跨头尾截断边界不出现乱码（�
   assert.ok(!out.includes('\uFFFD'), '输出不得出现 U+FFFD 替换乱码');
   assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(out), false, '输出不得含落单的 UTF-16 代理项');
 });
+
+// ---------------------------------------------------------------------------
+// 回归 #1195：tool_call 首帧即 completed / failed 时保留普通正文与 rawOutput
+// ---------------------------------------------------------------------------
+
+test('回归-#1195-unit：toolCallEvents 仅在首帧即终态且有可见正文/rawOutput 时转 tool_call_update', () => {
+  const tracker = createToolResultFidelityTracker();
+  const baseOf = (callId: string, status: string, extra: Record<string, unknown> = {}) => ({
+    type: 'tool_call' as const,
+    callId,
+    title: callId,
+    status,
+    ...extra,
+  });
+
+  const okEvents = tracker.toolCallEvents(baseOf('ff-ok', 'completed'), {
+    sessionUpdate: 'tool_call',
+    toolCallId: 'ff-ok',
+    status: 'completed',
+    content: textBlock('OK'),
+  });
+  assert.equal(okEvents.length, 1);
+  assert.equal(okEvents[0]?.type, 'tool_call_update');
+  assert.equal((okEvents[0] as any).output, 'OK');
+  assert.equal((okEvents[0] as any).isError, false);
+
+  const errEvents = tracker.toolCallEvents(baseOf('ff-err', 'failed'), {
+    sessionUpdate: 'tool_call',
+    toolCallId: 'ff-err',
+    status: 'failed',
+    content: textBlock('ERR'),
+  });
+  assert.equal(errEvents.length, 1);
+  assert.equal(errEvents[0]?.type, 'tool_call_update');
+  assert.equal((errEvents[0] as any).output, 'ERR');
+  assert.equal((errEvents[0] as any).isError, true);
+
+  const fileEvents = tracker.toolCallEvents(
+    baseOf('ff-file', 'completed', { kind: 'read', name: 'read', rawInput: { path: '/tmp/a.txt' } }),
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'ff-file',
+      kind: 'read',
+      name: 'read',
+      status: 'completed',
+      rawInput: { path: '/tmp/a.txt' },
+      rawOutput: 'FILE',
+    },
+  );
+  assert.equal(fileEvents.length, 1);
+  assert.equal(fileEvents[0]?.type, 'tool_call_update');
+  assert.equal((fileEvents[0] as any).output, 'FILE');
+  assert.equal((fileEvents[0] as any).isError, false);
+
+  const readJsonEvents = tracker.toolCallEvents(
+    baseOf('ff-read-json', 'completed', { kind: 'read', name: 'read', rawInput: { path: '/tmp/status.json' } }),
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'ff-read-json',
+      kind: 'read',
+      name: 'read',
+      status: 'completed',
+      rawInput: { path: '/tmp/status.json' },
+      rawOutput: '{"exit_code":1}',
+    },
+  );
+  assert.equal(readJsonEvents.length, 1);
+  assert.equal(readJsonEvents[0]?.type, 'tool_call_update');
+  assert.equal((readJsonEvents[0] as any).output, '{"exit_code":1}');
+  assert.equal((readJsonEvents[0] as any).isError, false);
+
+  // 首帧即终态但无正文/rawOutput（及空串/空白/空文本块）不得额外转 tool_call_update
+  for (const emptyCase of [
+    { id: 'empty-completed', status: 'completed', extra: {} },
+    { id: 'empty-failed', status: 'failed', extra: {} },
+    { id: 'empty-raw-str', status: 'completed', extra: { rawOutput: '' } },
+    { id: 'blank-raw-str', status: 'completed', extra: { rawOutput: '   ' } },
+    { id: 'empty-content-block', status: 'completed', extra: { content: textBlock('') } },
+  ]) {
+    const base = baseOf(emptyCase.id, emptyCase.status);
+    const events = tracker.toolCallEvents(base, {
+      sessionUpdate: 'tool_call',
+      toolCallId: emptyCase.id,
+      status: emptyCase.status,
+      ...emptyCase.extra,
+    });
+    assert.deepEqual(events, [base], `${emptyCase.id} 不应额外转成 tool_call_update`);
+  }
+
+  // 非终态首帧即便带 rawOutput 也保持原有 tool_call 行为
+  const nonTerminalBase = baseOf('in-prog-raw', 'in_progress');
+  const nonTerminalEvents = tracker.toolCallEvents(nonTerminalBase, {
+    sessionUpdate: 'tool_call',
+    toolCallId: 'in-prog-raw',
+    status: 'in_progress',
+    rawOutput: 'partial',
+  });
+  assert.deepEqual(nonTerminalEvents, [nonTerminalBase]);
+});
+
+test('回归-#1195-端到端：首帧即 completed/failed 落库与 formatThreadEntry 保留正文且与两帧一致', async () => {
+  const steps: Array<Record<string, unknown>> = [
+    // 单帧终态：completed 带正文 OK
+    { ...shellStep('single-ok', 'echo OK'), status: 'completed', content: textBlock('OK') },
+    // 单帧终态：failed 带正文 ERR
+    { ...shellStep('single-err', 'echo ERR'), status: 'failed', content: textBlock('ERR') },
+    // 单帧终态：读文件 completed 带 rawOutput FILE
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'single-file',
+      kind: 'read',
+      name: 'read',
+      title: 'read /tmp/demo.txt',
+      status: 'completed',
+      rawInput: { path: '/tmp/demo.txt' },
+      rawOutput: 'FILE',
+    },
+    // 对照：in_progress → 终态两帧路径
+    shellStep('two-ok', 'echo OK'),
+    updateStep('two-ok', { status: 'completed', content: textBlock('OK') }),
+    shellStep('two-err', 'echo ERR'),
+    updateStep('two-err', { status: 'failed', content: textBlock('ERR') }),
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'two-file',
+      kind: 'read',
+      name: 'read',
+      title: 'read /tmp/demo.txt',
+      status: 'in_progress',
+      rawInput: { path: '/tmp/demo.txt' },
+    },
+    updateStep('two-file', { status: 'completed', rawOutput: 'FILE' }),
+  ];
+
+  const { toolEntries, projected } = await runScenario('first-frame-output', steps);
+
+  for (const [singleId, twoId, expectedOutput, expectedError, expectedToolName] of [
+    ['single-ok', 'two-ok', 'OK', undefined, 'bash'],
+    ['single-err', 'two-err', 'ERR', true, 'bash'],
+    ['single-file', 'two-file', 'FILE', undefined, 'read'],
+  ] as const) {
+    const single = toolById(toolEntries, singleId);
+    const two = toolById(toolEntries, twoId);
+    assert.equal(single.output, expectedOutput, `${singleId} 落库 output 应为 ${expectedOutput}`);
+    assert.equal(single.isError, expectedError, `${singleId} 落库 isError 应与预期一致`);
+    assert.equal(single.toolName, expectedToolName, `${singleId} 落库 toolName 应为 ${expectedToolName}`);
+    assert.equal(single.output, two.output, `${singleId} 与 ${twoId} 落库 output 应一致`);
+    assert.equal(single.isError, two.isError, `${singleId} 与 ${twoId} 落库 isError 应一致`);
+    assert.equal(single.toolName, two.toolName, `${singleId} 与 ${twoId} 落库 toolName 应一致`);
+
+    const singleProj = projectedById(projected, singleId);
+    const twoProj = projectedById(projected, twoId);
+    assert.equal(singleProj.text, expectedOutput, `${singleId} 展示 text 应为 ${expectedOutput}`);
+    assert.equal(singleProj.failed, expectedError, `${singleId} 展示 failed 应与预期一致`);
+    assert.equal(singleProj.toolName, expectedToolName, `${singleId} 展示 toolName 应为 ${expectedToolName}`);
+    assert.equal(singleProj.text, twoProj.text, `${singleId} 与 ${twoId} 展示 text 应一致`);
+    assert.equal(singleProj.failed, twoProj.failed, `${singleId} 与 ${twoId} 展示 failed 应一致`);
+    assert.equal(singleProj.toolName, twoProj.toolName, `${singleId} 与 ${twoId} 展示 toolName 应一致`);
+  }
+});
