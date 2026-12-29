@@ -44,6 +44,7 @@ const createBotSchema = obj(
     avatar: opt(nullable(obj({}, { open: true }))),
     soul: opt(nullable(str())),
     model: opt(nullable(union([str(), modelRefSchema]))),
+    fallbackModel: opt(nullable(union([str(), modelRefSchema]))),
     thinkingLevel: opt(nullable(oneOf(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const))),
     acpAgentId: opt(nullable(str())),
     acpModel: opt(nullable(str())),
@@ -119,6 +120,24 @@ function parsePurgeFlag(value: string | undefined): boolean | undefined {
   return undefined;
 }
 
+/** Normalize HTTP `fallbackModel` input into the stored string form, strictly validating object refs against the catalog. */
+function resolveFallbackModelValue(
+  models: Platform['models'],
+  raw: BotConfig['model'] | string | null | undefined,
+): { ok: true; value: string | undefined } | { ok: false; message: string } {
+  if (raw === null || raw === undefined) return { ok: true, value: undefined };
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return { ok: true, value: trimmed || undefined };
+  }
+  const checked = resolveConfiguredModelRef(models, {
+    provider: raw.provider,
+    modelId: raw.modelId,
+  });
+  if (!checked.ok) return checked;
+  return { ok: true, value: `${checked.model.provider}/${checked.model.modelId}` };
+}
+
 export function registerBots(app: Hono, platform: Platform): void {
   function botPayload(bot: BotConfig) {
     const memory = platform.memory.read('bot', bot);
@@ -174,6 +193,7 @@ export function registerBots(app: Hono, platform: Platform): void {
       avatar?: BotConfig['avatar'] | null;
       soul?: string | null;
       model?: BotConfig['model'] | string | null;
+      fallbackModel?: BotConfig['model'] | string | null;
       thinkingLevel?: BotConfig['thinkingLevel'] | null;
       acpAgentId?: string | null;
       acpModel?: string | null;
@@ -216,6 +236,9 @@ export function registerBots(app: Hono, platform: Platform): void {
       } else {
         resolvedModel = platform.models.defaultModelRef();
       }
+      const checkedFallback = resolveFallbackModelValue(platform.models, body.fallbackModel);
+      if (!checkedFallback.ok) return c.json({ error: checkedFallback.message }, 400);
+      const resolvedFallbackModel = checkedFallback.value;
       const template = typeof body.template === 'string' && body.template.trim() ? body.template.trim() : undefined;
       const bot = template
         ? platform.store.createBotFromTemplate(template, {
@@ -225,6 +248,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             avatar: body.avatar ?? undefined,
             soul: body.soul ?? undefined,
             model: resolvedModel,
+            fallbackModel: resolvedFallbackModel,
             thinkingLevel: body.thinkingLevel ?? undefined,
             acpAgentId,
             acpModel,
@@ -239,6 +263,7 @@ export function registerBots(app: Hono, platform: Platform): void {
             avatar: body.avatar ?? undefined,
             soul: body.soul ?? undefined,
             model: resolvedModel,
+            fallbackModel: resolvedFallbackModel,
             thinkingLevel: body.thinkingLevel ?? undefined,
             acpAgentId,
             acpModel,
@@ -265,15 +290,16 @@ export function registerBots(app: Hono, platform: Platform): void {
   app.patch('/api/bots/:id', async (c) => {
     const id = c.req.param('id');
     if (!platform.store.getBot(id)) return c.json({ error: 'Bot 不存在' }, 404);
-    const body = (await parseJsonBody(c, updateBotSchema)) as Partial<BotConfig> & {
+    const body = (await parseJsonBody(c, updateBotSchema)) as Partial<Omit<BotConfig, 'fallbackModel'>> & {
       soul?: string;
       memory?: string;
       model?: BotConfig['model'] | string | null;
+      fallbackModel?: BotConfig['model'] | string | null;
     };
     // Body parsing yields: use the current config so a concurrent toggle is not overwritten.
     const existing = platform.store.getBot(id);
     if (!existing) return c.json({ error: 'Bot 不存在' }, 404);
-    const { soul, memory, model, ...patch } = body;
+    const { soul, memory, model, fallbackModel, ...patch } = body;
     delete patch.id;
     delete patch.createdAt;
     delete patch.updatedAt;
@@ -365,6 +391,12 @@ export function registerBots(app: Hono, platform: Platform): void {
         resolvedModel = checked.model;
       }
     }
+    let resolvedFallbackModel = existing.fallbackModel;
+    if (fallbackModel !== undefined) {
+      const checked = resolveFallbackModelValue(platform.models, fallbackModel);
+      if (!checked.ok) return c.json({ error: checked.message }, 400);
+      resolvedFallbackModel = checked.value;
+    }
     if (typeof memory === 'string') {
       const written = platform.memory.replaceAll('bot', memory, { ...existing, ...patch, id }, {
         botId: id,
@@ -391,6 +423,7 @@ export function registerBots(app: Hono, platform: Platform): void {
         pinnedOrder: resolvedPinnedOrder,
         sortOrder: resolvedSortOrder,
         model: resolvedModel,
+        fallbackModel: resolvedFallbackModel,
       });
     } catch (error) {
       if (error instanceof BotDeletionConflictError) return c.json({ error: error.message }, 409);
