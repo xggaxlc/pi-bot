@@ -84,6 +84,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
     setActivePluginTabId(nextPluginTabId);
     pluginTabRefs.current[nextPluginTabId]?.focus();
   };
+  const models = useSlice((state) => state.session.models);
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const boundAcp = bot?.acpAgentId ? acpAgents.find((agent) => agent.id === bot.acpAgentId) : undefined;
 
@@ -269,6 +270,7 @@ export const EditBotModal: React.FC<EditBotModalProps> = ({
             <RuntimeModelTab
               active={form.activeTab === 'runtime'}
               bot={bot}
+              models={models}
               globalModel={form.globalModel}
               fallbackDraft={form.fallbackDraft}
               fallbackError={form.fallbackError}
