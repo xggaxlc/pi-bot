@@ -22,6 +22,17 @@ import { applyShellIsolation } from '../runtime/shell-isolation.js';
 import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
 import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
+import {
+  assembleHeadTail,
+  attachHeadTailToResult,
+  createShellAfterToolHook,
+  createStreamMeter,
+  exceedsBashLimits,
+  forgetBashCall,
+  registerBashCall,
+  wrapBashEnvForSpill,
+  type BashCallState,
+} from './bash-head-tail.js';
 
 /**
  * Upstream's own timeout failure, `Command timed out after 600 seconds`, thrown from `runCommand()` when the
@@ -199,6 +210,8 @@ type RemoteSpillRedaction = {
   ok: boolean;
   /** 连 remove 都没成功：远端可能还留着明文文件，需要让运维看见（路径仍然隐藏）。 */
   cleanupFailed: boolean;
+  /** 脱敏后文件中的文本（本次已在远端读过时附带，避免为取首尾再远程读一次）。 */
+  redactedText?: string;
 };
 
 /**
@@ -240,7 +253,7 @@ async function redactRemoteSpillFile(
         if (!read.ok) throw read.error;
         const redacted = redactWithNeedles(read.value, needles);
         if (redacted === read.value) {
-          return { ok: true, cleanupFailed: false };
+          return { ok: true, cleanupFailed: false, redactedText: redacted };
         }
         // 先标记再写：>512 KiB 分片写可能在创建 tmpPath 后中途失败，catch 仍需清理半截临时文件。
         wroteTemp = true;
@@ -249,7 +262,7 @@ async function redactRemoteSpillFile(
         const renamed = await env.renameFile(tmpPath, spillPath, cleanupContext);
         if (!renamed.ok) throw renamed.error;
         wroteTemp = false;
-        return { ok: true, cleanupFailed: false };
+        return { ok: true, cleanupFailed: false, redactedText: redacted };
       } catch {
         // 读取 / 写入 / rename 失败：先清临时文件，再删 spill，路径由调用方隐藏。
       }
@@ -278,15 +291,17 @@ async function redactRemoteSpillFiles(
   paths: ReadonlySet<string>,
   needles: readonly string[],
   context: Context,
-): Promise<{ failed: Set<string>; cleanupFailed: boolean }> {
+): Promise<{ failed: Set<string>; cleanupFailed: boolean; redactedTexts: Map<string, string> }> {
   const failed = new Set<string>();
   let cleanupFailed = false;
+  const redactedTexts = new Map<string, string>();
   for (const spillPath of paths) {
     const result = await redactRemoteSpillFile(env, spillPath, needles, context);
     if (!result.ok) failed.add(spillPath);
+    if (result.redactedText !== undefined) redactedTexts.set(spillPath, result.redactedText);
     cleanupFailed ||= result.cleanupFailed;
   }
-  return { failed, cleanupFailed };
+  return { failed, cleanupFailed, redactedTexts };
 }
 
 function stripFailedSpillPaths<T>(value: T, failedPaths: ReadonlySet<string>): T {
@@ -524,20 +539,30 @@ export function createShellBashTool(
       const spillPaths = new Set<string>();
       const deferredFullOutputDiags: Array<{ diag: DiagArg; spillPath?: string }> = [];
       let streamRedactor: ReturnType<typeof createStreamRedactor> | undefined;
+      const meter = createStreamMeter();
+      const rawMeter = createStreamMeter();
+      let redactedHead = '';
+      let redactedTail = '';
       const getRedactor = () => {
         if (!streamRedactor) {
           streamRedactor = createStreamRedactor(needles, (chunk) => {
+            meter.push(chunk);
+            if (redactedHead.length < 16384) redactedHead = (redactedHead + chunk).slice(0, 16384);
+            redactedTail = (redactedTail + chunk).slice(-32768);
             api.output(chunk);
           });
         }
         return streamRedactor;
       };
 
+      const spillingEnv = wrapBashEnvForSpill(api.env);
       const wrappedApi = new Proxy(api, {
         get(target, prop, receiver) {
+          if (prop === 'env') return spillingEnv ?? target.env;
           if (prop === 'outputWindow') return undefined;
           if (prop === 'output') {
             return (chunk: string | Uint8Array) => {
+              rawMeter.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
               const text = typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
               getRedactor().push(text);
             };
@@ -569,35 +594,76 @@ export function createShellBashTool(
         },
       });
 
-      const finalizeSpills = async (): Promise<Set<string>> => {
+      const processedSpillPaths = new Set<string>();
+      const failedSpillPathsTotal = new Set<string>();
+      const emittedFullOutput = new Set<string>();
+      const redactedRemoteContents = new Map<string, string>();
+      const finalizeSpills = async (opts?: { allowAbortedContext?: boolean }): Promise<Set<string>> => {
         getRedactor().flush();
-        let failedSpillPaths: Set<string>;
-        let remoteCleanupFailed = false;
-        if (remoteSpillEnv) {
-          const outcome = await redactRemoteSpillFiles(remoteSpillEnv, spillPaths, needles, context);
-          failedSpillPaths = outcome.failed;
-          remoteCleanupFailed = outcome.cleanupFailed;
-        } else {
-          failedSpillPaths = redactSpillFiles(spillPaths, needles);
-        }
-        if (remoteCleanupFailed) {
-          api.diagnostic({
-            severity: 'warn',
-            code: 'remote_spill_cleanup_failed',
-            message: '[远端输出文件未能脱敏或删除（' + (remoteSpillEnv?.id ?? 'unknown') + '），路径已隐藏；请检查该远程机器的临时目录]',
-          });
+        const pending = [...spillPaths].filter((p) => !processedSpillPaths.has(p));
+        for (const p of pending) processedSpillPaths.add(p);
+        if (pending.length > 0) {
+          const pendingSet = new Set(pending);
+          // During timeout/abort cleanup the caller's signal may already be aborted; spill redaction itself must still
+          // run to completion on a detached signal (with its own 10s cap inside redactRemoteSpillFile).
+          const spillContext = opts?.allowAbortedContext ? withoutAbortSignal(context) : context;
+          if (remoteSpillEnv) {
+            const outcome = await redactRemoteSpillFiles(remoteSpillEnv, pendingSet, needles, spillContext);
+            for (const [p, text] of outcome.redactedTexts) redactedRemoteContents.set(p, text);
+            for (const p of outcome.failed) {
+              failedSpillPathsTotal.add(p);
+              redactedRemoteContents.delete(p);
+            }
+            if (outcome.cleanupFailed) {
+              try {
+                api.diagnostic({
+                  severity: 'warn',
+                  code: 'remote_spill_cleanup_failed',
+                  message: '[远端输出文件未能脱敏或删除（' + (remoteSpillEnv?.id ?? 'unknown') + '），路径已隐藏；请检查该远程机器的临时目录]',
+                });
+              } catch {
+                // Tool call may already have settled (e.g. invoked from afterTool).
+              }
+            }
+          } else {
+            for (const p of redactSpillFiles(pendingSet, needles)) failedSpillPathsTotal.add(p);
+          }
         }
         for (const item of deferredFullOutputDiags) {
-          if (item.spillPath && failedSpillPaths.has(item.spillPath)) continue;
-          api.diagnostic(redactValue(item.diag, needles));
+          if (item.spillPath && failedSpillPathsTotal.has(item.spillPath)) continue;
+          if (item.spillPath && emittedFullOutput.has(item.spillPath)) continue;
+          if (item.spillPath) emittedFullOutput.add(item.spillPath);
+          try {
+            api.diagnostic(redactValue(item.diag, needles));
+          } catch {
+            // Tool call already settled (e.g. called from afterTool); diagnostics are carried on the result instead.
+          }
         }
-        return failedSpillPaths;
+        return failedSpillPathsTotal;
       };
+
+      const rawTaskId = (api as { taskId?: unknown }).taskId;
+      const taskId = typeof rawTaskId === 'number' || typeof rawTaskId === 'string' ? String(rawTaskId) : undefined;
+      const bashCallState: BashCallState = {
+        env: (spillingEnv ?? api.env) as ExecutionEnv,
+        context,
+        needles: () => needles,
+        spillPaths,
+        finalizeSpills: () => finalizeSpills({ allowAbortedContext: true }),
+        flushRedactor: () => getRedactor().flush(),
+        getRedactedHead: () => redactedHead,
+        getRedactedTail: () => redactedTail,
+        meter,
+        redactValue,
+        preRedactedTexts: redactedRemoteContents,
+      };
+      registerBashCall(taskId, bashCallState);
 
       try {
         const res = await base.execute({ ...args, timeout: seconds }, wrappedApi, context);
         if ('kind' in res) {
           await finalizeSpills();
+          forgetBashCall(taskId);
           return res;
         }
         const structured = res.structuredOutput as { fullOutputPath?: unknown } | undefined;
@@ -605,6 +671,17 @@ export function createShellBashTool(
           spillPaths.add(structured.fullOutputPath);
         }
         const failedSpillPaths = await finalizeSpills();
+        const isOverflowed =
+          exceedsBashLimits(rawMeter.snapshot()) || exceedsBashLimits(meter.snapshot());
+        if (isOverflowed) {
+          forgetBashCall(taskId);
+          return (await attachHeadTailToResult(
+            res as unknown as Record<string, unknown>,
+            bashCallState,
+            failedSpillPaths,
+          )) as unknown as typeof res;
+        }
+        forgetBashCall(taskId);
         const sanitized = stripFailedSpillPaths(res, failedSpillPaths);
         const redacted = redactValue(sanitized, needles);
         const finalStructured = redacted.structuredOutput as
@@ -631,10 +708,15 @@ export function createShellBashTool(
         // 仅错误对象上有路径时（无 diagnostic / 无成功 structured），仍须收割后再脱敏删除。
         const harvested = spillPathFromThrown(error);
         if (harvested) spillPaths.add(harvested);
-        const failedSpillPaths = await finalizeSpills();
+        const failedSpillPaths = await finalizeSpills({ allowAbortedContext: true });
         if (error instanceof Error && UPSTREAM_TIMEOUT.test(error.message)) {
+          // Keep state for afterTool so Harness timeout results can still surface head+tail and file path.
           throw new Error(timeoutText(seconds));
         }
+        const isAbortError =
+          context.abortSignal?.aborted === true ||
+          (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
+        if (!isAbortError || taskId === undefined) forgetBashCall(taskId);
         const rawMessage =
           error instanceof Error
             ? error.message
@@ -648,14 +730,40 @@ export function createShellBashTool(
         if (harvested) {
           redactedMsg = redactedMsg.split(harvested).join(REDACTED_MARKER);
         }
-        // 重建 Error：仅当消息发生脱敏、存在失败 spill 或错误携带 spillPath 时剥离原路径与附加字段；
-        // 普通错误原样抛出，保留原始堆栈、cause 与错误类型。
-        if (harvested || failedSpillPaths.size > 0 || redactedMsg !== rawMessage) {
+        // 重建 Error：仅当消息发生脱敏、存在失败 spill、错误携带 spillPath 或超限需要附首尾时改动消息，
+        // 并保留原错误的原型、name、code、cause；普通未超限错误原样抛出，保留原始实例、堆栈与语义。
+        // Timeout/abort thrown errors that produced more than 16KB / 400 lines: also cache assembled head+tail for
+        // `afterTool` so Harness model-visible `output` gets head+tail+path.
+        let messageToThrow = redactedMsg;
+        const exceedsLimits = exceedsBashLimits(rawMeter.snapshot()) || exceedsBashLimits(meter.snapshot());
+        if (exceedsLimits) {
+          try {
+            const keptCandidates = [...spillPaths].filter((p) => !failedSpillPaths.has(p));
+            const assembled = await assembleHeadTail(
+              bashCallState,
+              { keptSpillPath: keptCandidates.at(-1), failedSpillPaths },
+            );
+            bashCallState.preAssembled = assembled;
+            // Keep state registered for `afterTool` on abort so Harness results get head+tail as `output`.
+            if (!isAbortError) forgetBashCall(taskId);
+            if (assembled.body) messageToThrow = redactedMsg ? `${redactedMsg}\n\n${assembled.body}` : assembled.body;
+          } catch {
+            if (!isAbortError) forgetBashCall(taskId);
+            // Fall back to redacted error message only.
+          }
+        }
+        if (harvested || failedSpillPaths.size > 0 || messageToThrow !== rawMessage) {
           const isAbort =
             context.abortSignal?.aborted === true ||
             (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
-          const safeErr = new Error(redactedMsg || (isAbort ? 'aborted' : 'Command failed'));
-          if (error instanceof Error) safeErr.name = error.name;
+          const safeErr = new Error(messageToThrow || (isAbort ? 'aborted' : 'Command failed'));
+          if (error && typeof error === 'object') {
+            Object.setPrototypeOf(safeErr, Object.getPrototypeOf(error));
+            if (typeof (error as Error).name === 'string') safeErr.name = (error as Error).name;
+            if ('cause' in error) safeErr.cause = (error as { cause?: unknown }).cause;
+          } else if (error instanceof Error) {
+            safeErr.name = error.name;
+          }
           if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
             (safeErr as Error & { code?: string }).code = (error as { code: string }).code;
           }
@@ -668,5 +776,5 @@ export function createShellBashTool(
 }
 
 export function createShellPlugin(services?: PluginServices) {
-  return defineExtension({ name: 'shell', tools: [createShellBashTool(services)] });
+  return defineExtension({ name: 'shell', tools: [createShellBashTool(services)], hooks: [createShellAfterToolHook()] });
 }
