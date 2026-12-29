@@ -600,7 +600,7 @@ export class ModelManager {
     if (!this.runtime || !ref) return undefined;
     if (
       (typeof ref === 'string' && ref.trim().toLowerCase().startsWith('acp:')) ||
-      (typeof ref === 'object' && ref.provider.trim().toLowerCase().startsWith('acp:'))
+      (typeof ref === 'object' && ref.provider?.trim().toLowerCase().startsWith('acp:'))
     ) {
       return undefined;
     }
