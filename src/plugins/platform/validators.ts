@@ -31,7 +31,11 @@ export function resolveModelRef(services: PluginServices, raw: string): Validati
   const trimmed = raw.trim();
   if (!trimmed) return { ok: true, value: undefined };
   // 仅从已配置的模型目录（models.list）解析，避免写入未配置厂商的内置目录模型导致运行时鉴权报错（G-14）。
-  const hit = services.listModels().find((m) => `${m.provider}/${m.id}` === trimmed || m.id === trimmed);
+  // Match full `provider/id` before bare `id`, same precedence as `ModelManager.resolve()` (#1220).
+  const models = services.listModels();
+  const hit =
+    models.find((m) => `${m.provider}/${m.id}` === trimmed) ??
+    models.find((m) => m.id === trimmed);
   if (!hit) {
     return { ok: false, error: `未找到已配置的模型「${trimmed}」，请先使用 models.list 查看可用模型。` };
   }

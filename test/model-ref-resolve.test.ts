@@ -142,6 +142,7 @@ const { AgentDoc } = await import('@earendil-works/pi-durable');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
+const { createPlatformPlugin } = await import('../src/plugins/platform.js');
 const ctx = BACKGROUND_CONTEXT;
 
 const MAIN = { provider: 'fake', modelId: 'fb-main' };
@@ -339,6 +340,54 @@ test('PATCH /api/bots/:id object primary/fallback routes switch request to fake/
   assert.equal(body.fallbackModel, 'fake/fb-spare');
 
   await runFallbackSwitch(bot.id, 'PATCH');
+});
+
+test('platform tool bots.create / bots.update prefer full provider/id over a colliding bare id', async () => {
+  const tool = createPlatformPlugin((platform as any).services).tools?.[0];
+  assert.ok(tool);
+  const run = (args: Record<string, unknown>) => (tool.execute as any)(args);
+
+  const created = await run({
+    action: 'bots.create',
+    name: 'Tool Collision Bot',
+    id: 'tool-collision-bot',
+    model: 'fake/fb-spare',
+    fallbackModel: 'fake/fb-spare',
+  });
+  assert.ok(!created.isError, created.output[0]?.text);
+  const afterCreate = platform.store.getBot('tool-collision-bot')!;
+  assert.deepEqual(afterCreate.model, SPARE);
+  assert.equal(afterCreate.fallbackModel, 'fake/fb-spare');
+
+  // The colliding model stays reachable by its own full key.
+  const toColliding = await run({
+    action: 'bots.update',
+    id: 'tool-collision-bot',
+    model: 'aaaa/fake/fb-spare',
+    fallbackModel: 'aaaa/fake/fb-spare',
+  });
+  assert.ok(!toColliding.isError, toColliding.output[0]?.text);
+  const afterColliding = platform.store.getBot('tool-collision-bot')!;
+  assert.deepEqual(afterColliding.model, { provider: 'aaaa', modelId: 'fake/fb-spare' });
+  assert.equal(afterColliding.fallbackModel, 'aaaa/fake/fb-spare');
+
+  const back = await run({
+    action: 'bots.update',
+    id: 'tool-collision-bot',
+    model: 'fake/fb-spare',
+    fallbackModel: 'fake/fb-spare',
+  });
+  assert.ok(!back.isError, back.output[0]?.text);
+  const afterBack = platform.store.getBot('tool-collision-bot')!;
+  assert.deepEqual(afterBack.model, SPARE);
+  assert.equal(afterBack.fallbackModel, 'fake/fb-spare');
+
+  // Bare id fallback still works, including ids shared by several providers (first match wins).
+  const bare = await run({ action: 'bots.update', id: 'tool-collision-bot', model: 'fb-main', fallbackModel: 'dup-id' });
+  assert.ok(!bare.isError, bare.output[0]?.text);
+  const afterBare = platform.store.getBot('tool-collision-bot')!;
+  assert.deepEqual(afterBare.model, MAIN);
+  assert.equal(afterBare.fallbackModel, 'dup1/dup-id');
 });
 
 test('control: renaming the colliding aaaa model keeps fallback routing on fake/fb-spare', async () => {
