@@ -204,6 +204,7 @@ The web UI is mobile-first and installable as a PWA: the same Bots and task boar
 |---|---|---|
 | `PI_BOT_DATA` | `~/.pi-bot` | Data directory storing databases, Bots, memory, uploads, backups, and trash. |
 | `PI_BOT_PORT` | `3210` | HTTP port for the web UI and API. |
+| `PI_BOT_HOST` | unset (all interfaces) | Listen address. Set it in the shell that runs `pi-bot` CLI commands too, so health probes reach the service. |
 | `PI_BOT_PASSWORD` | unset | Access password protecting the UI and `/api/*`. Read-only from the UI when set via env. |
 | `PI_MODELS_PATH` | `~/.pi/agent/models.json` | Path to the provider and model catalog file. |
 
@@ -331,7 +332,7 @@ There is no reset link. On the host, delete `<data-dir>/auth.password` (or unset
 Node.js 24 (LTS) is recommended and is what CI and releases target. `npm run bot doctor` checks for `>= 22.19.0` (required for `node:sqlite`). `package.json` has no `engines` field yet, though older versions are untested.
 
 **Can I run Pi-Bot behind a reverse proxy?**
-Yes. Terminate TLS at the proxy and forward traffic to `PI_BOT_PORT`. If you access it over a custom hostname instead of `localhost` or an IP address, add the hostname to `PI_BOT_ALLOWED_HOSTS` (and `PI_BOT_ALLOWED_ORIGINS` if the `Origin` header differs) so host and origin guards allow the requests. `X-Forwarded-For` is only trusted over loopback, so keep the proxy on the same host.
+Yes. Terminate TLS at the proxy and forward traffic to `PI_BOT_PORT`. If you access it over a custom hostname instead of `localhost` or an IP address, add the hostname to `PI_BOT_ALLOWED_HOSTS` (and `PI_BOT_ALLOWED_ORIGINS` if the `Origin` header differs) so host and origin guards allow the requests. `X-Forwarded-For` is only trusted over loopback, so keep the proxy on the same host. The client address is the rightmost non-loopback entry; if another proxy or CDN sits in front, have the local proxy restore the real client IP.
 
 ---
 

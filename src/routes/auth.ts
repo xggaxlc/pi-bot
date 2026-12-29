@@ -59,6 +59,7 @@ import {
 } from '../runtime/auth-service.js';
 import { parseJsonBody } from './http.js';
 import { BROWSER_EXT_WS_PATH, isBrowserExtInstanceId } from '../runtime/browser-ext-tokens.js';
+import { forwardedClientAddress } from '../util/client-address.js';
 
 export {
   AUTH_COOKIE_NAME,
@@ -217,7 +218,8 @@ export function remoteAddress(c: Context): string | undefined {
  * 为什么不能直接取 XFF：那个头是客户端随便写的，每换一个值就是一个新桶 → 10 次/60 秒的限流
  * 等于不存在，而每次校验都是 80ms 量级的 scrypt，匿名可以轻松把单线程打满。
  *
- * 只有对端是回环地址（部署方在本机放了反代 / tailscale serve，它会把真实客户地址写进 XFF）时才读 XFF 第一段；
+ * 只有对端是回环地址（部署方在本机放了反代 / tailscale serve，它会把真实客户地址写进 XFF）时才读 XFF，
+ * 并且从右往左取，不信客户端自己写在左边的内容（见 `forwardedClientAddress`）；
  * 其它情况（直连、远端反代、拿不到 socket）一律忽略该头，拿不到 socket 时所有请求共用一个桶。
  */
 /** 对端是否为本机回环反代（此时才采信 x-forwarded-* 头）。 */
@@ -238,7 +240,7 @@ export function isLoopbackCaller(c: Context): boolean {
   const remote = remoteAddress(c);
   if (!remote) return true;
   if (!isLoopbackAddress(remote)) return false;
-  const forwarded = c.req.header('x-forwarded-for')?.split(',')[0]?.trim();
+  const forwarded = forwardedClientAddress(c.req.header('x-forwarded-for'));
   return !forwarded || isLoopbackAddress(forwarded);
 }
 

@@ -204,6 +204,7 @@ Web UI 采用移动优先设计，并可安装为 PWA：同一批 Bot 与任务�
 |---|---|---|
 | `PI_BOT_DATA` | `~/.pi-bot` | 数据目录：存放数据库、Bot、记忆、上传件、备份与回收站。 |
 | `PI_BOT_PORT` | `3210` | Web UI 与 API 的 HTTP 监听端口。 |
+| `PI_BOT_HOST` | 未设置（监听全部地址） | 监听地址。在命令行运行 `pi-bot` 命令时也要设置同样的值，探活才能连到服务。 |
 | `PI_BOT_PASSWORD` | 未设置 | 保护 UI 与 `/api/*` 的访问密码；通过环境变量设置时界面侧只读。 |
 | `PI_MODELS_PATH` | `~/.pi/agent/models.json` | 模型厂商与模型目录配置文件路径。 |
 
@@ -331,7 +332,7 @@ npm run bot doctor                      # 检查 Node.js 版本、sharp、数据
 建议使用 Node.js 24（LTS），这也是 CI 与发版使用的版本。`npm run bot doctor` 校验下限为 `>= 22.19.0`（用于内置 `node:sqlite`）。`package.json` 暂未设置 `engines` 字段，更老版本未经测试。
 
 **可以部署在反向代理后面吗？**
-可以。在反向代理层终止 TLS 并转发到 `PI_BOT_PORT`。若通过自定义域名（而非 `localhost` 或 IP）访问，请将该域名加入 `PI_BOT_ALLOWED_HOSTS`（若请求 `Origin` 与代理后的 `Host` 不一致，同时配置 `PI_BOT_ALLOWED_ORIGINS`），以免被 Host/Origin 守卫拦截。只有代理通过回环地址连接时才会采信 `X-Forwarded-For`，因此请将代理部署在同一台宿主机上。
+可以。在反向代理层终止 TLS 并转发到 `PI_BOT_PORT`。若通过自定义域名（而非 `localhost` 或 IP）访问，请将该域名加入 `PI_BOT_ALLOWED_HOSTS`（若请求 `Origin` 与代理后的 `Host` 不一致，同时配置 `PI_BOT_ALLOWED_ORIGINS`），以免被 Host/Origin 守卫拦截。只有代理通过回环地址连接时才会采信 `X-Forwarded-For`，因此请将代理部署在同一台宿主机上。客户端地址取最右侧的非回环地址；若前面还有一层代理或 CDN，请让本机代理还原真实客户端 IP。
 
 ---
 
