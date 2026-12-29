@@ -5,7 +5,11 @@ import { listAcpAgentsStatus } from './acp-manager.js';
 import { resolveAcpBotModelAndThinking } from './acp/protocol-options.js';
 import type { ModelManager } from './models.js';
 import { effectiveThinkingLevel } from './thread-instructions.js';
-import { resolveAcpSubagentModel, resolveConfiguredSubagentModel } from './work-subagent-model.js';
+import {
+  resolveAcpSubagentModel,
+  resolveConfiguredModelRef,
+  resolveConfiguredSubagentModel,
+} from './work-subagent-model.js';
 
 export interface RoutineScheduleModelOverride {
   model?: ModelRef;
@@ -246,15 +250,16 @@ export function resolveRoutineScheduleOverrides(params: {
       nextModel = { provider: expectedProvider, modelId: resolvedModelId };
       nextModelName = resolvedModelName;
     } else {
-      let candidateRaw: string;
+      let resolved: { ok: true; model: ModelRef } | { ok: false; message: string };
       if (typeof patch.model === 'string') {
-        candidateRaw = patch.model.trim();
+        const candidateRaw = patch.model.trim();
         if (candidateRaw.toLowerCase().startsWith('acp:')) {
           return {
             ok: false,
             message: `当前 Bot 使用原生模型，不能指定外部 ACP 模型「${candidateRaw}」。`,
           };
         }
+        resolved = resolveConfiguredSubagentModel(models, candidateRaw);
       } else {
         const provider = patch.model.provider.trim();
         const modelId = patch.model.modelId.trim();
@@ -267,9 +272,8 @@ export function resolveRoutineScheduleOverrides(params: {
             message: `当前 Bot 使用原生模型，不能指定外部 ACP 模型「${provider}/${modelId}」。`,
           };
         }
-        candidateRaw = `${provider}/${modelId}`;
+        resolved = resolveConfiguredModelRef(models, { provider, modelId });
       }
-      const resolved = resolveConfiguredSubagentModel(models, candidateRaw);
       if (!resolved.ok) return resolved;
       nextModel = resolved.model;
       nextModelName = undefined;
