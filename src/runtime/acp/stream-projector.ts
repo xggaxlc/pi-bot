@@ -8,6 +8,12 @@ import {
   mergeTrackedToolInput,
   serializePreviewArgs,
 } from './tool-mapping.js';
+import {
+  isShellToolCall,
+  parseExitCodeOnlyOutput,
+  shellTerminalFailure,
+  shouldReplaceToolOutput,
+} from './tool-result-fidelity.js';
 
 const LIVE_FLUSH_INTERVAL_MS = 60;
 const USAGE_CACHE_MAX = 256;
@@ -20,6 +26,41 @@ function shouldUpdateTrackedToolName(current: string, next: string, evKind?: str
     return true;
   }
   return Boolean(evKind && evKind !== 'other');
+}
+
+function shouldStoreInitialToolOutput(tool: TrackedDirectTool, output: string, kind?: string): boolean {
+  if (output.trim() !== '' && parseExitCodeOnlyOutput(output) === undefined) return true;
+  if (!isShellToolCall({ toolName: tool.toolName, rawName: tool.rawName, kind, inputObj: tool.inputObj }) && kind) {
+    return true;
+  }
+  return !(output.trim() === '' || parseExitCodeOnlyOutput(output) === 0);
+}
+
+function applyToolResultFidelity(
+  tool: TrackedDirectTool,
+  ev: { status?: string; kind?: string; name?: string; rawInput?: unknown; isError?: boolean },
+  output: string | undefined,
+): void {
+  if (tool.isError) {
+    tool.status = 'error';
+    return;
+  }
+  if (
+    ev.isError ||
+    shellTerminalFailure({
+      status: ev.status === 'failed' ? 'failed' : ev.status ?? (tool.status === 'done' ? 'completed' : undefined),
+      output: output ?? tool.output,
+      kind: ev.kind,
+      name: ev.name,
+      toolName: tool.toolName,
+      rawName: tool.rawName,
+      rawInput: ev.rawInput,
+      inputObj: tool.inputObj,
+    })
+  ) {
+    tool.isError = true;
+    tool.status = 'error';
+  }
 }
 
 export interface TrackedDirectTool {
@@ -284,6 +325,9 @@ export class AcpStreamProjector {
         }
       }
       const tracked = run.toolsById.get(ev.callId);
+      if (tracked) {
+        applyToolResultFidelity(tracked, ev, undefined);
+      }
       if (tracked && hooks?.onToolUpdated?.(conversationId, run, tracked, ev)) {
         removeTrackedTool(run, ev.callId);
       }
@@ -307,11 +351,15 @@ export class AcpStreamProjector {
           status: ev.status === 'failed' ? 'error' : ev.status === 'completed' ? 'done' : 'running',
           startedAt: now,
           ...(isTerminal ? { durationMs: 0 } : {}),
-          output: ev.output,
           ...(ev.isError || ev.status === 'failed' ? { isError: true } : {}),
           args: serialized.args,
           inputObj: serialized.inputObj ?? { title },
         });
+        const created = run.toolsById.get(ev.callId)!;
+        applyToolResultFidelity(created, ev, ev.output);
+        if (ev.output !== undefined) {
+          if (shouldStoreInitialToolOutput(created, ev.output, ev.kind)) created.output = ev.output;
+        }
       } else {
         if (ev.title) existing.title = ev.title;
         if (ev.name) existing.rawName = ev.name;
@@ -329,7 +377,9 @@ export class AcpStreamProjector {
             existing.toolName = updatedName;
           }
         }
-        if (ev.output !== undefined) existing.output = ev.output;
+        if (ev.output !== undefined && shouldReplaceToolOutput(existing.output, ev.output)) {
+          existing.output = ev.output;
+        }
         if (ev.isError) existing.isError = true;
         if (ev.status === 'failed') {
           existing.status = 'error';
@@ -339,6 +389,7 @@ export class AcpStreamProjector {
           existing.status = 'done';
           existing.durationMs = Math.max(0, Date.now() - existing.startedAt);
         }
+        applyToolResultFidelity(existing, ev, ev.output);
       }
       const tracked = run.toolsById.get(ev.callId);
       if (tracked && hooks?.onToolUpdated?.(conversationId, run, tracked, ev)) {

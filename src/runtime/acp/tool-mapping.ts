@@ -344,6 +344,19 @@ function mapResolvedAcpToolKindToRegisteredName(
   if (isCallMcpToolWrapper(name, titleHint)) {
     return 'mcp_call';
   }
+  // Codex 等平台 MCP 调用把 `name` 留空、`kind` 报成 `execute`，真实 server/tool 放在小写 `rawInput.server`/`tool`。
+  // 仅作展示名还原（不动 unwrapMcpToolCallInput，permission-gate 的非包装分支也不会传非 null 的 rawInput 进来）：
+  // 1) name 必须为空（绝不覆盖非空 name）；2) 顶层不得有 shell 命令字段（command/cmd/CommandLine），防止真实 shell 夹带伪造 server/tool。
+  if (!name?.trim() && isPlainObject(rawInput)) {
+    const mcpServer = pickNonEmptyString(rawInput, ['server']);
+    const mcpTool = pickNonEmptyString(rawInput, ['tool']);
+    if (mcpServer && mcpTool && !hasAnyShellCommandField(rawInput)) {
+      if (isPlatformMcpServerName(mcpServer) && KNOWN_PLATFORM_TOOL_NAMES.has(mcpTool)) {
+        return mcpTool;
+      }
+      return formatExternalMcpToolName(mcpServer, mcpTool);
+    }
+  }
   switch (kind) {
     case 'read':
       return 'read';
@@ -414,6 +427,12 @@ export function serializePreviewArgs(rawInput: unknown, title?: string): { args?
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasAnyShellCommandField(rawInput: Record<string, unknown>): boolean {
+  // 只看顶层命令字段：平台工具 `remote_bash` 等的命令在 `arguments.command` 里，属于合法业务参数；
+  // 而真实 shell 的 `command`/`cmd`/`CommandLine` 必在顶层。审批层本就不走本展示分支。
+  return ['command', 'cmd', 'CommandLine'].some((k) => Object.prototype.hasOwnProperty.call(rawInput, k));
 }
 
 export function mergeTrackedToolInput(existing: PreviewableToolInput, rawInput: unknown): void {
