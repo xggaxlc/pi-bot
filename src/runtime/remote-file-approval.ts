@@ -211,6 +211,8 @@ export function evaluateRemoteFilePrecheck(
  * Only let ACP `permission-gate` forward a `deny` to the platform MCP bridge when it is a
  * trusted, non-title-only, shell-free remote file call rejected by `precheckRemoteFileCall`
  * itself so the bridge returns the real refusal reason instead of a bare "User refused permission".
+ * A strictly unwrapped CodeBuddy `DeferExecuteTool` call qualifies too: the bridge re-runs the same precheck
+ * on the arguments it actually receives, while a bare reject makes CodeBuddy abort the whole turn.
  */
 export function shouldPassRemoteFilePrecheckToBridge(input: {
   trustedPlatformTool: string | undefined;
@@ -218,7 +220,6 @@ export function shouldPassRemoteFilePrecheckToBridge(input: {
   unexpectedPlatformShell: boolean;
   hasNonPlatformShellSignal: boolean;
   hasWrapperShellAnomaly: boolean;
-  isUnwrappedDeferred: boolean;
   forceAsk: boolean;
   evalTool: string;
   evalArgs: Record<string, unknown>;
@@ -231,7 +232,6 @@ export function shouldPassRemoteFilePrecheckToBridge(input: {
     input.unexpectedPlatformShell ||
     input.hasNonPlatformShellSignal ||
     input.hasWrapperShellAnomaly ||
-    input.isUnwrappedDeferred ||
     input.forceAsk ||
     input.evalTool !== input.trustedPlatformTool ||
     !input.verdictRefused

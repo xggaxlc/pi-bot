@@ -433,6 +433,30 @@ test('ACP permission-gate 仅放行可信远程文件 precheck 拒绝至桥层�
       assert.equal(bridgeRes.isError, true, `${tc.label}: bridge must return error`);
       assert.match(bridgeRes.text, tc.match, `${tc.label}: bridge must return real reason`);
     }
+
+    // CodeBuddy 的 DeferExecuteTool 包装：被 reject 会直接结束整轮，所以同样转给桥接层返回真实原因（漏填 machine 也算）。
+    const deferredCases = [
+      { label: 'missing machine', tool: 'remote_grep', args: { pattern: 'x', path: 'src' }, extra: {}, match: /machine/ },
+      { label: 'machine misplaced on wrapper', tool: 'remote_grep', args: { pattern: 'x', path: 'src' }, extra: { machine: 'mock-dev' }, match: /machine/ },
+      { label: 'secret key', tool: 'remote_read', args: { machine: 'mock-dev', path: '.ssh/id_ed25519' }, extra: {}, match: /SSH 私钥/ },
+    ];
+    for (const tc of deferredCases) {
+      const gateRes = await handler({
+        sessionId: 's1',
+        toolCall: {
+          toolCallId: `df-${tc.label}`,
+          name: 'DeferExecuteTool',
+          title: 'DeferExecuteTool',
+          kind: 'other',
+          rawInput: { toolName: `mcp__pibot-platform__${tc.tool}`, params: tc.args, ...tc.extra },
+        },
+        options,
+      } as never);
+      assert.equal(chosen(gateRes), 'allow-1', `deferred ${tc.label}: gate should forward precheck denial to bridge`);
+      const bridgeRes = await callMcpTool(endpoint, tc.tool, tc.args);
+      assert.equal(bridgeRes.isError, true, `deferred ${tc.label}: bridge must return error`);
+      assert.match(bridgeRes.text, tc.match, `deferred ${tc.label}: bridge must return real reason`);
+    }
     assert.equal(remoteEnvTouched, false, 'precheck denials must never touch remote env');
 
     // audit 仍须记录 deny
@@ -460,8 +484,17 @@ test('ACP permission-gate 仅放行可信远程文件 precheck 拒绝至桥层�
         toolCall: { name: 'mcp__pibot-platform__remote_read', title: 'remote_read', kind: 'other', rawInput: { machine: 'mock-dev', path: '.ssh/id_ed25519' } },
       },
       {
-        label: 'DeferExecuteTool wrapper',
-        toolCall: { name: 'DeferExecuteTool', title: 'DeferExecuteTool', kind: 'other', rawInput: { toolName: 'mcp__pibot-platform__remote_read', params: { machine: 'mock-dev', path: '.ssh/id_ed25519' } } },
+        label: 'DeferExecuteTool wrapper with outer shell field',
+        toolCall: { name: 'DeferExecuteTool', title: 'DeferExecuteTool', kind: 'other', rawInput: { toolName: 'mcp__pibot-platform__remote_read', params: { machine: 'mock-dev', path: '.ssh/id_ed25519' }, command: 'id' } },
+      },
+      {
+        label: 'DeferExecuteTool wrapper host secrets path without machine',
+        toolCall: { name: 'DeferExecuteTool', title: 'DeferExecuteTool', kind: 'other', rawInput: { toolName: 'mcp__pibot-platform__remote_read', params: { path: localSecret } } },
+      },
+      {
+        label: 'DeferExecuteTool wrapper in background task',
+        use: 'bg',
+        toolCall: { name: 'DeferExecuteTool', title: 'DeferExecuteTool', kind: 'other', rawInput: { toolName: 'mcp__pibot-platform__remote_grep', params: { pattern: 'x', path: 'src' } } },
       },
       {
         label: 'only allow_always offered (no allow_once)',
