@@ -25,8 +25,6 @@ export interface SkinStructureParams {
   assistantBubbleRadius: string;
   assistantBubbleTail: string;
   dialogRadius: string;
-  l1Bg: string;
-  l1HoverBg: string;
   l3Bg: string;
   kvBg: string;
   kvRadius: string;
@@ -51,8 +49,6 @@ export function buildStructureCss(scopeSelector: string, params: Partial<SkinStr
     assistantBubbleRadius: 'var(--radius-lg)',
     assistantBubbleTail: 'var(--radius-xs)',
     dialogRadius: 'var(--radius-xl)',
-    l1Bg: 'rgba(120, 120, 128, 0.11)',
-    l1HoverBg: 'rgba(120, 120, 128, 0.17)',
     l3Bg: 'var(--bg-elevated)',
     kvBg: 'var(--bg-surface-2)',
     kvRadius: '8px',
@@ -73,7 +69,6 @@ export function buildStructureCss(scopeSelector: string, params: Partial<SkinStr
   const userBubble = `${s} [data-user-bubble]`;
   const handoffBubble = `${s} [data-handoff-bubble=""]`;
   const mainProse = `${s} .chat-scroll-pane .prose`;
-  const l1Pill = `${s} [data-process-header]:not([data-process-summary])`;
   const l2Row = `${s} [data-tool-step-toggle]`;
   const l2Dot = `${s} [data-tool-step-row] > div.relative > span.absolute.rounded-full`;
   const l2DotTrack = `${s} .chat-scroll-pane [data-process-group] [data-process-track] span.absolute.rounded-full`;
@@ -90,8 +85,6 @@ ${s} {
   --pb-user-bubble-tail: ${p.userBubbleTail};
   --pb-assistant-bubble-radius: ${p.assistantBubbleRadius};
   --pb-assistant-bubble-tail: ${p.assistantBubbleTail};
-  --pb-l1-bg: ${p.l1Bg};
-  --pb-l1-bg-hover: ${p.l1HoverBg};
   --pb-l3-bg: ${p.l3Bg};
   --pb-kv-bg: ${p.kvBg};
   --pb-kv-radius: ${p.kvRadius};
@@ -533,30 +526,6 @@ ${s} textarea#chat-input::-webkit-scrollbar {
   display: none !important;
 }
 
-${l1Pill} {
-  border-radius: 999px !important;
-  padding: 4px 11px !important;
-  min-height: 26px !important;
-  max-height: 34px !important;
-  margin-left: 0 !important;
-  background: var(--pb-l1-bg) !important;
-  border: 1px solid transparent !important;
-  box-shadow: none !important;
-  font-size: 11.5px !important;
-  line-height: 1.3 !important;
-  color: var(--text-secondary) !important;
-  max-width: 100% !important;
-  min-width: 0 !important;
-  display: inline-flex !important;
-  align-items: center !important;
-  gap: 6px !important;
-  cursor: pointer;
-  box-sizing: border-box !important;
-}
-${l1Pill}:hover {
-  background: var(--pb-l1-bg-hover) !important;
-  color: var(--text-primary) !important;
-}
 ${s} [data-process-group] > div:first-of-type > button > span.truncate {
   min-width: 0 !important;
   overflow: hidden !important;

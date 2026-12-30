@@ -332,9 +332,12 @@ test('LiveBubble 流式气泡与 turnHeader 过程组头像行补齐与 MessageB
   assert.ok(withTools.includes('data-assistant-body=""'));
 });
 
-test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 胶囊规则排除；弹窗参数表还原 --bg-surface', async () => {
+test('ProcessStepGroup 移除 data-process-summary 且 app-skins 无 L1 胶囊规则；弹窗参数表还原 --bg-surface', async () => {
   const { buildStructureCss, minifySkinCss } = await import(
     '../kernel-plugins/app-skins/skins/structureCss.js'
+  );
+  const { createThemePacks } = await import(
+    '../kernel-plugins/app-skins/skins/packs.js'
   );
 
   const multi = {
@@ -350,9 +353,9 @@ test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 
     endSeq: 2,
   } as any;
   const multiHtml = await renderUi(h(ProcessStepGroup, { group: multi, defaultOpen: false }));
-  assert.ok(multiHtml.includes('data-process-summary=""'));
-  const summaryBtn = multiHtml.match(/<button[^>]*data-process-summary=""[^>]*>/);
-  assert.ok(summaryBtn, '汇总行按钮需携带 data-process-summary=""');
+  assert.equal(multiHtml.includes('data-process-summary'), false, '汇总行不再携带已废弃的 data-process-summary');
+  const summaryBtn = multiHtml.match(/<button[^>]*data-process-header=""[^>]*>/);
+  assert.ok(summaryBtn, '汇总行按钮需携带 data-process-header=""');
   assert.ok(summaryBtn[0].includes('bg-transparent'), '汇总行默认透明底');
   assert.equal(summaryBtn[0].includes('bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)]'), false);
 
@@ -366,15 +369,22 @@ test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 
     endSeq: 1,
   } as any;
   const singleHtml = await renderUi(h(ProcessStepGroup, { group: single, defaultOpen: false }));
-  assert.equal(singleHtml.includes('data-process-summary=""'), false, '单步条目保持原 L1 胶囊语义');
+  assert.equal(singleHtml.includes('data-process-summary'), false, '单步条目同样不携带 data-process-summary，不再走 L1 胶囊样式');
+  assert.equal(singleHtml.includes('bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)]'), false, '单步条目默认不得有常驻底色');
 
   const fullCss = buildStructureCss('html[data-theme-preset="imessage"]');
   const minifiedCss = minifySkinCss(fullCss);
   for (const [label, css] of [['buildStructureCss', fullCss], ['minifySkinCss', minifiedCss]] as const) {
-    assert.ok(css.includes('[data-process-header]:not([data-process-summary])'), `${label} 胶囊规则需排除 [data-process-summary]`);
-    assert.equal(/\[data-process-header\](?!:not\(\[data-process-summary\]\))/.test(css), false, `${label} 不得残留未排除 summary 的 [data-process-header] 选择器`);
+    assert.equal(css.includes('[data-process-header]'), false, `${label} 不得残留 [data-process-header] 胶囊选择器`);
+    assert.equal(css.includes('data-process-summary'), false, `${label} 不得残留 data-process-summary`);
+    assert.equal(css.includes('--pb-l1-bg'), false, `${label} 不得残留 --pb-l1-bg / --pb-l1-bg-hover 变量`);
     assert.ok(css.includes('[data-step-detail-body] [data-tool-args-list]'), `${label} 需还原弹窗参数列表底色`);
     assert.equal(css.includes('[data-step-detail-body] pre'), false, `${label} 不得对弹窗 pre 施加覆盖`);
+  }
+  for (const pack of createThemePacks()) {
+    const css = pack.css ?? '';
+    assert.equal(css.includes('[data-process-header]'), false, `${pack.id} 不得残留 [data-process-header] 胶囊选择器`);
+    assert.equal(css.includes('--pb-l1-bg'), false, `${pack.id} 不得残留 --pb-l1-bg 变量`);
   }
   assert.ok(
     /\[data-step-detail-body\] \[data-tool-args-list\]\s*\{[^}]*background:\s*var\(--bg-surface\)\s*!important/.test(fullCss),
@@ -384,4 +394,112 @@ test('ProcessStepGroup 多步汇总行带 data-process-summary 且被 app-skins 
     /\[data-step-detail-body\] \[data-tool-args-list\]\{[^}]*background:var\(--bg-surface\)!important/.test(minifiedCss),
     'minifiedCss 需将弹窗参数列表还原为 var(--bg-surface)',
   );
+});
+
+test('ProcessStepGroup 单步（工具/思考、button/div）与多步汇总行样式类一致', async () => {
+  const extractHeaderTag = (html: string, tag: 'button' | 'div'): string => {
+    const match = html.match(new RegExp(`<${tag}[^>]*data-process-header=""[^>]*>`));
+    assert.ok(match, `未找到 <${tag} data-process-header="">: ${html.slice(0, 400)}`);
+    return match[0];
+  };
+  const extractClassAttr = (tagHtml: string): string => {
+    const match = tagHtml.match(/class="([^"]*)"/);
+    assert.ok(match, `头部标签缺少 class 属性: ${tagHtml}`);
+    return match[1];
+  };
+
+  const singleToolExpandable = {
+    id: 'pg-single-tool',
+    items: [
+      { key: 't1', kind: 'tool', entryId: 'e1', toolName: 'send_message', toolArgs: { to: 'task-1' }, text: 'sent', durationMs: 420, status: 'done' },
+    ],
+    toolCount: 1,
+    failedCount: 0,
+    toolLabels: ['向任务发消息'],
+    startSeq: 1,
+    endSeq: 1,
+  } as any;
+  const singleToolStatic = {
+    id: 'pg-single-tool-static',
+    items: [
+      { key: 't2', kind: 'tool', entryId: 'e2', toolName: 'noop', text: '', status: 'done' },
+    ],
+    toolCount: 1,
+    failedCount: 0,
+    toolLabels: ['空操作'],
+    startSeq: 2,
+    endSeq: 2,
+  } as any;
+  const singleThinking = {
+    id: 'pg-single-thinking',
+    items: [
+      { key: 'k1', kind: 'thinking', entryId: 'e3', text: '先检查代码结构', durationMs: 800, status: 'done' },
+    ],
+    toolCount: 0,
+    failedCount: 0,
+    toolLabels: [],
+    startSeq: 3,
+    endSeq: 3,
+  } as any;
+  const multi = {
+    id: 'pg-multi',
+    items: [
+      { key: 'm1', kind: 'tool', entryId: 'e4', toolName: 'read', toolArgs: { path: 'a.ts' }, text: 'ok', status: 'done' },
+      { key: 'm2', kind: 'tool', entryId: 'e5', toolName: 'bash', toolArgs: { command: 'ls' }, text: 'ok', status: 'done' },
+    ],
+    toolCount: 2,
+    failedCount: 0,
+    toolLabels: ['读取文件', '执行本地命令'],
+    durationMs: 1200,
+    startSeq: 4,
+    endSeq: 5,
+  } as any;
+
+  for (const flush of [false, true]) {
+    const toolBtnHtml = await renderUi(h(ProcessStepGroup, { group: singleToolExpandable, flush }));
+    const toolDivHtml = await renderUi(h(ProcessStepGroup, { group: singleToolStatic, flush }));
+    const thinkBtnHtml = await renderUi(h(ProcessStepGroup, { group: singleThinking, flush }));
+    const multiBtnHtml = await renderUi(h(ProcessStepGroup, { group: multi, flush }));
+
+    const toolBtnClass = extractClassAttr(extractHeaderTag(toolBtnHtml, 'button'));
+    const thinkBtnClass = extractClassAttr(extractHeaderTag(thinkBtnHtml, 'button'));
+    const multiBtnClass = extractClassAttr(extractHeaderTag(multiBtnHtml, 'button'));
+    const toolDivClass = extractClassAttr(extractHeaderTag(toolDivHtml, 'div'));
+
+    assert.equal(toolBtnClass, multiBtnClass, `flush=${flush} 单步工具 button 须与多步汇总 button 样式完全一致`);
+    assert.equal(thinkBtnClass, multiBtnClass, `flush=${flush} 单步思考 button 须与多步汇总 button 样式完全一致`);
+
+    const sharedTokens = [
+      'inline-flex',
+      'items-center',
+      'gap-1.5',
+      'py-0.5',
+      'px-2',
+      'rounded-[var(--radius-sm)]',
+      'text-[11.5px]',
+      'text-[var(--text-muted)]',
+      'bg-transparent',
+    ];
+    for (const token of sharedTokens) {
+      assert.ok(toolDivClass.split(/\s+/).includes(token), `flush=${flush} 非展开 div 缺少 ${token}: ${toolDivClass}`);
+      assert.ok(multiBtnClass.split(/\s+/).includes(token), `flush=${flush} button 缺少 ${token}: ${multiBtnClass}`);
+    }
+    assert.equal(toolDivClass.split(/\s+/).includes('-ml-2'), !flush, `flush=${flush} 非展开 div 的 -ml-2 需与 flush 对应`);
+    assert.equal(multiBtnClass.split(/\s+/).includes('-ml-2'), !flush, `flush=${flush} button 的 -ml-2 需与 flush 对应`);
+
+    for (const [name, html] of [
+      ['singleToolExpandable', toolBtnHtml],
+      ['singleToolStatic', toolDivHtml],
+      ['singleThinking', thinkBtnHtml],
+      ['multi', multiBtnHtml],
+    ] as const) {
+      assert.equal(html.includes('data-process-summary'), false, `${name} 不得含 data-process-summary`);
+      assert.equal(html.includes('bg-[color-mix(in_srgb,var(--bg-surface-2)_52%,transparent)]'), false, `${name} 不得含常驻灰底`);
+      assert.equal(html.includes('hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_90%,transparent)]'), false, `${name} 不得含旧深灰 hover`);
+    }
+
+    assert.ok(toolBtnHtml.includes('hover:bg-[color-mix(in_srgb,var(--bg-surface-2)_55%,transparent)]'), '可展开单步行保留微亮悬停底色');
+    assert.ok(toolBtnHtml.includes('完成'), '单步工具保留状态标签');
+    assert.ok(toolBtnHtml.includes('aria-label="放大查看"'), '单步工具保留放大按钮');
+  }
 });
