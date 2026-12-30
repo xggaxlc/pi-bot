@@ -2,8 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { PATHS, ensureDir } from '../../config.js';
-import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../../domain/trash.js';
-import { KERNEL_PLUGINS_TRASH_RETENTION_DAYS, pruneKernelPluginsTrash } from '../../kernel/plugin-trash.js';
 import type { TrashEntry } from '../../domain/trash.js';
 import { fsStamp, readJson, writeTextAtomic } from '../../util/files.js';
 import { backupDatabases, discoverPluginDataTargets } from '../../cli/upgrade-guard.js';
@@ -13,8 +11,7 @@ import {
   DAILY_BACKUP_DIR,
   DAILY_BACKUP_TARGETS,
   DAILY_INTERVAL_MS,
-  DAILY_KEEP,
-  DAILY_KEEP_DAYS,
+  DEFAULT_DAILY_KEEP,
   DAILY_RETRY_MS,
   DAILY_STATE_FILE,
   DISK_FREE_MULTIPLIER,
@@ -25,7 +22,12 @@ import {
   UPLOADS_ARCHIVE_MAX_RATIO,
   log,
 } from './constants.js';
-import { pruneDailyDir } from './prune.js';
+import { planBotsArchive } from './bots-archive.js';
+import { dailyBackupStampOf, pruneDailyDir } from './prune.js';
+import { parseDailyBackupState } from './state.js';
+import { sweepExpiredTrash, sweepKernelPluginsTrashNow } from './sweeps.js';
+import { readBackupRetentionCounts } from '../../domain/settings.js';
+import { formatSpaceBytes, prepareDailyBackupSpace } from '../backup-space.js';
 import { TarError, botsTarArgs, listTar, runTar } from './tar.js';
 import type { BotsArchive, DailyBackupState, UploadsOmittedReason } from './types.js';
 
@@ -65,6 +67,8 @@ export interface MaintenanceDeps {
   dirOf?: (botId: string) => string;
   /** Free-space probe for `<data>/backups/daily`; tests inject it instead of filling the disk. Default `fs.statfsSync`. */
   statfs?: (dir: string) => { bavail: number; bsize: number };
+  /** Settings `backup.dailyKeep`; defaults to reading `<dataDir>/settings.yaml` (default 3) each round. */
+  dailyKeep?: () => number;
   /**
    * P-e 前半（D176）：终态工单 / 分身的回收站扫描，由 `server.ts` 接到
    * `Platform.applyWorkItemRetention`。与 `pruneTrash`（Bot 目录）同一个 24 小时扫，不另起一条钟。
@@ -132,6 +136,10 @@ export class MaintenanceService {
     return path.join(this.dataDir, DAILY_BACKUP_DIR);
   }
 
+  isRunning(): boolean {
+    return this.running;
+  }
+
   private clock(): number {
     return this.deps.now ? this.deps.now() : Date.now();
   }
@@ -156,21 +164,7 @@ export class MaintenanceService {
     // first boot after the upgrade would show "no backup" on `/health` and redo a backup that is not due.
     const file = fs.existsSync(this.stateFile()) ? this.stateFile() : this.legacyStateFile();
     const raw = readJson<Partial<DailyBackupState> | null>(file, null);
-    if (!raw || typeof raw !== 'object') return null;
-    const omitted =
-      raw.uploadsOmittedReason === 'quota' ||
-      raw.uploadsOmittedReason === 'archive_cap' ||
-      raw.uploadsOmittedReason === 'degraded'
-        ? raw.uploadsOmittedReason
-        : undefined;
-    return {
-      at: typeof raw.at === 'number' ? raw.at : null,
-      ok: raw.ok === true,
-      attemptAt: typeof raw.attemptAt === 'number' ? raw.attemptAt : null,
-      note: typeof raw.note === 'string' ? raw.note : undefined,
-      includesUploads: raw.includesUploads === true,
-      ...(omitted ? { uploadsOmittedReason: omitted } : {}),
-    };
+    return parseDailyBackupState(raw);
   }
 
   private writeState(state: DailyBackupState): void {
@@ -230,60 +224,12 @@ export class MaintenanceService {
     this.timer.unref?.();
   }
 
-  /**
-   * 回收站的过期清理：**先库行、后目录**（R-17 段 2 / D204）。
-   *
-   * 顺序反过来就是本段要修的坑：目录删了、库行还在，`runtime.db` 的正文与 `thread_index` 的行就再也没有
-   * 清理的机会（§10.2 实测的「只删磁盘目录，DB 行一行不动」）。
-   *
-   * 库行那一步失败 / 有条目被 `blocked`（还有轮次在跑）时**这一轮一个目录都不删**，`pruneTrash` 的
-   * `filter` 把那些条目留在原处当重试令牌。成功路径与失败路径都用它：一条目录都不允许在没有库行结论的
-   * 情况下消失。成功路径的语义是「库行清完 → 目录删掉」，失败路径证明的是「删目录这件事不依赖当轮备份，
-   * 但库行清不干净就不删目录」。
-   */
-  private async sweepTrash(now: number): Promise<string[]> {
-    const expired = expiredTrashEntries({
-      dataDir: this.dataDir,
-      now: () => now,
-      retentionDays: TRASH_RETENTION_DAYS,
-    });
-    const blocked = new Set<string>();
-    if (expired.length > 0 && this.deps.botRetention) {
-      try {
-        const outcome = (await this.deps.botRetention(expired)) as
-          | { ok?: boolean; purged?: number; blocked?: string[]; failures?: string[] }
-          | undefined;
-        for (const dirname of outcome?.blocked ?? []) blocked.add(dirname);
-        if (outcome?.ok === false || blocked.size > 0) {
-          log.warn(
-            `回收站：${expired.length} 个过期条目里有 ${blocked.size} 个库行没处理完，` +
-              `这一轮先不删它们的目录（下次再试）：${(outcome?.failures ?? []).join('；').slice(0, 300)}`,
-          );
-        }
-      } catch (error) {
-        log.warn('回收站：过期条目的库行清理失败，这一轮一个目录都不删，下次再试', error);
-        return [];
-      }
-    }
-    return pruneTrash({
-      dataDir: this.dataDir,
-      now: () => now,
-      retentionDays: TRASH_RETENTION_DAYS,
-      filter: (entry) => !blocked.has(entry.dirname),
-    }).removed;
+  private sweepTrash(now: number): Promise<string[]> {
+    return sweepExpiredTrash(this.dataDir, now, this.deps.botRetention);
   }
 
   private sweepKernelPluginsTrash(now: number): string[] {
-    try {
-      return pruneKernelPluginsTrash({
-        dataDir: this.dataDir,
-        now: () => now,
-        retentionDays: KERNEL_PLUGINS_TRASH_RETENTION_DAYS,
-      }).removed;
-    } catch (error) {
-      log.warn('内核插件回收目录清理失败，这一轮跳过，下次再试', error);
-      return [];
-    }
+    return sweepKernelPluginsTrashNow(this.dataDir, now);
   }
 
   private nextDelay(): number {
@@ -344,27 +290,67 @@ export class MaintenanceService {
       // A `*.tar.tmp` left by a killed process is never a usable artifact; drop it before this round adds its own
       // (G-35). Recorded in `removed` so "what was deleted and why" stays auditable on both outcomes.
       result.removed.push(...this.sweepArchiveTemps());
+      const keep = Math.max(
+        1,
+        Math.floor(this.deps.dailyKeep ? this.deps.dailyKeep() : readBackupRetentionCounts(this.dataDir).dailyKeep) ||
+          DEFAULT_DAILY_KEEP,
+      );
+      const targets = [...DAILY_BACKUP_TARGETS, ...discoverPluginDataTargets(this.dataDir)];
+      const sizes = await this.measureBots();
+      const usage = this.readUploadsUsage();
+      const archivePlan = planBotsArchive({
+        sizes,
+        uploadsTotalBytes: usage.totalBytes,
+        quotaMb: usage.quotaMb,
+        uploadsArchiveMaxBytes: this.uploadsArchiveMaxBytes,
+      });
+      const space = await prepareDailyBackupSpace({
+        dataDir: this.dataDir,
+        dailyDir: this.dir,
+        targets,
+        bots: { fullBytes: archivePlan.normalArchiveBytes, metadataBytes: sizes.metadataOnly },
+        ...(this.deps.statfs ? { statfs: this.deps.statfs } : {}),
+      });
+      result.removed.push(...space.removedFiles);
+      if (space.action === 'skip') {
+        result.outcome = 'skipped';
+        result.note = space.reason ?? '磁盘空间不足，本次备份已跳过';
+        result.durationMs = Math.round(performance.now() - started);
+        this.writeState({
+          at: state?.at ?? null,
+          ok: false,
+          attemptAt: now,
+          note: result.note,
+          includesUploads: state?.includesUploads,
+          ...(state?.uploadsOmittedReason ? { uploadsOmittedReason: state.uploadsOmittedReason } : {}),
+          errorCode: 'insufficient_space',
+          space: {
+            requiredBytes: space.requiredBytes,
+            freeBytes: space.freeBytes ?? 0,
+            maxFreeAfterCleanup: space.maxFreeAfterCleanup ?? space.freeBytes ?? 0,
+          },
+        });
+        return result;
+      }
       const backup = await (this.deps.backup ?? backupDatabases)({
         dataDir: this.dataDir,
         dir: this.dir,
-        targets: [...DAILY_BACKUP_TARGETS, ...discoverPluginDataTargets(this.dataDir)],
-        keep: DAILY_KEEP,
+        targets,
+        // Prune daily sets once, below, only after BOTH the databases and the bots archive succeeded.
+        keep: Number.MAX_SAFE_INTEGER,
         // A half-written set must not occupy a retention slot in a directory nobody inspects.
         cleanupOnFailure: true,
         // One clock for the databases and the archive: a set is only a set while the tags match.
         now: () => now,
       });
       result.databases = backup.files;
-      result.bots = await this.archiveBots(result.stamp);
-      // `backupDatabases` already pruned by count; the age rule is ours, and it must see the archive too.
-      result.removed.push(
-        ...pruneDailyDir({
-          dir: this.dir,
-          keep: DAILY_KEEP,
-          keepDays: DAILY_KEEP_DAYS,
-          now: () => now,
-        }).removed,
+      result.bots = await this.archiveBots(
+        result.stamp,
+        space.mode === 'metadata' ? (space.reason ?? '磁盘空间不足，已降级') : undefined,
+        sizes,
+        space.statfsOk,
       );
+      result.removed.push(...pruneDailyDir({ dir: this.dir, keep }).removed);
       result.trashRemoved = await this.sweepTrash(now);
       const kplugTrashRemoved = this.sweepKernelPluginsTrash(now);
       if (kplugTrashRemoved.length > 0) result.kernelPluginsTrashRemoved = kplugTrashRemoved;
@@ -407,7 +393,7 @@ export class MaintenanceService {
       log.info(
         `每日备份：完成 ${result.stamp} — ${backup.files.length} 个库，共 ${bytes} 字节（含归档），` +
           `删掉 ${result.removed.length} 个旧文件、${result.trashRemoved.length} 个回收站条目；` +
-          `保留 ${DAILY_KEEP} 份 / ${DAILY_KEEP_DAYS} 天`,
+          `保留最近 ${keep} 份`,
       );
       this.writeState({
         at: now,
@@ -428,25 +414,34 @@ export class MaintenanceService {
       // this round already wrote are deleted here (the tar half used to survive, and a retry loop — every hour —
       // then kept them all). The same reason `cleanupOnFailure` exists: an incomplete set must not occupy a
       // retention slot, otherwise a failing tar would slowly push the last *complete* sets out of the directory.
+      // backupDatabases 只记录 vacuum 返回后的文件；VACUUM INTO 子进程 ENOSPC 留下的半截 .db 不在其中，
+      // 所以按本轮 stamp 兜底清掉 daily 目录里所有属于这一轮的库文件，旧时间戳的好备份一个不动。
       const orphaned = result.databases.length;
-      for (const written of result.databases) {
-        try {
-          fs.rmSync(written.file, { force: true });
-        } catch (cleanupError) {
-          log.warn(`每日备份：删除本轮未完成的副本 ${written.file} 失败，下次再试`, cleanupError);
+      try {
+        for (const name of fs.readdirSync(this.dir)) {
+          if (dailyBackupStampOf(name) !== result.stamp) continue;
+          try {
+            fs.rmSync(path.join(this.dir, name), { force: true });
+          } catch (cleanupError) {
+            log.warn(`每日备份：删除本轮未完成的副本 ${name} 失败，下次再试`, cleanupError);
+          }
         }
+      } catch {
+        // daily 目录不存在时无可清理
       }
       result.databases = [];
-      // Retention no longer waits for a successful round to run (G-35): a directory whose rounds keep failing still
-      // has to shrink, and every file removed says why.
+      // Never prune good backups on a failed round: only clean this round's leftovers and abandoned temps.
+      // Count retention runs after the next *successful* round (「下次备份成功后按新份数清理」).
       try {
-        const pruned = pruneDailyDir({
-          dir: this.dir,
-          keep: DAILY_KEEP,
-          keepDays: DAILY_KEEP_DAYS,
-          now: () => now,
-        });
-        result.removed.push(...pruned.removed);
+        if (!result.bots) {
+          for (const suffix of ['.tar.tmp', '.tar']) {
+            try {
+              fs.rmSync(path.join(this.dir, `bots-${result.stamp}${suffix}`), { force: true });
+            } catch {
+              // best effort
+            }
+          }
+        }
         result.removed.push(...this.sweepArchiveTemps());
         result.trashRemoved = await this.sweepTrash(now);
         const kplugTrashRemoved = this.sweepKernelPluginsTrash(now);
@@ -465,6 +460,7 @@ export class MaintenanceService {
         note: `备份失败：${message}`.slice(0, 300),
         includesUploads: state?.includesUploads,
         ...(state?.uploadsOmittedReason ? { uploadsOmittedReason: state.uploadsOmittedReason } : {}),
+        errorCode: 'backup_failed',
       });
       return result;
     } finally {
@@ -511,29 +507,34 @@ export class MaintenanceService {
    * once, and seven copies of them is how the backup eats the space it is protecting (D152). The decision is
    * written into the log line, `daily-state.json` and the API so it is never a silent omission.
    */
-  private async archiveBots(stamp: string): Promise<BotsArchive | undefined> {
+  private async archiveBots(
+    stamp: string,
+    forceDegradedReason?: string,
+    preMeasured?: { total: number; withoutUploads: number; metadataOnly: number },
+    spaceStatfsOk = false,
+  ): Promise<BotsArchive | undefined> {
     if (!fs.existsSync(path.join(this.dataDir, 'bots'))) {
       log.warn('每日备份：没有 bots 目录，跳过 Bot 归档');
       return undefined;
     }
     const usage = this.readUploadsUsage();
-    const quotaBytes = usage.quotaMb * 1024 * 1024;
-    const ratio = quotaBytes > 0 ? usage.totalBytes / quotaBytes : 0;
-    const limitBytes = quotaBytes * UPLOADS_ARCHIVE_MAX_RATIO;
-    const sizes = await this.measureBots();
-    const botsRatio = quotaBytes > 0 ? sizes.total / quotaBytes : 0;
-    const overUploadsCap = usage.totalBytes > this.uploadsArchiveMaxBytes;
-    const overRatio = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
-    const overQuota = overRatio || overUploadsCap;
-    const includesUploads = !overQuota;
-    // G-37: second tier. Even without uploads the tree may be too big or the disk too tight: metadata only.
+    const sizes = preMeasured ?? (await this.measureBots());
+    const plan = planBotsArchive({
+      sizes,
+      uploadsTotalBytes: usage.totalBytes,
+      quotaMb: usage.quotaMb,
+      uploadsArchiveMaxBytes: this.uploadsArchiveMaxBytes,
+    });
+    const { ratio, botsRatio, overUploadsCap, overRatio, overQuota, includesUploads } = plan;
+    // Space gate already decided from a valid statfs reading → trust it and skip the legacy ×2 check;
+    // only fall back to ×2 when the gate could not read statfs (`spaceStatfsOk === false`).
+    const free = spaceStatfsOk ? undefined : this.freeBytes();
     const estimated = includesUploads ? sizes.total : sizes.withoutUploads;
-    const free = this.freeBytes();
-    let degraded: string | undefined;
-    if (free !== undefined && free < estimated * DISK_FREE_MULTIPLIER) {
-      degraded = `磁盘剩余空间不足（剩 ${free} 字节，预计归档 ${estimated} 字节，需要 ${DISK_FREE_MULTIPLIER} 倍余量）`;
-    } else if (quotaBytes > 0 && sizes.withoutUploads > limitBytes) {
-      degraded = `bots 目录（不含 uploads）${sizes.withoutUploads} 字节，超过配额 ${usage.quotaMb} MB 的 ${Math.round(
+    let degraded: string | undefined = forceDegradedReason;
+    if (!degraded && free !== undefined && free < estimated * DISK_FREE_MULTIPLIER) {
+      degraded = `磁盘剩余空间不足（剩 ${formatSpaceBytes(free)}，预计归档 ${formatSpaceBytes(estimated)}，需要 ${DISK_FREE_MULTIPLIER} 倍余量）`;
+    } else if (!degraded && plan.quotaMetadataOnly) {
+      degraded = `bots 目录（不含 uploads）${formatSpaceBytes(sizes.withoutUploads)}，超过配额 ${usage.quotaMb} MB 的 ${Math.round(
         UPLOADS_ARCHIVE_MAX_RATIO * 100,
       )}%`;
     }
@@ -601,10 +602,10 @@ export class MaintenanceService {
           ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
               UPLOADS_ARCHIVE_MAX_RATIO * 100,
             )}%），本次只备元数据，不含上传文件`
-          : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
+          : `bots 目录合计 ${formatSpaceBytes(sizes.total)}，占配额 ${usage.quotaMb} MB 的 ${Math.round(
               botsRatio * 100,
             )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
-        : `本次备份不包含上传文件（uploads 合计 ${usage.totalBytes} 字节，超过 ${Math.round(
+        : `本次备份不包含上传文件（uploads 合计 ${formatSpaceBytes(usage.totalBytes)}，超过 ${Math.round(
             this.uploadsArchiveMaxBytes / (1024 * 1024),
           )} MB 归档上限），这些文件没有其他备份`
       : undefined;
@@ -724,10 +725,11 @@ export class MaintenanceService {
    * thousands of requests at once. Same numbers as before: unreadable directories and entries that vanish
    * mid-walk count as 0.
    */
-  async measureBots(): Promise<{ total: number; withoutUploads: number }> {
+  async measureBots(): Promise<{ total: number; withoutUploads: number; metadataOnly: number }> {
     let total = 0;
     let withoutUploads = 0;
-    const walk = async (dir: string, depth: number, inUploads: boolean): Promise<void> => {
+    let metadataOnly = 0;
+    const walk = async (dir: string, depth: number, inUploads: boolean, inHeavy: boolean): Promise<void> => {
       let entries: fs.Dirent[];
       try {
         entries = await fs.promises.readdir(dir, { withFileTypes: true });
@@ -738,7 +740,12 @@ export class MaintenanceService {
       for (const entry of entries) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
-          await walk(full, depth + 1, inUploads || (depth === 1 && entry.name === 'uploads'));
+          await walk(
+            full,
+            depth + 1,
+            inUploads || (depth === 1 && entry.name === 'uploads'),
+            inHeavy || (depth === 1 && (entry.name === 'uploads' || entry.name === 'home')),
+          );
           continue;
         }
         files.push(full);
@@ -756,11 +763,12 @@ export class MaintenanceService {
         for (const size of sizes) {
           total += size;
           if (!inUploads) withoutUploads += size;
+          if (!inHeavy) metadataOnly += size;
         }
       }
     };
-    await walk(path.join(this.dataDir, 'bots'), 0, false);
-    return { total, withoutUploads };
+    await walk(path.join(this.dataDir, 'bots'), 0, false, false);
+    return { total, withoutUploads, metadataOnly };
   }
 
   private readUploadsUsage(): { totalBytes: number; totalFiles: number; quotaMb: number; retentionDays: number } {

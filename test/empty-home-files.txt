@@ -36,6 +36,7 @@ test/background-acp-jobs.test.ts
 test/background-approval-policy.test.ts
 test/background-jobs-local-exec.test.ts
 test/background-jobs.test.ts
+test/backup-management.test.ts
 test/backup-vacuum-child.test.ts
 test/bash-timeout.test.ts
 test/board-abort-progress.test.ts
@@ -285,6 +286,7 @@ test/update-git-locale.test.ts
 test/update-status-cache.test.ts
 test/update-status-nonblocking.test.ts
 test/update-target.test.ts
+test/upgrade-backup-management.test.ts
 test/upgrade-by-release-tag.test.ts
 test/upgrade-deps.test.ts
 test/upgrade-dispatcher.test.ts

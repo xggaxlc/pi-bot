@@ -187,7 +187,9 @@ test('Req 3: EntryTelemetryDb persists across reopen, deletes by conversation, a
   const pruneDir = fs.mkdtempSync(path.join(tmpRoot, 'tel-prune-'));
   fs.writeFileSync(path.join(pruneDir, `entry-telemetry-${oldStamp}.db`), 'old');
   fs.writeFileSync(path.join(pruneDir, `extensions-${oldStamp}.db`), 'legacy');
-  const pruned = pruneDailyDir({ dir: pruneDir, keep: 7, keepDays: 7, now: () => now });
+  const freshStamp = backupStamp(now - 1 * 24 * 60 * 60 * 1000);
+  fs.writeFileSync(path.join(pruneDir, `entry-telemetry-${freshStamp}.db`), 'fresh');
+  const pruned = pruneDailyDir({ dir: pruneDir, keep: 1 });
   assert.deepEqual(
     pruned.removed.map((r) => r.file).sort(),
     [`entry-telemetry-${oldStamp}.db`, `extensions-${oldStamp}.db`],
@@ -474,7 +476,7 @@ test('kernel-plugins.db is backed up by both daily and upgrade backups, skips wh
   const pruneDir = fs.mkdtempSync(path.join(tmpRoot, 'kp-prune-'));
   fs.writeFileSync(path.join(pruneDir, `kernel-plugins-${oldStamp}.db`), 'old');
   fs.writeFileSync(path.join(pruneDir, `kernel-plugins-${freshStamp}.db`), 'fresh');
-  const pruned = pruneDailyDir({ dir: pruneDir, keep: 7, keepDays: 7, now: () => now });
+  const pruned = pruneDailyDir({ dir: pruneDir, keep: 1 });
   assert.deepEqual(
     pruned.removed.map((r) => r.file),
     [`kernel-plugins-${oldStamp}.db`],

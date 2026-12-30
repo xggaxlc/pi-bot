@@ -1186,7 +1186,7 @@ test('DataTab distinguishes archive_cap vs quota omission reasons clearly', asyn
         includesUploads: false,
         uploadsOmittedReason: 'archive_cap',
         note: null,
-        retention: { keep: 7, keepDays: 7 },
+        retention: { keep: 3 },
       },
     }),
   );
@@ -1204,7 +1204,7 @@ test('DataTab distinguishes archive_cap vs quota omission reasons clearly', asyn
         includesUploads: false,
         uploadsOmittedReason: 'quota',
         note: null,
-        retention: { keep: 7, keepDays: 7 },
+        retention: { keep: 3 },
       },
     }),
   );

@@ -214,7 +214,8 @@ function stubSource(options: StubOptions = {}): string {
     if (pathname === '/api/security') return json({ policy: { preset: 'standard' }, effective: { preset: 'standard', rules: {} }, presets: [] });
     if (pathname === '/api/plugins') return json({});
     if (pathname === '/api/uploads/usage') return json({ bots: [], totalFiles: 0, totalBytes: 0, quotaMb: 10240, retentionDays: 30, quotaBytes: 10737418240, trashFiles: 0, trashBytes: 0, trashRetentionDays: 7 });
-    if (pathname === '/api/system/backup') return json({ at: null, ok: null, attemptAt: null, includesUploads: null, uploadsOmittedReason: null, note: null, retention: { keep: 7, keepDays: 7 } });
+    if (pathname === '/api/system/backup') return json({ at: null, ok: null, attemptAt: null, includesUploads: null, uploadsOmittedReason: null, note: null, retention: { keep: 3 } });
+    if (pathname === '/api/system/backups') return json({ backups: [], otherBytes: 0, otherCount: 0, totalBytes: 0, diskFreeBytes: 1024, busy: false, retention: { dailyKeep: 3, upgradeKeep: 1 } });
     if (pathname === '/api/trash') return json({ entries: [], retentionDays: 7 });
     if (pathname.startsWith('/api/threads/')) return json({ entries: [], nextCursor: null, prevCursor: null });
     if (pathname.startsWith('/api/skills/')) return json({ botId: 'pi-bot', private: [], shared: [] });

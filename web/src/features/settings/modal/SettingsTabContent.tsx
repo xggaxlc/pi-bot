@@ -256,6 +256,9 @@ export const SettingsTabContent: React.FC<SettingsTabContentProps> = ({
       onReloadUploadsUsage={() => void form.loadUploadsUsage()}
       backupState={form.backupState}
       backupError={form.backupError}
+      backupList={form.backupList}
+      backupListError={form.backupListError}
+      onDeleteBackup={form.deleteBackup}
       trash={form.trash}
       trashError={form.trashError}
       restoring={form.restoring}

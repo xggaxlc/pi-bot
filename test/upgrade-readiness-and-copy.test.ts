@@ -295,7 +295,7 @@ test('Copy pass: SETTINGS and settings tabs contain no internal developer jargon
       uploadsUsage: { totalBytes: 1024, totalFiles: 2, quotaBytes: 2048 * 1024 * 1024, quotaMb: 2048, retentionDays: 30, trashFiles: 1, trashRetentionDays: 7 },
       uploadsUsageError: '',
       onReloadUploadsUsage: () => {},
-      backupState: { at: 1_700_000_000_000, ok: true, retention: { keep: 7, keepDays: 7 }, includesUploads: true },
+      backupState: { at: 1_700_000_000_000, ok: true, retention: { keep: 3 }, includesUploads: true },
       backupError: '',
       trash: { entries: [], retentionDays: 7 },
       trashError: '',
