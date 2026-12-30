@@ -3,6 +3,7 @@ export * from './acp-model-identity.js';
 export * from './background-jobs.js';
 export * from './bot.js';
 export * from './bot-transfer.js';
+export * from './backup.js';
 export * from './browser-capability.js';
 export * from './changelog.js';
 export * from './editor.js';

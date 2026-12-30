@@ -553,11 +553,16 @@ test('提前失败但校验已通过: 按 keepBackups 清理旧备份，保留�
   assert.equal(res.backup?.removed.length, 1);
   assert.equal(res.backup?.files.length, 1);
   assert.equal(fs.existsSync(res.backup!.files[0]!.file), true, '已通过校验的新备份必须保留');
-  const remaining = fs.readdirSync(path.join(dataDir, 'backups')).sort();
+  const remaining = fs.readdirSync(path.join(dataDir, 'backups')).filter((name) => name.endsWith('.db')).sort();
   assert.deepEqual(
     remaining,
     [path.basename(newerOldBackup), path.basename(res.backup!.files[0]!.file)].sort(),
     '最终剩余备份数必须等于 keepBackups',
+  );
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'upgrade-verified.json'), 'utf8')).stamp,
+    res.backup!.stamp,
+    '提前失败但校验通过的分支也应写入指向新集的已校验标记',
   );
   const verifyStep = res.steps.find((s) => s.step === 'verify');
   assert.equal(verifyStep?.ok, true);

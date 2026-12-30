@@ -17,6 +17,7 @@ import type { BotConfig } from '../../domain/types.js';
 import { writeTextAtomic } from '../../util/files.js';
 import { currentPiBotVersion } from '../bot-transfer-export.js';
 import { allocateImportBackupDir, pruneImportBackups } from './backup.js';
+import { runWithImportBackupActivity } from '../backup-activity.js';
 import { BotTransferError } from './errors.js';
 import { allocateTargetId, resolveAcp, resolveGroup } from './ids.js';
 import { log } from './internal.js';
@@ -203,7 +204,7 @@ export class TransferSessions {
       }
       // 重新解析一次：提交路径不信任预览的结果（文件可能在磁盘上被换掉，计划也可能已经过期）。
       const parsed = parseTransferPackage(zip);
-      const backup = await this.backup(parsed);
+      const backup = await runWithImportBackupActivity(() => this.backup(parsed));
       consumed = true;
       const created: BotTransferCommitResponse['created'] = [];
       const failed: BotTransferCommitResponse['failed'] = [];

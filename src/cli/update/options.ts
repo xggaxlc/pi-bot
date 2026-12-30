@@ -3,7 +3,7 @@ import type { HealthCheckResult } from '../status.js';
 import type { execGit } from '../update-git.js';
 import { messageOf } from '../update-runner.js';
 import type { runCommand } from '../update-runner.js';
-import type { BackupVerifyResult, UpgradeReport, VerifyChildOptions } from '../upgrade-guard.js';
+import type { BackupVerifyResult, UpgradeReport, VacuumCopy, VerifyChildOptions } from '../upgrade-guard.js';
 
 export interface RunUpgradeOptions {
   detach?: boolean;
@@ -28,8 +28,12 @@ export interface RunUpgradeOptions {
   skipPreflight?: boolean;
   /** Skip the automatic `VACUUM INTO` backup before the merge (troubleshooting / tests only). */
   skipBackup?: boolean;
-  /** Backup sets to keep, this one included. */
+  /** Backup sets to keep, this one included. Defaults to `backup.upgradeKeep` read from `dataDir` (default 1). */
   keepBackups?: number;
+  /** Disk free-space probe for the pre-copy space gate; defaults to `fs.statfsSync`. */
+  statfs?: (dir: string) => { bavail: number; bsize: number };
+  /** Copy seam forwarded to `copyDatabasesForUpgrade` (tests inject mid-copy failures); default `vacuumCopyOnlyInChild`. */
+  vacuum?: (source: string, target: string) => Promise<VacuumCopy>;
   /** How long the post-restart health probe may take; defaults to 300s (5m, `G-3`). */
   probeTimeoutMs?: number;
   /** Delay between health probe attempts; defaults to 1s. */

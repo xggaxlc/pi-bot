@@ -30,6 +30,7 @@ import {
 } from './routes/auth.js';
 import { registerAudit } from './routes/audit.js';
 import { registerBotTransfer } from './routes/bot-transfer.js';
+import { registerBackups } from './routes/backups.js';
 import { registerBrowserExt } from './routes/browser-ext.js';
 import { registerBots } from './routes/bots.js';
 import { registerEditor } from './routes/editor.js';
@@ -61,13 +62,14 @@ import { parseAllowedOrigins, writeGuard } from './routes/write-guard.js';
 import { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } from './routes/ws-guard.js';
 import { attachUpgradeDispatcher } from './runtime/upgrade-dispatcher.js';
 import { loadCompactionSettings } from './domain/compaction.js';
-import { resolveSettings } from './domain/settings.js';
+import { readBackupRetentionCounts, resolveSettings } from './domain/settings.js';
 import { resolveDefaultTimezone } from './domain/cron.js';
 import { assertPrompts } from './prompts/render.js';
 import { BOT_DB_SCHEMA_VERSION } from './db.js';
 import { WorkItemsBootError } from './runtime/work-items-boot.js';
 import { createGracefulShutdown, installCrashHandlers } from './runtime/crash.js';
-import { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService } from './runtime/maintenance.js';
+import { MaintenanceService } from './runtime/maintenance.js';
+import { activeImportBackupCount } from './runtime/backup-activity.js';
 import { sweepTransferTmpOnStartup } from './runtime/bot-transfer-import.js';
 import { StaleWorkMonitor } from './runtime/stale-work.js';
 import { migrationStatus } from './runtime/migration-status.js';
@@ -349,8 +351,16 @@ app.get('/api/system/backup', (c) => {
     includesUploads: state?.includesUploads ?? null,
     uploadsOmittedReason: state?.uploadsOmittedReason ?? null,
     note: state?.note ?? null,
-    retention: { keep: DAILY_KEEP, keepDays: DAILY_KEEP_DAYS },
+    errorCode: state?.errorCode ?? null,
+    space: state?.space ?? null,
+    retention: { keep: readBackupRetentionCounts(PATHS.data).dailyKeep },
   });
+});
+
+// 备份列表与按「类型 + 时间戳」整份删除（含总占用、其它占用与磁盘剩余；备份或升级进行中拒绝删除）。
+registerBackups(app, {
+  dataDir: PATHS.data,
+  isBackupRunning: () => maintenance.isRunning() || activeImportBackupCount() > 0,
 });
 
 // ---------------------------------------------------------------- providers
