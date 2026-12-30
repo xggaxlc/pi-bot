@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
+import { openDb } from '../util/db.js';
 import { UPGRADE_FILE_RE, removeScannedSetFiles, scanBackups } from './backup-inventory.js';
 import type { ScannedBackupSet } from './backup-inventory.js';
 
@@ -72,10 +72,9 @@ export function readDiskFreeBytes(
  * Free pages inside the source database are not copied by VACUUM. Falls back to the file size when unreadable.
  */
 export function estimateDatabaseBytes(file: string): number {
-  let db: DatabaseSync | undefined;
+  let db: ReturnType<typeof openDb> | undefined;
   try {
-    db = new DatabaseSync(file, { readOnly: true });
-    db.exec('PRAGMA busy_timeout = 5000');
+    db = openDb(file, { readOnly: true, busyTimeoutMs: 5000 });
     const pageCount = Number((db.prepare('PRAGMA page_count').get() as Record<string, unknown> | undefined)?.page_count ?? 0);
     const freelistCount = Number(
       (db.prepare('PRAGMA freelist_count').get() as Record<string, unknown> | undefined)?.freelist_count ?? 0,
