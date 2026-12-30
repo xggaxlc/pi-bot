@@ -4,7 +4,7 @@
 // 共用同一条路径），而「拒绝升级」「备份位置」「是否回滚」这些结果要能单独测——不需要起整个 Platform、
 // 也不需要真的升级。这里只做路由注册：真正的准入与回滚在 `src/cli/update.ts` + `src/cli/upgrade-guard.ts`。
 import type { Context, Hono } from 'hono';
-import { runUpgrade, validateUpgradeTarget } from '../cli/update.js';
+import { findRepoRoot, readUpgradeLogTail, runUpgrade, validateUpgradeTarget } from '../cli/update.js';
 import type { RunUpgradeOptions, UpgradeResult } from '../cli/update.js';
 import { readUpgradeReport } from '../cli/upgrade-guard.js';
 import type { UpgradeReport } from '../cli/upgrade-guard.js';
@@ -17,6 +17,8 @@ export interface SystemUpgradeOptions {
   run?: UpgradeRunner;
   /** 数据目录（`upgrade-status.json` 的位置）；默认本进程的 `PATHS.data`。 */
   dataDir?: string;
+  /** 仓库目录（`scratch/upgrade-*.log` 的位置）；默认 `findRepoRoot()`。 */
+  repoDir?: string;
 }
 
 /**
@@ -72,7 +74,21 @@ export function createUpgradeStatusHandler(dataDir: string = PATHS.data) {
   };
 }
 
+/**
+ * `GET /api/system/upgrade-log`
+ *
+ * 返回最近一次升级日志尾部（最多 64KB）。文件名只取自 `upgrade-status.json` 并严格校验
+ * `upgrade-*.log` 格式，不接受客户端传路径，响应不含服务器绝对路径前缀。
+ */
+export function createUpgradeLogHandler(
+  dataDir: string = PATHS.data,
+  repoDir: string = findRepoRoot(),
+) {
+  return (c: Context) => c.json(readUpgradeLogTail(repoDir, dataDir));
+}
+
 export function registerSystemUpgrade(app: Hono, options: SystemUpgradeOptions = {}): void {
   app.post('/api/system/upgrade', createUpgradeHandler(options.run));
   app.get('/api/system/upgrade-status', createUpgradeStatusHandler(options.dataDir));
+  app.get('/api/system/upgrade-log', createUpgradeLogHandler(options.dataDir, options.repoDir));
 }

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   GitCommit,
+  History,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
@@ -12,7 +13,9 @@ import { PiBotLogo } from '../../components/PiBotLogo';
 import { copyText } from '../../lib/clipboard';
 import { StaleWorkNotice } from './StaleWorkNotice';
 import { ChangelogDialog } from './about/ChangelogDialog';
+import { LastUpgradeDialog } from './about/LastUpgradeDialog';
 import { SystemVersionGrid } from './about/SystemVersionGrid';
+import { UpgradeStepTimeline } from './about/UpgradeStepTimeline';
 import { VersionStatusCard, type UpdateStatusKind } from './about/VersionStatusCard';
 import {
   UPGRADE_PHASE_LABELS,
@@ -22,9 +25,12 @@ import {
   UPGRADE_POLL_OFFLINE_TIMEOUT_MS,
   UPGRADE_POLL_STALL_TIMEOUT_MS,
   UPGRADE_RELOAD_DELAY_MS,
+  buildUpgradeStepRows,
   evaluateUpgradePoll,
   evaluateUpgradePollTimeout,
+  formatUpgradeDuration,
   getUpgradePhaseText,
+  getUpgradeTotalDurationMs,
   isNewServerIdentity,
   type ServerIdentity,
   type UpgradePollDeps,
@@ -43,6 +49,7 @@ import type {
   StaleWorkReport,
   SystemVersionInfo,
   UpdateCheckResult,
+  UpgradeResult,
 } from '../../types';
 import { useI18n } from '../../lib/i18n';
 
@@ -93,6 +100,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   // 预检读 runtime.db 失败但按 D138 放行继续时的警告（G-15）。
   const [inFlightWarning, setInFlightWarning] = useState<string | null>(initialInFlightWarning);
   const [upgradeCompleted, setUpgradeCompleted] = useState(false);
+  const [liveUpgradeReport, setLiveUpgradeReport] = useState<UpgradeResult | null>(null);
+  const [lastUpgradeReport, setLastUpgradeReport] = useState<UpgradeResult | null>(null);
+  const [lastUpgradeOpen, setLastUpgradeOpen] = useState(false);
+  const [tickNow, setTickNow] = useState(() => Date.now());
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -129,12 +140,14 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     // 完整历史更新说明来自本地 CHANGELOG.md，不等待远程 git fetch。
     void loadChangelog();
     try {
-      const [ver, upd] = await Promise.all([
+      const [ver, upd, upg] = await Promise.all([
         getSystemVersion().catch(() => null),
         getUpdateStatus().catch(() => null),
+        getUpgradeStatus().catch(() => null),
       ]);
       if (ver) setVersionInfo(ver);
       if (upd) setUpdateResult(upd);
+      if (upg?.report) setLastUpgradeReport(upg.report);
     } finally {
       setLoading(false);
     }
@@ -160,6 +173,15 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
       setCheckingUpdate(false);
     }
   };
+
+  useEffect(() => {
+    if (!upgrading || upgradeCompleted) return;
+    setTickNow(Date.now());
+    const id = setInterval(() => {
+      setTickNow(Date.now());
+    }, 500);
+    return () => clearInterval(id);
+  }, [upgrading, upgradeCompleted]);
 
   useEffect(() => {
     unmountedRef.current = false;
@@ -192,6 +214,8 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
     setUpgradeBlocked(null);
     setInFlightWarning(null);
     setUpgradeCompleted(false);
+    setLiveUpgradeReport(null);
+    setTickNow(Date.now());
 
     try {
       const baseline = await getSystemVersion({ signal: AbortSignal.timeout(2500) }).catch(
@@ -211,8 +235,11 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         setUpgrading(false);
         setUpgradeBlocked(res.inFlight?.blocked ? res.inFlight.total : null);
         setUpgradeError(res.message || t('settings.about.startFailed'));
+        setLastUpgradeReport(res);
         return;
       }
+      setLiveUpgradeReport(res);
+      setLastUpgradeReport(res);
 
       const upgradeStartedAt =
         typeof res.startedAt === 'number' ? res.startedAt : localTriggeredAt;
@@ -251,6 +278,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         if (unmountedRef.current) return;
 
         if (outcome.status === 'ready') {
+          if (outcome.report) {
+            setLiveUpgradeReport(outcome.report);
+            setLastUpgradeReport(outcome.report);
+          }
           setUpgradeCompleted(true);
           reloadTimerRef.current = setTimeout(() => {
             if (!unmountedRef.current) {
@@ -261,6 +292,10 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         }
 
         if (outcome.status === 'failed') {
+          if (outcome.report) {
+            setLiveUpgradeReport(outcome.report);
+            setLastUpgradeReport(outcome.report);
+          }
           setUpgrading(false);
           setUpgradeError(outcome.error);
           return;
@@ -268,6 +303,11 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
 
         pollState = { sawRestart: outcome.sawRestart };
         setUpgradePhaseText(outcome.phaseText);
+        // 服务重启期间读不到报告时 outcome.report 为 null，保留最后一次步骤列表不清空。
+        if (outcome.report) {
+          setLiveUpgradeReport(outcome.report);
+          setLastUpgradeReport(outcome.report);
+        }
 
         // 指纹变了就算有进展；离线↔在线也算（重启窗口里本来就读不到报告）。
         const now = Date.now();
@@ -313,6 +353,11 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
   })();
 
   const hasPendingUpdate = statusKind === 'has-update' || Boolean(updateResult?.hasUpdate);
+  const liveStepRows = useMemo(
+    () => (upgrading ? buildUpgradeStepRows(liveUpgradeReport, tickNow) : []),
+    [upgrading, liveUpgradeReport, tickNow],
+  );
+  const lastUpgradeDurationMs = getUpgradeTotalDurationMs(lastUpgradeReport);
   const mergedChangelog = useMemo(
     () =>
       mergeChangelogForDisplay({
@@ -424,8 +469,59 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
                 <p className="text-[11px] text-emerald-700 dark:text-emerald-300 pl-6">
                   {upgradePhaseText}
                 </p>
+                {liveStepRows.length > 0 && (
+                  <div className="pt-1">
+                    <UpgradeStepTimeline rows={liveStepRows} compact />
+                  </div>
+                )}
               </>
             )}
+          </div>
+        )}
+
+        {lastUpgradeReport && !upgrading && (
+          <div
+            data-testid="last-upgrade-entry"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-[var(--radius-lg)] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-wrap text-xs">
+              <History className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+              <span className="font-medium text-[var(--text-primary)]">{t('settings.about.lastUpgrade')}</span>
+              <span
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${
+                  lastUpgradeReport.finished === false
+                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                    : lastUpgradeReport.ok
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/25'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/25'
+                }`}
+              >
+                {lastUpgradeReport.finished === false
+                  ? t('settings.about.lastUpgradeStatusRunning')
+                  : lastUpgradeReport.ok
+                    ? t('settings.about.lastUpgradeStatusOk')
+                    : t('settings.about.lastUpgradeStatusFailed')}
+              </span>
+              {lastUpgradeReport.version && (
+                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                  {lastUpgradeReport.version.startsWith('v')
+                    ? lastUpgradeReport.version
+                    : `v${lastUpgradeReport.version}`}
+                </span>
+              )}
+              {lastUpgradeDurationMs !== undefined && (
+                <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                  {formatUpgradeDuration(lastUpgradeDurationMs)}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastUpgradeOpen(true)}
+              className="self-end sm:self-auto shrink-0 px-2.5 py-1 rounded-[var(--radius-md)] text-[11px] font-medium text-[var(--text-primary)] bg-[var(--bg-surface-2)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            >
+              {t('settings.about.lastUpgradeView')}
+            </button>
           </div>
         )}
 
@@ -509,6 +605,12 @@ export const AboutTab: React.FC<AboutTabProps> = ({ initialInFlightWarning = nul
         loading={changelogLoading}
         error={changelogError}
         onRetry={() => void loadChangelog()}
+      />
+
+      <LastUpgradeDialog
+        open={lastUpgradeOpen}
+        onOpenChange={setLastUpgradeOpen}
+        report={lastUpgradeReport}
       />
     </div>
   );

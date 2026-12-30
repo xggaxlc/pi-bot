@@ -26,9 +26,24 @@ export const UPGRADE_POLL_STALL_TIMEOUT_MS = 10 * 60_000;
 export const UPGRADE_POLL_OFFLINE_TIMEOUT_MS = 15 * 60_000;
 export const UPGRADE_POLL_MAX_MS = 40 * 60_000;
 
+export const UPGRADE_STEP_ORDER = [
+  'preflight',
+  'backup',
+  'verify',
+  'pull',
+  'deps',
+  'typecheck',
+  'build',
+  'sync',
+  'restart',
+  'probe',
+  'rollback',
+] as const;
+
 export const UPGRADE_PHASE_LABELS: Record<string, string> = {
   preflight: '正在检查当前是否有正在进行的任务…',
   backup: '正在备份数据…',
+  verify: '正在校验备份…',
   pull: '正在拉取更新…',
   deps: '正在更新运行依赖…',
   typecheck: '正在检查代码兼容性…',
@@ -42,6 +57,7 @@ export const UPGRADE_PHASE_LABELS: Record<string, string> = {
 const PHASE_KEYS: Readonly<Record<string, string>> = {
   preflight: 'settings.about.phase.preflight',
   backup: 'settings.about.phase.backup',
+  verify: 'settings.about.phase.verify',
   pull: 'settings.about.phase.pull',
   deps: 'settings.about.phase.deps',
   typecheck: 'settings.about.phase.typecheck',
@@ -51,6 +67,144 @@ const PHASE_KEYS: Readonly<Record<string, string>> = {
   probe: 'settings.about.phase.probe',
   rollback: 'settings.about.phase.rollback',
 };
+
+export type UpgradeStepRowStatus = 'pending' | 'running' | 'ok' | 'failed' | 'skipped';
+
+export interface UpgradeStepRow {
+  step: string;
+  status: UpgradeStepRowStatus;
+  parallel: boolean;
+  durationMs?: number;
+  elapsedMs?: number;
+  details: string[];
+}
+
+export function formatUpgradeDuration(ms?: number | null): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const mins = Math.floor(seconds / 60);
+  const remSec = Math.round(seconds - mins * 60);
+  return remSec === 60 ? `${mins + 1}m 0s` : `${mins}m ${remSec}s`;
+}
+
+export function getUpgradeTotalDurationMs(report?: UpgradeResult | null): number | undefined {
+  if (!report) return undefined;
+  if (
+    typeof report.startedAt === 'number' &&
+    typeof report.finishedAt === 'number' &&
+    Number.isFinite(report.startedAt) &&
+    Number.isFinite(report.finishedAt)
+  ) {
+    return Math.max(0, report.finishedAt - report.startedAt);
+  }
+  return undefined;
+}
+
+/**
+ * Build display rows for either a live upgrading report or a finished historical report.
+ * Tolerates old reports lacking `startedAt` / `finishedAt` / `durationMs` / `runningSteps` / `steps`.
+ */
+export function buildUpgradeStepRows(
+  report: UpgradeResult | null | undefined,
+  nowMs: number = Date.now(),
+): UpgradeStepRow[] {
+  const safeSteps = Array.isArray(report?.steps) ? report.steps : [];
+  const safeRunning = Array.isArray(report?.runningSteps) ? report.runningSteps : [];
+  const grouped = new Map<string, typeof safeSteps>();
+  for (const entry of safeSteps) {
+    if (!entry || typeof entry.step !== 'string') continue;
+    const list = grouped.get(entry.step) ?? [];
+    list.push(entry);
+    grouped.set(entry.step, list);
+  }
+  const runningMap = new Map<string, number>();
+  for (const entry of safeRunning) {
+    if (entry && typeof entry.step === 'string' && typeof entry.startedAt === 'number') {
+      runningMap.set(entry.step, entry.startedAt);
+    }
+  }
+  const isFinished = report?.finished === true;
+  const currentStep = !isFinished && typeof report?.current === 'string' ? report.current : undefined;
+
+  const orderedIds: string[] = [];
+  if (isFinished) {
+    for (const id of UPGRADE_STEP_ORDER) {
+      if (grouped.has(id)) orderedIds.push(id);
+    }
+    for (const id of grouped.keys()) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+  } else {
+    for (const id of UPGRADE_STEP_ORDER) {
+      if (id === 'rollback' && !grouped.has(id) && !runningMap.has(id) && currentStep !== id) continue;
+      orderedIds.push(id);
+    }
+    for (const id of grouped.keys()) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+    for (const id of runningMap.keys()) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+  }
+
+  return orderedIds.map((step) => {
+    const entries = grouped.get(step) ?? [];
+    const runningStart = !isFinished ? runningMap.get(step) : undefined;
+    const details = entries
+      .map((entry) => (typeof entry.message === 'string' ? entry.message : ''))
+      .filter((msg) => msg.length > 0);
+
+    if (runningStart !== undefined) {
+      return {
+        step,
+        status: 'running',
+        parallel: step === 'verify',
+        elapsedMs: Math.max(0, nowMs - runningStart),
+        details,
+      };
+    }
+    if (entries.length > 0) {
+      const ok = entries.every((entry) => entry.ok !== false);
+      let durationMs: number | undefined;
+      if (entries.every((entry) => typeof entry.durationMs === 'number' && Number.isFinite(entry.durationMs))) {
+        durationMs = entries.reduce((sum, entry) => sum + Math.max(0, entry.durationMs!), 0);
+      } else {
+        const starts = entries
+          .map((entry) => entry.startedAt)
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        const ends = entries
+          .map((entry) => entry.finishedAt)
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        if (starts.length > 0 && ends.length > 0) {
+          durationMs = Math.max(0, Math.max(...ends) - Math.min(...starts));
+        }
+      }
+      return {
+        step,
+        status: ok ? 'ok' : 'failed',
+        parallel: step === 'verify',
+        durationMs,
+        details,
+      };
+    }
+    if (currentStep === step) {
+      return {
+        step,
+        status: 'running',
+        parallel: step === 'verify',
+        details: [],
+      };
+    }
+    return {
+      step,
+      status: isFinished ? 'skipped' : 'pending',
+      parallel: step === 'verify',
+      details: [],
+    };
+  });
+}
 
 export function getUpgradePhaseText(step?: string | null, reconnecting = false): string {
   if (reconnecting) return t('settings.about.phase.reconnecting');
@@ -82,13 +236,16 @@ export const UPGRADE_POLL_OFFLINE_KEY = 'offline';
 export function upgradeProgressKey(report: UpgradeResult | null): string {
   if (!report) return UPGRADE_POLL_OFFLINE_KEY;
   const heartbeat = report.heartbeatAt ?? 0;
-  return `${report.current ?? ''}#${report.steps?.length ?? 0}#${report.finished ? 'done' : 'run'}#${heartbeat}`;
+  const running = Array.isArray(report.runningSteps)
+    ? report.runningSteps.map((item) => item.step).sort().join(',')
+    : '';
+  return `${report.current ?? ''}#${report.steps?.length ?? 0}#${report.finished ? 'done' : 'run'}#${heartbeat}#${running}`;
 }
 
 export type UpgradePollOutcome =
-  | { status: 'pending'; phaseText: string; sawRestart: boolean; progressKey: string }
-  | { status: 'ready' }
-  | { status: 'failed'; error: string };
+  | { status: 'pending'; phaseText: string; sawRestart: boolean; progressKey: string; report: UpgradeResult | null }
+  | { status: 'ready'; report: UpgradeResult | null }
+  | { status: 'failed'; error: string; report: UpgradeResult | null };
 
 export function isNewServerIdentity(pre: ServerIdentity, next: SystemVersionInfo | null): boolean {
   if (!next) return false;
@@ -145,18 +302,19 @@ export async function evaluateUpgradePoll(
       if (!report.ok) {
         const errorMsg =
           report.rollback?.message || report.message || t('settings.about.pollFailed');
-        return { status: 'failed', error: errorMsg };
+        return { status: 'failed', error: errorMsg, report };
       }
 
       const healthy = await deps.probeHealth().catch(() => false);
       if (healthy) {
-        return { status: 'ready' };
+        return { status: 'ready', report };
       }
       return {
         status: 'pending',
         phaseText: getUpgradePhaseText('probe', true),
         sawRestart: true,
         progressKey: upgradeProgressKey(report),
+        report,
       };
     }
 
@@ -165,6 +323,7 @@ export async function evaluateUpgradePoll(
       phaseText: getUpgradePhaseText(report.current, false),
       sawRestart,
       progressKey: upgradeProgressKey(report),
+      report,
     };
   }
 
@@ -190,15 +349,17 @@ export async function evaluateUpgradePoll(
                   latest.rollback?.message ||
                   latest.message ||
                   t('settings.about.pollFailed'),
+                report: latest,
               };
             }
-            return { status: 'ready' };
+            return { status: 'ready', report: latest };
           }
           return {
             status: 'pending',
             phaseText: getUpgradePhaseText(latest.current, false),
             sawRestart,
             progressKey: upgradeProgressKey(latest),
+            report: latest,
           };
         }
       } catch {
@@ -207,7 +368,7 @@ export async function evaluateUpgradePoll(
 
       const ver = await deps.fetchVersion().catch(() => null);
       if (isNewServerIdentity(deps.preIdentity, ver)) {
-        return { status: 'ready' };
+        return { status: 'ready', report: null };
       }
     }
     return {
@@ -215,6 +376,7 @@ export async function evaluateUpgradePoll(
       phaseText: getUpgradePhaseText(null, true),
       sawRestart,
       progressKey: statusReadOk ? upgradeProgressKey(null) : UPGRADE_POLL_OFFLINE_KEY,
+      report: null,
     };
   }
 
@@ -223,6 +385,7 @@ export async function evaluateUpgradePoll(
     phaseText: getUpgradePhaseText('preflight', false),
     sawRestart,
     progressKey: statusReadOk ? upgradeProgressKey(report) : UPGRADE_POLL_OFFLINE_KEY,
+    report: statusReadOk && isCurrentReport ? report : null,
   };
 }
 

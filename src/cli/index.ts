@@ -4,7 +4,15 @@ import { runDoctor } from './doctor.js';
 import { checkHttpHealth, formatUptime, getRuntimeLock } from './status.js';
 import { restartDaemon, startDaemon, stopDaemon } from './daemon.js';
 import { locateLogFile, tailLogs } from './logs.js';
-import { checkUpdate, parseProbeTimeoutMs, runUpgrade, validateUpdateRef, validateUpgradeTarget } from './update.js';
+import {
+  checkUpdate,
+  formatLocalLogTimestamp,
+  isValidUpgradeLogName,
+  parseProbeTimeoutMs,
+  runUpgrade,
+  validateUpdateRef,
+  validateUpgradeTarget,
+} from './update.js';
 import { MISSING_CHANGELOG_MESSAGE } from './changelog-notes.js';
 import { runBotCli } from './bot.js';
 
@@ -306,27 +314,44 @@ export async function main(
         break;
       }
 
-      console.log('--- pi-bot 原生全自动平滑升级 ---');
+      // 脱钩子进程的 stdout/stderr 直接重定向到同一个 upgrade-*.log：跳过 CLI 的无时间戳进度/横幅/收尾输出，
+      // 避免与 tracker 写入的时间戳行重复；前台终端执行时保持原样。
+      const isDetachedLogMode = isForeground && isValidUpgradeLogName(process.env.PI_BOT_UPGRADE_LOG_FILE);
+      if (!isDetachedLogMode) {
+        console.log('--- pi-bot 原生全自动平滑升级 ---');
+      }
       const res = await execUpgrade({
         detach: false,
         ...updateTarget,
         ...timeoutOpt,
-        onChangelog: (body) => printChangelog(body),
-        onProgress: (step, total, msg) => {
-          console.log(`[${step}/${total}] ${msg}`);
-        },
+        ...(isDetachedLogMode
+          ? {
+              onWarning: (msg) => {
+                console.warn(`[${formatLocalLogTimestamp(Date.now())}] WARN ${msg}`);
+              },
+            }
+          : {
+              onChangelog: (body) => printChangelog(body),
+              onProgress: (step, total, msg) => {
+                console.log(`[${step}/${total}] ${msg}`);
+              },
+            }),
       });
-      if (res.inFlight?.error) {
+      if (!isDetachedLogMode && res.inFlight?.error) {
         console.warn(`⚠️  在途检查未能读取 runtime.db（${res.inFlight.error}），已按无在途工作继续并依赖备份兜底`);
       }
 
       if (res.ok) {
-        console.log(`\n🎉 ${res.message}`);
-        if (res.version) {
-          console.log(`当前运行版本: v${res.version}`);
+        if (!isDetachedLogMode) {
+          console.log(`\n🎉 ${res.message}`);
+          if (res.version) {
+            console.log(`当前运行版本: v${res.version}`);
+          }
         }
       } else {
-        console.error(`\n❌ 升级失败: ${res.message}`);
+        if (!isDetachedLogMode) {
+          console.error(`\n❌ 升级失败: ${res.message}`);
+        }
         process.exitCode = 1;
       }
       break;

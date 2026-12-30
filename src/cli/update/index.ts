@@ -26,4 +26,13 @@ export {
   type RunUpgradeOptions,
   type UpgradeResult,
 } from './options.js';
+export {
+  UPGRADE_LOG_FILENAME_RE,
+  UPGRADE_LOG_MAX_BYTES,
+  UPGRADE_STEPS,
+  formatLocalLogTimestamp,
+  formatLogDuration,
+  isValidUpgradeLogName,
+  readUpgradeLogTail,
+} from './step-log.js';
 export { runUpgrade } from './run.js';

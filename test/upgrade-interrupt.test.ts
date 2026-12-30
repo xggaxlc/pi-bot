@@ -162,6 +162,7 @@ function runUpgradeIn(
     skipBuild: true,
     skipRestart: true,
     skipHealthProbe: true,
+    writeLog: false,
     ...extra,
   }) as Promise<UpgradeRun>;
 }

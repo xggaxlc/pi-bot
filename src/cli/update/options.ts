@@ -3,7 +3,7 @@ import type { HealthCheckResult } from '../status.js';
 import type { execGit } from '../update-git.js';
 import { messageOf } from '../update-runner.js';
 import type { runCommand } from '../update-runner.js';
-import type { UpgradeReport } from '../upgrade-guard.js';
+import type { BackupVerifyResult, UpgradeReport, VerifyChildOptions } from '../upgrade-guard.js';
 
 export interface RunUpgradeOptions {
   detach?: boolean;
@@ -43,9 +43,15 @@ export interface RunUpgradeOptions {
   restartService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string; stage?: RestartStage }>;
   stopService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
   verifyBackup?: (file: string) => { ok: boolean; error?: string };
+  /** Seam replacing `verifyBackupInChild` (tests verify cancellation / slow parallel verification). */
+  verifyBackupChild?: (file: string, options: VerifyChildOptions) => Promise<BackupVerifyResult>;
+  /** Seam to observe spawned verification child PIDs. */
+  onVerifyChildSpawn?: (pid: number) => void;
   now?: () => number;
   /** Write `upgrade-status.json` so the web dialog can follow a detached upgrade; on by default. */
   writeStatus?: boolean;
+  /** Write `scratch/upgrade-*.log`; defaults to `writeStatus !== false`. */
+  writeLog?: boolean;
   /** 长命令（`npm ci`）期间多久落一次心跳；默认 `DEFAULT_UPGRADE_HEARTBEAT_MS`（60s），测试可调小。 */
   heartbeatMs?: number;
   /** Platform the pipeline believes it runs on; tests inject `win32` to exercise the node_modules parking. */
