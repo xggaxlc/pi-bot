@@ -292,6 +292,7 @@ test/upgrade-dispatcher.test.ts
 test/upgrade-guard.test.ts
 test/upgrade-interrupt.test.ts
 test/upgrade-readiness-and-copy.test.ts
+test/upgrade-speed-and-log.test.ts
 test/uploads-delete.test.ts
 test/uploads-gc.test.ts
 test/uploads-settings.test.ts

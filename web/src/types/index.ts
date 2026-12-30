@@ -199,6 +199,7 @@ export type {
   UnpublishedMasterInfo,
   UpdateCheckResult,
   UpgradeInFlightItem,
+  UpgradeLogResponse,
   UpgradeResult,
   UpgradeStatusResponse,
   UploadsUsagePayload,

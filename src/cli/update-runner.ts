@@ -178,6 +178,7 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
         ...(input.isSingleDir ? {} : { PI_BOT_LIVE_DIR: input.liveDir }),
         PI_BOT_PORT: String(input.port),
         PI_BOT_DATA: input.dataDir,
+        PI_BOT_UPGRADE_LOG_FILE: path.basename(logFile),
       },
     });
 
@@ -190,6 +191,8 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
         '--user',
         '--scope',
         `--unit=${unitName}`,
+        // Suppress systemd-run's untimestamped "Running as unit: ..." line in upgrade-*.log.
+        '--quiet',
         process.execPath,
         binScript,
         'upgrade',

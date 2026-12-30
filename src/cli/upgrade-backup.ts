@@ -178,11 +178,15 @@ export function openReadOnly(file: string): DatabaseSync {
   }
 }
 
+/** Read-only verification mmap budget (2 GiB; SQLite automatically caps to its build/platform limit). */
+const VERIFY_MMAP_SIZE_BYTES = 2 * 1024 * 1024 * 1024;
+
 /** A verified, complete backup: the file opens and SQLite's own consistency check says `ok`. */
 export function verifyBackupFile(file: string): BackupVerifyResult {
   let db: DatabaseSync | undefined;
   try {
     db = openReadOnly(file);
+    db.exec(`PRAGMA mmap_size = ${VERIFY_MMAP_SIZE_BYTES}`);
     const row = db.prepare('PRAGMA integrity_check').get() as { integrity_check?: string } | undefined;
     const verdict = String(row?.integrity_check ?? '');
     if (verdict !== 'ok') return { ok: false, error: `integrity_check 返回 ${verdict || '空'}` };
@@ -220,7 +224,7 @@ const VACUUM_CHILD_SOURCE = `
 'use strict';
 const fs = require('node:fs');
 const { DatabaseSync } = require('node:sqlite');
-const [source, target] = process.argv.slice(1);
+const [source, target, mode] = process.argv.slice(1);
 try {
   const quoted = "'" + String(target).replace(/'/g, "''") + "'";
   const from = new DatabaseSync(source, { readOnly: true });
@@ -230,25 +234,52 @@ try {
   } finally {
     from.close();
   }
-  const copy = new DatabaseSync(target, { readOnly: true });
-  let integrity = '';
-  try {
-    const row = copy.prepare('PRAGMA integrity_check').get();
-    integrity = row && row.integrity_check != null ? String(row.integrity_check) : '';
-  } finally {
-    copy.close();
+  const bytes = fs.statSync(target).size;
+  if (mode === 'copy-only') {
+    process.stdout.write(JSON.stringify({ bytes }));
+  } else {
+    const copy = new DatabaseSync(target, { readOnly: true });
+    let integrity = '';
+    try {
+      copy.exec('PRAGMA mmap_size = ${VERIFY_MMAP_SIZE_BYTES}');
+      const row = copy.prepare('PRAGMA integrity_check').get();
+      integrity = row && row.integrity_check != null ? String(row.integrity_check) : '';
+    } finally {
+      copy.close();
+    }
+    process.stdout.write(JSON.stringify({ bytes, integrity }));
   }
-  process.stdout.write(JSON.stringify({ bytes: fs.statSync(target).size, integrity }));
 } catch (error) {
   process.stderr.write(String((error && error.stack) || error));
   process.exitCode = 1;
 }
 `;
 
-/** Run `VACUUM INTO` + `integrity_check` for one database in a child process. See `VACUUM_CHILD_SOURCE`. */
-export function vacuumIntoInChild(source: string, target: string): Promise<VacuumCopy> {
+const VERIFY_CHILD_SOURCE = `
+'use strict';
+const { DatabaseSync } = require('node:sqlite');
+const [target] = process.argv.slice(1);
+try {
+  const copy = new DatabaseSync(target, { readOnly: true });
+  let integrity = '';
+  try {
+    copy.exec('PRAGMA busy_timeout = 5000');
+    copy.exec('PRAGMA mmap_size = ${VERIFY_MMAP_SIZE_BYTES}');
+    const row = copy.prepare('PRAGMA integrity_check').get();
+    integrity = row && row.integrity_check != null ? String(row.integrity_check) : '';
+  } finally {
+    copy.close();
+  }
+  process.stdout.write(JSON.stringify({ integrity }));
+} catch (error) {
+  process.stderr.write(String((error && error.stack) || error));
+  process.exitCode = 1;
+}
+`;
+
+function spawnVacuumChild(source: string, target: string, mode: 'copy-and-verify' | 'copy-only'): Promise<VacuumCopy> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['-e', VACUUM_CHILD_SOURCE, source, target], {
+    const child = spawn(process.execPath, ['-e', VACUUM_CHILD_SOURCE, source, target, mode], {
       stdio: ['ignore', 'pipe', 'pipe'],
       // No shell, no cwd dependency: both paths are absolute by the time they get here.
       windowsHide: true,
@@ -280,6 +311,104 @@ export function vacuumIntoInChild(source: string, target: string): Promise<Vacuu
         resolve(parsed);
       } catch {
         reject(new Error(`VACUUM INTO 子进程输出无法解析：${out.slice(0, 200) || '空'}`));
+      }
+    });
+  });
+}
+
+/** Run `VACUUM INTO` + `integrity_check` for one database in a child process. See `VACUUM_CHILD_SOURCE`. */
+export function vacuumIntoInChild(source: string, target: string): Promise<VacuumCopy> {
+  return spawnVacuumChild(source, target, 'copy-and-verify');
+}
+
+/** Run `VACUUM INTO` only (no `integrity_check`) in a child process; pair with `verifyBackupInChild`. */
+export function vacuumCopyOnlyInChild(source: string, target: string): Promise<VacuumCopy> {
+  return spawnVacuumChild(source, target, 'copy-only');
+}
+
+export interface VerifyChildOptions {
+  signal?: AbortSignal;
+  /** Test seam to observe the spawned verification child PID. */
+  onSpawn?: (pid: number) => void;
+}
+
+/**
+ * Run `PRAGMA mmap_size` + `PRAGMA integrity_check` on one backup file in a short-lived child process.
+ * Resolves (never rejects) with `{ ok, error }`; aborting `signal` kills the child and waits for it to exit.
+ */
+export function verifyBackupInChild(file: string, options: VerifyChildOptions = {}): Promise<BackupVerifyResult> {
+  const signal = options.signal;
+  if (signal?.aborted) {
+    return Promise.resolve({ ok: false, error: '校验已取消' });
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let aborted = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: BackupVerifyResult): void => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(result);
+    };
+
+    const child = spawn(process.execPath, ['-e', VERIFY_CHILD_SOURCE, file], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    if (typeof child.pid === 'number') options.onSpawn?.(child.pid);
+
+    let out = '';
+    let err = '';
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (out.length < 64 * 1024) out += chunk.toString('utf8');
+    });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (err.length < 8000) err += chunk.toString('utf8');
+    });
+
+    const onAbort = (): void => {
+      aborted = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // already exited
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // already exited
+        }
+      }, 500);
+      killTimer.unref();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      finish({ ok: false, error: `校验子进程启动失败（${error.code ?? 'unknown'}）：${error.message}` });
+    });
+    child.on('close', (code, closeSignal) => {
+      if (aborted || signal?.aborted) {
+        finish({ ok: false, error: '校验已取消' });
+        return;
+      }
+      if (code !== 0) {
+        const detail = err.trim() || out.trim() || (closeSignal ? `信号 ${closeSignal}` : '没有输出');
+        finish({ ok: false, error: `integrity_check 子进程失败（退出码 ${code ?? 'unknown'}）：${detail}` });
+        return;
+      }
+      try {
+        const parsed = JSON.parse(out) as { integrity?: unknown };
+        const verdict = parsed.integrity != null ? String(parsed.integrity) : '';
+        if (verdict !== 'ok') {
+          finish({ ok: false, error: `integrity_check 返回 ${verdict || '空'}` });
+          return;
+        }
+        finish({ ok: true });
+      } catch {
+        finish({ ok: false, error: `integrity_check 子进程输出无法解析：${out.slice(0, 200) || '空'}` });
       }
     });
   });
@@ -460,6 +589,168 @@ export function backupDatabasesSync(options: BackupOptions): BackupReport {
   } catch (error) {
     throw failBackupRound(round, files, error);
   }
+}
+
+export interface BackupVerifyFileOutcome {
+  target: string;
+  file: string;
+  ok: boolean;
+  error?: string;
+  durationMs: number;
+}
+
+export interface BackupRoundVerifyOutcome {
+  ok: boolean;
+  cancelled?: boolean;
+  error?: string;
+  checked: BackupVerifyFileOutcome[];
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+}
+
+export interface BackupVerifyTask {
+  readonly startedAt: number;
+  readonly promise: Promise<BackupRoundVerifyOutcome>;
+  cancel(): Promise<void>;
+}
+
+export interface StartBackupVerificationOptions {
+  /** Optional test hook invoked after the child check passes. */
+  verify?: (file: string) => BackupVerifyResult;
+  /** Optional seam replacing `verifyBackupInChild`. */
+  verifyChild?: (file: string, options: VerifyChildOptions) => Promise<BackupVerifyResult>;
+  /** Optional observer for the spawned verification child PID. */
+  onSpawn?: (pid: number) => void;
+  /** Clock for step timings (defaults to `Date.now`). */
+  now?: () => number;
+}
+
+/**
+ * Copy-only phase for the upgrade pipeline: runs `VACUUM INTO` in child processes without
+ * `integrity_check` and without pruning old backups. Pair with `startBackupVerification` so
+ * verification overlaps with pull/deps/typecheck/build and pruning waits until verification passes.
+ */
+export async function copyDatabasesForUpgrade(options: BackupOptions): Promise<BackupReport> {
+  const round = planBackupRound(options);
+  const vacuum = options.vacuum ?? vacuumCopyOnlyInChild;
+  const files: BackupFile[] = [];
+  try {
+    for (const target of round.targets) {
+      const source = path.join(round.dataDir, target);
+      if (!fs.existsSync(source)) {
+        log.warn(`skipping backup of ${target}: ${source} does not exist`);
+        continue;
+      }
+      const file = allocateBackupFile(round, target);
+      const copy = await vacuum(source, file);
+      files.push({ target, file, bytes: copy.bytes });
+    }
+    if (files.length === 0) {
+      throw new Error(`没有可备份的数据库（${round.targets.join(' / ')} 都不在 ${round.dataDir}）`);
+    }
+    return { dir: round.dir, stamp: round.stamp, files, removed: [], kept: round.keep };
+  } catch (error) {
+    throw failBackupRound(round, files, error);
+  }
+}
+
+/**
+ * Start background verification for a copied upgrade backup set.
+ * Runs sequentially across files to avoid starving CPU/IO during parallel typecheck/build.
+ * Never rejects; cancelling kills the active child process and waits for it to exit.
+ */
+export function startBackupVerification(
+  copied: BackupReport,
+  options: StartBackupVerificationOptions = {},
+): BackupVerifyTask {
+  const now = options.now ?? Date.now;
+  const verifyChild = options.verifyChild ?? verifyBackupInChild;
+  const controller = new AbortController();
+  const startedAt = now();
+
+  const promise: Promise<BackupRoundVerifyOutcome> = (async () => {
+    const checked: BackupVerifyFileOutcome[] = [];
+    for (const entry of copied.files) {
+      if (controller.signal.aborted) {
+        const finishedAt = now();
+        return {
+          ok: false,
+          cancelled: true,
+          checked,
+          startedAt,
+          finishedAt,
+          durationMs: Math.max(0, finishedAt - startedAt),
+        };
+      }
+      const fileStart = now();
+      let verdict: BackupVerifyResult;
+      try {
+        verdict = await verifyChild(entry.file, {
+          signal: controller.signal,
+          onSpawn: options.onSpawn,
+        });
+      } catch (error) {
+        verdict = { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+      if (controller.signal.aborted) {
+        const finishedAt = now();
+        return {
+          ok: false,
+          cancelled: true,
+          checked,
+          startedAt,
+          finishedAt,
+          durationMs: Math.max(0, finishedAt - startedAt),
+        };
+      }
+      if (verdict.ok && options.verify) {
+        try {
+          verdict = options.verify(entry.file);
+        } catch (error) {
+          verdict = { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      const fileDurationMs = Math.max(0, now() - fileStart);
+      checked.push({
+        target: entry.target,
+        file: entry.file,
+        ok: verdict.ok,
+        ...(verdict.error !== undefined ? { error: verdict.error } : {}),
+        durationMs: fileDurationMs,
+      });
+      if (!verdict.ok) {
+        const finishedAt = now();
+        return {
+          ok: false,
+          error: `备份校验失败: ${entry.file} 无法通过 integrity_check（${verdict.error ?? '原因未知'}）`,
+          checked,
+          startedAt,
+          finishedAt,
+          durationMs: Math.max(0, finishedAt - startedAt),
+        };
+      }
+    }
+    const finishedAt = now();
+    return {
+      ok: true,
+      checked,
+      startedAt,
+      finishedAt,
+      durationMs: Math.max(0, finishedAt - startedAt),
+    };
+  })();
+
+  return {
+    startedAt,
+    promise,
+    async cancel(): Promise<void> {
+      if (!controller.signal.aborted) {
+        controller.abort();
+      }
+      await promise;
+    },
+  };
 }
 
 /** Delete backup sets beyond the newest `keep`; a set is every file sharing one timestamp tag. */

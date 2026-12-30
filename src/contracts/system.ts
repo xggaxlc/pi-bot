@@ -92,8 +92,19 @@ export interface UpgradeResult {
     message: string;
     error?: string;
   };
-  /** 已经走过的步骤，`step` 是稳定 id（preflight / backup / pull / deps / typecheck / build / sync / restart / probe / rollback）。 */
-  steps?: { step: string; ok: boolean; message: string }[];
+  /** 已经走过的步骤，`step` 是稳定 id（preflight / backup / verify / pull / deps / typecheck / build / sync / restart / probe / rollback）。 */
+  steps?: {
+    step: string;
+    ok: boolean;
+    message: string;
+    startedAt?: number;
+    finishedAt?: number;
+    durationMs?: number;
+  }[];
+  /** 当前正在执行的步骤及其开始时间（含后台并行的 `verify`），供界面实时计时。 */
+  runningSteps?: { step: string; startedAt: number }[];
+  /** 最近一次升级日志的文件名（仅 basename，不含路径）。 */
+  logFile?: string;
   finished?: boolean;
   backup?: {
     dir: string;
@@ -106,6 +117,16 @@ export interface UpgradeResult {
 
 export interface UpgradeStatusResponse {
   report: UpgradeResult | null;
+}
+
+export interface UpgradeLogResponse {
+  ok: boolean;
+  /** 日志文件名（仅 basename，不含路径）。 */
+  logFile: string | null;
+  content: string;
+  truncated: boolean;
+  bytes: number;
+  error?: string;
 }
 
 /** 看板行说的那种工作。与 `InFlightKind` 的前三种同义。 */

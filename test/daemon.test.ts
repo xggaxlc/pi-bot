@@ -133,6 +133,7 @@ test('runUpgrade detach 模式: Linux 下检测到 systemd-run 时使用 transie
     assert.equal(spawnedArgs[0], '--user');
     assert.equal(spawnedArgs[1], '--scope');
     assert.ok(spawnedArgs[2].startsWith('--unit=pibot-upgrade-'));
+    assert.ok(spawnedArgs.includes('--quiet'));
     assert.ok(spawnedArgs.includes('upgrade'));
     assert.ok(spawnedArgs.includes('--foreground'));
     assert.ok(res.message.includes('systemd transient scope'));
