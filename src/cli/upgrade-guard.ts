@@ -9,21 +9,30 @@ import {
   backupDatabases,
   backupDatabasesSync,
   backupStamp,
+  copyDatabasesForUpgrade,
   discoverPluginDataTargets,
   openReadOnly,
   pruneBackups,
   resolveBackupTargets,
   resolveDataDir,
+  startBackupVerification,
+  vacuumCopyOnlyInChild,
   vacuumIntoInChild,
   vacuumIntoInChildSync,
   verifyBackupFile,
+  verifyBackupInChild,
 } from './upgrade-backup.js';
 import type {
   BackupFile,
   BackupOptions,
   BackupReport,
+  BackupRoundVerifyOutcome,
+  BackupVerifyFileOutcome,
   BackupVerifyResult,
+  BackupVerifyTask,
+  StartBackupVerificationOptions,
   VacuumCopy,
+  VerifyChildOptions,
 } from './upgrade-backup.js';
 import type { UpgradeNotes } from './changelog-notes.js';
 
@@ -33,20 +42,29 @@ export {
   backupDatabases,
   backupDatabasesSync,
   backupStamp,
+  copyDatabasesForUpgrade,
   discoverPluginDataTargets,
   pruneBackups,
   resolveBackupTargets,
   resolveDataDir,
+  startBackupVerification,
+  vacuumCopyOnlyInChild,
   vacuumIntoInChild,
   vacuumIntoInChildSync,
   verifyBackupFile,
+  verifyBackupInChild,
 };
 export type {
   BackupFile,
   BackupOptions,
   BackupReport,
+  BackupRoundVerifyOutcome,
+  BackupVerifyFileOutcome,
   BackupVerifyResult,
+  BackupVerifyTask,
+  StartBackupVerificationOptions,
   VacuumCopy,
+  VerifyChildOptions,
 };
 
 const log = createLogger('upgrade-guard');
@@ -154,6 +172,9 @@ export interface UpgradeReportStep {
   step: string;
   ok: boolean;
   message: string;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
 }
 
 export interface ProbeReport {
@@ -197,6 +218,10 @@ export interface UpgradeReport {
   heartbeatAt?: number;
   /** Set while the pipeline runs; the web dialog polls `GET /api/system/upgrade-status` to show progress. */
   current?: string;
+  /** Currently executing steps (including parallel `verify`) with start timestamps for live timers. */
+  runningSteps?: { step: string; startedAt: number }[];
+  /** Upgrade log basename under `scratch/` (no directory prefix). */
+  logFile?: string;
   finished: boolean;
   startedAt: number;
   finishedAt?: number;

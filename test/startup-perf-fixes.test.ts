@@ -207,10 +207,51 @@ test('MemoryDb.rebuildIndexesIfNeeded() skips clean tables and catches missing, 
     assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: false, chunks: true });
     assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: false, chunks: false });
 
-    // 6. memory_docs drift only rebuilds memory_docs_fts.
+    // 6. memory_docs drift only rebuilds memory_docs_fts: missing row, phantom row, and equal-count different-id drift.
     memoryDb.db
       .prepare("INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES ('user', 'global', '/tmp/missing.md', 1, 'unsynceddocneedle', 1000)")
       .run();
+    assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: true, chunks: false });
+    assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: false, chunks: false });
+
+    // Phantom row in memory_docs_fts (delete from content table without deleting from FTS).
+    memoryDb.db.prepare("DELETE FROM memory_docs WHERE path = '/tmp/missing.md'").run();
+    assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: true, chunks: false });
+    assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: false, chunks: false });
+
+    // Equal COUNT/MIN/MAX in memory_docs with one missing and one phantom id in the middle.
+    memoryDb.db
+      .prepare("INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES ('user', 'global', '/tmp/mid1.md', 1, 'docmidone', 1001)")
+      .run();
+    memoryDb.db
+      .prepare("INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES ('user', 'global', '/tmp/mid2.md', 1, 'docmidtwo', 1002)")
+      .run();
+    memoryDb.db
+      .prepare("INSERT INTO memory_docs (scope, owner, path, rev, text, updated_at) VALUES ('user', 'global', '/tmp/mid3.md', 1, 'docmidthree', 1003)")
+      .run();
+    memoryDb.rebuildIndexesIfNeeded();
+    const midRow = memoryDb.db
+      .prepare("SELECT rowid AS rid FROM memory_docs WHERE path = '/tmp/mid2.md'")
+      .get() as { rid: number };
+    memoryDb.db
+      .prepare("INSERT INTO memory_docs_fts (memory_docs_fts, rowid, text) VALUES ('delete', ?, 'docmidtwo')")
+      .run(midRow.rid);
+    memoryDb.db.prepare("INSERT INTO memory_docs_fts (rowid, text) VALUES (?, 'phantomdocmid')").run(midRow.rid + 1000);
+    // Keep MIN/MAX anchored by inserting a higher real doc id that is indexed.
+    memoryDb.db
+      .prepare("INSERT INTO memory_docs (rowid, scope, owner, path, rev, text, updated_at) VALUES (?, 'user', 'global', '/tmp/anchor.md', 1, 'docanchor', 1004)")
+      .run(midRow.rid + 2000);
+    const anchorRow = memoryDb.db
+      .prepare("SELECT rowid AS rid FROM memory_docs WHERE path = '/tmp/anchor.md'")
+      .get() as { rid: number };
+    memoryDb.db.prepare('INSERT INTO memory_docs_fts (rowid, text) VALUES (?, ?)').run(anchorRow.rid, 'docanchor');
+    const docCounts = memoryDb.db
+      .prepare('SELECT COUNT(*) AS n, MIN(rowid) AS minId, MAX(rowid) AS maxId FROM memory_docs')
+      .get() as { n: number; minId: number; maxId: number };
+    const docFtsCounts = memoryDb.db
+      .prepare('SELECT COUNT(*) AS n, MIN(id) AS minId, MAX(id) AS maxId FROM memory_docs_fts_docsize')
+      .get() as { n: number; minId: number; maxId: number };
+    assert.deepEqual(docFtsCounts, docCounts, 'sanity: COUNT/MIN/MAX match before equal-count drift check');
     assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: true, chunks: false });
     assert.deepEqual(memoryDb.rebuildIndexesIfNeeded(), { memoryDocs: false, chunks: false });
 

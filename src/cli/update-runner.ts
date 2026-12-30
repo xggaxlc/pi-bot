@@ -178,6 +178,7 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
         ...(input.isSingleDir ? {} : { PI_BOT_LIVE_DIR: input.liveDir }),
         PI_BOT_PORT: String(input.port),
         PI_BOT_DATA: input.dataDir,
+        PI_BOT_UPGRADE_LOG_FILE: path.basename(logFile),
       },
     });
 

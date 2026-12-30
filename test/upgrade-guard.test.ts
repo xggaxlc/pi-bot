@@ -862,9 +862,11 @@ test('d-③ restart 在「停不下来」阶段失败: 不回滚，不在活服�
   assert.match(res.message, /pi-bot start/, '要给出人工排查后的下一步');
 });
 
-test('e 备份校验失败: 中止升级，不 fetch、不 merge、不重启', async () => {
+test('e 备份校验失败: 并行校验在 restart 前拦住，不重启、不清理旧备份、不暴露未校验备份', async () => {
   const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
   const targetDir = makePlainDir();
+  fs.mkdirSync(path.join(targetDir, 'public'), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, 'public/index.html'), '<html>ok</html>', 'utf8');
 
   const git = fakeGit();
   const command = fakeCommand();
@@ -874,6 +876,7 @@ test('e 备份校验失败: 中止升级，不 fetch、不 merge、不重启', a
   const res = await runUpgrade({
     targetDir,
     dataDir,
+    skipPull: true,
     execGit: git.fn,
     runCommand: command.fn,
     restartService: restart.fn,
@@ -883,16 +886,16 @@ test('e 备份校验失败: 中止升级，不 fetch、不 merge、不重启', a
   });
 
   assert.equal(res.ok, false);
-  assert.ok(res.message.includes('备份失败'), res.message);
+  assert.ok(res.message.includes('备份校验失败'), res.message);
   assert.ok(res.message.includes('故意让校验失败'), '要把校验失败的原因带出来');
   assert.ok(res.message.includes('中止升级'), res.message);
 
-  // 关键顺序：备份失败时 git 一次都没动过（不是先 merge 再发现备份坏了）。
-  assert.deepEqual(git.calls, [], '备份失败不该执行任何 git 命令');
-  assert.equal(command.calls.length, 0);
+  // 关键顺序：备份复制在 merge 前完成；校验在 restart 前拦截，绝不重启服务。
   assert.equal(restart.calls, 0);
   assert.equal(stop.calls, 0);
-  assert.equal(res.steps.find((step) => step.step === 'backup')?.ok, false);
+  assert.equal(res.steps.find((step) => step.step === 'backup')?.ok, true);
+  assert.equal(res.steps.find((step) => step.step === 'verify')?.ok, false);
+  assert.equal(res.backup, undefined, '未通过校验的备份不得挂到 report.backup 供回滚恢复');
 
   // 数据没被动过，服务照旧跑着旧版本。
   assert.deepEqual(readMarkers(dataDir), ['升级前的数据']);

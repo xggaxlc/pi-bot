@@ -4,62 +4,33 @@ import { checkHttpHealth } from '../status.js';
 import { restartDaemon, stopDaemon, type RestartStage } from '../daemon.js';
 import {
   BACKUP_TARGETS,
-  backupDatabases,
-  changedLockfiles,
   checkInFlightWork,
+  copyDatabasesForUpgrade,
   formatInFlightReport,
-  lockfileFingerprints,
+  pruneBackups,
   readUpgradeNotes,
   readUpgradeReport,
   resolveBackupTargets,
   resolveDataDir,
-  writeUpgradeReport,
+  startBackupVerification,
 } from '../upgrade-guard.js';
 import type {
   BackupReport,
-  LockfileFingerprints,
+  BackupRoundVerifyOutcome,
+  BackupVerifyTask,
   RollbackReport,
-  UpgradeReport,
 } from '../upgrade-guard.js';
+import { execGit, findRepoRoot, headCommit, packageVersion, resolveUpdateTarget } from '../update-git.js';
 import {
-  currentReleaseTagVersion,
-  describeFetchFailure,
-  execGit,
-  findRepoRoot,
-  headCommit,
-  inspectFetchedTarget,
-  noUpdateNotice,
-  packageVersion,
-  readChangelogForRef,
-  resolveRemoteStableTargetTag,
-  resolveUpdateTarget,
-  resolveUpgradePullTarget,
-} from '../update-git.js';
-import {
-  copyDirSync,
   executeUpgradeRollback,
   launchDetachedUpgradeProcess,
   messageOf,
   runCommand,
   waitForHealth,
 } from '../update-runner.js';
-import {
-  cleanupParkedNodeModules,
-  parkNodeModules,
-  parkStamp,
-  restoreParkedNodeModules,
-} from '../upgrade-deps.js';
+import { cleanupParkedNodeModules, parkStamp } from '../upgrade-deps.js';
 import type { ParkedDep } from '../upgrade-deps.js';
-import {
-  clearUpgradeCheckpoint,
-  interruptedDependencyDirs,
-  readUpgradeCheckpoint,
-  reconcilePostPullCheckpoint,
-  restoreOrClearPullCheckpoint,
-  transitionCheckpointAfterMerge,
-  writeUpgradeCheckpoint,
-} from '../upgrade-checkpoint.js';
-import { isWorktreeClean, recoverInterruptedUpgrade } from './recovery-guard.js';
+import { readUpgradeCheckpoint } from '../upgrade-checkpoint.js';
 import {
   DEFAULT_UPGRADE_HEARTBEAT_MS,
   STALE_UPGRADE_REPORT_MS,
@@ -68,34 +39,38 @@ import {
   resolveProbeTimeoutMs,
 } from './options.js';
 import type { RunUpgradeOptions, UpgradeResult } from './options.js';
+import { createUpgradeTracker, isValidUpgradeLogName } from './step-log.js';
+import { runPullStep } from './steps-pull.js';
+import { runBuildStep, runDepsStep, runSyncStep, runTypecheckStep } from './steps-build.js';
 
-/**
- * Steps of one upgrade, in the order the report and the CLI print them.
- *
- * `rollback` is last on purpose: it only runs after `probe` failed, and the web dialog uses this order
- * to lay the timeline out.
- */
-const UPGRADE_STEPS = ['preflight', 'backup', 'pull', 'deps', 'typecheck', 'build', 'sync', 'restart', 'probe', 'rollback'] as const;
-type UpgradeStepName = (typeof UPGRADE_STEPS)[number];
+function formatVerifySummary(outcome: BackupRoundVerifyOutcome, kept?: number, removedCount?: number): string {
+  const details = outcome.checked.map((c) => `${path.basename(c.file)} ${c.ok ? 'ok' : 'fail'} (${c.durationMs}ms)`);
+  if (!outcome.ok) {
+    return `${outcome.error ?? '备份校验失败'}${details.length > 0 ? `\n${details.join('，')}` : ''}`;
+  }
+  const retention =
+    kept !== undefined
+      ? `；保留最近 ${kept} 份${removedCount ? `，本次清理旧备份 ${removedCount} 个` : ''}`
+      : '';
+  return `integrity_check ok${retention}${details.length > 0 ? `\n${details.join('，')}` : ''}`;
+}
 
 /**
  * Run smooth automated upgrade pipeline.
  *
- * Order is the whole insurance policy (P-h / G-3), and it has to stay this way:
- *
- *   1. **在途检查** before anything touches git: a restart interrupts every non-terminal harness task.
- *   2. **VACUUM INTO 备份** before the merge: the call that changes the code is the point of no return.
- *   3. **lockfile 变化才 npm ci**: a lockfile change means the new code needs different dependencies.
- *   4. **探活失败自动回滚**: back to the pre-upgrade commit, restore both databases, restart, probe again.
- *
- * Both entry points land here — `pi-bot upgrade` (CLI) and `POST /api/system/upgrade` (web) — so the
- * gate cannot be bypassed by picking the other door.
+ * Order is the whole insurance policy (P-h / G-3):
+ *   1. 在途检查 before anything touches git.
+ *   2. VACUUM INTO copy before git merge (point of no return).
+ *   3. Background `PRAGMA integrity_check` overlaps pull/deps/typecheck/build/sync; `restart` awaits it.
+ *      Pruning old backups waits until verification passes.
+ *   4. Failed verification or health probe rolls back safely (never restoring an unverified backup).
  */
 export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<UpgradeResult> {
   const targetDir = findRepoRoot(options.targetDir);
-  // 仅当 options.liveDir 显式传入或 process.env.PI_BOT_LIVE_DIR 显式设置，且该目录真实存在时，才视为独立 live worktree
-  const explicitLiveDir = options.liveDir ?? (process.env.PI_BOT_LIVE_DIR ? path.resolve(process.env.PI_BOT_LIVE_DIR) : undefined);
-  const isSingleDir = !explicitLiveDir || !fs.existsSync(explicitLiveDir) || path.resolve(explicitLiveDir) === path.resolve(targetDir);
+  const explicitLiveDir =
+    options.liveDir ?? (process.env.PI_BOT_LIVE_DIR ? path.resolve(process.env.PI_BOT_LIVE_DIR) : undefined);
+  const isSingleDir =
+    !explicitLiveDir || !fs.existsSync(explicitLiveDir) || path.resolve(explicitLiveDir) === path.resolve(targetDir);
   const liveDir = isSingleDir ? targetDir : path.resolve(explicitLiveDir!);
   const port = options.port ?? Number(process.env.PI_BOT_PORT ?? 3210);
   const dataDir = resolveDataDir(options.dataDir);
@@ -106,89 +81,25 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const restartService = options.restartService ?? ((config: { dataDir: string }) => restartDaemon(config));
   const stopService = options.stopService ?? ((config: { dataDir: string }) => stopDaemon(config));
   const notify = options.onProgress ?? (() => {});
-  // 探活窗口要能覆盖「服务真的启动完」：启动耗时随存量数据增长，且召回索引重建
-  // （`Platform.reindexThreads`）跑在端口监听之前——生产 196 个 thread 的库实测要 60–97 秒，
-  // 90 秒窗口正好卡在边界，表现为「探活失败 → 自动回滚」的假失败。放到 5 分钟留足余量；
-  // 根治（索引重建挪到监听之后 / probe-timeout 可配）另单跟进。
-  // 优先级：`--probe-timeout` > `PI_BOT_UPGRADE_PROBE_TIMEOUT` > 300s，且 env 只在没有 CLI 参数时才解析
-  // ——见 `resolveProbeTimeoutMs`：非法 env 只降级告警，绝不让它否掉一条合法的 CLI 参数。
   const probeTimeoutMs = resolveProbeTimeoutMs(
     options.probeTimeoutMs,
     process.env.PI_BOT_UPGRADE_PROBE_TIMEOUT,
     options.onWarning ?? defaultWarn,
   );
   const probeIntervalMs = options.probeIntervalMs ?? 1000;
-  const totalSteps = UPGRADE_STEPS.length;
   const platform = options.platform ?? process.platform;
   const stamp = parkStamp(now());
-
-  // `pid` is what lets the next request tell「上一次升级还在跑」from「上一次升级死了」：两个升级同时改同一棵
-  // 树（2026-12-04 两次网页升级隔 17 分钟叠在一起）会把彼此的 node_modules 和 git 状态搅乱。
-  const report: UpgradeReport = { ok: false, message: '', finished: false, startedAt: now(), steps: [], pid: process.pid };
-  const persist = (): void => {
-    if (options.writeStatus !== false) writeUpgradeReport(dataDir, report);
-  };
-  const addStep = (step: string, ok: boolean, message: string): void => {
-    report.steps.push({ step, ok, message });
-    persist();
-  };
-  const progress = (step: UpgradeStepName, message: string): void => {
-    report.current = step;
-    notify(UPGRADE_STEPS.indexOf(step) + 1, totalSteps, message);
-    persist();
-  };
-  const finish = (ok: boolean, message: string): UpgradeResult => {
-    report.ok = ok;
-    report.message = message;
-    report.finished = true;
-    report.finishedAt = now();
-    delete report.current;
-    persist();
-    return report;
-  };
-  // 长命令期间报告一个字都不写，而前端的「按进展判超时」把「报告不动」当卡死：`npm ci` 在 Windows 上可以
-  // 跑十几分钟，后台明明在装依赖，弹窗已经判失败。所以长命令跑的时候每 `heartbeatMs` 落一次心跳——
-  // 只动 `heartbeatAt`，不改 `current` / `steps`，前端的进度指纹会跟着变。
+  const writeStatus = options.writeStatus !== false;
+  const writeLog = options.writeLog ?? writeStatus;
   const heartbeatMs = options.heartbeatMs ?? DEFAULT_UPGRADE_HEARTBEAT_MS;
-  const withHeartbeat = async <T>(run: () => Promise<T>): Promise<T> => {
-    if (options.writeStatus === false || heartbeatMs <= 0) return run();
-    const timer = setInterval(() => {
-      report.heartbeatAt = now();
-      persist();
-    }, heartbeatMs);
-    timer.unref();
-    try {
-      return await run();
-    } finally {
-      clearInterval(timer);
-    }
-  };
 
-  // ----------------------------------------------------------------
-  // 上一次升级的现场（必须在第一次 `persist()` 之前读）
-  // ----------------------------------------------------------------
-  // 「断电自愈」要判断的是**上一次**升级有没有在合并 / 装依赖中途被打断，所以证据必须在本次升级写下任何东西
-  // 之前取走：`progress()` 一调用就会把 `current` 与 `fromCommit` 覆盖成本次的值，此后读到的都是自己（这正是
-  // 并发守卫那段注释里记的同一个坑）。
-  //
-  // 两个来源缺一不可：`upgrade-status.json` 是**旧版本留下的现场**（本版本之前没有断点标记），断点标记
-  // （`upgrade-checkpoint.ts`）是**本版本自己的账**，它只由对应步骤清，比报告耐得住「先被拒两次再重试」。
+  // Read prior state BEFORE writing anything.
   const priorReport = readUpgradeReport(dataDir);
   const priorCheckpoint = readUpgradeCheckpoint(dataDir);
-  let effectiveCheckpoint = priorCheckpoint;
 
-  // ----------------------------------------------------------------
-  // 并发守卫（必须在第一次 `persist()` 之前）
-  // ----------------------------------------------------------------
-  // 两个升级同时改同一棵树会把彼此的 node_modules、git 状态和数据库搅乱（2026-12-04 两次网页升级隔 17
-  // 分钟叠在一起，后一次在回滚里把前一次刚装的依赖又搅了一遍）。
-  //
-  // 读盘必须早于第一次 `persist()`：`progress('preflight', …)` → `persist()` 会先把 `report.pid =
-  // process.pid` 写到盘上，之后再读盘读到的就是**本次请求自己**，`previous.pid !== process.pid` 永远为假，
-  // 守卫形同虚设。网页升级走的正是这条路径（`src/routes/system-upgrade.ts` 用 `detach`，且不跳过 preflight）。
-  // 拒绝时**一个字节都不写盘**：盘上的 `upgrade-status.json` 属于正在跑的那次升级。
+  // Concurrency guard MUST run before touching status or log files.
   if (options.detach) {
-    const running = readUpgradeReport(dataDir);
+    const running = priorReport;
     if (
       running &&
       running.finished === false &&
@@ -197,12 +108,13 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       now() - running.startedAt <= STALE_UPGRADE_REPORT_MS &&
       isProcessAlive(running.pid)
     ) {
-      // 不调 `finish()`：那也会写盘，把正在跑的那次升级的进度盖成 finished:true。
       return {
-        ...report,
         ok: false,
         finished: true,
+        startedAt: now(),
         finishedAt: now(),
+        pid: process.pid,
+        steps: [],
         message:
           `上一次升级还在进行中（PID ${running.pid}，开始于 ${new Date(running.startedAt).toISOString()}），` +
           '两个升级同时改同一棵树会把代码、依赖与数据库搅乱，所以本次不启动。' +
@@ -211,36 +123,47 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
     }
   }
 
+  const inheritedLog = process.env.PI_BOT_UPGRADE_LOG_FILE;
+  const tracker = createUpgradeTracker({
+    targetDir,
+    dataDir,
+    now,
+    writeStatus,
+    // For detached launcher itself, `launchDetachedUpgradeProcess` creates the log file the child will write to.
+    writeLog: options.detach ? false : writeLog,
+    heartbeatMs,
+    notify,
+    existingLogFile: !options.detach && isValidUpgradeLogName(inheritedLog) ? inheritedLog : undefined,
+    headerInfo: `target=${options.target ?? options.branch ?? 'latest'}, port=${port}`,
+  });
+  const { report } = tracker;
+
   // ----------------------------------------------------------------
   // 步骤 1: 在途工作检查（前置闸门，必须早于 git fetch）
   // ----------------------------------------------------------------
   if (!options.skipPreflight) {
-    progress('preflight', '检查在途工作（harness 任务非终态：running / waiting / sleeping 都算）...');
+    const preflightStartedAt = tracker.progress(
+      'preflight',
+      '检查在途工作（harness 任务非终态：running / waiting / sleeping 都算）...',
+    );
     const inFlight = checkInFlightWork({ dataDir });
     report.inFlight = inFlight;
     if (inFlight.blocked) {
       const lines = formatInFlightReport(inFlight);
-      addStep('preflight', false, lines.join('\n'));
-      const detail = lines.map((line) => (line.startsWith('  ') ? line : `${line}`)).join('\n');
-      return finish(false, `拒绝升级：${detail}`);
+      tracker.addStep('preflight', false, lines.join('\n'), { startedAt: preflightStartedAt });
+      return tracker.finish(false, `拒绝升级：${lines.join('\n')}`);
     }
     const preflightMsg = inFlight.error
       ? `⚠️ ${inFlight.message}（原因：${inFlight.error}）`
       : inFlight.message;
-    if (inFlight.error) {
-      progress('preflight', preflightMsg);
-    }
-    addStep('preflight', true, preflightMsg);
+    if (inFlight.error) tracker.progress('preflight', preflightMsg, { keepStart: true });
+    tracker.addStep('preflight', true, preflightMsg, { startedAt: preflightStartedAt });
   }
 
-  // Handle detached execution request. The gate above already ran, so a refusal never leaves a stray
-  // process behind; the child repeats the check (and does the backup) as the process that really merges.
+  // Handle detached execution request after preflight passes.
   if (options.detach) {
     report.version = packageVersion(targetDir);
     try {
-      // Pin the selected target across the detached CLI handoff.
-      // Default (latest tag / --target) must NOT be rewritten as --remote/--branch,
-      // or the child would follow the branch tip again.
       const launched = launchDetachedUpgradeProcess({
         targetDir,
         liveDir,
@@ -252,77 +175,107 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
           : { target: options.target ?? 'latest' }),
         ...(options.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
       });
-
       report.pid = launched.pid ?? process.pid;
-
+      tracker.setLogFile(path.basename(launched.logFile));
       const scopeInfo = launched.usedSystemdScope ? ' (systemd transient scope)' : '';
       const launchMessage =
         `平滑升级任务已脱钩在后台启动 (PID: ${launched.pid}${scopeInfo})，日志路径: ${launched.logFile}；` +
         '合并前的在途复核、数据库备份与探活回滚都在后台进程里继续，结果见「升级进度」';
-      // 落盘的 upgrade-status.json 必须保持 finished: false，避免前端轮询在子进程写下第一步之前误判为已完成。
       report.current = 'preflight';
       report.message = launchMessage;
-      persist();
-      return {
-        ...report,
-        ok: true,
-      };
+      tracker.persist();
+      return { ...report, ok: true };
     } catch (err: unknown) {
-      return finish(false, `脱钩启动平滑升级失败: ${messageOf(err)}`);
+      return tracker.finish(false, `脱钩启动平滑升级失败: ${messageOf(err)}`);
     }
   }
 
   // ----------------------------------------------------------------
-  // 步骤 2: 自动备份（VACUUM INTO，合并之前）
+  // 步骤 2: 自动备份（仅 VACUUM INTO 复制，必须早于 git merge）
   // ----------------------------------------------------------------
-  progress('backup', `备份数据库到 ${path.join(dataDir, 'backups')} (VACUUM INTO)...`);
+  const backupStartedAt = tracker.progress(
+    'backup',
+    `备份数据库到 ${path.join(dataDir, 'backups')} (VACUUM INTO)...`,
+  );
   const stateTargets = resolveBackupTargets(dataDir).filter((target) => fs.existsSync(path.join(dataDir, target)));
+  let copiedBackup: BackupReport | undefined;
+  let verifyTask: BackupVerifyTask | undefined;
+  let verifyOutcome: BackupRoundVerifyOutcome | undefined;
+  let verifySettled = false;
+  let verifyRecorded = false;
+
+  const recordVerifyIfReady = (outcome: BackupRoundVerifyOutcome): void => {
+    if (verifyRecorded || outcome.cancelled) return;
+    verifyRecorded = true;
+    tracker.addStep('verify', outcome.ok, formatVerifySummary(outcome), {
+      startedAt: outcome.startedAt,
+      finishedAt: outcome.finishedAt,
+      durationMs: outcome.durationMs,
+    });
+  };
+
   if (!options.skipBackup) {
     if (stateTargets.length === 0) {
-      addStep('backup', true, `数据目录 ${dataDir} 里还没有数据库（${BACKUP_TARGETS.join(' / ')} 或 plugin-data/*/*.db），跳过备份`);
+      tracker.addStep(
+        'backup',
+        true,
+        `数据目录 ${dataDir} 里还没有数据库（${BACKUP_TARGETS.join(' / ')} 或 plugin-data/*/*.db），跳过备份`,
+        { startedAt: backupStartedAt },
+      );
     } else {
-      let backup: BackupReport | undefined;
       try {
-        backup = await backupDatabases({
+        copiedBackup = await copyDatabasesForUpgrade({
           dataDir,
           keep: options.keepBackups,
           now,
-          verify: options.verifyBackup,
         });
-        report.backup = backup;
-        const names = backup.files.map((file) => path.basename(file.file));
-        addStep(
+        const names = copiedBackup.files.map((file) => path.basename(file.file));
+        tracker.addStep(
           'backup',
           true,
-          `已备份 ${names.join(', ')} → ${path.join(backup.dir)}\n` +
-            `校验: integrity_check ok；保留最近 ${backup.kept} 份` +
-            (backup.removed.length > 0 ? `，本次清理旧备份 ${backup.removed.length} 个` : ''),
+          `已复制 ${names.join(', ')} → ${path.join(copiedBackup.dir)}（后台校验与后续步骤并行进行）`,
+          { startedAt: backupStartedAt },
         );
       } catch (error) {
         const message = `备份失败，已中止升级（代码未改动、服务未重启）：${messageOf(error)}`;
-        addStep('backup', false, message);
-        return finish(false, message);
+        tracker.addStep('backup', false, message, { startedAt: backupStartedAt });
+        return tracker.finish(false, message);
       }
+
+      // Start background verification right after copy completes.
+      // `report.backup` stays unset until verification passes so rollback can NEVER restore unverified files.
+      verifyTask = startBackupVerification(copiedBackup, {
+        verify: options.verifyBackup,
+        verifyChild: options.verifyBackupChild,
+        onSpawn: options.onVerifyChildSpawn,
+        now,
+      });
+      tracker.beginBackgroundStep('verify', `后台校验 ${copiedBackup.files.length} 个备份文件 (integrity_check)`, verifyTask.startedAt);
+      void verifyTask.promise.then((outcome) => {
+        verifyOutcome = outcome;
+        verifySettled = true;
+        if (outcome.cancelled) {
+          tracker.finishBackgroundStep('verify');
+          tracker.logLine(`[verify] cancelled (${outcome.durationMs}ms)`);
+          return;
+        }
+        recordVerifyIfReady(outcome);
+      });
     }
   }
 
-  // `locksBefore` 必须描述**合并前的干净树**：它和合并后的指纹之差决定要不要 `npm ci`。所以基线在 pull
-  // 分支里、`recoverInterruptedUpgrade()` 确认（或恢复出）干净树之后才取——在这里先取会读到上一次合并中途
-  // 被杀留下的现场（工作树里已是目标 lockfile，HEAD 还停在旧 commit）：恢复并重新合并后前后两次取样都是
-  // 目标版本，`changedLockfiles` 为空，`npm ci` 被整段跳过（#714）。
-  let locksBefore: LockfileFingerprints;
   const headBefore = headCommit(git, targetDir);
   if (headBefore) report.fromCommit = headBefore.slice(0, 7);
-
-  // 本次升级挪开的依赖目录（绝对路径 → 挪到哪）。回滚只恢复这里记录的：上一次升级残留的 `.tmp-pibot-parked-*`
-  // 不是「这次升级前的树」，拿它覆盖 node_modules 会换上一套与当前 lockfile 无关的依赖。
   const parkedDirs: Record<string, ParkedDep> = {};
 
-  const rollback = (
+  const runRollback = async (
     reason: string,
-    options: { restoreDatabases?: boolean; restart?: boolean; rebuildWeb?: boolean } = {},
-  ): Promise<RollbackReport> =>
-    executeUpgradeRollback({
+    opts: { restoreDatabases?: boolean; restart?: boolean; rebuildWeb?: boolean } = {},
+  ): Promise<RollbackReport> => {
+    const rbStartedAt = tracker.progress('rollback', `自动回滚到 ${headBefore ? headBefore.slice(0, 7) : '旧版本'}...`);
+    // Double guard: never restore databases unless this run's backup actually passed verification.
+    const allowRestore = opts.restoreDatabases !== false && Boolean(report.backup);
+    const rolled = await executeUpgradeRollback({
       reason,
       headBefore,
       targetDir,
@@ -333,9 +286,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       probeTimeoutMs,
       probeIntervalMs,
       report,
-      restoreDatabases: options.restoreDatabases,
-      restart: options.restart,
-      rebuildWeb: options.rebuildWeb,
+      restoreDatabases: allowRestore,
+      restart: opts.restart,
+      rebuildWeb: opts.rebuildWeb,
       parked: parkedDirs,
       git,
       command,
@@ -343,451 +296,212 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       restartService,
       probeHealth,
     });
+    report.rollback = rolled;
+    tracker.addStep('rollback', rolled.ok, rolled.message, { startedAt: rbStartedAt });
+    return rolled;
+  };
 
-  // ----------------------------------------------------------------
-  // 步骤 3: 代码快进拉取 (git pull)
-  // ----------------------------------------------------------------
-  progress('pull', '拉取最新代码 (git fetch & merge --ff-only)...');
-  if (!options.skipPull) {
-    const isGitRepo = fs.existsSync(path.join(targetDir, '.git'));
-    if (!isGitRepo) {
-      return finish(false, '步骤 pull 代码快进拉取失败: 当前运行环境非 Git 仓库，无法执行 git pull');
-    }
+  let cancelledVerify = false;
+  const ensureVerifyCancelled = async (): Promise<void> => {
+    if (!verifyTask || verifySettled || cancelledVerify) return;
+    cancelledVerify = true;
+    tracker.logLine('[verify] cancelling background verification after earlier step failure');
+    await verifyTask.cancel();
+  };
+  const finishFail = async (message: string): Promise<typeof report> => {
+    await ensureVerifyCancelled();
+    return tracker.finish(false, message);
+  };
 
-    const resolved = resolveUpgradePullTarget(targetDir, options, git);
-    if ('error' in resolved) {
-      return finish(false, `步骤 pull 拒绝升级：${resolved.error}`);
-    }
-
-    // 断电自愈（Y-1）：上次 merge 中途被打断会留下半更新的工作树 + 没人持有的 `.git/index.lock`，
-    // 之后闸门永远拒绝、连 reset --hard 都撞同一个 lock。判据与恢复步骤见 `recovery-guard.ts`。
-    const recovery = recoverInterruptedUpgrade({
+  try {
+    // ----------------------------------------------------------------
+    // 步骤 3: 拉取代码（与后台 verify 并行）
+    // ----------------------------------------------------------------
+    const pullOutcome = runPullStep({
       targetDir,
-      priorReport,
-      priorCheckpoint,
-      resolved,
+      dataDir,
+      headBefore,
+      options,
       git,
       now,
+      priorReport,
+      priorCheckpoint,
+      tracker,
     });
-    if (recovery.kind === 'refused') return finish(false, recovery.message);
-    for (const note of recovery.notes) addStep('pull', true, note);
-    // 守卫放行说明工作树已确认干净（含原本干净或已完成半合并恢复）：把未落地的 pull 检查点划掉；
-    // 若 HEAD 已快进过起点且 lockfile 有变，则原子转为 deps 断点以免漏掉依赖重装。
-    effectiveCheckpoint = reconcilePostPullCheckpoint({ dataDir, targetDir, priorCheckpoint, git, now });
-    // 守卫已确认工作树干净（原本干净或半合并现场已恢复）：此刻取基线，才是「合并前的干净树」。
-    locksBefore = lockfileFingerprints(targetDir);
+    if (!pullOutcome.ok) return await finishFail(pullOutcome.message);
 
-    const fetchRes = git(['fetch', ...resolved.fetchArgs], { cwd: targetDir, timeout: 30000 });
-    if (fetchRes.code !== 0) {
-      const failure = describeFetchFailure(
-        fetchRes.stderr || fetchRes.stdout,
-        resolved.remote,
-        resolved.branch ?? 'tags',
-      );
-      return finish(
-        false,
-        `步骤 pull 代码拉取失败: git fetch ${resolved.fetchArgs.join(' ')} 未能成功\n${failure.message}`,
-      );
-    }
-
-    let mergeRef = resolved.mergeRef;
-    let label = resolved.label;
-    if (resolved.kind === 'latest' || resolved.kind === 'tag') {
-      const pinned = resolved.kind === 'tag' ? resolved.mergeRef : undefined;
-      const selected = resolveRemoteStableTargetTag(targetDir, resolved.remote, pinned, git, 30000);
-      if ('error' in selected) {
-        return finish(
-          false,
-          `步骤 pull 拒绝升级：${selected.error.endsWith('。') ? selected.error : `${selected.error}。`}已保留当前代码，未执行合并或重启。`,
-        );
-      }
-      mergeRef = selected.tag;
-      label = selected.tag;
-    }
-
-    // 「当前版本」以 HEAD 的最近发版 tag 为准，工作树 package.json 只在没有 tag 时兜底：
-    // 部署常带着改过版本号的定制提交，拿工作树版本当区间起点会把已经包含的版本段过滤掉。
-    const currentVersion = currentReleaseTagVersion(targetDir) ?? packageVersion(targetDir);
-    const inspection = inspectFetchedTarget(targetDir, { ref: mergeRef, label, remote: resolved.remote, branch: resolved.branch, fetchArgs: resolved.fetchArgs }, currentVersion, git);
-    if ('error' in inspection) {
-      return finish(false, `步骤 pull 拒绝升级：${inspection.error}`);
-    }
-    const willMerge =
-      !inspection.equal &&
-      !(inspection.refIsAncestor && !inspection.headIsAncestor) &&
-      !inspection.ancestryError &&
-      inspection.headIsAncestor &&
-      inspection.commitsBehind > 0;
-    if (willMerge && options.onChangelog) {
-      const notes = readChangelogForRef(
-        targetDir,
-        mergeRef,
-        currentVersion,
-        inspection.version || currentVersion,
-        git,
-      );
-      let text = notes.changelogText;
-      if (!text && resolved.kind !== 'latest' && resolved.kind !== 'tag') {
-        const logRes = git(['log', '--format=%h %s', '-n', '20', `HEAD..${mergeRef}`], { cwd: targetDir });
-        if (logRes.code === 0 && logRes.stdout) text = logRes.stdout.trim();
-      }
-      options.onChangelog(text);
-    }
-
-    if (inspection.equal) {
-      if (inspection.shortCommit) report.toCommit = inspection.shortCommit;
-      addStep('pull', true, `已是目标 ${label}，无需拉取`);
-    } else if (inspection.refIsAncestor && !inspection.headIsAncestor) {
-      // HEAD already contains the target: the latest release tag, or (explicit --remote/--branch /
-      // --target master) a branch tip, plus unpublished commits. Fast-forward is a no-op, so this is a
-      // success on both channels; never roll back to an older tag.
-      if (inspection.shortCommit) report.toCommit = headCommit(git, targetDir).slice(0, 7);
-      const channel = resolved.kind === 'branch' || resolved.kind === 'master' ? 'branch' : 'stable';
-      addStep('pull', true, `${noUpdateNotice(channel, label)}，未回退`);
-    } else if (inspection.ancestryError) {
-      return finish(false, inspection.ancestryError);
-    } else {
-      // 断电自愈（Y-1）的断点标记：**合并开始之前**写到盘上，合并成功后按需切换或划掉。
-      // 它是「工作树此刻是干净的」这句话的唯一书面证据——没有它，下一次升级只会看到一棵脏树，分不清是
-      // 用户改了代码还是上一次 `git merge --ff-only` 写了一半。
-      const mergeTargetSha = git(['rev-parse', '--verify', `${mergeRef}^{commit}`], { cwd: targetDir });
-      const priorDepsDirs = interruptedDependencyDirs(effectiveCheckpoint);
-      writeUpgradeCheckpoint(dataDir, {
-        phase: 'pull',
-        pid: process.pid,
-        startedAt: now(),
-        fromCommit: headCommit(git, targetDir) || (headBefore ?? ''),
-        ...(mergeTargetSha.code === 0 && mergeTargetSha.stdout
-          ? { targetCommit: mergeTargetSha.stdout.split('\n')[0]!.trim() }
-          : {}),
-        ...(priorDepsDirs.length > 0 ? { dirs: priorDepsDirs } : {}),
-      });
-      const mergeRes = git(['merge', '--ff-only', mergeRef], { cwd: targetDir });
-      if (mergeRes.code !== 0) {
-        // fast-forward 未修改工作树就失败时，不存在半合并现场，顺手清理这次写的 pull 检查点（若有待装目录则保留）。
-        if (isWorktreeClean(targetDir, git)) {
-          restoreOrClearPullCheckpoint({ dataDir, priorDirs: priorDepsDirs, priorStage: effectiveCheckpoint?.stage, now });
-        }
-        return finish(
-          false,
-          `步骤 pull 代码快进合并失败: git merge --ff-only ${mergeRef} 未能快进合并\n${mergeRes.stderr || mergeRes.stdout}`,
-        );
-      }
-      transitionCheckpointAfterMerge({
-        dataDir,
-        targetDir,
-        locksBefore,
-        priorDirs: priorDepsDirs,
-        priorStage: effectiveCheckpoint?.stage,
-        now,
-      });
-      const headAfter = headCommit(git, targetDir);
-      if (headAfter) report.toCommit = headAfter.slice(0, 7);
-      addStep('pull', true, `代码已快进到 ${label}（${report.toCommit ?? mergeRef}）`);
-    }
-
-  } else {
-    // 不拉代码时基线就是当前工作树：与后面的 `locksAfter` 同一时刻、同一口径，依赖不会被误判为有变化。
-    locksBefore = lockfileFingerprints(targetDir);
-    addStep('pull', true, '按参数跳过代码拉取（skipPull）');
-  }
-
-  // ----------------------------------------------------------------
-  // 步骤 4: 依赖（lockfile 变了才 npm ci）
-  // ----------------------------------------------------------------
-  const locksAfter = lockfileFingerprints(targetDir);
-  const changed = changedLockfiles(locksBefore, locksAfter);
-  // 断电自愈（Y-2）：上一次 `npm ci` 中途被打断时 lockfile 已经不会再变，`changed` 恒为 `[]`，这一步
-  // 就被跳过（判据与为什么不用「node_modules 长得像不像」见 `upgrade-checkpoint.ts`）。
-  const interruptedDirs = interruptedDependencyDirs(effectiveCheckpoint);
-  // 要装的目录 = lockfile 真变了的 + 上次没装完的。`changed` 仍然只记「lockfile 真的变了哪些」这个事实
-  // （报告与回滚的日志都要按它说真话），强制重装的那几个只在 `toInstall` / `dirs` 里体现。
-  const forced = interruptedDirs
-    .map((dir) => (dir === '' ? 'package-lock.json' : `${dir}/package-lock.json`))
-    .filter((lock) => !changed.includes(lock));
-  const toInstall = [...changed, ...forced];
-  // `reinstalled` 说的是「依赖可能已经不是升级前那套」，不是「装完了」：只要这一步真要动依赖，回滚就得按
-  // 升级前的 lockfile 兜底。装到一半失败时，前面已经装好的目录已经是新版了——`#630` 就是根装好、web 失败，
-  // 根目录留在新版依赖上、回滚却整段跳过。
-  report.dependencies = { reinstalled: toInstall.length > 0, changed, dirs: [] };
-  const postMergeInterrupted = effectiveCheckpoint?.stage === 'post-merge';
-  progress(
-    'deps',
-    toInstall.length === 0
-      ? '依赖无变化，跳过 npm ci'
-      : `依赖${changed.length > 0 ? `有变化 (${changed.join(', ')})` : postMergeInterrupted ? '上次合并后未安装' : '上次没装完'}，执行 npm ci...`,
-  );
-  if (interruptedDirs.length > 0) {
-    addStep(
-      'deps',
-      true,
-      postMergeInterrupted
-        ? `上一次升级在代码合并完成后、启动 npm ci 之前被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
-            'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把旧依赖留在盘上' +
-            '（类型检查可能恰好通过，把问题留到重启之后）。所以这一次强制重装那几棵目录。'
-        : `上一次升级在 npm ci 中途被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
-            'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把半装的 node_modules 留在盘上' +
-            '（旧服务靠内存里已加载的模块还能跑，等下一次重启才炸）。所以这一次强制重装那几棵目录。',
-    );
-  }
-  if (toInstall.length > 0) {
-    // 上一次升级没删掉的旧依赖目录（还被某个进程占着）在这里顺手清一下；只清足够老的，别误删另一次正在进行的升级。
-    if (platform === 'win32') {
-      for (const dir of [targetDir, path.join(targetDir, 'web')]) {
-        await cleanupParkedNodeModules(dir, { minAgeMs: 6 * 60 * 60 * 1000, now: now() });
-      }
-    }
-    // 断点标记必须在第一条 npm ci 之前写：`npm ci` 的第一步就是清空 node_modules（见 `upgrade-checkpoint.ts`）。
-    const depsDirs = toInstall.map((lock) => (lock.startsWith('web/') ? 'web' : ''));
-    writeUpgradeCheckpoint(dataDir, {
-      phase: 'deps',
-      pid: process.pid,
-      startedAt: now(),
-      dirs: depsDirs,
-      stage: 'install',
+    // ----------------------------------------------------------------
+    // 步骤 4: 依赖安装（与后台 verify 并行）
+    // ----------------------------------------------------------------
+    const depsOutcome = await runDepsStep({
+      targetDir,
+      dataDir,
+      headBefore,
+      platform,
+      stamp,
+      locksBefore: pullOutcome.locksBefore,
+      effectiveCheckpoint: pullOutcome.effectiveCheckpoint,
+      parkedDirs,
+      command,
+      now,
+      tracker,
+      runRollback,
     });
+    if (!depsOutcome.ok) return await finishFail(depsOutcome.message);
 
-    for (const lock of toInstall) {
-      const dir = lock.startsWith('web/') ? path.join(targetDir, 'web') : targetDir;
-      const label = lock.startsWith('web/') ? 'web' : '.';
-      // 一进循环就记账（不是装好之后才记）：这棵树从这一刻起就可能不再是升级前那套，回滚必须知道它被动过。
-      report.dependencies.dirs.push(label === 'web' ? 'web' : '');
-      // Windows：服务进程映射着 node_modules 里的原生库（sharp 的 libvips），npm ci 就地删不掉它，必然 EPERM。
-      // 先把整棵目录改名挪走，再让 npm ci 装进一个空目录（见 upgrade-deps.ts）。挪不动就照旧就地装，至少不比今天差。
-      const park = platform === 'win32' ? parkNodeModules(dir, stamp) : {};
-      if (park.parked) parkedDirs[path.resolve(dir)] = { parked: park.parked, restored: false };
-      const ciRes = await withHeartbeat(() => command('npm', ['ci'], dir));
-      if (ciRes.code !== 0) {
-        // npm ci 失败时树可能已经被删了一半：把挪走的那棵原样挪回，不联网、不重装（旧服务没有重启，
-        // 它自己映射着的那几个文件从头到尾没被删过）。
-        const restored = park.parked ? restoreParkedNodeModules(dir, stamp, park.parked) : undefined;
-        // 旧树挪回成功也**不**删这条记录：它是「本轮动过这棵树」的凭据，回滚要靠它决定去哪几个目录兜底
-        // （#630：根目录装成新版、web 失败时，根目录同样被动过）。挪回成功只标记成 `restored`，回滚据此
-        // 跳过那次重装——树已经在位，Windows 上就地重装还会再撞一次 EPERM。
-        // 没挪回（没 park / park 失败 / restore 失败）：树可能已经被删了一半，回滚不能只退代码，否则半棵树
-        // 会一直留到下一次重启才暴露（现在 `restart:false`，不会自己暴露），所以保持 `restored: false`，
-        // 让回滚按升级前的 lockfile 重装一次（不是重试刚才那条命令，而是用旧 lockfile）。
-        if (restored?.ok) {
-          const record = parkedDirs[path.resolve(dir)];
-          if (record) record.restored = true;
+    // ----------------------------------------------------------------
+    // 步骤 5: 类型检查（与后台 verify 并行）
+    // ----------------------------------------------------------------
+    const typecheckOutcome = await runTypecheckStep({
+      targetDir,
+      headBefore,
+      options,
+      command,
+      tracker,
+      runRollback,
+    });
+    if (!typecheckOutcome.ok) return await finishFail(typecheckOutcome.message);
+
+    // ----------------------------------------------------------------
+    // 步骤 6: 前端构建（与后台 verify 并行）
+    // ----------------------------------------------------------------
+    const buildOutcome = await runBuildStep({
+      targetDir,
+      headBefore,
+      options,
+      command,
+      tracker,
+      runRollback,
+    });
+    if (!buildOutcome.ok) return await finishFail(buildOutcome.message);
+
+    // ----------------------------------------------------------------
+    // 步骤 7: 代码同步与部署目录适配（与后台 verify 并行）
+    // ----------------------------------------------------------------
+    const syncOutcome = runSyncStep({ targetDir, liveDir, isSingleDir, git, tracker });
+    if (!syncOutcome.ok) return await finishFail(syncOutcome.message);
+
+    // ----------------------------------------------------------------
+    // 同步闸门: restart 前必须等后台校验完成并全部通过；通过后才 prune 旧备份
+    // ----------------------------------------------------------------
+    if (verifyTask && copiedBackup) {
+      if (!verifySettled) {
+        tracker.progress('verify', '等待后台备份校验完成...', { keepStart: true });
+      }
+      const outcome = verifyOutcome ?? (await verifyTask.promise);
+      verifySettled = true;
+      recordVerifyIfReady(outcome);
+      if (!outcome.ok) {
+        const failReason = outcome.error ?? '备份校验失败';
+        const keptFiles = copiedBackup.files.map((file) => path.basename(file.file)).join(', ');
+        let rolled: RollbackReport | undefined;
+        if (!options.skipPull && headBefore) {
+          rolled = await runRollback(failReason, {
+            restoreDatabases: false,
+            restart: false,
+            rebuildWeb: !options.skipBuild,
+          });
         }
-        const failure = await rollback(`npm ci 失败 (${label}): ${ciRes.stderr || ciRes.stdout}`, {
-          restoreDatabases: false,
-          restart: false,
-        });
-        report.rollback = failure;
-        return finish(
+        return tracker.finish(
           false,
-          `步骤 deps 依赖安装失败: npm ci 在 ${dir} 未通过，已中止升级并保留原 commit ${headBefore.slice(0, 7)}\n` +
-            `${ciRes.stderr || ciRes.stdout}\n` +
-            (restored
-              ? `${restored.ok ? '升级前的依赖目录已原样挪回（未重装）' : `升级前的依赖目录没能挪回：${restored.message}`}\n`
-              : '') +
-            (park.note ? `（${park.note}）\n` : '') +
-            failure.message,
+          `备份校验失败，已中止升级（未重启服务、未清理旧备份、未使用未通过校验的备份覆盖数据库）：${failReason}` +
+            (keptFiles ? `\n保留待排查副本: ${keptFiles}` : '') +
+            (rolled ? `\n${rolled.message}` : ''),
         );
       }
-      addStep(
-        'deps',
-        true,
-        `npm ci 完成 (${label})` +
-          (park.parked ? '（升级前的依赖目录已挪到一旁，新实例探活通过后删除）' : '') +
-          (park.note ? `（${park.note}）` : ''),
-      );
+      const removed = pruneBackups(copiedBackup.dir, copiedBackup.kept);
+      report.backup = { ...copiedBackup, removed };
+      tracker.updateLatestStepMessage('verify', formatVerifySummary(outcome, copiedBackup.kept, removed.length));
     }
-  } else {
-    addStep('deps', true, 'lockfile 与前一份一致，跳过 npm ci');
-  }
-  // 所有目录都装完了才划掉断点标记；循环里任何一次失败都会 `return`，标记留着，下一次升级据此强制重装。
-  if (toInstall.length > 0) clearUpgradeCheckpoint(dataDir, process.pid);
 
-  // ----------------------------------------------------------------
-  // 步骤 5: 质量门禁检查 npm run typecheck
-  // ----------------------------------------------------------------
-  progress('typecheck', '执行 TypeScript 质量门禁检查 (npm run typecheck)...');
-  if (!options.skipTypecheck) {
-    const typecheckRes = await command('npm', ['run', 'typecheck'], targetDir);
-    if (typecheckRes.code !== 0) {
-      // 还没重启：代码退回旧 commit（服务本来就在跑旧代码），不留一棵半升级的树。
-      if (!options.skipPull && headBefore) {
-        // 还没重启：旧服务一直在跑旧代码，磁盘上的代码退回就够——不停服务、不换库（重启只会多一段没人应答的窗口）。
-        report.rollback = await rollback('npm run typecheck 未通过', { restoreDatabases: false, restart: false });
+    // ----------------------------------------------------------------
+    // 步骤 8: 平滑重启服务
+    // ----------------------------------------------------------------
+    const restartStartedAt = tracker.progress('restart', '执行脱钩平滑重启...');
+    if (!options.skipRestart) {
+      let restartRes: { ok: boolean; message: string; stage?: RestartStage };
+      try {
+        restartRes = await restartService({ dataDir });
+      } catch (error) {
+        restartRes = { ok: false, message: `重启调用抛出异常: ${messageOf(error)}` };
       }
-      return finish(
-        false,
-        `步骤 typecheck 质量门禁检查失败: npm run typecheck 未通过\n${typecheckRes.stderr || typecheckRes.stdout}` +
-          (report.rollback ? `\n${report.rollback.message}` : ''),
-      );
-    }
-    addStep('typecheck', true, 'npm run typecheck 通过');
-  }
-
-  // ----------------------------------------------------------------
-  // 步骤 6: 编译生产前端静态资源 npm run build:web
-  // ----------------------------------------------------------------
-  progress('build', '编译生产前端静态资源 (npm run build:web)...');
-  if (!options.skipBuild) {
-    const buildRes = await command('npm', ['run', 'build:web'], targetDir);
-    if (buildRes.code !== 0) {
-      // 失败的构建可能已经把 public/ 清空或写了一半：退回旧代码后重新编译一次，旧服务才继续有前端可用。
-      if (!options.skipPull && headBefore) {
-        report.rollback = await rollback('npm run build:web 未通过', {
-          restoreDatabases: false,
-          restart: false,
-          rebuildWeb: true,
-        });
-      }
-      return finish(
-        false,
-        `步骤 build 编译前端失败: npm run build:web 未通过\n${buildRes.stderr || buildRes.stdout}` +
-          (report.rollback ? `\n${report.rollback.message}` : ''),
-      );
-    }
-    const publicIndex = path.join(targetDir, 'public/index.html');
-    if (!fs.existsSync(publicIndex)) {
-      return finish(false, '步骤 build 编译前端失败: public/index.html 未生成');
-    }
-    addStep('build', true, '前端静态资源已生成');
-  }
-
-  // ----------------------------------------------------------------
-  // 步骤 7: 代码同步与部署目录适配
-  // ----------------------------------------------------------------
-  if (isSingleDir) {
-    progress('sync', `单目录部署环境 (${targetDir})，代码与静态资源已就地就绪，跳过外部目录同步...`);
-    addStep('sync', true, '单目录部署环境，跳过外部目录同步');
-  } else {
-    progress('sync', `代码同步，更新部署目录 (${liveDir})...`);
-    // Merge master ff-only if possible
-    const ffRes = git(['merge', '--ff-only', 'master'], { cwd: liveDir });
-    if (ffRes.code !== 0) {
-      // If ff failed, check if it's already up to date or log warning
-      git(['status', '--porcelain'], { cwd: liveDir });
-    }
-
-    // Sync frontend static files
-    const livePublic = path.join(liveDir, 'public');
-    const isPublicSymlink = fs.existsSync(livePublic) && fs.lstatSync(livePublic).isSymbolicLink();
-    if (!isPublicSymlink) {
-      const srcAssets = path.join(targetDir, 'public/assets');
-      const destAssets = path.join(livePublic, 'assets');
-      const srcIndex = path.join(targetDir, 'public/index.html');
-      const destIndex = path.join(livePublic, 'index.html');
-
-      if (fs.existsSync(srcAssets)) {
-        if (fs.existsSync(destAssets)) {
-          fs.rmSync(destAssets, { recursive: true, force: true });
+      if (!restartRes.ok) {
+        tracker.addStep('restart', false, restartRes.message, { startedAt: restartStartedAt });
+        const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
+        if (restartRes.stage === 'stop') {
+          return tracker.finish(
+            false,
+            `步骤 restart 守护进程停止失败: ${restartRes.message}\n` +
+              '旧实例没有确认停止，可能仍在运行；为了不在活服务上改代码和换数据库，本次没有执行自动回滚。' +
+              `磁盘上的代码是新 commit (${report.toCommit ?? '?'})，进程里可能还是旧代码，两者暂时不一致。` +
+              (backupPaths.length > 0 ? `升级前备份在 ${backupPaths.join(', ')}。` : '本次没有生成备份。') +
+              '请先排查它为什么停不下来（提权进程 / 端口占用 / 权限不足），手动停止后再执行 pi-bot start；' +
+              `确实要退回旧版本时，再手动 git reset --hard ${headBefore.slice(0, 7)} 并恢复备份。`,
+          );
         }
-        copyDirSync(srcAssets, destAssets);
-      }
-      if (fs.existsSync(srcIndex)) {
-        fs.mkdirSync(livePublic, { recursive: true });
-        fs.copyFileSync(srcIndex, destIndex);
-      }
-    }
-    addStep('sync', true, `已同步到部署目录 ${liveDir}`);
-  }
-
-  // ----------------------------------------------------------------
-  // 步骤 8: 平滑重启服务
-  // ----------------------------------------------------------------
-  progress('restart', '执行脱钩平滑重启...');
-  if (!options.skipRestart) {
-    // 重启调用自己抛异常（例如日志目录不可写）也必须算 restart 失败：漏出去就是报告停在 finished:false、
-    // 网页永远显示「升级中」，这正是 `startDaemon` 把前置异常转成 `{ ok:false }` 想避免的那种收不了尾。
-    let restartRes: { ok: boolean; message: string; stage?: RestartStage };
-    try {
-      restartRes = await restartService({ dataDir });
-    } catch (error) {
-      restartRes = { ok: false, message: `重启调用抛出异常: ${messageOf(error)}` };
-    }
-    if (!restartRes.ok) {
-      addStep('restart', false, restartRes.message);
-      const backupPaths = (report.backup?.files ?? []).map((file) => file.file);
-      // 「停不下来」和「停下来但没起来」是两种现场，不能同等对待：前者旧实例还在跑（权限不足、taskkill 被拒），
-      // 这时候 git reset --hard / npm ci / 覆写数据库都是在活服务身上动手；后者服务确实停着，必须回滚。
-      if (restartRes.stage === 'stop') {
-        return finish(
+        if (!options.skipPull && headBefore) {
+          const codeOnly = restartRes.stage === 'start';
+          const rolled = await runRollback(`重启失败: ${restartRes.message}`, {
+            restoreDatabases: !codeOnly,
+            rebuildWeb: !options.skipBuild,
+          });
+          return tracker.finish(
+            false,
+            `步骤 restart 守护进程重启失败: ${restartRes.message}\n` +
+              `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}` +
+              `${codeOnly ? `（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 ${(report.backup?.files ?? []).map((file) => file.target).join(' / ') || BACKUP_TARGETS.join(' / ')}）` : ''}` +
+              `：${rolled.message}`,
+          );
+        }
+        return tracker.finish(
           false,
-          `步骤 restart 守护进程停止失败: ${restartRes.message}\n` +
-            '旧实例没有确认停止，可能仍在运行；为了不在活服务上改代码和换数据库，本次没有执行自动回滚。' +
-            `磁盘上的代码是新 commit (${report.toCommit ?? '?'})，进程里可能还是旧代码，两者暂时不一致。` +
+          `步骤 restart 守护进程重启失败: ${restartRes.message}` +
+            `\n代码已在新 commit (${report.toCommit ?? '?'})，服务未确认启动；` +
             (backupPaths.length > 0 ? `升级前备份在 ${backupPaths.join(', ')}。` : '本次没有生成备份。') +
-            '请先排查它为什么停不下来（提权进程 / 端口占用 / 权限不足），手动停止后再执行 pi-bot start；' +
-            `确实要退回旧版本时，再手动 git reset --hard ${headBefore.slice(0, 7)} 并恢复备份。`,
+            `可以手动重启服务，或 git reset --hard ${headBefore.slice(0, 7)} 后重启退回旧版本。`,
         );
       }
-      // 重启失败 = 新代码在这台机器上起不来，和「探活失败」是同一类故障，而且更严重：此刻服务正停着。
-      // 什么都不做就是把用户留在「停了没起来」，所以这里走和探活失败同一条回滚路径（旧 commit + 旧数据库
-      // + 再重启 + 再探活）。唯一例外是这次根本没动 git（`skipPull` / 不是 git 仓库）：那时没有「旧版本」可退。
-      //
-      // 但 `start` 与探活失败不同：新实例**从未起来过**，升级窗口里旧服务一直在正常写 bot.db / runtime.db，
-      // 那些行比升级前的备份新。所以这里只退代码，不换数据库（`restoreDatabases: false`）：换备份等于删掉
-      // 用户在窗口里的真实写入，而新版本根本没碰过库。
-      if (!options.skipPull && headBefore) {
-        const codeOnly = restartRes.stage === 'start';
-        progress('rollback', `重启失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
-        const rolled = await rollback(`重启失败: ${restartRes.message}`, {
-          restoreDatabases: !codeOnly,
-          // 构建跑过才需要重建：public/ 里是新版本的静态资源，而代码已经退回旧 commit。
-          rebuildWeb: !options.skipBuild,
-        });
-        report.rollback = rolled;
-        addStep('rollback', rolled.ok, rolled.message);
-        return finish(
+      tracker.addStep('restart', true, restartRes.message, { startedAt: restartStartedAt });
+    }
+
+    // ----------------------------------------------------------------
+    // 步骤 9: 探活核验，失败自动回滚（G-3）
+    // ----------------------------------------------------------------
+    if (!options.skipHealthProbe) {
+      const probeStartedAt = tracker.progress(
+        'probe',
+        `探活核验 (端口 ${port} /health，最多等待 ${Math.round(probeTimeoutMs / 1000)} 秒)...`,
+      );
+      const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
+      report.probe = probe;
+      if (!probe.ok) {
+        tracker.addStep('probe', false, `探活失败: ${probe.error}`, { startedAt: probeStartedAt });
+        const rolled = await runRollback(probe.error ?? '新版本探活失败', { rebuildWeb: !options.skipBuild });
+        return tracker.finish(
           false,
-          `步骤 restart 守护进程重启失败: ${restartRes.message}\n` +
-            `${rolled.ok ? '已自动回滚到升级前的版本' : '自动回滚未完全成功，需要手动处理'}` +
-            `${codeOnly ? `（只退了代码：新实例从未起来过，升级窗口内旧服务仍在写数据库，所以没有用备份覆盖 ${(report.backup?.files ?? []).map((file) => file.target).join(' / ') || BACKUP_TARGETS.join(' / ')}）` : ''}` +
-            `：${rolled.message}`,
+          `步骤 probe 探活失败，${rolled.ok ? '已自动回滚' : '自动回滚未完全成功'}：` +
+            `${rolled.message}\n探活错误: ${probe.error}`,
         );
       }
-      return finish(
-        false,
-        `步骤 restart 守护进程重启失败: ${restartRes.message}` +
-          `\n代码已在新 commit (${report.toCommit ?? '?'})，服务未确认启动；` +
-          (backupPaths.length > 0 ? `升级前备份在 ${backupPaths.join(', ')}。` : '本次没有生成备份。') +
-          `可以手动重启服务，或 git reset --hard ${headBefore.slice(0, 7)} 后重启退回旧版本。`,
-      );
+      tracker.addStep('probe', true, `探活通过（${probe.attempts} 次尝试，${Math.round(probe.waitedMs / 1000)}s）`, {
+        startedAt: probeStartedAt,
+      });
     }
-    addStep('restart', true, restartRes.message);
-  }
 
-  // ----------------------------------------------------------------
-  // 步骤 9: 探活核验，失败自动回滚（G-3）
-  // ----------------------------------------------------------------
-  if (!options.skipHealthProbe) {
-    progress('probe', `探活核验 (端口 ${port} /health，最多等待 ${Math.round(probeTimeoutMs / 1000)} 秒)...`);
-    const probe = await waitForHealth(probeHealth, port, probeTimeoutMs, probeIntervalMs);
-    report.probe = probe;
-    if (!probe.ok) {
-      addStep('probe', false, `探活失败: ${probe.error}`);
-      progress('rollback', `探活失败，自动回滚到 ${headBefore.slice(0, 7)}...`);
-      const rolled = await rollback(probe.error ?? '新版本探活失败', { rebuildWeb: !options.skipBuild });
-      report.rollback = rolled;
-      addStep('rollback', rolled.ok, rolled.message);
-      return finish(
-        false,
-        `步骤 probe 探活失败，${rolled.ok ? '已自动回滚' : '自动回滚未完全成功'}：` +
-          `${rolled.message}\n探活错误: ${probe.error}`,
-      );
+    const version = packageVersion(targetDir);
+    report.version = version;
+    const notes = readUpgradeNotes(targetDir, version);
+    if (notes.found) report.notes = notes;
+    const keptParked: string[] = [];
+    for (const dir of [targetDir, path.join(targetDir, 'web')]) {
+      keptParked.push(...(await cleanupParkedNodeModules(dir, { onlyStamps: [stamp] })).kept);
     }
-    addStep('probe', true, `探活通过（${probe.attempts} 次尝试，${Math.round(probe.waitedMs / 1000)}s）`);
+    const keptNote =
+      keptParked.length > 0
+        ? `；注意：升级前的依赖目录仍被占用没能删除（${keptParked.join(', ')}），下次升级会再清`
+        : '';
+    return tracker.finish(true, `平滑升级成功并已通过健康探活 (v${version})${keptNote}`);
+  } finally {
+    await ensureVerifyCancelled();
   }
-
-  const version = packageVersion(targetDir);
-  report.version = version;
-  const notes = readUpgradeNotes(targetDir, version);
-  if (notes.found) report.notes = notes;
-  // 旧依赖目录留到此刻才删：新实例已经通过探活、旧进程已经死了，删得掉（进程还活着时删是 EPERM）。
-  // 只删本次 stamp 的容器与 discarded：别的一次升级留下的 `.tmp-pibot-discarded-*` 可能正等人手工换回。
-  const keptParked: string[] = [];
-  for (const dir of [targetDir, path.join(targetDir, 'web')]) {
-    keptParked.push(...(await cleanupParkedNodeModules(dir, { onlyStamps: [stamp] })).kept);
-  }
-  const keptNote =
-    keptParked.length > 0
-      ? `；注意：升级前的依赖目录仍被占用没能删除（${keptParked.join(', ')}），下次升级会再清`
-      : '';
-  return finish(true, `平滑升级成功并已通过健康探活 (v${version})${keptNote}`);
 }

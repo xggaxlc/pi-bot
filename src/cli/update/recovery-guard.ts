@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import type { UpgradeReport } from '../upgrade-guard.js';
+import { UPGRADE_LOG_FILENAME_RE } from './step-log.js';
 import {
   describeDirtyTree,
   describeFetchFailure,
@@ -93,6 +94,29 @@ export type InterruptRecoveryOutcome =
  * 顺序是有讲究的：**锁先清**，因为这个动作不需要任何证据——一把没人持有的 `index.lock` 只会让所有
  * git 写操作失败，删它不会破坏任何正在进行的操作；有人持有时一律不碰，直接拒绝并点名 PID。
  */
+/**
+ * 过滤掉升级流程自身写在 `scratch/upgrade-*.log` 的未跟踪日志（部分部署或测试仓库没有把 `/scratch/`
+ * 写进 `.gitignore`）。只忽略 `?? `（未跟踪）且严格匹配 `upgrade-*.log` 的条目，已跟踪文件的改动或其它
+ * 任何文件仍照旧拦下。
+ */
+function stripOwnUpgradeLogs(stdout: string): string {
+  if (!stdout) return stdout;
+  const kept = stdout.split('\0').filter((entry) => {
+    if (!entry) return false;
+    if (!entry.startsWith('?? scratch/')) return true;
+    const rel = entry.slice(3);
+    const base = rel.slice('scratch/'.length);
+    return base.includes('/') || base.includes('\\') || base.includes('..') || !UPGRADE_LOG_FILENAME_RE.test(base);
+  });
+  return kept.length > 0 ? `${kept.join('\0')}\0` : '';
+}
+
+function dirtyStatusExcludingUpgradeLogs(targetDir: string, git: typeof execGit): ReturnType<typeof execGit> {
+  const res = git(['status', '--porcelain', '-z', '-uall', '--no-renames'], { cwd: targetDir });
+  if (res.code !== 0) return res;
+  return { ...res, stdout: stripOwnUpgradeLogs(res.stdout) };
+}
+
 export function recoverInterruptedUpgrade(input: InterruptRecoveryInput): InterruptRecoveryOutcome {
   const { targetDir, priorReport, priorCheckpoint, resolved, git, now } = input;
   const notes: string[] = [];
@@ -105,8 +129,7 @@ export function recoverInterruptedUpgrade(input: InterruptRecoveryInput): Interr
 
   // `-z -uall --no-renames`：见 `porcelainEntries()` 的注释。少了 `-uall`，新建的一整个目录会被折叠成
   // `newdir/`，里面每个文件的内容就没法核对；`-z` 让路径在非 ASCII / 含空格时也不被加引号。
-  const dirtyNow = (): ReturnType<typeof git> =>
-    git(['status', '--porcelain', '-z', '-uall', '--no-renames'], { cwd: targetDir });
+  const dirtyNow = (): ReturnType<typeof git> => dirtyStatusExcludingUpgradeLogs(targetDir, git);
   let dirty = dirtyNow();
   if (dirty.code !== 0) {
     return refuse(
@@ -195,7 +218,7 @@ export function recoverInterruptedUpgrade(input: InterruptRecoveryInput): Interr
  * 出现的措辞要和 `describeDirtyTree` 保持一致，不宜散在调用点。
  */
 export function isWorktreeClean(targetDir: string, git: typeof execGit): boolean {
-  const dirty = git(['status', '--porcelain', '-z', '-uall', '--no-renames'], { cwd: targetDir });
+  const dirty = dirtyStatusExcludingUpgradeLogs(targetDir, git);
   return dirty.code === 0 && !dirty.stdout;
 }
 

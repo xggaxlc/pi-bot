@@ -3,6 +3,7 @@ import type {
   SystemChangelogResponse,
   SystemVersionInfo,
   UpdateCheckResult,
+  UpgradeLogResponse,
   UpgradeResult,
   UpgradeStatusResponse,
 } from '../../types';
@@ -33,6 +34,13 @@ export function triggerUpgrade(body: { target?: string } = {}): Promise<UpgradeR
 
 export function getUpgradeStatus(options: { signal?: AbortSignal } = {}): Promise<UpgradeStatusResponse> {
   return api<UpgradeStatusResponse>('/api/system/upgrade-status', {
+    cache: 'no-store',
+    signal: options.signal,
+  });
+}
+
+export function getUpgradeLog(options: { signal?: AbortSignal } = {}): Promise<UpgradeLogResponse> {
+  return api<UpgradeLogResponse>('/api/system/upgrade-log', {
     cache: 'no-store',
     signal: options.signal,
   });

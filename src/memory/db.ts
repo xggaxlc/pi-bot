@@ -222,6 +222,9 @@ export class MemoryDb {
    *
    * Note: `SELECT COUNT(*) FROM <fts_table>` reads the external content table directly, NOT the FTS index,
    * so we must inspect the FTS5 `_docsize` shadow table (`id` = indexed rowid) instead.
+   * Both tables have unique integer rowids/ids; once `COUNT`, `MIN`, and `MAX` match, confirming every
+   * content row exists in `_docsize` (`missingFromFts`) proves the two id sets are identical without the
+   * expensive reverse scan (`phantomInFts`).
    */
   private isFtsOutOfSync(which: 'memory_docs' | 'chunks'): boolean {
     if (which === 'chunks' && this.pendingChunksRebuild) return true;
@@ -231,20 +234,18 @@ export class MemoryDb {
             contentStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(rowid), 0) AS minId, COALESCE(MAX(rowid), 0) AS maxId FROM memory_docs',
             ftsStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS minId, COALESCE(MAX(id), 0) AS maxId FROM memory_docs_fts_docsize',
             missingFromFts: 'SELECT 1 FROM memory_docs d WHERE NOT EXISTS (SELECT 1 FROM memory_docs_fts_docsize f WHERE f.id = d.rowid) LIMIT 1',
-            phantomInFts: 'SELECT 1 FROM memory_docs_fts_docsize f WHERE NOT EXISTS (SELECT 1 FROM memory_docs d WHERE d.rowid = f.id) LIMIT 1',
           }
         : {
             contentStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS minId, COALESCE(MAX(id), 0) AS maxId FROM chunks',
             ftsStats: 'SELECT COUNT(*) AS n, COALESCE(MIN(id), 0) AS minId, COALESCE(MAX(id), 0) AS maxId FROM chunks_fts_docsize',
             missingFromFts: 'SELECT 1 FROM chunks c WHERE NOT EXISTS (SELECT 1 FROM chunks_fts_docsize f WHERE f.id = c.id) LIMIT 1',
-            phantomInFts: 'SELECT 1 FROM chunks_fts_docsize f WHERE NOT EXISTS (SELECT 1 FROM chunks c WHERE c.id = f.id) LIMIT 1',
           };
     try {
       const content = this.db.prepare(sql.contentStats).get() as { n: number; minId: number; maxId: number };
       const fts = this.db.prepare(sql.ftsStats).get() as { n: number; minId: number; maxId: number };
       if (content.n !== fts.n || content.minId !== fts.minId || content.maxId !== fts.maxId) return true;
       if (content.n === 0) return false;
-      return Boolean(this.db.prepare(sql.missingFromFts).get() || this.db.prepare(sql.phantomInFts).get());
+      return Boolean(this.db.prepare(sql.missingFromFts).get());
     } catch {
       return true;
     }
