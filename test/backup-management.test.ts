@@ -893,3 +893,188 @@ test('删除接口拒绝 backups / daily 目录本身是符号链接，并识别
   assert.equal(activeImportBackupCount(), 0);
   assert.equal((await busyApp.del({ type: 'daily', timestamp: stamp })).status, 200);
 });
+
+// ---------------------------------------------------------------- 4. 升级已校验标记与实际上传归档估算
+
+const VERIFIED_MARKER = 'upgrade-verified.json';
+
+function writeVerifiedMarker(dataDir: string, stamp: string): void {
+  fs.mkdirSync(path.join(dataDir, 'backups'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'backups', VERIFIED_MARKER), `${JSON.stringify({ stamp })}\n`, 'utf8');
+}
+
+function upgradeDbExists(dataDir: string, stamp: string): boolean {
+  return fs.existsSync(path.join(dataDir, 'backups', `bot-${stamp}.db`));
+}
+
+test('升级空间门：有已校验标记时保护标记的好备份，更新的校验失败/半截残留优先删', async () => {
+  // A. 旧的好备份（有标记）+ 更新的校验失败副本（文件非空、旧逻辑 complete=true）+ 空间差一点。
+  const dataDir = makeDir('verified-marker-vs-bad');
+  const uGood = stampAt(BASE_MS);
+  const uBad = stampAt(BASE_MS + 3600_000);
+  seedUpgradeSet(dataDir, uGood, 300 * MB, 300 * MB); // 600 MiB
+  seedUpgradeSet(dataDir, uBad, 300 * MB, 300 * MB); // 600 MiB
+  writeVerifiedMarker(dataDir, uGood);
+
+  const decision = await prepareUpgradeBackupSpace({
+    dataDir,
+    targets: [],
+    statfs: () => ({ bavail: 800, bsize: MB }), // 需 1 GiB：删掉任意一份 600 MiB 就够
+  });
+  assert.equal(decision.ok, true);
+  assert.deepEqual(decision.removedSets.map((s) => `${s.type}:${s.timestamp}`), [`upgrade:${uBad}`], '只能删未验证的 uBad');
+  assert.equal(upgradeDbExists(dataDir, uGood), true, '已标记的好备份必须留下');
+  assert.equal(upgradeDbExists(dataDir, uBad), false, '未验证的新副本应被删去腾空间');
+
+  // B. 更新的半截残留（0 字节、complete=false）也在候选里，且排在未验证完整副本之前先删，好备份不动。
+  const partialDir = makeDir('verified-marker-vs-partial');
+  const uOld = stampAt(BASE_MS - 3600_000);
+  const uGood2 = stampAt(BASE_MS);
+  const uPart = stampAt(BASE_MS + 3600_000);
+  seedUpgradeSet(partialDir, uOld, 300 * MB, 300 * MB);
+  seedUpgradeSet(partialDir, uGood2, 300 * MB, 300 * MB);
+  writeSizedFile(path.join(partialDir, 'backups', `bot-${uPart}.db`), 0); // 被杀进程留下的 0 字节半截
+  writeVerifiedMarker(partialDir, uGood2);
+
+  const d2 = await prepareUpgradeBackupSpace({
+    dataDir: partialDir,
+    targets: [],
+    statfs: () => ({ bavail: 800, bsize: MB }),
+  });
+  assert.equal(d2.ok, true);
+  assert.deepEqual(d2.removedSets.map((s) => s.timestamp), [uPart, uOld], '0 字节未验证残留先清，再删 uOld，好备份 uGood2 留下');
+  assert.equal(upgradeDbExists(partialDir, uGood2), true);
+  assert.equal(fs.existsSync(path.join(partialDir, 'backups', `bot-${uPart}.db`)), false);
+  assert.equal(upgradeDbExists(partialDir, uOld), false);
+});
+
+test('升级空间门：无标记时保守保护最新两份升级备份（全删候选也不够就一份不删）', async () => {
+  const dataDir = makeDir('no-marker-newest-two');
+  const u0 = stampAt(BASE_MS);
+  const u1 = stampAt(BASE_MS + 3600_000);
+  const u2 = stampAt(BASE_MS + 2 * 3600_000);
+  for (const s of [u0, u1, u2]) seedUpgradeSet(dataDir, s, 300 * MB, 300 * MB); // 各 600 MiB
+
+  const decision = await prepareUpgradeBackupSpace({
+    dataDir,
+    targets: [],
+    statfs: () => ({ bavail: 300, bsize: MB }), // 若只护最新 1 份，u0+u1 可腾出 1200 MiB 而误删 u1
+  });
+  assert.equal(decision.ok, false, '只有 u0 可删（300+600=900 MiB < 1 GiB），应判定不够');
+  assert.equal(decision.action, 'abort');
+  assert.equal(decision.maxFreeAfterCleanup, 900 * MB);
+  assert.deepEqual(decision.removedSets, []);
+  for (const s of [u0, u1, u2]) assert.equal(upgradeDbExists(dataDir, s), true, `无标记时 ${s} 不得被删`);
+});
+
+test('升级空间门：标记指向的备份已被用户删除或标记损坏时保护最新两份；标记不算「其它」', async () => {
+  const dataDir = makeDir('dangling-marker');
+  const u0 = stampAt(BASE_MS);
+  const deletedU = stampAt(BASE_MS + 3600_000); // 曾被标记、后被用户删除的时间戳
+  const u2 = stampAt(BASE_MS + 2 * 3600_000);
+  const u3 = stampAt(BASE_MS + 3 * 3600_000);
+  for (const s of [u0, u2, u3]) seedUpgradeSet(dataDir, s, 250 * MB, 250 * MB); // 各 500 MiB
+  writeVerifiedMarker(dataDir, deletedU);
+  const markerPath = path.join(dataDir, 'backups', VERIFIED_MARKER);
+
+  const statfs = () => ({ bavail: 200, bsize: MB });
+  const decision = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs });
+  assert.equal(decision.ok, false, '标记失效后保护 u2、u3，只有 u0（500 MiB）可删 → 200+500=700 < 1 GiB');
+  assert.equal(decision.maxFreeAfterCleanup, 700 * MB);
+  assert.deepEqual(decision.removedSets, []);
+  for (const s of [u0, u2, u3]) assert.equal(upgradeDbExists(dataDir, s), true);
+
+  // 损坏的标记内容同样按无标记保守处理。
+  fs.writeFileSync(markerPath, '{not valid json', 'utf8');
+  const corruptDecision = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs });
+  assert.equal(corruptDecision.ok, false);
+  assert.deepEqual(corruptDecision.removedSets, []);
+
+  // 标记文件自身不计入「其它（未识别）」。
+  fs.writeFileSync(markerPath, `${JSON.stringify({ stamp: u3 })}\n`, 'utf8');
+  const { scanBackups } = await import('../src/runtime/backup-inventory.js');
+  const scan = scanBackups(dataDir);
+  assert.equal(scan.otherCount, 0, '标记文件不能计入 otherCount');
+  assert.equal(scan.otherBytes, 0, '标记文件不能计入 otherBytes');
+  assert.equal(scan.sets.length, 3, '标记文件也不能被当成一份备份');
+
+  const { app } = makeBackupsApp(dataDir, { statfs, isBackupRunning: () => false, isUpgradeRunning: () => false });
+  const body = (await (await app.request('/api/system/backups')).json()) as { otherCount: number; backups: unknown[] };
+  assert.equal(body.otherCount, 0);
+  assert.equal(body.backups.length, 3);
+});
+
+test('每日空间门估算与 archiveBots 同口径：上传文件超归档上限时不按 uploads 体积多删旧备份、也不降级', async () => {
+  const dataDir = makeDir('space-estimate-uploads-cap');
+  makeDb(path.join(dataDir, 'bot.db'));
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'SOUL.md'), 64);
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'home', 'keep.bin'), 1024);
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'uploads', 'big.bin'), 600 * MB); // 600 MiB 稀疏上传文件，不进归档
+
+  const d0 = stampAt(BASE_MS);
+  const d1 = stampAt(BASE_MS + 3600_000);
+  seedDailySet(dataDir, d0, 300 * MB, 300 * MB); // 600 MiB 可删旧备份
+  seedDailySet(dataDir, d1, 5 * MB, 5 * MB);
+
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1024 * 1024, // 1 TiB 配额：只因绝对上限排除 uploads，不因配额降级元数据
+    uploadsArchiveMaxBytes: 100 * MB,
+    dailyKeep: () => 3, // d0、d1、本轮共 3 份：份数保留本身不会删 d0
+    now: () => BASE_MS + 10 * 3600_000,
+    // 1100 MiB：够「不含 uploads」的实际归档（约 1 GiB 余量），但不够把 600 MiB uploads 也算进去的约 1.6 GiB。
+    statfs: () => ({ bavail: 1100, bsize: MB }),
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error ?? result.note);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', `bot-${d0}.db`)), true, '不得因 uploads 体积高估而删 d0');
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', `bots-${d0}.tar`)), true);
+  assert.equal(result.removed.some((r) => r.file.includes(d0)), false, 'd0 不应出现在 removed 里');
+
+  assert.equal(result.bots?.includesUploads, false);
+  assert.equal(result.bots?.uploadsOmittedReason, 'archive_cap');
+  assert.match(result.bots?.reason ?? '', /归档上限/);
+  assert.doesNotMatch(result.bots?.reason ?? '', /仅备份元数据|磁盘剩余空间不足/, '不应降级为仅元数据');
+
+  const dir = path.join(dataDir, 'backups', 'daily');
+  const tarFile = path.join(dir, `bots-${result.stamp}.tar`);
+  const { spawnSync } = await import('node:child_process');
+  const out = spawnSync('tar', ['-tf', path.basename(tarFile)], { cwd: dir, encoding: 'utf8' });
+  assert.equal(out.status, 0, out.stderr);
+  const members = out.stdout.split('\n').filter(Boolean);
+  assert.ok(members.includes('bots/b1/SOUL.md'));
+  assert.ok(members.includes('bots/b1/home/keep.bin'), 'archive_cap 只排除 uploads，home 要保留');
+  assert.equal(members.some((m) => m.includes('/uploads')), false);
+});
+
+test('每日空间门估算与 archiveBots 同口径：配额本就只备元数据时按元数据大小估算，不误删旧备份', async () => {
+  const dataDir = makeDir('space-estimate-quota-metadata');
+  makeDb(path.join(dataDir, 'bot.db'));
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'SOUL.md'), 64);
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'home', 'huge.bin'), 2 * GB); // 2 GiB home：不含 uploads 也超 80% 配额
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'uploads', 'a.bin'), 10 * MB);
+
+  const d0 = stampAt(BASE_MS);
+  const d1 = stampAt(BASE_MS + 3600_000);
+  seedDailySet(dataDir, d0, 1024 * MB, 1024 * MB); // 2 GiB 旧备份
+  seedDailySet(dataDir, d1, 5 * MB, 5 * MB);
+
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1024, // 1 GiB 配额：limitBytes = 0.8 GiB < withoutUploads (~2 GiB) → 本来就只备元数据
+    dailyKeep: () => 3,
+    now: () => BASE_MS + 10 * 3600_000,
+    statfs: () => ({ bavail: 1536, bsize: MB }), // 1.5 GiB：够「元数据归档 + 1 GiB 余量」，不够「2 GiB 树 + 余量」
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error ?? result.note);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', `bot-${d0}.db`)), true, '不得按未排除的大体积文件多删 d0');
+  assert.equal(result.removed.some((r) => r.file.includes(d0)), false);
+
+  assert.equal(result.bots?.includesUploads, false);
+  assert.match(result.bots?.reason ?? '', /仅备份元数据/);
+  assert.match(result.bots?.reason ?? '', /超过配额/);
+  assert.doesNotMatch(result.bots?.reason ?? '', /磁盘剩余空间不足|无法完整备份/, '是配额导致仅元数据，不是空间门降级');
+});

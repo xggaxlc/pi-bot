@@ -22,6 +22,7 @@ import {
   UPLOADS_ARCHIVE_MAX_RATIO,
   log,
 } from './constants.js';
+import { planBotsArchive } from './bots-archive.js';
 import { dailyBackupStampOf, pruneDailyDir } from './prune.js';
 import { parseDailyBackupState } from './state.js';
 import { sweepExpiredTrash, sweepKernelPluginsTrashNow } from './sweeps.js';
@@ -296,11 +297,18 @@ export class MaintenanceService {
       );
       const targets = [...DAILY_BACKUP_TARGETS, ...discoverPluginDataTargets(this.dataDir)];
       const sizes = await this.measureBots();
+      const usage = this.readUploadsUsage();
+      const archivePlan = planBotsArchive({
+        sizes,
+        uploadsTotalBytes: usage.totalBytes,
+        quotaMb: usage.quotaMb,
+        uploadsArchiveMaxBytes: this.uploadsArchiveMaxBytes,
+      });
       const space = await prepareDailyBackupSpace({
         dataDir: this.dataDir,
         dailyDir: this.dir,
         targets,
-        bots: { fullBytes: sizes.total, metadataBytes: sizes.metadataOnly },
+        bots: { fullBytes: archivePlan.normalArchiveBytes, metadataBytes: sizes.metadataOnly },
         ...(this.deps.statfs ? { statfs: this.deps.statfs } : {}),
       });
       result.removed.push(...space.removedFiles);
@@ -340,6 +348,7 @@ export class MaintenanceService {
         result.stamp,
         space.mode === 'metadata' ? (space.reason ?? '磁盘空间不足，已降级') : undefined,
         sizes,
+        space.statfsOk,
       );
       result.removed.push(...pruneDailyDir({ dir: this.dir, keep }).removed);
       result.trashRemoved = await this.sweepTrash(now);
@@ -502,28 +511,29 @@ export class MaintenanceService {
     stamp: string,
     forceDegradedReason?: string,
     preMeasured?: { total: number; withoutUploads: number; metadataOnly: number },
+    spaceStatfsOk = false,
   ): Promise<BotsArchive | undefined> {
     if (!fs.existsSync(path.join(this.dataDir, 'bots'))) {
       log.warn('每日备份：没有 bots 目录，跳过 Bot 归档');
       return undefined;
     }
     const usage = this.readUploadsUsage();
-    const quotaBytes = usage.quotaMb * 1024 * 1024;
-    const ratio = quotaBytes > 0 ? usage.totalBytes / quotaBytes : 0;
-    const limitBytes = quotaBytes * UPLOADS_ARCHIVE_MAX_RATIO;
     const sizes = preMeasured ?? (await this.measureBots());
-    const botsRatio = quotaBytes > 0 ? sizes.total / quotaBytes : 0;
-    const overUploadsCap = usage.totalBytes > this.uploadsArchiveMaxBytes;
-    const overRatio = quotaBytes > 0 && (ratio > UPLOADS_ARCHIVE_MAX_RATIO || botsRatio > UPLOADS_ARCHIVE_MAX_RATIO);
-    const overQuota = overRatio || overUploadsCap;
-    const includesUploads = !overQuota;
-    // G-37: second tier. Even without uploads the tree may be too big or the disk too tight: metadata only.
+    const plan = planBotsArchive({
+      sizes,
+      uploadsTotalBytes: usage.totalBytes,
+      quotaMb: usage.quotaMb,
+      uploadsArchiveMaxBytes: this.uploadsArchiveMaxBytes,
+    });
+    const { ratio, botsRatio, overUploadsCap, overRatio, overQuota, includesUploads } = plan;
+    // Space gate already decided from a valid statfs reading → trust it and skip the legacy ×2 check;
+    // only fall back to ×2 when the gate could not read statfs (`spaceStatfsOk === false`).
+    const free = spaceStatfsOk ? undefined : this.freeBytes();
     const estimated = includesUploads ? sizes.total : sizes.withoutUploads;
-    const free = this.freeBytes();
     let degraded: string | undefined = forceDegradedReason;
     if (!degraded && free !== undefined && free < estimated * DISK_FREE_MULTIPLIER) {
       degraded = `磁盘剩余空间不足（剩 ${formatSpaceBytes(free)}，预计归档 ${formatSpaceBytes(estimated)}，需要 ${DISK_FREE_MULTIPLIER} 倍余量）`;
-    } else if (!degraded && quotaBytes > 0 && sizes.withoutUploads > limitBytes) {
+    } else if (!degraded && plan.quotaMetadataOnly) {
       degraded = `bots 目录（不含 uploads）${formatSpaceBytes(sizes.withoutUploads)}，超过配额 ${usage.quotaMb} MB 的 ${Math.round(
         UPLOADS_ARCHIVE_MAX_RATIO * 100,
       )}%`;

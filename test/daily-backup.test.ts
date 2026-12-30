@@ -534,7 +534,7 @@ test('G-37：uploads 50% + home 35% 合计超 80%、去掉 uploads 后没超：�
   }
 });
 
-test('G-37：statfs 剩余空间 < 2×归档体积（但够完整备份估算 + 安全余量）：降级为仅元数据并写明原因', async () => {
+test('G-37：空间门 statfs 读不到且剩余 < 2×归档体积时，仍按旧规则降级仅元数据并写明原因', async () => {
   const dataDir = makeDataDir('low-disk', 1000);
   const botDir = path.join(dataDir, 'bots', 'b1');
   fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
@@ -542,12 +542,17 @@ test('G-37：statfs 剩余空间 < 2×归档体积（但够完整备份估算 + 
   const bigFile = path.join(botDir, 'home', 'big.bin');
   fs.writeFileSync(bigFile, '');
   fs.truncateSync(bigFile, 3 * 1024 * 1024 * 1024);
+  let statfsCalls = 0;
   const service = new MaintenanceService({
     dataDir,
     botIds: () => ['b1'],
     quotaMb: () => 20 * 1024,
-    // 5 GB 剩余：够完整备份（约 4.3 GB 含余量），但不足 2×3 GB 归档体积。
-    statfs: () => ({ bavail: 5_000_000, bsize: 1000 }),
+    // 第 1 次（空间门）抛错 → statfsOk:false；之后 archiveBots 的兜底余量检查读到 5 GB（< 2×3 GB）仍降级。
+    statfs: () => {
+      statfsCalls += 1;
+      if (statfsCalls === 1) throw new Error('injected statfs EIO');
+      return { bavail: 5_000_000, bsize: 1000 };
+    },
   });
   const result = await service.runOnce({ force: true });
 
@@ -558,6 +563,74 @@ test('G-37：statfs 剩余空间 < 2×归档体积（但够完整备份估算 + 
   assert.ok(members.includes('bots/b1/SOUL.md'));
   const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
   assert.match(state.note ?? '', /磁盘剩余空间不足/);
+});
+
+test('空间门已用有效 statfs 判定够完整备份后：复制完剩余跌破归档×2 也以空间门结论为准，不再降级', async () => {
+  const GB = 1024 * 1024 * 1024;
+  const MB = 1024 * 1024;
+  const dataDir = path.join(ROOT, 'gate-trust-statfs');
+  fs.mkdirSync(path.join(dataDir, 'bots', 'b1', 'uploads'), { recursive: true });
+  fs.mkdirSync(path.join(dataDir, 'bots', 'b1', 'home'), { recursive: true });
+  fs.writeFileSync(path.join(dataDir, 'bots', 'b1', 'SOUL.md'), '# 灵魂\n');
+  // 数据库 5 GiB（稀疏，非 SQLite 头 → estimateDatabaseBytes 回退按文件体积 5 GiB 估算）；bots 归档约 4 GiB。
+  const bigDb = path.join(dataDir, 'bot.db');
+  fs.writeFileSync(bigDb, '');
+  fs.truncateSync(bigDb, 5 * GB);
+  for (const rel of ['home/big.bin', 'uploads/a.bin']) {
+    const full = path.join(dataDir, 'bots', 'b1', rel);
+    fs.writeFileSync(full, '');
+    fs.truncateSync(full, 2 * GB);
+  }
+
+  // 旧集 old1（2 GiB，可删候选）+ old2（最新、受保护）：门前剩 9.5 GiB，门需约 10 GiB → 删 old1 腾到约 11.5 GiB。
+  const oldDir = dailyDir(dataDir);
+  fs.mkdirSync(oldDir, { recursive: true });
+  const old1 = backupStamp(Date.now() - 3 * DAY);
+  const old2 = backupStamp(Date.now() - 2 * DAY);
+  for (const [stamp, size] of [[old1, GB], [old2, MB]] as const) {
+    fs.writeFileSync(path.join(oldDir, `bot-${stamp}.db`), '');
+    fs.truncateSync(path.join(oldDir, `bot-${stamp}.db`), size);
+    fs.writeFileSync(path.join(oldDir, `bots-${stamp}.tar`), '');
+    fs.truncateSync(path.join(oldDir, `bots-${stamp}.tar`), size);
+  }
+
+  let copied = false;
+  let statfsCalls = 0;
+  const seenTarArgs: string[][] = [];
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1024 * 1024, // 1 TiB 配额，排除配额干扰
+    dailyKeep: () => 3,
+    statfs: () => {
+      statfsCalls += 1;
+      // 门前 9.5 GiB；数据库复制完后磁盘只剩 5 GiB（< 4 GiB 归档 × 2 = 8 GiB）。
+      return { bavail: copied ? 5 * 1024 : 9.5 * 1024, bsize: MB };
+    },
+    backup: async (opts) => {
+      fs.mkdirSync(opts.dir, { recursive: true });
+      const stamp = backupStamp(opts.now ? opts.now() : Date.now());
+      const file = path.join(opts.dir, `bot-${stamp}.db`);
+      fs.writeFileSync(file, Buffer.alloc(4096, 1));
+      copied = true;
+      return { dir: opts.dir, stamp, files: [{ target: 'bot.db', file, bytes: 4096 }], removed: [], kept: 3 };
+    },
+    tar: async (args, cwd) => {
+      seenTarArgs.push([...args]);
+      fs.writeFileSync(path.join(cwd, args[args.indexOf('-cf') + 1]!), 'tar-payload');
+    },
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error ?? result.note);
+  assert.equal(result.outcome, 'done');
+  assert.equal(fs.existsSync(path.join(oldDir, `bot-${old1}.db`)), false, '前提：空间门确实删掉 old1 腾出了空间');
+  assert.equal(fs.existsSync(path.join(oldDir, `bot-${old2}.db`)), true, '每日最新一份仍受保护');
+  assert.equal(seenTarArgs.length, 1);
+  assert.equal(seenTarArgs[0]!.includes('-T'), false, '完整归档不传排除清单 -T（home/uploads 都在内）');
+  assert.equal(result.bots?.includesUploads, true, '空间门已判够完整备份，复制后剩余变小不得再降级');
+  assert.equal(result.bots?.uploadsOmittedReason, undefined);
+  assert.equal(result.bots?.reason, undefined);
+  assert.equal(statfsCalls, 1, '空间门 statfsOk=true 后 archiveBots 不再重复读 statfs 做 ×2 检查');
 });
 
 test('measureBots 是异步遍历：结果与同步口径一致（symlink 只计自身、uploads 只在 Bot 顶层算），遍历期间事件循环不被卡住', async () => {

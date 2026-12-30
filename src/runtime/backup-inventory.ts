@@ -95,6 +95,44 @@ function validStampText(stamp: string): boolean {
   return Number.isFinite(Date.parse(iso));
 }
 
+/** Bookkeeping file under `<dataDir>/backups` recording the last upgrade backup stamp that passed verification. */
+export const UPGRADE_VERIFIED_MARKER_FILE = 'upgrade-verified.json';
+
+/**
+ * Atomically record `stamp` as the last verified upgrade backup set. Called after verification passes and
+ * **before** pruning; a write failure only logs and never fails the upgrade.
+ */
+export function writeVerifiedUpgradeBackupMarker(dataDir: string, stamp: string): void {
+  if (!DAILY_STAMP_RE.test(stamp) || !validStampText(stamp)) return;
+  const backupsDir = path.join(path.resolve(dataDir), 'backups');
+  const file = path.join(backupsDir, UPGRADE_VERIFIED_MARKER_FILE);
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.mkdirSync(backupsDir, { recursive: true });
+    fs.writeFileSync(tmp, `${JSON.stringify({ stamp })}\n`, 'utf8');
+    fs.renameSync(tmp, file);
+  } catch (error) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // best effort cleanup of the temporary marker file
+    }
+    log.warn(`升级备份：写入已校验时间戳标记 ${UPGRADE_VERIFIED_MARKER_FILE} 失败（不影响升级）`, error);
+  }
+}
+
+/** The stamp recorded by {@link writeVerifiedUpgradeBackupMarker}, or `undefined` when missing/unreadable/invalid. */
+export function readVerifiedUpgradeBackupStamp(dataDir: string): string | undefined {
+  try {
+    const file = path.join(path.resolve(dataDir), 'backups', UPGRADE_VERIFIED_MARKER_FILE);
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { stamp?: unknown } | null;
+    const stamp = typeof parsed?.stamp === 'string' ? parsed.stamp : '';
+    return DAILY_STAMP_RE.test(stamp) && validStampText(stamp) ? stamp : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Validate `{ type, timestamp }` from a client; throws `BackupDeleteError` (400) on anything malformed. */
 export function parseBackupSelector(type: unknown, timestamp: unknown): { type: BackupType; timestamp: string } {
   if (typeof type !== 'string' || !(BACKUP_TYPES as readonly string[]).includes(type)) {
@@ -117,6 +155,7 @@ export function parseBackupSelector(type: unknown, timestamp: unknown): { type: 
  * - `daily`: `<backups>/daily/<base>-<stamp>.{db,tar}` grouped by `<stamp>`.
  * - `upgrade`: `<backups>/<base>-<stamp>.db` grouped by `<stamp>`.
  * - `import`: `<backups>/import-<stamp>[-hex]/` directories.
+ * - The internal verified-stamp marker (`UPGRADE_VERIFIED_MARKER_FILE`) counts in `totalBytes` only, never `other`.
  * - Symlinks, unrecognized files and unknown directories are never part of a set; their bytes still count
  *   in `otherBytes` and `totalBytes`. Symlinks are never followed.
  */
@@ -141,6 +180,7 @@ export function scanBackups(dataDir: string): BackupScan {
     totalBytes += entryTotal;
 
     if (st.isFile() && !st.isSymbolicLink()) {
+      if (entry.name === UPGRADE_VERIFIED_MARKER_FILE) continue; // internal marker, not user-visible "other"
       const match = UPGRADE_FILE_RE.exec(entry.name);
       if (match) {
         const stamp = match[2]!;

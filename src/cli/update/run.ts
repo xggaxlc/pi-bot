@@ -31,6 +31,7 @@ import {
 } from '../update-runner.js';
 import { cleanupParkedNodeModules, parkStamp } from '../upgrade-deps.js';
 import { cleanupUpgradeStampFiles } from '../../runtime/backup-space.js';
+import { writeVerifiedUpgradeBackupMarker } from '../../runtime/backup-inventory.js';
 import { formatUpgradeCopyFailure, prepareUpgradeBackupGate } from './backup-gate.js';
 import type { ParkedDep } from '../upgrade-deps.js';
 import { readUpgradeCheckpoint } from '../upgrade-checkpoint.js';
@@ -400,6 +401,8 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         `[backup] removed ${removedCount}/${copiedBackup.files.length} unverified backup file(s) after cancelled verify`,
       );
     } else if (outcome?.ok) {
+      // Marker first, then prune: space protection must see this verified set before old backups go.
+      writeVerifiedUpgradeBackupMarker(dataDir, copiedBackup.stamp);
       const removed = pruneBackups(copiedBackup.dir, copiedBackup.kept);
       report.backup = { ...copiedBackup, removed };
       tracker.updateLatestStepMessage('verify', formatVerifySummary(outcome, copiedBackup.kept, removed.length));
@@ -509,6 +512,7 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
             (rolled ? `\n${rolled.message}` : ''),
         );
       }
+      writeVerifiedUpgradeBackupMarker(dataDir, copiedBackup.stamp);
       const removed = pruneBackups(copiedBackup.dir, copiedBackup.kept);
       report.backup = { ...copiedBackup, removed };
       tracker.updateLatestStepMessage('verify', formatVerifySummary(outcome, copiedBackup.kept, removed.length));

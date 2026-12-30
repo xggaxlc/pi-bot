@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../log.js';
 import { openDb } from '../util/db.js';
-import { UPGRADE_FILE_RE, removeScannedSetFiles, scanBackups } from './backup-inventory.js';
+import { UPGRADE_FILE_RE, readVerifiedUpgradeBackupStamp, removeScannedSetFiles, scanBackups } from './backup-inventory.js';
 import type { ScannedBackupSet } from './backup-inventory.js';
 
 const log = createLogger('backup-space');
@@ -136,11 +136,14 @@ interface CleanupAttempt {
  * Free disk space for a new backup by deleting the **oldest complete** daily and upgrade backup sets.
  *
  * Rules:
- * - Never touches pre-import sets, unrecognized files, incomplete sets, or symlinks.
- * - Always protects at least the newest set (and newest complete set) of each of daily and upgrade.
+ * - Never touches pre-import sets, unrecognized files, symlinks, or incomplete daily sets.
+ * - Daily sets always protect at least the newest set and newest complete set.
+ * - Upgrade sets: with a valid marker pointing to an existing set, protect that verified set and allow other
+ *   (unverified, possibly newer) upgrade sets as candidates, unverified first. Without a usable marker (or when
+ *   the marker's target no longer exists), conservatively protect the newest two upgrade sets.
  * - **Computes first**: if deleting every eligible candidate still cannot reach `neededBytes`, returns
  *   `enough: false` and deletes **nothing**.
- * - Otherwise deletes oldest-first until `free + freed >= neededBytes`, logging each file and the reason.
+ * - Otherwise deletes candidates until `free + freed >= neededBytes`, logging each file and the reason.
  */
 function freeSpaceByDeletingOldBackups(options: {
   dataDir: string;
@@ -157,23 +160,36 @@ function freeSpaceByDeletingOldBackups(options: {
 
   const scan = scanBackups(dataDir);
   const protectedKeys = new Set<string>();
-  for (const type of ['daily', 'upgrade'] as const) {
-    const ofType = scan.sets.filter((set) => set.info.type === type);
-    const newestOverall = ofType[0];
-    if (newestOverall) protectedKeys.add(`${type}:${newestOverall.info.timestamp}`);
-    const newestComplete = ofType.find((set) => set.complete);
-    if (newestComplete) protectedKeys.add(`${type}:${newestComplete.info.timestamp}`);
+  const dailySets = scan.sets.filter((set) => set.info.type === 'daily');
+  if (dailySets[0]) protectedKeys.add(`daily:${dailySets[0].info.timestamp}`);
+  const newestDailyComplete = dailySets.find((set) => set.complete);
+  if (newestDailyComplete) protectedKeys.add(`daily:${newestDailyComplete.info.timestamp}`);
+
+  const upgradeSets = scan.sets.filter((set) => set.info.type === 'upgrade');
+  const markerStamp = readVerifiedUpgradeBackupStamp(dataDir);
+  const markerSet = markerStamp ? upgradeSets.find((set) => set.info.timestamp === markerStamp) : undefined;
+  if (markerSet) {
+    protectedKeys.add(`upgrade:${markerSet.info.timestamp}`);
+  } else {
+    for (const set of upgradeSets.slice(0, 2)) protectedKeys.add(`upgrade:${set.info.timestamp}`);
   }
 
   const candidates: ScannedBackupSet[] = scan.sets
-    .filter(
-      (set) =>
-        (set.info.type === 'daily' || set.info.type === 'upgrade') &&
-        set.complete &&
-        !protectedKeys.has(`${set.info.type}:${set.info.timestamp}`),
-    )
-    // Oldest first (`at` ascending; tie-break by timestamp string ascending).
-    .sort((a, b) => (a.info.at !== b.info.at ? a.info.at - b.info.at : a.info.timestamp < b.info.timestamp ? -1 : 1));
+    .filter((set) => {
+      if (protectedKeys.has(`${set.info.type}:${set.info.timestamp}`)) return false;
+      if (set.info.type === 'daily') return set.complete;
+      if (set.info.type === 'upgrade') return markerSet ? true : set.complete;
+      return false;
+    })
+    // Oldest first (`at` ascending, timestamp tie-break). With a pinned verified set, unverified upgrade
+    // candidates (incomplete leftovers before non-marker copies) come before daily candidates.
+    .sort((a, b) => {
+      const oldest = a.info.at !== b.info.at ? a.info.at - b.info.at : a.info.timestamp < b.info.timestamp ? -1 : 1;
+      if (!markerSet) return oldest;
+      const rank = (set: ScannedBackupSet): number =>
+        set.info.type === 'upgrade' ? (set.complete ? 1 : 0) : 2;
+      return rank(a) !== rank(b) ? rank(a) - rank(b) : oldest;
+    });
 
   const maxFreeAfterCleanup = candidates.reduce((sum, set) => sum + set.info.bytes, freeAfter);
   if (maxFreeAfterCleanup < neededBytes) {

@@ -174,7 +174,7 @@ test('runUpgrade 空间不够（有可删旧备份但仍不够）：addStep(back
   const dataDir = makeDir('space-abort-data');
   makeDb(path.join(dataDir, 'bot.db'));
 
-  // 2 份可删旧升级备份各 150 MiB（可删总量 300 MiB），最新一份 50 MiB 受保护；当前剩余 100 MiB → 最多可清理到 400 MiB。
+  // 无标记时保护最新两份升级备份（s1、s2），只有最旧的 s0（150 MiB）可删；当前剩余 100 MiB → 最多可清理到 250 MiB。
   const s0 = stampAt(BASE_MS);
   const s1 = stampAt(BASE_MS + 3600_000);
   const s2 = stampAt(BASE_MS + 2 * 3600_000);
@@ -188,7 +188,7 @@ test('runUpgrade 空间不够（有可删旧备份但仍不够）：addStep(back
     const est = estimateDatabasesBytes(dataDir, ['bot.db']);
     return est + safetyMarginBytes(est);
   })();
-  const expectedShortfallText = formatSpaceBytes(expectedNeeded - 400 * MB);
+  const expectedShortfallText = formatSpaceBytes(expectedNeeded - 250 * MB);
 
   const gitCalls: string[] = [];
   const commandCalls: string[] = [];
@@ -242,7 +242,7 @@ test('runUpgrade 空间不够（有可删旧备份但仍不够）：addStep(back
   assert.match(backupSteps[0]!.message, /代码未改动/);
   assert.match(backupSteps[0]!.message, /需要 [\d.]+ GB（含安全余量 1 GB）/);
   assert.match(backupSteps[0]!.message, /当前磁盘剩余 100 MB/);
-  assert.match(backupSteps[0]!.message, /最多可清理到 400 MB/);
+  assert.match(backupSteps[0]!.message, /最多可清理到 250 MB/);
   assert.ok(
     backupSteps[0]!.message.includes(`还差 ${expectedShortfallText}`),
     `还差多少应与缺口一致：期望 ${expectedShortfallText}，实际 ${backupSteps[0]!.message}`,
@@ -256,7 +256,7 @@ test('runUpgrade 空间不够（有可删旧备份但仍不够）：addStep(back
   assert.equal(status.ok, false);
   const logText = fs.readFileSync(path.join(targetDir, 'scratch', String(status.logFile)), 'utf8');
   assert.match(logText, /\[backup\] FAIL/);
-  assert.match(logText, /最多可清理到 400 MB/);
+  assert.match(logText, /最多可清理到 250 MB/);
 });
 
 // ---------------------------------------------------------------- 3. 空间门删旧腾空间写日志与步骤说明；设置 2 / 显式覆盖
@@ -562,4 +562,154 @@ test('删除接口升级忙态：脱钩/子进程 pid 活着时 409，进程死�
   );
   const staleRes = await del('upgrade', s2);
   assert.equal(staleRes.status, 200, '超过陈旧窗口的未完成状态不得永久禁止删除');
+});
+
+// ---------------------------------------------------------------- 6. 已校验标记：写于 prune 之前（正常与提前失败两条分支）
+
+const VERIFIED_MARKER_NAME = 'upgrade-verified.json';
+
+function readVerifiedMarker(dataDir: string): { stamp?: string } | null {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', VERIFIED_MARKER_NAME), 'utf8')) as { stamp?: string };
+  } catch {
+    return null;
+  }
+}
+
+function watchBackupsDir(dir: string): { events: string[]; stop: () => Promise<void> } {
+  fs.mkdirSync(dir, { recursive: true });
+  const events: string[] = [];
+  const watcher = fs.watch(dir, (_event, filename) => {
+    if (filename) events.push(String(filename));
+  });
+  return {
+    events,
+    stop: async () => {
+      // Drain queued inotify notifications before closing so ordering assertions see every syscall.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      watcher.close();
+    },
+  };
+}
+
+test('已校验标记（正常路径）：校验通过后、prune 之前原子写入本轮 stamp，且不在列表里算「其它」', async () => {
+  const targetDir = makeTargetDir('marker-normal-target');
+  const dataDir = makeDir('marker-normal-data');
+  makeDb(path.join(dataDir, 'bot.db'));
+  const oldStamp = stampAt(BASE_MS);
+  seedFlatSet(dataDir, oldStamp, 2048, true);
+
+  const fixedNow = BASE_MS + 10 * 3600_000;
+  const newStamp = stampAt(fixedNow);
+  const watch = watchBackupsDir(path.join(dataDir, 'backups'));
+  let markerAtRestart: string | undefined;
+  try {
+    const res = await runUpgrade(
+      baseOptions(targetDir, dataDir, {
+        keepBackups: 1,
+        now: () => fixedNow,
+        restartService: async () => {
+          markerAtRestart = readVerifiedMarker(dataDir)?.stamp;
+          return { ok: true, message: 'restarted' };
+        },
+      }),
+    );
+    assert.equal(res.ok, true, res.message);
+    await watch.stop();
+
+    assert.equal(res.backup?.stamp, newStamp);
+    assert.equal(markerAtRestart, newStamp, 'restart 时标记已存在且指向本轮已校验的新备份');
+    assert.deepEqual(readVerifiedMarker(dataDir), { stamp: newStamp });
+    assert.deepEqual(distinctStampsOf(flatDbFiles(dataDir)), [newStamp], 'prune 按 keep=1 只留本轮新集');
+
+    const markerIdx = watch.events.indexOf(VERIFIED_MARKER_NAME);
+    const oldUnlinkIdx = watch.events.indexOf(`bot-${oldStamp}.db`);
+    assert.ok(markerIdx >= 0, `fs.watch 应看到标记文件落盘，实际事件：${watch.events.join(', ')}`);
+    assert.ok(oldUnlinkIdx >= 0, 'fs.watch 应看到旧备份被 prune 删除');
+    assert.ok(markerIdx < oldUnlinkIdx, `标记必须在 prune 之前写入（marker=${markerIdx}, prune=${oldUnlinkIdx}）`);
+
+    const app = new Hono();
+    registerBackups(app, { dataDir, statfs: () => ({ bavail: 10, bsize: GB }) });
+    const body = (await (await app.request('/api/system/backups')).json()) as { otherCount: number; otherBytes: number };
+    assert.equal(body.otherCount, 0, '标记文件不能被当成「其它（未识别）」显示');
+    assert.equal(body.otherBytes, 0);
+  } finally {
+    await watch.stop();
+  }
+});
+
+test('已校验标记（提前失败但校验已通过）：写标记后再 prune，标记指向保留的新集', async () => {
+  const targetDir = makeTargetDir('marker-early-fail-target');
+  const dataDir = makeDir('marker-early-fail-data');
+  makeDb(path.join(dataDir, 'bot.db'));
+  const oldStamp = stampAt(BASE_MS);
+  seedFlatSet(dataDir, oldStamp, 2048, true);
+
+  const fixedNow = BASE_MS + 11 * 3600_000;
+  const newStamp = stampAt(fixedNow);
+  const watch = watchBackupsDir(path.join(dataDir, 'backups'));
+  let verifyRan = false;
+  try {
+    const res = await runUpgrade(
+      baseOptions(targetDir, dataDir, {
+        keepBackups: 1,
+        now: () => fixedNow,
+        skipTypecheck: false,
+        skipRestart: true,
+        verifyBackupChild: async () => {
+          verifyRan = true;
+          return { ok: true };
+        },
+        runCommand: async (_cmd, args) => {
+          if (args.includes('typecheck')) {
+            // Let the already-resolving background verify settle before the step fails (early-failure branch).
+            await new Promise((resolve) => setImmediate(resolve));
+            await new Promise((resolve) => setImmediate(resolve));
+            return { code: 1, stdout: '', stderr: 'injected typecheck failure' };
+          }
+          return { code: 0, stdout: 'ok', stderr: '' };
+        },
+      }),
+    );
+    await watch.stop();
+    assert.equal(res.ok, false);
+    assert.match(res.message, /typecheck/);
+    assert.equal(verifyRan, true, '后台校验确实已运行并通过');
+
+    assert.deepEqual(readVerifiedMarker(dataDir), { stamp: newStamp }, '提前失败但校验通过的分支也必须写已校验标记');
+    assert.deepEqual(distinctStampsOf(flatDbFiles(dataDir)), [newStamp], '提前失败但校验通过仍按 keep=1 prune 旧集');
+
+    const markerIdx = watch.events.indexOf(VERIFIED_MARKER_NAME);
+    const oldUnlinkIdx = watch.events.indexOf(`bot-${oldStamp}.db`);
+    assert.ok(markerIdx >= 0, '提前失败分支也应在 prune 前落标记');
+    assert.ok(oldUnlinkIdx >= 0);
+    assert.ok(markerIdx < oldUnlinkIdx, `提前失败分支标记也必须先于 prune（marker=${markerIdx}, prune=${oldUnlinkIdx}）`);
+  } finally {
+    await watch.stop();
+  }
+});
+
+test('已校验标记写失败只记日志：不阻塞升级、不影响按份数 prune，也不留 .tmp', async () => {
+  const targetDir = makeTargetDir('marker-write-fail-target');
+  const dataDir = makeDir('marker-write-fail-data');
+  makeDb(path.join(dataDir, 'bot.db'));
+  const oldStamp = stampAt(BASE_MS);
+  seedFlatSet(dataDir, oldStamp, 2048, true);
+
+  // Occupy the marker path with a non-empty directory so rename atomically fails with EISDIR / ENOTEMPTY.
+  const markerPath = path.join(dataDir, 'backups', VERIFIED_MARKER_NAME);
+  fs.mkdirSync(markerPath, { recursive: true });
+  fs.writeFileSync(path.join(markerPath, 'blocker'), 'x');
+
+  const fixedNow = BASE_MS + 12 * 3600_000;
+  const newStamp = stampAt(fixedNow);
+  const res = await runUpgrade(baseOptions(targetDir, dataDir, { keepBackups: 1, now: () => fixedNow }));
+  assert.equal(res.ok, true, `标记写失败绝不能影响升级结果：${res.message}`);
+  assert.deepEqual(distinctStampsOf(flatDbFiles(dataDir)), [newStamp], '标记写失败时 prune 仍正常执行');
+  assert.ok(fs.statSync(markerPath).isDirectory(), '失败时不破坏原占位内容');
+  assert.equal(
+    fs.readdirSync(path.join(dataDir, 'backups')).some((name) => name.endsWith('.tmp')),
+    false,
+    '标记写失败后不得残留 .tmp 临时文件',
+  );
 });
