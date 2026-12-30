@@ -191,6 +191,8 @@ export function launchDetachedUpgradeProcess(input: DetachedUpgradeLaunchInput):
         '--user',
         '--scope',
         `--unit=${unitName}`,
+        // Suppress systemd-run's untimestamped "Running as unit: ..." line in upgrade-*.log.
+        '--quiet',
         process.execPath,
         binScript,
         'upgrade',

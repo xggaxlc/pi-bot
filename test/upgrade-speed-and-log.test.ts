@@ -15,6 +15,7 @@ process.env.PI_BOT_DATA = envDataDir;
 process.env.PI_BOT_TEST = '1';
 
 const {
+  formatLogDuration,
   isValidUpgradeLogName,
   readUpgradeLogTail,
   runUpgrade,
@@ -22,10 +23,12 @@ const {
 const {
   backupDatabases,
   backupStamp,
+  readUpgradeReport,
   verifyBackupFile,
   verifyBackupInChild,
   writeUpgradeReport,
 } = await import('../src/cli/upgrade-guard.js');
+const { main: runCliMain } = await import('../src/cli/index.js');
 const { registerSystemUpgrade } = await import('../src/routes/system-upgrade.js');
 
 const tempDirs: string[] = [envDataDir];
@@ -60,6 +63,7 @@ function makeRepoWithUpdate(): { target: string; headBefore: string; headAfter: 
   git(seed, ['init', '-b', 'master']);
   git(seed, ['config', 'user.name', 'Test']);
   git(seed, ['config', 'user.email', 'test@example.com']);
+  fs.writeFileSync(path.join(seed, '.gitignore'), '/scratch/\nnode_modules\n.tmp-*/\n', 'utf8');
   fs.writeFileSync(path.join(seed, 'package.json'), JSON.stringify({ name: 'pi-bot', version: '0.1.0' }), 'utf8');
   fs.writeFileSync(path.join(seed, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
   fs.writeFileSync(path.join(seed, 'code.txt'), 'old\n', 'utf8');
@@ -184,6 +188,8 @@ test('校验失败: 不重启、代码退回 headBefore、旧备份仍在、不�
   assert.match(logText, /summary:/);
   assert.match(logText, /verify: FAIL .* \(parallel\)/);
   assert.match(logText, /FAIL step=verify/);
+  assert.equal(/\(\d+ms\)/.test(logText), false, `日志不得含原始毫秒耗时:\n${logText}`);
+  assert.match(logText, /total=(?:\d+\.\ds|\d+m \d+s)/);
 });
 
 test('typecheck 先失败: 后台校验子进程被收掉、无孤儿、不 prune 旧备份、记录 typecheck 与 rollback 失败步骤', async () => {
@@ -242,6 +248,12 @@ test('typecheck 先失败: 后台校验子进程被收掉、无孤儿、不 prun
     assert.equal(isPidAlive(spawnedPid!), false, `校验子进程 ${spawnedPid} 应已被终止`);
     assert.equal(unhandled, 0, '不得出现 unhandledRejection');
     assert.equal(fs.existsSync(oldBackup), true, 'typecheck 失败时不得 prune 旧备份');
+    assert.equal(res.backup, undefined, '校验被取消的备份不得挂到 report.backup');
+    assert.deepEqual(
+      fs.readdirSync(path.join(dataDir, 'backups')),
+      [path.basename(oldBackup)],
+      '校验被取消时只应删除本次复制的新文件，旧的好备份必须保留',
+    );
 
     const tcStep = res.steps.find((s) => s.step === 'typecheck');
     assert.equal(tcStep?.ok, false);
@@ -254,6 +266,8 @@ test('typecheck 先失败: 后台校验子进程被收掉、无孤儿、不 prun
     assert.match(logText, /\[typecheck\] FAIL/);
     assert.match(logText, /TS2322/);
     assert.match(logText, /cancelled/);
+    assert.match(logText, /removed 1\/1 unverified backup file/);
+    assert.equal(/\(\d+ms\)/.test(logText), false, `日志不得含原始毫秒耗时:\n${logText}`);
   } finally {
     process.off('unhandledRejection', onUnhandled);
   }
@@ -502,4 +516,302 @@ test('旧格式报告前端兼容 & 新格式失败态默认展开失败步骤 &
   setLocalePreference('en');
   assert.equal(getUpgradePhaseText('verify'), 'Verifying backup…');
   setLocalePreference('zh-Hans');
+});
+
+test('提前失败但校验已通过: 按 keepBackups 清理旧备份，保留最新 keep 份并更新 verify 步骤文案', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDbDataDir('early-fail-verified');
+  const oldestBackup = seedOldBackup(dataDir, Date.parse('2026-11-01T00:00:00.000Z'));
+  const newerOldBackup = seedOldBackup(dataDir, Date.parse('2026-12-01T00:00:00.000Z'));
+
+  let verifyDone = false;
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    keepBackups: 2,
+    verifyBackupChild: async () => {
+      verifyDone = true;
+      return { ok: true };
+    },
+    runCommand: async (cmd, args) => {
+      if (cmd === 'npm' && args[0] === 'run' && args[1] === 'typecheck') {
+        for (let i = 0; i < 40 && !verifyDone; i += 1) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        assert.equal(verifyDone, true, '测试前提：typecheck 失败前校验必须已经通过');
+        return { code: 1, stdout: '', stderr: 'TS2345: early fail after verify ok' };
+      }
+      return { code: 0, stdout: 'ok', stderr: '' };
+    },
+    writeStatus: true,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(fs.existsSync(oldestBackup), false, '超过 keepBackups 的最旧备份应被清理');
+  assert.equal(fs.existsSync(newerOldBackup), true, 'keepBackups 范围内的旧好备份必须保留');
+  assert.equal(res.backup?.removed.length, 1);
+  assert.equal(res.backup?.files.length, 1);
+  assert.equal(fs.existsSync(res.backup!.files[0]!.file), true, '已通过校验的新备份必须保留');
+  const remaining = fs.readdirSync(path.join(dataDir, 'backups')).sort();
+  assert.deepEqual(
+    remaining,
+    [path.basename(newerOldBackup), path.basename(res.backup!.files[0]!.file)].sort(),
+    '最终剩余备份数必须等于 keepBackups',
+  );
+  const verifyStep = res.steps.find((s) => s.step === 'verify');
+  assert.equal(verifyStep?.ok, true);
+  assert.match(verifyStep?.message ?? '', /保留最近 2 份/);
+  assert.match(verifyStep?.message ?? '', /清理旧备份 1 个/);
+});
+
+test('提前失败且校验已明确失败: 保留本次副本供排查，不清理旧备份，不挂 report.backup', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDbDataDir('early-fail-verify-failed');
+  const oldBackup = seedOldBackup(dataDir, Date.parse('2026-12-01T00:00:00.000Z'));
+
+  let verifyDone = false;
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    keepBackups: 1,
+    verifyBackupChild: async () => {
+      verifyDone = true;
+      return { ok: false, error: 'corrupted btree leaf' };
+    },
+    runCommand: async (cmd, args) => {
+      if (cmd === 'npm' && args[0] === 'run' && args[1] === 'typecheck') {
+        for (let i = 0; i < 40 && !verifyDone; i += 1) {
+          await new Promise((r) => setTimeout(r, 5));
+        }
+        assert.equal(verifyDone, true, '测试前提：typecheck 失败前校验必须已经结束');
+        return { code: 1, stdout: '', stderr: 'TS2322: early fail after verify fail' };
+      }
+      return { code: 0, stdout: 'ok', stderr: '' };
+    },
+    writeStatus: true,
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.backup, undefined, '校验失败的备份不得挂到 report.backup');
+  assert.equal(fs.existsSync(oldBackup), true, '旧好备份不得被清理');
+  const remaining = fs.readdirSync(path.join(dataDir, 'backups'));
+  assert.equal(remaining.length, 2, `校验明确失败时应保留本次副本供排查，实际: ${remaining.join(', ')}`);
+  assert.equal(res.steps.find((s) => s.step === 'verify')?.ok, false);
+});
+
+test('无备份且探活失败: 回滚先 stop 再 restart，且提示不含「从未起来过」', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDbDataDir('no-backup-probe-fail');
+  const callOrder: string[] = [];
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    skipBackup: true,
+    skipTypecheck: true,
+    skipBuild: true,
+    probeTimeoutMs: 40,
+    probeIntervalMs: 5,
+    stopService: async () => {
+      callOrder.push('stop');
+      return { ok: true, message: 'stopped' };
+    },
+    restartService: async () => {
+      callOrder.push('restart');
+      return { ok: true, message: 'restarted' };
+    },
+    probeHealth: async () => {
+      // Fail the first probe (new version), succeed after rollback restart.
+      const restartCount = callOrder.filter((c) => c === 'restart').length;
+      if (restartCount === 1) return { ok: false, error: 'connection refused' };
+      return { ok: true, status: 200, uptime: 1 };
+    },
+    writeStatus: false,
+  });
+
+  assert.equal(res.ok, false);
+  assert.deepEqual(callOrder, ['restart', 'stop', 'restart'], '无备份探活失败回滚须先 stop 再 restart');
+  assert.equal(res.rollback?.ok, true, res.rollback?.message);
+  assert.equal(res.message.includes('从未起来过'), false, `提示不得误称从未起来过: ${res.message}`);
+  assert.equal(
+    (res.rollback?.message ?? '').includes('从未起来过'),
+    false,
+    `回滚消息不得误称从未起来过: ${res.rollback?.message}`,
+  );
+  assert.match(res.rollback?.message ?? '', /本次升级没有生成备份，数据库未改动/);
+});
+
+test('recovery-guard 不放宽脏树检查: 缺 /scratch/ 忽略规则时未跟踪升级日志照旧被拒绝', async () => {
+  const repo = makeRepoWithUpdate();
+  // Remove .gitignore on both seed/target? Writing directly to target makes .gitignore dirty; instead remove
+  // the rule from a clean repo commit so only scratch/upgrade-*.log is untracked.
+  fs.writeFileSync(path.join(repo.target, '.gitignore'), 'node_modules\n.tmp-*/\n', 'utf8');
+  git(repo.target, ['add', '.gitignore']);
+  git(repo.target, ['commit', '-m', 'drop scratch ignore']);
+  const dataDir = makeDbDataDir('dirty-guard');
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    skipBackup: true,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    writeStatus: true,
+    writeLog: true,
+  });
+
+  assert.equal(res.ok, false);
+  assert.match(res.message, /拒绝升级/);
+  assert.match(res.message, /scratch\/upgrade-/);
+});
+
+test('PI_BOT_UPGRADE_LOG_FILE 读取后立刻删除，不泄漏给后续命令或服务进程', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDbDataDir('env-leak');
+  const inheritedName = 'upgrade-2026-12-30T01-02-03-456Z.log';
+  const prev = process.env.PI_BOT_UPGRADE_LOG_FILE;
+  process.env.PI_BOT_UPGRADE_LOG_FILE = inheritedName;
+  let envDuringCommand: string | undefined = 'unset-check';
+  let envDuringRestart: string | undefined = 'unset-check';
+  try {
+    const res = await runUpgrade({
+      targetDir: repo.target,
+      branch: 'master',
+      dataDir,
+      skipBuild: true,
+      skipHealthProbe: true,
+      runCommand: async () => {
+        envDuringCommand = process.env.PI_BOT_UPGRADE_LOG_FILE;
+        return { code: 0, stdout: 'ok', stderr: '' };
+      },
+      restartService: async () => {
+        envDuringRestart = process.env.PI_BOT_UPGRADE_LOG_FILE;
+        return { ok: true, message: 'restarted' };
+      },
+      writeStatus: true,
+    });
+    assert.equal(res.ok, true, res.message);
+    assert.equal(res.logFile, inheritedName, '仍应读取并沿用父进程传入的日志文件名');
+    assert.equal('PI_BOT_UPGRADE_LOG_FILE' in process.env, false, '读取后必须立刻 delete');
+    assert.equal(envDuringCommand, undefined, '子命令期间环境变量应已清除');
+    assert.equal(envDuringRestart, undefined, '重启服务期间环境变量应已清除');
+  } finally {
+    if (prev === undefined) delete process.env.PI_BOT_UPGRADE_LOG_FILE;
+    else process.env.PI_BOT_UPGRADE_LOG_FILE = prev;
+  }
+});
+
+test('formatLogDuration & CLI 脱钩日志去重: 耗时不用原始毫秒，脱钩 --foreground 不打印无时间戳行，前台保持原样', async () => {
+  assert.equal(formatLogDuration(0), '0.0s');
+  assert.equal(formatLogDuration(420), '0.4s');
+  assert.equal(formatLogDuration(23_100), '23.1s');
+  assert.equal(formatLogDuration(59_960), '1m 0s');
+  assert.equal(formatLogDuration(88_000), '1m 28s');
+  assert.equal(formatLogDuration(119_600), '2m 0s');
+
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  const prevEnv = process.env.PI_BOT_UPGRADE_LOG_FILE;
+  const prevExit = process.exitCode;
+  const captured: string[] = [];
+  console.log = (...args: unknown[]) => captured.push(args.map(String).join(' '));
+  console.warn = (...args: unknown[]) => captured.push(args.map(String).join(' '));
+  console.error = (...args: unknown[]) => captured.push(args.map(String).join(' '));
+
+  try {
+    // Detached child mode (`--foreground` + valid `PI_BOT_UPGRADE_LOG_FILE`).
+    process.env.PI_BOT_UPGRADE_LOG_FILE = 'upgrade-2026-12-30T02-00-00-000Z.log';
+    await runCliMain(['upgrade', '--foreground'], {
+      runUpgrade: async (opts) => {
+        opts.onProgress?.(1, 11, 'should not be printed');
+        opts.onChangelog?.('changelog line');
+        opts.onWarning?.('bad timeout env');
+        return {
+          ok: true,
+          finished: true,
+          startedAt: 1,
+          finishedAt: 2,
+          version: '0.52.0',
+          message: '平滑升级成功',
+          steps: [],
+          inFlight: { blocked: false, total: 0, items: [], message: 'ok', error: 'locked' },
+        };
+      },
+    });
+    assert.equal(captured.length, 1, `脱钩模式仅保留带时间戳告警，实际: ${JSON.stringify(captured)}`);
+    assert.match(captured[0]!, /^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] WARN bad timeout env$/);
+
+    // Foreground terminal mode (no `PI_BOT_UPGRADE_LOG_FILE`) stays unchanged.
+    captured.length = 0;
+    delete process.env.PI_BOT_UPGRADE_LOG_FILE;
+    await runCliMain(['upgrade'], {
+      runUpgrade: async (opts) => {
+        opts.onProgress?.(1, 11, '检查在途工作');
+        opts.onChangelog?.('## v0.52.0');
+        return {
+          ok: true,
+          finished: true,
+          startedAt: 1,
+          finishedAt: 2,
+          version: '0.52.0',
+          message: '平滑升级成功',
+          steps: [],
+        };
+      },
+    });
+    assert.ok(captured.some((line) => line.includes('--- pi-bot 原生全自动平滑升级 ---')));
+    assert.ok(captured.some((line) => line === '[1/11] 检查在途工作'));
+    assert.ok(captured.some((line) => line.includes('## v0.52.0')));
+    assert.ok(captured.some((line) => line.includes('平滑升级成功')));
+    assert.ok(captured.some((line) => line.includes('当前运行版本: v0.52.0')));
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
+    process.exitCode = prevExit;
+    if (prevEnv === undefined) delete process.env.PI_BOT_UPGRADE_LOG_FILE;
+    else process.env.PI_BOT_UPGRADE_LOG_FILE = prevEnv;
+  }
+});
+
+test('等待后台校验期间持续落 heartbeatAt，且备份复制包在 withHeartbeat 内', async () => {
+  const repo = makeRepoWithUpdate();
+  const dataDir = makeDbDataDir('verify-heartbeat');
+  const seenHeartbeats: Array<number | undefined> = [];
+
+  const res = await runUpgrade({
+    targetDir: repo.target,
+    branch: 'master',
+    dataDir,
+    heartbeatMs: 15,
+    skipTypecheck: true,
+    skipBuild: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    verifyBackupChild: async () => {
+      // Wait for the pipeline to reach the sync gate and tick heartbeats while awaiting verify.
+      for (let i = 0; i < 6; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        seenHeartbeats.push(readUpgradeReport(dataDir)?.heartbeatAt);
+      }
+      return { ok: true };
+    },
+    writeStatus: true,
+  });
+
+  assert.equal(res.ok, true, res.message);
+  const defined = seenHeartbeats.filter((v): v is number => typeof v === 'number');
+  assert.ok(defined.length >= 2, `等待后台校验期间应持续刷新 heartbeatAt，实际: ${JSON.stringify(seenHeartbeats)}`);
+  assert.ok(defined[defined.length - 1]! > defined[0]!, `heartbeatAt 应递增，实际: ${JSON.stringify(defined)}`);
+
+  const runSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src/cli/update/run.ts'), 'utf8');
+  assert.match(runSrc, /withHeartbeat\(\(\) =>\s*copyDatabasesForUpgrade\(/, '备份复制必须包在 withHeartbeat 内');
+  assert.match(runSrc, /withHeartbeat\(\(\) => verifyDonePromise/, '等待后台校验必须包在 withHeartbeat 内');
 });

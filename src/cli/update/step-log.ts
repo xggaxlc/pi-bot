@@ -8,6 +8,13 @@ import type { UpgradeReport } from '../upgrade-guard.js';
 export const UPGRADE_LOG_FILENAME_RE = /^upgrade-[A-Za-z0-9][A-Za-z0-9._-]*\.log$/;
 export const UPGRADE_LOG_MAX_BYTES = 64 * 1024;
 
+/**
+ * Steps of one upgrade, in the order the report and the CLI print them.
+ *
+ * `verify` runs in parallel with `pull` / `deps` / `typecheck` / `build` / `sync` and is awaited before `restart`.
+ * `rollback` is last on purpose: it only runs after a failed step / verify / probe, and the web dialog uses this
+ * order to lay the timeline out.
+ */
 export const UPGRADE_STEPS = [
   'preflight',
   'backup',
@@ -47,6 +54,15 @@ export function formatLocalLogTimestamp(ms: number): string {
     `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ` +
     `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}.${pad3(date.getMilliseconds())}`
   );
+}
+
+/** Format duration in human-readable units (`23.1s` / `1m 28s`), never raw milliseconds. */
+export function formatLogDuration(ms: number): string {
+  const safeMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  const tenths = Math.round(safeMs / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const totalSec = Math.round(safeMs / 1000);
+  return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
 }
 
 function makeLogBasename(nowMs: number): string {
@@ -209,6 +225,8 @@ export function createUpgradeTracker(options: UpgradeTrackerOptions): UpgradeTra
   const totalSteps = UPGRADE_STEPS.length;
   const startedAt = now();
 
+  // `pid` is what lets the next request tell「上一次升级还在跑」from「上一次升级死了」：两个升级同时改同一棵
+  // 树（2026-12-04 两次网页升级隔 17 分钟叠在一起）会把彼此的 node_modules 和 git 状态搅乱。
   const report: UpgradeReport = {
     ok: false,
     message: '',
@@ -328,7 +346,7 @@ export function createUpgradeTracker(options: UpgradeTrackerOptions): UpgradeTra
       removeRunningStep(step);
     }
     stepStarts.delete(step);
-    logLine(`[${step}] ${ok ? 'OK' : 'FAIL'} (${durationMs}ms) ${message}`);
+    logLine(`[${step}] ${ok ? 'OK' : 'FAIL'} (${formatLogDuration(durationMs)}) ${message}`);
     persist();
   };
 
@@ -343,6 +361,9 @@ export function createUpgradeTracker(options: UpgradeTrackerOptions): UpgradeTra
     }
   };
 
+  // 长命令期间报告一个字都不写，而前端的「按进展判超时」把「报告不动」当卡死：`npm ci` 在 Windows 上可以
+  // 跑十几分钟（大库慢盘上的备份复制与等待后台校验同理），后台明明还在干活，弹窗已经判失败。所以这些阶段跑的时候
+  // 每 `heartbeatMs` 落一次心跳——只动 `heartbeatAt`，不改 `current` / `steps`，前端的进度指纹会跟着变。
   const withHeartbeat = async <T>(run: () => Promise<T>): Promise<T> => {
     if (!writeStatus || heartbeatMs <= 0) return run();
     const timer = setInterval(() => {
@@ -378,12 +399,12 @@ export function createUpgradeTracker(options: UpgradeTrackerOptions): UpgradeTra
         const failedStep = [...report.steps].reverse().find((s) => !s.ok)?.step ?? 'unknown';
         logError(failedStep, message);
       }
-      logLine(`=== upgrade ${ok ? 'OK' : 'FAIL'} total=${totalMs}ms ===`);
+      logLine(`=== upgrade ${ok ? 'OK' : 'FAIL'} total=${formatLogDuration(totalMs)} ===`);
       if (report.steps.length > 0) {
         logLine('summary:');
         for (const step of report.steps) {
           const suffix = step.step === 'verify' ? ' (parallel)' : '';
-          const dur = typeof step.durationMs === 'number' ? `${step.durationMs}ms` : 'n/a';
+          const dur = typeof step.durationMs === 'number' ? formatLogDuration(step.durationMs) : 'n/a';
           logLine(`  ${step.step}: ${step.ok ? 'OK' : 'FAIL'} ${dur}${suffix}`);
         }
       }

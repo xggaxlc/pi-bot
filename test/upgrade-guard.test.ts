@@ -1292,8 +1292,8 @@ function repoWithLockfileChange(): FakeRepo {
   const repo = makeRepo({
     'package.json': JSON.stringify({ name: 'pi-bot', version: '0.2.0' }),
     'package-lock.json': LOCKFILE,
-    // 真仓库的 .gitignore 忽略这两类目录；没有它，「工作树不干净」闸门会在 pull 之前就把升级拒掉。
-    '.gitignore': 'node_modules\n.tmp-*/\n',
+    // 真仓库的 .gitignore 忽略这三类目录；没有它，「工作树不干净」闸门会在 pull 之前就把升级拒掉。
+    '.gitignore': 'node_modules\n.tmp-*/\n/scratch/\n',
   });
   pushChange(repo, { 'package-lock.json': `${LOCKFILE}\n` }, 'chore(deps): 升级依赖');
   return repo;

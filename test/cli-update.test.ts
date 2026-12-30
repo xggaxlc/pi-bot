@@ -106,6 +106,7 @@ const upgradeSkipOptions = {
   skipBuild: true,
   skipRestart: true,
   skipHealthProbe: true,
+  writeLog: false,
 } as const;
 
 test('findRepoRoot 能够正确定位工程根目录', () => {
@@ -334,6 +335,7 @@ test('runUpgrade: 步骤 0 自动执行 git fetch 与 git merge --ff-only 快进
       skipBuild: true,
       skipRestart: true,
       skipHealthProbe: true,
+      writeLog: false,
       onProgress: (step, total, msg) => {
         steps.push(`[${step}/${total}] ${msg}`);
       },

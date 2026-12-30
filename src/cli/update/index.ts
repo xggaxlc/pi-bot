@@ -31,6 +31,7 @@ export {
   UPGRADE_LOG_MAX_BYTES,
   UPGRADE_STEPS,
   formatLocalLogTimestamp,
+  formatLogDuration,
   isValidUpgradeLogName,
   readUpgradeLogTail,
 } from './step-log.js';
