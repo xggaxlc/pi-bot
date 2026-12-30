@@ -197,7 +197,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'spec.backup.dailyKeep.label': '每日备份保留份数',
   'spec.backup.dailyKeep.hint': '保留最近 N 份每日备份（默认 3 份，至少 1 份整数），只按份数清理，不按天数删除。',
   'spec.backup.upgradeKeep.label': '升级备份保留份数',
-  'spec.backup.upgradeKeep.hint': '保留最近 N 份升级前备份（默认 1 份，至少 1 份整数）。',
+  'spec.backup.upgradeKeep.hint': '保留最近 N 份升级前备份（默认 1 份，至少 1 份整数），只按份数清理；下次升级备份成功并通过校验后按新份数清理。',
 
   'settings.data.backupSectionTitle': '备份管理',
   'settings.data.backupTotalUsage': '备份总占用',

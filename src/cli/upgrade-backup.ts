@@ -4,11 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createLogger } from '../log.js';
+import { DEFAULT_UPGRADE_BACKUP_KEEP } from '../contracts/backup.js';
 
 const log = createLogger('upgrade-guard');
 
-/** Backup sets kept in the data directory's `backups/` folder; older ones are deleted, newest kept. */
-export const BACKUP_KEEP = 5;
+/** Default backup sets kept in `<dataDir>/backups`; shares the `backup.upgradeKeep` setting default (1). */
+export const BACKUP_KEEP = DEFAULT_UPGRADE_BACKUP_KEEP;
 
 /** The databases that hold state nothing can rebuild. `memory.db` is an index and is rebuilt on demand. */
 export const BACKUP_TARGETS = ['bot.db', 'runtime.db', 'kernel-plugins.db', 'entry-telemetry.db'] as const;

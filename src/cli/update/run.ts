@@ -4,6 +4,7 @@ import { checkHttpHealth } from '../status.js';
 import { restartDaemon, stopDaemon, type RestartStage } from '../daemon.js';
 import {
   BACKUP_TARGETS,
+  backupStamp,
   checkInFlightWork,
   copyDatabasesForUpgrade,
   formatInFlightReport,
@@ -29,6 +30,8 @@ import {
   waitForHealth,
 } from '../update-runner.js';
 import { cleanupParkedNodeModules, parkStamp } from '../upgrade-deps.js';
+import { cleanupUpgradeStampFiles } from '../../runtime/backup-space.js';
+import { formatUpgradeCopyFailure, prepareUpgradeBackupGate } from './backup-gate.js';
 import type { ParkedDep } from '../upgrade-deps.js';
 import { readUpgradeCheckpoint } from '../upgrade-checkpoint.js';
 import {
@@ -264,28 +267,47 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
         { startedAt: backupStartedAt },
       );
     } else {
+      // 空间门在复制与任何 git 命令之前：不够且全删可清理旧备份仍不够时不删任何备份、直接中止。
+      const gate = await prepareUpgradeBackupGate({
+        dataDir,
+        targets: stateTargets,
+        ...(options.keepBackups !== undefined ? { keepBackups: options.keepBackups } : {}),
+        ...(options.statfs ? { statfs: options.statfs } : {}),
+      });
+      for (const line of gate.logLines) tracker.logLine(line);
+      if (!gate.ok) {
+        tracker.addStep('backup', false, gate.message, { startedAt: backupStartedAt });
+        return tracker.finish(false, gate.message);
+      }
+      // 只取一次时钟固定本轮 stamp：复制内部与失败清理共用同一 stamp，绝不重新生成。
+      const roundNowMs = now();
+      const roundStamp = backupStamp(roundNowMs);
       try {
         // 大库慢盘时 VACUUM INTO 复制可能超过前端 10 分钟的 STALL 窗口：复制期间持续落心跳。
         copiedBackup = await tracker.withHeartbeat(() =>
           copyDatabasesForUpgrade({
             dataDir,
             targets: stateTargets,
-            keep: options.keepBackups,
-            now,
+            keep: gate.keep,
+            now: () => roundNowMs,
+            ...(options.vacuum ? { vacuum: options.vacuum } : {}),
           }),
         );
-        const names = copiedBackup.files.map((file) => path.basename(file.file));
-        tracker.addStep(
-          'backup',
-          true,
-          `已复制 ${names.join(', ')} → ${path.join(copiedBackup.dir)}（后台校验与后续步骤并行进行）`,
-          { startedAt: backupStartedAt },
-        );
       } catch (error) {
-        const message = `备份失败，已中止升级（代码未改动、服务未重启）：${messageOf(error)}`;
+        // copyDatabasesForUpgrade 未返回 report 时拿不到别的 stamp；roundStamp 就是本轮传入 now 算出的真实 stamp。
+        const cleaned = cleanupUpgradeStampFiles(path.join(dataDir, 'backups'), roundStamp);
+        for (const name of cleaned) tracker.logLine(`[backup] 清理本轮失败残留文件 ${name}（stamp ${roundStamp}）`);
+        const message = formatUpgradeCopyFailure(error, cleaned, roundStamp);
         tracker.addStep('backup', false, message, { startedAt: backupStartedAt });
         return tracker.finish(false, message);
       }
+      const names = copiedBackup.files.map((file) => path.basename(file.file));
+      tracker.addStep(
+        'backup',
+        true,
+        `已复制 ${names.join(', ')} → ${path.join(copiedBackup.dir)}（后台校验与后续步骤并行进行）${gate.stepNote}`,
+        { startedAt: backupStartedAt },
+      );
 
       // Start background verification right after copy completes.
       // `report.backup` stays unset until verification passes so rollback can NEVER restore unverified files.

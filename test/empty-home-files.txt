@@ -286,6 +286,7 @@ test/update-git-locale.test.ts
 test/update-status-cache.test.ts
 test/update-status-nonblocking.test.ts
 test/update-target.test.ts
+test/upgrade-backup-management.test.ts
 test/upgrade-by-release-tag.test.ts
 test/upgrade-deps.test.ts
 test/upgrade-dispatcher.test.ts

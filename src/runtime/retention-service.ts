@@ -307,8 +307,8 @@ export class RetentionService {
   /**
    * 物理删回收站行之前的那一份 `bot.db`（规格 §4：「第一次物理删除之前 `VACUUM INTO`，留最近 2 份；备份失败就跳过物理删除」）。
    *
-   * 目录是 `<data>/backups/retention`：**不能**和升级备份（`backups/`，按份数留 5）或每日备份（`backups/daily`，
-   * 按天数留 7）混放——`pruneBackups` 扫它拿到的整个目录，三种保留策略混在一起会互相删对方的文件。
+   * 目录是 `<data>/backups/retention`：**不能**和升级备份（`backups/`，按份数保留、默认 1）或每日备份（`backups/daily`，
+   * 按份数保留、默认 3）混放——`pruneBackups` 扫它拿到的整个目录，三种保留策略混在一起会互相删对方的文件。
    * 走 `backupDatabases`（`VACUUM INTO` + 子进程 `integrity_check`），与升级 / 每日备份同一条路径。
    */
   private async backupBeforeWorkItemPurge(now: number): Promise<void> {

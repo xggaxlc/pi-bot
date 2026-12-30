@@ -80,7 +80,7 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 10240, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
   { key: 'uploads.botMaxFileMb', group: 'data', label: 'Bot 单个附件大小上限（MB）', hint: 'Bot 发送单个附件的最大体积（MB），默认 1024 MB（1 GB），范围 1–102400 MB；建议不超过附件总存储上限，否则可能触发自动清理。', type: 'int', unit: 'count', default: 1024, overridable: false, min: 1, max: 102400, outOfRange: 'reject' },
   { key: 'backup.dailyKeep', group: 'data', label: '每日备份保留份数', hint: '每日备份保留最近 N 份（默认 3 份，至少 1 份整数），只按份数清理、不按天数删除。下次备份成功后按新份数清理。', type: 'int', unit: 'count', default: DEFAULT_DAILY_BACKUP_KEEP, overridable: false, min: 1, outOfRange: 'reject', integerOnly: true },
-  { key: 'backup.upgradeKeep', group: 'data', label: '升级备份保留份数', hint: '升级备份保留最近 N 份（默认 1 份，至少 1 份整数）。下次备份成功后按新份数清理。', type: 'int', unit: 'count', default: DEFAULT_UPGRADE_BACKUP_KEEP, overridable: false, min: 1, outOfRange: 'reject', integerOnly: true },
+  { key: 'backup.upgradeKeep', group: 'data', label: '升级备份保留份数', hint: '升级备份保留最近 N 份（默认 1 份，至少 1 份整数），只按份数清理。下次升级备份成功并通过校验后按新份数清理。', type: 'int', unit: 'count', default: DEFAULT_UPGRADE_BACKUP_KEEP, overridable: false, min: 1, outOfRange: 'reject', integerOnly: true },
   { key: 'security.autoMode', group: 'security', label: '风险分类自动模式', hint: '在标准安全级别下启用风险评估器，对需要确认的操作进一步区分低风险与高危调用。', type: 'boolean', default: false, overridable: true },
   // 浏览器能力开关：默认关闭，全局 only（revealSensitive 见第 21 轮，allowEval 见第 22 轮）。
   //

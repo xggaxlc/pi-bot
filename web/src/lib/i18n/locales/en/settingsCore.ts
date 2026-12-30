@@ -195,7 +195,7 @@ export const enSettingsCore = {
   'spec.backup.dailyKeep.label': 'Daily Backups to Keep',
   'spec.backup.dailyKeep.hint': 'Keep the newest N daily backup sets (default 3, integer ≥ 1). Cleaned by count only, never by age.',
   'spec.backup.upgradeKeep.label': 'Upgrade Backups to Keep',
-  'spec.backup.upgradeKeep.hint': 'Keep the newest N pre-upgrade backup sets (default 1, integer ≥ 1).',
+  'spec.backup.upgradeKeep.hint': 'Keep the newest N pre-upgrade backup sets (default 1, integer ≥ 1). Cleaned by count after the next upgrade backup passes verification.',
 
   'settings.data.backupSectionTitle': 'Backups',
   'settings.data.backupTotalUsage': 'Total backup usage',
