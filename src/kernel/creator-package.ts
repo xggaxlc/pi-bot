@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   KernelCreatorImportPackageResult,
+  KernelCreatorPackageSource,
   KernelCreatorTestResult,
   KernelPluginManifest,
   KernelPluginValidationReport,
@@ -76,11 +77,13 @@ export function checkDraftHashMismatch(
   return null;
 }
 
+export type KernelPackageErrorStatus = 400 | 404 | 409 | 413 | 502 | 504;
+
 export class KernelPackageError extends Error {
-  readonly status: 400 | 404 | 409 | 413;
+  readonly status: KernelPackageErrorStatus;
   readonly code: string;
 
-  constructor(status: 400 | 404 | 409 | 413, code: string, message: string) {
+  constructor(status: KernelPackageErrorStatus, code: string, message: string) {
     super(message);
     this.name = 'KernelPackageError';
     this.status = status;
@@ -129,32 +132,74 @@ interface PreparedPackage {
   warnings: string[];
 }
 
-function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
+export interface PreparePackageOptions {
+  /** Normalized relative subdirectory inside the archive's single wrapper folder. */
+  subdir?: string;
+  /** Override error code when plugin.json is absent (GitHub import uses `missing_plugin_json`). */
+  missingManifestCode?: string;
+}
+
+function preparePackageFiles(zipBytes: Buffer, options: PreparePackageOptions = {}): PreparedPackage {
+  const subdir = options.subdir ? options.subdir.replace(/^\/+|\/+$/g, '') : undefined;
+  const subdirPrefix = subdir ? `${subdir}/` : undefined;
+  const missingCode = options.missingManifestCode ?? 'invalid_plugin_package';
+
   let rawEntries: Array<{ path: string; data: Buffer }>;
   try {
     rawEntries = readZip(zipBytes, {
       maxEntries: MAX_ZIP_RAW_ENTRIES,
       maxEntryBytes: MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES,
       maxTotalBytes: MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES,
+      ...(subdirPrefix
+        ? {
+            entryFilter: (entryPath: string) => {
+              const slash = entryPath.indexOf('/');
+              return slash > 0 && entryPath.slice(slash + 1).startsWith(subdirPrefix);
+            },
+          }
+        : {}),
     });
   } catch (error) {
     throw rawZipError(error);
   }
 
+  let workingEntries = rawEntries;
+  if (subdir && subdirPrefix) {
+    const wrapperDirs = new Set<string>();
+    for (const entry of rawEntries) {
+      const slash = entry.path.indexOf('/');
+      if (slash > 0) wrapperDirs.add(entry.path.slice(0, slash));
+    }
+    if (wrapperDirs.size === 0) {
+      throw new KernelPackageError(404, 'subdir_not_found', `仓库中未找到子目录：${subdir}`);
+    }
+    if (wrapperDirs.size !== 1) {
+      throw new KernelPackageError(400, 'invalid_plugin_package', '压缩包包含多个外层目录，无法确定目标插件目录');
+    }
+    const stripPrefix = `${[...wrapperDirs][0]!}/${subdirPrefix}`;
+    workingEntries = rawEntries.map((entry) => ({ path: entry.path.slice(stripPrefix.length), data: entry.data }));
+  }
+
   // 1. Drop directory markers & OS junk (readZip already drops directory entries, __MACOSX & .DS_Store).
   const cleaned: Array<{ path: string; data: Buffer }> = [];
-  for (const entry of rawEntries) {
+  for (const entry of workingEntries) {
     if (!entry.path || entry.path.endsWith('/')) continue;
     if (entry.path.split('/').some(isJunkSegment)) continue;
     cleaned.push({ path: entry.path, data: entry.data });
+  }
+  if (subdir && cleaned.length === 0) {
+    throw new KernelPackageError(404, 'subdir_not_found', `仓库子目录为空或不存在：${subdir}`);
   }
 
   // 2. Ignore top-level node_modules/.git before locating the wrapper directory.
   let ignoredProtected = cleaned.length > cleaned.filter((e) => !isProtectedTopDir(e.path)).length;
   let pool = cleaned.filter((entry) => !isProtectedTopDir(entry.path));
 
-  // 3. Locate plugin.json: at root, or inside exactly one single-level wrapper directory with no extra root files.
+  // 3. Locate plugin.json: at root, or (when no subdir was pre-stripped) inside one wrapper directory.
   if (!pool.some((entry) => entry.path === 'plugin.json')) {
+    if (subdir) {
+      throw new KernelPackageError(400, missingCode, `子目录 ${subdir} 中缺少 plugin.json`);
+    }
     const rootFiles = pool.filter((entry) => !entry.path.includes('/'));
     const wrapperDirs = new Set<string>();
     for (const entry of pool) {
@@ -166,8 +211,10 @@ function preparePackageFiles(zipBytes: Buffer): PreparedPackage {
     if (rootFiles.length > 0 || wrapperDirs.size !== 1) {
       throw new KernelPackageError(
         400,
-        'invalid_plugin_package',
-        '压缩包根目录（或唯一外层文件夹内）必须包含 plugin.json，且不能混放多个插件目录或其它根级文件',
+        missingCode,
+        missingCode === 'missing_plugin_json'
+          ? '仓库根目录缺少 plugin.json，请确认地址是否指向插件目录（支持 /tree/<ref>/<subdir>）'
+          : '压缩包根目录（或唯一外层文件夹内）必须包含 plugin.json，且不能混放多个插件目录或其它根级文件',
       );
     }
     const wrapperDir = [...wrapperDirs][0]!;
@@ -319,8 +366,9 @@ function buildPackagePreviewResult(input: {
   dependencies?: Record<string, string>;
   hasDevDependencies: boolean;
   extraWarnings?: string[];
+  source?: KernelCreatorPackageSource;
 }): KernelCreatorImportPackageResult {
-  const { kernel, id, draftDir, files, report, manifestFallback, dependencies, hasDevDependencies, extraWarnings } = input;
+  const { kernel, id, draftDir, files, report, manifestFallback, dependencies, hasDevDependencies, extraWarnings, source } = input;
   const loc = kernel.getPluginLocation(id);
   const installedVersion = loc && !loc.builtin ? readVersionField(loc.dir) : undefined;
   const liveDir = path.join(kernel.getPluginsDir(), id);
@@ -335,6 +383,7 @@ function buildPackagePreviewResult(input: {
     ok: report.ok,
     draftSaved: true,
     draftHash: computeDraftHash(draftDir),
+    ...(source ? { source } : {}),
     id,
     files,
     ...(manifest ? { manifest } : {}),
@@ -359,12 +408,14 @@ export async function importDraftZip(
   zipBytes: Buffer,
   runWithPluginLock: <T>(id: string, fn: () => Promise<T>) => Promise<T>,
   validateDirectory: (dir: string, expectedId: string) => Promise<KernelPluginValidationReport>,
+  options: PreparePackageOptions & { source?: KernelCreatorPackageSource } = {},
 ): Promise<KernelCreatorImportPackageResult> {
   // All format, layout and size checks run BEFORE any filesystem mutation so old drafts stay intact on rejection.
-  const prepared = preparePackageFiles(zipBytes);
+  const prepared = preparePackageFiles(zipBytes, options);
   const { id } = prepared;
   if (kernel.getPluginLocation(id)?.builtin) {
-    throw new KernelPackageError(400, 'builtin_protected', `内置插件 '${id}' 随平台分发，不允许通过上传覆盖`);
+    const via = options.source ? 'GitHub 导入' : '上传';
+    throw new KernelPackageError(400, 'builtin_protected', `内置插件 '${id}' 随平台分发，不允许通过${via}覆盖`);
   }
 
   return await runWithPluginLock(id, async () => {
@@ -397,6 +448,7 @@ export async function importDraftZip(
       dependencies: prepared.dependencies,
       hasDevDependencies: prepared.hasDevDependencies,
       extraWarnings: prepared.warnings,
+      ...(options.source ? { source: options.source } : {}),
     });
   });
 }

@@ -206,6 +206,20 @@ export async function importKernelPluginZip(file: File): Promise<KernelCreatorIm
   return body as KernelCreatorImportPackageResult;
 }
 
+/** Fetch a public GitHub repo or `/tree/<ref>[/<subdir>]` into a draft. Non-2xx throws KernelPluginApiError. */
+export async function importKernelPluginFromGitHub(url: string): Promise<KernelCreatorImportPackageResult> {
+  const res = await fetch('/api/kernel-plugins/import-github', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const body = await readJsonOrNull(res);
+  if (!res.ok) {
+    throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
+  }
+  return body as KernelCreatorImportPackageResult;
+}
+
 /** Fetch current preview metadata and draftHash for an existing uploaded draft. */
 export async function fetchKernelPluginDraftPreview(id: string): Promise<KernelCreatorImportPackageResult> {
   const res = await fetch(`/api/kernel-plugins/drafts/${encodeURIComponent(id)}`, { cache: 'no-store' });

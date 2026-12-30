@@ -185,9 +185,17 @@ export interface KernelCreatorSaveResult {
   pendingDepsClientBundle?: boolean;
 }
 
+export interface KernelCreatorPackageSource {
+  repo: string;
+  ref: string;
+  commit: string;
+  subdir?: string;
+}
+
 export interface KernelCreatorImportPackageResult extends KernelCreatorSaveResult {
   draftSaved: true;
   draftHash?: string;
+  source?: KernelCreatorPackageSource;
   alreadyInstalled: boolean;
   installedVersion?: string;
   hasDependencies: boolean;

@@ -142,6 +142,11 @@ export interface ReadZipOptions {
   maxEntries?: number;
   maxEntryBytes?: number;
   maxTotalBytes?: number;
+  /**
+   * Optional predicate evaluated on the normalized entry path before symlink,
+   * count, duplicate, size, encryption, compression, and CRC checks.
+   */
+  entryFilter?: (entryPath: string) => boolean;
 }
 
 export interface ExtractedZipEntry {
@@ -255,6 +260,14 @@ export function readZip(buffer: Buffer, options: ReadZipOptions = {}): Extracted
     const rawName = buffer.subarray(nameStart, nameEnd).toString('utf8');
     cursor = nextCursor;
 
+    let filteredPath: string | null | undefined;
+    if (options.entryFilter) {
+      const trimmed = rawName.replace(/[\\/]+$/, '');
+      const candidate = normalizeZipPath(trimmed || rawName);
+      if (!candidate || !options.entryFilter(candidate)) continue;
+      filteredPath = rawName.endsWith('/') || rawName.endsWith('\\') ? undefined : candidate;
+    }
+
     // Reject Unix/Darwin symlinks (host OS 3 = Unix, 19 = OS X/Darwin; also reject spoofed hostOs 0 with S_IFLNK)
     const hostOs = versionMadeBy >>> 8;
     const unixMode = (externalAttrs >>> 16) & 0o170000;
@@ -262,7 +275,7 @@ export function readZip(buffer: Buffer, options: ReadZipOptions = {}): Extracted
       throw new Error(`zip: 禁止符号链接条目：${rawName}`);
     }
 
-    const entryPath = normalizeZipPath(rawName);
+    const entryPath = filteredPath !== undefined ? filteredPath : normalizeZipPath(rawName);
     if (!entryPath) continue;
 
     if (entries.length >= maxEntries) {
