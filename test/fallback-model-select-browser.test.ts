@@ -224,13 +224,143 @@ async function realClick(page: CdpPage, expr: string): Promise<void> {
   const pt = await page.evaluate<{ x: number; y: number } | null>(`(() => {
     const el = ${expr};
     if (!el) return null;
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    const before = el.getBoundingClientRect();
+    const inViewport = before.width > 0 && before.height > 0
+      && before.top >= 0 && before.left >= 0
+      && before.bottom <= window.innerHeight && before.right <= window.innerWidth;
+    if (!inViewport) el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return null;
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   })()`);
   assert.ok(pt, `找不到可点击元素：${expr}`);
+  await browser.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y }, page.sessionId);
   await browser.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', clickCount: 1 }, page.sessionId);
   await browser.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', clickCount: 1 }, page.sessionId);
+}
+
+const FALLBACK_SELECT_VISIBLE_EXPR = `(() => {
+  const tab = document.querySelector('#edit-bot-tab-runtime');
+  const panel = document.querySelector('#edit-bot-panel-runtime');
+  const sel = document.querySelector('#edit-bot-fallback-model');
+  if (!tab || tab.getAttribute('aria-selected') !== 'true') return false;
+  if (!panel || panel.hidden || getComputedStyle(panel).display === 'none') return false;
+  if (!sel) return false;
+  const style = getComputedStyle(sel);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  if (sel.getClientRects().length === 0) return false;
+  const r = sel.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+})()`;
+
+async function waitForDialogReady(page: CdpPage): Promise<void> {
+  // DialogShell 带 240ms 入场缩放动画，useEditBotForm 首次打开时 loading 从 false 切 true 再在 effect 结束后切回 false
+  // 并重置 activeTab='basic'；先等动画结束、loading 完成且页签未被遮挡再点击，避免点击落空或被重置回基础页签。
+  await page.waitFor(`(() => {
+    const dialog = document.querySelector('[role="dialog"]');
+    const tab = document.querySelector('#edit-bot-tab-runtime');
+    const submit = document.querySelector('button[type="submit"][form="edit-bot-form"]');
+    const sel = document.querySelector('#edit-bot-fallback-model');
+    if (!dialog || dialog.getAttribute('data-state') !== 'open') return false;
+    if (!tab || tab.disabled || !submit || submit.disabled || !sel) return false;
+    const anims = typeof dialog.getAnimations === 'function' ? dialog.getAnimations({ subtree: true }) : [];
+    if (anims.some((a) => a.playState === 'running')) return false;
+    const r = tab.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return Boolean(hit && tab.contains(hit));
+  })()`, 10_000);
+}
+
+async function waitForFallbackSelectVisible(page: CdpPage, expectedWidth?: number): Promise<void> {
+  const widthCheck = expectedWidth === undefined ? 'true' : `window.innerWidth === ${expectedWidth}`;
+  await page.waitFor(`(() => {
+    if (!(${widthCheck})) return false;
+    const dialog = document.querySelector('[role="dialog"]');
+    if (!dialog) return false;
+    const anims = typeof dialog.getAnimations === 'function' ? dialog.getAnimations({ subtree: true }) : [];
+    if (anims.some((a) => a.playState === 'running')) return false;
+    return ${FALLBACK_SELECT_VISIBLE_EXPR};
+  })()`, 10_000);
+  // 视口切换或页签切换后补两帧让布局彻底 settle 再量几何。
+  await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+}
+
+async function switchToRuntimeTab(page: CdpPage): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    await waitForDialogReady(page);
+    if (await page.evaluate<boolean>(FALLBACK_SELECT_VISIBLE_EXPR)) {
+      await waitForFallbackSelectVisible(page);
+      return;
+    }
+    try {
+      await realClick(page, `document.querySelector('#edit-bot-tab-runtime')`);
+    } catch (error) {
+      lastError = error;
+    }
+    try {
+      // 页签内容常驻 DOM，非激活时仅用 hidden/display:none 隐藏，不能只等节点存在；
+      // 必须等 aria-selected="true" 且 select 实际可见（若首次点击因瞬态状态重置落空则重来）。
+      await page.waitFor(FALLBACK_SELECT_VISIBLE_EXPR, Math.min(1_500, Math.max(200, deadline - Date.now())));
+      await waitForFallbackSelectVisible(page);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  const diag = await page.evaluate<string>(`(() => {
+    const tab = document.querySelector('#edit-bot-tab-runtime');
+    const panel = document.querySelector('#edit-bot-panel-runtime');
+    const sel = document.querySelector('#edit-bot-fallback-model');
+    const r = sel ? sel.getBoundingClientRect() : null;
+    return JSON.stringify({
+      ariaSelected: tab ? tab.getAttribute('aria-selected') : null,
+      panelHidden: panel ? panel.hidden : null,
+      selectDisplay: sel ? getComputedStyle(sel).display : null,
+      selectRect: r ? { width: r.width, height: r.height } : null,
+    });
+  })()`).catch(() => '');
+  throw new Error(`切换到「模型与运行」页签后备用模型下拉仍不可见：${diag} ${String((lastError as Error)?.message ?? lastError ?? '')}`);
+}
+
+async function openEditModalFromMenu(page: CdpPage): Promise<void> {
+  const editItemExpr = `Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => el.textContent?.trim() === '编辑')`;
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if (await page.evaluate<boolean>(`Boolean(document.querySelector('[role="dialog"]'))`)) {
+      await switchToRuntimeTab(page);
+      return;
+    }
+    const menuOpen = await page.evaluate<boolean>(`Boolean(document.querySelector('[role="menu"]'))`);
+    if (!menuOpen) {
+      await realClick(page, `document.querySelector('button[aria-label="更多操作"]')`);
+    }
+    await page.waitFor(`(() => {
+      const menu = document.querySelector('[role="menu"]');
+      const item = ${editItemExpr};
+      if (!menu || menu.getAttribute('data-state') !== 'open' || !item) return false;
+      const anims = typeof menu.getAnimations === 'function' ? menu.getAnimations({ subtree: true }) : [];
+      if (anims.some((a) => a.playState === 'running')) return false;
+      const r = item.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      if (r.left < 0 || r.top < 0 || r.right > window.innerWidth || r.bottom > window.innerHeight) return false;
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return Boolean(hit && item.contains(hit));
+    })()`, Math.min(5_000, Math.max(200, deadline - Date.now())));
+    // 等两帧让 Radix Popper 定位与动画合成彻底 settle 再点「编辑」
+    await page.evaluate(`new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    await realClick(page, editItemExpr);
+    try {
+      await page.waitFor(`Boolean(document.querySelector('[role="dialog"]'))`, Math.min(3_000, Math.max(300, deadline - Date.now())));
+      await switchToRuntimeTab(page);
+      return;
+    } catch {
+      // 高负载下若菜单瞬态重排吞掉点击则重试打开/点击
+    }
+  }
+  await switchToRuntimeTab(page);
 }
 
 async function openFallbackTab(config: StubConfig, viewport = { width: 1280, height: 800, mobile: false }): Promise<CdpPage> {
@@ -240,12 +370,7 @@ async function openFallbackTab(config: StubConfig, viewport = { width: 1280, hei
   await page.addInitScript(stubSource(config));
   await page.navigate(`${pageBase}/index.html#/b/bot-a`);
   await page.waitFor(`Boolean(document.querySelector('button[aria-label="更多操作"]'))`, 20_000);
-  await realClick(page, `document.querySelector('button[aria-label="更多操作"]')`);
-  await page.waitFor(`Boolean(Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => el.textContent?.trim() === '编辑'))`, 10_000);
-  await realClick(page, `Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => el.textContent?.trim() === '编辑')`);
-  await page.waitFor(`Boolean(document.querySelector('#edit-bot-tab-runtime'))`, 10_000);
-  await realClick(page, `document.querySelector('#edit-bot-tab-runtime')`);
-  await page.waitFor(`Boolean(document.querySelector('#edit-bot-fallback-model'))`, 10_000);
+  await openEditModalFromMenu(page);
   return page;
 }
 
@@ -303,6 +428,7 @@ async function checkGeometry(page: CdpPage, label: string): Promise<void> {
     };
   })()`);
   console.log(`[fallback-select-browser] ${label}`, JSON.stringify(geo));
+  assert.ok(geo.selectRect.width > 0 && geo.selectRect.height > 0, `${label}: select 不可见（0×0） ${JSON.stringify(geo)}`);
   assert.equal(geo.docOverflow, false, `${label}: 页面横向溢出 (${geo.docScrollW} > ${geo.innerW})`);
   assert.equal(geo.dialogOverflow, false, `${label}: 弹窗内容横向溢出 (${geo.bodyScrollW} > ${geo.bodyClientW})`);
   assert.equal(geo.clippedHoriz, false, `${label}: select 被弹窗裁切 ${JSON.stringify(geo)}`);
@@ -379,14 +505,16 @@ test('真浏览器：分组下拉选择目录模型保存、再切回不启用�
   await selectFallbackOption(page, longModel);
   await checkGeometry(page, 'desktop-1280x800');
   await page.setViewport(390, 844, true);
+  await waitForFallbackSelectVisible(page, 390);
   await checkGeometry(page, 'mobile-390x844');
   await page.setViewport(1280, 800, false);
+  await waitForFallbackSelectVisible(page, 1280);
 
   // 选目录模型并保存
   await selectFallbackOption(page, 'openai/gpt-4o-mini');
   const readbacksBefore = await page.evaluate<number>('window.__stub.readbacks');
   await realClick(page, `document.querySelector('button[type="submit"][form="edit-bot-form"]')`);
-  await page.waitFor(`!document.querySelector('#edit-bot-fallback-model')`, 10_000);
+  await page.waitFor(`!document.querySelector('#edit-bot-fallback-model') && !document.querySelector('[role="dialog"]')`, 10_000);
 
   const savedState = await page.evaluate<{ patches: any[]; readbacks: number; storedFallback: string | undefined }>('window.__stub');
   assert.equal(savedState.patches.length, 1);
@@ -395,17 +523,12 @@ test('真浏览器：分组下拉选择目录模型保存、再切回不启用�
   assert.equal(savedState.storedFallback, 'openai/gpt-4o-mini');
 
   // 重新打开 → 回显已存模型 → 切回「不启用」并保存 → PATCH 带 null
-  await realClick(page, `document.querySelector('button[aria-label="更多操作"]')`);
-  await page.waitFor(`Boolean(Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => el.textContent?.trim() === '编辑'))`, 10_000);
-  await realClick(page, `Array.from(document.querySelectorAll('[role="menuitem"]')).find((el) => el.textContent?.trim() === '编辑')`);
-  await page.waitFor(`Boolean(document.querySelector('#edit-bot-tab-runtime'))`, 10_000);
-  await realClick(page, `document.querySelector('#edit-bot-tab-runtime')`);
-  await page.waitFor(`Boolean(document.querySelector('#edit-bot-fallback-model'))`, 10_000);
+  await openEditModalFromMenu(page);
   assert.equal(await page.evaluate<string>(`document.querySelector('#edit-bot-fallback-model').value`), 'openai/gpt-4o-mini');
 
   await selectFallbackOption(page, '');
   await realClick(page, `document.querySelector('button[type="submit"][form="edit-bot-form"]')`);
-  await page.waitFor(`!document.querySelector('#edit-bot-fallback-model')`, 10_000);
+  await page.waitFor(`!document.querySelector('#edit-bot-fallback-model') && !document.querySelector('[role="dialog"]')`, 10_000);
 
   const clearedState = await page.evaluate<{ patches: any[]; storedFallback: string | undefined }>('window.__stub');
   assert.equal(clearedState.patches.length, 2);
