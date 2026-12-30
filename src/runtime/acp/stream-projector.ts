@@ -18,9 +18,17 @@ import {
 const LIVE_FLUSH_INTERVAL_MS = 60;
 const USAGE_CACHE_MAX = 256;
 
-function shouldUpdateTrackedToolName(current: string, next: string, evKind?: string): boolean {
+function shouldUpdateTrackedToolName(
+  current: string,
+  next: string,
+  evKind?: string,
+  evName?: string,
+): boolean {
   if (next !== 'acp_step') {
     if (next === 'mcp_call' && current !== 'acp_step' && current !== 'mcp_call') {
+      return false;
+    }
+    if (current === 'acp_compact' && next === 'acp_plan' && !evName?.trim()) {
       return false;
     }
     return true;
@@ -311,7 +319,7 @@ export class AcpStreamProjector {
             ev.title ?? existing.title,
             existing.inputObj ?? ev.rawInput,
           );
-          if (shouldUpdateTrackedToolName(existing.toolName, refreshedName, ev.kind)) {
+          if (shouldUpdateTrackedToolName(existing.toolName, refreshedName, ev.kind, ev.name)) {
             existing.toolName = refreshedName;
           }
         }
@@ -374,7 +382,7 @@ export class AcpStreamProjector {
             ev.title ?? existing.title,
             existing.inputObj ?? ev.rawInput,
           );
-          if (shouldUpdateTrackedToolName(existing.toolName, updatedName, ev.kind)) {
+          if (shouldUpdateTrackedToolName(existing.toolName, updatedName, ev.kind, ev.name)) {
             existing.toolName = updatedName;
           }
         }

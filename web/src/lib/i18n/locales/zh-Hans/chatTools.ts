@@ -82,6 +82,7 @@ export const zhHansChatTools = {
   'chat.tool.acpRun': "委派外部智能体",
   'chat.tool.acpStep': "执行智能体步骤",
   'chat.tool.acpPlan': "更新执行步骤",
+  'chat.tool.acpCompact': "压缩上下文",
   'chat.tool.acpAsk': "向用户确认",
   'chat.tool.acpSubagent': "调用子智能体",
   'chat.tool.acpDelete': "删除文件",

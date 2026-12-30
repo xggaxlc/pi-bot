@@ -326,7 +326,8 @@ function mapResolvedAcpToolKindToRegisteredName(
     return 'acp_step';
   }
   // 与 permission-gate 同一原则：title 是模型可伪造的展示字段，只有 name 为空时才允许回退看 title。
-  const titleHint = name?.trim() ? undefined : title;
+  const trimmedName = name?.trim();
+  const titleHint = trimmedName ? undefined : title;
   const unwrapped = unwrapMcpToolCallInput(name, titleHint, rawInput);
   if (unwrapped) {
     // 与 permission-gate 同口径：缺 ServerName 不得视作平台 MCP。
@@ -343,6 +344,10 @@ function mapResolvedAcpToolKindToRegisteredName(
   if (builtin) return builtin;
   if (isCallMcpToolWrapper(name, titleHint)) {
     return 'mcp_call';
+  }
+  // 仅精确匹配裸工具名 compact（不放进 BUILTIN_ACP_TOOL_ALIASES，避免 title 分词或带路径片段误命中）。
+  if (trimmedName?.toLowerCase() === 'compact') {
+    return 'acp_compact';
   }
   // Codex 等平台 MCP 调用把 `name` 留空、`kind` 报成 `execute`，真实 server/tool 放在小写 `rawInput.server`/`tool`。
   // 仅作展示名还原（不动 unwrapMcpToolCallInput，permission-gate 的非包装分支也不会传非 null 的 rawInput 进来）：
@@ -379,6 +384,9 @@ function mapResolvedAcpToolKindToRegisteredName(
         rawInput.subagent_type.trim()
       ) {
         return 'acp_subagent';
+      }
+      if (titleHint?.trim() === 'Compact conversation') {
+        return 'acp_compact';
       }
       return 'acp_plan';
     case 'switch_mode':
