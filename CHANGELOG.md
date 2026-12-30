@@ -1,5 +1,12 @@
 
 
+## v0.53.1 — 2026-12-30
+
+### 更新内容
+
+- **直聊 Claude / Codex 的上下文压缩显示更准确**：和 Claude（cc-remote）、Codex 直接对话时，上下文压缩这一步现在显示为「压缩上下文」，不再误标成「更新执行步骤」。只对新消息生效，旧记录保持不变。
+- fix(acp): map context compaction tool calls to acp_compact (#1232)
+
 ## v0.53.0 — 2026-12-30
 
 ### 更新内容
