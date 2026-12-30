@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createLogger } from '../log.js';
 import { openDb } from '../util/db.js';
-import { UPGRADE_FILE_RE, readVerifiedUpgradeBackupStamp, removeScannedSetFiles, scanBackups } from './backup-inventory.js';
+import {
+  UPGRADE_FILE_RE,
+  isUpgradeInProgress,
+  readVerifiedUpgradeBackupStamp,
+  removeScannedSetFiles,
+  scanBackups,
+} from './backup-inventory.js';
 import type { ScannedBackupSet } from './backup-inventory.js';
 
 const log = createLogger('backup-space');
@@ -149,8 +155,9 @@ function freeSpaceByDeletingOldBackups(options: {
   dataDir: string;
   neededBytes: number;
   freeBytes: number;
+  excludeUpgradeSets?: boolean;
 }): CleanupAttempt {
-  const { dataDir, neededBytes } = options;
+  const { dataDir, neededBytes, excludeUpgradeSets } = options;
   let freeAfter = options.freeBytes;
   const removedSets: CleanupAttempt['removedSets'] = [];
   const removedFiles: CleanupAttempt['removedFiles'] = [];
@@ -178,7 +185,7 @@ function freeSpaceByDeletingOldBackups(options: {
     .filter((set) => {
       if (protectedKeys.has(`${set.info.type}:${set.info.timestamp}`)) return false;
       if (set.info.type === 'daily') return set.complete;
-      if (set.info.type === 'upgrade') return markerSet ? true : set.complete;
+      if (set.info.type === 'upgrade') return excludeUpgradeSets ? false : markerSet ? true : set.complete;
       return false;
     })
     // Oldest first (`at` ascending, timestamp tie-break). With a pinned verified set, unverified upgrade
@@ -255,7 +262,8 @@ export interface DailySpaceDecision {
  * 1. `statfs` unreadable → proceed normally, warn only.
  * 2. Enough for full estimate + max(1GB, 10%) → proceed full.
  * 3. Free oldest complete daily/upgrade sets (keeping ≥ 1 per type) until enough → proceed full; if freeing
- *    all eligible sets still would not suffice, nothing is deleted.
+ *    all eligible sets still would not suffice, nothing is deleted. While an upgrade is in progress
+ *    (`isUpgradeInProgress`), neither attempt touches upgrade sets — only old daily sets are eligible.
  * 4. Still short → degrade to metadata-only bots archive (retrying old-backup cleanup against the smaller
  *    metadata requirement); if that also cannot fit, **skip this round** (`action: 'skip'`) and report how
  *    much is needed and how much is left. On skip nothing was deleted by this gate (in normal operation).
@@ -299,7 +307,10 @@ export async function prepareDailyBackupSpace(options: {
   }
 
   const freeBytes = probed.freeBytes;
-  const fullTry = freeSpaceByDeletingOldBackups({ dataDir, neededBytes: fullNeeded, freeBytes });
+  // An in-progress upgrade may still be writing or verifying an unverified upgrade backup; leave all upgrade
+  // sets alone in both daily attempts. The upgrade's own space gate still cleans old upgrade sets.
+  const excludeUpgradeSets = isUpgradeInProgress(dataDir);
+  const fullTry = freeSpaceByDeletingOldBackups({ dataDir, neededBytes: fullNeeded, freeBytes, excludeUpgradeSets });
   if (fullTry.enough) {
     return {
       action: 'proceed',
@@ -326,6 +337,7 @@ export async function prepareDailyBackupSpace(options: {
     dataDir,
     neededBytes: metaNeeded,
     freeBytes: fullTry.freeAfterBytes,
+    excludeUpgradeSets,
   });
   const removedSets = [...fullTry.removedSets, ...metaTry.removedSets];
   const removedFiles = [...fullTry.removedFiles, ...metaTry.removedFiles];

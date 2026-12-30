@@ -1078,3 +1078,153 @@ test('每日空间门估算与 archiveBots 同口径：配额本就只备元数�
   assert.match(result.bots?.reason ?? '', /超过配额/);
   assert.doesNotMatch(result.bots?.reason ?? '', /磁盘剩余空间不足|无法完整备份/, '是配额导致仅元数据，不是空间门降级');
 });
+
+test('每日空间门：升级进行中不删任何升级备份（完整档与仅元数据档都只清每日备份）', async () => {
+  const writeRunningStatus = (dataDir: string) =>
+    fs.writeFileSync(
+      path.join(dataDir, 'upgrade-status.json'),
+      JSON.stringify({
+        finished: false,
+        pid: process.pid,
+        startedAt: Date.now(),
+        heartbeatAt: Date.now(),
+        current: 'backup',
+        steps: [],
+      }),
+      'utf8',
+    );
+
+  // A. 完整档：标记护住 uVerified，更新的未验证副本 uWriting 正在被升级写入/校验。
+  // 仅剩 600 MiB（需 1 GiB 余量）：只清每日候选时删 d0（600 MiB）即够。
+  const fullDir = makeDir('daily-space-upgrade-running-full');
+  const d0 = stampAt(BASE_MS);
+  const d1 = stampAt(BASE_MS + 3600_000);
+  const uVerified = stampAt(BASE_MS + 2 * 3600_000);
+  const uWriting = stampAt(BASE_MS + 3 * 3600_000);
+  seedDailySet(fullDir, d0, 300 * MB, 300 * MB);
+  seedDailySet(fullDir, d1, 300 * MB, 300 * MB);
+  seedUpgradeSet(fullDir, uVerified, 300 * MB, 300 * MB);
+  seedUpgradeSet(fullDir, uWriting, 300 * MB, 300 * MB);
+  writeVerifiedMarker(fullDir, uVerified);
+  writeRunningStatus(fullDir);
+
+  const fullDecision = await prepareDailyBackupSpace({
+    dataDir: fullDir,
+    targets: [],
+    bots: { fullBytes: 0, metadataBytes: 0 },
+    statfs: () => ({ bavail: 600, bsize: MB }),
+  });
+  assert.equal(fullDecision.action, 'proceed');
+  assert.equal(fullDecision.mode, 'full');
+  assert.deepEqual(
+    fullDecision.removedSets.map((s) => `${s.type}:${s.timestamp}`),
+    [`daily:${d0}`],
+    '完整档只能删旧每日备份，不能删未验证的升级备份 uWriting',
+  );
+  assert.equal(upgradeDbExists(fullDir, uWriting), true, '升级进行中不得删正在写入/校验的未验证升级备份');
+  assert.equal(upgradeDbExists(fullDir, uVerified), true);
+  assert.equal(fs.existsSync(path.join(fullDir, 'backups', 'daily', `bot-${d1}.db`)), true);
+
+  // B. 仅元数据档：完整档需 3 GiB（全删每日候选也只有 1100 MiB，完整尝试不删任何文件），
+  // 降级后需 1 GiB（剩 500 MiB + 删 d0 的 600 MiB = 1100 MiB 够用），同样不能碰升级备份。
+  const metaDir = makeDir('daily-space-upgrade-running-meta');
+  seedDailySet(metaDir, d0, 300 * MB, 300 * MB);
+  seedDailySet(metaDir, d1, 300 * MB, 300 * MB);
+  seedUpgradeSet(metaDir, uVerified, 300 * MB, 300 * MB);
+  seedUpgradeSet(metaDir, uWriting, 300 * MB, 300 * MB);
+  writeVerifiedMarker(metaDir, uVerified);
+  writeRunningStatus(metaDir);
+
+  const metaDecision = await prepareDailyBackupSpace({
+    dataDir: metaDir,
+    targets: [],
+    bots: { fullBytes: 2 * GB, metadataBytes: 0 },
+    statfs: () => ({ bavail: 500, bsize: MB }),
+  });
+  assert.equal(metaDecision.action, 'proceed');
+  assert.equal(metaDecision.mode, 'metadata');
+  assert.deepEqual(
+    metaDecision.removedSets.map((s) => `${s.type}:${s.timestamp}`),
+    [`daily:${d0}`],
+    '仅元数据档也只能删旧每日备份，不能删未验证的升级备份 uWriting',
+  );
+  assert.equal(upgradeDbExists(metaDir, uWriting), true, '仅元数据档尝试同样不得删未验证升级备份');
+  assert.equal(upgradeDbExists(metaDir, uVerified), true);
+  assert.equal(fs.existsSync(path.join(metaDir, 'backups', 'daily', `bot-${d1}.db`)), true);
+});
+
+test('每日空间门：同样布置但升级已结束时，仍优先删未验证的升级备份', async () => {
+  const dataDir = makeDir('daily-space-upgrade-finished');
+  const d0 = stampAt(BASE_MS);
+  const d1 = stampAt(BASE_MS + 3600_000);
+  const uVerified = stampAt(BASE_MS + 2 * 3600_000);
+  const uBad = stampAt(BASE_MS + 3 * 3600_000);
+  seedDailySet(dataDir, d0, 300 * MB, 300 * MB);
+  seedDailySet(dataDir, d1, 300 * MB, 300 * MB);
+  seedUpgradeSet(dataDir, uVerified, 300 * MB, 300 * MB);
+  seedUpgradeSet(dataDir, uBad, 300 * MB, 300 * MB);
+  writeVerifiedMarker(dataDir, uVerified);
+  const now = Date.now();
+  fs.writeFileSync(
+    path.join(dataDir, 'upgrade-status.json'),
+    JSON.stringify({
+      finished: true,
+      ok: true,
+      pid: process.pid,
+      startedAt: now,
+      heartbeatAt: now,
+      finishedAt: now,
+      steps: [],
+    }),
+    'utf8',
+  );
+
+  const decision = await prepareDailyBackupSpace({
+    dataDir,
+    targets: [],
+    bots: { fullBytes: 0, metadataBytes: 0 },
+    statfs: () => ({ bavail: 600, bsize: MB }),
+  });
+  assert.equal(decision.action, 'proceed');
+  assert.deepEqual(decision.removedSets.map((s) => `${s.type}:${s.timestamp}`), [`upgrade:${uBad}`]);
+  assert.equal(upgradeDbExists(dataDir, uBad), false);
+  assert.equal(upgradeDbExists(dataDir, uVerified), true);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', `bot-${d0}.db`)), true);
+});
+
+test('升级空间门：升级进行中时仍能清理旧的升级备份', async () => {
+  const dataDir = makeDir('upgrade-space-upgrade-running');
+  const uOld = stampAt(BASE_MS);
+  const d0 = stampAt(BASE_MS + 1800_000);
+  const d1 = stampAt(BASE_MS + 2700_000);
+  const uVerified = stampAt(BASE_MS + 3600_000);
+  seedUpgradeSet(dataDir, uOld, 300 * MB, 300 * MB);
+  seedDailySet(dataDir, d0, 300 * MB, 300 * MB);
+  seedDailySet(dataDir, d1, 300 * MB, 300 * MB);
+  seedUpgradeSet(dataDir, uVerified, 300 * MB, 300 * MB);
+  writeVerifiedMarker(dataDir, uVerified);
+  const now = Date.now();
+  fs.writeFileSync(
+    path.join(dataDir, 'upgrade-status.json'),
+    JSON.stringify({
+      finished: false,
+      pid: process.pid,
+      startedAt: now,
+      heartbeatAt: now,
+      current: 'backup',
+      steps: [],
+    }),
+    'utf8',
+  );
+
+  const decision = await prepareUpgradeBackupSpace({
+    dataDir,
+    targets: [],
+    statfs: () => ({ bavail: 800, bsize: MB }),
+  });
+  assert.equal(decision.ok, true);
+  assert.deepEqual(decision.removedSets.map((s) => `${s.type}:${s.timestamp}`), [`upgrade:${uOld}`]);
+  assert.equal(upgradeDbExists(dataDir, uOld), false);
+  assert.equal(upgradeDbExists(dataDir, uVerified), true);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', `bot-${d0}.db`)), true);
+});
