@@ -311,6 +311,8 @@ async function checkInspectorCards(page: CdpPage, label: string): Promise<void> 
       const rr = row ? row.getBoundingClientRect() : null;
       const thr = thinkEl ? thinkEl.getBoundingClientRect() : null;
       const tr = tagEl ? tagEl.getBoundingClientRect() : null;
+      // 思考等级的直接父容器是 overflow-hidden，真正的裁切边界是它而不是卡片。
+      const wr = thinkEl ? thinkEl.parentElement.getBoundingClientRect() : null;
       const badButtons = [];
       for (const btn of Array.from(card.querySelectorAll('button'))) {
         btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -334,7 +336,7 @@ async function checkInspectorCards(page: CdpPage, label: string): Promise<void> 
         hasRow: Boolean(row),
         rowText: row ? row.textContent.trim() : '',
         rowClipped: rr ? (rr.left < cr.left - 1 || rr.right > cr.right + 1 || rr.right > pr.right + 1) : true,
-        thinkClipped: thr ? (thr.left < cr.left - 1 || thr.right > cr.right + 1) : false,
+        thinkClipped: thr && wr ? (thr.left < wr.left - 1 || thr.right > wr.right + 1) : true,
         tagClipped: tr ? (tr.left < cr.left - 1 || tr.right > cr.right + 1) : true,
         cardOverflow: card.scrollWidth > card.clientWidth + 1,
         longTruncated: textEl ? textEl.scrollWidth > textEl.clientWidth + 1 : false,

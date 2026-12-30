@@ -633,6 +633,63 @@ test('resolveScheduleEffectiveModel: 原生与 ACP 生效口径（覆写/跟随 
   assert.equal(acpUnresolvable.thinkingLevel, 'high');
 });
 
+test('resolveScheduleEffectiveModel: 全局默认按后端顺序解析，目录里没有时不冒充生效模型', () => {
+  const models = [
+    { provider: 'magpie', id: 'cpa/grok-4.7', name: 'Grok 4.7', reasoning: true, thinkingLevels: ['low', 'high'] },
+  ];
+  const resolveGlobal = (globalDefaultModel: string, availableModels: any[] = models) =>
+    resolveScheduleEffectiveModel({
+      schedule: makeSchedule(),
+      bot: { id: 'bot-g', name: 'Global' },
+      availableModels,
+      globalDefaultModel,
+    });
+
+  assert.equal(resolveGlobal('magpie/cpa/grok-4.7').modelRefText, 'magpie/cpa/grok-4.7');
+  assert.equal(resolveGlobal('cpa/grok-4.7').modelRefText, 'magpie/cpa/grok-4.7');
+
+  const stale = resolveGlobal('openai/gone');
+  assert.equal(stale.modelSource, 'none');
+  assert.equal(formatResolvedScheduleModel(stale, t).tooltip, '跟随全局默认');
+
+  assert.equal(resolveGlobal('openai-codex/gpt-x').modelRefText, 'openai-codex/gpt-x');
+  assert.equal(resolveGlobal('openai/gone', []).modelRefText, 'openai/gone');
+});
+
+test('formatResolvedScheduleModel: 未生效的思考覆写不标「任务指定」，来源说明与实际一致', () => {
+  const acpWith = (thinkingLevels: any[], schedule: any) =>
+    formatResolvedScheduleModel(
+      resolveScheduleEffectiveModel({
+        schedule: makeSchedule({ botId: ACP_BOT.id, ...schedule }),
+        bot: { ...ACP_BOT, acpModel: 'm', acpModelPin: undefined, acpThinkingLevel: 'max' },
+        acpAgents: [{ ...ACP_AGENTS[0], models: [{ id: 'm', name: 'M', thinkingLevels }], thinkingLevels: [] }],
+      }),
+      t,
+    );
+
+  const noThinking = acpWith([], { thinkingLevel: 'high' });
+  assert.equal(noThinking.compact, 'M');
+  assert.equal(noThinking.sourceTag, '跟随 Bot');
+
+  const dropped = acpWith([{ id: 'max', name: 'Max' }], { thinkingLevel: 'low' });
+  assert.equal(dropped.compact, 'M · Max');
+  assert.equal(dropped.sourceTag, '跟随 Bot');
+
+  const applied = acpWith([{ id: 'low', name: 'Low' }], { thinkingLevel: 'low' });
+  assert.equal(applied.sourceTag, '任务指定');
+
+  const noModel = formatResolvedScheduleModel(
+    resolveScheduleEffectiveModel({
+      schedule: makeSchedule({ thinkingLevel: 'high' }),
+      bot: { id: 'bot-empty', name: 'Empty' },
+      globalDefaultModel: '',
+    }),
+    t,
+  );
+  assert.equal(noModel.sourceTag, '任务指定');
+  assert.match(noModel.sourceDetail, /模型跟随全局默认/);
+});
+
 test('ScheduledTasksSection 与 ScheduleDetailModal：每张卡显示生效模型与思考等级且与弹窗口径一致', async () => {
   const noop = () => {};
   const asyncNoop = async () => {};

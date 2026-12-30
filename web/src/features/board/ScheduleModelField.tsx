@@ -61,6 +61,7 @@ export interface ResolvedScheduleModel {
   thinkingLevel?: ThinkingLevel;
   modelSource: ScheduleEffectiveModelSource;
   thinkingSource: 'schedule' | 'bot' | 'auto' | 'none';
+  /** 任务覆写是否真的生效：被模型能力丢弃的思考覆写不算。 */
   hasOverride: boolean;
   isAcp: boolean;
   thinkingUnsupported: boolean;
@@ -74,6 +75,23 @@ function toValidThinkingLevel(raw: string | undefined): ThinkingLevel | undefine
 }
 
 /**
+ * 与后端 `ModelManager.defaultModelRef` 同序：完整 `provider/id` → 裸 id。目录已加载却找不到时后端会改用
+ * 环境变量或自动挑选，前端算不出结果，返回 `undefined` 走占位；仅订阅类引用后端会原样保留。
+ */
+function resolveGlobalDefaultRef(
+  value: string | null | undefined,
+  models: readonly ModelInfo[],
+): { provider: string; modelId: string } | undefined {
+  const configured = (value ?? '').trim();
+  if (!configured) return undefined;
+  const hit =
+    models.find((m) => `${m.provider}/${m.id}` === configured) ?? models.find((m) => m.id === configured);
+  if (hit) return { provider: hit.provider, modelId: hit.id };
+  const keepsRawRef = models.length === 0 || /^(?:chatgpt-subscription|openai-codex)\//.test(configured);
+  return keepsRawRef ? parseGlobalDefault(configured) : undefined;
+}
+
+/**
  * 与后端 `src/runtime/routine-model.ts` / `effectiveThinkingLevel` 对齐的生效模型与思考等级推导。
  * - 原生 Bot：模型 = 任务覆写 → Bot `model` → 全局 `model.default`；思考 = 任务覆写 → Bot → 目录支持档位中间档并 clamp。
  *   目录拿不到且无显式思考等级时返回 `thinkingLevel: undefined`，避免捏造档位。
@@ -84,7 +102,6 @@ export function resolveScheduleEffectiveModel(
   params: ResolveScheduleEffectiveModelParams,
 ): ResolvedScheduleModel {
   const { schedule, bot = null, availableModels = [], acpAgents = [], globalDefaultModel } = params;
-  const hasOverride = Boolean(schedule.model || schedule.thinkingLevel);
   const acpAgentId = bot?.acpAgentId?.trim() || '';
 
   if (acpAgentId) {
@@ -168,7 +185,7 @@ export function resolveScheduleEffectiveModel(
       thinkingLevel,
       modelSource,
       thinkingSource,
-      hasOverride,
+      hasOverride: modelSource === 'schedule' || thinkingSource === 'schedule',
       isAcp: true,
       thinkingUnsupported: modelHasNoThinking,
     };
@@ -183,9 +200,9 @@ export function resolveScheduleEffectiveModel(
     model = bot.model;
     modelSource = 'bot';
   } else {
-    const parsedGlobal = parseGlobalDefault(globalDefaultModel);
-    if (parsedGlobal) {
-      model = parsedGlobal;
+    const globalRef = resolveGlobalDefaultRef(globalDefaultModel, availableModels);
+    if (globalRef) {
+      model = globalRef;
       modelSource = 'global';
     }
   }
@@ -227,7 +244,7 @@ export function resolveScheduleEffectiveModel(
     thinkingLevel,
     modelSource,
     thinkingSource,
-    hasOverride,
+    hasOverride: modelSource === 'schedule' || thinkingSource === 'schedule',
     isAcp: false,
     thinkingUnsupported,
   };
@@ -267,7 +284,7 @@ export function formatResolvedScheduleModel(
       sourceDetail = t('ws.schedSec.modelTagPinned');
     } else if (resolved.modelSource === 'schedule') {
       sourceDetail = t('ws.schedSec.modelTitlePinnedModel');
-    } else if (resolved.modelSource === 'global') {
+    } else if (resolved.modelSource === 'global' || (resolved.modelSource === 'none' && !resolved.isAcp)) {
       sourceDetail = t('ws.schedSec.modelTitlePinnedThinkingGlobal');
     } else {
       sourceDetail = t('ws.schedSec.modelTitlePinnedThinkingBot');
