@@ -340,13 +340,13 @@ test('Real Chrome geometry: handoff & topic-history dialogs align continuation r
         return el.getBoundingClientRect().left;
       };
       const rows = [];
-      const rowNodes = Array.from(container.querySelectorAll('[data-assistant-body] > div:first-child, button[data-process-header][data-process-summary], .prose p, [role="status"]'));
+      const rowNodes = Array.from(container.querySelectorAll('[data-assistant-body] > div:first-child, button[data-process-header], .prose p, [role="status"]'));
       for (const el of rowNodes) {
         let kind;
         let left;
         let boxOffsetFromInner;
         let label = '';
-        if (el.matches('button[data-process-header][data-process-summary]')) {
+        if (el.matches('button[data-process-header]')) {
           kind = 'process-icon';
           const icon = el.querySelector('svg');
           left = icon ? icon.getBoundingClientRect().left : textLeft(el);

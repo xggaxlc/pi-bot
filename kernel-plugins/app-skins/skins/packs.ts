@@ -123,7 +123,6 @@ const PACK_DEFS: readonly PackDef[] = [
       assistantBubbleRadius: '12px',
       assistantBubbleTail: '5px',
       dialogRadius: '14px',
-      l1Bg: 'var(--bg-surface-2)',
       l3Bg: 'var(--bg-surface)',
       kvBg: 'var(--bg-canvas)',
       kvRadius: '7px',
