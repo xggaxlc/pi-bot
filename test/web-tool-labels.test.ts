@@ -23,6 +23,15 @@ const { TOOL_LABELS, getToolLabel } = await importWeb<{
   TOOL_LABELS: Readonly<Record<string, string>>;
   getToolLabel: (name?: string, args?: Record<string, unknown>) => string;
 }>('lib/processGroup');
+const { zhHansChatTools } = await importWeb<{ zhHansChatTools: Readonly<Record<string, string>> }>(
+  'lib/i18n/locales/zh-Hans/chatTools',
+);
+const { zhHantChatTools } = await importWeb<{ zhHantChatTools: Readonly<Record<string, string>> }>(
+  'lib/i18n/locales/zh-Hant/chatTools',
+);
+const { enChatTools } = await importWeb<{ enChatTools: Readonly<Record<string, string>> }>(
+  'lib/i18n/locales/en/chatTools',
+);
 
 after(async () => {
   await platform.stop();
@@ -37,6 +46,7 @@ const ALIASES = new Set([
   'web_search',
   'acp_step',
   'acp_plan',
+  'acp_compact',
   'acp_ask',
   'acp_subagent',
   'acp_delete',
@@ -120,4 +130,12 @@ test('按参数细化多动作工具标签：分身续用、记忆读写、任�
   assert.equal(getToolLabel('platform', { action: 'bots.create' }), '创建 Bot');
   assert.equal(getToolLabel('routine_update', { id: 'r1', enabled: false }), '停用定时任务');
   assert.equal(getToolLabel('routine_update', { id: 'r1', enabled: true, title: '新标题' }), '修改定时任务');
+});
+
+test('acp_compact 在标签表与三语词典中均已注册', () => {
+  assert.equal(TOOL_LABELS['acp_compact'], '压缩上下文');
+  assert.equal(getToolLabel('acp_compact'), '压缩上下文');
+  assert.equal(zhHansChatTools['chat.tool.acpCompact'], '压缩上下文');
+  assert.equal(zhHantChatTools['chat.tool.acpCompact'], '壓縮上下文');
+  assert.equal(enChatTools['chat.tool.acpCompact'], 'Compact Context');
 });

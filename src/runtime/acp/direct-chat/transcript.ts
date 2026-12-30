@@ -36,7 +36,7 @@ export class AcpTurnTranscript {
   private flushedText = '';
   private lastFlushedText = '';
   private producedOutput = false;
-  /** Last settled non-plan tool outcome: a failed final tool without any reply must not look completed. */
+  /** Last settled non-plan/non-compact tool outcome: a failed final tool without any reply must not look completed. */
   private lastFailedTool: { title: string; output: string } | undefined;
 
   readonly projectorHooks: AcpStreamProjectorHooks;
@@ -168,7 +168,7 @@ export class AcpTurnTranscript {
     // Only mark still-running tools as errors on cancel/error paths; on normal success some agents omit completed.
     const isError = tool.isError === true || (markIncomplete && tool.status === 'running');
     const taskId = !isError ? this.resolveDispatchTaskId?.(tool) : undefined;
-    if (tool.toolName !== 'acp_plan') {
+    if (tool.toolName !== 'acp_plan' && tool.toolName !== 'acp_compact') {
       this.lastFailedTool = isError
         ? { title: tool.title || tool.toolName || '外部步骤', output: tool.output ?? '' }
         : undefined;

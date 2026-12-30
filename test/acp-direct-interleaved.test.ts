@@ -1861,4 +1861,63 @@ test('最后工具失败但之后成功、有回复文字或 routine 摘要：�
     assert.equal(outcome.text, '已完成外部操作。');
     runner.dispose();
   }
+
+  // acp_compact keeps its mapped name across partial updates and its failure does not trigger lastFailedTool
+  {
+    const cases: Array<{
+      label: string;
+      start: Parameters<NonNullable<Parameters<Parameters<typeof makeRunner>[0]>[0]['onUpdate']>>[0];
+      update: Parameters<NonNullable<Parameters<Parameters<typeof makeRunner>[0]>[0]['onUpdate']>>[0];
+    }> = [
+      {
+        label: 'claude-missing-fields',
+        start: { type: 'tool_call', callId: 'C1', title: 'Compact conversation', name: 'compact', kind: 'think', status: 'in_progress' },
+        update: { type: 'tool_call_update', callId: 'C1', status: 'completed', output: 'done' },
+      },
+      {
+        label: 'codex-title-only-update',
+        start: { type: 'tool_call', callId: 'C2', title: 'Compact conversation', kind: 'think', status: 'in_progress' },
+        update: { type: 'tool_call_update', callId: 'C2', title: 'Compact conversation', status: 'completed' },
+      },
+      {
+        label: 'codex-changed-title-with-think',
+        start: { type: 'tool_call', callId: 'C3', title: 'Compact conversation', kind: 'think', status: 'in_progress' },
+        update: { type: 'tool_call_update', callId: 'C3', title: 'Compacted', kind: 'think', status: 'completed' },
+      },
+      {
+        label: 'codex-other-kind-update',
+        start: { type: 'tool_call', callId: 'C4', title: 'Compact conversation', kind: 'think', status: 'in_progress' },
+        update: { type: 'tool_call_update', callId: 'C4', kind: 'other', status: 'completed' },
+      },
+    ];
+    for (const tc of cases) {
+      const { conversation, entries } = fakeConversation();
+      const runner = makeRunner(async (options) => {
+        options.onUpdate?.(tc.start);
+        options.onUpdate?.(tc.update);
+        return { text: '', sessionId: 's', stopReason: 'end_turn' };
+      });
+      const outcome = await runner.runWorkerTurn(workerInput(conversation, `c-compact-${tc.label}`));
+      assert.equal(outcome.status, 'completed', tc.label);
+      const toolEntry = entries.find((e) => e.kind === 'app.acp-tool');
+      assert.equal(toolEntry?.data.toolName, 'acp_compact', `${tc.label}: toolName must stay acp_compact`);
+      runner.dispose();
+    }
+
+    const { conversation, entries } = fakeConversation();
+    const runner = makeRunner(async (options) => {
+      options.onUpdate?.({ type: 'tool_call', callId: 'O', title: 'Works', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'O', status: 'completed', output: 'ok' });
+      options.onUpdate?.({ type: 'tool_call', callId: 'CF', title: 'Compact conversation', kind: 'think', status: 'in_progress' });
+      options.onUpdate?.({ type: 'tool_call_update', callId: 'CF', title: 'Compact conversation', status: 'failed', output: 'compact boom' });
+      return { text: '', sessionId: 's', stopReason: 'end_turn' };
+    });
+    const outcome = await runner.runWorkerTurn(workerInput(conversation, 'c-compact-failed-ignored'));
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.text, '已完成外部操作。');
+    const compactEntry = entries.find((e) => e.kind === 'app.acp-tool' && e.data.callId === 'CF');
+    assert.equal(compactEntry?.data.toolName, 'acp_compact');
+    assert.equal(compactEntry?.data.isError, true);
+    runner.dispose();
+  }
 });

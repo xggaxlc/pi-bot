@@ -16,9 +16,10 @@ const {
   resolveAcpSpawnSpec,
   resolveCodexInitialAgentMode,
 } = await import('../src/runtime/acp/bundled-command.js');
-const { supportsAcpUsageCli } = await import('../src/runtime/acp/protocol-options.js');
+const { extractAcpToolMetaName, supportsAcpUsageCli } = await import('../src/runtime/acp/protocol-options.js');
 const { buildStatusView } = await import('../src/runtime/acp/probe-cache.js');
 const { mapAcpToolKindToRegisteredName } = await import('../src/runtime/acp/tool-mapping.js');
+const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -82,6 +83,88 @@ test('mapAcpToolKindToRegisteredName 正确映射 Codex 内置工具别名', () 
   assert.equal(mapAcpToolKindToRegisteredName('execute', 'local_shell'), 'bash');
   assert.equal(mapAcpToolKindToRegisteredName('execute', 'shell_command'), 'bash');
   assert.equal(mapAcpToolKindToRegisteredName('read', 'view_image'), 'read');
+});
+
+test('mapAcpToolKindToRegisteredName 识别上下文压缩且防 title 伪造与误命中', async () => {
+  // Claude 形态：_meta.claudeCode.toolName = "compact"
+  const claudeMetaName = extractAcpToolMetaName({
+    claudeCode: { toolName: 'compact' },
+    contextCompaction: { version: 1 },
+  });
+  assert.equal(claudeMetaName, 'compact');
+  assert.equal(mapAcpToolKindToRegisteredName('think', claudeMetaName, 'Compact conversation'), 'acp_compact');
+  assert.equal(mapAcpToolKindToRegisteredName(undefined, 'compact', undefined), 'acp_compact');
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'Compact', 'anything'), 'acp_compact');
+
+  // Codex 形态：name 为空、kind=think、title 去首尾空白后完全等于 Compact conversation
+  assert.equal(mapAcpToolKindToRegisteredName('think', undefined, 'Compact conversation'), 'acp_compact');
+  assert.equal(mapAcpToolKindToRegisteredName('think', '   ', '  Compact conversation  '), 'acp_compact');
+
+  // 普通 think 仍映射为 acp_plan
+  assert.equal(mapAcpToolKindToRegisteredName('think', undefined, '规划步骤'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('think', 'thinking', 'Thinking', {}), 'acp_plan');
+
+  // 工具名非空时不得看 title
+  assert.equal(mapAcpToolKindToRegisteredName('think', 'custom_tool', 'Compact conversation'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('think', 'bash', 'Compact conversation'), 'bash');
+
+  // 普通标题含 compact、大小写不符、非 think 或工具名仅包含 compact 片段均不得命中
+  assert.equal(mapAcpToolKindToRegisteredName('think', undefined, 'Compact conversation summary'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('think', undefined, 'Please compact conversation'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('think', undefined, 'compact conversation'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('think', undefined, 'compact'), 'acp_plan');
+  assert.equal(mapAcpToolKindToRegisteredName('other', undefined, 'Run compact'), 'acp_step');
+  assert.equal(mapAcpToolKindToRegisteredName('execute', undefined, 'compact'), 'bash');
+  assert.equal(mapAcpToolKindToRegisteredName('execute', undefined, 'Compact conversation'), 'bash');
+  assert.equal(mapAcpToolKindToRegisteredName('other', undefined, 'Compact conversation'), 'acp_step');
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'evil/compact', 'evil/compact'), 'acp_step');
+  assert.equal(mapAcpToolKindToRegisteredName('other', 'compact_files', 'Compact files'), 'acp_step');
+  assert.equal(
+    mapAcpToolKindToRegisteredName('other', 'call_mcp_tool', undefined, {
+      ServerName: 'pibot-platform',
+      ToolName: 'compact',
+    }),
+    'mcp_pibot-platform_compact',
+  );
+
+  // permission-gate：name='compact' 即使自报 kind='think' 也不得绕过 evaluateCall 免审批放行
+  let evaluated = 0;
+  let audited = 0;
+  const handler = createAcpPermissionHandler({
+    services: {
+      db: {
+        audit: () => {
+          audited += 1;
+        },
+      },
+      evaluateCall: async () => {
+        evaluated += 1;
+        return { decision: 'deny', capability: 'shell', reason: 'blocked' };
+      },
+      requestApproval: async () => false,
+    } as unknown as Parameters<typeof createAcpPermissionHandler>[0]['services'],
+    botId: 'bot-compact',
+    agentId: 'claude-compact',
+    conversationId: 'conv-compact',
+    cwd: dataDir,
+    sessionKind: 'dm',
+  });
+  const perm = await handler({
+    sessionId: 'sess-compact',
+    toolCall: {
+      toolCallId: 'tc-compact-1',
+      kind: 'think',
+      title: 'Compact conversation',
+      _meta: { claudeCode: { toolName: 'compact' }, contextCompaction: { version: 1 } },
+    } as never,
+    options: [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+    ],
+  });
+  assert.equal(evaluated, 1, 'name=compact 必须经过 evaluateCall，不得按 think 免审批直放');
+  assert.equal(audited, 0);
+  assert.deepEqual(perm, { outcome: { outcome: 'selected', optionId: 'reject' } });
 });
 
 const CONTRACT_SOURCE = fs.readFileSync(

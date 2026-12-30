@@ -82,6 +82,7 @@ export const enChatTools = {
   'chat.tool.acpRun': "Delegate to ACP Agent",
   'chat.tool.acpStep': "Agent Step",
   'chat.tool.acpPlan': "Update Plan",
+  'chat.tool.acpCompact': "Compact Context",
   'chat.tool.acpAsk': "Ask User",
   'chat.tool.acpSubagent': "Call Subagent",
   'chat.tool.acpDelete': "Delete File",
