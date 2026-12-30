@@ -181,7 +181,7 @@ test('#1076 upload modal sends draftHash, handles 409 draft_changed by refreshin
     draftRefreshStatus = 404;
     await uploadAndClickApply(tree);
     text = textOf(tree.toJSON());
-    assert.ok(text.includes('请重新上传确认后再安装'), text);
+    assert.ok(text.includes('请重新导入确认后再安装'), text);
     assert.equal(tree.root.findAllByType('button').some((b: any) => b.props['data-kernel-plugin-upload-apply'] !== undefined && !b.props.disabled), false);
   } finally {
     await act(async () => { tree?.unmount(); });
@@ -534,7 +534,7 @@ test('#1093 upload modal sends draftHash on test and refreshes preview on 409/20
     draftRefreshStatus = 404;
     await clickTest();
     text = textOf(tree.toJSON());
-    assert.ok(text.includes('请重新上传确认后再安装'), text);
+    assert.ok(text.includes('请重新导入确认后再安装'), text);
     assert.equal(
       tree.root.findAllByType('button').some((b: any) => b.props['data-kernel-plugin-upload-test'] !== undefined),
       false,

@@ -29,6 +29,7 @@ import {
 } from './creator-state.js';
 import { withPluginLock } from './plugin-locks.js';
 import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile, testDraftLocked } from './creator-package.js';
+import { fetchGitHubPluginArchive } from './creator-github.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -74,6 +75,8 @@ export interface KernelPluginCreatorOptions {
   dryRunTimeoutMs?: number;
   npmInstallTimeoutMs?: number;
   runNpm?: NpmInstallRunner;
+  githubFetch?: typeof fetch;
+  githubTimeoutMs?: number;
   now?: () => number;
 }
 
@@ -92,6 +95,8 @@ export class KernelPluginCreatorService {
   private readonly dryRunTimeoutMs: number;
   private readonly npmInstallTimeoutMs: number;
   private readonly runNpm: NpmInstallRunner;
+  private readonly githubFetch?: typeof fetch;
+  private readonly githubTimeoutMs?: number;
   private readonly now: () => number;
 
   constructor(options: KernelPluginCreatorOptions) {
@@ -104,6 +109,8 @@ export class KernelPluginCreatorService {
     this.dryRunTimeoutMs = options.dryRunTimeoutMs ?? DRY_RUN_TIMEOUT_MS;
     this.npmInstallTimeoutMs = options.npmInstallTimeoutMs ?? DEFAULT_NPM_INSTALL_TIMEOUT_MS;
     this.runNpm = options.runNpm ?? defaultRunNpmInstall;
+    this.githubFetch = options.githubFetch;
+    this.githubTimeoutMs = options.githubTimeoutMs;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -728,6 +735,14 @@ export class KernelPluginCreatorService {
 
   importPackageZip(zipBytes: Buffer): Promise<KernelCreatorImportPackageResult> {
     return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
+  }
+  async importPackageFromGitHub(url: string): Promise<KernelCreatorImportPackageResult> {
+    const { zipBytes, source } = await fetchGitHubPluginArchive(url, { fetch: this.githubFetch, timeoutMs: this.githubTimeoutMs });
+    return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i), {
+      subdir: source.subdir,
+      missingManifestCode: 'missing_plugin_json',
+      source,
+    });
   }
   previewDraft(rawId: string): Promise<KernelCreatorImportPackageResult> {
     return buildDraftPreview(this.kernel, this.draftsDir, rawId, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));

@@ -7,6 +7,7 @@ import type {
 export type PackageModalPhase =
   | 'idle'
   | 'uploading'
+  | 'fetching'
   | 'preview'
   | 'testing'
   | 'applying'
@@ -32,7 +33,25 @@ export function describePackageError(err: unknown, fallback: string): string[] {
 }
 
 export function isPackageBusy(phase: PackageModalPhase): boolean {
-  return phase === 'uploading' || phase === 'testing' || phase === 'applying' || phase === 'installing_deps';
+  return (
+    phase === 'uploading'
+    || phase === 'fetching'
+    || phase === 'testing'
+    || phase === 'applying'
+    || phase === 'installing_deps'
+  );
+}
+
+export function formatPackageSource(
+  source: KernelCreatorImportPackageResult['source'],
+): { repo: string; ref: string; shortCommit: string; subdir?: string } | null {
+  if (!source || !source.repo || !source.commit) return null;
+  return {
+    repo: source.repo,
+    ref: source.ref,
+    shortCommit: source.commit.slice(0, 7),
+    ...(source.subdir ? { subdir: source.subdir } : {}),
+  };
 }
 
 /** Static validation `ok === false` hard-disables install. Safe mode does NOT block applyDraft (files can be installed). */

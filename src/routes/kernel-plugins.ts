@@ -46,6 +46,13 @@ const installDepsSchema = obj(
   { open: false },
 );
 
+const importGitHubSchema = obj(
+  {
+    url: str(),
+  },
+  { open: false },
+);
+
 const creatorSaveSchema = obj(
   {
     id: str(),
@@ -194,6 +201,21 @@ export function registerKernelPlugins(
         return c.json({ ok: false, error: error.message, code: error.code }, error.status);
       }
       return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'invalid_plugin_package' }, 400);
+    }
+  });
+
+  // Fetch public GitHub archive → static-validate into draft (zero plugin code execution). Apply stays on creator/apply.
+  app.post('/api/kernel-plugins/import-github', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const body = await parseJsonBody(c, importGitHubSchema);
+    try {
+      return c.json(await svc.importPackageFromGitHub(body.url));
+    } catch (error) {
+      if (error instanceof KernelPackageError) {
+        return c.json({ ok: false, error: error.message, code: error.code }, error.status);
+      }
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'github_fetch_failed' }, 502);
     }
   });
 

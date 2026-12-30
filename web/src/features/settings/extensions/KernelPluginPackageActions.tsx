@@ -5,6 +5,7 @@ import {
   applyKernelPluginDraft,
   exportKernelPluginZip,
   fetchKernelPluginDraftPreview,
+  importKernelPluginFromGitHub,
   importKernelPluginZip,
   installKernelPluginDeps,
   testKernelPluginDraft,
@@ -18,6 +19,7 @@ import {
   dependencyEntries,
   describeInstallDepsError,
   describePackageError,
+  formatPackageSource,
   hasApplyBackup,
   isApplyLiveLoadFailure,
   isPackageBusy,
@@ -90,9 +92,9 @@ export const KernelPluginUploadButton: React.FC<{
   const [applyDone, setApplyDone] = useState(false);
   const [applyNeedsRestart, setApplyNeedsRestart] = useState(false);
   const [depsPromptPhase, setDepsPromptPhase] = useState<'applied_need_deps' | 'apply_failed_deps'>('applied_need_deps');
+  const [githubUrl, setGithubUrl] = useState('');
 
-  const resetAndOpen = () => {
-    setPhase('idle');
+  const resetPreviewState = () => {
     setPreview(null);
     setErrorMessages([]);
     setTestOutcome(null);
@@ -101,6 +103,12 @@ export const KernelPluginUploadButton: React.FC<{
     setApplyDone(false);
     setApplyNeedsRestart(false);
     setDepsPromptPhase('applied_need_deps');
+  };
+
+  const resetAndOpen = () => {
+    setPhase('idle');
+    setGithubUrl('');
+    resetPreviewState();
     setOpen(true);
   };
 
@@ -109,20 +117,31 @@ export const KernelPluginUploadButton: React.FC<{
     event.target.value = '';
     if (!file || isPackageBusy(phase)) return;
     setPhase('uploading');
-    setPreview(null);
-    setErrorMessages([]);
-    setTestOutcome(null);
-    setApplyNotice(null);
-    setApplyDone(false);
-    setApplyNeedsRestart(false);
-    setDepsPromptPhase('applied_need_deps');
+    resetPreviewState();
     try {
       const result = await importKernelPluginZip(file);
-      setPreview(result);
+      const { source: _ignoreSource, ...zipPreview } = result;
+      setPreview(zipPreview);
       if (!result.ok && result.errors.length > 0) setErrorMessages([]);
       setPhase('preview');
     } catch (err) {
       setErrorMessages(describePackageError(err, t('kplug.pkg.uploadFail')));
+      setPhase('idle');
+    }
+  };
+
+  const handleFetchGitHub = async () => {
+    const trimmed = githubUrl.trim();
+    if (!trimmed || isPackageBusy(phase)) return;
+    setPhase('fetching');
+    resetPreviewState();
+    try {
+      const result = await importKernelPluginFromGitHub(trimmed);
+      setPreview(result);
+      if (!result.ok && result.errors.length > 0) setErrorMessages([]);
+      setPhase('preview');
+    } catch (err) {
+      setErrorMessages(describePackageError(err, t('kplug.pkg.githubFetchFail')));
       setPhase('idle');
     }
   };
@@ -150,7 +169,8 @@ export const KernelPluginUploadButton: React.FC<{
     setApplyNeedsRestart(false);
     try {
       const refreshed = await fetchKernelPluginDraftPreview(targetId);
-      setPreview(refreshed);
+      const { source: _staleSource, ...withoutStaleSource } = refreshed;
+      setPreview(withoutStaleSource);
       setErrorMessages([t('kplug.pkg.draftChangedRefreshed')]);
       setPhase('preview');
     } catch {
@@ -320,6 +340,7 @@ export const KernelPluginUploadButton: React.FC<{
   const testing = phase === 'testing';
   const installingDeps = phase === 'installing_deps';
   const deps = preview ? dependencyEntries(preview) : [];
+  const sourceInfo = formatPackageSource(preview?.source);
   const showApplyFooter = phase === 'preview' || phase === 'testing';
   const showDepsFooter = phase === 'applied_need_deps' || phase === 'apply_failed_deps' || phase === 'installing_deps';
 
@@ -409,22 +430,56 @@ export const KernelPluginUploadButton: React.FC<{
           }
         >
           <div className="space-y-3 text-xs" data-kernel-plugin-upload-modal="">
-            <div className="space-y-1.5">
-              <input
-                ref={inputRef}
-                type="file"
-                accept=".zip,application/zip"
-                disabled={busy}
-                onChange={(e) => void handleFileChange(e)}
-                data-kernel-plugin-upload-input=""
-                className="block w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-[var(--radius-sm)] file:border file:border-[var(--border-subtle)] file:bg-[var(--bg-surface)] file:px-2.5 file:py-1.5 file:text-xs file:text-[var(--text-primary)] file:cursor-pointer"
-              />
-              <p className="text-[11px] text-[var(--text-muted)]">{t('kplug.pkg.pickHint')}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5">
+                <div className="font-medium text-[var(--text-primary)]">{t('kplug.pkg.zipSourceTitle')}</div>
+                <input
+                  ref={inputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  disabled={busy}
+                  onChange={(e) => void handleFileChange(e)}
+                  data-kernel-plugin-upload-input=""
+                  className="block w-full text-xs text-[var(--text-secondary)] file:mr-2.5 file:rounded-[var(--radius-sm)] file:border file:border-[var(--border-subtle)] file:bg-[var(--bg-surface-2)] file:px-2.5 file:py-1 file:text-xs file:text-[var(--text-primary)] file:cursor-pointer disabled:opacity-50"
+                />
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{t('kplug.pkg.pickHint')}</p>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleFetchGitHub();
+                }}
+                data-kernel-plugin-github-form=""
+                className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-1.5"
+              >
+                <div className="font-medium text-[var(--text-primary)]">{t('kplug.pkg.githubSourceTitle')}</div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="url"
+                    value={githubUrl}
+                    disabled={busy}
+                    onChange={(e) => setGithubUrl(e.target.value)}
+                    placeholder={t('kplug.pkg.githubPlaceholder')}
+                    data-kernel-plugin-github-input=""
+                    className="min-w-0 flex-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy || !githubUrl.trim()}
+                    data-kernel-plugin-github-fetch=""
+                    className="shrink-0 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2.5 py-1 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                  >
+                    {t('kplug.pkg.githubFetchBtn')}
+                  </button>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{t('kplug.pkg.githubHint')}</p>
+              </form>
             </div>
 
-            {phase === 'uploading' && (
+            {(phase === 'uploading' || phase === 'fetching') && (
               <div role="status" className="rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[var(--text-secondary)]">
-                {t('kplug.pkg.uploading')}
+                {phase === 'fetching' ? t('kplug.pkg.githubFetching') : t('kplug.pkg.uploading')}
               </div>
             )}
 
@@ -463,6 +518,12 @@ export const KernelPluginUploadButton: React.FC<{
                   </div>
                 )}
                 <div className="text-[11px] text-[var(--text-muted)] space-y-0.5 font-mono">
+                  {sourceInfo && (
+                    <div data-kernel-plugin-upload-source="" className="break-all">
+                      {t('kplug.pkg.sourceLabel')}: {sourceInfo.repo} @ {sourceInfo.ref} ({sourceInfo.shortCommit})
+                      {sourceInfo.subdir ? ` · ${t('kplug.pkg.sourceSubdir')}: ${sourceInfo.subdir}` : ''}
+                    </div>
+                  )}
                   <div>{t('kplug.pkg.entryLabel')}: {preview.manifest?.entry ?? '—'}</div>
                   {preview.manifest?.clientEntry && (
                     <div>{t('kplug.pkg.clientLabel')}: {preview.manifest.clientEntry}</div>
