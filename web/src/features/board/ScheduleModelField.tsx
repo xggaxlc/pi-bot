@@ -1,14 +1,17 @@
 import React, { useId } from 'react';
 import { AlertTriangle, ChevronDown } from 'lucide-react';
 import { matchAcpModel, pinnedAcpModelName } from '../../../../src/contracts/acp-model-identity.js';
+import { resolveThinkingValue } from '../../../../src/contracts/acp.js';
 import type { AcpAgentStatus, AcpOptionChoiceView, BotConfig, ModelInfo, ThinkingLevel } from '../../types';
 import { SettingsModelPicker } from '../../components/SettingsModelPicker';
 import { useSlice } from '../../store/useStore';
+import { parseGlobalDefault } from '../../lib/modelSelectorState';
 import {
   THINKING_ORDER,
   clampToModel,
   formatThinkingLabel,
   getThinkingLabel,
+  middleLevel,
   thinkingLevelsOf,
 } from '../../lib/modelThinking';
 import { useI18n } from '../../lib/i18n';
@@ -38,7 +41,282 @@ export function formatScheduleModelSummary(
   return t('ws.sched.modelFollowBot');
 }
 
+export type ScheduleEffectiveModelSource = 'schedule' | 'bot' | 'global' | 'none';
+
+export interface ResolveScheduleEffectiveModelParams {
+  schedule: ScheduleModelSummaryTarget;
+  bot?: BotConfig | null;
+  availableModels?: readonly ModelInfo[];
+  acpAgents?: readonly AcpAgentStatus[];
+  globalDefaultModel?: string | null;
+}
+
+export interface ResolvedScheduleModel {
+  model?: { provider: string; modelId: string };
+  /** 优先目录 name（ACP 优先 modelName / acpModelPin / 目录 name），否则 provider/modelId（ACP 回退 id）。 */
+  modelDisplay: string;
+  /** 完整引用文本（供 title tooltip 或详情次行展示）。 */
+  modelRefText: string;
+  /** 生效思考等级；未知（目录缺失且无显式配置）或模型不支持思考时为 undefined。 */
+  thinkingLevel?: ThinkingLevel;
+  modelSource: ScheduleEffectiveModelSource;
+  thinkingSource: 'schedule' | 'bot' | 'auto' | 'none';
+  /** 任务覆写是否真的生效：被模型能力丢弃的思考覆写不算。 */
+  hasOverride: boolean;
+  isAcp: boolean;
+  thinkingUnsupported: boolean;
+}
+
 const VALID_THINKING_SET = new Set<string>(THINKING_ORDER);
+
+function toValidThinkingLevel(raw: string | undefined): ThinkingLevel | undefined {
+  const normalized = (raw ?? '').trim().toLowerCase();
+  return VALID_THINKING_SET.has(normalized) ? (normalized as ThinkingLevel) : undefined;
+}
+
+/**
+ * 与后端 `ModelManager.defaultModelRef` 同序：完整 `provider/id` → 裸 id。目录已加载却找不到时后端会改用
+ * 环境变量或自动挑选，前端算不出结果，返回 `undefined` 走占位；仅订阅类引用后端会原样保留。
+ */
+function resolveGlobalDefaultRef(
+  value: string | null | undefined,
+  models: readonly ModelInfo[],
+): { provider: string; modelId: string } | undefined {
+  const configured = (value ?? '').trim();
+  if (!configured) return undefined;
+  const hit =
+    models.find((m) => `${m.provider}/${m.id}` === configured) ?? models.find((m) => m.id === configured);
+  if (hit) return { provider: hit.provider, modelId: hit.id };
+  const keepsRawRef = models.length === 0 || /^(?:chatgpt-subscription|openai-codex)\//.test(configured);
+  return keepsRawRef ? parseGlobalDefault(configured) : undefined;
+}
+
+/**
+ * 与后端 `src/runtime/routine-model.ts` / `effectiveThinkingLevel` 对齐的生效模型与思考等级推导。
+ * - 原生 Bot：模型 = 任务覆写 → Bot `model` → 全局 `model.default`；思考 = 任务覆写 → Bot → 目录支持档位中间档并 clamp。
+ *   目录拿不到且无显式思考等级时返回 `thinkingLevel: undefined`，避免捏造档位。
+ * - ACP Bot：模型 = 任务覆写 → Bot `acpModel`（优先 `modelName`/`acpModelPin`/目录 `name`，回退 id）；
+ *   思考按 `resolveThinkingValue` 对齐并回退 Bot `acpThinkingLevel`。
+ */
+export function resolveScheduleEffectiveModel(
+  params: ResolveScheduleEffectiveModelParams,
+): ResolvedScheduleModel {
+  const { schedule, bot = null, availableModels = [], acpAgents = [], globalDefaultModel } = params;
+  const acpAgentId = bot?.acpAgentId?.trim() || '';
+
+  if (acpAgentId) {
+    const expectedProvider = `acp:${acpAgentId}`;
+    const acpStatus = acpAgents.find((a) => a.id === acpAgentId);
+    const acpModels = acpStatus?.models ?? [];
+    const agentThinkingLevels = acpStatus?.thinkingLevels ?? [];
+
+    let model: { provider: string; modelId: string } | undefined;
+    let modelDisplay = '';
+    let modelRefText = '';
+    let modelSource: ScheduleEffectiveModelSource = 'none';
+    let matchedEntry: AcpOptionChoiceView | undefined;
+
+    if (schedule.model) {
+      model = schedule.model;
+      modelSource = 'schedule';
+      if (schedule.model.provider === expectedProvider) {
+        const match = matchAcpModel(acpModels, schedule.model.modelId, schedule.modelName);
+        matchedEntry = match ? acpModels.find((m) => m.id === match.id) : undefined;
+        const effectiveId = matchedEntry?.id ?? schedule.model.modelId;
+        modelDisplay = schedule.modelName?.trim() || matchedEntry?.name?.trim() || schedule.model.modelId;
+        modelRefText = `${schedule.model.provider}/${effectiveId}`;
+      } else {
+        modelDisplay = schedule.modelName?.trim() || `${schedule.model.provider}/${schedule.model.modelId}`;
+        modelRefText = `${schedule.model.provider}/${schedule.model.modelId}`;
+      }
+    } else {
+      const botModelId = bot?.acpModel?.trim() || '';
+      const statusModelId = acpStatus?.defaultModel?.trim() || acpStatus?.initialModel?.trim() || '';
+      const effectiveId = botModelId || statusModelId;
+      const botPinnedName = botModelId && bot ? pinnedAcpModelName(bot) : undefined;
+      if (effectiveId) {
+        const match = matchAcpModel(acpModels, effectiveId, botPinnedName);
+        matchedEntry = match ? acpModels.find((m) => m.id === match.id) : undefined;
+        const resolvedId = matchedEntry?.id ?? effectiveId;
+        model = { provider: expectedProvider, modelId: resolvedId };
+        modelSource = 'bot';
+        modelDisplay = botPinnedName || matchedEntry?.name?.trim() || effectiveId;
+        modelRefText = `${expectedProvider}/${resolvedId}`;
+      }
+    }
+
+    const modelHasNoThinking =
+      matchedEntry?.thinkingLevels !== undefined && matchedEntry.thinkingLevels.length === 0;
+    const supportedThinking =
+      matchedEntry?.thinkingLevels !== undefined ? matchedEntry.thinkingLevels : agentThinkingLevels;
+    const alignAcpThinking = (candidate: string | undefined): ThinkingLevel | undefined => {
+      if (!candidate) return undefined;
+      if (supportedThinking.length > 0) {
+        return toValidThinkingLevel(resolveThinkingValue(candidate, supportedThinking));
+      }
+      return toValidThinkingLevel(candidate);
+    };
+
+    let thinkingLevel: ThinkingLevel | undefined;
+    let thinkingSource: ResolvedScheduleModel['thinkingSource'] = 'none';
+    if (!modelHasNoThinking) {
+      const baseThinkingRaw = bot?.acpThinkingLevel?.trim() || acpStatus?.defaultThinkingLevel?.trim() || '';
+      if (schedule.thinkingLevel) {
+        const alignedOverride = alignAcpThinking(schedule.thinkingLevel);
+        if (alignedOverride) {
+          thinkingLevel = alignedOverride;
+          thinkingSource = 'schedule';
+        } else {
+          const baseAligned = alignAcpThinking(baseThinkingRaw);
+          thinkingLevel = baseAligned;
+          thinkingSource = baseAligned ? 'bot' : 'none';
+        }
+      } else {
+        const baseAligned = alignAcpThinking(baseThinkingRaw);
+        thinkingLevel = baseAligned;
+        thinkingSource = baseAligned ? 'bot' : 'none';
+      }
+    }
+
+    return {
+      model,
+      modelDisplay,
+      modelRefText,
+      thinkingLevel,
+      modelSource,
+      thinkingSource,
+      hasOverride: modelSource === 'schedule' || thinkingSource === 'schedule',
+      isAcp: true,
+      thinkingUnsupported: modelHasNoThinking,
+    };
+  }
+
+  let model: { provider: string; modelId: string } | undefined;
+  let modelSource: ScheduleEffectiveModelSource = 'none';
+  if (schedule.model) {
+    model = schedule.model;
+    modelSource = 'schedule';
+  } else if (bot?.model) {
+    model = bot.model;
+    modelSource = 'bot';
+  } else {
+    const globalRef = resolveGlobalDefaultRef(globalDefaultModel, availableModels);
+    if (globalRef) {
+      model = globalRef;
+      modelSource = 'global';
+    }
+  }
+
+  const modelObj = model
+    ? availableModels.find((m) => m.provider === model.provider && m.id === model.modelId)
+    : undefined;
+  const modelRefText = model ? `${model.provider}/${model.modelId}` : '';
+  const modelDisplay = model
+    ? (schedule.model && schedule.modelName?.trim()) || modelObj?.name?.trim() || modelRefText
+    : '';
+
+  const requested = schedule.thinkingLevel ?? bot?.thinkingLevel;
+  const requestedSource: ResolvedScheduleModel['thinkingSource'] = schedule.thinkingLevel
+    ? 'schedule'
+    : bot?.thinkingLevel
+      ? 'bot'
+      : 'auto';
+
+  let thinkingLevel: ThinkingLevel | undefined;
+  let thinkingSource: ResolvedScheduleModel['thinkingSource'] = 'none';
+  let thinkingUnsupported = false;
+  if (modelObj) {
+    if (modelObj.thinkingLevels.length === 0) {
+      thinkingUnsupported = true;
+    } else {
+      thinkingLevel = clampToModel(requested ?? middleLevel(modelObj.thinkingLevels), modelObj.thinkingLevels);
+      thinkingSource = requestedSource;
+    }
+  } else if (requested) {
+    thinkingLevel = requested;
+    thinkingSource = requestedSource;
+  }
+
+  return {
+    model,
+    modelDisplay,
+    modelRefText,
+    thinkingLevel,
+    modelSource,
+    thinkingSource,
+    hasOverride: modelSource === 'schedule' || thinkingSource === 'schedule',
+    isAcp: false,
+    thinkingUnsupported,
+  };
+}
+
+/** 卡片与详情弹窗共用的生效模型展示文本、来源标签与 tooltip。 */
+export function formatResolvedScheduleModel(
+  resolved: ResolvedScheduleModel,
+  t: ReturnType<typeof useI18n>['t'],
+): {
+  summary: string;
+  compact: string;
+  baseModelLabel: string;
+  thinkingLabel: string;
+  sourceTag: string | null;
+  sourceDetail: string;
+  tooltip: string;
+} {
+  const placeholder = resolved.isAcp ? t('ws.sched.modelFollowBot') : t('ws.schedSec.modelFollowGlobal');
+  const baseModelLabel = resolved.modelDisplay || placeholder;
+  const thinkingLabel = resolved.thinkingLevel
+    ? formatThinkingLabel(resolved.thinkingLevel)
+    : !resolved.thinkingUnsupported && resolved.modelDisplay
+      ? t('common.auto')
+      : '';
+
+  const compact = thinkingLabel ? `${baseModelLabel} · ${thinkingLabel}` : baseModelLabel;
+  const summary = thinkingLabel
+    ? t('ws.sched.modelWithThinking', { model: baseModelLabel, level: thinkingLabel })
+    : baseModelLabel;
+
+  let sourceTag: string | null = null;
+  let sourceDetail: string;
+  if (resolved.hasOverride) {
+    sourceTag = t('ws.schedSec.modelTagPinned');
+    if (resolved.modelSource === 'schedule' && resolved.thinkingSource === 'schedule') {
+      sourceDetail = t('ws.schedSec.modelTagPinned');
+    } else if (resolved.modelSource === 'schedule') {
+      sourceDetail = t('ws.schedSec.modelTitlePinnedModel');
+    } else if (resolved.modelSource === 'global' || (resolved.modelSource === 'none' && !resolved.isAcp)) {
+      sourceDetail = t('ws.schedSec.modelTitlePinnedThinkingGlobal');
+    } else {
+      sourceDetail = t('ws.schedSec.modelTitlePinnedThinkingBot');
+    }
+  } else if (resolved.modelSource === 'bot') {
+    sourceTag = t('ws.schedSec.modelTagFollowBot');
+    sourceDetail = t('ws.sched.modelFollowBot');
+  } else if (resolved.modelSource === 'global') {
+    sourceTag = t('ws.schedSec.modelTagFollowGlobal');
+    sourceDetail = t('ws.schedSec.modelFollowGlobal');
+  } else {
+    sourceDetail = placeholder;
+  }
+
+  const tooltipParts = [summary];
+  if (resolved.modelRefText && resolved.modelRefText !== resolved.modelDisplay) {
+    tooltipParts.push(resolved.modelRefText);
+  }
+  if (sourceTag !== null) {
+    tooltipParts.push(sourceDetail);
+  }
+
+  return {
+    summary,
+    compact,
+    baseModelLabel,
+    thinkingLabel,
+    sourceTag,
+    sourceDetail,
+    tooltip: tooltipParts.join(' · '),
+  };
+}
 
 /** 过滤并归一化 ACP 思考选项为后端接受的小写 ThinkingLevel，按 id 去重。 */
 export function normalizeAcpThinkingOptions(

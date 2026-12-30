@@ -220,6 +220,13 @@ export const zhHantWorkspacePanels = {
   'ws.schedSec.runningAt': "{time} 執行中",
   'ws.schedSec.lastTriggeredRange': "最近觸發：{countdown}（{time}）",
   'ws.schedSec.runningInlineSpaced': " · 執行中",
+  'ws.schedSec.modelFollowGlobal': "跟隨全域預設",
+  'ws.schedSec.modelTagPinned': "任務指定",
+  'ws.schedSec.modelTagFollowBot': "跟隨 Bot",
+  'ws.schedSec.modelTagFollowGlobal': "跟隨全域",
+  'ws.schedSec.modelTitlePinnedModel': "任務指定模型",
+  'ws.schedSec.modelTitlePinnedThinkingBot': "思考等級由任務指定 · 模型跟隨 Bot 預設",
+  'ws.schedSec.modelTitlePinnedThinkingGlobal': "思考等級由任務指定 · 模型跟隨全域預設",
   'ws.subagent.subtitleWithBot': "{name} 的平行子任務",
   'ws.subagent.subtitleAnon': "平行子任務",
 } as const;

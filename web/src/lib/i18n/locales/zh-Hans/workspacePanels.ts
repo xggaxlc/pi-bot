@@ -220,6 +220,13 @@ export const zhHansWorkspacePanels = {
   'ws.schedSec.runningAt': "{time} 执行中",
   'ws.schedSec.lastTriggeredRange': "最近触发：{countdown}（{time}）",
   'ws.schedSec.runningInlineSpaced': " · 执行中",
+  'ws.schedSec.modelFollowGlobal': "跟随全局默认",
+  'ws.schedSec.modelTagPinned': "任务指定",
+  'ws.schedSec.modelTagFollowBot': "跟随 Bot",
+  'ws.schedSec.modelTagFollowGlobal': "跟随全局",
+  'ws.schedSec.modelTitlePinnedModel': "任务指定模型",
+  'ws.schedSec.modelTitlePinnedThinkingBot': "思考等级由任务指定 · 模型跟随 Bot 默认",
+  'ws.schedSec.modelTitlePinnedThinkingGlobal': "思考等级由任务指定 · 模型跟随全局默认",
   'ws.subagent.subtitleWithBot': "{name} 的并行子任务",
   'ws.subagent.subtitleAnon': "并行子任务",
 } as const;

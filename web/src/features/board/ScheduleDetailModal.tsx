@@ -15,9 +15,10 @@ import {
   Play,
   Square,
 } from 'lucide-react';
-import type { BotConfig, ScheduledTask } from '../../types';
+import type { AcpAgentStatus, BotConfig, ModelInfo, ScheduledTask } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { copyText } from '../../lib/clipboard';
+import { useSlice } from '../../store/useStore';
 import { Button } from '../../ui/Button';
 import { DialogShell } from '../../ui/DialogShell';
 import { Surface } from '../../ui/Surface';
@@ -27,7 +28,10 @@ import {
   formatShortScheduleTime,
   resolveScheduleVisualState,
 } from './scheduleCardHelpers';
-import { formatScheduleModelSummary } from './ScheduleModelField';
+import {
+  formatResolvedScheduleModel,
+  resolveScheduleEffectiveModel,
+} from './ScheduleModelField';
 import { useDetailNow } from './useDetailNow';
 import { useI18n } from '../../lib/i18n';
 
@@ -36,6 +40,10 @@ export interface ScheduleDetailModalProps {
   onOpenChange: (open: boolean) => void;
   schedule: ScheduledTask | null;
   bot?: BotConfig | null;
+  /** 可选覆盖（供 SSR 单测无 store 时注入）。 */
+  availableModels?: readonly ModelInfo[];
+  acpAgents?: readonly AcpAgentStatus[];
+  globalDefaultModel?: string | null;
   onEdit?: (schedule: ScheduledTask) => void;
   onOpenRuns?: (schedule: ScheduledTask) => void;
   onToggleEnabled?: (schedule: ScheduledTask, enabled: boolean) => Promise<void>;
@@ -55,6 +63,9 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   onOpenChange,
   schedule,
   bot = null,
+  availableModels: modelsProp,
+  acpAgents: acpAgentsProp,
+  globalDefaultModel: globalDefaultProp,
   onEdit,
   onOpenRuns,
   onToggleEnabled,
@@ -62,6 +73,17 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   onCancelRun,
 }) => {
   const { t } = useI18n();
+  const storeModels = useSlice((state) => state.session.models);
+  const storeAcpAgents = useSlice((state) => state.session.acpAgents);
+  const rawGlobalDefault = useSlice((state) => state.session.globalSettings['model.default']);
+  const availableModels = modelsProp ?? storeModels;
+  const acpAgents = acpAgentsProp ?? storeAcpAgents;
+  const globalDefaultModel =
+    globalDefaultProp !== undefined
+      ? globalDefaultProp
+      : typeof rawGlobalDefault === 'string'
+        ? rawGlobalDefault
+        : undefined;
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copyFailedPrompt, setCopyFailedPrompt] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -87,6 +109,14 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
   const { state, label: statusLabel } = resolveScheduleVisualState(schedule);
   const isRunning = state === 'running';
   const deliverOption = describeScheduleDeliver(schedule.deliver);
+  const resolvedModel = resolveScheduleEffectiveModel({
+    schedule,
+    bot,
+    availableModels,
+    acpAgents,
+    globalDefaultModel,
+  });
+  const modelDisplay = formatResolvedScheduleModel(resolvedModel, t);
   const hasFailure = (schedule.lastStatus === 'failed' || schedule.lastStatus === 'timeout') && Boolean(schedule.lastError);
 
   const statusBadgeClass =
@@ -381,14 +411,36 @@ export const ScheduleDetailModal: React.FC<ScheduleDetailModalProps> = ({
             </div>
           </div>
 
-          <div className="space-y-0.5 min-w-0 sm:col-span-2">
+          <div className="space-y-0.5 min-w-0 sm:col-span-2" data-schedule-detail-model="">
             <div className="flex items-center gap-1 text-[10.5px] text-[var(--text-muted)]">
               <Cpu className="w-3 h-3 shrink-0" />
               <span>{t('ws.sched.modelLabel')}</span>
             </div>
-            <div className="font-medium text-[var(--text-primary)] break-words">
-              {formatScheduleModelSummary(schedule, t)}
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span
+                className="font-medium text-[var(--text-primary)] break-words"
+                title={resolvedModel.modelRefText || undefined}
+              >
+                {modelDisplay.summary}
+              </span>
+              {modelDisplay.sourceTag && (
+                <span
+                  title={modelDisplay.sourceDetail}
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] leading-none whitespace-nowrap ${
+                    resolvedModel.hasOverride
+                      ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] font-medium text-[var(--text-secondary)]'
+                      : 'bg-[var(--bg-surface-2)] text-[var(--text-muted)]'
+                  }`}
+                >
+                  {modelDisplay.sourceDetail}
+                </span>
+              )}
             </div>
+            {resolvedModel.modelRefText && resolvedModel.modelRefText !== resolvedModel.modelDisplay && (
+              <div className="text-[10.5px] font-mono text-[var(--text-muted)] break-all">
+                {resolvedModel.modelRefText}
+              </div>
+            )}
           </div>
         </section>
 
