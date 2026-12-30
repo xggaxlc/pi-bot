@@ -26,7 +26,7 @@ import { dailyBackupStampOf, pruneDailyDir } from './prune.js';
 import { parseDailyBackupState } from './state.js';
 import { sweepExpiredTrash, sweepKernelPluginsTrashNow } from './sweeps.js';
 import { readBackupRetentionCounts } from '../../domain/settings.js';
-import { prepareDailyBackupSpace } from '../backup-space.js';
+import { formatSpaceBytes, prepareDailyBackupSpace } from '../backup-space.js';
 import { TarError, botsTarArgs, listTar, runTar } from './tar.js';
 import type { BotsArchive, DailyBackupState, UploadsOmittedReason } from './types.js';
 
@@ -316,7 +316,11 @@ export class MaintenanceService {
           includesUploads: state?.includesUploads,
           ...(state?.uploadsOmittedReason ? { uploadsOmittedReason: state.uploadsOmittedReason } : {}),
           errorCode: 'insufficient_space',
-          space: { requiredBytes: space.requiredBytes, freeBytes: space.freeBytes ?? 0 },
+          space: {
+            requiredBytes: space.requiredBytes,
+            freeBytes: space.freeBytes ?? 0,
+            maxFreeAfterCleanup: space.maxFreeAfterCleanup ?? space.freeBytes ?? 0,
+          },
         });
         return result;
       }
@@ -518,9 +522,9 @@ export class MaintenanceService {
     const free = this.freeBytes();
     let degraded: string | undefined = forceDegradedReason;
     if (!degraded && free !== undefined && free < estimated * DISK_FREE_MULTIPLIER) {
-      degraded = `磁盘剩余空间不足（剩 ${free} 字节，预计归档 ${estimated} 字节，需要 ${DISK_FREE_MULTIPLIER} 倍余量）`;
+      degraded = `磁盘剩余空间不足（剩 ${formatSpaceBytes(free)}，预计归档 ${formatSpaceBytes(estimated)}，需要 ${DISK_FREE_MULTIPLIER} 倍余量）`;
     } else if (!degraded && quotaBytes > 0 && sizes.withoutUploads > limitBytes) {
-      degraded = `bots 目录（不含 uploads）${sizes.withoutUploads} 字节，超过配额 ${usage.quotaMb} MB 的 ${Math.round(
+      degraded = `bots 目录（不含 uploads）${formatSpaceBytes(sizes.withoutUploads)}，超过配额 ${usage.quotaMb} MB 的 ${Math.round(
         UPLOADS_ARCHIVE_MAX_RATIO * 100,
       )}%`;
     }
@@ -588,10 +592,10 @@ export class MaintenanceService {
           ? `uploads 已占配额 ${usage.quotaMb} MB 的 ${Math.round(ratio * 100)}%（超过 ${Math.round(
               UPLOADS_ARCHIVE_MAX_RATIO * 100,
             )}%），本次只备元数据，不含上传文件`
-          : `bots 目录合计 ${sizes.total} 字节，占配额 ${usage.quotaMb} MB 的 ${Math.round(
+          : `bots 目录合计 ${formatSpaceBytes(sizes.total)}，占配额 ${usage.quotaMb} MB 的 ${Math.round(
               botsRatio * 100,
             )}%（超过 ${Math.round(UPLOADS_ARCHIVE_MAX_RATIO * 100)}%），本次不含上传文件`
-        : `本次备份不包含上传文件（uploads 合计 ${usage.totalBytes} 字节，超过 ${Math.round(
+        : `本次备份不包含上传文件（uploads 合计 ${formatSpaceBytes(usage.totalBytes)}，超过 ${Math.round(
             this.uploadsArchiveMaxBytes / (1024 * 1024),
           )} MB 归档上限），这些文件没有其他备份`
       : undefined;

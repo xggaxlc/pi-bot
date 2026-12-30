@@ -62,6 +62,7 @@ export const DataTab: React.FC<DataTabProps> = ({
   const attachmentSpecs = specs.filter((spec) => spec.key.startsWith('uploads.'));
   const backupSpecs = specs.filter((spec) => spec.key === 'backup.dailyKeep' || spec.key === 'backup.upgradeKeep');
   const spaceSkip = backupState?.errorCode === 'insufficient_space' && backupState.space ? backupState.space : null;
+  const spaceSkipMaxFree = spaceSkip ? (spaceSkip.maxFreeAfterCleanup ?? spaceSkip.freeBytes) : 0;
   return (
   <SettingsPageStack>
     <div className="py-5 first:pt-0 space-y-4">
@@ -172,6 +173,8 @@ export const DataTab: React.FC<DataTabProps> = ({
             {t('settings.data.backupSkippedSpace', {
               required: formatUsageBytes(spaceSkip.requiredBytes),
               free: formatUsageBytes(spaceSkip.freeBytes),
+              maxFree: formatUsageBytes(spaceSkipMaxFree),
+              shortfall: formatUsageBytes(Math.max(0, spaceSkip.requiredBytes - spaceSkipMaxFree)),
             })}
           </p>
         ) : backupState.note ? (

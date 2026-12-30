@@ -43,6 +43,10 @@ export const BackupManageSection: React.FC<BackupManageSectionProps> = ({
   const [pendingDelete, setPendingDelete] = useState<BackupSetInfo | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const latestRemainingCount =
+    pendingDelete && backupList
+      ? backupList.backups.filter((b) => b.type === pendingDelete.type && b.timestamp !== pendingDelete.timestamp).length
+      : 0;
 
   const typeLabel = (type: BackupType): string => {
     const key = BACKUP_TYPE_KEY[type] ?? BACKUP_TYPE_KEY.daily;
@@ -218,7 +222,9 @@ export const BackupManageSection: React.FC<BackupManageSectionProps> = ({
             </p>
             {pendingDelete?.isLatest && (
               <p className="font-medium text-amber-700 dark:text-amber-300" data-testid="delete-latest-warning">
-                {t('settings.data.deleteLatestWarning')}
+                {latestRemainingCount === 0
+                  ? t('settings.data.deleteOnlyBackupWarning')
+                  : t('settings.data.deleteLatestWarning', { count: latestRemainingCount })}
               </p>
             )}
             {deleteError && (

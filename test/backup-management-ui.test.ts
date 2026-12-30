@@ -166,13 +166,21 @@ test('备份列表交互：单份删除先弹确认；删非最近一份无额�
   assert.equal(hctl.calls.length, 0);
   assert.doesNotMatch(hctl.dialogText(), /删除这份备份？/);
 
-  // 点最近一份（第 1 行，isLatest）：额外警告出现。
+  // 点最近一份（第 1 行，isLatest，同类型还剩 1 份更早备份）：额外提醒失去最新恢复点，而非误报「没有备份」。
   await hctl.click(hctl.rowButtons()[0]);
-  const warn = hctl.tree.root.findAll((n: any) => n.props?.['data-testid'] === 'delete-latest-warning');
+  let warn = hctl.tree.root.findAll((n: any) => n.props?.['data-testid'] === 'delete-latest-warning');
   assert.equal(warn.length, 1, '删除最近一份必须显示额外提醒');
-  assert.match(nodeText(warn[0]), /删除后该类型没有可用备份/);
+  assert.match(nodeText(warn[0]), /这是该类型最近的一份备份/);
+  assert.match(nodeText(warn[0]), /还剩 1 份更早的备份/);
 
-  // 确认删除：才调用 onDeleteBackup，携带 type 与 timestamp（不传路径）。
+  // 点 upgrade 最近一份（该类型只有 1 份）：额外提醒删除后该类型没有可用备份。
+  await hctl.click(hctl.rowButtons()[2]);
+  warn = hctl.tree.root.findAll((n: any) => n.props?.['data-testid'] === 'delete-latest-warning');
+  assert.equal(warn.length, 1);
+  assert.match(nodeText(warn[0]), /这是该类型唯一的一份备份，删除后该类型没有可用备份/);
+
+  // 切回 daily 最近一份再确认删除：才调用 onDeleteBackup，携带 type 与 timestamp（不传路径）。
+  await hctl.click(hctl.rowButtons()[0]);
   await hctl.click(hctl.footerButton('删除'));
   assert.deepEqual(hctl.calls, [{ type: 'daily', timestamp: '2026-12-29T03-00-00-000Z' }]);
 });
@@ -220,7 +228,11 @@ test('备份管理三语 i18n（简中 / 繁中 / 英文）文案各自正确渲
   await hctl.click(hctl.rowButtons()[0]);
   const enDialog = nodeText(hctl.tree.root);
   assert.match(enDialog, /Delete this backup\?/);
-  assert.match(enDialog, /this type has no available backups/);
+  assert.match(enDialog, /most recent backup of its type/);
+
+  // 英文下打开该类型唯一一份的删除确认框。
+  await hctl.click(hctl.rowButtons()[2]);
+  assert.match(nodeText(hctl.tree.root), /this type has no available backups/);
 });
 
 test('DataTab：空间跳过与备份失败分别显示原因，保留份数放在备份管理而非附件存储下', async () => {
@@ -250,7 +262,7 @@ test('DataTab：空间跳过与备份失败分别显示原因，保留份数放�
         attemptAt: 1_700_000_100_000,
         note: '磁盘空间不足，本次每日备份已跳过',
         errorCode: 'insufficient_space',
-        space: { requiredBytes: 3 * GB + 512 * MB, freeBytes: 200 * MB },
+        space: { requiredBytes: 3 * GB + 512 * MB, freeBytes: 200 * MB, maxFreeAfterCleanup: 900 * MB },
         includesUploads: true,
         retention: { keep: 3 },
       },
@@ -259,6 +271,9 @@ test('DataTab：空间跳过与备份失败分别显示原因，保留份数放�
   assert.match(skipHtml, /data-testid="backup-space-skip-reason"/);
   assert.match(skipHtml, /需要 3\.5 GB/);
   assert.match(skipHtml, /200 MB/);
+  assert.match(skipHtml, /最多可清理到 900 MB/);
+  assert.match(skipHtml, /还差 2\.6 GB/);
+  assert.doesNotMatch(skipHtml, /\d{6,}\s*字节/, '界面空间提示不得出现原始字节数');
 
   const failHtml = await renderUi(
     h(DataTab, {

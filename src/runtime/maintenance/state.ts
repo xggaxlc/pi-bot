@@ -11,10 +11,17 @@ export function parseDailyBackupState(raw: Partial<DailyBackupState> | null): Da
       : undefined;
   const errorCode =
     raw.errorCode === 'backup_failed' || raw.errorCode === 'insufficient_space' ? raw.errorCode : undefined;
-  const spaceRaw = raw.space as Partial<{ requiredBytes: number; freeBytes: number }> | undefined;
+  const spaceRaw = raw.space as Partial<{ requiredBytes: number; freeBytes: number; maxFreeAfterCleanup: number }> | undefined;
   const space =
     spaceRaw && typeof spaceRaw === 'object' && typeof spaceRaw.requiredBytes === 'number' && typeof spaceRaw.freeBytes === 'number'
-      ? { requiredBytes: spaceRaw.requiredBytes, freeBytes: spaceRaw.freeBytes }
+      ? {
+          requiredBytes: spaceRaw.requiredBytes,
+          freeBytes: spaceRaw.freeBytes,
+          maxFreeAfterCleanup:
+            typeof spaceRaw.maxFreeAfterCleanup === 'number' && Number.isFinite(spaceRaw.maxFreeAfterCleanup)
+              ? spaceRaw.maxFreeAfterCleanup
+              : spaceRaw.freeBytes,
+        }
       : undefined;
   return {
     at: typeof raw.at === 'number' ? raw.at : null,

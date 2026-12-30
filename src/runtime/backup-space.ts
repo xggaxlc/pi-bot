@@ -8,6 +8,15 @@ import type { ScannedBackupSet } from './backup-inventory.js';
 const log = createLogger('backup-space');
 
 export const ONE_GB_BYTES = 1024 * 1024 * 1024;
+const ONE_MB_BYTES = 1024 * 1024;
+
+/** Human-readable size for user-facing backup space messages (GB / MB, never raw byte counts). */
+export function formatSpaceBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  if (bytes >= ONE_GB_BYTES) return `${Math.round((bytes / ONE_GB_BYTES) * 10) / 10} GB`;
+  return `${Math.max(0.1, Math.round((bytes / ONE_MB_BYTES) * 10) / 10)} MB`;
+}
+
 /** Safety margin ratio on top of the estimated backup size; the margin is max(1 GB, 10% of estimate). */
 export const SPACE_MARGIN_RATIO = 0.1;
 
@@ -115,6 +124,11 @@ interface CleanupAttempt {
   enough: boolean;
   /** Free bytes after this cleanup (initial `freeBytes` + bytes actually unlinked). */
   freeAfterBytes: number;
+  /**
+   * Estimated free bytes if every eligible old backup candidate were deleted (initial free + candidate bytes).
+   * Equals `freeAfterBytes` when no cleanup was needed.
+   */
+  maxFreeAfterCleanup: number;
   removedSets: Array<{ type: 'daily' | 'upgrade'; timestamp: string; bytes: number }>;
   removedFiles: Array<{ file: string; reason: string }>;
 }
@@ -139,7 +153,7 @@ function freeSpaceByDeletingOldBackups(options: {
   const removedSets: CleanupAttempt['removedSets'] = [];
   const removedFiles: CleanupAttempt['removedFiles'] = [];
   if (freeAfter >= neededBytes) {
-    return { enough: true, freeAfterBytes: freeAfter, removedSets, removedFiles };
+    return { enough: true, freeAfterBytes: freeAfter, maxFreeAfterCleanup: freeAfter, removedSets, removedFiles };
   }
 
   const scan = scanBackups(dataDir);
@@ -169,7 +183,7 @@ function freeSpaceByDeletingOldBackups(options: {
       `备份空间保护：即使删掉全部可清理的旧备份（预计可用 ${maxFreeAfterCleanup} 字节）仍不够 ${neededBytes} 字节，` +
         '本次不删除任何备份',
     );
-    return { enough: false, freeAfterBytes: freeAfter, removedSets, removedFiles };
+    return { enough: false, freeAfterBytes: freeAfter, maxFreeAfterCleanup, removedSets, removedFiles };
   }
 
   const reason = `为备份腾出磁盘空间（本次需可用 ${neededBytes} 字节，写入前剩余 ${options.freeBytes} 字节）`;
@@ -192,7 +206,7 @@ function freeSpaceByDeletingOldBackups(options: {
     }
   }
 
-  return { enough: freeAfter >= neededBytes, freeAfterBytes: freeAfter, removedSets, removedFiles };
+  return { enough: freeAfter >= neededBytes, freeAfterBytes: freeAfter, maxFreeAfterCleanup, removedSets, removedFiles };
 }
 
 export interface DailySpaceDecision {
@@ -208,6 +222,9 @@ export interface DailySpaceDecision {
   freeBytes: number | null;
   /** Estimated free bytes available after cleanup (before writing the new backup). */
   availableBytes: number | null;
+  /** Estimated free bytes after deleting all eligible old backups (equals freeBytes when no cleanup is needed). */
+  maxFreeAfterCleanup: number | null;
+  /** Bytes still missing after `maxFreeAfterCleanup` on skip/abort (0 on proceed). */
   shortfallBytes: number;
   removedSets: Array<{ type: 'daily' | 'upgrade'; timestamp: string; bytes: number }>;
   removedFiles: Array<{ file: string; reason: string }>;
@@ -258,6 +275,7 @@ export async function prepareDailyBackupSpace(options: {
       marginBytes: fullMargin,
       freeBytes: null,
       availableBytes: null,
+      maxFreeAfterCleanup: null,
       shortfallBytes: 0,
       removedSets: [],
       removedFiles: [],
@@ -277,6 +295,7 @@ export async function prepareDailyBackupSpace(options: {
       marginBytes: fullMargin,
       freeBytes,
       availableBytes: fullTry.freeAfterBytes,
+      maxFreeAfterCleanup: fullTry.maxFreeAfterCleanup,
       shortfallBytes: 0,
       removedSets: fullTry.removedSets,
       removedFiles: fullTry.removedFiles,
@@ -298,8 +317,9 @@ export async function prepareDailyBackupSpace(options: {
 
   if (metaTry.enough) {
     const reason =
-      `磁盘剩余空间不足，无法完整备份（完整备份需 ${fullNeeded} 字节含安全余量，` +
-      `当前可用约 ${metaTry.freeAfterBytes} 字节）`;
+      `磁盘剩余空间不足，无法完整备份（完整备份需 ${formatSpaceBytes(fullNeeded)} 含安全余量，` +
+      `当前可用约 ${formatSpaceBytes(metaTry.freeAfterBytes)}）`;
+    log.warn(`每日备份：无法完整备份，完整需 ${fullNeeded} 字节，当前可用约 ${metaTry.freeAfterBytes} 字节，降级仅元数据`);
     return {
       action: 'proceed',
       mode: 'metadata',
@@ -309,6 +329,7 @@ export async function prepareDailyBackupSpace(options: {
       marginBytes: metaMargin,
       freeBytes,
       availableBytes: metaTry.freeAfterBytes,
+      maxFreeAfterCleanup: metaTry.maxFreeAfterCleanup,
       shortfallBytes: 0,
       removedSets,
       removedFiles,
@@ -317,12 +338,15 @@ export async function prepareDailyBackupSpace(options: {
     };
   }
 
-  const shortfallBytes = Math.max(0, metaNeeded - freeBytes);
+  const maxFreeAfterCleanup = metaTry.maxFreeAfterCleanup;
+  const shortfallBytes = Math.max(0, metaNeeded - maxFreeAfterCleanup);
   const reason =
-    `磁盘空间不足，本次每日备份已跳过：需要 ${metaNeeded} 字节（含安全余量 ${metaMargin} 字节），` +
-    `当前磁盘剩余 ${freeBytes} 字节（最多可清理到 ${metaTry.freeAfterBytes} 字节，还差 ${Math.max(0, metaNeeded - metaTry.freeAfterBytes)} 字节）。` +
+    `磁盘空间不足，本次每日备份已跳过：需要 ${formatSpaceBytes(metaNeeded)}（含安全余量 ${formatSpaceBytes(metaMargin)}），` +
+    `当前磁盘剩余 ${formatSpaceBytes(freeBytes)}（最多可清理到 ${formatSpaceBytes(maxFreeAfterCleanup)}，还差 ${formatSpaceBytes(shortfallBytes)}）。` +
     '请在「设置 → 数据」中删除部分旧备份或释放磁盘空间。';
-  log.warn(`每日备份：${reason}`);
+  log.warn(
+    `每日备份：${reason}（原始字节：需要 ${metaNeeded}，余量 ${metaMargin}，当前剩余 ${freeBytes}，最多可清理到 ${maxFreeAfterCleanup}）`,
+  );
   return {
     action: 'skip',
     mode: 'metadata',
@@ -331,7 +355,8 @@ export async function prepareDailyBackupSpace(options: {
     estimateBytes: metaEstimate,
     marginBytes: metaMargin,
     freeBytes,
-    availableBytes: metaTry.freeAfterBytes,
+    availableBytes: maxFreeAfterCleanup,
+    maxFreeAfterCleanup,
     shortfallBytes,
     removedSets,
     removedFiles,
@@ -350,6 +375,9 @@ export interface UpgradeSpaceDecision {
   marginBytes: number;
   freeBytes: number | null;
   availableBytes: number | null;
+  /** Estimated free bytes after deleting all eligible old backups. */
+  maxFreeAfterCleanup: number | null;
+  /** Bytes still missing after `maxFreeAfterCleanup` on abort (0 on proceed). */
   shortfallBytes: number;
   removedSets: Array<{ type: 'daily' | 'upgrade'; timestamp: string; bytes: number }>;
   removedFiles: Array<{ file: string; reason: string }>;
@@ -420,6 +448,7 @@ export async function prepareUpgradeBackupSpace(options: {
       marginBytes,
       freeBytes: null,
       availableBytes: null,
+      maxFreeAfterCleanup: null,
       shortfallBytes: 0,
       removedSets: [],
       removedFiles: [],
@@ -440,21 +469,22 @@ export async function prepareUpgradeBackupSpace(options: {
       marginBytes,
       freeBytes,
       availableBytes: attempt.freeAfterBytes,
+      maxFreeAfterCleanup: attempt.maxFreeAfterCleanup,
       shortfallBytes: 0,
       removedSets: attempt.removedSets,
       removedFiles: attempt.removedFiles,
       warnings: [],
-      message: `磁盘空间检查通过（需要 ${requiredBytes} 字节含安全余量，可用约 ${attempt.freeAfterBytes} 字节）`,
+      message: `磁盘空间检查通过（需要 ${formatSpaceBytes(requiredBytes)} 含安全余量，可用约 ${formatSpaceBytes(attempt.freeAfterBytes)}）`,
     };
   }
 
-  const maxAfterCleanup = Math.max(freeBytes, attempt.freeAfterBytes);
-  const shortfallBytes = Math.max(0, requiredBytes - freeBytes);
+  const maxFreeAfterCleanup = attempt.maxFreeAfterCleanup;
+  const shortfallBytes = Math.max(0, requiredBytes - maxFreeAfterCleanup);
   const message =
-    `磁盘空间不足，升级在备份前中止（代码未改动）：需要 ${requiredBytes} 字节（含安全余量 ${marginBytes} 字节），` +
-    `当前磁盘剩余 ${freeBytes} 字节（最多可清理到 ${maxAfterCleanup} 字节），还差 ${Math.max(0, requiredBytes - maxAfterCleanup)} 字节` +
-    `（相对当前剩余缺 ${shortfallBytes} 字节）。请先释放磁盘空间或手动清理旧备份。`;
-  log.warn(message);
+    `磁盘空间不足，升级在备份前中止（代码未改动）：需要 ${formatSpaceBytes(requiredBytes)}（含安全余量 ${formatSpaceBytes(marginBytes)}），` +
+    `当前磁盘剩余 ${formatSpaceBytes(freeBytes)}，最多可清理到 ${formatSpaceBytes(maxFreeAfterCleanup)}，还差 ${formatSpaceBytes(shortfallBytes)}。` +
+    '请先释放磁盘空间或手动清理旧备份。';
+  log.warn(`${message}（原始字节：需要 ${requiredBytes}，当前剩余 ${freeBytes}，最多可清理到 ${maxFreeAfterCleanup}）`);
   return {
     ok: false,
     action: 'abort',
@@ -464,7 +494,8 @@ export async function prepareUpgradeBackupSpace(options: {
     estimateBytes,
     marginBytes,
     freeBytes,
-    availableBytes: attempt.freeAfterBytes,
+    availableBytes: maxFreeAfterCleanup,
+    maxFreeAfterCleanup,
     shortfallBytes,
     removedSets: attempt.removedSets,
     removedFiles: attempt.removedFiles,

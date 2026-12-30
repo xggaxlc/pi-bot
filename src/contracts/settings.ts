@@ -88,8 +88,8 @@ export interface BackupStatusPayload {
   note: string | null;
   /** Why the latest attempt did not produce a backup (`insufficient_space` = skipped before writing). */
   errorCode?: 'backup_failed' | 'insufficient_space' | null;
-  /** Byte numbers for `insufficient_space` so the UI can render them in the active language. */
-  space?: { requiredBytes: number; freeBytes: number } | null;
+  /** Byte numbers for `insufficient_space` (current free, required, and max free after cleanup) for localized UI rendering. */
+  space?: { requiredBytes: number; freeBytes: number; maxFreeAfterCleanup: number } | null;
   retention: { keep: number };
 }
 
