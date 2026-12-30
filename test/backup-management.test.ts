@@ -779,6 +779,8 @@ test('空间不够但有可删旧备份：maxFreeAfterCleanup = 剩余 + 可删�
   assert.doesNotMatch(daily.reason ?? '', /\d+\s*字节/);
   assert.equal((daily.reason ?? '').includes(String(expectedMaxFree)), false);
 
+  assert.deepEqual(snapshotTree(path.join(dataDir, 'backups')), backupsBefore, '两轮空间门都不得删除任何旧备份');
+
   const service = new MaintenanceService({
     dataDir,
     botIds: () => ['b1'],
