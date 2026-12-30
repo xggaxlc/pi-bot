@@ -1,33 +1,20 @@
 import React from 'react';
 import type {
+  BackupListPayload,
   BackupStatusPayload,
+  BackupType,
   SettingSpec,
   SettingsPayload,
   TrashPayload,
   UploadsUsagePayload,
 } from '../../../types';
-import { t, useI18n } from '../../../lib/i18n';
+import { useI18n } from '../../../lib/i18n';
 import { SettingControl, displayValue } from '../SettingControl';
+import { BackupManageSection } from './BackupManageSection';
+import { formatBackupTime, formatUsageBytes } from './backupFormat';
 import { SettingsPageStack } from './SettingsSection';
 
-/** 占用展示（数据 tab）：与后端 `formatBytes` 同一个口径，只用来给人看。 */
-export const formatUsageBytes = (bytes: number): string => {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 102.4) / 10} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 102.4)) / 10} MB`;
-  return `${Math.round(bytes / (1024 * 1024 * 102.4)) / 10} GB`;
-};
-
-/** 备份 / 删除时间：本机时区的 `YYYY-MM-DD HH:MM`，不显示秒（这一列只需要「什么时候」）。 */
-export const formatBackupTime = (at: number): string => {
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return t('settings.data.backupTimeUnknown');
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
-    date.getMinutes(),
-  )}`;
-};
+export { formatUsageBytes, formatBackupTime } from './backupFormat';
 
 interface DataTabProps {
   specs: SettingSpec[];
@@ -40,6 +27,9 @@ interface DataTabProps {
   onReloadUploadsUsage: () => void;
   backupState: BackupStatusPayload | null;
   backupError: string;
+  backupList?: BackupListPayload | null;
+  backupListError?: string;
+  onDeleteBackup?: (type: BackupType, timestamp: string) => Promise<void> | void;
   trash: TrashPayload | null;
   trashError: string;
   restoring: string;
@@ -58,6 +48,9 @@ export const DataTab: React.FC<DataTabProps> = ({
   onReloadUploadsUsage,
   backupState,
   backupError,
+  backupList = null,
+  backupListError = '',
+  onDeleteBackup,
   trash,
   trashError,
   restoring,
@@ -65,6 +58,10 @@ export const DataTab: React.FC<DataTabProps> = ({
   onRestoreFromTrash,
 }) => {
   const { t } = useI18n();
+  // 附件存储只放 uploads.*；两个备份保留份数放到「备份管理」区块里。
+  const attachmentSpecs = specs.filter((spec) => spec.key.startsWith('uploads.'));
+  const backupSpecs = specs.filter((spec) => spec.key === 'backup.dailyKeep' || spec.key === 'backup.upgradeKeep');
+  const spaceSkip = backupState?.errorCode === 'insufficient_space' && backupState.space ? backupState.space : null;
   return (
   <SettingsPageStack>
     <div className="py-5 first:pt-0 space-y-4">
@@ -75,7 +72,7 @@ export const DataTab: React.FC<DataTabProps> = ({
         </p>
       </div>
       <div className="space-y-4">
-        {specs.map((spec) => (
+        {attachmentSpecs.map((spec) => (
           <SettingControl
             key={spec.key}
             spec={spec}
@@ -125,7 +122,7 @@ export const DataTab: React.FC<DataTabProps> = ({
       )}
     </div>
 
-    {/* 每日备份（G-5 / D152）：只显示时间与结果，不显示路径。 */}
+    {/* 每日备份（G-5 / D152）：只显示时间与结果，不显示路径；失败或空间跳过明确给出原因。 */}
     <div className="py-5 space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[13px] font-semibold text-[var(--text-primary)]">{t('settings.data.recentBackup')}</span>
@@ -134,7 +131,9 @@ export const DataTab: React.FC<DataTabProps> = ({
             {backupState
               ? backupState.at
                 ? `${formatBackupTime(backupState.at)}${backupState.ok === false ? t('settings.data.backupAttemptFailed') : ''}`
-                : t('settings.data.never')
+                : backupState.ok === false
+                  ? t('settings.data.backupAttemptFailed')
+                  : t('settings.data.never')
               : backupError
                 ? t('settings.data.readFailed')
                 : t('settings.data.reading')}
@@ -148,9 +147,9 @@ export const DataTab: React.FC<DataTabProps> = ({
           </button>
         </div>
       </div>
-      {backupState && (
+      {backupState && backupState.ok !== false && (
         <p className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
-          {t('settings.data.backupRetention', { keep: backupState.retention.keep, days: backupState.retention.keepDays })}
+          {t('settings.data.backupRetention', { keep: backupState.retention.keep })}
           {backupState.includesUploads === false
             ? backupState.uploadsOmittedReason === 'archive_cap'
               ? t('settings.data.backupOmitCap')
@@ -167,13 +166,39 @@ export const DataTab: React.FC<DataTabProps> = ({
           {t('settings.data.backupCapWarn')}
         </p>
       )}
-      {backupState?.note && <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">{backupState.note}</p>}
+      {backupState?.ok === false ? (
+        spaceSkip ? (
+          <p role="alert" data-testid="backup-space-skip-reason" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 leading-relaxed">
+            {t('settings.data.backupSkippedSpace', {
+              required: formatUsageBytes(spaceSkip.requiredBytes),
+              free: formatUsageBytes(spaceSkip.freeBytes),
+            })}
+          </p>
+        ) : backupState.note ? (
+          <p role="alert" data-testid="backup-failure-reason" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 leading-relaxed">
+            {backupState.note}
+          </p>
+        ) : null
+      ) : (
+        backupState?.note && <p className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">{backupState.note}</p>
+      )}
       {backupError && (
         <p role="alert" className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 leading-relaxed">
           {backupError}
         </p>
       )}
     </div>
+
+    <BackupManageSection
+      specs={backupSpecs}
+      drafts={drafts}
+      sources={sources}
+      disabled={disabled}
+      onDraftChange={onDraftChange}
+      backupList={backupList}
+      backupListError={backupListError}
+      {...(onDeleteBackup ? { onDeleteBackup } : {})}
+    />
 
     {/* 回收站（G-5 / D152）：只有 id 和删除时间，没有路径；过保留期自动删。 */}
     <div className="py-5 last:pb-0 space-y-1.5">

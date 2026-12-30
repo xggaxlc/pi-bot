@@ -13,6 +13,10 @@ export interface DailyBackupState {
   includesUploads?: boolean;
   /** Why `uploads/` was omitted when `includesUploads === false`. */
   uploadsOmittedReason?: UploadsOmittedReason;
+  /** Machine-readable reason when the latest attempt did not produce a backup. */
+  errorCode?: 'backup_failed' | 'insufficient_space';
+  /** Byte numbers for `insufficient_space`: required (with safety margin) and free on disk at skip time. */
+  space?: { requiredBytes: number; freeBytes: number };
 }
 
 export interface BotsArchive {

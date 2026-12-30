@@ -31,6 +31,8 @@ export interface SettingSpec {
    * What an int outside `min`/`max` means. Default `'clamp'`. `'reject'` makes the API answer 400 instead.
    */
   outOfRange?: 'clamp' | 'reject';
+  /** When true, non-integer numbers are rejected instead of rounded (for `type: 'int'`). */
+  integerOnly?: boolean;
   /** Validation for specialized string controls. */
   format?: 'timezone' | 'model-list';
 }
@@ -84,7 +86,11 @@ export interface BackupStatusPayload {
   includesUploads: boolean | null;
   uploadsOmittedReason?: 'quota' | 'archive_cap' | 'degraded' | null;
   note: string | null;
-  retention: { keep: number; keepDays: number };
+  /** Why the latest attempt did not produce a backup (`insufficient_space` = skipped before writing). */
+  errorCode?: 'backup_failed' | 'insufficient_space' | null;
+  /** Byte numbers for `insufficient_space` so the UI can render them in the active language. */
+  space?: { requiredBytes: number; freeBytes: number } | null;
+  retention: { keep: number };
 }
 
 /** `GET /api/trash` 的一行。**没有绝对路径**：只有目录名、Bot id 和删除时间。 */

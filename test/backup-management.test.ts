@@ -1,0 +1,733 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test, { after } from 'node:test';
+import { Hono } from 'hono';
+
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-backup-mgmt-'));
+process.env.PI_BOT_DATA = ROOT;
+process.env.PI_BOT_TEST = '1';
+process.env.PI_BOT_NO_SERVE = '1';
+
+const { DEFAULT_DAILY_BACKUP_KEEP, DEFAULT_UPGRADE_BACKUP_KEEP } = await import('../src/contracts/backup.js');
+const { getSpec, readBackupRetentionCounts, writeGlobalSettings, resolveSettings, invalidateSettingsCache } = await import(
+  '../src/domain/settings.js'
+);
+const { writeYaml } = await import('../src/util/files.js');
+const {
+  ONE_GB_BYTES,
+  estimateDatabaseBytes,
+  prepareDailyBackupSpace,
+  prepareUpgradeBackupSpace,
+  cleanupUpgradeStampFiles,
+  safetyMarginBytes,
+} = await import('../src/runtime/backup-space.js');
+const { MaintenanceService } = await import('../src/runtime/maintenance/index.js');
+const { runTar } = await import('../src/runtime/maintenance/tar.js');
+const { registerBackups } = await import('../src/routes/backups.js');
+const { registerSettings } = await import('../src/routes/settings.js');
+const { backupDatabases } = await import('../src/cli/upgrade-backup.js');
+const { PATHS } = await import('../src/config.js');
+
+after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
+
+const MB = 1024 * 1024;
+const GB = ONE_GB_BYTES;
+const BASE_MS = Date.parse('2026-11-01T00:00:00.000Z');
+
+function makeDir(name: string): string {
+  const dir = path.join(ROOT, `${name}-${Math.random().toString(36).slice(2, 8)}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function stampAt(ms: number): string {
+  return new Date(ms).toISOString().replace(/[:.]/g, '-');
+}
+
+/** Write a file of exact apparent `size` bytes (sparse for large sizes: does not fill the real disk). */
+function writeSizedFile(file: string, size: number): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  if (size <= 4096) {
+    fs.writeFileSync(file, Buffer.alloc(size, 7));
+  } else {
+    fs.writeFileSync(file, '');
+    fs.truncateSync(file, size);
+  }
+}
+
+function makeDb(file: string, rows = 10): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, note TEXT)');
+    for (let i = 0; i < rows; i += 1) db.prepare('INSERT INTO t (note) VALUES (?)').run(`n-${i}`);
+  } finally {
+    db.close();
+  }
+}
+
+function seedDailySet(dataDir: string, stamp: string, dbBytes = 2048, tarBytes = dbBytes): void {
+  const dir = path.join(dataDir, 'backups', 'daily');
+  writeSizedFile(path.join(dir, `bot-${stamp}.db`), dbBytes);
+  writeSizedFile(path.join(dir, `bots-${stamp}.tar`), tarBytes);
+}
+
+function seedUpgradeSet(dataDir: string, stamp: string, botBytes = 2048, runtimeBytes = botBytes): void {
+  const dir = path.join(dataDir, 'backups');
+  writeSizedFile(path.join(dir, `bot-${stamp}.db`), botBytes);
+  writeSizedFile(path.join(dir, `runtime-${stamp}.db`), runtimeBytes);
+}
+
+function snapshotTree(root: string): Record<string, number> {
+  const out: Record<string, number> = {};
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = path.relative(root, full);
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink()) out[`L:${rel}`] = st.size;
+      else if (st.isDirectory()) {
+        out[`D:${rel}`] = 0;
+        walk(full);
+      } else out[rel] = st.size;
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function makeBackupsApp(
+  dataDir: string,
+  extra: Parameters<typeof registerBackups>[1] = {},
+) {
+  const app = new Hono();
+  registerBackups(app, { dataDir, ...extra });
+  const del = (payload: unknown) =>
+    app.request('/api/system/backups', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  return { app, del };
+}
+
+// ------------------------------------------------------------------ 1. 设置项默认值与非法值
+
+test('保留份数设置：默认 3 / 1，只凭 dataDir 读取，非法值回落默认并告警', () => {
+  const dailySpec = getSpec('backup.dailyKeep');
+  const upgradeSpec = getSpec('backup.upgradeKeep');
+  assert.ok(dailySpec && upgradeSpec, '两个备份份数必须注册进 SETTINGS');
+  assert.equal(dailySpec!.default, DEFAULT_DAILY_BACKUP_KEEP);
+  assert.equal(DEFAULT_DAILY_BACKUP_KEEP, 3);
+  assert.equal(upgradeSpec!.default, DEFAULT_UPGRADE_BACKUP_KEEP);
+  assert.equal(DEFAULT_UPGRADE_BACKUP_KEEP, 1);
+  for (const spec of [dailySpec!, upgradeSpec!]) {
+    assert.equal(spec.type, 'int');
+    assert.equal(spec.min, 1);
+    assert.equal(spec.overridable, false);
+    assert.equal(spec.group, 'data');
+    assert.equal(spec.outOfRange, 'reject');
+    assert.equal(spec.integerOnly, true);
+  }
+
+  // 空目录：没有 settings.yaml，回落默认，不告警。注意 dataDir ≠ PATHS.data，证明只凭 dataDir 工作。
+  const emptyDir = makeDir('empty-settings');
+  assert.notEqual(path.resolve(emptyDir), path.resolve(PATHS.data));
+  assert.deepEqual(readBackupRetentionCounts(emptyDir), { dailyKeep: 3, upgradeKeep: 1, warnings: [] });
+
+  // 合法值（平铺键与嵌套键都沿用现有 settings 读取规则）。
+  writeYaml(path.join(emptyDir, 'settings.yaml'), { keys: { 'backup.dailyKeep': 14, 'backup.upgradeKeep': 5 } });
+  assert.deepEqual(readBackupRetentionCounts(emptyDir), { dailyKeep: 14, upgradeKeep: 5, warnings: [] });
+  writeYaml(path.join(emptyDir, 'settings.yaml'), { keys: { backup: { dailyKeep: 8 } } });
+  assert.deepEqual(readBackupRetentionCounts(emptyDir), { dailyKeep: 8, upgradeKeep: 1, warnings: [] });
+
+  // 各种非法值：0、负数、小数、非数字字符串、布尔、对象。
+  const invalidPairs: Array<[unknown, unknown]> = [
+    [0, -2],
+    [2.5, 1.2],
+    ['abc', 'lots'],
+    [true, false],
+    [{}, []],
+    ['0', '-1'],
+  ];
+  for (const [d, u] of invalidPairs) {
+    writeYaml(path.join(emptyDir, 'settings.yaml'), { keys: { 'backup.dailyKeep': d, 'backup.upgradeKeep': u } });
+    const got = readBackupRetentionCounts(emptyDir);
+    assert.equal(got.dailyKeep, 3, `daily 非法值 ${JSON.stringify(d)} 应回落 3`);
+    assert.equal(got.upgradeKeep, 1, `upgrade 非法值 ${JSON.stringify(u)} 应回落 1`);
+    assert.equal(got.warnings.length, 2, '两个非法值都应产生告警');
+  }
+});
+
+test('PUT /api/settings：两个保留份数合法值落盘，非法值返回 400 且不改文件', async () => {
+  const settingsFile = PATHS.settings;
+  fs.rmSync(settingsFile, { force: true });
+  invalidateSettingsCache();
+  try {
+    const app = new Hono();
+    const fakePlatform = {
+      saveGlobalSettings: (values: Record<string, unknown>) => writeGlobalSettings(values),
+      store: { listBots: () => [] },
+      uploadsUsage: () => ({ totalFiles: 0, totalBytes: 0 }),
+    };
+    registerSettings(app, fakePlatform as never);
+    const put = (values: Record<string, unknown>) =>
+      app.request('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ values }),
+      });
+
+    const okRes = await put({ 'backup.dailyKeep': 14, 'backup.upgradeKeep': 4 });
+    assert.equal(okRes.status, 200);
+    assert.equal(resolveSettings().values['backup.dailyKeep'], 14);
+    assert.equal(resolveSettings().values['backup.upgradeKeep'], 4);
+    assert.deepEqual(readBackupRetentionCounts(ROOT), { dailyKeep: 14, upgradeKeep: 4, warnings: [] });
+
+    const savedText = fs.readFileSync(settingsFile, 'utf8');
+    for (const bad of [
+      { 'backup.dailyKeep': 0 },
+      { 'backup.dailyKeep': -1 },
+      { 'backup.dailyKeep': 1.5 },
+      { 'backup.dailyKeep': 'abc' },
+      { 'backup.upgradeKeep': 0 },
+      { 'backup.upgradeKeep': 2.3 },
+    ]) {
+      const res = await put(bad);
+      assert.equal(res.status, 400, `${JSON.stringify(bad)} 应该 400`);
+      assert.equal(fs.readFileSync(settingsFile, 'utf8'), savedText, '非法写入不得改动 settings.yaml');
+    }
+  } finally {
+    fs.rmSync(settingsFile, { force: true });
+    invalidateSettingsCache();
+  }
+});
+
+// ------------------------------------------------------------------ 2. 空间估算与空间保护
+
+test('数据库估算按 (page_count - freelist_count) * page_size（排除空闲页），余量取 max(1GB, 10%)', () => {
+  const dir = makeDir('db-estimate');
+  const file = path.join(dir, 'bot.db');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA page_size = 4096');
+    db.exec('CREATE TABLE big (id INTEGER PRIMARY KEY, payload BLOB)');
+    const blob = Buffer.alloc(16 * 1024, 1);
+    for (let i = 0; i < 80; i += 1) db.prepare('INSERT INTO big (payload) VALUES (?)').run(blob);
+    db.exec('DELETE FROM big WHERE id <= 60'); // 产生大量 freelist 页
+    const pc = Number((db.prepare('PRAGMA page_count').get() as { page_count: number }).page_count);
+    const fc = Number((db.prepare('PRAGMA freelist_count').get() as { freelist_count: number }).freelist_count);
+    const ps = Number((db.prepare('PRAGMA page_size').get() as { page_size: number }).page_size);
+    assert.ok(fc > 0, `测试库应当有空闲页，freelist_count=${fc}`);
+    const expected = (pc - fc) * ps;
+    assert.equal(estimateDatabaseBytes(file), expected);
+    assert.ok(expected < fs.statSync(file).size, '估算值应小于含空闲页的物理文件大小');
+  } finally {
+    db.close();
+  }
+
+  assert.equal(safetyMarginBytes(0), GB);
+  assert.equal(safetyMarginBytes(GB), GB);
+  assert.equal(safetyMarginBytes(30 * GB), 3 * GB);
+});
+
+test('空间不够时从最旧完整备份删：各类型至少留最近一份，写原因，不动导入前/未知/不完整项', async () => {
+  const dataDir = makeDir('space-cleanup-order');
+  fs.mkdirSync(path.join(dataDir, 'bots'), { recursive: true }); // 有 bots/ 目录时仅 .db 无归档算不完整
+  // 时间顺序：d0 < u0 < d1 < u1 < d2 < u2 < d3
+  const d0 = stampAt(BASE_MS);
+  const u0 = stampAt(BASE_MS + 1 * 3600_000);
+  const d1 = stampAt(BASE_MS + 2 * 3600_000);
+  const u1 = stampAt(BASE_MS + 3 * 3600_000);
+  const d2 = stampAt(BASE_MS + 4 * 3600_000);
+  const u2 = stampAt(BASE_MS + 5 * 3600_000);
+  const d3 = stampAt(BASE_MS + 6 * 3600_000);
+  // 每份大小 = 400 MiB（daily: 200+200，upgrade: 200+200）。
+  for (const s of [d0, d1, d2, d3]) seedDailySet(dataDir, s, 200 * MB, 200 * MB);
+  for (const s of [u0, u1, u2]) seedUpgradeSet(dataDir, s, 200 * MB, 200 * MB);
+
+  // 不完整的孤儿库文件（无 tar）、导入前备份、用户自己的未知文件。
+  const orphanStamp = stampAt(BASE_MS - 5 * 3600_000);
+  writeSizedFile(path.join(dataDir, 'backups', 'daily', `bot-${orphanStamp}.db`), 600 * MB);
+  const importStamp = stampAt(BASE_MS - 4 * 3600_000);
+  const importDir = path.join(dataDir, 'backups', `import-${importStamp}`);
+  writeSizedFile(path.join(importDir, 'manifest.json'), 100);
+  fs.writeFileSync(path.join(dataDir, 'backups', 'my-notes.txt'), 'keep me');
+
+  // 可用 200 MiB，需要 1 GiB（1024 MiB）→ 删 d0 后 600 MiB 不够、再删 u0 后 1000 MiB 仍不够、再删 d1 后 1400 MiB 够，随即停手。
+  const decision = await prepareDailyBackupSpace({
+    dataDir,
+    targets: [],
+    bots: { fullBytes: 0, metadataBytes: 0 },
+    statfs: () => ({ bavail: 200, bsize: MB }),
+  });
+
+  assert.equal(decision.action, 'proceed');
+  assert.equal(decision.mode, 'full');
+  assert.deepEqual(
+    decision.removedSets.map((s) => `${s.type}:${s.timestamp}`),
+    [`daily:${d0}`, `upgrade:${u0}`, `daily:${d1}`],
+    '必须按从最旧开始的顺序删 d0 → u0 → d1，够了就停',
+  );
+  assert.ok(decision.removedFiles.length >= 4);
+  assert.ok(decision.removedFiles.every((f) => f.reason.includes('腾出磁盘空间') && !f.file.startsWith('/')));
+
+  const dailyDir = path.join(dataDir, 'backups', 'daily');
+  const backRoot = path.join(dataDir, 'backups');
+  for (const gone of [d0, u0, d1]) {
+    assert.equal(fs.existsSync(path.join(backRoot, `bot-${gone}.db`)), false, `${gone} 应被删`);
+  }
+  assert.equal(fs.existsSync(path.join(dailyDir, `bot-${d0}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dailyDir, `bots-${d0}.tar`)), false);
+
+  // 各类型最新一份、以及顺序更靠后的备份全部保留。
+  for (const keep of [d2, d3]) assert.equal(fs.existsSync(path.join(dailyDir, `bot-${keep}.db`)), true, `daily ${keep} 不该被删`);
+  for (const keep of [u1, u2]) assert.equal(fs.existsSync(path.join(backRoot, `bot-${keep}.db`)), true, `upgrade ${keep} 不该被删`);
+  // 不删孤儿半成品、导入前备份和未知文件。
+  assert.equal(fs.existsSync(path.join(dailyDir, `bot-${orphanStamp}.db`)), true);
+  assert.equal(fs.existsSync(importDir), true);
+  assert.equal(fs.existsSync(path.join(backRoot, 'my-notes.txt')), true);
+});
+
+test('全删也不够时：一份都不删，每日跳过并写状态（需要多少、剩多少），升级中止且不动代码前空间', async () => {
+  const dataDir = makeDir('space-skip-all');
+  for (const offset of [0, 1, 2]) seedDailySet(dataDir, stampAt(BASE_MS + offset * 3600_000));
+  for (const offset of [0, 1, 2]) seedUpgradeSet(dataDir, stampAt(BASE_MS + offset * 3600_000));
+  writeSizedFile(path.join(dataDir, 'backups', 'import-x'), 10); // 不认识的文件也不动
+  const before = snapshotTree(path.join(dataDir, 'backups'));
+
+  const tinyStatfs = () => ({ bavail: 1024, bsize: 1024 }); // 1 MiB 剩余
+  const dailyDecision = await prepareDailyBackupSpace({
+    dataDir,
+    targets: [],
+    bots: { fullBytes: 0, metadataBytes: 0 },
+    statfs: tinyStatfs,
+  });
+  assert.equal(dailyDecision.action, 'skip');
+  assert.equal(dailyDecision.removedSets.length, 0);
+  assert.equal(dailyDecision.removedFiles.length, 0);
+  assert.ok(dailyDecision.requiredBytes >= GB, '需要多少要包含 ≥1GB 的安全余量');
+  assert.equal(dailyDecision.freeBytes, MB);
+  assert.match(dailyDecision.reason ?? '', /磁盘空间不足/);
+
+  const upgradeDecision = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs: tinyStatfs });
+  assert.equal(upgradeDecision.ok, false);
+  assert.equal(upgradeDecision.action, 'abort');
+  assert.equal(upgradeDecision.code, 'insufficient_space');
+  assert.match(upgradeDecision.message, /代码未改动/);
+  assert.ok(upgradeDecision.shortfallBytes > 0);
+  assert.deepEqual(snapshotTree(path.join(dataDir, 'backups')), before, '全删也不够时连升级门也不得删任何备份');
+
+  // 接入 MaintenanceService：跳过这一轮，写 daily-state.json 且不触发 uploads 物理清理。
+  const svcDir = makeDir('space-skip-service');
+  makeDb(path.join(svcDir, 'bot.db'));
+  writeSizedFile(path.join(svcDir, 'bots', 'b1', 'SOUL.md'), 64);
+  seedDailySet(svcDir, stampAt(BASE_MS - 3600_000), 4096);
+  const dailyBefore = snapshotTree(path.join(svcDir, 'backups', 'daily'));
+  let uploadsRetentionCalls = 0;
+  const service = new MaintenanceService({
+    dataDir: svcDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    statfs: tinyStatfs,
+    uploadsRetention: () => {
+      uploadsRetentionCalls += 1;
+      return { ok: true, purged: 3 };
+    },
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, false);
+  assert.equal(result.outcome, 'skipped');
+  assert.equal(uploadsRetentionCalls, 0, '空间跳过的一轮绝不能触发 uploads 物理清理');
+  assert.deepEqual(snapshotTree(path.join(svcDir, 'backups', 'daily')), dailyBefore, '跳过的一轮没写新备份也没删旧备份');
+
+  const state = JSON.parse(fs.readFileSync(path.join(svcDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.equal(state.ok, false);
+  assert.equal(state.errorCode, 'insufficient_space');
+  assert.ok(state.space && typeof state.space.requiredBytes === 'number' && state.space.requiredBytes >= GB);
+  assert.equal(state.space.freeBytes, MB);
+  const view = service.lastBackup();
+  assert.equal(view?.errorCode, 'insufficient_space');
+  assert.deepEqual(view?.space, state.space);
+});
+
+test('每日空间两级降级：完整不够但仅元数据够时降级元数据备份；statfs 抛错照常备份只告警', async () => {
+  const dataDir = makeDir('space-metadata-fallback');
+  makeDb(path.join(dataDir, 'bot.db'));
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'SOUL.md'), 32);
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'home', 'big.bin'), 3 * GB); // 3 GiB 稀疏 home
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'uploads', 'a.bin'), 100 * MB);
+
+  const service = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 1024 * 1024, // 1 TiB 配额，避免因配额规则排除 uploads，专测空间降级
+    statfs: () => ({ bavail: 2, bsize: GB }), // 2 GiB 剩余：完整需约 4 GiB（含 1 GiB 余量），元数据只需约 1 GiB+
+  });
+  const result = await service.runOnce({ force: true });
+  assert.equal(result.ok, true, result.error ?? result.note);
+  assert.equal(result.bots?.includesUploads, false);
+  assert.equal(result.bots?.uploadsOmittedReason, 'degraded');
+  assert.match(result.bots?.reason ?? '', /磁盘剩余空间不足|无法完整备份/);
+  const members = fs
+    .readdirSync(path.join(dataDir, 'backups', 'daily'))
+    .filter((name) => name.startsWith('bots-') && name.endsWith('.tar'));
+  assert.equal(members.length, 1);
+
+  // statfs 直接抛错：照常完成备份，只在 warnings 里说明。
+  const warnDir = makeDir('space-statfs-throws');
+  makeDb(path.join(warnDir, 'bot.db'));
+  writeSizedFile(path.join(warnDir, 'bots', 'b1', 'SOUL.md'), 32);
+  const warnSvc = new MaintenanceService({
+    dataDir: warnDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    statfs: () => {
+      throw new Error('simulated statfs EIO');
+    },
+  });
+  const warnRes = await warnSvc.runOnce({ force: true });
+  assert.equal(warnRes.ok, true, `statfs 读不到也应照常备份: ${warnRes.error}`);
+  assert.equal(warnRes.outcome, 'done');
+});
+
+test('备份中途 ENOSPC / tar 失败：删掉本轮半截文件，不清旧的好备份（即使保留份数设得更小）', async () => {
+  const dataDir = makeDir('partial-cleanup');
+  makeDb(path.join(dataDir, 'bot.db'));
+  writeSizedFile(path.join(dataDir, 'bots', 'b1', 'SOUL.md'), 32);
+
+  let clock = BASE_MS + 10 * 3600_000;
+  const first = await new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    now: () => clock,
+  }).runOnce({ force: true });
+  assert.equal(first.ok, true, first.error);
+  const goodFiles = Object.keys(snapshotTree(path.join(dataDir, 'backups', 'daily'))).sort();
+  assert.ok(goodFiles.length >= 2);
+
+  // 1) 真实 backupDatabases 跑在 MaintenanceService 里、vacuum 子进程 ENOSPC 留下半截 .db：服务失败路径按本轮 stamp 兜底清干净。
+  const dir = path.join(dataDir, 'backups', 'daily');
+  const partialDbSvc = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    now: () => clock + 60_000,
+    backup: (opts) =>
+      backupDatabases({
+        ...opts,
+        vacuum: async (_source, target) => {
+          fs.writeFileSync(target, Buffer.alloc(512, 9)); // VACUUM INTO 失败留下的半截文件
+          throw new Error('ENOSPC: no space left on device, write');
+        },
+      }),
+  });
+  const partialDbRes = await partialDbSvc.runOnce({ force: true });
+  assert.equal(partialDbRes.ok, false);
+  assert.match(partialDbRes.error ?? '', /ENOSPC/);
+  assert.deepEqual(Object.keys(snapshotTree(dir)).sort(), goodFiles, '半截库副本没删干净');
+
+  // 1b) 升级路径预留的按 stamp 清理半截文件函数：只删本轮 stamp，不删旧升级备份。
+  const upDir = path.join(dataDir, 'backups');
+  seedUpgradeSet(dataDir, '2026-11-01T00-00-00-000Z', 1024);
+  const failStamp = '2026-11-01T11-00-00-000Z';
+  writeSizedFile(path.join(upDir, `bot-${failStamp}.db`), 512);
+  const cleaned = cleanupUpgradeStampFiles(upDir, failStamp);
+  assert.deepEqual(cleaned, [`bot-${failStamp}.db`]);
+  assert.equal(fs.existsSync(path.join(upDir, `bot-${failStamp}.db`)), false);
+  assert.equal(fs.existsSync(path.join(upDir, 'bot-2026-11-01T00-00-00-000Z.db')), true);
+
+  // 2) MaintenanceService 完整路径：DB 已拷完，tar 写到一半 ENOSPC → 本轮库副本和 tar 半成品都删，旧集全留。
+  clock = clock + 2 * 3600_000;
+  const failing = new MaintenanceService({
+    dataDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    dailyKeep: () => 1, // 若失败路径错误地按新份数清理，旧集会被删；要求失败绝不清旧的好备份
+    now: () => clock,
+    tar: async (args, cwd) => {
+      const target = path.join(cwd, args[args.indexOf('-cf') + 1]!);
+      fs.writeFileSync(target, Buffer.alloc(4096, 3));
+      throw new Error('ENOSPC: no space left on device, write');
+    },
+  });
+  const failed = await failing.runOnce({ force: true });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.outcome, 'failed');
+  assert.match(failed.error ?? '', /ENOSPC/);
+  assert.deepEqual(Object.keys(snapshotTree(dir)).sort(), goodFiles, '失败轮留下的文件或删掉了旧好备份');
+  const state = JSON.parse(fs.readFileSync(path.join(dataDir, 'backups', 'daily-state.json'), 'utf8'));
+  assert.equal(state.ok, false);
+  assert.equal(state.errorCode, 'backup_failed');
+  assert.match(state.note ?? '', /ENOSPC/);
+});
+
+// ------------------------------------------------------------------ 3. 列表与删除接口
+
+function seedRichBackups(dataDir: string) {
+  const dailyOld = stampAt(BASE_MS + 1 * 3600_000);
+  const dailyNew = stampAt(BASE_MS + 2 * 3600_000);
+  const upgradeOld = stampAt(BASE_MS + 3 * 3600_000);
+  const upgradeNew = stampAt(BASE_MS + 4 * 3600_000);
+  const importStamp = stampAt(BASE_MS + 5 * 3600_000);
+  seedDailySet(dataDir, dailyOld, 3000);
+  seedDailySet(dataDir, dailyNew, 4000);
+  seedUpgradeSet(dataDir, upgradeOld, 5000);
+  seedUpgradeSet(dataDir, upgradeNew, 6000);
+
+  const importDir = path.join(dataDir, 'backups', `import-${importStamp}`);
+  writeSizedFile(path.join(importDir, 'bot.db'), 7000);
+  writeSizedFile(path.join(importDir, 'manifest.json'), 200);
+
+  // 不认识的内容：根目录散文件、未知目录、daily 下散文件、daily-state.json。
+  writeSizedFile(path.join(dataDir, 'backups', 'readme.txt'), 1234);
+  writeSizedFile(path.join(dataDir, 'backups', 'custom-dir', 'inner.bin'), 2048);
+  writeSizedFile(path.join(dataDir, 'backups', 'daily', 'stray.txt'), 77);
+  writeSizedFile(path.join(dataDir, 'backups', 'daily-state.json'), 150);
+
+  return { dailyOld, dailyNew, upgradeOld, upgradeNew, importStamp, importDir };
+}
+
+test('GET /api/system/backups：类型/时间/大小/文件清单/最近一份/其它占用/磁盘剩余，且不含绝对路径', async () => {
+  const dataDir = makeDir('list-rich');
+  const ids = seedRichBackups(dataDir);
+  // 再加一个符号链接：计入占用（lstat 自身大小），不列入可删项，也绝不跟随。
+  fs.symlinkSync('/nonexistent-target-for-list-test', path.join(dataDir, 'backups', 'daily', 'junk-symlink'));
+
+  const { app } = makeBackupsApp(dataDir, {
+    statfs: () => ({ bavail: 5, bsize: GB }),
+    isBackupRunning: () => false,
+    isUpgradeRunning: () => false,
+  });
+  const res = await app.request('/api/system/backups');
+  assert.equal(res.status, 200);
+  const raw = await res.text();
+  assert.equal(raw.includes(dataDir), false, '响应里绝不能出现绝对路径');
+  const body = JSON.parse(raw) as {
+    backups: Array<{ type: string; timestamp: string; at: number; bytes: number; isLatest: boolean; files: Array<{ name: string; bytes: number }> }>;
+    totalBytes: number;
+    otherBytes: number;
+    otherCount: number;
+    diskFreeBytes: number | null;
+    busy: boolean;
+    retention: { dailyKeep: number; upgradeKeep: number };
+  };
+
+  assert.equal(body.diskFreeBytes, 5 * GB);
+  assert.equal(body.busy, false);
+  assert.deepEqual(body.retention, { dailyKeep: 3, upgradeKeep: 1 });
+
+  // 共 4 个 daily/upgrade 集中的 4 份 + 1 份导入前 = 5 份可删备份。
+  assert.equal(body.backups.length, 5);
+  const byKey = new Map(body.backups.map((b) => [`${b.type}:${b.timestamp}`, b]));
+  assert.equal(byKey.get(`daily:${ids.dailyOld}`)?.isLatest, false);
+  assert.equal(byKey.get(`daily:${ids.dailyNew}`)?.isLatest, true);
+  assert.equal(byKey.get(`upgrade:${ids.upgradeOld}`)?.isLatest, false);
+  assert.equal(byKey.get(`upgrade:${ids.upgradeNew}`)?.isLatest, true);
+  assert.equal(byKey.get(`import:${ids.importStamp}`)?.isLatest, true);
+
+  for (const item of body.backups) {
+    assert.ok(['daily', 'upgrade', 'import'].includes(item.type));
+    assert.equal(typeof item.at, 'number');
+    assert.ok(item.at > 0);
+    assert.equal(item.bytes, item.files.reduce((sum, f) => sum + f.bytes, 0), '单份大小必须等于所含文件大小之和');
+    for (const f of item.files) {
+      assert.ok(!f.name.includes('/') && !f.name.includes('\\'), `文件名不能带目录: ${f.name}`);
+      assert.ok(f.bytes >= 0);
+    }
+  }
+
+  const sumSets = body.backups.reduce((sum, b) => sum + b.bytes, 0);
+  assert.equal(sumSets + body.otherBytes, body.totalBytes, '总占用必须等于各份之和加其它占用');
+  assert.ok(body.otherBytes >= 1234 + 2048 + 77 + 150, `不认识的文件字节都要计入其它占用，实际 ${body.otherBytes}`);
+  assert.ok(body.otherCount >= 4);
+});
+
+test('DELETE /api/system/backups：按类型+时间戳整份删除，其它份与「其它」文件不动', async () => {
+  const dataDir = makeDir('delete-happy');
+  const ids = seedRichBackups(dataDir);
+  const { del } = makeBackupsApp(dataDir);
+
+  const resDaily = await del({ type: 'daily', timestamp: ids.dailyOld });
+  assert.equal(resDaily.status, 200);
+  const bodyDaily = (await resDaily.json()) as { ok: boolean; removedFiles: number; removedBytes: number };
+  assert.equal(bodyDaily.ok, true);
+  assert.equal(bodyDaily.removedFiles, 2);
+  assert.equal(bodyDaily.removedBytes, 6000);
+  const dailyDir = path.join(dataDir, 'backups', 'daily');
+  assert.equal(fs.existsSync(path.join(dailyDir, `bot-${ids.dailyOld}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dailyDir, `bots-${ids.dailyOld}.tar`)), false);
+  assert.equal(fs.existsSync(path.join(dailyDir, `bot-${ids.dailyNew}.db`)), true);
+
+  const resImport = await del({ type: 'import', timestamp: ids.importStamp });
+  assert.equal(resImport.status, 200);
+  assert.equal(fs.existsSync(ids.importDir), false, '导入前备份整目录删掉');
+
+  const resUpgrade = await del({ type: 'upgrade', timestamp: ids.upgradeOld });
+  assert.equal(resUpgrade.status, 200);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', `bot-${ids.upgradeOld}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', `runtime-${ids.upgradeOld}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', `bot-${ids.upgradeNew}.db`)), true);
+
+  // 不认识的文件永远留着。
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'readme.txt')), true);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', 'stray.txt')), true);
+});
+
+test('删除接口拒绝路径穿越、路径参数与未知标识，磁盘文件毫发无损', async () => {
+  const dataDir = makeDir('delete-traversal');
+  const ids = seedRichBackups(dataDir);
+  const before = snapshotTree(path.join(dataDir, 'backups'));
+  const { del } = makeBackupsApp(dataDir);
+
+  const payloads: unknown[] = [
+    { type: 'daily', timestamp: '../../daily-state' },
+    { type: 'daily', timestamp: '..%2f..%2fdaily-state' },
+    { type: 'daily', timestamp: '..\\..\\bot.db' },
+    { type: 'daily', timestamp: '/etc/passwd' },
+    { type: 'daily', timestamp: `${ids.dailyNew}/..` },
+    { type: 'daily', timestamp: `${ids.dailyNew}\0` },
+    { type: '../daily', timestamp: ids.dailyNew },
+    { type: 'other', timestamp: ids.dailyNew },
+    { type: 'daily', timestamp: '2026-99-99T99-99-99-999Z' },
+    { type: 'daily', timestamp: ids.dailyNew, path: path.join(dataDir, 'backups', 'daily', `bot-${ids.dailyNew}.db`) },
+    { type: 'daily', timestamp: ids.dailyNew, file: 'x' },
+    // 未知标识：格式合法但磁盘上没有 / 属于不认识文件的目录。
+    { type: 'daily', timestamp: '1999-01-01T00-00-00-000Z' },
+    { type: 'import', timestamp: stampAt(BASE_MS - 999 * 3600_000) },
+  ];
+
+  for (const payload of payloads) {
+    const res = await del(payload);
+    assert.ok(res.status >= 400 && res.status < 500, `${JSON.stringify(payload)} 应拒绝（4xx），实际 ${res.status}`);
+  }
+  assert.deepEqual(snapshotTree(path.join(dataDir, 'backups')), before, '非法请求不得删掉或改动任何文件');
+});
+
+test('删除接口拒绝符号链接（文件软链、目录软链、目录内藏软链），绝不触碰软链目标', async () => {
+  const dataDir = makeDir('delete-symlink');
+  const victimDir = makeDir('symlink-victims');
+  const victimFile = path.join(victimDir, 'precious.txt');
+  fs.writeFileSync(victimFile, 'precious-data');
+
+  // 1) daily 下的 .db 软链指向外部重要文件。
+  const linkStamp = stampAt(BASE_MS + 100 * 3600_000);
+  const linkFile = path.join(dataDir, 'backups', 'daily', `bot-${linkStamp}.db`);
+  fs.mkdirSync(path.dirname(linkFile), { recursive: true });
+  fs.symlinkSync(victimFile, linkFile);
+
+  // 2) import-<stamp> 目录软链指向外部目录。
+  const extDir = makeDir('symlink-external-dir');
+  fs.writeFileSync(path.join(extDir, 'important.txt'), 'do not touch');
+  const linkImportStamp = stampAt(BASE_MS + 101 * 3600_000);
+  const linkImport = path.join(dataDir, 'backups', `import-${linkImportStamp}`);
+  fs.symlinkSync(extDir, linkImport);
+
+  // 3) 真 import 目录里混进一个软链 → 拒绝整份删除，连普通文件也一个不动。
+  const mixedStamp = stampAt(BASE_MS + 102 * 3600_000);
+  const mixedDir = path.join(dataDir, 'backups', `import-${mixedStamp}`);
+  writeSizedFile(path.join(mixedDir, 'bot.db'), 1024);
+  writeSizedFile(path.join(mixedDir, 'manifest.json'), 50);
+  fs.symlinkSync(victimFile, path.join(mixedDir, 'sneaky-link'));
+
+  const { del } = makeBackupsApp(dataDir);
+
+  for (const payload of [
+    { type: 'daily', timestamp: linkStamp },
+    { type: 'import', timestamp: linkImportStamp },
+    { type: 'import', timestamp: mixedStamp },
+  ]) {
+    const res = await del(payload);
+    assert.ok(res.status >= 400 && res.status < 500, `${JSON.stringify(payload)} 必须拒绝符号链接，实际 ${res.status}`);
+    const body = (await res.json()) as { code?: string; error?: string };
+    assert.match(`${body.code ?? ''} ${body.error ?? ''}`, /符号链接|symlink/i);
+  }
+
+  assert.equal(fs.readFileSync(victimFile, 'utf8'), 'precious-data');
+  assert.equal(fs.readFileSync(path.join(extDir, 'important.txt'), 'utf8'), 'do not touch');
+  assert.equal(fs.lstatSync(linkFile).isSymbolicLink(), true);
+  assert.equal(fs.lstatSync(linkImport).isSymbolicLink(), true);
+  assert.equal(fs.existsSync(path.join(mixedDir, 'bot.db')), true);
+});
+
+test('备份进行中拒绝删除（含真实并发 runOnce），升级进行中拒绝删除（含真实 upgrade-status.json）', async () => {
+  const dataDir = makeDir('delete-busy');
+  const ids = seedRichBackups(dataDir);
+  const payload = { type: 'daily', timestamp: ids.dailyOld };
+
+  // 注入忙状态：409 且原因明确。
+  const runningApp = makeBackupsApp(dataDir, { isBackupRunning: () => true });
+  const r1 = await runningApp.del(payload);
+  assert.equal(r1.status, 409);
+  assert.equal(((await r1.json()) as { code?: string }).code, 'backup_in_progress');
+
+  const upgradingApp = makeBackupsApp(dataDir, { isUpgradeRunning: () => true });
+  const r2 = await upgradingApp.del(payload);
+  assert.equal(r2.status, 409);
+  const r2Body = (await r2.json()) as { code?: string; error?: string };
+  assert.equal(r2Body.code, 'upgrade_in_progress');
+  assert.match(r2Body.error ?? '', /升级/);
+
+  // 真实 upgrade-status.json 文件判定（默认不注入 isUpgradeRunning）。
+  fs.writeFileSync(
+    path.join(dataDir, 'upgrade-status.json'),
+    JSON.stringify({ finished: false, pid: process.pid, startedAt: Date.now(), steps: [] }),
+  );
+  const fromFileApp = makeBackupsApp(dataDir);
+  const r3 = await fromFileApp.del(payload);
+  assert.equal(r3.status, 409);
+  assert.equal(((await r3.json()) as { code?: string }).code, 'upgrade_in_progress');
+  fs.writeFileSync(
+    path.join(dataDir, 'upgrade-status.json'),
+    JSON.stringify({ finished: true, ok: true, pid: process.pid, startedAt: Date.now(), finishedAt: Date.now(), steps: [] }),
+  );
+
+  // 真实并发每日备份：卡在 tar 写包阶段时删旧备份 → 409；放行跑完后再删 → 200。
+  const liveDir = makeDir('delete-live-backup');
+  makeDb(path.join(liveDir, 'bot.db'));
+  writeSizedFile(path.join(liveDir, 'bots', 'b1', 'SOUL.md'), 32);
+  const oldStamp = stampAt(BASE_MS);
+  seedDailySet(liveDir, oldStamp, 2048);
+
+  let notifyTarStarted!: () => void;
+  const tarStarted = new Promise<void>((resolve) => {
+    notifyTarStarted = resolve;
+  });
+  let releaseTar!: () => void;
+  const tarGate = new Promise<void>((resolve) => {
+    releaseTar = resolve;
+  });
+
+  const service = new MaintenanceService({
+    dataDir: liveDir,
+    botIds: () => ['b1'],
+    quotaMb: () => 2048,
+    now: () => BASE_MS + 2 * 3600_000,
+    tar: async (args, cwd) => {
+      notifyTarStarted();
+      await tarGate;
+      await runTar(args, cwd);
+    },
+  });
+  const roundPromise = service.runOnce({ force: true });
+  await tarStarted;
+  assert.equal(service.isRunning(), true);
+
+  const liveApp = makeBackupsApp(liveDir, { isBackupRunning: () => service.isRunning() });
+  const during = await liveApp.del({ type: 'daily', timestamp: oldStamp });
+  assert.equal(during.status, 409);
+  assert.equal(((await during.json()) as { code?: string }).code, 'backup_in_progress');
+  assert.equal(fs.existsSync(path.join(liveDir, 'backups', 'daily', `bot-${oldStamp}.db`)), true);
+
+  releaseTar();
+  const finished = await roundPromise;
+  assert.equal(finished.ok, true, finished.error);
+  assert.equal(service.isRunning(), false);
+
+  const afterRun = await liveApp.del({ type: 'daily', timestamp: oldStamp });
+  assert.equal(afterRun.status, 200, '备份结束后同一份旧备份应可正常删除');
+});

@@ -29,7 +29,11 @@ import { readYaml, writeYaml } from '../util/files.js';
 import { isValidTimezone, resolveDefaultTimezone } from './cron.js';
 import { FileStampCache } from './file-cache.js';
 import { parseVisibleModels, VISIBLE_MODELS_SETTING } from '../contracts/model-visibility.js';
+import { DEFAULT_DAILY_BACKUP_KEEP, DEFAULT_UPGRADE_BACKUP_KEEP } from '../contracts/backup.js';
+import { createLogger } from '../log.js';
 import type { SettingSource, SettingSpec, SettingValue, SettingsGroup } from '../contracts/settings.js';
+
+const log = createLogger('settings');
 
 export type { SettingSource, SettingSpec, SettingValue, SettingsGroup };
 
@@ -75,6 +79,8 @@ export const SETTINGS: SettingSpec[] = [
   { key: 'uploads.retentionDays', group: 'data', label: '附件保留天数', hint: 'Bot 发送与用户上传的文件超过此天数后将自动清理，避免占用过多空间（1–365 天）。', type: 'int', unit: 'count', default: 30, overridable: false, min: 1, max: 365, outOfRange: 'reject' },
   { key: 'uploads.quotaMb', group: 'data', label: '附件总存储上限', hint: '所有 Bot 的附件文件总空间上限（MB），超出后将优先清理最早的文件（100–102400 MB）。', type: 'int', unit: 'count', default: 10240, overridable: false, min: 100, max: 102400, outOfRange: 'reject' },
   { key: 'uploads.botMaxFileMb', group: 'data', label: 'Bot 单个附件大小上限（MB）', hint: 'Bot 发送单个附件的最大体积（MB），默认 1024 MB（1 GB），范围 1–102400 MB；建议不超过附件总存储上限，否则可能触发自动清理。', type: 'int', unit: 'count', default: 1024, overridable: false, min: 1, max: 102400, outOfRange: 'reject' },
+  { key: 'backup.dailyKeep', group: 'data', label: '每日备份保留份数', hint: '每日备份保留最近 N 份（默认 3 份，至少 1 份整数），只按份数清理、不按天数删除。下次备份成功后按新份数清理。', type: 'int', unit: 'count', default: DEFAULT_DAILY_BACKUP_KEEP, overridable: false, min: 1, outOfRange: 'reject', integerOnly: true },
+  { key: 'backup.upgradeKeep', group: 'data', label: '升级备份保留份数', hint: '升级备份保留最近 N 份（默认 1 份，至少 1 份整数）。下次备份成功后按新份数清理。', type: 'int', unit: 'count', default: DEFAULT_UPGRADE_BACKUP_KEEP, overridable: false, min: 1, outOfRange: 'reject', integerOnly: true },
   { key: 'security.autoMode', group: 'security', label: '风险分类自动模式', hint: '在标准安全级别下启用风险评估器，对需要确认的操作进一步区分低风险与高危调用。', type: 'boolean', default: false, overridable: true },
   // 浏览器能力开关：默认关闭，全局 only（revealSensitive 见第 21 轮，allowEval 见第 22 轮）。
   //
@@ -188,6 +194,9 @@ function coerceValue(spec: SettingSpec, raw: unknown): SettingValue {
       const num =
         typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN;
       if (!Number.isFinite(num)) throw new Error(`${spec.label}（${spec.key}）需要是整数`);
+      if (spec.integerOnly && !Number.isInteger(num)) {
+        throw new Error(`${spec.label}（${spec.key}）需要是整数：收到 ${num}`);
+      }
       const min = spec.min ?? Number.NEGATIVE_INFINITY;
       const max = spec.max ?? Number.POSITIVE_INFINITY;
       if (spec.outOfRange === 'reject' && (num < min || num > max)) {
@@ -307,6 +316,69 @@ function readGlobalState(): { values: Record<string, SettingValue>; explicit: Re
 /** Effective global settings: stored value, else legacy `compaction` field, else `default`. */
 export function readGlobalSettings(): Record<string, SettingValue> {
   return readGlobalState().values;
+}
+
+export interface BackupRetentionCounts {
+  dailyKeep: number;
+  upgradeKeep: number;
+  /** Warning messages for invalid stored values that fell back to the default (empty when all valid). */
+  warnings: string[];
+}
+
+/** Remembers the last warned raw value per (file, key) so repeated reads warn once per distinct bad value. */
+const backupKeepWarnedValues = new Map<string, string>();
+
+function safeRawTag(raw: unknown): string {
+  try {
+    return JSON.stringify(raw) ?? String(raw);
+  } catch {
+    return String(raw);
+  }
+}
+
+function backupKeepFromRaw(
+  spec: SettingSpec,
+  raw: unknown,
+  warnKey: string,
+  warnings: string[],
+): number {
+  if (raw === undefined || raw === null) return Number(spec.default);
+  try {
+    return Number(coerceValue(spec, raw));
+  } catch {
+    const value = Number(spec.default);
+    const warning = `设置项 ${spec.key} 的值 ${safeRawTag(raw)} 不合法（需为 ≥ ${spec.min ?? 1} 的整数），已回落默认值 ${value}`;
+    warnings.push(warning);
+    if (backupKeepWarnedValues.get(warnKey) !== safeRawTag(raw)) {
+      backupKeepWarnedValues.set(warnKey, safeRawTag(raw));
+      log.warn(warning);
+    }
+    return value;
+  }
+}
+
+/**
+ * Daily and upgrade backup retention counts (`backup.dailyKeep` default 3, `backup.upgradeKeep` default 1).
+ *
+ * Pass `dataDir` to read `<dataDir>/settings.yaml` directly (used by the standalone upgrade subprocess and tests
+ * where `PATHS.data` is not the target directory). Omit `dataDir` to use the process data directory's cached file.
+ * Non-integer or `< 1` values (including hand-edited YAML) fall back to their default with a warning.
+ */
+export function readBackupRetentionCounts(dataDir?: string): BackupRetentionCounts {
+  const dailySpec = getSpec('backup.dailyKeep')!;
+  const upgradeSpec = getSpec('backup.upgradeKeep')!;
+  const trimmedDir = dataDir?.trim();
+  const filePath = trimmedDir ? path.join(path.resolve(trimmedDir), 'settings.yaml') : PATHS.settings;
+  const file = trimmedDir
+    ? readYaml<SettingsFile>(filePath, {})
+    : settingsFile();
+  const keys = file.keys && typeof file.keys === 'object' && !Array.isArray(file.keys) ? file.keys : {};
+  const warnings: string[] = [];
+  return {
+    dailyKeep: backupKeepFromRaw(dailySpec, lookup(keys, dailySpec.key), `${filePath}:${dailySpec.key}`, warnings),
+    upgradeKeep: backupKeepFromRaw(upgradeSpec, lookup(keys, upgradeSpec.key), `${filePath}:${upgradeSpec.key}`, warnings),
+    warnings,
+  };
 }
 
 /**

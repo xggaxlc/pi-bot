@@ -18,7 +18,7 @@ const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-daily-backup-'));
 process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { DAILY_KEEP, DAILY_KEEP_DAYS, MaintenanceService, pruneDailyDir } = await import(
+const { DEFAULT_DAILY_KEEP, MaintenanceService, pruneDailyDir } = await import(
   '../src/runtime/maintenance.js'
 );
 const { backupDatabases, backupStamp, discoverPluginDataTargets, verifyBackupFile } = await import(
@@ -206,7 +206,7 @@ test('O1：每日剪枝认扁平化的 plugin-data 备份名（按套一起删�
     }
     fs.writeFileSync(path.join(dir, `bots-${stamp}.tar`), 'x');
   }
-  const result = pruneDailyDir({ dir, keep: 7, keepDays: 7, now: () => now });
+  const result = pruneDailyDir({ dir, keep: 1 });
   assert.equal(result.keptSets, 1);
   assert.deepEqual(
     result.removed.map((entry) => entry.file).sort(),
@@ -215,22 +215,22 @@ test('O1：每日剪枝认扁平化的 plugin-data 备份名（按套一起删�
   assert.equal(fs.existsSync(path.join(dir, `plugin-data-feishu-feishu-${freshStamp}.db`)), true);
 });
 
-test('保留策略：按份数删最旧，删了什么、为什么都写在结果里', async () => {
+test('保留策略：默认按份数删最旧，删了什么、为什么都写在结果里', async () => {
   const dataDir = makeDataDir('by-count');
   const base = Date.parse('2026-11-01T03:00:00.000Z');
+  assert.equal(DEFAULT_DAILY_KEEP, 3);
   // 时钟通过依赖注入推进：不需要给 `runOnce` 加一个只给测试用的参数。
   let clock = base;
   const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048, now: () => clock });
   let last;
-  for (let day = 0; day < DAILY_KEEP + 3; day += 1) {
+  for (let day = 0; day < DEFAULT_DAILY_KEEP + 3; day += 1) {
     clock = base + day * DAY;
     last = await service.runOnce({ force: true });
   }
   const files = fs.readdirSync(dailyDir(dataDir)).filter((name) => name.endsWith('.db'));
-  // 每天三个库 × 保留 7 份。
-  assert.equal(files.length, DAILY_KEEP * 3, files.join(','));
+  assert.equal(files.length, DEFAULT_DAILY_KEEP * 3, files.join(','));
   const tarFiles = fs.readdirSync(dailyDir(dataDir)).filter((name) => name.endsWith('.tar'));
-  assert.equal(tarFiles.length, DAILY_KEEP, tarFiles.join(','));
+  assert.equal(tarFiles.length, DEFAULT_DAILY_KEEP, tarFiles.join(','));
   assert.ok(last && last.removed.length > 0, '没有删任何东西，保留份数没生效');
   assert.ok(
     last.removed.every((entry) => entry.reason.includes('保留份数')),
@@ -241,24 +241,27 @@ test('保留策略：按份数删最旧，删了什么、为什么都写在结�
   assert.equal(fs.existsSync(oldest), false);
 });
 
-test('保留策略：按天数删（即使份数没超），stamp 来自文件名而不是 mtime', () => {
-  const dir = path.join(ROOT, 'daily-by-age');
+test('保留策略：只按份数、不按天数删——设置 14 份时 10 天前的备份也保留', () => {
+  const dir = path.join(ROOT, 'daily-no-age-rule');
   fs.mkdirSync(dir, { recursive: true });
   const now = Date.parse('2026-11-20T00:00:00.000Z');
-  const oldStamp = backupStamp(now - 8 * DAY);
-  const freshStamp = backupStamp(now - 1 * DAY);
-  for (const stamp of [oldStamp, freshStamp]) {
-    for (const base of ['bot', 'memory', 'runtime']) {
-      fs.writeFileSync(path.join(dir, `${base}-${stamp}.db`), 'x');
-    }
+  const stamps: string[] = [];
+  for (let i = 0; i < 10; i += 1) {
+    const stamp = backupStamp(now - (10 - i) * 10 * DAY); // 10 天到 100 天前
+    stamps.push(stamp);
+    for (const base of ['bot', 'memory', 'runtime']) fs.writeFileSync(path.join(dir, `${base}-${stamp}.db`), 'x');
     fs.writeFileSync(path.join(dir, `bots-${stamp}.tar`), 'x');
   }
-  const result = pruneDailyDir({ dir, keep: 7, keepDays: 7, now: () => now });
-  assert.equal(result.keptSets, 1);
-  assert.equal(result.removed.length, 4, JSON.stringify(result.removed));
-  assert.ok(result.removed.every((entry) => entry.reason.includes('保留天数')));
-  assert.equal(fs.existsSync(path.join(dir, `bot-${oldStamp}.db`)), false);
-  assert.equal(fs.existsSync(path.join(dir, `bots-${freshStamp}.tar`)), true);
+  const keepFourteen = pruneDailyDir({ dir, keep: 14 });
+  assert.equal(keepFourteen.removed.length, 0, '份数没超就不该因为天数删任何备份');
+  assert.equal(keepFourteen.keptSets, 10);
+
+  const keepSeven = pruneDailyDir({ dir, keep: 7 });
+  assert.equal(keepSeven.keptSets, 7);
+  assert.equal(keepSeven.removed.length, 3 * 4, JSON.stringify(keepSeven.removed));
+  assert.ok(keepSeven.removed.every((entry) => entry.reason.includes('保留份数')));
+  for (const old of stamps.slice(0, 3)) assert.equal(fs.existsSync(path.join(dir, `bot-${old}.db`)), false);
+  for (const fresh of stamps.slice(3)) assert.equal(fs.existsSync(path.join(dir, `bot-${fresh}.db`)), true);
 });
 
 test('uploads 超过配额 80%：只备元数据，并在 daily-state.json / 结果里写明原因', async () => {
@@ -391,17 +394,17 @@ test('每日任务同一轮顺带清回收站：超过保留期的删掉，新�
   assert.deepEqual(result.trashRemoved, [`old--${expired}`]);
   assert.equal(fs.existsSync(path.join(trash, `old--${expired}`)), false);
   assert.equal(fs.existsSync(path.join(trash, `new--${fresh}`, 'SOUL.md')), true);
-  assert.equal(DAILY_KEEP_DAYS, 7);
+  assert.equal(DEFAULT_DAILY_KEEP, 3);
 });
 
 // ---------------------------------------------------------------- G-35 tar 失败不留半成品
 
-test('G-35：tar 中途失败 → 目录里没有 .tar / .tar.tmp，本轮写的库副本也收掉，保留清理照跑', async () => {
+test('G-35：tar 中途失败 → 不留 .tar / .tar.tmp，本轮库副本收掉，旧的好备份一个也不删', async () => {
   const dataDir = makeDataDir('tar-fail');
   const dir = dailyDir(dataDir);
   const now = Date.now();
   fs.mkdirSync(dir, { recursive: true });
-  // 一个 8 天前的完整集：失败路径也要跑一轮保留清理（旧代码只在成功路径 prune）。
+  // 一个旧的完整集：失败路径**不得**删旧的好备份（保留清理只在备份成功后按份数跑）。
   const oldStamp = backupStamp(now - 8 * DAY);
   for (const base of ['bot', 'memory', 'runtime']) fs.writeFileSync(path.join(dir, `${base}-${oldStamp}.db`), 'x');
   fs.writeFileSync(path.join(dir, `bots-${oldStamp}.tar`), 'x');
@@ -430,25 +433,22 @@ test('G-35：tar 中途失败 → 目录里没有 .tar / .tar.tmp，本轮写的
 
   const left = fs.readdirSync(dir).sort();
   assert.deepEqual(
-    left.filter((name) => name.endsWith('.tar') || name.endsWith('.tar.tmp')),
+    left.filter((name) => (name.endsWith('.tar') || name.endsWith('.tar.tmp')) && name.includes(result.stamp)),
     [],
-    `留下了归档半成品: ${left.join(',')}`,
+    `留下了本轮归档半成品: ${left.join(',')}`,
   );
   assert.deepEqual(
-    left.filter((name) => /^(bot|memory|runtime)-/.test(name)),
+    left.filter((name) => /^(bot|memory|runtime)-/.test(name) && name.includes(result.stamp)),
     [],
-    `失败的一轮留下了库副本（不完整的一套不算备份）: ${left.join(',')}`,
+    `失败的一轮留下了本轮库副本（不完整的一套不算备份）: ${left.join(',')}`,
   );
-  // 失败路径也跑了保留清理：8 天前的旧集按“保留天数”删掉，留下来的半成品按“未完成”删掉，两者都写了原因。
-  assert.ok(
-    result.removed.some((entry) => entry.file.includes(oldStamp) && entry.reason.includes('保留天数')),
-    `失败路径没有 prune: ${JSON.stringify(result.removed)}`,
-  );
+  // 半成品按“未完成”清掉并写原因；旧的好备份一个都不删。
   assert.ok(
     result.removed.some((entry) => entry.file.endsWith('.tar.tmp')),
     `中断留下的 .tar.tmp 没被清掉: ${JSON.stringify(result.removed)}`,
   );
-  assert.equal(fs.existsSync(path.join(dir, `bot-${oldStamp}.db`)), false);
+  assert.equal(fs.existsSync(path.join(dir, `bot-${oldStamp}.db`)), true, '失败路径删掉了旧的好库副本');
+  assert.equal(fs.existsSync(path.join(dir, `bots-${oldStamp}.tar`)), true, '失败路径删掉了旧的好归档');
   // daily-state.json 里仍然记着这次失败（面板不能显示上一次的 ok:true）。
   const state = JSON.parse(fs.readFileSync(path.join(path.dirname(dir), 'daily-state.json'), 'utf8'));
   assert.equal(state.ok, false);
@@ -534,16 +534,20 @@ test('G-37：uploads 50% + home 35% 合计超 80%、去掉 uploads 后没超：�
   }
 });
 
-test('G-37：statfs 剩余空间 < 2×归档体积：降级为仅元数据并写明原因', async () => {
+test('G-37：statfs 剩余空间 < 2×归档体积（但够完整备份估算 + 安全余量）：降级为仅元数据并写明原因', async () => {
   const dataDir = makeDataDir('low-disk', 1000);
   const botDir = path.join(dataDir, 'bots', 'b1');
   fs.mkdirSync(path.join(botDir, 'home'), { recursive: true });
-  fs.writeFileSync(path.join(botDir, 'home', 'big.bin'), Buffer.alloc(50_000, 3));
+  // 3 GiB 稀疏文件：只占几 KB 真实块，但 lstat 体积是 3 GiB。
+  const bigFile = path.join(botDir, 'home', 'big.bin');
+  fs.writeFileSync(bigFile, '');
+  fs.truncateSync(bigFile, 3 * 1024 * 1024 * 1024);
   const service = new MaintenanceService({
     dataDir,
     botIds: () => ['b1'],
-    quotaMb: () => 2048,
-    statfs: () => ({ bavail: 10, bsize: 1024 }),
+    quotaMb: () => 20 * 1024,
+    // 5 GB 剩余：够完整备份（约 4.3 GB 含余量），但不足 2×3 GB 归档体积。
+    statfs: () => ({ bavail: 5_000_000, bsize: 1000 }),
   });
   const result = await service.runOnce({ force: true });
 
@@ -777,10 +781,12 @@ test('G-35：正常备份成功路径也要保留 sweepArchiveTemps 清理记录
   fs.writeFileSync(staleTmp, 'half-tar');
   const twoHoursAgo = (now - 2 * 60 * 60 * 1000) / 1000;
   fs.utimesSync(staleTmp, twoHoursAgo, twoHoursAgo);
-  const expiredDb = path.join(dir, `bot-${backupStamp(now - (DAILY_KEEP_DAYS + 2) * DAY)}.db`);
+  const oldStamp = backupStamp(now - 2 * DAY);
+  const expiredDb = path.join(dir, `bot-${oldStamp}.db`);
   fs.writeFileSync(expiredDb, 'old-db');
+  fs.writeFileSync(path.join(dir, `bots-${oldStamp}.tar`), 'old-tar');
 
-  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048, now: () => now });
+  const service = new MaintenanceService({ dataDir, botIds: () => ['b1'], quotaMb: () => 2048, dailyKeep: () => 1, now: () => now });
   const result = await service.runOnce({ force: true });
   assert.equal(result.ok, true, result.error);
   assert.equal(fs.existsSync(staleTmp), false);

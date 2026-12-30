@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { DEFAULT_DAILY_BACKUP_KEEP } from '../../contracts/backup.js';
 import { createLogger } from '../../log.js';
 
 export const log = createLogger('maintenance');
@@ -6,15 +7,13 @@ export const log = createLogger('maintenance');
 const HOUR = 60 * 60 * 1000;
 export const DAY = 24 * HOUR;
 
-/** How many daily backup sets are kept, this one included. */
-export const DAILY_KEEP = 7;
+/** Default number of daily backup sets kept when `backup.dailyKeep` is unset. Retention is by count only. */
+export const DEFAULT_DAILY_KEEP = DEFAULT_DAILY_BACKUP_KEEP;
 /**
  * What the daily pass copies. `BACKUP_TARGETS` (the upgrade pair) deliberately omits `memory.db` — it is rebuildable
  * — but a daily archive is also the answer to "I deleted something last week", so the memory index goes in too.
  */
 export const DAILY_BACKUP_TARGETS = ['bot.db', 'memory.db', 'runtime.db', 'kernel-plugins.db', 'entry-telemetry.db'] as const;
-/** How many days a daily backup set stays on disk. Count and age are both enforced. */
-export const DAILY_KEEP_DAYS = 7;
 /** A successful backup younger than this is not replaced by a new one on boot. */
 export const DAILY_INTERVAL_MS = DAY;
 /** After a failure, try again this soon instead of waiting for tomorrow. */
@@ -29,7 +28,7 @@ export const DAILY_RETRY_MS = HOUR;
 export const MAINTENANCE_FIRST_DELAY_MS = 30_000;
 /**
  * `uploads/` goes into the daily archive only while it is below this share of `uploads.quotaMb` AND below
- * `UPLOADS_ARCHIVE_MAX_BYTES`. Above either limit the archive carries metadata only (D152): seven full copies
+ * `UPLOADS_ARCHIVE_MAX_BYTES`. Above either limit the archive carries metadata only (D152): several full copies
  * of multi-gigabyte attachments would fill the disk the backup is supposed to protect.
  */
 export const UPLOADS_ARCHIVE_MAX_RATIO = 0.8;

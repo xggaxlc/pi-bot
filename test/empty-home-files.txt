@@ -36,6 +36,7 @@ test/background-acp-jobs.test.ts
 test/background-approval-policy.test.ts
 test/background-jobs-local-exec.test.ts
 test/background-jobs.test.ts
+test/backup-management.test.ts
 test/backup-vacuum-child.test.ts
 test/bash-timeout.test.ts
 test/board-abort-progress.test.ts

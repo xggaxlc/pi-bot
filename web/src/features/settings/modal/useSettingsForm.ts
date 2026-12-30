@@ -3,7 +3,9 @@ import { api } from '../../../lib/api';
 import { t } from '../../../lib/i18n';
 import { setBots as setGlobalBots, setGlobalSettingsValues } from '../../../app/appStore';
 import type {
+  BackupListPayload,
   BackupStatusPayload,
+  BackupType,
   BotConfig,
   ModelInfo,
   PluginsFile,
@@ -104,6 +106,8 @@ export function useSettingsForm({
   /** 数据 tab：最近一次每日备份与回收站（G-5 / D152）。两者都是只读的旁路数据。 */
   const [backupState, setBackupState] = useState<BackupStatusPayload | null>(null);
   const [backupError, setBackupError] = useState('');
+  const [backupList, setBackupList] = useState<BackupListPayload | null>(null);
+  const [backupListError, setBackupListError] = useState('');
   const [trash, setTrash] = useState<TrashPayload | null>(null);
   const [trashError, setTrashError] = useState('');
   const [restoring, setRestoring] = useState('');
@@ -174,12 +178,20 @@ export function useSettingsForm({
   /** 数据 tab 的备份状态与回收站：两个接口各自失败，互不牵连。 */
   const loadMaintenance = useCallback(async () => {
     setBackupError('');
+    setBackupListError('');
     setTrashError('');
     try {
       setBackupState(await api<BackupStatusPayload>('/api/system/backup'));
     } catch (err) {
       setBackupState(null);
       setBackupError(err instanceof Error ? err.message : t('settings.save.readBackupFailed'));
+    }
+    try {
+      const list = await api<BackupListPayload>('/api/system/backups');
+      setBackupList(list && Array.isArray(list.backups) ? list : null);
+    } catch (err) {
+      setBackupList(null);
+      setBackupListError(err instanceof Error ? err.message : t('settings.save.readBackupFailed'));
     }
     try {
       setTrash(await api<TrashPayload>('/api/trash'));
@@ -201,6 +213,18 @@ export function useSettingsForm({
         setTrashError(err instanceof Error ? err.message : t('settings.save.restoreFailed'));
       } finally {
         setRestoring('');
+      }
+    },
+    [loadMaintenance],
+  );
+
+  /** 按「类型 + 时间戳」删除一整份备份；无论成败都刷新列表与状态，失败原因抛回调用方弹窗显示。 */
+  const deleteBackup = useCallback(
+    async (type: BackupType, timestamp: string) => {
+      try {
+        await api('/api/system/backups', { method: 'DELETE', body: { type, timestamp } });
+      } finally {
+        await loadMaintenance();
       }
     },
     [loadMaintenance],
@@ -613,6 +637,9 @@ export function useSettingsForm({
     load,
     loadUploadsUsage,
     loadMaintenance,
+    backupList,
+    backupListError,
+    deleteBackup,
     restoreFromTrash,
     loadSecurity,
     reloadModels,
