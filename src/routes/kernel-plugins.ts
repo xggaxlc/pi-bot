@@ -219,6 +219,21 @@ export function registerKernelPlugins(
     }
   });
 
+  // GitHub update check for every installed plugin that was installed from a GitHub URL.
+  // Registered before the dynamic `/:id/...` routes so `updates` is never treated as a plugin id.
+  app.get('/api/kernel-plugins/updates', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const forceRaw = c.req.query('force');
+    const force = forceRaw === '1' || forceRaw === 'true';
+    try {
+      const updates = await svc.checkGithubUpdates(force ? { force: true } : undefined);
+      return c.json({ updates });
+    } catch (error) {
+      return c.json({ ok: false, error: error instanceof Error ? error.message : String(error), code: 'update_check_failed' }, 500);
+    }
+  });
+
   app.get('/api/kernel-plugins/drafts/:id', async (c) => {
     const svc = creator();
     if (!svc) return creatorUnavailable(c);
@@ -320,6 +335,27 @@ export function registerKernelPlugins(
       const message = error instanceof Error ? error.message : String(error);
       const isBuiltin = /built-in/i.test(message) || Boolean(kernel.getPluginLocation(id)?.builtin);
       return c.json({ ok: false, error: message, code: isBuiltin ? 'builtin_protected' : 'rollback_failed' }, 400);
+    }
+  });
+
+  // One-click update from the recorded GitHub URL: import the repo's highest version tag (or the
+  // recorded URL when it has no version tag) → validate → apply (backup/rollback and existing
+  // enabled/scope/config state are handled by the creator apply path).
+  app.post('/api/kernel-plugins/:id/update-from-github', async (c) => {
+    const svc = creator();
+    if (!svc) return creatorUnavailable(c);
+    const id = c.req.param('id');
+    if (!EXTENSION_ID_RE.test(id)) {
+      return c.json({ ok: false, error: `非法插件 ID: ${id}`, code: 'invalid_id' }, 400);
+    }
+    try {
+      const result = await svc.updateFromGithub(id);
+      if (!result.ok) {
+        return c.json(result, result.code === 'not_found' ? 404 : 400);
+      }
+      return c.json(result);
+    } catch (error) {
+      return c.json({ ok: false, id, updated: false, error: error instanceof Error ? error.message : String(error), code: 'update_failed' }, 400);
     }
   });
 

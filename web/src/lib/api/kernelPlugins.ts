@@ -3,15 +3,33 @@ import type {
   KernelCreatorApplyResult,
   KernelCreatorImportPackageResult,
   KernelCreatorTestResult,
+  KernelCreatorUpdateResult,
   KernelPluginClientsResponse,
   KernelPluginsListResponse,
+  KernelPluginUpdateCheck,
+  KernelPluginUpdatesResponse,
   KernelPluginView,
   KernelServiceSummary,
 } from '../../types';
 import { api, withErrorCode } from './client';
 
+export type { KernelPluginUpdateCheck };
+
 export function fetchKernelPlugins(): Promise<KernelPluginsListResponse> {
   return api<KernelPluginsListResponse>('/api/kernel-plugins', { cache: 'no-store' });
+}
+
+/**
+ * 检查已安装的 GitHub 来源插件是否有新版本（`GET /api/kernel-plugins/updates`，只返回有 GitHub 来源的已安装非内置插件）。
+ * 后端有 10 分钟内存缓存，`options.force` 传 `force=1` 跳过缓存（更新/回滚后强制重查）。
+ */
+export function checkKernelPluginUpdates(
+  options?: { force?: boolean },
+): Promise<KernelPluginUpdatesResponse> {
+  return api<KernelPluginUpdatesResponse>(
+    `/api/kernel-plugins/updates${options?.force ? '?force=1' : ''}`,
+    { cache: 'no-store' },
+  );
 }
 
 export function fetchKernelPluginClients(): Promise<KernelPluginClientsResponse> {
@@ -247,6 +265,26 @@ export async function applyKernelPluginDraft(input: {
     throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
   }
   return body as KernelCreatorApplyResult;
+}
+
+/**
+ * 从 GitHub 来源重新拉取最新版本并覆盖安装（后端做拉取 + 校验 + 覆盖安装）。
+ *
+ * 返回形状同「安装并启用」（`KernelCreatorApplyResult`）。校验类失败沿用 apply 路由惯例：
+ * 可能 200 + `{ ok: false, errors }`（由调用方检测 `ok`），也可能 400 + `{ ok: false, error, code }`
+ * （非 2xx 抛 `KernelPluginApiError`，`body`/`errors` 原样挂在错误上，供 `describePackageError` 取用）。
+ */
+export async function updateKernelPluginFromGithub(id: string): Promise<KernelCreatorUpdateResult> {
+  const res = await fetch(`/api/kernel-plugins/${encodeURIComponent(id)}/update-from-github`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  const body = await readJsonOrNull(res);
+  if (!res.ok) {
+    throw new KernelPluginApiError(errorMessageFromBody(body, res.status), body, res.status);
+  }
+  return body as KernelCreatorUpdateResult;
 }
 
 export function testKernelPluginDraft(input: {

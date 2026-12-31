@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, Package, RotateCcw, Trash2 } from 'lucide-re
 import { Select } from '../../../ui/Select';
 import { Switch } from '../../../ui/Switch';
 import { useI18n } from '../../../lib/i18n';
-import type { KernelPluginBackupItem } from '../../../lib/api';
+import type { KernelPluginBackupItem, KernelPluginUpdateCheck } from '../../../lib/api';
 import { KernelPluginExportButton } from './KernelPluginPackageActions';
 import { KernelPluginScopeEditor } from './KernelPluginScopeEditor';
 import type {
@@ -23,6 +23,11 @@ interface KernelPluginCardProps {
   backupsLoading?: boolean;
   backupsStale?: boolean;
   bots: BotConfig[];
+  /** GitHub 新版本检查结果（仅当插件有 GitHub 来源且 hasUpdate 时有意义）。 */
+  updateInfo?: KernelPluginUpdateCheck;
+  /** 正在从 GitHub 更新（pending：显示「更新中…」并禁用按钮）。 */
+  updating?: boolean;
+  onUpdateFromGithub?: (id: string) => void;
   onToggleExpand: (plugin: KernelPluginView) => void;
   onReload: (id: string) => void;
   onUpdate: (
@@ -65,6 +70,8 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
   backupsLoading = false,
   backupsStale = false,
   bots,
+  updateInfo,
+  updating = false,
   onToggleExpand,
   onReload,
   onUpdate,
@@ -74,9 +81,14 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
   onRequestUninstall,
   onScopeDraftChange,
   onConfigDraftChange,
+  onUpdateFromGithub,
 }) => {
   const { t } = useI18n();
   const statusLabel = t(`kplug.status.${plugin.status}` as 'kplug.status.active');
+  // 只有 GitHub 安装的非内置插件、检查成功且确实有新版时才显示更新入口；检查报错（error）不显示。
+  const updateAvailable = Boolean(
+    !plugin.builtin && plugin.sourceUrl && updateInfo && updateInfo.hasUpdate && !updateInfo.error,
+  );
 
   return (
     <div
@@ -123,6 +135,14 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
                   {plugin.clientBundleHash ? ` · ${plugin.clientBundleHash.slice(0, 7)}` : ''}
                 </span>
               )}
+              {updateAvailable && (
+                <span
+                  data-kernel-plugin-update-badge={plugin.id}
+                  className="text-[10px] px-1.5 py-0.5 rounded-full border border-emerald-500/25 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-medium"
+                >
+                  {t('kplug.updateAvailable', { version: updateInfo?.latestVersion ?? '' })}
+                </span>
+              )}
             </div>
             <p className="text-[11px] text-[var(--text-muted)] mt-0.5 leading-snug">{plugin.description}</p>
             {plugin.missingServices.length > 0 && (
@@ -139,6 +159,19 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
         </button>
 
         <div className="flex items-center justify-end flex-wrap gap-1.5 sm:gap-2 shrink-0 max-w-[46%] sm:max-w-none pt-0.5">
+          {updateAvailable && (
+            <button
+              type="button"
+              disabled={busy || updating}
+              onClick={() => onUpdateFromGithub?.(plugin.id)}
+              aria-busy={updating ? 'true' : undefined}
+              data-kernel-plugin-update={plugin.id}
+              title={updateInfo?.sourceUrl}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[var(--radius-sm)] border border-emerald-500/30 bg-emerald-500/12 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer"
+            >
+              {updating ? t('kplug.updatingFromGithub') : t('kplug.updateFromGithub')}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onReload(plugin.id)}

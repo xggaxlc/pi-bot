@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { KernelPluginBackupInfo } from '../contracts/kernel-plugins.js';
 import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import type { KernelPluginRegistryRow } from '../db/kernel-plugins.js';
 import { defaultExtensionScope, normalizeExtensionScope, normalizePlatformWidePluginState } from '../domain/plugin-scope.js';
@@ -135,6 +136,35 @@ export function computePresetPluginState(
     : (current?.config ?? {});
   assertConfigSizeLimit(config, `Kernel plugin '${id}' config`);
   return { enabled, scope, config };
+}
+
+/** List backup directories for one plugin, newest stamp first (directories only, ignoring dot dirs). */
+export function listPluginBackups(backupsDir: string, id: string): KernelPluginBackupInfo[] {
+  const dir = path.join(backupsDir, id);
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const items: KernelPluginBackupInfo[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
+    let version: string | undefined;
+    let name: string | undefined;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(dir, entry.name, 'plugin.json'), 'utf8')) as {
+        version?: unknown;
+        name?: unknown;
+      };
+      if (typeof raw.version === 'string') version = raw.version;
+      if (typeof raw.name === 'string') name = raw.name;
+    } catch {
+      // ignore unreadable manifest
+    }
+    items.push({ id, stamp: entry.name, version, name });
+  }
+  return items.sort((a, b) => b.stamp.localeCompare(a.stamp));
 }
 
 export function prunePluginBackups(

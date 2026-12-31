@@ -616,6 +616,7 @@ export class PluginKernel implements KernelPluginHostApi {
       ...(clientBundleHash ? { clientBundleHash } : {}),
       ...(record.builtin ? { builtin: true } : {}),
       ...(manifest?.platformWide ? { platformWide: true } : {}),
+      ...(!record.builtin && reg?.sourceUrl ? { sourceUrl: reg.sourceUrl } : {}),
       enabled,
       scope,
       config,

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, AlertTriangle, Cpu, RefreshCw } from 'lucide-react';
 import {
+  checkKernelPluginUpdates,
   fetchKernelPluginBackups,
   fetchKernelPlugins,
   installKernelPluginDeps,
@@ -8,8 +9,10 @@ import {
   reloadKernelPlugins,
   rollbackKernelPlugin,
   uninstallKernelPlugin,
+  updateKernelPluginFromGithub,
   updateKernelPluginState,
   type KernelPluginBackupItem,
+  type KernelPluginUpdateCheck,
 } from '../../../lib/api';
 import { useI18n } from '../../../lib/i18n';
 import {
@@ -25,6 +28,7 @@ import { KernelServicesDrawer } from './KernelServicesDrawer';
 import { KernelPluginUploadButton } from './KernelPluginPackageActions';
 import { KernelPluginCard } from './KernelPluginCard';
 import { KernelPluginUninstallDialog } from './KernelPluginUninstallDialog';
+import { describePackageError, hasApplyBackup } from './kernelPluginPackage';
 import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
 import type {
   BotConfig,
@@ -82,6 +86,28 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   }, []);
   const [uninstallTargetId, setUninstallTargetId] = useState<string | null>(null);
   const uninstallTarget = plugins.find((p) => p.id === uninstallTargetId && !p.builtin) ?? null;
+  const [updatesById, setUpdatesById] = useState<Record<string, KernelPluginUpdateCheck>>({});
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const updatingRef = useRef<string | null>(null);
+  const updateCheckSeqRef = useRef(0);
+
+  /** 静默拉取 GitHub 新版本检查结果（不弹错、不阻塞列表）；`force` 跳过后端 10 分钟缓存。 */
+  const refreshUpdates = useCallback(async (options?: { force?: boolean }) => {
+    const seq = ++updateCheckSeqRef.current;
+    try {
+      const res = await checkKernelPluginUpdates(options?.force ? { force: true } : undefined);
+      if (seq !== updateCheckSeqRef.current) return;
+      const list = (res as { updates?: unknown } | null)?.updates;
+      if (!Array.isArray(list)) return;
+      const next: Record<string, KernelPluginUpdateCheck> = {};
+      for (const item of list as KernelPluginUpdateCheck[]) {
+        if (item && typeof item.id === 'string' && item.id) next[item.id] = item;
+      }
+      setUpdatesById(next);
+    } catch {
+      // 检查更新失败静默：保留上一次结果，不弹错、不阻塞列表。
+    }
+  }, []);
 
   const applySnapshot = useCallback(
     (nextPlugins: KernelPluginView[], nextServices: KernelServiceSummary[], nextSafe?: boolean) => {
@@ -225,7 +251,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
   );
 
   const load = useCallback(
-    async (options?: { refreshExpandedBackups?: boolean; targetId?: string }) => {
+    async (options?: { refreshExpandedBackups?: boolean; targetId?: string; skipUpdateCheck?: boolean }) => {
       setError(null);
       setLoadFailed(false);
       const candidateBackupIds = options?.refreshExpandedBackups
@@ -247,10 +273,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         const res = await fetchKernelPlugins();
         const nextPlugins = res.plugins ?? [];
         applySnapshot(nextPlugins, res.services ?? [], Boolean(res.safeMode));
+        if (!options?.skipUpdateCheck) void refreshUpdates();
         if (candidateBackupIds.length > 0) {
           await refreshExpandedBackups(candidateBackupIds, nextPlugins);
           clearBackupsLoading(candidateBackupIds, pendingBackupTokens);
         }
+        return nextPlugins;
       } catch (err) {
         if (candidateBackupIds.length > 0) {
           clearBackupsLoading(candidateBackupIds, pendingBackupTokens);
@@ -258,11 +286,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         }
         setLoadFailed(true);
         setError(err instanceof Error ? err.message : t('kplug.loadFail'));
+        return undefined;
       } finally {
         setLoading(false);
       }
     },
-    [applySnapshot, clearBackupsLoading, getBackupGuard, markBackupsStale, refreshExpandedBackups, t],
+    [applySnapshot, clearBackupsLoading, getBackupGuard, markBackupsStale, refreshExpandedBackups, refreshUpdates, t],
   );
 
   useEffect(() => {
@@ -280,13 +309,14 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       applySnapshot(nextPlugins, res.services ?? [], Boolean(res.safeMode));
       await refreshExpandedBackups(Object.keys(expandedIdsRef.current), nextPlugins);
       void kernelClientPluginLoader.sync();
+      void refreshUpdates();
       setNotice(t('kplug.reloaded'));
     } catch (err) {
       setError(err instanceof Error ? err.message : t('kplug.loadFail'));
     } finally {
       setReloading(false);
     }
-  }, [applySnapshot, refreshExpandedBackups, t]);
+  }, [applySnapshot, refreshExpandedBackups, refreshUpdates, t]);
 
   const handleReloadOne = useCallback(
     async (id: string) => {
@@ -299,6 +329,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         if (res.plugins) {
           applySnapshot(res.plugins, res.services ?? services);
           await refreshExpandedBackups([id], res.plugins);
+          void refreshUpdates();
         } else {
           await load({ refreshExpandedBackups: true, targetId: id });
         }
@@ -310,7 +341,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, load, refreshExpandedBackups, services, t],
+    [applySnapshot, load, refreshExpandedBackups, refreshUpdates, services, t],
   );
 
   const handleUpdate = useCallback(
@@ -322,6 +353,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         const res = await updateKernelPluginState(id, patch);
         if (res.plugins) {
           applySnapshot(res.plugins, res.services ?? services);
+          if (patch.scope || patch.config) void refreshUpdates();
         } else {
           await load();
         }
@@ -343,7 +375,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySavedPatch, applySnapshot, configDrafts, load, scopeDrafts, services, t],
+    [applySavedPatch, applySnapshot, configDrafts, load, refreshUpdates, scopeDrafts, services, t],
   );
 
   const handleRollback = useCallback(
@@ -364,6 +396,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         }
         void kernelClientPluginLoader.sync();
         void loadBackups(id);
+        void refreshUpdates({ force: true });
         setNotice(t('kplug.rolledBack', { id, stamp: res.restoredFrom ?? stamp ?? '' }));
       } catch (err) {
         setError(err instanceof Error ? err.message : t('kplug.saveFail'));
@@ -371,7 +404,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, backupsLoadingById, backupsStaleById, load, loadBackups, services, t],
+    [applySnapshot, backupsLoadingById, backupsStaleById, load, loadBackups, refreshUpdates, services, t],
   );
 
   const handleInstallDeps = useCallback(
@@ -455,6 +488,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         });
         setUninstallTargetId((prev) => (prev === id ? null : prev));
         void kernelClientPluginLoader.sync();
+        void refreshUpdates();
         setNotice(t('kplug.uninstalled', { id }));
         return true;
       } catch (err) {
@@ -464,7 +498,54 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         setBusyId(null);
       }
     },
-    [applySnapshot, clearBackupsStale, invalidateBackups, load, services, t],
+    [applySnapshot, clearBackupsStale, invalidateBackups, load, refreshUpdates, services, t],
+  );
+
+  const handleUpdateFromGithub = useCallback(
+    async (id: string) => {
+      if (updatingRef.current) return;
+      updatingRef.current = id;
+      setUpdatingId(id);
+      setError(null);
+      setNotice(null);
+      // 失败也可能已经换掉 live 目录（备份已生成，但 reload/客户端打包失败）：先刷新列表让卡片
+      // 反映服务器真实状态（可能已是新版本、多了一个可回滚备份），再把失败提示写回错误区
+      //（load 会清空 error，所以必须刷新之后再 setError）。刷新时跳过更新检查，避免多余请求。
+      const reportFailure = async (errOrResult: unknown) => {
+        const messages = describePackageError(errOrResult, t('kplug.updateFromGithubFail'));
+        if (hasApplyBackup(errOrResult)) messages.push(t('kplug.updateFailedRollbackHint'));
+        await load({ refreshExpandedBackups: true, skipUpdateCheck: true });
+        setError(messages.join('; '));
+      };
+      try {
+        const res = await updateKernelPluginFromGithub(id);
+        if (!res.ok) {
+          // 校验类失败可能是 200 + ok:false + errors[]（或 error）；也兼容 400 抛出的 KernelPluginApiError。
+          await reportFailure({ body: res });
+          return;
+        }
+        // 刷新列表拿新版本号，再强制重查更新让「有新版本」状态消失（跳过后端 10 分钟缓存）。
+        // 先清掉该插件旧的检查结果：即便接下来的重查失败，也不会继续展示过期的「有新版本」。
+        setUpdatesById((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        const nextPlugins = await load({ refreshExpandedBackups: true, skipUpdateCheck: true });
+        const refreshed = nextPlugins?.find((p) => p.id === id);
+        const version = res.version ?? res.plugin?.version ?? refreshed?.version ?? updatesById[id]?.latestVersion ?? '';
+        void kernelClientPluginLoader.sync();
+        void refreshUpdates({ force: true });
+        setNotice(t('kplug.updateFromGithubDone', { id, version }));
+      } catch (err) {
+        await reportFailure(err);
+      } finally {
+        updatingRef.current = null;
+        setUpdatingId(null);
+      }
+    },
+    [load, refreshUpdates, t, updatesById],
   );
 
   const toggleExpand = (plugin: KernelPluginView) => {
@@ -506,7 +587,12 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
         </div>
 
         <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-          <KernelPluginUploadButton safeMode={safeMode} onInstalled={(targetId) => load({ refreshExpandedBackups: true, targetId })} />
+          <KernelPluginUploadButton
+            safeMode={safeMode}
+            onInstalled={async (targetId) => {
+              await load({ refreshExpandedBackups: true, targetId });
+            }}
+          />
           <button
             type="button"
             onClick={() => void handleReloadAll()}
@@ -572,7 +658,10 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
             key={plugin.id}
             plugin={plugin}
             expanded={Boolean(expandedIds[plugin.id])}
-            busy={busyId === plugin.id}
+            busy={busyId === plugin.id || updatingId === plugin.id}
+            updateInfo={updatesById[plugin.id]}
+            updating={updatingId === plugin.id}
+            onUpdateFromGithub={(id) => void handleUpdateFromGithub(id)}
             scopeDraft={scopeDrafts[plugin.id] ?? plugin.scope}
             configDraft={configDrafts[plugin.id] ?? plugin.config}
             backups={backupsById[plugin.id] ?? []}

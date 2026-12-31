@@ -71,8 +71,31 @@ export interface KernelPluginView {
   hasPackageJson?: boolean;
   hasDependencies?: boolean;
   hasNodeModules?: boolean;
+  /** Normalized GitHub URL this plugin was installed from; absent for built-in / upload / legacy installs. */
+  sourceUrl?: string;
   installedAt: number;
   updatedAt: number;
+}
+
+/** Result of comparing one GitHub-sourced plugin against the latest version tag of its repository. */
+export interface KernelPluginUpdateCheck {
+  id: string;
+  sourceUrl: string;
+  currentVersion: string;
+  /**
+   * Highest `x.y.z` tag in the repository; falls back to the `plugin.json` version of the recorded
+   * URL when the repo has no parseable version tag; null when the lookup failed.
+   */
+  latestVersion: string | null;
+  /** Tag name that produced `latestVersion` (e.g. `v0.3.0`); null on the `plugin.json` fallback or lookup failure. */
+  latestTag?: string | null;
+  hasUpdate: boolean;
+  /** Chinese error message when the lookup failed or either version is not `x.y.z`. */
+  error?: string;
+}
+
+export interface KernelPluginUpdatesResponse {
+  updates: KernelPluginUpdateCheck[];
 }
 
 export interface KernelServiceSummary {
@@ -233,6 +256,22 @@ export interface KernelCreatorApplyResult {
   plugin?: KernelPluginView;
   errors?: string[];
   warnings?: string[];
+}
+
+/** Apply-shaped result of one-click GitHub update (`POST /api/kernel-plugins/:id/update-from-github`). */
+export interface KernelCreatorUpdateResult extends KernelCreatorApplyResult {
+  /**
+   * true only when the freshly fetched GitHub code validated and the apply reported `ok`
+   * (live directory replaced and reloaded). `updated: false` does NOT guarantee the old live
+   * directory is untouched: `applyDraft` swaps the live code before the client-bundle / reload
+   * health checks, so a late `client_bundle_failed` or reload `status:'error'` (`ok: false`,
+   * `backupId` set) leaves the new code live with the previous version kept as a backup.
+   */
+  updated: boolean;
+  /** Installed manifest version after a successful update (`updated: true`). */
+  version?: string;
+  /** Convenience copy of `errors[0]` for single-message error toasts. */
+  error?: string;
 }
 
 export interface KernelCreatorRollbackResult {
