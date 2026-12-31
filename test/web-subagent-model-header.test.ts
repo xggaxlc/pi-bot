@@ -184,8 +184,14 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
   const metaStart = html.indexOf('data-handoff-meta=""');
   assert.ok(headerStart > 0, '顶部 Header 须标记 data-handoff-header');
   assert.ok(metaStart > headerStart, '信息块 data-handoff-meta 须位于顶部 Header 内第一行之后');
+  const dialogOpenEnd = html.indexOf('>', html.indexOf('role="dialog"'));
+  const srOnlyTitleMatch = /<h2[^>]*class="sr-only"[^>]*>[^<]+<\/h2>/.exec(html.slice(dialogOpenEnd, headerStart));
+  assert.ok(srOnlyTitleMatch, 'Dialog.Title sr-only 须保留在 Header 之前作为无障碍标题');
+  assert.ok(srOnlyTitleMatch[0].includes('pi-bot·Dev · 任务执行'), 'sr-only 标题文案不变');
+  const metaHtmlEnd = html.indexOf('class="chat-stream', metaStart);
+  assert.ok(metaHtmlEnd > metaStart, 'data-handoff-meta 须位于滚动主体之前');
   const row1Html = html.slice(headerStart, metaStart);
-  const metaHtml = html.slice(metaStart, html.indexOf('class="chat-stream', metaStart));
+  const metaHtml = html.slice(metaStart, metaHtmlEnd);
   assert.match(row1Html, /data-avatar-container=""/, '头像须位于第一行');
   assert.match(row1Html, /pi-bot·Dev · 任务执行/, '执行方标题须位于第一行');
   assert.match(row1Html, /已完成/, '状态徽标须位于第一行');
@@ -219,9 +225,19 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
       availableModels: CATALOG,
     }),
   );
+  const assignHeaderStart = assignmentHtml.indexOf('data-handoff-header=""');
   const assignMetaStart = assignmentHtml.indexOf('data-handoff-meta=""');
-  assert.ok(assignMetaStart > assignmentHtml.indexOf('data-handoff-header=""'));
-  const assignMetaHtml = assignmentHtml.slice(assignMetaStart, assignmentHtml.indexOf('class="chat-stream', assignMetaStart));
+  assert.ok(assignHeaderStart > 0 && assignMetaStart > assignHeaderStart);
+  const assignMetaEnd = assignmentHtml.indexOf('class="chat-stream', assignMetaStart);
+  assert.ok(assignMetaEnd > assignMetaStart);
+  const assignRow1Html = assignmentHtml.slice(assignHeaderStart, assignMetaStart);
+  const assignMetaHtml = assignmentHtml.slice(assignMetaStart, assignMetaEnd);
+  assert.match(assignRow1Html, /运维工程师 · 任务执行/, '跨 Bot 任务第一行仍展示执行方与任务执行');
+  assert.match(assignRow1Html, /执行中/, '跨 Bot 任务第一行展示状态徽标');
+  assert.equal(assignRow1Html.includes('data-testid="handoff-model-badge"'), false, '跨 Bot 模型胶囊不挤在第一行');
+  assert.equal(assignRow1Html.includes('任务 #'), false, '跨 Bot 任务号不挤在第一行');
+  assert.equal(assignRow1Html.includes('data-testid="work-detail-elapsed"'), false, '跨 Bot 耗时胶囊不挤在第一行');
+  assert.match(assignMetaHtml, /data-testid="work-detail-elapsed"/, '进行中任务的耗时须位于 meta 信息块内');
   assert.match(assignMetaHtml, /data-testid="handoff-model-badge"/);
   assert.match(assignMetaHtml, /GPT-5\.4/);
   assert.match(assignMetaHtml, /data-testid="handoff-thinking-badge"/);

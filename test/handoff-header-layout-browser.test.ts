@@ -35,6 +35,8 @@ interface HeaderReport {
   dlgOverflow: number;
   headerOverflow: number;
   metaOverflow: number;
+  metaDirectChild: boolean;
+  row1ContainsMeta: boolean;
   headerH: number;
   row1H: number;
   avatarW: number;
@@ -43,6 +45,7 @@ interface HeaderReport {
   avatarCenterY: number;
   titleLeft: number;
   titleRight: number;
+  titleClientWidth: number;
   titleSpanCenterY: number;
   titleTextCenterY: number;
   titleTruncated: boolean;
@@ -55,6 +58,7 @@ interface HeaderReport {
   closeW: number;
   closeH: number;
   closeCenterY: number;
+  closeInViewport: boolean;
   closeClickable: boolean;
   headerContentLeft: number;
   headerContentRight: number;
@@ -67,6 +71,7 @@ interface HeaderReport {
   badgesPresent: { model: boolean; thinking: boolean; context: boolean; elapsed: boolean };
   badgesBottom: number | null;
   taskTop: number;
+  elapsedInsideTaskLine: boolean;
 }
 
 test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and spans metadata full width on mobile & desktop', {
@@ -85,8 +90,11 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
   const bot = { id: 'bot-dev', name: '平台维护-Gemini', title: '研发', avatar: { icon: 'bot', color: '#3b82f6' } };
   const longBot = {
     id: 'bot-long',
-    // Keep well past the 780px desktop dialog width across CJK/fallback fonts so truncation never sits on the edge.
-    name: '这是一个非常非常长的执行机器人名字用来验证第一行截断而不挤掉状态徽标和关闭按钮-长执行方名称测试-LongExecutorName',
+    // Mix CJK with a long unbroken Latin run so max-content stays well past the ~571px desktop title slot
+    // regardless of platform CJK / fallback font advance widths (also guards unbroken-token truncation).
+    name:
+      '这是一个非常非常长的执行机器人名字用来验证第一行截断而不挤掉状态徽标和关闭按钮-' +
+      'LongExecutorNameWithoutSpaces'.repeat(8),
     title: '研发',
     avatar: { icon: 'bot', color: '#10b981' },
   };
@@ -297,9 +305,14 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
           await page.waitFor(`(() => {
             const dlg = document.querySelector('section[data-case="${c.id}"] [role="dialog"]');
             if (!dlg) return false;
-            const finiteRunning = dlg.getAnimations().some((a) => a.effect?.getComputedTiming().iterations !== Infinity && a.playState === 'running');
+            const finiteRunning = dlg.getAnimations().some((a) => {
+              const timing = a.effect?.getComputedTiming();
+              return Boolean(timing && timing.iterations !== Infinity && (a.playState === 'running' || a.playState === 'pending'));
+            });
+            const closeRect = dlg.querySelector('button[aria-label]')?.getBoundingClientRect();
+            const closeInViewport = Boolean(closeRect && closeRect.top >= 0 && closeRect.bottom <= window.innerHeight);
             const w = dlg.getBoundingClientRect().width;
-            return !finiteRunning && Math.abs(w - ${vp.expectedDlgW}) <= 1;
+            return !finiteRunning && closeInViewport && Math.abs(w - ${vp.expectedDlgW}) <= 1;
           })()`);
 
           const m = await page.evaluate<HeaderReport>(`(() => {
@@ -359,6 +372,8 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
               dlgOverflow: r(dlg.scrollWidth - dlg.clientWidth),
               headerOverflow: r(header.scrollWidth - header.clientWidth),
               metaOverflow: r(meta.scrollWidth - meta.clientWidth),
+              metaDirectChild: meta.parentElement === header,
+              row1ContainsMeta: row1.contains(meta),
               headerH: r(hr.height),
               row1H: r(rr1.height),
               avatarW: r(ar.width),
@@ -367,6 +382,7 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
               avatarCenterY: r(ar.top + ar.height / 2),
               titleLeft: r(tsr.left),
               titleRight: r(tsr.right),
+              titleClientWidth: r(titleSpan.clientWidth),
               titleSpanCenterY: r(tsr.top + tsr.height / 2),
               titleTextCenterY: r(tTextRect.top + tTextRect.height / 2),
               titleTruncated: titleSpan.scrollWidth > titleSpan.clientWidth + 0.5,
@@ -379,6 +395,7 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
               closeW: r(cr.width),
               closeH: r(cr.height),
               closeCenterY: r(cr.top + cr.height / 2),
+              closeInViewport: cr.top >= 0 && cr.bottom <= window.innerHeight,
               closeClickable,
               headerContentLeft: r(headerContentLeft),
               headerContentRight: r(headerContentRight),
@@ -396,6 +413,7 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
               },
               badgesBottom: badgeGroup ? r(badgeGroup.getBoundingClientRect().bottom) : null,
               taskTop: r(taskRect.top),
+              elapsedInsideTaskLine: Boolean(elapsed && taskLine.contains(elapsed)),
             };
           })()`);
 
@@ -414,6 +432,8 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
           assert.ok(m.dlgOverflow <= 1, `${ctx}: dialog must not overflow horizontally (${m.dlgOverflow}px)`);
           assert.ok(m.headerOverflow <= 1, `${ctx}: header must not overflow horizontally (${m.headerOverflow}px)`);
           assert.ok(m.metaOverflow <= 1, `${ctx}: meta block must not overflow horizontally (${m.metaOverflow}px)`);
+          assert.equal(m.metaDirectChild, true, `${ctx}: data-handoff-meta must be a direct child of header`);
+          assert.equal(m.row1ContainsMeta, false, `${ctx}: row 1 must not contain the metadata block`);
           assert.ok(Math.abs(m.avatarW - 28) <= 0.5 && Math.abs(m.avatarH - 28) <= 0.5, `${ctx}: md avatar must be 28x28`);
           assert.ok(m.row1H <= 36, `${ctx}: row 1 must stay single-line, got ${m.row1H}px`);
           assert.ok(
@@ -433,6 +453,7 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
             `${ctx}: close button must align on row 1 with avatar (${m.avatarCenterY} vs ${m.closeCenterY})`,
           );
           assert.ok(m.avatarRight <= m.titleLeft + 0.5, `${ctx}: avatar must sit left of title`);
+          assert.ok(m.titleClientWidth >= 40, `${ctx}: row 1 title must not be squeezed away (clientWidth=${m.titleClientWidth}px)`);
           assert.ok(m.titleRight <= m.statusLeft + 0.5, `${ctx}: title must not overlap status badge`);
           assert.ok(m.statusRight <= m.closeLeft + 0.5, `${ctx}: status badge must not overlap close button`);
           assert.ok(
@@ -453,6 +474,7 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
             `${ctx}: close button must stay flush right (${m.closeRight} vs ${m.headerContentRight})`,
           );
           assert.ok(m.closeTop - m.headerTop <= 24, `${ctx}: close button must sit in top-right row`);
+          assert.equal(m.closeInViewport, true, `${ctx}: close button must stay inside the viewport`);
           assert.equal(m.closeClickable, true, `${ctx}: close button must be visible and hit-testable`);
 
           assert.deepEqual(m.badgesPresent, {
@@ -461,6 +483,7 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
             context: c.expectBadges,
             elapsed: c.expectElapsed,
           }, `${ctx}: unexpected badge/elapsed presence`);
+          assert.equal(m.elapsedInsideTaskLine, c.expectElapsed, `${ctx}: elapsed must sit inside the wrapping task line`);
 
           if (c.expectWrap) {
             assert.ok(m.taskLines >= 2, `${ctx}: long task title must wrap to >= 2 lines, got ${m.taskLines}`);
