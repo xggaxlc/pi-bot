@@ -43,3 +43,11 @@ export const PI_BOT_CLIENT_EXPORTS = [
 ] as const;
 
 export type PiBotClientExport = (typeof PI_BOT_CLIENT_EXPORTS)[number];
+
+/**
+ * Error identity thrown by generated shared-module shims when the open host page
+ * is older than a newly bundled plugin and lacks `globalThis.__PI_BOT_MODULES__`
+ * entries or required named exports (e.g. after an upgrade before page refresh).
+ */
+export const STALE_HOST_SHARED_MODULE_ERROR_CODE = 'STALE_HOST_SHARED_MODULE';
+export const STALE_HOST_SHARED_MODULE_ERROR_NAME = 'StaleHostSharedModuleError';

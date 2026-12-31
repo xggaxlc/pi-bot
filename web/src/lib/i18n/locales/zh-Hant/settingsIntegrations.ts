@@ -546,4 +546,10 @@ export const zhHantSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   "kplug.pkg.githubHint": "僅支援公開儲存庫：/owner/repo、/tree/<ref> 或 /tree/<ref>/<subdir>（下載上限 64 MiB）。",
   "kplug.pkg.sourceLabel": "來源",
   "kplug.pkg.sourceSubdir": "子目錄",
+  'kplug.staleHost.title': '頁面可能已過期，請重新整理頁面',
+  'kplug.staleHost.desc': '外掛「{plugins}」需要新版頁面才提供的共用模組（{exports}），可能平台剛升級過。為避免遺失正在輸入的內容，不會自動重新整理，請儲存後手動重新整理頁面。',
+  'kplug.staleHost.descNoDetails': '外掛「{plugins}」需要新版頁面才提供的共用模組，可能平台剛升級過。為避免遺失正在輸入的內容，不會自動重新整理，請儲存後手動重新整理頁面。',
+  'kplug.staleHost.slotError': '[{pluginId}] 目前頁面版本過舊（可能剛升級過），缺少共用匯出 {exports}，請重新整理頁面後重試。',
+  'kplug.staleHost.slotErrorNoDetails': '[{pluginId}] 目前頁面版本過舊（可能剛升級過），缺少新版外掛所需的共用模組，請重新整理頁面後重試。',
+  'kplug.staleHost.refresh': '重新整理頁面',
 };

@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Hono } from 'hono';
+import { PI_BOT_CLIENT_EXPORTS } from '../src/contracts/kernel-client.js';
 import { KernelClientBundler, MAX_CLIENT_BUNDLE_BYTES, PluginKernel } from '../src/kernel/index.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
 import { importWeb } from './helpers/web.js';
@@ -220,6 +221,7 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
         flushSync: (fn: () => unknown) => fn(),
       };
       const mockPiBotClient = {
+        ...Object.fromEntries(PI_BOT_CLIENT_EXPORTS.map((k) => [k, () => null])),
         slots: { registerList: () => () => {} },
         api: { tag: 'mock-api' },
         useSlice: () => undefined,

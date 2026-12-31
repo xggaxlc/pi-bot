@@ -57,7 +57,7 @@ import { BootstrapErrorScreen, BootstrapLoadingScreen } from './AppScreens';
 import { AppActionNotice } from './AppActionNotice';
 import { useBootSplashGate } from './bootSplash';
 import { useAppChromeSlices, useAppSessionSlices } from './useAppSlices';
-import { ListSlot, useKernelPluginClients } from '../plugins';
+import { KernelPluginStaleHostNotice, ListSlot, useKernelPluginClients } from '../plugins';
 
 /*
  * 拆包：重的弹窗按需加载（W-b，07-web-perf F3）。
@@ -678,6 +678,7 @@ export default function App(): React.ReactElement {
           </div>
         ) : null}
         <AppActionNotice stacked={Boolean(vscodeOpenNotice)} />
+        <KernelPluginStaleHostNotice variant="floating" />
         <McpElicitationModal />
         <SwarmOverlay conversationId={conversationId} availableModels={availableModels} />
         <ListSlot name="chat.overlay" botId={activeBot?.id} slotProps={{ activeBot, conversationId }} />

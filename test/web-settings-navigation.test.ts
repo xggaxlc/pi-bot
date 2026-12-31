@@ -596,7 +596,9 @@ test('分组标题与说明文案：第一组改「通用」保留明暗说明�
     const registrations: Array<{ slot: string; key: string; meta: Record<string, any> }> = [];
     const fakeReact = reqFromWeb('react');
     const fakeJsx = reqFromWeb('react/jsx-runtime');
+    const { PI_BOT_CLIENT_EXPORTS } = await import('../src/contracts/kernel-client.js');
     const fakeSdk = {
+      ...Object.fromEntries(PI_BOT_CLIENT_EXPORTS.map((k) => [k, () => null])),
       defineClientPlugin: (def: any) => def,
       Button: () => null,
       Switch: () => null,

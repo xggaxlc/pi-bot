@@ -884,7 +884,9 @@ test('motion/react 在 client-bundler 中共享映射且不重复打包，pi-bot
       MotionConfig: 'MotionConfig.token',
       useReducedMotion: () => false,
     };
+    const { PI_BOT_CLIENT_EXPORTS } = await import('../src/contracts/kernel-client.js');
     const sdk = {
+      ...Object.fromEntries(PI_BOT_CLIENT_EXPORTS.map((k) => [k, () => null])),
       ...motionModule,
       defineClientPlugin: (x: unknown) => x,
     };

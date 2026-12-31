@@ -546,4 +546,10 @@ export const zhHansSettingsIntegrations: Record<keyof typeof enSettingsIntegrati
   "kplug.pkg.githubHint": "仅支持公开仓库：/owner/repo、/tree/<ref> 或 /tree/<ref>/<subdir>（下载上限 64 MiB）。",
   "kplug.pkg.sourceLabel": "来源",
   "kplug.pkg.sourceSubdir": "子目录",
+  'kplug.staleHost.title': '页面可能已过期，请刷新页面',
+  'kplug.staleHost.desc': '插件「{plugins}」需要新版页面才提供的共享模块（{exports}），可能平台刚升级过。为避免丢失正在输入的内容，不会自动刷新，请保存后手动刷新页面。',
+  'kplug.staleHost.descNoDetails': '插件「{plugins}」需要新版页面才提供的共享模块，可能平台刚升级过。为避免丢失正在输入的内容，不会自动刷新，请保存后手动刷新页面。',
+  'kplug.staleHost.slotError': '[{pluginId}] 当前页面版本过旧（可能刚升级过），缺少共享导出 {exports}，请刷新页面后重试。',
+  'kplug.staleHost.slotErrorNoDetails': '[{pluginId}] 当前页面版本过旧（可能刚升级过），缺少新版插件所需的共享模块，请刷新页面后重试。',
+  'kplug.staleHost.refresh': '刷新页面',
 };

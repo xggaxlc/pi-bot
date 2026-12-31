@@ -1,5 +1,8 @@
 import React, { useMemo, useSyncExternalStore } from 'react';
+import { RefreshCw } from 'lucide-react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
+import { t } from '../lib/i18n';
+import { getStaleHostErrorInfo } from './clientLoader';
 import { isSlotEntryEnabledForBot, slotRegistry, type SlotRegistry } from './slotRegistry';
 import type {
   ChainSlotProps,
@@ -13,6 +16,38 @@ type SlotErrorFallback =
   | ((entry: SlotEntry, error: Error, reset: () => void) => React.ReactNode);
 
 function defaultPluginErrorFallback(entry: SlotEntry, error: Error): React.ReactNode {
+  const staleInfo = getStaleHostErrorInfo(error);
+  if (staleInfo) {
+    const detail =
+      staleInfo.missingExports.length > 0
+        ? `${staleInfo.specifier} (${staleInfo.missingExports.join(', ')})`
+        : staleInfo.specifier;
+    const message =
+      staleInfo.missingExports.length > 0
+        ? t('kplug.staleHost.slotError', { pluginId: entry.pluginId, exports: detail })
+        : t('kplug.staleHost.slotErrorNoDetails', { pluginId: entry.pluginId });
+    return (
+      <div
+        role="alert"
+        data-plugin-slot-error={entry.pluginId}
+        data-plugin-slot-stale-host={entry.pluginId}
+        className="my-1 px-2.5 py-2 rounded-[var(--radius-sm)] border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200 flex flex-wrap items-center gap-2 break-words"
+      >
+        <span className="min-w-0 flex-1">{message}</span>
+        <button
+          type="button"
+          data-plugin-slot-refresh={entry.pluginId}
+          onClick={() => {
+            if (typeof window !== 'undefined') window.location.reload();
+          }}
+          className="inline-flex items-center gap-1 shrink-0 rounded-[var(--radius-sm)] border border-amber-500/35 bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-500/15 cursor-pointer"
+        >
+          <RefreshCw className="w-3 h-3" />
+          <span>{t('kplug.staleHost.refresh')}</span>
+        </button>
+      </div>
+    );
+  }
   return (
     <div
       role="alert"

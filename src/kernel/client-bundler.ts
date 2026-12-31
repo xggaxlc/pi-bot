@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 import { isPathInside, realpathIfExists, samePath } from '../domain/path-normalize.js';
-import { PI_BOT_CLIENT_EXPORTS } from '../contracts/kernel-client.js';
+import {
+  PI_BOT_CLIENT_EXPORTS,
+  STALE_HOST_SHARED_MODULE_ERROR_CODE,
+  STALE_HOST_SHARED_MODULE_ERROR_NAME,
+} from '../contracts/kernel-client.js';
 
 export const MAX_CLIENT_BUNDLE_BYTES = 2 * 1024 * 1024;
 
@@ -58,10 +62,24 @@ function buildSharedShim(
   namedExports: readonly string[],
   hasDefault: boolean,
 ): string {
+  const specJson = JSON.stringify(specifier);
+  const codeJson = JSON.stringify(STALE_HOST_SHARED_MODULE_ERROR_CODE);
+  const nameJson = JSON.stringify(STALE_HOST_SHARED_MODULE_ERROR_NAME);
   const lines = [
-    `const __mod = globalThis.__PI_BOT_MODULES__?.['${specifier}'];`,
-    `if (!__mod) throw new Error(${JSON.stringify(`Missing shared module '${specifier}' on globalThis.__PI_BOT_MODULES__`)});`,
+    `const __mod = globalThis.__PI_BOT_MODULES__?.[${specJson}];`,
+    `const __staleErr = (msg, missing) => Object.assign(new Error(msg), { name: ${nameJson}, code: ${codeJson}, specifier: ${specJson}, missingExports: missing });`,
+    `if (!__mod || (typeof __mod !== 'object' && typeof __mod !== 'function')) {`,
+    `  throw __staleErr(${JSON.stringify(`Host page is outdated: missing shared module '${specifier}' on globalThis.__PI_BOT_MODULES__. Please refresh the page.`)}, []);`,
+    `}`,
   ];
+  if (namedExports.length > 0) {
+    lines.push(
+      `const __missing = ${JSON.stringify(namedExports)}.filter((k) => !(k in __mod) || __mod[k] === undefined);`,
+      `if (__missing.length > 0) {`,
+      `  throw __staleErr(${JSON.stringify(`Host page is outdated: shared module '${specifier}' is missing required export(s): `)} + __missing.join(', ') + ". Please refresh the page.", __missing);`,
+      `}`,
+    );
+  }
   if (hasDefault) {
     lines.push('export default __mod.default ?? __mod;');
   }
