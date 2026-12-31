@@ -188,6 +188,9 @@ test('buildActivityView: 活跃 Bot 未看底时保留真实未读并被「全�
   });
 
   assert.deepEqual(view.attention.map((i: any) => i.bot.id), ['b-active', 'b-other']);
+  assert.equal(view.attention[0].unread, 15);
+  assert.equal(view.attention[0].hasRealAttention, true);
+  assert.equal(view.attention[0].stickyRead, false);
   assert.equal(view.attentionCount, 2);
   assert.deepEqual(view.unreadBotIds, ['b-active', 'b-other']);
   assert.equal(view.nextAttentionBot?.id, 'b-other');
@@ -418,6 +421,376 @@ test('storage helpers: 多标签页合并防覆盖与裁剪', () => {
 
   visits = pruneRecentVisits(['b2'], visits, storage);
   assert.deepEqual(visits, { b2: 2000 });
+});
+
+test('pruneRecentVisits: 多标签页裁剪先合并共享存储，不覆盖其他页更新且无变化不写盘', () => {
+  const rawStorage = memoryStorage();
+  let setItemCalls = 0;
+  const storage: Storage = {
+    get length() {
+      return rawStorage.length;
+    },
+    clear() {
+      rawStorage.clear();
+    },
+    getItem(key: string) {
+      return rawStorage.getItem(key);
+    },
+    key(index: number) {
+      return rawStorage.key(index);
+    },
+    removeItem(key: string) {
+      rawStorage.removeItem(key);
+    },
+    setItem(key: string, value: string) {
+      setItemCalls += 1;
+      rawStorage.setItem(key, value);
+    },
+  };
+
+  // 场景 A（#1241）：A 页缓存旧快照 { keep: 900, gone: 1000 }，B 页已写入 { keep: 2000, new: 3000 }
+  rawStorage.setItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY, JSON.stringify({ keep: 2000, new: 3000 }));
+  setItemCalls = 0;
+  const synced = pruneRecentVisits(['keep', 'new'], { keep: 900, gone: 1000 }, storage);
+  assert.deepEqual(synced, { keep: 2000, new: 3000 });
+  assert.deepEqual(JSON.parse(rawStorage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), { keep: 2000, new: 3000 });
+  assert.equal(setItemCalls, 0, '存储已与合并过滤结果一致时不应无谓写入');
+
+  // 场景 B：共享存储里仍保留 gone，A 页删除 gone 后应合并 B 页较新时间戳并写回
+  rawStorage.setItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY, JSON.stringify({ keep: 2000, gone: 1000, new: 3000 }));
+  setItemCalls = 0;
+  const pruned = pruneRecentVisits(['keep', 'new'], { keep: 900, gone: 1000 }, storage);
+  assert.deepEqual(pruned, { keep: 2000, new: 3000 });
+  assert.deepEqual(JSON.parse(rawStorage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), { keep: 2000, new: 3000 });
+  assert.equal(setItemCalls, 1);
+
+  // 场景 C：内存与存储完全一致时返回原引用且不写盘
+  setItemCalls = 0;
+  const unchanged = pruneRecentVisits(['keep', 'new'], pruned, storage);
+  assert.equal(unchanged, pruned);
+  assert.equal(setItemCalls, 0);
+
+  // 场景 D：内存中有比存储更新的时间戳（即使未删 Bot）也要落盘
+  const newerPrev = { keep: 2500, new: 3000 };
+  setItemCalls = 0;
+  const flushed = pruneRecentVisits(['keep', 'new'], newerPrev, storage);
+  assert.equal(flushed, newerPrev);
+  assert.deepEqual(JSON.parse(rawStorage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), { keep: 2500, new: 3000 });
+  assert.equal(setItemCalls, 1);
+
+  // 场景 E：内存快照为空时仍能清理共享存储里的已删 Bot
+  rawStorage.setItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY, JSON.stringify({ gone: 1000, keep: 2000 }));
+  setItemCalls = 0;
+  const prunedFromEmpty = pruneRecentVisits(['keep'], {}, storage);
+  assert.deepEqual(prunedFromEmpty, { keep: 2000 });
+  assert.deepEqual(JSON.parse(rawStorage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), { keep: 2000 });
+  assert.equal(setItemCalls, 1);
+});
+
+test('buildActivityView: 24h 窗口随 nowMs 推进移出第 6 个空闲 Bot（不触发不足 5 个补足）', () => {
+  const bots = Array.from({ length: 6 }, (_, idx) => makeBot(`b${idx}`, `Bot ${idx}`));
+  const unreadRows: Record<string, any> = {};
+  for (let i = 0; i < 5; i += 1) {
+    unreadRows[`b${i}`] = {
+      botId: `b${i}`,
+      conversationId: `c${i}`,
+      latestSeq: 1,
+      recentSeqs: [1],
+      latestAt: NOW - (i + 1) * 60_000,
+    };
+  }
+  unreadRows.b5 = {
+    botId: 'b5',
+    conversationId: 'c5',
+    latestSeq: 1,
+    recentSeqs: [1],
+    latestAt: NOW - (RECENT_ACTIVITY_WINDOW_MS - 60_000),
+  };
+  const input = {
+    bots,
+    groups: [],
+    activeBotId: 'b0',
+    isLiveRunning: false,
+    runningBotIds: new Set<string>(),
+    botStatuses: {},
+    unreadByBot: {},
+    unreadRows,
+    pendingApprovalsByBotId: new Map<string, number>(),
+    recentVisits: {},
+    stickyAttentionBotId: null,
+  };
+
+  const before = buildActivityView({ ...input, nowMs: NOW });
+  assert.equal(before.recent.length, 6);
+  assert.ok(before.recent.some((item: any) => item.bot.id === 'b5'));
+
+  const after = buildActivityView({ ...input, nowMs: NOW + 2 * 60_000 });
+  assert.equal(after.recent.length, 5);
+  assert.equal(after.recent.some((item: any) => item.bot.id === 'b5'), false);
+});
+
+test('Sidebar 动态视图与窄轨: 当前 Bot 仍有未读时按真实未读展示，「全部」视图保持清零', async () => {
+  i18n.resetLocaleStateForTests();
+  i18n.setLocalePreference('zh-Hans');
+  try {
+    const bots = [makeBot('b-active', 'Active', { group: 'g-work' })];
+    const unreadRows = {
+      'b-active': { botId: 'b-active', conversationId: 'c1', latestSeq: 15, recentSeqs: [15], latestAt: NOW - 30_000 },
+    };
+    const decode = (html: string) =>
+      html
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#x27;', "'")
+        .replaceAll('&amp;', '&');
+
+    // 动态展开视图：待处理计数为 1，且行本身展示真实未读 15 与「需要你处理」（不是空闲）
+    const activityHtml = decode(
+      await renderUi(
+        h(Sidebar, baseSidebarProps({
+          bots,
+          activeBotId: 'b-active',
+          viewMode: 'activity',
+          onChangeViewMode: noop,
+          onMarkAllRead: noop,
+          unreadByBot: { 'b-active': 15 },
+          unreadRows,
+        })),
+      ),
+    );
+    assert.ok(activityHtml.includes('data-sidebar-view-badge="attention"'));
+    assert.ok(activityHtml.includes('aria-label="动态：1 个智能体待处理"'));
+    assert.ok(activityHtml.includes('aria-label="15 条未读"'), activityHtml);
+    assert.ok(activityHtml.includes('>15<'), activityHtml);
+    assert.ok(activityHtml.includes('data-bot-status="needs-you"'), activityHtml);
+    assert.ok(activityHtml.includes('>需要你处理<'), activityHtml);
+    assert.equal(activityHtml.includes('data-bot-status="idle"'), false);
+
+    // 全部展开视图：Tab 红标仍计入 1，但行内保持原语义（当前 Bot 显示 0 / 空闲）
+    const allHtml = decode(
+      await renderUi(
+        h(Sidebar, baseSidebarProps({
+          bots,
+          activeBotId: 'b-active',
+          viewMode: 'all',
+          onChangeViewMode: noop,
+          unreadByBot: { 'b-active': 15 },
+          unreadRows,
+        })),
+      ),
+    );
+    assert.ok(allHtml.includes('data-sidebar-view-badge="attention"'));
+    assert.equal(allHtml.includes('aria-label="15 条未读"'), false);
+    assert.ok(allHtml.includes('data-bot-status="idle"'));
+    assert.ok(allHtml.includes('>空闲<'));
+
+    // 动态窄轨（经 Sidebar 端到端接线与独立渲染）：展示真实未读 15 与红点
+    const collapsedActivityHtml = decode(
+      await renderUi(
+        h(Sidebar, baseSidebarProps({
+          bots,
+          activeBotId: 'b-active',
+          desktopCollapsed: true,
+          viewMode: 'activity',
+          onChangeViewMode: noop,
+          unreadByBot: { 'b-active': 15 },
+          unreadRows,
+        })),
+      ),
+    );
+    assert.ok(collapsedActivityHtml.includes('data-collapsed-badge="unread"'), collapsedActivityHtml);
+    assert.ok(collapsedActivityHtml.includes('>15<'), collapsedActivityHtml);
+    assert.ok(collapsedActivityHtml.includes('aria-label="Active · 15 条未读"'), collapsedActivityHtml);
+    assert.ok(collapsedActivityHtml.includes('bg-rose-500'), collapsedActivityHtml);
+
+    // 全部窄轨：当前 Bot 仍清零
+    const collapsedAllHtml = decode(
+      await renderUi(
+        h(SidebarCollapsedRail, {
+          bots,
+          activeBotId: 'b-active',
+          isLiveRunning: false,
+          runningBotIds: new Set<string>(),
+          botStatuses: {},
+          unreadByBot: { 'b-active': 15 },
+          onSelectBot: noop,
+          viewMode: 'all',
+        }),
+      ),
+    );
+    assert.equal(collapsedAllHtml.includes('data-collapsed-badge="unread"'), false);
+    assert.equal(collapsedAllHtml.includes('15 条未读'), false);
+    assert.equal(collapsedAllHtml.includes('bg-rose-500'), false);
+  } finally {
+    i18n.resetLocaleStateForTests();
+  }
+});
+
+test('Sidebar 动态面板: 持续可见时随 liveClock 推进 24h 窗口，隐藏时停止推进并在恢复可见后补刷', async () => {
+  i18n.resetLocaleStateForTests();
+  i18n.setLocalePreference('zh-Hans');
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realNow = Date.now;
+  let fakeNow = new Date(2026, 5, 1, 12, 0, 0).getTime();
+  let seq = 0;
+  const longTimers = new Map<number, { delay: number; fire: () => void }>();
+  const visibilityListeners = new Set<() => void>();
+
+  (globalThis as any).setTimeout = (cb: any, delay?: number, ...rest: any[]) => {
+    const ms = Number(delay ?? 0);
+    if (ms < 1000) return realSetTimeout(cb, ms, ...rest);
+    const id = ++seq;
+    longTimers.set(id, {
+      delay: ms,
+      fire: () => {
+        longTimers.delete(id);
+        cb(...rest);
+      },
+    });
+    return id;
+  };
+  (globalThis as any).clearTimeout = (id: any) => {
+    const numId = Number(id);
+    if (longTimers.delete(numId)) return;
+    realClearTimeout(id);
+  };
+  Date.now = () => fakeNow;
+
+  const restoreDom = installMinimalDom();
+  const doc = (globalThis as any).document;
+  doc.body.classList = { add() {}, remove() {} };
+  doc.visibilityState = 'hidden';
+  doc.addEventListener = (type: string, fn: () => void) => {
+    if (type === 'visibilitychange') visibilityListeners.add(fn);
+  };
+  doc.removeEventListener = (type: string, fn: () => void) => {
+    if (type === 'visibilitychange') visibilityListeners.delete(fn);
+  };
+  const emitVisibility = (state: 'visible' | 'hidden') => {
+    doc.visibilityState = state;
+    for (const fn of Array.from(visibilityListeners)) fn();
+  };
+  const flushDueTimers = async () => {
+    const entries = [...longTimers.values()];
+    await act(async () => {
+      for (const timer of entries) timer.fire();
+    });
+  };
+  const recentIdsOf = (t: any): string[] => {
+    const section = t.root.find(
+      (n: any) => n.type === 'section' && n.props['data-activity-section'] === 'recent',
+    );
+    return section
+      .findAll((n: any) => n.type === 'div' && typeof n.props['data-bot-item'] === 'string')
+      .map((n: any) => n.props['data-bot-item']);
+  };
+
+  const bots = Array.from({ length: 6 }, (_, idx) => makeBot(`b${idx}`, `Bot ${idx}`));
+  const unreadRows: Record<string, any> = {};
+  for (let i = 0; i < 5; i += 1) {
+    unreadRows[`b${i}`] = {
+      botId: `b${i}`,
+      conversationId: `c${i}`,
+      latestSeq: 1,
+      recentSeqs: [1],
+      latestAt: fakeNow - (2 * 60 + i) * 60_000,
+    };
+  }
+  // b5 距今 23h58m30s：第 1 个分钟 tick 后仍保留（23h59m30s），第 2 个 tick 后移出（24h00m30s）
+  unreadRows.b5 = {
+    botId: 'b5',
+    conversationId: 'c5',
+    latestSeq: 1,
+    recentSeqs: [1],
+    latestAt: fakeNow - (RECENT_ACTIVITY_WINDOW_MS - 90_000),
+  };
+
+  const renderTree = () =>
+    h(
+      TooltipProvider,
+      { delayDuration: 0 },
+      h(
+        Sidebar,
+        baseSidebarProps({
+          bots,
+          activeBotId: 'b0',
+          viewMode: 'activity',
+          onChangeViewMode: noop,
+          unreadRows,
+        }),
+      ),
+    );
+
+  let tree: any;
+  try {
+    // 1. 以 hidden 状态挂载：不排分钟级定时器
+    await act(async () => {
+      tree = create(renderTree());
+    });
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4', 'b5']);
+    assert.equal(
+      [...longTimers.values()].some((t) => t.delay <= 61_000),
+      false,
+      '页面不可见时不应排分钟级窗口刷新定时器',
+    );
+
+    // 2. 切为 visible：启动分钟级定时器
+    await act(async () => {
+      emitVisibility('visible');
+    });
+    assert.equal(
+      [...longTimers.values()].some((t) => t.delay >= 59_000 && t.delay <= 61_000),
+      true,
+      '动态面板可见时应订阅 liveClock 分钟刻度',
+    );
+
+    // 3. 持续可见推进 60.05s（b5 距今 23h59m30s）：仍在列表并重排下次 tick
+    fakeNow += 60_050;
+    await flushDueTimers();
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4', 'b5']);
+
+    // 4. 切为 hidden 后推进 2 分钟并触发残余定时器：Sidebar 已退订，窗口不前移
+    await act(async () => {
+      emitVisibility('hidden');
+    });
+    fakeNow += 120_000;
+    await flushDueTimers();
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4', 'b5']);
+
+    // 5. 恢复 visible：立即补刷窗口并移出 b5
+    await act(async () => {
+      emitVisibility('visible');
+    });
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4']);
+
+    // 6. 重建一棵持续可见的树，验证不切换可见性也会连续两次 tick 后移出 b5
+    await act(async () => {
+      tree.unmount();
+    });
+    fakeNow = new Date(2026, 5, 1, 12, 0, 0).getTime();
+    doc.visibilityState = 'visible';
+    await act(async () => {
+      tree = create(renderTree());
+    });
+    assert.equal(recentIdsOf(tree).length, 6);
+    fakeNow += 60_050;
+    await flushDueTimers();
+    assert.equal(recentIdsOf(tree).length, 6);
+    fakeNow += 60_050;
+    await flushDueTimers();
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4']);
+  } finally {
+    if (tree) {
+      await act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+    Date.now = realNow;
+    (globalThis as any).setTimeout = realSetTimeout;
+    (globalThis as any).clearTimeout = realClearTimeout;
+    i18n.resetLocaleStateForTests();
+  }
 });
 
 test('nextRelativeActivityTickMs 与 RelativeActivityTime: 时钟偏移 + 分钟/小时/天 + 三语即时更新', async () => {

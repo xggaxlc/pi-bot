@@ -48,6 +48,7 @@ import {
   unreadOfBot,
 } from './sidebarHelpers';
 import { useI18n } from '../../lib/i18n';
+import { useActivityNow } from './useActivityNow';
 import { ListSlot } from '../../plugins';
 import { computeOverlayTop } from './sidebarDragOverlay';
 import { useSidebarDialogs } from './useSidebarDialogs';
@@ -207,7 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [internalRecentVisits, setInternalRecentVisits] = useState<Record<string, number>>(EMPTY_RECENT_VISITS);
   const effectiveRecentVisits = recentVisitsProp ?? internalRecentVisits;
   const [stickyAttentionBotId, setStickyAttentionBotId] = useState<string | null>(null);
-  const [activityOpenedAt, setActivityOpenedAt] = useState<number>(() => Date.now());
+  const [activityNowMs, refreshActivityNow] = useActivityNow(effectiveViewMode === 'activity');
   const prevAttentionIdsRef = useRef<Set<string>>(new Set());
   const prevActiveBotIdRef = useRef<string | null>(activeBotId);
   const prevViewModeRef = useRef<SidebarViewMode>(effectiveViewMode);
@@ -258,7 +259,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const handleChangeViewMode = (mode: SidebarViewMode) => {
     if (searchQuery) setSearchQuery('');
     if (mode === 'activity') {
-      if (effectiveViewMode !== 'activity') setActivityOpenedAt(Date.now());
+      if (effectiveViewMode !== 'activity') refreshActivityNow();
     } else {
       setStickyAttentionBotId(null);
     }
@@ -327,7 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         pendingApprovalsByBotId,
         recentVisits: effectiveRecentVisits,
         stickyAttentionBotId,
-        nowMs: activityOpenedAt,
+        nowMs: activityNowMs,
       }),
     [
       bots,
@@ -341,7 +342,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       pendingApprovalsByBotId,
       effectiveRecentVisits,
       stickyAttentionBotId,
-      activityOpenedAt,
+      activityNowMs,
     ],
   );
 
@@ -351,7 +352,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const activeBotChanged = prevActiveBotIdRef.current !== activeBotId;
     if (viewModeChanged) {
       setSearchQuery('');
-      if (effectiveViewMode === 'activity') setActivityOpenedAt(Date.now());
+      if (effectiveViewMode === 'activity') refreshActivityNow();
       else setStickyAttentionBotId(null);
       prevViewModeRef.current = effectiveViewMode;
     }
@@ -366,16 +367,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     prevAttentionIdsRef.current = new Set(
       activityView.attention.filter((item) => item.hasRealAttention).map((item) => item.bot.id),
     );
-  }, [effectiveViewMode, activeBotId, activityView.attention]);
-
-  useEffect(() => {
-    if (effectiveViewMode !== 'activity' || typeof document === 'undefined') return undefined;
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') setActivityOpenedAt(Date.now());
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [effectiveViewMode]);
+  }, [effectiveViewMode, activeBotId, activityView.attention, refreshActivityNow]);
 
   const selectBotFromSidebar = (botId: string) => {
     if (recentVisitsProp === undefined) {
@@ -424,7 +416,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const renderBotItem = (
     bot: BotConfig,
-    itemOptions?: { draggable?: boolean; groupLabel?: string | null; activityAt?: number },
+    itemOptions?: { draggable?: boolean; groupLabel?: string | null; activityAt?: number; unread?: number },
   ) => {
     const canDrag = itemOptions?.draggable === true && dragEnabled && Boolean(onReorderBots);
     const isDragging = drag.activeDrag?.kind === 'bot' && drag.activeDrag.bot.id === bot.id;
@@ -435,7 +427,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         isActive={bot.id === activeBotId}
         running={isBotCurrentlyActive(bot.id, activeBotId, isLiveRunning, runningBotIds, botStatuses)}
         waitingForUser={botStatuses[bot.id] === 'waiting'}
-        unread={unreadOfBot(bot.id, unreadByBot, activeBotId)}
+        unread={itemOptions?.unread ?? unreadOfBot(bot.id, unreadByBot, activeBotId)}
         pendingApprovalsCount={pendingApprovalsByBotId.get(bot.id) ?? 0}
         botSchedules={schedulesByBotId.get(bot.id) ?? []}
         groupLabel={itemOptions?.groupLabel}
@@ -576,6 +568,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
                 draggable: false,
                 groupLabel: item.groupName,
                 activityAt: showActivityTime ? item.lastActiveAt : undefined,
+                unread: item.unread,
               })
             }
           />

@@ -88,6 +88,29 @@ function writeRecentVisits(visits: Record<string, number>, storage?: Storage): v
   }
 }
 
+function mergeRecentVisits(
+  base: Record<string, number>,
+  extra: Record<string, number>,
+): Record<string, number> {
+  const merged: Record<string, number> = { ...base };
+  for (const [id, val] of Object.entries(extra)) {
+    if (!id || typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
+    const ts = Math.trunc(val);
+    const prevVal = merged[id];
+    merged[id] = typeof prevVal === 'number' ? Math.max(prevVal, ts) : ts;
+  }
+  return merged;
+}
+
+function equalRecentVisits(a: Record<string, number>, b: Record<string, number>): boolean {
+  const aKeys = Object.keys(a);
+  if (aKeys.length !== Object.keys(b).length) return false;
+  for (const id of aKeys) {
+    if (a[id] !== b[id]) return false;
+  }
+  return true;
+}
+
 export function recordRecentVisit(
   botId: string,
   nowMs: number,
@@ -97,12 +120,7 @@ export function recordRecentVisit(
   if (!botId || !Number.isFinite(nowMs) || nowMs <= 0) return prev;
   const ts = Math.trunc(nowMs);
   const stored = readRecentVisits(storage);
-  const merged: Record<string, number> = { ...stored };
-  for (const [id, val] of Object.entries(prev)) {
-    if (!id || typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
-    const prevVal = merged[id];
-    merged[id] = typeof prevVal === 'number' ? Math.max(prevVal, Math.trunc(val)) : Math.trunc(val);
-  }
+  const merged = mergeRecentVisits(stored, prev);
   const existing = merged[botId];
   const nextTs = typeof existing === 'number' && Number.isFinite(existing) ? Math.max(existing, ts) : ts;
   if (prev[botId] === nextTs && stored[botId] === nextTs && Object.keys(merged).length === Object.keys(prev).length) {
@@ -125,14 +143,18 @@ export function pruneRecentVisits(
   storage?: Storage,
 ): Record<string, number> {
   const keep = validBotIds instanceof Set ? validBotIds : new Set(validBotIds);
-  const keys = Object.keys(prev);
-  if (keys.length === 0) return prev;
-  const kept = keys.filter((id) => keep.has(id));
-  if (kept.length === keys.length) return prev;
-  const next: Record<string, number> = {};
-  for (const id of kept) next[id] = prev[id]!;
-  writeRecentVisits(next, storage);
-  return next;
+  const stored = readRecentVisits(storage);
+  const merged = mergeRecentVisits(stored, prev);
+  const entries = Object.entries(merged).filter(([id]) => keep.has(id));
+  if (entries.length > STORED_VISITS_MAX) {
+    entries.sort((a, b) => b[1] - a[1]);
+    entries.length = STORED_VISITS_MAX;
+  }
+  const next = Object.fromEntries(entries);
+  if (!equalRecentVisits(next, stored)) {
+    writeRecentVisits(next, storage);
+  }
+  return equalRecentVisits(next, prev) ? prev : next;
 }
 
 /** 相对活动时间文案（唯一实现，统一走 i18n 目录，生产与测试共用）。 */
@@ -200,7 +222,7 @@ export interface BuildActivityViewInput {
   nowMs?: number;
 }
 
-function rawUnreadOf(botId: string, unreadByBot: Record<string, number>): number {
+export function rawUnreadOf(botId: string, unreadByBot: Record<string, number>): number {
   const val = unreadByBot[botId];
   return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0;
 }
