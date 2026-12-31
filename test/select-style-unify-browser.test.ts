@@ -14,6 +14,9 @@
  *            `SettingControl`、`RuntimeModelTab`（含 `FallbackModelField`）、`KernelPluginCard`
  *    - `xs`：`UsageTabView`（按 Bot 筛选，含超长不可断词 Bot 名在 340px 窄容器下的收缩防溢出）、`ExportPanelView`（对话范围）
  *    校验各档高度/字号/左内边距、同档箭头距右边框差值 ≤ 1px、无溢出。
+ * 4. 内核插件 `webhooks`（新建/编辑来源）与 `external-mcp-tools`（已有/新建目录权限）经 `KernelClientBundler`
+ *    打包 + `installPlatformModules()` 实挂载，覆盖 base/imessage × 浅/深色 × 中/英文 × 桌面（1280×800）/
+ *    手机（390×844），校验箭头几何、选项文案切换、字段宽度与行内按钮不溢出。
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -76,6 +79,7 @@ interface SelectGeometry {
   svgRightGap: number | null;
   svgCenterGap: number | null;
   svgLeftFromSelectRight: number | null;
+  backgroundColor: string;
   rightOverflow: boolean;
   viewportOverflow: boolean;
 }
@@ -532,6 +536,8 @@ function assertSelectUnified(item: SelectGeometry, tier: 'md' | 'sm' | 'xs', lab
     item.svgLeftFromSelectRight !== null && item.paddingRight >= item.svgLeftFromSelectRight + 4,
     `${label} (${item.id}): paddingRight(${item.paddingRight}px) 应大于箭头左界到右边框距离(${item.svgLeftFromSelectRight}px)+4px`,
   );
+  assert.notEqual(item.backgroundColor, 'transparent', `${label} (${item.id}): select 背景不应透明`);
+  assert.notEqual(item.backgroundColor, 'rgba(0, 0, 0, 0)', `${label} (${item.id}): select 背景不应透明`);
   assert.equal(item.rightOverflow, false, `${label} (${item.id}): select 右侧超出容器/视口`);
   assert.equal(item.viewportOverflow, false, `${label} (${item.id}): 页面出现横向溢出`);
 
@@ -658,6 +664,7 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
           svgRightGap: sr ? round(r.right - sr.right) : null,
           svgCenterGap: sr ? round(r.right - (sr.left + sr.width / 2)) : null,
           svgLeftFromSelectRight: sr ? round(r.right - sr.left) : null,
+          backgroundColor: cs.backgroundColor,
           rightOverflow,
           viewportOverflow: vpOverflow,
         };
@@ -763,7 +770,7 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
 
     // 4. 内核插件真实产物实挂载：webhooks（2 处）+ external-mcp-tools（2 处）
     const pluginsPage = await browser.newPage();
-    await pluginsPage.setViewport(1280, 1400, false);
+    await pluginsPage.setViewport(1280, 800, false);
     await pluginsPage.navigate(`${pathToFileURL(htmlFile).href}#plugins`);
     await pluginsPage.waitFor(
       `document.querySelectorAll('[data-select-case="plugin-webhooks"] select').length >= 1 && document.querySelectorAll('[data-select-case="plugin-ext-mcp"] select').length === 2`,
@@ -772,7 +779,7 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
     // 打开 webhooks 已有端点的编辑态，使新建与编辑两处下拉同时挂载
     await pluginsPage.evaluate(`(() => {
       const btn = Array.from(document.querySelectorAll('[data-select-case="plugin-webhooks"] button'))
-        .find((el) => el.textContent && el.textContent.trim() === '编辑');
+        .find((el) => el.textContent && (el.textContent.trim() === '编辑' || el.textContent.trim() === 'Edit'));
       if (!btn) throw new Error('webhooks edit button not found');
       btn.click();
     })()`);
@@ -782,8 +789,9 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
     );
     await pluginsPage.evaluate(raf);
 
-    const measurePluginsLayout = () => pluginsPage.evaluate<{
+    interface PluginsLayout {
       webhooksFieldWidthDiffs: number[];
+      optionLabels: string[][];
       extMcpRoot: {
         selectWidth: number;
         rowWidth: number;
@@ -797,7 +805,8 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
         btnInsideRow: boolean;
         sameLineWithBtn: boolean;
       };
-    }>(`(() => {
+    }
+    const measurePluginsLayout = () => pluginsPage.evaluate<PluginsLayout>(`(() => {
       const whSelects = Array.from(document.querySelectorAll('[data-select-case="plugin-webhooks"] select'));
       const webhooksFieldWidthDiffs = whSelects.map((sel) => {
         const r = sel.getBoundingClientRect();
@@ -827,9 +836,13 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
       const ar = addRow.getBoundingClientRect();
       const as = addSelect.getBoundingClientRect();
       const ab = addBtn.getBoundingClientRect();
+      const optionLabels = whSelects.concat(allExtSelects).map((sel) =>
+        Array.from(sel.options).map((opt) => opt.textContent)
+      );
 
       return {
         webhooksFieldWidthDiffs,
+        optionLabels,
         extMcpRoot: {
           selectWidth: Math.round(rs.width * 10) / 10,
           rowWidth: Math.round(rr.width * 10) / 10,
@@ -846,71 +859,110 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
       };
     })()`);
 
-    const pluginsDesktop = await pluginsPage.evaluate<SelectGeometry[]>(
-      measureExpr('[data-select-case^="plugin-"] select'),
-    );
-    assert.equal(pluginsDesktop.length, 4, `期望 4 个插件 select，实际 ${pluginsDesktop.length}`);
-    for (const item of pluginsDesktop) assertSelectUnified(item, 'sm', 'plugins-desktop-1280x1400');
-    const pluginsLayoutDesktop = await measurePluginsLayout();
-    for (const diff of pluginsLayoutDesktop.webhooksFieldWidthDiffs) {
-      assert.ok(diff >= 0 && diff <= 1, `plugins-desktop: webhooks select 应铺满列/字段，宽度差=${diff}`);
+    const assertPluginsState = async (
+      label: string,
+      locale: 'zh-Hans' | 'en',
+      isDark: boolean,
+      isDesktop: boolean,
+    ): Promise<{ items: SelectGeometry[]; layout: PluginsLayout }> => {
+      await pluginsPage.evaluate(
+        `document.getAnimations().forEach((a) => { try { a.finish(); } catch {} }); ${raf}`,
+      );
+      const themeState = await pluginsPage.evaluate<{ dark: boolean; colorScheme: string }>(
+        `({ dark: document.documentElement.classList.contains('dark'), colorScheme: document.documentElement.style.colorScheme })`,
+      );
+      assert.equal(themeState.dark, isDark, `${label}: dark class 与目标主题不一致`);
+      assert.equal(themeState.colorScheme, isDark ? 'dark' : 'light', `${label}: colorScheme 与目标主题不一致`);
+
+      const items = await pluginsPage.evaluate<SelectGeometry[]>(
+        measureExpr('[data-select-case^="plugin-"] select'),
+      );
+      assert.equal(items.length, 4, `${label}: 期望 4 个插件 select，实际 ${items.length}`);
+      for (const item of items) assertSelectUnified(item, 'sm', label);
+
+      const layout = await measurePluginsLayout();
+      const expectedSource = locale === 'en' ? ['GitHub', 'Generic JSON'] : ['GitHub', '通用 JSON'];
+      const expectedMode = locale === 'en' ? ['Read-only (ro)', 'Read-write (rw)'] : ['只读 (ro)', '可读写 (rw)'];
+      assert.deepEqual(layout.optionLabels, [
+        expectedSource,
+        expectedSource,
+        expectedMode,
+        expectedMode,
+      ], `${label}: 4 处 option 文案未切到目标语言`);
+
+      for (const diff of layout.webhooksFieldWidthDiffs) {
+        assert.ok(diff >= 0 && diff <= 1, `${label}: webhooks select 应铺满列/字段，宽度差=${diff}`);
+      }
+      assert.equal(layout.extMcpRoot.sameLine, true, `${label}: ext-mcp 已有目录下拉与移除按钮应同行`);
+      assert.equal(layout.extMcpRoot.btnRightOfSelect, true, `${label}: ext-mcp 移除按钮应在下拉右侧`);
+      assert.equal(layout.extMcpRoot.btnInsideRow, true, `${label}: ext-mcp 移除按钮不得溢出`);
+      assert.ok(
+        layout.extMcpRoot.selectWidth < layout.extMcpRoot.rowWidth * 0.5,
+        `${label}: ext-mcp 行内下拉不应撑宽占满整行 (${layout.extMcpRoot.selectWidth}/${layout.extMcpRoot.rowWidth})`,
+      );
+      assert.ok(
+        layout.extMcpAdd.selectWidth < layout.extMcpAdd.rowWidth * 0.4,
+        `${label}: ext-mcp 新建表单下拉不应撑宽 (${layout.extMcpAdd.selectWidth}/${layout.extMcpAdd.rowWidth})`,
+      );
+      assert.equal(layout.extMcpAdd.btnInsideRow, true, `${label}: ext-mcp 添加按钮不得溢出`);
+      if (isDesktop) {
+        assert.equal(layout.extMcpAdd.sameLineWithBtn, true, `${label}: ext-mcp 新建下拉与添加按钮应同行`);
+      }
+      return { items, layout };
+    };
+
+    let pluginsDesktop: SelectGeometry[] = [];
+    let pluginsDarkDesktop: SelectGeometry[] = [];
+    let pluginsEnDesktop: SelectGeometry[] = [];
+    let pluginsMobile: SelectGeometry[] = [];
+    let pluginsLayoutDesktop: PluginsLayout | null = null;
+    let pluginsLayoutMobile: PluginsLayout | null = null;
+    const lightBgByPreset = new Map<string, string>();
+    let pluginMatrixCount = 0;
+    for (const preset of ['base', 'imessage'] as const) {
+      for (const colorMode of ['light', 'dark'] as const) {
+        await pluginsPage.evaluate(
+          `window.__applySelectTestTheme(${JSON.stringify(preset)}, ${JSON.stringify(colorMode)})`,
+        );
+        for (const locale of ['zh-Hans', 'en'] as const) {
+          await pluginsPage.evaluate(`window.__setSelectTestLocale(${JSON.stringify(locale)})`);
+          for (const [w, h, mobile] of [
+            [1280, 800, false],
+            [390, 844, true],
+          ] as const) {
+            await pluginsPage.setViewport(w, h, mobile);
+            const label = `plugins-${preset}-${colorMode}-${locale}-${mobile ? 'mobile-390x844' : 'desktop-1280x800'}`;
+            const state = await assertPluginsState(label, locale, colorMode === 'dark', !mobile);
+            pluginMatrixCount += 1;
+            if (preset === 'base' && locale === 'zh-Hans' && !mobile) {
+              const bg = state.items[0]!.backgroundColor;
+              if (colorMode === 'light') {
+                pluginsDesktop = state.items;
+                pluginsLayoutDesktop = state.layout;
+                lightBgByPreset.set(preset, bg);
+              } else {
+                pluginsDarkDesktop = state.items;
+                assert.notEqual(bg, lightBgByPreset.get(preset), `${label}: 深色背景应与浅色不同`);
+              }
+            }
+            if (preset === 'base' && locale === 'en' && !mobile) pluginsEnDesktop = state.items;
+            if (preset === 'base' && locale === 'zh-Hans' && mobile) {
+              pluginsMobile = state.items;
+              pluginsLayoutMobile = state.layout;
+            }
+          }
+        }
+      }
     }
-    assert.equal(pluginsLayoutDesktop.extMcpRoot.sameLine, true, 'plugins-desktop: ext-mcp 已有目录下拉与移除按钮应同行');
-    assert.equal(pluginsLayoutDesktop.extMcpRoot.btnRightOfSelect, true, 'plugins-desktop: ext-mcp 移除按钮应在下拉右侧');
-    assert.equal(pluginsLayoutDesktop.extMcpRoot.btnInsideRow, true, 'plugins-desktop: ext-mcp 移除按钮不得溢出');
-    assert.ok(
-      pluginsLayoutDesktop.extMcpRoot.selectWidth < pluginsLayoutDesktop.extMcpRoot.rowWidth * 0.5,
-      `plugins-desktop: ext-mcp 行内下拉不应撑宽占满整行 (${pluginsLayoutDesktop.extMcpRoot.selectWidth}/${pluginsLayoutDesktop.extMcpRoot.rowWidth})`,
-    );
-    assert.ok(
-      pluginsLayoutDesktop.extMcpAdd.selectWidth < pluginsLayoutDesktop.extMcpAdd.rowWidth * 0.4,
-      `plugins-desktop: ext-mcp 新建表单下拉不应撑宽 (${pluginsLayoutDesktop.extMcpAdd.selectWidth}/${pluginsLayoutDesktop.extMcpAdd.rowWidth})`,
-    );
-    assert.equal(pluginsLayoutDesktop.extMcpAdd.btnInsideRow, true, 'plugins-desktop: ext-mcp 添加按钮不得溢出');
-    assert.equal(pluginsLayoutDesktop.extMcpAdd.sameLineWithBtn, true, 'plugins-desktop: ext-mcp 新建下拉与添加按钮应同行');
-
-    // 切换英文（最长文案 Generic JSON / Read-write (rw)）验证不溢出、宽度与箭头一致
-    await pluginsPage.evaluate(`window.__setSelectTestLocale('en')`);
-    await pluginsPage.evaluate(raf);
-    const pluginsEnDesktop = await pluginsPage.evaluate<SelectGeometry[]>(
-      measureExpr('[data-select-case^="plugin-"] select'),
-    );
-    assert.equal(pluginsEnDesktop.length, 4);
-    for (const item of pluginsEnDesktop) assertSelectUnified(item, 'sm', 'plugins-en-desktop-1280x1400');
-
-    // 手机 390×844（zh-Hans 与 en）
-    await pluginsPage.setViewport(390, 1400, true);
-    await pluginsPage.evaluate(raf);
-    const pluginsEnMobile = await pluginsPage.evaluate<SelectGeometry[]>(
-      measureExpr('[data-select-case^="plugin-"] select'),
-    );
-    assert.equal(pluginsEnMobile.length, 4);
-    for (const item of pluginsEnMobile) assertSelectUnified(item, 'sm', 'plugins-en-mobile-390x1400');
-    const pluginsLayoutEnMobile = await measurePluginsLayout();
-    assert.equal(pluginsLayoutEnMobile.extMcpRoot.btnInsideRow, true, 'plugins-en-mobile: 移除按钮不得溢出');
-    assert.equal(pluginsLayoutEnMobile.extMcpAdd.btnInsideRow, true, 'plugins-en-mobile: 添加按钮不得溢出');
-
-    await pluginsPage.evaluate(`window.__setSelectTestLocale('zh-Hans')`);
-    await pluginsPage.evaluate(raf);
-    const pluginsMobile = await pluginsPage.evaluate<SelectGeometry[]>(
-      measureExpr('[data-select-case^="plugin-"] select'),
-    );
-    assert.equal(pluginsMobile.length, 4);
-    for (const item of pluginsMobile) assertSelectUnified(item, 'sm', 'plugins-zh-mobile-390x1400');
-    const pluginsLayoutMobile = await measurePluginsLayout();
-    for (const diff of pluginsLayoutMobile.webhooksFieldWidthDiffs) {
-      assert.ok(diff >= 0 && diff <= 1, `plugins-zh-mobile: webhooks select 应铺满列/字段，宽度差=${diff}`);
-    }
-    assert.equal(pluginsLayoutMobile.extMcpRoot.btnInsideRow, true, 'plugins-zh-mobile: 移除按钮不得溢出');
-    assert.equal(pluginsLayoutMobile.extMcpAdd.btnInsideRow, true, 'plugins-zh-mobile: 添加按钮不得溢出');
 
     console.log(
       JSON.stringify(
         {
+          pluginMatrixCount,
           acpDesktop,
           acpMobile,
-          galleryDesktop,
           pluginsDesktop,
+          pluginsDarkDesktop,
           pluginsEnDesktop,
           pluginsMobile,
           pluginsLayoutDesktop,
