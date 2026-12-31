@@ -180,13 +180,34 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
   );
 
   assert.match(html, /role="dialog"/);
-  assert.match(html, /data-testid="handoff-model-badge"/);
-  assert.match(html, /title="team-gateway\/cpa\/gpt-5\.4"/);
-  assert.match(html, /GPT-5\.4/);
-  assert.match(html, /data-testid="handoff-thinking-badge"/);
-  assert.match(html, />High</);
-  assert.match(html, /data-testid="handoff-context-badge"/);
-  assert.match(html, />24\.5k \/ 128k</);
+  const headerStart = html.indexOf('data-handoff-header=""');
+  const metaStart = html.indexOf('data-handoff-meta=""');
+  assert.ok(headerStart > 0, '顶部 Header 须标记 data-handoff-header');
+  assert.ok(metaStart > headerStart, '信息块 data-handoff-meta 须位于顶部 Header 内第一行之后');
+  const dialogOpenEnd = html.indexOf('>', html.indexOf('role="dialog"'));
+  const srOnlyTitleMatch = /<h2[^>]*class="sr-only"[^>]*>[^<]+<\/h2>/.exec(html.slice(dialogOpenEnd, headerStart));
+  assert.ok(srOnlyTitleMatch, 'Dialog.Title sr-only 须保留在 Header 之前作为无障碍标题');
+  assert.ok(srOnlyTitleMatch[0].includes('pi-bot·Dev · 任务执行'), 'sr-only 标题文案不变');
+  const metaHtmlEnd = html.indexOf('class="chat-stream', metaStart);
+  assert.ok(metaHtmlEnd > metaStart, 'data-handoff-meta 须位于滚动主体之前');
+  const row1Html = html.slice(headerStart, metaStart);
+  const metaHtml = html.slice(metaStart, metaHtmlEnd);
+  assert.match(row1Html, /data-avatar-container=""/, '头像须位于第一行');
+  assert.match(row1Html, /pi-bot·Dev · 任务执行/, '执行方标题须位于第一行');
+  assert.match(row1Html, /已完成/, '状态徽标须位于第一行');
+  assert.match(row1Html, /aria-label="关闭控制台"/, '关闭按钮须位于第一行右侧');
+  assert.equal(row1Html.includes('data-testid="handoff-model-badge"'), false, '模型胶囊不应再挤在第一行');
+  assert.equal(row1Html.includes('data-testid="handoff-thinking-badge"'), false, '思考胶囊不应再挤在第一行');
+  assert.equal(row1Html.includes('data-testid="handoff-context-badge"'), false, '上下文胶囊不应再挤在第一行');
+  assert.equal(row1Html.includes('任务 #'), false, '任务号不应再挤在第一行');
+  assert.match(metaHtml, /data-testid="handoff-model-badge"/);
+  assert.match(metaHtml, /title="team-gateway\/cpa\/gpt-5\.4"/);
+  assert.match(metaHtml, /GPT-5\.4/);
+  assert.match(metaHtml, /data-testid="handoff-thinking-badge"/);
+  assert.match(metaHtml, />High</);
+  assert.match(metaHtml, /data-testid="handoff-context-badge"/);
+  assert.match(metaHtml, />24\.5k \/ 128k</);
+  assert.match(metaHtml, /任务 #sa_header_00/, '任务号与标题须在独立信息块内');
 
   const assignmentHtml = await renderUi(
     h(BotHandoffDialog, {
@@ -204,13 +225,26 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
       availableModels: CATALOG,
     }),
   );
-  assert.match(assignmentHtml, /data-testid="handoff-model-badge"/);
-  assert.match(assignmentHtml, /GPT-5\.4/);
-  assert.match(assignmentHtml, /data-testid="handoff-thinking-badge"/);
-  assert.match(assignmentHtml, />Medium</);
-  assert.match(assignmentHtml, /data-testid="handoff-context-badge"/);
-  assert.match(assignmentHtml, />90\.0k \/ 100k</);
-  assert.match(assignmentHtml, /text-rose-700/, '>85% 使用高危红色档位');
+  const assignHeaderStart = assignmentHtml.indexOf('data-handoff-header=""');
+  const assignMetaStart = assignmentHtml.indexOf('data-handoff-meta=""');
+  assert.ok(assignHeaderStart > 0 && assignMetaStart > assignHeaderStart);
+  const assignMetaEnd = assignmentHtml.indexOf('class="chat-stream', assignMetaStart);
+  assert.ok(assignMetaEnd > assignMetaStart);
+  const assignRow1Html = assignmentHtml.slice(assignHeaderStart, assignMetaStart);
+  const assignMetaHtml = assignmentHtml.slice(assignMetaStart, assignMetaEnd);
+  assert.match(assignRow1Html, /运维工程师 · 任务执行/, '跨 Bot 任务第一行仍展示执行方与任务执行');
+  assert.match(assignRow1Html, /执行中/, '跨 Bot 任务第一行展示状态徽标');
+  assert.equal(assignRow1Html.includes('data-testid="handoff-model-badge"'), false, '跨 Bot 模型胶囊不挤在第一行');
+  assert.equal(assignRow1Html.includes('任务 #'), false, '跨 Bot 任务号不挤在第一行');
+  assert.equal(assignRow1Html.includes('data-testid="work-detail-elapsed"'), false, '跨 Bot 耗时胶囊不挤在第一行');
+  assert.match(assignMetaHtml, /data-testid="work-detail-elapsed"/, '进行中任务的耗时须位于 meta 信息块内');
+  assert.match(assignMetaHtml, /data-testid="handoff-model-badge"/);
+  assert.match(assignMetaHtml, /GPT-5\.4/);
+  assert.match(assignMetaHtml, /data-testid="handoff-thinking-badge"/);
+  assert.match(assignMetaHtml, />Medium</);
+  assert.match(assignMetaHtml, /data-testid="handoff-context-badge"/);
+  assert.match(assignMetaHtml, />90\.0k \/ 100k</);
+  assert.match(assignMetaHtml, /text-rose-700/, '>85% 使用高危红色档位');
 
   const legacyHtml = await renderUi(
     h(BotHandoffDialog, {
@@ -223,6 +257,7 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
       availableModels: CATALOG,
     }),
   );
+  assert.match(legacyHtml, /data-handoff-meta=""/, '无元数据时仍保留任务号/标题信息块');
   assert.equal(legacyHtml.includes('data-testid="handoff-model-badge"'), false);
   assert.equal(legacyHtml.includes('data-testid="handoff-thinking-badge"'), false);
   assert.equal(legacyHtml.includes('data-testid="handoff-context-badge"'), false);
@@ -238,6 +273,7 @@ test('BotHandoffDialog：分身与跨 Bot 任务顶部统一展示模型、思�
       availableModels: CATALOG,
     }),
   );
+  assert.match(legacyAssignmentHtml, /data-handoff-meta=""/, '跨 Bot 历史无元数据时仍保留任务号/标题信息块');
   assert.equal(legacyAssignmentHtml.includes('data-testid="handoff-model-badge"'), false);
   assert.equal(legacyAssignmentHtml.includes('data-testid="handoff-thinking-badge"'), false);
   assert.equal(legacyAssignmentHtml.includes('data-testid="handoff-context-badge"'), false);
