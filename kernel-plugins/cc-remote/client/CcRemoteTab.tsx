@@ -1,24 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ConfirmDialog, api, copyText, useI18n } from 'pi-bot/client';
-import type {
-  CcRemoteStatusResponse,
-  DoctorResult,
-  SshCommandAction,
-} from '../shared/types';
+import type { CcRemoteStatusResponse, DoctorResult } from '../shared/types';
 import { DoctorSection } from './DoctorSection';
-import { VersionStatusBanner, type SwitchErrorState } from './VersionStatusBanner';
+import {
+  SwitchConfirmDialog,
+  VersionStatusBanner,
+  type SwitchErrorState,
+} from './VersionStatusBanner';
 import { getCopy } from './i18n';
 import {
+  buildConfigPayloadForDraft,
   buildSavedManagedDraft,
   deriveVersionBannerState,
   draftFromStatus,
   EMPTY_DRAFT,
+  extractSwitchFailureReason,
   formatDoctorTargetLabel,
   formatTemplate,
   isConfigVersionSwitch,
   isDraftDirty,
   mergeDraftWithStatus,
   normalizeDoctorTarget,
+  programBadgeLabel,
   targetsEqual,
   type DraftValues,
 } from './versionState';
@@ -206,25 +209,7 @@ export const CcRemoteTab: React.FC = () => {
   const managedReady = Boolean(banner?.managedReady);
 
   const buildConfigPayload = useCallback(
-    (snapshot: DraftValues = draftRef.current) => {
-      let sshCommandAction: SshCommandAction;
-      if (snapshot.clearSsh) {
-        sshCommandAction = 'clear';
-      } else if (snapshot.sshCommand.trim()) {
-        sshCommandAction = 'set';
-      } else if (hasExistingSsh) {
-        sshCommandAction = 'keep';
-      } else {
-        sshCommandAction = 'clear';
-      }
-      return {
-        host: snapshot.host,
-        source: snapshot.source,
-        ...(snapshot.source === 'custom' ? { customCommand: snapshot.customCommand.trim() } : {}),
-        sshCommandAction,
-        ...(sshCommandAction === 'set' ? { sshCommand: snapshot.sshCommand.trim() } : {}),
-      };
-    },
+    (snapshot: DraftValues = draftRef.current) => buildConfigPayloadForDraft(snapshot, hasExistingSsh),
     [hasExistingSsh],
   );
 
@@ -370,7 +355,8 @@ export const CcRemoteTab: React.FC = () => {
       }
       const reason = extractApiError(err, copy.saveFailed);
       if (mode === 'switch') {
-        setSwitchError({ reason, activeVersion: prevActiveVersion });
+        setSwitchError({ reason: extractSwitchFailureReason(err, copy), activeVersion: prevActiveVersion });
+        await loadStatus('poll');
       } else {
         setNotice({ kind: 'err', text: reason });
       }
@@ -453,52 +439,7 @@ export const CcRemoteTab: React.FC = () => {
     ? formatDoctorTargetLabel(doctorTarget, copy.doctorTargetSshSet, copy.doctorTargetSshClear)
     : undefined;
 
-  const savedHost = status?.agent?.parsedHost ?? '';
-  const switchSshNote = hasExistingSsh ? copy.switchConfirmSshKept : copy.switchConfirmSshDefault;
-  const switchConfirmTitle = banner?.activeVersion
-    ? formatTemplate(copy.switchConfirmTitle, {
-        active: banner.activeVersion,
-        pinned: banner.pinnedVersion,
-      })
-    : formatTemplate(copy.switchConfirmTitleUnknown, { pinned: banner?.pinnedVersion ?? '' });
-
-  const switchConfirmDescription = banner ? (
-    <div className="pibot-cc-remote-confirm-body">
-      <div>
-        {formatTemplate(
-          banner.activeVersion ? copy.switchConfirmDesc : copy.switchConfirmDescUnknown,
-          {
-            active: banner.activeVersion ?? '',
-            pinned: banner.pinnedVersion,
-            host: savedHost,
-            sshNote: switchSshNote,
-          },
-        )}
-      </div>
-      {draftDirty && (
-        <div
-          className="pibot-cc-remote-alert pibot-cc-remote-alert-warn"
-          data-testid="cc-remote-switch-dirty-warn"
-        >
-          {formatTemplate(copy.switchConfirmDirtyWarn, { host: savedHost })}
-        </div>
-      )}
-    </div>
-  ) : '';
-
-  const programBadgeText = !installed
-    ? copy.notInstalled
-    : !installed.exists
-      ? copy.statusMissing
-      : !installed.executable
-        ? copy.statusNotExec
-        : installed.platformMismatch
-          ? copy.statusMismatch
-          : banner?.kind === 'needs_switch'
-            ? copy.statusInstalledNotSwitched
-            : banner?.kind === 'up_to_date'
-              ? copy.statusInUse
-              : copy.statusReady;
+  const programBadgeText = programBadgeLabel(installed, banner?.kind, copy);
 
   return (
     <div className="pibot-cc-remote" data-testid="cc-remote-tab">
@@ -905,16 +846,17 @@ export const CcRemoteTab: React.FC = () => {
         </>
       )}
 
-      <ConfirmDialog
+      <SwitchConfirmDialog
         open={switchConfirmOpen}
         onOpenChange={setSwitchConfirmOpen}
-        title={switchConfirmTitle}
-        description={switchConfirmDescription}
-        confirmText={copy.switchConfirmBtn}
-        cancelText={copy.cancelBtn}
-        variant="warning"
-        loading={saving}
-        onConfirm={() => void handleSwitchConfirmed()}
+        copy={copy}
+        activeVersion={banner?.activeVersion ?? null}
+        pinnedVersion={banner?.pinnedVersion ?? status?.pinnedVersion ?? ''}
+        savedHost={status?.agent?.parsedHost ?? ''}
+        hasExistingSsh={hasExistingSsh}
+        draftDirty={draftDirty}
+        saving={saving}
+        onConfirm={() => handleSwitchConfirmed()}
       />
 
       <ConfirmDialog

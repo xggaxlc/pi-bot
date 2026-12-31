@@ -1,13 +1,78 @@
 import React from 'react';
-import { Button } from 'pi-bot/client';
+import { Button, ConfirmDialog } from 'pi-bot/client';
 import type { CcRemoteStatusResponse } from '../shared/types';
 import type { CcRemoteCopy } from './i18n';
-import { formatTemplate, type VersionBannerState } from './versionState';
+import {
+  buildSwitchConfirmContent,
+  formatTemplate,
+  type VersionBannerState,
+} from './versionState';
 
 export interface SwitchErrorState {
   reason: string;
   activeVersion: string | null;
 }
+
+export interface SwitchConfirmDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  copy: CcRemoteCopy;
+  activeVersion: string | null;
+  pinnedVersion: string;
+  savedHost: string;
+  hasExistingSsh: boolean;
+  draftDirty: boolean;
+  saving: boolean;
+  onConfirm: () => void | Promise<void>;
+}
+
+export const SwitchConfirmDialog: React.FC<SwitchConfirmDialogProps> = ({
+  open,
+  onOpenChange,
+  copy,
+  activeVersion,
+  pinnedVersion,
+  savedHost,
+  hasExistingSsh,
+  draftDirty,
+  saving,
+  onConfirm,
+}) => {
+  const content = buildSwitchConfirmContent({
+    activeVersion,
+    pinnedVersion,
+    host: savedHost,
+    hasExistingSsh,
+    draftDirty,
+    copy,
+  });
+  const description = (
+    <div className="pibot-cc-remote-confirm-body">
+      <div>{content.body}</div>
+      {content.dirtyWarning && (
+        <div
+          className="pibot-cc-remote-alert pibot-cc-remote-alert-warn"
+          data-testid="cc-remote-switch-dirty-warn"
+        >
+          {content.dirtyWarning}
+        </div>
+      )}
+    </div>
+  );
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={content.title}
+      description={description}
+      confirmText={copy.switchConfirmBtn}
+      cancelText={copy.cancelBtn}
+      variant="warning"
+      loading={saving}
+      onConfirm={onConfirm}
+    />
+  );
+};
 
 export interface VersionStatusBannerProps {
   copy: CcRemoteCopy;

@@ -165,7 +165,7 @@ function sshInput(tree: any) {
 }
 
 async function triggerSaveAndConfirm(tree: any) {
-  const saveBtn = findButton(tree, '保存并切换');
+  const saveBtn = tree.root.findByProps({ 'data-testid': 'cc-remote-save-btn' });
   await act(async () => {
     saveBtn.props.onClick();
   });

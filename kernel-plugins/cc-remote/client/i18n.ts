@@ -338,7 +338,7 @@ const ZH: CcRemoteCopy = {
   engineRemoveConfirmBtn: '确认移除',
   engineRemoveFailed: '移除引擎失败',
   engineRemoved: '已移除 cc-remote 引擎条目。',
-  boundBotsTitle: '仍绑定此引擎的 Bot：',
+  boundBotsTitle: '仍绑定此引擎的智能体：',
 };
 
 const ZH_HANT: CcRemoteCopy = {
@@ -513,7 +513,7 @@ const ZH_HANT: CcRemoteCopy = {
   engineRemoveConfirmBtn: '確認移除',
   engineRemoveFailed: '移除引擎失敗',
   engineRemoved: '已移除 cc-remote 引擎條目。',
-  boundBotsTitle: '仍綁定此引擎的 Bot：',
+  boundBotsTitle: '仍綁定此引擎的智慧體：',
 };
 
 const EN: CcRemoteCopy = {

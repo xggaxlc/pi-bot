@@ -1,4 +1,11 @@
-import type { CcRemoteStatusResponse, ProgramSource } from '../shared/types';
+import type {
+  CcRemoteConfigInput,
+  CcRemoteStatusResponse,
+  InstalledBinaryView,
+  ProgramSource,
+  SshCommandAction,
+} from '../shared/types';
+import type { CcRemoteCopy } from './i18n';
 
 export interface DraftValues {
   source: ProgramSource;
@@ -355,4 +362,97 @@ export function formatTemplate(
   return template.replace(/\{(\w+)\}/g, (match, key: string) =>
     Object.prototype.hasOwnProperty.call(vars, key) ? String(vars[key]) : match,
   );
+}
+
+export function buildConfigPayloadForDraft(
+  snapshot: DraftValues,
+  hasExistingSsh: boolean,
+): CcRemoteConfigInput {
+  let sshCommandAction: SshCommandAction;
+  if (snapshot.clearSsh) {
+    sshCommandAction = 'clear';
+  } else if (snapshot.sshCommand.trim()) {
+    sshCommandAction = 'set';
+  } else if (hasExistingSsh) {
+    sshCommandAction = 'keep';
+  } else {
+    sshCommandAction = 'clear';
+  }
+  return {
+    host: snapshot.host,
+    source: snapshot.source,
+    ...(snapshot.source === 'custom' ? { customCommand: snapshot.customCommand.trim() } : {}),
+    sshCommandAction,
+    ...(sshCommandAction === 'set' ? { sshCommand: snapshot.sshCommand.trim() } : {}),
+  };
+}
+
+export function programBadgeLabel(
+  installed: InstalledBinaryView | null,
+  kind: VersionBannerKind | undefined,
+  copy: CcRemoteCopy,
+): string {
+  if (!installed) return copy.notInstalled;
+  if (!installed.exists) return copy.statusMissing;
+  if (!installed.executable) return copy.statusNotExec;
+  if (installed.platformMismatch) return copy.statusMismatch;
+  if (kind === 'needs_switch') return copy.statusInstalledNotSwitched;
+  if (kind === 'up_to_date') return copy.statusInUse;
+  return copy.statusReady;
+}
+
+export function buildSwitchConfirmContent(input: {
+  activeVersion: string | null;
+  pinnedVersion: string;
+  host: string;
+  hasExistingSsh: boolean;
+  draftDirty: boolean;
+  copy: CcRemoteCopy;
+}): { title: string; body: string; dirtyWarning: string | null } {
+  const { activeVersion, pinnedVersion, host, hasExistingSsh, draftDirty, copy } = input;
+  return {
+    title: activeVersion
+      ? formatTemplate(copy.switchConfirmTitle, { active: activeVersion, pinned: pinnedVersion })
+      : formatTemplate(copy.switchConfirmTitleUnknown, { pinned: pinnedVersion }),
+    body: formatTemplate(
+      activeVersion ? copy.switchConfirmDesc : copy.switchConfirmDescUnknown,
+      {
+        active: activeVersion ?? '',
+        pinned: pinnedVersion,
+        host,
+        sshNote: hasExistingSsh ? copy.switchConfirmSshKept : copy.switchConfirmSshDefault,
+      },
+    ),
+    dirtyWarning: draftDirty
+      ? formatTemplate(copy.switchConfirmDirtyWarn, { host })
+      : null,
+  };
+}
+
+interface SwitchErrorLike {
+  message?: string;
+  body?: {
+    error?: string;
+    doctor?: { ok: boolean; category: keyof CcRemoteCopy['doctorCategories']; output?: string };
+  };
+}
+
+/** Returns a short failure phrase without trailing punctuation so the banner template owns punctuation. */
+export function extractSwitchFailureReason(err: unknown, copy: CcRemoteCopy): string {
+  const e = (err ?? null) as SwitchErrorLike | null;
+  const trimEnd = (s: string) => s.replace(/[\s。.．]+$/, '');
+  const fallback = e?.body?.error || e?.message || copy.saveFailed;
+  const doctor = e?.body?.doctor;
+  if (doctor && !doctor.ok) {
+    const categoryLabel = copy.doctorCategories[doctor.category] ?? copy.doctorCategories.unknown;
+    const firstLine =
+      (doctor.output ?? '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean) ?? '';
+    const detail = trimEnd(firstLine.slice(0, 120));
+    if (detail && detail !== categoryLabel) return `${categoryLabel}：${detail}`;
+    return categoryLabel;
+  }
+  return trimEnd(fallback) || copy.saveFailed;
 }
