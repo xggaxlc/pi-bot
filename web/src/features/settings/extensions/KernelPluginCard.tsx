@@ -85,9 +85,20 @@ export const KernelPluginCard: React.FC<KernelPluginCardProps> = ({
 }) => {
   const { t } = useI18n();
   const statusLabel = t(`kplug.status.${plugin.status}` as 'kplug.status.active');
-  // 只有 GitHub 安装的非内置插件、检查成功且确实有新版时才显示更新入口；检查报错（error）不显示。
+  const normalizeVersion = (raw: string | null | undefined) =>
+    typeof raw === 'string' ? raw.trim().replace(/^v/i, '') : '';
+  const latestMatchesCurrent = Boolean(
+    updateInfo?.latestVersion
+    && normalizeVersion(updateInfo.latestVersion) === normalizeVersion(plugin.version),
+  );
+  // 只有 GitHub 安装的非内置插件、检查成功、确实有新版且目标版本不同于当前版本时才显示更新入口。
   const updateAvailable = Boolean(
-    !plugin.builtin && plugin.sourceUrl && updateInfo && updateInfo.hasUpdate && !updateInfo.error,
+    !plugin.builtin
+    && plugin.sourceUrl
+    && updateInfo
+    && updateInfo.hasUpdate
+    && !updateInfo.error
+    && !latestMatchesCurrent,
   );
 
   return (

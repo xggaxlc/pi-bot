@@ -122,7 +122,7 @@ function stringMap(value: unknown): Record<string, string> | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-interface PreparedPackage {
+export interface PreparedPackage {
   id: string;
   manifest: KernelPluginManifest;
   entries: Array<{ path: string; data: Buffer }>;
@@ -264,7 +264,7 @@ export function readPackageManifestFromZip(
   return { id: prepared.id, manifest: prepared.manifest, version: prepared.manifest.version };
 }
 
-function preparePackageFiles(zipBytes: Buffer, options: PreparePackageOptions = {}): PreparedPackage {
+export function preparePackageFiles(zipBytes: Buffer, options: PreparePackageOptions = {}): PreparedPackage {
   const { entries: pool, ignoredProtected } = resolvePackageEntryPool(zipBytes, options);
   const warnings: string[] = [];
   if (ignoredProtected) {
@@ -380,7 +380,7 @@ function parsePackageDepsBytes(data: Buffer | undefined): {
   return { ...(dependencies ? { dependencies } : {}), hasDevDependencies };
 }
 
-function readVersionField(dir: string): string | undefined {
+export function readVersionField(dir: string): string | undefined {
   try {
     const raw = JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')) as { version?: unknown };
     if (typeof raw.version === 'string' && raw.version) return raw.version;
@@ -436,6 +436,14 @@ function buildPackagePreviewResult(input: {
   };
 }
 
+export function writePreparedEntries(targetDir: string, entries: ReadonlyArray<{ path: string; data: Buffer }>): void {
+  for (const entry of entries) {
+    const full = path.join(targetDir, entry.path);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, entry.data);
+  }
+}
+
 export async function importDraftZip(
   kernel: PluginKernel,
   draftsDir: string,
@@ -469,11 +477,7 @@ export async function importDraftZip(
     const draftDir = path.join(draftsDir, id);
     const stagingDir = fs.mkdtempSync(path.join(draftsDir, `.staging-zip-${id}-`));
     try {
-      for (const entry of prepared.entries) {
-        const full = path.join(stagingDir, entry.path);
-        fs.mkdirSync(path.dirname(full), { recursive: true });
-        fs.writeFileSync(full, entry.data);
-      }
+      writePreparedEntries(stagingDir, prepared.entries);
       swapDirectoryAtomic(stagingDir, draftDir);
     } catch (error) {
       fs.rmSync(stagingDir, { recursive: true, force: true });
