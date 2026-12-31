@@ -1,5 +1,24 @@
 
 
+## v0.56.0 — 2026-12-31
+
+### 更新内容
+
+- **Claude（cc-remote）升到 v0.2.1-beansmile.3**：内置的 cc-remote 远程连接程序更新到 v0.2.1-beansmile.3，六个平台的安装包与校验值同步更新。
+- **侧栏新增「全部 / 动态」切换**：侧栏搜索框下方多了「全部 / 动态」两档切换。「动态」把智能体分成待处理（待审批 / 等待答复 / 未读）、运行中和最近活跃三组，Bot 多或分组折叠时也能一眼看到谁在等你。
+- **安全模式统一成四档**：安全等级统一为「只读 / 严格 / 标准 / YOLO（全开）」四档，在输入框旁就能一键切换，对 Claude 等外接 Bot 同样生效。
+- **cc-remote 设置页写明当前版本，可一键切换**：顶部常驻状态条会写清「正在使用 vX，新版 vY 已安装，还没切换」或「正在使用 vY（最新）」，可以一键切换；切换失败会显示自检出的真实原因，并说明当前仍在用哪个版本。
+- **工作台「订阅额度」支持 Claude**：Claude（cc-remote）也能在工作台查看订阅剩余额度，样式与原来的 Antigravity 一致。
+- **修复：外接 Bot 的跟进提醒条和待办不用再切走切回才看得到**：运行中的外接 Bot 会实时带上待办和跟进提醒，提醒取消、触发或待办清空后界面也会立刻消失，不会残留。
+- **改代码或 review 前先读仓库规则**：所有 Bot（含外接 Bot）在某个仓库改代码或做 review 前，会先读目标仓库的 AGENTS.md / CLAUDE.md；外接 Bot 的旧对话需要开新话题才生效。
+- chore(cc-remote): pin managed binary to v0.2.1-beansmile.3 (#1236)
+- feat(web): 侧栏新增「全部 / 动态」面板切换（待处理 / 运行中 / 最近活跃） (#1237)
+- feat(security,acp,web): 统一四档安全模式（含只读与 YOLO）、输入框快捷切换与 ACP 权限收口 (#1238)
+- feat(cc-remote): 顶部常驻版本状态条与一键安全切换 (#1239)
+- feat(prompt): 提醒原生与 ACP 会话改代码或 review 前先读目标仓库 AGENTS.md / CLAUDE.md (#1243)
+- fix(acp,live): ACP 实时帧统一补齐 todos / followUps / backgroundJobs (#1244)
+- feat(acp): read subscription quota via ACP quota/status capability (#1245)
+
 ## v0.55.0 — 2026-12-31
 
 ### 更新内容
