@@ -174,3 +174,29 @@ test('Sidebar wires approvals into both expanded rows and collapsed rail', async
     'Sidebar must pass pendingApprovalsByBotId to SidebarCollapsedRail',
   );
 });
+
+function classesOfOpeningTagBefore(html: string, needle: string, tagName: string, offset: number): Set<string> {
+  const idx = html.indexOf(needle);
+  assert.ok(idx >= 0, `应渲染 ${needle}`);
+  let tagPos = html.lastIndexOf(`<${tagName}`, idx);
+  for (let i = 0; i < offset; i += 1) tagPos = html.lastIndexOf(`<${tagName}`, tagPos - 1);
+  assert.ok(tagPos >= 0, `找不到包含 ${needle} 的 <${tagName}> 祖先（offset=${offset}）`);
+  const openTag = html.slice(tagPos, html.indexOf('>', tagPos));
+  const cls = openTag.match(/class="([^"]*)"/)?.[1] ?? '';
+  return new Set(cls.split(/\s+/).filter(Boolean));
+}
+
+test('侧栏头像外层容器用 flex 消除 inline-flex 行盒基线下沉（避免状态圆点偏离头像角）', async () => {
+  const rowHtml = decodeAttr(await renderRow({ running: true }));
+  // <div wrapper><div BotAvatarIcon root><div data-avatar-container data-avatar-size="md"> — 往上数两层 <div> 是 wrapper
+  const rowWrapperClasses = classesOfOpeningTagBefore(rowHtml, 'data-avatar-size="md"', 'div', 2);
+  for (const cls of ['relative', 'flex', 'shrink-0']) {
+    assert.ok(rowWrapperClasses.has(cls), `SidebarBotRow 头像外层容器缺少 ${cls}（实际 ${[...rowWrapperClasses].join(' ')}）`);
+  }
+
+  const railHtml = decodeAttr(await renderRail({ botStatuses: { 'bot-a': 'running' }, runningBotIds: new Set(['bot-a']) }));
+  const railBtnClasses = classesOfOpeningTagBefore(railHtml, 'data-avatar-size="md"', 'button', 0);
+  for (const cls of ['relative', 'flex', 'items-center', 'justify-center', 'p-1.5']) {
+    assert.ok(railBtnClasses.has(cls), `SidebarCollapsedRail Bot 按钮缺少 ${cls}（实际 ${[...railBtnClasses].join(' ')}）`);
+  }
+});

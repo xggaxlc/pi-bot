@@ -180,7 +180,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
 
       <div className={cn('flex items-center gap-2.5 min-w-0 flex-1', isDragging && 'opacity-45')}>
         {/* 头像 + 集成状态圆点 */}
-        <div className="relative shrink-0">
+        <div className="relative flex items-center shrink-0">
           <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" status={status} />
           {status !== 'idle' && (
             <span
