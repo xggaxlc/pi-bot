@@ -177,6 +177,7 @@ test/prompt-dedup.test.ts
 test/prompt-extract-finish.test.ts
 test/prompt-move.test.ts
 test/prompt-preview.test.ts
+test/prompt-repo-rules.test.ts
 test/prompt-resident-tools.test.ts
 test/prompt-snapshot.test.ts
 test/prompt-stability.test.ts
