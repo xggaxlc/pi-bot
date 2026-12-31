@@ -15,6 +15,7 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/capabilities-deferred',
   'kernel/capabilities-routine-list',
   'kernel/conversation',
+  'kernel/repo-rules',
   'kernel/acp',
   'kernel/mcp',
   'kernel/peers',
