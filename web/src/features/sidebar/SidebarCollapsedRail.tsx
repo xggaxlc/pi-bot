@@ -5,7 +5,7 @@ import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
 import { botStatusOf, formatUnreadCount, isBotCurrentlyActive, unreadOfBot } from './sidebarHelpers';
-import type { SidebarViewMode } from './sidebarActivity';
+import { rawUnreadOf, type SidebarViewMode } from './sidebarActivity';
 import { useI18n } from '../../lib/i18n';
 
 const EMPTY_PENDING_APPROVALS: ReadonlyMap<string, number> = new Map();
@@ -102,7 +102,10 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
         runningBotIds,
         botStatuses,
       );
-      const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
+      const unread =
+        viewMode === 'activity'
+          ? rawUnreadOf(bot.id, unreadByBot)
+          : unreadOfBot(bot.id, unreadByBot, activeBotId);
       const pendingApprovals = Math.max(0, Math.floor(pendingApprovalsByBotId.get(bot.id) ?? 0));
       const status = botStatusOf(unread, running, botStatuses[bot.id] === 'waiting');
       // 角落徽标只留一个：待审批优先于未读；完整含义放进 Hint 与按钮 aria-label
