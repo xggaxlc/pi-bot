@@ -82,7 +82,13 @@ function buildSharedShim(
       `};`,
     );
   }
-  if (hasDefault) {
+  if (hasDefault && namedExports.length > 0) {
+    const namedMapJson = JSON.stringify(Object.fromEntries(namedExports.map((name) => [name, 1])));
+    lines.push(
+      `const __def = () => new Proxy(__mod.default ?? __mod, { get: (t, k) => Object.hasOwn(${namedMapJson}, k) ? __pick(k) : t[k] });`,
+      'export default /* @__PURE__ */ __def();',
+    );
+  } else if (hasDefault) {
     lines.push('export default __mod.default ?? __mod;');
   }
   for (const name of namedExports) {

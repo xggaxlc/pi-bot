@@ -290,8 +290,6 @@ export default sdk.defineClientPlugin({ apply() { return 'ns-ok'; } });`,
       `import sdk from 'pi-bot/client';
 export default sdk.defineClientPlugin({ apply() { return 'default-ok'; } });`,
     );
-    assert.doesNotMatch(defaultOnlyBundle.code, /\bSelect\b/);
-    assert.doesNotMatch(defaultOnlyBundle.code, /missing required export/);
     await withModules(makeStaleHostModules(['Select']), async () => {
       const mod = await import(`${toDataUrl(defaultOnlyBundle.code)}#default-only-ok`);
       assert.equal(mod.default.apply(), 'default-ok');
@@ -301,6 +299,90 @@ export default sdk.defineClientPlugin({ apply() { return 'default-ok'; } });`,
     await withModules(withoutClientMod, async () => {
       await expectStale(defaultOnlyBundle.code, 'default-only-no-mod', 'pi-bot/client', []);
     });
+
+    // 4d-2) default import property access never silently yields undefined for missing named exports
+    const defaultTopSelect = await bundleInline(
+      'default-select-top',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export const Picked = sdk.Select;
+export default { apply() { return 'never'; } };`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      await expectStale(defaultTopSelect.code, 'default-select-top-fail', 'pi-bot/client', ['Select']);
+    });
+    await withModules(createPlatformModules(), async () => {
+      const mod = await import(`${toDataUrl(defaultTopSelect.code)}#default-select-top-ok`);
+      assert.equal(mod.Picked, createPlatformModules()['pi-bot/client'].Select);
+    });
+
+    const defaultApplySelect = await bundleInline(
+      'default-select-apply',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export default { apply() { return sdk.Select; } };`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(defaultApplySelect.code)}#default-select-apply-import`);
+      let caught: unknown;
+      try {
+        mod.default.apply();
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught instanceof Error);
+      assert.equal((caught as any).code, STALE_HOST_SHARED_MODULE_ERROR_CODE);
+      assert.deepEqual((caught as any).missingExports, ['Select']);
+    });
+
+    // Non-export properties (e.g. Promise thenable probe) must pass through untouched on default import
+    const defaultAwaitBundle = await bundleInline(
+      'default-await',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export async function touch() { await sdk; return sdk.defineClientPlugin; }`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(defaultAwaitBundle.code)}#default-await-ok`);
+      assert.equal(await mod.touch(), createPlatformModules()['pi-bot/client'].defineClientPlugin);
+    });
+
+    // 4d-3) alias imports, import type, namespace escape, re-exports and export * never silently yield undefined
+    const aliasFail = await bundleInline(
+      'named-alias-fail',
+      'client.ts',
+      `import { Select as S } from 'pi-bot/client';
+export const ref = () => S;`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      await expectStale(aliasFail.code, 'named-alias-fail', 'pi-bot/client', ['Select']);
+    });
+
+    const typeOnlyBundle = await bundleInline(
+      'import-type-only',
+      'client.ts',
+      `import { type Select, defineClientPlugin } from 'pi-bot/client';
+export default defineClientPlugin({ apply() { return 'type-ok'; } });`,
+    );
+    assert.doesNotMatch(typeOnlyBundle.code, /\bSelect\b/);
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(typeOnlyBundle.code)}#import-type-ok`);
+      assert.equal(mod.default.apply(), 'type-ok');
+    });
+
+    const escapeCases: Array<[string, string]> = [
+      ['ns-export-default', `import * as ns from 'pi-bot/client';\nexport default ns;`],
+      ['ns-dynamic-key', `import * as ns from 'pi-bot/client';\nexport default (k: string) => ns[k as keyof typeof ns];`],
+      ['reexport-select', `export { Select } from 'pi-bot/client';`],
+      ['reexport-select-alias', `export { Select as MySelect } from 'pi-bot/client';`],
+      ['export-star-all', `export * from 'pi-bot/client';`],
+    ];
+    for (const [tag, source] of escapeCases) {
+      const b = await bundleInline(tag, 'client.ts', source);
+      await withModules(makeStaleHostModules(['Select']), async () => {
+        await expectStale(b.code, tag, 'pi-bot/client', ['Select']);
+      });
+    }
 
     // 4e) react: useState ignores missing useDeferredValue; using useDeferredValue still throws
     const reactOk = await bundleInline(
@@ -424,6 +506,42 @@ export default defineClientPlugin({
     const controlCompiled = await bundler.bundle('minimal-control', tmpDir, 'client.tsx');
     assert.doesNotMatch(controlCompiled.code, /\bSelect\b/);
 
+    const defaultDir = path.join(tmpDir, 'default-control');
+    fs.mkdirSync(defaultDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(defaultDir, 'client.tsx'),
+      `import sdk from 'pi-bot/client';
+export default sdk.defineClientPlugin({
+  apply(ctx) {
+    ctx.slots.registerList('sidebar.section', () => <div>default-control-ok</div>);
+  },
+});`,
+      'utf8',
+    );
+    const defaultControlCompiled = await bundler.bundle('default-control', defaultDir, 'client.tsx');
+
+    const brokenDefaultDir = path.join(tmpDir, 'default-select-broken');
+    fs.mkdirSync(brokenDefaultDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(brokenDefaultDir, 'client.tsx'),
+      `import sdk from 'pi-bot/client';
+export default sdk.defineClientPlugin({
+  apply(ctx) {
+    const S = sdk.Select;
+    ctx.slots.registerList('sidebar.section', () => <S value="a" onChange={() => {}} options={[]} />);
+  },
+});`,
+      'utf8',
+    );
+    const brokenDefaultCompiled = await bundler.bundle('default-select-broken', brokenDefaultDir, 'client.tsx');
+
+    const bundlesById: Record<string, string> = {
+      'minimal-control': controlCompiled.code,
+      'default-control': defaultControlCompiled.code,
+      'external-mcp-tools': extCompiled.code,
+      'default-select-broken': brokenDefaultCompiled.code,
+    };
+
     const reg = new SlotRegistry();
     const loader = new KernelClientPluginLoader({
       registry: reg,
@@ -432,14 +550,14 @@ export default defineClientPlugin({
         safeMode: false,
         clients: [
           makeClientEntry('minimal-control', `stale-${controlCompiled.hash}`),
+          makeClientEntry('default-control', `stale-${defaultControlCompiled.hash}`),
           makeClientEntry('external-mcp-tools', `stale-${extCompiled.hash}`),
+          makeClientEntry('default-select-broken', `stale-${brokenDefaultCompiled.hash}`),
         ],
       }),
       importer: async (url: string) => {
-        if (url.includes('minimal-control')) {
-          return import(`${toDataUrl(controlCompiled.code)}#${encodeURIComponent(url)}`) as any;
-        }
-        return import(`${toDataUrl(extCompiled.code)}#${encodeURIComponent(url)}`) as any;
+        const id = Object.keys(bundlesById).find((key) => url.includes(key))!;
+        return import(`${toDataUrl(bundlesById[id]!)}#${encodeURIComponent(url)}`) as any;
       },
       onError: () => {},
     });
@@ -447,13 +565,15 @@ export default defineClientPlugin({
     await withModules(makeStaleHostModules(['Select']), async () => {
       await loader.sync();
       const state = loader.getSyncState();
-      assert.deepEqual(loader.getActiveIds(), ['minimal-control']);
-      assert.equal(reg.getList('sidebar.section').length, 1);
-      assert.equal(reg.getList('sidebar.section')[0]?.pluginId, 'minimal-control');
+      assert.deepEqual(loader.getActiveIds().sort(), ['default-control', 'minimal-control']);
+      assert.deepEqual(
+        reg.getList('sidebar.section').map((entry: { pluginId: string }) => entry.pluginId).sort(),
+        ['default-control', 'minimal-control'],
+      );
       assert.equal(state.failed, true);
-      assert.deepEqual(state.failedIds, ['external-mcp-tools']);
+      assert.deepEqual([...state.failedIds].sort(), ['default-select-broken', 'external-mcp-tools']);
       assert.equal(state.staleHost, true);
-      assert.deepEqual(state.staleHostIds, ['external-mcp-tools']);
+      assert.deepEqual(state.staleHostIds, ['default-select-broken', 'external-mcp-tools']);
       assert.deepEqual(state.staleHostMissingExports, ['pi-bot/client (Select)']);
       loader.disposeAll();
     });

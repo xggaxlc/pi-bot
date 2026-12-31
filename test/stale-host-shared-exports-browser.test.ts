@@ -3,8 +3,10 @@
  * - Simulates an already-open older host page (v0.57.2-style `globalThis.__PI_BOT_MODULES__`
  *   missing `pi-bot/client`'s `Select` export) syncing a newly bundled `external-mcp-tools`
  *   plugin (which imports `Select`).
+ *   A `minimal-control` plugin (does not use `Select`, bundled from a temp fixture) is loaded alongside it.
  * - Verifies:
- *   1. No `Element type is invalid` React render crash.
+ *   1. `minimal-control` mounts and renders on the stale host while only `external-mcp-tools` fails;
+ *      no `Element type is invalid` React render crash.
  *   2. Persistent stale-host notices (floating + inline in KernelPluginsSection) show a clear
  *      localized "refresh page" prompt with a manual refresh button and missing export detail.
  *   3. No automatic full-page reload occurs (in-page marker survives).
