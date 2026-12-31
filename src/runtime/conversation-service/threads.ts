@@ -169,11 +169,18 @@ export async function dmActivity(state: ConversationServiceState, conversationId
     const conversation = await state.deps.harness().conversation(conversationIdOf(conversationId), ctx);
     if (!conversation) return activity;
     const seqs: number[] = [];
+    let latestAt = 0;
     let cursor: Cursor | undefined;
     for (let page = 0; page < UNREAD_SCAN_PAGES && seqs.length < limit; page += 1) {
       const chunk = await conversation.entries({ order: 'descending' }, UNREAD_SCAN_PAGE, cursor, ctx);
       for (const record of chunk.items) {
-        if (!countsAsUnread(state.deps.live.toThreadEntry(record))) continue;
+        const entry = state.deps.live.toThreadEntry(record);
+        if (entry && latestAt === 0 && (entry.role === 'user' || countsAsUnread(entry))) {
+          if (typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0) {
+            latestAt = entry.ts;
+          }
+        }
+        if (!countsAsUnread(entry)) continue;
         seqs.push(Number(record.id));
         if (seqs.length >= limit) break;
       }
@@ -182,6 +189,7 @@ export async function dmActivity(state: ConversationServiceState, conversationId
     }
     activity.recentSeqs = seqs;
     activity.latestSeq = seqs[0] ?? 0;
+    if (latestAt > 0) activity.latestAt = latestAt;
   } catch (error) {
     // One unreadable conversation must not take the whole sidebar down: the others still get badges.
     log.warn(`reading recent entries of ${conversationId} for unread badges failed`, error);

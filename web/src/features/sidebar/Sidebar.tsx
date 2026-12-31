@@ -22,12 +22,22 @@ import {
 } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
+import { SidebarActivityList } from './SidebarActivityList';
 import { SidebarBotList } from './SidebarBotList';
 import { SidebarBotMenu } from './SidebarBotMenu';
 import { SidebarBotRow } from './SidebarBotRow';
 import { SidebarCollapsedRail } from './SidebarCollapsedRail';
 import { SidebarFooter } from './SidebarFooter';
 import { SidebarHeader } from './SidebarHeader';
+import {
+  buildActivityView,
+  readRecentVisits,
+  readSidebarViewMode,
+  recordRecentVisit,
+  writeSidebarViewMode,
+  type SidebarViewMode,
+} from './sidebarActivity';
+import type { UnreadRow } from '../../lib/unread';
 import {
   countPendingApprovals,
   groupSchedulesByBot,
@@ -86,6 +96,12 @@ interface SidebarProps {
   isLiveRunning?: boolean;
   /** 每个 Bot 的未读条数（当前活跃 Bot 未看底前也会保留未读数）；缺失即视为无未读。 */
   unreadByBot?: Record<string, number>;
+  /** 每个 Bot 的未读行元数据（含 `latestAt` 时间戳），供「动态」面板排序与相对时间展示。 */
+  unreadRows?: Record<string, UnreadRow>;
+  viewMode?: SidebarViewMode;
+  onChangeViewMode?: (mode: SidebarViewMode) => void;
+  recentVisits?: Record<string, number>;
+  onMarkAllRead?: (botIds: string[]) => void;
   approvals?: ApprovalRequest[];
   schedules?: ScheduledTask[];
   mobileOpen?: boolean;
@@ -115,6 +131,8 @@ interface SidebarProps {
 const EMPTY_STATUSES: Record<string, string> = {};
 const EMPTY_RUNNING_BOT_IDS = new Set<string>();
 const EMPTY_UNREAD: Record<string, number> = {};
+const EMPTY_UNREAD_ROWS: Record<string, UnreadRow> = {};
+const EMPTY_RECENT_VISITS: Record<string, number> = {};
 const EMPTY_APPROVALS: ApprovalRequest[] = [];
 const EMPTY_SCHEDULES: ScheduledTask[] = [];
 
@@ -127,6 +145,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   runningBotIds = EMPTY_RUNNING_BOT_IDS,
   isLiveRunning = false,
   unreadByBot = EMPTY_UNREAD,
+  unreadRows = EMPTY_UNREAD_ROWS,
+  viewMode: viewModeProp,
+  onChangeViewMode: onChangeViewModeProp,
+  recentVisits: recentVisitsProp,
+  onMarkAllRead,
   approvals = EMPTY_APPROVALS,
   schedules = EMPTY_SCHEDULES,
   mobileOpen = false,
@@ -179,6 +202,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [searchQuery, setSearchQuery] = useState('');
   const [internalDesktopCollapsed, setInternalDesktopCollapsed] = useState(false);
   const desktopCollapsed = desktopCollapsedProp ?? internalDesktopCollapsed;
+  const [internalViewMode, setInternalViewMode] = useState<SidebarViewMode>('all');
+  const effectiveViewMode = viewModeProp ?? internalViewMode;
+  const [internalRecentVisits, setInternalRecentVisits] = useState<Record<string, number>>(EMPTY_RECENT_VISITS);
+  const effectiveRecentVisits = recentVisitsProp ?? internalRecentVisits;
+  const [stickyAttentionBotId, setStickyAttentionBotId] = useState<string | null>(null);
   const { t } = useI18n();
   const notif = useNotificationSettings();
 
@@ -212,6 +240,27 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       // Ignore storage errors
     }
   }, [desktopCollapsedProp]);
+
+  useEffect(() => {
+    if (viewModeProp !== undefined || typeof window === 'undefined') return;
+    setInternalViewMode(readSidebarViewMode());
+  }, [viewModeProp]);
+
+  useEffect(() => {
+    if (recentVisitsProp !== undefined || typeof window === 'undefined') return;
+    setInternalRecentVisits(readRecentVisits());
+  }, [recentVisitsProp]);
+
+  const handleChangeViewMode = (mode: SidebarViewMode) => {
+    if (searchQuery) setSearchQuery('');
+    if (mode !== 'activity') setStickyAttentionBotId(null);
+    if (onChangeViewModeProp) {
+      onChangeViewModeProp(mode);
+      return;
+    }
+    setInternalViewMode(mode);
+    writeSidebarViewMode(mode);
+  };
 
   const toggleDesktopCollapse = () => {
     if (onToggleDesktopCollapseProp) {
@@ -256,6 +305,44 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const pendingApprovalsByBotId = useMemo(() => countPendingApprovals(approvals), [approvals]);
   const schedulesByBotId = useMemo(() => groupSchedulesByBot(schedules), [schedules]);
 
+  const activityView = useMemo(
+    () =>
+      buildActivityView({
+        bots,
+        groups,
+        activeBotId,
+        isLiveRunning,
+        runningBotIds,
+        botStatuses,
+        unreadByBot,
+        unreadRows,
+        pendingApprovalsByBotId,
+        recentVisits: effectiveRecentVisits,
+        stickyAttentionBotId,
+      }),
+    [
+      bots,
+      groups,
+      activeBotId,
+      isLiveRunning,
+      runningBotIds,
+      botStatuses,
+      unreadByBot,
+      unreadRows,
+      pendingApprovalsByBotId,
+      effectiveRecentVisits,
+      stickyAttentionBotId,
+    ],
+  );
+
+  const collapsedBots = useMemo(
+    () =>
+      effectiveViewMode === 'activity'
+        ? [...activityView.attention, ...activityView.running, ...activityView.recent].map((item) => item.bot)
+        : allVisibleBots,
+    [effectiveViewMode, activityView, allVisibleBots],
+  );
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const filteredBots = useMemo(() => {
     if (!normalizedQuery) return [];
@@ -265,7 +352,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     });
   }, [bots, normalizedQuery]);
 
-  const dragEnabled = !normalizedQuery && !desktopCollapsed;
+  const dragEnabled = !normalizedQuery && !desktopCollapsed && effectiveViewMode === 'all';
   const drag = useSidebarDrag({
     enabled: dragEnabled,
     collapseKey,
@@ -281,7 +368,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     onReorderGroups,
   });
 
-  const renderBotItem = (bot: BotConfig, itemOptions?: { draggable?: boolean }) => {
+  const renderBotItem = (
+    bot: BotConfig,
+    itemOptions?: { draggable?: boolean; groupLabel?: string | null; activityAt?: number },
+  ) => {
     const canDrag = itemOptions?.draggable === true && dragEnabled && Boolean(onReorderBots);
     const isDragging = drag.activeDrag?.kind === 'bot' && drag.activeDrag.bot.id === bot.id;
     return (
@@ -294,14 +384,25 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         unread={unreadOfBot(bot.id, unreadByBot, activeBotId)}
         pendingApprovalsCount={pendingApprovalsByBotId.get(bot.id) ?? 0}
         botSchedules={schedulesByBotId.get(bot.id) ?? []}
+        groupLabel={itemOptions?.groupLabel}
+        activityAt={itemOptions?.activityAt}
         canDrag={canDrag}
         isDragging={isDragging}
         onPointerDown={canDrag ? (event) => drag.startBotDrag(bot, event) : undefined}
         onDragKeyDown={canDrag ? (event) => drag.handleBotKeyDown(bot, event) : undefined}
         onSelect={() => {
-        onSelectBot(bot.id);
-        onCloseMobile?.();
-      }}
+          if (recentVisitsProp === undefined) {
+            setInternalRecentVisits((prev) => recordRecentVisit(bot.id, Date.now(), prev));
+          }
+          if (effectiveViewMode === 'activity') {
+            const inAttention = activityView.attention.some((item) => item.bot.id === bot.id);
+            setStickyAttentionBotId(inAttention ? bot.id : null);
+          } else {
+            setStickyAttentionBotId(null);
+          }
+          onSelectBot(bot.id);
+          onCloseMobile?.();
+        }}
       onOpenSchedules={() => {
         onSelectBot(bot.id);
         onOpenSchedulesForBot?.(bot.id);
@@ -392,18 +493,51 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
           onToggleDesktopCollapse={toggleDesktopCollapse}
           onTriggerCommandPalette={triggerCommandPalette}
           onCloseMobile={onCloseMobile}
+          viewMode={effectiveViewMode}
+          onChangeViewMode={handleChangeViewMode}
+          attentionCount={activityView.attentionCount}
+          runningCount={activityView.runningCount}
         />
 
         {desktopCollapsed ? (
           <SidebarCollapsedRail
-            bots={allVisibleBots}
+            bots={collapsedBots}
             activeBotId={activeBotId}
             isLiveRunning={isLiveRunning}
             runningBotIds={runningBotIds}
             botStatuses={botStatuses}
             unreadByBot={unreadByBot}
             pendingApprovalsByBotId={pendingApprovalsByBotId}
-            onSelectBot={onSelectBot}
+            onSelectBot={(botId) => {
+              if (recentVisitsProp === undefined) {
+                setInternalRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
+              }
+              onSelectBot(botId);
+            }}
+            viewMode={effectiveViewMode}
+            onChangeViewMode={handleChangeViewMode}
+            attentionCount={activityView.attentionCount}
+            runningCount={activityView.runningCount}
+          />
+        ) : !normalizedQuery && effectiveViewMode === 'activity' ? (
+          <SidebarActivityList
+            view={activityView}
+            onMarkAllRead={
+              onMarkAllRead
+                ? (botIds) => {
+                    setStickyAttentionBotId(null);
+                    onMarkAllRead(botIds);
+                  }
+                : undefined
+            }
+            onSwitchToAll={() => handleChangeViewMode('all')}
+            renderBotItem={(item, { showActivityTime }) =>
+              renderBotItem(item.bot, {
+                draggable: false,
+                groupLabel: item.groupName,
+                activityAt: showActivityTime ? item.lastActiveAt : undefined,
+              })
+            }
           />
         ) : (
           <SidebarBotList

@@ -107,6 +107,8 @@ export function unreadCount(activity: BotActivity, watermark: number | undefined
 export interface UnreadRow extends BotActivity {
   botId: string;
   conversationId: string;
+  /** 最新一条用户或未读口径回复的毫秒时间戳；无消息时省略。 */
+  latestAt?: number;
   /** 服务端已存储的已读水线（`bot_read_watermarks`）；未写过时省略。 */
   readSeq?: number;
 }
@@ -222,6 +224,37 @@ export function applyReadMark(
   const next = typeof prev === 'number' && Number.isFinite(prev) ? Math.max(prev, normalized) : normalized;
   if (prev === next) return state;
   const nextMarks = { ...state.marks, [botId]: next };
+  return {
+    rows: state.rows,
+    marks: nextMarks,
+    byBotId: countRows(state.rows, nextMarks, activeBotId, autoMarkActiveRead),
+  };
+}
+
+/**
+ * 批量将指定 Bot 的已读水线单调推进到各自的 `latestSeq`（用于侧栏「全部已读」）。
+ * 没有任何变更时返回原 `state` 引用；有变更时用 `countRows` 重算 `byBotId`。
+ */
+export function markManyRead(
+  state: UnreadState,
+  botIds: readonly string[],
+  activeBotId: string | null,
+  autoMarkActiveRead = false,
+): UnreadState {
+  let nextMarks: Record<string, number> | null = null;
+  for (const botId of botIds) {
+    if (!botId) continue;
+    const row = state.rows[botId];
+    if (!row || !Number.isFinite(row.latestSeq) || row.latestSeq <= 0) continue;
+    const target = Math.trunc(row.latestSeq);
+    const prev = state.marks[botId];
+    const current = nextMarks ? nextMarks[botId] : prev;
+    const next = typeof current === 'number' && Number.isFinite(current) ? Math.max(current, target) : target;
+    if (next === current) continue;
+    if (!nextMarks) nextMarks = { ...state.marks };
+    nextMarks[botId] = next;
+  }
+  if (!nextMarks) return state;
   return {
     rows: state.rows,
     marks: nextMarks,

@@ -3,6 +3,16 @@ import { SwarmOverlay } from '../features/swarm/SwarmOverlay';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
+import {
+  buildActivityView,
+  pruneRecentVisits,
+  readRecentVisits,
+  readSidebarViewMode,
+  recordRecentVisit,
+  writeSidebarViewMode,
+  type SidebarViewMode,
+} from '../features/sidebar/sidebarActivity';
+import { countPendingApprovals } from '../features/sidebar/sidebarHelpers';
 import { ChatArea } from '../features/chat/ChatArea';
 import { CommandPalette } from '../shell/CommandPalette';
 import { stoppableCount } from '../lib/stoppableCount';
@@ -25,7 +35,7 @@ import { toggleRightPanelOpenShared, useRightPanelOpen } from '../features/chat/
 import { usePresence, usePresenceValue } from '../lib/usePresence';
 import { useHashRoute } from './useHashRoute';
 import { useI18n } from '../lib/i18n';
-import { store } from '../store/state';
+import { markBotsRead, store } from '../store/state';
 import { useSlice } from '../store/useStore';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
@@ -79,7 +89,7 @@ export default function App(): React.ReactElement {
   const isLiveRunning = useSlice((state) => Boolean(state.threads.live?.running && !state.threads.live.waitingForUser));
   const {
     liveConversationId, mobileMenuOpen, focusSchedulesSeq, settingsPresence, settingsOpen,
-    tasks, schedules, defaultTimezone, approvals, unreadByBot,
+    tasks, schedules, defaultTimezone, approvals, unreadByBot, unreadRows,
   } = useAppChromeSlices();
   const { t } = useI18n();
   useHashRoute();
@@ -120,6 +130,12 @@ export default function App(): React.ReactElement {
       return false;
     }
   });
+  const [sidebarViewMode, setSidebarViewMode] = useState<SidebarViewMode>(() =>
+    typeof window !== 'undefined' ? readSidebarViewMode() : 'all',
+  );
+  const [recentVisits, setRecentVisits] = useState<Record<string, number>>(() =>
+    typeof window !== 'undefined' ? readRecentVisits() : {},
+  );
   const rightPanelOpen = useRightPanelOpen();
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 768 : false,
@@ -180,17 +196,45 @@ export default function App(): React.ReactElement {
     refreshUnread,
   });
 
+  useEffect(() => {
+    if (bots.length === 0) return;
+    setRecentVisits((prev) => pruneRecentVisits(bots.map((b) => b.id), prev));
+  }, [bots]);
+
+  const handleRecordRecentVisit = useCallback((botId: string) => {
+    setRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
+  }, []);
+
+  const handleChangeSidebarViewMode = useCallback((mode: SidebarViewMode) => {
+    setSidebarViewMode(mode);
+    writeSidebarViewMode(mode);
+  }, []);
+
+  const handleToggleSidebarViewMode = useCallback(() => {
+    setSidebarViewMode((prev) => {
+      const next: SidebarViewMode = prev === 'activity' ? 'all' : 'activity';
+      writeSidebarViewMode(next);
+      return next;
+    });
+  }, []);
+
+  const handleMarkAllRead = useCallback((botIds: string[]) => {
+    markBotsRead(botIds);
+  }, []);
+
   const handleCreatedFromTemplate = useCallback(() => setCreateBotTemplateId(null), []);
   const handleSelectBot = useCallback((botId: string) => {
+    handleRecordRecentVisit(botId);
     setActiveBotId(botId);
     setMobileMenuOpen(false);
-  }, []);
+  }, [handleRecordRecentVisit]);
   const handleCloseMobile = useCallback(() => setMobileMenuOpen(false), []);
   const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const handleOpenSchedulesForBot = useCallback((botId: string) => {
+    handleRecordRecentVisit(botId);
     setActiveBotId(botId);
     setFocusSchedulesSeq((n) => n + 1);
-  }, []);
+  }, [handleRecordRecentVisit]);
   const handleOpenSettings = useCallback((tab?: SettingsTab) => {
     setSettingsTab(tab ?? 'general');
   }, []);
@@ -317,6 +361,35 @@ export default function App(): React.ReactElement {
   );
 
   const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics: refreshTopicsIfLoaded });
+  const handleSendMessageWithVisit = useCallback(
+    (...args: Parameters<typeof threadActions.handleSendMessage>) => {
+      if (activeBotId) handleRecordRecentVisit(activeBotId);
+      return threadActions.handleSendMessage(...args);
+    },
+    [activeBotId, handleRecordRecentVisit, threadActions.handleSendMessage],
+  );
+  const nextAttentionBot = useMemo(() => {
+    const view = buildActivityView({
+      bots,
+      groups,
+      activeBotId,
+      isLiveRunning,
+      runningBotIds,
+      botStatuses,
+      unreadByBot,
+      unreadRows,
+      pendingApprovalsByBotId: countPendingApprovals(approvals),
+      recentVisits,
+      stickyAttentionBotId: null,
+    });
+    return view.nextAttentionBot ? { id: view.nextAttentionBot.id, name: view.nextAttentionBot.name } : null;
+  }, [bots, groups, activeBotId, isLiveRunning, runningBotIds, botStatuses, unreadByBot, unreadRows, approvals, recentVisits]);
+  const handleJumpToNextAttention = useCallback(() => {
+    if (!nextAttentionBot) return;
+    handleRecordRecentVisit(nextAttentionBot.id);
+    setActiveBotId(nextAttentionBot.id);
+    setMobileMenuOpen(false);
+  }, [nextAttentionBot, handleRecordRecentVisit]);
   const botActions = useBotActions({
     loadBootstrap,
     onCreatedFromTemplate: handleCreatedFromTemplate,
@@ -380,6 +453,11 @@ export default function App(): React.ReactElement {
           runningBotIds={runningBotIds}
           isLiveRunning={isLiveRunning}
           unreadByBot={unreadByBot}
+          unreadRows={unreadRows}
+          viewMode={sidebarViewMode}
+          onChangeViewMode={handleChangeSidebarViewMode}
+          recentVisits={recentVisits}
+          onMarkAllRead={handleMarkAllRead}
           approvals={approvals}
           schedules={schedules}
           mobileOpen={mobileMenuOpen}
@@ -426,7 +504,7 @@ export default function App(): React.ReactElement {
           showThinking={activeShowThinking}
           showTools={activeShowTools}
           onOpenMobileMenu={handleOpenMobileMenu}
-          onSendMessage={threadActions.handleSendMessage}
+          onSendMessage={handleSendMessageWithVisit}
           onResetThread={threadActions.handleResetThread}
           onAbortThread={threadActions.handleAbortThread}
           onSelectBot={handleSelectBot}
@@ -560,10 +638,7 @@ export default function App(): React.ReactElement {
           onOpenChange={setCommandPaletteOpen}
           bots={bots}
           activeBotId={activeBotId}
-          onSelectBot={(botId) => {
-            setActiveBotId(botId);
-            setMobileMenuOpen(false);
-          }}
+          onSelectBot={handleSelectBot}
           onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
           onNewTopic={activeBot ? () => setNewTopicSeq((n) => n + 1) : undefined}
           onStopAll={activeBot && activeStoppableCount > 0 ? () => setStopAllSeq((n) => n + 1) : undefined}
@@ -572,6 +647,10 @@ export default function App(): React.ReactElement {
           onOpenInVscode={handleOpenInVscode}
           onToggleSidebar={handleToggleSidebar}
           sidebarOpen={isMobileViewport ? mobileMenuOpen : !sidebarDesktopCollapsed}
+          sidebarViewMode={sidebarViewMode}
+          onToggleSidebarViewMode={handleToggleSidebarViewMode}
+          nextAttentionBot={nextAttentionBot}
+          onJumpToNextAttention={handleJumpToNextAttention}
           onToggleInspector={settingsOpen ? undefined : handleToggleInspector}
           inspectorOpen={rightPanelOpen}
         />

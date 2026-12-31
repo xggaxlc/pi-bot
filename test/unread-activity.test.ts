@@ -116,6 +116,7 @@ interface UnreadRow {
   conversationId: string;
   latestSeq: number;
   recentSeqs: number[];
+  latestAt?: number;
   readSeq?: number;
 }
 
@@ -367,10 +368,23 @@ test('/api/unread 的返回结构不变（老页面 / 断线重连还要用）',
   assert.deepEqual(Object.keys(body), ['bots'], '顶层只有 bots');
   const rows = body.bots as UnreadRow[];
   assert.ok(rows.length > 0);
+  const allowedKeys = new Set(['botId', 'conversationId', 'latestSeq', 'recentSeqs', 'latestAt', 'readSeq']);
   for (const row of rows) {
-    assert.deepEqual(Object.keys(row).sort(), ['botId', 'conversationId', 'latestSeq', 'recentSeqs']);
+    for (const key of ['botId', 'conversationId', 'latestSeq', 'recentSeqs']) {
+      assert.ok(key in row, `缺少必需字段 ${key}`);
+    }
+    for (const key of Object.keys(row)) {
+      assert.ok(allowedKeys.has(key), `出现未预期字段 ${key}`);
+    }
     assert.equal(typeof row.latestSeq, 'number');
     assert.ok(Array.isArray(row.recentSeqs));
+    if (row.latestSeq > 0) {
+      assert.equal(typeof row.latestAt, 'number', '有消息时应带 latestAt');
+      assert.ok((row.latestAt ?? 0) > 0, 'latestAt 应为正毫秒时间戳');
+    } else if (row.latestAt !== undefined) {
+      assert.equal(typeof row.latestAt, 'number');
+      assert.ok(row.latestAt > 0);
+    }
   }
 });
 
