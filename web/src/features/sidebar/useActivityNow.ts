@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 
 /**
  * 侧栏「动态」面板的 24 小时窗口时钟。
  *
  * 复用共享 `lib/liveClock.ts` 的分钟刻度在面板可见期间推进；页面不可见或切离动态视图时退订，
- * 恢复可见时立即补刷一次，避免长开页面窗口冻结或后台空转。
+ * 进入面板或恢复可见时立即补刷一次，避免长开页面窗口冻结或后台空转。
  */
-export function useActivityNow(active: boolean): [number, () => void] {
+export function useActivityNow(active: boolean): number {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const refreshNow = useCallback(() => {
-    setNowMs(Date.now());
-  }, []);
 
   useEffect(() => {
     if (!active || typeof document === 'undefined') return undefined;
@@ -31,6 +28,7 @@ export function useActivityNow(active: boolean): [number, () => void] {
         setNowMs(Date.now());
       });
     };
+    setNowMs(Date.now());
     startClock();
     const onVisibility = () => {
       if (isVisible()) {
@@ -47,5 +45,5 @@ export function useActivityNow(active: boolean): [number, () => void] {
     };
   }, [active]);
 
-  return [nowMs, refreshNow];
+  return nowMs;
 }

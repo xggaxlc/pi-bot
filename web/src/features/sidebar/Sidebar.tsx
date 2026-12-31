@@ -208,7 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [internalRecentVisits, setInternalRecentVisits] = useState<Record<string, number>>(EMPTY_RECENT_VISITS);
   const effectiveRecentVisits = recentVisitsProp ?? internalRecentVisits;
   const [stickyAttentionBotId, setStickyAttentionBotId] = useState<string | null>(null);
-  const [activityNowMs, refreshActivityNow] = useActivityNow(effectiveViewMode === 'activity');
+  const activityNowMs = useActivityNow(effectiveViewMode === 'activity');
   const prevAttentionIdsRef = useRef<Set<string>>(new Set());
   const prevActiveBotIdRef = useRef<string | null>(activeBotId);
   const prevViewModeRef = useRef<SidebarViewMode>(effectiveViewMode);
@@ -258,11 +258,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const handleChangeViewMode = (mode: SidebarViewMode) => {
     if (searchQuery) setSearchQuery('');
-    if (mode === 'activity') {
-      if (effectiveViewMode !== 'activity') refreshActivityNow();
-    } else {
-      setStickyAttentionBotId(null);
-    }
+    if (mode !== 'activity') setStickyAttentionBotId(null);
     if (onChangeViewModeProp) {
       onChangeViewModeProp(mode);
       return;
@@ -352,8 +348,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     const activeBotChanged = prevActiveBotIdRef.current !== activeBotId;
     if (viewModeChanged) {
       setSearchQuery('');
-      if (effectiveViewMode === 'activity') refreshActivityNow();
-      else setStickyAttentionBotId(null);
+      if (effectiveViewMode !== 'activity') setStickyAttentionBotId(null);
       prevViewModeRef.current = effectiveViewMode;
     }
     if (activeBotChanged) {
@@ -367,7 +362,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     prevAttentionIdsRef.current = new Set(
       activityView.attention.filter((item) => item.hasRealAttention).map((item) => item.bot.id),
     );
-  }, [effectiveViewMode, activeBotId, activityView.attention, refreshActivityNow]);
+  }, [effectiveViewMode, activeBotId, activityView.attention]);
 
   const selectBotFromSidebar = (botId: string) => {
     if (recentVisitsProp === undefined) {

@@ -487,6 +487,47 @@ test('pruneRecentVisits: 多标签页裁剪先合并共享存储，不覆盖其�
   assert.equal(setItemCalls, 1);
 });
 
+test('pruneRecentVisits: 兼容脏数据、截断到存储上限且按 validBotIds(Set) 过滤', () => {
+  const storage = memoryStorage();
+
+  // 脏 JSON 回退为空存储后仍写入合法的 prev 时间戳
+  storage.setItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY, '{not-json');
+  const fromCorrupt = pruneRecentVisits(new Set(['a']), { a: 1500.8 }, storage);
+  assert.deepEqual(fromCorrupt, { a: 1500 });
+  assert.deepEqual(JSON.parse(storage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), { a: 1500 });
+
+  // 非正数 / NaN / Infinity / 字符串等脏值被清洗，prev 中非正或 NaN 项不污染结果
+  storage.setItem(
+    SIDEBAR_RECENT_VISITS_STORAGE_KEY,
+    JSON.stringify({ a: 'oops', b: -10, c: null, d: 0, ok: 1234.9, gone: 9999 }),
+  );
+  const cleaned = pruneRecentVisits(
+    new Set(['a', 'b', 'c', 'd', 'ok', 'nan', 'inf', 'neg']),
+    { a: 500, nan: Number.NaN, inf: Number.POSITIVE_INFINITY, neg: -5 },
+    storage,
+  );
+  assert.deepEqual(cleaned, { ok: 1234, a: 500 });
+  assert.deepEqual(JSON.parse(storage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), { ok: 1234, a: 500 });
+
+  // 合并存储与旧快照后超上限（80）只保留最新 80 条：其他页新增的 extraNew 不被挤掉，已删 gone 不复活
+  const storedEntries: Record<string, number> = {};
+  for (let i = 0; i < 80; i += 1) storedEntries[`k${i}`] = 10_000 + (80 - i) * 100;
+  storage.setItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY, JSON.stringify(storedEntries));
+  const capped = pruneRecentVisits(
+    Object.keys(storedEntries).concat(['extraNew']),
+    { k0: 500, k79: 15_000, extraNew: 20_000, gone: 99_000 },
+    storage,
+  );
+  assert.equal(Object.keys(capped).length, 80);
+  assert.equal(capped.extraNew, 20_000);
+  assert.equal(capped.k0, 18_000, '存储里较大的时间戳不被旧快照覆盖');
+  assert.equal(capped.k79, 15_000, '旧快照里较大的时间戳被采纳');
+  assert.equal(capped.gone, undefined, '不在 validBotIds 里的 Bot 即使时间戳最新也被裁掉');
+  assert.equal(capped.k78, undefined, '合并后最老的 k78(10200) 被上限截断');
+  assert.ok(capped.k77 !== undefined && capped.k0 !== undefined);
+  assert.deepEqual(JSON.parse(storage.getItem(SIDEBAR_RECENT_VISITS_STORAGE_KEY)!), capped);
+});
+
 test('buildActivityView: 24h 窗口随 nowMs 推进移出第 6 个空闲 Bot（不触发不足 5 个补足）', () => {
   const bots = Array.from({ length: 6 }, (_, idx) => makeBot(`b${idx}`, `Bot ${idx}`));
   const unreadRows: Record<string, any> = {};
@@ -779,6 +820,135 @@ test('Sidebar 动态面板: 持续可见时随 liveClock 推进 24h 窗口，隐
     fakeNow += 60_050;
     await flushDueTimers();
     assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4']);
+  } finally {
+    if (tree) {
+      await act(async () => {
+        tree.unmount();
+      });
+    }
+    restoreDom();
+    Date.now = realNow;
+    (globalThis as any).setTimeout = realSetTimeout;
+    (globalThis as any).clearTimeout = realClearTimeout;
+    i18n.resetLocaleStateForTests();
+  }
+});
+
+test('Sidebar 动态面板: 页面可见时切到「全部」退订窗口时钟，切回「动态」立即补刷（不等下一分钟 tick）', async () => {
+  i18n.resetLocaleStateForTests();
+  i18n.setLocalePreference('zh-Hans');
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const realNow = Date.now;
+  const t0 = new Date(2026, 5, 1, 12, 0, 0).getTime();
+  let fakeNow = t0;
+  let seq = 0;
+  const longTimers = new Map<number, { delay: number; fire: () => void }>();
+  const visibilityListeners = new Set<() => void>();
+
+  (globalThis as any).setTimeout = (cb: any, delay?: number, ...rest: any[]) => {
+    const ms = Number(delay ?? 0);
+    if (ms < 1000) return realSetTimeout(cb, ms, ...rest);
+    const id = ++seq;
+    longTimers.set(id, {
+      delay: ms,
+      fire: () => {
+        longTimers.delete(id);
+        cb(...rest);
+      },
+    });
+    return id;
+  };
+  (globalThis as any).clearTimeout = (id: any) => {
+    const numId = Number(id);
+    if (longTimers.delete(numId)) return;
+    realClearTimeout(id);
+  };
+  Date.now = () => fakeNow;
+
+  const restoreDom = installMinimalDom();
+  const doc = (globalThis as any).document;
+  doc.visibilityState = 'visible';
+  doc.addEventListener = (type: string, fn: () => void) => {
+    if (type === 'visibilitychange') visibilityListeners.add(fn);
+  };
+  doc.removeEventListener = (type: string, fn: () => void) => {
+    if (type === 'visibilitychange') visibilityListeners.delete(fn);
+  };
+
+  const recentIdsOf = (t: any): string[] => {
+    const section = t.root.find(
+      (n: any) => n.type === 'section' && n.props['data-activity-section'] === 'recent',
+    );
+    return section
+      .findAll((n: any) => n.type === 'div' && typeof n.props['data-bot-item'] === 'string')
+      .map((n: any) => n.props['data-bot-item']);
+  };
+  const bots = Array.from({ length: 6 }, (_, idx) => makeBot(`b${idx}`, `Bot ${idx}`));
+  const unreadRows: Record<string, any> = {};
+  for (let i = 0; i < 5; i += 1) {
+    unreadRows[`b${i}`] = {
+      botId: `b${i}`,
+      conversationId: `c${i}`,
+      latestSeq: 1,
+      recentSeqs: [1],
+      latestAt: t0 - (5 + i) * 60_000,
+    };
+  }
+  // b5 挂载时距今 23h59m40s，切走 30s 后超过 24h（30s < 1 分钟 tick 间隔）
+  unreadRows.b5 = {
+    botId: 'b5',
+    conversationId: 'c5',
+    latestSeq: 1,
+    recentSeqs: [1],
+    latestAt: t0 - (RECENT_ACTIVITY_WINDOW_MS - 20_000),
+  };
+
+  const renderTree = (viewMode: 'all' | 'activity') =>
+    h(
+      TooltipProvider,
+      { delayDuration: 0 },
+      h(
+        Sidebar,
+        baseSidebarProps({
+          bots,
+          activeBotId: 'b0',
+          viewMode,
+          onChangeViewMode: noop,
+          unreadRows,
+        }),
+      ),
+    );
+
+  let tree: any;
+  try {
+    await act(async () => {
+      tree = create(renderTree('activity'));
+    });
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4', 'b5']);
+    assert.equal(longTimers.size, 1, '动态面板可见时 liveClock 只挂一个共享定时器');
+    const activityVisibilityCount = visibilityListeners.size;
+
+    await act(async () => {
+      tree.update(renderTree('all'));
+    });
+    assert.equal(longTimers.size, 0, '切离动态面板后共享时钟应无剩余定时器');
+    assert.equal(visibilityListeners.size, activityVisibilityCount - 2, '切离后 useActivityNow 与 liveClock 都退订了可见性监听');
+
+    fakeNow += 30_000;
+    await act(async () => {
+      tree.update(renderTree('activity'));
+    });
+    // 不触发任何定时器，仅靠进入动态面板的补刷就应移出已过 24h 的 b5
+    assert.deepEqual(recentIdsOf(tree), ['b0', 'b1', 'b2', 'b3', 'b4']);
+    assert.equal(longTimers.size, 1, '重新进入动态面板只挂一个共享时钟定时器（不重复订阅）');
+
+    await act(async () => {
+      tree.unmount();
+    });
+    tree = null;
+    assert.equal(longTimers.size, 0, '卸载后不留残余长定时器');
+    assert.equal(visibilityListeners.size, 0, '卸载后不留残余可见性监听');
   } finally {
     if (tree) {
       await act(async () => {
