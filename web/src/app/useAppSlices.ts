@@ -87,6 +87,7 @@ export function useAppChromeSlices() {
   const defaultTimezone = useSlice((state) => state.board.defaultTimezone);
   const approvals = useSlice((state) => state.approvals.rows);
   const unreadByBot = useSlice((state) => state.unread.byBotId);
+  const unreadRows = useSlice((state) => state.unread.rows);
 
   return {
     liveConversationId,
@@ -99,5 +100,6 @@ export function useAppChromeSlices() {
     defaultTimezone,
     approvals,
     unreadByBot,
+    unreadRows,
   };
 }

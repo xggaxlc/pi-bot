@@ -1,13 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ConfirmDialog, api, copyText, useI18n } from 'pi-bot/client';
-import type {
-  CcRemoteStatusResponse,
-  DoctorResult,
-  ProgramSource,
-  SshCommandAction,
-} from '../shared/types';
+import type { CcRemoteStatusResponse, DoctorResult } from '../shared/types';
 import { DoctorSection } from './DoctorSection';
+import {
+  SwitchConfirmDialog,
+  VersionStatusBanner,
+  type SwitchErrorState,
+} from './VersionStatusBanner';
 import { getCopy } from './i18n';
+import {
+  buildConfigPayloadForDraft,
+  buildSavedManagedDraft,
+  deriveVersionBannerState,
+  draftFromStatus,
+  EMPTY_DRAFT,
+  extractSwitchFailureReason,
+  formatDoctorTargetLabel,
+  formatTemplate,
+  isConfigVersionSwitch,
+  isDraftDirty,
+  mergeDraftWithStatus,
+  normalizeDoctorTarget,
+  programBadgeLabel,
+  targetsEqual,
+  type DraftValues,
+} from './versionState';
 
 const API_BASE = '/api/p/cc-remote';
 
@@ -35,102 +52,8 @@ function extractApiError(err: unknown, fallback: string): string {
   return fallback;
 }
 
-interface DraftValues {
-  source: ProgramSource;
-  customCommand: string;
-  host: string;
-  sshCommand: string;
-  clearSsh: boolean;
-}
-
-const EMPTY_DRAFT: DraftValues = {
-  source: 'managed',
-  customCommand: '',
-  host: '',
-  sshCommand: '',
-  clearSsh: false,
-};
-
-function draftFromStatus(res: CcRemoteStatusResponse): DraftValues {
-  if (res.agent) {
-    return {
-      source: res.agent.source,
-      customCommand: res.agent.source === 'custom' ? res.agent.command : '',
-      host: res.agent.parsedHost,
-      sshCommand: '',
-      clearSsh: false,
-    };
-  }
-  return {
-    source: res.platform.supported ? 'managed' : 'custom',
-    customCommand: '',
-    host: '',
-    sshCommand: '',
-    clearSsh: false,
-  };
-}
-
-function normalizeDoctorTarget(draft: DraftValues): DraftValues {
-  return {
-    source: draft.source,
-    customCommand: draft.source === 'custom' ? draft.customCommand.trim() : '',
-    host: draft.host,
-    sshCommand: draft.clearSsh ? '' : draft.sshCommand.trim(),
-    clearSsh: draft.clearSsh,
-  };
-}
-
-function targetsEqual(a: DraftValues, b: DraftValues): boolean {
-  return (
-    a.source === b.source &&
-    a.customCommand === b.customCommand &&
-    a.host === b.host &&
-    a.sshCommand === b.sshCommand &&
-    a.clearSsh === b.clearSsh
-  );
-}
-
-function mergeDraftWithStatus(
-  res: CcRemoteStatusResponse,
-  current: DraftValues,
-  prevBaseline: DraftValues,
-): { merged: DraftValues; nextBaseline: DraftValues; keptDirty: boolean } {
-  const nextBaseline = draftFromStatus(res);
-  const sourcePairDirty =
-    current.source !== prevBaseline.source ||
-    (current.source === 'custom' && current.customCommand !== prevBaseline.customCommand);
-  const hostDirty = current.host !== prevBaseline.host;
-  const sshPairDirty =
-    current.sshCommand !== prevBaseline.sshCommand || current.clearSsh !== prevBaseline.clearSsh;
-  const hasServerSsh = Boolean(res.agent?.hasSshCommand);
-  const merged: DraftValues = {
-    source: sourcePairDirty ? current.source : nextBaseline.source,
-    customCommand: sourcePairDirty ? current.customCommand : nextBaseline.customCommand,
-    host: hostDirty ? current.host : nextBaseline.host,
-    sshCommand: sshPairDirty ? current.sshCommand : nextBaseline.sshCommand,
-    clearSsh: !hasServerSsh ? false : sshPairDirty ? current.clearSsh : nextBaseline.clearSsh,
-  };
-  const sshKept =
-    current.sshCommand !== prevBaseline.sshCommand ||
-    (hasServerSsh && current.clearSsh !== prevBaseline.clearSsh);
-  return { merged, nextBaseline, keptDirty: sourcePairDirty || hostDirty || sshKept };
-}
-
-function formatDoctorTargetLabel(
-  target: DraftValues,
-  sshSetNote: string,
-  sshClearNote: string,
-): string {
-  const base =
-    target.source === 'custom' && target.customCommand
-      ? `${target.host} (${target.customCommand})`
-      : target.host;
-  if (target.clearSsh) return `${base} [${sshClearNote}]`;
-  if (target.sshCommand) return `${base} [${sshSetNote}]`;
-  return base;
-}
-
 type StatusLoadMode = 'init' | 'poll' | 'manual' | 'sync';
+type SaveMode = 'save' | 'switch';
 
 export const CcRemoteTab: React.FC = () => {
   const { locale } = useI18n();
@@ -143,6 +66,7 @@ export const CcRemoteTab: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [switchError, setSwitchError] = useState<SwitchErrorState | null>(null);
   const [boundBots, setBoundBots] = useState<Array<{ id: string; name: string }>>([]);
 
   // Draft form state (draftRef stays synchronously up to date for async callbacks).
@@ -152,6 +76,7 @@ export const CcRemoteTab: React.FC = () => {
   const statusReqSeqRef = useRef(0);
   const draftSyncSeqRef = useRef(0);
   const doctorReqSeqRef = useRef(0);
+  const hostInputRef = useRef<HTMLInputElement | null>(null);
   const [draft, setDraft] = useState<DraftValues>(EMPTY_DRAFT);
   const { source, customCommand, host, sshCommand, clearSsh } = draft;
 
@@ -169,6 +94,7 @@ export const CcRemoteTab: React.FC = () => {
   // Operations
   const [doctorBusy, setDoctorBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveMode, setSaveMode] = useState<SaveMode | null>(null);
   const [removingBinary, setRemovingBinary] = useState(false);
   const [removingAgent, setRemovingAgent] = useState(false);
   const [doctorResult, setDoctorResult] = useState<DoctorResult | null>(null);
@@ -177,6 +103,7 @@ export const CcRemoteTab: React.FC = () => {
 
   // Confirm dialogs
   const [saveConfirmOpen, setSaveConfirmOpen] = useState(false);
+  const [switchConfirmOpen, setSwitchConfirmOpen] = useState(false);
   const [deleteBinaryConfirmOpen, setDeleteBinaryConfirmOpen] = useState(false);
   const [removeAgentConfirmOpen, setRemoveAgentConfirmOpen] = useState(false);
 
@@ -201,6 +128,14 @@ export const CcRemoteTab: React.FC = () => {
     [replaceDraft],
   );
 
+  const applyLatestStatus = useCallback((res: CcRemoteStatusResponse) => {
+    setStatus(res);
+    setLoadError('');
+    if (deriveVersionBannerState(res).kind !== 'needs_switch') {
+      setSwitchError(null);
+    }
+  }, []);
+
   const loadStatus = useCallback(
     async (mode: StatusLoadMode = 'init', syncBase?: DraftValues) => {
       const reqSeq = ++statusReqSeqRef.current;
@@ -215,8 +150,7 @@ export const CcRemoteTab: React.FC = () => {
         const isLatestDraft = draftSeq !== null && draftSeq === draftSyncSeqRef.current;
         if (!isLatestStatus && !isLatestDraft) return null;
         if (isLatestStatus) {
-          setStatus(res);
-          setLoadError('');
+          applyLatestStatus(res);
         }
         if (isLatestDraft) {
           if (mode === 'init') {
@@ -244,7 +178,7 @@ export const CcRemoteTab: React.FC = () => {
         if (reqSeq === statusReqSeqRef.current) setLoading(false);
       }
     },
-    [syncDraftFromStatus],
+    [applyLatestStatus, syncDraftFromStatus],
   );
 
   useEffect(() => {
@@ -262,6 +196,8 @@ export const CcRemoteTab: React.FC = () => {
   }, [installing, loadStatus]);
 
   const hasExistingSsh = Boolean(status?.agent?.hasSshCommand);
+  const draftDirty = isDraftDirty(draft, baselineRef.current, hasExistingSsh);
+  const banner = useMemo(() => (status ? deriveVersionBannerState(status) : null), [status]);
 
   const hostValidationError = useMemo(() => {
     if (!host) return copy.hostErrorEmpty;
@@ -270,30 +206,10 @@ export const CcRemoteTab: React.FC = () => {
     return '';
   }, [copy.hostErrorDash, copy.hostErrorEmpty, copy.hostErrorWhitespace, host]);
 
-  const managedReady = Boolean(
-    status?.installed?.exists && status.installed.executable && !status.installed.platformMismatch,
-  );
+  const managedReady = Boolean(banner?.managedReady);
 
   const buildConfigPayload = useCallback(
-    (snapshot: DraftValues = draftRef.current) => {
-      let sshCommandAction: SshCommandAction;
-      if (snapshot.clearSsh) {
-        sshCommandAction = 'clear';
-      } else if (snapshot.sshCommand.trim()) {
-        sshCommandAction = 'set';
-      } else if (hasExistingSsh) {
-        sshCommandAction = 'keep';
-      } else {
-        sshCommandAction = 'clear';
-      }
-      return {
-        host: snapshot.host,
-        source: snapshot.source,
-        ...(snapshot.source === 'custom' ? { customCommand: snapshot.customCommand.trim() } : {}),
-        sshCommandAction,
-        ...(sshCommandAction === 'set' ? { sshCommand: snapshot.sshCommand.trim() } : {}),
-      };
-    },
+    (snapshot: DraftValues = draftRef.current) => buildConfigPayloadForDraft(snapshot, hasExistingSsh),
     [hasExistingSsh],
   );
 
@@ -327,7 +243,7 @@ export const CcRemoteTab: React.FC = () => {
       );
       if (data.status) {
         statusReqSeqRef.current += 1;
-        setStatus(data.status);
+        applyLatestStatus(data.status);
       } else {
         await loadStatus('poll');
       }
@@ -371,15 +287,20 @@ export const CcRemoteTab: React.FC = () => {
     }
   };
 
-  const handleSaveConfirmed = async () => {
-    const submittedDraft: DraftValues = { ...draftRef.current };
+  const executeConfigSave = async (submittedDraft: DraftValues, mode: SaveMode) => {
     const submittedTarget = normalizeDoctorTarget(submittedDraft);
     const savedDoctorTarget: DraftValues = { ...submittedTarget, sshCommand: '', clearSsh: false };
+    const wasConfigSwitch = status ? isConfigVersionSwitch(status, submittedDraft) : true;
+    const prevActiveVersion = banner?.activeVersion ?? null;
+    const pinnedVersion = status?.pinnedVersion ?? '';
     const doctorSeq = ++doctorReqSeqRef.current;
     draftSyncSeqRef.current += 1;
     setSaveConfirmOpen(false);
+    setSwitchConfirmOpen(false);
     setSaving(true);
+    setSaveMode(mode);
     setNotice(null);
+    setSwitchError(null);
     setBoundBots([]);
     try {
       const data = await api<{
@@ -398,20 +319,33 @@ export const CcRemoteTab: React.FC = () => {
       if (data.status) {
         statusReqSeqRef.current += 1;
         draftSyncSeqRef.current += 1;
-        setStatus(data.status);
+        applyLatestStatus(data.status);
         keptDirty = syncDraftFromStatus(data.status, submittedDraft);
       } else {
         const loaded = await loadStatus('sync', submittedDraft);
         keptDirty = loaded?.keptDirty ?? false;
       }
-      if (keptDirty) {
-        const savedHost = data.status?.agent?.parsedHost ?? submittedDraft.host;
+      const savedHost = data.status?.agent?.parsedHost ?? submittedDraft.host;
+      const nextPinned = data.status?.pinnedVersion ?? pinnedVersion;
+      if (mode === 'switch') {
+        setNotice(
+          keptDirty
+            ? {
+                kind: 'warn',
+                text: formatTemplate(copy.switchSuccessKeptDraft, { pinned: nextPinned, host: savedHost }),
+              }
+            : { kind: 'ok', text: formatTemplate(copy.switchSuccess, { pinned: nextPinned }) },
+        );
+      } else if (keptDirty) {
         setNotice({
           kind: 'warn',
-          text: copy.saveSuccessKeptDraft.replace('{host}', savedHost),
+          text: formatTemplate(copy.saveSuccessKeptDraft, { host: savedHost }),
         });
       } else {
-        setNotice({ kind: 'ok', text: copy.saveSuccess });
+        setNotice({
+          kind: 'ok',
+          text: wasConfigSwitch ? copy.saveSuccess : copy.saveConfigSuccess,
+        });
       }
     } catch (err) {
       const body = (err as ApiErrorLike | null)?.body;
@@ -419,16 +353,33 @@ export const CcRemoteTab: React.FC = () => {
         setDoctorResult(body.doctor);
         setDoctorTarget(submittedTarget);
       }
-      setNotice({ kind: 'err', text: extractApiError(err, copy.saveFailed) });
+      const reason = extractApiError(err, copy.saveFailed);
+      if (mode === 'switch') {
+        setSwitchError({ reason: extractSwitchFailureReason(err, copy), activeVersion: prevActiveVersion });
+        await loadStatus('poll');
+      } else {
+        setNotice({ kind: 'err', text: reason });
+      }
     } finally {
       setSaving(false);
+      setSaveMode(null);
     }
+  };
+
+  const handleSaveConfirmed = async () => {
+    await executeConfigSave({ ...draftRef.current }, 'save');
+  };
+
+  const handleSwitchConfirmed = async () => {
+    if (!status || !banner?.canSwitch || !status.agent) return;
+    await executeConfigSave(buildSavedManagedDraft(status), 'switch');
   };
 
   const handleRemoveAgentConfirmed = async () => {
     setRemoveAgentConfirmOpen(false);
     setRemovingAgent(true);
     setNotice(null);
+    setSwitchError(null);
     setBoundBots([]);
     try {
       const data = await api<{ ok?: boolean; status?: CcRemoteStatusResponse }>(`${API_BASE}/agent`, {
@@ -437,7 +388,7 @@ export const CcRemoteTab: React.FC = () => {
       if (data.status) {
         statusReqSeqRef.current += 1;
         draftSyncSeqRef.current += 1;
-        setStatus(data.status);
+        applyLatestStatus(data.status);
         syncDraftFromStatus(data.status);
       } else {
         await loadStatus('sync');
@@ -449,6 +400,17 @@ export const CcRemoteTab: React.FC = () => {
       setNotice({ kind: 'err', text: extractApiError(err, copy.engineRemoveFailed) });
     } finally {
       setRemovingAgent(false);
+    }
+  };
+
+  const handleFocusHost = () => {
+    const el = hostInputRef.current;
+    if (!el) return;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    if (typeof el.focus === 'function') {
+      el.focus();
     }
   };
 
@@ -467,6 +429,7 @@ export const CcRemoteTab: React.FC = () => {
       ? Math.min(100, Math.round((job.bytesDownloaded / job.totalBytes) * 100))
       : 0;
 
+  const isFormSwitch = status ? isConfigVersionSwitch(status, draft) : true;
   const canRunDraft = !hostValidationError && (source === 'custom' ? Boolean(customCommand.trim()) : managedReady);
   const draftLocked = saving || doctorBusy;
   const authCmd = doctorResult?.authLoginHint || status?.authLoginCmdHint || 'cc-remote --host <host> --cli auth login';
@@ -475,6 +438,8 @@ export const CcRemoteTab: React.FC = () => {
   const doctorTargetLabel = doctorTarget
     ? formatDoctorTargetLabel(doctorTarget, copy.doctorTargetSshSet, copy.doctorTargetSshClear)
     : undefined;
+
+  const programBadgeText = programBadgeLabel(installed, banner?.kind, copy);
 
   return (
     <div className="pibot-cc-remote" data-testid="cc-remote-tab">
@@ -492,6 +457,21 @@ export const CcRemoteTab: React.FC = () => {
         <div className="pibot-cc-remote-alert pibot-cc-remote-alert-err" role="alert">
           {loadError}
         </div>
+      )}
+
+      {status && banner && (
+        <VersionStatusBanner
+          copy={copy}
+          status={status}
+          banner={banner}
+          installing={installing}
+          switching={saving && saveMode === 'switch'}
+          busy={saving || doctorBusy}
+          switchError={switchError}
+          onInstall={() => void handleInstall()}
+          onRequestSwitch={() => setSwitchConfirmOpen(true)}
+          onFocusHost={handleFocusHost}
+        />
       )}
 
       {notice && (
@@ -533,21 +513,15 @@ export const CcRemoteTab: React.FC = () => {
               <span
                 className={`pibot-cc-remote-badge ${
                   managedReady
-                    ? 'pibot-cc-remote-badge-ok'
+                    ? banner?.kind === 'needs_switch'
+                      ? 'pibot-cc-remote-badge-warn'
+                      : 'pibot-cc-remote-badge-ok'
                     : installed
                       ? 'pibot-cc-remote-badge-err'
                       : 'pibot-cc-remote-badge-warn'
                 }`}
               >
-                {!installed
-                  ? copy.notInstalled
-                  : !installed.exists
-                    ? copy.statusMissing
-                    : !installed.executable
-                      ? copy.statusNotExec
-                      : installed.platformMismatch
-                        ? copy.statusMismatch
-                        : copy.statusReady}
+                {programBadgeText}
               </span>
             </div>
 
@@ -623,7 +597,7 @@ export const CcRemoteTab: React.FC = () => {
               <Button
                 size="sm"
                 variant="primary"
-                disabled={!status.platform.supported || installing}
+                disabled={!status.platform.supported || installing || saving}
                 onClick={() => void handleInstall()}
               >
                 {installing ? copy.installingBtn : installed ? copy.reinstallBtn : copy.installBtn}
@@ -637,7 +611,7 @@ export const CcRemoteTab: React.FC = () => {
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={installing || removingBinary || installed.inUseByAgent}
+                  disabled={installing || removingBinary || saving || installed.inUseByAgent}
                   onClick={() => setDeleteBinaryConfirmOpen(true)}
                 >
                   {copy.deleteBinaryBtn}
@@ -709,6 +683,7 @@ export const CcRemoteTab: React.FC = () => {
                 {copy.hostLabel}
               </label>
               <input
+                ref={hostInputRef}
                 id="cc-remote-host"
                 type="text"
                 className="pibot-cc-remote-input pibot-cc-remote-mono"
@@ -781,8 +756,9 @@ export const CcRemoteTab: React.FC = () => {
                 variant="primary"
                 disabled={!canRunDraft || saving || doctorBusy}
                 onClick={() => setSaveConfirmOpen(true)}
+                data-testid="cc-remote-save-btn"
               >
-                {saving ? copy.savingBtn : copy.saveBtn}
+                {saving ? copy.savingBtn : isFormSwitch ? copy.saveBtn : copy.saveConfigBtn}
               </Button>
             </div>
           </section>
@@ -870,11 +846,24 @@ export const CcRemoteTab: React.FC = () => {
         </>
       )}
 
+      <SwitchConfirmDialog
+        open={switchConfirmOpen}
+        onOpenChange={setSwitchConfirmOpen}
+        copy={copy}
+        activeVersion={banner?.activeVersion ?? null}
+        pinnedVersion={banner?.pinnedVersion ?? status?.pinnedVersion ?? ''}
+        savedHost={status?.agent?.parsedHost ?? ''}
+        hasExistingSsh={hasExistingSsh}
+        draftDirty={draftDirty}
+        saving={saving}
+        onConfirm={() => handleSwitchConfirmed()}
+      />
+
       <ConfirmDialog
         open={saveConfirmOpen}
         onOpenChange={setSaveConfirmOpen}
-        title={copy.saveConfirmTitle}
-        description={copy.saveConfirmDesc}
+        title={isFormSwitch ? copy.saveConfirmTitle : copy.saveConfigConfirmTitle}
+        description={isFormSwitch ? copy.saveConfirmDesc : copy.saveConfigConfirmDesc}
         confirmText={copy.saveConfirmBtn}
         cancelText={copy.cancelBtn}
         variant="warning"

@@ -20,9 +20,10 @@ import type {
 
 /** 全局安全策略的中文名：Bot 编辑面板要告诉用户「跟随全局」到底跟随的是什么。 */
 export const SECURITY_PRESET_LABELS: Record<SecurityPreset, string> = {
-  open: '开放 - 免审批',
+  open: 'YOLO',
   standard: '标准',
   strict: '严格',
+  readonly: '只读',
 };
 
 // Mirrors `src/domain/settings.ts` (`DEFAULT_BOT_CONCURRENCY` / `runtime.concurrency` bounds); kept in sync by test/bot-editor-settings-fallback.test.ts.

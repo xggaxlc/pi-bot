@@ -1,6 +1,7 @@
 import { AppThread, AppTodos } from '../../../domain/docs.js';
 import { formatTodoReminder, normalizeTodoItems } from '../../todos.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
+import { effectiveRules, hasTightenedSecurityRules, loadSecurityPolicy } from '../../../domain/security.js';
 import type { AcpBridgeSessionServers } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
 import { AcpClientError } from '../../acp-manager.js';
@@ -247,6 +248,9 @@ export async function executeOneTurn(
     } catch (todoError) {
       log.warn(`reading todos for ACP reminder in ${conversationId} failed:`, todoError);
     }
+    const effectiveSecurity = effectiveRules(loadSecurityPolicy(), bot.security);
+    const effectiveSecurityPreset = effectiveSecurity.preset;
+    const hasTightenedRules = hasTightenedSecurityRules(effectiveSecurity.rules);
     const runWithSession = async (sessionIdToUse?: string) => {
       touchRunActivity(run);
       await evictIfExternalMcpDrifted(state.manager, conversationId, agentId, sessionIdToUse, bot.security);
@@ -260,6 +264,8 @@ export async function executeOneTurn(
         agentId,
         prompt,
         cwd,
+        effectiveSecurityPreset,
+        hasTightenedSecurityRules: hasTightenedRules,
         sessionId: sessionIdToUse,
         sessionScope: conversationId,
         onSessionId: persistDiscoveredSessionId,

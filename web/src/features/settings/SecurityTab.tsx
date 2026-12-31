@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, Check, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertCircle, Check, Eye, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type {
   BackgroundApprovalPolicy,
   Capability,
@@ -35,6 +35,7 @@ interface PresetOption {
 }
 
 function getPresetCopy(t: ReturnType<typeof useI18n>['t'], id: SecurityPreset) {
+  if (id === 'readonly') return { title: t('settings.security.presetReadonlyTitle'), badge: t('settings.security.presetReadonlyBadge'), description: t('settings.security.presetReadonlyDesc') };
   if (id === 'strict') return { title: t('settings.security.presetStrictTitle'), badge: t('settings.security.presetStrictBadge'), description: t('settings.security.presetStrictDesc') };
   if (id === 'standard') return { title: t('settings.security.presetStandardTitle'), badge: t('settings.security.presetStandardBadge'), description: t('settings.security.presetStandardDesc') };
   return { title: t('settings.security.presetOpenTitle'), badge: t('settings.security.presetOpenBadge'), description: t('settings.security.presetOpenDesc') };
@@ -48,10 +49,19 @@ function getBgCopy(t: ReturnType<typeof useI18n>['t'], value: BackgroundApproval
 
 const PRESET_OPTIONS: PresetOption[] = [
   {
+    id: 'readonly',
+    title: '只读',
+    subtitle: 'Read-only',
+    badge: '只读分析',
+    badgeTone: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25',
+    icon: Eye,
+    description: '仅允许工作区内读取与分析；写文件、Shell、平台写一律禁止，联网与越界读需人工审批。',
+  },
+  {
     id: 'strict',
     title: '严格',
     subtitle: 'Strict',
-    badge: '最高安全',
+    badge: '高安全',
     badgeTone: 'bg-[var(--bg-surface-2)] text-[var(--text-secondary)]',
     icon: ShieldCheck,
     description: '工作区外写入与高危命令彻底禁止，Shell 执行与网络访问均需人工审批。适合高敏感环境。',
@@ -68,12 +78,12 @@ const PRESET_OPTIONS: PresetOption[] = [
   },
   {
     id: 'open',
-    title: '开放',
-    subtitle: 'Open',
+    title: 'YOLO',
+    subtitle: 'YOLO',
     badge: '免审批',
     badgeTone: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25',
     icon: ShieldAlert,
-    description: '默认免审批，允许个别 Bot 单独收紧；secrets/ 目录与高危确认等硬红线仍受保护。',
+    description: '默认免审批，允许个别 Bot 单独收紧；平台自身工具仍受 secrets/ 与删除保护等硬红线保护，外部智能体引擎在 YOLO 下可能直接执行自带工具，不再逐次经过平台检查。',
   },
 ];
 
@@ -184,7 +194,7 @@ export const SecurityTab: React.FC<SecurityTabProps> = ({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {PRESET_OPTIONS.map((item) => {
           const isSelected = currentPreset === item.id;
           const Icon = item.icon;

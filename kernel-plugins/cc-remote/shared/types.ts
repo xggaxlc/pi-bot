@@ -113,6 +113,7 @@ export interface CcRemoteAgentView {
   otherArgs: string[];
   hasSshCommand: boolean;
   source: ProgramSource;
+  activeVersion?: string;
 }
 
 export interface CcRemoteStatusResponse {

@@ -5,6 +5,8 @@ import { useI18n } from '../../lib/i18n';
 import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
 import { Kbd } from '../../ui/Kbd';
+import { SegmentedControl } from '../../ui/SegmentedControl';
+import type { SidebarViewMode } from './sidebarActivity';
 
 interface SidebarHeaderProps {
   visibleBotCount: number;
@@ -14,7 +16,13 @@ interface SidebarHeaderProps {
   onToggleDesktopCollapse: () => void;
   onTriggerCommandPalette: () => void;
   onCloseMobile?: () => void;
+  viewMode?: SidebarViewMode;
+  onChangeViewMode?: (mode: SidebarViewMode) => void;
+  attentionCount?: number;
+  runningCount?: number;
 }
+
+const formatHeaderCount = (count: number): string => (count > 99 ? '99+' : String(count));
 
 export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
   visibleBotCount,
@@ -24,8 +32,18 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
   onToggleDesktopCollapse,
   onTriggerCommandPalette,
   onCloseMobile,
+  viewMode = 'all',
+  onChangeViewMode,
+  attentionCount = 0,
+  runningCount = 0,
 }) => {
   const { t } = useI18n();
+  const activityTitle =
+    attentionCount > 0
+      ? t('sidebar.view.activityTitleAttention', { count: attentionCount })
+      : runningCount > 0
+        ? t('sidebar.view.activityTitleRunning', { count: runningCount })
+        : t('sidebar.view.activityTitleIdle');
   return (
   <>
     {/* 顶部品牌栏 */}
@@ -87,9 +105,9 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
       </div>
     </div>
 
-    {/* 搜索过滤条（展开态显示） */}
+    {/* 搜索过滤条与视图切换（展开态显示） */}
     {!desktopCollapsed && (
-      <div className="px-2.5 pt-2.5 pb-1">
+      <div className="px-2.5 pt-2.5 pb-1 space-y-2">
         <div className="relative flex items-center">
           <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 pointer-events-none" />
           <input
@@ -111,6 +129,50 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
             </button>
           )}
         </div>
+
+        {onChangeViewMode && (
+          <div data-sidebar-view-switch={viewMode}>
+            <SegmentedControl<SidebarViewMode>
+              value={viewMode}
+              onChange={onChangeViewMode}
+              size="xs"
+              fullWidth
+              allowReselect={Boolean(searchQuery)}
+              aria-label={t('sidebar.view.ariaLabel')}
+              options={[
+                { value: 'all', label: t('sidebar.view.all') },
+                {
+                  value: 'activity',
+                  title: activityTitle,
+                  ariaLabel: activityTitle,
+                  label: (
+                    <span className="inline-flex items-center justify-center gap-1.5 min-w-0">
+                      <span>{t('sidebar.view.activity')}</span>
+                      {attentionCount > 0 ? (
+                        <span
+                          data-sidebar-view-badge="attention"
+                          aria-hidden="true"
+                          className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[16px] text-center tabular-nums shrink-0"
+                        >
+                          {formatHeaderCount(attentionCount)}
+                        </span>
+                      ) : runningCount > 0 ? (
+                        <span
+                          data-sidebar-view-badge="running"
+                          aria-hidden="true"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
+                          <span>{formatHeaderCount(runningCount)}</span>
+                        </span>
+                      ) : null}
+                    </span>
+                  ),
+                },
+              ]}
+            />
+          </div>
+        )}
       </div>
     )}
   </>

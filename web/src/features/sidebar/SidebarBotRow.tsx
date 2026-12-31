@@ -15,6 +15,7 @@ import {
   formatScheduleTooltip,
   formatUnreadCount,
 } from './sidebarHelpers';
+import { RelativeActivityTime } from './RelativeActivityTime';
 
 interface SidebarBotRowProps {
   bot: BotConfig;
@@ -24,6 +25,8 @@ interface SidebarBotRowProps {
   unread: number;
   pendingApprovalsCount: number;
   botSchedules: ScheduledTask[];
+  groupLabel?: string | null;
+  activityAt?: number;
   canDrag?: boolean;
   isDragging?: boolean;
   onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
@@ -33,7 +36,7 @@ interface SidebarBotRowProps {
   menuContent: React.ReactNode;
 }
 
-/** 渲染单个 Bot 行：头像（含状态点）、名称、副标题行（可选外部平台短名 + 状态）、至多 1 个右侧高优徽标及操作菜单。 */
+/** 渲染单个 Bot 行：头像（含状态点）、名称、副标题行（可选分组名 + 外部平台短名 + 状态）、至多 1 个右侧高优徽标及操作菜单。 */
 export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   bot,
   isActive,
@@ -42,6 +45,8 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
   unread,
   pendingApprovalsCount,
   botSchedules,
+  groupLabel = null,
+  activityAt,
   canDrag = false,
   isDragging = false,
   onPointerDown,
@@ -92,6 +97,10 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
       );
     }
 
+    if (activityAt && activityAt > 0) {
+      return <RelativeActivityTime ts={activityAt} />;
+    }
+
     if (runningSchedulesCount > 0 || enabledSchedulesCount > 0) {
       return (
         <Hint label={scheduleTooltip}>
@@ -125,22 +134,20 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
       data-bot-row={canDrag ? bot.id : undefined}
       data-bot-item={bot.id}
       data-active={isActive ? 'true' : 'false'}
-      tabIndex={canDrag ? 0 : undefined}
+      tabIndex={0}
       aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       onClick={onSelect}
       onPointerDown={canDrag ? onPointerDown : undefined}
-      onKeyDown={
-        canDrag
-          ? (event) => {
-              if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                event.preventDefault();
-                onSelect();
-                return;
-              }
-              onDragKeyDown?.(event);
-            }
-          : undefined
-      }
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          onSelect();
+          return;
+        }
+        if (canDrag) {
+          onDragKeyDown?.(event);
+        }
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenuOpen(true);
@@ -213,12 +220,29 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
             data-bot-subtitle="true"
             className="mt-0.5 flex items-center gap-1 min-w-0 text-[11px] leading-tight"
           >
+            {groupLabel && (
+              <>
+                <span
+                  data-bot-group-label=""
+                  title={groupLabel}
+                  className="shrink min-w-0 max-w-[64px] truncate text-[10.5px] text-[var(--text-muted)]"
+                >
+                  {groupLabel}
+                </span>
+                <span aria-hidden="true" className="shrink-0 text-[var(--text-muted)]">
+                  ·
+                </span>
+              </>
+            )}
             {acpLabel && (
               <>
                 <span
                   data-bot-acp-label={rawAcpAgentId}
                   title={t('sidebar.row.acpTitle', { agent: rawAcpAgentId })}
-                  className="shrink-0 max-w-[76px] truncate text-[10.5px] font-mono font-medium text-[var(--text-secondary)]"
+                  className={cn(
+                    'shrink min-w-0 truncate text-[10.5px] font-mono font-medium text-[var(--text-secondary)]',
+                    groupLabel ? 'max-w-[64px]' : 'max-w-[76px]',
+                  )}
                 >
                   {acpLabel}
                 </span>

@@ -130,7 +130,7 @@ export type Capability =
 
 export type Decision = 'allow' | 'ask' | 'deny';
 
-export type SecurityPreset = 'strict' | 'standard' | 'open';
+export type SecurityPreset = 'readonly' | 'strict' | 'standard' | 'open';
 
 export type BackgroundApprovalPolicy = 'auto_allow' | 'ask' | 'deny';
 

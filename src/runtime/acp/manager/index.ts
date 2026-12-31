@@ -10,6 +10,7 @@ export {
   applyBundledAcpEnvDefaults,
   applyCodeBuddyAcpArgDefaults,
   isBundledCodexCommand,
+  isClaudeAcpCommand,
   isCodeBuddyAcpCommand,
   isCodeBuddyPermissionMode,
   isCodexAcpCommand,

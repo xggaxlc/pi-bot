@@ -9,6 +9,7 @@ import { HTTPException } from 'hono/http-exception';
 import { serve } from '@hono/node-server';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { DEFAULTS, PATHS } from './config.js';
+import { loadSecurityPolicy } from './domain/security.js';
 import { createHealthRouter, getHealthStatus, schedulesSection, staleWorkSection } from './health.js';
 import { startAlarmAuditLoop } from './runtime/alarm-audit.js';
 import type { HealthDbCheck, HealthProbes } from './health.js';
@@ -256,6 +257,7 @@ app.get('/api/bootstrap', async (c) => {
     settings: {
       compaction: loadCompactionSettings(),
       values: resolveSettings().values,
+      security: loadSecurityPolicy(),
     },
     statuses: platform.botStatuses(),
     dmConversationIds,

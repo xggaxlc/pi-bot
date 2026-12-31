@@ -14,6 +14,7 @@ import {
   setBotStatuses,
   setBots,
   setCompaction,
+  setGlobalSecurityPolicy,
   setGlobalSettingsValues,
   setGroups,
   setSystemVersion,
@@ -138,6 +139,7 @@ export function useAppBootstrap(conversationId: string | null) {
       }
       if (data.settings?.compaction) setCompaction(data.settings.compaction);
       if (data.settings?.values) setGlobalSettingsValues(data.settings.values);
+      if (data.settings?.security) setGlobalSecurityPolicy(data.settings.security);
       if (Array.isArray(data.acpAgents)) setAcpAgents(data.acpAgents);
     } catch (err) {
       if (isUnauthorizedError(err)) {

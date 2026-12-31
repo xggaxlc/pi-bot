@@ -334,7 +334,7 @@ export class RiskClassifier {
 
     if (current.decision === 'allow' && (analysis.dangerous || analysis.sensitiveTarget)) {
       const reasonText = `风险拦截：${analysis.reasons.join('；') || '高危或敏感资源访问'}`;
-      if (analysis.dangerous && input.preset === 'strict') {
+      if (analysis.dangerous && (input.preset === 'strict' || input.preset === 'readonly')) {
         return {
           decision: {
             decision: 'deny',
