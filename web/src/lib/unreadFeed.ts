@@ -67,6 +67,7 @@ const isUnreadRow = (value: unknown): value is UnreadRow => {
     Number.isFinite(row.latestSeq) &&
     Array.isArray(row.recentSeqs) &&
     row.recentSeqs.every((seq) => typeof seq === 'number' && Number.isFinite(seq)) &&
+    (row.latestAt === undefined || (typeof row.latestAt === 'number' && Number.isFinite(row.latestAt) && row.latestAt >= 0)) &&
     (row.readSeq === undefined || (typeof row.readSeq === 'number' && Number.isFinite(row.readSeq) && row.readSeq >= 0))
   );
 };

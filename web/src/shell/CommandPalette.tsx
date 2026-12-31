@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  Activity,
   Bell,
   BellOff,
   Check,
@@ -31,6 +32,7 @@ import {
 } from '../lib/notifications';
 import { cn } from '../lib/utils';
 import { usePresence } from '../lib/usePresence';
+import type { SidebarViewMode } from '../features/sidebar/sidebarActivity';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
 import { Kbd } from '../ui/Kbd';
@@ -60,6 +62,10 @@ export interface CommandPaletteProps {
   onOpenInVscode?: () => void;
   inspectorOpen?: boolean;
   sidebarOpen?: boolean;
+  sidebarViewMode?: SidebarViewMode;
+  onToggleSidebarViewMode?: () => void;
+  nextAttentionBot?: { id: string; name: string } | null;
+  onJumpToNextAttention?: () => void;
 }
 
 interface PaletteItem {
@@ -99,6 +105,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenInVscode,
   inspectorOpen,
   sidebarOpen,
+  sidebarViewMode,
+  onToggleSidebarViewMode,
+  nextAttentionBot,
+  onJumpToNextAttention,
 }) => {
   const { present, visible } = usePresence(open, 150);
   const [query, setQuery] = useState('');
@@ -199,6 +209,34 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         keywords: 'sidebar toggle 侧边栏 折叠 展开',
         icon: <PanelLeft className="h-4 w-4 text-[var(--text-secondary)]" />,
         onExecute: () => closeAndRun(onToggleSidebar),
+      });
+    }
+
+    if (onToggleSidebarViewMode) {
+      out.push({
+        id: 'action:toggle-sidebar-view',
+        section: 'actions',
+        sectionLabel: t('palette.section.actions'),
+        label:
+          sidebarViewMode === 'activity'
+            ? t('palette.sidebarView.toAll')
+            : t('palette.sidebarView.toActivity'),
+        keywords: 'activity unread dynamic 动态 未读 全部 侧栏 视图',
+        icon: <Activity className="h-4 w-4 text-[var(--text-secondary)]" />,
+        onExecute: () => closeAndRun(onToggleSidebarViewMode),
+      });
+    }
+
+    if (onJumpToNextAttention && nextAttentionBot) {
+      out.push({
+        id: 'action:next-attention-bot',
+        section: 'actions',
+        sectionLabel: t('palette.section.actions'),
+        label: t('palette.nextAttention.label'),
+        keywords: 'next unread attention approval 下一个 未读 待处理 审批',
+        description: t('palette.nextAttention.desc', { name: nextAttentionBot.name }),
+        icon: <Bell className="h-4 w-4 text-rose-500" />,
+        onExecute: () => closeAndRun(onJumpToNextAttention),
       });
     }
 
@@ -397,6 +435,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onNewTopic,
     onToggleSidebar,
     sidebarOpen,
+    sidebarViewMode,
+    onToggleSidebarViewMode,
+    nextAttentionBot,
+    onJumpToNextAttention,
     onToggleInspector,
     inspectorOpen,
     onStopAll,

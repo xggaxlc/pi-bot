@@ -13,6 +13,8 @@
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const JUST_NOW_WINDOW_MS = 60_000;
 const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 const TIMER_SAFETY_BUFFER_MS = 50;
 
 export function nextTimestampTransitionMs(ts: number, nowMs: number = Date.now()): number | null {
@@ -52,7 +54,31 @@ export function elapsedMinuteTickDelayMs(start: number, nowMs: number = Date.now
   return nextAt - nowMs + TIMER_SAFETY_BUFFER_MS;
 }
 
-type TickKind = 'timestamp' | 'elapsed-minute';
+/**
+ * 侧栏「最近活跃」相对时间的下一次跳变点（按真实粒度调度，并兼容服务端时钟超前）。
+ * - `< 1h`：每分钟边界
+ * - `1h ~ 24h`：每小时边界（同时在午夜刷新 tooltip `title`）
+ * - `>= 24h`：每天边界（同时在午夜刷新 tooltip `title`）
+ * - `nowMs < ts`（时钟偏移）：绝不返回 `null`，避免永久卡死在「刚刚」
+ */
+export function nextRelativeActivityTickMs(ts: number, nowMs: number = Date.now()): number | null {
+  if (!ts || ts <= 0 || !Number.isFinite(ts) || !Number.isFinite(nowMs)) return null;
+  const now = new Date(nowMs);
+  const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  if (nowMs < ts) {
+    return Math.min(ts - nowMs > HOUR_MS ? nowMs + MINUTE_MS : ts + MINUTE_MS, nextMidnight);
+  }
+  const diff = nowMs - ts;
+  if (diff < HOUR_MS) {
+    return Math.min(ts + (Math.floor(diff / MINUTE_MS) + 1) * MINUTE_MS, nextMidnight);
+  }
+  if (diff < DAY_MS) {
+    return Math.min(ts + (Math.floor(diff / HOUR_MS) + 1) * HOUR_MS, nextMidnight);
+  }
+  return Math.min(ts + (Math.floor(diff / DAY_MS) + 1) * DAY_MS, nextMidnight);
+}
+
+type TickKind = 'timestamp' | 'elapsed-minute' | 'relative-activity';
 
 interface ClockSubscriber {
   kind: TickKind;
@@ -62,7 +88,9 @@ interface ClockSubscriber {
 }
 
 function nextAtFor(sub: ClockSubscriber, now: number): number | null {
-  return sub.kind === 'elapsed-minute' ? nextElapsedMinuteTickMs(sub.ts, now) : nextTimestampTransitionMs(sub.ts, now);
+  if (sub.kind === 'elapsed-minute') return nextElapsedMinuteTickMs(sub.ts, now);
+  if (sub.kind === 'relative-activity') return nextRelativeActivityTickMs(sub.ts, now);
+  return nextTimestampTransitionMs(sub.ts, now);
 }
 
 const subscribers = new Set<ClockSubscriber>();
@@ -197,6 +225,34 @@ export function subscribeElapsedMinuteTick(start: number, onTick: () => void): (
   }
 
   const sub: ClockSubscriber = { kind: 'elapsed-minute', ts: start, nextAt, onTick };
+  const wasEmpty = subscribers.size === 0;
+  subscribers.add(sub);
+  if (wasEmpty) bindDomListeners();
+  if (activeTimer === null || scheduledAt === null || nextAt < scheduledAt) {
+    armTimer(nextAt, now);
+  }
+
+  return () => {
+    if (!subscribers.delete(sub)) return;
+    if (subscribers.size === 0) {
+      clearActiveTimer();
+      unbindDomListeners();
+      return;
+    }
+    if (scheduledAt !== null && sub.nextAt !== null && sub.nextAt < scheduledAt) {
+      scheduleNextTick();
+    }
+  };
+}
+
+export function subscribeRelativeActivityTick(ts: number, onTick: () => void): () => void {
+  const now = Date.now();
+  const nextAt = nextRelativeActivityTickMs(ts, now);
+  if (nextAt === null) {
+    return () => {};
+  }
+
+  const sub: ClockSubscriber = { kind: 'relative-activity', ts, nextAt, onTick };
   const wasEmpty = subscribers.size === 0;
   subscribers.add(sub);
   if (wasEmpty) bindDomListeners();
