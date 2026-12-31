@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type {
   AcpAgentInput,
   KernelAcpAgentView,
@@ -17,6 +19,7 @@ import type {
   CcRemoteAgentView,
   CcRemoteStatusResponse,
   DoctorResult,
+  InstalledBinaryView,
   PlatformInfo,
   ProgramSource,
 } from '../shared/types.js';
@@ -75,6 +78,43 @@ export type ServiceError = {
   doctor?: DoctorResult;
   bots?: Array<{ id: string; name: string }>;
 };
+
+const VERSION_SEGMENT_RE = /^v?[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
+
+function resolveActiveManagedVersion(
+  binRoot: string,
+  command: string,
+  installedVersions: readonly InstalledBinaryView[],
+): string | undefined {
+  const matched = installedVersions.find((item) => item.inUseByAgent)?.version;
+  if (matched) return matched;
+  if (!path.isAbsolute(command)) return undefined;
+  const rootCandidates = [path.resolve(binRoot)];
+  try {
+    const realRoot = fs.realpathSync(binRoot);
+    if (realRoot !== rootCandidates[0]) rootCandidates.push(realRoot);
+  } catch {
+    // binRoot may not exist yet
+  }
+  const cmdCandidates = [path.resolve(command)];
+  try {
+    const realCmd = fs.realpathSync(command);
+    if (realCmd !== cmdCandidates[0]) cmdCandidates.push(realCmd);
+  } catch {
+    // old binary file may have been removed from disk
+  }
+  for (const root of rootCandidates) {
+    for (const cmd of cmdCandidates) {
+      const rel = path.relative(root, cmd);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      const firstSeg = rel.split(path.sep)[0];
+      if (firstSeg && !firstSeg.includes('..') && VERSION_SEGMENT_RE.test(firstSeg)) {
+        return firstSeg;
+      }
+    }
+  }
+  return undefined;
+}
 
 export class CcRemoteService {
   readonly installer: CcRemoteInstaller;
@@ -145,9 +185,14 @@ export class CcRemoteService {
 
   getStatus(): CcRemoteStatusResponse {
     const rawAgent = this.acp.getAgent(CC_REMOTE_AGENT_ID);
-    const agent = this.toAgentView(rawAgent);
-    const installed = this.installer.getPinnedInstalled(agent?.command);
-    const installedVersions = this.installer.listInstalledVersions(agent?.command);
+    const baseAgent = this.toAgentView(rawAgent);
+    const installed = this.installer.getPinnedInstalled(baseAgent?.command);
+    const installedVersions = this.installer.listInstalledVersions(baseAgent?.command);
+    const activeVersion =
+      baseAgent?.source === 'managed'
+        ? resolveActiveManagedVersion(this.installer.binRoot, baseAgent.command, installedVersions)
+        : undefined;
+    const agent = baseAgent && activeVersion ? { ...baseAgent, activeVersion } : baseAgent;
     const warnings = evaluateHealthWarnings({
       platform: this.platform,
       installed,

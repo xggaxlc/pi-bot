@@ -58,8 +58,11 @@ export async function triggerAcpUsageFetch(agentId: string): Promise<void> {
       } else {
         usageStore.set(agentId, {
           loading: false,
-          usage: prev.usage,
-          error: res.error || t('dialogs.acpQuota.failed'),
+          usage: res.code === 'unsupported' ? null : prev.usage,
+          error:
+            res.code === 'unsupported'
+              ? t('dialogs.acpQuota.unsupported')
+              : res.error || t('dialogs.acpQuota.failed'),
         });
       }
     })
@@ -101,8 +104,10 @@ export function formatQuotaPercent(fraction: number): string {
 
 export function formatQuotaWindowLabel(bucket: Pick<AcpUsageBucketView, 'window' | 'name'>): string {
   const win = (bucket.window || '').trim().toLowerCase();
-  if (win === '5h' || win === '5_hour') return t('dialogs.acpQuota.win5h');
-  if (win === 'weekly' || win === 'week' || win === '7d') return t('dialogs.acpQuota.winWeekly');
+  if (win === '5h' || win === '5_hour' || win === 'pt5h') return t('dialogs.acpQuota.win5h');
+  if (win === 'weekly' || win === 'week' || win === '7d' || win === 'p7d') {
+    return t('dialogs.acpQuota.winWeekly');
+  }
   return bucket.name;
 }
 
@@ -215,6 +220,15 @@ export const AcpUsageQuota: React.FC<AcpUsageQuotaProps> = ({
             <AlertCircle className="w-3 h-3 shrink-0" />
             <span>{error}</span>
           </p>
+        )}
+        {usage && usage.groups.length === 0 && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+              <span>{t('dialogs.acpQuota.title')}</span>
+              <span>{formatQuotaCheckedAgo(usage.checkedAt)}</span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">{t('dialogs.acpQuota.empty')}</div>
+          </div>
         )}
         {usage && usage.groups.length > 0 && (
           <div className="space-y-2">

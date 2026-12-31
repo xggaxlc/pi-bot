@@ -49,6 +49,7 @@ export class AcpClientError extends Error {
     | 'cancelled'
     | 'invalid_model'
     | 'permission_mode'
+    | 'unsupported'
     | 'runtime';
   readonly partial?: AcpTimeoutPartialProgress;
 
@@ -288,7 +289,7 @@ export function selectPermissionOutcome(
   return selectRejectPermissionOutcome(options);
 }
 
-function resolveWindowOrder(win?: string): number {
+export function resolveWindowOrder(win?: string): number {
   const lower = (win || '').trim().toLowerCase();
   if (lower === '5h' || lower === '5_hour') return 0;
   if (lower === 'weekly' || lower === 'week' || lower === '7d') return 1;
@@ -557,6 +558,14 @@ export function extractToolUpdateOutput(update: {
 }
 
 export const ACP_STEERING_METHOD = '_session/steering';
+export const ACP_QUOTA_STATUS_METHOD = 'quota/status';
+export const ACP_QUOTA_UNSUPPORTED_MESSAGE = '当前智能体版本不支持订阅额度查询，请升级后再试';
+
+/** Detect ACP `quota/status` support advertised by `agentCapabilities.quota` (non-null object). */
+export function supportsQuotaStatus(init: InitializeResponse): boolean {
+  const quota = (init.agentCapabilities as { quota?: unknown } | undefined)?.quota;
+  return quota !== null && quota !== undefined && typeof quota === 'object' && !Array.isArray(quota);
+}
 
 export function supportsHttpMcp(init: InitializeResponse): boolean {
   return Boolean(init.agentCapabilities?.mcpCapabilities?.http);
