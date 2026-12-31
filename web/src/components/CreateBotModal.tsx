@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Bot, Palette, ChevronDown } from 'lucide-react';
+import { AlertCircle, Bot, Palette } from 'lucide-react';
 import { AcpAgentStatus, BotAvatar, BotTemplateSummary, BotTemplateDetail } from '../types';
 import { api } from '../lib/api';
 import { AvatarColorPicker } from './AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../lib/botIcons';
 import { DialogShell } from '../ui/DialogShell';
 import { Button } from '../ui/Button';
+import { Select } from '../ui/Select';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../lib/i18n';
 
 interface CreateBotModalProps {
@@ -226,21 +227,17 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
             <label htmlFor="create-bot-acp-select" className="block font-semibold text-[var(--text-primary)] mb-1">
               {t('dialogs.createBot.acpLabel')}
             </label>
-            <div className="relative">
-              <select
-                id="create-bot-acp-select"
-                value={selectedAcpId}
-                onChange={(e) => handleSelectAcpAgent(e.target.value)}
-                className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-              >
-                {enabledAcpAgents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {agent.name}（{agent.id}）
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+            <Select
+              id="create-bot-acp-select"
+              value={selectedAcpId}
+              onChange={(e) => handleSelectAcpAgent(e.target.value)}
+            >
+              {enabledAcpAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}（{agent.id}）
+                </option>
+              ))}
+            </Select>
             <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
               {t('dialogs.createBot.acpDesc')}
             </p>
@@ -249,21 +246,17 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
 
         <div>
           <label className="block font-semibold text-[var(--text-primary)] mb-1">{t('dialogs.createBot.fromTemplate')}</label>
-          <div className="relative">
-            <select
-              value={templateId}
-              onChange={(e) => void handleSelectTemplate(e.target.value)}
-              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-            >
-              <option value="">{t('dialogs.createBot.blank')}</option>
-              {templates.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.name}（{template.title || template.id}）
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <Select
+            value={templateId}
+            onChange={(e) => void handleSelectTemplate(e.target.value)}
+          >
+            <option value="">{t('dialogs.createBot.blank')}</option>
+            {templates.map((template) => (
+              <option key={template.id} value={template.id}>
+                {template.name}（{template.title || template.id}）
+              </option>
+            ))}
+          </Select>
           <p className="mt-1 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
             {t('dialogs.createBot.templateHint')}
           </p>
@@ -283,21 +276,17 @@ export const CreateBotModal: React.FC<CreateBotModalProps> = ({
 
         <div>
           <label className="block font-semibold text-[var(--text-primary)] mb-1">{t('dialogs.createBot.groupLabel')}</label>
-          <div className="relative">
-            <select
-              value={group}
-              onChange={(e) => setGroup(e.target.value)}
-              className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-            >
-              <option value="">{t('dialogs.createBot.ungrouped')}</option>
-              {groups.map((g) => (
-                <option key={g.id} value={g.id}>
-                  {g.name}
-                </option>
-              ))}
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <Select
+            value={group}
+            onChange={(e) => setGroup(e.target.value)}
+          >
+            <option value="">{t('dialogs.createBot.ungrouped')}</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+          </Select>
         </div>
 
         {/* 头像与主题色 */}

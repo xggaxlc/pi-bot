@@ -1,9 +1,10 @@
 import React from 'react';
-import { AlertCircle, ChevronDown, Languages, Monitor, Sparkles } from 'lucide-react';
+import { AlertCircle, Languages, Monitor, Sparkles } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { SettingsModelPicker, type SettingsModelOption } from '../../../components/SettingsModelPicker';
 import { useI18n } from '../../../lib/i18n';
 import { LocaleSwitcher } from '../../../ui/LocaleSwitcher';
+import { Select } from '../../../ui/Select';
 import { ThemeSwitcher } from '../../../ui/ThemeSwitcher';
 import { SettingControl, displayValue } from '../SettingControl';
 import { NotificationSettingsCard } from './NotificationSettingsCard';
@@ -74,24 +75,20 @@ export const GeneralTab: React.FC<GeneralTabProps> = ({
         <label htmlFor="setting-locale-timezone" className="text-xs font-medium text-[var(--text-primary)]">
           {label}
         </label>
-        <div className="relative">
-          <select
-            id="setting-locale-timezone"
-            value={value}
-            disabled={disabled}
-            onChange={(e) => onDraftChange(spec.key, e.target.value)}
-            className="w-full h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors duration-150 disabled:opacity-60"
-          >
-            <option value="">{t('settings.general.timezoneServer')}</option>
-            {timezoneOptions.map((tz) => (
-              <option key={tz} value={tz}>
-                {tz}
-              </option>
-            ))}
-            {value && !known && <option value={value}>{value}</option>}
-          </select>
-          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        </div>
+        <Select
+          id="setting-locale-timezone"
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onDraftChange(spec.key, e.target.value)}
+        >
+          <option value="">{t('settings.general.timezoneServer')}</option>
+          {timezoneOptions.map((tz) => (
+            <option key={tz} value={tz}>
+              {tz}
+            </option>
+          ))}
+          {value && !known && <option value={value}>{value}</option>}
+        </Select>
         {hint && <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{hint}</p>}
       </div>
     );

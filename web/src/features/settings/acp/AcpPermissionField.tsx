@@ -1,5 +1,6 @@
 import React from 'react';
 import { useI18n } from '../../../lib/i18n';
+import { Select } from '../../../ui/Select';
 import type { AcpPermissionMode } from '../../../types';
 
 const LEGACY_ACP_PERMISSION_MODES: ReadonlySet<AcpPermissionMode> = new Set([
@@ -31,13 +32,13 @@ export const AcpPermissionField: React.FC<AcpPermissionFieldProps> = ({
       <label htmlFor="acp-perm" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
         {t('acp.edit.permLabel')}
       </label>
-      <select
+      <Select
+        size="sm"
         id="acp-perm"
         aria-describedby="acp-perm-desc"
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as AcpPermissionMode)}
-        className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
       >
         <option value="follow_policy">{t('acp.edit.permFollow')}</option>
         <option value="read_only">{t('acp.edit.permRead')}</option>
@@ -47,7 +48,7 @@ export const AcpPermissionField: React.FC<AcpPermissionFieldProps> = ({
         {savedLegacyMode === 'workspace_edits' && (
           <option value="workspace_edits">{t('acp.edit.permWorkspaceEdits')}</option>
         )}
-      </select>
+      </Select>
       {value === 'follow_policy' && (
         <p id="acp-perm-desc" className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">
           {t('acp.edit.permFollowDesc1')}<code className="font-mono">secrets/</code>{t('acp.edit.permFollowDesc2')}

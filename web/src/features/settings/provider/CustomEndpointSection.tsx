@@ -1,7 +1,7 @@
 import React from 'react';
-import { ChevronDown } from 'lucide-react';
 import type { ProviderSummary } from '../../../types';
 import { useI18n } from '../../../lib/i18n';
+import { Select } from '../../../ui/Select';
 import { ApiKeyField } from './ApiKeyField';
 import { getCommonApis } from './providerFormHelpers';
 
@@ -117,22 +117,19 @@ export const CustomEndpointSection: React.FC<CustomEndpointSectionProps> = ({
         <label htmlFor={apiSelectId} className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
           {t('prov.custom.apiLabel')}<span className="text-red-500">*</span>
         </label>
-        <div className="relative">
-          <select
-            id={apiSelectId}
-            name="provider-api-protocol"
-            value={apiProtocol}
-            onChange={(e) => onApiProtocolChange(e.target.value)}
-            className="w-full h-8 appearance-none px-2.5 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-          >
-            {getCommonApis().map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        </div>
+        <Select
+          size="sm"
+          id={apiSelectId}
+          name="provider-api-protocol"
+          value={apiProtocol}
+          onChange={(e) => onApiProtocolChange(e.target.value)}
+        >
+          {getCommonApis().map((item) => (
+            <option key={item.value} value={item.value}>
+              {item.label}
+            </option>
+          ))}
+        </Select>
       </div>
 
       <div>

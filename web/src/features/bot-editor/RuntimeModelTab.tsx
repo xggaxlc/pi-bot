@@ -1,8 +1,8 @@
 import React from 'react';
-import { ChevronDown } from 'lucide-react';
 import { useI18n } from '../../lib/i18n';
 import { FallbackModelField } from '../../components/FallbackModelField';
 import type { BotConfig, ModelInfo } from '../../types';
+import { Select } from '../../ui/Select';
 import { Surface } from '../../ui/Surface';
 import { BOT_CONCURRENCY_MAX, BOT_CONCURRENCY_MIN, type BotCodemodeChoice } from './useEditBotForm';
 
@@ -150,19 +150,15 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               </button>
             )}
           </div>
-          <div className="relative">
-            <select
-              id="edit-bot-show-thinking"
-              value={showThinkingDraft}
-              onChange={(e) => onShowThinkingChange(e.target.value as 'inherit' | 'show' | 'hide')}
-              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-            >
-              <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalShowThinking ? t('common.show') : t('common.hide') })}</option>
-              <option value="show">{t('dialogs.botEditor.forceShowThinking')}</option>
-              <option value="hide">{t('dialogs.botEditor.forceHideThinking')}</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <Select
+            id="edit-bot-show-thinking"
+            value={showThinkingDraft}
+            onChange={(e) => onShowThinkingChange(e.target.value as 'inherit' | 'show' | 'hide')}
+          >
+            <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalShowThinking ? t('common.show') : t('common.hide') })}</option>
+            <option value="show">{t('dialogs.botEditor.forceShowThinking')}</option>
+            <option value="hide">{t('dialogs.botEditor.forceHideThinking')}</option>
+          </Select>
           <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
             {t('dialogs.botEditor.showThinkingHint')}
           </p>
@@ -183,19 +179,15 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
               </button>
             )}
           </div>
-          <div className="relative">
-            <select
-              id="edit-bot-show-tools"
-              value={showToolsDraft}
-              onChange={(e) => onShowToolsChange(e.target.value as 'inherit' | 'show' | 'hide')}
-              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-            >
-              <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalShowTools ? t('common.show') : t('common.hide') })}</option>
-              <option value="show">{t('dialogs.botEditor.forceShowTools')}</option>
-              <option value="hide">{t('dialogs.botEditor.forceHideTools')}</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <Select
+            id="edit-bot-show-tools"
+            value={showToolsDraft}
+            onChange={(e) => onShowToolsChange(e.target.value as 'inherit' | 'show' | 'hide')}
+          >
+            <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalShowTools ? t('common.show') : t('common.hide') })}</option>
+            <option value="show">{t('dialogs.botEditor.forceShowTools')}</option>
+            <option value="hide">{t('dialogs.botEditor.forceHideTools')}</option>
+          </Select>
           <p className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
             {t('dialogs.botEditor.showToolsHint')}
           </p>
@@ -218,19 +210,15 @@ export const RuntimeModelTab: React.FC<RuntimeModelTabProps> = ({
           )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-[15rem_1fr] sm:items-center gap-1.5 sm:gap-3">
-          <div className="relative">
-            <select
-              id="edit-bot-codemode"
-              value={codemodeDraft}
-              onChange={(e) => onCodemodeChange(e.target.value as BotCodemodeChoice)}
-              className="w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-            >
-              <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalCodemodeEnabled ? t('common.on') : t('common.off') })}</option>
-              <option value="enable">{t('dialogs.botEditor.forceEnable')}</option>
-              <option value="disable">{t('dialogs.botEditor.forceDisable')}</option>
-            </select>
-            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <Select
+            id="edit-bot-codemode"
+            value={codemodeDraft}
+            onChange={(e) => onCodemodeChange(e.target.value as BotCodemodeChoice)}
+          >
+            <option value="inherit">{t('dialogs.botEditor.followGlobalDefault', { val: globalCodemodeEnabled ? t('common.on') : t('common.off') })}</option>
+            <option value="enable">{t('dialogs.botEditor.forceEnable')}</option>
+            <option value="disable">{t('dialogs.botEditor.forceDisable')}</option>
+          </Select>
           <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
             {t('dialogs.botEditor.codemodeHint')}
           </p>

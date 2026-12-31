@@ -12,6 +12,7 @@ import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
+import { Select } from '../../ui/Select';
 import { AcpPermissionField } from './acp/AcpPermissionField';
 import { EnvRowsEditor, type EnvDraftRow } from './acp/EnvRowsEditor';
 import { getAcpPresets, type AcpPreset } from './acp/presets';
@@ -299,12 +300,12 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             {t('acp.edit.modelLabel')}
           </label>
           {agent && agent.models.length > 0 ? (
-            <select
+            <Select
+              size="sm"
               id="acp-model"
               value={defaultModel}
               disabled={submitting}
               onChange={(e) => setDefaultModel(e.target.value)}
-              className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             >
               <option value="">{t('acp.edit.accountDefault')}</option>
               {defaultModel && !agent.models.some((m) => m.id === defaultModel) && (
@@ -318,7 +319,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                   </option>
                 );
               })}
-            </select>
+            </Select>
           ) : (
             <input
               id="acp-model"
@@ -336,12 +337,12 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             {t('acp.edit.thinkingLabel')}
           </label>
           {availableThinkingLevels.length > 0 ? (
-            <select
+            <Select
+              size="sm"
               id="acp-thinking"
               value={defaultThinkingLevel}
               disabled={submitting}
               onChange={(e) => setDefaultThinkingLevel(e.target.value)}
-              className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
             >
               <option value="">{t('acp.edit.thinkingDefault')}</option>
               {defaultThinkingLevel &&
@@ -353,7 +354,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
                   {lvl.name || lvl.id}
                 </option>
               ))}
-            </select>
+            </Select>
           ) : (
             <input
               id="acp-thinking"
