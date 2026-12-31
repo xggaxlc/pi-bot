@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react
 import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
 import {
-  buildActivityView,
+  findNextAttentionBot,
   pruneRecentVisits,
   readRecentVisits,
   readSidebarViewMode,
@@ -185,6 +185,16 @@ export default function App(): React.ReactElement {
     schedules,
   });
 
+  const handleRecordRecentVisit = useCallback((botId: string) => {
+    setRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
+  }, []);
+
+  const handleSelectBot = useCallback((botId: string) => {
+    handleRecordRecentVisit(botId);
+    setActiveBotId(botId);
+    setMobileMenuOpen(false);
+  }, [handleRecordRecentVisit]);
+
   useAppEvents({
     conversationId,
     authRequired: auth.required,
@@ -194,6 +204,7 @@ export default function App(): React.ReactElement {
     loadBootstrapRef,
     loadTasksAndApprovals,
     refreshUnread,
+    onSelectBot: handleSelectBot,
   });
 
   useEffect(() => {
@@ -201,33 +212,7 @@ export default function App(): React.ReactElement {
     setRecentVisits((prev) => pruneRecentVisits(bots.map((b) => b.id), prev));
   }, [bots]);
 
-  const handleRecordRecentVisit = useCallback((botId: string) => {
-    setRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
-  }, []);
-
-  const handleChangeSidebarViewMode = useCallback((mode: SidebarViewMode) => {
-    setSidebarViewMode(mode);
-    writeSidebarViewMode(mode);
-  }, []);
-
-  const handleToggleSidebarViewMode = useCallback(() => {
-    setSidebarViewMode((prev) => {
-      const next: SidebarViewMode = prev === 'activity' ? 'all' : 'activity';
-      writeSidebarViewMode(next);
-      return next;
-    });
-  }, []);
-
-  const handleMarkAllRead = useCallback((botIds: string[]) => {
-    markBotsRead(botIds);
-  }, []);
-
   const handleCreatedFromTemplate = useCallback(() => setCreateBotTemplateId(null), []);
-  const handleSelectBot = useCallback((botId: string) => {
-    handleRecordRecentVisit(botId);
-    setActiveBotId(botId);
-    setMobileMenuOpen(false);
-  }, [handleRecordRecentVisit]);
   const handleCloseMobile = useCallback(() => setMobileMenuOpen(false), []);
   const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const handleOpenSchedulesForBot = useCallback((botId: string) => {
@@ -360,30 +345,42 @@ export default function App(): React.ReactElement {
     ],
   );
 
+  const handleChangeSidebarViewMode = useCallback((mode: SidebarViewMode) => {
+    setSidebarViewMode(mode);
+    writeSidebarViewMode(mode);
+  }, []);
+
+  const handleToggleSidebarViewMode = useCallback(() => {
+    setSidebarViewMode((prev) => {
+      const next: SidebarViewMode = prev === 'activity' ? 'all' : 'activity';
+      writeSidebarViewMode(next);
+      return next;
+    });
+  }, []);
+
+  const handleMarkAllRead = useCallback((botIds: string[]) => {
+    markBotsRead(botIds);
+  }, []);
+
   const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics: refreshTopicsIfLoaded });
   const handleSendMessageWithVisit = useCallback(
-    (...args: Parameters<typeof threadActions.handleSendMessage>) => {
+    async (...args: Parameters<typeof threadActions.handleSendMessage>) => {
+      await threadActions.handleSendMessage(...args);
       if (activeBotId) handleRecordRecentVisit(activeBotId);
-      return threadActions.handleSendMessage(...args);
     },
     [activeBotId, handleRecordRecentVisit, threadActions.handleSendMessage],
   );
   const nextAttentionBot = useMemo(() => {
-    const view = buildActivityView({
+    const found = findNextAttentionBot({
       bots,
-      groups,
       activeBotId,
-      isLiveRunning,
-      runningBotIds,
       botStatuses,
       unreadByBot,
       unreadRows,
       pendingApprovalsByBotId: countPendingApprovals(approvals),
-      recentVisits,
-      stickyAttentionBotId: null,
     });
-    return view.nextAttentionBot ? { id: view.nextAttentionBot.id, name: view.nextAttentionBot.name } : null;
-  }, [bots, groups, activeBotId, isLiveRunning, runningBotIds, botStatuses, unreadByBot, unreadRows, approvals, recentVisits]);
+    return found ? { id: found.id, name: found.name } : null;
+  }, [bots, activeBotId, botStatuses, unreadByBot, unreadRows, approvals]);
   const handleJumpToNextAttention = useCallback(() => {
     if (!nextAttentionBot) return;
     handleRecordRecentVisit(nextAttentionBot.id);

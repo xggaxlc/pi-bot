@@ -1,10 +1,9 @@
 import type { UnreadRow } from '../../lib/unread';
-import { getActiveLocale, t, type UiLocale } from '../../lib/i18n';
+import { getActiveLocale, LOCALE_MESSAGES, translateFromCatalog, type UiLocale } from '../../lib/i18n';
 import { BotConfig, BotGroup } from '../../types';
 import {
   isBotCurrentlyActive,
   resolveBotGroupId,
-  unreadOfBot,
 } from './sidebarHelpers';
 
 export type SidebarViewMode = 'all' | 'activity';
@@ -97,11 +96,20 @@ export function recordRecentVisit(
 ): Record<string, number> {
   if (!botId || !Number.isFinite(nowMs) || nowMs <= 0) return prev;
   const ts = Math.trunc(nowMs);
-  const existing = prev[botId];
+  const stored = readRecentVisits(storage);
+  const merged: Record<string, number> = { ...stored };
+  for (const [id, val] of Object.entries(prev)) {
+    if (!id || typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
+    const prevVal = merged[id];
+    merged[id] = typeof prevVal === 'number' ? Math.max(prevVal, Math.trunc(val)) : Math.trunc(val);
+  }
+  const existing = merged[botId];
   const nextTs = typeof existing === 'number' && Number.isFinite(existing) ? Math.max(existing, ts) : ts;
-  if (existing === nextTs) return prev;
+  if (prev[botId] === nextTs && stored[botId] === nextTs && Object.keys(merged).length === Object.keys(prev).length) {
+    return prev;
+  }
 
-  const entries = Object.entries({ ...prev, [botId]: nextTs });
+  const entries = Object.entries({ ...merged, [botId]: nextTs });
   if (entries.length > STORED_VISITS_MAX) {
     entries.sort((a, b) => b[1] - a[1]);
     entries.length = STORED_VISITS_MAX;
@@ -127,6 +135,7 @@ export function pruneRecentVisits(
   return next;
 }
 
+/** 相对活动时间文案（唯一实现，统一走 i18n 目录，生产与测试共用）。 */
 export function formatRelativeActivityTime(
   ts: number,
   nowMs: number = Date.now(),
@@ -135,37 +144,21 @@ export function formatRelativeActivityTime(
   if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(nowMs)) return '';
   const diff = Math.max(0, nowMs - ts);
   if (diff < MINUTE_MS) {
-    return locale === 'en' ? 'Just now' : locale === 'zh-Hant' ? '剛剛' : '刚刚';
+    return translateFromCatalog(LOCALE_MESSAGES, locale, 'sidebar.activity.timeJustNow');
   }
   if (diff < HOUR_MS) {
-    const count = Math.floor(diff / MINUTE_MS);
-    return locale === 'en' ? `${count}m` : locale === 'zh-Hant' ? `${count}分鐘前` : `${count}分钟前`;
+    return translateFromCatalog(LOCALE_MESSAGES, locale, 'sidebar.activity.timeMinutesAgo', {
+      count: Math.floor(diff / MINUTE_MS),
+    });
   }
   if (diff < DAY_MS) {
-    const count = Math.floor(diff / HOUR_MS);
-    return locale === 'en' ? `${count}h` : locale === 'zh-Hant' ? `${count}小時前` : `${count}小时前`;
+    return translateFromCatalog(LOCALE_MESSAGES, locale, 'sidebar.activity.timeHoursAgo', {
+      count: Math.floor(diff / HOUR_MS),
+    });
   }
-  const count = Math.floor(diff / DAY_MS);
-  return locale === 'en' ? `${count}d` : `${count}天前`;
-}
-
-/** 供组件使用（经 `t()` 读取三语目录，确保语言切换一致）。 */
-export function formatRelativeActivityLabel(
-  ts: number,
-  nowMs: number = Date.now(),
-): string {
-  if (!Number.isFinite(ts) || ts <= 0 || !Number.isFinite(nowMs)) return '';
-  const diff = Math.max(0, nowMs - ts);
-  if (diff < MINUTE_MS) {
-    return t('sidebar.activity.timeJustNow');
-  }
-  if (diff < HOUR_MS) {
-    return t('sidebar.activity.timeMinutesAgo', { count: Math.floor(diff / MINUTE_MS) });
-  }
-  if (diff < DAY_MS) {
-    return t('sidebar.activity.timeHoursAgo', { count: Math.floor(diff / HOUR_MS) });
-  }
-  return t('sidebar.activity.timeDaysAgo', { count: Math.floor(diff / DAY_MS) });
+  return translateFromCatalog(LOCALE_MESSAGES, locale, 'sidebar.activity.timeDaysAgo', {
+    count: Math.floor(diff / DAY_MS),
+  });
 }
 
 export interface ActivityBotItem {
@@ -207,10 +200,62 @@ export interface BuildActivityViewInput {
   nowMs?: number;
 }
 
-function attentionTier(item: ActivityBotItem): number {
-  if (item.pendingApprovals > 0) return 0;
-  if (item.waitingForUser) return 1;
+function rawUnreadOf(botId: string, unreadByBot: Record<string, number>): number {
+  const val = unreadByBot[botId];
+  return typeof val === 'number' && Number.isFinite(val) ? Math.max(0, Math.floor(val)) : 0;
+}
+
+function serverLatestAtOf(botId: string, unreadRows: Record<string, UnreadRow>): number {
+  const rawLatestAt = unreadRows[botId]?.latestAt;
+  return typeof rawLatestAt === 'number' && Number.isFinite(rawLatestAt) && rawLatestAt > 0
+    ? rawLatestAt
+    : 0;
+}
+
+function attentionTierOf(pendingApprovals: number, waitingForUser: boolean): number {
+  if (pendingApprovals > 0) return 0;
+  if (waitingForUser) return 1;
   return 2;
+}
+
+function attentionTier(item: ActivityBotItem): number {
+  return attentionTierOf(item.pendingApprovals, item.waitingForUser);
+}
+
+export interface FindNextAttentionBotInput {
+  bots: readonly BotConfig[];
+  activeBotId: string | null;
+  botStatuses: Record<string, string>;
+  unreadByBot: Record<string, number>;
+  unreadRows: Record<string, UnreadRow>;
+  pendingApprovalsByBotId: ReadonlyMap<string, number>;
+}
+
+/** 轻量查找除当前活跃 Bot 外优先级最高的待处理 Bot（供命令面板使用，不依赖 `recentVisits`）。 */
+export function findNextAttentionBot(input: FindNextAttentionBotInput): BotConfig | null {
+  const { bots, activeBotId, botStatuses, unreadByBot, unreadRows, pendingApprovalsByBotId } = input;
+  let best: { bot: BotConfig; tier: number; serverLatestAt: number; fallbackIndex: number } | null = null;
+  let fallbackIndex = 0;
+  for (const bot of bots) {
+    if (bot.hidden) continue;
+    const idx = fallbackIndex++;
+    if (bot.id === activeBotId) continue;
+    const pendingApprovals = Math.max(0, Math.floor(pendingApprovalsByBotId.get(bot.id) ?? 0));
+    const waitingForUser = botStatuses[bot.id] === 'waiting';
+    const rawUnread = rawUnreadOf(bot.id, unreadByBot);
+    if (pendingApprovals === 0 && !waitingForUser && rawUnread === 0) continue;
+    const tier = attentionTierOf(pendingApprovals, waitingForUser);
+    const serverLatestAt = serverLatestAtOf(bot.id, unreadRows);
+    if (
+      best === null ||
+      tier < best.tier ||
+      (tier === best.tier && serverLatestAt > best.serverLatestAt) ||
+      (tier === best.tier && serverLatestAt === best.serverLatestAt && idx < best.fallbackIndex)
+    ) {
+      best = { bot, tier, serverLatestAt, fallbackIndex: idx };
+    }
+  }
+  return best?.bot ?? null;
 }
 
 export function buildActivityView(input: BuildActivityViewInput): ActivityView {
@@ -242,16 +287,16 @@ export function buildActivityView(input: BuildActivityViewInput): ActivityView {
     const groupName = groupId ? (groupNameById.get(groupId) ?? null) : null;
     const pendingApprovals = Math.max(0, Math.floor(pendingApprovalsByBotId.get(bot.id) ?? 0));
     const waitingForUser = botStatuses[bot.id] === 'waiting';
-    const unread = unreadOfBot(bot.id, unreadByBot, activeBotId);
+    const rawUnread = rawUnreadOf(bot.id, unreadByBot);
     const runningNow = isBotCurrentlyActive(bot.id, activeBotId, isLiveRunning, runningBotIds, botStatuses);
-    const rawLatestAt = unreadRows[bot.id]?.latestAt;
-    const serverLatestAt = typeof rawLatestAt === 'number' && Number.isFinite(rawLatestAt) && rawLatestAt > 0 ? rawLatestAt : 0;
+    const serverLatestAt = serverLatestAtOf(bot.id, unreadRows);
     const rawVisitAt = recentVisits[bot.id];
     const visitAt = typeof rawVisitAt === 'number' && Number.isFinite(rawVisitAt) && rawVisitAt > 0 ? rawVisitAt : 0;
     const lastActiveAt = Math.max(serverLatestAt, visitAt);
-    const hasRealAttention = pendingApprovals > 0 || waitingForUser || unread > 0;
+    const hasRealAttention = pendingApprovals > 0 || waitingForUser || rawUnread > 0;
     const stickyRead =
       !hasRealAttention &&
+      !runningNow &&
       stickyAttentionBotId !== null &&
       bot.id === stickyAttentionBotId &&
       bot.id === activeBotId;
@@ -259,7 +304,7 @@ export function buildActivityView(input: BuildActivityViewInput): ActivityView {
     const item: ActivityBotItem = {
       bot,
       groupName,
-      unread,
+      unread: rawUnread,
       running: runningNow,
       waitingForUser,
       pendingApprovals,

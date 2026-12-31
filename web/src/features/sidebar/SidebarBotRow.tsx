@@ -134,22 +134,20 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
       data-bot-row={canDrag ? bot.id : undefined}
       data-bot-item={bot.id}
       data-active={isActive ? 'true' : 'false'}
-      tabIndex={canDrag ? 0 : undefined}
+      tabIndex={0}
       aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
       onClick={onSelect}
       onPointerDown={canDrag ? onPointerDown : undefined}
-      onKeyDown={
-        canDrag
-          ? (event) => {
-              if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                event.preventDefault();
-                onSelect();
-                return;
-              }
-              onDragKeyDown?.(event);
-            }
-          : undefined
-      }
+      onKeyDown={(event) => {
+        if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          onSelect();
+          return;
+        }
+        if (canDrag) {
+          onDragKeyDown?.(event);
+        }
+      }}
       onContextMenu={(event) => {
         event.preventDefault();
         setMenuOpen(true);
@@ -227,7 +225,7 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
                 <span
                   data-bot-group-label=""
                   title={groupLabel}
-                  className="shrink-0 max-w-[76px] truncate text-[10.5px] text-[var(--text-muted)]"
+                  className="shrink min-w-0 max-w-[64px] truncate text-[10.5px] text-[var(--text-muted)]"
                 >
                   {groupLabel}
                 </span>
@@ -241,7 +239,10 @@ export const SidebarBotRow: React.FC<SidebarBotRowProps> = ({
                 <span
                   data-bot-acp-label={rawAcpAgentId}
                   title={t('sidebar.row.acpTitle', { agent: rawAcpAgentId })}
-                  className="shrink-0 max-w-[76px] truncate text-[10.5px] font-mono font-medium text-[var(--text-secondary)]"
+                  className={cn(
+                    'shrink min-w-0 truncate text-[10.5px] font-mono font-medium text-[var(--text-secondary)]',
+                    groupLabel ? 'max-w-[64px]' : 'max-w-[76px]',
+                  )}
                 >
                   {acpLabel}
                 </span>

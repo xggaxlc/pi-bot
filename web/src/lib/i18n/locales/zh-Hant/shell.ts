@@ -185,7 +185,7 @@ export const zhHantShell: Record<keyof typeof enShell, string> = {
   'sidebar.activity.running': '執行中',
   'sidebar.activity.recent': '最近活躍',
   'sidebar.activity.markAllRead': '全部已讀',
-  'sidebar.activity.markAllReadTitle': '清除所有一般未讀訊息（保留待審批與等待回覆）',
+  'sidebar.activity.markAllReadTitle': '清除所有一般未讀訊息（保留待審批與等待答覆）',
   'sidebar.activity.emptyTitle': '暫無動態',
   'sidebar.activity.emptyDesc': '目前沒有待處理、執行中或最近活躍的智能體',
   'sidebar.activity.backToAll': '檢視全部智能體',

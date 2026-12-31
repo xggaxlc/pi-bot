@@ -137,18 +137,21 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
               onChange={onChangeViewMode}
               size="xs"
               fullWidth
+              allowReselect={Boolean(searchQuery)}
               aria-label={t('sidebar.view.ariaLabel')}
               options={[
                 { value: 'all', label: t('sidebar.view.all') },
                 {
                   value: 'activity',
                   title: activityTitle,
+                  ariaLabel: activityTitle,
                   label: (
                     <span className="inline-flex items-center justify-center gap-1.5 min-w-0">
                       <span>{t('sidebar.view.activity')}</span>
                       {attentionCount > 0 ? (
                         <span
                           data-sidebar-view-badge="attention"
+                          aria-hidden="true"
                           className="min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold leading-[16px] text-center tabular-nums shrink-0"
                         >
                           {formatHeaderCount(attentionCount)}
@@ -156,9 +159,10 @@ export const SidebarHeader: React.FC<SidebarHeaderProps> = ({
                       ) : runningCount > 0 ? (
                         <span
                           data-sidebar-view-badge="running"
-                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0"
+                          aria-hidden="true"
+                          className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0"
                         >
-                          <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 motion-safe:animate-pulse" />
                           <span>{formatHeaderCount(runningCount)}</span>
                         </span>
                       ) : null}

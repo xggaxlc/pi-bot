@@ -44,7 +44,7 @@ export const SidebarActivityList: React.FC<SidebarActivityListProps> = ({
           <button
             type="button"
             onClick={onSwitchToAll}
-            className="mt-4 h-7 px-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+            className="mt-4 h-7 px-3 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] transition-colors cursor-pointer"
           >
             {t('sidebar.activity.backToAll')}
           </button>
@@ -75,7 +75,7 @@ export const SidebarActivityList: React.FC<SidebarActivityListProps> = ({
                     type="button"
                     data-activity-mark-all-read=""
                     onClick={() => onMarkAllRead(view.unreadBotIds)}
-                    className="text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                    className="rounded-[var(--radius-xs)] px-1 text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     {t('sidebar.activity.markAllRead')}
                   </button>
@@ -92,7 +92,7 @@ export const SidebarActivityList: React.FC<SidebarActivityListProps> = ({
           <section data-activity-section="running" className="space-y-1">
             <div className="px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 min-w-0">
-                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                 <span className="truncate">{t('sidebar.activity.running')}</span>
                 <span className="text-[10px] font-normal tabular-nums shrink-0">
                   {view.running.length}

@@ -55,10 +55,11 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
         <button
           type="button"
           data-collapsed-view-toggle={viewMode}
+          aria-pressed={viewMode === 'activity'}
           onClick={() => onChangeViewMode(viewMode === 'activity' ? 'all' : 'activity')}
-          aria-label={viewMode === 'activity' ? t('sidebar.view.switchToAll') : t('sidebar.view.switchToActivity')}
+          aria-label={toggleHint}
           className={cn(
-            'relative mb-1 flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] border transition-colors cursor-pointer shrink-0',
+            'relative mb-1 flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] transition-colors cursor-pointer shrink-0',
             viewMode === 'activity'
               ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] shadow-xs'
               : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
@@ -74,7 +75,7 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
           {viewMode === 'all' && attentionCount === 0 && runningCount > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 animate-pulse ring-2 ring-[var(--bg-sidebar,var(--bg-surface))]"
+              className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 motion-safe:animate-pulse ring-2 ring-[var(--bg-sidebar,var(--bg-surface))]"
             />
           )}
         </button>
@@ -86,7 +87,7 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
           type="button"
           onClick={() => onChangeViewMode('all')}
           aria-label={t('sidebar.activity.backToAll')}
-          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] transition-colors cursor-pointer"
         >
           <Inbox className="h-4 w-4" />
         </button>

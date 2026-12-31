@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ArrowDownUp, Ban, Download, Folder, GripVertical, Lock, LockOpen, Pin, Trash2, X } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
@@ -207,6 +207,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
   const [internalRecentVisits, setInternalRecentVisits] = useState<Record<string, number>>(EMPTY_RECENT_VISITS);
   const effectiveRecentVisits = recentVisitsProp ?? internalRecentVisits;
   const [stickyAttentionBotId, setStickyAttentionBotId] = useState<string | null>(null);
+  const [activityOpenedAt, setActivityOpenedAt] = useState<number>(() => Date.now());
+  const prevAttentionIdsRef = useRef<Set<string>>(new Set());
+  const prevActiveBotIdRef = useRef<string | null>(activeBotId);
+  const prevViewModeRef = useRef<SidebarViewMode>(effectiveViewMode);
   const { t } = useI18n();
   const notif = useNotificationSettings();
 
@@ -253,7 +257,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
 
   const handleChangeViewMode = (mode: SidebarViewMode) => {
     if (searchQuery) setSearchQuery('');
-    if (mode !== 'activity') setStickyAttentionBotId(null);
+    if (mode === 'activity') {
+      if (effectiveViewMode !== 'activity') setActivityOpenedAt(Date.now());
+    } else {
+      setStickyAttentionBotId(null);
+    }
     if (onChangeViewModeProp) {
       onChangeViewModeProp(mode);
       return;
@@ -319,6 +327,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         pendingApprovalsByBotId,
         recentVisits: effectiveRecentVisits,
         stickyAttentionBotId,
+        nowMs: activityOpenedAt,
       }),
     [
       bots,
@@ -332,8 +341,53 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       pendingApprovalsByBotId,
       effectiveRecentVisits,
       stickyAttentionBotId,
+      activityOpenedAt,
     ],
   );
+
+  // 收敛外部切换（⌘K、通知、URL hash、窄轨等）下的搜索态与留驻态，杜绝幽灵留驻。
+  useEffect(() => {
+    const viewModeChanged = prevViewModeRef.current !== effectiveViewMode;
+    const activeBotChanged = prevActiveBotIdRef.current !== activeBotId;
+    if (viewModeChanged) {
+      setSearchQuery('');
+      if (effectiveViewMode === 'activity') setActivityOpenedAt(Date.now());
+      else setStickyAttentionBotId(null);
+      prevViewModeRef.current = effectiveViewMode;
+    }
+    if (activeBotChanged) {
+      if (effectiveViewMode === 'activity' && activeBotId && prevAttentionIdsRef.current.has(activeBotId)) {
+        setStickyAttentionBotId(activeBotId);
+      } else {
+        setStickyAttentionBotId(null);
+      }
+      prevActiveBotIdRef.current = activeBotId;
+    }
+    prevAttentionIdsRef.current = new Set(
+      activityView.attention.filter((item) => item.hasRealAttention).map((item) => item.bot.id),
+    );
+  }, [effectiveViewMode, activeBotId, activityView.attention]);
+
+  useEffect(() => {
+    if (effectiveViewMode !== 'activity' || typeof document === 'undefined') return undefined;
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') setActivityOpenedAt(Date.now());
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [effectiveViewMode]);
+
+  const selectBotFromSidebar = (botId: string) => {
+    if (recentVisitsProp === undefined) {
+      setInternalRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
+    }
+    if (effectiveViewMode === 'activity' && activityView.attention.some((item) => item.bot.id === botId)) {
+      setStickyAttentionBotId(botId);
+    } else {
+      setStickyAttentionBotId(null);
+    }
+    onSelectBot(botId);
+  };
 
   const collapsedBots = useMemo(
     () =>
@@ -391,23 +445,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         onPointerDown={canDrag ? (event) => drag.startBotDrag(bot, event) : undefined}
         onDragKeyDown={canDrag ? (event) => drag.handleBotKeyDown(bot, event) : undefined}
         onSelect={() => {
-          if (recentVisitsProp === undefined) {
-            setInternalRecentVisits((prev) => recordRecentVisit(bot.id, Date.now(), prev));
-          }
-          if (effectiveViewMode === 'activity') {
-            const inAttention = activityView.attention.some((item) => item.bot.id === bot.id);
-            setStickyAttentionBotId(inAttention ? bot.id : null);
-          } else {
-            setStickyAttentionBotId(null);
-          }
-          onSelectBot(bot.id);
+          selectBotFromSidebar(bot.id);
           onCloseMobile?.();
         }}
-      onOpenSchedules={() => {
-        onSelectBot(bot.id);
-        onOpenSchedulesForBot?.(bot.id);
-        onCloseMobile?.();
-      }}
+        onOpenSchedules={() => {
+          selectBotFromSidebar(bot.id);
+          onOpenSchedulesForBot?.(bot.id);
+          onCloseMobile?.();
+        }}
       menuContent={
         <SidebarBotMenu
           bot={bot}
@@ -508,12 +553,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
             botStatuses={botStatuses}
             unreadByBot={unreadByBot}
             pendingApprovalsByBotId={pendingApprovalsByBotId}
-            onSelectBot={(botId) => {
-              if (recentVisitsProp === undefined) {
-                setInternalRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
-              }
-              onSelectBot(botId);
-            }}
+            onSelectBot={selectBotFromSidebar}
             viewMode={effectiveViewMode}
             onChangeViewMode={handleChangeViewMode}
             attentionCount={activityView.attentionCount}

@@ -6,6 +6,7 @@ export interface SegmentedOption<T extends string> {
   label: React.ReactNode;
   icon?: React.ReactNode;
   title?: string;
+  ariaLabel?: string;
   disabled?: boolean;
 }
 
@@ -15,6 +16,8 @@ export interface SegmentedControlProps<T extends string> {
   options: readonly SegmentedOption<T>[];
   size?: 'xs' | 'sm' | 'md';
   fullWidth?: boolean;
+  /** 允许点击当前已选中的选项再次触发 `onChange`（如搜索态点当前 Tab 退出搜索）。 */
+  allowReselect?: boolean;
   className?: string;
   'aria-label'?: string;
 }
@@ -31,6 +34,7 @@ export function SegmentedControl<T extends string>({
   options,
   size = 'sm',
   fullWidth = false,
+  allowReselect = false,
   className,
   'aria-label': ariaLabel,
 }: SegmentedControlProps<T>): React.ReactElement {
@@ -53,11 +57,12 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
+            aria-label={option.ariaLabel}
             data-segmented-value={option.value}
             disabled={option.disabled}
             title={option.title}
             onClick={() => {
-              if (!option.disabled && !selected) {
+              if (!option.disabled && (!selected || allowReselect)) {
                 onChange(option.value);
               }
             }}

@@ -1,4 +1,4 @@
-import { AgentDoc, type Conversation, type ConversationId, type Cursor, type TaskId, type Tx } from '@earendil-works/pi-durable';
+import { AgentDoc, type Conversation, type ConversationId, type Cursor, type EntryRecord, type TaskId, type Tx } from '@earendil-works/pi-durable';
 import type { BoardTask, BotConfig, ModelRef, ThinkingLevel } from '../../domain/types.js';
 import { AppThread, AppTodos } from '../../domain/docs.js';
 import type { ThreadDoc } from '../../domain/docs.js';
@@ -8,7 +8,7 @@ import type { DmActivity } from '../events.js';
 import type { QueuedInput } from '../conversation-queue.js';
 import { threadIndexRows } from '../../db/thread-index.js';
 import type { ThreadSummary } from '../threads.js';
-import type { TodoItemView } from '../../contracts/thread.js';
+import type { ThreadEntry, TodoItemView } from '../../contracts/thread.js';
 import { applyTodoUpdate, normalizeTodoItems } from '../todos.js';
 import type { TodoUpdateAction } from '../todos.js';
 import { log, ctx } from './shared.js';
@@ -19,6 +19,33 @@ import { liveState } from './transcript.js';
 /** 未读徽标的扫描粒度与页数上限：新到旧翻页，凑够 `limit` 条「有效回复」就停（见 `dmActivities`）。 */
 const UNREAD_SCAN_PAGE = 100;
 const UNREAD_SCAN_PAGES = 2;
+const FUTURE_TIMESTAMP_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 提取条目活动时间戳：
+ * 1. 优先用 `entry.ts`（`app.*` 条目由写手写入 `record.data.at`）；
+ * 2. 原生模型回复 `pi.assistant` 不写 `data.at`，回退读取 `record.model[0].timestamp`（叠加有限正数 `durationMs`）。
+ */
+function entryActivityTimestamp(record: EntryRecord, entry: ThreadEntry): number {
+  if (typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0) {
+    return Math.round(entry.ts);
+  }
+  const maxAllowed = Date.now() + FUTURE_TIMESTAMP_TOLERANCE_MS;
+  const rawTs = (record as { model?: ReadonlyArray<{ timestamp?: unknown }> }).model?.[0]?.timestamp;
+  if (typeof rawTs !== 'number' || !Number.isFinite(rawTs) || rawTs <= 0 || rawTs > maxAllowed) {
+    return 0;
+  }
+  const durationMs = entry.telemetry?.durationMs;
+  if (
+    typeof durationMs === 'number' &&
+    Number.isFinite(durationMs) &&
+    durationMs > 0 &&
+    rawTs + durationMs <= maxAllowed
+  ) {
+    return Math.round(rawTs + durationMs);
+  }
+  return Math.round(rawTs);
+}
 
 export async function whoIs(state: ConversationServiceState, conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }> {
   const thread = await state.deps.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx);
@@ -176,9 +203,8 @@ export async function dmActivity(state: ConversationServiceState, conversationId
       for (const record of chunk.items) {
         const entry = state.deps.live.toThreadEntry(record);
         if (entry && latestAt === 0 && (entry.role === 'user' || countsAsUnread(entry))) {
-          if (typeof entry.ts === 'number' && Number.isFinite(entry.ts) && entry.ts > 0) {
-            latestAt = entry.ts;
-          }
+          const ts = entryActivityTimestamp(record, entry);
+          if (ts > 0) latestAt = ts;
         }
         if (!countsAsUnread(entry)) continue;
         seqs.push(Number(record.id));
