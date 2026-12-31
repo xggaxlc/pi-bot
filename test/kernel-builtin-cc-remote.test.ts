@@ -264,9 +264,9 @@ test('installer: success, hash mismatch, interrupted stream, cancel, concurrent 
 
   // Verify plugin-data/cc-remote/bin/** is NOT picked up by daily/upgrade backup discovery.
   const backupDataRoot = path.join(testRoot, 'backup-check');
-  fs.mkdirSync(path.join(backupDataRoot, 'plugin-data', 'cc-remote', 'bin', 'v0.2.1-beansmile.2'), { recursive: true });
-  fs.writeFileSync(path.join(backupDataRoot, 'plugin-data', 'cc-remote', 'bin', 'v0.2.1-beansmile.2', 'cc-remote'), TEST_PAYLOAD);
-  fs.writeFileSync(path.join(backupDataRoot, 'plugin-data', 'cc-remote', 'bin', 'v0.2.1-beansmile.2', 'install.json'), '{}');
+  fs.mkdirSync(path.join(backupDataRoot, 'plugin-data', 'cc-remote', 'bin', 'v0.2.1-beansmile.3'), { recursive: true });
+  fs.writeFileSync(path.join(backupDataRoot, 'plugin-data', 'cc-remote', 'bin', 'v0.2.1-beansmile.3', 'cc-remote'), TEST_PAYLOAD);
+  fs.writeFileSync(path.join(backupDataRoot, 'plugin-data', 'cc-remote', 'bin', 'v0.2.1-beansmile.3', 'install.json'), '{}');
   assert.deepEqual(discoverPluginDataTargets(backupDataRoot), []);
 
   // 2. Hash mismatch preserves previous binary and leaves no .tmp files
@@ -311,14 +311,14 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
   const platform = detectHostPlatform({ platform: osName, arch: archName, assets, runSysctl: () => '0' });
 
   // Place a valid managed binary directly so we can test doctor/config/health independently.
-  const binDir = path.join(svcData, 'bin', 'v0.2.1-beansmile.2');
+  const binDir = path.join(svcData, 'bin', 'v0.2.1-beansmile.3');
   fs.mkdirSync(binDir, { recursive: true });
   const binPath = path.join(binDir, 'cc-remote');
   fs.writeFileSync(binPath, TEST_PAYLOAD, { mode: 0o755 });
   fs.writeFileSync(
     path.join(binDir, 'install.json'),
     JSON.stringify({
-      version: 'v0.2.1-beansmile.2',
+      version: 'v0.2.1-beansmile.3',
       os: osName,
       arch: archName,
       assetName: `cc-remote-${osName}-${archName}`,
@@ -549,14 +549,14 @@ test('config, doctor gate, field preservation, env clearing, malicious host reje
   assert.equal(fs.existsSync(binPath), false);
 
   // 7. Health warnings: arch mismatch and missing path.
-  const mismatchBinDir = path.join(svcData, 'bin', 'v0.2.1-beansmile.2');
+  const mismatchBinDir = path.join(svcData, 'bin', 'v0.2.1-beansmile.3');
   fs.mkdirSync(mismatchBinDir, { recursive: true });
   const mismatchBin = path.join(mismatchBinDir, 'cc-remote');
   fs.writeFileSync(mismatchBin, TEST_PAYLOAD, { mode: 0o755 });
   fs.writeFileSync(
     path.join(mismatchBinDir, 'install.json'),
     JSON.stringify({
-      version: 'v0.2.1-beansmile.2',
+      version: 'v0.2.1-beansmile.3',
       os: osName,
       arch: archName === 'arm64' ? 'x64' : 'arm64',
       assetName: 'cc-remote-other',
