@@ -143,6 +143,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     '- 需要使用或维护平台技能时，可调用 `skill_list`、`skill_read`、`skill_save`（以及非 Swarm 会话下的 `skill_promote`）。',
     '- 需要调用平台已接入的外部 MCP 服务时，可调用 `platform_mcp_list` 查看服务/工具/schema，再用 `platform_mcp_call` 代理调用。',
     '- 多步任务可用 `todo_write` / `todo_update` / `todo_read` 维护当前会话待办（全部结束或切换新话题时清空）。',
+    `- ${renderPrompt('kernel/repo-rules')}`,
     '- 向用户回复时直接用自然语言说明即可，不要向用户暴露内部工具名或格式约定。',
   ];
 

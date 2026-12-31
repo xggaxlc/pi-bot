@@ -259,6 +259,7 @@ export function buildThreadInstructions(params: {
     // （`capabilityPrompt` 非空）时才渲染，没有工具的会话不为它付预算。
     guidelineParts.push(renderPrompt(removed.has('report_to_user') ? 'kernel/tool-args-no-report' : 'kernel/tool-args'));
   }
+  guidelineParts.push(renderPrompt('kernel/repo-rules'));
   guidelineParts.push(renderPrompt('kernel/conversation'));
   blocks.push(wrapXml('guidelines', guidelineParts));
 
