@@ -277,75 +277,86 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {`${executorName}${t('chat.handoff.roundTitleSuffix')}`}
           </Dialog.Title>
 
-          {/* 顶部 Header：清晰的从属单实体结构 [Avatar] Dev 2 · 任务执行 + 状态徽标 */}
-          <div className="pt-4 pb-3.5 px-4 sm:px-6 flex items-center justify-between border-b border-[var(--border-subtle)] select-none bg-[var(--bg-surface)]">
-            <div className="flex items-center gap-3 min-w-0">
-              <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
-              <div className="flex flex-col min-w-0">
-                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          {/* 顶部 Header：第一行 [Avatar] 执行方 · 任务执行 + 状态徽标 + 关闭按钮；下方信息块占满整行不缩进 */}
+          <div
+            data-handoff-header=""
+            className="pt-4 pb-3.5 px-4 sm:px-6 flex flex-col gap-2 border-b border-[var(--border-subtle)] select-none bg-[var(--bg-surface)] min-w-0"
+          >
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <BotAvatarIcon avatar={executorBot?.avatar} name={executorName} size="md" />
+                <div className="flex items-center gap-2 min-w-0">
                   <span className="font-bold text-sm text-[var(--text-primary)] truncate">
                     {executorName}{t('chat.handoff.roundTitleSuffix')}
                   </span>
-                  <HandoffStatusBadge status={current.status} />
-                  {((workModelLabel && workModel) || workThinking || workContext) && (
-                    <div className="inline-flex items-center gap-x-2.5 gap-y-1 min-w-0 max-w-full flex-wrap text-[11px] text-[var(--text-muted)]">
-                      {workModelLabel && workModel && (
-                        <span
-                          data-testid="handoff-model-badge"
-                          title={`${workModel.provider}/${workModel.modelId}`}
-                          className="inline-flex items-center gap-1 text-[var(--text-secondary)] max-w-[180px] sm:max-w-[240px]"
-                        >
-                          <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
-                          <span className="truncate">{workModelLabel}</span>
-                        </span>
-                      )}
-                      {workThinking && (
-                        <span
-                          data-testid="handoff-thinking-badge"
-                          title={`${t('chat.handoff.thinkingPrefix')}${getThinkingLabel(workThinking)}`}
-                          className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0"
-                        >
-                          <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
-                          <span>{formatThinkingLabel(workThinking)}</span>
-                        </span>
-                      )}
-                      {workContext && (
-                        <span
-                          data-testid="handoff-context-badge"
-                          title={workContext.title}
-                          className={`inline-flex items-center gap-1 tabular-nums shrink-0 ${workContextBadgeToneClass(workContext.tone)}`}
-                        >
-                          <Gauge className="w-3 h-3 shrink-0" aria-hidden="true" />
-                          <span>{workContext.label}</span>
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)] min-w-0">
-                  <span className="truncate inline-block max-w-full align-bottom">
-                    {t('chat.handoff.taskBadgePrefix')}{current.id.slice(0, 12)}
-                    {current.title ? ` · ${current.title}` : ''}
+                  <span className="shrink-0 flex items-center">
+                    <HandoffStatusBadge status={current.status} />
                   </span>
-                  {elapsedActive && elapsedLabel ? (
-                    <span data-testid="work-detail-elapsed" className="tabular-nums whitespace-nowrap">
-                      {' · '}
-                      {elapsedLabel}
-                    </span>
-                  ) : null}
                 </div>
               </div>
+
+              <Dialog.Close asChild>
+                <button
+                  type="button"
+                  className="w-8 h-8 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0 cursor-pointer"
+                  aria-label={t('chat.handoff.closeConsole')}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </Dialog.Close>
             </div>
 
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                className="w-8 h-8 rounded-[var(--radius-sm)] flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0 cursor-pointer"
-                aria-label={t('chat.handoff.closeConsole')}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </Dialog.Close>
+            <div
+              data-handoff-meta=""
+              className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0 text-[11px] text-[var(--text-muted)]"
+            >
+              {((workModelLabel && workModel) || workThinking || workContext) && (
+                <div className="flex items-center gap-x-2.5 gap-y-1 min-w-0 max-w-full flex-wrap">
+                  {workModelLabel && workModel && (
+                    <span
+                      data-testid="handoff-model-badge"
+                      title={`${workModel.provider}/${workModel.modelId}`}
+                      className="inline-flex items-center gap-1 text-[var(--text-secondary)] min-w-0 max-w-[180px] sm:max-w-[240px]"
+                    >
+                      <Cpu className="w-3 h-3 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
+                      <span className="truncate">{workModelLabel}</span>
+                    </span>
+                  )}
+                  {workThinking && (
+                    <span
+                      data-testid="handoff-thinking-badge"
+                      title={`${t('chat.handoff.thinkingPrefix')}${getThinkingLabel(workThinking)}`}
+                      className="inline-flex items-center gap-1 text-[var(--text-secondary)] shrink-0"
+                    >
+                      <Sparkles className="w-3 h-3 text-[var(--accent-brand)] shrink-0" aria-hidden="true" />
+                      <span>{formatThinkingLabel(workThinking)}</span>
+                    </span>
+                  )}
+                  {workContext && (
+                    <span
+                      data-testid="handoff-context-badge"
+                      title={workContext.title}
+                      className={`inline-flex items-center gap-1 tabular-nums shrink-0 ${workContextBadgeToneClass(workContext.tone)}`}
+                    >
+                      <Gauge className="w-3 h-3 shrink-0" aria-hidden="true" />
+                      <span>{workContext.label}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="min-w-0 max-w-full break-words">
+                <span>
+                  {t('chat.handoff.taskBadgePrefix')}{current.id.slice(0, 12)}
+                  {current.title ? ` · ${current.title}` : ''}
+                </span>
+                {elapsedActive && elapsedLabel ? (
+                  <span data-testid="work-detail-elapsed" className="tabular-nums whitespace-nowrap">
+                    {' · '}
+                    {elapsedLabel}
+                  </span>
+                ) : null}
+              </div>
+            </div>
           </div>
 
           {/* 控制台主体 = 一条完整会话时间线：更早一轮的历史 -> 本轮开始 -> 本轮 Spec -> 工具 / 产出 / 纠偏 -> 终态结论 */}
