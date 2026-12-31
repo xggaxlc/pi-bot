@@ -39,6 +39,7 @@ import {
   ACP_ELICITATION_COMPLETE,
 } from './elicitation-handler.js';
 import { resolveWorkingDir } from './usage-cli.js';
+import type { AcpSessionModeState } from './manager/session-mode.js';
 
 export { resolveWorkingDir, runUsageCliCommand } from './usage-cli.js';
 
@@ -109,6 +110,8 @@ export interface WarmSessionEntry {
   permissionMode: AcpPermissionMode;
   /** Launch-time CLI permission key (e.g. `codex:agent-full-access`, `codebuddy:plan`, or `''`). */
   launchPermissionKey?: string;
+  /** Tracked session mode state for Claude ACP engines (`cc-remote` / `claude-agent-acp`). */
+  sessionModeState?: AcpSessionModeState;
 }
 
 export interface SpawnedConnection {

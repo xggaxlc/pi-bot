@@ -83,7 +83,7 @@ const PRESET_OPTIONS: PresetOption[] = [
     badge: '免审批',
     badgeTone: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25',
     icon: ShieldAlert,
-    description: '默认免审批，允许个别 Bot 单独收紧；secrets/ 目录与删除保护等硬红线仍受保护。',
+    description: '默认免审批，允许个别 Bot 单独收紧；平台自身工具仍受 secrets/ 与删除保护等硬红线保护，外部智能体引擎在 YOLO 下可能直接执行自带工具，不再逐次经过平台检查。',
   },
 ];
 

@@ -250,7 +250,7 @@ export const enSettingsCore = {
   'settings.security.presetStandardDesc': 'Allows routine dev work, blocks outside writes, and requires approval for risky commands (rm -rf, sudo, force push, etc.).',
   'settings.security.presetOpenTitle': 'YOLO',
   'settings.security.presetOpenBadge': 'No prompt',
-  'settings.security.presetOpenDesc': 'No approval prompts by default (bots can tighten individually); secrets/ and delete guards remain protected.',
+  'settings.security.presetOpenDesc': 'No approval prompts by default (bots can tighten individually). Platform tools keep secrets/ and delete guards enforced; external agent engines in YOLO may run built-in tools directly without per-call platform checks.',
   'settings.security.bgAutoLabel': 'Auto-allow (YOLO)',
   'settings.security.bgAutoBadge': 'Recommended',
   'settings.security.bgAutoDesc': 'Subagents and cross-bot tasks run without prompts; secrets/, explicit deny, and hard confirmations stay guarded.',

@@ -36,6 +36,14 @@ export function isCodeBuddyAcpCommand(command: string): boolean {
   return base === 'codebuddy';
 }
 
+export function isClaudeAcpCommand(command: string): boolean {
+  const base = path
+    .basename(command.trim())
+    .replace(/\.(exe|cmd|bat)$/i, '')
+    .toLowerCase();
+  return base === 'cc-remote' || base === 'claude-agent-acp';
+}
+
 /**
  * CodeBuddy Code CLI `--permission-mode` 接受的六种模式。
  */

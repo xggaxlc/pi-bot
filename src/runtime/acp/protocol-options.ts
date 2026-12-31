@@ -41,7 +41,15 @@ export interface AcpTimeoutPartialProgress {
 }
 
 export class AcpClientError extends Error {
-  readonly code: 'not_found' | 'disabled' | 'auth_required' | 'timeout' | 'cancelled' | 'invalid_model' | 'runtime';
+  readonly code:
+    | 'not_found'
+    | 'disabled'
+    | 'auth_required'
+    | 'timeout'
+    | 'cancelled'
+    | 'invalid_model'
+    | 'permission_mode'
+    | 'runtime';
   readonly partial?: AcpTimeoutPartialProgress;
 
   constructor(
@@ -560,6 +568,12 @@ export function supportsSteering(init: InitializeResponse): boolean {
   if (asPlainObject(rootMeta?.steering)?.supported === true) return true;
   const capMeta = asPlainObject(init.agentCapabilities?._meta);
   return asPlainObject(capMeta?.steering)?.supported === true;
+}
+
+/** Detect Claude ACP engines (`claude-agent-acp` / `cc-remote`) from `initialize.agentInfo`. */
+export function isClaudeAcpInit(init: InitializeResponse): boolean {
+  const infoText = `${init.agentInfo?.name ?? ''} ${init.agentInfo?.title ?? ''}`;
+  return /claude-agent-acp|\bcc-remote\b/i.test(infoText);
 }
 
 /** `claude-agent-acp` / `cc-remote` report per-turn (not session-cumulative) usage in `PromptResponse.usage`. */

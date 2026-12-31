@@ -252,7 +252,7 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.security.presetStandardDesc': '常規開發放行，工作區外寫入拒絕，高危命令（如 rm -rf、sudo、force push 等）需審批。平衡安全與效率。',
   'settings.security.presetOpenTitle': 'YOLO',
   'settings.security.presetOpenBadge': '免審批',
-  'settings.security.presetOpenDesc': '預設免審批，允許個別 Bot 單獨收緊；secrets/ 目錄與刪除保護等硬紅線仍受保護。',
+  'settings.security.presetOpenDesc': '預設免審批，允許個別 Bot 單獨收緊；平台自身工具仍受 secrets/ 與刪除保護等硬紅線保護，外部智能體引擎在 YOLO 下可能直接執行自帶工具，不再逐次經過平台檢查。',
   'settings.security.bgAutoLabel': '自動放行（YOLO）',
   'settings.security.bgAutoBadge': '推薦',
   'settings.security.bgAutoDesc': '分身與跨 Bot 任務免彈窗直接執行；secrets/、顯式 deny 與高危確認仍受保護，排程任務無人工互動。',

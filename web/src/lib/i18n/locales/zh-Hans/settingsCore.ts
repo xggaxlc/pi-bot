@@ -252,7 +252,7 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.security.presetStandardDesc': '常规开发放行，工作区外写入拒绝，高危命令（如 rm -rf、sudo、force push 等）需审批。平衡安全与效率。',
   'settings.security.presetOpenTitle': 'YOLO',
   'settings.security.presetOpenBadge': '免审批',
-  'settings.security.presetOpenDesc': '默认免审批，允许个别 Bot 单独收紧；secrets/ 目录与删除保护等硬红线仍受保护。',
+  'settings.security.presetOpenDesc': '默认免审批，允许个别 Bot 单独收紧；平台自身工具仍受 secrets/ 与删除保护等硬红线保护，外部智能体引擎在 YOLO 下可能直接执行自带工具，不再逐次经过平台检查。',
   'settings.security.bgAutoLabel': '自动放行（YOLO）',
   'settings.security.bgAutoBadge': '推荐',
   'settings.security.bgAutoDesc': '分身与跨 Bot 任务免弹窗直接执行；secrets/、显式 deny 与高危确认仍受保护，定时任务无人工交互。',
