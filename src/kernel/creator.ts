@@ -122,7 +122,7 @@ export class KernelPluginCreatorService {
     this.githubFetch = options.githubFetch;
     this.githubTimeoutMs = options.githubTimeoutMs;
     this.now = options.now ?? (() => Date.now());
-    this.updates = new KernelPluginUpdateService({ kernel: this.kernel, draftsDir: this.draftsDir, githubFetch: this.githubFetch, githubTimeoutMs: this.githubTimeoutMs, updateCheckTtlMs: options.updateCheckTtlMs, now: this.now });
+    this.updates = new KernelPluginUpdateService({ kernel: this.kernel, githubFetch: this.githubFetch, githubTimeoutMs: this.githubTimeoutMs, updateCheckTtlMs: options.updateCheckTtlMs, now: this.now });
   }
 
   catalog(): KernelPluginCatalogResponse {

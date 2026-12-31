@@ -108,7 +108,6 @@ interface CachedLatest {
 
 export interface KernelPluginUpdateServiceOptions {
   kernel: PluginKernel;
-  draftsDir?: string;
   githubFetch?: typeof fetch;
   githubTimeoutMs?: number;
   updateCheckTtlMs?: number;

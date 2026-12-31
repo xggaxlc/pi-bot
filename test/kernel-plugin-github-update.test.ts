@@ -41,6 +41,7 @@ function buildRefsAdvertisement(
   branch = 'main',
   tags: Record<string, string> = {},
   branches: Record<string, string> = {},
+  peeledTags: Record<string, string> = {},
 ): Buffer {
   const parts: Buffer[] = [
     pkt('# service=git-upload-pack\n'),
@@ -53,6 +54,8 @@ function buildRefsAdvertisement(
   }
   for (const [name, sha] of Object.entries(tags)) {
     parts.push(pkt(`${sha} refs/tags/${name}\n`));
+    const peeled = peeledTags[name];
+    if (peeled) parts.push(pkt(`${peeled} refs/tags/${name}^{}\n`));
   }
   parts.push(Buffer.from('0000', 'ascii'));
   return Buffer.concat(parts);
@@ -97,6 +100,8 @@ interface MockRepo {
   tags?: Record<string, string>;
   /** Extra advertised branches (branch name → commit sha). */
   branches?: Record<string, string>;
+  /** Peeled `^{}` commit SHA for annotated tags (tag name → peeled commit sha). */
+  peeledTags?: Record<string, string>;
   /** Advertised default branch name (defaults to `main`). */
   branch?: string;
   refsStatus?: number;
@@ -114,7 +119,7 @@ function makeGitHubMock(initial: Record<string, MockRepo>) {
       if (!repo) return new Response('not found', { status: 404 });
       if (repo.refsStatus) return new Response('error', { status: repo.refsStatus });
       return new Response(
-        new Uint8Array(buildRefsAdvertisement(repo.branch ?? 'main', repo.tags, repo.branches)),
+        new Uint8Array(buildRefsAdvertisement(repo.branch ?? 'main', repo.tags, repo.branches, repo.peeledTags)),
         { status: 200 },
       );
     }
@@ -198,6 +203,18 @@ async function request(
 
 function sidecarPath(draftsDir: string, id: string): string {
   return path.join(draftsDir, `.source-${id}.json`);
+}
+
+function listUpdateTempStagingDirs(id?: string): string[] {
+  const prefix = id ? `pibot-plugin-update-${id}-` : 'pibot-plugin-update-';
+  return fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(prefix)).sort();
+}
+
+function listLiveTempDirs(pluginsDir: string): string[] {
+  return fs
+    .readdirSync(pluginsDir)
+    .filter((name) => name.startsWith('.staging-') || name.startsWith('.nm-hold-'))
+    .sort();
 }
 
 describe('kernel_plugin_registry source_url migration', () => {
@@ -1179,6 +1196,29 @@ describe('updateFromGithub', () => {
       assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-update'), 'utf8'), draftBefore.sidecar);
       assert.deepEqual(fs.readdirSync(env.draftsDir).sort(), draftBefore.entries);
       assert.equal(env.kernel.getPlugin('gh-update')?.version, '0.2.0');
+      assert.deepEqual(listUpdateTempStagingDirs('gh-update'), []);
+      assert.deepEqual(listLiveTempDirs(env.pluginsDir), []);
+
+      // 1b. expectedId mismatch also leaves the SAME-ID draft and its sidecar untouched, with no temp dir left.
+      const tag040 = tagSha(0x41);
+      mock.repos.set('acme/demo', {
+        zip: pluginZip('demo', 'gh-update', '0.2.0'),
+        tags: { 'v0.4.0': tag040 },
+        zipsByCommit: { [tag040]: pluginZip('demo', 'other-id', '0.4.0', tag040) },
+      });
+      const mismatch = await env.creator.updateFromGithub('gh-update');
+      assert.equal(mismatch.ok, false);
+      assert.equal(mismatch.updated, false);
+      assert.equal(mismatch.code, 'plugin_id_mismatch');
+      assert.equal(mismatch.backupId, undefined);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftBefore.manifest);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'index.ts'), 'utf8'), draftBefore.entry);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftBefore.notes);
+      assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-update'), 'utf8'), draftBefore.sidecar);
+      assert.deepEqual(fs.readdirSync(env.draftsDir).sort(), draftBefore.entries);
+      assert.equal(env.creator.listBackups('gh-update').length, 0);
+      assert.deepEqual(listUpdateTempStagingDirs('gh-update'), []);
+      assert.deepEqual(listLiveTempDirs(env.pluginsDir), []);
 
       // 2. Successful update upgrades live to 0.3.0 and records sourceUrl while leaving the draft untouched.
       mock.repos.set('acme/demo', {
@@ -1197,7 +1237,87 @@ describe('updateFromGithub', () => {
       assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftBefore.notes);
       assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-update'), 'utf8'), draftBefore.sidecar);
       assert.deepEqual(fs.readdirSync(env.draftsDir).sort(), draftBefore.entries);
+      assert.deepEqual(listUpdateTempStagingDirs('gh-update'), []);
+      assert.deepEqual(listLiveTempDirs(env.pluginsDir), []);
     } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('cleans isolated temp staging directories on thrown validation/apply errors and preserves drafts (#1250)', async () => {
+    const tag030 = tagSha(0x32);
+    const mock = makeGitHubMock({
+      'acme/demo': {
+        zip: pluginZip('demo', 'gh-tmpclean', '0.2.0'),
+        tags: { 'v0.3.0': tag030 },
+        zipsByCommit: { [tag030]: pluginZip('demo', 'gh-tmpclean', '0.3.0', tag030) },
+      },
+    });
+    const env = makeEnv({ fetchImpl: mock.fetchImpl });
+    const origValidate = env.creator.validateDirectory.bind(env.creator);
+    const origReload = env.kernel.reloadPluginUnlocked.bind(env.kernel);
+    try {
+      await env.kernel.start();
+      assert.equal((await env.creator.importPackageFromGitHub('https://github.com/acme/demo')).ok, true);
+      assert.equal((await env.creator.applyDraft({ id: 'gh-tmpclean' })).ok, true);
+
+      assert.equal((await env.creator.saveDraft({
+        id: 'gh-tmpclean',
+        files: {
+          'plugin.json': pluginManifest('gh-tmpclean', '0.2.5'),
+          'index.ts': PLUGIN_ENTRY,
+          'notes.txt': 'draft survives thrown errors',
+        },
+        replaceAll: true,
+      })).ok, true);
+      writeDraftSource(env.draftsDir, 'gh-tmpclean', 'https://github.com/acme/draft-fork');
+      const draftDir = path.join(env.draftsDir, 'gh-tmpclean');
+      const draftManifestBefore = fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8');
+      const draftNotesBefore = fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8');
+      const sidecarBefore = fs.readFileSync(sidecarPath(env.draftsDir, 'gh-tmpclean'), 'utf8');
+
+      // 1. Exception thrown by validateDirectory → finally removes the os.tmpdir() staging directory.
+      env.creator.validateDirectory = async () => {
+        throw new Error('injected validateDirectory failure');
+      };
+      await assert.rejects(env.creator.updateFromGithub('gh-tmpclean'), /injected validateDirectory failure/);
+      assert.deepEqual(listUpdateTempStagingDirs('gh-tmpclean'), []);
+      assert.deepEqual(listLiveTempDirs(env.pluginsDir), []);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftManifestBefore);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftNotesBefore);
+      assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-tmpclean'), 'utf8'), sidecarBefore);
+      assert.equal(env.kernel.getPlugin('gh-tmpclean')?.version, '0.2.0');
+
+      // 2. Exception thrown during reload after swap → live restored, temp dirs cleaned, draft intact.
+      env.creator.validateDirectory = origValidate;
+      env.kernel.reloadPluginUnlocked = async (pluginId: string) => {
+        throw new Error(`injected reload failure for ${pluginId}`);
+      };
+      await assert.rejects(env.creator.updateFromGithub('gh-tmpclean'), /injected reload failure/);
+      assert.deepEqual(listUpdateTempStagingDirs('gh-tmpclean'), []);
+      assert.deepEqual(listLiveTempDirs(env.pluginsDir), []);
+      const liveManifest = JSON.parse(
+        fs.readFileSync(path.join(env.pluginsDir, 'gh-tmpclean', 'plugin.json'), 'utf8'),
+      ) as { version: string };
+      assert.equal(liveManifest.version, '0.2.0');
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftManifestBefore);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftNotesBefore);
+      assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-tmpclean'), 'utf8'), sidecarBefore);
+
+      // Route catches the thrown apply error and reports failure without a false backupId hint.
+      const res = await request(env.app, 'POST', '/api/kernel-plugins/gh-tmpclean/update-from-github');
+      assert.equal(res.status, 400);
+      const body = (await res.json()) as { ok: boolean; updated: boolean; code?: string; backupId?: string; error?: string };
+      assert.equal(body.ok, false);
+      assert.equal(body.updated, false);
+      assert.equal(body.backupId, undefined);
+      assert.match(body.error ?? '', /injected reload failure/);
+      assert.deepEqual(listUpdateTempStagingDirs('gh-tmpclean'), []);
+      assert.deepEqual(listLiveTempDirs(env.pluginsDir), []);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftManifestBefore);
+    } finally {
+      env.creator.validateDirectory = origValidate;
+      env.kernel.reloadPluginUnlocked = origReload;
       await env.kernel.stop();
     }
   });
@@ -1245,6 +1365,46 @@ describe('updateFromGithub', () => {
     }
   });
 
+  it('downloads the peeled commit of an annotated tag rather than the tag object SHA or branch (#1251)', async () => {
+    const tagObjectSha = tagSha(0x301);
+    const peeledCommit = tagSha(0x302);
+    const branchCommit = tagSha(0x303);
+    const mock = makeGitHubMock({
+      'acme/annotated': {
+        zip: pluginZip('annotated', 'gh-annotated', '0.2.0'),
+        tags: { 'v0.7.0': tagObjectSha },
+        peeledTags: { 'v0.7.0': peeledCommit },
+        branches: { 'v0.7.0': branchCommit },
+        zipsByCommit: {
+          [peeledCommit]: pluginZip('annotated', 'gh-annotated', '0.7.0', peeledCommit),
+          [tagObjectSha]: pluginZip('annotated', 'gh-annotated', '0.5.0', tagObjectSha),
+          [branchCommit]: pluginZip('annotated', 'gh-annotated', '0.9.0', branchCommit),
+        },
+      },
+    });
+    const env = makeEnv({ fetchImpl: mock.fetchImpl });
+    try {
+      await env.kernel.start();
+      const sourceUrl = 'https://github.com/acme/annotated';
+      assert.equal((await env.creator.importPackageFromGitHub(sourceUrl)).ok, true);
+      assert.equal((await env.creator.applyDraft({ id: 'gh-annotated' })).ok, true);
+
+      const before = mock.calls.length;
+      const result = await env.creator.updateFromGithub('gh-annotated');
+      assert.equal(result.ok, true);
+      assert.equal(result.updated, true);
+      assert.equal(result.version, '0.7.0');
+      // Exactly one refs snapshot fetch + archive download by the peeled commit SHA.
+      assert.deepEqual(mock.calls.slice(before), [
+        'https://github.com/acme/annotated/info/refs?service=git-upload-pack',
+        `https://codeload.github.com/acme/annotated/zip/${peeledCommit}`,
+      ]);
+      assert.equal(env.kernel.db.getRegistry('gh-annotated')?.sourceUrl, sourceUrl);
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
   it('rejects downgrade and same-version packages when repo tag disagrees with plugin manifest (#1252)', async () => {
     const tag200 = tagSha(0x200);
     const tag150 = tagSha(0x150);
@@ -1265,19 +1425,59 @@ describe('updateFromGithub', () => {
       assert.equal((await env.creator.applyDraft({ id: 'gh-mono' })).ok, true);
       const regBefore = structuredClone(env.kernel.db.getRegistry('gh-mono'));
 
+      // Pre-seed a user draft for the same ID: version rejection must happen before replacing it too.
+      assert.equal((await env.creator.saveDraft({
+        id: 'gh-mono',
+        files: {
+          'plugin.json': pluginManifest('gh-mono', '1.4.0'),
+          'index.ts': PLUGIN_ENTRY,
+          'notes.txt': 'mono user draft',
+        },
+        replaceAll: true,
+      })).ok, true);
+      writeDraftSource(env.draftsDir, 'gh-mono', 'https://github.com/acme/mono-draft');
+      const draftDir = path.join(env.draftsDir, 'gh-mono');
+      const draftManifestBefore = fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8');
+      const draftNotesBefore = fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8');
+      const sidecarBefore = fs.readFileSync(sidecarPath(env.draftsDir, 'gh-mono'), 'utf8');
+      const liveManifestPath = path.join(env.pluginsDir, 'gh-mono', 'plugin.json');
+      const liveManifestBefore = fs.readFileSync(liveManifestPath, 'utf8');
+      const assertRejectedCleanly = (
+        result: { ok: boolean; updated: boolean; code?: string; backupId?: string; error?: string },
+        expectedLiveRaw = liveManifestBefore,
+      ) => {
+        assert.equal(result.ok, false);
+        assert.equal(result.updated, false);
+        assert.equal(result.code, 'version_not_newer');
+        assert.equal(result.backupId, undefined);
+        assert.equal(env.kernel.getPlugin('gh-mono')?.version, '1.5.0');
+        assert.equal(fs.readFileSync(liveManifestPath, 'utf8'), expectedLiveRaw);
+        assert.equal(fs.existsSync(path.join(env.backupsDir, 'gh-mono')), false, 'no backup dir written before version check');
+        assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftManifestBefore);
+        assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftNotesBefore);
+        assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-mono'), 'utf8'), sidecarBefore);
+        assert.deepEqual(listUpdateTempStagingDirs('gh-mono'), []);
+      };
+
       // 1. Highest tag is v2.0.0, but subdir plugin.json is 1.2.0 (< installed 1.5.0) → reject downgrade.
       const downgrade = await env.creator.updateFromGithub('gh-mono');
-      assert.equal(downgrade.ok, false);
-      assert.equal(downgrade.updated, false);
-      assert.equal(downgrade.code, 'version_not_newer');
-      assert.equal(downgrade.backupId, undefined);
+      assertRejectedCleanly(downgrade);
       assert.match(downgrade.error ?? '', /仓库标签版本.*v2\.0\.0.*不一致/);
       assert.match(downgrade.error ?? '', /不执行降级/);
       assert.match(downgrade.error ?? '', /1\.5\.0/);
       assert.match(downgrade.error ?? '', /1\.2\.0/);
-      assert.equal(env.kernel.getPlugin('gh-mono')?.version, '1.5.0');
-      assert.equal(env.creator.listBackups('gh-mono').length, 0);
       assert.deepEqual(env.kernel.db.getRegistry('gh-mono'), regBefore);
+
+      // Route returns HTTP 400 with structured version_not_newer body (no backupId / plugin payload).
+      const routeRes = await request(env.app, 'POST', '/api/kernel-plugins/gh-mono/update-from-github');
+      assert.equal(routeRes.status, 400);
+      const routeBody = (await routeRes.json()) as {
+        ok: boolean; updated: boolean; code?: string; backupId?: string; plugin?: unknown; error?: string; errors?: string[];
+      };
+      assertRejectedCleanly(routeBody);
+      assert.equal(routeBody.plugin, undefined);
+      assert.equal(routeBody.error, routeBody.errors?.[0]);
+      assert.match(routeBody.error ?? '', /仓库标签版本.*v2\.0\.0.*不一致/);
 
       // 2. Highest tag is v2.0.0, but subdir plugin.json is 1.5.0 (== installed 1.5.0) → reject.
       mock.repos.set('acme/mono', {
@@ -1286,13 +1486,8 @@ describe('updateFromGithub', () => {
         zipsByCommit: { [tag200]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0', tag200) },
       });
       const sameMismatch = await env.creator.updateFromGithub('gh-mono');
-      assert.equal(sameMismatch.ok, false);
-      assert.equal(sameMismatch.updated, false);
-      assert.equal(sameMismatch.code, 'version_not_newer');
-      assert.equal(sameMismatch.backupId, undefined);
+      assertRejectedCleanly(sameMismatch);
       assert.match(sameMismatch.error ?? '', /仓库标签版本.*v2\.0\.0.*不一致/);
-      assert.equal(env.kernel.getPlugin('gh-mono')?.version, '1.5.0');
-      assert.equal(env.creator.listBackups('gh-mono').length, 0);
 
       // 3. Matching tag v1.5.0 with plugin.json 1.5.0 → also reject as same version.
       mock.repos.set('acme/mono', {
@@ -1301,13 +1496,33 @@ describe('updateFromGithub', () => {
         zipsByCommit: { [tag150]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0', tag150) },
       });
       const sameExact = await env.creator.updateFromGithub('gh-mono');
-      assert.equal(sameExact.ok, false);
-      assert.equal(sameExact.updated, false);
-      assert.equal(sameExact.code, 'version_not_newer');
-      assert.equal(sameExact.backupId, undefined);
-      assert.equal(env.creator.listBackups('gh-mono').length, 0);
+      assertRejectedCleanly(sameExact);
 
-      // 4. Genuinely higher version (2.0.0 > 1.5.0) updates normally.
+      // 3b. Non-x.y.z package version (allowed by manifest schema) cannot be verified → reject before writes.
+      mock.repos.set('acme/mono', {
+        zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
+        tags: { 'v2.0.0': tag200 },
+        zipsByCommit: { [tag200]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '2.0-beta', tag200) },
+      });
+      const nonSemverPkg = await env.creator.updateFromGithub('gh-mono');
+      assertRejectedCleanly(nonSemverPkg);
+      assert.match(nonSemverPkg.error ?? '', /x\.y\.z/);
+      assert.match(nonSemverPkg.error ?? '', /2\.0-beta/);
+
+      // 3c. Non-x.y.z on-disk live version (read from live plugin.json) cannot be verified → reject before writes.
+      mock.repos.set('acme/mono', {
+        zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
+        tags: { 'v2.0.0': tag200 },
+        zipsByCommit: { [tag200]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '2.0.0', tag200) },
+      });
+      fs.writeFileSync(liveManifestPath, pluginManifest('gh-mono', '1.5'));
+      const nonSemverCurrent = await env.creator.updateFromGithub('gh-mono');
+      assertRejectedCleanly(nonSemverCurrent, pluginManifest('gh-mono', '1.5'));
+      assert.equal(JSON.parse(fs.readFileSync(liveManifestPath, 'utf8')).version, '1.5');
+      assert.match(nonSemverCurrent.error ?? '', /x\.y\.z/);
+      fs.writeFileSync(liveManifestPath, liveManifestBefore);
+
+      // 4. Genuinely higher version (2.0.0 > 1.5.0) updates normally while user draft remains untouched.
       mock.repos.set('acme/mono', {
         zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
         tags: { 'v2.0.0': tag200 },
@@ -1320,6 +1535,10 @@ describe('updateFromGithub', () => {
       assert.ok(upgraded.backupId);
       assert.equal(env.kernel.getPlugin('gh-mono')?.version, '2.0.0');
       assert.equal(env.creator.listBackups('gh-mono').length, 1);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftManifestBefore);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftNotesBefore);
+      assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-mono'), 'utf8'), sidecarBefore);
+      assert.deepEqual(listUpdateTempStagingDirs('gh-mono'), []);
     } finally {
       await env.kernel.stop();
     }

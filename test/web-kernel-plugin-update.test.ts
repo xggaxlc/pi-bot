@@ -512,6 +512,179 @@ test('KernelPluginsSection update failure refreshes the list, keeps backend erro
   }
 });
 
+test('KernelPluginsSection drops stale in-flight update checks after failed update swaps version (#1253)', async (t) => {
+  const prevLocale = getActiveLocale();
+  setLocalePreference('zh-Hans');
+  t.after(() => setLocalePreference(prevLocale));
+
+  const prevFetch = globalThis.fetch;
+  const prevSync = kernelClientPluginLoader.sync;
+  kernelClientPluginLoader.sync = async () => {};
+
+  const sourceUrl = 'https://github.com/acme/gh-upd';
+  let serverVersion = '1.0.0';
+  let updatesGets = 0;
+  let resolveInflightUpdates: ((res: Response) => void) | null = null;
+  let resolveUpdatePost: ((res: Response) => void) | null = null;
+
+  const pluginList = () => [makePlugin('gh-upd', { sourceUrl, version: serverVersion })];
+
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = typeof input === 'string' ? input : input.url;
+    const method = (init?.method ?? 'GET').toUpperCase();
+    if (method === 'GET' && url === '/api/kernel-plugins') {
+      return jsonResponse({ plugins: pluginList(), services: [], safeMode: false });
+    }
+    if (method === 'GET' && url.startsWith('/api/kernel-plugins/updates')) {
+      updatesGets += 1;
+      if (updatesGets === 1) {
+        return jsonResponse({ updates: [updateCheck('gh-upd', { sourceUrl, latestVersion: '2.0.0', hasUpdate: true })] });
+      }
+      if (updatesGets === 2) {
+        return new Promise<Response>((resolve) => {
+          resolveInflightUpdates = resolve;
+        });
+      }
+      return jsonResponse({ updates: [] });
+    }
+    if (method === 'POST' && url === '/api/kernel-plugins/reload') {
+      return jsonResponse({ ok: true, plugins: pluginList(), services: [], safeMode: false });
+    }
+    if (method === 'POST' && url === '/api/kernel-plugins/gh-upd/update-from-github') {
+      return new Promise<Response>((resolve) => {
+        resolveUpdatePost = resolve;
+      });
+    }
+    throw new Error(`Unexpected fetch: ${method} ${url}`);
+  }) as typeof fetch;
+
+  let tree: any;
+  try {
+    await act(async () => {
+      tree = create(h(KernelPluginsSection, { bots: [] }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const updateBtn = () =>
+      tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-update'] === 'gh-upd');
+    const updateBadge = () =>
+      tree.root.findAll((n: any) => n.props?.['data-kernel-plugin-update-badge'] === 'gh-upd')[0];
+    const rescanBtn = () =>
+      tree.root.findAllByType('button').find((b: any) => b.props['aria-label'] === '重新扫描内核插件');
+
+    assert.ok(updateBtn(), 'initial update button must render');
+    assert.ok(updateBadge(), 'initial update badge must render');
+
+    // Start one-click update (POST stays pending).
+    await act(async () => {
+      updateBtn()!.props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    assert.ok(resolveUpdatePost, 'update POST must be in flight');
+
+    // While update is in flight, trigger rescan → starts a second, still-pending update check.
+    await act(async () => {
+      rescanBtn()!.props.onClick();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(updatesGets, 2, 'rescan must start a second update check');
+    assert.ok(resolveInflightUpdates, 'second update check must be in flight');
+
+    // Update fails after swapping live files to 2.0.0 (400 + backupId).
+    serverVersion = '2.0.0';
+    await act(async () => {
+      resolveUpdatePost!(
+        jsonResponse(
+          {
+            ok: false,
+            id: 'gh-upd',
+            updated: false,
+            backupId: 'bk-inflight',
+            error: '客户端包加载失败: syntax error',
+            errors: ['客户端包加载失败: syntax error'],
+            code: 'client_bundle_failed',
+          },
+          400,
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    assert.equal(updatesGets, 2, 'failure refresh must not start a new update check');
+    let text = textOf(tree.toJSON());
+    assert.ok(text.includes('gh-upd@2.0.0'), `card must show refreshed 2.0.0: ${text}`);
+    assert.ok(text.includes('客户端包加载失败: syntax error'), `failure error kept: ${text}`);
+    assert.ok(text.includes('旧版本已备份，可用「回滚」恢复旧版本'), `rollback hint kept: ${text}`);
+    assert.equal(updateBtn(), undefined, 'update button gone after version change');
+    assert.equal(updateBadge(), undefined, 'update badge gone after version change');
+
+    // Late response of the pre-existing in-flight check (computed against old 1.0.0) must not resurrect it.
+    await act(async () => {
+      resolveInflightUpdates!(
+        jsonResponse({
+          updates: [updateCheck('gh-upd', { sourceUrl, currentVersion: '1.0.0', latestVersion: '2.0.0', hasUpdate: true })],
+        }),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    text = textOf(tree.toJSON());
+    assert.equal(updateBtn(), undefined, 'late stale check must not restore update button');
+    assert.equal(updateBadge(), undefined, 'late stale check must not restore update badge');
+    assert.ok(text.includes('客户端包加载失败: syntax error'), 'failure error still shown after late check');
+    assert.ok(text.includes('旧版本已备份，可用「回滚」恢复旧版本'), 'rollback hint still shown after late check');
+
+    // Control: version_not_newer rejection without live version change shows mismatch text, never shows
+    // rollback hint, and keeps the still-valid 2.0.0 update entry.
+    await act(async () => {
+      tree.unmount();
+    });
+    serverVersion = '1.0.0';
+    updatesGets = 0;
+    resolveUpdatePost = null;
+    await act(async () => {
+      tree = create(h(KernelPluginsSection, { bots: [] }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.ok(updateBtn(), 'fresh mount at 1.0.0 shows update button');
+    await act(async () => {
+      updateBtn()!.props.onClick();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    assert.ok(resolveUpdatePost, 'second update POST in flight');
+    await act(async () => {
+      resolveUpdatePost!(
+        jsonResponse(
+          {
+            ok: false,
+            id: 'gh-upd',
+            updated: false,
+            code: 'version_not_newer',
+            error: '仓库标签版本（v2.0.0）与实际插件版本不一致，不执行降级（当前 1.0.0，包内 1.2.0）',
+            errors: ['仓库标签版本（v2.0.0）与实际插件版本不一致，不执行降级（当前 1.0.0，包内 1.2.0）'],
+          },
+          400,
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    text = textOf(tree.toJSON());
+    assert.ok(text.includes('gh-upd@1.0.0'), `live version unchanged: ${text}`);
+    assert.ok(text.includes('仓库标签版本（v2.0.0）与实际插件版本不一致'), `version_not_newer message shown: ${text}`);
+    assert.equal(text.includes('旧版本已备份'), false, 'no rollback hint without backupId');
+    assert.equal(updatesGets, 1, 'version_not_newer failure must skip update re-check');
+    assert.ok(updateBtn(), 'update entry stays when version did not change');
+  } finally {
+    await act(async () => {
+      tree?.unmount();
+    });
+    globalThis.fetch = prevFetch;
+    kernelClientPluginLoader.sync = prevSync;
+  }
+});
+
 test('KernelPluginsSection update-check failure stays silent and does not block the plugin list', async (t) => {
   const prevLocale = getActiveLocale();
   setLocalePreference('zh-Hans');
