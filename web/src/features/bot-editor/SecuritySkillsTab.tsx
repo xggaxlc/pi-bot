@@ -107,6 +107,29 @@ export const SecuritySkillsTab: React.FC<SecuritySkillsTabProps> = ({
 
           <label
             className={`flex items-start gap-2 rounded-[var(--radius-md)] border p-3 cursor-pointer transition-colors ${
+              securityPreset === 'readonly'
+                ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'
+            }`}
+          >
+            <input
+              type="radio"
+              name="botSecurityPreset"
+              value="readonly"
+              className="mt-0.5 accent-[var(--accent-brand)] shrink-0"
+              checked={securityPreset === 'readonly'}
+              onChange={() => onSecurityPresetChange('readonly')}
+            />
+            <span className="min-w-0">
+              <span className="block font-medium text-[var(--text-primary)]">{t('dialogs.botEditor.secReadonly')}</span>
+              <span className="block text-[11px] text-[var(--text-muted)] leading-relaxed mt-0.5">
+                {t('dialogs.botEditor.secReadonlyDesc')}
+              </span>
+            </span>
+          </label>
+
+          <label
+            className={`flex items-start gap-2 rounded-[var(--radius-md)] border p-3 cursor-pointer transition-colors ${
               securityPreset === 'strict'
                 ? 'border-[color-mix(in_srgb,var(--accent-brand)_50%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand-soft)_50%,transparent)]'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]'

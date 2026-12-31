@@ -5,7 +5,7 @@ import type { Hono } from 'hono';
 import { bool, num, obj, oneOf, opt, union, unknown } from '@earendil-works/pi-schema';
 import { effectiveCompaction, loadCompactionSettings, parseCompactionOverride } from '../domain/compaction.js';
 import type { CompactionPolicy } from '../domain/compaction.js';
-import { effectiveRules, loadSecurityPolicy, SECURITY_PRESETS } from '../domain/security.js';
+import { effectiveRules, loadSecurityPolicy, SECURITY_PRESET_LIST, SECURITY_PRESETS } from '../domain/security.js';
 import { readModelCompaction, resolveSettings, SETTINGS, getSpec } from '../domain/settings.js';
 import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/uploads-trash.js';
 import { createLogger } from '../log.js';
@@ -44,7 +44,7 @@ const updateBotSettingsSchema = obj(
 
 const updateSecuritySchema = obj(
   {
-    preset: oneOf(['strict', 'standard', 'open'] as const),
+    preset: oneOf(SECURITY_PRESET_LIST),
     backgroundApproval: opt(oneOf(['auto_allow', 'ask', 'deny'] as const)),
   },
   { open: true },

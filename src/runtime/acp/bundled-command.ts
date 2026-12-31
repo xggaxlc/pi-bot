@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { AcpAgentConfig, AcpPermissionMode } from '../../contracts/acp.js';
+import type { SecurityPreset } from '../../contracts/settings.js';
 import { createLogger } from '../../log.js';
 
 const log = createLogger('acp-manager');
@@ -33,6 +34,14 @@ export function isCodeBuddyAcpCommand(command: string): boolean {
     .replace(/\.(exe|cmd|bat)$/i, '')
     .toLowerCase();
   return base === 'codebuddy';
+}
+
+export function isClaudeAcpCommand(command: string): boolean {
+  const base = path
+    .basename(command.trim())
+    .replace(/\.(exe|cmd|bat)$/i, '')
+    .toLowerCase();
+  return base === 'cc-remote' || base === 'claude-agent-acp';
 }
 
 /**
@@ -78,28 +87,38 @@ export function resolveCodeBuddyPermissionMode(
 }
 
 /**
- * 为 `codebuddy` 注入与平台 `permissionMode` 对齐的 `--permission-mode`，防止用户本机 `~/.codebuddy/settings.json`
- * 中的默认权限模式绕过平台管控或静默触发 AI `auto` 审批。
+ * When the ACP engine is configured to `follow_policy` (the default), align the CLI-level launch mode
+ * (Codex `INITIAL_AGENT_MODE`, CodeBuddy `--permission-mode`) to the Bot's effective security preset:
+ * - `readonly` → `read_only` (Codex `read-only`, CodeBuddy `plan`)
+ * - `open` (UI: `YOLO`) → `auto_allow` (Codex `agent-full-access`, CodeBuddy `bypassPermissions`)
+ * - `strict` / `standard` → `follow_policy` (Codex `workspace-write`, CodeBuddy `default`)
  *
- * 若用户已在 agent 级 `args` 显式传入 `-y` / `--dangerously-skip-permissions`，保持原样；若显式传入合法的
- * `--permission-mode <mode>` / `--permission-mode=<mode>` 则保留并 trim 规范化；传入非法值时告警并回退为平台映射。
+ * Non-`follow_policy` engine modes (`read_only` / `deny_all` ceilings or legacy overrides) always take precedence.
  */
-export function applyCodeBuddyAcpArgDefaults(
-  command: string,
-  args: readonly string[],
+export function resolveEffectiveAcpLaunchPermissionMode(
   permissionMode: AcpPermissionMode,
-): string[] {
-  if (!isCodeBuddyAcpCommand(command)) {
-    return [...args];
+  effectiveSecurityPreset?: SecurityPreset,
+  options?: { hasTightenedRules?: boolean },
+): AcpPermissionMode {
+  if (permissionMode !== 'follow_policy' || !effectiveSecurityPreset) {
+    return permissionMode;
   }
+  if (effectiveSecurityPreset === 'readonly') return 'read_only';
+  if (effectiveSecurityPreset === 'open' && !options?.hasTightenedRules) return 'auto_allow';
+  return 'follow_policy';
+}
+
+function inspectCodeBuddyPermissionArgs(args: readonly string[]): {
+  skipPermissions: boolean;
+  endOfOptionsIdx: number;
+  occurrences: Array<{ start: number; end: number; equalsForm: boolean; rawValue?: string }>;
+} {
   const endOfOptionsIdx = args.indexOf('--');
   const scanLimit = endOfOptionsIdx === -1 ? args.length : endOfOptionsIdx;
   const optionSlice = args.slice(0, scanLimit);
   if (optionSlice.includes('-y') || optionSlice.includes('--dangerously-skip-permissions')) {
-    return [...args];
+    return { skipPermissions: true, endOfOptionsIdx, occurrences: [] };
   }
-
-  const platformMode = resolveCodeBuddyPermissionMode(permissionMode);
   const occurrences: Array<{ start: number; end: number; equalsForm: boolean; rawValue?: string }> = [];
   for (let i = 0; i < scanLimit; i += 1) {
     const arg = args[i]!;
@@ -122,6 +141,59 @@ export function applyCodeBuddyAcpArgDefaults(
       });
     }
   }
+  return { skipPermissions: false, endOfOptionsIdx, occurrences };
+}
+
+/**
+ * Silent, log-free key representing the permission mode injected into a CLI's launch args/env.
+ * Returns `''` for CLIs where permission mode is enforced only via `session/request_permission`,
+ * so switching presets does not needlessly evict/respawn warm sessions.
+ */
+export function computeAcpLaunchPermissionKey(
+  config: Pick<AcpAgentConfig, 'command' | 'args' | 'env'>,
+  launchPermissionMode: AcpPermissionMode,
+): string {
+  if (isCodeBuddyAcpCommand(config.command)) {
+    const inspected = inspectCodeBuddyPermissionArgs(config.args ?? []);
+    if (inspected.skipPermissions) return 'codebuddy:skip-permissions';
+    const last = inspected.occurrences[inspected.occurrences.length - 1];
+    const trimmed = last?.rawValue?.trim() ?? '';
+    if (trimmed !== '' && isCodeBuddyPermissionMode(trimmed)) {
+      return `codebuddy:${trimmed}`;
+    }
+    return `codebuddy:${resolveCodeBuddyPermissionMode(launchPermissionMode)}`;
+  }
+  if (isCodexAcpCommand(config.command)) {
+    const explicit = config.env?.INITIAL_AGENT_MODE?.trim();
+    if (explicit && isCodexAgentMode(explicit)) {
+      return `codex:${explicit}`;
+    }
+    return `codex:${resolveCodexInitialAgentMode(launchPermissionMode)}`;
+  }
+  return '';
+}
+
+/**
+ * 为 `codebuddy` 注入与平台 `permissionMode` 对齐的 `--permission-mode`，防止用户本机 `~/.codebuddy/settings.json`
+ * 中的默认权限模式绕过平台管控或静默触发 AI `auto` 审批。
+ *
+ * 若用户已在 agent 级 `args` 显式传入 `-y` / `--dangerously-skip-permissions`，保持原样；若显式传入合法的
+ * `--permission-mode <mode>` / `--permission-mode=<mode>` 则保留并 trim 规范化；传入非法值时告警并回退为平台映射。
+ */
+export function applyCodeBuddyAcpArgDefaults(
+  command: string,
+  args: readonly string[],
+  permissionMode: AcpPermissionMode,
+): string[] {
+  if (!isCodeBuddyAcpCommand(command)) {
+    return [...args];
+  }
+  const { skipPermissions, endOfOptionsIdx, occurrences } = inspectCodeBuddyPermissionArgs(args);
+  if (skipPermissions) {
+    return [...args];
+  }
+
+  const platformMode = resolveCodeBuddyPermissionMode(permissionMode);
 
   if (occurrences.length === 0) {
     if (endOfOptionsIdx === -1) {

@@ -29,6 +29,7 @@ import {
 } from '../runtime/session-kind.js';
 import { conversationKey } from '../domain/conversation-id.js';
 import { AppThread } from '../domain/docs.js';
+import { effectiveRules, hasTightenedSecurityRules, loadSecurityPolicy } from '../domain/security.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
 import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
@@ -199,10 +200,14 @@ async function runAcpBackground(input: AcpBackgroundRunInput): Promise<ToolExecu
         onPolicyDeny: (displayTool) => onOutput(`[权限] 安全策略拒绝：${displayTool}\n`),
       });
       try {
+        const effectiveBotSecurity = input.services.store.getBot(effectiveBotId)?.security;
+        const effectiveSecurity = effectiveRules(loadSecurityPolicy(), effectiveBotSecurity);
         const result = await globalAcpManager.runPrompt({
           agentId: input.agentId,
           prompt: input.prompt,
           cwd: input.cwd,
+          effectiveSecurityPreset: effectiveSecurity.preset,
+          hasTightenedSecurityRules: hasTightenedSecurityRules(effectiveSecurity.rules),
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           ...(input.model ? { model: input.model } : {}),
           ...(input.thinkingLevel ? { thinkingLevel: input.thinkingLevel } : {}),
@@ -476,10 +481,13 @@ export function createAcpPlugin(services: PluginServices) {
       });
 
       try {
+        const effectiveSecurity = effectiveRules(loadSecurityPolicy(), bot.security);
         const result = await globalAcpManager.runPrompt({
           agentId,
           prompt,
           cwd: targetCwd,
+          effectiveSecurityPreset: effectiveSecurity.preset,
+          hasTightenedSecurityRules: hasTightenedSecurityRules(effectiveSecurity.rules),
           sessionId: args.sessionId?.trim() || undefined,
           model: args.model?.trim() || undefined,
           thinkingLevel: args.thinkingLevel?.trim() || undefined,

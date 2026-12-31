@@ -12,6 +12,7 @@ import { formatAcpModelMultiplier } from '../../lib/acpModelMeta';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
 import { usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
+import { AcpPermissionField } from './acp/AcpPermissionField';
 import { EnvRowsEditor, type EnvDraftRow } from './acp/EnvRowsEditor';
 import { getAcpPresets, type AcpPreset } from './acp/presets';
 
@@ -284,30 +285,12 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
             className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-mono text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
           />
         </div>
-        <div>
-          <label htmlFor="acp-perm" className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
-            {t('acp.edit.permLabel')}
-          </label>
-          <select
-            id="acp-perm"
-            aria-describedby={permissionMode !== 'read_only' && permissionMode !== 'deny_all' ? 'acp-perm-desc' : undefined}
-            value={permissionMode}
-            disabled={submitting}
-            onChange={(e) => setPermissionMode(e.target.value as AcpPermissionMode)}
-            className="w-full h-8 px-2.5 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--border-strong)]"
-          >
-            <option value="follow_policy">{t('acp.edit.permFollow')}</option>
-            <option value="ask">{t('acp.edit.permAsk')}</option>
-            <option value="auto_allow">{t('acp.edit.permAuto')}</option>
-            <option value="read_only">{t('acp.edit.permRead')}</option>
-            <option value="workspace_edits">{t('acp.edit.permWorkspaceEdits')}</option>
-            <option value="deny_all">{t('acp.edit.permDeny')}</option>
-          </select>
-          {permissionMode === 'follow_policy' && <p id="acp-perm-desc" className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">{t('acp.edit.permFollowDesc1')}<code className="font-mono">secrets/</code>{t('acp.edit.permFollowDesc2')}</p>}
-          {permissionMode === 'ask' && <p id="acp-perm-desc" className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">{t('acp.edit.permAskDesc')}</p>}
-          {permissionMode === 'auto_allow' && <p id="acp-perm-desc" className="mt-1 text-[10.5px] text-amber-700 dark:text-amber-300 leading-relaxed">{t('acp.edit.permAutoDesc1')}<strong className="font-semibold">{t('acp.edit.permAutoDescUser')}</strong>{t('acp.edit.permAutoDesc2')}</p>}
-          {permissionMode === 'workspace_edits' && <p id="acp-perm-desc" className="mt-1 text-[10.5px] text-[var(--text-muted)] leading-relaxed">{t('acp.edit.permWorkspaceDesc')}</p>}
-        </div>
+        <AcpPermissionField
+          value={permissionMode}
+          savedMode={agent?.permissionMode ?? null}
+          disabled={submitting}
+          onChange={setPermissionMode}
+        />
       </div>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

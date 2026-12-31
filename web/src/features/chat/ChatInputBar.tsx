@@ -20,6 +20,7 @@ import { PendingAttachmentList } from './PendingAttachmentList';
 import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { sendErrorMessage } from '../../lib/sendError';
 import { AcpDirectControls } from './AcpDirectControls';
+import { ComposerSecurityPicker } from './ComposerSecurityPicker';
 import { useSlashSkills } from './useSlashSkills';
 import type { SlashActionContext } from './composer/useComposerSlash';
 import { useStagedAttachments } from './useStagedAttachments';
@@ -245,6 +246,7 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         : t('chat.input.placeholderIdle', { name: activeBot?.name || 'Bot' });
 
   const acpAgents = useSlice((state) => state.session.acpAgents);
+  const globalSecurityPreset = useSlice((state) => state.session.globalSecurityPolicy.preset);
   const enabledAcpAgents = useMemo(
     () => acpAgents.filter((agent) => agent.enabled !== false),
     [acpAgents],
@@ -357,6 +359,16 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
               onManageModels={onOpenProviders}
             />
           )
+        }
+        securitySelector={
+          activeBot ? (
+            <ComposerSecurityPicker
+              activeBot={activeBot}
+              globalPreset={globalSecurityPreset}
+              linkedAcpAgent={isAcpDirectBot ? linkedAcpAgent : undefined}
+              onOpenAcpSettings={onOpenAcpSettings}
+            />
+          ) : null
         }
       />
 

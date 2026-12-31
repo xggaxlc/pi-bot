@@ -433,3 +433,139 @@ test('acp_run 按普通能力 acp.delegate 走安全策略：strict/standard 为
     saveSecurityPolicy(prevPolicy);
   }
 });
+
+test('readonly preset is monotonically stricter than strict/standard/open and enforced end-to-end', async () => {
+  const rank = { deny: 0, ask: 1, allow: 2 } as const;
+  for (const cap of CAPABILITIES) {
+    assert.ok(
+      rank[SECURITY_PRESETS.readonly[cap]] <= rank[SECURITY_PRESETS.strict[cap]],
+      `readonly.${cap} must be <= strict.${cap}`,
+    );
+    assert.ok(
+      rank[SECURITY_PRESETS.strict[cap]] <= rank[SECURITY_PRESETS.standard[cap]],
+      `strict.${cap} must be <= standard.${cap}`,
+    );
+    assert.ok(
+      rank[SECURITY_PRESETS.standard[cap]] <= rank[SECURITY_PRESETS.open[cap]],
+      `standard.${cap} must be <= open.${cap}`,
+    );
+  }
+  assert.equal(SECURITY_PRESETS.readonly['fs.read.inside'], 'allow');
+  assert.equal(SECURITY_PRESETS.readonly['fs.read.outside'], 'ask');
+  assert.equal(SECURITY_PRESETS.readonly['fs.write.inside'], 'deny');
+  assert.equal(SECURITY_PRESETS.readonly['fs.write.outside'], 'deny');
+  assert.equal(SECURITY_PRESETS.readonly.shell, 'deny');
+  assert.equal(SECURITY_PRESETS.readonly.network, 'ask');
+  assert.equal(SECURITY_PRESETS.readonly['platform.write'], 'deny');
+  assert.equal(SECURITY_PRESETS.readonly['memory.write.user'], 'deny');
+
+  const { normalizeBotSecurityPatch } = await import('../src/domain/security.js');
+  const setReadonly = normalizeBotSecurityPatch(
+    { preset: 'readonly' },
+    { preset: 'standard', rules: { 'acp.delegate': 'allow' } },
+  );
+  assert.deepEqual(setReadonly, {
+    ok: true,
+    value: { preset: 'readonly', rules: { 'acp.delegate': 'allow' } },
+  });
+  const clearPreset = normalizeBotSecurityPatch(
+    { preset: null },
+    { preset: 'readonly', rules: { 'acp.delegate': 'allow' } },
+  );
+  assert.deepEqual(clearPreset, {
+    ok: true,
+    value: { rules: { 'acp.delegate': 'allow' } },
+  });
+  const clearAll = normalizeBotSecurityPatch({ preset: null }, { preset: 'readonly' });
+  assert.deepEqual(clearAll, { ok: true, value: undefined });
+
+  const prevPolicy = loadSecurityPolicy();
+  const bot = platform.store.listBots()[0] ?? platform.store.createBot({ name: 'ro-bot' });
+  const originalBot = structuredClone(bot);
+  const conv = await platform.ensureDmThread(bot.id);
+  const conversationId = conv.id;
+  try {
+    saveSecurityPolicy({ preset: 'readonly' });
+    platform.store.saveBot({ ...bot, security: undefined });
+    const cwd = platform.store.resolveCwd(bot);
+
+    const readInside = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-ro-read-in',
+      tool: 'read',
+      args: { path: path.join(cwd, 'README.md') },
+    });
+    assert.equal(readInside.decision, 'allow');
+
+    const writeInside = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-ro-write-in',
+      tool: 'write',
+      args: { path: path.join(cwd, 'out.txt'), content: 'nope' },
+    });
+    assert.equal(writeInside.decision, 'deny');
+    assert.equal(writeInside.capability, 'fs.write.inside');
+
+    const shellCall = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-ro-shell',
+      tool: 'bash',
+      args: { command: 'ls' },
+    });
+    assert.equal(shellCall.decision, 'deny');
+    assert.equal(shellCall.capability, 'shell');
+
+    const fetchCall = await platform.evaluateCall({
+      conversationId,
+      taskId: 't-ro-net',
+      tool: 'web_fetch',
+      args: { url: 'https://example.com' },
+    });
+    assert.equal(fetchCall.decision, 'ask');
+    assert.equal(fetchCall.capability, 'network');
+
+    const bootstrapRes = await call('GET', '/api/bootstrap');
+    assert.equal(bootstrapRes.status, 200);
+    const bootstrapBody = (await bootstrapRes.json()) as {
+      settings?: { security?: { preset: string } };
+    };
+    assert.equal(bootstrapBody.settings?.security?.preset, 'readonly');
+
+    // PATCH /api/bots/:id preserves rules when changing preset or clearing preset to null.
+    const patchRes1 = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ security: { preset: 'readonly', rules: { 'acp.delegate': 'allow' } } }),
+    });
+    assert.equal(patchRes1.status, 200);
+    const patchRes2 = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ security: { preset: null } }),
+    });
+    assert.equal(patchRes2.status, 200);
+    const patchBody2 = (await patchRes2.json()) as { security?: { preset?: string; rules?: Record<string, string> } };
+    assert.equal(patchBody2.security?.preset, undefined);
+    assert.deepEqual(patchBody2.security?.rules, { 'acp.delegate': 'allow' });
+
+    const { hasTightenedSecurityRules } = await import('../src/domain/security.js');
+    assert.equal(hasTightenedSecurityRules(SECURITY_PRESETS.open), false);
+    assert.equal(hasTightenedSecurityRules({ ...SECURITY_PRESETS.open, shell: 'deny' }), true);
+
+    const { RiskClassifier } = await import('../src/runtime/risk-classifier.js');
+    const rc = new RiskClassifier();
+    const elevated = await rc.classify({
+      preset: 'readonly',
+      autoMode: false,
+      tool: 'bash',
+      args: { command: 'rm -rf /' },
+      cwd,
+      base: { decision: 'allow', capability: 'shell', reason: 'override' },
+    });
+    assert.equal(elevated.decision.decision, 'deny');
+    assert.equal(elevated.source, 'rule-elevated');
+  } finally {
+    platform.store.saveBot({ ...originalBot });
+    saveSecurityPolicy(prevPolicy);
+  }
+});

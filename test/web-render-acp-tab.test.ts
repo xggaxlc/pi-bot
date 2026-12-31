@@ -248,9 +248,9 @@ test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器
   assert.ok(createHtml.includes('aria-expanded="false"'));
   assert.ok(createHtml.includes('保存并接入'));
   assert.equal(createHtml.includes('Gemini CLI'), false);
-  // 预设默认 follow_policy：提示由平台策略接管并在界面弹出审批确认卡
-  assert.ok(createHtml.includes('跟随平台安全策略'));
-  assert.ok(createHtml.includes('弹出审批确认卡'));
+  // 预设默认 follow_policy：跟随 Bot 安全模式（推荐）
+  assert.ok(createHtml.includes('跟随 Bot 安全模式'));
+  assert.ok(createHtml.includes('统一控制'));
 
   const editHtml = await renderUi(
     h(EditAcpModal, {

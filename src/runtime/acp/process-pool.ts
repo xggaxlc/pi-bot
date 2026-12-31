@@ -39,6 +39,7 @@ import {
   ACP_ELICITATION_COMPLETE,
 } from './elicitation-handler.js';
 import { resolveWorkingDir } from './usage-cli.js';
+import type { AcpSessionModeState } from './manager/session-mode.js';
 
 export { resolveWorkingDir, runUsageCliCommand } from './usage-cli.js';
 
@@ -107,6 +108,10 @@ export interface WarmSessionEntry {
   activeSessionKind?: string;
   elicitationServerName?: string;
   permissionMode: AcpPermissionMode;
+  /** Launch-time CLI permission key (e.g. `codex:agent-full-access`, `codebuddy:plan`, or `''`). */
+  launchPermissionKey?: string;
+  /** Tracked session mode state for Claude ACP engines (`cc-remote` / `claude-agent-acp`). */
+  sessionModeState?: AcpSessionModeState;
 }
 
 export interface SpawnedConnection {
@@ -284,6 +289,8 @@ export async function spawnAndInitializeProcess(
   options: {
     cwd?: string;
     permissionMode?: AcpPermissionMode;
+    /** Optional effective permission mode used only for CLI launch args/env (does not relax fallback outcome selection). */
+    launchPermissionMode?: AcpPermissionMode;
     onUpdate?: (notification: SessionNotification) => void;
     onCustomNotification?: (method: string, params: unknown) => void;
     onPermissionRequest?: (sessionId: string) => void;
@@ -303,6 +310,7 @@ export async function spawnAndInitializeProcess(
 ): Promise<SpawnedConnection> {
   const cwd = resolveWorkingDir(options.cwd ?? config.cwd);
   const permissionMode = options.permissionMode ?? config.permissionMode ?? 'follow_policy';
+  const launchPermissionMode = options.launchPermissionMode ?? permissionMode;
   const agentLabel = config.name || config.command;
   const elicitationServerName = acpElicitationKey(options.elicitationAgentId ?? agentLabel);
   const elicitationHandlers = createAcpElicitationHandlers({
@@ -312,10 +320,10 @@ export async function spawnAndInitializeProcess(
     allowElicitation: options.resolveElicitationPolicy ? true : options.allowElicitation === true,
     sessionKind: options.sessionKind,
   });
-  const spec = resolveAcpSpawnSpec(config.command, config.args ?? [], permissionMode);
+  const spec = resolveAcpSpawnSpec(config.command, config.args ?? [], launchPermissionMode);
   const child = spawn(spec.command, spec.args, {
     cwd,
-    env: applyBundledAcpEnvDefaults(config, permissionMode, buildAcpChildEnv(config.env)),
+    env: applyBundledAcpEnvDefaults(config, launchPermissionMode, buildAcpChildEnv(config.env)),
     stdio: ['pipe', 'pipe', 'pipe'],
     shell: false,
     // Windows 上不加这个，每启动一次 ACP 子进程就弹一个控制台窗口。
@@ -490,8 +498,14 @@ export class WarmSessionPool {
     return this.sessions.get(key);
   }
 
-  isReusable(entry: WarmSessionEntry, cwd: string): boolean {
-    return !entry.connection.signal.aborted && entry.child.exitCode === null && entry.cwd === cwd;
+  isReusable(entry: WarmSessionEntry, cwd: string, launchPermissionKey?: string): boolean {
+    if (entry.connection.signal.aborted || entry.child.exitCode !== null || entry.cwd !== cwd) {
+      return false;
+    }
+    if (launchPermissionKey !== undefined && (entry.launchPermissionKey ?? '') !== launchPermissionKey) {
+      return false;
+    }
+    return true;
   }
 
   armIdleTimer(entry: WarmSessionEntry): void {

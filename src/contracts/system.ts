@@ -1,7 +1,7 @@
 import type { AcpAgentStatus } from './acp.js';
 import type { BotConfig, BotGroup, BotTemplateSummary, ModelInfo } from './bot.js';
 import type { ScheduledTask } from './schedule.js';
-import type { CompactionPolicy, SettingValue } from './settings.js';
+import type { CompactionPolicy, SecurityPolicy, SettingValue } from './settings.js';
 
 export interface SystemVersionInfo {
   version: string;
@@ -188,6 +188,7 @@ export interface BootstrapData {
   settings?: {
     compaction?: CompactionPolicy;
     values?: Record<string, SettingValue>;
+    security?: SecurityPolicy;
   };
   statuses: Record<string, string>;
   /** 每个 Bot 当前活跃 DM 会话 id（供前端跳过首屏 `GET /api/threads?botId=` 串行 RTT）。 */
