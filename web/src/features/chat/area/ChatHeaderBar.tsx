@@ -119,7 +119,7 @@ export const ChatHeaderBar: React.FC<ChatHeaderBarProps> = ({
       </Hint>
 
       {activeBot && (
-        <div className="md:hidden flex-shrink-0 cursor-pointer" onClick={onOpenMobileMenu}>
+        <div className="md:hidden flex items-center flex-shrink-0 cursor-pointer" onClick={onOpenMobileMenu}>
           <BotAvatarIcon avatar={activeBot.avatar} name={activeBot.name} size="xs" />
         </div>
       )}

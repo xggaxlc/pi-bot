@@ -288,3 +288,32 @@ test('层叠上下文：顶栏（及其「更多」下拉）的 z-index 高于�
   assert.ok(headerZ < 40, `顶栏 z-${headerZ} 必须低于移动端抽屉遮罩（z-40）与弹窗（z-50）`);
 });
 
+test('移动端当前 Bot 头像：外层容器用 flex items-center 垂直居中并保持桌面隐藏与点击接线', async () => {
+  const html = await renderUi(h(ChatHeaderBar, { ...FULL }));
+  const wrapperMatch = html.match(
+    /<div class="([^"]*)"[^>]*><div class="relative inline-flex[^"]*"[^>]*><div[^>]*data-avatar-container=""[^>]*data-avatar-size="xs"/,
+  );
+  assert.ok(wrapperMatch, '应渲染带 xs 尺寸头像的移动端外层容器');
+  const renderedClasses = new Set(wrapperMatch[1].split(/\s+/).filter(Boolean));
+  for (const cls of ['md:hidden', 'flex', 'items-center', 'flex-shrink-0', 'cursor-pointer']) {
+    assert.ok(
+      renderedClasses.has(cls),
+      `移动端头像外层容器缺少 ${cls}（实际 class="${wrapperMatch[1]}"）`,
+    );
+  }
+
+  const noBotHtml = await renderUi(h(ChatHeaderBar, { ...FULL, activeBot: null }));
+  assert.ok(!noBotHtml.includes('data-avatar-container=""'), '未选中 Bot 时不渲染顶栏头像');
+
+  const source = readWebSource('features/chat/area/ChatHeaderBar.tsx');
+  const sourceMatch = source.match(
+    /\{activeBot && \(\s*<div className="([^"]+)" onClick=\{onOpenMobileMenu\}>\s*<BotAvatarIcon[^>]*size="xs"/,
+  );
+  assert.ok(sourceMatch, 'ChatHeaderBar 源码应保留 activeBot 条件渲染、onOpenMobileMenu 点击接线与 size="xs"');
+  const sourceClasses = new Set(sourceMatch[1].split(/\s+/).filter(Boolean));
+  for (const cls of ['md:hidden', 'flex', 'items-center', 'flex-shrink-0', 'cursor-pointer']) {
+    assert.ok(sourceClasses.has(cls), `源码外层容器缺少 ${cls}`);
+  }
+  assert.ok(!sourceClasses.has('md:flex'), '桌面端不得覆写 md:hidden');
+});
+

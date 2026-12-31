@@ -127,7 +127,7 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
             onClick={() => onSelectBot(bot.id)}
             aria-label={hintLabel}
             className={cn(
-              'relative p-1.5 rounded-[var(--radius-md)] transition-all cursor-pointer border',
+              'relative flex items-center justify-center p-1.5 rounded-[var(--radius-md)] transition-all cursor-pointer border',
               isActive
                 ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] shadow-xs'
                 : 'border-transparent hover:bg-[var(--bg-hover)]',
