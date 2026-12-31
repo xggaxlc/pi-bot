@@ -325,6 +325,63 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
     assert.equal(staleReport.slotErrorCount, 0);
     assert.deepEqual(staleReport.pageErrors, []);
 
+    // Mobile 390x844 geometry: floating banner and its buttons stay inside viewport and unobstructed
+    await stalePage.setViewport(390, 844, true);
+    await stalePage.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
+    const mobileGeometry = await stalePage.evaluate<{
+      innerWidth: number;
+      scrollWidth: number;
+      banner: { left: number; right: number; top: number; width: number };
+      refresh: { left: number; right: number; width: number; height: number };
+      dismiss: { left: number; right: number; width: number; height: number };
+      refreshHitOk: boolean;
+      dismissHitOk: boolean;
+    }>(`(() => {
+      const banner = document.querySelector('[data-kernel-plugins-stale-host="floating"]');
+      const refreshBtn = banner.querySelector('[data-kernel-plugins-stale-host-refresh]');
+      const dismissBtn = banner.querySelector('[data-kernel-plugins-stale-host-dismiss]');
+      const toRect = (el) => {
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+      };
+      const hitSelf = (el, r) => {
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return Boolean(hit && (hit === el || el.contains(hit)));
+      };
+      const br = toRect(banner);
+      const rr = toRect(refreshBtn);
+      const dr = toRect(dismissBtn);
+      return {
+        innerWidth: window.innerWidth,
+        scrollWidth: document.documentElement.scrollWidth,
+        banner: br,
+        refresh: rr,
+        dismiss: dr,
+        refreshHitOk: hitSelf(refreshBtn, rr),
+        dismissHitOk: hitSelf(dismissBtn, dr),
+      };
+    })()`);
+    assert.equal(mobileGeometry.innerWidth, 390);
+    assert.ok(
+      mobileGeometry.scrollWidth <= mobileGeometry.innerWidth,
+      `mobile viewport must not overflow horizontally: ${JSON.stringify(mobileGeometry)}`,
+    );
+    assert.ok(
+      mobileGeometry.banner.left >= 0 && mobileGeometry.banner.right <= mobileGeometry.innerWidth,
+      `mobile floating banner must fit horizontally: ${JSON.stringify(mobileGeometry.banner)}`,
+    );
+    assert.ok(mobileGeometry.banner.top >= 55, `floating banner must sit below header offset: ${mobileGeometry.banner.top}`);
+    assert.ok(
+      mobileGeometry.refresh.left >= 0 && mobileGeometry.refresh.right <= mobileGeometry.innerWidth && mobileGeometry.refresh.width > 0,
+      'mobile refresh button must fit inside viewport',
+    );
+    assert.ok(
+      mobileGeometry.dismiss.left >= 0 && mobileGeometry.dismiss.right <= mobileGeometry.innerWidth && mobileGeometry.dismiss.width > 0,
+      'mobile dismiss button must fit inside viewport',
+    );
+    assert.equal(mobileGeometry.refreshHitOk, true, 'mobile refresh button must not be occluded by another layer');
+    assert.equal(mobileGeometry.dismissHitOk, true, 'mobile dismiss button must not be occluded by another layer');
+
     // Dismissing floating banner hides only floating; inline stays visible
     await stalePage.evaluate(`document.querySelector('[data-kernel-plugins-stale-host-dismiss]').click()`);
     await stalePage.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
@@ -333,6 +390,26 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
       inline: Boolean(document.querySelector('[data-kernel-plugins-stale-host="inline"]')),
     })`);
     assert.deepEqual(afterDismiss, { floating: false, inline: true });
+
+    // Manual refresh button reloads the page (no reload happened until this click: marker survives above)
+    await stalePage.evaluate(`window.__BEFORE_MANUAL_REFRESH__ = 'alive'`);
+    await stalePage.evaluate(`document.querySelector('[data-kernel-plugins-stale-host="inline"] [data-kernel-plugins-stale-host-refresh]').click()`);
+    await stalePage.waitFor('window.__BEFORE_MANUAL_REFRESH__ === undefined && window.__SYNC_DONE__ === true', 15_000);
+    const afterManualReload = await stalePage.evaluate<{
+      floatingVisible: boolean;
+      inlineVisible: boolean;
+      staleHost: boolean;
+      pageErrors: string[];
+    }>(`({
+      floatingVisible: Boolean(document.querySelector('[data-kernel-plugins-stale-host="floating"]')),
+      inlineVisible: Boolean(document.querySelector('[data-kernel-plugins-stale-host="inline"]')),
+      staleHost: window.__LAST_SYNC_STATE__ ? window.__LAST_SYNC_STATE__.staleHost : null,
+      pageErrors: window.__PAGE_ERRORS__,
+    })`);
+    assert.equal(afterManualReload.staleHost, true);
+    assert.equal(afterManualReload.floatingVisible, true);
+    assert.equal(afterManualReload.inlineVisible, true);
+    assert.deepEqual(afterManualReload.pageErrors, []);
 
     // 2. Fresh host (after user refreshes page)
     const freshPage = await browser.newPage();

@@ -248,6 +248,31 @@ test('KernelClientPluginLoader flags staleHost syncState, unwraps error.cause, a
   });
   assert.equal(isStaleHostError(new Error('unrelated boom')), false);
   assert.equal(getStaleHostErrorInfo(null), null);
+  assert.deepEqual(
+    getStaleHostErrorInfo(new Error('l1', { cause: new Error('l2', { cause: new Error('l3', { cause: inner }) }) })),
+    { specifier: 'pi-bot/client', missingExports: ['Select'] },
+  );
+  assert.equal(getStaleHostErrorInfo(new Error('str cause', { cause: 'StaleHostSharedModuleError' })), null);
+  assert.equal(getStaleHostErrorInfo(new Error('num cause', { cause: 42 })), null);
+  const selfCycle = new Error('self') as Error & { cause?: unknown };
+  selfCycle.cause = selfCycle;
+  assert.equal(getStaleHostErrorInfo(selfCycle), null);
+  const cycleA: { cause?: unknown } = {};
+  const cycleB: { cause?: unknown } = { cause: cycleA };
+  cycleA.cause = cycleB;
+  assert.equal(getStaleHostErrorInfo(cycleA), null);
+  const staleSelfCycle = Object.assign(new Error('stale self'), inner) as Error & { cause?: unknown };
+  staleSelfCycle.cause = staleSelfCycle;
+  assert.deepEqual(getStaleHostErrorInfo(staleSelfCycle), { specifier: 'pi-bot/client', missingExports: ['Select'] });
+  const throwingCause = Object.defineProperty(new Error('getter boom'), 'cause', {
+    get() { throw new Error('cause getter boom'); },
+  });
+  assert.equal(getStaleHostErrorInfo(throwingCause), null);
+  assert.equal(isStaleHostError(throwingCause), false);
+  assert.deepEqual(getStaleHostErrorInfo({ code: STALE_HOST_SHARED_MODULE_ERROR_CODE }), {
+    specifier: 'pi-bot/client',
+    missingExports: [],
+  });
 
   let mode: 'stale' | 'generic' | 'fresh' = 'stale';
   const loggedErrors: Array<{ id: string; err: unknown }> = [];
@@ -402,4 +427,74 @@ test('Slot fallback and KernelPluginStaleHostNotice render localized refresh gui
 
   // Ensure React import is sane (sanity check against accidental dual React)
   assert.ok(react());
+});
+
+test('KernelClientPluginLoader aggregates partial stale failures deterministically and disposeAll clears them', async () => {
+  let flipOrder = false;
+  let safeMode = false;
+  const makeStaleError = (specifier: string, missingExports: string[]) =>
+    Object.assign(new Error(`missing ${missingExports.join(', ')}`), {
+      name: STALE_HOST_SHARED_MODULE_ERROR_NAME,
+      code: STALE_HOST_SHARED_MODULE_ERROR_CODE,
+      specifier,
+      missingExports,
+    });
+
+  const entriesA = () => [makeClientEntry('z-stale', 'hz'), makeClientEntry('healthy', 'hh'), makeClientEntry('a-stale', 'ha')];
+  const entriesB = () => [makeClientEntry('a-stale', 'ha'), makeClientEntry('healthy', 'hh'), makeClientEntry('z-stale', 'hz')];
+  const loader = new KernelClientPluginLoader({
+    registry: new SlotRegistry(),
+    installModules: () => {},
+    fetcher: async () => ({
+      safeMode,
+      clients: safeMode ? [] : (flipOrder ? entriesB() : entriesA()),
+    }),
+    importer: async (url: string) => {
+      if (url.includes('a-stale')) {
+        throw new Error('import a-stale failed', { cause: makeStaleError('pi-bot/client', ['Select', 'Button']) });
+      }
+      if (url.includes('z-stale')) {
+        throw makeStaleError('motion/react', ['MotionConfig', 'LayoutGroup']);
+      }
+      return { default: () => {} };
+    },
+    onError: () => {},
+  });
+
+  await Promise.all([loader.sync(), loader.sync()]);
+  const s1 = loader.getSyncState();
+  assert.equal(s1.settled, true);
+  assert.equal(s1.failed, true);
+  assert.deepEqual([...s1.failedIds].sort(), ['a-stale', 'z-stale']);
+  assert.equal(s1.staleHost, true);
+  assert.deepEqual(s1.staleHostIds, ['a-stale', 'z-stale']);
+  assert.deepEqual(s1.staleHostMissingExports, [
+    'motion/react (LayoutGroup, MotionConfig)',
+    'pi-bot/client (Button, Select)',
+  ]);
+  assert.deepEqual(loader.getActiveIds(), ['healthy']);
+
+  // Server client ordering changes must not churn staleHostIds / staleHostMissingExports (stable dismiss key)
+  flipOrder = true;
+  await loader.sync();
+  const s2 = loader.getSyncState();
+  assert.deepEqual(s2.staleHostIds, s1.staleHostIds);
+  assert.deepEqual(s2.staleHostMissingExports, s1.staleHostMissingExports);
+  assert.deepEqual(loader.getActiveIds(), ['healthy']);
+
+  // safeMode clears stale state; leaving safeMode re-detects it; disposeAll clears active stale state
+  safeMode = true;
+  await loader.sync();
+  assert.equal(loader.getSyncState().staleHost, false);
+  safeMode = false;
+  await loader.sync();
+  assert.equal(loader.getSyncState().staleHost, true);
+
+  loader.disposeAll();
+  const afterDispose = loader.getSyncState();
+  assert.equal(afterDispose.staleHost, false);
+  assert.deepEqual(afterDispose.staleHostIds, []);
+  assert.deepEqual(afterDispose.staleHostMissingExports, []);
+  assert.equal(afterDispose.failed, false);
+  assert.deepEqual(loader.getActiveIds(), []);
 });

@@ -65,29 +65,35 @@ export interface StaleHostSharedModuleErrorInfo {
 }
 
 export function getStaleHostErrorInfo(error: unknown): StaleHostSharedModuleErrorInfo | null {
-  if (!error || typeof error !== 'object') return null;
-  const record = error as {
-    name?: unknown;
-    code?: unknown;
-    specifier?: unknown;
-    missingExports?: unknown;
-    cause?: unknown;
-  };
-  if (
-    record.code === STALE_HOST_SHARED_MODULE_ERROR_CODE
-    || record.name === STALE_HOST_SHARED_MODULE_ERROR_NAME
-  ) {
-    const specifier =
-      typeof record.specifier === 'string' && record.specifier.trim()
-        ? record.specifier.trim()
-        : 'pi-bot/client';
-    const missingExports = Array.isArray(record.missingExports)
-      ? record.missingExports.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : [];
-    return { specifier, missingExports };
-  }
-  if (record.cause && record.cause !== error) {
-    return getStaleHostErrorInfo(record.cause);
+  const seen = new Set<object>();
+  let current: unknown = error;
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    try {
+      const record = current as {
+        name?: unknown;
+        code?: unknown;
+        specifier?: unknown;
+        missingExports?: unknown;
+        cause?: unknown;
+      };
+      if (
+        record.code === STALE_HOST_SHARED_MODULE_ERROR_CODE
+        || record.name === STALE_HOST_SHARED_MODULE_ERROR_NAME
+      ) {
+        const specifier =
+          typeof record.specifier === 'string' && record.specifier.trim()
+            ? record.specifier.trim()
+            : 'pi-bot/client';
+        const missingExports = Array.isArray(record.missingExports)
+          ? record.missingExports.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          : [];
+        return { specifier, missingExports };
+      }
+      current = record.cause;
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -101,8 +107,9 @@ function formatStaleHostMissingExports(
 ): readonly string[] {
   if (bySpecifier.size === 0) return EMPTY_STRING_ARRAY;
   const formatted: string[] = [];
-  for (const [specifier, exports] of bySpecifier.entries()) {
-    formatted.push(exports.size > 0 ? `${specifier} (${[...exports].join(', ')})` : specifier);
+  for (const specifier of [...bySpecifier.keys()].sort()) {
+    const names = bySpecifier.get(specifier)!;
+    formatted.push(names.size > 0 ? `${specifier} (${[...names].sort().join(', ')})` : specifier);
   }
   return Object.freeze(formatted);
 }
@@ -481,7 +488,7 @@ export class KernelClientPluginLoader {
     }
 
     const frozenFailedIds = failedIds.length > 0 ? Object.freeze(failedIds) : EMPTY_STRING_ARRAY;
-    const frozenStaleHostIds = staleHostIds.length > 0 ? Object.freeze(staleHostIds) : EMPTY_STRING_ARRAY;
+    const frozenStaleHostIds = staleHostIds.length > 0 ? Object.freeze(staleHostIds.sort()) : EMPTY_STRING_ARRAY;
     return {
       settled: true,
       safeMode,
