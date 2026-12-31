@@ -361,7 +361,9 @@ test('ExternalMcpToolsTab：无重复大标题、接入区在工具区之前、�
   const settings = createDefaultSettings();
   const fakeReact = requireFromWeb('react');
   const fakeJsx = requireFromWeb('react/jsx-runtime');
+  const { PI_BOT_CLIENT_EXPORTS } = await import('../src/contracts/kernel-client.js');
   const fakeSdk = {
+    ...Object.fromEntries(PI_BOT_CLIENT_EXPORTS.map((k) => [k, () => null])),
     defineClientPlugin: (def: any) => def,
     Button,
     Select,

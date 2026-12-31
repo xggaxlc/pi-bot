@@ -544,4 +544,10 @@ export const enSettingsIntegrations = {
   "kplug.pkg.githubHint": "Public repos only: /owner/repo, /tree/<ref>, or /tree/<ref>/<subdir> (max 64 MiB download).",
   "kplug.pkg.sourceLabel": "Source",
   "kplug.pkg.sourceSubdir": "Subdir",
+  'kplug.staleHost.title': 'This page is outdated — please refresh',
+  'kplug.staleHost.desc': 'Plugin(s) "{plugins}" require shared host exports ({exports}) from a newer version of the page (possibly after an upgrade). Auto-reload is disabled so you do not lose unsaved input; please refresh the page manually.',
+  'kplug.staleHost.descNoDetails': 'Plugin(s) "{plugins}" require shared host modules from a newer version of the page (possibly after an upgrade). Auto-reload is disabled so you do not lose unsaved input; please refresh the page manually.',
+  'kplug.staleHost.slotError': '[{pluginId}] This page is outdated (possibly after an upgrade) and is missing shared export(s): {exports}. Please refresh the page.',
+  'kplug.staleHost.slotErrorNoDetails': '[{pluginId}] This page is outdated (possibly after an upgrade) and is missing required shared modules. Please refresh the page.',
+  'kplug.staleHost.refresh': 'Refresh page',
 } as const;

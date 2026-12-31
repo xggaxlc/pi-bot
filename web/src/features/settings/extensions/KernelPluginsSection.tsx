@@ -30,6 +30,7 @@ import { KernelPluginCard } from './KernelPluginCard';
 import { KernelPluginUninstallDialog } from './KernelPluginUninstallDialog';
 import { describePackageError, hasApplyBackup } from './kernelPluginPackage';
 import { kernelClientPluginLoader } from '../../../plugins/clientLoader';
+import { KernelPluginStaleHostNotice } from '../../../plugins/KernelPluginStaleHostNotice';
 import type {
   BotConfig,
   ExtensionScope,
@@ -629,6 +630,8 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
           <span>{t('kplug.safeMode')}</span>
         </div>
       )}
+
+      <KernelPluginStaleHostNotice variant="inline" />
 
       {error && (
         <div

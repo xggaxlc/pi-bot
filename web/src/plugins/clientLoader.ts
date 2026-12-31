@@ -1,4 +1,8 @@
-import { useEffect } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
+import {
+  STALE_HOST_SHARED_MODULE_ERROR_CODE,
+  STALE_HOST_SHARED_MODULE_ERROR_NAME,
+} from '../../../src/contracts/kernel-client.js';
 import { api } from '../lib/api/client';
 import { fetchKernelPluginClients } from '../lib/api/kernelPlugins';
 import { isUnauthorizedError, onAuthRequired } from '../lib/auth';
@@ -55,11 +59,76 @@ function computeStateKey(entry: KernelPluginClientEntry): string {
   });
 }
 
+export interface StaleHostSharedModuleErrorInfo {
+  specifier: string;
+  missingExports: string[];
+}
+
+export function getStaleHostErrorInfo(error: unknown): StaleHostSharedModuleErrorInfo | null {
+  if (!error || typeof error !== 'object') return null;
+  const record = error as {
+    name?: unknown;
+    code?: unknown;
+    specifier?: unknown;
+    missingExports?: unknown;
+    cause?: unknown;
+  };
+  if (
+    record.code === STALE_HOST_SHARED_MODULE_ERROR_CODE
+    || record.name === STALE_HOST_SHARED_MODULE_ERROR_NAME
+  ) {
+    const specifier =
+      typeof record.specifier === 'string' && record.specifier.trim()
+        ? record.specifier.trim()
+        : 'pi-bot/client';
+    const missingExports = Array.isArray(record.missingExports)
+      ? record.missingExports.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      : [];
+    return { specifier, missingExports };
+  }
+  if (record.cause && record.cause !== error) {
+    return getStaleHostErrorInfo(record.cause);
+  }
+  return null;
+}
+
+export function isStaleHostError(error: unknown): boolean {
+  return getStaleHostErrorInfo(error) !== null;
+}
+
+function formatStaleHostMissingExports(
+  bySpecifier: Map<string, Set<string>>,
+): readonly string[] {
+  if (bySpecifier.size === 0) return EMPTY_STRING_ARRAY;
+  const formatted: string[] = [];
+  for (const [specifier, exports] of bySpecifier.entries()) {
+    formatted.push(exports.size > 0 ? `${specifier} (${[...exports].join(', ')})` : specifier);
+  }
+  return Object.freeze(formatted);
+}
+
+function recordStaleHostInfo(
+  bySpecifier: Map<string, Set<string>>,
+  info: StaleHostSharedModuleErrorInfo,
+): void {
+  let set = bySpecifier.get(info.specifier);
+  if (!set) {
+    set = new Set<string>();
+    bySpecifier.set(info.specifier, set);
+  }
+  for (const name of info.missingExports) {
+    set.add(name);
+  }
+}
+
 export interface KernelClientPluginSyncState {
   settled: boolean;
   safeMode: boolean;
   failed: boolean;
   failedIds: readonly string[];
+  staleHost: boolean;
+  staleHostIds: readonly string[];
+  staleHostMissingExports: readonly string[];
   clientIds: readonly string[];
   clientConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   syncing: boolean;
@@ -74,6 +143,9 @@ const INITIAL_SYNC_STATE: KernelClientPluginSyncState = Object.freeze({
   safeMode: false,
   failed: false,
   failedIds: EMPTY_STRING_ARRAY,
+  staleHost: false,
+  staleHostIds: EMPTY_STRING_ARRAY,
+  staleHostMissingExports: EMPTY_STRING_ARRAY,
   clientIds: EMPTY_STRING_ARRAY,
   clientConfigs: EMPTY_CLIENT_CONFIGS,
   syncing: false,
@@ -257,6 +329,9 @@ export class KernelClientPluginLoader {
       safeMode: false,
       failed: false,
       failedIds: EMPTY_STRING_ARRAY,
+      staleHost: false,
+      staleHostIds: EMPTY_STRING_ARRAY,
+      staleHostMissingExports: EMPTY_STRING_ARRAY,
       clientIds: EMPTY_STRING_ARRAY,
       clientConfigs: EMPTY_CLIENT_CONFIGS,
       syncing: false,
@@ -297,6 +372,9 @@ export class KernelClientPluginLoader {
         safeMode: false,
         failed: true,
         failedIds: EMPTY_STRING_ARRAY,
+        staleHost: false,
+        staleHostIds: EMPTY_STRING_ARRAY,
+        staleHostMissingExports: EMPTY_STRING_ARRAY,
         clientIds: EMPTY_STRING_ARRAY,
         clientConfigs: EMPTY_CLIENT_CONFIGS,
         syncing: false,
@@ -350,6 +428,9 @@ export class KernelClientPluginLoader {
         safeMode,
         failed: false,
         failedIds: EMPTY_STRING_ARRAY,
+        staleHost: false,
+        staleHostIds: EMPTY_STRING_ARRAY,
+        staleHostMissingExports: EMPTY_STRING_ARRAY,
         clientIds,
         clientConfigs,
         syncing: false,
@@ -362,11 +443,17 @@ export class KernelClientPluginLoader {
     } catch (err) {
       this.onError('__platform_modules__', err);
       if (gen !== this.generation) return null;
+      const staleInfo = getStaleHostErrorInfo(err);
+      const staleBySpec = new Map<string, Set<string>>();
+      if (staleInfo) recordStaleHostInfo(staleBySpec, staleInfo);
       return {
         settled: true,
         safeMode,
         failed: true,
         failedIds: EMPTY_STRING_ARRAY,
+        staleHost: Boolean(staleInfo),
+        staleHostIds: EMPTY_STRING_ARRAY,
+        staleHostMissingExports: formatStaleHostMissingExports(staleBySpec),
         clientIds,
         clientConfigs,
         syncing: false,
@@ -377,27 +464,42 @@ export class KernelClientPluginLoader {
 
     // 3. Load newly added or changed plugins.
     const failedIds: string[] = [];
+    const staleHostIds: string[] = [];
+    const staleHostBySpec = new Map<string, Set<string>>();
     for (const entry of desired.values()) {
       if (gen !== this.generation) return null;
       if (this.active.has(entry.id)) continue;
-      const ok = await this.loadPlugin(entry, gen);
+      const result = await this.loadPlugin(entry, gen);
       if (gen !== this.generation) return null;
-      if (!ok) failedIds.push(entry.id);
+      if (!result.ok) {
+        failedIds.push(entry.id);
+        if (result.staleHost) {
+          staleHostIds.push(entry.id);
+          recordStaleHostInfo(staleHostBySpec, result.staleHost);
+        }
+      }
     }
 
     const frozenFailedIds = failedIds.length > 0 ? Object.freeze(failedIds) : EMPTY_STRING_ARRAY;
+    const frozenStaleHostIds = staleHostIds.length > 0 ? Object.freeze(staleHostIds) : EMPTY_STRING_ARRAY;
     return {
       settled: true,
       safeMode,
       failed: failedIds.length > 0,
       failedIds: frozenFailedIds,
+      staleHost: staleHostIds.length > 0,
+      staleHostIds: frozenStaleHostIds,
+      staleHostMissingExports: formatStaleHostMissingExports(staleHostBySpec),
       clientIds,
       clientConfigs,
       syncing: false,
     };
   }
 
-  private async loadPlugin(entry: KernelPluginClientEntry, gen: number): Promise<boolean> {
+  private async loadPlugin(
+    entry: KernelPluginClientEntry,
+    gen: number,
+  ): Promise<{ ok: boolean; staleHost: StaleHostSharedModuleErrorInfo | null }> {
     const effectCleanups: Array<() => void> = [];
     const registrationCleanups: Array<() => void> = [];
     const ownedStyles = new Set<HTMLStyleElement>();
@@ -468,7 +570,7 @@ export class KernelClientPluginLoader {
       ownedStyles.add(el);
     };
 
-    if (gen !== this.generation) return false;
+    if (gen !== this.generation) return { ok: false, staleHost: null };
     this.inFlightPluginIds.add(entry.id);
     this.loadTokens.set(entry.id, loadToken);
     try {
@@ -500,7 +602,7 @@ export class KernelClientPluginLoader {
             for (const css of committed.chunks) {
               if (!isCurrentLoad()) {
                 runCleanup();
-                return false;
+                return { ok: false, staleHost: null };
               }
               const el = mountPluginCss(entry.id, css);
               if (el) trackOwnedCss(el);
@@ -518,7 +620,7 @@ export class KernelClientPluginLoader {
             for (const css of reusable.chunks) {
               if (!isCurrentLoad()) {
                 runCleanup();
-                return false;
+                return { ok: false, staleHost: null };
               }
               const el = mountPluginCss(entry.id, css);
               if (el) trackOwnedCss(el);
@@ -530,7 +632,7 @@ export class KernelClientPluginLoader {
       }
       if (!isCurrentLoad()) {
         runCleanup();
-        return false;
+        return { ok: false, staleHost: null };
       }
 
       const apply = resolvePluginApply(mod, entry.id);
@@ -610,7 +712,7 @@ export class KernelClientPluginLoader {
 
       if (!isCurrentLoad()) {
         runCleanup();
-        return false;
+        return { ok: false, staleHost: null };
       }
 
       this.active.set(entry.id, {
@@ -619,11 +721,11 @@ export class KernelClientPluginLoader {
         stateKey,
         dispose: runCleanup,
       });
-      return true;
+      return { ok: true, staleHost: null };
     } catch (err) {
       runCleanup();
       this.onError(entry.id, err);
-      return false;
+      return { ok: false, staleHost: getStaleHostErrorInfo(err) };
     } finally {
       if (gen === this.generation) {
         this.inFlightPluginIds.delete(entry.id);
@@ -644,6 +746,16 @@ export class KernelClientPluginLoader {
 }
 
 export const kernelClientPluginLoader = new KernelClientPluginLoader();
+
+export function useKernelPluginSyncState(
+  loader: KernelClientPluginLoader = kernelClientPluginLoader,
+): KernelClientPluginSyncState {
+  return useSyncExternalStore(
+    (listener) => loader.subscribeSyncState(listener),
+    () => loader.getSyncState(),
+    () => loader.getSyncState(),
+  );
+}
 
 /**
  * Fetches and keeps kernel client plugins in sync on mount (live reloads are triggered by SSE `global` events).

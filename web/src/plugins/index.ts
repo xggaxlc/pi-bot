@@ -27,11 +27,19 @@ export {
 export { useToolLabelsVersion } from './useToolLabelsVersion';
 export {
   KernelClientPluginLoader,
+  getStaleHostErrorInfo,
+  isStaleHostError,
   kernelClientPluginLoader,
   useKernelPluginClients,
+  useKernelPluginSyncState,
   type KernelClientPluginLoaderDeps,
   type KernelClientPluginSyncState,
+  type StaleHostSharedModuleErrorInfo,
 } from './clientLoader';
+export {
+  KernelPluginStaleHostNotice,
+  type KernelPluginStaleHostNoticeProps,
+} from './KernelPluginStaleHostNotice';
 export {
   CommandRegistry,
   PanelRegistry,
