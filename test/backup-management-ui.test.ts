@@ -73,7 +73,10 @@ const sampleList = {
   retention: { dailyKeep: 3, upgradeKeep: 1 },
 };
 
-async function mountSection(opts?: { onDeleteBackup?: (type: string, timestamp: string) => Promise<void> }) {
+async function mountSection(opts?: {
+  onDeleteBackup?: (type: string, timestamp: string) => Promise<void>;
+  backupList?: any;
+}) {
   const prevLocale = getActiveLocale();
   setLocalePreference('zh-Hans');
   const calls: Array<{ type: string; timestamp: string }> = [];
@@ -90,7 +93,7 @@ async function mountSection(opts?: { onDeleteBackup?: (type: string, timestamp: 
         drafts: { 'backup.dailyKeep': '3', 'backup.upgradeKeep': '1' },
         disabled: false,
         onDraftChange: () => {},
-        backupList: sampleList,
+        backupList: opts?.backupList ?? sampleList,
         onDeleteBackup,
       }),
     );
@@ -297,4 +300,82 @@ test('DataTab：空间跳过与备份失败分别显示原因，保留份数放�
   const quotaIdx = failHtml.indexOf('id="setting-uploads-quotaMb"');
   const dailyKeepIdx = failHtml.indexOf('id="setting-backup-dailyKeep"');
   assert.ok(sectionIdx > 0 && quotaIdx > 0 && dailyKeepIdx > sectionIdx, `区块顺序异常: ${quotaIdx}, ${sectionIdx}, ${dailyKeepIdx}`);
+});
+
+test('导入前备份含未识别内容时列表标注徽章，删除确认框提示手动清理且失败保留弹窗（#1229）', async (t) => {
+  const dirtyStamp = '2026-12-30T01-00-00-000Z';
+  const cleanStamp = '2026-12-30T02-00-00-000Z';
+  const calls: Array<{ type: string; timestamp: string }> = [];
+  const hctl = await mountSection({
+    backupList: {
+      ...sampleList,
+      backups: [
+        {
+          type: 'import' as const,
+          timestamp: dirtyStamp,
+          at: Date.parse('2026-12-30T01:00:00.000Z'),
+          bytes: 500,
+          isLatest: true,
+          hasUnrecognized: true,
+          files: [
+            { name: 'bot.db', bytes: 400 },
+            { name: 'manifest.json', bytes: 100 },
+          ],
+        },
+        {
+          type: 'import' as const,
+          timestamp: cleanStamp,
+          at: Date.parse('2026-12-30T02:00:00.000Z'),
+          bytes: 400,
+          isLatest: false,
+          files: [{ name: 'bot.db', bytes: 400 }],
+        },
+      ],
+    },
+    onDeleteBackup: async (type, timestamp) => {
+      calls.push({ type, timestamp });
+      throw new Error('导入前备份含未识别内容，已拒绝删除；请手动清理备份目录');
+    },
+  });
+  t.after(hctl.cleanup);
+
+  const badges = () => hctl.tree.root.findAll((n: any) => n.props?.['data-testid'] === 'backup-unrecognized-badge');
+  const warnings = () => hctl.tree.root.findAll((n: any) => n.props?.['data-testid'] === 'delete-unrecognized-warning');
+
+  assert.equal(badges().length, 1, '只有含未识别内容的备份显示徽章');
+  assert.match(nodeText(badges()[0]), /含未识别内容/);
+  assert.match(nodeText(hctl.rows()[0]), /含未识别内容/);
+  assert.doesNotMatch(nodeText(hctl.rows()[1]), /含未识别内容/);
+
+  // 干净目录的确认框不出现未识别内容提示。
+  await hctl.click(hctl.rowButtons()[1]);
+  assert.match(hctl.dialogText(), /删除这份备份？/);
+  assert.equal(warnings().length, 0);
+
+  // 含未识别内容目录的确认框展示手动清理提示，确认删除失败时弹窗与原因都保留。
+  await hctl.click(hctl.rowButtons()[0]);
+  assert.equal(warnings().length, 1);
+  assert.match(nodeText(warnings()[0]), /自动删除将被拒绝，请手动清理备份目录/);
+
+  await hctl.click(hctl.footerButton('删除'));
+  assert.deepEqual(calls, [{ type: 'import', timestamp: dirtyStamp }]);
+  assert.match(hctl.dialogText(), /删除这份备份？/, '删除被拒后确认弹窗保持打开');
+  assert.equal(warnings().length, 1);
+  const errNodes = hctl.tree.root.findAll((n: any) => n.props?.['data-testid'] === 'delete-backup-error');
+  assert.equal(errNodes.length, 1);
+  assert.match(nodeText(errNodes[0]), /请手动清理备份目录/);
+
+  await act(async () => {
+    setLocalePreference('en');
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.match(nodeText(badges()[0]), /Contains unrecognized items/);
+  assert.match(nodeText(warnings()[0]), /refused.*clean up the directory manually/i);
+
+  await act(async () => {
+    setLocalePreference('zh-Hant');
+    await new Promise((r) => setTimeout(r, 20));
+  });
+  assert.match(nodeText(badges()[0]), /含未識別內容/);
+  assert.match(nodeText(warnings()[0]), /請手動清理備份目錄/);
 });

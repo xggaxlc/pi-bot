@@ -157,6 +157,14 @@ export const BackupManageSection: React.FC<BackupManageSectionProps> = ({
                         {t('settings.data.backupLatestBadge')}
                       </span>
                     )}
+                    {item.hasUnrecognized && (
+                      <span
+                        data-testid="backup-unrecognized-badge"
+                        className="rounded border border-amber-500/40 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300"
+                      >
+                        {t('settings.data.backupUnrecognizedBadge')}
+                      </span>
+                    )}
                   </div>
                   <details className="text-[10.5px] text-[var(--text-muted)]">
                     <summary className="cursor-pointer select-none w-fit hover:text-[var(--text-primary)]">
@@ -225,6 +233,11 @@ export const BackupManageSection: React.FC<BackupManageSectionProps> = ({
                 {latestRemainingCount === 0
                   ? t('settings.data.deleteOnlyBackupWarning')
                   : t('settings.data.deleteLatestWarning', { count: latestRemainingCount })}
+              </p>
+            )}
+            {pendingDelete?.hasUnrecognized && (
+              <p className="font-medium text-amber-700 dark:text-amber-300" data-testid="delete-unrecognized-warning">
+                {t('settings.data.backupUnrecognizedWarning')}
               </p>
             )}
             {deleteError && (

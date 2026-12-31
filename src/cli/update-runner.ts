@@ -73,6 +73,49 @@ export function copyDirSync(src: string, dest: string): void {
 }
 
 /**
+ * Sync built frontend static assets (`public/assets` and `public/index.html`) from `targetDir` to `liveDir`.
+ * Skips when `liveDir/public` is a symlink (even if dangling). Throws on copy errors or when `requireIndex`
+ * is set and `targetDir/public/index.html` is missing.
+ */
+export function syncPublicAssets(
+  targetDir: string,
+  liveDir: string,
+  options: { requireIndex?: boolean } = {},
+): { skippedSymlink: boolean } {
+  const livePublic = path.join(liveDir, 'public');
+  let isPublicSymlink = false;
+  try {
+    isPublicSymlink = fs.lstatSync(livePublic).isSymbolicLink();
+  } catch {
+    isPublicSymlink = false;
+  }
+  if (isPublicSymlink) return { skippedSymlink: true };
+
+  const srcAssets = path.join(targetDir, 'public/assets');
+  const destAssets = path.join(livePublic, 'assets');
+  const srcIndex = path.join(targetDir, 'public/index.html');
+  const destIndex = path.join(livePublic, 'index.html');
+  const hasSrcIndex = fs.existsSync(srcIndex);
+  if (options.requireIndex && !hasSrcIndex) {
+    throw new Error('重建后的 public/index.html 不存在，无法同步回部署目录');
+  }
+
+  if (fs.existsSync(srcAssets)) {
+    if (fs.existsSync(destAssets)) {
+      fs.rmSync(destAssets, { recursive: true, force: true });
+    }
+    copyDirSync(srcAssets, destAssets);
+  } else if (hasSrcIndex && fs.existsSync(destAssets)) {
+    fs.rmSync(destAssets, { recursive: true, force: true });
+  }
+  if (hasSrcIndex) {
+    fs.mkdirSync(livePublic, { recursive: true });
+    fs.copyFileSync(srcIndex, destIndex);
+  }
+  return { skippedSymlink: false };
+}
+
+/**
  * Check if systemd-run is available on Linux systems.
  */
 export function hasSystemdRun(): boolean {
@@ -378,10 +421,28 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
 
   // `public/` holds whatever the last build wrote. Once the code is back on the old commit those assets belong
   // to a version that is no longer installed, and restarting the service does not rebuild them.
+  let webRestoreFailed = false;
   if (params.rebuildWeb) {
     const res = await command('npm', ['run', 'build:web'], targetDir);
-    if (res.code !== 0) problems.push(`回滚后重新编译前端失败: ${res.stderr || res.stdout}`);
-    else notes.push('已按回滚后的代码重新编译前端静态资源');
+    if (res.code !== 0) {
+      webRestoreFailed = true;
+      problems.push(`回滚后重新编译前端失败: ${res.stderr || res.stdout}`);
+    } else {
+      notes.push('已按回滚后的代码重新编译前端静态资源');
+      if (!isSingleDir) {
+        try {
+          const synced = syncPublicAssets(targetDir, liveDir, { requireIndex: true });
+          if (synced.skippedSymlink) {
+            notes.push(`部署目录 ${liveDir}/public 是符号链接，无需同步前端静态资源`);
+          } else {
+            notes.push(`已将回滚后的前端静态资源同步回部署目录 ${liveDir}`);
+          }
+        } catch (error) {
+          webRestoreFailed = true;
+          problems.push(`回滚后同步前端静态资源到部署目录 ${liveDir} 失败: ${messageOf(error)}`);
+        }
+      }
+    }
   }
 
   // The database files must not be swapped under a live process, and a stale `-wal` next to a
@@ -462,12 +523,17 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
       params.restart === false
         ? '③ 确认服务仍在运行（本次回滚没有重启它，但依赖目录在安装窗口内被挪开过）。'
         : '③ 重启服务并确认 /health 恢复。';
+    const webStep = webRestoreFailed
+      ? `④ 前端静态资源不在 git 跟踪内（git reset 不会恢复）：请在 ${targetDir} 确认代码已退回后执行 npm run build:web` +
+        `${isSingleDir ? '' : `，再将 ${targetDir}/public 下的 index.html 与 assets 手动同步到 ${liveDir}/public`}。`
+      : '';
     result.message =
       `自动回滚未完全成功，需要手动处理：${problems.join('；')}。\n` +
       `手动步骤：① 在 ${targetDir} 执行 git reset --hard ${headBefore || '<升级前的 commit>'}` +
       `${isSingleDir ? '' : `，并在 ${liveDir} 做同样的事`}；` +
       dbStep +
-      serviceStep;
+      serviceStep +
+      webStep;
   }
   return result;
 }

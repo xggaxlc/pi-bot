@@ -7,7 +7,7 @@ import {
   type RollbackReport,
 } from '../upgrade-guard.js';
 import type { execGit } from '../update-git.js';
-import { copyDirSync, messageOf, type runCommand } from '../update-runner.js';
+import { messageOf, syncPublicAssets, type runCommand } from '../update-runner.js';
 import {
   cleanupParkedNodeModules,
   parkNodeModules,
@@ -98,7 +98,7 @@ export async function runDepsStep(input: {
         : `上一次升级在 npm ci 中途被打断（${interruptedDirs.map((dir) => dir || '.').join(' / ')}）：` +
             'lockfile 已经不会再变化，只看「lockfile 变了没」会跳过这一步，把半装的 node_modules 留在盘上' +
             '（旧服务靠内存里已加载的模块还能跑，等下一次重启才炸）。所以这一次强制重装那几棵目录。',
-      { startedAt: depsStartedAt },
+      { startedAt: depsStartedAt, finishedAt: depsStartedAt, durationMs: 0, keepRunning: true },
     );
   }
 
@@ -119,7 +119,9 @@ export async function runDepsStep(input: {
       stage: 'install',
     });
 
-    for (const lock of toInstall) {
+    for (let i = 0; i < toInstall.length; i += 1) {
+      const lock = toInstall[i]!;
+      const isLast = i === toInstall.length - 1;
       const dir = lock.startsWith('web/') ? path.join(targetDir, 'web') : targetDir;
       const label = lock.startsWith('web/') ? 'web' : '.';
       const itemStartedAt = now();
@@ -168,7 +170,7 @@ export async function runDepsStep(input: {
         `npm ci 完成 (${label})` +
           (park.parked ? '（升级前的依赖目录已挪到一旁，新实例探活通过后删除）' : '') +
           (park.note ? `（${park.note}）` : ''),
-        { startedAt: itemStartedAt },
+        { startedAt: itemStartedAt, keepRunning: !isLast },
       );
     }
     // 所有目录都装完了才划掉断点标记；循环里任何一次失败都会 `return`，标记留着，下一次升级据此强制重装。
@@ -281,26 +283,8 @@ export function runSyncStep(input: {
       git(['status', '--porcelain'], { cwd: liveDir });
     }
 
-    // Sync frontend static files
-    const livePublic = path.join(liveDir, 'public');
-    const isPublicSymlink = fs.existsSync(livePublic) && fs.lstatSync(livePublic).isSymbolicLink();
-    if (!isPublicSymlink) {
-      const srcAssets = path.join(targetDir, 'public/assets');
-      const destAssets = path.join(livePublic, 'assets');
-      const srcIndex = path.join(targetDir, 'public/index.html');
-      const destIndex = path.join(livePublic, 'index.html');
-
-      if (fs.existsSync(srcAssets)) {
-        if (fs.existsSync(destAssets)) {
-          fs.rmSync(destAssets, { recursive: true, force: true });
-        }
-        copyDirSync(srcAssets, destAssets);
-      }
-      if (fs.existsSync(srcIndex)) {
-        fs.mkdirSync(livePublic, { recursive: true });
-        fs.copyFileSync(srcIndex, destIndex);
-      }
-    }
+    // Sync frontend static files (shared helper with rollback so symlink & copy rules never drift)
+    syncPublicAssets(targetDir, liveDir);
     tracker.addStep('sync', true, `已同步到部署目录 ${liveDir}`, { startedAt });
     return { ok: true };
   } catch (error) {

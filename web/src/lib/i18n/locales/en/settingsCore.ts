@@ -209,6 +209,8 @@ export const enSettingsCore = {
   'settings.data.backupTypeUpgrade': 'Upgrade',
   'settings.data.backupTypeImport': 'Pre-import',
   'settings.data.backupLatestBadge': 'Latest',
+  'settings.data.backupUnrecognizedBadge': 'Contains unrecognized items',
+  'settings.data.backupUnrecognizedWarning': 'Note: this pre-import backup contains unrecognized items (subdirectories or non-regular files). Automatic deletion will be refused; please clean up the directory manually.',
   'settings.data.backupFilesSummary': 'Included files ({count})',
   'settings.data.backupDelete': 'Delete',
   'settings.data.backupOtherItem': 'Other (unrecognized files, not deletable here): {size}',

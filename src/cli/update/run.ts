@@ -31,7 +31,7 @@ import {
 } from '../update-runner.js';
 import { cleanupParkedNodeModules, parkStamp } from '../upgrade-deps.js';
 import { cleanupUpgradeStampFiles } from '../../runtime/backup-space.js';
-import { writeVerifiedUpgradeBackupMarker } from '../../runtime/backup-inventory.js';
+import { writeFailedUpgradeBackupStamp, writeVerifiedUpgradeBackupMarker } from '../../runtime/backup-inventory.js';
 import { formatUpgradeCopyFailure, prepareUpgradeBackupGate } from './backup-gate.js';
 import type { ParkedDep } from '../upgrade-deps.js';
 import { readUpgradeCheckpoint } from '../upgrade-checkpoint.js';
@@ -252,6 +252,9 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const recordVerifyIfReady = (outcome: BackupRoundVerifyOutcome): void => {
     if (verifyRecorded || outcome.cancelled) return;
     verifyRecorded = true;
+    if (!outcome.ok && copiedBackup) {
+      writeFailedUpgradeBackupStamp(dataDir, copiedBackup.stamp);
+    }
     tracker.addStep('verify', outcome.ok, formatVerifySummary(outcome), {
       startedAt: outcome.startedAt,
       finishedAt: outcome.finishedAt,
