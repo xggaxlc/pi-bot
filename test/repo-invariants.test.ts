@@ -211,19 +211,24 @@ test('Credential UI invariant: type="password" JSX attribute is forbidden outsid
   assert.equal(findPasswordTypeAttrs(parseSnippet('bad.tsx', badJsx), badJsx).length, 1);
 });
 
-test('Select UI invariant: raw <select> JSX element is forbidden outside ui/Select.tsx', () => {
+test('Select UI invariant: raw <select> JSX element is forbidden outside ui/Select.tsx (including kernel plugins)', () => {
   const allowed = new Set(['ui/Select.tsx']);
   const violations: string[] = [];
   for (const rel of listWebSources()) {
     if (!rel.endsWith('.tsx') || allowed.has(rel)) continue;
     const ast = webAst(rel);
     const hits = findRawSelectTags(ast.program);
+    if (hits > 0) violations.push(`web/src/${rel}: ${hits}`);
+  }
+  for (const rel of [...walkFiles('kernel-plugins', ['.tsx']), ...walkFiles('examples/kernel-plugins', ['.tsx'])]) {
+    const { program } = parseFile(rel);
+    const hits = findRawSelectTags(program);
     if (hits > 0) violations.push(`${rel}: ${hits}`);
   }
   assert.deepEqual(
     violations,
     [],
-    `Use <Select> from web/src/ui/Select.tsx instead of raw <select>:\n${violations.join('\n')}`,
+    `Use <Select> from web/src/ui/Select.tsx (or 'pi-bot/client' in kernel plugins) instead of raw <select>:\n${violations.join('\n')}`,
   );
 
   // Negative self-check

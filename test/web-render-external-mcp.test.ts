@@ -347,6 +347,7 @@ test('ExternalMcpToolsTab：无重复大标题、接入区在工具区之前、�
   );
   const { ExternalMcpSection } = await importWeb<{ ExternalMcpSection: any }>('features/settings/ExternalMcpSection');
   const { Button } = await importWeb<{ Button: any }>('ui/Button');
+  const { Select } = await importWeb<{ Select: any }>('ui/Select');
   const { Switch } = await importWeb<{ Switch: any }>('ui/Switch');
 
   const bundler = new KernelClientBundler();
@@ -363,6 +364,7 @@ test('ExternalMcpToolsTab：无重复大标题、接入区在工具区之前、�
   const fakeSdk = {
     defineClientPlugin: (def: any) => def,
     Button,
+    Select,
     Switch,
     ExternalMcpSection,
     useI18n: () => ({ locale: 'zh-Hans', t: (k: string) => k }),

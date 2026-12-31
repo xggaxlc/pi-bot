@@ -79,8 +79,7 @@
   color: var(--text-muted);
 }
 
-.pibot-webhooks-input,
-.pibot-webhooks-select {
+.pibot-webhooks-input {
   width: 100%;
   box-sizing: border-box;
   border: 1px solid var(--border-subtle);
@@ -92,8 +91,7 @@
   outline: none;
 }
 
-.pibot-webhooks-input:focus,
-.pibot-webhooks-select:focus {
+.pibot-webhooks-input:focus {
   border-color: var(--accent, var(--text-primary));
 }
 

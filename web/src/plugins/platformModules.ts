@@ -48,6 +48,7 @@ import { useSlice } from '../store/useStore';
 import { Button } from '../ui/Button';
 import { QrCode } from '../ui/QrCode';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { Select } from '../ui/Select';
 import { Surface } from '../ui/Surface';
 import { Switch } from '../ui/Switch';
 import { slotRegistry } from './slotRegistry';
@@ -115,6 +116,7 @@ export interface PiBotClientSdk {
   useI18n: typeof useI18n;
   Button: typeof Button;
   Switch: typeof Switch;
+  Select: typeof Select;
   ErrorBoundary: typeof ErrorBoundary;
   Hint: typeof Hint;
   SegmentedControl: typeof SegmentedControl;
@@ -163,6 +165,7 @@ export function createPlatformModules(): PlatformModules {
     useI18n,
     Button,
     Switch,
+    Select,
     ErrorBoundary,
     Hint,
     SegmentedControl,

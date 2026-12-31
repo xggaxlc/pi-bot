@@ -584,6 +584,7 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
     assert.notEqual(clientModule[name], undefined, `${name} value must be defined`);
   }
   for (const name of [
+    'Select',
     'Surface',
     'ConfirmDialog',
     'AttachmentList',

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Button,
   ConfirmDialog,
+  Select,
   Surface,
   Switch,
   copyText,
@@ -270,14 +271,14 @@ export const WebhooksTab: React.FC<WebhooksTabProps> = ({
             </label>
             <label className="pibot-webhooks-field">
               <span className="pibot-webhooks-label">{copy.sourceLabel}</span>
-              <select
-                className="pibot-webhooks-select"
+              <Select
+                size="sm"
                 value={newSource}
                 onChange={(e) => setNewSource(e.target.value === 'generic' ? 'generic' : 'github')}
               >
                 <option value="github">{copy.sourceGithub}</option>
                 <option value="generic">{copy.sourceGeneric}</option>
-              </select>
+              </Select>
             </label>
           </div>
 
@@ -339,14 +340,14 @@ export const WebhooksTab: React.FC<WebhooksTabProps> = ({
                         value={editName}
                         onChange={(e) => setEditName(e.target.value)}
                       />
-                      <select
-                        className="pibot-webhooks-select"
+                      <Select
+                        size="sm"
                         value={editSource}
                         onChange={(e) => setEditSource(e.target.value)}
                       >
                         <option value="github">{copy.sourceGithub}</option>
                         <option value="generic">{copy.sourceGeneric}</option>
-                      </select>
+                      </Select>
                     </div>
                     {editSource === 'github' && (
                       <div className="pibot-webhooks-chips">

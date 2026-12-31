@@ -125,8 +125,7 @@
   line-height: 1.5;
 }
 
-.pibot-ext-mcp-tools-input,
-.pibot-ext-mcp-tools-select {
+.pibot-ext-mcp-tools-input {
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-primary);
@@ -136,9 +135,13 @@
   outline: none;
 }
 
-.pibot-ext-mcp-tools-input:focus,
-.pibot-ext-mcp-tools-select:focus {
+.pibot-ext-mcp-tools-input:focus {
   border-color: var(--accent-brand);
+}
+
+.pibot-ext-mcp-tools-select-wrap {
+  flex: 0 0 auto;
+  max-width: 100%;
 }
 
 .pibot-ext-mcp-tools-input-path {

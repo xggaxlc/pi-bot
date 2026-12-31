@@ -23,6 +23,12 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
 import { buildOneThemePack } from '../kernel-plugins/app-skins/skins/packs.js';
+import {
+  EXTERNAL_MCP_TOOL_CATALOG,
+  EXTERNAL_MCP_TOOL_GROUPS,
+  createDefaultSettings,
+} from '../kernel-plugins/external-mcp-tools/shared/catalog.js';
+import { KernelClientBundler } from '../src/kernel/client-bundler.js';
 import { findChromium, launchChromium, tempDir } from './helpers/cdp.js';
 
 const REPO = path.resolve(import.meta.dirname, '..');
@@ -75,6 +81,24 @@ interface SelectGeometry {
 }
 
 const IMESSAGE_PACK = buildOneThemePack('imessage');
+const PLUGIN_EXT_MCP_PAYLOAD = (() => {
+  const settings = createDefaultSettings();
+  settings.allowedRoots = [
+    { id: 'root-1', path: '/Users/me/projects/notes', mode: 'ro', label: 'Notes' },
+  ];
+  return {
+    settings,
+    groups: EXTERNAL_MCP_TOOL_GROUPS,
+    tools: EXTERNAL_MCP_TOOL_CATALOG,
+    stats: {
+      enabledToolCount: Object.keys(settings.enabledTools).length,
+      totalToolCount: EXTERNAL_MCP_TOOL_CATALOG.length,
+      rootCount: settings.allowedRoots.length,
+      rwRootCount: 0,
+      active: true,
+    },
+  };
+})();
 
 const HARNESS_SRC = `
 import React from 'react';
@@ -97,8 +121,11 @@ import { RuntimeModelTab } from './src/features/bot-editor/RuntimeModelTab';
 import { KernelPluginCard } from './src/features/settings/extensions/KernelPluginCard';
 import { UsageTabView } from './src/features/settings/UsageTab';
 import { ExportPanelView } from './src/features/transfer/ExportPanel';
+import { installPlatformModules } from './src/plugins/platformModules';
 
 setLocalePreference('zh-Hans');
+(window as unknown as { __setSelectTestLocale: (loc: 'zh-Hans' | 'en') => void }).__setSelectTestLocale =
+  (loc) => setLocalePreference(loc);
 registerThemePack(BASE_THEME_PACK);
 registerThemePack(${JSON.stringify(IMESSAGE_PACK)});
 (window as unknown as { __applySelectTestTheme: (preset: string, mode: 'light' | 'dark') => void }).__applySelectTestTheme =
@@ -354,9 +381,137 @@ const GalleryMode = () => (
   </div>
 );
 
-const mode = location.hash.startsWith('#gallery') ? 'gallery' : location.hash.startsWith('#mcp') ? 'mcp' : 'acp';
+const PluginsMode = () => {
+  const [loaded, setLoaded] = React.useState<{
+    WebhooksTab: React.ComponentType<any>;
+    ExternalMcpToolsTab: React.ComponentType;
+  } | null>(null);
+  const [loadErr, setLoadErr] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const win = window as unknown as {
+      __PI_BOT_REGISTER_PLUGIN_CSS__?: (pluginId: string, css: string) => void;
+      __PLUGIN_BUNDLES__?: { webhooks: string; extMcp: string };
+    };
+    const origFetch = window.fetch;
+    window.fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/api/p/external-mcp-tools/settings')) {
+        return new Response(JSON.stringify(${JSON.stringify(PLUGIN_EXT_MCP_PAYLOAD)}), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ clients: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    installPlatformModules();
+    win.__PI_BOT_REGISTER_PLUGIN_CSS__ = (pluginId, css) => {
+      const existing = document.querySelector(\`style[data-plugin-css="\${pluginId}"]\`);
+      if (existing) existing.remove();
+      const style = document.createElement('style');
+      style.setAttribute('data-plugin-css', pluginId);
+      style.textContent = css;
+      document.head.appendChild(style);
+    };
+
+    const bundles = win.__PLUGIN_BUNDLES__;
+    if (!bundles) {
+      setLoadErr('Missing window.__PLUGIN_BUNDLES__');
+      return () => {
+        window.fetch = origFetch;
+      };
+    }
+
+    const whUrl = URL.createObjectURL(new Blob([bundles.webhooks], { type: 'text/javascript' }));
+    const extUrl = URL.createObjectURL(new Blob([bundles.extMcp], { type: 'text/javascript' }));
+    let cancelled = false;
+    Promise.all([import(whUrl), import(extUrl)])
+      .then(([whMod, extMod]) => {
+        if (!cancelled) {
+          setLoaded({ WebhooksTab: whMod.WebhooksTab, ExternalMcpToolsTab: extMod.ExternalMcpToolsTab });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) setLoadErr(String(err));
+      })
+      .finally(() => {
+        URL.revokeObjectURL(whUrl);
+        URL.revokeObjectURL(extUrl);
+      });
+
+    return () => {
+      cancelled = true;
+      window.fetch = origFetch;
+    };
+  }, []);
+
+  const mockWebhooksApi = React.useMemo(
+    () => ({
+      listEndpoints: async () => [
+        {
+          id: 'ep-1',
+          botId: 'bot-1',
+          name: 'Repo alerts',
+          source: 'github',
+          events: ['pull_request'],
+          enabled: true,
+          url: '/api/webhooks/bot-1/ep-1',
+          secretPrefix: 'whsec_1234',
+          createdAt: 1700000000000,
+          updatedAt: 1700000000000,
+          lastEventAt: null,
+        },
+      ],
+      createEndpoint: async () => {
+        throw new Error('unused');
+      },
+      updateEndpoint: async () => {
+        throw new Error('unused');
+      },
+      rotateSecret: async () => {
+        throw new Error('unused');
+      },
+      deleteEndpoint: async () => {},
+      listEvents: async () => [],
+    }),
+    [],
+  );
+
+  if (loadErr) return <pre id="plugin-load-error">{loadErr}</pre>;
+  if (!loaded) return <div id="plugin-loading">loading…</div>;
+  const { WebhooksTab, ExternalMcpToolsTab } = loaded;
+  return (
+    <div className="p-3 space-y-6">
+      <section data-select-case="plugin-webhooks" data-tier="sm" className="w-full max-w-[600px]">
+        <WebhooksTab botId="bot-1" active={true} modalOpen={true} api={mockWebhooksApi} />
+      </section>
+      <section data-select-case="plugin-ext-mcp" data-tier="sm" className="w-full max-w-[680px]">
+        <ExternalMcpToolsTab />
+      </section>
+    </div>
+  );
+};
+
+const mode = location.hash.startsWith('#plugins')
+  ? 'plugins'
+  : location.hash.startsWith('#gallery')
+    ? 'gallery'
+    : location.hash.startsWith('#mcp')
+      ? 'mcp'
+      : 'acp';
 const root = createRoot(document.getElementById('app'));
-root.render(mode === 'gallery' ? <GalleryMode /> : mode === 'mcp' ? <McpMode /> : <AcpMode />);
+root.render(
+  mode === 'plugins'
+    ? <PluginsMode />
+    : mode === 'gallery'
+      ? <GalleryMode />
+      : mode === 'mcp'
+        ? <McpMode />
+        : <AcpMode />,
+);
 `;
 
 function assertSelectUnified(item: SelectGeometry, tier: 'md' | 'sm' | 'xs', label: string): void {
@@ -403,11 +558,23 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
 
   const workDir = tempDir('pibot-select-unify-');
   const cssOut = path.join(workDir, 'tw.css');
+  const pluginsDataOut = path.join(workDir, 'plugins-data.js');
   const jsOut = path.join(workDir, 'bundle.js');
   const htmlFile = path.join(workDir, 'index.html');
   let browser: Awaited<ReturnType<typeof launchChromium>> | null = null;
 
   try {
+    const bundler = new KernelClientBundler();
+    const [webhooksBundle, extMcpBundle] = await Promise.all([
+      bundler.bundle('webhooks', path.join(REPO, 'kernel-plugins', 'webhooks'), 'client.tsx'),
+      bundler.bundle('external-mcp-tools', path.join(REPO, 'kernel-plugins', 'external-mcp-tools'), 'client.tsx'),
+    ]);
+    fs.writeFileSync(
+      pluginsDataOut,
+      `window.__PLUGIN_BUNDLES__ = ${JSON.stringify({ webhooks: webhooksBundle.code, extMcp: extMcpBundle.code })};\n`,
+      'utf8',
+    );
+
     const harnessFile = path.join(workDir, 'select-harness.tsx');
     fs.writeFileSync(harnessFile, HARNESS_SRC, 'utf8');
     execFileSync(
@@ -449,6 +616,7 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
 </head>
 <body class="bg-[var(--bg-canvas)] text-[var(--text-primary)] font-sans antialiased">
   <div id="app"></div>
+  <script src="./plugins-data.js"></script>
   <script src="./bundle.js"></script>
 </body>
 </html>`;
@@ -593,7 +761,165 @@ test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative select
       assertSelectUnified(item, tier, 'gallery-mobile');
     }
 
-    console.log(JSON.stringify({ acpDesktop, acpMobile, galleryDesktop }, null, 2));
+    // 4. 内核插件真实产物实挂载：webhooks（2 处）+ external-mcp-tools（2 处）
+    const pluginsPage = await browser.newPage();
+    await pluginsPage.setViewport(1280, 1400, false);
+    await pluginsPage.navigate(`${pathToFileURL(htmlFile).href}#plugins`);
+    await pluginsPage.waitFor(
+      `document.querySelectorAll('[data-select-case="plugin-webhooks"] select').length >= 1 && document.querySelectorAll('[data-select-case="plugin-ext-mcp"] select').length === 2`,
+      10_000,
+    );
+    // 打开 webhooks 已有端点的编辑态，使新建与编辑两处下拉同时挂载
+    await pluginsPage.evaluate(`(() => {
+      const btn = Array.from(document.querySelectorAll('[data-select-case="plugin-webhooks"] button'))
+        .find((el) => el.textContent && el.textContent.trim() === '编辑');
+      if (!btn) throw new Error('webhooks edit button not found');
+      btn.click();
+    })()`);
+    await pluginsPage.waitFor(
+      `document.querySelectorAll('[data-select-case="plugin-webhooks"] select').length === 2`,
+      5_000,
+    );
+    await pluginsPage.evaluate(raf);
+
+    const measurePluginsLayout = () => pluginsPage.evaluate<{
+      webhooksFieldWidthDiffs: number[];
+      extMcpRoot: {
+        selectWidth: number;
+        rowWidth: number;
+        sameLine: boolean;
+        btnRightOfSelect: boolean;
+        btnInsideRow: boolean;
+      };
+      extMcpAdd: {
+        selectWidth: number;
+        rowWidth: number;
+        btnInsideRow: boolean;
+        sameLineWithBtn: boolean;
+      };
+    }>(`(() => {
+      const whSelects = Array.from(document.querySelectorAll('[data-select-case="plugin-webhooks"] select'));
+      const webhooksFieldWidthDiffs = whSelects.map((sel) => {
+        const r = sel.getBoundingClientRect();
+        const field = sel.closest('.pibot-webhooks-field');
+        if (field) return Math.round(Math.abs(r.width - field.getBoundingClientRect().width) * 10) / 10;
+        const grid = sel.closest('.pibot-webhooks-grid');
+        if (grid) {
+          const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/);
+          const targetW = parseFloat(cols[cols.length - 1]);
+          return Math.round(Math.abs(r.width - targetW) * 10) / 10;
+        }
+        return -1;
+      });
+      const rootItem = document.querySelector('[data-select-case="plugin-ext-mcp"] .pibot-ext-mcp-tools-root-item');
+      const rootSelect = rootItem.querySelector('select');
+      const rootBtn = rootItem.querySelector('button');
+      const rr = rootItem.getBoundingClientRect();
+      const rs = rootSelect.getBoundingClientRect();
+      const rb = rootBtn.getBoundingClientRect();
+      const rootSelectCenterY = rs.top + rs.height / 2;
+      const rootBtnCenterY = rb.top + rb.height / 2;
+
+      const allExtSelects = Array.from(document.querySelectorAll('[data-select-case="plugin-ext-mcp"] select'));
+      const addSelect = allExtSelects[1];
+      const addRow = addSelect.closest('.pibot-ext-mcp-tools-row-wrap');
+      const addBtn = addRow.querySelector('button');
+      const ar = addRow.getBoundingClientRect();
+      const as = addSelect.getBoundingClientRect();
+      const ab = addBtn.getBoundingClientRect();
+
+      return {
+        webhooksFieldWidthDiffs,
+        extMcpRoot: {
+          selectWidth: Math.round(rs.width * 10) / 10,
+          rowWidth: Math.round(rr.width * 10) / 10,
+          sameLine: Math.abs(rootSelectCenterY - rootBtnCenterY) <= 2,
+          btnRightOfSelect: rb.left >= rs.right - 1,
+          btnInsideRow: rb.right <= rr.right + 1,
+        },
+        extMcpAdd: {
+          selectWidth: Math.round(as.width * 10) / 10,
+          rowWidth: Math.round(ar.width * 10) / 10,
+          btnInsideRow: ab.right <= ar.right + 1,
+          sameLineWithBtn: Math.abs((as.top + as.height / 2) - (ab.top + ab.height / 2)) <= 2,
+        },
+      };
+    })()`);
+
+    const pluginsDesktop = await pluginsPage.evaluate<SelectGeometry[]>(
+      measureExpr('[data-select-case^="plugin-"] select'),
+    );
+    assert.equal(pluginsDesktop.length, 4, `期望 4 个插件 select，实际 ${pluginsDesktop.length}`);
+    for (const item of pluginsDesktop) assertSelectUnified(item, 'sm', 'plugins-desktop-1280x1400');
+    const pluginsLayoutDesktop = await measurePluginsLayout();
+    for (const diff of pluginsLayoutDesktop.webhooksFieldWidthDiffs) {
+      assert.ok(diff >= 0 && diff <= 1, `plugins-desktop: webhooks select 应铺满列/字段，宽度差=${diff}`);
+    }
+    assert.equal(pluginsLayoutDesktop.extMcpRoot.sameLine, true, 'plugins-desktop: ext-mcp 已有目录下拉与移除按钮应同行');
+    assert.equal(pluginsLayoutDesktop.extMcpRoot.btnRightOfSelect, true, 'plugins-desktop: ext-mcp 移除按钮应在下拉右侧');
+    assert.equal(pluginsLayoutDesktop.extMcpRoot.btnInsideRow, true, 'plugins-desktop: ext-mcp 移除按钮不得溢出');
+    assert.ok(
+      pluginsLayoutDesktop.extMcpRoot.selectWidth < pluginsLayoutDesktop.extMcpRoot.rowWidth * 0.5,
+      `plugins-desktop: ext-mcp 行内下拉不应撑宽占满整行 (${pluginsLayoutDesktop.extMcpRoot.selectWidth}/${pluginsLayoutDesktop.extMcpRoot.rowWidth})`,
+    );
+    assert.ok(
+      pluginsLayoutDesktop.extMcpAdd.selectWidth < pluginsLayoutDesktop.extMcpAdd.rowWidth * 0.4,
+      `plugins-desktop: ext-mcp 新建表单下拉不应撑宽 (${pluginsLayoutDesktop.extMcpAdd.selectWidth}/${pluginsLayoutDesktop.extMcpAdd.rowWidth})`,
+    );
+    assert.equal(pluginsLayoutDesktop.extMcpAdd.btnInsideRow, true, 'plugins-desktop: ext-mcp 添加按钮不得溢出');
+    assert.equal(pluginsLayoutDesktop.extMcpAdd.sameLineWithBtn, true, 'plugins-desktop: ext-mcp 新建下拉与添加按钮应同行');
+
+    // 切换英文（最长文案 Generic JSON / Read-write (rw)）验证不溢出、宽度与箭头一致
+    await pluginsPage.evaluate(`window.__setSelectTestLocale('en')`);
+    await pluginsPage.evaluate(raf);
+    const pluginsEnDesktop = await pluginsPage.evaluate<SelectGeometry[]>(
+      measureExpr('[data-select-case^="plugin-"] select'),
+    );
+    assert.equal(pluginsEnDesktop.length, 4);
+    for (const item of pluginsEnDesktop) assertSelectUnified(item, 'sm', 'plugins-en-desktop-1280x1400');
+
+    // 手机 390×844（zh-Hans 与 en）
+    await pluginsPage.setViewport(390, 1400, true);
+    await pluginsPage.evaluate(raf);
+    const pluginsEnMobile = await pluginsPage.evaluate<SelectGeometry[]>(
+      measureExpr('[data-select-case^="plugin-"] select'),
+    );
+    assert.equal(pluginsEnMobile.length, 4);
+    for (const item of pluginsEnMobile) assertSelectUnified(item, 'sm', 'plugins-en-mobile-390x1400');
+    const pluginsLayoutEnMobile = await measurePluginsLayout();
+    assert.equal(pluginsLayoutEnMobile.extMcpRoot.btnInsideRow, true, 'plugins-en-mobile: 移除按钮不得溢出');
+    assert.equal(pluginsLayoutEnMobile.extMcpAdd.btnInsideRow, true, 'plugins-en-mobile: 添加按钮不得溢出');
+
+    await pluginsPage.evaluate(`window.__setSelectTestLocale('zh-Hans')`);
+    await pluginsPage.evaluate(raf);
+    const pluginsMobile = await pluginsPage.evaluate<SelectGeometry[]>(
+      measureExpr('[data-select-case^="plugin-"] select'),
+    );
+    assert.equal(pluginsMobile.length, 4);
+    for (const item of pluginsMobile) assertSelectUnified(item, 'sm', 'plugins-zh-mobile-390x1400');
+    const pluginsLayoutMobile = await measurePluginsLayout();
+    for (const diff of pluginsLayoutMobile.webhooksFieldWidthDiffs) {
+      assert.ok(diff >= 0 && diff <= 1, `plugins-zh-mobile: webhooks select 应铺满列/字段，宽度差=${diff}`);
+    }
+    assert.equal(pluginsLayoutMobile.extMcpRoot.btnInsideRow, true, 'plugins-zh-mobile: 移除按钮不得溢出');
+    assert.equal(pluginsLayoutMobile.extMcpAdd.btnInsideRow, true, 'plugins-zh-mobile: 添加按钮不得溢出');
+
+    console.log(
+      JSON.stringify(
+        {
+          acpDesktop,
+          acpMobile,
+          galleryDesktop,
+          pluginsDesktop,
+          pluginsEnDesktop,
+          pluginsMobile,
+          pluginsLayoutDesktop,
+          pluginsLayoutMobile,
+        },
+        null,
+        2,
+      ),
+    );
   } finally {
     if (browser) await browser.close();
     fs.rmSync(workDir, { recursive: true, force: true });
