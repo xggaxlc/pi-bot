@@ -474,6 +474,8 @@ export class WarmSessionPool {
   private readonly pendingExits = new Map<string, Map<number, WarmSessionEntry>>();
   /** 在途关闭：已离开 `sessions`、graceful / terminate 还没走完的条目 → 关闭 Promise（#896）。期间 `entries()` 仍带出它，并发关闭 await 同一个 Promise，流程结束（确认退出或转入 pending）`.finally` 摘掉。 */
   private readonly inFlightCloses = new Map<WarmSessionEntry, Promise<void>>();
+  /** Number of queued/active callbacks submitted via `enqueue` so read-only helpers skip busy sessions even before `activeListener` is attached. */
+  private readonly queuedCount = new WeakMap<WarmSessionEntry, number>();
   /** 积压超过 `MAX_PENDING_TRACKED` 已经提醒过；总数回落到 0 时重置，再来一波还能再提醒。 */
   private pendingOverflowWarned = false;
 
@@ -649,9 +651,40 @@ export class WarmSessionPool {
   }
 
   enqueue<T>(entry: WarmSessionEntry, fn: () => Promise<T>): Promise<T> {
-    const run = entry.tail.then(() => fn());
+    this.queuedCount.set(entry, (this.queuedCount.get(entry) ?? 0) + 1);
+    const run = entry.tail.then(() => fn()).finally(() => {
+      const next = (this.queuedCount.get(entry) ?? 1) - 1;
+      if (next <= 0) this.queuedCount.delete(entry);
+      else this.queuedCount.set(entry, next);
+    });
     entry.tail = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /** Return the most recently used live, idle session for `agentId` without blocking or interrupting active turns. */
+  findIdleSession(
+    agentId: string,
+    predicate?: (entry: WarmSessionEntry) => boolean,
+  ): WarmSessionEntry | undefined {
+    let best: WarmSessionEntry | undefined;
+    for (const entry of this.sessions.values()) {
+      if (entry.agentId !== agentId) continue;
+      if (
+        entry.activeListener !== undefined ||
+        entry.activeTurnInFlight === true ||
+        (this.queuedCount.get(entry) ?? 0) > 0
+      ) {
+        continue;
+      }
+      if (entry.connection.signal.aborted || entry.child.exitCode !== null || entry.child.signalCode !== null) {
+        continue;
+      }
+      if (predicate && !predicate(entry)) continue;
+      if (!best || entry.lastUsedAt > best.lastUsedAt) {
+        best = entry;
+      }
+    }
+    return best;
   }
 
   async evictSession(agentId: string, sessionId: string, sessionScope?: string): Promise<void> {
