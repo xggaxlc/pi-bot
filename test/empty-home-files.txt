@@ -128,6 +128,7 @@ test/kernel-builtin-cc-remote.test.ts
 test/kernel-builtin-external-mcp-tools.test.ts
 test/kernel-cc-remote-auth-status.test.ts
 test/kernel-cc-remote-preflight-concurrency.test.ts
+test/kernel-cc-remote-version-switch.test.ts
 test/kernel-external-mcp-memory-limit.test.ts
 test/kernel-lifecycle-channels.test.ts
 test/kernel-plugin-trash.test.ts
