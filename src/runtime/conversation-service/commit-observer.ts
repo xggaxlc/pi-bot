@@ -9,6 +9,7 @@ import { noteCompactionPlaced } from '../deferred-tool-clear.js';
 import { log, ctx } from './shared.js';
 import type { ConversationServiceState } from './internal.js';
 import { indexEntry } from './live.js';
+import { clearLiveExtras, recordTodosCommit } from './live-extras.js';
 
 /** One boot-seed page: seeding always pages **ascending** from the oldest un-scanned entry, full history in scope. */
 const SEED_PAGE_SIZE = 200;
@@ -58,9 +59,10 @@ export function startCommitObserver(state: ConversationServiceState): void {
             if (change.type === 'document' && change.conversationId !== undefined) {
               const cid = conversationKey(change.conversationId);
               if (change.record?.kind === 'app.todos') {
+                const todosDoc = change.kind === 'change' ? (change.value as unknown as TodosDoc) : undefined;
+                recordTodosCommit(state, cid, todosDoc);
                 const sub = state.deps.subscriptions.get(cid);
                 if (sub?.onTodosChanged) {
-                  const todosDoc = change.kind === 'change' ? (change.value as unknown as TodosDoc) : undefined;
                   sub.onTodosChanged(todosDoc);
                 }
               } else if (change.record?.kind === 'pi.live') {
@@ -134,6 +136,7 @@ export function startCommitObserver(state: ConversationServiceState): void {
       end: () => {
         state.commitObserverDetach = undefined;
         state.observedRunning.clear();
+        clearLiveExtras(state);
       },
     });
     state.commitObserverDetach = handle.detach;
@@ -146,6 +149,7 @@ export function stopCommitObserver(state: ConversationServiceState): void {
   state.commitObserverDetach?.();
   state.commitObserverDetach = undefined;
   state.observedRunning.clear();
+  clearLiveExtras(state);
 }
 
 /**
