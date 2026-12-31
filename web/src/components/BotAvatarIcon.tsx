@@ -2,6 +2,7 @@ import React from 'react';
 import { BotAvatar } from '../types';
 import { getBotIcon, DEFAULT_BOT_COLOR } from '../lib/botIcons';
 import {
+  BASE_THEME_PACK,
   useThemeMode,
   useThemePack,
   type ThemeAvatarShape,
@@ -175,16 +176,126 @@ const BASE_STROKE_WIDTH = {
   xl: 2,
 } as const;
 
-/** 深色模式下极深色（如 zinc #18181b）适度提亮，避免无框纯色剪影融入深底。 */
-function resolveFramelessColor(color: string, isDark: boolean): string {
-  if (!isDark) return color;
+type RgbTuple = [number, number, number];
+
+const FRAMELESS_LIGHT_MIN_CONTRAST = 3;
+/** 加深目标留 0.02 余量，避免 8-bit 舍入在边界处跌破 3:1。 */
+const FRAMELESS_LIGHT_TARGET_CONTRAST = 3.02;
+const FRAMELESS_LIGHT_BACKGROUNDS: RgbTuple[] = [
+  BASE_THEME_PACK.light['--bg-sidebar'],
+  BASE_THEME_PACK.light['--bg-surface'],
+]
+  .map((bg) => parseHex6(bg ?? ''))
+  .filter((rgb): rgb is RgbTuple => rgb !== null);
+const framelessLightColorCache = new Map<string, string>();
+
+function parseHex6(color: string): RgbTuple | null {
   const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
-  if (!match) return color;
+  if (!match) return null;
   const hex = match[1]!;
-  const r = parseInt(hex.slice(0, 2), 16);
-  const g = parseInt(hex.slice(2, 4), 16);
-  const b = parseInt(hex.slice(4, 6), 16);
-  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return [
+    parseInt(hex.slice(0, 2), 16),
+    parseInt(hex.slice(2, 4), 16),
+    parseInt(hex.slice(4, 6), 16),
+  ];
+}
+
+function srgbToLinear(channel: number): number {
+  const s = channel / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbByte(linear: number): number {
+  const clamped = Math.max(0, Math.min(1, linear));
+  const srgb = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  return Math.round(srgb * 255);
+}
+
+function relativeLuminance([r, g, b]: RgbTuple): number {
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+function minContrastOnLightBgs(fg: RgbTuple): number {
+  const fgLum = relativeLuminance(fg);
+  let minRatio = Infinity;
+  for (const bg of FRAMELESS_LIGHT_BACKGROUNDS) {
+    const bgLum = relativeLuminance(bg);
+    const ratio = (Math.max(fgLum, bgLum) + 0.05) / (Math.min(fgLum, bgLum) + 0.05);
+    if (ratio < minRatio) minRatio = ratio;
+  }
+  return minRatio;
+}
+
+function rgbToHex6([r, g, b]: RgbTuple): string {
+  return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** 在 OKLCH 空间内仅降低明度（保住感知色相与色度），直到在默认浅色底上满足目标对比度。 */
+function darkenFramelessLightColor(color: string): string {
+  const trimmed = color.trim();
+  const cached = framelessLightColorCache.get(trimmed);
+  if (cached !== undefined) return cached;
+
+  const rgb = parseHex6(trimmed);
+  if (!rgb || FRAMELESS_LIGHT_BACKGROUNDS.length === 0) return color;
+  if (minContrastOnLightBgs(rgb) >= FRAMELESS_LIGHT_MIN_CONTRAST) {
+    if (framelessLightColorCache.size < 256) framelessLightColorCache.set(trimmed, color);
+    return color;
+  }
+
+  const r = srgbToLinear(rgb[0]);
+  const g = srgbToLinear(rgb[1]);
+  const b = srgbToLinear(rgb[2]);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  const L0 = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+  const A0 = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+  const B0 = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+
+  const toRgb = (L: number): RgbTuple => {
+    const l_ = L + 0.3963377774 * A0 + 0.2158037573 * B0;
+    const m_ = L - 0.1055613458 * A0 - 0.0638541728 * B0;
+    const s_ = L - 0.0894841775 * A0 - 1.2914855480 * B0;
+    const lc = l_ * l_ * l_;
+    const mc = m_ * m_ * m_;
+    const sc = s_ * s_ * s_;
+    return [
+      linearToSrgbByte(4.0767416621 * lc - 3.3077115913 * mc + 0.2309699292 * sc),
+      linearToSrgbByte(-1.2684380046 * lc + 2.6097574011 * mc - 0.3413193965 * sc),
+      linearToSrgbByte(-0.0041960863 * lc - 0.7034186147 * mc + 1.7076147010 * sc),
+    ];
+  };
+
+  let lo = 0;
+  let hi = L0;
+  let best: RgbTuple = [0, 0, 0];
+  for (let i = 0; i < 18; i += 1) {
+    const mid = (lo + hi) / 2;
+    const candidate = toRgb(mid);
+    if (minContrastOnLightBgs(candidate) >= FRAMELESS_LIGHT_TARGET_CONTRAST) {
+      best = candidate;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+
+  const resolved = rgbToHex6(best);
+  if (framelessLightColorCache.size < 256) framelessLightColorCache.set(trimmed, resolved);
+  return resolved;
+}
+
+/**
+ * 解析 `frameless` 表面下的图标色：
+ * - 浅色模式：仅对在默认主题浅色侧栏底/正文底上低于 3:1 的颜色沿 OKLCH 降低明度以保住色相，达标色保持原样；
+ * - 深色模式：极深色（如 zinc #18181b）适度提亮，避免无框纯色剪影融入深底。
+ */
+function resolveFramelessColor(color: string, isDark: boolean): string {
+  if (!isDark) return darkenFramelessLightColor(color);
+  const rgb = parseHex6(color);
+  if (!rgb) return color;
+  const lum = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
   return lum < 0.2 ? `color-mix(in srgb, ${color} 45%, var(--text-primary))` : color;
 }
 

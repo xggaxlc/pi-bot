@@ -19,7 +19,8 @@ import { findChromium, launchChromium } from './helpers/cdp.js';
 import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 import { renderElement } from './helpers/web-render.js';
 
-const { BOT_ICONS, DEFAULT_BOT_ICON, getBotIcon } = await importWeb<{
+const { BOT_COLORS, BOT_ICONS, DEFAULT_BOT_ICON, getBotIcon } = await importWeb<{
+  BOT_COLORS: Array<{ id: string; value: string; label: string }>;
   BOT_ICONS: Array<{ id: string; label: string; icon: any }>;
   DEFAULT_BOT_ICON: string;
   getBotIcon: (id?: string) => any;
@@ -28,14 +29,75 @@ const { BOT_ICONS, DEFAULT_BOT_ICON, getBotIcon } = await importWeb<{
 const { BotAvatarIcon } = await importWeb<{ BotAvatarIcon: any }>('components/BotAvatarIcon');
 const { AvatarColorPicker } = await importWeb<{ AvatarColorPicker: any }>('components/AvatarColorPicker');
 const { botsContentKey } = await importWeb<{ botsContentKey: (bots: any[]) => string }>('features/chat/entry/rowModel');
-const { botsSignature } = await importWeb<{ botsSignature: (bots: any[]) => string }>('features/chat/MessageRenderer');
+const { MessageRenderer, botsSignature } = await importWeb<{
+  MessageRenderer: any;
+  botsSignature: (bots: any[]) => string;
+}>('features/chat/MessageRenderer');
 const themeMod = await importWeb<{
-  BASE_THEME_PACK: { iconPack?: { surface?: string } };
+  BASE_THEME_PACK: {
+    iconPack?: { surface?: string };
+    light: Record<string, string>;
+  };
   THEME_PRESETS: ReadonlyArray<{ id: string; iconPack?: { surface?: string } }>;
   registerThemePack: (pack: any) => () => void;
   setStoredThemePreset: (id: string) => void;
   setStoredTheme: (mode: 'auto' | 'light' | 'dark') => boolean;
 }>('lib/theme');
+
+function parseCssColorRgb(raw: string): [number, number, number] {
+  const hex = /^#([0-9a-f]{6})$/i.exec(raw.trim());
+  if (hex) {
+    const value = hex[1]!;
+    return [
+      parseInt(value.slice(0, 2), 16),
+      parseInt(value.slice(2, 4), 16),
+      parseInt(value.slice(4, 6), 16),
+    ];
+  }
+  const rgb = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(raw.trim());
+  if (rgb) {
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  }
+  throw new Error(`Unsupported rendered color format: ${raw}`);
+}
+
+function wcagContrastRatio(fg: string, bg: string): number {
+  const lum = (color: string) => {
+    const [r, g, b] = parseCssColorRgb(color).map((channel) => {
+      const s = channel / 255;
+      return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const l1 = lum(fg);
+  const l2 = lum(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function rgbToHsl(raw: string): { h: number; s: number; l: number } {
+  const [r8, g8, b8] = parseCssColorRgb(raw);
+  const r = r8 / 255;
+  const g = g8 / 255;
+  const b = b8 / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return { h: 0, s: 0, l: l * 100 };
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  const h =
+    max === r
+      ? ((g - b) / d + (g < b ? 6 : 0)) * 60
+      : max === g
+        ? ((b - r) / d + 2) * 60
+        : ((r - g) / d + 4) * 60;
+  return { h, s: s * 100, l: l * 100 };
+}
+
+function hueDistanceDeg(a: number, b: number): number {
+  const diff = Math.abs(a - b) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
 
 const EXPECTED_ICON_IDS = [
   'bot',
@@ -117,7 +179,13 @@ test('BotAvatarIcon 区分 frameless（无框放大剪影）与 solid（彩色�
     assert.ok(html.includes('viewBox="0 0 24 24"'), `${surface} 表面应渲染自定义 24x24 图标`);
     if (surface === 'frameless') {
       assert.ok(html.includes('background-color:transparent'), 'frameless 表面应无背景方框');
-      assert.ok(html.includes('color:#10b981'), 'frameless 表面应直接给剪影着色');
+      const colorMatch = /style="[^"]*color:([^;"']+)/.exec(html);
+      assert.ok(colorMatch, 'frameless 表面应直接给剪影着色');
+      const renderedColor = colorMatch[1]!.trim();
+      assert.ok(
+        wcagContrastRatio(renderedColor, '#edeae2') >= 3 && wcagContrastRatio(renderedColor, '#fcfbf8') >= 3,
+        `frameless 浅色模式渲染色 ${renderedColor} 应对默认浅色底满足 >= 3:1`,
+      );
       assert.ok(html.includes('w-[26px] h-[26px]'), 'frameless md 图标应放大');
     }
     if (surface === 'solid') {
@@ -248,6 +316,99 @@ test('solid 主题包 solidFg 生效，且缺失 iconPack 的外部主题包仍�
     (globalThis as any).window = prevWindow;
     (globalThis as any).document = prevDocument;
   }
+});
+
+test('frameless 浅色模式对 AvatarColorPicker 全部颜色实际渲染色满足 >= 3:1 且保住色相', async () => {
+  const sidebarBg = themeMod.BASE_THEME_PACK.light['--bg-sidebar'];
+  const surfaceBg = themeMod.BASE_THEME_PACK.light['--bg-surface'];
+  assert.equal(sidebarBg, '#edeae2');
+  assert.equal(surfaceBg, '#fcfbf8');
+
+  const pickerHtml = await renderUi(
+    h(AvatarColorPicker, {
+      icon: 'bot',
+      color: BOT_COLORS[0]!.value,
+      botName: 'Picker',
+      onChangeIcon: () => {},
+      onChangeColor: () => {},
+    }),
+  );
+  for (const c of BOT_COLORS) {
+    assert.ok(pickerHtml.includes(`background-color:${c.value}`), `AvatarColorPicker 应包含 ${c.id} (${c.value})`);
+  }
+
+  for (const c of BOT_COLORS) {
+    const html = await renderUi(
+      h(BotAvatarIcon, {
+        avatar: { icon: 'bot', color: c.value },
+        name: c.id,
+        size: 'md',
+        surfaceOverride: 'frameless',
+      }),
+    );
+    const match = /style="background-color:transparent;color:([^;"']+)/.exec(html);
+    assert.ok(match, `${c.id} frameless 渲染应包含前景 color`);
+    const renderedColor = match[1]!.trim();
+
+    const origSidebar = wcagContrastRatio(c.value, sidebarBg);
+    const origSurface = wcagContrastRatio(c.value, surfaceBg);
+    const renderedSidebar = wcagContrastRatio(renderedColor, sidebarBg);
+    const renderedSurface = wcagContrastRatio(renderedColor, surfaceBg);
+
+    assert.ok(
+      renderedSidebar >= 3,
+      `${c.id} (${c.value} -> ${renderedColor}) 在侧栏底 ${sidebarBg} 对比度 ${renderedSidebar.toFixed(2)} 应 >= 3`,
+    );
+    assert.ok(
+      renderedSurface >= 3,
+      `${c.id} (${c.value} -> ${renderedColor}) 在正文底 ${surfaceBg} 对比度 ${renderedSurface.toFixed(2)} 应 >= 3`,
+    );
+
+    if (origSidebar >= 3 && origSurface >= 3) {
+      assert.equal(renderedColor.toLowerCase(), c.value.toLowerCase(), `${c.id} 原本达标颜色不得改动`);
+    } else {
+      assert.notEqual(renderedColor.toLowerCase(), c.value.toLowerCase(), `${c.id} 原对比度不足应适度加深`);
+      const origHsl = rgbToHsl(c.value);
+      const nextHsl = rgbToHsl(renderedColor);
+      assert.ok(
+        hueDistanceDeg(origHsl.h, nextHsl.h) <= 10,
+        `${c.id} 加深后色相偏移不应超过 10° (${origHsl.h.toFixed(1)}° -> ${nextHsl.h.toFixed(1)}°)`,
+      );
+      assert.ok(
+        nextHsl.s >= 60,
+        `${c.id} 加深后不应发灰发黑 (saturation=${nextHsl.s.toFixed(1)}%)`,
+      );
+      assert.ok(
+        renderedSidebar < 3.6,
+        `${c.id} 应仅适量加深，避免过暗 (sidebarContrast=${renderedSidebar.toFixed(2)})`,
+      );
+    }
+
+    // solid 表面底色保持原色不受 frameless 浅色加深影响
+    const solidHtml = await renderUi(
+      h(BotAvatarIcon, {
+        avatar: { icon: 'bot', color: c.value },
+        name: c.id,
+        size: 'md',
+        surfaceOverride: 'solid',
+      }),
+    );
+    assert.ok(
+      solidHtml.includes(`background-color:${c.value}`),
+      `${c.id} solid 表面应保持原色 ${c.value}`,
+    );
+  }
+});
+
+test('MessageRenderer @提及 图标使用 xs 槽位且不强压为 w-3.5 h-3.5', async () => {
+  const html = await renderUi(
+    h(MessageRenderer, {
+      content: '请 @Amber 看一下',
+      allBots: [{ id: 'b-amber', name: 'Amber', avatar: { icon: 'zap', color: '#f59e0b' } }],
+    }),
+  );
+  assert.ok(html.includes('data-avatar-size="xs"'), '@提及 应使用 xs 尺寸头像');
+  assert.equal(html.includes('w-3.5 h-3.5'), false, '@提及 不得再将更大头像强塞进 w-3.5 h-3.5');
 });
 
 test('botsContentKey 与 botsSignature 正确序列化对象与字符串 avatar 字段', () => {

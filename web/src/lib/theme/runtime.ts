@@ -417,15 +417,15 @@ function syncThemePackStyle(pack: ThemePack | undefined): void {
   removeBootStyleElement();
 }
 
+function hasThemePackVars(pack: ThemePack | undefined): pack is ThemePack {
+  return Boolean(pack && (pack.id !== DEFAULT_THEME_PRESET || Object.keys(pack.light).length || Object.keys(pack.dark).length));
+}
+
 /**
  * 将当前生效主题包的 light/dark 全量 CSS 变量、主题 id 与 data-* 属性持久化到 localStorage
  * （`pibot:skin-boot` 与 `pibot:theme-tokens`），供 `web/index.html` 首帧脚本同步读取。
  * 外部主题插件也可调用并传入 `extraAttrs`（如 `{ 'data-skin': '...' }`）与 `extraCss`（首屏结构 CSS）。
  */
-function hasThemePackVars(pack: ThemePack | undefined): pack is ThemePack {
-  return Boolean(pack && (pack.id !== DEFAULT_THEME_PRESET || Object.keys(pack.light).length || Object.keys(pack.dark).length));
-}
-
 export function persistThemeBootSnapshot(
   extraAttrs?: Record<string, string>,
   extraCss?: string,

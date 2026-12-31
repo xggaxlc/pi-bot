@@ -595,7 +595,7 @@ function buildMarkdownComponents(
           onClick={() => onSelectBot?.(bot.id)}
           className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
         >
-          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="xs" />
           <span>{bot.name}</span>
         </button>
       );
