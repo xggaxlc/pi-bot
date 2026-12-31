@@ -62,6 +62,16 @@ function findPasswordTypeAttrs(program: unknown, sourceText: string): string[] {
   return hits;
 }
 
+function findRawSelectTags(program: unknown): number {
+  let count = 0;
+  walk(program, (node) => {
+    if (node.type === 'JSXOpeningElement' && node.name?.type === 'JSXIdentifier' && node.name.name === 'select') {
+      count += 1;
+    }
+  });
+  return count;
+}
+
 /**
  * 一条 `import` 是不是**纯类型**导入。
  *
@@ -199,6 +209,26 @@ test('Credential UI invariant: type="password" JSX attribute is forbidden outsid
 
   const badJsx = '<input type="password" />';
   assert.equal(findPasswordTypeAttrs(parseSnippet('bad.tsx', badJsx), badJsx).length, 1);
+});
+
+test('Select UI invariant: raw <select> JSX element is forbidden outside ui/Select.tsx', () => {
+  const allowed = new Set(['ui/Select.tsx']);
+  const violations: string[] = [];
+  for (const rel of listWebSources()) {
+    if (!rel.endsWith('.tsx') || allowed.has(rel)) continue;
+    const ast = webAst(rel);
+    const hits = findRawSelectTags(ast.program);
+    if (hits > 0) violations.push(`${rel}: ${hits}`);
+  }
+  assert.deepEqual(
+    violations,
+    [],
+    `Use <Select> from web/src/ui/Select.tsx instead of raw <select>:\n${violations.join('\n')}`,
+  );
+
+  // Negative self-check
+  assert.equal(findRawSelectTags(parseSnippet('bad.tsx', '<select><option /></select>')), 1);
+  assert.equal(findRawSelectTags(parseSnippet('good.tsx', '<Select><option /></Select>')), 0);
 });
 
 test('Dispatch collapse invariant: web/src/lib/dispatchCollapse.ts contains no hardcoded tool-name literals', () => {

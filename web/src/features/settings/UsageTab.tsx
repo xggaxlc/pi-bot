@@ -15,6 +15,7 @@ import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage'
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
 import { useI18n } from '../../lib/i18n';
+import { Select } from '../../ui/Select';
 
 /**
  * G-7 用量页签：设置里的独立「用量」页签（由原「数据」页签拆分独立）。
@@ -352,10 +353,10 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
           </label>
           <label className="flex items-center gap-1">
             Bot
-            <select
+            <Select
+              size="xs"
               value={filters.botId}
               onChange={(event) => change({ botId: event.target.value })}
-              className={FILTER_INPUT}
               aria-label={t('settings.usage.botFilterAria')}
             >
               <option value="">{t('settings.usage.allBots')}</option>
@@ -364,7 +365,7 @@ export const UsageTabView: React.FC<UsageTabViewProps> = ({
                   {bot.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
         </div>
       </div>

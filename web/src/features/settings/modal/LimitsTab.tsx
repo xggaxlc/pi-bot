@@ -1,7 +1,8 @@
 import React from 'react';
-import { ChevronDown, Code2, Gauge } from 'lucide-react';
+import { Code2, Gauge } from 'lucide-react';
 import type { SettingSpec, SettingsPayload } from '../../../types';
 import { useI18n } from '../../../lib/i18n';
+import { Select } from '../../../ui/Select';
 import { SettingControl, displayValue } from '../SettingControl';
 import { SettingsPageStack, SettingsSection } from './SettingsSection';
 
@@ -53,21 +54,18 @@ export const LimitsTab: React.FC<LimitsTabProps> = ({
           title={t('settings.limits.codemodeTitle')}
           description={t('settings.limits.codemodeDesc')}
           action={
-            <div className="relative w-full sm:w-52">
-              <select
-                id="settings-codemode-scope"
-                aria-label={t('settings.limits.codemodeTitle')}
-                value={codemodeScope}
-                disabled={disabled || pluginsDisabled}
-                onChange={(e) => onCodemodeScopeChange(e.target.value as 'global' | 'selected' | 'off')}
-                className="w-full h-9 appearance-none px-3 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[13px] text-[var(--text-primary)] outline-none transition-colors duration-150 hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_30%,transparent)] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <option value="off">{t('settings.limits.codemodeOff')}</option>
-                <option value="global">{t('settings.limits.codemodeGlobal')}</option>
-                {codemodeScope === 'selected' && <option value="selected">{t('settings.limits.codemodeSelected')}</option>}
-              </select>
-              <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+            <Select
+              id="settings-codemode-scope"
+              aria-label={t('settings.limits.codemodeTitle')}
+              value={codemodeScope}
+              disabled={disabled || pluginsDisabled}
+              onChange={(e) => onCodemodeScopeChange(e.target.value as 'global' | 'selected' | 'off')}
+              wrapperClassName="w-full sm:w-52"
+            >
+              <option value="off">{t('settings.limits.codemodeOff')}</option>
+              <option value="global">{t('settings.limits.codemodeGlobal')}</option>
+              {codemodeScope === 'selected' && <option value="selected">{t('settings.limits.codemodeSelected')}</option>}
+            </Select>
           }
         />
       )}

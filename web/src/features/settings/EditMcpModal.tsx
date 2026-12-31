@@ -22,6 +22,7 @@ import type {
   McpServerStatus,
 } from '../../types';
 import { SegmentedControl } from '../../ui/SegmentedControl';
+import { Select } from '../../ui/Select';
 import {
   ID_REGEX,
   MCP_MASKED_SECRET,
@@ -569,16 +570,16 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
                   <label htmlFor="mcp-protocol" className="block font-medium text-[var(--text-secondary)]">
                     {t('mcp.edit.protocolLabel')}
                   </label>
-                  <select
+                  <Select
+                    size="sm"
                     id="mcp-protocol"
                     name="mcp-protocol"
                     value={protocol}
                     onChange={(e) => setProtocol(e.target.value as McpServerProtocol)}
-                    className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                   >
                     <option value="auto">{t('mcp.edit.protocolAuto')}</option>
                     <option value="2026-07-28">{t('mcp.edit.protocolStateless')}</option>
-                  </select>
+                  </Select>
                   <p className="text-[11px] text-[var(--text-muted)]">
                     {t('mcp.edit.protocolHint')}
                   </p>

@@ -1,6 +1,7 @@
 import React from 'react';
 import { KeyRound } from 'lucide-react';
 import { SecretInput } from '../../../components/SecretInput';
+import { Select } from '../../../ui/Select';
 import { useI18n } from '../../../lib/i18n';
 import type { McpOAuthClientRegistration } from '../../../types';
 
@@ -161,15 +162,15 @@ export const McpOAuthFields: React.FC<McpOAuthFieldsProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.regPolicy')}</label>
-            <select
+            <Select
+              size="sm"
               value={oauthClientRegistration}
               onChange={(e) => onOAuthClientRegistrationChange(e.target.value as McpOAuthClientRegistration)}
-              className="w-full h-8 px-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] rounded-[var(--radius-md)] focus:outline-none focus:border-[var(--border-strong)]"
             >
               <option value="auto">{t('mcp.oauthFields.regAuto')}</option>
               <option value="dcr">{t('mcp.oauthFields.regDcr')}</option>
               <option value="cimd">{t('mcp.oauthFields.regCimd')}</option>
-            </select>
+            </Select>
           </div>
           <div className="space-y-1">
             <label className="block text-[11px] text-[var(--text-secondary)]">{t('mcp.oauthFields.metaUrlLabel')}</label>

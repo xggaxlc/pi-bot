@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, Loader2 } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
+import { Select } from '../../ui/Select';
 import type { BotConfig } from '../../types';
 import { exportBotsZip } from './api';
 import { saveBlob } from './download';
@@ -156,20 +157,20 @@ export const ExportPanelView: React.FC<ExportPanelViewProps> = ({
             {option.key === 'conversations' && state.include.conversations && onChangeConversationRange && (
               <div className="ml-5 flex items-center gap-2">
                 <span className="text-[10.5px] text-[var(--text-muted)]">{t('transfer.export.rangeLabel')}</span>
-                <select
+                <Select
+                  size="xs"
                   data-testid="transfer-conversation-range"
                   aria-label={t('transfer.export.rangeAria')}
                   disabled={pending}
                   value={conversationRangeOf(state.include)}
                   onChange={(e) => onChangeConversationRange(e.target.value as ConversationRangePreset)}
-                  className="rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-brand)] focus:outline-none"
                 >
                   {getConversationRangeOptions().map((opt) => (
                     <option key={opt.value} value={opt.value}>
                       {opt.label}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             )}
           </div>

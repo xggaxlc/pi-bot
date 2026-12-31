@@ -265,10 +265,10 @@ test('EditAcpModal 简化创建与编辑渲染及 SecretInput 防密码管理器
   assert.ok(editHtml.includes('当前用户身份'));
   assert.ok(editHtml.includes('只在完全信任这个 CLI 时使用'));
   assert.ok(editHtml.includes('高级设置'));
-  assert.ok(editHtml.includes('<select id="acp-model"'));
+  assert.match(editHtml, /<select\b[^>]*\bid="acp-model"/);
   assert.ok(editHtml.includes('留空用账号默认'));
   assert.ok(editHtml.includes('Gemini 4 Neon'));
-  assert.ok(editHtml.includes('<select id="acp-thinking"'));
+  assert.match(editHtml, /<select\b[^>]*\bid="acp-thinking"/);
   assert.ok(editHtml.includes('High'));
 
   const unprobedEditHtml = await renderUi(

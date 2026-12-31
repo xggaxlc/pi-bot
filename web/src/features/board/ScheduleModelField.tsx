@@ -1,9 +1,10 @@
 import React, { useId } from 'react';
-import { AlertTriangle, ChevronDown } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { matchAcpModel, pinnedAcpModelName } from '../../../../src/contracts/acp-model-identity.js';
 import { resolveThinkingValue } from '../../../../src/contracts/acp.js';
 import type { AcpAgentStatus, AcpOptionChoiceView, BotConfig, ModelInfo, ThinkingLevel } from '../../types';
 import { SettingsModelPicker } from '../../components/SettingsModelPicker';
+import { Select } from '../../ui/Select';
 import { useSlice } from '../../store/useStore';
 import { parseGlobalDefault } from '../../lib/modelSelectorState';
 import {
@@ -416,9 +417,6 @@ export interface ScheduleModelFieldProps {
   disabled?: boolean;
 }
 
-const SELECT_CLASS =
-  'w-full min-h-9 appearance-none rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 pr-8 text-xs text-[var(--text-primary)] outline-none hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed transition-colors';
-
 export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
   bot,
   modelValue,
@@ -531,64 +529,56 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
             <label htmlFor={modelInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
               {t('ws.schedForm.modelLabel')}
             </label>
-            <div className="relative">
-              <select
-                id={modelInputId}
-                name="model"
-                value={selectedSelectValue}
-                disabled={disabled}
-                aria-invalid={isUnavailable ? 'true' : undefined}
-                aria-describedby={describedBy}
-                onChange={(e) => handleAcpModelSelect(e.target.value)}
-                className={SELECT_CLASS}
-              >
-                <option value="">{t('ws.schedForm.followBotWith', { value: botBaseLabel })}</option>
-                {modelValue && isUnavailable && (
-                  <option value={modelValue}>
-                    {t('ws.schedForm.modelUnavailableOpt', { model: unavailableDisplay })}
-                  </option>
-                )}
-                {modelValue && !providerMismatch && !matchedOverride && acpModels.length === 0 && (
-                  <option value={modelValue}>{unavailableDisplay}</option>
-                )}
-                {acpModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+            <Select
+              id={modelInputId}
+              name="model"
+              value={selectedSelectValue}
+              disabled={disabled}
+              aria-invalid={isUnavailable ? 'true' : undefined}
+              aria-describedby={describedBy}
+              onChange={(e) => handleAcpModelSelect(e.target.value)}
+            >
+              <option value="">{t('ws.schedForm.followBotWith', { value: botBaseLabel })}</option>
+              {modelValue && isUnavailable && (
+                <option value={modelValue}>
+                  {t('ws.schedForm.modelUnavailableOpt', { model: unavailableDisplay })}
+                </option>
+              )}
+              {modelValue && !providerMismatch && !matchedOverride && acpModels.length === 0 && (
+                <option value={modelValue}>{unavailableDisplay}</option>
+              )}
+              {acpModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id}
+                </option>
+              ))}
+            </Select>
           </div>
 
           <div>
             <label htmlFor={thinkingInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
               {t('ws.schedForm.thinkingLabel')}
             </label>
-            <div className="relative">
-              <select
-                id={thinkingInputId}
-                name="thinkingLevel"
-                value={knownEmpty ? '' : thinkingValue}
-                disabled={disabled || knownEmpty}
-                aria-describedby={hintId}
-                onChange={(e) => onThinkingChange(e.target.value as ThinkingLevel | '')}
-                className={SELECT_CLASS}
-              >
-                <option value="">
-                  {knownEmpty
-                    ? t('ws.schedForm.thinkingUnsupported')
-                    : t('ws.schedForm.followBotWith', { value: botThinkingLabel })}
-                </option>
-                {!knownEmpty &&
-                  thinkingOptions.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-              </select>
-              <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
+            <Select
+              id={thinkingInputId}
+              name="thinkingLevel"
+              value={knownEmpty ? '' : thinkingValue}
+              disabled={disabled || knownEmpty}
+              aria-describedby={hintId}
+              onChange={(e) => onThinkingChange(e.target.value as ThinkingLevel | '')}
+            >
+              <option value="">
+                {knownEmpty
+                  ? t('ws.schedForm.thinkingUnsupported')
+                  : t('ws.schedForm.followBotWith', { value: botThinkingLabel })}
+              </option>
+              {!knownEmpty &&
+                thinkingOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+            </Select>
           </div>
         </div>
 
@@ -690,30 +680,26 @@ export const ScheduleModelField: React.FC<ScheduleModelFieldProps> = ({
           <label htmlFor={thinkingInputId} className="block text-[11px] font-medium text-[var(--text-secondary)] mb-1">
             {t('ws.schedForm.thinkingLabel')}
           </label>
-          <div className="relative">
-            <select
-              id={thinkingInputId}
-              name="thinkingLevel"
-              value={thinkingUnsupported ? '' : thinkingValue}
-              disabled={disabled || thinkingUnsupported}
-              aria-describedby={hintId}
-              onChange={(e) => onThinkingChange(e.target.value as ThinkingLevel | '')}
-              className={SELECT_CLASS}
-            >
-              <option value="">
-                {thinkingUnsupported
-                  ? t('ws.schedForm.thinkingUnsupported')
-                  : t('ws.schedForm.followBotWith', { value: botThinkingLabel })}
-              </option>
-              {!thinkingUnsupported &&
-                supportedLevels.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {getThinkingLabel(lvl)}
-                  </option>
-                ))}
-            </select>
-            <ChevronDown aria-hidden="true" className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
+          <Select
+            id={thinkingInputId}
+            name="thinkingLevel"
+            value={thinkingUnsupported ? '' : thinkingValue}
+            disabled={disabled || thinkingUnsupported}
+            aria-describedby={hintId}
+            onChange={(e) => onThinkingChange(e.target.value as ThinkingLevel | '')}
+          >
+            <option value="">
+              {thinkingUnsupported
+                ? t('ws.schedForm.thinkingUnsupported')
+                : t('ws.schedForm.followBotWith', { value: botThinkingLabel })}
+            </option>
+            {!thinkingUnsupported &&
+              supportedLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {getThinkingLabel(lvl)}
+                </option>
+              ))}
+          </Select>
         </div>
       </div>
 

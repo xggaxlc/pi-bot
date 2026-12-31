@@ -1,7 +1,7 @@
 import React from 'react';
-import { ChevronDown } from 'lucide-react';
 import type { SettingSpec } from '../../types';
 import { t, tDynamic, useI18n } from '../../lib/i18n';
+import { Select } from '../../ui/Select';
 import { Switch } from '../../ui/Switch';
 
 /** 千 token 显示：整数就写整数，非整数保留一位（402517 → 402.5）。 */
@@ -145,22 +145,19 @@ export const SettingControl: React.FC<SettingControlProps> = ({
             <p className="mt-0.5 text-[10.5px] text-[var(--text-muted)]">{t('settings.control.globalOnly')}</p>
           )}
         </div>
-        <div className="relative flex-shrink-0 w-full sm:w-44">
-          <select
-            id={id}
-            value={String(draft ?? '')}
-            disabled={disabled}
-            onChange={(e) => onChange(e.target.value)}
-            className="h-9 w-full appearance-none px-3 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[13px] text-[var(--text-primary)] outline-none cursor-pointer transition-colors duration-150 hover:border-[var(--border-strong)] focus:border-[var(--accent-brand)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--accent-brand)_18%,transparent)] disabled:opacity-60"
-          >
-            {(spec.options ?? []).map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        </div>
+        <Select
+          id={id}
+          value={String(draft ?? '')}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          wrapperClassName="flex-shrink-0 w-full sm:w-44"
+        >
+          {(spec.options ?? []).map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </Select>
       </div>
     );
   }

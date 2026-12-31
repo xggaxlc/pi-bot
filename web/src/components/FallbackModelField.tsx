@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronDown } from 'lucide-react';
+import { Select } from '../ui/Select';
 import { getFallbackModelHints } from '../lib/fallbackModel';
 import { groupModelOptions } from '../lib/modelGroups';
 import { disambiguateModelItems, modelKey, modelLabel, modelTag } from '../lib/modelIdentity';
@@ -53,51 +53,44 @@ export const FallbackModelField: React.FC<FallbackModelFieldProps> = ({
       <label htmlFor="edit-bot-fallback-model" className="block font-medium text-[var(--text-primary)] mb-1">
         {t('dialogs.fallback.label')}
       </label>
-      <div className="relative">
-        <select
-          id="edit-bot-fallback-model"
-          name="fallbackModel"
-          value={trimmedValue}
-          onChange={(e) => onChange(e.target.value)}
-          aria-invalid={error ? true : undefined}
-          aria-describedby="edit-bot-fallback-model-hint"
-          className="w-full min-w-0 max-w-full min-h-9 appearance-none px-3 py-1.5 pr-8 rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] outline-none focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--border-subtle)] cursor-pointer hover:border-[var(--border-strong)] transition-colors"
-        >
-          <option value="">{t('dialogs.fallback.noneOption')}</option>
-          {isUnknown && (
-            <option value={trimmedValue} title={trimmedValue}>
-              {t('dialogs.fallback.notInCatalogOption', { value: trimmedValue })}
-            </option>
-          )}
-          {groups.map((group) => {
-            const items = disambiguateModelItems(
-              group.models.map((model) => ({
-                key: modelKey(model),
-                label: modelLabel(model),
-                meta: modelTag(model),
-                model,
-              })),
-              (item) => item.model.id,
-            );
-            return (
-              <optgroup key={group.provider} label={group.label}>
-                {items.map((item) => {
-                  const ref = `${item.model.provider}/${item.model.id}`;
-                  return (
-                    <option key={item.key} value={ref} title={ref}>
-                      {formatOptionLabel(item)}
-                    </option>
-                  );
-                })}
-              </optgroup>
-            );
-          })}
-        </select>
-        <ChevronDown
-          aria-hidden="true"
-          className="w-3.5 h-3.5 text-[var(--text-muted)] absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none"
-        />
-      </div>
+      <Select
+        id="edit-bot-fallback-model"
+        name="fallbackModel"
+        value={trimmedValue}
+        onChange={(e) => onChange(e.target.value)}
+        aria-invalid={error ? true : undefined}
+        aria-describedby="edit-bot-fallback-model-hint"
+      >
+        <option value="">{t('dialogs.fallback.noneOption')}</option>
+        {isUnknown && (
+          <option value={trimmedValue} title={trimmedValue}>
+            {t('dialogs.fallback.notInCatalogOption', { value: trimmedValue })}
+          </option>
+        )}
+        {groups.map((group) => {
+          const items = disambiguateModelItems(
+            group.models.map((model) => ({
+              key: modelKey(model),
+              label: modelLabel(model),
+              meta: modelTag(model),
+              model,
+            })),
+            (item) => item.model.id,
+          );
+          return (
+            <optgroup key={group.provider} label={group.label}>
+              {items.map((item) => {
+                const ref = `${item.model.provider}/${item.model.id}`;
+                return (
+                  <option key={item.key} value={ref} title={ref}>
+                    {formatOptionLabel(item)}
+                  </option>
+                );
+              })}
+            </optgroup>
+          );
+        })}
+      </Select>
       {models.length === 0 ? (
         <p role="status" className="mt-1 text-[11px] text-[var(--text-muted)] leading-relaxed">
           {t(hasValue ? 'dialogs.fallback.catalogEmptyKeepValue' : 'dialogs.fallback.catalogEmpty')}
