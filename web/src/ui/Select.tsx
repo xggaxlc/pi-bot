@@ -15,17 +15,20 @@ const BASE_SELECT_CLASS =
 const SIZE_SELECT_CLASSES: Record<SelectSize, string> = {
   md: 'w-full h-9 pl-3 py-1.5 pr-8 rounded-[var(--radius-md)] text-[13px]',
   sm: 'w-full h-8 pl-2.5 py-1 pr-8 rounded-[var(--radius-md)] text-xs',
-  xs: 'pl-2 py-1 pr-8 rounded-[var(--radius-md)] text-[11px]',
+  xs: 'w-full pl-2 py-1 pr-8 rounded-[var(--radius-md)] text-[11px]',
 };
 
 const WRAPPER_CLASSES: Record<SelectSize, string> = {
-  md: 'relative block',
-  sm: 'relative block',
-  xs: 'relative inline-block max-w-full',
+  md: 'relative min-w-0',
+  sm: 'relative min-w-0',
+  xs: 'relative inline-block min-w-0 max-w-full',
 };
 
 export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'size'> {
   size?: SelectSize;
+  /** 追加非尺寸类（`cn` 为 `clsx` 只拼接不做冲突合并；尺寸请用 `size`，宽度约束请用 `wrapperClassName`）。 */
+  className?: string;
+  /** 外层包裹盒宽度/布局约束（如 `w-full sm:w-52`、`flex-shrink-0 w-full sm:w-44`）。 */
   wrapperClassName?: string;
 }
 

@@ -2,18 +2,18 @@
  * 全站 `<Select>` 样式统一后的真浏览器几何验收（真实 React 挂载 + Tailwind 样式 + 真 Chromium）。
  *
  * 覆盖：
- * 1. `EditAcpModal` 实挂载并点击展开「高级设置」，在桌面（1280×800）与手机（390×844）下校验
- *    `#acp-perm`、`#acp-model`、`#acp-thinking` 三个下拉：
+ * 1. `EditAcpModal`（展开「高级设置」的 `#acp-perm`、`#acp-model`、`#acp-thinking`）与
+ *    `EditMcpModal`（`#mcp-protocol`）实挂载，在桌面（1280×800）与手机（390×844）下校验：
  *    - `appearance: none`，包裹层内存在可见装饰 `<svg>`（`aria-hidden="true"`、`pointer-events: none`）；
  *    - 箭头距 select 右边框一致：`svgRightGap` ≈ 10px（`right-2.5`）、`svgCenterGap` ≈ 17px（±1px，`w-3.5` 宽 14px）；
- *    - `paddingRight` ≥ 箭头左边界到右边框距离 + 4px（文本不与箭头重叠）；
- *    - 无横向溢出。
+ *    - `paddingLeft` 符合尺寸档，`paddingRight` ≥ 箭头左边界到右边框距离 + 4px（文本不与箭头重叠）；
+ *    - 无横向溢出；`EditAcpModal` 额外跑 base / imessage × 浅色 / 深色四组主题。
  * 2. 抽查代表页面覆盖三档尺寸（`md` / `sm` / `xs`）：
- *    - `sm`：`EditAcpModal`、`EditMcpModal`（`#mcp-protocol`）、`McpOAuthFields`、`CustomEndpointSection`
+ *    - `sm`：`McpOAuthFields`、`CustomEndpointSection`
  *    - `md`：`GeneralTab`（`#setting-locale-timezone`）、`LimitsTab`（`#settings-codemode-scope`）、
  *            `SettingControl`、`RuntimeModelTab`（含 `FallbackModelField`）、`KernelPluginCard`
- *    - `xs`：`UsageTabView`（按 Bot 筛选）、`ExportPanelView`（对话范围）
- *    校验各档高度/字号、同档箭头距右边框差值 ≤ 1px、无溢出。
+ *    - `xs`：`UsageTabView`（按 Bot 筛选，含超长不可断词 Bot 名在 340px 窄容器下的收缩防溢出）、`ExportPanelView`（对话范围）
+ *    校验各档高度/字号/左内边距、同档箭头距右边框差值 ≤ 1px、无溢出。
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -22,6 +22,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
+import { buildOneThemePack } from '../kernel-plugins/app-skins/skins/packs.js';
 import { findChromium, launchChromium, tempDir } from './helpers/cdp.js';
 
 const REPO = path.resolve(import.meta.dirname, '..');
@@ -73,12 +74,20 @@ interface SelectGeometry {
   viewportOverflow: boolean;
 }
 
+const IMESSAGE_PACK = buildOneThemePack('imessage');
+
 const HARNESS_SRC = `
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { setLocalePreference } from './src/lib/i18n';
-import { BASE_THEME_PACK } from './src/lib/theme';
+import {
+  BASE_THEME_PACK,
+  registerThemePack,
+  setStoredThemePreset,
+  applyThemeToDocument,
+} from './src/lib/theme';
 import { EditAcpModal } from './src/features/settings/EditAcpModal';
+import { EditMcpModal } from './src/features/settings/EditMcpModal';
 import { McpOAuthFields } from './src/features/settings/mcp/McpOAuthFields';
 import { CustomEndpointSection } from './src/features/settings/provider/CustomEndpointSection';
 import { GeneralTab } from './src/features/settings/modal/GeneralTab';
@@ -88,13 +97,16 @@ import { RuntimeModelTab } from './src/features/bot-editor/RuntimeModelTab';
 import { KernelPluginCard } from './src/features/settings/extensions/KernelPluginCard';
 import { UsageTabView } from './src/features/settings/UsageTab';
 import { ExportPanelView } from './src/features/transfer/ExportPanel';
-import { Select } from './src/ui/Select';
 
 setLocalePreference('zh-Hans');
-const rootStyle = document.documentElement.style;
-for (const [k, v] of Object.entries(BASE_THEME_PACK.light)) {
-  rootStyle.setProperty(k, v);
-}
+registerThemePack(BASE_THEME_PACK);
+registerThemePack(${JSON.stringify(IMESSAGE_PACK)});
+(window as unknown as { __applySelectTestTheme: (preset: string, mode: 'light' | 'dark') => void }).__applySelectTestTheme =
+  (preset, mode) => {
+    setStoredThemePreset(preset);
+    applyThemeToDocument(mode, mode === 'dark', { persistSnapshot: false });
+  };
+(window as unknown as { __applySelectTestTheme: (preset: string, mode: 'light' | 'dark') => void }).__applySelectTestTheme('base', 'light');
 
 const ACP_AGENT = {
   id: 'agy',
@@ -168,15 +180,16 @@ const AcpMode = () => (
   />
 );
 
+const McpMode = () => (
+  <EditMcpModal
+    open={true}
+    onOpenChange={() => {}}
+    onSaved={() => {}}
+  />
+);
+
 const GalleryMode = () => (
   <div className="p-3 space-y-4 max-w-[960px]">
-    <section data-select-case="mcp-protocol" data-tier="sm" className="w-64">
-      <Select size="sm" id="mcp-protocol" name="mcp-protocol" value="auto" onChange={() => {}}>
-        <option value="auto">自动探测</option>
-        <option value="2026-07-28">Stateless</option>
-      </Select>
-    </section>
-
     <section data-select-case="mcp-oauth" data-tier="sm" className="w-72">
       <McpOAuthFields
         oauthEnabled={true}
@@ -302,7 +315,7 @@ const GalleryMode = () => (
       />
     </section>
 
-    <section data-select-case="usage-filter" data-tier="xs" className="w-full max-w-[600px]">
+    <section data-select-case="usage-filter" data-tier="xs" className="w-full max-w-[340px]">
       <UsageTabView
         view={{
           status: 'ready',
@@ -314,8 +327,8 @@ const GalleryMode = () => (
             to: '2026-12-30',
           },
         }}
-        bots={[{ id: 'b1', name: 'Alpha' }, { id: 'b2', name: 'Beta' }]}
-        filters={{ from: '', to: '', botId: '' }}
+        bots={[{ id: 'b1', name: 'Alpha' }, { id: 'b-long', name: 'SuperLongUnbrokenBotNameWithoutSpaces0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ' }]}
+        filters={{ from: '', to: '', botId: 'b-long' }}
         onFiltersChange={() => {}}
       />
     </section>
@@ -341,9 +354,9 @@ const GalleryMode = () => (
   </div>
 );
 
-const mode = location.hash === '#gallery' ? 'gallery' : 'acp';
+const mode = location.hash.startsWith('#gallery') ? 'gallery' : location.hash.startsWith('#mcp') ? 'mcp' : 'acp';
 const root = createRoot(document.getElementById('app'));
-root.render(mode === 'gallery' ? <GalleryMode /> : <AcpMode />);
+root.render(mode === 'gallery' ? <GalleryMode /> : mode === 'mcp' ? <McpMode /> : <AcpMode />);
 `;
 
 function assertSelectUnified(item: SelectGeometry, tier: 'md' | 'sm' | 'xs', label: string): void {
@@ -370,16 +383,19 @@ function assertSelectUnified(item: SelectGeometry, tier: 'md' | 'sm' | 'xs', lab
   if (tier === 'md') {
     assert.ok(Math.abs(item.height - 36) <= 1, `${label} (${item.id}): md 高度应为 36px，实际 ${item.height}`);
     assert.ok(Math.abs(item.fontSize - 13) <= 0.5, `${label} (${item.id}): md 字号应为 13px，实际 ${item.fontSize}`);
+    assert.ok(Math.abs(item.paddingLeft - 12) <= 1, `${label} (${item.id}): md 左内边距应为 12px，实际 ${item.paddingLeft}`);
   } else if (tier === 'sm') {
     assert.ok(Math.abs(item.height - 32) <= 1, `${label} (${item.id}): sm 高度应为 32px，实际 ${item.height}`);
     assert.ok(Math.abs(item.fontSize - 12) <= 0.5, `${label} (${item.id}): sm 字号应为 12px，实际 ${item.fontSize}`);
+    assert.ok(Math.abs(item.paddingLeft - 10) <= 1, `${label} (${item.id}): sm 左内边距应为 10px，实际 ${item.paddingLeft}`);
   } else {
     assert.ok(item.height >= 22 && item.height <= 28, `${label} (${item.id}): xs 高度应在 22..28px，实际 ${item.height}`);
     assert.ok(Math.abs(item.fontSize - 11) <= 0.5, `${label} (${item.id}): xs 字号应为 11px，实际 ${item.fontSize}`);
+    assert.ok(Math.abs(item.paddingLeft - 8) <= 1, `${label} (${item.id}): xs 左内边距应为 8px，实际 ${item.paddingLeft}`);
   }
 }
 
-test('Real Chrome geometry: EditAcpModal and representative selects share unified Select arrow spacing', {
+test('Real Chrome geometry: EditAcpModal, EditMcpModal and representative selects share unified Select arrow spacing', {
   skip: SKIP_REASON || false,
 }, async () => {
   const prevEnvChrome = process.env.PI_BOT_TEST_CHROME;
@@ -392,10 +408,21 @@ test('Real Chrome geometry: EditAcpModal and representative selects share unifie
   let browser: Awaited<ReturnType<typeof launchChromium>> | null = null;
 
   try {
-    execFileSync(TW_BIN, ['-i', path.join(WEB, 'src', 'index.css'), '-o', cssOut, '--minify'], {
-      cwd: WEB,
-      stdio: 'pipe',
-    });
+    const harnessFile = path.join(workDir, 'select-harness.tsx');
+    fs.writeFileSync(harnessFile, HARNESS_SRC, 'utf8');
+    execFileSync(
+      TW_BIN,
+      [
+        '-i', path.join(WEB, 'src', 'index.css'),
+        '-o', cssOut,
+        '--content', `./index.html,./src/**/*.{js,ts,jsx,tsx},${harnessFile}`,
+        '--minify',
+      ],
+      {
+        cwd: WEB,
+        stdio: 'pipe',
+      },
+    );
     await esbuild.build({
       stdin: {
         contents: HARNESS_SRC,
@@ -469,34 +496,69 @@ test('Real Chrome geometry: EditAcpModal and representative selects share unifie
       });
     })()`;
 
-    // 1. EditAcpModal 高级设置三下拉：桌面 + 手机
+    const raf = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`;
+
+    // 1. EditAcpModal 高级设置三下拉：桌面 + 手机 × base/imessage × 浅色/深色
     const acpPage = await browser.newPage();
     await acpPage.setViewport(1280, 800, false);
-    await acpPage.navigate(pathToFileURL(htmlFile).href);
+    await acpPage.navigate(`${pathToFileURL(htmlFile).href}#acp`);
     await acpPage.waitFor(`Boolean(document.querySelector('button[aria-expanded="false"]'))`, 10_000);
     await acpPage.evaluate(`document.querySelector('button[aria-expanded="false"]').click()`);
     await acpPage.waitFor(`document.querySelectorAll('#acp-perm, #acp-model, #acp-thinking').length === 3`, 5_000);
-    await acpPage.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    await acpPage.evaluate(raf);
 
     const acpDesktop = await acpPage.evaluate<SelectGeometry[]>(measureExpr('#acp-perm, #acp-model, #acp-thinking'));
     assert.equal(acpDesktop.length, 3);
     for (const item of acpDesktop) assertSelectUnified(item, 'sm', 'acp-desktop-1280x800');
 
     await acpPage.setViewport(390, 844, true);
-    await acpPage.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    await acpPage.evaluate(raf);
     const acpMobile = await acpPage.evaluate<SelectGeometry[]>(measureExpr('#acp-perm, #acp-model, #acp-thinking'));
     assert.equal(acpMobile.length, 3);
     for (const item of acpMobile) assertSelectUnified(item, 'sm', 'acp-mobile-390x844');
 
-    // 2. 全站代表页面三档抽查
+    for (const preset of ['base', 'imessage'] as const) {
+      for (const colorMode of ['light', 'dark'] as const) {
+        if (preset === 'base' && colorMode === 'light') continue;
+        await acpPage.evaluate(`window.__applySelectTestTheme(${JSON.stringify(preset)}, ${JSON.stringify(colorMode)})`);
+        await acpPage.evaluate(raf);
+        for (const [label, w, h, mobile] of [
+          ['acp-desktop-1280x800', 1280, 800, false],
+          ['acp-mobile-390x844', 390, 844, true],
+        ] as const) {
+          await acpPage.setViewport(w, h, mobile);
+          await acpPage.evaluate(raf);
+          const items = await acpPage.evaluate<SelectGeometry[]>(measureExpr('#acp-perm, #acp-model, #acp-thinking'));
+          assert.equal(items.length, 3);
+          for (const item of items) assertSelectUnified(item, 'sm', `${label}-${preset}-${colorMode}`);
+        }
+      }
+    }
+
+    // 2. EditMcpModal #mcp-protocol 实挂载：桌面 + 手机
+    const mcpPage = await browser.newPage();
+    await mcpPage.setViewport(1280, 800, false);
+    await mcpPage.navigate(`${pathToFileURL(htmlFile).href}#mcp`);
+    await mcpPage.waitFor(`document.querySelectorAll('#mcp-protocol').length === 1`, 10_000);
+    await mcpPage.evaluate(raf);
+    const mcpDesktop = await mcpPage.evaluate<SelectGeometry[]>(measureExpr('#mcp-protocol'));
+    assert.equal(mcpDesktop.length, 1);
+    for (const item of mcpDesktop) assertSelectUnified(item, 'sm', 'mcp-desktop-1280x800');
+
+    await mcpPage.setViewport(390, 844, true);
+    await mcpPage.evaluate(raf);
+    const mcpMobile = await mcpPage.evaluate<SelectGeometry[]>(measureExpr('#mcp-protocol'));
+    assert.equal(mcpMobile.length, 1);
+    for (const item of mcpMobile) assertSelectUnified(item, 'sm', 'mcp-mobile-390x844');
+
+    // 3. 全站代表页面三档抽查
     const galleryPage = await browser.newPage();
     await galleryPage.setViewport(1280, 1400, false);
     await galleryPage.navigate(`${pathToFileURL(htmlFile).href}#gallery`);
     await galleryPage.waitFor(`document.querySelectorAll('[data-select-case] select').length >= 12`, 10_000);
-    await galleryPage.evaluate(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    await galleryPage.evaluate(raf);
 
     const tierOf: Record<string, 'md' | 'sm' | 'xs'> = {
-      'mcp-protocol': 'sm',
       'mcp-oauth': 'sm',
       'custom-endpoint': 'sm',
       'general-tz': 'md',
