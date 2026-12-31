@@ -89,23 +89,38 @@ w.__PAGE_ERRORS__ = [];
 window.addEventListener('error', (ev) => w.__PAGE_ERRORS__.push(String(ev.message || ev.error)));
 window.addEventListener('unhandledrejection', (ev) => w.__PAGE_ERRORS__.push(String(ev.reason)));
 
+const CLIENT_ENTRIES = [
+  {
+    id: 'minimal-control',
+    name: 'Minimal Control',
+    version: '1.0.0',
+    clientEntry: 'client.tsx',
+    bundleHash: 'control-v2',
+    bundleUrl: '/api/kernel-plugins/minimal-control/client.js?h=control-v2',
+    scope: { scope: 'global' },
+    config: {},
+    botConfigs: {},
+  },
+  {
+    id: 'external-mcp-tools',
+    name: 'External MCP Tools',
+    version: '1.0.0',
+    clientEntry: 'client.tsx',
+    bundleHash: 'bundle-v2',
+    bundleUrl: '/api/kernel-plugins/external-mcp-tools/client.js?h=bundle-v2',
+    scope: { scope: 'global' },
+    config: {},
+    botConfigs: {},
+  },
+];
+
 const extPayload = w.__EXT_MCP_PAYLOAD__;
 window.fetch = async (input: any) => {
   const url = String(input);
   if (url.includes('/api/kernel-plugins/clients')) {
     return new Response(JSON.stringify({
       safeMode: false,
-      clients: [{
-        id: 'external-mcp-tools',
-        name: 'External MCP Tools',
-        version: '1.0.0',
-        clientEntry: 'client.tsx',
-        bundleHash: 'bundle-v2',
-        bundleUrl: '/api/kernel-plugins/external-mcp-tools/client.js?h=bundle-v2',
-        scope: { scope: 'global' },
-        config: {},
-        botConfigs: {},
-      }],
+      clients: CLIENT_ENTRIES,
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   }
   if (url.includes('/api/kernel-plugins/updates')) {
@@ -147,25 +162,21 @@ if (mode === 'stale') {
 }
 
 // Rewire singleton loader deps cleanly via monkey-patched fetch + dynamic ESM data URL import
-const dataUrl = 'data:text/javascript;base64,' + String(w.__EXT_MCP_BUNDLE_B64__) + '#' + mode;
+const extDataUrl = 'data:text/javascript;base64,' + String(w.__EXT_MCP_BUNDLE_B64__) + '#' + mode;
+const controlDataUrl = 'data:text/javascript;base64,' + String(w.__CONTROL_BUNDLE_B64__) + '#' + mode;
 
 const origSync = kernelClientPluginLoader.sync.bind(kernelClientPluginLoader);
 const loaderAny = kernelClientPluginLoader as any;
 loaderAny.fetcher = async () => ({
   safeMode: false,
-  clients: [{
-    id: 'external-mcp-tools',
-    name: 'External MCP Tools',
-    version: '1.0.0',
-    clientEntry: 'client.tsx',
-    bundleHash: 'bundle-' + mode,
-    bundleUrl: '/api/kernel-plugins/external-mcp-tools/client.js?h=bundle-' + mode,
-    scope: { scope: 'global' },
-    config: {},
-    botConfigs: {},
-  }],
+  clients: CLIENT_ENTRIES.map((entry) => ({
+    ...entry,
+    bundleHash: entry.id + '-' + mode,
+    bundleUrl: '/api/kernel-plugins/' + entry.id + '/client.js?h=' + entry.id + '-' + mode,
+  })),
 });
-loaderAny.importer = () => import(/* @vite-ignore */ dataUrl);
+loaderAny.importer = (url: string) =>
+  import(/* @vite-ignore */ (String(url).includes('minimal-control') ? controlDataUrl : extDataUrl));
 loaderAny.apiClient = async () => extPayload;
 
 function App() {
@@ -174,6 +185,13 @@ function App() {
       <KernelPluginStaleHostNotice variant="floating" />
       <div className="pt-28 space-y-4">
         <KernelPluginsSection bots={[]} />
+        <div data-slot-host="minimal-control">
+          <KeyedSlot
+            name="app.settings.tab"
+            slotKey="minimal-control"
+            slotProps={{ activeBot: null, bots: [] }}
+          />
+        </div>
         <div data-slot-host="external-mcp-tools">
           <KeyedSlot
             name="app.settings.tab"
@@ -215,9 +233,29 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
       path.join(REPO, 'kernel-plugins', 'external-mcp-tools'),
       'client.tsx',
     );
+    const controlDir = path.join(workDir, 'minimal-control-plugin');
+    fs.mkdirSync(controlDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(controlDir, 'client.tsx'),
+      `import { defineClientPlugin, api, useSlice } from 'pi-bot/client';
+export default defineClientPlugin({
+  apply(ctx) {
+    void api;
+    void useSlice;
+    ctx.slots.registerKeyed('app.settings.tab', 'minimal-control', () => (
+      <div data-control-plugin="mounted">control-mounted</div>
+    ));
+  },
+});
+`,
+      'utf8',
+    );
+    const controlCompiled = await bundler.bundle('minimal-control', controlDir, 'client.tsx');
+    assert.doesNotMatch(controlCompiled.code, /\bSelect\b/, 'control plugin bundle must tree-shake unused Select');
     fs.writeFileSync(
       dataOut,
       `window.__EXT_MCP_BUNDLE_B64__ = ${JSON.stringify(Buffer.from(compiled.code, 'utf8').toString('base64'))};\n`
+        + `window.__CONTROL_BUNDLE_B64__ = ${JSON.stringify(Buffer.from(controlCompiled.code, 'utf8').toString('base64'))};\n`
         + `window.__EXT_MCP_PAYLOAD__ = ${JSON.stringify(PLUGIN_EXT_MCP_PAYLOAD)};\n`,
       'utf8',
     );
@@ -284,6 +322,8 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
         failed: boolean;
         failedIds: string[];
       };
+      activeIds: string[];
+      controlText: string | null;
       noAutoReload: number;
       floatingText: string | null;
       inlineText: string | null;
@@ -295,8 +335,11 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
     }>(`(() => {
       const floating = document.querySelector('[data-kernel-plugins-stale-host="floating"]');
       const inline = document.querySelector('[data-kernel-plugins-stale-host="inline"]');
+      const control = document.querySelector('[data-control-plugin="mounted"]');
       return {
         syncState: window.__LAST_SYNC_STATE__,
+        activeIds: window.__ACTIVE_IDS__,
+        controlText: control ? control.textContent : null,
         noAutoReload: window.__NO_AUTO_RELOAD__,
         floatingText: floating ? floating.textContent : null,
         inlineText: inline ? inline.textContent : null,
@@ -309,16 +352,21 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
     })()`);
 
     assert.equal(staleReport.noAutoReload, 123, 'must not auto-reload stale page');
+    assert.deepEqual(staleReport.activeIds, ['minimal-control'], 'plugin not using Select must stay active on stale host');
+    assert.equal(staleReport.controlText, 'control-mounted', 'control plugin must render on stale host');
     assert.equal(staleReport.syncState.staleHost, true);
     assert.equal(staleReport.syncState.failed, true);
+    assert.deepEqual(staleReport.syncState.failedIds, ['external-mcp-tools']);
     assert.deepEqual(staleReport.syncState.staleHostIds, ['external-mcp-tools']);
     assert.deepEqual(staleReport.syncState.staleHostMissingExports, ['pi-bot/client (Select)']);
     assert.ok(staleReport.floatingText, 'floating stale-host notice must stay visible');
     assert.ok(staleReport.inlineText, 'inline stale-host notice in KernelPluginsSection must be visible');
     assert.match(staleReport.floatingText, /刷新页面/);
     assert.match(staleReport.floatingText, /Select/);
+    assert.doesNotMatch(staleReport.floatingText, /minimal-control/);
     assert.match(staleReport.inlineText, /刷新页面/);
     assert.match(staleReport.inlineText, /Select/);
+    assert.doesNotMatch(staleReport.inlineText, /minimal-control/);
     assert.equal(staleReport.floatingHasRefreshBtn, true);
     assert.equal(staleReport.inlineHasRefreshBtn, true);
     assert.equal(staleReport.bodyText.includes('Element type is invalid'), false, 'must not surface raw React invalid element error');
@@ -436,7 +484,7 @@ test('Real Chrome cross-version: stale host missing Select shows persistent refr
 
     assert.equal(freshReport.syncState.staleHost, false);
     assert.equal(freshReport.syncState.failed, false);
-    assert.deepEqual(freshReport.activeIds, ['external-mcp-tools']);
+    assert.deepEqual([...freshReport.activeIds].sort(), ['external-mcp-tools', 'minimal-control']);
     assert.equal(freshReport.bannerCount, 0);
     assert.equal(freshReport.slotErrorCount, 0);
     assert.ok(freshReport.selectCount >= 1, 'fresh host must render plugin <select> controls');

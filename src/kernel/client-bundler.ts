@@ -74,17 +74,19 @@ function buildSharedShim(
   ];
   if (namedExports.length > 0) {
     lines.push(
-      `const __missing = ${JSON.stringify(namedExports)}.filter((k) => !(k in __mod) || __mod[k] === undefined);`,
-      `if (__missing.length > 0) {`,
-      `  throw __staleErr(${JSON.stringify(`Host page is outdated: shared module '${specifier}' is missing required export(s): `)} + __missing.join(', ') + ". Please refresh the page.", __missing);`,
-      `}`,
+      `const __pick = (k) => {`,
+      `  if (!(k in __mod) || __mod[k] === undefined) {`,
+      `    throw __staleErr(${JSON.stringify(`Host page is outdated: shared module '${specifier}' is missing required export(s): `)} + k + ". Please refresh the page.", [k]);`,
+      `  }`,
+      `  return __mod[k];`,
+      `};`,
     );
   }
   if (hasDefault) {
     lines.push('export default __mod.default ?? __mod;');
   }
-  if (namedExports.length > 0) {
-    lines.push(`export const { ${namedExports.join(', ')} } = __mod;`);
+  for (const name of namedExports) {
+    lines.push(`export const ${name} = /* @__PURE__ */ __pick(${JSON.stringify(name)});`);
   }
   return `${lines.join('\n')}\n`;
 }
