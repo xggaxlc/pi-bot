@@ -1712,6 +1712,157 @@ test('类契约（P2-A / 观察 2）：tab 焦点环 focus-visible:ring-inset；
   );
 });
 
+test('回归 #1254：选中短标题收纳页签后测量触发器保持「更多」且固定宽度，可见页签数收敛不震荡', async () => {
+  const specs: PluginSpec[] = [
+    { id: 'p1', label: 'Plugin Tab 1', shortLabel: 'P1' },
+    { id: 'p2', label: '短', shortLabel: '短' },
+    { id: 'p3', label: 'Plugin Tab 3', shortLabel: 'P3' },
+  ];
+  const config = makeWidthConfig(
+    specs.map((spec) => spec.id),
+    {
+      container: 600,
+      core: Object.fromEntries(CORE_IDS.map((id) => [id, 100])),
+      plugins: { p1: 90, p2: 30, p3: 90 },
+      trigger: 60,
+    },
+  );
+  await withMountedModal(config, { plugins: specs }, async (m) => {
+    const getMeasureTrigger = () =>
+      m.tree.root.find((node: any) => isHost(node) && node.props['data-edit-bot-tab-measure'] === 'trigger');
+    const getMeasureLabel = () => {
+      const mt = getMeasureTrigger();
+      return textOf(mt.find((node: any) => isHost(node) && node.type === 'span' && node !== mt));
+    };
+    const countMeasureIcons = () =>
+      getMeasureTrigger().findAll((node: any) => isHost(node) && node.props['data-test-plugin-tab-icon'] === '1').length;
+
+    // 初始：trigger=60 → 400 + 60 + 16 + 90 + 4 = 570 ≤ 600，再加 p2(30)+4=604 > 600 → 仅 p1 可见
+    assert.deepEqual(visiblePluginTabIds(m.tree), ['p1']);
+    assert.equal(getMeasureLabel(), '更多');
+    assert.equal(countMeasureIcons(), 0, '测量触发器不应渲染激活页签的图标');
+    assert.ok(hasClass(triggerNode(m.tree), 'w-[9rem]'), '触发器应使用固定预留宽度 w-[9rem]');
+    assert.ok(hasClass(getMeasureTrigger(), 'w-[9rem]'), '测量触发器应使用与触发器一致的 w-[9rem]');
+
+    // 从菜单选中短标题页签 p2，并按测量触发器当前文本反馈宽度（「更多」60 vs 「短」48）连跑 5 轮 ResizeObserver。
+    // 必须先喂入模拟宽度再触发重测、循环内不提前断言文本，否则震荡实现会在第 1 轮因文本断言提前抛错，走不到 60↔48 反馈。
+    await openOverflowMenu(m);
+    await clickNode(m, byId(m.tree, 'edit-bot-tab-plugin-p2'));
+
+    const observedVisible: string[][] = [];
+    for (let round = 0; round < 5; round += 1) {
+      // 模拟「触发器宽度由测量行内容决定」的旧模型：若选中短标题写进测量行，这里会切到 48，引发 1 → 2 → 1 → 2 震荡。
+      config.trigger = getMeasureLabel() === '更多' ? 60 : 48;
+      await act(async () => {
+        m.dom.resize.trigger();
+      });
+      await m.flush();
+      observedVisible.push(visiblePluginTabIds(m.tree));
+    }
+
+    assert.deepEqual(
+      observedVisible,
+      Array.from({ length: 5 }, () => ['p1']),
+      `选中短标题收纳页签后多轮重测应收敛在 ['p1']，不应来回切换，实际轨迹：${JSON.stringify(observedVisible)}`,
+    );
+    assert.equal(getMeasureLabel(), '更多', '选中短标题后测量触发器文本仍为「更多」');
+    assert.equal(countMeasureIcons(), 0, '选中短标题后测量触发器仍不渲染插件图标');
+    assert.ok(hasClass(getMeasureTrigger(), 'w-[9rem]'), '选中后测量触发器仍保持固定宽度 w-[9rem]');
+    const trigger = triggerNode(m.tree);
+    assert.equal(textOf(trigger), '短', '触发器仍显示被选中的短标题页签名称');
+    assert.equal(trigger.props['data-active'], 'true');
+    assert.ok(String(trigger.props['aria-label'] ?? '').includes('更多'));
+    assert.ok(String(trigger.props['aria-label'] ?? '').includes('短'));
+    assert.ok(hasClass(trigger, 'w-[9rem]'), '选中后触发器仍保持固定预留宽度 w-[9rem]');
+    assert.equal(byId(m.tree, 'edit-bot-panel-plugin-p2').props.hidden, false);
+    assertUniqueEditBotIds(m.tree);
+    assertTabAriaContract(m.tree);
+  });
+});
+
+test('回归 #1254 补充：9rem=144px 下窄容器全收进「更多」时选中短/其他项仍收敛，切换语言布局不跳动', async () => {
+  const i18n = await importWeb<{ setLocalePreference: (pref: string) => void }>('lib/i18n');
+  const specs: PluginSpec[] = [
+    { id: 'p1', label: 'Plugin Tab 1', shortLabel: 'P1' },
+    { id: 'p2', label: '短', shortLabel: '短' },
+    { id: 'p3', label: 'Plugin Tab 3', shortLabel: 'P3' },
+  ];
+  const config = makeWidthConfig(
+    specs.map((spec) => spec.id),
+    {
+      container: 600,
+      core: Object.fromEntries(CORE_IDS.map((id) => [id, 100])),
+      plugins: { p1: 90, p2: 30, p3: 90 },
+      trigger: 144, // 对应 w-[9rem] = 9 * 16px = 144px
+    },
+  );
+  try {
+    await withMountedModal(config, { plugins: specs }, async (m) => {
+      const getMeasureTrigger = () =>
+        m.tree.root.find((node: any) => isHost(node) && node.props['data-edit-bot-tab-measure'] === 'trigger');
+      const getMeasureLabel = () => {
+        const mt = getMeasureTrigger();
+        return textOf(mt.find((node: any) => isHost(node) && node.type === 'span' && node !== mt));
+      };
+
+      // triggerWidth=144 时：核心 400 + 触发器 144 + gap 16 = 560 ≤ 600，再加任一插件（90/30 + 4）都超出 → 全部收进「更多」
+      assert.deepEqual(visiblePluginTabIds(m.tree), []);
+      assert.ok(hasClass(triggerNode(m.tree), 'w-[9rem]'));
+      assert.ok(hasClass(getMeasureTrigger(), 'w-[9rem]'));
+
+      // 依次选中短标题 p2、其他收纳项 p3 / p1、再回到 p2（p2 同时是菜单中间项），每次连跑 3 轮 ResizeObserver
+      for (const targetId of ['p2', 'p3', 'p1', 'p2']) {
+        await openOverflowMenu(m);
+        await clickNode(m, byId(m.tree, `edit-bot-tab-plugin-${targetId}`));
+        const rounds: string[][] = [];
+        for (let round = 0; round < 3; round += 1) {
+          await act(async () => {
+            m.dom.resize.trigger();
+          });
+          await m.flush();
+          rounds.push(visiblePluginTabIds(m.tree));
+        }
+        assert.deepEqual(rounds, [[], [], []], `选中 ${targetId} 后可见插件页签应始终收敛为空`);
+        const trigger = triggerNode(m.tree);
+        assert.equal(trigger.props['data-active'], 'true');
+        assert.equal(trigger.props.tabIndex, 0);
+        assertRoving(m.tree, 'edit-bot-tab-overflow');
+        assert.equal(byId(m.tree, `edit-bot-panel-plugin-${targetId}`).props.hidden, false);
+        assertUniqueEditBotIds(m.tree);
+        assertTabAriaContract(m.tree);
+      }
+
+      // 语言切换：en 下测量触发器显示 More、aria-label 跟随语言，9rem 固定宽度与全收纳布局不变
+      await act(async () => {
+        i18n.setLocalePreference('en');
+      });
+      await m.flush();
+      assert.equal(getMeasureLabel(), 'More');
+      assert.equal(textOf(triggerNode(m.tree)), '短', '触发器仍显示插件页签自身名称');
+      assert.ok(String(triggerNode(m.tree).props['aria-label'] ?? '').includes('短'));
+      assert.deepEqual(visiblePluginTabIds(m.tree), []);
+      await act(async () => {
+        m.dom.resize.trigger();
+      });
+      await m.flush();
+      assert.deepEqual(visiblePluginTabIds(m.tree), []);
+      assertUniqueEditBotIds(m.tree);
+      assertTabAriaContract(m.tree);
+
+      await act(async () => {
+        i18n.setLocalePreference('zh-Hans');
+      });
+      await m.flush();
+      assert.equal(getMeasureLabel(), '更多');
+      assert.deepEqual(visiblePluginTabIds(m.tree), []);
+    });
+  } finally {
+    await act(async () => {
+      i18n.setLocalePreference('zh-Hans');
+    });
+  }
+});
+
 test('测量依赖含 icon 有无（P2-C）：id/label/shortLabel 不变、只去掉 icon 也触发重算', async () => {
   const specs = pluginSpecs(8);
   const config = makeWidthConfig(

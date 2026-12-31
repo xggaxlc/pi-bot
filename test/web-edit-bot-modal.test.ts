@@ -445,6 +445,12 @@ test('computeVisiblePluginTabCount：刚好放下 / 差 1px / 容器未测量 / 
   assert.equal(computeVisiblePluginTabCount({ ...base, pluginWidths: plugins, containerWidth: 76 }), 0);
   assert.equal(computeVisiblePluginTabCount({ ...base, pluginWidths: plugins, containerWidth: 75 }), 0);
   assert.equal(computeVisiblePluginTabCount({ ...base, pluginWidths: plugins, containerWidth: 1 }), 0);
+
+  // #1254 边界场景：容器 600、核心 [100×4]、插件 [90,30,90]、gap 4
+  // 触发器宽度固定为 60 时稳定为 1；若随选中短标题缩小到 48，则会跳到 2 引发 2→1→2→1 震荡
+  const jitterBase = { containerWidth: 600, coreWidths: [100, 100, 100, 100], pluginWidths: [90, 30, 90], gap: 4 };
+  assert.equal(computeVisiblePluginTabCount({ ...jitterBase, triggerWidth: 60 }), 1);
+  assert.equal(computeVisiblePluginTabCount({ ...jitterBase, triggerWidth: 48 }), 2);
 });
 
 test('EditBotModal SSR：0/1/2 个插件页签不渲染「更多」触发器，页签 id / panel / aria 关系不回归', async () => {
@@ -822,6 +828,19 @@ test('EditBotModal 溢出结构：触发器在 tablist 外、测量行 aria-hidd
     await flushUi();
     const activeTrigger = findById(tree, 'edit-bot-tab-overflow');
     assert.equal(activeTrigger.props['data-active'], 'true');
+    assert.ok(String(activeTrigger.props.className).includes('w-[9rem]'), '触发器应保持固定宽度 w-[9rem]');
+    const measureTrigger = tree.root.find(
+      (node: any) => isHost(node) && node.props['data-edit-bot-tab-measure'] === 'trigger',
+    );
+    assert.ok(String(measureTrigger.props.className).includes('w-[9rem]'), '测量触发器应保持固定宽度 w-[9rem]');
+    const measureLabel = measureTrigger.find(
+      (node: any) => isHost(node) && node.type === 'span' && node !== measureTrigger,
+    );
+    assert.equal(
+      Array.isArray(measureLabel.children) ? measureLabel.children.join('') : String(measureLabel.children ?? ''),
+      '更多',
+      '选中被收纳页签后测量触发器文本仍为「更多」，不随选中项变化',
+    );
     const ariaLabel = String(activeTrigger.props['aria-label'] ?? '');
     assert.ok(ariaLabel.includes('更多'), `触发器无障碍名应含「更多」语义：${ariaLabel}`);
     assert.ok(ariaLabel.includes('Plugin Tab 3'), `触发器无障碍名应含当前页签名：${ariaLabel}`);
