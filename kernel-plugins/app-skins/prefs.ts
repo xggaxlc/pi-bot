@@ -3,7 +3,7 @@ import type { ImAccentId } from './skins/imessage';
 
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type MotionId = 'ios' | 'calm' | 'off';
-export type IconSurfacePref = 'theme' | 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
+export type IconSurfacePref = 'theme' | 'frameless' | 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
 export type IconShapePref = 'theme' | 'rounded' | 'squircle' | 'circle';
 export type FontScale = 90 | 100 | 110;
 
@@ -32,7 +32,7 @@ export const THEME_PRESET_KEY = 'pibot:theme-preset';
 
 export const MOTION_IDS: readonly MotionId[] = ['ios', 'calm', 'off'];
 export const ACCENT_IDS: readonly ImAccentId[] = ['blue', 'green', 'purple', 'orange'];
-export const ICON_SURFACES: readonly IconSurfacePref[] = ['theme', 'solid', 'tinted-duotone', 'mono-hairline', 'soft-card', 'circle'];
+export const ICON_SURFACES: readonly IconSurfacePref[] = ['theme', 'frameless', 'solid', 'tinted-duotone', 'mono-hairline', 'soft-card', 'circle'];
 export const ICON_SHAPES: readonly IconShapePref[] = ['theme', 'rounded', 'squircle', 'circle'];
 export const FONT_SCALES: readonly FontScale[] = [90, 100, 110];
 

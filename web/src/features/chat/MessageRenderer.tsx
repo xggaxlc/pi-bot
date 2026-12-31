@@ -17,6 +17,7 @@ import { copyText as writeClipboard } from '../../lib/clipboard';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 import { t as translate, useI18n } from '../../lib/i18n';
 import { createBotMentionRemarkPlugin } from './botMentions';
+import { botsContentKey } from './entry/rowModel';
 
 export { splitBotMentions } from './botMentions';
 export type { BotMentionSegment } from './botMentions';
@@ -594,7 +595,7 @@ function buildMarkdownComponents(
           onClick={() => onSelectBot?.(bot.id)}
           className="inline-flex items-center gap-1 mx-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] bg-[var(--accent-brand-soft)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--accent-brand)_25%,transparent)] hover:brightness-95 transition-colors font-medium text-xs align-baseline cursor-pointer"
         >
-          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="sm" className="w-3.5 h-3.5 text-[8px]" />
+          <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="xs" />
           <span>{bot.name}</span>
         </button>
       );
@@ -694,6 +695,5 @@ function buildMarkdownComponents(
  * inline literal did; keying it on this signature does not.
  */
 export function botsSignature(allBots: readonly BotConfig[] | undefined): string {
-  if (!allBots?.length) return '';
-  return allBots.map((bot) => `${bot.id}\u0000${bot.name}\u0000${bot.avatar ?? ''}`).join('\u0001');
+  return botsContentKey(allBots);
 }

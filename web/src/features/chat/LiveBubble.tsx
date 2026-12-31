@@ -111,6 +111,7 @@ export const LiveBubble = React.memo(function LiveBubble({
                 avatar={activeBot?.avatar}
                 name={activeBot?.name || 'Bot'}
                 size="md"
+                status={waitingForUser ? 'waiting' : 'running'}
               />
             </div>
           )}

@@ -2,6 +2,7 @@ export type ThemeMode = 'auto' | 'light' | 'dark';
 export type ThemePresetId = string;
 
 export type ThemeBotIconSurface =
+  | 'frameless'
   | 'solid'
   | 'tinted-duotone'
   | 'mono-hairline'
@@ -11,11 +12,11 @@ export type ThemeBotIconSurface =
 export type ThemeAvatarShape = 'squircle' | 'rounded' | 'circle';
 
 export interface ThemeIconPackConfig {
-  /** Bot 头像图标容器渲染风格：solid 实底 / tinted-duotone 轻浅色底双色调 / mono-hairline 单色发丝描边 / soft-card 柔和浅底彩框 / circle 圆形 */
+  /** Bot 头像图标容器渲染风格：frameless 无边框纯色剪影 / solid 实底 / tinted-duotone 轻浅色底双色调 / mono-hairline 单色发丝描边 / soft-card 柔和浅底彩框 / circle 圆形 */
   surface: ThemeBotIconSurface;
   /** 容器圆角形状（默认 squircle 保持平台基准圆角；rounded 更柔和；circle 正圆） */
   shape?: ThemeAvatarShape;
-  /** solid / soft-card 模式下前景图标色（默认 solid 为 #ffffff、soft-card 为深色墨色） */
+  /** solid / soft-card / mono-hairline / circle 模式下前景图标色（默认 solid 为 #ffffff、frameless 跟随 Bot 颜色并在深色下提亮极深色） */
   solidFg?: string;
   /** 图标描边粗细比例（默认 1） */
   strokeScale?: number;

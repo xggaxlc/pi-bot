@@ -378,6 +378,7 @@ export const ChatMessageList: React.FC<ChatMessageListProps> = React.memo(({
               avatar={activeBot.avatar}
               name={activeBot.name}
               size="xl"
+              status={liveState?.running ? 'running' : 'idle'}
             />
           </div>
         )}

@@ -919,15 +919,30 @@ ${rootSel}[data-icon-surface='circle'] ${all},
 ${rootSel}[data-icon-shape='circle'] ${all} {
   border-radius: 9999px !important;
 }
+${rootSel}[data-icon-surface='frameless'] ${all} {
+  background-color: transparent !important;
+  color: var(--accent-brand) !important;
+  border-color: transparent !important;
+  border-width: 0 !important;
+  box-shadow: none !important;
+}
+${rootSel}[data-icon-surface='frameless'] ${all} svg {
+  color: var(--accent-brand) !important;
+  fill: currentColor !important;
+  fill-opacity: 1 !important;
+  width: 93% !important;
+  height: 93% !important;
+}
 ${rootSel}[data-icon-surface='solid'] ${a}:not([data-avatar-surface='solid']) {
   background-color: var(--accent-brand-fill) !important;
   color: var(--accent-brand-fg) !important;
   border-color: transparent !important;
+  box-shadow: 0 1px 2px 0 rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.1) !important;
 }
 ${rootSel}[data-icon-surface='solid'] ${a}:not([data-avatar-surface='solid']) svg {
   color: var(--accent-brand-fg) !important;
   fill: currentColor !important;
-  fill-opacity: 0.18 !important;
+  fill-opacity: 0.22 !important;
 }
 ${rootSel}[data-icon-shape='rounded'] ${all}:not([data-avatar-shape='circle']) {
   border-radius: var(--radius-sm) !important;
