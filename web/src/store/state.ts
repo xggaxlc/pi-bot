@@ -28,6 +28,7 @@ import { INITIAL_TRANSCRIPT_STATE, type TranscriptState } from '../lib/transcrip
 import {
   applyReadMark,
   foldUnread,
+  markManyRead,
   pruneUnread,
   readWatermarks,
   writeWatermarks,
@@ -676,6 +677,17 @@ export function markActiveBotRead(seqOverride?: number): number | undefined {
   });
   persistMarks(before);
   return resultSeq;
+}
+
+/** 批量将指定 Bot 的已读水线推进至各自最新 seq（由 `useUnreadAndTasks` 自动防抖同步至服务端并跨端广播）。 */
+export function markBotsRead(botIds: readonly string[]): void {
+  if (botIds.length === 0) return;
+  const before = store.get().unread.marks;
+  store.set((state) => {
+    const unread = markManyRead(state.unread, botIds, state.session.activeBotId, false);
+    return unread === state.unread ? state : { ...state, unread };
+  });
+  persistMarks(before);
 }
 
 /** 别的窗口删了 Bot：丢掉不在清单里的行与水线（残留会让侧栏徽标与标题栏总数挂着幽灵数字）。 */

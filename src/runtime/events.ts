@@ -24,6 +24,8 @@ export interface DmActivity {
   conversationId: string;
   latestSeq: number;
   recentSeqs: number[];
+  /** Timestamp (ms) of the newest user or unread-worthy entry in this DM, omitted when empty. */
+  latestAt?: number;
   /** Server-stored read watermark from `bot_read_watermarks`, omitted when never recorded. */
   readSeq?: number;
 }

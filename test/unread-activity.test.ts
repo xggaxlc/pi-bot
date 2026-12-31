@@ -116,6 +116,7 @@ interface UnreadRow {
   conversationId: string;
   latestSeq: number;
   recentSeqs: number[];
+  latestAt?: number;
   readSeq?: number;
 }
 
@@ -367,10 +368,23 @@ test('/api/unread 的返回结构不变（老页面 / 断线重连还要用）',
   assert.deepEqual(Object.keys(body), ['bots'], '顶层只有 bots');
   const rows = body.bots as UnreadRow[];
   assert.ok(rows.length > 0);
+  const allowedKeys = new Set(['botId', 'conversationId', 'latestSeq', 'recentSeqs', 'latestAt', 'readSeq']);
   for (const row of rows) {
-    assert.deepEqual(Object.keys(row).sort(), ['botId', 'conversationId', 'latestSeq', 'recentSeqs']);
+    for (const key of ['botId', 'conversationId', 'latestSeq', 'recentSeqs']) {
+      assert.ok(key in row, `缺少必需字段 ${key}`);
+    }
+    for (const key of Object.keys(row)) {
+      assert.ok(allowedKeys.has(key), `出现未预期字段 ${key}`);
+    }
     assert.equal(typeof row.latestSeq, 'number');
     assert.ok(Array.isArray(row.recentSeqs));
+    if (row.latestSeq > 0) {
+      assert.equal(typeof row.latestAt, 'number', '有消息时应带 latestAt');
+      assert.ok((row.latestAt ?? 0) > 0, 'latestAt 应为正毫秒时间戳');
+    } else if (row.latestAt !== undefined) {
+      assert.equal(typeof row.latestAt, 'number');
+      assert.ok(row.latestAt > 0);
+    }
   }
 });
 
@@ -462,5 +476,50 @@ test('POST /api/bots/:id/read 单调落库、广播 SSE read 且随 /api/unread 
     assert.equal((await unreadRow(bot.id)).readSeq, secondRow.latestSeq);
   } finally {
     stream.close();
+  }
+});
+
+// ---------------------------------------------------------------- 6. 原生 pi.assistant latestAt
+test('原生 pi.assistant 回复（无 data.at）时 latestAt 取 model[0].timestamp，晚于用户消息', async () => {
+  replyText = '延迟后的原生助手回复。';
+  const bot = await newBot('ActivityLatestAt');
+  let release!: () => void;
+  gate = new Promise<void>((resolve) => {
+    release = () => {
+      gate = undefined;
+      resolve();
+    };
+  });
+  const stream = await openStream();
+  try {
+    assert.equal((await postJson(`/api/bots/${bot.id}/messages`, { text: '先发一条用户消息' })).status, 200);
+    await waitFor(
+      async () => (await platform.transcript(bot.dm)).some((entry) => entry.role === 'user'),
+      '用户消息落库',
+    );
+    const userEntry = (await platform.transcript(bot.dm)).find((entry) => entry.role === 'user')!;
+    const userTs = userEntry.ts;
+    assert.ok(userTs > 0, '用户消息应有正时间戳');
+
+    await sleep(80);
+    release();
+    await waitFor(
+      () => stream.activities.some((event) => event.bots.some((row) => row.botId === bot.id && row.latestSeq > 0)),
+      '延迟后的原生助手回复 activity',
+    );
+    const event = stream.activities.find((e) => e.bots.some((r) => r.botId === bot.id && r.latestSeq > 0))!;
+    const sseRow = event.bots.find((r) => r.botId === bot.id)!;
+    const apiRow = await unreadRow(bot.id);
+    assert.ok(
+      typeof sseRow.latestAt === 'number' && sseRow.latestAt > userTs,
+      `SSE latestAt (${sseRow.latestAt}) 应晚于用户消息 ts (${userTs})`,
+    );
+    assert.ok(
+      typeof apiRow.latestAt === 'number' && apiRow.latestAt > userTs,
+      `/api/unread latestAt (${apiRow.latestAt}) 应晚于用户消息 ts (${userTs})`,
+    );
+  } finally {
+    stream.close();
+    release();
   }
 });

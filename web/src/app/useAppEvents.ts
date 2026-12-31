@@ -50,6 +50,7 @@ export interface UseAppEventsOptions {
   loadBootstrapRef: MutableRefObject<() => Promise<void>>;
   loadTasksAndApprovals: () => Promise<void>;
   refreshUnread: () => Promise<void>;
+  onSelectBot?: (botId: string) => void;
 }
 
 export function useAppEvents({
@@ -61,6 +62,7 @@ export function useAppEvents({
   loadBootstrapRef,
   loadTasksAndApprovals,
   refreshUnread,
+  onSelectBot,
 }: UseAppEventsOptions): void {
   const eventSourceRef = useRef<EventSource | null>(null);
 
@@ -80,12 +82,20 @@ export function useAppEvents({
     refreshTranscriptRef.current = refreshTranscript;
   }, [refreshTranscript]);
 
+  const onSelectBotRef = useRef(onSelectBot);
+  useEffect(() => {
+    onSelectBotRef.current = onSelectBot;
+  }, [onSelectBot]);
+
   useEffect(() => {
     return attachNotificationClickHandler(({ botId }) => {
-      if (botId) {
-        setActiveBotId(botId);
-        setMobileMenuOpen(false);
+      if (!botId) return;
+      if (onSelectBotRef.current) {
+        onSelectBotRef.current(botId);
+        return;
       }
+      setActiveBotId(botId);
+      setMobileMenuOpen(false);
     });
   }, []);
 
