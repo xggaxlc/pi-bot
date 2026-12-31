@@ -28,6 +28,9 @@ const COMMON_TOOL_NAMES = new Set([
   'skill_save',
   'platform_mcp_list',
   'platform_mcp_call',
+  'todo_write',
+  'todo_update',
+  'todo_read',
   ...BROWSER_EXT_DECLARED_TOOL_NAMES,
 ]);
 

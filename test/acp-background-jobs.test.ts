@@ -152,7 +152,7 @@ async function callTool(
 test('1. 工具定义追加在末尾不重排，可见性与拒绝文案按会话种类区分', async () => {
   const defs = buildToolDefinitions('dm');
   const names = defs.map((d) => d.name);
-  assert.deepEqual(names.slice(64), ['bg_job_start', 'bg_job_list', 'bg_job_logs', 'bg_job_stop']);
+  assert.deepEqual(names.slice(64, 68), ['bg_job_start', 'bg_job_list', 'bg_job_logs', 'bg_job_stop']);
   assert.equal(new Set(names).size, names.length);
 
   const startDef = defs.find((d) => d.name === 'bg_job_start')!;
@@ -712,7 +712,7 @@ test('5. 重启恢复与 interrupted 仅唤醒一次；原生切 ACP 走新通�
   assert.ok(nativeConv);
   const submittedDrafts: any[] = [];
   const origNativeSubmit = nativeConv.submit.bind(nativeConv);
-  nativeConv.submit = async (draft: any, c: any) => {
+  nativeConv.submit = async (draft: any, _c: any) => {
     submittedDrafts.push(draft);
     return { id: 'mock' } as any;
   };

@@ -16,6 +16,7 @@ import { buildRoutineToolDefinitions } from './routines.js';
 import { buildSecretsToolDefinitions } from './secrets.js';
 import { buildSkillsToolDefinitions } from './skills.js';
 import { buildSwarmToolDefinitions } from './swarm.js';
+import { buildTodoToolDefinitions } from './todos.js';
 import {
   assignTaskToolDefinition,
   cancelSubagentToolDefinition,
@@ -52,5 +53,6 @@ export function buildToolDefinitions(
     ...buildPlatformAdminToolDefinitions(),
     ...buildRemoteFileToolDefinitions(),
     ...buildBackgroundJobToolDefinitions(),
+    ...buildTodoToolDefinitions(),
   ];
 }

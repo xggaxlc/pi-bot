@@ -55,6 +55,7 @@ import {
   runSecretBashTool,
 } from './secrets.js';
 import { isSkillBridgeTool, runSkillBridgeTool } from './skills.js';
+import { isTodoBridgeTool, runTodoBridgeTool } from './todos.js';
 import {
   runRoutineCancelRunTool,
   runRoutineCompleteTool,
@@ -311,6 +312,9 @@ export async function dispatchBridgeTool(
   }
   if (isBackgroundJobBridgeTool(toolName)) {
     return await runBackgroundJobBridgeTool(deps, services, context, bot, toolName, args);
+  }
+  if (isTodoBridgeTool(toolName)) {
+    return await runTodoBridgeTool(services, context, toolName, args);
   }
   if (isPlatformMcpBridgeTool(toolName)) {
     return toolName === 'platform_mcp_list'

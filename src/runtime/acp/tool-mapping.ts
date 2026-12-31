@@ -81,6 +81,20 @@ export const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'bg_job_stop',
 ]);
 
+/**
+ * 与外部 CLI 自带计划工具同名的平台工具：禁止放进 `KNOWN_PLATFORM_TOOL_NAMES`（否则裸名 `todo_write` /
+ * `todo_update` 会被误判成平台工具，丢失原有 `acp_plan` 映射）。只有显式点名 `pibot-platform` 时才认作平台工具。
+ */
+const PLATFORM_COLLIDING_TOOL_NAMES = new Set([
+  'todo_write',
+  'todo_update',
+  'todo_read',
+]);
+
+function isExplicitPlatformToolName(name: string): boolean {
+  return KNOWN_PLATFORM_TOOL_NAMES.has(name) || PLATFORM_COLLIDING_TOOL_NAMES.has(name);
+}
+
 const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {
   // 计划与步骤更新
   update_steps: 'acp_plan',
@@ -188,7 +202,7 @@ export function extractTrustedPlatformToolName(
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
   const isTrusted = (name: string): boolean =>
-    KNOWN_PLATFORM_TOOL_NAMES.has(name) || Boolean(isKernelAcpTool?.(name));
+    isExplicitPlatformToolName(name) || Boolean(isKernelAcpTool?.(name));
   const stripped = trimmed.replace(PLATFORM_MCP_PREFIX_RE, '');
   if (stripped !== trimmed && isTrusted(stripped)) return stripped;
   const parts = trimmed.split('__');
@@ -338,11 +352,16 @@ function mapResolvedAcpToolKindToRegisteredName(
     // 与 permission-gate 同口径：缺 ServerName 不得视作平台 MCP。
     const isPlatformServer = isPlatformMcpServerName(unwrapped.serverName);
     if (isPlatformServer) {
-      const knownWrapped = extractKnownPlatformToolName(unwrapped.toolName);
+      const knownWrapped =
+        extractKnownPlatformToolName(unwrapped.toolName) ??
+        (PLATFORM_COLLIDING_TOOL_NAMES.has(unwrapped.toolName.trim()) ? unwrapped.toolName.trim() : undefined) ??
+        extractTrustedPlatformToolName(unwrapped.toolName);
       if (knownWrapped) return knownWrapped;
     }
     return formatExternalMcpToolName(unwrapped.serverName, unwrapped.toolName);
   }
+  const explicit = extractTrustedPlatformToolName(name) ?? extractTrustedPlatformToolName(titleHint);
+  if (explicit) return explicit;
   const known = extractKnownPlatformToolName(name) ?? extractKnownPlatformToolName(titleHint, true);
   if (known) return known;
   const builtin = extractBuiltinOrMcpToolName(name) ?? extractBuiltinOrMcpToolName(titleHint, true);
@@ -361,7 +380,7 @@ function mapResolvedAcpToolKindToRegisteredName(
     const mcpServer = pickNonEmptyString(rawInput, ['server']);
     const mcpTool = pickNonEmptyString(rawInput, ['tool']);
     if (mcpServer && mcpTool && !hasAnyShellCommandField(rawInput)) {
-      if (isPlatformMcpServerName(mcpServer) && KNOWN_PLATFORM_TOOL_NAMES.has(mcpTool)) {
+      if (isPlatformMcpServerName(mcpServer) && isExplicitPlatformToolName(mcpTool)) {
         return mcpTool;
       }
       return formatExternalMcpToolName(mcpServer, mcpTool);
