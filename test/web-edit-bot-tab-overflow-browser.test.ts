@@ -100,12 +100,15 @@ function serveDist(root: string): Promise<StaticServer> {
 
 const TAB_COUNT = 10;
 const LONG_LABEL = 'Very Long Plugin Tab Name 超长插件页签名称';
+const SHORT_LABEL = '短';
+const SHORT_PLUGIN_ID = 'p8';
 const PLUGIN_LABELS: string[] = [];
 for (let index = 1; index <= TAB_COUNT; index += 1) {
-  PLUGIN_LABELS.push(index === TAB_COUNT ? LONG_LABEL : `Plugin Tab ${index}`);
+  // p8 用单字短标题（自然触发器宽度窄于「更多」，覆盖 #1254 的短标题方向），其余保持非短标题
+  PLUGIN_LABELS.push(index === TAB_COUNT ? LONG_LABEL : index === 8 ? SHORT_LABEL : `Plugin Tab ${index}`);
 }
 
-/** 模拟一个内核插件客户端 bundle：注册 10 个 bot.settings.tab 页签（最后一个用超长名称）。 */
+/** 模拟一个内核插件客户端 bundle：注册 10 个 bot.settings.tab 页签（p8 短标题，最后一个用超长名称）。 */
 const PLUGIN_BUNDLE_SOURCE = `const labels = ${JSON.stringify(PLUGIN_LABELS)};
 export default function apply(ctx) {
   const React = globalThis.__PI_BOT_MODULES__.react;
@@ -909,4 +912,185 @@ test('真浏览器移动端 390×844 与跨断点 resize：抽屉贴底、横向
     `跨断点后页面也不应横向溢出（scrollWidth ${backLayout.docScrollWidth} > clientWidth ${backLayout.docClientWidth}）`,
   );
 
+});
+
+test('真浏览器 #1254：短标题/中间/超长收纳项 + 窄桌面 640–800 往返 + 切语言下触发器宽度与可见页签逐帧稳定', { skip: SKIP_REASON || false }, async () => {
+  const page = await openModalPage({ width: 1280, height: 800, mobile: false });
+  await waitForOverflowState(page, true);
+
+  const sampleFrames = (framesCount: number) =>
+    page.evaluate<{ distinct: string[]; triggerWidth: number }>(`new Promise((resolve) => {
+      const signatures = new Set();
+      let count = 0;
+      let lastWidth = -1;
+      const step = () => {
+        const ids = Array.from(document.querySelectorAll('[role="tab"][id^="edit-bot-tab-plugin-"]')).map((el) => el.id).join(',');
+        const t = document.querySelector('#edit-bot-tab-overflow');
+        lastWidth = t ? Math.round(t.getBoundingClientRect().width * 100) / 100 : -1;
+        signatures.add(ids + '|' + lastWidth);
+        if (++count >= ${framesCount}) resolve({ distinct: Array.from(signatures), triggerWidth: lastWidth });
+        else requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    })`);
+
+  const readLayoutGuards = () =>
+    page.evaluate<{
+      measureTriggerText: string | null;
+      measurePluginIcons: number;
+      tablistScroll: number;
+      tablistClient: number;
+      rowScroll: number;
+      rowClient: number;
+      docOverflow: boolean;
+      activePanelId: string | null;
+      labelledByCount: number;
+    }>(`(() => {
+      const tablist = document.querySelector('[role="tablist"]');
+      const row = document.querySelector('[data-edit-bot-tab-row="true"]');
+      const mt = document.querySelector('[data-edit-bot-tab-measure="trigger"]');
+      const panels = Array.from(document.querySelectorAll('[role="tabpanel"][id^="edit-bot-panel-plugin-"]'));
+      const activePanel = panels.find((p) => !p.hidden) || null;
+      const labelledBy = activePanel ? activePanel.getAttribute('aria-labelledby') : null;
+      return {
+        measureTriggerText: mt ? mt.textContent.trim() : null,
+        measurePluginIcons: mt ? mt.querySelectorAll('[data-test-plugin-tab-icon]').length : -1,
+        tablistScroll: tablist.scrollWidth,
+        tablistClient: tablist.clientWidth,
+        rowScroll: row.scrollWidth,
+        rowClient: row.clientWidth,
+        docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        activePanelId: activePanel ? activePanel.id : null,
+        labelledByCount: labelledBy ? document.querySelectorAll('[id="' + labelledBy + '"]').length : 0,
+      };
+    })()`);
+
+  const initial = await snapshot(page);
+  const initialGuards = await readLayoutGuards();
+  const idleWidth = (await sampleFrames(10)).triggerWidth;
+  assert.ok(idleWidth > 0, `初始桌面触发器宽度应 > 0（实测 ${idleWidth}）`);
+  assert.equal(initialGuards.measureTriggerText, '更多');
+  assert.equal(initialGuards.measurePluginIcons, 0);
+
+  const assertStable = async (
+    tag: string,
+    expectedVisibleIds: readonly string[],
+    expectedMeasureText: string | null,
+    expectedActivePluginId: string,
+    expectedTriggerPresent = true,
+  ) => {
+    const sampled = await sampleFrames(20);
+    assert.equal(
+      sampled.distinct.length,
+      1,
+      `${tag}：连续 20 帧内可见插件集合/触发器宽度不得来回切换，实测不同状态：${JSON.stringify(sampled.distinct)}`,
+    );
+    const s = await snapshot(page);
+    assert.deepEqual(s.visiblePluginIds, [...expectedVisibleIds], `${tag}：可见插件页签集合不应变化`);
+    assert.deepEqual(s.duplicateIds, [], `${tag}：不应出现重复 id`);
+    const g = await readLayoutGuards();
+    if (expectedTriggerPresent) {
+      assert.ok(
+        Math.abs(sampled.triggerWidth - idleWidth) <= 0.5,
+        `${tag}：触发器宽度应与初始「更多」一致（初始 ${idleWidth}px，实测 ${sampled.triggerWidth}px）`,
+      );
+      assert.equal(g.measureTriggerText, expectedMeasureText, `${tag}：测量触发器文本不应随选中项变化`);
+      assert.equal(g.measurePluginIcons, 0, `${tag}：测量触发器不应渲染插件图标`);
+      assert.ok(
+        g.tablistScroll <= g.tablistClient + 1,
+        `${tag}：可见页签不应被挤进横向滚动（${g.tablistScroll} > ${g.tablistClient}）`,
+      );
+    } else {
+      assert.equal(g.measureTriggerText, null, `${tag}：窄屏不应渲染测量行触发器`);
+      assert.equal(s.triggerText, null, `${tag}：窄屏不应出现「更多」触发器`);
+    }
+    assert.ok(g.rowScroll <= g.rowClient + 1, `${tag}：页签行不应横向溢出（${g.rowScroll} > ${g.rowClient}）`);
+    assert.equal(g.docOverflow, false, `${tag}：文档不应横向溢出`);
+    assert.equal(g.activePanelId, `edit-bot-panel-plugin-${expectedActivePluginId}`, `${tag}：激活插件面板应保持为 ${expectedActivePluginId}`);
+    assert.equal(g.labelledByCount, 1, `${tag}：激活面板 aria-labelledby 应恰好解析到一个元素`);
+  };
+
+  const selectFromMenuById = async (pluginId: string) => {
+    await realClick(page, `document.querySelector('#edit-bot-tab-overflow')`);
+    const open = await snapshot(page);
+    assert.equal(open.menuOpen, true, '点击触发器应打开溢出菜单');
+    assert.ok(open.menuItemIds.includes(pluginId), `溢出菜单应包含 ${pluginId}（实际菜单：${open.menuItemIds.join(',')}）`);
+    await realClick(page, `document.querySelector('#edit-bot-overflow-menu #edit-bot-tab-plugin-${pluginId}')`);
+  };
+
+  // 1) 短标题（自然宽度比「更多」更窄的收纳项，#1254 核心方向）、中间菜单项、超长标题依次切换
+  assert.ok(initial.visiblePluginIds.length > 0, '1280 桌面初始应有可见插件页签');
+  await selectFromMenuById(SHORT_PLUGIN_ID);
+  let state = await snapshot(page);
+  assert.equal(state.triggerText, SHORT_LABEL, '选中短标题后触发器显示短标题');
+  assert.equal(state.triggerActive, 'true');
+  await assertStable('选中短标题 p8', initial.visiblePluginIds, '更多', SHORT_PLUGIN_ID);
+
+  await realClick(page, `document.querySelector('#edit-bot-tab-overflow')`);
+  const opened = await snapshot(page);
+  const middleId = opened.menuItemIds[Math.floor(opened.menuItemIds.length / 2)]!;
+  await realClick(page, `document.querySelector('#edit-bot-overflow-menu #edit-bot-tab-plugin-${middleId}')`);
+  await assertStable(`选中中间菜单项 ${middleId}`, initial.visiblePluginIds, '更多', middleId);
+
+  await selectFromMenuById('p10');
+  await assertStable('选中超长标题 p10', initial.visiblePluginIds, '更多', 'p10');
+
+  // 2) 先选中短标题「短」，再走窄桌面 700 → 640（sm 边界）→ 639（窄屏不收纳）→ 700 → 1280 往返
+  await selectFromMenuById(SHORT_PLUGIN_ID);
+  for (const width of [700, 640]) {
+    await page.setViewport(width, 800, false);
+    await page.waitFor(`window.innerWidth === ${width} && Boolean(document.querySelector('#edit-bot-tab-overflow'))`, 10_000);
+    await settle(page);
+    const narrow = await snapshot(page);
+    await assertStable(`窄桌面 ${width}px`, narrow.visiblePluginIds, '更多', SHORT_PLUGIN_ID);
+  }
+
+  await page.setViewport(639, 800, true);
+  await waitForOverflowState(page, false);
+  await page.waitFor(`window.innerWidth === 639 && !document.querySelector('#edit-bot-tab-overflow')`, 10_000);
+  await settle(page);
+  const belowSm = await snapshot(page);
+  assert.equal(belowSm.visiblePluginIds.length, TAB_COUNT, '639px（< sm）不做收纳，全部插件页签在横向滚动条里');
+  await assertStable('窄屏 639px（< sm 不收纳）', belowSm.visiblePluginIds, null, SHORT_PLUGIN_ID, false);
+
+  await page.setViewport(700, 800, false);
+  await page.waitFor(`window.innerWidth === 700 && Boolean(document.querySelector('#edit-bot-tab-overflow'))`, 10_000);
+  await settle(page);
+  const backNarrow = await snapshot(page);
+  await assertStable('回到窄桌面 700px', backNarrow.visiblePluginIds, '更多', SHORT_PLUGIN_ID);
+
+  await page.setViewport(1280, 800, false);
+  await page.waitFor(`window.innerWidth === 1280`, 10_000);
+  await settle(page);
+  await assertStable('窄桌面往返回到 1280px', initial.visiblePluginIds, '更多', SHORT_PLUGIN_ID);
+  state = await snapshot(page);
+  assert.equal(state.triggerText, SHORT_LABEL, '往返回到 1280 后短标题 p8 回到菜单里，触发器仍显示「短」');
+  assert.equal(state.triggerActive, 'true');
+
+  // 3) 语言切换 zh-Hans ↔ en（通过 StorageEvent 触发订阅，不刷新页面）：测量文案跟随语言、固定宽度与可见集合不变
+  const switchLocale = async (locale: 'zh-Hans' | 'en') => {
+    await page.evaluate(`(() => {
+      localStorage.setItem('pibot:locale', ${JSON.stringify(locale)});
+      window.dispatchEvent(new StorageEvent('storage', { key: 'pibot:locale', newValue: ${JSON.stringify(locale)} }));
+    })()`);
+    await page.waitFor(`document.documentElement.lang === ${JSON.stringify(locale)}`, 5_000);
+    await settle(page);
+  };
+
+  await switchLocale('en');
+  // 切语言会改变核心页签文案宽度（基本信息→Basic 等），可见插件数可合法重算一次；关键是重算后收敛、触发器宽不变。
+  const enSnapshot = await snapshot(page);
+  assert.ok(enSnapshot.visiblePluginIds.length > 0, 'en 桌面下仍有可见插件页签');
+  await assertStable('切换语言到 en 后收敛', enSnapshot.visiblePluginIds, 'More', SHORT_PLUGIN_ID);
+  await selectFromMenuById('p10');
+  await assertStable('en 下再选中收纳页签 p10', enSnapshot.visiblePluginIds, 'More', 'p10');
+  state = await snapshot(page);
+  assert.equal(state.triggerText, LONG_LABEL);
+  const enAria = await page.evaluate<string | null>(
+    `document.querySelector('#edit-bot-tab-overflow')?.getAttribute('aria-label') ?? null`,
+  );
+  assert.ok(enAria && enAria.includes(LONG_LABEL), `英文下 aria-label 仍应包含当前页签名（实测 ${enAria}）`);
+
+  await switchLocale('zh-Hans');
+  await assertStable('切回语言 zh-Hans', initial.visiblePluginIds, '更多', 'p10');
 });
