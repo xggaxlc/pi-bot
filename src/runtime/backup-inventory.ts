@@ -379,8 +379,9 @@ function assertContainedRealPath(rootDir: string, target: string): void {
 }
 
 /**
- * Delete an enumerated set without ever following a symlink. Throws (touching nothing that was not verified)
- * if a symlink appears inside the targets. Used by both the HTTP API and space-protection cleanup.
+ * Delete an enumerated set without ever following a symlink. For pre-import directories, validates every
+ * top-level entry before unlinking anything and refuses symlinks, subdirectories and non-regular files.
+ * Used by both the HTTP API and space-protection cleanup.
  */
 export function removeScannedSetFiles(set: ScannedBackupSet): { removedBytes: number; removedFiles: number; names: string[] } {
   const expectedParent = set.dirPath

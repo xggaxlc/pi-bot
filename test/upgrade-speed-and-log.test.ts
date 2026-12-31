@@ -913,6 +913,8 @@ test('双目录升级：后台备份校验失败后回滚并把旧版前端同�
   assert.equal(resB.ok, false);
   assert.equal(resB.rollback?.ok, false, '静态资源同步回 liveDir 失败时回滚不能报成功');
   assert.match(resB.rollback?.message ?? '', /同步前端静态资源到部署目录/);
+  assert.match(resB.rollback?.message ?? '', /git reset 不会恢复/, '手动步骤须说明 git reset 恢复不了 public/');
+  assert.match(resB.rollback?.message ?? '', /npm run build:web/);
 
   // Case C: liveDir/public 是指向 targetDir/public 的符号链接 → 回滚跳过同步且 ok:true。
   const c = makeFixture('symlink');
@@ -1024,4 +1026,100 @@ test('升级时间轴：根与 web 两次 npm ci 时，第二次未返回前 dep
   assert.equal(rowDone.status, 'ok');
   assert.ok(rowDone.details.some((d) => d.includes('npm ci 完成 (.)')));
   assert.ok(rowDone.details.some((d) => d.includes('npm ci 完成 (web)')));
+});
+
+test('syncPublicAssets：requireIndex 缺 index 不动目标、无 assets 清旧 assets、悬挂软链跳过（#1230）', async () => {
+  const { syncPublicAssets } = await import('../src/cli/update-runner.js');
+  const targetDir = mkTemp('pi-bot-sync-pub-target-');
+  const liveDir = mkTemp('pi-bot-sync-pub-live-');
+  fs.mkdirSync(path.join(liveDir, 'public/assets'), { recursive: true });
+  fs.writeFileSync(path.join(liveDir, 'public/index.html'), '<html>live-old</html>', 'utf8');
+  fs.writeFileSync(path.join(liveDir, 'public/assets/live-old.js'), 'live-old', 'utf8');
+
+  // 1) requireIndex: true 且源无 index.html：抛错且在删改 liveDir 之前中止。
+  assert.throws(() => syncPublicAssets(targetDir, liveDir, { requireIndex: true }), /public\/index\.html 不存在/);
+  assert.equal(fs.readFileSync(path.join(liveDir, 'public/index.html'), 'utf8'), '<html>live-old</html>');
+  assert.equal(fs.existsSync(path.join(liveDir, 'public/assets/live-old.js')), true);
+
+  // 2) 源有 index.html 无 assets：清掉目标旧 assets 并覆盖 index.html（升级同步与回滚共用）。
+  fs.mkdirSync(path.join(targetDir, 'public'), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, 'public/index.html'), '<html>restored</html>', 'utf8');
+  const synced = syncPublicAssets(targetDir, liveDir, { requireIndex: true });
+  assert.equal(synced.skippedSymlink, false);
+  assert.equal(fs.readFileSync(path.join(liveDir, 'public/index.html'), 'utf8'), '<html>restored</html>');
+  assert.equal(fs.existsSync(path.join(liveDir, 'public/assets')), false, '源无 assets 时不得残留旧 assets');
+
+  // 3) liveDir/public 是指向不存在目录的悬挂软链：跳过且不写穿软链目标。
+  const danglingLive = mkTemp('pi-bot-sync-pub-dangling-');
+  const missingTarget = path.join(danglingLive, 'nonexistent-public');
+  fs.symlinkSync(missingTarget, path.join(danglingLive, 'public'));
+  const skipped = syncPublicAssets(targetDir, danglingLive, { requireIndex: true });
+  assert.equal(skipped.skippedSymlink, true);
+  assert.equal(fs.lstatSync(path.join(danglingLive, 'public')).isSymbolicLink(), true);
+  assert.equal(fs.existsSync(missingTarget), false, '悬挂软链目标不得被创建');
+});
+
+test('升级时间轴：两次 npm ci 中第二次失败时 deps 立即清除 running 并显示 failed（#1231）', async () => {
+  const { createUpgradeTracker } = await import('../src/cli/update/step-log.js');
+  const { runDepsStep } = await import('../src/cli/update/steps-build.js');
+  const { buildUpgradeStepRows } = await importWeb<typeof import('../web/src/features/settings/about/upgradePoll')>(
+    'features/settings/about/upgradePoll',
+  );
+
+  const targetDir = mkTemp('pi-bot-deps-fail-target-');
+  const dataDir = mkTemp('pi-bot-deps-fail-data-');
+  fs.mkdirSync(path.join(targetDir, 'web'), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, 'package-lock.json'), '{"v":2}', 'utf8');
+  fs.writeFileSync(path.join(targetDir, 'web/package-lock.json'), '{"v":2}', 'utf8');
+
+  let clock = 1_000;
+  const tracker = createUpgradeTracker({
+    targetDir,
+    dataDir,
+    now: () => clock,
+    writeStatus: false,
+    writeLog: false,
+    heartbeatMs: 0,
+    notify: () => {},
+  });
+
+  let ciCalls = 0;
+  let runningDepsAtRollback: boolean | undefined;
+  const outcome = await runDepsStep({
+    targetDir,
+    dataDir,
+    headBefore: 'abcdef1234567890',
+    platform: 'linux',
+    stamp: '2026-12-31T00-00-00-000Z',
+    locksBefore: { files: { 'package-lock.json': '0'.repeat(64), 'web/package-lock.json': '0'.repeat(64) } },
+    effectiveCheckpoint: { phase: 'deps', pid: 1, startedAt: 500, dirs: ['web'], stage: 'install' },
+    parkedDirs: {},
+    command: async (_cmd, args) => {
+      assert.deepEqual(args, ['ci']);
+      ciCalls += 1;
+      if (ciCalls === 1) {
+        clock += 2_000;
+        return { code: 0, stdout: 'first ok', stderr: '' };
+      }
+      clock += 3_000;
+      return { code: 1, stdout: '', stderr: 'second npm ci exploded' };
+    },
+    now: () => clock,
+    tracker,
+    runRollback: async () => {
+      runningDepsAtRollback = (tracker.report.runningSteps ?? []).some((item) => item.step === 'deps');
+      return { attempted: true, ok: true, commit: 'abcdef1234567890', restored: [], message: 'rolled back' };
+    },
+  });
+
+  assert.equal(outcome.ok, false);
+  assert.equal(ciCalls, 2, '第二次 npm ci 失败即中止，不再装第三个');
+  assert.equal(runningDepsAtRollback, false, '失败 addStep 后、回滚开始前就必须清掉 deps 运行态');
+  assert.equal((tracker.report.runningSteps ?? []).some((item) => item.step === 'deps'), false);
+
+  const row = buildUpgradeStepRows(tracker.report, clock).find((r) => r.step === 'deps')!;
+  assert.equal(row.status, 'failed');
+  assert.equal(row.durationMs, 5_000, '中断说明条目 durationMs=0 不虚增阶段总耗时');
+  assert.ok(row.details.some((d) => d.includes('npm ci 完成')));
+  assert.ok(row.details.some((d) => d.includes('npm ci 失败') && d.includes('second npm ci exploded')));
 });

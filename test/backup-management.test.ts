@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1334,4 +1335,109 @@ test('导入前备份目录含未知子目录时拒绝删除（#1229）：内容
   assert.equal(okBody.removedFiles, 2);
   assert.equal(okBody.removedBytes, 380);
   assert.equal(fs.existsSync(cleanDir), false, '纯普通文件的导入备份应照常整目录删掉');
+});
+
+test('导入前备份含非普通文件（FIFO）或软链时标注 hasUnrecognized 并拒绝删除、零改动（#1229）', async () => {
+  const dataDir = makeDir('import-fifo-symlink');
+  const victimDir = makeDir('import-fifo-symlink-victim');
+  const victimFile = path.join(victimDir, 'precious.txt');
+  fs.writeFileSync(victimFile, 'do-not-touch', 'utf8');
+
+  const fifoStamp = stampAt(BASE_MS + 22 * 3600_000);
+  const fifoDir = path.join(dataDir, 'backups', `import-${fifoStamp}`);
+  writeSizedFile(path.join(fifoDir, 'bot.db'), 400);
+  writeSizedFile(path.join(fifoDir, 'manifest.json'), 100);
+  const fifoPath = path.join(fifoDir, 'pipe.fifo');
+  execFileSync('mkfifo', [fifoPath]);
+
+  const symStamp = stampAt(BASE_MS + 23 * 3600_000);
+  const symDir = path.join(dataDir, 'backups', `import-${symStamp}`);
+  writeSizedFile(path.join(symDir, 'bot.db'), 200);
+  writeSizedFile(path.join(symDir, 'manifest.json'), 50);
+  const innerLink = path.join(symDir, 'sneaky-link');
+  fs.symlinkSync(victimFile, innerLink);
+
+  const beforeFifo = snapshotTree(fifoDir);
+  const beforeSym = snapshotTree(symDir);
+  const expectedOtherBytes = fs.lstatSync(fifoPath).size + fs.lstatSync(innerLink).size;
+
+  const { app, del } = makeBackupsApp(dataDir, {
+    statfs: () => ({ bavail: 10, bsize: GB }),
+    isBackupRunning: () => false,
+    isUpgradeRunning: () => false,
+  });
+  const listBody = (await (await app.request('/api/system/backups')).json()) as {
+    backups: Array<{
+      type: string;
+      timestamp: string;
+      bytes: number;
+      hasUnrecognized?: boolean;
+      files: Array<{ name: string; bytes: number }>;
+    }>;
+    otherBytes: number;
+    otherCount: number;
+  };
+  for (const [stamp, bytes] of [
+    [fifoStamp, 500],
+    [symStamp, 250],
+  ] as const) {
+    const item = listBody.backups.find((b) => b.type === 'import' && b.timestamp === stamp);
+    assert.ok(item);
+    assert.equal(item!.hasUnrecognized, true);
+    assert.equal(item!.bytes, bytes, 'bytes 只统计顶层普通文件');
+    assert.deepEqual(
+      item!.files.map((f) => f.name).sort(),
+      ['bot.db', 'manifest.json'],
+    );
+  }
+  assert.equal(listBody.otherCount, 2, 'FIFO 与软链各占 1 个「其它」条目');
+  assert.equal(listBody.otherBytes, expectedOtherBytes);
+
+  const fifoRes = await del({ type: 'import', timestamp: fifoStamp });
+  assert.equal(fifoRes.status, 409);
+  assert.equal(((await fifoRes.json()) as { code?: string }).code, 'backup_has_unrecognized');
+
+  const symRes = await del({ type: 'import', timestamp: symStamp });
+  assert.equal(symRes.status, 400);
+  assert.equal(((await symRes.json()) as { code?: string }).code, 'backup_symlink');
+
+  assert.deepEqual(snapshotTree(fifoDir), beforeFifo, '含 FIFO 的目录一个文件都不能动');
+  assert.deepEqual(snapshotTree(symDir), beforeSym, '含软链的目录连普通文件都不能动');
+  assert.equal(fs.lstatSync(fifoPath).isFIFO(), true);
+  assert.equal(fs.lstatSync(innerLink).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(victimFile, 'utf8'), 'do-not-touch', '软链目标绝不受影响');
+});
+
+test('坏备份名单：最多保留 200 条、去重、拒绝非法 stamp、损坏 JSON 下次写入自愈且无 .tmp 残留（#1228）', async () => {
+  const {
+    UPGRADE_FAILED_MARKER_FILE,
+    readFailedUpgradeBackupStamps,
+    scanBackups,
+    writeFailedUpgradeBackupStamp,
+  } = await import('../src/runtime/backup-inventory.js');
+
+  const dataDir = makeDir('failed-marker-cap');
+  const stamps = Array.from({ length: 205 }, (_, i) => stampAt(BASE_MS + i * 60_000));
+  for (const s of stamps) writeFailedUpgradeBackupStamp(dataDir, s);
+
+  const stored = readFailedUpgradeBackupStamps(dataDir);
+  assert.equal(stored.size, 200, '最多保留最近 200 条');
+  for (const old of stamps.slice(0, 5)) assert.equal(stored.has(old), false, `最早淘汰的 ${old} 不应保留`);
+  for (const keep of stamps.slice(5)) assert.equal(stored.has(keep), true, `最近 200 条中的 ${keep} 必须保留`);
+  assert.deepEqual(fs.readdirSync(path.join(dataDir, 'backups')), [UPGRADE_FAILED_MARKER_FILE], '原子写不留 .tmp');
+
+  const scan = scanBackups(dataDir);
+  assert.equal(scan.otherCount, 0);
+  assert.equal(scan.otherBytes, 0);
+  assert.equal(scan.sets.length, 0);
+
+  writeFailedUpgradeBackupStamp(dataDir, '../../outside');
+  writeFailedUpgradeBackupStamp(dataDir, '2026-13-99T99-99-99-999Z');
+  assert.equal(readFailedUpgradeBackupStamps(dataDir).size, 200, '非法 stamp 不写入');
+
+  const markerFile = path.join(dataDir, 'backups', UPGRADE_FAILED_MARKER_FILE);
+  fs.writeFileSync(markerFile, '{broken-json', 'utf8');
+  assert.equal(readFailedUpgradeBackupStamps(dataDir).size, 0);
+  writeFailedUpgradeBackupStamp(dataDir, stamps[100]!);
+  assert.deepEqual([...readFailedUpgradeBackupStamps(dataDir)], [stamps[100]], '损坏名单在下次写入时原子重建');
 });
