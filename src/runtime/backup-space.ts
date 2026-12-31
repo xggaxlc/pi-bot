@@ -5,6 +5,7 @@ import { openDb } from '../util/db.js';
 import {
   UPGRADE_FILE_RE,
   isUpgradeInProgress,
+  readFailedUpgradeBackupStamps,
   readVerifiedUpgradeBackupStamp,
   removeScannedSetFiles,
   scanBackups,
@@ -136,6 +137,8 @@ interface CleanupAttempt {
   maxFreeAfterCleanup: number;
   removedSets: Array<{ type: 'daily' | 'upgrade'; timestamp: string; bytes: number }>;
   removedFiles: Array<{ file: string; reason: string }>;
+  /** Count of upgrade backup sets protected only because no verified marker exists (unknown provenance). */
+  protectedUnverifiedUpgradeCount: number;
 }
 
 /**
@@ -144,9 +147,12 @@ interface CleanupAttempt {
  * Rules:
  * - Never touches pre-import sets, unrecognized files, symlinks, or incomplete daily sets.
  * - Daily sets always protect at least the newest set and newest complete set.
- * - Upgrade sets: with a valid marker pointing to an existing set, protect that verified set and allow other
- *   (unverified, possibly newer) upgrade sets as candidates, unverified first. Without a usable marker (or when
- *   the marker's target no longer exists), conservatively protect the newest two upgrade sets.
+ * - Upgrade sets:
+ *   - Known-failed sets (`upgrade-failed.json`) are never protected and are deleted first.
+ *   - With a valid verified marker (`upgrade-verified.json`) pointing to an existing non-failed set, protect
+ *     that verified set and allow all other upgrade sets as candidates (failed/incomplete first, then unverified).
+ *   - Without a usable verified marker (missing, dangling, corrupt, or failed), do NOT guess by recency:
+ *     protect every unknown-provenance upgrade set so an irreplaceable copy is never deleted automatically.
  * - **Computes first**: if deleting every eligible candidate still cannot reach `neededBytes`, returns
  *   `enough: false` and deletes **nothing**.
  * - Otherwise deletes candidates until `free + freed >= neededBytes`, logging each file and the reason.
@@ -162,7 +168,14 @@ function freeSpaceByDeletingOldBackups(options: {
   const removedSets: CleanupAttempt['removedSets'] = [];
   const removedFiles: CleanupAttempt['removedFiles'] = [];
   if (freeAfter >= neededBytes) {
-    return { enough: true, freeAfterBytes: freeAfter, maxFreeAfterCleanup: freeAfter, removedSets, removedFiles };
+    return {
+      enough: true,
+      freeAfterBytes: freeAfter,
+      maxFreeAfterCleanup: freeAfter,
+      removedSets,
+      removedFiles,
+      protectedUnverifiedUpgradeCount: 0,
+    };
   }
 
   const scan = scanBackups(dataDir);
@@ -173,28 +186,44 @@ function freeSpaceByDeletingOldBackups(options: {
   if (newestDailyComplete) protectedKeys.add(`daily:${newestDailyComplete.info.timestamp}`);
 
   const upgradeSets = scan.sets.filter((set) => set.info.type === 'upgrade');
+  const failedStamps = readFailedUpgradeBackupStamps(dataDir);
   const markerStamp = readVerifiedUpgradeBackupStamp(dataDir);
-  const markerSet = markerStamp ? upgradeSets.find((set) => set.info.timestamp === markerStamp) : undefined;
+  const markerSet =
+    markerStamp && !failedStamps.has(markerStamp)
+      ? upgradeSets.find((set) => set.info.timestamp === markerStamp)
+      : undefined;
+  let protectedUnverifiedUpgradeCount = 0;
   if (markerSet) {
     protectedKeys.add(`upgrade:${markerSet.info.timestamp}`);
   } else {
-    for (const set of upgradeSets.slice(0, 2)) protectedKeys.add(`upgrade:${set.info.timestamp}`);
+    for (const set of upgradeSets) {
+      if (failedStamps.has(set.info.timestamp)) continue;
+      protectedKeys.add(`upgrade:${set.info.timestamp}`);
+      protectedUnverifiedUpgradeCount += 1;
+    }
   }
 
   const candidates: ScannedBackupSet[] = scan.sets
     .filter((set) => {
       if (protectedKeys.has(`${set.info.type}:${set.info.timestamp}`)) return false;
       if (set.info.type === 'daily') return set.complete;
-      if (set.info.type === 'upgrade') return excludeUpgradeSets ? false : markerSet ? true : set.complete;
+      if (set.info.type === 'upgrade') {
+        if (excludeUpgradeSets) return false;
+        return markerSet !== undefined || failedStamps.has(set.info.timestamp);
+      }
       return false;
     })
-    // Oldest first (`at` ascending, timestamp tie-break). With a pinned verified set, unverified upgrade
-    // candidates (incomplete leftovers before non-marker copies) come before daily candidates.
+    // Priority: known-failed / incomplete upgrade copies (0) before other unverified upgrade copies (1)
+    // before daily backups (2); oldest first (`at` ascending, timestamp tie-break) within each tier.
     .sort((a, b) => {
       const oldest = a.info.at !== b.info.at ? a.info.at - b.info.at : a.info.timestamp < b.info.timestamp ? -1 : 1;
-      if (!markerSet) return oldest;
-      const rank = (set: ScannedBackupSet): number =>
-        set.info.type === 'upgrade' ? (set.complete ? 1 : 0) : 2;
+      const rank = (set: ScannedBackupSet): number => {
+        if (set.info.type === 'upgrade') {
+          if (failedStamps.has(set.info.timestamp) || !set.complete) return 0;
+          return 1;
+        }
+        return 2;
+      };
       return rank(a) !== rank(b) ? rank(a) - rank(b) : oldest;
     });
 
@@ -205,13 +234,21 @@ function freeSpaceByDeletingOldBackups(options: {
       `备份空间保护：即使删掉全部可清理的旧备份（预计可用 ${maxFreeAfterCleanup} 字节）仍不够 ${neededBytes} 字节，` +
         '本次不删除任何备份',
     );
-    return { enough: false, freeAfterBytes: freeAfter, maxFreeAfterCleanup, removedSets, removedFiles };
+    return {
+      enough: false,
+      freeAfterBytes: freeAfter,
+      maxFreeAfterCleanup,
+      removedSets,
+      removedFiles,
+      protectedUnverifiedUpgradeCount,
+    };
   }
 
   const reason = `为备份腾出磁盘空间（本次需可用 ${neededBytes} 字节，写入前剩余 ${options.freeBytes} 字节）`;
   for (const set of candidates) {
     if (freeAfter >= neededBytes) break;
-    const label = set.info.type === 'daily' ? '每日备份' : '升级备份';
+    const isFailedUpgrade = set.info.type === 'upgrade' && failedStamps.has(set.info.timestamp);
+    const label = set.info.type === 'daily' ? '每日备份' : isFailedUpgrade ? '升级备份（校验失败）' : '升级备份';
     try {
       const result = removeScannedSetFiles(set);
       freeAfter += result.removedBytes;
@@ -228,7 +265,14 @@ function freeSpaceByDeletingOldBackups(options: {
     }
   }
 
-  return { enough: freeAfter >= neededBytes, freeAfterBytes: freeAfter, maxFreeAfterCleanup, removedSets, removedFiles };
+  return {
+    enough: freeAfter >= neededBytes,
+    freeAfterBytes: freeAfter,
+    maxFreeAfterCleanup,
+    removedSets,
+    removedFiles,
+    protectedUnverifiedUpgradeCount,
+  };
 }
 
 export interface DailySpaceDecision {
@@ -507,10 +551,14 @@ export async function prepareUpgradeBackupSpace(options: {
 
   const maxFreeAfterCleanup = attempt.maxFreeAfterCleanup;
   const shortfallBytes = Math.max(0, requiredBytes - maxFreeAfterCleanup);
+  const unverifiedHint =
+    attempt.protectedUnverifiedUpgradeCount > 0
+      ? `（因缺少有效的已校验升级备份标记，已跳过 ${attempt.protectedUnverifiedUpgradeCount} 份来历不明的升级备份）`
+      : '';
   const message =
     `磁盘空间不足，升级在备份前中止（代码未改动）：需要 ${formatSpaceBytes(requiredBytes)}（含安全余量 ${formatSpaceBytes(marginBytes)}），` +
     `当前磁盘剩余 ${formatSpaceBytes(freeBytes)}，最多可清理到 ${formatSpaceBytes(maxFreeAfterCleanup)}，还差 ${formatSpaceBytes(shortfallBytes)}。` +
-    '请先释放磁盘空间或手动清理旧备份。';
+    `${unverifiedHint}请先释放磁盘空间或手动清理旧备份。`;
   log.warn(`${message}（原始字节：需要 ${requiredBytes}，当前剩余 ${freeBytes}，最多可清理到 ${maxFreeAfterCleanup}）`);
   return {
     ok: false,

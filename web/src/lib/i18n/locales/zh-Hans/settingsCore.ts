@@ -211,6 +211,8 @@ export const zhHansSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.data.backupTypeUpgrade': '升级备份',
   'settings.data.backupTypeImport': '导入前备份',
   'settings.data.backupLatestBadge': '最近一份',
+  'settings.data.backupUnrecognizedBadge': '含未识别内容',
+  'settings.data.backupUnrecognizedWarning': '注意：该导入前备份含未识别内容（子目录或非普通文件），自动删除将被拒绝，请手动清理备份目录。',
   'settings.data.backupFilesSummary': '包含文件（{count} 个）',
   'settings.data.backupDelete': '删除',
   'settings.data.backupOtherItem': '其它（未识别的文件，不在列表中删除）：{size}',
