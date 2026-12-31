@@ -1712,6 +1712,74 @@ test('类契约（P2-A / 观察 2）：tab 焦点环 focus-visible:ring-inset；
   );
 });
 
+test('回归 #1254：选中短标题收纳页签后测量触发器保持「更多」且固定宽度，可见页签数收敛不震荡', async () => {
+  const specs: PluginSpec[] = [
+    { id: 'p1', label: 'Plugin Tab 1', shortLabel: 'P1' },
+    { id: 'p2', label: '短', shortLabel: '短' },
+    { id: 'p3', label: 'Plugin Tab 3', shortLabel: 'P3' },
+  ];
+  const config = makeWidthConfig(
+    specs.map((spec) => spec.id),
+    {
+      container: 600,
+      core: Object.fromEntries(CORE_IDS.map((id) => [id, 100])),
+      plugins: { p1: 90, p2: 30, p3: 90 },
+      trigger: 60,
+    },
+  );
+  await withMountedModal(config, { plugins: specs }, async (m) => {
+    const getMeasureTrigger = () =>
+      m.tree.root.find((node: any) => isHost(node) && node.props['data-edit-bot-tab-measure'] === 'trigger');
+    const getMeasureLabel = () => {
+      const mt = getMeasureTrigger();
+      return textOf(mt.find((node: any) => isHost(node) && node.type === 'span' && node !== mt));
+    };
+    const countMeasureIcons = () =>
+      getMeasureTrigger().findAll((node: any) => isHost(node) && node.props['data-test-plugin-tab-icon'] === '1').length;
+
+    // 初始：trigger=60 → 400 + 60 + 16 + 90 + 4 = 570 ≤ 600，再加 p2(30)+4=604 > 600 → 仅 p1 可见
+    assert.deepEqual(visiblePluginTabIds(m.tree), ['p1']);
+    assert.equal(getMeasureLabel(), '更多');
+    assert.equal(countMeasureIcons(), 0, '测量触发器不应渲染激活页签的图标');
+    assert.ok(hasClass(triggerNode(m.tree), 'w-[9rem]'), '触发器应使用固定预留宽度 w-[9rem]');
+    assert.ok(hasClass(getMeasureTrigger(), 'w-[9rem]'), '测量触发器应使用与触发器一致的 w-[9rem]');
+
+    // 从菜单选中短标题页签 p2，并按测量触发器当前文本动态返回宽度（60 vs 48）模拟多轮 ResizeObserver
+    await openOverflowMenu(m);
+    await clickNode(m, byId(m.tree, 'edit-bot-tab-plugin-p2'));
+
+    const observedCounts: number[] = [];
+    for (let round = 0; round < 5; round += 1) {
+      const measureText = getMeasureLabel();
+      assert.equal(measureText, '更多', `第 ${round + 1} 轮测量触发器文本不得随选中项变化`);
+      assert.equal(countMeasureIcons(), 0, `第 ${round + 1} 轮测量触发器不得带激活页签图标`);
+      // 若实现退回把 activeOverflowTab.label 写进测量行，这里会切到 48，从而引发 1 → 2 → 1 → 2 震荡。
+      config.trigger = measureText === '更多' ? 60 : 48;
+      await act(async () => {
+        m.dom.resize.trigger();
+      });
+      await m.flush();
+      observedCounts.push(visiblePluginTabIds(m.tree).length);
+    }
+
+    assert.deepEqual(
+      observedCounts,
+      [1, 1, 1, 1, 1],
+      '选中短标题收纳页签后，多轮重测可见页签数应始终收敛在 1',
+    );
+    assert.deepEqual(visiblePluginTabIds(m.tree), ['p1']);
+    const trigger = triggerNode(m.tree);
+    assert.equal(textOf(trigger), '短', '触发器仍显示被选中的短标题页签名称');
+    assert.equal(trigger.props['data-active'], 'true');
+    assert.ok(String(trigger.props['aria-label'] ?? '').includes('更多'));
+    assert.ok(String(trigger.props['aria-label'] ?? '').includes('短'));
+    assert.ok(hasClass(trigger, 'w-[9rem]'), '选中后触发器仍保持固定预留宽度 w-[9rem]');
+    assert.equal(byId(m.tree, 'edit-bot-panel-plugin-p2').props.hidden, false);
+    assertUniqueEditBotIds(m.tree);
+    assertTabAriaContract(m.tree);
+  });
+});
+
 test('测量依赖含 icon 有无（P2-C）：id/label/shortLabel 不变、只去掉 icon 也触发重算', async () => {
   const specs = pluginSpecs(8);
   const config = makeWidthConfig(

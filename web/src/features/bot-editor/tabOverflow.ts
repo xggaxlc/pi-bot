@@ -12,7 +12,7 @@ export interface TabOverflowInput {
   coreWidths: readonly number[];
   /** 全部插件页签的实测宽度（按渲染顺序，包含可能被收纳的那些）。 */
   pluginWidths: readonly number[];
-  /** 「更多」触发器的实测宽度（含当前激活项名称时的宽度由调用方传入）。 */
+  /** 「更多」触发器的稳定预留宽度（不随当前激活的收纳项变化，避免测量与收纳互为依赖而震荡）。 */
   triggerWidth: number;
   /** 相邻两项之间的间距。 */
   gap: number;

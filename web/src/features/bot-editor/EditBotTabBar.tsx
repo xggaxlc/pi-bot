@@ -39,7 +39,9 @@ const TAB_SELECTED_CLASS =
   'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-xs border border-[var(--border-subtle)]';
 const TAB_IDLE_CLASS =
   'text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-transparent';
-/** 「更多」触发器的标签上限：激活被收纳的长名页签时截断，避免把可见页签挤到滚动。测量行必须用同一个类。 */
+/** 「更多」触发器的固定预留宽度：不随当前选中的收纳页签变化，防止触发器宽度与收纳结果形成循环依赖（#1254）。 */
+const TRIGGER_WIDTH_CLASS = 'w-[9rem]';
+/** 「更多」触发器的标签上限：在固定宽度内截断长名页签，避免撑宽触发器或挤压可见页签。测量行必须用同一个类。 */
 const TRIGGER_LABEL_CLASS = 'min-w-0 max-w-[9rem] truncate';
 const MENU_ITEM_BASE_CLASS =
   'w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-left text-xs whitespace-nowrap cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_40%,transparent)]';
@@ -193,9 +195,6 @@ export const EditBotTabBar: React.FC<EditBotTabBarProps> = ({
     botId,
     pluginSignature,
     securityPrivateSkillCount,
-    activePluginId,
-    activeOverflowTab?.id,
-    activeOverflowTab?.label,
   ]);
 
   // 溢出消失（窗口变大 / 插件页签减少）时收掉残留菜单。
@@ -416,7 +415,7 @@ export const EditBotTabBar: React.FC<EditBotTabBarProps> = ({
               tabIndex={activeOverflowTab ? 0 : -1}
               onClick={handleTriggerClick}
               onKeyDown={handleTriggerKeyDown}
-              className={`${TAB_BASE_CLASS} ${activeOverflowTab ? TAB_SELECTED_CLASS : TAB_IDLE_CLASS}`}
+              className={`${TAB_BASE_CLASS} ${TRIGGER_WIDTH_CLASS} ${activeOverflowTab ? TAB_SELECTED_CLASS : TAB_IDLE_CLASS}`}
             >
               {ActiveOverflowIcon && <ActiveOverflowIcon className="w-3.5 h-3.5 shrink-0" />}
               <span
@@ -522,10 +521,9 @@ export const EditBotTabBar: React.FC<EditBotTabBarProps> = ({
           <span
             ref={measureTriggerRef}
             data-edit-bot-tab-measure="trigger"
-            className={`${TAB_BASE_CLASS} ${TAB_IDLE_CLASS}`}
+            className={`${TAB_BASE_CLASS} ${TRIGGER_WIDTH_CLASS} ${TAB_IDLE_CLASS}`}
           >
-            {ActiveOverflowIcon && <ActiveOverflowIcon className="w-3.5 h-3.5 shrink-0" />}
-            <span className={TRIGGER_LABEL_CLASS}>{overflowTriggerLabel}</span>
+            <span className={TRIGGER_LABEL_CLASS}>{t('dialogs.editBot.more')}</span>
             <ChevronDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
           </span>
         </div>

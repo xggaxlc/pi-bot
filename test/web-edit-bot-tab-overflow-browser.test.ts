@@ -460,6 +460,14 @@ test('真浏览器：桌面 52rem + 溢出收纳划分 + 真鼠标菜单/条目 
   assert.equal(desktop.triggerText, '更多', '未激活被收纳页签时触发器显示「更多」');
   assert.equal(desktop.triggerExpanded, 'false');
   assert.equal(desktop.menuOpen, false);
+  const idleTriggerMetrics = await page.evaluate<{ width: number; ariaLabel: string | null }>(`(() => {
+    const trigger = document.querySelector('#edit-bot-tab-overflow');
+    return {
+      width: trigger ? Math.round(trigger.getBoundingClientRect().width * 10) / 10 : -1,
+      ariaLabel: trigger ? trigger.getAttribute('aria-label') : null,
+    };
+  })()`);
+  assert.ok(idleTriggerMetrics.width > 0, `未选中时应量到触发器宽度（实测 ${idleTriggerMetrics.width}）`);
   assert.deepEqual(desktop.truncatedTabs, [], `可见页签名称不应被截断：${JSON.stringify(desktop.truncationDetails)}`);
   assert.deepEqual(desktop.duplicateIds, [], '同一时刻不应有重复 id');
   assert.equal(desktop.tabbableIds.length, 1, 'roving tabindex 同时只有一个可 Tab 项');
@@ -586,6 +594,22 @@ test('真浏览器：桌面 52rem + 溢出收纳划分 + 真鼠标菜单/条目 
   assert.ok(
     activeLayout.triggerWidth > 0 && activeLayout.triggerWidth <= 256,
     `激活超长名被收纳页签后触发器宽度应有上限（≤ 256px），实测 ${activeLayout.triggerWidth}`,
+  );
+  assert.ok(
+    Math.abs(activeLayout.triggerWidth - idleTriggerMetrics.width) <= 0.5,
+    `选中被收纳页签后触发器宽度应保持稳定（空闲 ${idleTriggerMetrics.width}px，选中 ${activeLayout.triggerWidth}px）`,
+  );
+  assert.deepEqual(
+    state.visiblePluginIds,
+    desktop.visiblePluginIds,
+    '选中被收纳页签后可见插件页签列表不应变化',
+  );
+  const activeAriaLabel = await page.evaluate<string | null>(
+    `document.querySelector('#edit-bot-tab-overflow')?.getAttribute('aria-label') ?? null`,
+  );
+  assert.ok(
+    activeAriaLabel && activeAriaLabel.includes('更多页签') && activeAriaLabel.includes(PLUGIN_LABELS[lastIndex - 1]!),
+    `选中被收纳页签后 aria-label 应含「更多页签」与当前页签名，实测 ${activeAriaLabel}`,
   );
   assert.ok(
     activeLayout.labelWidth > 0 && activeLayout.labelWidth <= 144.5,
@@ -770,6 +794,10 @@ test('真浏览器键盘：方向键顺序与环绕 + 触发器打开菜单聚�
 test('真浏览器移动端 390×844 与跨断点 resize：抽屉贴底、横向滚动不压缩、无触发器/菜单、shortLabel、点远处页签', { skip: SKIP_REASON || false }, async () => {
   const page = await openModalPage({ width: 1280, height: 800, mobile: false });
   await waitForOverflowState(page, true);
+  const initialDesktopTriggerWidth = await page.evaluate<number>(
+    `Math.round((document.querySelector('#edit-bot-tab-overflow')?.getBoundingClientRect().width ?? -1) * 10) / 10`,
+  );
+  assert.ok(initialDesktopTriggerWidth > 0, `初始桌面触发器宽度应 > 0（实测 ${initialDesktopTriggerWidth}）`);
 
   // 桌面 → 移动
   await page.setViewport(390, 844, true);
@@ -871,6 +899,10 @@ test('真浏览器移动端 390×844 与跨断点 resize：抽屉贴底、横向
   assert.ok(
     backLayout.triggerWidth > 0 && backLayout.triggerWidth <= 256,
     `跨断点回到桌面后触发器宽度仍应 ≤ 256px（实测 ${backLayout.triggerWidth}，文本 ${backLayout.triggerText}）`,
+  );
+  assert.ok(
+    Math.abs(backLayout.triggerWidth - initialDesktopTriggerWidth) <= 0.5,
+    `跨断点回到桌面后触发器宽度应与初始一致（初始 ${initialDesktopTriggerWidth}px，回到 ${backLayout.triggerWidth}px）`,
   );
   assert.ok(
     backLayout.docScrollWidth <= backLayout.docClientWidth,
