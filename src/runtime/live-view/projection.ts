@@ -2,6 +2,8 @@ import type { ConversationView, EntryRecord, LiveRun } from '@earendil-works/pi-
 import type { ThreadDoc, TodosDoc } from '../../domain/docs.js';
 import { conversationKey } from '../../domain/conversation-id.js';
 import { THINKING_LEVELS, type ModelRef, type ThinkingLevel } from '../../domain/types.js';
+import type { BackgroundJobView } from '../../contracts/background-jobs.js';
+import type { FollowUpView } from '../../contracts/followup.js';
 import {
   normalizeStoredUserSlashCommand,
   parseExplicitUserSlashCommand,
@@ -44,6 +46,38 @@ import {
 } from '../live-view-entries.js';
 import { CONTEXT_TOKEN_CACHE_MAX, DISPATCH_TOOL_NAME } from './constants.js';
 import type { LiveViewDeps } from './types.js';
+
+function normalizeLiveExtras(
+  conversationId: string,
+  deps: Pick<LiveViewDeps, 'pendingFollowUpsOf' | 'backgroundJobsOf'>,
+  extras?: {
+    hasTodos?: boolean;
+    todosDoc?: TodosDoc;
+    todos?: TodoItemView[];
+    followUps?: FollowUpView[];
+    backgroundJobs?: BackgroundJobView[];
+  },
+): Pick<LiveStateView, 'todos' | 'followUps' | 'backgroundJobs'> {
+  const todosSource = extras?.hasTodos
+    ? normalizeTodoItems(extras.todosDoc?.items)
+    : extras?.todos;
+  const todos: TodoItemView[] | undefined = todosSource && todosSource.length > 0 ? todosSource : undefined;
+  const followUpsSource = extras && 'followUps' in extras
+    ? extras.followUps
+    : deps.pendingFollowUpsOf?.(conversationId);
+  const followUps: FollowUpView[] | undefined =
+    followUpsSource && followUpsSource.length > 0 ? followUpsSource : undefined;
+  const backgroundJobsSource = extras && 'backgroundJobs' in extras
+    ? extras.backgroundJobs
+    : deps.backgroundJobsOf?.(conversationId);
+  const backgroundJobs: BackgroundJobView[] | undefined =
+    backgroundJobsSource && backgroundJobsSource.length > 0 ? backgroundJobsSource : undefined;
+  return {
+    ...(todos ? { todos } : {}),
+    ...(followUps ? { followUps } : {}),
+    ...(backgroundJobs ? { backgroundJobs } : {}),
+  };
+}
 
 export function createProjection(
   deps: LiveViewDeps,
@@ -162,8 +196,6 @@ export function createProjection(
           : undefined;
 
       const todosDoc = (explicitTodosDoc ?? conversationView.docs['app.todos']) as TodosDoc | undefined;
-      const normalizedTodos = normalizeTodoItems(todosDoc?.items);
-      const todos: TodoItemView[] | undefined = normalizedTodos.length > 0 ? normalizedTodos : undefined;
 
       const inbox = conversationView.docs['pi.inbox'] as {
         items?: Array<{
@@ -415,15 +447,27 @@ export function createProjection(
           : {}),
         ...(ttftMs !== undefined ? { ttftMs } : {}),
         ...(tokensPerSecond !== undefined ? { tokensPerSecond } : {}),
-        ...(todos && todos.length > 0 ? { todos } : {}),
-        ...(() => {
-          const followUps = deps.pendingFollowUpsOf?.(threadKey);
-          return followUps && followUps.length > 0 ? { followUps } : {};
-        })(),
-        ...(() => {
-          const backgroundJobs = deps.backgroundJobsOf?.(threadKey);
-          return backgroundJobs && backgroundJobs.length > 0 ? { backgroundJobs } : {};
-        })(),
+        ...normalizeLiveExtras(threadKey, deps, { hasTodos: true, todosDoc }),
+      };
+    },
+
+    enrichLiveState(
+      conversationId: string,
+      live: LiveStateView,
+      extras?: {
+        hasTodos?: boolean;
+        todosDoc?: TodosDoc;
+        followUps?: FollowUpView[];
+        backgroundJobs?: BackgroundJobView[];
+      },
+    ): LiveStateView {
+      const { todos: existingTodos, followUps: _f, backgroundJobs: _b, ...rest } = live;
+      return {
+        ...rest,
+        ...normalizeLiveExtras(conversationId, deps, {
+          ...extras,
+          ...(extras?.hasTodos ? {} : { todos: existingTodos }),
+        }),
       };
     },
 

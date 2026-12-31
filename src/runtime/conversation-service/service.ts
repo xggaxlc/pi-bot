@@ -21,6 +21,8 @@ import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '.
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import { ConversationQueue } from '../conversation-queue.js';
 import type { QueueImageFilterOptions, QueuedInput, WithdrawPredicate } from '../conversation-queue.js';
+import type { BackgroundJobView } from '../../contracts/background-jobs.js';
+import type { FollowUpView } from '../../contracts/followup.js';
 import type { ThreadDoc, TodosDoc } from '../../domain/docs.js';
 import type {
   IndexEntryOutcome,
@@ -44,6 +46,13 @@ import type { TodoUpdateAction } from '../todos.js';
 import { log } from './shared.js';
 import type { ConversationServiceDeps } from './types.js';
 import type { ConversationServiceState } from './internal.js';
+import {
+  createLiveExtrasCache,
+  enrichAcpLive,
+  noteBackgroundJobsChanged as noteBackgroundJobsChangedImpl,
+  noteFollowUpsChanged as noteFollowUpsChangedImpl,
+  releaseLiveExtrasIfIdle,
+} from './live-extras.js';
 import {
   startCommitObserver as startCommitObserverImpl,
   stopCommitObserver as stopCommitObserverImpl,
@@ -134,6 +143,7 @@ export class ConversationService {
   private readonly observedRunning = new Map<string, 'running' | 'waiting'>();
   private readonly queue: ConversationQueue;
   private readonly acpDirect: AcpDirectChatRunner;
+  private readonly liveExtras = createLiveExtrasCache();
   private readonly state: ConversationServiceState;
 
   constructor(private readonly deps: ConversationServiceDeps) {
@@ -164,14 +174,18 @@ export class ConversationService {
       onLiveUpdate: (cid, botId, live) => {
         this.deps.onLiveRunningChange?.(cid, botId, live.running, false);
         const sub = this.deps.subscriptions.get(cid);
-        if (sub) {
+        if (sub && sub.listeners.size > 0) {
+          const enriched = enrichAcpLive(this.state, cid, live);
           for (const target of sub.listeners) {
             try {
-              target.onLive(live);
+              target.onLive(enriched);
             } catch (error) {
               log.warn(`ACP direct live listener failed for ${cid}`, error);
             }
           }
+        }
+        if (!live.running) {
+          releaseLiveExtrasIfIdle(this.state, cid);
         }
       },
     });
@@ -181,6 +195,7 @@ export class ConversationService {
       observedRunning: this.observedRunning,
       queue: this.queue,
       acpDirect: this.acpDirect,
+      liveExtras: this.liveExtras,
     };
   }
 
@@ -190,6 +205,14 @@ export class ConversationService {
 
   stopCommitObserver(): void {
     return stopCommitObserverImpl(this.state);
+  }
+
+  noteFollowUpsChanged(conversationId: string, followUps: readonly FollowUpView[]): void {
+    noteFollowUpsChangedImpl(this.state, conversationId, followUps);
+  }
+
+  noteBackgroundJobsChanged(conversationId: string, jobs: readonly BackgroundJobView[]): void {
+    noteBackgroundJobsChangedImpl(this.state, conversationId, jobs);
   }
 
   async seedThreadIndex(
