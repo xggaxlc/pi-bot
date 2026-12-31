@@ -454,7 +454,7 @@ export function persistThemeBootSnapshot(
       if (!key || typeof value !== 'string') continue;
       const attr = `data-${key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`)}`;
       if (attr === 'data-theme' || attr === 'data-theme-preset' || attr === 'data-pb-transitioning') continue;
-      if (attr.startsWith('data-skin-') || attr.startsWith('data-pb-') || attr === 'data-skin') dataAttrs[attr] = value;
+      if (attr.startsWith('data-skin-') || attr.startsWith('data-pb-') || attr === 'data-skin' || attr === 'data-avatar-motion') dataAttrs[attr] = value;
     }
   }
   if (extraAttrs) {

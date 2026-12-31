@@ -9,9 +9,14 @@
  * - botsContentKey / botsSignature 正确序列化对象与字符串 avatar 字段
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
-import { h, importWeb, renderUi } from './helpers/web.js';
+import { findChromium, launchChromium } from './helpers/cdp.js';
+import { h, importWeb, readWebSource, renderUi } from './helpers/web.js';
 import { renderElement } from './helpers/web-render.js';
 
 const { BOT_ICONS, DEFAULT_BOT_ICON, getBotIcon } = await importWeb<{
@@ -257,4 +262,120 @@ test('botsContentKey 与 botsSignature 正确序列化对象与字符串 avatar 
   assert.notEqual(keyStrA, keyStrB, '字符串 avatar 变化后指纹应变化');
   assert.equal(botsSignature([{ id: 'b1', name: 'Bot', avatar: { icon: 'bot', color: '#10b981', shape: 'squircle' } }]), keyA);
   assert.equal(botsSignature([{ id: 'b1', name: 'Bot', avatar: '😀' }]), keyStrA);
+});
+
+test('bot-avatar.css 契约与真浏览器计算样式：base 仅 running/waiting/needs-you 有动效，idle/off/reduce/xs 静止', async () => {
+  const css = readWebSource('styles/bot-avatar.css');
+  assert.ok(css.includes("html[data-theme-preset='base']:not([data-avatar-motion='off'])"));
+  assert.ok(css.includes("html[data-avatar-motion='off']"));
+  assert.ok(css.includes('prefers-reduced-motion: reduce'));
+  assert.equal(
+    /html\[data-theme-preset='base'\][^}]*data-avatar-status='idle'/.test(css),
+    false,
+    'base 主题 idle 态不得配置动画',
+  );
+  assert.equal(
+    /html\[data-theme-preset='base'\][^}]*data-avatar-status='error'/.test(css),
+    false,
+    'base 主题 error 态不得配置动画',
+  );
+
+  if (!findChromium()) return;
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-avatar-motion-'));
+  const htmlFile = path.join(workDir, 'motion.html');
+  const html = `<!doctype html><html data-theme-preset="base" data-skin-motion="off"><head><meta charset="utf-8"><style>${css}</style></head><body>
+    ${(['idle', 'running', 'waiting', 'needs-you', 'error'] as const).map((st) => `
+      <div class="pb-avatar-box" data-case="${st}" data-avatar-size="md" data-avatar-status="${st}">
+        <svg class="pb-avatar-glyph" viewBox="0 0 24 24"><g class="pb-avatar-eyes"><rect class="pb-avatar-eye" x="8" y="10" width="2" height="4" /></g></svg>
+      </div>
+    `).join('')}
+    <div class="pb-avatar-box" data-case="xs-running" data-avatar-size="xs" data-avatar-status="running">
+      <svg class="pb-avatar-glyph" viewBox="0 0 24 24"><g class="pb-avatar-eyes"><rect class="pb-avatar-eye" x="8" y="10" width="2" height="4" /></g></svg>
+    </div>
+  </body></html>`;
+  fs.writeFileSync(htmlFile, html, 'utf8');
+
+  let browser;
+  try {
+    browser = await launchChromium({ userDataDir: path.join(workDir, 'profile') });
+    const page = await browser.newPage();
+    await page.navigate(pathToFileURL(htmlFile).href);
+    await page.waitFor("document.querySelector('[data-case=\"running\"]')");
+
+    const readAll = () =>
+      page.evaluate<Record<string, { glyph: string; eyes: string; eye: string }>>(`(() => {
+        const out = {};
+        for (const el of document.querySelectorAll('[data-case]')) {
+          out[el.getAttribute('data-case')] = {
+            glyph: getComputedStyle(el.querySelector('.pb-avatar-glyph')).animationName,
+            eyes: getComputedStyle(el.querySelector('.pb-avatar-eyes')).animationName,
+            eye: getComputedStyle(el.querySelector('.pb-avatar-eye')).animationName,
+          };
+        }
+        return out;
+      })()`);
+
+    // 1. base 默认（自带 data-skin-motion="off"，无 data-avatar-motion="off"）
+    const baseDefault = await readAll();
+    assert.equal(baseDefault.idle.glyph, 'none');
+    assert.equal(baseDefault.idle.eye, 'none');
+    assert.equal(baseDefault.running.glyph, 'pb-avatar-float');
+    assert.equal(baseDefault.running.eyes, 'pb-avatar-gaze');
+    assert.equal(baseDefault.waiting.glyph, 'pb-avatar-perk');
+    assert.equal(baseDefault.waiting.eye, 'pb-avatar-blink');
+    assert.equal(baseDefault['needs-you'].glyph, 'pb-avatar-perk');
+    assert.equal(baseDefault['needs-you'].eye, 'pb-avatar-blink');
+    assert.equal(baseDefault.error.glyph, 'none');
+    assert.equal(baseDefault['xs-running'].glyph, 'none');
+    assert.equal(baseDefault['xs-running'].eyes, 'none');
+
+    // 1b. base 未装外观插件（无 data-skin-motion 属性）
+    await page.evaluate("document.documentElement.removeAttribute('data-skin-motion')");
+    const baseNoPlugin = await readAll();
+    assert.equal(baseNoPlugin.idle.eye, 'none');
+    assert.equal(baseNoPlugin.running.glyph, 'pb-avatar-float');
+    assert.equal(baseNoPlugin.running.eyes, 'pb-avatar-gaze');
+    assert.equal(baseNoPlugin.waiting.glyph, 'pb-avatar-perk');
+    assert.equal(baseNoPlugin['needs-you'].glyph, 'pb-avatar-perk');
+    assert.equal(baseNoPlugin.error.glyph, 'none');
+    await page.evaluate("document.documentElement.setAttribute('data-skin-motion', 'off')");
+
+    // 2. base 下用户主动关闭动画（data-avatar-motion="off"）
+    await page.evaluate("document.documentElement.setAttribute('data-avatar-motion', 'off')");
+    const userOff = await readAll();
+    for (const [k, v] of Object.entries(userOff)) {
+      assert.deepEqual(v, { glyph: 'none', eyes: 'none', eye: 'none' }, `user off ${k} must be static`);
+    }
+
+    // 3. 系统减少动态效果（即使未设 data-avatar-motion="off"）
+    await page.evaluate("document.documentElement.removeAttribute('data-avatar-motion')");
+    await browser.send(
+      'Emulation.setEmulatedMedia',
+      { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] },
+      page.sessionId,
+    );
+    const reduced = await readAll();
+    for (const [k, v] of Object.entries(reduced)) {
+      assert.deepEqual(v, { glyph: 'none', eyes: 'none', eye: 'none' }, `reduced-motion ${k} must be static`);
+    }
+    await browser.send('Emulation.setEmulatedMedia', { features: [] }, page.sessionId);
+
+    // 4. 非 base 主题保留原行为：ios 下 idle 眨眼 / error 轻晃，calm 下仅 running 慢呼吸，off 全静止
+    await page.evaluate("document.documentElement.setAttribute('data-theme-preset', 'linear'); document.documentElement.setAttribute('data-skin-motion', 'ios');");
+    const nonBaseIos = await readAll();
+    assert.equal(nonBaseIos.idle.eye, 'pb-avatar-blink');
+    assert.equal(nonBaseIos.error.glyph, 'pb-avatar-error-shake');
+    await page.evaluate("document.documentElement.setAttribute('data-skin-motion', 'calm');");
+    const nonBaseCalm = await readAll();
+    assert.equal(nonBaseCalm.running.glyph, 'pb-avatar-float');
+    assert.equal(nonBaseCalm.running.eyes, 'none');
+    assert.equal(nonBaseCalm.idle.eye, 'none');
+    await page.evaluate("document.documentElement.setAttribute('data-skin-motion', 'off');");
+    const nonBaseOff = await readAll();
+    assert.equal(nonBaseOff.running.glyph, 'none');
+    assert.equal(nonBaseOff.idle.eye, 'none');
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
 });

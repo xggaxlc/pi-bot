@@ -5,7 +5,10 @@
  * - waiting / needs-you：轻缓眨眼 + 微微抬头提示
  * - error：眼睛略微变扁/眯眼 + 单次极轻左右摆动后静止
  * - xs 尺寸保持静态，避免极小像素下闪烁或糊边
- * - 严格尊重 html[data-skin-motion="calm|off"] 与 prefers-reduced-motion: reduce
+ * - 非 `base` 主题：严格尊重 `html[data-skin-motion="calm|off"]` 与 `prefers-reduced-motion: reduce`
+ * - 平台默认主题（`base`）：保持 `data-skin-motion="off"` 不放开其它界面动效，仅放开头像在
+ *   `running` / `waiting` / `needs-you` 的微动效（`idle` 与 `error` 动效静止）；
+ *   用户主动关闭（`data-avatar-motion="off"`）或系统减少动态效果时全部静止
  */
 
 .pb-avatar-eye,
@@ -77,47 +80,78 @@
   }
 }
 
-/* 默认（ios / 未显式指定 data-skin-motion）—— xs 尺寸保持静态 */
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+/* 非 base 主题默认（ios / 未显式指定 data-skin-motion）—— xs 尺寸保持静态 */
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='idle']
   .pb-avatar-eye {
   animation: pb-avatar-blink 6.8s ease-in-out var(--pb-avatar-delay, 0s) infinite;
 }
 
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='running']
   .pb-avatar-glyph {
   animation: pb-avatar-float 2.8s ease-in-out infinite;
 }
 
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='running']
   .pb-avatar-eyes {
   animation: pb-avatar-gaze 3.4s ease-in-out infinite;
 }
 
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='waiting']
   .pb-avatar-glyph,
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='needs-you']
   .pb-avatar-glyph {
   animation: pb-avatar-perk 4.2s ease-in-out var(--pb-avatar-delay, 0s) infinite;
 }
 
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='waiting']
   .pb-avatar-eye,
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='needs-you']
   .pb-avatar-eye {
   animation: pb-avatar-blink 5.2s ease-in-out var(--pb-avatar-delay, 0s) infinite;
 }
 
-html:not([data-skin-motion='off']):not([data-skin-motion='calm'])
+html:not([data-theme-preset='base']):not([data-skin-motion='off']):not([data-skin-motion='calm'])
   .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='error']
   .pb-avatar-glyph {
   animation: pb-avatar-error-shake 0.36s ease-out 1;
+}
+
+/* 平台默认主题（base）：不改动 data-skin-motion="off"，仅在 running / waiting / needs-you 播放头像微动效（idle 静止） */
+html[data-theme-preset='base']:not([data-avatar-motion='off'])
+  .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='running']
+  .pb-avatar-glyph {
+  animation: pb-avatar-float 2.8s ease-in-out infinite;
+}
+
+html[data-theme-preset='base']:not([data-avatar-motion='off'])
+  .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='running']
+  .pb-avatar-eyes {
+  animation: pb-avatar-gaze 3.4s ease-in-out infinite;
+}
+
+html[data-theme-preset='base']:not([data-avatar-motion='off'])
+  .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='waiting']
+  .pb-avatar-glyph,
+html[data-theme-preset='base']:not([data-avatar-motion='off'])
+  .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='needs-you']
+  .pb-avatar-glyph {
+  animation: pb-avatar-perk 4.2s ease-in-out var(--pb-avatar-delay, 0s) infinite;
+}
+
+html[data-theme-preset='base']:not([data-avatar-motion='off'])
+  .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='waiting']
+  .pb-avatar-eye,
+html[data-theme-preset='base']:not([data-avatar-motion='off'])
+  .pb-avatar-box:not([data-avatar-size='xs'])[data-avatar-status='needs-you']
+  .pb-avatar-eye {
+  animation: pb-avatar-blink 5.2s ease-in-out var(--pb-avatar-delay, 0s) infinite;
 }
 
 .pb-avatar-box[data-avatar-status='error'] .pb-avatar-eye {
@@ -136,10 +170,13 @@ html[data-skin-motion='calm']
   animation: pb-avatar-float 4.8s ease-in-out infinite;
 }
 
-/* off 档位与系统减少动态效果：完全静止 */
-html[data-skin-motion='off'] .pb-avatar-box .pb-avatar-glyph,
-html[data-skin-motion='off'] .pb-avatar-box .pb-avatar-eyes,
-html[data-skin-motion='off'] .pb-avatar-box .pb-avatar-eye {
+/* 非 base 的 off 档位、用户主动关闭（data-avatar-motion="off"）与系统减少动态效果：完全静止 */
+html:not([data-theme-preset='base'])[data-skin-motion='off'] .pb-avatar-box .pb-avatar-glyph,
+html:not([data-theme-preset='base'])[data-skin-motion='off'] .pb-avatar-box .pb-avatar-eyes,
+html:not([data-theme-preset='base'])[data-skin-motion='off'] .pb-avatar-box .pb-avatar-eye,
+html[data-avatar-motion='off'] .pb-avatar-box .pb-avatar-glyph,
+html[data-avatar-motion='off'] .pb-avatar-box .pb-avatar-eyes,
+html[data-avatar-motion='off'] .pb-avatar-box .pb-avatar-eye {
   animation: none !important;
 }
 

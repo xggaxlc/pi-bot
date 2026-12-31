@@ -161,6 +161,7 @@ export function createSkinController(config?: Record<string, unknown>) {
       'data-theme-preset': p.preset,
       'data-skin-motion': isBase ? 'off' : p.motion,
     };
+    if (p.motion === 'off') attrs['data-avatar-motion'] = 'off';
     if (!isBase) {
       attrs['data-skin-bubble'] = effectiveBubble(p) ? 'on' : 'off';
       attrs['data-skin-mobile-full'] = p.mobileFullWidth ? '1' : '0';
@@ -431,6 +432,9 @@ export function createSkinController(config?: Record<string, unknown>) {
       setRootAttr('data-skin-font-scale', prefs.fontScale === 100 ? null : String(prefs.fontScale));
     }
     setRootAttr('data-skin-motion', isBase ? 'off' : prefs.motion);
+    // Distinguish user-explicit motion="off" from base theme's implicit data-skin-motion="off" so base
+    // can still animate running/waiting/needs-you avatars unless the user explicitly turned motion off.
+    setRootAttr('data-avatar-motion', prefs.motion === 'off' ? 'off' : null);
 
     // Mode & dark class
     if (bridge) {
@@ -822,6 +826,7 @@ export function createSkinController(config?: Record<string, unknown>) {
         'data-skin-mobile-full',
         'data-skin-glass',
         'data-skin-motion',
+        'data-avatar-motion',
         'data-skin-font-scale',
         'data-icon-surface',
         'data-icon-shape',

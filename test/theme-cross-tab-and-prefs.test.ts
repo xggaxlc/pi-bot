@@ -400,6 +400,7 @@ test('app-skins 支持在默认主题与其他主题间选择并持久化 framel
     const bridgeMod = (await import(pathToFileURL(file).href)) as SkinControllerModule;
     const runtimeMod = await importWeb<ThemeRuntimeModule>('lib/theme/runtime');
     const store = new Map<string, string>([
+      [STORAGE_KEY, JSON.stringify({ preset: 'base' })],
       [runtimeMod.THEME_PRESET_STORAGE_KEY, 'base'],
     ]);
     const { win } = createMockWindow(store);
@@ -440,6 +441,54 @@ test('app-skins 支持在默认主题与其他主题间选择并持久化 framel
     } finally {
       withDomGlobals(win, doc, runtimeMod, () => reloaded.dispose());
     }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('base 主题区分自带 data-skin-motion="off" 与用户主动关闭 data-avatar-motion="off"', async () => {
+  const { dir, file } = await bundleThemeBridgeToTemp();
+  try {
+    const bridgeMod = (await import(pathToFileURL(file).href)) as SkinControllerModule;
+    const runtimeMod = await importWeb<ThemeRuntimeModule>('lib/theme/runtime');
+    const store = new Map<string, string>([
+      [STORAGE_KEY, JSON.stringify({ preset: 'base' })],
+      [runtimeMod.THEME_PRESET_STORAGE_KEY, 'base'],
+    ]);
+    const { win } = createMockWindow(store);
+    const { doc, root } = createFakeDom();
+
+    const controller = withDomGlobals(win, doc, runtimeMod, () => bridgeMod.createSkinController());
+    try {
+      // 默认情况下 base 保持 data-skin-motion="off"，但不得设置 data-avatar-motion="off"
+      assert.equal(root.getAttribute('data-skin-motion'), 'off');
+      assert.equal(root.getAttribute('data-avatar-motion'), null);
+      const defaultSnap = JSON.parse(store.get(runtimeMod.SKIN_BOOT_STORAGE_KEY) || '{}');
+      assert.equal(defaultSnap.dataAttrs?.['data-skin-motion'], 'off');
+      assert.equal(defaultSnap.dataAttrs?.['data-avatar-motion'], undefined);
+
+      // 用户主动关闭动画效果：同时设置 data-avatar-motion="off" 并写入首屏快照
+      withDomGlobals(win, doc, runtimeMod, () => {
+        controller.update({ motion: 'off' });
+      });
+      assert.equal(root.getAttribute('data-skin-motion'), 'off');
+      assert.equal(root.getAttribute('data-avatar-motion'), 'off');
+      const offSnap = JSON.parse(store.get(runtimeMod.SKIN_BOOT_STORAGE_KEY) || '{}');
+      assert.equal(offSnap.dataAttrs?.['data-skin-motion'], 'off');
+      assert.equal(offSnap.dataAttrs?.['data-avatar-motion'], 'off');
+
+      // 用户恢复为灵动：移除 data-avatar-motion，同时 base 仍保持 data-skin-motion="off"
+      withDomGlobals(win, doc, runtimeMod, () => {
+        controller.update({ motion: 'ios' });
+      });
+      assert.equal(root.getAttribute('data-skin-motion'), 'off');
+      assert.equal(root.getAttribute('data-avatar-motion'), null);
+      const restoredSnap = JSON.parse(store.get(runtimeMod.SKIN_BOOT_STORAGE_KEY) || '{}');
+      assert.equal(restoredSnap.dataAttrs?.['data-avatar-motion'], undefined);
+    } finally {
+      withDomGlobals(win, doc, runtimeMod, () => controller.dispose());
+    }
+    assert.equal(root.getAttribute('data-avatar-motion'), null, 'dispose 应清理 data-avatar-motion');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
