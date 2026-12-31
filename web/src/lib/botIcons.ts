@@ -33,9 +33,9 @@ export interface BotIconMeta {
 }
 
 /**
- * 建筑几何双层（Architectural Duotone）Bot 头像图标集：
- * 全套 20 枚原生 24×24 SVG 图标全部基于 `currentColor` 着色（主描边 + 局部闭合半透面层），
- * 可随所选 Bot 主题色与全部主题包（solid / tinted-duotone / mono-hairline 及浅/深模式）实时自适应。
+ * 极简纯色剪影 + 镂空胶囊眼 Bot 头像图标集：
+ * 全套 20 枚原生 24×24 SVG 图标全部基于 `currentColor` 着色（SVG `<mask>` 镂空眼睛/提示符），
+ * 可随所选 Bot 主题色与全部主题表面（frameless / solid / tinted-duotone / mono-hairline / soft-card / circle 及浅/深模式）实时自适应。
  */
 export const BOT_ICONS: BotIconMeta[] = [
   { id: 'bot', label: '智能助手', icon: BotGlyph },

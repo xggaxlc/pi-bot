@@ -5,7 +5,7 @@ import { CLASSIC_TOKENS, type ClassicId } from './classic5';
 import { buildAvatarIconCss, buildStructureCss, minifySkinCss, type SkinStructureParams } from './structureCss';
 
 export interface ThemeIconPackConfig {
-  surface: 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
+  surface: 'frameless' | 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
   shape?: 'squircle' | 'rounded' | 'circle';
   solidFg?: string;
   strokeScale?: number;
@@ -377,14 +377,14 @@ export interface BuildPackOptions {
   /** imessage accent id */
   accent?: ImAccentId;
   /** iconPack overrides */
-  iconSurface?: 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle' | null;
+  iconSurface?: 'frameless' | 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle' | null;
   iconShape?: 'squircle' | 'rounded' | 'circle' | null;
   fontScale?: 90 | 100 | 110;
   /** Include legacy CSS avatar fallback (only used when NO platform hostTheme bridge exists) */
   legacyAvatarCss?: boolean;
 }
 
-export function mergeIconPack(d: PackDef, opts: BuildPackOptions): ThemeIconPackConfig {
+export function mergeIconPack(d: Pick<PackDef, 'iconPack'>, opts: BuildPackOptions): ThemeIconPackConfig {
   const base: ThemeIconPackConfig = { ...(d.iconPack ?? { surface: 'solid', shape: 'squircle' }) };
   if (opts.iconSurface) {
     base.surface = opts.iconSurface;

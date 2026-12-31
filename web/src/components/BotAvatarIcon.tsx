@@ -2,8 +2,8 @@ import React from 'react';
 import { BotAvatar } from '../types';
 import { getBotIcon, DEFAULT_BOT_COLOR } from '../lib/botIcons';
 import {
-  useActiveThemePack,
   useThemeMode,
+  useThemePack,
   type ThemeAvatarShape,
   type ThemeBotIconSurface,
   type ThemeIconPackConfig,
@@ -33,6 +33,7 @@ export interface ResolvedAvatarIconSurface {
 }
 
 const SUPPORTED_SURFACES: ReadonlySet<string> = new Set([
+  'frameless',
   'solid',
   'tinted-duotone',
   'mono-hairline',
@@ -199,9 +200,11 @@ function computeAvatarBlinkDelay(seed: string): string {
 
 /**
  * 智能体统一头像组件：
- * 默认 `solid` 表面呈现无外框纯色剪影 + 镂空胶囊眼（直接融入侧栏与消息流），
- * 容器内层仍保留 `data-avatar-container=""` 与 `.pb-avatar-box`、`data-avatar-surface`、`data-avatar-shape`，
- * 确保需要卡片框或自定义圆角的主题包可继续覆写；通过 `status` 驱动克制的微动效。
+ * - `frameless`（平台默认主题）：无外框透明底 + 放大的纯色剪影 + 镂空胶囊眼（深色模式提亮极深色）；
+ * - `solid`：Bot 颜色实底、原阴影与细环、原图标尺寸，默认白色前景（支持 `solidFg`），镂空眼露出底色；
+ * - 其余表面（`tinted-duotone` / `soft-card` / `mono-hairline` / `circle`）：保持各自容器样式。
+ * 容器内层保留 `data-avatar-container=""` 与 `.pb-avatar-box`、`data-avatar-surface`、`data-avatar-shape`，
+ * 并通过 `status` 驱动克制的微动效。
  */
 export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   avatar,
@@ -214,7 +217,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
 }) => {
   const color = avatar?.color || DEFAULT_BOT_COLOR;
   const IconComponent = getBotIcon(avatar?.icon);
-  const themePack = useActiveThemePack();
+  const themePack = useThemePack();
   const { isDark } = useThemeMode();
 
   const { surface, shape, strokeScale, duotoneFillOpacity, solidFg } =
@@ -222,9 +225,10 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
 
   const sizeClass = SIZE_BOX[size];
   const shapeClass = SHAPE_RADIUS_CLASS[shape][size];
+  const isFrameless = surface === 'frameless';
   const isSolid = surface === 'solid';
   const hasBorder = surface === 'tinted-duotone' || surface === 'mono-hairline' || surface === 'soft-card';
-  const iconSizeClass = isSolid ? FRAMELESS_ICON_SIZES[size] : ICON_SIZES[size];
+  const iconSizeClass = isFrameless ? FRAMELESS_ICON_SIZES[size] : ICON_SIZES[size];
   const effectiveStrokeWidth = Number((BASE_STROKE_WIDTH[size] * strokeScale).toFixed(2));
   const blinkDelay = computeAvatarBlinkDelay(`${name}:${avatar?.icon ?? ''}`);
 
@@ -232,33 +236,41 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
     sizeClass,
     shapeClass,
     'pb-avatar-box flex items-center justify-center transition-transform',
+    isSolid ? 'shadow-xs ring-1 ring-black/10 dark:ring-white/12' : '',
     hasBorder ? 'border' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
   const baseContainerStyle: React.CSSProperties =
-    isSolid
+    isFrameless
       ? { backgroundColor: 'transparent', color: resolveFramelessColor(color, isDark) }
-      : surface === 'tinted-duotone'
-        ? duotoneSurfaceStyle(color, isDark)
-        : surface === 'soft-card'
-          ? softCardSurfaceStyle(color, isDark)
-          : surface === 'circle'
-            ? {
-                backgroundColor: `color-mix(in srgb, ${color} ${isDark ? 20 : 12}%, var(--bg-surface))`,
-                color: solidFg ?? `color-mix(in srgb, ${color} 62%, var(--text-primary))`,
-              }
-            : {
-                backgroundColor: 'var(--bg-surface-2)',
-                borderColor: 'var(--border-strong)',
-                color: solidFg ?? 'var(--text-primary)',
-              };
+      : isSolid
+        ? { backgroundColor: color, color: solidFg ?? '#ffffff' }
+        : surface === 'tinted-duotone'
+          ? duotoneSurfaceStyle(color, isDark)
+          : surface === 'soft-card'
+            ? softCardSurfaceStyle(color, isDark)
+            : surface === 'circle'
+              ? {
+                  backgroundColor: `color-mix(in srgb, ${color} ${isDark ? 20 : 12}%, var(--bg-surface))`,
+                  color: solidFg ?? `color-mix(in srgb, ${color} 62%, var(--text-primary))`,
+                }
+              : {
+                  backgroundColor: 'var(--bg-surface-2)',
+                  borderColor: 'var(--border-strong)',
+                  color: solidFg ?? 'var(--text-primary)',
+                };
 
   const containerStyle = {
     ...baseContainerStyle,
     '--pb-avatar-delay': blinkDelay,
   } as React.CSSProperties;
+
+  const iconStyle: React.CSSProperties | undefined =
+    isSolid && solidFg
+      ? { color: solidFg }
+      : undefined;
 
   return (
     <div
@@ -277,8 +289,9 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
       >
         <IconComponent
           className={`pb-avatar-glyph ${iconSizeClass} flex-shrink-0`}
+          style={iconStyle}
           strokeWidth={effectiveStrokeWidth}
-          fillOpacity={surface === 'tinted-duotone' ? duotoneFillOpacity : isSolid ? 1 : 0.12}
+          fillOpacity={surface === 'tinted-duotone' ? duotoneFillOpacity : isFrameless ? 1 : isSolid ? 0.22 : 0.12}
         />
       </div>
 

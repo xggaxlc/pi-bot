@@ -19,7 +19,7 @@ export const BASE_THEME_PACK: ThemePack = {
     xl: "12px",
     '2xl': "12px",
   },
-  iconPack: { surface: 'solid' },
+  iconPack: { surface: 'frameless' },
   light: {
       "--bg-canvas": "#f5f3ee",
       "--bg-sidebar": "#edeae2",

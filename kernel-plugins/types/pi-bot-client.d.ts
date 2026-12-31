@@ -750,6 +750,7 @@ declare module 'pi-bot/client' {
   export type ThemeMode = 'auto' | 'light' | 'dark';
   export type ThemePresetId = string;
   export type ThemeBotIconSurface =
+    | 'frameless'
     | 'solid'
     | 'tinted-duotone'
     | 'mono-hairline'

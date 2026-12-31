@@ -54,7 +54,7 @@ export const BASE_FALLBACK_THEME_PACK: ThemePack = BASE_THEME_PACK;
 const BASE_LEGACY_COMPAT_PRESET: ThemePresetMeta = {
   ...BASE_THEME_PACK,
   radii: { sm: 6, md: 8, lg: 10, xs: '4px', xl: '12px', '2xl': '12px' },
-  iconPack: BASE_THEME_PACK.iconPack ?? { surface: 'solid' },
+  iconPack: BASE_THEME_PACK.iconPack ?? { surface: 'frameless' },
   light: { ...BASE_THEME_PACK.light, ...BASE_PALETTE_COMPAT.lightPalette },
   dark: { ...BASE_THEME_PACK.dark, ...BASE_PALETTE_COMPAT.darkPalette },
   themeColorLight: BASE_PALETTE_COMPAT.themeColorLight,
@@ -422,6 +422,10 @@ function syncThemePackStyle(pack: ThemePack | undefined): void {
  * （`pibot:skin-boot` 与 `pibot:theme-tokens`），供 `web/index.html` 首帧脚本同步读取。
  * 外部主题插件也可调用并传入 `extraAttrs`（如 `{ 'data-skin': '...' }`）与 `extraCss`（首屏结构 CSS）。
  */
+function hasThemePackVars(pack: ThemePack | undefined): pack is ThemePack {
+  return Boolean(pack && (pack.id !== DEFAULT_THEME_PRESET || Object.keys(pack.light).length || Object.keys(pack.dark).length));
+}
+
 export function persistThemeBootSnapshot(
   extraAttrs?: Record<string, string>,
   extraCss?: string,
@@ -431,8 +435,9 @@ export function persistThemeBootSnapshot(
   const preset = getStoredThemePreset();
   const registeredPack = getEffectiveEntry(preset);
   const pack = registeredPack ?? BASE_FALLBACK_THEME_PACK;
-  const light = registeredPack ? resolvePackVars(registeredPack, 'light') : {};
-  const dark = registeredPack ? resolvePackVars(registeredPack, 'dark') : {};
+  const hasPackVars = hasThemePackVars(registeredPack);
+  const light = hasPackVars ? resolvePackVars(registeredPack, 'light') : {};
+  const dark = hasPackVars ? resolvePackVars(registeredPack, 'dark') : {};
 
   // 主题插件尚未注册时绝不把已有的非空快照覆盖成空 {}（保护刷新后插件下载期间的快照）。
   if (!registeredPack && preset !== DEFAULT_THEME_PRESET) {
@@ -521,12 +526,9 @@ export function applyThemeToDocument(
 
   if (registeredPack) {
     clearUnregisteredGraceTimer();
-    applyVars(resolvePackVars(registeredPack, isDark ? 'dark' : 'light'));
-    syncDocumentThemeColor(
-      resolvePackVars(registeredPack, 'light'),
-      resolvePackVars(registeredPack, 'dark'),
-      isDark,
-    );
+    const varsPack = hasThemePackVars(registeredPack) ? registeredPack : BASE_FALLBACK_THEME_PACK;
+    applyVars(varsPack === registeredPack ? resolvePackVars(registeredPack, isDark ? 'dark' : 'light') : {});
+    syncDocumentThemeColor(resolvePackVars(varsPack, 'light'), resolvePackVars(varsPack, 'dark'), isDark);
     syncThemePackStyle(registeredPack);
     if (options?.persistSnapshot !== false) persistThemeBootSnapshot();
     return isDark;

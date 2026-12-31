@@ -22,7 +22,7 @@ import { renderElement } from './helpers/web-render.js';
 installSsrDialogPortal();
 
 type ThemeMode = 'auto' | 'light' | 'dark';
-type ThemeBotIconSurface = 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
+type ThemeBotIconSurface = 'frameless' | 'solid' | 'tinted-duotone' | 'mono-hairline' | 'soft-card' | 'circle';
 type ThemeAvatarShape = 'squircle' | 'rounded' | 'circle';
 
 interface ThemePack {
@@ -805,10 +805,10 @@ test('BotAvatarIcon 支持 iconPack（surface/shape/solidFg/strokeScale）并跟
       overrideTree.unmount();
     }
 
-    // 注销主题包后回到 base solid
+    // 注销主题包后回到平台默认 base frameless
     themeMod.setStoredThemePreset('base');
     const baseHtml = await renderUi(h(BotAvatarIcon, { avatar: { icon: 'code', color: '#10b981' }, name: 'Coder' }));
-    assert.ok(baseHtml.includes('data-avatar-surface="solid"'));
+    assert.ok(baseHtml.includes('data-avatar-surface="frameless"'));
     assert.ok(baseHtml.includes('data-avatar-container=""'));
   } finally {
     for (const fn of disposePacks) fn();

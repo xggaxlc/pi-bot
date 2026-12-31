@@ -7,6 +7,7 @@ import {
   getEffectiveTokens,
   getPackMeta,
   isThemePackId,
+  mergeIconPack,
   type PresetSelection,
   type SkinPresetId,
   type ThemeIconPackConfig,
@@ -262,13 +263,37 @@ export function createSkinController(config?: Record<string, unknown>) {
     disposeOverrides();
 
     const needImAccent = p.preset === 'imessage' && p.accent !== 'blue';
-    // Also keep iconPack overrides consistent across all 8 packs so switching presets keeps chosen icon style,
-    // but to minimize re-registration work we override:
+    // Also keep iconPack overrides consistent across 'base' and all 8 packs so switching presets keeps chosen icon style,
+    // including when the user stays on the platform default ('base') theme.
+    // To minimize re-registration work we override:
+    // - 'base' whenever iconSurface or iconShape is explicitly overridden by user
     // - imessage always if accent/iconSurface/iconShape differs from its defaults
     // - other packs only when iconSurface or iconShape explicitly overridden by user.
     // Keep iconPack overrides registered for all non-base packs even while preset === 'base',
     // matching overridesSignature so switching back from 'base' preserves the user's icon prefs.
     const customIcon = p.iconSurface !== 'theme' || p.iconShape !== 'theme';
+    if (customIcon) {
+      const baseIconPack = mergeIconPack(
+        { iconPack: { surface: 'frameless', shape: 'squircle' } },
+        {
+          iconSurface: iconOverrideSurface(p),
+          iconShape: iconOverrideShape(p),
+        },
+      );
+      try {
+        const off = b.registerThemePack({
+          id: 'base',
+          label: '平台默认',
+          description: '平台内置中性基础配色（未安装或未启用主题包时使用）',
+          light: {},
+          dark: {},
+          iconPack: baseIconPack,
+        });
+        if (typeof off === 'function') overridePackDisposers.push(off);
+      } catch {
+        // ignore
+      }
+    }
     const targetIds: SkinPresetId[] = [];
     for (const m of PACK_META) {
       const isIm = m.id === 'imessage';

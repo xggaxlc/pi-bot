@@ -17,6 +17,7 @@ import { copyText as writeClipboard } from '../../lib/clipboard';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
 import { t as translate, useI18n } from '../../lib/i18n';
 import { createBotMentionRemarkPlugin } from './botMentions';
+import { botsContentKey } from './entry/rowModel';
 
 export { splitBotMentions } from './botMentions';
 export type { BotMentionSegment } from './botMentions';
@@ -694,6 +695,5 @@ function buildMarkdownComponents(
  * inline literal did; keying it on this signature does not.
  */
 export function botsSignature(allBots: readonly BotConfig[] | undefined): string {
-  if (!allBots?.length) return '';
-  return allBots.map((bot) => `${bot.id}\u0000${bot.name}\u0000${bot.avatar ?? ''}`).join('\u0001');
+  return botsContentKey(allBots);
 }

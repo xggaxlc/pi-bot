@@ -35,7 +35,7 @@ Pi-bot 是对话式多智能体工作台（React 18 + Tailwind CSS v3 + Radix UI
 - **文本与边框**：`--text-primary` / `--text-secondary` / `--text-muted` 对应主/次/辅文本；`--border-subtle` 作分割线与栏位发丝边，`--border-strong` 作描边按钮与强化边界。
 - **品牌、危险与提示**：`--accent-brand` 仅作图标/边框/细进度条/链接，**不得直接当正文色**；实心品牌按钮用 `bg-[var(--accent-brand-fill,var(--accent-brand))]` + `text-[var(--accent-brand-fg)]`；附件下载胶囊静置用 `--accent-brand-soft` + `--accent-brand-fill`、悬停反色；危险按钮用 `bg-[var(--danger-fill,#e11d48)]` + `text-white`（悬停 `--danger-fill-hover`）；提示用 `--bg-tooltip` / `--text-tooltip`；滚动条用 `--scrollbar-thumb*`。
 - **禁止硬编码颜色**：业务组件不得散落 `bg-[#...]` 或把非状态语义的 Tailwind 色板（如 `emerald-*`、`stone-*`）当不可覆盖底色/边框。
-- **对比度（WCAG）**：浅/深模式下三级文本压各表面（canvas/sidebar/surface/surface-2/elevated）、用户气泡、代码块、`--accent-brand-fg` on `--accent-brand-fill`、`--accent-brand-fill` on `--bg-surface`、tooltip、白字 on `--danger-fill` 须 **`>= 4.5:1`**（AA，`test/web-theme.test.ts` 守卫）。头像 `tinted-duotone` / `soft-card` 墨色一律 `color-mix` 混向 `--text-primary`（不写死黑白），非文本对比须 **`>= 3:1`**（WCAG 1.4.11）。
+- **对比度（WCAG）**：浅/深模式下三级文本压各表面（canvas/sidebar/surface/surface-2/elevated）、用户气泡、代码块、`--accent-brand-fg` on `--accent-brand-fill`、`--accent-brand-fill` on `--bg-surface`、tooltip、白字 on `--danger-fill` 须 **`>= 4.5:1`**（AA，`test/web-theme.test.ts` 守卫）。头像 `frameless`（平台默认主题无边框纯色剪影，深色模式自动提亮极深色）与 `solid`（Bot 实底 + `solidFg` 默认白前景，镂空眼露出底色）独立区分；`tinted-duotone` / `soft-card` 墨色一律 `color-mix` 混向 `--text-primary`（不写死黑白），非文本对比须 **`>= 3:1`**（WCAG 1.4.11）。
 
 ## 排版、圆角与层级
 

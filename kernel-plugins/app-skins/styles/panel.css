@@ -443,6 +443,10 @@
 .pb-skins-seg[data-count='4'] { --seg-cols: 4; }
 .pb-skins-seg[data-count='5'] { --seg-cols: 5; }
 .pb-skins-seg[data-count='6'] { --seg-cols: 6; }
+.pb-skins-seg[data-count='7'] { --seg-cols: 7; }
+.pb-skins-seg[data-count='7'] .pb-skins-seg-btn {
+  padding: 5px 7px;
+}
 
 .pb-skins-seg-btn {
   border: 0;
@@ -773,6 +777,10 @@
   /* 6-option icon style group: tidy 3x2 equal-width grid on phones */
   .pb-skins-seg[data-count='6'] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  /* 7-option icon style group: tidy 4+3 equal-width grid on phones */
+  .pb-skins-seg[data-count='7'] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

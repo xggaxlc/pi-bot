@@ -379,10 +379,66 @@ test('#1096: starting in base preset preserves saved iconShape/iconSurface overr
       });
       const resetLinear = withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('linear'));
       assert.equal(resetLinear?.iconPack?.shape, 'squircle');
+      assert.equal(resetLinear?.iconPack?.surface, 'solid');
+      const resetWarm = withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('warm-neutral'));
+      assert.equal(resetWarm?.iconPack?.surface, 'solid');
+      const resetBase = withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('base'));
+      assert.equal(resetBase, undefined, '重置后不再保留 base 覆写，回落 BASE_THEME_PACK (frameless)');
     } finally {
       withDomGlobals(win, doc, runtimeMod, () => {
         controller.dispose();
       });
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('app-skins 支持在默认主题与其他主题间选择并持久化 frameless 与 solid 表面', async () => {
+  const { dir, file } = await bundleThemeBridgeToTemp();
+  try {
+    const bridgeMod = (await import(pathToFileURL(file).href)) as SkinControllerModule;
+    const runtimeMod = await importWeb<ThemeRuntimeModule>('lib/theme/runtime');
+    const store = new Map<string, string>([
+      [runtimeMod.THEME_PRESET_STORAGE_KEY, 'base'],
+    ]);
+    const { win } = createMockWindow(store);
+    const { doc } = createFakeDom();
+
+    const first = withDomGlobals(win, doc, runtimeMod, () => bridgeMod.createSkinController());
+    try {
+      // 默认情况下 linear 与 warm-neutral 保持 solid，base 未覆写
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('linear')?.iconPack?.surface), 'solid');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('warm-neutral')?.iconPack?.surface), 'solid');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('base')), undefined);
+
+      // 在默认主题下切为 solid：即时生效并持久化
+      withDomGlobals(win, doc, runtimeMod, () => {
+        first.update({ iconSurface: 'solid' });
+      });
+      assert.equal(first.getPrefs().iconSurface, 'solid');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('base')?.iconPack?.surface), 'solid');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('imessage')?.iconPack?.surface), 'solid');
+
+      // 切换为 frameless：持久化并在重建控制器后仍保留
+      withDomGlobals(win, doc, runtimeMod, () => {
+        first.update({ iconSurface: 'frameless' });
+      });
+      assert.equal(first.getPrefs().iconSurface, 'frameless');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('base')?.iconPack?.surface), 'frameless');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('linear')?.iconPack?.surface), 'frameless');
+    } finally {
+      withDomGlobals(win, doc, runtimeMod, () => first.dispose());
+    }
+
+    // 模拟刷新：重新从 localStorage 加载 prefs
+    const reloaded = withDomGlobals(win, doc, runtimeMod, () => bridgeMod.createSkinController());
+    try {
+      assert.equal(reloaded.getPrefs().iconSurface, 'frameless');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('base')?.iconPack?.surface), 'frameless');
+      assert.equal(withDomGlobals(win, doc, runtimeMod, () => runtimeMod.getThemePack('linear')?.iconPack?.surface), 'frameless');
+    } finally {
+      withDomGlobals(win, doc, runtimeMod, () => reloaded.dispose());
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -2,15 +2,17 @@
  * 极简纯色剪影 + 镂空胶囊眼 Bot 头像图标集测试：
  * - 全套 20 枚图标 ID 完整向后兼容
  * - 全部基于 currentColor 纯色块着色 + SVG <mask> 镂空眼睛，无硬编码十六进制色值
- * - 默认 solid 表面无外框（transparent 背景），保留 data-avatar-* / .pb-avatar-box 主题钩子与 status 微动效属性
- * - 在 solid / tinted-duotone / mono-hairline 三类表面下正常渲染
+ * - 平台默认主题（base）使用 `frameless` 表面（透明底 + 放大纯色剪影 + 深色模式极深色提亮）
+ * - `solid` 表面保持 Bot 颜色实底、原阴影与细环、原图标尺寸与默认白色前景（支持 `solidFg`）
+ * - 在 frameless / solid / tinted-duotone / mono-hairline / soft-card / circle 六类表面下正常渲染
  * - AvatarColorPicker 选中态图标格子随所选主题色实时联动
- * - botsContentKey / botsSignature 正确序列化 avatar 字段
+ * - botsContentKey / botsSignature 正确序列化对象与字符串 avatar 字段
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { h, importWeb, renderUi } from './helpers/web.js';
+import { renderElement } from './helpers/web-render.js';
 
 const { BOT_ICONS, DEFAULT_BOT_ICON, getBotIcon } = await importWeb<{
   BOT_ICONS: Array<{ id: string; label: string; icon: any }>;
@@ -21,6 +23,14 @@ const { BOT_ICONS, DEFAULT_BOT_ICON, getBotIcon } = await importWeb<{
 const { BotAvatarIcon } = await importWeb<{ BotAvatarIcon: any }>('components/BotAvatarIcon');
 const { AvatarColorPicker } = await importWeb<{ AvatarColorPicker: any }>('components/AvatarColorPicker');
 const { botsContentKey } = await importWeb<{ botsContentKey: (bots: any[]) => string }>('features/chat/entry/rowModel');
+const { botsSignature } = await importWeb<{ botsSignature: (bots: any[]) => string }>('features/chat/MessageRenderer');
+const themeMod = await importWeb<{
+  BASE_THEME_PACK: { iconPack?: { surface?: string } };
+  THEME_PRESETS: ReadonlyArray<{ id: string; iconPack?: { surface?: string } }>;
+  registerThemePack: (pack: any) => () => void;
+  setStoredThemePreset: (id: string) => void;
+  setStoredTheme: (mode: 'auto' | 'light' | 'dark') => boolean;
+}>('lib/theme');
 
 const EXPECTED_ICON_IDS = [
   'bot',
@@ -67,8 +77,24 @@ test('20 枚纯色剪影 Bot 图标保留全部既有 ID、基于 currentColor �
   }
 });
 
-test('BotAvatarIcon 默认无外框、透传 status/size 与主题钩子，并在三类表面下正确渲染', async () => {
-  for (const surface of ['solid', 'tinted-duotone', 'mono-hairline'] as const) {
+test('BotAvatarIcon 区分 frameless（无框放大剪影）与 solid（彩色实底 + solidFg），并透传 status/size 与主题钩子', async () => {
+  assert.equal(themeMod.BASE_THEME_PACK.iconPack?.surface, 'frameless', '平台默认主题包应使用 frameless');
+  assert.equal(themeMod.THEME_PRESETS[0]?.iconPack?.surface, 'frameless', 'runtime BASE_LEGACY_COMPAT_PRESET 回退应为 frameless');
+
+  const defaultHtml = await renderUi(
+    h(BotAvatarIcon, {
+      avatar: { icon: 'zap', color: '#10b981' },
+      name: 'DefaultBot',
+      size: 'md',
+    }),
+  );
+  assert.ok(defaultHtml.includes('data-avatar-surface="frameless"'), '平台默认主题应渲染 frameless 表面');
+  assert.ok(defaultHtml.includes('background-color:transparent'), 'frameless 应使用透明背景');
+  assert.ok(defaultHtml.includes('w-[26px] h-[26px]'), 'frameless md 应使用放大剪影尺寸');
+  assert.equal(defaultHtml.includes('shadow-xs'), false, 'frameless 不得带实底阴影');
+  assert.equal(defaultHtml.includes('ring-1'), false, 'frameless 不得带实底细环');
+
+  for (const surface of ['frameless', 'solid', 'tinted-duotone', 'mono-hairline', 'soft-card', 'circle'] as const) {
     const html = await renderUi(
       h(BotAvatarIcon, {
         avatar: { icon: 'zap', color: '#10b981' },
@@ -84,9 +110,17 @@ test('BotAvatarIcon 默认无外框、透传 status/size 与主题钩子，并�
     assert.ok(html.includes('data-avatar-size="md"'), `${surface} 应输出 data-avatar-size`);
     assert.ok(html.includes('pb-avatar-box'), `${surface} 应保留 pb-avatar-box 类名`);
     assert.ok(html.includes('viewBox="0 0 24 24"'), `${surface} 表面应渲染自定义 24x24 图标`);
+    if (surface === 'frameless') {
+      assert.ok(html.includes('background-color:transparent'), 'frameless 表面应无背景方框');
+      assert.ok(html.includes('color:#10b981'), 'frameless 表面应直接给剪影着色');
+      assert.ok(html.includes('w-[26px] h-[26px]'), 'frameless md 图标应放大');
+    }
     if (surface === 'solid') {
-      assert.ok(html.includes('background-color:transparent'), '默认 solid 表面应无背景方框');
-      assert.ok(html.includes('color:#10b981'), '默认 solid 表面应直接给剪影着色');
+      assert.ok(html.includes('background-color:#10b981'), 'solid 表面应使用 Bot 颜色实底');
+      assert.ok(html.includes('color:#ffffff'), 'solid 表面默认前景应为白色');
+      assert.ok(html.includes('shadow-xs'), 'solid 表面应保留原阴影');
+      assert.ok(html.includes('ring-1'), 'solid 表面应保留原细环');
+      assert.ok(html.includes('w-4 h-4'), 'solid md 应保持原图标尺寸');
     }
   }
 
@@ -103,11 +137,124 @@ test('BotAvatarIcon 默认无外框、透传 status/size 与主题钩子，并�
   assert.ok(pickerHtml.includes('#10b981'), 'AvatarColorPicker 选中态应联动所选主题色');
 });
 
-test('botsContentKey 正确序列化 avatar 字段而非 [object Object]', () => {
+test('solid 主题包 solidFg 生效，且缺失 iconPack 的外部主题包仍回退为 solid', async () => {
+  const prevWindow = (globalThis as any).window;
+  const prevDocument = (globalThis as any).document;
+  const store = new Map<string, string>();
+  const attrs = new Map<string, string>();
+  const styleMap = new Map<string, string>();
+  const classes = new Set<string>();
+  const win = {
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, String(v)); },
+      removeItem: (k: string) => { store.delete(k); },
+    },
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const doc = {
+    documentElement: {
+      classList: {
+        toggle: (n: string, force?: boolean) => { const on = force ?? !classes.has(n); if (on) classes.add(n); else classes.delete(n); return on; },
+        contains: (n: string) => classes.has(n),
+      },
+      dataset: new Proxy<Record<string, string>>({}, {
+        get: (_t, p) => attrs.get(`data-${String(p).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`),
+        set: (_t, p, v) => { attrs.set(`data-${String(p).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`, String(v)); return true; },
+        deleteProperty: (_t, p) => attrs.delete(`data-${String(p).replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`),
+      }),
+      style: {
+        colorScheme: 'light',
+        setProperty: (k: string, v: string) => { styleMap.set(k, v); },
+        removeProperty: (k: string) => { styleMap.delete(k); },
+      },
+      setAttribute: (k: string, v: string) => { attrs.set(k, v); },
+      removeAttribute: (k: string) => { attrs.delete(k); },
+    },
+    head: { appendChild: () => {} },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  };
+  (globalThis as any).window = win;
+  (globalThis as any).document = doc;
+  const disposers: Array<() => void> = [];
+  try {
+    const baseVars = { '--bg-canvas': '#ffffff', '--bg-surface': '#ffffff', '--text-primary': '#111111' };
+    disposers.push(themeMod.registerThemePack({
+      id: 'ext-solid-fg-test',
+      label: 'Solid FG Test',
+      description: '',
+      light: baseVars,
+      dark: baseVars,
+      iconPack: { surface: 'solid', solidFg: '#0f172a' },
+    }));
+    themeMod.setStoredThemePreset('ext-solid-fg-test');
+    const solidFgTree = renderElement(
+      h(BotAvatarIcon, { avatar: { icon: 'bot', color: '#f59e0b' }, name: 'Amber', size: 'md' }),
+    );
+    try {
+      const solidFgJson = solidFgTree.json();
+      assert.ok(solidFgJson.includes('"data-avatar-surface":"solid"'));
+      assert.ok(solidFgJson.includes('"backgroundColor":"#f59e0b"'));
+      assert.ok(solidFgJson.includes('"color":"#0f172a"'), 'solid 表面应应用主题包 solidFg');
+    } finally {
+      solidFgTree.unmount();
+    }
+
+    disposers.push(themeMod.registerThemePack({
+      id: 'ext-missing-iconpack-test',
+      label: 'Missing IconPack Test',
+      description: '',
+      light: baseVars,
+      dark: baseVars,
+    }));
+    themeMod.setStoredThemePreset('ext-missing-iconpack-test');
+    const fallbackTree = renderElement(
+      h(BotAvatarIcon, { avatar: { icon: 'bot', color: '#3b82f6' }, name: 'Blue', size: 'md' }),
+    );
+    try {
+      const fallbackJson = fallbackTree.json();
+      assert.ok(fallbackJson.includes('"data-avatar-surface":"solid"'), '外部主题包缺 iconPack 应保持回退 solid');
+      assert.ok(fallbackJson.includes('"backgroundColor":"#3b82f6"'));
+      assert.ok(fallbackJson.includes('"color":"#ffffff"'));
+    } finally {
+      fallbackTree.unmount();
+    }
+
+    themeMod.setStoredThemePreset('base');
+    themeMod.setStoredTheme('dark');
+    const darkZincTree = renderElement(
+      h(BotAvatarIcon, { avatar: { icon: 'bot', color: '#18181b' }, name: 'Zinc', size: 'md' }),
+    );
+    try {
+      const darkZincJson = darkZincTree.json();
+      assert.ok(darkZincJson.includes('"data-avatar-surface":"frameless"'));
+      assert.ok(darkZincJson.includes('color-mix(in srgb, #18181b 45%, var(--text-primary))'), 'frameless 深色模式应提亮极深色');
+    } finally {
+      darkZincTree.unmount();
+    }
+    themeMod.setStoredTheme('light');
+  } finally {
+    for (const d of disposers) d();
+    themeMod.setStoredThemePreset('base');
+    (globalThis as any).window = prevWindow;
+    (globalThis as any).document = prevDocument;
+  }
+});
+
+test('botsContentKey 与 botsSignature 正确序列化对象与字符串 avatar 字段', () => {
   const keyA = botsContentKey([{ id: 'b1', name: 'Bot', avatar: { icon: 'bot', color: '#10b981', shape: 'squircle' } }]);
   const keyB = botsContentKey([{ id: 'b1', name: 'Bot', avatar: { icon: 'zap', color: '#10b981', shape: 'squircle' } }]);
   const keyC = botsContentKey([{ id: 'b1', name: 'Bot', avatar: { icon: 'bot', color: '#3b82f6', shape: 'squircle' } }]);
+  const keyStrA = botsContentKey([{ id: 'b1', name: 'Bot', avatar: '😀' }]);
+  const keyStrB = botsContentKey([{ id: 'b1', name: 'Bot', avatar: '🤖' }]);
   assert.ok(!keyA.includes('[object Object]'), '不得出现 [object Object]');
   assert.notEqual(keyA, keyB, '修改 icon 后指纹应变化');
   assert.notEqual(keyA, keyC, '修改 color 后指纹应变化');
+  assert.notEqual(keyStrA, keyStrB, '字符串 avatar 变化后指纹应变化');
+  assert.equal(botsSignature([{ id: 'b1', name: 'Bot', avatar: { icon: 'bot', color: '#10b981', shape: 'squircle' } }]), keyA);
+  assert.equal(botsSignature([{ id: 'b1', name: 'Bot', avatar: '😀' }]), keyStrA);
 });

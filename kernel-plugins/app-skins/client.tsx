@@ -396,6 +396,7 @@ function createSettingsTab(controller: SkinController): React.FC {
               value={prefs.iconSurface}
               options={[
                 { value: 'theme', label: '默认' },
+                { value: 'frameless', label: '无边框' },
                 { value: 'solid', label: '实底' },
                 { value: 'tinted-duotone', label: '双色' },
                 { value: 'mono-hairline', label: '线框' },
