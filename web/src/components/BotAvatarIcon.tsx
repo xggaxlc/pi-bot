@@ -9,6 +9,8 @@ import {
   type ThemeIconPackConfig,
 } from '../lib/theme';
 
+export type BotAvatarStatus = 'idle' | 'running' | 'waiting' | 'needs-you' | 'error';
+
 interface BotAvatarIconProps {
   avatar?: BotAvatar;
   name: string;
@@ -16,6 +18,7 @@ interface BotAvatarIconProps {
   className?: string;
   badge?: number | string;
   surfaceOverride?: ThemeBotIconSurface;
+  status?: BotAvatarStatus;
 }
 
 /** 主题包里能缺字段的那部分：外部/手写 ThemePack 都可能没有完整 `iconPack`。 */
@@ -155,6 +158,14 @@ const ICON_SIZES = {
   xl: 'w-8 h-8',
 } as const;
 
+const FRAMELESS_ICON_SIZES = {
+  xs: 'w-4 h-4',
+  sm: 'w-5 h-5',
+  md: 'w-[26px] h-[26px]',
+  lg: 'w-[34px] h-[34px]',
+  xl: 'w-[60px] h-[60px]',
+} as const;
+
 const BASE_STROKE_WIDTH = {
   xs: 2.4,
   sm: 2.2,
@@ -163,10 +174,34 @@ const BASE_STROKE_WIDTH = {
   xl: 2,
 } as const;
 
+/** 深色模式下极深色（如 zinc #18181b）适度提亮，避免无框纯色剪影融入深底。 */
+function resolveFramelessColor(color: string, isDark: boolean): string {
+  if (!isDark) return color;
+  const match = /^#([0-9a-f]{6})$/i.exec(color.trim());
+  if (!match) return color;
+  const hex = match[1]!;
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum < 0.2 ? `color-mix(in srgb, ${color} 45%, var(--text-primary))` : color;
+}
+
+/** 按 Bot 名称生成确定性的动画错峰延迟，避免列表里所有头像同步眨眼。 */
+function computeAvatarBlinkDelay(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  }
+  const tenths = Math.abs(hash) % 56;
+  return `${(tenths / 10).toFixed(1)}s`;
+}
+
 /**
  * 智能体统一头像组件：
- * 容器内层带 `data-avatar-container=""` 与语义类名 `pb-avatar-box`，主题包可用 CSS 覆写圆角/阴影/边框，
- * 也可通过 `--avatar-radius-xs..xl` CSS 变量微调 squircle 默认圆角。
+ * 默认 `solid` 表面呈现无外框纯色剪影 + 镂空胶囊眼（直接融入侧栏与消息流），
+ * 容器内层仍保留 `data-avatar-container=""` 与 `.pb-avatar-box`、`data-avatar-surface`、`data-avatar-shape`，
+ * 确保需要卡片框或自定义圆角的主题包可继续覆写；通过 `status` 驱动克制的微动效。
  */
 export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   avatar,
@@ -175,6 +210,7 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
   className = '',
   badge,
   surfaceOverride,
+  status = 'idle',
 }) => {
   const color = avatar?.color || DEFAULT_BOT_COLOR;
   const IconComponent = getBotIcon(avatar?.icon);
@@ -186,25 +222,24 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
 
   const sizeClass = SIZE_BOX[size];
   const shapeClass = SHAPE_RADIUS_CLASS[shape][size];
-  const iconSizeClass = ICON_SIZES[size];
-  const effectiveStrokeWidth = Number((BASE_STROKE_WIDTH[size] * strokeScale).toFixed(2));
-
   const isSolid = surface === 'solid';
   const hasBorder = surface === 'tinted-duotone' || surface === 'mono-hairline' || surface === 'soft-card';
+  const iconSizeClass = isSolid ? FRAMELESS_ICON_SIZES[size] : ICON_SIZES[size];
+  const effectiveStrokeWidth = Number((BASE_STROKE_WIDTH[size] * strokeScale).toFixed(2));
+  const blinkDelay = computeAvatarBlinkDelay(`${name}:${avatar?.icon ?? ''}`);
 
   const containerClassName = [
     sizeClass,
     shapeClass,
     'pb-avatar-box flex items-center justify-center transition-transform',
-    isSolid ? 'shadow-xs ring-1 ring-black/10 dark:ring-white/12' : '',
     hasBorder ? 'border' : '',
   ]
     .filter(Boolean)
     .join(' ');
 
-  const containerStyle: React.CSSProperties =
+  const baseContainerStyle: React.CSSProperties =
     isSolid
-      ? { backgroundColor: color, color: solidFg ?? '#ffffff' }
+      ? { backgroundColor: 'transparent', color: resolveFramelessColor(color, isDark) }
       : surface === 'tinted-duotone'
         ? duotoneSurfaceStyle(color, isDark)
         : surface === 'soft-card'
@@ -220,10 +255,10 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
                 color: solidFg ?? 'var(--text-primary)',
               };
 
-  const iconStyle: React.CSSProperties | undefined =
-    isSolid && solidFg
-      ? { color: solidFg }
-      : undefined;
+  const containerStyle = {
+    ...baseContainerStyle,
+    '--pb-avatar-delay': blinkDelay,
+  } as React.CSSProperties;
 
   return (
     <div
@@ -236,23 +271,15 @@ export const BotAvatarIcon: React.FC<BotAvatarIconProps> = ({
         data-avatar-container=""
         data-avatar-surface={surface}
         data-avatar-shape={shape}
+        data-avatar-status={status}
+        data-avatar-size={size}
         aria-hidden="true"
       >
-        {surface === 'tinted-duotone' ? (
-          <IconComponent
-            className={`${iconSizeClass} flex-shrink-0`}
-            strokeWidth={effectiveStrokeWidth}
-            fill="currentColor"
-            fillOpacity={duotoneFillOpacity}
-          />
-        ) : (
-          <IconComponent
-            className={`${iconSizeClass} flex-shrink-0`}
-            style={iconStyle}
-            strokeWidth={effectiveStrokeWidth}
-            fillOpacity={isSolid ? 0.22 : 0.12}
-          />
-        )}
+        <IconComponent
+          className={`pb-avatar-glyph ${iconSizeClass} flex-shrink-0`}
+          strokeWidth={effectiveStrokeWidth}
+          fillOpacity={surface === 'tinted-duotone' ? duotoneFillOpacity : isSolid ? 1 : 0.12}
+        />
       </div>
 
       {badge !== undefined && (

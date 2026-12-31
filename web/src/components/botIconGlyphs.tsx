@@ -1,45 +1,80 @@
-import React from 'react';
+import React, { useId } from 'react';
 
 export interface BotIconProps extends Omit<React.SVGProps<SVGSVGElement>, 'color'> {
   size?: number | string;
   strokeWidth?: number | string;
-  /** 局部闭合双色调面层透明度（0 表示纯线框），默认 0.16 */
+  /** 兼容保留字段（旧双色调图标参数），极简纯色剪影版本默认忽略。 */
   fillOpacity?: number | string;
 }
 
 export type BotIconComponent = React.FC<BotIconProps>;
 
-const DEFAULT_DUOTONE_OPACITY = 0.16;
+/** 默认两只镂空胶囊眼（居中对称）。 */
+function CapsuleEyes({
+  lx = 8.4,
+  rx = 13.2,
+  y = 10.1,
+  w = 2.4,
+  h = 4.2,
+  radius = 1.2,
+}: {
+  lx?: number;
+  rx?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  radius?: number;
+}) {
+  return (
+    <g className="pb-avatar-eyes">
+      <rect className="pb-avatar-eye" x={lx} y={y} width={w} height={h} rx={radius} fill="black" />
+      <rect className="pb-avatar-eye" x={rx} y={y} width={w} height={h} rx={radius} fill="black" />
+    </g>
+  );
+}
 
+/**
+ * 创建极简纯色剪影 + 镂空胶囊眼 Bot 图标：
+ * - 全部基于 `currentColor` 单色纯色块渲染（无描边、无渐变、无硬编码色值）；
+ * - 眼睛通过 SVG `<mask>` 真正镂空，无缝适配任意背景色与浅/深主题；
+ * - 保留 `strokeWidth` prop 透传以兼容主题包 `strokeScale` 测试契约。
+ */
 function createBotGlyph(
   displayName: string,
-  renderBody: (duotoneOpacity: number | string) => React.ReactNode,
+  renderSilhouette: () => React.ReactNode,
+  renderCutout: () => React.ReactNode = () => <CapsuleEyes />,
 ): BotIconComponent {
   const Glyph: BotIconComponent = ({
     size = '1em',
-    strokeWidth = 1.9,
-    fillOpacity,
+    strokeWidth,
+    fillOpacity: _ignoredFillOpacity,
     fill: _ignoredFill,
     className,
     ...rest
   }) => {
-    const duotoneOpacity = fillOpacity ?? DEFAULT_DUOTONE_OPACITY;
+    const rawId = useId();
+    const maskId = `pb-avatar-mask-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
     return (
       <svg
         xmlns="http://www.w3.org/2000/svg"
         viewBox="0 0 24 24"
         width={size}
         height={size}
-        fill="none"
-        stroke="currentColor"
+        fill="currentColor"
+        stroke="none"
         strokeWidth={strokeWidth}
-        strokeLinecap="round"
-        strokeLinejoin="round"
         className={className}
         aria-hidden="true"
+        data-avatar-glyph={displayName}
         {...rest}
       >
-        {renderBody(duotoneOpacity)}
+        <defs>
+          <mask id={maskId}>
+            <rect x="0" y="0" width="24" height="24" fill="white" />
+            {renderCutout()}
+          </mask>
+        </defs>
+        <g mask={`url(#${maskId})`}>{renderSilhouette()}</g>
       </svg>
     );
   };
@@ -47,299 +82,299 @@ function createBotGlyph(
   return Glyph;
 }
 
-/** 01. 智能助手 — 建筑几何机器人面罩 */
-export const BotGlyph = createBotGlyph('BotGlyph', (op) => (
-  <>
-    <rect x="4.5" y="7" width="15" height="12" rx="2.75" fill="currentColor" fillOpacity={op} stroke="none" />
-    <rect x="4.5" y="7" width="15" height="12" rx="2.75" />
-    <path d="M12 7V4.25" />
-    <circle cx="12" cy="3.25" r="1" fill="currentColor" stroke="none" />
-    <path d="M4.5 11.75H2.75" />
-    <path d="M21.25 11.75H19.5" />
-    <circle cx="9.25" cy="12" r="1.15" fill="currentColor" stroke="none" />
-    <circle cx="14.75" cy="12" r="1.15" fill="currentColor" stroke="none" />
-    <path d="M9.5 15.5h5" />
-  </>
-));
+/** 01. 智能助手 — 圆润机器人头 + 天线 + 小耳朵 */
+export const BotGlyph = createBotGlyph(
+  'BotGlyph',
+  () => (
+    <>
+      <circle cx="12" cy="3.6" r="1.45" />
+      <rect x="11.1" y="4.3" width="1.8" height="3.2" rx="0.9" />
+      <rect x="2.4" y="10.4" width="3.2" height="5.2" rx="1.6" />
+      <rect x="18.4" y="10.4" width="3.2" height="5.2" rx="1.6" />
+      <rect x="4.6" y="6.8" width="14.8" height="12.6" rx="5.2" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.5} rx={13.1} y={11.1} w={2.4} h={4.1} radius={1.2} />,
+);
 
-/** 02. 研发编程 — 利落尖括号与斜杠（无底框） */
-export const CodeGlyph = createBotGlyph('CodeGlyph', (op) => (
-  <>
-    <path d="M8 8.25 4 12l4 3.75" />
-    <path d="M16 8.25 20 12l-4 3.75" />
-    <path d="m13.5 6.75-3 10.5" fill="currentColor" fillOpacity={op} />
-  </>
-));
-
-/** 03. 运维终端 — 极简终端窗与提示符 */
-export const TerminalGlyph = createBotGlyph('TerminalGlyph', (op) => (
+/** 02. 研发编程 — 粗圆尖括号 < > 夹两只小胶囊眼 */
+export const CodeGlyph = createBotGlyph('CodeGlyph', () => (
   <>
     <path
-      d="M3.25 8.75h17.5v8a2.5 2.5 0 0 1-2.5 2.5H5.75a2.5 2.5 0 0 1-2.5-2.5v-8Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <rect x="3.25" y="4.75" width="17.5" height="14.5" rx="2.5" />
-    <path d="M3.25 8.75h17.5" />
-    <path d="m7.25 12 2.5 2-2.5 2" />
-    <path d="M12.25 16h4.25" />
-  </>
-));
-
-/** 04. 架构思考 — 对称双叶结构脑 */
-export const BrainGlyph = createBotGlyph('BrainGlyph', (op) => (
-  <>
-    <path
-      d="M12 5.25A3.25 3.25 0 0 0 6.75 7.5a3 3 0 0 0-2.5 2.95c0 1.05.55 1.98 1.38 2.5a3.1 3.1 0 0 0-.63 1.88A3.25 3.25 0 0 0 8.25 18a2.75 2.75 0 0 0 3.75.75V5.25Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
+      d="M6.4 7.6 2.1 12l4.3 4.4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
     />
     <path
-      d="M12 5.25a3.25 3.25 0 0 1 5.25 2.25 3 3 0 0 1 2.5 2.95c0 1.05-.55 1.98-1.38 2.5.4.53.63 1.18.63 1.88A3.25 3.25 0 0 1 15.75 18 2.75 2.75 0 0 1 12 18.75V5.25Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
+      d="M17.6 7.6 21.9 12l-4.3 4.4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
     />
-    <path d="M12 5.25A3.25 3.25 0 0 0 6.75 7.5a3 3 0 0 0-2.5 2.95c0 1.05.55 1.98 1.38 2.5a3.1 3.1 0 0 0-.63 1.88A3.25 3.25 0 0 0 8.25 18 2.75 2.75 0 0 0 12 18.75" />
-    <path d="M12 5.25a3.25 3.25 0 0 1 5.25 2.25 3 3 0 0 1 2.5 2.95c0 1.05-.55 1.98-1.38 2.5.4.53.63 1.18.63 1.88A3.25 3.25 0 0 1 15.75 18 2.75 2.75 0 0 1 12 18.75" />
-    <path d="M12 5.25v13.5" />
-    <path d="M8.5 10.5H12" />
-    <path d="M12 13.75h3.5" />
+    <g className="pb-avatar-eyes">
+      <rect className="pb-avatar-eye" x="8.8" y="9.8" width="2.2" height="4.4" rx="1.1" />
+      <rect className="pb-avatar-eye" x="13.0" y="9.8" width="2.2" height="4.4" rx="1.1" />
+    </g>
   </>
-));
+), () => null);
 
-/** 05. 产品度量 — 三阶建筑柱状图 */
-export const ChartGlyph = createBotGlyph('ChartGlyph', (op) => (
-  <>
-    <rect x="4.75" y="13" width="3.5" height="6.5" rx="0.9" fill="currentColor" fillOpacity={op} stroke="none" />
-    <rect x="10.25" y="9" width="3.5" height="10.5" rx="0.9" fill="currentColor" fillOpacity={op} stroke="none" />
-    <rect x="15.75" y="4.75" width="3.5" height="14.75" rx="0.9" fill="currentColor" fillOpacity={op} stroke="none" />
-    <rect x="4.75" y="13" width="3.5" height="6.5" rx="0.9" />
-    <rect x="10.25" y="9" width="3.5" height="10.5" rx="0.9" />
-    <rect x="15.75" y="4.75" width="3.5" height="14.75" rx="0.9" />
-    <path d="M3.25 19.5h17.5" />
-  </>
-));
+/** 03. 运维终端 — 圆角终端窗 + 镂空 >_ 提示符 */
+export const TerminalGlyph = createBotGlyph(
+  'TerminalGlyph',
+  () => <rect x="2.6" y="4.5" width="18.8" height="15" rx="4.6" />,
+  () => (
+    <g className="pb-avatar-eyes">
+      <path
+        d="M6.8 9.2 10.2 12l-3.4 2.8"
+        fill="none"
+        stroke="black"
+        strokeWidth="2.25"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect className="pb-avatar-terminal-cursor" x="11.8" y="13.3" width="5.2" height="2.2" rx="1.1" fill="black" />
+    </g>
+  ),
+);
 
-/** 06. 资料调研 — 精密光学放大镜 */
-export const SearchGlyph = createBotGlyph('SearchGlyph', (op) => (
-  <>
-    <circle cx="10.75" cy="10.75" r="6.5" fill="currentColor" fillOpacity={op} stroke="none" />
-    <circle cx="10.75" cy="10.75" r="6.5" />
-    <path d="M8.25 8.5a3.5 3.5 0 0 1 2.5-1" />
-    <path d="m15.6 15.6 4.4 4.4" />
-  </>
-));
+/** 04. 架构思考 — 圆润有机大脑剪影 */
+export const BrainGlyph = createBotGlyph(
+  'BrainGlyph',
+  () => (
+    <>
+      <circle cx="8.2" cy="10.2" r="4.6" />
+      <circle cx="15.2" cy="10.0" r="4.6" />
+      <circle cx="11.8" cy="7.4" r="4.2" />
+      <circle cx="7.4" cy="13.0" r="3.6" />
+      <circle cx="16.2" cy="12.8" r="3.6" />
+      <rect x="7.6" y="10.2" width="8.6" height="6.4" rx="3" />
+      <rect x="13.1" y="14.5" width="2.8" height="5.4" rx="1.4" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.7} rx={12.9} y={8.8} w={2.2} h={3.8} radius={1.1} />,
+);
 
-/** 07. 安全审查 — 几何盾牌与校验钩 */
-export const ShieldGlyph = createBotGlyph('ShieldGlyph', (op) => (
-  <>
-    <path
-      d="M12 3.25 4.75 6v5.25c0 4.65 3.1 8.35 7.25 9.5 4.15-1.15 7.25-4.85 7.25-9.5V6L12 3.25Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M12 3.25 4.75 6v5.25c0 4.65 3.1 8.35 7.25 9.5 4.15-1.15 7.25-4.85 7.25-9.5V6L12 3.25Z" />
-    <path d="m9.25 12 2 2 3.75-4" />
-  </>
-));
+/** 05. 产品度量 — 三阶圆角阶梯柱状剪影 */
+export const ChartGlyph = createBotGlyph(
+  'ChartGlyph',
+  () => (
+    <>
+      <rect x="3.2" y="12.2" width="17.6" height="7.6" rx="2.4" />
+      <rect x="9.0" y="8.2" width="11.8" height="11.6" rx="2.4" />
+      <rect x="14.8" y="4.2" width="6.0" height="15.6" rx="2.2" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.7} rx={12.9} y={13.5} w={2.2} h={3.8} radius={1.1} />,
+);
 
-/** 08. 工程工具 — 精密几何扳手 */
-export const WrenchGlyph = createBotGlyph('WrenchGlyph', (op) => (
-  <>
-    <path
-      d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l2.75-2.75a5.5 5.5 0 0 1-7.3 7.3L6.8 20.2a2.12 2.12 0 0 1-3-3l6.35-6.35a5.5 5.5 0 0 1 7.3-7.3L14.7 6.3Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l2.75-2.75a5.5 5.5 0 0 1-7.3 7.3L6.8 20.2a2.12 2.12 0 0 1-3-3l6.35-6.35a5.5 5.5 0 0 1 7.3-7.3L14.7 6.3Z" />
-  </>
-));
+/** 06. 资料调研 — 实心放大镜 + 斜柄 */
+export const SearchGlyph = createBotGlyph(
+  'SearchGlyph',
+  () => (
+    <>
+      <circle cx="10.4" cy="10.4" r="7.4" />
+      <path
+        d="M15.6 15.6 20.4 20.4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3.8"
+        strokeLinecap="round"
+      />
+    </>
+  ),
+  () => <CapsuleEyes lx={7.2} rx={11.4} y={8.5} w={2.2} h={3.9} radius={1.1} />,
+);
 
-/** 09. 灵感创意 — 锐利四芒星群 */
-export const SparklesGlyph = createBotGlyph('SparklesGlyph', (op) => (
-  <>
-    <path
-      d="m11 3.75 1.85 5.4 5.4 1.85-5.4 1.85L11 18.25l-1.85-5.4-5.4-1.85 5.4-1.85L11 3.75Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="m11 3.75 1.85 5.4 5.4 1.85-5.4 1.85L11 18.25l-1.85-5.4-5.4-1.85 5.4-1.85L11 3.75Z" />
-    <path d="M18.25 4v3.5" />
-    <path d="M16.5 5.75H20" />
-    <path d="M17.5 16.5v2.5" />
-    <path d="M16.25 17.75h2.5" />
-  </>
-));
+/** 07. 安全审查 — 柔润盾牌剪影 */
+export const ShieldGlyph = createBotGlyph(
+  'ShieldGlyph',
+  () => (
+    <path d="M12 2.4c1.2 0 4.8 1.8 7.1 2.4.9.2 1.5 1 1.5 1.9 0 6.1-3.1 11.4-7.9 14.5a1.4 1.4 0 0 1-1.4 0C6.5 18.1 3.4 12.8 3.4 6.7c0-.9.6-1.7 1.5-1.9C7.2 4.2 10.8 2.4 12 2.4Z" />
+  ),
+  () => <CapsuleEyes lx={8.5} rx={13.2} y={9.1} w={2.3} h={4.1} radius={1.15} />,
+);
 
-/** 10. 问答沟通 — 利落对话气泡 */
-export const MessageGlyph = createBotGlyph('MessageGlyph', (op) => (
-  <>
-    <path
-      d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7.25a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V16.25H6.5A2.5 2.5 0 0 1 4 13.75V6.5Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7.25a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V16.25H6.5A2.5 2.5 0 0 1 4 13.75V6.5Z" />
-    <path d="M8.5 8.75h7" />
-    <path d="M8.5 12h4.25" />
-  </>
-));
+/** 08. 工程工具 — 斜向圆润扳手剪影 */
+export const WrenchGlyph = createBotGlyph(
+  'WrenchGlyph',
+  () => (
+    <>
+      <path
+        d="M5.2 18.8 12.8 11.2"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="5.2"
+        strokeLinecap="round"
+      />
+      <path d="M15.2 2.6a6 6 0 0 1 2.1.4L14.2 6.1a2.1 2.1 0 0 0 3 3l3.1-3.1a6 6 0 1 1-5.1-3.4Z" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.8} rx={12.8} y={10.5} w={2.1} h={3.6} radius={1.05} />,
+);
 
-/** 11. 目标规划 — 精密菱针罗盘 */
-export const CompassGlyph = createBotGlyph('CompassGlyph', (op) => (
-  <>
-    <path
-      d="m16 8-2.25 5.75L8 16l2.25-5.75L16 8Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <circle cx="12" cy="12" r="8.5" />
-    <path d="m16 8-2.25 5.75L8 16l2.25-5.75L16 8Z" />
-    <circle cx="12" cy="12" r="0.9" fill="currentColor" stroke="none" />
-  </>
-));
+/** 09. 灵感创意 — 胖萌圆角四角星 */
+export const SparklesGlyph = createBotGlyph(
+  'SparklesGlyph',
+  () => (
+    <path d="M12 2.2c1.1 0 1.8 2.9 2.7 4.7.9 1.8 2.1 2.4 4.1 3.1 1.7.6 3.1 1.1 3.1 2s-1.4 1.4-3.1 2c-2 .7-3.2 1.3-4.1 3.1-.9 1.8-1.6 4.7-2.7 4.7s-1.8-2.9-2.7-4.7c-.9-1.8-2.1-2.4-4.1-3.1-1.7-.6-3.1-1.1-3.1-2s1.4-1.4 3.1-2c2-.7 3.2-1.3 4.1-3.1C10.2 5.1 10.9 2.2 12 2.2Z" />
+  ),
+  () => <CapsuleEyes lx={8.6} rx={13.1} y={9.9} w={2.2} h={4.0} radius={1.1} />,
+);
 
-/** 12. 发布部署 — 极简几何火箭 */
-export const RocketGlyph = createBotGlyph('RocketGlyph', (op) => (
-  <>
-    <path
-      d="M18.75 5.25c-4.4 0-8.4 2.15-10.75 5.75l4.95 4.95c3.6-2.35 5.8-6.35 5.8-10.7Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M18.75 5.25c-4.4 0-8.4 2.15-10.75 5.75l4.95 4.95c3.6-2.35 5.8-6.35 5.8-10.7Z" />
-    <path d="M9.5 9.25 5.5 10l-1.5 2.75 3.25.75" />
-    <path d="m14.75 14.5-.75 4-2.75 1.5-.75-3.25" />
-    <circle cx="14.25" cy="9.75" r="1.25" fill="currentColor" stroke="none" />
-    <path d="M5.25 18.75 7.5 16.5" />
-  </>
-));
+/** 10. 问答沟通 — 圆润对话气泡 + 左下小尾 */
+export const MessageGlyph = createBotGlyph(
+  'MessageGlyph',
+  () => (
+    <>
+      <ellipse cx="12" cy="11.2" rx="9.1" ry="7.9" />
+      <path d="M5.2 15.8 3.6 20.4c-.2.5.3.9.8.7l4.6-2.1Z" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.4} rx={13.2} y={9.2} w={2.4} h={4.2} radius={1.2} />,
+);
 
-/** 13. 底层系统 — 精密架构芯片 */
-export const CpuGlyph = createBotGlyph('CpuGlyph', (op) => (
-  <>
-    <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" fillOpacity={op} stroke="none" />
-    <rect x="6" y="6" width="12" height="12" rx="2" />
-    <rect x="9.5" y="9.5" width="5" height="5" rx="0.75" />
-    <path d="M9.5 3.25V6" />
-    <path d="M14.5 3.25V6" />
-    <path d="M9.5 18v2.75" />
-    <path d="M14.5 18v2.75" />
-    <path d="M3.25 9.5H6" />
-    <path d="M3.25 14.5H6" />
-    <path d="M18 9.5h2.75" />
-    <path d="M18 14.5h2.75" />
-  </>
-));
+/** 11. 目标规划 — 带右上小箭尖的圆润指南针 */
+export const CompassGlyph = createBotGlyph(
+  'CompassGlyph',
+  () => (
+    <>
+      <circle cx="11.6" cy="12.6" r="8.2" />
+      <path d="M13.6 5.2 19.6 3.6a.9.9 0 0 1 1.1 1.1l-1.6 6Z" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.1} rx={12.8} y={10.5} w={2.3} h={4.1} radius={1.15} />,
+);
 
-/** 14. 任务编排 — 建筑等轴叠层 */
-export const LayersGlyph = createBotGlyph('LayersGlyph', (op) => (
-  <>
-    <path d="M12 4 3.75 8.25 12 12.5l8.25-4.25L12 4Z" fill="currentColor" fillOpacity={op} stroke="none" />
-    <path d="M12 4 3.75 8.25 12 12.5l8.25-4.25L12 4Z" />
-    <path d="M3.75 12.25 12 16.5l8.25-4.25" />
-    <path d="M3.75 16.25 12 20.5l8.25-4.25" />
-  </>
-));
+/** 12. 发布部署 — 胖火箭 + 左右小翼 */
+export const RocketGlyph = createBotGlyph(
+  'RocketGlyph',
+  () => (
+    <>
+      <path d="M12 2.2c2.8 2.2 5.2 6.2 5.2 11.2 0 2.5-.6 4.8-1.4 6.2a1.4 1.4 0 0 1-1.2.7H9.4a1.4 1.4 0 0 1-1.2-.7c-.8-1.4-1.4-3.7-1.4-6.2C6.8 8.4 9.2 4.4 12 2.2Z" />
+      <path d="M7.1 12.8 3.8 16.4c-.5.5-.2 1.4.5 1.6l3.3.7Z" />
+      <path d="M16.9 12.8 20.2 16.4c.5.5.2 1.4-.5 1.6l-3.3.7Z" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.8} rx={13.0} y={10.0} w={2.2} h={3.8} radius={1.1} />,
+);
 
-/** 15. 写作创作 — 建筑感钢笔尖 */
-export const PenGlyph = createBotGlyph('PenGlyph', (op) => (
-  <>
-    <path
-      d="m13.75 5.25 5 5-5.75 7.5-7.75 1 1-7.75 7.5-5.75Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="m13.75 5.25 5 5-5.75 7.5-7.75 1 1-7.75 7.5-5.75Z" />
-    <path d="m15.25 3.75 5 5" />
-    <path d="m5.25 18.75 5.25-5.25" />
-    <circle cx="11.5" cy="12.5" r="1.15" fill="currentColor" stroke="none" />
-  </>
-));
+/** 13. 底层系统 — 四边各有 3 根短圆引脚的芯片 */
+export const CpuGlyph = createBotGlyph(
+  'CpuGlyph',
+  () => (
+    <>
+      <rect x="5.4" y="5.4" width="13.2" height="13.2" rx="3.4" />
+      {/* Top */}
+      <rect x="7.8" y="2.2" width="1.9" height="3.8" rx="0.95" />
+      <rect x="11.05" y="2.2" width="1.9" height="3.8" rx="0.95" />
+      <rect x="14.3" y="2.2" width="1.9" height="3.8" rx="0.95" />
+      {/* Bottom */}
+      <rect x="7.8" y="18.0" width="1.9" height="3.8" rx="0.95" />
+      <rect x="11.05" y="18.0" width="1.9" height="3.8" rx="0.95" />
+      <rect x="14.3" y="18.0" width="1.9" height="3.8" rx="0.95" />
+      {/* Left */}
+      <rect x="2.2" y="7.8" width="3.8" height="1.9" rx="0.95" />
+      <rect x="2.2" y="11.05" width="3.8" height="1.9" rx="0.95" />
+      <rect x="2.2" y="14.3" width="3.8" height="1.9" rx="0.95" />
+      {/* Right */}
+      <rect x="18.0" y="7.8" width="3.8" height="1.9" rx="0.95" />
+      <rect x="18.0" y="11.05" width="3.8" height="1.9" rx="0.95" />
+      <rect x="18.0" y="14.3" width="3.8" height="1.9" rx="0.95" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.6} rx={13.1} y={10.1} w={2.2} h={3.8} radius={1.1} />,
+);
 
-/** 16. 知识文档 — 对开编辑书册 */
-export const BookGlyph = createBotGlyph('BookGlyph', (op) => (
-  <>
-    <path
-      d="M3.75 6.25A1.75 1.75 0 0 1 5.5 4.5h3.75A2.75 2.75 0 0 1 12 7.25v12a2.5 2.5 0 0 0-2.25-1.5H5.5a1.75 1.75 0 0 1-1.75-1.75V6.25Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path
-      d="M20.25 6.25a1.75 1.75 0 0 0-1.75-1.75h-3.75A2.75 2.75 0 0 0 12 7.25v12a2.5 2.5 0 0 1 2.25-1.5h4.25a1.75 1.75 0 0 0 1.75-1.75V6.25Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M12 7.25A2.75 2.75 0 0 0 9.25 4.5H5.5a1.75 1.75 0 0 0-1.75 1.75V16a1.75 1.75 0 0 0 1.75 1.75h4.25A2.5 2.5 0 0 1 12 19.25" />
-    <path d="M12 7.25a2.75 2.75 0 0 1 2.75-2.75h3.75a1.75 1.75 0 0 1 1.75 1.75V16a1.75 1.75 0 0 1-1.75 1.75h-4.25A2.5 2.5 0 0 0 12 19.25" />
-    <path d="M12 7.25v12" />
-  </>
-));
+/** 14. 任务编排 — 双层圆润叠片剪影 */
+export const LayersGlyph = createBotGlyph(
+  'LayersGlyph',
+  () => (
+    <>
+      <path d="M12 2.4c.7 0 1.4.2 2 .6l6 3.7c1.4.9 1.4 2.9 0 3.8l-6 3.7a3.8 3.8 0 0 1-4 0l-6-3.7c-1.4-.9-1.4-2.9 0-3.8l6-3.7c.6-.4 1.3-.6 2-.6Z" />
+      <path d="M12 9.8c.7 0 1.4.2 2 .6l6 3.7c1.4.9 1.4 2.9 0 3.8l-6 3.7a3.8 3.8 0 0 1-4 0l-6-3.7c-1.4-.9-1.4-2.9 0-3.8l6-3.7c.6-.4 1.3-.6 2-.6Z" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.6} rx={13.1} y={6.7} w={2.2} h={3.7} radius={1.1} />,
+);
 
-/** 17. 监控巡检 — 精密巡检之眼 */
-export const EyeGlyph = createBotGlyph('EyeGlyph', (op) => (
-  <>
-    <circle cx="12" cy="12" r="3.5" fill="currentColor" fillOpacity={op} stroke="none" />
-    <path d="M2.75 12C4.6 8 8 6 12 6s7.4 2 9.25 6c-1.85 4-5.25 6-9.25 6s-7.4-2-9.25-6Z" />
-    <circle cx="12" cy="12" r="3.25" />
-    <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
-  </>
-));
+/** 15. 写作创作 — 圆润斜向画笔剪影 */
+export const PenGlyph = createBotGlyph(
+  'PenGlyph',
+  () => (
+    <path d="M14.6 3.8a4.2 4.2 0 0 1 5.9 5.9L10.8 19.4a4.2 4.2 0 0 1-2.2 1.1l-4.2.9a1.1 1.1 0 0 1-1.3-1.3l.9-4.2a4.2 4.2 0 0 1 1.1-2.2Z" />
+  ),
+  () => <CapsuleEyes lx={11.1} rx={15.1} y={7.6} w={2.1} h={3.6} radius={1.05} />,
+);
 
-/** 18. 商务管理 — 极简公文包 */
-export const BriefcaseGlyph = createBotGlyph('BriefcaseGlyph', (op) => (
-  <>
-    <path
-      d="M3.75 9.5a2 2 0 0 1 2-2h12.5a2 2 0 0 1 2 2v2.25c-2.55 1.05-5.35 1.6-8.25 1.6s-5.7-.55-8.25-1.6V9.5Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <rect x="3.75" y="7.5" width="16.5" height="12" rx="2" />
-    <path d="M9 7.5V5.75A1.75 1.75 0 0 1 10.75 4h2.5A1.75 1.75 0 0 1 15 5.75V7.5" />
-    <path d="M3.75 11.75c2.55 1.05 5.35 1.6 8.25 1.6s5.7-.55 8.25-1.6" />
-    <path d="M11 13.35h2" />
-  </>
-));
+/** 16. 知识文档 — 圆润翻开书本剪影 */
+export const BookGlyph = createBotGlyph(
+  'BookGlyph',
+  () => (
+    <path d="M5.2 4.5c2.2 0 4.4.8 6.1 2a1.2 1.2 0 0 0 1.4 0c1.7-1.2 3.9-2 6.1-2 1.3 0 2.4 1.1 2.4 2.4v10.2c0 1.3-1.1 2.4-2.4 2.4-2.1 0-4.1.5-5.7 1.3a2.4 2.4 0 0 1-2.2 0c-1.6-.8-3.6-1.3-5.7-1.3-1.3 0-2.4-1.1-2.4-2.4V6.9c0-1.3 1.1-2.4 2.4-2.4Z" />
+  ),
+  () => <CapsuleEyes lx={8.5} rx={13.2} y={10.1} w={2.3} h={4.1} radius={1.15} />,
+);
 
-/** 19. 极速执行 — 锐角闪电 */
-export const ZapGlyph = createBotGlyph('ZapGlyph', (op) => (
-  <>
-    <path
-      d="M13.5 3.25 5.25 13.25h6L10.5 20.75l8.25-10h-6l.75-7.5Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M13.5 3.25 5.25 13.25h6L10.5 20.75l8.25-10h-6l.75-7.5Z" />
-  </>
-));
+/** 17. 监控巡检 — 柔润杏眼 + 镂空月牙瞳孔 */
+export const EyeGlyph = createBotGlyph(
+  'EyeGlyph',
+  () => (
+    <path d="M12 5.2c4.8 0 8.5 3.1 10.1 6.1a1.5 1.5 0 0 1 0 1.4c-1.6 3-5.3 6.1-10.1 6.1S3.5 15.7 1.9 12.7a1.5 1.5 0 0 1 0-1.4C3.5 8.3 7.2 5.2 12 5.2Z" />
+  ),
+  () => (
+    <g className="pb-avatar-eyes">
+      <circle className="pb-avatar-eye" cx="12" cy="12" r="4.1" fill="black" />
+      <circle cx="13.5" cy="10.4" r="1.55" fill="white" />
+    </g>
+  ),
+);
 
-/** 20. 生活陪伴 — 极简几何咖啡杯 */
-export const CoffeeGlyph = createBotGlyph('CoffeeGlyph', (op) => (
-  <>
-    <path
-      d="M4.5 9.5h11.5v4.75a4.25 4.25 0 0 1-4.25 4.25H8.75a4.25 4.25 0 0 1-4.25-4.25V9.5Z"
-      fill="currentColor"
-      fillOpacity={op}
-      stroke="none"
-    />
-    <path d="M4.5 9.5h11.5v4.75a4.25 4.25 0 0 1-4.25 4.25H8.75a4.25 4.25 0 0 1-4.25-4.25V9.5Z" />
-    <path d="M16 10.5h1.5a2.5 2.5 0 0 1 0 5H16" />
-    <path d="M4.25 20.5h12" />
-    <path d="M8.25 4.5v2.25" />
-    <path d="M12.25 4.5v2.25" />
-  </>
-));
+/** 18. 商务管理 — 圆润公文包 + 顶部提手 */
+export const BriefcaseGlyph = createBotGlyph(
+  'BriefcaseGlyph',
+  () => (
+    <>
+      <path
+        d="M8.6 7.8V6.2A2.2 2.2 0 0 1 10.8 4h2.4a2.2 2.2 0 0 1 2.2 2.2v1.6"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.3"
+        strokeLinecap="round"
+      />
+      <rect x="2.8" y="6.8" width="18.4" height="13.2" rx="4.2" />
+    </>
+  ),
+  () => <CapsuleEyes lx={8.5} rx={13.2} y={11.5} w={2.3} h={4.0} radius={1.15} />,
+);
+
+/** 19. 极速执行 — 胖萌圆角闪电剪影 */
+export const ZapGlyph = createBotGlyph(
+  'ZapGlyph',
+  () => (
+    <path d="M13.5 2.4c.8-.5 1.8.2 1.6 1.1l-1.1 5.6h4.2c1.1 0 1.6 1.3.9 2.1l-8.1 9.9c-.6.7-1.8.2-1.6-.7l1.1-5.6H6.3c-1.1 0-1.6-1.3-.9-2.1l8.1-9.9Z" />
+  ),
+  () => <CapsuleEyes lx={8.8} rx={12.9} y={9.9} w={2.1} h={3.7} radius={1.05} />,
+);
+
+/** 20. 生活陪伴 — 圆润马克杯 + 右侧手柄 */
+export const CoffeeGlyph = createBotGlyph(
+  'CoffeeGlyph',
+  () => (
+    <>
+      <path
+        d="M17.2 8.8h1.8a2.7 2.7 0 0 1 0 5.4h-1.8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+      />
+      <rect x="3.4" y="6.2" width="14.2" height="13.4" rx="5.2" />
+    </>
+  ),
+  () => <CapsuleEyes lx={7.2} rx={11.5} y={10.8} w={2.2} h={3.9} radius={1.1} />,
+);
