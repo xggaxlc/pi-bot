@@ -192,6 +192,19 @@ test('KernelPluginCard shows 更新 button and 有新版本 badge only for non-b
   // 6. 没有 updateInfo → 不显示
   const noInfoHtml = await renderUi(h(KernelPluginCard, baseCardProps(ghPlugin)));
   assert.doesNotMatch(noInfoHtml, /data-kernel-plugin-update=/);
+
+  // 7. latestVersion 与当前 plugin.version 相同（含 v 前缀）→ 不显示更新入口（#1253 兜底）
+  for (const latestVersion of ['1.0.0', 'v1.0.0']) {
+    const sameVersionHtml = await renderUi(
+      h(KernelPluginCard, {
+        ...baseCardProps(ghPlugin),
+        updateInfo: updateCheck('gh-upd', { sourceUrl, hasUpdate: true, latestVersion }),
+        onUpdateFromGithub: () => {},
+      }),
+    );
+    assert.doesNotMatch(sameVersionHtml, /data-kernel-plugin-update=/);
+    assert.doesNotMatch(sameVersionHtml, /data-kernel-plugin-update-badge=/);
+  }
 });
 
 test('KernelPluginsSection auto-checks updates and runs one-click update: pending, single request, refresh, forced re-check, success notice', async (t) => {
@@ -425,6 +438,8 @@ test('KernelPluginsSection update failure refreshes the list, keeps backend erro
 
     const updateBtn = () =>
       tree.root.findAllByType('button').find((b: any) => b.props['data-kernel-plugin-update'] === 'gh-upd');
+    const updateBadge = () =>
+      tree.root.findAll((n: any) => n.props?.['data-kernel-plugin-update-badge'] === 'gh-upd')[0];
     assert.ok(updateBtn(), 'update button must render');
     assert.equal(listGets(), 1);
     assert.equal(updateCheckGets(), 1);
@@ -443,7 +458,7 @@ test('KernelPluginsSection update failure refreshes the list, keeps backend erro
     assert.equal(text.includes('旧版本已备份'), false, 'no rollback hint without backupId');
     assert.equal(text.includes('已更新到'), false, 'no success notice on failure');
 
-    // 2. 200 + ok:false + backupId（live 已换新码）→ 刷新列表反映新版本 + 可回滚提示
+    // 2. 200 + ok:false + backupId（live 已换新码）→ 刷新列表反映新版本 + 可回滚提示 + 旧更新提示失效（#1253）
     mode = 'okFalseBackup';
     await act(async () => {
       updateBtn()!.props.onClick();
@@ -456,22 +471,38 @@ test('KernelPluginsSection update failure refreshes the list, keeps backend erro
     assert.ok(text.includes('插件包缺少 plugin.json'), `must show backend errors[] on 200 ok:false: ${text}`);
     assert.ok(text.includes('旧版本已备份，可用「回滚」恢复旧版本'), `must show rollback hint with backupId: ${text}`);
     assert.ok(text.includes('gh-upd@2.0.0'), 'card must reflect the plugin already swapped on the server');
+    assert.ok(!updateBtn(), 'update button must disappear once refreshed version changed to 2.0.0');
+    assert.ok(!updateBadge(), 'update badge must disappear once refreshed version changed to 2.0.0');
     assert.equal(text.includes('已更新到'), false, 'failure is not a success notice');
 
-    // 3. 400 + backupId（抛错，body 带 backupId）→ 同样刷新 + 错误文案 + 回滚提示
+    // 3. 400 + backupId（抛错，body 带 backupId）→ 重新挂载回到 1.0.0，验证错误文案 + 回滚提示 + 旧更新提示失效
+    await act(async () => {
+      tree?.unmount();
+    });
+    serverVersion = '1.0.0';
     mode = 'http400Backup';
+    await act(async () => {
+      tree = create(h(KernelPluginsSection, { bots: [] }));
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.ok(updateBtn(), 'fresh mount at 1.0.0 must show update button');
     await act(async () => {
       updateBtn()!.props.onClick();
       await new Promise((r) => setTimeout(r, 20));
     });
     assert.equal(postCount, 3);
-    assert.equal(listGets(), 4, 'thrown 400 failure with backupId must also refresh the plugin list');
+    assert.equal(listGets(), 5, 'thrown 400 failure with backupId must also refresh the plugin list');
     text = textOf(tree.toJSON());
     assert.ok(text.includes('客户端包加载失败: syntax error'), `must show thrown backend errors[]: ${text}`);
     assert.ok(
       text.includes('旧版本已备份，可用「回滚」恢复旧版本'),
       `must show rollback hint for thrown error with backupId: ${text}`,
     );
+    assert.ok(text.includes('gh-upd@2.0.0'), 'card must reflect the plugin already swapped on the server');
+    assert.ok(!updateBtn(), 'update button must disappear after thrown failure that swapped to 2.0.0');
+    assert.ok(!updateBadge(), 'update badge must disappear after thrown failure that swapped to 2.0.0');
   } finally {
     await act(async () => {
       tree?.unmount();

@@ -37,13 +37,20 @@ function pkt(line: string): Buffer {
   return Buffer.concat([Buffer.from(len, 'ascii'), payload]);
 }
 
-function buildRefsAdvertisement(branch = 'main', tags: Record<string, string> = {}): Buffer {
+function buildRefsAdvertisement(
+  branch = 'main',
+  tags: Record<string, string> = {},
+  branches: Record<string, string> = {},
+): Buffer {
   const parts: Buffer[] = [
     pkt('# service=git-upload-pack\n'),
     Buffer.from('0000', 'ascii'),
     pkt(`${SHA_MAIN} HEAD\0multi_ack thin-pack symref=HEAD:refs/heads/${branch} agent=git/test\n`),
     pkt(`${SHA_MAIN} refs/heads/${branch}\n`),
   ];
+  for (const [name, sha] of Object.entries(branches)) {
+    parts.push(pkt(`${sha} refs/heads/${name}\n`));
+  }
   for (const [name, sha] of Object.entries(tags)) {
     parts.push(pkt(`${sha} refs/tags/${name}\n`));
   }
@@ -88,6 +95,8 @@ interface MockRepo {
   zipsByCommit?: Record<string, Buffer>;
   /** Advertised tags (tag name → commit sha). */
   tags?: Record<string, string>;
+  /** Extra advertised branches (branch name → commit sha). */
+  branches?: Record<string, string>;
   /** Advertised default branch name (defaults to `main`). */
   branch?: string;
   refsStatus?: number;
@@ -104,7 +113,10 @@ function makeGitHubMock(initial: Record<string, MockRepo>) {
       const repo = repos.get(`${refs[1]}/${refs[2]}`);
       if (!repo) return new Response('not found', { status: 404 });
       if (repo.refsStatus) return new Response('error', { status: repo.refsStatus });
-      return new Response(new Uint8Array(buildRefsAdvertisement(repo.branch ?? 'main', repo.tags)), { status: 200 });
+      return new Response(
+        new Uint8Array(buildRefsAdvertisement(repo.branch ?? 'main', repo.tags, repo.branches)),
+        { status: 200 },
+      );
     }
     const zip = /^https:\/\/codeload\.github\.com\/([^/]+)\/([^/]+)\/zip\/([0-9a-f]{40})$/.exec(url);
     if (zip) {
@@ -1106,6 +1118,208 @@ describe('updateFromGithub', () => {
       const view = snapshot.plugins.find((p) => p.id === 'gh-route');
       assert.equal(view?.version, '0.4.0');
       assert.equal(view?.sourceUrl, 'https://github.com/acme/demo');
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('preserves an unapplied same-ID draft and its sidecar on both validation failure and successful update (#1250)', async () => {
+    const tag030 = tagSha(0x31);
+    const mock = makeGitHubMock({
+      'acme/demo': {
+        zip: pluginZip('demo', 'gh-update', '0.2.0'),
+        tags: { 'v0.3.0': tag030 },
+        zipsByCommit: {
+          [tag030]: createZip([
+            { path: `demo-${tag030}/plugin.json`, data: pluginManifest('gh-update', '0.3.0') },
+            { path: `demo-${tag030}/index.ts`, data: 'export default {{{' },
+          ]),
+        },
+      },
+    });
+    const env = makeEnv({ fetchImpl: mock.fetchImpl });
+    try {
+      await env.kernel.start();
+      const sourceUrl = 'https://github.com/acme/demo';
+      assert.equal((await env.creator.importPackageFromGitHub(sourceUrl)).ok, true);
+      assert.equal((await env.creator.applyDraft({ id: 'gh-update' })).ok, true);
+
+      // Save an unapplied same-ID draft + its own source sidecar.
+      const draftEntry = `${PLUGIN_ENTRY}// local unapplied draft\n`;
+      const saved = await env.creator.saveDraft({
+        id: 'gh-update',
+        files: {
+          'plugin.json': pluginManifest('gh-update', '0.2.5'),
+          'index.ts': draftEntry,
+          'notes.txt': 'keep me intact',
+        },
+        replaceAll: true,
+      });
+      assert.equal(saved.ok, true);
+      const draftSourceUrl = 'https://github.com/acme/draft-fork';
+      writeDraftSource(env.draftsDir, 'gh-update', draftSourceUrl);
+      const draftDir = path.join(env.draftsDir, 'gh-update');
+      const draftBefore = {
+        manifest: fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'),
+        entry: fs.readFileSync(path.join(draftDir, 'index.ts'), 'utf8'),
+        notes: fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'),
+        sidecar: fs.readFileSync(sidecarPath(env.draftsDir, 'gh-update'), 'utf8'),
+        entries: fs.readdirSync(env.draftsDir).sort(),
+      };
+
+      // 1. Static validation failure leaves draft, sidecar, and live install untouched.
+      const failed = await env.creator.updateFromGithub('gh-update');
+      assert.equal(failed.ok, false);
+      assert.equal(failed.updated, false);
+      assert.equal(failed.code, 'invalid_plugin_package');
+      assert.equal(failed.backupId, undefined);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftBefore.manifest);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'index.ts'), 'utf8'), draftBefore.entry);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftBefore.notes);
+      assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-update'), 'utf8'), draftBefore.sidecar);
+      assert.deepEqual(fs.readdirSync(env.draftsDir).sort(), draftBefore.entries);
+      assert.equal(env.kernel.getPlugin('gh-update')?.version, '0.2.0');
+
+      // 2. Successful update upgrades live to 0.3.0 and records sourceUrl while leaving the draft untouched.
+      mock.repos.set('acme/demo', {
+        zip: pluginZip('demo', 'gh-update', '0.2.0'),
+        tags: { 'v0.3.0': tag030 },
+        zipsByCommit: { [tag030]: pluginZip('demo', 'gh-update', '0.3.0', tag030) },
+      });
+      const updated = await env.creator.updateFromGithub('gh-update');
+      assert.equal(updated.ok, true);
+      assert.equal(updated.updated, true);
+      assert.equal(updated.version, '0.3.0');
+      assert.equal(env.kernel.getPlugin('gh-update')?.version, '0.3.0');
+      assert.equal(env.kernel.db.getRegistry('gh-update')?.sourceUrl, sourceUrl);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'plugin.json'), 'utf8'), draftBefore.manifest);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'index.ts'), 'utf8'), draftBefore.entry);
+      assert.equal(fs.readFileSync(path.join(draftDir, 'notes.txt'), 'utf8'), draftBefore.notes);
+      assert.equal(fs.readFileSync(sidecarPath(env.draftsDir, 'gh-update'), 'utf8'), draftBefore.sidecar);
+      assert.deepEqual(fs.readdirSync(env.draftsDir).sort(), draftBefore.entries);
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('downloads the selected tag commit (not a same-name branch or SHA-named branch) and keeps subdir (#1251)', async () => {
+    const tagCommit = tagSha(0xaa);
+    const branchCommit = tagSha(0xbb);
+    const shaBranchCommit = tagSha(0xcc);
+    const mock = makeGitHubMock({
+      'acme/mono': {
+        zip: subdirZip('mono', 'plugins/gh-sub', 'gh-sub', '0.4.0'),
+        tags: { 'v0.6.0': tagCommit },
+        branches: {
+          'v0.6.0': branchCommit,
+          [tagCommit]: shaBranchCommit,
+        },
+        zipsByCommit: {
+          [tagCommit]: subdirZip('mono', 'plugins/gh-sub', 'gh-sub', '0.6.0', tagCommit),
+          [branchCommit]: subdirZip('mono', 'plugins/gh-sub', 'gh-sub', '0.9.0', branchCommit),
+          [shaBranchCommit]: subdirZip('mono', 'plugins/gh-sub', 'gh-sub', '0.8.0', shaBranchCommit),
+        },
+      },
+    });
+    const env = makeEnv({ fetchImpl: mock.fetchImpl });
+    try {
+      await env.kernel.start();
+      const sourceUrl = 'https://github.com/acme/mono/tree/main/plugins/gh-sub';
+      assert.equal((await env.creator.importPackageFromGitHub(sourceUrl)).ok, true);
+      assert.equal((await env.creator.applyDraft({ id: 'gh-sub' })).ok, true);
+
+      const before = mock.calls.length;
+      const result = await env.creator.updateFromGithub('gh-sub');
+      assert.equal(result.ok, true);
+      assert.equal(result.updated, true);
+      assert.equal(result.version, '0.6.0');
+      const updateCalls = mock.calls.slice(before);
+      assert.ok(updateCalls.includes(`https://codeload.github.com/acme/mono/zip/${tagCommit}`));
+      assert.equal(updateCalls.includes(`https://codeload.github.com/acme/mono/zip/${branchCommit}`), false);
+      assert.equal(updateCalls.includes(`https://codeload.github.com/acme/mono/zip/${shaBranchCommit}`), false);
+      const liveVersion = (JSON.parse(fs.readFileSync(path.join(env.pluginsDir, 'gh-sub', 'plugin.json'), 'utf8')) as { version: string }).version;
+      assert.equal(liveVersion, '0.6.0');
+      assert.equal(env.kernel.db.getRegistry('gh-sub')?.sourceUrl, sourceUrl);
+    } finally {
+      await env.kernel.stop();
+    }
+  });
+
+  it('rejects downgrade and same-version packages when repo tag disagrees with plugin manifest (#1252)', async () => {
+    const tag200 = tagSha(0x200);
+    const tag150 = tagSha(0x150);
+    const mock = makeGitHubMock({
+      'acme/mono': {
+        zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
+        tags: { 'v2.0.0': tag200 },
+        zipsByCommit: {
+          [tag200]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.2.0', tag200),
+        },
+      },
+    });
+    const env = makeEnv({ fetchImpl: mock.fetchImpl });
+    try {
+      await env.kernel.start();
+      const sourceUrl = 'https://github.com/acme/mono/tree/main/plugins/gh-mono';
+      assert.equal((await env.creator.importPackageFromGitHub(sourceUrl)).ok, true);
+      assert.equal((await env.creator.applyDraft({ id: 'gh-mono' })).ok, true);
+      const regBefore = structuredClone(env.kernel.db.getRegistry('gh-mono'));
+
+      // 1. Highest tag is v2.0.0, but subdir plugin.json is 1.2.0 (< installed 1.5.0) → reject downgrade.
+      const downgrade = await env.creator.updateFromGithub('gh-mono');
+      assert.equal(downgrade.ok, false);
+      assert.equal(downgrade.updated, false);
+      assert.equal(downgrade.code, 'version_not_newer');
+      assert.equal(downgrade.backupId, undefined);
+      assert.match(downgrade.error ?? '', /仓库标签版本.*v2\.0\.0.*不一致/);
+      assert.match(downgrade.error ?? '', /不执行降级/);
+      assert.match(downgrade.error ?? '', /1\.5\.0/);
+      assert.match(downgrade.error ?? '', /1\.2\.0/);
+      assert.equal(env.kernel.getPlugin('gh-mono')?.version, '1.5.0');
+      assert.equal(env.creator.listBackups('gh-mono').length, 0);
+      assert.deepEqual(env.kernel.db.getRegistry('gh-mono'), regBefore);
+
+      // 2. Highest tag is v2.0.0, but subdir plugin.json is 1.5.0 (== installed 1.5.0) → reject.
+      mock.repos.set('acme/mono', {
+        zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
+        tags: { 'v2.0.0': tag200 },
+        zipsByCommit: { [tag200]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0', tag200) },
+      });
+      const sameMismatch = await env.creator.updateFromGithub('gh-mono');
+      assert.equal(sameMismatch.ok, false);
+      assert.equal(sameMismatch.updated, false);
+      assert.equal(sameMismatch.code, 'version_not_newer');
+      assert.equal(sameMismatch.backupId, undefined);
+      assert.match(sameMismatch.error ?? '', /仓库标签版本.*v2\.0\.0.*不一致/);
+      assert.equal(env.kernel.getPlugin('gh-mono')?.version, '1.5.0');
+      assert.equal(env.creator.listBackups('gh-mono').length, 0);
+
+      // 3. Matching tag v1.5.0 with plugin.json 1.5.0 → also reject as same version.
+      mock.repos.set('acme/mono', {
+        zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
+        tags: { 'v1.5.0': tag150 },
+        zipsByCommit: { [tag150]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0', tag150) },
+      });
+      const sameExact = await env.creator.updateFromGithub('gh-mono');
+      assert.equal(sameExact.ok, false);
+      assert.equal(sameExact.updated, false);
+      assert.equal(sameExact.code, 'version_not_newer');
+      assert.equal(sameExact.backupId, undefined);
+      assert.equal(env.creator.listBackups('gh-mono').length, 0);
+
+      // 4. Genuinely higher version (2.0.0 > 1.5.0) updates normally.
+      mock.repos.set('acme/mono', {
+        zip: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '1.5.0'),
+        tags: { 'v2.0.0': tag200 },
+        zipsByCommit: { [tag200]: subdirZip('mono', 'plugins/gh-mono', 'gh-mono', '2.0.0', tag200) },
+      });
+      const upgraded = await env.creator.updateFromGithub('gh-mono');
+      assert.equal(upgraded.ok, true);
+      assert.equal(upgraded.updated, true);
+      assert.equal(upgraded.version, '2.0.0');
+      assert.ok(upgraded.backupId);
+      assert.equal(env.kernel.getPlugin('gh-mono')?.version, '2.0.0');
+      assert.equal(env.creator.listBackups('gh-mono').length, 1);
     } finally {
       await env.kernel.stop();
     }

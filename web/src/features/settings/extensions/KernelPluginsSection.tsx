@@ -44,6 +44,7 @@ interface KernelPluginsSectionProps {
 export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots = [] }) => {
   const { t } = useI18n();
   const [plugins, setPlugins] = useState<KernelPluginView[]>([]);
+  const pluginsRef = useRef<KernelPluginView[]>([]);
   const [services, setServices] = useState<KernelServiceSummary[]>([]);
   const [safeMode, setSafeMode] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -111,6 +112,7 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
 
   const applySnapshot = useCallback(
     (nextPlugins: KernelPluginView[], nextServices: KernelServiceSummary[], nextSafe?: boolean) => {
+      pluginsRef.current = nextPlugins;
       setPlugins(nextPlugins);
       setServices(nextServices);
       if (nextSafe !== undefined) setSafeMode(nextSafe);
@@ -514,7 +516,19 @@ export const KernelPluginsSection: React.FC<KernelPluginsSectionProps> = ({ bots
       const reportFailure = async (errOrResult: unknown) => {
         const messages = describePackageError(errOrResult, t('kplug.updateFromGithubFail'));
         if (hasApplyBackup(errOrResult)) messages.push(t('kplug.updateFailedRollbackHint'));
-        await load({ refreshExpandedBackups: true, skipUpdateCheck: true });
+        const prevVersion = pluginsRef.current.find((p) => p.id === id)?.version;
+        const nextPlugins = await load({ refreshExpandedBackups: true, skipUpdateCheck: true });
+        const refreshedVersion = nextPlugins?.find((p) => p.id === id)?.version;
+        if (refreshedVersion !== undefined && refreshedVersion !== prevVersion) {
+          // 文件已换成新版但加载/打包失败：失效该插件旧检查结果并取消在途旧请求，避免继续提示同版本可更新。
+          updateCheckSeqRef.current += 1;
+          setUpdatesById((prev) => {
+            if (!(id in prev)) return prev;
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
         setError(messages.join('; '));
       };
       try {

@@ -297,11 +297,17 @@ export function parseGitUploadPackRefs(body: Buffer): GitHubRefMap {
   };
 }
 
+export interface GitHubResolvedTarget {
+  ref: string;
+  commit: string;
+  subdir?: string;
+}
+
 /** Resolve target ref, commit SHA, and optional subdir using longest-prefix match over branches/tags. */
 export function resolveGitHubTarget(
   treeSegments: readonly string[] | undefined,
   refs: GitHubRefMap,
-): { ref: string; commit: string; subdir?: string } {
+): GitHubResolvedTarget {
   if (!treeSegments || treeSegments.length === 0) {
     if (refs.defaultBranch) {
       const commit = refs.branches.get(refs.defaultBranch);
@@ -527,18 +533,17 @@ export async function fetchGitHubPluginRefs(
 }
 
 /**
- * Resolve refs via git smart HTTP (no GitHub REST API quota, no credentials)
- * and download the exact commit zip archive from `codeload.github.com`.
+ * Download the exact commit zip archive from `codeload.github.com` for an already-resolved target.
+ * Lets callers pin a selected tag commit directly without re-running branch-first ref matching.
  */
-export async function fetchGitHubPluginArchive(
-  rawUrl: string,
+export async function downloadGitHubPluginArchive(
+  parsed: ParsedGitHubUrl,
+  target: GitHubResolvedTarget,
   options: FetchGitHubPluginOptions = {},
 ): Promise<FetchedGitHubPluginArchive> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_GITHUB_FETCH_TIMEOUT_MS;
   const maxArchiveBytes = options.maxArchiveBytes ?? MAX_GITHUB_ARCHIVE_BYTES;
-  const { parsed, refs } = await fetchGitHubPluginRefs(rawUrl, options);
-  const target = resolveGitHubTarget(parsed.treeSegments, refs);
 
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -591,4 +596,17 @@ export async function fetchGitHubPluginArchive(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Resolve refs via git smart HTTP (no GitHub REST API quota, no credentials)
+ * and download the exact commit zip archive from `codeload.github.com`.
+ */
+export async function fetchGitHubPluginArchive(
+  rawUrl: string,
+  options: FetchGitHubPluginOptions = {},
+): Promise<FetchedGitHubPluginArchive> {
+  const { parsed, refs } = await fetchGitHubPluginRefs(rawUrl, options);
+  const target = resolveGitHubTarget(parsed.treeSegments, refs);
+  return await downloadGitHubPluginArchive(parsed, target, options);
 }
