@@ -572,3 +572,40 @@ test('保存失败时把服务端的话原样显示，且不调用 onSaved / 不
     (globalThis as unknown as Record<string, unknown>).fetch = original;
   }
 });
+
+test('新建与 follow_policy 编辑仅展示 3 档引擎权限上限；旧版模式保留并展示迁移提示', async () => {
+  const optionValues = (root: any): string[] => {
+    const select = root.findAllByType('select').find((el: any) => el.props.id === 'acp-perm');
+    assert.ok(select, '应当找到 acp-perm select');
+    return select.findAllByType('option').map((opt: any) => String(opt.props.value));
+  };
+
+  await mountModal({ configuredIds: ALL_PRESETS_CONFIGURED }, async ({ root }) => {
+    assert.deepEqual(optionValues(root), ['follow_policy', 'read_only', 'deny_all']);
+  });
+
+  await mountModal({ agent: { ...EDIT_AGENT, permissionMode: 'follow_policy' } }, async ({ root }) => {
+    assert.deepEqual(optionValues(root), ['follow_policy', 'read_only', 'deny_all']);
+  });
+
+  const restoreFetch = installFetchRecorder();
+  try {
+    await mountModal({ agent: { ...EDIT_AGENT, permissionMode: 'workspace_edits' } }, async ({ root }) => {
+      assert.deepEqual(optionValues(root), [
+        'follow_policy',
+        'read_only',
+        'deny_all',
+        'workspace_edits',
+      ]);
+      assert.ok(
+        root.findAllByType('p').some((p: any) => /旧版全局覆写档位/.test(textOf(p))),
+        '旧版模式应展示迁移提示',
+      );
+      await submitForm(root);
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].body.permissionMode, 'workspace_edits');
+    });
+  } finally {
+    restoreFetch();
+  }
+});

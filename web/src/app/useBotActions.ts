@@ -271,7 +271,13 @@ export function useBotActions(params: {
       setBots((prev) =>
         prev.map((b) =>
           b.id === botId
-            ? { ...b, ...updated, sortOrder: updated.sortOrder, pinnedOrder: updated.pinnedOrder }
+            ? {
+                ...b,
+                ...updated,
+                security: updated.security,
+                sortOrder: updated.sortOrder,
+                pinnedOrder: updated.pinnedOrder,
+              }
             : b,
         ),
       );

@@ -10,6 +10,10 @@ import {
   ACP_AUTH_REQUIRED_MESSAGE,
   loadAcpConfig,
 } from '../../../domain/acp-config.js';
+import {
+  computeAcpLaunchPermissionKey,
+  resolveEffectiveAcpLaunchPermissionMode,
+} from '../bundled-command.js';
 import type { ProbeSummary } from '../probe-cache.js';
 import {
   resolveWorkingDir,
@@ -80,12 +84,19 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
 
     const cwd = resolveWorkingDir(input.cwd || config.cwd);
     const timeoutSec = resolvePromptTimeoutSec(input.timeoutSec, config.timeoutSec);
+    const configuredPermissionMode = config.permissionMode ?? 'follow_policy';
+    const launchPermissionMode = resolveEffectiveAcpLaunchPermissionMode(
+      configuredPermissionMode,
+      input.effectiveSecurityPreset,
+      { hasTightenedRules: input.hasTightenedSecurityRules },
+    );
+    const launchPermissionKey = computeAcpLaunchPermissionKey(config, launchPermissionMode);
     input.onActivity?.();
     const existingWarm = input.sessionId
       ? state.pool.get(state.pool.warmKey(input.agentId, input.sessionId, input.sessionScope))
       : undefined;
 
-    if (existingWarm && state.pool.isReusable(existingWarm, cwd)) {
+    if (existingWarm && state.pool.isReusable(existingWarm, cwd, launchPermissionKey)) {
       input.onSessionId?.(input.sessionId!);
       return await state.pool.enqueue(existingWarm, () =>
         executePromptTurn(state, existingWarm, config, input, timeoutSec),
@@ -99,6 +110,7 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
     let entryRef: WarmSessionEntry | undefined;
     const spawnOptions: Omit<Parameters<typeof spawnAndInitializeProcess>[1], 'clientVersion'> = {
       cwd,
+      launchPermissionMode,
       signal: input.signal,
       timeoutMs: state.probeTimeoutMs,
       onUpdate: (notification) => {
@@ -253,7 +265,8 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
         lastUsedAt: state.now(),
         tail: Promise.resolve(),
-        permissionMode: config.permissionMode ?? 'follow_policy',
+        permissionMode: configuredPermissionMode,
+        launchPermissionKey,
       };
       entryRef = entry;
       await state.pool.register(key, entry);

@@ -47,6 +47,7 @@ import type {
   ModelInfo,
   PagedWorkList,
   ScheduledTask,
+  SecurityPolicy,
   SubagentRun,
   ThreadEntry,
   Topic,
@@ -63,6 +64,11 @@ export const DEFAULT_COMPACTION: CompactionPolicy = {
   backgroundTokens: 32768,
 };
 
+export const DEFAULT_SECURITY_POLICY: SecurityPolicy = {
+  preset: 'standard',
+  backgroundApproval: 'auto_allow',
+};
+
 export interface SessionSlice {
   bots: BotConfig[];
   groups: BotGroup[];
@@ -72,6 +78,7 @@ export interface SessionSlice {
   version: string;
   compaction: CompactionPolicy;
   globalSettings: Record<string, unknown>;
+  globalSecurityPolicy: SecurityPolicy;
   activeBotId: string | null;
   acpAgents: AcpAgentStatus[];
   sseReconnectSeq: number;
@@ -171,6 +178,7 @@ export const INITIAL_STATE: AppState = {
     version: '',
     compaction: DEFAULT_COMPACTION,
     globalSettings: {},
+    globalSecurityPolicy: DEFAULT_SECURITY_POLICY,
     activeBotId: null,
     acpAgents: [],
     sseReconnectSeq: 0,

@@ -62,6 +62,7 @@ interface ComposerProps {
   /** 待发附件列表与模型选择器由 ChatArea 渲染后插进来：它们的状态不搬进本组件，输入时也就不会重渲染。 */
   attachments?: React.ReactNode;
   modelSelector?: React.ReactNode;
+  securitySelector?: React.ReactNode;
   /**
    * 当前数据目录里有没有可用模型（`/api/models` 为空）。`false` 时：不发请求，输入区上方给一张引导卡（G-14，
    * D152）。默认 `true`：没传就等于「不知道」，行为与以前一致，不拿一个未确认的前提砸掉正常发送。
@@ -111,6 +112,7 @@ export const Composer: React.FC<ComposerProps> = ({
   onAbort,
   attachments,
   modelSelector,
+  securitySelector,
   modelsAvailable = true,
   onOpenProviders,
   onSlashNewTopic,
@@ -357,9 +359,10 @@ export const Composer: React.FC<ComposerProps> = ({
         </div>
 
         <div data-composer-toolbar="" className="flex items-center justify-between pt-1.5 border-t border-[var(--border-subtle)] mt-1 pl-1 gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             <ComposerAttachMenu draftKey={draftKey} onFiles={onFiles} onPickError={onPickError} />
             {modelSelector}
+            {securitySelector}
           </div>
 
           <ComposerActionButtons

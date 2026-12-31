@@ -106,6 +106,7 @@ export async function spawnAndInitialize(
     options: {
       cwd?: string;
       permissionMode?: AcpPermissionMode;
+      launchPermissionMode?: AcpPermissionMode;
       onUpdate?: (notification: SessionNotification) => void;
       onCustomNotification?: (method: string, params: unknown) => void;
       onPermissionRequest?: (sessionId: string) => void;
