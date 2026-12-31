@@ -21,13 +21,22 @@ export {
 } from '../bundled-command.js';
 
 export {
+  ACP_QUOTA_STATUS_METHOD,
+  ACP_QUOTA_UNSUPPORTED_MESSAGE,
   AcpClientError,
   resolveThinkingValue,
   selectPermissionOutcome,
   supportsAcpUsageCli,
+  supportsQuotaStatus,
   buildUsageCommandArgs,
   parseAcpUsageJson,
 } from '../protocol-options.js';
+
+export {
+  mapQuotaStatusResponse,
+  mapQuotaWindow,
+  redactQuotaText,
+} from '../quota-status.js';
 
 export {
   flushAcpProbeCache,

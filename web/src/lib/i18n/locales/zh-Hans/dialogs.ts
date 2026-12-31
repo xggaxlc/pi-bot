@@ -20,6 +20,7 @@ export const zhHansDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.eb.stopAll': '停止确认弹窗加载异常',
 
   'dialogs.acpQuota.failed': '查询订阅额度失败',
+  'dialogs.acpQuota.unsupported': '当前智能体版本不支持订阅额度查询，请升级后再试',
   'dialogs.acpQuota.win5h': '5 小时剩余',
   'dialogs.acpQuota.winWeekly': '每周剩余',
   'dialogs.acpQuota.resetSoon': '即将刷新',
