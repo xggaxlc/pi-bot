@@ -1,11 +1,15 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation } from '@earendil-works/pi-durable';
 import type { BackgroundJobRecord, BackgroundJobStatus } from '../../contracts/background-jobs.js';
 import type { BotDb } from '../../db.js';
 import { redactWithNeedles } from '../../domain/secrets.js';
 import type { DomainStore } from '../../domain/store.js';
+import type { BotConfig } from '../../domain/types.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { neutralizeIdentityPrefixes, sanitizeXmlAttr, wrapExternal } from '../../security/external-content.js';
+import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
+import { sessionKindOfTaskId } from '../acp/direct-chat/shared.js';
 import { isLocalEnvId } from '../conversation-env.js';
 import { isUnknownConversation } from '../delete-cascade.js';
 import { bgJobDoneRequestId } from '../work-ids.js';
@@ -63,15 +67,27 @@ export async function deliverBackgroundJobCompletion(
     now: () => number;
     isStopping: () => boolean;
     bgJobsDir?: string;
+    deliverAcpBgJobDone?: (input: {
+      conversation: Conversation;
+      conversationId: string;
+      bot: BotConfig;
+      modelPrompt: string;
+      displayText: string;
+      sessionKind: AcpBridgeSessionKind;
+      deferredEntry?: { kind: string; requestId?: string; data: JsonValue };
+    }) => void | Promise<void>;
   },
   job: BackgroundJobRecord,
 ): Promise<void> {
   if (deps.isStopping()) return;
   const fresh = deps.db.getBackgroundJob(job.id) ?? job;
   if (!fresh.notifyOnExit) return;
+  if (fresh.status === 'cancelled') return;
   if (fresh.daemon && fresh.status !== 'failed' && fresh.status !== 'timeout') return;
   if (fresh.notifiedAt !== null) return;
-  if (!deps.store.getBot(fresh.botId)) return;
+  if (deps.db.hasAcpPendingWake('bg_job', fresh.id)) return;
+  const bot = deps.store.getBot(fresh.botId);
+  if (!bot) return;
 
   let conversation: Conversation | undefined;
   try {
@@ -109,8 +125,12 @@ export async function deliverBackgroundJobCompletion(
 
   deps.subscribe(fresh.conversationId);
   await deps.refreshBeforeDispatch(fresh.conversationId);
-  // Re-check after refresh: the work-order may have ended while we were waiting to dispatch.
+  // Re-check after refresh: the work-order may have ended or a pending wake may have been recorded.
   if (!canDeliverToThread()) return;
+  const latest = deps.db.getBackgroundJob(fresh.id) ?? fresh;
+  if (latest.notifiedAt !== null || deps.db.hasAcpPendingWake('bg_job', latest.id)) return;
+  const latestBot = deps.store.getBot(latest.botId);
+  if (!latestBot) return;
 
   const isRemote = !isLocalEnvId(fresh.envId);
   const isAcp = fresh.kind === 'acp';
@@ -170,29 +190,62 @@ export async function deliverBackgroundJobCompletion(
         },
       });
 
+  const requestId = bgJobDoneRequestId(fresh.id);
+  const entryData = {
+    jobId: fresh.id,
+    kind: fresh.kind,
+    label: fresh.label,
+    command: fresh.command,
+    status: fresh.status,
+    exitCode: fresh.exitCode,
+    durationMs,
+    envId: fresh.envId,
+    acpAgent: fresh.acpAgent,
+    acpSessionId: fresh.acpSessionId,
+    summary,
+    wake: true,
+    at: deps.now(),
+  };
+
+  // Select channel at delivery time so native->ACP switches during execution route through ACP.
+  if (latestBot.acpAgentId?.trim() && deps.deliverAcpBgJobDone) {
+    const existing =
+      typeof conversation.commit === 'function'
+        ? await conversation.commit(async (tx) => tx.submissionByRequest(conversation.id, requestId), bgCtx)
+        : undefined;
+    if (existing?.entry !== undefined) {
+      deps.db.deleteAcpPendingWakeBySource('bg_job', fresh.id);
+    } else {
+      const sessionKind: AcpBridgeSessionKind =
+        threadDoc?.kind === 'task' ? sessionKindOfTaskId(taskId ?? '') : 'dm';
+      await deps.deliverAcpBgJobDone({
+        conversation,
+        conversationId: fresh.conversationId,
+        bot: latestBot,
+        modelPrompt: content,
+        displayText: summary,
+        sessionKind,
+        deferredEntry: {
+          kind: 'app.bg-job-done',
+          requestId,
+          data: entryData,
+        },
+      });
+    }
+    if (deps.db.hasAcpPendingWake('bg_job', fresh.id)) return;
+    deps.db.markBackgroundJobNotified(fresh.id, deps.now());
+    return;
+  }
+
   await conversation.submit(
     {
       type: 'input',
       whenBusy: 'followUp',
-      requestId: bgJobDoneRequestId(fresh.id),
+      requestId,
       content,
       entry: {
         kind: 'app.bg-job-done',
-        data: {
-          jobId: fresh.id,
-          kind: fresh.kind,
-          label: fresh.label,
-          command: fresh.command,
-          status: fresh.status,
-          exitCode: fresh.exitCode,
-          durationMs,
-          envId: fresh.envId,
-          acpAgent: fresh.acpAgent,
-          acpSessionId: fresh.acpSessionId,
-          summary,
-          wake: true,
-          at: deps.now(),
-        },
+        data: entryData,
       },
     },
     bgCtx,

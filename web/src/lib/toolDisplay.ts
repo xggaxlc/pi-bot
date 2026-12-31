@@ -26,7 +26,7 @@ export type ToolInputView =
       entries: Array<{ key: string; value: string; multiline?: boolean }>;
     };
 
-const SHELL_TOOL_NAMES = new Set(['bash', 'powershell', 'remote_bash']);
+const SHELL_TOOL_NAMES = new Set(['bash', 'powershell', 'remote_bash', 'bg_job_start']);
 
 export function isShellToolName(toolName?: string): boolean {
   return Boolean(toolName && SHELL_TOOL_NAMES.has(toolName));

@@ -15,6 +15,7 @@ import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from './sched
 import type { MemoryScope, MemoryStore, MemoryView } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
 import type { Decision } from '../domain/security.js';
+import type { TodosDoc } from '../domain/docs.js';
 import type { Skill, SkillFileListing, SkillFileReadResult, SkillReadResult } from '../domain/skills.js';
 import type { SkillSaveInput, SkillSaveResult } from '../domain/skill-save.js';
 import type { SkillPromoteInput, SkillPromoteResult } from '../domain/skill-promote.js';
@@ -407,6 +408,7 @@ export interface PluginServices {
     conversationId: string;
   }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }>;
   listFollowUps(input: { conversationId: string; status?: FollowUpStatus }): FollowUpRecord[];
+  snapshotTodos?(conversationId: string): Promise<TodosDoc | undefined>;
 
   // ------------------------------------------------------- background jobs
   startBackgroundJob?(input: StartBackgroundJobInput): Promise<StartBackgroundJobResult>;

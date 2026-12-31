@@ -10,6 +10,7 @@ export const zhHansChatTools = {
   'chat.tool.remoteGrep': "搜索远程代码",
   'chat.tool.remoteGlob': "查找远程文件",
   'chat.tool.secretBash': "执行托管凭据命令",
+  'chat.tool.bgJobStart': "启动后台命令",
   'chat.tool.bgJobList': "查看后台命令",
   'chat.tool.bgJobLogs': "查看后台日志",
   'chat.tool.bgJobStop': "终止后台命令",

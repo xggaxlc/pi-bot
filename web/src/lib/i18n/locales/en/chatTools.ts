@@ -10,6 +10,7 @@ export const enChatTools = {
   'chat.tool.remoteGrep': "Search Remote Code",
   'chat.tool.remoteGlob': "Find Remote Files",
   'chat.tool.secretBash': "Run Managed Secret Command",
+  'chat.tool.bgJobStart': "Start Background Command",
   'chat.tool.bgJobList': "List Background Jobs",
   'chat.tool.bgJobLogs': "View Background Logs",
   'chat.tool.bgJobStop': "Stop Background Job",

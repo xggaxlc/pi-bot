@@ -148,7 +148,7 @@ function dispatch(
 test('1. buildToolDefinitions 在 Swarm 工具（固定顺序）之后追加浏览器扩展与高优先级平台工具，schema 对齐原生插件', () => {
   const defs = buildToolDefinitions();
   const names = defs.map((d) => d.name);
-  assert.equal(names.length, 64);
+  assert.equal(names.length, 71);
   assert.deepEqual(names.slice(25, 29), [...SWARM_TOOL_NAMES]);
   assert.equal(names.slice(29, 46).every((name) => name.startsWith('browser_')), true);
   assert.deepEqual(names.slice(46), [
@@ -170,6 +170,13 @@ test('1. buildToolDefinitions 在 Swarm 工具（固定顺序）之后追加浏�
     'remote_write',
     'remote_grep',
     'remote_glob',
+    'bg_job_start',
+    'bg_job_list',
+    'bg_job_logs',
+    'bg_job_stop',
+    'todo_write',
+    'todo_update',
+    'todo_read',
   ]);
   assert.equal(names.includes('browser_eval'), false);
   assert.equal(new Set(names).size, names.length, '工具名不能重复');

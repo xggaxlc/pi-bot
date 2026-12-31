@@ -1,4 +1,5 @@
 import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
+import { buildBackgroundJobToolDefinitions } from './background-jobs.js';
 import { buildBrowserToolDefinitions } from './browser.js';
 import { buildFollowUpToolDefinitions } from './followups.js';
 import { buildPlatformMcpToolDefinitions } from './mcp.js';
@@ -15,6 +16,7 @@ import { buildRoutineToolDefinitions } from './routines.js';
 import { buildSecretsToolDefinitions } from './secrets.js';
 import { buildSkillsToolDefinitions } from './skills.js';
 import { buildSwarmToolDefinitions } from './swarm.js';
+import { buildTodoToolDefinitions } from './todos.js';
 import {
   assignTaskToolDefinition,
   cancelSubagentToolDefinition,
@@ -50,5 +52,7 @@ export function buildToolDefinitions(
     ...buildPlatformMcpToolDefinitions(),
     ...buildPlatformAdminToolDefinitions(),
     ...buildRemoteFileToolDefinitions(),
+    ...buildBackgroundJobToolDefinitions(),
+    ...buildTodoToolDefinitions(),
   ];
 }

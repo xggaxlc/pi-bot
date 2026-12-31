@@ -287,7 +287,7 @@ export function formatApprovalResumePrompt(batch: ApprovalRequest[]): string {
 /** 进「隔离凭据目录」硬规则的文件读 / 写 / shell 工具集合。`remote` 会话不按本机判，先在调用方筛掉。 */
 export const FS_READ_TOOLS: ReadonlySet<string> = new Set(['read', 'list_dir', 'grep', 'glob']);
 export const FS_WRITE_TOOLS: ReadonlySet<string> = new Set(['write', 'edit']);
-export const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'powershell', 'secret_bash']);
+export const SHELL_TOOLS: ReadonlySet<string> = new Set(['bash', 'powershell', 'secret_bash', 'bg_job_start']);
 
 /** 命中凭据目录之后要返回的 deny（能力 + 模型看到的那句话）。 */
 export interface SecretsRefusal {
@@ -335,7 +335,15 @@ export function protectedSecretsRefusal(
   kernelToolPathArgs?: KernelToolPathLookup,
 ): SecretsRefusal | undefined {
   if (SHELL_TOOLS.has(tool)) {
-    const hit = findProtectedSecretsInCommand(root, typeof args.command === 'string' ? args.command : '');
+    const rawCwd = tool === 'bg_job_start' && typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : '';
+    if (rawCwd && isProtectedSecretsTarget(root, rawCwd)) {
+      return {
+        capability: 'shell.dangerous',
+        refused: `策略禁止在 shell 命令里访问隔离凭据存储目录（secrets）：${rawCwd.slice(0, 160)}`,
+      };
+    }
+    const commandRoot = rawCwd ? expandToolPath(root, rawCwd) : root;
+    const hit = findProtectedSecretsInCommand(commandRoot, typeof args.command === 'string' ? args.command : '');
     if (!hit) return undefined;
     return {
       capability: 'shell.dangerous',

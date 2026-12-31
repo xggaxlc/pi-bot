@@ -1,3 +1,4 @@
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Conversation } from '@earendil-works/pi-durable';
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env';
 import { randomBytes } from 'node:crypto';
@@ -8,6 +9,8 @@ import type {
 } from '../../contracts/background-jobs.js';
 import type { BotDb } from '../../db.js';
 import type { DomainStore } from '../../domain/store.js';
+import type { BotConfig } from '../../domain/types.js';
+import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { EnvironmentsPool } from '../environments-pool.js';
 import type { LocalBackgroundShellResolution } from './local-exec.js';
 import type { JobLogWriter } from './log-writer.js';
@@ -140,6 +143,15 @@ export interface BackgroundJobServiceDeps {
   refreshBeforeDispatch: (conversationId: string) => Promise<void>;
   onChanged?: (payload: BackgroundJobEventPayload) => void;
   now?: () => number;
+  deliverAcpBgJobDone?: (input: {
+    conversation: Conversation;
+    conversationId: string;
+    bot: BotConfig;
+    modelPrompt: string;
+    displayText: string;
+    sessionKind: AcpBridgeSessionKind;
+    deferredEntry?: { kind: string; requestId?: string; data: JsonValue };
+  }) => void | Promise<void>;
   /** Test seam: override execution environment construction. */
   envFactory?: (input: { envId: string; cwd: string; isRemoteTool: boolean }) => ExecutionEnv;
   /**

@@ -9,6 +9,7 @@ import type { Harness } from '@earendil-works/pi-durable';
 import type { BotDb } from '../db.js';
 import type { PluginMeta } from '../domain/plugins.js';
 import { BotDeletionConflictError, type DomainStore } from '../domain/store.js';
+import { AppTodos } from '../domain/docs.js';
 import { createLogger } from '../log.js';
 import { botDirLockers, lockedMessageForTool } from './delete-lockers/service.js';
 import { prepareBotDirForDelete } from './delete-lockers/release.js';
@@ -257,6 +258,8 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     scheduleFollowUp: (input) => deps.followUps.scheduleFollowUp(input),
     cancelFollowUp: (input) => deps.followUps.cancelFollowUp(input),
     listFollowUps: (input) => deps.followUps.listFollowUps(input),
+    snapshotTodos: (conversationId) =>
+      deps.harness().snapshot(AppTodos, conversationIdOf(conversationId), ctx),
     ...(deps.backgroundJobs
       ? {
           startBackgroundJob: (input) => deps.backgroundJobs!.startJob(input),
