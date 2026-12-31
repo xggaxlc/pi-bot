@@ -54,6 +54,7 @@ const ALIASES = new Set([
   'acp_switch_mode',
   // 只经 ACP 平台 MCP 桥暴露、不在原生注册表里的工具（#977）。
   'secret_bash',
+  'bg_job_start',
   'platform_mcp_list',
   'platform_mcp_call',
 ]);
@@ -138,4 +139,12 @@ test('acp_compact 在标签表与三语词典中均已注册', () => {
   assert.equal(zhHansChatTools['chat.tool.acpCompact'], '压缩上下文');
   assert.equal(zhHantChatTools['chat.tool.acpCompact'], '壓縮上下文');
   assert.equal(enChatTools['chat.tool.acpCompact'], 'Compact Context');
+});
+
+test('bg_job_start 在标签表与三语词典中均已注册', () => {
+  assert.equal(TOOL_LABELS['bg_job_start'], '启动后台命令');
+  assert.equal(getToolLabel('bg_job_start'), '启动后台命令');
+  assert.equal(zhHansChatTools['chat.tool.bgJobStart'], '启动后台命令');
+  assert.equal(zhHantChatTools['chat.tool.bgJobStart'], '啟動背景指令');
+  assert.equal(enChatTools['chat.tool.bgJobStart'], 'Start Background Command');
 });

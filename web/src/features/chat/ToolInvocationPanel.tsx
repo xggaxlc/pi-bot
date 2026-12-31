@@ -21,6 +21,7 @@ export function ToolStepIcon({ toolName }: { toolName?: string }) {
     case 'bash':
     case 'powershell':
     case 'remote_bash':
+    case 'bg_job_start':
       return <Terminal className="w-3.5 h-3.5 text-[var(--text-muted)] flex-shrink-0" />;
     case 'read':
     case 'read_file':
