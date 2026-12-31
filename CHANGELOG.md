@@ -1,5 +1,21 @@
 
 
+## v0.57.3 — 2027-01-01
+
+### 更新内容
+
+- 统一全站下拉框样式：修好 ACP 编辑弹窗高级设置里下拉箭头贴着边框的问题，全站与插件里的下拉都改用同一套样式（箭头位置、尺寸、聚焦样式一致），长选项不再把页面撑出横向滚动
+- 手机端顶栏与侧栏 Bot 头像垂直居中修正，顺带修好侧栏状态圆点悬空、窄轨按钮被撑成长方形的问题
+- 任务/分身详情弹窗顶部改版：头像与 Bot 名字同一行，状态、模型/思考等级、上下文用量、任务号等信息另起整行铺满、不再缩进
+- 跨版本插件重载更稳：页面未刷新而插件已更新时，缺新共享组件的插件会提前报错并在页面提示刷新（不会自动刷新）；只用到旧组件的插件不受影响，继续正常加载
+
+- fix(web): vertically center mobile chat header bot avatar (#1257)
+- fix(web): align handoff dialog avatar on title row and span metadata full width (#1258)
+- fix(web): unify all select controls onto shared ui/Select (#1259)
+- feat(plugins): unify kernel-plugin selects via pi-bot/client Select (#1260)
+- fix(plugins): detect stale host shared exports and prompt manual refresh (#1262)
+- fix(plugins): validate shared module exports per used binding (#1264)
+
 ## v0.57.2 — 2026-12-31
 
 ### 更新内容
