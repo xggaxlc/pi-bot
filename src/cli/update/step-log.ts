@@ -213,7 +213,7 @@ export interface UpgradeTracker {
   progress(step: UpgradeStepName, message: string, options?: { keepStart?: boolean }): number;
   beginBackgroundStep(step: UpgradeStepName, message: string, startedAt?: number): void;
   finishBackgroundStep(step: UpgradeStepName): void;
-  addStep(step: string, ok: boolean, message: string, timing?: Partial<StepTiming>): void;
+  addStep(step: string, ok: boolean, message: string, timing?: Partial<StepTiming> & { keepRunning?: boolean }): void;
   updateLatestStepMessage(step: string, message: string): void;
   withHeartbeat<T>(run: () => Promise<T>): Promise<T>;
   setLogFile(basename: string): void;
@@ -330,7 +330,12 @@ export function createUpgradeTracker(options: UpgradeTrackerOptions): UpgradeTra
     persist();
   };
 
-  const addStep = (step: string, ok: boolean, message: string, timing: Partial<StepTiming> = {}): void => {
+  const addStep = (
+    step: string,
+    ok: boolean,
+    message: string,
+    timing: Partial<StepTiming> & { keepRunning?: boolean } = {},
+  ): void => {
     const finished = timing.finishedAt ?? now();
     const started = timing.startedAt ?? stepStarts.get(step) ?? finished;
     const durationMs = timing.durationMs ?? Math.max(0, finished - started);
@@ -342,10 +347,12 @@ export function createUpgradeTracker(options: UpgradeTrackerOptions): UpgradeTra
       finishedAt: finished,
       durationMs,
     });
-    if (step === 'verify' || report.current === step) {
-      removeRunningStep(step);
+    if (!timing.keepRunning) {
+      if (step === 'verify' || report.current === step) {
+        removeRunningStep(step);
+      }
+      stepStarts.delete(step);
     }
-    stepStarts.delete(step);
     logLine(`[${step}] ${ok ? 'OK' : 'FAIL'} (${formatLogDuration(durationMs)}) ${message}`);
     persist();
   };

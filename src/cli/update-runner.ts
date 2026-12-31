@@ -73,6 +73,49 @@ export function copyDirSync(src: string, dest: string): void {
 }
 
 /**
+ * Sync built frontend static assets (`public/assets` and `public/index.html`) from `targetDir` to `liveDir`.
+ * Skips when `liveDir/public` is a symlink (even if dangling). Throws on copy errors or when `requireIndex`
+ * is set and `targetDir/public/index.html` is missing.
+ */
+export function syncPublicAssets(
+  targetDir: string,
+  liveDir: string,
+  options: { requireIndex?: boolean } = {},
+): { skippedSymlink: boolean } {
+  const livePublic = path.join(liveDir, 'public');
+  let isPublicSymlink = false;
+  try {
+    isPublicSymlink = fs.lstatSync(livePublic).isSymbolicLink();
+  } catch {
+    isPublicSymlink = false;
+  }
+  if (isPublicSymlink) return { skippedSymlink: true };
+
+  const srcAssets = path.join(targetDir, 'public/assets');
+  const destAssets = path.join(livePublic, 'assets');
+  const srcIndex = path.join(targetDir, 'public/index.html');
+  const destIndex = path.join(livePublic, 'index.html');
+  const hasSrcIndex = fs.existsSync(srcIndex);
+  if (options.requireIndex && !hasSrcIndex) {
+    throw new Error('重建后的 public/index.html 不存在，无法同步回部署目录');
+  }
+
+  if (fs.existsSync(srcAssets)) {
+    if (fs.existsSync(destAssets)) {
+      fs.rmSync(destAssets, { recursive: true, force: true });
+    }
+    copyDirSync(srcAssets, destAssets);
+  } else if (hasSrcIndex && fs.existsSync(destAssets)) {
+    fs.rmSync(destAssets, { recursive: true, force: true });
+  }
+  if (hasSrcIndex) {
+    fs.mkdirSync(livePublic, { recursive: true });
+    fs.copyFileSync(srcIndex, destIndex);
+  }
+  return { skippedSymlink: false };
+}
+
+/**
  * Check if systemd-run is available on Linux systems.
  */
 export function hasSystemdRun(): boolean {
@@ -380,8 +423,23 @@ export async function executeUpgradeRollback(params: ExecuteRollbackParams): Pro
   // to a version that is no longer installed, and restarting the service does not rebuild them.
   if (params.rebuildWeb) {
     const res = await command('npm', ['run', 'build:web'], targetDir);
-    if (res.code !== 0) problems.push(`回滚后重新编译前端失败: ${res.stderr || res.stdout}`);
-    else notes.push('已按回滚后的代码重新编译前端静态资源');
+    if (res.code !== 0) {
+      problems.push(`回滚后重新编译前端失败: ${res.stderr || res.stdout}`);
+    } else {
+      notes.push('已按回滚后的代码重新编译前端静态资源');
+      if (!isSingleDir) {
+        try {
+          const synced = syncPublicAssets(targetDir, liveDir, { requireIndex: true });
+          if (synced.skippedSymlink) {
+            notes.push(`部署目录 ${liveDir}/public 是符号链接，无需同步前端静态资源`);
+          } else {
+            notes.push(`已将回滚后的前端静态资源同步回部署目录 ${liveDir}`);
+          }
+        } catch (error) {
+          problems.push(`回滚后同步前端静态资源到部署目录 ${liveDir} 失败: ${messageOf(error)}`);
+        }
+      }
+    }
   }
 
   // The database files must not be swapped under a live process, and a stale `-wal` next to a

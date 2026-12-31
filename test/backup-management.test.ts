@@ -259,7 +259,7 @@ test('空间不够时从最旧完整备份删：各类型至少留最近一份�
   writeSizedFile(path.join(importDir, 'manifest.json'), 100);
   fs.writeFileSync(path.join(dataDir, 'backups', 'my-notes.txt'), 'keep me');
 
-  // 可用 200 MiB，需要 1 GiB（1024 MiB）→ 删 d0 后 600 MiB 不够、再删 u0 后 1000 MiB 仍不够、再删 d1 后 1400 MiB 够，随即停手。
+  // 可用 200 MiB，需要 1 GiB（1024 MiB）→ 无已校验标记时 u0/u1/u2 来历不明不自动删；只按最旧顺序删每日备份 d0 → d1 → d2（共 1200 MiB），达 1400 MiB 后停手。
   const decision = await prepareDailyBackupSpace({
     dataDir,
     targets: [],
@@ -271,23 +271,22 @@ test('空间不够时从最旧完整备份删：各类型至少留最近一份�
   assert.equal(decision.mode, 'full');
   assert.deepEqual(
     decision.removedSets.map((s) => `${s.type}:${s.timestamp}`),
-    [`daily:${d0}`, `upgrade:${u0}`, `daily:${d1}`],
-    '必须按从最旧开始的顺序删 d0 → u0 → d1，够了就停',
+    [`daily:${d0}`, `daily:${d1}`, `daily:${d2}`],
+    '无已校验标记时不自动删来历不明的升级备份，按最旧顺序删每日备份 d0 → d1 → d2，够了就停',
   );
-  assert.ok(decision.removedFiles.length >= 4);
+  assert.ok(decision.removedFiles.length >= 6);
   assert.ok(decision.removedFiles.every((f) => f.reason.includes('腾出磁盘空间') && !f.file.startsWith('/')));
 
   const dailyDir = path.join(dataDir, 'backups', 'daily');
   const backRoot = path.join(dataDir, 'backups');
-  for (const gone of [d0, u0, d1]) {
-    assert.equal(fs.existsSync(path.join(backRoot, `bot-${gone}.db`)), false, `${gone} 应被删`);
+  for (const gone of [d0, d1, d2]) {
+    assert.equal(fs.existsSync(path.join(dailyDir, `bot-${gone}.db`)), false, `daily ${gone} 应被删`);
+    assert.equal(fs.existsSync(path.join(dailyDir, `bots-${gone}.tar`)), false, `daily tar ${gone} 应被删`);
   }
-  assert.equal(fs.existsSync(path.join(dailyDir, `bot-${d0}.db`)), false);
-  assert.equal(fs.existsSync(path.join(dailyDir, `bots-${d0}.tar`)), false);
 
-  // 各类型最新一份、以及顺序更靠后的备份全部保留。
-  for (const keep of [d2, d3]) assert.equal(fs.existsSync(path.join(dailyDir, `bot-${keep}.db`)), true, `daily ${keep} 不该被删`);
-  for (const keep of [u1, u2]) assert.equal(fs.existsSync(path.join(backRoot, `bot-${keep}.db`)), true, `upgrade ${keep} 不该被删`);
+  // 每日最新一份、以及无标记来历不明的升级备份全部保留。
+  assert.equal(fs.existsSync(path.join(dailyDir, `bot-${d3}.db`)), true, `daily ${d3} 不该被删`);
+  for (const keep of [u0, u1, u2]) assert.equal(fs.existsSync(path.join(backRoot, `bot-${keep}.db`)), true, `upgrade ${keep} 不该被删`);
   // 不删孤儿半成品、导入前备份和未知文件。
   assert.equal(fs.existsSync(path.join(dailyDir, `bot-${orphanStamp}.db`)), true);
   assert.equal(fs.existsSync(importDir), true);
@@ -948,8 +947,8 @@ test('升级空间门：有已校验标记时保护标记的好备份，更新�
   assert.equal(upgradeDbExists(partialDir, uOld), false);
 });
 
-test('升级空间门：无标记时保守保护最新两份升级备份（全删候选也不够就一份不删）', async () => {
-  const dataDir = makeDir('no-marker-newest-two');
+test('升级空间门：无标记且无坏名单时保护全部来历不明的升级备份并中止（#1228）', async () => {
+  const dataDir = makeDir('no-marker-unknown-all');
   const u0 = stampAt(BASE_MS);
   const u1 = stampAt(BASE_MS + 3600_000);
   const u2 = stampAt(BASE_MS + 2 * 3600_000);
@@ -958,16 +957,71 @@ test('升级空间门：无标记时保守保护最新两份升级备份（全�
   const decision = await prepareUpgradeBackupSpace({
     dataDir,
     targets: [],
-    statfs: () => ({ bavail: 300, bsize: MB }), // 若只护最新 1 份，u0+u1 可腾出 1200 MiB 而误删 u1
+    statfs: () => ({ bavail: 300, bsize: MB }), // 若盲目按时间删 u0，会删掉来历不明、可能唯一可用的旧备份
   });
-  assert.equal(decision.ok, false, '只有 u0 可删（300+600=900 MiB < 1 GiB），应判定不够');
+  assert.equal(decision.ok, false, '无有效标记且无坏名单时不得自动删来历不明的升级备份');
   assert.equal(decision.action, 'abort');
-  assert.equal(decision.maxFreeAfterCleanup, 900 * MB);
+  assert.equal(decision.code, 'insufficient_space');
+  assert.equal(decision.maxFreeAfterCleanup, 300 * MB);
+  assert.match(decision.message, /来历不明/);
+  assert.match(decision.message, /手动清理/);
   assert.deepEqual(decision.removedSets, []);
   for (const s of [u0, u1, u2]) assert.equal(upgradeDbExists(dataDir, s), true, `无标记时 ${s} 不得被删`);
 });
 
-test('升级空间门：标记指向的备份已被用户删除或标记损坏时保护最新两份；标记不算「其它」', async () => {
+test('升级空间门：无标记 + 连续两次校验失败（#1228）：坏副本不占保护名额且优先删，仅剩来历不明备份且空间不足时中止', async () => {
+  const { UPGRADE_FAILED_MARKER_FILE, readFailedUpgradeBackupStamps, scanBackups, writeFailedUpgradeBackupStamp } =
+    await import('../src/runtime/backup-inventory.js');
+
+  const dataDir = makeDir('no-marker-two-failed');
+  const uA = stampAt(BASE_MS); // 旧的可用升级备份，无 upgrade-verified.json
+  const uB = stampAt(BASE_MS + 3600_000); // 第一次校验失败
+  const uC = stampAt(BASE_MS + 2 * 3600_000); // 第二次校验失败
+  for (const s of [uA, uB, uC]) seedUpgradeSet(dataDir, s, 300 * MB, 300 * MB); // 各 600 MiB
+  writeFailedUpgradeBackupStamp(dataDir, uB);
+  writeFailedUpgradeBackupStamp(dataDir, uC);
+  writeFailedUpgradeBackupStamp(dataDir, uB); // 重复写入应去重
+
+  assert.deepEqual([...readFailedUpgradeBackupStamps(dataDir)].sort(), [uB, uC].sort());
+
+  // 坏名单文件不应计入备份列表或「其它」。
+  const scan = scanBackups(dataDir);
+  assert.equal(scan.otherCount, 0, 'upgrade-failed.json 不能计入 otherCount');
+  assert.equal(scan.otherBytes, 0, 'upgrade-failed.json 不能计入 otherBytes');
+  assert.equal(scan.sets.length, 3);
+  assert.equal(fs.existsSync(path.join(dataDir, 'backups', UPGRADE_FAILED_MARKER_FILE)), true);
+
+  // 每份 600 MiB，剩余 500 MiB（需 1 GiB 余量）：必须优先删最旧坏副本 uB，保留 uA 与 uC。
+  const tight = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs: () => ({ bavail: 500, bsize: MB }) });
+  assert.equal(tight.ok, true, '删掉 uB 腾 600 MB 后 1100 MB >= 1 GB 应放行');
+  assert.deepEqual(tight.removedSets.map((s) => `${s.type}:${s.timestamp}`), [`upgrade:${uB}`], '必须优先删最旧坏副本 uB');
+  assert.equal(upgradeDbExists(dataDir, uA), true, '来历不明但可能唯一可用的 uA 绝不能被删');
+  assert.equal(upgradeDbExists(dataDir, uB), false);
+  assert.equal(upgradeDbExists(dataDir, uC), true);
+
+  // 继续紧到 450 MB：删掉第二个坏副本 uC 后 1050 MB >= 1 GB 放行，仍保留 uA。
+  const tighter = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs: () => ({ bavail: 450, bsize: MB }) });
+  assert.equal(tighter.ok, true);
+  assert.deepEqual(tighter.removedSets.map((s) => `${s.type}:${s.timestamp}`), [`upgrade:${uC}`]);
+  assert.equal(upgradeDbExists(dataDir, uA), true, '两次坏副本都删完后 uA 仍完整保留');
+  assert.equal(upgradeDbExists(dataDir, uC), false);
+
+  // 只剩来历不明的 uA 且空间不够：中止并报空间不足（提示手动清理），绝不删 uA。
+  const onlyUnknown = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs: () => ({ bavail: 500, bsize: MB }) });
+  assert.equal(onlyUnknown.ok, false);
+  assert.equal(onlyUnknown.action, 'abort');
+  assert.equal(onlyUnknown.code, 'insufficient_space');
+  assert.equal(onlyUnknown.maxFreeAfterCleanup, 500 * MB);
+  assert.match(onlyUnknown.message, /来历不明/);
+  assert.match(onlyUnknown.message, /手动清理/);
+  assert.equal(upgradeDbExists(dataDir, uA), true, '仅剩 uA 且空间不足时绝不能删 uA');
+
+  // 坏名单 JSON 损坏时容错为空集合，不抛错。
+  fs.writeFileSync(path.join(dataDir, 'backups', UPGRADE_FAILED_MARKER_FILE), '{broken', 'utf8');
+  assert.equal(readFailedUpgradeBackupStamps(dataDir).size, 0);
+});
+
+test('升级空间门：标记指向的备份已被用户删除或标记损坏时保护全部来历不明升级备份；标记不算「其它」', async () => {
   const dataDir = makeDir('dangling-marker');
   const u0 = stampAt(BASE_MS);
   const deletedU = stampAt(BASE_MS + 3600_000); // 曾被标记、后被用户删除的时间戳
@@ -979,8 +1033,8 @@ test('升级空间门：标记指向的备份已被用户删除或标记损坏�
 
   const statfs = () => ({ bavail: 200, bsize: MB });
   const decision = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs });
-  assert.equal(decision.ok, false, '标记失效后保护 u2、u3，只有 u0（500 MiB）可删 → 200+500=700 < 1 GiB');
-  assert.equal(decision.maxFreeAfterCleanup, 700 * MB);
+  assert.equal(decision.ok, false, '标记失效后全部升级备份来历不明，不可自动删除（maxFree=200 < 1 GiB）');
+  assert.equal(decision.maxFreeAfterCleanup, 200 * MB);
   assert.deepEqual(decision.removedSets, []);
   for (const s of [u0, u2, u3]) assert.equal(upgradeDbExists(dataDir, s), true);
 
@@ -988,6 +1042,7 @@ test('升级空间门：标记指向的备份已被用户删除或标记损坏�
   fs.writeFileSync(markerPath, '{not valid json', 'utf8');
   const corruptDecision = await prepareUpgradeBackupSpace({ dataDir, targets: [], statfs });
   assert.equal(corruptDecision.ok, false);
+  assert.equal(corruptDecision.maxFreeAfterCleanup, 200 * MB);
   assert.deepEqual(corruptDecision.removedSets, []);
 
   // 标记文件自身不计入「其它（未识别）」。
@@ -1227,4 +1282,56 @@ test('升级空间门：升级进行中时仍能清理旧的升级备份', async
   assert.equal(upgradeDbExists(dataDir, uOld), false);
   assert.equal(upgradeDbExists(dataDir, uVerified), true);
   assert.equal(fs.existsSync(path.join(dataDir, 'backups', 'daily', `bot-${d0}.db`)), true);
+});
+
+test('导入前备份目录含未知子目录时拒绝删除（#1229）：内容原样保留并提示手动清理；纯普通文件目录仍可删', async () => {
+  const dataDir = makeDir('import-unrecognized-subdir');
+  const dirtyStamp = stampAt(BASE_MS + 20 * 3600_000);
+  const dirtyDir = path.join(dataDir, 'backups', `import-${dirtyStamp}`);
+  writeSizedFile(path.join(dirtyDir, 'bot.db'), 400);
+  writeSizedFile(path.join(dirtyDir, 'manifest.json'), 100);
+  writeSizedFile(path.join(dirtyDir, 'notes', 'log.txt'), 1000);
+
+  const cleanStamp = stampAt(BASE_MS + 21 * 3600_000);
+  const cleanDir = path.join(dataDir, 'backups', `import-${cleanStamp}`);
+  writeSizedFile(path.join(cleanDir, 'bot.db'), 300);
+  writeSizedFile(path.join(cleanDir, 'manifest.json'), 80);
+
+  const beforeDirty = snapshotTree(dirtyDir);
+  const { app, del } = makeBackupsApp(dataDir, {
+    statfs: () => ({ bavail: 10, bsize: GB }),
+    isBackupRunning: () => false,
+    isUpgradeRunning: () => false,
+  });
+
+  const listBody = (await (await app.request('/api/system/backups')).json()) as {
+    backups: Array<{ type: string; timestamp: string; bytes: number; hasUnrecognized?: boolean }>;
+    otherBytes: number;
+    otherCount: number;
+  };
+  const dirtyItem = listBody.backups.find((b) => b.type === 'import' && b.timestamp === dirtyStamp);
+  const cleanItem = listBody.backups.find((b) => b.type === 'import' && b.timestamp === cleanStamp);
+  assert.ok(dirtyItem);
+  assert.ok(cleanItem);
+  assert.equal(dirtyItem!.bytes, 500, '顶层普通文件共 500 字节');
+  assert.equal(dirtyItem!.hasUnrecognized, true, '含子目录的导入备份须标注 hasUnrecognized');
+  assert.equal(cleanItem!.hasUnrecognized, undefined, '纯普通文件导入备份不标注 hasUnrecognized');
+  assert.equal(listBody.otherBytes, 1000);
+  assert.equal(listBody.otherCount, 1);
+
+  const refuseRes = await del({ type: 'import', timestamp: dirtyStamp });
+  assert.equal(refuseRes.status, 409);
+  const refuseBody = (await refuseRes.json()) as { code?: string; error?: string };
+  assert.equal(refuseBody.code, 'backup_has_unrecognized');
+  assert.match(refuseBody.error ?? '', /未识别内容/);
+  assert.match(refuseBody.error ?? '', /手动清理/);
+  assert.deepEqual(snapshotTree(dirtyDir), beforeDirty, '拒绝删除后目录与所有文件必须原样保留');
+
+  const okRes = await del({ type: 'import', timestamp: cleanStamp });
+  assert.equal(okRes.status, 200);
+  const okBody = (await okRes.json()) as { ok: boolean; removedFiles: number; removedBytes: number };
+  assert.equal(okBody.ok, true);
+  assert.equal(okBody.removedFiles, 2);
+  assert.equal(okBody.removedBytes, 380);
+  assert.equal(fs.existsSync(cleanDir), false, '纯普通文件的导入备份应照常整目录删掉');
 });

@@ -19,6 +19,8 @@ export interface BackupSetInfo {
   files: BackupFileEntry[];
   /** Whether this is the most recent set of its own type. */
   isLatest: boolean;
+  /** True when a pre-import directory contains subdirectories or non-regular entries not listed in `files`. */
+  hasUnrecognized?: boolean;
 }
 
 /** `GET /api/system/backups`: deletable sets plus unrecognized usage and disk free space. */

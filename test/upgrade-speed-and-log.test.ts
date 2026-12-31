@@ -601,8 +601,12 @@ test('提前失败且校验已明确失败: 保留本次副本供排查，不清
   assert.equal(res.ok, false);
   assert.equal(res.backup, undefined, '校验失败的备份不得挂到 report.backup');
   assert.equal(fs.existsSync(oldBackup), true, '旧好备份不得被清理');
-  const remaining = fs.readdirSync(path.join(dataDir, 'backups'));
+  const remaining = fs.readdirSync(path.join(dataDir, 'backups')).filter((name) => name.endsWith('.db'));
   assert.equal(remaining.length, 2, `校验明确失败时应保留本次副本供排查，实际: ${remaining.join(', ')}`);
+  const failedList = JSON.parse(
+    fs.readFileSync(path.join(dataDir, 'backups', 'upgrade-failed.json'), 'utf8'),
+  ) as { stamps: string[] };
+  assert.equal(failedList.stamps.length, 1, '校验明确失败时应将本次 stamp 记入 upgrade-failed.json');
   assert.equal(res.steps.find((s) => s.step === 'verify')?.ok, false);
 });
 
@@ -819,4 +823,205 @@ test('等待后台校验期间持续落 heartbeatAt，且备份复制包在 with
   const runSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src/cli/update/run.ts'), 'utf8');
   assert.match(runSrc, /withHeartbeat\(\(\) =>\s*copyDatabasesForUpgrade\(/, '备份复制必须包在 withHeartbeat 内');
   assert.match(runSrc, /withHeartbeat\(\(\) => verifyDonePromise/, '等待后台校验必须包在 withHeartbeat 内');
+});
+
+test('双目录升级：后台备份校验失败后回滚并把旧版前端同步回 liveDir，同步失败不能报回滚成功（#1230）', async () => {
+  const makeFixture = (tag: string) => {
+    const repo = makeRepoWithUpdate();
+    const remoteUrl = git(repo.target, ['remote', 'get-url', 'origin']);
+    const oldSha = repo.headBefore;
+    const liveDir = path.join(mkTemp(`pi-bot-dual-${tag}-`), 'live');
+    git(path.dirname(liveDir), ['clone', remoteUrl, liveDir]);
+    git(liveDir, ['checkout', oldSha]);
+    for (const dir of [repo.target, liveDir]) {
+      fs.appendFileSync(path.join(dir, '.git/info/exclude'), '\npublic/\n', 'utf8');
+      fs.mkdirSync(path.join(dir, 'public/assets'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'public/index.html'), '<html>old-v1</html>', 'utf8');
+      fs.writeFileSync(path.join(dir, 'public/assets/old.js'), '/* old */', 'utf8');
+    }
+    const dataDir = makeDbDataDir(`dual-${tag}`);
+    return { repo, oldSha, liveDir, dataDir };
+  };
+
+  const mockBuild = (targetDir: string, oldSha: string) => async (cmd: string, args: string[]) => {
+    if (cmd === 'npm' && args[0] === 'run' && args[1] === 'build:web') {
+      const head = git(targetDir, ['rev-parse', 'HEAD']);
+      const isOld = head === oldSha;
+      const assetsDir = path.join(targetDir, 'public/assets');
+      fs.rmSync(assetsDir, { recursive: true, force: true });
+      fs.mkdirSync(assetsDir, { recursive: true });
+      fs.writeFileSync(path.join(targetDir, 'public/index.html'), isOld ? '<html>old-v1</html>' : '<html>new-v2</html>', 'utf8');
+      fs.writeFileSync(path.join(assetsDir, isOld ? 'old.js' : 'new.js'), isOld ? '/* old */' : '/* new */', 'utf8');
+    }
+    return { code: 0, stdout: 'ok', stderr: '' };
+  };
+
+  // Case A: 普通目录 liveDir/public，后台 verify 失败 → targetDir 与 liveDir 两处前端都回到 old-v1。
+  const a = makeFixture('ok');
+  const resA = await runUpgrade({
+    targetDir: a.repo.target,
+    liveDir: a.liveDir,
+    branch: 'master',
+    dataDir: a.dataDir,
+    skipTypecheck: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    verifyBackupChild: async () => ({ ok: false, error: 'corrupted backup copy' }),
+    runCommand: mockBuild(a.repo.target, a.oldSha),
+    writeStatus: true,
+  });
+  assert.equal(resA.ok, false);
+  assert.equal(resA.rollback?.ok, true, resA.rollback?.message);
+  assert.equal(fs.readFileSync(path.join(a.repo.target, 'public/index.html'), 'utf8'), '<html>old-v1</html>');
+  assert.equal(fs.readFileSync(path.join(a.liveDir, 'public/index.html'), 'utf8'), '<html>old-v1</html>');
+  assert.equal(fs.existsSync(path.join(a.repo.target, 'public/assets/old.js')), true);
+  assert.equal(fs.existsSync(path.join(a.liveDir, 'public/assets/old.js')), true);
+  assert.equal(fs.existsSync(path.join(a.repo.target, 'public/assets/new.js')), false);
+  assert.equal(fs.existsSync(path.join(a.liveDir, 'public/assets/new.js')), false);
+  const failedList = JSON.parse(
+    fs.readFileSync(path.join(a.dataDir, 'backups', 'upgrade-failed.json'), 'utf8'),
+  ) as { stamps: string[] };
+  assert.equal(failedList.stamps.length, 1, 'verify 失败须写入坏备份名单');
+
+  // Case B: liveDir/public/index.html 在回滚重建后变成目录，导致同步写回失败 → rollback.ok 必须为 false。
+  const b = makeFixture('sync-fail');
+  let bBuildCount = 0;
+  const bBuildBase = mockBuild(b.repo.target, b.oldSha);
+  const resB = await runUpgrade({
+    targetDir: b.repo.target,
+    liveDir: b.liveDir,
+    branch: 'master',
+    dataDir: b.dataDir,
+    skipTypecheck: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    verifyBackupChild: async () => ({ ok: false, error: 'corrupted backup copy' }),
+    runCommand: async (cmd, args) => {
+      const out = await bBuildBase(cmd, args);
+      if (cmd === 'npm' && args[0] === 'run' && args[1] === 'build:web') {
+        bBuildCount += 1;
+        if (bBuildCount === 2) {
+          const idxPath = path.join(b.liveDir, 'public/index.html');
+          fs.rmSync(idxPath, { force: true });
+          fs.mkdirSync(idxPath, { recursive: true });
+        }
+      }
+      return out;
+    },
+    writeStatus: true,
+  });
+  assert.equal(resB.ok, false);
+  assert.equal(resB.rollback?.ok, false, '静态资源同步回 liveDir 失败时回滚不能报成功');
+  assert.match(resB.rollback?.message ?? '', /同步前端静态资源到部署目录/);
+
+  // Case C: liveDir/public 是指向 targetDir/public 的符号链接 → 回滚跳过同步且 ok:true。
+  const c = makeFixture('symlink');
+  fs.rmSync(path.join(c.liveDir, 'public'), { recursive: true, force: true });
+  fs.symlinkSync(path.join(c.repo.target, 'public'), path.join(c.liveDir, 'public'));
+  const resC = await runUpgrade({
+    targetDir: c.repo.target,
+    liveDir: c.liveDir,
+    branch: 'master',
+    dataDir: c.dataDir,
+    skipTypecheck: true,
+    skipRestart: true,
+    skipHealthProbe: true,
+    verifyBackupChild: async () => ({ ok: false, error: 'corrupted backup copy' }),
+    runCommand: mockBuild(c.repo.target, c.oldSha),
+    writeStatus: true,
+  });
+  assert.equal(resC.ok, false);
+  assert.equal(resC.rollback?.ok, true, resC.rollback?.message);
+  assert.equal(fs.lstatSync(path.join(c.liveDir, 'public')).isSymbolicLink(), true);
+  assert.equal(fs.readFileSync(path.join(c.liveDir, 'public/index.html'), 'utf8'), '<html>old-v1</html>');
+});
+
+test('升级时间轴：根与 web 两次 npm ci 时，第二次未返回前 deps 保持 running（#1231）', async () => {
+  const { createUpgradeTracker } = await import('../src/cli/update/step-log.js');
+  const { runDepsStep } = await import('../src/cli/update/steps-build.js');
+  const { buildUpgradeStepRows } = await importWeb<typeof import('../web/src/features/settings/about/upgradePoll')>(
+    'features/settings/about/upgradePoll',
+  );
+
+  const targetDir = mkTemp('pi-bot-deps-timeline-target-');
+  const dataDir = mkTemp('pi-bot-deps-timeline-data-');
+  fs.mkdirSync(path.join(targetDir, 'web'), { recursive: true });
+  fs.writeFileSync(path.join(targetDir, 'package-lock.json'), '{"v":2}', 'utf8');
+  fs.writeFileSync(path.join(targetDir, 'web/package-lock.json'), '{"v":2}', 'utf8');
+
+  let clock = 1_000;
+  const tracker = createUpgradeTracker({
+    targetDir,
+    dataDir,
+    now: () => clock,
+    writeStatus: false,
+    writeLog: false,
+    heartbeatMs: 0,
+    notify: () => {},
+  });
+
+  const depsRow = () => buildUpgradeStepRows(tracker.report, clock).find((r) => r.step === 'deps')!;
+
+  let rootStartedResolve!: () => void;
+  const rootStarted = new Promise<void>((r) => (rootStartedResolve = r));
+  let releaseRoot!: () => void;
+  const rootGate = new Promise<void>((r) => (releaseRoot = r));
+
+  let webStartedResolve!: () => void;
+  const webStarted = new Promise<void>((r) => (webStartedResolve = r));
+  let releaseWeb!: () => void;
+  const webGate = new Promise<void>((r) => (releaseWeb = r));
+
+  const promise = runDepsStep({
+    targetDir,
+    dataDir,
+    headBefore: 'abcdef1234567890',
+    platform: 'linux',
+    stamp: '2026-12-31T00-00-00-000Z',
+    locksBefore: { files: { 'package-lock.json': 'old-root', 'web/package-lock.json': 'old-web' } },
+    effectiveCheckpoint: { phase: 'deps', pid: 1, startedAt: 500, dirs: ['', 'web'], stage: 'post-merge' },
+    parkedDirs: {},
+    command: async (_cmd, args, cwd) => {
+      assert.deepEqual(args, ['ci']);
+      if (path.resolve(cwd) === path.resolve(targetDir)) {
+        rootStartedResolve();
+        await rootGate;
+        return { code: 0, stdout: 'root ok', stderr: '' };
+      }
+      webStartedResolve();
+      await webGate;
+      return { code: 0, stdout: 'web ok', stderr: '' };
+    },
+    now: () => clock,
+    tracker,
+    runRollback: async () => ({ attempted: false, ok: false, commit: '', restored: [], message: '' }),
+  });
+
+  // 1) 中断恢复说明 addStep 之后、根 npm ci 尚未返回前：deps 必须仍为 running 且明细可见。
+  await rootStarted;
+  clock = 2_000;
+  const rowDuringRoot = depsRow();
+  assert.equal(rowDuringRoot.status, 'running', '中断恢复说明后、根 npm ci 运行期间 deps 必须保持 running');
+  assert.equal(rowDuringRoot.elapsedMs, 1_000);
+  assert.ok(rowDuringRoot.details.some((d) => d.includes('强制重装')));
+
+  // 2) 根 npm ci 完成、web npm ci 仍在运行期间：deps 必须仍为 running，明细包含「npm ci 完成 (.)」。
+  clock = 5_000;
+  releaseRoot();
+  await webStarted;
+  clock = 8_000;
+  const rowDuringWeb = depsRow();
+  assert.equal(rowDuringWeb.status, 'running', 'web npm ci 尚未返回时 deps 必须保持 running');
+  assert.equal(rowDuringWeb.elapsedMs, 7_000, '阶段计时应从阶段开始持续累计');
+  assert.ok(rowDuringWeb.details.some((d) => d.includes('npm ci 完成 (.)')));
+
+  // 3) 全部完成后：deps 变为 ok 且包含两条完成明细。
+  clock = 12_000;
+  releaseWeb();
+  const outcome = await promise;
+  assert.equal(outcome.ok, true);
+  const rowDone = depsRow();
+  assert.equal(rowDone.status, 'ok');
+  assert.ok(rowDone.details.some((d) => d.includes('npm ci 完成 (.)')));
+  assert.ok(rowDone.details.some((d) => d.includes('npm ci 完成 (web)')));
 });

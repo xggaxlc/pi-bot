@@ -26,6 +26,7 @@ const { estimateDatabasesBytes, safetyMarginBytes, formatSpaceBytes, cleanupUpgr
   '../src/runtime/backup-space.js'
 );
 const { registerBackups } = await import('../src/routes/backups.js');
+const { writeFailedUpgradeBackupStamp, writeVerifiedUpgradeBackupMarker } = await import('../src/runtime/backup-inventory.js');
 
 after(() => {
   fs.rmSync(ROOT, { recursive: true, force: true });
@@ -174,13 +175,14 @@ test('runUpgrade 空间不够（有可删旧备份但仍不够）：addStep(back
   const dataDir = makeDir('space-abort-data');
   makeDb(path.join(dataDir, 'bot.db'));
 
-  // 无标记时保护最新两份升级备份（s1、s2），只有最旧的 s0（150 MiB）可删；当前剩余 100 MiB → 最多可清理到 250 MiB。
+  // 仅 s0 标记为校验失败可删（150 MiB），s1/s2 无已校验标记来历不明受保护；当前剩余 100 MiB → 最多可清理到 250 MiB。
   const s0 = stampAt(BASE_MS);
   const s1 = stampAt(BASE_MS + 3600_000);
   const s2 = stampAt(BASE_MS + 2 * 3600_000);
   seedFlatSet(dataDir, s0, 150 * MB);
   seedFlatSet(dataDir, s1, 150 * MB);
   seedFlatSet(dataDir, s2, 50 * MB);
+  writeFailedUpgradeBackupStamp(dataDir, s0);
   const backupsDir = path.join(dataDir, 'backups');
   const before = fs.readdirSync(backupsDir).sort();
 
@@ -270,7 +272,7 @@ test('空间门为腾空间删除旧备份：backup 步骤说明与升级日志�
   makeDb(path.join(dataDir, 'bot.db'));
   writeYaml(path.join(dataDir, 'settings.yaml'), { keys: { 'backup.upgradeKeep': 2 } });
 
-  // u1 最旧 800 MiB（可删），u2 20 MiB（可删但本次不用删它就够了），u3 最新 20 MiB（受保护）。
+  // u3 有已校验标记受保护，u1 最旧 800 MiB（可删），u2 20 MiB（可删但本次不用删它就够了）。
   // 当前剩余 300 MiB：删 u1 后 1100 MiB ≥ 需求（约 1 GiB），随即停手。
   const u1 = stampAt(BASE_MS);
   const u2 = stampAt(BASE_MS + 3600_000);
@@ -278,6 +280,7 @@ test('空间门为腾空间删除旧备份：backup 步骤说明与升级日志�
   seedFlatSet(dataDir, u1, 800 * MB);
   seedFlatSet(dataDir, u2, 20 * MB);
   seedFlatSet(dataDir, u3, 20 * MB);
+  writeVerifiedUpgradeBackupMarker(dataDir, u3);
 
   let seenDuringVerify: Record<string, boolean> | null = null;
   const res = await runUpgrade(

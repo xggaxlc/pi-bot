@@ -211,6 +211,8 @@ export const zhHantSettingsCore: Record<keyof typeof enSettingsCore, string> = {
   'settings.data.backupTypeUpgrade': '升級備份',
   'settings.data.backupTypeImport': '匯入前備份',
   'settings.data.backupLatestBadge': '最近一份',
+  'settings.data.backupUnrecognizedBadge': '含未識別內容',
+  'settings.data.backupUnrecognizedWarning': '注意：該匯入前備份含未識別內容（子目錄或非普通檔案），自動刪除將被拒絕，請手動清理備份目錄。',
   'settings.data.backupFilesSummary': '包含檔案（{count} 個）',
   'settings.data.backupDelete': '刪除',
   'settings.data.backupOtherItem': '其它（未識別的檔案，不在列表中刪除）：{size}',

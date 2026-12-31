@@ -298,3 +298,37 @@ test('DataTab：空间跳过与备份失败分别显示原因，保留份数放�
   const dailyKeepIdx = failHtml.indexOf('id="setting-backup-dailyKeep"');
   assert.ok(sectionIdx > 0 && quotaIdx > 0 && dailyKeepIdx > sectionIdx, `区块顺序异常: ${quotaIdx}, ${sectionIdx}, ${dailyKeepIdx}`);
 });
+
+test('导入前备份含未识别内容时列表标注徽章，删除确认框提示手动清理（#1229）', async () => {
+  const prevLocale = getActiveLocale();
+  setLocalePreference('zh-Hans');
+  try {
+    const html = await renderUi(
+      h(BackupManageSection, {
+        specs: backupSpecs,
+        drafts: { 'backup.dailyKeep': '3', 'backup.upgradeKeep': '1' },
+        disabled: false,
+        onDraftChange: () => {},
+        backupList: {
+          ...sampleList,
+          backups: [
+            {
+              type: 'import' as const,
+              timestamp: '2026-12-30T01-00-00-000Z',
+              at: Date.parse('2026-12-30T01:00:00.000Z'),
+              bytes: 500,
+              isLatest: true,
+              hasUnrecognized: true,
+              files: [{ name: 'bot.db', bytes: 400 }, { name: 'manifest.json', bytes: 100 }],
+            },
+          ],
+        },
+        onDeleteBackup: async () => {},
+      }),
+    );
+    assert.match(html, /data-testid="backup-unrecognized-badge"/);
+    assert.match(html, /含未识别内容/);
+  } finally {
+    setLocalePreference(prevLocale);
+  }
+});

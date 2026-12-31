@@ -97,19 +97,16 @@ function validStampText(stamp: string): boolean {
 
 /** Bookkeeping file under `<dataDir>/backups` recording the last upgrade backup stamp that passed verification. */
 export const UPGRADE_VERIFIED_MARKER_FILE = 'upgrade-verified.json';
+/** Bookkeeping file under `<dataDir>/backups` recording upgrade backup stamps whose verification explicitly failed. */
+export const UPGRADE_FAILED_MARKER_FILE = 'upgrade-failed.json';
+const MAX_FAILED_UPGRADE_STAMPS = 200;
 
-/**
- * Atomically record `stamp` as the last verified upgrade backup set. Called after verification passes and
- * **before** pruning; a write failure only logs and never fails the upgrade.
- */
-export function writeVerifiedUpgradeBackupMarker(dataDir: string, stamp: string): void {
-  if (!DAILY_STAMP_RE.test(stamp) || !validStampText(stamp)) return;
-  const backupsDir = path.join(path.resolve(dataDir), 'backups');
-  const file = path.join(backupsDir, UPGRADE_VERIFIED_MARKER_FILE);
+function writeJsonFileAtomic(file: string, payload: unknown, label: string): void {
+  const backupsDir = path.dirname(file);
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   try {
     fs.mkdirSync(backupsDir, { recursive: true });
-    fs.writeFileSync(tmp, `${JSON.stringify({ stamp })}\n`, 'utf8');
+    fs.writeFileSync(tmp, `${JSON.stringify(payload)}\n`, 'utf8');
     fs.renameSync(tmp, file);
   } catch (error) {
     try {
@@ -117,8 +114,18 @@ export function writeVerifiedUpgradeBackupMarker(dataDir: string, stamp: string)
     } catch {
       // best effort cleanup of the temporary marker file
     }
-    log.warn(`升级备份：写入已校验时间戳标记 ${UPGRADE_VERIFIED_MARKER_FILE} 失败（不影响升级）`, error);
+    log.warn(`升级备份：写入${label} ${path.basename(file)} 失败（不影响升级）`, error);
   }
+}
+
+/**
+ * Atomically record `stamp` as the last verified upgrade backup set. Called after verification passes and
+ * **before** pruning; a write failure only logs and never fails the upgrade.
+ */
+export function writeVerifiedUpgradeBackupMarker(dataDir: string, stamp: string): void {
+  if (!DAILY_STAMP_RE.test(stamp) || !validStampText(stamp)) return;
+  const file = path.join(path.resolve(dataDir), 'backups', UPGRADE_VERIFIED_MARKER_FILE);
+  writeJsonFileAtomic(file, { stamp }, '已校验时间戳标记');
 }
 
 /** The stamp recorded by {@link writeVerifiedUpgradeBackupMarker}, or `undefined` when missing/unreadable/invalid. */
@@ -131,6 +138,37 @@ export function readVerifiedUpgradeBackupStamp(dataDir: string): string | undefi
   } catch {
     return undefined;
   }
+}
+
+/** All upgrade backup stamps recorded as explicitly failing verification (empty set when missing/unreadable). */
+export function readFailedUpgradeBackupStamps(dataDir: string): Set<string> {
+  try {
+    const file = path.join(path.resolve(dataDir), 'backups', UPGRADE_FAILED_MARKER_FILE);
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { stamps?: unknown } | null;
+    if (!parsed || !Array.isArray(parsed.stamps)) return new Set();
+    const out = new Set<string>();
+    for (const item of parsed.stamps) {
+      if (typeof item === 'string' && DAILY_STAMP_RE.test(item) && validStampText(item)) {
+        out.add(item);
+      }
+    }
+    return out;
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Atomically append `stamp` to the failed-verification upgrade backup list.
+ * Only called when verification explicitly fails (never on cancellation); write failures only log.
+ */
+export function writeFailedUpgradeBackupStamp(dataDir: string, stamp: string): void {
+  if (!DAILY_STAMP_RE.test(stamp) || !validStampText(stamp)) return;
+  const existing = [...readFailedUpgradeBackupStamps(dataDir)];
+  if (existing.includes(stamp)) return;
+  const stamps = [...existing, stamp].slice(-MAX_FAILED_UPGRADE_STAMPS);
+  const file = path.join(path.resolve(dataDir), 'backups', UPGRADE_FAILED_MARKER_FILE);
+  writeJsonFileAtomic(file, { stamps }, '校验失败备份名单');
 }
 
 /** Validate `{ type, timestamp }` from a client; throws `BackupDeleteError` (400) on anything malformed. */
@@ -155,7 +193,7 @@ export function parseBackupSelector(type: unknown, timestamp: unknown): { type: 
  * - `daily`: `<backups>/daily/<base>-<stamp>.{db,tar}` grouped by `<stamp>`.
  * - `upgrade`: `<backups>/<base>-<stamp>.db` grouped by `<stamp>`.
  * - `import`: `<backups>/import-<stamp>[-hex]/` directories.
- * - The internal verified-stamp marker (`UPGRADE_VERIFIED_MARKER_FILE`) counts in `totalBytes` only, never `other`.
+ * - Internal upgrade-backup marker files (`UPGRADE_VERIFIED_MARKER_FILE`, `UPGRADE_FAILED_MARKER_FILE`) count in `totalBytes` only, never `other`.
  * - Symlinks, unrecognized files and unknown directories are never part of a set; their bytes still count
  *   in `otherBytes` and `totalBytes`. Symlinks are never followed.
  */
@@ -180,7 +218,7 @@ export function scanBackups(dataDir: string): BackupScan {
     totalBytes += entryTotal;
 
     if (st.isFile() && !st.isSymbolicLink()) {
-      if (entry.name === UPGRADE_VERIFIED_MARKER_FILE) continue; // internal marker, not user-visible "other"
+      if (entry.name === UPGRADE_VERIFIED_MARKER_FILE || entry.name === UPGRADE_FAILED_MARKER_FILE) continue; // internal markers, not user-visible "other"
       const match = UPGRADE_FILE_RE.exec(entry.name);
       if (match) {
         const stamp = match[2]!;
@@ -225,14 +263,28 @@ export function scanBackups(dataDir: string): BackupScan {
       if (importMatch) {
         const files: Array<{ name: string; bytes: number }> = [];
         let consumedImport = 0;
-        for (const child of readdirOrEmpty(full)) {
+        let hasUnrecognized = false;
+        let children: fs.Dirent[];
+        try {
+          children = fs.readdirSync(full, { withFileTypes: true });
+        } catch {
+          children = [];
+          hasUnrecognized = true;
+          otherCount += 1;
+        }
+        for (const child of children) {
           const childFull = path.join(full, child.name);
           const childStat = lstatOrUndefined(childFull);
-          if (!childStat) continue;
+          if (!childStat) {
+            hasUnrecognized = true;
+            otherCount += 1;
+            continue;
+          }
           if (childStat.isFile() && !childStat.isSymbolicLink()) {
             files.push({ name: child.name, bytes: childStat.size });
             consumedImport += childStat.size;
           } else {
+            hasUnrecognized = true;
             otherCount += 1;
           }
         }
@@ -247,6 +299,7 @@ export function scanBackups(dataDir: string): BackupScan {
             bytes: consumedImport,
             files,
             isLatest: false,
+            ...(hasUnrecognized ? { hasUnrecognized: true } : {}),
           },
           complete: files.some((file) => file.name === 'manifest.json'),
           filePaths: files.map((file) => path.join(full, file.name)),
@@ -306,6 +359,7 @@ export function buildBackupListPayload(
       bytes: set.info.bytes,
       files: set.info.files.map((file) => ({ ...file })),
       isLatest: set.info.isLatest,
+      ...(set.info.hasUnrecognized ? { hasUnrecognized: true } : {}),
     })),
     otherBytes: scan.otherBytes,
     otherCount: scan.otherCount,
@@ -339,21 +393,58 @@ export function removeScannedSetFiles(set: ScannedBackupSet): { removedBytes: nu
   }
 
   if (set.dirPath) {
-    // Pre-import directory: walk with `lstat` first so a symlink anywhere aborts before any deletion.
-    const stack = [set.dirPath];
-    while (stack.length > 0) {
-      const current = stack.pop()!;
-      for (const child of readdirOrEmpty(current)) {
-        const childFull = path.join(current, child.name);
-        const st = lstatOrUndefined(childFull);
-        if (!st || st.isSymbolicLink()) {
-          throw new BackupDeleteError('备份中包含符号链接或无法确认的文件，已拒绝删除', 'backup_symlink', 400);
-        }
-        if (st.isDirectory()) stack.push(childFull);
+    // Pre-import directory: inspect every top-level entry first and refuse symlinks, subdirectories,
+    // non-regular files, or anything not in the scanned file list — never recursively delete unlisted content.
+    assertContainedRealPath(expectedParent, set.dirPath);
+    const dirStat = lstatOrUndefined(set.dirPath);
+    if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new BackupDeleteError('备份中包含符号链接或无法确认的文件，已拒绝删除', 'backup_symlink', 400);
+    }
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(set.dirPath, { withFileTypes: true });
+    } catch {
+      throw new BackupDeleteError('无法读取导入前备份目录内容，已拒绝删除；请手动清理备份目录', 'backup_has_unrecognized', 409);
+    }
+    const allowedNames = new Set(set.filePaths.map((p) => path.basename(p)));
+    for (const child of entries) {
+      const childFull = path.join(set.dirPath, child.name);
+      const st = lstatOrUndefined(childFull);
+      if (!st || st.isSymbolicLink()) {
+        throw new BackupDeleteError('备份中包含符号链接或无法确认的文件，已拒绝删除', 'backup_symlink', 400);
+      }
+      if (!st.isFile() || !allowedNames.has(child.name)) {
+        throw new BackupDeleteError(
+          '导入前备份含未识别内容（子目录或非普通文件），已拒绝删除；请手动清理备份目录',
+          'backup_has_unrecognized',
+          409,
+        );
       }
     }
-    assertContainedRealPath(expectedParent, set.dirPath);
-    return removeTreeNoFollow(set.dirPath);
+    let removedBytes = 0;
+    let removedFiles = 0;
+    const names: string[] = [];
+    for (const child of entries) {
+      const childFull = path.join(set.dirPath, child.name);
+      const st = lstatOrUndefined(childFull);
+      if (!st) continue;
+      if (st.isSymbolicLink()) {
+        throw new BackupDeleteError('删除过程中发现符号链接，已停止', 'backup_symlink', 400);
+      }
+      if (!st.isFile()) {
+        throw new BackupDeleteError(
+          '导入前备份含未识别内容（子目录或非普通文件），已拒绝删除；请手动清理备份目录',
+          'backup_has_unrecognized',
+          409,
+        );
+      }
+      fs.unlinkSync(childFull);
+      removedBytes += st.size;
+      removedFiles += 1;
+      names.push(child.name);
+    }
+    fs.rmdirSync(set.dirPath);
+    return { removedBytes, removedFiles, names };
   }
 
   // Flat daily / upgrade files: re-check each with `lstat` right before unlink.
@@ -375,33 +466,6 @@ export function removeScannedSetFiles(set: ScannedBackupSet): { removedBytes: nu
     removedFiles += 1;
     names.push(path.basename(filePath));
   }
-  return { removedBytes, removedFiles, names };
-}
-
-/** Recursive removal that only ever calls `unlinkSync` on non-directories and `rmdirSync` on directories. */
-function removeTreeNoFollow(dir: string): { removedBytes: number; removedFiles: number; names: string[] } {
-  let removedBytes = 0;
-  let removedFiles = 0;
-  const names: string[] = [];
-  for (const child of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, child.name);
-    const st = fs.lstatSync(full);
-    if (st.isSymbolicLink()) {
-      throw new BackupDeleteError('删除过程中发现符号链接，已停止', 'backup_symlink', 400);
-    }
-    if (st.isDirectory()) {
-      const sub = removeTreeNoFollow(full);
-      removedBytes += sub.removedBytes;
-      removedFiles += sub.removedFiles;
-      names.push(...sub.names);
-    } else {
-      fs.unlinkSync(full);
-      removedBytes += st.size;
-      removedFiles += 1;
-      names.push(child.name);
-    }
-  }
-  fs.rmdirSync(dir);
   return { removedBytes, removedFiles, names };
 }
 
