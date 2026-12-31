@@ -545,6 +545,60 @@ test('version comparison, config-switch detection, payload builder, confirm and 
   assert.ok(!doctorReason.endsWith('。') && !doctorReason.endsWith('.'));
 });
 
+test('extractSwitchFailureReason skips cc-remote version/host trailer lines and uses the last real error line', () => {
+  const copy = getCopy('zh-Hans');
+  const reasonFor = (category: string, output: string) =>
+    extractSwitchFailureReason(
+      {
+        message: '自检未通过，未修改现有引擎配置。',
+        body: {
+          error: '自检未通过，未修改现有引擎配置。',
+          doctor: {
+            ...makeDoctor('nosuch-host.invalid', false, category, output),
+            category,
+          },
+        },
+      },
+      copy,
+    );
+
+  const sampleA =
+    'cc-remote 0.2.1-beansmile.3 (claude-agent-acp 0.117.1)\n' +
+    'host: nosuch-host.invalid via ssh -o ControlMaster=auto -o ControlPath=/tmp/cc-remote-1000-%C -o ControlPersist=10m -o ServerAliveInterval=15 -o ServerAliveCountMax=3\n' +
+    'ssh: Could not resolve hostname nosuch-host.invalid: Name or service not known\r\n' +
+    'cc-remote: could not run claude on nosuch-host.invalid';
+  const reasonA = reasonFor('ssh_failed', sampleA);
+  assert.ok(reasonA.includes('Could not resolve hostname nosuch-host.invalid'), `got: ${reasonA}`);
+  assert.ok(!reasonA.includes('claude-agent-acp'), `must not surface version line: ${reasonA}`);
+  assert.ok(!reasonA.includes('could not run claude'), `must not surface cc-remote trailer: ${reasonA}`);
+
+  const sampleB = [
+    'cc-remote 0.2.1-beansmile.3 (claude-agent-acp 0.117.1)',
+    'host: nobody@example-host via ssh -o ControlMaster=auto',
+    '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@',
+    '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @',
+    '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@',
+    'IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!',
+    'Host key verification failed.',
+    'cc-remote: could not run claude on nobody@example-host',
+  ].join('\n');
+  const reasonB = reasonFor('ssh_failed', sampleB);
+  assert.ok(reasonB.includes('Host key verification failed'), `got: ${reasonB}`);
+  assert.ok(!reasonB.includes('claude-agent-acp'), `must not surface version line: ${reasonB}`);
+  assert.ok(!reasonB.includes('@@@') && !reasonB.includes('NASTY'), `must use last line only: ${reasonB}`);
+
+  const bannerOnly = [
+    'cc-remote 0.2.1-beansmile.3 (claude-agent-acp 0.117.1)',
+    'host: nosuch-host.invalid via ssh -o ControlMaster=auto -o ControlPath=/tmp/cc-remote-1000-%C',
+  ].join('\n');
+  const fallbackReason = reasonFor('ssh_failed', bannerOnly);
+  assert.equal(fallbackReason, copy.doctorCategories.ssh_failed);
+  assert.ok(!fallbackReason.includes('0.2.1') && !fallbackReason.includes('claude-agent-acp'));
+
+  const bannerAndTrailer = `${bannerOnly}\ncc-remote: could not run claude on nosuch-host.invalid`;
+  assert.equal(reasonFor('ssh_failed', bannerAndTrailer), copy.doctorCategories.ssh_failed);
+});
+
 test('three locale copies (zh-Hans, zh-Hant, en) stay in sync and preserve placeholders', () => {
   const locales = ['zh-Hans', 'zh-Hant', 'en'] as const;
   const base = getCopy('zh-Hans') as unknown as Record<string, unknown>;
@@ -820,7 +874,7 @@ test('quick switch failure: shows concrete reason + 仍在使用 vX, leaves acp.
   i18n.setLocalePreference('zh-Hans');
 
   const caseCtx = setupServiceCase({
-    host: 'devbox',
+    host: 'nosuch-host.invalid',
     env: { CC_REMOTE_SSH: 'ssh -p 2200' },
     runCommandImpl: async (input: any) => {
       caseCtx.doctorCalls.push(input);
@@ -828,8 +882,12 @@ test('quick switch failure: shows concrete reason + 仍在使用 vX, leaves acp.
         exitCode: 255,
         signal: null,
         timedOut: false,
-        stdout: '',
-        stderr: 'ssh: connect to host devbox port 22: Connection refused\n',
+        stdout:
+          'cc-remote 0.2.1-beansmile.3 (claude-agent-acp 0.117.1)\n' +
+          'host: nosuch-host.invalid via ssh -o ControlMaster=auto -o ControlPath=/tmp/cc-remote-1000-%C -o ControlPersist=10m -o ServerAliveInterval=15 -o ServerAliveCountMax=3\n',
+        stderr:
+          'ssh: Could not resolve hostname nosuch-host.invalid: Name or service not known\r\n' +
+          'cc-remote: could not run claude on nosuch-host.invalid\n',
         durationMs: 8,
       };
     },
@@ -856,7 +914,11 @@ test('quick switch failure: shows concrete reason + 仍在使用 vX, leaves acp.
   const errText = textOf(errNode);
   assert.ok(errText.includes('切换失败'), `unexpected error text: ${errText}`);
   assert.ok(errText.includes('SSH 连接失败'), `expected doctor category reason, got: ${errText}`);
-  assert.ok(errText.includes('Connection refused'), `expected output detail, got: ${errText}`);
+  assert.ok(
+    errText.includes('Could not resolve hostname nosuch-host.invalid'),
+    `expected output detail, got: ${errText}`,
+  );
+  assert.ok(!errText.includes('claude-agent-acp'), `must not show version line in banner: ${errText}`);
   assert.ok(errText.includes(`仍在使用 ${OLD}`), `expected 仍在使用 ${OLD}, got: ${errText}`);
   assert.ok(!errText.includes('。。'), `double period in error text: ${errText}`);
   assert.equal(tree.root.findAllByProps({ 'data-testid': 'cc-remote-switching' }).length, 0);

@@ -437,6 +437,12 @@ interface SwitchErrorLike {
   };
 }
 
+const SWITCH_REASON_SKIP_LINE_RES: readonly RegExp[] = [
+  /^cc-remote\s+\S+\s*\(.*\)$/,
+  /^host:\s+\S+\s+via\s+/,
+  /^cc-remote:\s+could not run claude on\b/,
+];
+
 /** Returns a short failure phrase without trailing punctuation so the banner template owns punctuation. */
 export function extractSwitchFailureReason(err: unknown, copy: CcRemoteCopy): string {
   const e = (err ?? null) as SwitchErrorLike | null;
@@ -445,12 +451,12 @@ export function extractSwitchFailureReason(err: unknown, copy: CcRemoteCopy): st
   const doctor = e?.body?.doctor;
   if (doctor && !doctor.ok) {
     const categoryLabel = copy.doctorCategories[doctor.category] ?? copy.doctorCategories.unknown;
-    const firstLine =
-      (doctor.output ?? '')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find(Boolean) ?? '';
-    const detail = trimEnd(firstLine.slice(0, 120));
+    const lines = (doctor.output ?? '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== '' && !SWITCH_REASON_SKIP_LINE_RES.some((re) => re.test(line)));
+    const lastLine = lines[lines.length - 1] ?? '';
+    const detail = trimEnd(lastLine.slice(0, 120));
     if (detail && detail !== categoryLabel) return `${categoryLabel}：${detail}`;
     return categoryLabel;
   }
