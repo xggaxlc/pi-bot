@@ -3,6 +3,7 @@ import {
   type ContentBlock,
   type PromptResponse,
   type SessionConfigOption,
+  type SessionModeState,
   type SessionNotification,
 } from '@agentclientprotocol/sdk/unstable';
 import type { AcpAgentConfig } from '../../../contracts/acp.js';
@@ -10,6 +11,10 @@ import {
   ACP_AUTH_REQUIRED_MESSAGE,
   loadAcpConfig,
 } from '../../../domain/acp-config.js';
+import {
+  computeAcpLaunchPermissionKey,
+  resolveEffectiveAcpLaunchPermissionMode,
+} from '../bundled-command.js';
 import type { ProbeSummary } from '../probe-cache.js';
 import {
   resolveWorkingDir,
@@ -57,6 +62,12 @@ import {
   type AcpUsageStatus,
 } from '../usage-normalize.js';
 import { applySessionModelOverride } from './model-selection.js';
+import {
+  applyClaudeCurrentModeUpdate,
+  isClaudeAcpEngine,
+  parseSessionModeState,
+  syncClaudeSessionMode,
+} from './session-mode.js';
 import { createToolResultFidelityTracker } from '../tool-result-fidelity.js';
 import { log, SESSION_LOAD_SLOW_MESSAGE, withSlowStatusHint } from './shared.js';
 import { spawnAndInitialize } from './probe.js';
@@ -80,12 +91,19 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
 
     const cwd = resolveWorkingDir(input.cwd || config.cwd);
     const timeoutSec = resolvePromptTimeoutSec(input.timeoutSec, config.timeoutSec);
+    const configuredPermissionMode = config.permissionMode ?? 'follow_policy';
+    const launchPermissionMode = resolveEffectiveAcpLaunchPermissionMode(
+      configuredPermissionMode,
+      input.effectiveSecurityPreset,
+      { hasTightenedRules: input.hasTightenedSecurityRules },
+    );
+    const launchPermissionKey = computeAcpLaunchPermissionKey(config, launchPermissionMode);
     input.onActivity?.();
     const existingWarm = input.sessionId
       ? state.pool.get(state.pool.warmKey(input.agentId, input.sessionId, input.sessionScope))
       : undefined;
 
-    if (existingWarm && state.pool.isReusable(existingWarm, cwd)) {
+    if (existingWarm && state.pool.isReusable(existingWarm, cwd, launchPermissionKey)) {
       input.onSessionId?.(input.sessionId!);
       return await state.pool.enqueue(existingWarm, () =>
         executePromptTurn(state, existingWarm, config, input, timeoutSec),
@@ -99,9 +117,17 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
     let entryRef: WarmSessionEntry | undefined;
     const spawnOptions: Omit<Parameters<typeof spawnAndInitializeProcess>[1], 'clientVersion'> = {
       cwd,
+      launchPermissionMode,
       signal: input.signal,
       timeoutMs: state.probeTimeoutMs,
       onUpdate: (notification) => {
+        if (
+          entryRef &&
+          notification.sessionId === entryRef.sessionId &&
+          notification.update.sessionUpdate === 'current_mode_update'
+        ) {
+          applyClaudeCurrentModeUpdate(entryRef, notification.update);
+        }
         entryRef?.activeListener?.(notification);
       },
       onPermissionRequest: (sid) => {
@@ -147,6 +173,7 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
       knownSupportsLoadSession = supportsLoadSession;
       let sessionId: string;
       let parsed: ParsedConfigChoices;
+      let sessionModes: SessionModeState | null | undefined;
 
       const mcpServers = input.resolveMcpServers
         ? await input.resolveMcpServers(spawned.init)
@@ -186,11 +213,14 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
         input.onSessionId?.(sessionId);
         input.onActivity?.();
         parsed = parseConfigOptions(loaded?.configOptions);
+        sessionModes = loaded?.modes;
         if (parsed.modelConfigId === undefined && parsed.thinkingConfigId === undefined) {
           // `session/load` 的 `configOptions` 在协议上是可选的：CLI 不回它时，我们既不知道配置项 id，也不知道
           // 可选值，用户选的模型/思考等级就会**静默失效**。开一条一次性 session 把 schema 学回来（同一个进程
           // 的同一份 schema），学不到就把缓存里的可选值用上并明说一句。
-          parsed = (await learnSessionConfig(state, spawned, cwd)) ?? {
+          parsed = (await learnSessionConfig(state, spawned, cwd, (modes) => {
+            sessionModes ??= modes;
+          })) ?? {
             ...parsed,
             models: state.statusCache.get(input.agentId)?.models ?? parsed.models,
             thinkingLevels: state.statusCache.get(input.agentId)?.thinkingLevels ?? parsed.thinkingLevels,
@@ -222,6 +252,7 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
         input.onSessionId?.(sessionId);
         input.onActivity?.();
         parsed = parseConfigOptions(created.configOptions);
+        sessionModes = created.modes;
       }
 
       // A stop may land between a successful session/create and the turn start: honour it before enqueueing.
@@ -231,6 +262,9 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
       }
 
       const key = state.pool.warmKey(input.agentId, sessionId, input.sessionScope);
+      const sessionModeState = isClaudeAcpEngine(config.command, spawned.init)
+        ? parseSessionModeState(sessionModes)
+        : undefined;
       const entry: WarmSessionEntry = {
         key,
         agentId: input.agentId,
@@ -253,7 +287,9 @@ export async function runPrompt(state: AcpClientManagerState, input: AcpRunPromp
         ...(pendingSystemPromptFallback ? { pendingSystemPromptFallback } : {}),
         lastUsedAt: state.now(),
         tail: Promise.resolve(),
-        permissionMode: config.permissionMode ?? 'follow_policy',
+        permissionMode: configuredPermissionMode,
+        launchPermissionKey,
+        ...(sessionModeState ? { sessionModeState } : {}),
       };
       entryRef = entry;
       await state.pool.register(key, entry);
@@ -358,8 +394,9 @@ export async function learnSessionConfig(
     state: AcpClientManagerState,
     spawned: SpawnedConnection,
     cwd: string,
+    onModes?: (modes: SessionModeState | null | undefined) => void,
   ): Promise<ParsedConfigChoices | undefined> {
-    let created: { sessionId: string; configOptions?: SessionConfigOption[] | null } | undefined;
+    let created: { sessionId: string; configOptions?: SessionConfigOption[] | null; modes?: SessionModeState | null } | undefined;
     try {
       created = await runWithTimeout(state.probeTimeoutMs, (signal) =>
         spawned.connection.agent.request(
@@ -372,6 +409,7 @@ export async function learnSessionConfig(
       log.warn('ACP session config discovery failed (session/load returned no configOptions):', error);
       return undefined;
     }
+    onModes?.(created.modes);
     const parsed = parseConfigOptions(created.configOptions);
     try {
       await runWithTimeout(1500, (signal) =>
@@ -443,6 +481,8 @@ export async function executePromptTurn(
         }
       }
     }
+
+    await syncClaudeSessionMode(state, entry, config, input);
 
     const textChunks: string[] = [];
     const thinkingChunks: string[] = [];
@@ -581,6 +621,8 @@ export async function executePromptTurn(
           entry.appliedThinkingLevel = parsed.currentThinkingLevel;
         }
         state.statusCache.syncFromSession(entry.agentId, entry.init, parsed, undefined, undefined, entry.customPath);
+      } else if (update.sessionUpdate === 'current_mode_update' && entry.sessionModeState) {
+        // Tracked in spawnOptions.onUpdate for Claude ACP sessions.
       } else {
         // A3：收口——所有未处理变体（plan / current_mode_update / available_commands_update / 未来新增）
         // 以前在这里静默丢弃，出问题时什么都查不到。现在按变体去重留痕 + 投递 notice。

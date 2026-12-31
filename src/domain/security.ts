@@ -26,8 +26,27 @@ export const CAPABILITIES: Capability[] = [
   'extension.tool.write',
 ];
 
-/** The three presets from the architecture review. */
+export const SECURITY_PRESET_LIST = ['readonly', 'strict', 'standard', 'open'] as const;
+
+/** The four presets from the unified security model (`readonly <= strict <= standard <= open`). */
 export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decision>> = {
+  readonly: {
+    'fs.read.inside': 'allow',
+    'fs.read.outside': 'ask',
+    'fs.write.inside': 'deny',
+    'fs.write.outside': 'deny',
+    shell: 'deny',
+    'shell.dangerous': 'deny',
+    network: 'ask',
+    'bot.message': 'ask',
+    'memory.write.user': 'deny',
+    'platform.write': 'deny',
+    'acp.delegate': 'ask',
+    'skill.promote': 'deny',
+    'extension.manage': 'deny',
+    'extension.tool.read': 'ask',
+    'extension.tool.write': 'deny',
+  },
   strict: {
     'fs.read.inside': 'allow',
     'fs.read.outside': 'ask',
@@ -116,7 +135,7 @@ const securityYaml = new FileStampCache<Partial<SecurityPolicy>>((file) =>
 /** Global policy. A hand edit of `data/security.yaml` takes effect on the next call, without a restart. */
 export function loadSecurityPolicy(): SecurityPolicy {
   const raw = securityYaml.get(PATHS.security) ?? {};
-  const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(raw.preset as SecurityPreset)
+  const preset: SecurityPreset = (SECURITY_PRESET_LIST as readonly string[]).includes(String(raw.preset))
     ? (raw.preset as SecurityPreset)
     : DEFAULT_SECURITY.preset;
   return {
@@ -126,7 +145,7 @@ export function loadSecurityPolicy(): SecurityPolicy {
 }
 
 export function saveSecurityPolicy(policy: SecurityPolicy): void {
-  const preset: SecurityPreset = (['strict', 'standard', 'open'] as const).includes(policy.preset)
+  const preset: SecurityPreset = (SECURITY_PRESET_LIST as readonly string[]).includes(String(policy.preset))
     ? policy.preset
     : DEFAULT_SECURITY.preset;
   const current = loadSecurityPolicy();
@@ -160,7 +179,12 @@ export function effectiveRules(
   };
 }
 
-const VALID_PRESETS = new Set<SecurityPreset>(['strict', 'standard', 'open']);
+/** True when any effective capability rule is stricter than `'allow'` (so CLI bypass modes must stay off). */
+export function hasTightenedSecurityRules(rules: Record<Capability, Decision>): boolean {
+  return Object.values(rules).some((decision) => decision !== 'allow');
+}
+
+const VALID_PRESETS = new Set<SecurityPreset>(SECURITY_PRESET_LIST);
 const VALID_DECISIONS = new Set<Decision>(['allow', 'ask', 'deny']);
 const CAPABILITY_SET = new Set<string>(CAPABILITIES);
 
@@ -181,7 +205,7 @@ export function normalizeBotSecurityPatch(
     } else if (typeof rec.preset === 'string' && VALID_PRESETS.has(rec.preset as SecurityPreset)) {
       preset = rec.preset as SecurityPreset;
     } else {
-      return { ok: false, error: 'security.preset 必须是 strict、standard 或 open' };
+      return { ok: false, error: 'security.preset 必须是 readonly、strict、standard 或 open' };
     }
   }
 

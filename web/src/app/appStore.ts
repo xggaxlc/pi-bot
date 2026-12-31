@@ -13,6 +13,7 @@ import type {
   LiveStateView,
   ModelInfo,
   ScheduledTask,
+  SecurityPolicy,
   ThreadEntry,
   Topic,
 } from '../types';
@@ -55,6 +56,17 @@ export const setCompaction = (next: CompactionPolicy) =>
 
 export const setGlobalSettingsValues = (next: Record<string, unknown>) =>
   actions.session((session) => ({ ...session, globalSettings: next }));
+
+export const setGlobalSecurityPolicy = (next: SecurityPolicy) =>
+  actions.session((session) => {
+    if (
+      session.globalSecurityPolicy.preset === next.preset &&
+      session.globalSecurityPolicy.backgroundApproval === next.backgroundApproval
+    ) {
+      return session;
+    }
+    return { ...session, globalSecurityPolicy: next };
+  });
 
 export const setTemplates = (next: BotTemplateSummary[]) =>
   actions.session((session) => ({ ...session, templates: next }));

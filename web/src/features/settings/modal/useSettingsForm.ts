@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../lib/api';
 import { t } from '../../../lib/i18n';
-import { setBots as setGlobalBots, setGlobalSettingsValues } from '../../../app/appStore';
+import { setBots as setGlobalBots, setGlobalSecurityPolicy, setGlobalSettingsValues } from '../../../app/appStore';
 import type {
   BackupListPayload,
   BackupStatusPayload,
@@ -255,6 +255,7 @@ export function useSettingsForm({
     try {
       const updated = await api<SecurityPolicy>('/api/security', { method: 'PUT', body: next });
       setSecurityPayload((prev) => (prev ? { ...prev, policy: updated } : null));
+      setGlobalSecurityPolicy(updated);
     } catch (err) {
       setSecuritySaveError(err instanceof Error ? err.message : t('settings.security.saveFailed'));
     } finally {
