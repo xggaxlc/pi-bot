@@ -678,6 +678,8 @@ test('4b. 400 失败（带 backupId）：错误文案 + 回滚提示「旧版本
   assert.equal(alert.includes('[object Object]'), false, '不得显示 [object Object]');
   assert.equal(snap.sectionText.includes('已更新到'), false, '失败不得显示成功提示');
   assert.ok(snap.cards['gh-upd'].text.includes('gh-upd@2.0.0'), '列表应刷新出服务器已换上的新版本');
+  assert.equal(snap.cards['gh-upd'].updateButtons, 0, '版本已变成 2.0.0 后不得继续显示同版本更新按钮');
+  assert.equal(snap.cards['gh-upd'].badges, 0, '版本已变成 2.0.0 后不得继续显示同版本「有新版本」徽标');
 
   const counts = await page.evaluate<any>(`({ list: window.__stub.listCalls, updates: window.__stub.updatesCalls })`);
   assert.equal(counts.list, 2, '失败后应刷新插件列表（1 → 2）');

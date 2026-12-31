@@ -1,11 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { KernelPluginBackupInfo } from '../contracts/kernel-plugins.js';
+import type {
+  KernelCreatorApplyResult,
+  KernelPluginBackupInfo,
+  KernelPluginValidationReport,
+} from '../contracts/kernel-plugins.js';
 import type { ExtensionScope } from '../contracts/plugin-shared.js';
 import type { KernelPluginRegistryRow } from '../db/kernel-plugins.js';
 import { defaultExtensionScope, normalizeExtensionScope, normalizePlatformWidePluginState } from '../domain/plugin-scope.js';
 import { createLogger } from '../log.js';
 import { arePluginDepsMatching, isRegularDir } from './deps.js';
+import type { PluginKernel } from './host.js';
 import {
   assertConfigSizeLimit,
   copyPluginDirectoryTree,
@@ -344,4 +349,83 @@ export async function swapPluginDirectorySafely(options: {
 
   fs.rmSync(holdDir, { recursive: true, force: true });
   return backupId;
+}
+
+/**
+ * Shared atomic apply core used by both `applyDraft` and one-click GitHub updates (the latter
+ * passes an isolated staging directory so user drafts and sidecars are never touched).
+ * Caller must already hold `withPluginLock(id)`.
+ */
+export async function applyPluginDirectoryUnlocked(input: {
+  kernel: PluginKernel;
+  id: string;
+  sourceDir: string;
+  pluginsDir: string;
+  backupsDir: string;
+  report: KernelPluginValidationReport;
+  presetPatch: PresetPluginStatePatch;
+  copyOptions: Parameters<typeof copyPluginDirectoryTree>[2];
+  backupLiveDirectory: (target: string) => string | undefined;
+  verifyClientBundle: (id: string, liveDir: string, report: KernelPluginValidationReport) => Promise<string | undefined>;
+  onSuccess: () => void;
+}): Promise<KernelCreatorApplyResult> {
+  const { kernel, id, sourceDir, pluginsDir, backupsDir, report, presetPatch, copyOptions } = input;
+  const platformWide = report.manifest?.platformWide === true;
+  const prevRegistry = cloneRegistryRow(kernel.db.getRegistry(id));
+  // Pre-check merged state/config size against the staged manifest before touching disk.
+  computePresetPluginState(id, prevRegistry, presetPatch, { platformWide });
+
+  fs.mkdirSync(pluginsDir, { recursive: true });
+  const liveDir = path.join(pluginsDir, id);
+  const stagingDir = fs.mkdtempSync(path.join(pluginsDir, `.staging-${id}-`));
+  let backupId: string | undefined;
+  let presetApplied = false;
+  let reloadedPlugin: KernelCreatorApplyResult['plugin'];
+  try {
+    copyPluginDirectoryTree(sourceDir, stagingDir, copyOptions);
+    backupId = await swapPluginDirectorySafely({
+      id,
+      pluginsDir,
+      backupsDir,
+      liveDir,
+      stagingDir,
+      backupLiveDirectory: input.backupLiveDirectory,
+      afterSwap: async () => {
+        // Runs while holding the per-plugin lock so first-time installs default to enabled
+        // while overwrites without explicit patch keep their existing registry state.
+        await kernel.presetPluginStateUnlocked(id, presetPatch, { platformWide });
+        presetApplied = true;
+        // Reload inside the swap failure boundary: if it throws, swapPluginDirectorySafely
+        // restores the previous live directory (and its node_modules) before rethrowing.
+        reloadedPlugin = await kernel.reloadPluginUnlocked(id);
+      },
+    });
+  } catch (error) {
+    // Do NOT rmSync(stagingDir) here: swapPluginDirectorySafely cleans staging when safe and
+    // intentionally preserves it (with node_modules) when the last dependency copy is inside.
+    await restoreApplyDraftStateAfterFailure(kernel, id, prevRegistry, presetApplied);
+    throw error;
+  }
+
+  const safeMode = kernel.isSafeMode();
+  const plugin = reloadedPlugin;
+  const reloaded = !safeMode && Boolean(plugin);
+  const failed = plugin?.status === 'error';
+  const bundleError = !failed
+    ? await input.verifyClientBundle(id, kernel.getPluginLocation(id)?.dir ?? liveDir, report)
+    : undefined;
+  if (bundleError) {
+    return {
+      ok: false, id, code: 'client_bundle_failed', reloaded, ...(safeMode ? { safeMode: true } : {}),
+      ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
+      errors: [bundleError], ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
+    };
+  }
+  if (!failed) input.onSuccess();
+  return {
+    ok: !failed, id, reloaded, ...(safeMode ? { safeMode: true } : {}),
+    ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
+    ...(failed && plugin?.error ? { errors: [plugin.error] } : {}),
+    ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
+  };
 }

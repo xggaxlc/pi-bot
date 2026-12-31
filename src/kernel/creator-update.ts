@@ -5,28 +5,40 @@
  * or ref snapshot). Update checks fetch the repository's advertised refs via git smart HTTP and
  * compare the highest version-like tag (`x.y.z`, optional `v` prefix) with the installed plugin
  * version; only repositories with no parseable version tag fall back to reading `plugin.json`
- * from the archive of the recorded URL. One-click update imports the exact latest-tag tree
- * (keeping any recorded `/tree/<ref>/<subdir>` subdir) into a draft and reuses the regular
- * creator apply path (backup / rollback / state preservation stay in `applyDraft`).
+ * from the archive of the recorded URL. One-click update downloads the exact commit of the
+ * highest version tag (preserving any recorded `/tree/<ref>/<subdir>` subdir without letting a
+ * same-name branch shadow the tag) into an isolated temp directory, checks the manifest version
+ * against the installed version before any disk write, validates there, and applies through the
+ * regular creator apply core (leaving user drafts and sidecars untouched).
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   KernelCreatorApplyResult,
-  KernelCreatorImportPackageResult,
   KernelCreatorUpdateResult,
   KernelPluginUpdateCheck,
+  KernelPluginValidationReport,
 } from '../contracts/kernel-plugins.js';
 import type { KernelPluginsDb } from '../db/kernel-plugins.js';
 import { compareVersionTriples, parseVersionTriple } from '../runtime/version-compare.js';
 import {
+  downloadGitHubPluginArchive,
   fetchGitHubPluginArchive,
   fetchGitHubPluginRefs,
-  parseGitHubPluginUrl,
+  normalizeGitHubPluginUrl,
   resolveGitHubTarget,
+  type GitHubRefMap,
+  type GitHubResolvedTarget,
   type ParsedGitHubUrl,
 } from './creator-github.js';
-import { KernelPackageError, readPackageManifestFromZip } from './creator-package.js';
+import {
+  KernelPackageError,
+  preparePackageFiles,
+  readPackageManifestFromZip,
+  readVersionField,
+  writePreparedEntries,
+} from './creator-package.js';
 import type { PluginKernel } from './host.js';
 import { assertSafePluginId, errorText } from './loader-utils.js';
 
@@ -36,7 +48,6 @@ export const DEFAULT_UPDATE_CHECK_TTL_MS = 10 * 60 * 1000;
 export const FAILED_UPDATE_CHECK_TTL_MS = 30 * 1000;
 /** Max simultaneous GitHub lookups during one bulk update check. */
 const UPDATE_CHECK_CONCURRENCY = 3;
-const GITHUB_WEB_BASE = 'https://github.com';
 
 // ── Draft source sidecar ───────────────────────────────────────────────────────────────────
 
@@ -97,7 +108,6 @@ interface CachedLatest {
 
 export interface KernelPluginUpdateServiceOptions {
   kernel: PluginKernel;
-  draftsDir: string;
   githubFetch?: typeof fetch;
   githubTimeoutMs?: number;
   updateCheckTtlMs?: number;
@@ -106,11 +116,13 @@ export interface KernelPluginUpdateServiceOptions {
 
 /** Creator callbacks used by `updateFromGithub` (the caller holds the per-plugin lock around both). */
 export interface KernelPluginUpdateIo {
-  importPackageFromGitHub(
-    url: string,
-    options?: { expectedId?: string; recordedSourceUrl?: string },
-  ): Promise<KernelCreatorImportPackageResult>;
-  applyDraft(input: { id: string; discardDraft?: boolean }): Promise<KernelCreatorApplyResult>;
+  validateDirectory(dir: string, expectedId: string): Promise<KernelPluginValidationReport>;
+  applyStagedDirectory(input: {
+    id: string;
+    sourceDir: string;
+    report: KernelPluginValidationReport;
+    sourceUrl: string;
+  }): Promise<KernelCreatorApplyResult>;
 }
 
 /** Highest version-like tag in a repository's advertised refs. */
@@ -139,14 +151,39 @@ export function pickLatestVersionTag(tags: ReadonlyMap<string, string>): LatestV
   return best?.entry;
 }
 
-function encodePathSegments(value: string): string {
-  return value.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+function resolveSubdirForUpdate(parsed: ParsedGitHubUrl, refs: GitHubRefMap): string | undefined {
+  if (!parsed.treeSegments || parsed.treeSegments.length === 0) return undefined;
+  try {
+    return resolveGitHubTarget(parsed.treeSegments, refs).subdir;
+  } catch {
+    // The recorded `/tree/<ref>/<subdir>` ref no longer exists (renamed branch / deleted
+    // tag): keep the trailing segments as the subdir so the latest tag can still install.
+    return parsed.treeSegments.slice(1).join('/') || undefined;
+  }
 }
 
-/** `https://github.com/<owner>/<repo>/tree/<tag>[/<subdir>]` derived from the recorded source URL. */
-function latestTagTreeUrl(parsed: ParsedGitHubUrl, tag: string, subdir: string | undefined): string {
-  const base = `${GITHUB_WEB_BASE}/${parsed.owner}/${parsed.repo}/tree/${encodeURIComponent(tag)}`;
-  return subdir ? `${base}/${encodePathSegments(subdir)}` : base;
+function checkUpdateVersion(
+  installedVersion: string | undefined,
+  packageVersion: string,
+  latestTag: LatestVersionTag | undefined,
+): string | undefined {
+  const currentTriple = parseVersionTriple(installedVersion);
+  const incomingTriple = parseVersionTriple(packageVersion);
+  if (!currentTriple || !incomingTriple) {
+    return `插件版本号不是 x.y.z 格式，无法确认是否高于当前已安装版本（当前 ${installedVersion ?? '未知'}，包内 ${packageVersion}）`;
+  }
+  const order = compareVersionTriples(incomingTriple, currentTriple);
+  if (order > 0) return undefined;
+  const tagTriple = latestTag ? parseVersionTriple(latestTag.version) : null;
+  const tagMismatch = Boolean(latestTag && (!tagTriple || compareVersionTriples(tagTriple, incomingTriple) !== 0));
+  if (order < 0) {
+    return tagMismatch
+      ? `仓库标签版本（${latestTag!.tag}）与实际插件版本不一致，不执行降级（当前 ${installedVersion}，包内 ${packageVersion}）`
+      : `包内插件版本低于当前已安装版本，不执行降级（当前 ${installedVersion}，包内 ${packageVersion}）`;
+  }
+  return tagMismatch
+    ? `仓库标签版本（${latestTag!.tag}）与实际插件版本不一致，包内版本与当前已安装版本相同，不执行更新（当前 ${installedVersion}，包内 ${packageVersion}）`
+    : `包内插件版本与当前已安装版本相同，无需更新（当前 ${installedVersion}，包内 ${packageVersion}）`;
 }
 
 function buildUpdateCheck(
@@ -227,7 +264,6 @@ async function forEachWithConcurrency<T>(items: readonly T[], limit: number, fn:
 
 export class KernelPluginUpdateService {
   private readonly kernel: PluginKernel;
-  private readonly draftsDir: string;
   private readonly githubFetch?: typeof fetch;
   private readonly githubTimeoutMs?: number;
   private readonly ttlMs: number;
@@ -240,7 +276,6 @@ export class KernelPluginUpdateService {
 
   constructor(options: KernelPluginUpdateServiceOptions) {
     this.kernel = options.kernel;
-    this.draftsDir = options.draftsDir;
     this.githubFetch = options.githubFetch;
     this.githubTimeoutMs = options.githubTimeoutMs;
     this.ttlMs = options.updateCheckTtlMs ?? DEFAULT_UPDATE_CHECK_TTL_MS;
@@ -270,21 +305,22 @@ export class KernelPluginUpdateService {
   }
 
   /**
-   * One-click update: resolve the repository's highest version tag (falling back to the recorded
-   * URL when the repo has no parseable version tag), import that archive as the same plugin id
-   * (`expectedId` mismatch is rejected before any disk write), then apply the draft
-   * (`discardDraft: true`, no enable/scope/config patch so registry state is preserved).
-   * Import/validation failures leave the live install untouched; a failure after `applyDraft`
-   * swapped the live tree (client bundle / reload health check) returns `ok:false` with
-   * `updated:false` while the new code is already live and the previous version is kept as a
-   * backup (`backupId`). The caller must hold the per-plugin lock for the whole update.
+   * One-click update: fetch the repository's highest version tag directly by its commit SHA
+   * (falling back to the recorded URL when the repo has no parseable version tag), validate the
+   * archive manifest (`expectedId` mismatch and same/lower versions are rejected before any disk
+   * write), stage into an isolated temp directory (never overwriting or deleting `drafts/<id>` or
+   * its sidecar), validate statically, then apply without patching enabled/scope/config.
+   * A failure after the live tree is swapped (client bundle / reload health check) returns
+   * `ok:false` with `updated:false` while the new code is live and the previous version is kept
+   * as a backup (`backupId`). The caller must hold the per-plugin lock for the whole update.
    */
   async updateFromGithub(rawId: string, io: KernelPluginUpdateIo): Promise<KernelCreatorUpdateResult> {
     const id = assertSafePluginId(rawId);
-    if (this.kernel.getPluginLocation(id)?.builtin) {
+    const loc = this.kernel.getPluginLocation(id);
+    if (loc?.builtin) {
       return updateFailure(id, 'builtin_protected', [`内置插件 '${id}' 随平台分发，不允许通过 GitHub 更新`]);
     }
-    if (!this.kernel.getPluginLocation(id)) {
+    if (!loc) {
       return updateFailure(id, 'not_found', [`内核插件 '${id}' 未安装，无法更新`]);
     }
     const sourceUrl = this.kernel.db.getRegistry(id)?.sourceUrl ?? '';
@@ -292,62 +328,97 @@ export class KernelPluginUpdateService {
       return updateFailure(id, 'not_github_source', ['该插件不是通过 GitHub 安装的，无法自动更新']);
     }
 
-    let importUrl: string;
+    let recordedUrl: string;
+    let latestTag: LatestVersionTag | undefined;
+    let zipBytes: Buffer;
+    let sourceSubdir: string | undefined;
     try {
-      importUrl = await this.resolveUpdateImportUrl(sourceUrl);
+      recordedUrl = normalizeGitHubPluginUrl(sourceUrl);
+      const fetched = await this.fetchUpdateArchive(sourceUrl);
+      latestTag = fetched.latestTag;
+      zipBytes = fetched.zipBytes;
+      sourceSubdir = fetched.sourceSubdir;
     } catch (error) {
       const code = error instanceof KernelPackageError ? error.code : 'github_update_failed';
       return updateFailure(id, code, [errorText(error)]);
     }
 
-    let imported: KernelCreatorImportPackageResult;
+    let prepared;
     try {
-      imported = await io.importPackageFromGitHub(importUrl, { expectedId: id, recordedSourceUrl: sourceUrl });
+      prepared = preparePackageFiles(zipBytes, {
+        subdir: sourceSubdir,
+        missingManifestCode: 'missing_plugin_json',
+      });
+      if (prepared.id !== id) {
+        throw new KernelPackageError(400, 'plugin_id_mismatch', `仓库里的插件 id 已变成 ${prepared.id}，无法作为 ${id} 的更新安装`);
+      }
     } catch (error) {
       const code = error instanceof KernelPackageError ? error.code : 'github_update_failed';
       return updateFailure(id, code, [errorText(error)]);
     }
-    if (!imported.ok) {
-      return updateFailure(id, 'invalid_plugin_package', imported.errors, imported.warnings);
+
+    const installedVersion = readVersionField(loc.dir) ?? this.kernel.getPlugin(id)?.version;
+    const versionError = checkUpdateVersion(installedVersion, prepared.manifest.version, latestTag);
+    if (versionError) {
+      return updateFailure(id, 'version_not_newer', [versionError]);
     }
 
-    const applied = await io.applyDraft({ id, discardDraft: true });
-    if (!applied.ok) {
-      const errors = applied.errors ?? [];
-      return {
-        ...applied,
-        updated: false,
-        ...(errors.length > 0 ? { error: errors[0]! } : {}),
-      };
+    const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), `pibot-plugin-update-${id}-`));
+    try {
+      writePreparedEntries(stagingDir, prepared.entries);
+      const report = await io.validateDirectory(stagingDir, id);
+      if (!report.ok) {
+        return updateFailure(id, 'invalid_plugin_package', report.errors, [...prepared.warnings, ...report.warnings]);
+      }
+
+      const applied = await io.applyStagedDirectory({ id, sourceDir: stagingDir, report, sourceUrl: recordedUrl });
+      if (!applied.ok) {
+        const errors = applied.errors ?? [];
+        return {
+          ...applied,
+          updated: false,
+          ...(errors.length > 0 ? { error: errors[0]! } : {}),
+        };
+      }
+      const version = applied.plugin?.version ?? report.manifest?.version ?? prepared.manifest.version;
+      return { ...applied, updated: true, ...(version ? { version } : {}) };
+    } finally {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
     }
-    const version = applied.plugin?.version ?? imported.manifest?.version;
-    return { ...applied, updated: true, ...(version ? { version } : {}) };
   }
 
   /**
-   * Import URL for one-click update: the repository's highest version-like tag, preserving the
-   * recorded `/tree/<ref>/<subdir>` subdir when the source URL had one. Repositories without a
-   * parseable version tag fall back to re-importing the recorded URL itself.
+   * Fetch the archive for one-click update directly from the highest version tag's commit SHA
+   * (bypassing branch-first ref matching so a branch sharing the tag name cannot shadow the tag)
+   * while preserving the recorded `/tree/<ref>/<subdir>` subdir. Repositories without a parseable
+   * version tag fall back to the recorded URL using the same ref snapshot.
    */
-  private async resolveUpdateImportUrl(sourceUrl: string): Promise<string> {
-    const parsed = parseGitHubPluginUrl(sourceUrl);
-    const { refs } = await fetchGitHubPluginRefs(sourceUrl, {
+  private async fetchUpdateArchive(sourceUrl: string): Promise<{
+    latestTag?: LatestVersionTag;
+    zipBytes: Buffer;
+    sourceSubdir?: string;
+  }> {
+    const { parsed, refs } = await fetchGitHubPluginRefs(sourceUrl, {
       fetch: this.githubFetch,
       timeoutMs: this.githubTimeoutMs,
     });
     const latestTag = pickLatestVersionTag(refs.tags);
-    if (!latestTag) return sourceUrl;
-    let subdir: string | undefined;
-    if (parsed.treeSegments && parsed.treeSegments.length > 0) {
-      try {
-        subdir = resolveGitHubTarget(parsed.treeSegments, refs).subdir;
-      } catch {
-        // The recorded `/tree/<ref>/<subdir>` ref no longer exists (renamed branch / deleted
-        // tag): keep the trailing segments as the subdir so the latest tag can still install.
-        subdir = parsed.treeSegments.slice(1).join('/') || undefined;
-      }
+    let target: GitHubResolvedTarget;
+    if (latestTag) {
+      const subdir = resolveSubdirForUpdate(parsed, refs);
+      target = { ref: latestTag.tag, commit: latestTag.commit, ...(subdir ? { subdir } : {}) };
+    } else {
+      target = resolveGitHubTarget(parsed.treeSegments, refs);
     }
-    return latestTagTreeUrl(parsed, latestTag.tag, subdir);
+    const { zipBytes, source } = await downloadGitHubPluginArchive(parsed, target, {
+      fetch: this.githubFetch,
+      timeoutMs: this.githubTimeoutMs,
+    });
+    return {
+      ...(latestTag ? { latestTag } : {}),
+      zipBytes,
+      ...(source.subdir ? { sourceSubdir: source.subdir } : {}),
+    };
   }
 
   private async latestFor(sourceUrl: string, force: boolean): Promise<CachedLatest> {
