@@ -70,7 +70,7 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
                 : 'border-transparent hover:bg-[var(--bg-hover)]',
             )}
           >
-            <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" />
+            <BotAvatarIcon avatar={bot.avatar} name={bot.name} size="md" status={status} />
             {pendingApprovals > 0 ? (
               <span
                 aria-hidden="true"
