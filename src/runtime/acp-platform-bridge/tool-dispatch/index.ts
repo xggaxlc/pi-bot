@@ -36,6 +36,7 @@ import type {
   BridgeToolResult,
 } from '../types.js';
 import { awaitBridgeToolApproval } from '../bridge-approval.js';
+import { isBackgroundJobBridgeTool, runBackgroundJobBridgeTool } from './background-jobs.js';
 import { isBrowserBridgeTool, runBrowserBridgeTool } from './browser.js';
 import { isFollowUpBridgeTool, runFollowUpBridgeTool } from './followups.js';
 import {
@@ -98,6 +99,9 @@ const NON_ROUTINE_COMPLETE_REFUSAL = 'routine_complete 只能在定时任务的�
 /** 原生跟进提醒工具（`src/plugins/followup.ts`）：Swarm 成员会话拿到与原生会话同一条拒绝文案。 */
 const FOLLOWUP_TOOL_NAMES = new Set(['followup_set', 'followup_cancel', 'followup_list']);
 
+/** 后台命令管理工具：仅主对话与任务会话开放，其余会话拒绝并说明原因。 */
+const BACKGROUND_JOB_TOOL_NAMES = new Set(['bg_job_start', 'bg_job_list', 'bg_job_logs', 'bg_job_stop']);
+
 /** 功能扩展管理工具（`src/plugins/extensions-mgmt.ts` 的 5 个）：同上。 */
 const EXT_MANAGEMENT_TOOL_NAMES = new Set(['ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage']);
 
@@ -117,6 +121,12 @@ function refuseDisallowedTool(sessionKind: AcpBridgeSessionKind, toolName: strin
     if (sessionKind === 'subagent' || sessionKind === 'routine') {
       return { text: '分身或定时任务会话不支持设置跟进提醒，请在主对话或任务会话中使用。', isError: true };
     }
+  }
+  if (BACKGROUND_JOB_TOOL_NAMES.has(toolName)) {
+    return {
+      text: '分身、Swarm 或定时任务会话不支持使用平台后台命令（避免错位唤醒），仅主对话与任务会话开放；请改用同步命令执行。',
+      isError: true,
+    };
   }
   if (sessionKind === 'swarm_coordinator') {
     if (toolName === 'assign_task') return { text: SWARM_COORDINATOR_ASSIGN_REFUSAL, isError: true };
@@ -298,6 +308,9 @@ export async function dispatchBridgeTool(
   }
   if (isFollowUpBridgeTool(toolName)) {
     return await runFollowUpBridgeTool(services, context, toolName, args);
+  }
+  if (isBackgroundJobBridgeTool(toolName)) {
+    return await runBackgroundJobBridgeTool(deps, services, context, bot, toolName, args);
   }
   if (isPlatformMcpBridgeTool(toolName)) {
     return toolName === 'platform_mcp_list'

@@ -780,6 +780,7 @@ export class BackgroundJobService {
         bgJobsDir: this.bgJobsDir,
         now: this.now,
         isStopping: () => this.stopping,
+        deliverAcpBgJobDone: this.deps.deliverAcpBgJobDone,
       },
       job,
     ).finally(() => {

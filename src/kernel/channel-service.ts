@@ -27,7 +27,7 @@ const MAX_CHANNEL_ID_CHARS = 80;
 
 export const KERNEL_CHANNEL_ENTRY_KIND = 'app.kernel-channel-message' as const;
 
-const BUILTIN_WAKE_SOURCE_KINDS = new Set(['followup', 'secret_answer']);
+const BUILTIN_WAKE_SOURCE_KINDS = new Set(['followup', 'secret_answer', 'bg_job']);
 const PROTECTED_ENTRY_KINDS = new Set(['app.chat', KERNEL_CHANNEL_ENTRY_KIND]);
 
 export interface KernelChannelMessageEntryData {

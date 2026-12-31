@@ -148,7 +148,7 @@ export function analyzeToolCallRisk(input: {
   let dangerous = false;
   let sensitiveTarget = false;
 
-  if (input.tool === 'bash' || input.tool === 'remote_bash') {
+  if (input.tool === 'bash' || input.tool === 'remote_bash' || input.tool === 'bg_job_start') {
     const command = extractCommand(input.args);
     if (command) {
       const shellRisk = analyzeShellRisk(command, PROBLEMATIC);

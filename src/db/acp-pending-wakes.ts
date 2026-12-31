@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { cachedPrepare } from '../util/db.js';
 
-export type BuiltinAcpWakeSourceKind = 'followup' | 'secret_answer';
+export type BuiltinAcpWakeSourceKind = 'followup' | 'secret_answer' | 'bg_job';
 export type AcpWakeSourceKind = string;
 
 export interface AcpPendingWakeRecord {
@@ -190,6 +190,14 @@ export function isAcpPendingWakeSourceActionable(
       ).get(sourceId) !== undefined
     );
   }
+  if (sourceKind === 'bg_job') {
+    return (
+      cachedPrepare(
+        db,
+        "SELECT 1 FROM background_jobs WHERE id = ? AND notify_on_exit = 1 AND status NOT IN ('running', 'cancelled') AND (daemon = 0 OR status IN ('failed', 'timeout')) AND notified_at IS NULL LIMIT 1",
+      ).get(sourceId) !== undefined
+    );
+  }
   if (onExternal && onExternal(sourceKind, sourceId)) return true;
   return false;
 }
@@ -216,6 +224,12 @@ export function completeAcpPendingWake(
       const res = cachedPrepare(
         db,
         "UPDATE follow_ups SET status = 'fired', fired_at = ? WHERE id = ? AND status = 'pending'",
+      ).run(input.at, input.sourceId);
+      changed = Number(res.changes ?? 0) > 0;
+    } else if (input.sourceKind === 'bg_job') {
+      const res = cachedPrepare(
+        db,
+        'UPDATE background_jobs SET notified_at = ? WHERE id = ? AND notified_at IS NULL',
       ).run(input.at, input.sourceId);
       changed = Number(res.changes ?? 0) > 0;
     } else if (input.sourceKind !== 'secret_answer') {
@@ -277,6 +291,12 @@ export function settleCancelledOrFailedAcpPendingWake(
         ).run(input.at, input.reason.slice(0, 1000), input.sourceId);
         changed = Number(res.changes ?? 0) > 0;
       }
+    } else if (input.sourceKind === 'bg_job') {
+      const res = cachedPrepare(
+        db,
+        'UPDATE background_jobs SET notified_at = ? WHERE id = ? AND notified_at IS NULL',
+      ).run(input.at, input.sourceId);
+      changed = Number(res.changes ?? 0) > 0;
     } else if (input.sourceKind !== 'secret_answer') {
       const handled = onExternalSettle?.(input.sourceKind, input.sourceId, input.disposition, input.at);
       if (typeof handled === 'boolean') changed = handled;

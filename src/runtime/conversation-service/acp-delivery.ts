@@ -63,6 +63,13 @@ export async function deliverAcpFollowUpWake(
   await dispatchAcpDelivery(state, 'followUpWake', input);
 }
 
+export async function deliverAcpBgJobDone(
+  state: ConversationServiceState,
+  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+): Promise<void> {
+  await dispatchAcpDelivery(state, 'bgJobDone', input);
+}
+
 export async function stopAcpForShutdown(state: ConversationServiceState): Promise<void> {
   markAcpDirectDisposed(state.acpDirect);
   await state.acpDirect.abortAll();

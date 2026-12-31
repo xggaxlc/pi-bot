@@ -1,4 +1,5 @@
 import type { AcpBridgeSessionKind, McpToolDef } from '../types.js';
+import { buildBackgroundJobToolDefinitions } from './background-jobs.js';
 import { buildBrowserToolDefinitions } from './browser.js';
 import { buildFollowUpToolDefinitions } from './followups.js';
 import { buildPlatformMcpToolDefinitions } from './mcp.js';
@@ -50,5 +51,6 @@ export function buildToolDefinitions(
     ...buildPlatformMcpToolDefinitions(),
     ...buildPlatformAdminToolDefinitions(),
     ...buildRemoteFileToolDefinitions(),
+    ...buildBackgroundJobToolDefinitions(),
   ];
 }

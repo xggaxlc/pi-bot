@@ -34,7 +34,7 @@ export async function resolveBackgroundSessionPolicy(
   api: ToolExecutionApi,
   context: Context,
   daemonRequested: boolean,
-  toolName: 'bash' | 'remote_bash' | 'acp_run',
+  toolName: 'bash' | 'remote_bash' | 'acp_run' | 'bg_job_start',
 ): Promise<BackgroundSessionPolicyResult> {
   const maybeSnapshot = (api as { snapshot?: unknown }).snapshot;
   if (typeof maybeSnapshot !== 'function') {
@@ -99,7 +99,9 @@ export async function resolveBackgroundSessionPolicy(
         message:
           toolName === 'acp_run'
             ? '分身会话或定时任务不支持非常驻的后台执行（避免错位唤醒）；请改用同步 acp_run 调用。'
-            : `分身会话或定时任务不支持非常驻的后台执行（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 ${toolName} 调用。`,
+            : toolName === 'bg_job_start'
+              ? '分身、Swarm 或定时任务会话不支持使用 bg_job_start 启动后台命令（避免错位唤醒）；请改用同步命令执行。'
+              : `分身会话或定时任务不支持非常驻的后台执行（避免错位唤醒）；仅常驻服务可传 daemon: true，或改用同步 ${toolName} 调用。`,
       };
     }
     return {

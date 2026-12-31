@@ -8,6 +8,7 @@ import {
 
 const EXTRA_ONE_SHOT_PLATFORM_TOOLS = new Set([
   'secret_bash',
+  'bg_job_start',
   'skill_promote',
   'platform_mcp_call',
   'platform',
@@ -74,6 +75,10 @@ export const KNOWN_PLATFORM_TOOL_NAMES = new Set([
   'platform_mcp_list',
   'platform_mcp_call',
   'platform',
+  'bg_job_start',
+  'bg_job_list',
+  'bg_job_logs',
+  'bg_job_stop',
 ]);
 
 const BUILTIN_ACP_TOOL_ALIASES: Readonly<Record<string, string>> = {

@@ -516,7 +516,7 @@ export function createApprovals(deps: ApprovalsDeps) {
       }
       let hostCwd: string | undefined;
       const getHostCwd = () => (hostCwd ??= this.store.resolveCwd(bot));
-      if ((!isRemoteFileTool(input.tool) && remote === undefined) || input.tool === 'secret_bash') {
+      if ((!isRemoteFileTool(input.tool) && remote === undefined) || input.tool === 'secret_bash' || input.tool === 'bg_job_start') {
         const secretsRefusal = protectedSecretsRefusal(input.tool, input.args, input.tool === 'secret_bash' ? getHostCwd() : (threadCwd ?? getHostCwd()), deps.kernelToolPathArgs);
         if (secretsRefusal) {
           this.db.audit({
@@ -624,9 +624,17 @@ export function createApprovals(deps: ApprovalsDeps) {
 
       if (SHELL_TOOLS.has(tool) || tool === 'remote_bash') {
         const command = typeof args.command === 'string' ? args.command : '';
-        const isHostShell = remote === undefined || tool === 'secret_bash';
-        const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : tool === 'secret_bash' ? '' : scopeTag;
-        const homeIsWorkspace = isHostShell && isolatedShellHome(tool === 'secret_bash' ? (hostRoot ?? root) : scopeRoot) !== undefined;
+        const isHostShell = remote === undefined || tool === 'secret_bash' || tool === 'bg_job_start';
+        const tag = tool === 'remote_bash' ? `[ssh:${String(args.machine ?? 'unknown')}] ` : tool === 'secret_bash' || tool === 'bg_job_start' ? '' : scopeTag;
+        const hostShellRoot =
+          tool === 'secret_bash'
+            ? (hostRoot ?? root)
+            : tool === 'bg_job_start' && typeof args.cwd === 'string' && args.cwd.trim()
+              ? expandToolPath(root, args.cwd.trim())
+              : tool === 'bg_job_start'
+                ? root
+                : scopeRoot;
+        const homeIsWorkspace = isHostShell && isolatedShellHome(hostShellRoot) !== undefined;
         if (isDangerousCommand(command, dangerousPatterns, { flagOutsideWorkspace: isHostShell, homeIsWorkspace })) {
           return { capability: 'shell.dangerous', reason: `${tag}危险命令：${command.slice(0, 160)}` };
         }
