@@ -74,17 +74,25 @@ function buildSharedShim(
   ];
   if (namedExports.length > 0) {
     lines.push(
-      `const __missing = ${JSON.stringify(namedExports)}.filter((k) => !(k in __mod) || __mod[k] === undefined);`,
-      `if (__missing.length > 0) {`,
-      `  throw __staleErr(${JSON.stringify(`Host page is outdated: shared module '${specifier}' is missing required export(s): `)} + __missing.join(', ') + ". Please refresh the page.", __missing);`,
-      `}`,
+      `const __pick = (k) => {`,
+      `  if (!(k in __mod) || __mod[k] === undefined) {`,
+      `    throw __staleErr(${JSON.stringify(`Host page is outdated: shared module '${specifier}' is missing required export(s): `)} + k + ". Please refresh the page.", [k]);`,
+      `  }`,
+      `  return __mod[k];`,
+      `};`,
     );
   }
-  if (hasDefault) {
+  if (hasDefault && namedExports.length > 0) {
+    const namedMapJson = JSON.stringify(Object.fromEntries(namedExports.map((name) => [name, 1])));
+    lines.push(
+      `const __def = () => new Proxy(__mod.default ?? __mod, { get: (t, k) => Object.hasOwn(${namedMapJson}, k) ? __pick(k) : t[k] });`,
+      'export default /* @__PURE__ */ __def();',
+    );
+  } else if (hasDefault) {
     lines.push('export default __mod.default ?? __mod;');
   }
-  if (namedExports.length > 0) {
-    lines.push(`export const { ${namedExports.join(', ')} } = __mod;`);
+  for (const name of namedExports) {
+    lines.push(`export const ${name} = /* @__PURE__ */ __pick(${JSON.stringify(name)});`);
   }
   return `${lines.join('\n')}\n`;
 }

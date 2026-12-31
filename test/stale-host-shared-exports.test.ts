@@ -108,7 +108,7 @@ async function withModules(modules: unknown, fn: () => Promise<void>): Promise<v
   }
 }
 
-test('buildSharedShim fails early with StaleHostSharedModuleError for missing, undefined, or absent shared module exports', async () => {
+test('buildSharedShim checks only exports retained by esbuild and still fails early for used missing exports', async () => {
   const bundler = new KernelClientBundler();
   const compiled = await bundler.bundle(
     'external-mcp-tools',
@@ -116,7 +116,7 @@ test('buildSharedShim fails early with StaleHostSharedModuleError for missing, u
     'client.tsx',
   );
 
-  // 1) Old host (v0.57.2-style pi-bot/client without Select)
+  // 1) Old host (v0.57.2-style pi-bot/client without Select) rejects plugin that actually uses Select
   await withModules(makeStaleHostModules(['Select']), async () => {
     let caught: unknown;
     try {
@@ -165,7 +165,7 @@ test('buildSharedShim fails early with StaleHostSharedModuleError for missing, u
     },
   );
 
-  // 3) Entire shared module missing or non-object
+  // 3) Entire shared module missing or non-object still throws at module top level
   for (const [label, badValue] of [
     ['missing', undefined],
     ['null', null],
@@ -190,29 +190,285 @@ test('buildSharedShim fails early with StaleHostSharedModuleError for missing, u
     });
   }
 
-  // 4) Other shared module (motion/react) missing named export
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-stale-motion-'));
+  // 4) Per-export tree-shaking across all 5 shared modules (pi-bot/client, react, react/jsx-runtime, react-dom, motion/react)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-stale-per-export-'));
   try {
-    fs.writeFileSync(
-      path.join(tmpDir, 'client.tsx'),
-      `import { useReducedMotion } from 'motion/react';\nexport default () => { void useReducedMotion; };\n`,
-      'utf8',
-    );
-    const motionBundle = await bundler.bundle('motion-stale-test', tmpDir, 'client.tsx');
-    const fresh = createPlatformModules();
-    const staleMotion = { ...fresh['motion/react'] };
-    delete staleMotion.useReducedMotion;
-    await withModules({ ...fresh, 'motion/react': staleMotion }, async () => {
+    const bundleInline = async (id: string, filename: string, source: string) => {
+      const dir = path.join(tmpDir, id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, filename), source, 'utf8');
+      return bundler.bundle(id, dir, filename);
+    };
+    const omitExport = (spec: string, omitted: readonly string[]) => {
+      const fresh = createPlatformModules();
+      const mod: Record<string, unknown> = { ...fresh[spec] };
+      for (const name of omitted) delete mod[name];
+      if (spec === 'pi-bot/client' && mod.default && typeof mod.default === 'object') {
+        const def: Record<string, unknown> = { ...(mod.default as Record<string, unknown>) };
+        for (const name of omitted) delete def[name];
+        mod.default = def;
+      }
+      return { ...fresh, [spec]: mod };
+    };
+    const expectStale = async (code: string, tag: string, spec: string, missing: string[]) => {
       let caught: unknown;
       try {
-        await import(`${toDataUrl(motionBundle.code)}#missing-motion`);
+        await import(`${toDataUrl(code)}#${tag}`);
+      } catch (err) {
+        caught = err;
+      }
+      assert.ok(caught instanceof Error, `${tag}: expected throw`);
+      assert.equal(caught.name, STALE_HOST_SHARED_MODULE_ERROR_NAME, tag);
+      assert.equal((caught as any).code, STALE_HOST_SHARED_MODULE_ERROR_CODE, tag);
+      assert.equal((caught as any).specifier, spec, tag);
+      assert.deepEqual((caught as any).missingExports, missing, tag);
+    };
+
+    // 4a) pi-bot/client: plugin using only defineClientPlugin/api/useSlice ignores missing Select
+    const controlBundle = await bundleInline(
+      'control-minimal',
+      'client.tsx',
+      `import { defineClientPlugin, api, useSlice } from 'pi-bot/client';
+export default defineClientPlugin({
+  apply(ctx) {
+    return { api, useSlice, pluginId: ctx.pluginId };
+  },
+});`,
+    );
+    assert.doesNotMatch(controlBundle.code, /\bSelect\b/, 'unused Select must be tree-shaken from bundle');
+    assert.doesNotMatch(controlBundle.code, /\bQrCode\b/, 'unused QrCode must be tree-shaken from bundle');
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(controlBundle.code)}#control-ok`);
+      assert.equal(typeof mod.default?.apply, 'function');
+      const applied = mod.default.apply({ pluginId: 'control-minimal' });
+      assert.equal(applied.pluginId, 'control-minimal');
+      assert.ok(applied.api);
+      assert.ok(applied.useSlice);
+    });
+
+    // 4b) pi-bot/client: unused named import of Select is erased and does not fail on stale host
+    const unusedImportBundle = await bundleInline(
+      'control-unused-select',
+      'client.tsx',
+      `import { defineClientPlugin, Select } from 'pi-bot/client';
+export default defineClientPlugin({ apply() { return 'ok'; } });`,
+    );
+    assert.doesNotMatch(unusedImportBundle.code, /\bSelect\b/);
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(unusedImportBundle.code)}#unused-select-ok`);
+      assert.equal(mod.default.apply(), 'ok');
+    });
+
+    // 4c) pi-bot/client: Select used only inside an uncalled exported function still fails at import() time
+    const lazyUseBundle = await bundleInline(
+      'lazy-select-use',
+      'client.tsx',
+      `import { defineClientPlugin, Select } from 'pi-bot/client';
+export function LazyView() { return <Select value="a" onChange={() => {}} options={[]} />; }
+export default defineClientPlugin({ apply(ctx) { ctx.slots.registerKeyed('app.settings.tab', 'lazy', LazyView); } });`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      await expectStale(lazyUseBundle.code, 'lazy-select-fail', 'pi-bot/client', ['Select']);
+    });
+
+    // 4d) pi-bot/client: static namespace property access and default-only import drop unused named exports
+    const nsBundle = await bundleInline(
+      'ns-static',
+      'client.ts',
+      `import * as sdk from 'pi-bot/client';
+export default sdk.defineClientPlugin({ apply() { return 'ns-ok'; } });`,
+    );
+    assert.doesNotMatch(nsBundle.code, /\bSelect\b/);
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(nsBundle.code)}#ns-static-ok`);
+      assert.equal(mod.default.apply(), 'ns-ok');
+    });
+
+    const defaultOnlyBundle = await bundleInline(
+      'default-only',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export default sdk.defineClientPlugin({ apply() { return 'default-ok'; } });`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(defaultOnlyBundle.code)}#default-only-ok`);
+      assert.equal(mod.default.apply(), 'default-ok');
+    });
+    const withoutClientMod = { ...createPlatformModules() };
+    delete withoutClientMod['pi-bot/client'];
+    await withModules(withoutClientMod, async () => {
+      await expectStale(defaultOnlyBundle.code, 'default-only-no-mod', 'pi-bot/client', []);
+    });
+
+    // 4d-2) default import property access never silently yields undefined for missing named exports
+    const defaultTopSelect = await bundleInline(
+      'default-select-top',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export const Picked = sdk.Select;
+export default { apply() { return 'never'; } };`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      await expectStale(defaultTopSelect.code, 'default-select-top-fail', 'pi-bot/client', ['Select']);
+    });
+    await withModules(createPlatformModules(), async () => {
+      const mod = await import(`${toDataUrl(defaultTopSelect.code)}#default-select-top-ok`);
+      assert.equal(mod.Picked, createPlatformModules()['pi-bot/client'].Select);
+    });
+
+    const defaultApplySelect = await bundleInline(
+      'default-select-apply',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export default { apply() { return sdk.Select; } };`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(defaultApplySelect.code)}#default-select-apply-import`);
+      let caught: unknown;
+      try {
+        mod.default.apply();
       } catch (err) {
         caught = err;
       }
       assert.ok(caught instanceof Error);
       assert.equal((caught as any).code, STALE_HOST_SHARED_MODULE_ERROR_CODE);
-      assert.equal((caught as any).specifier, 'motion/react');
-      assert.deepEqual((caught as any).missingExports, ['useReducedMotion']);
+      assert.deepEqual((caught as any).missingExports, ['Select']);
+    });
+
+    // Non-export properties (e.g. Promise thenable probe) must pass through untouched on default import
+    const defaultAwaitBundle = await bundleInline(
+      'default-await',
+      'client.ts',
+      `import sdk from 'pi-bot/client';
+export async function touch() { await sdk; return sdk.defineClientPlugin; }`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(defaultAwaitBundle.code)}#default-await-ok`);
+      assert.equal(await mod.touch(), createPlatformModules()['pi-bot/client'].defineClientPlugin);
+    });
+
+    // 4d-3) alias imports, import type, namespace escape, re-exports and export * never silently yield undefined
+    const aliasFail = await bundleInline(
+      'named-alias-fail',
+      'client.ts',
+      `import { Select as S } from 'pi-bot/client';
+export const ref = () => S;`,
+    );
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      await expectStale(aliasFail.code, 'named-alias-fail', 'pi-bot/client', ['Select']);
+    });
+
+    const typeOnlyBundle = await bundleInline(
+      'import-type-only',
+      'client.ts',
+      `import { type Select, defineClientPlugin } from 'pi-bot/client';
+export default defineClientPlugin({ apply() { return 'type-ok'; } });`,
+    );
+    assert.doesNotMatch(typeOnlyBundle.code, /\bSelect\b/);
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      const mod = await import(`${toDataUrl(typeOnlyBundle.code)}#import-type-ok`);
+      assert.equal(mod.default.apply(), 'type-ok');
+    });
+
+    const escapeCases: Array<[string, string]> = [
+      ['ns-export-default', `import * as ns from 'pi-bot/client';\nexport default ns;`],
+      ['ns-dynamic-key', `import * as ns from 'pi-bot/client';\nexport default (k: string) => ns[k as keyof typeof ns];`],
+      ['reexport-select', `export { Select } from 'pi-bot/client';`],
+      ['reexport-select-alias', `export { Select as MySelect } from 'pi-bot/client';`],
+      ['export-star-all', `export * from 'pi-bot/client';`],
+    ];
+    for (const [tag, source] of escapeCases) {
+      const b = await bundleInline(tag, 'client.ts', source);
+      await withModules(makeStaleHostModules(['Select']), async () => {
+        await expectStale(b.code, tag, 'pi-bot/client', ['Select']);
+      });
+    }
+
+    // 4e) react: useState ignores missing useDeferredValue; using useDeferredValue still throws
+    const reactOk = await bundleInline(
+      'react-ok',
+      'client.ts',
+      `import { useState } from 'react';
+export const ref = () => useState;`,
+    );
+    assert.doesNotMatch(reactOk.code, /\buseDeferredValue\b/);
+    await withModules(omitExport('react', ['useDeferredValue']), async () => {
+      const mod = await import(`${toDataUrl(reactOk.code)}#react-ok`);
+      assert.equal(typeof mod.ref(), 'function');
+    });
+    const reactFail = await bundleInline(
+      'react-fail',
+      'client.ts',
+      `import { useDeferredValue } from 'react';
+export const ref = () => useDeferredValue;`,
+    );
+    await withModules(omitExport('react', ['useDeferredValue']), async () => {
+      await expectStale(reactFail.code, 'react-fail', 'react', ['useDeferredValue']);
+    });
+
+    // 4f) react/jsx-runtime: single-child JSX uses jsx only, ignores missing jsxs/Fragment; multi-child throws
+    const jsxOk = await bundleInline(
+      'jsx-ok',
+      'client.tsx',
+      `export const View = () => <div>single</div>;`,
+    );
+    assert.doesNotMatch(jsxOk.code, /\bjsxs\b/);
+    assert.doesNotMatch(jsxOk.code, /\bFragment\b/);
+    await withModules(omitExport('react/jsx-runtime', ['jsxs', 'Fragment']), async () => {
+      const mod = await import(`${toDataUrl(jsxOk.code)}#jsx-ok`);
+      assert.equal(typeof mod.View, 'function');
+    });
+    const jsxFail = await bundleInline(
+      'jsx-fail',
+      'client.tsx',
+      `export const View = () => <div><span>a</span><span>b</span></div>;`,
+    );
+    await withModules(omitExport('react/jsx-runtime', ['jsxs']), async () => {
+      await expectStale(jsxFail.code, 'jsx-fail', 'react/jsx-runtime', ['jsxs']);
+    });
+
+    // 4g) react-dom: createPortal ignores missing flushSync; using flushSync still throws
+    const domOk = await bundleInline(
+      'dom-ok',
+      'client.ts',
+      `import { createPortal } from 'react-dom';
+export const ref = () => createPortal;`,
+    );
+    assert.doesNotMatch(domOk.code, /\bflushSync\b/);
+    await withModules(omitExport('react-dom', ['flushSync']), async () => {
+      const mod = await import(`${toDataUrl(domOk.code)}#dom-ok`);
+      assert.equal(typeof mod.ref(), 'function');
+    });
+    const domFail = await bundleInline(
+      'dom-fail',
+      'client.ts',
+      `import { flushSync } from 'react-dom';
+export const ref = () => flushSync;`,
+    );
+    await withModules(omitExport('react-dom', ['flushSync']), async () => {
+      await expectStale(domFail.code, 'dom-fail', 'react-dom', ['flushSync']);
+    });
+
+    // 4h) motion/react: AnimatePresence ignores missing useReducedMotion; using useReducedMotion still throws
+    const motionOk = await bundleInline(
+      'motion-ok',
+      'client.tsx',
+      `import { AnimatePresence } from 'motion/react';
+export const ref = () => AnimatePresence;`,
+    );
+    assert.doesNotMatch(motionOk.code, /\buseReducedMotion\b/);
+    await withModules(omitExport('motion/react', ['useReducedMotion']), async () => {
+      const mod = await import(`${toDataUrl(motionOk.code)}#motion-ok`);
+      assert.ok(mod.ref());
+    });
+    const motionFail = await bundleInline(
+      'motion-fail',
+      'client.tsx',
+      `import { useReducedMotion } from 'motion/react';
+export default () => { void useReducedMotion; };`,
+    );
+    await withModules(omitExport('motion/react', ['useReducedMotion']), async () => {
+      await expectStale(motionFail.code, 'motion-fail', 'motion/react', ['useReducedMotion']);
     });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -224,6 +480,106 @@ test('buildSharedShim fails early with StaleHostSharedModuleError for missing, u
     assert.ok(mod.ExternalMcpToolsTab, 'fresh host must load ExternalMcpToolsTab');
     assert.equal(typeof mod.default?.apply, 'function');
   });
+});
+
+test('KernelClientPluginLoader keeps unaffected minimal plugin active while flagging only plugin that uses missing Select', async () => {
+  const bundler = new KernelClientBundler();
+  const extCompiled = await bundler.bundle(
+    'external-mcp-tools',
+    path.join(repoRoot, 'kernel-plugins', 'external-mcp-tools'),
+    'client.tsx',
+  );
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-stale-control-loader-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'client.tsx'),
+      `import { defineClientPlugin, api, useSlice } from 'pi-bot/client';
+export default defineClientPlugin({
+  apply(ctx) {
+    void api;
+    void useSlice;
+    ctx.slots.registerList('sidebar.section', () => <div>control-ok</div>);
+  },
+});`,
+      'utf8',
+    );
+    const controlCompiled = await bundler.bundle('minimal-control', tmpDir, 'client.tsx');
+    assert.doesNotMatch(controlCompiled.code, /\bSelect\b/);
+
+    const defaultDir = path.join(tmpDir, 'default-control');
+    fs.mkdirSync(defaultDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(defaultDir, 'client.tsx'),
+      `import sdk from 'pi-bot/client';
+export default sdk.defineClientPlugin({
+  apply(ctx) {
+    ctx.slots.registerList('sidebar.section', () => <div>default-control-ok</div>);
+  },
+});`,
+      'utf8',
+    );
+    const defaultControlCompiled = await bundler.bundle('default-control', defaultDir, 'client.tsx');
+
+    const brokenDefaultDir = path.join(tmpDir, 'default-select-broken');
+    fs.mkdirSync(brokenDefaultDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(brokenDefaultDir, 'client.tsx'),
+      `import sdk from 'pi-bot/client';
+export default sdk.defineClientPlugin({
+  apply(ctx) {
+    const S = sdk.Select;
+    ctx.slots.registerList('sidebar.section', () => <S value="a" onChange={() => {}} options={[]} />);
+  },
+});`,
+      'utf8',
+    );
+    const brokenDefaultCompiled = await bundler.bundle('default-select-broken', brokenDefaultDir, 'client.tsx');
+
+    const bundlesById: Record<string, string> = {
+      'minimal-control': controlCompiled.code,
+      'default-control': defaultControlCompiled.code,
+      'external-mcp-tools': extCompiled.code,
+      'default-select-broken': brokenDefaultCompiled.code,
+    };
+
+    const reg = new SlotRegistry();
+    const loader = new KernelClientPluginLoader({
+      registry: reg,
+      installModules: () => {},
+      fetcher: async () => ({
+        safeMode: false,
+        clients: [
+          makeClientEntry('minimal-control', `stale-${controlCompiled.hash}`),
+          makeClientEntry('default-control', `stale-${defaultControlCompiled.hash}`),
+          makeClientEntry('external-mcp-tools', `stale-${extCompiled.hash}`),
+          makeClientEntry('default-select-broken', `stale-${brokenDefaultCompiled.hash}`),
+        ],
+      }),
+      importer: async (url: string) => {
+        const id = Object.keys(bundlesById).find((key) => url.includes(key))!;
+        return import(`${toDataUrl(bundlesById[id]!)}#${encodeURIComponent(url)}`) as any;
+      },
+      onError: () => {},
+    });
+
+    await withModules(makeStaleHostModules(['Select']), async () => {
+      await loader.sync();
+      const state = loader.getSyncState();
+      assert.deepEqual(loader.getActiveIds().sort(), ['default-control', 'minimal-control']);
+      assert.deepEqual(
+        reg.getList('sidebar.section').map((entry: { pluginId: string }) => entry.pluginId).sort(),
+        ['default-control', 'minimal-control'],
+      );
+      assert.equal(state.failed, true);
+      assert.deepEqual([...state.failedIds].sort(), ['default-select-broken', 'external-mcp-tools']);
+      assert.equal(state.staleHost, true);
+      assert.deepEqual(state.staleHostIds, ['default-select-broken', 'external-mcp-tools']);
+      assert.deepEqual(state.staleHostMissingExports, ['pi-bot/client (Select)']);
+      loader.disposeAll();
+    });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('KernelClientPluginLoader flags staleHost syncState, unwraps error.cause, and clears after fresh host reload', async () => {
