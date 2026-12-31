@@ -1,7 +1,7 @@
 export const CC_REMOTE_PLUGIN_ID = 'cc-remote';
 export const CC_REMOTE_AGENT_ID = 'cc-remote';
 export const CC_REMOTE_REPO = 'beansmile/cc-remote';
-export const CC_REMOTE_VERSION = 'v0.2.1-beansmile.2';
+export const CC_REMOTE_VERSION = 'v0.2.1-beansmile.3';
 export const CC_REMOTE_RELEASE_BASE_URL =
   `https://github.com/${CC_REMOTE_REPO}/releases/download/${CC_REMOTE_VERSION}`;
 
@@ -22,7 +22,7 @@ export interface CcRemoteAssetSpec {
 
 /**
  * SHA-256 digests copied verbatim from `SHA256SUMS` of
- * https://github.com/beansmile/cc-remote/releases/tag/v0.2.1-beansmile.2
+ * https://github.com/beansmile/cc-remote/releases/tag/v0.2.1-beansmile.3
  */
 export const CC_REMOTE_ASSETS: Readonly<Record<string, CcRemoteAssetSpec>> = {
   'linux-x64': {
@@ -30,47 +30,47 @@ export const CC_REMOTE_ASSETS: Readonly<Record<string, CcRemoteAssetSpec>> = {
     arch: 'x64',
     assetName: 'cc-remote-linux-x64',
     binaryName: 'cc-remote',
-    sha256: 'fb63a2b4a106cf7abdbb18333723e6a2afd3778cb7bf8b1e6ca51c5efa474017',
-    expectedBytes: 163_498_512,
+    sha256: '64bed7f4240d138a59cb906b38e96ac5e744337d6c3c532786a405f0887843f6',
+    expectedBytes: 163_867_152,
   },
   'linux-arm64': {
     os: 'linux',
     arch: 'arm64',
     assetName: 'cc-remote-linux-arm64',
     binaryName: 'cc-remote',
-    sha256: '8e6f08065b96d3827c23a0169c4dee6d27861d1988cd23a21ac235d0db5347ca',
-    expectedBytes: 146_918_832,
+    sha256: '348b112dfd71ef2621be0d687bc61dafaa716a7c8940367e849755c2e4b492e3',
+    expectedBytes: 147_312_048,
   },
   'darwin-arm64': {
     os: 'darwin',
     arch: 'arm64',
     assetName: 'cc-remote-darwin-arm64',
     binaryName: 'cc-remote',
-    sha256: 'a499c04a88a86be349b544e02ff603945437c07fddd3ce7c82f1435736d437ad',
-    expectedBytes: 141_857_874,
+    sha256: 'bd24fdb1e9e032181c8250950014b3e2b9e763773e30189e1f148ee5358b3f93',
+    expectedBytes: 142_237_650,
   },
   'darwin-x64': {
     os: 'darwin',
     arch: 'x64',
     assetName: 'cc-remote-darwin-x64',
     binaryName: 'cc-remote',
-    sha256: '2f67da9f334239125558e742d76a70a50c3e905f3bd06322e1705195d16c12b6',
-    expectedBytes: 153_059_856,
+    sha256: 'a6b34f010c420a51d3f701da3a133c2252d1293de6d09a1bc1f9e46c76d1e41b',
+    expectedBytes: 153_436_688,
   },
   'win32-x64': {
     os: 'win32',
     arch: 'x64',
     assetName: 'cc-remote-windows-x64.exe',
     binaryName: 'cc-remote.exe',
-    sha256: 'fa12f7b56351f9e5baab773be678860886b806bb99886a28d3419fcff98eb169',
-    expectedBytes: 164_906_496,
+    sha256: '9572a4f3bc57354ef6dc84d36df087fc9fbe66ca73d5644dc71bd46d39140860',
+    expectedBytes: 165_273_088,
   },
   'win32-arm64': {
     os: 'win32',
     arch: 'arm64',
     assetName: 'cc-remote-windows-arm64.exe',
     binaryName: 'cc-remote.exe',
-    sha256: '76cdf876e16aee9101a843e02a652e87a8a3d49803517b167514b9d538f21fe4',
-    expectedBytes: 151_449_088,
+    sha256: '4f298ee005cd8dd50fb6b3f30636aa83dbeba2b0f4d498fe8f39a276fae0a32d',
+    expectedBytes: 151_815_680,
   },
 };
