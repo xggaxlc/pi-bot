@@ -625,6 +625,18 @@ declare module 'pi-bot/client' {
 
   export const Switch: React.FC<SwitchProps>;
 
+  export type SelectSize = 'md' | 'sm' | 'xs';
+
+  export interface SelectProps extends Omit<React.SelectHTMLAttributes<HTMLSelectElement>, 'size'> {
+    size?: SelectSize;
+    className?: string;
+    wrapperClassName?: string;
+  }
+
+  export const Select: React.ForwardRefExoticComponent<
+    SelectProps & React.RefAttributes<HTMLSelectElement>
+  >;
+
   export interface ErrorBoundaryProps {
     children?: React.ReactNode;
     fallback?: React.ReactNode | ((error: Error, reset: () => void) => React.ReactNode);
@@ -864,6 +876,7 @@ declare module 'pi-bot/client' {
     useI18n: typeof useI18n;
     Button: typeof Button;
     Switch: typeof Switch;
+    Select: typeof Select;
     ErrorBoundary: typeof ErrorBoundary;
     Hint: typeof Hint;
     SegmentedControl: typeof SegmentedControl;

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, ExternalMcpSection, Switch, api, useI18n } from 'pi-bot/client';
+import { Button, ExternalMcpSection, Select, Switch, api, useI18n } from 'pi-bot/client';
 import type {
   AllowedRootEntry,
   AllowedRootMode,
@@ -195,8 +195,9 @@ export const ExternalMcpToolsTab: React.FC = () => {
                       {root.label && <p className="pibot-ext-mcp-tools-muted">{root.label}</p>}
                     </div>
                     <div className="pibot-ext-mcp-tools-row-wrap pibot-ext-mcp-tools-nowrap">
-                      <select
-                        className="pibot-ext-mcp-tools-select"
+                      <Select
+                        size="sm"
+                        wrapperClassName="pibot-ext-mcp-tools-select-wrap"
                         value={root.mode}
                         disabled={saving}
                         aria-label={root.path}
@@ -204,7 +205,7 @@ export const ExternalMcpToolsTab: React.FC = () => {
                       >
                         <option value="ro">{copy.modeRo}</option>
                         <option value="rw">{copy.modeRw}</option>
-                      </select>
+                      </Select>
                       <Button
                         size="xs"
                         variant="ghost"
@@ -234,14 +235,15 @@ export const ExternalMcpToolsTab: React.FC = () => {
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
               />
-              <select
-                className="pibot-ext-mcp-tools-select"
+              <Select
+                size="sm"
+                wrapperClassName="pibot-ext-mcp-tools-select-wrap"
                 value={newMode}
                 onChange={(e) => setNewMode(e.target.value === 'rw' ? 'rw' : 'ro')}
               >
                 <option value="ro">{copy.modeRo}</option>
                 <option value="rw">{copy.modeRw}</option>
-              </select>
+              </Select>
               <Button size="sm" variant="primary" disabled={saving || !newPath.trim()} onClick={() => void handleAddRoot()}>
                 {copy.addRoot}
               </Button>

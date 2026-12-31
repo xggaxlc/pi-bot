@@ -18,6 +18,7 @@ export const PI_BOT_CLIENT_EXPORTS = [
   'useI18n',
   'Button',
   'Switch',
+  'Select',
   'ErrorBoundary',
   'Hint',
   'SegmentedControl',
