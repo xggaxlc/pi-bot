@@ -13,6 +13,7 @@ test/acp-cwd-boundary.test.ts
 test/acp-dispatch-card.test.ts
 test/acp-elicitation.test.ts
 test/acp-first-class.test.ts
+test/acp-live-followups.test.ts
 test/acp-model-pin-subagent.test.ts
 test/acp-pending-wakes.test.ts
 test/acp-permission-approval.test.ts
@@ -22,6 +23,7 @@ test/acp-platform-browser.test.ts
 test/acp-platform-security.test.ts
 test/acp-platform-skills-mcp-events.test.ts
 test/acp-platform-swarm.test.ts
+test/acp-quota-status.test.ts
 test/acp-queue-actions.test.ts
 test/acp-remote-bash-async.test.ts
 test/acp-routes-and-plugin.test.ts

@@ -2,7 +2,6 @@ import type { ConversationView, Cursor, EntryRecord, LiveState } from '@earendil
 import { executionConversationId } from '../../domain/types.js';
 import { pendingQueueEditView, readQueueEditDraft } from '../queue-edit-draft.js';
 import { visibleAttachments } from '../../media/uploads-gc.js';
-import { AppTodos } from '../../domain/docs.js';
 import type { ThreadDoc, TodosDoc } from '../../domain/docs.js';
 import { isUnknownConversation } from '../delete-cascade.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
@@ -15,6 +14,12 @@ import { log, ctx } from './shared.js';
 import type { ConversationServiceState } from './internal.js';
 import { startCommitObserver } from './commit-observer.js';
 import { liveFrom, indexEntry } from './live.js';
+import {
+  enrichAcpLive,
+  getCachedTodos,
+  loadTodos,
+  releaseLiveExtrasIfIdle,
+} from './live-extras.js';
 import type { ThreadSubscription } from './types.js';
 
 // ------------------------------------------------------------- transcript
@@ -160,9 +165,20 @@ export async function topicsPage(
 
 export async function liveState(state: ConversationServiceState, conversationId: string): Promise<LiveStateView> {
   // 编辑中的排队消息（N1）对 Pi 与 ACP 两种会话都是同一份留底：它是「重新打开会话 → 回填输入框」的唯一来源。
-  const pendingQueueEdit = await pendingQueueEditOf(state, conversationId);
+  const [pendingQueueEdit, todosResult] = await Promise.all([
+    pendingQueueEditOf(state, conversationId),
+    loadTodos(state, conversationId),
+  ]);
+  const todosDoc = todosResult.ok ? todosResult.doc : getCachedTodos(state, conversationId);
   const acpLive = state.acpDirect.getLiveState(conversationId);
-  if (acpLive) return { ...acpLive, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
+  if (acpLive) {
+    const enriched = enrichAcpLive(state, conversationId, acpLive, {
+      hasTodos: true,
+      todosDoc,
+      refreshDbCaches: true,
+    });
+    return { ...enriched, ...(pendingQueueEdit ? { pendingQueueEdit } : {}) };
+  }
   const cid = conversationIdOf(conversationId);
   const conversation = await state.deps.harness().conversation(cid, ctx);
   if (!conversation) {
@@ -171,7 +187,6 @@ export async function liveState(state: ConversationServiceState, conversationId:
   // R-17 段 2（D204）：被「连同对话一起删」清掉的会话，本进程缓存里可能还有记录（见
   // `isUnknownConversation`），`watch` 会抛 `Unknown conversation` —— 那是「没有这条会话」，给空状态；
   // 别的错误照旧抛。
-  const todosDoc = await state.deps.harness().snapshot(AppTodos, cid, ctx).catch(() => undefined);
   try {
     const watch = await conversation.watch(ctx);
     const liveView = liveFrom(state, watch.value, todosDoc);
@@ -276,8 +291,11 @@ export function subscribe(state: ConversationServiceState, conversationId: strin
   let lastWatchValue: ConversationView | undefined;
 
   const pushLive = () => {
-    if (!lastWatchValue) return;
-    const live = state.acpDirect.getLiveState(conversationId) ?? liveFrom(state, lastWatchValue, currentTodos);
+    const acpLive = state.acpDirect.getLiveState(conversationId);
+    if (!acpLive && !lastWatchValue) return;
+    const live = acpLive
+      ? enrichAcpLive(state, conversationId, acpLive)
+      : liveFrom(state, lastWatchValue!, currentTodos);
     reportRunning(live.running, lastWatchValue, live.waitingForUser);
     for (const target of listeners) {
       try {
@@ -324,6 +342,10 @@ export function subscribe(state: ConversationServiceState, conversationId: strin
       currentTodos = todosDoc;
       pushLive();
     },
+    onTodosLoaded: () => {
+      if (stopped) return;
+      pushLive();
+    },
     onCommitEntry: (record) => {
       if (stopped || listeners.size === 0) return;
       processWatchEntries([record]);
@@ -340,6 +362,7 @@ export function subscribe(state: ConversationServiceState, conversationId: strin
       if (state.deps.subscriptions.get(conversationId) === subscription) {
         state.deps.subscriptions.delete(conversationId);
       }
+      releaseLiveExtrasIfIdle(state, conversationId);
     },
   };
   state.deps.subscriptions.set(conversationId, subscription);
@@ -349,16 +372,19 @@ export function subscribe(state: ConversationServiceState, conversationId: strin
   // `subscribe()` for that conversation returned a zombie. Fail loudly, clean up, and let the next call retry.
   void (async () => {
     try {
-      const [conversation, initialTodos] = await Promise.all([
+      const [conversation, initialTodosResult] = await Promise.all([
         state.deps.harness().conversation(conversationIdOf(conversationId), ctx),
-        state.deps.harness().snapshot(AppTodos, conversationIdOf(conversationId), ctx).catch(() => undefined),
+        loadTodos(state, conversationId),
       ]);
       if (!conversation) {
-        if (state.deps.subscriptions.get(conversationId) === subscription) state.deps.subscriptions.delete(conversationId);
+        if (state.deps.subscriptions.get(conversationId) === subscription) {
+          state.deps.subscriptions.delete(conversationId);
+          releaseLiveExtrasIfIdle(state, conversationId);
+        }
         return;
       }
-      if (!todosChangedByObserver) {
-        currentTodos = initialTodos;
+      if (!todosChangedByObserver && initialTodosResult.ok) {
+        currentTodos = initialTodosResult.doc;
       }
       // Seed the seen set (and recall index only if the global commit observer isn't already maintaining it).
       const page = await conversation.entries({ order: 'descending' }, 200, undefined, ctx);

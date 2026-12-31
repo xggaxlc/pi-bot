@@ -29,14 +29,22 @@ import {
   type SpawnedConnection,
 } from '../process-pool.js';
 import {
+  ACP_QUOTA_UNSUPPORTED_MESSAGE,
   AcpClientError,
   errorMessageOf,
+  isAntigravityInit,
   isAuthRequiredError,
   mapAuthMethods,
   parseConfigOptions,
+  supportsAcpUsageCli,
+  supportsQuotaStatus,
   supportsSteering,
   type ParsedConfigChoices,
 } from '../protocol-options.js';
+import {
+  fetchQuotaStatusOnConnection,
+  fetchQuotaStatusWithTempProcess,
+} from '../quota-status.js';
 import { runWithTimeout } from '../turn-watchdog.js';
 import type { AcpClientManagerState } from './internal.js';
 
@@ -163,6 +171,7 @@ export async function discoverAuthMethods(
         supportsLoadSession: Boolean(spawned.init.agentCapabilities?.loadSession),
         supportsCloseSession: Boolean(spawned.init.agentCapabilities?.sessionCapabilities?.close),
         ...(supportsSteering(spawned.init) ? { supportsSteering: true } : {}),
+        supportsQuotaStatus: supportsQuotaStatus(spawned.init),
         models: prev?.models ?? [],
         thinkingLevels: prev?.thinkingLevels ?? [],
         lastCheckedAt: state.now(),
@@ -214,7 +223,56 @@ export async function fetchUsageOnce(state: AcpClientManagerState, id: string, c
       throw new AcpClientError('disabled', `ACP 智能体 "${id}" 已停用`);
     }
 
-    return await runUsageCliCommand(id, config, state.probeTimeoutMs, state.now);
+    const cachedProbe = state.statusCache.get(id);
+    if (supportsAcpUsageCli(config, cachedProbe?.agentInfo)) {
+      return await runUsageCliCommand(id, config, state.probeTimeoutMs, state.now);
+    }
+
+    const idleSession = state.pool.findIdleSession(
+      id,
+      (entry) => (entry.customPath ?? '') === (customPath ?? ''),
+    );
+    if (idleSession) {
+      if (supportsQuotaStatus(idleSession.init)) {
+        try {
+          return await fetchQuotaStatusOnConnection(
+            id,
+            idleSession.connection,
+            idleSession.init,
+            state.probeTimeoutMs,
+            state.now,
+          );
+        } catch (error) {
+          const dead =
+            idleSession.connection.signal.aborted ||
+            idleSession.child.exitCode !== null ||
+            idleSession.child.signalCode !== null;
+          if (
+            !dead ||
+            (error instanceof AcpClientError &&
+              (error.code === 'unsupported' || error.code === 'auth_required' || error.code === 'timeout'))
+          ) {
+            throw error;
+          }
+        }
+      } else if (!cachedProbe && isAntigravityInit(idleSession.init)) {
+        return await runUsageCliCommand(id, config, state.probeTimeoutMs, state.now);
+      } else {
+        throw new AcpClientError('unsupported', ACP_QUOTA_UNSUPPORTED_MESSAGE);
+      }
+    }
+
+    if (cachedProbe?.connected === true && cachedProbe.supportsQuotaStatus === false) {
+      throw new AcpClientError('unsupported', ACP_QUOTA_UNSUPPORTED_MESSAGE);
+    }
+
+    const result = await fetchQuotaStatusWithTempProcess(state, id, config, {
+      allowLegacyAgyFallback: !cachedProbe,
+    });
+    if (result.fallbackToUsageCli) {
+      return await runUsageCliCommand(id, config, state.probeTimeoutMs, state.now);
+    }
+    return result.usage;
   }
 
 export async function probeAgentOnce(state: AcpClientManagerState, id: string, customPath?: string): Promise<AcpAgentStatus> {
@@ -253,6 +311,7 @@ export async function probeAgentOnce(state: AcpClientManagerState, id: string, c
       const supportsLoadSession = Boolean(init.agentCapabilities?.loadSession);
       const supportsCloseSession = Boolean(init.agentCapabilities?.sessionCapabilities?.close);
       const agentSupportsSteering = supportsSteering(init);
+      const agentSupportsQuotaStatus = supportsQuotaStatus(init);
       const agentInfo: AcpAgentInfoView | undefined = init.agentInfo
         ? {
             name: init.agentInfo.name,
@@ -297,6 +356,7 @@ export async function probeAgentOnce(state: AcpClientManagerState, id: string, c
           supportsLoadSession,
           supportsCloseSession,
           ...(agentSupportsSteering ? { supportsSteering: true } : {}),
+          supportsQuotaStatus: agentSupportsQuotaStatus,
           ...(parsed.currentModel ? { initialModel: parsed.currentModel } : {}),
           models,
           thinkingLevels: parsed.thinkingLevels,
@@ -317,6 +377,7 @@ export async function probeAgentOnce(state: AcpClientManagerState, id: string, c
             supportsLoadSession,
             supportsCloseSession,
             ...(agentSupportsSteering ? { supportsSteering: true } : {}),
+            supportsQuotaStatus: agentSupportsQuotaStatus,
             models: [],
             thinkingLevels: [],
             error: ACP_AUTH_REQUIRED_MESSAGE,
@@ -336,6 +397,7 @@ export async function probeAgentOnce(state: AcpClientManagerState, id: string, c
           supportsLoadSession,
           supportsCloseSession,
           ...(agentSupportsSteering ? { supportsSteering: true } : {}),
+          supportsQuotaStatus: agentSupportsQuotaStatus,
           models: [],
           thinkingLevels: [],
           error: errorMessageOf(sessionError),
@@ -355,6 +417,9 @@ export async function probeAgentOnce(state: AcpClientManagerState, id: string, c
         supportsLoadSession: false,
         supportsCloseSession: false,
         ...(prev?.supportsSteering ? { supportsSteering: true } : {}),
+        ...(typeof prev?.supportsQuotaStatus === 'boolean'
+          ? { supportsQuotaStatus: prev.supportsQuotaStatus }
+          : {}),
         models: [],
         thinkingLevels: [],
         error: errorMessageOf(error),

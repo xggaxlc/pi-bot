@@ -17,6 +17,7 @@ export const enDialogs = {
   'dialogs.eb.stopAll': 'Failed to load Stop All dialog',
 
   'dialogs.acpQuota.failed': 'Failed to query quota',
+  'dialogs.acpQuota.unsupported': 'This agent version does not support quota queries. Please upgrade and try again.',
   'dialogs.acpQuota.win5h': '5h remaining',
   'dialogs.acpQuota.winWeekly': 'Weekly remaining',
   'dialogs.acpQuota.resetSoon': 'Resets soon',

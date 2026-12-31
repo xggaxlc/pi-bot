@@ -179,6 +179,20 @@ export function parseGitHubPluginUrl(rawUrl: string): ParsedGitHubUrl {
 }
 
 /**
+ * Canonical form of a supported GitHub plugin URL:
+ * `https://github.com/<owner>/<repo>[/tree/<ref>[/<subdir>]]`.
+ * Strips `.git`, trailing slashes, query/hash; re-encodes each path segment. Throws the same
+ * `invalid_github_url` KernelPackageError as {@link parseGitHubPluginUrl} for unsupported URLs.
+ */
+export function normalizeGitHubPluginUrl(rawUrl: string): string {
+  const parsed = parseGitHubPluginUrl(rawUrl);
+  const base = `https://${GITHUB_HOST}/${parsed.owner}/${parsed.repo}`;
+  if (!parsed.treeSegments || parsed.treeSegments.length === 0) return base;
+  const tree = parsed.treeSegments.map((segment) => encodeURIComponent(segment)).join('/');
+  return `${base}/tree/${tree}`;
+}
+
+/**
  * Parse a git smart-HTTP `info/refs?service=git-upload-pack` pkt-line advertisement.
  * For annotated tags, the peeled `^{}` commit SHA overwrites the tag object SHA.
  */
@@ -463,20 +477,20 @@ async function fetchGitHub(
 }
 
 /**
- * Resolve refs via git smart HTTP (no GitHub REST API quota, no credentials)
- * and download the exact commit zip archive from `codeload.github.com`.
+ * Fetch a public repository's advertised refs via git smart HTTP
+ * (`info/refs?service=git-upload-pack`; no GitHub REST API quota, no credentials).
+ * Shared by archive downloads and tag-based update checks (the latter skip the archive).
  */
-export async function fetchGitHubPluginArchive(
+export async function fetchGitHubPluginRefs(
   rawUrl: string,
   options: FetchGitHubPluginOptions = {},
-): Promise<FetchedGitHubPluginArchive> {
+): Promise<{ parsed: ParsedGitHubUrl; refs: GitHubRefMap }> {
   const parsed = parseGitHubPluginUrl(rawUrl);
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_GITHUB_FETCH_TIMEOUT_MS;
-  const maxArchiveBytes = options.maxArchiveBytes ?? MAX_GITHUB_ARCHIVE_BYTES;
   const maxRefsBytes = options.maxRefsBytes ?? MAX_GITHUB_REFS_BYTES;
 
-  // Rebuild URLs strictly from validated owner/repo/commit segments; never fetch the raw user string.
+  // Rebuild URLs strictly from validated owner/repo; never fetch the raw user string.
   const infoRefsUrl = `https://${GITHUB_HOST}/${parsed.owner}/${parsed.repo}/info/refs?service=git-upload-pack`;
 
   const controller = new AbortController();
@@ -506,9 +520,33 @@ export async function fetchGitHubPluginArchive(
       controller.signal,
       () => new KernelPackageError(413, 'zip_too_large', `GitHub refs 响应超过大小上限（${maxRefsBytes} 字节）`),
     );
-    const refs = parseGitUploadPackRefs(refsBytes);
-    const target = resolveGitHubTarget(parsed.treeSegments, refs);
+    return { parsed, refs: parseGitUploadPackRefs(refsBytes) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
+/**
+ * Resolve refs via git smart HTTP (no GitHub REST API quota, no credentials)
+ * and download the exact commit zip archive from `codeload.github.com`.
+ */
+export async function fetchGitHubPluginArchive(
+  rawUrl: string,
+  options: FetchGitHubPluginOptions = {},
+): Promise<FetchedGitHubPluginArchive> {
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_GITHUB_FETCH_TIMEOUT_MS;
+  const maxArchiveBytes = options.maxArchiveBytes ?? MAX_GITHUB_ARCHIVE_BYTES;
+  const { parsed, refs } = await fetchGitHubPluginRefs(rawUrl, options);
+  const target = resolveGitHubTarget(parsed.treeSegments, refs);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('GitHub fetch timed out', 'TimeoutError'));
+  }, timeoutMs);
+  timer.unref?.();
+
+  try {
     const archiveUrl = `https://${CODELOAD_HOST}/${parsed.owner}/${parsed.repo}/zip/${target.commit}`;
     const zipRes = await fetchGitHub(archiveUrl, fetchImpl, controller.signal);
     if (zipRes.status === 401) {

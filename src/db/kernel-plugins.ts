@@ -8,6 +8,8 @@ export interface KernelPluginRegistryRow {
   enabled: boolean;
   scope: ExtensionScope;
   config: Record<string, unknown>;
+  /** Normalized GitHub URL recorded at apply time; '' for upload/local/built-in plugins. */
+  sourceUrl: string;
   installedAt: number;
   updatedAt: number;
 }
@@ -43,6 +45,7 @@ export class KernelPluginsDb {
         enabled INTEGER NOT NULL DEFAULT 1,
         scope_json TEXT NOT NULL,
         config_json TEXT NOT NULL DEFAULT '{}',
+        source_url TEXT NOT NULL DEFAULT '',
         installed_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -56,18 +59,24 @@ export class KernelPluginsDb {
       );
       CREATE INDEX IF NOT EXISTS idx_kernel_plugin_bot_cfg_bot ON kernel_plugin_bot_config (bot_id);
     `);
+    // Smooth migration for existing databases: add source_url in place, keeping every existing row.
+    const columns = this.db.prepare('PRAGMA table_info(kernel_plugin_registry)').all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === 'source_url')) {
+      this.db.exec("ALTER TABLE kernel_plugin_registry ADD COLUMN source_url TEXT NOT NULL DEFAULT ''");
+    }
   }
 
   private hydrateRegistryCache(): void {
     const rows = this.db
       .prepare(
-        'SELECT plugin_id, enabled, scope_json, config_json, installed_at, updated_at FROM kernel_plugin_registry ORDER BY installed_at ASC, plugin_id ASC',
+        'SELECT plugin_id, enabled, scope_json, config_json, source_url, installed_at, updated_at FROM kernel_plugin_registry ORDER BY installed_at ASC, plugin_id ASC',
       )
       .all() as Array<{
       plugin_id: string;
       enabled: number;
       scope_json: string;
       config_json: string;
+      source_url: string;
       installed_at: number;
       updated_at: number;
     }>;
@@ -98,6 +107,8 @@ export class KernelPluginsDb {
     enabled?: boolean;
     scope?: ExtensionScope;
     config?: Record<string, unknown>;
+    /** Omit to keep the currently recorded GitHub URL; pass '' to clear it. */
+    sourceUrl?: string;
     now?: number;
   }): KernelPluginRegistryRow {
     const now = input.now ?? Date.now();
@@ -105,29 +116,43 @@ export class KernelPluginsDb {
     const enabled = input.enabled ?? existing?.enabled ?? true;
     const scope = normalizeExtensionScope(input.scope ?? existing?.scope ?? defaultExtensionScope());
     const config = input.config ?? existing?.config ?? {};
+    const sourceUrl = input.sourceUrl ?? existing?.sourceUrl ?? '';
     const installedAt = existing?.installedAt ?? now;
 
     cachedPrepare(
       this.db,
-      `INSERT INTO kernel_plugin_registry (plugin_id, enabled, scope_json, config_json, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO kernel_plugin_registry (plugin_id, enabled, scope_json, config_json, source_url, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(plugin_id) DO UPDATE SET
          enabled = excluded.enabled,
          scope_json = excluded.scope_json,
          config_json = excluded.config_json,
+         source_url = excluded.source_url,
          updated_at = excluded.updated_at`,
-    ).run(input.pluginId, enabled ? 1 : 0, JSON.stringify(scope), JSON.stringify(config), installedAt, now);
+    ).run(input.pluginId, enabled ? 1 : 0, JSON.stringify(scope), JSON.stringify(config), sourceUrl, installedAt, now);
 
     const row: KernelPluginRegistryRow = {
       pluginId: input.pluginId,
       enabled,
       scope,
       config,
+      sourceUrl,
       installedAt,
       updatedAt: now,
     };
     this.registryCache.set(input.pluginId, row);
     return row;
+  }
+
+  /**
+   * Persist only the GitHub source URL for an existing registry row (metadata write: keeps
+   * `enabled`/`scope`/`config`/`installedAt`/`updated_at` unchanged). No-op when the row is absent.
+   */
+  setRegistrySourceUrl(pluginId: string, sourceUrl: string): void {
+    const existing = this.registryCache.get(pluginId);
+    if (!existing) return;
+    cachedPrepare(this.db, 'UPDATE kernel_plugin_registry SET source_url = ? WHERE plugin_id = ?').run(sourceUrl, pluginId);
+    this.registryCache.set(pluginId, { ...existing, sourceUrl });
   }
 
   deletePluginData(pluginId: string): void {
@@ -170,24 +195,27 @@ export class KernelPluginsDb {
     }
     const scope = normalizeExtensionScope(prev.scope);
     const config = prev.config ?? {};
+    const sourceUrl = typeof prev.sourceUrl === 'string' ? prev.sourceUrl : '';
 
     cachedPrepare(
       this.db,
-      `INSERT INTO kernel_plugin_registry (plugin_id, enabled, scope_json, config_json, installed_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO kernel_plugin_registry (plugin_id, enabled, scope_json, config_json, source_url, installed_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(plugin_id) DO UPDATE SET
          enabled = excluded.enabled,
          scope_json = excluded.scope_json,
          config_json = excluded.config_json,
+         source_url = excluded.source_url,
          installed_at = excluded.installed_at,
          updated_at = excluded.updated_at`,
-    ).run(prev.pluginId, prev.enabled ? 1 : 0, JSON.stringify(scope), JSON.stringify(config), installedAt, updatedAt);
+    ).run(prev.pluginId, prev.enabled ? 1 : 0, JSON.stringify(scope), JSON.stringify(config), sourceUrl, installedAt, updatedAt);
 
     const row: KernelPluginRegistryRow = {
       pluginId: prev.pluginId,
       enabled: prev.enabled,
       scope,
       config,
+      sourceUrl,
       installedAt,
       updatedAt,
     };
@@ -248,6 +276,7 @@ export class KernelPluginsDb {
     enabled: number;
     scope_json: string;
     config_json: string;
+    source_url: string;
     installed_at: number;
     updated_at: number;
   }): KernelPluginRegistryRow {
@@ -256,6 +285,7 @@ export class KernelPluginsDb {
       enabled: row.enabled === 1,
       scope: normalizeExtensionScope(safeParseJson(row.scope_json, defaultExtensionScope())),
       config: safeParseJson<Record<string, unknown>>(row.config_json, {}),
+      sourceUrl: typeof row.source_url === 'string' ? row.source_url : '',
       installedAt: row.installed_at,
       updatedAt: row.updated_at,
     };

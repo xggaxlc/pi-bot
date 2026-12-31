@@ -20,6 +20,7 @@ export const zhHantDialogs: Record<keyof typeof enDialogs, string> = {
   'dialogs.eb.stopAll': '停止確認彈窗載入異常',
 
   'dialogs.acpQuota.failed': '查詢訂閱額度失敗',
+  'dialogs.acpQuota.unsupported': '目前智能體版本不支援訂閱額度查詢，請升級後再試',
   'dialogs.acpQuota.win5h': '5 小時剩餘',
   'dialogs.acpQuota.winWeekly': '每週剩餘',
   'dialogs.acpQuota.resetSoon': '即將重新整理',
