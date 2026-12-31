@@ -1,10 +1,11 @@
 import React from 'react';
-import { ShieldAlert } from 'lucide-react';
+import { Activity, Inbox, LayoutGrid, ShieldAlert } from 'lucide-react';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Hint } from '../../components/Tooltip';
 import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
 import { botStatusOf, formatUnreadCount, isBotCurrentlyActive, unreadOfBot } from './sidebarHelpers';
+import type { SidebarViewMode } from './sidebarActivity';
 import { useI18n } from '../../lib/i18n';
 
 const EMPTY_PENDING_APPROVALS: ReadonlyMap<string, number> = new Map();
@@ -18,6 +19,10 @@ interface SidebarCollapsedRailProps {
   unreadByBot: Record<string, number>;
   pendingApprovalsByBotId?: ReadonlyMap<string, number>;
   onSelectBot: (botId: string) => void;
+  viewMode?: SidebarViewMode;
+  onChangeViewMode?: (mode: SidebarViewMode) => void;
+  attentionCount?: number;
+  runningCount?: number;
 }
 
 export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
@@ -29,10 +34,65 @@ export const SidebarCollapsedRail: React.FC<SidebarCollapsedRailProps> = ({
   unreadByBot,
   pendingApprovalsByBotId = EMPTY_PENDING_APPROVALS,
   onSelectBot,
+  viewMode = 'all',
+  onChangeViewMode,
+  attentionCount = 0,
+  runningCount = 0,
 }) => {
   const { t } = useI18n();
+  const toggleHint =
+    viewMode === 'activity'
+      ? t('sidebar.view.switchToAll')
+      : attentionCount > 0
+        ? t('sidebar.view.activityTitleAttention', { count: attentionCount })
+        : runningCount > 0
+          ? t('sidebar.view.activityTitleRunning', { count: runningCount })
+          : t('sidebar.view.switchToActivity');
   return (
   <div className="hidden md:flex flex-1 flex-col items-center gap-2 overflow-y-auto py-3 px-2">
+    {onChangeViewMode && (
+      <Hint label={toggleHint} side="right">
+        <button
+          type="button"
+          data-collapsed-view-toggle={viewMode}
+          aria-pressed={viewMode === 'activity'}
+          onClick={() => onChangeViewMode(viewMode === 'activity' ? 'all' : 'activity')}
+          aria-label={toggleHint}
+          className={cn(
+            'relative mb-1 flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] border outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] transition-colors cursor-pointer shrink-0',
+            viewMode === 'activity'
+              ? 'bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] shadow-xs'
+              : 'border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]',
+          )}
+        >
+          {viewMode === 'activity' ? <Activity className="h-4 w-4" /> : <LayoutGrid className="h-4 w-4" />}
+          {viewMode === 'all' && attentionCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[var(--bg-sidebar,var(--bg-surface))]"
+            />
+          )}
+          {viewMode === 'all' && attentionCount === 0 && runningCount > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 motion-safe:animate-pulse ring-2 ring-[var(--bg-sidebar,var(--bg-surface))]"
+            />
+          )}
+        </button>
+      </Hint>
+    )}
+    {viewMode === 'activity' && bots.length === 0 && onChangeViewMode && (
+      <Hint label={t('sidebar.activity.backToAll')} side="right">
+        <button
+          type="button"
+          onClick={() => onChangeViewMode('all')}
+          aria-label={t('sidebar.activity.backToAll')}
+          className="flex h-8 w-8 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--accent-brand)_45%,transparent)] transition-colors cursor-pointer"
+        >
+          <Inbox className="h-4 w-4" />
+        </button>
+      </Hint>
+    )}
     {bots.map((bot) => {
       const isActive = bot.id === activeBotId;
       const running = isBotCurrentlyActive(
