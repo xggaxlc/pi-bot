@@ -139,7 +139,18 @@ export interface PreparePackageOptions {
   missingManifestCode?: string;
 }
 
-function preparePackageFiles(zipBytes: Buffer, options: PreparePackageOptions = {}): PreparedPackage {
+interface PackageEntryPool {
+  entries: Array<{ path: string; data: Buffer }>;
+  ignoredProtected: boolean;
+}
+
+/**
+ * Shared archive pre-processing: read the zip (optionally filtered to a `/tree/.../<subdir>`),
+ * strip the single wrapper directory, drop junk/protected top-level dirs, and make sure
+ * `plugin.json` is reachable at the package root. Feeds `preparePackageFiles`, which is also the
+ * path used by the manifest-only update check so both accept exactly the same archive layouts.
+ */
+function resolvePackageEntryPool(zipBytes: Buffer, options: PreparePackageOptions): PackageEntryPool {
   const subdir = options.subdir ? options.subdir.replace(/^\/+|\/+$/g, '') : undefined;
   const subdirPrefix = subdir ? `${subdir}/` : undefined;
   const missingCode = options.missingManifestCode ?? 'invalid_plugin_package';
@@ -231,7 +242,30 @@ function preparePackageFiles(zipBytes: Buffer, options: PreparePackageOptions = 
     if (unwrapped.some((entry) => isProtectedTopDir(entry.path))) ignoredProtected = true;
     pool = unwrapped.filter((entry) => !isProtectedTopDir(entry.path));
   }
+  return { entries: pool, ignoredProtected };
+}
 
+export interface PackageManifestSnapshot {
+  id: string;
+  manifest: KernelPluginManifest;
+  version: string;
+}
+
+/**
+ * Read and validate `plugin.json` from a plugin archive (GitHub update checks need the published
+ * version without materializing the file tree). Reuses `preparePackageFiles`, so path / count /
+ * size limits are exactly the ones enforced by a real import.
+ */
+export function readPackageManifestFromZip(
+  zipBytes: Buffer,
+  options: Pick<PreparePackageOptions, 'subdir' | 'missingManifestCode'> = {},
+): PackageManifestSnapshot {
+  const prepared = preparePackageFiles(zipBytes, options);
+  return { id: prepared.id, manifest: prepared.manifest, version: prepared.manifest.version };
+}
+
+function preparePackageFiles(zipBytes: Buffer, options: PreparePackageOptions = {}): PreparedPackage {
+  const { entries: pool, ignoredProtected } = resolvePackageEntryPool(zipBytes, options);
   const warnings: string[] = [];
   if (ignoredProtected) {
     warnings.push('已忽略包内的 node_modules/.git，依赖请通过 package.json 安装');
@@ -408,11 +442,20 @@ export async function importDraftZip(
   zipBytes: Buffer,
   runWithPluginLock: <T>(id: string, fn: () => Promise<T>) => Promise<T>,
   validateDirectory: (dir: string, expectedId: string) => Promise<KernelPluginValidationReport>,
-  options: PreparePackageOptions & { source?: KernelCreatorPackageSource } = {},
+  options: PreparePackageOptions & {
+    source?: KernelCreatorPackageSource;
+    /** Reject (before any disk write) when the archive's manifest id differs from the expected update target. */
+    expectedId?: string;
+    /** Runs while the per-plugin lock is held, after the draft directory has been swapped and validated. */
+    onDraftSaved?: (id: string, ok: boolean) => void;
+  } = {},
 ): Promise<KernelCreatorImportPackageResult> {
   // All format, layout and size checks run BEFORE any filesystem mutation so old drafts stay intact on rejection.
   const prepared = preparePackageFiles(zipBytes, options);
   const { id } = prepared;
+  if (options.expectedId !== undefined && options.expectedId !== id) {
+    throw new KernelPackageError(400, 'plugin_id_mismatch', `仓库里的插件 id 已变成 ${id}，无法作为 ${options.expectedId} 的更新安装`);
+  }
   if (kernel.getPluginLocation(id)?.builtin) {
     const via = options.source ? 'GitHub 导入' : '上传';
     throw new KernelPackageError(400, 'builtin_protected', `内置插件 '${id}' 随平台分发，不允许通过${via}覆盖`);
@@ -438,6 +481,7 @@ export async function importDraftZip(
     }
 
     const report = await validateDirectory(draftDir, id);
+    options.onDraftSaved?.(id, report.ok);
     return buildPackagePreviewResult({
       kernel,
       id,

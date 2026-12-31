@@ -10,8 +10,10 @@ import type {
   KernelCreatorRollbackResult,
   KernelCreatorSaveResult,
   KernelCreatorTestResult,
+  KernelCreatorUpdateResult,
   KernelPluginBackupInfo,
   KernelPluginCatalogResponse,
+  KernelPluginUpdateCheck,
   KernelPluginInstallDepsResult,
   KernelPluginValidationReport,
 } from '../contracts/kernel-plugins.js';
@@ -22,6 +24,7 @@ import {
   cloneRegistryRow,
   computePresetPluginState,
   discardPluginBackupIfOverCap,
+  listPluginBackups,
   prunePluginBackups,
   restoreApplyDraftStateAfterFailure,
   RollbackRestoreSignal,
@@ -29,7 +32,8 @@ import {
 } from './creator-state.js';
 import { withPluginLock } from './plugin-locks.js';
 import { DRAFT_COPY_OPTIONS, MAX_DRAFT_FILES, MAX_FILE_BYTES, MAX_LOCKFILE_BYTES, MAX_TOTAL_DRAFT_BYTES, buildDraftPreview, computeDraftHash, importDraftZip, isRootLockfile, testDraftLocked } from './creator-package.js';
-import { fetchGitHubPluginArchive } from './creator-github.js';
+import { fetchGitHubPluginArchive, normalizeGitHubPluginUrl } from './creator-github.js';
+import { KernelPluginUpdateService, clearDraftSource, commitDraftSource, writeDraftSource } from './creator-update.js';
 import {
   DEFAULT_NPM_INSTALL_TIMEOUT_MS,
   buildNpmInstallArgs,
@@ -77,8 +81,15 @@ export interface KernelPluginCreatorOptions {
   runNpm?: NpmInstallRunner;
   githubFetch?: typeof fetch;
   githubTimeoutMs?: number;
+  /** Update-check cache TTL per GitHub source URL (default 10 minutes). */
+  updateCheckTtlMs?: number;
   now?: () => number;
 }
+
+type ApplyDraftInput = { id: string; enable?: boolean; scope?: ExtensionScope; config?: Record<string, unknown>; discardDraft?: boolean; draftHash?: string };
+type RunWithPluginLockFn = <T>(id: string, fn: () => Promise<T>) => Promise<T>;
+/** Used when the caller already holds `withPluginLock(id)` (the lock is not re-entrant). */
+const runWithoutPluginLock: RunWithPluginLockFn = (_id, fn) => fn();
 
 /**
  * Creator Mode authoring, static validation, isolated dry-run testing, atomic apply,
@@ -98,6 +109,7 @@ export class KernelPluginCreatorService {
   private readonly githubFetch?: typeof fetch;
   private readonly githubTimeoutMs?: number;
   private readonly now: () => number;
+  private readonly updates: KernelPluginUpdateService;
 
   constructor(options: KernelPluginCreatorOptions) {
     this.kernel = options.kernel;
@@ -112,6 +124,7 @@ export class KernelPluginCreatorService {
     this.githubFetch = options.githubFetch;
     this.githubTimeoutMs = options.githubTimeoutMs;
     this.now = options.now ?? (() => Date.now());
+    this.updates = new KernelPluginUpdateService({ kernel: this.kernel, draftsDir: this.draftsDir, githubFetch: this.githubFetch, githubTimeoutMs: this.githubTimeoutMs, updateCheckTtlMs: options.updateCheckTtlMs, now: this.now });
   }
 
   catalog(): KernelPluginCatalogResponse {
@@ -123,32 +136,7 @@ export class KernelPluginCreatorService {
   }
 
   listBackups(rawId: string): KernelPluginBackupInfo[] {
-    const id = assertSafePluginId(rawId);
-    const dir = path.join(this.backupsDir, id);
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    const items: KernelPluginBackupInfo[] = [];
-    for (const entry of entries) {
-      if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
-      let version: string | undefined;
-      let name: string | undefined;
-      try {
-        const raw = JSON.parse(fs.readFileSync(path.join(dir, entry.name, 'plugin.json'), 'utf8')) as {
-          version?: unknown;
-          name?: unknown;
-        };
-        if (typeof raw.version === 'string') version = raw.version;
-        if (typeof raw.name === 'string') name = raw.name;
-      } catch {
-        // ignore unreadable manifest
-      }
-      items.push({ id, stamp: entry.name, version, name });
-    }
-    return items.sort((a, b) => b.stamp.localeCompare(a.stamp));
+    return listPluginBackups(this.backupsDir, assertSafePluginId(rawId));
   }
 
   async validateDirectory(dir: string, expectedId: string): Promise<KernelPluginValidationReport> {
@@ -348,85 +336,87 @@ export class KernelPluginCreatorService {
     );
   }
 
-  async applyDraft(input: {
-    id: string; enable?: boolean; scope?: ExtensionScope; config?: Record<string, unknown>; discardDraft?: boolean; draftHash?: string;
-  }): Promise<KernelCreatorApplyResult> {
+  async applyDraft(input: ApplyDraftInput): Promise<KernelCreatorApplyResult> {
+    return await withPluginLock(assertSafePluginId(input.id), () => this.applyDraftUnlocked(input));
+  }
+
+  /** Caller must already hold `withPluginLock(id)` (one-click GitHub update). */
+  private async applyDraftUnlocked(input: ApplyDraftInput): Promise<KernelCreatorApplyResult> {
     const id = assertSafePluginId(input.id);
-    return await withPluginLock(id, async () => {
-      this.assertNotBuiltin(id, 'overwrite');
-      const draftDir = path.join(this.draftsDir, id);
-      if (!fs.existsSync(draftDir)) return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
-      if (input.draftHash !== undefined && computeDraftHash(draftDir) !== input.draftHash) {
-        return { ok: false, id, code: 'draft_changed', errors: ['该插件草稿已被新的上传更新，请刷新预览后重试'] };
-      }
-      const report = await this.validateDirectory(draftDir, id);
-      if (!report.ok) {
-        return { ok: false, id, errors: report.errors, ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}) };
-      }
+    this.assertNotBuiltin(id, 'overwrite');
+    const draftDir = path.join(this.draftsDir, id);
+    if (!fs.existsSync(draftDir)) return { ok: false, id, errors: [`Draft directory not found for kernel plugin '${id}'`] };
+    if (input.draftHash !== undefined && computeDraftHash(draftDir) !== input.draftHash) {
+      return { ok: false, id, code: 'draft_changed', errors: ['该插件草稿已被新的上传更新，请刷新预览后重试'] };
+    }
+    const report = await this.validateDirectory(draftDir, id);
+    if (!report.ok) {
+      return { ok: false, id, errors: report.errors, ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}) };
+    }
 
-      const presetPatch = Object.fromEntries(
-        Object.entries({ enabled: input.enable, scope: input.scope, config: input.config })
-          .filter(([, v]) => v !== undefined),
-      );
-      const platformWide = report.manifest?.platformWide === true;
-      const prevRegistry = cloneRegistryRow(this.kernel.db.getRegistry(id));
-      // Pre-check merged state/config size against the staged manifest before touching disk.
-      computePresetPluginState(id, prevRegistry, presetPatch, { platformWide });
+    const presetPatch = Object.fromEntries(
+      Object.entries({ enabled: input.enable, scope: input.scope, config: input.config })
+        .filter(([, v]) => v !== undefined),
+    );
+    const platformWide = report.manifest?.platformWide === true;
+    const prevRegistry = cloneRegistryRow(this.kernel.db.getRegistry(id));
+    // Pre-check merged state/config size against the staged manifest before touching disk.
+    computePresetPluginState(id, prevRegistry, presetPatch, { platformWide });
 
-      fs.mkdirSync(this.pluginsDir, { recursive: true });
-      const liveDir = path.join(this.pluginsDir, id);
-      const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
-      let backupId: string | undefined;
-      let presetApplied = false;
-      let reloadedPlugin: KernelCreatorApplyResult['plugin'];
-      try {
-        copyPluginDirectoryTree(draftDir, stagingDir, DRAFT_COPY_OPTIONS);
-        backupId = await swapPluginDirectorySafely({
-          id,
-          pluginsDir: this.pluginsDir,
-          backupsDir: this.backupsDir,
-          liveDir,
-          stagingDir,
-          backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
-          afterSwap: async () => {
-            // Runs while holding the per-plugin lock so first-time installs default to enabled
-            // while overwrites without explicit patch keep their existing registry state.
-            await this.kernel.presetPluginStateUnlocked(id, presetPatch, { platformWide });
-            presetApplied = true;
-            // Reload inside the swap failure boundary: if it throws, swapPluginDirectorySafely
-            // restores the previous live directory (and its node_modules) before rethrowing.
-            reloadedPlugin = await this.kernel.reloadPluginUnlocked(id);
-          },
-        });
-      } catch (error) {
-        // Do NOT rmSync(stagingDir) here: swapPluginDirectorySafely cleans staging when safe and
-        // intentionally preserves it (with node_modules) when the last dependency copy is inside.
-        await restoreApplyDraftStateAfterFailure(this.kernel, id, prevRegistry, presetApplied);
-        throw error;
-      }
+    fs.mkdirSync(this.pluginsDir, { recursive: true });
+    const liveDir = path.join(this.pluginsDir, id);
+    const stagingDir = fs.mkdtempSync(path.join(this.pluginsDir, `.staging-${id}-`));
+    let backupId: string | undefined;
+    let presetApplied = false;
+    let reloadedPlugin: KernelCreatorApplyResult['plugin'];
+    try {
+      copyPluginDirectoryTree(draftDir, stagingDir, DRAFT_COPY_OPTIONS);
+      backupId = await swapPluginDirectorySafely({
+        id,
+        pluginsDir: this.pluginsDir,
+        backupsDir: this.backupsDir,
+        liveDir,
+        stagingDir,
+        backupLiveDirectory: (target) => this.backupLiveDirectory(id, target),
+        afterSwap: async () => {
+          // Runs while holding the per-plugin lock so first-time installs default to enabled
+          // while overwrites without explicit patch keep their existing registry state.
+          await this.kernel.presetPluginStateUnlocked(id, presetPatch, { platformWide });
+          presetApplied = true;
+          // Reload inside the swap failure boundary: if it throws, swapPluginDirectorySafely
+          // restores the previous live directory (and its node_modules) before rethrowing.
+          reloadedPlugin = await this.kernel.reloadPluginUnlocked(id);
+        },
+      });
+    } catch (error) {
+      // Do NOT rmSync(stagingDir) here: swapPluginDirectorySafely cleans staging when safe and
+      // intentionally preserves it (with node_modules) when the last dependency copy is inside.
+      await restoreApplyDraftStateAfterFailure(this.kernel, id, prevRegistry, presetApplied);
+      throw error;
+    }
 
-      const safeMode = this.kernel.isSafeMode();
-      const plugin = reloadedPlugin;
-      const reloaded = !safeMode && Boolean(plugin);
-      const failed = plugin?.status === 'error';
-      const bundleError = !failed
-        ? await verifyPendingClientBundle(this.kernel.clientBundler, id, this.kernel.getPluginLocation(id)?.dir ?? liveDir, report)
-        : undefined;
-      if (bundleError) {
-        return {
-          ok: false, id, code: 'client_bundle_failed', reloaded, ...(safeMode ? { safeMode: true } : {}),
-          ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
-          errors: [bundleError], ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
-        };
-      }
-      if (!failed && input.discardDraft !== false) fs.rmSync(draftDir, { recursive: true, force: true });
+    const safeMode = this.kernel.isSafeMode();
+    const plugin = reloadedPlugin;
+    const reloaded = !safeMode && Boolean(plugin);
+    const failed = plugin?.status === 'error';
+    const bundleError = !failed
+      ? await verifyPendingClientBundle(this.kernel.clientBundler, id, this.kernel.getPluginLocation(id)?.dir ?? liveDir, report)
+      : undefined;
+    if (bundleError) {
       return {
-        ok: !failed, id, reloaded, ...(safeMode ? { safeMode: true } : {}),
+        ok: false, id, code: 'client_bundle_failed', reloaded, ...(safeMode ? { safeMode: true } : {}),
         ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
-        ...(failed && plugin?.error ? { errors: [plugin.error] } : {}),
-        ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
+        errors: [bundleError], ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
       };
-    });
+    }
+    if (!failed && input.discardDraft !== false) fs.rmSync(draftDir, { recursive: true, force: true });
+    if (!failed) commitDraftSource(this.draftsDir, this.kernel.db, id, { keepSidecar: input.discardDraft === false });
+    return {
+      ok: !failed, id, reloaded, ...(safeMode ? { safeMode: true } : {}),
+      ...(backupId ? { backupId } : {}), ...(plugin ? { plugin } : {}),
+      ...(failed && plugin?.error ? { errors: [plugin.error] } : {}),
+      ...(report.warnings.length > 0 ? { warnings: report.warnings } : {}),
+    };
   }
 
   async rollback(rawId: string, stamp?: string): Promise<KernelCreatorRollbackResult> {
@@ -734,18 +724,33 @@ export class KernelPluginCreatorService {
   // ── Internal helpers ───────────────────────────────────────────────────────
 
   importPackageZip(zipBytes: Buffer): Promise<KernelCreatorImportPackageResult> {
-    return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
-  }
-  async importPackageFromGitHub(url: string): Promise<KernelCreatorImportPackageResult> {
-    const { zipBytes, source } = await fetchGitHubPluginArchive(url, { fetch: this.githubFetch, timeoutMs: this.githubTimeoutMs });
     return importDraftZip(this.kernel, this.draftsDir, zipBytes, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i), {
-      subdir: source.subdir,
-      missingManifestCode: 'missing_plugin_json',
-      source,
+      onDraftSaved: (id) => clearDraftSource(this.draftsDir, id),
+    });
+  }
+  async importPackageFromGitHub(url: string, options: { expectedId?: string; recordedSourceUrl?: string; locked?: boolean } = {}): Promise<KernelCreatorImportPackageResult> {
+    const normalizedUrl = normalizeGitHubPluginUrl(url);
+    const recordedUrl = normalizeGitHubPluginUrl(options.recordedSourceUrl ?? url);
+    const runWithLock: RunWithPluginLockFn = options.locked ? runWithoutPluginLock : (id, fn) => withPluginLock(id, fn);
+    const { zipBytes, source } = await fetchGitHubPluginArchive(normalizedUrl, { fetch: this.githubFetch, timeoutMs: this.githubTimeoutMs });
+    return await importDraftZip(this.kernel, this.draftsDir, zipBytes, runWithLock, (d, i) => this.validateDirectory(d, i), {
+      subdir: source.subdir, missingManifestCode: 'missing_plugin_json', source,
+      ...(options.expectedId !== undefined ? { expectedId: options.expectedId } : {}),
+      onDraftSaved: (id, ok) => { if (ok) writeDraftSource(this.draftsDir, id, recordedUrl); },
     });
   }
   previewDraft(rawId: string): Promise<KernelCreatorImportPackageResult> {
     return buildDraftPreview(this.kernel, this.draftsDir, rawId, (id, fn) => withPluginLock(id, fn), (d, i) => this.validateDirectory(d, i));
+  }
+  checkGithubUpdates(options?: { force?: boolean }): Promise<KernelPluginUpdateCheck[]> {
+    return this.updates.checkGithubUpdates(options);
+  }
+  async updateFromGithub(rawId: string): Promise<KernelCreatorUpdateResult> {
+    const id = assertSafePluginId(rawId);
+    return withPluginLock(id, () => this.updates.updateFromGithub(id, {
+      importPackageFromGitHub: (url, options) => this.importPackageFromGitHub(url, { ...options, locked: true }),
+      applyDraft: (input) => this.applyDraftUnlocked(input),
+    }));
   }
 
   private assertNotBuiltin(id: string, action: string): void {
