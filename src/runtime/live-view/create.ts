@@ -32,6 +32,7 @@ export function createLiveView(deps: LiveViewDeps) {
     hasToolCall: projection.hasToolCall,
     attachmentsFor: projection.attachmentsFor,
     liveFrom: projection.liveFrom,
+    enrichLiveState: projection.enrichLiveState,
     rememberContextTokens: projection.rememberContextTokens,
     rememberCacheMetrics: projection.rememberCacheMetrics,
     rememberTtftMs: projection.rememberTtftMs,

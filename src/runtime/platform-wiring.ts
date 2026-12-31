@@ -413,7 +413,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
-    onChanged: (payload) => host.events.publish({ type: 'followup', data: payload }),
+    onChanged: (payload) => {
+      conversations?.noteFollowUpsChanged(payload.conversationId, payload.followUps);
+      host.events.publish({ type: 'followup', data: payload });
+    },
     deliverAcpFollowUpWake: (input) => conversations.deliverAcpFollowUpWake(input),
   });
   const runSwarmAcpTurn = async (input: SwarmAcpTurnInput): Promise<SwarmAcpTurnOutcome> => {
@@ -483,7 +486,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     snapshotThread: async (conversationId) => await host.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx),
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
-    onChanged: (payload) => host.events.publish({ type: 'bg_job', data: payload }),
+    onChanged: (payload) => {
+      conversations?.noteBackgroundJobsChanged(payload.conversationId, payload.jobs);
+      host.events.publish({ type: 'bg_job', data: payload });
+    },
     deliverAcpBgJobDone: (input) => conversations.deliverAcpBgJobDone(input),
     // 外部智能体任务重启后没有可接管的进程，只有可能残留的热会话：按行里的 agent/session 驱逐掉。
     // 延迟 import：只有启动对账碰到 acp 行才会拉入整个 ACP 运行时。

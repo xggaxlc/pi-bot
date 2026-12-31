@@ -44,6 +44,7 @@ export interface ThreadSubscription {
   seen: Set<string>;
   pinned: boolean;
   onTodosChanged?: (todosDoc: TodosDoc | undefined) => void;
+  onTodosLoaded?: () => void;
   onCommitEntry?: (record: EntryRecord) => void;
   stop: () => void;
 }
