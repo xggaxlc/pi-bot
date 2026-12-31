@@ -157,7 +157,6 @@ export function useEditBotForm({
   /** 设置读取失败提示：失败时在运行设置区展示，仍允许只保存名称等其它字段。 */
   const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
   const [activeTab, setActiveTab] = useState<EditBotTab>('basic');
-  const tabRefs = useRef<Partial<Record<EditBotTab, HTMLButtonElement | null>>>({});
   const [name, setName] = useState('');
   const [icon, setIcon] = useState(DEFAULT_BOT_ICON);
   const [color, setColor] = useState(DEFAULT_BOT_COLOR);
@@ -453,20 +452,6 @@ export function useEditBotForm({
     };
   }, [open, bot?.id, memoryRefreshSeq]);
 
-  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
-    const count = EDIT_BOT_TABS.length;
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % count;
-    else if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + count) % count;
-    else if (event.key === 'Home') nextIndex = 0;
-    else if (event.key === 'End') nextIndex = count - 1;
-    if (nextIndex === null) return;
-    event.preventDefault();
-    const nextTab = EDIT_BOT_TABS[nextIndex].id;
-    setActiveTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
-  };
-
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!bot || saving || loading) return;
@@ -586,7 +571,6 @@ export function useEditBotForm({
     settingsLoadFailed,
     activeTab,
     setActiveTab,
-    tabRefs,
     name,
     setName,
     icon,
@@ -626,7 +610,6 @@ export function useEditBotForm({
     skillsError,
     setSkillsReload,
     effectiveCwd,
-    handleTabKeyDown,
     handleSubmit,
   };
 }

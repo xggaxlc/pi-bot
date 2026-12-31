@@ -97,6 +97,14 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
   /** 事件订阅：方法名 → 回调。没有 `id` 的消息都是事件（响应一定带 `id`）。 */
   const listeners = new Map<string, Set<(params: any) => void>>();
   const stderr: string[] = [];
+  // 给 CDP 写通道挂 error 监听：Chromium 退出后（或收尾阶段）再写入会拿到 EPIPE，
+  // 没有 error 监听就会冒成未捕获异常 / 未处理的 'error' 事件，把正常收尾炸成 file-level 失败。
+  // 真正的失败由 send() 自己 reject，这里只负责别让它逃出事件循环。
+  const cdpInput = child.stdio[3]!;
+  let cdpInputError: Error | null = null;
+  cdpInput.on('error', (error: Error) => {
+    cdpInputError = error;
+  });
   child.stdio[4]!.on('data', (chunk: Buffer) => {
     buffer += chunk.toString('utf8');
     let index: number;
@@ -135,9 +143,19 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
 
   const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> =>
     new Promise((resolve, reject) => {
+      if (cdpInputError) {
+        reject(new Error(`Chromium CDP 通道已关闭（${cdpInputError.message}）`));
+        return;
+      }
       const id = nextId++;
       pending.set(id, { resolve, reject });
-      child.stdio[3]!.write(`${JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })}\0`);
+      try {
+        cdpInput.write(`${JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })}\0`);
+      } catch (error) {
+        pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
       setTimeout(() => {
         if (!pending.has(id)) return;
         pending.delete(id);
@@ -233,8 +251,9 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
     },
     async close() {
       await send('Browser.close').catch(() => {});
-      await sleep(100);
-      if (child.exitCode === null) child.kill('SIGKILL');
+      // 等子进程真的退出再返回：调用方（test.after）随后会删 userDataDir，
+      // 浏览器还在退出写盘时 rmSync 会偶发 ENOTEMPTY / EBUSY，把整份测试文件报成失败。
+      await waitForChildExit(child, 5_000);
     },
   };
   return browser;
@@ -243,4 +262,23 @@ export async function launchChromium(options: { userDataDir: string }): Promise<
 /** 给测试用的临时目录（放浏览器 profile / 截图，调用方负责删）。 */
 export function tempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+/** 等 Chromium 子进程退出；超时先 SIGKILL，再等不到就放弃等待，避免收尾卡死。 */
+function waitForChildExit(child: ChildProcess, timeoutMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    child.once('exit', finish);
+    const killTimer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      setTimeout(finish, 1_000).unref?.();
+    }, timeoutMs);
+    killTimer.unref?.();
+  });
 }
