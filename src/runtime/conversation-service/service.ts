@@ -80,6 +80,7 @@ import {
   deliverAcpKernelChannelMessage as deliverAcpKernelChannelMessageImpl,
   deliverAcpPersistedWake as deliverAcpPersistedWakeImpl,
   deliverAcpFollowUpWake as deliverAcpFollowUpWakeImpl,
+  deliverAcpBgJobDone as deliverAcpBgJobDoneImpl,
   recoverAcpPendingWakes as recoverAcpPendingWakesImpl,
   stopAcpForShutdown as stopAcpForShutdownImpl,
   runAcpWorkerTurn as runAcpWorkerTurnImpl,
@@ -414,6 +415,12 @@ export class ConversationService {
     input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
   ): Promise<void> {
     return await deliverAcpFollowUpWakeImpl(this.state, input);
+  }
+
+  async deliverAcpBgJobDone(
+    input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+  ): Promise<void> {
+    return await deliverAcpBgJobDoneImpl(this.state, input);
   }
 
   async recoverAcpPendingWakes(): Promise<{ recovered: number; deduped: number; settled: number; failed: number }> {

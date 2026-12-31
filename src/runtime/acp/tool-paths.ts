@@ -642,7 +642,7 @@ export function hasUnexpectedPlatformShellField(
   inner: ShellFieldScan | undefined,
   effectiveArgs: Record<string, unknown> | undefined,
 ): boolean {
-  if (platformTool === 'remote_bash' || platformTool === 'secret_bash') {
+  if (platformTool === 'remote_bash' || platformTool === 'secret_bash' || platformTool === 'bg_job_start') {
     const nestedInsideArgs = inner ? inner.hasNestedShellKey : outer.hasNestedShellKey;
     return outer.hasCmdKey || outer.suspicious || nestedInsideArgs;
   }

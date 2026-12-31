@@ -10,6 +10,7 @@ export const zhHantChatTools = {
   'chat.tool.remoteGrep': "搜尋遠端程式碼",
   'chat.tool.remoteGlob': "尋找遠端檔案",
   'chat.tool.secretBash': "執行託管憑證指令",
+  'chat.tool.bgJobStart': "啟動背景指令",
   'chat.tool.bgJobList': "檢視背景指令",
   'chat.tool.bgJobLogs': "檢視背景日誌",
   'chat.tool.bgJobStop': "終止背景指令",

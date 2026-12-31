@@ -582,9 +582,9 @@ test('5. ACP 桥：定义追加在末尾、正常读写与审计不含正文、5
   const defs = buildToolDefinitions('dm');
   const names = defs.map((d) => d.name);
   assert.deepEqual(
-    names.slice(-5),
+    names.slice(59, 64),
     ['remote_read', 'remote_edit', 'remote_write', 'remote_grep', 'remote_glob'],
-    '新增工具必须追加在末尾，不重排既有顺序',
+    '远程文件工具必须保持在原有位置（后续新增工具继续追加在末尾）',
   );
   for (const name of ['remote_read', 'remote_edit', 'remote_write', 'remote_grep', 'remote_glob']) {
     assert.ok(KNOWN_PLATFORM_TOOL_NAMES.has(name), `KNOWN_PLATFORM_TOOL_NAMES missing ${name}`);

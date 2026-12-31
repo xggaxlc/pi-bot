@@ -301,6 +301,7 @@ test('liveFrom 与 mergeLiveProcessGroup：透传 args/entryId、预暴露生成
 test('frontend store/merge/format: toolDisplay、mergeEntries 与 patchEntryText 保持 toolArgs 完整与幂等', () => {
   assert.equal(getToolInputSummary('bash', { command: 'ls src/plugins' }), '$ ls src/plugins');
   assert.equal(getToolInputSummary('remote_bash', { machine: 'prod', command: 'ps aux' }), '@prod $ ps aux');
+  assert.equal(getToolInputSummary('bg_job_start', { command: 'npm run build' }), '$ npm run build');
   assert.equal(getToolInputSummary('read', { path: 'src/server.ts', offset: 20 }), 'src/server.ts:L20');
   assert.equal(hasToolArgsContent({ command: 'pwd' }, undefined), true);
   assert.equal(hasToolArgsContent(undefined, 2400), true);
@@ -314,6 +315,17 @@ test('frontend store/merge/format: toolDisplay、mergeEntries 与 patchEntryText
     timeoutSec: 30,
     workdir: undefined,
     extras: [],
+  });
+  assert.deepEqual(formatToolInputView('bg_job_start', { command: 'npm run build', cwd: 'web', waitSec: 30, timeout: 600 }), {
+    kind: 'shell',
+    command: 'npm run build',
+    machine: undefined,
+    timeoutSec: 600,
+    workdir: undefined,
+    extras: [
+      { key: 'cwd', value: 'web' },
+      { key: 'waitSec', value: '30' },
+    ],
   });
 
   const existing = {

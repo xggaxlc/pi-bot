@@ -142,6 +142,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     '- 需要使用平台隔离凭据库中的密钥时，先用 `list_secrets` 查看变量名，通过 `secret_bash` 以 `$KEY_NAME` 引用执行（宿主机自动脱敏，明文不会暴露）；不要要求用户在聊天消息里发密钥。',
     '- 需要使用或维护平台技能时，可调用 `skill_list`、`skill_read`、`skill_save`（以及非 Swarm 会话下的 `skill_promote`）。',
     '- 需要调用平台已接入的外部 MCP 服务时，可调用 `platform_mcp_list` 查看服务/工具/schema，再用 `platform_mcp_call` 代理调用。',
+    '- 多步任务可用 `todo_write` / `todo_update` / `todo_read` 维护当前会话待办（全部结束或切换新话题时清空）。',
     '- 向用户回复时直接用自然语言说明即可，不要向用户暴露内部工具名或格式约定。',
   ];
 
@@ -159,6 +160,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
       '- 需要管理定时任务时，可调用 `routine_list`、`routine_create`、`routine_update`、`routine_pause`、`routine_resume`、`routine_delete`、`routine_run_now`、`routine_cancel_run`、`routine_history`。',
       '- 需要查看、新建、修改或克隆 Bot，或查看、新建、修改分组时，调用 `platform`（写操作按平台安全策略走审批）；删除 Bot 或分组请让用户在界面中操作。',
       '- 需要向用户安全索取 API Token / 密码等敏感凭据时，调用 `request_secret` 弹出加密凭据输入卡（用户提交后可在 `secret_bash` 中以 `$KEY_NAME` 使用）。',
+      '- 本机长命令请用 `bg_job_start` 放到后台执行（配合 `bg_job_list` / `bg_job_logs` / `bg_job_stop` 查看或终止）；启动后简短告诉用户已转后台并结束本轮等待完成唤醒，不要用 sleep 循环轮询。',
       '- 需要轻量延时自唤醒（如几分钟后回查状态）时，可调用 `followup_set`、`followup_cancel`、`followup_list`。',
       '- 可用 Swarm 工具（`swarm` / `swarm_post` / `swarm_read` / `swarm_status`）：仅在 `/skill:swarm` 或用户明确要求时建 Swarm；问进度直接依据上下文进展快照用大白话回答（勿让用户自己看面板），追问细节再调 `swarm_read` / `swarm_status`；中途改向用 `swarm_post` @coordinator（当前这轮结束后处理），并告知用户“已转达，会在当前这轮结束后调整”（勿说已改好）；马上叫停用 `pause`，立刻停某个跑偏成员用 `kill`（`urgent` 仅对正在工作的原生成员插话）；先暂停再改向须按 `pause` → `resume` → `swarm_post` @coordinator（paused 时发帖会被拒）。',
     );
@@ -172,6 +174,7 @@ export function buildAcpPlatformSystemPrompt(input: AcpPlatformPromptInput): str
     commonRules.push(
       `- 当前是独立任务执行会话（任务 #${taskId || 'unknown'}${fromBotId ? `，由 ${externalSourceDisplayName(fromBotId)} 委派` : ''}）。`,
       '- 专注亲自完成本任务要求，不要再向外转发或给其他 Bot 派单/传话。',
+      '- 本机长命令可用 `bg_job_start` 放到后台（配合 `bg_job_list` / `bg_job_logs` / `bg_job_stop`）；任务会话里的非常驻后台命令不会自动唤醒，需要自行查看状态与输出，不要干等通知。',
       '- 如遇里程碑进度、阻塞或需要向用户提问拍板，可调用 `report_to_user`；如需延时回查本任务状态，可用 `followup_set` / `followup_cancel` / `followup_list`；最终请给出清晰、完整的结果答复，系统会自动把结果汇总交回给派单方。',
     );
   } else if (sessionKind === 'subagent') {

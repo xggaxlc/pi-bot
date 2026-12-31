@@ -1,4 +1,5 @@
-import { AppThread } from '../../../domain/docs.js';
+import { AppThread, AppTodos } from '../../../domain/docs.js';
+import { formatTodoReminder, normalizeTodoItems } from '../../todos.js';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import type { AcpBridgeSessionServers } from '../../acp-platform-bridge.js';
 import { buildAcpPlatformSystemPrompt } from '../../acp-platform-prompt.js';
@@ -239,12 +240,25 @@ export async function executeOneTurn(
     const resolveTurnMcpServers = createTurnMcpServerResolver(
       run, conversationId, bridgeServers, undefined, agentId, { botSecurity: bot.security },
     );
+    let todoReminder = '';
+    try {
+      const todosDoc = await state.deps.harness().snapshot(AppTodos, conversationIdOf(conversationId), ctx);
+      todoReminder = formatTodoReminder(normalizeTodoItems(todosDoc?.items));
+    } catch (todoError) {
+      log.warn(`reading todos for ACP reminder in ${conversationId} failed:`, todoError);
+    }
     const runWithSession = async (sessionIdToUse?: string) => {
       touchRunActivity(run);
       await evictIfExternalMcpDrifted(state.manager, conversationId, agentId, sessionIdToUse, bot.security);
+      const basePrompt = sessionIdToUse ? `${pluginSync.prefix}${item.modelPrompt}` : item.modelPrompt;
+      const prompt = todoReminder
+        ? basePrompt.length > 0
+          ? `${basePrompt}\n\n${todoReminder}`
+          : todoReminder
+        : basePrompt;
       return await state.manager.runPrompt({
         agentId,
-        prompt: sessionIdToUse ? `${pluginSync.prefix}${item.modelPrompt}` : item.modelPrompt,
+        prompt,
         cwd,
         sessionId: sessionIdToUse,
         sessionScope: conversationId,

@@ -28,6 +28,9 @@ const COMMON_TOOL_NAMES = new Set([
   'skill_save',
   'platform_mcp_list',
   'platform_mcp_call',
+  'todo_write',
+  'todo_update',
+  'todo_read',
   ...BROWSER_EXT_DECLARED_TOOL_NAMES,
 ]);
 
@@ -82,6 +85,13 @@ const SWARM_MEMBER_TOOL_NAMES = new Set([
   'swarm_status',
 ]);
 
+const BACKGROUND_JOB_TOOL_NAMES = new Set([
+  'bg_job_start',
+  'bg_job_list',
+  'bg_job_logs',
+  'bg_job_stop',
+]);
+
 export const ROUTINE_WRITE_TOOL_NAMES = new Set([
   'routine_create',
   'routine_update',
@@ -99,6 +109,7 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
     for (const name of SWARM_DM_TOOL_NAMES) allowed.add(name);
     for (const name of FOLLOWUP_WRITE_TOOL_NAMES) allowed.add(name);
     for (const name of FOLLOWUP_READ_TOOL_NAMES) allowed.add(name);
+    for (const name of BACKGROUND_JOB_TOOL_NAMES) allowed.add(name);
     allowed.add('skill_promote');
     allowed.add('platform');
     // 主对话保留 `report_to_user` 供 `kind: 'decision'` 挂决定卡；非 decision 会在服务端拒绝。
@@ -117,6 +128,7 @@ export function allowedToolsForKind(sessionKind: AcpBridgeSessionKind): Readonly
     allowed.add('platform');
     if (sessionKind === 'assignment') {
       for (const name of FOLLOWUP_WRITE_TOOL_NAMES) allowed.add(name);
+      for (const name of BACKGROUND_JOB_TOOL_NAMES) allowed.add(name);
     }
   }
   if (sessionKind === 'routine') {

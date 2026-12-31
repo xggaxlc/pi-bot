@@ -23,7 +23,8 @@ export type AcpDeliveryKind =
   | 'secretAnswer'
   | 'kernelChannelMessage'
   | 'persistedWake'
-  | 'followUpWake';
+  | 'followUpWake'
+  | 'bgJobDone';
 
 export type AcpDeliveryOutcome = 'steered' | 'queued' | 'interrupted' | 'cancelled';
 
@@ -81,6 +82,11 @@ export const ACP_DELIVERY_ROUTES: Readonly<Record<AcpDeliveryKind, AcpDeliveryRo
     channel: 'wake',
     sessionKind: 'input-default-dm',
     deferredWake: { sourceField: 'followUpId', sourceKind: 'followup' },
+  },
+  bgJobDone: {
+    channel: 'wake',
+    sessionKind: 'input-default-dm',
+    deferredWake: { sourceField: 'jobId', sourceKind: 'bg_job' },
   },
 };
 
@@ -237,7 +243,7 @@ export function dispatchAcpDelivery(
 ): Promise<void>;
 export function dispatchAcpDelivery(
   state: ConversationServiceState,
-  kind: 'followUpWake',
+  kind: 'followUpWake' | 'bgJobDone',
   input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
 ): Promise<void>;
 export function dispatchAcpDelivery(
