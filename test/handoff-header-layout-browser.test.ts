@@ -85,7 +85,8 @@ test('Real Chrome geometry: BotHandoffDialog aligns avatar with title row and sp
   const bot = { id: 'bot-dev', name: '平台维护-Gemini', title: '研发', avatar: { icon: 'bot', color: '#3b82f6' } };
   const longBot = {
     id: 'bot-long',
-    name: '这是一个非常非常长的执行机器人名字用来验证第一行截断而不挤掉状态徽标和关闭按钮',
+    // Keep well past the 780px desktop dialog width across CJK/fallback fonts so truncation never sits on the edge.
+    name: '这是一个非常非常长的执行机器人名字用来验证第一行截断而不挤掉状态徽标和关闭按钮-长执行方名称测试-LongExecutorName',
     title: '研发',
     avatar: { icon: 'bot', color: '#10b981' },
   };
