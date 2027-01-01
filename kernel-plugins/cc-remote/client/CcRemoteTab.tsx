@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, ConfirmDialog, api, copyText, useI18n } from 'pi-bot/client';
+import { Button, api, copyText, useI18n } from 'pi-bot/client';
 import type { CcRemoteStatusResponse, DoctorResult } from '../shared/types';
+import { CcRemoteDialogs } from './CcRemoteDialogs';
+import { ConfigSection } from './ConfigSection';
 import { DoctorSection } from './DoctorSection';
-import {
-  SwitchConfirmDialog,
-  VersionStatusBanner,
-  type SwitchErrorState,
-} from './VersionStatusBanner';
+import { EngineSection } from './EngineSection';
+import { extractApiError, isInstallActive, type ApiErrorLike } from './format';
+import { ProgramSection } from './ProgramSection';
+import { VersionStatusBanner, type SwitchErrorState } from './VersionStatusBanner';
 import { getCopy } from './i18n';
 import {
   buildConfigPayloadForDraft,
@@ -28,30 +29,6 @@ import {
 
 const API_BASE = '/api/p/cc-remote';
 
-function formatBytes(bytes: number | undefined): string {
-  if (!bytes || !Number.isFinite(bytes)) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function isInstallActive(status: CcRemoteStatusResponse | null): boolean {
-  const phase = status?.installJob.phase;
-  return phase === 'downloading' || phase === 'verifying' || phase === 'installing';
-}
-
-interface ApiErrorLike {
-  message?: string;
-  body?: { error?: string; doctor?: DoctorResult; bots?: Array<{ id: string; name: string }> };
-}
-
-function extractApiError(err: unknown, fallback: string): string {
-  const e = err as ApiErrorLike | null;
-  if (e?.body?.error) return e.body.error;
-  if (typeof e?.message === 'string' && e.message) return e.message;
-  return fallback;
-}
-
 type StatusLoadMode = 'init' | 'poll' | 'manual' | 'sync';
 type SaveMode = 'save' | 'switch';
 
@@ -61,7 +38,6 @@ export const CcRemoteTab: React.FC = () => {
   const copyRef = useRef(copy);
   copyRef.current = copy;
   const isEn = locale === 'en';
-
   const [status, setStatus] = useState<CcRemoteStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -78,7 +54,7 @@ export const CcRemoteTab: React.FC = () => {
   const doctorReqSeqRef = useRef(0);
   const hostInputRef = useRef<HTMLInputElement | null>(null);
   const [draft, setDraft] = useState<DraftValues>(EMPTY_DRAFT);
-  const { source, customCommand, host, sshCommand, clearSsh } = draft;
+  const { source, customCommand, host } = draft;
 
   const replaceDraft = useCallback((next: DraftValues) => {
     draftRef.current = next;
@@ -405,13 +381,8 @@ export const CcRemoteTab: React.FC = () => {
 
   const handleFocusHost = () => {
     const el = hostInputRef.current;
-    if (!el) return;
-    if (typeof el.scrollIntoView === 'function') {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-    if (typeof el.focus === 'function') {
-      el.focus();
-    }
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    el?.focus?.();
   };
 
   const handleCopy = async (key: string, text: string) => {
@@ -422,13 +393,6 @@ export const CcRemoteTab: React.FC = () => {
     }
   };
 
-  const installed = status?.installed ?? null;
-  const job = status?.installJob;
-  const percent =
-    job && job.totalBytes && job.totalBytes > 0
-      ? Math.min(100, Math.round((job.bytesDownloaded / job.totalBytes) * 100))
-      : 0;
-
   const isFormSwitch = status ? isConfigVersionSwitch(status, draft) : true;
   const canRunDraft = !hostValidationError && (source === 'custom' ? Boolean(customCommand.trim()) : managedReady);
   const draftLocked = saving || doctorBusy;
@@ -438,8 +402,7 @@ export const CcRemoteTab: React.FC = () => {
   const doctorTargetLabel = doctorTarget
     ? formatDoctorTargetLabel(doctorTarget, copy.doctorTargetSshSet, copy.doctorTargetSshClear)
     : undefined;
-
-  const programBadgeText = programBadgeLabel(installed, banner?.kind, copy);
+  const programBadgeText = programBadgeLabel(status?.installed ?? null, banner?.kind, copy);
 
   return (
     <div className="pibot-cc-remote" data-testid="cc-remote-tab">
@@ -503,267 +466,38 @@ export const CcRemoteTab: React.FC = () => {
 
       {status && (
         <>
-          {/* Section 1: Program status & install */}
-          <section className="pibot-cc-remote-card" data-testid="cc-remote-section-program">
-            <div className="pibot-cc-remote-section-head">
-              <div>
-                <h3 className="pibot-cc-remote-section-title">{copy.programTitle}</h3>
-                <p className="pibot-cc-remote-muted">{copy.programDesc}</p>
-              </div>
-              <span
-                className={`pibot-cc-remote-badge ${
-                  managedReady
-                    ? banner?.kind === 'needs_switch'
-                      ? 'pibot-cc-remote-badge-warn'
-                      : 'pibot-cc-remote-badge-ok'
-                    : installed
-                      ? 'pibot-cc-remote-badge-err'
-                      : 'pibot-cc-remote-badge-warn'
-                }`}
-              >
-                {programBadgeText}
-              </span>
-            </div>
+          <ProgramSection
+            copy={copy}
+            status={status}
+            bannerKind={banner?.kind}
+            isEn={isEn}
+            managedReady={managedReady}
+            installing={installing}
+            saving={saving}
+            removingBinary={removingBinary}
+            programBadgeText={programBadgeText}
+            onInstall={() => void handleInstall()}
+            onCancelInstall={() => void handleCancelInstall()}
+            onRequestDeleteBinary={() => setDeleteBinaryConfirmOpen(true)}
+          />
 
-            {status.warnings.map((w) => (
-              <div
-                key={`${w.code}-${w.messageEn}`}
-                className={`pibot-cc-remote-alert ${w.severity === 'error' ? 'pibot-cc-remote-alert-err' : 'pibot-cc-remote-alert-warn'}`}
-              >
-                {isEn ? w.messageEn : w.messageZh}
-              </div>
-            ))}
+          <ConfigSection
+            copy={copy}
+            hasAgent={Boolean(status.agent)}
+            hasExistingSsh={hasExistingSsh}
+            draft={draft}
+            draftLocked={draftLocked}
+            hostValidationError={hostValidationError}
+            hostInputRef={hostInputRef}
+            canRunDraft={canRunDraft}
+            doctorBusy={doctorBusy}
+            saving={saving}
+            isFormSwitch={isFormSwitch}
+            onUpdateDraft={updateDraft}
+            onDoctor={() => void handleDoctor()}
+            onRequestSave={() => setSaveConfirmOpen(true)}
+          />
 
-            {status.platform.translatedFromRosetta && (
-              <div className="pibot-cc-remote-alert pibot-cc-remote-alert-info">{copy.rosettaNote}</div>
-            )}
-
-            {!status.platform.supported && (
-              <div className="pibot-cc-remote-alert pibot-cc-remote-alert-warn">{copy.unsupportedPlatform}</div>
-            )}
-
-            <div className="pibot-cc-remote-kv">
-              <span className="pibot-cc-remote-kv-label">{copy.platformLabel}</span>
-              <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">
-                {status.platform.os}-{status.platform.arch}
-                {status.platform.assetName ? ` (${status.platform.assetName})` : ''}
-              </span>
-
-              <span className="pibot-cc-remote-kv-label">{copy.pinnedVersionLabel}</span>
-              <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{status.pinnedVersion}</span>
-
-              <span className="pibot-cc-remote-kv-label">{copy.installedLabel}</span>
-              <span className="pibot-cc-remote-kv-value">
-                {installed ? `${installed.version} (${installed.os}-${installed.arch})` : copy.notInstalled}
-              </span>
-
-              {installed && (
-                <>
-                  <span className="pibot-cc-remote-kv-label">{copy.pathLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{installed.binaryPath}</span>
-                  <span className="pibot-cc-remote-kv-label">{copy.sizeLabel}</span>
-                  <span className="pibot-cc-remote-kv-value">{formatBytes(installed.sizeBytes)}</span>
-                  <span className="pibot-cc-remote-kv-label">{copy.shaLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">
-                    {installed.sha256 ? `${installed.sha256.slice(0, 16)}…` : '—'}
-                  </span>
-                </>
-              )}
-            </div>
-
-            {job && job.phase !== 'idle' && (
-              <div className="pibot-cc-remote-field">
-                <div className="pibot-cc-remote-row">
-                  <span className="pibot-cc-remote-muted">{copy.installPhases[job.phase]}</span>
-                  <span className="pibot-cc-remote-muted pibot-cc-remote-mono">
-                    {formatBytes(job.bytesDownloaded)}
-                    {job.totalBytes ? ` / ${formatBytes(job.totalBytes)} (${percent}%)` : ''}
-                  </span>
-                </div>
-                {installing && (
-                  <div className="pibot-cc-remote-progress-track">
-                    <div className="pibot-cc-remote-progress-bar" style={{ width: `${percent}%` }} />
-                  </div>
-                )}
-                {job.error && (
-                  <div className={`pibot-cc-remote-alert ${job.phase === 'cancelled' ? 'pibot-cc-remote-alert-warn' : 'pibot-cc-remote-alert-err'}`}>
-                    {job.error}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="pibot-cc-remote-actions">
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!status.platform.supported || installing || saving}
-                onClick={() => void handleInstall()}
-              >
-                {installing ? copy.installingBtn : installed ? copy.reinstallBtn : copy.installBtn}
-              </Button>
-              {installing && (
-                <Button size="sm" variant="secondary" onClick={() => void handleCancelInstall()}>
-                  {copy.cancelInstallBtn}
-                </Button>
-              )}
-              {installed && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={installing || removingBinary || saving || installed.inUseByAgent}
-                  onClick={() => setDeleteBinaryConfirmOpen(true)}
-                >
-                  {copy.deleteBinaryBtn}
-                </Button>
-              )}
-            </div>
-            {installed?.inUseByAgent && (
-              <p className="pibot-cc-remote-muted">{copy.deleteBinaryInUse}</p>
-            )}
-          </section>
-
-          {/* Section 2: Connection config */}
-          <section className="pibot-cc-remote-card" data-testid="cc-remote-section-config">
-            <div>
-              <h3 className="pibot-cc-remote-section-title">{copy.configTitle}</h3>
-              <p className="pibot-cc-remote-muted">{copy.configDesc}</p>
-            </div>
-
-            {status.agent && (
-              <div className="pibot-cc-remote-alert pibot-cc-remote-alert-info">{copy.preserveNote}</div>
-            )}
-
-            <div className="pibot-cc-remote-field">
-              <span className="pibot-cc-remote-label">{copy.sourceLabel}</span>
-              <div className="pibot-cc-remote-source-group" role="radiogroup" aria-label={copy.sourceLabel}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={source === 'managed'}
-                  disabled={draftLocked}
-                  className={`pibot-cc-remote-source-btn ${source === 'managed' ? 'pibot-cc-remote-source-btn-active' : ''}`}
-                  onClick={() => updateDraft({ source: 'managed' })}
-                >
-                  {copy.sourceManaged}
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={source === 'custom'}
-                  disabled={draftLocked}
-                  className={`pibot-cc-remote-source-btn ${source === 'custom' ? 'pibot-cc-remote-source-btn-active' : ''}`}
-                  onClick={() => updateDraft({ source: 'custom' })}
-                >
-                  {copy.sourceCustom}
-                </button>
-              </div>
-            </div>
-
-            {source === 'custom' && (
-              <div className="pibot-cc-remote-field">
-                <label className="pibot-cc-remote-label" htmlFor="cc-remote-custom-path">
-                  {copy.customPathLabel}
-                </label>
-                <input
-                  id="cc-remote-custom-path"
-                  type="text"
-                  className="pibot-cc-remote-input pibot-cc-remote-mono"
-                  disabled={draftLocked}
-                  placeholder={copy.customPathPlaceholder}
-                  value={customCommand}
-                  onChange={(e) => updateDraft({ customCommand: e.target.value })}
-                />
-                <span className="pibot-cc-remote-muted">{copy.customPathHint}</span>
-              </div>
-            )}
-
-            <div className="pibot-cc-remote-field">
-              <label className="pibot-cc-remote-label" htmlFor="cc-remote-host">
-                {copy.hostLabel}
-              </label>
-              <input
-                ref={hostInputRef}
-                id="cc-remote-host"
-                type="text"
-                className="pibot-cc-remote-input pibot-cc-remote-mono"
-                disabled={draftLocked}
-                placeholder={copy.hostPlaceholder}
-                value={host}
-                onChange={(e) => updateDraft({ host: e.target.value })}
-              />
-              {host && hostValidationError ? (
-                <span className="pibot-cc-remote-alert pibot-cc-remote-alert-err">{hostValidationError}</span>
-              ) : (
-                <span className="pibot-cc-remote-muted">{copy.hostHint}</span>
-              )}
-            </div>
-
-            <div className="pibot-cc-remote-field">
-              <div className="pibot-cc-remote-row">
-                <label className="pibot-cc-remote-label" htmlFor="cc-remote-ssh-cmd">
-                  {copy.sshCmdLabel}
-                </label>
-                {hasExistingSsh && !clearSsh && (
-                  <span className="pibot-cc-remote-badge pibot-cc-remote-badge-ok">{copy.sshCmdSetBadge}</span>
-                )}
-              </div>
-              <input
-                id="cc-remote-ssh-cmd"
-                type="text"
-                className="pibot-cc-remote-input pibot-cc-remote-mono"
-                disabled={clearSsh || draftLocked}
-                placeholder={hasExistingSsh ? copy.sshCmdPlaceholderKeep : copy.sshCmdPlaceholderNew}
-                value={sshCommand}
-                onChange={(e) => updateDraft({ sshCommand: e.target.value })}
-              />
-              <span className="pibot-cc-remote-muted">
-                {hasExistingSsh ? copy.sshCmdHintExisting : copy.sshCmdHintNew}
-              </span>
-              {hasExistingSsh && (
-                <label className="pibot-cc-remote-check">
-                  <input
-                    type="checkbox"
-                    disabled={draftLocked}
-                    checked={clearSsh}
-                    onChange={(e) => {
-                      updateDraft(
-                        e.target.checked
-                          ? { clearSsh: true, sshCommand: '' }
-                          : { clearSsh: false },
-                      );
-                    }}
-                  />
-                  <span>
-                    <strong>{copy.sshCmdClearLabel}</strong>
-                    <span className="pibot-cc-remote-muted" style={{ display: 'block' }}>{copy.sshCmdClearDesc}</span>
-                  </span>
-                </label>
-              )}
-            </div>
-
-            <div className="pibot-cc-remote-actions">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={!canRunDraft || doctorBusy || saving}
-                onClick={() => void handleDoctor()}
-              >
-                {doctorBusy ? copy.doctorRunning : copy.doctorBtn}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={!canRunDraft || saving || doctorBusy}
-                onClick={() => setSaveConfirmOpen(true)}
-                data-testid="cc-remote-save-btn"
-              >
-                {saving ? copy.savingBtn : isFormSwitch ? copy.saveBtn : copy.saveConfigBtn}
-              </Button>
-            </div>
-          </section>
-
-          {/* Section 3: Doctor result */}
           <DoctorSection
             copy={copy}
             doctorResult={doctorResult}
@@ -774,125 +508,38 @@ export const CcRemoteTab: React.FC = () => {
             onCopy={(key, text) => void handleCopy(key, text)}
           />
 
-          {/* Section 4: Engine status */}
-          <section className="pibot-cc-remote-card" data-testid="cc-remote-section-engine">
-            <div className="pibot-cc-remote-section-head">
-              <div>
-                <h3 className="pibot-cc-remote-section-title">{copy.engineTitle}</h3>
-                <p className="pibot-cc-remote-muted">{copy.engineDesc}</p>
-              </div>
-              {status.agent && (
-                <div className="pibot-cc-remote-actions">
-                  <span
-                    className={`pibot-cc-remote-badge ${status.agent.enabled ? 'pibot-cc-remote-badge-ok' : 'pibot-cc-remote-badge-warn'}`}
-                  >
-                    {status.agent.enabled ? copy.engineEnabled : copy.engineDisabled}
-                  </span>
-                  <span className="pibot-cc-remote-badge">
-                    {status.agent.connected ? copy.engineConnected : copy.engineDisconnected}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {!status.agent ? (
-              <p className="pibot-cc-remote-muted">{copy.engineAbsent}</p>
-            ) : (
-              <>
-                <div className="pibot-cc-remote-kv">
-                  <span className="pibot-cc-remote-kv-label">{copy.engineIdLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{status.agent.id}</span>
-                  <span className="pibot-cc-remote-kv-label">{copy.engineCommandLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{status.agent.command}</span>
-                  <span className="pibot-cc-remote-kv-label">{copy.engineArgsLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">
-                    {status.agent.args.join(' ') || '—'}
-                  </span>
-                  <span className="pibot-cc-remote-kv-label">{copy.engineEnvKeysLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">
-                    {status.agent.envKeys.length > 0 ? status.agent.envKeys.join(', ') : copy.engineEnvEmpty}
-                  </span>
-                  <span className="pibot-cc-remote-kv-label">{copy.enginePermLabel}</span>
-                  <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{status.agent.permissionMode}</span>
-                  <span className="pibot-cc-remote-kv-label">{copy.engineTimeoutLabel}</span>
-                  <span className="pibot-cc-remote-kv-value">{status.agent.timeoutSec}</span>
-                  {status.agent.defaultModel && (
-                    <>
-                      <span className="pibot-cc-remote-kv-label">{copy.engineModelLabel}</span>
-                      <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{status.agent.defaultModel}</span>
-                    </>
-                  )}
-                  {status.agent.cwd && (
-                    <>
-                      <span className="pibot-cc-remote-kv-label">{copy.engineCwdLabel}</span>
-                      <span className="pibot-cc-remote-kv-value pibot-cc-remote-mono">{status.agent.cwd}</span>
-                    </>
-                  )}
-                </div>
-
-                <div className="pibot-cc-remote-actions">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={removingAgent}
-                    onClick={() => setRemoveAgentConfirmOpen(true)}
-                  >
-                    {copy.engineRemoveBtn}
-                  </Button>
-                </div>
-              </>
-            )}
-          </section>
+          <EngineSection
+            copy={copy}
+            agent={status.agent}
+            removingAgent={removingAgent}
+            onRequestRemoveAgent={() => setRemoveAgentConfirmOpen(true)}
+          />
         </>
       )}
 
-      <SwitchConfirmDialog
-        open={switchConfirmOpen}
-        onOpenChange={setSwitchConfirmOpen}
+      <CcRemoteDialogs
         copy={copy}
         activeVersion={banner?.activeVersion ?? null}
         pinnedVersion={banner?.pinnedVersion ?? status?.pinnedVersion ?? ''}
         savedHost={status?.agent?.parsedHost ?? ''}
         hasExistingSsh={hasExistingSsh}
         draftDirty={draftDirty}
+        isFormSwitch={isFormSwitch}
         saving={saving}
-        onConfirm={() => handleSwitchConfirmed()}
-      />
-
-      <ConfirmDialog
-        open={saveConfirmOpen}
-        onOpenChange={setSaveConfirmOpen}
-        title={isFormSwitch ? copy.saveConfirmTitle : copy.saveConfigConfirmTitle}
-        description={isFormSwitch ? copy.saveConfirmDesc : copy.saveConfigConfirmDesc}
-        confirmText={copy.saveConfirmBtn}
-        cancelText={copy.cancelBtn}
-        variant="warning"
-        loading={saving}
-        onConfirm={() => void handleSaveConfirmed()}
-      />
-
-      <ConfirmDialog
-        open={deleteBinaryConfirmOpen}
-        onOpenChange={setDeleteBinaryConfirmOpen}
-        title={copy.deleteBinaryConfirmTitle}
-        description={copy.deleteBinaryConfirmDesc}
-        confirmText={copy.deleteBinaryConfirmBtn}
-        cancelText={copy.cancelBtn}
-        variant="danger"
-        loading={removingBinary}
-        onConfirm={() => void handleDeleteBinary()}
-      />
-
-      <ConfirmDialog
-        open={removeAgentConfirmOpen}
-        onOpenChange={setRemoveAgentConfirmOpen}
-        title={copy.engineRemoveConfirmTitle}
-        description={copy.engineRemoveConfirmDesc}
-        confirmText={copy.engineRemoveConfirmBtn}
-        cancelText={copy.cancelBtn}
-        variant="danger"
-        loading={removingAgent}
-        onConfirm={() => void handleRemoveAgentConfirmed()}
+        removingBinary={removingBinary}
+        removingAgent={removingAgent}
+        switchConfirmOpen={switchConfirmOpen}
+        saveConfirmOpen={saveConfirmOpen}
+        deleteBinaryConfirmOpen={deleteBinaryConfirmOpen}
+        removeAgentConfirmOpen={removeAgentConfirmOpen}
+        onSwitchConfirmOpenChange={setSwitchConfirmOpen}
+        onSaveConfirmOpenChange={setSaveConfirmOpen}
+        onDeleteBinaryConfirmOpenChange={setDeleteBinaryConfirmOpen}
+        onRemoveAgentConfirmOpenChange={setRemoveAgentConfirmOpen}
+        onSwitchConfirmed={handleSwitchConfirmed}
+        onSaveConfirmed={handleSaveConfirmed}
+        onDeleteBinaryConfirmed={handleDeleteBinary}
+        onRemoveAgentConfirmed={handleRemoveAgentConfirmed}
       />
     </div>
   );
