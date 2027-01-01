@@ -5,5 +5,5 @@ import type { McpToolDef } from '../types.js';
 
 /** 复用原生 `followup` 插件的工具定义（描述与 JSON Schema 单一来源，不改动 prompts/）。 */
 export function buildFollowUpToolDefinitions(): McpToolDef[] {
-  return projectPluginTools(createFollowUpPlugin({} as PluginServices));
+  return projectPluginTools(createFollowUpPlugin({} as PluginServices), { stripAdditionalProperties: false });
 }

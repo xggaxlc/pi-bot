@@ -24,6 +24,17 @@ export type UpgradeBackupGateResult =
   | { ok: true; keep: number; stepNote: string; logLines: string[] }
   | { ok: false; message: string; logLines: string[] };
 
+/** Hooks that `src/ops/upgrade/run.ts` refuses to default: omitting any of them is a hard error before side effects. */
+export const REQUIRED_UPGRADE_HOOKS = [
+  'probeHealth',
+  'restartService',
+  'stopService',
+  'prepareBackupGate',
+  'cleanupStampFiles',
+  'markVerifiedBackup',
+  'markFailedBackup',
+] as const;
+
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -63,19 +74,20 @@ export interface RunUpgradeOptions {
   probeIntervalMs?: number;
   /** Where a degraded-input warning goes (bad `PI_BOT_UPGRADE_PROBE_TIMEOUT`); stderr by default. */
   onWarning?: (message: string) => void;
-  // ---- Seams. Production uses the defaults; tests inject fakes so nothing touches a real service. ----
+  // ---- Seams. Wrapper callers may omit these (wrapper supplies production defaults); ----
+  // ---- calling ops `runUpgrade` directly requires ALL REQUIRED_UPGRADE_HOOKS (fail-closed). ----
   execGit?: typeof execGit;
   runCommand?: (cmd: string, args: string[], cwd: string) => Promise<{ code: number; stdout: string; stderr: string }>;
   probeHealth?: (port: number, timeoutMs?: number) => Promise<HealthCheckResult>;
   restartService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string; stage?: RestartStage }>;
   stopService?: (config: { dataDir: string }) => Promise<{ ok: boolean; message: string }>;
-  /** Optional backup space & retention gate; CLI wrapper defaults to `prepareUpgradeBackupGate`. */
+  /** Pre-copy disk-space & retention gate; required when calling ops `runUpgrade` directly (CLI wrapper injects `prepareUpgradeBackupGate`). */
   prepareBackupGate?: (input: UpgradeBackupGateInput) => Promise<UpgradeBackupGateResult>;
-  /** Optional leftover-stamp cleanup after a mid-copy abort; CLI wrapper defaults to `cleanupUpgradeStampFiles`. */
+  /** Leftover-stamp cleanup after a mid-copy abort; required when calling ops `runUpgrade` directly (CLI wrapper injects `cleanupUpgradeStampFiles`). */
   cleanupStampFiles?: (dir: string, stamp: string) => string[];
-  /** Optional marker recording a verified upgrade backup stamp; CLI wrapper defaults to `writeVerifiedUpgradeBackupMarker`. */
+  /** Marker recording a verified upgrade backup stamp; required when calling ops `runUpgrade` directly. */
   markVerifiedBackup?: (dataDir: string, stamp: string) => void;
-  /** Optional marker recording a failed upgrade backup stamp; CLI wrapper defaults to `writeFailedUpgradeBackupStamp`. */
+  /** Marker recording a failed upgrade backup stamp; required when calling ops `runUpgrade` directly. */
   markFailedBackup?: (dataDir: string, stamp: string) => void;
   verifyBackup?: (file: string) => { ok: boolean; error?: string };
   /** Seam replacing `verifyBackupInChild` (tests verify cancellation / slow parallel verification). */

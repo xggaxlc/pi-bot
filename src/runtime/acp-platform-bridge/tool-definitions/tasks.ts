@@ -8,7 +8,11 @@ function botCommPlugin() {
 }
 
 export function listTasksToolDefinition(): McpToolDef {
-  return projectSinglePluginTool(botCommPlugin(), 'list_tasks');
+  return projectSinglePluginTool(botCommPlugin(), 'list_tasks', {
+    properties: {
+      botId: { type: 'string', description: '要查哪个 Bot 的任务 id；省略就是你自己。' },
+    },
+  });
 }
 
 export function assignTaskToolDefinition(): McpToolDef {
@@ -16,6 +20,7 @@ export function assignTaskToolDefinition(): McpToolDef {
     properties: {
       // ACP 桥没有 tool_search，引导改用 list_bots。
       to: { type: 'string', description: '目标 Bot id，可用 list_bots 查看。' },
+      spec: { type: 'string', description: '自包含的任务说明书：需求、验收标准、相关文件路径；对方看不到当前会话。' },
     },
   });
 }

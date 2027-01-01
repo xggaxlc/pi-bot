@@ -3,6 +3,7 @@ export {
   DEFAULT_UPGRADE_HEARTBEAT_MS,
   MAX_PROBE_TIMEOUT_MS,
   MIN_PROBE_TIMEOUT_MS,
+  REQUIRED_UPGRADE_HOOKS,
   STALE_UPGRADE_REPORT_MS,
   parseProbeTimeoutMs,
   resolveProbeTimeoutMs,
@@ -23,4 +24,3 @@ export {
   readUpgradeLogTail,
 } from './step-log.js';
 export { hasSystemdRun } from './runner.js';
-export { runUpgrade } from './run.js';

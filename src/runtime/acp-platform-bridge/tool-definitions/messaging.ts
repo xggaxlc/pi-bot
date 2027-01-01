@@ -30,23 +30,40 @@ export function sendMessageToolDefinition(): McpToolDef {
   });
 }
 
+const REPORT_ACP_PROPERTY_OVERRIDES: Record<string, unknown> = {
+  options: {
+    type: 'array',
+    description: 'decision 用的 2-4 个选项 { label, description?, recommended? }',
+    items: { type: 'object' },
+  },
+  multiSelect: { type: 'boolean', description: '仅 kind 为 decision 时可用；是否允许用户多选。' },
+  questions: {
+    type: 'array',
+    description: 'decision 一次提 1-4 个相关问题。',
+    items: { type: 'object' },
+  },
+};
+
 export function reportToUserToolDefinition(sessionKind: AcpBridgeSessionKind = 'dm'): McpToolDef {
   const coordinator = sessionKind === 'swarm_coordinator';
-  return projectSinglePluginTool(
-    botCommPlugin(),
-    'report_to_user',
-    coordinator
+  return projectSinglePluginTool(botCommPlugin(), 'report_to_user', {
+    ...(coordinator
       ? {
           description:
             "Swarm 协调者工作会话仅用于挂决定卡到用户主对话（kind: 'decision'，单选/多选/分步提问）；其它 kind 会被拒，不要报进度/结果/阻塞（改用 swarm_post）。text 最多 500 字。",
-          properties: {
+        }
+      : {}),
+    properties: {
+      ...REPORT_ACP_PROPERTY_OVERRIDES,
+      ...(coordinator
+        ? {
             kind: {
               type: 'string',
               description: "仅允许 'decision'（挂决定卡到用户主对话）；其它值会被拒绝。",
             },
-          },
-          omitProperties: ['level'],
-        }
-      : { omitProperties: ['level'] },
-  );
+          }
+        : {}),
+    },
+    omitProperties: ['level'],
+  });
 }

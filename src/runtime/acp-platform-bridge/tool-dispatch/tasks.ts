@@ -22,7 +22,7 @@ function servicesWithCaller(services: PluginServices, botId: string): PluginServ
 async function runBotCommTaskTool(
   services: PluginServices,
   botId: string,
-  conversationId: string,
+  conversationId: string | undefined,
   toolName: string,
   args: Record<string, unknown>,
   options: {
@@ -33,15 +33,28 @@ async function runBotCommTaskTool(
 ): Promise<BridgeToolResult> {
   const kind = options.sessionKind ? threadKindForSession(options.sessionKind) : 'dm';
   const taskId = options.sessionKind ? syntheticTaskIdForSession(options.sessionKind) : '';
+  const callerServices = servicesWithCaller(services, botId);
+  // Legacy direct callers may omit conversationId: never pass '' to real services.whoIs, use botId instead.
+  const effectiveServices: PluginServices = conversationId
+    ? callerServices
+    : ({
+        ...callerServices,
+        whoIs: async () => ({
+          bot: (typeof callerServices.store?.getBot === 'function' ? callerServices.store.getBot(botId) : undefined) ?? {
+            id: botId,
+          },
+          thread: { botId, kind: 'dm', taskId: '' },
+        }),
+      } as unknown as PluginServices);
   return await executePluginTool({
-    plugin: createBotCommPlugin(servicesWithCaller(services, botId)),
+    plugin: createBotCommPlugin(effectiveServices),
     toolName,
     args,
     api: buildBridgeToolApi({
-      conversationId,
+      conversationId: conversationId ?? '',
       thread: { botId, kind, taskId },
     }),
-    validate: options.validate ?? false,
+    validate: options.validate ?? true,
     ...(options.mapDetailsToTaskId
       ? {
           mapResult: (raw, converted) => {
@@ -59,11 +72,18 @@ export async function runListTasksTool(
   services: PluginServices,
   botId: string,
   args: Record<string, unknown>,
-  conversationId = '',
+  conversationId?: string,
 ): Promise<BridgeToolResult> {
-  // Preserve native explicit refusal for removed `scope` parameter (must run before schema rejection).
+  // Preserve native explicit refusal for removed `scope` parameter (must run before schema rejection,
+  // since `scope` is no longer in the schema's allowed properties).
+  if (args.scope !== undefined) {
+    return {
+      text: 'scope 参数已移除：要查别人的任务请用 botId 显式指定 Bot id；省略 botId 只列自己的。',
+      isError: true,
+    };
+  }
   return await runBotCommTaskTool(services, botId, conversationId, 'list_tasks', args, {
-    validate: false,
+    validate: true,
   });
 }
 
@@ -73,7 +93,7 @@ export async function runAssignTaskTool(
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
   return await runBotCommTaskTool(services, '', conversationId, 'assign_task', args, {
-    validate: false,
+    validate: true,
     mapDetailsToTaskId: true,
   });
 }
@@ -85,7 +105,7 @@ export async function runMessageTaskTool(
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
   return await runBotCommTaskTool(services, fromBotId, conversationId, 'message_task', args, {
-    validate: false,
+    validate: true,
   });
 }
 
@@ -98,10 +118,10 @@ export async function runCancelTaskTool(
   return await runBotCommTaskTool(
     services,
     fromBotId,
-    context?.conversationId ?? '',
+    context?.conversationId,
     'cancel_task',
     args,
-    { sessionKind: context?.sessionKind, validate: false },
+    { sessionKind: context?.sessionKind, validate: true },
   );
 }
 
@@ -111,7 +131,7 @@ export async function runSpawnSubagentTool(
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
   return await runBotCommTaskTool(services, '', conversationId, 'spawn_subagent', args, {
-    validate: false,
+    validate: true,
   });
 }
 
@@ -124,9 +144,9 @@ export async function runCancelSubagentTool(
   return await runBotCommTaskTool(
     services,
     fromBotId,
-    context?.conversationId ?? '',
+    context?.conversationId,
     'cancel_subagent',
     args,
-    { sessionKind: context?.sessionKind, validate: false },
+    { sessionKind: context?.sessionKind, validate: true },
   );
 }

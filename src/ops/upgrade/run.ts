@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 // Daemon/status/backup-space/backup-inventory hooks are injected by CLI facade (src/cli/update/run.ts).
 import {
-  BACKUP_KEEP,
   BACKUP_TARGETS,
   backupStamp,
   checkInFlightWork,
@@ -35,6 +34,7 @@ import type { ParkedDep } from './deps.js';
 import { readUpgradeCheckpoint } from './checkpoint.js';
 import {
   DEFAULT_UPGRADE_HEARTBEAT_MS,
+  REQUIRED_UPGRADE_HOOKS,
   STALE_UPGRADE_REPORT_MS,
   defaultWarn,
   formatUpgradeCopyFailure,
@@ -77,6 +77,15 @@ function formatVerifySummary(outcome: BackupRoundVerifyOutcome, kept?: number, r
  * gate cannot be bypassed by picking the other door.
  */
 export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<UpgradeResult> {
+  // Fail-closed before any side effect (no status write, no preflight query, no git/fetch):
+  // ops layer never substitutes disk-space gate skips, no-op markers or fake service callbacks.
+  const missingHooks = REQUIRED_UPGRADE_HOOKS.filter((name) => typeof options[name] !== 'function');
+  if (missingHooks.length > 0) {
+    throw new Error(
+      `runUpgrade 缺少必需回调注入：${missingHooks.join('、')}。` +
+        'ops 层不提供跳过空间门/空标记/假探活重启等默认值，请通过完整注入的 CLI 包装器（src/cli/update/run.ts）调用。',
+    );
+  }
   const targetDir = findRepoRoot(options.targetDir);
   // 仅当 options.liveDir 显式传入或 process.env.PI_BOT_LIVE_DIR 显式设置，且该目录真实存在时，才视为独立 live worktree
   const explicitLiveDir =
@@ -89,12 +98,13 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
   const now = options.now ?? Date.now;
   const git = options.execGit ?? execGit;
   const command = options.runCommand ?? runCommand;
-  const probeHealth = options.probeHealth ?? (async () => ({ ok: false, error: '未注入 probeHealth（请通过 src/cli/update.ts 调用 runUpgrade）' }));
-  const restartService = options.restartService ?? (async () => ({ ok: false, message: '未注入 restartService（请通过 src/cli/update.ts 调用 runUpgrade）' }));
-  const stopService = options.stopService ?? (async () => ({ ok: false, message: '未注入 stopService（请通过 src/cli/update.ts 调用 runUpgrade）' }));
-  const cleanupStampFiles = options.cleanupStampFiles ?? (() => []);
-  const markVerifiedBackup = options.markVerifiedBackup ?? (() => {});
-  const markFailedBackup = options.markFailedBackup ?? (() => {});
+  const probeHealth = options.probeHealth!;
+  const restartService = options.restartService!;
+  const stopService = options.stopService!;
+  const prepareBackupGate = options.prepareBackupGate!;
+  const cleanupStampFiles = options.cleanupStampFiles!;
+  const markVerifiedBackup = options.markVerifiedBackup!;
+  const markFailedBackup = options.markFailedBackup!;
   const notify = options.onProgress ?? (() => {});
   // 探活窗口要能覆盖「服务真的启动完」：启动耗时随存量数据增长，且召回索引重建
   // （`Platform.reindexThreads`）跑在端口监听之前——生产 196 个 thread 的库实测要 60–97 秒，
@@ -274,14 +284,12 @@ export async function runUpgrade(options: RunUpgradeOptions = {}): Promise<Upgra
       );
     } else {
       // 空间门在复制与任何 git 命令之前：不够且全删可清理旧备份仍不够时不删任何备份、直接中止。
-      const gate = options.prepareBackupGate
-        ? await options.prepareBackupGate({
-            dataDir,
-            targets: stateTargets,
-            ...(options.keepBackups !== undefined ? { keepBackups: options.keepBackups } : {}),
-            ...(options.statfs ? { statfs: options.statfs } : {}),
-          })
-        : { ok: true as const, keep: options.keepBackups ?? BACKUP_KEEP, stepNote: '', logLines: [] };
+      const gate = await prepareBackupGate({
+        dataDir,
+        targets: stateTargets,
+        ...(options.keepBackups !== undefined ? { keepBackups: options.keepBackups } : {}),
+        ...(options.statfs ? { statfs: options.statfs } : {}),
+      });
       for (const line of gate.logLines) tracker.logLine(line);
       if (!gate.ok) {
         tracker.addStep('backup', false, gate.message, { startedAt: backupStartedAt });
