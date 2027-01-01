@@ -11,7 +11,7 @@ import {
   type KernelChannelAcpSendInput,
   type KernelChannelDelivery,
   type KernelChannelNativeSendInput,
-} from '../src/kernel/channel-service.js';
+} from '../src/kernel/services/channel-service.js';
 import { validateKernelPluginManifest } from '../src/kernel/manifest.js';
 
 function fakeBot(overrides: Partial<BotConfig> & { id: string }): BotConfig {

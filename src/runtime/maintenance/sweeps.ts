@@ -1,6 +1,6 @@
 import { TRASH_RETENTION_DAYS, expiredTrashEntries, pruneTrash } from '../../domain/trash.js';
 import type { TrashEntry } from '../../domain/trash.js';
-import { KERNEL_PLUGINS_TRASH_RETENTION_DAYS, pruneKernelPluginsTrash } from '../../kernel/plugin-trash.js';
+import { KERNEL_PLUGINS_TRASH_RETENTION_DAYS, pruneKernelPluginsTrash } from '../../kernel/host/plugin-trash.js';
 import { log } from './constants.js';
 
 /**

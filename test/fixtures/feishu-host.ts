@@ -6,7 +6,7 @@
 import { registerHooks } from 'node:module';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import type { Conversation } from '@earendil-works/pi-durable';
-import { installKernelModuleHooks } from '../../src/kernel/module-hooks.js';
+import { installKernelModuleHooks } from '../../src/kernel/host/module-hooks.js';
 import type { FeishuService } from '../../kernel-plugins/feishu/server/service.js';
 import type { FeishuOutgoing, FeishuTransport } from '../../kernel-plugins/feishu/server/transport.js';
 
@@ -27,7 +27,7 @@ const { FEISHU_LIMITS } = await import('../../kernel-plugins/feishu/server/limit
 // Recovery can be held back so a test can act between platform boot and Feishu recovery.
 let releaseBoot: (() => void) | undefined;
 if (process.env.HOLD_BOOT) {
-  const { KernelLifecycleService } = await import('../../src/kernel/lifecycle-service.js');
+  const { KernelLifecycleService } = await import('../../src/kernel/services/lifecycle-service.js');
   const origOnReady = KernelLifecycleService.prototype.onReady;
   const held = new Promise<void>((resolve) => {
     releaseBoot = resolve;

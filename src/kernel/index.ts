@@ -1,8 +1,8 @@
-export { PluginKernel } from './host.js';
+export { PluginKernel } from './host/host.js';
 export {
   DEFAULT_KERNEL_DISPOSE_TIMEOUT_MS,
   DEFAULT_KERNEL_LOAD_TIMEOUT_MS,
-} from './lifecycle-guard.js';
+} from './host/lifecycle-guard.js';
 export {
   KernelAcpService,
   type KernelAcpAgentRuntimeBinding,
@@ -14,7 +14,7 @@ export {
   type KernelAcpRunAgentCommandResult,
   type KernelAcpToolRegistration,
   type KernelAcpUpsertAgentInput,
-} from './acp-registry.js';
+} from './services/acp-registry.js';
 export {
   KernelExternalMcpService,
   type ExternalMcpCallOutcome,
@@ -24,7 +24,7 @@ export {
   type ExternalMcpToolDefinition,
   type ExternalMcpToolResult,
   type KernelExternalMcpToolRegistration,
-} from './external-mcp-registry.js';
+} from './services/external-mcp-registry.js';
 export {
   KERNEL_CHANNEL_ENTRY_KIND,
   KernelChannelService,
@@ -38,18 +38,18 @@ export {
   type KernelChannelMessageEntryData,
   type KernelChannelNativeSendInput,
   type KernelChannelRuntimeDeps,
-} from './channel-service.js';
+} from './services/channel-service.js';
 export {
   KernelClientBundler,
   MAX_CLIENT_BUNDLE_BYTES,
   type CompiledClientBundle,
-} from './client-bundler.js';
+} from './host/client-bundler.js';
 export {
   KERNEL_UI_SLOT_CATALOG,
   KernelPluginCreatorService,
   type KernelPluginCreatorOptions,
-} from './creator.js';
-export { KernelHarnessService, type KernelExtensionRegistration } from './harness-registry.js';
+} from './creator/creator.js';
+export { KernelHarnessService, type KernelExtensionRegistration } from './services/harness-registry.js';
 export {
   KernelHttpService,
   type KernelWsAttachOptions,
@@ -59,18 +59,18 @@ export {
   type KernelWsMountOptions,
   type KernelWsUpgradeServerLike,
   type KernelWsUpgradeVerifier,
-} from './http-registry.js';
+} from './services/http-registry.js';
 export {
   KernelMediaService,
   type KernelMediaMetadata,
   type KernelMediaRawEncodeOptions,
   type KernelMediaTranscodeOptions,
   type KernelMediaTranscodeResult,
-} from './media-service.js';
-export { KernelSecretsService, type ScopedPluginSecrets } from './secrets-vault.js';
-export { KernelStorageService } from './storage-service.js';
+} from './services/media-service.js';
+export { KernelSecretsService, type ScopedPluginSecrets } from './services/secrets-vault.js';
+export { KernelStorageService } from './services/storage-service.js';
 export { builtinKernelPluginsDir, validateKernelPluginManifest } from './manifest.js';
-export { getKernelSingletonSpecifiers, installKernelModuleHooks } from './module-hooks.js';
+export { getKernelSingletonSpecifiers, installKernelModuleHooks } from './host/module-hooks.js';
 export type {
   CoreServicesBinding,
   KernelPluginHostApi,

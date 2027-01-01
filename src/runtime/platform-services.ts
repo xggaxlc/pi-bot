@@ -118,8 +118,8 @@ export interface BuildPluginServicesDeps {
   ) => Promise<ApprovalWaitResult>;
   readonly releaseApprovals?: (conversationId: string) => void;
   readonly knownPlugins?: readonly PluginMeta[];
-  readonly kernelAcpTools?: import('../kernel/acp-registry.js').KernelAcpService;
-  readonly kernelCreator?: import('../kernel/creator.js').KernelPluginCreatorService;
+  readonly kernelAcpTools?: import('../kernel/services/acp-registry.js').KernelAcpService;
+  readonly kernelCreator?: import('../kernel/creator/creator.js').KernelPluginCreatorService;
   /** `start()` 之后才有：取值函数。 */
   threads(): ThreadService;
   /** `start()` 之后才有：取值函数。 */

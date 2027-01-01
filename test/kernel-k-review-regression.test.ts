@@ -8,7 +8,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { AddressInfo } from 'node:net';
 import { KernelPluginCreatorService, PluginKernel } from '../src/kernel/index.js';
-import { KernelHttpService } from '../src/kernel/http-registry.js';
+import { KernelHttpService } from '../src/kernel/services/http-registry.js';
 
 const tempDirs: string[] = [];
 function makeTempDir(prefix: string): string {

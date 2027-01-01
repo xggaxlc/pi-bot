@@ -1,6 +1,6 @@
 import { it, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { pendingPluginLockCount, withPluginLock } from '../src/kernel/plugin-locks.js';
+import { pendingPluginLockCount, withPluginLock } from '../src/kernel/host/plugin-locks.js';
 
 interface Deferred<T> {
   promise: Promise<T>;

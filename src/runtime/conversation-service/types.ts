@@ -110,5 +110,5 @@ export interface ConversationServiceDeps {
   /** Returns true when a queued ACP wake sourceKind must reject queue edits. */
   isImmutableWakeSource?: (sourceKind: string) => boolean;
   /** Generic ACP prompt section lookup (`KernelAcpService.listPromptSectionsForContext`). */
-  listPromptSections?: (context: import('../acp-platform-bridge.js').AcpBridgeSessionContext) => import('../../kernel/acp-registry.js').KernelAcpPromptSectionDescriptor[];
+  listPromptSections?: (context: import('../acp-platform-bridge.js').AcpBridgeSessionContext) => import('../../kernel/services/acp-registry.js').KernelAcpPromptSectionDescriptor[];
 }

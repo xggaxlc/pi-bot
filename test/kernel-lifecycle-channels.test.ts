@@ -11,11 +11,11 @@ const TEST_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-kernel-lc-'));
 process.env.PI_BOT_DATA = TEST_DATA;
 process.env.PI_BOT_TEST = '1';
 
-const { KernelLifecycleService } = await import('../src/kernel/lifecycle-service.js');
-const { KernelUploadsService, OutboundFileError } = await import('../src/kernel/uploads-service.js');
-const { KernelChannelService, KERNEL_CHANNEL_ENTRY_KIND } = await import('../src/kernel/channel-service.js');
-const { createGuardedPluginContext } = await import('../src/kernel/lifecycle-guard.js');
-const { KernelAcpService } = await import('../src/kernel/acp-registry.js');
+const { KernelLifecycleService } = await import('../src/kernel/services/lifecycle-service.js');
+const { KernelUploadsService, OutboundFileError } = await import('../src/kernel/services/uploads-service.js');
+const { KernelChannelService, KERNEL_CHANNEL_ENTRY_KIND } = await import('../src/kernel/services/channel-service.js');
+const { createGuardedPluginContext } = await import('../src/kernel/host/lifecycle-guard.js');
+const { KernelAcpService } = await import('../src/kernel/services/acp-registry.js');
 const { migrateBotDb } = await import('../src/db/schema.js');
 const { createApproval, getApproval } = await import('../src/db/approvals.js');
 const {
@@ -565,7 +565,7 @@ test('createGuardedPluginContext fences events.publish, pluginId spoofing, and l
 });
 
 test('verifier-1 regressions: host-only blocks, own-id fencing, immutable ingest flag, settlement catch, and cross-registry fail-closed', async () => {
-  const { KernelHarnessService } = await import('../src/kernel/harness-registry.js');
+  const { KernelHarnessService } = await import('../src/kernel/services/harness-registry.js');
   const { createKernelToolSecurityLookups } = await import('../src/runtime/approval-requester-chain.js');
   const root = new Context();
   const harness = new KernelHarnessService();
@@ -699,7 +699,7 @@ test('verifier-1 regressions: host-only blocks, own-id fencing, immutable ingest
 });
 
 test('K1: guarded context closes Cordis get/services.get/extend/isolate/intercept/root bypasses', async () => {
-  const { KernelHarnessService } = await import('../src/kernel/harness-registry.js');
+  const { KernelHarnessService } = await import('../src/kernel/services/harness-registry.js');
   type GuardedLike = {
     get(name: string): { hello?: () => string; setPluginBuiltin?: (id: string, b: boolean) => unknown; removePlugin?: (id: string) => unknown };
     extend(meta?: object): GuardedLike;

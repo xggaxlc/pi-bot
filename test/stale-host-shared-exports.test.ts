@@ -7,7 +7,7 @@ import {
   STALE_HOST_SHARED_MODULE_ERROR_CODE,
   STALE_HOST_SHARED_MODULE_ERROR_NAME,
 } from '../src/contracts/kernel-client.js';
-import { KernelClientBundler } from '../src/kernel/client-bundler.js';
+import { KernelClientBundler } from '../src/kernel/host/client-bundler.js';
 import {
   h,
   importWeb,

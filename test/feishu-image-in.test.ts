@@ -19,10 +19,10 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 after(() => fs.rmSync(data, { recursive: true, force: true }));
 
-const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/module-hooks.js');
+const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/host/module-hooks.js');
 installKernelModuleHooks();
 registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));
-const { KernelUploadsService } = await import('../src/kernel/uploads-service.js');
+const { KernelUploadsService } = await import('../src/kernel/services/uploads-service.js');
 const F = await import('../kernel-plugins/feishu/server/db.js');
 const { createFeishuSchema } = await import('../kernel-plugins/feishu/server/schema.js');
 const { noopLogger } = await import('../kernel-plugins/feishu/server/types.js');

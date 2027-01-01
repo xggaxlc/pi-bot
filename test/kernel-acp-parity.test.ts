@@ -11,8 +11,8 @@ import {
 } from '../src/contracts/bot-transfer.js';
 import { conversationIdOf } from '../src/domain/conversation-id.js';
 import { AppThread } from '../src/domain/docs.js';
-import { KernelAcpService } from '../src/kernel/acp-registry.js';
-import { KernelHarnessService } from '../src/kernel/harness-registry.js';
+import { KernelAcpService } from '../src/kernel/services/acp-registry.js';
+import { KernelHarnessService } from '../src/kernel/services/harness-registry.js';
 import {
   legacyAcpPromptSectionFallback,
   syncAcpPromptSections,

@@ -20,8 +20,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 delete process.env.PI_BOT_PASSWORD;
 
 const { app, platform } = await import('../src/server.js');
-const { KernelHttpService } = await import('../src/kernel/http-registry.js');
-const { KernelMediaService } = await import('../src/kernel/media-service.js');
+const { KernelHttpService } = await import('../src/kernel/services/http-registry.js');
+const { KernelMediaService } = await import('../src/kernel/services/media-service.js');
 const {
   DesktopService,
   buildIsolatedDesktopEnv,

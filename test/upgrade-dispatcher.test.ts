@@ -12,7 +12,7 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upgrade-dispatcher
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { KernelHttpService } = await import('../src/kernel/http-registry.js');
+const { KernelHttpService } = await import('../src/kernel/services/http-registry.js');
 const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
 const { attachUpgradeDispatcher } = await import('../src/runtime/upgrade-dispatcher.js');
 const { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.js');
