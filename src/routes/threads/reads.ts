@@ -1,22 +1,52 @@
 import type { Hono } from 'hono';
-import type { Cursor } from '@earendil-works/pi-durable';
+import type { Cursor, Harness } from '@earendil-works/pi-durable';
 import { publishReadWatermark } from '../../runtime/activity-feed.js';
+import type { BotDb } from '../../db.js';
+import type { DomainStore } from '../../domain/store.js';
+import type { ConversationService } from '../../runtime/conversation-service.js';
+import type { DmActivity, EventBus } from '../../runtime/events.js';
+import type { LiveStateView, PromptPreviewView, ThreadEntry } from '../../runtime/live-view.js';
 import {
   HISTORY_PAGE_DEFAULT,
   HISTORY_PAGE_MAX,
   PROCESS_RANGE_DEFAULT,
   PROCESS_RANGE_MAX,
   TOPIC_LIST_MAX,
+  TRANSCRIPT_PAGE,
   TRANSCRIPT_PAGE_MAX,
   TRANSCRIPT_WINDOW_DEFAULT,
-} from '../../runtime/platform.js';
-import type { Platform, ThreadEntry } from '../../runtime/platform.js';
-import { TRANSCRIPT_PAGE } from '../../runtime/thread-query.js';
+  type TopicsPageResult,
+  type TopicsResult,
+} from '../../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../../runtime/client-entry.js';
 import { encodeHistoryCursor, resolveDmWindowMeta } from '../../runtime/dm-window-meta.js';
 import { readSafeSinceSeqDelta, SINCE_SEQ_DELTA_MAX_PAGES } from '../../runtime/since-seq-safety.js';
 import { parseJsonBody } from '../http.js';
 import { markReadSchema } from './schemas.js';
+
+export interface ThreadReadsRouteDeps {
+  readonly db: Pick<BotDb, 'advanceReadWatermark'>;
+  readonly store: Pick<DomainStore, 'getBot'>;
+  readonly events: EventBus;
+  readonly harnessInstance: Harness;
+  cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null>;
+  dmActivities(limit?: number): Promise<DmActivity[]>;
+  historyPage: ConversationService['historyPage'];
+  listThreads: ConversationService['listThreads'];
+  liveState(conversationId: string): Promise<LiveStateView>;
+  promptPreview(conversationId: string): Promise<PromptPreviewView>;
+  specEntry(conversationId: string, boardTaskId?: string, requestedConversationId?: string): Promise<ThreadEntry | null>;
+  taskConversationId(conversationId: string, boardTaskId: string): string;
+  thread: ConversationService['thread'];
+  topicStartSeq(conversationId: string): Promise<number | null>;
+  topics(conversationId: string, maxRecords?: number): Promise<TopicsResult>;
+  topicsPage(
+    conversationId: string,
+    options?: { limit?: number; cursor?: string; maxRecords?: number; q?: string },
+  ): Promise<TopicsPageResult>;
+  transcriptPage: ConversationService['transcriptPage'];
+  transcriptWindow: ConversationService['transcriptWindow'];
+}
 
 /** `?paged=` / `?crossBot=` style flags: absent is false, anything but an explicit false is true. */
 function parseBooleanFlag(raw: string | undefined): boolean {
@@ -25,7 +55,7 @@ function parseBooleanFlag(raw: string | undefined): boolean {
   return value !== '0' && value !== 'false' && value !== 'no';
 }
 
-export function registerThreadReads(app: Hono, platform: Platform): void {
+export function registerThreadReads(app: Hono, platform: ThreadReadsRouteDeps): void {
   app.get('/api/threads', async (c) => {
     const botId = c.req.query('botId');
     const threads = await platform.listThreads(botId);

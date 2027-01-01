@@ -2,9 +2,26 @@ import type { Hono } from 'hono';
 import type { SwarmStatus } from '../contracts/swarm.js';
 import type { WorkPageCursor } from '../db/query-types.js';
 import { decodeWorkCursor } from '../runtime/work-items-read.js';
-import type { Platform } from '../runtime/platform.js';
+import type { SwarmService } from '../runtime/swarm/index.js';
 import { SWARM_MAX_DEADLINE_MIN } from '../runtime/swarm/types.js';
 import { parseJsonBody } from './http.js';
+
+export interface SwarmsRouteDeps {
+  readonly swarms: Pick<
+    SwarmService,
+    | 'closeSwarm'
+    | 'createSwarm'
+    | 'getSwarm'
+    | 'killMember'
+    | 'listMessages'
+    | 'listSwarmsPaged'
+    | 'pauseSwarm'
+    | 'postHumanMessage'
+    | 'resumeSwarm'
+    | 'retryCoordinatorWake'
+    | 'switchMemberModel'
+  >;
+}
 
 const VALID_SWARM_STATUSES = new Set<SwarmStatus>(['active', 'paused', 'closing', 'completed', 'cancelled']);
 
@@ -14,7 +31,7 @@ function parseCursorParam(raw: string | undefined): { ok: true; value?: WorkPage
   return decoded ? { ok: true, value: decoded } : { ok: false };
 }
 
-export function registerSwarms(app: Hono, platform: Platform): void {
+export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
   app.post('/api/swarms', async (c) => {
     const body = await parseJsonBody<{
       botId?: string;

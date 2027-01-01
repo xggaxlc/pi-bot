@@ -98,6 +98,14 @@ const IMPORT_RULES = [
     why: '路由模块从 registerX(app, platform) 参数拿依赖，回指 server.ts 会形成环并破坏分层。',
   },
   {
+    id: 'routes-no-platform',
+    title: 'src/routes 不得依赖 src/runtime/platform.ts',
+    from: [/^src\/routes(?:\.ts$|\/)/],
+    to: [/^src\/runtime\/platform\.ts$/],
+    allow: [],
+    why: '路由模块只声明窄结构依赖（XxxRouteDeps），不得直接耦合全量 Platform（含 import type），以便单测与分层解耦。',
+  },
+  {
     id: 'contracts-no-internal',
     title: 'src/contracts 不得依赖契约目录外的仓库模块',
     from: [/^src\/contracts(?:\.ts$|\/)/],

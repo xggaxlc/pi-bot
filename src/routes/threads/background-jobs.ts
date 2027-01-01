@@ -1,7 +1,13 @@
 import type { Hono } from 'hono';
 import type { BackgroundJobStatus } from '../../contracts/background-jobs.js';
-import type { Platform } from '../../runtime/platform.js';
-import { toBackgroundJobView } from '../../runtime/background-jobs.js';
+import { toBackgroundJobView, type BackgroundJobService } from '../../runtime/background-jobs.js';
+
+export interface ThreadBackgroundJobsRouteDeps {
+  readonly backgroundJobs: Pick<
+    BackgroundJobService,
+    'listJobs' | 'listVisibleJobsForConversation' | 'readLogs' | 'stopJob'
+  >;
+}
 
 function isValidConversationId(conversationId: string): boolean {
   return /^[1-9]\d*$/.test(conversationId) && Number.isSafeInteger(Number(conversationId));
@@ -13,7 +19,7 @@ function parseOptionalInt(raw: string | undefined): number | undefined {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
 }
 
-export function registerThreadBackgroundJobs(app: Hono, platform: Platform): void {
+export function registerThreadBackgroundJobs(app: Hono, platform: ThreadBackgroundJobsRouteDeps): void {
   app.get('/api/threads/:conversationId/bg-jobs', (c) => {
     const conversationId = c.req.param('conversationId');
     if (!isValidConversationId(conversationId)) {

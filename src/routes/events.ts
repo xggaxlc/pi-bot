@@ -3,14 +3,29 @@
 // 顺序敏感：必须挂在 `app.use('/api/*', compress())` 之后（SSE 不能被压缩、不能被缓冲，见 test/web-precompressed.test.ts）。
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import type { LiveStateView, ThreadEntry, Platform } from '../runtime/platform.js';
-import { TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';
+import type { Cursor, Harness } from '@earendil-works/pi-durable';
+import type { ConversationService } from '../runtime/conversation-service.js';
+import type { EventBus } from '../runtime/events.js';
+import type { LiveStateView, ThreadEntry, ThreadListener } from '../runtime/live-view.js';
+import { TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/thread-query.js';
 import { projectClientThreadEntries } from '../runtime/client-entry.js';
 import { projectClientWorkEvent } from '../runtime/client-work.js';
 import { resolveDmWindowMeta } from '../runtime/dm-window-meta.js';
 import { readSafeSinceSeqDelta, SINCE_SEQ_DELTA_MAX_PAGES } from '../runtime/since-seq-safety.js';
 
-export function registerEvents(app: Hono, platform: Platform): void {
+export interface EventsRouteDeps {
+  readonly events: Pick<EventBus, 'subscribe'>;
+  readonly harnessInstance: Harness;
+  botStatuses(): Record<string, 'idle' | 'busy' | 'waiting'>;
+  cursorBefore(conversationId: string, entryId: string): Promise<Cursor | null>;
+  historyPage: ConversationService['historyPage'];
+  liveState(conversationId: string): Promise<LiveStateView>;
+  subscribe(conversationId: string, listener?: ThreadListener): () => void;
+  topicStartSeq(conversationId: string): Promise<number | null>;
+  transcriptWindow: ConversationService['transcriptWindow'];
+}
+
+export function registerEvents(app: Hono, platform: EventsRouteDeps): void {
   app.get('/api/events', async (c) => {
     const conversationId = c.req.query('conversationId');
     const botId = c.req.query('botId');
@@ -119,7 +134,7 @@ export function registerEvents(app: Hono, platform: Platform): void {
 
       let maxSentSeq = sinceSeq;
       const emitSnapshot = async (
-        transcript: Awaited<ReturnType<Platform['transcriptWindow']>>,
+        transcript: Awaited<ReturnType<ConversationService['transcriptWindow']>>,
         live: LiveStateView,
         fallbackDeltaFalse: boolean,
       ) => {
