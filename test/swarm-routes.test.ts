@@ -713,3 +713,81 @@ test('GET /api/swarms supports cursor pagination, counts, and rejects invalid cu
   assert.ok(term.swarms.every((s) => s.status === 'completed' || s.status === 'cancelled'));
   assert.deepEqual(term.counts, { total: 56, active: 1, archived: 55 });
 });
+
+test('pi-schema validation rejects invalid field types while preserving empty fallbacks and domain errors', async () => {
+  // Invalid create body types -> 400 bad_request.
+  const badCreate = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: 123, conversationId: dmA, goal: 'bad type' }),
+  });
+  assert.equal(badCreate.status, 400);
+  const badCreateBody = (await badCreate.json()) as { code?: string };
+  assert.equal(badCreateBody.code, 'bad_request');
+
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: botA.id, conversationId: dmA, goal: 'schema validation test' }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string };
+  await platform.swarms.addMembers({ swarmId: created.id, name: 'worker', brief: 'check schema' });
+
+  // Invalid message field types -> 400 bad_request.
+  const badMentions = await app.request(`/api/swarms/${created.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: 'hi', mentions: [123] }),
+  });
+  assert.equal(badMentions.status, 400);
+
+  // `verdict` / `reviewed` stay opt(unknown()) so SwarmService emits its exact domain validation error.
+  const badVerdict = await app.request(`/api/swarms/${created.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: 'verdict check', verdict: 12345 }),
+  });
+  assert.equal(badVerdict.status, 400);
+  const badVerdictBody = (await badVerdict.json()) as { error?: string; code?: string };
+  assert.notEqual(badVerdictBody.code, 'bad_request', 'verdict should reach SwarmService instead of failing schema');
+  assert.ok(badVerdictBody.error);
+
+  // Invalid resume / close / kill / model patch types -> 400 bad_request.
+  const badResume = await app.request(`/api/swarms/${created.id}/resume`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ resetBudget: 'yes' }),
+  });
+  assert.equal(badResume.status, 400);
+
+  const badClose = await app.request(`/api/swarms/${created.id}/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ outcome: 42 }),
+  });
+  assert.equal(badClose.status, 400);
+
+  const badKill = await app.request(`/api/swarms/${created.id}/members/worker/kill`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reason: 99 }),
+  });
+  assert.equal(badKill.status, 400);
+
+  const badPatch = await app.request(`/api/swarms/${created.id}/members/worker/model`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ wake: 'true' }),
+  });
+  assert.equal(badPatch.status, 400);
+
+  // Empty bodies on /resume, /kill, /close still fall back cleanly to {}.
+  await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+  const emptyResume = await app.request(`/api/swarms/${created.id}/resume`, { method: 'POST' });
+  assert.equal(emptyResume.status, 200);
+  const emptyKill = await app.request(`/api/swarms/${created.id}/members/worker/kill`, { method: 'POST' });
+  assert.equal(emptyKill.status, 200);
+  const emptyClose = await app.request(`/api/swarms/${created.id}/close`, { method: 'POST' });
+  assert.equal(emptyClose.status, 200);
+});
