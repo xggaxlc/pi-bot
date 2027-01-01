@@ -508,6 +508,11 @@ gate_num() {
   awk -v k="$2" '$2 == k && $3 ~ /^[0-9]+$/ { v = $3 } END { if (v != "") print v }' "$1"
 }
 
+# test:empty-home:all runs in multiple argv batches via run-full-tests.mjs, printing one summary block per batch.
+gate_sum() {
+  awk -v k="$2" '($1 == "#" || $1 == "ℹ") && $2 == k && $3 ~ /^[0-9]+$/ { s += $3; found = 1 } END { if (found) print s }' "$1"
+}
+
 if [ "$SKIP_GATE" -eq 1 ]; then
   warn "⏭  --skip-gate 演练模式：不跑门禁，只验证 bump / CHANGELOG / commit 链路"
   gate_field="skipped"
@@ -535,8 +540,8 @@ elif [ "$FULL_GATE" -eq 1 ]; then
 
   gt="$(gate_num "$log_check" tests)"; gp="$(gate_num "$log_check" pass)"
   gf="$(gate_num "$log_check" fail)";  gs="$(gate_num "$log_check" skipped)"
-  et="$(gate_num "$log_empty" tests)"; ep="$(gate_num "$log_empty" pass)"
-  ef="$(gate_num "$log_empty" fail)";  es="$(gate_num "$log_empty" skipped)"
+  et="$(gate_sum "$log_empty" tests)"; ep="$(gate_sum "$log_empty" pass)"
+  ef="$(gate_sum "$log_empty" fail)";  es="$(gate_sum "$log_empty" skipped)"
   for pair in "check.tests=$gt" "check.pass=$gp" "check.fail=$gf" "check.skipped=$gs" \
               "empty-home.tests=$et" "empty-home.pass=$ep" "empty-home.fail=$ef" "empty-home.skipped=$es"; do
     [[ "${pair#*=}" =~ ^[0-9]+$ ]] || die "门禁日志里抽不到 ${pair%%=*} 数字（不允许退化成 0/空）：$log_check / $log_empty"

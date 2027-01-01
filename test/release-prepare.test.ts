@@ -144,11 +144,21 @@ if [ "\${FAKE_EXTRA_FILES:-0}" = "1" ] && [ "$sub" = "check:static" ]; then
   printf 'dirty untracked\\n' > extra-release-artifact.txt
 fi
 case "$sub" in
-  check|test:empty-home:all)
+  check)
     echo "# tests 100"
     echo "# pass 100"
     echo "# fail 0"
     echo "# skipped 0"
+    ;;
+  test:empty-home:all)
+    if [ -n "\${FAKE_EMPTY_HOME_OUTPUT:-}" ]; then
+      printf '%s\\n' "$FAKE_EMPTY_HOME_OUTPUT"
+    else
+      echo "# tests 100"
+      echo "# pass 100"
+      echo "# fail 0"
+      echo "# skipped 0"
+    fi
     ;;
   prompt:snapshot)
     echo "✓ 42 个场景与快照一致"
@@ -632,9 +642,21 @@ test('--full-gate：跑与旧版一致的三条全量门禁、完全不查 CI、
   // 故意让 CI 接口全坏：--full-gate 绝不能去碰它
   const ctx = setupCase([{ exitCode: 6, stderr: 'should not be called\n' }]);
   try {
-    const res = runPrepare(ctx, ['--full-gate']);
+    const res = runPrepare(ctx, ['--full-gate'], {
+      FAKE_EMPTY_HOME_OUTPUT: [
+        'ℹ tests 120',
+        'ℹ pass 118',
+        'ℹ fail 0',
+        'ℹ skipped 2',
+        'ℹ tests 30',
+        'ℹ pass 29',
+        'ℹ fail 0',
+        'ℹ skipped 1',
+      ].join('\n'),
+    });
     assert.equal(res.status, 0, res.all);
     assert.match(res.stdout, new RegExp(`gate=full-100/100/0/0`));
+    assert.match(res.stdout, /empty-home 150\/147\/0\/3/, `多批 test:empty-home:all 统计应累加：\n${res.stdout}`);
     assert.ok(!fs.existsSync(path.join(ctx.fakeDir, 'calls')), '--full-gate 不得查询 CI runs');
     assert.ok(!fs.existsSync(path.join(ctx.fakeDir, 'gh.log')), '--full-gate 不得探测 gh');
     assert.ok(!fs.existsSync(path.join(ctx.fakeDir, 'curl.log')), '--full-gate 不得调用 curl 查 CI');

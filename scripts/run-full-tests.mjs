@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTests } from './check-fast.mjs';
-import { listTestFiles } from './select-affected-tests.mjs';
+import { listTestFiles, REPO_ROOT } from './select-affected-tests.mjs';
 
 /**
  * @param {{
@@ -28,30 +28,33 @@ import { listTestFiles } from './select-affected-tests.mjs';
  * }} [options]
  */
 export function runFullTests(options = {}) {
-  const rootDir = path.resolve(options.rootDir ?? process.cwd());
+  const rootDir = path.resolve(options.rootDir ?? REPO_ROOT);
   const env = { ...(options.env ?? process.env) };
   // Running from inside a `node --test` child would otherwise inherit runner IPC mode and suppress TAP output.
   delete env.NODE_TEST_CONTEXT;
   env.PI_BOT_TEST = '1';
 
-  const ownedTempDirs = [];
-  const makeOwnedTempDir = (prefix) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-    ownedTempDirs.push(dir);
-    return dir;
-  };
-
-  if (options.emptyHome) {
-    env.HOME = makeOwnedTempDir('pi-bot-empty-home-');
-  }
-  if (!env.PI_BOT_DATA) {
-    env.PI_BOT_DATA = makeOwnedTempDir('pi-bot-test-data-');
-  }
-
   const files = listTestFiles(rootDir);
   process.stderr.write(`run-full-tests: 执行 ${files.length} 个测试文件（同源 listTestFiles）\n`);
 
+  const ownedTempDirs = [];
   try {
+    if (files.length > 0) {
+      const makeOwnedTempDir = (prefix) => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+        ownedTempDirs.push(dir);
+        return dir;
+      };
+      if (options.emptyHome) {
+        const emptyHome = makeOwnedTempDir('pi-bot-empty-home-');
+        env.HOME = emptyHome;
+        // On Windows, Node's os.homedir() prefers USERPROFILE over HOME.
+        if (process.platform === 'win32') env.USERPROFILE = emptyHome;
+      }
+      if (!env.PI_BOT_DATA) {
+        env.PI_BOT_DATA = makeOwnedTempDir('pi-bot-test-data-');
+      }
+    }
     // Pass the discovered snapshot explicitly so the printed count and executed set are identical;
     // empty `files` makes runTests skip spawning entirely (never bare `tsx --test` with cwd discovery).
     const result = runTests({ mode: 'subset', reason: '', tests: files }, rootDir, {

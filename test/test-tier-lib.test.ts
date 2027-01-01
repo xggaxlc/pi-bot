@@ -592,6 +592,18 @@ test('全量测试入口（test:empty-home:all / precommit full）与 listTestFi
     const precommitHomeMatch = precommitRes.stdout.match(/OBSERVED_HOME=([^\r\n]+)/);
     assert.equal(precommitHomeMatch?.[1].trim(), process.env[HOME_ENV_KEY], 'precommit full 不应改写 HOME');
 
+    // 从子目录直接调用 scripts/run-full-tests.mjs 也应按脚本所属 REPO_ROOT 发现测试，而非退化为 cwd。
+    const subdirRes = spawnSync(process.execPath, [path.join(fixture, 'scripts', 'run-full-tests.mjs')], {
+      cwd: path.join(fixture, 'test'),
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...baseChildEnv, PI_BOT_DATA: path.join(fixture, 'subdir-data') },
+    });
+    assert.equal(subdirRes.status, 0, `子目录调用 run-full-tests.mjs 失败：\n${subdirRes.stdout}\n${subdirRes.stderr}`);
+    assert.match(subdirRes.stdout, /ℹ tests 2\b/);
+    assert.match(subdirRes.stdout, /ℹ pass 2\b/);
+    assert.doesNotMatch(subdirRes.stdout, /should-not-run/);
+
     // 负对照：旧的递归 glob 写法在同一夹具上确实会选中并执行 test/fixtures/example.test.ts（证明上面的负例非恒真）。
     const tsxCli = path.join(repoRootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
     const oldRes = spawnSync(process.execPath, [tsxCli, '--test', '--test-reporter=tap', 'test/**/*.test.ts'], {
@@ -658,15 +670,29 @@ test('runFullTests：多批合并结果与 listTestFiles 一致且跳过负例�
       'utf8',
     );
     let spawnCount = 0;
-    const result = runFullTests({
-      rootDir: onlyFixtures,
-      spawn: () => {
-        spawnCount += 1;
-        return { status: 1 };
-      },
-    });
+    let mkdtempCount = 0;
+    const origMkdtempSync = fs.mkdtempSync;
+    fs.mkdtempSync = ((...args: Parameters<typeof origMkdtempSync>) => {
+      mkdtempCount += 1;
+      return origMkdtempSync.apply(fs, args);
+    }) as typeof fs.mkdtempSync;
+    let result;
+    try {
+      result = runFullTests({
+        rootDir: onlyFixtures,
+        emptyHome: true,
+        env: { PATH: process.env.PATH },
+        spawn: () => {
+          spawnCount += 1;
+          return { status: 1 };
+        },
+      });
+    } finally {
+      fs.mkdtempSync = origMkdtempSync;
+    }
     assert.deepEqual(result.files, []);
     assert.equal(spawnCount, 0, 'listTestFiles 为空时不得启动不带文件参数的 node --test（否则会跑 fixtures）');
+    assert.equal(mkdtempCount, 0, 'listTestFiles 为空时不应创建临时 HOME/PI_BOT_DATA 目录');
     assert.equal(result.status, 0);
   } finally {
     fs.rmSync(onlyFixtures, { recursive: true, force: true });
