@@ -200,7 +200,7 @@ test('settings.externalMcp.endpointHint：简繁英均不再写死旧数量「�
   const pathMod = await import('node:path');
   for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
     const content = fsMod.readFileSync(
-      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsIntegrations.ts`),
+      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsMcp.ts`),
       'utf8',
     );
     assert.ok(!content.includes('三个工具'), `${locale} must not say 三个工具`);

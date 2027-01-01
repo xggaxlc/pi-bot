@@ -617,10 +617,10 @@ test('useEditBotForm: ignores empty/non-numeric/zero global concurrency and acce
 });
 
 test('R2 P2-8 + P3-15: i18n permWorkspaceDesc safety semantics and workspace_edits naming parity', () => {
-  const enSettings = readWebSource('lib/i18n/locales/en/settingsIntegrations.ts');
-  const zhHansSettings = readWebSource('lib/i18n/locales/zh-Hans/settingsIntegrations.ts');
-  const zhHantSettings = readWebSource('lib/i18n/locales/zh-Hant/settingsIntegrations.ts');
-  const enDialogs = readWebSource('lib/i18n/locales/en/dialogs.ts');
+  const enSettings = readWebSource('lib/i18n/locales/en/settingsAcp.ts');
+  const zhHansSettings = readWebSource('lib/i18n/locales/zh-Hans/settingsAcp.ts');
+  const zhHantSettings = readWebSource('lib/i18n/locales/zh-Hant/settingsAcp.ts');
+  const enDialogs = readWebSource('lib/i18n/locales/en/dialogsBot.ts');
 
   assert.ok(enSettings.includes('write/edit/delete/move'));
   assert.ok(enSettings.includes('Other calls follow the platform policy'));
