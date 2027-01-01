@@ -4,7 +4,7 @@ import { win32 as win32Path } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { ExecutionError, type Result, type ShellExecResult } from '@earendil-works/pi-durable/env';
 import { isConnectionLost } from '@earendil-works/pi-env';
-import { decodeConsoleOutput, resolveGitExecutable } from '../../cli/git-executable.js';
+import { decodeConsoleOutput, resolveGitExecutable } from '../../ops/git-executable.js';
 
 const ABORT_GRACE_MS = 2000;
 const ORPHAN_KILL_WAIT_MS = 300;

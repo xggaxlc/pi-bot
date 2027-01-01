@@ -9,7 +9,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import { Hono } from 'hono';
 
 import type { execGit } from '../src/cli/update.js';
-import type { UpgradeReport } from '../src/cli/upgrade-guard.js';
+import type { UpgradeReport } from '../src/ops/upgrade-guard.js';
 import type { BoardTask } from '../src/domain/types.js';
 
 /**
@@ -45,7 +45,7 @@ const {
   pruneBackups,
   readUpgradeNotes,
   verifyBackupFile,
-} = await import('../src/cli/upgrade-guard.js');
+} = await import('../src/ops/upgrade-guard.js');
 const { BotDb } = await import('../src/db.js');
 const { registerSystemUpgrade } = await import('../src/routes/system-upgrade.js');
 
@@ -1300,7 +1300,7 @@ function repoWithLockfileChange(): FakeRepo {
 }
 
 test('f-① win32 npm ci 失败: 升级前的依赖原样挪回，不停服务、不换数据库、代码退回旧 commit', async () => {
-  const { listParkedDirs } = await import('../src/cli/upgrade-deps.js');
+  const { listParkedDirs } = await import('../src/ops/upgrade/deps.js');
   const repo = repoWithLockfileChange();
   const headBefore = headOf(repo.target);
   seedDeps(repo.target, '旧依赖');
@@ -1357,7 +1357,7 @@ test('f-① win32 npm ci 失败: 升级前的依赖原样挪回，不停服务�
 });
 
 test('f-② win32 依赖装好但 typecheck 未过: 回滚把挪走的依赖挪回，不再跑第二次 npm ci，不停服务', async () => {
-  const { newestParkedNodeModules } = await import('../src/cli/upgrade-deps.js');
+  const { newestParkedNodeModules } = await import('../src/ops/upgrade/deps.js');
   const repo = repoWithLockfileChange();
   const headBefore = headOf(repo.target);
   seedDeps(repo.target, '旧依赖');
@@ -1403,7 +1403,7 @@ test('f-② win32 依赖装好但 typecheck 未过: 回滚把挪走的依赖挪�
 });
 
 test('f-③ win32 升级成功: 挪出来的旧依赖目录在探活通过后被清掉', async () => {
-  const { listParkedDirs } = await import('../src/cli/upgrade-deps.js');
+  const { listParkedDirs } = await import('../src/ops/upgrade/deps.js');
   const repo = repoWithLockfileChange();
   seedDeps(repo.target, '旧依赖');
 
@@ -1437,7 +1437,7 @@ test('f-③ win32 升级成功: 挪出来的旧依赖目录在探活通过后被
 });
 
 test('f-④ 非 Windows: 不挪依赖目录（Linux / macOS 就地 npm ci 的行为不变）', async () => {
-  const { listParkedDirs } = await import('../src/cli/upgrade-deps.js');
+  const { listParkedDirs } = await import('../src/ops/upgrade/deps.js');
   const repo = repoWithLockfileChange();
   seedDeps(repo.target, '旧依赖');
 
@@ -1471,7 +1471,7 @@ test('f-④ 非 Windows: 不挪依赖目录（Linux / macOS 就地 npm ci 的行
 });
 
 test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦下，死了的 pid 放行）', async () => {
-  const { readUpgradeReport, writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const { readUpgradeReport, writeUpgradeReport } = await import('../src/ops/upgrade-guard.js');
   const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
   const targetDir = makePlainDir();
   const unfinished = (pid: number): UpgradeReport => ({
@@ -1520,7 +1520,7 @@ test('f-⑤ 上一次升级还在跑时拒绝再启动一个（活着的 pid 拦
 
 
 test('f-⑤b 生产路径（网页升级 = detach + 跑 preflight）: 并发升级照样拦住，且不覆盖正在跑的那份报告', async () => {
-  const { readUpgradeReport, writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const { readUpgradeReport, writeUpgradeReport } = await import('../src/ops/upgrade-guard.js');
   const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
   const targetDir = makePlainDir();
   const running = child_process.spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20_000)'], { stdio: 'ignore' });
@@ -1554,7 +1554,7 @@ test('f-⑤b 生产路径（网页升级 = detach + 跑 preflight）: 并发升�
 });
 
 test('f-⑥ npm ci 跑得久时落心跳: 报告一直在变，前端不会把「还在装依赖」判成卡死', async () => {
-  const { readUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+  const { readUpgradeReport } = await import('../src/ops/upgrade-guard.js');
   const repo = repoWithLockfileChange();
   seedDeps(repo.target, '旧依赖');
   const dataDir = await makeDataDir({ withoutBotDb: true, withoutRuntimeDb: true });
@@ -1646,7 +1646,7 @@ test('f-⑦ build 失败回滚：用旧代码重建前端，不停服务、不�
 });
 
 test('f-⑧ win32 旧依赖树没挪回：回滚按旧 lockfile 重装一次，不停服务、不换数据库', async () => {
-  const { PARKED_DIR_PREFIX } = await import('../src/cli/upgrade-deps.js');
+  const { PARKED_DIR_PREFIX } = await import('../src/ops/upgrade/deps.js');
   const repo = repoWithLockfileChange();
   seedDeps(repo.target, '旧依赖');
   const dataDir = await makeDataDir({ markers: ['升级前的数据'] });
@@ -1733,7 +1733,7 @@ interface PartialDepsRun {
  * 于是「根目录已经是新版依赖、web 还是旧版」——回滚必须把根目录退回旧 lockfile，否则就是谎报成功。
  */
 async function runPartialDepsUpgrade(options: { rootReinstallFails: boolean }): Promise<PartialDepsRun> {
-  const { PARKED_DIR_PREFIX, parkStamp } = await import('../src/cli/upgrade-deps.js');
+  const { PARKED_DIR_PREFIX, parkStamp } = await import('../src/ops/upgrade/deps.js');
   const repo = repoWithBothLockfileChange();
   const headBefore = headOf(repo.target);
   seedDeps(repo.target, 'old root');

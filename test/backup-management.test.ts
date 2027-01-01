@@ -31,7 +31,7 @@ const { MaintenanceService } = await import('../src/runtime/maintenance/index.js
 const { runTar } = await import('../src/runtime/maintenance/tar.js');
 const { registerBackups } = await import('../src/routes/backups.js');
 const { registerSettings } = await import('../src/routes/settings.js');
-const { backupDatabases } = await import('../src/cli/upgrade-backup.js');
+const { backupDatabases } = await import('../src/ops/backup/index.js');
 const { PATHS } = await import('../src/config.js');
 
 after(() => fs.rmSync(ROOT, { recursive: true, force: true }));

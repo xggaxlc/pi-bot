@@ -54,7 +54,7 @@ fs.writeFileSync(
 );
 
 const { app, platform } = await import('../src/server.js');
-const { checkInFlightWork } = await import('../src/cli/upgrade-guard.js');
+const { checkInFlightWork } = await import('../src/ops/upgrade-guard.js');
 const { AppThread } = await import('../src/domain/docs.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { createFollowUpPlugin } = await import('../src/plugins/followup.js');

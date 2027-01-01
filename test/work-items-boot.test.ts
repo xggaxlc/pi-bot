@@ -13,7 +13,7 @@ process.env.PI_BOT_DATA = root;
 
 const { BotDb } = await import('../src/db.js');
 const { WorkItemsBootError, bootWorkItems, createEmptyLedger } = await import('../src/runtime/work-items-boot.js');
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 
 const T0 = 1_700_000_000_000;
 

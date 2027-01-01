@@ -12,7 +12,7 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-v1-removed-'));
 process.env.PI_BOT_DATA = tmpRoot;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { BACKUP_TARGETS, backupDatabases, backupStamp, verifyBackupFile } = await import('../src/cli/upgrade-backup.js');
+const { BACKUP_TARGETS, backupDatabases, backupStamp, verifyBackupFile } = await import('../src/ops/backup/index.js');
 const { EntryTelemetryDb } = await import('../src/db/entry-telemetry.js');
 const { KernelPluginsDb } = await import('../src/db/kernel-plugins.js');
 const { SECURITY_PRESETS, effectiveRules } = await import('../src/domain/security.js');

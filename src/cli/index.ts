@@ -13,7 +13,7 @@ import {
   validateUpdateRef,
   validateUpgradeTarget,
 } from './update.js';
-import { MISSING_CHANGELOG_MESSAGE } from './changelog-notes.js';
+import { MISSING_CHANGELOG_MESSAGE } from '../ops/changelog-notes.js';
 import { runBotCli } from './bot.js';
 
 export const CLI_VERSION = '0.1.1';

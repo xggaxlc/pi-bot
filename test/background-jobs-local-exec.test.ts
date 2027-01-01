@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
-import { resetGitExecutableCache } from '../src/cli/git-executable.js';
+import { resetGitExecutableCache } from '../src/ops/git-executable.js';
 import { BotDb } from '../src/db.js';
 import {
   WINDOWS_ENV_COMMAND_RUNNER,

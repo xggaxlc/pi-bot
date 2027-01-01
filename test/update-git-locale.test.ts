@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { execGit } from '../src/cli/update-git.js';
+import { execGit } from '../src/ops/update-git/index.js';
 
 test('execGit 把 git 的 locale 固定成 C，不受用户 zh_CN 环境影响', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pibot-git-locale-'));

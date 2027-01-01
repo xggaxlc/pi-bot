@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { compareSemver, readUpgradeNotesFromText, splitChangelogSections } from '../src/cli/changelog-notes.js';
+import { compareSemver, readUpgradeNotesFromText, splitChangelogSections } from '../src/ops/changelog-notes.js';
 
 const markdown = fs.readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
 

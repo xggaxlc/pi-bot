@@ -10,7 +10,7 @@ import {
   execGitAsync,
   spawnGitAsync,
   type GitCommandOptions,
-} from '../src/cli/update-git.js';
+} from '../src/ops/update-git/index.js';
 
 function gitSync(cwd: string, args: string[]): string {
   return execFileSync('git', args, {

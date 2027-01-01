@@ -28,7 +28,7 @@ const {
   subagentSpecRequestId,
   taskEmptyContinueRequestId,
 } = await import('../src/runtime/work-ids.js');
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { WORK_DRAIN_POLL_MS, defineWorkTask } = await import('../src/runtime/work-task.js');
 const { EMPTY_FINAL_CONTINUE_PROMPT } = await import('../src/runtime/work-task-phases/shared.js');

@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import path from 'node:path';
 
-import { resolveSpawnCommand } from '../src/cli/spawn-command.js';
+import { resolveSpawnCommand } from '../src/ops/spawn-command.js';
 
 const win = path.win32;
 

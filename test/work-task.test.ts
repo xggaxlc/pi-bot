@@ -12,7 +12,7 @@ process.env.PI_BOT_DATA = data;
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 const { Harness, createRegistry } = await import('@earendil-works/pi-durable');
 const { MemoryStorage } = await import('@earendil-works/pi-durable/storage/memory');
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { ROUTINE_AWAIT_SLICE_MS, defineWorkTask, routineExecRequestId, timeoutTextOf } = await import(
   '../src/runtime/work-task.js'

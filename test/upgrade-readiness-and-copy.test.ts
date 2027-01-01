@@ -43,7 +43,7 @@ const { MemoryTabView } = await importWeb<{ MemoryTabView: React.FC<any> }>('fea
 
 const { SETTINGS } = await import('../src/domain/settings.js');
 const { runUpgrade } = await import('../src/cli/update.js');
-const { readUpgradeReport } = await import('../src/cli/upgrade-guard.js');
+const { readUpgradeReport } = await import('../src/ops/upgrade-guard.js');
 
 const PRE_IDENTITY = { pid: 1001, commit: 'aaaa111', uptime: 500, startedAt: 1_700_000_000_000 };
 

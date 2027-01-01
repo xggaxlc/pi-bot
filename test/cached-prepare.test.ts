@@ -25,7 +25,7 @@ const { createReceiptOutboxSchema, enqueueReceipt, getReceipt } = await import(
 const { createThreadIndexSchema, threadIndexRow, upsertThreadIndexRows } = await import(
   '../src/db/thread-index.js'
 );
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 const { setWorkItemProgress } = await import('../src/runtime/work-items-mutate.js');
 
 type Db = ReturnType<typeof openDb>;
