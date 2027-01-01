@@ -174,16 +174,23 @@ test('操作失败提示：useBotActions 失败展示简短提示且只提示一
 
 test('命令面板接线：App.tsx 传 onToggleSidebar / onToggleInspector 并复用桌面与手机现有开关逻辑', async () => {
   const appSrc = readWebSource('app/App.tsx');
-  assert.match(appSrc, /<CommandPalette[\s\S]*onToggleSidebar=\{handleToggleSidebar\}/);
+  assert.match(appSrc, /<CommandPalette[\s\S]*onToggleSidebar=\{sidebarShell\.handleToggleSidebar\}/);
   assert.match(appSrc, /<CommandPalette[\s\S]*sidebarOpen=/);
   assert.match(appSrc, /<CommandPalette[\s\S]*onToggleInspector=\{settingsOpen \? undefined : handleToggleInspector\}/);
   assert.match(appSrc, /<CommandPalette[\s\S]*inspectorOpen=\{rightPanelOpen\}/);
-  assert.match(appSrc, /pibot:sidebar-collapsed/);
-  assert.match(appSrc, /setMobileMenuOpen/);
+  assert.match(appSrc, /useSidebarShellState/);
+
+  const sidebarShellSrc = readWebSource('features/sidebar/useSidebarShellState.ts');
+  assert.match(sidebarShellSrc, /pibot:sidebar-collapsed/);
+  assert.match(sidebarShellSrc, /setMobileMenuOpen/);
+
+  const sidebarTypesSrc = readWebSource('features/sidebar/sidebarTypes.ts');
+  assert.match(sidebarTypesSrc, /desktopCollapsed\?:\s*boolean/);
+  assert.match(sidebarTypesSrc, /onToggleDesktopCollapse\?:\s*\(\) => void/);
 
   const sidebarSrc = readWebSource('features/sidebar/Sidebar.tsx');
-  assert.match(sidebarSrc, /desktopCollapsed\?:\s*boolean/);
-  assert.match(sidebarSrc, /onToggleDesktopCollapse\?:\s*\(\) => void/);
+  assert.match(sidebarSrc, /desktopCollapsed\s*:\s*desktopCollapsedProp/);
+  assert.match(sidebarSrc, /onToggleDesktopCollapse\s*:\s*onToggleDesktopCollapseProp/);
 
   const inspector = await importWeb<typeof import('../web/src/features/chat/area/useInspectorPanel.js')>(
     'features/chat/area/useInspectorPanel',
