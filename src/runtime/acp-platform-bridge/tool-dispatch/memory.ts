@@ -23,7 +23,11 @@ export async function runMemoryTool(
 ): Promise<BridgeToolResult> {
   const normalized: Record<string, unknown> = {
     ...args,
-    action: typeof args.action === 'string' && args.action ? args.action : 'view',
+    action: args.action === '' || args.action === undefined ? 'view' : args.action,
+    scope: args.scope === '' || args.scope === undefined ? 'bot' : args.scope,
+    ...(typeof args.limit === 'string' && args.limit.trim() !== '' && Number.isFinite(Number(args.limit))
+      ? { limit: Number(args.limit) }
+      : {}),
   };
   return await executePluginTool({
     plugin: createMemoryPlugin(servicesWithBotWhoIs(services, bot)),
@@ -33,7 +37,7 @@ export async function runMemoryTool(
       conversationId,
       thread: { botId: bot.id, kind: 'dm', taskId: '' },
     }),
-    validate: false,
+    validate: true,
   });
 }
 
@@ -45,7 +49,8 @@ export async function runMemoryFilesTool(
 ): Promise<BridgeToolResult> {
   const normalized: Record<string, unknown> = {
     ...args,
-    command: typeof args.command === 'string' && args.command ? args.command : 'view',
+    command: args.command === '' || args.command === undefined ? 'view' : args.command,
+    scope: args.scope === '' || args.scope === undefined ? 'bot' : args.scope,
     ...(typeof args.insertLine === 'number' ? { insertLine: String(args.insertLine) } : {}),
   };
   return await executePluginTool({
@@ -56,7 +61,7 @@ export async function runMemoryFilesTool(
       conversationId,
       thread: { botId: bot.id, kind: 'dm', taskId: '' },
     }),
-    validate: false,
+    validate: true,
   });
 }
 
@@ -75,6 +80,6 @@ export async function runMemorySearchTool(
     toolName: 'memory_search',
     args: normalized,
     api: buildBridgeToolApi({ conversationId }),
-    validate: false,
+    validate: true,
   });
 }

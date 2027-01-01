@@ -3,7 +3,7 @@ import { createRoutineWorkerPlugin } from '../../../plugins/routine-worker.js';
 import { createSchedulePlugin, formatScheduleLine } from '../../../plugins/schedule.js';
 import type { RoutineCompletion } from '../../routines/outcome.js';
 import type { PluginServices } from '../../services.js';
-import { buildBridgeToolApi, executePluginTool } from '../plugin-adapter.js';
+import { buildBridgeToolApi, executePluginTool, validateToolArgs } from '../plugin-adapter.js';
 import type { BridgeToolResult } from '../types.js';
 
 function servicesWithBotWhoIs(services: PluginServices, bot: BotConfig): PluginServices {
@@ -64,16 +64,28 @@ async function runScheduleTool(
   toolName: string,
   args: Record<string, unknown>,
   conversationId = '',
+  options: { modelThinkingPrevalidated?: boolean } = {},
 ): Promise<BridgeToolResult> {
+  const plugin = createSchedulePlugin(servicesWithBotWhoIs(services, bot));
+  // ACP `model` additionally allows `{ provider, modelId }` and `null` (update), validated above by
+  // `parseBridgeModelArg` / `parseBridgeThinkingArg`; native schema declares `model` as string-only.
+  // Validate all other fields against native schema, then pass the parsed values through.
+  if (options.modelThinkingPrevalidated) {
+    const tool = (plugin.tools ?? []).find((entry) => entry.name === toolName);
+    if (!tool) return { text: `Error: 未知工具 ${toolName}`, isError: true };
+    const { model: _model, thinkingLevel: _thinkingLevel, ...rest } = args;
+    const checked = validateToolArgs(tool, rest);
+    if (!checked.ok) return checked.result;
+  }
   return await executePluginTool({
-    plugin: createSchedulePlugin(servicesWithBotWhoIs(services, bot)),
+    plugin,
     toolName,
     args,
     api: buildBridgeToolApi({
       conversationId,
       thread: { botId: bot.id, kind: 'dm', taskId: '' },
     }),
-    validate: false,
+    validate: !options.modelThinkingPrevalidated,
   });
 }
 
@@ -97,7 +109,14 @@ export async function runRoutineCreateTool(
   if (!parsedModel.ok) return { text: `创建定时任务失败：${parsedModel.message}`, isError: true };
   const parsedThinking = parseBridgeThinkingArg(args.thinkingLevel, false);
   if (!parsedThinking.ok) return { text: `创建定时任务失败：${parsedThinking.message}`, isError: true };
-  return await runScheduleTool(services, bot, 'routine_create', args);
+  const normalized: Record<string, unknown> = {
+    ...args,
+    ...(parsedModel.value !== undefined ? { model: parsedModel.value } : {}),
+    ...(parsedThinking.value !== undefined ? { thinkingLevel: parsedThinking.value } : {}),
+  };
+  return await runScheduleTool(services, bot, 'routine_create', normalized, '', {
+    modelThinkingPrevalidated: true,
+  });
 }
 
 export async function runRoutineUpdateTool(
@@ -109,7 +128,14 @@ export async function runRoutineUpdateTool(
   if (!parsedModel.ok) return { text: `更新失败：${parsedModel.message}`, isError: true };
   const parsedThinking = parseBridgeThinkingArg(args.thinkingLevel, true);
   if (!parsedThinking.ok) return { text: `更新失败：${parsedThinking.message}`, isError: true };
-  return await runScheduleTool(services, bot, 'routine_update', args);
+  const normalized: Record<string, unknown> = {
+    ...args,
+    ...(parsedModel.value !== undefined ? { model: parsedModel.value } : {}),
+    ...(parsedThinking.value !== undefined ? { thinkingLevel: parsedThinking.value } : {}),
+  };
+  return await runScheduleTool(services, bot, 'routine_update', normalized, '', {
+    modelThinkingPrevalidated: true,
+  });
 }
 
 export async function runRoutinePauseTool(
@@ -173,7 +199,7 @@ export async function runRoutineCompleteTool(
       conversationId,
       thread: { botId: 'acp', kind: 'task', taskId: 'sched:acp' },
     }),
-    validate: false,
+    validate: true,
     mapResult: (raw, converted) => {
       const details = raw.details as { notify?: unknown; summary?: unknown } | undefined;
       if (!raw.isError && typeof details?.notify === 'boolean' && typeof details?.summary === 'string') {

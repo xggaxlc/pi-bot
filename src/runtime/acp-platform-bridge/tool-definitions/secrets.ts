@@ -24,6 +24,10 @@ export function buildSecretsToolDefinitions(): McpToolDef[] {
             description:
               '注入本 Bot 隔离凭据库的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）；在 `secret_bash` 中通过 `$KEY_NAME` 引用。',
           },
+          reason: {
+            type: 'string',
+            description: '向用户说清为什么需要该凭据、用途及必要影响（≤ 500 字，直接在卡片内展示）。',
+          },
         },
       },
     },

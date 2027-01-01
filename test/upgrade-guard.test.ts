@@ -1818,3 +1818,69 @@ test('f-⑩ #630 兜底重装也失败: 根目录还是新版依赖时，回滚�
   assert.equal(restart.calls, 0);
   assert.equal(stop.calls, 0);
 });
+
+test('ops 层 runUpgrade 缺必需安全回调时 fail-closed 抛错：零落盘，ops 桶文件不导出裸入口', async () => {
+  const { runUpgrade: runOpsUpgrade } = await import('../src/ops/upgrade/run.js');
+  const { REQUIRED_UPGRADE_HOOKS } = await import('../src/ops/upgrade/options.js');
+  const opsBarrel = await import('../src/ops/upgrade/index.js');
+  assert.equal('runUpgrade' in opsBarrel, false, 'src/ops/upgrade/index.ts 不应再公开导出裸 runUpgrade');
+
+  const baseHooks: Record<string, unknown> = {
+    probeHealth: async () => ({ ok: true }),
+    restartService: async () => ({ ok: true, message: 'ok' }),
+    stopService: async () => ({ ok: true, message: 'ok' }),
+    prepareBackupGate: async () => ({ ok: true, keep: 1, stepNote: '', logLines: [] }),
+    cleanupStampFiles: () => [],
+    markVerifiedBackup: () => {},
+    markFailedBackup: () => {},
+  };
+
+  for (const hookName of REQUIRED_UPGRADE_HOOKS) {
+    for (const detach of [false, true]) {
+      const dataDir = tempDir('pi-bot-ops-fail-closed-');
+      const targetDir = makePlainDir();
+      const partial: Record<string, unknown> = { ...baseHooks, targetDir, dataDir, detach };
+      delete partial[hookName];
+
+      await assert.rejects(
+        runOpsUpgrade(partial as never),
+        (err: unknown) => {
+          assert.ok(err instanceof Error);
+          assert.match(err.message, /缺少必需回调注入/);
+          assert.ok(err.message.includes(hookName), `错误信息应点名缺失的 ${hookName}：${err.message}`);
+          return true;
+        },
+        `detach=${detach} 缺 ${hookName} 时必须直接拒绝`,
+      );
+      assert.deepEqual(fs.readdirSync(dataDir), [], `缺 ${hookName} 时不得写 upgrade-status.json 或建备份目录`);
+    }
+  }
+});
+
+test('路由默认 run 绑定完整注入的 CLI runUpgrade：默认 POST /api/system/upgrade 走真 preflight 而不抛缺回调错', async () => {
+  const { runUpgrade: cliRunUpgrade } = await import('../src/cli/update.js');
+  const { defaultUpgradeRunner } = await import('../src/routes/system-upgrade.js');
+  assert.equal(defaultUpgradeRunner, cliRunUpgrade, '路由默认 runner 必须就是 src/cli/update.js 完整注入的 runUpgrade');
+
+  const dataDir = await makeDataDir({
+    bots: [{ id: 'b-doujian', name: '豆见' }],
+    boardTasks: [{ id: 't-night', title: '夜间巡检', status: 'running', botId: 'b-doujian', runtimeTaskId: '7' }],
+    tasks: [{ id: 7, status: 'sleeping' }],
+  });
+  const prevData = process.env.PI_BOT_DATA;
+  process.env.PI_BOT_DATA = dataDir;
+  try {
+    const app = new Hono();
+    // 不传 options.run：走 createUpgradeHandler 的默认 runner。
+    registerSystemUpgrade(app, { dataDir });
+    const res = await app.request('/api/system/upgrade', { method: 'POST' });
+    assert.equal(res.status, 200, '在途拒绝应返回 200 + ok:false，而不是裸 ops 缺回调抛错导致的 500');
+    const body = (await res.json()) as UpgradeReport;
+    assert.equal(body.ok, false);
+    assert.equal(body.inFlight?.blocked, true);
+    assert.match(body.message, /拒绝升级/);
+  } finally {
+    if (prevData === undefined) delete process.env.PI_BOT_DATA;
+    else process.env.PI_BOT_DATA = prevData;
+  }
+});

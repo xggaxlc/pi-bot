@@ -121,7 +121,7 @@ export async function runSendMessageTool(
     toolName: 'send_message',
     args: normalizedArgs,
     api: buildBridgeToolApi({ conversationId }),
-    validate: false,
+    validate: true,
   });
 }
 
@@ -131,14 +131,18 @@ export async function runReportToUserTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
+  const normalized: Record<string, unknown> = {
+    ...args,
+    kind: args.kind === '' || args.kind === undefined ? 'progress' : args.kind,
+  };
   return await executePluginTool({
     plugin: createBotCommPlugin(services),
     toolName: 'report_to_user',
-    args,
+    args: normalized,
     api: buildBridgeToolApi({
       conversationId,
       thread: { botId: fromBotId, kind: 'task', taskId: '' },
     }),
-    validate: false,
+    validate: true,
   });
 }
