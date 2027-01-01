@@ -1,5 +1,20 @@
 
 
+## v0.57.4 — 2027-01-02
+
+### 更新内容
+
+- **插件契约新增 `createPluginI18n`**：`pi-bot/client` 导出共享的多语言辅助，内置插件（飞书、桌面、Webhook、外部 MCP 工具）已统一改用它；`pi-bot/kernel` 收紧公开导出，不再暴露内部 host 工具值。
+- **内部架构清理（不影响界面与用法）**：架构守卫基线清零（跨层违规 0、超长文件 0），`kernel-plugins/` 纳入架构检查，路由不再依赖整个 `Platform`，`src/kernel/` 与 `src/runtime/` 按功能域归档，超大文件拆分，三语 i18n 对等拆分，`scripts/check-arch.mjs` 拆成独立模块。
+- **开发侧**：架构守卫修正对 `require` 遮蔽、`createRequire`、`switch` 判别式与带注释 tsconfig 的识别；全量测试入口与测试发现规则统一，不再误跑被排除的 fixtures。
+
+- refactor: Wave 1-4 architecture cleanup (zero arch baseline, ACP bridge unify, route decoupling, dirs & i18n) (#1265)
+- fix(check-arch): ignore shadowed require bindings and parse JSONC tsconfig (#1268)
+- refactor: Wave 5-8 architecture cleanup (zero arch baseline, ChatArea props, ACP watchdog, Platform types & SDK) (#1269)
+- fix(check-arch): track createRequire loaders and switch discriminant scope (#1272)
+- fix(test): unify full-test entry discovery with listTestFiles (#1273)
+- fix(check-arch): track shadowing of createRequire factory and module namespace bindings (#1275)
+
 ## v0.57.3 — 2027-01-01
 
 ### 更新内容
