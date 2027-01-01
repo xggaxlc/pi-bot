@@ -185,18 +185,145 @@ function walkSources(root, extensions, directory = root) {
   return found;
 }
 
-/** 深度优先遍历 AST。oxc 的节点都是「类型 + 子节点」，够用且不跟版本漂。 */
-function walkAst(node, visit) {
-  if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) {
-    for (const child of node) walkAst(child, visit);
-    return;
+/** 判定一个值绑定模式是否绑定了名为 `require` 的标识符（不进入类型注解）。 */
+function patternBindsRequire(pattern) {
+  if (!pattern || typeof pattern !== 'object') return false;
+  switch (pattern.type) {
+    case 'Identifier':
+      return pattern.name === 'require';
+    case 'AssignmentPattern':
+      return patternBindsRequire(pattern.left);
+    case 'RestElement':
+      return patternBindsRequire(pattern.argument);
+    case 'ArrayPattern':
+      return Array.isArray(pattern.elements) && pattern.elements.some((element) => patternBindsRequire(element));
+    case 'ObjectPattern':
+      return Array.isArray(pattern.properties) && pattern.properties.some((property) => (
+        property?.type === 'RestElement'
+          ? patternBindsRequire(property.argument)
+          : patternBindsRequire(property?.value)
+      ));
+    case 'TSParameterProperty':
+      return patternBindsRequire(pattern.parameter);
+    default:
+      return false;
   }
-  if (typeof node.type === 'string') visit(node);
+}
+
+/** 判定单个声明节点是否在所在词法/函数作用域绑定 `require`（排除 `declare` 环境声明与纯类型导入）。 */
+function declarationBindsRequire(node, { includeVar = false, includeLexical = true } = {}) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') {
+    return declarationBindsRequire(node.declaration, { includeVar, includeLexical });
+  }
+  if (node.type === 'VariableDeclaration') {
+    if (node.declare) return false;
+    const isVar = node.kind === 'var';
+    if (isVar ? !includeVar : !includeLexical) return false;
+    return Array.isArray(node.declarations) && node.declarations.some((declarator) => patternBindsRequire(declarator?.id));
+  }
+  if (!includeLexical) return false;
+  if (
+    (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration' || node.type === 'TSEnumDeclaration' || node.type === 'TSModuleDeclaration')
+    && !node.declare
+  ) {
+    return node.id?.type === 'Identifier' && node.id.name === 'require';
+  }
+  if (node.type === 'ImportDeclaration') {
+    if (node.importKind === 'type' || !Array.isArray(node.specifiers)) return false;
+    return node.specifiers.some((specifier) => (
+      specifier?.importKind !== 'type' && specifier?.local?.type === 'Identifier' && specifier.local.name === 'require'
+    ));
+  }
+  if (node.type === 'TSImportEqualsDeclaration') {
+    return node.importKind !== 'type' && node.id?.type === 'Identifier' && node.id.name === 'require';
+  }
+  return false;
+}
+
+const VAR_SCOPE_BOUNDARIES = new Set([
+  'Program',
+  'FunctionDeclaration',
+  'FunctionExpression',
+  'ArrowFunctionExpression',
+  'StaticBlock',
+  'TSModuleBlock',
+]);
+
+/** 在当前函数/模块/静态块作用域内查找被提升的 `var require` 绑定（不跨入内层作用域）。 */
+function subtreeVarBindsRequire(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some((child) => subtreeVarBindsRequire(child));
+  if (node.type === 'VariableDeclaration' && !node.declare && node.kind === 'var') {
+    return declarationBindsRequire(node, { includeVar: true, includeLexical: false });
+  }
   for (const key of Object.keys(node)) {
     if (key === 'type' || key === 'start' || key === 'end') continue;
     const value = node[key];
-    if (value && typeof value === 'object') walkAst(value, visit);
+    if (!value || typeof value !== 'object') continue;
+    if (Array.isArray(value)) {
+      if (value.some((child) => !VAR_SCOPE_BOUNDARIES.has(child?.type) && subtreeVarBindsRequire(child))) return true;
+    } else if (!VAR_SCOPE_BOUNDARIES.has(value.type) && subtreeVarBindsRequire(value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 判定节点自身是否为 `require` 创建新的词法/函数级绑定作用域。 */
+function nodeBindsRequire(node, isFunctionBody = false) {
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'Program' || node.type === 'StaticBlock' || node.type === 'TSModuleBlock') {
+    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement))) return true;
+    return subtreeVarBindsRequire(node);
+  }
+  if (node.type === 'BlockStatement') {
+    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement))) return true;
+    return isFunctionBody && subtreeVarBindsRequire(node);
+  }
+  if (node.type === 'SwitchStatement') {
+    return Array.isArray(node.cases) && node.cases.some(
+      (switchCase) => Array.isArray(switchCase?.consequent)
+        && switchCase.consequent.some((statement) => declarationBindsRequire(statement)),
+    );
+  }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
+    if (node.type === 'FunctionExpression' && node.id?.type === 'Identifier' && node.id.name === 'require') return true;
+    return Array.isArray(node.params) && node.params.some((param) => patternBindsRequire(param));
+  }
+  if (node.type === 'ClassExpression') {
+    return !node.declare && node.id?.type === 'Identifier' && node.id.name === 'require';
+  }
+  if (node.type === 'CatchClause') {
+    return patternBindsRequire(node.param);
+  }
+  if (node.type === 'ForStatement') {
+    return declarationBindsRequire(node.init, { includeVar: false, includeLexical: true });
+  }
+  if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
+    return declarationBindsRequire(node.left, { includeVar: false, includeLexical: true });
+  }
+  return false;
+}
+
+/** 深度优先遍历 AST，同时追踪词法作用域是否遮蔽了 `require`。oxc 的节点都是「类型 + 子节点」，够用且不跟版本漂。 */
+function walkAst(node, visit, requireShadowed = false, isFunctionBody = false) {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) walkAst(child, visit, requireShadowed);
+    return;
+  }
+  const nextShadowed = requireShadowed || nodeBindsRequire(node, isFunctionBody);
+  if (typeof node.type === 'string') visit(node, nextShadowed);
+  const isFunction = node.type === 'FunctionDeclaration'
+    || node.type === 'FunctionExpression'
+    || node.type === 'ArrowFunctionExpression';
+  for (const key of Object.keys(node)) {
+    if (key === 'type' || key === 'start' || key === 'end') continue;
+    const value = node[key];
+    if (value && typeof value === 'object') {
+      walkAst(value, visit, nextShadowed, isFunction && key === 'body');
+    }
   }
 }
 
@@ -231,7 +358,7 @@ function extractRequireSpecifier(node) {
  *
  * `value`、`dynamic` 与 `type` 都按规则参与跨层检查；只有 `value` 参与初始化顺序（环检测只看它）。
  */
-function classifyDeclaration(node) {
+function classifyDeclaration(node, requireShadowed = false) {
   if (node.type === 'ImportExpression') return 'dynamic';
   if (node.type === 'TSImportType') return 'type';
   if (node.type === 'TSImportEqualsDeclaration') {
@@ -239,7 +366,7 @@ function classifyDeclaration(node) {
     return node.importKind === 'type' ? 'type' : 'value';
   }
   if (node.type === 'CallExpression') {
-    return extractRequireSpecifier(node) !== undefined ? 'value' : undefined;
+    return !requireShadowed && extractRequireSpecifier(node) !== undefined ? 'value' : undefined;
   }
   if (node.type !== 'ImportDeclaration' && node.type !== 'ExportNamedDeclaration' && node.type !== 'ExportAllDeclaration') {
     return undefined;
@@ -299,6 +426,89 @@ function normalizeAliasPattern(rawKey, isVite = false) {
 }
 
 /**
+ * 解析 tsconfig 允许的 JSONC 子集：可选 UTF-8 BOM、字符串外的 `//` 与块注释、以及 `}`/`]` 前的尾逗号。
+ * 用状态机跳过双引号字符串与转义，避免破坏 `"@/*": ["./src/*"]`、`http://...` 等合法字符串内容。
+ */
+function parseJsonc(raw) {
+  const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  let uncommented = '';
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      uncommented += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        i += 1;
+        uncommented += text[i];
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      uncommented += ch;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      i += 2;
+      while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i += 1;
+      if (i < text.length) uncommented += text[i];
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      i += 2;
+      let closed = false;
+      while (i < text.length) {
+        if (text[i] === '*' && text[i + 1] === '/') {
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      if (!closed) throw new SyntaxError('Unterminated block comment in tsconfig');
+      uncommented += ' ';
+      continue;
+    }
+    uncommented += ch;
+  }
+
+  let normalized = '';
+  inString = false;
+  for (let i = 0; i < uncommented.length; i += 1) {
+    const ch = uncommented[i];
+    if (inString) {
+      normalized += ch;
+      if (ch === '\\' && i + 1 < uncommented.length) {
+        i += 1;
+        normalized += uncommented[i];
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      normalized += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (
+        j < uncommented.length
+        && (uncommented[j] === ' ' || uncommented[j] === '\t' || uncommented[j] === '\r' || uncommented[j] === '\n')
+      ) {
+        j += 1;
+      }
+      if (uncommented[j] === '}' || uncommented[j] === ']') continue;
+    }
+    normalized += ch;
+  }
+  return JSON.parse(normalized);
+}
+
+/**
  * 别名表：按项目（`web` / `kernel-plugins`）读取 `tsconfig.json` 的 `compilerOptions.paths`
  * 与 `web/vite.config.ts` 的 `resolve.alias`。支持精确键、通配符 `*` 与多 target，
  * 避免别名或后备 target 绕过跨层守卫。
@@ -332,7 +542,7 @@ function readAliases(root) {
     const tsconfig = path.join(root, project, 'tsconfig.json');
     if (!fs.existsSync(tsconfig)) return;
     try {
-      const paths = JSON.parse(fs.readFileSync(tsconfig, 'utf-8')).compilerOptions?.paths ?? {};
+      const paths = parseJsonc(fs.readFileSync(tsconfig, 'utf-8')).compilerOptions?.paths ?? {};
       for (const [key, targets] of Object.entries(paths)) {
         if (!Array.isArray(targets)) continue;
         for (const target of targets) {
@@ -477,8 +687,8 @@ function scan(root) {
 
       const { program } = parseSync(absolute, text);
       if (!program) continue;
-      walkAst(program, (node) => {
-        const kind = classifyDeclaration(node);
+      walkAst(program, (node, requireShadowed) => {
+        const kind = classifyDeclaration(node, requireShadowed);
         if (kind === undefined) return;
         const specifier = extractSpecifier(node);
         if (typeof specifier !== 'string') return;
