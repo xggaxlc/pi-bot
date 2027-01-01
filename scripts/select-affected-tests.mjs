@@ -215,6 +215,7 @@ function invariantTestsFor(changedFiles, testFileSet) {
       'scripts/update-test-timings.mjs': ['test/test-tier-lib.test.ts'],
       'scripts/test-pool.mjs': ['test/test-pool.test.ts'],
       'scripts/check-fast.mjs': ['test/check-fast-invocation.test.ts', 'test/select-affected-tests.test.ts'],
+      'scripts/run-full-tests.mjs': ['test/test-tier-lib.test.ts'],
     };
     for (const rel of SCRIPT_TEST_MAP[file] || []) addIfPresent(rel);
   }

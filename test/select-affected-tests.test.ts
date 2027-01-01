@@ -295,6 +295,7 @@ test('selectAffectedTests：真实仓库实测漏选/误选样本的确定性断
   assert.ok(run(['scripts/test-tier-lib.mjs']).includes('test/test-tier-lib.test.ts'));
   assert.ok(run(['scripts/select-affected-tests.mjs']).includes('test/select-affected-tests.test.ts'));
   assert.ok(run(['scripts/check-fast.mjs']).includes('test/check-fast-invocation.test.ts'));
+  assert.ok(run(['scripts/run-full-tests.mjs']).includes('test/test-tier-lib.test.ts'));
 });
 
 test('selectAffectedTests：对真实仓库代表性改动文件跑选择器均不抛异常且返回真实存在的测试路径', () => {

@@ -81,8 +81,8 @@ case "$mode" in
     run_typecheck
     run_lint
     echo "precommit: 跑全量测试（PI_CHECK_FULL=1，${total} 个文件）…"
-    # 单引号防止 shell 展开，交给 Node --test 展开递归 glob（兼容嵌套 test/<domain>/*.test.ts）。
-    run_tests 'test/**/*.test.ts'
+    # 与 total 同源走 listTestFiles，由 node 分批把文件列表传给 tsx --test，跳过 fixtures/helpers 等目录且不经 shell 展开。
+    node scripts/run-full-tests.mjs
     echo "precommit: typecheck ✓ lint ✓ tests: 全量 ${total} 个文件"
     ;;
   *)
