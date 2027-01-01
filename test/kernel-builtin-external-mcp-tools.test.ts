@@ -602,6 +602,7 @@ test('built-in external-mcp-tools: default disabled, allowlist, symlink/secrets 
 
 test('ExternalMcpToolsStore: defaults for missing row, preserves saved rows, fails closed on corrupt or incomplete rows', async () => {
   const { DatabaseSync } = await import('node:sqlite');
+  const { externalMcpHostTools } = await import('../src/kernel/services/external-mcp-host-tools.js');
   const { ExternalMcpToolsStore } = await import('../kernel-plugins/external-mcp-tools/server/store.js');
   const { EXTERNAL_MCP_TOOL_CATALOG } = await import('../kernel-plugins/external-mcp-tools/shared/catalog.js');
 
@@ -611,7 +612,8 @@ test('ExternalMcpToolsStore: defaults for missing row, preserves saved rows, fai
   assert.equal(expectedWrite.length, 7);
 
   const db = new DatabaseSync(':memory:');
-  const store = new ExternalMcpToolsStore(db);
+  assert.throws(() => new ExternalMcpToolsStore(db, undefined as never), /requires hostTools/i);
+  const store = new ExternalMcpToolsStore(db, externalMcpHostTools);
 
   // 1. Missing row => masterEnabled true, 12 read tools on, 7 write tools off, roots empty
   const fresh = store.getSettings();
@@ -682,11 +684,22 @@ test('ExternalMcpToolsStore: defaults for missing row, preserves saved rows, fai
     assert.deepEqual(saved.settings.enabledTools, {});
   }
 
-  // 6. Without hostTools, adding whitelist roots fails closed
-  const noHostSave = store.saveSettings({
+  // 6. Saving an unrelated setting preserves existing allowedRoots
+  const withRoot = store.saveSettings({
     allowedRoots: [{ path: roDir, mode: 'ro' }],
   });
-  assert.equal(noHostSave.ok, false);
+  assert.equal(withRoot.ok, true);
+  const timeoutOnly = store.saveSettings({ bashTimeoutSec: 45 });
+  assert.equal(timeoutOnly.ok, true);
+  if (timeoutOnly.ok) {
+    assert.equal(timeoutOnly.settings.bashTimeoutSec, 45);
+    assert.equal(timeoutOnly.settings.allowedRoots.length, 1);
+    assert.equal(timeoutOnly.settings.allowedRoots[0]?.path, roDir);
+  }
+  const reread = store.getSettings();
+  assert.equal(reread.bashTimeoutSec, 45);
+  assert.equal(reread.allowedRoots.length, 1);
+  assert.equal(reread.allowedRoots[0]?.path, roDir);
 
   db.close();
 });

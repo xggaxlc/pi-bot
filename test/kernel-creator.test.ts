@@ -475,6 +475,32 @@ describe('Kernel Plugin Creator Mode', () => {
 
       // Plugin requiring a non-stub custom service -> pending without crash
       await env.creator.saveDraft({
+        id: 'dryrun-host-tools',
+        files: {
+          'plugin.json': JSON.stringify({
+            id: 'dryrun-host-tools',
+            name: 'Dryrun HostTools',
+            version: '1.0.0',
+            description: 'Uses ctx.externalMcp.hostTools during dry-run',
+            entry: 'index.ts',
+            inject: ['externalMcp'],
+          }),
+          'index.ts': `
+            export default {
+              inject: ['externalMcp'],
+              apply(ctx) {
+                const defs = ctx.externalMcp.hostTools.getCodingToolDefinitions();
+                if (!defs.read) throw new Error('missing read coding tool def');
+              },
+            };
+          `,
+        },
+      });
+      const hostToolsRes = await env.creator.testDraft({ id: 'dryrun-host-tools', dryRunMount: true });
+      assert.equal(hostToolsRes.ok, true, hostToolsRes.errors.join('; '));
+      assert.equal(hostToolsRes.dryRunStatus, 'mounted');
+
+      await env.creator.saveDraft({
         id: 'dryrun-pending',
         files: {
           'plugin.json': JSON.stringify({

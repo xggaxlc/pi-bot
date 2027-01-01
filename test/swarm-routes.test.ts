@@ -791,3 +791,111 @@ test('pi-schema validation rejects invalid field types while preserving empty fa
   const emptyClose = await app.request(`/api/swarms/${created.id}/close`, { method: 'POST' });
   assert.equal(emptyClose.status, 200);
 });
+
+test('pi-schema accepts null for optional swarm fields, rejects numeric strings, and returns 400 on malformed JSON', async () => {
+  const bot = platform.store.createBot({ name: 'SwarmRouteNullBot', model });
+  const dm = String((await platform.ensureDmThread(bot.id)).id);
+
+  // Numeric strings remain rejected with 400.
+  const badMaxMembers = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ botId: bot.id, conversationId: dm, goal: 'bad num str', maxMembers: '5' }),
+  });
+  assert.equal(badMaxMembers.status, 400);
+
+  // Optional fields passed as null behave like omitted defaults.
+  const createdRes = await app.request('/api/swarms', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      botId: bot.id,
+      conversationId: dm,
+      goal: 'null optional fields',
+      title: null,
+      workDir: null,
+      maxMembers: null,
+      maxConcurrent: null,
+      maxBoardMessages: null,
+      maxAutoWakes: null,
+      maxDepth: null,
+      maxChildrenPerMember: null,
+      deadlineMin: null,
+    }),
+  });
+  assert.equal(createdRes.status, 201);
+  const created = (await createdRes.json()) as { id: string; maxDepth: number; maxChildrenPerMember: number };
+  assert.equal(created.maxDepth, 2);
+  assert.equal(created.maxChildrenPerMember, 6);
+  await platform.swarms.addMembers({ swarmId: created.id, name: 'worker', brief: 'null test' });
+
+  // Message route accepts null optional fields (body: null behaves like empty string -> domain error, not bad_request).
+  const msgNullBody = await app.request(`/api/swarms/${created.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: null, mentions: null, urgent: null, autoResume: null }),
+  });
+  assert.equal(msgNullBody.status, 400);
+  const msgNullBodyJson = (await msgNullBody.json()) as { code?: string };
+  assert.notEqual(msgNullBodyJson.code, 'bad_request');
+
+  const msgOk = await app.request(`/api/swarms/${created.id}/messages`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ body: 'hello with nulls', mentions: null, urgent: null, autoResume: null }),
+  });
+  assert.equal(msgOk.status, 200);
+
+  await app.request(`/api/swarms/${created.id}/pause`, { method: 'POST' });
+
+  // Malformed (non-empty invalid) JSON on /resume, /close, /kill intentionally returns 400.
+  for (const url of [
+    `/api/swarms/${created.id}/resume`,
+    `/api/swarms/${created.id}/members/worker/kill`,
+    `/api/swarms/${created.id}/close`,
+  ]) {
+    const malformed = await app.request(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{invalid-json',
+    });
+    assert.equal(malformed.status, 400, `expected 400 for malformed JSON on ${url}`);
+  }
+
+  // Numeric string on /resume stays 400.
+  const badExtend = await app.request(`/api/swarms/${created.id}/resume`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ extendDeadlineMin: '10' }),
+  });
+  assert.equal(badExtend.status, 400);
+
+  // Null optional fields on /members/:name/model, /resume, /members/:name/kill, /close behave like omitted defaults.
+  const patchNull = await app.request(`/api/swarms/${created.id}/members/worker/model`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model: null, thinkingLevel: null, wake: null }),
+  });
+  assert.notEqual(((await patchNull.json()) as { code?: string }).code, 'bad_request');
+
+  const resumeNull = await app.request(`/api/swarms/${created.id}/resume`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ resetBudget: null, extendDeadlineMin: null }),
+  });
+  assert.equal(resumeNull.status, 200);
+
+  const killNull = await app.request(`/api/swarms/${created.id}/members/worker/kill`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ reason: null }),
+  });
+  assert.equal(killNull.status, 200);
+
+  const closeNull = await app.request(`/api/swarms/${created.id}/close`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ outcome: null, summary: null }),
+  });
+  assert.equal(closeNull.status, 200);
+});

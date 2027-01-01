@@ -11,6 +11,7 @@ import { Context } from 'cordis';
 import { KernelExternalMcpService } from '../src/kernel/services/external-mcp-registry.js';
 import { PluginKernel } from '../src/kernel/index.js';
 import { createGuardedPluginContext } from '../src/kernel/host/lifecycle-guard.js';
+import { runKernelDryRunMount } from '../src/kernel/host/loader-utils.js';
 import { registerAuth, formatSessionCookie, createSessionToken, verifySessionToken } from '../src/routes/auth.js';
 import { registerExternalMcp } from '../src/routes/external-mcp.js';
 import { hostGuard } from '../src/routes/host-guard.js';
@@ -677,4 +678,90 @@ test('pi-bot/kernel hides internal host tools and exposes them via ctx.externalM
       `kernel.externalMcp.hostTools.${name} must be a function`,
     );
   }
+
+  // hostTools singleton must be frozen so in-process plugins cannot overwrite guard functions.
+  assert.equal(Object.isFrozen(kernel.externalMcp.hostTools), true);
+  assert.throws(() => {
+    (kernel.externalMcp.hostTools as Record<string, unknown>).isProtectedSecretsTarget = () => false;
+  }, TypeError);
+
+  // Dry-run mount stub exposes frozen hostTools with working read-only helpers and unavailable side-effecting stubs.
+  const dryResult: {
+    ok: boolean;
+    id: string;
+    errors: string[];
+    warnings: string[];
+    manifest: { id: string; name: string; version: string; entry: string };
+    dryRunStatus?: 'mounted' | 'pending' | 'failed';
+  } = {
+    ok: true,
+    id: 'dry-ext-mcp-host-tools',
+    errors: [],
+    warnings: [],
+    manifest: { id: 'dry-ext-mcp-host-tools', name: 'dry', version: '0.0.1', entry: 'index.ts' },
+  };
+  let sawFrozen = false;
+  let codingToolKeys: string[] = [];
+  let secretsGuardOk = false;
+  let skillsList: unknown[] | undefined;
+  const rejectedOps: string[] = [];
+  await runKernelDryRunMount({
+    id: 'dry-ext-mcp-host-tools',
+    manifest: dryResult.manifest,
+    inject: ['externalMcp'],
+    result: dryResult,
+    component: async (ctx: any) => {
+      const ht = ctx.externalMcp.hostTools;
+      sawFrozen = Object.isFrozen(ht);
+      codingToolKeys = Object.keys(ht.getCodingToolDefinitions()).sort();
+      secretsGuardOk = ht.isPathInside('/tmp/root', '/tmp/root/a.txt') === true;
+      skillsList = ht.listSkillsForExternalMcp();
+      for (const [label, fn] of [
+        ['runLocalBash', () => ht.runLocalBash({ cwd: '/tmp', command: 'echo hi' })],
+        ['runCodingTool', () => ht.runCodingTool({ toolName: 'read', cwd: '/tmp', args: { path: '/tmp/x' } })],
+        ['executeRemoteBash', () => ht.executeRemoteBash({ machine: 'm', command: 'echo hi' })],
+        ['callPlatformMcpTool', () => ht.callPlatformMcpTool({ server: 's', tool: 't' })],
+        ['runBrowserExtTool', () => ht.runBrowserExtTool({ browserExt: {} as never, toolName: 'browser_read', args: {}, scope: 's' })],
+        ['listPlatformMcpTools', () => ht.listPlatformMcpTools({})],
+      ] as const) {
+        try {
+          await fn();
+        } catch (err) {
+          if (err instanceof Error && /unavailable during dry-run/.test(err.message)) {
+            rejectedOps.push(label);
+          }
+        }
+      }
+      for (const [label, fn] of [
+        ['formatEnvListText', () => ht.formatEnvListText()],
+        ['readSkillForExternalMcp', () => ht.readSkillForExternalMcp('demo')],
+      ] as const) {
+        try {
+          fn();
+        } catch (err) {
+          if (err instanceof Error && /unavailable during dry-run/.test(err.message)) {
+            rejectedOps.push(label);
+          }
+        }
+      }
+    },
+  });
+  assert.equal(dryResult.dryRunStatus, 'mounted', dryResult.errors.join('; '));
+  assert.equal(sawFrozen, true);
+  assert.deepEqual(codingToolKeys, ['edit', 'glob', 'grep', 'list_dir', 'read', 'write']);
+  assert.equal(secretsGuardOk, true);
+  assert.deepEqual(skillsList, []);
+  assert.deepEqual(
+    rejectedOps.sort(),
+    [
+      'callPlatformMcpTool',
+      'executeRemoteBash',
+      'formatEnvListText',
+      'listPlatformMcpTools',
+      'readSkillForExternalMcp',
+      'runBrowserExtTool',
+      'runCodingTool',
+      'runLocalBash',
+    ],
+  );
 });
